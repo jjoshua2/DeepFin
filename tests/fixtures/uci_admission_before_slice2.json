@@ -859,6 +859,39 @@
    "fen": null,
    "fen_raw": null,
    "parsed": []
+  },
+  {
+   "line": "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w kqKQ - 0 1",
+   "accepted": false,
+   "message": "FEN 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w kqKQ - 0 1': invalid castling part in fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w kqKQ - 0 1'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KK - 0 1",
+   "accepted": false,
+   "message": "FEN 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KK - 0 1': expected 8 columns per row in position part of fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x hA - 0 1",
+   "accepted": false,
+   "message": "FEN 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x hA - 0 1': expected 'w' or 'b' for turn part of fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x hA - 0 1'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
   }
  ]
 }

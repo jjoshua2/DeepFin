@@ -173,3 +173,139 @@ def test_a_board_other_than_the_runs_is_rebuilt() -> None:
     assert worker._root_cboard(other).fen() == hint.fen()  # rebuilt, same position
     board.push_uci("e7e5")
     assert worker._root_cboard(board).fen() == CBoard.from_board(board).fen() != hint.fen()
+
+
+# ── the pair is taken on the command thread, and checked in `run` ──────────
+_LINE_A = "position startpos moves e2e4 e7e5"
+_LINE_B = ("d2d4", "d7d5")  # another line of the same length
+
+
+def _other_line() -> Any:
+    from chess_anti_engine.position import startpos
+
+    other = startpos()
+    for move in _LINE_B:
+        other.push(move)
+    return other
+
+
+def test_a_position_stored_after_the_go_never_reaches_the_search(monkeypatch, capture) -> None:
+    """Review on #1850: `_run_one_phase` read `self._position` on the search
+    thread, so a `_position` stored between the go and the phase start (a
+    different line of equal length, `_board` not yet replaced) became the root
+    board at every root site. `_handle_go` now takes the native board on the
+    command thread beside the board it describes."""
+    engine = Engine(_tiny_worker())
+    try:
+        received = _spy_run(monkeypatch, engine._worker)
+        engine.dispatch(parse_command(_LINE_A))
+        board = engine._board.copy()
+        real_run_search = engine._run_search
+
+        def run_search(*args: Any, **kwargs: Any) -> Any:
+            engine._position = _other_line()  # the torn store, after the go was taken
+            return real_run_search(*args, **kwargs)
+
+        monkeypatch.setattr(engine, "_run_search", run_search)
+        _go(engine, "go nodes 16")
+    finally:
+        engine.close()
+    assert capture.bestmoves(), capture.lines
+    (root,) = received
+    assert root is not None
+    native = CBoard.from_board(board)
+    assert (root.fen(), root.zobrist_hash) == (native.fen(), native.zobrist_hash)
+
+
+def test_a_root_board_of_another_position_is_dropped_with_a_warning(monkeypatch, capture, caplog) -> None:
+    """The cheap check in `run`: a ``root_cboard`` that does not hold the
+    searched board's position (here `_position` and `_board` torn at the go
+    itself) is dropped, logged once at WARNING, and the root is rebuilt from
+    the board -- never searched as the root."""
+    monkeypatch.setattr(search_module, "_ROOT_CBOARD_MISMATCH_WARNED", [False], raising=False)
+    engine = Engine(_tiny_worker())
+    try:
+        engine.dispatch(parse_command(_LINE_A))
+        board = engine._board.copy()
+        engine._position = _other_line()
+        calls = _count_from_board(monkeypatch)
+        with caplog.at_level("WARNING", logger=search_module.__name__):
+            _go(engine, "go nodes 16")
+        hint = engine._worker._root_cb_hint
+    finally:
+        engine.close()
+    assert capture.bestmoves(), capture.lines
+    assert hint is None
+    assert calls, calls
+    assert set(calls) == {board.fen()}, calls
+    warnings = [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
+
+
+def test_a_ponder_phase_gets_no_root_board_and_no_warning(monkeypatch, capture, caplog) -> None:
+    """A ponder phase searches the position before the predicted reply, a
+    board `_handle_go` builds itself: it is handed no native board (so no
+    mismatch can be logged), and rebuilds its own."""
+    monkeypatch.setattr(search_module, "_ROOT_CBOARD_MISMATCH_WARNED", [False], raising=False)
+    engine = Engine(_tiny_worker())
+    try:
+        received = _spy_run(monkeypatch, engine._worker)
+        engine.dispatch(parse_command(_LINE_A))
+        with caplog.at_level("WARNING", logger=search_module.__name__):
+            engine.dispatch(parse_command("go ponder nodes 16"))
+            engine.dispatch(parse_command("stop"))
+            thread = engine._search_thread
+            if thread is not None:
+                thread.join(10)
+    finally:
+        engine.close()
+    assert capture.bestmoves(), capture.lines
+    assert received, received
+    assert received[0] is None, received
+    assert not [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
+
+
+
+def test_a_ponderhit_searches_both_phases_with_no_root_board_mismatch(monkeypatch, capture, caplog) -> None:
+    """`go ponder` then `ponderhit`: the ponder phase (the position before the
+    predicted reply) and the phase after it are each handed either their own
+    board's native board or none -- never another position's, so the check in
+    `run` never fires."""
+    monkeypatch.setattr(search_module, "_ROOT_CBOARD_MISMATCH_WARNED", [False], raising=False)
+    engine = Engine(_tiny_worker())
+    try:
+        received = _spy_run(monkeypatch, engine._worker)
+        engine.dispatch(parse_command(_LINE_A))
+        with caplog.at_level("WARNING", logger=search_module.__name__):
+            engine.dispatch(parse_command("go ponder wtime 2000 btime 2000"))
+            engine.dispatch(parse_command("ponderhit"))
+            thread = engine._search_thread
+            if thread is not None:
+                thread.join(10)
+    finally:
+        engine.close()
+    assert capture.bestmoves(), capture.lines
+    assert len(received) >= 1, received
+    assert not [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
+
+
+@pytest.mark.parametrize(("searched", "other"), [
+    # the same pieces and side, only the en-passant square differs
+    ("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+     "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"),
+    # only one castling right differs, each in turn
+    ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w Qkq - 0 1"),
+    ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w Kkq - 0 1"),
+    ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w KQq - 0 1"),
+    ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w KQk - 0 1"),
+    # only the side to move differs
+    ("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/8/4K2R b - - 0 1"),
+    # only a piece's kind differs (same occupancy)
+    ("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/8/4K2Q w - - 0 1"),
+    # only a piece's colour differs (same kind and square)
+    ("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/8/4K2r w - - 0 1"),
+])
+def test_the_check_tells_apart_positions_one_field_apart(searched: str, other: str) -> None:
+    board = chess.Board(searched)
+    assert search_module._native_board_holds(CBoard.from_board(board), board)
+    assert not search_module._native_board_holds(CBoard.from_board(chess.Board(other)), board)

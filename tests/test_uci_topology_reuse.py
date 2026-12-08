@@ -321,10 +321,7 @@ def phase_fixture(worker):
                              _prev_first_chunk_ms=None,
                              _options=SimpleNamespace(abort_factor=1.0, ponder=False, multi_pv=1),
                              _emit_info=lambda **kw: None, _emit_gil_profile=lambda **kw: None,
-                             _note_searched_phase=lambda: None,
-                             # Not the engine's root board: the phase hands no
-                             # native root board (#1831 slice 3).
-                             _board=None, _position=None)
+                             _note_searched_phase=lambda: None)
     limits = SimpleNamespace(deadline_ms=None, max_nodes=20, max_depth=None, optimum_ms=None,
                              searchmoves=('d2d4', 'e2e4'), is_open_ended=lambda: False, infinite=False,
                              fixed_time=False, mate_moves=None)

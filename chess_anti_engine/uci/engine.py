@@ -1709,6 +1709,15 @@ class Engine:
             fen_text = cmd.fen
             castling = _castling_field_as_kqkq(fen_text)
             if isinstance(castling, str):
+                # Faults are named in field order, as `from_fen` names every
+                # other one: a bad placement or side to move (the fields before
+                # castling) is reported first. python-chess checked the
+                # castling field before the placement; `Position` does not.
+                head = " ".join(fen_text.split()[:2])
+                try:
+                    from_fen(head)
+                except FenError as exc:
+                    return f"FEN {cmd.fen!r}: {str(exc).removesuffix(f': {head!r}')}: {fen_text!r}"
                 return f"FEN {cmd.fen!r}: {castling}"
             if castling is not None:
                 fen_text, note = castling
@@ -1859,10 +1868,16 @@ class Engine:
             search_board = chess.Board() if self._pending_fen is None else chess.Board(self._pending_fen)
             for mv in target_moves:
                 search_board.push(mv)
+            search_cboard = None  # a board of its own: the search rebuilds it
         else:
             target_moves = self._pending_moves
             self._popped_ponder_move = None
             search_board = self._board
+            # The engine root's native board (#1831 slice 3), taken HERE, on the
+            # command thread, beside the board it describes: `position` stores
+            # `_board` and `_position` on this thread too, so the pair is never
+            # torn, and the search thread never reads `_position` at all.
+            search_cboard = self._position.cboard()
         self._note_leaf_tb_inactive()
         self._sync_tree_root(target_moves)
         overhead = self._options.move_overhead_ms
@@ -1953,7 +1968,8 @@ class Engine:
         self._search_thread = threading.Thread(
             target=self._run_search,
             args=(limits, gen, search_board, go_received_at),
-            kwargs={"cancel_event": self._cancel_event, "ponder_release": self._ponder_release},
+            kwargs={"cancel_event": self._cancel_event, "ponder_release": self._ponder_release,
+                    "root_cboard": search_cboard},
             daemon=True,
         )
         if not cmd.args.ponder and not limits.is_open_ended():
@@ -4127,6 +4143,7 @@ class Engine:
         go_received_at: float | None = None,
         *, cancel_event: threading.Event | None = None,
         ponder_release: threading.Event | None = None,
+        root_cboard: _CBoard | None = None,
     ) -> None:
   # THIS go's events, handed over at thread creation. Every later `go` replaces
   # `self._cancel_event` / `self._ponder_release`; a search parked after `stop`
@@ -4140,7 +4157,7 @@ class Engine:
   # Ponder search: no deadline yet; runs until ponderhit or stop.
         result = self._run_one_phase(
             limits, is_ponder=limits.ponder, board=board, clock_started_at=go_received_at,
-            gen=gen,
+            gen=gen, root_cboard=root_cboard,
         )
   # The worker can return before the GUI does. A mated root, a tablebase
   # hit, a declined draw, a full hash, or a search exception is not a
@@ -4554,10 +4571,14 @@ class Engine:
         started_at: float | None = None,
         clock_started_at: float | None = None,
         gen: int | None = None,
+        root_cboard: _CBoard | None = None,
     ) -> SearchResult:
         """``gen``: the go this phase belongs to (`_run_search` passes its own,
         as it does its events); it stamps the watchdog heartbeat. Direct callers
-        with no go of their own (warmup, tests) get the current generation."""
+        with no go of their own (warmup, tests) get the current generation.
+        ``root_cboard``: ``board``'s native board, taken by `_handle_go` with
+        the board (`SearchWorker.run` checks it against ``board``); None for
+        any other board -- a ponder phase's, the ponderhit phase's."""
         deadline_ms = None if is_ponder else limits.deadline_ms
         max_nodes = None if is_ponder else limits.max_nodes
         max_depth = None if is_ponder else limits.max_depth
@@ -4686,11 +4707,10 @@ class Engine:
         try:
             result = self._worker.run(
                 board,
-                # The engine's root is `self._position` (#1831 slice 2); its
-                # native board is the search's root board (slice 3), so no root
-                # site rebuilds one from the python-chess projection's move
-                # stack. Another board (a ponder phase's) has none.
-                root_cboard=self._position.cboard() if board is self._board else None,
+                # The engine root's native board, taken with ``board`` on the
+                # command thread (`_handle_go`): no root site rebuilds one from
+                # the python-chess projection's move stack (#1831 slice 3).
+                root_cboard=root_cboard,
                 stop_event=phase_stop,
                 deadline=deadline,
                 max_nodes=max_nodes,

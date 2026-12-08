@@ -581,3 +581,21 @@ def test_a_stale_right_reads_the_same_in_shredder_and_kqkq_letters(fen: str, dro
     assert kqkq.notes == (
         f"normalised castling rights KQkq -> {dropped} (a right without its king/rook on the home square)",
     )
+
+
+@pytest.mark.parametrize(("fen", "reason"), [
+    ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w kqKQ - 0 1", "placement rank 1 covers 7 files, not 8"),
+    ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KK - 0 1", "placement rank 1 covers 7 files, not 8"),
+    ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x hA - 0 1", "side to move must be 'w' or 'b', got 'x'"),
+    ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w hA z9 0 1",
+     "castling field 'hA': White's letters must come before Black's"),
+])
+def test_faults_are_named_in_field_order(fen: str, reason: str) -> None:
+    """Review on #1850: the castling rule runs before `from_fen`, so a FEN
+    with a bad placement or side to move AND a bad castling field named only
+    the castling field. Faults are named in field order, as `from_fen` names
+    every other one (python-chess checked castling before the placement; the
+    golden rows keep its readings)."""
+    v = Engine._validate_position(CmdPosition(fen=fen, moves=()))
+    assert v == f"FEN {fen!r}: {reason}: {fen!r}" or (
+        reason.startswith("castling") and v == f"FEN {fen!r}: {reason}"), v
