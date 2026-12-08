@@ -1354,13 +1354,21 @@ def _resolve_terminal_result(
 
     A resigned game (selfplay/resign.py) is a loss for the side that resigned,
     on either route: the board has no result, and the strict route's resolve
-    would censor it as unresolved, so neither is asked."""
+    would censor it as unresolved, so neither is asked. A position the game's
+    rules decide is never a resign (network_turn._decided_by_rule refuses the
+    trigger there); on the strict route that is re-checked on the full history
+    first, and a resign in a decided position is refused."""
     resign = getattr(state, "resign", None)
+    strict_tb = getattr(state, "strict_tb", None)
     if resign is not None and resign.resigned[i]:
         trigger = resign.trigger[i]
         assert trigger is not None
+        if strict_tb is not None and strict_tb.resolve_if_decided(
+                full_history_board(state, i), move_offset=len(state.move_idx_history[i]),
+                draw_rule=state.game.draw_rule) is not None:
+            raise ValueError(f"slot {i} resigned at ply {trigger.ply} in a position the game's rules already "
+                             "decide: a decided position is never a resign")
         return trigger.result, False, False, None
-    strict_tb = getattr(state, "strict_tb", None)
     if strict_tb is not None:
         witness = strict_tb.resolve(
             full_history_board(state, i), move_offset=len(state.move_idx_history[i]),
@@ -1630,6 +1638,21 @@ def _prepare_sf_multipv_native(
 _prepare_sf_multipv_for_finalize = _prepare_sf_multipv_native
 
 
+def _refuse_an_unreplayed_journal(state: SelfplayState, i: int) -> None:
+    """A game replayed after a kill (SelfplayState.forced_prefixes) ends only
+    after its last journaled ply: its moves are forced, and every decision that
+    can end it is either fixed by the position or replayed from the journal
+    (resign: network_turn._observe_resign). Ending earlier means the replay and
+    the journal disagree, and the remaining journaled moves would be lost."""
+    prefixes = getattr(state, "forced_prefixes", None)
+    if not prefixes or not getattr(state, "slot_dole_index", None):
+        return
+    left = prefixes.get(state.slot_dole_index[i])
+    if left:
+        raise ValueError(f"replayed game {state.slot_dole_index[i]} ended at ply {int(state.cboards[i].ply)} "
+                         f"with {len(left)} journaled plies not replayed (from ply {min(left)})")
+
+
 def finalize_game(
     state: SelfplayState,
     i: int,
@@ -1656,6 +1679,7 @@ def finalize_game(
     cb = state.cboards[i]
     if on_game_provenance is not None and game_start is None:
         raise ValueError("game provenance requires identity captured at slot start")
+    _refuse_an_unreplayed_journal(state, i)
     b = state.replay_board(i)
     game_plies = int(cb.ply)
     state.stats.total_game_plies += game_plies
@@ -1694,9 +1718,6 @@ def finalize_game(
                 total_plies=game_plies, retained_samples=0, native_result=str(cb.result()),
                 tablebase_witness=state.strict_tb_witnesses[i],
                 syzygy_outcome_mode=_outcome_rule(state),
-                # A played-out game that ends unresolved still carries its trigger:
-                # it counts toward the false-resign rate (the side did not lose).
-                resign=None if (tracker := getattr(state, "resign", None)) is None else tracker.trigger[i],
             ))
         return
     _log_terminal_anomalies(
@@ -1821,7 +1842,6 @@ def finalize_game(
             tablebase_rescore_fen=None if rescore_decision is None else rescore_decision.fen,
             tablebase_rescore_tables=None if rescore_decision is None else rule_aware_rescore_path(state.game),
             syzygy_outcome_mode=_outcome_rule(state),
-            resign=None if resign is None else resign.trigger[i],
         )
 
     if on_game_complete is not None:

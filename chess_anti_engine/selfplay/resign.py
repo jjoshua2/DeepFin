@@ -165,16 +165,18 @@ class ResignTracker:
         self.playthrough[slot] = resign_playthrough_roll(self.game_rng_base, dole_index, self.config.playthrough)
 
     def observe(self, slot: int, *, white: bool, ply: int, plies_played: int, value: float | None,
-                full: bool, tablebase_reach: Callable[[], bool]) -> bool:
+                full: bool, blocked: Callable[[], bool]) -> bool:
         """Account one searched ply of slot ``slot``; True when the game resigns now.
-        ``tablebase_reach`` is asked only when the streak would otherwise trigger."""
+        ``blocked`` is asked only when the streak would otherwise trigger: True when the
+        position is in tablebase reach or already decided by the game's rules, where the
+        game ends by that route and never by resign (no trigger is recorded)."""
         if self.trigger[slot] is not None or value is None or not full:
             return False
         v = float(value)
         side = 1 if white else 0
         self.streak[slot][side] = self.streak[slot][side] + 1 if v <= self.config.threshold else 0
         if (self.streak[slot][side] < self.config.consecutive or int(plies_played) < self.config.min_ply
-                or tablebase_reach()):
+                or blocked()):
             return False
         played_out = bool(self.playthrough[slot])
         self.trigger[slot] = ResignTrigger(ply=int(ply), plies_played=int(plies_played), value=v,

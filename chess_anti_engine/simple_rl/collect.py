@@ -1402,13 +1402,18 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     # Observed in THIS process, from the play_batch state itself (the consumer):
     # the resign rule its tracker holds, and what the finished games did.
     resign_seen: dict[str, Any] = {"tracker_config": None, "resigned": 0, "triggered": 0, "played_out": 0}
+    resign_tracker: list[Any] = [None]
 
     def on_state_ready(state: Any) -> None:
         tracker = getattr(state, "resign", None)
+        resign_tracker[0] = tracker
         resign_seen["tracker_config"] = None if tracker is None else asdict(tracker.config)
 
     def on_game(audit: Any) -> None:
         nonlocal games_done, rows_done
+        # The game's resign trigger, read before its slot is recycled (the provenance
+        # callback runs inside finalize; the next game's start_game resets the slot).
+        trigger = resign_tracker[0].trigger[int(audit.start.slot)] if resign_tracker[0] is not None else None
         samples = pending.pop(int(audit.game_id), [])
         if len(samples) != int(audit.retained_samples):
             raise ValueError("sample callback and provenance disagree on retained rows")
@@ -1438,11 +1443,11 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "tb_policy_rows": sum(1 for s in samples if int(s.ply_index) in tb_plies),
             "cap_reached": bool(audit.cap_reached),
             # Only with resign on, so a collect without it writes the same bytes.
-            **({"resign": _resign_record(audit)} if resign_on else {}),
+            **({"resign": _resign_record(trigger, str(audit.result))} if resign_on else {}),
         })
-        if resign_on and audit.resign is not None:
+        if trigger is not None:
             resign_seen["triggered"] += 1
-            resign_seen["played_out"] += int(bool(audit.resign.played_out))
+            resign_seen["played_out"] += int(bool(trigger.played_out))
             resign_seen["resigned"] += int(audit.resolution == "resign")
         games_done += 1
         rows_done += len(samples)
@@ -1517,18 +1522,16 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     return done
 
 
-def _resign_record(audit: Any) -> dict[str, Any] | None:
+def _resign_record(trigger: Any, result: str) -> dict[str, Any] | None:
     """games.jsonl's ``resign`` entry: the first ply the game met the resign
     condition (None if never), and for a played-out game whether resigning there
     would have been WRONG (the resigning side did not lose; None for a game that
     did resign, whose real end is unknown)."""
     from chess_anti_engine.selfplay.resign import resign_was_wrong
 
-    trigger = audit.resign
     if trigger is None:
         return None
-    return {**trigger.to_json(),
-            "wrong": resign_was_wrong(trigger, str(audit.result)) if trigger.played_out else None}
+    return {**trigger.to_json(), "wrong": resign_was_wrong(trigger, result) if trigger.played_out else None}
 
 
 def _proc_main(spec: ProcSpec) -> None:

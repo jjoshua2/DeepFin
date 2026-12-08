@@ -352,7 +352,9 @@ the game plays on). This is lc0's hard resign with its playthrough measurement
   moves to reach N counted plies, so resigns come later and save fewer plies.
 - **Trigger**: N consecutive counted plies of one side at or below the threshold,
   at least `--resign-min-ply` plies after the start, and the position after the
-  move outside tablebase reach (the strict route ends or labels those games).
+  move outside tablebase reach (the strict route ends or labels those games) and
+  not already decided by the game's rules (e.g. a claimable fifty-move draw on
+  the strict route): such a game ends by that rule and records no trigger.
 - **Effect**: the trigger ply's row is kept and its move played; the game ends a
   loss for that side (`resolution: "resign"` in games.jsonl, plus a `resign` entry
   with the ply, plies played, value, side). Every row of the game is labelled with
@@ -360,7 +362,7 @@ the game plays on). This is lc0's hard resign with its playthrough measurement
 - **Playthrough**: `--resign-playthrough` (default 0.1) of the games that meet the
   condition play on to their real end, rolled per game from (process seed, dole
   index), never from the game's move stream: resign on does not change any game
-  before its resign point, and a resumed collect replays the same decisions. A
+  before its resign point. A
   played-out game's `resign.wrong` says whether resigning would have been wrong
   (the side did not lose; an unresolved game counts as wrong). 1.0 measures
   without ever resigning.
@@ -370,6 +372,13 @@ the game plays on). This is lc0's hard resign with its playthrough measurement
   `warning` (also printed) is set when the interval's upper bound exceeds
   `--resign-false-max` (default 0.05). Each process record also reports the rule
   its play_batch state held (`resign.tracker_config`).
+- **Resume**: the roll is keyed by dole index, so a resumed collect rolls the
+  same playthroughs. A game in flight at a kill is replayed from its journal
+  with its moves forced; with resign on each journaled ply also carries the value
+  its resign check read (`v`), and the replay reads that instead of its own
+  recomputed search, so it reproduces the original streaks and trigger ply. A
+  replay that would resign before its last journaled ply, or end a game before
+  its journal is consumed, is refused.
 - **Fixed per run**: the threshold is pinned in run_config.json and not
   re-calibrated between generations (the old loop had no calibration to port).
 

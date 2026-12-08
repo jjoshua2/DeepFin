@@ -70,7 +70,7 @@ def _tracker(**kw: Any) -> ResignTracker:
 def _ply(t: ResignTracker, value: float, *, white: bool = True, ply: int = 30, played: int = 20,
          full: bool = True, reach: bool = False) -> bool:
     return t.observe(0, white=white, ply=ply, plies_played=played, value=value, full=full,
-                     tablebase_reach=lambda: reach)
+                     blocked=lambda: reach)
 
 
 def test_resign_triggers_exactly_at_the_nth_consecutive_ply_of_the_same_side() -> None:
@@ -130,8 +130,10 @@ def _turn_state(threshold: float = -0.9, consecutive: int = 2, **game_kw: Any) -
                            tb_probe=None, strict_tb=None, tb_adj_roll_arr=np.zeros(1, dtype=np.int8))
 
 
-def _turn(state: SimpleNamespace, value: float, *, full: bool, ply: int) -> None:
-    network_turn._observe_resign(cast(Any, state), state.resign, [0], [value], [full], [(True, ply)])
+def _turn(state: SimpleNamespace, value: float, *, full: bool, ply: int, white: bool = True,
+          forced: dict[str, Any] | None = None) -> None:
+    network_turn._observe_resign(cast(Any, state), state.resign, [0], [value], [full], [(white, ply)],
+                                 None if forced is None else [forced])
 
 
 def test_fast_search_plies_neither_count_nor_reset_on_the_production_turn_path() -> None:
@@ -146,6 +148,17 @@ def test_fast_search_plies_neither_count_nor_reset_on_the_production_turn_path()
     assert state.done_arr[0] == 1
     assert state.resign.trigger[0].ply == 26
     assert state.resign.resigned[0]
+
+
+@pytest.mark.parametrize("white", [True, False])
+def test_the_turn_path_scores_the_side_to_move_of_the_searched_position(white: bool) -> None:
+    """The streak and the loss belong to the side to move BEFORE the move (the side whose root value it is)."""
+    state = _turn_state(consecutive=1)
+    _turn(state, -0.99, full=True, ply=21 - int(white), white=white)
+    trig = state.resign.trigger[0]
+    assert trig is not None
+    assert trig.white is white
+    assert trig.result == ("0-1" if white else "1-0")
 
 
 def test_the_turn_path_skips_a_game_the_move_ended_and_refuses_a_mid_call_change() -> None:
@@ -175,6 +188,70 @@ def test_tablebase_reach_follows_the_route_that_ends_the_game() -> None:
     state.strict_tb = object()  # the strict route adjudicates every eligible game
     state.cboards = [_Board(pieces=5)]
     assert network_turn._in_tablebase_reach(cast(Any, state), 0)
+
+
+def _strict_rule_draw_state(monkeypatch: pytest.MonkeyPatch) -> tuple[SimpleNamespace, Any]:
+    """A strict-route game (claimable rule) whose last move took the halfmove clock from 98 to 99
+    with another non-zeroing move available: drawn under the rule, native board not over, 8 men
+    (no tablebase reach, no probe)."""
+    import chess
+
+    from chess_anti_engine.selfplay import finalize
+    from chess_anti_engine.selfplay.strict_tb import StrictSelfplayTablebase
+
+    board = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w - - 98 80")
+    board.push(chess.Move.from_uci("a1a2"))
+    assert board.halfmove_clock == 99
+    assert board.can_claim_fifty_moves()
+    assert board.outcome() is None
+    state = _turn_state(consecutive=1, draw_rule="claimable", syzygy_outcome_mode="rule50_match_v1")
+    strict: Any = object.__new__(StrictSelfplayTablebase)  # no tables: an 8-man position is never probed
+    strict.tablebase, strict.asset_inventory_sha256 = None, "0" * 64
+    state.strict_tb, state.move_idx_history = strict, [[0]]
+    monkeypatch.setattr(network_turn, "replayed_history_board", lambda _state, _slot: board)
+    monkeypatch.setattr(finalize, "full_history_board", lambda _state, _slot: board.copy(stack=True))
+    return state, finalize
+
+
+def test_a_position_the_rules_decide_is_never_a_resign(monkeypatch: pytest.MonkeyPatch) -> None:
+    state, finalize = _strict_rule_draw_state(monkeypatch)
+    _turn(state, -0.99, full=True, ply=159, white=False)
+    assert state.resign.trigger[0] is None  # no trigger: the strict scan ends it as the rule draw
+    assert not state.done_arr[0]
+    # the finalizer re-checks the full history: a resign in a decided position is refused, never scored
+    state.resign.trigger[0] = ResignTrigger(ply=159, plies_played=159, value=-0.99, white=False, played_out=False)
+    state.resign.resigned[0] = True
+    with pytest.raises(ValueError, match="never a resign"):
+        finalize._resolve_terminal_result(cast(Any, state), 0)
+
+
+def test_a_replayed_ply_takes_its_journaled_resign_value_not_the_recomputed_one() -> None:
+    state = _turn_state(consecutive=2)
+    _turn(state, 0.5, full=True, ply=20, forced={"i": 4, "p": 20, "v": -0.99})   # journaled: counts
+    _turn(state, 0.5, full=True, ply=22, forced={"i": 4, "p": 22, "v": -0.99, "last": True})
+    trig = state.resign.trigger[0]
+    assert trig is not None
+    assert (trig.ply, trig.value) == (22, -0.99)
+    assert state.done_arr[0] == 1
+    state = _turn_state(consecutive=1)
+    _turn(state, -0.99, full=True, ply=20, forced={"i": 4, "p": 20, "v": 0.5})   # journaled: does not
+    assert state.resign.trigger[0] is None
+    with pytest.raises(ValueError, match="has no resign value"):
+        _turn(state, -0.99, full=True, ply=22, forced={"i": 4, "p": 22})
+    with pytest.raises(ValueError, match="before its journal ends"):
+        _turn(state, 0.5, full=True, ply=24, forced={"i": 4, "p": 24, "v": -0.99})
+
+
+def test_a_replayed_game_that_ends_before_its_journal_is_refused() -> None:
+    from chess_anti_engine.selfplay import finalize
+
+    state = SimpleNamespace(forced_prefixes={7: {30: {"p": 30}, 32: {"p": 32}}}, slot_dole_index=[3, 7],
+                            cboards=[_Board(ply=12), _Board(ply=28)])
+    finalize._refuse_an_unreplayed_journal(cast(Any, state), 0)  # not a replayed game
+    with pytest.raises(ValueError, match="2 journaled plies not replayed"):
+        finalize._refuse_an_unreplayed_journal(cast(Any, state), 1)
+    state.forced_prefixes = {}
+    finalize._refuse_an_unreplayed_journal(cast(Any, state), 1)  # its journal was consumed
 
 
 # ---------------------------------------------------------------------------
@@ -227,7 +304,7 @@ def _game(result: str, *, side: str | None, played_out: bool = True, ply: int = 
     if side is not None:
         trig = ResignTrigger(ply=ply, plies_played=ply - start, value=-0.97, white=side == "white",
                              played_out=played_out)
-        resign = collect_mod._resign_record(SimpleNamespace(resign=trig, result=result))
+        resign = collect_mod._resign_record(trig, result)
     return {"result": result, "resolution": "natural" if played_out or side is None else "resign",
             "total_plies": total if played_out or side is None else ply + 1, "start_ply": start, "resign": resign}
 
@@ -252,6 +329,46 @@ def test_false_resign_accounting_on_constructed_games() -> None:
     assert st["plies_played"] == 6 * 70 + 31
     assert st["counts_plies"] == "full_search_only"
 
+
+
+# canonical(asdict(GameProvenance)) of one fixed game, produced by the code before resign (main at 61cae3039).
+_PRE_RESIGN_PROVENANCE = (
+    '{"cap_reached":false,"final_fen":"8/8/8/8/8/5k2/8/4K2R w K - 0 1","game_id":7,"native_result":"1-0",'
+    '"natural_result":"1-0","played_move_indices":[5],"records":[{"has_policy":true,"is_sf_refute_opp":false,'
+    '"move_offset":0,"ply_index":0,"pov_color":true}],"resolution":"natural","resolved_result":"1-0",'
+    '"result":"1-0","retained_samples":1,"start":{"is_selfplay":true,"net_color":true,"opening_moves":[],'
+    '"opening_source":"test","root_fen":"8/8/8/8/8/5k2/8/4K2R w K - 0 1","slot":1,'
+    '"start_fen":"8/8/8/8/8/5k2/8/4K2R w K - 0 1","start_ordinal":0,"start_ply":0},'
+    '"syzygy_outcome_mode":null,"tablebase_policy_abstained_plies":[],"tablebase_policy_applied_plies":[],'
+    '"tablebase_rescore_fen":null,"tablebase_rescore_ply":null,"tablebase_rescore_reason":null,'
+    '"tablebase_rescore_result":null,"tablebase_rescore_tables":null,"tablebase_witness":{'
+    '"asset_identity_scope":"resolved-file-path,size,mtime_ns;not-content-hash",'
+    '"asset_inventory_sha256":"0000000000000000000000000000000000000000000000000000000000000000","dtz":null,'
+    '"final_fen":"8/8/8/8/8/5k2/8/4K2R w K - 0 1","halfmove_clock":1,"max_pieces":6,"mode":"rule50_match_v1",'
+    '"move_offset":1,"moves":["e1g1"],"origin":"NATURAL","result":"1-0",'
+    '"root_fen":"8/8/8/8/8/5k2/8/4K2R w K - 0 1","status":null,"turn":false,"wdl":null},"total_plies":1}'
+)
+
+
+def test_a_pre_resign_provenance_restores_and_digests_as_before() -> None:
+    """GameProvenance's asdict is identity-bearing: core-finite admit restores a banked audit and requires
+    canonical equality (scripts/core_finite_admit.restore_audit), and the identity bench digests every key
+    but ``start`` (scripts/bench_selfplay_identity.py). A field added for resign -- even one defaulting to
+    None -- would refuse every pre-resign audit and move every digest, so the trigger lives on the tracker."""
+    import hashlib
+
+    from scripts.core_finite_admit import restore_audit
+    from scripts.core_finite_collect import canonical
+
+    audit = restore_audit(json.loads(_PRE_RESIGN_PROVENANCE))  # refuses an added or defaulted field
+    value = dataclasses.asdict(audit)
+    assert canonical(value).decode() == _PRE_RESIGN_PROVENANCE
+    assert hashlib.sha256(canonical(value)).hexdigest() == (
+        "f6695a2723ce26a4ea32cdcb95d35c8c5301d0178611bb358c2354b162d16f40")
+    # bench_selfplay_identity.on_game's per-game record, the same bytes as before resign
+    bench = json.dumps({k: value[k] for k in sorted(value) if k != "start"}, sort_keys=True, default=str)
+    assert hashlib.sha256(bench.encode()).hexdigest() == (
+        "00a167ddcb61aa6005da1e49a4336a570fd2c34159e6c60754e2c28e5e30c520")
 
 def test_the_wilson_interval() -> None:
     lo, hi = wilson_interval(0, 100)
@@ -316,14 +433,17 @@ def test_resign_without_per_game_streams_is_refused() -> None:
 
 
 def test_cli_flags_reach_the_collect_settings_and_are_pinned_with_the_off_defaults(tmp_path: Path) -> None:
-    from chess_anti_engine.simple_rl.reference import SETTINGS_ADDED_SINCE
+    from chess_anti_engine.simple_rl.common import COLLECT_SETTINGS_ADDED_SINCE
     from scripts import simple_rl_loop
 
+    # (the added-since tables' agreement with each other is tests/test_simple_rl_union.py's)
     keys = ("resign_threshold", "resign_consecutive", "resign_min_ply", "resign_playthrough", "resign_false_max")
     defaults = {f.name: f.default for f in dataclasses.fields(CollectSettings) if f.name in keys}
     assert defaults == {k: simple_rl_loop.ADDED_SINCE_PINNING[k] for k in keys}
-    assert {k: v for k, v in defaults.items() if k != "resign_false_max"} == {
-        k: SETTINGS_ADDED_SINCE[k] for k in keys if k != "resign_false_max"}
+    assert defaults == {k: COLLECT_SETTINGS_ADDED_SINCE[k] for k in keys}
+    pooled = {k: v for k, v in defaults.items() if k != "resign_false_max"}
+    game_defaults = {f.name: f.default for f in dataclasses.fields(GameConfig) if f.name in pooled}
+    assert game_defaults == pooled
     common = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1"]
     off = simple_rl_loop.collect_settings(simple_rl_loop.parser().parse_args(common))
     assert {k: getattr(off, k) for k in keys} == defaults
@@ -403,7 +523,9 @@ def test_games_end_by_resign_scored_a_loss_with_every_row_labelled_so(runs: dict
         plies = np.asarray(meta["ply_index"])[sel]
         assert plies.max() == r["ply"]  # the trigger ply's row is kept
         labels = np.asarray(rows["wdl_target"])[sel]
-        stm_white = plies % 2 == 0
+        stm_white = plies % 2 == 0  # every opening starts from the initial position (white to move at ply 0)
+        # the recorded side is the side to move of the trigger row itself, not a side read back from the record
+        assert bool(stm_white[plies.argmax()]) == white
         assert (labels[stm_white == white] == 2).all()
         assert (labels[stm_white != white] == 0).all()
         # the trigger value is the row's survivor completed Q (side-to-move POV)
@@ -480,7 +602,9 @@ class _Killed(BaseException):
 
 def test_a_resumed_collect_plays_out_the_same_games(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    settings = _settings(collect_procs=1, rows_per_shard=5, resign_threshold=_HAIR, resign_playthrough=0.5)
+    # (seed 78, 4 slots: the third committed game is killed with a played-out game in flight past its trigger)
+    settings = _settings(games=12, concurrency=4, seed=78, collect_procs=1, rows_per_shard=5,
+                         resign_threshold=_HAIR, resign_playthrough=0.5)
     _, plain = _collect(tmp_path, "plain", settings)
     real = collect_mod.append_jsonl
     seen = [0]
@@ -495,8 +619,19 @@ def test_a_resumed_collect_plays_out_the_same_games(tmp_path: Path, monkeypatch:
         mp.setattr(collect_mod, "append_jsonl", die_on_third)
         with pytest.raises(_Killed):
             _collect(tmp_path, "r", settings)
+    journal = collect_mod._read_journal(tmp_path / "r" / "gen_0001" / "collect" / collect_mod.PROCS_DIR / "00"
+                                        / collect_mod.JOURNAL)
+    assert journal
+    assert all("v" in e for e in journal)  # resign on: every journaled ply carries its resign value
+    last_journaled: dict[int, int] = {}
+    for e in journal:
+        last_journaled[int(e["i"])] = max(int(e["p"]), last_journaled.get(int(e["i"]), -1))
     stats, gen = _collect(tmp_path, "r", settings)
     assert stats["procs_game_resumed"], "the kill kept no game: nothing was resumed"
+    # A game in flight at the kill whose trigger fell inside its journal: the resume REPLAYED that decision.
+    replayed = [g for g in _games(gen) if g["dole_index"] in last_journaled and g["resign"] is not None
+                and g["resign"]["ply"] <= last_journaled[g["dole_index"]]]
+    assert replayed, ("no replayed game triggered inside its journal: the resume did not exercise it", last_journaled)
 
     def key(g: dict[str, Any]) -> tuple[Any, ...]:
         return g["dole_index"], g["game_id"], g["resolution"], json.dumps(g["resign"], sort_keys=True)

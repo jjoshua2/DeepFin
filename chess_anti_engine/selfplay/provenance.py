@@ -10,13 +10,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from .resign import ResignTrigger
     from .state import SelfplayState
     from .strict_tb import TablebaseWitness
 
 TerminalResolution = Literal[
     "natural", "tablebase_adjudication", "sf_adjudication", "sf_default_draw", "unresolved", "resign",
 ]
+# "resign" occurs only with GameConfig.resign_threshold set. The resign trigger itself is NOT a field here:
+# GameProvenance's asdict is an identity-bearing record (core-finite audits are restored and compared to it
+# canonically), so a new field would refuse every audit banked before it. Callers read the trigger from
+# ``SelfplayState.resign.trigger[audit.start.slot]``: the callback runs before the slot is recycled.
 
 @dataclass(frozen=True)
 class GameStartProvenance:
@@ -84,11 +87,6 @@ class GameProvenance:
     # The tablebase outcome rule in force (``GameConfig.syzygy_outcome_mode``,
     # "none" without a tablebase path); None only from a producer predating it.
     syzygy_outcome_mode: str | None = None
-    # Calibrated resign (GameConfig.resign_threshold; None when off or never
-    # met): the first ply the game met the resign condition. ``resolution`` is
-    # "resign" when the game ended there; ``trigger.played_out`` marks a game
-    # that ignored it (playthrough roll) and played to its real end.
-    resign: ResignTrigger | None = None
 
 
 def capture_game_start(

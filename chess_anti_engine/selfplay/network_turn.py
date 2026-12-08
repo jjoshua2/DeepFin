@@ -83,6 +83,7 @@ from chess_anti_engine.selfplay.state import (
 )
 from chess_anti_engine.selfplay.config import GameConfig, SearchConfig
 from chess_anti_engine.selfplay.resign import ResignTracker, resign_config_from_game
+from chess_anti_engine.selfplay.strict_tb import replayed_history_board
 from chess_anti_engine.selfplay.temperature import temperature_for_ply
 from chess_anti_engine.stockfish.wdl import (
     SEARCH_WDL_DRAW_MODES,
@@ -1432,19 +1433,30 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         is_full_py, is_full = [is_full_py[j] for j in keep], is_full[keep]
         sample_weights = [sample_weights[j] for j in keep]
 
-    if forced is not None:
+    resign = getattr(state, "resign", None)  # absent from lightweight state doubles
+    # This ply's journal entries of replayed games, read before they are consumed below.
+    forced_now = [state.forced_entry(i) for i in net_idxs] if forced is not None else None
+    if forced_now is not None:
         # The last journaled ply: the stream continues from the state the
         # original game had after it, exactly.
-        for i, entry in zip(net_idxs, [state.forced_entry(i) for i in net_idxs], strict=True):
+        for i, entry in zip(net_idxs, forced_now, strict=True):
             if entry is not None and entry.get("last"):
                 state.rng_for(i).bit_generator.state = entry["s1"]
     if stream_before is not None:
         assert state.game_journal is not None
         # Journaled BEFORE the moves are applied: a kill loses no applied move.
+        # With resign on, ``v`` is the value this ply's resign check reads
+        # (_observe_resign): a replay reads it back instead of its recomputed
+        # search, so its streaks and trigger are the original game's (and a
+        # replayed ply journals the original's value again, not its own).
+        journal_v = values_list if forced_now is None else [
+            v if e is None or "v" not in e else e["v"] for e, v in zip(forced_now, values_list, strict=True)
+        ]
         state.game_journal([
             {"i": state.slot_dole_index[i], "p": int(state.cboards[i].ply), "m": int(a),
-             "f": bool(f), "s0": stream_before[i], "s1": state.rng_for(i).bit_generator.state}
-            for i, a, f in zip(net_idxs, actions, is_full_py, strict=True) if a is not None
+             "f": bool(f), "s0": stream_before[i], "s1": state.rng_for(i).bit_generator.state,
+             **({"v": v} if resign is not None else {})}
+            for i, a, f, v in zip(net_idxs, actions, is_full_py, journal_v, strict=True) if a is not None
         ])
         for i in net_idxs:
             state.consume_forced_entry(i)
@@ -1452,7 +1464,6 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         for i in net_idxs:
             state.consume_forced_entry(i)
 
-    resign = getattr(state, "resign", None)  # absent from lightweight state doubles
     # (side to move is white, board ply) of each searched position, read BEFORE
     # the appends below push the played move.
     resign_pre_move = (
@@ -1491,7 +1502,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         _attach_root_stats(state, net_idxs, records_before, root_stats_list, actions, budgets)
     if resign is not None:
         assert resign_pre_move is not None
-        _observe_resign(state, resign, net_idxs, values_list, is_full_py, resign_pre_move)
+        _observe_resign(state, resign, net_idxs, values_list, is_full_py, resign_pre_move, forced_now)
 
 
 def _in_tablebase_reach(state: SelfplayState, idx: int) -> bool:
@@ -1509,25 +1520,59 @@ def _in_tablebase_reach(state: SelfplayState, idx: int) -> bool:
     return occ.bit_count() <= int(probe.max_pieces) and int(cb.castling) == 0
 
 
+def _decided_by_rule(state: SelfplayState, idx: int) -> bool:
+    """True when the strict route's own rules already end slot ``idx``'s game at
+    its current position (natural end or a draw under ``draw_rule``, e.g. a
+    claimable fifty-move draw at halfmove 99) though the native board is not over.
+    The manager's strict scan skips done slots, so a resign here would replace
+    that outcome. The native route ends a game only by the native board, whose
+    end already sets ``done_arr`` before the resign check."""
+    strict_tb = getattr(state, "strict_tb", None)
+    if strict_tb is None:
+        return False
+    return strict_tb.resolve_if_decided(
+        replayed_history_board(state, idx), move_offset=len(state.move_idx_history[idx]),
+        draw_rule=state.game.draw_rule,
+    ) is not None
+
+
 def _observe_resign(
     state: SelfplayState, resign: ResignTracker, net_idxs: list[int], values_list: list[float | None],
     is_full_py: list[bool], pre_move: list[tuple[bool, int]],
+    forced: list[dict[str, Any] | None] | None = None,
 ) -> None:
     """Account this turn's searched plies for resignation (selfplay/resign.py)
-    and end every game that resigns now. A game the move just ended is skipped."""
+    and end every game that resigns now. A game the move just ended is skipped,
+    and so is a trigger in tablebase reach or in a position the rules decide.
+
+    ``forced``: this ply's journal entry per game being replayed after a kill
+    (SelfplayState.forced_prefixes). Its journaled value ``v`` replaces the
+    recomputed search value, so the replay takes the original game's decision
+    rather than a new one; a replay that resigns before its last journaled ply
+    disagrees with its journal and is refused."""
     if resign_config_from_game(state.game) != resign.config:
         raise ValueError("resign settings changed inside a play_batch call; they are fixed per call")
     for j, idx in enumerate(net_idxs):
         if state.done_arr[idx]:
             continue
         white, ply = pre_move[j]
-        if not bool(is_full_py[j]) or values_list[j] is None:
-            continue  # fast or unsearched ply: neither counts nor resets (resign.py)
+        if not bool(is_full_py[j]):
+            continue  # fast ply: neither counts nor resets (resign.py)
+        entry = None if forced is None else forced[j]
+        if entry is not None and "v" not in entry:
+            raise ValueError(f"resign is on but the journal of replayed game {entry.get('i')} has no resign value "
+                             f"at ply {ply}: it was written by a collect without resign")
+        value = values_list[j] if entry is None else entry["v"]
+        if value is None:
+            continue  # unsearched ply
         if resign.observe(
             idx, white=white, ply=ply, plies_played=ply - int(state.starting_ply_arr[idx]),
-            value=values_list[j], full=True,
-            tablebase_reach=lambda idx=idx: _in_tablebase_reach(state, idx),
+            value=value, full=True,
+            blocked=lambda idx=idx: _in_tablebase_reach(state, idx) or _decided_by_rule(state, idx),
         ):
+            if entry is not None and not entry.get("last"):
+                raise ValueError(f"replayed game {entry.get('i')} resigned at journaled ply {ply}, before its "
+                                 "journal ends: the journal and the replay disagree")
             state.done_arr[idx] = 1
 
 
