@@ -35,6 +35,7 @@ class RecordingWorker(SearchWorker):
                          gumbel_cfg=GumbelConfig(topk=4, add_noise=False, temperature=0.0))
         self.boards: list[chess.Board] = []
         self.budgets: list[int | None] = []
+        self.root_moves: list[tuple[str, ...]] = []
         self.results: list[SearchResult] = []
         self.started = [threading.Event(), threading.Event()]
         self.returned = [threading.Event(), threading.Event()]
@@ -43,6 +44,7 @@ class RecordingWorker(SearchWorker):
         phase = len(self.boards)
         self.boards.append(board.copy(stack=True))
         self.budgets.append(kwargs.get('max_nodes'))
+        self.root_moves.append(tuple(kwargs.get('root_moves') or ()))
         self.started[phase].set()
         result = super().run(board, **kwargs)
         self.results.append(result)
@@ -90,23 +92,39 @@ def test_mixed_wire_flags_select_ponder_before_post_hit_infinite(line: str) -> N
     'go ponder infinite searchmoves e7e5',
     'go infinite ponder searchmoves e7e5',
 ])
-def test_actual_mixed_go_replays_history_after_early_warm_result(
+def test_actual_mixed_go_ponders_unrestricted_and_replays_history_at_hit(
     position: str, go: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """The go's searchmoves (``e7e5``) name moves of the GUI's position, not
+    of the ponder root before the predicted reply (White to move): the ponder
+    phase searches that root unrestricted and keeps searching until the GUI
+    acts; the real phase after ``ponderhit`` replays the history and searches
+    under the searchmoves. (Handed the searchmoves, the ponder phase matched
+    no root move and returned at once with nothing searched -- the whole
+    ponder wasted.) An early warm result itself is pinned by
+    `test_actual_fen_mixed_go_hands_off_after_declined_root`."""
     worker = RecordingWorker()
     engine = Engine(worker)
     try:
         dispatch_line(engine, position)
         expected = engine._board.copy(stack=True)
         dispatch_line(engine, go)
-        assert worker.returned[0].wait(3), 'invalid pre-reply filter should return the real warm worker'
+        assert worker.started[0].wait(3)
+        assert worker.root_moves[0] == ()
+        assert worker.evaluator.started.wait(3), 'the ponder phase must search'
         thread = engine._search_thread
         assert thread is not None
-        thread.join(0.05)
+        thread.join(0.2)
         assert thread.is_alive()
+        if position == 'position startpos moves e2e4':
+            # The repetition line's ponder root may claim a draw and return
+            # early (an early warm result); the plain one searches on.
+            assert not worker.returned[0].is_set(), 'an unrestricted ponder runs until the GUI acts'
         assert bestmoves(capsys.readouterr().out) == []
         dispatch_line(engine, 'ponderhit')
-        assert worker.started[1].wait(3), 'late ponderhit must start the real phase'
+        assert worker.started[1].wait(3), 'ponderhit must start the real phase'
+        assert worker.returned[0].is_set()
+        assert worker.root_moves[1] == ('e7e5',)
         assert worker.boards[1].fen() == expected.fen()
         assert worker.boards[1].move_stack == expected.move_stack
         assert worker.boards[1].turn == chess.BLACK
@@ -216,15 +234,22 @@ def test_actual_normal_go_modes_keep_current_root(
     'go ponder infinite searchmoves e7e5',
     'go ponder nodes 3 searchmoves e7e5',
 ])
-def test_actual_stop_before_hit_cancels_warm_owner_and_late_hit_is_ignored(
+def test_actual_stop_before_hit_cancels_the_ponder_and_late_hit_is_ignored(
     go: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """The ponder phase searches the pre-reply root unrestricted (the go's
+    searchmoves name the GUI's moves, not that root's) until ``stop``; the
+    ponder miss then answers inside the searchmoves, and a late ponderhit
+    starts nothing."""
     worker = RecordingWorker()
     engine = Engine(worker)
     try:
         dispatch_line(engine, 'position startpos moves e2e4')
         dispatch_line(engine, go)
-        assert worker.returned[0].wait(3)
+        assert worker.started[0].wait(3)
+        assert worker.root_moves[0] == ()
+        assert worker.evaluator.started.wait(3), 'the ponder phase must search'
+        assert not worker.returned[0].is_set()
         assert bestmoves(capsys.readouterr().out) == []
         dispatch_line(engine, 'stop')
         thread = engine._search_thread

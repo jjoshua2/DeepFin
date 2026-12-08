@@ -1,0 +1,204 @@
+"""Two routes that had nothing to answer with.
+
+1. A `go ponder` with a predicted reply searches the position BEFORE that
+   reply. Its phase was handed the go's ``searchmoves`` -- OUR replies, moves
+   of the GUI's position -- which matched no root move there: the phase
+   returned at once with nothing searched, the whole ponder was wasted, and a
+   ``stop`` answered the list's first entry. It now searches unrestricted;
+   the searchmoves restrict the answer (after ``ponderhit``, and the ponder
+   tiers on the reply's subtree).
+2. Root-parallel Gumbel dropped its root eval when an identical position was
+   re-sent, so an unsearched answer's ``root_policy`` tier (#1729) never had
+   one on rpg. It now keeps it, as the other three paths do; a different
+   position still resets.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any
+
+import chess
+import numpy as np
+import pytest
+
+import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.encoding import input_plane_count
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.moves import POLICY_SIZE, move_to_index
+from chess_anti_engine.position import from_fen, startpos
+from chess_anti_engine.uci.engine import Engine
+from chess_anti_engine.uci.protocol import parse_command
+from chess_anti_engine.uci.search import SearchResult, SearchWorker
+from chess_anti_engine.uci.time_manager import Deadline
+from tests.test_uci_compliance_p2 import _go, _Out
+
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
+_PATHS = ["gumbel", "pucv", "pucv_pool", "rpg"]
+
+
+class _Prefers:
+    """A fixed policy (action ids are side-to-move relative): the king's-pawn
+    double push first (e2e4 / e7e5), the queen's-pawn double push second
+    (d2d4 / d7d5), then c2c4 and g1f3 (the rest of the root's top four), then
+    b2b3 -- ranked fifth, outside the search's top-4 root candidates, so no
+    search visits it and only the root prior knows it beats a2a3 --
+    everything else level; a level WDL. For the classic path and the PUCT
+    pools (the async buffer calls)."""
+
+    n_slots = 2
+
+    def __init__(self) -> None:
+        self._logits = np.zeros(POLICY_SIZE, dtype=np.float32)
+        board = chess.Board()
+        for uci, logit in (("e2e4", 13.0), ("d2d4", 12.0), ("c2c4", 11.0), ("g1f3", 10.0), ("b2b3", 6.0)):
+            self._logits[int(move_to_index(chess.Move.from_uci(uci), board))] = logit
+        planes = input_plane_count(GumbelConfig().input_extra_features)
+        self._buffers = [np.zeros((512, planes, 8, 8), np.float32) for _ in range(self.n_slots)]
+
+    def evaluate_encoded(self, x: np.ndarray, relations: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        del relations
+        n = int(np.asarray(x).shape[0])
+        return np.repeat(self._logits[None, :], n, axis=0), np.zeros((n, 3), dtype=np.float32)
+
+    def get_input_buffer(self, bsz: int, slot: int = 0) -> np.ndarray:
+        return self._buffers[slot][:bsz]
+
+    def evaluate_inplace_async(
+        self, bsz: int, *, slot: int = 0, relations: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, None]:
+        pol, wdl = self.evaluate_encoded(self._buffers[slot][:bsz], relations)
+        return pol, wdl, None
+
+
+class _Recording(SearchWorker):
+    """Records each phase's ``root_moves``."""
+
+    def __init__(self, evaluator: _Prefers) -> None:
+        super().__init__(
+            evaluator, device="cpu", chunk_sims=8,
+            gumbel_cfg=GumbelConfig(simulations=8, topk=4, temperature=0.0, add_noise=False),
+        )
+        self.root_moves: list[tuple[str, ...]] = []
+        self.entered = threading.Event()
+
+    def run(self, board: chess.Board, **kwargs: Any) -> SearchResult:
+        self.root_moves.append(tuple(kwargs.get("root_moves") or ()))
+        self.entered.set()
+        return super().run(board, **kwargs)
+
+
+def _worker(path: str) -> _Recording:
+    evaluator = _Prefers()
+    worker = _Recording(evaluator)
+    if path == "pucv":
+        worker.set_use_pucv(True)
+    elif path == "pucv_pool":
+        worker.install_multi_gpu_pucv([evaluator], gather=1)
+    elif path == "rpg":
+        worker.install_root_parallel_gumbel([evaluator], gather=1)
+    return worker
+
+
+@pytest.fixture
+def out(monkeypatch: pytest.MonkeyPatch) -> _Out:
+    capture = _Out()
+    monkeypatch.setattr(engine_module, "sys", SimpleNamespace(stdout=capture, stderr=capture))
+    return capture
+
+
+# --- 1. the ponder phase searches unrestricted ------------------------------
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_a_ponder_with_searchmoves_searches_and_stop_answers_from_its_tree(out: _Out, path: str) -> None:
+    """``position startpos moves e2e4``, ``go ponder searchmoves a7a6 d7d5``:
+    the ponder phase searches the start position with no filter, and after
+    ``stop`` the answer is the ponder tree's pick inside the searchmoves
+    (d7d5, the policy's preference over a7a6) -- not the list's first entry."""
+    worker = _worker(path)
+    engine = Engine(worker)
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        n0 = len(out.lines)
+        engine.dispatch(parse_command("go ponder wtime 60000 btime 60000 searchmoves a7a6 d7d5"))
+        assert worker.entered.wait(5)
+        time.sleep(1.0)
+        engine.dispatch(parse_command("stop"))
+        engine.dispatch(parse_command("isready"))
+        lines = out.lines[n0:]
+    finally:
+        engine.close()
+    assert worker.root_moves[0] == ()
+    assert [ln.split()[1] for ln in lines if ln.startswith("bestmove ")] == ["d7d5"], lines
+    assert any("source=ponder_" in ln for ln in lines), lines
+
+
+@pytest.mark.usefixtures("out")
+def test_a_ponder_with_no_predicted_reply_keeps_its_searchmoves() -> None:
+    """A bare `go ponder` (no predicted reply) searches the GUI's position
+    itself: its searchmoves filter that phase."""
+    worker = _worker("gumbel")
+    engine = Engine(worker)
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        engine.dispatch(parse_command("go ponder wtime 60000 btime 60000 searchmoves a2a3 d2d4"))
+        assert worker.entered.wait(5)
+        engine.dispatch(parse_command("stop"))
+        engine.dispatch(parse_command("isready"))
+    finally:
+        engine.close()
+    assert worker.root_moves[0] == ("a2a3", "d2d4")
+
+
+# --- 2. root-parallel Gumbel keeps an identical root's eval ------------------
+
+
+def test_an_identical_resent_root_keeps_its_eval_on_rpg() -> None:
+    """`advance_root` with no move on the tree's own root: True, the tree
+    dropped (no cross-move reuse on rpg), the root eval kept. A different
+    root, or any move, is still False (the engine resets)."""
+    worker = _worker("rpg")
+    try:
+        worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None), max_nodes=32)
+        policy = worker._root_pol_logits
+        assert policy is not None
+        assert worker.advance_root(from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"), []) is False
+        assert worker.advance_root(startpos(), ["e2e4"]) is False
+        assert worker._root_pol_logits is policy  # neither touched the caches; the engine resets
+        assert worker.advance_root(startpos(), []) is True
+        assert worker._tree is None
+        assert worker._tree_fen == chess.STARTING_FEN
+        assert worker._root_pol_logits is policy
+        assert worker.root_policy_bestmove(chess.Board(), searchmoves=("a2a3", "b2b3")) == "b2b3"
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_an_at_once_answer_on_a_resent_position_is_the_root_policy_tiers(out: _Out, path: str) -> None:
+    """A searched go, the same position re-sent, then ``go wtime 3
+    searchmoves a2a3 b2b3``: neither move was searched (b2b3 ranks outside
+    the top-4 root candidates), so only the cached root prior can prefer
+    b2b3 -- the answer is that tier's (`source=root_policy`), on every path,
+    rpg included. A different position sent next has no eval to read."""
+    engine = Engine(_worker(path))
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        _go(engine, "go nodes 32")
+        engine.dispatch(parse_command("position startpos"))
+        n0 = len(out.lines)
+        _go(engine, "go wtime 3 btime 3 searchmoves a2a3 b2b3")
+        engine.dispatch(parse_command("isready"))
+        lines = out.lines[n0:]
+        assert [ln.split()[1] for ln in lines if ln.startswith("bestmove ")] == ["b2b3"], lines
+        assert any("source=root_policy" in ln for ln in lines), lines
+        engine.dispatch(parse_command("position startpos moves g1f3"))
+        n1 = len(out.lines)
+        _go(engine, "go wtime 3 btime 3 searchmoves a7a6 d7d5")
+        engine.dispatch(parse_command("isready"))
+        assert not any("source=root_policy" in ln for ln in out.lines[n1:]), out.lines[n1:]
+    finally:
+        engine.close()

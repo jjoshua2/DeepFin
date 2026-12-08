@@ -2831,7 +2831,9 @@ class SearchWorker:
         Returns True if the whole walk succeeded (tree reusable), False if any
         step fell off the expanded tree, or the new root is unexpanded or carries
         a solved status its children do not re-derive (``_reroot_refusal``);
-        the caller must then call ``reset_tree``.
+        the caller must then call ``reset_tree``. Root-parallel Gumbel keeps no
+        tree across moves: False, except True for an identical position
+        re-sent (no move), with the tree dropped and the root eval kept.
 
         Rerooting in place only repoints ``self._root_id`` — the discarded
         sibling subtrees stay in the arena, so the footprint climbs across a
@@ -2843,6 +2845,20 @@ class SearchWorker:
         if self._rpg_pool is not None:
   # Root-parallel Gumbel v1: no cross-move tree reuse — fresh per-candidate
   # arenas each move (design §2 "Tree reuse across moves", v1 scope).
+  # An identical position re-sent (no move; the engine has matched its FEN
+  # and history) keeps its root eval, as the other paths' no-move reuse
+  # does: an unsearched answer's `root_policy` tier reads it (#1729). The
+  # tree is still dropped, so the next search builds fresh arenas.
+            if not moves and self._tree_fen is not None and self._tree_fen == root.fen():
+                kept = (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
+                        self._root_wdl_tb_probed)
+                fen = self._tree_fen
+                self.reset_tree()
+                self._tree_fen = fen
+                if kept[2] == fen:
+                    (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
+                     self._root_wdl_tb_probed) = kept
+                return True
             return False
         if self._tree is None or self._root_id is None or self._root_id < 0:
             return False

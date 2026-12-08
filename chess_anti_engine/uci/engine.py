@@ -4218,8 +4218,20 @@ class Engine:
         # now, before ponderhit's handoff clears it.
         popped_at_start = self._popped_ponder_move if limits.ponder else None
   # Ponder search: no deadline yet; runs until ponderhit or stop.
+  # A ponder phase one ply short of the GUI's position (a predicted reply was
+  # popped) searches the position BEFORE that reply, whose moves are the
+  # opponent's. The go's searchmoves name OUR replies (moves of the GUI's
+  # position) and filter nothing there: handed them, the phase matched no
+  # root move, returned at once with nothing searched, and the whole ponder
+  # was wasted. It searches unrestricted; the searchmoves restrict the
+  # answer -- the phase after ponderhit, and the ponder tiers on the reply's
+  # subtree. A ponder with no predicted reply searches the GUI's position
+  # itself, under its searchmoves.
+        phase_limits = (replace(limits, searchmoves=())
+                        if limits.ponder and popped_at_start is not None and limits.searchmoves
+                        else limits)
         result = self._run_one_phase(
-            limits, is_ponder=limits.ponder, board=board, clock_started_at=go_received_at,
+            phase_limits, is_ponder=limits.ponder, board=board, clock_started_at=go_received_at,
             gen=gen, root=root,
         )
   # The worker can return before the GUI does. A mated root, a tablebase
