@@ -522,22 +522,29 @@ def test_evaluate_plays_the_average_of_both_generations(tmp_path: Path, monkeypa
 # a kill mid-phase after a snapshot: the running average is restored with the rest of the phase
 # ---------------------------------------------------------------------------------------------------------------
 
+@pytest.mark.parametrize("mode", ["tail", "ema"])
 def test_a_phase_killed_after_a_snapshot_resumes_to_the_straight_average(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """A kill right after a mid-phase snapshot, resumed, ends equal to the straight run: raw weights and the average.
+    ``tail``: the running sum and count are restored. ``ema``: the accumulator AND its update count -- without the count
+    the resumed phase would divide by 1 - d^(updates since the resume) instead of 1 - d^(all updates), scaling every
+    averaged weight up."""
     from chess_anti_engine.simple_rl import learn as learn_mod
     from scripts import simple_rl_loop
     from tests.test_simple_rl_resume import Killed, _setup
     from tests.test_simple_rl_snapshots_arms import _argv, _same, _train, _weights
 
     openings, model_config = _setup(tmp_path, monkeypatch)
-    flag = ("--weight-average", "tail", "--weight-average-tail-start", "0.25")
+    flag = (("--weight-average", "tail", "--weight-average-tail-start", "0.25") if mode == "tail"
+            else ("--weight-average", "ema", "--weight-average-decay", "0.9"))
     straight = tmp_path / "straight"
     assert simple_rl_loop.main(_argv(straight, openings, model_config, *flag)) == 0
     summary = json.loads((_train(straight) / "metrics.json").read_text())["summary"]
     n = summary["updates"]
     assert n >= 4
-    k1 = wavg.tail_first_update(0.25, n) + 1  # a snapshot INSIDE the tail: the running sum must be restored
-    assert k1 < n
+    # tail: a snapshot INSIDE the tail, so the running sum must be restored. ema: mid-phase.
+    k1 = wavg.tail_first_update(0.25, n) + 1 if mode == "tail" else n // 2
+    assert 1 < k1 < n
     argv = _argv(tmp_path / "killed", openings, model_config, *flag, "--snapshot-updates", str(k1))
     real = learn_mod.write_snapshot
 
@@ -552,13 +559,40 @@ def test_a_phase_killed_after_a_snapshot_resumes_to_the_straight_average(
     train = _train(tmp_path / "killed")
     snap = json.loads((train / "snapshots" / f"step_{k1}" / "metrics.json").read_text())["weight_average"]
     assert snap["steps_seen"] == k1
-    assert snap["points"] == 2
+    assert snap["points"] == (2 if mode == "tail" else k1)
+    if mode == "ema":
+        assert snap["total_updates"] == k1
+        assert summary["weight_average"]["total_updates"] == n
     assert simple_rl_loop.main(argv) == 0
     resumed = json.loads((train / "metrics.json").read_text())["summary"]
     assert resumed["resumed_from_snapshot"] == k1
     assert _same(_weights(train / "model.pt"), _weights(_train(straight) / "model.pt"))
     assert _same(_weights(train / wavg.AVERAGE_MODEL_FILE), _weights(_train(straight) / wavg.AVERAGE_MODEL_FILE))
     assert resumed["weight_average"]["points"] == summary["weight_average"]["points"]
+    if mode == "ema":
+        assert resumed["weight_average"]["total_updates"] == n
+        assert resumed["weight_average"]["bias_correction"] == summary["weight_average"]["bias_correction"]
+
+
+def test_an_ema_snapshot_state_from_before_the_bias_correction_is_refused_with_its_cause() -> None:
+    """A mid-phase ema snapshot written by the pre-correction code has no update count: a stated refusal, not a bare
+    KeyError, and nothing is restored."""
+    m = _Pair()
+    a = wavg.WeightAverage(m, mode="ema", updates=4, decay=0.9)
+    for i in range(2):
+        _set(m, i)
+        a.update()
+    old = {k: v for k, v in a.state().items() if k != "total"}
+    fresh = wavg.WeightAverage(m, mode="ema", updates=4, decay=0.9)
+    with pytest.raises(RuntimeError, match="written before the ema bias correction"):
+        fresh.restore(old)
+    assert (fresh.steps, fresh.points, fresh.total) == (0, 0, 0)
+    assert all(not bool(acc.any()) for acc in fresh.acc)
+    fresh.restore(a.state())  # the same state with its count resumes
+    assert (fresh.steps, fresh.points, fresh.total) == (2, 2, 2)
+    tail = wavg.WeightAverage(m, mode="tail", updates=4)
+    tail.update()
+    wavg.WeightAverage(m, mode="tail", updates=4).restore(tail.state())  # tail states never carried a count
 
 
 # ---------------------------------------------------------------------------------------------------------------
