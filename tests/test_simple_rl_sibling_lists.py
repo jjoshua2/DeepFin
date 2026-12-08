@@ -483,6 +483,9 @@ def _key_1501(*, settings: TrainSettings, generation: int, init_checkpoint: Path
     assert keyed.pop("mirror_rule") == "all"   # that code had no mirror_rule: it mirrored every row
     assert keyed.pop("pack_window") is False   # nor pack_window: it held every window unpacked
     assert keyed.pop("value_head_lr_mult") == 1.0   # nor value_head_lr_mult: it stepped the value head unscaled
+    assert keyed.pop("weight_average") == "off"   # nor weight averaging
+    assert keyed.pop("weight_average_tail_start") == 0.0
+    assert keyed.pop("weight_average_decay") == 0.99
     for k, default in _NEUTRAL_1501.items():
         if keyed[k] == default:
             del keyed[k]

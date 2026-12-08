@@ -112,7 +112,9 @@ The opening cursor lives in the collect manifests, so it rewinds with them.
                              (while unsealed also plan.json and procs/<k>/: see Collect processes)
   gen_NNNN/train/            model.pt (Trainer checkpoint: weights, optimizer, arch),
                              presented.npz (rows this phase presented), metrics.json, manifest.json,
-                             snapshots/step_<k>/ (with --snapshot-updates; see Train snapshots)
+                             snapshots/step_<k>/ (with --snapshot-updates; see Train snapshots),
+                             model_avg.pt (+ weight_average_state.pt for ema) with --weight-average:
+                             the weights the next collect and the arena play
   gen_NNNN/eval/             arena_vs_previous.{jsonl,pgn,log}, arena_vs_reference.*, manifest.json
 ```
 
@@ -1306,6 +1308,131 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
     changing it needs `--allow-config-change`. It enters the snapshot resume key
     only when it is not 1, so existing keys are unchanged. Cost: one copy of the
     head, about 4 MB at `s256x8`, and a few elementwise operations per update.
+
+- **`--weight-average {off,tail,ema}`** (default off): the averaged weights play, the
+  raw weights train. Code: `chess_anti_engine/simple_rl/weight_average.py`; tests:
+  `tests/test_simple_rl_weight_average.py`.
+  - **What it does.** A step post-hook on the trainer's optimizer updates a float64
+    average of the weights after every optimizer update. It only reads the weights,
+    so it works unchanged under every `--optimizer` (NAdamW, Muon, Aurora, SOAP).
+    It is registered after the `--value-head-lr-mult` hooks, so it reads the
+    weights those hooks left.
+    - `tail`: the uniform mean of the weights after updates `ceil(F × planned)` (at
+      least 1) through the phase's last update, the final included, with
+      F = `--weight-average-tail-start` (default 0, in [0, 1)). At the default it
+      averages every update of the phase uniformly. It starts again
+      every phase.
+    - `ema`: an accumulator `m ← D·m + (1 − D)·w` after every update, with
+      D = `--weight-average-decay` (default 0.99, in (0, 1)). The accumulator starts
+      at zero when the EMA begins, and the published average is `m / (1 − Dⁿ)`, where
+      n counts the updates since the EMA began (Adam's bias correction).
+      - So the average weights only post-step weights. An EMA started from the
+        phase-start weights would keep Dⁿ of them: 27.7 % at D = 0.996 over 320
+        updates, which in a from-scratch run is random init. The record's
+        `start_share` is 0.
+      - A phase continues the previous phase's uncorrected accumulator and its
+        update count (`weight_average_state.pt`, float64, checked against its seal).
+        A carried average is therefore exactly the exponential average over every
+        update since the EMA began.
+      - The EMA begins afresh when the previous phase did not run `ema` (generation
+        1, or a mid-run switch).
+      - A carried state made under another decay is refused. If the run adopted the
+        decay change through `--allow-config-change` (`run_config.json` records it),
+        the EMA restarts, and the record's `restarted_from` names the state it
+        dropped.
+      - A state written before the bias correction is refused, not continued.
+    - Every floating-point parameter and buffer is averaged, tied tensors once (by
+      storage); non-float buffers take the final value. A model with batch-norm-style
+      running statistics is refused: there is no recalibration, and the loop's nets
+      have none (checked on the tiny and `s256x8` configs).
+    - Each knob is refused when its mode would ignore it.
+  - **Files.** `train/model.pt` is unchanged: the raw final weights with their
+    optimizer state, which the next generation's training restores. The average is
+    `train/model_avg.pt`, weights and `arch` only, the snapshot format, so
+    `scripts/arena_standard.py --candidate .../model_avg.pt` and the collect load it.
+    `ema` also writes `train/weight_average_state.pt`.
+  - **Who reads which file.** One resolver, `weight_average.playing_output` (the
+    loop's `playing_model`), names a generation's playing weights. It reads the
+    generation's sealed train manifest: `model_avg.pt` when that phase averaged,
+    else `model.pt` (generation 0: its init model). The decision comes from the
+    record, not the current flags. The next generation's collect, both arena
+    matches (candidate and previous) and the `playing_weights` path the train stage
+    prints all use it. Training uses `sealed_model`, which always names the raw
+    `model.pt`.
+  - **Lineage.** `verify_stage` refuses a sealed stage that read the other file. The
+    collect's `checkpoint` and the arena's `candidate` / `previous` must be the
+    producing generation's playing weights. A train stage's `init_checkpoint` /
+    `prev_trainer_checkpoint` must be the raw `model.pt`. An input whose producer is
+    not sealed in this run is not judged, for example a retarget or union output's
+    upstream.
+  - **How to read that it took effect.** With averaging on, the train summary, the
+    manifest's `config.realised` and each snapshot's `metrics.json` carry
+    `weight_average`:
+    - `mode` and its parameter;
+    - `points`, `first_update` and `last_update`, counted by the hook itself, and
+      `steps_seen`. Under the exact-once schedule the phase refuses to seal unless
+      `steps_seen` equals the planned updates;
+    - `sha256` of `model_avg.pt`;
+    - `heldout_raw` and `heldout_average`: held-out policy CE and value NLL of both
+      weights. The average is read back through the arena's checkpoint loader;
+    - `l2_raw_to_average` and `raw_l2_norm`;
+    - for `ema`, `initialised_from` (`zero_bias_corrected` or `carried_state`),
+      `carried_from` / `restarted_from`, `total_updates` (updates since the EMA
+      began), `bias_correction` (1 − Dⁿ), `start_share` (0) and `effective_points`
+      (Kish's effective sample size of the average's weights).
+
+    The manifest seals `model_avg` (and `weight_average_state`) as outputs, and the
+    carried state as the input `weight_average_carried`. A collect's manifest input
+    `checkpoint` holds the sha256 of the file it played.
+  - **Off is unchanged.** With averaging off nothing is attached, no file is
+    written, and the three settings are left out of the manifest and the resume
+    key.
+    - Two train phases (fresh, then `--optimizer-state continue`) on the test
+      generations, one CPU thread, main 8b899af against this branch: every tensor and
+      field of `model.pt` is equal, `presented.npz` is byte-identical, and so are
+      `metrics.json` and the manifest. Wall clocks, git identity, paths and the
+      sha256 of `.pt` files are set aside. `torch.save` bytes differ between
+      processes even on main, so a cross-process sha256 cannot show this.
+    - With `tail` or `ema` on, the same comparison holds once the added keys and
+      files are removed.
+    - Within one process, the test compares sha256 directly: the off and on runs'
+      `model.pt` and `presented.npz` are byte-identical.
+  - **Which net the tripwires read.** The train stage's held-out readings
+    (`heldout_before` / `heldout_after`) and the eval stage's `policy_entropy`
+    tripwire, which reads `heldout_after`, are the raw weights'. The tripwire guards
+    training itself (a policy collapsing under the optimizer), and the raw weights
+    are what the next phase continues from. The average is a smoothing of those
+    weights and cannot collapse unless they do. The playing weights' own reading is
+    `weight_average.heldout_average`, beside it. `scripts/rl_audit_score.py`'s
+    `snapshot_candidates` likewise scores only raw snapshots and the raw final
+    `model.pt`; it is a research tool, deliberately untouched here, so a dose choice
+    made with it does not see the weights that play.
+  - Pinned in `run_config.json`. A run pinned before the flags resumes at off.
+    Changing them needs `--allow-config-change` and applies from the next train
+    stage. The generation it trains plays its average; earlier generations keep
+    playing what their records say. A snapshot resume restores the running average.
+    The resume key changes only with averaging on (and, for `ema`, with the carried
+    state's sha256).
+  - **Why not the Trainer's SWA.** `Trainer` has an `AveragedModel` behind
+    `swa_start` (the simple loop passes −1). It does not give these semantics: its
+    window is counted in global steps, not as a fraction of a phase, and never
+    resets; it has no EMA mode or carry; it keeps its average inside the trainer
+    checkpoint, which would change `model.pt` and the restore; and it averages in
+    float32, parameters only.
+  - **Cost.** One float64 copy of the weights on the training device (128 MB at
+    `s256x8`'s 16.0 M parameters), plus the same on the CPU in each snapshot's resume
+    state. `ema` also writes it to `weight_average_state.pt`. Per update, `tail` does
+    one in-place add per tensor and `ema` a multiply and an add, over 271 tensors at
+    `s256x8`. Measured on CPU (2 threads), not on GPU:
+    - `s256x8`: 17 ms (`tail`) and 24 ms (`ema`) per update;
+    - the 3.3 M-parameter test net at batch 8: a train step of 25.3 ms became 27.0 ms
+      (`tail`) and 30.0 ms (`ema`).
+
+    The work is memory-bound: about 20 bytes per parameter per update for `tail` and
+    36 for `ema`, so 0.3–0.6 GB at `s256x8`. On a GPU with about 1.8 TB/s that is
+    roughly 0.2–0.35 ms, plus 271–542 small asynchronous kernel launches.
+    `torch._foreach_*` gives no saving here, because the mixed float64/float32 lists
+    take its per-tensor path; it measured the same on CPU.
 
 - **Row loading is streamed into preallocated arrays.** `load_window` loads only the
   keys the loss and the configured target source read (`TRAIN_KEYS` plus

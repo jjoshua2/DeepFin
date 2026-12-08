@@ -15,6 +15,11 @@ the derived presentation ledger, the probe set (when generation 1's train or
 collect is unsealed), and the duplicate-sketch / openings-seen files from the
 first unsealed collect on. The opening cursor lives in the collect manifests,
 so it rewinds with them.
+
+``verify_stage`` also checks which weights each stage consumed (``weight_role_errors``):
+a collect and an arena play a generation's PLAYING weights (``model_avg.pt`` when its
+train stage averaged, else ``model.pt``), a train stage restores the previous
+generation's RAW ``model.pt``. A stage that read the other file is refused.
 """
 from __future__ import annotations
 
@@ -28,6 +33,7 @@ from typing import Any
 from chess_anti_engine.simple_rl.common import (
     MANIFEST, SHA_CACHE, read_manifest, sha256_tree, stat_stamp, write_json_atomic,
 )
+from chess_anti_engine.simple_rl.weight_average import AVERAGE_MODEL_FILE, recorded_shas
 
 STAGE_ORDER = ("collect", "train", "eval")
 # Inputs outside the run dir that are part of the lineage (the split's files).
@@ -155,6 +161,48 @@ def verify_stage(run_dir: Path, generation: int, stage: str, *, cache: _ShaCache
         raise SystemExit(f"gen {generation} {stage}: sealed inputs no longer match their upstream "
                          f"({'; '.join(bad)}). An upstream stage was redone after this one was sealed; "
                          "redo from that stage with --redo-downstream")
+    wrong = weight_role_errors(run_dir, generation, stage, manifest)
+    if wrong:
+        raise SystemExit(f"gen {generation} {stage}: consumed the wrong weights ({'; '.join(wrong)}). Redo this stage "
+                         "with --redo --redo-downstream")
+
+
+# (stage, input name) -> (generation offset of the weights it reads, role). "play": the generation's playing weights
+# (its average when its train stage averaged); "raw": its raw model.pt, which training restores.
+WEIGHT_ROLES: dict[tuple[str, str], tuple[int, str]] = {
+    ("collect", "checkpoint"): (-1, "play"),
+    ("train", "init_checkpoint"): (-1, "raw"),
+    ("train", "prev_trainer_checkpoint"): (-1, "raw"),
+    ("eval", "candidate"): (0, "play"),
+    ("eval", "previous"): (-1, "play"),
+}
+
+
+def weight_role_errors(run_dir: Path, generation: int, stage: str, manifest: dict[str, Any]) -> list[str]:
+    """Each weights input of a sealed stage whose sha256 is not the file its role names, judged by the sealed record
+    of the generation that produced it (``weight_average.recorded_shas``). An input whose producer is not sealed in
+    this run (a retarget / union output's upstream lives in another run) is not judged here."""
+    out = []
+    for (s, name), (offset, role) in WEIGHT_ROLES.items():
+        ref = manifest.get("inputs", {}).get(name)
+        if s != stage or not isinstance(ref, dict) or "sha256" not in ref or int(generation) + offset < 0:
+            continue
+        src = int(generation) + offset
+        shas = recorded_shas(run_dir, src)
+        if shas is None:
+            continue
+        want_role = "average" if role == "play" and "average" in shas else "raw"
+        if ref["sha256"] == shas[want_role]:
+            continue
+        got = next((r for r, sha in shas.items() if sha == ref["sha256"]), None)
+        want = AVERAGE_MODEL_FILE if want_role == "average" else "model.pt"
+        what = {"average": f"generation {src}'s {AVERAGE_MODEL_FILE}", "raw": f"generation {src}'s raw model.pt",
+                None: "neither of its sealed files"}[got]
+        why = ("it averaged, so its average plays" if want_role == "average" else
+               "training restores the raw weights" if role == "raw" else "it did not average, so model.pt plays")
+        out.append(f"{name} {str(ref['sha256'])[:12]} is {what}; generation {src}'s {role} weights are {want} "
+                   f"{shas[want_role][:12]} ({why})")
+    return out
 
 
 def verify_before(run_dir: Path, generation: int, stage: str, *, inclusive: bool) -> None:
