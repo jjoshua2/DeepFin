@@ -22,6 +22,16 @@ retained value and policy rows, including unique games per GPU-hour and censored
 games. Compare checkpoint at the largest completed equal-time horizon; do not
 select a generation after seeing match scores.
 
+Match effective training batch size **and** accumulation (the mixed policy
+arm requires one accumulation step). A historical pure control that used
+a different setup is not a matched control. The old pure collector runs
+cheap Stockfish label queries even when their loss weights are zero; this
+mixed arm skips that unused background label work. During any later approved
+preflight, measure label query counts and queue wait separately from CPU
+opponent time, and report the difference. An equal-GPU-time win would still
+support the complete recipe. Isolating the effect of opponent positions
+requires matched label scheduling or evidence that the overhead is negligible.
+
 ## Implementation
 
 The finite collector routes the CPU seat through the existing curriculum
