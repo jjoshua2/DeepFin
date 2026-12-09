@@ -75,8 +75,8 @@ A resolved gain smaller than +40 (e.g. [+5, +35]) reads OUTSIDE GAIN: a resolved
 | 9 | [-60, -5] | [-50, +10] | NO OUTSIDE GAIN | NO OUTSIDE GAIN | DOES NOT TRANSFER |
 | 10 | [-15, +45] | [+10, +60] | NOT RESOLVED | OUTSIDE GAIN | NOT RESOLVED |
 
-A depth whose trio cells are incomplete, or whose cell is SATURATED by the anchor's rule (score < 0.10 or > 0.90),
-gets no word, and the combined line reads NO WORD.
+A depth gets no word if either VA21 or VA26 lacks all 800 pairs or is SATURATED by the anchor's rule.
+The combined line then reads NO WORD. The D26 comparison has its own coverage requirement.
 
 ### What each outcome means (pre-stated)
 
@@ -96,7 +96,7 @@ gets no word, and the combined line reads NO WORD.
 
 **D26 − VA26 through Stockfish**, with arm D's words applied to the two intervals: WORSE / STRONGER / DEPTH TRADE /
 DEEPER-ONLY / NO GAIN / NOT RESOLVED, clauses and margins exactly as `d_rule.py rule`. `ladder2_rule.py` carries the
-clauses as `d_words`; `ladder2_rule.py dcheck` shows they agree with `d_rule.rule` on 4,761 interval pairs (0
+clauses as `d_words`. Running `ladder2_rule.py dcheck <bank>` shows they agree with `d_rule.rule` on 4,761 interval pairs (0
 disagreements). It is reported with its own word. Arm D's verdict (STRONGER, by direct matches) stays as registered.
 
 ## Design
@@ -144,9 +144,10 @@ detached worktree), exactly as `run_anchor.sh`, `anchor_D.sh` and `anchor_Q.sh` 
   pick depth (1 + skill level) may not complete within 4,096 nodes; then Stockfish picks at its last completed depth.
   The setting is still fixed and the same for every net.
 
-The 256-sim rung differs from the 100-sim rung, so a net's Elo at 256 and at 100 are against different opponents.
-Differences **between nets** at one depth, and the between-net depth-gain statistic (a256 − b256) − (a100 − b100),
-are rung-free. Each net's own depth gain is reported bridged (below), and is wide.
+Within each depth, the nets face the same Stockfish setting. If calibration selects a different rung at 256 sims,
+the contrast (a256 − b256) − (a100 − b100) changes both search depth and opponent strength. A shared rating offset
+cancels within each depth, while net-by-opponent interactions can still change the contrast. The deciding reading
+compares nets within each depth.
 
 ### Openings: a new pre-registered sample from the same book
 
@@ -189,11 +190,12 @@ would need about 1,000–1,230 pairs.
 - **per-chunk estimates** of VA26 − VA21 and D26 − VA26 at each depth (8 chunks of 100 pairs), with **Cochran's Q
   test for chunk heterogeneity**. The morning and afternoon cells split strongly by chunk (D26 − VA26 at 256: +107.8 on
   c0, −10.6 on c1). There the chunks were fixed strides of the book; here they are random subsets played at different
-  times, so heterogeneity would point at drift across the run rather than at the openings;
-- the between-net **depth-gain statistics** (VA26 vs VA21, D26 vs VA26, D26 vs VA21), rung-free;
+  times. Heterogeneity can reflect drift during the run or differences among the sampled openings;
+- the **between-net contrasts across depths** (VA26 vs VA21, D26 vs VA26, D26 vs VA21). If both depths use e1600,
+  this compares depth gains directly. With different rungs, the report labels it a contrast across depths and opponents;
 - **each net's own depth gain**: if the 256 rung is e1600 (fallback), directly; otherwise bridged by an offset
   Elo(VA26 vs e1600 at 256, arm D's banked 400 games) − Elo(VA26 vs the 256 rung, the 40-game calibration cell). This
-  is labelled bridged and is wide (about ±120 on 40 calibration games);
+  assumes the VA26 offset applies to that net and has wide sampling uncertainty (about ±120 on 40 calibration games);
 - second tier, on pairs [0, 400): VA30 − VA26, VA30 − VA21, Q26 − VA26, Q26 − D26, VA26 − V16, VA21 − V16;
 - V16 at 100 sims vs e1600 on the new sample beside the morning ladder's 400 games on main200 (same net, rung and
   sims: the opening-sample shift).
@@ -213,9 +215,9 @@ would need about 1,000–1,230 pairs.
 
 | file | sha256 | role |
 |---|---|---|
-| `run_ladder2.sh` | `c23d9857fb2a08e3dd5b72285ed9c52ac0c222041221f4fc52b30088ea725f0a` | driver (pins `check_ladder2_ready.sh`) |
-| `check_ladder2_ready.sh` | `aab16c95a6cb6d6ec98a078c3265b4e929d1ac1b1ec56844ffef8d11d4f51f4b` | readiness (`REC_PR=1877`) |
-| `ladder2_rule.py` | `221497f0bf9e5e8cc3b6c32f81169b20cf15db66cc08140dda9f5a15a124289a` | nets, rungs, openings, calibration rule, plan, words, report |
+| `run_ladder2.sh` | `0af351cff194d97e3ffee4d7c170125253acdd2320df9fb511cce325768b0331` | driver (pins `check_ladder2_ready.sh`) |
+| `check_ladder2_ready.sh` | `4a8a7396a80e925a3babac1840e6e83afbb80b577941f3388afca45b9c92755c` | readiness (`REC_PR=1877`) |
+| `ladder2_rule.py` | `50f62394bddaf0b2b08cc6f44446b428a9109d5ce2d19685a667d2f9c071dd08` | nets, rungs, openings, calibration rule, plan, words, report |
 | `anchor_rule.py`, `d_rule.py` | `e0eb86a7…`, `e34c8f90…` | unchanged, imported |
 
 **The command** (the coordinator runs it once run 2 has ended; never started automatically):
@@ -302,5 +304,5 @@ passed.
 - One loop seed per arm; the limiter's randomness; nominal labels (Caveats).
 - The 256-sim rung is chosen on VA26's own calibration games (other openings, other games). It sets the scale; the
   deciding statistic is a difference on the main sample, so the choice does not bias it.
-- Each net's depth gain needs a bridge across rungs and is reported, not read.
+- If the depths use different rungs, between-depth diagnostics can reflect net-by-opponent interactions.
 - Ladder 2 runs after run 2; nothing else changes the nets it plays (all sealed).
