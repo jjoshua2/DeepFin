@@ -5,7 +5,7 @@ import hashlib
 from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import chess
 import numpy as np
@@ -71,7 +71,7 @@ def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path:
 
     def play(indices: list[int]):
         audited: list[Any] = []
-        active = [i for i in indices]
+        active = list(indices)
         rows, _ = play_batch(
             tiny_model(), device="cpu", rng=np.random.default_rng(5), stockfish=pool,
             games=min(2, len(active)), target_games=len(active),
@@ -85,7 +85,8 @@ def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path:
     assert [(games[i].start.is_selfplay, games[i].start.net_color) for i in range(4)] == [
         (True, chess.WHITE), (True, chess.BLACK), (False, chess.WHITE), (False, chess.BLACK),
     ]
-    assert pool.calls and all(nodes == 8 and fresh for _, nodes, fresh in pool.calls)
+    assert pool.calls
+    assert all(nodes == 8 and fresh for _, nodes, fresh in pool.calls)
     assert len(pool.calls) == sum(sum(not r.has_policy for r in rows[games[i].game_id]) for i in (2, 3))
     for i in (2, 3):
         net_color = games[i].start.net_color
@@ -93,6 +94,7 @@ def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path:
         assert any(r.has_policy for r in samples)
         assert any(not r.has_policy for r in samples)
         for row in samples:
+            assert row.ply_index is not None
             assert bool(row.has_policy) == ((row.ply_index % 2 == 0) == net_color)
             if not row.has_policy:
                 assert not np.any(row.policy_target)
@@ -112,12 +114,12 @@ def test_mixed_row_retains_outcome_from_its_own_side(color: bool, expected: int)
     from chess_anti_engine.moves import POLICY_SIZE
     from chess_anti_engine.selfplay.config import GameConfig
     from chess_anti_engine.selfplay.finalize import _build_sf_refute_opp_sample
-    from chess_anti_engine.selfplay.state import _NetRecord
+    from chess_anti_engine.selfplay.state import SelfplayState, _NetRecord
 
     neutral = np.array([0.0, 1.0, 0.0], dtype=np.float32)
     rec = _NetRecord(np.zeros((146, 8, 8), dtype=np.float32), np.zeros(POLICY_SIZE, dtype=np.float32),
                      neutral, neutral, color, 10, False, 1.0, 1.0, 1.0)
-    sample = _build_sf_refute_opp_sample(SimpleNamespace(game=GameConfig()), rec,
+    sample = _build_sf_refute_opp_sample(cast(SelfplayState, SimpleNamespace(game=GameConfig())), rec,
                                          result="1-0", game_id=1, is_selfplay_slot=False)
     assert sample.wdl_target == expected
     assert not sample.has_policy

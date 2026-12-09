@@ -23,7 +23,7 @@ import threading
 from collections.abc import Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
 
@@ -803,11 +803,18 @@ def submit_sf_queries(
     }
 
 
+class _FreshMoveKwargs(TypedDict, total=False):
+    fresh: bool
+
+
 def submit_async_curriculum_move_queries(state: SelfplayState, idxs: list[int]) -> int:
     """Submit curriculum SF move queries and leave them pending per slot."""
     if not idxs:
         return 0
     assert isinstance(state.stockfish, StockfishPool)
+    fresh_kwargs: _FreshMoveKwargs = (
+        {"fresh": True} if getattr(getattr(state, "game", None), "doled_stockfish_half", False) else {}
+    )
     submitted = 0
     for idx in idxs:
         if idx in state.pending_sf_moves:
@@ -815,7 +822,7 @@ def submit_async_curriculum_move_queries(state: SelfplayState, idxs: list[int]) 
         state.pending_sf_moves[idx] = state.stockfish.submit(
             state.cboards[idx].fen(),
             nodes=_eff_sf_nodes(state, idx, for_move=True),
-            **({"fresh": True} if getattr(state.game, "doled_stockfish_half", False) else {}),
+            **fresh_kwargs,
             syzygy_path=_sf_syzygy_path_for_slot(state, idx),
             **sf_history_kwargs(state, idx),
         )
@@ -1718,8 +1725,9 @@ def _push_curriculum_opponent_move(
     The Python fallback keeps state.boards in sync; the C-ply path replays
     move_idx_history and intentionally leaves those boards at the opening.
     """
+    mixed = bool(getattr(getattr(state, "game", None), "doled_stockfish_half", False))
     opp_move_idx = _choose_curriculum_opponent_move(
-        rng=state.rng_for(idx) if getattr(state.game, "doled_stockfish_half", False) else state.rng,
+        rng=state.rng_for(idx) if mixed else state.rng,
         legal_indices=legal_indices,
         cand_indices=cand_idxs,
         cand_scores=cand_scores,
@@ -1732,7 +1740,7 @@ def _push_curriculum_opponent_move(
             rec.sf_played_move_index = int(opp_move_idx)
             rec.sf_played_rank = rank
             rec.sf_played_regret = regret
-    if getattr(state.game, "doled_stockfish_half", False):
+    if mixed:
         cb = state.cboards[idx]
         neutral = np.array([0.0, 1.0, 0.0], dtype=np.float32)
         # Minimal outcome-only row. No network call, no synthetic policy/SF
@@ -1813,7 +1821,7 @@ def _process_sf_results(
         a_idx = uci_to_policy_index(res.bestmove_uci, _turn)
         bestmove_illegal = a_idx < 0 or a_idx not in legal_set
         if bestmove_illegal:
-            if play_curriculum_moves and getattr(state.game, "doled_stockfish_half", False):
+            if play_curriculum_moves and getattr(getattr(state, "game", None), "doled_stockfish_half", False):
                 raise ValueError(f"mixed Stockfish returned illegal bestmove {res.bestmove_uci!r} in slot {idx}")
             a_idx = int(legal_indices[0])
 

@@ -217,8 +217,8 @@ class _NetRecord:
     __slots__ = (
         "gumbel_policy_diag",
         "has_policy",
-        "is_sf_refute_opp",
         "is_sf_outcome_only",
+        "is_sf_refute_opp",
         "keep_prob",
         "legal_mask",
         "move_offset",
