@@ -218,6 +218,7 @@ class _NetRecord:
         "gumbel_policy_diag",
         "has_policy",
         "is_sf_refute_opp",
+        "is_sf_outcome_only",
         "keep_prob",
         "legal_mask",
         "move_offset",
@@ -317,6 +318,7 @@ class _NetRecord:
     # (main policy + wdl/sf_wdl only); every other head is masked. Default False
     # keeps ordinary net-turn records untouched.
     is_sf_refute_opp: bool
+    is_sf_outcome_only: bool
     # GameConfig.record_root_stats only (default None): the
     # mcts.gumbel_c.RootSearchStats this row's policy target was built from,
     # and the full-4672 action actually played (after move temperature).
@@ -376,6 +378,7 @@ class _NetRecord:
         self.sf_legal_mask = None
         self.gumbel_policy_diag = gumbel_policy_diag
         self.is_sf_refute_opp = False
+        self.is_sf_outcome_only = False
         self.root_stats = None
         self.played_action = None
         self.search_budget = None
@@ -543,8 +546,8 @@ def _validate_per_game_streams(
     doled_game_indices: Sequence[int] | None,
 ) -> None:
     """Per-game RNG streams key every game by the index of the doled opening it
-    plays, so every game must be one: a finite call, all slots selfplay (a
-    curriculum roll or an SF opponent would draw from the shared stream), and
+    plays, so every game must be one: a finite call, slots initially selfplay (an opt-in doled opponent is
+    assigned after the opening is drawn), and
     exactly one index per queued opening. The tablebase-adjudication roll also
     draws from the shared stream, so it must be certain (fraction 1.0)."""
     if continuous:
@@ -552,6 +555,8 @@ def _validate_per_game_streams(
     if float(game.selfplay_fraction) != 1.0:
         raise ValueError("per-game RNG streams need selfplay_fraction 1.0 (a curriculum game draws from the "
                          "shared stream)")
+    if game.doled_stockfish_half and not opening.opening_fen_selfplay_only:
+        raise ValueError("mixed doled mode requires the ordinary doled opening path")
     if fen_sf_refute_queue:
         raise ValueError("per-game RNG streams do not cover SF-refute openings")
     if bool(game.syzygy_adjudicate) and float(game.syzygy_adjudicate_fraction) < 1.0:
@@ -1029,6 +1034,10 @@ class SelfplayState:
                 doled_game_indices=doled_game_indices,
             )
         resign_cfg = resign_config_from_game(game)
+        if game.doled_stockfish_half and (
+            game_rng_base is None or game_journal is not None or forced_prefixes or resign_cfg is not None
+        ):
+            raise ValueError("mixed doled mode requires per-game seeds and whole-game restart, without resignation")
         if resign_cfg is not None and game_rng_base is None:
             # The playthrough roll is keyed by (game_rng_base, dole index), so a
             # resumed call replays the same decisions; without the key it would
@@ -1221,6 +1230,9 @@ class SelfplayState:
             np.random.SeedSequence(int(self.game_rng_base), spawn_key=(index,)))
         col = _fenlist_net_color(self.opening_source_arr[i], self.boards[i], self.opening)
         self.net_color_arr[i] = (1 if index % 2 == 0 else 0) if col is None else col
+        if getattr(getattr(self, "game", None), "doled_stockfish_half", False):
+            self.selfplay_arr[i] = int(index % 4 < 2)
+            self.net_color_arr[i] = int(index % 2 == 0)
         if self.resign is not None:
             self.resign.start_game(i, index)
 

@@ -815,6 +815,7 @@ def submit_async_curriculum_move_queries(state: SelfplayState, idxs: list[int]) 
         state.pending_sf_moves[idx] = state.stockfish.submit(
             state.cboards[idx].fen(),
             nodes=_eff_sf_nodes(state, idx, for_move=True),
+            **({"fresh": True} if getattr(state.game, "doled_stockfish_half", False) else {}),
             syzygy_path=_sf_syzygy_path_for_slot(state, idx),
             **sf_history_kwargs(state, idx),
         )
@@ -1718,7 +1719,7 @@ def _push_curriculum_opponent_move(
     move_idx_history and intentionally leaves those boards at the opening.
     """
     opp_move_idx = _choose_curriculum_opponent_move(
-        rng=state.rng,
+        rng=state.rng_for(idx) if getattr(state.game, "doled_stockfish_half", False) else state.rng,
         legal_indices=legal_indices,
         cand_indices=cand_idxs,
         cand_scores=cand_scores,
@@ -1731,6 +1732,26 @@ def _push_curriculum_opponent_move(
             rec.sf_played_move_index = int(opp_move_idx)
             rec.sf_played_rank = rank
             rec.sf_played_regret = regret
+    if getattr(state.game, "doled_stockfish_half", False):
+        cb = state.cboards[idx]
+        neutral = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        # Minimal outcome-only row. No network call, no synthetic policy/SF
+        # evaluation target; the true result is assigned at finalization.
+        row = _NetRecord(
+            x=encode_cboard(
+                cb,
+                input_history_encoding=state.game.input_history_encoding,
+                input_extra_features=state.game.input_extra_features,
+            ),
+            policy_probs=np.zeros(POLICY_SIZE, dtype=np.float32),
+            net_wdl_est=neutral, search_wdl_est=neutral,
+            pov_color=bool(cb.turn),
+            ply_index=int(cb.ply), has_policy=False, priority=1.0,
+            sample_weight=1.0, keep_prob=1.0,
+            move_offset=len(state.move_idx_history[idx]), pos_hash=int(cb.zobrist_hash),
+        )
+        row.is_sf_outcome_only = True
+        state.samples_per_game[idx].append(row)
     python_move: chess.Move | None = None
     if not state.has_c_ply:
         python_move = index_to_move(int(opp_move_idx), state.boards[idx])
@@ -1792,6 +1813,8 @@ def _process_sf_results(
         a_idx = uci_to_policy_index(res.bestmove_uci, _turn)
         bestmove_illegal = a_idx < 0 or a_idx not in legal_set
         if bestmove_illegal:
+            if play_curriculum_moves and getattr(state.game, "doled_stockfish_half", False):
+                raise ValueError(f"mixed Stockfish returned illegal bestmove {res.bestmove_uci!r} in slot {idx}")
             a_idx = int(legal_indices[0])
 
         cand_idxs, cand_scores = _collect_sf_pv_candidates(

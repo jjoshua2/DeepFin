@@ -28,6 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # readers skip them, and one table cannot drift.
 COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "collect_procs": 1,
+    "sf_opponent_half": False, "sf_opponent_regret": None,
+    "sf_opponent_multipv": 4, "sf_opponent_workers": 1, "sf_opponent_sha256": None,
     "eval_chunk_rows": None,
     "root_full_width": False,
     # #1581: before the key every collect searched under the any-twofold rule.

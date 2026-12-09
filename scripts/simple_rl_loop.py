@@ -186,6 +186,9 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         resign_min_ply=a.resign_min_ply, resign_playthrough=a.resign_playthrough,
         resign_false_max=a.resign_false_max,
         syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes,
+        sf_opponent_half=a.sf_opponent_half, sf_opponent_regret=a.sf_opponent_regret,
+        sf_opponent_multipv=a.sf_opponent_multipv, sf_opponent_workers=a.sf_opponent_workers,
+        sf_opponent_sha256=a.sf_opponent_sha256,
         book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
@@ -396,6 +399,9 @@ RUN_CONFIG_EXEMPT = frozenset({
 # implicitly had. A run_config.json without the key reads as that default, so
 # resuming an older run at the default is not a "change" -- any other value is.
 ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
+                       "sf_opponent_half": False, "sf_opponent_regret": None,
+                       "sf_opponent_multipv": 4, "sf_opponent_workers": 1,
+                       "sf_opponent_sha256": None,
                        "matrix_optimizer_scope": "default", "adopt_checkpoint_optimizer_hparams": False,
                        "allow_capped_collect_rows": False, "snapshot_updates": None, "collect_from": None,
                        "optimizer_hparams_source": "trainer", "matrix_lr_multiplier": None,
@@ -510,6 +516,8 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     except ValueError as exc:
         raise SystemExit(f"collect settings refused: {exc}") from exc
     cs = collect_settings(a)
+    if cs.sf_opponent_half and int(settings.accum_steps) > 1 and float(settings.w_policy) > 0:
+        raise SystemExit("--sf-opponent-half includes value-only rows; policy requires --accum-steps 1")
     if int(settings.accum_steps) > 1 and float(settings.w_policy) > 0 \
             and float(cs.full_prob) < 1.0 and bool(cs.fast_value_rows):
         # train_generation would refuse these value-only rows anyway (each micro-batch normalises
@@ -809,6 +817,13 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--syzygy", default=None, help="Syzygy path(s); enables the strict rule50 TB route")
     c.add_argument("--sf-path", default=None, help="Stockfish binary (required by play_batch; labels unused)")
     c.add_argument("--sf-nodes", type=int, default=1)
+    c.add_argument("--sf-opponent-half", action="store_true",
+                   help="collect half of games against CPU Stockfish (default off)")
+    c.add_argument("--sf-opponent-regret", type=float,
+                   help="sample uniformly within this win-score gap from the best MultiPV move")
+    c.add_argument("--sf-opponent-multipv", type=int, default=4)
+    c.add_argument("--sf-opponent-workers", type=int, default=1, help="CPU engines per collect process")
+    c.add_argument("--sf-opponent-sha256", help="required pinned SHA-256 of the Stockfish binary")
     c.add_argument("--book-mix", default="0.95,0.05", help="per-book game share, book order of split-openings")
     c.add_argument("--opening-sampling", choices=("cycle", "independent"), default="cycle",
                    help="cycle (default): walk each book's seeded permutation across generations, reusing no line "

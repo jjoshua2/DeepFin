@@ -1,11 +1,12 @@
-"""One generation of pure self-play through the real finite ``play_batch``.
+"""One generation of self-play (optionally mixed with CPU Stockfish) through the real finite ``play_batch``.
 
-Both seats are the same net; ``selfplay_fraction`` is 1, so no Stockfish move
-is ever played. ``play_batch`` still requires a Stockfish handle: every
-self-play network turn submits a P1 label query (``manager._run_step``) and
+By default both seats are the same net, so no Stockfish move is played.
+The opt-in mixed arm uses CPU Stockfish for one seat in half the games and
+writes outcome-only rows for that seat. Pure self-play still requires a
+Stockfish handle: every network turn submits a P1 label query (``manager._run_step``) and
 the strict rule50 tablebase route refuses a handle without the explicit TB
-contract (``strict_tb.validate_stockfish_contract``). There is no supported
-"no labels" switch, so the collector runs the LIGHTEST valid engine -- a
+contract (``strict_tb.validate_stockfish_contract``). The pure-self-play
+collector runs the lightest valid engine -- a
 one-worker pool at ``--sf-nodes`` (default 1) with MultiPV 1 -- and nothing
 downstream reads what it writes: the trainer here runs with every SF loss
 weight and the SF value fraction at 0.
@@ -117,6 +118,11 @@ class CollectSettings:
     sf_nodes: int = 1
     sf_hash_mb: int = 16
     sf_timeout_s: float = 30.0
+    sf_opponent_half: bool = False
+    sf_opponent_regret: float | None = None
+    sf_opponent_multipv: int = 4
+    sf_opponent_workers: int = 1
+    sf_opponent_sha256: str | None = None
     book_mix: tuple[float, ...] = (0.95, 0.05)
     # "cycle" (default): one seeded permutation per book per pass, walked by a
     # cursor carried from generation to generation, so no TRAIN line is reused
@@ -189,6 +195,9 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
     game = GameConfig(
         max_plies=int(settings.max_plies),
         selfplay_fraction=1.0,
+        doled_stockfish_half=settings.sf_opponent_half,
+        sf_move_nodes=int(settings.sf_nodes) if settings.sf_opponent_half else 0,
+        sf_fast_ply_node_scale=1.0 if settings.sf_opponent_half else GameConfig().sf_fast_ply_node_scale,
         policy_row_retention="all_eligible",
         record_fast_ply_value=bool(settings.fast_value_rows),
         record_dense_sf_policy=False,
@@ -251,7 +260,8 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         opening_fen_dole_per_iter=1, opening_fen_selfplay_only=True,
     )
     return {"game": game, "search": search, "temp": temp, "opening": opening,
-            "opponent": OpponentConfig(), "diff_focus": DiffFocusConfig(enabled=False)}
+            "opponent": OpponentConfig(wdl_regret_limit=settings.sf_opponent_regret),
+            "diff_focus": DiffFocusConfig(enabled=False)}
 
 
 def sample_openings(train_jsonl: Path, *, games: int, book_mix: tuple[float, ...], seed: int,
@@ -372,8 +382,11 @@ def _open_stockfish(settings: CollectSettings) -> Any:
         raise ValueError("--sf-path is required: play_batch cannot run without a Stockfish handle "
                          "(see chess_anti_engine/simple_rl/collect.py)")
     strict = settings.syzygy is not None
+    _verify_opponent_binary(settings)
     pool = StockfishPool(
-        path=settings.sf_path, nodes=int(settings.sf_nodes), num_workers=1, multipv=1,
+        path=settings.sf_path, nodes=int(settings.sf_nodes),
+        num_workers=settings.sf_opponent_workers if settings.sf_opponent_half else 1,
+        multipv=settings.sf_opponent_multipv if settings.sf_opponent_half else 1,
         hash_mb=int(settings.sf_hash_mb), syzygy_path=settings.syzygy,
         syzygy_50_move_rule=True if strict else None, syzygy_probe_limit=6 if strict else None,
         read_timeout_s=float(settings.sf_timeout_s),
@@ -507,12 +520,33 @@ def realised_eval_chunk_rows(settings: CollectSettings) -> int:
     return int(settings.eval_chunk_rows)
 
 
+def _verify_opponent_binary(settings: CollectSettings) -> None:
+    if settings.sf_opponent_half:
+        path = shutil.which(settings.sf_path)
+        if path is None or sha256_file(Path(path)) != settings.sf_opponent_sha256:
+            raise ValueError("mixed Stockfish binary missing, not executable, or SHA-256 mismatch")
+
+
 def validate_settings(settings: CollectSettings) -> None:
     """Every refusal a collect would raise from its settings alone, raised up front.
 
     The loop driver calls this BEFORE pinning run_config.json, so a refused
     setting is never pinned (dropping it again would need --allow-config-change).
     """
+    if settings.sf_opponent_half:
+        if not settings.syzygy or settings.resign_threshold is not None:
+            raise ValueError("--sf-opponent-half requires Syzygy and disables experimental hard resignation")
+        if settings.collect_procs < 1 or settings.games % (4 * settings.collect_procs):
+            raise ValueError("--sf-opponent-half requires a multiple of four games per collect process")
+        regret = settings.sf_opponent_regret
+        if regret is None or not math.isfinite(regret) or not 0.0 <= regret <= 1.0:
+            raise ValueError("--sf-opponent-half requires --sf-opponent-regret in [0, 1]")
+        if settings.sf_nodes <= 1 or settings.sf_opponent_multipv < 2 or settings.sf_opponent_workers < 1:
+            raise ValueError("mixed Stockfish requires >1 node, >=2 MultiPV and >=1 CPU worker")
+        _verify_opponent_binary(settings)
+    elif (settings.sf_opponent_regret is not None or settings.sf_opponent_sha256 is not None
+          or settings.sf_opponent_multipv != 4 or settings.sf_opponent_workers != 1):
+        raise ValueError("Stockfish opponent settings require --sf-opponent-half")
     if settings.opening_sampling not in OPENING_SAMPLING:
         raise ValueError(f"opening_sampling must be one of {OPENING_SAMPLING}")
     validate_draw_rule(settings.draw_rule)
@@ -1321,7 +1355,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     openings = [spec.openings[i] for i in doled]
     # The in-flight games of a killed attempt: replayed with their journaled plies forced.
     forced: dict[int, list[dict[str, Any]]] = {}
-    for e in _read_journal(proc_dir / JOURNAL) if resume is not None else []:
+    for e in _read_journal(proc_dir / JOURNAL) if resume is not None and not settings.sf_opponent_half else []:
         forced.setdefault(int(e["i"]), []).append(e)
     if resume is None:
         (proc_dir / JOURNAL).unlink(missing_ok=True)
@@ -1423,6 +1457,11 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         if by_line.get(line.rstrip()) is None or row["line"].rstrip() != line.rstrip():
             raise ValueError(f"game {audit.start.start_ordinal} of process {spec.proc} started from {line!r}, "
                              f"not its doled opening #{dole_index} ({row['line']!r})")
+        if settings.sf_opponent_half and (
+            bool(audit.start.is_selfplay) != (dole_index % 4 < 2)
+            or bool(audit.start.net_color) != (dole_index % 2 == 0)
+        ):
+            raise ValueError(f"wrong opponent or color for process {spec.proc}, dole {dole_index}")
         tb_plies = {int(p) for p in audit.tablebase_policy_applied_plies}
         final = chess.Board(audit.final_fen)
         try:
@@ -1442,6 +1481,8 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "rows": len(samples), "mate": bool(final.is_checkmate()), "final_fen": final.fen(),
             "tb_policy_rows": sum(1 for s in samples if int(s.ply_index) in tb_plies),
             "cap_reached": bool(audit.cap_reached),
+            **({"stockfish_opponent": not bool(audit.start.is_selfplay),
+                "deepfin_color": "white" if audit.start.net_color else "black"} if settings.sf_opponent_half else {}),
             # Only with resign on, so a collect without it writes the same bytes.
             **({"resign": _resign_record(trigger, str(audit.result))} if resign_on else {}),
         })
@@ -1466,7 +1507,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 evaluator=evaluator, games=min(int(settings.concurrency), len(openings)),
                 target_games=len(openings), on_game_complete=on_samples, on_game_provenance=on_game,
                 fen_dole_queue=queue, pause_fn=gate, game_rng_base=seed, doled_game_indices=doled,
-                game_journal=journal.write, forced_prefixes=forced,
+                game_journal=None if settings.sf_opponent_half else journal.write, forced_prefixes=forced,
                 deal_fn=lambda: not stop_file.exists(), retain_samples=False,
                 on_state_ready=on_state_ready if resign_on else None, **cfg,
             )
