@@ -5,7 +5,7 @@ import hashlib
 from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import chess
 import numpy as np
@@ -109,8 +109,6 @@ def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path:
 
 @pytest.mark.parametrize(("color", "expected"), [(chess.WHITE, 0), (chess.BLACK, 2)])
 def test_mixed_row_retains_outcome_from_its_own_side(color: bool, expected: int) -> None:
-    from types import SimpleNamespace
-
     from chess_anti_engine.moves import POLICY_SIZE
     from chess_anti_engine.selfplay.config import GameConfig
     from chess_anti_engine.selfplay.finalize import _build_sf_refute_opp_sample
@@ -119,8 +117,9 @@ def test_mixed_row_retains_outcome_from_its_own_side(color: bool, expected: int)
     neutral = np.array([0.0, 1.0, 0.0], dtype=np.float32)
     rec = _NetRecord(np.zeros((146, 8, 8), dtype=np.float32), np.zeros(POLICY_SIZE, dtype=np.float32),
                      neutral, neutral, color, 10, False, 1.0, 1.0, 1.0)
-    sample = _build_sf_refute_opp_sample(cast(SelfplayState, SimpleNamespace(game=GameConfig())), rec,
-                                         result="1-0", game_id=1, is_selfplay_slot=False)
+    state = object.__new__(SelfplayState)
+    state.game = GameConfig()
+    sample = _build_sf_refute_opp_sample(state, rec, result="1-0", game_id=1, is_selfplay_slot=False)
     assert sample.wdl_target == expected
     assert not sample.has_policy
     assert sample.is_network_turn
