@@ -1533,9 +1533,10 @@ class Engine:
                     self._mark_unhealthy("the search-path re-warm at isready failed")
                 else:
                     self._warmup_dirty = False
-            # The engine process's only cyclic collection (`gc_policy`): here,
+            # The engine process's off-clock collection (`gc_policy`): here,
             # with the worker free, before `readyok` -- no clock runs until the
             # GUI has read it. Never at `ucinewgame` (a `go` may follow at once).
+            # Opportunistic: the raised automatic threshold is the bound.
             collected = gc_policy.collect_off_clock()
             if collected is not None and uci_debug_enabled():
                 _println(f"info string gc: isready collected {collected[0]} objects "

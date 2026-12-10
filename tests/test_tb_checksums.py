@@ -286,6 +286,7 @@ with open(sys.argv[1], 'x') as log:
         log.flush()
         cmd = line.strip()
         if cmd == 'uci':
+            print('info string gc policy: start-up heap frozen (1 objects, collected in 0 ms); automatic collection on, thresholds 20000/10/10; isready collects with the worker free')
             print('uciok', flush=True)
         elif cmd == 'isready':
             print('readyok', flush=True)

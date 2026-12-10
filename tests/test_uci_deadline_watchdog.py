@@ -438,7 +438,9 @@ def test_multi_gpu_cpu_cpu_one_hung_evaluator_still_answers(out) -> None:
     engine = _engine(worker)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
-        engine.dispatch(parse_command("go movetime 300"))
+        # 1500 ms, not 300: a 300 ms stall sent the go to the queued-go gate
+        # before device 1 was ever asked (#1897 review).
+        engine.dispatch(parse_command("go movetime 1500"))
         moves = out.wait_bestmoves(1, timeout=20)
         assert entered.is_set()  # device 1 really was wedged when it fired
         assert len(moves) == 1
@@ -657,14 +659,13 @@ def test_a_heartbeat_is_published_per_chunk_for_the_current_go() -> None:
         return _ok(board)
 
     worker.run.side_effect = run
-    # Held, as every `go movetime 200` test here that needs the search (#1892
-    # review): the file-wide stall plus a slow runner's own could otherwise
-    # bring the go to the queued-go gate, unsearched, with no heartbeat.
-    clock = _HeldClock()
-    engine = _engine(worker, clock=clock)
+    # A long movetime (#1897 review): the watchdog reads the real clock, so a
+    # stall as long as CI's (150-340 ms) let it answer a 200 ms go before the
+    # search ran, held clock or not. 1500 ms keeps any realistic stall far
+    # from both the queued-go gate and the watchdog.
+    engine = _engine(worker)
     try:
-        clock.hold()
-        engine.dispatch(parse_command("go movetime 200"))
+        engine.dispatch(parse_command("go movetime 1500"))
         _join_all(engine)
         beat = engine._heartbeat
         assert beat is not None
@@ -772,16 +773,20 @@ def test_the_budget_in_the_info_string_is_exact(out) -> None:
     gate = _Gate()
     worker = _worker()
     worker.run.side_effect = gate
-    # Held (#1892 review): the watchdog's line needs the search to start; the
-    # queued-go gate would answer a stalled go at once, with no such line.
-    clock = _HeldClock()
-    engine = _engine(worker, clock=clock)
+    # 1500 ms (#1897 review): the watchdog's line needs the search to start,
+    # and the watchdog reads the real clock -- a CI-sized stall (150-340 ms)
+    # answered a 200 ms go before the search ran, held clock or not. A
+    # 500 ms first-chunk estimate sets the no-progress limit to its 2000 ms
+    # ceiling, past the last moment (1492 ms), so the last-moment rule -- the
+    # line that names the budget -- fires first; with no estimate (1000 ms) the
+    # no-progress rule would fire at the 1470 ms search deadline instead.
+    engine = _engine(worker)
+    engine._prev_first_chunk_ms = 500.0
     try:
-        clock.hold()
-        engine.dispatch(parse_command("go movetime 200"))
-        assert len(out.wait_bestmoves(1)) == 1
+        engine.dispatch(parse_command("go movetime 1500"))
+        assert len(out.wait_bestmoves(1, timeout=10)) == 1
         assert gate.entered.is_set(), out.text()
-        assert "before the 200 ms budget" in out.text()
+        assert "before the 1500 ms budget" in out.text()
     finally:
         gate.release.set()
         engine.close()
@@ -933,9 +938,11 @@ def test_a_healthy_short_movetime_search_never_fires(out) -> None:
     watchdog fire of either rule.
 
     Timing is chosen so the outcome does not depend on host load: MoveOverheadMs
-    150 puts the search deadline at 130 ms and the last moment at 277 ms, so a
-    healthy search (done at ~150 ms) has ~127 ms of slack before the last-moment
-    rule. (With the default overhead 30 the slack is only overhead - the margin - the
+    150 puts the search deadline at 650 ms and the last moment at 777 ms, so a
+    healthy search (done at ~670 ms) has ~107 ms of slack before the last-moment
+    rule, and the file-wide stall (CI's 150-340 ms, charged to the go) stays far
+    from the queued-go gate (#1897 review: at movetime 280 a 160 ms stall sent
+    the go to the gate, unsearched). (With the default overhead 30 the slack is only overhead - the margin - the
     overrun, whatever the movetime, and a loaded host fired the last-moment
     rule by design.) A rule that fired at the search deadline itself -- no
     stall grace, or a last moment at the deadline -- still fires inside the
@@ -952,13 +959,13 @@ def test_a_healthy_short_movetime_search_never_fires(out) -> None:
     engine = _engine(worker, move_overhead_ms=150)
     try:
         for _ in range(10):
-            engine.dispatch(parse_command("go movetime 280"))
+            engine.dispatch(parse_command("go movetime 800"))
             thread = engine._search_thread
             assert thread is not None
             thread.join(5)
         assert len(out.bestmoves()) == 10
         assert "no search progress" not in out.text()  # the early rule
-        assert engine._watchdog_fires == 0  # either rule (127 ms of slack)
+        assert engine._watchdog_fires == 0  # either rule (107 ms of slack)
         assert "deadline watchdog" not in out.text()
     finally:
         engine.close()
@@ -1147,12 +1154,12 @@ def test_after_the_watchdog_answers_the_stuck_search_stays_silent(out) -> None:
         return run(board, **kw)
 
     worker.run.side_effect = entering_run
-    clock = _HeldClock()  # movetime 200 and the held clock: see the test above
-    engine = _engine(worker, clock=clock)
+    # 1500 ms, not 200: a CI-sized stall let the real-clock watchdog answer a
+    # 200 ms go before the search was entered (#1897 review).
+    engine = _engine(worker)
     try:
-        clock.hold()
-        engine.dispatch(parse_command("go movetime 200"))
-        assert len(out.wait_bestmoves(1)) == 1
+        engine.dispatch(parse_command("go movetime 1500"))
+        assert len(out.wait_bestmoves(1, timeout=10)) == 1
         # The stuck search is real and the watchdog answered it: there IS late
         # output to suppress (under the queued-go gate there was none).
         assert entered.is_set()
@@ -1241,17 +1248,18 @@ def test_compaction_overrunning_the_clock_is_answered(out) -> None:
         return _ok(board, "d2d4")
 
     worker.run.side_effect = compacting
-    # Overhead 150: the in-budget search returns at its 130 ms deadline, 147 ms
-    # before the last moment (277 ms), so "no fire" does not depend on host
-    # load (with overhead 30 the slack would be 27 ms).
+    # Overhead 150: the in-budget search returns at its 650 ms deadline, 127 ms
+    # before the last moment (777 ms), so "no fire" does not depend on host
+    # load (with overhead 30 the slack would be 27 ms). 800 ms, not 280: a
+    # 160 ms stall sent a 280 ms go to the queued-go gate (#1897 review).
     engine = _engine(worker, move_overhead_ms=150)
     try:
-        engine.dispatch(parse_command("go movetime 280"))
+        engine.dispatch(parse_command("go movetime 800"))
         assert engine._search_thread is not None
         engine._search_thread.join(5)
         assert out.bestmoves() == ["e2e4"]
         assert engine._watchdog_fires == 0
-        engine.dispatch(parse_command("go movetime 280"))
+        engine.dispatch(parse_command("go movetime 800"))
         moves = out.wait_bestmoves(2)
         assert len(moves) == 2
         assert moves[1] != "d2d4"

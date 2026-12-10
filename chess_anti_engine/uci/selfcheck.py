@@ -46,10 +46,12 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from chess_anti_engine import ext_check as _ext_check
+from chess_anti_engine.uci import gc_policy
 
 if TYPE_CHECKING:
-    import chess
     import numpy as np
+
+    from chess_anti_engine.position import Position
 
 Status = Literal["PASS", "FAIL", "SKIP"]
 
@@ -87,21 +89,57 @@ ALLOW_UNVERIFIED_ENV = "DEEPFIN_ALLOW_UNVERIFIED_EXTENSIONS"
 
 # Positions for the encoder parity and move-generation checks: the start
 # position, Kiwipete (castling, pins, promotions nearby), an en-passant
-# square, and a black-to-move pawn ending.
+# square, a black-to-move pawn ending, black to move with ASYMMETRIC castling
+# rights (each of the four castling planes distinct), perft position 5
+# (promotions, capture- and underpromotions), and a halfmove clock of 99 --
+# plus the start position after each of ENCODER_HISTORIES and
+# REPETITION_HISTORIES (the repetition planes). The self-check runs without python-chess (#1831): it
+# compares the C code with outputs recorded once from the Python reference
+# implementations (GOLDEN_FILE, written by scripts/make_selfcheck_golden.py and
+# pinned against them by tests/test_uci_selfcheck_golden.py).
 ENCODER_FENS: tuple[str, ...] = (
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
     "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
     "8/2k5/3p4/p2P1p2/P2P1P2/8/3K4/8 b - - 4 40",
+    "r3k2r/8/8/8/8/8/8/R3K2R b Kq - 0 1",
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+    "8/8/4k3/8/2P5/4K3/8/8 w - - 99 120",
 )
-ENCODER_HISTORY_MOVES: tuple[str, ...] = ("e2e4", "e7e5", "g1f3", "b8c6")
+ENCODER_HISTORIES: tuple[tuple[str, ...], ...] = (
+    ("e2e4", "e7e5", "g1f3", "b8c6"),
+    # Back to the start position: the CURRENT position is a repetition.
+    ("g1f3", "g8f6", "f3g1", "f6g8"),
+)
+# The lc0 history encodings compared. PRODUCTION_ENCODING is what every
+# production net reads (checkpoint arch ``input_history_encoding``), with
+# ``history_rep_fix: true`` -- so it is compared under the fix
+# (``rep_fix.scoped(True)``), the regime in which the C encoder marks every
+# history slot's repetition exactly as the Python reference does. "legacy"
+# stays because the engine still reads it: it is the ModelConfig default, so
+# the loader gives it to a checkpoint whose arch names no history encoding,
+# and this self-check's own tiny-net search (`check_search`) runs on it.
+PRODUCTION_ENCODING = "lc0_root_legacy_meta"
+ENCODINGS: tuple[str, ...] = ("legacy", PRODUCTION_ENCODING)
+# Histories compared under PRODUCTION_ENCODING only: an EARLIER history slot
+# repeats. The legacy C encoder marks only the current position's repetition,
+# while its Python reference marks every slot, so legacy has no reference for
+# these. The first sets the slot-1 plane (25); the second sets slots 3-7
+# (38, 51, 64, 77, 90), of which the C encoder WITHOUT the fix marks only 38
+# and 51 (it rebuilds slots from a hash stack that irreversible moves clear).
+REPETITION_HISTORIES: tuple[tuple[str, ...], ...] = (
+    ("g1f3", "g8f6", "f3g1", "f6g8", "g1f3"),
+    ("g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8", "e2e4", "e7e5"),
+)
 ENCODER_ATOL = 1e-6
 FEATURE_VERSIONS: tuple[str, ...] = ("v1", "v2_threats")
+GOLDEN_FILE = Path(__file__).with_name("selfcheck_golden.npz")
 
 # (fen, depth, nodes): published perft values.
 PERFT_CASES: tuple[tuple[str, int, int], ...] = (
     (ENCODER_FENS[0], 3, 8902),
     (ENCODER_FENS[1], 2, 2039),
+    (ENCODER_FENS[5], 2, 1486),  # perft position 5: promotions in the tree
 )
 
 # (fen, expected raw Syzygy WDL from the side to move). 3-man tables only, so
@@ -144,6 +182,11 @@ UCI_FAILURE_MARKERS: tuple[str, ...] = (
 # self-check REQUIRES those lines, and fails on any shape first met after the
 # warm-up: this is the check that the padded / compiled path is complete.
 WARMUP_VERIFIED_MARKER = "info string warmup verified:"
+# The engine process's garbage-collector policy (`uci/gc_policy.py`) prints
+# this once it is installed, read back from the collector. Required: a policy
+# that silently was not installed would leave full collections of the whole
+# start-up heap (82-264 ms) free to run on a move's clock.
+GC_POLICY_MARKER = "info string gc policy:"
 FIRST_SEEN_SHAPE_MARKER = "first-seen batch shape after warmup"
 
 
@@ -321,27 +364,44 @@ def uci_extension_problems() -> list[str]:
     return problems
 
 
-def _python_reference_planes(board: chess.Board, version: str) -> np.ndarray:
+def _encoder_positions() -> list[Position]:
+    """The self-check positions, built by the engine's own `Position` (no
+    python-chess): ENCODER_FENS, then the start position after each of
+    ENCODER_HISTORIES and REPETITION_HISTORIES (history and repetition planes
+    are part of the check). Build them inside the ``rep_fix`` regime they are
+    encoded under: per-slot repetition flags are recorded at push time."""
+    from chess_anti_engine.position import from_fen, startpos
+
+    positions = [from_fen(fen) for fen in ENCODER_FENS]
+    for moves in (*ENCODER_HISTORIES, *REPETITION_HISTORIES):
+        with_history = startpos()
+        for uci in moves:
+            with_history.push(uci)
+        positions.append(with_history)
+    return positions
+
+
+def _golden() -> dict[str, Any]:
+    """The recorded reference outputs (GOLDEN_FILE): ``fens``, ``legal_<i>``
+    (sorted UCI strings) and ``planes_<i>_<encoding>_<version>`` per position
+    and each of its `encodings_for` encodings."""
     import numpy as np
 
-    from chess_anti_engine.encoding.features import extra_feature_planes_fast
-    from chess_anti_engine.encoding.lc0 import encode_lc0_full
-
-    return np.concatenate([
-        encode_lc0_full(board),
-        extra_feature_planes_fast(board, version=version),
-    ])
+    if not GOLDEN_FILE.is_file():
+        raise CheckFailed(f"the recorded reference outputs are missing: {GOLDEN_FILE}")
+    with np.load(GOLDEN_FILE, allow_pickle=False) as data:
+        return {key: data[key] for key in data.files}
 
 
-def _encoder_boards() -> list[chess.Board]:
-    import chess
+def encodings_for(index: int) -> tuple[str, ...]:
+    """The history encodings self-check position `index` is compared under:
+    REPETITION_HISTORIES positions have no legacy reference."""
+    return ENCODINGS if index < len(ENCODER_FENS) + len(ENCODER_HISTORIES) else (
+        PRODUCTION_ENCODING,)
 
-    boards = [chess.Board(fen) for fen in ENCODER_FENS]
-    with_history = chess.Board()
-    for uci in ENCODER_HISTORY_MOVES:
-        with_history.push_uci(uci)
-    boards.append(with_history)
-    return boards
+
+def _golden_planes(index: int, encoding: str, version: str) -> np.ndarray:
+    return _golden()[f"planes_{index}_{encoding}_{version}"]
 
 
 def feature_planes_nonzero_problem() -> str | None:
@@ -552,69 +612,115 @@ def check_freshness(root: Path | None = None, *, use_source_root: bool = True) -
 def check_encoder(
     *,
     c_encode: Callable[..., np.ndarray] | None = None,
-    reference: Callable[[chess.Board, str], np.ndarray] = _python_reference_planes,
+    reference: Callable[[int, str, str], np.ndarray] = _golden_planes,
+) -> str:
+    """Both C encoders (``encode_cboard`` and the search tree's leaf encoder)
+    against the Python reference planes recorded in GOLDEN_FILE, for every
+    self-check position, history encoding (`encodings_for`) and feature
+    version -- under ``history_rep_fix`` on, the production regime, scoped to
+    this check (its boards are built and discarded inside it)."""
+    from chess_anti_engine.encoding import rep_fix
+
+    with rep_fix.scoped(True):
+        return _check_encoder_planes(c_encode, reference)
+
+
+def _check_encoder_planes(
+    c_encode: Callable[..., np.ndarray] | None,
+    reference: Callable[[int, str, str], np.ndarray],
 ) -> str:
     import numpy as np
 
-    from chess_anti_engine.encoding._lc0_ext import CBoard
     from chess_anti_engine.encoding.cboard_encode import encode_cboard
-    from chess_anti_engine.mcts._mcts_tree import batch_encode_146
+    from chess_anti_engine.mcts import _mcts_tree
 
     encode = encode_cboard if c_encode is None else c_encode
-    boards = _encoder_boards()
-    for board in boards:
-        for version in FEATURE_VERSIONS:
-            got = np.asarray(encode(CBoard.from_board(board), input_extra_features=version))
-            if not got[112:].any():
+    positions = _encoder_positions()
+    fens = [str(f) for f in _golden()["fens"]]
+    if fens != [p.fen() for p in positions]:
+        raise CheckFailed(f"the recorded reference outputs are for other positions: {fens}")
+    n_compared = 0
+    for i, position in enumerate(positions):
+        for encoding in encodings_for(i):
+            for version in FEATURE_VERSIONS:
+                got = np.asarray(encode(
+                    position.cboard(), input_history_encoding=encoding,
+                    input_extra_features=version,
+                ))
+                if not got[112:].any():
+                    raise CheckFailed(
+                        f"{version} feature planes are all zero for {position.fen()} "
+                        "(C feature encoder not taken)"
+                    )
+                want = np.asarray(reference(i, encoding, version))
+                if got.shape != want.shape or not np.allclose(
+                        got, want, rtol=0.0, atol=ENCODER_ATOL):
+                    diff = (float(np.abs(got - want).max()) if got.shape == want.shape
+                            else f"shape {got.shape} vs {want.shape}")
+                    raise CheckFailed(
+                        f"C encoder differs from the recorded Python reference ({version}, "
+                        f"{encoding}, {position.fen()}): max |diff| {diff}"
+                    )
+                n_compared += 1
+    # The search tree encodes leaves with its own compiled copies of the
+    # encoder, one per history encoding.
+    leaf_encoders = {
+        "legacy": _mcts_tree.batch_encode_146,
+        PRODUCTION_ENCODING: _mcts_tree.batch_encode_146_lc0_root_legacy_meta,
+    }
+    for encoding, leaf_encode in leaf_encoders.items():
+        indices = [i for i in range(len(positions)) if encoding in encodings_for(i)]
+        out = np.zeros((len(indices), 175, 8, 8), dtype=np.float32)
+        leaf_encode([positions[i].cboard() for i in indices], out)
+        for row, i in enumerate(indices):
+            want = np.asarray(reference(i, encoding, "v2_threats"))
+            if not np.allclose(out[row], want, rtol=0.0, atol=ENCODER_ATOL):
                 raise CheckFailed(
-                    f"{version} feature planes are all zero for {board.fen()} "
-                    "(C feature encoder not taken)"
+                    f"C tree leaf encoder differs from the recorded Python reference "
+                    f"({encoding}) for {positions[i].fen()}"
                 )
-            want = np.asarray(reference(board, version))
-            if got.shape != want.shape or not np.allclose(got, want, rtol=0.0, atol=ENCODER_ATOL):
-                diff = (float(np.abs(got - want).max()) if got.shape == want.shape
-                        else f"shape {got.shape} vs {want.shape}")
-                raise CheckFailed(
-                    f"C encoder differs from the Python reference ({version}, "
-                    f"{board.fen()}): max |diff| {diff}"
-                )
-    # The search tree encodes leaves with its own compiled copy of the encoder.
-    out = np.zeros((len(boards), 175, 8, 8), dtype=np.float32)
-    batch_encode_146([CBoard.from_board(b) for b in boards], out)
-    for i, board in enumerate(boards):
-        want = np.asarray(reference(board, "v2_threats"))
-        if not np.allclose(out[i], want, rtol=0.0, atol=ENCODER_ATOL):
-            raise CheckFailed(
-                f"C tree leaf encoder differs from the Python reference for {board.fen()}"
-            )
     return (
-        f"C encoders (CBoard + tree leaf encoder) match the Python reference on "
-        f"{len(boards)} positions x {'/'.join(FEATURE_VERSIONS)}; feature planes non-zero"
+        f"C encoders (CBoard + tree leaf encoder) match the recorded Python reference on "
+        f"{len(positions)} positions ({n_compared} position x encoding x version cases: "
+        f"{'/'.join(ENCODINGS)}, {'/'.join(FEATURE_VERSIONS)}, history_rep_fix on); "
+        "feature planes non-zero"
     )
 
 
 def check_movegen() -> str:
-    import chess
+    """The C move generator's legal moves (as `Position` reads them, and the
+    raw count of ``CBoard.legal_move_indices``) against the legal moves
+    recorded from python-chess in GOLDEN_FILE; then the published perft
+    values."""
+    from chess_anti_engine.position import from_fen
 
-    from chess_anti_engine.encoding._lc0_ext import CBoard
-
-    for board in _encoder_boards():
-        c_count = len(CBoard.from_board(board).legal_move_indices())
-        py_count = board.legal_moves.count()
-        if c_count != py_count:
+    golden = _golden()
+    positions = _encoder_positions()
+    for i, position in enumerate(positions):
+        want = sorted(str(m) for m in golden[f"legal_{i}"])
+        got = sorted(position.legal_moves())
+        if got != want:
             raise CheckFailed(
-                f"CBoard has {c_count} legal moves, python-chess {py_count}, for {board.fen()}"
+                f"the C move generator's legal moves differ from the recorded reference for "
+                f"{position.fen()}: missing {sorted(set(want) - set(got))[:6]}, "
+                f"extra {sorted(set(got) - set(want))[:6]}"
+            )
+        c_count = len(position.cboard().legal_move_indices())
+        if c_count != len(want):
+            raise CheckFailed(
+                f"CBoard has {c_count} legal moves, the recorded reference {len(want)}, "
+                f"for {position.fen()}"
             )
     try:
         perft_mod = importlib.import_module("chess_anti_engine.encoding._perft_ext")
     except ImportError:
-        return (f"CBoard legal-move counts match python-chess on {len(ENCODER_FENS) + 1} "
+        return (f"C legal moves match the recorded reference on {len(positions)} "
                 "positions (perft extension not built; perft skipped)")
     for fen, depth, nodes in PERFT_CASES:
-        got = int(perft_mod.perft(CBoard.from_board(chess.Board(fen)), depth))
+        got = int(perft_mod.perft(from_fen(fen).cboard(), depth))
         if got != nodes:
             raise CheckFailed(f"perft({depth}) = {got}, expected {nodes}, for {fen}")
-    return (f"CBoard legal-move counts match python-chess; perft "
+    return (f"C legal moves match the recorded reference on {len(positions)} positions; perft "
             f"{', '.join(f'd{d}={n}' for _, d, n in PERFT_CASES)} correct")
 
 
@@ -628,19 +734,18 @@ def _tiny_model():
 
 
 def check_search(device: str = "cpu") -> str:
-    import chess
     import numpy as np
 
     from chess_anti_engine.inference import LocalModelEvaluator
     from chess_anti_engine.mcts._mcts_tree import MCTSTree
     from chess_anti_engine.mcts.gumbel import GumbelConfig
     from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
-    from chess_anti_engine.moves import index_to_move_strict
+    from chess_anti_engine.position import IllegalMoveError, startpos
 
-    board = chess.Board()
+    root = startpos()
     evaluator = LocalModelEvaluator(_tiny_model(), device=device)
     result = run_gumbel_root_many_c(
-        None, [board], device=device, rng=np.random.default_rng(0),
+        None, None, cboards=[root.cboard()], device=device, rng=np.random.default_rng(0),
         cfg=GumbelConfig(topk=8, add_noise=False, temperature=0.0),
         evaluator=evaluator, per_game_simulations=[SEARCH_SIMS],
     )
@@ -654,11 +759,12 @@ def check_search(device: str = "cpu") -> str:
     total = int(np.asarray(visits).sum())
     if total != SEARCH_SIMS:
         raise CheckFailed(f"C tree root holds {total} visits after a {SEARCH_SIMS}-sim search")
-    move = index_to_move_strict(int(result[1][0]), board)
-    if move not in board.legal_moves:
-        raise CheckFailed(f"C search chose {move.uci()}, which is not legal")
+    try:
+        move = root.uci(int(result[1][0]))
+    except IllegalMoveError as exc:
+        raise CheckFailed(f"C search chose action {result[1][0]}, which is not legal") from exc
     return (f"{SEARCH_SIMS}-sim C Gumbel search on a random tiny net ({device}): "
-            f"{total} visits in the C tree, {tree.node_count()} nodes, chose legal {move.uci()}")
+            f"{total} visits in the C tree, {tree.node_count()} nodes, chose legal {move}")
 
 
 def check_checkpoint(
@@ -674,12 +780,11 @@ def check_checkpoint(
     """
     if not path:
         raise CheckSkipped("no --checkpoint given (or $DEEPFIN_CKPT unset)")
-    import chess
     import numpy as np
 
-    from chess_anti_engine.encoding._lc0_ext import CBoard
     from chess_anti_engine.encoding.cboard_encode import encode_cboard
     from chess_anti_engine.inference import LocalModelEvaluator
+    from chess_anti_engine.position import startpos
     from chess_anti_engine.uci.model_loader import _resolve_trainer_pt, load_model_from_checkpoint
 
     trainer_pt = _resolve_trainer_pt(Path(path))
@@ -712,7 +817,7 @@ def check_checkpoint(
     history = str(getattr(model, "input_history_encoding", "legacy"))
     features = str(getattr(model, "input_extra_features", "v1"))
     x = encode_cboard(
-        CBoard.from_board(chess.Board()),
+        startpos().cboard(),
         input_history_encoding=history, input_extra_features=features,
     )[None].astype(np.float32)
     factory = LocalModelEvaluator if evaluator_factory is None else evaluator_factory
@@ -747,25 +852,13 @@ def _probe_wdl_c(syzygy_path: str, fen: str) -> int:
     return int(got)
 
 
-def _probe_wdl_raw(syzygy_path: str, fen: str) -> int:
-    """python-chess (the independent reference) and the C prober must agree.
-
-    The engine itself no longer opens python-chess tables (root, root eval and
-    leaves all probe through C); this differential is the one place on the UCI
-    side that still does, on purpose, so a wrong C answer is caught by a
-    second implementation."""
-    import chess
-
-    from chess_anti_engine.tablebase import get_tablebase
-
-    tb = get_tablebase(syzygy_path)
-    if tb is None:
-        raise CheckFailed(f"no Syzygy directory in {syzygy_path!r} could be opened")
-    py = int(tb.probe_wdl(chess.Board(fen)))
-    c = _probe_wdl_c(syzygy_path, fen)
-    if c != py:
-        raise CheckFailed(f"WDL for {fen}: C prober {c}, python-chess {py}")
-    return py
+def _probe_wdl(syzygy_path: str, fen: str) -> int:
+    """The self-check's probe: the C prober (`_probe_wdl_c`, looked up at
+    call time), whose answers `check_syzygy` compares with the known values in
+    SYZYGY_CASES / SYZYGY_LARGER_CASES. (It used to be compared with
+    python-chess's prober too; the self-check runs without python-chess now,
+    #1831, and the known values are the independent reference.)"""
+    return _probe_wdl_c(syzygy_path, fen)
 
 
 SYZYGY_VALIDATE_TIMEOUT_S = 600.0
@@ -879,7 +972,7 @@ def check_syzygy_checksums(
 
 
 def check_syzygy(
-    path: str | None, *, probe: Callable[[str, str], int] = _probe_wdl_raw,
+    path: str | None, *, probe: Callable[[str, str], int] = _probe_wdl,
     validate: Callable[[str], str] | None = None,
 ) -> str:
     """``validate`` defaults to :func:`validate_tables_subprocess` whenever
@@ -894,7 +987,7 @@ def check_syzygy(
     tables = {f.name for d in dirs for f in Path(d).iterdir() if f.suffix == ".rtbw"}
     if not tables:
         raise CheckFailed(f"no .rtbw (WDL) tables under {dirs}")
-    if validate is None and probe is _probe_wdl_raw:
+    if validate is None and probe is _probe_wdl:
         validate = validate_tables_subprocess
     validated = validate(path) if validate is not None else None
 
@@ -906,7 +999,8 @@ def check_syzygy(
         except Exception as exc:
             raise CheckFailed(f"probe failed for {fen}: {type(exc).__name__}: {exc}") from exc
         if got != want:
-            raise CheckFailed(f"WDL for {fen} = {got}, expected {want}")
+            raise CheckFailed(f"WDL for {fen}: C prober {got}, expected {want}"
+                              if probe is _probe_wdl else f"WDL for {fen} = {got}, expected {want}")
 
     for fen, want in SYZYGY_CASES:
         _probe(fen, want)
@@ -924,7 +1018,7 @@ def check_syzygy(
         detail += f"; every table initialised in a child process ({validated})"
     if skipped:
         detail += f"; not probed: {', '.join(skipped)}"
-    if probe is _probe_wdl_raw:
+    if probe is _probe_wdl:
         from chess_anti_engine.uci import tb_root
 
         loaded = tb_root.loaded()
@@ -1055,8 +1149,7 @@ def check_uci(
     opts: SelfcheckOptions,
     *, command: Callable[[str, SelfcheckOptions, str], list[str]] = engine_command,
 ) -> str:
-    import chess
-
+    from chess_anti_engine.position import startpos
     from chess_anti_engine.uci.subprocess_client import send_line
 
     compiled = not opts.fast and "--no-compile" not in opts.engine_args
@@ -1103,14 +1196,23 @@ def check_uci(
         if bad:
             raise CheckFailed(f"engine ({uci_mode(opts)}) reported: {_failure_reason(out.lines)}")
         token = next(ln for ln in lines if ln.split()[:1] == ["bestmove"]).split()[1]
-        try:
-            move = chess.Move.from_uci(token)
-        except ValueError as exc:
-            raise CheckFailed(f"bestmove {token!r} is not a UCI move") from exc
-        if move not in chess.Board().legal_moves:
-            raise CheckFailed(f"bestmove {token} is not legal in the start position")
+        if token not in startpos().legal_moves():
+            raise CheckFailed(f"bestmove {token!r} is not legal in the start position")
         if proc.returncode != 0:
             raise CheckFailed(f"engine exited {proc.returncode} after quit")
+        gc_lines = [ln for ln in out.lines if ln.startswith(GC_POLICY_MARKER)]
+        if not gc_lines:
+            raise CheckFailed(
+                f"engine ({uci_mode(opts)}) never printed {GC_POLICY_MARKER!r}: its garbage-"
+                "collector policy (uci/gc_policy.py) was not installed"
+            )
+        gc_problem = gc_policy.status_problem(gc_lines[0])
+        if gc_problem is not None:
+            raise CheckFailed(
+                f"engine ({uci_mode(opts)}) printed its garbage-collector policy as not "
+                f"installed (uci/gc_policy.py): {gc_problem}"
+            )
+        gc_note = gc_lines[0][len("info string "):].strip()
         warm_note = ""
         if compiled:
             verified = [ln for ln in out.lines if ln.startswith(WARMUP_VERIFIED_MARKER)]
@@ -1128,7 +1230,7 @@ def check_uci(
                          "no shape first met after it")
         return (f"uci/uciok, isready/readyok, go nodes {UCI_GO_NODES} -> bestmove {token} "
                 f"({label}, {uci_mode(opts)}{warm_note}, "
-                f"{time.monotonic() - started:.1f}s, subprocess)")
+                f"{time.monotonic() - started:.1f}s, subprocess); {gc_note}")
 
 
 # ── driver ─────────────────────────────────────────────────────────────────

@@ -11,6 +11,7 @@ import argparse
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack
 import importlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -65,6 +66,16 @@ JOIN_RACE_TESTS = (
     "tests/test_uci_degrade_gaps.py::test_join_waits_until_the_os_thread_ran_its_tls_destructors",
     "tests/test_match_vs_uci_aborts_and_nodes.py::test_the_timeout_classes_include_asyncio_and_futures_by_identity",
     "tests/test_match_vs_uci_aborts_and_nodes.py::test_a_movetime_hang_is_bounded_by_python_chess_and_aborts_unscored",
+)
+# The engine without python-chess (#1831): CI's match-no-chess leg installs the
+# core (`match`) set plus pytest -- python-chess really absent, not refused by an
+# import hook -- and runs these. preflight refuses (fails) the suite where
+# python-chess is importable: there the tests pass whether or not the engine
+# needs it.
+MATCH_NO_CHESS_TESTS = (
+    "tests/test_uci_no_pychess.py",
+    "tests/test_uci_tb_dropped_names.py",
+    "tests/test_uci_match_install.py",
 )
 # What a pull request that changes only docs/experiments/*.md can break: the
 # tests that read those records. CI runs this suite instead of capped + cpu for
@@ -122,7 +133,7 @@ def suite_command(suite: str) -> list[str]:
     if suite == "lint":
         return ["bash", "scripts/lint.sh"]
     paths = {"pext": PEXT_TESTS, "capped": CAPPED_TESTS, "join-race": JOIN_RACE_TESTS,
-             "records": RECORD_TESTS}.get(suite, ())
+             "match-no-chess": MATCH_NO_CHESS_TESTS, "records": RECORD_TESTS}.get(suite, ())
     return [sys.executable, "-m", "pytest", "-m", "not slow", "--tb=short", "--durations=20", *paths]
 
 
@@ -444,6 +455,9 @@ def validation_environment(suite: str, threads: str, backend: str) -> dict[str, 
     env["CAE_EXPECT_SLIDER_BACKEND"] = backend
     # Only main() may scope a run; an inherited change set must not.
     env.pop(DESELECT_LIST_ENV, None)
+    if suite == "match-no-chess":
+        # tests/test_uci_match_install.py then also asserts the absence itself.
+        env["DEEPFIN_EXPECT_NO_PYTHON_CHESS"] = "1"
     if env["CAE_TEST_THREADS"] != "auto":
         for name in THREAD_VARS:
             env[name] = env["CAE_TEST_THREADS"]
@@ -499,6 +513,13 @@ def preflight(suite: str, backend: str, require_cpu_wheel: bool) -> None:
         raise RuntimeError(
             f"the join-race suite needs CPython < 3.13 (this is {platform.python_version()}): "
             "only there can Thread.join return before the OS thread has exited"
+        )
+    if suite == "match-no-chess" and importlib.util.find_spec("chess") is not None:
+        # FAIL, never skip: with python-chess installed the suite cannot tell
+        # an engine that needs it from one that does not.
+        raise RuntimeError(
+            "the match-no-chess suite needs an environment without python-chess "
+            "(uv sync --locked --extra cpu --extra match-test)"
         )
     import torch
 
@@ -602,7 +623,8 @@ def print_plan(changed_vs: str | None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("cpu", "pext", "capped", "lint", "join-race", "records"))
+    parser.add_argument("suite", choices=("cpu", "pext", "capped", "lint", "join-race", "match-no-chess",
+                                          "records"))
     parser.add_argument("--threads", default=os.environ.get("CAE_TEST_THREADS", "2"),
                         help="Positive count or auto; defaults to CAE_TEST_THREADS or 2. capped always uses 2.")
     parser.add_argument("--workers", default=os.environ.get("CAE_TEST_WORKERS"),
