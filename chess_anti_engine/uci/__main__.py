@@ -87,7 +87,7 @@ from .engine import (
     stdout_stuck,
     walkers_retired_note,
 )
-from . import startup_progress, wedge
+from . import gc_policy, startup_progress, wedge
 from .stderr_note import bounded_call, stderr_note
 from .device_guard import DegradingMultiGPUDispatcher, find_degrade_source
 from .model_loader import load_model_from_checkpoint
@@ -2124,6 +2124,10 @@ def main(*, exit_process: bool = False) -> int:
             # every later re-warm (#1774 review).
             building_engine.after_warmup = route_stderr_loggers_to_root
             building_engine.warmup_search()
+            # Start-up is done: freeze its heap and stop automatic collection,
+            # before `ready_at`, so no go's clock ever runs a full collection
+            # (`gc_policy`; #1892 review). `isready` collects from now on.
+            gc_policy.settle_after_startup()
             # Only a drained builder can transfer worker ownership to the loop.
             with engine_owner_lock:
                 if not shutdown_requested.is_set():
