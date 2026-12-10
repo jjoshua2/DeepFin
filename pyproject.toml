@@ -25,8 +25,12 @@ requires-python = ">=3.10.12"
 # module-level import reached from uci/ fails a test instead of an operator's
 # install. Selfplay, training and server dependencies live in the role extras
 # below (`client`, `server`, `dev`); keep this list as small as possible.
+# python-chess is NOT here (#1831): the engine plays, self-checks and loads
+# Syzygy tables without it (CI's `match-no-chess` job installs exactly this set
+# and runs the engine). With python-chess installed (any role extra), the
+# engine also cross-checks an unreachable FEN root with it; without it such a
+# root is refused, visibly, never accepted unchecked.
 dependencies = [
-  "python-chess>=1.10",
   "numpy>=1.24",
   "torch>=2.0",
 ]
@@ -48,6 +52,8 @@ exclude = ["runs*", "tests*"]
 # not a project licence). tests/test_tb_prober.py checks the egg-info manifest.
 [tool.setuptools.package-data]
 "chess_anti_engine.tb" = ["fathom/LICENSE", "fathom/VENDORED.md", "fathom/README.md", "syzygy_standard_3-4-5-6.md5"]
+# `deepfin --selfcheck`'s recorded reference outputs (scripts/make_selfcheck_golden.py).
+"chess_anti_engine.uci" = ["selfcheck_golden.npz"]
 
 [project.optional-dependencies]
 # Accelerator selection for the locked development environment (uv sources below).
@@ -56,7 +62,7 @@ cu130 = ["torch==2.14.0"]
 
 # ── Role extras ────────────────────────────────────────────────────────────
 # match  : the UCI engine only. Equal to the core install (nothing extra);
-#          named so operator docs can say `.[match]` explicitly.
+#          named so operator docs can say `.[match]` explicitly. No python-chess.
 # client : selfplay worker (python -m chess_anti_engine.worker).
 # server : training server — HTTP server + Ray Tune trainer + replay.
 # dev    : everything, plus test and lint tools (what the suite requires).
@@ -65,7 +71,15 @@ cu130 = ["torch==2.14.0"]
 # `chess-anti-engine[worker] @ <wheel>`) name them.
 match = []
 
+# The test runner for CI's `match-no-chess` job: the match install plus pytest,
+# so that job runs the engine's no-python-chess tests in an environment where
+# python-chess is really absent (not only refused by an import hook).
+match-test = ["pytest>=7.0"]
+
 client = [
+  # Selfplay, data and training read boards with python-chess; the engine does
+  # not (core above), so it starts here.
+  "python-chess>=1.10",
   "pyyaml>=6.0",
   # zarr 3 removed the v2 Group.create_dataset(data=...) API used by
   # replay/shard.py — keep the v2 series until the shard I/O is ported.

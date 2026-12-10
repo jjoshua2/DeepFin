@@ -74,8 +74,19 @@ def test_role_and_legacy_extras_exist() -> None:
 def test_match_is_the_engine_set_and_inside_dev() -> None:
     project = _project()
     match = _effective("match", project)
-    assert match == {"python-chess", "numpy", "torch"}
+    # No python-chess (#1831): the engine plays, self-checks and loads tables
+    # without it; CI's match-no-chess job installs exactly this set.
+    assert match == {"numpy", "torch"}
     assert match <= _effective("dev", project)
+
+
+def test_python_chess_is_in_every_role_but_match() -> None:
+    """Selfplay, data and training read boards with python-chess."""
+    project = _project()
+    for extra in ("client", "worker", "train", "tune", "server", "onnx", "dev"):
+        assert "python-chess" in _effective(extra, project), extra
+    assert "python-chess" not in _effective("match", project)
+    assert _effective("match-test", project) == {"numpy", "torch", "pytest"}
 
 
 def test_match_contains_no_training_only_package() -> None:
@@ -123,8 +134,11 @@ def test_engine_import_closure_excludes_non_match_packages() -> None:
     banned_dists = set()
     for extra in project["optional-dependencies"]:
         banned_dists |= _effective(extra, project) - core
-    banned = sorted({mod for dist in banned_dists for mod in _import_names(dist)})
-    assert {"zarr", "yaml", "ray", "requests"} <= set(banned)
+    banned = sorted({mod for dist in banned_dists for mod in _import_names(dist)}
+                    # python-chess's distribution is a shim over `chess`, so
+                    # its metadata names no module: name the one it provides.
+                    | ({"chess"} if "python-chess" in banned_dists else set()))
+    assert {"zarr", "yaml", "ray", "requests", "chess"} <= set(banned)
     code = textwrap.dedent("""
         import json, sys
         import chess_anti_engine.uci.__main__
@@ -200,3 +214,25 @@ def test_role_entry_points_name_the_extra_when_zarr_is_missing(module: str, extr
     assert "ModuleNotFoundError" in proc.stderr
     assert extra in proc.stderr, proc.stderr[-2000:]
     assert "match" in proc.stderr
+
+
+def test_the_match_no_chess_ci_job_installs_the_match_set_only() -> None:
+    """CI's `match-no-chess` job is the real no-python-chess install: it must
+    sync the match set (plus the test runner) and nothing that brings
+    python-chess back, prove the absence, and run the engine's tests."""
+    import yaml
+
+    ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    steps = ci["jobs"]["match-no-chess"]["steps"]
+    runs = "\n".join(str(step.get("run", "")) for step in steps)
+    sync = next(line.strip() for line in runs.splitlines() if "uv sync" in line)
+    extras = re.findall(r"--extra\s+(\S+)", sync)
+    assert sorted(extras) == ["cpu", "match-test"], sync
+    assert "--locked" in sync, sync
+    project = _project()
+    for extra in extras:
+        assert "python-chess" not in _effective(extra, project), extra
+    assert 'find_spec("chess")' in runs
+    # The suite (scripts/validate.py MATCH_NO_CHESS_TESTS) is pinned in
+    # tests/test_validation_runner.py.
+    assert "python scripts/validate.py match-no-chess --require-cpu-wheel" in runs
