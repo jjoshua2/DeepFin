@@ -1176,6 +1176,10 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
     if late:
         return "damaged", None, (f"{proc_dir / GAMES}: {len(late)} game(s) with rows after the last commit "
                                  f"record (line {kept_lines + 1} on)")
+    try:
+        _kept_record_check(done, int(proc_dir.name))
+    except Exception as exc:
+        return "damaged", None, _read_damage(exc, path, "does not hold what the seal reads")
     return "finished", done, None
 
 
@@ -1201,9 +1205,18 @@ def _as(kind: type, value: Any) -> Any:
     return value
 
 
+def _plan_shape(plan: Any) -> None:
+    """A plan the resume can compare and whose draw rule it can read (``refuse_draw_rule_change``)."""
+    settings = _as(dict, plan).get("settings")
+    if settings is not None:
+        recorded_collect_draw_rule(_as(dict, settings))
+
+
 # What each JSON record's reader takes from it (``_record_damage``): a record that parses but lacks it is damage.
 _RECORD_SHAPE: dict[str, Callable[[Any], object]] = {
-    "plan.json": _holds(dict), "resumes.json": _holds(list), "moved_aside.json": _holds(list),
+    "plan.json": _plan_shape, "moved_aside.json": lambda m: [_move_entry(x) for x in _as(list, m)],
+    # the child copies it into done.json's "resumes", whose kept_games the seal reads (_records_tally)
+    "resumes.json": lambda r: [int(_as(dict, x)["kept_games"]) for x in _as(list, r)],
     "drained.json": lambda d: int(d["dealt"]),  # _repair_proc_dir: drained["dealt"]
 }
 
@@ -1276,11 +1289,20 @@ def _earlier_moves(gen_dir: Path, refused: str = REFUSED_BEFORE_PLAY) -> list[di
         path = gen_dir / name
         if path.is_file():
             try:
-                return [dict(m) for m in pick(json.loads(path.read_text()))]
+                return [_move_entry(m) for m in pick(json.loads(path.read_text()))]
             except Exception as exc:
                 return [{"earlier_record_unreadable": name,
                          "why": _read_damage(exc, path, "does not parse", refused=refused)}]
     return []
+
+
+def _move_entry(m: Any) -> dict[str, Any]:
+    """One recorded move; its ``moved_to`` (a directory name the seal matches against the asides) must be a
+    string -- a list there crashed the seal's sweep (``_unrecorded_asides``) on every rerun."""
+    entry = dict(m)
+    if "moved_to" in entry:
+        _as(str, entry["moved_to"])
+    return entry
 
 
 def _move_aside(gen_dir: Path, reason: str, kind: str) -> dict[str, Any]:
@@ -1697,7 +1719,7 @@ def _sum_counter_records(records: list[dict[str, Any]], key: str) -> dict[str, i
         v = r.get(key)
         if v is None:
             return None
-        values.append(v)
+        values.append(_as(dict, v))
     if not values or len({tuple(sorted(v)) for v in values}) != 1:
         return None
     return {k: int(sum(int(v[k]) for v in values)) for k in values[0]}
@@ -2073,7 +2095,7 @@ def _union_seconds(intervals: list[tuple[float, float]]) -> float:
 
 def _sum_graph_stats(records: list[dict[str, Any]]) -> dict[str, Any] | None:
     raw = [r.get("cuda_graph_stats") for r in records]
-    stats: list[dict[str, Any]] = [s for s in raw if s is not None]
+    stats: list[dict[str, Any]] = [_as(dict, s) for s in raw if s is not None]
     if len(stats) != len(raw) or not stats:
         return None
     out: dict[str, Any] = {}
@@ -2104,6 +2126,53 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
             "cuda_graph_stats": _sum_graph_stats(records),
             "eval_max_batch_realised": common("eval_max_batch_realised"),
             "eval_chunk_rows_realised": common("eval_chunk_rows_realised")}
+
+
+def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, Any]:
+    """Every value the seal derives from the process records (each process's done.json; ``fresh`` = the processes
+    this attempt played): the ONE place the seal dereferences their fields, so ``_proc_state`` verifies a kept
+    record by running it (``_kept_record_check``, with ``_drain_tally``) -- before any play, instead of a crash
+    at the seal after it.
+    A new field the seal reads belongs here."""
+    fresh_records = [r for r in records if int(r["proc"]) in fresh]
+    slowest = max(records, key=lambda r: float(r["wall_seconds"])) if records else None
+    return {
+        "games": sum(int(r["games"]) for r in records),
+        "paused": _union_seconds([tuple(i) for r in fresh_records for i in r.get("pause_intervals", [])]),
+        "resumed_games": {int(r["proc"]): k for r in records
+                          if (k := max((int(_as(dict, x)["kept_games"]) for x in r.get("resumes", [])),
+                                       default=0)) > 0},
+        "games_now": sum(int(r["games_this_attempt"]) for r in fresh_records),
+        "rows_now": sum(int(r["rows_this_attempt"]) for r in fresh_records),
+        "slowest_wall": None if slowest is None else float(slowest["wall_seconds"]),
+        "slowest_active": (None if slowest is None else
+                           float(slowest["wall_seconds"]) - float(slowest["paused_seconds"])),
+        "evaluator": _combined_evaluator_record(records),
+        "buffer_full_flushes": int(sum(int(r["buffer_full_flushes"]) for r in records)),
+        "repetition_reuse": _sum_counter_records(records, "repetition_reuse"),
+        "tt_stats": _sum_counter_records(records, "tt_stats"),
+        "play_batch_games": sum(int(r["play_batch_games"]) for r in records),
+        "seeds": [int(r["seed"]) for r in records],
+        "game_resumes": {str(r["proc"]): r.get("resumes", []) for r in records if r.get("resumes")},
+    }
+
+
+def _drain_tally(records: list[dict[str, Any]]) -> int | None:
+    """The games dealt when any process drained on STOP (the seal then stops unsealed), else None."""
+    drained = [r for r in records if r.get("drained")]
+    if not drained:
+        return None
+    return sum(int(r["dealt"]) for r in drained) + sum(int(r["games"]) for r in records if not r.get("drained"))
+
+
+def _kept_record_check(done: Any, proc: int) -> None:
+    """Raise (damage) unless a finished process's done.json is a record the seal can use: an object of THIS
+    process, not a drain record, whose every field the seal reads has a usable kind (``_records_tally``)."""
+    if int(_as(dict, done)["proc"]) != proc:
+        raise ValueError(f"records process {done['proc']!r}, not {proc}")
+    if _drain_tally([done]) is not None:
+        raise ValueError("a finished record claims the process drained")
+    _records_tally([done], set())
 
 
 def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path,
@@ -2181,7 +2250,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     elif (gen_dir / MOVED_ASIDE).is_file() and (why := _record_damage(gen_dir / MOVED_ASIDE)):
         # Bookkeeping only: the seal records it as unreadable (``_earlier_moves``) and lists the asides anyway.
         print(f"[simple_rl] WARNING generation {generation}: {why}; the sealed manifest records it as "
-              "unreadable", flush=True)
+              "unreadable and the file is kept", flush=True)
     gen_dir.mkdir(parents=True, exist_ok=True)
     if moved is not None:
         write_json_atomic(gen_dir / MOVED_ASIDE, moved["moved_aside"])  # before plan.json; the seal sweeps the rest
@@ -2222,10 +2291,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     if todo:
         for rec in _run_procs(todo):
             done[int(rec["proc"])] = rec
-    drained = [r for r in done.values() if r.get("drained")]
-    if drained:
-        dealt = sum(int(r["dealt"]) for r in drained) + sum(int(r["games"]) for r in done.values()
-                                                             if not r.get("drained"))
+    if (dealt := _drain_tally(list(done.values()))) is not None:
         raise CollectDrained(
             f"generation {generation}: drained on {Path(run_dir) / 'STOP'}: {dealt} of {settings.games} games "
             "dealt, every dealt game finished and committed; remove STOP and rerun to continue at the next "
@@ -2233,7 +2299,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     wall = time.perf_counter() - t0
     records = [done[p] for p in range(k_procs)]
     shard_count = _merge_procs(gen_dir, k_procs)
-    games_done = sum(int(r["games"]) for r in records)
+    fresh = {s.proc for s in todo}
+    tally = _records_tally(records, fresh)
+    games_done = tally["games"]
     played = Counter(json.loads(r)["opening_id"] for r in (gen_dir / GAMES).read_text().splitlines() if r.strip())
     if games_done != settings.games or played != Counter(row["id"] for row in openings):
         raise ValueError(f"incomplete generation: {games_done}/{settings.games} games, or the openings played "
@@ -2255,15 +2323,10 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # Rates count only the games and rows THIS attempt's processes played: a
     # process kept from an interrupted attempt adds games but none of this wall.
     # None when no process ran (a resume that only merged and sealed).
-    fresh = {s.proc for s in todo}
-    paused = _union_seconds([tuple(i) for r in records if int(r["proc"]) in fresh
-                             for i in r.get("pause_intervals", [])])
+    paused = tally["paused"]
     active = max(wall - paused, 1e-9)
-    resumed_games = {int(r["proc"]): k for r in records
-                     if (k := max((int(x["kept_games"]) for x in r.get("resumes", [])), default=0)) > 0}
-    fresh_records = [r for r in records if int(r["proc"]) in fresh]
-    games_now = sum(int(r["games_this_attempt"]) for r in fresh_records)
-    rows_now = sum(int(r["rows_this_attempt"]) for r in fresh_records)
+    resumed_games = tally["resumed_games"]
+    games_now, rows_now = tally["games_now"], tally["rows_now"]
     # `wall_seconds` / `paused_seconds` / `active_seconds` are the ORCHESTRATOR's clock
     # for THIS attempt. A merge-only attempt (every process kept from an earlier one,
     # e.g. a reseal after the seal step died) times nothing but the merge -- it was once
@@ -2273,10 +2336,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # its wall (pauses INCLUDED) and its wall minus its pauses (pauses EXCLUDED).
     # Earlier attempts of a game-resumed process are NOT counted: a killed attempt
     # leaves no clock behind, so a cumulative figure could only be approximated.
-    slowest = max(records, key=lambda r: float(r["wall_seconds"])) if records else None
-    stats["slowest_process_wall_seconds"] = None if slowest is None else float(slowest["wall_seconds"])
-    stats["slowest_process_active_seconds"] = (None if slowest is None else
-                                               float(slowest["wall_seconds"]) - float(slowest["paused_seconds"]))
+    stats["slowest_process_wall_seconds"] = tally["slowest_wall"]
+    stats["slowest_process_active_seconds"] = tally["slowest_active"]
     stats.update(wall_seconds=wall if fresh else None, paused_seconds=paused if fresh else None,
                  active_seconds=active if fresh else None,
                  timing_independent=bool(fresh) and paused == 0.0 and not (set(done) - fresh) and not resumed_games,
@@ -2289,7 +2350,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                  rows_per_second=rows_now / active if fresh else None, sf_nodes=int(settings.sf_nodes),
                  leaf_rows_required=required_leaf_rows(settings), collect_procs=k_procs,
                  procs_resumed=sorted(p for p in done if p not in fresh),
-                 **_combined_evaluator_record(records))
+                 **tally["evaluator"])
     stats["procs"] = records
     stats["gpu_memory_check"] = vram
     stats["duplicate_game_ids"] = int(sum(n - 1 for n in Counter(
@@ -2299,11 +2360,11 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # summed). > 0 means the evaluator cap re-batched the searches, i.e. the rows
     # were made by a different search than the pinned settings describe; written
     # to stats.json, and the generation is refused unsealed (redone whole).
-    stats["buffer_full_flushes"] = int(sum(int(r["buffer_full_flushes"]) for r in records))
+    stats["buffer_full_flushes"] = tally["buffer_full_flushes"]
     # Summed over the processes; null when any process record lacks them (kept
     # from an attempt made before they were banked, or no tt_stats()).
-    stats["repetition_reuse"] = _sum_counter_records(records, "repetition_reuse")
-    stats["tt_stats"] = _sum_counter_records(records, "tt_stats")
+    stats["repetition_reuse"] = tally["repetition_reuse"]
+    stats["tt_stats"] = tally["tt_stats"]
     write_json_atomic(gen_dir / STATS, stats)
     if stats["buffer_full_flushes"] > 0:
         why = (f"{stats['buffer_full_flushes']} buffer-full flush(es) -- the evaluator's max batch is below the "
@@ -2329,9 +2390,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         outputs={"shards": input_ref(gen_dir / "shards"), "games": input_ref(gen_dir / GAMES),
                  "starts": input_ref(starts_path)},
         counts={"games": games_done, "rows": stats["rows"], "shards": shard_count,
-                "play_batch_games": sum(int(r["play_batch_games"]) for r in records)},
+                "play_batch_games": tally["play_batch_games"]},
         seeds={"collect": proc_seed(settings, generation, 0) if k_procs == 1 else None,
-               "collect_procs": [int(r["seed"]) for r in records],
+               "collect_procs": tally["seeds"],
                "openings": seed_for(settings.seed, "openings", generation), "base": settings.seed},
         extra={"generation": generation, "stats": stats, "opening_cursor": cursor_after,
                "opening_cursor_before": cursor_before, "collect_procs": k_procs,
@@ -2339,7 +2400,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                # openings and the replayed share, discarded torn files). A collect
                # with a resume that kept games is not digest-identical to an
                # unkilled one (shard order, batched floating point).
-               "game_resumes": {str(r["proc"]): r.get("resumes", []) for r in records if r.get("resumes")},
+               "game_resumes": tally["game_resumes"],
                # Game data set aside beside the collect, never deleted, and why (only when there is any):
                # earlier attempts --redo moved (damaged_, replaced_), damaged process directories moved
                # whole and played again (discarded_), attempts refused at the seal (refused_).
@@ -2354,7 +2415,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # Sealed: the process directories only duplicate (hard links to) the merged shards.
     shutil.rmtree(gen_dir / PROCS_DIR, ignore_errors=True)
     (gen_dir / PLAN).unlink(missing_ok=True)
-    (gen_dir / MOVED_ASIDE).unlink(missing_ok=True)  # recorded in the manifest
+    # Recorded in the manifest -- unless it was damaged: then the manifest holds only why, so the record stays.
+    if not any(m.get("earlier_record_unreadable") == MOVED_ASIDE for m in recorded):
+        (gen_dir / MOVED_ASIDE).unlink(missing_ok=True)
     return stats
 
 
