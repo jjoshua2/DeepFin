@@ -2,15 +2,23 @@
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
 
-**Pending before sealing.** Three values are named placeholders, and every apparatus file refuses while any is unset:
+**Pending before sealing.** Three values are named placeholders:
 
 - **`VS_PIN`.** The pin is main after the follow-up PR, stacked on #1905, merges.
 - **`PID_MAX_STEP`.** The controller's step cap per update, which here is per generation.
 - **`PID_EMA_ALPHA`.** The controller's EMA alpha.
 
-The follow-up PR adds `--sf-opponent-pid-max-step` and `--sf-opponent-pid-ema-alpha`. Their defaults are the production values (0.01, 0.03), and default behaviour is byte-identical. The PR also simulates the real `DifficultyPID` to choose one (step, alpha) pair for a design with one 384-game observation per generation.
+The follow-up PR adds `--sf-opponent-pid-max-step` and `--sf-opponent-pid-ema-alpha`. Their defaults are the production values (0.01, 0.03), and default behaviour is byte-identical. It also seals the realised step cap and alpha in `stockfish_opponent.json`'s `controller` section. The field names are assumed to be `max_step` / `ema_alpha` and are confirmed at sealing. The PR simulates the real `DifficultyPID` to choose one (step, alpha) pair for a design with one 384-game observation per generation.
 
-When it merges, this record gets the values, the simulation table, the identity rerun at that pin and the installed hashes, in a follow-up commit.
+**What refuses while a placeholder is unset:**
+
+- the driver: it checks the readiness check's registered hash;
+- the readiness check: it names each placeholder;
+- the launcher: it refuses an `ARM=VS` loop;
+- `prepare_run_VS.sh`: it calls the rule file's `ready`;
+- every subcommand of `vs10_rule.py` except `ready`, `words` and `power`, which are arithmetic on synthetic inputs (exit 2).
+
+When the follow-up merges, this record gets the values, the simulation table, the scaled identity rerun at that pin and the installed hashes, in a follow-up commit.
 
 ## Question, hypothesis, design
 
@@ -21,7 +29,7 @@ When it merges, this record gets the values, the simulation table, the identity 
 **Two purposes, kept apart:**
 
 - **A harm screen (decides).** Does training on a tenth of the games against Stockfish, with the controller holding the score at .50, cost strength against arm VA? The outside ruler decides it.
-- **A meter (reported only).** This is the per-generation score against Stockfish at the regret in force, plus the regret trajectory. It is an in-loop progress signal, and it is judged by whether it agrees with the outside ruler.
+- **A meter (reported only, no word).** This is the per-generation score against Stockfish at the regret in force, the regret trajectory and an implied gain, each with an interval.
 
 **Arm VS10.** VA50 continues for ten generations, VS51–60. Nets are named VS51 … VS60; the run is `run_VS`. It uses arm VA's settings, trainer recipe and averaging exactly: 3840 games, 6 × 128, 100/16 sims, full-search share 0.25, value-head LR ×0.25, `w_wdl` 0.25, tail average. Added to that:
 
@@ -31,12 +39,14 @@ When it merges, this record gets the values, the simulation table, the identity 
 - **DeepFin's rows from those games are trained** (train rows on). Stockfish-seat value rows are off, and hard resign is off.
 - **The controller is on at target .50** (`--sf-opponent-pid --sf-opponent-pid-target 0.5`). Only the regret lever moves; nodes stay frozen at 5,000 and `--sf-opponent-pid-nodes` is off.
 - **One block of 384 Stockfish games per generation** (`--sf-opponent-block-games 384`). The block is the generation, so there is one process round and one drain, the same shape as VA. The controller gets one observation per generation, with a sample floor of B/2 = 192.
-- **Step cap and EMA alpha** are `PID_MAX_STEP` and `PID_EMA_ALPHA` (pending).
+- **Step cap and EMA alpha** are `PID_MAX_STEP` and `PID_EMA_ALPHA` (pending). The controller may move regret anywhere in [0, 1.0].
 - **Starting regret** is set by stage 1's registered rule; no human chooses it.
+
+**Generation g's collect is played by generation g−1's average.** So the Stockfish games of generations 51–60 measure VA50, VS51 … VS59. The meter has no reading of VS60.
 
 **Control.** Arm VA's generations 51–60 as the [after-extension-3 run](2026-12-10-rl-scratch-gumbel-after-va-extension-3.md) plays them. VA55's interim cells and VA60's cells are reused and never replayed. VA50's cells are extension 3's. There is no second control run (see "Pin").
 
-**Why one block per generation.** An earlier draft had blocks of 96, giving 4 controller updates per generation. In this code every block is its own process round: 6 respawns, plus a drain while the block's longest game finishes. At 96, each worker plays 160 games per block in 128 slots. That gives four drains per generation instead of VA's one. Scaled from VA51/55's collect timings (about 355 s, about 71 s per game slot), the predicted collect ratio was 1.2–1.8×. That defeats "10 % without a slowdown". With one block, the collect-time stop measures the Stockfish CPU cost alone.
+**Why one block per generation.** In this code every block is its own process round: respawn, then a drain while the block's longest game finishes. At 96 games per block, each worker plays 160 games per block in 128 slots, so there would be four drains per generation instead of VA's one. The predicted collect ratio, scaled from VA51/55's timings, was 1.2–1.8×. That defeats "10 % without a slowdown". With one block, the collect-time stop measures the Stockfish CPU cost alone.
 
 ## Stage 1: calibration (mechanical; about 20 min of the GPU queue)
 
@@ -56,25 +66,55 @@ When it merges, this record gets the values, the simulation table, the identity 
 
 **Each cell's validity** (any failure: INVALID, exit 12; the cells are kept for inspection):
 
-- it played VA50's sealed average and the calibration openings, at the VS pin with a clean tree;
-- regret is fixed with no controller, and every block is at it;
+- the sealed summary matches its file, and the cell played VA50's sealed average and the calibration openings;
+- it ran at the VS pin with a clean tree;
+- regret is fixed with the controller off, and every block is at it;
 - 192 games assigned and finished, 96 per colour;
+- **at least one scored game**;
 - zero rows;
 - requested nodes all 5,000, with the searched-node mean in [4,900, 5,100];
 - bestmove fallback rate ≤ 0.2 %;
 - MultiPV 40;
 - at regret 0, every reply is rank 1 with zero realised regret;
-- the collect settings equal VA51's, except the registered calibration set at its values (games, seed, the Stockfish keys). Every other new key sits at its off value.
+- **every registered calibration key and every off key is present at its value** (an absent key fails), and every other key equals VA51's.
 
 **Reported per cell:** score with SE and Wilson interval, unresolved share, W/D/L by colour, mean rank and mean realised regret.
 
 **The owner's question is the zero-regret cell,** reported as a reading.
 
-**Starting regret: the registered rule** (`vs10_rule.py start_rule`):
+**Starting regret: the registered rule** (`vs10_rule.py start_from_fit`). It fits; it does not pick a crossing.
 
-1. If regret 0 scores ≥ .50, start at 0 and flag "the lever has no room on the hard side". Nodes stay frozen in this arm.
-2. Otherwise take the lowest-regret adjacent pair of grid cells whose scores bracket .50: one below .50 and the other at or above it, in either order. Interpolate score against regret linearly to .50, round to 3 decimals and clamp to the grid.
-3. If no pair brackets .50, use the nearest end, regret 0.8, and state it. If 0.8 also scores under .35, stage 2 still runs from 0.8, flagged **"controller saturated at the grid's end"**. The verdict record must then say the meter was not usable as designed.
+1. Fit a **weighted isotonic regression** (pool adjacent violators) of score on regret over the seven cells, weighted by scored games.
+2. The start is the fitted curve's .50 point, linear between grid points, rounded to 3 decimals. A flat stretch exactly at .50 gives its midpoint.
+3. If the fit at regret 0 is ≥ .50, start at 0 and flag "no room on the hard side". Nodes stay frozen in this arm.
+4. If the fit at 0.8 is < .50, start at 0.8 and flag it; the controller may still raise regret to 1.0. If the fit there is also < .35, the flag is **"controller saturated at the grid's end"**, and the verdict record must say the meter was not usable as designed.
+
+**Reported flags:**
+
+- "non-monotone raw cells", when an earlier cell outscores a later one by more than 2 SE of the difference;
+- "the raw cells cross .50 more than once".
+
+**The start's uncertainty** is a parametric bootstrap: 2,000 resamples, binomial per cell, seeded, so it can be re-derived. The 95 % interval is printed.
+
+Synthetic cells (stub dry run):
+
+| Cells (regret: score) | Fit | Start | Bootstrap 95 % | Flags |
+|---|---|---|---|---|
+| 0: .02, .05: .08, .1: .15, .2: .30, .4: .62, .6: .80, .8: .90 (smooth) | equals the raw cells | **0.325** | [0.293, 0.361] | none |
+| 0: .10, .05: .53, .1: .30, .2: .46, .4: .70, .6: .85, .8: .92 (a noise crossing at .05) | .099, .417, .417, .458, .698, .849, .922 | **0.235** | [0.173, 0.270] | raw cells cross .50 three times; non-monotone, .05 > .1 by 4.6 SE |
+| 0: .01 … .8: .20 | — | 0.8 | — | no .50 point; controller saturated |
+| 0: .55 … | — | 0 | — | no room on the hard side |
+
+The lowest-crossing rule of the earlier draft would have started the noisy case at about 0.046.
+
+**The stage boundary: no human choice can sit between stage 1 and stage 2.**
+
+- If `run_VScal/calibration.json` is absent, the driver plays the cells (sealed ones are kept), checks them, and the rule writes the file. The file carries every cell's manifest and summary digests.
+- **Always**, including when the file is present, the driver then re-checks every cell and re-derives the whole file from the sealed cells. The bootstrap is seeded, so the re-derivation is exact. The file must equal the re-derivation, else INVALID (exit 12).
+- The launcher (`vs10_rule.py start`) and every generation's validity check repeat that re-derivation.
+- So a hand-written or edited file can never be a skip. Two stub tests confirm it:
+  - a stub with a hand-written `calibration.json` (start 0.6) and no cells: **INVALID, exit 12**;
+  - the reviewer's edit of a real `calibration.json` to 0.6: validity fails.
 
 ## Stage 2: VS51–60
 
@@ -86,7 +126,7 @@ When it merges, this record gets the values, the simulation table, the identity 
 
 **Validity of every VS generation** (`vs10_rule.py valid`; any failure: INVALID, exit 12).
 
-Arm VA's checks, at the VS pin:
+Stage 1 re-derived (above), then arm VA's checks at the VS pin:
 
 - value head ×0.25 applied on every update, and `realised_w_wdl` 0.25;
 - an exact-once schedule with 2 presentations;
@@ -96,23 +136,11 @@ Arm VA's checks, at the VS pin:
 - every stored row is a 100-sim full-search row with a policy target;
 - train settings identical to VA's same generation.
 
-Plus the Stockfish checks:
+**Settings.**
 
-- **Realised Stockfish games = 384.** All are assigned and finished. Read from the game receipts: exactly one White and one Black Stockfish seat per group of 20, at indices 18 and 19.
-- **One block of 384**, nodes 5,000 and MultiPV 40.
-- **Realised nodes:** requested all 5,000, with the searched-node mean in [4,900, 5,100].
-- **Bestmove fallback rate ≤ 0.2 % per generation.** The pilot had 0 fallbacks in 2,574 replies; the rule-of-three 95 % bound is 0.12 %.
-- **Controller restored from the previous generation's seal.**
-  - For VS52 onward: the collect's `stockfish_controller_parent` input is the previous collect's sealed `stockfish_opponent.json` sha256. The start state equals the previous end state, and the block's regret equals the previous end regret.
-  - For VS51: there is no parent (VA50's collect has no controller), and it starts fresh at the stage-1 start.
-- **The controller's realised step** (end regret minus the regret in force) is at most `PID_MAX_STEP`. This is the consumer-side proof that the step cap took effect. When the follow-up PR lands, its sealed record of the step and alpha is checked too.
-- **The controller is the regret lever only, at target .50.**
-- **Train rows on:** the receipts of the Stockfish games carry rows > 0 (the collect's own count of retained rows).
-- Hard resign off.
-
-**run_config check.** The run's `run_config.json` changes are arm VA's three plus exactly one, made at VS51 by the launcher's `ALLOW_CHANGE`. That one holds only registered Stockfish keys, at their registered values. A CPU run at #1905's head confirms that a change records only the keys that differ from their defaults.
-
-**The registered settings set:** every key in VA's same-generation collect manifest must be equal, and the new keys are of two kinds.
+- **Every registered key and every off key must be present at its value.** An absent key fails, exactly as a wrong value does.
+- Every other key must equal VA's same-generation collect.
+- `run_config.json`'s changes must be VA's three plus exactly one: the registered Stockfish keys whose values differ from the parser defaults, with the defaults as "was". An empty or partial fourth change fails.
 
 | Kind | Key: value |
 |---|---|
@@ -136,16 +164,48 @@ Plus the Stockfish checks:
 | | `resign_playthrough`: 0.1 |
 | | `resign_false_max`: 0.05 |
 
-Any other differing key is INVALID.
+**The Stockfish games, read from the consumer's own records:**
+
+- `stockfish_opponent.json` matches its seal at read time, for every generation including VS60, which has no successor to check its seal.
+- 384 Stockfish games in both the receipts and the summary, with exactly one White and one Black seat per group of 20.
+- The summary's unresolved and scored counts equal the receipts'.
+- One block of 384, nodes 5,000 and MultiPV 40.
+- Requested nodes all 5,000, with the searched-node mean in [4,900, 5,100].
+- **Bestmove fallback rate ≤ 0.2 % per generation.** The pilot had 0 fallbacks in 2,574 replies; the rule-of-three 95 % bound is 0.12 %.
+
+**The controller:**
+
+- **Restored from the previous generation's seal.** For VS52 onward, the parent digest equals the previous sealed summary, the start state equals the previous end state, and the block's regret equals the previous end regret. VS51 starts fresh at the stage-1 start.
+- Regret lever only, at target .50, with nodes 5,000 in both the start and the end state.
+- **The sealed step cap and EMA alpha equal the registered values** (consumer-side proof).
+- The realised step, end regret minus the regret in force, is at most the cap.
+
+**Train rows on:**
+
+- Every **resolved** Stockfish game carries rows. The one registered exception is a game in which DeepFin played ≤ 24 plies: at full-search share 0.25, the chance of no full-search ply beyond that is 0.75²⁵ < 0.001. Such games may be at most 2 % of the resolved ones.
+- Unresolved (capped) games carry no rows by design: capped games' rows are dropped, since `allow_capped_collect_rows` is off.
+- **Stored rows / VA's same generation must lie in [0.88, 1.05].**
+  - The expected value is about 0.95: 3,456 self-play games at VA's 22.4 rows per game, plus one side's full-search rows from 384 Stockfish games.
+  - The band allows Stockfish games of 0.15–1.2× a self-play game's rows, plus VA's own ±3 % spread (84,860–87,036 at 51–55).
+- Rows and updates are printed beside VA's.
+
+Hard resign off.
+
+**Meter usability: a flag, never INVALID** (the games were still played and trained on). A generation's meter is **UNUSABLE** in either of these cases:
+
+- unresolved Stockfish games are more than **2 %** of 384, i.e. more than 8;
+- fewer than 192 are scored, the controller's floor, so it does not update.
+
+The basis is that VA capped 0 of 19,200 games at 51–55 (450-ply cap). At 2 %, excluding unresolved games moves the score by at most 0.01. A stub with 300 unresolved games is flagged UNUSABLE and stays valid.
 
 **Collect-time stop, after VS51.**
 
-- The reading is VS51's collect `active_seconds` / VA51–60's mean. VA's realised collect time is about 353–368 s.
+- The reading is VS51's collect `active_seconds` / VA51–60's mean. VA's realised collect time at 51–55 is 354–377 s.
 - If it is above **1.5**, the run is **STOPPED, exit 13**. VS51 is kept, nothing more is trained, and the coordinator decides.
 - **CPU budget assumption:** 6 collect processes, 12 single-thread Stockfish engines and the owner's other jobs share 32 cores.
-- **Estimate.** About 26,300 replies at about 85 ms each is about 37 core-minutes, or about 3.1 min of ideal reply work over 12 engines. Replies are asynchronous (`submit_async_curriculum_move_queries`), so they overlap network play.
+- **Estimate.** About 26,300 replies at about 85 ms each is about 37 core-minutes, or about 3.1 min of ideal reply work over 12 engines. Replies are asynchronous, so they overlap network play.
 - The worker-finish spread and the slowest worker are logged every generation beside VA's.
-- **"Material" for the persistent-worker follow-up** means that the collect-time excess over VA's is above 10 % of VA's collect time. With one block there is no respawn term to separate.
+- **"Material" for the persistent-worker follow-up** means the collect-time excess over VA's is above 10 % of VA's collect time.
 
 ## The rule (decides): a harm screen
 
@@ -156,64 +216,102 @@ Any other differing key is INVALID.
 1. **UNREAD**: a depth has no reading.
 2. **HELPS**: LB95 > 0 at both depths.
 3. **HARM**: UB95 < 0 at both depths.
-4. **NO EVIDENCE OF HARM**: anything else. This is explicitly **not** "no harm".
+4. **HARM AT ONE DEPTH**: UB95 < 0 at exactly one depth. This loop's known pattern is depth-specific; extension 3 read +67.6 at 100 sims and +19.0 at 256.
+5. **NO EVIDENCE OF HARM**: anything else. This is explicitly **not** "no harm".
 
-**Power.** The table uses extension 2's realised 800-pair paired SEs: 12.2 at 100 sims, 12.4 at 256.
+**Consequences, pre-stated** (the rule line prints them):
 
-| true VS60 − VA60 at both depths | P(HELPS) | P(HARM) | P(NO EVIDENCE OF HARM) |
-|---|---|---|---|
-| −60 | 0.00 | 1.00 | 0.00 |
-| −40 | 0.00 | 0.81 | 0.19 |
-| −30 | 0.00 | 0.47 | 0.53 |
-| −20 | 0.00 | 0.14 | 0.86 |
-| −10 | 0.00 | 0.02 | 0.98 |
-| 0 | 0.00 | 0.00 | 1.00 |
-| +10 | 0.02 | 0.00 | 0.98 |
-| +20 | 0.14 | 0.00 | 0.86 |
-| +40 | 0.81 | 0.00 | 0.19 |
+- **HELPS:** the 10 % share with the controller, train rows on, joins the baseline candidate.
+- **NO EVIDENCE OF HARM:** the share is kept **for the meter**. The line prints the deficit not excluded at each depth (the LB95s) and says that training on these rows is "not shown harmless".
+- **HARM or HARM AT ONE DEPTH (or KILLED):** not adopted. The next candidate is the meter-only variant, `--sf-opponent-no-train-rows`, where the games are played and metered but not trained on.
+- **UNREAD:** none registered; the coordinator decides.
 
-So this screen detects a true deficit of about 40 Elo at both depths with 0.8 probability. It sees 20 Elo only 14 % of the time. **NO EVIDENCE OF HARM is compatible with a real cost of 20–30 Elo.**
+**Power.** The table uses extension 2's realised 800-pair paired SEs: 12.2 at 100 sims, 12.4 at 256. Extension 3's realised SEs (11.3 / 11.6) give slightly more power: 0.88 / 0.56 / 0.17 for HARM at −40 / −30 / −20.
 
-The interim kill uses about 400 pairs, with SEs about 17. It fires on a true −40 with probability about 0.05: it stops only a disaster.
+| true VS60 − VA60 (100 sims, 256 sims) | P(HELPS) | P(HARM) | P(HARM AT ONE DEPTH) | P(NO EVIDENCE OF HARM) |
+|---|---|---|---|---|
+| (−60, −60) | 0.00 | 1.00 | 0.00 | 0.00 |
+| (−40, −40) | 0.00 | 0.81 | 0.18 | 0.01 |
+| (−30, −30) | 0.00 | 0.47 | 0.43 | 0.10 |
+| (−20, −20) | 0.00 | 0.14 | 0.47 | 0.40 |
+| (−10, −10) | 0.00 | 0.02 | 0.22 | 0.76 |
+| (0, 0) | 0.00 | 0.00 | 0.05 | 0.95 |
+| (+10, +10) | 0.02 | 0.00 | 0.01 | 0.98 |
+| (+20, +20) | 0.14 | 0.00 | 0.00 | 0.86 |
+| (+40, +40) | 0.81 | 0.00 | 0.00 | 0.19 |
+| (0, −20) | 0.00 | 0.01 | 0.37 | 0.62 |
+| (0, −40) | 0.00 | 0.02 | 0.88 | 0.10 |
+| (−40, 0) | 0.00 | 0.02 | 0.89 | 0.09 |
 
-**Consequences, pre-stated:**
+What the table means:
 
-- **NO EVIDENCE OF HARM or HELPS:** the 10 % share with the controller becomes part of the baseline candidate, for its meter.
-- **HARM:** the meter-only variant (`--sf-opponent-no-train-rows`: the games are played and metered, not trained on) is the next candidate.
-- **KILLED:** the same as HARM.
-- **UNREAD:** report it; the coordinator decides.
+- A true −40 at one depth only reads HARM AT ONE DEPTH with probability about 0.9. A true −20 at both depths is not adopted (HARM or HARM AT ONE DEPTH) with probability 0.61.
+- The price is a 5 % false "harm at one depth" at a true zero.
+- **NO EVIDENCE OF HARM remains compatible with a real cost of 10–20 Elo.** That is why its consequence is "kept for the meter", not "harmless".
+- The interim kill uses about 400 pairs, with SEs about 17. It fires on a true −40 at both depths with probability about 0.05: it stops only a disaster.
 
-## Reported only: the meter and its agreement with the outside ruler
+## Reported only: the meter (no word, no agreement test)
 
-**Per generation and per block** (one block = one generation): the score against Stockfish with SE, the regret in force, realised regret and rank, the unresolved share, and whether the controller adjusted.
+**Why there is no test.** The implied gain's SE is about 23–28 Elo: 384 games at one end, interpolated 192-game cells at the other. With a ladder SE of about 11.5, a truly agreeing meter would pass a "same sign, ratio in [0.5, 2]" test only 32–39 % of the time at a true gain of 20, and a signal-free meter would pass 15–24 % of the time. One arm cannot validate a meter. So every reading below is printed with its interval and nothing is concluded from them.
 
-**The regret trajectory** across 51–60. This is the OLS slope of the regret in force against generation, with a 95 % t interval. The interval is descriptive: successive generations are not independent, and the controller moves at most `PID_MAX_STEP` per generation.
+**Per generation** (one block = one generation):
 
-**The meter-implied gain.** VS60's score at its regret in force is compared with VA50's stage-1 curve, linearly interpolated at that regret. Gain = logit-Elo(VS60's score) − logit-Elo(VA50's interpolated score).
+- the net that played (generation 51 = VA50, generation g = VS(g−1));
+- the score and its Wilson interval over the scored games;
+- the regret in force, and realised regret and rank;
+- the unresolved count;
+- the end regret;
+- the UNUSABLE flag where it applies.
 
-**Agreement with the outside ruler.** The implied gain is compared with VS60 − VS50 through the ladder (VS50 is VA50) at both depths. It is reported as same or opposite sign, and as a ratio, where "rough size agreement" means a ratio in [0.5, 2].
+**The regret trajectory.** The OLS slope of the regret in force against generation, with a 95 % t interval. The interval is descriptive: the controller moves at most `PID_MAX_STEP` per generation, and successive generations are not independent.
 
-**Also reported:**
+**The generation-51 check (free).** Generation 51's Stockfish games are VA50 at the stage-1 start, in the one-in-ten setting on training openings. The stage-1 fitted curve predicts .50 there by construction. The reading is the score minus the curve, with the interval of the difference: the generation's binomial SE combined with the curve's SE from its two neighbouring cells. It measures the offset between the two settings before any training.
 
-- the direct VS60 vs VA60 match: 2 × 400 games per depth, pooled, with outside / direct;
-- the loop's own matches;
-- generation times.
+**The implied gain**, at the last usable generation; normally generation 60, i.e. **VS59** − VA50:
 
-**Meter caveats.**
+- Implied gain = logit-Elo(that generation's score) − logit-Elo(the stage-1 fitted curve at its regret in force).
+- The 95 % interval is a delta-method SE combining two parts:
+  - the generation's binomial SE;
+  - the curve's SE, interpolated from its two neighbouring raw cells' binomial SEs. This approximates the isotonic fit's own SE, and it carries the curve-slope uncertainty.
+- **Beside it, with no comparison made: the ladder's VS60 − VA50 at both depths**, with its intervals. The **one-generation offset** is stated, VS59 against VS60; no extra cells are added.
+
+**Meter caveats:**
 
 - **It measures the collect-time agent.** That agent plays 100/16 sims with root noise on. It is not the 100- or 256-sim agent the ladder measures.
-- **It is valid only while search settings are frozen.** Any change to the search settings shifts the meter. A shift looks the same as the net improving.
-- **It is partly self-referential.** A net trained on these games is partly trained against its own ruler. That is why the ladder cells and the direct match stay in.
+- **It is valid only while search settings are frozen.**
+- **Unresolved (capped) games are excluded** from the score and from the controller's observation.
+- **Different openings.** Stage-2 openings are unpaired and come from the training split. The curve comes from EVAL rows, in all-Stockfish collects.
+- **The rate limit bounds the implied gain.** Over nine controller updates, regret can move at most 9 × `PID_MAX_STEP`, so the implied gain is capped by the curve's span over that range.
+- **It is partly self-referential.** A net trained on these games is partly trained against its own ruler.
 
 ## Pin: option A, a new pin with identity evidence
 
 - **The arm needs code newer than VA's pin `5bc99931f`.** That pin is a local commit on `7617972af`. Main at #1905 is 278 commits later.
-- **A backport (option B) was rejected.** #1900/#1905 depend on intermediate refactors (the resign module, the block scheduler, collect record checks). A transplant would be large and error-prone.
+- **A backport (option B) was rejected.** #1900/#1905 depend on intermediate refactors (the resign module, the block scheduler, collect record checks).
 - **The pin is option A:** main after the follow-up PR merges.
-- **The identity evidence was measured at #1905's head `98bff0967`.** It is rerun at the final pin before sealing.
-- **The setup.** CPU only. Both pins' extensions were built fresh in scratch worktrees. The run is VA's exact recipe scaled down: a tiny net, 24 games, 2 processes, 8/4 sims, batch 32, tail average, threefold, in-tree twofold, the production Syzygy pair and the same seed.
 
-**Three comparisons, old pin against new, all identical in substance:**
+**Loop-path files that differ between VA's pin and #1905's head** (38 files):
+
+- **compiled encoder and search sources:** `encoding/_lc0_ext.c` (about 100 changed lines), `_cboard_impl.h`, `_lc0_ext.pyi`;
+- **encoding:** `cboard_encode.py`, `encode.py`, `features.py`, `lc0.py`;
+- **moves:** `moves/encode.py`;
+- **MCTS:** `gumbel.py`, `gumbel_c.py`, `puct.py`, `root_tactics.py`;
+- **selfplay:** `config.py`, `finalize.py`, `manager.py`, `network_turn.py` (about 100), `provenance.py`, `resign.py`, `state.py`, `stockfish_turn.py`;
+- **simple_rl:** `collect.py` (+1,135), `common.py`, `reference.py`, `stockfish_opponent.py`, `union.py`, `weight_average.py`;
+- **replay and train:** `replay/sample.py`, `train/trainer.py`;
+- **shared modules:** `tablebase.py`, `position.py`, `bounded_stderr.py`, `ext_check.py`;
+- **utils:** `bitboards.py`, `chess_ints.py`, `claimable_outcome.py`, `lazy_chess.py`, `syzygy_names.py`;
+- **the driver:** `scripts/simple_rl_loop.py`.
+
+**Diff review, of code that the CPU runs do not exercise:**
+
+- No evaluator, CUDA-graph or chunking module changed. In the collect, the evaluator change is a record refactor and refusal wording.
+- `tablebase.py` and `mcts/gumbel_c.py` changed only by lazy python-chess imports and a UCI-only `boards=None` option.
+- The trainer diff is metrics only.
+
+**Everything else in the list is covered only by the identity runs below.** The CUDA collect and the resume and damage paths are not covered by them.
+
+**Identity runs at #1905's head `98bff0967`** (CPU only). Both pins' extensions were built fresh in scratch worktrees. The run is VA's exact recipe scaled down: a tiny net, 24 games, 2 processes, 8/4 sims, batch 32, tail average, threefold, in-tree twofold, the production Syzygy pair and the same seed. Three comparisons, all identical in substance:
 
 | Comparison | games / starts / shard arrays | presented, snapshots, `model_avg.pt` | `model.pt` contents |
 |---|---|---|---|
@@ -223,28 +321,28 @@ The interim kill uses about 400 pairs, with SEs about 17. It fires on a true −
 
 Notes on the table:
 
-- **Continuation.** The new pin adopted the old run's `run_config.json` with no change and no refusal.
 - **What "every record" covers in `model.pt`:** weights, optimizer, scheduler, RNG, zclip, step and arch.
 - **The bytes that differ are all metadata:**
-  - timestamps and timings: the shard `.zattrs` `generated_at_unix`, `stats.json` timings, manifest times;
+  - timestamps and timings;
   - `model.pt`'s zip root name, which embeds the temp file's PID;
-  - new manifest keys at their off values (`resign_*`, `sf_opponent_*`, `doled_stockfish_*`);
-  - two new `metrics.json` columns (`grad_norm_matrix`, `grad_norm_total`; trainer commit e3ea38c, metrics only);
+  - new manifest keys at their off values;
+  - two new `metrics.json` columns (`grad_norm_matrix`, `grad_norm_total`);
   - the git sha and run paths.
 
-**Diff review of what CPU cannot exercise:**
+**The scaled rerun at the final pin** is registered here and reported in the sealing commit. It runs on CPU with 4 cores, about 30 minutes in total, with the same seed on both pins and full-length games (450-ply cap).
 
-- No evaluator, CUDA-graph or chunking module changed between the pins. In the collect, the evaluator change is a record refactor and refusal wording.
-- `tablebase.py` and `mcts/gumbel_c.py` changed only by lazy python-chess imports and a UCI-only `boards=None` option.
-- The trainer diff is metrics only.
-- The large `uci/*` and `position.py` changes are off the loop's path. Cells run at their own pins.
+- **Sizing, measured.** VA's architecture (`s256x8`) collected 16 games in 252 s on 4 cores at #1905's head (8/4 sims, 2 processes). A 256-game generation would therefore take about 67 min per pin, so VA's architecture does not fit at 256 games.
+- **The rerun therefore has two legs:**
+  - **(i) 256 games**, 2 processes, the tiny net: fresh generations 1–2 plus a generation-3 continuation of an old-pin run;
+  - **(ii) VA's architecture**, 32 games, 2 processes: a generation-3 continuation of an old-pin run (about 8–9 min per pin).
+- The sealing commit states what ran, and the A1 / A2 rule below applies to both legs.
 
-**Decision rule, fixed now.** If the rerun at the final pin is again identical up to metadata, the result is **A1**: VA60 stays the control and the pin difference is listed in Confounds. If any differing byte touches something a net could learn from or play with, the result is **A2**. That covers rows, targets, search, encoding, sampling order and optimizer state. A2 means:
+**Decision rule, fixed now.** If the rerun is identical up to metadata, the result is **A1**: VA60 stays the control and the pin difference is listed in Confounds. If any differing byte touches something a net could learn from or play with (rows, targets, search, encoding, sampling order, optimizer state), the result is **A2**:
 
 - a switches-off control VA′51–60 at the new pin, interleaved with VS in blocks of five;
 - the primary contrast becomes VS60 − VA′60;
 - VA60's cells stay as a reported bridge;
-- VA′60 − VA60 is reported in its own right, answering "does the new pin reproduce the old one".
+- VA′60 − VA60 is reported in its own right.
 
 ## Cost and wall-clock (estimates)
 
@@ -257,7 +355,7 @@ Notes on the table:
 | Direct match and report | ≈ 0.4 |
 | **Total** | **≈ 4.8–5.3** (≈ 5.9 if both depths need fallback cells) |
 
-**Wall-clock.** About 5–6 h after arm VF finishes. VF is expected around 00:30–01:00, so the VS readout would come about 06:00–07:00 if the gates clear.
+**Wall-clock.** About 5–6 h after arm VF finishes.
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; installed at sealing)
 
@@ -265,31 +363,23 @@ The scratch originals have been built and dry-run. **The files are installed int
 
 | New file | Copied from | Role |
 |---|---|---|
-| `run_VS.sh` | `run_VF.sh` | the driver: control cells, stage 1, `run_VS` build, generations, interim, final, direct, report |
+| `run_VS.sh` | `run_VF.sh` | the driver: control cells, stage 1 with re-derivation, `run_VS` build, generations, interim, final, direct, report |
 | `check_VS_ready.sh` | `check_VF_ready.sh` | readiness, details below |
-| `vs10_rule.py` | new; imports `va_next_rule.py` (unchanged) | stage-1 checks and rule, validity, collect-time, meter, words, power, kill, report |
-| `launch_scratch_VS.sh` | `launch_scratch_VF.sh` + `ARM=VS` | the loop at the VS pin with the Stockfish flags |
-| `prepare_run_VS.sh` | `prepare_run_VF.sh` | builds `run_VS` from `run_VA`'s sealed generations 0–50 |
+| `vs10_rule.py` | new; imports `va_next_rule.py` (unchanged) | stage-1 checks and fit, `cal-verify`, validity, collect-time, meter, words, power, kill, report |
+| `launch_scratch_VS.sh` | `launch_scratch_VF.sh` + `ARM=VS` | the loop at the VS pin with the Stockfish flags; the start only via `vs10_rule.py start` (re-derived) |
+| `prepare_run_VS.sh` | `prepare_run_VF.sh` | builds `run_VS` from `run_VA`'s sealed generations 0–50; refuses while the rule file's controller values are placeholders |
 | `openings_vs10cal/` | built by a small stdlib script, kept with the analysis | the 2,980 calibration openings, `d8be0059…` |
 
 **What `check_VS_ready.sh` requires:**
 
 - the VS pin worktree at its pin and clean;
-- every compiled extension built for the production interpreter (cpython-310) from that tree's own sources, with each build record's artifact and input digests matching the files;
+- every compiled extension built for the production interpreter (cpython-310) from that tree's own sources;
 - the xmatch and ladder worktrees at their pins;
 - every script sha-pinned, and the calibration openings pinned;
-- no placeholder left;
-- the after-extension-3 run finished, and arm VF finished (VS queues behind VF);
+- no placeholder;
+- the after-extension-3 run and arm VF both finished;
 - this record's PR merged;
 - no STOP_ALL, and no other bank stage running.
-
-**Other launcher guards.** The launcher refuses an `ARM=VS` loop in any of these cases:
-
-- placeholders remain;
-- `run_VS` was not built by `prepare_run_VS.sh`;
-- the collect shape is not VA's;
-- `VS_START` differs from `run_VScal/calibration.json`'s start;
-- the collect's Stockfish binary is not `2764e7ef…`.
 
 **Exit codes:**
 
@@ -332,62 +422,67 @@ How it ends:
 - searched nodes 5,000–5,015 per reply;
 - at regret 0, all 172 replies were rank 1 with zero realised regret; at 0.4, 302 of 412 replies were rank 1.
 
-The collect accepted 128 slots per worker with 4 games per worker.
+**The VS mechanism across the pin boundary.** A tiny run was sealed at the old pin through generation 2. Generations 3–4 then ran at #1905's head with VS's Stockfish flags:
 
-**The VS mechanism across the pin boundary.** A tiny run was sealed at the old pin through generation 2. Generations 3–4 then ran at #1905's head with VS's Stockfish flags (`one-in 10`, MultiPV 40, pid on, small blocks), with `--allow-config-change` at generation 3 only:
+- `run_config.json` recorded one change: only the non-default Stockfish keys, with the parser defaults as "was".
+- Generation 4's collect named generation 3's sealed controller summary as its parent, and that digest matched.
+- Stockfish seats sat at indices 18 and 19.
+- **Stockfish-game rows were 0 in generation 3.** All four Stockfish games reached that tiny run's 80-ply cap and were unresolved, so their rows were dropped. Generation 4 had 10. This is why the "train rows on" check exempts only unresolved games and very short ones.
 
-- `run_config.json` recorded one change: only the non-default Stockfish keys.
-- Generation 4's collect named generation 3's sealed controller summary as its `stockfish_controller_parent`, and that digest matched.
-- Stockfish seats sat at indices 18 and 19 of each group of 20, White then Black.
-- **Stockfish-game rows were 0 in generation 3.** All four Stockfish games reached that tiny run's 80-ply cap and were unresolved, so their rows were dropped. Generation 4 had 10. This is why the "train rows on" check reads the receipts' retained rows rather than a setting.
-
-**The launcher's Stockfish flags** were parsed by the new pin's own `parser()` and `collect_settings()`. The realised settings were `one_in` 10, regret 0.325, nodes 5,000, MultiPV 40, workers 2, pid on, target 0.5, block 384, `no_train_rows` off and `value_rows` off.
-
-- The two follow-up flags are not parseable until the follow-up PR exists.
-- The validation arithmetic holds: 3840 / 6 = 640 games per worker, a multiple of 2N = 20; B = 384 is even; a block of N × B = 3840 indices is the whole generation.
+**The launcher's Stockfish flags** were parsed by the new pin's own `parser()` and `collect_settings()` and realise exactly as registered. The two follow-up flags are not parseable until that PR exists. The validation arithmetic holds: 640 games per worker is a multiple of 20; B = 384 is even; N × B = 3840 is the whole generation.
 
 **Driver dry runs.** These used stub banks copied from the finished after-extension-3 stub bank, with the real `run_VS.sh`, `vs10_rule.py` (test controller values 0.02 / 0.2, stub only), `va_next_rule.py` and `anchor_rule.check`. The loop, collect, prepare and match were stubbed. Each row is a scenario with the outcome observed:
 
 | Scenario | Result |
 |---|---|
-| Everything valid | 40 control cells valid; 7 calibration cells valid; start 0.325 (interpolated between 0.2 and 0.4); VS51–60 valid; collect time 1.146; interim CONTINUE; word read; meter, ladder agreement, direct, loop matches and times reported |
-| Calibration: fallback 1 % / wrong checkpoint / unregistered `topk` / a rank-2 reply at regret 0 / wrong openings / 190 games | each **INVALID, exit 12**, before stage 2 |
-| VS: a Stockfish seat moved / fallback 0.3 % / searched-node mean 5,200 / controller not restored at VS53 / unregistered `topk` / no rows from Stockfish games / step 0.05 > cap 0.02 / a 16-sim row budget | each **INVALID, exit 12**, the failing check named |
-| VS51 collect 600 s vs VA's 357.7 s (1.68) | **STOPPED, exit 13**, before VS52 |
-| Calibration curve never reaching .50 (0.8 scores 0.20) | start 0.8, both flags logged ("no bracketing", "controller saturated … meter not usable as designed"); the run continues |
-| Regret 0 scores 0.55 | start 0, flag "no room on the hard side" |
+| Everything valid | 40 control cells valid; 7 cells valid; isotonic start 0.325 [0.293, 0.361]; `calibration.json` re-derived; VS51–60 valid; collect time 1.146; interim CONTINUE; **HARM AT ONE DEPTH** (the stub reads −40.6 [−65.2, −16.1] at 256 and +51.6 at 100) with its consequence; meter, generation-51 check and implied gain VS59 − VA50 with interval reported |
+| Calibration: fallback 1 % / wrong checkpoint / unregistered `topk` / a rank-2 reply at regret 0 / wrong openings / 190 games / **a cell with no scored game** | each **INVALID, exit 12** |
+| **Hand-written `calibration.json` (start 0.6), no cells** | **INVALID, exit 12** |
+| VS: a Stockfish seat moved / fallback 0.3 % / nodes 5,200 / not restored at VS53 / unregistered `topk` / no rows from Stockfish games / step 0.05 > cap 0.02 / a 16-sim row budget | each **INVALID, exit 12** |
+| **300 of 384 Stockfish games unresolved at VS57** (receipts and summary agree) | valid; **meter UNUSABLE** for that generation |
+| VS51 collect 600 s vs 357.7 s (1.68) | **STOPPED, exit 13** |
+| Noisy calibration cells | start 0.235 from the fit; both flags |
+| Saturated curve / regret 0 at .55 | start 0.8 with the flags / start 0 with the flag |
 | VS55 far below VA55 | **KILLED** at the interim |
 | VS60 below VA60 at both depths / above at both | **HARM** / **HELPS** |
 
-**Launcher refusals** were checked on the real file, and on a copy pointed at a stub bank with test values:
+**The design reviewer's 19 mutants** were run against the revised `valid` on the finished stub bank. **All 19 now fail validity**; the baseline passes:
 
-- placeholders: exit 9;
-- `VS_START` 0.3 against the calibrated 0.325: exit 9;
-- `VS_START` unset: exit 9;
-- the VS pin worktree missing: exit 9.
+- registered keys `sf_opponent_pid_ema_alpha`, `sf_opponent_pid_max_step` or `sf_opponent_workers` absent;
+- off key `sf_opponent_value_rows` absent;
+- alpha at the production default; value rows on; `no_train_rows` on;
+- 383 of 384 Stockfish games with zero rows;
+- a Black seat recorded White; 3,839 receipts;
+- a controller start state not the previous seal's;
+- 300 unresolved games in the summary only;
+- VS60's summary edited after sealing;
+- 40,000 rows;
+- the `run_config` change empty, lacking the pid and one-in keys, or with nodes 2,500;
+- `calibration.json` edited to 0.6;
+- controller end-state nodes 9,000.
 
-**The readiness check** (real file, stub bank):
+**Refusals.** The launcher refuses on placeholders, on `VS_START` disagreeing with the verified start, on an edited `calibration.json` (no verified start) and on a missing pin worktree; each exits 9. `prepare_run_VS.sh` refuses (exit 1, nothing built) while the rule file's controller values are placeholders. The readiness check reports READY when filled and NOT READY in each negative case:
 
-- **READY** with everything in place.
-- **NOT READY** in each of these cases:
-  - with the placeholders as registered now;
-  - no "VF: finished";
-  - a live `arms_VF.pid`;
-  - an edited rule file;
-  - changed calibration openings;
-  - unfilled controller values;
-  - an extension whose source differs from its build record.
+- placeholders;
+- VF not finished, or its pid live;
+- an edited rule file;
+- changed openings;
+- unfilled controller values;
+- an extension whose source differs from its build record.
 
 ## Confounds and limits
 
-- **The pin.** VS runs 278 commits later than VA's pin. The difference was measured as metadata-only for switches-off collect and train on CPU; it is rerun at the final pin. The CUDA collect path is covered by diff review only.
+- **The pin.** VS runs 278 commits later than VA's pin. The switches-off difference was measured as metadata-only on CPU; it is rerun, scaled up, at the final pin. The CUDA collect path is covered by diff review only.
   - **The resume and damage paths of the collect changed between the pins** (#1859, #1883 and follow-ups). Any VS generation that is interrupted and resumed is listed.
   - The loop's own arenas run `arena_standard.py` at the VS pin. They are reported only, and the ladder and direct match use their own pins.
+- **About 5 % fewer rows and updates per generation.**
+  - VA51–55 stored 84,860–87,036 rows (22.1–22.7 per game) and trained 318–322 updates.
+  - VS is expected at about 0.95× the rows: 3,456 self-play games plus one side's rows of 384 Stockfish games. That is about 303–306 updates per generation from VS52 on; VS51's window still holds VA50's rows.
+  - Both are printed per generation.
+- **A shared transposition table.** The search's transposition table is process-wide, so self-play and Stockfish games in one worker share it. #1905's review saw a self-play game diverge on its first move after an earlier game became a Stockfish game.
 - **A time-separated control.** VS runs after VA51–60 and VF, not interleaved. The rungs are node-limited, so box drift touches timings, not readings.
-- **Fewer self-play games.** 3,456 of the 3,840 games are self-play, against VA's 3,840. The Stockfish games supply DeepFin rows of a different kind: positions the net reaches against an engine.
-- **VS51's training window includes VA50's rows.**
-- **The controller's dynamics are the follow-up's choice.** With one observation per generation, the meter's regret moves at most `PID_MAX_STEP` per generation. A start that is off by more than ten steps cannot be corrected inside the arm.
-- **The meter is not an independent ruler.** See the caveats above.
-- **Stage-1 openings are EVAL rows; stage-2 Stockfish games draw training openings.** The meter-implied gain compares the two.
+- **The Stockfish games supply DeepFin rows of a different kind:** positions the net reaches against an engine.
+- **The controller's dynamics are the follow-up's choice.** With one observation per generation, regret moves at most `PID_MAX_STEP` per generation. A start that is off by more than ten steps cannot be corrected inside the arm.
+- **The meter is not an independent ruler, and cannot be validated by one arm.** See the meter section.
 - **One trajectory and one seed.** Only differences against the same rung are read.
-- **The harm screen's power.** It sees a 40-Elo deficit at both depths with 0.8 probability and 20 Elo 14 % of the time. NO EVIDENCE OF HARM is not "no harm".
+- **The harm screen's power** is in the table. NO EVIDENCE OF HARM is not "no harm".
