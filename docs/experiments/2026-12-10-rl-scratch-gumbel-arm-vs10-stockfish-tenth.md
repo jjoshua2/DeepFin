@@ -2,23 +2,36 @@
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
 
-**Pending before sealing.** Three values are named placeholders:
+**Pending before sealing.** Four values are named placeholders. Nothing is final until #1905 and #1907 are reviewed and merged:
 
-- **`VS_PIN`.** The pin is main after the follow-up PR, stacked on #1905, merges.
-- **`PID_MAX_STEP`.** The controller's step cap per update, which here is per generation.
-- **`PID_EMA_ALPHA`.** The controller's EMA alpha.
+- **`VS_PIN`.** The pin is main after #1907, which is stacked on #1905, merges.
+- **`PID_MAX_STEP`.** The controller's step cap per update, which here is per generation. The candidate is 0.08.
+- **`PID_EMA_ALPHA`.** The controller's EMA alpha. The candidate is 1.0.
+- **`PID_EMERGENCY_EASE_STEP`.** How far the controller's emergency branch raises regret, capped by the step cap. The candidate is 0.02.
 
-The follow-up PR adds `--sf-opponent-pid-max-step` and `--sf-opponent-pid-ema-alpha`. Their defaults are the production values (0.01, 0.03), and default behaviour is byte-identical. It also seals the realised step cap and alpha in `stockfish_opponent.json`'s `controller` section. The field names are assumed to be `max_step` / `ema_alpha` and are confirmed at sealing. The PR simulates the real `DifficultyPID` to choose one (step, alpha) pair for a design with one 384-game observation per generation.
+**#1907** adds `--sf-opponent-pid-max-step`, `--sf-opponent-pid-ema-alpha` and `--sf-opponent-pid-emergency-ease-step`:
+
+- **Defaults** are the production values (0.01, 0.03, 0.01), and default trajectories are unchanged.
+- **The settings keys** (`sf_opponent_pid_max_step`, `sf_opponent_pid_ema_alpha`, `sf_opponent_pid_emergency_ease_step`) are written in every run config and collect manifest, defaults included.
+- **The seal.** Every controller collect records the dynamics in force in `stockfish_opponent.json`'s `controller` section, as `regret_max_step`, `ema_alpha` and `regret_emergency_ease_step`. These names were read from #1907's own collect output (see "Checks already run").
+- **The candidates come from #1907's simulation** with the real `DifficultyPID`, for a design with one 384-game observation per generation. The reviewer is checking whether 0.08 is too large for a calibrated start.
 
 **What refuses while a placeholder is unset:**
 
 - the driver: it checks the readiness check's registered hash;
 - the readiness check: it names each placeholder;
-- the launcher: it refuses an `ARM=VS` loop;
+- the launcher: it refuses an `ARM=VS` loop on a placeholder, and also unless its three controller flags equal the rule file's registered values (`vs10_rule.py ctrl-values`);
 - `prepare_run_VS.sh`: it calls the rule file's `ready`;
-- every subcommand of `vs10_rule.py` except `ready`, `words` and `power`, which are arithmetic on synthetic inputs (exit 2).
+- `vs10_rule.py`: `ready` exits 1 on a placeholder or on a value outside the collector's own range (a float in (0, 0.2] / (0, 1] / (0, 0.2]). Every other subcommand exits 2, except:
+  - `words` and `power`, which are arithmetic on synthetic inputs;
+  - `ctrl-check`, which takes explicit values and one collect directory.
 
-When the follow-up merges, this record gets the values, the simulation table, the scaled identity rerun at that pin and the installed hashes, in a follow-up commit.
+**At the fill, once both PRs merge**, a follow-up commit adds:
+
+- the values;
+- #1907's simulation table, with its plain reading;
+- the scaled identity rerun at that pin;
+- the installed hashes.
 
 ## Question, hypothesis, design
 
@@ -39,7 +52,14 @@ When the follow-up merges, this record gets the values, the simulation table, th
 - **DeepFin's rows from those games are trained** (train rows on). Stockfish-seat value rows are off, and hard resign is off.
 - **The controller is on at target .50** (`--sf-opponent-pid --sf-opponent-pid-target 0.5`). Only the regret lever moves; nodes stay frozen at 5,000 and `--sf-opponent-pid-nodes` is off.
 - **One block of 384 Stockfish games per generation** (`--sf-opponent-block-games 384`). The block is the generation, so there is one process round and one drain, the same shape as VA. The controller gets one observation per generation, with a sample floor of B/2 = 192.
-- **Step cap and EMA alpha** are `PID_MAX_STEP` and `PID_EMA_ALPHA` (pending). The controller may move regret anywhere in [0, 1.0].
+- **Step cap, EMA alpha and emergency ease step** are `PID_MAX_STEP`, `PID_EMA_ALPHA` and `PID_EMERGENCY_EASE_STEP` (pending). The controller may move regret anywhere in [0, 1.0].
+- **The controller's update, as read at #1907** (`stockfish/pid.py`; construction in `build_stockfish_controller`). Take n resolved games with score s, target .50 (which is also the safety floor), and SE = max(sample SD/√n, 0.01, 0.5/√n):
+  - **The EMA moves on every observation:** EMA ← (1 − α)·EMA + α·s. At α = 1 it is the latest score.
+  - **The sample floor is 192 games** since the last adjust. Below it there is no step, and the games are pooled into the next observation.
+  - **The emergency branch.** If s + 1.5·SE < .50, regret goes up by min(emergency step, step cap). At 384 games SE ≈ 0.0255, so the branch fires below about .462.
+  - **Otherwise** the controller holds inside both deadbands, or steps toward the weighted-fit crossing, clipped to ± the step cap. Tighten gain is 1, crash ease is off and the cap is absolute.
+  - So the realised step is at most the step cap in every branch.
+  - **An asymmetry in the candidate values.** Under the emergency branch the controller eases by only 0.02, against up to 0.08 for a moderate miss. A start that is too hard (score below about .46) therefore recovers at 0.02 per generation, at most 0.18 over nine updates.
 - **Starting regret** is set by stage 1's registered rule; no human chooses it.
 
 **Generation g's collect is played by generation g−1's average.** So the Stockfish games of generations 51–60 measure VA50, VS51 … VS59. The meter has no reading of VS60.
@@ -155,6 +175,7 @@ Stage 1 re-derived (above), then arm VA's checks at the VS pin:
 | | `sf_opponent_block_games`: 384 |
 | | `sf_opponent_pid_max_step`: `PID_MAX_STEP` |
 | | `sf_opponent_pid_ema_alpha`: `PID_EMA_ALPHA` |
+| | `sf_opponent_pid_emergency_ease_step`: `PID_EMERGENCY_EASE_STEP` |
 | At their off values | `sf_opponent_value_rows`: false |
 | | `sf_opponent_no_train_rows`: false |
 | | `sf_opponent_pid_nodes`: false |
@@ -177,8 +198,12 @@ Stage 1 re-derived (above), then arm VA's checks at the VS pin:
 
 - **Restored from the previous generation's seal.** For VS52 onward, the parent digest equals the previous sealed summary, the start state equals the previous end state, and the block's regret equals the previous end regret. VS51 starts fresh at the stage-1 start.
 - Regret lever only, at target .50, with nodes 5,000 in both the start and the end state.
-- **The sealed step cap and EMA alpha equal the registered values** (consumer-side proof).
-- The realised step, end regret minus the regret in force, is at most the cap.
+- **Every Stockfish receipt is a controller observation** (`pid_eligible`), and the block's W/D/L equal the receipts' tally.
+- **The sealed `regret_max_step`, `ema_alpha` and `regret_emergency_ease_step` equal the registered values.** An absent or renamed field fails.
+- **Behavioural proof from the consumer's own outputs.** The seal could name the right values while other dynamics ran, so the realised values are also checked:
+  - **The realised EMA** (end state, and the block's `ema_score`) equals (1 − α) × the start EMA + α × the block's score, within 1e-12.
+  - **The realised step follows its branch.** It is a hold below the sample floor, using the start state's pooled games. Under the emergency branch it is exactly min(emergency step, step cap), clamped to [0, 1].
+  - **The realised step**, end regret minus the regret in force, is at most the step cap.
 
 **Train rows on:**
 
@@ -282,13 +307,16 @@ What the table means:
 - **Unresolved (capped) games are excluded** from the score and from the controller's observation.
 - **Different openings.** Stage-2 openings are unpaired and come from the training split. The curve comes from EVAL rows, in all-Stockfish collects.
 - **The rate limit bounds the implied gain.** Over nine controller updates, regret can move at most 9 × `PID_MAX_STEP`, so the implied gain is capped by the curve's span over that range.
+  - At the candidate 0.08 that is 0.72 of regret.
+  - Easing is slower: the emergency branch's 0.02 gives at most 0.18 when the net scores below about .46.
+  - The cap in Elo is stated at the fill, from the stage-1 curve.
 - **It is partly self-referential.** A net trained on these games is partly trained against its own ruler.
 
 ## Pin: option A, a new pin with identity evidence
 
 - **The arm needs code newer than VA's pin `5bc99931f`.** That pin is a local commit on `7617972af`. Main at #1905 is 278 commits later.
 - **A backport (option B) was rejected.** #1900/#1905 depend on intermediate refactors (the resign module, the block scheduler, collect record checks).
-- **The pin is option A:** main after the follow-up PR merges.
+- **The pin is option A:** main after #1907 (stacked on #1905) merges.
 
 **Loop-path files that differ between VA's pin and #1905's head** (38 files):
 
@@ -359,7 +387,7 @@ Notes on the table:
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; installed at sealing)
 
-The scratch originals have been built and dry-run. **The files are installed into the bank with their placeholders filled once the follow-up PR merges.** Their sha256 values are recorded here then, and the readiness check pins them.
+The scratch originals have been built and dry-run. **The files are installed into the bank with their placeholders filled once #1905 and #1907 merge.** Their sha256 values are recorded here then, and the readiness check pins them.
 
 | New file | Copied from | Role |
 |---|---|---|
@@ -429,9 +457,31 @@ How it ends:
 - Stockfish seats sat at indices 18 and 19.
 - **Stockfish-game rows were 0 in generation 3.** All four Stockfish games reached that tiny run's 80-ply cap and were unresolved, so their rows were dropped. Generation 4 had 10. This is why the "train rows on" check exempts only unresolved games and very short ones.
 
-**The launcher's Stockfish flags** were parsed by the new pin's own `parser()` and `collect_settings()` and realise exactly as registered. The two follow-up flags are not parseable until that PR exists. The validation arithmetic holds: 640 games per worker is a multiple of 20; B = 384 is even; N × B = 3840 is the whole generation.
+**The launcher's Stockfish flags, at the candidate values, parsed by #1907's head (`019f6a046`).**
 
-**Driver dry runs.** These used stub banks copied from the finished after-extension-3 stub bank, with the real `run_VS.sh`, `vs10_rule.py` (test controller values 0.02 / 0.2, stub only), `va_next_rule.py` and `anchor_rule.check`. The loop, collect, prepare and match were stubbed. Each row is a scenario with the outcome observed:
+- `parser()`, `collect_settings()` and `validate_settings()` were run against the pinned binary. All three controller flags realise as given.
+- `build_stockfish_controller` builds a regret lever with:
+  - step cap 0.08, alpha 1.0 and emergency 0.02 (emergency multiplier 0);
+  - safety floor .50 and a sample floor of 192 / 192;
+  - tighten gain 1, crash ease off, an absolute cap, and a maximum of 1.0.
+- The validation arithmetic holds: 640 games per worker is a multiple of 20; B = 384 is even; N × B = 3840 is the whole generation.
+
+**The controller checks on #1907's real collect output.** #1907's own one-block fixture ran on CPU at its head: six processes, 120 games, one in ten, 12 Stockfish games per block, step cap 0.04, alpha 0.5, emergency 0.02. Three chained generations ran at each of two targets. `vs10_rule.py ctrl-check` read their outputs:
+
+- **The field names exist as registered:**
+  - the seal's `regret_max_step`, `ema_alpha` and `regret_emergency_ease_step`;
+  - the block's `wins`, `draws`, `losses` and `ema_score`;
+  - the state's `ema_winrate`, `games_since_adjust` and `held_*`;
+  - the receipts' `pid_eligible`.
+- **Both branches pass.** Target .9 fires the emergency branch every generation (0.03 → 0.05 → 0.07 → 0.09). Target .5 holds.
+- **Each mutant fails:**
+  - emergency 0.01 given (the production default);
+  - step cap 0.01 given;
+  - alpha 0.03 given, on an observation that moves the EMA;
+  - a seal under the old name `max_step`;
+  - **a seal that claims alpha 0.03 while 0.5 ran.** The seal agrees with the value given, and the realised-EMA check alone catches it.
+
+**Driver dry runs.** These used stub banks copied from the finished after-extension-3 stub bank, with the real `run_VS.sh`, `vs10_rule.py` (test controller values 0.02 / 0.2 / 0.015, stub only; the stub controller follows #1907's update arithmetic), `va_next_rule.py` and `anchor_rule.check`. The loop, collect, prepare and match were stubbed. Each row is a scenario with the outcome observed:
 
 | Scenario | Result |
 |---|---|
@@ -439,14 +489,17 @@ How it ends:
 | Calibration: fallback 1 % / wrong checkpoint / unregistered `topk` / a rank-2 reply at regret 0 / wrong openings / 190 games / **a cell with no scored game** | each **INVALID, exit 12** |
 | **Hand-written `calibration.json` (start 0.6), no cells** | **INVALID, exit 12** |
 | VS: a Stockfish seat moved / fallback 0.3 % / nodes 5,200 / not restored at VS53 / unregistered `topk` / no rows from Stockfish games / step 0.05 > cap 0.02 / a 16-sim row budget | each **INVALID, exit 12** |
-| **300 of 384 Stockfish games unresolved at VS57** (receipts and summary agree) | valid; **meter UNUSABLE** for that generation |
+| **300 of 384 Stockfish games unresolved at VS57** (receipts and summary agree) | valid; **meter UNUSABLE** for that generation; the controller holds below the 192-game floor and pools into VS58, and the check follows both |
+| **DeepFin scores .11 every generation** (the emergency branch fires) | valid; regret rises 0.015 per generation |
+| The same, but the controller ran emergency 0.01, or 0.03 (above the cap), or alpha 0.03, under a correct seal | each **INVALID, exit 12** |
+| Sealed emergency 0.01 / sealed alpha 0.03 / one Stockfish receipt not `pid_eligible` / the block's W/D/L off by one / the emergency key at 0.01 in the collect settings | each **INVALID, exit 12** |
 | VS51 collect 600 s vs 357.7 s (1.68) | **STOPPED, exit 13** |
 | Noisy calibration cells | start 0.235 from the fit; both flags |
 | Saturated curve / regret 0 at .55 | start 0.8 with the flags / start 0 with the flag |
 | VS55 far below VA55 | **KILLED** at the interim |
 | VS60 below VA60 at both depths / above at both | **HARM** / **HELPS** |
 
-**The design reviewer's 19 mutants** were run against the revised `valid` on the finished stub bank. **All 19 now fail validity**; the baseline passes:
+**The design reviewer's 19 mutants** were run against the revised `valid` on the finished stub bank. **All 19 still fail validity**; the baseline passes:
 
 - registered keys `sf_opponent_pid_ema_alpha`, `sf_opponent_pid_max_step` or `sf_opponent_workers` absent;
 - off key `sf_opponent_value_rows` absent;
@@ -461,7 +514,18 @@ How it ends:
 - `calibration.json` edited to 0.6;
 - controller end-state nodes 9,000.
 
-**Refusals.** The launcher refuses on placeholders, on `VS_START` disagreeing with the verified start, on an edited `calibration.json` (no verified start) and on a missing pin worktree; each exits 9. `prepare_run_VS.sh` refuses (exit 1, nothing built) while the rule file's controller values are placeholders. The readiness check reports READY when filled and NOT READY in each negative case:
+**The reviewer's second set** (`mine2.py`):
+
+- Eight of nine still fail as intended, and the in-band control (rows 0.90 × VA's) passes.
+- N1b deletes the seal field `max_step`. #1907 does not write that name, so as written the mutant changes nothing. Retargeted at `regret_max_step`, it fails.
+- **Seven more mutants for this revision all fail:**
+  - the emergency key absent from the collect settings, or at the default 0.01;
+  - the sealed emergency field absent, or 0.02 against a registered 0.015;
+  - the seal under the old name;
+  - an end EMA off the alpha arithmetic;
+  - the `run_config` change without the emergency key.
+
+**Refusals.** The launcher refuses on placeholders, on controller flags that differ from the rule file's registered values (emergency 0.01 against 0.015 was refused, and so was an unfilled rule file), on `VS_START` disagreeing with the verified start, on an edited `calibration.json` (no verified start) and on a missing pin worktree; each exits 9. `prepare_run_VS.sh` refuses (exit 1, nothing built) while the rule file's controller values are placeholders. The readiness check reports READY when filled and NOT READY in each negative case:
 
 - placeholders;
 - VF not finished, or its pid live;
@@ -482,7 +546,9 @@ How it ends:
 - **A shared transposition table.** The search's transposition table is process-wide, so self-play and Stockfish games in one worker share it. #1905's review saw a self-play game diverge on its first move after an earlier game became a Stockfish game.
 - **A time-separated control.** VS runs after VA51–60 and VF, not interleaved. The rungs are node-limited, so box drift touches timings, not readings.
 - **The Stockfish games supply DeepFin rows of a different kind:** positions the net reaches against an engine.
-- **The controller's dynamics are the follow-up's choice.** With one observation per generation, regret moves at most `PID_MAX_STEP` per generation. A start that is off by more than ten steps cannot be corrected inside the arm.
+- **The controller's dynamics are #1907's choice.** With one observation per generation, regret moves at most `PID_MAX_STEP` per generation, and eases by only `PID_EMERGENCY_EASE_STEP` when the score is below about .46.
+  - #1907's simulation, read plainly: one block per generation tracks worse than four, with 7.3 against 5.5 points of mean score error. That is the price of not slowing collection.
+  - A start 0.1 off with a steep slope is not recoverable in ten generations, so the start must come from the calibration. The table is copied in at the fill.
 - **The meter is not an independent ruler, and cannot be validated by one arm.** See the meter section.
 - **One trajectory and one seed.** Only differences against the same rung are read.
 - **The harm screen's power** is in the table. NO EVIDENCE OF HARM is not "no harm".
