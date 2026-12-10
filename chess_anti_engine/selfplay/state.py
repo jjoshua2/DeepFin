@@ -789,6 +789,19 @@ def build_diff_focus_normalizer(
     )
 
 
+@dataclass(frozen=True)
+class StockfishMoveObservation:
+    ply: int
+    move: int
+    usable_pvs: int
+    eligible_moves: int
+    bestmove_fallback: bool
+    rank: int | None
+    regret: float | None
+    requested_nodes: int
+    searched_nodes: int | None
+
+
 @dataclass
 class SelfplayState:
     """Bundle of mutable state driving one ``play_batch`` invocation.
@@ -866,6 +879,8 @@ class SelfplayState:
     root_ids: list[int]
     pending_sf_labels: list[Any]
     pending_sf_moves: dict[int, Any]
+    curriculum_stockfish: StockfishPool | None = None
+    sf_move_observations: dict[int, list[StockfishMoveObservation]] = field(default_factory=dict)
     # Per-slot count of SF label escalations fired for the CURRENT game
     # (sf_label_escalate_max_per_game budget; see stockfish_turn). Sized by
     # create(); reset in recycle_slot. Charged at escalation-submit time —
@@ -991,6 +1006,7 @@ class SelfplayState:
         game_journal: Callable[[list[dict[str, Any]]], None] | None = None,
         forced_prefixes: Mapping[int, Sequence[Mapping[str, Any]]] | None = None,
         deal_fn: Callable[[], bool] | None = None,
+        curriculum_stockfish: StockfishPool | None = None,
     ) -> SelfplayState:
         """Build a ``SelfplayState`` from ``play_batch``'s arguments.
 
@@ -1035,9 +1051,9 @@ class SelfplayState:
             )
         resign_cfg = resign_config_from_game(game)
         if game.doled_stockfish_half and (
-            game_rng_base is None or game_journal is not None or forced_prefixes or resign_cfg is not None
+            game_rng_base is None or game_journal is not None or forced_prefixes
         ):
-            raise ValueError("mixed doled mode requires per-game seeds and whole-game restart, without resignation")
+            raise ValueError("mixed doled mode requires per-game seeds and whole-game restart")
         if resign_cfg is not None and game_rng_base is None:
             # The playthrough roll is keyed by (game_rng_base, dole index), so a
             # resumed call replays the same decisions; without the key it would
@@ -1159,6 +1175,7 @@ class SelfplayState:
                 root_ids=[-1] * batch_size,
                 pending_sf_labels=[],
                 pending_sf_moves={},
+                curriculum_stockfish=curriculum_stockfish,
                 sf_label_escalations=[0] * batch_size,
                 resumed_from_disk=[False] * batch_size,
                 mcts_tree=c_caps.mcts_tree,
@@ -1483,6 +1500,7 @@ class SelfplayState:
         self.force_full_next[i] = False
         self.root_ids[i] = -1  # Reset tree reuse for new game.
         self.pending_sf_moves.pop(i, None)
+        self.sf_move_observations.pop(i, None)
         if i < len(self.sf_label_escalations):
             self.sf_label_escalations[i] = 0  # Fresh per-game escalation budget.
         if i < len(self.resumed_from_disk):

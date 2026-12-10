@@ -237,6 +237,7 @@ class GameConfig:
     # Finite, doled simple-RL experiment only. Deterministic 50% by game;
     # leave the legacy continuous curriculum path and its RNG untouched.
     doled_stockfish_half: bool = False
+    doled_stockfish_value_rows: bool = False
     # Direct finite-call research control, not a Worker/YAML setting. Keep raw
     # difficulty diagnostics while bypassing both stochastic policy-row drops.
     # Fast/value-only eligibility and outcome adjudication are separate controls.

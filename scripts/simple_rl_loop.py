@@ -38,6 +38,7 @@ from chess_anti_engine.simple_rl.collect import (
 )
 from chess_anti_engine.simple_rl.common import (
     blocking_markers,
+    COLLECT_SETTINGS_ADDED_SINCE,
     input_ref,
     read_manifest,
     sha256_tree,
@@ -193,6 +194,9 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         sf_opponent_half=a.sf_opponent_half, sf_opponent_regret=a.sf_opponent_regret,
         sf_opponent_multipv=a.sf_opponent_multipv, sf_opponent_workers=a.sf_opponent_workers,
         sf_opponent_sha256=a.sf_opponent_sha256,
+        sf_opponent_nodes=a.sf_opponent_nodes, sf_opponent_value_rows=a.sf_opponent_value_rows,
+        sf_opponent_pid=a.sf_opponent_pid, sf_opponent_pid_target=a.sf_opponent_pid_target,
+        sf_opponent_pid_nodes=a.sf_opponent_pid_nodes, sf_opponent_block_games=a.sf_opponent_block_games,
         book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
@@ -450,9 +454,7 @@ RUN_CONFIG_EXEMPT = frozenset({
 # implicitly had. A run_config.json without the key reads as that default, so
 # resuming an older run at the default is not a "change" -- any other value is.
 ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
-                       "sf_opponent_half": False, "sf_opponent_regret": None,
-                       "sf_opponent_multipv": 4, "sf_opponent_workers": 1,
-                       "sf_opponent_sha256": None,
+                       **{k: v for k, v in COLLECT_SETTINGS_ADDED_SINCE.items() if k.startswith("sf_opponent_")},
                        "matrix_optimizer_scope": "default", "adopt_checkpoint_optimizer_hparams": False,
                        "allow_capped_collect_rows": False, "snapshot_updates": None, "collect_from": None,
                        "optimizer_hparams_source": "trainer", "matrix_lr_multiplier": None,
@@ -567,8 +569,8 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     except ValueError as exc:
         raise SystemExit(f"collect settings refused: {exc}") from exc
     cs = collect_settings(a)
-    if cs.sf_opponent_half and int(settings.accum_steps) > 1 and float(settings.w_policy) > 0:
-        raise SystemExit("--sf-opponent-half includes value-only rows; policy requires --accum-steps 1")
+    if cs.sf_opponent_value_rows and int(settings.accum_steps) > 1 and float(settings.w_policy) > 0:
+        raise SystemExit("--sf-opponent-value-rows requires --accum-steps 1 when training policy")
     if int(settings.accum_steps) > 1 and float(settings.w_policy) > 0 \
             and float(cs.full_prob) < 1.0 and bool(cs.fast_value_rows):
         # train_generation would refuse these value-only rows anyway (each micro-batch normalises
@@ -879,6 +881,17 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--sf-opponent-multipv", type=int, default=4)
     c.add_argument("--sf-opponent-workers", type=int, default=1, help="CPU engines per collect process")
     c.add_argument("--sf-opponent-sha256", help="required pinned SHA-256 of the Stockfish binary")
+    c.add_argument("--sf-opponent-nodes", type=int, default=5000,
+                   help="nodes per Stockfish opponent move, independent of --sf-nodes for P1 labels")
+    c.add_argument("--sf-opponent-value-rows", action="store_true",
+                   help="retain outcome-only rows from Stockfish's seat (default off)")
+    c.add_argument("--sf-opponent-pid", action="store_true",
+                   help="drive the shared difficulty controller from completed Stockfish blocks")
+    c.add_argument("--sf-opponent-pid-target", type=float, default=0.50, help="DeepFin score target")
+    c.add_argument("--sf-opponent-pid-nodes", action="store_true",
+                   help="enable the controller's node stage when regret reaches its floor")
+    c.add_argument("--sf-opponent-block-games", type=int, default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_block_games"],
+                   help="Stockfish games per scheduling block in either Stockfish arm (even)")
     c.add_argument("--book-mix", default="0.95,0.05", help="per-book game share, book order of split-openings")
     c.add_argument("--opening-sampling", choices=("cycle", "independent"), default="cycle",
                    help="cycle (default): walk each book's seeded permutation across generations, reusing no line "

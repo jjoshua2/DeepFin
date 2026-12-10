@@ -934,6 +934,7 @@ def _build_sf_refute_opp_sample(
         seed_id=seed_id,
         seed_family_id=seed_family_id,
         opening_source_code=opening_source_code_val,
+        played_by_stockfish=True,
         has_policy=bool(rec.has_policy),
         sf_wdl=rec.sf_wdl,
         categorical_target=cat if rec.has_policy else None,

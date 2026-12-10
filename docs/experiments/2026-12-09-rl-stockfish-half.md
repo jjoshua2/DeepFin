@@ -22,15 +22,12 @@ retained value and policy rows, including unique games per GPU-hour and censored
 games. Compare checkpoint at the largest completed equal-time horizon; do not
 select a generation after seeing match scores.
 
-Match effective training batch size **and** accumulation (the mixed policy
-arm requires one accumulation step). A historical pure control that used
-a different setup is not a matched control. The old pure collector runs
-cheap Stockfish label queries even when their loss weights are zero; this
-mixed arm skips that unused background label work. During any later approved
-preflight, measure label query counts and queue wait separately from CPU
-opponent time, and report the difference. An equal-GPU-time win would still
-support the complete recipe. Isolating the effect of opponent positions
-requires matched label scheduling or evidence that the overhead is negligible.
+Match effective training batch size **and** accumulation. Pure seats retain
+VA's P1 label scheduling and single-PV engine at `--sf-nodes 1` in both arms.
+DeepFin's plies in mixed games use the same label path. Stockfish's moves use
+their own pool and node budget. Mix only the opponent
+in the first arm. Compare at equal completed-game exposure and report equal
+compute separately.
 
 ## Implementation
 
@@ -41,26 +38,42 @@ moves within the specified drop in Stockfish's predicted win score
 (`win + draw/2`, not centipawns). Pin a recent CPU-efficient Stockfish
 executable by SHA-256 and record its version/options, worker count, node
 budget, MultiPV, fixed regret window and tablebase identity. Choose a competitive
-window in a separate preflight; no adaptive window in the deciding run.
-Stockfish uses the existing pool with a cold search for each opponent move.
+window in a separate preflight. Stockfish uses the existing pool with a cold
+search for each opponent move. The production binary identity is
+`2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e`.
 
 For each four doled games per process, two are ordinary self-play and two
 use Stockfish, one with DeepFin as each color. The doled index, not the
 recycled slot or game completion order, determines assignment. Original
-opening and game seed machinery is retained. The mixed arm preserves completed
-shards after interruption; it restarts unfinished games from their original
-indices rather than trying to replay a journal that only records DeepFin
-moves. This is not a promise of byte-for-byte identity across different batch
-shapes. A run may not change its arm on resume.
+opening and game seed machinery is retained. Both Stockfish arms seal blocks
+in game-index order. Each worker plays its assigned slice at the block's
+fixed handicap. Resume keeps completed worker slices and replays incomplete
+slices from their original openings and seeds. The next network batch waits
+for the previous set of Stockfish replies.
 
-On the Stockfish turn, encode the pre-move position without DeepFin search
-and keep only the outcome from that side's perspective. The existing
-`has_policy` mask excludes the row from policy numerator and denominator;
-it is still eligible for value loss. No Stockfish policy/eval teaching target
-is created. Existing pure self-play defaults remain unchanged. Mixed mode
-requires Syzygy, does not support the experimental resignation rule, and uses
-one accumulation step when the policy loss is enabled. No launch profile or
-authorization file is included.
+The later `--sf-opponent-value-rows` arm keeps outcomes from Stockfish's
+perspective at its pre-move positions. These rows pass the shard schema with
+a masked policy placeholder and are marked `played_by_stockfish` in the row
+sidecar. With policy loss enabled, this arm requires one accumulation step.
+The independent resignation flags apply to DeepFin's full searches in mixed
+games. Calibrate them with playthrough before using resignation to end games.
+
+Each mixed collect seals `stockfish_opponent.json` with W/D/L and unresolved
+games by DeepFin colour, per-move summaries, and the score and handicap of
+every block. PV rank and regret exclude legal bestmove fallback replies because
+the usable set was empty. Regret histograms use right-inclusive bins of width
+0.005 with a separate zero bin. Games resolved by a rule are scored as recorded.
+Capped unresolved games are counted separately and have no controller score.
+
+The adaptive arm adds `--sf-opponent-pid` and starts at the calibrated fixed
+handicap. It advances the shared controller only at the end of a full scheduled
+block. Recipes use the same block size, including the default of 120 Stockfish
+games. An undersized last block has a readout and no controller update.
+The summary seals the controller state for the next generation. Ordinary doled
+Stockfish games carry an explicit eligibility tag, and harvested seeds remain
+excluded. `--sf-opponent-pid-nodes` enables the later node stage and defaults off.
+Compare the handicap trajectory at similar held scores as an internal strength
+signal. Check transfer with the same fixed outside ruler.
 
 ## Readout and gate
 

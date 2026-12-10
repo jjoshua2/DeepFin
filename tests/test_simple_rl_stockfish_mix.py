@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
@@ -25,16 +26,22 @@ class _CpuPool(StockfishPool):
     def __init__(self) -> None:  # pyright: ignore[reportMissingSuperCall]
         self.nodes = 8
         self.calls: list[tuple[str, int, bool]] = []
+        self.labels: list[tuple[str, int]] = []
         self.syzygy_path = None
 
     def submit(self, fen: str, **kwargs: Any) -> Future:
         if kwargs.get("fresh"):
             self.calls.append((fen, kwargs["nodes"], kwargs["fresh"]))
+        else:
+            self.labels.append((fen, kwargs["nodes"]))
         moves = sorted(m.uci() for m in chess.Board(fen).legal_moves)
         pvs = [StockfishPV(m, np.array([0.3, 0.4, 0.3]), cp=0) for m in moves[:2]]
         ready: Future = Future()
-        ready.set_result(StockfishResult(bestmove_uci=moves[0], wdl=np.array([0.3, 0.4, 0.3]), pvs=pvs))
+        ready.set_result(StockfishResult(bestmove_uci=moves[0], wdl=np.array([0.3, 0.4, 0.3]), pvs=pvs, nodes=9))
         return ready
+
+    def close(self) -> None:
+        pass
 
 
 def test_flags_binary_guard_and_legacy_default(tmp_path: Path) -> None:
@@ -48,32 +55,51 @@ def test_flags_binary_guard_and_legacy_default(tmp_path: Path) -> None:
     old = collect_settings(parser().parse_args(base))
     assert not build_configs(old, _ARCH, tmp_path / "starts")["game"].doled_stockfish_half
     args = [*base, "--games", "12", "--collect-procs", "3", "--syzygy", "fake-tables",
-            "--sf-path", str(exe), "--sf-nodes", "8", "--sf-opponent-half",
+            "--sf-path", str(exe), "--sf-opponent-nodes", "8", "--sf-opponent-half",
             "--sf-opponent-regret", "0.03", "--sf-opponent-sha256", sha]
     cfg = collect_settings(parser().parse_args(args))
     validate_settings(cfg)
     assert build_configs(cfg, _ARCH, tmp_path / "starts")["opponent"].wdl_regret_limit == 0.03
+    assert build_configs(cfg, _ARCH, tmp_path / "starts")["game"].sf_move_nodes == 8
+    assert cfg.sf_nodes == 1
+    assert not cfg.sf_opponent_pid
+    assert not cfg.sf_opponent_value_rows
+    assert not cfg.sf_opponent_pid_nodes
+    adaptive = collect_settings(parser().parse_args(
+        [*args, "--sf-opponent-pid", "--sf-opponent-pid-nodes", "--sf-opponent-pid-target", ".6",
+         "--sf-opponent-block-games", "4", "--sf-opponent-value-rows"],
+    ))
+    assert (adaptive.sf_opponent_pid, adaptive.sf_opponent_pid_nodes, adaptive.sf_opponent_value_rows) == (
+        True, True, True,
+    )
+    assert (adaptive.sf_opponent_pid_target, adaptive.sf_opponent_block_games) == (0.6, 4)
     with pytest.raises(ValueError, match="multiple of four"):
         validate_settings(replace(cfg, games=10))
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         validate_settings(replace(cfg, sf_opponent_sha256="0" * 64))
+    from chess_anti_engine.simple_rl.reference import settings_diff
+
+    with pytest.raises(ValueError, match="pre-split Stockfish collect"):
+        settings_diff({"config": {"settings": {"sf_opponent_half": True}}}, cfg)
 
 
 def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path: Path) -> None:
-    pool = _CpuPool()
+    labels, opponent = _CpuPool(), _CpuPool()
+    labels.nodes = 1
     starts = tmp_path / "starts.txt"
     starts.write_text("\n".join(_LINES) + "\n")
     # No real engines, table files or GPU. Here the finite-board cap scores
     # draws so sample retention is observable; the public flag requires Syzygy.
     settings = CollectSettings(games=4, sf_opponent_half=True, sf_opponent_regret=0.03,
-                               sf_nodes=8, sims=8, max_plies=6)
-    cfg = build_configs(settings, _ARCH, starts)
+                               sf_opponent_nodes=8, sims=8, max_plies=6)
 
-    def play(indices: list[int]):
+    def play(indices: list[int], *, value_rows: bool = False, mixed: bool = True):
+        cfg = build_configs(replace(settings, sf_opponent_half=mixed, sf_opponent_value_rows=value_rows), _ARCH, starts)
         audited: list[Any] = []
         active = list(indices)
         rows, _ = play_batch(
-            tiny_model(), device="cpu", rng=np.random.default_rng(5), stockfish=pool,
+            tiny_model(), device="cpu", rng=np.random.default_rng(5), stockfish=labels,
+            curriculum_stockfish=opponent,
             games=min(2, len(active)), target_games=len(active),
             fen_dole_queue=[_LINES[i] for i in active], game_rng_base=55,
             doled_game_indices=active, on_game_provenance=audited.append, **cfg,
@@ -85,9 +111,36 @@ def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path:
     assert [(games[i].start.is_selfplay, games[i].start.net_color) for i in range(4)] == [
         (True, chess.WHITE), (True, chess.BLACK), (False, chess.WHITE), (False, chess.BLACK),
     ]
-    assert pool.calls
-    assert all(nodes == 8 and fresh for _, nodes, fresh in pool.calls)
-    assert len(pool.calls) == sum(sum(not r.has_policy for r in rows[games[i].game_id]) for i in (2, 3))
+    assert labels.labels
+    assert not labels.calls
+    assert not opponent.labels
+    assert opponent.calls
+    assert all(nodes == 8 and fresh for _, nodes, fresh in opponent.calls)
+    def p1_fens(gs: list[Any]) -> set[str]:
+        from chess_anti_engine.moves import index_to_move
+
+        fens = set()
+        for g in gs:
+            board = chess.Board(g.start.start_fen)
+            for move in g.played_move_indices:
+                board.push(index_to_move(move, board))
+                fens.add(board.fen())
+        return fens
+
+    # Only queries from the pure games, excluding non-strict terminal adjudication.
+    pure_fens = p1_fens([games[0], games[1]])
+    expected_labels = sorted((fen, nodes) for fen, nodes in labels.labels if fen in pure_fens and nodes == 1)
+    assert expected_labels
+    assert any(fen not in pure_fens and nodes == 1 for fen, nodes in labels.labels)
+    labels.labels.clear()
+    play([0, 1], mixed=False)
+    assert sorted((fen, nodes) for fen, nodes in labels.labels if nodes == 1) == expected_labels
+    assert all(r.has_policy and not r.played_by_stockfish for samples in rows.values() for r in samples)
+
+    opponent.calls.clear()
+    with_rows, rows = play([0, 1, 2, 3], value_rows=True)
+    assert all(games[i].played_move_indices == with_rows[i].played_move_indices for i in games)
+    assert len(opponent.calls) == sum(sum(not r.has_policy for r in rows[games[i].game_id]) for i in (2, 3))
     for i in (2, 3):
         net_color = games[i].start.net_color
         samples = rows[games[i].game_id]
@@ -96,8 +149,9 @@ def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path:
         for row in samples:
             assert row.ply_index is not None
             assert bool(row.has_policy) == ((row.ply_index % 2 == 0) == net_color)
+            assert row.played_by_stockfish == (not row.has_policy)
             if not row.has_policy:
-                assert not np.any(row.policy_target)
+                assert float(row.policy_target.sum()) == 1.0
                 assert int(row.wdl_target) == 1
                 assert row.search_wdl is None
                 assert row.sf_wdl is None
@@ -123,5 +177,275 @@ def test_mixed_row_retains_outcome_from_its_own_side(color: bool, expected: int)
     assert sample.wdl_target == expected
     assert not sample.has_policy
     assert sample.is_network_turn
+    assert sample.played_by_stockfish
     assert sample.categorical_target is None
     assert sample.search_wdl is None
+
+
+def test_delayed_stockfish_reply_does_not_spend_the_step_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.selfplay import manager, stockfish_turn
+
+    class DelayedPool(_CpuPool):
+        def submit(self, fen: str, **kwargs: Any) -> Future:
+            return deferred if not deferred.done() else super().submit(fen, **kwargs)
+
+    delayed = DelayedPool()
+    deferred: Future = Future()
+    ready = _CpuPool().submit(chess.STARTING_FEN, fresh=True, nodes=8).result()
+    polls = 0
+
+    def wait(futures: Any, *, timeout: float, **kwargs: Any) -> Any:
+        nonlocal polls
+        assert timeout == 0.25
+        polls += 1
+        if polls == 40:  # ten simulated seconds of 250 ms scheduler waits
+            deferred.set_result(ready)
+        return original_wait(futures, timeout=0, **kwargs)
+
+    original_wait = manager.wait
+    monkeypatch.setattr(manager, "wait", wait)
+    monkeypatch.setattr(stockfish_turn, "wait", wait)
+    starts = tmp_path / "starts.txt"
+    starts.write_text(chess.STARTING_FEN + "\n")
+    settings = CollectSettings(games=1, sf_opponent_half=True, sf_opponent_nodes=8,
+                               sf_opponent_regret=0.03, sims=8, max_plies=8)
+    cfg = build_configs(settings, _ARCH, starts)
+    _, stats = play_batch(
+        tiny_model(), device="cpu", rng=np.random.default_rng(5), stockfish=_CpuPool(),
+        curriculum_stockfish=delayed, games=1, target_games=1, fen_dole_queue=[chess.STARTING_FEN],
+        game_rng_base=55, doled_game_indices=[3], **cfg,
+    )
+    assert polls >= 40
+    assert stats.games == 1
+
+
+def test_stockfish_reply_order_preserves_the_next_network_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.selfplay import manager, stockfish_turn
+
+    waiting: dict[Future, Any] = {}
+    batches: list[tuple[int, ...]] = []
+    audited: list[Any] = []
+    original_wait = manager.wait
+    original_turn = manager.run_network_turn
+
+    class DeferredPool(_CpuPool):
+        def submit(self, fen: str, **kwargs: Any) -> Future:
+            future: Future = Future()
+            waiting[future] = super().submit(fen, **kwargs).result()
+            return future
+
+    def wait(futures: Any, **_kwargs: Any) -> Any:
+        for future in futures:
+            if future in waiting:
+                future.set_result(waiting.pop(future))
+                break  # only one reply arrives per poll
+        return original_wait(futures, timeout=0)
+
+    def record_batch(state: Any, indices: list[int], **kwargs: Any) -> None:
+        batches.append(tuple(state.slot_dole_index[i] for i in indices))
+        original_turn(state, indices, **kwargs)
+
+    monkeypatch.setattr(manager, "wait", wait)
+    monkeypatch.setattr(stockfish_turn, "wait", wait)
+    monkeypatch.setattr(manager, "run_network_turn", record_batch)
+    starts = tmp_path / "starts.txt"
+    starts.write_text("\n".join(_LINES) + "\n")
+    cfg = build_configs(CollectSettings(games=4, sf_opponent_half=True, sf_opponent_nodes=8,
+                                        sf_opponent_regret=.03, sims=8, max_plies=8), _ARCH, starts)
+
+    def play(pool: _CpuPool) -> tuple[list[tuple[int, ...]], list[Any]]:
+        batches.clear()
+        audited.clear()
+        play_batch(
+            tiny_model(), device="cpu", rng=np.random.default_rng(5), stockfish=_CpuPool(),
+            curriculum_stockfish=pool, games=4, target_games=4, fen_dole_queue=list(_LINES),
+            game_rng_base=55, doled_game_indices=[0, 1, 2, 3], on_game_provenance=audited.append, **cfg,
+        )
+        return list(batches), list(audited)
+
+    assert play(_CpuPool()) == play(DeferredPool())
+
+
+def _collect_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> tuple[Any, ...]:
+    from chess_anti_engine.simple_rl import collect
+    from tests.simple_rl_helpers import save_tiny_checkpoint
+    from tests.test_simple_rl_resign import _LINES as openings
+
+    exe = tmp_path / "fake-stockfish"
+    exe.write_bytes(b"fake")
+    exe.chmod(0o700)
+    checkpoint = save_tiny_checkpoint(tmp_path / "actor.pt")
+    train = tmp_path / "train.jsonl"
+    train.write_text("".join(json.dumps({"id": f"o{i}", "book": 1, "line": line}) + "\n"
+                             for i, line in enumerate(openings)))
+    opts: dict[str, Any] = {
+        "games": 8, "concurrency": 2, "max_plies": 12, "sims": 8, "book_mix": (1.0,),
+        "rows_per_shard": 4, "sf_opponent_half": True, "sf_opponent_nodes": 8, "sf_opponent_regret": 0.03,
+        "sf_opponent_block_games": 2, "sf_path": str(exe), "syzygy": "test-tables",
+        "sf_opponent_sha256": hashlib.sha256(b"fake").hexdigest(),
+    }
+    settings = CollectSettings(**{**opts, **overrides})
+    monkeypatch.setattr(collect, "_open_stockfish", lambda _settings, **_kw: _CpuPool())
+    monkeypatch.setattr(collect, "build_configs",
+                        lambda s, arch, starts: build_configs(replace(s, syzygy=None), arch, starts))
+    return settings, checkpoint, train
+
+
+def _receipts(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (path / "games.jsonl").read_text().splitlines()]
+
+
+def test_handicap_summary_counts_fallback_single_and_realized_rank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.simple_rl import collect
+
+    class VariedPool(_CpuPool):
+        def submit(self, fen: str, **kwargs: Any) -> Future:
+            future = super().submit(fen, **kwargs)
+            result = future.result()
+            phase = len(self.calls) % 3
+            if phase == 0:
+                result.pvs.clear()
+            elif phase == 1:
+                result.pvs[1].wdl = np.array([0.1, 0.4, 0.5])
+            else:
+                result.pvs[1].wdl = np.array([0.28, 0.4, 0.32])
+            return future
+
+    settings, checkpoint, train = _collect_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(collect, "_open_stockfish", lambda _settings, **_kw: VariedPool())
+    gen = tmp_path / "gen_0001" / "collect"
+    collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint, train_jsonl=train, settings=settings)
+    summary = json.loads((gen / "stockfish_opponent.json").read_text())
+    assert summary["games_assigned"] == summary["games_finished"] == 4
+    games = [g for g in _receipts(gen) if g["stockfish_opponent"]]
+    assert all(g["pid_eligible"] and g["opening_source"] == "fenlist" for g in games)
+    moves = [m for game in games for m in game["stockfish_moves"]]
+    assert all(m["requested_nodes"] == 8 and m["searched_nodes"] == 9 for m in moves)
+    assert all(m["rank"] is None and m["regret"] is None and m["usable_pvs"] == 0
+               for m in moves if m["bestmove_fallback"])
+    assert any(m["rank"] == 2 and m["regret"] == pytest.approx(0.02) for m in moves)
+    assert 0 < summary["single_eligible_move_rate"] < 1
+    assert 0 < summary["bestmove_fallback_rate"] < 1
+    assert summary["bestmove_fallback_rate"] == pytest.approx(sum(m["usable_pvs"] == 0 for m in moves) / len(moves))
+    assert summary["played_rank"]["count"] == sum(m["usable_pvs"] > 0 for m in moves)
+
+
+def test_controller_resume_replays_incomplete_block_and_inherits_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.simple_rl import collect
+    from scripts.simple_rl_collect_gates import content_digest
+
+    settings, checkpoint, train = _collect_fixture(
+        tmp_path, monkeypatch, games=16, collect_procs=2, sf_opponent_block_games=4,
+        sf_opponent_pid=True, sf_opponent_pid_target=0.9, sf_opponent_value_rows=True,
+    )
+
+    def run(name: str, generation: int = 1) -> Path:
+        path = tmp_path / name / f"gen_{generation:04d}" / "collect"
+        collect.collect_generation(gen_dir=path, generation=generation, checkpoint=checkpoint,
+                                   train_jsonl=train, settings=settings)
+        return path
+
+    monkeypatch.setattr(collect, "_run_procs", lambda specs: [collect._play_proc(s) for s in specs])
+    full = run("full")
+
+    def kill(specs: Any) -> list[dict[str, Any]]:
+        if specs[0].block == 1:
+            collect._play_proc(specs[0])
+            specs[1].proc_dir.mkdir(parents=True)
+            (specs[1].proc_dir / "games.jsonl").write_text("torn receipt")
+            raise InterruptedError
+        return [collect._play_proc(s) for s in reversed(specs)]
+
+    monkeypatch.setattr(collect, "_run_procs", kill)
+    with pytest.raises(InterruptedError):
+        run("interrupted")
+    monkeypatch.setattr(collect, "_run_procs", lambda specs: [collect._play_proc(s) for s in reversed(specs)])
+    resumed = run("interrupted")
+    assert (resumed / "games.jsonl").read_bytes() == (full / "games.jsonl").read_bytes()
+    assert content_digest(resumed)["content_sha256"] == content_digest(full)["content_sha256"]
+    summary = json.loads((resumed / "stockfish_opponent.json").read_text())
+    assert summary == json.loads((full / "stockfish_opponent.json").read_text())
+    assert [b["regret"] for b in summary["blocks"]] == [0.03, 0.04]
+    assert [b["nodes"] for b in summary["blocks"]] == [8, 8]
+    assert [b["score"] for b in summary["blocks"]] == [.5, .5]
+    assert summary["controller"]["target_score"] == 0.9
+    later = json.loads((run("interrupted", generation=2) / "stockfish_opponent.json").read_text())
+    assert later["controller"]["start_state"] == summary["controller"]["state"]
+    assert later["blocks"][0]["regret"] == summary["controller"]["state"]["wdl_regret"]
+
+    from chess_anti_engine.simple_rl.stockfish_opponent import restore_controller
+
+    enable_nodes = collect.build_stockfish_controller(replace(settings, sf_opponent_pid_nodes=True))
+    assert enable_nodes is not None
+    restore_controller(enable_nodes, resumed.parent.parent / "gen_0002" / "collect", 2, enable_nodes=True)
+    assert enable_nodes.wdl_regret == later["controller"]["start_state"]["wdl_regret"]
+    assert not enable_nodes.state_dict()["regret_stage_complete"]
+
+
+def test_node_stage_is_opt_in_and_harvested_seeds_do_not_feed_pid() -> None:
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+    from chess_anti_engine.simple_rl.stockfish_opponent import score_block
+
+    settings = CollectSettings(games=4, sf_opponent_nodes=5000, sf_opponent_pid=True,
+                               sf_opponent_regret=0.0, sf_opponent_block_games=2)
+    games = [{"result": "1-0", "deepfin_color": "white", "pid_eligible": True}] * 2 + [
+        {"result": "0-1", "deepfin_color": "white", "pid_eligible": False}] * 2
+    frozen = build_stockfish_controller(settings)
+    enabled = build_stockfish_controller(replace(settings, sf_opponent_pid_nodes=True))
+    assert frozen is not None
+    assert enabled is not None
+    score = score_block(games, 2, enabled)
+    score_block(games, 2, frozen)
+    assert score["score"] == 1.0
+    assert score["eligible"] == 2
+    assert frozen.nodes == 5000 < enabled.nodes
+
+
+@pytest.mark.parametrize("playthrough", [0.0, 1.0])
+def test_mixed_resign_uses_only_deepfin_full_plies_and_records_playthrough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, playthrough: float,
+) -> None:
+    from chess_anti_engine.selfplay import network_turn
+    from chess_anti_engine.simple_rl import collect
+
+    settings, checkpoint, train = _collect_fixture(
+        tmp_path, monkeypatch, games=4, resign_threshold=-0.8, resign_consecutive=2,
+        resign_min_ply=4, resign_playthrough=playthrough,
+    )
+    observe = network_turn._observe_resign
+
+    def low_value(state: Any, tracker: Any, idxs: list[int], _values: Any, _full: Any,
+                  pre_move: list[tuple[bool, int]], forced: Any) -> None:
+        # Make each game's first searched DeepFin ply full and the next one fast.
+        # Thereafter only full plies, so a two-ply streak must survive the fast ply.
+        flags = [ply - state.starting_ply_arr[i] not in (2, 3)
+                 for i, (_, ply) in zip(idxs, pre_move, strict=True)]
+        observe(state, tracker, idxs, [-0.95] * len(idxs), flags, pre_move, forced)
+
+    monkeypatch.setattr(network_turn, "_observe_resign", low_value)
+    gen = tmp_path / "gen_0001" / "collect"
+    stats = collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint, train_jsonl=train,
+                                       settings=settings)
+    games = [g for g in _receipts(gen) if g["stockfish_opponent"]]
+    for g in games:
+        trigger = g["resign"]
+        assert trigger["side"] == g["deepfin_color"]
+        assert trigger["plies_played"] == (4 if trigger["side"] == "white" else 5)
+        assert trigger["played_out"] == bool(playthrough)
+        assert all(m["ply"] != trigger["ply"] for m in g["stockfish_moves"])
+        if playthrough:
+            assert g["resolution"] != "resign"
+            assert trigger["wrong"] is True
+        else:
+            assert g["resolution"] == "resign"
+            assert trigger["wrong"] is None
+            assert g["result"] == ("0-1" if g["deepfin_color"] == "white" else "1-0")
+    assert stats["resign"]["false_resign_rate"] == (1.0 if playthrough else None)

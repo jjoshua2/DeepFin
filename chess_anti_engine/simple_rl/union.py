@@ -60,6 +60,7 @@ import numpy as np
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE,
     COLLECT_SETTINGS_ADDED_SINCE,
+    refuse_legacy_stockfish_mix,
     UNION,
     input_ref,
     read_manifest,
@@ -86,6 +87,7 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          ("game", "syzygy_rescore_mode"): "last_wdl",   # rule_aware is opt-in (#1596)
                          # selfplay/resign.py: off before the fields existed
                          ("game", "doled_stockfish_half"): False,
+                         ("game", "doled_stockfish_value_rows"): False,
                          ("game", "resign_threshold"): None, ("game", "resign_consecutive"): 1,
                          ("game", "resign_min_ply"): 0, ("game", "resign_playthrough"): 0.1}
 # Dataclass fields that may differ: the two rule mirrors and the opening list's own path (each source's starts.txt).
@@ -184,6 +186,7 @@ def _check_source(run_dir: Path, generation: int) -> tuple[Path, dict[str, Any],
                          f"({manifest[COLLECT_REFERENCE]['source_run_dir']})")
     if UNION in manifest:
         raise ValueError(f"union: {src} is itself a union; pool its sources directly")
+    refuse_legacy_stockfish_mix(manifest)
     for name, ref in sorted(manifest.get("outputs", {}).items()):
         p = src / Path(ref["path"]).name
         if not p.exists() or sha256_tree(p) != ref["sha256"]:
