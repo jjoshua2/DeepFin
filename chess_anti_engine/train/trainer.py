@@ -2087,10 +2087,26 @@ class TrainMetrics:
   # `grad_norm_mean` by construction — kept as its own column so a reader does
   # not have to know the clip scope to know which group they are looking at,
   # and so a future scope change shows up as the two disagreeing rather than
-  # as `grad_norm_mean` silently changing meaning. `grad_norm_aurora` is the
-  # split that previously required a bespoke offline probe to establish.
+  # as `grad_norm_mean` silently changing meaning.
+  #
+  # ⚑ ONLY `grad_norm_total` IS COMPARABLE ACROSS OPTIMIZERS. Under a split
+  # optimizer (Muon/Aurora matrix group + AdamW for the rest) `grad_norm_mean`
+  # and `grad_norm_adamw` EXCLUDE the matrix tensors; under a single-group
+  # optimizer (NAdamW/AdamW/SOAP) they are the whole model. A NAdamW run's
+  # `grad_norm_mean` against a Muon run's is therefore a whole-model norm
+  # against a partial one. `grad_norm_total` is the pre-clip L2 norm over EVERY
+  # trainable gradient (root-sum-square of the two groups per step) for every
+  # optimizer, and equals `grad_norm_mean` exactly when there is one group.
+  #
+  # `grad_norm_matrix` is the scale-invariant matrix group's norm under BOTH
+  # Muon and Aurora (0.0 without such a group). `grad_norm_aurora` carries the
+  # identical value and is a DEPRECATED alias: it predates Muon sharing the
+  # path and is misnamed under Muon, but banked progress.csv / metrics.json
+  # records and frozen readout scripts read it, so it stays.
     grad_norm_aurora: float = 0.0
     grad_norm_adamw: float = 0.0
+    grad_norm_matrix: float = 0.0
+    grad_norm_total: float = 0.0
   # Fraction of optimizer steps skipped because some gradient was inf/nan.
   # Expected to be exactly 0.0 in a healthy run.
     grad_nonfinite_skip_rate: float = 0.0
@@ -2458,6 +2474,7 @@ def _grad_clip_metric_kwargs(
     grad_norms: list[float],
     clip_counts: dict[str, int],
     aurora_grad_norms: list[float] | None = None,
+    total_grad_norms: list[float] | None = None,
 ) -> dict[str, float | int]:
     """Aggregate per-step grad norms + clip flags into TrainMetrics kwargs.
 
@@ -2466,8 +2483,18 @@ def _grad_clip_metric_kwargs(
     stride (the caveat recorded against I10).
 
     `grad_norms` is the CLIPPED group's norm (see `Trainer._grad_clip_target`);
-    `aurora_grad_norms` is the scale-invariant matrix group's, empty when the
-    optimizer has no such group.
+    `aurora_grad_norms` is the scale-invariant matrix group's (Muon OR Aurora;
+    zeros when the optimizer has no such group), published as
+    `grad_norm_matrix` and under its deprecated alias `grad_norm_aurora`;
+    `total_grad_norms` is each step's whole-model pre-clip norm
+    (`Trainer._whole_model_grad_norm`), published as `grad_norm_total`.
+
+    Every column here is a MEAN OF PER-STEP NORMS. In particular
+    `grad_norm_total` is the mean of per-step root-sum-squares, which is NOT
+    `hypot(grad_norm_adamw, grad_norm_matrix)` — the root-sum-square of the
+    two per-group means — except when the per-step split is constant. The
+    identity `total**2 == adamw**2 + matrix**2` holds per step, not for the
+    iteration means.
 
     A DISCARDED step (non-finite norm, see `Trainer._run_optimizer_step`) still
     counts toward the RATES — it is a step that happened — but is kept out of
@@ -2494,7 +2521,12 @@ def _grad_clip_metric_kwargs(
         "grad_norm_samples": n,
         "grad_norm_adamw": _mean(ordered),
     }
-    out["grad_norm_aurora"] = _mean([v for v in (aurora_grad_norms or []) if math.isfinite(v)])
+    matrix_mean = _mean([v for v in (aurora_grad_norms or []) if math.isfinite(v)])
+    out["grad_norm_matrix"] = matrix_mean
+  # Deprecated alias of `grad_norm_matrix`, kept for banked records and frozen
+  # readers (see the TrainMetrics comment); misnamed under Muon.
+    out["grad_norm_aurora"] = matrix_mean
+    out["grad_norm_total"] = _mean([v for v in (total_grad_norms or []) if math.isfinite(v)])
     return out
 
 
@@ -4169,6 +4201,20 @@ class Trainer:
         if not norms:
             return 0.0
         return float(torch.linalg.vector_norm(torch.stack(norms)))
+
+    def _whole_model_grad_norm(self, clipped_norm: float, matrix_norm: float) -> float:
+        """Pre-clip L2 norm over EVERY trainable gradient, from the per-group norms.
+
+        Both inputs are the pre-clip readings `_run_optimizer_step` already
+        holds (`_matrix_grad_norm` and `_zclip_step`'s return), so this costs
+        no further pass over the parameters. With a clip scope the two groups
+        partition the trainable parameters, so the whole-model norm is their
+        root-sum-square. Without one, zclip measured the whole model itself,
+        and adding the matrix norm again would double-count it.
+        """
+        if self._grad_clip_scope is None:
+            return float(clipped_norm)
+        return math.hypot(float(clipped_norm), float(matrix_norm))
 
     def _zclip_stats_snapshot(self) -> tuple[bool, Any, Any, list[float]]:
         """zclip's whole adaptive state: (initialized, mean, var, warmup buffer)."""
@@ -6185,6 +6231,10 @@ class Trainer:
             step_opt_stats.update(zclip_stats)
         step_opt_stats["grad_norm"] = float(grad_norm)
         step_opt_stats["grad_norm_aurora"] = float(matrix_grad_norm)
+  # Whole-model, pre-clip: both inputs were read before `_zclip_step` scaled
+  # anything. The only grad-norm reading comparable across optimizers.
+        total_grad_norm = self._whole_model_grad_norm(grad_norm, matrix_grad_norm)
+        step_opt_stats["grad_norm_total"] = total_grad_norm
   # The matrix group no longer passes through the clip, and scale-invariance
   # covers a FINITE rescale only: an inf/nan gradient is not a rescale and
   # would reach `_polar_factor` unchecked, where it becomes a hard
@@ -6228,6 +6278,8 @@ class Trainer:
         if self._should_log_step_scalars():
             self.writer.add_scalar("train/grad_norm", float(grad_norm), self.step)
             self.writer.add_scalar("train/grad_norm_aurora", float(matrix_grad_norm), self.step)
+            self.writer.add_scalar("train/grad_norm_matrix", float(matrix_grad_norm), self.step)
+            self.writer.add_scalar("train/grad_norm_total", total_grad_norm, self.step)
             if zclip_stats is not None:
                 self.writer.add_scalar("zclip/total_norm", zclip_stats["total_norm"], self.step)
                 self.writer.add_scalar("zclip/effective_clip", zclip_stats["effective_clip"], self.step)
@@ -6334,6 +6386,7 @@ class Trainer:
   # can't double-count (same discipline as step_sums).
         grad_norms: list[float] = []
         aurora_grad_norms: list[float] = []
+        total_grad_norms: list[float] = []
         lr_samples: list[float] = []
         clip_counts: dict[str, int] = {
             "clipped": 0, "adaptive_clip": 0, "adaptive_bound": 0, "hard_clip": 0,
@@ -6444,6 +6497,8 @@ class Trainer:
                         clip_counts[flag] += int(step_opt_stats.get(flag, 0.0) > 0.0)
                 if "grad_norm_aurora" in step_opt_stats:
                     aurora_grad_norms.append(step_opt_stats["grad_norm_aurora"])
+                if "grad_norm_total" in step_opt_stats:
+                    total_grad_norms.append(step_opt_stats["grad_norm_total"])
                 if "lr" in step_opt_stats:
                     lr_samples.append(step_opt_stats["lr"])
 
@@ -6635,7 +6690,7 @@ class Trainer:
             transient_cuda_retry_batches=float(transient_cuda_retry_batches),
             **phase_timings,
             **split_timings,
-            **_grad_clip_metric_kwargs(grad_norms, clip_counts, aurora_grad_norms),
+            **_grad_clip_metric_kwargs(grad_norms, clip_counts, aurora_grad_norms, total_grad_norms),
             **self._sf_rebuild_coverage.drain(),
             **getattr(self.opt, "last_uw_stats", {}),
             **getattr(self.opt, "last_polar_stats", {}),

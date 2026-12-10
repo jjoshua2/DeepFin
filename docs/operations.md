@@ -110,6 +110,20 @@ checkpoint continuation refuses a different mode (older checkpoints mean `zclip`
 A live cap edit is refused while clipping is disabled. These controls do not
 change the optimizer's parameter groups or weight decay.
 
+Gradient-norm columns (`progress.csv`, a simple-loop phase's `metrics.json`
+`trainer_metrics`) are iteration means of pre-clip per-step norms. Only
+`grad_norm_total` is comparable across optimizers: it covers every trainable
+gradient for every optimizer. Under Muon or Aurora the clip acts on the AdamW
+group alone, so `grad_norm_mean` / `_median` / `_p95` / `_max` and
+`grad_norm_adamw` exclude the matrix tensors; under NAdamW, AdamW or SOAP they
+cover the whole model and equal `grad_norm_total`. `grad_norm_matrix` is the
+Muon or Aurora matrix group (0 otherwise); `grad_norm_aurora` is a deprecated
+alias with the same value under either optimizer, kept for banked records. The
+per-step identity `total² = adamw² + matrix²` does not carry over to the
+iteration means. Records written before `grad_norm_total` existed hold only the
+group columns, and their `grad_norm_mean` is comparable only within one
+optimizer family.
+
 `scripts/train.sh` manages the PID file, log, and Ray cleanup.
 
 The train/tune driver raises an error when Ray returns any trial in `ERROR` state,
