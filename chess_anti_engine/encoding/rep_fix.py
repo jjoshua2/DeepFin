@@ -36,8 +36,10 @@ why it holds; anything new fails loudly instead of silently mis-encoding.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib
 import logging
+from collections.abc import Generator
 
 _LOG = logging.getLogger(__name__)
 _current: bool | None = None
@@ -118,3 +120,25 @@ def apply(enabled: bool, *, boards_discarded: bool = False) -> None:
     _current = enabled
     if enabled and applied:
         _LOG.info("history_rep_fix enabled in %d encoder module(s)", applied)
+
+
+@contextlib.contextmanager
+def scoped(enabled: bool) -> Generator[None, None, None]:
+    """Set the flag for a block that builds, encodes and discards its OWN
+    boards, then restore the previous state exactly -- a never-set flag
+    included (the extensions go back to their default, off, and
+    :func:`current` to ``None``).
+
+    Both flips pass ``boards_discarded=True``; the caller certifies it: no
+    ``CBoard`` from before the block is used inside it, and none built inside
+    outlives it. Used by ``deepfin --selfcheck`` to compare the encoders in
+    the production regime without choosing the process's regime for it.
+    """
+    global _current
+    previous = _current
+    apply(enabled, boards_discarded=True)
+    try:
+        yield
+    finally:
+        apply(bool(previous), boards_discarded=True)
+        _current = previous
