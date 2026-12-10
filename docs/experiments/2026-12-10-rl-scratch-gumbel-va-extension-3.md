@@ -604,9 +604,15 @@ unchanged):
   - decided by VD60 − VA60 through Stockfish on extension 3's read rungs.
 - **The fork started automatically** at 10:32:34. The after-extension-3 driver re-derived this word from the sealed
   cells and chose the fork branch.
-- **The "more pairs" readout was not run.** Its question is still open: is the 256-sim gain from VA40 to VA50 real?
-  The fork's VA60 − VA50 reading (reported) and VA60 − VA40 reading (reported, on these primary rungs) will partly
-  answer it.
+- **The "more pairs" readout was not run.** Coordinator decision, 2026-12-10, recorded here as a decision and not
+  as a new registration: it is not run now.
+  - **Why.** The registration merged as #1898 before the readout mapped NOT RESOLVED to the fork, and the GPU is
+    committed to the fork and arm VF for about 14 h.
+  - **What answers the practical question instead.** Is the loop still gaining at 256 sims? The fork's reported
+    VA60 − VA40 reading addresses it: the same primary rungs, 20 generations, VA40's cells reused.
+  - **If that reading is still unresolved at 256 after the fork,** a more-pairs readout for VA40 / VA50 is
+    reconsidered then, under its own registration.
+  - **This leaves one question open today:** is the 256-sim gain from VA40 to VA50 real?
 - **Arm VF** ([#1899](2026-12-10-rl-scratch-gumbel-arm-vf-more-fast-moves.md)) is queued behind the fork. No recipe
   changes on this word.
 
