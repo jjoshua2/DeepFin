@@ -193,16 +193,18 @@ pentanomial.
   live `arms_*.pid`; a live `run_*/launcher.pid`; another bank script running; a placeholder PR number; `V30_PINW`
   set on the registered bank.
 
-The installed check was not run against the live bank. The VA27 comparison is running, and its driver calls
+Installed in the bank and pointed at a stub bank, the registered check reads NOT READY for exactly the expected
+reasons: the VA27 comparison is running, and PR 1882 is unmerged. The installed driver, on a stub bank with the stub
+launcher, finishes with exit 0. The installed check was not run against the live bank itself. The VA27 comparison is running, and its driver calls
 `check_ladder2_ready.sh` at start, which refuses while any bank script runs.
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; none launched)
 
 | file | sha256 | role |
 |---|---|---|
-| `run_va30_direct.sh` | `__RUN_SHA__` | driver (pins `check_va30_direct_ready.sh`) |
-| `check_va30_direct_ready.sh` | `__CHECK_SHA__` | readiness (`REC_PR=__REC_PR__`) |
-| `va30_direct.py` | `__VD_SHA__` | the block check and the pre-stated reading |
+| `run_va30_direct.sh` | `9b5a7ad7465de60402d0da26e15a0eec9638e5d023b5ff872f7d47319f9d2ba2` | driver (pins `check_va30_direct_ready.sh`) |
+| `check_va30_direct_ready.sh` | `8f085e83cc135c1591c752635f332eb1a3b52029d04935b6e35acd7cbe9031d2` | readiness (`REC_PR=1882`) |
+| `va30_direct.py` | `5c296daeccda646b45137eed6db6452c6fdab42ca807cc9c3c0a95f3a3376ce5` | the block check and the pre-stated reading |
 | `launch_scratch_VA.sh`, `blocks_rule.py` | `3c798d1b…`, `52f2ba61…` | unchanged, called |
 
 ## Confounds and limits
