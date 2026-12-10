@@ -1308,7 +1308,8 @@ _FUZZED: dict[str, tuple[str, Callable[[Path, Path], Path], Callable[[Path, Path
     "plan": ("killed", lambda g, p: g / collect_mod.PLAN, None,
              lambda d: [(), ("settings",), ("settings", "draw_rule"), ("procs",), ("procs", 0), ("procs", 0, "proc"),
                         ("procs", 0, "seed")],
-             lambda g, p, real: _resume_readers(g, lambda: _plan_consumers(g, real))),
+             lambda g, p, real: (_resume_readers(g, lambda: _plan_consumers(g, real)),
+                                 collect_mod._seed_mismatch(g, {}))),
     "resumes": ("killed", lambda g, p: p / collect_mod.RESUMES, lambda g, p: [{"attempt": 1, "kept_games": 1}],
                 lambda d: [(), (0,), (0, "kept_games")],
                 lambda g, p, real: _resume_readers(g, lambda: _seal_tally_of(json.loads(_done(

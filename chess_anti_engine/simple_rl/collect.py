@@ -1224,8 +1224,6 @@ def _plan_shape(plan: Any) -> None:
     settings = _as(dict, plan).get("settings")
     if settings is not None:
         recorded_collect_draw_rule(_as(dict, settings))
-    for entry in _as(list, plan.get("procs", [])):  # each process's seed (``_seed_mismatch``)
-        _ = int(_as(dict, entry)["proc"]), int(entry["seed"])
 
 
 # What each JSON record's reader takes from it (``_record_damage``): a record that parses but lacks it is damage.
