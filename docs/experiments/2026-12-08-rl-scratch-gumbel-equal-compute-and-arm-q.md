@@ -1,7 +1,14 @@
-# 2026-12-08: RL — after arm D: (1) the equal-compute control D26 − VA30, (2) arm Q: VA's recipe at 100 simulations with `c_scale` 1.4286 (run 1 launched)
+# 2026-12-08: RL — after arm D: (1) the equal-compute control D26 − VA30, (2) arm Q: VA's recipe at 100 simulations with `c_scale` 1.4286 (**READ 2026-12-08: run 1 NOT RESOLVED; run 2 DEPTH NEEDED; recipe line VA**)
 
 Arm D read STRONGER. This record registers the two follow-ups that result calls for. They are two separately gated
 runs, run in this order, with one data-affecting change each:
+
+> **Verdicts (2026-12-08, by the registered rules; [verdict sections](#verdict-run-1-equal-compute-control-not-resolved)
+> at the end).** Run 1: **NOT RESOLVED**. D26 − VA30 pooled 800 games: +16.5 [−5.9, +39.1] at 100 sims, +18.3
+> [−4.2, +40.8] at 256. Run 2: **DEPTH NEEDED**. Q26 − VA26 is −20.0 [−42.1, +1.9] at 256 and Q26 − D26 is −41.5
+> [−64.3, −18.9] at 256; strength claim Q26 over VA26: no. Combined adoption cell (NOT RESOLVED × DEPTH NEEDED):
+> **VA**, i.e. 100 sims with the collect at `c_scale` 1.0. Run 2's driver stopped once at a GPU gate before its rule
+> and was rerun unchanged; see [run 2's provenance](#provenance-why-the-first-exit-had-no-rule-line).
 
 > **Launch (2026-12-08).** Run 1 launched at **17:15:22** at merge commit `0f80a97b8` (this record's PR #1874). A waiter
 > script kept outside the bank started its driver. The driver recomputed k from the timelines at start: **k = 4**
@@ -846,3 +853,313 @@ reports the override as NOT READY and still asks GitHub.
   arenas). Run 2's outside-ladder cells (reported only) are the one outside reference.
 - **Raw vs averaged nets.** The words read the averaged nets. D26's raw net read behind VA26's raw net (motivation), and
   D26's average − raw is an outlier; Q26's raw − VA26 raw is reported beside it.
+
+---
+
+## Verdict, run 1 (equal-compute control): NOT RESOLVED
+
+A waiter script kept outside the bank started `run_E.sh` at 17:15:22. The driver ran 17:15:23 → 18:47:40 and wrote
+its last line, "equal-compute run finished". At start it recomputed **k = 4** from the timelines, as registered
+(`arms.log` 17:15:23). The rule line is in `arms.log` at 18:40:09.
+
+### The deciding reading
+
+D26 − VA30, both averages (`model_avg.pt`), two 400-game blocks per depth:
+
+| depth | block 1 (seed 2026120602) | block 2 (seed 2026120603) | **pooled 800 games (deciding)** | pentanomial (pooled) |
+|---|---|---|---|---|
+| 100 sims | −4.3 [−36.9, +28.1] | +37.5 [+6.5, +69.0] | **+16.5 [−5.9, +39.1]** | 85/37/184/19/75 |
+| 256 sims | +42.8 [+10.9, +75.4] | −6.1 [−37.6, +25.4] | **+18.3 [−4.2, +40.8]** | 89/30/187/22/72 |
+
+**The rule as registered** (`eq_rule.py e`, first clause that holds). BEHIND does not fire: UB95 at 256 is +40.8, not
+below 0. AHEAD AT EQUAL COMPUTE and AHEAD AT DEPTH ONLY do not fire: LB95 at 256 is −4.2, not above 0. **NOT
+RESOLVED.** That is the word the driver printed.
+
+**Recomputed independently** (`analysis_verdicts_20261209/recompute.py`, stdlib only; it does not import the bank's
+rule files). Each pair's score is rebuilt from the two games' `score_candidate` in `games.jsonl`. Elo is taken at the
+mean pair score, and the interval at the mean ± 1.96 SE. All four blocks and both pools agree with the driver's lines
+to 0.1 Elo, pentanomials included. Each record shows:
+
+- 400 of 400 games in 200 full pairs, with seeds as registered;
+- 100 or 256 sims on both seats, and `c_scale` 1.0 on both seats;
+- candidate D26's average and reference VA30's average.
+
+**The blocks disagree in opposite directions at the two depths.** In mean pair score, block 1 − block 2 is −0.060
+(SE 0.033, z −1.8) at 100 sims and +0.070 (z +2.1) at 256. Seed 2026120602 at 256 sims is the opening sample on which
+D26 − VA26 read +73.2 and block 2 read +16.5 (motivation). It favours D again here. The pooled reading is the
+registered one; its interval does not include this between-block spread.
+
+**Validity** (driver lines, `arms.log` 17:31–18:18): generations 27–30 all ok.
+
+| generation | updates (= average points) | value-head step ratio | l2 raw-to-average |
+|---|---|---|---|
+| 27 | 321 | 0.25 | 31.65 |
+| 28 | 329 | 0.25 | 32.11 |
+| 29 | 327 | 0.25 | 32.03 |
+| 30 | 320 | 0.25 | 31.79 |
+
+### Reported only
+
+- **The equal-loop-time point**, D26 − VA28 at 256 sims, one block (seed 2026120602): **−12.2 [−45.2, +20.6]**
+  (pentanomial 39/18/76/24/43). It is one block, read against nothing, and it is on the opening sample that favoured
+  D in both D26 − VA26 and D26 − VA30.
+- **VA's steps 27–30 at 100 sims** (average(g) − average(g − 1), 400 games each): +9.6 [−24.5, +43.8], −13.0
+  [−45.7, +19.4], −15.6 [−49.8, +18.2], +14.8 [−15.3, +45.0]. None is resolved, and their sum is −4.2. The steps are
+  four separate matches between adjacent generations, all on the same 200 opening pairs (seed 2026120602); they do
+  not add up to a four-generation reading, and their sum (about ±66 if they did) does not exclude a real gain. Ladder 2 (below)
+  measured VA30 − VA26 through Stockfish at +52.8 [+18.9, +86.6] at 100 sims.
+- **VA's average − raw at 100 sims, 27–30**: +167.3 [+133.6, +204.2], +39.3 [+7.2, +72.0], +109.5 [+74.9, +146.2],
+  +20.9 [−11.1, +53.2]. Generation 27's raw net is weak against its average, as VA25's was.
+- **Outside, through Stockfish** ([ladder 2](2026-12-08-rl-scratch-gumbel-ladder2-outside-transfer.md), first 400
+  opening pairs, reported only): D26 − VA30 is **−6.8 [−40.3, +26.7] at 100 sims and −12.8 [−45.8, +20.2] at 256**.
+  It is not resolved either; its point estimates have the opposite sign to the direct reading's.
+
+### What the word supports
+
+- **D's equal-games gain is not shown to be faster per collect + train GPU-hour.** Given 4 more generations (2–9 % more
+  collect + train time than D, by basis; +9.4 % on the realised timelines below), VA30 is not separated from D26 at
+  either depth. D26 is not shown behind either.
+- Arm D's registered STRONGER (D26 − VA26 at equal games) is unchanged by this. It answers a different question.
+- On the run-1 word alone the registered meaning is: "the baseline stays a 100-sim recipe (VA, or Q if run 2 says Q
+  gains)". The combined table below is the adoption line.
+
+### GPU time (actual)
+
+The driver ran 17:15:23 → 18:47:40, **1.54 h of wall time** (registered estimate ≈ 1.4 h). Stage time, from each
+stage's `start` to its `end rc=0` line:
+
+| part | stage time |
+|---|---|
+| VA generations 27–30: collect + train | 32.1 min (8.0 min per generation) |
+| VA generations 27–30: loop matches | 22.8 min |
+| four deciding blocks and the reported-only block | 25.7 min |
+| **total stage time** | **80.5 min = 1.34 h** |
+
+The remaining 0.20 h is validity checks, readiness checks and the gate before each stage. VA's collect + train through
+30 is 39.53 + 32.05 = **71.58 min, 9.4 % more than D's 65.42** (the registration predicted 71.16 min, +8.8 %).
+
+---
+
+## Verdict, run 2 (arm Q): DEPTH NEEDED
+
+### Provenance: why the first exit had no rule line
+
+Everything below comes from `arms.log`, `launch_Q_driver.out`, `launch_Q.out`, `launch_xQ.out`, the arena
+directories and `codex-takeover.log`.
+
+1. **First invocation.** The waiter started `run_Q.sh` at 18:48:10, after run 1's driver exited 0 with its rule line. The driver prepared
+   `run_Q` from run_VA (generations 0–21). It ran generations 22–26, all valid. It played the interim and applied the
+   kill rule after 24 and 25 (CONTINUE both times). It played deciding block 1 of Q26 vs VA26 at 100 sims (DONE
+   20:27:35).
+2. **The stop.** Block 2 (seed 2026120603, 100 sims) started at 20:28:16. The arena's own gate refused twice (utilisation at 10 %), and the launcher's idle wait then gave up: "not idle …
+   within 600s; last smi '12407,41' (memory.used, util%)", arena rc 8, 20:44:28. The arena directory holds only an
+   `arena.log` with the arena's two refusals (last written 20:34:25); **no game was played**. The driver logged "xmatch Q26 vs VA26 (100 sims, block
+   2) failed rc=1". That line's code path is `exit 1` ("a stage failed"), so **the driver stopped before the rule**.
+   The waiter logged "run 2: driver rc=0" at the same second, and **that line is wrong**. Its last line is
+   `echo "$(date -Is) queue: run 2: driver rc=$?"`, and the `$(date -Is)` substitution runs first and resets `$?` to
+   date's status. `false; echo "$(date -Is) rc=$?"` prints `rc=0`. (Run 1's line captured `rc=$?` into a variable
+   first, so it is correct.) The waiter had nothing queued after run 2, so the wrong line triggered nothing. Whatever
+   held the GPU (12.4 GB at 41 % utilisation) is not recorded in the bank. No file in the bank carries a modification
+   time between 20:44:30 and 22:38:04 (`find -newermt`).
+3. **The resume.** Codex's supervisor (a process outside the bank) logged "Arm Q resume starting" at 22:38:05 and
+   reran **the registered driver**: the same `run_Q.sh` (sha256 `5e52078f…`, the registered file, unmodified since
+   17:00 on 12-08), writing to the same logs. The bank does not record the exact command line. Readiness ran first and
+   read READY (22:38:05), including the registered shas, the launcher diff, the pin, PR 1874 merged and no `STOP_ALL`.
+4. **What the resume did** (the driver's own per-stage resume):
+   - Generations 22–26: each launcher call returned "MAX_GEN reached" within 3–4 s. No collect or train ran again:
+     the train manifests and `model_avg.pt` files keep their first-run mtimes (18:57–20:06).
+   - **Every validity check ran again** on the sealed generations, with identical lines. That covers the settings,
+     the SearchConfig, the `q_rows` stored-target gate, visits, starts, training, averaging and the loop matches at
+     `c_scale` 1.0.
+   - The interim cell was already DONE and was read, not replayed. The kill rule was evaluated again after 24 and 25:
+     CONTINUE, with the same numbers.
+   - Block 1 at 100 sims was DONE and was read, not replayed.
+   - **Block 2 at 100 sims was the one replayed cell.** The driver moved the cell without DONE aside to
+     `g0026_Q_vs_VAg26_cs1.0_seed2026120603.partial_20261209T034125Z` (22:41:25 local), and that directory holds zero
+     games. It then played the cell whole, 22:41:25 → 22:46:30, rc 0.
+   - The remaining six deciding blocks ran once each, 22:47 → 23:27. The rule line is at 23:27:02. Then came the
+     three reported-only matches (23:27–23:50) and the four ladder cells (23:51–00:01; the first cell's gate refused
+     once and its retry succeeded). The last line is "arm Q finished: rule, reported-only readings and ladder" at
+     00:01:09.
+5. **Outside the registered driver:** the supervisor that restarted it, and Codex's CPU replay of the 3,200 deciding
+   games ("Independently replayed all 3,200 deciding Arm Q games", 23:36:43). Neither wrote a match or changed a
+   reading. The bank's logs show no stage of the arm run by any other command.
+
+**So every registered check ran, on the first pass and again on the resume, and no played game was replayed or
+discarded.** The one cell played twice had zero games in its first attempt.
+
+### The deciding reading
+
+All averages; two 400-game blocks per contrast and depth; arenas at `c_scale` 1.0 on both seats:
+
+| contrast | depth | block 1 (seed 2026120602) | block 2 (seed 2026120603) | **pooled 800 games (deciding)** | pentanomial (pooled) |
+|---|---|---|---|---|---|
+| Q26 − VA26 | 100 | −26.1 [−57.7, +5.0] | −39.3 [−71.3, −7.9] | **−32.7 [−55.0, −10.6]** | 58/32/184/29/97 |
+| Q26 − VA26 | 256 | −1.7 [−33.1, +29.6] | −38.4 [−69.6, −7.8] | **−20.0 [−42.1, +1.9]** | 65/30/183/38/84 |
+| Q26 − D26 | 100 | −49.8 [−81.6, −18.9] | −13.9 [−46.9, +18.8] | **−31.8 [−54.6, −9.3]** | 60/39/167/36/98 |
+| Q26 − D26 | 256 | −45.4 [−78.0, −13.6] | −37.5 [−70.0, −5.6] | **−41.5 [−64.3, −18.9]** | 60/28/169/43/100 |
+
+**The rule as registered** (`eq_rule.py q`, read at 256 sims, first clause that holds):
+
+1. BOTH CONTRIBUTE, HIGHER c_scale REPRODUCES IT and Q GAINS all need Q − VA LB95 > 0 at 256. It is −42.1, so none of
+   them fires.
+2. **DEPTH NEEDED** needs Q − VA UB95 < +40 (it is +1.9) and Q − D UB95 < 0 (it is −18.9). It fires.
+
+**DEPTH NEEDED**, with "strength claim Q26 over VA26: no" (Q − VA LB95 is below 0 at both depths). The "cost strength"
+note needs Q − VA UB95 < 0 at 256. At +1.9 it does not fire. That is the line the driver printed.
+
+**Recomputed independently** from the per-game rows, as for run 1. All eight blocks, four pools and the interim agree
+with the driver's lines to 0.1 Elo, pentanomials included. Every record has 400 games in 200 full pairs, the
+registered seed, sims and nets, and `c_scale` 1.0 on both seats.
+
+**At 100 sims Q26 is behind both controls, resolved**: −32.7 against VA26, −31.8 against D26. At 256 it is behind D26,
+resolved, and not separated from VA26 (−20.0, UB +1.9). Between blocks, Q26 − VA26 at 256 differs by z +1.6, with seed
+2026120602 again the more favourable to the candidate; the other three contrasts are within z 1.6.
+
+**Validity** (driver lines, `launch_Q_driver.out` 19:04–20:23, repeated identically on the resume): generations 22–26
+all ok.
+
+| generation | updates | realised root visits (rows with visits; share exactly 100) | `q_rows` (i) match 1.4286 / (ii) informative / (iii) closer | stored-target entropy, top-1 (reported) | collect wall |
+|---|---|---|---|---|---|
+| 22 | 316 | 82,434 of 84,357; 0.9968 | 0.9961 / 0.3142 / 0.9995 | 0.1644, 0.9357 | 338.5 s |
+| 23 | 311 | 81,041 of 83,042; 0.9967 | 0.9975 / 0.3123 / 0.9999 | 0.1661, 0.9353 | 323.7 s |
+| 24 | 311 | 81,824 of 83,954; 0.9967 | 0.9988 / 0.3137 / 1.0000 | 0.1703, 0.9330 | 330.7 s |
+| 25 | 312 | 81,835 of 83,863; 0.9966 | 0.9994 / 0.3154 / 1.0000 | 0.1721, 0.9322 | 329.1 s |
+| 26 | 313 | 83,371 of 85,359; 0.9969 | 0.9985 / 0.3167 / 0.9999 | 0.1723, 0.9330 | 334.1 s |
+
+The collect manifests carry `c_scale` 1.4286 and `gumbel_c_scale` 1.4286. **The stored targets are the 1.4286
+targets**: 99.6–99.9 % of rows match the 1.4286 rebuild, and ≥ 99.95 % of informative rows are closer to it than to
+the 1.0 rebuild. The value reached the consumer. Generation 22's stored-target entropy is 0.1644 against VA22's 0.2118
+on the same check: Q22's collect was played by VA21's average exactly as VA22's was, so this is the one clean
+population comparison. The pre-stated direction (sharper) holds.
+
+**Kill rule** (after 24 and after 25): no two consecutive steps had UB95 < 0, and the interim Q24 − VA24 at 256 read
+−18.3 [−53.9, +17.0] (UB > 0). CONTINUE both times.
+
+### Reported only (none changes the word)
+
+**Q's steps and average − raw at 100 sims**, with VA's and D's for comparison (400 games each):
+
+| generation | Q step | VA step | D step | Q average − raw | VA average − raw | D average − raw |
+|---|---|---|---|---|---|---|
+| 22 | +27.0 [−4.9, +59.3] | +13.9 | +57.9 | +49.8 [+18.8, +81.7] | +54.3 | +49.8 |
+| 23 | +6.9 [−26.2, +40.2] | −6.1 | +27.9 | +127.0 [+94.3, +162.0] | +62.3 | +69.5 |
+| 24 | −14.8 [−48.4, +18.6] | +10.4 | −3.5 | +75.9 [+43.6, +109.5] | +72.2 | +51.6 |
+| 25 | +29.6 [−1.9, +61.6] | +12.2 | +40.1 | +76.8 [+43.8, +111.2] | +124.0 | +65.0 |
+| 26 | +46.3 [+13.0, +80.5] | +31.4 | +22.6 | +80.4 [+46.8, +115.7] | +56.1 | +160.9 |
+
+Q's own loop matches at generation 26: Q26 − Q21 at 256 sims (`vs_back5_s256`) **+72.2 [+41.0, +104.7]**, against
+VA's +79.5 and D's +97.1. Q26 against generation 1: 200 of 200 pairs won (saturated). Q's loop improved over its five
+generations about as VA's did, within its own family. Against VA26 directly it did not gain.
+
+**Raw nets and averaging** (`run_Q_reported/`, one 400-game block each, seed 2026120602):
+
+- Q26 raw − VA26 raw: **−35.7 [−70.5, −1.7] at 100 sims**, −9.6 [−41.3, +22.1] at 256. D26's raw net read −57.0 and
+  −43.7 against the same VA26 raw net (motivation).
+- Q26 average − raw at 256: **+35.7 [+2.0, +70.2]**. D's generations 22–26 read +47 to +70, then +137.0 at 26.
+
+**Q's outside-ladder cells** (`run_Q_anchor/`, vs Stockfish e1600, main200 pairs [0, 200), paired with arm D's D26
+and VA26 cells). All four cells were checked from their rows: net sha, Stockfish sha, pin `e1ee5c606`, sims, go nodes
+4096, rung, openings and full pairs.
+
+| net | 100 sims: score, Elo vs SF | 256 sims: score, Elo vs SF |
+|---|---|---|
+| Q26 | 0.507, +5.2 [−29.6, +40.1] | 0.801, +242.2 [+202.8, +287.8] |
+| D26 | 0.578, +54.3 [+20.0, +89.7] | 0.826, +270.9 [+230.8, +318.1] |
+| VA26 | 0.569, +48.1 [+14.3, +82.7] | 0.786, +226.3 [+188.4, +269.5] |
+
+Through the rung, paired: Q26 − VA26 is −42.9 [−90.1, +4.4] at 100 sims and +15.9 [−40.5, +72.3] at 256. Q26 − D26 is
+**−49.1 [−94.2, −4.0]** at 100 and −28.7 [−89.8, +32.4] at 256. Q26's depth gain is +237.0 [+185.0, +289.0]. Ladder 2's
+second tier (other openings, 800 games per net per depth) reads Q26 − VA26 at +6.5 [−26.3, +39.4] / +13.4
+[−20.8, +47.5] and Q26 − D26 at **−39.4 [−73.6, −5.3]** / −12.6 [−47.5, +22.3]. Both outside readings put Q26 behind
+D26 at 100 sims and leave Q26 − VA26 unresolved. Direct play resolves Q26 behind VA26 at 100 sims (−32.7 [−55.0,
+−10.6]). The two outside readings disagree with each other in sign at 100 sims (−42.9 on main200, +6.5 on ladder 2's
+pairs) and neither is resolved. Direct against ladder 2 differs by 39 Elo at 100 sims (z ≈ 1.9) and 33 at 256
+(z ≈ 1.6). The registered word reads the direct matches; no outside reading supports or contradicts it.
+
+### Mechanism (reported only; it locates differences, it does not measure strength)
+
+The forwards are CPU-only and live in bank `analysis_q_mech/`. They use copies of arm D's `mech_d.py` / `shards_d.py`
+whose only change is that run Q is allowed. Contrasts are game-clustered paired differences (`contrast_q.py`, arm D's
+estimator). Four row sets, never mixed: held15 (arm K's generation-15 held-out rows, foreign to every net here) and
+the three arms' own generation-26 held-out rows (the loop's 5 % game split, which no net trained on).
+
+- **Q's stored targets sit between VA's and D's.** Mean entropy of the stored targets, by generation 22–26:
+
+  | arm | entropy (nats) |
+  |---|---|
+  | VA | 0.199–0.211 |
+  | Q | 0.161–0.168 |
+  | D | 0.145–0.155 |
+
+  Q − VA is −0.033 to −0.049 (SE ≈ 0.0025) and Q − D is +0.013 to +0.019 (SE ≈ 0.0024), every generation. Top-1
+  mass is ordered the same way. Matching D's root scale at the modal row did not make Q's targets as sharp as D's.
+  D's trees are also deeper, and the other places `c_scale` enters (registration) do not cancel that.
+- **Value head: no difference.** Value NLL, Q26avg − VA26avg and Q26avg − D26avg, is within noise on all four sets
+  (|z| ≤ 1.8). Confident-wrong rates differ only on Q's own rows (+0.008 against VA26avg, z +3.7), where Q26avg is
+  the net that fits those games' policy best.
+- **Mean Q (optimism).** D26avg reads more optimistic than both other nets on every set (Q26avg − D26avg −0.009 to
+  −0.015, z −3.0 to −6.1). Q26avg against VA26avg is mixed in sign (−0.008 to +0.010). On this measure Q26's average
+  looks like VA26's, not D26's.
+- **Policy cross-entropy measures target-distribution match, not strength.** Each average fits its own arm's held-out
+  targets best: on Q's rows Q 1.61 < VA 1.71 < D 1.79; on VA's rows VA 1.60 < Q 1.68 < D 1.73; on D's rows D 1.72 <
+  Q 1.90 ≈ VA 1.91. On D's targets Q26avg is no closer than VA26avg (−0.014, z −1.2). On held15's foreign targets the
+  three differ by under 0.01 (|z| ≤ 0.7).
+- **Q26's raw net** reads pessimistic against its average, by 0.031–0.041 in mean Q (z +13.5 and +15.9), the
+  raw-to-average gap seen in VA and D before.
+
+**What this does not show.** These are fits on banked rows. They do not say why Q26 lost to VA26 at 100 sims, and none
+of them predicts the match results. The one mechanism-level fact the record can use is narrow. The intervention moved
+Q's targets 65–75 % of the way from VA's entropy to D's (generation 26 and generation 22). The resulting net's policy is no closer to D's targets
+than VA's net is, and its value head is not distinguishable from either.
+
+### Run 1 × run 2: the recipe line
+
+Run 1 read **NOT RESOLVED** and run 2 read **DEPTH NEEDED**. The registered adoption table (`eq_rule.py adopttable`,
+reprinted from the bank file above) gives **VA** in that cell: **100 simulations with the collect at `c_scale` 1.0**.
+The post-merge reading note changes only the REPRODUCES and BOTH CONTRIBUTE columns, so it does not touch this cell.
+Codex's log line, "keep VA at 100 simulations and collect c_scale 1.0", is the same cell.
+
+What the cell rests on:
+
+- the higher `c_scale` at 100 sims did not reproduce D's gain, and it lost to VA at 100 sims;
+- depth was not shown to be worth its compute (run 1).
+
+It is not a claim that VA's recipe is optimal, only that neither registered alternative displaced it.
+
+### GPU time (actual)
+
+The registered estimate was ≈ 2.7 h. Stage time, from each stage's `start` to its `end rc=0` line:
+
+| part | stage time |
+|---|---|
+| Q generations 22–26: collect + train | 36.5 min (7.3 min per generation; VA's was 7.9) |
+| Q generations 22–26: loop matches | 34.4 min |
+| interim and eight deciding blocks | 50.8 min |
+| three reported-only matches | 21.8 min |
+| four ladder cells (one gate retry) | 9.6 min |
+| **total stage time** | **153 min = 2.55 h** |
+
+Wall time was 1.94 h (18:48:10 → 20:44:28) plus 1.38 h (22:38:05 → 00:01:09). That total includes the 0.27 h gate
+wait that played no game; the 1.9 h idle gap between the two invocations is not counted.
+
+### What the two words mean together
+
+- **Arm D's gain at equal games stands, and neither cheaper explanation is supported.** Raising the collect's
+  `c_scale` at 100 sims did not reproduce it, and four more VA generations did not overtake D26 either. Nor is D26
+  shown ahead of VA30.
+- **The baseline recipe stays VA.** 256-sim collects are not adopted: run 1 did not show them faster per GPU-hour.
+- **The words name an intervention.** DEPTH NEEDED says the higher root scale at 100 sims is not a substitute for D's
+  collect. It does not say which part of D's collect (deeper trees, the target, the games) carries D's gain.
+
+### Limits
+
+- One loop seed per arm. Q26 − D26 compares nets trained at different collect costs.
+- All deciding matches are self-play family: same search code, the loop's EVAL book, arenas at 1.0. The outside
+  readings (Q's ladder cells and ladder 2) are reported only.
+- Run 2's `c_scale` changes search as well as the target (registration). Q matched D's root scale at the modal row
+  only.
+- The deciding blocks disagree beyond sampling in two cells (run 1 at 256, z +2.1; run 1 at 100, z −1.8). Seed
+  2026120602 at 256 has favoured the candidate against VA in three contrasts (D26 − VA26, D26 − VA30, Q26 − VA26).
+  The pooled readings are the registered ones.
+- Wall-clock stage time stands in for GPU time.
