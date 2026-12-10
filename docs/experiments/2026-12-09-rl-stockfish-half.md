@@ -25,9 +25,9 @@ select a generation after seeing match scores.
 Match effective training batch size **and** accumulation. Pure seats retain
 VA's P1 label scheduling and single-PV engine at `--sf-nodes 1` in both arms.
 DeepFin's plies in mixed games use the same label path. Stockfish's moves use
-their own pool and node budget. Mix only the opponent
-in the first arm. Compare at equal completed-game exposure and report equal
-compute separately.
+their own pool and node budget. The fixed-handicap arm leaves value rows,
+adaptive difficulty and resignation off. Compare at equal completed-game
+exposure and report equal compute separately.
 
 ## Implementation
 
@@ -43,13 +43,28 @@ search for each opponent move. The production binary identity is
 `2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e`.
 
 For each four doled games per process, two are ordinary self-play and two
-use Stockfish, one with DeepFin as each color. The doled index, not the
-recycled slot or game completion order, determines assignment. Original
-opening and game seed machinery is retained. Both Stockfish arms seal blocks
-in game-index order. Each worker plays its assigned slice at the block's
-fixed handicap. Resume keeps completed worker slices and replays incomplete
-slices from their original openings and seeds. The next network batch waits
-for the previous set of Stockfish replies.
+use Stockfish, one with DeepFin as each color. The doled index determines the
+seat and color. The mixed collector uses the existing opening sampler and
+per-game RNG seeding. In the parity check, pure-game rows matched the
+switches-off run on every shared field while no opening repeated within a
+process. The C search shares a transposition table across games in each
+worker's play batch. Turning an earlier game into a Stockfish game can leave
+a position unsearched by the net, so a pure game can take a different path
+when it reaches that opening again. In the independent review, game index 13
+diverged on its first move.
+
+Both Stockfish arms seal blocks in game-index order. Each worker plays its
+assigned slice at the block's fixed handicap. With multiple collect processes,
+every block spawns fresh workers. With one, the driver runs the block inline.
+Both paths reload the actor and build a fresh search tree and transposition
+table every block. The number of collect processes is part of the arm. It
+changes the opening slices, per-game RNG streams and shared search state, and
+one process and two processes produced different trajectories. Mixed mode
+disables the game journal. After a kill, resume keeps completed worker-blocks
+and replays each incomplete worker-block in full from its assigned openings
+and seeds. The next network batch waits for the previous set of Stockfish
+replies. DeepFin rows in Stockfish games carry the existing `sf_played_*`
+fields when a Stockfish reply was recorded.
 
 The later `--sf-opponent-value-rows` arm keeps outcomes from Stockfish's
 perspective at its pre-move positions. These rows pass the shard schema with

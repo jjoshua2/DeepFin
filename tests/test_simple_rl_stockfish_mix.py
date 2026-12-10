@@ -299,6 +299,85 @@ def _receipts(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (path / "games.jsonl").read_text().splitlines()]
 
 
+def test_switches_off_collect_keeps_selfplay_and_opening_colors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine import selfplay
+    from chess_anti_engine.replay.shard import load_shard_arrays
+    from chess_anti_engine.selfplay.provenance import GameProvenance
+    from chess_anti_engine.simple_rl import collect
+    from tests.simple_rl_helpers import save_tiny_checkpoint
+
+    lines = [_LINES[0], _LINES[1], f"{_LINES[2]} d7d5", f"{_LINES[3]} e7e5"]
+    expected_colors = {}
+    for line in lines:
+        fen, moves = line.split(" | ")
+        board = chess.Board(fen)
+        for move in moves.split():
+            board.push_uci(move)
+        expected_colors[board.fen()] = board.turn
+    train = tmp_path / "train.jsonl"
+    train.write_text("".join(json.dumps({"id": f"o{i}", "book": 1, "line": line}) + "\n"
+                             for i, line in enumerate(lines)))
+
+    completed: list[GameProvenance] = []
+
+    def record_play(*args: Any, on_game_provenance: Any, **kwargs: Any) -> Any:
+        # Switches-off receipts omit the seat, so inspect the real completion callback.
+        def record_game(audit: GameProvenance) -> None:
+            completed.append(audit)
+            on_game_provenance(audit)
+
+        return play_batch(*args, on_game_provenance=record_game, **kwargs)
+
+    monkeypatch.setattr(selfplay, "play_batch", record_play)
+    monkeypatch.setattr(collect, "_open_stockfish", lambda _settings: _CpuPool())
+    checkpoint = save_tiny_checkpoint(tmp_path / "actor.pt")
+    gen = tmp_path / "gen_0001" / "collect"
+    settings = CollectSettings(games=len(lines), concurrency=2, max_plies=8, sims=8, book_mix=(1.0,))
+    collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint, train_jsonl=train, settings=settings)
+
+    assert len(completed) == len(lines)
+    assert all(g.start.is_selfplay for g in completed)
+    assert {g.start.start_fen: g.start.net_color for g in completed} == expected_colors
+    shards = sorted((gen / "shards").glob("shard_*.zarr"))
+    assert shards
+    for shard in shards:
+        arrays, _ = load_shard_arrays(shard)
+        assert "played_by_stockfish" not in arrays
+        with np.load(shard.with_suffix(".meta.npz")) as sidecar:
+            assert "played_by_stockfish" not in sidecar.files
+
+
+def test_continuous_curriculum_uses_worker_pool_without_fresh_search(tmp_path: Path) -> None:
+    from chess_anti_engine.selfplay.opening import OpeningConfig
+    from chess_anti_engine.selfplay.state import CompletedGameBatch, SelfplayState
+
+    class WorkerPool(_CpuPool):
+        def submit(self, fen: str, **kwargs: Any) -> Future:
+            assert "fresh" not in kwargs
+            return super().submit(fen, **kwargs)
+
+    stockfish = WorkerPool()
+    completed: list[CompletedGameBatch] = []
+
+    def check_state(state: SelfplayState) -> None:
+        assert state.stockfish is stockfish
+        assert state.curriculum_stockfish is None
+
+    cfg = build_configs(CollectSettings(games=2, sims=8, max_plies=6), _ARCH, tmp_path / "unused")
+    cfg["game"] = replace(cfg["game"], selfplay_fraction=0.0)
+    cfg["opening"] = OpeningConfig()
+    play_batch(
+        tiny_model(), device="cpu", rng=np.random.default_rng(5), stockfish=stockfish, games=2,
+        stop_fn=lambda: bool(completed), on_game_complete=completed.append, on_state_ready=check_state, **cfg,
+    )
+    assert completed
+    assert all(g.curriculum_games == 1 for g in completed)
+    # The Black network seat gets a Stockfish move at the initial position.
+    assert (chess.STARTING_FEN, stockfish.nodes) in stockfish.labels
+
+
 def test_handicap_summary_counts_fallback_single_and_realized_rank(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
