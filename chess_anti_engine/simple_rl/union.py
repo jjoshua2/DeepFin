@@ -86,7 +86,6 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          ("search", "gumbel_root_full_width"): False,
                          ("game", "syzygy_rescore_mode"): "last_wdl",   # rule_aware is opt-in (#1596)
                          # selfplay/resign.py: off before the fields existed
-                         ("game", "doled_stockfish_half"): False,
                          ("game", "doled_stockfish_one_in"): None,
                          ("game", "doled_stockfish_value_rows"): False,
                          ("game", "resign_threshold"): None, ("game", "resign_consecutive"): 1,
@@ -114,12 +113,15 @@ def _gen(run_dir: Path, g: int) -> Path:
 
 def source_settings(manifest: dict[str, Any]) -> dict[str, Any]:
     have = {**SETTINGS_ADDED_SINCE, **dict(manifest.get("config", {}).get("settings", {}))}
+    have.pop("sf_opponent_half", None)  # Old mixed sources are refused by _check_source.
     have["draw_rule"] = recorded_collect_draw_rule(have)
     return have
 
 
 def source_dataclasses(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
     dcs = {c: dict(v) for c, v in (manifest.get("config", {}).get("dataclasses") or {}).items()}
+    if "game" in dcs:
+        dcs["game"].pop("doled_stockfish_half", None)
     for (c, f), legacy in DATACLASS_ADDED_SINCE.items():
         if c in dcs and dcs[c].get(f) is None:
             dcs[c][f] = legacy

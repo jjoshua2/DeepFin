@@ -152,7 +152,7 @@ def _run_step(
     t_net = 0.0
     t_sf = 0.0
     is_pool = isinstance(stockfish, StockfishPool)
-    mixed = bool(getattr(state.game, "stockfish_one_in", False))
+    mixed = bool(getattr(state.game, "doled_stockfish_one_in", False))
 
     # Curriculum SF first — boards are disjoint, so we overlap SF I/O with
     # the combined network turn below.
@@ -650,7 +650,7 @@ def play_batch(
 
             if state.pending_sf_moves:
                 t0 = time.perf_counter()
-                if game.stockfish_one_in:
+                if game.doled_stockfish_one_in:
                     # Admit the whole SF turn before the next network batch.
                     # CPU reply order must not change batch shape or deal order.
                     _, waiting = wait(tuple(state.pending_sf_moves.values()),

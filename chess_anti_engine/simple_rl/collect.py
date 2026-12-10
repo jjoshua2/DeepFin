@@ -128,7 +128,6 @@ class CollectSettings:
     sf_nodes: int = 1
     sf_hash_mb: int = 16
     sf_timeout_s: float = 30.0
-    sf_opponent_half: bool = False
     sf_opponent_one_in: int | None = None
     sf_opponent_no_train_rows: bool = False
     sf_opponent_nodes: int = 5000
@@ -187,10 +186,6 @@ class CollectSettings:
     collect_devices: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
 
-    @property
-    def stockfish_one_in(self) -> int | None:
-        return 2 if self.sf_opponent_half else self.sf_opponent_one_in
-
 
 def _arch(checkpoint: Path) -> dict[str, Any]:
     import torch
@@ -217,10 +212,9 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
     game = GameConfig(
         max_plies=int(settings.max_plies),
         selfplay_fraction=1.0,
-        doled_stockfish_half=settings.sf_opponent_half,
         doled_stockfish_one_in=settings.sf_opponent_one_in,
         doled_stockfish_value_rows=settings.sf_opponent_value_rows,
-        sf_move_nodes=settings.sf_opponent_nodes if settings.stockfish_one_in else 0,
+        sf_move_nodes=settings.sf_opponent_nodes if settings.sf_opponent_one_in else 0,
         policy_row_retention="all_eligible",
         record_fast_ply_value=bool(settings.fast_value_rows),
         record_dense_sf_policy=False,
@@ -548,7 +542,7 @@ def realised_eval_chunk_rows(settings: CollectSettings) -> int:
 
 
 def _verify_opponent_binary(settings: CollectSettings) -> None:
-    if settings.stockfish_one_in:
+    if settings.sf_opponent_one_in:
         path = shutil.which(settings.sf_path)
         if path is None or sha256_file(Path(path)) != settings.sf_opponent_sha256:
             raise ValueError("mixed Stockfish binary missing, not executable, or SHA-256 mismatch")
@@ -560,14 +554,10 @@ def validate_settings(settings: CollectSettings) -> None:
     The loop driver calls this BEFORE pinning run_config.json, so a refused
     setting is never pinned (dropping it again would need --allow-config-change).
     """
-    explicit_share = settings.sf_opponent_one_in
-    if explicit_share is not None:
-        if type(explicit_share) is not int or explicit_share < 1:
-            raise ValueError("--sf-opponent-one-in must be an integer >= 1")
-        if settings.sf_opponent_half:
-            raise ValueError("choose either --sf-opponent-one-in or --sf-opponent-half")
-    one_in = settings.stockfish_one_in
+    one_in = settings.sf_opponent_one_in
     if one_in is not None:
+        if type(one_in) is not int or one_in < 1:
+            raise ValueError("--sf-opponent-one-in must be an integer >= 1")
         if not settings.syzygy:
             raise ValueError("Stockfish opponent mode requires Syzygy")
         group = 2 * one_in
@@ -1872,7 +1862,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     rng_indices = [spec.game_rng_offset + i for i in doled]
     # The in-flight games of a killed attempt: replayed with their journaled plies forced.
     forced: dict[int, list[dict[str, Any]]] = {}
-    for e in _read_journal(proc_dir / JOURNAL) if resume is not None and not settings.stockfish_one_in else []:
+    for e in _read_journal(proc_dir / JOURNAL) if resume is not None and not settings.sf_opponent_one_in else []:
         forced.setdefault(int(e["i"]), []).append(e)
     if resume is None:
         (proc_dir / JOURNAL).unlink(missing_ok=True)
@@ -1931,7 +1921,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "tb_policy_override": np.asarray([m[3] for m in buffered_meta], dtype=np.bool_),
             "x_hash": np.asarray([m[4] for m in buffered_meta], dtype=np.uint64),
             **({"played_by_stockfish": np.asarray(buffered_sf_seats, dtype=np.bool_)}
-               if settings.stockfish_one_in else {})})
+               if settings.sf_opponent_one_in else {})})
         # Last: the commit record that lets a resume keep this shard and the
         # games.jsonl lines written so far. It records the digests of the store
         # and meta file as written, and is written only once they (and the
@@ -1961,7 +1951,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         pending[int(batch.samples[0].game_id)] = list(batch.samples)
 
     resign_on = settings.resign_threshold is not None
-    one_in = settings.stockfish_one_in
+    one_in = settings.sf_opponent_one_in
     # Observed in THIS process, from the play_batch state itself (the consumer):
     # the resign rule its tracker holds, and what the finished games did.
     resign_seen: dict[str, Any] = {"tracker_config": None, "resigned": 0, "triggered": 0, "played_out": 0}
@@ -2006,7 +1996,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                              f"opening {row['id']}) refused: {exc}") from exc
         for s in samples:
             buffered.append(s)
-            if settings.stockfish_one_in:
+            if settings.sf_opponent_one_in:
                 buffered_sf_seats.append(s.played_by_stockfish)
             buffered_meta.append((int(audit.game_id), int(s.ply_index), row["id"],
                                   int(s.ply_index) in tb_plies, x_hash(s.x)))
@@ -2027,7 +2017,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 "game_index": game_index, "handicap_nodes": settings.sf_opponent_nodes,
                 "handicap_regret": settings.sf_opponent_regret,
                 "stockfish_moves": [asdict(m) for m in state.sf_move_observations.get(audit.start.slot, ())],
-                } if settings.stockfish_one_in else {}),
+                } if settings.sf_opponent_one_in else {}),
             # Only with resign on, so a collect without it writes the same bytes.
             **({"resign": _resign_record(trigger, str(audit.result))} if resign_on else {}),
         })
@@ -2051,7 +2041,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         with ExitStack() as engines:
             engines.callback(pool.close)
             opponent_pool = None
-            if settings.stockfish_one_in:
+            if settings.sf_opponent_one_in:
                 opponent_pool = spec.sf_factory(settings, opponent=True)
                 engines.callback(opponent_pool.close)
             _, batch_stats = play_batch(
@@ -2060,9 +2050,9 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 curriculum_stockfish=opponent_pool,
                 target_games=len(openings), on_game_complete=on_samples, on_game_provenance=on_game,
                 fen_dole_queue=queue, pause_fn=gate, game_rng_base=seed, doled_game_indices=rng_indices,
-                game_journal=None if settings.stockfish_one_in else journal.write, forced_prefixes=forced,
+                game_journal=None if settings.sf_opponent_one_in else journal.write, forced_prefixes=forced,
                 deal_fn=lambda: not stop_file.exists(), retain_samples=False,
-                on_state_ready=on_state_ready if resign_on or settings.stockfish_one_in else None, **cfg,
+                on_state_ready=on_state_ready if resign_on or settings.sf_opponent_one_in else None, **cfg,
             )
         played_games = int(batch_stats.games)
     flush()
@@ -2359,11 +2349,10 @@ def _play_stockfish_blocks(
     first = specs[0]
     gen_dir = Path(first.gen_dir)
     settings = first.settings
-    one_in = settings.stockfish_one_in
+    one_in = settings.sf_opponent_one_in
     assert one_in is not None
     group = 2 * one_in
     block_size = one_in * settings.sf_opponent_block_games
-    extended_summary = one_in != 2 or settings.sf_opponent_no_train_rows
     k = len(specs)
     records: dict[int, dict[str, Any]] = {}
     fresh: set[int] = set()
@@ -2433,10 +2422,9 @@ def _play_stockfish_blocks(
                 fresh.add(task)
         block_games.sort(key=lambda g: g["game_index"])
         block_record = {"block": block, "first_game_index": low, "end_game_index_exclusive": high,
-                        **handicap, **score_block(block_games, settings.sf_opponent_block_games, pid, one_in=one_in)}
-        if extended_summary:
-            block_record["multipv"] = settings.sf_opponent_multipv
-            block_record["meter"] = stockfish_summary(block_games, assigned=(high - low) // one_in, extended=True)
+                        **handicap, "multipv": settings.sf_opponent_multipv,
+                        **score_block(block_games, settings.sf_opponent_block_games, pid, one_in=one_in),
+                        "meter": stockfish_summary(block_games, assigned=(high - low) // one_in)}
         trajectory.append(block_record)
     return records, fresh, directories, trajectory
 
@@ -2561,7 +2549,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         print(f"[simple_rl] generation {generation}: keeping finished collect process(es) {sorted(done)}", flush=True)
     t0 = time.perf_counter()
     trajectory = []
-    if settings.stockfish_one_in:
+    if settings.sf_opponent_one_in:
         done, fresh, proc_dirs, trajectory = _play_stockfish_blocks(specs, pid)
     else:
         todo = [s for s in specs if s.proc not in done]
@@ -2585,18 +2573,15 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         raise ValueError(f"incomplete generation: {games_done}/{settings.games} games, or the openings played "
                          "differ from the ones drawn")
     summary_outputs = {}
-    if (one_in := settings.stockfish_one_in) is not None:
-        # Preserve the original training half-share summary bytes.
-        extended_summary = one_in != 2 or settings.sf_opponent_no_train_rows
+    if (one_in := settings.sf_opponent_one_in) is not None:
         game_receipts = [json.loads(line) for line in (gen_dir / GAMES).read_text().splitlines()]
-        summary = stockfish_summary(game_receipts, assigned=settings.games // one_in, extended=extended_summary)
+        summary = stockfish_summary(game_receipts, assigned=settings.games // one_in)
         del game_receipts
         summary["blocks"] = trajectory
-        if extended_summary:
-            distinct = dict.fromkeys((b["nodes"], b["regret"], b["multipv"]) for b in trajectory)
-            summary["handicaps"] = [
-                {"nodes": nodes, "regret": regret, "multipv": multipv} for nodes, regret, multipv in distinct
-            ]
+        distinct = dict.fromkeys((b["nodes"], b["regret"], b["multipv"]) for b in trajectory)
+        summary["handicaps"] = [
+            {"nodes": nodes, "regret": regret, "multipv": multipv} for nodes, regret, multipv in distinct
+        ]
         if pid is not None:
             summary["controller"] = {"target_score": pid.target, "node_lever": settings.sf_opponent_pid_nodes,
                                      "start_state": plan["stockfish_controller_start"], "state": pid.state_dict()}

@@ -53,7 +53,7 @@ def test_flags_binary_guard_and_legacy_default(tmp_path: Path) -> None:
     sha = hashlib.sha256(b"fake").hexdigest()
     base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1"]
     old = collect_settings(parser().parse_args(base))
-    assert not build_configs(old, _ARCH, tmp_path / "starts")["game"].doled_stockfish_half
+    assert build_configs(old, _ARCH, tmp_path / "starts")["game"].doled_stockfish_one_in is None
     args = [*base, "--games", "12", "--collect-procs", "3", "--syzygy", "fake-tables",
             "--sf-path", str(exe), "--sf-opponent-nodes", "8", "--sf-opponent-half",
             "--sf-opponent-regret", "0.03", "--sf-opponent-sha256", sha]
@@ -79,7 +79,7 @@ def test_flags_binary_guard_and_legacy_default(tmp_path: Path) -> None:
         validate_settings(replace(cfg, sf_opponent_sha256="0" * 64))
     from chess_anti_engine.simple_rl.reference import settings_diff
 
-    with pytest.raises(ValueError, match="pre-split Stockfish collect"):
+    with pytest.raises(ValueError, match="old half-share Stockfish collect"):
         settings_diff({"config": {"settings": {"sf_opponent_half": True}}}, cfg)
 
 
@@ -90,11 +90,11 @@ def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path:
     starts.write_text("\n".join(_LINES) + "\n")
     # No real engines, table files or GPU. Here the finite-board cap scores
     # draws so sample retention is observable; the public flag requires Syzygy.
-    settings = CollectSettings(games=4, sf_opponent_half=True, sf_opponent_regret=0.03,
+    settings = CollectSettings(games=4, sf_opponent_one_in=2, sf_opponent_regret=0.03,
                                sf_opponent_nodes=8, sims=8, max_plies=6)
 
     def play(indices: list[int], *, value_rows: bool = False, mixed: bool = True):
-        cfg = build_configs(replace(settings, sf_opponent_half=mixed, sf_opponent_value_rows=value_rows), _ARCH, starts)
+        cfg = build_configs(replace(settings, sf_opponent_one_in=2 if mixed else None, sf_opponent_value_rows=value_rows), _ARCH, starts)
         audited: list[Any] = []
         active = list(indices)
         rows, _ = play_batch(
@@ -209,7 +209,7 @@ def test_delayed_stockfish_reply_does_not_spend_the_step_budget(
     monkeypatch.setattr(stockfish_turn, "wait", wait)
     starts = tmp_path / "starts.txt"
     starts.write_text(chess.STARTING_FEN + "\n")
-    settings = CollectSettings(games=1, sf_opponent_half=True, sf_opponent_nodes=8,
+    settings = CollectSettings(games=1, sf_opponent_one_in=2, sf_opponent_nodes=8,
                                sf_opponent_regret=0.03, sims=8, max_plies=8)
     cfg = build_configs(settings, _ARCH, starts)
     _, stats = play_batch(
@@ -254,7 +254,7 @@ def test_stockfish_reply_order_preserves_the_next_network_batch(
     monkeypatch.setattr(manager, "run_network_turn", record_batch)
     starts = tmp_path / "starts.txt"
     starts.write_text("\n".join(_LINES) + "\n")
-    cfg = build_configs(CollectSettings(games=4, sf_opponent_half=True, sf_opponent_nodes=8,
+    cfg = build_configs(CollectSettings(games=4, sf_opponent_one_in=2, sf_opponent_nodes=8,
                                         sf_opponent_regret=.03, sims=8, max_plies=8), _ARCH, starts)
 
     def play(pool: _CpuPool) -> tuple[list[tuple[int, ...]], list[Any]]:
@@ -284,7 +284,7 @@ def _collect_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **override
                              for i, line in enumerate(openings)))
     opts: dict[str, Any] = {
         "games": 8, "concurrency": 2, "max_plies": 12, "sims": 8, "book_mix": (1.0,),
-        "rows_per_shard": 4, "sf_opponent_half": True, "sf_opponent_nodes": 8, "sf_opponent_regret": 0.03,
+        "rows_per_shard": 4, "sf_opponent_one_in": 2, "sf_opponent_nodes": 8, "sf_opponent_regret": 0.03,
         "sf_opponent_block_games": 2, "sf_path": str(exe), "syzygy": "test-tables",
         "sf_opponent_sha256": hashlib.sha256(b"fake").hexdigest(),
     }
@@ -299,24 +299,41 @@ def _receipts(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (path / "games.jsonl").read_text().splitlines()]
 
 
+def _assert_uci_bestmoves(games: list[dict[str, Any]], train: Path, legal_index: int) -> None:
+    opening_lines = {row["id"]: row["line"] for row in map(json.loads, train.read_text().splitlines())}
+    for game in games:
+        fen, moves = opening_lines[game["opening_id"]].split(" | ")
+        board = chess.Board(fen)
+        for move in moves.split():
+            board.push_uci(move)
+        stockfish_turn = chess.BLACK if game["deepfin_color"] == "white" else chess.WHITE
+        assert game["stockfish_moves"]
+        assert all(m["rank"] == 1 and m["regret"] == 0.0 and m["eligible_moves"] == 1
+                   for m in game["stockfish_moves"])
+        for move in game["uci"]:
+            if board.turn == stockfish_turn:
+                assert move == sorted(m.uci() for m in board.legal_moves)[legal_index]
+            board.push_uci(move)
+
+
 def test_one_in_validation_and_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from chess_anti_engine.simple_rl.reference import settings_diff
     from scripts.simple_rl_loop import collect_settings, parser
 
     base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1"]
     default = collect_settings(parser().parse_args(base))
-    assert default.stockfish_one_in is None
+    assert default.sf_opponent_one_in is None
     assert not default.sf_opponent_no_train_rows
     with pytest.raises(SystemExit):
         parser().parse_args([*base, "--sf-opponent-one-in", "1.5"])
     with pytest.raises(SystemExit):
         parser().parse_args([*base, "--sf-opponent-one-in", "2", "--sf-opponent-half"])
     settings, _, _ = _collect_fixture(
-        tmp_path, monkeypatch, games=3840, collect_procs=6, sf_opponent_half=False, sf_opponent_one_in=10,
+        tmp_path, monkeypatch, games=3840, collect_procs=6, sf_opponent_one_in=10,
     )
     validate_settings(settings)
     parsed = collect_settings(parser().parse_args([*base, "--sf-opponent-one-in", "10", "--sf-opponent-no-train-rows"]))
-    assert parsed.stockfish_one_in == 10
+    assert parsed.sf_opponent_one_in == 10
     assert parsed.sf_opponent_no_train_rows
     for overrides, error in [
         ({"sf_opponent_one_in": 0}, "integer >= 1"),
@@ -330,36 +347,68 @@ def test_one_in_validation_and_defaults(tmp_path: Path, monkeypatch: pytest.Monk
     with pytest.raises(ValueError, match="require --sf-opponent-one-in"):
         validate_settings(replace(default, sf_opponent_no_train_rows=True))
 
-    legacy = replace(settings, sf_opponent_half=True, sf_opponent_one_in=None)
-    prior = json.loads(json.dumps(asdict(legacy)))
+    prior = json.loads(json.dumps(asdict(default)))
     del prior["sf_opponent_one_in"], prior["sf_opponent_no_train_rows"]
     manifest = {"config": {"settings": prior}}
-    assert settings_diff(manifest, legacy) == {}
-    assert set(settings_diff(manifest, replace(legacy, sf_opponent_no_train_rows=True))) == {"sf_opponent_no_train_rows"}
+    assert settings_diff(manifest, default) == {}
+    assert set(settings_diff(manifest, replace(default, sf_opponent_no_train_rows=True))) == {"sf_opponent_no_train_rows"}
 
 
-def test_half_cli_alias_pins_the_legacy_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_half_cli_alias_seals_identical_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numcodecs.blosc as blosc
+
+    from chess_anti_engine.replay import shard
+    from chess_anti_engine.simple_rl.common import read_manifest, sha256_tree
     from scripts import simple_rl_loop as loop
 
-    configs = []
+    settings, actor, train = _collect_fixture(tmp_path, monkeypatch)
+    save = shard.save_local_shard_arrays
 
-    def stage(args: Any) -> int:
-        configs.append(loop.collect_settings(args))
-        return 0
+    def save_deterministic(path: Path, *, arrs: Any, meta: Any) -> Path:
+        previous = blosc.set_nthreads(1)
+        try:
+            return save(path, arrs=arrs, meta=replace(meta, generated_at_unix=1))
+        finally:
+            blosc.set_nthreads(previous)
 
-    monkeypatch.setattr(loop, "cmd_stage", stage)
-    base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1"]
-    assert loop.main([*base, "--sf-opponent-half"]) == 0
-    assert loop.main([*base, "--sf-opponent-one-in", "2"]) == 0
-    assert configs[0] == configs[1]
-    assert configs[0].sf_opponent_half
+    monkeypatch.setattr(shard, "save_local_shard_arrays", save_deterministic)
+    args = [
+        "--openings-dir", str(train.parent), "--init-checkpoint", str(actor), "--device", "cpu",
+        "--games", "4", "--concurrency", "2", "--sims", "8", "--max-plies", "8", "--book-mix", "1",
+        "--syzygy", "test-tables", "--sf-path", settings.sf_path, "--sf-opponent-sha256", settings.sf_opponent_sha256,
+        "--sf-opponent-regret", "0", "--sf-opponent-block-games", "2",
+    ]
+
+    paths = []
+    manifests = []
+    for spelling in (["--sf-opponent-half"], ["--sf-opponent-one-in", "2"]):
+        run_dir = tmp_path / spelling[0].removeprefix("--")
+        assert loop.main(["collect", "--generation", "1", "--run-dir", str(run_dir), *args, *spelling]) == 0
+        path = run_dir / "gen_0001" / "collect"
+        paths.append(path)
+        manifest = read_manifest(path)
+        assert manifest is not None
+        manifests.append(manifest)
+    half, one_in_two = paths
+    for artifact in ("starts.txt", "games.jsonl", "stockfish_opponent.json", "shards"):
+        assert sha256_tree(half / artifact) == sha256_tree(one_in_two / artifact), artifact
+    assert manifests[0]["config"]["settings"] == manifests[1]["config"]["settings"]
+    assert manifests[0]["config"]["settings"]["sf_opponent_one_in"] == 2
+    assert manifests[0]["config"]["dataclasses"]["game"] == manifests[1]["config"]["dataclasses"]["game"]
+    summary = json.loads((half / "stockfish_opponent.json").read_text())
+    assert summary["schema_version"] == summary["blocks"][0]["meter"]["schema_version"] == 2
+    assert summary["games_scored"] == 2
+    assert summary["handicaps"] == [{"nodes": 5000, "regret": 0.0, "multipv": 4}]
+    games = [g for g in _receipts(half) if g["stockfish_opponent"]]
+    assert len(games) == 2
+    _assert_uci_bestmoves(games, train, 0)
 
 
 def test_one_in_ten_block_roster_pid_and_meter_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from chess_anti_engine.simple_rl import collect
 
     settings, actor, train = _collect_fixture(
-        tmp_path, monkeypatch, games=80, collect_procs=2, sf_opponent_half=False,
+        tmp_path, monkeypatch, games=80, collect_procs=2,
         sf_opponent_one_in=10, sf_opponent_block_games=6, sf_opponent_pid=True, sf_opponent_pid_target=0.9,
         max_plies=6, concurrency=10, rows_per_shard=160, sf_opponent_multipv=40,
     )
@@ -430,7 +479,7 @@ def test_meter_score_uses_resolved_game_scores_and_sample_se() -> None:
         for result, color, sf in [("1-0", "white", True), ("1/2-1/2", "black", True), ("1-0", "black", True),
                                   ("*", "white", True), ("1-0", None, False)]
     ]
-    summary = stockfish_summary(games, assigned=4, extended=True)
+    summary = stockfish_summary(games, assigned=4)
     assert (summary["games_assigned"], summary["games_finished"], summary["games_unresolved"]) == (4, 4, 1)
     assert summary["games_scored"] == 3
     assert summary["deepfin_wdl_by_color"] == {
@@ -439,8 +488,8 @@ def test_meter_score_uses_resolved_game_scores_and_sample_se() -> None:
     }
     assert summary["score"] == 0.5
     assert summary["score_se"] == pytest.approx(np.std([1.0, 0.5, 0.0], ddof=1) / np.sqrt(3))
-    assert stockfish_summary(games[:1], assigned=1, extended=True)["score_se"] is None
-    empty = stockfish_summary(games[3:], assigned=1, extended=True)
+    assert stockfish_summary(games[:1], assigned=1)["score_se"] is None
+    empty = stockfish_summary(games[3:], assigned=1)
     assert empty["score"] is empty["score_se"] is None
 
 
@@ -485,23 +534,9 @@ def test_calibration_cli_seals_zero_rows_and_uses_uci_bestmove(
     assert manifest["outputs"]["shards"]["sha256"] == sha256_tree(path / "shards")
     assert list((path / "shards").iterdir()) == []
     games = _receipts(path)
-    opening_lines = {row["id"]: row["line"] for row in map(json.loads, train.read_text().splitlines())}
     assert sorted(g["deepfin_color"] for g in games) == ["black", "black", "white", "white"]
-    for game in games:
-        assert game["stockfish_opponent"]
-        assert game["rows"] == 0
-        fen, moves = opening_lines[game["opening_id"]].split(" | ")
-        board = chess.Board(fen)
-        for move in moves.split():
-            board.push_uci(move)
-        stockfish_turn = chess.BLACK if game["deepfin_color"] == "white" else chess.WHITE
-        assert game["stockfish_moves"]
-        assert all(m["rank"] == 1 and m["regret"] == 0.0 and m["eligible_moves"] == 1
-                   for m in game["stockfish_moves"])
-        for move in game["uci"]:
-            if board.turn == stockfish_turn:
-                assert move == sorted(m.uci() for m in board.legal_moves)[1]
-            board.push_uci(move)
+    assert all(game["stockfish_opponent"] and game["rows"] == 0 for game in games)
+    _assert_uci_bestmoves(games, train, 1)
 
 
 def test_switches_off_collect_keeps_selfplay_and_opening_colors(
@@ -606,7 +641,7 @@ def test_handicap_summary_counts_fallback_single_and_realized_rank(
     gen = tmp_path / "gen_0001" / "collect"
     collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint, train_jsonl=train, settings=settings)
     summary = json.loads((gen / "stockfish_opponent.json").read_text())
-    assert summary["schema_version"] == 1
+    assert summary["schema_version"] == 2
     assert summary["games_assigned"] == summary["games_finished"] == 4
     games = [g for g in _receipts(gen) if g["stockfish_opponent"]]
     assert all(g["pid_eligible"] and g["opening_source"] == "fenlist" for g in games)
@@ -630,7 +665,7 @@ def test_controller_resume_replays_incomplete_block_and_inherits_state(
 
     settings, checkpoint, train = _collect_fixture(
         tmp_path, monkeypatch, games=8 * one_in, collect_procs=2, sf_opponent_block_games=4,
-        sf_opponent_half=(one_in == 2), sf_opponent_one_in=None if one_in == 2 else one_in,
+        sf_opponent_one_in=one_in,
         sf_opponent_pid=True, sf_opponent_pid_target=0.9, sf_opponent_value_rows=True,
     )
 
@@ -710,8 +745,8 @@ def test_node_stage_is_opt_in_and_harvested_seeds_do_not_feed_pid() -> None:
     enabled = build_stockfish_controller(replace(settings, sf_opponent_pid_nodes=True))
     assert frozen is not None
     assert enabled is not None
-    score = score_block(games, 2, enabled)
-    score_block(games, 2, frozen)
+    score = score_block(games, 2, enabled, one_in=2)
+    score_block(games, 2, frozen, one_in=2)
     assert score["score"] == 1.0
     assert score["eligible"] == 2
     assert frozen.nodes == 5000 < enabled.nodes

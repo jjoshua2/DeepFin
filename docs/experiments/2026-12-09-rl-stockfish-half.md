@@ -32,9 +32,11 @@ exposure and report equal compute separately.
 
 The finite collector routes the CPU seat through the existing curriculum
 path (`selfplay/stockfish_turn.py`, `within_regret_candidates` and
-`_choose_curriculum_opponent_move`). It samples uniformly among legal MultiPV
-moves within the specified drop in Stockfish's predicted win score
-(`win + draw/2`, not centipawns). Pin a recent CPU-efficient Stockfish
+`_choose_curriculum_opponent_move`). At zero regret it plays the engine's
+legal UCI `bestmove`, including when several PVs have the top WDL score.
+At positive regret it samples uniformly among all legal MultiPV moves
+within the specified drop in Stockfish's predicted win score
+(`win + draw/2`), including every PV tied at the top. Pin a recent CPU-efficient Stockfish
 executable by SHA-256 and record its version/options, worker count, node
 budget, MultiPV, fixed regret window and tablebase identity. Choose a competitive
 window in a separate preflight. Stockfish uses the existing pool with a cold
@@ -46,8 +48,8 @@ The opponent is off by default. `--sf-opponent-one-in N` takes an integer
 in each group use Stockfish, first with DeepFin as White and then as Black.
 Each process needs a positive multiple of `2N` games. For example, 3,840
 games across six processes gives 640 per process, a multiple of 20 at
-`N=10`. Use either `--sf-opponent-half` or `--sf-opponent-one-in 2` for the
-original half-share arm. The mixed collector uses the existing opening sampler and
+`N=10`. `--sf-opponent-half` is an alias for `--sf-opponent-one-in 2`.
+The mixed collector uses the existing opening sampler and
 per-game RNG seeding. In the parity check, pure-game rows matched the
 switches-off run on every shared field while no opening repeated within a
 process. The C search shares a transposition table across games in each
@@ -88,7 +90,7 @@ Compare it with the switch off to test the contribution of training on those
 games at a fixed share. The switch defaults off and is mutually exclusive
 with `--sf-opponent-value-rows`.
 
-The generation and each block in the expanded `stockfish_opponent.json` report
+At every enabled share, generation and block meters in `stockfish_opponent.json` report
 Stockfish games assigned, finished (including capped games) and unresolved,
 DeepFin W/D/L by colour, and realized move rank and regret. Each block records
 regret, nodes and MultiPV. The generation lists the distinct handicaps it used.
@@ -101,11 +103,8 @@ standard error is null below two resolved games and the score is null at zero.
 This is a descriptive game-level estimate. PV rank is by win score, with ties
 sharing rank. PV rank and regret use played moves within the usable PV set.
 Regret histograms use right-inclusive bins of width 0.005 with
-a separate zero bin. Both spellings of the original training half-share arm
-retain the original summary bytes and fields, including generation W/D/L by
-colour, the realized move distributions and each block's controller score,
-nodes and regret. The expanded summary applies to the meter-only half-share
-and the other shares.
+a separate zero bin. The same schema applies whether the collect retains or
+drops training rows from Stockfish games.
 
 The adaptive arm adds `--sf-opponent-pid` and starts at the calibrated fixed
 handicap. It advances the shared controller only at the end of a full scheduled
@@ -150,8 +149,7 @@ The `collect` subcommand seals the game receipts, empty shard directory and
 records zero rows and zero shards. Both colours play Stockfish. Omitting
 `--sf-opponent-pid` keeps regret fixed. At zero regret the calibration plays
 the engine's legal UCI `bestmove`, including when several PVs tie in WDL.
-The original half-share arm retains its uniform sampling among top WDL ties
-at zero. Use the zero cell to measure score against the pinned 5,000-node,
+Use the zero cell to measure score against the pinned 5,000-node,
 MultiPV 40 engine. Use the other cells to bracket .50 and increase the even
 game count as needed for a useful precision. Report unresolved counts along
 with each score.
