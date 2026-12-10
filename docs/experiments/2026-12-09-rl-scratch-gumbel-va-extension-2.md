@@ -330,13 +330,20 @@ The stubs behave as follows:
 - **mutant**: with the refusal block removed, the same call proceeds and writes 34 lines to `arms.log` and 14 cells
   into the "registered" bank.
 
+**Installed files.** Installed in the bank and pointed at a stub bank, the registered check reads NOT READY for
+exactly one reason: PR 1886 is unmerged. Every other condition passes: the three pinned worktrees, the four scripts,
+VA30's seal, ladder 2's e1900 and the VA30 direct finished line. With a merge faked, it reads READY. It catches each
+of these: a one-byte change to `va_ext2_rule.py`, `STOP_ALL`, and a missing VA30-direct finished line. The installed
+driver, on a stub bank with the stubs, finishes with exit 0 and STILL IMPROVING. Neither installed file was run
+against the live bank.
+
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; none launched)
 
 | file | sha256 | role |
 |---|---|---|
-| `run_VAext2.sh` | `__DRIVER_SHA__` | driver (pins `check_VAext2_ready.sh`) |
-| `check_VAext2_ready.sh` | `__CHECK_SHA__` | readiness (`REC_PR=__REC_PR__`; pins `va_ext2_rule.py`) |
-| `va_ext2_rule.py` | `__R_SHA__` | plans, rung choice, kill check, rule, direct check, reported readings |
+| `run_VAext2.sh` | `41e078275ad6bf549f10b49dd154d4dd61c4f00c55e44f00afcebf7b29fbbf65` | driver (pins `check_VAext2_ready.sh`) |
+| `check_VAext2_ready.sh` | `8ebee413cc999e2fe64d132f169b38fa49edf73d198129bd261fdd2156894594` | readiness (`REC_PR=1886`; pins `va_ext2_rule.py`) |
+| `va_ext2_rule.py` | `7c7e09bb458a9b28f7510cfc60d7da532382f918a493ec8c2582288aaf14b771` | plans, rung choice, kill check, rule, direct check, reported readings |
 | `launch_scratch_VA.sh`, `ladder2_rule.py`, `anchor_rule.py`, `blocks_rule.py` | `3c798d1b…`, `50f62394…`, `e0eb86a7…`, `52f2ba61…` | unchanged, called |
 
 ## Confounds and limits
