@@ -624,6 +624,23 @@ granularity from its verified shards:
     `EOFError`, a bad zip, any library error. This holds also when a library
     re-raised a read error as its own `ValueError`. No read site keeps a
     narrower `except` of its own.
+  - Programming errors are not damage. `NameError` (including
+    `UnboundLocalError`), `AttributeError`, `ImportError` and `AssertionError`
+    propagate with nothing touched, so a bug never moves a healthy process
+    aside to be replayed. Malformed records stay damage because the sites
+    check a record's kind before calling a method on it: wrong shapes raise
+    `TypeError` / `KeyError` / `ValueError`, never `AttributeError`. The one
+    place this is decided by *where* the error arises is a loader parsing a
+    shard's bytes (`np.load` of a meta file, the legacy-record
+    `open_shard_arrays` validation). Fed malformed bytes, such a loader may
+    raise any type (zarr raises `AttributeError` for a `.zarray` that is not
+    an object), so at those calls every error except a read error is damage.
+  - A refusal says what it leaves behind. Before play: nothing was moved,
+    deleted or replayed. At the seal (an unreadable `aside.json` or earlier
+    move record, read after every game was played): the processes are
+    finished and merged, the generation is not sealed, and the same command,
+    rerun once the cause is fixed, keeps them and seals. An unreadable
+    `procs/` or collect directory refuses before anything is written.
 - Damage a resume cannot replay (an unparsable `plan.json`, or in an ordinary
   process an unparsable `resumes.json` or `drained.json`, or a complete journal
   line that does not parse; also one that parses but lacks what its reader

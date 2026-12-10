@@ -847,9 +847,31 @@ READ_SITES: dict[str, tuple[Callable[[Path, Path, pytest.MonkeyPatch], str], str
     "legacy_zattrs_wrapped_eacces": (lambda g, p, mp: _legacy_records(p / "shards") or _fail_on(
         mp, _shard_module(), "open_shard_arrays", _store(p / "shards"),
         lambda v: _wrapped_eacces(v / "x" / ".zattrs")), "refuse"),
+    # content of the wrong kind where a method would be called: damage (a TypeError), never an AttributeError,
+    # which is a programming error and propagates
+    "late_line_not_an_object": (lambda g, p, mp: _finished_with_tail(p, b"[1]\n"), "damage"),
+    "unsealed_manifest_not_an_object": (lambda g, p, mp: _put(g / collect_mod.UNSEALED_MANIFEST, b"[]"), "damage"),
+    # a library parsing malformed content under a legacy record: damage whatever it raises
+    "legacy_zarray_not_an_object": (lambda g, p, mp: _legacy_records(p / "shards") or _put(
+        _store(p / "shards") / "x" / ".zarray", b"[]").replace(".zarray", "shard_00001.zarr"), "damage"),
+    "legacy_zattrs_not_an_object": (lambda g, p, mp: _legacy_records(p / "shards") or _put(
+        _store(p / "shards") / "x" / ".zattrs", b"[]").replace(".zattrs", "shard_00001.zarr"), "damage"),
     "plan_eio": (lambda g, p, mp: _fail_on(mp, type(g), "read_text", g / collect_mod.PLAN,
                                            lambda v: OSError(5, "Input/output error", str(v))), "refuse"),
 }
+
+
+def _finished_with_tail(proc: Path, tail: bytes) -> str:
+    """Make the killed process finished (a done.json that agrees with the disk) with ``tail`` appended to games.jsonl
+    after its last commit record: done.json's digest covers it, so only the tail-line parse can object."""
+    from chess_anti_engine.simple_rl.common import sha256_file
+
+    games = proc / collect_mod.GAMES
+    games.write_bytes(games.read_bytes() + tail)
+    shards = len(list((proc / "shards").glob("shard_*.zarr")))
+    (proc / collect_mod.PROC_DONE).write_text(json.dumps({"proc": 0, "shards": shards,
+                                                          "games_sha256": sha256_file(games)}))
+    return games.name
 
 
 def _put(path: Path, body: bytes) -> str:
@@ -877,6 +899,9 @@ def _outcome(gen: Path, proc: Path, case: str) -> str:
         [earlier] = collect_mod._earlier_moves(gen)
         assert earlier["why"] == why
         return str(why)
+    if case.startswith("unsealed_manifest"):
+        [earlier] = collect_mod._earlier_moves(gen)
+        return str(earlier["why"])
     if case.startswith("aside_note"):
         [aside] = collect_mod._unrecorded_asides(gen, [])
         assert aside["reason"].startswith("unrecorded")
@@ -1088,3 +1113,98 @@ def test_the_tree_digest_is_unchanged_for_a_readable_tree(tmp_path: Path) -> Non
                 sha256_tree(root)
         finally:
             (root / "x").chmod(0o755)
+
+
+@pytest.mark.parametrize("site", ["commit_damage", "record_damage"])
+@pytest.mark.parametrize("error", [NameError, UnboundLocalError, AttributeError, ImportError, AssertionError])
+def test_a_programming_error_propagates_and_touches_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, killed_run: Path, site: str, error: type[Exception]) -> None:
+    """A bug is not damage: it must never move a healthy process aside to be replayed (review of #1859: an
+    AttributeError injected into ``_commit_damage`` did). It propagates from the site, nothing touched."""
+    run = tmp_path / "r"
+    shutil.copytree(killed_run, run, symlinks=True)
+    gen = run / "gen_0001" / "collect"
+
+    def bug(*_a: Any, **_k: Any) -> Any:
+        raise error("injected")
+
+    if site == "commit_damage":  # called inside _commit_damage, under the commit loop's handler
+        monkeypatch.setattr(collect_mod, "_shard_damage", bug)
+    else:  # a record's shape check, under _record_damage's handler
+        monkeypatch.setitem(collect_mod._RECORD_SHAPE, collect_mod.PLAN, bug)
+    before = _stat_tree(tmp_path)
+    with pytest.raises(error, match="injected"):
+        collect_mod._unreplayable(gen)
+    assert _stat_tree(tmp_path) == before
+
+
+def test_a_programming_error_in_a_healthy_finished_process_moves_nothing_aside(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reviewer's case end to end: a healthy finished process, an AttributeError injected into
+    ``_commit_damage``; the collect stops with it and the process directory is not moved or replayed."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+
+    def bug(*_a: Any, **_k: Any) -> Any:
+        raise AttributeError("injected")
+
+    monkeypatch.setattr(collect_mod, "_shard_damage", bug)
+    before = _stat_tree(tmp_path / "r")
+    with pytest.raises(AttributeError, match="injected"):
+        _collect(tmp_path, "r")
+    assert _stat_tree(tmp_path / "r") == before
+    assert not list(proc.parent.parent.parent.glob("collect.discarded_*"))
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_an_unreadable_aside_note_at_the_seal_says_the_play_happened(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
+    """A read error at the SEAL (after every game is played) refuses with wording that says so -- not "nothing was
+    replayed" -- and the same command, once the cause is fixed, keeps the finished processes and seals."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    gen = tmp_path / "r" / "gen_0001" / "collect"
+    aside = gen.with_name("collect.discarded_20261208T000000Z_p00")
+    aside.mkdir(parents=True)
+    note = aside / collect_mod.ASIDE_NOTE
+    note.write_text(json.dumps({"reason": "an earlier test aside", "utc": None}))
+    note.chmod(0)
+    try:
+        with pytest.raises(collect_mod.CollectUnreadable) as refused:
+            _collect(tmp_path, "r")
+    finally:
+        note.chmod(0o644)
+    message = str(refused.value)
+    assert "aside.json" in message
+    assert "EACCES" in message
+    assert "NOT sealed" in message
+    assert "nothing was moved, deleted or replayed" not in message
+    assert not (gen / "manifest.json").exists()
+    capsys.readouterr()
+    _, gen = _collect(tmp_path, "r")
+    assert "keeping finished collect process" in capsys.readouterr().out  # not played again
+    _same_games(gen, plain)
+    [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert moved == {"moved_to": aside.name, "reason": "an earlier test aside", "utc": None}
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize("victim", ["procs_dir", "collect_dir"])
+def test_an_unreadable_procs_or_collect_directory_refuses_with_nothing_touched(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, victim: str) -> None:
+    """Mode 000 on ``procs/`` (``Path.exists()`` raised EACCES outside any handler, and a glob of it is silently
+    empty) or on the collect directory itself refuses before anything is written, with the before-play wording."""
+    proc = _killed(tmp_path, monkeypatch, finished=False)
+    path = proc.parent if victim == "procs_dir" else proc.parent.parent
+    before = _stat_tree(tmp_path / "r")
+    path.chmod(0)
+    try:
+        with pytest.raises(collect_mod.CollectUnreadable) as refused:
+            _collect(tmp_path, "r")
+        if victim == "procs_dir":  # the predicate on its own too
+            with pytest.raises(collect_mod.CollectUnreadable):
+                collect_mod._proc_state(proc)
+    finally:
+        path.chmod(0o755)
+    assert _stat_tree(tmp_path / "r") == before
+    assert str(path) in str(refused.value)
+    assert "EACCES" in str(refused.value)
+    assert "nothing was moved, deleted or replayed" in str(refused.value)
