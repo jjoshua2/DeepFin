@@ -197,6 +197,8 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         sf_opponent_sha256=a.sf_opponent_sha256,
         sf_opponent_nodes=a.sf_opponent_nodes, sf_opponent_value_rows=a.sf_opponent_value_rows,
         sf_opponent_pid=a.sf_opponent_pid, sf_opponent_pid_target=a.sf_opponent_pid_target,
+        sf_opponent_pid_max_step=a.sf_opponent_pid_max_step, sf_opponent_pid_ema_alpha=a.sf_opponent_pid_ema_alpha,
+        sf_opponent_pid_emergency_ease_step=a.sf_opponent_pid_emergency_ease_step,
         sf_opponent_pid_nodes=a.sf_opponent_pid_nodes, sf_opponent_block_games=a.sf_opponent_block_games,
         book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
@@ -896,6 +898,15 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--sf-opponent-pid", action="store_true",
                    help="drive the shared difficulty controller from completed Stockfish blocks")
     c.add_argument("--sf-opponent-pid-target", type=float, default=0.50, help="DeepFin score target")
+    c.add_argument("--sf-opponent-pid-max-step", type=float,
+                   default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_pid_max_step"],
+                   help="absolute regret step cap per observation (default 0.01)")
+    c.add_argument("--sf-opponent-pid-ema-alpha", type=float,
+                   default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_pid_ema_alpha"],
+                   help="weight of the latest score observation in the EMA (default 0.03)")
+    c.add_argument("--sf-opponent-pid-emergency-ease-step", type=float,
+                   default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_pid_emergency_ease_step"],
+                   help="emergency regret increase before applying the step cap (default 0.01)")
     c.add_argument("--sf-opponent-pid-nodes", action="store_true",
                    help="enable the controller's node stage when regret reaches its floor")
     c.add_argument("--sf-opponent-block-games", type=int, default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_block_games"],

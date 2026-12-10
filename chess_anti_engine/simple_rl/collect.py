@@ -38,6 +38,7 @@ import chess
 import numpy as np
 
 from chess_anti_engine.simple_rl.common import (
+    SF_OPPONENT_PID_TUNING_DEFAULTS,
     append_jsonl,
     input_ref,
     resolve_collect_dir,
@@ -134,6 +135,9 @@ class CollectSettings:
     sf_opponent_value_rows: bool = False
     sf_opponent_pid: bool = False
     sf_opponent_pid_target: float = 0.50
+    sf_opponent_pid_max_step: float = SF_OPPONENT_PID_TUNING_DEFAULTS["sf_opponent_pid_max_step"]
+    sf_opponent_pid_ema_alpha: float = SF_OPPONENT_PID_TUNING_DEFAULTS["sf_opponent_pid_ema_alpha"]
+    sf_opponent_pid_emergency_ease_step: float = SF_OPPONENT_PID_TUNING_DEFAULTS["sf_opponent_pid_emergency_ease_step"]
     sf_opponent_pid_nodes: bool = False
     sf_opponent_block_games: int = DEFAULT_BLOCK_GAMES
     sf_opponent_regret: float | None = None
@@ -581,7 +585,16 @@ def validate_settings(settings: CollectSettings) -> None:
         raise ValueError("Stockfish opponent settings require --sf-opponent-one-in or --sf-opponent-half")
     if not 0.0 < settings.sf_opponent_pid_target < 1.0:
         raise ValueError("--sf-opponent-pid-target must be in (0, 1)")
-    if not settings.sf_opponent_pid and (settings.sf_opponent_pid_nodes or settings.sf_opponent_pid_target != 0.50):
+    if not 0.0 < settings.sf_opponent_pid_max_step <= 0.2:
+        raise ValueError("--sf-opponent-pid-max-step must be in (0, 0.2]")
+    if not 0.0 < settings.sf_opponent_pid_ema_alpha <= 1.0:
+        raise ValueError("--sf-opponent-pid-ema-alpha must be in (0, 1]")
+    if not 0.0 < settings.sf_opponent_pid_emergency_ease_step <= 0.2:
+        raise ValueError("--sf-opponent-pid-emergency-ease-step must be in (0, 0.2]")
+    if not settings.sf_opponent_pid and (
+        settings.sf_opponent_pid_nodes or settings.sf_opponent_pid_target != 0.50
+        or any(getattr(settings, key) != default for key, default in SF_OPPONENT_PID_TUNING_DEFAULTS.items())
+    ):
         raise ValueError("Stockfish PID settings require --sf-opponent-pid")
     if settings.opening_sampling not in OPENING_SAMPLING:
         raise ValueError(f"opening_sampling must be one of {OPENING_SAMPLING}")
@@ -2332,6 +2345,8 @@ def build_stockfish_controller(settings: CollectSettings) -> DifficultyPID | Non
         wdl_regret_stage_end=0.0 if settings.sf_opponent_pid_nodes else -1.0,
         min_nodes=min(1000, settings.sf_opponent_nodes), max_nodes=max(50000, settings.sf_opponent_nodes),
         regret_safety_floor=settings.sf_opponent_pid_target,
+        regret_max_step=settings.sf_opponent_pid_max_step, ema_alpha=settings.sf_opponent_pid_ema_alpha,
+        regret_emergency_ease_step=settings.sf_opponent_pid_emergency_ease_step,
         min_games_between_adjust=sample_floor, min_games_for_adjust=sample_floor,
     )
 
@@ -2584,7 +2599,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         ]
         if pid is not None:
             summary["controller"] = {"target_score": pid.target, "node_lever": settings.sf_opponent_pid_nodes,
-                                     "start_state": plan["stockfish_controller_start"], "state": pid.state_dict()}
+                                     "start_state": plan["stockfish_controller_start"], "state": pid.state_dict(),
+                                     "regret_max_step": pid.regret_lever.max_step, "ema_alpha": pid.alpha,
+                                     "regret_emergency_ease_step": pid.regret_lever.emergency_ease_step}
         write_json_atomic(gen_dir / SUMMARY, summary)
         summary_outputs["stockfish_opponent"] = input_ref(gen_dir / SUMMARY)
     stats = generation_stats(gen_dir, previous=[p for p in sorted(run_dir.glob("gen_*/collect"))

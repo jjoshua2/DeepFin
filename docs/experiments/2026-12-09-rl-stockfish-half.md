@@ -108,13 +108,32 @@ drops training rows from Stockfish games.
 
 The adaptive arm adds `--sf-opponent-pid` and starts at the calibrated fixed
 handicap. It advances the shared controller only at the end of a full scheduled
-block. Recipes use the same block size, including the default of 120 Stockfish
-games. An undersized last block has a readout and no controller update.
-The summary seals the controller state for the next generation. Ordinary doled
-Stockfish games carry an explicit eligibility tag, and harvested seeds remain
-excluded. `--sf-opponent-pid-nodes` enables the later node stage and defaults off.
-Compare the handicap trajectory at similar held scores as an internal strength
-signal. Check transfer with the same fixed outside ruler.
+block. For 3,840 games at one in ten, set `--sf-opponent-block-games 384` for one
+worker round and one observation per generation. This removes the extra worker
+startup and drain rounds. Collect wall time still needs measurement. The
+collector default is 120 Stockfish games, and an undersized last block has a
+readout and no controller update. Ordinary doled Stockfish games carry an
+explicit eligibility tag, and harvested seeds remain excluded.
+
+The draft one-block settings are `--sf-opponent-pid-max-step 0.08`,
+`--sf-opponent-pid-ema-alpha 1.0` and `--sf-opponent-pid-emergency-ease-step 0.02`.
+`python -m scripts.simulate_stockfish_block_pid` compares ten generations per
+seed on 200 seeds, using Elo-logistic synthetic scores, 30% draws at balance,
+0/5/10 Elo growth per generation, 50/150/400 Elo per 0.1 regret, and starts at
+balance and 0.1 on either side. Mean absolute generation score error was 12.34
+percentage points at one block with legacy dynamics, 8.31 with the selected
+step and alpha, and 7.30 with the larger emergency increment. Four blocks
+with legacy dynamics gave 5.49 points. At 400 Elo per 0.1 regret, the selected
+settings still gave large errors from the off-target starts. Calibrate the
+initial regret against the frozen actor before using this recipe.
+
+The summary seals the controller state for the next generation and records
+the three effective tuning values when any differs from its legacy value.
+Absent fields mean 0.01, 0.03 and 0.01 respectively. The emergency increment
+applies when raw score plus 1.5 standard errors falls below target and is
+limited by the max step. `--sf-opponent-pid-nodes` enables the later node stage
+and defaults off. Compare the handicap trajectory at similar scores as an
+internal strength signal. Check transfer with the same fixed outside ruler.
 
 ## Fixed-handicap calibration
 
