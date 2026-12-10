@@ -326,14 +326,29 @@ def test_encoder_zero_feature_planes_fails() -> None:
 
 
 def test_encoder_mismatch_with_reference_fails() -> None:
-    def perturbed(board: chess.Board, version: str) -> np.ndarray:
-        out = sc._python_reference_planes(board, version)
+    def perturbed(index: int, version: str) -> np.ndarray:
+        out = sc._golden_planes(index, version).copy()
         out[120, 0, 0] += 1e-3
         return out
 
     res = _run(lambda: sc.check_encoder(reference=perturbed))
     assert res.status == "FAIL"
-    assert "differs from the Python reference" in res.detail
+    # The CBoard encoder's own comparison, not only the tree leaf encoder's.
+    assert "C encoder differs from the recorded Python reference (" in res.detail
+
+
+def test_encoder_mismatch_in_the_v1_planes_fails() -> None:
+    """The tree leaf encoder is compared on v2_threats only, so a v1 error is
+    caught by the CBoard comparison alone."""
+    def perturbed(index: int, version: str) -> np.ndarray:
+        out = sc._golden_planes(index, version).copy()
+        if version == "v1":
+            out[120, 0, 0] += 1e-3
+        return out
+
+    res = _run(lambda: sc.check_encoder(reference=perturbed))
+    assert res.status == "FAIL"
+    assert "C encoder differs from the recorded Python reference (v1," in res.detail
 
 
 def test_encoder_tree_leaf_encoder_mismatch_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -468,6 +483,19 @@ def _fake_tb_dir(tmp_path: Path) -> Path:
     d.mkdir()
     (d / "KQvK.rtbw").write_bytes(b"")
     return d
+
+
+def test_syzygy_default_probe_is_the_c_prober(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the 3-man fixture (always present): the default probe passes, and a
+    wrong C prober answer fails it -- the default reads the C prober, never
+    the known values it is compared with."""
+    fixture = str(REPO_ROOT / "tests" / "fixtures" / "syzygy_3man")
+    res = _run(lambda: sc.check_syzygy(fixture))
+    assert res.status == "PASS", res.detail
+    monkeypatch.setattr(sc, "_probe_wdl_c", lambda _path, _fen: 99)
+    res = _run(lambda: sc.check_syzygy(fixture))
+    assert res.status == "FAIL"
+    assert "C prober 99" in res.detail
 
 
 def test_syzygy_absent_skips() -> None:
