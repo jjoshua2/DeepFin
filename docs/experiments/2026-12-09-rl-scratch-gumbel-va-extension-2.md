@@ -616,15 +616,22 @@ Q bias (mean Q − outcome) on the gen-40 held-out rows:
 
 The SE is about 0.0016 for entropy and 0.0006 for top-1 mass. Legal moves per row are 27.4 to 28.0.
 
-- **The averaged nets' gain shows in policy fit on the loop's current games, and now also in value fit there.**
+- **The net tracks its own moving data: better fit on the loop's latest games, none on an older fixed set.**
   - On the generation-40 rows, VA40's average fits the search targets much better than VA30's: −0.148 nats, z
     −12.8.
   - Its value NLL is lower by 0.024 (z −3.8). In the VA21 → VA26 extension the averages' value NLL did not move
     (−0.002, z −0.3), so this is new in this stretch.
   - On the older fixed set, the policy is slightly worse (+0.030, z 2.6) and value is unchanged. The VA21 → VA26
     extension showed the same pattern (+0.025, z 2.3).
-  - These are fit statistics on banked rows, not strength. They locate the change that came with +47 / +64 outside
-    Elo on the loop's current games, and do not show its cause.
+  - **The generation-40 advantage is expected by construction.** Those rows are held out by game, so neither net
+    trained on them. But VA40 trained on the other 95 % of generation 40's games and on generation 39's, and the
+    policy targets on those rows are the search outputs of VA39's average. VA30 predates all of that: a net ten
+    generations older is being asked to predict a later net's search on a later net's positions.
+  - **Read together with the fixed older set, the pair says the net tracks its own moving data, not that it fits a
+    fixed task better.** On positions from neither net's recent window, VA40's average is slightly worse on policy
+    (+0.030) and level on value.
+  - **Neither reading is evidence for or against strength.** These are fit statistics on banked rows, and the
+    strength claim rests on the Stockfish contrast alone.
 - **Raw nets.** The main change apart from policy fit is again a Q-level shift: +0.037 and +0.045 (z 8.2, 8.7), from
   a pessimistic VA30 raw net to an optimistic VA40 raw net. The averages sit near the outcome on both sets, and their
   Q moved by less than 0.01.
