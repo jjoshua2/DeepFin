@@ -369,3 +369,51 @@ Muon 1e-4 and Aurora 1e-4 are nearly indistinguishable on every fit number, alth
   loop matches, or about 2.1 GPU-h without them.
 - **Why not now.** The owner's direction on record is to keep the 100-sim recipe and try deeper self-play first when
   the loop plateaus. VA26 → VA30 was still gaining through the rungs (+52.8 / +38.8), so there is no plateau yet.
+
+### Addendum (2026-12-10): no-search readings (reported only; no rule, no change to the verdict)
+
+A Claude diagnostic agent read the seven averaged nets, and their raw nets, without search. Its code, per-observation
+files and report are in the bank's `analysis_va27opt_nosearch_20261209/`, sealed by `SHA256SUMS` (69 files, digest
+`25ed4760f6064a60978925a10d0a65a3f17ecb6b98e8d3daec6ff998c17360f5`). Each number below was checked against its
+`report.json`. The held-out intervals were also recomputed by the sweep-2 bootstrap, which agrees within 0.0003.
+
+**Held-out rows.** The phase's held-out rows are split BY GAME: 4,537 rows from 190 games, with a game held out when
+sha256 of its `game_id` falls below 0.05. So the value NLL has no outcome leak. Its recomputed CE and NLL match the
+train manifests' numbers to 4 decimals for all 14 nets. Intervals are 95 % bootstrap over games (10,000 resamples).
+
+| Recipe | Distance moved (× VA27 avg's) | Averaged-net held-out policy CE, candidate − VA27 |
+|---|---|---|
+| nadamw_1e-4 | 0.118 | +0.0320 [+0.0238, +0.0411] |
+| muon_1e-4 | 0.223 | +0.0196 [+0.0128, +0.0269] |
+| aurora_1e-4 | 0.278 | +0.0189 [+0.0122, +0.0261] |
+| nadamw_3e-4 | 0.314 | +0.0150 [+0.0091, +0.0215] |
+| muon_3e-4 | 0.614 | +0.0090 [+0.0043, +0.0138] |
+| aurora_3e-4 | 0.773 | +0.0072 [+0.0025, +0.0118] |
+
+- **Policy fit follows distance, not family.** All six averages are worse than VA27 on held-out policy CE, and every
+  difference is resolved. Across the seven nets, the Spearman correlation between distance moved and held-out CE is
+  exactly 1.00. The ordering "NAdamW > Muon > Aurora at each base rate" is the distance ordering. Aurora 1e-4 (0.28)
+  sits between Muon 1e-4 (0.22) and NAdamW 3e-4 (0.31) in CE, as it does in distance.
+- **Value fit resolves nothing.** Every |Δ| in averaged-net held-out value NLL is at most 0.0022.
+- **The raw nets run the other way.** VA27's raw net (CE 1.6410, NLL 0.6638) is worse than the four low-step raw nets
+  (nadamw_1e-4, nadamw_3e-4, muon_1e-4 and aurora_1e-4), by −0.022 to −0.028 in CE and −0.015 to −0.020 in NLL, all
+  resolved. The 3e-4 split raw nets are not resolved from it. VA27 is best only after averaging.
+- **No-search strength rulers resolve no candidate.** The rulers:
+  - policy-only top-1 deep-SF regret, on the frozen 4,000-position audit set with the stored full-history encoding;
+  - value 1-ply regret;
+  - a 1,600-game policy-argmax match against VA27 (−5.0 to −11.3 Elo, no interval excludes zero);
+  - a 400-game value match.
+
+  One regret cell, nadamw_3e-4 +2.26 cp [+0.19, +4.40], is at the edge of chance among six comparisons.
+- **The rulers do not agree in rank** (n = 7; |ρ| ≥ 0.79 is needed at 5 %). Held-out CE against policy regret gives
+  +0.64, and against value regret +0.71.
+- **Cautions.**
+  - The audit set comes from June production games of a far stronger net.
+  - 16–17 % of each net's top-1 moves fall outside the 10-move deep list and get a floor regret.
+  - The regret means are tail-driven: about 70 cp against a median of about 22 cp.
+- **Tool note.** `arena_standard.py --sims 1` with the loop's settings at temperature 0.1 is not a policy-only player:
+  it plays the policy argmax on only 41–52 % of positions. The argmax match used a separate script.
+
+This addendum changes nothing above. The step-size confound it shows (every candidate moved 0.12 to 0.77 of VA27's
+distance) is what [VA27 optimizer sweep 2](2026-12-10-rl-scratch-gumbel-va27-optimizer-sweep2.md) is designed to
+remove.
