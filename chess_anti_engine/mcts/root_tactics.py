@@ -4,13 +4,14 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-import chess
 import numpy as np
 
 from chess_anti_engine.ext_check import refuse_fallback
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
 
 if TYPE_CHECKING:
+    import chess
+
     from chess_anti_engine.encoding.cboard_encode import CBoard
 
 

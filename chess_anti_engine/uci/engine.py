@@ -22,7 +22,6 @@ from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Protocol, TypeVar, cast
 from collections.abc import Callable
 
-import chess
 
 from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.inference import set_cold_shape_hook
@@ -105,6 +104,13 @@ from .time_manager import (
     fill_missing_own_clock,
     limits_from_go,
 )
+
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
+# The castling corners at import time, as python-chess's plain ints.
+from chess_anti_engine.utils import chess_ints as _ints
 
 _log = logging.getLogger(__name__)
 
@@ -488,7 +494,7 @@ def _status_names(status: Status) -> str:
     )
 
 
-_CASTLING_BITS = ((1, chess.H1), (2, chess.A1), (4, chess.H8), (8, chess.A8))  # C: K Q k q
+_CASTLING_BITS = ((1, _ints.H1), (2, _ints.A1), (4, _ints.H8), (8, _ints.A8))  # C: K Q k q
 
 
 def _py_board_state(board: chess.Board) -> tuple[int | bool | None, ...]:
@@ -1795,9 +1801,17 @@ class Engine:
         board: chess.Board | None = None
         if tolerated:
             # The independent oracle of an unreachable root: python-chess,
-            # here only (`_movegen_disagreement`).
+            # here only (`_movegen_disagreement`), imported on this first use
+            # (#1831 slice 9: `chess` is `utils/lazy_chess`). Without it the
+            # root cannot be cross-checked, so it is refused, never accepted
+            # unchecked.
             try:
                 board = chess.Board() if root_fen is None else chess.Board(root_fen)
+            except ImportError as exc:
+                return (
+                    f"FEN {cmd.fen!r} is unreachable ({_status_names(start.status())}) "
+                    f"and cannot be cross-checked: python-chess is not available ({exc})"
+                )
             except ValueError as exc:  # never seen: python-chess reads every FEN `Position` does
                 return f"FEN {cmd.fen!r}: {exc}"
             disagreement = _movegen_disagreement(board)
