@@ -1,7 +1,7 @@
-# 2026-12-09: RL — VA extension 2: arm VA continued unchanged from generation 30 to 40, decided through Stockfish (registered; not launched)
+# 2026-12-09: RL — VA extension 2: arm VA continued unchanged from generation 30 to 40, decided through Stockfish (registered; ran 2026-12-09/10; **READ 2026-12-10: STILL IMPROVING** — VA40 − VA30 +47.4 [+23.6, +71.3] at 100 sims vs e1600, +64.0 [+39.7, +88.3] at 256 vs e1900)
 
-Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record. The coordinator starts the driver by hand
-after this PR is merged.
+Bank: `rl-scratch-gumbel-20261206`. Registered by this record and started by the coordinator after merge; ran
+2026-12-09 23:41:05 → 2026-12-10 04:24:17. [Verdict below](#verdict-2026-12-10-still-improving-by-the-registered-rule).
 
 **Why this run exists.** The owner has a standing request: when a loop still shows credible gains at its registered
 endpoint, run a separate bounded extension with fixed rules for what counts as continued improvement or a plateau.
@@ -90,7 +90,7 @@ Parents:
   | VA30 → VA40 outside gain (10 generations) | VA40 vs e1600 at 100 | VA40 vs e1900 at 256 |
   |---|---|---|
   | +56 to +62 (the lowest rate so far) | 0.687 (+62) | 0.695 (+56) |
-| +80 | 0.709 | 0.723 |
+  | +80 | 0.709 | 0.723 |
   | +105 | 0.738 | 0.751 |
   | +130 (about the highest rate so far) | 0.764 | 0.777 |
 
@@ -413,3 +413,253 @@ against the live bank.
   and every VA35 / VA40 cell are played later, on a different day's load. The binary, pin, settings and openings are
   sha-checked, but machine state and thermal load are not.
 - **The reported ratio** uses different opening samples for outside and direct, as before.
+
+## Verdict (2026-12-10): **STILL IMPROVING** by the registered rule
+
+The driver ran 2026-12-09 23:41:05 → 2026-12-10 04:24:17 (attempt 1, rc 0). It wrote `run_VAext2/rule.json`:
+`STILL IMPROVING`, read on the primary rungs at both depths.
+
+**What it supports, and no more:** against a fixed Stockfish setting, the loop gained at both depths over ten more
+generations, on one trajectory.
+
+### How the numbers here were checked
+
+Every reading below was recomputed from the per-game rows by my own standard-library script, which imports no bank
+code. It covers:
+
+- the cells' `games_*.jsonl`;
+- the direct blocks' `games.jsonl`;
+- the loop arenas' `games.jsonl`.
+
+The method:
+
+- **Pair score:** the mean of the two colours.
+- **Elo:** 400·log10(m/(1−m)).
+- **Paired differences:** by opening pair, with the delta method.
+- **Bootstraps:** percentile, resampling opening pairs.
+
+All levels, differences, standard errors and the word agree with the driver's lines to 0.1 Elo. Bootstrap intervals
+agree to within about 2 Elo, which is Monte Carlo noise from a different seed and resampling order. The recompute
+files are banked in `analysis_vaext2_verdict_20261210/` (`SHA256SUMS` sha256 `9dc23165426f07aa9177d537fe65e055e39a26bb81880188941ffb1de6098eb3`).
+
+### The deciding reading
+
+All 800 pairs per net per depth.
+
+| Depth, rung | VA30 score (Elo vs rung) | VA40 score (Elo vs rung) | VA40 − VA30, paired |
+|---|---|---|---|
+| 100 sims, e1600 | 0.600 (+70.2 [+53.2, +87.5]) | 0.663 (+117.7 [+100.8, +135.0]) | **+47.4 [+23.6, +71.3]** (SE 12.2) |
+| 256 sims, e1900 | 0.623 (+87.4 [+70.2, +104.9]) | 0.705 (+151.3 [+134.1, +169.3]) | **+64.0 [+39.7, +88.3]** (SE 12.4) |
+
+Clause by clause:
+
+1. **UNREAD?** No. Both nets are inside [0.25, 0.75] on both primary rungs, so the secondary rungs were not
+   played. They were calibrated on VA30 before any VA40 cell, as registered: e1750 at 100 sims (VA30 0.338 over 20
+   pairs; e1900 0.213, e2050 0.088) and e2050 at 256 (0.475; e2200 0.325, e2350 0.150).
+2. **STILL IMPROVING?** Yes. The 95 % lower bound is above 0 at both depths: +23.6 and +39.7.
+
+The word is **STILL IMPROVING**.
+
+### Run validity
+
+- **Generations 31–40: all valid.** Each passed the per-generation check:
+  - 315 to 333 updates, each averaged into `model_avg`;
+  - realised value-head step ratio 0.25000000 every generation;
+  - `realised_w_wdl` 0.25 and policy-target temperature 1.0 every generation;
+  - train restored generation g−1's raw net, and collect played g−1's average.
+- **Cells: 38, all sealed.**
+  - Counted: 8 VA30, 6 calibration, 8 VA35 and 16 VA40.
+  - Each has `DONE` after `anchor_rule.check`, and none was moved aside as partial.
+  - VA30's 8 banked ladder 2 cells were re-validated and not replayed.
+- **No gate refusals and no reruns.** The extension 2 lines of `arms.log` and the three launch logs contain no
+  refusal or retry. The wrapper logged one attempt, rc 0.
+- **Why generations 31 and 36 took about 25 minutes instead of about 15.5.** The loop's timeline shows the cause. In
+  every generation collect plus train took 7.5 to 8.0 minutes, and the two per-generation matches took about 2.8
+  minutes each. Generations 31 and 36 also ran the launcher's fifth-generation matches, as registered:
+  - `vs_back5_s256`: 6.9 and 6.6 minutes;
+  - `vs_g0001_s100`: 1.3 and 1.4 minutes;
+  - with their gates.
+
+  Nothing else differed.
+
+### Interim (reported only)
+
+VA35 − VA30 on pairs [0, 400):
+
+| Depth | VA35 − VA30 |
+|---|---|
+| 100 sims | +27.3 [−5.4, +60.1] (SE 16.7) |
+| 256 sims | +45.1 [+11.4, +78.7] (SE 17.2) |
+
+The kill check read CONTINUE.
+
+### Reported only (decides nothing)
+
+**The direct VA40 − VA30 match** pools 2 × 400 games per depth:
+
+| Depth | VA40 − VA30 | Pentanomial |
+|---|---|---|
+| 100 sims | +103.7 [+80.8, +127.5] | 141/37/172/13/37 |
+| 256 sims | +72.2 [+48.7, +96.4] | 125/43/159/17/56 |
+
+**Outside against direct**, from the driver's estimator (2,000 resamples, seed 2026121001):
+
+| | Ratio | Gap, outside − direct |
+|---|---|---|
+| 100 sims | 0.46 [0.23, 0.75] | −56.3 [−89.6, −22.1] |
+| 256 sims | 0.89 [0.50, 1.50] | −8.3 [−43.1, +26.7] |
+| Both depths | **0.63 [0.42, 0.89]** | −32.3 [−56.0, −8.6] |
+
+- At both depths together, **self-play overstated the outside gain**. My recompute gives the same point values, with
+  both-depth intervals of 0.63 [0.44, 0.90] and −32.3 [−55.3, −7.7].
+- The direction has changed between stretches:
+  - VA21 → VA26: 0.35, overstated;
+  - VA26 → VA30: 1.91, not resolved;
+  - VA30 → VA40: 0.63, overstated.
+
+  Self-play step matches stay reported only.
+
+**The loop's own matches, generations 31–40:**
+
+- **`vs_prev_s100` steps:**
+
+  | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | +16.5 | +11.3 | −5.2 | −21.7 | +37.5 | +48.1 | −22.6 | +12.2 | +18.3 | +11.3 |
+
+  - Each step's interval is about ±32.
+  - Only 35 and 36 are resolved above 0, and none is resolved below.
+  - **The steps sum to +105.5.** This is close to the direct 100-sim reading (+103.7) and about twice the outside one
+    (+47.4).
+- **Average against raw (`avg_vs_raw_s100`):** every generation is resolved above 0. The values run from +50.7
+  (generation 31) to +205.0 (generation 32), and the other eight are +53.4 to +133.9. The average keeps beating the
+  raw net it is built from at 100 sims.
+- **Fifth-generation matches:**
+  - `vs_back5_s256`: +34.0 [+0.5, +68.1] at 31 and +57.0 [+26.2, +88.7] at 36;
+  - `vs_g0001_s100`: 400 of 400 games won at both 31 and 36, so no Elo is defined.
+
+### Outside gain per generation, by stretch (reported only)
+
+All on e1600 (100 sims) and e1900 (256 sims), and differences only within a rung.
+
+| Stretch | Pairs | Total, 100 / 256 | Per generation, 100 sims | Per generation, 256 sims |
+|---|---|---|---|---|
+| VA21 → VA26 (5 generations) | 800 | +31.0 / +28.2 | +6.2 [+1.7, +10.7] | +5.6 [+0.9, +10.4] |
+| VA26 → VA30 (4) | 800 | +35.1 / +31.1 | +8.8 [+2.9, +14.7] | +7.8 [+1.6, +13.9] |
+| VA26 → VA30 (4), ladder 2's half | [0, 400) | +52.8 / +38.8 | +13.2 [+4.7, +21.7] | +9.7 [+1.2, +18.3] |
+| VA30 → VA40 (10) | 800 | +47.4 / +64.0 | +4.7 [+2.4, +7.1] | +6.4 [+4.0, +8.8] |
+
+**Is the rate slowing? Not resolved.**
+
+- VA30's pairs [400, 800), now sealed by this run, bring the 26 → 30 stretch down from ladder 2's 400-pair +13.2 /
+  +9.7 per generation to +8.8 / +7.8. The apparent speed-up there was mostly sampling.
+- Differences of per-generation rates (bootstrap over the 800 shared pairs, all stretches resampled jointly):
+
+  | Rate difference per generation | 100 sims | 256 sims |
+  |---|---|---|
+  | (30 → 40) − (26 → 30) | −4.0 [−11.3, +3.3] | −1.4 [−9.3, +6.4] |
+  | (30 → 40) − (21 → 26) | −1.4 [−6.5, +3.8] | +0.8 [−4.5, +6.2] |
+  | (30 → 40) − (21 → 30) | −2.6 [−7.0, +1.9] | −0.2 [−4.5, +4.4] |
+
+- The 100-sim point estimates are lower for 30 → 40 than for either earlier stretch. At 256 sims they are about level.
+- No difference is resolved. These data do not exclude a slowdown as large as the lower bounds above (6.5 to 11.3 Elo
+  per generation at 100 sims, 4.5 to 9.3 at 256), and they do not exclude no slowdown.
+
+### Mechanism: VA40 against VA30 (reported only)
+
+Bank `analysis_vaext2_verdict_20261210/mech/`. The method is the VA extension's (`analysis_vaext_mech/`):
+
+- a CPU forward pass of each banked net on banked rows;
+- game-clustered means and paired contrasts, with z = mean / clustered SE.
+
+`mech_vaext.py` is a byte-identical copy. It was run through a small wrapper, because the CPU-only python cannot load
+the pin's cp310 C extensions. The wrapper replaces `rep_fix.apply`, whose only role on this path is to check that
+every board encoder agrees on the repetition-plane regime. This analysis encodes no boards: the planes are read from
+the shards. The check that nothing else changed: VA40's raw net on the generation-40 held-out rows reproduces its
+train manifest's held-out reading exactly (policy CE 1.5935, value NLL 0.7155).
+
+There are two row sets, never mixed:
+
+- **gen-40 held-out:** generation 40's collect, held-out game split, 4,529 rows from 201 games. Neither net trained on
+  them.
+- **fixed (older):** arm K's generation-15 held-out rows, 4,309 rows from 193 games.
+
+Paired contrasts, mean (z):
+
+| contrast | rows | value NLL | policy CE | Q | confident-wrong |
+|---|---|---|---|---|---|
+| VA40 average − VA30 average | gen-40 held-out | **−0.024 (−3.8)** | **−0.148 (−12.8)** | −0.007 (−2.7) | −0.02 pp (−0.1) |
+| | fixed | +0.005 (+0.8) | +0.030 (+2.6) | −0.002 (−0.7) | +0.05 pp (+0.2) |
+| VA40 raw − VA30 raw | gen-40 held-out | −0.011 (−1.3) | −0.153 (−11.1) | +0.037 (+8.2) | +0.57 pp (+1.9) |
+| | fixed | −0.000 (−0.0) | −0.016 (−1.2) | +0.045 (+8.7) | +0.81 pp (+2.3) |
+| VA40 average − VA40 raw | gen-40 held-out | −0.017 (−3.0) | −0.045 (−7.9) | −0.014 (−6.1) | −0.97 pp (−4.1) |
+| | fixed | −0.004 (−0.8) | +0.023 (+3.1) | −0.020 (−6.5) | −1.04 pp (−3.5) |
+| VA30 average − VA30 raw | gen-40 held-out | −0.004 (−0.9) | −0.050 (−8.9) | +0.030 (+11.7) | −0.38 pp (−2.0) |
+| | fixed | −0.010 (−2.6) | −0.022 (−3.2) | +0.027 (+9.9) | −0.28 pp (−1.3) |
+
+Q bias (mean Q − outcome) on the gen-40 held-out rows:
+
+| Net | Q bias |
+|---|---|
+| VA30 raw | −0.018 |
+| VA30 average | +0.012 |
+| VA40 raw | +0.019 |
+| VA40 average | +0.005 |
+
+**Policy-target entropy** (`target_entropy.py`): every row of each generation's collect, about 85,000 rows from
+3,840 games per generation, game-clustered.
+
+| Generation | 26 | 30 | 31 | 35 | 36 | 40 |
+|---|---|---|---|---|---|---|
+| Target entropy (nats) | 0.203 | 0.200 | 0.199 | 0.193 | 0.199 | 0.202 |
+| Top-1 target mass | 0.922 | 0.922 | 0.922 | 0.924 | 0.923 | 0.921 |
+
+The SE is about 0.0016 for entropy and 0.0006 for top-1 mass. Legal moves per row are 27.4 to 28.0.
+
+- **The averaged nets' gain shows in policy fit on the loop's current games, and now also in value fit there.**
+  - On the generation-40 rows, VA40's average fits the search targets much better than VA30's: −0.148 nats, z
+    −12.8.
+  - Its value NLL is lower by 0.024 (z −3.8). In the VA21 → VA26 extension the averages' value NLL did not move
+    (−0.002, z −0.3), so this is new in this stretch.
+  - On the older fixed set, the policy is slightly worse (+0.030, z 2.6) and value is unchanged. The VA21 → VA26
+    extension showed the same pattern (+0.025, z 2.3).
+  - These are fit statistics on banked rows, not strength. They locate the change that came with +47 / +64 outside
+    Elo on the loop's current games, and do not show its cause.
+- **Raw nets.** The main change apart from policy fit is again a Q-level shift: +0.037 and +0.045 (z 8.2, 8.7), from
+  a pessimistic VA30 raw net to an optimistic VA40 raw net. The averages sit near the outcome on both sets, and their
+  Q moved by less than 0.01.
+- **Average against raw at generation 40.** On the current games the average is better on every reading: policy
+  −0.045, value −0.017 (z −3.0), confident-wrong −0.97 pp (z −4.1). On the older fixed set its policy is slightly
+  worse (+0.023, z 3.1). This fits the loop matches, where the average beats the raw net in every generation.
+- **The training target did not get sharper or flatter.** Target entropy is 0.200 at generation 30 and 0.202 at 40
+  (difference +0.002, SE 0.002). Top-1 mass is 0.922 and 0.921. Over the stretch the gain came with an unchanged
+  target sharpness.
+
+### GPU time
+
+**4.72 h wall** (23:41:05 → 04:24:17) against the registered ≈ 4.6 h (≤ 5.8 with secondary rungs, which were not
+needed).
+
+| Part | Actual |
+|---|---|
+| Generations | 174 min: 15.4–16.1 min each, and 24.8 / 24.5 at 31 / 36 |
+| 100-sim cells | 16, mean 1.33 min |
+| 256-sim cells | 16, mean 2.21 min |
+| Calibration cells | 6, mean 0.59 min |
+| Gates between consecutive cells | about 42 s each |
+| Rule, direct blocks and report | 22 min |
+
+### Consequence (as registered)
+
+STILL IMPROVING: the recipe continues, and the next bounded extension is proposed. It is registered as
+[VA extension 3](2026-12-10-rl-scratch-gumbel-va-extension-3.md)
+([#1894](https://github.com/jjoshua2/DeepFin/pull/1894)): VA40 → VA50, decided the same way on rungs one calibrated
+step up (e1750 / e2050), with e1600 / e1900 kept as a reported-only bridge.
+
+### Limits
+
+- One trajectory and one loop seed. The limiter rungs are nominal labels, and only differences against the same rung
+  are read.
+- Self-play and the outside rungs disagree in size: the both-depth ratio is 0.63. So the size of a self-play gain is
+  not evidence about the size of the outside gain.
+- Mechanism readings are fit statistics on banked rows, not strength.
