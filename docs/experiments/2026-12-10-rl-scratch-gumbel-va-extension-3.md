@@ -371,9 +371,9 @@ STILL IMPROVING.
 
 | File | sha256 |
 |---|---|
-| `run_VAext3.sh` | `DRIVER_SHA` |
-| `check_VAext3_ready.sh` (`REC_PR=PR_NUMBER`) | `CHECK_SHA` |
-| `va_ext3_rule.py` | `RULE_SHA` |
+| `run_VAext3.sh` | `6a346d3424a1041aadb7fe5b44eaffc4018ea2ffba498e79bd8d302f48247af4` |
+| `check_VAext3_ready.sh` (`REC_PR=1894`) | `b04c8e7250efcd3bac09e4326e987bf2d5cd2e3172f54abd169b4621c442c189` |
+| `va_ext3_rule.py` | `c8b351e48db1fb115543f6186e2e541cb71eb4576af51075ef44382c27d69d7c` |
 
 The unchanged helpers are verified by the readiness check: `ladder2_rule.py` `50f62394…`, `anchor_rule.py`
 `e0eb86a7…`, `blocks_rule.py` `52f2ba61…` and `launch_scratch_VA.sh` `3c798d1b…`.
