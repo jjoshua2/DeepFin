@@ -110,6 +110,27 @@ checkpoint continuation refuses a different mode (older checkpoints mean `zclip`
 A live cap edit is refused while clipping is disabled. These controls do not
 change the optimizer's parameter groups or weight decay.
 
+Gradient-norm columns are statistics of pre-clip per-step norms over one
+`train_steps` call: `grad_norm_median` / `_p95` / `_max` are order statistics,
+`grad_norm_samples` is the step count (non-finite steps included), and every
+other `grad_norm_*` column is a mean. They appear in `progress.csv`
+and in a simple-loop phase's `metrics.json` `trainer_metrics`. When a phase is
+snapshotted into more than one chunk, that top-level object holds only the
+merged losses plus `chunks`, and every gradient column (old and new) exists only
+per chunk, under `trainer_metrics.chunks[i]`. Only `grad_norm_total` is
+comparable across optimizers: it covers every trainable gradient for every
+optimizer. Under Muon or Aurora the clip acts on the AdamW group alone, so
+`grad_norm_mean` / `_median` / `_p95` / `_max` and `grad_norm_adamw` exclude
+the matrix tensors. Under NAdamW, AdamW or SOAP they cover the whole model, and
+`grad_norm_mean` and `grad_norm_adamw` then equal `grad_norm_total`; the median,
+p95 and max are different statistics of the same series. `grad_norm_matrix` is the
+Muon or Aurora matrix group (0 otherwise); `grad_norm_aurora` is a deprecated
+alias with the same value under either optimizer, kept for banked records. The
+per-step identity `total² = adamw² + matrix²` does not carry over to the
+iteration means. Records written before `grad_norm_total` existed hold only the
+group columns, and their `grad_norm_mean` is comparable only within one
+optimizer family.
+
 `scripts/train.sh` manages the PID file, log, and Ray cleanup.
 
 The train/tune driver raises an error when Ray returns any trial in `ERROR` state,
