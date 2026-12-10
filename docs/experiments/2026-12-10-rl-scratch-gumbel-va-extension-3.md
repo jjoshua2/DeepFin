@@ -554,15 +554,25 @@ The 40 → 50 bridge row at 256 has VA50 above the band.
   | 100 sims, e1750 | **+55.7 [+22.0, +89.4]** (SE 17.2), resolved | +63.2 [+31.5, +94.9] |
   | 256 sims, e2050 | +9.3 [−26.0, +44.6] (SE 18.0), not resolved | +13.7 [−17.8, +45.3] |
 
-- At 100 sims, almost all of the 40 → 50 gain sits in generations 46–50, and VA50 − VA45 is resolved on its own. The
-  interim's near-zero VA45 reading (+7.5) was not merely noise around a steady rate: on these 400 pairs the gain was
-  uneven across the two halves.
+- At 100 sims, VA50 − VA45 is resolved on its own. As a point reading, almost all of the 40 → 50 gain sits in
+  generations 46–50.
+- **Did the two halves gain at different rates? Not resolved.** The test is (VA50 − VA45) − (VA45 − VA40) on the same
+  400 pairs, by the delta method over the three arms. The script is `halves.py`, banked after review in
+  `analysis_vaext3_verdict_halves_20261210/` (`SHA256SUMS` sha256 `4284914dbfe2291105470fbca8442d09fea3a440138b1da376442533e8ae746c`):
+
+  | Depth, rung | Second half minus first half |
+  |---|---|
+  | 100 sims, e1750 | +48.3 [−10.2, +106.8] (SE 29.8) |
+  | 256 sims, e2050 | +4.9 [−56.4, +66.2] (SE 31.3) |
+
+  The timing is a point pattern only. A steady rate across the ten generations stays compatible, so the interim's
+  near-zero VA45 reading (+7.5) may be noise around a steady rate.
 - At 256 sims neither half is resolved.
 - The loop's self-play steps do not show the same timing. The `vs_prev_s100` steps for generations 46–49 are all
   negative, and generation 50 is +41.0. Self-play steps and outside levels measure different things, and each step is
   ±32.
 - **Limits.** These are 400 pairs per half. The VA45 cells exist only at the interim rungs and pairs. One trajectory
-  cannot say whether this unevenness is typical.
+  could not show whether an uneven pace is typical, even if this one were resolved.
 
 **(d) Held-out policy CE, VA50 against VA40** (CPU only, the lint-ci-pin python; the extension 2 method and scripts,
 unchanged):
