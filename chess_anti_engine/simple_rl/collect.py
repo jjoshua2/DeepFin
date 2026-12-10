@@ -658,9 +658,23 @@ class CollectUnreadable(CollectUnreplayable):
 # A path that is not there is damage (replayed); any other read error refuses (``_read_damage``).
 _MISSING = (FileNotFoundError, NotADirectoryError, IsADirectoryError)
 _MISSING_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EISDIR})
+# Errors of the code, not of a file: they propagate, so a bug never moves a healthy process aside to be replayed.
+# Content that has the wrong shape must raise TypeError / KeyError / ValueError, never one of these: the sites
+# check a record's kind (``_as``) before calling a method of it. The one exception is a LOADER parsing a shard's
+# bytes (``np.load`` of a meta file, the legacy ``open_shard_arrays`` validation): fed malformed bytes it may
+# raise any type (zarr raises AttributeError for a ``.zarray`` that is not an object), so at those calls
+# (``loader=True``) every error but a read error is damage.
+_PROGRAMMING_ERRORS = (NameError, AttributeError, ImportError, AssertionError)  # UnboundLocalError is a NameError
+# What a refusal says about the attempt, by where it is raised (``_read_damage``'s ``refused``).
+REFUSED_BEFORE_PLAY = ("nothing was moved, deleted or replayed. Fix its cause (permissions, the disk) and rerun "
+                       "the same command")
+REFUSED_AT_SEAL = ("every process finished and its output was merged, but the generation is NOT sealed (no "
+                   "manifest.json); nothing was moved or deleted. Fix its cause (permissions, the disk) and rerun the "
+                   "same command: the finished processes are kept and the collect seals")
 
 
-def _read_damage(exc: BaseException, path: Path, failed: str = "does not load") -> str:
+def _read_damage(exc: BaseException, path: Path, failed: str = "does not load", *,
+                 refused: str = REFUSED_BEFORE_PLAY, loader: bool = False) -> str:
     """THE rule for any exception raised while reading, parsing or verifying a file of an unsealed attempt; every
     such site catches ``Exception`` and hands it here, never a narrower ``except`` of its own.
 
@@ -670,9 +684,14 @@ def _read_damage(exc: BaseException, path: Path, failed: str = "does not load") 
     before anything is moved or replayed. Anything else is DAMAGE and its reason, naming the file, is returned:
     a missing path, an errno-less ``OSError``, ``ValueError`` (``UnicodeDecodeError``, ``JSONDecodeError``),
     ``KeyError``, ``TypeError``, ``EOFError``, ``zipfile.BadZipFile``, any library error. That is safe because
-    damage is a rename and a replay, never a delete. A ``CollectUnreadable`` already raised by an inner site and
-    ``MemoryError`` propagate (``KeyboardInterrupt`` / ``SystemExit`` are not ``Exception``s: never caught)."""
-    if isinstance(exc, (CollectUnreadable, MemoryError)) or not isinstance(exc, Exception):
+    damage is a rename and a replay, never a delete. A ``CollectUnreadable`` already raised by an inner site,
+    ``MemoryError`` and programming errors (``_PROGRAMMING_ERRORS``: ``NameError``, ``UnboundLocalError``,
+    ``AttributeError``, ``ImportError``, ``AssertionError``) propagate untouched; ``KeyboardInterrupt`` /
+    ``SystemExit`` are not ``Exception``s and are never caught -- except at a loader call (``loader=True``), where
+    a programming-error type is the loader's verdict on malformed bytes and is damage. ``refused`` says what the
+    refusal leaves behind (``REFUSED_BEFORE_PLAY``, or ``REFUSED_AT_SEAL`` from the seal's readers)."""
+    if (isinstance(exc, (CollectUnreadable, MemoryError)) or not isinstance(exc, Exception)
+            or (not loader and isinstance(exc, _PROGRAMMING_ERRORS))):
         raise exc
     seen: set[int] = set()
     chain: list[BaseException | None] = [exc]
@@ -685,8 +704,7 @@ def _read_damage(exc: BaseException, path: Path, failed: str = "does not load") 
             code = errno.errorcode.get(link.errno, str(link.errno))
             raise CollectUnreadable(
                 f"{link.filename or path}: cannot be read ({code}: {link.strerror or link}). A read error is not "
-                "damage: nothing was moved, deleted or replayed. Fix its cause (permissions, the disk) and rerun "
-                "the same command") from exc
+                f"damage: {refused}") from exc
         chain += [link.__cause__, link.__context__]
     if isinstance(exc, OSError):
         where = exc.filename or path
@@ -1114,8 +1132,11 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
 
     Every read is classified by ``_read_damage``: a file that exists but cannot be read raises
     ``CollectUnreadable``; any other failure is damage."""
-    if not proc_dir.exists():
-        return "absent", None, None
+    try:  # an unreadable procs/ raises EACCES here: it refuses like any other read error
+        if not proc_dir.exists():
+            return "absent", None, None
+    except Exception as exc:
+        return "damaged", None, _read_damage(exc, proc_dir)
     shards = proc_dir / "shards"
     kept, kept_lines, lines, damage = _committed_shards(proc_dir)
     if damage is not None:
@@ -1148,7 +1169,7 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
     # Lines after the last commit are games that kept no row (a flush with nothing
     # buffered writes no shard); done.json's games digest covers them.
     try:
-        late = [ln for ln in lines[kept_lines:] if int(json.loads(ln).get("rows", 0))]
+        late = [ln for ln in lines[kept_lines:] if int(_as(dict, json.loads(ln)).get("rows", 0))]
     except Exception as exc:  # covered by done.json's digest, yet not a game
         return "damaged", None, _read_damage(exc, proc_dir / GAMES,
                                              "a line after the last commit record does not parse")
@@ -1171,6 +1192,13 @@ def _holds(kind: type) -> Callable[[Any], None]:
         if not isinstance(value, kind):
             raise TypeError(f"holds a {type(value).__name__}, not a {kind.__name__}")
     return check
+
+
+def _as(kind: type, value: Any) -> Any:
+    """``value`` if it is a ``kind``, else a TypeError (damage): content of the wrong kind must never reach a method
+    call, whose AttributeError is a programming error (``_PROGRAMMING_ERRORS``)."""
+    _holds(kind)(value)
+    return value
 
 
 # What each JSON record's reader takes from it (``_record_damage``): a record that parses but lacks it is damage.
@@ -1199,9 +1227,18 @@ def _unreplayable(gen_dir: Path,
     record, or a complete journal line that does not parse (the journal forces the moves of the games in
     flight at a kill; a torn LAST line is the normal end of a kill and is not read). Every process's state is
     stored in ``states`` so the caller does not verify it twice."""
-    if (gen_dir / PLAN).is_file() and (why := _record_damage(gen_dir / PLAN)):
+    try:  # an unreadable collect directory raises EACCES at the first probe: it refuses
+        has_plan = (gen_dir / PLAN).is_file()
+    except Exception as exc:
+        return _read_damage(exc, gen_dir / PLAN)
+    if has_plan and (why := _record_damage(gen_dir / PLAN)):
         return why
-    for proc_dir in sorted((gen_dir / PROCS_DIR).glob("[0-9][0-9]")):
+    procs = gen_dir / PROCS_DIR
+    try:  # listed, not globbed: a glob of an unreadable procs/ is silently empty
+        names = sorted(n for n in os.listdir(procs) if len(n) == 2 and n.isdigit()) if procs.is_dir() else []
+    except Exception as exc:
+        return _read_damage(exc, procs)
+    for proc_dir in (procs / n for n in names):
         state = _proc_state(proc_dir)
         if states is not None:
             states[proc_dir] = state
@@ -1231,17 +1268,18 @@ def _aside_dir(gen_dir: Path, kind: str) -> tuple[Path, str]:
     return dst, stamp
 
 
-def _earlier_moves(gen_dir: Path) -> list[dict[str, Any]]:
+def _earlier_moves(gen_dir: Path, refused: str = REFUSED_BEFORE_PLAY) -> list[dict[str, Any]]:
     """The moves recorded by an attempt (its ``moved_aside.json``, or a sealed collect's manifest), read
     tolerantly: a damaged record is itself recorded, never a reason to leave the attempt in place. A record that
     cannot be read refuses (``_read_damage``), before anything is moved."""
-    for name, pick in ((MOVED_ASIDE, lambda x: x), (UNSEALED_MANIFEST, lambda x: x.get("moved_aside", []))):
+    for name, pick in ((MOVED_ASIDE, lambda x: x), (UNSEALED_MANIFEST, lambda x: _as(dict, x).get("moved_aside", []))):
         path = gen_dir / name
         if path.is_file():
             try:
                 return [dict(m) for m in pick(json.loads(path.read_text()))]
             except Exception as exc:
-                return [{"earlier_record_unreadable": name, "why": _read_damage(exc, path, "does not parse")}]
+                return [{"earlier_record_unreadable": name,
+                         "why": _read_damage(exc, path, "does not parse", refused=refused)}]
     return []
 
 
@@ -1290,7 +1328,7 @@ def _unrecorded_asides(gen_dir: Path, recorded: list[dict[str, Any]]) -> list[di
             note = json.loads((d / ASIDE_NOTE).read_text())
             out.append({"moved_to": d.name, "reason": str(note["reason"]), "utc": note.get("utc")})
         except Exception as exc:  # damage: listed as unrecorded; an unreadable note refuses (_read_damage)
-            why = _read_damage(exc, d / ASIDE_NOTE, "does not parse")
+            why = _read_damage(exc, d / ASIDE_NOTE, "does not parse", refused=REFUSED_AT_SEAL)
             out.append({"moved_to": d.name, "reason": f"unrecorded: a crash between the move and its record ({why})",
                         "utc": None})
     return out
@@ -1379,12 +1417,12 @@ def _shard_damage(shards: Path, index: int, rec: dict[str, Any]) -> str | None:
             for name in meta.files:
                 meta[name]
     except Exception as exc:  # damage (replayed) unless a read error is in the chain (refuses)
-        return _read_damage(exc, meta_path)
+        return _read_damage(exc, meta_path, loader=True)
     try:
         with open_shard_arrays(zarr_path, lazy=False, validate=True):
             pass
     except Exception as exc:  # the producer seal re-raises an unreadable .zattrs as ValueError: the chain decides
-        return _read_damage(exc, zarr_path)
+        return _read_damage(exc, zarr_path, loader=True)
     return None
 
 
@@ -1444,7 +1482,7 @@ def _commit_damage(shards: Path, index: int, commit: Path, games: Path, lines: l
         with np.load(meta_path) as meta:
             rows = len(meta["game_id"])
     except Exception as exc:
-        return _read_damage(exc, meta_path)
+        return _read_damage(exc, meta_path, loader=True)
     prefix = "".join(lines[:n]).encode()
     if rows != want_rows:
         return f"{meta_path}: {rows} rows, its commit record says {want_rows}"
@@ -2279,7 +2317,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             "and redo it")
     config_record = {"settings": asdict(settings),
                      "dataclasses": {k: asdict(v) for k, v in cfg.items()}, "arch": arch}
-    recorded = _earlier_moves(gen_dir)  # tolerant: an unreadable record must not fail the seal after all play
+    recorded = _earlier_moves(gen_dir, REFUSED_AT_SEAL)  # tolerant: damage must not fail the seal after all play
     moved_aside = [*recorded, *_unrecorded_asides(gen_dir, recorded)] or None
     # The manifest is the generation's commit record: what it digests (the merged
     # games.jsonl, the new shard links, stats.json) is made durable first, and the
