@@ -1959,9 +1959,12 @@ def main(*, exit_process: bool = False) -> int:
     if args.compile:
         from chess_anti_engine.compile_cache import configure_shared_compile_cache
         from pathlib import Path
-        configure_shared_compile_cache(
+        compiler_note = configure_shared_compile_cache(
             cache_dir=Path(args.compile_cache_dir).expanduser(),
         )
+        # Which C++ compiler Inductor's CPU kernels get, and why
+        # (compile_cache.pin_compatible_cxx).
+        print(f"info string compile: {compiler_note}", flush=True)
 
   # UCI assumes line-buffered I/O. When a GUI pipes stdout, Python defaults
   # to block-buffered, which swallows our responses until the buffer fills.

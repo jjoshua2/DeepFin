@@ -2193,6 +2193,10 @@ def _configure_shared_compile_cache(cache_dir: Path) -> None:
     os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(inductor_dir))
     os.environ.setdefault("TRITON_CACHE_DIR", str(triton_dir))
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+    # The same C++ compiler rule as the engine and the selfplay worker.
+    from chess_anti_engine.compile_cache import pin_compatible_cxx
+
+    print(f"[arena] compile: {pin_compatible_cxx()}", flush=True)
     print(
         f"[arena] compile cache: {inductor_dir}",
         flush=True,
