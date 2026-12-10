@@ -1466,3 +1466,50 @@ def test_an_unreadable_move_record_at_the_seal_says_the_play_happened(
     _same_games(gen, plain)
     [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
     assert moved == _MOVE
+
+
+# The done.json shapes every writer in collect.py's history produced (#1890's review): the check must keep them all.
+_OPTIONAL_DONE_FIELDS = ("started_at", "pause_intervals", "resumes", "games_this_attempt", "rows_this_attempt",
+                         "games_per_hour", "repetition_reuse", "tt_stats", "resign", "leaf_rows_required",
+                         "cuda_graphs", "evaluator_mode", "cuda_graph_stats", "eval_max_batch_realised",
+                         "eval_chunk_rows_realised", "device", "model_device")
+_HISTORICAL_DONE: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    # 80281ea (before #1859), #1859, #1883 and #1890 write the same record
+    "current_and_1859_1883": lambda d: d,
+    # the scratch-loop pin 5bc99931f: no optional resign
+    "scratch_pin_no_resign": lambda d: {k: v for k, v in d.items() if k != "resign"},
+    # a7146ec (#1671, where collect.py's history starts): no repetition_reuse / tt_stats either
+    "pr1671_no_counters": lambda d: {k: v for k, v in d.items() if k not in ("resign", "repetition_reuse",
+                                                                             "tt_stats")},
+    # a build without tt_stats()
+    "tt_stats_null": lambda d: {**d, "tt_stats": None},
+    # a process resumed at game granularity before it finished
+    "with_a_resumes_history": lambda d: {**d, "resumes": [
+        {"attempt": 1, "kept_games": 2, "kept_shards": 1, "kept_rows": 10, "replayed_dole_indices": [2],
+         "previous_stop": "kill"}]},
+    # only what the predicate and the seal read: every optional field absent
+    "every_optional_field_absent": lambda d: {k: v for k, v in d.items() if k not in _OPTIONAL_DONE_FIELDS},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_HISTORICAL_DONE))
+def test_every_historical_done_record_shape_is_kept(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
+        shape: str) -> None:
+    """A finished process whose done.json has the shape of any writer in the history is KEPT, not damage, and
+    the collect seals with the uninterrupted collect's games: the kept-record check reads only what the seal
+    reads, and every optional field through ``.get``. Pins acceptance explicitly, not through a helper's gaps."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    done_path = proc / collect_mod.PROC_DONE
+    record = _HISTORICAL_DONE[shape](json.loads(done_path.read_text()))
+    done_path.write_text(json.dumps(record))
+    state, kept, why = collect_mod._proc_state(proc)
+    assert (state, why) == ("finished", None)
+    assert kept == record
+    capsys.readouterr()
+    _, gen = _collect(tmp_path, "r")
+    out = capsys.readouterr().out
+    assert "keeping finished collect process(es) [0]" in out
+    assert "WARNING" not in out
+    _same_games(gen, plain)
+    assert not list(gen.parent.glob("collect.discarded_*"))
