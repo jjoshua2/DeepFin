@@ -14,7 +14,8 @@ and +38.8 [+4.6, +73.0] at 256
 HOLD VA. So VA continues unchanged.
 
 **The yardstick changes from earlier extensions.** Self-play step matches are not used to decide. The self-play to
-outside conversion has differed between stretches (0.35 for VA21 → VA26; 1.91 for VA26 → VA30). The extension is
+outside conversion has differed between stretches: 0.35 [0.16, 0.58] for VA21 → VA26 and 1.91 [0.71, 6.25] for VA26 → VA30
+(gap not resolved). The extension is
 therefore decided through Stockfish.
 
 Parents:
@@ -88,13 +89,16 @@ Parents:
 
   | VA30 → VA40 outside gain (10 generations) | VA40 vs e1600 at 100 | VA40 vs e1900 at 256 |
   |---|---|---|
-  | +80 (+8 per generation) | 0.709 | 0.723 |
+  | +56 to +62 (the lowest rate so far) | 0.687 (+62) | 0.695 (+56) |
+| +80 | 0.709 | 0.723 |
   | +105 | 0.738 | 0.751 |
-  | +130 (+13 per generation) | 0.764 | 0.777 |
+  | +130 (about the highest rate so far) | 0.764 | 0.777 |
 
-  At the historical outside rate of about +8 to +13 per generation, **both** primary rungs are likely to leave the
-  band. A secondary rung is therefore registered at **both** depths (the coordinator asked for 100 sims; 256 is at the
-  same risk on the same projection).
+  Outside gains per generation so far are +6.2 / +5.6 (VA21 → VA26), +13.2 / +9.7 (VA26 → VA30) and +9.3 / +5.8
+  (VA21 → VA30), at 100 / 256 sims. That projects +56 to +132 over ten generations. At the low end VA40 stays in band
+  on both primary rungs (about 0.69 / 0.70); at the upper end the primary rungs may leave it. A secondary rung is
+  therefore registered at **both** depths (the coordinator asked for 100 sims; 256 is at the same risk on the same
+  projection).
 - **Secondary rungs, chosen now by ladder 2's calibration procedure on VA30, before any VA40 cell:**
   - 20 pairs of `run_anchor/cal20.jsonl`, seed `2026120813`, against three stronger rungs per depth (weakest first):
     e1750 / e1900 / e2050 at 100 sims and e2050 / e2200 / e2350 at 256;
@@ -110,7 +114,14 @@ Parents:
   2. otherwise the secondary, if both are in band there;
   3. otherwise that depth is **UNREAD**. The rule gives no word, and a recalibration is registered separately.
 
-### Rule (pre-committed, mechanical; `va_ext2_rule.py rule`)
+### Rule (pre-committed, mechanical)
+
+**The deciding yardstick, as the exact command** (run by the driver at stage 9; it writes `run_VAext2/rule.json` and
+prints the per-depth readings, the rung each is read on, and the word):
+
+```bash
+python3 -I <bank>/va_ext2_rule.py rule <bank>/run_VAext2 <bank>
+```
 
 Applied to VA40 − VA30 on the read rung at each depth. The first clause that holds gives the word:
 
@@ -145,10 +156,25 @@ approximation:
 | +60 | 1.00 | 0.00 | 0.00 |
 
 - STILL IMPROVING needs a true gain of about +30 at both depths for even odds, and about +40 for 85 %. The historical
-  rate projects +80 to +130 over ten generations.
+  rate projects +56 to +132 over ten generations.
 - PLATEAU fires about half the time at a true gain of zero, and rarely above +10.
 - A true gain of +10 to +25 over ten generations mostly reads NOT RESOLVED.
-- Near the top of the band the slope of Elo in score is about 1.3× larger, so the SE can rise to about 13–15.
+- Near the top of the band the slope of Elo in score is about 1.3× larger, so the SE can rise to about 13–15. At SE
+  14 at both depths the same code gives:
+
+  | true gain at both depths | P(STILL IMPROVING) | P(PLATEAU) | P(NOT RESOLVED) |
+  |---|---|---|---|
+  | +0 | 0.00 | 0.33 | 0.67 |
+  | +10 | 0.01 | 0.09 | 0.90 |
+  | +20 | 0.09 | 0.01 | 0.90 |
+  | +30 | 0.33 | 0.00 | 0.67 |
+  | +40 | 0.66 | 0.00 | 0.34 |
+  | +60 | 0.98 | 0.00 | 0.02 |
+
+**In short.** PLATEAU is a strict word. It needs an estimate below about +3 to +8 at both depths (30 − 1.96 × SE), so
+even at a true gain of zero it fires only a third to a half of the time (about 0.33 at SE 14). A missing PLATEAU is
+therefore not evidence of gain. STILL IMPROVING is likely only for a true gain of about +40 or more at both depths
+(about 0.66 at SE 14). A true gain of +10 to +30 over ten generations will most likely read NOT RESOLVED.
 
 **Pre-stated consequences** (each is registered separately; nothing here changes a recipe by itself):
 
@@ -242,8 +268,39 @@ Nothing is deleted. The GPU gate is the launcher's own for generations and direc
 **The command** (the coordinator runs it after this PR is merged; never started automatically):
 
 ```bash
-cd <bank> && setsid nohup ./run_VAext2.sh >> launch_VAext2_driver.out 2>&1 < /dev/null &
+cd <bank> && setsid nohup bash -c 'for i in 1 2 3 4 5 6 7 8; do ./run_VAext2.sh; rc=$?; echo "$(date -Is) run_VAext2 attempt $i rc=$rc"; case $rc in 1|3|8) sleep 600;; *) break;; esac; done' >> launch_VAext2_driver.out 2>&1 < /dev/null &
 ```
+
+**Why the command is a bounded rerun loop.** The driver exits rather than waits in three cases:
+
+- the GPU is not idle for 600 s: exit 8 from a cell, or exit 1 from a generation or direct block;
+- readiness fails: exit 3. The check asks GitHub before every stage, about 60 times, so one network blip is enough.
+
+This is how arm Q's first driver died on 2026-12-08. The wrapper reruns the driver up to eight times, ten minutes
+apart, on exit codes 1, 3 and 8 only. Exit 0 (done, KILLED or `STOP_ALL`), 9 (refused) and 12 (INVALID) end it.
+
+- **Exit 1 is rerun, by decision.** A deterministic failure wastes at most eight short attempts. A busy GPU during a
+  generation no longer ends the night.
+- **Every rerun is the same registered driver, and idempotent** (as under Recovery). DONE cells are kept, unfinished
+  cells are moved aside and replayed, sealed generations are skipped, direct blocks with DONE are skipped, and
+  `secondary.json` is written once and never rewritten.
+- **Logging.** Each attempt's start is logged by the driver ("start: …" in `arms.log`). Each attempt's exit code is
+  logged by the wrapper (`run_VAext2 attempt <i> rc=<rc>` in `launch_VAext2_driver.out`). `rc` is captured before
+  the `echo`, so it is the driver's code and not `date`'s.
+- `touch <bank>/STOP_ALL` still stops it. The driver exits 0 and the wrapper ends.
+- The wrapper shell is an ancestor of every readiness check, so the check does not count it as a bank script.
+
+**Wrapper checks** (CPU, scratch directory):
+
+- *A fake driver returning a code sequence* (the same line, with the sleep set to 0):
+  - 8, 1, 3, 0 → four attempts, rc 8 / 1 / 3 / 0, then stop;
+  - 8, 1, 12 → three attempts, stop at 12;
+  - 9 → one attempt;
+  - ten 1s → exactly eight attempts;
+  - 3, 0 → two attempts.
+- *The installed driver on a stub bank*, with a readiness stub that fails once mid-run: attempt 1 exits 3 before cell
+  `e1900_VA30_s256_c4`, and attempt 2 resumes and finishes (rc 0, STILL IMPROVING). 38 cells were played, each once,
+  with no partial asides.
 
 **Launch notes.**
 
