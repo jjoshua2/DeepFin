@@ -536,7 +536,9 @@ The 40 → 50 bridge row at 256 has VA50 above the band.
   match, the ratio is about 0.39 at 100 sims (+23.6 / +60.5) and about 0.94 at 256 (+65.8 / +70.0). That is a point
   ratio; the bridge interval is wide.
 - **What the data can say:**
-  - In aggregate, self-play overstates the outside gain by about a third. This is consistent across two extensions.
+  - In aggregate, the outside gain has been the smaller one in both extensions: both-depth ratio 0.63 [0.42, 0.89]
+    in extension 2, and 0.66 [0.40, 1.00] here. Only extension 2 resolved it. Here the both-depth gap, −22.0
+    [−45.3, +0.0], is not resolved.
   - Which depth carries the shortfall follows the rung pair, not the extension.
 - **What it cannot say:**
   - Whether self-play gains transfer less against a stronger opponent as such. The stronger rung shrank the 256-sim
@@ -594,12 +596,13 @@ unchanged):
 - **No waits:** the log has no gate-wait or retry line. The whole span counts as GPU time.
 - **Registered estimate:** about 5.4 h, with no fallback rung needed.
 
-### Consequence (as registered; no new decision is taken here)
+### Consequence (as registered, plus one coordinator decision; no new registration)
 
 - **This record's own pre-stated consequence** for NOT RESOLVED was "no recipe change; more pairs for the same two
   nets, on a new disjoint 800-row sample".
 - **It was superseded before the readout.** The [after-extension-3 registration](2026-12-10-rl-scratch-gumbel-after-va-extension-3.md)
-  (#1898), merged before extension 3 finished, maps PLATEAU and NOT RESOLVED to **the fork**:
+  (#1898) merged at 09:36:19, before the word was written at 09:50:12. At that point 10 of VA50's 16 deciding cells
+  were already sealed; no cell was replayed or altered. It maps PLATEAU and NOT RESOLVED to **the fork**:
   - VD, with 256-sim full searches, against VA from VA50, ten generations each;
   - decided by VD60 − VA60 through Stockfish on extension 3's read rungs.
 - **The fork started automatically** at 10:32:34. The after-extension-3 driver re-derived this word from the sealed
