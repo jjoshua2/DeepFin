@@ -469,6 +469,27 @@ def test_controller_resume_replays_incomplete_block_and_inherits_state(
     assert not enable_nodes.state_dict()["regret_stage_complete"]
 
 
+def test_controller_restore_refuses_previous_union(tmp_path: Path) -> None:
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+    from chess_anti_engine.simple_rl.common import UNION, input_ref, write_manifest
+    from chess_anti_engine.simple_rl.stockfish_opponent import restore_controller
+
+    previous = tmp_path / "gen_0001" / "collect"
+    (previous / "shards").mkdir(parents=True)
+    (previous / "games.jsonl").touch()
+    (previous / "starts.txt").touch()
+    write_manifest(
+        previous, stage="collect", config={"settings": {"sf_opponent_pid": True}}, inputs={},
+        outputs={"games": input_ref(previous / "games.jsonl"), "shards": input_ref(previous / "shards"),
+                 "starts": input_ref(previous / "starts.txt")},
+        counts={}, seeds={}, extra={"generation": 1, UNION: {"sources": [{}, {}], "primary": 0}},
+    )
+    pid = build_stockfish_controller(CollectSettings(games=4, sf_opponent_pid=True, sf_opponent_regret=0.03))
+    assert pid is not None
+    with pytest.raises(ValueError, match=r"is a union and has no single controller state\. Continue from a single collect"):
+        restore_controller(pid, tmp_path / "gen_0002" / "collect", 2, enable_nodes=False)
+
+
 def test_node_stage_is_opt_in_and_harvested_seeds_do_not_feed_pid() -> None:
     from chess_anti_engine.simple_rl.collect import build_stockfish_controller
     from chess_anti_engine.simple_rl.stockfish_opponent import score_block

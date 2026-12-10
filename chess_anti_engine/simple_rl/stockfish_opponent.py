@@ -7,7 +7,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from chess_anti_engine.simple_rl.common import COLLECT_SETTINGS_ADDED_SINCE, input_ref, read_manifest, resolve_collect_dir
+from chess_anti_engine.simple_rl.common import (
+    COLLECT_SETTINGS_ADDED_SINCE,
+    UNION,
+    input_ref,
+    read_manifest,
+    resolve_collect_dir,
+)
 from chess_anti_engine.stockfish.pid import DifficultyPID
 
 SUMMARY = "stockfish_opponent.json"
@@ -24,7 +30,18 @@ def restore_controller(
     if not manifest or not manifest["config"]["settings"].get("sf_opponent_pid", False):
         # First adaptive generation, including a fork from the fixed arm.
         return None
-    ref = manifest["outputs"]["stockfish_opponent"]
+    outputs = manifest.get("outputs", {})
+    if UNION in manifest or "stockfish_opponent" not in outputs:
+        reason = (
+            "is a union and has no single controller state" if UNION in manifest
+            else "has sf_opponent_pid enabled and is missing the sealed stockfish_opponent output"
+        )
+        raise ValueError(
+            f"Cannot restore the Stockfish controller. The previous generation's collect at {previous} {reason}. "
+            "Continue from a single collect with sealed controller state or start a new fork without a previous "
+            "collect manifest."
+        )
+    ref = outputs["stockfish_opponent"]
     path = previous / SUMMARY
     parent = input_ref(path)
     if parent["sha256"] != ref["sha256"]:
