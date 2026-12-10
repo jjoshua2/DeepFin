@@ -606,7 +606,10 @@ granularity from its verified shards:
   - *damaged*: anything else -- a commit record that does not verify (a
     missing, zero-length or changed file under it), a missing record BELOW the
     highest one present, a done.json that does not parse or disagrees with the
-    disk. The directory is moved aside **whole, in one rename**, to
+    disk, or a done.json that does not hold what the seal reads from a kept
+    process. That check runs the seal's own per-record reads
+    (`_records_tally`) before any play, so a field the seal cannot use is
+    damage now rather than a crash at the seal after play. The directory is moved aside **whole, in one rename**, to
     `gen_NNNN/collect.discarded_<UTC>_p<k>[-N]/`; only then is its reason
     written into it (`aside.json`). Nothing in it is repaired, classified or
     deleted, and the process is played again whole from its openings (it loses
@@ -644,8 +647,11 @@ granularity from its verified shards:
 - Damage a resume cannot replay (an unparsable `plan.json`, or in an ordinary
   process an unparsable `resumes.json` or `drained.json`, or a complete journal
   line that does not parse; also one that parses but lacks what its reader
-  takes: a plan that is not an object, a `drained.json` without `dealt`, a
-  journal entry without its game, ply and move) is refused, naming the file and the command that
+  takes: a plan that is not an object, or whose `settings` is not an object
+  with a valid `draw_rule`; a `resumes.json` that is not a list of objects
+  with an integer `kept_games` (the child copies it into done.json, and the
+  seal reads it); a `drained.json` without `dealt`; a journal entry without
+  its game, ply and move) is refused, naming the file and the command that
   works, before any process starts: the collect stage with `--redo`, run by
   the same interpreter and script after a `cd` to the original working
   directory (so relative paths name the same files; a `run` is turned into
@@ -656,9 +662,16 @@ granularity from its verified shards:
   `--redo` moves the attempt aside, never deleting it, to
   `gen_NNNN/collect.damaged_<UTC>[-N]/`, records that in the new attempt's
   `moved_aside.json` and the sealed manifest's `moved_aside`, and collects the
-  generation whole. An earlier record that does not parse is recorded as
-  `earlier_record_unreadable` (an unparsable `moved_aside.json` of the current
-  attempt only WARNs). The seal's `moved_aside` lists every aside sibling
+  generation whole. An earlier record that does not parse, or one whose
+  `moved_to` is not a string, is recorded as `earlier_record_unreadable`. An
+  unparsable `moved_aside.json` of the current attempt only WARNs before play,
+  and the seal keeps the file, because the manifest holds only why it could
+  not be read. This is damage, not a refusal, because at the seal every game
+  is already played. A refusal would block the seal on every rerun until the
+  file was edited by hand, while the record is bookkeeping only: the sweep
+  still finds every aside from the directory listing, nothing is deleted, and
+  the finished processes are kept. An unreadable record (EACCES/EIO) still
+  refuses, with the at-seal wording. The seal's `moved_aside` lists every aside sibling
   (`collect.damaged_*`, `replaced_*`, `discarded_*`, `refused_*`) with its
   reason; one whose record a kill lost is listed as `unrecorded`.
 - A resumed collect that kept games is still not digest-identical to an unkilled

@@ -353,19 +353,25 @@ def _spec_kwargs(proc: Path) -> dict[str, Any]:
             "run_dir": str(proc.parent.parent.parent.parent), "pause_markers": (), "parent_pid": 0}
 
 
+def _done(shards: int, games: Path, **fields: Any) -> str:
+    """A finished record the seal can use (every field ``_records_tally`` reads), for a synthetic process."""
+    from chess_anti_engine.simple_rl.common import sha256_file
+
+    return json.dumps({"proc": 0, "seed": 0, "games": 1, "rows": 0, "shards": shards, "play_batch_games": 1,
+                       "wall_seconds": 1.0, "paused_seconds": 0.0, "buffer_full_flushes": 0,
+                       "games_sha256": sha256_file(games), **fields})
+
+
 def test_games_after_the_last_commit_are_kept_only_if_they_kept_no_row(tmp_path: Path) -> None:
     """A flush with nothing buffered writes no shard, so a finished process can end with games that kept no row
     (e.g. strict-route games left unresolved) after its last commit record: done.json's digest covers them. A game
     WITH rows there means its shard is missing: not finished."""
-    from chess_anti_engine.simple_rl.common import sha256_file
-
     proc = tmp_path / "gen_0001" / "collect" / "procs" / "00"
     (proc / "shards").mkdir(parents=True)
 
     def finished_with(rows: int) -> tuple[str, dict[str, Any] | None, str | None]:
         (proc / "games.jsonl").write_text(json.dumps({"game_id": 1, "rows": rows}) + "\n")
-        (proc / collect_mod.PROC_DONE).write_text(json.dumps(
-            {"proc": 0, "shards": 0, "games_sha256": sha256_file(proc / "games.jsonl")}))
+        (proc / collect_mod.PROC_DONE).write_text(_done(0, proc / "games.jsonl"))
         return collect_mod._proc_state(proc)
 
     state, record, why = finished_with(0)
@@ -377,8 +383,7 @@ def test_games_after_the_last_commit_are_kept_only_if_they_kept_no_row(tmp_path:
     assert why is not None
     assert "after the last commit record" in why
     (proc / "games.jsonl").write_text("not a game\n")  # covered by done.json's digest, yet not JSON
-    (proc / collect_mod.PROC_DONE).write_text(json.dumps(
-        {"proc": 0, "shards": 0, "games_sha256": sha256_file(proc / "games.jsonl")}))
+    (proc / collect_mod.PROC_DONE).write_text(_done(0, proc / "games.jsonl"))
     state, record, why = collect_mod._proc_state(proc)
     assert state == "damaged"
     assert why is not None
@@ -574,6 +579,7 @@ def test_an_unparsable_move_record_warns_and_the_seal_records_it(
     _same_games(gen, plain)
     [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
     assert moved["earlier_record_unreadable"] == collect_mod.MOVED_ASIDE
+    assert (gen / collect_mod.MOVED_ASIDE).read_bytes() == b""  # damaged: the seal keeps it (only why is recorded)
 
 
 @pytest.mark.parametrize("attempt", ["healthy", "games_missing"])
@@ -864,13 +870,9 @@ READ_SITES: dict[str, tuple[Callable[[Path, Path, pytest.MonkeyPatch], str], str
 def _finished_with_tail(proc: Path, tail: bytes) -> str:
     """Make the killed process finished (a done.json that agrees with the disk) with ``tail`` appended to games.jsonl
     after its last commit record: done.json's digest covers it, so only the tail-line parse can object."""
-    from chess_anti_engine.simple_rl.common import sha256_file
-
     games = proc / collect_mod.GAMES
     games.write_bytes(games.read_bytes() + tail)
-    shards = len(list((proc / "shards").glob("shard_*.zarr")))
-    (proc / collect_mod.PROC_DONE).write_text(json.dumps({"proc": 0, "shards": shards,
-                                                          "games_sha256": sha256_file(games)}))
+    (proc / collect_mod.PROC_DONE).write_text(_done(len(list((proc / "shards").glob("shard_*.zarr"))), games))
     return games.name
 
 
@@ -1208,3 +1210,252 @@ def test_an_unreadable_procs_or_collect_directory_refuses_with_nothing_touched(
     assert str(path) in str(refused.value)
     assert "EACCES" in str(refused.value)
     assert "nothing was moved, deleted or replayed" in str(refused.value)
+
+
+# The reviewer's fuzz of #1883, kept: every JSON kind at the top level and at every field the resume or the seal
+# dereferences, of every record file they read.
+_KINDS: dict[str, Any] = {"list": [1, 2], "empty_list": [], "dict": {"k": 1}, "int": 7, "float": 1.5, "null": None,
+                          "string": "ab", "true": True, "list_of_strings": ["a", "b"], "nested_list": [[1]]}
+
+
+def _substitute(doc: Any, path: tuple[Any, ...], value: Any) -> Any:
+    """``doc`` with ``value`` at ``path`` (keys and list indices), creating what is missing on the way."""
+    import copy
+    import itertools
+
+    if not path:
+        return value
+    doc = copy.deepcopy(doc)
+    cur = doc
+    for key, nxt in itertools.pairwise(path):
+        if isinstance(cur, list):
+            while len(cur) <= key:
+                cur.append([] if isinstance(nxt, int) else {})
+        elif not isinstance(cur.get(key), (dict, list)):
+            cur[key] = [] if isinstance(nxt, int) else {}
+        cur = cur[key]
+    if isinstance(cur, list):
+        while len(cur) <= path[-1]:
+            cur.append(None)
+    cur[path[-1]] = value
+    return doc
+
+
+@pytest.fixture(scope="module")
+def finished_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A run whose process 0 finished (done.json written) and whose driver died in the merge, built once."""
+    tmp = tmp_path_factory.mktemp("finished")
+    mp = pytest.MonkeyPatch()
+    mp.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    try:
+        _kill_after_the_process_finished(mp)
+        with pytest.raises(Killed):
+            _collect(tmp, "r")
+    finally:
+        mp.undo()
+    return tmp / "r"
+
+
+_ASIDE = "collect.discarded_20261208T000000Z_p00"
+_MOVE = {"moved_to": "collect.replaced_20261208T000000Z", "reason": "r", "utc": "u"}
+
+
+def _seal_readers(gen: Path) -> None:
+    """What the seal does with the move records and the asides (after all play), and the pre-move read."""
+    collect_mod._earlier_moves(gen)
+    recorded = collect_mod._earlier_moves(gen, collect_mod.REFUSED_AT_SEAL)
+    json.dumps([*recorded, *collect_mod._unrecorded_asides(gen, recorded)])  # the manifest's moved_aside
+
+
+def _resume_readers(gen: Path, consume: Callable[[], object]) -> None:
+    """``_unreplayable`` (the pre-play check); a record it accepts must then survive its consumer."""
+    if collect_mod._unreplayable(gen) is None:
+        consume()
+
+
+def _plan_consumers(gen: Path, real: dict[str, Any]) -> None:
+    from tests.test_simple_rl_collect_game_resume import _settings
+
+    plan = json.loads((gen / collect_mod.PLAN).read_text())
+    _ = [k for k in sorted(set(plan) | set(real)) if plan.get(k) != real.get(k)]  # the differing-plan message
+    try:
+        collect_mod.refuse_draw_rule_change(plan, _settings())
+    except ValueError as exc:  # its own refusal (a different, valid rule) is a refusal
+        if "was played under" not in str(exc):
+            raise
+
+
+def _seal_tally_of(record: Any) -> object:
+    return collect_mod._records_tally([record], set())
+
+
+# record -> (run, file(gen, proc), base(gen, proc) or None = the file as written, fields, readers(gen, proc, real))
+_FUZZED: dict[str, tuple[str, Callable[[Path, Path], Path], Callable[[Path, Path], Any] | None,
+                         Callable[[Any], list[tuple[Any, ...]]], Callable[[Path, Path, Any], object]]] = {
+    "done": ("finished", lambda g, p: p / collect_mod.PROC_DONE, None,
+             lambda d: [(), *[(k,) for k in sorted({*d, "drained", "resumes", "cuda_graph_stats"})],
+                        ("resumes", 0), ("resumes", 0, "kept_games"), ("cuda_graph_stats", "k")],
+             lambda g, p, real: (lambda st: st[0] != "finished" or _seal_tally_of(st[1]))(collect_mod._proc_state(p))),
+    "commit": ("finished", lambda g, p: _commit(p / "shards"), None, lambda d: [(), *[(k,) for k in sorted(d)]],
+               lambda g, p, real: collect_mod._proc_state(p)),
+    "plan": ("killed", lambda g, p: g / collect_mod.PLAN, None,
+             lambda d: [(), ("settings",), ("settings", "draw_rule")],
+             lambda g, p, real: _resume_readers(g, lambda: _plan_consumers(g, real))),
+    "resumes": ("killed", lambda g, p: p / collect_mod.RESUMES, lambda g, p: [{"attempt": 1, "kept_games": 1}],
+                lambda d: [(), (0,), (0, "kept_games")],
+                lambda g, p, real: _resume_readers(g, lambda: _seal_tally_of(json.loads(_done(
+                    0, p / "games.jsonl", resumes=[*json.loads((p / collect_mod.RESUMES).read_text()),
+                                                   {"kept_games": 0}]))))),
+    "drained": ("killed", lambda g, p: p / collect_mod.DRAINED, lambda g, p: {"proc": 0, "dealt": 3},
+                lambda d: [(), ("dealt",)],
+                lambda g, p, real: _resume_readers(g, lambda: int(json.loads(
+                    (p / collect_mod.DRAINED).read_text())["dealt"]))),
+    "moved_aside": ("killed", lambda g, p: g / collect_mod.MOVED_ASIDE, lambda g, p: [_MOVE],
+                    lambda d: [(), (0,), (0, "moved_to"), (0, "reason"), (0, "utc")],
+                    lambda g, p, real: (collect_mod._record_damage(g / collect_mod.MOVED_ASIDE), _seal_readers(g))),
+    "unsealed_manifest": ("killed", lambda g, p: g / collect_mod.UNSEALED_MANIFEST,
+                          lambda g, p: {"moved_aside": [_MOVE]},
+                          lambda d: [(), ("moved_aside",), ("moved_aside", 0), ("moved_aside", 0, "moved_to")],
+                          lambda g, p, real: _seal_readers(g)),
+    "aside_note": ("killed", lambda g, p: g.with_name(_ASIDE) / collect_mod.ASIDE_NOTE,
+                   lambda g, p: {"reason": "r", "utc": "u"}, lambda d: [(), ("reason",), ("utc",)],
+                   lambda g, p, real: _seal_readers(g)),
+}
+# JSON-lines records: one line, substituted the same way
+_FUZZED_LINES: dict[str, tuple[str, Callable[[Path, Path], Path], Any, list[tuple[Any, ...]]]] = {
+    "games_tail_line": ("finished", lambda g, p: p / collect_mod.GAMES, {"game_id": 999999, "rows": 0},
+                        [(), ("rows",)]),
+    "journal_line": ("killed", lambda g, p: p / collect_mod.JOURNAL, [{"i": 0, "p": 0, "m": 1}],
+                     [(), (0,), (0, "i"), (0, "p"), (0, "m")]),
+}
+
+
+def _inventory_ids(root: Path) -> dict[str, tuple[bool, int, int]]:
+    return {str(p.relative_to(root)): (p.is_dir(), (st := p.stat()).st_size, st.st_ino) for p in sorted(root.rglob("*"))}
+
+
+@pytest.mark.parametrize("record", sorted([*_FUZZED, *_FUZZED_LINES]))
+def test_no_record_kind_escapes_the_rule(record: str, killed_run: Path, finished_run: Path) -> None:
+    """Each JSON kind at the top level and at each dereferenced field of each record file the resume or the seal
+    reads gives damage, a refusal, or a value its consumer can use -- never an escaped exception, never a deletion
+    (#1883's review: a list ``moved_to`` crashed the seal on every rerun; a wrong-kind plan ``settings`` crashed
+    the draw-rule check). Runs in place on the shared runs, restoring the record after each case."""
+    from chess_anti_engine.simple_rl.common import sha256_file
+
+    lines = record in _FUZZED_LINES
+    run_name, file_of, base_of, fields_of, readers = (
+        (_FUZZED_LINES[record][0], _FUZZED_LINES[record][1], None, lambda _d: [], lambda _g, _p, _r: None)
+        if lines else _FUZZED[record])
+    run = finished_run if run_name == "finished" else killed_run
+    gen = run / "gen_0001" / "collect"
+    proc = gen / "procs" / "00"
+    path = file_of(gen, proc)
+    path.parent.mkdir(exist_ok=True)
+    made_dir = record == "aside_note"
+    done_path = proc / collect_mod.PROC_DONE
+    saved = {q: q.read_bytes() if q.exists() else None for q in (path, done_path)}
+    real_plan = json.loads((gen / collect_mod.PLAN).read_text())
+    if lines:
+        base, fields = _FUZZED_LINES[record][2], _FUZZED_LINES[record][3]
+    else:
+        base = base_of(gen, proc) if base_of else json.loads(path.read_text())
+        fields = fields_of(base)
+    before = _inventory_ids(run)
+    escapes = []
+    try:
+        for field in fields:
+            for kind, value in _KINDS.items():
+                doc = _substitute(base, field, value)
+                if lines:
+                    path.write_bytes((saved[path] or b"") + json.dumps(doc).encode() + b"\n")
+                    if record == "games_tail_line":  # done.json's digest covers the tail: only its parse objects
+                        done = json.loads(saved[done_path] or b"{}")
+                        done_path.write_text(json.dumps({**done, "games_sha256": sha256_file(path)}))
+                else:
+                    path.write_text(json.dumps(doc))
+                try:
+                    if record == "games_tail_line":
+                        state = collect_mod._proc_state(proc)
+                        if state[0] == "finished":
+                            _seal_tally_of(state[1])
+                    elif record == "journal_line":
+                        _resume_readers(gen, lambda: None)
+                    else:
+                        readers(gen, proc, real_plan)
+                except collect_mod.CollectUnreplayable:  # a refusal (CollectUnreadable is one too)
+                    pass
+                except Exception as exc:
+                    escapes.append(f"{record}{list(field)}={kind}: {type(exc).__name__}: {exc}")
+                for q, data in saved.items():
+                    if data is None:
+                        q.unlink(missing_ok=True)
+                    else:
+                        q.write_bytes(data)
+    finally:
+        for q, data in saved.items():
+            if data is None:
+                q.unlink(missing_ok=True)
+            else:
+                q.write_bytes(data)
+    assert _inventory_ids(run) == before  # no case deleted or replaced anything (a restore cannot undo that)
+    if made_dir:
+        path.parent.rmdir()
+    assert not escapes, f"{len(escapes)} escaped: " + "; ".join(escapes[:8])
+
+
+def test_a_list_moved_to_is_recorded_as_unreadable_and_the_collect_seals(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
+    """End to end (#1883's review, escape 1): a ``moved_to`` that is not a string is damage of a bookkeeping
+    record. At the seal -- after all play -- a refusal would block the seal on every rerun until a hand edit, so
+    it is the seal's documented handling instead: the record is listed as unreadable, the asides are still found
+    by the sweep, nothing is deleted and the finished process is kept."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    gen = proc.parent.parent
+    (gen / collect_mod.MOVED_ASIDE).write_text(json.dumps([{**_MOVE, "moved_to": ["not", "a", "name"]}]))
+    capsys.readouterr()
+    _, gen = _collect(tmp_path, "r")
+    out = capsys.readouterr().out
+    assert any("WARNING" in ln and collect_mod.MOVED_ASIDE in ln for ln in out.splitlines())  # before any play
+    assert "keeping finished collect process" in out
+    _same_games(gen, plain)
+    [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert moved["earlier_record_unreadable"] == collect_mod.MOVED_ASIDE
+    assert "moved_to" not in moved
+    assert json.loads((gen / collect_mod.MOVED_ASIDE).read_text())[0]["moved_to"] == ["not", "a", "name"]  # kept
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_an_unreadable_move_record_at_the_seal_says_the_play_happened(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
+    """``moved_aside.json`` readable before play but not at the seal (#1883's review, mutant Y2): the refusal
+    says the processes finished and the generation is not sealed, and the same command, once fixed, seals."""
+    proc = _killed(tmp_path, monkeypatch, finished=False)
+    gen = proc.parent.parent
+    record = gen / collect_mod.MOVED_ASIDE
+    record.write_text(json.dumps([_MOVE]))
+    real_merge = collect_mod._merge_procs
+
+    def merge_then_lose_access(gen_dir: Path, procs: int) -> int:
+        n = real_merge(gen_dir, procs)
+        record.chmod(0)
+        return n
+
+    with monkeypatch.context() as mp:
+        mp.setattr(collect_mod, "_merge_procs", merge_then_lose_access)
+        try:
+            with pytest.raises(collect_mod.CollectUnreadable) as refused:
+                _collect(tmp_path, "r")
+        finally:
+            record.chmod(0o644)
+    message = str(refused.value)
+    assert collect_mod.MOVED_ASIDE in message
+    assert "EACCES" in message
+    assert "NOT sealed" in message
+    assert "nothing was moved, deleted or replayed" not in message
+    assert not (gen / "manifest.json").exists()
+    capsys.readouterr()
+    _, gen = _collect(tmp_path, "r")
+    assert "keeping finished collect process" in capsys.readouterr().out
+    _same_games(gen, plain)
+    [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert moved == _MOVE
