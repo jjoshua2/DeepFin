@@ -22,6 +22,7 @@ import chess
 import pytest
 
 import chess_anti_engine.tablebase as tbmod
+from chess_anti_engine.position import from_fen
 from chess_anti_engine.tb import _tb_ext
 from chess_anti_engine.uci import tb_root
 from tests.test_tb_prober import _TABLES, needs_tables
@@ -37,15 +38,17 @@ def _no_c_tables_left_behind() -> Iterator[None]:
     tb_root.unload()
 
 
-def _both(path: str, fen: str) -> tuple[tuple[chess.Move, int], int]:
+def _both(path: str, fen: str) -> tuple[tuple[str, int], int]:
     """(C root_move, its root DTZ), checked equal to the python-chess reference."""
     board = chess.Board(fen)
     handle = tb_root.RootTablebase(tb_root.load(path), rule50=True)
-    got = handle.root_move(board)
-    picked = handle.select(board)
+    got = handle.root_move(from_fen(fen))
+    picked = handle.select(from_fen(fen))
     assert got is not None
     assert picked is not None
-    assert got == tbmod.try_tb_root_move(board, path, rule50=True), fen
+    want = tbmod.try_tb_root_move(board, path, rule50=True)
+    assert want is not None
+    assert got == (want[0].uci(), want[1]), fen
     return got, picked[1]
 
 
@@ -59,7 +62,7 @@ def test_the_root_reports_a_result_only_inside_the_edge(stm: str, edge: int) -> 
     The same move every time."""
     path = str(FIXTURE)
     sign = 1 if stm == "w" else -1
-    seen: dict[int, tuple[chess.Move, int]] = {}
+    seen: dict[int, tuple[str, int]] = {}
     for clock in (edge - 1, edge, edge + 1):
         (move, wdl), dtz = _both(path, _KRK.format(stm=stm, clock=clock))
         assert abs(dtz) + clock == 100 + clock - edge
@@ -80,11 +83,11 @@ def test_a_clock_0_root_at_dtz_100_is_reported_as_certain(
     move is the root's clock."""
     handle = tb_root.RootTablebase(tb_root.load(str(FIXTURE)), rule50=True)
     monkeypatch.setattr(
-        handle, "_dtz_by_move", lambda board: {m.uci(): dtz for m in board.legal_moves})
+        handle, "_dtz_by_move", lambda root: dict.fromkeys(root.legal_moves(), dtz))
     sign = 1 if dtz > 0 else -1
     stm = "w" if dtz > 0 else "b"
-    at_0 = handle.root_move(chess.Board(f"8/8/k7/8/8/8/8/4K2R {stm} - - 0 40"))
-    at_1 = handle.root_move(chess.Board(f"8/8/k7/8/8/8/8/4K2R {stm} - - 1 40"))
+    at_0 = handle.root_move(from_fen(f"8/8/k7/8/8/8/8/4K2R {stm} - - 0 40"))
+    at_1 = handle.root_move(from_fen(f"8/8/k7/8/8/8/8/4K2R {stm} - - 1 40"))
     assert at_0 is not None
     assert at_1 is not None
     assert at_0[1] == 2 * sign
@@ -101,12 +104,12 @@ def test_a_losing_c_root_on_the_edge_is_also_decided_by_its_own_dtz(
     (5 + 94 = 99), and nothing when it does not or no table covers it."""
     handle = tb_root.RootTablebase(tb_root.load(str(FIXTURE)), rule50=True)
     monkeypatch.setattr(
-        handle, "_dtz_by_move", lambda board: {m.uci(): -6 for m in board.legal_moves})
-    monkeypatch.setattr(handle, "_root_dtz", lambda board: root_dtz)
+        handle, "_dtz_by_move", lambda root: dict.fromkeys(root.legal_moves(), -6))
+    monkeypatch.setattr(handle, "_root_dtz", lambda root: root_dtz)
     board = chess.Board("8/8/k7/8/8/8/8/4K2R b - - 94 40")
-    got = handle.root_move(board)
+    got = handle.root_move(from_fen(board.fen()))
     assert got is not None
-    assert got == (next(iter(board.legal_moves)), wdl)
+    assert got == (next(iter(board.legal_moves)).uci(), wdl)
 
 
 def test_a_winning_c_root_on_the_edge_does_not_read_its_own_dtz(
@@ -117,13 +120,13 @@ def test_a_winning_c_root_on_the_edge_does_not_read_its_own_dtz(
     stored 1 there would satisfy the leaf rule (1 + 98 = 99)."""
     handle = tb_root.RootTablebase(tb_root.load(str(FIXTURE)), rule50=True)
     monkeypatch.setattr(
-        handle, "_dtz_by_move", lambda board: {m.uci(): 2 for m in board.legal_moves})
+        handle, "_dtz_by_move", lambda root: dict.fromkeys(root.legal_moves(), 2))
 
-    def no_probe(_board: chess.Board) -> int | None:
+    def no_probe(_root: object) -> int | None:
         raise AssertionError("a win reads only the chosen move's DTZ")
 
     monkeypatch.setattr(handle, "_root_dtz", no_probe)
-    got = handle.root_move(chess.Board("8/8/k7/8/8/8/8/4K2R w - - 98 40"))
+    got = handle.root_move(from_fen("8/8/k7/8/8/8/8/4K2R w - - 98 40"))
     assert got is not None
     assert got[1] == 1
 
@@ -147,7 +150,7 @@ def test_a_reviewed_losing_root_matches_the_leaf_rule(fen: str) -> None:
     if own is None:
         pytest.skip(f"no DTZ table for {fen} in {_TABLES}")
     assert own == -1
-    seen: dict[int, tuple[chess.Move, int]] = {}
+    seen: dict[int, tuple[str, int]] = {}
     for clock in (96, 97, 98, 99):
         (move, wdl), dtz = _both(_TABLES, fen.format(clock=clock))
         leaf = tbmod.rule50_leaf_status(-2, clock, dtz=lambda: own)
@@ -173,6 +176,6 @@ def test_the_reviewed_root_is_not_reported_as_a_win() -> None:
     if _tb_ext.probe_dtz_fen("8/8/8/5K2/1nR4k/8/8/8 b - - 0 1") is None:
         pytest.skip(f"no KRvKN DTZ table in {_TABLES}")
     (move, wdl), dtz = _both(_TABLES, fen.format(clock=98))
-    assert (move.uci(), dtz, wdl) == ("c1c4", 2, 1)
+    assert (move, dtz, wdl) == ("c1c4", 2, 1)
     (move, wdl), _ = _both(_TABLES, fen.format(clock=97))
-    assert (move.uci(), wdl) == ("c1c4", 2)
+    assert (move, wdl) == ("c1c4", 2)

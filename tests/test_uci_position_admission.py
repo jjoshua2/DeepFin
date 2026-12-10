@@ -13,8 +13,10 @@ python-chess is the test oracle only. Two nets:
   from varied starts, sent the way a GUI sends them (each `position` extends
   the last, with takebacks and king-takes-rook castling mixed in), through the
   real handler; after every command the engine's root -- both FEN modes,
-  clocks, repetition count, legal-move set, the python-chess projection and
-  the moves handed to the tree -- equals python-chess's for the same command.
+  clocks, repetition count, legal-move set, the position replayed as a
+  python-chess board (`board_of`; the engine keeps no projection since #1831
+  slice 8) and the moves handed to the tree -- equals python-chess's for the
+  same command.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ import pytest
 from chess_anti_engine.position import Position, Status
 from chess_anti_engine.uci.engine import Engine, _status_names, _ValidatedPosition
 from chess_anti_engine.uci.protocol import CmdPosition, parse_command
+from tests.position_as_board import board_of
 
 _GOLDEN = json.loads(
     (Path(__file__).parent / "fixtures" / "uci_admission_before_slice2.json").read_text(),
@@ -94,8 +97,8 @@ def _outcome(line: str) -> dict[str, object]:
         return {"line": line, "accepted": False, "message": v, "root_fen": None, "notes": [],
                 "tolerated": False, "fen": None, "fen_raw": None, "parsed": []}
     return {"line": line, "accepted": True, "message": None, "root_fen": v.root_fen,
-            "notes": list(v.notes), "tolerated": v.tolerated, "fen": v.board.fen(),
-            "fen_raw": v.board.fen(en_passant="fen"), "parsed": [m.uci() for m in v.parsed]}
+            "notes": list(v.notes), "tolerated": v.tolerated, "fen": v.position.fen(),
+            "fen_raw": v.position.fen(en_passant="fen"), "parsed": list(v.parsed)}
 
 
 def _fen_of(line: str) -> str | None:
@@ -176,9 +179,9 @@ def test_king_takes_rook_castling_is_played_as_the_two_square_move(fen: str, sen
     assert engine._position_error is None
     assert engine._position.move_history() == [played]
     assert engine._position.fen(en_passant="fen") == board.fen(en_passant="fen")
-    assert engine._board.fen(en_passant="fen") == board.fen(en_passant="fen")
-    assert [m.uci() for m in engine._board.move_stack] == [played]
-    assert engine._pending_moves == [chess.Move.from_uci(played)]
+    assert board_of(engine._position).fen(en_passant="fen") == board.fen(en_passant="fen")
+    assert [m.uci() for m in board_of(engine._position).move_stack] == [played]
+    assert engine._pending_moves == [played]
 
 
 @pytest.mark.parametrize(("fen", "sent"), [
@@ -204,7 +207,7 @@ def test_a_fen_python_chess_read_loosely_is_refused_visibly_and_nothing_replaces
     chess.Board(fen)  # python-chess accepted it
     engine = Engine(worker=MagicMock())
     engine._handle_position(_cmd("position startpos moves e2e4"))
-    before = (engine._position.fen(en_passant="fen"), engine._board.fen(), list(engine._pending_moves))
+    before = (engine._position.fen(en_passant="fen"), board_of(engine._position).fen(), list(engine._pending_moves))
     capsys.readouterr()
     engine._handle_position(CmdPosition(fen=fen, moves=()))
     out = capsys.readouterr().out
@@ -212,7 +215,7 @@ def test_a_fen_python_chess_read_loosely_is_refused_visibly_and_nothing_replaces
     assert _REFUSED_BY_DESIGN[fen] in out
     assert "keeping the previous position" in out
     assert engine._position_error is not None
-    after = (engine._position.fen(en_passant="fen"), engine._board.fen(), list(engine._pending_moves))
+    after = (engine._position.fen(en_passant="fen"), board_of(engine._position).fen(), list(engine._pending_moves))
     assert after == before
 
 
@@ -286,11 +289,11 @@ def _assert_root_matches(engine: Engine, oracle: chess.Board, sent: list[str]) -
               for m, oracle_is_castle in zip(sent, _castles(oracle), strict=True)]
     assert pos.move_history() == played, where
     # The projection the unconverted consumers read, and the tree's moves.
-    assert engine._board.fen() == oracle.fen(), where
-    assert engine._board.fen(en_passant="fen") == oracle.fen(en_passant="fen"), where
-    assert [m.uci() for m in engine._board.move_stack] == played, where
-    assert [m.uci() for m in engine._pending_moves] == played, where
-    assert engine._board.can_claim_threefold_repetition() == oracle.can_claim_threefold_repetition(), where
+    assert board_of(engine._position).fen() == oracle.fen(), where
+    assert board_of(engine._position).fen(en_passant="fen") == oracle.fen(en_passant="fen"), where
+    assert [m.uci() for m in board_of(engine._position).move_stack] == played, where
+    assert list(engine._pending_moves) == played, where
+    assert board_of(engine._position).can_claim_threefold_repetition() == oracle.can_claim_threefold_repetition(), where
 
 
 def _castles(board: chess.Board) -> list[bool]:
@@ -332,23 +335,24 @@ def test_engine_root_equals_python_chess_after_every_position(start_index: int) 
 
 
 def test_a_rejected_extension_leaves_the_cached_prefix_as_it_was() -> None:
-    """The prefix path pushes onto the cached projection rather than copying
-    it: a rejected extension pops its moves back, and a prefix an accepted
-    extension already took over falls back to the full path."""
+    """The prefix path plays the new moves on a copy of the cached position
+    (#1831 slice 8: no projection to push onto and pop back): a rejected
+    extension leaves the prefix as it was, and so does an accepted one."""
     first = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5"))
     assert isinstance(first, _ValidatedPosition)
     bad = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5 g1f3 b8c6 e1e3"), prefix=first)
     assert isinstance(bad, str)
-    assert [m.uci() for m in first.board.move_stack] == ["e2e4", "e7e5"]
+    assert first.position.move_history() == ["e2e4", "e7e5"]
     for line in ("position startpos moves e2e4 e7e5 g1f3",
-                 "position startpos moves e2e4 e7e5 d2d4"):  # second: `first` was taken over
+                 "position startpos moves e2e4 e7e5 d2d4"):
         again = Engine._validate_position(_cmd(line), prefix=first)
         full = Engine._validate_position(_cmd(line))
         assert isinstance(again, _ValidatedPosition)
         assert isinstance(full, _ValidatedPosition)
-        assert again.board.fen() == full.board.fen()
-        assert [m.uci() for m in again.board.move_stack] == [m.uci() for m in full.board.move_stack]
+        assert again.position.fen() == full.position.fen()
+        assert again.parsed == full.parsed
         assert again.position.move_history() == full.position.move_history()
+        assert first.position.move_history() == ["e2e4", "e7e5"]
 
 
 # ── refusals always set the position error ─────────────────────────────────
@@ -437,12 +441,9 @@ def test_admission_answers_garbage_with_a_refusal_never_an_exception() -> None:
                 refused += 1
             else:
                 accepted += 1
-                assert v.board.fen() == v.position.fen(), cmd
-        assert [m.uci() for m in prefix.board.move_stack] == ["e2e4", "e7e5"] or len(
-            prefix.board.move_stack) > 2  # popped back, or taken over by an accepted extension
-        if len(prefix.board.move_stack) != len(prefix.moves):
-            prefix = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5"))
-            assert isinstance(prefix, _ValidatedPosition)
+                assert list(v.parsed) == v.position.move_history(), cmd
+        # The prefix is never pushed: an extension plays on a copy of it.
+        assert prefix.position.move_history() == ["e2e4", "e7e5"]
     assert accepted > 300, accepted
     assert refused > 1500, refused
 
@@ -482,25 +483,12 @@ def test_an_exception_during_an_extension_is_refused_and_leaves_the_pair_consist
     assert "injected" in str(records[0].exc_info[1])
     last = engine._last_validated
     assert last is not None
-    assert [m.uci() for m in last.board.move_stack] == ["e2e4", "e7e5"]
+    assert last.position.move_history() == ["e2e4", "e7e5"]
     engine._handle_position(_cmd("position startpos moves e2e4 e7e5"))
     assert engine._position_error is None
     assert engine._position.move_history() == ["e2e4", "e7e5"]
-    assert [m.uci() for m in engine._board.move_stack] == ["e2e4", "e7e5"]
-    assert [m.uci() for m in engine._pending_moves] == ["e2e4", "e7e5"]
-
-
-def test_an_identical_command_never_hands_out_a_projection_ahead_of_its_position() -> None:
-    """Defence in depth: a cached prefix whose projection holds more moves
-    than it validated is not returned for an identical command."""
-    first = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5"))
-    assert isinstance(first, _ValidatedPosition)
-    first.board.push(chess.Move.from_uci("g1f3"))  # as if an extension had raised mid-way
-    again = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5"), prefix=first)
-    assert isinstance(again, _ValidatedPosition)
-    assert again is not first
-    assert [m.uci() for m in again.board.move_stack] == ["e2e4", "e7e5"]
-    assert again.position.move_history() == ["e2e4", "e7e5"]
+    assert [m.uci() for m in board_of(engine._position).move_stack] == ["e2e4", "e7e5"]
+    assert list(engine._pending_moves) == ["e2e4", "e7e5"]
 
 
 # ── Shredder castling letters ──────────────────────────────────────────────

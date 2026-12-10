@@ -488,29 +488,35 @@ def test_quit_while_a_helper_sits_in_a_slow_probe_exits_within_the_bound(tmp_pat
 
 
 def test_the_helper_probes_its_own_board_copy(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A probe pushes and pops moves on its board (the claim checks) and may
-    still be doing so after the search gave up on it; the search's board is
-    never that board, and the copy keeps the move stack (threefold rules)."""
+    """A probe reads its positions (a `Position` fills its move tables
+    lazily) and may still be doing so after the search gave up on it; the
+    search's root is never one of them, and the tables' copy keeps the
+    history since the last zeroing move (threefold rules), the root's copy
+    the whole game (#1831 slice 8)."""
     import chess_anti_engine.uci.search as search_module
 
-    seen: list[chess.Board] = []
+    seen: list[tuple[Position, Position]] = []
     real = search_module._try_tb_root_bestmove
 
-    def recording(board: chess.Board, *a: Any, **k: Any) -> Any:
-        seen.append(board)
-        return real(board, *a, **k)
+    def recording(tables: Position, root: Position, *a: Any, **k: Any) -> Any:
+        seen.append((tables, root))
+        return real(tables, root, *a, **k)
 
     monkeypatch.setattr(search_module, "_try_tb_root_bestmove", recording)
     engine, worker = _engine()
     try:
         board = chess.Board("8/8/8/4k3/8/8/8/KR6 w - - 0 1")
-        board.push_uci("b1b2")
-        board.push_uci("e5e6")
-        assert worker._try_tb_shortcut(_as_position(board), Deadline(10_000), None, include_ponder=False,
+        for uci in ("b1b2", "e5e6", "b2b6", "e6e5", "b6b5", "e5e4"):
+            board.push_uci(uci)
+        root = _as_position(board)
+        assert worker._try_tb_shortcut(root, Deadline(10_000), None, include_ponder=False,
                                        stop_event=threading.Event()) is not None
         assert len(seen) == 1
-        assert seen[0] is not board
-        assert seen[0].move_stack == board.move_stack
+        tables, probed_root = seen[0]
+        assert tables is not root
+        assert probed_root is not root
+        assert tables.move_history() == root.move_history() == [m.uci() for m in board.move_stack]
+        assert probed_root.move_history() == root.move_history()
     finally:
         engine.close()
 
@@ -1247,7 +1253,7 @@ def _blocking_status(monkeypatch: pytest.MonkeyPatch, child_fen: str) -> tuple[t
     reached, release = threading.Event(), threading.Event()
     real_status = tb_screen.TbScreen._status
 
-    def status(self: Any, board: chess.Board) -> int | None:
+    def status(self: Any, board: Position) -> int | None:
         result = real_status(self, board)
         if board.fen() == child_fen:
             reached.set()
@@ -1441,7 +1447,7 @@ def test_a_screen_that_has_shown_nothing_changes_no_answer_and_adds_no_wait(held
     reached, release = threading.Event(), threading.Event()
     real_status = tb_screen.TbScreen._status
 
-    def status(self: Any, b: chess.Board) -> int | None:
+    def status(self: Any, b: Position) -> int | None:
         reached.set()
         release.wait(10)
         return real_status(self, b)
@@ -1476,8 +1482,8 @@ def test_restrict_keeps_the_unknown_moves_while_only_refutations_are_known() -> 
     nothing is withheld; another root: nothing applies."""
     from chess_anti_engine.uci.tb_screen import TbScreen
 
-    board = chess.Board(_HANG)
-    legal = [m.uci() for m in board.legal_moves]
+    board = _as_position(chess.Board(_HANG))
+    legal = board.legal_moves()
     screen = TbScreen(board, SimpleNamespace())  # pyright: ignore[reportArgumentType]  # never started
     screen.refuted = set(_HANGS)
     assert screen.restrict(board, legal) == ([m for m in legal if m not in _HANGS], "unrefuted")
@@ -1491,11 +1497,11 @@ def test_restrict_keeps_the_unknown_moves_while_only_refutations_are_known() -> 
     for uci in ("a1a2", "d4d3", "a2a1", "d3d4"):
         line_b.push_uci(uci)
     assert line_a.fen() == line_b.fen()  # the same FEN, another history
-    keyed = TbScreen(line_a, SimpleNamespace())  # pyright: ignore[reportArgumentType]
+    keyed = TbScreen(_as_position(line_a), SimpleNamespace())  # pyright: ignore[reportArgumentType]
     keyed.refuted = set(_HANGS)
-    assert keyed.restrict(line_a, legal)[1] == "unrefuted"
-    assert keyed.restrict(line_b, legal) == (legal, "none")
-    assert not keyed.refutes(line_b, "c1c3")
+    assert keyed.restrict(_as_position(line_a), legal)[1] == "unrefuted"
+    assert keyed.restrict(_as_position(line_b), legal) == (legal, "none")
+    assert not keyed.refutes(_as_position(line_b), "c1c3")
 
 
 def test_the_one_call_refuted_set_is_keyed_on_the_root_and_its_history(held) -> None:
@@ -1542,7 +1548,7 @@ def test_behind_another_roots_pending_probe_the_screen_still_runs(held) -> None:
         assert short is None
         screen = worker._tb_screen
         assert screen is not None
-        assert screen.matches(chess.Board(_HANG))
+        assert screen.matches(_as_position(chess.Board(_HANG)))
         assert screen.done.wait(5)
         assert held.entered == [_KQK]  # no second root probe
     finally:

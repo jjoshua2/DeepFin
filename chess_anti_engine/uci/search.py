@@ -16,9 +16,8 @@ import threading
 from dataclasses import dataclass
 import collections
 from collections.abc import Callable, Sequence
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
-import chess
 import numpy as np
 
 from chess_anti_engine.async_safety import note_cleanup
@@ -74,7 +73,6 @@ from .device_guard import (
     find_degrade_source,
     idle_survivor_threshold_s,
 )
-from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.position import (
     IllegalMoveError, MalformedMoveError, Position, PositionError, from_fen, startpos,
 )
@@ -89,6 +87,8 @@ from .tb_root import (
     RootTablebase,
     RootTablebaseError,
     collecting_root_probe_stats,
+    men as _men,  # the engine's one piece count
+    tables_root,
 )
 from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline, unmeasured_min_chunk_ms
 from . import wedge
@@ -97,6 +97,11 @@ import logging as _logging
 import time
 
 _log = _logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    # Only the shim's annotation names python-chess (#1831 slice 8): the
+    # search imports none of it to answer a root.
+    import chess
 
 
 _ADVANCE_ROOT_MISMATCH_WARNED = [False]
@@ -134,32 +139,6 @@ def _as_position(root: Position | chess.Board) -> Position:
     for move in root.move_stack:
         position.push(move.uci())
     return position
-
-
-def _pychess_board(root: Position) -> chess.Board:
-    """``root`` as a python-chess board for the root tablebase and its give-up
-    screen (`tb_root`, `tb_screen`, which slice 8 of #1831 moves onto
-    `Position`), with the history they read: the moves since the last zeroing
-    one, from that position's FEN. Their repetition walks (python-chess
-    ``is_repetition``) stop at an irreversible move, and every zeroing move is
-    one, so the moves before it change no answer; their keys (`screen_key`)
-    are only ever compared with keys of boards built here. Built only for a
-    root those tables could answer (`SearchWorker._try_tb_shortcut`)."""
-    moves = root.move_history()
-    tail = moves[max(0, len(moves) - root.halfmove_clock):] if root.halfmove_clock else []
-    start = root.copy()
-    for _ in tail:
-        start.pop()
-    board = chess.Board(start.fen(en_passant="fen"))
-    for uci in tail:
-        board.push(chess.Move.from_uci(uci))
-    return board
-
-
-def _men(root: Position) -> int:
-    """Pieces on the board, kings included."""
-    cb = root.cboard()
-    return int(cb.occ_white | cb.occ_black).bit_count()
 
 
 def _legal_uci(root: Position, action: int) -> str | None:
@@ -1006,6 +985,10 @@ class SearchWorker:
   # Every screen started and maybe not yet ended: a cancelled one still
   # finishes its current look-up in C (`quiesce_tb_screens`).
         self._tb_screens_started: list[TbScreen] = []
+        # Failures of this engine's screens, by kind (`_tb_screen_problem`):
+        # each kind is logged with its traceback the first time only.
+        self._tb_screen_problems: dict[str, int] = {}
+        self._tb_screen_problem_lock = threading.Lock()
         # Bumped whenever what a root probe would answer may change (a table
         # consumer installed, replaced or cleared: `SyzygyPath`,
         # `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; part of the
@@ -3144,23 +3127,23 @@ class SearchWorker:
         key = _tb_root_key(root, allowed_root_indices, include_ponder, self._tb_epoch) if bounded else None
         previous = self._tb_inflight if bounded else None
         men = _men(root)
-        # The tables' python-chess side (slice 8 moves it onto `Position`)
-        # reads a board: built only for a root within the tables' men, the
+        # The tables get the root with the history they can read
+        # (`tables_root`): built only for a root within the tables' men, the
         # first check of `RootTablebase.move_dtz`, which answers None above it
         # without probing (so no line, no screen, as before).
-        board = _pychess_board(root) if men <= tb_root.tables.largest else None
+        tables = tables_root(root) if men <= tb_root.tables.largest else None
         if bounded:
             # Only this root's own probe may ever be adopted or reused.
             self._tb_inflight = previous if previous is not None and previous.key == key else None
             screen = self._tb_screen
-            if screen is not None and (board is None or not screen.matches(board)):
+            if screen is not None and (tables is None or not screen.matches(tables)):
                 screen.cancel()  # another root: its helper ends after its current look-up
                 self._tb_screen = None
-        if board is None or (bounded and not tb_root.could_answer(board)):
+        if tables is None or (bounded and not tb_root.could_answer(tables)):
             return None  # never sent to C: no helper, no line
         # The helper thread gets its own copies (a `Position` fills its tables
-        # lazily; python-chess boards are not thread-safe either).
-        probe_board = board.copy() if bounded else board
+        # lazily, so no two threads may read one).
+        probe_tables = tables.copy() if bounded else tables
         probe_root = root.copy() if bounded else root
         # The record a give-up leaves behind (bounded only). Whichever of the
         # helper and the caller comes second under its lock carries the C
@@ -3174,7 +3157,7 @@ class SearchWorker:
             result: SearchResult | None = None
             with collect as pstats:
                 try:
-                    result = _try_tb_root_bestmove(probe_board, probe_root, tb_root,
+                    result = _try_tb_root_bestmove(probe_tables, probe_root, tb_root,
                                                    include_ponder=include_ponder, allowed=allowed)
                     return result, pstats
                 finally:
@@ -3250,7 +3233,7 @@ class SearchWorker:
                     # No table answer for this go: the give-up screen (#1795)
                     # for the unsearched answers. It takes no root mutex, so
                     # it also runs behind another root's pending probe.
-                    self._start_tb_screen(board, tb_root)
+                    self._start_tb_screen(tables, tb_root)
                 if stats is None and not gave_up and outcome not in ("reused", "none"):
                     # The probe raised (its numbers never came back as a value),
                     # on this thread or a helper that has returned.
@@ -3282,15 +3265,19 @@ class SearchWorker:
         self._emit_tb_answer_info(info_cb, root, short, deadline, allowed_root_indices)
         return short
 
-    def _start_tb_screen(self, board: chess.Board, tb_root: RootTablebase) -> None:
-        """Start this root's give-up screen (`tb_screen`, #1795) unless one
-        for it is already running or done. Never raises: the screen is a
-        safety net for the unsearched answers, not part of the search."""
+    def _start_tb_screen(self, tables: Position, tb_root: RootTablebase) -> None:
+        """Start the give-up screen (`tb_screen`, #1795) of ``tables`` (the
+        root as `tables_root` builds it; the screen takes its own copy)
+        unless one for it is already running or done. Never raises: the
+        screen is a safety net for the unsearched answers, not part of the
+        search."""
         screen = self._tb_screen
-        if screen is not None and screen.matches(board):
+        if screen is not None and screen.matches(tables):
             return
         try:
-            self._tb_screen = TbScreen(board, tb_root, self._prior_order).start()
+            self._tb_screen = TbScreen(
+                tables, tb_root, self._prior_order, self._tb_screen_problem,
+            ).start()
             self._tb_screens_started = [
                 s for s in self._tb_screens_started if not s.done.is_set()
             ] + [self._tb_screen]
@@ -3298,47 +3285,79 @@ class SearchWorker:
             _log.debug("tablebase screen not started", exc_info=True)
             self._tb_screen = None
 
-    def _prior_order(self, board: chess.Board, moves: Sequence[chess.Move]) -> list[chess.Move] | None:
-        """``moves`` by the cached root prior, best first, or None before the
-        root eval of ``board`` is cached (the screen asks again later)."""
-        logits = self._root_pol_logits
-        if logits is None or self._root_pol_key != board.fen():
-            return None
-        row = np.asarray(
-            _policy_logits_to_full(np.asarray(logits, dtype=np.float32), cfg=self._cfg),
-            dtype=np.float32,
-        ).reshape(-1)
+    def _tb_screen_problem(self, kind: str, exc: BaseException) -> None:
+        """A give-up screen's failure (`TbScreen`): ``order`` -- the prior
+        order raised a data error and the screen went on in generation order
+        -- or ``failed`` -- anything else, which ended the screen. Counted per
+        engine (`tb_screen_problems`) and logged with its traceback the first
+        time each kind happens in this engine, never again: a malformed prior
+        repeats on every screened move and every give-up. Runs on the
+        screen's helper thread."""
+        problems = getattr(self, "_tb_screen_problems", None)
+        lock = getattr(self, "_tb_screen_problem_lock", None)
+        if problems is None or lock is None:  # a bare worker built without __init__
+            problems, lock = self._tb_screen_problems, self._tb_screen_problem_lock = {}, threading.Lock()
+        with lock:
+            seen = problems.get(kind, 0)
+            problems[kind] = seen + 1
+        if not seen:
+            _log.warning(
+                "tablebase give-up screen: %s (%s: %s); logged once per engine. Every "
+                "occurrence is counted: `debug on` shows engine_order_errors= / "
+                "engine_screen_failures= on the tb_screen line beside each unsearched answer",
+                "the prior order raised, so it screened in generation order" if kind == "order"
+                else "it failed and stopped", type(exc).__name__, exc, exc_info=exc,
+            )
 
-        def prior(move: chess.Move) -> float:
-            idx = int(move_to_index(move, board))
+    def tb_screen_problems(self) -> dict[str, int]:
+        """How often this engine's give-up screens failed, by kind
+        (`_tb_screen_problem`)."""
+        with self._tb_screen_problem_lock:
+            return dict(self._tb_screen_problems)
+
+    def _prior_order(self, root: Position, moves: Sequence[str]) -> list[str] | None:
+        """``moves`` (UCI) by the cached root prior, best first (ties keep
+        their order), or None before the root eval of ``root`` is cached
+        (the screen asks again later). Runs on the screen's helper, on its
+        own copy of the root."""
+        logits = self._root_pol_logits
+        if logits is None or self._root_pol_key != root.fen():
+            return None
+        # A row that cannot give an order raises ValueError (`ORDER_DATA_ERRORS`),
+        # so the screen counts it instead of reading a silent generation order
+        # (#1884 review): not numbers (numpy's TypeError, converted here and
+        # only here -- a TypeError anywhere else is a programming error), not
+        # exactly one position's row, or any NaN (NaN keys sort arbitrarily).
+        try:
+            raw = np.asarray(logits, dtype=np.float32)
+        except TypeError as exc:
+            raise ValueError(f"the cached root prior is not numeric ({exc})") from exc
+        full = np.asarray(_policy_logits_to_full(raw, cfg=self._cfg), dtype=np.float32)
+        if full.ndim != 2 or full.shape[0] != 1:
+            raise ValueError(f"the cached root prior is not one position's row: shape {full.shape}")
+        row = full.reshape(-1)
+        if np.isnan(row).any():
+            raise ValueError("the cached root prior holds NaN: it orders nothing")
+
+        def prior(move: str) -> float:
+            idx = root.parse_uci(move)
             return float(row[idx]) if 0 <= idx < row.size else -np.inf
 
         return sorted(moves, key=prior, reverse=True)
 
-    def _screen_board(self, root: Position) -> tuple[TbScreen, chess.Board] | None:
-        """The give-up screen with ``root`` as the python-chess board its
-        readers take (`_pychess_board`; slice 8 moves `tb_screen` onto
-        `Position`), or None without a screen. A screen exists only for a
-        root within the tables' men, so no board is built for any other root
-        while none runs."""
-        screen = self._tb_screen
-        if screen is None:
-            return None
-        return screen, _pychess_board(root)
-
     def tb_screen_refutes(self, root: Position | chess.Board, move: str) -> bool:
         """True when the give-up screen of ``root`` has shown ``move`` to
         drop the root's tablebase class (`TbScreen.refutes`)."""
-        held = self._screen_board(_as_position(root))
-        return held is not None and held[0].refutes(held[1], move)
+        screen = self._tb_screen
+        return screen is not None and screen.refutes(_as_position(root), move)
 
     def tb_screen_refuted(self, root: Position | chess.Board) -> frozenset[str]:
         """Every move the give-up screen of ``root`` has shown to drop its
         tablebase class, in one call (`TbScreen.refuted_moves`): empty with
         no screen of ``root``. The unsearched tiers ask once per answer, not
         once per legal move."""
-        held = self._screen_board(_as_position(root))
-        return frozenset() if held is None else held[0].refuted_moves(held[1])
+        screen = self._tb_screen
+        return frozenset() if screen is None else screen.refuted_moves(_as_position(root))
 
     def tb_screen_bestmove(
         self, root: Position | chess.Board, *, searchmoves: tuple[str, ...] = (),
@@ -3350,22 +3369,26 @@ class SearchWorker:
         the list it is handed: ``root``'s legal moves in `Position`'s action
         order."""
         root = _as_position(root)
-        held = self._screen_board(root)
-        if held is None or not held[0].matches(held[1]):
+        screen = self._tb_screen
+        if screen is None or not screen.matches(root):
             return None
         allowed = _allowed_root_indices(root, searchmoves)
         legal = [uci for uci, action in zip(root.legal_moves(), root.legal_actions(), strict=True)
                  if allowed is None or action in allowed]
-        kept, why = held[0].restrict(held[1], legal)
+        kept, why = screen.restrict(root, legal)
         return kept[0] if why == "keeping" else None
 
     def tb_screen_note(self, root: Position | chess.Board) -> str | None:
         """The screen's state for a `debug on` line, or None (no screen of
         ``root``)."""
-        held = self._screen_board(_as_position(root))
-        if held is None or not held[0].matches(held[1]):
+        screen = self._tb_screen
+        if screen is None or not screen.matches(_as_position(root)):
             return None
-        return held[0].describe()
+        # The engine-wide counts (`tb_screen_problems`) -- what the once-only
+        # WARNING points the operator to -- beside this screen's own state.
+        problems = self.tb_screen_problems()
+        return (f"{screen.describe()} engine_order_errors={problems.get('order', 0)} "
+                f"engine_screen_failures={problems.get('failed', 0)}")
 
     def _emit_tb_answer_info(
         self, info_cb: InfoCallback | None, root: Position, short: SearchResult,
@@ -3703,12 +3726,12 @@ class SearchWorker:
         its keeping moves when it knows one, else every move it has not
         refuted; unchanged without a screen of ``root``, or when it has
         refuted every allowed move (`TbScreen.restrict`)."""
-        held = self._screen_board(root)
-        if held is None or not held[0].matches(held[1]):
+        screen = self._tb_screen
+        if screen is None or not screen.matches(root):
             return allowed
         by_uci = dict(zip(root.legal_moves(), root.legal_actions(), strict=True))
         legal = [uci for uci, action in by_uci.items() if allowed is None or action in allowed]
-        kept, why = held[0].restrict(held[1], legal)
+        kept, why = screen.restrict(root, legal)
         if why == "none":
             return allowed
         return {by_uci[u] for u in kept}
@@ -7112,20 +7135,21 @@ def _tb_shortcut_debug_line(
 
 
 def _try_tb_root_bestmove(
-    board: chess.Board, root: Position, tb_root: RootTablebase, *, include_ponder: bool,
+    tables: Position, root: Position, tb_root: RootTablebase, *, include_ponder: bool,
     allowed: frozenset[str] | None = None,
 ) -> SearchResult | None:
     """Return a SearchResult built from the TB's DTZ-optimal move at root,
     or None if the position isn't TB-eligible (or the probe fails).
 
-    ``board`` is ``root`` as `_pychess_board` builds it for the tables (slice
-    8 moves them onto `Position`). The tables come from the C prober
+    ``tables`` is ``root`` as `tables_root` builds it (the history the
+    tables read); ``root`` keeps the game's, for the mate check. Both are
+    the caller's own (a helper's copies). The tables come from the C prober
     (``tb_root``); the move choice is ``tablebase.try_tb_root_move``'s.
     ``tb_root`` carries UCI ``Syzygy50MoveRule``; the engine builds it and the
     leaf probe from the same option, so the root shortcut and the leaves of
     one search follow one rule.
     """
-    answer = tb_root.root_move(board, allowed=allowed)
+    answer = tb_root.root_move(tables, allowed=allowed)
     if answer is None:
         return None
     best, wdl_val = answer
@@ -7144,21 +7168,21 @@ def _try_tb_root_bestmove(
     if include_ponder:
         # Ponder move: after our best, what's the opponent's DTZ-optimal reply?
         # One more C root probe.
-        board_after = board.copy(stack=False)
-        board_after.push(best)
-        ponder = tb_root.root_move(board_after)
-        ponder_uci = ponder[0].uci() if ponder is not None else None
+        after = tables.copy(history=False)
+        after.push(best)
+        ponder = tb_root.root_move(after)
+        ponder_uci = ponder[0] if ponder is not None else None
 
     return SearchResult(
-        bestmove_uci=best.uci(),
+        bestmove_uci=best,
         ponder_uci=ponder_uci,
         nodes=1,
-        pv=(best.uci(),),
+        pv=(best,),
         score_cp=score_cp,
         tbhits=1,
         # Syzygy has no mate distances; the board gives the exact distance-1
         # cases (being mated next move most of all) at no table cost.
-        score_mate=_board_move_mate(root, best.uci()),
+        score_mate=_board_move_mate(root, best),
     )
 
 

@@ -333,13 +333,14 @@ DTZ of every legal root move and then reproduces
 `tablebase.try_tb_root_move`'s choice (two differences, both "searched
 instead of answered", are listed after this list):
 
-- the claim rules of `_dtz_of_played_move` are applied from the python-chess
-  board on top of Fathom's numbers: a mating move is distance 1; a move into
-  stalemate, insufficient material, threefold repetition (from the board's move
-  stack, which Fathom never sees) or, with `Syzygy50MoveRule` on, a run-out
-  50-move counter is distance 0;
+- the claim rules of `_dtz_of_played_move` are applied from the engine's
+  `Position` on top of Fathom's numbers: a mating move is distance 1; a move
+  into stalemate, insufficient material, threefold repetition (from the
+  position's history since the last zeroing move, which Fathom never sees)
+  or, with `Syzygy50MoveRule` on, a run-out 50-move counter is distance 0;
 - moves are ranked with the repo's own `_rule50_dtz_key` / `_plain_dtz_key`
-  over python-chess's legal-move order, first best wins. Fathom's rank and
+  over python-chess's legal-move order (`legal_in_generation_order`, the
+  same order computed on `Position`), first best wins. Fathom's rank and
   score are not used at all, so the tie-break inside a bucket is the repo's
   (shortest win / longest loss, then move order), not Fathom's;
 - the reported WDL is `try_tb_root_move`'s (`_wdl_adjusted_for_rule50`), on
@@ -361,6 +362,37 @@ instead of answered", are listed after this list):
   same position (KRvKN `8/8/8/5K2/1nR4k/8/8/8 b - - 98`: the root stores -1,
   1 + 98 = 99, while every reply has DTZ -2 from the root). A win is decided
   by the chosen move alone. The move choice (`_rule50_dtz_key`) is unchanged.
+
+Every reader of `uci/tb_root.py` and of the give-up screen (`uci/tb_screen.py`)
+takes the engine's `Position` (#1831 slice 8); Fathom is handed its FEN, so
+no python-chess board is built to answer a root.
+`tests/test_uci_tables_on_position.py` compares the readers with their
+board-era code (`tests/_board_era_tables.py`) on a given table set. CI runs it
+on the 3-man fixture in the repository only (CI ships no other tables). The
+production pair is compared by hand, with `CAE_SYZYGY_PATH` naming both
+directories:
+
+```bash
+CAE_SYZYGY_PATH=<syzygy_3-4-5 dir>:<syzygy_6 dir> python -m pytest tests/test_uci_tables_on_position.py
+```
+
+That run adds a `[CAE_SYZYGY_PATH]` case and prints its coverage; so do the
+real-table files (`test_uci_tb_root_c`, `test_uci_tb_leaf_c`,
+`test_uci_tb_root_rule50_edge`, `test_uci_tb_leaf_rule50`,
+`test_uci_final_info_matches_bestmove`), which skip their real-table cases
+without tables.
+
+The give-up screen's prior order (`SearchWorker._prior_order`) is not
+trusted blindly. A cached prior row that cannot order the moves -- not numeric,
+not exactly one position's row, or holding NaN -- raises ValueError, the one
+data error (`tb_screen.ORDER_DATA_ERRORS`); so does a move it cannot index. The
+screen then goes on in generation order, counted in `describe()` (the `debug
+on` note's `order_errors=`) and logged with its traceback once per engine. Any
+other exception, a TypeError included, ends the screen (`failed=` in the note),
+also logged once. The engine-wide counts appear on the same `debug on` line
+(`engine_order_errors=`, `engine_screen_failures=`), which is where the WARNING
+sends the operator. Neither can make an answer late: the screen is a helper no
+go waits on.
 
 Two differences from `try_tb_root_move`, both "python-chess answered, the
 engine now searches"; neither changes a move that is answered:

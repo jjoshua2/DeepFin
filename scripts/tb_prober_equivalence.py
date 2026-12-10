@@ -580,17 +580,19 @@ def loaded_tables_for_harness(syzygy_path: str):
 
 def check_root_pick(board: chess.Board, tb: chess.syzygy.Tablebase, tables) -> dict[str, Any]:
     """The UCI root pick (C) vs the oracle, with the 50-move rule on and off."""
+    from chess_anti_engine.position import from_fen
     from chess_anti_engine.uci.tb_root import RootTablebase
 
     out: dict[str, Any] = {"pick_ok": True, "pick_why": "", "picks": {}}
     for rule50 in (True, False):
         classes = oracle_move_classes(board, tb, rule50=rule50)
-        got = RootTablebase(tables, rule50=rule50).root_move(board.copy(stack=False))
+        # The root alone (no history), as the engine's `Position` (#1831 slice 8).
+        got = RootTablebase(tables, rule50=rule50).root_move(from_fen(board.fen(en_passant="fen")))
         key = "rule50" if rule50 else "no_rule50"
         if classes is None or not classes:
             # Oracle could not resolve every child: the C root may still answer
             # only if python-chess's own root logic also answers (compare_root).
-            out["picks"][key] = None if got is None else [got[0].uci(), got[1]]
+            out["picks"][key] = None if got is None else [got[0], got[1]]
             continue
         if got is None:
             out["picks"][key] = None
@@ -598,8 +600,8 @@ def check_root_pick(board: chess.Board, tb: chess.syzygy.Tablebase, tables) -> d
                 out.update(pick_ok=False, pick_why=f"{key}: no C root answer, oracle {classes}")
             continue
         move, wdl = got
-        out["picks"][key] = [move.uci(), wdl, classes[move.uci()]]
-        why = judge_root_pick(classes, move.uci(), wdl, rule50=rule50)
+        out["picks"][key] = [move, wdl, classes[move]]
+        why = judge_root_pick(classes, move, wdl, rule50=rule50)
         if why:
             out.update(pick_ok=False, pick_why=f"{key}: {why}; classes {classes}")
             return out

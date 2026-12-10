@@ -36,7 +36,6 @@ if __name__ == "__main__":
     from chess_anti_engine.uci.cli import main as _launch
     raise SystemExit(_launch())
 
-import chess
 import numpy as np
 
 from chess_anti_engine.bounded_stderr import (
@@ -45,7 +44,6 @@ from chess_anti_engine.bounded_stderr import (
     log_unraisable,
     route_stderr_loggers_to_root,
 )
-from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.inference import DirectGPUEvaluator as _RealDirectGPUEvaluator
@@ -64,6 +62,7 @@ from chess_anti_engine.mcts.gumbel import (
     REPETITION_DRAW_RULES,
     GumbelConfig,
 )
+from chess_anti_engine.position import startpos
 from chess_anti_engine.mcts.search_options import (
     MAX_CHUNK_SIMS,
     SEARCH_OPTIONS,
@@ -382,7 +381,7 @@ def _warmup_evaluator(
     pool factory builder. Skipping silently used to hand a cold or broken
     evaluator to the first ``go``.
     """
-    cb = CBoard.from_board(chess.Board())
+    cb = startpos().cboard()
     encoded = encode_cboard(
         cb,
         input_history_encoding=input_history_encoding,
@@ -559,7 +558,7 @@ def reverify_compiled_evaluator(
             "(multi-GPU pool workers are covered by the DEGRADED path)"
         )
         return 0
-    cb = CBoard.from_board(chess.Board())
+    cb = startpos().cboard()
     encoded = encode_cboard(
         cb,
         input_history_encoding=input_history_encoding,
@@ -720,7 +719,7 @@ def _warmup_pucv_evaluator(
     real ``go`` (tournament clock). Non-strict keeps the historical best-
     effort path used by opportunistic warmups.
     """
-    cb = CBoard.from_board(chess.Board())
+    cb = startpos().cboard()
     encoded = encode_cboard(
         cb,
         input_history_encoding=input_history_encoding,

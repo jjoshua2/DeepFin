@@ -12,6 +12,7 @@ from chess_anti_engine.uci.protocol import CmdPosition, CmdSetOption
 from chess_anti_engine.uci.search import SearchResult
 from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import SearchLimits
+from tests.position_as_board import board_of
 
 
 def test_run_one_phase_falls_back_to_legal_move_on_search_exception(capsys) -> None:
@@ -262,14 +263,14 @@ def test_invalid_position_fen_keeps_the_previous_position_state() -> None:
     engine = Engine(worker=MagicMock())
     engine._handle_position(CmdPosition(fen=None, moves=("e2e4",)))
 
-    assert engine._pending_moves == [chess.Move.from_uci("e2e4")]
-    before = engine._board.copy()
+    assert engine._pending_moves == ["e2e4"]
+    before = board_of(engine._position).copy()
 
     engine._handle_position(CmdPosition(fen="not a valid fen", moves=()))
 
-    assert engine._board == before
+    assert board_of(engine._position) == before
     assert engine._pending_fen is None
-    assert engine._pending_moves == [chess.Move.from_uci("e2e4")]
+    assert engine._pending_moves == ["e2e4"]
     assert engine._popped_ponder_move is None
     assert engine._position_error is not None
 

@@ -255,7 +255,7 @@ def test_a_ponder_miss_falls_back_on_the_position_after_the_reply() -> None:
     try:
         result = engine._ponder_miss_result(
             SearchResult("e2e4", None, 0, (), 0), startpos(),
-            chess.Move.from_uci("e2e4"),
+            "e2e4",
         )
     finally:
         engine.close()

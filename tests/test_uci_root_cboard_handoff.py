@@ -30,6 +30,7 @@ from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
 from tests.test_uci_compliance_p2 import _go, _Out, _tiny_worker
+from tests.position_as_board import board_of
 
 # A history with repetitions (the knight shuffle), an en-passant capture and a
 # castle, so the history planes and repetition stack carry something.
@@ -132,7 +133,7 @@ def test_the_search_root_is_the_engines_position(monkeypatch, capture, line: str
     try:
         received = _spy_run(monkeypatch, engine._worker)
         engine.dispatch(parse_command(line))
-        board = engine._board.copy()
+        board = board_of(engine._position).copy()
         calls = _count_from_board(monkeypatch)
         _go(engine, "go nodes 24")
     finally:
@@ -166,7 +167,7 @@ def test_a_position_stored_after_the_go_never_reaches_the_search(monkeypatch, ca
     try:
         received = _spy_run(monkeypatch, engine._worker)
         engine.dispatch(parse_command(_LINE_A))
-        board = engine._board.copy()
+        board = board_of(engine._position).copy()
         real_run_search = engine._run_search
 
         def run_search(*args: Any, **kwargs: Any) -> Any:
@@ -257,7 +258,7 @@ def test_every_ponder_phase_is_handed_its_own_root(monkeypatch, capture, name: s
     try:
         engine.dispatch(parse_command(_PONDER_LINES[name]))
         assert engine._position_error is None, engine._position_error
-        real = engine._board.copy(stack=True)
+        real = board_of(engine._position).copy(stack=True)
         engine.dispatch(parse_command("go ponder wtime 60000 btime 60000 winc 100 binc 100"))
         t0 = time.monotonic()
         while not received and time.monotonic() - t0 < 20:

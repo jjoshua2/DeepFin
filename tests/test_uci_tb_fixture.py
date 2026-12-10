@@ -33,6 +33,7 @@ import chess_anti_engine.tablebase as tbmod
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.tb import _tb_ext
 from chess_anti_engine.uci import tb_root
+from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.tb_leaf import CLeafProbe
 from tests.test_uci_tb_leaf_c import _LAUNCHER, _apply_both, _reference_probe
 from tests.test_uci_tb_root_c import _read_until
@@ -166,8 +167,9 @@ def test_root_shortcut_differential_on_the_fixture() -> None:
         handle = tb_root.RootTablebase(tables, rule50=rule50)
         for board in roots:
             want = tbmod.try_tb_root_move(board, str(FIXTURE), rule50=rule50)
-            got = handle.root_move(board)
-            assert got == want, (board.fen(), rule50, got, want)
+            got = handle.root_move(_as_position(board))
+            assert got == (None if want is None else (want[0].uci(), want[1])), (
+                board.fen(), rule50, got, want)
             answered += got is not None
     assert answered > 500
 

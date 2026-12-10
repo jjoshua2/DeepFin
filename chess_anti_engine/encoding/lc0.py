@@ -5,10 +5,14 @@ import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-import chess
 import numpy as np
 
 from chess_anti_engine.utils.bitboards import file_to_plane
+
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
 
 try:
     from chess_anti_engine.encoding._lc0_ext import (

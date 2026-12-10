@@ -509,17 +509,28 @@ whole-machine: it refuses if any card is busy.
 
 Resume: `plan.json` records K, the per-process seeds and opening ids, the
 checkpoint sha256 and the settings. A killed collect whose plan is unchanged
-keeps every process that wrote `done.json` (and whose shards and games.jsonl
-still match it). An unfinished process resumes at game granularity:
+keeps every process that wrote `done.json` and whose output still verifies:
+done.json parses, games.jsonl matches its digest, and every shard is committed
+and verifies against its commit record (below). Any other process, including
+one whose done.json or shard a machine hang damaged, resumes at game
+granularity from its verified shards:
 
 - Each shard flush writes the zarr store (temp dir + rename), then
-  `shard_NNNNN.meta.npz`, then, last and atomically, `shard_NNNNN.commit.json`
-  (row count, number of games.jsonl lines so far and their sha256). Shards hold
+  `shard_NNNNN.meta.npz`, makes both (and games.jsonl) durable with one
+  `syncfs` of their filesystem (every file and directory fsynced where syncfs
+  is unavailable), then, last and atomically, `shard_NNNNN.commit.json` (row
+  count, number of games.jsonl lines so far and their sha256, and the sha256 of
+  the store and of the meta file as written). Without the sync a hang kept the
+  fsynced commit record and lost the bytes it committed (2026-12-07: every file
+  of a committed shard zero-length). Measured per production shard (2,973
+  files, 31 MB): syncfs 0.2-0.3 s; per-file fsync 31 s. Shards hold
   whole games, and a game's line is written before the flush that commits its
   rows, so the committed lines are exactly the games whose rows are all on disk.
 - Before anything is appended, the resume repairs the directory on disk: it
-  keeps the contiguous prefix of shards whose commit record still agrees with
-  the disk, deletes every other shard, temporary store, meta or commit file, a
+  keeps the contiguous prefix of shards whose commit record parses and still
+  agrees with the disk (meta row count, games.jsonl digest, and the store and
+  meta digests; a record written before the digests existed instead needs its
+  store to load with full content validation), deletes every other shard, temporary store, meta or commit file, a
   stale `done.json`, and truncates games.jsonl (atomic rewrite) to the committed
   lines, dropping a torn tail. The repair is idempotent, so a second kill is
   repaired the same way.
@@ -578,20 +589,128 @@ still match it). An unfinished process resumes at game granularity:
   the discarded files. `stats.json` has `procs_game_resumed` and
   `timing_independent: false`; games/h counts only the games played in this
   attempt.
+- **Which process directories are resumed (`collect._proc_state`, the one
+  predicate).** Before any process starts, each process directory is one of:
+  - *finished*: done.json parses, games.jsonl hashes to its digest, and every
+    shard is committed and verifies against its commit record. Kept whole.
+  - *ordinary* (killed or drained): no done.json, and every commit record from
+    shard 0 up to the highest one present exists and verifies. Resumed in
+    place exactly as before this check existed: the kill's uncommitted tail
+    (shard files above the last record, games.jsonl lines past it) is deleted
+    and its games replay through the journal. One case cannot be told apart
+    from that, by design (as on `main`): a killed process whose NEWEST commit
+    record is lost looks exactly like a kill between a shard's data and its
+    record, so it is ordinary, the repair deletes that shard, and its games
+    replay journal-forced where the journal holds them, otherwise from their
+    openings.
+  - *damaged*: anything else -- a commit record that does not verify (a
+    missing, zero-length or changed file under it), a missing record BELOW the
+    highest one present, a done.json that does not parse or disagrees with the
+    disk, or a done.json that does not hold what the seal reads from a kept
+    process. That check runs the seal's own per-record reads
+    (`_records_tally`) before any play, so a field the seal cannot use is
+    damage now rather than a crash at the seal after play. Its `games` and
+    `rows` must also equal what games.jsonl holds (its line count and the sum
+    of the lines' `rows`; done.json's digest covers that file). A wrong value
+    of the right kind is damage, because the replay plays the same games. The
+    directory is moved aside **whole, in one rename**, to
+    `gen_NNNN/collect.discarded_<UTC>_p<k>[-N]/`; only then is its reason
+    written into it (`aside.json`). Nothing in it is repaired, classified or
+    deleted, and the process is played again whole from its openings (it loses
+    its verified prefix: damage is rare, and a short proof matters more than
+    those GPU minutes). A WARNING names the file before any process starts.
+  - A file or directory that exists but cannot be read (permissions, an I/O
+    error; `sha256_tree` walks with errors reported) is not damage: the
+    collect refuses before any process starts, naming the file and the errno,
+    with nothing moved, deleted or replayed.
+  - One rule (`_read_damage`) classifies every failure at every read site:
+    if the exception or anything in its `__cause__` / `__context__` chain is
+    an `OSError` whose errno is not a missing path's (ENOENT, ENOTDIR,
+    EISDIR), the collect refuses. Anything else is damage: a missing path, an
+    errno-less `OSError`, invalid UTF-8, unparsable JSON, a missing field,
+    `EOFError`, a bad zip, any library error. This holds also when a library
+    re-raised a read error as its own `ValueError`. No read site keeps a
+    narrower `except` of its own.
+  - Programming errors are not damage. `NameError` (including
+    `UnboundLocalError`), `AttributeError`, `ImportError` and `AssertionError`
+    propagate with nothing touched, so a bug never moves a healthy process
+    aside to be replayed. Malformed records stay damage because the sites
+    check a record's kind before calling a method on it: wrong shapes raise
+    `TypeError` / `KeyError` / `ValueError`, never `AttributeError`. The one
+    place this is decided by *where* the error arises is a loader parsing a
+    shard's bytes (`np.load` of a meta file, the legacy-record
+    `open_shard_arrays` validation). Fed malformed bytes, such a loader may
+    raise any type (zarr raises `AttributeError` for a `.zarray` that is not
+    an object), so at those calls every error except a read error is damage.
+  - A refusal says what it leaves behind. Before play: nothing was moved,
+    deleted or replayed. At the seal (an unreadable `aside.json` or earlier
+    move record, read after every game was played): the processes are
+    finished and merged, the generation is not sealed, and the same command,
+    rerun once the cause is fixed, keeps them and seals. An unreadable
+    `procs/` or collect directory refuses before anything is written.
+- Damage a resume cannot replay (an unparsable `plan.json`, or in an ordinary
+  process an unparsable `resumes.json` or `drained.json`, or a complete journal
+  line that does not parse; also one that parses but lacks what its reader
+  takes: a plan that is not an object, or whose `settings` is not an object
+  with a valid `draw_rule`; a `resumes.json` that is not a list of objects
+  with an integer `kept_games` (the child copies it into done.json, and the
+  seal reads it); a `drained.json` without `dealt`; a journal entry without
+  its game, ply and move) is refused, naming the file and the command that
+  works, before any process starts: the collect stage with `--redo`, run by
+  the same interpreter and script after a `cd` to the original working
+  directory (so relative paths name the same files; a `run` is turned into
+  generation N's collect stage with the run's own flags). The launch
+  environment (e.g. `CUDA_VISIBLE_DEVICES`) is not carried: re-apply it. For a
+  corrupt journal the message also offers the cheaper remedy: remove the
+  journal and that process's in-flight games replay from their openings.
+  `--redo` moves the attempt aside, never deleting it, to
+  `gen_NNNN/collect.damaged_<UTC>[-N]/`, records that in the new attempt's
+  `moved_aside.json` and the sealed manifest's `moved_aside`, and collects the
+  generation whole. An earlier record that does not parse, or one whose
+  `moved_to` is not a string, is recorded as `earlier_record_unreadable`. An
+  unparsable `moved_aside.json` of the current attempt only WARNs before play,
+  and the seal keeps the file, because the manifest holds only why it could
+  not be read. This is damage, not a refusal, because at the seal every game
+  is already played. A refusal would block the seal on every rerun until the
+  file was edited by hand, while the record is bookkeeping only: the sweep
+  still finds every aside from the directory listing, nothing is deleted, and
+  the finished processes are kept. An unreadable record (EACCES/EIO) still
+  refuses, with the at-seal wording.
+- A kept done.json whose `seed` is not the one the plan gives that process is
+  refused like damage a resume cannot replay. Its games may not be the plan's
+  sample, the disk cannot say which side is wrong, and a replay would silently
+  change the sample. `--redo` moves the attempt aside and collects the
+  generation whole. Fields with no evidence on disk are believed:
+  `buffer_full_flushes > 0` makes the seal refuse and set `procs/` aside, so
+  the rerun plays fresh, while the timing fields (`wall_seconds`,
+  `paused_seconds`) and `play_batch_games` are recorded as written.
+  The seal's `moved_aside` lists every aside sibling
+  (`collect.damaged_*`, `replaced_*`, `discarded_*`, `refused_*`) with its
+  reason; one whose record a kill lost is listed as `unrecorded`.
 - A resumed collect that kept games is still not digest-identical to an unkilled
   one: shard order follows completion order, and batched network outputs can
   differ in the last bits. Every gate still applies to the merged result, and
   the merge still refuses an opening (or dole index) played twice or dropped.
 - `plan.json` includes the code identity (git commit and a digest of every
   source and compiled-extension file of the package): a deploy between a kill
-  and its resume refuses instead of mixing versions (redo it with `--redo`).
-- Durability: games.jsonl lines are fsynced; the zarr stores, meta files,
-  commit records and the journal are not. The commit protocol covers a killed
-  process (SIGKILL, OOM kill, Ctrl-C), whose completed writes the kernel still
-  persists; it does not cover a power loss or kernel crash, after which a commit
-  record can point at data that never reached the disk. The re-checks (row
-  count, games digest, store present, journal vs committed moves) catch most
-  such cases but are not a guarantee.
+  and its resume refuses instead of mixing versions (redo it with `--redo`,
+  which moves the attempt aside; see below).
+- Durability: games.jsonl lines are fsynced. At each flush the zarr store, the
+  meta file and games.jsonl are made durable (one syncfs) before the commit
+  record is written; the record is fsynced and so is its directory. At the seal
+  the merged games.jsonl, shard links, stats.json and starts.txt are made
+  durable before the manifest, and the manifest's directory after it. A resume
+  verifies every committed shard against its record's digests, so data lost to
+  a power loss or kernel crash is replayed, never kept. syncfs only saves that
+  rework: correctness does not depend on it. Its cost is about 0.5 s per process
+  per generation (digests plus syncfs) in the normal case; it waits on every
+  dirty page of the filesystem, so with other jobs writing to the same disk a
+  flush can take tens of seconds. The journal is still not fsynced: a hang can
+  lose its tail, and the in-flight games then replay from their openings.
+  Documented limit: a commit record written before the digests existed (a
+  collect interrupted before this code and resumed after it) is checked by a
+  full validated load, which cannot see a chunk replaced by a different valid
+  blosc frame; such a shard is kept until the seal's statistics read it.
 
 **Three ways to stop a collect:**
 
@@ -610,8 +729,17 @@ rerun to continue at the next dole index; the resume record says
 so the journal is empty and nothing is forced.
 
 Any other unsealed attempt (changed plan) is refused with the keys that differ and
-nothing is deleted; `collect --generation G --redo` removes it and collects the
-generation whole.
+nothing is moved or deleted; `collect --generation G --redo` moves it aside to
+`gen_NNNN/collect.replaced_<UTC>[-N]/`, records the move (`moved_aside`, as
+above) and collects the generation whole. `--redo` of a SEALED collect does the
+same: its `manifest.json` is renamed `manifest.unsealed.json` (not deleted) and
+the whole collect, manifest included, is moved aside (until it is, renaming
+`manifest.unsealed.json` back restores the sealed collect). A collect refused at
+the seal for buffer-full flushes renames its `procs/` aside whole to
+`collect.refused_<UTC>/`. Every one of these moves is a single rename of a
+whole directory, never a delete. **Disk:** each keeps one full copy of what it
+moved (at production shape about 6 × 31 MB of shards plus games.jsonl per
+attempt). Nothing reclaims it, by design: deleting it is the owner's call.
 
 Process hygiene: children are spawned (never forked). Each child arms a
 parent-death signal against the driver, so a SIGKILL or SIGTERM of the driver

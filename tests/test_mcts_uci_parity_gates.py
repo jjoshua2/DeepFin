@@ -12,9 +12,10 @@ import pytest
 
 from chess_anti_engine.mcts.gumbel import GumbelConfig, run_gumbel_root_many
 from chess_anti_engine.moves import POLICY_ENCODING_LC0_1858, POLICY_SIZE, move_to_index
-from chess_anti_engine.position import from_fen, startpos
+from chess_anti_engine.position import Position, from_fen, startpos
 from chess_anti_engine.uci import search as uci_search
 from chess_anti_engine.uci.search import SearchWorker, _as_position
+from tests.position_as_board import board_of
 from chess_anti_engine.uci.time_manager import Deadline
 
 try:
@@ -53,9 +54,9 @@ class _FakeTbRoot:
         self.root_move = root_move
 
     @staticmethod
-    def could_answer(board: chess.Board) -> bool:
+    def could_answer(root: Position) -> bool:
         """`RootTablebase.could_answer`: the bounded shortcut asks it first (#1789)."""
-        return not board.is_game_over()
+        return not board_of(root).is_game_over()
 
 
 class _FakeTbProbe:
@@ -380,13 +381,14 @@ def test_uci_tb_solved_root_shortcuts_without_evaluating() -> None:
     best = next(iter(board.legal_moves))
     calls: list[str] = []
 
-    def fake_root_move(probe_board: chess.Board, *, allowed: object = None,
-                       ) -> tuple[chess.Move, int] | None:
+    def fake_root_move(probe_root: Position, *, allowed: object = None,
+                       ) -> tuple[str, int] | None:
         del allowed
+        probe_board = board_of(probe_root)  # the double keeps python-chess's first legal move
         calls.append(probe_board.fen())
         if probe_board.is_game_over():
             return None
-        return next(iter(probe_board.legal_moves)), 2
+        return next(iter(probe_board.legal_moves)).uci(), 2
 
     evaluator = _ZeroEvaluator()
     worker = SearchWorker(evaluator, device="cpu", chunk_sims=4)
@@ -622,10 +624,10 @@ def test_uci_searchmoves_reach_the_tb_shortcut_as_its_allowed_moves() -> None:
     allowed_idx = int(move_to_index(allowed_move, board))
     asked: list[object] = []
 
-    def fake_root_move(_board: chess.Board, *, allowed: object = None,
-                       ) -> tuple[chess.Move, int] | None:
+    def fake_root_move(_root: Position, *, allowed: object = None,
+                       ) -> tuple[str, int] | None:
         asked.append(allowed)
-        return allowed_move, 2
+        return allowed_move.uci(), 2
 
     evaluator = _ZeroEvaluator()
     worker = SearchWorker(

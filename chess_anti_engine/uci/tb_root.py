@@ -7,13 +7,14 @@ own move-choice rules on top, unchanged:
 
 * the claim rules of ``tablebase._dtz_of_played_move``: a mating move is
   distance 1, and a move into stalemate, insufficient material, threefold
-  repetition (read from the board's move stack) or -- with
+  repetition (read from the position's history) or -- with
   ``Syzygy50MoveRule`` on -- a run-out 50-move counter is distance 0. Fathom
   knows none of these claims (docs/tablebase_prober.md, "the one root
-  difference"), so they are decided here, from the python-chess board;
+  difference"), so they are decided here, from the engine's `Position`;
 * the ranking of ``tablebase._select_dtz_move``: ``_rule50_dtz_key`` (or
-  ``_plain_dtz_key`` with the rule off) over python-chess's legal-move order,
-  first best move wins, so ties break exactly as before;
+  ``_plain_dtz_key`` with the rule off) over python-chess's legal-move order
+  (`legal_in_generation_order`), first best move wins, so ties break exactly
+  as before;
 * the reported WDL of ``tablebase.try_tb_root_move``.
 
 Two documented differences from ``try_tb_root_move`` (both make the engine
@@ -31,15 +32,16 @@ SEARCH a root python-chess answered; neither changes an answered move):
 
 One deliberate difference that changes an answered move (#1748): when the
 DTZ-best move is a win the opponent can turn into a threefold with one reply
-(read from the board's move stack), another win of the same class is played,
+(read from the position's history), another win of the same class is played,
 and when there is none the DTZ-best move is played with a DRAW result
 (:meth:`RootTablebase.pick`). A root with no such history -- every FEN-only
 root among them -- gets the ``try_tb_root_move`` move and result.
 
-Only the table lookups moved. python-chess is still the move generator and the
-claim oracle here; ``chess.syzygy`` is not used on this path (its table-NAME
-helpers ``is_tablename``/``normalize_tablename`` explain a refused file in
-``_why_dropped``; nothing is opened or probed). The search's leaf and root-eval
+Every reader takes the engine's `Position` (#1831 slice 8): its C move
+generator and its claim rules decide the moves and the claims, and Fathom is
+handed its FEN. python-chess is not used to answer a root; ``chess.syzygy``'s
+table-NAME helpers ``is_tablename``/``normalize_tablename`` only explain a
+refused file in ``_why_dropped`` (nothing is opened or probed). The search's leaf and root-eval
 WDL overrides use the same table set through ``uci/tb_leaf.py``.
 
 Fathom's table set is one per process (``_tb_ext`` is a singleton). This module
@@ -62,13 +64,13 @@ import weakref
 from collections.abc import Callable, Collection, Generator
 from dataclasses import dataclass
 
-import chess
-
+from chess_anti_engine.encoding._lc0_ext import CBoard
+from chess_anti_engine.position import Position
+from chess_anti_engine.uci import pychess_oracle
 from chess_anti_engine.tablebase import (
     _plain_dtz_key,
     _rule50_dtz_key,
     _wdl_adjusted_for_rule50,
-    is_tb_eligible,
     rule50_leaf_status,
 )
 from chess_anti_engine.tb import _tb_ext
@@ -191,19 +193,25 @@ _INCOMPLETE_SHOWN = 20
 
 
 def _why_dropped(full: str) -> tuple[str, str]:
-    """(category, reason) for a table file the C prober did not register."""
-    import chess.syzygy
+    """(category, reason) for a table file the C prober did not register.
+
+    python-chess's table-name helpers name a stray file, when python-chess is
+    installed (`pychess_oracle`: resolved once, at SyzygyPath load or already
+    by `Engine.__init__` -- never on a move's clock). Without it a stray file
+    is still reported, by its size, just not named as stray."""
+    pychess_oracle.resolve()
+    syzygy = pychess_oracle.syzygy_oracle()
 
     name = os.path.basename(full)
     stem = name.rsplit(".", 1)[0]
     if os.path.islink(full) and not os.path.exists(full):
         return "stray", f"{full} (broken symlink -> {os.readlink(full)})"
-    if not chess.syzygy.is_tablename(stem):
+    if not isinstance(syzygy, str) and not syzygy.is_tablename(stem):
         try:
-            canonical = chess.syzygy.normalize_tablename(stem)
+            canonical = syzygy.normalize_tablename(stem)
         except (ValueError, KeyError, IndexError):
             canonical = None
-        if canonical and canonical != stem and chess.syzygy.is_tablename(canonical):
+        if canonical and canonical != stem and syzygy.is_tablename(canonical):
             return "stray", f"{full} (mirrored name; the table is {canonical}{name[len(stem):]})"
         return "stray", f"{full} (not a Syzygy table name)"
     try:
@@ -369,7 +377,97 @@ def _current_generation() -> int:
         return _generation
 
 
-def _claim_dtz(child: chess.Board, *, rule50: bool) -> int | None:
+def men(root: Position | CBoard) -> int:
+    """Pieces on the board, kings and pawns included, of a `Position` or a
+    native board: the engine's one count (the search's table gates, the
+    time manager's piece count)."""
+    cb = root.cboard() if isinstance(root, Position) else root
+    return int(cb.occ_white | cb.occ_black).bit_count()
+
+
+def is_eligible(root: Position) -> bool:
+    """``tablebase.is_tb_eligible`` on a `Position`: at most 7 men and no
+    castling right that can still be exercised (python-chess's
+    ``has_castling_rights`` reads the clean rights too). Syzygy's index has
+    no castling, so a root with one is never probed."""
+    return men(root) <= 7 and not root.clean_castling_rights()
+
+
+def _is_over(root: Position) -> bool:
+    """python-chess ``is_game_over(claim_draw=False)``: mate, insufficient
+    material, stalemate, the 75-move rule or a fivefold repetition."""
+    return (root.is_checkmate() or root.is_insufficient_material() or not root.legal_actions()
+            or root.is_seventyfive_moves() or root.is_fivefold_repetition())
+
+
+def _square(name: str) -> int:
+    return (ord(name[0]) - ord("a")) + 8 * (ord(name[1]) - ord("1"))
+
+
+#: The order python-chess yields a pawn's promotions in.
+_PROMOTION_ORDER = {"": 0, "q": 0, "r": 1, "b": 2, "n": 3}
+
+
+def legal_in_generation_order(root: Position) -> list[str]:
+    """``root``'s legal moves in the order python-chess generates them: the
+    tie order every table pick here has always used ("first best wins", and
+    the give-up screen's order before the prior is known), kept so no
+    answer moves (#1831 slice 8). `Position` lists moves by action id.
+
+    python-chess's ``generate_legal_moves`` yields, squares high to low:
+    out of check, every non-pawn move by from square then to square, then
+    castling (king side first), then pawn captures by from then to square
+    (promotions Q, R, B, N), single pushes by to square, double pushes, and
+    en-passant captures by from square; in check, the king's moves first by
+    to square, then the same groups for every other man. Only the order is
+    read here: the moves are `Position`'s."""
+    in_check = root.checkers() != 0
+
+    def key(uci: str) -> tuple[int, ...]:
+        start, end = _square(uci[:2]), _square(uci[2:4])
+        promotion = _PROMOTION_ORDER[uci[4:]]
+        piece = (root.piece_at(start) or "").lower()
+        if piece == "p":
+            if start % 8 != end % 8:
+                return (5, -start) if root.piece_at(end) is None else (2, -start, -end, promotion)
+            return (4, -end) if abs(end - start) == 16 else (3, -end, promotion)
+        if piece == "k" and abs(end - start) == 2:
+            return (1, -end)
+        if in_check:
+            return (0, -end) if piece == "k" else (1, -start, -end)
+        return (0, -start, -end)
+
+    return sorted(root.legal_moves(), key=key)
+
+
+def history_since_zeroing(root: Position) -> tuple[str, ...]:
+    """The moves since the last zeroing one (all of them for a root whose
+    clock was already running): the only history a repetition here can
+    involve, since no position before a capture or pawn move recurs."""
+    moves = root.move_history()
+    clock = root.halfmove_clock
+    return tuple(moves[max(0, len(moves) - clock):]) if clock else ()
+
+
+def tables_root(root: Position) -> Position:
+    """A copy of ``root`` holding only `history_since_zeroing`, replayed
+    from the position before it: what the search hands the tables and
+    their give-up screen. Their answers read no older history, and their
+    repetition checks then walk at most the moves since the last capture
+    or pawn move, not the game."""
+    tail = history_since_zeroing(root)
+    if len(tail) == len(root.move_history()):
+        return root.copy()
+    start = root.copy()
+    for _ in tail:
+        start.pop()
+    start = start.copy(history=False)
+    for uci in tail:
+        start.push(uci)
+    return start
+
+
+def _claim_dtz(child: Position, *, rule50: bool) -> int | None:
     """``tablebase._dtz_of_played_move``'s short-circuits, or None for "ask the table"."""
     if child.is_checkmate():
         return 1
@@ -383,23 +481,23 @@ def _claim_dtz(child: chess.Board, *, rule50: bool) -> int | None:
     return None
 
 
-def hands_back_a_threefold(board: chess.Board, move: chess.Move) -> bool:
-    """True when playing ``move`` from ``board`` completes a threefold, or lets
-    the opponent complete one with a single reply (#1748). Only the KNOWN
-    history counts (python-chess ``is_repetition`` walks the move stack back
-    to the last irreversible move); a zeroing move can repeat nothing.
+def hands_back_a_threefold(root: Position, move: str) -> bool:
+    """True when playing ``move`` (UCI) from ``root`` completes a threefold,
+    or lets the opponent complete one with a single reply (#1748). Only the
+    KNOWN history counts (the position's own moves); a zeroing move can
+    repeat nothing.
 
     The exact one-move condition under which a table win becomes a draw by
     repetition before our next move: a reached twofold alone is not one (it
     is re-checked before our next move). It looks one reply deep only.
-    ``board`` is left as given."""
-    child = board.copy()
+    ``root`` is left as given."""
+    child = root.copy()
     child.push(move)
     if child.halfmove_clock == 0:
         return False
     if child.is_repetition(3):
         return True
-    for reply in list(child.legal_moves):
+    for reply in child.legal_actions():
         child.push(reply)
         try:
             if child.is_repetition(3):
@@ -476,7 +574,7 @@ class RootTablebase:
                 "the C Syzygy table set was re-initialised after this root handle was built"
             )
 
-    def _root_dtz(self, board: chess.Board) -> int | None:
+    def _root_dtz(self, root: Position) -> int | None:
         """The root position's own stored DTZ from C, or None (no DTZ table
         covers it, or Fathom refuses the position). Read only for a losing
         root exactly on the 50-move edge
@@ -486,23 +584,23 @@ class RootTablebase:
         if stats is not None:
             stats.root_dtz_calls += 1
         try:
-            return _tb_ext.probe_dtz_fen(board.fen())
+            return _tb_ext.probe_dtz_fen(root.fen())
         except ValueError:
             return None
 
-    def _dtz_by_move(self, board: chess.Board) -> dict[str, int] | None:
+    def _dtz_by_move(self, root: Position) -> dict[str, int] | None:
         self._require_current()
         self.root_probes += 1
         stats = _collector()
         if stats is not None:
             stats.root_probes += 1  # counted before the call: a raise still reports a line
         try:
-            rows = _tb_ext.probe_root_fen(board.fen(), has_repeated=False, use_rule50=True)
+            rows = _tb_ext.probe_root_fen(root.fen(), has_repeated=False, use_rule50=True)
         except ValueError as exc:
             # docs/tablebase_prober.md, wiring rule 1: an input the C prober
             # refuses (an illegal position or an impossible en-passant square a
             # GUI can still send) is "no TB" -- the search answers it.
-            _log.debug("C root probe refused %s: %s", board.fen(), exc)
+            _log.debug("C root probe refused %s: %s", root.fen(), exc)
             if stats is not None:
                 stats.refused = True
             return None
@@ -522,8 +620,8 @@ class RootTablebase:
             return None
         return {uci: int(dtz) for uci, dtz, _rank, _score in rows}
 
-    def rule50_status(self, board: chess.Board) -> int | None:
-        """``board``'s class from its side to move: +1 win, -1 loss, 2 draw,
+    def rule50_status(self, root: Position) -> int | None:
+        """``root``'s class from its side to move: +1 win, -1 loss, 2 draw,
         None unknown (not covered, refused, or exactly on the 50-move edge).
         One WDL look-up plus, for a decisive one at a positive clock, one DTZ
         (`tablebase.rule50_leaf_status`, the leaf's boundary); WDL only when
@@ -532,9 +630,9 @@ class RootTablebase:
         give-up screen, `tb_screen`, #1795). Raises `RootTablebaseError` if
         the table set changed."""
         self._require_current()
-        if not is_tb_eligible(board) or chess.popcount(board.occupied) > self.tables.largest:
+        if not is_eligible(root) or men(root) > self.tables.largest:
             return None
-        fen = board.fen()
+        fen = root.fen()
         try:
             wdl = _tb_ext.probe_wdl_fen(fen)
         except ValueError:
@@ -553,57 +651,60 @@ class RootTablebase:
                     return None
                 return None if value is None else int(value)
 
-            status = rule50_leaf_status(wdl, board.halfmove_clock, dtz)
+            status = rule50_leaf_status(wdl, root.halfmove_clock, dtz)
         self._require_current()
         return status
 
-    def could_answer(self, board: chess.Board) -> bool:
+    def could_answer(self, root: Position) -> bool:
         """`move_dtz`'s position checks, without probing: the root is one the
         C entry would be asked about (no castling rights, not over, within
         the loaded tables' men). The search's bounded shortcut starts a
         helper only for such a root (#1789)."""
-        return (is_tb_eligible(board) and not board.is_game_over(claim_draw=False)
-                and chess.popcount(board.occupied) <= self.tables.largest)
+        return (is_eligible(root) and not _is_over(root)
+                and men(root) <= self.tables.largest)
 
-    def move_dtz(self, board: chess.Board) -> list[tuple[chess.Move, int]] | None:
-        """Every legal move with its DTZ from the mover's view, in python-chess
-        legal-move order: ``tablebase._dtz_of_played_move`` per child, with the
-        table distance from C. None when the root is not answerable (the same
-        cases ``tablebase._select_dtz_move`` returns None for)."""
-        if not is_tb_eligible(board):
+    def move_dtz(self, root: Position) -> list[tuple[str, int]] | None:
+        """Every legal move (UCI) with its DTZ from the mover's view, in
+        python-chess legal-move order (`legal_in_generation_order`):
+        ``tablebase._dtz_of_played_move`` per child, with the table distance
+        from C. None when the root is not answerable (the same cases
+        ``tablebase._select_dtz_move`` returns None for). ``root`` is left as
+        given (its children are played on a copy)."""
+        if not is_eligible(root):
             return None
-        if board.is_game_over(claim_draw=False):
+        if _is_over(root):
             return None
-        if chess.popcount(board.occupied) > self.tables.largest:
+        if men(root) > self.tables.largest:
             return None
-        dtz_by_move = self._dtz_by_move(board)
+        dtz_by_move = self._dtz_by_move(root)
         if dtz_by_move is None:
             return None
-        legal = list(board.legal_moves)
+        legal = legal_in_generation_order(root)
         if len(legal) != len(dtz_by_move):
             _log.warning(
                 "C root probe returned %d moves for %d legal moves at %s; no TB answer",
-                len(dtz_by_move), len(legal), board.fen(),
+                len(dtz_by_move), len(legal), root.fen(),
             )
             return None
-        out: list[tuple[chess.Move, int]] = []
+        child = root.copy()
+        out: list[tuple[str, int]] = []
         for move in legal:
-            table_dtz = dtz_by_move.get(move.uci())
+            table_dtz = dtz_by_move.get(move)
             if table_dtz is None:
                 _log.warning("C root probe lacks legal move %s at %s; no TB answer",
-                             move.uci(), board.fen())
+                             move, root.fen())
                 return None
-            board.push(move)
+            child.push(move)
             try:
-                claimed = _claim_dtz(board, rule50=self.rule50)
+                claimed = _claim_dtz(child, rule50=self.rule50)
             finally:
-                board.pop()
+                child.pop()
             out.append((move, table_dtz if claimed is None else claimed))
         return out
 
     def pick(
-        self, board: chess.Board, *, allowed: Collection[str] | None = None,
-    ) -> tuple[chess.Move, int, bool] | None:
+        self, root: Position, *, allowed: Collection[str] | None = None,
+    ) -> tuple[str, int, bool] | None:
         """``tablebase._select_dtz_move`` on C per-move DTZ: (best move, its
         DTZ, whether it hands back a threefold).
 
@@ -624,13 +725,13 @@ class RootTablebase:
         path used to decline to a search on any reachable twofold). A root
         whose DTZ-best move hands back nothing -- every root without history
         among them -- gets exactly the move it got before."""
-        moves = self.move_dtz(board)
+        moves = self.move_dtz(root)
         if moves is None:
             return None
         if allowed is not None:
-            moves = [(move, dtz) for move, dtz in moves if move.uci() in allowed]
-        halfmove = board.halfmove_clock
-        ranked: list[tuple[tuple[int, int], int, chess.Move, int]] = []
+            moves = [(move, dtz) for move, dtz in moves if move in allowed]
+        halfmove = root.halfmove_clock
+        ranked: list[tuple[tuple[int, int], int, str, int]] = []
         for order, (move, dtz) in enumerate(moves):
             key = _rule50_dtz_key(dtz, halfmove) if self.rule50 else _plain_dtz_key(dtz)
             ranked.append((key, order, move, dtz))
@@ -639,25 +740,25 @@ class RootTablebase:
         # Best key first; equal keys keep legal-move order (first best wins).
         ranked.sort(key=lambda r: (tuple(-k for k in r[0]), r[1]))
         best_key, _, best_move, best_dtz = ranked[0]
-        if best_key[0] <= 0 or not hands_back_a_threefold(board, best_move):
+        if best_key[0] <= 0 or not hands_back_a_threefold(root, best_move):
             return best_move, best_dtz, False
         for key, _, move, dtz in ranked[1:]:
             if key[0] != best_key[0]:
                 break
-            if not hands_back_a_threefold(board, move):
+            if not hands_back_a_threefold(root, move):
                 return move, dtz, False
         return best_move, best_dtz, True  # every win hands back: still the best try
 
     def select(
-        self, board: chess.Board, *, allowed: Collection[str] | None = None,
-    ) -> tuple[chess.Move, int] | None:
+        self, root: Position, *, allowed: Collection[str] | None = None,
+    ) -> tuple[str, int] | None:
         """:meth:`pick` without the hand-back flag: (move, its DTZ)."""
-        picked = self.pick(board, allowed=allowed)
+        picked = self.pick(root, allowed=allowed)
         return None if picked is None else picked[:2]
 
     def root_move(
-        self, board: chess.Board, *, allowed: Collection[str] | None = None,
-    ) -> tuple[chess.Move, int] | None:
+        self, root: Position, *, allowed: Collection[str] | None = None,
+    ) -> tuple[str, int] | None:
         """``tablebase.try_tb_root_move`` semantics: (DTZ-optimal move, WDL of it).
 
         WDL is from the side to move: with the 50-move rule, +2/-2 only while
@@ -669,7 +770,7 @@ class RootTablebase:
         that hands back a threefold (:meth:`pick`, #1748) is 0 under either
         rule: the opponent can claim the draw next move.
         """
-        picked = self.pick(board, allowed=allowed)
+        picked = self.pick(root, allowed=allowed)
         if picked is None:
             return None
         move, dtz, handed_back = picked
@@ -677,11 +778,11 @@ class RootTablebase:
             return move, 0  # the opponent can claim a threefold next move (#1748)
         if not self.rule50:
             return move, (2 if dtz > 0 else -2 if dtz < 0 else 0)
-        child = board.copy(stack=False)
+        child = root.copy(history=False)
         child.push(move)
-        counter = 0 if child.halfmove_clock == 0 or child.is_checkmate() else board.halfmove_clock
+        counter = 0 if child.halfmove_clock == 0 or child.is_checkmate() else root.halfmove_clock
         return move, _wdl_adjusted_for_rule50(
-            dtz, counter, root_dtz=lambda: self._root_dtz(board))
+            dtz, counter, root_dtz=lambda: self._root_dtz(root))
 
 
 #: Line prefixes of :func:`_validate_main`'s protocol (read by uci/selfcheck.py).

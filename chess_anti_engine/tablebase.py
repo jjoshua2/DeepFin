@@ -42,10 +42,8 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-import chess
-import chess.syzygy
 import numpy as np
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
@@ -57,6 +55,12 @@ from chess_anti_engine.utils.claimable_outcome import (
 )
 from chess_anti_engine.utils.syzygy import require_complete_table_set
 import contextlib
+
+if TYPE_CHECKING:
+    import chess
+    import chess.syzygy
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
 
 _log = logging.getLogger(__name__)
 
@@ -449,7 +453,12 @@ def probe_wdl(board: chess.Board, syzygy_path: str) -> int | None:
 # phase's DTZ is a different counter. Stockfish recovers it from the child
 # WDL the same way (`dtz_before_zeroing`).
 _DTZ_BEFORE_ZEROING = {2: 1, 1: 101, 0: 0, -1: -101, -2: -1}
-_TB_PROBE_ERRORS = (KeyError, chess.syzygy.MissingTableError, IndexError)
+def _tb_probe_errors() -> tuple[type[Exception], ...]:
+    """What a python-chess table probe raises for a position it cannot answer.
+    A function, not a module constant, so importing this module imports no
+    python-chess: an ``except`` clause evaluates it only while matching an
+    exception."""
+    return (KeyError, chess.syzygy.MissingTableError, IndexError)
 
 
 def _dtz_of_played_move(
@@ -570,7 +579,7 @@ def _probe_root_dtz(board: chess.Board, syzygy_path: str) -> int | None:
         return None
     try:
         return int(tablebase.probe_dtz(board))
-    except _TB_PROBE_ERRORS:
+    except _tb_probe_errors():
         return None
 
 
@@ -611,7 +620,7 @@ def _select_dtz_move(
         try:
             try:
                 dtz = _dtz_of_played_move(board, tablebase, rule50=rule50)
-            except _TB_PROBE_ERRORS:
+            except _tb_probe_errors():
                 # Incomplete children cannot prove this root shortcut optimal.
                 return None
             except Exception as exc:
@@ -828,7 +837,7 @@ class RuleAwareRescore:
 def _probe_or_none(probe: Callable[[chess.Board], int], board: chess.Board) -> int | None:
     try:
         return int(probe(board))
-    except _TB_PROBE_ERRORS:
+    except _tb_probe_errors():
         return None
 
 

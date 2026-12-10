@@ -511,9 +511,7 @@ def test_health_check_empties_every_eval_cache_the_worker_reaches(capsys) -> Non
 
 
 def _encoded_shape() -> tuple[int, ...]:
-    import chess
-
-    return tuple(uci_main.encode_cboard(uci_main.CBoard.from_board(chess.Board()),
+    return tuple(uci_main.encode_cboard(uci_main.startpos().cboard(),
                                         input_extra_features="v1").shape)
 
 

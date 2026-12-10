@@ -38,6 +38,7 @@ from chess_anti_engine.uci import tb_leaf, tb_root
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import CmdSetOption, parse_command
 from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.uci.search import _as_position as _pos
 from chess_anti_engine.utils.syzygy import default_syzygy_path, missing_tablebase_dirs, syzygy_roots
 from scripts.tb_prober_equivalence import (
     gen_edge_king,
@@ -257,16 +258,18 @@ def test_root_move_picks_only_among_the_allowed_moves() -> None:
         assert root is not None
         board = chess.Board(_KRK_FEN)
         legal = [m.uci() for m in board.legal_moves]
-        unrestricted = root.root_move(board)
+        position = _pos(board)
+        unrestricted = root.root_move(position)
         assert unrestricted is not None
-        assert unrestricted[0].uci() == _C_BEST
-        assert root.root_move(board, allowed=frozenset(legal)) == unrestricted
+        assert unrestricted[0] == _C_BEST
+        assert root.root_move(position, allowed=frozenset(legal)) == unrestricted
         for uci in legal:
-            picked = root.root_move(board, allowed=frozenset({uci}))
+            picked = root.root_move(position, allowed=frozenset({uci}))
             assert picked is not None
-            assert picked[0].uci() == uci
-        assert root.root_move(board, allowed=frozenset({"a1a3"})) is None
-        assert root.root_move(board, allowed=frozenset()) is None
+            assert picked[0] == uci
+        assert root.root_move(position, allowed=frozenset({"a1a3"})) is None
+        assert root.root_move(position, allowed=frozenset()) is None
+        assert position.fen() == _KRK_FEN
         assert board.fen() == _KRK_FEN
     finally:
         engine.close()
@@ -321,11 +324,13 @@ def test_a_restricted_tb_answer_follows_the_threefold_rule(
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
         root = worker._tb_root
         assert root is not None
-        picked = root.root_move(board, allowed=frozenset({move}))
+        game = _pos(board)
+        picked = root.root_move(game, allowed=frozenset({move}))
         assert picked is not None
-        assert picked[0].uci() == move
+        assert picked[0] == move
         assert (picked[1] == 0) is handed_back, picked
-        assert tb_root.hands_back_a_threefold(board, chess.Move.from_uci(move)) is handed_back
+        assert tb_root.hands_back_a_threefold(game, move) is handed_back
+        assert game.move_history() == [m.uci() for m in board.move_stack]  # left as given
     finally:
         engine.close()
     assert (board.fen(), list(board.move_stack)) == before  # the root is left as given
@@ -351,23 +356,24 @@ def test_the_shortcut_plays_another_win_when_the_best_hands_back_a_threefold() -
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
         root = worker._tb_root
         assert root is not None
-        best = chess.Move.from_uci(_C_BEST)
-        assert root.select(chess.Board(_KRK_FEN)) == (best, 5)
+        best = _C_BEST
+        assert root.select(_pos(chess.Board(_KRK_FEN))) == (best, 5)
         twofold = _board_with_history(_KRK_TWOFOLD)
         assert twofold.epd() == chess.Board(_KRK_FEN).epd()
-        assert not tb_root.hands_back_a_threefold(twofold, best)
-        assert root.select(twofold) == (best, 5)
+        assert not tb_root.hands_back_a_threefold(_pos(twofold), best)
+        assert root.select(_pos(twofold)) == (best, 5)
         board = _board_with_history(_KRK_THREEFOLD)
         assert board.epd() == chess.Board(_KRK_FEN).epd()
-        assert tb_root.hands_back_a_threefold(board, best)
-        before = (board.fen(), list(board.move_stack))
-        picked = root.select(board)
-        assert (board.fen(), list(board.move_stack)) == before
+        position = _pos(board)
+        assert tb_root.hands_back_a_threefold(position, best)
+        before = (position.fen(), position.move_history())
+        picked = root.select(position)
+        assert (position.fen(), position.move_history()) == before
         assert picked is not None
         move, dtz = picked
         assert move != best
         assert dtz > 0
-        assert not tb_root.hands_back_a_threefold(board, move)
+        assert not tb_root.hands_back_a_threefold(position, move)
     finally:
         engine.close()
 
@@ -387,9 +393,9 @@ def test_the_shortcut_plays_the_dtz_best_win_when_every_win_hands_back(fake_c) -
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
         root = worker._tb_root
         assert root is not None
-        board = _board_with_history(_KRK_THREEFOLD)
-        assert tb_root.hands_back_a_threefold(board, chess.Move.from_uci(_C_BEST))
-        assert root.select(board) == (chess.Move.from_uci(_C_BEST), 5)
+        position = _pos(_board_with_history(_KRK_THREEFOLD))
+        assert tb_root.hands_back_a_threefold(position, _C_BEST)
+        assert root.select(position) == (_C_BEST, 5)
     finally:
         engine.close()
 
@@ -402,9 +408,9 @@ def test_the_shortcut_plays_the_dtz_best_win_when_every_win_hands_back(fake_c) -
 def test_hands_back_a_threefold_reads_the_known_history(
     position: str, move: str, expected: bool,
 ) -> None:
-    """#1748: the one-move threefold test on the board's move stack."""
+    """#1748: the one-move threefold test on the position's history."""
     board = _board_with_history(position)
-    assert tb_root.hands_back_a_threefold(board, chess.Move.from_uci(move)) is expected
+    assert tb_root.hands_back_a_threefold(_pos(board), move) is expected
 
 
 def test_hands_back_a_threefold_flags_a_move_that_completes_one() -> None:
@@ -421,7 +427,7 @@ def test_hands_back_a_threefold_flags_a_move_that_completes_one() -> None:
         child.push(reply)
         assert not child.is_repetition(3)
         child.pop()
-    assert tb_root.hands_back_a_threefold(board, move)
+    assert tb_root.hands_back_a_threefold(_pos(board), move.uci())
 
 
 @pytest.mark.usefixtures("py_table", "fake_c")
@@ -502,7 +508,7 @@ def test_syzygy_path_change_mid_session_reinitialises_the_c_prober(fake_c) -> No
         assert second.tables.configured == "stub-b"
         assert fake_c.inits == ["stub-a", "stub-b"]
         with pytest.raises(tb_root.RootTablebaseError, match="re-initialised"):
-            first.root_move(chess.Board(_KRK_FEN))
+            first.root_move(_pos(chess.Board(_KRK_FEN)))
         # Syzygy50MoveRule rebuilds the handle on the SAME tables (no re-init).
         engine.dispatch(CmdSetOption(name="Syzygy50MoveRule", value="false"))
         third = worker._tb_root
@@ -510,7 +516,7 @@ def test_syzygy_path_change_mid_session_reinitialises_the_c_prober(fake_c) -> No
         assert third is not second
         assert third.rule50 is False
         assert fake_c.inits == ["stub-a", "stub-b"]
-        assert third.root_move(chess.Board(_KRK_FEN)) == (chess.Move.from_uci(_C_BEST), 2)
+        assert third.root_move(_pos(chess.Board(_KRK_FEN))) == (_C_BEST, 2)
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="<empty>"))
         assert worker._tb_root is None
         assert tb_root.loaded() is None
@@ -539,13 +545,13 @@ def test_root_move_keeps_the_repo_claim_and_ranking_rules(fake_c) -> None:
     ]
     fake_c.largest = 5
     tables = tb_root.load("stub")
-    on = tb_root.RootTablebase(tables, rule50=True).root_move(board)
-    off = tb_root.RootTablebase(tables, rule50=False).root_move(board)
+    on = tb_root.RootTablebase(tables, rule50=True).root_move(_pos(board))
+    off = tb_root.RootTablebase(tables, rule50=False).root_move(_pos(board))
     assert on is not None
     assert off is not None
-    assert board.piece_type_at(on[0].from_square) == chess.PAWN
+    assert board.piece_type_at(chess.Move.from_uci(on[0]).from_square) == chess.PAWN
     assert on[1] == 1
-    assert board.piece_type_at(off[0].from_square) != chess.PAWN
+    assert board.piece_type_at(chess.Move.from_uci(off[0]).from_square) != chess.PAWN
     assert off[1] == 2
 
 
@@ -555,7 +561,7 @@ def test_c_refused_input_is_no_tb_answer(fake_c) -> None:
 
     fake_c.rows = refuse
     handle = tb_root.RootTablebase(tb_root.load("stub"), rule50=True)
-    assert handle.root_move(chess.Board(_KRK_FEN)) is None
+    assert handle.root_move(_pos(chess.Board(_KRK_FEN))) is None
 
 
 @pytest.mark.usefixtures("fake_c")
@@ -613,7 +619,7 @@ def _py_move_dtz(board: chess.Board, path: str, *, rule50: bool) -> list[tuple[c
         board.push(move)
         try:
             out.append((move, tbmod._dtz_of_played_move(board, tb, rule50=rule50)))
-        except tbmod._TB_PROBE_ERRORS:
+        except tbmod._tb_probe_errors():
             return None
         finally:
             board.pop()
@@ -796,13 +802,13 @@ def test_c_root_matches_the_python_chess_root(tables: str, capsys) -> None:
         for rule50 in (True, False):
             handle = tb_root.RootTablebase(loaded, rule50=rule50)
             ref = _py_move_dtz(board, tables, rule50=rule50)
-            got = handle.move_dtz(board)
-            if got != ref:
+            got = handle.move_dtz(_pos(board))
+            if got != (None if ref is None else [(m.uci(), d) for m, d in ref]):
                 mismatches.append(f"move_dtz rule50={rule50} {board.fen()}: c={got} py={ref}")
                 continue
             want = tbmod.try_tb_root_move(board, tables, rule50=rule50)
-            pick = handle.root_move(board)
-            if pick != want:
+            pick = handle.root_move(_pos(board))
+            if pick != (None if want is None else (want[0].uci(), want[1])):
                 mismatches.append(f"root_move rule50={rule50} {board.fen()}: c={pick} py={want}")
             if rule50:
                 counts["positions"] += 1
@@ -1046,19 +1052,22 @@ def test_reported_wdl_at_halfmove_100_after_a_winning_zeroing_move(fake_c) -> No
         for m in b.legal_moves
     ]
     fake_c.largest = 5
-    picked = tb_root.RootTablebase(tb_root.load("stub"), rule50=True).root_move(board)
+    picked = tb_root.RootTablebase(tb_root.load("stub"), rule50=True).root_move(_pos(board))
     assert picked is not None
-    assert board.piece_type_at(picked[0].from_square) == chess.PAWN
+    assert board.piece_type_at(chess.Move.from_uci(picked[0]).from_square) == chess.PAWN
     assert picked[1] == 2
 
 
 def test_equal_moves_break_ties_by_python_chess_move_order(fake_c) -> None:
     board = chess.Board(_KRK_FEN)
     fake_c.rows = lambda b: [(m.uci(), 30, 0, 0) for m in b.legal_moves]
-    picked = tb_root.RootTablebase(tb_root.load("stub"), rule50=True).root_move(board)
+    picked = tb_root.RootTablebase(tb_root.load("stub"), rule50=True).root_move(_pos(board))
     assert picked is not None
-    assert picked[0] == next(iter(board.legal_moves))
-    assert picked[0] != list(board.legal_moves)[-1]
+    assert picked[0] == next(iter(board.legal_moves)).uci()
+    assert picked[0] != list(board.legal_moves)[-1].uci()
+    # python-chess's first legal move is not `Position`'s (lowest action id):
+    # the tie order is python-chess's on purpose (#1831 slice 8).
+    assert picked[0] != _pos(board).legal_moves()[0]
 
 
 def test_a_threefold_child_is_a_draw_whatever_the_table_says(fake_c) -> None:
@@ -1069,11 +1078,11 @@ def test_a_threefold_child_is_a_draw_whatever_the_table_says(fake_c) -> None:
         board.push_uci(uci)
     fake_c.rows = lambda b: [(m.uci(), 3 if m.uci() == "a1a2" else 30, 0, 0) for m in b.legal_moves]
     handle = tb_root.RootTablebase(tb_root.load("stub"), rule50=True)
-    dtz = {m.uci(): d for m, d in handle.move_dtz(board) or []}
+    dtz = dict(handle.move_dtz(_pos(board)) or [])
     assert dtz["a1a2"] == 0
-    picked = handle.root_move(board)
+    picked = handle.root_move(_pos(board))
     assert picked is not None
-    assert picked[0].uci() != "a1a2"
+    assert picked[0] != "a1a2"
     assert picked[1] == 2
 
 
@@ -1183,7 +1192,7 @@ def _corrupt_set(directory: Path, *, mode: str) -> str:
 
 _CHILD = textwrap.dedent("""
     import sys
-    import chess
+    from chess_anti_engine.position import from_fen
     from chess_anti_engine.uci import tb_root
     try:
         tables = tb_root.load(sys.argv[1])
@@ -1192,7 +1201,7 @@ _CHILD = textwrap.dedent("""
         sys.exit(0)
     # Only reached if validation missed it: probe the corrupt material.
     print("LOADED", flush=True)
-    print(tb_root.RootTablebase(tables, rule50=True).root_move(chess.Board(sys.argv[2])), flush=True)
+    print(tb_root.RootTablebase(tables, rule50=True).root_move(from_fen(sys.argv[2])), flush=True)
 """)
 
 

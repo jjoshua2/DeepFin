@@ -109,7 +109,7 @@ def test_actual_mixed_go_ponders_unrestricted_and_replays_history_at_hit(
     engine = Engine(worker)
     try:
         dispatch_line(engine, position)
-        expected = engine._board.copy(stack=True)
+        expected = board_of(engine._position).copy(stack=True)
         dispatch_line(engine, go)
         assert worker.started[0].wait(3)
         assert worker.root_moves[0] == ()
@@ -150,7 +150,7 @@ def test_actual_fen_mixed_go_hands_off_after_declined_root(
     engine = Engine(worker)
     try:
         dispatch_line(engine, 'position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 100 1')
-        expected = engine._board.copy(stack=True)
+        expected = board_of(engine._position).copy(stack=True)
         dispatch_line(engine, 'go ponder infinite searchmoves e2e4')
         assert worker.returned[0].wait(3)
         assert worker.results[0].root_declined is not None
@@ -181,7 +181,7 @@ def test_actual_normal_finite_ponder_hit_releases_without_stop(
     engine = Engine(worker)
     try:
         dispatch_line(engine, position)
-        expected = engine._board.copy(stack=True)
+        expected = board_of(engine._position).copy(stack=True)
         move = 'e2e4' if expected.turn == chess.WHITE else 'e7e5'
         dispatch_line(engine, f'go ponder nodes 3 searchmoves {move}')
         assert worker.started[0].wait(3)
@@ -212,7 +212,7 @@ def test_actual_normal_go_modes_keep_current_root(
     engine = Engine(worker)
     try:
         dispatch_line(engine, 'position startpos moves e2e4')
-        expected = engine._board.copy(stack=True)
+        expected = board_of(engine._position).copy(stack=True)
         dispatch_line(engine, go)
         assert worker.evaluator.started.wait(3)
         thread = engine._search_thread

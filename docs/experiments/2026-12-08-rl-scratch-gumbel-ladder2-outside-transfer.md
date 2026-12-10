@@ -1,4 +1,11 @@
-# 2026-12-08: RL — ladder 2: does the loop's self-play gain transfer to an outside opponent? (registered; not launched)
+# 2026-12-08: RL — ladder 2: does the loop's self-play gain transfer to an outside opponent? (registered; launched 2026-12-09 10:01:51; **READ 2026-12-09: TRANSFERS** — VA26 − VA21 through Stockfish +31.0 [+8.5, +53.4] at 100 sims, +28.2 [+4.3, +52.2] at 256)
+
+> **Verdict (2026-12-09, by the registered rule; [verdict section](#verdict-2026-12-09-transfers) at the end).**
+> **TRANSFERS**: OUTSIDE GAIN at both depths. VA26 − VA21 through Stockfish is +31.0 [+8.5, +53.4] at 100 sims (vs
+> e1600) and +28.2 [+4.3, +52.2] at 256 (vs e1900, chosen by the calibration). That is about a third of the direct
+> self-play reading: outside / direct = 0.35 [0.15, 0.57] over both depths, for this one contrast (it does not carry
+> over to VA30 − VA26; see Limits). The second reading, D26 − VA26 with arm
+> D's words, is **NOT RESOLVED**. Arm D's registered verdict is unchanged.
 
 Bank: `rl-scratch-gumbel-20261206`. Writes only the new `run_ladder2/`. It runs **after run 2 (arm Q) has ended**, from
 [the equal-compute / arm Q record](2026-12-08-rl-scratch-gumbel-equal-compute-and-arm-q.md). Its readiness check refuses
@@ -9,7 +16,7 @@ Parents:
 - [the outside anchor](2026-12-08-rl-scratch-gumbel-outside-anchor-sf.md), whose settings, pin, Stockfish binary,
   validity check and interpretation guide this record reuses unchanged;
 - [the VA extension](2026-12-08-rl-scratch-gumbel-va-extension.md) (STILL IMPROVING, by direct self-play matches);
-- arm D's verdict record (PR #1875, in review), whose `analysis_d_mech/ladder_d.py` computed the readings below.
+- [arm D's verdict record](2026-12-08-rl-scratch-gumbel-arm-d-deep-collect.md) (PR #1875), whose `analysis_d_mech/ladder_d.py` computed the readings below.
 
 ## Why
 
@@ -306,3 +313,213 @@ passed.
   deciding statistic is a difference on the main sample, so the choice does not bias it.
 - If the depths use different rungs, between-depth diagnostics can reflect net-by-opponent interactions.
 - Ladder 2 runs after run 2; nothing else changes the nets it plays (all sealed).
+
+---
+
+## Verdict (2026-12-09): TRANSFERS
+
+### Provenance
+
+- PR #1877 merged at `a2d06cf4b` (09:59). Codex's supervisor, a process outside the bank, started **the registered
+  driver** `run_ladder2.sh` at 10:01:51. The bank's `run_ladder2.sh`, `check_ladder2_ready.sh` and `ladder2_rule.py`
+  carry exactly the sha256 in the apparatus table above (`0af351cf…`, `4a8a7396…`, `50f62394…`).
+- Readiness read READY at 10:01:51. That covers the registered files, run 1 finished, run 2 ended by its finished
+  line, PR 1877 merged, no `STOP_ALL`, the pin `e1ee5c606` clean with its extension, the Stockfish binary,
+  `cal20.jsonl`, both Syzygy directories, and the trio's sealed shas.
+- The driver ran 10:01:52 → 13:23:29. Its last line is "ladder 2 finished: rule line and reported-only readings". The
+  rule line is at 13:23:29.
+- **75 of 75 cells are DONE, and no cell was replayed** (no `.partial_*` directory). The match's own GPU gate refused
+  14 times across 9 cells. Each refusal came before any game, and each cell then played once.
+- **Codex's independent replay** (`run_ladder2/codex-audit.json`) covers the calibration scores and the selected rung,
+  the cell and game counts, both deciding contrasts and the word, the D26 − VA26 intervals (not arm D's word on
+  them), and three second-tier contrasts (VA30 − VA26, D26 − VA30, Q26 − VA26). It does not cover the ratios, the
+  chunk heterogeneity, the other second-tier contrasts or the per-cell validity fields.
+- **I recomputed every number below independently** (`analysis_verdicts_20261209/recompute.py`, stdlib, not importing
+  `ladder2_rule.py` or `anchor_rule.py`), from every cell's `games_<cell>.jsonl` and `settings_<cell>.json`. All 75
+  cells pass:
+  - DONE, our net's sha256 = its sealed playing weights, Stockfish sha `2764e7ef…`, pin `e1ee5c606`;
+  - sims in settings and in every row, `go nodes 4096`, the rung's `UCI_Elo` with `UCI_LimitStrength`, Threads 1 and
+    Hash 16, 510 WDL + 510 DTZ tablebases found, threefold, 600 plies;
+  - the openings sha `c557de6f…` (cal20 for the calibration cells), every pair complete in both colours, every game
+    resolved.
+
+  **75 cells, 14,520 games**: 3 calibration cells of 40 games, and 72 cells of 200. Every reading matches the
+  driver's report to 0.1 Elo.
+
+### Calibration (frozen before any deciding cell)
+
+VA26 at 256 sims, the 20 pairs of `cal20.jsonl` (40 games per rung), seed 2026120813:
+
+| rung | score | in [0.25, 0.75] |
+|---|---|---|
+| e1750 | 0.613 | yes |
+| **e1900** | **0.512** | yes, nearest 0.5: **selected** |
+| e2050 | 0.375 | yes |
+
+256 sims played e1900, and 100 sims played the frozen e1600.
+
+### Per-net scores (all 800 pairs for the trio, pairs [0, 400) for the second tier)
+
+| net | 100 sims vs e1600: score, Elo vs SF | 256 sims vs e1900: score, Elo vs SF | games per depth |
+|---|---|---|---|
+| VA21 | 0.506, +4.1 [−12.5, +20.8] | 0.540, +28.1 [+11.5, +44.8] | 1,600 |
+| VA26 | 0.550, +35.1 [+18.3, +52.1] | 0.580, +56.3 [+39.5, +73.4] | 1,600 |
+| D26 | 0.583, +58.3 [+41.1, +75.8] | 0.606, +74.5 [+57.8, +91.5] | 1,600 |
+| VA30 | 0.606, +74.5 [+51.3, +98.4] | 0.623, +86.9 [+63.2, +111.4] | 800 |
+| Q26 | 0.541, +28.3 [+4.9, +51.9] | 0.588, +61.4 [+37.3, +86.2] | 800 |
+| V16 | 0.204, −236.1 [−267.5, −207.7] | 0.398, −72.2 [−95.8, −49.3] | 800 |
+
+No reading is saturated by the anchor's rule; the driver printed an Elo for every net. Scores lie in [0.20, 0.62].
+
+### The deciding reading
+
+VA26 − VA21 through Stockfish, paired by opening pair over all 800 pairs (delta method):
+
+| depth | VA26 − VA21 | SE | word |
+|---|---|---|---|
+| 100 sims (e1600) | **+31.0 [+8.5, +53.4]** | 11.4 | OUTSIDE GAIN |
+| 256 sims (e1900) | **+28.2 [+4.3, +52.2]** | 12.2 | OUTSIDE GAIN |
+
+**The rule as registered.** At each depth LB95 > 0, so the word is OUTSIDE GAIN. Both depths read OUTSIDE GAIN, so the
+combined line is **TRANSFERS**. Both nets have all 800 pairs at both depths, neither is saturated, and the depths
+are not left without a word. That is the line the driver printed.
+
+### The ratio of outside to direct gain (reported only)
+
+The direct readings are the VA extension's pooled 800-game matches (+92.0 [+68.3, +116.5] at 100 sims, +78.2 [+55.6,
++101.4] at 256), recomputed from their rows. For the interval, the ladder's opening pairs are resampled jointly for
+both nets, and each direct block's opening pairs are resampled within the block. The percentile bootstrap uses 4,000
+resamples with my own seed, not the driver's.
+
+| contrast | outside | direct | outside / direct [95 %] |
+|---|---|---|---|
+| VA26 − VA21, 100 sims | +31.0 | +92.0 | **0.34 [0.09, 0.63]** |
+| VA26 − VA21, 256 sims | +28.2 | +78.2 | **0.36 [0.05, 0.74]** |
+| VA26 − VA21, both depths (sum of outside / sum of direct; pairs resampled jointly across depths) | +29.6 (mean) | +85.1 (mean) | **0.35 [0.15, 0.57]** |
+| D26 − VA26, 100 sims | +23.2 | +30.0 | 0.77 [−0.08, 3.80] |
+| D26 − VA26, 256 sims | +18.2 | +44.5 | 0.41 [−0.15, 1.24] |
+
+The driver's own bootstrap (2,000 resamples, seed 2026120815, direct pairs drawn from the pentanomial) gave 0.34
+[0.10, 0.63] and 0.36 [0.06, 0.75]; it agrees. Codex's 34 % and 36 % are these point estimates.
+
+**In words: in this sample, the self-play match overstates VA21 → VA26's outside gain by about 3× (direct / outside
+2.9, 95 % interval 1.8× to 6.7× over both depths; per depth about 1.6× to 11× and 1.4× to 20×).** That is one
+contrast on one trajectory, and it does not carry over to VA30 − VA26 (Limits). The D26 − VA26 ratios are
+too wide to read.
+
+### Second reading: D26 − VA26 through Stockfish, with arm D's words
+
+| depth | D26 − VA26 | SE |
+|---|---|---|
+| 100 sims (e1600) | +23.2 [−0.6, +47.0] | 12.1 |
+| 256 sims (e1900) | +18.2 [−5.5, +41.9] | 12.1 |
+
+Arm D's clauses, applied as registered:
+
+- WORSE does not fire: UB95 at 256 is +41.9 > 0, and UB95 at 100 is +47.0 > 0.
+- STRONGER, DEPTH TRADE and DEEPER-ONLY do not fire: they need LB95 at 256 > 0, and it is −5.5.
+- NO GAIN does not fire: it needs UB95 at 256 < +40, and it is +41.9.
+
+**Arm D's words on it: NOT RESOLVED.** As registered, this does not change [arm D's verdict](2026-12-08-rl-scratch-gumbel-arm-d-deep-collect.md)
+(STRONGER, by direct matches), which stands.
+
+**What ladder 2 adds to arm D.** Through Stockfish, D26 − VA26 is **positive at both depths and resolved at neither**.
+The point estimates are smaller than the direct pooled +30.0 / +44.5, with intervals that overlap them. At equal
+compute, D26 − VA30 through Stockfish is **not resolved** (second tier below), as in run 1's direct reading.
+
+### Chunk heterogeneity (reported only)
+
+Per-chunk estimates (100 pairs each, chunk c*k* = pairs [100*k*, 100*k* + 100), played in that order), with Cochran's Q
+on 7 df:
+
+| contrast | c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | Q | p |
+|---|---|---|---|---|---|---|---|---|---|---|
+| VA26 − VA21, 100 | +49 | +23 | −26 | +79 | +23 | −5 | +44 | +63 | 8.37 | 0.30 |
+| VA26 − VA21, 256 | +54 | +10 | −11 | 0 | +93 | +49 | +19 | +12 | 6.63 | 0.47 |
+| D26 − VA26, 100 | +5 | +84 | +96 | −2 | +11 | +47 | −40 | −14 | **14.34** | **0.045** |
+| D26 − VA26, 256 | −17 | +14 | +57 | +49 | +22 | −31 | +41 | +9 | 5.86 | 0.56 |
+
+Each chunk's 95 % half-width is 56–72 Elo. **D26 − VA26 at 100 sims is heterogeneous across chunks at p 0.045.** Its
+c1 and c2 are high (+84, +96) and c6 and c7 are negative. A chunk is both a random subset of openings and a time slot
+in the run, so this design cannot tell opening differences from drift during the run. It is one of four tests here.
+The pooled reading is the registered one, and its interval does not include this between-chunk spread.
+
+### Across depths and opponents (reported only)
+
+The 256-sim rung differs from the 100-sim one, so each contrast below changes both search depth and opponent strength
+(registration). VA26 vs VA21 (gain at 256 vs e1900 minus gain at 100 vs e1600): −2.7 [−35.0, +29.6]. D26 vs VA26:
+−5.0 [−37.7, +27.7]. D26 vs VA21: −7.7 [−40.3, +24.9]. None differs from zero. The per-net "bridged depth gains" in
+`report.txt` rest on a 40-game calibration offset (±105 Elo) and are not used here.
+
+### Second tier (pairs [0, 400), 800 games per net per depth; reported only)
+
+| contrast | 100 sims (e1600) | 256 sims (e1900) |
+|---|---|---|
+| VA30 − VA26 | **+52.8 [+18.9, +86.6]** | **+38.8 [+4.6, +73.0]** |
+| VA30 − VA21 | **+83.6 [+50.5, +116.8]** | **+52.0 [+20.0, +84.0]** |
+| D26 − VA30 (run 1's equal-compute comparison, through the outside opponent) | −6.8 [−40.3, +26.7] | −12.8 [−45.8, +20.2] |
+| Q26 − VA26 | +6.5 [−26.3, +39.4] | +13.4 [−20.8, +47.5] |
+| Q26 − D26 | **−39.4 [−73.6, −5.3]** | −12.6 [−47.5, +22.3] |
+| VA26 − V16 | +257.9 [+219.1, +296.7] | +120.3 [+88.2, +152.4] |
+| VA21 − V16 | +227.0 [+190.0, +264.0] | +107.1 [+73.4, +140.8] |
+
+On the same 400 pairs VA26 − VA21 reads +30.9 [−0.9, +62.6] and +13.2 [−21.0, +47.4]. The second tier sits on the
+half of the sample where VA26's gain at 256 was smaller.
+
+**The V16 link.** V16 at 100 sims vs e1600 reads −236.1 [−267.5, −207.7] on this sample. The morning ladder's reading
+on main200 was −228.9 [−267.8, −194.4] (400 games; cited from its record, not recomputed here). The new opening
+sample shifts the scale by about −7, well inside both intervals.
+
+### The pre-stated consequence of TRANSFERS (as registered)
+
+**Self-play matches stay the loop's fast yardstick: they screen. Ladder cells confirm verdicts after the fact.** The
+trio's cells are banked on these 800 pairs, so a later net costs only its own cells. No self-play verdict is
+annotated "self-play only".
+
+### What this means
+
+The loop on VA's recipe gains against an outside opponent at both depths, on both contrasts measured: VA26 − VA21
+(deciding) and VA30 − VA26 (second tier). How the outside gain compares with self-play is not settled. For VA26 −
+VA21 it is about a third of the direct match. For VA30 − VA26 there is no direct match; the four loop steps at 100
+sims sum to −4.2 (about ±66 if steps added) while the outside reading is +52.8 / +38.8. That rests on one training
+trajectory, and the limiter rungs are nominal.
+
+The next step is registered separately: [the VA27 optimizer comparison](2026-12-09-rl-scratch-gumbel-va27-optimizer.md)
+(PR #1880).
+
+### GPU time (actual)
+
+The driver ran 10:01:52 → 13:23:29, **3.36 h of wall time** (registered estimate ≈ 2.8 h). Cell time, from each
+cell's start to its done line, including the gate retries inside a cell:
+
+| part | cells | cell time |
+|---|---|---|
+| calibration | 3 | 2.0 min |
+| trio, 100 sims | 24 | 34.5 min (1.44 min a cell) |
+| trio, 256 sims | 24 | 55.0 min (2.29 min a cell) |
+| second tier, 100 sims | 12 | 21.7 min (1.81 min a cell) |
+| second tier, 256 sims | 12 | 30.2 min (2.52 min a cell) |
+| **total** | 75 | **143.5 min = 2.39 h** |
+
+The other 0.97 h is the readiness check and GPU gate before every cell (about 45 s each) and the report.
+
+### Limits
+
+- **One training trajectory.** VA21 → VA26 → VA30 is one loop seed. The ratio is measured on one contrast, VA26 −
+  VA21.
+- **VA26 → VA30 has no direct self-play reading, and the ratio does not carry over to it.** Its loop steps 27–30 (100
+  sims only, four single-step matches on the same 200 opening pairs) sum to −4.2, none resolved; if steps added, that
+  sum would be −4.2 [−70, +61]. Through Stockfish VA30 − VA26 is +52.8 [+18.9, +86.6] / +38.8 [+4.6, +73.0]. The point
+  estimates say the loop's own matches understated this gain; the difference is about 1.5 standard errors, so it is
+  not resolved. Step sums have run below the direct match before (steps 22–26 sum to +61.8; direct +92.0). "A third"
+  describes VA26 − VA21 only. A direct VA30 − VA26 match at both depths would settle it and has not been played.
+- **The ratio is contrast-specific.** On an earlier contrast, VA21 − V16 reads +227.0 / +107.1 through Stockfish here,
+  against about +267 / +142 for the chained direct readings (VA21 − V21 +109.5 / +112.8 plus V21 − V16 +157.7 / +29.2,
+  records on main): a ratio of about 0.8, not 0.35.
+- **The rungs are nominal.** `UCI_Elo` at 4,096 nodes is not a calibrated rating, and the 256-sim rung is a different
+  label from the 100-sim one. Only differences between nets against the same rung are read.
+- **The opponent is randomised** (time-seeded limiter), so a replayed cell would differ move for move. The rows are
+  banked.
+- The nets play the loop arenas' search (cold tree, `c_scale` 1.0), not a tuned play search.
+- One of the four chunk-heterogeneity tests is at p 0.045 (D26 − VA26 at 100). Chunks confound opening subset with
+  run time.

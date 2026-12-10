@@ -35,7 +35,9 @@ from chess_anti_engine.mcts.root_tactics import forced_draw_actions, forced_draw
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
 from chess_anti_engine.position import MalformedMoveError, Position
 from chess_anti_engine.uci import search as S
+from chess_anti_engine.uci import tb_root as tb_root_module
 from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.uci.tb_root import tables_root
 from chess_anti_engine.uci.time_manager import Deadline
 from tests import _board_era_search as B
 
@@ -191,7 +193,7 @@ def test_the_root_readers_match_the_board_era(index: int) -> None:
     assert root.move_history() == [m.uci() for m in board.move_stack]
     by_action = {int(move_to_index(m, board)): m for m in board.legal_moves}
     assert set(root.legal_actions()) == set(by_action)
-    assert S._men(root) == chess.popcount(board.occupied)
+    assert tb_root_module.men(root) == chess.popcount(board.occupied)
     assert S._board_root_key(root) == B._board_root_key(board)
     assert S._tb_root_key(root, None, False, 3) == B._tb_root_key(board, None, False, 3)
     assert S._declined_root_reason(root) == B._declined_root_reason(board)
@@ -263,23 +265,24 @@ def test_the_root_readers_match_the_board_era(index: int) -> None:
 
 
 @pytest.mark.parametrize("index", range(len(_CORPUS)))
-def test_the_tables_board_reads_as_the_full_history_does(index: int) -> None:
-    """`_pychess_board` keeps only the moves since the last zeroing one: every
-    repetition and claim rule the tables read gives the full board's answer,
-    here and after every legal move."""
+def test_the_tables_root_reads_as_the_full_history_does(index: int) -> None:
+    """`tb_root.tables_root` (what the tables are handed since #1831 slice 8;
+    `_pychess_board` before it) keeps only the moves since the last zeroing
+    one: every repetition and claim rule the tables read gives python-chess's
+    answer on the FULL board, here and after every legal move."""
     board = _CORPUS[index]
     root = S._as_position(board)
-    short = S._pychess_board(root)
+    short = tables_root(root)
     assert short.fen() == board.fen()
-    assert len(short.move_stack) <= board.halfmove_clock
-    for b1, b2 in ((short, board),):
-        assert b1.is_repetition(3) == b2.is_repetition(3)
-        assert b1.is_repetition(2) == b2.is_repetition(2)
-        assert b1.can_claim_threefold_repetition() == b2.can_claim_threefold_repetition()
-        assert b1.can_claim_fifty_moves() == b2.can_claim_fifty_moves()
-        assert b1.is_game_over(claim_draw=False) == b2.is_game_over(claim_draw=False)
+    assert len(short.move_history()) <= board.halfmove_clock
+    assert short.move_history() == root.move_history()[len(root.move_history()) - len(short.move_history()):]
+    assert short.is_repetition(3) == board.is_repetition(3)
+    assert short.is_repetition(2) == board.is_repetition(2)
+    assert short.can_claim_threefold_repetition() == board.can_claim_threefold_repetition()
+    assert short.can_claim_fifty_moves() == board.can_claim_fifty_moves()
+    assert tb_root_module._is_over(short) == board.is_game_over(claim_draw=False)
     for move in list(board.legal_moves):
-        short.push(move)
+        short.push(move.uci())
         board.push(move)
         try:
             assert short.is_repetition(3) == board.is_repetition(3), move
@@ -451,5 +454,56 @@ def test_the_tree_readers_match_the_board_era(fen: str) -> None:
             row = np.asarray(S._policy_logits_to_full(np.asarray(worker._root_pol_logits, np.float32),
                                                       cfg=worker._cfg)).reshape(-1)
             assert row[new_prior] == row[int(move_to_index(old_prior, board))]
+    finally:
+        worker.close()
+
+
+class _Winning(_Prefers):
+    """`_Prefers` with a WDL that calls every position won for the side to
+    move: the root looks winning, so the search prunes its drawing moves."""
+
+    def evaluate_encoded(self, x: np.ndarray, relations: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        pol, wdl = super().evaluate_encoded(x, relations)
+        wdl[:] = np.asarray((4.0, 0.0, -4.0), np.float32)
+        return pol, wdl
+
+
+# Lost on the board: Bb3, Bb1 and Kh2 each allow mate in one; Bxc4 leaves bare
+# kings, a draw on the board (#1872 delta review: no tree root had a REAL escape).
+_ESCAPE_ROOT = "8/8/8/8/2q5/8/B7/5k1K w - - 0 1"
+
+
+def test_a_lost_root_escapes_into_its_pruned_draw_as_the_board_era_did() -> None:
+    """The winning-looking root prunes Bxc4 (it ends the game drawn), every
+    searched move is then proven lost, and the drawing escape plays Bxc4:
+    through the classic runner's pruned-draw survivor, and -- with that
+    survivor withheld -- through the proven-lost tree. Both answers equal the
+    board-era code's."""
+    worker = SearchWorker(
+        _Winning(), device="cpu", chunk_sims=64,
+        gumbel_cfg=GumbelConfig(simulations=64, topk=8, temperature=0.0, add_noise=False),
+    )
+    try:
+        board = chess.Board(_ESCAPE_ROOT)
+        root = S._as_position(board)
+        worker.run(root, stop_event=threading.Event(), deadline=Deadline(None), max_nodes=1500,
+                   allow_terminal_shortcuts=True)
+        tree, rid = worker._tree, worker._root_id
+        assert tree is not None
+        assert rid is not None
+        assert rid >= 0
+        draw = root.parse_uci("a2c4")
+        assert tree.find_child(rid, draw) == -1  # pruned: never searched
+        assert int(tree.get_solved_status(rid)) == -1  # every searched move proven lost
+        for survivor in (worker._last_gumbel_action_idx, None):
+            worker._last_gumbel_action_idx = survivor
+            old_worker = B.BoardEraWorker(
+                _tree=tree, _root_id=rid, _tree_fen=worker._tree_fen,
+                _root_pol_logits=worker._root_pol_logits, _root_pol_key=worker._root_pol_key,
+                _cfg=worker._cfg, _last_gumbel_action_idx=survivor,
+            )
+            new_escape = worker._drawing_escape_action(root, None)
+            assert new_escape == draw, survivor
+            assert old_worker._drawing_escape_action(board, None) == new_escape, survivor
     finally:
         worker.close()

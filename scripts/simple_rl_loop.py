@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shlex
 import shutil
 import sys
 from dataclasses import asdict, fields
@@ -27,7 +29,9 @@ if __package__ in (None, ""):
 from chess_anti_engine.replay.augment import MIRROR_RULES
 from chess_anti_engine.simple_rl.collect import (
     CollectDrained,
+    UNSEALED_MANIFEST,
     CollectSettings,
+    CollectUnreplayable,
     collect_generation,
     default_collect_shape,
     validate_settings,
@@ -306,6 +310,45 @@ def thresholds(a: argparse.Namespace) -> dict[str, float | None]:
 # stages
 # ---------------------------------------------------------------------------
 
+# The flags `run` has and the collect stage does not (with their value). argparse accepts any unambiguous
+# prefix of a long flag (``--allow-busy why``), so a token is matched by prefix as argparse matched it.
+_RUN_ONLY_FLAGS = ("--generations", "--allow-busy-gpu")
+
+
+def _run_only_flag(token: str) -> bool:
+    name = token.split("=", 1)[0]
+    return len(name) > 2 and name.startswith("--") and any(f.startswith(name) for f in _RUN_ONLY_FLAGS)
+
+
+def collect_redo_command(argv: list[str] | None, g: int, cwd: str | None = None) -> str | None:
+    """The collect-stage command that redoes generation ``g``'s collect with this invocation's own flags, run
+    by this interpreter and this script from this invocation's working directory ``cwd`` (``cd`` first, so
+    relative path flags name the same files from wherever it is pasted): a ``collect`` command
+    with ``--redo`` added, or a ``run`` command turned into generation ``g``'s collect stage (``--generations``
+    and the run-only ``--allow-busy-gpu`` dropped, abbreviated or not). None when the argv is unknown."""
+    if not argv or not ({"run", "collect"} & set(argv)):
+        return None
+    tokens = list(argv)
+    at = next(i for i, t in enumerate(tokens) if t in ("run", "collect"))
+    if tokens[at] == "run":
+        tokens[at] = "collect"
+        out: list[str] = []
+        skip = False
+        for t in tokens:
+            if skip:
+                skip = False
+                continue
+            if _run_only_flag(t):
+                skip = "=" not in t  # and its value, unless given as --flag=value
+                continue
+            out.append(t)
+        tokens = [*out, "--generation", str(int(g))]
+    if "--redo" not in tokens:
+        tokens.append("--redo")
+    command = shlex.join([sys.executable, str(Path(__file__).resolve()), *tokens])
+    return f"cd {shlex.quote(cwd)} && {command}" if cwd else command
+
+
 def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     ckpt = playing_model(run_dir, g - 1)
     if a.collect_from:
@@ -324,7 +367,11 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
         stats = collect_generation(gen_dir=gen_dir(run_dir, g) / "collect", generation=g, checkpoint=ckpt,
                                    train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a),
                                    pause_markers=tuple(Path(m) for m in (a.pause_marker or ())),
-                                   redo=bool(getattr(a, "redo", False)))
+                                   redo=bool(getattr(a, "redo", False)),
+                                   redo_command=collect_redo_command(getattr(a, "argv", None), g,
+                                                                     getattr(a, "cwd", None)))
+    except CollectUnreplayable as exc:
+        raise SystemExit(str(exc)) from exc
     except CollectDrained as exc:
         print(f"[simple_rl] {exc}", file=sys.stderr, flush=True)
         raise SystemExit(EXIT_BLOCKED) from exc
@@ -392,6 +439,10 @@ RUN_CONFIG_EXEMPT = frozenset({
     # (tests/test_simple_rl_packed_rows_e2e.py), so it may be switched on mid-run -- the out-of-memory recovery.
     # Each phase records what it realised (summary `window_packed`, `window_train_bytes`).
     "pack_window_rows",
+    # The invocation's own argv and working directory (set by main, not flags): they only name the redo
+    # command in a collect refusal.
+    "argv",
+    "cwd",
 })
 
 
@@ -700,6 +751,10 @@ def cmd_stage(a: argparse.Namespace) -> int:
     elif stage_dir.exists() and a.redo and stage_done(stage_dir):
         unseal_after(run_dir, a.generation, stage, include_self=True)  # rewind this stage's own side files
     if stage_dir.exists() and a.redo:
+        if a.command == "collect" and not a.collect_from and (stage_dir / "manifest.json").exists():
+            # The collect moves the sealed attempt aside whole (never deleted); its manifest goes with it.
+            # (An arm's reference dir holds no games: it is rebuilt from the source.)
+            os.replace(stage_dir / "manifest.json", stage_dir / UNSEALED_MANIFEST)
         (stage_dir / "manifest.json").unlink(missing_ok=True)  # unsealed until the redo's manifest lands
     if a.command == "collect":
         init_run(run_dir, init_checkpoint=a.init_checkpoint, random_init=a.random_init,
@@ -1134,6 +1189,11 @@ def cmd_union(a: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
+    a.argv = list(sys.argv[1:] if argv is None else argv)  # names the exact redo command in a collect refusal
+    try:  # ... and the directory its relative paths are relative to (nothing chdirs before this)
+        a.cwd = os.getcwd()
+    except FileNotFoundError:  # launched from a deleted directory: the command is printed without the cd
+        a.cwd = None
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
     if getattr(a, "threads", 0):

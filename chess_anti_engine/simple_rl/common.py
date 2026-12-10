@@ -51,13 +51,22 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _raise(exc: OSError) -> None:
+    raise exc
+
+
 def sha256_tree(path: Path) -> str:
-    """Digest of every regular file under ``path`` (relative names + bytes)."""
+    """Digest of every regular file under ``path`` (relative names + bytes). A directory that cannot be read
+    raises (``os.walk`` with errors reported; ``Path.rglob`` silently skipped it, shortening the digest).
+    Symlinked directories are not descended, as with ``rglob``; a missing ``path`` digests as empty."""
     root = Path(path)
     if root.is_file():
         return sha256_file(root)
     h = hashlib.sha256()
-    for child in sorted(p for p in root.rglob("*") if p.is_file()):
+    if not root.exists():
+        return h.hexdigest()
+    files = [p for d, _, names in os.walk(root, onerror=_raise) for n in names if (p := Path(d) / n).is_file()]
+    for child in sorted(files):
         h.update(str(child.relative_to(root)).encode())
         h.update(b"\0")
         h.update(sha256_file(child).encode())

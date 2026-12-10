@@ -49,7 +49,7 @@ def test_pre_search_sync_time_is_charged_to_the_move_deadline(monkeypatch) -> No
     engine = Engine(worker)
     real_sync = engine._sync_tree_root
 
-    def slow_sync(target_moves: list[chess.Move]) -> None:
+    def slow_sync(target_moves: list[str]) -> None:
         time.sleep(0.3)
         real_sync(target_moves)
 

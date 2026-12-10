@@ -560,8 +560,7 @@ def test_a_clock_game_budget_is_the_side_to_moves_remaining_clock(overhead) -> N
     ("go wtime 60000 btime 60000", False, {"optimum_fraction": 0.0}),
     ("go wtime 60000 btime 60000 nodes 64", False, {}),
 ])
-@pytest.mark.usefixtures("out")
-def test_only_movetime_asks_the_worker_for_the_fixed_time_stop_margin(go, margin, opts) -> None:
+def test_only_movetime_asks_the_worker_for_the_fixed_time_stop_margin(out, go, margin, opts) -> None:
     worker = _worker()
     seen: list[dict] = []
 
@@ -572,12 +571,22 @@ def test_only_movetime_asks_the_worker_for_the_fixed_time_stop_margin(go, margin
         return _ok(board)
 
     worker.run.side_effect = run
-    engine = _engine(worker, **opts)
+    # The held clock, as every other `go movetime 200` test here (#1833): the
+    # file-wide stall plus a slow runner's own stall charged ~150 ms to the
+    # 170 ms deadline, and the queued-go gate answered at once -- on time, the
+    # worker never asked -- 3 CI attempts in 3 on one shard order (#1890). This
+    # test pins what the worker is asked; the gate is pinned by
+    # test_every_engine_here_is_loaded_and_the_go_is_charged_for_it.
+    clock = _HeldClock()
+    engine = _engine(worker, clock=clock, **opts)
     try:
+        clock.hold()
         engine.dispatch(parse_command(go))
         if go == "go infinite":
             engine.dispatch(parse_command("stop"))
         _join_all(engine)
+        # Exactly one search, else the engine's own lines say what answered.
+        assert len(seen) == 1, out.text()
         assert seen[0]["fixed_time_margin"] is margin
         assert callable(seen[0]["on_chunk"])  # the watchdog heartbeat
     finally:

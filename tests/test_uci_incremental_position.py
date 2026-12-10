@@ -15,9 +15,11 @@ import random
 import chess
 import pytest
 
+from chess_anti_engine.position import Position
 from chess_anti_engine.uci.engine import Engine, EngineOptions, _ValidatedPosition
 from chess_anti_engine.uci.protocol import CmdPosition, parse_command
 from tests.test_uci_time_forfeits import _mock_worker
+from tests.position_as_board import board_of
 
 # Knights out and back: a threefold claim needs the full move stack.
 _SHUFFLE = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3
@@ -36,11 +38,11 @@ def _state(v: _ValidatedPosition | str) -> object:
     """Everything a validated position hands the engine, comparable."""
     if isinstance(v, str):
         return ("rejected", v)
-    b = v.board
+    b = board_of(v.position)
     return (
         b.fen(), tuple(m.uci() for m in b.move_stack), len(b._stack),
         b.is_repetition(2), b.can_claim_threefold_repetition(), b.is_fivefold_repetition(),
-        tuple(m.uci() for m in v.parsed), v.root_fen, v.notes, v.tolerated,
+        tuple(v.parsed), v.root_fen, v.notes, v.tolerated,
         v.fen, v.moves,
     )
 
@@ -130,10 +132,10 @@ def test_the_incremental_validator_equals_the_full_one(seed: int) -> None:
 
 
 def _engine_state(engine: Engine) -> object:
-    b = engine._board
+    b = board_of(engine._position)
     return (
         b.fen(), tuple(m.uci() for m in b.move_stack), b.can_claim_threefold_repetition(),
-        engine._pending_fen, tuple(m.uci() for m in engine._pending_moves),
+        engine._pending_fen, tuple(engine._pending_moves),
         engine._position_error,
     )
 
@@ -170,34 +172,44 @@ def test_a_threefold_is_seen_through_the_cached_prefix() -> None:
     try:
         engine.dispatch(_cmd(None, _SHUFFLE[:6]))
         engine.dispatch(_cmd(None, _SHUFFLE[:8]))
-        assert engine._board.can_claim_threefold_repetition()
-        assert len(engine._board.move_stack) == 8
+        assert board_of(engine._position).can_claim_threefold_repetition()
+        assert len(board_of(engine._position).move_stack) == 8
     finally:
         engine.close()
 
 
 def test_an_extension_checks_only_the_new_moves(monkeypatch: pytest.MonkeyPatch) -> None:
     """The cost: a `position` two plies longer than the last pushes two moves,
-    not the whole game."""
+    not the whole game -- and no python-chess move at all (#1831 slice 8: no
+    projection is kept)."""
     rng = random.Random(7)
     game = _random_game(rng, 202)
     engine = Engine(_mock_worker(), options=EngineOptions())
     pushes = [0]
-    real_push = chess.Board.push
+    board_pushes = [0]
+    real_push = Position.push
+    real_board_push = chess.Board.push
 
-    def counting_push(self: chess.Board, move: chess.Move) -> None:
+    def counting_push(self: Position, move: int | str) -> None:
         pushes[0] += 1
         real_push(self, move)
 
+    def counting_board_push(self: chess.Board, move: chess.Move) -> None:
+        board_pushes[0] += 1
+        real_board_push(self, move)
+
     try:
         engine.dispatch(_cmd(None, game[:200]))
-        monkeypatch.setattr(chess.Board, "push", counting_push)
+        monkeypatch.setattr(Position, "push", counting_push)
+        monkeypatch.setattr(chess.Board, "push", counting_board_push)
         engine.dispatch(_cmd(None, game[:202]))
         assert pushes[0] == 2, pushes
+        assert board_pushes[0] == 0, board_pushes
         monkeypatch.undo()
         full = Engine._validate_position(_cmd(None, game[:202]))
         assert isinstance(full, _ValidatedPosition)
-        assert engine._board.fen() == full.board.fen()
+        assert engine._position.fen() == full.position.fen()
+        assert engine._position.move_history() == full.position.move_history()
     finally:
         engine.close()
 

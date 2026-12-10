@@ -571,8 +571,9 @@ def test_a_kept_process_is_reverified_by_its_games_digest(tmp_path: Path) -> Non
     (spec.proc_dir / "shards").mkdir(parents=True)
     games = spec.proc_dir / "games.jsonl"
     games.write_text('{"game_id": 1}\n')
-    (spec.proc_dir / "done.json").write_text(json.dumps(
-        {"proc": 0, "shards": 0, "games_sha256": collect_mod.sha256_file(games)}))
+    (spec.proc_dir / "done.json").write_text(json.dumps(  # every field the seal reads of a kept process
+        {"proc": 0, "seed": 0, "games": 1, "rows": 0, "shards": 0, "play_batch_games": 1, "wall_seconds": 1.0,
+         "paused_seconds": 0.0, "buffer_full_flushes": 0, "games_sha256": collect_mod.sha256_file(games)}))
     assert collect_mod._proc_done(spec) is not None
     games.write_text('{"game_id": 1}\n{"game_id": 2}\n')  # tampered after done.json
     assert collect_mod._proc_done(spec) is None

@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, fields, replace
-from typing import Literal, overload
+from typing import TYPE_CHECKING, Literal, overload
 
-import chess
 import numpy as np
 import torch
 
@@ -33,6 +32,9 @@ from chess_anti_engine.moves import (
     policy_batch_to_full_if_needed,
 )
 from chess_anti_engine.moves.encode import legal_move_indices
+
+if TYPE_CHECKING:
+    import chess
 
 GumbelManyResult = tuple[list[np.ndarray], list[int], list[float], list[np.ndarray]]
 GumbelManyDiagnosticsResult = tuple[

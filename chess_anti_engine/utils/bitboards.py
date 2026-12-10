@@ -1,7 +1,15 @@
 from __future__ import annotations
 
-import chess
+from typing import TYPE_CHECKING
+
 import numpy as np
+
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
+# Squares, colours and piece types as python-chess's plain ints (import-time tables, the engine's runtime).
+from chess_anti_engine.utils import chess_ints as _ints
 
 
 def orient_square(sq: chess.Square, turn: chess.Color) -> chess.Square:
@@ -14,11 +22,11 @@ def orient_square(sq: chess.Square, turn: chess.Color) -> chess.Square:
     This matches the common LC0 convention that the board is viewed from the
     side-to-move's perspective.
     """
-    if turn == chess.WHITE:
+    if turn == _ints.WHITE:
         return sq
-    f = chess.square_file(sq)
-    r = chess.square_rank(sq)
-    return chess.square(f, 7 - r)
+    f = _ints.square_file(sq)
+    r = _ints.square_rank(sq)
+    return _ints.square(f, 7 - r)
 
 
 def bitboards_to_planes(bbs: list[int], *, turn: chess.Color) -> np.ndarray:
@@ -28,7 +36,7 @@ def bitboards_to_planes(bbs: list[int], *, turn: chess.Color) -> np.ndarray:
         return np.zeros((0, 8, 8), dtype=np.float32)
     raw_bytes = b''.join(int(bb).to_bytes(8, 'big') for bb in bbs)
     raw = np.unpackbits(np.frombuffer(raw_bytes, dtype=np.uint8)).reshape(n, 8, 8)
-    if turn == chess.WHITE:
+    if turn == _ints.WHITE:
         return raw[:, ::-1, ::-1].astype(np.float32)
     return raw[:, :, ::-1].astype(np.float32)
 
@@ -96,7 +104,7 @@ def unsearchable_king_reason(board: chess.Board) -> str | None:
     Lives here rather than beside either caller because two copies of a rule is
     the defect class this whole PR exists to remove.
     """
-    for color, name in ((chess.WHITE, "white"), (chess.BLACK, "black")):
+    for color, name in ((_ints.WHITE, "white"), (_ints.BLACK, "black")):
         king_bb = board.kings & board.occupied_co[color]
         n_kings = chess.popcount(king_bb)
         if n_kings != 1:
