@@ -3,7 +3,8 @@
 > **Verdict (2026-12-09, by the registered rule; [verdict section](#verdict-2026-12-09-transfers) at the end).**
 > **TRANSFERS**: OUTSIDE GAIN at both depths. VA26 − VA21 through Stockfish is +31.0 [+8.5, +53.4] at 100 sims (vs
 > e1600) and +28.2 [+4.3, +52.2] at 256 (vs e1900, chosen by the calibration). That is about a third of the direct
-> self-play reading: outside / direct = 0.35 [0.15, 0.57] over both depths. The second reading, D26 − VA26 with arm
+> self-play reading: outside / direct = 0.35 [0.15, 0.57] over both depths, for this one contrast (it does not carry
+> over to VA30 − VA26; see Limits). The second reading, D26 − VA26 with arm
 > D's words, is **NOT RESOLVED**. Arm D's registered verdict is unchanged.
 
 Bank: `rl-scratch-gumbel-20261206`. Writes only the new `run_ladder2/`. It runs **after run 2 (arm Q) has ended**, from
@@ -328,7 +329,7 @@ passed.
 - The driver ran 10:01:52 → 13:23:29. Its last line is "ladder 2 finished: rule line and reported-only readings". The
   rule line is at 13:23:29.
 - **75 of 75 cells are DONE, and no cell was replayed** (no `.partial_*` directory). The match's own GPU gate refused
-  14 times across 12 cells. Each refusal came before any game, and each cell then played once.
+  14 times across 9 cells. Each refusal came before any game, and each cell then played once.
 - **Codex's independent replay** (`run_ladder2/codex-audit.json`) covers the calibration scores and the selected rung,
   the cell and game counts, both deciding contrasts and the word, the D26 − VA26 intervals (not arm D's word on
   them), and three second-tier contrasts (VA30 − VA26, D26 − VA30, Q26 − VA26). It does not cover the ratios, the
@@ -402,7 +403,8 @@ The driver's own bootstrap (2,000 resamples, seed 2026120815, direct pairs drawn
 [0.10, 0.63] and 0.36 [0.06, 0.75]; it agrees. Codex's 34 % and 36 % are these point estimates.
 
 **In words: in this sample, the self-play match overstates VA21 → VA26's outside gain by about 3× (direct / outside
-2.9, 95 % interval 1.8× to 6.7× over both depths).** That is one contrast on one trajectory. The D26 − VA26 ratios are
+2.9, 95 % interval 1.8× to 6.7× over both depths; per depth about 1.6× to 11× and 1.4× to 20×).** That is one
+contrast on one trajectory, and it does not carry over to VA30 − VA26 (Limits). The D26 − VA26 ratios are
 too wide to read.
 
 ### Second reading: D26 − VA26 through Stockfish, with arm D's words
@@ -476,8 +478,11 @@ annotated "self-play only".
 
 ### What this means
 
-The loop on VA's recipe gains against an outside opponent at both depths (VA21 → VA26 → VA30), at roughly a third of
-the self-play rate. That rests on one training trajectory, and the limiter rungs are nominal.
+The loop on VA's recipe gains against an outside opponent at both depths, on both contrasts measured: VA26 − VA21
+(deciding) and VA30 − VA26 (second tier). How the outside gain compares with self-play is not settled. For VA26 −
+VA21 it is about a third of the direct match. For VA30 − VA26 there is no direct match; the four loop steps at 100
+sims sum to −4.2 (about ±66 if steps added) while the outside reading is +52.8 / +38.8. That rests on one training
+trajectory, and the limiter rungs are nominal.
 
 The next step is registered separately: [the VA27 optimizer comparison](2026-12-09-rl-scratch-gumbel-va27-optimizer.md)
 (PR #1880).
@@ -502,9 +507,15 @@ The other 0.97 h is the readiness check and GPU gate before every cell (about 45
 
 - **One training trajectory.** VA21 → VA26 → VA30 is one loop seed. The ratio is measured on one contrast, VA26 −
   VA21.
-- **VA26 → VA30 has no direct self-play reading.** Its loop steps 27–30 were flat (sum −4.2, none resolved; equal-compute
-  record). Through Stockfish VA30 − VA26 is +52.8 / +38.8. So the outside rate is not a fixed fraction of what the
-  loop's own matches show. "A third" describes VA21 → VA26 only.
+- **VA26 → VA30 has no direct self-play reading, and the ratio does not carry over to it.** Its loop steps 27–30 (100
+  sims only, four single-step matches on the same 200 opening pairs) sum to −4.2, none resolved; if steps added, that
+  sum would be −4.2 [−70, +61]. Through Stockfish VA30 − VA26 is +52.8 [+18.9, +86.6] / +38.8 [+4.6, +73.0]. The point
+  estimates say the loop's own matches understated this gain; the difference is about 1.5 standard errors, so it is
+  not resolved. Step sums have run below the direct match before (steps 22–26 sum to +61.8; direct +92.0). "A third"
+  describes VA26 − VA21 only. A direct VA30 − VA26 match at both depths would settle it and has not been played.
+- **The ratio is contrast-specific.** On an earlier contrast, VA21 − V16 reads +227.0 / +107.1 through Stockfish here,
+  against about +267 / +142 for the chained direct readings (VA21 − V21 +109.5 / +112.8 plus V21 − V16 +157.7 / +29.2,
+  records on main): a ratio of about 0.8, not 0.35.
 - **The rungs are nominal.** `UCI_Elo` at 4,096 nodes is not a calibrated rating, and the 256-sim rung is a different
   label from the 100-sim one. Only differences between nets against the same rung are read.
 - **The opponent is randomised** (time-seeded limiter), so a replayed cell would differ move for move. The rows are

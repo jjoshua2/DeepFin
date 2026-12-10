@@ -904,8 +904,9 @@ registered one; its interval does not include this between-block spread.
   (pentanomial 39/18/76/24/43). It is one block, read against nothing, and it is on the opening sample that favoured
   D in both D26 − VA26 and D26 − VA30.
 - **VA's steps 27–30 at 100 sims** (average(g) − average(g − 1), 400 games each): +9.6 [−24.5, +43.8], −13.0
-  [−45.7, +19.4], −15.6 [−49.8, +18.2], +14.8 [−15.3, +45.0]. None is resolved, and their sum is −4.2. Steps are
-  separate pairs on separate opening samples; they do not add up to a four-generation reading. Ladder 2 (below)
+  [−45.7, +19.4], −15.6 [−49.8, +18.2], +14.8 [−15.3, +45.0]. None is resolved, and their sum is −4.2. The steps are
+  four separate matches between adjacent generations, all on the same 200 opening pairs (seed 2026120602); they do
+  not add up to a four-generation reading, and their sum (about ±66 if they did) does not exclude a real gain. Ladder 2 (below)
   measured VA30 − VA26 through Stockfish at +52.8 [+18.9, +86.6] at 100 sims.
 - **VA's average − raw at 100 sims, 27–30**: +167.3 [+133.6, +204.2], +39.3 [+7.2, +72.0], +109.5 [+74.9, +146.2],
   +20.9 [−11.1, +53.2]. Generation 27's raw net is weak against its average, as VA25's was.
@@ -950,16 +951,16 @@ directories and `codex-takeover.log`.
    `run_Q` from run_VA (generations 0–21). It ran generations 22–26, all valid. It played the interim and applied the
    kill rule after 24 and 25 (CONTINUE both times). It played deciding block 1 of Q26 vs VA26 at 100 sims (DONE
    20:27:35).
-2. **The stop.** Block 2 (seed 2026120603, 100 sims) started at 20:28:16. The arena's GPU gate refused: "not idle …
+2. **The stop.** Block 2 (seed 2026120603, 100 sims) started at 20:28:16. The arena's own gate refused twice (utilisation at 10 %), and the launcher's idle wait then gave up: "not idle …
    within 600s; last smi '12407,41' (memory.used, util%)", arena rc 8, 20:44:28. The arena directory holds only an
-   `arena.log` with the gate refusal; **no game was played**. The driver logged "xmatch Q26 vs VA26 (100 sims, block
+   `arena.log` with the arena's two refusals (last written 20:34:25); **no game was played**. The driver logged "xmatch Q26 vs VA26 (100 sims, block
    2) failed rc=1". That line's code path is `exit 1` ("a stage failed"), so **the driver stopped before the rule**.
    The waiter logged "run 2: driver rc=0" at the same second, and **that line is wrong**. Its last line is
    `echo "$(date -Is) queue: run 2: driver rc=$?"`, and the `$(date -Is)` substitution runs first and resets `$?` to
    date's status. `false; echo "$(date -Is) rc=$?"` prints `rc=0`. (Run 1's line captured `rc=$?` into a variable
    first, so it is correct.) The waiter had nothing queued after run 2, so the wrong line triggered nothing. Whatever
-   held the GPU (12.4 GB at 41 % utilisation) is not recorded in the bank. No file in the bank changed between
-   20:44:30 and 22:38:04 (`find -newermt`).
+   held the GPU (12.4 GB at 41 % utilisation) is not recorded in the bank. No file in the bank carries a modification
+   time between 20:44:30 and 22:38:04 (`find -newermt`).
 3. **The resume.** Codex's supervisor (a process outside the bank) logged "Arm Q resume starting" at 22:38:05 and
    reran **the registered driver**: the same `run_Q.sh` (sha256 `5e52078f…`, the registered file, unmodified since
    17:00 on 12-08), writing to the same logs. The bank does not record the exact command line. Readiness ran first and
@@ -1071,7 +1072,10 @@ Through the rung, paired: Q26 − VA26 is −42.9 [−90.1, +4.4] at 100 sims an
 **−49.1 [−94.2, −4.0]** at 100 and −28.7 [−89.8, +32.4] at 256. Q26's depth gain is +237.0 [+185.0, +289.0]. Ladder 2's
 second tier (other openings, 800 games per net per depth) reads Q26 − VA26 at +6.5 [−26.3, +39.4] / +13.4
 [−20.8, +47.5] and Q26 − D26 at **−39.4 [−73.6, −5.3]** / −12.6 [−47.5, +22.3]. Both outside readings put Q26 behind
-D26 at 100 sims and leave Q26 − VA26 unresolved.
+D26 at 100 sims and leave Q26 − VA26 unresolved. Direct play resolves Q26 behind VA26 at 100 sims (−32.7 [−55.0,
+−10.6]). The two outside readings disagree with each other in sign at 100 sims (−42.9 on main200, +6.5 on ladder 2's
+pairs) and neither is resolved. Direct against ladder 2 differs by 39 Elo at 100 sims (z ≈ 1.9) and 33 at 256
+(z ≈ 1.6). The registered word reads the direct matches; no outside reading supports or contradicts it.
 
 ### Mechanism (reported only; it locates differences, it does not measure strength)
 
