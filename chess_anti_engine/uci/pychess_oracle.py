@@ -1,21 +1,19 @@
-"""python-chess as the engine's two remaining oracles, resolved once per
+"""python-chess as the engine's one remaining oracle, resolved once per
 process and OFF every move's clock (#1831 slice 9, #1889 review).
 
-The UCI engine plays without python-chess. Two places still use it when it is
-installed:
+The UCI engine plays without python-chess. One place still uses it when it is
+installed: an unreachable (tolerated) root's cross-check
+(`engine._movegen_disagreement`), which needs ``chess.Board``. (The SyzygyPath
+load report names table files with `utils.syzygy_names`, never python-chess.)
 
-- an unreachable (tolerated) root's cross-check (`engine._movegen_disagreement`),
-  which needs ``chess.Board``;
-- the name of a refused table file in the SyzygyPath load report
-  (`tb_root._why_dropped`), which needs ``chess.syzygy``.
-
-Importing python-chess costs 30-45 ms (CPU); a failed import re-scans
+Importing python-chess costs 30-45 ms on a quiet CPU, 95-108 ms under load
+(#1889 delta review); a failed import re-scans
 ``sys.path`` every time (Python does not cache the failure). Done where it is
 first needed -- a `position` with an unreachable root -- the import ran while
 `position` was handled, and the `go` sent straight after was charged for the
 wait ("go waited 31 ms behind earlier commands"): with a binding clock, time
-the move did not have. So `resolve` imports both once, caching EITHER
-outcome (the modules, or the refusal), and the engine calls it from
+the move did not have. So `resolve` imports it once, caching EITHER
+outcome (the module, or the refusal), and the engine calls it from
 `Engine.__init__`. In the
 engine process that runs on the build thread before `ready_at`, and every
 `go`'s clock starts no earlier than `ready_at` (`__main__._clock_origin`), so
@@ -32,26 +30,25 @@ from types import ModuleType
 
 _lock = threading.Lock()
 _resolved_once = False
-# After `resolve`: both modules, or neither and the refusal as a sentence.
+# After `resolve`: the module, or none and the refusal as a sentence.
 _modules: dict[str, ModuleType] = {}
 _missing: str | None = None
 
 
 def resolve() -> None:
-    """Import python-chess and ``chess.syzygy`` once for this process, and
-    remember the outcome; every later call returns at once. Call it only off
-    the clock (`Engine.__init__`; SyzygyPath load)."""
+    """Import python-chess once for this process, and remember the outcome;
+    every later call returns at once. Call it only off the clock
+    (`Engine.__init__`)."""
     global _resolved_once, _missing
     with _lock:
         if _resolved_once:
             return
         try:
             chess = importlib.import_module("chess")
-            syzygy = importlib.import_module("chess.syzygy")
         except ImportError as exc:
             _missing = f"python-chess is not available ({exc})"
         else:
-            _modules.update({"chess": chess, "chess.syzygy": syzygy})
+            _modules["chess"] = chess
         _resolved_once = True
 
 
@@ -72,9 +69,3 @@ def board_oracle() -> ModuleType | str:
     """python-chess's ``chess`` module, or why it cannot be used (a
     sentence). Never imports."""
     return _resolved("chess")
-
-
-def syzygy_oracle() -> ModuleType | str:
-    """python-chess's ``chess.syzygy`` module, or why it cannot be used.
-    Never imports."""
-    return _resolved("chess.syzygy")

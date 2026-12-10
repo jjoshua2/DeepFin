@@ -571,7 +571,7 @@ def test_only_movetime_asks_the_worker_for_the_fixed_time_stop_margin(out, go, m
         return _ok(board)
 
     worker.run.side_effect = run
-    # The held clock, as every other `go movetime 200` test here (#1833): the
+    # The held clock, as every `go movetime 200` test here that needs the search: the
     # file-wide stall plus a slow runner's own stall charged ~150 ms to the
     # 170 ms deadline, and the queued-go gate answered at once -- on time, the
     # worker never asked -- 3 CI attempts in 3 on one shard order (#1890). This
@@ -589,6 +589,33 @@ def test_only_movetime_asks_the_worker_for_the_fixed_time_stop_margin(out, go, m
         assert len(seen) == 1, out.text()
         assert seen[0]["fixed_time_margin"] is margin
         assert callable(seen[0]["on_chunk"])  # the watchdog heartbeat
+    finally:
+        engine.close()
+
+
+def test_a_movetime_go_charged_for_its_queue_wait_still_asks_for_the_margin(out) -> None:
+    """The held clock above zeroes every elapsed-time read in the engine, so
+    it cannot see a margin decision that reads the engine clock (#1892
+    review: "the margin only when the go waited under 1 ms" survived it).
+    Here the clock is real: the file-wide stall charges the go its queue wait,
+    and a 1500 ms movetime keeps any realistic stall (CI's 150-340 ms) far
+    from the queued-go gate."""
+    worker = _worker()
+    seen: list[dict] = []
+
+    def run(board, **kw):
+        seen.append(kw)
+        return _ok(board)
+
+    worker.run.side_effect = run
+    engine = _engine(worker)
+    try:
+        engine.dispatch(parse_command("go movetime 1500"))
+        _join_all(engine)
+        # (The wait is charged silently on a go this long: the "go waited"
+        # line is printed only when the gate answers at once.)
+        assert len(seen) == 1, out.text()
+        assert seen[0]["fixed_time_margin"] is True
     finally:
         engine.close()
 
@@ -630,8 +657,13 @@ def test_a_heartbeat_is_published_per_chunk_for_the_current_go() -> None:
         return _ok(board)
 
     worker.run.side_effect = run
-    engine = _engine(worker)
+    # Held, as every `go movetime 200` test here that needs the search (#1892
+    # review): the file-wide stall plus a slow runner's own could otherwise
+    # bring the go to the queued-go gate, unsearched, with no heartbeat.
+    clock = _HeldClock()
+    engine = _engine(worker, clock=clock)
     try:
+        clock.hold()
         engine.dispatch(parse_command("go movetime 200"))
         _join_all(engine)
         beat = engine._heartbeat
@@ -740,10 +772,15 @@ def test_the_budget_in_the_info_string_is_exact(out) -> None:
     gate = _Gate()
     worker = _worker()
     worker.run.side_effect = gate
-    engine = _engine(worker)
+    # Held (#1892 review): the watchdog's line needs the search to start; the
+    # queued-go gate would answer a stalled go at once, with no such line.
+    clock = _HeldClock()
+    engine = _engine(worker, clock=clock)
     try:
+        clock.hold()
         engine.dispatch(parse_command("go movetime 200"))
         assert len(out.wait_bestmoves(1)) == 1
+        assert gate.entered.is_set(), out.text()
         assert "before the 200 ms budget" in out.text()
     finally:
         gate.release.set()
