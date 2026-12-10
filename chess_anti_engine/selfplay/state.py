@@ -217,6 +217,7 @@ class _NetRecord:
     __slots__ = (
         "gumbel_policy_diag",
         "has_policy",
+        "is_sf_outcome_only",
         "is_sf_refute_opp",
         "keep_prob",
         "legal_mask",
@@ -317,6 +318,7 @@ class _NetRecord:
     # (main policy + wdl/sf_wdl only); every other head is masked. Default False
     # keeps ordinary net-turn records untouched.
     is_sf_refute_opp: bool
+    is_sf_outcome_only: bool
     # GameConfig.record_root_stats only (default None): the
     # mcts.gumbel_c.RootSearchStats this row's policy target was built from,
     # and the full-4672 action actually played (after move temperature).
@@ -376,6 +378,7 @@ class _NetRecord:
         self.sf_legal_mask = None
         self.gumbel_policy_diag = gumbel_policy_diag
         self.is_sf_refute_opp = False
+        self.is_sf_outcome_only = False
         self.root_stats = None
         self.played_action = None
         self.search_budget = None
@@ -543,8 +546,8 @@ def _validate_per_game_streams(
     doled_game_indices: Sequence[int] | None,
 ) -> None:
     """Per-game RNG streams key every game by the index of the doled opening it
-    plays, so every game must be one: a finite call, all slots selfplay (a
-    curriculum roll or an SF opponent would draw from the shared stream), and
+    plays, so every game must be one: a finite call, slots initially selfplay (an opt-in doled opponent is
+    assigned after the opening is drawn), and
     exactly one index per queued opening. The tablebase-adjudication roll also
     draws from the shared stream, so it must be certain (fraction 1.0)."""
     if continuous:
@@ -552,6 +555,8 @@ def _validate_per_game_streams(
     if float(game.selfplay_fraction) != 1.0:
         raise ValueError("per-game RNG streams need selfplay_fraction 1.0 (a curriculum game draws from the "
                          "shared stream)")
+    if game.doled_stockfish_half and not opening.opening_fen_selfplay_only:
+        raise ValueError("mixed doled mode requires the ordinary doled opening path")
     if fen_sf_refute_queue:
         raise ValueError("per-game RNG streams do not cover SF-refute openings")
     if bool(game.syzygy_adjudicate) and float(game.syzygy_adjudicate_fraction) < 1.0:
@@ -784,6 +789,19 @@ def build_diff_focus_normalizer(
     )
 
 
+@dataclass(frozen=True)
+class StockfishMoveObservation:
+    ply: int
+    move: int
+    usable_pvs: int
+    eligible_moves: int
+    bestmove_fallback: bool
+    rank: int | None
+    regret: float | None
+    requested_nodes: int
+    searched_nodes: int | None
+
+
 @dataclass
 class SelfplayState:
     """Bundle of mutable state driving one ``play_batch`` invocation.
@@ -861,6 +879,8 @@ class SelfplayState:
     root_ids: list[int]
     pending_sf_labels: list[Any]
     pending_sf_moves: dict[int, Any]
+    curriculum_stockfish: StockfishPool | None = None
+    sf_move_observations: dict[int, list[StockfishMoveObservation]] = field(default_factory=dict)
     # Per-slot count of SF label escalations fired for the CURRENT game
     # (sf_label_escalate_max_per_game budget; see stockfish_turn). Sized by
     # create(); reset in recycle_slot. Charged at escalation-submit time —
@@ -986,6 +1006,7 @@ class SelfplayState:
         game_journal: Callable[[list[dict[str, Any]]], None] | None = None,
         forced_prefixes: Mapping[int, Sequence[Mapping[str, Any]]] | None = None,
         deal_fn: Callable[[], bool] | None = None,
+        curriculum_stockfish: StockfishPool | None = None,
     ) -> SelfplayState:
         """Build a ``SelfplayState`` from ``play_batch``'s arguments.
 
@@ -1029,6 +1050,10 @@ class SelfplayState:
                 doled_game_indices=doled_game_indices,
             )
         resign_cfg = resign_config_from_game(game)
+        if game.doled_stockfish_half and (
+            game_rng_base is None or game_journal is not None or forced_prefixes
+        ):
+            raise ValueError("mixed doled mode requires per-game seeds and whole-game restart")
         if resign_cfg is not None and game_rng_base is None:
             # The playthrough roll is keyed by (game_rng_base, dole index), so a
             # resumed call replays the same decisions; without the key it would
@@ -1150,6 +1175,7 @@ class SelfplayState:
                 root_ids=[-1] * batch_size,
                 pending_sf_labels=[],
                 pending_sf_moves={},
+                curriculum_stockfish=curriculum_stockfish,
                 sf_label_escalations=[0] * batch_size,
                 resumed_from_disk=[False] * batch_size,
                 mcts_tree=c_caps.mcts_tree,
@@ -1221,6 +1247,9 @@ class SelfplayState:
             np.random.SeedSequence(int(self.game_rng_base), spawn_key=(index,)))
         col = _fenlist_net_color(self.opening_source_arr[i], self.boards[i], self.opening)
         self.net_color_arr[i] = (1 if index % 2 == 0 else 0) if col is None else col
+        if getattr(getattr(self, "game", None), "doled_stockfish_half", False):
+            self.selfplay_arr[i] = int(index % 4 < 2)
+            self.net_color_arr[i] = int(index % 2 == 0)
         if self.resign is not None:
             self.resign.start_game(i, index)
 
@@ -1471,6 +1500,7 @@ class SelfplayState:
         self.force_full_next[i] = False
         self.root_ids[i] = -1  # Reset tree reuse for new game.
         self.pending_sf_moves.pop(i, None)
+        self.sf_move_observations.pop(i, None)
         if i < len(self.sf_label_escalations):
             self.sf_label_escalations[i] = 0  # Fresh per-game escalation budget.
         if i < len(self.resumed_from_disk):

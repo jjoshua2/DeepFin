@@ -23,7 +23,7 @@ import threading
 from collections.abc import Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
 
@@ -32,7 +32,7 @@ import chess
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.moves import POLICY_SIZE, index_to_move
 from chess_anti_engine.moves.encode import uci_to_policy_index
-from chess_anti_engine.selfplay.state import SelfplayState, _NetRecord
+from chess_anti_engine.selfplay.state import SelfplayState, StockfishMoveObservation, _NetRecord
 from chess_anti_engine.selfplay.strict_tb import SfHistoryKwargs, sf_history_kwargs
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.wdl import cp_to_wdl as _cp_to_wdl
@@ -592,6 +592,8 @@ def _eff_sf_nodes(
     label_floor = 0
     if for_move:
         move_nodes = int(getattr(state.game, "sf_move_nodes", 0) or 0)
+        if getattr(state.game, "doled_stockfish_half", False):
+            return move_nodes
         if move_nodes > 0:
             base_nodes = move_nodes
     elif for_label:
@@ -803,18 +805,27 @@ def submit_sf_queries(
     }
 
 
+class _FreshMoveKwargs(TypedDict, total=False):
+    fresh: bool
+
+
 def submit_async_curriculum_move_queries(state: SelfplayState, idxs: list[int]) -> int:
     """Submit curriculum SF move queries and leave them pending per slot."""
     if not idxs:
         return 0
-    assert isinstance(state.stockfish, StockfishPool)
+    pool = getattr(state, "curriculum_stockfish", None) or state.stockfish
+    assert isinstance(pool, StockfishPool)
+    fresh_kwargs: _FreshMoveKwargs = (
+        {"fresh": True} if getattr(getattr(state, "game", None), "doled_stockfish_half", False) else {}
+    )
     submitted = 0
     for idx in idxs:
         if idx in state.pending_sf_moves:
             continue
-        state.pending_sf_moves[idx] = state.stockfish.submit(
+        state.pending_sf_moves[idx] = pool.submit(
             state.cboards[idx].fen(),
             nodes=_eff_sf_nodes(state, idx, for_move=True),
+            **fresh_kwargs,
             syzygy_path=_sf_syzygy_path_for_slot(state, idx),
             **sf_history_kwargs(state, idx),
         )
@@ -1711,14 +1722,15 @@ def _push_curriculum_opponent_move(
     state: SelfplayState, idx: int,
     *, legal_indices: np.ndarray,
     cand_idxs: list[int], cand_scores: list[float], regret_limit: float,
-) -> None:
+) -> int:
     """Pick a curriculum move, advance the board(s), and update the tree root.
 
     The Python fallback keeps state.boards in sync; the C-ply path replays
     move_idx_history and intentionally leaves those boards at the opening.
     """
+    mixed = bool(getattr(getattr(state, "game", None), "doled_stockfish_half", False))
     opp_move_idx = _choose_curriculum_opponent_move(
-        rng=state.rng,
+        rng=state.rng_for(idx) if mixed else state.rng,
         legal_indices=legal_indices,
         cand_indices=cand_idxs,
         cand_scores=cand_scores,
@@ -1731,6 +1743,28 @@ def _push_curriculum_opponent_move(
             rec.sf_played_move_index = int(opp_move_idx)
             rec.sf_played_rank = rank
             rec.sf_played_regret = regret
+    if mixed and state.game.doled_stockfish_value_rows:
+        cb = state.cboards[idx]
+        neutral = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        # The shard schema requires positive policy mass even on masked rows.
+        # This placeholder is excluded by has_policy; finalization adds outcome.
+        placeholder = np.zeros(POLICY_SIZE, dtype=np.float32)
+        placeholder[opp_move_idx] = 1.0
+        row = _NetRecord(
+            x=encode_cboard(
+                cb,
+                input_history_encoding=state.game.input_history_encoding,
+                input_extra_features=state.game.input_extra_features,
+            ),
+            policy_probs=placeholder,
+            net_wdl_est=neutral, search_wdl_est=neutral,
+            pov_color=bool(cb.turn),
+            ply_index=int(cb.ply), has_policy=False, priority=1.0,
+            sample_weight=1.0, keep_prob=1.0,
+            move_offset=len(state.move_idx_history[idx]), pos_hash=int(cb.zobrist_hash),
+        )
+        row.is_sf_outcome_only = True
+        state.samples_per_game[idx].append(row)
     python_move: chess.Move | None = None
     if not state.has_c_ply:
         python_move = index_to_move(int(opp_move_idx), state.boards[idx])
@@ -1754,6 +1788,7 @@ def _push_curriculum_opponent_move(
         refute_left[idx] = int(refute_left[idx]) - 1
     if state.cboards[idx].is_game_over():
         state.done_arr[idx] = 1
+    return int(opp_move_idx)
 
 
 def _process_sf_results(
@@ -1792,11 +1827,14 @@ def _process_sf_results(
         a_idx = uci_to_policy_index(res.bestmove_uci, _turn)
         bestmove_illegal = a_idx < 0 or a_idx not in legal_set
         if bestmove_illegal:
+            if play_curriculum_moves and getattr(getattr(state, "game", None), "doled_stockfish_half", False):
+                raise ValueError(f"mixed Stockfish returned illegal bestmove {res.bestmove_uci!r} in slot {idx}")
             a_idx = int(legal_indices[0])
 
         cand_idxs, cand_scores = _collect_sf_pv_candidates(
             res, _turn=_turn, legal_set=legal_set,
         )
+        usable_pvs = len(cand_idxs)
         if not cand_idxs:
             cand_idxs = [a_idx]
             cand_scores = [0.0]
@@ -1852,11 +1890,22 @@ def _process_sf_results(
             # SF-refute plies force full-strength best move (inf regret), not
             # PID-handicapped airbag play — that's the whole point of the channel.
             move_regret = float("inf") if in_refute else pid_regret_limit
-            _push_curriculum_opponent_move(
+            ply = int(state.cboards[idx].ply)
+            played = _push_curriculum_opponent_move(
                 state, idx, legal_indices=legal_indices,
                 cand_idxs=cand_idxs, cand_scores=cand_scores,
                 regret_limit=move_regret,
             )
+            if getattr(state.game, "doled_stockfish_half", False):
+                rank, regret = _sf_played_move_diagnostics(played, cand_idxs, cand_scores) if usable_pvs else (None, None)
+                eligible = within_regret_candidates(
+                    cand_indices=cand_idxs, cand_scores=cand_scores, regret_limit=move_regret,
+                ) if usable_pvs else []
+                state.sf_move_observations.setdefault(idx, []).append(StockfishMoveObservation(
+                    ply=ply, move=played, usable_pvs=usable_pvs, eligible_moves=len(eligible),
+                    bestmove_fallback=not usable_pvs, rank=rank, regret=regret,
+                    requested_nodes=int(state.game.sf_move_nodes), searched_nodes=getattr(res, "nodes", None),
+                ))
 
 
 __all__ = [

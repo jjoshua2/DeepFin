@@ -1,7 +1,9 @@
-# 2026-12-10: RL — VA extension 3: arm VA continued unchanged from generation 40 to 50, decided through Stockfish (registered; not launched)
+# 2026-12-10: RL — VA extension 3: arm VA continued unchanged from generation 40 to 50, decided through Stockfish (registered; ran 2026-12-10 05:02–10:32; **READ 2026-12-10: NOT RESOLVED** — VA50 − VA40 +67.6 [+45.5, +89.7] at 100 sims vs e1750, +19.0 [−3.7, +41.7] at 256 vs e2050)
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record. The coordinator starts the driver after this
 PR is merged and after VA27 optimizer sweep 2 has finished.
+
+**Ran** 2026-12-10 05:02:45 → 10:32:20 (one attempt). [Verdict below](#verdict-2026-12-10-not-resolved-by-the-registered-rule).
 
 **Why this run exists.** [VA extension 2](2026-12-09-rl-scratch-gumbel-va-extension-2.md) read **STILL IMPROVING**
 (finished 2026-12-10 04:24:17). Through Stockfish, VA40 − VA30 was:
@@ -397,3 +399,239 @@ The unchanged helpers are verified by the readiness check: `ladder2_rule.py` `50
 - **The bridge is half-size and near the top of the band** for VA50. It is reported, never decided on.
 - **Self-play has overstated the outside gain** in extension 2: both-depth ratio 0.63 [0.42, 0.89]. Self-play step
   matches therefore remain reported only.
+
+## Verdict (2026-12-10): **NOT RESOLVED** by the registered rule
+
+The driver ran 2026-12-10 05:02:45 → 10:32:20 in one attempt (wrapper `run_VAext3 attempt 1 rc=0`). It wrote
+`run_VAext3/rule.json` with the word `NOT RESOLVED`, read on the primary rungs at both depths. No fallback rung was
+needed.
+
+**What the word says, and what it does not say:**
+
+- **It is not a plateau.** The 95 % upper bound is above +30 at both depths (+89.7 and +41.7).
+- **It is not "still improving".** The 256-sim lower bound is below 0 (−3.7).
+- At 100 sims VA50 is clearly ahead of VA40 against e1750. At 256 sims the gain against e2050 is small and
+  unresolved. The rule needs both depths, so the word is NOT RESOLVED.
+
+### How the numbers here were checked
+
+I recomputed every reading below from the per-game rows with my own standard-library script (`recompute_ext3.py`). It
+imports no bank code, and it read:
+
+- the cells' `games_*.jsonl`;
+- the direct blocks' `games.jsonl`;
+- the loop arenas' `games.jsonl`.
+
+The method is extension 2's:
+
+- **Pair score:** the mean of the two colours.
+- **Elo:** 400·log10(m/(1−m)).
+- **Paired differences:** by opening pair, with the delta method.
+- **Bootstraps:** percentile, resampling opening pairs.
+
+All levels, differences, standard errors and the word agree with the driver's lines to 0.1 Elo. The ratio and gap
+intervals use the driver's seed (2026121001) and agree to 0.1. The files are banked in
+`analysis_vaext3_verdict_20261210/` (`SHA256SUMS` sha256 `924ab20a6f51b3070cf0c9af766b5517dd6228e019303c4438f7f091a052d288`). Nothing in this verdict was executed from the
+bank: scripts ran from scratch copies, CPU only.
+
+### The deciding reading
+
+All 800 pairs per net per depth.
+
+| Depth, rung | VA40 score (Elo vs rung) | VA50 score (Elo vs rung) | VA50 − VA40, paired |
+|---|---|---|---|
+| 100 sims, e1750 | 0.437 (−43.9 [−60.6, −27.4]) | 0.534 (+23.7 [+7.2, +40.3]) | **+67.6 [+45.5, +89.7]** (SE 11.3) |
+| 256 sims, e2050 | 0.552 (+36.6 [+20.5, +52.9]) | 0.579 (+55.6 [+38.9, +72.6]) | **+19.0 [−3.7, +41.7]** (SE 11.6) |
+
+**Interim** (generation 45, pairs [0, 400), reported only): VA45 − VA40 read +7.5 [−25.3, +40.3] at 100 sims and +4.4
+[−29.2, +38.0] at 256. The kill check said CONTINUE.
+
+### Reported only (decides nothing)
+
+**The direct match VA50 − VA40**, two 400-game blocks per depth, pooled:
+
+| Depth | VA50 − VA40 | Pentanomial |
+|---|---|---|
+| 100 sims | +60.5 [+37.0, +84.6] | 124/29/166/23/58 |
+| 256 sims | +70.0 [+47.3, +93.3] | 123/31/175/24/47 |
+
+**Outside against direct**, from the driver's estimator (2,000 resamples, seed 2026121001):
+
+| | Ratio | Gap, outside − direct |
+|---|---|---|
+| 100 sims | 1.12 [0.67, 1.92] | +7.0 [−25.6, +37.8] |
+| 256 sims | 0.27 [−0.05, 0.66] | **−51.0 [−85.8, −18.6]** |
+| Both depths | 0.66 [0.40, 1.00] | −22.0 [−45.3, +0.0], not resolved |
+
+**The bridge** (extension 2's rungs, VA50 on pairs [0, 400) only):
+
+| Depth, rung | VA40 score | VA50 score | VA50 − VA40, paired |
+|---|---|---|---|
+| 100 sims, e1600 | 0.669 | 0.698 | +23.6 [−12.1, +59.3] (SE 18.2) |
+| 256 sims, e1900 | 0.693 | 0.767 (**above the 0.75 band**) | +65.8 [+28.2, +103.4] (SE 19.2) |
+
+VA40's scores here are on pairs [0, 400). Over all 800 pairs they are 0.663 and 0.705.
+
+**The loop's own matches, generations 41–50:**
+
+- **`vs_prev_s100` steps** (each interval about ±32; the steps sum to +60.5):
+
+  | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | +47.2 | +41.9 | −11.3 | −12.2 | +21.7 | −13.0 | −14.8 | −29.6 | −10.4 | +41.0 |
+
+- **`avg_vs_raw_s100`:** between +43.7 and +147.2 at every generation. The average beats the raw net.
+- **`vs_back5_s256`:** +13.0 [−18.0, +44.3] at generation 41 and +51.6 [+19.0, +85.2] at generation 46.
+
+### Outside gain per generation, by stretch
+
+These rates are comparable only within a rung. Rows on e1600 / e1900 are not comparable with rows on e1750 / e2050.
+
+| Stretch | Rung at 100 sims | Per generation at 100 (total) | Rung at 256 sims | Per generation at 256 (total) | Pairs |
+|---|---|---|---|---|---|
+| 21 → 26 | e1600 | +6.2 [+1.7, +10.7] (+31.0) | e1900 | +5.6 [+0.9, +10.4] (+28.2) | 800 |
+| 26 → 30 | e1600 | +8.8 [+2.9, +14.7] (+35.1) | e1900 | +7.8 [+1.6, +13.9] (+31.1) | 800 |
+| 30 → 40 | e1600 | +4.7 [+2.4, +7.1] (+47.4) | e1900 | +6.4 [+4.0, +8.8] (+64.0) | 800 |
+| 40 → 50, bridge | e1600 | +2.4 [−1.2, +5.9] (+23.6) | e1900 | +6.6 [+2.8, +10.3] (+65.8) | 400 |
+| 40 → 50, primary | e1750 | +6.8 [+4.5, +9.0] (+67.6) | e2050 | +1.9 [−0.4, +4.2] (+19.0) | 800 |
+
+The 40 → 50 bridge row at 256 has VA50 above the band.
+
+### Mechanism readings (reported only; readings with their limits, not conclusions)
+
+**(a) The two rungs at each depth disagree, in opposite directions.**
+
+- At 100 sims, the higher rung reads the larger gain: +67.6 on e1750 against +23.6 on e1600.
+- At 256 sims, the higher rung reads the smaller gain: +19.0 on e2050 against +65.8 on e1900.
+- Is the primary-minus-bridge difference itself resolved? The test uses the same two nets on the same pairs [0, 400),
+  paired by opening pair, by the delta method over all four arms, with a check by bootstrap (seed 2026121011,
+  2,000 resamples):
+  - **100 sims:** (e1750 gain) − (e1600 gain) = +39.6 [−6.8, +85.9] (SE 23.7; bootstrap [−7.3, +83.1]). **Not
+    resolved.**
+  - **256 sims:** (e2050 gain) − (e1900 gain) = −52.1 [−100.7, −3.5] (SE 24.8; bootstrap [−103.7, −6.0]).
+    **Resolved, but only just**, and the e1900 arm has VA50 above the band (0.767), where a score difference maps to
+    Elo least reliably.
+- **The depth contrast**, (gain at 100) − (gain at 256) on the same pairs (bootstrap seed 2026121012), flips with the
+  rung pair:
+  - **Primary rungs** e1750 / e2050, all 800 pairs: +48.6 [+16.1, +81.3]. Resolved: the gain is larger at 100 sims.
+  - **Bridge rungs** e1600 / e1900, pairs [0, 400): −42.2 [−95.5, +11.4]. Not resolved, and the opposite sign.
+- **So "the gain shrinks with depth" is not established by this run.** On the deciding rungs the 100-sim gain is the
+  larger one. On the bridge rungs it points the other way. How big a depth effect looks depends on which rung measures
+  it.
+- **Limits.**
+  - The bridge is half-size, and VA50 is out of band on e1900.
+  - The rungs are nominal limiter labels, not Elo.
+  - Neither reading separates "the net's gain differs by depth" from "the measuring opponent's sensitivity differs by
+    strength".
+
+**(b) Transfer of self-play gains to a stronger outside opponent.**
+
+- At 256 sims the outside gain is resolved below the direct one: a gap of −51.0 [−85.8, −18.6] and a ratio of 0.27.
+  At 100 sims it is not (+7.0, ratio 1.12).
+- Over both depths the ratio is 0.66 [0.40, 1.00], close to extension 2's 0.63 [0.42, 0.89].
+- The per-depth pattern reversed between the two extensions:
+  - Extension 2, on e1600 / e1900: ratio 0.46 at 100 sims (overstated) and 0.89 at 256.
+  - Extension 3, on e1750 / e2050: ratio 1.12 at 100 sims and 0.27 at 256.
+- Extension 3's bridge reproduces extension 2's pattern on extension 2's rungs. Taking the bridge against the direct
+  match, the ratio is about 0.39 at 100 sims (+23.6 / +60.5) and about 0.94 at 256 (+65.8 / +70.0). That is a point
+  ratio; the bridge interval is wide.
+- **What the data can say:**
+  - In aggregate, the outside gain has been the smaller one in both extensions: both-depth ratio 0.63 [0.42, 0.89]
+    in extension 2, and 0.66 [0.40, 1.00] here. Only extension 2 resolved it. Here the both-depth gap, −22.0
+    [−45.3, +0.0], is not resolved.
+  - Which depth carries the shortfall follows the rung pair, not the extension.
+- **What it cannot say:**
+  - Whether self-play gains transfer less against a stronger opponent as such. The stronger rung shrank the 256-sim
+    gain but grew the 100-sim gain, so "stronger opponent → less transfer" fits one depth and contradicts the other.
+  - One trajectory, and two nominal rungs per depth, cannot separate the net from the yardstick.
+
+**(c) The interim against the final.**
+
+- On the shared pairs [0, 400) of the deciding rungs, the second half of the extension is:
+
+  | Depth, rung | VA50 − VA45 | VA50 − VA40, same 400 pairs |
+  |---|---|---|
+  | 100 sims, e1750 | **+55.7 [+22.0, +89.4]** (SE 17.2), resolved | +63.2 [+31.5, +94.9] |
+  | 256 sims, e2050 | +9.3 [−26.0, +44.6] (SE 18.0), not resolved | +13.7 [−17.8, +45.3] |
+
+- At 100 sims, VA50 − VA45 is resolved on its own. As a point reading, almost all of the 40 → 50 gain sits in
+  generations 46–50.
+- **Did the two halves gain at different rates? Not resolved.** The test is (VA50 − VA45) − (VA45 − VA40) on the same
+  400 pairs, by the delta method over the three arms. The script is `halves.py`, banked after review in
+  `analysis_vaext3_verdict_halves_20261210/` (`SHA256SUMS` sha256 `4284914dbfe2291105470fbca8442d09fea3a440138b1da376442533e8ae746c`):
+
+  | Depth, rung | Second half minus first half |
+  |---|---|
+  | 100 sims, e1750 | +48.3 [−10.2, +106.8] (SE 29.8) |
+  | 256 sims, e2050 | +4.9 [−56.4, +66.2] (SE 31.3) |
+
+  The timing is a point pattern only. A steady rate across the ten generations stays compatible, so the interim's
+  near-zero VA45 reading (+7.5) may be noise around a steady rate.
+- At 256 sims neither half is resolved.
+- The loop's self-play steps do not show the same timing. The `vs_prev_s100` steps for generations 46–49 are all
+  negative, and generation 50 is +41.0. Self-play steps and outside levels measure different things, and each step is
+  ±32.
+- **Limits.** These are 400 pairs per half. The VA45 cells exist only at the interim rungs and pairs. One trajectory
+  could not show whether an uneven pace is typical, even if this one were resolved.
+
+**(d) Held-out policy CE, VA50 against VA40** (CPU only, the lint-ci-pin python; the extension 2 method and scripts,
+unchanged):
+
+- **Check.** VA50's own nets reproduce the train manifest's held-out readings exactly:
+  - average: policy CE 1.5397, value NLL 0.6217;
+  - raw: 1.5871 / 0.6370.
+  VA40's nets on the fixed set reproduce extension 2's values exactly (2.2109 / 2.1875).
+- **Readings.** Game-clustered, z = mean / SE:
+
+  | Set | VA50avg − VA40avg policy CE | VA50 − VA40 (raw) policy CE | VA50avg − VA40avg value NLL |
+  |---|---|---|---|
+  | Newest: generation 50's held-out rows (4,682 rows, 210 games) | **−0.156 (z −14.8)** | −0.135 (z −11.9) | −0.013 (z −2.3) |
+  | Fixed older: the generation-15 set (4,309 rows, 193 games) | +0.016 (z +1.1) | **+0.038 (z +2.4)** | −0.001 (z −0.2) |
+
+- **What it shows.**
+  - On its own newest games, VA50 fits clearly better than VA40. That is **expected by construction**, as in
+    extension 2: VA50 trained on data from the same distribution. It is not strength evidence.
+  - On the fixed older set there is no improvement. The averaged nets are level, and the raw VA50 is slightly worse
+    (z +2.4).
+  - Extension 2 had the same signature (VA40avg − VA30avg: −0.148 on its newest set, +0.030 on the fixed set). So
+    the loop keeps fitting its own current distribution, without gaining on older positions.
+  - The raw VA50's value head is pessimistic on its own games (q bias −0.054, z −13.7 against VA40). The average
+    removes this (q bias +0.005). This is the same averaging effect seen before.
+- **Limits.** Policy CE against the loop's own search targets measures agreement with the loop's search, not
+  strength. One older set and one newest set.
+
+### Cost and attempts
+
+- **Wall clock:** 05:02:45 → 10:32:20, that is **5.49 h**, in one attempt (rc 0).
+- **No waits:** the log has no gate-wait or retry line. The whole span counts as GPU time.
+- **Registered estimate:** about 5.4 h, with no fallback rung needed.
+
+### Consequence (as registered, plus one coordinator decision; no new registration)
+
+- **This record's own pre-stated consequence** for NOT RESOLVED was "no recipe change; more pairs for the same two
+  nets, on a new disjoint 800-row sample".
+- **It was superseded before the readout.** The [after-extension-3 registration](2026-12-10-rl-scratch-gumbel-after-va-extension-3.md)
+  (#1898) merged at 09:36:19, before the word was written at 09:50:12. At that point 10 of VA50's 16 deciding cells
+  were already sealed; no cell was replayed or altered. It maps PLATEAU and NOT RESOLVED to **the fork**:
+  - VD, with 256-sim full searches, against VA from VA50, ten generations each;
+  - decided by VD60 − VA60 through Stockfish on extension 3's read rungs.
+- **The fork started automatically** at 10:32:34. The after-extension-3 driver re-derived this word from the sealed
+  cells and chose the fork branch.
+- **The "more pairs" readout was not run.** Coordinator decision, 2026-12-10, recorded here as a decision and not
+  as a new registration: it is not run now.
+  - **Why.** The registration merged as #1898 before the readout mapped NOT RESOLVED to the fork, and the GPU is
+    committed to the fork and arm VF for about 14 h.
+  - **What answers the practical question instead.** Is the loop still gaining at 256 sims? The fork's reported
+    VA60 − VA40 reading addresses it: the same primary rungs, 20 generations, VA40's cells reused.
+  - **If that reading is still unresolved at 256 after the fork,** a more-pairs readout for VA40 / VA50 is
+    reconsidered then, under its own registration.
+  - **This leaves one question open today:** is the 256-sim gain from VA40 to VA50 real?
+- **Arm VF** ([#1899](2026-12-10-rl-scratch-gumbel-arm-vf-more-fast-moves.md)) is queued behind the fork. No recipe
+  changes on this word.
+
+### Confounds and limits (readout)
+
+- **The two depths read on different rungs**, chosen in advance by calibration. A between-depth comparison inherits
+  the rungs' different sensitivities; see (a).
+- **The bridge is half-size**, and VA50 is out of band on e1900. It decides nothing.
+- **One trajectory, one seed.**

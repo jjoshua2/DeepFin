@@ -32,6 +32,7 @@ from typing import Any
 from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE, COLLECT_SETTINGS_ADDED_SINCE, UNION, input_ref, read_manifest, sha256_file, sha256_tree,
+    refuse_legacy_stockfish_mix,
     write_manifest,
 )
 
@@ -57,6 +58,7 @@ SETTINGS_ADDED_SINCE = COLLECT_SETTINGS_ADDED_SINCE
 
 
 def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, Any]:
+    refuse_legacy_stockfish_mix(source_manifest)
     have = {**SETTINGS_ADDED_SINCE, **dict(source_manifest.get("config", {}).get("settings", {}))}
     # draw_rule (#1604): a source sealed before it played claimable on the strict
     # route and the genuine threefold on the native one.

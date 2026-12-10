@@ -41,7 +41,7 @@ Every reader takes the engine's `Position` (#1831 slice 8): its C move
 generator and its claim rules decide the moves and the claims, and Fathom is
 handed its FEN. python-chess is not used at all: a refused file is explained
 in ``_why_dropped`` by ``utils.syzygy_names`` (python-chess's table-NAME
-rules, re-stated; nothing is opened or probed). The search's leaf and root-eval
+rules, transcribed from python-chess (GPL-3.0); nothing is opened or probed). The search's leaf and root-eval
 WDL overrides use the same table set through ``uci/tb_leaf.py``.
 
 Fathom's table set is one per process (``_tb_ext`` is a singleton). This module
@@ -196,7 +196,7 @@ def _why_dropped(full: str) -> tuple[str, str]:
     """(category, reason) for a table file the C prober did not register.
 
     The name is judged by `utils.syzygy_names` (python-chess's rules,
-    re-stated), so a stray, mirrored or lower-case name is named as such --
+    transcribed from python-chess, GPL-3.0), so a stray, mirrored or lower-case name is named as such --
     and its report is the same -- whether or not python-chess is installed
     (#1889 delta review: without it an orphan stray ``.rtbz`` left the
     tables on)."""

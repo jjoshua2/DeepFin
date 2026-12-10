@@ -891,9 +891,10 @@ def _build_sf_refute_opp_sample(
     seed_family_id: int = -1,
     opening_source_code_val: int = 255,
 ) -> ReplaySample:
-    """Build the ``ReplaySample`` for an SF-refute opp row (SF-to-move position).
+    """Build the minimal row for an SF-to-move position.
 
-    Minimal-target row: MAIN policy = the stored soft SF distribution, wdl =
+    Refute rows use the stored soft SF distribution; mixed outcome-only rows
+    have no policy or auxiliary targets. For both, wdl =
     game outcome from the SF-seat POV (``rec.pov_color``), sf_wdl = the STM
     cp-logistic label, plus the outcome-derived categorical. Every aux head
     (policy_soft/future/sf, volatility, moves_left, sf_p0*) is left absent so its
@@ -933,10 +934,12 @@ def _build_sf_refute_opp_sample(
         seed_id=seed_id,
         seed_family_id=seed_family_id,
         opening_source_code=opening_source_code_val,
-        has_policy=True,
+        played_by_stockfish=True,
+        has_policy=bool(rec.has_policy),
         sf_wdl=rec.sf_wdl,
-        categorical_target=cat,
+        categorical_target=cat if rec.has_policy else None,
         legal_mask=legal_mask,
+        # Existing loss gate also covers value; has_policy excludes the mixed seat.
         is_network_turn=True,
         is_selfplay=is_selfplay_slot,
     )
@@ -1008,8 +1011,8 @@ def _build_replay_samples(
     keep_fast_plies = bool(getattr(state.game, "record_fast_ply_value", False))
     for t, rec in enumerate(records):
         # SF-refute opp rows (SF-to-move position) take a dedicated minimal-target
-        # build: MAIN policy + wdl/sf_wdl/categorical, every other head masked.
-        if bool(getattr(rec, "is_sf_refute_opp", False)):
+        # build: refute policy + value, or the mixed seat’s outcome-only target.
+        if bool(getattr(rec, "is_sf_refute_opp", False) or getattr(rec, "is_sf_outcome_only", False)):
             out.append(_build_sf_refute_opp_sample(
                 state, rec, result=result, game_id=game_id,
                 is_selfplay_slot=is_selfplay_slot,
