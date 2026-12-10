@@ -234,9 +234,9 @@ class DiffFocusConfig:
 class GameConfig:
     max_plies: int = 240
     selfplay_fraction: float = 0.0
-    # Finite, doled simple-RL experiment only. Deterministic 50% by game;
-    # leave the legacy continuous curriculum path and its RNG untouched.
+    # Finite, doled simple-RL experiment only. The half flag records the original roster.
     doled_stockfish_half: bool = False
+    doled_stockfish_one_in: int | None = None
     doled_stockfish_value_rows: bool = False
     # Direct finite-call research control, not a Worker/YAML setting. Keep raw
     # difficulty diagnostics while bypassing both stochastic policy-row drops.
@@ -589,6 +589,10 @@ class GameConfig:
                 "the blended value target are no longer the same family. Intended "
                 "pairing is cp-logistic on both.",
             )
+
+    @property
+    def stockfish_one_in(self) -> int | None:
+        return 2 if self.doled_stockfish_half else self.doled_stockfish_one_in
 
 
 def sf_workers_use_pool(sf_workers: int) -> bool:

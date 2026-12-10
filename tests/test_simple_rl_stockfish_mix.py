@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from concurrent.futures import Future
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +73,7 @@ def test_flags_binary_guard_and_legacy_default(tmp_path: Path) -> None:
         True, True, True,
     )
     assert (adaptive.sf_opponent_pid_target, adaptive.sf_opponent_block_games) == (0.6, 4)
-    with pytest.raises(ValueError, match="multiple of four"):
+    with pytest.raises(ValueError, match="multiple of 4 games per collect process"):
         validate_settings(replace(cfg, games=10))
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         validate_settings(replace(cfg, sf_opponent_sha256="0" * 64))
@@ -299,6 +299,211 @@ def _receipts(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (path / "games.jsonl").read_text().splitlines()]
 
 
+def test_one_in_validation_and_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl.reference import settings_diff
+    from scripts.simple_rl_loop import collect_settings, parser
+
+    base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1"]
+    default = collect_settings(parser().parse_args(base))
+    assert default.stockfish_one_in is None
+    assert not default.sf_opponent_no_train_rows
+    with pytest.raises(SystemExit):
+        parser().parse_args([*base, "--sf-opponent-one-in", "1.5"])
+    with pytest.raises(SystemExit):
+        parser().parse_args([*base, "--sf-opponent-one-in", "2", "--sf-opponent-half"])
+    settings, _, _ = _collect_fixture(
+        tmp_path, monkeypatch, games=3840, collect_procs=6, sf_opponent_half=False, sf_opponent_one_in=10,
+    )
+    validate_settings(settings)
+    parsed = collect_settings(parser().parse_args([*base, "--sf-opponent-one-in", "10", "--sf-opponent-no-train-rows"]))
+    assert parsed.stockfish_one_in == 10
+    assert parsed.sf_opponent_no_train_rows
+    for overrides, error in [
+        ({"sf_opponent_one_in": 0}, "integer >= 1"),
+        ({"sf_opponent_one_in": -1}, "integer >= 1"),
+        ({"games": 3860}, "positive multiple of 20 games per collect process"),
+        ({"sf_opponent_block_games": 3}, "positive and even"),
+        ({"sf_opponent_no_train_rows": True, "sf_opponent_value_rows": True}, "mutually exclusive"),
+    ]:
+        with pytest.raises(ValueError, match=error):
+            validate_settings(replace(settings, **overrides))
+    with pytest.raises(ValueError, match="require --sf-opponent-one-in"):
+        validate_settings(replace(default, sf_opponent_no_train_rows=True))
+
+    legacy = replace(settings, sf_opponent_half=True, sf_opponent_one_in=None)
+    prior = json.loads(json.dumps(asdict(legacy)))
+    del prior["sf_opponent_one_in"], prior["sf_opponent_no_train_rows"]
+    manifest = {"config": {"settings": prior}}
+    assert settings_diff(manifest, legacy) == {}
+    assert set(settings_diff(manifest, replace(legacy, sf_opponent_no_train_rows=True))) == {"sf_opponent_no_train_rows"}
+
+
+def test_half_cli_alias_pins_the_legacy_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import simple_rl_loop as loop
+
+    configs = []
+
+    def stage(args: Any) -> int:
+        configs.append(loop.collect_settings(args))
+        return 0
+
+    monkeypatch.setattr(loop, "cmd_stage", stage)
+    base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1"]
+    assert loop.main([*base, "--sf-opponent-half"]) == 0
+    assert loop.main([*base, "--sf-opponent-one-in", "2"]) == 0
+    assert configs[0] == configs[1]
+    assert configs[0].sf_opponent_half
+
+
+def test_one_in_ten_block_roster_pid_and_meter_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl import collect
+
+    settings, actor, train = _collect_fixture(
+        tmp_path, monkeypatch, games=80, collect_procs=2, sf_opponent_half=False,
+        sf_opponent_one_in=10, sf_opponent_block_games=6, sf_opponent_pid=True, sf_opponent_pid_target=0.9,
+        max_plies=6, concurrency=10, rows_per_shard=160, sf_opponent_multipv=40,
+    )
+    assignments: list[dict[int, tuple[int, ...]]] = []
+
+    def run_procs(specs: list[collect.ProcSpec]) -> list[dict[str, Any]]:
+        assignments.append({s.proc: s.game_indices for s in specs})
+        return [collect._play_proc(s) for s in specs]
+
+    monkeypatch.setattr(collect, "_run_procs", run_procs)
+    paths = []
+    for meter_only in (False, True):
+        path = tmp_path / str(meter_only) / "gen_0001" / "collect"
+        paths.append(path)
+        collect.collect_generation(gen_dir=path, generation=1, checkpoint=actor, train_jsonl=train,
+                                   settings=replace(settings, sf_opponent_no_train_rows=meter_only))
+    full, meter_only_path = paths
+    assert assignments == [
+        {0: (*range(20), *range(40, 60)), 1: tuple(range(20, 40))}, {1: tuple(range(60, 80))},
+    ] * 2
+    assert (full / "stockfish_opponent.json").read_bytes() == (meter_only_path / "stockfish_opponent.json").read_bytes()
+    summary = json.loads((full / "stockfish_opponent.json").read_text())
+    assert (summary["games_assigned"], summary["games_finished"], summary["games_unresolved"]) == (8, 8, 0)
+    assert [b["end_game_index_exclusive"] for b in summary["blocks"]] == [60, 80]
+    assert [b["meter"]["games_assigned"] for b in summary["blocks"]] == [6, 2]
+    assert [b["meter"]["games_finished"] for b in summary["blocks"]] == [6, 2]
+    assert [b["meter"]["games_unresolved"] for b in summary["blocks"]] == [0, 0]
+    assert [b["meter"]["score_se"] for b in summary["blocks"]] == [0.0, 0.0]
+    assert [b["regret"] for b in summary["blocks"]] == [0.03, 0.04]
+    assert [b["adjusted"] for b in summary["blocks"]] == [True, False]
+    assert summary["controller"]["state"]["games_since_adjust"] == 0
+    assert summary["handicaps"] == [{"nodes": 8, "regret": r, "multipv": 40} for r in (0.03, 0.04)]
+    assert summary["score"] == 0.5
+    assert summary["score_se"] == 0.0
+    for b in summary["blocks"]:
+        assert b["multipv"] == 40
+        assert b["meter"]["played_rank"]["count"] == b["meter"]["moves"] > 0
+        assert b["meter"]["played_regret"]["count"] == b["meter"]["moves"]
+    receipts = _receipts(full)
+    assert sorted(int(g["game_index"]) for g in receipts) == list(range(80))
+    sf_games = [g for g in receipts if g["stockfish_opponent"]]
+    assert {g["game_index"]: g["deepfin_color"] for g in sf_games} == {
+        i: color for base in range(0, 80, 20) for i, color in [(base + 18, "white"), (base + 19, "black")]
+    }
+    assert all(g["rows"] > 0 for g in sf_games)
+    sf_mask = np.asarray([g["game_id"] for g in sf_games])
+    arr_full, meta_full = collect.load_generation_rows(full)
+    arr_meter, meta_meter = collect.load_generation_rows(meter_only_path)
+    pure_rows = ~np.isin(meta_full["game_id"], sf_mask)
+    assert not pure_rows.all()
+    assert not meta_full["played_by_stockfish"].any()
+    assert not np.isin(meta_meter["game_id"], sf_mask).any()
+    assert set(arr_meter) <= set(arr_full)
+    for key, rows in arr_meter.items():
+        expected_rows = arr_full[key] if key.startswith("_") else arr_full[key][pure_rows]
+        np.testing.assert_array_equal(rows, expected_rows, err_msg=key)
+    for key, rows in meta_meter.items():
+        np.testing.assert_array_equal(rows, meta_full[key][pure_rows], err_msg=key)
+    expected = [{**g, **({"rows": 0, "tb_policy_rows": 0} if g["stockfish_opponent"] else {})} for g in receipts]
+    assert _receipts(meter_only_path) == expected
+
+
+def test_meter_score_uses_resolved_game_scores_and_sample_se() -> None:
+    from chess_anti_engine.simple_rl.stockfish_opponent import stockfish_summary
+
+    games = [
+        {"result": result, "deepfin_color": color, "stockfish_opponent": sf, "stockfish_moves": []}
+        for result, color, sf in [("1-0", "white", True), ("1/2-1/2", "black", True), ("1-0", "black", True),
+                                  ("*", "white", True), ("1-0", None, False)]
+    ]
+    summary = stockfish_summary(games, assigned=4, extended=True)
+    assert (summary["games_assigned"], summary["games_finished"], summary["games_unresolved"]) == (4, 4, 1)
+    assert summary["games_scored"] == 3
+    assert summary["deepfin_wdl_by_color"] == {
+        "white": {"wins": 1, "draws": 0, "losses": 0, "unresolved": 1},
+        "black": {"wins": 0, "draws": 1, "losses": 1, "unresolved": 0},
+    }
+    assert summary["score"] == 0.5
+    assert summary["score_se"] == pytest.approx(np.std([1.0, 0.5, 0.0], ddof=1) / np.sqrt(3))
+    assert stockfish_summary(games[:1], assigned=1, extended=True)["score_se"] is None
+    empty = stockfish_summary(games[3:], assigned=1, extended=True)
+    assert empty["score"] is empty["score_se"] is None
+
+
+def test_calibration_cli_seals_zero_rows_and_uses_uci_bestmove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.simple_rl import collect
+    from chess_anti_engine.simple_rl.common import read_manifest, sha256_file, sha256_tree
+    from scripts.simple_rl_loop import main
+
+    class BestmovePool(_CpuPool):
+        def submit(self, fen: str, **kwargs: Any) -> Future:
+            reply = super().submit(fen, **kwargs)
+            result = reply.result()
+            # Equal-WDL alternatives, with the UCI bestmove distinct from PV[0].
+            result.bestmove_uci = result.pvs[1].move_uci
+            return reply
+
+    settings, actor, train = _collect_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(collect, "_open_stockfish", lambda _settings, **_kw: BestmovePool())
+    run_dir = tmp_path / "run"
+    args = [
+        "--run-dir", str(run_dir), "--openings-dir", str(train.parent), "--init-checkpoint", str(actor),
+        "--device", "cpu", "--games", "4", "--concurrency", "2", "--sims", "8", "--max-plies", "8",
+        "--book-mix", "1", "--syzygy", "test-tables", "--sf-path", settings.sf_path,
+        "--sf-opponent-sha256", settings.sf_opponent_sha256, "--sf-opponent-one-in", "1",
+        "--sf-opponent-no-train-rows", "--sf-opponent-regret", "0.0", "--sf-opponent-block-games", "4",
+    ]
+    with pytest.raises(SystemExit, match="use the collect subcommand"):
+        main(["run", "--generations", "1", *args])
+    assert not run_dir.exists()
+    argv = ["collect", "--generation", "1", *args]
+    assert main(argv) == 0
+    assert main(argv) == 0  # A sealed calibration is reusable through the stage entry point.
+    path = run_dir / "gen_0001" / "collect"
+    manifest = read_manifest(path)
+    assert manifest is not None
+    assert manifest["inputs"]["checkpoint"]["sha256"] == sha256_file(actor)
+    assert manifest["counts"]["games"] == 4
+    assert manifest["counts"]["rows"] == manifest["counts"]["shards"] == 0
+    assert manifest["outputs"]["stockfish_opponent"]["sha256"] == sha256_file(path / "stockfish_opponent.json")
+    assert manifest["outputs"]["shards"]["sha256"] == sha256_tree(path / "shards")
+    assert list((path / "shards").iterdir()) == []
+    games = _receipts(path)
+    opening_lines = {row["id"]: row["line"] for row in map(json.loads, train.read_text().splitlines())}
+    assert sorted(g["deepfin_color"] for g in games) == ["black", "black", "white", "white"]
+    for game in games:
+        assert game["stockfish_opponent"]
+        assert game["rows"] == 0
+        fen, moves = opening_lines[game["opening_id"]].split(" | ")
+        board = chess.Board(fen)
+        for move in moves.split():
+            board.push_uci(move)
+        stockfish_turn = chess.BLACK if game["deepfin_color"] == "white" else chess.WHITE
+        assert game["stockfish_moves"]
+        assert all(m["rank"] == 1 and m["regret"] == 0.0 and m["eligible_moves"] == 1
+                   for m in game["stockfish_moves"])
+        for move in game["uci"]:
+            if board.turn == stockfish_turn:
+                assert move == sorted(m.uci() for m in board.legal_moves)[1]
+            board.push_uci(move)
+
+
 def test_switches_off_collect_keeps_selfplay_and_opening_colors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -401,6 +606,7 @@ def test_handicap_summary_counts_fallback_single_and_realized_rank(
     gen = tmp_path / "gen_0001" / "collect"
     collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint, train_jsonl=train, settings=settings)
     summary = json.loads((gen / "stockfish_opponent.json").read_text())
+    assert summary["schema_version"] == 1
     assert summary["games_assigned"] == summary["games_finished"] == 4
     games = [g for g in _receipts(gen) if g["stockfish_opponent"]]
     assert all(g["pid_eligible"] and g["opening_source"] == "fenlist" for g in games)
@@ -415,14 +621,16 @@ def test_handicap_summary_counts_fallback_single_and_realized_rank(
     assert summary["played_rank"]["count"] == sum(m["usable_pvs"] > 0 for m in moves)
 
 
+@pytest.mark.parametrize("one_in", [2, 3])
 def test_controller_resume_replays_incomplete_block_and_inherits_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_in: int,
 ) -> None:
     from chess_anti_engine.simple_rl import collect
     from scripts.simple_rl_collect_gates import content_digest
 
     settings, checkpoint, train = _collect_fixture(
-        tmp_path, monkeypatch, games=16, collect_procs=2, sf_opponent_block_games=4,
+        tmp_path, monkeypatch, games=8 * one_in, collect_procs=2, sf_opponent_block_games=4,
+        sf_opponent_half=(one_in == 2), sf_opponent_one_in=None if one_in == 2 else one_in,
         sf_opponent_pid=True, sf_opponent_pid_target=0.9, sf_opponent_value_rows=True,
     )
 

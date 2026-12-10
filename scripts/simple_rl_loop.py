@@ -192,6 +192,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         resign_false_max=a.resign_false_max,
         syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes,
         sf_opponent_half=a.sf_opponent_half, sf_opponent_regret=a.sf_opponent_regret,
+        sf_opponent_one_in=a.sf_opponent_one_in, sf_opponent_no_train_rows=a.sf_opponent_no_train_rows,
         sf_opponent_multipv=a.sf_opponent_multipv, sf_opponent_workers=a.sf_opponent_workers,
         sf_opponent_sha256=a.sf_opponent_sha256,
         sf_opponent_nodes=a.sf_opponent_nodes, sf_opponent_value_rows=a.sf_opponent_value_rows,
@@ -564,11 +565,13 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     lineage and the snapshot plan against the phase's planned updates.
     """
     settings = train_settings(a, run_dir)
+    cs = collect_settings(a)
     try:
-        validate_settings(collect_settings(a))
+        validate_settings(cs)
     except ValueError as exc:
         raise SystemExit(f"collect settings refused: {exc}") from exc
-    cs = collect_settings(a)
+    if a.command == "run" and cs.stockfish_one_in == 1 and cs.sf_opponent_no_train_rows:
+        raise SystemExit("all-Stockfish meter-only mode has zero training rows; use the collect subcommand")
     if cs.sf_opponent_value_rows and int(settings.accum_steps) > 1 and float(settings.w_policy) > 0:
         raise SystemExit("--sf-opponent-value-rows requires --accum-steps 1 when training policy")
     if int(settings.accum_steps) > 1 and float(settings.w_policy) > 0 \
@@ -874,8 +877,11 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--syzygy", default=None, help="Syzygy path(s); enables the strict rule50 TB route")
     c.add_argument("--sf-path", default=None, help="Stockfish binary (required by play_batch; labels unused)")
     c.add_argument("--sf-nodes", type=int, default=1)
-    c.add_argument("--sf-opponent-half", action="store_true",
-                   help="collect half of games against CPU Stockfish (default off)")
+    share = c.add_mutually_exclusive_group()
+    share.add_argument("--sf-opponent-half", action="store_true",
+                       help="collect half of games against CPU Stockfish (equivalent to --sf-opponent-one-in 2)")
+    share.add_argument("--sf-opponent-one-in", type=int, metavar="N",
+                       help="play two Stockfish games per 2N doled games in each process (default off)")
     c.add_argument("--sf-opponent-regret", type=float,
                    help="sample uniformly within this win-score gap from the best MultiPV move")
     c.add_argument("--sf-opponent-multipv", type=int, default=4)
@@ -885,6 +891,8 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="nodes per Stockfish opponent move, independent of --sf-nodes for P1 labels")
     c.add_argument("--sf-opponent-value-rows", action="store_true",
                    help="retain outcome-only rows from Stockfish's seat (default off)")
+    c.add_argument("--sf-opponent-no-train-rows", action="store_true",
+                   help="play and report Stockfish games without writing their training rows (default off)")
     c.add_argument("--sf-opponent-pid", action="store_true",
                    help="drive the shared difficulty controller from completed Stockfish blocks")
     c.add_argument("--sf-opponent-pid-target", type=float, default=0.50, help="DeepFin score target")
@@ -1202,6 +1210,10 @@ def cmd_union(a: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
+    if getattr(a, "sf_opponent_one_in", None) == 2:
+        # Both spellings pin the same settings and can resume the same collect.
+        a.sf_opponent_half = True
+        a.sf_opponent_one_in = None
     a.argv = list(sys.argv[1:] if argv is None else argv)  # names the exact redo command in a collect refusal
     try:  # ... and the directory its relative paths are relative to (nothing chdirs before this)
         a.cwd = os.getcwd()

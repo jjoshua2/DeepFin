@@ -58,14 +58,16 @@ def restore_controller(
     return parent
 
 
-def score_block(games: list[dict[str, Any]], block_games: int, pid: DifficultyPID | None) -> dict[str, Any]:
+def score_block(
+    games: list[dict[str, Any]], block_games: int, pid: DifficultyPID | None, *, one_in: int = 2,
+) -> dict[str, Any]:
     eligible = [g for g in games if g["pid_eligible"]]
     counts = stockfish_wdl(eligible)
     w, d, loss = counts["wins"], counts["draws"], counts["losses"]
     scored = w + d + loss
     # Never substitute games from a future block for a missing observation.
     # The production PID holds under its sample floor and pools across calls.
-    update = pid.observe(wins=w, draws=d, losses=loss) if pid is not None and len(games) == 2 * block_games else None
+    update = pid.observe(wins=w, draws=d, losses=loss) if pid is not None and len(games) == one_in * block_games else None
     return {"eligible": len(eligible), **counts, "score": (w + 0.5 * d) / scored if scored else None,
             "ema_score": pid.ema_winrate if pid is not None else None,
             "adjusted": bool(update and update.adjusted)}
@@ -92,13 +94,13 @@ def _distribution(values: list[float] | list[int], *, width: float | None = None
             "histogram": dict(histogram), **({"bin_upper_bound_width": width} if width is not None else {})}
 
 
-def stockfish_summary(games: list[dict[str, Any]], *, assigned: int) -> dict[str, Any]:
+def stockfish_summary(games: list[dict[str, Any]], *, assigned: int, extended: bool = False) -> dict[str, Any]:
     sf_games = [g for g in games if g["stockfish_opponent"]]
     moves = [move for g in sf_games for move in g["stockfish_moves"]]
     n = len(moves)
     single = sum(m["eligible_moves"] == 1 for m in moves)
     fallback = sum(m["bestmove_fallback"] for m in moves)
-    return {
+    summary = {
         "schema_version": 1, "games_assigned": assigned, "games_finished": len(sf_games),
         "deepfin_wdl_by_color": {color: stockfish_wdl([g for g in sf_games if g["deepfin_color"] == color])
                                  for color in ("white", "black")},
@@ -110,3 +112,16 @@ def stockfish_summary(games: list[dict[str, Any]], *, assigned: int) -> dict[str
         "requested_nodes": _distribution([m["requested_nodes"] for m in moves]),
         "searched_nodes": _distribution([m["searched_nodes"] for m in moves if m["searched_nodes"] is not None]),
     }
+    if extended:
+        counts = stockfish_wdl(sf_games)
+        w, d, loss = counts["wins"], counts["draws"], counts["losses"]
+        scored = w + d + loss
+        score = (w + 0.5 * d) / scored if scored else None
+        se = None
+        if score is not None and scored > 1:
+            # Game-level sample standard deviation divided by sqrt(scored).
+            ss = w * (1.0 - score)**2 + d * (0.5 - score)**2 + loss * score**2
+            se = math.sqrt(ss / (scored * (scored - 1)))
+        summary.update(schema_version=2, games_unresolved=counts["unresolved"], games_scored=scored,
+                       score=score, score_se=se)
+    return summary

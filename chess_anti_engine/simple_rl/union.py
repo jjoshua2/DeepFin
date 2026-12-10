@@ -87,6 +87,7 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          ("game", "syzygy_rescore_mode"): "last_wdl",   # rule_aware is opt-in (#1596)
                          # selfplay/resign.py: off before the fields existed
                          ("game", "doled_stockfish_half"): False,
+                         ("game", "doled_stockfish_one_in"): None,
                          ("game", "doled_stockfish_value_rows"): False,
                          ("game", "resign_threshold"): None, ("game", "resign_consecutive"): 1,
                          ("game", "resign_min_ply"): 0, ("game", "resign_playthrough"): 0.1}

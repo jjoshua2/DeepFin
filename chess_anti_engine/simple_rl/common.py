@@ -29,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "collect_procs": 1,
     "sf_opponent_half": False, "sf_opponent_regret": None,
+    "sf_opponent_one_in": None, "sf_opponent_no_train_rows": False,
     "sf_opponent_multipv": 4, "sf_opponent_workers": 1, "sf_opponent_sha256": None,
     "sf_opponent_nodes": 5000, "sf_opponent_value_rows": False,
     "sf_opponent_pid": False, "sf_opponent_pid_target": 0.50,
