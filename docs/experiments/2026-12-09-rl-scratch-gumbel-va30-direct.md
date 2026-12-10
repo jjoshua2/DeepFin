@@ -1,4 +1,10 @@
-# 2026-12-09: RL — the direct VA30 − VA26 match: did the loop's self-play matches understate VA26 → VA30? (registered; not launched; reported only)
+# 2026-12-09: RL — the direct VA30 − VA26 match: did the loop's self-play matches understate VA26 → VA30? (reported only; READ 2026-12-09: not resolved)
+
+> **Read 2026-12-09 (reported only; no rule, changes no recipe).** The direct match reads VA30 − VA26
+> +13.5 [−8.9, +36.0] at 100 sims and +34.4 [+11.3, +57.9] at 256. The registered reading names the
+> gap between outside and direct **not resolved**: +21.8 [−8.6, +50.5] over both depths. The
+> outside / direct ratio is 1.91 [0.71, 6.25], against 0.35 [0.16, 0.58] for VA21 → VA26. See
+> [Readout](#readout-2026-12-09) at the end; the registration text is unchanged.
 
 Bank: `rl-scratch-gumbel-20261206`. Writes only under `run_x_VA_VA/` (four new match directories and their summaries),
 its own three log / pid files and lines in `arms.log` (Recovery). It is started by hand **after the [VA27 optimizer
@@ -237,3 +243,75 @@ launcher, finishes with exit 0. The installed check was not run against the live
 - The ratio is unstable when the direct reading is near zero. The direction is therefore named by the gap, and the
   ratio is printed with its count of non-positive resamples.
 - No test between the two stretches' ratios is registered. They are read side by side.
+
+## Readout (2026-12-09)
+
+The driver started at 22:26:37 EST, 57 s after the VA27 optimizer comparison's finished line (22:25:40), and
+finished at 22:49:17. Every number below was recomputed from the per-game rows by new standard-library code that
+imports no bank file. That code, its output and log are in the bank's `analysis_va30direct_20261209/`, sealed by
+`SHA256SUMS` (digest `bb1f4a1e49272497094bc5e670d983ca6a5deb302085801acaaa59e95dcdd319`). The driver's logged lines
+agree to the printed precision, every bootstrap interval included. One exception: the VA21 → VA26 row is quoted from
+the driver's log, not recomputed. It matches the value this record's dry run already reproduced from the banked rows.
+
+### Validity
+
+All four blocks are sealed and are the registered records:
+
+- `DONE` present;
+- candidate VA30 `fcd46342…` and reference VA26 `b1442231…`, the sealed averages;
+- the depth's sims on both seats;
+- seed 2026120602 or 2026120603, in both `results.jsonl` and the single `games.jsonl` header;
+- 400 games in 200 complete pairs, every game scored;
+- `c_scale` 1.0 on both seats.
+
+Each block's Elo, recomputed from its game rows, equals the record's to 0.01. The readiness check passed at the start
+and before each of the four blocks (5 READY lines, no refusal). Each block followed the launcher's ≈ 40 s idle gate
+with no refusal or retry.
+
+**GPU time.** 0.38 h wall (22.7 min) against the registered ≈ 0.4 h. The blocks took 3.08, 3.32, 6.50 and 6.93 min.
+
+### Readings
+
+| block | 100 sims | 256 sims |
+|---|---|---|
+| block 1 (seed 2026120602) | −6.9 [−36.7, +22.7] | +33.1 [+0.1, +66.8] |
+| block 2 (seed 2026120603) | +34.0 [+0.5, +68.2] | +35.7 [+3.3, +68.8] |
+| **pooled, 800 games** | **+13.5 [−8.9, +36.0]** | **+34.4 [+11.3, +57.9]** |
+
+The two 100-sim blocks differ by 40.9 Elo, about 1.8 combined standard errors. This is descriptive; only the pooled
+reading is read.
+
+**The registered reading** (`va30_direct.py report`, recomputed):
+
+| | 100 sims | 256 sims | both depths |
+|---|---|---|---|
+| outside (ladder 2, pairs [0, 400)) | +52.8 [+18.9, +86.6] | +38.8 [+4.6, +73.0] | |
+| direct (pooled) | +13.5 [−8.9, +36.0] | +34.4 [+11.3, +57.9] | |
+| ratio outside / direct | 3.92 [0.88, 33.36] (230 resamples with direct ≤ 0) | 1.13 [0.15, 3.95] (2) | **1.91 [0.71, 6.25]** (3) |
+| gap outside − direct | +39.3 [−1.9, +76.3] | +4.4 [−36.5, +46.8] | **+21.8 [−8.6, +50.5] → not resolved** |
+| beside it: VA21 → VA26, same estimator | ratio 0.34 [0.10, 0.64] | 0.36 [0.06, 0.72] | **0.35 [0.16, 0.58]**; gap −55.5 [−78.6, −32.7] → self-play overstated |
+
+**Label: not resolved**, as the registered reading gives it. The power statement placed "not resolved" between direct
+means of about +16 and +76. The direct mean of the two depths is +23.9.
+
+### What it adds (no stronger than this)
+
+- The direct reading of VA26 → VA30 is positive at both depths, but resolved above zero at 256 sims only.
+- On this stretch the outside reading is not smaller than the direct one: the ratio's point estimate is 1.91 and its
+  interval reaches 0.71. On VA21 → VA26, self-play overstated the outside gain about threefold (0.35).
+- The two both-depth ratio intervals, [0.16, 0.58] and [0.71, 6.25], do not overlap. So the conversion between
+  self-play Elo and outside Elo differs between the two stretches. No test between them was registered; they are
+  read side by side. The two stretches share VA26's ladder cells on pairs [0, 400), with opposite signs, so the
+  intervals are not independent. A joint resample of all three nets' ladder pairs still separates them. The
+  difference of the both-depth gaps is +77.3; its interval is [+37.9, +117.0] or [+33.2, +115.7] on two 2,000-resample
+  seeds, against the reviewer's [+38, +118]. This is a check, not a registered reading; it is banked in
+  `analysis_va30direct_joint_20261209/` (`SHA256SUMS` digest `5214383a…`).
+- This rests on one trajectory and 400 outside pairs for VA26 → VA30. It does not say which stretch is typical.
+- It supports deciding the next extension through Stockfish (VA extension 2, registered in PR 1886) rather than by a
+  self-play reading converted at a fixed ratio.
+
+**A note on step sums.** The loop's four step matches for generations 27–30 sum to −4.35. The registration wrote −4.2,
+from rounded steps: +9.56, −13.03, −15.65, +14.77. The direct match of the same four generations at 100 sims reads
++13.5 [−8.9, +36.0], and the outside reading +52.8. A sum of four 400-game step matches on one set of 200 opening
+pairs carries at least four times one match's variance (about ±66 at 95 %, the half-width of the registration's [−70, +61]). It could not
+reliably tell a +50 stretch from a flat one, and step sums should not be read as a stretch's gain.

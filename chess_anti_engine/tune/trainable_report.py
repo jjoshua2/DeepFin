@@ -1058,6 +1058,7 @@ _TRAIN_METRIC_DEFAULTS: dict[str, float | int] = {
     "grad_adaptive_bound_rate": 0.0,
     "grad_hard_clip_rate": 0.0, "grad_norm_samples": 0,
     "grad_norm_aurora": 0.0, "grad_norm_adamw": 0.0,
+    "grad_norm_matrix": 0.0, "grad_norm_total": 0.0,
     "grad_nonfinite_skip_rate": 0.0,
     "opt_lr_mean": 0.0, "opt_lr_max": 0.0,
     "aurora_uw_count": 0.0, "aurora_uw_lr": 0.0,
@@ -1283,10 +1284,16 @@ def _train_metrics_dict(metrics) -> dict:
         # is scale-invariant, so a norm clip provably cannot move it — hence
         # `grad_norm_mean`/`_median`/`_p95`/`_max` and the clip rates are all
         # AdamW-group quantities and `grad_norm_adamw` restates that
-        # explicitly. `grad_norm_aurora` is the number that previously needed a
-        # bespoke offline probe to obtain.
+        # explicitly. Under a single-group optimizer (NAdamW) those same columns
+        # are the WHOLE model, so `grad_norm_mean` is not comparable across
+        # optimizers; `grad_norm_total` (pre-clip, every trainable gradient,
+        # per-step root-sum-square of the groups) is. `grad_norm_matrix` is the
+        # Muon/Aurora matrix group; `grad_norm_aurora` is its deprecated alias,
+        # kept because banked rows and frozen readers use that name.
         "grad_norm_aurora": float(metrics.grad_norm_aurora),
         "grad_norm_adamw": float(metrics.grad_norm_adamw),
+        "grad_norm_matrix": float(metrics.grad_norm_matrix),
+        "grad_norm_total": float(metrics.grad_norm_total),
         "grad_nonfinite_skip_rate": float(metrics.grad_nonfinite_skip_rate),
         # Iteration mean/max of the matrix (trunk) group's LR — the LR the
         # trunk actually trains at. `opt_lr_final` below is the trough of the
