@@ -53,6 +53,21 @@ THREAD_NAME = "tb-screen"
 # Prior order for the moves (UCI) still to screen (None: not known yet).
 OrderFn = Callable[[Position, Sequence[str]], "list[str] | None"]
 
+# Told about a screen's failure: ``("order", exc)`` for a prior order that
+# raised one of `ORDER_DATA_ERRORS` (the screen goes on in generation order),
+# ``("failed", exc)`` for anything else (the screen ends).
+ReportFn = Callable[[str, BaseException], None]
+
+#: What a malformed prior can raise from the order (`SearchWorker._prior_order`):
+#: a cached row of the wrong shape or dtype (``np.asarray``,
+#: ``_policy_logits_to_full``: ValueError, TypeError) or a move it cannot index
+#: (`Position.parse_uci`: `IllegalMoveError` / `MalformedMoveError`, both
+#: ValueError). The screen then goes on in generation order -- counted
+#: (``order_errors``, shown by `describe`) and reported. Anything else is a
+#: programming error, never read as "no prior": it ends the screen, recorded
+#: (``failure``) and reported.
+ORDER_DATA_ERRORS: tuple[type[Exception], ...] = (ValueError, TypeError)
+
 
 def screen_key(root: Position) -> tuple[str, tuple[str, ...]]:
     """What a screen is about: the position with the history its threefold
@@ -71,19 +86,28 @@ class TbScreen:
     look-up, and publishes nothing more). ``key`` is `screen_key` of the
     root."""
 
-    def __init__(self, root: Position, tb_root: RootTablebase, order: OrderFn | None = None) -> None:
+    def __init__(
+        self, root: Position, tb_root: RootTablebase, order: OrderFn | None = None,
+        report: ReportFn | None = None,
+    ) -> None:
         # The helper's own copy: a `Position` fills its move tables lazily,
         # so no other thread may touch the one it reads.
         self.root = root.copy()
         self.key = screen_key(root)
         self._tb_root = tb_root
         self._order = order
+        self._report_fn = report
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self.done = threading.Event()
         self.root_status: int | None = None
         self.keeping: list[str] = []  # in the order they were found
         self.refuted: set[str] = set()
+        # A prior order that raised a data error (the screen went on in
+        # generation order), and a failure that ended the screen.
+        self.order_errors = 0
+        self.order_error: str | None = None
+        self.failure: str | None = None
         self.started_at = time.monotonic()
         self.thread: threading.Thread | None = None
 
@@ -124,8 +148,16 @@ class TbScreen:
                 if not ordered and self._order is not None:
                     try:
                         by_prior = self._order(self.root, remaining)
-                    except Exception:
+                    except ORDER_DATA_ERRORS as exc:
+                        # A malformed prior: go on in generation order (the
+                        # documented fallback), counted and reported -- the
+                        # next move asks again. Any other exception is a
+                        # programming error and ends the screen, below.
                         by_prior = None
+                        with self._lock:
+                            self.order_errors += 1
+                            self.order_error = type(exc).__name__
+                        self._report("order", exc)
                     if by_prior:
                         remaining, ordered = list(by_prior), True
                 move = remaining.pop(0)
@@ -148,10 +180,25 @@ class TbScreen:
                     return  # the best-prior keeping move: nothing better to find
         except RootTablebaseError:
             return  # the table set changed: this screen knows nothing
-        except Exception:
-            _log.debug("tablebase screen failed", exc_info=True)
+        except Exception as exc:
+            # Never raised further: the screen is a daemon helper no go waits
+            # on (its readers take the publication lock only), so a failure
+            # here can neither crash the engine thread nor make an answer
+            # late. It ends the screen -- what it published stays, nothing
+            # more is added -- and is recorded and reported, not dropped.
+            with self._lock:
+                self.failure = type(exc).__name__
+            self._report("failed", exc)
         finally:
             self.done.set()
+
+    def _report(self, kind: str, exc: BaseException) -> None:
+        """Tell the engine (``report``: logged with its traceback once per
+        engine and counted); without one, log it here with its traceback."""
+        if self._report_fn is not None:
+            self._report_fn(kind, exc)
+        else:
+            _log.warning("tablebase screen %s: %s", kind, exc, exc_info=exc)
 
     def restrict(self, root: Position, legal: Sequence[str]) -> tuple[list[str], str]:
         """``(allowed, why)`` for ``root`` (must be the screened root):
@@ -192,4 +239,7 @@ class TbScreen:
             return (f"root={self.root_status if self.root_status is not None else 'none'} "
                     f"keeping={len(self.keeping)} refuted={len(self.refuted)} "
                     f"done={int(self.done.is_set())} "
-                    f"age_ms={(time.monotonic() - self.started_at) * 1000.0:.1f}")
+                    f"age_ms={(time.monotonic() - self.started_at) * 1000.0:.1f} "
+                    f"order_errors={self.order_errors}"
+                    + (f" order_error={self.order_error}" if self.order_error is not None else "")
+                    + (f" failed={self.failure}" if self.failure is not None else ""))
