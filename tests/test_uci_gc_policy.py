@@ -183,6 +183,7 @@ def test_no_collection_runs_on_a_go_below_the_threshold_and_isready_reclaims_it(
     status = [ln for ln in transcript if ln.startswith(gc_policy.STATUS_PREFIX)]
     assert len(status) == 1, text
     assert "automatic collection on, thresholds 20000/10/10" in status[0], status
+    assert gc_policy.status_problem(status[0]) is None, status
 
 
 def test_garbage_without_any_isready_is_collected_automatically_and_boundedly(
@@ -225,3 +226,30 @@ def test_garbage_without_any_isready_is_collected_automatically_and_boundedly(
     starts = [e for e in automatic if e["ev"] == "gc_start"]
     durations_ms = [1000.0 * (stop["t"] - start["t"]) for start, stop in zip(starts, stops, strict=True)]
     assert max(durations_ms) < 100.0, durations_ms
+
+
+_INSTALLED = ("info string gc policy: start-up heap frozen (179000 objects, collected in "
+              "40 ms); automatic collection on, thresholds 20000/10/10; isready collects "
+              "with the worker free")
+
+
+def test_the_status_line_of_an_installed_policy_has_no_problem() -> None:
+    assert gc_policy.status_problem(_INSTALLED) is None
+
+
+@pytest.mark.parametrize(("old", "new", "problem"), [
+    ("(179000 objects", "(0 objects", "not frozen"),
+    ("collection on,", "collection OFF,", "automatic collection is OFF"),
+    ("20000/10/10", "2000/10/10", "thresholds 2000/10/10, not 20000/10/10"),
+    ("thresholds 20000/10/10", "thresholds unknown", "unreadable"),
+])
+def test_the_status_line_of_a_policy_not_in_force_says_what_is_missing(
+    old: str, new: str, problem: str,
+) -> None:
+    """#1903 review: a no-op `settle_after_startup` still printed a line
+    ("frozen (0 objects ...) thresholds 2000/10/10")."""
+    line = _INSTALLED.replace(old, new)
+    assert line != _INSTALLED
+    got = gc_policy.status_problem(line)
+    assert got is not None
+    assert problem in got

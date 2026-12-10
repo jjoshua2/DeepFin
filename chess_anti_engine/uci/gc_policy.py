@@ -17,10 +17,19 @@ called by `__main__`'s build thread after the search-path warmup, before
   CPython's 2,000 to `THRESHOLDS` [0] = 20,000 net new container objects. A
   collection still bounds any source of cycles -- an analysis GUI that never
   sends an `isready` with the worker free, or a path these CPU measurements
-  do not cover -- and when one runs during a go it walks at most about
-  20,000 young objects: 1-1.5 ms measured for 20,000 garbage objects on this
-  CPU (a generation-0 collection of 100,000 took 6.5 ms). (#1897 review: the
-  earlier `gc.disable()` bounded nothing);
+  do not cover. What a collection during a go costs depends on its
+  generation. Generation 0 walks at most about 20,000 young objects: 1-1.5 ms
+  measured for 20,000 garbage objects on this CPU (a generation-0 collection
+  of 100,000 took 6.5 ms). Generation 2 -- after ten generation-1
+  collections, and only once the objects kept since start-up have grown by a
+  quarter -- walks EVERY object kept since start-up (the frozen heap aside):
+  about 50 us per 1,000 kept objects, so 22 ms measured in an engine holding
+  about 380k of them, and 116 ms for 2.1M in a microbenchmark (#1903 review).
+  Steady play does not get there: 1,500 gos on each search path ran no
+  collection at all. A process whose kept heap keeps growing (a leak) will
+  eventually pay one such pass during a go -- bounded and rare, which is
+  what this trades for not leaking. (#1897 review: the earlier
+  `gc.disable()` bounded nothing);
 - `collect_off_clock` at `isready` with the worker free -- the one command a
   GUI must wait out (`readyok`) before it may start a clock -- also resets
   the counters, so steady play with an `isready` per game rarely reaches the
@@ -46,6 +55,7 @@ the start-up heap: a finalizer made before the freeze would not run.)
 from __future__ import annotations
 
 import gc
+import re
 import threading
 import time
 
@@ -84,6 +94,33 @@ def status_line() -> str:
             f"collected in {_startup_ms:.0f} ms); automatic collection "
             f"{'on' if gc.isenabled() else 'OFF'}, thresholds {t0}/{t1}/{t2}; "
             "isready collects with the worker free")
+
+
+_STATUS_RE = re.compile(
+    r"frozen \((?P<frozen>\d+) objects.*automatic collection (?P<auto>on|OFF), "
+    r"thresholds (?P<t0>\d+)/(?P<t1>\d+)/(?P<t2>\d+)"
+)
+
+
+def status_problem(line: str) -> str | None:
+    """What a `status_line` says is NOT installed, or None when it shows the
+    policy in force: a frozen start-up heap, automatic collection on, and
+    `THRESHOLDS`. ``deepfin --selfcheck`` requires None: the line existing is
+    not enough (#1903 review: a no-op `settle_after_startup` still prints
+    one)."""
+    match = _STATUS_RE.search(line)
+    if match is None:
+        return f"unreadable gc policy line: {line!r}"
+    problems = []
+    if int(match["frozen"]) <= 0:
+        problems.append("the start-up heap is not frozen (0 objects)")
+    if match["auto"] != "on":
+        problems.append("automatic collection is OFF")
+    got = (int(match["t0"]), int(match["t1"]), int(match["t2"]))
+    if got != THRESHOLDS:
+        problems.append(
+            f"thresholds {'/'.join(map(str, got))}, not {'/'.join(map(str, THRESHOLDS))}")
+    return "; ".join(problems) or None
 
 
 def collect_off_clock() -> tuple[int, float] | None:

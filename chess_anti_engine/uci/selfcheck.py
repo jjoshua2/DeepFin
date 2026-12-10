@@ -46,6 +46,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from chess_anti_engine import ext_check as _ext_check
+from chess_anti_engine.uci import gc_policy
 
 if TYPE_CHECKING:
     import chess
@@ -1121,6 +1122,12 @@ def check_uci(
             raise CheckFailed(
                 f"engine ({uci_mode(opts)}) never printed {GC_POLICY_MARKER!r}: its garbage-"
                 "collector policy (uci/gc_policy.py) was not installed"
+            )
+        gc_problem = gc_policy.status_problem(gc_lines[0])
+        if gc_problem is not None:
+            raise CheckFailed(
+                f"engine ({uci_mode(opts)}) printed its garbage-collector policy as not "
+                f"installed (uci/gc_policy.py): {gc_problem}"
             )
         gc_note = gc_lines[0][len("info string "):].strip()
         warm_note = ""
