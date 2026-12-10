@@ -1,4 +1,4 @@
-# 2026-12-08: RL — arm D: arm VA forked at generation 21 with full-search moves at 256 simulations (registered; not launched)
+# 2026-12-08: RL — arm D: arm VA forked at generation 21 with full-search moves at 256 simulations (registered; launched 2026-12-08 13:21:23, finished 16:51:36; **READ 2026-12-08: STRONGER** — D26 − VA26 (averages) pooled 800 games +30.0 [+5.6, +54.8] at 100 sims, +44.5 [+22.1, +67.4] at 256; the 256-sim blocks disagree, the gain is in the average, equal games not equal compute)
 
 The scratch loop trains on 100-simulation full searches. Over V's recent generations the gain shows mostly at that
 depth. Arm D asks whether training on **256-simulation full searches** moves the gain to 256 simulations. One thing
@@ -228,6 +228,10 @@ that changes each process's batch composition.
 ## How `--sims` reaches the C search, and what proves it took effect
 
 All references are to pin `5bc99931f`.
+
+The pin was a local commit when this record was registered. It is now published as the branch
+`exp/scratch-gumbel-pin-5bc99931f`, whose head is `5bc99931f` (main at the #1827 merge commit `7617972af` plus the
+code of merged PRs #1842 and #1849), so the exact code can be checked out.
 
 1. **Flag to settings.** `scripts/simple_rl_loop.py` `--sims` (default 64) becomes `CollectSettings.sims`.
 2. **Settings to the search config.** `simple_rl/collect.py` `build_configs` builds
@@ -634,3 +638,351 @@ registered sha256 and the launcher diff passed.
   Q-weighted target. The separating arm (256 sims at `c_scale` 0.70) is named in the hypothesis section and is not
   registered.
 - **Equal games is not equal compute.** D spends about 1.7–2.5× VA's collect + train GPU time.
+
+## Launch note
+
+Launched 2026-12-08 13:21:23 (`run_D.sh`, after the VA extension's driver finished at 13:20:47 and #1871 merged);
+finished 16:51:36, driver exit 0. Every registered sha256 in the Apparatus table, and the launcher diff, still match
+the bank files after the run.
+
+## Verdict (2026-12-08): arm D — **STRONGER** by the registered rule
+
+All five generations passed the registered validity checks. The kill rule read CONTINUE after generations 24 and 25.
+The rule line is in `arms.log` at 15:45:49.
+
+### The deciding reading
+
+D26 − VA26, both averages (`model_avg.pt`, the playing weights), two 400-game blocks per depth:
+
+| depth | block 1 (seed 2026120602, descriptive) | block 2 (seed 2026120603) | **pooled 800 games (deciding)** | pentanomial (pooled) |
+|---|---|---|---|---|
+| 100 sims | +21.7 [−14.1, +58.0] | +38.4 [+5.1, +72.4] | **+30.0 [+5.6, +54.8]** | 116/21/159/24/80 |
+| 256 sims | +73.2 [+42.6, +104.9] | +16.5 [−16.3, +49.6] | **+44.5 [+22.1, +67.4]** | 102/39/178/21/60 |
+
+**Rule** (`d_rule.py rule`, clause order):
+- WORSE does not fire: UB95 ≥ 0 at both depths.
+- **STRONGER** fires: LB95 > 0 at 256 sims (+22.1) and at 100 sims (+5.6).
+- DEPTH TRADE, DEEPER-ONLY, NO GAIN and NOT RESOLVED are not reached.
+
+This is the word the driver printed. The rule was applied as registered: `d_rule.py`, `blocks_rule.py` and the
+driver are the registered files (sha256 checked after the run), and my own reimplementation of the clause order on my
+own pooled numbers gives the same word.
+
+**Verified independently** (`analysis_d_mech/verify_d.py`, standard library only, from the per-game rows in each
+match's `games.jsonl`). For each of the 40 match records of this verdict (four deciding blocks, the interim, D's and
+VA's five steps and ten average − raw matches, the two raw − raw matches, D26 − D21 at 256 and D26 vs generation 1), I
+rebuilt every pair's score from the two games' `score_candidate` and recomputed the pentanomial, Elo and normal
+interval. Every one agrees with its `results.jsonl` to 0.01 Elo. Each record shows:
+
+- 400 of 400 games, `DONE`, no game unresolved at the ply cap;
+- the registered seed (2026120602, or 2026120603 for block 2) on the record and on every game row;
+- 100 or 256 sims on both seats, as named;
+- the EVAL book `067675c2…` at 16 plies;
+- `c_scale` 1.0 and `c_visit` 50 on both seats, temperature 0.1, no root noise;
+- candidate and reference sha256 equal to the sealed outputs in the generations' train manifests. D26's average is
+  `af4a150e…`, D26's raw net `90f42be5…`, VA26's average `b1442231…`, VA26's raw net `71ef14b1…`; D21 is VA21 byte
+  for byte.
+
+Pooling the two blocks' 400 pair scores per depth gives +30.0 [+5.6, +54.8] and +44.5 [+22.1, +67.4], the driver's
+pooled lines exactly. The two seeds draw different opening samples: 200 distinct openings each, 12 shared, at both
+depths. Clustering the pooled pairs by opening (388 clusters) gives [+6.0, +54.4] and [+21.8, +67.7].
+
+### Read these before the word (each stated with its interval)
+
+**1. The two 256-sim blocks disagree.** Block 1 reads +73.2 [+42.6, +104.9]; block 2 reads +16.5 [−16.3, +49.6]. The
+difference is +56.6 Elo, **z ≈ 2.45** against the two blocks' own errors (two-sided p ≈ 0.014 if both estimate the
+same quantity). Only 12 of the 200 openings are shared. At 100 sims the blocks agree (+21.7 and +38.4, z −0.66). In the
+VA extension's deciding reading the 256-sim blocks agreed (+79.5 and +76.8).
+
+What it means for how firmly to hold the reading:
+- The pooled 800-game reading is the registered one, and it is the one the word rests on. The record pre-stated
+  that only the pooled reading is read and that block 1 alone is descriptive.
+- A z of 2.45 between halves says the pooled interval, built from the spread of pair scores, probably **understates**
+  the uncertainty of the 256-sim size. Clustering by opening widens it only slightly, because it accounts for the 12
+  shared openings and not for the difference between two opening samples.
+- So hold "D26's average is ahead of VA26's at 256 sims" as the registered reading, and its **size loosely**: the two
+  halves are individually consistent with anything from about +16 to +73. Block 2 alone would not have resolved a
+  256-sim gain.
+- The outside ladder (item 5) does not settle it either: its 256-sim D26 − VA26 is +44.6 [−17.4, +106.7]. Its two
+  100-pair chunks read +107.8 [+22.0, +193.6] and −10.6 [−99.1, +78.0] (z ≈ 1.9, chunks treated as independent; not
+  resolved). The chunks are pairs 0–99 and 100–199 of the ladder's own openings file, and only 21 of those 200 openings
+  appear among the deciding blocks' 388. So the chunk split is not a second observation of the block split: it is its
+  own observation, unexplained and not resolved, of the spread between 100-pair halves.
+
+**2. The gain is in the averaged net, not the raw net.** D26 raw − VA26 raw (single 400-game blocks) reads
+**−57.0 [−91.6, −23.4] at 100 sims** and **−43.7 [−76.5, −11.6] at 256**. Each arm's average against its own raw final
+(400 games each):
+
+| generation | D, 100 sims | VA, 100 sims | D, 256 sims | VA, 256 sims |
+|---|---|---|---|---|
+| 22 | +49.8 [+17.9, +82.6] | +54.3 [+20.6, +89.1] | +63.2 [+32.0, +95.5] | +39.3 [+8.0, +71.1] |
+| 23 | +69.5 [+36.6, +103.8] | +62.3 [+30.4, +95.4] | +57.0 [+24.9, +90.1] | +38.4 [+5.8, +71.6] |
+| 24 | +51.6 [+20.5, +83.6] | +72.2 [+40.6, +105.2] | +70.4 [+36.5, +105.7] | +30.5 [−3.3, +64.8] |
+| 25 | +65.0 [+31.4, +99.9] | +124.0 [+89.8, +160.7] | +47.2 [+14.6, +80.7] | +106.6 [+73.0, +142.2] |
+| 26 | **+160.9 [+127.4, +197.4]** | +56.1 [+25.3, +87.7] | **+137.0 [+105.2, +171.1]** | +16.5 [−16.3, +49.6] |
+
+Read plainly:
+- At 256 sims D's raw net sits further below its average than VA's in **four of five** generations (22, 23, 24, 26);
+  generation 25 is the exception (VA's own outlier). At 100 sims D's gap is the larger in only two of five (23 and
+  26). "Consistently further below" holds at 256 sims, not at 100.
+- **Generation 26 is D's outlier at both depths** (+160.9 and +137.0). Every cell is a single 400-game block with a
+  half-width of about ±33.
+- **D26 raw carries the optimistic Q swing** that the VA verdict documented for VA17, VA19 and VA25 (Mechanism,
+  below): its Q bias on the fixed set is +0.056, a step of +0.110 (z 28.1) from D25 raw (−0.055), the largest positive
+  raw step in D 22–26. VA25 raw read +0.068 with a +0.107 step (z 26.0) when VA's own average − raw peaked
+  (+124.0 / +106.6). VA26 raw, the opponent in the raw − raw match, had just swung back (−0.018; step −0.086).
+  So the raw − raw match sets a raw net at an optimistic swing against one that had reverted. That **coincides with**
+  the large D26 average − raw gap; it is not shown to cause it, as the VA verdict found for VA25.
+- **The loop collects with and deploys the average.** The word therefore applies to what the loop uses: D26's
+  playing weights beat VA26's playing weights at both depths, by the registered reading. It says nothing about the
+  raw nets, which read the other way on one block each.
+
+**3. Equal games, not equal compute.** Collect + train for generations 22–26 took **65.4 min for D against 39.5 min
+for VA** (1.66×); the loop's stage time, including its matches, was 100.1 min against 76.8. Collect wall per
+generation was 647–706 s for D against 358–373 s for VA (about 1.85×). The equal-compute control, D26 − VA30, is
+registered in [the equal-compute and arm Q record](2026-12-08-rl-scratch-gumbel-equal-compute-and-arm-q.md) (#1874, merged); it was launched at 17:15:22 and has not been read. Nothing here reads
+equal compute.
+
+**4. The registered confounds are all still in the word.**
+- Collect processes 4 against VA's 6 (forced by the collect's GPU-memory refusal), with every per-process RNG
+  stream. The per-generation opening lists were equal (`starts.txt`, checked every generation).
+- The stored policy target is about **1.43× more Q-weighted** at 256 sims with `c_scale` unchanged, and `c_scale`
+  also acts on **move selection** (the played move is the best-scored survivor under the same transform). The word
+  does not separate "deeper search" from "a more Q-weighted target and different move choice". Arm Q (100 sims,
+  collect `c_scale` 1.4286) is registered in #1874 to separate them; it runs after the equal-compute control.
+- D22 trained on VA21's 100-sim collect as well as its own; D23–D26 trained on 256-sim collects only.
+
+**5. Through the outside opponent, D26 − VA26 is not resolved at either depth.** `run_D_anchor/report.txt`, 400 games
+per cell against Stockfish e1600 (the ladder's frozen setting B), the ladder's openings, chunks and settings. Every
+cell passed the unchanged `anchor_rule.py check` and my own re-check from the per-game rows (`ladder_d.py`: pairing,
+net sha, Stockfish sha, pin `e1ee5c606`, sims, `go nodes 4096`, limiter options, the tablebase line, the openings sha,
+threefold and 600 plies, the loop arenas' search record; no game unresolved). This is a different quantity from
+direct-match Elo (see the ladder record's Not claimed).
+
+| | 100 sims | 256 sims |
+|---|---|---|
+| D26 vs e1600 | +54.3 [+20.0, +89.7] | +270.9 [+230.8, +318.1] |
+| VA26 vs e1600 | +48.1 [+14.3, +82.7] | +226.3 [+188.4, +269.5] |
+| **D26 − VA26 via Stockfish** (paired, 200 pairs) | **+6.2 [−42.5, +55.0]** | **+44.6 [−17.4, +106.7]** |
+| D26 − VA26 direct (pooled, deciding) | +30.0 [+5.6, +54.8] | +44.5 [+22.1, +67.4] |
+
+- At 256 sims the outside estimate equals the direct one but is not resolved; at 100 sims it is smaller.
+- Each net's depth gain against e1600: D26 +216.6 [+160.2, +273.0], VA26 +178.2 [+126.6, +229.8]; the
+  depth-gain statistic (D26's minus VA26's) is **+38.4 [−41.2, +117.9]**, not resolved.
+
+**VA21 → VA26 and D26 against VA21, through the outside opponent.** The morning ladder banked VA21 against e1600 on
+pairs 0–99 only (200 games: +15.6 [−31.6, +63.5] at 100, +205.0 [+155.0, +264.2] at 256). These differences use the
+matching chunk `c0` of VA26 and D26, not the 200-pair cells above. They are **paired by opening and colour only**,
+which is the ladder's registered method: the cells share the 100 pair ids, the opening lines and colours, the
+Stockfish binary, the node limit, the limiter options, the openings sha, the pin, our search record and our seed
+stream. The games are not replays: no game repeats its counterpart's move list (0 of 200 at either depth), and the
+cell records do not pin the limiter's own randomisation.
+
+| via Stockfish, pairs 0–99 (paired) | 100 sims | 256 sims | direct |
+|---|---|---|---|
+| **VA26 − VA21** | **+12.2 [−57.6, +82.0]** | **+9.8 [−69.3, +88.9]** | +92.0 [+68.3, +116.5] / +78.2 [+55.6, +101.4] (the VA extension's deciding blocks, pooled 800; the 256-sim block 1 is VA's own `vs_back5_s256`) |
+| D26 − VA21 | +31.5 [−33.2, +96.3] | **+117.6 [+30.9, +204.3]** | 100: none banked; 256: +97.1 [+62.5, +133.7] (D26 − D21, the loop's `vs_back5_s256`, one block; D21 is VA21's sealed average) |
+| D26 − VA26 (same chunk, for reference) | +19.3 [−48.0, +86.7] | +107.8 [+22.0, +193.6] | +30.0 / +44.5 (pooled) |
+
+- **The outside-opponent gain for VA21 → VA26 is much smaller than the direct one, and not resolved at either
+  depth.** Outside minus direct is **−79.8 (SE ≈ 38, z ≈ −2.1) at 100 sims** and **−68.4 (SE ≈ 42, z ≈ −1.6) at
+  256**, treating the two readings as independent samples (their SEs combined in quadrature). The intervals still
+  overlap, so by the ladder's registered non-overlap test the two rulers do not disagree; at 100 sims the gap is about
+  two standard errors. The outside ruler **does not confirm** the five-generation gain that the self-play-family match
+  resolved. With 100 pairs per cell, its intervals are about ±70–80 Elo wide.
+- D26 − VA21 through the outside opponent is +31.5 [−33.2, +96.3] at 100 sims (not resolved) and +117.6
+  [+30.9, +204.3] at 256. **At 256 the outside and the direct reading agree**: direct D26 − D21 (= VA21) is +97.1
+  [+62.5, +133.7], one block; outside minus direct is +20.5 (SE ≈ 48, z ≈ +0.4). That is the one place where the
+  outside ruler resolves a gain.
+- On this chunk D26 − VA26 at 256 is +107.8; on the other chunk it is −10.6 [−99.1, +78.0], which is why the 200-pair
+  reading is +44.6.
+
+### What the word supports, and what it does not
+
+- **STRONGER supports**: at equal games, generations 22–26 collected with 256-simulation full searches under this
+  recipe produced a playing net (the average) that beats the control's playing net at both 100 and 256 sims in the
+  self-play-family match, on one loop seed. That is the strength claim the record allows, and only for the averages.
+- It does **not** say which consequence of the 256-sim collect did it (deeper search, a 1.43× more Q-weighted target,
+  different move choice, or four collect processes instead of six).
+- It is **not shown** at equal compute (not yet measured) or against the outside opponent (not resolved at either
+  depth). For the raw nets it reads the other way (D26 raw is behind VA26 raw at both depths, one block each).
+- The 256-sim size is soft (item 1). The 100-sim lower bound is +5.6.
+
+### Validity, per generation (driver line, `arms.log` 15:23:58, re-checked from the shards and manifests)
+
+| generation | updates (= average points) | value-head step ratio | rows | rows with root visits | exactly 256 | median / max | collect wall (s) |
+|---|---|---|---|---|---|---|---|
+| 22 | 313 | 0.25 | 82,724 | 80,121 (96.85 %) | **99.46 %** | 256 / 256 | 706.3 |
+| 23 | 305 | 0.25 | 81,429 | 78,869 | 99.44 % | 256 / 256 | 678.6 |
+| 24 | 303 | 0.25 | 81,486 | 78,986 | 99.38 % | 256 / 256 | 669.7 |
+| 25 | 306 | 0.25 | 82,886 | 80,297 | 99.39 % | 256 / 256 | 691.6 |
+| 26 | 305 | 0.25 | 80,756 | 78,116 | 99.41 % | 256 / 256 | 647.2 |
+
+My own count from every shard (`analysis_d_mech/shards_d.py`, summing `root_child_visits` as the C tree reported them)
+reproduces every row of this table exactly. The smallest realised sum is 52 in each generation. The registered
+thresholds (median = max = 256, at least 95 % exactly 256, at least 90 % of rows carrying visits) all pass. Rows with
+visits are 96.7–96.9 % for D against 97.6–97.7 % for VA's same generations (the rest are the exact root shortcuts:
+solved, tablebase, single move). VA's same generations read 99.69–99.72 % exactly 100.
+
+Every generation's collect manifest reads `sims` 256, `SearchConfig.simulations` 256, `fast_sims` 16, `full_prob`
+0.25, 4 collect processes, and every stored row has search budget 256. VA's same generations read 100, 6 processes
+and budget 100. D's `starts.txt` equals VA's in every generation. D's 3,840 games per generation all finished.
+
+### The kill rule and the interim (reported only)
+
+- The interim D24 − VA24 at 256 sims (one block, seed 2026120602) read **+19.1 [−11.6, +50.2]** (43/15/93/19/30).
+- No loop step had UB95 < 0, so no two consecutive negative steps existed, and the interim's UB95 was +50.2. The kill
+  rule read **CONTINUE** after generations 24 and 25.
+
+### The steps, and why their sums are not a head-to-head (reported only)
+
+| step (average g − average g−1, 100 sims, 400 games) | D | VA |
+|---|---|---|
+| 22 | **+57.9 [+24.6, +92.2]** | +13.9 [−18.8, +46.9] |
+| 23 | +27.9 [−5.9, +62.2] | −6.1 [−39.8, +27.5] |
+| 24 | −3.5 [−36.5, +29.5] | +10.4 [−19.9, +40.9] |
+| 25 | **+40.1 [+6.9, +74.1]** | +12.2 [−19.2, +43.7] |
+| 26 | +22.6 [−9.7, +55.4] | +31.4 [−2.3, +65.6] |
+| **sum** | **+145.0** (≈ 95 % [+70, +220], steps treated as independent) | +61.8 (≈ [−11, +134]) |
+
+- D's steps 22 and 25 are resolved; none of VA's is. D's step 22 is measured against VA21 itself (D21 = VA21).
+- The difference of the sums, about +83, is **not** D26 − VA26. Each step is a different pair, each on its own opening
+  sample, and each arm's steps are measured against its own predecessors; steps are not additive by construction.
+  The only head-to-head is the deciding match: +30.0 at 100 and +44.5 at 256.
+- Within the arm, D26 − D21 at 256 (the loop's `vs_back5_s256`, one block) read +97.1 [+62.5, +133.7]; VA26 − VA21 at
+  256 on the same seed read +79.5 [+48.2, +112.2]. D26 beat generation 1 in all 200 pairs at 100 sims.
+
+### What the 256-sim collect changed in the games and targets (reported only)
+
+Every stored row of each generation (`shards_d.py`, game-clustered SEs; games from each collect's `games.jsonl`). The
+entropy and top-1 figures are over **every stored row**; #1874's record quotes them over rows with root statistics
+(for example VA22 0.2118 there, 0.207 here), which reads about 0.005 nats higher for both arms:
+
+| generation | target entropy (nats), D / VA | top-1 target mass, D / VA | plies per game, D / VA | decisive games, D / VA |
+|---|---|---|---|---|
+| 22 | 0.145 / 0.207 | 0.944 / 0.920 | 86.8 / 89.7 | 91.7 % / 91.0 % |
+| 23 | 0.146 / 0.211 | 0.943 / 0.918 | 85.8 / 90.7 | 91.2 % / 91.3 % |
+| 24 | 0.149 / 0.199 | 0.942 / 0.923 | 85.7 / 90.1 | 92.1 % / 90.1 % |
+| 25 | 0.155 / 0.207 | 0.940 / 0.920 | 87.0 / 91.3 | 90.5 % / 90.4 % |
+| 26 | 0.150 / 0.203 | 0.941 / 0.922 | 85.3 / 89.9 | 90.8 % / 89.7 % |
+
+- **The more Q-weighted target is visible.** D's stored targets are sharper in every generation: entropy −0.050 to
+  −0.066 nats (z −20 to −27), about a quarter lower, and the top move carries 1.9–2.5 points more mass (z +20 to +27).
+  This shows the targets differ in the direction the 1.43× scale predicts. It does not separate that scale from the
+  deeper search's own Q, or from the different nets and positions behind each arm's rows.
+- **Games are shorter**: 2.9–4.9 plies per game fewer (z −4.2 to −7.0). Since rows are stored on full-search plies
+  only, D stores about 3–6 % fewer rows per generation (80.8–82.9 k against 85.0–86.6 k).
+- **The decisive rate did not move** by a resolved amount except in generation 24 (+2.0 points, z +3.1); the other
+  four are −0.1 to +1.1 points.
+
+### Mechanism: D26 against VA26, average and raw (reported only)
+
+Bank `analysis_d_mech/` (new; its `SHA256SUMS` has sha256 `9a3379b0…`). The method is the VA verdict's: a CPU-only
+forward pass of each banked net on banked rows at the pin `5bc99931f`, then game-clustered means and paired contrasts
+(`mech_d.py` and `contrast_d.py`, adapted from `analysis_vaext_mech/`). As a check, D26 raw, D26's average and D25 on
+D's generation-26 held-out rows reproduce D26's train manifest exactly: policy CE 1.7825 / 1.7221 / 1.7880 and value
+NLL 0.6185 / 0.6083 / 0.6282. Four row sets, never mixed:
+
+- **D held-out**: D's generation-26 collect, the loop's held-out game split, 4,274 rows from 203 games;
+- **VA held-out**: VA's generation-26 held-out rows, 3,793 rows from 181 games (the VA verdict's set; its VA arrays
+  are reused, and arrays present in both banks agree);
+- **fixed (older)**: arm K's generation-15 held-out rows, 4,309 rows from 193 games; neither arm produced these rows
+  or their targets;
+- **D train**: 4,009 rows from 185 whole games of D's generation-26 collect that D26 **did** train on.
+
+Paired contrasts, mean (z). CW is the confident-wrong share; Q is side-to-move P(W) − P(L).
+
+| contrast | rows | value NLL | policy CE | Q | CW |
+|---|---|---|---|---|---|
+| **D26 average − VA26 average** | D held-out | −0.002 (−0.3) | **−0.189 (−14.2)** | +0.006 (+2.3) | +0.05 pp (+0.2) |
+| | VA held-out | −0.007 (−1.4) | **+0.125 (+11.0)** | +0.019 (+5.6) | +0.66 pp (+2.4) |
+| | fixed | −0.006 (−0.9) | −0.005 (−0.4) | +0.011 (+4.3) | +0.07 pp (+0.2) |
+| D26 raw − VA26 raw | D held-out | +0.002 (+0.3) | −0.143 (−8.6) | +0.081 (+18.1) | +0.89 pp (+2.8) |
+| | VA held-out | −0.008 (−1.1) | +0.133 (+10.3) | +0.089 (+15.5) | +0.24 pp (+0.6) |
+| | fixed | +0.002 (+0.2) | +0.050 (+4.0) | +0.074 (+18.5) | +1.09 pp (+3.7) |
+| D26 average − D26 raw | D held-out | −0.010 (−2.7) | −0.060 (−8.8) | −0.044 (−18.4) | −0.77 pp (−3.6) |
+| | VA held-out | −0.003 (−0.6) | −0.056 (−8.4) | −0.041 (−14.2) | −0.24 pp (−0.8) |
+| | fixed | −0.012 (−2.6) | −0.061 (−9.6) | −0.043 (−18.6) | −0.97 pp (−4.1) |
+| VA26 average − VA26 raw | D held-out | −0.006 (−1.8) | −0.014 (−1.8) | +0.031 (+11.4) | +0.07 pp (+0.4) |
+| | VA held-out | −0.003 (−1.1) | −0.049 (−6.5) | +0.030 (+10.2) | −0.66 pp (−2.2) |
+| | fixed | −0.004 (−1.0) | −0.006 (−0.7) | +0.020 (+8.4) | +0.05 pp (+0.2) |
+
+**Q bias and the raw-net oscillation** (fixed set; mean Q − outcome, outcome mean +0.034; clustered SE about 0.011
+for every net):
+
+| | 21 | 22 | 23 | 24 | 25 | 26 |
+|---|---|---|---|---|---|---|
+| D raw | (= VA21) | +0.019 | +0.016 | −0.017 | −0.055 | **+0.056** |
+| VA raw | −0.111 | −0.032 | −0.022 | −0.040 | **+0.068** | −0.018 |
+| D average | (= VA21) | +0.010 | +0.011 | +0.012 | +0.012 | +0.013 |
+| VA average | +0.001 | +0.001 | +0.002 | −0.001 | +0.000 | +0.002 |
+
+Raw step to step (paired, z): D +0.129 (+26.4), −0.003 (−0.8), −0.032 (−7.9), −0.038 (−8.6), **+0.110 (+28.1)**;
+VA +0.079 (+21.6), +0.010 (+2.7), −0.018 (−6.4), **+0.107 (+26.0)**, −0.086 (−22.2). The mean absolute step is
+0.063 for D and 0.060 for VA: the same size of oscillation. The averages do not follow it (every step within ±0.008).
+On the two generation-26 held-out sets, D26 raw − D25 raw reads +0.116 (z 31.2) and +0.111 (z 24.1).
+
+Average − raw policy CE on the fixed set, per generation, D against VA: −0.058 / −0.036, −0.086 / −0.011,
+−0.052 / −0.031, −0.036 / −0.039, −0.061 / −0.006. D's raw net fits the fixed set worse relative to its average in
+four of five generations, all but 25. That is the same ordering as the 256-sim average − raw Elo cells (item 2). It is
+a description of two series, not a link between them.
+
+**Memorisation (generation 26).** For each net: (loss on D's training rows − loss on D's held-out rows), each taken
+against the same-kind net from generation 25 (which trained on neither set). The sets are unpaired, so the SEs add.
+
+| net | value NLL | policy CE |
+|---|---|---|
+| D26 raw (against D25 raw) | −0.034 (SE 0.013) | −0.329 (SE 0.018) |
+| D26 average (against D25 average) | −0.016 (SE 0.004) | −0.222 (SE 0.013) |
+| for comparison, VA26 raw / average (VA verdict) | −0.037 (0.012) / −0.019 (0.005) | −0.267 (0.017) / −0.200 (0.010) |
+
+The value head's train/held-out gap is the same small size as VA's, and arms P/M's value memorisation is absent. The
+raw policy head fits its training rows a little more closely than VA26's did (−0.33 against −0.27).
+
+What the contrasts show, and what they do not:
+- **The two averages' value heads cannot be told apart by value NLL** on any of the three sets (z −0.3, −1.4, −0.9).
+  D's average reads slightly more optimistic Q (+0.006 to +0.019).
+- **Each average fits its own arm's stored targets better** (−0.189 nats on D's rows, +0.125 on VA's), and the two fit
+  the older fixed set equally (−0.005, z −0.4). D's targets are sharper (the target table above), so the opposite
+  signs partly reflect two different target distributions. On rows whose targets neither arm produced there is no
+  policy-fit difference. **These fit statistics do not locate the +30 / +44.5 Elo**; the only consistent
+  average-to-average difference across the three sets is the small Q level.
+- **D26 raw's optimistic Q swing** is the largest raw step in D 22–26 and the same size as VA25 raw's. Its raw net
+  also fits the fixed set's policy worse than VA26 raw (+0.050, z 4.0). That coincides with D26's large average − raw
+  gap and with the raw − raw result. It is one generation, and no cause is claimed.
+
+### GPU time (actual)
+
+The driver ran 13:21:23 → 16:51:36, **3.50 h** (registered estimate ≈ 3.4–3.9 h):
+
+| part | wall time | registered estimate |
+|---|---|---|
+| preparing `run_D` from run_VA (file copies and sha checks) | 2.1 min | — |
+| loop, generations 22–26 (collect + train + the loop's matches, gates, validity), excluding the interim | 112.2 min (1.87 h) | 1.8–2.4 h |
+| the interim D24 − VA24 at 256 sims (inside the loop's window) | 8.3 min | 0.12 h |
+| the four deciding blocks (xmatch) | 21.9 min | 0.37 h |
+| reported-only matches (five average − raw at 256, two raw − raw) | 47.0 min | 0.8 h |
+| outside ladder (8 chunks × 200 games) | 18.8 min | 0.3 h |
+
+Inside the loop, collect + train took 12.5–13.6 min per generation (65.4 min in total) and the loop's matches 34.7
+min; the rest was the launcher's gates and the validity check. The collect estimate was 720–1,080 s; the realised
+walls were 647–706 s.
+
+### Limits
+
+- One loop seed per arm; the control is the VA extension's single run.
+- The deciding reading is a self-play-family match (same search, same arena settings, the loop's EVAL book). Its
+  256-sim blocks disagree (item 1).
+- Every reported-only match is a single 400-game block (half-width about ±33); the ladder cells are 400 games per
+  (net, sims), and the VA21 comparisons use 100 pairs.
+- Equal games, not equal compute; and the registered confounds (item 4) are not separated.
+- The mechanism readings are fits on banked rows. They locate differences between nets; they do not measure strength.
+
+### Next steps
+
+Exactly what [the equal-compute and arm Q record](2026-12-08-rl-scratch-gumbel-equal-compute-and-arm-q.md) registers (#1874, merged as `0f80a97b8`): first the
+equal-compute control (D26 − VA30), then arm Q. Run 1, the equal-compute control, was launched at 17:15:22 on
+2026-12-08; no result is stated here. Their rules are in that record and are not restated here.
+
+A larger outside sample ("ladder 2": VA21, VA26 and D26 on a new, larger opening set, with a stronger Stockfish
+setting for 256 sims) is being registered to settle whether the VA21 → VA26 gain transfers to the outside opponent.
