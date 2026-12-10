@@ -1180,6 +1180,16 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
         _kept_record_check(done, int(proc_dir.name))
     except Exception as exc:
         return "damaged", None, _read_damage(exc, path, "does not hold what the seal reads")
+    # Its counts against what the directory holds (games.jsonl, which done.json's digest covers): a wrong value
+    # of the right kind made the seal fail "incomplete generation" on every rerun, or went silently into the
+    # manifest. Damage: the replay plays the same games (each draws from its own (seed, dole index) stream).
+    try:
+        held_rows = sum(int(_as(dict, json.loads(ln)).get("rows", 0)) for ln in lines)
+    except Exception as exc:
+        return "damaged", None, _read_damage(exc, proc_dir / GAMES, "has a line that does not parse")
+    if int(done["games"]) != len(lines) or int(done["rows"]) != held_rows:
+        return "damaged", None, (f"{path}: records {done['games']!r} game(s) and {done['rows']!r} row(s); "
+                                 f"{proc_dir / GAMES} holds {len(lines)} and {held_rows}")
     return "finished", done, None
 
 
@@ -1266,6 +1276,21 @@ def _unreplayable(gen_dir: Path,
             return (f"{_read_damage(exc, proc_dir / JOURNAL, 'does not parse')} (the games in flight at the kill "
                     f"cannot be replayed as they were played; removing {JOURNAL} makes a resume replay them from "
                     "their openings instead)")
+    return None
+
+
+def _seed_mismatch(states: dict[Path, tuple[str, dict[str, Any] | None, str | None]], settings: CollectSettings,
+                   generation: int) -> str | None:
+    """A finished process whose done.json records another seed than the plan gives it (``proc_seed``; plan.json
+    records it and matches this collect's settings), naming the file, or None. Its games may not be the plan's
+    sample, and which side is wrong cannot be told from the disk: a replay would silently change the sample, so it
+    is refused like damage a resume cannot replay (``--redo`` collects the generation whole)."""
+    for proc_dir, (state, record, _) in sorted(states.items()):
+        if state == "finished" and record is not None:
+            want = proc_seed(settings, generation, int(proc_dir.name))
+            if int(record["seed"]) != want:
+                return (f"{proc_dir / PROC_DONE}: records seed {record['seed']!r}, but the plan gives collect process "
+                        f"{int(proc_dir.name)} seed {want}; its games may not be the plan's sample")
     return None
 
 
@@ -2217,7 +2242,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
     moved: dict[str, Any] | None = None
     states: dict[Path, tuple[str, dict[str, Any] | None, str | None]] = {}  # each process verified once
-    if gen_dir.exists() and (damage := _unreplayable(gen_dir, states)) is not None:
+    if gen_dir.exists() and (damage := _unreplayable(gen_dir, states)
+                             or _seed_mismatch(states, settings, generation)) is not None:
         if not redo:
             raise CollectUnreplayable(
                 f"generation {generation}: {damage}. A resume cannot replay past it; nothing was moved or deleted. "

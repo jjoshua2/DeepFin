@@ -609,7 +609,11 @@ granularity from its verified shards:
     disk, or a done.json that does not hold what the seal reads from a kept
     process. That check runs the seal's own per-record reads
     (`_records_tally`) before any play, so a field the seal cannot use is
-    damage now rather than a crash at the seal after play. The directory is moved aside **whole, in one rename**, to
+    damage now rather than a crash at the seal after play. Its `games` and
+    `rows` must also equal what games.jsonl holds (its line count and the sum
+    of the lines' `rows`; done.json's digest covers that file). A wrong value
+    of the right kind is damage, because the replay plays the same games. The
+    directory is moved aside **whole, in one rename**, to
     `gen_NNNN/collect.discarded_<UTC>_p<k>[-N]/`; only then is its reason
     written into it (`aside.json`). Nothing in it is repaired, classified or
     deleted, and the process is played again whole from its openings (it loses
@@ -671,7 +675,16 @@ granularity from its verified shards:
   file was edited by hand, while the record is bookkeeping only: the sweep
   still finds every aside from the directory listing, nothing is deleted, and
   the finished processes are kept. An unreadable record (EACCES/EIO) still
-  refuses, with the at-seal wording. The seal's `moved_aside` lists every aside sibling
+  refuses, with the at-seal wording.
+- A kept done.json whose `seed` is not the one the plan gives that process is
+  refused like damage a resume cannot replay. Its games may not be the plan's
+  sample, the disk cannot say which side is wrong, and a replay would silently
+  change the sample. `--redo` moves the attempt aside and collects the
+  generation whole. Fields with no evidence on disk are believed:
+  `buffer_full_flushes > 0` makes the seal refuse and set `procs/` aside, so
+  the rerun plays fresh, while the timing fields (`wall_seconds`,
+  `paused_seconds`) and `play_batch_games` are recorded as written.
+  The seal's `moved_aside` lists every aside sibling
   (`collect.damaged_*`, `replaced_*`, `discarded_*`, `refused_*`) with its
   reason; one whose record a kill lost is listed as `unrecorded`.
 - A resumed collect that kept games is still not digest-identical to an unkilled

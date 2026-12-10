@@ -1513,3 +1513,66 @@ def test_every_historical_done_record_shape_is_kept(
     assert "WARNING" not in out
     _same_games(gen, plain)
     assert not list(gen.parent.glob("collect.discarded_*"))
+
+
+@pytest.mark.parametrize("field", ["games", "rows"])
+def test_a_kept_record_whose_counts_disagree_with_its_games_file_is_damage(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
+        field: str) -> None:
+    """A wrong value of the right kind (#1890's review, NOTE 1): ``games: 7`` made the seal fail "incomplete
+    generation" on every rerun; a wrong ``rows`` went silently into the manifest. Both are checked against
+    games.jsonl (covered by done.json's digest) before play: damage, moved aside whole and replayed -- the replay
+    plays the same games, each from its own stream."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    done_path = proc / collect_mod.PROC_DONE
+    done = json.loads(done_path.read_text())
+    done_path.write_text(json.dumps({**done, field: int(done[field]) + 1}))
+    capsys.readouterr()
+    stats = _resume_and_check(tmp_path, plain, capsys, "done.json", _inventory(proc))
+    assert stats["games"] == len(_games_of(tmp_path / "r" / "gen_0001" / "collect"))
+
+
+def test_a_kept_record_with_another_seed_is_refused_and_redo_collects_it_whole(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain: Path) -> None:
+    """A kept done.json whose seed is not the one the plan gives that process went silently into the manifest.
+    Its games may not be the plan's sample and the disk cannot say which side is wrong, so a replay (which would
+    silently change the sample) is not chosen: the resume refuses before play, nothing touched, and ``--redo``
+    moves the attempt aside whole and collects the generation."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    gen = proc.parent.parent
+    done_path = proc / collect_mod.PROC_DONE
+    done = json.loads(done_path.read_text())
+    done_path.write_text(json.dumps({**done, "seed": int(done["seed"]) + 1}))
+    before = _tree(gen)
+    with pytest.raises(collect_mod.CollectUnreplayable, match="records seed") as refused:
+        _collect(tmp_path, "r")
+    assert "done.json" in str(refused.value)
+    assert "nothing was moved or deleted" in str(refused.value)
+    assert _tree(gen) == before
+    stats, gen = _collect_with(tmp_path, "r", redo=True)
+    assert stats["games"] > 0
+    _same_games(gen, plain)
+    [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert moved["moved_to"].startswith("collect.damaged_")
+    assert "records seed" in moved["reason"]
+    assert _tree(gen.with_name(moved["moved_to"])) == before  # moved whole, byte for byte
+
+
+def test_a_kept_record_claiming_buffer_full_flushes_is_refused_at_the_seal_and_the_rerun_plays_fresh(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain: Path) -> None:
+    """``buffer_full_flushes`` has no evidence on disk to check it against, so a kept record's value is believed:
+    the seal's flush gate refuses and sets ``procs/`` aside (never deleted), and the rerun plays every process
+    fresh and seals -- a refusal once, not on every rerun."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    gen = proc.parent.parent
+    done_path = proc / collect_mod.PROC_DONE
+    done_path.write_text(json.dumps({**json.loads(done_path.read_text()), "buffer_full_flushes": 7}))
+    before = _inventory(proc)
+    with pytest.raises(RuntimeError, match="buffer-full"):
+        _collect(tmp_path, "r")
+    [refused] = sorted(gen.parent.glob("collect.refused_*"))
+    _assert_kept(before, gen.parent)
+    _, gen = _collect(tmp_path, "r")
+    _same_games(gen, plain)
+    moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert [m["moved_to"] for m in moved] == [refused.name]
