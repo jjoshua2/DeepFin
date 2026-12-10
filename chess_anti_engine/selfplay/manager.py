@@ -152,6 +152,7 @@ def _run_step(
     t_net = 0.0
     t_sf = 0.0
     is_pool = isinstance(stockfish, StockfishPool)
+    mixed = bool(getattr(state.game, "doled_stockfish_half", False))
 
     # Curriculum SF first — boards are disjoint, so we overlap SF I/O with
     # the combined network turn below.
@@ -164,7 +165,8 @@ def _run_step(
         if on_timing is not None:
             on_timing("sf_submit_curriculum", dt)
         t0 = time.perf_counter()
-        submit_async_sf_labels_from_curriculum_moves(state, cur_opp_idxs)
+        if not mixed:
+            submit_async_sf_labels_from_curriculum_moves(state, cur_opp_idxs)
         dt = time.perf_counter() - t0
         t_sf += dt
         if on_timing is not None:
@@ -175,7 +177,7 @@ def _run_step(
     combined_net_idxs = net_idxs + sp_opp_idxs
     previous_sp_records = {
         i: state.samples_per_game[i][-1] if state.samples_per_game[i] else None
-        for i in combined_net_idxs if bool(state.selfplay_arr[i])
+        for i in combined_net_idxs if mixed or bool(state.selfplay_arr[i])
     }
     if combined_net_idxs:
         t0 = time.perf_counter()
@@ -188,7 +190,7 @@ def _run_step(
         if on_timing is not None:
             on_timing("network", dt)
 
-    # Selfplay games still need SF labels on every network turn. Curriculum
+    # Selfplay games and finite mixed games use the label budget at P1. Production curriculum
     # games get their label from the next SF-opponent query, but selfplay slots
     # would otherwise advance another network turn before annotation and lose
     # the previous record as "latest".
@@ -197,7 +199,7 @@ def _run_step(
     # still unlabeled (pending query, failed query or a full label queue).
     sp_label_idxs = [
         i for i in combined_net_idxs
-        if bool(state.selfplay_arr[i]) and not state.done_arr[i]
+        if (mixed or bool(state.selfplay_arr[i])) and not state.done_arr[i]
         and state.samples_per_game[i]
         and state.samples_per_game[i][-1] is not previous_sp_records[i]
     ]
@@ -212,12 +214,13 @@ def _run_step(
     if cur_opp_idxs:
         t0 = time.perf_counter()
         if is_pool:
-            finish_pending_curriculum_moves(state, block=False)
+            if not mixed:
+                finish_pending_curriculum_moves(state, block=False)
         else:
             finish_sf_annotation_and_moves(
                 state, cur_opp_idxs, play_curriculum_moves=True,
-                attach_labels=True,
-                for_move=False,
+                attach_labels=not mixed,
+                for_move=mixed,
                 futures=cur_futures,
             )
         dt = time.perf_counter() - t0
@@ -389,6 +392,7 @@ def play_batch(
     forced_prefixes: Mapping[int, Sequence[Mapping[str, Any]]] | None = None,
     deal_fn: Callable[[], bool] | None = None,
     retain_samples: bool = True,
+    curriculum_stockfish: StockfishPool | None = None,
 ) -> tuple[list[ReplaySample], BatchStats]:
     """Play a batch of games.
 
@@ -552,6 +556,7 @@ def play_batch(
         game_journal=game_journal,
         forced_prefixes=forced_prefixes,
         deal_fn=deal_fn,
+        curriculum_stockfish=curriculum_stockfish,
     )
 
     strict_contract = (
@@ -577,24 +582,15 @@ def play_batch(
             raise ValueError("retain_samples=False needs on_game_complete: the rows would be lost")
         released_rows: list[int] | None = None if retain_samples else [0]
 
-        # Continuous mode: stop_fn controls exit.  Finite mode: safety bound
-        # lets us abort if something goes sideways and no game ever finalizes.
-        # One step moves every in-flight game one ply, so a game needs up to
-        # max_plies steps (plus finalization) and the target needs at most
-        # ceil(target / batch) waves of them. The older bound,
-        # target * (max_plies // 2 + 2), is below that whenever a slot plays more
-        # than two games' worth -- one game alone, or 3 games on 2 slots -- and the
-        # loop then ended with games unplayed. Unchanged wherever it sufficed.
-        max_steps = (
-            2**62 if continuous else max(
-                int(target) * (int(game.max_plies) // 2 + 2),
-                -(-int(target) // max(1, int(batch_size))) * (int(game.max_plies) + 4),
-            )
-        )
+        # At worst only one slot can act per scheduling step. Charge a ply
+        # (including SF submission) or finalization, with a separate wait path
+        # so the engine's reply deadline governs SF waits.
+        max_steps = 2**62 if continuous else 1 + int(target) * (int(game.max_plies) + 1)
+        steps = 0
         t_net = 0.0
         t_sf = 0.0
 
-        for _step in range(max_steps):  # skylos: ignore (loop var unused by convention)
+        while steps < max_steps:
             if on_step is not None:
                 t0 = time.perf_counter()
                 on_step()
@@ -654,6 +650,19 @@ def play_batch(
 
             if state.pending_sf_moves:
                 t0 = time.perf_counter()
+                if game.doled_stockfish_half:
+                    # Admit the whole SF turn before the next network batch.
+                    # CPU reply order must not change batch shape or deal order.
+                    _, waiting = wait(tuple(state.pending_sf_moves.values()),
+                                      timeout=0.05 if on_step is not None else 0.25)
+                    if waiting:
+                        # Surface failures even while another engine is busy.
+                        for future in state.pending_sf_moves.values():
+                            if future.done():
+                                future.result()
+                        if on_timing is not None:
+                            on_timing("sf_block_starved", time.perf_counter() - t0)
+                        continue
                 finish_pending_curriculum_moves(state, block=False)
                 if on_timing is not None:
                     on_timing("sf_finish_curriculum", time.perf_counter() - t0)
@@ -749,6 +758,7 @@ def play_batch(
                     on_timing("finalize", time.perf_counter() - t0)
                 continue
 
+            steps += 1
             net_dt, sf_dt = _run_step(
                 state, net_idxs=net_idxs, sp_opp_idxs=sp_opp_idxs,
                 cur_opp_idxs=cur_opp_idxs, stockfish=stockfish,

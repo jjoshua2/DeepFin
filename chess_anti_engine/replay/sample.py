@@ -26,6 +26,7 @@ class ReplaySample:
     seed_id: int | None = None
     seed_family_id: int | None = None
     opening_source_code: int | None = None
+    played_by_stockfish: bool = False  # Independent of the training loss mask.
     has_policy: bool = True
     x_lc0_root: np.ndarray | None = None  # Optional alternate LC0-root input planes.
     relations: np.ndarray | None = None  # Optional (5,64,64) uint8 dynamic relation matrices.

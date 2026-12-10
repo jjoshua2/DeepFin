@@ -28,6 +28,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # readers skip them, and one table cannot drift.
 COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "collect_procs": 1,
+    "sf_opponent_half": False, "sf_opponent_regret": None,
+    "sf_opponent_multipv": 4, "sf_opponent_workers": 1, "sf_opponent_sha256": None,
+    "sf_opponent_nodes": 5000, "sf_opponent_value_rows": False,
+    "sf_opponent_pid": False, "sf_opponent_pid_target": 0.50,
+    "sf_opponent_pid_nodes": False, "sf_opponent_block_games": 120,
     "eval_chunk_rows": None,
     "root_full_width": False,
     # #1581: before the key every collect searched under the any-twofold rule.
@@ -39,6 +44,12 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0, "resign_playthrough": 0.1,
     "resign_false_max": 0.05,
 }
+
+
+def refuse_legacy_stockfish_mix(manifest: dict[str, Any]) -> None:
+    settings = manifest.get("config", {}).get("settings", {})
+    if settings.get("sf_opponent_half") and "sf_opponent_value_rows" not in settings:
+        raise ValueError("pre-split Stockfish collect used different label traffic and row retention")
 
 
 def sha256_file(path: Path) -> str:
