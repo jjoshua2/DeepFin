@@ -128,8 +128,9 @@ settings still gave large errors from the off-target starts. Calibrate the
 initial regret against the frozen actor before using this recipe.
 
 The summary seals the controller state for the next generation and records
-the three effective tuning values when any differs from its legacy value.
-Absent fields mean 0.01, 0.03 and 0.01 respectively. The emergency increment
+the three effective tuning values (`regret_max_step`, `ema_alpha`,
+`regret_emergency_ease_step`) in every controller collect, defaults included
+(0.01, 0.03 and 0.01). The emergency increment
 applies when raw score plus 1.5 standard errors falls below target and is
 limited by the max step. `--sf-opponent-pid-nodes` enables the later node stage
 and defaults off. Compare the handicap trajectory at similar scores as an
