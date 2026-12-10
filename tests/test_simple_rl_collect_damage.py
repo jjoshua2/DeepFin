@@ -1289,13 +1289,20 @@ def _seal_tally_of(record: Any) -> object:
     return collect_mod._records_tally([record], set())
 
 
+def _kept_consumers(record: Any) -> None:
+    """What the seal does with a kept process's record: its drain check, then its tally."""
+    if collect_mod._drain_tally([record]) is not None:
+        raise RuntimeError("a finished record the seal would treat as a drain (unsealed on every rerun)")
+    _seal_tally_of(record)
+
+
 # record -> (run, file(gen, proc), base(gen, proc) or None = the file as written, fields, readers(gen, proc, real))
 _FUZZED: dict[str, tuple[str, Callable[[Path, Path], Path], Callable[[Path, Path], Any] | None,
                          Callable[[Any], list[tuple[Any, ...]]], Callable[[Path, Path, Any], object]]] = {
     "done": ("finished", lambda g, p: p / collect_mod.PROC_DONE, None,
              lambda d: [(), *[(k,) for k in sorted({*d, "drained", "resumes", "cuda_graph_stats"})],
                         ("resumes", 0), ("resumes", 0, "kept_games"), ("cuda_graph_stats", "k")],
-             lambda g, p, real: (lambda st: st[0] != "finished" or _seal_tally_of(st[1]))(collect_mod._proc_state(p))),
+             lambda g, p, real: (lambda st: st[0] != "finished" or _kept_consumers(st[1]))(collect_mod._proc_state(p))),
     "commit": ("finished", lambda g, p: _commit(p / "shards"), None, lambda d: [(), *[(k,) for k in sorted(d)]],
                lambda g, p, real: collect_mod._proc_state(p)),
     "plan": ("killed", lambda g, p: g / collect_mod.PLAN, None,
@@ -1377,7 +1384,7 @@ def test_no_record_kind_escapes_the_rule(record: str, killed_run: Path, finished
                     if record == "games_tail_line":
                         state = collect_mod._proc_state(proc)
                         if state[0] == "finished":
-                            _seal_tally_of(state[1])
+                            _kept_consumers(state[1])
                     elif record == "journal_line":
                         _resume_readers(gen, lambda: None)
                     else:

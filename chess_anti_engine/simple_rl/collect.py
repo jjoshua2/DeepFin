@@ -2131,7 +2131,8 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
 def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, Any]:
     """Every value the seal derives from the process records (each process's done.json; ``fresh`` = the processes
     this attempt played): the ONE place the seal dereferences their fields, so ``_proc_state`` verifies a kept
-    record by running it (``_kept_record_check``) -- before any play, instead of a crash at the seal after it.
+    record by running it (``_kept_record_check``, with ``_drain_tally``) -- before any play, instead of a crash
+    at the seal after it.
     A new field the seal reads belongs here."""
     fresh_records = [r for r in records if int(r["proc"]) in fresh]
     slowest = max(records, key=lambda r: float(r["wall_seconds"])) if records else None
@@ -2156,12 +2157,20 @@ def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, 
     }
 
 
+def _drain_tally(records: list[dict[str, Any]]) -> int | None:
+    """The games dealt when any process drained on STOP (the seal then stops unsealed), else None."""
+    drained = [r for r in records if r.get("drained")]
+    if not drained:
+        return None
+    return sum(int(r["dealt"]) for r in drained) + sum(int(r["games"]) for r in records if not r.get("drained"))
+
+
 def _kept_record_check(done: Any, proc: int) -> None:
     """Raise (damage) unless a finished process's done.json is a record the seal can use: an object of THIS
     process, not a drain record, whose every field the seal reads has a usable kind (``_records_tally``)."""
     if int(_as(dict, done)["proc"]) != proc:
         raise ValueError(f"records process {done['proc']!r}, not {proc}")
-    if done.get("drained"):
+    if _drain_tally([done]) is not None:
         raise ValueError("a finished record claims the process drained")
     _records_tally([done], set())
 
@@ -2282,10 +2291,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     if todo:
         for rec in _run_procs(todo):
             done[int(rec["proc"])] = rec
-    drained = [r for r in done.values() if r.get("drained")]
-    if drained:
-        dealt = sum(int(r["dealt"]) for r in drained) + sum(int(r["games"]) for r in done.values()
-                                                             if not r.get("drained"))
+    if (dealt := _drain_tally(list(done.values()))) is not None:
         raise CollectDrained(
             f"generation {generation}: drained on {Path(run_dir) / 'STOP'}: {dealt} of {settings.games} games "
             "dealt, every dealt game finished and committed; remove STOP and rerun to continue at the next "
