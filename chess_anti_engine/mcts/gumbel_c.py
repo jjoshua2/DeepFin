@@ -20,9 +20,8 @@ import threading
 import time as _time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, NamedTuple, cast, overload
+from typing import TYPE_CHECKING, Literal, NamedTuple, cast, overload
 
-import chess
 import numpy as np
 import torch
 from numpy.typing import NDArray
@@ -54,6 +53,9 @@ from chess_anti_engine.mcts._mcts_tree import (
     batch_encode_146_lc0_root,
     batch_encode_146_lc0_root_legacy_meta,
 )
+
+if TYPE_CHECKING:
+    import chess
 
 try:
     from chess_anti_engine.mcts._mcts_tree import (

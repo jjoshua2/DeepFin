@@ -30,8 +30,13 @@ claim check does; callers must not share it with another thread meanwhile.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING
 
-import chess
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
+
 
 
 def _reversible_window_repeats(board: chess.Board) -> bool:

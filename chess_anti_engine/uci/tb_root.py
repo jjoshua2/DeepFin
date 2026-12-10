@@ -66,6 +66,7 @@ from dataclasses import dataclass
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.position import Position
+from chess_anti_engine.uci import pychess_oracle
 from chess_anti_engine.tablebase import (
     _plain_dtz_key,
     _rule50_dtz_key,
@@ -192,19 +193,25 @@ _INCOMPLETE_SHOWN = 20
 
 
 def _why_dropped(full: str) -> tuple[str, str]:
-    """(category, reason) for a table file the C prober did not register."""
-    import chess.syzygy
+    """(category, reason) for a table file the C prober did not register.
+
+    python-chess's table-name helpers name a stray file, when python-chess is
+    installed (`pychess_oracle`: resolved once, at SyzygyPath load or already
+    by `Engine.__init__` -- never on a move's clock). Without it a stray file
+    is still reported, by its size, just not named as stray."""
+    pychess_oracle.resolve()
+    syzygy = pychess_oracle.syzygy_oracle()
 
     name = os.path.basename(full)
     stem = name.rsplit(".", 1)[0]
     if os.path.islink(full) and not os.path.exists(full):
         return "stray", f"{full} (broken symlink -> {os.readlink(full)})"
-    if not chess.syzygy.is_tablename(stem):
+    if not isinstance(syzygy, str) and not syzygy.is_tablename(stem):
         try:
-            canonical = chess.syzygy.normalize_tablename(stem)
+            canonical = syzygy.normalize_tablename(stem)
         except (ValueError, KeyError, IndexError):
             canonical = None
-        if canonical and canonical != stem and chess.syzygy.is_tablename(canonical):
+        if canonical and canonical != stem and syzygy.is_tablename(canonical):
             return "stray", f"{full} (mirrored name; the table is {canonical}{name[len(stem):]})"
         return "stray", f"{full} (not a Syzygy table name)"
     try:

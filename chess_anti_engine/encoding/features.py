@@ -88,10 +88,16 @@ from __future__ import annotations
 import functools
 from typing import TYPE_CHECKING
 
-import chess
 import numpy as np
 
 from chess_anti_engine.utils.bitboards import bitboards_to_planes
+
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
+# Import-time tables are built from python-chess's constants as plain ints.
+from chess_anti_engine.utils import chess_ints as _ints
 
 EXTRA_FEATURES_V1 = "v1"
 EXTRA_FEATURES_V2_THREATS = "v2_threats"
@@ -398,9 +404,9 @@ def _build_adjacent_file_masks() -> list[int]:
     for file_idx in range(8):
         mask = 0
         if file_idx > 0:
-            mask |= int(chess.BB_FILES[file_idx - 1])
+            mask |= int(_ints.BB_FILES[file_idx - 1])
         if file_idx < 7:
-            mask |= int(chess.BB_FILES[file_idx + 1])
+            mask |= int(_ints.BB_FILES[file_idx + 1])
         out.append(mask)
     return out
 
@@ -408,35 +414,35 @@ def _build_adjacent_file_masks() -> list[int]:
 _ADJACENT_FILE_MASKS = _build_adjacent_file_masks()
 
 _PASSED_PAWN_MASKS = {
-    chess.WHITE: [0] * 64,
-    chess.BLACK: [0] * 64,
+    _ints.WHITE: [0] * 64,
+    _ints.BLACK: [0] * 64,
 }
 _CONNECTED_NEIGHBOR_MASKS = [0] * 64
 _BACKWARD_SUPPORT_MASKS = {
-    chess.WHITE: [0] * 64,
-    chess.BLACK: [0] * 64,
+    _ints.WHITE: [0] * 64,
+    _ints.BLACK: [0] * 64,
 }
 _PAWN_SINGLE_PUSH_MASK = {
-    chess.WHITE: [0] * 64,
-    chess.BLACK: [0] * 64,
+    _ints.WHITE: [0] * 64,
+    _ints.BLACK: [0] * 64,
 }
 _PAWN_DOUBLE_PUSH_MASK = {
-    chess.WHITE: [0] * 64,
-    chess.BLACK: [0] * 64,
+    _ints.WHITE: [0] * 64,
+    _ints.BLACK: [0] * 64,
 }
 _ORIENT_COORDS: dict[bool, list[tuple[int, int]]] = {
   # Out-of-range sentinel: uninitialized accesses surface-fault rather than
   # silently returning a plausible square. _build_square_tables() fills every slot.
-    chess.WHITE: [(-1, -1)] * 64,
-    chess.BLACK: [(-1, -1)] * 64,
+    _ints.WHITE: [(-1, -1)] * 64,
+    _ints.BLACK: [(-1, -1)] * 64,
 }
 
 def _build_square_tables() -> None:
-    for sq in chess.SQUARES:
-        f = chess.square_file(sq)
-        r = chess.square_rank(sq)
-        _ORIENT_COORDS[chess.WHITE][sq] = (r, f)
-        _ORIENT_COORDS[chess.BLACK][sq] = (7 - r, f)
+    for sq in _ints.SQUARES:
+        f = _ints.square_file(sq)
+        r = _ints.square_rank(sq)
+        _ORIENT_COORDS[_ints.WHITE][sq] = (r, f)
+        _ORIENT_COORDS[_ints.BLACK][sq] = (7 - r, f)
 
         conn_mask = 0
         for df in (-1, 1):
@@ -446,29 +452,29 @@ def _build_square_tables() -> None:
             for dr in (-1, 0, 1):
                 r2 = r + dr
                 if 0 <= r2 <= 7:
-                    conn_mask |= chess.BB_SQUARES[chess.square(f2, r2)]
+                    conn_mask |= _ints.BB_SQUARES[_ints.square(f2, r2)]
         _CONNECTED_NEIGHBOR_MASKS[sq] = int(conn_mask)
 
-        for color in (chess.WHITE, chess.BLACK):
+        for color in (_ints.WHITE, _ints.BLACK):
             passed = 0
             support = 0
-            direction = 1 if color == chess.WHITE else -1
+            direction = 1 if color == _ints.WHITE else -1
 
             for ff in range(max(0, f - 1), min(7, f + 1) + 1):
                 rr = r + direction
                 while 0 <= rr <= 7:
-                    passed |= chess.BB_SQUARES[chess.square(ff, rr)]
+                    passed |= _ints.BB_SQUARES[_ints.square(ff, rr)]
                     rr += direction
 
             for af in (f - 1, f + 1):
                 if not (0 <= af <= 7):
                     continue
-                if color == chess.WHITE:
+                if color == _ints.WHITE:
                     for rr in range(r, 8):
-                        support |= chess.BB_SQUARES[chess.square(af, rr)]
+                        support |= _ints.BB_SQUARES[_ints.square(af, rr)]
                 else:
                     for rr in range(r + 1):
-                        support |= chess.BB_SQUARES[chess.square(af, rr)]
+                        support |= _ints.BB_SQUARES[_ints.square(af, rr)]
 
             _PASSED_PAWN_MASKS[color][sq] = int(passed)
             _BACKWARD_SUPPORT_MASKS[color][sq] = int(support)
@@ -477,11 +483,11 @@ def _build_square_tables() -> None:
             double = 0
             r1 = r + direction
             if 0 <= r1 <= 7:
-                single = int(chess.BB_SQUARES[chess.square(f, r1)])
-                start_rank = 1 if color == chess.WHITE else 6
+                single = int(_ints.BB_SQUARES[_ints.square(f, r1)])
+                start_rank = 1 if color == _ints.WHITE else 6
                 r2 = r + 2 * direction
                 if r == start_rank and 0 <= r2 <= 7:
-                    double = int(chess.BB_SQUARES[chess.square(f, r2)])
+                    double = int(_ints.BB_SQUARES[_ints.square(f, r2)])
             _PAWN_SINGLE_PUSH_MASK[color][sq] = single
             _PAWN_DOUBLE_PUSH_MASK[color][sq] = double
 
@@ -594,12 +600,12 @@ def _backward_pawns(board: chess.Board, color: chess.Color) -> int:
 
 
 _MOBILITY_MAX = {
-    chess.PAWN: 4.0,
-    chess.KNIGHT: 8.0,
-    chess.BISHOP: 13.0,
-    chess.ROOK: 14.0,
-    chess.QUEEN: 27.0,
-    chess.KING: 8.0,
+    _ints.PAWN: 4.0,
+    _ints.KNIGHT: 8.0,
+    _ints.BISHOP: 13.0,
+    _ints.ROOK: 14.0,
+    _ints.QUEEN: 27.0,
+    _ints.KING: 8.0,
 }
 
 
@@ -991,12 +997,12 @@ def _fill_xray_planes(
 # never voluntarily traded into a losing recapture but can still deliver the
 # final capture in the swap-off. Indexed by python-chess PieceType (1..6).
 _SEE_PIECE_VALUE = {
-    chess.PAWN: 1,
-    chess.KNIGHT: 3,
-    chess.BISHOP: 3,
-    chess.ROOK: 5,
-    chess.QUEEN: 9,
-    chess.KING: 1000,
+    _ints.PAWN: 1,
+    _ints.KNIGHT: 3,
+    _ints.BISHOP: 3,
+    _ints.ROOK: 5,
+    _ints.QUEEN: 9,
+    _ints.KING: 1000,
 }
 
 

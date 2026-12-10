@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-import chess
 import numpy as np
 
 import chess_anti_engine.encoding._lc0_ext as _lc0_ext
@@ -17,6 +16,11 @@ from chess_anti_engine.encoding.lc0 import (
     normalize_lc0_history_encoding,
     uses_lc0_root_history,
 )
+
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
 
 
 def apply_lc0_root_legacy_meta_planes_cboard(out: np.ndarray, cb: CBoard) -> None:

@@ -13,11 +13,16 @@ never used either.
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
-import chess
 import numpy as np
 
 from chess_anti_engine.moves.encode import index_to_move_fast
+
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
 
 
 def _value_scalar_from_wdl_logits(wdl_logits: np.ndarray) -> float:

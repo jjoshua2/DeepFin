@@ -619,7 +619,7 @@ def _py_move_dtz(board: chess.Board, path: str, *, rule50: bool) -> list[tuple[c
         board.push(move)
         try:
             out.append((move, tbmod._dtz_of_played_move(board, tb, rule50=rule50)))
-        except tbmod._TB_PROBE_ERRORS:
+        except tbmod._tb_probe_errors():
             return None
         finally:
             board.pop()

@@ -58,15 +58,16 @@ OrderFn = Callable[[Position, Sequence[str]], "list[str] | None"]
 # ``("failed", exc)`` for anything else (the screen ends).
 ReportFn = Callable[[str, BaseException], None]
 
-#: What a malformed prior can raise from the order (`SearchWorker._prior_order`):
-#: a cached row of the wrong shape or dtype (``np.asarray``,
-#: ``_policy_logits_to_full``: ValueError, TypeError) or a move it cannot index
-#: (`Position.parse_uci`: `IllegalMoveError` / `MalformedMoveError`, both
-#: ValueError). The screen then goes on in generation order -- counted
-#: (``order_errors``, shown by `describe`) and reported. Anything else is a
-#: programming error, never read as "no prior": it ends the screen, recorded
-#: (``failure``) and reported.
-ORDER_DATA_ERRORS: tuple[type[Exception], ...] = (ValueError, TypeError)
+#: What a malformed prior raises from the order (`SearchWorker._prior_order`):
+#: ValueError -- a cached row that is not numeric (numpy's TypeError, converted
+#: there), not one position's (1, 4672) / (1, 1858) row, or holds NaN; or a move
+#: it cannot index (`Position.parse_uci`: `IllegalMoveError` /
+#: `MalformedMoveError`, both ValueError). The screen then goes on in
+#: generation order -- counted (``order_errors``, shown by `describe`) and
+#: reported. Anything else, a TypeError included (a changed call signature),
+#: is a programming error, never read as "no prior": it ends the screen,
+#: recorded (``failure``) and reported.
+ORDER_DATA_ERRORS: tuple[type[Exception], ...] = (ValueError,)
 
 
 def screen_key(root: Position) -> tuple[str, tuple[str, ...]]:

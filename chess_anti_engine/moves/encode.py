@@ -5,12 +5,18 @@ import operator
 import threading
 from typing import TYPE_CHECKING
 
-import chess
 import numpy as np
 
 from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.ext_check import refuse_fallback
 from chess_anti_engine.utils.bitboards import orient_square
+
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
+# Squares, colours and piece types as python-chess's plain ints (import-time tables, the engine's runtime).
+from chess_anti_engine.utils import chess_ints as _ints
 
 try:
     from chess_anti_engine.encoding._lc0_ext import (
@@ -76,8 +82,8 @@ KNIGHT_DELTAS: list[tuple[int, int]] = [
     (-1, 2),
 ]
 
-UNDERPROMO_TO_IDX = {chess.KNIGHT: 0, chess.BISHOP: 1, chess.ROOK: 2}
-UNDERPROMO_PIECES = [chess.KNIGHT, chess.BISHOP, chess.ROOK]
+UNDERPROMO_TO_IDX = {_ints.KNIGHT: 0, _ints.BISHOP: 1, _ints.ROOK: 2}
+UNDERPROMO_PIECES = [_ints.KNIGHT, _ints.BISHOP, _ints.ROOK]
 UNDERPROMO_DFS: list[int] = [-1, 0, 1]  # left, forward, right
 DF_TO_UNDERPROMO_DIR = {-1: 0, 0: 1, 1: 2}
 
@@ -113,8 +119,8 @@ def _underpromo_dir_idx(df: int) -> int:
 def _oriented_move_delta(move: chess.Move, turn: chess.Color) -> tuple[int, int, int]:
     from_oriented = orient_square(move.from_square, turn)
     to_oriented = orient_square(move.to_square, turn)
-    df = chess.square_file(to_oriented) - chess.square_file(from_oriented)
-    dr = chess.square_rank(to_oriented) - chess.square_rank(from_oriented)
+    df = _ints.square_file(to_oriented) - _ints.square_file(from_oriented)
+    dr = _ints.square_rank(to_oriented) - _ints.square_rank(from_oriented)
     return int(from_oriented), int(df), int(dr)
 
 
@@ -126,9 +132,9 @@ def mirror_oriented_square(sq: chess.Square) -> chess.Square:
 
     This is distinct from python-chess's `square_mirror`, which mirrors ranks.
     """
-    f = chess.square_file(sq)
-    r = chess.square_rank(sq)
-    return chess.square(7 - f, r)
+    f = _ints.square_file(sq)
+    r = _ints.square_rank(sq)
+    return _ints.square(7 - f, r)
 
 
 def mirror_policy_index(index: int) -> int:
@@ -137,7 +143,7 @@ def mirror_policy_index(index: int) -> int:
     from_o = idx // PLANE_COUNT
     plane = idx % PLANE_COUNT
 
-    f_o = chess.Square(from_o)
+    f_o = int(from_o)  # python-chess `chess.Square` is `int`
     f_m = mirror_oriented_square(f_o)
 
     if plane >= 64:
@@ -177,7 +183,7 @@ def _is_geometrically_valid_policy_index(index: int) -> bool:
         return False
     from_o = idx // PLANE_COUNT
     plane = idx % PLANE_COUNT
-    ff, fr = chess.square_file(from_o), chess.square_rank(from_o)
+    ff, fr = _ints.square_file(from_o), _ints.square_rank(from_o)
     if plane >= 64:
         rel = plane - 64
         if rel < 0 or rel >= 9:
@@ -454,19 +460,19 @@ def _build_index_to_move_lut() -> np.ndarray:
     4=rook, 5=queen).
     """
     lut = np.full((2, POLICY_SIZE, 3), -1, dtype=np.int16)
-    for turn in (chess.WHITE, chess.BLACK):
+    for turn in (_ints.WHITE, _ints.BLACK):
         ti = int(turn)
         for idx in range(POLICY_SIZE):
             from_o = idx // PLANE_COUNT
             plane = idx % PLANE_COUNT
-            ff, fr = chess.square_file(from_o), chess.square_rank(from_o)
+            ff, fr = _ints.square_file(from_o), _ints.square_rank(from_o)
             if plane >= 64:
                 rel = plane - 64
                 df = UNDERPROMO_DFS[rel % 3]
                 tf, tr = ff + df, fr + 1
                 if not (0 <= tf <= 7 and 0 <= tr <= 7):
                     continue
-                to_o = chess.square(tf, tr)
+                to_o = _ints.square(tf, tr)
                 promo = UNDERPROMO_PIECES[rel // 3]
                 lut[ti, idx] = [orient_square(from_o, turn), orient_square(to_o, turn), promo]
                 continue
@@ -477,13 +483,13 @@ def _build_index_to_move_lut() -> np.ndarray:
             tf, tr = ff + df, fr + dr
             if not (0 <= tf <= 7 and 0 <= tr <= 7):
                 continue
-            to_o = chess.square(tf, tr)
+            to_o = _ints.square(tf, tr)
             f_real = orient_square(from_o, turn)
             t_real = orient_square(to_o, turn)
             # Pawn reaching last rank: encode queen-promotion candidate; the
             # real-board piece-type check happens at decode time in
             # ``index_to_move_fast``.
-            promo_val = chess.QUEEN if chess.square_rank(t_real) in (0, 7) else 0
+            promo_val = _ints.QUEEN if _ints.square_rank(t_real) in (0, 7) else 0
             lut[ti, idx] = [f_real, t_real, promo_val]
     return lut
 
@@ -558,7 +564,7 @@ def _decode_action(index: int, board: chess.Board) -> chess.Move | None:
     promotion = None
     if promo > 0:
         piece = board.piece_at(f)
-        if piece is not None and piece.piece_type == chess.PAWN:
+        if piece is not None and piece.piece_type == _ints.PAWN:
             promotion = promo
 
     m = chess.Move(f, t, promotion=promotion)
@@ -780,17 +786,17 @@ def _build_move_index_lut() -> np.ndarray:
     Returns -1 for unreachable (df, dr) deltas.
     """
     lut = np.full((2, 64, 64), -1, dtype=np.int32)
-    for turn in (chess.WHITE, chess.BLACK):
+    for turn in (_ints.WHITE, _ints.BLACK):
         ti = int(turn)
         for from_sq in range(64):
             f = orient_square(from_sq, turn)
-            ff, fr = chess.square_file(f), chess.square_rank(f)
+            ff, fr = _ints.square_file(f), _ints.square_rank(f)
             for to_sq in range(64):
                 if from_sq == to_sq:
                     continue
                 t = orient_square(to_sq, turn)
-                df = chess.square_file(t) - ff
-                dr = chess.square_rank(t) - fr
+                df = _ints.square_file(t) - ff
+                dr = _ints.square_rank(t) - fr
                 p = _DELTA_TO_PLANE.get((df, dr))
                 if p is not None:
                     lut[ti][from_sq][to_sq] = int(f) * PLANE_COUNT + int(p)
@@ -886,14 +892,14 @@ def build_policy_gather_tables() -> PolicyGatherTables:
     valid = np.zeros((64, 64), dtype=np.bool_)
 
     for from_sq in range(64):
-        ff, fr = chess.square_file(from_sq), chess.square_rank(from_sq)
+        ff, fr = _ints.square_file(from_sq), _ints.square_rank(from_sq)
 
         p = 0
         for dfi, dri in QUEEN_DIRS:
             for dist in range(1, 8):
                 tf, tr = ff + dfi * dist, fr + dri * dist
                 if 0 <= tf <= 7 and 0 <= tr <= 7:
-                    to_sq[from_sq, p] = chess.square(tf, tr)
+                    to_sq[from_sq, p] = _ints.square(tf, tr)
                     valid[from_sq, p] = True
                 p += 1
 
@@ -901,7 +907,7 @@ def build_policy_gather_tables() -> PolicyGatherTables:
             p = 56 + i
             tf, tr = ff + df, fr + dr
             if 0 <= tf <= 7 and 0 <= tr <= 7:
-                to_sq[from_sq, p] = chess.square(tf, tr)
+                to_sq[from_sq, p] = _ints.square(tf, tr)
                 valid[from_sq, p] = True
 
     return PolicyGatherTables(to_sq=to_sq, valid=valid)

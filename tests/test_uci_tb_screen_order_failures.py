@@ -20,9 +20,11 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.position import Position, from_fen
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.engine import Engine
@@ -87,7 +89,8 @@ def test_a_malformed_prior_is_counted_and_the_screen_goes_on_in_generation_order
 
 
 @pytest.mark.parametrize("exc", [AttributeError("no attribute _cfg"), NameError("row"),
-                                 AssertionError("shape"), KeyError("e2e4")])
+                                 AssertionError("shape"), KeyError("e2e4"),
+                                 TypeError("_prior_order() missing 1 required positional argument")])
 def test_a_programming_error_in_the_order_ends_the_screen_visibly(exc: BaseException) -> None:
     """Not a data error: never read as "no prior". The screen ends (its root
     class stays published, no move is added), records the failure, reports
@@ -182,3 +185,77 @@ def test_a_failing_order_on_the_engine_is_visible_and_never_delays_an_answer(
         assert threading.current_thread().is_alive()
     finally:
         engine.close()
+
+
+def _worker_with_cached_prior(root: Position, logits: np.ndarray) -> SearchWorker:
+    """A worker whose only state is the cached root prior `_prior_order` reads."""
+    worker = SearchWorker.__new__(SearchWorker)
+    worker._root_pol_logits = logits
+    worker._root_pol_key = root.fen()
+    worker._cfg = GumbelConfig()
+    return worker
+
+
+_ROW = (1, 4672)
+
+
+@pytest.mark.parametrize(("label", "logits"), [
+    ("all NaN", np.full(_ROW, np.nan, dtype=np.float32)),
+    ("one NaN", np.where(np.arange(_ROW[1]) == 3, np.nan, 0.0).reshape(_ROW).astype(np.float32)),
+    ("object array of None", np.full(_ROW, None, dtype=object)),
+    ("two positions' rows", np.zeros((2, _ROW[1]), dtype=np.float32)),
+    ("not numeric", np.full(_ROW, {"a": 1}, dtype=object)),
+])
+def test_a_prior_row_that_cannot_order_is_a_counted_data_error(label: str, logits: np.ndarray) -> None:
+    """#1884 review note 1: these rows raised nothing and gave generation order
+    uncounted (NaN keys, None read as NaN, a second row flattened in). Now each
+    raises ValueError in `_prior_order` and lands under the screen's ``order``
+    counter, and the screen's outcome is the unordered one."""
+    handle = RootTablebase(tb_root.load(FIXTURE), rule50=True)
+    root = from_fen(_KRK)
+    worker = _worker_with_cached_prior(root, logits)
+    with pytest.raises(ValueError, match="cached root prior"):
+        worker._prior_order(root, root.legal_moves())
+    plain = TbScreen(root, handle)
+    plain._run()
+    reports: list[tuple[str, type[BaseException]]] = []
+    screen = TbScreen(root, handle, worker._prior_order,
+                      lambda kind, exc: reports.append((kind, type(exc))))
+    screen._run()
+    assert screen.failure is None, label
+    assert screen.order_errors == len(legal_in_generation_order(root)), label
+    assert reports == [("order", ValueError)] * screen.order_errors, label
+    assert screen.keeping == plain.keeping, label
+
+
+def test_a_good_prior_row_still_orders_the_screen() -> None:
+    """The control for the checks above: a finite (1, 4672) row (``-inf`` for
+    the moves it rules out is still an order) is read, best first."""
+    root = from_fen(_KRK)
+    logits = np.full(_ROW, -np.inf, dtype=np.float32)
+    legal = root.legal_moves()
+    for rank, move in enumerate(legal):
+        logits[0, root.parse_uci(move)] = float(rank)
+    worker = _worker_with_cached_prior(root, logits)
+    assert worker._prior_order(root, legal) == list(reversed(legal))
+
+
+def test_the_debug_note_shows_the_engine_wide_counts_the_warning_names(caplog) -> None:
+    """#1884 review note 3: the WARNING sends the operator to the `debug on`
+    tb_screen line, and that line carries the engine-wide counts."""
+    handle = RootTablebase(tb_root.load(FIXTURE), rule50=True)
+    root = from_fen(_KRK)
+    worker = SearchWorker.__new__(SearchWorker)
+    with caplog.at_level(logging.WARNING, logger="chess_anti_engine.uci.search"):
+        worker._tb_screen_problem("order", ValueError("a"))
+        worker._tb_screen_problem("order", ValueError("b"))
+        worker._tb_screen_problem("failed", AttributeError("c"))
+    warning = next(r.getMessage() for r in caplog.records if "give-up screen" in r.getMessage())
+    assert "debug on" in warning
+    assert "engine_order_errors=" in warning
+    screen = TbScreen(root, handle)
+    screen._run()
+    worker._tb_screen = screen
+    note = worker.tb_screen_note(root)
+    assert note is not None
+    assert note.endswith("engine_order_errors=2 engine_screen_failures=1")
