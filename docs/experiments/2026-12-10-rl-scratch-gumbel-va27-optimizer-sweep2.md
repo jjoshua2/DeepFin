@@ -104,7 +104,7 @@ other than the expected optimizer keys, and validates each 321-update plan. The 
 
 The old run's pinned files are not imported or touched.
 
-## The grid: six trainings, movement-matched
+## The grid: eight trainings, movement-matched
 
 **Distance** is the averaged net's distance from VA26 raw, as a fraction of the VA27 average's (32.255). It is
 computed over the 271 unique floating-point tensors.
@@ -121,12 +121,21 @@ The fit puts fresh NAdamW at 1e-3 at **0.916, not 1.0**. Matching that exactly w
 at 4.6e-4. The rounder 4e-4 and 5e-4 are predicted at 1.10 and 1.07 times the control's distance, inside the ±15 %
 match tolerance below. These are extrapolations, up to 3.3 times beyond the banked rates.
 
+**Lower brackets (added in review).** The control's own prediction is the long extrapolation, 3.3 times beyond NAdamW's
+banked rates, and the matched cells were rounded up. So `aurora_4e-4` alone is matched only if the control lands at
+0.878 or more, and `muon_5e-4` alone only at 0.856 or more. One cell below each predicted match is therefore added:
+`aurora_3e-4` (predicted 0.773) and `muon_4e-4` (predicted 0.801; the review's 0.800 came from rounded distances). With
+them, some cell of each family is within ±15 % for any control distance from about 0.67 to 1.19 (Aurora) and 0.70 to
+1.16 (Muon).
+
 | Cell | Optimizer | Base LR | Matrix LR (20 × base) | Predicted distance | Predicted ÷ control's | Role |
 |---|---|---|---|---|---|---|
 | `nadamw_1e-3` | NAdamW | 1e-3 | — | 0.916 | 1.00 | control and movement target |
+| `aurora_3e-4` | Aurora | 3e-4 | 6e-3 | 0.773 | 0.84 | lower bracket; replicate of the banked first-comparison cell |
 | `aurora_4e-4` | Aurora | 4e-4 | 8e-3 | 1.010 | 1.10 | Aurora's predicted match |
 | `aurora_6e-4` | Aurora | 6e-4 | 1.2e-2 | 1.473 | 1.61 | one step above |
 | `aurora_1e-3` | Aurora | 1e-3 | 2e-2 | 2.369 | 2.59 | far end, where instability would show |
+| `muon_4e-4` | Muon | 4e-4 | 8e-3 | 0.801 | 0.87 | lower bracket |
 | `muon_5e-4` | Muon | 5e-4 | 1e-2 | 0.984 | 1.07 | Muon's predicted match |
 | `muon_1e-3` | Muon | 1e-3 | 2e-2 | 1.865 | 2.04 | far end |
 
@@ -218,6 +227,12 @@ These readings are reported for every cell, with its realised distance beside ev
 - **Instability.** Any non-finite skip or diverging cell, read from the rate curve per family.
 - **Control against VA27.** The control's difference against VA27, which measures what a reset at the same base rate
   does.
+- **Reproducibility.** `aurora_3e-4` is the first comparison's recipe on the same phase, rows and seed. Its averaged-net
+  CE and distance against the banked `aurora_3e-4` cell (CE 1.6004, distance 0.773) are reported as a reproducibility
+  reading. It decides nothing.
+- **A far cell with the lowest CE.** An unmatched far cell may have a lower CE than every matched cell, or than VA27.
+  That is reported as a step-size reading, not a family reading: in the first comparison CE followed distance exactly,
+  and there is no NAdamW cell at that distance to compare with. It advances nothing.
 
 **Optional follow-up readings, not part of the rule.** The diagnostic agent's banked no-search scripts
 (`analysis_va27opt_nosearch_20261209/scripts/`) can be run later on the new nets:
@@ -242,23 +257,24 @@ analysis's separate script.
 ## Apparatus and recovery
 
 All files are in the bank's `va27_optimizer_sweep2_apparatus/`, sealed by its `SHA256SUMS` (digest
-`c95eadf3f8c7b7ab8c2392c2f4f7b1ba1e40e6c5691050fbb880e4eaaffbe7ce`). The readiness check verifies the four Python files; the driver verifies the check; the driver's own
-hash is here.
+`9107e80bb16f700551c764a3e9db55e4cb9350cf4c01b7f7cd99108c4ca11cb7`). The readiness check verifies the four Python
+files; the driver verifies the check; the driver's own hash is here. The rule file is unchanged from the six-cell
+registration.
 
 | File | SHA-256 |
 |---|---|
-| `sweep2_spec.py` | `7fc01026fa25d0b615a0e8580e434c1c6b184405d2d2c6222ea22f0c977c4444` |
+| `sweep2_spec.py` | `50d7623fedde11e038bdbe542807060d9d01df19cf09fab0bc09b25f25b4ffa4` |
 | `prepare_sweep2.py` | `9cc8afead65b69afe06744d7789549ec2d3be5562d2acca153a0ef2e658c7e0f` |
 | `sweep2_fwd.py` | `345f5cf1a2c3d9844f7dba26f2ca459bedd53aec44916324d4c97ec2ae193d4c` |
 | `sweep2_rule.py` | `446049479e59fdb00d8eb9ab00ffbb37724e5bd22b1630589ababb7f40cf5137` |
-| `check_VA27opt2_ready.sh` (`REC_PR=1891`) | `d740aff4b7926eb25aaadee72a1b6972b46897fa145d1a80b487d3f7aff37cc4` |
-| `run_VA27opt2.sh` | `3557a3ce40cdc246139d9a96559781ec628f12739e93fb1b21b10ce05b05ee8d` |
+| `check_VA27opt2_ready.sh` (`REC_PR=1891`) | `fa2523ee65e52d0fe4a3c43390cea98c58e040a0985c9e1d786d02fbd637287e` |
+| `run_VA27opt2.sh` | `4f10550f4354d7a310e605a6f4d51eeb2616626cd946d6c7c01626708b08c41f` |
 
 **Stages.** The driver runs these in order, with STOP_ALL and the readiness check before every GPU stage, plus the
 production GPU gate: three idle samples 20 s apart, and the stage's own `require_gpu_idle`.
 
 1. **CPU plan.** On resume the saved plan must equal a fresh one.
-2. **Six trainings, control first.** Each sealed stage is verified before the next starts.
+2. **Eight trainings, control first.** Each sealed stage is verified before the next starts.
 3. **One held-out forward** (`sweep2_fwd.py`) for VA27 and every cell, averaged and raw. It checks every checkpoint's
    digest and every recomputed mean against the train manifest's own held-out number, within 5e-4.
 4. **The rule**, which writes `report.json` and its lines in `arms.log`.
@@ -286,21 +302,25 @@ Exit codes: 0 done or STOP_ALL; 1 a stage failed; 3 not ready; 8 GPU not idle; 9
 **Do not start the driver while extension 2 is live.** Extension 2's own check stops it if any process is running a
 bank script. The launch command below therefore waits for the end of extension 2 in plain bash, which runs no bank
 script, for at most 8 hours. Then it runs the driver under the same bounded rerun wrapper as extension 2, with `rc`
-captured before the echo:
+captured before the echo. If extension 2 ends any other way (INVALID, `STOP_ALL`, its reruns exhausted), it writes no
+finished or KILLED line. The wait then expires after 8 h with "not started", and the readiness check cannot pass while
+that line is missing. Running the sweep in that case needs a separate decision:
 
 ```bash
 cd <the scratch Gumbel bank rl-scratch-gumbel-20261206> && setsid nohup bash -c 'w=0; until grep -qE "VA ext2: (finished|KILLED)" arms.log && ! { p=$(cat arms_VAext2.pid 2>/dev/null) && [ -n "$p" ] && [ -d "/proc/$p" ]; }; do [ $w -ge 480 ] && { echo "$(date -Is) sweep2 launch: VA extension 2 did not end within 8 h; not started"; exit 3; }; sleep 60; w=$((w + 1)); done; for i in 1 2 3 4 5 6 7 8; do ./va27_optimizer_sweep2_apparatus/run_VA27opt2.sh; rc=$?; echo "$(date -Is) run_VA27opt2 attempt $i rc=$rc"; case $rc in 1|3|8) sleep 600;; *) break;; esac; done' >> launch_VA27opt2_driver.out 2>&1 < /dev/null &
 ```
 
-**GPU estimate: about 20–25 minutes; allow 35.** The parts:
+**GPU estimate: about 26–31 minutes; allow 40.** The parts:
 
-- six trainings at about 2.4 min each (the first comparison's mean train stage), about 14 min;
-- one forward over 14 nets on 4,537 rows, about 3 min;
-- seven idle checks of about 40 s each, about 5 min.
+- eight trainings at about 2.4 min each (the first comparison's mean train stage), about 19 min;
+- one forward over 18 nets on 4,537 rows, about 4 min;
+- nine idle checks of about 40 s each, about 6 min.
+
+The two lower brackets add about 5–6 GPU-minutes.
 
 **Dry run (CPU only, on stub banks; never the registered bank, never a bank script).**
 
-- **Real code, stubbed GPU.** The stub banks link VA's run directory read-only. The driver, readiness check, CPU plan,
+- **Real code, stubbed GPU.** The stub banks link VA's loop directory read-only. The driver, readiness check, CPU plan,
   `verify` and the rule ran unmodified. Only the trainer and the forward were stubs; the trainer stub writes each
   cell's manifest from the first comparison's sealed manifest of the same family, with that cell's settings and rates.
 - **Forward checked separately.** The real `sweep2_fwd.py` ran on CPU on VA27's two nets. Its per-row CE and NLL match
@@ -309,6 +329,13 @@ cd <the scratch Gumbel bank rl-scratch-gumbel-20261206> && setsid nohup bash -c 
 - **Harness substitutions.** The CPU interpreter cannot load the pin's cp310 extensions, so the harness stubbed two
   calls: the loader's `rep_fix.apply` and the collect-only evaluator-cap check inside `validate_before_pinning`. The
   real run executes both.
+
+The table below was first run on the six-cell grid. After the lower brackets were added, A, B, D, E, J and the
+first mutant were rerun on the installed eight-cell files, with the same results. One case was added, L: the control
+lands low at 0.80, so the lower brackets become the matched cells (`aurora_3e-4` at 0.975×, `muon_4e-4` at 1.000×).
+`aurora_3e-4` advances even though `aurora_4e-4` has a lower CE: the primary cell is chosen by distance. In the
+eight-cell D, Aurora's closest cell is `aurora_3e-4` at 0.761×, still unmatched. The far cell `aurora_1e-3` has the
+lowest CE (−0.030 against VA27) and advances nothing.
 
 | Scenario | Result |
 |---|---|
@@ -323,6 +350,7 @@ cd <the scratch Gumbel bank rl-scratch-gumbel-20261206> && setsid nohup bash -c 
 | I2: a stub whose `run_VA` linked the live bank directory, while extension 2 was training | not ready, exit 3: the check saw extension 2's live `run_VA/launcher.pid` |
 | J: rerun after completion | nothing retrained, forward skipped, identical `report.json`; a tampered sealed checkpoint gives `INVALID`, exit 12 |
 | K: any dry-run override with the registered bank path | `REFUSED`, exit 9, before anything runs |
+| L (eight cells): the control lands at 0.80; the lower brackets match | `ADVANCE aurora_3e-4` |
 
 **Mutants on the rule, both caught:**
 
