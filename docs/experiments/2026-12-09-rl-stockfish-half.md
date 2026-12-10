@@ -115,16 +115,28 @@ collector default is 120 Stockfish games, and an undersized last block has a
 readout and no controller update. Ordinary doled Stockfish games carry an
 explicit eligibility tag, and harvested seeds remain excluded.
 
-The draft one-block settings are `--sf-opponent-pid-max-step 0.08`,
-`--sf-opponent-pid-ema-alpha 1.0` and `--sf-opponent-pid-emergency-ease-step 0.02`.
+The draft one-block settings are `--sf-opponent-pid-max-step 0.04`,
+`--sf-opponent-pid-ema-alpha 1.0` and `--sf-opponent-pid-emergency-ease-step 0.02`,
+for an arm whose starting regret comes from a calibration.
 `python -m scripts.simulate_stockfish_block_pid` compares ten generations per
 seed on 200 seeds, using Elo-logistic synthetic scores, 30% draws at balance,
 0/5/10 Elo growth per generation, 50/150/400 Elo per 0.1 regret, and starts at
-balance and 0.1 on either side. Mean absolute generation score error was 12.34
-percentage points at one block with legacy dynamics, 8.31 with the selected
-step and alpha, and 7.30 with the larger emergency increment. Four blocks
-with legacy dynamics gave 5.49 points. At 400 Elo per 0.1 regret, the selected
-settings still gave large errors from the off-target starts. Calibrate the
+balance and 0.1 on either side. Averaged over all 27 scenarios, mean absolute
+generation score error was 12.34 percentage points at one block with legacy
+dynamics, 7.39 at 0.04 / 1.0 / 0.02 and 7.30 at 0.08 / 1.0 / 0.02; four blocks
+with legacy dynamics gave 5.49. Two thirds of those scenarios start 0.1 away
+from balance, which is what a larger step is good at. The independent review
+stratified the same model and seeds by start: within 0.05 of balance the error
+was 4.05 points at step 0.04 against 4.57 at 0.08, and with the start drawn
+from a modelled seven-cell calibration (192 games per cell) 3.22 against 3.71,
+with 2.4% against 5.4% of generations more than 10 points off. At 400 Elo per
+0.1 regret a 0.08 step from an exact start left 13% of generations more than
+10 points off. Step 0.04 still recovers a missed calibration faster than the
+legacy step. A wider emergency step (0.04) helps too-hard starts but one false
+trigger then costs about 6 points over the next three generations against
+about 4; at step 0.08 the emergency branch pre-empting a larger fitted ease is
+a controller limitation to fix in code rather than tune around. No one-block
+setting tracks well from a start 0.1 off on the steepest slope: calibrate the
 initial regret against the frozen actor before using this recipe.
 
 The summary seals the controller state for the next generation and records
@@ -145,6 +157,9 @@ settings for the whole sweep. Set `PYTHON` to the collector interpreter,
 the pinned `STOCKFISH`, its `STOCKFISH_SHA256`, and the full `SYZYGY` path
 list. Set `SIMS`, `TOPK` and `BOOK_MIX` to the arm's intended settings and
 `CPU_SET` to the CPU affinity for the calibration.
+
+The command is the smoke-test shape: four games per cell. A registered
+calibration sets its own grid, games per cell and openings in its record.
 
 ```bash
 (
