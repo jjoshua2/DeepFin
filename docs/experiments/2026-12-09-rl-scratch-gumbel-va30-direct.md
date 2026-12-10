@@ -1,8 +1,9 @@
 # 2026-12-09: RL — the direct VA30 − VA26 match: did the loop's self-play matches understate VA26 → VA30? (registered; not launched; reported only)
 
-Bank: `rl-scratch-gumbel-20261206`. Writes only four new match directories under `run_x_VA_VA/arenas/` and lines in
-`arms.log`. It runs **after the [VA27 optimizer comparison](2026-12-09-rl-scratch-gumbel-va27-optimizer.md) has
-finished**. Its readiness check refuses while any other bank driver runs. Nothing is launched by this record; the
+Bank: `rl-scratch-gumbel-20261206`. Writes only under `run_x_VA_VA/` (four new match directories and their summaries),
+its own three log / pid files and lines in `arms.log` (Recovery). It is started by hand **after the [VA27 optimizer
+comparison](2026-12-09-rl-scratch-gumbel-va27-optimizer.md) has finished**; the readiness check enforces only that the
+two never overlap (Readiness). It also refuses while any other bank driver runs. Nothing is launched by this record; the
 coordinator starts the driver by hand.
 
 **Reported only.** There is no rule and no word, and the result changes no recipe.
@@ -101,6 +102,12 @@ agree with ladder 2's record to within bootstrap-seed noise (0.34 [0.09, 0.63], 
   is registered).
 - **not resolved**: the direct match cannot place VA26 → VA30 relative to the outside reading.
 
+**Power, stated before the run.** The both-depths gap has a 95 % half-width of about 30 Elo, and the outside mean is
++45.8. "Understated" therefore needs a direct reading below about +16 (mean of the two depths), "overstated" one above
+about +76; between them the label is "not resolved". A third (direct near +130) would be resolved; a direct reading
+near the outside one would not be told from either side. (The half-width is the null fixture's, +28.4 [−1.5, +57.7]
+in the dry runs below.)
+
 None of these changes a recipe or a registered word. The loop's yardstick consequence (self-play screens, ladder cells
 confirm) is ladder 2's and stands.
 
@@ -112,8 +119,11 @@ confirm) is ladder 2's and stands.
   edits;
 - `va30_direct.py` and the unchanged `blocks_rule.py` are the registered files;
 - VA26 and VA30 are sealed: each manifest names the registered `model_avg` sha256, and the file hashes to it;
-- **the VA27 optimizer comparison has finished**: `run_VA27_optimizer/report.json` exists, or no live process runs
-  `va27_optimizer_driver.py`. Its driver lives under the bank, so while it runs the next condition refuses as well;
+- **the VA27 optimizer comparison is not running**: `run_VA27_optimizer/report.json` exists, or no live process runs
+  `va27_optimizer_driver.py`. A VA27 driver that died before its report also satisfies this, so the match can run
+  before a resumed VA27 comparison finishes. That is safe: the two cannot overlap (each refuses while the other's
+  driver is live), and this match reads only sealed nets. The coordinator starts it only after the VA27 comparison's
+  finished line. Its driver lives under the bank, so while it runs the next condition refuses as well;
 - this PR is merged;
 - no `STOP_ALL`;
 - no other bank stage or driver runs: no live `launcher.pid` in a `run_*` directory except `run_x_VA_VA`, no live
@@ -138,8 +148,17 @@ confirm) is ladder 2's and stands.
 cd <bank> && setsid nohup ./run_va30_direct.sh >> launch_V30_driver.out 2>&1 < /dev/null &
 ```
 
-**Recovery.** It writes only the four new match directories, `launch_V30.out`, `launch_xV30.out`, `arms_V30.pid`
-(removed on exit) and lines in `arms.log`. Rollback = delete those four directories (owner). It touches no live
+**Launch notes.**
+
+- **Start it from a clean shell.** The driver does not strip an inherited gate-pass marker or `CUDA_VISIBLE_DEVICES`
+  from its environment, and both pass through to the launcher and the arena.
+- **The VA27 condition matches any command line that names `va27_optimizer_driver.py`,** including a `grep` or
+  `tail` naming that file. That only ever errs toward NOT READY; close such a process and rerun.
+
+**Recovery.** It writes the four new match directories, four `xmatch_g0030_vs_g26*.txt` summaries and appended lines in
+`timeline.txt` under `run_x_VA_VA/` (plus `launcher.pid` while a block runs, and a `.partial_<time>` aside for a block
+that did not finish), `launch_V30.out`, `launch_xV30.out`, `arms_V30.pid` (removed on exit) and lines in `arms.log`.
+Rollback = delete the four match directories, their `.partial_*` asides and the four summaries (owner). It touches no live
 yaml, production run or shared input. **Banked** (rule 4): every block's `games.jsonl` (seed, pair, colour, result),
 `results.jsonl` with its recorded search, and PGN.
 
