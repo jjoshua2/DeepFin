@@ -183,8 +183,15 @@ at VA21, five generations, 256-sim full searches.
 
 - In self-play, D26 − VA26 read STRONGER: +30.0 [+5.6, +54.8] at 100 sims and +44.5 [+22.1, +67.4] at 256, with the
   256-sim blocks disagreeing.
-- [Through Stockfish at equal compute](2026-12-08-rl-scratch-gumbel-equal-compute-and-arm-q.md), D26 against VA30
-  read −6.8 / −12.8: not resolved.
+- **The closest precedent to this fork's reading** (equal generations, through Stockfish): D26 − VA26 on 200 pairs
+  read +6.2 [−42.5, +55.0] at 100 sims and +44.6 [−17.4, +106.7] at 256. It is unresolved
+  ([ladder 2](2026-12-08-rl-scratch-gumbel-ladder2-outside-transfer.md)).
+- **The registered equal-compute control** was the direct match D26 − VA30
+  ([run 1](2026-12-08-rl-scratch-gumbel-equal-compute-and-arm-q.md)). Pooled over 800 games it read +16.5 [−5.9, +39.1]
+  at 100 sims and +18.3 [−4.2, +40.8] at 256: NOT RESOLVED.
+- **Ladder 2's reported-only second tier** read the same D26 − VA30 through Stockfish on the first 400 pairs:
+  −6.8 [−40.3, +26.7] at 100 sims and −12.8 [−45.8, +20.2] at 256. That is not resolved, and of the opposite sign to the
+  direct reading.
 - This fork is at equal **generations**, ten of them, read through Stockfish. It is not a replication of the
   equal-compute reading, and it adds no cells for one. Elo per GPU-hour comes from the registered cells.
 
