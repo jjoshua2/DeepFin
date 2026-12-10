@@ -311,57 +311,48 @@ def _lines_of(proc: Path, shard: int) -> int:
     return int(json.loads((proc / "shards" / f"shard_{shard:05d}.commit.json").read_text())["games_lines"])
 
 
-def test_a_zarr_deleted_under_its_commit_record_ends_the_committed_prefix(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("corrupt", ["zarr_deleted", "games_line_altered", "meta_row_count"])
+def test_damage_under_a_commit_record_moves_the_process_aside_whole(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrupt: str) -> None:
+    """A commit record that no longer agrees with the disk is damage (``collect._proc_state``): the process
+    directory is moved aside WHOLE -- nothing in it is repaired or deleted -- and the process is played again
+    whole. (Before #1859 the repair kept the prefix and deleted every file from the damaged shard on.)"""
     import shutil
 
-    seen: dict[str, int] = {}
-
-    def corrupt(proc: Path, _n: int) -> None:
-        seen["lines"] = _lines_of(proc, 1)
-        shutil.rmtree(proc / "shards" / "shard_00002.zarr")
-
-    rec, n, _, _ = _corrupt_after_a_kill(tmp_path, monkeypatch, corrupt)
-    assert rec["kept_shards"] == 2
-    assert rec["kept_games"] == seen["lines"]
-    # the repair removed every file from the damaged shard on
-    assert rec["discarded"] == sorted(f for i in range(2, n) for f in _shard_files(i) if f != "shard_00002.zarr")
-
-
-def test_an_altered_games_line_ends_the_committed_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, int] = {}
-
-    def corrupt(proc: Path, _n: int) -> None:
-        seen["lines"] = _lines_of(proc, 1)
-        lines = (proc / "games.jsonl").read_text().splitlines(keepends=True)
-        g = json.loads(lines[seen["lines"]])  # the first game of shard 2
-        g["result"] = "1-0" if g["result"] != "1-0" else "0-1"
-        lines[seen["lines"]] = json.dumps(g) + "\n"
-        (proc / "games.jsonl").write_text("".join(lines))
-
-    rec, n, _, _ = _corrupt_after_a_kill(tmp_path, monkeypatch, corrupt)
-    assert rec["kept_shards"] == 2  # the games digest of shard 2 no longer matches
-    assert rec["kept_games"] == seen["lines"]
-    assert rec["discarded"] == sorted(f for i in range(2, n) for f in _shard_files(i))
-
-
-def test_a_meta_with_another_row_count_ends_the_committed_prefix(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import numpy as np
 
-    seen: dict[str, int] = {}
-
-    def corrupt(proc: Path, _n: int) -> None:
-        seen["lines"] = _lines_of(proc, 1)
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    _, plain = _collect(tmp_path, "plain")
+    with monkeypatch.context() as mp:
+        KILLS["before_done"](mp)
+        with pytest.raises(Killed):
+            _collect(tmp_path, "r")
+    gen = tmp_path / "r" / "gen_0001" / "collect"
+    proc = gen / "procs" / "00"
+    assert len(list((proc / "shards").glob("shard_*.commit.json"))) >= 4
+    if corrupt == "zarr_deleted":
+        shutil.rmtree(proc / "shards" / "shard_00002.zarr")
+    elif corrupt == "games_line_altered":
+        lines = (proc / "games.jsonl").read_text().splitlines(keepends=True)
+        k = _lines_of(proc, 1)
+        g = json.loads(lines[k])  # the first game of shard 2
+        g["result"] = "1-0" if g["result"] != "1-0" else "0-1"
+        lines[k] = json.dumps(g) + "\n"
+        (proc / "games.jsonl").write_text("".join(lines))
+    else:
         path = proc / "shards" / "shard_00002.meta.npz"
         with np.load(path) as z:
             arrays = {k: z[k][:-1] for k in z.files}  # one row short of the commit record
         collect_mod._write_shard_meta(path, arrays)
-
-    rec, n, _, _ = _corrupt_after_a_kill(tmp_path, monkeypatch, corrupt)
-    assert rec["kept_shards"] == 2
-    assert rec["kept_games"] == seen["lines"]
-    assert rec["discarded"] == sorted(f for i in range(2, n) for f in _shard_files(i))
+    names = sorted(str(p.relative_to(proc)) for p in proc.rglob("*"))
+    stats, _ = _collect(tmp_path, "r")
+    _same_games(gen, plain)
+    assert not stats["procs"][0].get("resumes")  # played again whole, not resumed in place
+    [aside] = sorted(gen.parent.glob("collect.discarded_*_p00"))
+    assert sorted(str(p.relative_to(aside)) for p in aside.rglob("*") if p.name != collect_mod.ASIDE_NOTE) == names
+    want = {"zarr_deleted": "shard_00002.zarr", "games_line_altered": "games.jsonl",
+            "meta_row_count": "shard_00002.meta.npz"}[corrupt]
+    assert want in json.loads((aside / collect_mod.ASIDE_NOTE).read_text())["reason"]  # the file that broke it
 
 
 def test_a_stale_uncommitted_store_past_the_prefix_is_removed(
