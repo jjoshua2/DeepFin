@@ -678,8 +678,11 @@ def test_the_guarded_search_evaluates_on_another_precision_path() -> None:
 def _fake_engine_command(lines: list[str]):
     import sys
 
+    # What every real engine process prints at start-up (`gc_policy`).
+    gc_line = ("info string gc policy: start-up heap frozen (1 objects, collected in 0 ms); "
+               "automatic collection on, thresholds 20000/10/10; isready collects with the worker free")
     script = "import sys\n" + "".join(
-        f"print({ln!r}, flush=True)\n" for ln in lines
+        f"print({ln!r}, flush=True)\n" for ln in [gc_line, *lines]
     )
     body = (
         script

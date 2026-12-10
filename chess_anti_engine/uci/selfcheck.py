@@ -144,6 +144,11 @@ UCI_FAILURE_MARKERS: tuple[str, ...] = (
 # self-check REQUIRES those lines, and fails on any shape first met after the
 # warm-up: this is the check that the padded / compiled path is complete.
 WARMUP_VERIFIED_MARKER = "info string warmup verified:"
+# The engine process's garbage-collector policy (`uci/gc_policy.py`) prints
+# this once it is installed, read back from the collector. Required: a policy
+# that silently was not installed would leave full collections of the whole
+# start-up heap (82-264 ms) free to run on a move's clock.
+GC_POLICY_MARKER = "info string gc policy:"
 FIRST_SEEN_SHAPE_MARKER = "first-seen batch shape after warmup"
 
 
@@ -1111,6 +1116,13 @@ def check_uci(
             raise CheckFailed(f"bestmove {token} is not legal in the start position")
         if proc.returncode != 0:
             raise CheckFailed(f"engine exited {proc.returncode} after quit")
+        gc_lines = [ln for ln in out.lines if ln.startswith(GC_POLICY_MARKER)]
+        if not gc_lines:
+            raise CheckFailed(
+                f"engine ({uci_mode(opts)}) never printed {GC_POLICY_MARKER!r}: its garbage-"
+                "collector policy (uci/gc_policy.py) was not installed"
+            )
+        gc_note = gc_lines[0][len("info string "):].strip()
         warm_note = ""
         if compiled:
             verified = [ln for ln in out.lines if ln.startswith(WARMUP_VERIFIED_MARKER)]
@@ -1128,7 +1140,7 @@ def check_uci(
                          "no shape first met after it")
         return (f"uci/uciok, isready/readyok, go nodes {UCI_GO_NODES} -> bestmove {token} "
                 f"({label}, {uci_mode(opts)}{warm_note}, "
-                f"{time.monotonic() - started:.1f}s, subprocess)")
+                f"{time.monotonic() - started:.1f}s, subprocess); {gc_note}")
 
 
 # ── driver ─────────────────────────────────────────────────────────────────

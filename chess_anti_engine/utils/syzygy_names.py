@@ -1,7 +1,9 @@
 """Syzygy table names, without python-chess.
 
 python-chess's ``chess.syzygy.is_tablename`` / ``normalize_tablename`` with
-their defaults, re-stated so that naming a table file never depends on
+their defaults, TRANSCRIBED FROM PYTHON-CHESS (GPL-3.0) -- on the list for
+any non-GPL licensing decision, beside `encoding/_cboard_impl.h`'s
+pseudo-legal move generation -- so that naming a table file never depends on
 whether python-chess is installed (the engine's SyzygyPath load report,
 `uci/tb_root._why_dropped`). Pinned name by name against python-chess by
 tests/test_syzygy_names.py.

@@ -562,6 +562,9 @@ def test_uci_engine_rejects_unknown_flag_and_says_so() -> None:
 
 _FAKE_ENGINE = textwrap.dedent("""
     import sys
+    if {gc}:  # what every real engine process prints at start-up (gc_policy)
+        print("info string gc policy: start-up heap frozen (1 objects, collected in 0 ms); "
+              "automatic collection on, thresholds 20000/10/10; isready collects with the worker free")
     for line in sys.stdin:
         cmd = line.strip()
         if cmd == "uci":
@@ -579,8 +582,8 @@ _FAKE_ENGINE = textwrap.dedent("""
 """)
 
 
-def _fake(move: str = "e2e4", *, extra: str = "info depth 1", rc: int = 0):
-    script = _FAKE_ENGINE.format(move=move, extra=extra, rc=rc)
+def _fake(move: str = "e2e4", *, extra: str = "info depth 1", rc: int = 0, gc: bool = True):
+    script = _FAKE_ENGINE.format(move=move, extra=extra, rc=rc, gc=gc)
     return lambda ck, opts, cache: [sys.executable, "-c", script]
 
 
@@ -596,7 +599,19 @@ def test_uci_illegal_bestmove_fails() -> None:
 
 
 def test_uci_legal_bestmove_from_fake_engine_passes() -> None:
-    assert _fake_check().status == "PASS"
+    res = _fake_check()
+    assert res.status == "PASS"
+    assert "gc policy: start-up heap frozen" in res.detail
+
+
+def test_uci_engine_without_the_gc_policy_line_fails() -> None:
+    """The policy is the engine's own (uci/gc_policy.py): a process that never
+    says it is installed may run full collections of its start-up heap on a
+    move's clock."""
+    res = _fake_check(gc=False)
+    assert res.status == "FAIL"
+    assert "gc policy" in res.detail
+    assert "not installed" in res.detail
 
 
 @pytest.mark.parametrize("marker", sc.UCI_FAILURE_MARKERS)

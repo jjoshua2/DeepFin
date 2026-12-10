@@ -2124,13 +2124,17 @@ def main(*, exit_process: bool = False) -> int:
             # every later re-warm (#1774 review).
             building_engine.after_warmup = route_stderr_loggers_to_root
             building_engine.warmup_search()
-            # Start-up is done: freeze its heap and stop automatic collection,
-            # before `ready_at`, so no go's clock ever runs a collection
-            # (`gc_policy`; #1892 review). `isready` collects from now on.
+            # Start-up is done: freeze its heap and raise the automatic
+            # thresholds, before `ready_at`, so a go's clock runs only a
+            # bounded young-generation collection, rarely (`gc_policy`; #1892,
+            # #1897 reviews). `isready` collects with the worker free.
             # Only a process that IS the engine: a program running this entry
             # in-process (a runner, a test) keeps its own collector.
             if exit_process:
                 gc_policy.settle_after_startup()
+                # The production proof (`deepfin --selfcheck` requires it):
+                # read back from the collector itself.
+                _println(gc_policy.status_line())
             # Only a drained builder can transfer worker ownership to the loop.
             with engine_owner_lock:
                 if not shutdown_requested.is_set():
