@@ -74,9 +74,11 @@ _TOLERATED_FEN = "4k3/8/8/8/8/P7/PPPPPPPP/QQQQKQQQ w - - 0 1"
 
 
 def _child_env(log: Path) -> dict[str, str]:
+    """The child's variables; every launch site wraps them in `gpu_free_env`
+    itself, where tests/test_child_env_guard.py can see it."""
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONUNBUFFERED="1", NOCHESS_LOG=str(log))
     env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
-    return gpu_free_env(env)
+    return env
 
 
 @pytest.fixture(scope="module")
@@ -109,7 +111,7 @@ class _Twin:
             [sys.executable, "-u", str(driver), "--checkpoint", str(ckpt), "--no-compile",
              "--chunk-sims", "64", *flags],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, cwd=str(tmp_path), env=_child_env(self.log), bufsize=1,
+            text=True, cwd=str(tmp_path), env=gpu_free_env(_child_env(self.log)), bufsize=1,
         )
         self.reader = LineReader(self.proc)
         self.transcript: list[str] = []
@@ -279,7 +281,7 @@ def test_the_engine_modules_import_without_python_chess(tmp_path: Path) -> None:
         print(sorted(m for m in sys.modules if m == "chess" or m.startswith("chess.")))
     ''')
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                          env=_child_env(log), cwd=str(tmp_path), timeout=300, check=False)
+                          env=gpu_free_env(_child_env(log)), cwd=str(tmp_path), timeout=300, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.strip().splitlines()[-1] == "[]", done.stdout
     assert not log.exists(), log.read_text()
@@ -303,7 +305,7 @@ def test_lazy_chess_imports_python_chess_on_first_use_only(tmp_path: Path) -> No
             print("ok")
     ''')
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                          env=_child_env(tmp_path / "unused.log"), cwd=str(tmp_path),
+                          env=gpu_free_env(_child_env(tmp_path / "unused.log")), cwd=str(tmp_path),
                           timeout=120, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.strip() == "ok", done.stdout + done.stderr
