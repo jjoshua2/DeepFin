@@ -50,7 +50,7 @@ from chess_anti_engine.mcts.search_options import (
     realized_rows,
     scope_note,
 )
-from chess_anti_engine.uci import pychess_oracle, tb_leaf, tb_root, wedge
+from chess_anti_engine.uci import gc_policy, pychess_oracle, tb_leaf, tb_root, wedge
 from chess_anti_engine.uci.tb_probe_gate import TbProbeGate
 from chess_anti_engine.utils.gil_probe import GilContentionProbe
 from chess_anti_engine.utils.thread_join import (
@@ -1533,6 +1533,13 @@ class Engine:
                     self._mark_unhealthy("the search-path re-warm at isready failed")
                 else:
                     self._warmup_dirty = False
+            # The engine process's only cyclic collection (`gc_policy`): here,
+            # with the worker free, before `readyok` -- no clock runs until the
+            # GUI has read it. Never at `ucinewgame` (a `go` may follow at once).
+            collected = gc_policy.collect_off_clock()
+            if collected is not None and uci_debug_enabled():
+                _println(f"info string gc: isready collected {collected[0]} objects "
+                         f"in {collected[1]:.1f} ms")
         # A degraded multi-GPU pool is reported, never treated as unhealthy:
         # the engine keeps playing on the devices it has.
         degraded = self._pool_degraded_summary()
