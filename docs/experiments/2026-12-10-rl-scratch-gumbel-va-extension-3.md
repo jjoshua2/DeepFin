@@ -1,0 +1,390 @@
+# 2026-12-10: RL — VA extension 3: arm VA continued unchanged from generation 40 to 50, decided through Stockfish (registered; not launched)
+
+Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record. The coordinator starts the driver after this
+PR is merged and after VA27 optimizer sweep 2 has finished.
+
+**Why this run exists.** [VA extension 2](2026-12-09-rl-scratch-gumbel-va-extension-2.md) read **STILL IMPROVING**
+(finished 2026-12-10 04:24:17). Through Stockfish, VA40 − VA30 was:
+
+- +47.4 [+23.6, +71.3] at 100 sims against e1600;
+- +64.0 [+39.7, +88.3] at 256 sims against e1900.
+
+Its pre-stated consequence was: "the recipe continues, and the next bounded extension is proposed". This is that
+extension. Arm VA continues unchanged for ten more generations, and the run is decided exactly as extension 2 was,
+with one change made in advance: the rungs.
+
+**The rung problem, handled before any VA50 cell.** VA40 already scores 0.663 against e1600 at 100 sims and 0.705
+against e1900 at 256. At extension 2's realised outside rate (+4.7 and +6.4 Elo per generation over 30 → 40), VA50
+would score about 0.72 and 0.78 there. That is at or past the [0.25, 0.75] band a reading needs. So:
+
+- **The primary rungs move up one calibrated step**, to e1750 at 100 sims and e2050 at 256. Extension 2 calibrated
+  these on VA30 as its secondary rungs (VA30 scored 0.338 and 0.475 on `cal20`), but did not play them.
+- VA40 plays all 800 pairs on them first. These cells also report VA40's score there.
+- **Extension 2's rungs, e1600 and e1900, become a reported-only bridge.**
+- **One stronger fallback rung per depth** is calibrated on VA40 by ladder 2's procedure before any VA50 cell.
+
+Parents:
+
+- extension 2: the driver, readiness check, rule file, validity check and the sealed VA40 cells;
+- [the VA extension](2026-12-08-rl-scratch-gumbel-va-extension.md): the validity check's origin;
+- [ladder 2](2026-12-08-rl-scratch-gumbel-ladder2-outside-transfer.md): the frozen outside settings.
+
+## Design
+
+### Generations 41–50
+
+- **Settings.** Arm VA continues **unchanged**: the same launcher (`launch_scratch_VA.sh`, sha256 `3c798d1b…`,
+  `ARM=VA`, only `MAX_GEN` rises), the same pin `5bc99931f`, run directory `run_VA/` continued in place, and the same
+  settings. The average plays and the raw net trains on.
+- **Validity after each generation.** Extension 2's `valid_to`, unchanged except that it starts at generation 41:
+  - VA's value settings realised on every update (value-head ratio 0.25, WDL weight 0.25);
+  - the tail average over every update, sealed as `model_avg`;
+  - train restored generation g−1's raw net, and collect played g−1's average;
+  - the step and average-vs-raw matches name those files;
+  - the pin is clean;
+  - `run_config.json` lists exactly K's, V's and VA's one change each.
+
+  A failed check stops the driver INVALID (exit 12).
+- **The loop's own matches**, as before: `vs_prev_s100` and `avg_vs_raw_s100` every generation, and the launcher's
+  fifth-generation `vs_back5_s256` and `vs_g0001_s100` at generations 41 and 46.
+
+### The deciding yardstick: VA50 − VA40 through Stockfish
+
+- **Nets.** VA50 − VA40, both averages (`model_avg.pt`). VA40's sha256 is pinned (`c9aba81e…`). VA45 and VA50 are
+  read from their sealed manifests, and the driver hashes each file before its first cell.
+- **Ladder 2's frozen settings, unchanged from extension 2.**
+  - `scripts/bt4_node_odds_match.py` at match pin `e1ee5c606`.
+  - Stockfish `run_anchor/bin/stockfish` (sha256 `2764e7ef…`): 8 processes, Threads 1, Hash 16, the production
+    Syzygy pair, `go nodes 4096`, and the strength limiter.
+  - Our side at the loop arenas' search (`c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold`),
+    temperature 0.1, no root noise.
+  - Threefold, 600 plies, and seed `2026120814`.
+  - `run_ladder2/ladder2_800.jsonl` (sha256 `c557de6f…`), in 100-pair chunks, both colours.
+- **Primary rungs: e1750 at 100 sims and e2050 at 256.** They are built exactly as ladder 2's e-rungs
+  (`UCI_LimitStrength true`, `UCI_Elo N`, `go nodes 4096`), via `ladder2_rule.py`. VA40 and VA50 each play all 800
+  pairs on both.
+- **Estimate.** As in extension 2: the difference of the two nets' Elo against the same rung, paired by opening pair,
+  by the delta method (`anchor_rule.diff`).
+- **Cell validity.** Each cell is checked by `anchor_rule.check`, unchanged, before it gets DONE.
+
+### VA40 band check, fallback rung and bridge (mechanical; no discretion after the fact)
+
+- **The band** is [0.25, 0.75] for both choosing and reading, as in extension 2. A depth is read on a rung only if
+  both nets score inside it over all 800 pairs there.
+- **VA40 band check.** It runs after VA40's 16 primary cells and before generation 41.
+  - If VA40 is outside [0.25, 0.75] on either primary rung, the driver stops (exit 1) and generation 41 is not
+    started. The rungs are then re-registered. A fallback rung is stronger, so it could not rescue a VA40 that is
+    already below the band.
+  - The expected scores are well inside the band. VA30 scored 0.338 and 0.475 on `cal20`; adding extension 2's +47 and
+    +64 projects about 0.40 and 0.57.
+- **Fallback rung: one per depth, chosen on VA40 by ladder 2's calibration procedure, before any VA50 cell.** This
+  is the same code as extension 2's secondary-rung selection, with only the net and the candidates changed.
+  - 20 pairs of `run_anchor/cal20.jsonl`, seed `2026120813`, against three stronger rungs per depth, weakest first:
+    e1900 / e2050 / e2200 at 100 sims, and e2200 / e2350 / e2500 at 256.
+  - The rung where VA40 scores nearest 0.5 within [0.25, 0.75] is chosen; a tie goes to the stronger rung.
+  - None in the band, or a missing cell, means that depth has no fallback (NONE).
+  - The choice is written once, to `run_VAext3/secondary.json`.
+  - e2500 is new. It is built exactly as the other e-rungs, in the same in-memory ladder where extension 2 added e2200
+    and e2350.
+- **When the fallback is played.** Only if, after VA50's 800 primary pairs, a net is out of band on that depth's
+  primary rung and the depth has a fallback. Then VA50 and VA40 each play all 800 pairs on it.
+- **Which rung is read at each depth:**
+  1. the primary, if both nets are in band there with all 800 pairs;
+  2. otherwise the fallback, if both are in band there;
+  3. otherwise that depth is **UNREAD**.
+- **The bridge (reported only).** VA40's 800-pair cells on e1600 and e1900 are extension 2's sealed cells. They are
+  re-validated by the same cell check and never replayed. VA50 plays **pairs [0, 400)** on both bridge rungs, 8 cells
+  and about 20 GPU-min.
+  - It gives a VA40 → VA50 reading on the same rungs as every earlier stretch, which is what the per-generation rate
+    comparison needs.
+  - It is cheap, and the projected VA50 scores (about 0.72 and 0.78) make a full 800-pair bridge both costly and
+    near-saturated.
+  - It never decides. If VA50 is above 0.75 there, the bridge is reported with that caveat.
+
+### Rule (pre-committed, mechanical; the same words and thresholds as extension 2)
+
+**The deciding yardstick, as the exact command.** The driver runs it at stage 9; it writes `run_VAext3/rule.json`
+and prints the per-depth readings, the rung each is read on, and the word:
+
+```bash
+python3 -I <bank>/va_ext3_rule.py rule <bank>/run_VAext3 <bank>
+```
+
+Applied to VA50 − VA40 on the read rung at each depth, the first clause that holds gives the word:
+
+- **UNREAD**: a depth has no in-band rung;
+- **STILL IMPROVING**: the 95 % lower bound is above 0 at **both** depths;
+- **PLATEAU**: the 95 % upper bound is below +30 at **both** depths;
+- **NOT RESOLVED**: otherwise.
+
+A resolved regression (both upper bounds below 0) reads PLATEAU under these words; the verdict will say so if it
+happens.
+
+| VA50 − VA40 at 100 [LB95, UB95] | at 256 [LB95, UB95] | word |
+|---|---|---|
+| [+5, +50] | [+3, +52] | STILL IMPROVING |
+| [-10, +35] | [+5, +52] | NOT RESOLVED |
+| [-15, +28] | [-20, +27] | PLATEAU |
+| [-15, +28] | [-10, +33] | NOT RESOLVED |
+| [-40, +5] | [-45, +2] | PLATEAU |
+| [+10, +60] | [-8, +40] | NOT RESOLVED |
+
+**Power** (`va_ext3_rule.py power`). It uses extension 2's realised 800-pair paired SEs, 12.2 at 100 sims and 12.4 at
+256. It assumes the same true gain at both depths and independent depths, with a normal approximation:
+
+| true gain at both depths | P(STILL IMPROVING) | P(PLATEAU) | P(NOT RESOLVED) |
+|---|---|---|---|
+| +0 | 0.00 | 0.47 | 0.53 |
+| +10 | 0.02 | 0.14 | 0.85 |
+| +20 | 0.14 | 0.02 | 0.85 |
+| +30 | 0.47 | 0.00 | 0.53 |
+| +40 | 0.81 | 0.00 | 0.19 |
+| +60 | 1.00 | 0.00 | 0.00 |
+
+- STILL IMPROVING needs a true gain of about +30 at both depths for even odds, and about +40 for 81 %. Extension 2's
+  realised rate projects about +47 / +64 over ten generations.
+- PLATEAU fires about half the time at a true gain of zero.
+- A true gain of +10 to +25 mostly reads NOT RESOLVED.
+- The primary rungs put VA40 near the middle of the band, where the slope of Elo in score is smallest. So the SEs
+  should be no larger than extension 2's.
+
+**Pre-stated consequences.** Each is registered separately; nothing here changes a recipe by itself.
+
+- **STILL IMPROVING:** the recipe continues, and the next bounded extension is proposed.
+- **PLATEAU:** register the deeper-self-play arm, as the owner directed: 256-sim full searches from VA50, arm D's
+  design.
+- **NOT RESOLVED:** no recipe change. What runs next is more pairs for the same two nets, on a new disjoint 800-row
+  sample, never a changed rule.
+- **UNREAD:** no word; a recalibration of the out-of-band depth is registered separately.
+
+### Interim and kill rule (as extension 2)
+
+- **VA45 interim (reported only).** After generation 45, VA45 plays pairs [0, 400) on both primary rungs, and
+  VA45 − VA40 is read on those pairs.
+- **Kill.** The driver stops after the interim if VA45 − VA40 has a 95 % upper bound **below −20 at both depths**.
+  That reads **KILLED, not PLATEAU**: generations 46–50 are not run.
+
+### Reported only (decides nothing)
+
+- **The direct VA50 − VA40 match.** 2 × 400 games per depth at 100 and 256 sims, seeds 2026120602 / 2026120603. It
+  uses the same `launch_scratch_VA.sh xmatch` path, with each block checked by `dcheck` and pooled by the unchanged
+  `blocks_rule.py pool`.
+- **The outside / direct ratio and gap.** Extension 2's estimator (2,000 resamples, seed 2026121001), with outside
+  taken as VA50 − VA40 on the read rung over all 800 pairs.
+- **The contrast on the other rung**, if both nets played all 800 pairs there.
+- **The bridge:** VA50 − VA40 on e1600 and e1900, pairs [0, 400), with both scores.
+- **The loop's matches for 41–50:** step matches with their sum, average-vs-raw, and the fifth-generation matches.
+- **Outside gain per generation by stretch** (`va_ext3_rule.py stretches`), since the owner will ask whether the rate
+  is slowing. Each row is the difference through one rung divided by the generations in the stretch, with its
+  interval divided the same way. Rates are compared only within a rung.
+
+  | Stretch | Rungs | Pairs |
+  |---|---|---|
+  | 21 → 26 | e1600 / e1900 | 800 |
+  | 26 → 30 | e1600 / e1900 | 800 (VA30's pairs [400, 800) are now sealed by extension 2) |
+  | 30 → 40 | e1600 / e1900 | 800 |
+  | 40 → 50 | e1600 / e1900, the bridge | [0, 400) |
+  | 40 → 50 | e1750 / e2050, the deciding rungs | 800 |
+
+  On the cells sealed today the same code gives the per-generation rates below (100 / 256 sims):
+
+  | Stretch | Per generation at 100 / 256 sims | Total |
+  |---|---|---|
+  | 21 → 26 | +6.2 [+1.7, +10.7] / +5.6 [+0.9, +10.4] | +31.0 / +28.2 |
+  | 26 → 30 | +8.8 [+2.9, +14.7] / +7.8 [+1.6, +13.9] | +35.1 / +31.1 (ladder 2's 400-pair reading was +52.8 / +38.8) |
+  | 30 → 40 | +4.7 [+2.4, +7.1] / +6.4 [+4.0, +8.8] | +47.4 / +64.0 |
+
+  No test of a slowdown is registered. The verdict will say whether the 40 → 50 intervals overlap the earlier ones on
+  the bridge rungs.
+- **Mechanism contrasts, VA50 vs VA40**, from a CPU-only analysis directory after the run, not from the driver.
+
+### Stage order (one driver; a failure stops cleanly)
+
+| # | stage | cells / generations |
+|---|---|---|
+| 1 | VA40's sealed extension 2 cells on the bridge rungs re-validated (not replayed) | 16 checks |
+| 2 | VA40 primary cells, all 800 pairs; VA40 band check | 16 cells |
+| 3 | fallback-rung calibration on VA40 → `secondary.json` | 6 cells of 20 pairs |
+| 4 | generations 41–45 | 5 |
+| 5 | VA45 interim cells, pairs [0, 400); kill check | 8 cells |
+| 6 | generations 46–50 | 5 |
+| 7 | VA50 primary cells, all 800 pairs | 16 cells |
+| 8 | fallback rung where a primary depth leaves the band (contingent) | 16 cells per depth |
+| 9 | the rule | — |
+| 10 | VA50 bridge cells, pairs [0, 400) (reported only) | 8 cells |
+| 11 | direct VA50 − VA40 | 4 blocks |
+| 12 | reported-only readings | — |
+
+The units of resume, the gates and the stop checks are extension 2's:
+
+- a readiness check and `STOP_ALL` before every generation, cell and block;
+- a cell gets DONE only after `anchor_rule.check` passes; a cell without DONE is moved aside and replayed whole;
+- the generation is the loop's own unit of resume, and the launcher skips a direct block with DONE;
+- nothing is deleted.
+
+## Readiness, driver, recovery
+
+The three files are **parameterised copies** of extension 2's sealed files. To review, diff each against its
+counterpart in the bank (`diff -u run_VAext2.sh run_VAext3.sh`, and the same for the check and the rule). The changes:
+
+- **`va_ext3_rule.py` vs `va_ext2_rule.py`** (136 lines added, 64 removed):
+  - the nets: VA40 pinned, VA45, VA50;
+  - the rungs: `PRIMARY` e1750 / e2050, a new `BRIDGE` e1600 / e1900, and fallback candidates one step stronger;
+  - e2500 added to the in-memory ladder;
+  - the `banked` cells are now VA40's extension 2 bridge cells;
+  - a new `va40-check` and a new `plan bridge`;
+  - `net_cells` reads VA40's bridge cells from `run_VAext2/`;
+  - power uses the realised SEs 12.2 / 12.4;
+  - the direct block names are `g0050_VA_vs_VAg40_*`;
+  - the report adds the bridge and the new `stretches`, and covers loop generations 41–50.
+
+  The word, its thresholds, the band, the kill rule, the delta-method diff, the ratio estimator and `dcheck` are
+  unchanged code.
+- **`run_VAext3.sh` vs `run_VAext2.sh`** (74 added, 67 removed):
+  - the header;
+  - `X2_` dry-run variables renamed `X3_`, and the output, PID, log and rule-file names;
+  - `valid_to` starts at generation 41;
+  - the stage list: stage 1 validates VA40's bridge cells, stage 2 plays VA40's primary cells and runs the VA40 band
+    check, generations 41–45 / 46–50, and the new bridge stage 10;
+  - the direct match is VA50 vs VA40.
+
+  The gate, retry, cell runner, check, resume and the `xmatch` call are unchanged.
+- **`check_VAext3_ready.sh` vs `check_VAext2_ready.sh`** (34 added, 30 removed):
+  - the rule file and its sha;
+  - the pinned net is VA40;
+  - "VA30 direct finished" is replaced by "extension 2 finished, with no live `arms_VAext2.pid`";
+  - ladder 2's calibration check is replaced by "`run_VAext2/rule.json` reads STILL IMPROVING and its
+    `secondary.json` names e1750 / e2050";
+  - the PID exception is `arms_VAext3.pid`, and the override names are `X3_`.
+
+  The worktree pins, the unchanged `ladder2_rule.py` / `anchor_rule.py` / `blocks_rule.py` hashes, `STOP_ALL`, the
+  merged-PR check and the process scan are unchanged.
+
+**Readiness** (`check_VAext3_ready.sh`, run before every stage) requires all of:
+
+- `launch_scratch_VA.sh` unchanged;
+- the three worktrees clean at their pins;
+- the registered rule file and the three unchanged helper files;
+- VA40 sealed;
+- extension 2 read STILL IMPROVING with e1750 / e2050 calibrated;
+- extension 2 finished, with no live `arms_VAext2.pid`;
+- this PR merged;
+- no `STOP_ALL`;
+- no other bank driver or bank-script process;
+- no dry-run override on the registered bank.
+
+**Launch, after this PR merges and after sweep 2 has finished.** The coordinator starts it from **a script file
+outside the bank**, so that no command line names a bank script. A bank-script process is what both this check and
+sweep 2's check refuse on. The script waits in plain bash for sweep 2's finished line, at most 8 hours, then runs the
+same bounded rerun wrapper as extension 2, with `rc` captured before the echo:
+
+```bash
+#!/bin/bash
+# <a file outside the bank>, started as: setsid nohup bash <that file> >> <bank>/launch_VAext3_driver.out 2>&1 < /dev/null &
+cd <the scratch Gumbel bank rl-scratch-gumbel-20261206> || exit 9
+w=0
+until grep -q "VA27 sweep2: finished" arms.log && ! { p=$(cat arms_VA27opt2.pid 2>/dev/null) && [ -n "$p" ] && [ -d "/proc/$p" ]; }; do
+  [ $w -ge 480 ] && { echo "$(date -Is) ext3 launch: sweep 2 did not finish within 8 h; not started"; exit 3; }
+  sleep 60; w=$((w + 1))
+done
+for i in 1 2 3 4 5 6 7 8; do ./run_VAext3.sh; rc=$?; echo "$(date -Is) run_VAext3 attempt $i rc=$rc"; case $rc in 1|3|8) sleep 600;; *) break;; esac; done
+```
+
+If sweep 2 ends without its finished line, the wait expires with "not started"; starting extension 3 then is a
+separate decision.
+
+Exit codes are extension 2's:
+
+- 0: done, KILLED or STOP_ALL;
+- 1: a stage failed, including the VA40 band check;
+- 3: not ready;
+- 8: GPU not idle;
+- 9: refused input;
+- 12: INVALID.
+
+## Cost (from extension 2's actuals)
+
+Extension 2 took **4.72 h wall** (23:41 → 04:24) for 10 generations, 38 cells and 4 direct blocks:
+
+| Part | Actual |
+|---|---|
+| Generations | 174 min: about 15.6 min each, and about 25 min at 31 and 36, which also ran the fifth-generation matches |
+| 100-sim cells | 16, mean 1.33 min |
+| 256-sim cells | 16, mean 2.21 min |
+| Calibration cells | 6, mean 0.59 min |
+| Gates and checks between cells | about 42 s each |
+| Rule, direct blocks and report | 22 min |
+
+**Extension 3: 54 cells**:
+
+- VA40 primary: 16;
+- calibration: 6;
+- VA45 interim: 8;
+- VA50 primary: 16;
+- bridge: 8.
+
+That is 24 cells at 100 sims, 24 at 256 and 6 calibration cells. Estimate:
+
+| Part | Estimate |
+|---|---|
+| Generations | 174 min |
+| Cells | 32 + 53 + 4 min |
+| Gates | 54 × 42 s ≈ 38 min |
+| Direct and report | 22 min |
+| **Total** | **≈ 5.4 h** |
+
+A fallback adds 16 cells: about 33 min at 100 sims, or 47 min at 256. **Allow 6.7 h with both.** Cell times on the
+stronger limiter rungs may differ slightly, since the node count is unchanged.
+
+## Dry runs (CPU only; stub banks; the real driver and rule file; stub launcher, stub match, stub readiness)
+
+These used extension 2's stub kit, unchanged except for generations 41–50.
+
+- **The stub bank** holds copies of VA40's 16 sealed extension 2 cells, VA30's cells, the ladder 2 cells, extension
+  2's `rule.json` / `secondary.json`, VA40's manifest and a read-only link to its weights.
+- **What was real:** the driver, the rule file and `anchor_rule.check` ran unmodified.
+- **What was stubbed:** the launcher, the match (seeded results from fixed win probabilities) and readiness. The real
+  readiness check was tested separately.
+
+| Scenario | Result |
+|---|---|
+| Happy path | VA40's bridge cells validated; VA40 in band (0.406 / 0.563); fallback chosen (e1900 / e2200); ten generations valid; interim CONTINUE; VA50 read on e1750 / e2050; `STILL IMPROVING`; bridge, direct, ratio and stretches reported. On the copied real cells the stretch rows equal extension 2's +47.4 / +64.0 and ladder 2's +31.0 / +28.2 |
+| VA40 at 0.147 on e1750 | band check fails, exit 1, no generation started |
+| VA45 far below VA40 | `KILLED`, exit 0, generations 46–50 not run |
+| VA50 at 0.851 on e2050 | the 256-sim depth is read on the fallback e2200 (both in band); `STILL IMPROVING` |
+| VA50 slightly below VA40 | `PLATEAU` |
+| Rerun after completion | no cell replayed, direct blocks skipped, identical `rule.json` |
+| Any dry-run override with the registered bank path | `REFUSED`, exit 9 |
+
+**The real readiness check on a stub bank:**
+
+- READY as built;
+- NOT READY with no extension 2 finished line;
+- NOT READY with extension 2's word changed to NOT RESOLVED;
+- NOT READY with a live process named in `arms_VAext2.pid`.
+
+**Mutant, caught:** STILL IMPROVING when the lower bound clears 0 at *either* depth. On a split case (+47.2
+[+22.7, +71.8] at 100, −3.1 [−27.1, +20.9] at 256) the real rule reads NOT RESOLVED; the mutant reads
+STILL IMPROVING.
+
+## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; none launched)
+
+| File | sha256 |
+|---|---|
+| `run_VAext3.sh` | `DRIVER_SHA` |
+| `check_VAext3_ready.sh` (`REC_PR=PR_NUMBER`) | `CHECK_SHA` |
+| `va_ext3_rule.py` | `RULE_SHA` |
+
+The unchanged helpers are verified by the readiness check: `ladder2_rule.py` `50f62394…`, `anchor_rule.py`
+`e0eb86a7…`, `blocks_rule.py` `52f2ba61…` and `launch_scratch_VA.sh` `3c798d1b…`.
+
+## Confounds and limits
+
+- **The rung changes between extensions 2 and 3.** Differences are read only within a rung. A per-generation rate on
+  e1750 / e2050 is not compared with one on e1600 / e1900; the bridge carries that comparison.
+- **The limiter rungs are nominal labels**, not Elo. Only differences against the same rung are read.
+- **One trajectory, one seed.** The strongest claim available is that, against a fixed Stockfish setting, the loop
+  gained or did not gain at both depths over ten more generations.
+- **The bridge is half-size and near the top of the band** for VA50. It is reported, never decided on.
+- **Self-play has overstated the outside gain** in extension 2: both-depth ratio 0.63 [0.42, 0.89]. Self-play step
+  matches therefore remain reported only.
