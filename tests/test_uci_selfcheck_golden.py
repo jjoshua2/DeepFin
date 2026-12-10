@@ -10,6 +10,7 @@ every python-chess import refused.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import os
 import subprocess
 import sys
@@ -109,3 +110,42 @@ def test_a_file_recorded_on_other_positions_fails_the_encoder_check(monkeypatch)
     monkeypatch.setattr(sc, "_golden", lambda: fake)
     with pytest.raises(sc.CheckFailed, match="recorded reference outputs are for other positions"):
         sc.check_encoder()
+
+
+@pytest.mark.parametrize("pair", list(itertools.combinations(range(96, 100), 2)))
+def test_a_c_encoder_with_two_castling_planes_swapped_fails(pair: tuple[int, int]) -> None:
+    """#1901 review: with only ``KQkq`` and ``-`` among the positions, any
+    swapped pair of castling planes (96-99) passed. The asymmetric-rights
+    position (``Kq``, black to move) makes each plane distinct."""
+    a, b = pair
+
+    def swapped(cb, **kw):
+        out = np.array(encode_cboard(cb, **kw), copy=True)
+        out[[a, b]] = out[[b, a]]
+        return out
+
+    with pytest.raises(sc.CheckFailed, match="C encoder differs from the recorded Python reference"):
+        sc.check_encoder(c_encode=swapped)
+
+
+def test_a_c_encoder_without_the_repetition_plane_fails() -> None:
+    """The repetition history (back to the start position) sets the current
+    position's repetition plane (103); no earlier position did."""
+    def no_repetition(cb, **kw):
+        out = np.array(encode_cboard(cb, **kw), copy=True)
+        out[103] = 0.0
+        return out
+
+    with pytest.raises(sc.CheckFailed, match="C encoder differs from the recorded Python reference"):
+        sc.check_encoder(c_encode=no_repetition)
+
+
+def test_the_positions_cover_promotions_asymmetric_rights_and_a_late_clock() -> None:
+    """What the review found missing stays present."""
+    golden = sc._golden()
+    legal = {str(m) for i in range(len(golden["fens"])) for m in golden[f"legal_{i}"]}
+    assert {"d7c8q", "d7c8n", "d7c8b", "d7c8r"} <= legal  # capture- and underpromotions
+    fens = [str(f) for f in golden["fens"]]
+    assert any(f.split()[1] == "b" and f.split()[2] not in ("-", "KQkq") for f in fens)
+    assert any(int(f.split()[4]) >= 98 for f in fens)
+    assert any(d == 2 and n == 1486 for _, d, n in sc.PERFT_CASES)

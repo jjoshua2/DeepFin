@@ -3,8 +3,8 @@
 The self-check runs without python-chess (#1831): it compares the engine's C
 encoders and move generator with outputs recorded HERE, once, from the Python
 reference implementations, which need python-chess. For each self-check
-position (`selfcheck.ENCODER_FENS`, and the start position after
-`selfcheck.ENCODER_HISTORY_MOVES`):
+position (`selfcheck.ENCODER_FENS`, and the start position after each of
+`selfcheck.ENCODER_HISTORIES`):
 
 - the Python reference planes (`encoding.lc0.encode_lc0_full` +
   `encoding.features.extra_feature_planes_fast`) for each of
@@ -33,12 +33,14 @@ from chess_anti_engine.uci import selfcheck as sc
 
 def reference_boards() -> list[chess.Board]:
     """The self-check positions as python-chess boards (with move history
-    for the last: the history planes are part of the check)."""
+    for the last ones: the history and repetition planes are part of the
+    check)."""
     boards = [chess.Board(fen) for fen in sc.ENCODER_FENS]
-    with_history = chess.Board()
-    for uci in sc.ENCODER_HISTORY_MOVES:
-        with_history.push_uci(uci)
-    boards.append(with_history)
+    for moves in sc.ENCODER_HISTORIES:
+        with_history = chess.Board()
+        for uci in moves:
+            with_history.push_uci(uci)
+        boards.append(with_history)
     return boards
 
 

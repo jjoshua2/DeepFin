@@ -88,8 +88,11 @@ ALLOW_UNVERIFIED_ENV = "DEEPFIN_ALLOW_UNVERIFIED_EXTENSIONS"
 
 # Positions for the encoder parity and move-generation checks: the start
 # position, Kiwipete (castling, pins, promotions nearby), an en-passant
-# square, and a black-to-move pawn ending -- plus the start position after
-# ENCODER_HISTORY_MOVES. The self-check runs without python-chess (#1831): it
+# square, a black-to-move pawn ending, black to move with ASYMMETRIC castling
+# rights (each of the four castling planes distinct), perft position 5
+# (promotions, capture- and underpromotions), and a halfmove clock of 99 --
+# plus the start position after each of ENCODER_HISTORIES, one of which
+# repeats a position (the repetition planes). The self-check runs without python-chess (#1831): it
 # compares the C code with outputs recorded once from the Python reference
 # implementations (GOLDEN_FILE, written by scripts/make_selfcheck_golden.py and
 # pinned against them by tests/test_uci_selfcheck_golden.py).
@@ -98,8 +101,19 @@ ENCODER_FENS: tuple[str, ...] = (
     "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
     "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
     "8/2k5/3p4/p2P1p2/P2P1P2/8/3K4/8 b - - 4 40",
+    "r3k2r/8/8/8/8/8/8/R3K2R b Kq - 0 1",
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+    "8/8/4k3/8/2P5/4K3/8/8 w - - 99 120",
 )
-ENCODER_HISTORY_MOVES: tuple[str, ...] = ("e2e4", "e7e5", "g1f3", "b8c6")
+ENCODER_HISTORIES: tuple[tuple[str, ...], ...] = (
+    ("e2e4", "e7e5", "g1f3", "b8c6"),
+    # Back to the start position: the CURRENT position is a repetition (the
+    # step-0 repetition plane). Not one move further: an earlier history slot
+    # that repeats is marked by the Python reference but, by design, not by
+    # the production C encoder (`set_history_rep_fix`, default off; the nets
+    # are trained on the C planes), so such a slot would fail every engine.
+    ("g1f3", "g8f6", "f3g1", "f6g8"),
+)
 ENCODER_ATOL = 1e-6
 FEATURE_VERSIONS: tuple[str, ...] = ("v1", "v2_threats")
 GOLDEN_FILE = Path(__file__).with_name("selfcheck_golden.npz")
@@ -108,6 +122,7 @@ GOLDEN_FILE = Path(__file__).with_name("selfcheck_golden.npz")
 PERFT_CASES: tuple[tuple[str, int, int], ...] = (
     (ENCODER_FENS[0], 3, 8902),
     (ENCODER_FENS[1], 2, 2039),
+    (ENCODER_FENS[5], 2, 1486),  # perft position 5: promotions in the tree
 )
 
 # (fen, expected raw Syzygy WDL from the side to move). 3-man tables only, so
@@ -329,15 +344,16 @@ def uci_extension_problems() -> list[str]:
 
 def _encoder_positions() -> list[Position]:
     """The self-check positions, built by the engine's own `Position` (no
-    python-chess): ENCODER_FENS, then the start position after
-    ENCODER_HISTORY_MOVES (its history planes are part of the check)."""
+    python-chess): ENCODER_FENS, then the start position after each of
+    ENCODER_HISTORIES (history and repetition planes are part of the check)."""
     from chess_anti_engine.position import from_fen, startpos
 
     positions = [from_fen(fen) for fen in ENCODER_FENS]
-    with_history = startpos()
-    for uci in ENCODER_HISTORY_MOVES:
-        with_history.push(uci)
-    positions.append(with_history)
+    for moves in ENCODER_HISTORIES:
+        with_history = startpos()
+        for uci in moves:
+            with_history.push(uci)
+        positions.append(with_history)
     return positions
 
 
