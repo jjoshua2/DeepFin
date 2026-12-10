@@ -410,7 +410,7 @@ def test_ci_shards_the_cpu_suite_and_the_required_check_needs_every_shard() -> N
     # `test` is the required check: it always runs, and off the record-only path
     # anything but a successful matrix (failed, cancelled, skipped) fails it.
     test = ci["jobs"]["test"]
-    assert test["needs"] == ["classify", "test-shard"]
+    assert test["needs"] == ["classify", "test-shard", "match-no-chess"]
     assert test["if"] == "always()"
     gate = test["steps"][0]
     assert gate["if"] == "needs.classify.outputs.records_only != 'true'"
@@ -428,6 +428,14 @@ def test_ci_shards_the_cpu_suite_and_the_required_check_needs_every_shard() -> N
     assert "continue-on-error" not in download
     assert "continue-on-error" not in serial
     assert "continue-on-error" not in test
+    # The no-python-chess job counts too (#1901 review): anything but success
+    # off the record-only path fails the required check.
+    match = next(step for step in test["steps"] if step.get("name") == "Require the no-python-chess job to have passed")
+    assert match["if"] == gate["if"]
+    assert match["env"] == {"MATCH_RESULT": "${{ needs.match-no-chess.result }}"}
+    assert '[ "$MATCH_RESULT" = "success" ]' in match["run"].splitlines()
+    assert "continue-on-error" not in match
+    assert ci["jobs"]["match-no-chess"]["if"] == f"${{{{ !cancelled() && {gate['if']} }}}}"
 
 
 def _ci_shard_count() -> int:

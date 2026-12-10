@@ -148,7 +148,7 @@ jobs:
   # suite for a record-only pull request, otherwise the verdict of the shards.
   # A skipped, failed or cancelled shard matrix is a failure here.
   test:
-    needs: [classify, test-shard]
+    needs: [classify, test-shard, match-no-chess]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -177,6 +177,16 @@ jobs:
           n=$(cat shard-reports/*/cpu-serial.xml | grep -o '<testcase ' | wc -l)
           echo "serial-phase test cases across the shards: $n"
           [ "$n" -gt 0 ]
+      # The shipped match install (no python-chess) is a contract of its own:
+      # only the match-no-chess job can see a break of it (#1901 review), so
+      # its failure, cancellation or skip fails the required check too.
+      - name: Require the no-python-chess job to have passed
+        if: needs.classify.outputs.records_only != 'true'
+        env:
+          MATCH_RESULT: ${{ needs.match-no-chess.result }}
+        run: |
+          echo "match-no-chess result: $MATCH_RESULT"
+          [ "$MATCH_RESULT" = "success" ]
       - uses: actions/checkout@v4
         if: needs.classify.outputs.records_only == 'true'
       - uses: actions/setup-python@v5
@@ -296,8 +306,9 @@ jobs:
   # leg installs the match set alone (plus pytest), proves python-chess is
   # really absent, and runs the engine's no-python-chess tests: full UCI
   # sessions on all four search paths, the rarer commands, an unreachable root
-  # (refused visibly), refused Syzygy table files, and `deepfin --selfcheck`.
-  # Runs unless the change is record-only.
+  # (refused visibly), refused Syzygy table files, and `deepfin --selfcheck`
+  # with and without torch.compile. Runs unless the change is record-only;
+  # the required `test` check requires its success.
   match-no-chess:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.records_only != 'true' }}
