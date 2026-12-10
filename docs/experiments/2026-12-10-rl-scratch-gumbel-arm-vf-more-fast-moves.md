@@ -51,8 +51,10 @@ Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
 - VF runs after the after-extension-3 run has finished.
 - The driver refuses (exit 9) until VA55's interim cells and VA60's 800-pair cells on extension 3's read rungs exist
   and pass `anchor_rule.check` against the sealed `gen_0055` / `gen_0060` averages.
-- **If extension 4 is KILLED at VA55**, VA60 never exists. The readiness check then says so and VF does not run. The
-  coordinator decides.
+- **If extension 4 is KILLED at VA55**, VA60 never exists and VF does not run; the coordinator decides. On the real
+  path the readiness check fails first, naming the kill, so each driver attempt exits 3. The launch wrapper below
+  retries eight times, 10 min apart, and then stops. The driver's own refusal for missing control cells (exit 9) is the
+  second line of defence.
 - If the fork's VD is killed, VA still finishes 56–60 and plays VA60's cells, so VF can run.
 
 ## Yardstick (unchanged from the after-extension-3 run)
@@ -183,7 +185,7 @@ After each VF generation the driver fails the run INVALID (exit 12) unless all o
 
 | New file | Copied from | Lines (+ / −) | sha256 |
 |---|---|---|---|
-| `run_VF.sh` | `run_VAnext.sh` | +147 / −200 | `62892b223729d757105ed8dec244c920e13a26a027ea474aeb48dce0e1ec2411` |
+| `run_VF.sh` | `run_VAnext.sh` | +167 / −198 | `ab0ba44c5cc0b60a05c64dc9cb8abcd8735b169d1acd4c000a639286e5168d7a` |
 | `check_VF_ready.sh` (`REC_PR=1899`) | `check_VAnext_ready.sh` | +40 / −43 | `0ce9324fbd57c5647e8687c8771818e29da73409a1237821f6f5db871c11f79c` |
 | `va_vf_rule.py` | new; imports `va_next_rule.py` (unchanged) | 265 lines | `ad57ea80ecf06e788746c7a2640cacd5d0f283d2d46ee0a37cede73b8c39e443` |
 | `launch_scratch_VF.sh` | `launch_scratch_VD.sh` | +21 / −18 | `c1b6befdfa3d54cd5cc9b9c2756b78c8590b3f5cec6b1fddb1ea04132a6ddd2f` |
@@ -198,7 +200,9 @@ The readiness check also pins these unchanged files:
 - `blocks_rule.py` `52f2ba61…`
 
 The driver keeps the after-extension-3 driver's gate (`memory_ceiling`), retry, cell runner, cell check and resume
-units. Its exit codes are those of the after-extension-3 driver, plus one:
+units. Before the rule, it re-checks with `anchor_rule.check` every reused control cell on a fallback rung it reads:
+VA60's from the after-extension-3 run, and VA50's from extension 3 or that run. A failure is INVALID, exit 12. This
+was added after review: such cells can decide the word when a depth is read on the fallback. Its exit codes are those of the after-extension-3 driver, plus one:
 
 | Code | Meaning |
 |---|---|
@@ -210,14 +214,31 @@ units. Its exit codes are those of the after-extension-3 driver, plus one:
 | 12 | INVALID |
 | 13 | STOPPED at the collect-time check |
 
-**Launch.** Use a script outside the bank, started by its absolute path, that waits for the after-extension-3 run's
-finished line and for its PID to go. Then run the bounded wrapper:
+**Launch, after this PR merges.** Use a script file **outside the bank, started by its absolute path**, as for the
+after-extension-3 run. A relative path would resolve inside the bank after `cd` and count as a bank-script process.
+
+The script waits, at most 16 h, until the after-extension-3 run has either finished or been KILLED at VA55, and its PID
+has gone. It then runs the bounded rerun wrapper:
 
 ```bash
+#!/bin/bash
+# <a file outside the bank>, started BY ABSOLUTE PATH as: setsid nohup bash /abs/path/to/<that file> >> <bank>/launch_VF_driver.out 2>&1 < /dev/null &
+cd <the scratch Gumbel bank rl-scratch-gumbel-20261206> || exit 9
+w=0
+until grep -qE "VA next: (finished|KILLED: VA55)" arms.log && ! { p=$(cat arms_VAnext.pid 2>/dev/null) && [ -n "$p" ] && [ -d "/proc/$p" ]; }; do
+  [ $w -ge 960 ] && { echo "$(date -Is) VF launch: the after-extension-3 run did not end within 16 h; not started"; exit 3; }
+  sleep 60; w=$((w + 1))
+done
 for i in 1 2 3 4 5 6 7 8; do ./run_VF.sh; rc=$?; echo "$(date -Is) run_VF attempt $i rc=$rc"; case $rc in 1|3|8) sleep 600;; *) break;; esac; done
 ```
 
-Exit 13 ends the wrapper, so the coordinator decides.
+How the wrapper ends:
+
+- **Exit 13** (STOPPED at the collect-time check) ends the wrapper; the coordinator decides.
+- **Extension 4 KILLED at VA55:** every attempt fails readiness (exit 3). The wrapper stops after the eighth attempt,
+  about 80 min later, without starting VF.
+- **The after-extension-3 run stops short** of both lines, for example on an INVALID or a stage failure: the waiter
+  expires after 16 h without starting VF.
 
 ## Dry runs (CPU only; stub banks copied from the after-extension-3 stub banks; the real driver and rule file)
 
@@ -235,8 +256,9 @@ Exit 13 ends the wrapper, so the coordinator decides.
 |---|---|
 | Control from the fork | 40 control cells valid; `run_VF` built; VF51–60 valid with the cross-check; collect time 1.012, inside; interim CONTINUE; **HELPS**; direct, gap, both arms' 60 − 50, GPU hours, Elo per GPU-hour and the rows table reported |
 | Control from extension 4, VF55 far below VA55 | **KILLED**, 5 VF generations |
-| Control from the fork with VD killed, VF60 at 0.863 on e2050 | read on the fallback e2200; VA60's 8 fallback cells played by this run |
-| Extension 4 KILLED at VA55 (no VA60) | **REFUSED, exit 9**, naming the missing cells |
+| Control from the fork with VD killed, VF60 at 0.863 on e2050 | read on the fallback e2200; VA60's 8 fallback cells played by this run (0 reused cells to re-check) |
+| Control from the fork read on the fallback e2200 at 256 sims, VF60 at 0.863 on e2050 | read on e2200; **8 reused VA60 fallback cells re-checked and valid**, none replayed |
+| Extension 4 KILLED at VA55 (no VA60), **with stub readiness** (always READY) | **REFUSED, exit 9**, naming the missing cells. On the real path the real readiness check fails first (exit 3), as tested below |
 | Rerun after completion | no prepare, no cell replayed, direct blocks skipped |
 | Any dry-run override with the registered bank | **REFUSED, exit 9** |
 
@@ -245,8 +267,20 @@ Exit 13 ends the wrapper, so the coordinator decides.
 - **`full_prob` accepted but ignored** (realised share 0.246): VF51 INVALID, exit 12.
 - **Fast plies stored as value-only rows** (500 rows without a policy target): VF51 INVALID, exit 12.
 - **Collect time 450 s against VA's 357.7 s** (ratio 1.258): **STOPPED, exit 13**, before VF52.
+- **A corrupted reused VA60 fallback cell** (its recorded net sha256 overwritten): INVALID, exit 12, before the rule;
+  no `rule.json` is written. The previous driver, without the re-check, read HELPS on the same bank.
 - **The word logic** is the after-extension-3 rule file's. Its "either depth" mutant was caught there. On (+10, +60) /
   (−8, +40) VF reads NOT RESOLVED.
+
+**The real readiness check** (`check_VF_ready.sh`) was run on a stub bank:
+
+| Case | Result |
+|---|---|
+| Everything in place | READY |
+| No "VA next: finished" line | NOT READY |
+| Extension 4 KILLED at VA55 | NOT READY, naming the kill |
+| A live `arms_VAnext.pid` | NOT READY |
+| An edited `va_next_rule.py` | NOT READY |
 
 **Not dry-run:** the real `prepare_run_VF.sh` and `launch_scratch_VF.sh`. They are the VD files with the destination,
 the arm name and the two settings changed. The launcher refuses a VF loop unless SIMS is 100, FAST_SIMS 16, FULL_PROB
@@ -259,4 +293,11 @@ the arm name and the two settings changed. The launcher refuses a VF loop unless
 - **A time-separated control.** VF runs after VA51–60, not interleaved. The rungs are node-limited, so box drift
   touches timings, not readings.
 - **VF51's training window** includes VA50's rows, collected at the 0.25 share. VF52 onward is pure VF data.
+- **Different openings by construction.** Over ten generations VF draws 53,760 games from the opening cycle against
+  VA's 38,400. The two arms play different opening sets, and VF's walks further through the cycle. They are not
+  compared.
+- **A smaller training window.** The two-generation window holds about 0.70× VA's rows (about 119k against VA's
+  168k at generation 50).
+- **A shorter average.** The tail average spans about 230 updates per phase instead of about 330. VF's playing net
+  is an average over fewer optimizer steps.
 - **One trajectory and one seed per arm.** Only differences against the same rung are read.
