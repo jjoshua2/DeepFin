@@ -1306,8 +1306,10 @@ _FUZZED: dict[str, tuple[str, Callable[[Path, Path], Path], Callable[[Path, Path
     "commit": ("finished", lambda g, p: _commit(p / "shards"), None, lambda d: [(), *[(k,) for k in sorted(d)]],
                lambda g, p, real: collect_mod._proc_state(p)),
     "plan": ("killed", lambda g, p: g / collect_mod.PLAN, None,
-             lambda d: [(), ("settings",), ("settings", "draw_rule")],
-             lambda g, p, real: _resume_readers(g, lambda: _plan_consumers(g, real))),
+             lambda d: [(), ("settings",), ("settings", "draw_rule"), ("procs",), ("procs", 0), ("procs", 0, "proc"),
+                        ("procs", 0, "seed")],
+             lambda g, p, real: (_resume_readers(g, lambda: _plan_consumers(g, real)),
+                                 collect_mod._seed_mismatch(g, {}))),
     "resumes": ("killed", lambda g, p: p / collect_mod.RESUMES, lambda g, p: [{"attempt": 1, "kept_games": 1}],
                 lambda d: [(), (0,), (0, "kept_games")],
                 lambda g, p, real: _resume_readers(g, lambda: _seal_tally_of(json.loads(_done(
@@ -1513,3 +1515,125 @@ def test_every_historical_done_record_shape_is_kept(
     assert "WARNING" not in out
     _same_games(gen, plain)
     assert not list(gen.parent.glob("collect.discarded_*"))
+
+
+@pytest.mark.parametrize("field", ["games", "rows"])
+def test_a_kept_record_whose_counts_disagree_with_its_games_file_is_damage(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
+        field: str) -> None:
+    """A wrong value of the right kind (#1890's review, NOTE 1): ``games: 7`` made the seal fail "incomplete
+    generation" on every rerun; a wrong ``rows`` went silently into the manifest. Both are checked against
+    games.jsonl (covered by done.json's digest) before play: damage, moved aside whole and replayed -- the replay
+    plays the same games, each from its own stream."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    done_path = proc / collect_mod.PROC_DONE
+    done = json.loads(done_path.read_text())
+    done_path.write_text(json.dumps({**done, field: int(done[field]) + 1}))
+    capsys.readouterr()
+    stats = _resume_and_check(tmp_path, plain, capsys, "done.json", _inventory(proc))
+    assert stats["games"] == len(_games_of(tmp_path / "r" / "gen_0001" / "collect"))
+
+
+def test_a_kept_record_with_another_seed_is_refused_and_redo_collects_it_whole(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain: Path) -> None:
+    """A kept done.json whose seed is not the one the plan gives that process went silently into the manifest.
+    Its games may not be the plan's sample and the disk cannot say which side is wrong, so a replay (which would
+    silently change the sample) is not chosen: the resume refuses before play, nothing touched, and ``--redo``
+    moves the attempt aside whole and collects the generation."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    gen = proc.parent.parent
+    done_path = proc / collect_mod.PROC_DONE
+    done = json.loads(done_path.read_text())
+    done_path.write_text(json.dumps({**done, "seed": int(done["seed"]) + 1}))
+    before = _tree(gen)
+    with pytest.raises(collect_mod.CollectUnreplayable, match="records seed") as refused:
+        _collect(tmp_path, "r")
+    assert "done.json" in str(refused.value)
+    assert "nothing was moved or deleted" in str(refused.value)
+    assert _tree(gen) == before
+    stats, gen = _collect_with(tmp_path, "r", redo=True)
+    assert stats["games"] > 0
+    _same_games(gen, plain)
+    [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert moved["moved_to"].startswith("collect.damaged_")
+    assert "records seed" in moved["reason"]
+    assert _tree(gen.with_name(moved["moved_to"])) == before  # moved whole, byte for byte
+
+
+def test_a_kept_record_claiming_buffer_full_flushes_is_refused_at_the_seal_and_the_rerun_plays_fresh(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain: Path) -> None:
+    """``buffer_full_flushes`` has no evidence on disk to check it against, so a kept record's value is believed:
+    the seal's flush gate refuses and sets ``procs/`` aside (never deleted), and the rerun plays every process
+    fresh and seals -- a refusal once, not on every rerun."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    gen = proc.parent.parent
+    done_path = proc / collect_mod.PROC_DONE
+    done_path.write_text(json.dumps({**json.loads(done_path.read_text()), "buffer_full_flushes": 7}))
+    before = _inventory(proc)
+    with pytest.raises(RuntimeError, match="buffer-full"):
+        _collect(tmp_path, "r")
+    [refused] = sorted(gen.parent.glob("collect.refused_*"))
+    _assert_kept(before, gen.parent)
+    _, gen = _collect(tmp_path, "r")
+    _same_games(gen, plain)
+    moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert [m["moved_to"] for m in moved] == [refused.name]
+
+
+@pytest.mark.parametrize("tamper", ["healthy", "games", "rows"])
+def test_a_kept_process_with_a_resume_history_is_count_checked(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
+        tamper: str) -> None:
+    """A kept done.json WITH a resume history -- where ``games`` / ``rows`` combine the kept and the replayed
+    games -- is count-checked like any other (#1893's review: a mutant skipping the check for a resumed record
+    survived every suite). Healthy: kept. A wrong count: damage, moved aside whole, replayed, and the collect seals
+    with the uninterrupted collect's games."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    with monkeypatch.context() as mp:  # killed mid-play, then resumed and killed again after it finished
+        KILLS["flush_before_commit"](mp)
+        with pytest.raises(Killed):
+            _collect(tmp_path, "r")
+    with monkeypatch.context() as mp:
+        _kill_after_the_process_finished(mp)
+        with pytest.raises(Killed):
+            _collect(tmp_path, "r")
+    proc = tmp_path / "r" / "gen_0001" / "collect" / "procs" / "00"
+    done_path = proc / collect_mod.PROC_DONE
+    done = json.loads(done_path.read_text())
+    assert done["resumes"]  # a resumed process ...
+    assert int(done["resumes"][0]["kept_games"]) > 0  # ... that kept games
+    assert collect_mod._proc_state(proc)[0] == "finished"
+    if tamper != "healthy":
+        done_path.write_text(json.dumps({**done, tamper: int(done[tamper]) + 1}))
+        state, _, why = collect_mod._proc_state(proc)
+        assert state == "damaged"
+        assert why is not None
+        assert "done.json" in why
+    before = _inventory(proc)
+    capsys.readouterr()
+    _, gen = _collect(tmp_path, "r")
+    out = capsys.readouterr().out
+    _same_games(gen, plain)
+    if tamper == "healthy":
+        assert "keeping finished collect process(es) [0]" in out
+        assert not list(gen.parent.glob("collect.discarded_*"))
+    else:
+        assert "keeping finished collect process" not in out
+        assert len(list(gen.parent.glob("collect.discarded_*"))) == 1
+        _assert_kept(before, gen.parent)
+
+
+def test_a_kept_record_without_rows_is_damage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On purpose, an ABSENT ``rows`` is damage, not accepted: every done.json writer since #1671 writes it, so a
+    record without it is not one a healthy process wrote, and damage is the safe class (a replay plays the same
+    games). Accepting it would leave the record's rows unverified and recorded as whatever the seal guesses."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    done_path = proc / collect_mod.PROC_DONE
+    done = json.loads(done_path.read_text())
+    assert collect_mod._proc_state(proc)[0] == "finished"
+    done_path.write_text(json.dumps({k: v for k, v in done.items() if k != "rows"}))
+    state, _, why = collect_mod._proc_state(proc)
+    assert state == "damaged"
+    assert why is not None
+    assert "done.json" in why
+    assert "rows" in why

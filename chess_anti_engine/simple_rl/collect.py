@@ -1180,6 +1180,20 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
         _kept_record_check(done, int(proc_dir.name))
     except Exception as exc:
         return "damaged", None, _read_damage(exc, path, "does not hold what the seal reads")
+    # Its counts against what the directory holds (games.jsonl, which done.json's digest covers): a wrong value
+    # of the right kind made the seal fail "incomplete generation" on every rerun, or went silently into the
+    # manifest. Damage: the replay plays the same games (each draws from its own (seed, dole index) stream).
+    try:
+        held_rows = sum(int(_as(dict, json.loads(ln)).get("rows", 0)) for ln in lines)
+    except Exception as exc:
+        return "damaged", None, _read_damage(exc, proc_dir / GAMES, "has a line that does not parse")
+    try:
+        games, rows = int(done["games"]), int(done["rows"])
+    except Exception as exc:
+        return "damaged", None, _read_damage(exc, path, "does not parse")
+    if games != len(lines) or rows != held_rows:
+        return "damaged", None, (f"{path}: records {games} game(s) and {rows} row(s); "
+                                 f"{proc_dir / GAMES} holds {len(lines)} and {held_rows}")
     return "finished", done, None
 
 
@@ -1266,6 +1280,26 @@ def _unreplayable(gen_dir: Path,
             return (f"{_read_damage(exc, proc_dir / JOURNAL, 'does not parse')} (the games in flight at the kill "
                     f"cannot be replayed as they were played; removing {JOURNAL} makes a resume replay them from "
                     "their openings instead)")
+    return None
+
+
+def _seed_mismatch(gen_dir: Path, states: dict[Path, tuple[str, dict[str, Any] | None, str | None]]) -> str | None:
+    """A finished process whose done.json records another seed than its attempt's plan.json gives it, naming the
+    file, or None. (Against the attempt's OWN plan: a plan that differs from this collect's is the plan check's
+    business.) Its games may not be the plan's sample, and which side is wrong cannot be told from the disk: a
+    replay would silently change the sample, so it is refused like damage a resume cannot replay (``--redo``
+    collects the generation whole)."""
+    plan_path = gen_dir / PLAN
+    try:
+        plan = json.loads(plan_path.read_text()) if plan_path.is_file() else {}
+        seeds = {int(e["proc"]): int(e["seed"]) for e in _as(dict, plan).get("procs", [])}
+    except Exception as exc:
+        return _read_damage(exc, plan_path, "does not parse")
+    for proc_dir, (state, record, _) in sorted(states.items()):
+        p = int(proc_dir.name)
+        if state == "finished" and record is not None and p in seeds and int(record["seed"]) != seeds[p]:
+            return (f"{proc_dir / PROC_DONE}: records seed {record['seed']!r}, but {PLAN} gives collect process {p} "
+                    f"seed {seeds[p]}; its games may not be the plan's sample")
     return None
 
 
@@ -2217,7 +2251,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
     moved: dict[str, Any] | None = None
     states: dict[Path, tuple[str, dict[str, Any] | None, str | None]] = {}  # each process verified once
-    if gen_dir.exists() and (damage := _unreplayable(gen_dir, states)) is not None:
+    if gen_dir.exists() and (damage := _unreplayable(gen_dir, states) or _seed_mismatch(gen_dir, states)) is not None:
         if not redo:
             raise CollectUnreplayable(
                 f"generation {generation}: {damage}. A resume cannot replay past it; nothing was moved or deleted. "
