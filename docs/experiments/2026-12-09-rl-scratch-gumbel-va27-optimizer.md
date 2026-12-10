@@ -94,6 +94,17 @@ CUDA_VISIBLE_DEVICES= PYTHONPATH=. <the shared venv python> -B \
   "$bank/va27_optimizer_apparatus/va27_optimizer_rule.py" confirm "$bank/run_VA27_optimizer"
 ```
 
+**Power, stated before the run (added in review; no rule or file changed).** A paired difference
+on 400 opening pairs through one rung has a standard error of about 17 Elo (ladder 2). All four
+lower bounds above zero therefore needs a true advantage of roughly +50 Elo at both depths over
+both controls. For scale, VA30 − VA26, four further generations, read +52.8 and +38.8 through
+the same rungs. `HOLD VA` is the expected word; it shows that no recipe cleared that bar on one
+phase, not that the recipes are equal.
+
+**Reported only (pre-stated; decides nothing).** The fresh NAdamW finalist minus the existing
+VA27 average through each rung, from the same deciding cells: it measures what resetting the
+optimizer state at a lower rate does to this phase on its own.
+
 ## Apparatus and recovery
 
 | File | SHA-256 |
@@ -143,3 +154,10 @@ One frozen training seed and one phase. The rate grid compares complete recipes,
 the split optimizers' AdamW auxiliaries, weight decay and gradient clipping scope. The K15
 screen reported an 82 Elo swing under a shuffle change. This design holds the shuffle fixed.
 A result on the frozen phase still requires on-policy replication.
+
+Added in review: (1) the incumbent trained at base rate 1e-3 with optimizer state carried from
+generation 26, while every candidate restarts from a reset at 1e-4 or 3e-4, so a candidate
+differs from the incumbent in rate and state as well as in optimizer; the fresh NAdamW control
+shares the reset. (2) Each candidate's average includes its 25 warm-up updates. (3) The split
+finalist is the best of four recipes and the NAdamW finalist the best of two, so the screen
+favours the split side; the deciding cells are on disjoint openings.
