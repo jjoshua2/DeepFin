@@ -555,7 +555,7 @@ def _validate_per_game_streams(
     if float(game.selfplay_fraction) != 1.0:
         raise ValueError("per-game RNG streams need selfplay_fraction 1.0 (a curriculum game draws from the "
                          "shared stream)")
-    if game.doled_stockfish_half and not opening.opening_fen_selfplay_only:
+    if game.doled_stockfish_one_in and not opening.opening_fen_selfplay_only:
         raise ValueError("mixed doled mode requires the ordinary doled opening path")
     if fen_sf_refute_queue:
         raise ValueError("per-game RNG streams do not cover SF-refute openings")
@@ -1050,7 +1050,7 @@ class SelfplayState:
                 doled_game_indices=doled_game_indices,
             )
         resign_cfg = resign_config_from_game(game)
-        if game.doled_stockfish_half and (
+        if game.doled_stockfish_one_in and (
             game_rng_base is None or game_journal is not None or forced_prefixes
         ):
             raise ValueError("mixed doled mode requires per-game seeds and whole-game restart")
@@ -1247,8 +1247,9 @@ class SelfplayState:
             np.random.SeedSequence(int(self.game_rng_base), spawn_key=(index,)))
         col = _fenlist_net_color(self.opening_source_arr[i], self.boards[i], self.opening)
         self.net_color_arr[i] = (1 if index % 2 == 0 else 0) if col is None else col
-        if getattr(getattr(self, "game", None), "doled_stockfish_half", False):
-            self.selfplay_arr[i] = int(index % 4 < 2)
+        one_in = getattr(getattr(self, "game", None), "doled_stockfish_one_in", None)
+        if one_in is not None:
+            self.selfplay_arr[i] = int(index % (2 * one_in) < 2 * one_in - 2)
             self.net_color_arr[i] = int(index % 2 == 0)
         if self.resign is not None:
             self.resign.start_game(i, index)

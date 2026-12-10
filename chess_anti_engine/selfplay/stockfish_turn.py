@@ -592,7 +592,7 @@ def _eff_sf_nodes(
     label_floor = 0
     if for_move:
         move_nodes = int(getattr(state.game, "sf_move_nodes", 0) or 0)
-        if getattr(state.game, "doled_stockfish_half", False):
+        if getattr(state.game, "doled_stockfish_one_in", False):
             return move_nodes
         if move_nodes > 0:
             base_nodes = move_nodes
@@ -816,7 +816,7 @@ def submit_async_curriculum_move_queries(state: SelfplayState, idxs: list[int]) 
     pool = getattr(state, "curriculum_stockfish", None) or state.stockfish
     assert isinstance(pool, StockfishPool)
     fresh_kwargs: _FreshMoveKwargs = (
-        {"fresh": True} if getattr(getattr(state, "game", None), "doled_stockfish_half", False) else {}
+        {"fresh": True} if getattr(getattr(state, "game", None), "doled_stockfish_one_in", False) else {}
     )
     submitted = 0
     for idx in idxs:
@@ -1722,14 +1722,15 @@ def _push_curriculum_opponent_move(
     state: SelfplayState, idx: int,
     *, legal_indices: np.ndarray,
     cand_idxs: list[int], cand_scores: list[float], regret_limit: float,
+    bestmove_idx: int | None = None,
 ) -> int:
     """Pick a curriculum move, advance the board(s), and update the tree root.
 
     The Python fallback keeps state.boards in sync; the C-ply path replays
     move_idx_history and intentionally leaves those boards at the opening.
     """
-    mixed = bool(getattr(getattr(state, "game", None), "doled_stockfish_half", False))
-    opp_move_idx = _choose_curriculum_opponent_move(
+    mixed = bool(getattr(getattr(state, "game", None), "doled_stockfish_one_in", False))
+    opp_move_idx = bestmove_idx if bestmove_idx is not None else _choose_curriculum_opponent_move(
         rng=state.rng_for(idx) if mixed else state.rng,
         legal_indices=legal_indices,
         cand_indices=cand_idxs,
@@ -1826,8 +1827,9 @@ def _process_sf_results(
 
         a_idx = uci_to_policy_index(res.bestmove_uci, _turn)
         bestmove_illegal = a_idx < 0 or a_idx not in legal_set
+        one_in = getattr(state.game, "doled_stockfish_one_in", None)
         if bestmove_illegal:
-            if play_curriculum_moves and getattr(getattr(state, "game", None), "doled_stockfish_half", False):
+            if play_curriculum_moves and one_in is not None:
                 raise ValueError(f"mixed Stockfish returned illegal bestmove {res.bestmove_uci!r} in slot {idx}")
             a_idx = int(legal_indices[0])
 
@@ -1890,19 +1892,23 @@ def _process_sf_results(
             # SF-refute plies force full-strength best move (inf regret), not
             # PID-handicapped airbag play — that's the whole point of the channel.
             move_regret = float("inf") if in_refute else pid_regret_limit
+            play_bestmove = one_in is not None and move_regret == 0.0
             ply = int(state.cboards[idx].ply)
             played = _push_curriculum_opponent_move(
                 state, idx, legal_indices=legal_indices,
                 cand_idxs=cand_idxs, cand_scores=cand_scores,
                 regret_limit=move_regret,
+                bestmove_idx=a_idx if play_bestmove else None,
             )
-            if getattr(state.game, "doled_stockfish_half", False):
+            if one_in is not None:
                 rank, regret = _sf_played_move_diagnostics(played, cand_idxs, cand_scores) if usable_pvs else (None, None)
-                eligible = within_regret_candidates(
-                    cand_indices=cand_idxs, cand_scores=cand_scores, regret_limit=move_regret,
-                ) if usable_pvs else []
+                eligible = 0
+                if usable_pvs:
+                    eligible = int(a_idx in cand_idxs) if play_bestmove else len(within_regret_candidates(
+                        cand_indices=cand_idxs, cand_scores=cand_scores, regret_limit=move_regret,
+                    ))
                 state.sf_move_observations.setdefault(idx, []).append(StockfishMoveObservation(
-                    ply=ply, move=played, usable_pvs=usable_pvs, eligible_moves=len(eligible),
+                    ply=ply, move=played, usable_pvs=usable_pvs, eligible_moves=eligible,
                     bestmove_fallback=not usable_pvs, rank=rank, regret=regret,
                     requested_nodes=int(state.game.sf_move_nodes), searched_nodes=getattr(res, "nodes", None),
                 ))

@@ -377,6 +377,13 @@ def _step_lever(
             crash_ease_applied = abs(delta - old_delta) > 1e-12
 
         new_value = _clamp(value_before + delta, lever.min_value, lever.max_value)
+        # A step that lands on a bound can leave float residue (0.005 - 0.005
+        # steps give 5e-18, not 0.0). That is the bound: consumers test it by
+        # equality (zero regret plays the engine's best move) and the stage
+        # gate by <=, so residue would cost one observation at the wrong setting.
+        for bound in (lever.min_value, lever.max_value):
+            if abs(new_value - bound) <= 1e-12:
+                new_value = float(bound)
 
     lever.value = new_value
     return LeverStepDiagnostics(
