@@ -242,17 +242,17 @@ analysis's separate script.
 ## Apparatus and recovery
 
 All files are in the bank's `va27_optimizer_sweep2_apparatus/`, sealed by its `SHA256SUMS` (digest
-`SUMS_DIGEST`). The readiness check verifies the four Python files; the driver verifies the check; the driver's own
+`c95eadf3f8c7b7ab8c2392c2f4f7b1ba1e40e6c5691050fbb880e4eaaffbe7ce`). The readiness check verifies the four Python files; the driver verifies the check; the driver's own
 hash is here.
 
 | File | SHA-256 |
 |---|---|
-| `sweep2_spec.py` | `SPEC_SHA` |
-| `prepare_sweep2.py` | `PREP_SHA` |
-| `sweep2_fwd.py` | `FWD_SHA` |
-| `sweep2_rule.py` | `RULE_SHA` |
-| `check_VA27opt2_ready.sh` (`REC_PR=PR_NUMBER`) | `CHECK_SHA` |
-| `run_VA27opt2.sh` | `DRIVER_SHA` |
+| `sweep2_spec.py` | `7fc01026fa25d0b615a0e8580e434c1c6b184405d2d2c6222ea22f0c977c4444` |
+| `prepare_sweep2.py` | `9cc8afead65b69afe06744d7789549ec2d3be5562d2acca153a0ef2e658c7e0f` |
+| `sweep2_fwd.py` | `345f5cf1a2c3d9844f7dba26f2ca459bedd53aec44916324d4c97ec2ae193d4c` |
+| `sweep2_rule.py` | `446049479e59fdb00d8eb9ab00ffbb37724e5bd22b1630589ababb7f40cf5137` |
+| `check_VA27opt2_ready.sh` (`REC_PR=1891`) | `d740aff4b7926eb25aaadee72a1b6972b46897fa145d1a80b487d3f7aff37cc4` |
+| `run_VA27opt2.sh` | `3557a3ce40cdc246139d9a96559781ec628f12739e93fb1b21b10ce05b05ee8d` |
 
 **Stages.** The driver runs these in order, with STOP_ALL and the readiness check before every GPU stage, plus the
 production GPU gate: three idle samples 20 s apart, and the stage's own `require_gpu_idle`.
@@ -320,6 +320,7 @@ cd <the scratch Gumbel bank rl-scratch-gumbel-20261206> && setsid nohup bash -c 
 | G: the matched cell skipped non-finite gradients | invalid; Aurora's primary becomes the unmatched `aurora_6e-4`; `HOLD VA` |
 | H: one cell's value-head step ratio 1.0 | `INVALID`, exit 12 |
 | I: extension 2 still running | not ready, exit 3, no PID file or output written |
+| I2: a stub whose `run_VA` linked the live bank directory, while extension 2 was training | not ready, exit 3: the check saw extension 2's live `run_VA/launcher.pid` |
 | J: rerun after completion | nothing retrained, forward skipped, identical `report.json`; a tampered sealed checkpoint gives `INVALID`, exit 12 |
 | K: any dry-run override with the registered bank path | `REFUSED`, exit 9, before anything runs |
 
