@@ -1,6 +1,6 @@
-# 2026-12-10 RL — VA27 optimizer sweep 2: Muon and Aurora at movement-matched rates on VA27's frozen phase, decided by held-out policy loss
+# 2026-12-10 RL — VA27 optimizer sweep 2: Muon and Aurora at movement-matched rates on VA27's frozen phase, decided by held-out policy loss (registered; ran 2026-12-10; **READ: HOLD VA** — both movement-matched primaries resolved worse than fresh NAdamW 1e-3, which reproduces VA27)
 
-> **Registered 2026-12-10; not launched.** It runs after [VA extension 2](2026-12-09-rl-scratch-gumbel-va-extension-2.md)
+> **Registered 2026-12-10; ran 2026-12-10 04:25:30 → 04:50:11; verdict HOLD VA ([below](#verdict-2026-12-10-hold-va-by-the-registered-rule)).** It runs after [VA extension 2](2026-12-09-rl-scratch-gumbel-va-extension-2.md)
 > ends. The readiness check requires extension 2's finished or KILLED line and no live extension driver. Bank
 > `rl-scratch-gumbel-20261206`, apparatus `va27_optimizer_sweep2_apparatus/`, output `run_VA27_optimizer_sweep2/`.
 
@@ -368,3 +368,150 @@ comes from the banked real rows.
 - **Averages include the warm-up.** Each average includes its 25 warm-up updates.
 - **Movement is matched only if the realised distances land as predicted.** If no cell of a family lands within ±15 %
   of the control, that family is unread, not lost.
+
+## Verdict (2026-12-10): **HOLD VA** by the registered rule
+
+The sweep ran 2026-12-10 04:25:30 → 04:50:11 (driver attempt 1, rc 0). `report.json` reads `verdict: HOLD VA`,
+`advancing: null`. All eight cells were valid and movement-matched primaries existed for both families. Neither
+primary beat either control; each was **resolved worse** than both.
+
+### How the numbers here were checked
+
+Every held-out number below was recomputed from the per-row outputs in `run_VA27_optimizer_sweep2/heldout/` by my
+own script, with numpy only and none of the bank's code. The script uses a by-game bootstrap with the ratio estimator,
+10,000 resamples of the 190 held-out games, and seed `2026121011`, not the rule's seed.
+
+- **Means:** every mean agrees with the rule's lines to 4 decimals.
+- **Intervals:** every interval endpoint agrees within 0.0005. That is Monte Carlo noise between seeds.
+- **Weights:** distances and cosines were recomputed from the weights by a separate CPU script (float64, 271
+  unique-storage tensors; VA27 average's distance from VA26 raw is 32.255) and agree to 3 decimals.
+- **Value settings:** in every cell's manifest the value-head multiplier is 0.25, the realised step ratio is 0.250000
+  over 321 of 321 updates, and `realised_w_wdl` is 0.25.
+
+Intervals shown are the rule's (seed `2026120921`).
+
+### The rule's readings
+
+Averaged nets on the phase's 4,537 held-out rows (190 games). Distance is the fraction of VA27 average's distance from
+VA26 raw. Cos is the cosine with VA27 average's step.
+
+| Cell | Policy CE | Value NLL | Distance (predicted) | Cos | CE − VA27 | CE − control |
+|---|---|---|---|---|---|---|
+| VA27 average (incumbent) | 1.5932 | 0.6457 | 1.000 | 1.000 | — | — |
+| `nadamw_1e-3` (control) | 1.5937 | 0.6467 | 0.936 (0.916) | 0.882 | +0.0005 [−0.0019, +0.0030] | — |
+| `aurora_3e-4` | 1.6004 | 0.6480 | 0.773 (0.773) | 0.417 | +0.0072 [+0.0025, +0.0119] | +0.0066 [+0.0019, +0.0113] |
+| **`aurora_4e-4`** (primary, 1.111 × control) | 1.6021 | 0.6504 | 1.039 (1.010) | 0.406 | +0.0089 [+0.0041, +0.0139] | +0.0084 [+0.0032, +0.0136] |
+| `aurora_6e-4` | 1.6119 | 0.6563 | 1.603 (1.473) | 0.358 | +0.0187 [+0.0118, +0.0257] | +0.0182 [+0.0108, +0.0256] |
+| `aurora_1e-3` | 1.6686 | 0.6780 | 2.733 (2.369) | 0.259 | +0.0754 [+0.0618, +0.0894] | +0.0749 [+0.0613, +0.0887] |
+| `muon_4e-4` | 1.6047 | 0.6504 | 0.813 (0.801) | 0.495 | +0.0115 [+0.0066, +0.0166] | +0.0110 [+0.0058, +0.0162] |
+| **`muon_5e-4`** (primary, 1.092 × control) | 1.6102 | 0.6513 | 1.022 (0.984) | 0.476 | +0.0170 [+0.0112, +0.0229] | +0.0165 [+0.0104, +0.0227] |
+| `muon_1e-3` | 1.6597 | 0.6759 | 2.180 (1.865) | 0.324 | +0.0665 [+0.0547, +0.0787] | +0.0660 [+0.0540, +0.0782] |
+
+**The rule, clause by clause, for the two primary cells:**
+
+- `aurora_4e-4` is matched (1.111). Clause 2 fails, since its upper bound against VA27 is +0.0139, not below 0.
+  Clause 3 also fails (+0.0136). Clause 4 fails too: value NLL − VA27 is +0.0047 [−0.0004, +0.0107], and its upper
+  bound is just above the +0.010 margin.
+- `muon_5e-4` is matched (1.092). Clauses 2 and 3 fail (upper bounds +0.0229, +0.0227). Value NLL − VA27 is +0.0056
+  [−0.0008, +0.0144], so clause 4 fails as well.
+
+No primary advances, so the word is **HOLD VA**.
+
+### What the reading supports
+
+1. **The control reproduces VA27.** Fresh NAdamW at 1e-3 lands within 0.003 nats of VA27's average: +0.0005
+   [−0.0019, +0.0030] on CE and +0.0009 [−0.0055, +0.0063] on value NLL. So the held-out instrument and the retrain
+   path are sound, and resetting the optimizer state costs nothing measurable on this phase. The first comparison
+   found every recipe worse than VA27; that was the step-size confound it was suspected to be. Its NAdamW cells ran at
+   3e-4 and 1e-4 and moved 0.31 and 0.12 of VA27's distance.
+2. **At matched movement both matrix optimizers are resolved worse than NAdamW** on the averaged net's held-out
+   policy CE. Aurora is worse by +0.0084 [+0.0032, +0.0136] and Muon by +0.0165 [+0.0104, +0.0227]. At matched
+   distance Aurora is better than Muon: `aurora_4e-4 − muon_5e-4` = −0.0081 [−0.0112, −0.0049] (my bootstrap).
+3. **No tested Aurora or Muon rate beats NAdamW 1e-3.**
+   - Aurora's CE rises with rate at every step from 3e-4 upward (1.6004 → 1.6021 → 1.6119 → 1.6686).
+   - Its lowest cell, `aurora_3e-4` (distance 0.773), is still worse than the control by +0.0066 [+0.0019, +0.0113].
+   - The ordering 3e-4 < 4e-4 < 6e-4 < 1e-3 holds in 88 % of my bootstrap resamples. The 3e-4 / 4e-4 step is the
+     uncertain one: +0.0017.
+   - Muon's three cells rise with rate in 99.97 % of resamples.
+
+   The owner asked to test Aurora at the higher production value and at matched movement. **For this phase the answer
+   is no**: at matched movement it fits the held-out search targets worse than NAdamW, and higher rates are worse
+   still.
+4. **Reproducibility.** `aurora_3e-4` repeats the first comparison's recipe on the same phase, rows and seed. Its
+   averaged weights are bit-identical to the banked cell: sha256 `f60a297e…` in both runs, CE 1.6004 and distance
+   0.773.
+
+### Mechanism (reported only)
+
+- **The matrix optimizers travel a similar distance in a different direction.**
+  - NAdamW's step has cosine 0.882 with VA27's.
+  - Aurora's and Muon's matched cells sit at 0.406 and 0.476. All six matrix cells are between 0.26 and 0.50, and the
+    cosine falls as the rate rises (Aurora 0.417 → 0.259, Muon 0.495 → 0.324).
+  - On the raw nets the cosines are lower again: 0.740 for the control, 0.18 to 0.40 for the matrix cells.
+  - Matching distance did not match direction. The record's Limits already said this was possible.
+- **The power-law prediction under-called the high rates.**
+
+  | Cell | Predicted distance | Realised |
+  |---|---|---|
+  | `aurora_6e-4` | 1.473 | 1.603 |
+  | `aurora_1e-3` | 2.369 | 2.733 |
+  | `muon_1e-3` | 1.865 | 2.180 |
+  | the four cells near the control (3e-4, 4e-4, 5e-4) | | within 0.04 of prediction |
+
+  The control landed at 0.936 against a predicted 0.916. Both primaries were matched with room to spare: 1.111 and
+  1.092, inside the ±0.15 tolerance.
+- **The raw − average gap grows with rate**, so averaging matters more at high rates. Raw-net CE minus averaged-net
+  CE:
+
+  | Cell | Raw − average CE |
+  |---|---|
+  | VA27 | +0.048 |
+  | control | +0.058 |
+  | Aurora: 3e-4 / 4e-4 / 6e-4 / 1e-3 | +0.048 / +0.060 / +0.093 / +0.113 |
+  | Muon: 4e-4 / 5e-4 / 1e-3 | +0.058 / +0.064 / +0.109 |
+
+  Every gap is resolved above zero.
+- **Value NLL moves the same way as CE.** At the matched cells it is not resolved against VA27 (+0.0047 Aurora,
+  +0.0056 Muon; both intervals include 0). It is resolved worse at Aurora 6e-4 and 1e-3, and at Muon 4e-4 and 1e-3.
+  `muon_4e-4`'s lower bound is +0.0001.
+- **Training losses and gradient norms.** End-of-phase train policy loss is lowest for `aurora_3e-4` (1.5217). For
+  the control it is 1.5409, and it rises with rate to 1.7126 at `aurora_1e-3`. A lower train loss at 3e-4 together
+  with a worse held-out CE is the train / held-out gap, not a fit advantage. The AdamW-group gradient norm over
+  updates 126–321 is 0.94 to 1.19 for the matrix cells against 1.36 for the control, and the matrix-group norm rises
+  with rate (0.75 → 1.06). No cell skipped a non-finite gradient, and every loss was finite.
+
+### Run validity and GPU time
+
+- **Every stage verified.** Each train stage's `sweep2_rule.py verify` passed: settings equal VA27's apart from the
+  optimizer keys, plus the value settings and the output digests above. All 18 held-out forwards (raw and average for
+  nine nets) are finite. VA27's forward matches its train manifest to 3e-8.
+- **One gate refusal, recovered.** At 04:34:50, `aurora_6e-4`'s own GPU gate refused (rc 8, retry 1/20).
+  - The cell's `train.log` records the reason. The gate could not read the file descriptors of pid 676822, whose
+    command line was empty (`Permission denied` on its `/proc/<pid>/fd`). So it refused because that process's GPU
+    use could not be checked, not because it saw GPU memory in use.
+  - **The holder's identity was not recorded.**
+  - On the retry the gate saw 3,645 MiB used against a 4,608 MiB ceiling, at most 2 % utilisation, and no GPU job,
+    and the cell trained (done 04:37:52).
+  - No cell was rerun and no reading came from a retried partial.
+- **GPU time: 0.41 h wall** (24.7 min) against the registered estimate of 26–31 min ("allow 40"), including the
+  refusal's retry.
+
+### Limits (stated plainly)
+
+- One phase, from VA26's state, on VA27's frozen data. One seed per cell.
+- The matrix LR was fixed at 20 × base and never varied. A lower matrix multiplier at the NAdamW-matched base rate,
+  which would give the matrix tensors a smaller share of the movement, is untested.
+- Weight decay, momentum and the other optimizer hyperparameters were left at the pin's values.
+- Every cell used VA's value settings (head multiplier 0.25, WDL weight 0.25; verified in every manifest).
+- **A held-out loss is not playing strength.** The registered consequence of an ADVANCE would have been an on-policy
+  fork with matches. No cell qualified, so none runs.
+
+### Consequence (as registered)
+
+**VA's optimizer stays: NAdamW 1e-3 with carried state. No fork is registered.** The question raised by
+[#1880](https://github.com/jjoshua2/DeepFin/pull/1880) and the first comparison's verdict
+([#1885](https://github.com/jjoshua2/DeepFin/pull/1885)), and registered here as
+[#1891](https://github.com/jjoshua2/DeepFin/pull/1891), is closed for this phase.
+
+**Recompute files:** the recompute scripts and their logs are banked in `analysis_va27opt_sweep2_verdict_20261210/`
+(`SHA256SUMS` sha256 `800058911b1d88eb27e1388e4f709f249274cb3cd02be308201729d21af89491`).
