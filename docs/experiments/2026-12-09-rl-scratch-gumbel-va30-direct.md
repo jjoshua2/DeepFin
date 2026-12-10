@@ -301,7 +301,11 @@ means of about +16 and +76. The direct mean of the two depths is +23.9.
   interval reaches 0.71. On VA21 → VA26, self-play overstated the outside gain about threefold (0.35).
 - The two both-depth ratio intervals, [0.16, 0.58] and [0.71, 6.25], do not overlap. So the conversion between
   self-play Elo and outside Elo differs between the two stretches. No test between them was registered; they are
-  read side by side.
+  read side by side. The two stretches share VA26's ladder cells on pairs [0, 400), with opposite signs, so the
+  intervals are not independent. A joint resample of all three nets' ladder pairs still separates them. The
+  difference of the both-depth gaps is +77.3; its interval is [+37.9, +117.0] or [+33.2, +115.7] on two 2,000-resample
+  seeds, against the reviewer's [+38, +118]. This is a check, not a registered reading; it is banked in
+  `analysis_va30direct_joint_20261209/` (`SHA256SUMS` digest `5214383a…`).
 - This rests on one trajectory and 400 outside pairs for VA26 → VA30. It does not say which stretch is typical.
 - It supports deciding the next extension through Stockfish (VA extension 2, registered in PR 1886) rather than by a
   self-play reading converted at a fixed ratio.
@@ -309,5 +313,5 @@ means of about +16 and +76. The direct mean of the two depths is +23.9.
 **A note on step sums.** The loop's four step matches for generations 27–30 sum to −4.35. The registration wrote −4.2,
 from rounded steps: +9.56, −13.03, −15.65, +14.77. The direct match of the same four generations at 100 sims reads
 +13.5 [−8.9, +36.0], and the outside reading +52.8. A sum of four 400-game step matches on one set of 200 opening
-pairs carries at least four times one match's variance (about ±61 at 95 %, as the registration stated). It could not
+pairs carries at least four times one match's variance (about ±66 at 95 %, the half-width of the registration's [−70, +61]). It could not
 reliably tell a +50 stretch from a flat one, and step sums should not be read as a stretch's gain.
