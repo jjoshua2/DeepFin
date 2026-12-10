@@ -183,11 +183,11 @@ After each VF generation the driver fails the run INVALID (exit 12) unless all o
 
 | New file | Copied from | Lines (+ / −) | sha256 |
 |---|---|---|---|
-| `run_VF.sh` | `run_VAnext.sh` | +147 / −200 | `DRIVER_SHA` |
-| `check_VF_ready.sh` (`REC_PR=PR_NUMBER`) | `check_VAnext_ready.sh` | +40 / −43 | `CHECK_SHA` |
-| `va_vf_rule.py` | new; imports `va_next_rule.py` (unchanged) | 265 lines | `RULE_SHA` |
-| `launch_scratch_VF.sh` | `launch_scratch_VD.sh` | +21 / −18 | `LVF_SHA` |
-| `prepare_run_VF.sh` | `prepare_run_VD.sh` | +20 / −20 | `PREP_SHA` |
+| `run_VF.sh` | `run_VAnext.sh` | +147 / −200 | `62892b223729d757105ed8dec244c920e13a26a027ea474aeb48dce0e1ec2411` |
+| `check_VF_ready.sh` (`REC_PR=1899`) | `check_VAnext_ready.sh` | +40 / −43 | `0ce9324fbd57c5647e8687c8771818e29da73409a1237821f6f5db871c11f79c` |
+| `va_vf_rule.py` | new; imports `va_next_rule.py` (unchanged) | 265 lines | `ad57ea80ecf06e788746c7a2640cacd5d0f283d2d46ee0a37cede73b8c39e443` |
+| `launch_scratch_VF.sh` | `launch_scratch_VD.sh` | +21 / −18 | `c1b6befdfa3d54cd5cc9b9c2756b78c8590b3f5cec6b1fddb1ea04132a6ddd2f` |
+| `prepare_run_VF.sh` | `prepare_run_VD.sh` | +20 / −20 | `a6c280687d8cebd98e763b8284342ff861db928bf79c2fb08134838e50aa7011` |
 
 The readiness check also pins these unchanged files:
 
