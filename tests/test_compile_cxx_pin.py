@@ -91,8 +91,9 @@ def test_a_system_compiler_measured_too_new_is_not_chosen_as_a_fallback(
     chosen, why = cc.choose_cxx({"PATH": str(bin_dir)}, loaded=10)
     assert chosen is None
     assert "CXX left unset" in why
-    assert f"rejected {bin_dir / 'g++'} (GCC 15.3.0, libstdc++ to unknown), {system} (GCC 11.4.0, " \
-        "libstdc++ to GLIBCXX_3.4.30)" in why
+    expected = (f"rejected {bin_dir / 'g++'} (GCC 15.3.0, libstdc++ to unknown), "
+                f"{system} (GCC 11.4.0, libstdc++ to GLIBCXX_3.4.30)")
+    assert expected in why
 
 
 def test_an_unreadable_loaded_libstdcxx_leaves_cxx_unset(
