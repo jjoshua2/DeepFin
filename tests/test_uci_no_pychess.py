@@ -13,10 +13,10 @@ production pair, by hand), ``ucinewgame``, ``position``, ``go nodes``,
 ``searchmoves``, ``movetime``, ``ponder`` / ``ponderhit``, ``infinite`` /
 ``stop`` and ``searchconfig``, on each of the four search paths.
 
-What still imports python-chess, by design: an unreachable (tolerated) root's
-cross-check (refused when python-chess is missing, tested below),
-``--selfcheck``, and the name of a refused table file in the SyzygyPath load
-report (``tb_root._why_dropped``).
+What still imports python-chess, by design: engine start, once, for an
+unreachable (tolerated) root's cross-check (refused when python-chess is
+missing, tested below), and ``--selfcheck``. A refused table file is named
+without it (``utils.syzygy_names``; tests/test_uci_tb_dropped_names.py).
 """
 from __future__ import annotations
 
@@ -331,7 +331,7 @@ def test_python_chess_is_imported_at_engine_start_never_on_a_go(ckpt: Path, tmp_
         assert _legal(_TOLERATED_FEN, ["b2b3"], twin.bestmove()), "\n".join(twin.transcript)
     finally:
         rc = twin.close()
-    assert [r[0] for r in _import_records(resolved)] == ["chess", "chess.syzygy"], resolved
+    assert [r[0] for r in _import_records(resolved)] == ["chess"], resolved
     after = twin.refused()
     assert after.startswith(resolved), after
     # python-chess pulls in its own submodules on first import; none of them
@@ -434,15 +434,16 @@ def test_a_dropped_table_file_without_python_chess_makes_no_second_import(
     ckpt: Path, tmp_path: Path,
 ) -> None:
     """The SyzygyPath load names each table file the C prober dropped
-    (`tb_root._why_dropped`), with python-chess's table-name helpers when it
-    is installed. Without it the refusal cached at start-up answers: the file
-    is still reported and the tables stay off, and no second import is tried
-    (Python does not cache a failed import; each try re-scans sys.path)."""
+    (`tb_root._why_dropped`, by `utils.syzygy_names`): without python-chess
+    the file is still named and the tables stay off, and no import is tried
+    after start-up's one (Python does not cache a failed import; each try
+    re-scans sys.path). The name cases: tests/test_uci_tb_dropped_names.py."""
     tables = tmp_path / "tables"
     tables.mkdir()
     for f in FIXTURE_TABLES.iterdir():
         (tables / f.name).symlink_to(f)
     (tables / "junk.rtbw").write_bytes(b"")
+    (tables / "junk.rtbz").write_bytes(b"")  # an orphan DTZ: left the tables on (#1889 delta review)
     twin = _Twin(ckpt, tmp_path, [])
     try:
         for line in ["uci", "isready"]:
@@ -451,7 +452,8 @@ def test_a_dropped_table_file_without_python_chess_makes_no_second_import(
         twin.send(f"setoption name SyzygyPath value {tables}")
         twin.send("isready")
         lines = twin.until("readyok")
-        assert any("junk.rtbw" in ln for ln in lines), "\n".join(twin.transcript)
+        for stray in ("junk.rtbw (not a Syzygy table name)", "junk.rtbz (not a Syzygy table name)"):
+            assert any(stray in ln for ln in lines), "\n".join(twin.transcript)
         twin.send("position startpos")
         twin.send("go nodes 16")
         assert _legal(chess.STARTING_FEN, [], twin.bestmove())

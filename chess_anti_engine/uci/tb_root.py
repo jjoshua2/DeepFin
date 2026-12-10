@@ -39,9 +39,9 @@ root among them -- gets the ``try_tb_root_move`` move and result.
 
 Every reader takes the engine's `Position` (#1831 slice 8): its C move
 generator and its claim rules decide the moves and the claims, and Fathom is
-handed its FEN. python-chess is not used to answer a root; ``chess.syzygy``'s
-table-NAME helpers ``is_tablename``/``normalize_tablename`` only explain a
-refused file in ``_why_dropped`` (nothing is opened or probed). The search's leaf and root-eval
+handed its FEN. python-chess is not used at all: a refused file is explained
+in ``_why_dropped`` by ``utils.syzygy_names`` (python-chess's table-NAME
+rules, re-stated; nothing is opened or probed). The search's leaf and root-eval
 WDL overrides use the same table set through ``uci/tb_leaf.py``.
 
 Fathom's table set is one per process (``_tb_ext`` is a singleton). This module
@@ -66,7 +66,6 @@ from dataclasses import dataclass
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.position import Position
-from chess_anti_engine.uci import pychess_oracle
 from chess_anti_engine.tablebase import (
     _plain_dtz_key,
     _rule50_dtz_key,
@@ -74,6 +73,7 @@ from chess_anti_engine.tablebase import (
     rule50_leaf_status,
 )
 from chess_anti_engine.tb import _tb_ext
+from chess_anti_engine.utils import syzygy_names
 
 _log = logging.getLogger(__name__)
 
@@ -195,23 +195,21 @@ _INCOMPLETE_SHOWN = 20
 def _why_dropped(full: str) -> tuple[str, str]:
     """(category, reason) for a table file the C prober did not register.
 
-    python-chess's table-name helpers name a stray file, when python-chess is
-    installed (`pychess_oracle`: resolved once, at SyzygyPath load or already
-    by `Engine.__init__` -- never on a move's clock). Without it a stray file
-    is still reported, by its size, just not named as stray."""
-    pychess_oracle.resolve()
-    syzygy = pychess_oracle.syzygy_oracle()
-
+    The name is judged by `utils.syzygy_names` (python-chess's rules,
+    re-stated), so a stray, mirrored or lower-case name is named as such --
+    and its report is the same -- whether or not python-chess is installed
+    (#1889 delta review: without it an orphan stray ``.rtbz`` left the
+    tables on)."""
     name = os.path.basename(full)
     stem = name.rsplit(".", 1)[0]
     if os.path.islink(full) and not os.path.exists(full):
         return "stray", f"{full} (broken symlink -> {os.readlink(full)})"
-    if not isinstance(syzygy, str) and not syzygy.is_tablename(stem):
+    if not syzygy_names.is_tablename(stem):
         try:
-            canonical = syzygy.normalize_tablename(stem)
-        except (ValueError, KeyError, IndexError):
+            canonical = syzygy_names.normalize_tablename(stem)
+        except ValueError:
             canonical = None
-        if canonical and canonical != stem and syzygy.is_tablename(canonical):
+        if canonical and canonical != stem and syzygy_names.is_tablename(canonical):
             return "stray", f"{full} (mirrored name; the table is {canonical}{name[len(stem):]})"
         return "stray", f"{full} (not a Syzygy table name)"
     try:
@@ -265,8 +263,10 @@ def validate_loaded(
                 ext == "rtbz" and stem in loaded_wdl and stem not in loaded_dtz):
             dropped += paths
         elif ext == "rtbz" and stem not in loaded_wdl:
-            # A DTZ file with no WDL partner: Fathom never opens it. A stray
-            # name or a broken link is still the operator's to fix.
+            # A DTZ file with no WDL partner: Fathom never opens it, so the
+            # loaded set is the same as without it, and a VALID name is left
+            # alone (a table whose WDL is absent is simply not in the set). A
+            # stray name or a broken link is still the operator's to fix.
             dropped += [p for p in paths if _why_dropped(p)[0] == "stray"]
     by_kind: dict[str, list[str]] = {}
     for full in dropped:
