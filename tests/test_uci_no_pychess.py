@@ -39,17 +39,21 @@ from tests._child_env import gpu_free_env
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE_TABLES = REPO / "tests" / "fixtures" / "syzygy_3man"
 
-# Refuses every python-chess import in the child, after writing where it came
-# from to $NOCHESS_LOG (one record per attempt).
+# Records every python-chess import attempt in the child to $NOCHESS_LOG (one
+# record per attempt: the module, the thread, the stack), then refuses it --
+# or, with NOCHESS_ALLOW=1, lets it go ahead (python-chess installed).
 _REFUSE = textwrap.dedent('''
-    import importlib.abc, os, sys, traceback
+    import importlib.abc, os, sys, threading, traceback
     _LOG = os.environ["NOCHESS_LOG"]
+    _ALLOW = os.environ.get("NOCHESS_ALLOW") == "1"
     class _RefuseChess(importlib.abc.MetaPathFinder):
         def find_spec(self, name, path, target=None):
             if name == "chess" or name.startswith("chess."):
                 with open(_LOG, "a") as fh:
-                    fh.write("== import " + name + "\\n" + "".join(traceback.format_stack()[:-1]))
-                raise ImportError("no-chess twin: " + name + " imported on the engine path")
+                    fh.write("== import " + name + " thread=" + threading.current_thread().name
+                             + "\\n" + "".join(traceback.format_stack()[:-1]))
+                if not _ALLOW:
+                    raise ImportError("no-chess twin: " + name + " imported on the engine path")
             return None
     sys.meta_path.insert(0, _RefuseChess())
 ''')
@@ -73,10 +77,12 @@ _PATHS: dict[str, tuple[list[str], list[str]]] = {
 _TOLERATED_FEN = "4k3/8/8/8/8/P7/PPPPPPPP/QQQQKQQQ w - - 0 1"
 
 
-def _child_env(log: Path) -> dict[str, str]:
+def _child_env(log: Path, *, allow: bool = False) -> dict[str, str]:
     """The child's variables; every launch site wraps them in `gpu_free_env`
-    itself, where tests/test_child_env_guard.py can see it."""
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONUNBUFFERED="1", NOCHESS_LOG=str(log))
+    itself, where tests/test_child_env_guard.py can see it. ``allow``: the
+    hook records python-chess imports but lets them go ahead."""
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONUNBUFFERED="1", NOCHESS_LOG=str(log),
+               NOCHESS_ALLOW="1" if allow else "0")
     env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
     return env
 
@@ -103,7 +109,7 @@ def ckpt(tmp_path_factory: pytest.TempPathFactory) -> Path:
 class _Twin:
     """The engine in a subprocess that refuses every python-chess import."""
 
-    def __init__(self, ckpt: Path, tmp_path: Path, flags: list[str]) -> None:
+    def __init__(self, ckpt: Path, tmp_path: Path, flags: list[str], *, allow: bool = False) -> None:
         self.log = tmp_path / "refused_imports.log"
         driver = tmp_path / "driver.py"
         driver.write_text(_ENGINE_DRIVER)
@@ -111,7 +117,7 @@ class _Twin:
             [sys.executable, "-u", str(driver), "--checkpoint", str(ckpt), "--no-compile",
              "--chunk-sims", "64", *flags],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, cwd=str(tmp_path), env=gpu_free_env(_child_env(self.log)), bufsize=1,
+            text=True, cwd=str(tmp_path), env=gpu_free_env(_child_env(self.log, allow=allow)), bufsize=1,
         )
         self.reader = LineReader(self.proc)
         self.transcript: list[str] = []
@@ -140,6 +146,34 @@ class _Twin:
                 self.proc.kill()
                 self.proc.wait(timeout=10)
         return self.proc.returncode
+
+
+def _import_records(log: str) -> list[tuple[str, str, str]]:
+    """(module, thread, stack) per recorded python-chess import attempt."""
+    out = []
+    for block in log.split("== import ")[1:]:
+        head, _, stack = block.partition("\n")
+        module, _, thread = head.partition(" thread=")
+        out.append((module, thread, stack))
+    return out
+
+
+def _assert_only_the_off_clock_resolution(log: str) -> None:
+    """The engine's one python-chess import attempt is `pychess_oracle.resolve`
+    from `Engine.__init__`, on the build thread: before `ready_at`, so before
+    any `go`'s clock can start (`__main__._clock_origin`). Nothing else -- no
+    command handler, no search -- attempts it, refused or not."""
+    records = _import_records(log)
+    assert [r[0] for r in records] == ["chess"], log
+    _, thread, stack = records[0]
+    assert thread == "deepfin-build", log
+    assert "pychess_oracle.py" in stack, log
+    assert "in resolve" in stack, log
+    assert "uci/engine.py" in stack, log
+    assert "in __init__" in stack, log
+    # (The build thread runs no command; these name the handlers anyway.)
+    for on_a_command in ("in dispatch", "in _handle_", "_validate_position", "_movegen_disagreement"):
+        assert on_a_command not in stack, (on_a_command, log)
 
 
 def _legal(fen: str, moves: list[str], answer: str) -> bool:
@@ -197,7 +231,7 @@ def test_an_engine_session_imports_no_python_chess(ckpt: Path, tmp_path: Path, p
         twin.until("readyok")
     finally:
         rc = twin.close()
-    assert twin.refused() == "", twin.refused()
+    _assert_only_the_off_clock_resolution(twin.refused())
     assert rc == 0, "\n".join(twin.transcript)
 
 
@@ -236,17 +270,20 @@ def test_the_rarer_commands_import_no_python_chess(ckpt: Path, tmp_path: Path) -
         twin.until("readyok")
     finally:
         rc = twin.close()
-    assert twin.refused() == "", twin.refused()
+    _assert_only_the_off_clock_resolution(twin.refused())
     assert rc == 0, "\n".join(twin.transcript)
 
 
 def test_a_tolerated_root_without_python_chess_is_refused_visibly(
     ckpt: Path, tmp_path: Path,
 ) -> None:
-    """The one engine-path import left: the cross-check of an unreachable
-    root. Without python-chess the root is refused, with that reason -- never
-    admitted unchecked -- and the engine carries on. Also the twin's positive
-    control: the refusal hook does fire, and records where."""
+    """The one python-chess use left on a command: the cross-check of an
+    unreachable root. Without python-chess the root is refused, with that
+    reason -- never admitted unchecked -- and the engine carries on. The
+    refusal came from the start-up resolution: the `position` itself made no
+    further attempt (#1889 review: a failed import is not cached by Python and
+    re-scans sys.path, on the next go's clock). Also the twin's positive
+    control: the hook does fire, and records where."""
     twin = _Twin(ckpt, tmp_path, [])
     try:
         twin.send("uci")
@@ -265,9 +302,45 @@ def test_a_tolerated_root_without_python_chess_is_refused_visibly(
         assert _legal(chess.STARTING_FEN, ["e2e4"], twin.bestmove())
     finally:
         rc = twin.close()
-    refused = twin.refused()
-    assert refused.count("== import chess\n") == 1, refused
-    assert "_validate_position" in refused, refused
+    _assert_only_the_off_clock_resolution(twin.refused())
+    assert rc == 0, "\n".join(twin.transcript)
+
+
+def test_python_chess_is_imported_at_engine_start_never_on_a_go(ckpt: Path, tmp_path: Path) -> None:
+    """#1889 review MAJOR: with python-chess installed, the first unreachable
+    root of a process imported it while `position` was handled, so the `go`
+    sent straight after waited ~30 ms behind it and was charged for it ("go
+    waited 31 ms behind earlier commands", the fresh root-eval fallback timed
+    out, the next gos were rejected). The import must happen once, at engine
+    construction -- on the build thread, before `readyok` -- and the root is
+    then admitted with no further import."""
+    twin = _Twin(ckpt, tmp_path, [], allow=True)
+    try:
+        twin.send("uci")
+        twin.until("uciok")
+        twin.send("isready")
+        twin.until("readyok")
+        resolved = twin.refused()  # before any position: the import is already done
+        twin.send(f"position fen {_TOLERATED_FEN}")
+        twin.send("go nodes 16")
+        lines = twin.until("bestmove")
+        assert _legal(_TOLERATED_FEN, [], lines[-1].split()[1]), "\n".join(twin.transcript)
+        assert not [ln for ln in lines if "rejected" in ln], "\n".join(twin.transcript)
+        twin.send(f"position fen {_TOLERATED_FEN} moves b2b3")
+        twin.send("go nodes 16")
+        assert _legal(_TOLERATED_FEN, ["b2b3"], twin.bestmove()), "\n".join(twin.transcript)
+    finally:
+        rc = twin.close()
+    assert [r[0] for r in _import_records(resolved)] == ["chess", "chess.syzygy"], resolved
+    after = twin.refused()
+    assert after.startswith(resolved), after
+    # python-chess pulls in its own submodules on first import; none of them
+    # came after `readyok` (`chess` itself is in sys.modules by then).
+    assert after == resolved, after[len(resolved):]
+    _, thread, stack = _import_records(resolved)[0]
+    assert thread == "deepfin-build", resolved
+    assert "pychess_oracle.py" in stack, resolved
+    assert "uci/engine.py" in stack, resolved
     assert rc == 0, "\n".join(twin.transcript)
 
 
@@ -338,3 +411,51 @@ def test_the_startup_gate_encodes_the_start_board_python_chess_built() -> None:
     assert now.shape == then.shape
     assert np.array_equal(now, then)
     assert now[112:].any()
+
+
+@pytest.mark.parametrize(("right", "bit"), [("K", 1), ("Q", 2), ("k", 4), ("q", 8)])
+def test_the_oracle_reads_each_castling_right_into_the_c_board_bit(right: str, bit: int) -> None:
+    """`engine._py_board_state` (the unreachable-root cross-check's reading of
+    python-chess) maps each castling right to the C board's bit (K Q k q =
+    1 2 4 8). A swapped corner in `_CASTLING_BITS` would make the cross-check
+    refuse every tolerated root holding that right -- or, if the C side were
+    swapped the same way, admit a wrong one."""
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+    from chess_anti_engine.uci.engine import _c_board_state, _movegen_disagreement, _py_board_state
+
+    board = chess.Board(f"r3k2r/8/8/8/8/8/8/R3K2R w {right} - 0 1")
+    assert board.castling_xfen() == right
+    assert _py_board_state(board)[9] == bit
+    assert _c_board_state(CBoard.from_board(board))[9] == bit
+    assert _movegen_disagreement(board) is None
+
+
+def test_a_dropped_table_file_without_python_chess_makes_no_second_import(
+    ckpt: Path, tmp_path: Path,
+) -> None:
+    """The SyzygyPath load names each table file the C prober dropped
+    (`tb_root._why_dropped`), with python-chess's table-name helpers when it
+    is installed. Without it the refusal cached at start-up answers: the file
+    is still reported and the tables stay off, and no second import is tried
+    (Python does not cache a failed import; each try re-scans sys.path)."""
+    tables = tmp_path / "tables"
+    tables.mkdir()
+    for f in FIXTURE_TABLES.iterdir():
+        (tables / f.name).symlink_to(f)
+    (tables / "junk.rtbw").write_bytes(b"")
+    twin = _Twin(ckpt, tmp_path, [])
+    try:
+        for line in ["uci", "isready"]:
+            twin.send(line)
+        twin.until("readyok")
+        twin.send(f"setoption name SyzygyPath value {tables}")
+        twin.send("isready")
+        lines = twin.until("readyok")
+        assert any("junk.rtbw" in ln for ln in lines), "\n".join(twin.transcript)
+        twin.send("position startpos")
+        twin.send("go nodes 16")
+        assert _legal(chess.STARTING_FEN, [], twin.bestmove())
+    finally:
+        rc = twin.close()
+    _assert_only_the_off_clock_resolution(twin.refused())
+    assert rc == 0, "\n".join(twin.transcript)
