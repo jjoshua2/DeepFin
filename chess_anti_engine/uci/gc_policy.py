@@ -12,12 +12,22 @@ called by `__main__`'s build thread after the search-path warmup, before
   permanent generation, which no later collection walks;
 - `gc.disable()`: no automatic collection of any generation from then on;
 - `collect_off_clock` at `isready` with the worker free -- the one command a
-  GUI must wait out (`readyok`) before it may start a clock. Not at
+  GUI must wait out (`readyok`) before it may start a clock. An `isready`
+  that arrives while the last search's thread is still winding down after
+  its bestmove skips it; a game boundary's (`ucinewgame` waits for that
+  thread) runs it. Steady play makes no cyclic garbage (none found after
+  5,000 gos on any path), so a skipped one costs nothing. Not at
   `ucinewgame`: a GUI may send `position` + `go` straight after it, and that
   go would wait behind the collection and be charged for it.
 
-Only the engine process installs this; an in-process `Engine` (the tests)
-leaves the collector alone, and `collect_off_clock` is then a no-op.
+Only a process started AS the engine (`__main__.main` with ``exit_process``:
+``deepfin``, ``python -m chess_anti_engine.uci``) installs this. It leaves
+through `__main__.leave_process`, never finalizing, so the frozen heap is
+never torn down. A program that runs the entry in its own interpreter and gets
+control back (`scripts/closed_actor_uci.py`, tests), and an `Engine` built
+in-process, keep their collector as it was; `collect_off_clock` is then a
+no-op. (Frozen there, that interpreter's own finalization would never reach
+the start-up heap: a finalizer made before the freeze would not run.)
 """
 from __future__ import annotations
 
@@ -40,10 +50,6 @@ def settle_after_startup() -> None:
         gc.freeze()
         gc.disable()
         _settled = True
-
-
-def is_settled() -> bool:
-    return _settled
 
 
 def collect_off_clock() -> tuple[int, float] | None:

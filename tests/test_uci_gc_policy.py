@@ -1,9 +1,11 @@
 """The engine process never runs a cyclic collection on a move's clock
 (`uci/gc_policy.py`, #1892 review).
 
-A real engine process (`uci/cli.py`) with a driver that records, to a log,
-every collection (gc.callbacks: phase, generation, objects collected) and the
-span of every `go` and `isready` handler. Each `go` handler first makes 3000
+A real engine process -- started AS the engine, ``python -m
+chess_anti_engine.uci``, the only kind that installs the policy -- with a
+`sitecustomize` that records, to a log, every collection (gc.callbacks:
+phase, generation, objects collected) and the span of every `go` and
+`isready` handler. Each `go` handler first makes 3000
 garbage cycles -- four times the generation-0 threshold -- so a collector left
 on its own WOULD collect inside the go.
 """
@@ -24,8 +26,8 @@ from tests._child_env import gpu_free_env
 
 REPO = Path(__file__).resolve().parents[1]
 
-_DRIVER = textwrap.dedent('''
-    import gc, json, os, sys, threading, time
+_OBSERVER = textwrap.dedent('''
+    import gc, json, os, threading, time
     _LOG = open(os.environ["GC_LOG"], "a", buffering=1)
 
     def _note(**kw):
@@ -63,10 +65,6 @@ _DRIVER = textwrap.dedent('''
 
     _engine.Engine._handle_go = _handle_go
     _engine.Engine._handle_isready = _handle_isready
-
-    from chess_anti_engine.uci.cli import main
-    sys.argv = ["deepfin", *sys.argv[1:]]
-    raise SystemExit(main())
 ''')
 
 _GOS = 40
@@ -91,13 +89,14 @@ def ckpt(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def test_no_collection_runs_on_a_go_and_isready_reclaims_the_garbage(ckpt: Path, tmp_path: Path) -> None:
     log = tmp_path / "gc.log"
-    driver = tmp_path / "driver.py"
-    driver.write_text(_DRIVER)
+    observer = tmp_path / "observer"
+    observer.mkdir()
+    (observer / "sitecustomize.py").write_text(_OBSERVER)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONUNBUFFERED="1", GC_LOG=str(log))
-    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join([str(observer), str(REPO), env.get("PYTHONPATH", "")])
     proc = subprocess.Popen(
-        [sys.executable, "-u", str(driver), "--checkpoint", str(ckpt), "--no-compile",
-         "--chunk-sims", "64"],
+        [sys.executable, "-u", "-m", "chess_anti_engine.uci", "--checkpoint", str(ckpt),
+         "--no-compile", "--chunk-sims", "64"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, cwd=str(tmp_path), env=gpu_free_env(env), bufsize=1,
     )
@@ -111,6 +110,11 @@ def test_no_collection_runs_on_a_go_and_isready_reclaims_the_garbage(ckpt: Path,
             send_line(proc, "position startpos" + (" moves e2e4" if i % 2 else ""))
             send_line(proc, "go nodes 8" if i % 2 else "go movetime 30")
             transcript += reader.read_until("bestmove", timeout_s=60)
+        # A game boundary, as a GUI sends it: `ucinewgame` waits for the last
+        # search's thread, so the `isready` after it finds the worker free and
+        # collects. (An isready that arrives while that thread is still winding
+        # down after its bestmove skips the collection; the next free one does it.)
+        send_line(proc, "ucinewgame")
         send_line(proc, "isready")
         last = reader.read_until("readyok", timeout_s=60)
         transcript += last
@@ -123,20 +127,28 @@ def test_no_collection_runs_on_a_go_and_isready_reclaims_the_garbage(ckpt: Path,
     text = "\n".join(transcript)
     events = [json.loads(ln) for ln in log.read_text().splitlines()]
     first_go = next(i for i, e in enumerate(events) if e["ev"] == "go_enter")
-    session = events[first_go:]
+    last_exit = max(i for i, e in enumerate(events) if e["ev"] == "isready_exit")
+    session = events[first_go:last_exit + 1]  # (quit's teardown is not a go's clock)
     goes = [e for e in session if e["ev"] == "go_enter"]
     assert len(goes) == _GOS, text
-    # No collection of any generation from the first go to the last isready.
-    final_isready = max(i for i, e in enumerate(session) if e["ev"] == "isready_enter")
-    on_the_clock = [e for e in session[:final_isready] if e["ev"].startswith("gc_")]
+    # No collection of any generation outside an isready, from the first go on.
+    inside = False
+    on_the_clock = []
+    for e in session:
+        if e["ev"] == "isready_enter":
+            inside = True
+        elif e["ev"] == "isready_exit":
+            inside = False
+        elif e["ev"].startswith("gc_") and not inside:
+            on_the_clock.append(e)
     assert on_the_clock == [], on_the_clock[:4]
     # Settled before the first go: automatic collection off, start-up heap frozen.
     assert all(not e["enabled"] for e in goes), goes[:2]
     assert all(e["frozen"] > 0 for e in goes), goes[:2]
-    # That isready collected the garbage every go made, before readyok.
-    window = session[final_isready:]
-    end = next(i for i, e in enumerate(window) if e["ev"] == "isready_exit")
-    stops = [e for e in window[:end] if e["ev"] == "gc_stop"]
-    assert [e["gen"] for e in stops] == [2], window[:end + 1]
-    assert stops[0]["collected"] >= 3000 * _GOS, stops
+    # The game-boundary isready ran one full collection, which reclaimed the
+    # garbage every go made, before readyok.
+    stops = [e for e in session if e["ev"] == "gc_stop"]
+    assert stops, session[-6:]
+    assert [e["gen"] for e in stops] == [2], stops
+    assert sum(e["collected"] for e in stops) >= 3000 * _GOS, stops
     assert any("info string gc: isready collected" in ln for ln in last), text
