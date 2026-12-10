@@ -1,4 +1,4 @@
-# 2026-12-10 RL — VA27 optimizer sweep 2: Muon and Aurora at movement-matched rates on VA27's frozen phase, decided by held-out policy loss (registered; ran 2026-12-10; **READ: HOLD VA** — both movement-matched primaries resolved worse than fresh NAdamW 1e-3, which reproduces VA27)
+# 2026-12-10 RL — VA27 optimizer sweep 2: Muon and Aurora at movement-matched rates on VA27's frozen phase, decided by held-out policy loss (registered; ran 2026-12-10; **READ: HOLD VA** — both movement-matched primaries resolved worse than fresh NAdamW 1e-3, whose held-out CE is not resolved different from VA27's)
 
 > **Registered 2026-12-10; ran 2026-12-10 04:25:30 → 04:50:11; verdict HOLD VA ([below](#verdict-2026-12-10-hold-va-by-the-registered-rule)).** It runs after [VA extension 2](2026-12-09-rl-scratch-gumbel-va-extension-2.md)
 > ends. The readiness check requires extension 2's finished or KILLED line and no live extension driver. Bank
@@ -419,19 +419,38 @@ No primary advances, so the word is **HOLD VA**.
 
 ### What the reading supports
 
-1. **The control reproduces VA27.** Fresh NAdamW at 1e-3 lands within 0.003 nats of VA27's average: +0.0005
-   [−0.0019, +0.0030] on CE and +0.0009 [−0.0055, +0.0063] on value NLL. So the held-out instrument and the retrain
-   path are sound, and resetting the optimizer state costs nothing measurable on this phase. The first comparison
-   found every recipe worse than VA27; that was the step-size confound it was suspected to be. Its NAdamW cells ran at
-   3e-4 and 1e-4 and moved 0.31 and 0.12 of VA27's distance.
+1. **The control's held-out losses are not resolved different from VA27's.** No equivalence margin was registered,
+   so this is a bound, not equivalence.
+   - **Policy CE:** fresh NAdamW at 1e-3 reads +0.0005 [−0.0019, +0.0030] against VA27's average. A difference larger
+     than about 0.003 nats is excluded at 95 %.
+   - **Value NLL:** +0.0009 [−0.0055, +0.0063]. Here the bound is about 0.006, not 0.003.
+   - **What agrees is the losses, not the net.** The control's weights sit at 0.936 of VA27's distance from VA26 raw,
+     with cosine 0.882.
+   - **What it shows.** The held-out instrument and the retrain path are sound, and resetting the optimizer state
+     costs no measurable policy CE on this phase.
+   - **The first comparison, re-read.** It found every recipe worse than VA27. **For its NAdamW cells** that was the
+     step-size confound: they ran at 3e-4 and 1e-4 and moved 0.31 and 0.12 of VA27's distance, while the fresh
+     control at 0.94 is not resolved worse. For Aurora and Muon, step size was not the whole story: they stay worse at
+     matched movement (point 2).
 2. **At matched movement both matrix optimizers are resolved worse than NAdamW** on the averaged net's held-out
    policy CE. Aurora is worse by +0.0084 [+0.0032, +0.0136] and Muon by +0.0165 [+0.0104, +0.0227]. At matched
    distance Aurora is better than Muon: `aurora_4e-4 − muon_5e-4` = −0.0081 [−0.0112, −0.0049] (my bootstrap).
+
+   **The extra movement does not explain the gap.** The primaries moved 11 % and 9 % further than the control, but
+   each family is also worse than the control on the near side:
+
+   | Cell | Distance ÷ control's | CE − control |
+   |---|---|---|
+   | `aurora_3e-4` | 0.826 | +0.0066 [+0.0019, +0.0113] |
+   | `aurora_4e-4` | 1.111 | +0.0084 [+0.0032, +0.0136] |
+   | `muon_4e-4` | 0.869 | +0.0110 [+0.0058, +0.0162] |
+   | `muon_5e-4` | 1.092 | +0.0165 [+0.0104, +0.0227] |
 3. **No tested Aurora or Muon rate beats NAdamW 1e-3.**
-   - Aurora's CE rises with rate at every step from 3e-4 upward (1.6004 → 1.6021 → 1.6119 → 1.6686).
+   - Aurora's CE point estimates rise with rate at every step from 3e-4 upward (1.6004 → 1.6021 → 1.6119 →
+     1.6686). The first step is not resolved; the later two are.
    - Its lowest cell, `aurora_3e-4` (distance 0.773), is still worse than the control by +0.0066 [+0.0019, +0.0113].
    - The ordering 3e-4 < 4e-4 < 6e-4 < 1e-3 holds in 88 % of my bootstrap resamples. The 3e-4 / 4e-4 step is the
-     uncertain one: +0.0017.
+     uncertain one: +0.0017 (the review's bootstrap: +0.0018 [−0.0011, +0.0047]).
    - Muon's three cells rise with rate in 99.97 % of resamples.
 
    The owner asked to test Aurora at the higher production value and at matched movement. **For this phase the answer
@@ -439,7 +458,8 @@ No primary advances, so the word is **HOLD VA**.
    still.
 4. **Reproducibility.** `aurora_3e-4` repeats the first comparison's recipe on the same phase, rows and seed. Its
    averaged weights are bit-identical to the banked cell: sha256 `f60a297e…` in both runs, CE 1.6004 and distance
-   0.773.
+   0.773. This shows that the retrain is deterministic: the same recipe, rows and seed give the same weights. It says
+   nothing about seed-to-seed variation, which this sweep never measured (one seed per cell; see Limits).
 
 ### Mechanism (reported only)
 
