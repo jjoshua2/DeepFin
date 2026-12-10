@@ -35,6 +35,7 @@ import numpy as np
 import pytest
 import torch
 
+from chess_anti_engine.position import Position
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.model import ModelConfig, build_model
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
@@ -275,14 +276,14 @@ def test_tb_root_shortcut_reports_the_board_mate() -> None:
     from chess_anti_engine.uci.search import _try_tb_root_bestmove
 
     class _LossTable:
-        def root_move(self, board: chess.Board, *, allowed: object = None,
-                      ) -> tuple[chess.Move, int]:
-            del board, allowed
-            return chess.Move.from_uci("h8g8"), -2
+        def root_move(self, root: Position, *, allowed: object = None,
+                      ) -> tuple[str, int]:
+            del root, allowed
+            return "h8g8", -2
 
-    board = chess.Board(FORCED_INTO_MATE)
+    root = _as_position(chess.Board(FORCED_INTO_MATE))
     result = _try_tb_root_bestmove(
-        board, _as_position(board), _LossTable(), include_ponder=False,  # pyright: ignore[reportArgumentType]
+        root.copy(), root, _LossTable(), include_ponder=False,  # pyright: ignore[reportArgumentType]
     )
     assert result is not None
     assert result.bestmove_uci == "h8g8"

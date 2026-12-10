@@ -45,6 +45,7 @@ from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.lc0 import LC0_FULL, encode_lc0_full
 from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.position import Position, Status
+from tests.position_as_board import board_of
 
 # encode_full plane 103 is the current-position repetition plane on the
 # production C path — the plane the training input actually carries.
@@ -1031,7 +1032,7 @@ def test_handle_position_actually_applies_the_king_guard(
         assert "'~' is not a piece letter" in out, f"{label}: {out!r}"
     else:
         assert "king" in out, f"{label}: message does not name the condition: {out!r}"
-    assert engine._board == chess.Board(), label
+    assert board_of(engine._position) == chess.Board(), label
     assert engine._position.fen() == chess.STARTING_FEN, label
     assert engine._position_error is not None, label
 
@@ -1057,7 +1058,7 @@ def test_handle_position_rejects_a_status_invalid_fen(capsys) -> None:
 
     out = capsys.readouterr().out
     assert "is not a legal position: opposite check" in out, out
-    assert engine._board == chess.Board()
+    assert board_of(engine._position) == chess.Board()
 
 
 def test_handle_position_still_accepts_an_ordinary_legal_fen(capsys) -> None:
@@ -1076,7 +1077,7 @@ def test_handle_position_still_accepts_an_ordinary_legal_fen(capsys) -> None:
 
     out = capsys.readouterr().out
     assert "rejected" not in out, out
-    assert engine._board == chess.Board(fen)
+    assert board_of(engine._position) == chess.Board(fen)
     assert engine._position_error is None
 
 
@@ -1155,7 +1156,7 @@ def test_move_loop_truncates_before_a_king_capture_reaches_the_board(capsys) -> 
         f"this cause and would also fire on an ordinary bad move: {out!r}"
     )
 
-    stored = engine._board
+    stored = board_of(engine._position)
     assert unsearchable_king_reason(stored) is None, (
         f"a board the C and Python halves disagree about reached self._board, "
         f"which _handle_go passes to search verbatim: {stored.fen()}"
@@ -1207,7 +1208,7 @@ def test_move_loop_guard_does_not_disturb_an_ordinary_game(capsys) -> None:
     expected = chess.Board()
     for uci in moves:
         expected.push(chess.Move.from_uci(uci))
-    assert engine._board == expected
+    assert board_of(engine._position) == expected
     assert len(engine._pending_moves) == 4
 
 
@@ -1225,9 +1226,9 @@ def test_rejection_path_changes_no_position_or_tree_state() -> None:
     engine = Engine(worker=worker)
     engine._handle_position(CmdPosition(fen=None, moves=("e2e4",)))
     engine._applied_fen = None
-    engine._applied_moves = (chess.Move.from_uci("e2e4"),)
+    engine._applied_moves = ("e2e4",)
     snapshot = (
-        engine._board.copy(), engine._pending_fen, list(engine._pending_moves),
+        board_of(engine._position).copy(), engine._pending_fen, list(engine._pending_moves),
         engine._applied_fen, engine._applied_moves, engine._force_tree_reset,
     )
     worker.reset_mock()
@@ -1235,7 +1236,7 @@ def test_rejection_path_changes_no_position_or_tree_state() -> None:
     engine._handle_position(CmdPosition(fen="4k3/8/8/8/8/8/8/8 w - - 0 1", moves=()))
 
     assert (
-        engine._board, engine._pending_fen, engine._pending_moves,
+        board_of(engine._position), engine._pending_fen, engine._pending_moves,
         engine._applied_fen, engine._applied_moves, engine._force_tree_reset,
     ) == snapshot
     assert engine._position_error is not None
@@ -1418,4 +1419,4 @@ def test_move_loop_REJECTS_rather_than_skipping_the_offending_move(capsys) -> No
         "the loop skipped the offending move and kept going -- the engine is "
         "now searching a position the caller never sent"
     )
-    assert engine._board == chess.Board()  # the previous position, untouched
+    assert board_of(engine._position) == chess.Board()  # the previous position, untouched

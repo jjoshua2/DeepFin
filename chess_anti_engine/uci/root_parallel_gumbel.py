@@ -92,9 +92,8 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import chess
 import numpy as np
 
 from chess_anti_engine.async_safety import drain_failed_receipts, ensure_usable, note_cleanup, submit_async
@@ -126,6 +125,9 @@ from chess_anti_engine.uci import stall_clock
 from chess_anti_engine.uci import wedge
 from chess_anti_engine.uci.protocol import uci_debug_enabled
 from chess_anti_engine.uci.startup_progress import StartupContext, startup_context
+
+if TYPE_CHECKING:
+    import chess  # `prepare_root`'s annotation only: tools and tests may hand a board
 
 _log = logging.getLogger(__name__)
 

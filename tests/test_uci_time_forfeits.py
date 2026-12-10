@@ -28,7 +28,7 @@ import chess
 import pytest
 
 import chess_anti_engine.uci.engine as engine_module
-from chess_anti_engine.moves import index_to_move
+from chess_anti_engine.moves import index_to_move, move_to_index
 from chess_anti_engine.uci import search as search_module
 from chess_anti_engine.uci.engine import Engine, EngineOptions, _on_short_lived_thread
 from chess_anti_engine.uci.protocol import GoArgs, parse_command
@@ -735,7 +735,7 @@ def _tree_worker(board: chess.Board, tree: _FakeTree) -> Any:
 
 
 def _idx(board: chess.Board, uci: str) -> int:
-    return int(search_module.move_to_index(chess.Move.from_uci(uci), board))
+    return int(move_to_index(chess.Move.from_uci(uci), board))
 
 
 def test_the_tree_answer_needs_its_own_root_enough_visits_and_breaks_ties_by_q() -> None:

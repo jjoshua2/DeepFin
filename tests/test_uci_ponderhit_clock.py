@@ -11,8 +11,6 @@ from __future__ import annotations
 import threading
 from unittest.mock import MagicMock
 
-import chess
-
 from chess_anti_engine.position import startpos
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import CmdGo, GoArgs
@@ -35,15 +33,14 @@ def _make_engine() -> Engine:
 
 
 def _set_line(engine: Engine, moves: list[str]) -> None:
-    """The state `position startpos moves ...` leaves: the parsed moves, the
-    python-chess projection and the engine's root `Position` -- which
-    `_handle_go` reads the ponder and real boards from (#1831 slice 4)."""
+    """The state `position startpos moves ...` leaves: the parsed moves (UCI)
+    and the engine's root `Position` -- which `_handle_go` reads the ponder
+    and real boards from (#1831 slice 4; no python-chess projection since
+    slice 8)."""
     engine._pending_fen = None
-    engine._pending_moves = [chess.Move.from_uci(m) for m in moves]
-    engine._board = chess.Board()
+    engine._pending_moves = list(moves)
     position = startpos()
     for m in moves:
-        engine._board.push_uci(m)
         position.push(m)
     engine._position = position
 

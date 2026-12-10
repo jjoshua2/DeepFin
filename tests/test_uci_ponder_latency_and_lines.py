@@ -146,7 +146,7 @@ def test_a_ponder_phase_caps_its_chunks_at_the_real_moves_deadline_and_clock_sha
 
 def test_a_ponder_phase_ranks_the_predicted_reply_first_in_its_info() -> None:
     engine, worker = _engine_with_recording_worker()
-    engine._popped_ponder_move = chess.Move.from_uci("e7e5")
+    engine._popped_ponder_move = "e7e5"
     engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, root=from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"))
     assert worker.run.call_args.kwargs["info_lead_move"] == "e7e5"
     engine._run_one_phase(SearchLimits(deadline_ms=500), is_ponder=False, root=startpos())

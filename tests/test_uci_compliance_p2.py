@@ -791,10 +791,10 @@ def test_a_rejected_position_keeps_the_previous_one_and_go_answers_0000(label: s
     engine = Engine(worker)
     try:
         engine.dispatch(parse_command("position startpos moves d2d4"))
-        previous = engine._board.copy()
+        previous = board_of(engine._position).copy()
         engine.dispatch(parse_command(_BAD_POSITIONS[label]))
         assert "info string position: rejected (" in out.text(), label
-        assert engine._board == previous, label
+        assert board_of(engine._position) == previous, label
         _go(engine, "go nodes 64")
         assert out.bestmoves() == ["0000"], label
         assert "go refused: the last position command was rejected" in out.text()
@@ -827,7 +827,7 @@ def test_a_short_fen_is_still_padded_not_rejected(out) -> None:
     try:
         engine.dispatch(parse_command("position fen 4k3/8/8/8/8/8/4R3/3K4 b - -"))
         assert "rejected" not in out.text()
-        assert engine._board == chess.Board("4k3/8/8/8/8/8/4R3/3K4 b - - 0 1")
+        assert board_of(engine._position) == chess.Board("4k3/8/8/8/8/8/4R3/3K4 b - - 0 1")
     finally:
         engine.close()
 
@@ -962,7 +962,7 @@ def test_a_superseded_ponder_search_never_reads_the_worker_tree(out, monkeypatch
     try:
         board = chess.Board()
         board.push_uci("e2e4")
-        engine._popped_ponder_move = chess.Move.from_uci("e7e5")
+        engine._popped_ponder_move = "e7e5"
         stale = SearchResult("b7b5", "a2a3", 8, ("b7b5", "a2a3"), 0)
         monkeypatch.setattr(engine, "_run_one_phase", lambda *a, **k: stale)
         misses: list[object] = []
@@ -982,7 +982,7 @@ def test_a_superseded_ponder_search_never_reads_the_worker_tree(out, monkeypatch
         worker.child_bestmove.assert_not_called()
         assert out.bestmoves() == []
         # Control: the same call at the current generation does take the path.
-        engine._popped_ponder_move = chess.Move.from_uci("e7e5")
+        engine._popped_ponder_move = "e7e5"
         engine._run_search(limits, engine._search_gen, root=_as_position(board), ponder_release=release,
                            cancel_event=release)
         assert len(misses) == 1
@@ -1087,14 +1087,14 @@ def test_stale_castling_rights_are_normalised_everywhere(label: str, out) -> Non
         text = out.text()
         assert "rejected" not in text, text
         assert "info string position: normalised castling rights KQkq -> " in text
-        assert engine._board.castling_rights == rights
-        assert engine._board.status() == chess.STATUS_VALID
+        assert board_of(engine._position).castling_rights == rights
+        assert board_of(engine._position).status() == chess.STATUS_VALID
         assert engine._pending_fen is not None
         assert chess.Board(engine._pending_fen).castling_rights == rights
         _go(engine, "go nodes 64")
         (searched,) = _searched_boards(worker)
         assert searched.castling_rights == rights
-        assert searched.move_stack == engine._board.move_stack
+        assert searched.move_stack == board_of(engine._position).move_stack
         assert searched.root().castling_rights == chess.Board(engine._pending_fen).castling_rights
         c_bits = int(_searched_roots(worker)[0].cboard().castling)  # the searched native board
         assert c_bits == int(CBoard.from_board(searched).castling)
@@ -1104,7 +1104,7 @@ def test_stale_castling_rights_are_normalised_everywhere(label: str, out) -> Non
         )
         assert c_bits == want
         (move,) = out.bestmoves()
-        assert chess.Move.from_uci(move) in engine._board.legal_moves
+        assert chess.Move.from_uci(move) in board_of(engine._position).legal_moves
     finally:
         engine.close()
 
@@ -1171,20 +1171,20 @@ def test_an_unreachable_ep_square_with_its_pushed_pawn_is_kept_everywhere(
     try:
         engine.dispatch(parse_command(f"position fen {fen}"))
         assert f"kept en-passant square {chess.square_name(square)}" in out.text()
-        assert engine._board.ep_square == square
+        assert board_of(engine._position).ep_square == square
         assert engine._pending_fen is not None
         assert chess.Board(engine._pending_fen).ep_square == square
-        assert CBoard.from_board(engine._board).ep_square == square
-        _c_matches_python_after_every_move(engine._board)
+        assert CBoard.from_board(board_of(engine._position)).ep_square == square
+        _c_matches_python_after_every_move(board_of(engine._position))
         engine.dispatch(parse_command(f"position fen {fen} moves {capture}"))
         assert "rejected" not in out.text()
-        assert engine._board.piece_at(square) is not None
-        _c_matches_python_after_every_move(engine._board)
+        assert board_of(engine._position).piece_at(square) is not None
+        _c_matches_python_after_every_move(board_of(engine._position))
         _go(engine, "go nodes 64")
         searched = _searched_boards(worker)[-1]
         assert searched.move_stack == [chess.Move.from_uci(capture)]
         (move,) = out.bestmoves()
-        assert chess.Move.from_uci(move) in engine._board.legal_moves
+        assert chess.Move.from_uci(move) in board_of(engine._position).legal_moves
     finally:
         engine.close()
 
@@ -1195,12 +1195,12 @@ def test_an_ep_square_without_its_pushed_pawn_is_dropped_never_rejected(fen: str
     assert isinstance(cmd, CmdPosition)
     result = Engine._validated_position(cmd)
     assert not isinstance(result, str), result
-    board, _moves, root_fen, notes = result
-    assert board.ep_square is None
+    position, _moves, root_fen, notes = result
+    assert position.ep_square is None
     assert root_fen is not None
     assert chess.Board(root_fen).ep_square is None
     assert any(n.startswith("normalised en-passant square") for n in notes), notes
-    _c_matches_python_after_every_move(board)
+    _c_matches_python_after_every_move(board_of(position))
 
 
 @pytest.mark.parametrize("fen", _DROPPED_EP[:8])
@@ -1220,7 +1220,7 @@ def test_an_impossible_en_passant_square_is_dropped(out) -> None:
         engine.dispatch(parse_command(
             "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e6 0 1"))
         assert "normalised en-passant square e6 is impossible -> none" in out.text()
-        assert engine._board.ep_square is None
+        assert board_of(engine._position).ep_square is None
         assert engine._pending_fen is not None
         assert chess.Board(engine._pending_fen).ep_square is None
         _go(engine, "go nodes 64")
@@ -1251,9 +1251,9 @@ def test_a_valid_position_is_taken_exactly_as_sent(fen: str, out) -> None:
         assert "rejected" not in out.text()
         assert engine._pending_fen is cmd.fen
         parsed = chess.Board(cmd.fen)
-        assert engine._board == parsed
-        assert engine._board.castling_rights == parsed.castling_rights
-        assert engine._board.ep_square == parsed.ep_square
+        assert board_of(engine._position) == parsed
+        assert board_of(engine._position).castling_rights == parsed.castling_rights
+        assert board_of(engine._position).ep_square == parsed.ep_square
     finally:
         engine.close()
 
