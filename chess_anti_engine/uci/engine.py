@@ -570,11 +570,6 @@ _KING_TAKES_ROOK = {
 }
 
 
-def _men(cb: _CBoard) -> int:
-    """The number of pieces on a native board, kings and pawns included."""
-    return (cb.occ_white | cb.occ_black).bit_count()
-
-
 def _illegal_searchmoves(position: Position, searchmoves: tuple[str, ...]) -> list[str]:
     """The ``go searchmoves`` entries that are not a legal move of
     ``position``, in their order (#1831 slice 4: read on `Position`, as
@@ -1985,7 +1980,7 @@ class Engine:
                 time_budget_scale=self._options.time_budget_scale,
                 optimum_fraction=self._options.optimum_fraction,
                 moves_horizon=self._options.moves_horizon,
-                pieces=_men(self._position.cboard()),
+                pieces=tb_root.men(self._position),
                 min_chunk_ms=self._measured_min_chunk_ms(),
             ))
         else:
@@ -2669,7 +2664,7 @@ class Engine:
             time_budget_scale=self._options.time_budget_scale,
             optimum_fraction=self._options.optimum_fraction,
             moves_horizon=self._options.moves_horizon,
-            pieces=_men(root),
+            pieces=tb_root.men(root),
             min_chunk_ms=self._measured_min_chunk_ms(),
         ))
 

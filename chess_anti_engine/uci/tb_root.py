@@ -64,6 +64,7 @@ import weakref
 from collections.abc import Callable, Collection, Generator
 from dataclasses import dataclass
 
+from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.position import Position
 from chess_anti_engine.tablebase import (
     _plain_dtz_key,
@@ -369,9 +370,11 @@ def _current_generation() -> int:
         return _generation
 
 
-def men(root: Position) -> int:
-    """Pieces on the board, kings included."""
-    cb = root.cboard()
+def men(root: Position | CBoard) -> int:
+    """Pieces on the board, kings and pawns included, of a `Position` or a
+    native board: the engine's one count (the search's table gates, the
+    time manager's piece count)."""
+    cb = root.cboard() if isinstance(root, Position) else root
     return int(cb.occ_white | cb.occ_black).bit_count()
 
 

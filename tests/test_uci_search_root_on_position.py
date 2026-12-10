@@ -193,7 +193,7 @@ def test_the_root_readers_match_the_board_era(index: int) -> None:
     assert root.move_history() == [m.uci() for m in board.move_stack]
     by_action = {int(move_to_index(m, board)): m for m in board.legal_moves}
     assert set(root.legal_actions()) == set(by_action)
-    assert S._men(root) == chess.popcount(board.occupied)
+    assert tb_root_module.men(root) == chess.popcount(board.occupied)
     assert S._board_root_key(root) == B._board_root_key(board)
     assert S._tb_root_key(root, None, False, 3) == B._tb_root_key(board, None, False, 3)
     assert S._declined_root_reason(root) == B._declined_root_reason(board)

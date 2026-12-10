@@ -87,6 +87,7 @@ from .tb_root import (
     RootTablebase,
     RootTablebaseError,
     collecting_root_probe_stats,
+    men as _men,  # the engine's one piece count
     tables_root,
 )
 from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline, unmeasured_min_chunk_ms
@@ -138,12 +139,6 @@ def _as_position(root: Position | chess.Board) -> Position:
     for move in root.move_stack:
         position.push(move.uci())
     return position
-
-
-def _men(root: Position) -> int:
-    """Pieces on the board, kings included."""
-    cb = root.cboard()
-    return int(cb.occ_white | cb.occ_black).bit_count()
 
 
 def _legal_uci(root: Position, action: int) -> str | None:
@@ -990,6 +985,10 @@ class SearchWorker:
   # Every screen started and maybe not yet ended: a cancelled one still
   # finishes its current look-up in C (`quiesce_tb_screens`).
         self._tb_screens_started: list[TbScreen] = []
+        # Failures of this engine's screens, by kind (`_tb_screen_problem`):
+        # each kind is logged with its traceback the first time only.
+        self._tb_screen_problems: dict[str, int] = {}
+        self._tb_screen_problem_lock = threading.Lock()
         # Bumped whenever what a root probe would answer may change (a table
         # consumer installed, replaced or cleared: `SyzygyPath`,
         # `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; part of the
@@ -3276,13 +3275,44 @@ class SearchWorker:
         if screen is not None and screen.matches(tables):
             return
         try:
-            self._tb_screen = TbScreen(tables, tb_root, self._prior_order).start()
+            self._tb_screen = TbScreen(
+                tables, tb_root, self._prior_order, self._tb_screen_problem,
+            ).start()
             self._tb_screens_started = [
                 s for s in self._tb_screens_started if not s.done.is_set()
             ] + [self._tb_screen]
         except Exception:
             _log.debug("tablebase screen not started", exc_info=True)
             self._tb_screen = None
+
+    def _tb_screen_problem(self, kind: str, exc: BaseException) -> None:
+        """A give-up screen's failure (`TbScreen`): ``order`` -- the prior
+        order raised a data error and the screen went on in generation order
+        -- or ``failed`` -- anything else, which ended the screen. Counted per
+        engine (`tb_screen_problems`) and logged with its traceback the first
+        time each kind happens in this engine, never again: a malformed prior
+        repeats on every screened move and every give-up. Runs on the
+        screen's helper thread."""
+        problems = getattr(self, "_tb_screen_problems", None)
+        lock = getattr(self, "_tb_screen_problem_lock", None)
+        if problems is None or lock is None:  # a bare worker built without __init__
+            problems, lock = self._tb_screen_problems, self._tb_screen_problem_lock = {}, threading.Lock()
+        with lock:
+            seen = problems.get(kind, 0)
+            problems[kind] = seen + 1
+        if not seen:
+            _log.warning(
+                "tablebase give-up screen: %s (%s: %s); logged once per engine, counted in "
+                "tb_screen_problems and in the screen's debug note",
+                "the prior order raised, so it screened in generation order" if kind == "order"
+                else "it failed and stopped", type(exc).__name__, exc, exc_info=exc,
+            )
+
+    def tb_screen_problems(self) -> dict[str, int]:
+        """How often this engine's give-up screens failed, by kind
+        (`_tb_screen_problem`)."""
+        with self._tb_screen_problem_lock:
+            return dict(self._tb_screen_problems)
 
     def _prior_order(self, root: Position, moves: Sequence[str]) -> list[str] | None:
         """``moves`` (UCI) by the cached root prior, best first (ties keep

@@ -365,9 +365,29 @@ instead of answered", are listed after this list):
 
 Every reader of `uci/tb_root.py` and of the give-up screen (`uci/tb_screen.py`)
 takes the engine's `Position` (#1831 slice 8); Fathom is handed its FEN, so
-no python-chess board is built to answer a root. The readers are proven equal
-to their board-era code, table set by table set, in
-`tests/test_uci_tables_on_position.py`.
+no python-chess board is built to answer a root.
+`tests/test_uci_tables_on_position.py` compares the readers with their
+board-era code (`tests/_board_era_tables.py`) on a given table set. CI runs it
+on the 3-man fixture in the repository only (CI ships no other tables). The
+production pair is compared by hand, with `CAE_SYZYGY_PATH` naming both
+directories:
+
+```bash
+CAE_SYZYGY_PATH=<syzygy_3-4-5 dir>:<syzygy_6 dir> python -m pytest tests/test_uci_tables_on_position.py
+```
+
+That run adds a `[CAE_SYZYGY_PATH]` case and prints its coverage; so do the
+real-table files (`test_uci_tb_root_c`, `test_uci_tb_leaf_c`,
+`test_uci_tb_root_rule50_edge`, `test_uci_tb_leaf_rule50`,
+`test_uci_final_info_matches_bestmove`), which skip their real-table cases
+without tables.
+
+The give-up screen's prior order (`SearchWorker._prior_order`) is not
+trusted blindly: an order that raises a data error (`tb_screen.ORDER_DATA_ERRORS`)
+leaves the screen in generation order, counted in `describe()` (the `debug on`
+note's `order_errors=`) and logged with its traceback once per engine; any other
+exception ends the screen (`failed=` in the note), also logged once. Neither can
+make an answer late: the screen is a helper no go waits on.
 
 Two differences from `try_tb_root_move`, both "python-chess answered, the
 engine now searches"; neither changes a move that is answered:
