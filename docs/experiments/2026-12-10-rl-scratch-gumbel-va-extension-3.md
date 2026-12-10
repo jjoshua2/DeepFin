@@ -76,7 +76,12 @@ Parents:
     started. The rungs are then re-registered. A fallback rung is stronger, so it could not rescue a VA40 that is
     already below the band.
   - The expected scores are well inside the band. VA30 scored 0.338 and 0.475 on `cal20`; adding extension 2's +47 and
-    +64 projects about 0.40 and 0.57.
+    +64 projects VA40 at about 0.40 (e1750, 100 sims) and 0.57 (e2050, 256). At the same realised rate VA50 would score
+    about 0.47 and 0.65.
+  - The realistic failure is on the low side at 100 sims, and its chance is a few percent. If it happens, the run stops
+    before generation 41 and the rungs are then re-registered. The first 16 cells (about 28 min) settle the question.
+  - On that stop the rerun wrapper repeats the same deterministic exit 1 up to eight times, 600 s apart, and then ends
+    (about 70 min). No cell is replayed and no generation starts.
 - **Fallback rung: one per depth, chosen on VA40 by ladder 2's calibration procedure, before any VA50 cell.** This
   is the same code as extension 2's secondary-rung selection, with only the net and the candidates changed.
   - 20 pairs of `run_anchor/cal20.jsonl`, seed `2026120813`, against three stronger rungs per depth, weakest first:
@@ -275,12 +280,16 @@ counterpart in the bank (`diff -u run_VAext2.sh run_VAext3.sh`, and the same for
 
 **Launch, after this PR merges and after sweep 2 has finished.** The coordinator starts it from **a script file
 outside the bank**, so that no command line names a bank script. A bank-script process is what both this check and
-sweep 2's check refuse on. The script waits in plain bash for sweep 2's finished line, at most 8 hours, then runs the
+sweep 2's check refuse on. **The script must be started by its absolute path.** Both readiness checks resolve a
+relative `*.sh` argument against the process's current directory. A waiter started as `bash launch.sh` resolves
+inside the bank once it has run `cd <bank>`, and so counts as a bank-script process. Sweep 2's readiness would then
+fail on every rerun, sweep 2 would never write its finished line, and this script would wait 8 h and not start. The
+script waits in plain bash for sweep 2's finished line, at most 8 hours, then runs the
 same bounded rerun wrapper as extension 2, with `rc` captured before the echo:
 
 ```bash
 #!/bin/bash
-# <a file outside the bank>, started as: setsid nohup bash <that file> >> <bank>/launch_VAext3_driver.out 2>&1 < /dev/null &
+# <a file outside the bank>, started BY ABSOLUTE PATH as: setsid nohup bash /abs/path/to/<that file> >> <bank>/launch_VAext3_driver.out 2>&1 < /dev/null &
 cd <the scratch Gumbel bank rl-scratch-gumbel-20261206> || exit 9
 w=0
 until grep -q "VA27 sweep2: finished" arms.log && ! { p=$(cat arms_VA27opt2.pid 2>/dev/null) && [ -n "$p" ] && [ -d "/proc/$p" ]; }; do
