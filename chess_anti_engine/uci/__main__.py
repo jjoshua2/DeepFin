@@ -1956,6 +1956,9 @@ def main(*, exit_process: bool = False) -> int:
   # call. Mirrors selfplay (worker._configure_shared_compile_cache) so a
   # `deepfin` UCI invocation reuses the same compiled kernels as training.
   # Imported from compile_cache, not worker: worker pulls in zarr/replay.
+    # Start-up notes printed once, right after the first `uciok`: UCI expects
+    # nothing on stdout before the engine's reply to `uci`.
+    after_uciok: list[str] = []
     if args.compile:
         from chess_anti_engine.compile_cache import configure_shared_compile_cache
         from pathlib import Path
@@ -1964,7 +1967,7 @@ def main(*, exit_process: bool = False) -> int:
         )
         # Which C++ compiler Inductor's CPU kernels get, and why
         # (compile_cache.pin_compatible_cxx).
-        print(f"info string compile: {compiler_note}", flush=True)
+        after_uciok.append(f"info string compile: {compiler_note}")
 
   # UCI assumes line-buffered I/O. When a GUI pipes stdout, Python defaults
   # to block-buffered, which swallows our responses until the buffer fills.
@@ -2175,6 +2178,9 @@ def main(*, exit_process: bool = False) -> int:
             cmd = parse_command(raw)
             if isinstance(cmd, CmdUci):
                 emit_handshake(startup_options)
+                for note in after_uciok:
+                    _println(note)
+                after_uciok.clear()
                 continue
             if isinstance(cmd, CmdQuit):
                 eng = engine_ref[0]

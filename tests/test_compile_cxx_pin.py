@@ -23,19 +23,27 @@ REPO = Path(__file__).resolve().parents[1]
 linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
 
 
-def _fake_compiler(bin_dir: Path, name: str, *, version: str, glibcxx: int) -> Path:
-    """A compiler stub answering the two questions `compiler_glibcxx` asks; its
-    "libstdc++" defines GLIBCXX_3.4.0 .. GLIBCXX_3.4.<glibcxx>."""
+def _fake_compiler(bin_dir: Path, name: str, *, version: str, glibcxx: int,
+                   lib_known: bool = True, clang: bool = False) -> Path:
+    """A compiler stub answering the questions `compiler_glibcxx` asks; its
+    "libstdc++" defines GLIBCXX_3.4.0 .. GLIBCXX_3.4.<glibcxx>. ``lib_known``
+    False answers ``-print-file-name`` with the bare name (not found); a
+    ``clang`` stub answers ``--version`` as clang does and rejects
+    ``-dumpfullversion``."""
     lib = bin_dir.parent / f"lib-{name}" / "libstdc++.so.6"
     lib.parent.mkdir(parents=True, exist_ok=True)
     lib.write_bytes(b"\0".join(f"GLIBCXX_3.4.{n}".encode() for n in range(glibcxx + 1)))
     bin_dir.mkdir(parents=True, exist_ok=True)
     stub = bin_dir / name
+    version_line = (f'echo "Ubuntu clang version {version}"' if clang
+                    else f'echo "{name} (GCC) {version}"')
+    dump = "exit 1" if clang else f"echo {version}"
     stub.write_text(textwrap.dedent(f"""\
         #!/bin/sh
         case "$1" in
-          -dumpfullversion) echo {version} ;;
-          -print-file-name=libstdc++.so.6) echo {lib} ;;
+          --version) {version_line} ;;
+          -dumpfullversion) {dump} ;;
+          -print-file-name=libstdc++.so.6) echo {lib if lib_known else "libstdc++.so.6"} ;;
           *) exit 1 ;;
         esac
     """))
@@ -69,21 +77,45 @@ def test_an_explicit_cxx_is_respected(tmp_path: Path) -> None:
     assert "set by the caller" in why
 
 
-def test_nothing_compatible_falls_back_to_the_system_compiler_or_says_so(
+def test_a_system_compiler_measured_too_new_is_not_chosen_as_a_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """#1904 review case E: the default's libstdc++ is unknown and the process
+    loads an older libstdc++ than every compiler. The system compiler was
+    measured as too new, so CXX stays unset and the account says so."""
+    bin_dir = tmp_path / "bin"
+    _fake_compiler(bin_dir, "g++", version="15.3.0", glibcxx=32, lib_known=False)
+    system = _fake_compiler(tmp_path / "sys", "c++", version="11.4.0", glibcxx=30)
+    monkeypatch.setattr(cc, "SYSTEM_CXX", str(system))
+    # /usr/bin/g++, if present, is a candidate too; no real libstdc++ ends at 3.4.10.
+    chosen, why = cc.choose_cxx({"PATH": str(bin_dir)}, loaded=10)
+    assert chosen is None
+    assert "CXX left unset" in why
+    assert f"rejected {bin_dir / 'g++'} (GCC 15.3.0, libstdc++ to unknown), {system} (GCC 11.4.0, " \
+        "libstdc++ to GLIBCXX_3.4.30)" in why
+
+
+def test_an_unreadable_loaded_libstdcxx_leaves_cxx_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1904 review case G: nothing can be checked, so nothing is picked unchecked."""
     bin_dir = tmp_path / "bin"
     _fake_compiler(bin_dir, "g++", version="15.3.0", glibcxx=32)
     system = _fake_compiler(tmp_path / "sys", "c++", version="11.4.0", glibcxx=30)
     monkeypatch.setattr(cc, "SYSTEM_CXX", str(system))
-    chosen, why = cc.choose_cxx({"PATH": str(bin_dir)}, loaded=10)
-    assert chosen == str(system)
-    assert "(fallback)" in why
-    monkeypatch.setattr(cc, "SYSTEM_CXX", str(tmp_path / "absent"))
-    chosen, why = cc.choose_cxx({"PATH": str(bin_dir)}, loaded=10)
-    # /usr/bin/g++, if present, is a candidate too, but no real libstdc++ ends at 3.4.10.
+    chosen, why = cc.choose_cxx({"PATH": str(bin_dir)}, loaded=None)
     assert chosen is None
-    assert "no compiler fits" in why
+    assert "the loaded libstdc++ could not be read" in why
+
+
+def test_a_clang_compiler_is_labelled_clang(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    clang = _fake_compiler(bin_dir, "g++", version="18.1.3", glibcxx=30, clang=True)
+    needs, label = cc.compiler_glibcxx(str(clang))
+    assert (needs, label) == (30, "clang 18.1.3")
+    chosen, why = cc.choose_cxx({"PATH": str(bin_dir)}, loaded=30)
+    assert chosen is None
+    assert "(clang 18.1.3, libstdc++ to GLIBCXX_3.4.30;" in why
 
 
 _PROBE = textwrap.dedent("""
@@ -139,3 +171,39 @@ def test_a_process_with_a_too_new_gxx_first_on_path_compiles_with_a_compatible_o
     assert got["inductor_needs"] <= got["loaded"], got
     assert f"rejected {too_new} (GCC 99.0.0, libstdc++ to GLIBCXX_3.4.99)" in got["why"], got
 
+
+
+def test_the_engine_prints_the_compiler_account_after_uciok(tmp_path: Path) -> None:
+    """UCI expects nothing on stdout before the reply to `uci`: the account
+    comes once, right after the first `uciok` (no warm-up is waited for)."""
+    import json
+
+    import torch
+
+    from chess_anti_engine.model import ModelConfig, build_model
+
+    ck = tmp_path / "checkpoint_000001"
+    ck.mkdir()
+    arch = {"embed_dim": 16, "num_layers": 1, "num_heads": 2, "ffn_mult": 2.0,
+            "input_extra_features": "v2_threats"}
+    torch.manual_seed(0)
+    model = build_model(ModelConfig(kind="transformer", embed_dim=16, num_layers=1, num_heads=2,
+                                    ffn_mult=2.0, input_extra_features="v2_threats"))
+    torch.save({"model": model.state_dict(), "step": 0}, ck / "trainer.pt")
+    (tmp_path / "params.json").write_text(json.dumps({"model": "transformer", **arch}))
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
+    done = subprocess.run(
+        [sys.executable, "-u", "-m", "chess_anti_engine.uci", "--checkpoint", str(ck),
+         "--device", "cpu", "--compile-cache-dir", str(tmp_path / "cache")],
+        input="uci\nuci\nquit\n", capture_output=True, text=True, env=gpu_free_env(env),
+        cwd=str(tmp_path), timeout=300, check=False,
+    )
+    lines = done.stdout.splitlines()
+    compile_lines = [i for i, ln in enumerate(lines) if ln.startswith("info string compile:")]
+    uciok = [i for i, ln in enumerate(lines) if ln == "uciok"]
+    assert len(uciok) == 2, done.stdout + done.stderr
+    # Once, after the first uciok and before the second (the main thread prints
+    # it straight after uciok; a build-thread line could only land in between).
+    assert len(compile_lines) == 1, done.stdout
+    assert uciok[0] < compile_lines[0] < uciok[1], done.stdout

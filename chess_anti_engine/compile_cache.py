@@ -17,11 +17,11 @@ import sys
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
-# A compiler whose own libstdc++ is no newer than this is the fallback when
-# nothing better can be established (what tests/conftest.py and
-# scripts/validate.py pin for every test and CI run).
+# The system compiler: a candidate (what tests/conftest.py and
+# scripts/validate.py pin for every test and CI run), never chosen unchecked.
 SYSTEM_CXX = "/usr/bin/c++"
 _GLIBCXX = re.compile(rb"GLIBCXX_3\.4\.(\d+)")
+_CLANG_VERSION = re.compile(r"clang version (\S+)")
 
 
 def configure_shared_compile_cache(*, cache_dir: Path) -> str:
@@ -83,9 +83,10 @@ def _mapped_libstdcxx() -> Path | None:
 
 
 def compiler_glibcxx(cxx: str) -> tuple[int | None, str]:
-    """``(n, version)``: the newest GLIBCXX_3.4.<n> the libstdc++ that `cxx`
-    links against defines -- the most its kernels can require -- and its
-    ``-dumpfullversion``. ``n`` is None when that cannot be established."""
+    """``(n, label)``: the newest GLIBCXX_3.4.<n> the libstdc++ that `cxx`
+    links against defines -- the most its kernels can require -- and a label
+    ("GCC 11.4.0", "clang 18.1.3"). ``n`` is None when that cannot be
+    established."""
     def ask(*args: str) -> str:
         try:
             return subprocess.run(
@@ -94,11 +95,12 @@ def compiler_glibcxx(cxx: str) -> tuple[int | None, str]:
         except (OSError, subprocess.SubprocessError):
             return ""
 
-    version = ask("-dumpfullversion") or "?"
+    clang = _CLANG_VERSION.search(ask("--version"))
+    label = f"clang {clang[1]}" if clang else f"GCC {ask('-dumpfullversion') or '?'}"
     lib = ask("-print-file-name=libstdc++.so.6")
     if not lib or not Path(lib).is_absolute():  # the bare name: not found
-        return None, version
-    return max_glibcxx(Path(lib)), version
+        return None, label
+    return max_glibcxx(Path(lib)), label
 
 
 def choose_cxx(
@@ -112,6 +114,10 @@ def choose_cxx(
     one (`loaded`, its newest GLIBCXX_3.4.<n>) is chosen. A kernel built
     against a newer libstdc++ fails to load in this process ("GLIBCXX_3.4.32
     not found": GCC 15 on a host whose system libstdc++ ends at 3.4.30).
+
+    Fail safe: when the loaded libstdc++ cannot be read, or no candidate is
+    known to fit, CXX is left unset (Inductor's default) and the account says
+    so -- never a compiler measured as too new, nor one picked unchecked.
     """
     explicit = environ.get("CXX", "")
     if explicit:
@@ -123,27 +129,23 @@ def choose_cxx(
         if cxx and os.access(cxx, os.X_OK) and cxx not in candidates:
             candidates.append(cxx)
     if loaded is None:
-        if os.access(SYSTEM_CXX, os.X_OK):
-            return SYSTEM_CXX, (f"CXX={SYSTEM_CXX}: the loaded libstdc++ could not be read, "
-                                "so the system compiler (fallback)")
-        return None, "CXX left unset: the loaded libstdc++ could not be read"
+        return None, ("CXX left unset (Inductor's default g++): the loaded libstdc++ could "
+                      "not be read, so no compiler can be checked against it")
     rejected: list[str] = []
     for cxx in candidates:
-        needs, version = compiler_glibcxx(cxx)
+        needs, label = compiler_glibcxx(cxx)
         if needs is not None and needs <= loaded:
-            why = (f"GCC {version}, libstdc++ to GLIBCXX_3.4.{needs}; this process loads "
+            why = (f"{label}, libstdc++ to GLIBCXX_3.4.{needs}; this process loads "
                    f"libstdc++ to GLIBCXX_3.4.{loaded}")
             if cxx == default:
                 return None, f"CXX unset: Inductor's default g++ ({cxx}) is compatible ({why})"
             skipped = f"; rejected {', '.join(rejected)}" if rejected else ""
             return cxx, f"CXX={cxx} ({why}){skipped}"
-        rejected.append(f"{cxx} (GCC {version}, libstdc++ to "
+        rejected.append(f"{cxx} ({label}, libstdc++ to "
                         f"{'unknown' if needs is None else f'GLIBCXX_3.4.{needs}'})")
-    if os.access(SYSTEM_CXX, os.X_OK):
-        return SYSTEM_CXX, (f"CXX={SYSTEM_CXX} (fallback): no candidate's libstdc++ is known "
-                            f"to fit the loaded GLIBCXX_3.4.{loaded}; rejected {', '.join(rejected)}")
-    return None, (f"CXX left unset: no compiler fits the loaded libstdc++ (GLIBCXX_3.4."
-                  f"{loaded}); rejected {', '.join(rejected) or 'none found'}")
+    return None, (f"CXX left unset (Inductor's default g++): no compiler is known to fit the "
+                  f"loaded libstdc++ (GLIBCXX_3.4.{loaded}); rejected "
+                  f"{', '.join(rejected) or 'none found'}")
 
 
 def pin_compatible_cxx(environ: MutableMapping[str, str] | None = None) -> str:
