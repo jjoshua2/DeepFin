@@ -371,6 +371,40 @@ def test_the_engine_modules_import_without_python_chess(tmp_path: Path) -> None:
     assert not log.exists(), log.read_text()
 
 
+def test_lazy_chess_without_python_chess_answers_attribute_probes_with_attribute_error(
+    tmp_path: Path,
+) -> None:
+    """#1901 review BLOCKER: Inductor pickles every FX graph for its cache
+    key, and `pickle.whichmodule` probes ``getattr(module, name)`` on every
+    module in sys.modules -- `lazy_chess` included. It raised
+    ModuleNotFoundError there (whichmodule absorbs only AttributeError), so
+    every torch.compile of the engine failed in a match install. Without
+    python-chess, every name is now absent as an AttributeError, the cause
+    chained."""
+    log = tmp_path / "refused.log"
+    code = _REFUSE + textwrap.dedent('''
+        import pickle
+        from chess_anti_engine.utils import lazy_chess
+        def f():
+            return 1
+        f.__module__ = None
+        print(pickle.whichmodule(f, "f"))
+        print(hasattr(lazy_chess, "torch"))
+        print(getattr(lazy_chess, "Board", "absent"))
+        try:
+            lazy_chess.Board
+        except AttributeError as exc:
+            print("python-chess is not installed" in str(exc))
+    ''')
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=gpu_free_env(_child_env(log)), cwd=str(tmp_path), timeout=120, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().splitlines() == ["__main__", "False", "absent", "True"], done.stdout
+    # One import attempt answers every later probe (a failed import is not
+    # cached by Python and re-scans sys.path each time).
+    assert [r[0] for r in _import_records(log.read_text())] == ["chess"], log.read_text()
+
+
 @needs_chess
 def test_lazy_chess_imports_python_chess_on_first_use_only(tmp_path: Path) -> None:
     code = textwrap.dedent('''
