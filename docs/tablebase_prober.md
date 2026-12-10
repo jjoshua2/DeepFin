@@ -383,11 +383,16 @@ real-table files (`test_uci_tb_root_c`, `test_uci_tb_leaf_c`,
 without tables.
 
 The give-up screen's prior order (`SearchWorker._prior_order`) is not
-trusted blindly: an order that raises a data error (`tb_screen.ORDER_DATA_ERRORS`)
-leaves the screen in generation order, counted in `describe()` (the `debug on`
-note's `order_errors=`) and logged with its traceback once per engine; any other
-exception ends the screen (`failed=` in the note), also logged once. Neither can
-make an answer late: the screen is a helper no go waits on.
+trusted blindly. A cached prior row that cannot order the moves -- not numeric,
+not exactly one position's row, or holding NaN -- raises ValueError, the one
+data error (`tb_screen.ORDER_DATA_ERRORS`); so does a move it cannot index. The
+screen then goes on in generation order, counted in `describe()` (the `debug
+on` note's `order_errors=`) and logged with its traceback once per engine. Any
+other exception, a TypeError included, ends the screen (`failed=` in the note),
+also logged once. The engine-wide counts appear on the same `debug on` line
+(`engine_order_errors=`, `engine_screen_failures=`), which is where the WARNING
+sends the operator. Neither can make an answer late: the screen is a helper no
+go waits on.
 
 Two differences from `try_tb_root_move`, both "python-chess answered, the
 engine now searches"; neither changes a move that is answered:
