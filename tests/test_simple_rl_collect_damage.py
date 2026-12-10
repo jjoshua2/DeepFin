@@ -1578,3 +1578,62 @@ def test_a_kept_record_claiming_buffer_full_flushes_is_refused_at_the_seal_and_t
     _same_games(gen, plain)
     moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
     assert [m["moved_to"] for m in moved] == [refused.name]
+
+
+@pytest.mark.parametrize("tamper", ["healthy", "games", "rows"])
+def test_a_kept_process_with_a_resume_history_is_count_checked(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
+        tamper: str) -> None:
+    """A kept done.json WITH a resume history -- where ``games`` / ``rows`` combine the kept and the replayed
+    games -- is count-checked like any other (#1893's review: a mutant skipping the check for a resumed record
+    survived every suite). Healthy: kept. A wrong count: damage, moved aside whole, replayed, and the collect seals
+    with the uninterrupted collect's games."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    with monkeypatch.context() as mp:  # killed mid-play, then resumed and killed again after it finished
+        KILLS["flush_before_commit"](mp)
+        with pytest.raises(Killed):
+            _collect(tmp_path, "r")
+    with monkeypatch.context() as mp:
+        _kill_after_the_process_finished(mp)
+        with pytest.raises(Killed):
+            _collect(tmp_path, "r")
+    proc = tmp_path / "r" / "gen_0001" / "collect" / "procs" / "00"
+    done_path = proc / collect_mod.PROC_DONE
+    done = json.loads(done_path.read_text())
+    assert done["resumes"]  # a resumed process ...
+    assert int(done["resumes"][0]["kept_games"]) > 0  # ... that kept games
+    assert collect_mod._proc_state(proc)[0] == "finished"
+    if tamper != "healthy":
+        done_path.write_text(json.dumps({**done, tamper: int(done[tamper]) + 1}))
+        state, _, why = collect_mod._proc_state(proc)
+        assert state == "damaged"
+        assert why is not None
+        assert "done.json" in why
+    before = _inventory(proc)
+    capsys.readouterr()
+    _, gen = _collect(tmp_path, "r")
+    out = capsys.readouterr().out
+    _same_games(gen, plain)
+    if tamper == "healthy":
+        assert "keeping finished collect process(es) [0]" in out
+        assert not list(gen.parent.glob("collect.discarded_*"))
+    else:
+        assert "keeping finished collect process" not in out
+        assert len(list(gen.parent.glob("collect.discarded_*"))) == 1
+        _assert_kept(before, gen.parent)
+
+
+def test_a_kept_record_without_rows_is_damage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On purpose, an ABSENT ``rows`` is damage, not accepted: every done.json writer since #1671 writes it, so a
+    record without it is not one a healthy process wrote, and damage is the safe class (a replay plays the same
+    games). Accepting it would leave the record's rows unverified and recorded as whatever the seal guesses."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    done_path = proc / collect_mod.PROC_DONE
+    done = json.loads(done_path.read_text())
+    assert collect_mod._proc_state(proc)[0] == "finished"
+    done_path.write_text(json.dumps({k: v for k, v in done.items() if k != "rows"}))
+    state, _, why = collect_mod._proc_state(proc)
+    assert state == "damaged"
+    assert why is not None
+    assert "done.json" in why
+    assert "rows" in why
