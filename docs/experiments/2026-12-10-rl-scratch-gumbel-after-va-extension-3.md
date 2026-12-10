@@ -341,11 +341,11 @@ Extension 3's realised timings so far:
 
 | File | sha256 |
 |---|---|
-| `run_VAnext.sh` | `DRIVER_SHA` |
-| `check_VAnext_ready.sh` (`REC_PR=PR_NUMBER`) | `CHECK_SHA` |
-| `va_next_rule.py` | `RULE_SHA` |
-| `launch_scratch_VD.sh` | `LVD_SHA` |
-| `prepare_run_VD.sh` | `PREP_SHA` |
+| `run_VAnext.sh` | `9df71b8365e87f6c57c20120205775845c84d238334c1b03e478402227112b85` |
+| `check_VAnext_ready.sh` (`REC_PR=1898`) | `2b49cf2c626ff5c5b4405de46048e6d19d76ccb3c98d5c97a9e51d7f5e7e00b0` |
+| `va_next_rule.py` | `d9f4ac07e30acfa54e26a107c3b7851a4de276580797965ed8d364f7dd7bcbb4` |
+| `launch_scratch_VD.sh` | `148a4ae94b76622fc5bce87a8926d732261752db33da7f08f1b6418e4c6e8ab0` |
+| `prepare_run_VD.sh` | `8467d1ce7f7b231175d637918caa0909f0a3ac9a00f07eb3a5ef6f1e79eba450` |
 
 The readiness check also verifies these unchanged files:
 
