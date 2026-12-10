@@ -350,13 +350,16 @@ def feature_planes_nonzero_problem() -> str | None:
     The cheap form of the encoder check, run by the startup gate: a missing or
     broken feature encoder used to yield 112 LC0 planes plus all-zero feature
     planes, which the net then reads as a real (and wrong) position.
+
+    The start position comes from `Position` (#1831 slice 9): the gate runs at
+    every engine start, which therefore imports no python-chess. It is the
+    board ``CBoard.from_board(chess.Board())`` built
+    (tests/test_uci_no_pychess.py checks the planes are identical).
     """
-    import chess
-
-    from chess_anti_engine.encoding._lc0_ext import CBoard
     from chess_anti_engine.encoding.cboard_encode import encode_cboard
+    from chess_anti_engine.position import startpos
 
-    planes = encode_cboard(CBoard.from_board(chess.Board()), input_extra_features="v2_threats")
+    planes = encode_cboard(startpos().cboard(), input_extra_features="v2_threats")
     if not planes[112:].any():
         return "feature planes 112+ are all zero on the start position (feature encoder not taken)"
     return None

@@ -4,7 +4,6 @@ from __future__ import annotations
 # model this coupled invariant.
 from typing import TYPE_CHECKING
 
-import chess
 import numpy as np
 
 from chess_anti_engine.ext_check import refuse_fallback
@@ -16,6 +15,11 @@ from .lc0 import (
     normalize_lc0_history_encoding,
     uses_lc0_root_history,
 )
+
+if TYPE_CHECKING:
+    import chess
+else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
+    from chess_anti_engine.utils import lazy_chess as chess
 
 if TYPE_CHECKING or _HAS_LC0_C_EXT:
     from .lc0 import encode_lc0_full_c

@@ -3302,8 +3302,9 @@ class SearchWorker:
             problems[kind] = seen + 1
         if not seen:
             _log.warning(
-                "tablebase give-up screen: %s (%s: %s); logged once per engine, counted in "
-                "tb_screen_problems and in the screen's debug note",
+                "tablebase give-up screen: %s (%s: %s); logged once per engine. Every "
+                "occurrence is counted: `debug on` shows engine_order_errors= / "
+                "engine_screen_failures= on the tb_screen line beside each unsearched answer",
                 "the prior order raised, so it screened in generation order" if kind == "order"
                 else "it failed and stopped", type(exc).__name__, exc, exc_info=exc,
             )
@@ -3322,10 +3323,21 @@ class SearchWorker:
         logits = self._root_pol_logits
         if logits is None or self._root_pol_key != root.fen():
             return None
-        row = np.asarray(
-            _policy_logits_to_full(np.asarray(logits, dtype=np.float32), cfg=self._cfg),
-            dtype=np.float32,
-        ).reshape(-1)
+        # A row that cannot give an order raises ValueError (`ORDER_DATA_ERRORS`),
+        # so the screen counts it instead of reading a silent generation order
+        # (#1884 review): not numbers (numpy's TypeError, converted here and
+        # only here -- a TypeError anywhere else is a programming error), not
+        # exactly one position's row, or any NaN (NaN keys sort arbitrarily).
+        try:
+            raw = np.asarray(logits, dtype=np.float32)
+        except TypeError as exc:
+            raise ValueError(f"the cached root prior is not numeric ({exc})") from exc
+        full = np.asarray(_policy_logits_to_full(raw, cfg=self._cfg), dtype=np.float32)
+        if full.ndim != 2 or full.shape[0] != 1:
+            raise ValueError(f"the cached root prior is not one position's row: shape {full.shape}")
+        row = full.reshape(-1)
+        if np.isnan(row).any():
+            raise ValueError("the cached root prior holds NaN: it orders nothing")
 
         def prior(move: str) -> float:
             idx = root.parse_uci(move)
@@ -3372,7 +3384,11 @@ class SearchWorker:
         screen = self._tb_screen
         if screen is None or not screen.matches(_as_position(root)):
             return None
-        return screen.describe()
+        # The engine-wide counts (`tb_screen_problems`) -- what the once-only
+        # WARNING points the operator to -- beside this screen's own state.
+        problems = self.tb_screen_problems()
+        return (f"{screen.describe()} engine_order_errors={problems.get('order', 0)} "
+                f"engine_screen_failures={problems.get('failed', 0)}")
 
     def _emit_tb_answer_info(
         self, info_cb: InfoCallback | None, root: Position, short: SearchResult,

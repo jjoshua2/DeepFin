@@ -22,7 +22,6 @@ from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Protocol, TypeVar, cast
 from collections.abc import Callable
 
-import chess
 
 from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.inference import set_cold_shape_hook
@@ -51,7 +50,7 @@ from chess_anti_engine.mcts.search_options import (
     realized_rows,
     scope_note,
 )
-from chess_anti_engine.uci import tb_leaf, tb_root, wedge
+from chess_anti_engine.uci import pychess_oracle, tb_leaf, tb_root, wedge
 from chess_anti_engine.uci.tb_probe_gate import TbProbeGate
 from chess_anti_engine.utils.gil_probe import GilContentionProbe
 from chess_anti_engine.utils.thread_join import (
@@ -105,6 +104,13 @@ from .time_manager import (
     fill_missing_own_clock,
     limits_from_go,
 )
+
+if TYPE_CHECKING:
+    import chess
+# python-chess's constants as plain ints: the castling corners and the
+# unreachable-root oracle's board reading (`_py_board_state`). The oracle
+# itself is `pychess_oracle`, resolved off the clock; nothing here imports it.
+from chess_anti_engine.utils import chess_ints as _ints
 
 _log = logging.getLogger(__name__)
 
@@ -488,17 +494,17 @@ def _status_names(status: Status) -> str:
     )
 
 
-_CASTLING_BITS = ((1, chess.H1), (2, chess.A1), (4, chess.H8), (8, chess.A8))  # C: K Q k q
+_CASTLING_BITS = ((1, _ints.H1), (2, _ints.A1), (4, _ints.H8), (8, _ints.A8))  # C: K Q k q
 
 
 def _py_board_state(board: chess.Board) -> tuple[int | bool | None, ...]:
     """Everything the C board holds about a position, read from python-chess."""
     rights = board.clean_castling_rights()
     return (
-        int(board.occupied_co[chess.WHITE]), int(board.occupied_co[chess.BLACK]),
+        int(board.occupied_co[_ints.WHITE]), int(board.occupied_co[_ints.BLACK]),
         int(board.pawns), int(board.knights), int(board.bishops), int(board.rooks),
         int(board.queens), int(board.kings), board.ep_square,
-        sum(bit for bit, sq in _CASTLING_BITS if rights & chess.BB_SQUARES[sq]),
+        sum(bit for bit, sq in _CASTLING_BITS if rights & _ints.BB_SQUARES[sq]),
         bool(board.turn),
     )
 
@@ -917,6 +923,11 @@ class Engine:
         verify_evaluator: Callable[[Any], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        # python-chess, the unreachable-root cross-check, resolved NOW: in the
+        # engine process this runs on the build thread before `ready_at`, so no
+        # `go` clock is running yet (`pychess_oracle`; #1889 review). Once per
+        # process; either outcome is cached, so no later command imports it.
+        pychess_oracle.resolve()
         self._worker = worker
   # The clock a `go`'s receipt, wait and at-once rule read (#1645). Production
   # passes nothing; a test passes a fake that advances only when told, ANCHORED
@@ -1795,12 +1806,22 @@ class Engine:
         board: chess.Board | None = None
         if tolerated:
             # The independent oracle of an unreachable root: python-chess,
-            # here only (`_movegen_disagreement`).
+            # here only (`_movegen_disagreement`), as `Engine.__init__`
+            # resolved it off the clock (`pychess_oracle`) -- never imported
+            # here, inside the next `go`'s clock. Without it the root cannot
+            # be cross-checked, so it is refused, never accepted unchecked.
+            oracle = pychess_oracle.board_oracle()
+            if isinstance(oracle, str):
+                return (
+                    f"FEN {cmd.fen!r} is unreachable ({_status_names(start.status())}) "
+                    f"and cannot be cross-checked: {oracle}"
+                )
             try:
-                board = chess.Board() if root_fen is None else chess.Board(root_fen)
+                checked: chess.Board = oracle.Board() if root_fen is None else oracle.Board(root_fen)
             except ValueError as exc:  # never seen: python-chess reads every FEN `Position` does
                 return f"FEN {cmd.fen!r}: {exc}"
-            disagreement = _movegen_disagreement(board)
+            board = checked
+            disagreement = _movegen_disagreement(checked)
             if disagreement is not None:
                 return (
                     f"FEN {cmd.fen!r} is unreachable ({_status_names(start.status())}) "
@@ -5657,7 +5678,10 @@ def _validate_moves(
         except (MalformedMoveError, IllegalMoveError, PositionError):
             return f"move {ply} {uci!r} is illegal in {position.fen()}"
         if board is not None:
-            board.push(chess.Move.from_uci(played))
+            # The board exists only when the oracle was resolved (never imported here).
+            oracle = pychess_oracle.board_oracle()
+            assert not isinstance(oracle, str), oracle
+            board.push(oracle.Move.from_uci(played))
   # Defence in depth. python-chess's legal_moves included CAPTURING THE ENEMY
   # KING when the side not to move was already in check, which walked a legal-
   # looking FEN + move list into a kingless board (measured:
