@@ -111,8 +111,9 @@ A live cap edit is refused while clipping is disabled. These controls do not
 change the optimizer's parameter groups or weight decay.
 
 Gradient-norm columns are statistics of pre-clip per-step norms over one
-`train_steps` call: `grad_norm_median` / `_p95` / `_max` are order statistics
-and every other `grad_norm_*` column is a mean. They appear in `progress.csv`
+`train_steps` call: `grad_norm_median` / `_p95` / `_max` are order statistics,
+`grad_norm_samples` is the step count (non-finite steps included), and every
+other `grad_norm_*` column is a mean. They appear in `progress.csv`
 and in a simple-loop phase's `metrics.json` `trainer_metrics`. When a phase is
 snapshotted into more than one chunk, that top-level object holds only the
 merged losses plus `chunks`, and every gradient column (old and new) exists only
