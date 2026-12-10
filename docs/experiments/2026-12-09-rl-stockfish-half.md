@@ -1,6 +1,6 @@
 # RL: Variable share of CPU Stockfish games
 
-**Draft.** The proposed training arm assigns about 10% of games to Stockfish.
+**Draft. Not authorized to launch** (the registered arm is its own record). The proposed training arm assigns about 10% of games to Stockfish.
 
 ## Question and comparison
 

@@ -869,6 +869,23 @@ def test_controller_restore_refuses_previous_union(tmp_path: Path) -> None:
         restore_controller(pid, tmp_path / "gen_0002" / "collect", 2, enable_nodes=False)
 
 
+def test_controller_reaches_exactly_zero_regret_without_float_residue() -> None:
+    """From 0.05 the steps go .01 -> .005 -> 0: the last one must be 0.0, not 5e-18. Zero regret is tested
+    by equality where the engine's best move is played, and by <= where the node stage begins."""
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+
+    for start in (0.05, 0.07, 0.04):
+        pid = build_stockfish_controller(CollectSettings(games=3840, sf_opponent_pid=True, sf_opponent_regret=start,
+                                                         sf_opponent_block_games=384))
+        assert pid is not None
+        seen = []
+        for _ in range(40):
+            pid.observe(wins=384, draws=0, losses=0)
+            seen.append(pid.wdl_regret)
+        assert seen[-1] == 0.0
+        assert all(value == 0.0 or value > 1e-6 for value in seen), seen
+
+
 def test_node_stage_is_opt_in_and_harvested_seeds_do_not_feed_pid() -> None:
     from chess_anti_engine.simple_rl.collect import build_stockfish_controller
     from chess_anti_engine.simple_rl.stockfish_opponent import score_block
