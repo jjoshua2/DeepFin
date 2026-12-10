@@ -289,6 +289,48 @@ jobs:
       - name: OS-thread join and 3.10-only timeout tests (CPython 3.10)
         run: python scripts/validate.py join-race --require-cpu-wheel
 
+  # ⚑ WHY THIS LEG EXISTS. The UCI engine plays without python-chess (#1831),
+  # and the core (`match`) install no longer declares it. Every other job
+  # installs `dev`, which brings python-chess back, so there "the engine never
+  # imports python-chess" is only simulated by an import hook in the tests. This
+  # leg installs the match set alone (plus pytest), proves python-chess is
+  # really absent, and runs the engine's no-python-chess tests: full UCI
+  # sessions on all four search paths, the rarer commands, an unreachable root
+  # (refused visibly), refused Syzygy table files, and `deepfin --selfcheck`.
+  # Runs unless the change is record-only.
+  match-no-chess:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.records_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          activate-environment: true
+      - name: Install the match set (no python-chess) + pytest, and build the extensions
+        run: |
+          uv sync --locked --extra cpu --extra match-test
+          python -c "import torch; print(torch.__version__); assert torch.version.cuda is None, 'CI requires the CPU wheel'"
+      - name: python-chess is not installed
+        run: |
+          python - <<'EOF'
+          import importlib.util
+          spec = importlib.util.find_spec("chess")
+          assert spec is None, f"python-chess is installed in the match environment: {spec.origin}"
+          print("python-chess: not installed")
+          EOF
+      # scripts/validate.py MATCH_NO_CHESS_TESTS; the suite refuses to run
+      # where python-chess is importable.
+      - name: The engine without python-chess
+        env:
+          CAE_TEST_THREADS: auto
+          CAE_EXPECT_SLIDER_BACKEND: magic
+        run: python scripts/validate.py match-no-chess --require-cpu-wheel
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 20

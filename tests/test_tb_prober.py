@@ -383,6 +383,8 @@ def test_fathom_notice_ships_in_the_package(tmp_path: Path) -> None:
     # ... and the checksum manifest the selfcheck falls back to (tb/checksums.py).
     for rel in ("fathom/LICENSE", "fathom/VENDORED.md", "syzygy_standard_3-4-5-6.md5"):
         assert f"chess_anti_engine/tb/{rel}" in sources
+    # ... and `deepfin --selfcheck`'s recorded reference outputs (#1831).
+    assert "chess_anti_engine/uci/selfcheck_golden.npz" in sources
 
 
 def test_probe_rejects_non_cboard() -> None:

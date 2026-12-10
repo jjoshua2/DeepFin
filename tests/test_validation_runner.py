@@ -296,7 +296,7 @@ def test_ci_invokes_shared_suites_and_canary_keeps_same_lint_scope() -> None:
 
     ci: dict[str, Any] = yaml.safe_load((validate.ROOT / ".github/workflows/ci.yml").read_text())
     commands = [step.get("run", "") for job in ci["jobs"].values() for step in job["steps"]]
-    for suite in ("cpu", "pext", "capped", "lint", "join-race"):
+    for suite in ("cpu", "pext", "capped", "lint", "join-race", "match-no-chess"):
         assert any(f"scripts/validate.py {suite} --require-cpu-wheel" in command for command in commands)
     assert not any("python -m pytest" in command or "ruff check" in command for command in commands)
     canary: dict[str, Any] = yaml.safe_load((validate.ROOT / ".github/workflows/lint-canary.yml").read_text())
@@ -912,6 +912,21 @@ def test_join_race_suite_runs_the_join_tests_and_refuses_an_unexposed_interprete
         validate.preflight("join-race", "magic", False)
 
 
+def test_match_no_chess_suite_runs_the_engine_tests_and_refuses_python_chess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command = validate.suite_command("match-no-chess")
+    for path in ("tests/test_uci_no_pychess.py", "tests/test_uci_tb_dropped_names.py",
+                 "tests/test_uci_match_install.py"):
+        assert path in command
+    env = validate.validation_environment("match-no-chess", "2", "magic")
+    assert env["DEEPFIN_EXPECT_NO_PYTHON_CHESS"] == "1"
+    # The dev environment has python-chess: the suite must refuse, not pass vacuously.
+    monkeypatch.setattr(validate.importlib.util, "find_spec", lambda name: object())
+    with pytest.raises(RuntimeError, match="without python-chess"):
+        validate.preflight("match-no-chess", "magic", False)
+
+
 def test_every_named_suite_selector_names_an_existing_test() -> None:
     """A renamed or moved test fails here, in the required suite. Otherwise only the suite
     that lists it would notice, and join-race runs on a separate, optional 3.10 leg.
@@ -922,7 +937,7 @@ def test_every_named_suite_selector_names_an_existing_test() -> None:
     import ast
 
     for selector in (*validate.PEXT_TESTS, *validate.CAPPED_TESTS, *validate.JOIN_RACE_TESTS,
-                     *validate.RECORD_TESTS):
+                     *validate.MATCH_NO_CHESS_TESTS, *validate.RECORD_TESTS):
         path, _, name = selector.partition("::")
         source = validate.ROOT / path
         assert source.is_file(), selector
