@@ -326,8 +326,8 @@ def test_encoder_zero_feature_planes_fails() -> None:
 
 
 def test_encoder_mismatch_with_reference_fails() -> None:
-    def perturbed(index: int, version: str) -> np.ndarray:
-        out = sc._golden_planes(index, version).copy()
+    def perturbed(index: int, encoding: str, version: str) -> np.ndarray:
+        out = sc._golden_planes(index, encoding, version).copy()
         out[120, 0, 0] += 1e-3
         return out
 
@@ -340,8 +340,8 @@ def test_encoder_mismatch_with_reference_fails() -> None:
 def test_encoder_mismatch_in_the_v1_planes_fails() -> None:
     """The tree leaf encoder is compared on v2_threats only, so a v1 error is
     caught by the CBoard comparison alone."""
-    def perturbed(index: int, version: str) -> np.ndarray:
-        out = sc._golden_planes(index, version).copy()
+    def perturbed(index: int, encoding: str, version: str) -> np.ndarray:
+        out = sc._golden_planes(index, encoding, version).copy()
         if version == "v1":
             out[120, 0, 0] += 1e-3
         return out

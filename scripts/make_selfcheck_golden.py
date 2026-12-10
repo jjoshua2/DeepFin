@@ -4,10 +4,11 @@ The self-check runs without python-chess (#1831): it compares the engine's C
 encoders and move generator with outputs recorded HERE, once, from the Python
 reference implementations, which need python-chess. For each self-check
 position (`selfcheck.ENCODER_FENS`, and the start position after each of
-`selfcheck.ENCODER_HISTORIES`):
+`selfcheck.ENCODER_HISTORIES` and `selfcheck.REPETITION_HISTORIES`):
 
 - the Python reference planes (`encoding.lc0.encode_lc0_full` +
-  `encoding.features.extra_feature_planes_fast`) for each of
+  `encoding.features.extra_feature_planes_fast`) for each of the position's
+  history encodings (`selfcheck.encodings_for`) and
   `selfcheck.FEATURE_VERSIONS`;
 - python-chess's legal moves, as sorted UCI strings.
 
@@ -36,7 +37,7 @@ def reference_boards() -> list[chess.Board]:
     for the last ones: the history and repetition planes are part of the
     check)."""
     boards = [chess.Board(fen) for fen in sc.ENCODER_FENS]
-    for moves in sc.ENCODER_HISTORIES:
+    for moves in (*sc.ENCODER_HISTORIES, *sc.REPETITION_HISTORIES):
         with_history = chess.Board()
         for uci in moves:
             with_history.push_uci(uci)
@@ -44,9 +45,9 @@ def reference_boards() -> list[chess.Board]:
     return boards
 
 
-def reference_planes(board: chess.Board, version: str) -> np.ndarray:
+def reference_planes(board: chess.Board, encoding: str, version: str) -> np.ndarray:
     return np.concatenate([
-        encode_lc0_full(board),
+        encode_lc0_full(board, input_history_encoding=encoding),
         extra_feature_planes_fast(board, version=version),
     ]).astype(np.float32)
 
@@ -57,8 +58,10 @@ def golden_arrays() -> dict[str, np.ndarray]:
     arrays["fens"] = np.array([b.fen() for b in boards])
     for i, board in enumerate(boards):
         arrays[f"legal_{i}"] = np.array(sorted(m.uci() for m in board.legal_moves))
-        for version in sc.FEATURE_VERSIONS:
-            arrays[f"planes_{i}_{version}"] = reference_planes(board, version)
+        for encoding in sc.encodings_for(i):
+            for version in sc.FEATURE_VERSIONS:
+                arrays[f"planes_{i}_{encoding}_{version}"] = reference_planes(
+                    board, encoding, version)
     return arrays
 
 

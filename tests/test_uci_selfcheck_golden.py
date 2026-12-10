@@ -21,6 +21,7 @@ import chess
 import numpy as np
 import pytest
 
+from chess_anti_engine.encoding import rep_fix
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.uci import selfcheck as sc
@@ -53,17 +54,21 @@ def test_the_recorded_outputs_are_what_the_python_reference_gives_now() -> None:
 def test_the_selfcheck_positions_are_the_recorded_boards() -> None:
     """`selfcheck._encoder_positions` (the engine's `Position`) builds the
     boards the file was recorded on: same FEN, same C board, same planes --
-    history planes included."""
+    history planes included, in every encoding, under the fix as the check
+    runs."""
     boards = _maker().reference_boards()
-    positions = sc._encoder_positions()
-    assert len(positions) == len(boards)
-    for position, board in zip(positions, boards, strict=True):
-        assert position.fen() == board.fen()
-        for version in sc.FEATURE_VERSIONS:
-            assert np.array_equal(
-                encode_cboard(position.cboard(), input_extra_features=version),
-                encode_cboard(CBoard.from_board(board), input_extra_features=version),
-            ), (board.fen(), version)
+    with rep_fix.scoped(True):
+        positions = sc._encoder_positions()
+        assert len(positions) == len(boards)
+        for i, (position, board) in enumerate(zip(positions, boards, strict=True)):
+            assert position.fen() == board.fen()
+            for encoding in sc.encodings_for(i):
+                for version in sc.FEATURE_VERSIONS:
+                    kw = {"input_history_encoding": encoding, "input_extra_features": version}
+                    assert np.array_equal(
+                        encode_cboard(position.cboard(), **kw),
+                        encode_cboard(CBoard.from_board(board), **kw),
+                    ), (board.fen(), encoding, version)
 
 
 def test_the_encoder_and_movegen_checks_pass_with_python_chess_refused(tmp_path: Path) -> None:
@@ -149,3 +154,102 @@ def test_the_positions_cover_promotions_asymmetric_rights_and_a_late_clock() -> 
     assert any(f.split()[1] == "b" and f.split()[2] not in ("-", "KQkq") for f in fens)
     assert any(int(f.split()[4]) >= 98 for f in fens)
     assert any(d == 2 and n == 1486 for _, d, n in sc.PERFT_CASES)
+
+
+# -- the production history encoding (#1901 re-check) ------------------------
+#
+# Every production net reads ``lc0_root_legacy_meta`` with ``history_rep_fix:
+# true``. Its layout: 8 slots x (12 piece planes + 1 repetition plane), so the
+# repetition planes are 12, 25, ..., 103; castling rights are 104-107.
+
+_ROOT_REPETITION_PLANES = tuple(range(12, 104, 13))
+
+
+def _production_only(edit):
+    """A C encoder that is wrong in the production encoding only."""
+    def encode(cb, **kw):
+        out = np.array(encode_cboard(cb, **kw), copy=True)
+        if kw.get("input_history_encoding") == sc.PRODUCTION_ENCODING:
+            edit(out)
+        return out
+    return encode
+
+
+def test_the_production_encoding_is_compared_with_earlier_repeated_slots() -> None:
+    """The reference planes for the production encoding set the slot-1 and
+    slot 3-7 repetition planes, not only the current position's."""
+    golden = sc._golden()
+    n = len(golden["fens"])
+    keys = [k for k in golden if k.startswith("planes_") and sc.PRODUCTION_ENCODING in k]
+    assert len(keys) == n * len(sc.FEATURE_VERSIONS)
+    set_planes = {
+        plane for i in range(n) for plane in _ROOT_REPETITION_PLANES
+        if golden[f"planes_{i}_{sc.PRODUCTION_ENCODING}_v2_threats"][plane].any()
+    }
+    assert {12, 25, 38, 51, 64, 77, 90} <= set_planes
+
+
+def test_a_c_encoder_without_earlier_repetition_slots_fails() -> None:
+    def clear(out):
+        out[list(_ROOT_REPETITION_PLANES[1:])] = 0.0
+
+    with pytest.raises(sc.CheckFailed, match=r"Python reference \(v1, lc0_root_legacy_meta,"):
+        sc.check_encoder(c_encode=_production_only(clear))
+
+
+def test_the_slots_the_c_encoder_misses_without_the_fix_are_checked() -> None:
+    """Without ``history_rep_fix`` the C encoder rebuilds slots from a hash
+    stack and misses planes 64, 77 and 90 of the long repetition history."""
+    def clear(out):
+        out[[64, 77, 90]] = 0.0
+
+    with pytest.raises(sc.CheckFailed, match="lc0_root_legacy_meta"):
+        sc.check_encoder(c_encode=_production_only(clear))
+
+
+@pytest.mark.parametrize("pair", list(itertools.combinations(range(104, 108), 2)))
+def test_production_castling_planes_swapped_fails(pair: tuple[int, int]) -> None:
+    a, b = pair
+
+    def swap(out):
+        out[[a, b]] = out[[b, a]]
+
+    with pytest.raises(sc.CheckFailed, match="lc0_root_legacy_meta"):
+        sc.check_encoder(c_encode=_production_only(swap))
+
+
+def test_the_encoder_check_fails_if_it_does_not_apply_the_fix(monkeypatch) -> None:
+    """The check runs the C encoders in the production regime; in the default
+    regime (fix off) the long repetition history differs."""
+    import contextlib
+
+    rep_fix._current = None
+    rep_fix.apply(False)
+    monkeypatch.setattr(rep_fix, "scoped", lambda enabled: contextlib.nullcontext())
+    with pytest.raises(sc.CheckFailed, match="lc0_root_legacy_meta"):
+        sc.check_encoder()
+
+
+@pytest.mark.parametrize("before", [None, False, True])
+def test_the_encoder_check_leaves_the_process_regime_as_it_was(before: bool | None) -> None:
+    rep_fix._current = None
+    rep_fix.apply(False, boards_discarded=True)
+    rep_fix._current = None
+    if before is not None:
+        rep_fix.apply(before)
+    assert "history_rep_fix on" in sc.check_encoder()
+    assert rep_fix.current() is before
+
+
+def test_the_production_leaf_encoder_is_checked(monkeypatch) -> None:
+    import chess_anti_engine.mcts._mcts_tree as tree
+
+    real = tree.batch_encode_146_lc0_root_legacy_meta
+
+    def wrong(cboards, out):
+        real(cboards, out)
+        out[:, 90] = 0.0
+
+    monkeypatch.setattr(tree, "batch_encode_146_lc0_root_legacy_meta", wrong)
+    with pytest.raises(sc.CheckFailed, match=r"tree leaf encoder differs .*\(lc0_root_legacy_meta\)"):
+        sc.check_encoder()

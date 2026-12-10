@@ -91,8 +91,8 @@ ALLOW_UNVERIFIED_ENV = "DEEPFIN_ALLOW_UNVERIFIED_EXTENSIONS"
 # square, a black-to-move pawn ending, black to move with ASYMMETRIC castling
 # rights (each of the four castling planes distinct), perft position 5
 # (promotions, capture- and underpromotions), and a halfmove clock of 99 --
-# plus the start position after each of ENCODER_HISTORIES, one of which
-# repeats a position (the repetition planes). The self-check runs without python-chess (#1831): it
+# plus the start position after each of ENCODER_HISTORIES and
+# REPETITION_HISTORIES (the repetition planes). The self-check runs without python-chess (#1831): it
 # compares the C code with outputs recorded once from the Python reference
 # implementations (GOLDEN_FILE, written by scripts/make_selfcheck_golden.py and
 # pinned against them by tests/test_uci_selfcheck_golden.py).
@@ -107,12 +107,28 @@ ENCODER_FENS: tuple[str, ...] = (
 )
 ENCODER_HISTORIES: tuple[tuple[str, ...], ...] = (
     ("e2e4", "e7e5", "g1f3", "b8c6"),
-    # Back to the start position: the CURRENT position is a repetition (the
-    # step-0 repetition plane). Not one move further: an earlier history slot
-    # that repeats is marked by the Python reference but, by design, not by
-    # the production C encoder (`set_history_rep_fix`, default off; the nets
-    # are trained on the C planes), so such a slot would fail every engine.
+    # Back to the start position: the CURRENT position is a repetition.
     ("g1f3", "g8f6", "f3g1", "f6g8"),
+)
+# The lc0 history encodings compared. PRODUCTION_ENCODING is what every
+# production net reads (checkpoint arch ``input_history_encoding``), with
+# ``history_rep_fix: true`` -- so it is compared under the fix
+# (``rep_fix.scoped(True)``), the regime in which the C encoder marks every
+# history slot's repetition exactly as the Python reference does. "legacy"
+# stays because the engine still reads it: it is the ModelConfig default, so
+# the loader gives it to a checkpoint whose arch names no history encoding,
+# and this self-check's own tiny-net search (`check_search`) runs on it.
+PRODUCTION_ENCODING = "lc0_root_legacy_meta"
+ENCODINGS: tuple[str, ...] = ("legacy", PRODUCTION_ENCODING)
+# Histories compared under PRODUCTION_ENCODING only: an EARLIER history slot
+# repeats. The legacy C encoder marks only the current position's repetition,
+# while its Python reference marks every slot, so legacy has no reference for
+# these. The first sets the slot-1 plane (25); the second sets slots 3-7
+# (38, 51, 64, 77, 90), of which the C encoder WITHOUT the fix marks only 38
+# and 51 (it rebuilds slots from a hash stack that irreversible moves clear).
+REPETITION_HISTORIES: tuple[tuple[str, ...], ...] = (
+    ("g1f3", "g8f6", "f3g1", "f6g8", "g1f3"),
+    ("g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8", "e2e4", "e7e5"),
 )
 ENCODER_ATOL = 1e-6
 FEATURE_VERSIONS: tuple[str, ...] = ("v1", "v2_threats")
@@ -345,11 +361,13 @@ def uci_extension_problems() -> list[str]:
 def _encoder_positions() -> list[Position]:
     """The self-check positions, built by the engine's own `Position` (no
     python-chess): ENCODER_FENS, then the start position after each of
-    ENCODER_HISTORIES (history and repetition planes are part of the check)."""
+    ENCODER_HISTORIES and REPETITION_HISTORIES (history and repetition planes
+    are part of the check). Build them inside the ``rep_fix`` regime they are
+    encoded under: per-slot repetition flags are recorded at push time."""
     from chess_anti_engine.position import from_fen, startpos
 
     positions = [from_fen(fen) for fen in ENCODER_FENS]
-    for moves in ENCODER_HISTORIES:
+    for moves in (*ENCODER_HISTORIES, *REPETITION_HISTORIES):
         with_history = startpos()
         for uci in moves:
             with_history.push(uci)
@@ -359,7 +377,8 @@ def _encoder_positions() -> list[Position]:
 
 def _golden() -> dict[str, Any]:
     """The recorded reference outputs (GOLDEN_FILE): ``fens``, ``legal_<i>``
-    (sorted UCI strings) and ``planes_<i>_<version>`` per position."""
+    (sorted UCI strings) and ``planes_<i>_<encoding>_<version>`` per position
+    and each of its `encodings_for` encodings."""
     import numpy as np
 
     if not GOLDEN_FILE.is_file():
@@ -368,8 +387,15 @@ def _golden() -> dict[str, Any]:
         return {key: data[key] for key in data.files}
 
 
-def _golden_planes(index: int, version: str) -> np.ndarray:
-    return _golden()[f"planes_{index}_{version}"]
+def encodings_for(index: int) -> tuple[str, ...]:
+    """The history encodings self-check position `index` is compared under:
+    REPETITION_HISTORIES positions have no legacy reference."""
+    return ENCODINGS if index < len(ENCODER_FENS) + len(ENCODER_HISTORIES) else (
+        PRODUCTION_ENCODING,)
+
+
+def _golden_planes(index: int, encoding: str, version: str) -> np.ndarray:
+    return _golden()[f"planes_{index}_{encoding}_{version}"]
 
 
 def feature_planes_nonzero_problem() -> str | None:
@@ -580,49 +606,78 @@ def check_freshness(root: Path | None = None, *, use_source_root: bool = True) -
 def check_encoder(
     *,
     c_encode: Callable[..., np.ndarray] | None = None,
-    reference: Callable[[int, str], np.ndarray] = _golden_planes,
+    reference: Callable[[int, str, str], np.ndarray] = _golden_planes,
 ) -> str:
     """Both C encoders (``encode_cboard`` and the search tree's leaf encoder)
     against the Python reference planes recorded in GOLDEN_FILE, for every
-    self-check position and feature version."""
+    self-check position, history encoding (`encodings_for`) and feature
+    version -- under ``history_rep_fix`` on, the production regime, scoped to
+    this check (its boards are built and discarded inside it)."""
+    from chess_anti_engine.encoding import rep_fix
+
+    with rep_fix.scoped(True):
+        return _check_encoder_planes(c_encode, reference)
+
+
+def _check_encoder_planes(
+    c_encode: Callable[..., np.ndarray] | None,
+    reference: Callable[[int, str, str], np.ndarray],
+) -> str:
     import numpy as np
 
     from chess_anti_engine.encoding.cboard_encode import encode_cboard
-    from chess_anti_engine.mcts._mcts_tree import batch_encode_146
+    from chess_anti_engine.mcts import _mcts_tree
 
     encode = encode_cboard if c_encode is None else c_encode
     positions = _encoder_positions()
     fens = [str(f) for f in _golden()["fens"]]
     if fens != [p.fen() for p in positions]:
         raise CheckFailed(f"the recorded reference outputs are for other positions: {fens}")
+    n_compared = 0
     for i, position in enumerate(positions):
-        for version in FEATURE_VERSIONS:
-            got = np.asarray(encode(position.cboard(), input_extra_features=version))
-            if not got[112:].any():
+        for encoding in encodings_for(i):
+            for version in FEATURE_VERSIONS:
+                got = np.asarray(encode(
+                    position.cboard(), input_history_encoding=encoding,
+                    input_extra_features=version,
+                ))
+                if not got[112:].any():
+                    raise CheckFailed(
+                        f"{version} feature planes are all zero for {position.fen()} "
+                        "(C feature encoder not taken)"
+                    )
+                want = np.asarray(reference(i, encoding, version))
+                if got.shape != want.shape or not np.allclose(
+                        got, want, rtol=0.0, atol=ENCODER_ATOL):
+                    diff = (float(np.abs(got - want).max()) if got.shape == want.shape
+                            else f"shape {got.shape} vs {want.shape}")
+                    raise CheckFailed(
+                        f"C encoder differs from the recorded Python reference ({version}, "
+                        f"{encoding}, {position.fen()}): max |diff| {diff}"
+                    )
+                n_compared += 1
+    # The search tree encodes leaves with its own compiled copies of the
+    # encoder, one per history encoding.
+    leaf_encoders = {
+        "legacy": _mcts_tree.batch_encode_146,
+        PRODUCTION_ENCODING: _mcts_tree.batch_encode_146_lc0_root_legacy_meta,
+    }
+    for encoding, leaf_encode in leaf_encoders.items():
+        indices = [i for i in range(len(positions)) if encoding in encodings_for(i)]
+        out = np.zeros((len(indices), 175, 8, 8), dtype=np.float32)
+        leaf_encode([positions[i].cboard() for i in indices], out)
+        for row, i in enumerate(indices):
+            want = np.asarray(reference(i, encoding, "v2_threats"))
+            if not np.allclose(out[row], want, rtol=0.0, atol=ENCODER_ATOL):
                 raise CheckFailed(
-                    f"{version} feature planes are all zero for {position.fen()} "
-                    "(C feature encoder not taken)"
+                    f"C tree leaf encoder differs from the recorded Python reference "
+                    f"({encoding}) for {positions[i].fen()}"
                 )
-            want = np.asarray(reference(i, version))
-            if got.shape != want.shape or not np.allclose(got, want, rtol=0.0, atol=ENCODER_ATOL):
-                diff = (float(np.abs(got - want).max()) if got.shape == want.shape
-                        else f"shape {got.shape} vs {want.shape}")
-                raise CheckFailed(
-                    f"C encoder differs from the recorded Python reference ({version}, "
-                    f"{position.fen()}): max |diff| {diff}"
-                )
-    # The search tree encodes leaves with its own compiled copy of the encoder.
-    out = np.zeros((len(positions), 175, 8, 8), dtype=np.float32)
-    batch_encode_146([p.cboard() for p in positions], out)
-    for i, position in enumerate(positions):
-        want = np.asarray(reference(i, "v2_threats"))
-        if not np.allclose(out[i], want, rtol=0.0, atol=ENCODER_ATOL):
-            raise CheckFailed(
-                f"C tree leaf encoder differs from the recorded Python reference for {position.fen()}"
-            )
     return (
         f"C encoders (CBoard + tree leaf encoder) match the recorded Python reference on "
-        f"{len(positions)} positions x {'/'.join(FEATURE_VERSIONS)}; feature planes non-zero"
+        f"{len(positions)} positions ({n_compared} position x encoding x version cases: "
+        f"{'/'.join(ENCODINGS)}, {'/'.join(FEATURE_VERSIONS)}, history_rep_fix on); "
+        "feature planes non-zero"
     )
 
 
