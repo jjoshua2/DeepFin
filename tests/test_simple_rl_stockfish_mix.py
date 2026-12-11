@@ -784,6 +784,40 @@ def test_root_score_kind_reads_the_stockfish_tablebase_band() -> None:
     assert kind() is None
 
 
+def test_node_controller_continues_exactly_across_generations(tmp_path: Path) -> None:
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+    from chess_anti_engine.simple_rl.common import input_ref, write_manifest
+    from chess_anti_engine.simple_rl.stockfish_opponent import SUMMARY, restore_controller
+
+    settings = CollectSettings(games=128, sf_opponent_pid=True, sf_opponent_regret=0.0,
+                               sf_opponent_pid_nodes=True, sf_opponent_block_games=64)
+    continuous = build_stockfish_controller(settings)
+    resumed = build_stockfish_controller(settings)
+    assert continuous is not None
+    assert resumed is not None
+    for wins in (39, 35):
+        continuous.observe(wins=wins, draws=0, losses=64 - wins)
+    assert continuous.nodes_lever.value == 5512.5
+    assert continuous.nodes == 5513
+
+    previous = tmp_path / "gen_0001" / "collect"
+    previous.mkdir(parents=True)
+    controller = {"node_lever": True, "state": continuous.state_dict()}
+    (previous / SUMMARY).write_text(json.dumps({"controller": controller}))
+    write_manifest(previous, stage="collect", config={"settings": asdict(settings)}, inputs={},
+                   outputs={"stockfish_opponent": input_ref(previous / SUMMARY)}, counts={}, seeds={},
+                   extra={"generation": 1})
+    restore_controller(resumed, tmp_path / "gen_0002" / "collect", 2, enable_nodes=True)
+
+    # The integer budgets initially agree even after a lossy restore. The
+    # different fit inputs can change the selected step several blocks later.
+    for wins in (30, 39, 30, 33, 32):
+        continuous.observe(wins=wins, draws=0, losses=64 - wins)
+        resumed.observe(wins=wins, draws=0, losses=64 - wins)
+        assert resumed.nodes == continuous.nodes
+    assert resumed.state_dict() == continuous.state_dict()
+
+
 def test_controller_restores_from_a_sealed_schema_2_summary(tmp_path: Path) -> None:
     from chess_anti_engine.simple_rl.collect import build_stockfish_controller
     from chess_anti_engine.simple_rl.common import input_ref, write_manifest

@@ -157,6 +157,18 @@ def test_live_ratchet_and_inversion_follow_the_existing_policy() -> None:
 
 
 # ---------------------------------------------------------------- restore
+def test_wider_bounds_preserve_the_fraction_and_tighter_bounds_clamp_it() -> None:
+    pid = make_pid()
+    pid.nodes_lever.value = 500.125
+    pid.refresh_live_params({"sf_pid_max_nodes": 2000})
+    assert pid.nodes_lever.value == 500.125
+    restored = make_pid(max_nodes=500)
+    restored.load_state_dict(pid.state_dict())
+    assert restored.nodes_lever.value == 500.0
+    pid.refresh_live_params({"sf_pid_min_nodes": 501})
+    assert pid.nodes_lever.value == 501.0
+
+
 def test_restore_keeps_metric_bounds_separate_from_live_bounds() -> None:
     original = make_pid()
     original.refresh_live_params({"sf_pid_min_nodes": 800})
@@ -229,7 +241,7 @@ def _real_shaped_state() -> dict[str, Any]:
     return pid.state_dict()
 
 
-# The keys pid_state.json carried before this change; the restore flag is NOT persisted.
+# Integer budgets keep the legacy keys. The fractional accumulator is optional.
 PERSISTED_KEYS = {
     "nodes", "wdl_regret", "ema_winrate", "games_since_adjust", "held_wins",
     "held_draws", "held_losses", "regret_stage_complete", "last_regret_fit_slope",
@@ -239,7 +251,8 @@ PERSISTED_KEYS = {
 
 def test_clean_restore_reports_zero_and_round_trips_byte_identically() -> None:
     state = _real_shaped_state()
-    assert set(state) == PERSISTED_KEYS
+    assert set(make_pid().state_dict()) == PERSISTED_KEYS
+    assert set(state) == PERSISTED_KEYS | {"nodes_lever_value"}
     pid = make_pid()
     pid.load_state_dict(json.loads(json.dumps(state)))
     assert pid.restore_fallbacks == 0
@@ -249,6 +262,8 @@ def test_clean_restore_reports_zero_and_round_trips_byte_identically() -> None:
 @pytest.mark.parametrize(("corrupt", "count"), [
     ({"nodes": "698289x"}, 1), ({"metric_min_nodes": 0}, 1),
     ({"nodes": None, "metric_max_nodes": "x"}, 2),
+    ({"nodes_lever_value": 499.5}, 1), ({"nodes_lever_value": float("nan")}, 1),
+    ({"nodes_lever_value": "bad"}, 1),
 ])
 def test_corrupt_restore_sets_the_flag_and_logs_error(
     corrupt: dict[str, Any], count: int, caplog: pytest.LogCaptureFixture,
