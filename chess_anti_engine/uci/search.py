@@ -2559,10 +2559,7 @@ class SearchWorker:
             # watchdog's answer (`_pv_snapshot`), so a visit leader here was a
             # second chooser -- a stalled clocked go answered it instead of the
             # Gumbel survivor, the longest loss or the drawing escape.
-            escape = self._drawing_escape_action(root, allowed_root_indices)
-            if escape is None:
-                played = self._played_root_action(root, allowed_root_indices)
-                lead_action = played if played >= 0 else None
+            escape, lead_action = self._in_search_lead(root, allowed_root_indices)
         width = self._multi_pv
         if after_line is not None:
             # Rank the searched others only: the order of an in-search set led
@@ -5290,6 +5287,35 @@ class SearchWorker:
         chosen = self._emitted_action(actions, visits, allowed_root_indices)
         return self._longest_proven_loss(root, actions, visits, chosen)
 
+    def _in_search_lead(
+        self, root: Position, allowed_root_indices: set[int] | None,
+    ) -> tuple[int | None, int | None]:
+        """``(escape, lead)``: the move an in-search line leads with, the move
+        the result would play now. ``escape`` is the drawing escape when there
+        is one (`_drawing_escape_action`, not a tree child); otherwise ``lead``
+        is `_played_root_action` (None: no move)."""
+        escape = self._drawing_escape_action(root, allowed_root_indices)
+        if escape is not None:
+            return escape, None
+        played = self._played_root_action(root, allowed_root_indices)
+        return None, (played if played >= 0 else None)
+
+    def _in_search_head_uci(
+        self, root: Position, allowed_root_indices: set[int] | None,
+    ) -> str | None:
+        """The first move an in-search info line would lead with now, or None:
+        ``_info_lead_move`` when set (a `go mate` hunt's proven witness, a
+        mate carried from a lost tree, a ponder phase's predicted reply), as in
+        `_emit_pv_info`; else the move the result would play
+        (`_in_search_lead`). Polled once per chunk for `run`'s
+        ``on_best_move``, so it always agrees with the line it stands in for."""
+        info_lead = getattr(self, "_info_lead_move", None)
+        if info_lead is not None:
+            return info_lead
+        escape, lead = self._in_search_lead(root, allowed_root_indices)
+        action = escape if escape is not None else lead
+        return None if action is None else _legal_uci(root, action)
+
     def _current_best_root_action(
         self, allowed_root_indices: set[int] | None,
     ) -> int:
@@ -5426,6 +5452,7 @@ class SearchWorker:
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        on_best_move: Callable[[str], None] | None = None,
     ) -> SearchResult:
         """Search until any of: stop_event set, deadline expired, max_nodes hit,
         PV length ≥ max_depth, or (``optimum_ms`` set) the visit-margin abort
@@ -5458,6 +5485,14 @@ class SearchWorker:
         the line the engine re-expresses for the GUI's position exists even
         while the search prefers another reply. Ranking only: the search, the
         result and ``bestmove`` are unchanged.
+
+        ``on_best_move``: called after every chunk that ran, with the move an
+        in-search info line would lead with now (`_in_search_head_uci`): the
+        move the result would play, or a `go mate` hunt's proven witness. The
+        engine publishes it as the deadline watchdog's answer
+        (`Engine._pv_snapshot`), so a go whose last chunk stalls is answered
+        with its search at most one chunk stale, not from the 1 Hz info line
+        (none before 1 s into the move) or a fallback.
         """
         self._info_lead_move = info_lead_move
         # The root is the engine's `Position` (#1831 slice 7): the search's
@@ -5859,6 +5894,10 @@ class SearchWorker:
   # the cumulative node count; the callback reads worker root state itself.
             if on_chunk is not None:
                 on_chunk(total_nodes)
+            if on_best_move is not None:
+                head_uci = self._in_search_head_uci(root, allowed_root_indices)
+                if head_uci is not None:
+                    on_best_move(head_uci)
 
             pv_indices, last_info_ms, elapsed = self._maybe_emit_pv_info(
                 root=root, deadline=deadline,

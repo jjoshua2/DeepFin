@@ -6,8 +6,8 @@ to the played reply and seeds that as this go's `_pv_snapshot`
 (`Engine._seed_ponder_answer`). If the real phase then stalls past its
 deadline, the watchdog answers the seed -- `source=ponder_tree`, a searched
 move, not counted as a fallback -- without touching the tree itself. A real
-phase PV replaces the seed (then `source=last_pv`, a fallback as before), each
-`go` clears it, and a ponder miss never seeds.
+phase PV or completed chunk replaces the seed (then `source=last_pv`, also a
+searched move, not counted), each `go` clears it, and a ponder miss never seeds.
 
 Also probes the superseded-print drop rule (`_superseded_through_gen`) on the
 ponder paths: one bestmove per go, none lost.
@@ -123,7 +123,8 @@ def test_a_real_phase_pv_replaces_the_seed(out) -> None:
         _ponderhit(engine)
         assert out.wait_bestmoves(1) == ["b1c3"]
         assert "source=last_pv move=b1c3" in out.text()
-        assert engine.bestmove_fallback_used == 1  # the usual watchdog accounting
+        # The real phase's own searched move: not a fallback (#1911 review).
+        assert engine.bestmove_fallback_used == 0
     finally:
         hang.set()
         engine.close()

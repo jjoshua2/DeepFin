@@ -390,6 +390,12 @@ _WATCHDOG_STALL_CEIL_MS = 2000.0
 _WATCHDOG_STALL_NO_ESTIMATE_MS = 1000.0
 _WATCHDOG_SCALE_DECAY = 0.9
 _WATCHDOG_LAST_MOMENT_MS = 8.0
+# Watchdog answers that are a searched move (not counted in
+# `bestmove_fallback_used`), by source, with the words its line uses.
+_WATCHDOG_SEARCHED_SOURCES = {
+    "ponder_tree": "from the ponder tree",
+    "last_pv": "from the search's last chunk",
+}
 # A ponder phase's chunks are capped at this share of the clock (less
 # MoveOverheadMs) of the move ponderhit starts (`_ponder_chunk_cap_ms`).
 _PONDER_CHUNK_BUDGET_FRACTION = 0.25
@@ -4597,10 +4603,13 @@ class Engine:
         if (snap is not None and snap[0] == entry.root.fen()
                 and _is_playable_fallback(entry.root, snap[1], entry.searchmoves)
                 and not self._tb_screen_refutes(entry.root, snap[1])):
-            # The ponderhit's seed (still unreplaced by a real-phase PV) is
-            # the finished ponder tree's searched answer, not a fallback. A
-            # PV move the give-up screen refuted gives way to the tiers
-            # (#1795), which apply the screen.
+            # A searched move, not a fallback: the ponderhit's seed (still
+            # unreplaced by the real phase) is the finished ponder tree's
+            # answer, and `last_pv` is the move this go's search would play
+            # after its last completed chunk (published after every chunk,
+            # `_phase_on_best_move`), at most one chunk stale. A move the
+            # give-up screen refuted gives way to the tiers (#1795), which
+            # apply the screen.
             move, source = snap[1], ("ponder_tree" if snap is self._ponder_seed else "last_pv")
             self._note_tb_screen(entry.root, source, move)
         else:
@@ -4608,7 +4617,8 @@ class Engine:
                 entry.root, entry.searchmoves, allow_fresh_eval=False,
             )
         self._watchdog_fires += 1
-        if source != "ponder_tree":
+        searched = source in _WATCHDOG_SEARCHED_SOURCES
+        if not searched:
             self._bestmove_fallback_used += 1
             self._note_unsearched_reply()
         elapsed_ms = int((time.monotonic() - entry.started_at) * 1000)
@@ -4616,7 +4626,7 @@ class Engine:
             self._publish_bestmove(entry.gen, move, prelude=(
                 f"info string WARNING search stalled: {reason}; {elapsed_ms} ms into a "
                 f"clocked move; deadline watchdog answers "
-                f"{'from the ponder tree' if source == 'ponder_tree' else 'unsearched'} "
+                f"{_WATCHDOG_SEARCHED_SOURCES[source] if searched else 'unsearched'} "
                 f"source={source} "
                 f"move={move} bestmove_fallback_used={self._bestmove_fallback_used}"
             ))
@@ -4727,6 +4737,15 @@ class Engine:
             # One tuple, one assignment: the watchdog reads it lock-free.
             self._heartbeat = (beat_gen, now, beat[2] if beat[1] >= 2.0 else None)
 
+        def _phase_on_best_move(move: str) -> None:
+            # After every chunk (`SearchWorker.run`'s ``on_best_move``): the
+            # watchdog's answer is then at most one chunk stale. The 1 Hz info
+            # line alone left none before 1 s into the move, so one stall in
+            # the last chunk of a short move threw its whole search away
+            # (#1911 review). One tuple, one assignment: no lock.
+            if threading.current_thread() not in _SILENCED_THREADS:
+                self._pv_snapshot = (board_fen, move)
+
         def _phase_info_cb(
             *,
             nodes: int,
@@ -4818,6 +4837,9 @@ class Engine:
                 final_info=not is_ponder,
                 chunk_ms_cap=chunk_ms_cap,
                 info_lead_move=gui_ponder_move,
+                # A ponder phase searches the board before the predicted reply;
+                # its moves can never answer the real go (keyed by board).
+                on_best_move=None if is_ponder else _phase_on_best_move,
             )
             if threading.current_thread() not in _SILENCED_THREADS:
                 # The next search's stall scale -- never from a search the
