@@ -33,6 +33,14 @@ added as reported only (VF's four blocks took 23.8 min, under the 25-minute limi
 4. **(iv)'s length bar is +6.7 plies**, the largest *worsening* in VA's spread (+8.5 was an improvement); the draw
    bar stays +0.012. Each bar is stated in standard errors.
 
+**FIX round 2 (review of `cfb875b39`; coordinator decision, 2026-12-11).** One driver defect fixed: a failure inside
+generation K after its collect sealed `stats.json` (in training, averaging or a loop match) made every rerun dead-end
+(`k-step` counted K from its collect statistics, sealed `k.json` and left the walk without finishing K: "REFUSED: VG62
+is not sealed", exit 9). The walk now runs `gens K K` (idempotent: ready check, the launcher a no-op when sealed,
+validity through K) before it leaves, so the rerun finishes and validates K. Only `run_VG.sh` is re-stamped. Record
+notes: the power table's integer-K view, K = 61 as a live outcome (its cost), and what a stop at VG60 means for
+adoption.
+
 **Context (2026-12-11).** The depth run finished **NOT RESOLVED** (VD60 − VA67 +12.2 [−1.5, +25.9] @100, +9.0
 [−5.1, +23.1] @256); the 100-sim recipe stays the base. It sealed VA60 on ladder3 rows 800–1599 at both rungs, so
 VG's control cells for rows 0–1599 exist. Checked before this round (CPU, read-only): all 32 of VA60's cells on rows
@@ -223,7 +231,9 @@ with its full output; CPU, read-only on the bank):
   conservative for VG, which then has the smaller budget).
 - **Registered range: 61 ≤ K ≤ 64.** A stop at VG60 (K < 61: a saving under about 5 %), or no stop by the cap VG64
   (a saving over about 31 %), **stops the driver with exit 13** for the coordinator. Exit 13 is not retryable: a rerun
-  derives the same K from the same sealed stats and stops again.
+  derives the same K from the same sealed stats and stops again. **A stop at VG60 has already decided adoption:** a
+  saving under about 4.8 % cannot meet (ii)'s 10 % bar, so adoption is OFF whatever the harm screen would say; the
+  stop saves the cells, it does not open a question. Only the cap (a saving over 31 %) leaves adoption undecided.
 - **K is sealed** in `run_VGnext/k.json` (K, the target, every VG generation's cost and cumulative cost) when it is
   decided, and re-derived from the sealed stats before the rule and before the report; a disagreement is INVALID
   (exit 12).
@@ -240,6 +250,12 @@ with its full output; CPU, read-only on the bank):
   | > 31.0 % | no stop by VG64 → exit 13 |
 
   For comparison, VA's own cumulative cost from VA50: 60: 79.9, 61: 88.0, 62: 96.2, 63: 104.6, 64: 112.7.
+- **K = 61 is a live outcome.** K = 62 needs a per-generation saving in [13.0 %, 20.0 %]; the replay's 14.5 % is 1.5
+  points above the lower edge, and the replay's per-generation range is 13.6–16.5 %. Whole generations leave VG
+  between about 6 % under and 4.5 % over VA's budget (cum_K / 79.9 in about [0.94, 1.045]), worth at most about ±1 /
+  ±2 Elo at VA's rate: small against the −20 margin. The report prints VG 51–K's cumulative cost beside the target
+  (the k-step line and (ii)'s line); it does not print the ratio cum_K / 79.9 itself, which would need a change to the
+  rule file, so that division is left to the reader rather than re-stamping a second file this round.
 - `va_vg_rule.py k-decide CUM LAST TARGET` prints the stopping comparison (`k-decide 78 4 80` → STOP, the tie).
 
 **(a) Gross-harm screen at equal cost: VG<K> − VA60 through Stockfish, both depths co-primary.**
@@ -341,7 +357,24 @@ VA generations, see the top), so the true primary contrast is δ + 2.8 / δ + 5.
 | +5 | 0.00 / 0.97 / 0.03 | 0.01 / 0.88 / 0.11 |
 | +10 | 0.00 / 1.00 / 0.00 | 0.00 / 0.98 / 0.02 |
 
-- P(NO HARM) is 0.85 for a harmless change (δ = 0) and 0.58 at δ = −5 per ten generations.
+- **The table above is the low end of HARM power.** It adds the saving's worth as a continuous 1.45 VA generations
+  with δ held fixed. K is an integer: at K = 62 VG has 2 extra generations and 12 generations of δ, so the true
+  contrast is 2r + 1.2δ (r = VA's per-generation gain, 1.93 / 3.73); at K = 61 it is r + 1.1δ. Recomputed (same SEs;
+  the reviewer of `cfb875b39` gets the same to rounding):
+
+  | δ | continuous (the table) | K = 62 | K = 61 |
+  |---|---|---|---|
+  | 0 | 0.01 / 0.85 / 0.14 | 0.01 / 0.90 / 0.10 | 0.02 / 0.80 / 0.18 |
+  | −5 | 0.07 / 0.58 / 0.35 | 0.06 / 0.61 / 0.32 | 0.11 / 0.47 / 0.42 |
+  | −10 | 0.25 / 0.26 / 0.49 | 0.28 / 0.23 / 0.49 | 0.38 / 0.15 / 0.47 |
+  | −15 | 0.57 / 0.06 / 0.37 | **0.67** / 0.03 / 0.29 | **0.74** / 0.02 / 0.24 |
+
+  (P(HARM) / P(NO HARM) / P(NOT RESOLVED).) So P(HARM) at δ = −15 is 0.57 to 0.74 depending on the view and on K.
+  Against a net −15 *at equal cost* the screen still has HARM power 0.81. No HARM trigger is registered on the
+  equal-generation reading: over 800 pairs it would be a second look with poor operating characteristics (P(HARM)
+  0.41 at δ = −15, a 4.9 % false alarm at δ = 0, the reviewer's figures), so it stays reported with its interval and
+  no word.
+- P(NO HARM) is 0.85 for a harmless change (δ = 0) and 0.58 at δ = −5 per ten generations (continuous view).
 - **The price of the equal-cost design is HARM power:** 0.57 at δ = −15 (0.81 at equal generations), because the
   saving's extra generations offset part of a per-generation loss. That is the intended question: a per-generation
   loss the saving pays for is not harm at equal compute.
@@ -435,7 +468,7 @@ Checked after each generation; any failure stops the driver INVALID (exit 12).
 | 8 | GPU not idle through every retry — retryable |
 | 9 | refused input (VA's stats or the control's cells missing, an openings file, a dry-run override on the registered bank) |
 | 12 | INVALID (a generation or a cell is not the registered thing; K re-derived differs from `k.json`) |
-| 13 | STOPPED: the equal-cost generation is outside 61–64 (a stop at VG60, or none by VG64); not retryable — a rerun derives the same K and stops again; the coordinator decides |
+| 13 | STOPPED: the equal-cost generation is outside 61–64 (a stop at VG60 — adoption is then already OFF through (ii) — or none by VG64); not retryable — a rerun derives the same K and stops again; the coordinator decides |
 
 **For the coordinator's waiter (outside the bank).** Start `run_VG.sh` by absolute path once no `arms_*.pid` and no
 `run_*/launcher.pid` in the bank names a live process and VFE's driver has ended (`VFE: finished`, `VFE: STOPPED`,
@@ -445,7 +478,11 @@ stop on 0, 9, 12 or 13. The driver's lines start `VG:` in `arms.log`; pid file `
 
 **Recovery.** No live-deployment change; everything is in the bank. A rerun after rc 1 / 3 / 8 resumes: sealed
 generations, cells and direct blocks are skipped and only an unfinished cell is replayed; the walk re-derives K from
-the sealed stats, so a rerun after a failure between generations resumes at the generation it needs.
+the sealed stats, so a rerun after a failure between generations resumes at the generation it needs. A failure
+inside generation K after its collect sealed is finished by the rerun too: the walk calls `gens K K` before it
+leaves, which runs the launcher (a no-op once K is sealed) and **validity through K**. Recovery is always a rerun of
+the driver: never finish a VG generation by running the launcher by hand, because only the driver's `gens` runs the
+validity check (the proof that resign took effect) for that generation.
 
 ## Cost
 
@@ -462,6 +499,7 @@ the sealed stats, so a rerun after a failure between generations resumes at the 
 | Direct match (4 blocks; VF's took 23.8 min) | ≈ 24 min |
 | Report | ≈ 2 min |
 | **Total (K = 62)** | **≈ 6.7 h** (the previous version: 5.6 h) |
+| **Total (K = 61**, one extra generation; a live outcome, see (a′)) | **≈ 6.5 h** |
 | Each generation of K beyond 62 (up to the cap 64) | + ≈ 14 min |
 | A fallback rung at 256 sims (VG<K> + VA60, 24 chunks each at 2.80 min) | + up to ≈ 2.2 h |
 
@@ -473,14 +511,16 @@ into run_VA; the lean copy holds exactly what the loop reads (`prepare_run_VG.sh
 
 | New file | Copied from | sha256 |
 |---|---|---|
-| `run_VG.sh` | `run_VFE.sh` (#1919's FIX round, `eaecc38b…`) | `45839f776fafadaac81be996ae0680beb0fa36db1076ae442fc2f59fd723eaae` |
+| `run_VG.sh` | `run_VFE.sh` (#1919's FIX round, `eaecc38b…`) | `da18433a863405932ac5dc47a909409f384d35132349b78ba179c82a99f50ed1` |
 | `check_VG_ready.sh` (`REC_PR=1921`) | `check_VFE_ready.sh` (`2e84d68c…`) | `45f0bf059e20f87138860d8428249f347751815d7c4656e5a8675083b222e252` |
 | `va_vg_rule.py` | new; imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `e465f54b02d1d4d582856b7295248de23b6e0c03600c002d475c6f712575ea18` |
 | `launch_scratch_VG.sh` | `launch_scratch_VS.sh` (`3824949e…`) | `8c59c90f088517debde18d7cf5a28e13fad4812454a9e6643a44cb6ae500353f` |
 | `prepare_run_VG.sh` | `prepare_run_VFE.sh` (lean, `56d0849d…`) | `3bb5e17b9c4705b161fb12cb57110a45b21f2842b0a575fa386d3bed66e40dfb` |
 
 Re-stamped for the FIX round: `run_VG.sh`, `check_VG_ready.sh` and `va_vg_rule.py` changed (previous version
-`e1b5048b…`, `e6265a67…`, `f7b2aad9…`); `launch_scratch_VG.sh` and `prepare_run_VG.sh` are unchanged.
+`e1b5048b…`, `e6265a67…`, `f7b2aad9…`); `launch_scratch_VG.sh` and `prepare_run_VG.sh` are unchanged. Re-stamped
+again for FIX round 2: `run_VG.sh` only (the round-1 version was `45839f77…`); `check_VG_ready.sh` does not embed the
+driver's hash (the driver embeds the check's), so the other four files keep their hashes.
 
 - **`launch_scratch_VG.sh`**: VS's launcher with one arm added. ARM=VG is VA's settings exactly at VS's pin and
   worktree (read-only use), plus `RESIGN_FLAGS` (the five resign flags above), passed after the collect flags on
@@ -497,7 +537,8 @@ Re-stamped for the FIX round: `run_VG.sh`, `check_VG_ready.sh` and `va_vg_rule.p
   `va_next_rule.py dcheck` and `blocks_rule.py pool`, as the fork and VF did) and the report. FIX round: after VG60
   the driver trains one generation at a time on `va_vg_rule.py k-step` (rc 10: train the next; rc 0: K decided and
   sealed; rc 13: exit 13), refuses a generation beyond VG64 on its own (exit 12), takes K from `k.json`
-  (`va_vg_rule.py primary`), re-derives K before the rule and before the report (`kstep`, INVALID on a disagreement),
+  (`va_vg_rule.py primary`) and then runs `gens K K` (FIX round 2: finishes and validates a K whose collect sealed
+  before its train failed), re-derives K before the rule and before the report (`kstep`, INVALID on a disagreement),
   and plays VG60's chunks 0–7 for the reported equal-generation reading. No projection, no control selection.
 - **`va_vg_rule.py`**: the equal-cost walk (`k-step`, `k-decide`, `primary`), the harm word on VG<K> − VA60 (2,400
   pairs, NO HARM LB95 > −20 at both depths, HARM UB95 < 0 at either), the four adoption conditions and the
@@ -567,9 +608,10 @@ Rerun in full for the FIX round (equal-cost K, the 2.5 % bar, the +6.7 length ba
 | The collect ran threshold −0.8 / `sf_opponent_one_in` 10 / a non-registered key differing from VA's (at VG53, and at VG62 inside the walk) / a further `run_config.json` change / VA's pin | each **INVALID, exit 12**, naming its check |
 | A depth-run VA60 cell with a wrong recorded net sha | **INVALID, exit 12**, before the interim |
 | Loop failure at VG53 / at VG62 (inside the walk), then a rerun | exit 1 (no `k.json`), then exit 0 from the sealed generations; the rerun resumes the walk and seals K = 62 |
+| FIX round 2: the launcher fails in VG62 **after its collect sealed `stats.json`**, then two reruns | exit 1 (no `k.json`); the rerun seals K = 62, then runs `VG to generation 62` and **validity through 62: ok**, decides (ON), exit 0; a third run agrees with the sealed `k.json`, exit 0 |
 | STOP_ALL | exit 0 before anything runs |
 
-**Mutants, all caught** (each turns its scenario's expectation into a failure; 33 in total):
+**Mutants, all caught** (each turns its scenario's expectation into a failure; 34 in total):
 
 - **rule (24):** **K from generations instead of cost** (always VG62: the plies-84 scenario then reads K = 62 and
   the plies-86 one decides instead of exit 13); **ties to the later generation** (`k-decide 78 4 80` → CONTINUE);
@@ -580,12 +622,16 @@ Rerun in full for the FIX round (equal-cost K, the 2.5 % bar, the +6.7 length ba
   100 × rows only; RATE 33,100 or c0 2.20 in the rule but not the record (the base scenario's exact saving line);
   every cell checked against ladder2's sha; the depth run's VA60 cells not reused; the kill threshold disabled; the
   band test over 800 pairs; the pooled false-resign interval over triggered instead of played-out games.
-- **driver (9):** the cell re-check removed (the wrong-sha cell is read, exit 0); the resign-record checks removed
+- **driver (10):** FIX round 2: **the `gens K K` line removed** (the reviewer's dead end reproduced: the rerun ends
+  "REFUSED: VG62 is not sealed", exit 9); the cell re-check removed (the wrong-sha cell is read, exit 0); the resign-record checks removed
   (the ignored flag passes); each single check removed against its own scenario: resigned share, loss scoring, counts,
   played-out share, Stockfish keys off, other keys equal to VA's, `run_config.json` changes.
 
 The full table (42 scenario rows, 34 mutant rows: the K-from-generations mutant against two scenarios) took 31.8 min
-wall on 2 cores. The filled driver (`fill_vg.py 1921`) reran the base scenario: PASS.
+wall on 2 cores. The filled driver (`fill_vg.py 1921`) reran the base scenario: PASS. FIX round 2 reran the touched
+paths on the fixed driver (base, K = 61 / 64, the late-cost K, exit 13 at VG60 and at the cap, the cap mutant, the
+VG62 loop failure, the new collect-sealed failure and its mutant, the interim kill, HARM), all as expected, and the
+filled driver's base scenario: PASS.
 
 **The real prepare script** on a synthetic run_VA (generations 0–50, manifests sealing `sha256_tree` digests;
 unchanged by the amendment): `CHECK_SOURCE_ONLY=1` passes (319 outputs); the copy checks 205 outputs and lists 163
