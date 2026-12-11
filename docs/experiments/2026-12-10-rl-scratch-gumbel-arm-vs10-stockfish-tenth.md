@@ -2,7 +2,7 @@
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
 
-> **Amendment 1 (2026-12-11)** is at the end of this record. The first attempt stopped INVALID after stage 1: two validity checks tested the wrong thing, and the curve has a cliff between regret 0 and 0.05 that the registered grid and controller values were about 10× too coarse for. The amendment registers a fine-grid stage 1, corrected checks, controller values 0.005 / 1.0 / 0.0025, a meter-saturation flag and a reported-only MultiPV-6 diagnostic, under new file names. The text below is the registration as written; parts the amendment replaces are marked "superseded by Amendment 1".
+> **Amendment 1 (2026-12-11)** is at the end of this record. The first attempt stopped INVALID after stage 1: two validity checks tested the wrong thing, and the curve has a measured cliff between regret 0 (.042) and 0.05 (.708) that the registered grid and controller values were too coarse for. The amendment registers a fine-grid stage 1, corrected checks, controller values 0.005 / 1.0 / 0.0025, a meter-saturation flag, a CONTROLLER STEP MIS-SIZED flag, a decision point that stops before stage 2 if the .50 point is at or below 0.010, and a reported-only MultiPV-6 diagnostic, under new file names. **Confound:** the claimed-regret axis is a label, not true regret; at regret 0.05 about 11 % of Stockfish's replies lose more than 0.2 of win fraction, so both the meter and the harm screen are read against an opponent that blunders. The text below is the registration as written; parts the amendment replaces are marked "superseded by Amendment 1".
 
 **Sealed values.** #1905 is merged (`1f07ce89f`). #1908, which is #1907 reopened against main after its base branch went away, is merged too. The apparatus is filled with:
 
@@ -794,7 +794,8 @@ Everything in stage 2 is unchanged except these items: the controller values, th
   - **No crossing at the low end.** If the fit at 0.005 is ≥ .50, the start is 0.005, flagged. If the fit there is also > 0.65, the flag is **"saturated at the grid's low end"**: the .50 point lies in (0, 0.005], inside the discontinuity at 0, and the meter was not usable as designed.
   - **No crossing at the high end.** If the fit at 0.05 is < .50, the start is 0.05, flagged; the controller may still raise regret. If the fit there is also < 0.35, the flag is **"saturated at the grid's high end"**.
   - **Non-monotone:** an earlier raw cell outscores a later one by more than 2 SE of the difference. Repeated raw crossings of .50 are also flagged.
-  - Flags are reported. None stops the arm.
+  - **CONTROLLER STEP MIS-SIZED** (see "The controller values").
+  - Flags are reported with the verdict. None stops the arm, except through the decision point below.
 
 **Stub outcomes of the start rule** (synthetic cells; `run_VS2.sh` dry runs):
 
@@ -805,13 +806,28 @@ Everything in stage 2 is unchanged except these items: the controller values, th
 | everything ≥ .70 | .698 … .750 | **0.005** | [0.005, 0.005] | no crossing at the low end; saturated at the low end |
 | everything ≤ .30 | .036 … .302 | **0.05** | [0.05, 0.05] | no crossing at the high end; saturated at the high end |
 
+### The decision point after stage 1 (registered)
+
+After the fine cells are checked and fitted and the MultiPV-6 diagnostic has run, the driver derives the decision from the verified `calibration.json` (`vs10_rule2.py stage1-decision`, after `cal-verify`). It **STOPS before stage 2 with exit 13** if either of these holds:
+
+- the start rule reports **"saturated at the grid's low end"**;
+- the **start is ≤ 0.010**.
+
+The log line reads: "STOPPED: the .50 point is at or below 0.010 -- the meter would sit on the discontinuity; the coordinator decides (start …)".
+
+- **Why.** The collect reviewer's sensitivity simulation (table below) shows the lever landing on regret 0, the other regime, in up to 40 % of generations when the .50 point is at or below 0.005. About 5 GPU-hours of stage 2 would then be spent on an unusable meter against an almost unhandicapped opponent.
+- **What is kept.** Every stage-1 and diagnostic cell stays sealed. The diagnostic runs before the stop because the coordinator decides from it.
+- **Exit 13 is not retryable.** A resume re-derives the decision from the sealed cells and stops again without replaying anything. It is the same code as the collect-time stop, so a wrapper treats it as terminal.
+- **The other two CONTROLLER STEP MIS-SIZED conditions only flag**, and stage 2 runs: an adjacent rise above 0.25, or a mean slope below 8.
+- **Rounding.** The start is rounded to 3 decimals, so the smallest start that continues is 0.011. The rule's comparison was also checked directly: 0.010 stops and 0.0101 does not.
+
 ### Corrected validity checks
 
 Each old check tested the wrong thing. The evidence is in "The diagnosis". The new checks apply to every stage-1 cell, to every diagnostic cell (at MultiPV 6) and to every stage-2 generation (over its Stockfish receipts).
 
 | First attempt's check | What it actually tested | Amended check | The seven sealed cells under it |
 |---|---|---|---|
-| regret 0: every reply rank 1 with zero realised regret | whether the bestmove happens to be the score maximum of mixed-depth MultiPV lines (bookkeeping) | **regret 0: bestmove fallback rate ≤ 0.2 %**. The reply is the UCI bestmove by construction; no regret-0 cell is replayed. | 0.00: fallback 0, pass |
+| regret 0: every reply rank 1 with zero realised regret | whether the bestmove happens to be the score maximum of mixed-depth MultiPV lines (bookkeeping) | **regret 0: single-eligible-move rate = 1.0**: every reply's eligible set is the UCI bestmove alone, which is the sealed trace of the regret-0 path. The draft's "fallback ≤ 0.2 %" line was redundant with the check on every cell and is replaced. No regret-0 cell is replayed. | 0.00: rate 1.000, pass (0.252, 0.222, 0.151, 0.085, 0.059, 0.050 at 0.05 … 0.80) |
 | searched-node mean in [4,900, 5,100] | the share of one-legal-move replies and of lost positions, which grows with regret | **median** of the summary's histogram in [0.99, 1.02] × requested = [4,950, 5,100]; **mean over replies with more than one legal move** (receipts, `usable_pvs > 1`) ≥ 0.98 × requested = 4,900; **max** ≤ 1.1 × requested = 5,500; searched nodes recorded for every reply (histogram count = receipts' replies = the summary's moves) | all seven pass (median 5,002–5,003; mean 4,978.9–5,007.2; max 5,092–5,312) |
 
 **Unchanged:** requested nodes all 5,000, fallback ≤ 0.2 % in every cell and generation, MultiPV, settings, checkpoint, openings and pin. The calibration cells now also check the sealed `games` output against its file, since the node check reads the receipts.
@@ -823,7 +839,15 @@ Each old check tested the wrong thing. The evidence is in "The diagnosis". The n
 
 ### The controller values
 
-`PID_MAX_STEP` = **0.005**, `PID_EMA_ALPHA` = **1.0**, `PID_EMERGENCY_EASE_STEP` = **0.0025**, as float literals in `vs10_rule2.py` and `launch_scratch_VS2.sh`. The launcher refuses unless its flags equal `vs10_rule2.py ctrl-values`, which prints "0.005 1.0 0.0025". The first attempt's 0.04 / 1.0 / 0.02 is superseded: on the measured curve it is about 10× too coarse, since one 0.04 step crosses most of the cliff.
+`PID_MAX_STEP` = **0.005**, `PID_EMA_ALPHA` = **1.0**, `PID_EMERGENCY_EASE_STEP` = **0.0025**, as float literals in `vs10_rule2.py` and `launch_scratch_VS2.sh`. The launcher refuses unless its flags equal `vs10_rule2.py ctrl-values`, which prints "0.005 1.0 0.0025". The first attempt's 0.04 / 1.0 / 0.02 is superseded. What is **measured** is the jump from .042 to .708 across regret 0 → 0.05, so one 0.04 step can cross most of it. The "about 10× too coarse" sizing comes from the **modelled** curve below 0.05.
+
+**CONTROLLER STEP MIS-SIZED (registered flag, computed from `calibration.json`).** It is reported with the verdict if any of these holds:
+
+- the start is ≤ 0.010;
+- the fit rises by more than 0.25 between two adjacent fit cells, so one 0.005 step can cross more than 25 points;
+- (fit at 0.04 − fit at 0.005) / 0.035 < 8 per unit of regret, a shallow curve on which the step is too small for a growing net.
+
+The flag never changes the step. Deriving the step from the measured slope was rejected: it would add an untested code path, and the slope between two adjacent 192-game cells has an SE near 10 per unit of regret. When the start is ≤ 0.010, the decision point stops the arm before stage 2. Otherwise the arm continues and the meter is read with this caveat.
 
 **The re-derivation checks** in `valid` are generic in the three values:
 
@@ -839,7 +863,7 @@ Each old check tested the wrong thing. The evidence is in "The diagnosis". The n
 - `valid` and `meter` print it, and the driver logs it.
 - An implied gain read at a regret outside the fit's grid says so; the curve is held at the grid's end.
 
-**The collect reviewer's simulation**, copied from `sim_curve.json` and checked row by row against a re-run at the pin (identical):
+**The collect reviewer's simulation**, copied from `sim_curve.json` and checked row by row against a re-run at the pin (identical). **Its conclusions hold on the modelled curve only**, including every "0 %" in the "At 0" column; the sensitivity table further down varies that curve.
 
 - **Setup:** the real `DifficultyPID` with the collector's construction; 384 games per generation; 10 generations; 200 seeds; draws 0.6 × min(p, 1 − p).
 - **The curve:** measured above 0.05; the modelled interpolation below it (see "The diagnosis"). Net growth shifts logit(p) by g × generation × ln 10 / 400.
@@ -865,6 +889,20 @@ What the table says:
 - **At 0 and 10 Elo per generation of growth,** 0.005 / 0.0025 is the best row. At 30 Elo per generation, 0.01 / 0.005 is better (6.64 points against 7.71).
 - **At 30 Elo per generation, regret approaches the floor** (generation-9 mean 0.0034). That is the case the meter-saturation flag exists for.
 - **The fine grid matters more than the step.** With the same 0.005 / 0.005, the coarse cells give 6.50 points at no growth, against 2.25 for the fine cells.
+
+**Sensitivity to the unmeasured curve.** This is the design reviewer's simulation, copied from its comment on #1916 and checked row by row against it. It uses the real `DifficultyPID` at the pin with the collector's construction. The measured cells are kept, the curve below 0.05 is varied, and the start is an isotonic .50 point from eight 192-game cells. Values are the mean |score − .50| in points at 0 / 10 / 30 Elo of growth per generation:
+
+| Curve below 0.05 | 0.0025 / 0.0025 | **0.005 / 0.0025** | 0.01 / 0.005 | 0.04 / 0.02 | Generations played at regret 0, registered values |
+|---|---|---|---|---|---|
+| the record's model (.50 at 0.02, slope ≈ 11) | 2.1 / 4.2 / 14.2 | **2.1 / 3.3 / 7.4** | 2.4 / 3.8 / 7.5 | 4.7 / 8.8 / 17.9 | 0 / 0 / 0 % |
+| later and steeper (.50 at 0.035, slope ≈ 18) | 2.2 / 3.5 / 12.1 | **2.3 / 3.3 / 7.0** | 2.9 / 4.7 / 5.3 | 5.0 / 7.5 / 14.4 | 0 / 0 / 0 % |
+| half the slope (.50 at 0.03, slope ≈ 6) | 2.0 / 5.2 / 16.0 | **2.1 / 4.2 / 14.4** | 2.2 / 3.3 / 13.6 | 3.8 / 6.1 / 18.3 | 0 / 0 / 0 % |
+| flat (.50 at 0.012, slope ≈ 4) | 2.0 / 5.7 / 16.7 | **2.0 / 7.3 / 17.6** | 2.0 / 10.9 / 20.3 | 4.5 / 10.8 / 21.1 | 0 / 7 / 17 % |
+| cliff at the bottom (.50 at 0.005) | 2.2 / 3.4 / 13.7 | **2.4 / 5.5 / 16.4** | 3.7 / 8.8 / 19.3 | 6.7 / 12.9 / 22.1 | 0 / 2 / 25 % |
+| cliff at the bottom (.50 at 0.0025) | 4.3 / 8.3 / 17.8 | **6.1 / 20.0 / 26.1** | 12.2 / 17.6 / 26.7 | 14.5 / 18.7 / 25.9 | 5 / 35 / 40 % |
+
+- **0.005 / 0.0025 is within about a point of the best choice** wherever the .50 point sits well inside the grid. The first attempt's 0.04 / 0.02 is never best.
+- **It is the wrong size in two cases:** a .50 point at or below 0.005, where the lever lands on regret 0 in up to 40 % of generations (the decision point stops there), and a shallow curve with a growing net (flagged as CONTROLLER STEP MIS-SIZED).
 
 **Confound, stated now.**
 
@@ -895,21 +933,21 @@ The first attempt's files stay in the bank unchanged. Their run directories `run
 
 | New file | Copied from | Changes |
 |---|---|---|
-| `run_VS2.sh` | `run_VS.sh` (`66f0f8d5…`) | stage 1 as above: `old-check` first, the fine cells into `run_VS2cal`, `cal-check`, `calibrate`, the diagnostic into `run_VS2diag`, `cal-verify`, `start`; cells in `run_VS2next`; log prefix `VS2:`, pid file `arms_VS2.pid`, `launch_VS2.out`; checks `check_VS2_ready.sh`'s hash |
+| `run_VS2.sh` | `run_VS.sh` (`66f0f8d5…`) | stage 1 as above: `old-check` first, the fine cells into `run_VS2cal`, `cal-check`, `calibrate`, the diagnostic into `run_VS2diag`, `cal-verify`, the decision point (`stage1-decision`, exit 13), `start`; cells in `run_VS2next`; log prefix `VS2:`, pid file `arms_VS2.pid`, `launch_VS2.out`; checks `check_VS2_ready.sh`'s hash |
 | `check_VS2_ready.sh` | `check_VS_ready.sh` (`0260892c…`) | pins the three new files below; the VF condition is removed; nothing about any other run except "not running" |
 | `launch_scratch_VS2.sh` | `launch_scratch_VS.sh` (`3824949e…`) | controller 0.005 / 1.0 / 0.0025; `vs10_rule2.py` for `ctrl-values` and `start`; `prepare_run_VS2.sh` in messages |
 | `prepare_run_VS2.sh` | `prepare_run_VS.sh` (`65bbce72…`) | `vs10_rule2.py ready`; the record note; the same `run_VS` from the same sources |
-| `vs10_rule2.py` | `vs10_rule.py` (`c2f2127a…`) | the fine grid, `OLD_CELLS`, the corrected checks, the flags, the controller values, the saturation flag, the diagnostic (`diag-plan`, `diag-check`, `diag`), `old-check` |
+| `vs10_rule2.py` | `vs10_rule.py` (`c2f2127a…`) | the fine grid, `OLD_CELLS`, the corrected checks, the flags, the controller values, the saturation flag, CONTROLLER STEP MIS-SIZED, `stage1-decision`, the regret-0 eligible-set check, the diagnostic (`diag-plan`, `diag-check`, `diag`), `old-check` |
 
-The readiness check pins the launcher, the prepare script and the rule file; the driver checks the readiness check's hash at start; the driver's own hash is recorded here. The bank holds none of these files until the coordinator installs them after review.
+The readiness check pins the launcher, the prepare script and the rule file; the driver checks the readiness check's hash at start; the driver's own hash is recorded here. The bank holds none of these files until the coordinator installs them after review. The design review's FIX round (decision point, regret-0 eligible-set check, CONTROLLER STEP MIS-SIZED) re-stamped `run_VS2.sh`, `check_VS2_ready.sh` and `vs10_rule2.py`; the launcher and the prepare script are unchanged.
 
 | File | sha256 |
 |---|---|
-| `run_VS2.sh` | `b781ccc63fb824ddcfbfc742152c76d35a1985da8f869387c97183d60c38c24d` |
-| `check_VS2_ready.sh` | `71e9d00c16c9ba7fbd32ab947209ad61dea0904cf87543d4596e953c01792ecb` (`REC_PR` 1916) |
+| `run_VS2.sh` | `0bf591d1a4907b8742d59f43fc6540d021062feddf07955d21287b32a532c040` |
+| `check_VS2_ready.sh` | `f7cbdafe183ecea08a07276004c3ca88f6bda49d74030e3125151ca75c4c3721` (`REC_PR` 1916) |
 | `launch_scratch_VS2.sh` | `df8973d296348dbbee5b96b6822de51ac64e88f4b6e788bc8e0f0b0c5220d548` |
 | `prepare_run_VS2.sh` | `8dfa9ceb9ccab72db9a6564836fa1de807e225352abed2ca4a6f79edb4693b3d` |
-| `vs10_rule2.py` | `1757d65840bfe5a1c1b08f72efd828ea6b899d15efc0a8c54dd8dc93934950a3` |
+| `vs10_rule2.py` | `5d9c83ddf8adbf1479c5a2aedea45b7a6a9f2f65168e2ab74009346b92bffbc0` |
 
 **What `check_VS2_ready.sh` requires:**
 
@@ -927,7 +965,7 @@ It does **not** require "VF: finished". It has no condition about the depth run 
 1. Wait until the depth run (DEQ) is over by `/proc` alone: its queue wrapper process and `arms_DEQ.pid` are both gone. The wrapper matters because it may retry the driver after a 10-minute sleep, during which `arms_DEQ.pid` is absent.
 2. Then require DEQ's terminal line ("DEQ: finished", or a terminal line the coordinator accepts).
 3. Then this PR merged and the five files installed with the hashes above.
-4. Then start `run_VS2.sh` by absolute path from a wrapper outside the bank. Retry on exit 1, 3 or 8; stop on 0, 9, 12 or 13.
+4. Then start `run_VS2.sh` by absolute path from a wrapper outside the bank. Retry on exit 1, 3 or 8; stop on 0, 9, 12 or 13. Exit 13 is either the collect-time stop or the decision point after stage 1; neither is retryable, and the log line names which one fired.
 
 **While DEQ is alive, run no bank script at all, including `check_VS2_ready.sh`.** DEQ's own readiness check counts any live bank-script process, and it would stop DEQ.
 
@@ -958,6 +996,8 @@ It does **not** require "VF: finished". It has no condition about the depth run 
 | Everything valid | 7 + 7 cells valid; start 0.019 [0.015, 0.022]; diagnostic tabled; VS51–60 valid; the controller steps 0.002 per generation; METER SATURATED from generation 57; the arm continues to its word (HARM AT ONE DEPTH in the stub) |
 | 6 % one-legal-move replies in every new cell (the first attempt's rule fails these: mean about 4,720) / the same in every VS generation | **valid**, same start |
 | A rank-2 reply in the regret-0 cell | **valid** |
+| Single-eligible-move rate 0.99 in the first attempt's regret-0 cell | **INVALID, exit 12, nothing played** |
+| The same in the regret-0 diagnostic cell | logged INVALID (reported); stage 2 runs from the same start |
 | Median 4,900 / 30 % of multi-move replies at 4,500 / one reply at 5,600 / one receipt missing (a new cell; and the first two in a VS generation) | each **INVALID, exit 12**, naming the one failing node check |
 | Fallback 0.3 % in the regret-0 cell of the first attempt | **INVALID, exit 12, nothing played** |
 | The first attempt's 0.05 cell edited **and resealed** after pinning | **INVALID, exit 12, nothing played** (pinned digests) |
@@ -966,7 +1006,12 @@ It does **not** require "VF: finished". It has no condition about the depth run 
 | A diagnostic cell with fallback 1 % | logged INVALID (reported); stage 2 runs from the same start |
 | Hand-written `run_VS2cal/calibration.json` | **INVALID, exit 12** |
 | Wrong checkpoint / unregistered `topk` / a cell with no scored game | each **INVALID, exit 12** |
-| Low-end, high-end and noisy curves | the start and flags in the table above |
+| Low-end, high-end and noisy curves | the start and flags in the table above; the low-end saturated curve now **STOPS, exit 13** at the decision point, after all six diagnostic cells |
+| A curve whose .50 point is exactly 0.010 | start 0.01; CONTROLLER STEP MIS-SIZED (start); **STOPPED, exit 13**, after the diagnostic; no `run_VS` |
+| A curve whose .50 point rounds to 0.011 | start 0.011; no flag; "stage-1 decision: continue"; stage 2 runs |
+| A start of 0.0101 (direct call of the decision function; the driver rounds to 3 decimals) | continue; 0.010 stops |
+| A fit rise of 0.297 between 0.005 and 0.01 (start 0.012) / a shallow curve, slope 5.06 (start 0.022) | CONTROLLER STEP MIS-SIZED flagged; "continue"; stage 2 runs to its word |
+| Resume (driver rerun, nothing rebuilt) after each of the two stops | **STOPPED, exit 13** again; collects 20 before and 20 after; the cell and diagnostic trees byte-identical; no `run_VS` |
 | Emergency branch (150 losses) | valid; regret 0.019 → 0.0215 (up 0.0025) |
 | The controller ran emergency 0.02 or 0.01, or alpha 0.5, or stepped 0.04, under a correct seal; a seal of `regret_max_step` 0.04; the settings key at 0.04 | each **INVALID, exit 12** |
 | A slower controller (0.001 per generation) | valid; no saturation flag |
@@ -982,8 +1027,14 @@ It does **not** require "VF: finished". It has no condition about the depth run 
   - the first attempt's regret-0 rank check restored (exit 12 on a rank-2 reply);
   - the controller values reverted to 0.04 (every generation INVALID);
   - all three MultiPV guards dropped (the MultiPV-6 cell is accepted, exit 0);
-  - the fit's refusal alone dropped (`calibrate` then accepts the MultiPV-6 cell).
-- **Not detected, disclosed:** dropping the cell check's MultiPV line together with the fit's refusal. The settings check still refuses the cell (exit 12), so the guard is layered and the behaviour is unchanged.
+  - the fit's refusal alone dropped (`calibrate` then accepts the MultiPV-6 cell);
+  - the regret-0 check reverted to the draft's fallback line (the 0.99 eligible-set cell runs, exit 0);
+  - the decision point disabled, or `<=` → `<` (the 0.010 curve runs stage 2, exit 0);
+  - each CONTROLLER STEP MIS-SIZED condition disabled (start, rise, slope: the flag is absent in its scenario).
+- **Driver mutants, detected:** the stop logged without exiting (stage 2 runs, exit 0); the decision point moved before the diagnostic (exit 13 with no diagnostic cells); a decision taken once and remembered by a marker file (the resume runs stage 2: 39 more collects, exit 0).
+- **Not detected, disclosed:**
+  - dropping the cell check's MultiPV line together with the fit's refusal. The settings check still refuses the cell (exit 12), so the guard is layered and the behaviour is unchanged.
+  - dropping the saturation clause from the decision point. It is equivalent: "saturated at the grid's low end" is raised only when there is no crossing at the low end, and then the start is 0.005, which the start clause already stops. The clause is kept because it is the registered wording.
 
 **Readiness** (`check_VS2_ready.sh` filled as a stub, on a stub bank, with the real VS pin worktree and a faked merge test). It reports **READY**:
 
@@ -1013,5 +1064,9 @@ One dry-run scenario hit the second refusal by accident: the harness was edited 
 ### Confounds added by Amendment 1
 
 - **The claimed-regret axis is a label, not true regret.** The handicap acts through real blunders (see "The controller values").
+- **The harm screen is about that opponent.** VS's one game in ten, whose DeepFin rows are trained on, is played against a Stockfish that blunders: about 11 % of its replies at regret 0.05 lose more than 0.2. So a HARM, HARM AT ONE DEPTH, HELPS or NO EVIDENCE OF HARM reading is about training on games against that opponent at this budget, not against a uniformly weakened or a stronger Stockfish.
+- **Limits of the corrected node checks** (from the design review):
+  - A cell in which 4 % of the multi-move replies searched 3,000 nodes passes (multi-move mean about 4,920). The threshold has to tolerate the real lost-position replies (1.2–3.8 % of replies, down to 1,375 nodes), so a shortfall that small on ordinary positions is not distinguishable. At 8 % the cell fails.
+  - "No crossing at the high end" cannot fire on the real bank, because the sealed 0.05 cell scores .708.
 - **A two-session calibration.** The fit joins seven new cells to one cell (0.05) sealed in the first attempt. That cell has the same pin, binary, openings, seed and checkpoint. Box load may differ between sessions, but the budget is node-limited.
-- **The controller dynamics come from a simulation on a modelled curve below 0.05.** If stage 1 measures a different slope, the step is mis-sized in proportion to it.
+- **The controller dynamics come from a simulation on a modelled curve below 0.05.** If stage 1 measures a different slope, the step is mis-sized in proportion to it. That case is flagged as CONTROLLER STEP MIS-SIZED, and the decision point stops the arm when the start is ≤ 0.010.
