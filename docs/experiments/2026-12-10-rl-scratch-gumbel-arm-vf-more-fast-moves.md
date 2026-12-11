@@ -359,7 +359,7 @@ method is the fork verdict's:
 All levels, differences, SEs, the word, the interim, the direct pentanomials, the gaps (the driver's seed 2026121001),
 each arm's 60 − 50, the GPU hours (2.79 / 3.21 h), the Elo-per-GPU-hour lines and the rows / updates table agree with
 the driver's lines to 0.1. I found no disagreement. Nothing was executed from the bank: scripts ran from a scratch
-directory, CPU only, niced to 2 cores, while arm VS10 ran on the GPU. Outputs are banked in
+directory, CPU only, niced to 2 cores, while arm VS10's calibration stage and then the depth-at-equal-cost run were on the GPU. Outputs are banked in
 `analysis_vf_verdict_20261211/` in the scratch-loop bank (see [Reproduction](#reproduction)).
 
 ### Reported only (decides nothing)
@@ -466,13 +466,17 @@ directory, CPU only, niced to 2 cores, while arm VS10 ran on the GPU. Outputs ar
 | Generation | 100 | +1.9 [−0.5, +4.4] | +0.4 [−1.9, +2.7] | −1.5 [−4.0, +0.9] | no |
 | Generation | 256 | +3.7 [+1.3, +6.1] | +5.2 [+2.9, +7.6] | +1.5 [−0.9, +3.9] | no |
 | Million stored rows | 100 | +22.3 [−5.8, +50.4] | +6.8 [−30.8, +44.4] | −15.5 [−50.3, +19.2] | no |
-| Million stored rows | 256 | +43.1 [+15.4, +70.8] | +85.5 [+47.1, +123.8] | **+42.3 [+7.7, +76.9]** | yes |
+| Million stored rows | 256 | +43.1 [+15.4, +70.8] | +85.5 [+47.1, +123.8] | +42.3 [+7.7, +76.9] | uncorrected interval excludes 0 (see note) |
 | Thousand optimizer updates | 100 | +6.0 [−1.6, +13.6] | +1.8 [−8.1, +11.7] | −4.2 [−13.4, +5.0] | no |
-| Thousand optimizer updates | 256 | +11.6 [+4.2, +19.1] | +22.5 [+12.4, +32.5] | **+10.8 [+1.7, +20.0]** | yes |
+| Thousand optimizer updates | 256 | +11.6 [+4.2, +19.1] | +22.5 [+12.4, +32.5] | +10.8 [+1.7, +20.0] | uncorrected interval excludes 0 (see note) |
 
 - **Per GPU-hour, no difference is resolved** on any time basis, at either depth.
-- **Per stored row and per update, VF gained more at 256 sims, resolved.** It did so with 29 % fewer rows and 27 %
-  fewer updates. At 100 sims, no per-unit difference is resolved, and every point estimate is negative.
+- **Per stored row and per update at 256 sims, VF's intervals exclude zero, uncorrected** (+42.3 [+7.7, +76.9] and
+  +10.8 [+1.7, +20.0]); VF had 29 % fewer rows and 27 % fewer updates. **Note on multiplicity:** twelve per-unit
+  contrasts were examined (six cost bases × two depths). These two have p ≈ 0.02 each, do not survive a correction
+  for twelve (or for eight), and are near-duplicates (the row and update ratios are 0.709 and 0.727). Mechanically
+  they say that VF60 − VA50 at 256 sims is clearly positive and VF's divisor is 29 % smaller; VF60 − VA60 at 256
+  itself is not resolved. At 100 sims no per-unit difference is resolved, and every point estimate is negative.
 
 **Wall clock of the run** (driver lines in `arms.log`): **6.83 h**, against a registered estimate of about 4.5 GPU-h.
 Without the interruption it was 4.91 h.
@@ -613,7 +617,8 @@ openings differ by construction.
 - **Read against "more distinct games help":**
   - At 256 sims every Stockfish point reading points that way. VF60 − VA60 is +15.1, and VF60 − VA50 is +52.4 against VA's
     +37.3.
-  - Per stored row (+42.3 [+7.7, +76.9]) and per update (+10.8 [+1.7, +20.0]), VF gained more, resolved.
+  - Per stored row (+42.3 [+7.7, +76.9]) and per update (+10.8 [+1.7, +20.0]), VF's point gain is larger; the
+    intervals are uncorrected for the twelve contrasts examined and do not survive that correction (see Cost).
   - The direct match at 256 points the other way (−17.8, not resolved).
 - **What cannot be separated: rows, updates, the window, the average's length and the game count moved together.**
   This is the registered design: games scale to hold collect time, and rows and updates follow. It is a confound for
@@ -635,7 +640,7 @@ candidate.
 
 ### Coordinator decision
 
-The registered word NOT RESOLVED stands. Its registered consequence is a choice between the equal-rows variant (7,680 games per generation at the 0.125 full-search share) and more pairs. The coordinator chooses the equal-rows variant: rows, updates, the window and the game count all moved together in this arm, so it cannot say which of them mattered, and more pairs would only sharpen a difference whose sign differs between the two depths. The equal-rows variant gets its own record and is queued behind arm VS10's amended run. Until it reads, the full-search share stays at 0.25 in the base recipe and no strength claim is made in either direction. The direct match and the Stockfish reading disagree at a resolved margin; that is recorded as a property of the rulers, not of the arm. Training the value head on fast-move positions (`--fast-value-rows`) remains a separate variable, not registered here. An earlier coordinator note read this arm as 'limited by trained rows, not distinct games'; the per-row and per-update contrasts at 256 sims point the other way, and that reading is withdrawn.
+The registered word NOT RESOLVED stands. Its registered consequence is a choice between the equal-rows variant (7,680 games per generation at the 0.125 full-search share) and more pairs. The coordinator chooses the equal-rows variant: rows, updates, the window and the game count all moved together in this arm, so it cannot say which of them mattered, and no number of extra pairs on VF60 and VA60 separates them (the two depths' point estimates also differ in sign; that depth difference is itself not resolved). The equal-rows variant is not equal cost — its collect takes roughly 1.5 times VA's, which this record's own collect-time stop would refuse — so it gets its own record, which must register the cost basis of its comparison, and is queued behind arm VS10's amended run. Until it reads, the full-search share stays at 0.25 in the base recipe and no strength claim is made in either direction. The direct match and the Stockfish reading disagree for this pair at a margin outside its error bars; the cause is not established and neither reading is preferred. Training the value head on fast-move positions (`--fast-value-rows`) remains a separate variable, not registered here. An earlier coordinator note read this arm as 'limited by trained rows, not distinct games'. That reading is withdrawn: this arm cannot separate rows from games, and its per-unit readings differ in sign between the depths.
 
 ### Confounds and limits (readout)
 
