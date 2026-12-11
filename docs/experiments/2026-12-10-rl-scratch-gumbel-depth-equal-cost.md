@@ -463,8 +463,10 @@ The driver ran 2026-12-11 02:51:35 → 10:13:58 in two attempts.
 
 - **Attempt 1** played VA 61–67 and 76 of the 80 primary cells. At 08:28:31, before cell `e1750_VD60_s100_c23`, the
   readiness check refused, and the wrapper logged `run_DEQ attempt 1 rc=3` (not ready, retryable). The cause was a
-  coordinator queue process outside the bank: its argument list named a bank script, which the "no other bank
-  script running" guard counts as a running bank stage.
+  coordinator queue process (its script lives outside the bank) whose working directory was in the bank and which
+  carried a bare `queue_vs2.sh` argument. No such file exists in the bank. The "no other bank script running" guard
+  resolves a bare relative `*.sh` argument against the process's working directory, so it counted the process as a
+  running bank stage.
 - **Attempt 2** started ten minutes later (08:38:32). It re-derived the fork's word, re-validated VD 51–60 and
   VA 51–60, and re-checked the fork's 32 cells. The loop found VA 61–67 already finished and trained nothing. It then
   played the last 4 primary cells, re-checked every cell, wrote `run_DEQ/rule.json` at 08:51:48, played the reported
@@ -479,10 +481,9 @@ rung was played.
 
 - **The cost check passed by 10 seconds.** The exact minutes are 141.733 and 135.150, a ratio of 1.04871. The
   ±5 % limit is 141.91 min, so VA 51–67 ran 0.17 min under it.
-- **About half of the overrun came from the box.** Against VD's 135.2 min, VA ran 6.6 min over. VA 61–67 ran on the
-  slow night: 33.1 k simulations per second against VA 51–60's 35.5 k (see Cost). At 35.5 k, VA 61–67's collect would
-  have taken about 3.1 min less, a ratio of about 1.026. The rest came from the recipe running longer: longer games,
-  more rows, more updates.
+- **Where the 6.6 min over VD's 135.2 sit (arithmetic, reported only).** VA 61–67 ran at 33.1 k simulations per
+  second against VA 51–60's 35.5 k (see Cost). At 35.5 k, VA 61–67's collect would have taken about 3.1 min less, a
+  ratio of about 1.026. VA 61–67 also played longer games, with more rows and more updates per generation.
 
 **Registered consequence (verbatim):** "the 100-sim recipe stays on cost; depth is unread; the main line is VA67; any
 further depth run needs a new record".
@@ -494,11 +495,18 @@ further depth run needs a new record".
 - **It is not DEEPER WORSE.** That word needs UB95 < 0 at either depth. Both upper bounds are above +23.
 - **No strength claim either way.** Both point estimates favour VD60 (+12.2 at 100 sims, +9.0 at 256). Neither is
   outside its error bars.
-- **The expected effect did not appear.** The record expected about +3 at 100 sims and +22 at 256. The realised
-  readings are higher at 100 and lower at 256. The 256 shortfall has a direct cause: over generations 61–67, VA
-  gained +39.0 at 256 sims (5.6 a generation), not the 3.7 a generation the record assumed. 47.6 − 39.0 = +8.6,
-  against the observed +9.0. At 100 sims VA kept its pace (+16.6), but the new opening rows read VD60 − VA60
-  higher than the fork's 800 did (see the re-read below).
+- **Against the expectation.** The record expected about +3 at 100 sims and +22 at 256. The realised readings sit
+  above that at 100 and below it at 256.
+  - On one like-for-like pair set, [0, 1600), which VD60, VA67 and VA60 all played (`r1_likeforlike.py`, reported
+    only):
+    - VD60 − VA60 reads +23.5 / +44.1;
+    - VA67 − VA60 reads +16.6 [+0.1, +33.1] / +39.0 [+22.3, +55.6];
+    - VD60 − VA67 reads +6.9 [−10.1, +23.9] / +5.2 [−11.7, +22.1].
+  - The record assumed VA would gain 7 × 1.93 = +13.5 at 100 and 7 × 3.73 = +26.1 at 256 over generations 61–67.
+    Both lie inside VA67 − VA60's intervals. So a faster VA pace at 256 is not established.
+  - VD60 − VA60 on the new rows [800, 1600) against the fork's rows [0, 800) differs by +14.1 [−19.5, +47.8] at 100
+    and −6.9 [−41.4, +27.5] at 256. That is not resolved either.
+  - Why the realised readings differ from the expectation is not resolved.
 
 ### How the numbers here were checked
 
@@ -577,8 +585,12 @@ All four scores are in [0.25, 0.75]. The 256-sim superiority condition fails, so
 - VA 61–67 were not retrained. `run_VA/timeline.txt` has no `collect+train start` after 05:15, and no file in
   `gen_0061`–`gen_0067` or their arenas was modified after 05:16:30. On resume the loop re-printed its earlier `done:`
   lines and its `MAX_GEN … reached` lines, nothing else.
-- The games-file sha256 of each of the 112 cells, with its start and done times, is in `cell_digests.txt` (sha256 of
-  that list `d055a26a468a75837c1523877da53af505f71f1b18b3ac9b9db893e2f816e7cc`).
+- The games-file sha256 of each of the 112 cells, with its start and done times, is in `cell_digests.txt`. Two
+  digests refer to this list:
+  - **`e0b051b5…`** (in the Reproduction table and `SHA256SUMS`) is the sha256 of the file `cell_digests.txt` itself,
+    one `name sha start … done …` line per cell;
+  - **`d055a26a468a75837c1523877da53af505f71f1b18b3ac9b9db893e2f816e7cc`** is the sha256 of the same 112 `name sha`
+    lines without the times (`out.json`, `deq cells` → `digest_list_sha256`).
 - There were three match GPU-gate refusals (rc 8): `e1750_VA67_s100_c8` in attempt 1, and the two 100-sim c23
   cells in attempt 2. Each succeeded on its first retry, inside the same start / done pair.
 - Every games file of the 144 cells read has exactly 200 lines: 100 pairs × 2 colours, with no duplicate pair.
@@ -604,10 +616,11 @@ about 12 on 800 pairs and about 8.5 on 1,600.
 
 How to read these lines:
 
-- **VD60 − VA63 is larger than the primary because VA63 is a low draw.** At 100 sims VA63 reads −16.5 against VA60.
-  VA67 − VA63 is +33.3 / +25.1. A single generation of this loop is a noisy point: 61–67's loop steps against the
-  previous generation range from −18 to +14. So the whole-generation equal-cost reading mostly says that VA63 was a
-  weak snapshot. That is not a cost result.
+- **VD60 − VA63 is larger than the primary.** That is consistent with VA63 being a weak snapshot:
+  - VA67 − VA63 is +33.3 / +25.1;
+  - VA63 − VA60 is −16.5 [−39.9, +7.0] / +19.4 [−4.3, +43.1], not resolved;
+  - 61–67's loop steps against the previous generation range from −18 to +14.
+  - One reported-only snapshot cannot separate a weak snapshot from a cost effect.
 - **Session diagnostic.** On rows [0, 800), where VD60's cells come from the fork's session, VD60 and VA67 are level.
   On rows [800, 2400), where both nets were played in this run, VD60 leads by +18.5 / +11.9.
   - The two halves differ by 18.9 at 100 sims (SE about 15) and by 8.9 at 256 (SE about 15). Neither difference is
@@ -615,14 +628,16 @@ How to read these lines:
   - The diagnostic also cannot separate session from opening set: rows 0–799 are ladder2_800, and rows 800–2399 are
     the VS10 EVAL draw. The two explanations are confounded by design.
 - **VA67 − VA60 reads STILL IMPROVING** by the extension rule (LB95 > 0 at both depths). The 100-sim lower bound is
-  +0.1, so that half of the condition only just holds. With VA50's own cells, VA67 − VA50 is +36.2 / +81.8: VA67 is
-  as far above the shared parent as VD60 is (+35.7 / +84.9).
+  +0.1, so that half of the condition only just holds. With VA50's own cells, VA67 − VA50 is +36.2 / +81.8. On the
+  same pairs VD60 − VA50 reads +35.7 / +84.9: the two point estimates are about the same distance above the shared
+  parent.
 
 **What the VD60 − VA60 re-read on [0, 1600) is, and what it is not.**
 
 - **What it is.** The fork's contrast (equal *generations*, VD60 against VA60) read on twice the fork's pairs. The
   800 new pairs come from this run's VA60 cells on rows 800–1599 and from VD60's primary cells there. On the new
-  rows alone it reads +30.6 / +40.7, in line with the fork's +16.4 / +47.6 on the first 800.
+  rows alone it reads +30.6 / +40.7, against the fork's +16.4 / +47.6 on the first 800. The halves differ by
+  +14.1 [−19.5, +47.8] and −6.9 [−41.4, +27.5], neither resolved.
 - **What it is not:**
   - **Not a registered deciding reading.** This record lists it under Reported only ("a re-read and decides
     nothing").
@@ -644,12 +659,14 @@ uncorrelated per pair (r = −0.010).
     superiority required at 256. A pooled condition was not among its words, and reading one after the fact is a
     forking path. It is recorded here because the coordinator asked for it. It is a description of where the point
     estimates sit, not a finding.
+  - **Where the point estimates sit (unregistered, not a claim):** both lean to depth, by about +10 (+12.2 at
+    100 sims, +9.0 at 256). Neither is outside its error bars, and the registered rule decides.
 - **(256) − (100) for VD60 − VA67:** −3.2 [−23.0, +16.6]. On the equal-cost contrast there is no sign that depth
   favours VD60 more at 256 than at 100.
 - **For comparison, at equal generations, on pairs [0, 1600):**
   - VD60 − VA60: (256) − (100) is +20.6 [−3.3, +44.5];
   - VA67 − VA60: +22.4 [−1.0, +45.7].
-  - Both later nets gain more at 256 sims than at 100. Neither depth gap is outside its error bars.
+  - Both point estimates are larger at 256 sims than at 100. Neither depth gap is outside its error bars.
 
 ### Power in hindsight (normal approximation, at the realised SEs 6.98 / 7.21)
 
@@ -705,7 +722,8 @@ was 137.4.
 | VD 51–60 | 25.37 M | 87.7 | 36.6 k (33.8–39.0) |
 
 - **VA 61–67's collect was 10.3 % slower than 51–60's** (399.5 against 362.3 active seconds a generation). About 2.9 %
-  of that is more simulations: VA 61–67's games ran 2.6 plies longer. The rest, a 6.8 % lower rate, is the box. The
+  of that is more simulations: VA 61–67's games ran 2.6 plies longer. The rest is a 6.8 % lower simulation rate,
+  which #1919 attributes to the box state; this record does not measure its cause. The
   slowest generations were 61 (30.4 k), 66 (31.4 k) and 62 (32.6 k). This matches #1919's table (35.5 k earlier,
   33.1 k now).
 - **Which VA generation matches VD 51–60 on simulations.**
@@ -763,9 +781,9 @@ was 137.4.
 
 - The steps against the previous generation sum to −15.7 at 100 sims. Through Stockfish, VA67 − VA60 is +16.6 at 100
   sims and +39.0 at 256.
-- As in every earlier block, the self-play steps do not track the outside reading. The fork verdict found they
-  overstated it. Here they understate it, and the only in-loop 256-sim match (66 vs 61, +47.2) is the one that agrees
-  with Stockfish.
+- The self-play steps do not track the outside reading here. In the fork they summed above it; here they sum
+  below it. The one in-loop 256-sim match, 66 vs 61, reads +47.2 [+17.4, +77.7]. It spans different generations
+  from VA67 − VA60, so the two are not compared.
 
 ### Mechanism (reported only; descriptive)
 
@@ -790,13 +808,13 @@ generations are serially dependent.
 | raw weight L2 norm | 460.7 | 491.3 | 460.3 | +30.6 [+20.9, +40.3] |
 | averaged minus raw, loop match | +78.3 | +90.5 | +117.2 | +12 [−52, +76] |
 
-- **VA's data barely changed across 61–67.** Games ran 2.6 plies longer, so there were 2.9 % more rows and 3.3 % more
-  updates per generation. The targets were marginally softer and further from the prior: entropy +0.008, KL +0.024.
+- **VA's data moved little across 61–67.** Games ran 2.6 plies longer, with 2.9 % more rows and 3.3 % more updates
+  per generation. The targets were marginally softer and further from the prior: entropy +0.008, KL +0.024.
 - **VD's targets differ far more.** Entropy is 0.145 against 0.207, KL(target‖prior) 1.55 against 1.36, and top-1
-  agreement 0.45 against 0.49. This is the depth effect on targets that the fork verdict described. Per generation, VD
-  trains on a larger signal (KL(target‖prior)). At equal cost VA trains on 1.7× as many generations of the smaller
-  one, and the Stockfish reading cannot separate the two.
-- **No sign of memorisation growing.** The held-out − train gaps for value and policy are level with 51–60. VA67's
+  agreement 0.45 against 0.49. These are the 256-sim searches' targets, as the fork verdict described. VD's rows
+  carry a larger KL(target‖prior) per row. At equal cost VA trained 1.7× as many generations on rows with a smaller
+  one. This record cannot say which matters more.
+- **No sign here of memorisation growing.** The held-out − train gaps for value and policy are level with 51–60. VA67's
   own held-out value NLL (0.494) is the lowest of VA 50–67. But each generation's held-out set is different, so that
   is a statement about its set, not a trend.
 - **The raw weights keep growing.** The raw weight norm went from 461 to 491 (VA60 477, VA67 502), and the raw net
@@ -817,25 +835,35 @@ generations are serially dependent.
   construction. The fork verdict found the same.
 - **VA60 → VA67 moved nothing outside noise on positions VA67 did not generate.** On VD60's set: policy −0.020
   (z −1.8), value +0.003. On the fixed older K15 set: value +0.002, policy +0.004.
-- **The value heads of all three nets are level on every set** (|z| ≤ 1.5). VD60avg reads slightly more optimistic
-  on VA67's positions (mean q +0.013, z +5.2) and is otherwise level.
+- **VD60avg and VA60avg are not level on VA67's set.** Neither net generated that set, and its policy CE differs by
+  +0.061 (z +5.2; 1.701 against 1.640; `mech/contrasts_r1.txt`, added in review). So VD60's net fits the 100-sim
+  targets of VA67's positions less well than VA60's net does.
+  - On the fixed K15 set the same pair is level (−0.004, z −0.3).
+  - VD60 was trained on 256-sim targets with different statistics (sharper, further from the prior; see above).
+    That is consistent with the difference but does not establish its cause.
+- **Value NLL is level between all three nets on every set** (|z| ≤ 1.5).
+  - VD60avg's mean q on VA67's positions is higher: +0.013 against VA67avg (z +5.2) and +0.009 against VA60avg
+    (z +3.8).
 
 **What moved between VA60 and VA67 that could explain +39 at 256 sims against +16.6 at 100?**
 
 - **The depth asymmetry is not itself resolved.** (256) − (100) for VA67 − VA60 is +22.4 [−1.0, +45.7].
-- **The same pattern runs through the whole line:**
+- **The same direction appears in the equal-generation contrasts:**
   - VA60 − VA50 was +19.3 / +37.3 (fork record);
   - VD60 − VA60 here is +23.5 / +44.1, a depth gap of +20.6 [−3.3, +44.5];
   - VA67 − VA50 is +36.2 / +81.8.
-  - Gains in this loop read about twice as large at 256 sims as at 100 against these rungs. That is a property of
-    the line and the rung pair (e1750 against e2050; the rungs differ, so a between-depth difference also inherits
-    their different sensitivities). It is not something specific to generations 61–67.
+  - None of these depth gaps is resolved, and the contrasts share the VA50 and VA60 cells, so they are not
+    independent confirmations.
+  - The primary equal-cost contrast points the other way: (256) − (100) for VD60 − VA67 is −3.2 [−23.0, +16.6].
+  - The rungs differ between depths (e1750 against e2050), so any between-depth difference also reflects their
+    different sensitivities.
+  - The cause is not established.
 - **None of the banked readings explains it.**
-  - Held-out value NLL and policy CE on positions the net did not generate are flat (above).
+  - VA60 → VA67 moved held-out value NLL and policy CE outside noise on no set VA67 did not generate (above).
   - The collect statistics moved by a few percent at most.
   - Arm K's history already showed that mean losses are blind to Elo moves of hundreds.
-- **Read the mechanism as "not located".** The cheap candidates (value calibration, policy fit on foreign positions,
-  target sharpness) are each level.
+- **Read the mechanism as "not located".** For VA60 → VA67, the cheap candidates are each level: value NLL, policy
+  fit on positions VA67 did not generate, and target sharpness.
 
 **Games against Stockfish, per net** (all games of the pairs read; draw share, mean plies):
 
@@ -847,7 +875,7 @@ generations are serially dependent.
 | VA67 ([0, 2400)) | 0.552 / **0.039** / 0.409, 92.9 | 0.649 / 0.061 / 0.289, 94.7 |
 | VD60 ([0, 2400)) | 0.565 / 0.047 / 0.388, 92.7 | 0.659 / 0.063 / 0.277, 97.4 |
 
-- Draws are rare (4–7 %) for every net. The nets differ mainly in losses converted to wins.
+- Draws are rare (4–7 %) for every net, so the score differences sit mainly in the win / loss split.
 - **At 100 sims VA67 draws least** (3.9 %; 3.2 % on rows [0, 800)) and its games are as short as VD60's.
 - **At 256 sims VA67's games are 2.7 plies shorter than VD60's,** with a similar draw share.
 - About 30 % of games in every cell end by Syzygy adjudication.
@@ -862,17 +890,19 @@ generations are serially dependent.
     with VA.
 - **Its likely meaning is a within-phase swing of the raw net,** the kind arm K's generation 15 showed. There the raw
   final lost 258 to a mid-phase snapshot through a value-function swing, and the uniform tail average removed it.
-  Averaging is doing that job here.
-  - VA67avg is not damaged. It is the best VA net on both Stockfish rungs, and its held-out readings are level or
-    better.
+  This verdict has no snapshot matches for generation 67, so the swing is not confirmed. What is observed is that the
+  average beats the raw final by +214.8.
+  - **VA67avg shows no damage on the readings available.** Through Stockfish its point estimates are above VA50's,
+    VA60's and VA63's on their shared pairs at both depths. Against VA55 (the fork's interim cells, pairs [0, 400)) it reads +44.1
+    [+10.9, +77.2] at 256 sims but −1.8 [−34.8, +31.3] at 100 (0.5700 against 0.5725 on the same pairs;
+    `r1_likeforlike.py`). Its held-out readings are level or better.
   - The swing does not reach this verdict, which reads averaged nets only.
 - **Why it still matters for the main line.** The next phase trains from `model.pt` and its optimizer state, not
   from the average (`simple_rl_loop.py`: "the next phase trains from model.pt"). So VA68 starts from a raw net about
   215 Elo (at 100 sims) below the net that plays.
   - History: after the six earlier readings ≥ +140 on VA's line (21, 27, 32, 46, 59, 65) and VD's three (52, 53, 55),
     the next generation's step was between −21.7 and +16.5 each time, none outside its error bars.
-  - So the loop has absorbed such swings before. This is a watch item for VA68's `vs_prev` and avg_vs_raw readings,
-    not a finding.
+  - This is a watch item for VA68's `vs_prev` and avg_vs_raw readings, not a finding.
 - **The raw-weight norm is still rising** (VA67 502 against VA60 477). Whether that relates to the larger raw swings
   is not established.
 
@@ -890,21 +920,19 @@ record"). Every point below falls inside that consequence.*
 - **The 256-sim line is neither adopted nor closed.** Depth is unread at equal cost. VD60 stays banked and sealed.
 - **No further depth arm is queued.** Reopening the question needs a new record, as registered. Power in hindsight
   sizes one: about 9,600 pairs per depth for 80 % power at a true +10, plus a new opening source.
-- **The point estimates lean to depth, by about +10** (+12.2 at 100 sims, +9.0 at 256). A pooled reading over the two
-  depths (+10.6 [+0.8, +20.4]) was not registered and is not a claim. Neither depth is outside its error bars, and the
-  registered rule decides.
 
 ### Confounds and limits (readout)
 
 - **One trajectory and one seed per line.** VD60 and VA67 are one draw each from their recipes.
 - **Equal cost holds on the registered measure only.**
   - It holds within ±5 % on collect + train (1.049, with 10 s to spare).
-  - On the whole-generation measure the equal-cost net is VA63, and that reading (+32.9 / +28.2) rests on a weak
-    single generation.
+  - On the whole-generation measure the equal-cost net is VA63, and that reading (+32.9 / +28.2) rests on a single
+    generation that may be a weak snapshot (see Reported only).
   - On simulations alone VA67 has used 13 % fewer than VD 51–60.
 - **The two lines did not run on the same night.** VD 51–60 and VA 51–60 ran on 2026-12-10; VA 61–67 ran on the slow
-  night of 12-11, at a 6.8 % lower simulation rate. The rate changes wall minutes, not the games. It is why the cost
-  check came within 0.13 points of its limit.
+  night of 12-11, at a 6.8 % lower simulation rate. The rate changes wall minutes, not the games. By the arithmetic
+  above it accounts for about 3.1 of the 6.6 minutes by which VA exceeded VD. The cost check came within 0.13 points
+  of its limit.
 - **The session diagnostic is confounded with the opening source.** Rows 0–799 (ladder2_800) were played by VD60 in
   the fork's session, rows 800–2399 (VS10's EVAL draw) by both nets in this run. Neither half differs from the other
   outside chance.
@@ -929,9 +957,14 @@ nice -n 19 taskset -c 30,31 python3 -I mech_tables_deq.py <bank> .  > mech_table
 CUDA_VISIBLE_DEVICES= nice -n 19 taskset -c 30,31 <lint-ci-pin python> -I -B run_mech.py mech_fork.py <pin tree> mech/<set dir> <SET> -- VA67avg VD60avg VA60avg
 #   SET = "vset VA 67" | "vset VD 60" | "held15"     (run_ce.sh runs the three in turn)
 <lint-ci-pin python> -I mech/contrast_deq.py mech/contrasts.json va67_heldout=mech/vsetVA67/per_row.npz vd60_heldout=mech/vsetVD60/per_row.npz fixed_k15=mech/held15/per_row.npz > mech/contrasts.txt
+# added in review (round 1): new files only; nothing above changed
+nice -n 19 taskset -c 30,31 python3 -I r1_likeforlike.py <bank> > r1_likeforlike.log
+<lint-ci-pin python> -I mech/contrast_deq_r1.py mech/contrasts_r1.json va67_heldout=mech/vsetVA67/per_row.npz vd60_heldout=mech/vsetVD60/per_row.npz fixed_k15=mech/held15/per_row.npz > mech/contrasts_r1.txt
 ```
 
 - `run_mech.py` and `mech_fork.py` are byte-identical to the fork verdict's copies (sha `03e19659…` and `b9ce53ed…`).
+- `mech/contrast_deq_r1.py` (review) is `contrast_deq.py` with the pair (VD60avg, VA60avg) added.
+- `r1_likeforlike.py` (review) is standard library and imports no bank code.
 - `mech/contrast_deq.py` is the fork verdict's `contrast_fork.py` with one constant changed, `PAIRS` = (VD60avg,
   VA67avg), (VA67avg, VA60avg). Its docstring names it.
 - `mech_tables_deq.py` departs from the record's prescription of "one constant changed".
@@ -941,7 +974,7 @@ CUDA_VISIBLE_DEVICES= nice -n 19 taskset -c 30,31 <lint-ci-pin python> -I -B run
     with both VA 51–60 and VD 51–60.
   - A copy with only `GENS = range(61, 68)` would have printed VA 61–67 alone, with no comparison.
 
-Bank directory `analysis_deq_verdict_20261211/` (read-only; `SHA256SUMS` sha256 `392c962df66ce9f61874b87afd3a45084693dd0472f301bdbacdb3e46961f2e0`, which also covers README.txt, the per-set logs and the summary.json files):
+Bank directory `analysis_deq_verdict_20261211/` (read-only; `SHA256SUMS` sha256 `9b764d2b0576286313254d4329187266b6724bdbfa3cc9565d85fdbd40c446b3` after review round 1, which added five files and `README_r1.txt` and changed none; it also covers README.txt, the per-set logs and the summary.json files; the first version was `392c962d…`):
 
 | File | sha256 |
 |---|---|
@@ -962,3 +995,8 @@ Bank directory `analysis_deq_verdict_20261211/` (read-only; `SHA256SUMS` sha256 
 | `run_mech.py` | `03e196595d0a42231d7da8fd0dc6626fa4ddfd6a48cee6baa43e8b9071e7f512` |
 | `mech_tables.log` | `a7600cc92723f9d97e0a42175fb3905466f5e1fb549df9e6228fd64e89e76dc7` |
 | `recompute.log` | `8011100a3ef8cc18c305da5b4eec89cb1c9cf0d98ce11a358e143db8446fa25f` |
+| `r1_likeforlike.py` (review) | `7cc5dfb32ec6865b41493ccaa412d8890607f6405349dc5c89d62c3cda2a83d1` |
+| `r1_likeforlike.log` (review) | `8bd25fecd72dc16001ed7e2e4245fdf2ce7856e36e22debcbfdba31bba27605a` |
+| `mech/contrast_deq_r1.py` (review) | `4849b47b6259ba2ef11b57ccad7ac996af722c3ae73e9f712d15bd867f4ac8f3` |
+| `mech/contrasts_r1.txt` (review) | `675384bf67528cf40fe50af7bc2b70aeb460612ea1f8147439e563c8c60ed59c` |
+| `mech/contrasts_r1.json` (review) | `185d4a82edba07680ef25c99125ef31495b737ee1edef1d77239d12d9ffe24cf` |
