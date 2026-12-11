@@ -901,13 +901,15 @@ The first attempt's files stay in the bank unchanged. Their run directories `run
 | `prepare_run_VS2.sh` | `prepare_run_VS.sh` (`65bbce72…`) | `vs10_rule2.py ready`; the record note; the same `run_VS` from the same sources |
 | `vs10_rule2.py` | `vs10_rule.py` (`c2f2127a…`) | the fine grid, `OLD_CELLS`, the corrected checks, the flags, the controller values, the saturation flag, the diagnostic (`diag-plan`, `diag-check`, `diag`), `old-check` |
 
+The readiness check pins the launcher, the prepare script and the rule file; the driver checks the readiness check's hash at start; the driver's own hash is recorded here. The bank holds none of these files until the coordinator installs them after review.
+
 | File | sha256 |
 |---|---|
-| `run_VS2.sh` | FILL_RUN |
-| `check_VS2_ready.sh` | FILL_CHECK |
-| `launch_scratch_VS2.sh` | FILL_LVS |
-| `prepare_run_VS2.sh` | FILL_P |
-| `vs10_rule2.py` | FILL_R |
+| `run_VS2.sh` | `b781ccc63fb824ddcfbfc742152c76d35a1985da8f869387c97183d60c38c24d` |
+| `check_VS2_ready.sh` | `71e9d00c16c9ba7fbd32ab947209ad61dea0904cf87543d4596e953c01792ecb` (`REC_PR` 1916) |
+| `launch_scratch_VS2.sh` | `df8973d296348dbbee5b96b6822de51ac64e88f4b6e788bc8e0f0b0c5220d548` |
+| `prepare_run_VS2.sh` | `8dfa9ceb9ccab72db9a6564836fa1de807e225352abed2ca4a6f79edb4693b3d` |
+| `vs10_rule2.py` | `1757d65840bfe5a1c1b08f72efd828ea6b899d15efc0a8c54dd8dc93934950a3` |
 
 **What `check_VS2_ready.sh` requires:**
 
