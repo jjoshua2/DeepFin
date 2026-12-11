@@ -80,18 +80,16 @@ def test_eval_opening_plies_follow_the_split_and_refuse_less(tmp_path: Path) -> 
 
 
 def test_a_split_rerun_with_other_settings_is_refused(tmp_path: Path) -> None:
-    from chess_anti_engine.simple_rl import common
-
     out = tmp_path / "split"
-    out.mkdir()
     book = tmp_path / "b.pgn"
-    common.write_json_atomic(out / common.MANIFEST, {"config": {
-        "eval_lines": 4000, "salt": "simple-rl-v1", "books": [{"path": str(book), "max_plies": 16, "book": 1}]}})
-    assert simple_rl_loop.main(["split-openings", "--out", str(out), "--book", f"{book}:16"]) == 0
+    book.write_text('[Event "a"]\n\n1. e4 e5 *\n\n[Event "b"]\n\n1. d4 d5 *\n')
+    argv = ["split-openings", "--out", str(out), "--eval-lines", "1", "--book"]
+    assert simple_rl_loop.main([*argv, f"{book}:16"]) == 0
+    assert simple_rl_loop.main([*argv, f"{book}:16"]) == 0
     with pytest.raises(SystemExit, match="different settings"):
-        simple_rl_loop.main(["split-openings", "--out", str(out), "--book", f"{book}:16", "--salt", "other"])
+        simple_rl_loop.main([*argv, f"{book}:16", "--salt", "other"])
     with pytest.raises(SystemExit, match="different settings"):
-        simple_rl_loop.main(["split-openings", "--out", str(out), "--book", f"{book}:8"])
+        simple_rl_loop.main([*argv, f"{book}:8"])
 
 
 def test_every_arena_gets_the_run_pause_file_and_the_driver_markers(

@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +42,7 @@ from typing import Any
 import chess
 import chess.pgn
 
-from chess_anti_engine.simple_rl.common import input_ref, write_json_atomic, write_manifest
+from chess_anti_engine.simple_rl.common import input_ref, read_manifest, sha256_file, write_json_atomic, write_manifest
 
 STANDARD_FEN = chess.STARTING_FEN
 
@@ -205,9 +206,46 @@ def load_lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(row) for row in Path(path).read_text().splitlines() if row.strip()]
 
 
+SPLIT_FILES = ("train.jsonl", "eval.jsonl", "eval.pgn", "summary.json")
+_PUBLISHING = ".split-in-progress"
+
+
+def verify_split(out_dir: Path, *, files: tuple[str, ...] = SPLIT_FILES,
+                 books: list[tuple[Path, int]] | None = None) -> None:
+    """Check a recorded split. Only split-openings needs the original books."""
+    if (out_dir / _PUBLISHING).exists():
+        raise ValueError(f"{out_dir}: interrupted opening split, rebuild with split-openings --force")
+    manifest = read_manifest(out_dir)
+    if manifest is None and books is None:
+        return  # separately prepared opening files
+    if not manifest or manifest.get("stage") != "split-openings":
+        raise ValueError(f"{out_dir}: missing or invalid opening split manifest")
+
+    def check(path: Path, ref: dict[str, Any] | None) -> None:
+        if not path.is_file() or not ref or sha256_file(path) != ref.get("sha256"):
+            raise ValueError(f"{path} missing or changed since split-openings")
+
+    for i, (book, _) in enumerate(books or [], start=1):
+        check(book, manifest.get("inputs", {}).get(f"book{i}"))
+    outputs = manifest.get("outputs", {})
+    for name in files:
+        path = out_dir / name
+        if name == "summary.json" and name not in outputs:
+            # Older manifests recorded the entire summary under counts.
+            counts = manifest["counts"]
+            expected = {k: counts.get(k) for k in ("eval_max_plies", "train_by_book", "eval_by_book")}
+            if not path.is_file() or json.loads(path.read_text()) != expected:
+                raise ValueError(f"{path} missing or changed since split-openings")
+        else:
+            check(path, outputs.get(name))
+
+
 def split_openings(*, books: list[tuple[Path, int]], out_dir: Path, eval_lines: int, salt: str) -> dict[str, Any]:
     """``books`` = [(path, max_plies), ...]; book numbers are 1-based list order."""
+    if eval_lines < 1:
+        raise ValueError("eval_lines must be positive")
     out_dir = Path(out_dir)
+    inputs = {f"book{i}": input_ref(p) for i, (p, _) in enumerate(books, start=1)}
     out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[BookLine] = []
     per_book: dict[str, int] = {}
@@ -220,20 +258,31 @@ def split_openings(*, books: list[tuple[Path, int]], out_dir: Path, eval_lines: 
         lines.extend(parsed)
     train, eval_set, counts = split_lines(lines, eval_lines=eval_lines, salt=salt)
     counts["read_by_book"] = read_stats
-    write_jsonl(out_dir / "train.jsonl", train)
-    write_jsonl(out_dir / "eval.jsonl", eval_set)
-    write_pgn(out_dir / "eval.pgn", eval_set)
     max_eval_plies = max(len(line.moves) for line in eval_set)
     summary = {"eval_max_plies": max_eval_plies,
                "train_by_book": {str(b): sum(1 for line in train if line.book == b) for b in range(1, len(books) + 1)},
                "eval_by_book": {str(b): sum(1 for line in eval_set if line.book == b) for b in range(1, len(books) + 1)}}
-    write_json_atomic(out_dir / "summary.json", summary)
+    # A failed rewrite must not leave stale completion evidence over new
+    # files. Stage everything first and flag interruptions during publication.
+    with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
+        staged = Path(tmp)
+        write_jsonl(staged / "train.jsonl", train)
+        write_jsonl(staged / "eval.jsonl", eval_set)
+        write_pgn(staged / "eval.pgn", eval_set)
+        write_json_atomic(staged / "summary.json", summary)
+        for i, (book, _) in enumerate(books, start=1):
+            if sha256_file(book) != inputs[f"book{i}"]["sha256"]:
+                raise ValueError(f"{book} changed during split-openings")
+        (out_dir / _PUBLISHING).touch()
+        for name in SPLIT_FILES:
+            (staged / name).replace(out_dir / name)
     write_manifest(
         out_dir, stage="split-openings",
         config={"eval_lines": eval_lines, "salt": salt,
                 "books": [{"path": str(p), "max_plies": m, "book": i + 1} for i, (p, m) in enumerate(books)]},
-        inputs={f"book{i + 1}": input_ref(p) for i, (p, _m) in enumerate(books)},
-        outputs={name: input_ref(out_dir / name) for name in ("train.jsonl", "eval.jsonl", "eval.pgn")},
+        inputs=inputs,
+        outputs={name: input_ref(out_dir / name) for name in SPLIT_FILES},
         counts={**counts, "parsed_by_book": per_book, **summary}, seeds={"salt": salt},
     )
+    (out_dir / _PUBLISHING).unlink()
     return {**counts, **summary}

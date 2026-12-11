@@ -139,6 +139,12 @@ Rerunning with different `--eval-lines`, `--salt` or books into an existing spli
 is refused. Outputs `train.jsonl`, `eval.jsonl`, `eval.pgn` (for the arena's
 `--openings`) and `summary.json` (whose `eval_max_plies` the arena replays).
 
+Repeating `split-openings` checks the source books and all four outputs against
+the manifest before reusing the split. Use a new output directory or `--force`
+to rebuild. A run checks the recorded files needed for collection or evaluation
+before pinning its settings. It can consume a completed split without the original
+books. For older splits, the manifest counts supply the expected summary.
+
 **collect.** `--games` games from TRAIN lines, 95% / 5% by book as production
 (`--book-mix`). Both seats are the net. Openings CYCLE across generations by
 default (`--opening-sampling cycle`): each book has one seeded permutation per
