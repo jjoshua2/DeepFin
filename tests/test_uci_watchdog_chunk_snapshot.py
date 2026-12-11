@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from types import SimpleNamespace
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -32,7 +34,7 @@ import pytest
 
 import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.uci.engine import Engine, _UNHEALTHY_FALLBACK_STREAK
-from chess_anti_engine.uci.protocol import parse_command
+from chess_anti_engine.uci.protocol import CmdSetOption, parse_command
 from tests.test_uci_compliance_p2 import _Out, _tiny_worker
 
 
@@ -60,10 +62,13 @@ class _HoldAfterChunk:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, worker: Any, out: _Out, *,
                  after_info: int = 0, fresh_move: bool = False, hold_s: float = 30.0,
-                 plan: list[bool] | None = None) -> None:
+                 plan: list[bool] | None = None,
+                 hold_when: Callable[[dict[str, Any]], bool] | None = None) -> None:
         self._w, self._out = worker, out
         self._after_info, self._fresh, self._hold_s = after_info, fresh_move, hold_s
         self._plan = plan
+        self._hold_when = hold_when  # by the phase's `run` kwargs, instead of ``plan``
+        self.phases: list[bool] = []  # `final_info` of each `run` call (False: a ponder phase)
         self._gos = 0
         self._go_line0 = 0
         self._this_go_held = False
@@ -82,7 +87,11 @@ class _HoldAfterChunk:
     def _run(self, *args: Any, **kwargs: Any) -> Any:
         go = self._gos
         self._gos += 1
-        self._this_go_held = self._plan is None or (go < len(self._plan) and self._plan[go])
+        self.phases.append(bool(kwargs.get("final_info", True)))
+        if self._hold_when is not None:
+            self._this_go_held = self._hold_when(kwargs)
+        else:
+            self._this_go_held = self._plan is None or (go < len(self._plan) and self._plan[go])
         self._armed = False
         self._go_line0 = len(self._out.lines)
         return self._orig_run(*args, **kwargs)
@@ -216,6 +225,152 @@ def test_a_searched_move_resets_the_watchdog_streak(
     assert "deadline watchdog" not in segs[1], segs[1]
     assert "watchdog_answers=3" in segs[3], segs[3]
     assert not any("engine unhealthy" in seg for seg in segs), segs
+
+
+def _ponder_go(engine: Engine, out: _Out, phases: list[bool], n: int, finish: str) -> str:
+    """One `go ponder` on a 30 s clock, ended by ``finish`` (``ponderhit`` or
+    ``stop``) once its ponder phase is searching; returns the go's transcript
+    (its bestmove is the ``n``-th)."""
+    start, seen = len(out.lines), len(phases)
+    engine.dispatch(parse_command("go ponder wtime 30000 btime 30000"))
+    end = time.monotonic() + 30
+    while len(phases) == seen and time.monotonic() < end:  # the ponder phase started
+        time.sleep(0.01)
+    assert phases[seen:] == [False], phases
+    time.sleep(0.2)
+    engine.dispatch(parse_command(finish))
+    assert len(out.wait_bestmoves(n, timeout=60)) == n, out.text()
+    return "\n".join(list(out.lines)[start:])
+
+
+def _ponder_engine(worker: Any) -> Engine:
+    engine = Engine(worker)
+    engine.dispatch(CmdSetOption(name="Ponder", value="true"))
+    # The engine pops e7e5 as the predicted reply and ponders the board before it.
+    engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
+    return engine
+
+
+def test_ponderhits_whose_real_phases_reach_the_watchdog_make_the_engine_unhealthy(
+    out: _Out, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three ponderhits in a row whose real phases the watchdog answers: the
+    third marks the engine unhealthy. Before, each completed ponder phase reset
+    the watchdog streak before its real phase, so it never passed 1 (Codex P2
+    on #1912)."""
+    worker = _tiny_worker()
+    engine = _ponder_engine(worker)
+    hold = _HoldAfterChunk(monkeypatch, worker, out,
+                           hold_when=lambda kw: bool(kw.get("final_info", True)))
+    try:
+        segs = []
+        for n in (1, 2, 3):
+            segs.append(_ponder_go(engine, out, hold.phases, n, "ponderhit"))
+            hold.release.set()  # the watchdog has answered: let the held search finish
+            _join_search(engine)
+            hold.release.clear()
+        for n, seg in enumerate(segs, start=1):
+            assert "deadline watchdog answers from the search's last chunk" in seg, seg
+            assert f"watchdog_answers={n}" in seg, seg
+        assert not any("engine unhealthy" in seg for seg in segs[:2]), segs
+        assert ("engine unhealthy: 3 consecutive moves were answered by the deadline watchdog"
+                in segs[2]), segs[2]
+    finally:
+        hold.release.set()
+        _join_search(engine)
+        engine.close()
+        worker.close()
+
+
+@pytest.mark.parametrize("finish", ["ponderhit", "stop"])
+def test_a_ponder_go_answered_by_its_search_resets_the_watchdog_streak(
+    out: _Out, monkeypatch: pytest.MonkeyPatch, finish: str,
+) -> None:
+    """late, late, a ponder go answered by its own search (the real phase after
+    ponderhit, or the ponder result on stop), late: never unhealthy -- the
+    answered ponder go resets the streak like any searched move."""
+    monkeypatch.setattr(engine_module, "_MOVETIME_FINISH_SLACK_MS", 400.0)
+    worker = _tiny_worker()
+    engine = _ponder_engine(worker)
+    held = {"on": True}
+    hold = _HoldAfterChunk(monkeypatch, worker, out, hold_s=2.5,
+                           hold_when=lambda kw: held["on"] and bool(kw.get("final_info", True)))
+    try:
+        n = 0
+        segs = []
+        for step in ("late", "late", "ponder", "late"):
+            if step == "ponder":
+                held["on"] = False
+                n += 1
+                segs.append(_ponder_go(engine, out, hold.phases, n, finish))
+                held["on"] = True
+            else:
+                start = len(out.lines)
+                engine.dispatch(parse_command("go movetime 1500"))
+                n += 1
+                assert len(out.wait_bestmoves(n, timeout=60)) == n, out.text()
+                segs.append("\n".join(list(out.lines)[start:]))
+            _join_search(engine)
+        assert "deadline watchdog" not in segs[2], segs[2]
+        assert "watchdog_answers=3" in segs[3], segs[3]
+        assert not any("engine unhealthy" in seg for seg in segs), segs
+    finally:
+        hold.release.set()
+        _join_search(engine)
+        engine.close()
+        worker.close()
+
+
+def test_ponderhits_whose_real_phases_fall_back_make_the_engine_unhealthy(
+    out: _Out, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same ponder rule for the fallback streak: three ponderhits whose
+    real phases raise (each answered by the fallback) mark the engine
+    unhealthy at the third. Before, the searched ponder phase reset the
+    fallback streak every move."""
+    worker = _tiny_worker()
+    engine = _ponder_engine(worker)
+    phases: list[bool] = []
+    orig = worker.run
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        real = bool(kwargs.get("final_info", True))
+        phases.append(real)
+        if real:
+            raise RuntimeError("injected real-phase failure")
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(worker, "run", run)
+    try:
+        segs = []
+        for n in (1, 2, 3):
+            segs.append(_ponder_go(engine, out, phases, n, "ponderhit"))
+            _join_search(engine)
+        for seg in segs:
+            assert "injected real-phase failure" in seg, seg
+        assert not any("engine unhealthy" in seg for seg in segs[:2]), segs
+        assert "engine unhealthy: 3 consecutive moves were fallbacks" in segs[2], segs[2]
+    finally:
+        _join_search(engine)
+        engine.close()
+        worker.close()
+
+
+def test_a_passed_health_recheck_resets_the_watchdog_streak() -> None:
+    """The game-boundary re-check runs its search through `worker.run`
+    directly, not a phase, so only its own reset clears the streak; without it
+    one watchdog answer in the next game re-marks the engine unhealthy."""
+    worker = _tiny_worker()
+    engine = Engine(worker)
+    try:
+        engine._unhealthy = "3 consecutive moves were answered by the deadline watchdog"
+        engine._consecutive_watchdog_answers = _UNHEALTHY_FALLBACK_STREAK
+        assert engine._recheck_health()
+        assert engine._unhealthy is None
+        assert engine._consecutive_watchdog_answers == 0
+    finally:
+        engine.close()
+        worker.close()
 
 
 def test_the_published_move_is_the_in_search_line_head() -> None:

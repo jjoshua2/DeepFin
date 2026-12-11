@@ -1004,6 +1004,13 @@ class Engine:
   # hands the move to a real phase, which then decides the streak. Only a
   # ponder reply that IS published (stop) counts. See `_run_search`.
         self._ponder_fallback_pending = False
+  # Likewise a ponder phase that SEARCHED decides neither streak by itself: on
+  # ponderhit the real phase answers the move, and only a searched answer may
+  # reset the streaks -- else every ponderhit reset them before a real phase
+  # the watchdog (or a fallback) answered, and with pondering on they never
+  # reached the threshold (#1912 review 2a, Codex P2). On `stop` the ponder
+  # result IS the published move; `_run_search` then applies the reset.
+        self._ponder_searched_pending = False
   # Why the engine is unhealthy (None = healthy). Set after
   # `_UNHEALTHY_FALLBACK_STREAK` fallbacks in a row; cleared only by passing the
   # strict warmup at the next game boundary, after a synchronous evaluator
@@ -4253,6 +4260,8 @@ class Engine:
         phase_limits = (replace(limits, searchmoves=())
                         if limits.ponder and popped_at_start is not None and limits.searchmoves
                         else limits)
+        if limits.ponder and self._counts_for_streak():
+            self._ponder_searched_pending = False  # this go's ponder phase decides it
         result = self._run_one_phase(
             phase_limits, is_ponder=limits.ponder, root=root, clock_started_at=go_received_at,
             gen=gen,
@@ -4267,6 +4276,10 @@ class Engine:
         if limits.ponder and not release.is_set():
             release.wait()
         ponderhit = self._ponderhit_event.is_set() and self._pending_real_limits is not None
+        if self._ponder_searched_pending and self._counts_for_streak():
+            self._ponder_searched_pending = False
+            if not ponderhit:  # stop: the ponder phase's searched result IS the published move
+                self._note_searched_phase()
         if self._ponder_fallback_pending and self._counts_for_streak():
             # Gated like the streak: a parked ponder search must neither print
             # this warning nor consume the flag the live search owns.
@@ -4661,8 +4674,15 @@ class Engine:
                 f"by the deadline watchdog"
             )
 
-    def _note_searched_phase(self) -> None:
+    def _note_searched_phase(self, *, is_ponder: bool = False) -> None:
+        """A phase returned a searched result. It resets both streaks only
+        when it answers the move: a ponder phase's result is held as pending
+        (`_ponder_searched_pending`) until `_run_search` knows whether it is
+        published (stop) or superseded by the real phase (ponderhit)."""
         if not self._counts_for_streak():
+            return
+        if is_ponder:
+            self._ponder_searched_pending = True
             return
         self._consecutive_search_failures = 0
         self._consecutive_watchdog_answers = 0
@@ -4892,7 +4912,7 @@ class Engine:
                 elapsed_s=time.perf_counter() - profile_start,
                 is_ponder=is_ponder,
             )
-            self._note_searched_phase()
+            self._note_searched_phase(is_ponder=is_ponder)
             return result
         except SolvedRootWitnessUnavailable as exc:
             candidate = exc.fallback_actions.get(0)

@@ -853,7 +853,10 @@ under about 200 ms can overrun.
 three moves in a row answered by the deadline watchdog (any source, including a
 searched `last_pv` / `ponder_tree` answer: a move that keeps running to within
 8 ms of its budget), or a failed search-path re-warm at `isready`, print
-`info string WARNING engine unhealthy: ...` once; every `go` is still answered. At
+`info string WARNING engine unhealthy: ...` once; every `go` is still answered.
+Only a move's answer resets either streak: with pondering on, that is the real
+phase after `ponderhit`, or the ponder result itself on `stop`; a ponder phase
+that searched does not, by itself. At
 the next `isready` after a game boundary (`ucinewgame`, or `position startpos` with
 no moves) the engine rebuilds the evaluator and reruns the strict startup check.
 It first empties every eval cache (`info string health check: emptied ... eval
