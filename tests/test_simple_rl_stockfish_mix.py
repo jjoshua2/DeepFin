@@ -354,6 +354,139 @@ def test_one_in_validation_and_defaults(tmp_path: Path, monkeypatch: pytest.Monk
     assert set(settings_diff(manifest, replace(default, sf_opponent_no_train_rows=True))) == {"sf_opponent_no_train_rows"}
 
 
+def test_pid_tuning_flags_reach_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+    from chess_anti_engine.simple_rl.reference import settings_diff
+    from scripts.simple_rl_loop import check_run_config, collect_settings, parser
+
+    fixed, _, _ = _collect_fixture(tmp_path, monkeypatch)
+    base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1",
+            "--sf-opponent-pid", "--sf-opponent-regret", "0.2"]
+    tuned_args = [*base, "--sf-opponent-pid-max-step", "0.08", "--sf-opponent-pid-ema-alpha", "0.5",
+                  "--sf-opponent-pid-emergency-ease-step", "0.02"]
+    parse = parser().parse_args
+    legacy = parse(base)
+    args = parse(tuned_args)
+    pid = build_stockfish_controller(collect_settings(args))
+    assert pid is not None
+    won = pid.observe(wins=384, draws=0, losses=0)
+    assert won.wdl_regret_after == pytest.approx(0.16)  # First ordinary step is half the cap.
+    assert won.ema_winrate == 0.75
+    lost = pid.observe(wins=0, draws=0, losses=384)
+    assert lost.regret_diag is not None
+    assert lost.regret_diag.reason == "airbag"
+    assert lost.wdl_regret_after == pytest.approx(0.18)
+
+    default_keys = {"sf_opponent_pid_max_step", "sf_opponent_pid_ema_alpha", "sf_opponent_pid_emergency_ease_step"}
+    check_run_config(legacy, tmp_path)
+    path = tmp_path / "run_config.json"
+    original = path.read_bytes()
+    # Defaults are written like every other setting: one record shape whatever the values.
+    recorded = json.loads(original)["settings"]
+    assert {key: recorded[key] for key in default_keys} == {
+        "sf_opponent_pid_max_step": 0.01, "sf_opponent_pid_ema_alpha": 0.03,
+        "sf_opponent_pid_emergency_ease_step": 0.01}
+    explicit_defaults = [*base, "--sf-opponent-pid-max-step", "0.01", "--sf-opponent-pid-ema-alpha", "0.03",
+                         "--sf-opponent-pid-emergency-ease-step", "0.01"]
+    check_run_config(parse(explicit_defaults), tmp_path)
+    assert path.read_bytes() == original
+    with pytest.raises(SystemExit, match="run settings differ"):
+        check_run_config(args, tmp_path)
+    old_settings = collect_settings(legacy)
+    old = {k: v for k, v in asdict(old_settings).items() if k not in default_keys}
+    manifest = {"config": {"settings": json.loads(json.dumps(old))}}
+    assert settings_diff(manifest, old_settings) == {}
+    assert set(settings_diff(manifest, collect_settings(args))) == default_keys
+
+    for key, maximum in [("max_step", 0.2), ("ema_alpha", 1.0), ("emergency_ease_step", 0.2)]:
+        flag = "--sf-opponent-pid-" + key.replace("_", "-")
+        field = "sf_opponent_pid_" + key
+        for invalid in [0.0, -0.1, maximum + 0.001, float("inf"), float("nan")]:
+            with pytest.raises(ValueError, match=flag):
+                validate_settings(replace(fixed, sf_opponent_pid=True, **{field: invalid}))
+        validate_settings(replace(fixed, sf_opponent_pid=True, **{field: maximum}))
+        with pytest.raises(ValueError, match="require --sf-opponent-pid"):
+            validate_settings(replace(fixed, **{field: maximum}))
+
+
+def test_default_pid_trajectory_matches_previous_constructor() -> None:
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+    from chess_anti_engine.stockfish.pid import DifficultyPID
+
+    previous = DifficultyPID(
+        initial_nodes=5000, initial_wdl_regret=0.2, target_winrate=0.5,
+        wdl_regret_min=0.0, min_nodes=1000, max_nodes=50000, regret_safety_floor=0.5,
+        min_games_between_adjust=60, min_games_for_adjust=60,
+        regret_max_step=0.01, ema_alpha=0.03, regret_emergency_ease_step=0.01,
+    )
+    current = build_stockfish_controller(CollectSettings(games=3840, sf_opponent_pid=True, sf_opponent_regret=0.2))
+    assert current is not None
+    for wins, draws, losses in [(100, 20, 0), (90, 25, 5), (40, 60, 20),
+                                (60, 0, 60), (0, 0, 20), (0, 5, 115), (95, 5, 20)]:
+        assert current.observe(wins=wins, draws=draws, losses=losses) == previous.observe(
+            wins=wins, draws=draws, losses=losses,
+        )
+        assert current.state_dict() == previous.state_dict()
+
+
+def test_one_in_ten_single_block_updates_once_and_restores_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.simple_rl import collect
+    from chess_anti_engine.simple_rl.common import read_manifest
+    from chess_anti_engine.stockfish.pid import DifficultyPID, PIDUpdate
+
+    # Divide the 3840-game roster by 32, preserving six processes and 2N groups.
+    settings, checkpoint, train = _collect_fixture(
+        tmp_path, monkeypatch, games=120, collect_procs=6, sf_opponent_one_in=10, sf_opponent_block_games=12,
+        sf_opponent_pid=True, sf_opponent_pid_target=0.9, sf_opponent_pid_max_step=0.04,
+        sf_opponent_pid_ema_alpha=0.5, sf_opponent_pid_emergency_ease_step=0.02,
+        max_plies=6, concurrency=10, rows_per_shard=160, sf_opponent_no_train_rows=True,
+    )
+    rounds = []
+    calls = []
+    observe = DifficultyPID.observe
+
+    def run_procs(specs: list[collect.ProcSpec]) -> list[dict[str, Any]]:
+        rounds.append({s.proc: (s.block, s.game_indices) for s in specs})
+        return [collect._play_proc(s) for s in specs]
+
+    def record(self: DifficultyPID, *, wins: int, draws: int, losses: int, force: bool = False) -> PIDUpdate:
+        calls.append((wins, draws, losses))
+        return observe(self, wins=wins, draws=draws, losses=losses, force=force)
+
+    monkeypatch.setattr(collect, "_run_procs", run_procs)
+    monkeypatch.setattr(DifficultyPID, "observe", record)
+    parent_state = parent_ref = None
+    for generation in (1, 2):
+        gen = tmp_path / f"gen_{generation:04d}" / "collect"
+        collect.collect_generation(gen_dir=gen, generation=generation, checkpoint=checkpoint,
+                                   train_jsonl=train, settings=settings)
+        assert len(rounds) == len(calls) == generation
+        assert rounds[-1] == {p: (0, tuple(range(p * 20, (p + 1) * 20))) for p in range(6)}
+        assert calls[-1] == (0, 12, 0)
+        summary = json.loads((gen / "stockfish_opponent.json").read_bytes())
+        assert summary["games_assigned"] == summary["games_finished"] == 12
+        block, = summary["blocks"]
+        assert (block["first_game_index"], block["end_game_index_exclusive"], block["adjusted"]) == (0, 120, True)
+        controller = summary["controller"]
+        assert controller["regret_max_step"] == 0.04
+        assert controller["ema_alpha"] == 0.5
+        assert controller["regret_emergency_ease_step"] == 0.02
+        assert block["regret"] == pytest.approx(0.03 + 0.02 * (generation - 1))
+        assert controller["state"]["wdl_regret"] == pytest.approx(0.03 + 0.02 * generation)
+        manifest = read_manifest(gen)
+        assert manifest is not None
+        for name in ("max_step", "ema_alpha", "emergency_ease_step"):
+            key = "sf_opponent_pid_" + name
+            assert manifest["config"]["settings"][key] == getattr(settings, key)
+        if parent_state is not None:
+            assert controller["start_state"] == parent_state
+            assert manifest["inputs"]["stockfish_controller_parent"] == parent_ref
+        parent_state = controller["state"]
+        parent_ref = manifest["outputs"]["stockfish_opponent"]
+
+
 def test_half_cli_alias_seals_identical_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import numcodecs.blosc as blosc
 
@@ -699,6 +832,9 @@ def test_controller_resume_replays_incomplete_block_and_inherits_state(
     assert [b["nodes"] for b in summary["blocks"]] == [8, 8]
     assert [b["score"] for b in summary["blocks"]] == [.5, .5]
     assert summary["controller"]["target_score"] == 0.9
+    # The seal names the dynamics in force even at their defaults (consumers verify them from here).
+    assert {key: summary["controller"][key] for key in ("regret_max_step", "ema_alpha", "regret_emergency_ease_step")} == {
+        "regret_max_step": 0.01, "ema_alpha": 0.03, "regret_emergency_ease_step": 0.01}
     later = json.loads((run("interrupted", generation=2) / "stockfish_opponent.json").read_text())
     assert later["controller"]["start_state"] == summary["controller"]["state"]
     assert later["blocks"][0]["regret"] == summary["controller"]["state"]["wdl_regret"]
