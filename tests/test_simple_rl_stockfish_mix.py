@@ -726,6 +726,23 @@ def test_meter_shares_and_multi_legal_node_statistics() -> None:
     assert stockfish_summary([game], assigned=1)["bestmove_forced_played_is_bestmove_rate"] == 0.5
 
 
+def test_pv_depths_cover_only_the_rows_used_as_candidates() -> None:
+    from chess_anti_engine.moves.encode import uci_to_policy_index
+    from chess_anti_engine.selfplay.stockfish_turn import _collect_sf_pv_candidates, _used_pv_depths
+
+    wdl = np.array([0.3, 0.4, 0.3])
+    res = StockfishResult(bestmove_uci="e2e4", wdl=wdl, pvs=[
+        StockfishPV("e2e4", wdl, cp=20, depth=7),
+        StockfishPV("d2d4", wdl, cp=10, depth=6),
+        StockfishPV("e2e5", wdl, cp=0, depth=2),  # illegal: not a candidate
+        StockfishPV("g1f3", None, depth=3),  # no score: not a candidate
+    ])
+    legal = {uci_to_policy_index(m.uci(), chess.WHITE) for m in chess.Board().legal_moves}
+    cand_idxs, _ = _collect_sf_pv_candidates(res, _turn=chess.WHITE, legal_set=legal)
+    assert len(cand_idxs) == 2
+    assert _used_pv_depths(res, cand_idxs, chess.WHITE) == [7, 6]
+
+
 def test_root_score_kind_reads_the_stockfish_tablebase_band() -> None:
     from chess_anti_engine.selfplay.stockfish_turn import _root_score_kind
 
