@@ -151,3 +151,36 @@ def test_benign_orphans_keep_bestmove_at_row0(name: str, scalar_move: str) -> No
     if name == "benign_orphan_rank1_fail_high":
         assert all(pv.cp != res.cp for pv in res.pvs)
         assert {pv.move_uci: pv.cp for pv in res.pvs}[scalar_move] == -583
+
+
+def test_each_row_carries_the_depth_of_the_line_its_score_came_from() -> None:
+    # Stopped inside depth 9: rows 1-3 were re-searched at depth 9 (c5e4's
+    # score is its depth-9 upperbound line), rows 4-6 were reprinted at depth 8
+    # with their previous scores. Read off the transcript's last lines.
+    res = _parse("upperbound_rank3_clamped")
+    assert [(pv.move_uci, pv.depth) for pv in res.pvs] == [
+        ("b4c3", 9), ("g5g4", 9), ("c5e4", 9), ("f8g7", 8), ("d6e6", 8), ("d6h6", 8),
+    ]
+    assert res.depth == 9
+
+
+def _feed(acc: _SearchInfoAccumulator, *lines: str) -> None:
+    for text in lines:
+        acc.consume(text.split())
+
+
+def test_a_clamped_row_takes_the_depth_of_the_bound_line() -> None:
+    acc = _SearchInfoAccumulator()
+    _feed(
+        acc,
+        "info depth 5 multipv 1 score cp 40 nodes 100 pv e2e4",
+        "info depth 5 multipv 2 score cp 30 nodes 100 pv d2d4",
+        "info depth 6 multipv 1 score cp 41 nodes 200 pv e2e4",
+        # d2d4's depth-5 30 is contradicted at depth 6: at most 10.
+        "info depth 6 multipv 2 score cp 10 upperbound nodes 300 pv d2d4",
+    )
+    res = acc.result("e2e4")
+    assert [(pv.move_uci, pv.cp, pv.depth) for pv in res.pvs] == [("e2e4", 41, 6), ("d2d4", 10, 6)]
+    # A bound that does not contradict keeps the kept score and its depth.
+    _feed(acc, "info depth 7 multipv 2 score cp 0 lowerbound nodes 400 pv d2d4")
+    assert [(pv.move_uci, pv.cp, pv.depth) for pv in acc.result("e2e4").pvs] == [("e2e4", 41, 6), ("d2d4", 10, 6)]

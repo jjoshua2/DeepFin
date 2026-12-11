@@ -791,6 +791,22 @@ def build_diff_focus_normalizer(
 
 @dataclass(frozen=True)
 class StockfishMoveObservation:
+    """One Stockfish opponent reply in the finite collector, as written to the
+    game receipt's ``stockfish_moves`` (field names are the receipt keys).
+
+    ``rank`` and ``regret`` order the played move among the usable MultiPV
+    rows by their reported scores. Those rows can come from different depths
+    (``pv_depth_min`` < ``pv_depth_max``, ``mixed_depth``), so the engine's
+    ``bestmove`` is not always rank 1: ``played_is_bestmove`` is the direct
+    record, and ``bestmove_forced`` marks a reply the regret-0 limit made play
+    the bestmove without sampling. ``last_info_nodes`` is the ``nodes`` field of
+    the last info line Stockfish printed (receipts before schema 3 call it
+    ``searched_nodes``): a lower bound, short of the total when Stockfish
+    withholds its final line after an aborted search with a losing best score.
+    ``root_score_kind`` is ``cp``, ``mate`` or ``tablebase`` for the PV 1 score,
+    None when the search printed none.
+    """
+
     ply: int
     move: int
     usable_pvs: int
@@ -799,7 +815,14 @@ class StockfishMoveObservation:
     rank: int | None
     regret: float | None
     requested_nodes: int
-    searched_nodes: int | None
+    last_info_nodes: int | None
+    played_is_bestmove: bool
+    bestmove_forced: bool
+    legal_moves: int
+    pv_depth_min: int | None
+    pv_depth_max: int | None
+    mixed_depth: bool
+    root_score_kind: str | None
 
 
 @dataclass

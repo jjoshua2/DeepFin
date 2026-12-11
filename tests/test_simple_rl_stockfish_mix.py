@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from concurrent.futures import Future
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -529,7 +530,7 @@ def test_half_cli_alias_seals_identical_artifacts(tmp_path: Path, monkeypatch: p
     assert manifests[0]["config"]["settings"]["sf_opponent_one_in"] == 2
     assert manifests[0]["config"]["dataclasses"]["game"] == manifests[1]["config"]["dataclasses"]["game"]
     summary = json.loads((half / "stockfish_opponent.json").read_text())
-    assert summary["schema_version"] == summary["blocks"][0]["meter"]["schema_version"] == 2
+    assert summary["schema_version"] == summary["blocks"][0]["meter"]["schema_version"] == 3
     assert summary["games_scored"] == 2
     assert summary["handicaps"] == [{"nodes": 5000, "regret": 0.0, "multipv": 4}]
     games = [g for g in _receipts(half) if g["stockfish_opponent"]]
@@ -602,6 +603,168 @@ def test_one_in_ten_block_roster_pid_and_meter_rows(tmp_path: Path, monkeypatch:
         np.testing.assert_array_equal(rows, meta_full[key][pure_rows], err_msg=key)
     expected = [{**g, **({"rows": 0, "tb_policy_rows": 0} if g["stockfish_opponent"] else {})} for g in receipts]
     assert _receipts(meter_only_path) == expected
+
+
+def _observed_kind(board: chess.Board) -> str:
+    return ("cp", "tablebase", "mate")[board.legal_moves.count() % 3]
+
+
+class _ObservedPool(_CpuPool):
+    """The UCI bestmove is PV 2 on a stale lower score (PV 1 0.50, PV 2 0.49);
+    per-row depths, mixed on positions with an even legal count; a root score
+    kind keyed by the position (``_observed_kind``)."""
+
+    def submit(self, fen: str, **kwargs: Any) -> Future:
+        reply = super().submit(fen, **kwargs)
+        result = reply.result()
+        board = chess.Board(fen)
+        mixed = board.legal_moves.count() % 2 == 0
+        if len(result.pvs) > 1:
+            result.pvs[0].depth = 3
+            result.pvs[1].depth = 2 if mixed else 3
+            result.pvs[1].wdl = np.array([0.29, 0.4, 0.31])
+            result.bestmove_uci = result.pvs[1].move_uci
+        result.cp, result.mate = {"cp": (12, None), "tablebase": (-19754, None),
+                                  "mate": (None, -3)}[_observed_kind(board)]
+        return reply
+
+
+def _stockfish_replies(game: dict[str, Any], train: Path) -> list[tuple[chess.Board, str]]:
+    """(position, move played) for each Stockfish reply of a receipt, in order."""
+    opening_lines = {row["id"]: row["line"] for row in map(json.loads, train.read_text().splitlines())}
+    fen, moves = opening_lines[game["opening_id"]].split(" | ")
+    board = chess.Board(fen)
+    for move in moves.split():
+        board.push_uci(move)
+    stockfish_turn = chess.BLACK if game["deepfin_color"] == "white" else chess.WHITE
+    replies = []
+    for move in game["uci"]:
+        if board.turn == stockfish_turn:
+            replies.append((board.copy(), move))
+        board.push_uci(move)
+    return replies
+
+
+@pytest.mark.parametrize("regret", [0.0, 0.03])
+def test_reply_records_bestmove_legal_moves_depths_and_score_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, regret: float,
+) -> None:
+    from chess_anti_engine.simple_rl import collect
+
+    settings, checkpoint, train = _collect_fixture(tmp_path, monkeypatch, sf_opponent_regret=regret)
+    monkeypatch.setattr(collect, "_open_stockfish", lambda _settings, **_kw: _ObservedPool())
+    gen = tmp_path / "gen_0001" / "collect"
+    collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint, train_jsonl=train, settings=settings)
+    summary = json.loads((gen / "stockfish_opponent.json").read_text())
+    games = [g for g in _receipts(gen) if g["stockfish_opponent"]]
+    moves = []
+    for game in games:
+        replies = _stockfish_replies(game, train)
+        assert len(replies) == len(game["stockfish_moves"]) > 0
+        for (board, played), m in zip(replies, game["stockfish_moves"], strict=True):
+            bestmove = sorted(mv.uci() for mv in board.legal_moves)[1]
+            mixed = board.legal_moves.count() % 2 == 0
+            assert m["played_is_bestmove"] == (played == bestmove)
+            assert m["bestmove_forced"] == (regret == 0.0)
+            assert m["legal_moves"] == board.legal_moves.count()
+            assert (m["pv_depth_min"], m["pv_depth_max"], m["mixed_depth"]) == ((2, 3, True) if mixed else (3, 3, False))
+            assert m["root_score_kind"] == _observed_kind(board)
+            assert m["last_info_nodes"] == 9
+            assert "searched_nodes" not in m
+            moves.append(m)
+    n = len(moves)
+    assert {m["mixed_depth"] for m in moves} == {True, False}
+    assert summary["played_is_bestmove_rate"] == pytest.approx(sum(m["played_is_bestmove"] for m in moves) / n)
+    assert summary["mixed_depth_rate"] == pytest.approx(sum(m["mixed_depth"] for m in moves) / n)
+    assert summary["root_score_kind"] == dict(Counter(m["root_score_kind"] for m in moves))
+    assert summary["mate_or_tablebase_rate"] == pytest.approx(
+        sum(m["root_score_kind"] != "cp" for m in moves) / n)
+    assert summary["single_legal_move_rate"] == 0.0
+    assert summary["last_info_nodes"]["count"] == summary["last_info_nodes_multi_legal"]["count"] == n
+    if regret == 0.0:
+        # The stale-score bestmove is rank 2 and still the move played.
+        assert summary["played_rank"]["histogram"] == {"2": n}
+        assert summary["played_is_bestmove_rate"] == summary["bestmove_forced_played_is_bestmove_rate"] == 1.0
+        assert summary["bestmove_forced_moves"] == n
+        assert all(b["meter"]["bestmove_forced_played_is_bestmove_rate"] == 1.0 for b in summary["blocks"])
+    else:
+        assert {m["played_is_bestmove"] for m in moves} == {True, False}
+        assert summary["bestmove_forced_moves"] == 0
+        assert summary["bestmove_forced_played_is_bestmove_rate"] is None
+
+
+def _meter_move(**fields: Any) -> dict[str, Any]:
+    return {"usable_pvs": 2, "eligible_moves": 1, "bestmove_fallback": False, "rank": 1, "regret": 0.0,
+            "requested_nodes": 50, "last_info_nodes": 50, "played_is_bestmove": True, "bestmove_forced": False,
+            "legal_moves": 20, "pv_depth_min": 4, "pv_depth_max": 4, "mixed_depth": False,
+            "root_score_kind": "cp", **fields}
+
+
+def test_meter_shares_and_multi_legal_node_statistics() -> None:
+    from chess_anti_engine.simple_rl.stockfish_opponent import SUMMARY_SCHEMA_VERSION, stockfish_summary
+
+    moves = [
+        _meter_move(last_info_nodes=10, legal_moves=1, root_score_kind="mate"),
+        _meter_move(last_info_nodes=40, played_is_bestmove=False, mixed_depth=True),
+        _meter_move(last_info_nodes=60, bestmove_forced=True, root_score_kind="tablebase"),
+        _meter_move(last_info_nodes=None, bestmove_forced=True, root_score_kind=None),
+    ]
+    game = {"result": "1-0", "deepfin_color": "white", "stockfish_opponent": True, "stockfish_moves": moves}
+    summary = stockfish_summary([game], assigned=1)
+    assert summary["schema_version"] == SUMMARY_SCHEMA_VERSION == 3
+    assert "searched_nodes" not in summary
+    assert summary["last_info_nodes"] == {"mean": 110 / 3, "count": 3, "histogram": {"10": 1, "40": 1, "60": 1}}
+    assert summary["last_info_nodes_multi_legal"] == {"mean": 50.0, "count": 2, "histogram": {"40": 1, "60": 1}}
+    assert summary["single_legal_move_rate"] == 0.25
+    assert summary["played_is_bestmove_rate"] == 0.75
+    assert summary["bestmove_forced_moves"] == 2
+    assert summary["bestmove_forced_played_is_bestmove_rate"] == 1.0
+    assert summary["mixed_depth_rate"] == 0.25
+    assert summary["root_score_kind"] == {"mate": 1, "cp": 1, "tablebase": 1, "None": 1}
+    assert summary["mate_or_tablebase_rate"] == 0.5
+    moves[2]["played_is_bestmove"] = False
+    assert stockfish_summary([game], assigned=1)["bestmove_forced_played_is_bestmove_rate"] == 0.5
+
+
+def test_root_score_kind_reads_the_stockfish_tablebase_band() -> None:
+    from chess_anti_engine.selfplay.stockfish_turn import _root_score_kind
+
+    def kind(cp: int | None = None, mate: int | None = None) -> str | None:
+        return _root_score_kind(StockfishResult(bestmove_uci="e2e4", wdl=None, pvs=[], cp=cp, mate=mate))
+
+    assert [kind(cp) for cp in (0, 19753, -19753, 19754, -19754, 20000, -20000)] == [
+        "cp", "cp", "cp", "tablebase", "tablebase", "tablebase", "tablebase"]
+    assert kind(mate=3) == kind(mate=-1) == "mate"
+    assert kind() is None
+
+
+def test_controller_restores_from_a_sealed_schema_2_summary(tmp_path: Path) -> None:
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+    from chess_anti_engine.simple_rl.common import input_ref, write_manifest
+    from chess_anti_engine.simple_rl.stockfish_opponent import SUMMARY, restore_controller
+
+    settings = CollectSettings(games=4, sf_opponent_pid=True, sf_opponent_regret=0.03)
+    sealed = build_stockfish_controller(settings)
+    assert sealed is not None
+    sealed.observe(wins=0, draws=0, losses=40)
+    previous = tmp_path / "gen_0001" / "collect"
+    previous.mkdir(parents=True)
+    # A schema-2 summary: ``searched_nodes``, none of the schema-3 fields.
+    nodes = {"mean": 5001.0, "count": 1, "histogram": {"5001": 1}}
+    meter = {"schema_version": 2, "moves": 1, "searched_nodes": nodes, "requested_nodes": nodes}
+    (previous / SUMMARY).write_text(json.dumps({**meter, "blocks": [{"block": 0, "meter": meter}], "controller": {
+        "target_score": sealed.target, "node_lever": False, "start_state": None, "state": sealed.state_dict(),
+        "regret_max_step": sealed.regret_lever.max_step, "ema_alpha": sealed.alpha,
+        "regret_emergency_ease_step": sealed.regret_lever.emergency_ease_step}}))
+    write_manifest(previous, stage="collect", config={"settings": {"sf_opponent_pid": True}}, inputs={},
+                   outputs={"stockfish_opponent": input_ref(previous / SUMMARY)}, counts={}, seeds={},
+                   extra={"generation": 1})
+    pid = build_stockfish_controller(settings)
+    assert pid is not None
+    assert pid.state_dict() != sealed.state_dict()
+    parent = restore_controller(pid, tmp_path / "gen_0002" / "collect", 2, enable_nodes=False)
+    assert parent == input_ref(previous / SUMMARY)
+    assert pid.state_dict() == sealed.state_dict()
 
 
 def test_meter_score_uses_resolved_game_scores_and_sample_se() -> None:
@@ -774,12 +937,12 @@ def test_handicap_summary_counts_fallback_single_and_realized_rank(
     gen = tmp_path / "gen_0001" / "collect"
     collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint, train_jsonl=train, settings=settings)
     summary = json.loads((gen / "stockfish_opponent.json").read_text())
-    assert summary["schema_version"] == 2
+    assert summary["schema_version"] == 3
     assert summary["games_assigned"] == summary["games_finished"] == 4
     games = [g for g in _receipts(gen) if g["stockfish_opponent"]]
     assert all(g["pid_eligible"] and g["opening_source"] == "fenlist" for g in games)
     moves = [m for game in games for m in game["stockfish_moves"]]
-    assert all(m["requested_nodes"] == 8 and m["searched_nodes"] == 9 for m in moves)
+    assert all(m["requested_nodes"] == 8 and m["last_info_nodes"] == 9 for m in moves)
     assert all(m["rank"] is None and m["regret"] is None and m["usable_pvs"] == 0
                for m in moves if m["bestmove_fallback"])
     assert any(m["rank"] == 2 and m["regret"] == pytest.approx(0.02) for m in moves)

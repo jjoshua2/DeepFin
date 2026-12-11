@@ -174,6 +174,11 @@ class StockfishPV:
     wdl: np.ndarray | None  # (3,) float32 or None
     cp: int | None = None    # raw centipawn score (None if mate-only / unknown)
     mate: int | None = None  # raw mate-in-N (None if cp / unknown)
+    # ``depth`` of the info line this row's score was read from. Rows of one
+    # search can differ: a node-limited search that stops inside an iteration
+    # reports the lines it has not yet re-searched at the previous depth, with
+    # their previous score.
+    depth: int | None = None
 
 
 @dataclass
@@ -183,8 +188,12 @@ class StockfishResult:
     pvs: list[StockfishPV]
     cp: int | None = None    # PV1 raw centipawn score
     mate: int | None = None  # PV1 raw mate-in-N
-    nodes: int | None = None  # nodes searched (last info line)
-    depth: int | None = None  # depth reached (last info line)
+    # ``nodes`` of the LAST info line printed, a lower bound on the nodes
+    # searched: Stockfish does not print its final info line after an aborted
+    # search whose best score is a mate or tablebase loss, so the count stops
+    # at the last line it did print.
+    nodes: int | None = None
+    depth: int | None = None  # deepest ``depth`` printed
 
 
 def _normalize_wdl_counts(counts: tuple[int, int, int] | None) -> np.ndarray | None:
@@ -280,6 +289,8 @@ class _SearchInfoAccumulator:
         str,
         tuple[str, tuple[int, int, int] | None, int | None, int | None],
     ] = field(default_factory=dict, init=False, repr=False)
+    # The depth of the line each ``_exact_pvs`` entry was read from.
+    _exact_depth: dict[str, int | None] = field(default_factory=dict, init=False, repr=False)
     # The exact tuple the scalar (cp_pv1/mate_pv1) was read from. Its row is
     # never clamped below, so a healthy row 0 keeps matching the scalar that
     # the value label and the eval/PV orphan detector read.
@@ -290,6 +301,7 @@ class _SearchInfoAccumulator:
     def _clamp_to_bound(
         self, move: str, kind: str,
         bound: tuple[str, tuple[int, int, int] | None, int | None, int | None],
+        depth: int | None,
     ) -> None:
         """Project ``move``'s kept exact score onto a newer contradicting bound.
 
@@ -318,6 +330,7 @@ class _SearchInfoAccumulator:
         kept, edge = rank(previous), rank(bound)
         if (kind == "upperbound" and kept > edge) or (kind == "lowerbound" and kept < edge):
             self._exact_pvs[move] = bound
+            self._exact_depth[move] = depth
 
     def consume(self, parts: list[str]) -> None:
         # The string field consumes the rest of the line as opaque debug text.
@@ -345,7 +358,7 @@ class _SearchInfoAccumulator:
                 self.pvs.pop(mpv, None)
                 self._clamp_to_bound(
                     pv_move, "lowerbound" if "lowerbound" in parts else "upperbound",
-                    (pv_move, wdl_counts, cp, mate),
+                    (pv_move, wdl_counts, cp, mate), depth,
                 )
                 previous = self._exact_pvs.get(pv_move)
                 if previous is not None:
@@ -364,6 +377,7 @@ class _SearchInfoAccumulator:
             exact = (pv_move, wdl_counts, cp, mate)
             self.pvs[mpv] = exact
             self._exact_pvs[pv_move] = exact
+            self._exact_depth[pv_move] = depth
             if mpv == 1:
                 self._scalar_exact = exact
 
@@ -381,6 +395,7 @@ class _SearchInfoAccumulator:
                 wdl=_normalize_wdl_counts(exact[1]),
                 cp=exact[2],
                 mate=exact[3],
+                depth=self._exact_depth.get(move),
             ))
         return StockfishResult(
             bestmove_uci=bestmove or "0000",

@@ -540,6 +540,27 @@ def _sf_played_move_diagnostics(
     return int(rank), max(0.0, best_score - played_score)
 
 
+# Stockfish prints a tablebase score as ``cp`` +/-(20000 - plies to the
+# conversion), the plies bounded by its MAX_PLY (246); a search score in cp
+# never reaches the band.
+_SF_TB_CP_FLOOR = 20000 - 246
+
+
+def _root_score_kind(res) -> str | None:
+    if res.mate is not None:
+        return "mate"
+    if res.cp is None:
+        return None
+    return "tablebase" if abs(int(res.cp)) >= _SF_TB_CP_FLOOR else "cp"
+
+
+def _used_pv_depths(res, cand_idxs: list[int], turn: bool) -> list[int]:
+    """Depths of the MultiPV rows ``_collect_sf_pv_candidates`` kept."""
+    used = set(cand_idxs)
+    return [pv.depth for pv in res.pvs
+            if pv.depth is not None and uci_to_policy_index(pv.move_uci, turn) in used]
+
+
 def _slot_in_sf_refute(state: SelfplayState, idx: int) -> bool:
     """True while slot ``idx`` is still in its SF-refute opponent phase.
 
@@ -1907,10 +1928,16 @@ def _process_sf_results(
                     eligible = int(a_idx in cand_idxs) if play_bestmove else len(within_regret_candidates(
                         cand_indices=cand_idxs, cand_scores=cand_scores, regret_limit=move_regret,
                     ))
+                depths = _used_pv_depths(res, cand_idxs, _turn) if usable_pvs else []
                 state.sf_move_observations.setdefault(idx, []).append(StockfishMoveObservation(
                     ply=ply, move=played, usable_pvs=usable_pvs, eligible_moves=eligible,
                     bestmove_fallback=not usable_pvs, rank=rank, regret=regret,
-                    requested_nodes=int(state.game.sf_move_nodes), searched_nodes=getattr(res, "nodes", None),
+                    requested_nodes=int(state.game.sf_move_nodes), last_info_nodes=res.nodes,
+                    played_is_bestmove=played == a_idx, bestmove_forced=play_bestmove,
+                    legal_moves=int(legal_indices.size),
+                    pv_depth_min=min(depths) if depths else None, pv_depth_max=max(depths) if depths else None,
+                    mixed_depth=bool(depths) and min(depths) != max(depths),
+                    root_score_kind=_root_score_kind(res),
                 ))
 
 
