@@ -1124,7 +1124,8 @@ class WorkerSession:
         work_dir = Path(args.work_dir)
         self.cache_dir = Path(str(args.shared_cache_dir)) if args.shared_cache_dir is not None else (work_dir / "cache")
         self.shared_cache_enabled = args.shared_cache_dir is not None
-        _configure_shared_compile_cache(cache_dir=self.cache_dir)
+        logging.getLogger("chess_anti_engine.worker").info(
+            "compile: %s", _configure_shared_compile_cache(cache_dir=self.cache_dir))
         shard_dir = work_dir / "shards"
         self.pending_dir = shard_dir / "pending"
         self.uploaded_dir = shard_dir / "uploaded"
