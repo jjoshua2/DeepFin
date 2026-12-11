@@ -809,21 +809,27 @@ only the usual share again.
 **Deadline watchdog.** A clocked `go` that the search will not answer in time is
 answered by the engine itself:
 `info string WARNING search stalled: ...` then
-`... deadline watchdog answers unsearched source=... move=...`. It fires when the
+`... deadline watchdog answers <how> source=... move=... bestmove_fallback_used=N
+watchdog_answers=M` (`M`: the session's watchdog answers). It fires when the
 search is past its deadline and has completed no chunk for 4 chunk times (at least
 300 ms, at most 2 s), or unconditionally 8 ms before the real budget: the `movetime`,
 or in a clock game the remaining clock less `MoveOverheadMs` (the GUI charges its
-own pipe latency to the engine's clock). The move is a fallback, in this order:
-the last in-search line's first move (the move the search would play at that
-line; see "What `multipv 1` is" above), the previous search's choice for this
-position (its root, recorded between chunks at most every 0.2 s once its
-most-visited move has 8 visits, so it can be the running search's own choice),
-the cached root policy with its board checks
-(above), the previous search's choice for the positions two plies on, or the
-first legal move (a mate in one first; no fresh evaluation). No in-search line is printed in the
-first second of a search, so a clocked move with a shorter budget that stalls
-is answered by one of the later sources: before the first chunk completes, on a
-fresh root, that is normally the cached root policy.
+own pipe latency to the engine's clock). The move is, in this order:
+
+- `from the search's last chunk source=last_pv`: the move the search would play
+  after its last completed chunk (published after every chunk; the move an
+  in-search line leads with, see "What `multipv 1` is" above), so at most one
+  chunk stale. It is a searched move and is not counted in
+  `bestmove_fallback_used`; neither is `from the ponder tree source=ponder_tree`
+  (an expired ponderhit whose real phase has completed no chunk);
+- otherwise a fallback, `unsearched`, counted: the previous search's choice for this
+  position (its root, recorded between chunks at most every 0.2 s once its
+  most-visited move has 8 visits), the cached root policy with its board checks
+  (above), the previous search's choice for the positions two plies on, or the
+  first legal move (a mate in one first; no fresh evaluation). These answer a
+  stall before the go's first chunk completes (on a fresh root, normally the
+  cached root policy), or a published move the give-up screen refutes.
+
 `go infinite`, `go ponder` before `ponderhit`, and pure `go nodes` / `go depth` have
 no watchdog. On a heavily loaded CPU a very short `movetime` can trip it on a
 healthy search (section 9). The 8 ms is the watchdog's wake-up latency (measured
@@ -844,8 +850,13 @@ for about 36 ms per million nodes reserved on the development machine, so the
 under about 200 ms can overrun.
 
 **Unhealthy state and the game boundary.** Three counted fallback moves in a row,
-or a failed search-path re-warm at `isready`, print
-`info string WARNING engine unhealthy: ...` once; every `go` is still answered. At
+three moves in a row answered by the deadline watchdog (any source, including a
+searched `last_pv` / `ponder_tree` answer: a move that keeps running to within
+8 ms of its budget), or a failed search-path re-warm at `isready`, print
+`info string WARNING engine unhealthy: ...` once; every `go` is still answered.
+Only a move's answer resets either streak: with pondering on, that is the real
+phase after `ponderhit`, or the ponder result itself on `stop`; a ponder phase
+that searched does not, by itself. At
 the next `isready` after a game boundary (`ucinewgame`, or `position startpos` with
 no moves) the engine rebuilds the evaluator and reruns the strict startup check.
 It first empties every eval cache (`info string health check: emptied ... eval

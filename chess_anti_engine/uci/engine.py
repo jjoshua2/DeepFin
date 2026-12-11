@@ -390,6 +390,12 @@ _WATCHDOG_STALL_CEIL_MS = 2000.0
 _WATCHDOG_STALL_NO_ESTIMATE_MS = 1000.0
 _WATCHDOG_SCALE_DECAY = 0.9
 _WATCHDOG_LAST_MOMENT_MS = 8.0
+# Watchdog answers that are a searched move (not counted in
+# `bestmove_fallback_used`), by source, with the words its line uses.
+_WATCHDOG_SEARCHED_SOURCES = {
+    "ponder_tree": "from the ponder tree",
+    "last_pv": "from the search's last chunk",
+}
 # A ponder phase's chunks are capped at this share of the clock (less
 # MoveOverheadMs) of the move ponderhit starts (`_ponder_chunk_cap_ms`).
 _PONDER_CHUNK_BUDGET_FRACTION = 0.25
@@ -985,6 +991,12 @@ class Engine:
   # Search phases in a row that published a fallback move (reset by any phase
   # that returns a searched result). See `_note_fallback_phase`.
         self._consecutive_search_failures = 0
+  # Moves in a row the deadline watchdog answered, from any source (reset by a
+  # phase that returns a searched result, `_note_searched_phase`). Separate from
+  # the fallback streak: a `last_pv` / `ponder_tree` answer is a searched move,
+  # not a fallback, but a move that runs to within 8 ms of its budget every
+  # time is still the case the game-boundary re-check exists for (#1912 review).
+        self._consecutive_watchdog_answers = 0
   # Solved roots whose proof named no move (`SolvedRootWitnessUnavailable`):
   # counted here, NOT in the streak above -- a property of the position.
         self._witness_unavailable_roots = 0
@@ -992,6 +1004,13 @@ class Engine:
   # hands the move to a real phase, which then decides the streak. Only a
   # ponder reply that IS published (stop) counts. See `_run_search`.
         self._ponder_fallback_pending = False
+  # Likewise a ponder phase that SEARCHED decides neither streak by itself: on
+  # ponderhit the real phase answers the move, and only a searched answer may
+  # reset the streaks -- else every ponderhit reset them before a real phase
+  # the watchdog (or a fallback) answered, and with pondering on they never
+  # reached the threshold (#1912 review 2a, Codex P2). On `stop` the ponder
+  # result IS the published move; `_run_search` then applies the reset.
+        self._ponder_searched_pending = False
   # Why the engine is unhealthy (None = healthy). Set after
   # `_UNHEALTHY_FALLBACK_STREAK` fallbacks in a row; cleared only by passing the
   # strict warmup at the next game boundary, after a synchronous evaluator
@@ -4241,6 +4260,12 @@ class Engine:
         phase_limits = (replace(limits, searchmoves=())
                         if limits.ponder and popped_at_start is not None and limits.searchmoves
                         else limits)
+        if self._counts_for_streak():
+            # Every live go starts with neither pending flag: a ponder search
+            # parked between setting one and resolving it must not leave it for
+            # this go to consume (a reset after a fallback, or the reverse).
+            self._ponder_searched_pending = False
+            self._ponder_fallback_pending = False
         result = self._run_one_phase(
             phase_limits, is_ponder=limits.ponder, root=root, clock_started_at=go_received_at,
             gen=gen,
@@ -4255,6 +4280,10 @@ class Engine:
         if limits.ponder and not release.is_set():
             release.wait()
         ponderhit = self._ponderhit_event.is_set() and self._pending_real_limits is not None
+        if self._ponder_searched_pending and self._counts_for_streak():
+            self._ponder_searched_pending = False
+            if not ponderhit:  # stop: the ponder phase's searched result IS the published move
+                self._note_searched_phase()
         if self._ponder_fallback_pending and self._counts_for_streak():
             # Gated like the streak: a parked ponder search must neither print
             # this warning nor consume the flag the live search owns.
@@ -4320,6 +4349,9 @@ class Engine:
                 self._applied_moves = (*self._applied_moves, popped)
             if quick is not None:
                 result = quick
+                # The ponder tree's searched move answers the move with no
+                # phase run, so nothing else resets the streaks (Codex P2).
+                self._note_searched_phase()
             else:
                 result = self._run_one_phase(
                     real_limits, is_ponder=False, root=real_root, started_at=started_at,
@@ -4492,6 +4524,7 @@ class Engine:
         self._warmup_dirty = False
         self._unhealthy = None
         self._consecutive_search_failures = 0
+        self._consecutive_watchdog_answers = 0
         if degraded is not None:
             _println(
                 f"info string WARNING engine health check passed on a DEGRADED path "
@@ -4597,10 +4630,13 @@ class Engine:
         if (snap is not None and snap[0] == entry.root.fen()
                 and _is_playable_fallback(entry.root, snap[1], entry.searchmoves)
                 and not self._tb_screen_refutes(entry.root, snap[1])):
-            # The ponderhit's seed (still unreplaced by a real-phase PV) is
-            # the finished ponder tree's searched answer, not a fallback. A
-            # PV move the give-up screen refuted gives way to the tiers
-            # (#1795), which apply the screen.
+            # A searched move, not a fallback: the ponderhit's seed (still
+            # unreplaced by the real phase) is the finished ponder tree's
+            # answer, and `last_pv` is the move this go's search would play
+            # after its last completed chunk (published after every chunk,
+            # `_phase_on_best_move`), at most one chunk stale. A move the
+            # give-up screen refuted gives way to the tiers (#1795), which
+            # apply the screen.
             move, source = snap[1], ("ponder_tree" if snap is self._ponder_seed else "last_pv")
             self._note_tb_screen(entry.root, source, move)
         else:
@@ -4608,17 +4644,20 @@ class Engine:
                 entry.root, entry.searchmoves, allow_fresh_eval=False,
             )
         self._watchdog_fires += 1
-        if source != "ponder_tree":
+        searched = source in _WATCHDOG_SEARCHED_SOURCES
+        if not searched:
             self._bestmove_fallback_used += 1
             self._note_unsearched_reply()
+        self._note_watchdog_answer()
         elapsed_ms = int((time.monotonic() - entry.started_at) * 1000)
         with _answer_owner():
             self._publish_bestmove(entry.gen, move, prelude=(
                 f"info string WARNING search stalled: {reason}; {elapsed_ms} ms into a "
                 f"clocked move; deadline watchdog answers "
-                f"{'from the ponder tree' if source == 'ponder_tree' else 'unsearched'} "
+                f"{_WATCHDOG_SEARCHED_SOURCES[source] if searched else 'unsearched'} "
                 f"source={source} "
-                f"move={move} bestmove_fallback_used={self._bestmove_fallback_used}"
+                f"move={move} bestmove_fallback_used={self._bestmove_fallback_used} "
+                f"watchdog_answers={self._watchdog_fires}"
             ))
 
     def _counts_for_streak(self) -> bool:
@@ -4630,10 +4669,30 @@ class Engine:
         with self._state_lock:
             return current not in self._orphan_threads
 
-    def _note_searched_phase(self) -> None:
+    def _note_watchdog_answer(self) -> None:
+        """Count a move the deadline watchdog answered (any source): at
+        `_UNHEALTHY_FALLBACK_STREAK` in a row the engine is marked unhealthy,
+        as for fallbacks. Runs on the watchdog thread; the answered search's
+        thread is silenced, so it neither resets nor extends this streak."""
+        self._consecutive_watchdog_answers += 1
+        if self._consecutive_watchdog_answers >= _UNHEALTHY_FALLBACK_STREAK:
+            self._mark_unhealthy(
+                f"{self._consecutive_watchdog_answers} consecutive moves were answered "
+                f"by the deadline watchdog"
+            )
+
+    def _note_searched_phase(self, *, is_ponder: bool = False) -> None:
+        """A phase returned a searched result. It resets both streaks only
+        when it answers the move: a ponder phase's result is held as pending
+        (`_ponder_searched_pending`) until `_run_search` knows whether it is
+        published (stop) or superseded by the real phase (ponderhit)."""
         if not self._counts_for_streak():
             return
+        if is_ponder:
+            self._ponder_searched_pending = True
+            return
         self._consecutive_search_failures = 0
+        self._consecutive_watchdog_answers = 0
         self._ponder_fallback_pending = False
 
     def _note_fallback_phase(self, *, is_ponder: bool = False) -> None:
@@ -4727,6 +4786,15 @@ class Engine:
             # One tuple, one assignment: the watchdog reads it lock-free.
             self._heartbeat = (beat_gen, now, beat[2] if beat[1] >= 2.0 else None)
 
+        def _phase_on_best_move(move: str) -> None:
+            # After every chunk (`SearchWorker.run`'s ``on_best_move``): the
+            # watchdog's answer is then at most one chunk stale. The 1 Hz info
+            # line alone left none before 1 s into the move, so one stall in
+            # the last chunk of a short move threw its whole search away
+            # (#1911 review). One tuple, one assignment: no lock.
+            if threading.current_thread() not in _SILENCED_THREADS:
+                self._pv_snapshot = (board_fen, move)
+
         def _phase_info_cb(
             *,
             nodes: int,
@@ -4818,6 +4886,9 @@ class Engine:
                 final_info=not is_ponder,
                 chunk_ms_cap=chunk_ms_cap,
                 info_lead_move=gui_ponder_move,
+                # A ponder phase searches the board before the predicted reply;
+                # its moves can never answer the real go (keyed by board).
+                on_best_move=None if is_ponder else _phase_on_best_move,
             )
             if threading.current_thread() not in _SILENCED_THREADS:
                 # The next search's stall scale -- never from a search the
@@ -4848,7 +4919,7 @@ class Engine:
                 elapsed_s=time.perf_counter() - profile_start,
                 is_ponder=is_ponder,
             )
-            self._note_searched_phase()
+            self._note_searched_phase(is_ponder=is_ponder)
             return result
         except SolvedRootWitnessUnavailable as exc:
             candidate = exc.fallback_actions.get(0)

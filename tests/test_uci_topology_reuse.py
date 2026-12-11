@@ -289,6 +289,7 @@ def search_fixture(rpg=True):
     # The stub tree's `visits` counter stands in for the root's child visits,
     # which `_run_one_chunk` now reads as the chunk's real completed count.
     worker._emit_pv_info = lambda *_args, **_kwargs: None  # final-info hook (not under test)
+    worker._in_search_head_uci = lambda *_args, **_kwargs: None  # watchdog publish (not under test)
     worker._proven_root_note = lambda *_args, **_kwargs: None  # final-line note (#1747; not under test)
     worker._root_visit_total = lambda: (
         getattr(worker._tree, 'visits', 0) if worker._root_id is not None else 0
@@ -332,7 +333,7 @@ def phase_fixture(worker):
                              _prev_first_chunk_ms=None,
                              _options=SimpleNamespace(abort_factor=1.0, ponder=False, multi_pv=1),
                              _emit_info=lambda **kw: None, _emit_gil_profile=lambda **kw: None,
-                             _note_searched_phase=lambda: None)
+                             _note_searched_phase=lambda **_kw: None)
     limits = SimpleNamespace(deadline_ms=None, max_nodes=20, max_depth=None, optimum_ms=None,
                              searchmoves=('d2d4', 'e2e4'), is_open_ended=lambda: False, infinite=False,
                              fixed_time=False, mate_moves=None)
