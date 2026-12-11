@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import cast
 
@@ -866,6 +867,9 @@ class ChessNet(nn.Module):
 
     Note: training targets for most heads are added later when MCTS + SF targets
     are integrated; but the forward pass and shapes are fixed now.
+
+    Direct eager forwards can opt into ``middle_block_passes=2`` on the
+    eight-block, uniform-width model with per-layer Smolgen.
     """
 
     embed: nn.Linear
@@ -1282,8 +1286,31 @@ class ChessNet(nn.Module):
         return rel
 
     def _encode_tokens(
-        self, x: torch.Tensor, relations: torch.Tensor | None = None,
+        self, x: torch.Tensor, relations: torch.Tensor | None = None, *, middle_block_passes: int = 1,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        if type(middle_block_passes) is not int or middle_block_passes not in (1, 2):
+            raise ValueError("middle_block_passes must be the integer 1 or 2")
+        blocks: Iterator[tuple[int, nn.Module]] = enumerate(self.blocks)
+        if middle_block_passes == 2:
+            if len(self.blocks) != 8 or len(set(self.embed_dim_by_layer)) != 1 or self.layer_smolgens is None:
+                raise ValueError("two middle-block passes require eight uniform-width blocks with per-layer Smolgen")
+            is_compiling = getattr(getattr(torch, "compiler", None), "is_compiling", None)
+            if is_compiling is None:  # Older Torch versions predate torch.compiler.is_compiling.
+                import torch._dynamo as dynamo
+
+                is_compiling = getattr(dynamo, "is_compiling")
+            eager_only = "two middle-block passes require a direct eager model call"
+            # A Python raise during tracing can fall back into a partially compiled forward.
+            torch._assert(not is_compiling(), eager_only)
+            if (
+                self._inference_only
+                or torch.jit.is_tracing()
+                or (x.is_cuda and torch.cuda.is_current_stream_capturing())
+            ):
+                raise RuntimeError(eager_only)
+            # Keep the layer ids for Smolgen and retain the original DeepNorm scaling.
+            blocks = ((idx, self.blocks[idx]) for idx in (0, 1, 2, 3, 4, 3, 4, 5, 6, 7))
+
         b, c, h, w = x.shape
         assert (h, w) == (8, 8)
         phase_idx = self._phase_indices_from_input(x)
@@ -1328,7 +1355,7 @@ class ChessNet(nn.Module):
         shared_smolgen_bias = self.smolgen(t, phase_idx) if self.smolgen is not None else None
         balance_terms: list[torch.Tensor] = []
         balance_weight = float(getattr(self, "resid_channel_balance_weight", 0.0) or 0.0)
-        for idx, blk in enumerate(self.blocks):
+        for idx, blk in blocks:
             smolgen_bias = shared_smolgen_bias
             if self.layer_smolgens is not None:
                 smolgen_bias = self.layer_smolgens[idx](t, phase_idx)
@@ -1396,8 +1423,10 @@ class ChessNet(nn.Module):
         legal_flat: torch.Tensor,
         legal_counts: torch.Tensor,
         relations: torch.Tensor | None = None,
+        *,
+        middle_block_passes: int = 1,
     ) -> dict[str, torch.Tensor]:
-        t, relations_f = self._encode_tokens(x, relations)
+        t, relations_f = self._encode_tokens(x, relations, middle_block_passes=middle_block_passes)
         pol_ft_bias: torch.Tensor | None = None
         if self.policy_relation_weight is not None and relations_f is not None:
             pol_ft_bias = torch.einsum(
@@ -1418,8 +1447,10 @@ class ChessNet(nn.Module):
         legal_flat: torch.Tensor,
         legal_rows: torch.Tensor,
         relations: torch.Tensor | None = None,
+        *,
+        middle_block_passes: int = 1,
     ) -> dict[str, torch.Tensor]:
-        t, relations_f = self._encode_tokens(x, relations)
+        t, relations_f = self._encode_tokens(x, relations, middle_block_passes=middle_block_passes)
         pol_ft_bias: torch.Tensor | None = None
         if self.policy_relation_weight is not None and relations_f is not None:
             pol_ft_bias = torch.einsum(
@@ -1441,17 +1472,23 @@ class ChessNet(nn.Module):
         legal_counts: torch.Tensor | None = None,
         legal_rows: torch.Tensor | None = None,
         relations: torch.Tensor | None = None,
+        *,
+        middle_block_passes: int = 1,
     ) -> dict[str, torch.Tensor]:
         if legal_flat is not None or legal_counts is not None or legal_rows is not None:
             if legal_flat is None:
                 raise ValueError("legal_flat must be provided for legal policy forward")
             if legal_rows is not None:
-                return self.forward_legal_policy_rows(x, legal_flat, legal_rows, relations=relations)
+                return self.forward_legal_policy_rows(
+                    x, legal_flat, legal_rows, relations=relations, middle_block_passes=middle_block_passes,
+                )
             if legal_counts is None:
                 raise ValueError("legal_counts must be provided with legal_flat")
-            return self.forward_legal_policy(x, legal_flat, legal_counts, relations=relations)
+            return self.forward_legal_policy(
+                x, legal_flat, legal_counts, relations=relations, middle_block_passes=middle_block_passes,
+            )
 
-        t, relations_f = self._encode_tokens(x, relations)
+        t, relations_f = self._encode_tokens(x, relations, middle_block_passes=middle_block_passes)
         pol_ft_bias: torch.Tensor | None = None
         if self.policy_relation_weight is not None and relations_f is not None:
             pol_ft_bias = torch.einsum(
