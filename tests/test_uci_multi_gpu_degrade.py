@@ -895,15 +895,18 @@ def _run(pool: MultiGpuPucvPool, sims: int) -> tuple[int, MCTSTree]:
 
 
 class _SlowOnSignal:
-    """A HEALTHY device that, once ``arm`` is set, takes ``delay`` s over its
-    next submission (a descheduled process on a loaded host), with ``entered``
-    set while it is inside that call."""
+    """A HEALTHY device that, once ``arm`` is set, blocks its next submission
+    until ``release`` is set (a descheduled process on a loaded host), with
+    ``entered`` set while it is inside that call. Blocked, not slept: the stop
+    threshold's verdict forgives up to `_MAX_FORGIVEN_S` of watcher lateness,
+    so on a contended runner a fixed sleep could end before the abandonment
+    (#1911 re-check A2). The test sets ``release`` in its ``finally``."""
 
-    def __init__(self, inner: Any, *, delay: float) -> None:
+    def __init__(self, inner: Any) -> None:
         self._inner = inner
-        self.delay = delay
         self.arm = threading.Event()
         self.entered = threading.Event()
+        self.release = threading.Event()
         self._lock = threading.Lock()
         self._used = False
 
@@ -916,7 +919,7 @@ class _SlowOnSignal:
             self._used = self._used or slow
         if slow:
             self.entered.set()
-            time.sleep(self.delay)
+            self.release.wait(120)
         return self._inner.evaluate_inplace_async(*args, **kwargs)
 
 
@@ -947,13 +950,17 @@ def test_the_last_device_slow_at_the_stop_keeps_the_searched_tree(monkeypatch, f
     holds. Before: it raised (the already-handled error, or `every device has
     failed`), the search raised, and the engine played an unsearched fallback.
 
-    Deterministic on a loaded runner: the survivor's slow call (3 s) outlasts
-    the stop threshold's 1 s ceiling, and only the hang variant lowers the
-    mid-search patience, to 2 s, which no healthy CPU call reaches."""
+    Deterministic on a loaded runner: the survivor's slow call blocks until
+    the test releases it, so only the stop threshold can end it; only the
+    hang variant lowers the mid-search patience, to 2 s, which no healthy CPU
+    call reaches. The budget is 50 000 sims, not 1 000 000: `run` reserves
+    tree headroom for it in one GIL-holding C call before any device starts
+    (~12 s quiet, ~28 s contended at 1 000 000), which ate the driver's 30 s
+    window (#1911 re-check A1); 50 000 cannot drain before the stop."""
     if first_fault == "hang":
         monkeypatch.setattr(pool_module, "_STALL_FLOOR_S", 2.0)
     first = _Faulty(_evaluator(), mode=first_fault, after=2)
-    survivor = _SlowOnSignal(_evaluator(), delay=3.0)
+    survivor = _SlowOnSignal(_evaluator())
     pool = MultiGpuPucvPool(
         MultiGpuPucvConfig(n_gpus=2, gather=8, device_labels=("cpu:0", "cpu:1")),
         evaluators=[survivor, first],
@@ -963,7 +970,7 @@ def test_the_last_device_slow_at_the_stop_keeps_the_searched_tree(monkeypatch, f
     try:
         tree, rid, cb = _seed_tree()
         done = pool.run(tree=tree, root_id=rid, root_cboard=cb,
-                        target_sims=1_000_000, stop_event=stop)
+                        target_sims=50_000, stop_event=stop)
         driver.join(30)
         assert stop.is_set()
         assert set(pool.failed_devices()) == {"cpu:0", "cpu:1"}
@@ -978,6 +985,7 @@ def test_the_last_device_slow_at_the_stop_keeps_the_searched_tree(monkeypatch, f
                      target_sims=10, stop_event=threading.Event())
     finally:
         first.release.set()
+        survivor.release.set()
         pool.close()
 
 
@@ -1005,7 +1013,7 @@ def test_a_stopped_run_with_nothing_on_the_root_still_raises() -> None:
         tree, rid, cb = _seed_tree()
         with pytest.raises(RuntimeError, match=ALL_DEVICES_FAILED):
             pool.run(tree=tree, root_id=rid, root_cboard=cb,
-                     target_sims=1_000_000, stop_event=stop)
+                     target_sims=50_000, stop_event=stop)
         driver.join(30)
         _assert_no_vloss(tree)
     finally:
