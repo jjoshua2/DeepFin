@@ -1437,11 +1437,11 @@ Amendment 1's files and run directories stay in the bank unchanged. `run_VS2diag
 
 | File | sha256 |
 |---|---|
-| `run_VS3.sh` | `@@RUN_SHA@@` |
-| `check_VS3_ready.sh` | `@@CHECK_SHA@@` (`REC_PR` @@PR@@) |
-| `launch_scratch_VS3.sh` | `@@LVS_SHA@@` |
-| `prepare_run_VS3.sh` | `@@P_SHA@@` |
-| `vs10_rule3.py` | `@@R_SHA@@` |
+| `run_VS3.sh` | `2fe68c59bdc0f3664763ffabb97ddabd6d4327f2c0aff1c46719cf78bf29e8fc` |
+| `check_VS3_ready.sh` | `903a84b73cb2aa1b42eb19d0742b9a29d49695d493dd14a918e29bdef0022d52` (`REC_PR` 1923) |
+| `launch_scratch_VS3.sh` | `f2401d065d4073ca3326b7eb8bb2c40d0f0ff5318e278bbbf1b1ba17bf4018e3` |
+| `prepare_run_VS3.sh` | `7d8b8decbdd4b505589234dbc7d4979a35373534463ca9468bb4729f7d52a38c` |
+| `vs10_rule3.py` | `bd418e9d72ca02de7b56be29739dbcaabdd82ddc34602a2b1deb00af6c88ae57` |
 
 **What `check_VS3_ready.sh` requires:** Amendment 1's conditions with the new files, plus these:
 
