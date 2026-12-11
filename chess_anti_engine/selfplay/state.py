@@ -803,9 +803,12 @@ class StockfishMoveObservation:
     the last info line Stockfish printed (receipts before schema 3 call it
     ``searched_nodes``): a lower bound, short of the total when Stockfish
     withholds its final line after an aborted search with a losing best score.
-    ``root_score_kind`` is ``cp``, ``mate`` or ``tablebase`` for the last
-    printed PV 1 score, None when the search printed none; when the final line
-    is withheld it is an earlier iteration's score, often still ``cp``.
+    ``root_cp`` / ``root_mate`` are that last printed PV 1 score as Stockfish
+    printed it, signed from the side to move's (Stockfish's) point of view:
+    negative is Stockfish losing. At most one is set; both None when the search
+    printed no score. ``root_score_kind`` is ``cp``, ``mate`` or ``tablebase``
+    for the same score (no sign). When the final line is withheld the score is
+    an earlier iteration's, often still a cp score.
     """
 
     ply: int
@@ -824,6 +827,8 @@ class StockfishMoveObservation:
     pv_depth_max: int | None
     mixed_depth: bool
     root_score_kind: str | None
+    root_cp: int | None
+    root_mate: int | None
 
 
 @dataclass

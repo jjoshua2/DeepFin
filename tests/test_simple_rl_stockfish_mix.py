@@ -605,6 +605,9 @@ def test_one_in_ten_block_roster_pid_and_meter_rows(tmp_path: Path, monkeypatch:
     assert _receipts(meter_only_path) == expected
 
 
+_OBSERVED_ROOT = {"cp": (12, None), "tablebase": (-19754, None), "mate": (None, -3)}
+
+
 def _observed_kind(board: chess.Board) -> str:
     return ("cp", "tablebase", "mate")[board.legal_moves.count() % 3]
 
@@ -624,8 +627,7 @@ class _ObservedPool(_CpuPool):
             result.pvs[1].depth = 2 if mixed else 3
             result.pvs[1].wdl = np.array([0.29, 0.4, 0.31])
             result.bestmove_uci = result.pvs[1].move_uci
-        result.cp, result.mate = {"cp": (12, None), "tablebase": (-19754, None),
-                                  "mate": (None, -3)}[_observed_kind(board)]
+        result.cp, result.mate = _OBSERVED_ROOT[_observed_kind(board)]
         return reply
 
 
@@ -669,6 +671,7 @@ def test_reply_records_bestmove_legal_moves_depths_and_score_kind(
             assert m["legal_moves"] == board.legal_moves.count()
             assert (m["pv_depth_min"], m["pv_depth_max"], m["mixed_depth"]) == ((2, 3, True) if mixed else (3, 3, False))
             assert m["root_score_kind"] == _observed_kind(board)
+            assert (m["root_cp"], m["root_mate"]) == _OBSERVED_ROOT[_observed_kind(board)]
             assert m["last_info_nodes"] == 9
             assert "searched_nodes" not in m
             moves.append(m)
@@ -681,6 +684,11 @@ def test_reply_records_bestmove_legal_moves_depths_and_score_kind(
         sum(m["root_score_kind"] != "cp" for m in moves) / n)
     assert summary["single_legal_move_rate"] == 0.0
     assert summary["last_info_nodes"]["count"] == summary["last_info_nodes_multi_legal"]["count"] == n
+    # cp 12 is the only non-losing root the pool reports.
+    non_losing = [m for m in moves if m["root_score_kind"] == "cp"]
+    assert 0 < len(non_losing) < n
+    assert summary["losing_root_rate"] == pytest.approx(1 - len(non_losing) / n)
+    assert summary["last_info_nodes_multi_legal_non_losing"]["count"] == len(non_losing)
     if regret == 0.0:
         # The stale-score bestmove is rank 2 and still the move played.
         assert summary["played_rank"]["histogram"] == {"2": n}
@@ -697,7 +705,28 @@ def _meter_move(**fields: Any) -> dict[str, Any]:
     return {"usable_pvs": 2, "eligible_moves": 1, "bestmove_fallback": False, "rank": 1, "regret": 0.0,
             "requested_nodes": 50, "last_info_nodes": 50, "played_is_bestmove": True, "bestmove_forced": False,
             "legal_moves": 20, "pv_depth_min": 4, "pv_depth_max": 4, "mixed_depth": False,
-            "root_score_kind": "cp", **fields}
+            "root_score_kind": "cp", "root_cp": 12, "root_mate": None, **fields}
+
+
+def test_losing_root_share_and_non_losing_node_statistics() -> None:
+    from chess_anti_engine.simple_rl.stockfish_opponent import LOSING_ROOT_CP, stockfish_summary
+
+    moves = [
+        _meter_move(root_cp=-500, last_info_nodes=3000),  # losing, at the threshold
+        _meter_move(root_cp=-499, last_info_nodes=5001),
+        _meter_move(root_cp=None, root_mate=-2, root_score_kind="mate", last_info_nodes=1200),  # losing
+        _meter_move(root_cp=None, root_mate=3, root_score_kind="mate", last_info_nodes=5003),
+        _meter_move(root_cp=-19754, root_score_kind="tablebase", last_info_nodes=900),  # losing
+        _meter_move(root_cp=19998, root_score_kind="tablebase", last_info_nodes=5004),
+        _meter_move(root_cp=100, legal_moves=1, last_info_nodes=400),
+        _meter_move(root_cp=None, root_score_kind=None, last_info_nodes=5002),
+    ]
+    game = {"result": "1-0", "deepfin_color": "white", "stockfish_opponent": True, "stockfish_moves": moves}
+    summary = stockfish_summary([game], assigned=1)
+    assert LOSING_ROOT_CP == -500
+    assert summary["losing_root_rate"] == 3 / 8
+    assert summary["last_info_nodes_multi_legal_non_losing"] == {
+        "mean": 5002.5, "count": 4, "histogram": {"5001": 1, "5003": 1, "5004": 1, "5002": 1}}
 
 
 def test_meter_shares_and_multi_legal_node_statistics() -> None:

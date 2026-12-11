@@ -1937,7 +1937,7 @@ def _process_sf_results(
                     legal_moves=int(legal_indices.size),
                     pv_depth_min=min(depths) if depths else None, pv_depth_max=max(depths) if depths else None,
                     mixed_depth=bool(depths) and min(depths) != max(depths),
-                    root_score_kind=_root_score_kind(res),
+                    root_score_kind=_root_score_kind(res), root_cp=res.cp, root_mate=res.mate,
                 ))
 
 

@@ -20,10 +20,16 @@ SUMMARY = "stockfish_opponent.json"
 # Schema of ``stockfish_summary`` (the generation summary and each block's
 # ``meter``). 3 renamed ``searched_nodes`` to ``last_info_nodes`` (same values:
 # the ``nodes`` of the last info line printed, a lower bound on the nodes
-# searched) and added the bestmove, legal-move, depth and score-kind fields.
+# searched) and added the bestmove, legal-move, depth, score-kind and signed
+# root-score fields.
 # A sealed schema-2 summary keeps ``searched_nodes`` and lacks the new fields;
 # ``restore_controller`` reads only ``controller``, which is unchanged.
 SUMMARY_SCHEMA_VERSION = 3
+# A reply's root is losing for Stockfish at a mate against it or a cp score at
+# or below this (a tablebase loss, cp <= -19754, is inside it). Stockfish
+# withholds its final info line after an aborted search with a losing best
+# score, so only these replies may stop short of the requested nodes.
+LOSING_ROOT_CP = -500
 DEFAULT_BLOCK_GAMES = int(COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_block_games"])
 
 
@@ -105,6 +111,12 @@ def _rate(hits: int, n: int) -> float | None:
     return hits / n if n else None
 
 
+def losing_root(move: dict[str, Any]) -> bool:
+    """The reply's last printed root score is a loss for Stockfish (``LOSING_ROOT_CP``)."""
+    mate, cp = move["root_mate"], move["root_cp"]
+    return (mate is not None and mate < 0) or (cp is not None and cp <= LOSING_ROOT_CP)
+
+
 def stockfish_summary(games: list[dict[str, Any]], *, assigned: int) -> dict[str, Any]:
     """Meter over the Stockfish replies of ``games`` (schema ``SUMMARY_SCHEMA_VERSION``).
 
@@ -113,7 +125,9 @@ def stockfish_summary(games: list[dict[str, Any]], *, assigned: int) -> dict[str
     regret-0 reply plays the bestmove) and None without such replies: a
     validity check can require it. ``played_rank`` cannot serve: its rows can
     mix depths, so the bestmove is not always rank 1. ``last_info_nodes_multi_legal``
-    leaves out replies with a single legal move.
+    leaves out replies with a single legal move; ``..._non_losing`` also leaves
+    out losing roots (``losing_root``), the only replies whose final info line
+    Stockfish withholds, so its values should all be close to the requested nodes.
     """
     sf_games = [g for g in games if g["stockfish_opponent"]]
     moves = [move for g in sf_games for move in g["stockfish_moves"]]
@@ -152,4 +166,8 @@ def stockfish_summary(games: list[dict[str, Any]], *, assigned: int) -> dict[str
         "mixed_depth_rate": _rate(sum(m["mixed_depth"] for m in moves), n),
         "root_score_kind": dict(kinds),
         "mate_or_tablebase_rate": _rate(kinds["mate"] + kinds["tablebase"], n),
+        "losing_root_rate": _rate(sum(losing_root(m) for m in moves), n),
+        "last_info_nodes_multi_legal_non_losing": _distribution(
+            [m["last_info_nodes"] for m in moves
+             if m["last_info_nodes"] is not None and m["legal_moves"] > 1 and not losing_root(m)]),
     }
