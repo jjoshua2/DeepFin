@@ -44,6 +44,16 @@ includes the loop matches.
   reported only.
 - **The fork already paid for VD 51–60.** This record trains **only VA 61–67**, with VA's recipe unchanged, and reads
   the existing VD60 against VA67. No VD generation is trained.
+- **Equal cost is defined at the fork's measured rates.** VA67 is the registered net whatever VA 61–67 realise.
+- **Realised check (pre-stated).** The rule sums the realised collect + train minutes of VA 51–67 and compares them
+  with VD 51–60's 135.2 min. If the ratio VA / VD falls outside **±5 %** (0.95–1.05), the word stands, but `rule`
+  writes a `COST CAVEAT` line beside it and `cost_caveat: true` into `rule.json`, and the verdict must state that
+  caveat next to the word. Within ±5 % the line reads `cost check: … (within +-5 %)`.
+- **How minutes are counted.** Every attempt of a generation counts. A failed attempt (`collect+train end rc=N`,
+  N ≠ 0) adds its own start-to-end minutes, and the successful attempt is timed from its own start; idle time between
+  attempts is not counted. Probe: start 08:00, end rc=1 08:06, start 08:30, end rc=0 08:38 → 14.0 min. The old parser
+  gave 8.0, and a mutant restoring it is killed. Generations 51–60 of both arms had no retries, so the table above is
+  unchanged.
 
 ## Arms and pins
 
@@ -75,15 +85,16 @@ includes the loop matches.
 - Each pair uses its own opening row, and the RNG is `default_rng([seed, pair_offset])`. So a chunk is the same games'
   setup in any file whose rows agree.
 
-### Openings: `openings_ladder3/ladder3_1600.jsonl`
+### Openings: `openings_ladder3/ladder3_2400.jsonl`
 
-- **sha256 `b4bb5a1e59d819caa402e4ee42370a3ca0747f21169060a8b8325fb3b4b717fd`**: 1,600 rows, sealed.
+- **sha256 `88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf`**: 2,400 rows, sealed.
 - **Rows 0–799 are `ladder2_800.jsonl` byte for byte** (`c557de6f…`), the pairs VD60 and VA60 played in the fork.
   Their 32 sealed fork cells (both nets, both deciding rungs, pairs [0, 800)) are reused: validated, never replayed.
   The driver and the readiness check refuse unless the prefix matches.
-- **Rows 800–1599** are 800 rows drawn without replacement by `random.Random(2026121101)` from the 2,980 rows of the
-  4,000-row EVAL split (`1d3d13ed…`) that are in none of main200, cal20 and ladder2_800. They are kept in the drawn
-  order. Books 1 / 2: 754 / 46.
+- **Rows 800–2399** are 1,600 rows drawn without replacement by `random.Random(2026121101)` from the 2,980 rows of
+  the 4,000-row EVAL split (`1d3d13ed…`) that are in none of main200, cal20 and ladder2_800. They are kept in the drawn
+  order. Books 1 / 2: 1,507 / 93. (A 1,600-row version, sha `b4bb5a1e…`, was built for this PR's first head and never
+  installed or used; it is superseded.)
 - **Why these rows.** No row of the book is disjoint from ladder, calibration and training use at once:
   - EVAL is fully used: main200 200 + cal20 20 + ladder2_800 800 + 2,980.
   - Those 2,980 are exactly `openings_vs10cal/train.jsonl` (`d8be0059…`), arm VS10's Stockfish-share openings. The
@@ -92,17 +103,18 @@ includes the loop matches.
     sampling).
   - The rows chosen overlap only VS10's Stockfish-share games. VA and VD never trained on them. No rung was calibrated
     on them; cal20 and extension 3's calibration used cal20.
-- **GUARD (registered).** Rows 800–1599 must never be used to read a VS10-line net.
-  - `deq_rule.py` refuses any net outside arms VA and VD in every plan and reader (`guard`). Rule mutant: allowing
-    `VS` lets `guard VS12` through, and the probe catches it.
+- **GUARD (registered).** Rows 800–2399 must never be used to read a VS10-line net.
+  - `deq_rule.py` refuses any net outside arms VA and VD, with ASCII digits only, in every plan and reader (`guard`).
+    Probes: `VS12`, `VA６７` (full-width digits), `VA67x` and `va67` are refused; `VD60` is allowed. Rule mutants
+    admitting `VS`, or Unicode `\d` digits, are each killed by a probe.
   - The driver's `net_sha` refuses any name other than `VA<g>` or `VD<g>`.
   - Any later record that reads a VS10-line net must not use these rows.
 - **Builder:** `deq_rule.py openings EVAL VS10CAL LADDER2 OUT` (standard library). It sha-checks all three inputs,
   re-derives ladder 2's draw byte for byte, and checks:
   - the 2,980 = `openings_vs10cal`'s rows;
-  - 1,600 distinct ids and lines;
+  - 2,400 distinct ids and lines;
   - no id shared with ladder2_800, main200 or cal20.
-- **Position audit** (python-chess, scratch, CPU): the final positions of rows 800–1599 are 800 distinct positions.
+- **Position audit** (python-chess, scratch, CPU): the final positions of rows 800–2399 are 1,600 distinct positions.
   None of them equals a final position of ladder2_800, main200, cal20 or any of TRAIN's 153,842 rows. No TRAIN final
   position lies on any of their lines.
 
@@ -111,26 +123,27 @@ includes the loop matches.
 - The fork's rung plan, checked against `run_VAnext/rule.json` `rung_plan` (the driver refuses otherwise):
   - 100 sims: deciding rung **e1750**, fallback **e1900**;
   - 256 sims: deciding rung **e2050**, fallback **e2200** (extension 3's frozen secondary rungs, calibrated on VA40).
-- A depth is read on its deciding rung only if **both** VD60 and VA67 score in [0.25, 0.75] over **all 1,600 pairs**
-  there. Otherwise both play all 16 chunks of the fallback rung, and the fallback decides if both are in band there.
+- A depth is read on its deciding rung only if **both** VD60 and VA67 score in [0.25, 0.75] over **all 2,400 pairs**
+  there. Otherwise both play all 24 chunks of the fallback rung, and the fallback decides if both are in band there.
   Failing that, the depth is UNREAD.
 - **Expected:** e1750 decides at 100 sims (VD60 0.585 there in the fork; VA67 about 0.59) and e2050 at 256 (VD60
-  0.692, VA67 about 0.66). The fallback is expected only if the new 800 rows are much easier for VD60 than the fork's;
+  0.692, VA67 about 0.66). The fallback is expected only if the new 1,600 rows are much easier for VD60 than the fork's;
   its cost is in the Cost table.
 
 ## Rule (pre-committed, mechanical): VD60 − VA67 through Stockfish, both depths co-primary
 
-1,600 pairs per depth (3,200 games per net per depth). Words, the first that holds:
+2,400 pairs per depth (4,800 games per net per depth). Words, the first that holds:
 
 | Word | Condition | Consequence (registered) |
 |---|---|---|
-| **UNREAD** | a depth has no rung with both nets in band over all 1,600 pairs | nothing changes; the coordinator decides; no third depth run from this record |
+| **UNREAD** | a depth has no rung with both nets in band over all 2,400 pairs | nothing changes; the coordinator decides; no third depth run from this record |
 | **DEEPER WORSE AT EQUAL COST** | UB95 < 0 at **either** depth | the 100-sim recipe stays the base; VD is dropped; the main line is VA67 |
 | **DEEPER AT LEAST AS GOOD AT EQUAL COST** | LB95 > 0 at 256 sims **and** LB95 > −15 at 100 sims (superior at the deeper evaluation, non-inferior at the shallow one) | 256-sim full searches become the base; the main line continues from VD60 and later arms fork from it; VD 61–70 as the next extension gets its own short record, written from this one's template |
-| **NOT RESOLVED** | otherwise | the 100-sim recipe stays the base (cheaper generations, more arms per day); the main line is VA67; depth is not rerun without a new idea (for example reading at a search depth nearer real play); no third depth run from this record |
+| **NOT RESOLVED** | otherwise | the 100-sim recipe stays on cost; depth is unread; the main line is VA67; any further depth run needs a new record |
 
-- The two decisive words cannot both hold unless a 100-sim interval is narrower than 15 Elo. The expected width is
-  about 34.5.
+- **Precedence.** If both decisive conditions hold at once, DEEPER WORSE wins (it is checked first; the conservative
+  word). That needs a 100-sim interval narrower than 15 Elo; the expected width at 2,400 pairs is about 28. Probe:
+  `words -14 -1 5 40` → DEEPER WORSE AT EQUAL COST. A mutant swapping the two checks is killed by that probe.
 - Strict inequalities. Boundary probes (`rule_mut.sh`):
   - LB100 −14.9 with LB256 +0.1 reads AT LEAST AS GOOD;
   - LB100 −15.0, or LB256 0.0, reads NOT RESOLVED;
@@ -152,26 +165,27 @@ includes the loop matches.
 
 - **Method.** SE scaled from the fork's realised 800-pair paired SEs (12.46 at 100, 12.37 at 256) by √(800 / n).
   Normal approximation, the two depths independent. Output of `deq_rule.py power`.
-- **Pair count.** 1,600 pairs per depth (the coordinator's choice) gives SE ≈ 8.8 per depth. Each 400 pairs more
-  costs about 20 min per net.
+- **Pair count: 2,400 pairs per depth** (the coordinator's decision, on the reviewer's computation). SE ≈ 7.2 / 7.1.
+  Against 1,600 pairs this costs 16 more chunk-pairs for the two primary nets, about 76 min.
+- **Minutes per net** use the fork's realised start-to-next-start cell times (1.94 min at 100 sims, 2.80 at 256).
 
 | pairs per depth | SE 100 / 256 | P(LB95 > −15 at 100), true 0 / +3 / +10 | P(LB95 > 0 at 256), true +15 / +22 / +35 | minutes per net (both depths) |
 |---|---|---|---|---|
-| 800 | 12.5 / 12.4 | 0.22 / 0.30 / 0.52 | 0.23 / 0.43 / 0.81 | 39 |
-| 1200 | 10.2 / 10.1 | 0.31 / 0.42 / 0.69 | 0.32 / 0.59 / 0.93 | 58 |
-| **1600** | **8.8 / 8.7** | **0.40 / 0.53 / 0.81** | **0.40 / 0.71 / 0.98** | **78** |
-| 2000 | 7.9 / 7.8 | 0.48 / 0.63 / 0.89 | 0.48 / 0.80 / 0.99 | 97 |
-| 2400 | 7.2 / 7.1 | 0.55 / 0.71 / 0.94 | 0.56 / 0.87 / 1.00 | 117 |
+| 800 | 12.5 / 12.4 | 0.22 / 0.30 / 0.52 | 0.23 / 0.43 / 0.81 | 38 |
+| 1200 | 10.2 / 10.1 | 0.31 / 0.42 / 0.69 | 0.32 / 0.59 / 0.93 | 57 |
+| 1600 | 8.8 / 8.7 | 0.40 / 0.53 / 0.81 | 0.40 / 0.71 / 0.98 | 76 |
+| 2000 | 7.9 / 7.8 | 0.48 / 0.63 / 0.89 | 0.48 / 0.80 / 0.99 | 95 |
+| **2400** | **7.2 / 7.1** | **0.55 / 0.71 / 0.94** | **0.56 / 0.87 / 1.00** | **114** |
 
-At 1,600 pairs, P(word) by the true VD60 − VA67 (each cell: WORSE / AT LEAST AS GOOD / NOT RESOLVED):
+At 2,400 pairs, P(word) by the true VD60 − VA67 (each cell: WORSE / AT LEAST AS GOOD / NOT RESOLVED):
 
 | true at 100 | at 256 +15 | at 256 +22 | at 256 +25 | at 256 +35 |
 |---|---|---|---|---|
-| −10 | 0.20 / 0.03 / 0.76 | 0.20 / 0.06 / 0.74 | 0.20 / 0.07 / 0.73 | 0.20 / 0.08 / 0.72 |
-| 0 | 0.03 / 0.16 / 0.81 | 0.03 / 0.28 / 0.69 | 0.02 / 0.32 / 0.65 | 0.02 / 0.39 / 0.58 |
-| +3 | 0.01 / 0.21 / 0.77 | 0.01 / **0.38** / **0.61** | 0.01 / 0.43 / 0.55 | 0.01 / 0.52 / 0.47 |
-| +10 | 0.00 / 0.33 / 0.67 | 0.00 / 0.58 / 0.42 | 0.00 / 0.66 / 0.34 | 0.00 / 0.79 / 0.21 |
-| +20 | 0.00 / 0.39 / 0.61 | 0.00 / 0.69 / 0.31 | 0.00 / 0.80 / 0.20 | 0.00 / 0.96 / 0.04 |
+| −10 | 0.28 / 0.06 / 0.66 | 0.28 / 0.09 / 0.63 | 0.28 / 0.10 / 0.62 | 0.28 / 0.10 / 0.61 |
+| 0 | 0.03 / 0.31 / 0.67 | 0.02 / 0.48 / 0.50 | 0.02 / 0.52 / 0.46 | 0.02 / 0.55 / 0.43 |
+| +3 | 0.01 / 0.39 / 0.60 | 0.01 / **0.61** / **0.38** | 0.01 / 0.66 / 0.33 | 0.01 / 0.70 / 0.29 |
+| +10 | 0.00 / 0.52 / 0.48 | 0.00 / 0.81 / 0.19 | 0.00 / 0.88 / 0.12 | 0.00 / 0.93 / 0.07 |
+| +20 | 0.00 / 0.55 / 0.45 | 0.00 / 0.87 / 0.13 | 0.00 / 0.94 / 0.06 | 0.00 / 1.00 / 0.00 |
 
 **The expected effect.** Over 51–60 VA gained +19.3 at 100 sims and +37.3 at 256 (VA60 − VA50), about +1.9 and +3.7
 Elo a generation. If VA keeps that pace for 7 more generations, VD60 − VA67 is expected near **+3 at 100 sims and +22 at
@@ -182,27 +196,34 @@ Elo a generation. If VA keeps that pace for 7 more generations, VD60 − VA67 is
 
 At those values:
 
-- **the 100-sim non-inferiority (LB95 > −15) is about a coin flip (0.53);**
-- the 256-sim superiority holds with probability about 0.71;
-- the word is DEEPER AT LEAST AS GOOD with probability about **0.38** and NOT RESOLVED about **0.61**.
+- the 100-sim non-inferiority (LB95 > −15) holds with probability about **0.71**. At 1,600 pairs it was a coin flip
+  (0.53); it is still far from certain;
+- the 256-sim superiority holds with probability about 0.87;
+- the word is DEEPER AT LEAST AS GOOD with probability about **0.61** and NOT RESOLVED about **0.38**.
+- With "LB95 > −15" and SE ≈ 7.2, the 100-sim condition passes only when the observed difference is above about −0.9.
+  At a true difference of exactly 0 it fails about 45 % of the time. It behaves as "point estimate not below zero", not
+  as a loose non-inferiority. The margin is kept at −15 on purpose: at −20 the chance of adopting depth when the truth
+  is −10 / +22 rises sharply.
 
-The registered consequence of NOT RESOLVED keeps the cheaper recipe, so the default is the 100-sim base unless VD's
-advantage at equal cost is clear.
+NOT RESOLVED keeps the cheaper recipe on cost and leaves depth unread. It does not close the question: any further
+depth run needs a new record.
 
 ## Reported only (decides nothing)
 
 - **VD60 − VA63**: equal cost on the whole-generation measure (ratio 1.33). Pairs [0, 800), on the rung each depth was
   read on. Expected near +11 / +36.
-- **VD60 − VA60 on 1,600 pairs**: the fork's primary re-read on the larger sample. VA60 plays pairs [800, 1600); its
+- **Session diagnostic (free; no extra cells).** The primary VD60 − VA67 split by rows **[0, 800)** (VD60's cells from
+  the fork's session, VA67's from this run) and **[800, 2400)** (both nets from this run).
+- **VD60 − VA60 on pairs [0, 1600)**: the fork's primary re-read on a larger sample. VA60 plays pairs [800, 1600); its
   fork cells cover [0, 800). This is a re-read and decides nothing.
-- **VA67 − VA60**, 1,600 pairs, with the extension rule's words: STILL IMPROVING (LB95 > 0 both) / PLATEAU (UB95 < +30
+- **VA67 − VA60**, pairs [0, 1600), with the extension rule's words: STILL IMPROVING (LB95 > 0 both) / PLATEAU (UB95 < +30
   both) / NOT RESOLVED. This is the plateau question for the main line.
 - **Elo per GPU-hour** for VA67 − VA60, on both cost measures (VA 61–67's own hours).
 - **Measured times:**
   - VA 61–67, both measures;
   - VD and VA 51–60, both measures;
   - the **realised equal-cost check**: VD 51–60 against VA 51–67 collect + train minutes and their ratio (plan 135.2
-    / 135.8).
+    / 135.8), with the ±5 % caveat (see Equal cost).
 - **VA 61–67 loop matches.**
 - **The fork verdict's mechanism readings for VA67.** These are run after the readout with the fork's reproduction
   scripts, CPU only, from a scratch copy, never from the bank directory:
@@ -233,11 +254,19 @@ stays, and the control history if it does not, so no compute is wasted either wa
    - Ladder pin, Stockfish sha and `run_anchor/PIN` (real run only).
 2. **VA 61–67.** One launcher call per generation. Then the loop's step match must be DONE, and the fork's validity
    checks run for VA 61 … G, plus `collect settings sims 100, collect_procs 6`.
-3. **Decision.** The primary cells, chunk by chunk (VD60 chunks 8–15, VA67 chunks 0–15, deciding rungs). Then the
-   fallback rung of any depth where VD60 or VA67 is out of band. Then the rule, which writes `run_DEQ/rule.json` and
-   logs `DEQ: deciding: … depth-at-equal-cost rule (mechanical): <WORD>`.
+3. **Decision.** The primary cells, chunk by chunk (VD60 chunks 8–23, VA67 chunks 0–23, deciding rungs). Then the
+   fallback rung of any depth where VD60 or VA67 is out of band. Then **every DONE cell is re-checked**: all of
+   `run_DEQ/cells`, plus the fork's 32. A DONE directory whose name is not a cell this run can play is refused. Then
+   the rule, which writes `run_DEQ/rule.json` and logs `DEQ: deciding: … depth-at-equal-cost rule (mechanical): <WORD>`
+   and the cost check or `COST CAVEAT` line.
 4. **Reported.** The reported-only cells: VA63 chunks 0–7; VA60 chunks 8–15, or 0–15 if a fallback rung decided; on
-   the rung each depth was read on. Then `report`, and the final line `DEQ: finished: …`.
+   the rung each depth was read on. Then every DONE cell is re-checked again, then `report`, and the final line
+   `DEQ: finished: …`.
+
+**A cell that already carries DONE is never trusted.** When the plan reaches it, it is re-checked with
+`anchor_rule.check` (exit 12 if it fails), and it is re-checked again before the rule and before the report. This
+closes the reviewer's finding: a pre-seeded stale VD60 cell (wrong net sha, 64 sims, ladder 2's openings sha, another
+git head, P(win) 0.74) moved the deciding reading by 9.5 Elo with exit 0 at the first head. It now exits 12.
 
 **Exit codes:**
 
@@ -272,9 +301,11 @@ stays, and the control history if it does not, so no compute is wasted either wa
 - Start `run_DEQ.sh` by absolute path once both conditions below hold:
   - **(a)** no `arms_*.pid` and no `run_*/launcher.pid` in the bank names a live process (test `/proc/<pid>`, not the
     file's existence; `arms_K.pid` is stale);
-  - **(b)** VS10 has finished or stopped: `arms.log` has a line containing `VS: finished:` (`… arm VS10 rule line
-    above; …` or `… arm VS10 KILLED at the interim`), **or** `arms_VS.pid` was live and no longer is.
-- VF's equivalents are `VF: finished:` and `arms_VF.pid`.
+  - **(b)** `arms.log` has a line containing `VS: finished:` (`… arm VS10 rule line above; …` or `… arm VS10 KILLED
+    at the interim`), **or** VS10's waiter process has exited. It exits when its 8-try loop gives up or its 16 h wait
+    ends, so this arm cannot stall when VF or VS10 ends uncleanly.
+- The earlier "arms_VS.pid was seen live and then dead" condition is withdrawn. It could stall for ever: if VF ends
+  uncleanly, VS10's driver exits 3 within seconds on every retry and might never be seen live.
 - Retry on rc 1, 3 or 8, bounded. Stop on 0, 9 or 12.
 - The driver's own lines start `DEQ:` in arms.log. Its pid file is `arms_DEQ.pid`; launcher output goes to
   `launch_DEQ.out`; outputs to `run_DEQ/`.
@@ -301,13 +332,14 @@ A rerun after rc 1/3/8 resumes.
 | Stage | Estimate |
 |---|---|
 | Stage 1 checks (VD shards for 10 generations, cell checks) | ≤ 5 min |
-| VA 61–67 (7 × 16.77 min whole generation + about 1 min driver overhead each) | ≈ 124 min |
-| Primary cells: 24 chunk-pairs (VD60 8, VA67 16) × (1.98 + 2.88 min; mean cell 1.28 / 2.18 min + 42 s gate) | ≈ 117 min |
-| **Decision available at** | **≈ 4.1 h** |
-| Reported cells: VA63 8 + VA60 8 chunk-pairs | ≈ 78 min |
-| **Total without a fallback** | **≈ 5.4 h** |
-| If the 256-sim fallback is needed (VD60 + VA67 × 16 at 2.88; reported cells move to e2200) | + ≈ 115 min |
-| If the 100-sim fallback is needed | + ≈ 79 min |
+| VA 61–67: two long generations (61, 66, with the extra loop matches; the fork's 51 / 56 took 24.6 / 23.5 min) and five short; 122.8 min expected, plus about 1 min of driver overhead each | ≈ 130 min |
+| Primary cells: 40 chunk-pairs (VD60 16, VA67 24) × (1.94 + 2.80 min, the fork's realised start-to-next-start) | ≈ 190 min |
+| Re-checks before the rule and the report | seconds |
+| **Decision available at** | **≈ 5.4 h** |
+| Reported cells: VA63 8 + VA60 8 chunk-pairs | ≈ 76 min |
+| **Total without a fallback** | **≈ 6.7 h** |
+| If the 256-sim fallback is needed (VD60 + VA67 × 24 at 2.80; reported cells move to e2200) | + ≈ 157 min |
+| If the 100-sim fallback is needed | + ≈ 109 min |
 
 ## Dry runs (CPU only; stub bank; the real driver, readiness check and rule file)
 
@@ -323,12 +355,17 @@ A rerun after rc 1/3/8 resumes.
 
 | Case | Exit | Observation |
 |---|---|---|
-| clean (VA67 fixtures 0.57 / 0.62) | 0 | 7 generations, 48 primary + 32 reported cells; +25.0 [+7.2, +42.7] / +68.9 [+51.2, +86.6] → DEEPER AT LEAST AS GOOD; realised equal-cost check 135.2 / 135.8 |
-| VA67 0.68 at 100 | 0 | −63.5 [−81.6, −45.3] → DEEPER WORSE |
-| VA67 0.61 / 0.70 | 0 | −6.3 [−24.1, +11.4] / +5.1 [−12.9, +23.2] → NOT RESOLVED |
-| VA67 0.78 on e2050 | 0 | "256 sims: … leaves [0.25, 0.75]"; 32 e2200 secondary cells; read on e2200 +24.6 [+7.9, +41.3]; reported VA60 (16) and VA63 (8) on e2200 |
+| clean (VA67 fixtures 0.57 / 0.62) | 0 | 7 generations, 80 primary + 32 reported cells; 112 cells re-checked before the rule, 144 before the report; +25.3 [+11.0, +39.6] / +64.8 [+49.8, +79.7] (SE 7.3 / 7.6) → DEEPER AT LEAST AS GOOD; cost check 135.8 / 135.2 = 1.005 (within ±5 %); session diagnostic and re-reads logged |
+| VA67 0.68 at 100 | 0 | −60.8 [−75.5, −46.1] → DEEPER WORSE |
+| VA67 0.61 / 0.70 | 0 | −3.9 [−18.3, +10.4] / +3.6 [−11.6, +18.8] → NOT RESOLVED |
+| VA67 0.78 on e2050 | 0 | "256 sims: … leaves [0.25, 0.75]"; 48 e2200 secondary cells; read on e2200 +27.0 [+13.3, +40.7]; reported VA60 (16) and VA63 (8) on e2200 |
 | VA67 0.80 on e2050 and e2200 | 0 | 256 UNREAD → UNREAD |
-| invalid cell (STUB_BAD_CELL), then rerun | 12, then 0 | rerun replays only that cell (71 new = 80 − 9 done) and finishes |
+| **the reviewer's stale DONE cell** pre-seeded as `e1750_VD60_s100_c8` (net sha `ff…`, 64 sims, ladder 2's openings sha, another git head, P(win) 0.74) | 12 | `INVALID cell e1750_VD60_s100_c8 (already DONE, re-checked)`, naming the sha, sims and opponent fields; the cell is never read |
+| a stale DONE cell the plan never reaches (`e1900_VA67_s100_c2`, same defects) | 12 | `INVALID before the rule: cell e1900_VA67_s100_c2` |
+| a DONE directory that is not a cell this run can play (`e1750_VS67_s100_c3`) | 12 | `INVALID before the rule: REFUSED: … carries DONE but is not a cell this run can play` |
+| VA collect + train 9.5 min a generation (`STUB_CT_MIN`) | 0 | `COST CAVEAT: … VA / VD 1.083 OUTSIDE +-5 %: the word stands; …` beside the word; `rule.json` `cost_caveat: true` |
+| generation 64 with a failed 6-min first attempt (`STUB_RETRY`) | 0 | generation 64 counted 14.0 min (6 + 8) |
+| invalid cell (STUB_BAD_CELL), then rerun | 12, then 0 | the rerun re-checks the 9 DONE cells, replays only the bad one (103 new = 112 − 9) and finishes |
 | STOP_ALL | 0 | "STOP_ALL present before start" |
 | not ready | 3 | "not ready (start)" |
 | loop fails at 63 / generation 62 without its step match | 1 / 1 | "VA stopped short at generation …" |
@@ -350,6 +387,7 @@ A rerun after rc 1/3/8 resumes.
   - a fork cell's games flipped → 9 (DISAGREE);
   - a fork cell's openings sha → 12;
   - VD60 seal → 9; the ladder3 file → 9; the ladder2 prefix → 9.
+- **Stale cells:** the three stale-cell rows above, each → 12.
 
 **Readiness mutants** (`check_DEQ_ready.sh` on stub banks), all PASS:
 
@@ -364,23 +402,29 @@ A rerun after rc 1/3/8 resumes.
   - a dry-run override on the registered bank.
 - READY with a stale `arms_K.pid` and with run_VA's own `launcher.pid` live.
 
-**Rule-code mutants** (`rule_mut.sh`; each applied to a scratch copy and discarded), all 7 KILLED by a boundary probe:
+**Rule-code mutants** (`rule_mut.sh`; each applied to a scratch copy and discarded), all 10 KILLED by a probe:
 
 - non-inferiority margin −15 → −20;
 - WORSE at either → both;
 - `>` → `>=` at 256; `>` → `>=` at 100;
 - AND → OR;
 - `<` → `<=` in WORSE;
-- the guard admitting `VS`.
+- **the two decisive checks swapped** (killed only by `-14 -1 5 40`);
+- the guard admitting `VS`;
+- the guard on Unicode `\d` (killed by `VA６７`);
+- `gen_minutes` dropping a failed attempt (14.0 → 8.0).
+
+One equivalent mutant (`start.setdefault` for `start[g] =`) is behaviourally identical, because a failed attempt pops
+its start. It was dropped from the list, not counted as killed.
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; installed after review; none launched)
 
 | File | sha256 | Mode |
 |---|---|---|
-| `run_DEQ.sh` | `a4ecef7e1c051c5966be9fb80f613b27d35d539ef9e0ac836b627e60169b4ac9` | 0555 |
-| `check_DEQ_ready.sh` | `47790a5e9e15e238236b130af94cef403ce61e14568180e4ac40f5258bf087fd` | 0555 |
-| `deq_rule.py` | `761556c86539203e658410fc729b3e2a57470ea7cc809b899001c0342bc677fe` | 0444 |
-| `openings_ladder3/ladder3_1600.jsonl` | `b4bb5a1e59d819caa402e4ee42370a3ca0747f21169060a8b8325fb3b4b717fd` | 0444 |
+| `run_DEQ.sh` | `1ea705dabf770ddbb29b9be26e2b9a20788281ef44680aab19bcc061caef3f8b` | 0555 |
+| `check_DEQ_ready.sh` | `a28371952aa22ceae9c768ffc76ff78fb03d47416780e77121927f121a898a4a` | 0555 |
+| `deq_rule.py` | `901268c3110c5dee6fc5e44706524c4f4e3333e6bde9bd6b0267aa4b24003cb1` | 0444 |
+| `openings_ladder3/ladder3_2400.jsonl` | `88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf` | 0444 |
 
 - **Unchanged, verified by readiness:**
   - `launch_scratch_VA.sh` `3c798d1b…`
@@ -395,8 +439,8 @@ A rerun after rc 1/3/8 resumes.
 
 - **Sequential, not concurrent.**
   - VD60 was trained in the fork (2026-12-10); VA 61–67 train after VS10 / VF.
-  - VD60's cells for pairs [0, 800) were played in the fork's session. Its pairs [800, 1600), and every VA67 cell, are
-    played in this run.
+  - VD60's cells for pairs [0, 800) were played in the fork's session. Its pairs [800, 2400), and every VA67 cell, are
+    played in this run. The session diagnostic (reported) splits the primary at row 800.
   - Same pins, Stockfish binary, node-limited opponent, seed and settings, so time of play enters only through
     run-to-run nondeterminism.
   - Within this run the two nets play each new chunk back to back.
@@ -404,9 +448,11 @@ A rerun after rc 1/3/8 resumes.
 - **The cost measure.** Collect + train is the measure least favourable to VD. On the whole-generation measure the
   equal-cost net is VA63 (reported). Neither measure counts the GPU time of the outside reading itself.
 - **The non-inferiority margin** (−15 at 100 sims) is the coordinator's choice, fixed here before any VA61+ data
-  exists.
-- **The new 800 rows** are VS10's Stockfish-share openings: the same book and split, but a different subset from the
-  fork's pairs. VD60 − VA60 on 1,600 pairs (reported) shows whether the larger sample reads the fork's contrast
-  differently.
+  exists. With SE ≈ 7.2 it behaves close to "the point estimate is not below zero" (see Power).
+- **The new 1,600 rows** are VS10's Stockfish-share openings: the same book and split, but a different subset from
+  the fork's pairs. VD60 − VA60 on pairs [0, 1600) and the session diagnostic (both reported) show whether the new
+  rows read the contrast differently.
+- **Realised cost.** Collect time depends on what else runs on the host. Equal cost is defined at the fork's rates;
+  outside ±5 % realised, the word carries the COST CAVEAT.
 - **Fit, calibration and throughput are not read as strength.** The word is about the base recipe at equal cost on
   this ruler, a node-limited, limiter-handicapped Stockfish at two search depths.
