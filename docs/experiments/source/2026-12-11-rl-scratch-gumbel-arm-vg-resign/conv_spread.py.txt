@@ -1,0 +1,37 @@
+"""conv_spread.py BANK: VA's conversion readings (draw share; mean plies of won games) per sealed net and depth, and the
+differences between consecutive sealed VA nets on their common games (read-only)."""
+import json, sys
+from pathlib import Path
+b = Path(sys.argv[1])
+RUNS = ["run_VAext3", "run_VAnext", "run_DEQ"]
+NETS = [40, 45, 50, 55, 60, 63, 67]
+def games(net, rung, sims):
+    out = {}
+    for r in RUNS:
+        for d in sorted((b / r / "cells").glob(f"{rung}_VA{net}_s{sims}_c*")):
+            if not (d / "DONE").exists():
+                continue
+            for x in (d / f"games_{d.name}.jsonl").read_text().splitlines():
+                if x.strip():
+                    g = json.loads(x)
+                    out.setdefault((g["pair_id"], g["half"]), g)
+    return out
+def read(gs, keys):
+    sc = [float(gs[k]["our_score"]) for k in keys]
+    won = [int(gs[k]["plies"]) for k in keys if float(gs[k]["our_score"]) == 1.0]
+    return sum(s == 0.5 for s in sc) / len(sc), (sum(won) / len(won) if won else float("nan")), len(won)
+res = {}
+for rung, sims in (("e1750", 100), ("e2050", 256)):
+    G = {n: games(n, rung, sims) for n in NETS}
+    print(f"== {rung} @ {sims}: " + ", ".join(f"VA{n} {len(G[n])} games" for n in NETS))
+    steps = []
+    for a, c in zip(NETS, NETS[1:]):
+        keys = sorted(set(G[a]) & set(G[c]))
+        if len(keys) < 200:
+            print(f"  VA{a}->VA{c}: {len(keys)} common games, skipped"); continue
+        (da, la, wa), (dc, lc, wc) = read(G[a], keys), read(G[c], keys)
+        steps.append({"from": a, "to": c, "games": len(keys), "d_draw": dc - da, "d_wonlen": lc - la})
+        print(f"  VA{a}->VA{c} ({len(keys)} games): draw {da:.3f}->{dc:.3f} ({dc - da:+.3f}); won-length {la:.1f}->{lc:.1f} ({lc - la:+.1f}) [won {wa}/{wc}]")
+    res[sims] = steps
+    print(f"  max |d draw| {max(abs(s['d_draw']) for s in steps):.3f}; max |d won-length| {max(abs(s['d_wonlen']) for s in steps):.1f}")
+json.dump(res, open(Path(__file__).parent / "out" / "conv_spread.json", "w"), indent=1)

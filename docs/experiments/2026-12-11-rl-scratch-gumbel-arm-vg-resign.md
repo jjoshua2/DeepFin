@@ -1,4 +1,4 @@
-# 2026-12-11: RL — arm VG: calibrated hard resign (threshold −0.9) from VA50, a harm screen at equal generations against arm VA, plus the compute saving (registered; not launched)
+# 2026-12-11: RL — arm VG: calibrated hard resign (threshold −0.9) from VA50, a gross-harm screen at equal generations against arm VA plus a four-condition adoption rule (registered; not launched)
 
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator starts the driver after this PR is
 merged and its files are installed. The driver refuses while any other bank stage or driver is running. Queue:
@@ -8,8 +8,26 @@ VS10 amended → VFE → **VG (this arm)** → VR.
 It is **not a strength claim**. It is also evidence for an open owner decision: hard resign in the production loop is
 still the owner's call, and this record does not make it.
 
-**The question in one line.** At equal generations, does resign cost strength against Stockfish (a harm screen), and
-does it save at least 10 % of the registered compute?
+**The question in one line.** At equal generations, does resign cost **gross** strength against Stockfish, and if
+not, do its saving, its false-resign rate and its conversion against Stockfish all clear fixed bars?
+
+**Amendment before review (coordinator decision, 2026-12-11).** The first registration (1,600 pairs, NO HARM at
+LB95 > −15, adoption = NO HARM and a saving ≥ 10 %) had P(NO HARM | true 0) = 0.17: a screen that most likely returns
+NOT RESOLVED is not worth its GPU-hours. Changed: **2,400 pairs per depth**; **NO HARM at LB95 > −20** at both depths
+(HARM unchanged: UB95 < 0 at either); adoption needs **all four** conditions in (c); the direct match VG60 vs VA60 is
+added as reported only (VF's four blocks took 23.8 min, under the 25-minute limit). The interim kill is kept.
+
+**What the screen is and is not.** It is a **gross-harm screen**. NO HARM excludes a loss of about 20 Elo or more at
+either depth; it does not exclude a smaller loss. The saving cannot be weighed against Elo directly:
+
+- the saving is about 14.5 % of VA's registered cost, so over ten generations VG saves 0.145 × 79.9 = 11.6 min, which
+  is 11.6 / 7.99 = **1.45 VA generations**;
+- VA gained VA60 − VA50 = +19.3 at 100 sims and +37.3 at 256 over generations 51–60 (the fork's record), so about
+  1.9 and 3.7 Elo per generation;
+- so the saving is worth about 1.45 × 1.9 = **+2.8** to 1.45 × 3.7 = **+5.4 Elo** at VA's rate;
+- that is far below what any affordable match resolves (at 2,400 pairs the 95 % interval is about ±14).
+
+So adoption cannot rest on Elo alone. It rests on no gross harm plus the three measured bars in (c).
 
 ## What exists in the code (VA's pin, main, VS10's pin)
 
@@ -125,67 +143,96 @@ with its full output; CPU, read-only on the bank):
   saving.
 - **Endgame play.** The winning side's play between the resign point and the 6-man boundary is no longer trained
   (except in the 10 % played out). **Harm would show as worse conversion**: against Stockfish, VG60 drawing (or
-  losing) positions VA60 wins, with VG's draw share up and its won games longer. The report prints each net's
-  win / draw / loss shares and the length of its won games on the common games of the read rung.
-- **What NO HARM would not exclude.** A small loss (the margin is −15 Elo) and harm that only appears later in
-  training.
+  losing) positions VA60 wins, with VG's draw share up and its won games longer. Adoption condition (iv) reads
+  exactly this, against thresholds fixed from VA's own spread.
+- **What NO HARM would not exclude.** A loss smaller than about 20 Elo, and harm that only appears later in training.
 
 ## Rule (pre-committed, mechanical)
 
-**(a) Harm screen at equal generations: VG60 − VA60 through Stockfish, both depths co-primary.**
+**(a) Gross-harm screen at equal generations: VG60 − VA60 through Stockfish, both depths co-primary.**
 
 - Rungs, cells and estimator as the fork's and the depth run's: e1750 at 100 sims and e2050 at 256 sims, with the
-  frozen fallbacks e1900 / e2200 when a contrast net leaves [0.25, 0.75]; 1,600 opening pairs per depth (rows 0–1599
-  of `openings_ladder3/ladder3_2400.jsonl`; rows 0–799 are ladder2_800 byte for byte); paired estimate per opening
-  pair (`anchor_rule.diff`).
+  frozen fallbacks e1900 / e2200 when a contrast net leaves [0.25, 0.75]; **2,400 opening pairs per depth** (all of
+  `openings_ladder3/ladder3_2400.jsonl`; rows 0–799 are ladder2_800 byte for byte; rows 800–2399 are the VS10
+  Stockfish-share EVAL rows, which no VS10-line net may read — VA and VG are not VS10-line nets); paired estimate per
+  opening pair (`anchor_rule.diff`).
 - **VA60's cells.** Chunks 0–7 are the fork's (sealed). Chunks 8–15 are the depth run's reported-only VA60 cells,
-  reused when it has sealed them; any it has not sealed are played by this driver.
+  reused when it has sealed them by then; any it has not sealed are played by this driver. Chunks 16–23 are always
+  played by this driver (the depth run reads VA60 on pairs [0, 1600) only).
 - Words, the first that holds:
 
   | Word | Condition |
   |---|---|
-  | UNREAD | a depth has no rung with both nets in band over all 1,600 pairs |
+  | UNREAD | a depth has no rung with both nets in band over all 2,400 pairs |
   | **HARM** | UB95 < 0 at **either** depth |
-  | **NO HARM** | LB95 > −15 at **both** depths |
+  | **NO HARM** | LB95 > **−20** at **both** depths |
   | NOT RESOLVED | otherwise |
 
-  Examples (`va_vg_rule.py table`): [−12, +22] / [−10, +24] → NO HARM; [−16, +18] / [−5, +30] → NOT RESOLVED;
-  [−30, −1] / [−10, +25] → HARM; [−14, +20] / [−25, +9] → NOT RESOLVED.
+  Examples (`va_vg_rule.py table`): [−16, +12] / [−14, +14] → NO HARM; [−22, +6] / [−5, +23] → NOT RESOLVED;
+  [−30, −1] / [−10, +18] → HARM; [−12, +16] / [−25, +3] → NOT RESOLVED.
 
 **(b) Saving.** 1 − (sum of VG 51–60's registered costs) / (sum of VA 51–60's), each generation's registered cost
 = its simulations / 35,500 per s + 1.95 min, with simulations = 100 per stored full-search row + 16 per fast ply
 (games × mean plies after book − full-search rows), from each generation's sealed collect `stats.json` (#1919's
 basis; VA 51–60 sum 79.9 min). Realised over all ten generations, never extrapolated from VG51. Reported beside it:
+rows per generation (the replay predicts VG / VA about 0.81) and the game-length distribution (plies after book: mean
+and 10/25/50/75/90 % quantiles per arm, VG also by resolution).
 
-- the pooled false-resign rate of the played-out games with its Wilson 95 % interval (and each generation's), a
-  FALSE-RESIGN CAVEAT if the upper bound exceeds 0.05 (reported; changes no word);
-- rows per generation (the replay predicts VG / VA about 0.81);
-- the game-length distribution (plies after book: mean and 10/25/50/75/90 % quantiles per arm, VG also by
-  resolution).
+**(c) Adoption.** **Resign joins the base recipe ("ON") only if ALL four hold; otherwise it stays off ("OFF"):**
 
-**(c) Consequence.** **NO HARM and a saving ≥ 10 % → resign joins the base recipe ("ON"). Anything else → off
-("OFF")**: HARM, NOT RESOLVED, UNREAD, KILLED, or a saving under 10 %.
+| | Condition | Read from |
+|---|---|---|
+| (i) | the word is **NO HARM** (LB95 > −20 at both depths) | the rule's cells |
+| (ii) | the realised saving is **≥ 10 %** | VG / VA 51–60 sealed `stats.json` |
+| (iii) | the pooled false-resign rate of VG 51–60's **played-out** games is **≤ 5 %**; its Wilson 95 % upper bound is stated beside it | each generation's `stats.json` `resign` record |
+| (iv) | **conversion is not worse beyond VA's own spread**, at both depths, on the common games of the read rung: VG60's draw share − VA60's **≤ +0.012**, and VG60's mean won-game length − VA60's **≤ +8.5 plies** | the rule's cells (`our_score`, `plies`) |
 
-**Power (read before launch).** SEs scaled from arm VF's realised 800-pair paired SEs (12.4 / 12.2) to 1,600 pairs
-(8.8 / 8.6); normal approximation; the same true difference at both depths.
+- A missing input counts as failed (no saving, an incomplete resign record, a depth unread, a net with no won game).
+- **HARM → OFF**, and the record will say that the owner's production-resign question has a negative data point.
+- KILLED at the interim, UNREAD and NOT RESOLVED → OFF.
 
-| True VG60 − VA60 | **Registered: 1,600 pairs, LB > −15** P(HARM) / P(NO HARM) / P(NOT RESOLVED) | 1,600 pairs, LB > −20 | 2,400 pairs, LB > −15 | 2,400 pairs, LB > −20 |
+**(iv)'s thresholds, fixed now from VA's own spread on sealed cells** (`conv_spread.py`, banked in the source
+directory with its output). There are 7 sealed VA nets with cells on both deciding rungs: VA40, 45 and 50 (extension
+3), 55 and 60 (the fork), and 63 and 67 (the depth run; VA63's cells sealed so far: 1,200 / 1,000 games). Between
+consecutive nets, on their common games:
+
+| Step | e1750 @ 100: Δ draw share | Δ won-game plies | e2050 @ 256: Δ draw share | Δ won-game plies |
 |---|---|---|---|---|
-| −20 | 0.87 / 0.00 / 0.13 | 0.87 / 0.00 / 0.13 | 0.96 / 0.00 / 0.04 | 0.96 / 0.00 / 0.04 |
-| −15 | 0.65 / 0.00 / 0.35 | 0.65 / 0.01 / 0.34 | 0.81 / 0.00 / 0.19 | 0.81 / 0.01 / 0.18 |
-| −10 | 0.37 / 0.01 / 0.62 | 0.37 / 0.04 / 0.58 | 0.50 / 0.01 / 0.49 | 0.50 / 0.08 / 0.42 |
-| −5 | 0.16 / 0.04 / 0.80 | 0.16 / 0.17 / 0.68 | 0.20 / 0.08 / 0.72 | 0.20 / 0.31 / 0.49 |
-| 0 | 0.05 / **0.17** / 0.78 | 0.05 / 0.40 / 0.55 | 0.05 / 0.31 / 0.64 | 0.05 / 0.65 / 0.30 |
-| +5 | 0.01 / 0.40 / 0.59 | 0.01 / 0.67 / 0.32 | 0.01 / 0.65 / 0.35 | 0.01 / 0.88 / 0.11 |
-| +10 | 0.00 / 0.67 / 0.33 | 0.00 / 0.87 / 0.13 | 0.00 / 0.88 / 0.11 | 0.00 / 0.98 / 0.02 |
+| VA40 → VA45 (800 games) | +0.001 | +6.7 | +0.003 | +1.2 |
+| VA45 → VA50 (800) | −0.007 | **−8.5** | −0.004 | −2.0 |
+| VA50 → VA55 (800) | −0.006 | +3.2 | +0.005 | −0.7 |
+| VA55 → VA60 (800) | +0.006 | +2.3 | +0.009 | +4.8 |
+| VA60 → VA63 (1,200 / 1,000) | −0.007 | −3.8 | +0.011 | −6.0 |
+| VA63 → VA67 (1,200 / 1,000) | **−0.012** | −6.5 | −0.010 | −0.5 |
 
-- **The registered design rarely says NO HARM when resign is truly harmless:** P(NO HARM | 0) = 0.17. At 1,600 pairs
-  a 95 % interval is about ±17, wider than the 15-point margin, so NO HARM needs VG60 to come out ahead at both depths.
-  NOT RESOLVED (resign stays off) is the most likely outcome.
-- HARM is well powered for a real loss of 15 or more (0.65–0.87).
-- The two alternative columns are **not registered**. They show what a wider margin or 800 more pairs per depth would
-  buy (2,400 pairs needs VG60 and VA60 on ladder3 rows 1600–2399: 8 more chunk-pairs each, about 76 min). They are
-  here so the coordinator can amend before launch if 0.17 is too low a chance of a usable answer.
+- **The thresholds are the largest |change| over these 12 steps:** 0.012 in draw share and 8.5 plies in won-game
+  length, at either depth.
+- VA's draw shares are low (0.03–0.07), and its won games average 81–93 plies.
+- Each step spans 3–5 generations and includes real progress as well as noise. So the bar is lenient: it flags only a
+  conversion change larger than anything VA itself showed over 3–5 generations.
+- At 2,400 pairs (4,800 games) the noise in the VG60 − VA60 difference is about 0.005 in draw share and about 1 ply in
+  won-game length.
+
+**Power (registered design).** SEs scaled from arm VF's realised 800-pair paired SEs (12.4 / 12.2) to 2,400 pairs
+(7.2 / 7.0); normal approximation; the same true difference at both depths.
+
+| True VG60 − VA60 | **Registered: 2,400 pairs, LB > −20** P(HARM) / P(NO HARM) / P(NOT RESOLVED) | First registration: 1,600 pairs, LB > −15 |
+|---|---|---|
+| −35 | **1.00** / 0.00 / 0.00 | 1.00 / 0.00 / 0.00 |
+| −25 | **1.00** / 0.00 / 0.00 | 0.97 / 0.00 / 0.03 |
+| −20 | 0.96 / 0.00 / 0.04 | 0.87 / 0.00 / 0.13 |
+| −15 | **0.81** / 0.01 / 0.18 | 0.65 / 0.00 / 0.35 |
+| −10 | 0.50 / 0.08 / 0.42 | 0.37 / 0.01 / 0.62 |
+| −5 | 0.20 / 0.31 / 0.49 | 0.16 / 0.04 / 0.80 |
+| 0 | 0.05 / **0.65** / 0.30 | 0.05 / 0.17 / 0.78 |
+| +5 | 0.01 / 0.88 / 0.11 | 0.01 / 0.40 / 0.59 |
+| +10 | 0.00 / 0.98 / 0.02 | 0.00 / 0.67 / 0.33 |
+
+- P(NO HARM | true 0) is now 0.65.
+- HARM power is 0.81 at −15, 1.00 at −25 and 1.00 at −35.
+- NO HARM and HARM cannot both hold (at one depth that would need an interval narrower than 20).
+- Adoption also needs (ii)–(iv), so P(ON | true 0) is below 0.65. The bank replay puts (ii) and (iii) well inside
+  their bars (14.5 %; 0.96 % true false rate). (iv) is calibrated to VA's own spread.
 
 ## Stages and the interim
 
@@ -195,11 +242,14 @@ basis; VA 51–60 sum 79.9 min). Realised over all ten generations, never extrap
 3. VG51–55, each validated (below). Collect rate reported (COLLECT RATE OUT OF BAND outside [28 k, 40 k] simulations
    / s; no stop). **Interim:** VG55 − VA55 on pairs [0, 400) (equal generations): **KILLED** if UB95 < −20 at both
    depths; generations 56–60 are not run and the consequence is OFF.
-4. VG56–60; VG60's 16 chunk-pairs and any VA60 cell no other run has sealed; the fallback rung where needed; every
-   cell read re-checked by `anchor_rule.check`; the rule; every cell re-checked again; the reported readings.
+4. VG56–60; VG60's 24 chunk-pairs, VA60's chunks 16–23 and any of its chunks 8–15 the depth run has not sealed; the
+   fallback rung where needed; every cell read re-checked by `anchor_rule.check`; the rule (word and the four
+   adoption conditions).
+5. The direct match VG60 vs VA60, 2 × 400 games per depth, each block checked and pooled (reported only); every cell
+   re-checked again; the reported readings.
 
-There is no direct match and no early cost stop: the saving is read after VG60 from the sealed stats, and an
-under-10 % saving only turns the consequence OFF.
+There is no early cost stop: the saving is read after VG60 from the sealed stats, and an under-10 % saving only turns
+adoption OFF.
 
 ## Validity: every VG generation, with proof from the consumer's own records that resign took effect
 
@@ -230,8 +280,8 @@ Checked after each generation; any failure stops the driver INVALID (exit 12).
 ## Reported only (decides nothing)
 
 - VG60 − VA50 (gain from the fork point) and VA60 − VA50 on pairs [0, 800).
-- Conversion against Stockfish: each net's win / draw / loss shares and the mean length of its won games on the
-  common games of the read rung, per depth.
+- The direct match VG60 vs VA60 at both depths (2 × 400 games each), and its ratio to the Stockfish reading.
+- The resign accounting per generation, the FALSE-RESIGN CAVEAT if a Wilson upper bound exceeds 0.05.
 - The resign accounting per generation and pooled; the length distribution; rows and updates per generation.
 - Each arm's train WDL loss and held-out value NLL (not like-for-like across arms; see the mechanism).
 - The loop's own matches (step, average-vs-raw, back-5, generation-1) per generation; collect rates.
@@ -241,13 +291,15 @@ Checked after each generation; any failure stops the driver INVALID (exit 12).
 **Readiness** (`check_VG_ready.sh`, run before every stage):
 
 - the launcher, the prepare script, the rule file, the files it imports (`va_next_rule.py`, `deq_rule.py`,
-  `ladder2_rule.py`, `anchor_rule.py`) and the ladder3 openings file are the registered ones;
-- VG's worktree (VS10's, at `4acb64300`) and the ladder worktree are at their pins, clean;
+  `ladder2_rule.py`, `anchor_rule.py`), `blocks_rule.py` and the ladder3 openings file are the registered ones, and
+  `launch_scratch_VA.sh` (the direct match's xmatch) is the file arm VA ran with;
+- VG's worktree (VS10's, at `4acb64300`), the xmatch worktree (`7617972af`) and the ladder worktree are at their pins,
+  clean;
 - VA50, VA55 and VA60 are sealed; VA 51–60's collect `stats.json` and `games.jsonl` exist; the fork's
   `run_VAnext/rule.json` parses;
 - this PR is merged; no STOP_ALL;
-- no other bank stage running, by `/proc`: no live `run_*/launcher.pid` except `run_VG`'s, no live `arms_*.pid` except
-  `arms_VG.pid`, no other process running a bank `*.sh` / `*.py`.
+- no other bank stage running, by `/proc`: no live `run_*/launcher.pid` except `run_VG`'s and `run_x_VG_VA`'s, no live
+  `arms_*.pid` except `arms_VG.pid`, no other process running a bank `*.sh` / `*.py`.
 
 **Exit codes:**
 
@@ -264,10 +316,10 @@ Checked after each generation; any failure stops the driver INVALID (exit 12).
 `run_*/launcher.pid` in the bank names a live process and VFE's driver has ended (`VFE: finished`, `VFE: STOPPED`,
 `VFE: INVALID` in `arms.log`, or its waiter has exited). Retry on rc 1, 3 or 8, bounded (8 attempts, 10 min apart);
 stop on 0, 9 or 12. The driver's lines start `VG:` in `arms.log`; pid file `arms_VG.pid`; launcher output
-`launch_VG.out`; outputs in `run_VGnext/` and `run_VG/`.
+`launch_VG.out` (xmatch: `launch_xVG.out`); outputs in `run_VGnext/`, `run_VG/` and `run_x_VG_VA/`.
 
 **Recovery.** No live-deployment change; everything is in the bank. A rerun after rc 1 / 3 / 8 resumes: sealed
-generations and cells are skipped and only an unfinished cell is replayed.
+generations, cells and direct blocks are skipped and only an unfinished cell is replayed.
 
 ## Cost
 
@@ -275,11 +327,15 @@ generations and cells are skipped and only an unfinished cell is replayed.
 |---|---|
 | Prepare `run_VG` (lean copy, 1.34 GiB) | about 1 min, CPU / disk |
 | VG 51–60: registered cost about 6.8 min a generation (VA's 7.99 less 14.5 %), plus VA's loop matches and gate waits (VA: phase compute 2.52 h over ten generations) | **≈ 2.3 h** |
-| Interim cells (4 chunk-pairs × 4.74 min) | ≈ 20 min |
-| VG60's 16 chunk-pairs; VA60's chunks 8–15 only if the depth run has not sealed them (+ 38 min) | **≈ 76 min** (≈ 1.9 h with VA60's) |
+| Interim cells (4 chunk-pairs × 4.74 min) | ≈ 19 min |
+| VG60 on 2,400 pairs (24 chunk-pairs) | ≈ 114 min |
+| VA60 chunks 16–23 (always here) | ≈ 38 min |
+| VA60 chunks 8–15, only if the depth run has not sealed them by then | + ≈ 38 min |
+| Direct match (4 blocks; VF's took 23.8 min) | ≈ 24 min |
 | Report | ≈ 2 min |
-| **Total** | **≈ 4.0 h** (≈ 4.6 h if VA60's chunks 8–15 are played here) |
-| A fallback rung at 256 sims (VG60 + VA60, 16 chunks each at 2.80 min) | + up to ≈ 90 min |
+| **Total, the depth run's VA60 chunks 8–15 reused** | **≈ 5.6 h** |
+| **Total, VA60 chunks 8–15 played here** | **≈ 6.2 h** |
+| A fallback rung at 256 sims (VG60 + VA60, 24 chunks each at 2.80 min) | + up to ≈ 2.2 h |
 
 **Disk.** About 5 GB: the lean copy (1.34 GiB, measured on run_VA: 0.91 GiB for generations 0–49, 0.43 GiB for
 generation 50) plus about 0.35 GB per VG generation (VA's about 0.43 with 19 % fewer rows). No hard links or symlinks
@@ -289,9 +345,9 @@ into run_VA; the lean copy holds exactly what the loop reads (`prepare_run_VG.sh
 
 | New file | Copied from | sha256 |
 |---|---|---|
-| `run_VG.sh` | `run_VFE.sh` (#1919's FIX round, `eaecc38b…`) | `da97eb7a3be665c08ea15fb4962a72a6322e879ef36088effa17a29114c8236a` |
-| `check_VG_ready.sh` (`REC_PR=1921`) | `check_VFE_ready.sh` (`2e84d68c…`) | `ed3fb90854ad5ce6b7370ae1af21740dc5abc78b051f58686c9fcecbabd67339` |
-| `va_vg_rule.py` | new; imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `5d252df848bb7c522d21ae039cf5f759d15dd45be07599858fba9eb6ebd0c576` |
+| `run_VG.sh` | `run_VFE.sh` (#1919's FIX round, `eaecc38b…`) | `e1b5048bfbcd2dd2e6848c3fca13d06883e7c7f0e7fb42c9939bd5a56f06b262` |
+| `check_VG_ready.sh` (`REC_PR=1921`) | `check_VFE_ready.sh` (`2e84d68c…`) | `e6265a6761e4bf25c092a339318a56aed1a39b4d7193c56e750472653157459f` |
+| `va_vg_rule.py` | new; imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `f7b2aad9135a1288cc8ae596b6fe06e0c1acb06e157c673d40173698a13c881e` |
 | `launch_scratch_VG.sh` | `launch_scratch_VS.sh` (`3824949e…`) | `8c59c90f088517debde18d7cf5a28e13fad4812454a9e6643a44cb6ae500353f` |
 | `prepare_run_VG.sh` | `prepare_run_VFE.sh` (lean, `56d0849d…`) | `3bb5e17b9c4705b161fb12cb57110a45b21f2842b0a575fa386d3bed66e40dfb` |
 
@@ -305,80 +361,101 @@ into run_VA; the lean copy holds exactly what the loop reads (`prepare_run_VG.sh
   byte-identical between the pins, and `collect.py`'s readers of earlier generations are unchanged apart from an
   empty-rows guard and the resign stats (which read only the current generation).
 - **`run_VG.sh`**: VFE's gate, retry, cell runner, cell check, re-check and resume units, plus the VG validity block,
-  the VA60 cell plan (reuse the fork's and the depth run's, play the rest), the interim, the rule and the report. No
-  projection, no control selection, no direct match.
-- **`va_vg_rule.py`**: the words, the saving, the consequence, the power table, the resign / length / conversion /
-  value-loss readings.
+  the VA60 cell plan (reuse the fork's and the depth run's, play the rest), the interim, the rule, the direct match
+  (reported only; VA's unchanged `launch_scratch_VA.sh xmatch` with XA=VG XB=VA XGEN=60 XGEN_B=60, then
+  `va_next_rule.py dcheck` and `blocks_rule.py pool`, as the fork and VF did) and the report. No projection, no
+  control selection.
+- **`va_vg_rule.py`**: the harm word (2,400 pairs, NO HARM LB95 > −20 at both depths, HARM UB95 < 0 at either), the
+  four adoption conditions and the consequence, the saving, the pooled false-resign rate with its Wilson bound, the
+  conversion readings against the fixed thresholds, the power table, and the reported-only readings.
 - The readiness check also pins these unchanged files: `va_next_rule.py` `d9f4ac07…`, `deq_rule.py` `901268c3…`,
-  `ladder2_rule.py` `50f62394…`, `anchor_rule.py` `e0eb86a7…`, `openings_ladder3/ladder3_2400.jsonl` `88f57a51…`.
+  `ladder2_rule.py` `50f62394…`, `anchor_rule.py` `e0eb86a7…`, `blocks_rule.py` `52f2ba61…`,
+  `launch_scratch_VA.sh` `3c798d1b…`, `openings_ladder3/ladder3_2400.jsonl` `88f57a51…`, and the match pin's worktree
+  (`7617972af`, the pin VA's matches ran at) besides VS's pin and the ladder pin.
 - The driver checks the readiness check's sha256 at its start; the driver's own sha256 is recorded here.
 - **The bank replay** (`resign_replay.py.txt` in the source directory) ran as
   `python -I resign_replay.py <BANK> <OPENINGS> <OUT>` (the lint venv: numpy, zarr, python-chess; CPU, 2 cores,
   67 s). sha256: script `1258b659a92721ffa75ece3a5f08b0977b82dc4a345c5d6b7e002a987d864782`, output
   `resign_replay.json` `5751bd713858ac11a6a8a84dc87cb8d2b606c67746a37e4606780d7dcc4d418f` (two runs, identical).
+- **The conversion spread** (`conv_spread.py.txt` in the source directory; it fixed (iv)'s thresholds) read the
+  sealed VA cells as `python -I conv_spread.py <BANK> <OUT>` (lint venv, CPU). sha256: script
+  `a001411b6152bc695eb94022f8bd1d8360257057d840d80c98fd965be36b4b76`, output `conv_spread.json`
+  `551bb43e1b58156f9edd6348cdc956c4a4723f8379e189323808dcabe9d6ed76`.
 
 ## Dry runs (CPU only, ≤ 2 cores, nice 19; stub banks; the real driver and rule file)
 
+Rerun in full for the amendment (2,400 pairs, the −20 margin, the four adoption conditions, the direct match).
+
 **What was real and what was stubbed.**
 
-- **Real:** `run_VG.sh` (filled), `va_vg_rule.py`, `va_next_rule.py`, `deq_rule.py`, `anchor_rule.check`; the real
-  ladder2 and ladder3 openings files; VA 51–60's real rows, plies and collect seconds (so VA's registered costs are the
-  real ones, sum 79.9 min).
+- **Real:** `run_VG.sh` (filled), `va_vg_rule.py`, `va_next_rule.py`, `deq_rule.py`, `blocks_rule.py`,
+  `anchor_rule.check`; the real ladder2 and ladder3 openings files; VA 51–60's real rows, plies and collect seconds (so
+  VA's registered costs are the real ones, sum 79.9 min).
 - **Stubbed:** the VG loop (fake generations: collect settings = VA's same generation + the resign keys + the
   Stockfish keys off; `stats.json` with a resign record; 3,840-game `games.jsonl` with resigned, played-out and
   untriggered games; train manifests, loop matches, timeline); the prepare script (a plain copy); the matches (seeded
-  win / loss games from fixed probabilities); readiness; the depth run's cells (same fake match, ladder3 sha).
+  win / draw / loss games with game lengths, from fixed probabilities); VA's launcher for the direct match (the
+  `xmatch` stub VF's dry runs used); readiness; the depth run's cells (same fake match, ladder3 sha).
 - Base bank: VFE's stub base (arm VF's finished stub bank + VA 61–67 seals + the depth run's cells, including VA60
   chunks 8–15), with synthetic VA 51–60 `games.jsonl` (40 games each, the length report only).
 
 | Scenario | Result |
 |---|---|
-| Everything in place (VG plies 75, resigned share 0.6, 2 wrong per generation) | validity ok at every generation; interim CONTINUE; VA60's chunks reused (none played); VG60's 32 cells played; 96 cells re-checked before the rule and again before the report; **NO HARM** (+29.2 / +21.4, stub fixtures); **saving 13.5 %** (69.1 vs 79.9 min; simulations 17.9 %); **consequence ON**; pooled false resign 20 / 2,560, Wilson [0.0051, 0.0120]; rows VG / VA 0.819; every reported line printed; exit 0 |
-| The depth run's VA60 cells absent | this driver plays VA60's chunks 8–15 (never 0–7); decides; exit 0 |
-| VG60 far below at 256 / below at 256 only (UB < 0 at one depth) | **HARM**, consequence OFF |
-| VG60 level at both (LB −21 / −23) / LB −18.1 at 100 and +4.1 at 256 | **NOT RESOLVED**, OFF (both) |
-| VG plies 84 (saving 6.1 %) with NO HARM | **consequence OFF** |
-| VG55 far below VA55 | **KILLED**, generations 56–60 not run, consequence OFF |
-| VG60 at 0.85 on e2050 | read on the fallback e2200; VG60 and VA60 play its 16 chunks |
-| 25 wrong of 256 played-out per generation | **FALSE-RESIGN CAVEAT** printed; word unchanged |
+| Everything in place (VG plies 75, resigned share 0.6, 2 wrong per generation) | validity ok at every generation; interim CONTINUE; VA60's chunks 0–15 reused, 16–23 played (never 0–15); VG60's 48 cells played; 64 cells re-checked before the interim, 128 before the rule and again before the report; all 2,400 pairs in band at both depths; +26.0 [+12.0, +40.0] / +25.9 [+11.8, +39.9] (stub fixtures); **NO HARM**; (ii) **saving 13.5 %** (69.1 vs 79.9 min); (iii) pooled false resign 20 / 2,560 = 0.0078, Wilson upper bound 0.0120; (iv) draw +0.000 / +0.000, won-game plies −0.6 / −0.7, OK; **adoption ON**; the direct match's four blocks played through VA's `xmatch`, pooled and printed as reported only (+17.4 [−4.1, +39.0], stub); every reported line printed; exit 0 |
+| The depth run's VA60 cells absent | this driver plays VA60's chunks 8–23 (never 0–7); decides; exit 0 |
+| VG60 −41.9 [−55.8, −28.0] at 256 / −16.4 [−30.3, −2.4] at 256 only | **HARM** (UB < 0 at one depth), adoption OFF, the negative-data-point line printed |
+| VG60 −11.5 [−25.6, +2.5] at 100 | **NOT RESOLVED** (LB < −20), OFF |
+| VG60 −5.8 [−19.8, +8.3] at 100 (LB just above −20) | **NO HARM**, adoption ON |
+| VG plies 84 (saving 6.1 %) with NO HARM | (ii) fails, **adoption OFF** |
+| 20 wrong of 256 played-out per generation (0.0781, Wilson upper 0.0892) with NO HARM | (iii) fails, **adoption OFF** |
+| VG60's draw share +0.029 at 256 / won-game plies +14.3 at 256, with NO HARM | (iv) WORSE, **adoption OFF** (each) |
+| VG55 far below VA55 (−138 / −90) | **KILLED**, generations 56–60 not run, adoption OFF |
+| VG60 at 0.85 on e2050 | read on the fallback e2200; VG60 and VA60 play its chunks |
 | Resign flag accepted then ignored (settings say −0.9, no resign record, no resigned game) | **INVALID, exit 12** at VG51 |
 | Resigned share 0.2 / played-out share 0.3 / a resigned game scored a win for the resigner / the record's count off by one | each **INVALID, exit 12** at VG51, naming its check |
-| The collect ran threshold −0.8 / `sf_opponent_one_in` 10 / a non-registered key differing from VA's at VG53 / a further `run_config.json` change at VG53 / VA's pin | each **INVALID, exit 12** (the VG53 cases after "VG gen 52: ok") |
+| The collect ran threshold −0.8 / `sf_opponent_one_in` 10 / a non-registered key differing from VA's / a further `run_config.json` change / VA's pin | each **INVALID, exit 12**, naming its check |
 | A depth-run VA60 cell with a wrong recorded net sha | **INVALID, exit 12**, before the interim |
 | Loop failure at VG53, then a rerun | exit 1, then exit 0 from the sealed generations (NO HARM, same readings) |
 | STOP_ALL | exit 0 before anything runs |
 
-**Mutants, all caught** (each turns its scenario's expectation into a failure; 22 in total):
+**Mutants, all caught** (each turns its scenario's expectation into a failure; 29 in total):
 
-- **rule (13):** HARM only at both depths; the NO HARM margin −20; NO HARM at either depth; the saving bar 5 %; the
-  consequence ignoring the saving; simulations as 100 × rows only; RATE 33,100 or c0 2.20 in the rule but not the
-  record (the base scenario's exact saving line); every cell checked against ladder2's sha; the depth run's VA60
-  cells not reused; the kill threshold disabled; the band test over 800 pairs; the pooled false-resign interval over
-  triggered instead of played-out games.
+- **rule (20):** the NO HARM margin −15 instead of −20; 1,600 pairs instead of 2,400; each adoption condition dropped
+  in turn ((i), (ii), (iii), (iv), and (iv)'s draw half and length half separately); the false-resign bar raised;
+  HARM only at both depths; NO HARM at either depth; the saving bar lowered; simulations as 100 × rows only; RATE
+  33,100 or c0 2.20 in the rule but not the record (the base scenario's exact saving line); every cell checked against
+  ladder2's sha; the depth run's VA60 cells not reused; the kill threshold disabled; the band test over 800 pairs; the
+  pooled false-resign interval over triggered instead of played-out games.
 - **driver (9):** the cell re-check removed (the wrong-sha cell is read, exit 0); the resign-record checks removed
   (the ignored flag passes); each single check removed against its own scenario: resigned share, loss scoring, counts,
   played-out share, Stockfish keys off, other keys equal to VA's, `run_config.json` changes.
 
-**The real prepare script** on a synthetic run_VA (generations 0–50, manifests sealing `sha256_tree` digests):
-`CHECK_SOURCE_ONLY=1` passes (319 outputs); the copy checks 205 outputs and lists 163 omitted ones; generation 30
-keeps manifests, metrics, `presented.npz` and meta files only; generation 1 keeps `model.pt` and 46 `model_avg.pt`;
-an existing destination is refused; a source `games.jsonl` edited after sealing is refused (the copy kept as
-`run_VG.partial`).
+The full table took 18.8 min wall on 2 cores. The filled driver (`fill_vg.py 1921`) reran the base scenario: PASS.
 
-**The launcher** (a copy pointed at a stub bank, stopped right after its refusals; nothing started): ARM=VG refuses
-without `run_VG`; with it, passes at VS's pin and worktree with GAMES 3840, FULL_PROB 0.25 and exactly
+**The real prepare script** on a synthetic run_VA (generations 0–50, manifests sealing `sha256_tree` digests;
+unchanged by the amendment): `CHECK_SOURCE_ONLY=1` passes (319 outputs); the copy checks 205 outputs and lists 163
+omitted ones; generation 30 keeps manifests, metrics, `presented.npz` and meta files only; generation 1 keeps
+`model.pt` and 46 `model_avg.pt`; an existing destination is refused; a source `games.jsonl` edited after sealing is
+refused (the copy kept as `run_VG.partial`).
+
+**The launcher** (unchanged by the amendment; a copy pointed at a stub bank, stopped right after its refusals;
+nothing started): ARM=VG refuses without `run_VG`; with it, passes at VS's pin and worktree with GAMES 3840,
+FULL_PROB 0.25 and exactly
 ` --resign-threshold -0.9 --resign-consecutive 1 --resign-min-ply 0 --resign-playthrough 0.1 --resign-false-max 0.05`
 on the command line; GAMES changed or an extra resign flag is refused. ARM=VA and ARM=VS refuse as before.
 
-**The real readiness check** (filled, on a stub bank with the real pinned files, faked merge test), 22 cases, each as
-expected: READY at baseline, with its own `arms_VG.pid` or `run_VG/launcher.pid` live, and at the end; NOT READY,
-naming the cause, for a live `arms_DEQ.pid`, `arms_VFE.pid`, `run_VA/launcher.pid` or `run_VFE/launcher.pid`, a live
-bank script, VA60 unsealed, each of six edited pinned files, no `run_VAnext/rule.json`, a missing VA57 `stats.json`
-or `games.jsonl`, the PR unmerged, an unfilled PR number, STOP_ALL.
+**The real readiness check** (filled, on a stub bank with the real pinned files, faked merge test), 25 cases, each as
+expected: READY at baseline, with its own `arms_VG.pid`, `run_VG/launcher.pid` or `run_x_VG_VA/launcher.pid` live,
+and at the end; NOT READY, naming the cause, for a live `arms_DEQ.pid`, `arms_VFE.pid`, `run_VA/launcher.pid` or
+`run_VFE/launcher.pid`, a live bank script, VA60 unsealed, each of eight edited pinned files (`deq_rule.py`,
+`va_vg_rule.py`, `va_next_rule.py`, `blocks_rule.py`, `launch_scratch_VA.sh`, `launch_scratch_VG.sh`,
+`prepare_run_VG.sh`, the ladder3 openings), no `run_VAnext/rule.json`, a missing VA57 `stats.json` or `games.jsonl`,
+the PR unmerged, an unfilled PR number, STOP_ALL.
 
 **Not dry-run:** a real loop at `4acb64300` resuming from a lean copy (the read set was checked by code diff; if
 the loop needed an omitted file, VG51 fails with exit 1, retryable, and the file is still in run_VA); the real
-prepare script against the real bank (it would write into the bank while the depth run is live).
+prepare script against the real bank (it would write into the bank while the depth run is live); the real direct
+match (VA's launcher and `blocks_rule.py` are the unchanged files the fork and VF ran).
 
 ## Confounds and limits
 
@@ -389,10 +466,14 @@ prepare script against the real bank (it would write into the bank while the dep
   separately. An equal-cost comparison would give VG about 1.7 extra generations and is not registered.
 - **Fewer updates and fewer late positions are confounded by construction.** NO HARM covers both; HARM cannot say
   which caused it.
-- **Low power for NO HARM** (0.17 at a true difference of 0; see Power). NOT RESOLVED is the likely word.
+- **A gross-harm screen.** NO HARM excludes about −20 or worse, not a smaller loss; the saving is worth about +3 to
+  +5 Elo at VA's rate, below what the screen resolves (see the amendment note at the top).
+- **(iv)'s thresholds come from 3–5-generation steps between VA nets**, not single generations, and VA63's cells
+  were still being sealed when they were fixed (1,200 / 1,000 games).
 - **A time-separated control.** VA51–60 were trained before VG. The rungs are node-limited, so box drift touches
   timings, not readings.
-- **Cells from different sessions.** VA60's chunks 0–7 are the fork's and 8–15 the depth run's (or this run's).
+- **Cells from different sessions.** VA60's chunks 0–7 are the fork's, 8–15 the depth run's (or this run's), 16–23
+  this run's.
 - **The trained-on outcomes of wrongly resigned games are flipped** (about 1 % of resigned games by the replay).
 - **VG51's training window** includes VA50's rows, collected without resign.
 - **One trajectory and one seed per arm.**
