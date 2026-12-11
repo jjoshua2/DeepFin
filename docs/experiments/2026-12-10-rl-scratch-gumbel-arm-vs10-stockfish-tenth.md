@@ -2,46 +2,86 @@
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
 
-**Pending before sealing.** Four values are named placeholders. #1905 is merged (`1f07ce89f`). Nothing is final until #1908 is reviewed and merged; #1908 is #1907 reopened against main after its base branch went away.
+**Sealed values.** #1905 is merged (`1f07ce89f`). #1908, which is #1907 reopened against main after its base branch went away, is merged too. The apparatus is filled with:
 
-- **`VS_PIN`.** The pin is main after #1908 merges.
-- **`PID_MAX_STEP`.** The controller's step cap per update, which here is per generation. The candidate is 0.04.
-- **`PID_EMA_ALPHA`.** The controller's EMA alpha. The candidate is 1.0.
-- **`PID_EMERGENCY_EASE_STEP`.** How far the controller's emergency branch raises regret, capped by the step cap. The candidate is 0.02.
+- **`VS_PIN`** = main `4acb64300` (`4acb64300261f975c75b44ca8926d9194c442d0e`), main after #1908 merged.
+- **`PID_MAX_STEP`** = 0.04. This is the controller's step cap per update, which here is per generation.
+- **`PID_EMA_ALPHA`** = 1.0. This is the controller's EMA alpha.
+- **`PID_EMERGENCY_EASE_STEP`** = 0.02. This is how far the emergency branch raises regret, capped by the step cap.
+
+The installed hashes are in "Apparatus".
 
 **#1908** adds `--sf-opponent-pid-max-step`, `--sf-opponent-pid-ema-alpha` and `--sf-opponent-pid-emergency-ease-step`:
 
 - **Defaults** are the production values (0.01, 0.03, 0.01), and default trajectories are unchanged.
 - **The settings keys** (`sf_opponent_pid_max_step`, `sf_opponent_pid_ema_alpha`, `sf_opponent_pid_emergency_ease_step`) are written in every run config and collect manifest, defaults included.
-- **The seal.** Every controller collect records the dynamics in force in `stockfish_opponent.json`'s `controller` section, as `regret_max_step`, `ema_alpha` and `regret_emergency_ease_step`. These names were read from #1907's own collect output at its head `019f6a046` (see "Checks already run").
-  - #1908's head `a5aec34e0` changes no collect, controller or loop code since then. It adds only a record commit and a merge of main, which touches `encoding/rep_fix.py`, `uci/selfcheck.py` and `utils/lazy_chess.py`.
-- **The candidates come from the review of #1907** (its comment 7602707715). That review reran the PR's simulation with the real `DifficultyPID`, for one 384-game observation per generation, and stratified it by start error. It changed the step cap from the PR's draft 0.08 to 0.04:
-  - **Why the PR's table favoured 0.08.** It averaged 27 scenarios equally, and two thirds of them start 0.1 away from balance. 0.08 wins only by catching up from those starts, which the calibration exists to avoid.
-  - **Starts within ±0.05 of balance:** mean score error is 4.05 points at 0.04 against 4.57 at 0.08.
-  - **Starts drawn from a modelled seven-cell calibration** (192 games per cell; start-error SD 0.018 / 0.006 / 0.003 at slopes 50 / 150 / 400 Elo per 0.1 regret):
-    - mean score error is 3.22 points at 0.04 against 3.71 at 0.08;
-    - 2.4 % of generations end more than 10 points off target, against 5.4 %.
-  - **On the steepest slope from an exact start**, 0.08 leaves 13 % of generations more than 10 points off, because sampling noise alone moves the fit by up to the cap.
-  - **Alpha below 1.0 was never better than 1.0** in the grid.
-  - **Emergency 0.02 beats a larger emergency step at good starts.** One false trigger costs 3.9 points over the next three generations at 0.02, against 6.0 at 0.04.
+- **The seal.** Every controller collect records the dynamics in force in `stockfish_opponent.json`'s `controller` section, as `regret_max_step`, `ema_alpha` and `regret_emergency_ease_step`.
+  - The names were read from #1907's own collect output at its head `019f6a046`.
+  - They were read again at the pin, from a collect run with the registered values (see "Checks already run").
+- **The values come from the review of #1907** (its comment 7602707715). That review reran the PR's simulation with the real `DifficultyPID`, for one 384-game observation per generation, and stratified it by start error. It changed the step cap from the PR's draft 0.08 to 0.04. Both tables are in "The controller values".
 
-**What refuses while a placeholder is unset:**
+**What refuses while a value is unfilled or wrong.** These guards stay in the installed files:
 
-- the driver: it checks the readiness check's registered hash;
-- the readiness check: it names each placeholder;
-- the launcher: it refuses an `ARM=VS` loop on a placeholder, and also unless its three controller flags equal the rule file's registered values (`vs10_rule.py ctrl-values`);
-- `prepare_run_VS.sh`: it calls the rule file's `ready`;
-- `vs10_rule.py`: `ready` exits 1 on a placeholder or on a value outside the collector's own range (a float in (0, 0.2] / (0, 1] / (0, 0.2]). Every other subcommand exits 2, except:
+- **the driver:** it checks the readiness check's registered hash;
+- **the readiness check:**
+  - it names each placeholder;
+  - it pins the launcher, `prepare_run_VS.sh` and the rule file by hash;
+  - it requires the VS pin worktree at `4acb64300`, clean, with every extension built for cpython-310 from its own sources;
+- **the launcher:** it refuses an `ARM=VS` loop on a placeholder, and also unless its three controller flags equal the rule file's registered values (`vs10_rule.py ctrl-values`);
+- **`prepare_run_VS.sh`:** it calls the rule file's `ready`;
+- **`vs10_rule.py`:** `ready` exits 1 on a placeholder or on a value outside the collector's own range (a float in (0, 0.2] / (0, 1] / (0, 0.2]). Every other subcommand exits 2, except:
   - `words` and `power`, which are arithmetic on synthetic inputs;
   - `ctrl-check`, which takes explicit values and one collect directory.
 
-**At the fill, once #1908 merges**, a follow-up commit adds:
+## The controller values
 
-- the values;
-- #1908's simulation table and the review's stratified table, with their plain reading;
-- the loop-path file list recounted at the final pin, which now includes main's changes after #1905;
-- the scaled identity rerun at that pin;
-- the installed hashes.
+**#1908's simulation**, copied from its PR body. It ran 200 seeds over 27 scenarios: strength growth 0 / 5 / 10 Elo per generation, slope 50 / 150 / 400 Elo per 0.1 regret, and starts exact or ±0.1.
+
+| Blocks × games | Max step | Alpha | Emergency | Score error, points | Regret error | Wrong-way moves |
+|---|---:|---:|---:|---:|---:|---:|
+| 4 × 96 | .01 | .03 | .01 | 5.49 | .0274 | 21.4 % |
+| 1 × 384 | .01 | .03 | .01 | 12.34 | .0557 | 4.4 % |
+| 1 × 384 | .04 | 1.0 | .01 | 8.54 | .0366 | 1.7 % |
+| 1 × 384 | .08 | 1.0 | .01 | 8.31 | .0327 | 2.1 % |
+| 1 × 384 | .08 | 1.0 | .02 | 7.30 | .0290 | 2.1 % |
+
+**Read plainly** (#1908): one block per generation tracks worse than four. It gives 7.39 points of mean score error at the selected 0.04 / 1.0 / 0.02 and 7.30 at 0.08 / 1.0 / 0.02, against 5.49 for four blocks. That is the price of not slowing collection.
+
+**The review's stratified table** (#1907, comment 7602707715). It uses the same model, uniforms and 200 seeds with the real `DifficultyPID`, stratified by start offset, with offsets ±0.03 and ±0.05 added. The metric is mean |generation score − 0.5| over ten generations, in points.
+
+| max step / alpha / emergency | exact start | exact start, gens 5–9 | \|offset\| ≤ 0.05 | gens 5–9 | signed | gens > 10 pts off |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.01 / 0.03 / 0.01 (production) | 2.34 | 2.68 | 5.16 | 3.74 | +2.03 | 13.9 % |
+| 0.02 / 1.0 / 0.02 | 2.49 | 2.75 | 4.10 | 2.88 | +1.37 | 8.1 % |
+| 0.04 / 1.0 / 0.02 | 2.63 | 2.80 | 4.05 | 3.20 | +0.58 | 7.4 % |
+| 0.08 / 1.0 / 0.02 (draft) | 3.20 | 3.12 | 4.57 | 3.81 | −0.18 | 10.6 % |
+| 0.04 / 1.0 / 0.04 | 2.95 | 3.07 | 4.84 | 4.20 | +1.52 | 13.2 % |
+| 0.08 / 1.0 / 0.08 | 3.86 | 3.76 | 7.23 | 6.50 | +3.06 | 23.8 % |
+
+**The review's emergency-ease grid** (alpha 1.0; same comment). "Too hard" is a start 0.1 below balance. "CAL" is a start drawn from a seven-cell calibration: 192 games per cell, cells at regret 0.25 … 0.55, start-error SD 0.018 / 0.006 / 0.003 at slopes 50 / 150 / 400. Score error is in points; regret error is absolute.
+
+| max step / emergency | 27 scen. score | regret | too-hard score | too-easy score | exact score | CAL score | CAL gens 5–9 | CAL gens > 10 pts | next 3 gens after a false trigger |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.04 / 0.02 | 7.39 | .0326 | 8.82 | 10.23 | 3.13 | 3.22 | 3.56 | 2.4 % | 3.88 |
+| 0.04 / 0.04 | 7.09 | .0311 | 7.30 | 10.48 | 3.50 | 3.64 | 3.90 | 5.2 % | 5.97 |
+| 0.04 / 0.08 (capped to 0.04) | 7.09 | .0311 | 7.30 | 10.48 | 3.50 | 3.64 | 3.90 | 5.2 % | 5.97 |
+| 0.08 / 0.02 | 7.30 | .0290 | 9.37 | 8.84 | 3.68 | 3.71 | 3.78 | 5.4 % | 3.82 |
+| 0.08 / 0.04 | 6.95 | .0279 | 7.89 | 9.22 | 3.73 | 3.84 | 3.94 | 5.6 % | 6.06 |
+| 0.08 / 0.08 | 8.44 | .0320 | 10.35 | 10.48 | 4.49 | 4.69 | 4.56 | 9.6 % | 9.28 |
+| *ref.* 0.02 / 0.02 | 9.45 | .0432 | 8.60 | 16.73 | 3.04 | 3.15 | 3.65 | 2.2 % | 4.46 |
+| *ref.* production 0.01 / 0.01, alpha .03 | 12.34 | .0557 | 12.61 | 21.39 | 3.03 | 3.13 | 3.78 | 2.3 % | 3.13 |
+
+**Why 0.04 / 1.0 / 0.02:**
+
+- **Why the PR's table favoured 0.08.** It averages 27 scenarios equally, and 18 of them start 0.1 away from balance. 0.08 wins only by catching up from those starts, which the calibration exists to avoid.
+- **Starts within ±0.05 of balance:** 4.05 points at 0.04 against 4.57 at 0.08.
+- **Starts drawn from the modelled calibration:** 3.22 points against 3.71, and 2.4 % against 5.4 % of generations more than 10 points off.
+- **On the steepest slope from an exact start**, 0.08 leaves 13 % of generations more than 10 points off, because sampling noise alone moves the fit by up to the cap.
+- **Alpha below 1.0 was never better than 1.0** in the grid.
+- **Emergency 0.02 against 0.04.** The larger step helps too-hard starts (7.30 against 8.82), but a false trigger then costs about 6.0 points over the next three generations against about 3.9.
+- **0.04 / 1.0 / 0.02 keeps most of the rescue if the calibration misses.** Too-easy starts give 10.23, against 16.73 at 0.02 and 21.39 at production. Too-hard starts give 8.82, about the same as at 0.02.
+- **It needs no change to the emergency branch** (see the limitation under "The controller's update").
+- **The simulation's score model is synthetic:** logistic in strength plus slope × regret, with 30 % draws at balance. The real slope is known only after stage 1.
 
 ## Question, hypothesis, design
 
@@ -62,7 +102,7 @@ Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
 - **DeepFin's rows from those games are trained** (train rows on). Stockfish-seat value rows are off, and hard resign is off.
 - **The controller is on at target .50** (`--sf-opponent-pid --sf-opponent-pid-target 0.5`). Only the regret lever moves; nodes stay frozen at 5,000 and `--sf-opponent-pid-nodes` is off.
 - **One block of 384 Stockfish games per generation** (`--sf-opponent-block-games 384`). The block is the generation, so there is one process round and one drain, the same shape as VA. The controller gets one observation per generation, with a sample floor of B/2 = 192.
-- **Step cap, EMA alpha and emergency ease step** are `PID_MAX_STEP`, `PID_EMA_ALPHA` and `PID_EMERGENCY_EASE_STEP` (pending). The controller may move regret anywhere in [0, 1.0].
+- **Step cap, EMA alpha and emergency ease step** are `PID_MAX_STEP` = 0.04, `PID_EMA_ALPHA` = 1.0 and `PID_EMERGENCY_EASE_STEP` = 0.02. The controller may move regret anywhere in [0, 1.0].
 - **The controller's update, as read at #1907's head `019f6a046`** (`stockfish/pid.py`; construction in `build_stockfish_controller`). Take n resolved games with score s, target .50 (which is also the safety floor), and SE = max(sample SD/√n, 0.01, 0.5/√n):
   - **The EMA moves on every observation:** EMA ← (1 − α)·EMA + α·s. At α = 1 it is the latest score.
   - **The sample floor is 192 games** since the last adjust. Below it there is no step, and the games are pooled into the next observation.
@@ -189,9 +229,9 @@ Stage 1 re-derived (above), then arm VA's checks at the VS pin:
 | | `sf_opponent_pid`: true |
 | | `sf_opponent_pid_target`: 0.5 |
 | | `sf_opponent_block_games`: 384 |
-| | `sf_opponent_pid_max_step`: `PID_MAX_STEP` |
-| | `sf_opponent_pid_ema_alpha`: `PID_EMA_ALPHA` |
-| | `sf_opponent_pid_emergency_ease_step`: `PID_EMERGENCY_EASE_STEP` |
+| | `sf_opponent_pid_max_step`: 0.04 |
+| | `sf_opponent_pid_ema_alpha`: 1.0 |
+| | `sf_opponent_pid_emergency_ease_step`: 0.02 |
 | At their off values | `sf_opponent_value_rows`: false |
 | | `sf_opponent_no_train_rows`: false |
 | | `sf_opponent_pid_nodes`: false |
@@ -322,27 +362,40 @@ What the table means:
 - **It is valid only while search settings are frozen.**
 - **Unresolved (capped) games are excluded** from the score and from the controller's observation.
 - **Different openings.** Stage-2 openings are unpaired and come from the training split. The curve comes from EVAL rows, in all-Stockfish collects.
-- **The rate limit bounds the implied gain.** Over nine controller updates, regret can move at most 9 × `PID_MAX_STEP`, so the implied gain is capped by the curve's span over that range.
-  - At the candidate 0.04 that is 0.36 of regret.
+- **The rate limit bounds the implied gain.** Over nine controller updates, regret can move at most 9 × `PID_MAX_STEP` = 0.36, so the part of the gain the regret can carry is capped by the curve's span over that range.
   - Easing by the emergency branch alone is at most 0.18 (9 × 0.02), when the net scores below about .46.
-  - The cap in Elo is stated at the fill, from the stage-1 curve.
+  - **The implied-gain cap.** It is computed at readout from the sealed `calibration.json` with start r₀, and reported beside the implied gain.
+    - The regret in force at generation 60 can be no lower than r_min = max(0, r₀ − 0.36). So the regret term can carry at most −logit-Elo(curve(r_min)), because logit-Elo(.50) = 0.
+    - Any gain beyond that appears only in the score term, as generation 60's score staying above .50. There it is read with the generation's binomial interval, which widens as the score approaches 1.
+    - If r_min = 0, the cap is the stage-1 zero cell: VA50 against unhandicapped Stockfish. A net that outgrows it is then measured by the score term alone.
+    - It cannot be stated before stage 1 has run, because the curve does not exist yet.
 - **It is partly self-referential.** A net trained on these games is partly trained against its own ruler.
 
 ## Pin: option A, a new pin with identity evidence
 
-- **The arm needs code newer than VA's pin `5bc99931f`.** That pin is a local commit on `7617972af`. Main at #1905 is 278 commits later.
+- **The arm needs code newer than VA's pin `5bc99931f`.** That pin is a local commit on `7617972af`. The final pin, main at `4acb64300`, is 294 commits later.
 - **A backport (option B) was rejected.** #1900/#1905 depend on intermediate refactors (the resign module, the block scheduler, collect record checks).
-- **The pin is option A:** main after #1908 merges.
+- **The pin is option A:** main after #1908 merged, `4acb64300`.
 
-**Loop-path files that differ between VA's pin and #1905's head** (38 files):
+**Loop-path files that differ between VA's pin and the final pin `4acb64300`** (40 files, recounted at the pin):
+
+- 52 files differ under `chess_anti_engine/` plus `scripts/simple_rl_loop.py`.
+- 12 of them are excluded as off the loop path: 11 under `uci/` (including the new `selfcheck_golden.npz`) and `tune/trainable_report.py`.
+- At #1905's head the count was 38. The two added since then are:
+  - **`stockfish/pid.py`.** A lever step that lands within 1e-12 of a bound is set to the bound. The controller runs only with `--sf-opponent-pid`, so it is not exercised with every switch off.
+  - **`encoding/rep_fix.py`.** A `scoped()` context manager used only by `deepfin --selfcheck`; `apply()` is unchanged.
+- Since #1905's head, `simple_rl/collect.py`, `simple_rl/common.py` and `scripts/simple_rl_loop.py` also gained #1908's three flags, and `utils/lazy_chess.py` a UCI-only attribute-probe fix.
+
+The 40 files:
 
 - **compiled encoder and search sources:** `encoding/_lc0_ext.c` (about 100 changed lines), `_cboard_impl.h`, `_lc0_ext.pyi`;
-- **encoding:** `cboard_encode.py`, `encode.py`, `features.py`, `lc0.py`;
+- **encoding:** `cboard_encode.py`, `encode.py`, `features.py`, `lc0.py`, `rep_fix.py`;
 - **moves:** `moves/encode.py`;
 - **MCTS:** `gumbel.py`, `gumbel_c.py`, `puct.py`, `root_tactics.py`;
 - **selfplay:** `config.py`, `finalize.py`, `manager.py`, `network_turn.py` (about 100), `provenance.py`, `resign.py`, `state.py`, `stockfish_turn.py`;
-- **simple_rl:** `collect.py` (+1,135), `common.py`, `reference.py`, `stockfish_opponent.py`, `union.py`, `weight_average.py`;
+- **simple_rl:** `collect.py` (+1,035 / −117), `common.py`, `reference.py`, `stockfish_opponent.py`, `union.py`, `weight_average.py`;
 - **replay and train:** `replay/sample.py`, `train/trainer.py`;
+- **the controller:** `stockfish/pid.py`;
 - **shared modules:** `tablebase.py`, `position.py`, `bounded_stderr.py`, `ext_check.py`;
 - **utils:** `bitboards.py`, `chess_ints.py`, `claimable_outcome.py`, `lazy_chess.py`, `syzygy_names.py`;
 - **the driver:** `scripts/simple_rl_loop.py`.
@@ -373,7 +426,7 @@ Notes on the table:
   - two new `metrics.json` columns (`grad_norm_matrix`, `grad_norm_total`);
   - the git sha and run paths.
 
-**The scaled rerun at the final pin** is registered here and reported in the sealing commit. It runs on CPU with 4 cores, about 30 minutes in total, with the same seed on both pins and full-length games (450-ply cap).
+**The scaled rerun at the final pin** was registered here before it ran; the result follows the decision rule below. As registered, it runs on CPU with 4 cores, about 30 minutes in total, with the same seed on both pins and full-length games (450-ply cap).
 
 - **Sizing, measured.** VA's architecture (`s256x8`) collected 16 games in 252 s on 4 cores at #1905's head (8/4 sims, 2 processes). A 256-game generation would therefore take about 67 min per pin, so VA's architecture does not fit at 256 games.
 - **The rerun therefore has two legs:**
@@ -387,6 +440,33 @@ Notes on the table:
 - the primary contrast becomes VS60 − VA′60;
 - VA60's cells stay as a reported bridge;
 - VA′60 − VA60 is reported in its own right.
+
+**The scaled rerun at the final pin `4acb64300`: identical up to metadata, so the result is A1.** VA60 stays the control, and the pin difference is listed in Confounds.
+
+- **Setup:** VA's pin `5bc99931f` against `4acb64300`, both with fresh cpython-313 extension builds.
+  - CPU only, on 2 cores, which is fewer than the 4 registered; the coordinator's host rule for this round set the limit.
+  - Same seed, 450-ply cap, concurrency 16, 8/4 sims, tail average, threefold, in-tree twofold, the production Syzygy pair, every Stockfish switch off.
+
+| Leg | What ran | Games / rows per collect | Learnable content |
+|---|---|---|---|
+| (i) tiny net | fresh generations 1–2 on each pin | 256 / 8,029 and 256 / 5,669 on both | identical |
+| (i) tiny net | a run sealed at the old pin through generation 2, then generation 3 on each pin | 256 / 5,180 on both | identical |
+| (ii) VA's architecture (`s256x8`) | a run sealed at the old pin through generation 2, then generation 3 on each pin | 32 / 749 on both | identical |
+
+- **What "learnable content" covers:**
+  - `games.jsonl` (timing keys excluded), `starts.txt` and `stats.json` (timing excluded);
+  - every zarr shard array and meta `npz`, decoded;
+  - every record in `model.pt`, `model_avg.pt` and the snapshots, compared as tensors;
+  - `presented.npz`, `metrics.json` and the train summary.
+- **The comparator is not vacuous.** A run against itself gives 0 differences. A copy with one game move, one shard value and one weight tensor mutated gives exactly those 3.
+- **The bytes that differ are all metadata:**
+  - throughput rates (games per hour, rows and updates per second);
+  - the two new `metrics.json` columns `grad_norm_matrix` and `grad_norm_total`;
+  - the shard `.zattrs` field `generated_at_unix`, which is why the manifests' shard and model digests differ;
+  - `model.pt`'s zip root name;
+  - the new collect-manifest settings keys at their off values (the resign keys and every `sf_opponent_*` key);
+  - git, runtime, paths and timestamps.
+- **Throughput is not compared.** The new-pin generation-3 tiny run ran at about a third of the old pin's games per hour, but it overlapped the start of the live bank collect, at load average about 30. The two fresh runs before it timed within 7 % of each other.
 
 ## Cost and wall-clock (estimates)
 
@@ -403,7 +483,18 @@ Notes on the table:
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; installed at sealing)
 
-The scratch originals have been built and dry-run. **The files are installed into the bank with their placeholders filled once #1908 merges.** Their sha256 values are recorded here then, and the readiness check pins them.
+The scratch originals were built and dry-run, then filled and installed into the bank as new files by copy. No existing bank file changed (see "Checks already run"). The readiness check pins every hash below except its own and the driver's. The driver checks the readiness check's hash at start; the driver's own hash is recorded here.
+
+| Installed file | sha256 |
+|---|---|
+| `run_VS.sh` | `66f0f8d519005fcf9cbab431acf12be56b9a19f22b1bcd80ff538d1f67d7456e` |
+| `check_VS_ready.sh` | `0260892cc5934ee0d7b26695a2d018e3e16ff281eaf4684b96ebe983f7b2deb5` |
+| `launch_scratch_VS.sh` | `3824949e9202f99088f91093243fa2d64d58a438f46f6f8b26674b63b28812b7` |
+| `prepare_run_VS.sh` | `65bbce72551a5d8028991465f5af17c59636cf00c21135b618b6ca1b2fdd3dcd` |
+| `vs10_rule.py` | `c2f2127a9424708a84e95eac8fccd2d6e1dc8b69162f932de7ed5c03ad801b02` |
+| `openings_vs10cal/train.jsonl` | `d8be005965540d025168f8b805434388c2ca7ad170d9a08cd485a51aeea9b2ac` |
+
+**The VS pin worktree** is the launcher's `rl-scratch-gumbel-pin-vs10`. It is detached at `4acb64300`, and its 6 extensions were built by `scripts/build_production_extensions.py` with the production interpreter (cpython-310). No torch is imported by the build.
 
 | New file | Copied from | Role |
 |---|---|---|
@@ -457,7 +548,42 @@ How it ends:
 - If VF stops short (INVALID, STOPPED or a failure), the waiter expires after 16 h without starting VS.
 - Exit 12 or 13 from the driver ends the wrapper; the coordinator decides.
 
-## Checks already run (CPU only; ≤ 4 cores, nice 19)
+## Checks already run (CPU only; ≤ 4 cores, nice 19; the fill round on ≤ 2 cores)
+
+### At the final pin `4acb64300` (the fill round)
+
+**Every flag the launcher passes is accepted at the pin.**
+
+- The filled `launch_scratch_VS.sh` was sourced for `ARM=VS` with a stand-in start of 0.325, giving the exact `run` argument list: 132 items, including every Stockfish and controller flag.
+- `scripts/simple_rl_loop.py` at `4acb64300` ran on that list:
+  - `parser()` parses it;
+  - `collect_settings()` gives `sf_opponent_pid_max_step` 0.04, `sf_opponent_pid_ema_alpha` 1.0 and `sf_opponent_pid_emergency_ease_step` 0.02, with the other Stockfish keys as registered;
+  - `validate_settings()` passes against the pinned binary;
+  - `train_settings()` passes;
+  - `build_stockfish_controller` builds step cap 0.04, alpha 1.0, emergency 0.02 (multiplier 0), safety floor .50, sample floors 192 / 192, tighten gain 1, crash ease off, an absolute cap and a maximum of 1.0.
+
+**The `run_config.json` change is exactly what the rule expects.** The pin's own `check_run_config` ran on the same arguments against a copy of `run_VA`'s `run_config.json`, which holds three changes.
+
+- It appended a fourth change, the ten non-default Stockfish keys with the parser defaults as "was".
+- The four changes equal `vs10_rule.py`'s expectation, arm VA's three plus `expected_change(0.325)`, exactly.
+
+**The three values are sealed by a real collect at the pin.**
+
+- #1908's own one-block fixture ran with 0.04 / 1.0 / 0.02: six processes, one in ten, 12 Stockfish games per block, three chained generations at targets .9 and .5.
+- Each `stockfish_opponent.json` → `controller` reads `regret_max_step` 0.04, `ema_alpha` 1.0 and `regret_emergency_ease_step` 0.02.
+- Each manifest records the three settings keys and git `4acb64300`, clean.
+- `vs10_rule.py ctrl-check` passes all six collects:
+  - target .9 fires the emergency branch every generation, 0.03 → 0.05 → 0.07 → 0.09, which is min(0.02, 0.04) per generation;
+  - target .5 holds.
+
+**The readiness check passes on a stub bank.** It was filled exactly as installed (`REC_PR` 1906 and the three hashes) and run against a stub bank holding the filled files, with only the merge test faked. It printed READY, having checked:
+
+- the real VS pin worktree at `4acb64300`, clean, with 6 extensions built for cpython-310 from its own sources;
+- the real xmatch and ladder worktrees at their pins;
+- every registered file hash;
+- the calibration openings `d8be0059…`.
+
+### Before the fill
 
 **The real calibration command, with a tiny actor and real Stockfish.** This ran at #1905's head with the pinned binary, production tablebases, 5,000 nodes and MultiPV 40, 8 games per cell (2 processes):
 
@@ -473,7 +599,7 @@ How it ends:
 - Stockfish seats sat at indices 18 and 19.
 - **Stockfish-game rows were 0 in generation 3.** All four Stockfish games reached that tiny run's 80-ply cap and were unresolved, so their rows were dropped. Generation 4 had 10. This is why the "train rows on" check exempts only unresolved games and very short ones.
 
-**The launcher's Stockfish flags, at the PR's draft values, parsed by #1907's head (`019f6a046`).** This ran before the review changed the step cap; it is repeated at the final pin with the registered values.
+**The launcher's Stockfish flags, at the PR's draft values, parsed by #1907's head (`019f6a046`).** This ran before the review changed the step cap; the parse was repeated at the final pin with the registered values (above).
 
 - `parser()`, `collect_settings()` and `validate_settings()` were run against the pinned binary. All three controller flags realise as given.
 - `build_stockfish_controller` builds a regret lever with:
@@ -552,7 +678,7 @@ How it ends:
 
 ## Confounds and limits
 
-- **The pin.** VS runs 278 commits later than VA's pin. The switches-off difference was measured as metadata-only on CPU; it is rerun, scaled up, at the final pin. The CUDA collect path is covered by diff review only.
+- **The pin.** VS runs at `4acb64300`, 294 commits later than VA's pin. The switches-off difference was measured as metadata-only on CPU, both at #1905's head and at the final pin; the scaled two-leg rerun gave **A1** (see "Pin"). The CUDA collect path is covered by diff review only, and 40 loop-path files differ.
   - **The resume and damage paths of the collect changed between the pins** (#1859, #1883 and follow-ups). Any VS generation that is interrupted and resumed is listed.
   - The loop's own arenas run `arena_standard.py` at the VS pin. They are reported only, and the ladder and direct match use their own pins.
 - **About 5 % fewer rows and updates per generation.**
@@ -566,7 +692,7 @@ How it ends:
   - The PR's simulation, read plainly: one block per generation tracks worse than four, with 7.3 against 5.5 points of mean score error over its 27 scenarios. That is the price of not slowing collection.
   - The review's stratified reading: from a calibrated start, 0.04 / 1.0 / 0.02 gives 3.22 points with 2.4 % of generations more than 10 points off.
   - The simulation's score model is synthetic. The real slope is known only after stage 1.
-  - A start 0.1 off with a steep slope is not recoverable in ten generations, so the start must come from the calibration. The table is copied in at the fill.
+  - A start 0.1 off with a steep slope is not recoverable in ten generations, so the start must come from the calibration. The tables are in "The controller values".
 - **The meter is not an independent ruler, and cannot be validated by one arm.** See the meter section.
 - **One trajectory and one seed.** Only differences against the same rung are read.
 - **The harm screen's power** is in the table. NO EVIDENCE OF HARM is not "no harm".
