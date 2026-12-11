@@ -1,13 +1,15 @@
-# 2026-12-10: RL — arm VS10: one game in ten against handicapped Stockfish (a strength meter and a harm screen) from VA50, against arm VA's generations 51–60 (registered; not launched)
+# 2026-12-10: RL — arm VS10: one game in ten against handicapped Stockfish (a strength meter and a harm screen) from VA50, against arm VA's generations 51–60 (registered; first attempt stopped INVALID after stage 1 on 2026-12-11; Amendment 1 registered, not launched)
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
+
+> **Amendment 1 (2026-12-11)** is at the end of this record. The first attempt stopped INVALID after stage 1: two validity checks tested the wrong thing, and the curve has a cliff between regret 0 and 0.05 that the registered grid and controller values were about 10× too coarse for. The amendment registers a fine-grid stage 1, corrected checks, controller values 0.005 / 1.0 / 0.0025, a meter-saturation flag and a reported-only MultiPV-6 diagnostic, under new file names. The text below is the registration as written; parts the amendment replaces are marked "superseded by Amendment 1".
 
 **Sealed values.** #1905 is merged (`1f07ce89f`). #1908, which is #1907 reopened against main after its base branch went away, is merged too. The apparatus is filled with:
 
 - **`VS_PIN`** = main `4acb64300` (`4acb64300261f975c75b44ca8926d9194c442d0e`), main after #1908 merged.
-- **`PID_MAX_STEP`** = 0.04. This is the controller's step cap per update, which here is per generation.
-- **`PID_EMA_ALPHA`** = 1.0. This is the controller's EMA alpha.
-- **`PID_EMERGENCY_EASE_STEP`** = 0.02. This is how far the emergency branch raises regret, capped by the step cap.
+- **`PID_MAX_STEP`** = 0.04. This is the controller's step cap per update, which here is per generation. *(Superseded by Amendment 1.)*
+- **`PID_EMA_ALPHA`** = 1.0. This is the controller's EMA alpha. *(Unchanged by Amendment 1.)*
+- **`PID_EMERGENCY_EASE_STEP`** = 0.02. This is how far the emergency branch raises regret, capped by the step cap. *(Superseded by Amendment 1.)*
 
 The installed hashes are in "Apparatus".
 
@@ -34,6 +36,8 @@ The installed hashes are in "Apparatus".
   - `ctrl-check`, which takes explicit values and one collect directory.
 
 ## The controller values
+
+*(The choice of values below is superseded by Amendment 1; the tables are kept as the first attempt's evidence.)*
 
 **#1908's simulation**, copied from its PR body. It ran 200 seeds over 27 scenarios: strength growth 0 / 5 / 10 Elo per generation, slope 50 / 150 / 400 Elo per 0.1 regret, and starts exact or ±0.1.
 
@@ -102,7 +106,7 @@ The installed hashes are in "Apparatus".
 - **DeepFin's rows from those games are trained** (train rows on). Stockfish-seat value rows are off, and hard resign is off.
 - **The controller is on at target .50** (`--sf-opponent-pid --sf-opponent-pid-target 0.5`). Only the regret lever moves; nodes stay frozen at 5,000 and `--sf-opponent-pid-nodes` is off.
 - **One block of 384 Stockfish games per generation** (`--sf-opponent-block-games 384`). The block is the generation, so there is one process round and one drain, the same shape as VA. The controller gets one observation per generation, with a sample floor of B/2 = 192.
-- **Step cap, EMA alpha and emergency ease step** are `PID_MAX_STEP` = 0.04, `PID_EMA_ALPHA` = 1.0 and `PID_EMERGENCY_EASE_STEP` = 0.02. The controller may move regret anywhere in [0, 1.0].
+- **Step cap, EMA alpha and emergency ease step** are `PID_MAX_STEP` = 0.04, `PID_EMA_ALPHA` = 1.0 and `PID_EMERGENCY_EASE_STEP` = 0.02. The controller may move regret anywhere in [0, 1.0]. *(Values superseded by Amendment 1: 0.005 / 1.0 / 0.0025.)*
 - **The controller's update, as read at #1907's head `019f6a046`** (`stockfish/pid.py`; construction in `build_stockfish_controller`). Take n resolved games with score s, target .50 (which is also the safety floor), and SE = max(sample SD/√n, 0.01, 0.5/√n):
   - **The EMA moves on every observation:** EMA ← (1 − α)·EMA + α·s. At α = 1 it is the latest score.
   - **The sample floor is 192 games** since the last adjust. Below it there is no step, and the games are pooled into the next observation.
@@ -126,10 +130,12 @@ The installed hashes are in "Apparatus".
 
 ## Stage 1: calibration (mechanical; about 20 min of the GPU queue)
 
+*(The grid, two validity checks and the start rule's flags are superseded by Amendment 1; the first attempt's seven cells are kept as observations.)*
+
 **What plays.** VA50's playing net (its sealed `model_avg.pt`) with VA's collect search unchanged: 100/16 sims, share 0.25, root noise 1.0, `c_scale` 1.0, top-k 16, in-tree twofold, threefold, 6 × 128, `eval_chunk_rows` 512. It plays all-Stockfish collects at the VS pin with these settings:
 
 - `--sf-opponent-one-in 1 --sf-opponent-no-train-rows`, so each cell seals zero rows and zero shards;
-- regret ∈ {0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.8};
+- regret ∈ {0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.8}; *(Superseded by Amendment 1.)*
 - **192 games per cell**, 96 per colour, one block, 5,000 nodes, MultiPV 40, 12 engines;
 - seed 2026121010, the same for every cell.
 
@@ -148,10 +154,10 @@ The installed hashes are in "Apparatus".
 - 192 games assigned and finished, 96 per colour;
 - **at least one scored game**;
 - zero rows;
-- requested nodes all 5,000, with the searched-node mean in [4,900, 5,100];
+- requested nodes all 5,000, with the searched-node mean in [4,900, 5,100]; *(Superseded by Amendment 1.)*
 - bestmove fallback rate ≤ 0.2 %;
 - MultiPV 40;
-- at regret 0, every reply is rank 1 with zero realised regret;
+- at regret 0, every reply is rank 1 with zero realised regret; *(Superseded by Amendment 1.)*
 - **every registered calibration key and every off key is present at its value** (an absent key fails), and every other key equals VA51's.
 
 **Reported per cell:** score with SE and Wilson interval, unresolved share, W/D/L by colour, mean rank and mean realised regret.
@@ -162,8 +168,8 @@ The installed hashes are in "Apparatus".
 
 1. Fit a **weighted isotonic regression** (pool adjacent violators) of score on regret over the seven cells, weighted by scored games.
 2. The start is the fitted curve's .50 point, linear between grid points, rounded to 3 decimals. A flat stretch exactly at .50 gives its midpoint.
-3. If the fit at regret 0 is ≥ .50, start at 0 and flag "no room on the hard side". Nodes stay frozen in this arm.
-4. If the fit at 0.8 is < .50, start at 0.8 and flag it; the controller may still raise regret to 1.0. If the fit there is also < .35, the flag is **"controller saturated at the grid's end"**, and the verdict record must say the meter was not usable as designed.
+3. If the fit at regret 0 is ≥ .50, start at 0 and flag "no room on the hard side". Nodes stay frozen in this arm. *(Superseded by Amendment 1.)*
+4. If the fit at 0.8 is < .50, start at 0.8 and flag it; the controller may still raise regret to 1.0. If the fit there is also < .35, the flag is **"controller saturated at the grid's end"**, and the verdict record must say the meter was not usable as designed. *(Superseded by Amendment 1.)*
 
 **Reported flags:**
 
@@ -229,9 +235,9 @@ Stage 1 re-derived (above), then arm VA's checks at the VS pin:
 | | `sf_opponent_pid`: true |
 | | `sf_opponent_pid_target`: 0.5 |
 | | `sf_opponent_block_games`: 384 |
-| | `sf_opponent_pid_max_step`: 0.04 |
+| | `sf_opponent_pid_max_step`: 0.04 (Amendment 1: 0.005) |
 | | `sf_opponent_pid_ema_alpha`: 1.0 |
-| | `sf_opponent_pid_emergency_ease_step`: 0.02 |
+| | `sf_opponent_pid_emergency_ease_step`: 0.02 (Amendment 1: 0.0025) |
 | At their off values | `sf_opponent_value_rows`: false |
 | | `sf_opponent_no_train_rows`: false |
 | | `sf_opponent_pid_nodes`: false |
@@ -247,7 +253,7 @@ Stage 1 re-derived (above), then arm VA's checks at the VS pin:
 - 384 Stockfish games in both the receipts and the summary, with exactly one White and one Black seat per group of 20.
 - The summary's unresolved and scored counts equal the receipts'.
 - One block of 384, nodes 5,000 and MultiPV 40.
-- Requested nodes all 5,000, with the searched-node mean in [4,900, 5,100].
+- Requested nodes all 5,000, with the searched-node mean in [4,900, 5,100]. *(Superseded by Amendment 1.)*
 - **Bestmove fallback rate ≤ 0.2 % per generation.** The pilot had 0 fallbacks in 2,574 replies; the rule-of-three 95 % bound is 0.12 %.
 
 **The controller:**
@@ -362,7 +368,7 @@ What the table means:
 - **It is valid only while search settings are frozen.**
 - **Unresolved (capped) games are excluded** from the score and from the controller's observation.
 - **Different openings.** Stage-2 openings are unpaired and come from the training split. The curve comes from EVAL rows, in all-Stockfish collects.
-- **The rate limit bounds the implied gain.** Over nine controller updates, regret can move at most 9 × `PID_MAX_STEP` = 0.36, so the part of the gain the regret can carry is capped by the curve's span over that range.
+- **The rate limit bounds the implied gain.** Over nine controller updates, regret can move at most 9 × `PID_MAX_STEP` = 0.36, so the part of the gain the regret can carry is capped by the curve's span over that range. *(Amendment 1: 9 × 0.005 = 0.045, and 9 × 0.0025 = 0.0225 by the emergency branch alone.)*
   - Easing by the emergency branch alone is at most 0.18 (9 × 0.02), when the net scores below about .46.
   - **The implied-gain cap.** It is computed at readout from the sealed `calibration.json` with start r₀, and reported beside the implied gain.
     - The regret in force at generation 60 can be no lower than r_min = max(0, r₀ − 0.36). So the regret term can carry at most −logit-Elo(curve(r_min)), because logit-Elo(.50) = 0.
@@ -472,7 +478,7 @@ Notes on the table:
 
 | Stage | GPU-h |
 |---|---|
-| Stage 1: 7 cells, mostly Stockfish-bound; about 2–3 min each plus gates | ≈ 0.35 |
+| Stage 1: 7 cells, mostly Stockfish-bound; about 2–3 min each plus gates (superseded by Amendment 1: about 25 min with the diagnostic) | ≈ 0.35 |
 | VS51–60: VA's realised 15.5 min per generation (24.5 at 51 and 56), collect up to 1.5× | ≈ 2.9–3.4 |
 | Interim cells: 8, about 15 min plus gates | ≈ 0.35 |
 | Final cells: 16, about 31 min plus gates | ≈ 0.75 |
@@ -482,6 +488,8 @@ Notes on the table:
 **Wall-clock.** About 5–6 h after arm VF finishes.
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; installed at sealing)
+
+*(The first attempt's files, kept in the bank unchanged. Amendment 1 runs from new files under new names; its launch waiter replaces the one below.)*
 
 The scratch originals were built and dry-run, then filled and installed into the bank as new files by copy. No existing bank file changed (see "Checks already run"). The readiness check pins every hash below except its own and the driver's. The driver checks the readiness check's hash at start; the driver's own hash is recorded here.
 
@@ -528,7 +536,7 @@ The scratch originals were built and dry-run, then filled and installed into the
 | 12 | INVALID |
 | 13 | STOPPED at the collect-time check |
 
-**Launch, after sealing.** Use a script file outside the bank, started by its absolute path:
+**Launch, after sealing.** *(Superseded by Amendment 1.)* Use a script file outside the bank, started by its absolute path:
 
 ```bash
 #!/bin/bash
@@ -696,3 +704,312 @@ How it ends:
 - **The meter is not an independent ruler, and cannot be validated by one arm.** See the meter section.
 - **One trajectory and one seed.** Only differences against the same rung are read.
 - **The harm screen's power** is in the table. NO EVIDENCE OF HARM is not "no harm".
+
+## Amendment 1 (2026-12-11)
+
+**Status.** The first attempt stopped INVALID (exit 12) after stage 1. Nothing was trained and `run_VS` was never built. This amendment registers a corrected stage 1 and corrected checks. **It launches nothing.** The registered text above stays as written; where this amendment replaces a part, that part is marked "superseded by Amendment 1".
+
+### What happened
+
+The driver started at 02:38 on 2026-12-11 with the installed apparatus. Its first two steps went as follows:
+
+1. **The control cells.** It validated the 40 sealed control cells.
+2. **The calibration cells.** It sealed the seven calibration cells between 02:39 and 02:49, then checked them. Two checks failed:
+   - **regret 0:** "every reply rank 1 with zero realised regret";
+   - **regret 0.40, 0.60 and 0.80:** "searched-node mean in [4900, 5100]".
+
+It stopped with INVALID and kept the cells.
+
+**The seven sealed cells** (`run_VScal`; 192 all-Stockfish games each; VA50's average; 5,000 nodes, MultiPV 40):
+
+| Regret | Score | W / D / L | Replies | Searched nodes: summary mean | Median | Mean over replies with > 1 legal move | Max | Mean claimed regret | Rank-1 replies |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 0.00 | 0.042 | 6 / 4 / 182 | 8,392 | 5,004.4 | 5,003 | 5,007.2 | 5,172 | 0.0001 | 8,352 |
+| 0.05 | 0.708 | 124 / 24 / 44 | 8,582 | 4,971.4 | 5,003 | 4,998.6 | 5,215 | 0.0053 | 5,743 |
+| 0.10 | 0.737 | 131 / 21 / 40 | 8,208 | 4,963.8 | 5,003 | 4,995.1 | 5,115 | 0.0113 | 5,258 |
+| 0.20 | 0.930 | 174 / 9 / 9 | 5,740 | 4,930.8 | 5,003 | 4,988.3 | 5,092 | 0.0258 | 3,533 |
+| 0.40 | 0.990 | 190 / 0 / 2 | 3,671 | **4,864.1** | 5,003 | 4,987.4 | 5,132 | 0.0493 | 2,536 |
+| 0.60 | 1.000 | 192 / 0 / 0 | 2,948 | **4,821.4** | 5,003 | 4,979.0 | 5,312 | 0.0460 | 2,388 |
+| 0.80 | 1.000 | 192 / 0 / 0 | 2,980 | **4,837.1** | 5,002 | 4,978.9 | 5,312 | 0.0452 | 2,477 |
+
+No cell is unresolved, and every cell's bestmove fallback rate is 0. The installed `vs10_rule.py cal-check`, run again on scratch copies of the seven cells, prints the same seven lines as `arms.log`, character for character.
+
+### The diagnosis
+
+The collect reviewer replayed the cells with the registered binary. Its scripts and outputs are banked, with SHA256SUMS, in the new bank directory `analysis_vs10_stage1_diagnosis_20261211/`. The directory also holds the amendment author's own re-reading, `verification/verify_diag.py` and its output.
+
+**What the author verified from the banked outputs:**
+
+1. **No code defect; the regret-0 check tested bookkeeping.**
+   - **The bestmove by construction.** At regret 0 the collector passes the UCI bestmove as the move to play (`play_bestmove` in `stockfish_turn.py` at the pin).
+   - **Rank and regret are bookkeeping.** They are computed afterwards against the highest score among the MultiPV candidates (`_sf_played_move_diagnostics`).
+   - **The replay.** 200 regret-0 replies were replayed with the same binary and settings. All 200 reproduce the bestmove, the node count, and the logged rank and regret. The 200 include all 40 replies of rank > 1, and every one of those 40 has MultiPV lines that finished at mixed depths.
+   - **Why a non-maximal bestmove happens.** At 5,000 nodes and MultiPV 40, each line completes only depth 1–3. Win-fraction scores also saturate: in the early regret-0 positions, 38 % have a shallow best score ≥ 0.99, and 25 % have two or more candidates tied at the maximum. So a bestmove that is not the score maximum is expected.
+   - The pilot's "all rank 1" (172 replies) came from a tiny actor and a short sample.
+2. **The node means below 4,900 come from two reply kinds.**
+   - **One legal move.** Stockfish returns at once: 15–167 such replies per cell.
+   - **Lost positions.** These are replies with more than one legal move but fewer than 4,900 logged nodes: 15–129 per cell, all in games DeepFin won. All 711 of them were replayed, and each logged count is reproduced exactly. Of the replays (715 rows, including four duplicates), 591 end with a mate score against Stockfish and 124 with a tablebase-loss score.
+   - **"More than one legal move" can be read from the receipts.** `usable_pvs > 1` equals "more than one legal move" (python-chess) on every one of the 46,521 replies.
+3. **The cliff between 0 and 0.05 is real, and the claimed regret is not true regret.**
+   - The score jumps from 0.042 at regret 0 to 0.708 at 0.05.
+   - **Claimed against true regret in the 0.05 cell.** The claimed regret per reply is 0.0056. The true regret from a 1M-node re-search is 0.065. The cell's own rank-1 / rank > 1 counts (5,743 / 2,839) weight the 140 / 360-reply samples.
+   - **11.4 % of replies lose more than 0.2** of win fraction.
+   - **The regret-0 cell is not error-free either:** true regret 0.011 per reply, with 2.5 % above 0.2.
+   - So the handicap acts through real blunders, and the claimed-regret axis is a label, not a measure of strength given away.
+4. **Nodes is not a usable lever at regret 0.** Over the same 240 positions, the bestmove's true regret stays between 0.023 and 0.031 per reply for every budget from 25 to 20,000 nodes, at MultiPV 2 and 40. Regret 0.05 gives 0.054 there.
+5. **The controller simulation reproduces exactly.** `sim_curve.py` was re-run at the VS pin `4acb64300` and gives every row of the reviewer's `sim_curve.json` identically. Its `DifficultyPID` construction matches `build_stockfish_controller` in every regret-lever field: floors 192 / 192, regret in [0, 1], safety floor .50, emergency multiplier 0, stage end −1.
+
+**What was not verifiable, and so is modelled, not measured:**
+
+- The curve between regret 0 and 0.05 in the simulation: 0+ → .12, .005 → .24, .01 → .38, .02 → .50, .03 → .59. The reviewer describes it as "fitted on the band replay". The banked outputs give expected true regret per regret limit (band replay), not scores, and the author could not re-derive these score values from them.
+- So **"the .50 point is near 0.02, with a slope of about 10 score per unit of regret" is a modelling assumption.** Measuring it is exactly what the fine grid is for.
+
+**What the first attempt's rule would have done** with the seven cells (computed on the scratch copies): it fits the isotonic curve through 0 (.042) and 0.05 (.708) and interpolates linearly across the discontinuity, giving a start of 0.034 [0.032, 0.038].
+
+### What stays as registered
+
+Everything in stage 2 is unchanged except these items: the controller values, the node check, the meter-saturation flag and the file names below. That covers:
+
+- the arm, the control, the rungs, the words and consequences, and the power table;
+- the interim kill and the collect-time stop;
+- the meter and its caveats, with the rate limit now 9 × 0.005;
+- the pin `4acb64300`, the binary, the openings and the stage-1 collect command;
+- the loop run `run_VS` (nets VS51–60) and the direct-match run `run_x_VS_VA`.
+
+### Amended stage 1
+
+- **The fine grid at the same budget.** Seven new cells play at regret 0.005, 0.01, 0.015, 0.02, 0.025, 0.03 and 0.04: 192 games each, 5,000 nodes, MultiPV 40, seed 2026121010, the same openings, VA50's average, the pin `4acb64300`.
+  - They are written to `run_VS2cal/regret-0.005` … `regret-0.040`.
+  - The collect command is the first attempt's, except for the regret value.
+- **No identity rerun.** No code changes:
+  - the pin, the collect command and every flag but the regret value are those the first attempt sealed;
+  - the amended files are a bash driver and launcher plus a standard-library rule file, none of which is on the loop path;
+  - the pin-identity evidence (A1, under "Pin") is untouched by this amendment.
+- **The first attempt's seven cells are kept as sealed observations.** They are never replayed, and they are referenced read-only by path (`run_VScal/regret-R/gen_0001/collect`) and by the sha256 of their `manifest.json`, `stockfish_opponent.json` and `games.jsonl` (`OLD_CELLS` in `vs10_rule2.py`).
+  - The driver re-checks them under the corrected checks before anything plays (`old-check`); an edited cell is INVALID with nothing played.
+  - **0.05 joins the fit.** The fit's grid is 0.005 … 0.04 plus 0.05.
+  - **0.00 is reported and excluded from the fit.** Regret 0 plays the bestmove, which is another regime: any regret above 0 admits saturated ties. It still answers the owner's question: VA50 against unhandicapped 5,000-node MultiPV-40 Stockfish scores 0.042, Wilson [0.021, 0.080].
+  - **0.10–0.80 are reported only.**
+- **The start rule:** the .50 point of the weighted isotonic fit over the fit's grid, linear between grid points, rounded to 3 decimals. It is re-derived from every sealed cell before every use, as before. The flags are re-thought for the fine grid:
+  - **No crossing at the low end.** If the fit at 0.005 is ≥ .50, the start is 0.005, flagged. If the fit there is also > 0.65, the flag is **"saturated at the grid's low end"**: the .50 point lies in (0, 0.005], inside the discontinuity at 0, and the meter was not usable as designed.
+  - **No crossing at the high end.** If the fit at 0.05 is < .50, the start is 0.05, flagged; the controller may still raise regret. If the fit there is also < 0.35, the flag is **"saturated at the grid's high end"**.
+  - **Non-monotone:** an earlier raw cell outscores a later one by more than 2 SE of the difference. Repeated raw crossings of .50 are also flagged.
+  - Flags are reported. None stops the arm.
+
+**Stub outcomes of the start rule** (synthetic cells; `run_VS2.sh` dry runs):
+
+| Synthetic curve (fit's grid) | Fit | Start | Bootstrap 95 % | Flags |
+|---|---|---|---|---|
+| smooth: .198, .328, .432, .521, .578, .620, .682, .708 | the raw cells | **0.019** | [0.015, 0.022] | none |
+| noisy: .198, .620, .302, .448, .578, .620, .682, .708 | .198, .457, .457, .457, .578, .620, .682, .708 | **0.022** | [0.017, 0.024] | raw cells cross .50 three times; non-monotone (.01 > .015 by 6.2 SE, .01 > .02 by 3.4 SE) |
+| everything ≥ .70 | .698 … .750 | **0.005** | [0.005, 0.005] | no crossing at the low end; saturated at the low end |
+| everything ≤ .30 | .036 … .302 | **0.05** | [0.05, 0.05] | no crossing at the high end; saturated at the high end |
+
+### Corrected validity checks
+
+Each old check tested the wrong thing. The evidence is in "The diagnosis". The new checks apply to every stage-1 cell, to every diagnostic cell (at MultiPV 6) and to every stage-2 generation (over its Stockfish receipts).
+
+| First attempt's check | What it actually tested | Amended check | The seven sealed cells under it |
+|---|---|---|---|
+| regret 0: every reply rank 1 with zero realised regret | whether the bestmove happens to be the score maximum of mixed-depth MultiPV lines (bookkeeping) | **regret 0: bestmove fallback rate ≤ 0.2 %**. The reply is the UCI bestmove by construction; no regret-0 cell is replayed. | 0.00: fallback 0, pass |
+| searched-node mean in [4,900, 5,100] | the share of one-legal-move replies and of lost positions, which grows with regret | **median** of the summary's histogram in [0.99, 1.02] × requested = [4,950, 5,100]; **mean over replies with more than one legal move** (receipts, `usable_pvs > 1`) ≥ 0.98 × requested = 4,900; **max** ≤ 1.1 × requested = 5,500; searched nodes recorded for every reply (histogram count = receipts' replies = the summary's moves) | all seven pass (median 5,002–5,003; mean 4,978.9–5,007.2; max 5,092–5,312) |
+
+**Unchanged:** requested nodes all 5,000, fallback ≤ 0.2 % in every cell and generation, MultiPV, settings, checkpoint, openings and pin. The calibration cells now also check the sealed `games` output against its file, since the node check reads the receipts.
+
+**On copies of the seven sealed cells:**
+
+- `vs10_rule2.py old-check` (pinned digests plus the corrected checks) prints all seven "ok", exit 0.
+- The installed `vs10_rule.py cal-check` fails exactly as `arms.log` says.
+
+### The controller values
+
+`PID_MAX_STEP` = **0.005**, `PID_EMA_ALPHA` = **1.0**, `PID_EMERGENCY_EASE_STEP` = **0.0025**, as float literals in `vs10_rule2.py` and `launch_scratch_VS2.sh`. The launcher refuses unless its flags equal `vs10_rule2.py ctrl-values`, which prints "0.005 1.0 0.0025". The first attempt's 0.04 / 1.0 / 0.02 is superseded: on the measured curve it is about 10× too coarse, since one 0.04 step crosses most of the cliff.
+
+**The re-derivation checks** in `valid` are generic in the three values:
+
+- **EMA:** at α = 1, the end EMA equals the block's score, within 1e-12.
+- **The emergency branch:** it moves regret up by exactly min(0.0025, 0.005) = 0.0025.
+- **Every branch:** |realised step| ≤ 0.005.
+- **The sample floors:** unchanged at 192 / 192 (B/2; built by the collector from the 384-game block, read back at the pin). Below the floor the check requires a hold.
+- **The rate limits for the meter:** 9 × 0.005 = 0.045 over nine updates, and 9 × 0.0025 = 0.0225 by the emergency branch alone.
+
+**METER SATURATION (registered flag).** From the first generation whose regret in force or end regret is ≤ 0.005, the meter is flagged **SATURATED** for that generation and every later one. 0.005 is the fine grid's low end; below it lies the discontinuity at 0, where the stage-1 curve no longer converts score to strength.
+
+- The arm continues, and it is **not** a validity failure.
+- `valid` and `meter` print it, and the driver logs it.
+- An implied gain read at a regret outside the fit's grid says so; the curve is held at the grid's end.
+
+**The collect reviewer's simulation**, copied from `sim_curve.json` and checked row by row against a re-run at the pin (identical):
+
+- **Setup:** the real `DifficultyPID` with the collector's construction; 384 games per generation; 10 generations; 200 seeds; draws 0.6 × min(p, 1 − p).
+- **The curve:** measured above 0.05; the modelled interpolation below it (see "The diagnosis"). Net growth shifts logit(p) by g × generation × ln 10 / 400.
+- **The start:** a seven-cell calibration on the same curve, 192 games per cell, with a weighted logit-linear fit clipped to [0, 0.2]. That is not the registered isotonic rule.
+  - With the fine cells, the start has mean 0.0227 and SD 0.0012.
+  - With the first attempt's coarse cells, it has mean 0.0083 and SD 0.0093.
+- **Score error** is 100 × mean |generation score − .50|, in points. **"> 10 pts"** is the share of generations more than 10 points off. **"At 0"** is the share of generations played at regret 0.
+
+| Cells | max step / emergency | Score error at 0 / 10 / 30 Elo per generation | > 10 pts at 0 / 10 / 30 | At 0 (30 Elo) | Generation-9 regret, mean (0 / 10 / 30) |
+|---|---|---|---|---:|---|
+| fine | 0.0025 / 0.0025 | 2.17 / 4.69 / 15.51 | 0.0 / 2.45 / 72.5 % | 0 % | 0.0207 / 0.0141 / 0.0122 |
+| fine | 0.005 / 0.005 | 2.25 / 3.17 / 7.73 | 0.05 / 0.65 / 30.3 % | 0 % | 0.0210 / 0.0117 / 0.0035 |
+| **fine** | **0.005 / 0.0025 (registered)** | **2.18 / 3.15 / 7.71** | **0.05 / 0.55 / 30.2 %** | **0 %** | **0.0207 / 0.0117 / 0.0034** |
+| fine | 0.01 / 0.01 | 2.64 / 4.20 / 7.89 | 0.8 / 6.6 / 25.5 % | 1.05 % | 0.0215 / 0.0124 / 0.0060 |
+| fine | 0.01 / 0.005 | 2.42 / 3.75 / 6.64 | 0.1 / 4.15 / 20.65 % | 2.15 % | 0.0213 / 0.0109 / 0.0036 |
+| fine | 0.02 / 0.01 | 3.00 / 6.61 / 12.66 | 3.4 / 12.0 / 52.95 % | 8.8 % | 0.0215 / 0.0114 / 0.0053 |
+| fine | 0.04 / 0.02 (first attempt) | 5.21 / 10.04 / 18.55 | 10.15 / 36.6 / 82.35 % | 1.35 % | 0.0220 / 0.0193 / 0.0101 |
+| coarse | 0.005 / 0.005 | 6.50 / 6.86 / 10.63 | 16.3 / 14.95 / 41.35 % | 3.85 % | 0.0208 / 0.0124 / 0.0049 |
+| coarse | 0.04 / 0.02 (first attempt) | 8.12 / 8.15 / 12.20 | 27.55 / 25.4 / 44.6 % | 5.85 % | 0.0240 / 0.0130 / 0.0068 |
+
+What the table says:
+
+- **At 0 and 10 Elo per generation of growth,** 0.005 / 0.0025 is the best row. At 30 Elo per generation, 0.01 / 0.005 is better (6.64 points against 7.71).
+- **At 30 Elo per generation, regret approaches the floor** (generation-9 mean 0.0034). That is the case the meter-saturation flag exists for.
+- **The fine grid matters more than the step.** With the same 0.005 / 0.005, the coarse cells give 6.50 points at no growth, against 2.25 for the fine cells.
+
+**Confound, stated now.**
+
+- The handicap acts through real blunders: about 11 % of replies at regret 0.05 lose more than 0.2 of win fraction.
+- The claimed-regret axis is not true regret: 0.0056 claimed against 0.065 true per reply at 0.05.
+- So the curve, the controller's lever and the meter all live on a label that depends on Stockfish's shallow MultiPV lines at this budget. They are internally consistent (same budget, same binary), but a regret value here is not comparable to the production PID's regret or to any other budget.
+- The controller simulation's curve below 0.05 is modelled until stage 1 measures it.
+
+### Reported-only diagnostic: MultiPV 6
+
+**What runs.** After the registered grid, inside stage 1, the same all-Stockfish calibration plays at **MultiPV 6** (5,000 nodes) at regret 0, 0.01, 0.02, 0.05, 0.10 and 0.20. That is 192 games per cell, about 10 GPU-minutes. It goes in its own directory, `run_VS2diag/regret-R`.
+
+**Its checks** are those of a stage-1 cell at MultiPV 6. An INVALID diagnostic cell is logged and is never a stop.
+
+**Its table** (`diagnostic.json`) prints each cell beside the MultiPV-40 cell at the same regret.
+
+**It never feeds the start rule.** It is enforced three ways:
+
+- `calibrate` refuses a fit cell whose sealed MultiPV is not 40;
+- the cell check requires MultiPV 40;
+- the settings check requires `sf_opponent_multipv` 40.
+
+**The flag path accepts it at the pin.** At `4acb64300`, `parser()`, `collect_settings()` and `validate_settings()` (against the pinned binary) accept the calibration collect command at MultiPV 6 for regret 0, 0.01 and 0.2, and at MultiPV 40 for 0.005 and 0.04. Each realises the regret and MultiPV given, with nodes 5,000, the controller off, `no_train_rows` on and one-in 1. The collector's own bound is MultiPV ≥ 2.
+
+### Apparatus for Amendment 1 (new files under new names; not installed)
+
+The first attempt's files stay in the bank unchanged. Their run directories `run_VScal` and `run_VSnext` are not written by Amendment 1: the cells are read only from `run_VScal`.
+
+| New file | Copied from | Changes |
+|---|---|---|
+| `run_VS2.sh` | `run_VS.sh` (`66f0f8d5…`) | stage 1 as above: `old-check` first, the fine cells into `run_VS2cal`, `cal-check`, `calibrate`, the diagnostic into `run_VS2diag`, `cal-verify`, `start`; cells in `run_VS2next`; log prefix `VS2:`, pid file `arms_VS2.pid`, `launch_VS2.out`; checks `check_VS2_ready.sh`'s hash |
+| `check_VS2_ready.sh` | `check_VS_ready.sh` (`0260892c…`) | pins the three new files below; the VF condition is removed; nothing about any other run except "not running" |
+| `launch_scratch_VS2.sh` | `launch_scratch_VS.sh` (`3824949e…`) | controller 0.005 / 1.0 / 0.0025; `vs10_rule2.py` for `ctrl-values` and `start`; `prepare_run_VS2.sh` in messages |
+| `prepare_run_VS2.sh` | `prepare_run_VS.sh` (`65bbce72…`) | `vs10_rule2.py ready`; the record note; the same `run_VS` from the same sources |
+| `vs10_rule2.py` | `vs10_rule.py` (`c2f2127a…`) | the fine grid, `OLD_CELLS`, the corrected checks, the flags, the controller values, the saturation flag, the diagnostic (`diag-plan`, `diag-check`, `diag`), `old-check` |
+
+| File | sha256 |
+|---|---|
+| `run_VS2.sh` | FILL_RUN |
+| `check_VS2_ready.sh` | FILL_CHECK |
+| `launch_scratch_VS2.sh` | FILL_LVS |
+| `prepare_run_VS2.sh` | FILL_P |
+| `vs10_rule2.py` | FILL_R |
+
+**What `check_VS2_ready.sh` requires:**
+
+- the fork has finished: "VA next: finished", `arms_VAnext.pid` not live, `run_VAnext/rule.json` readable;
+- VA60 is sealed: run_VA generation 60's train manifest seals `model_avg`, and the driver hashes the file and re-checks the control cells;
+- this amendment's PR is merged;
+- the pinned files and worktrees are as before, with the new hashes;
+- no STOP_ALL;
+- **no other bank stage alive by `/proc`:** no live `run_*/launcher.pid` except `run_VS` / `run_x_VS_VA`, no live `arms_*.pid` except `arms_VS2.pid`, and no live process running any bank script.
+
+It does **not** require "VF: finished". It has no condition about the depth run either, beyond that run not being alive.
+
+**The waiter condition (for the coordinator).**
+
+1. Wait until the depth run (DEQ) is over by `/proc` alone: its queue wrapper process and `arms_DEQ.pid` are both gone. The wrapper matters because it may retry the driver after a 10-minute sleep, during which `arms_DEQ.pid` is absent.
+2. Then require DEQ's terminal line ("DEQ: finished", or a terminal line the coordinator accepts).
+3. Then this PR merged and the five files installed with the hashes above.
+4. Then start `run_VS2.sh` by absolute path from a wrapper outside the bank. Retry on exit 1, 3 or 8; stop on 0, 9, 12 or 13.
+
+**While DEQ is alive, run no bank script at all, including `check_VS2_ready.sh`.** DEQ's own readiness check counts any live bank-script process, and it would stop DEQ.
+
+**Cost.**
+
+- **Stage 1:** about 25 min of GPU queue. That is 7 fine cells plus 6 diagnostic cells at about 1–1.5 min each (the first attempt's cells took 30–82 s), plus gates.
+- **Stage 2:** as registered.
+
+### Checks run for Amendment 1 (CPU only, ≤ 2 cores, nice 19)
+
+**The diagnosis.**
+
+- `verify_diag.py` was run on the banked outputs (above).
+- `sim_curve.py` was re-run at the pin and is identical.
+- The installed rule's `cal-check` on copies of the seven cells reproduces the logged failures; `vs10_rule2.py old-check` passes all seven.
+
+**At the pin `4acb64300`.**
+
+- The amended loop argument list (132 items, a stand-in start of 0.019) parses and validates.
+- `build_stockfish_controller` builds step cap 0.005, alpha 1.0, emergency 0.0025 (multiplier 0), safety floor .50, floors 192 / 192, tighten gain 1, crash ease off, regret in [0, 1].
+- `check_run_config` on a copy of `run_VA`'s `run_config.json` (three changes) appends one change, and the four changes equal `vs10_rule2.py`'s expectation exactly (`expected_change(0.019)`).
+- The calibration and diagnostic collect commands validate (above).
+
+**Driver dry runs** use stub banks copied from the finished after-extension-3 stub bank. The first attempt's seven cells are faked into `run_VScal` and their digests written into the stub's copy of `vs10_rule2.py`; nothing else in it changes. The real `run_VS2.sh`, `vs10_rule2.py`, `va_next_rule.py` and `anchor_rule.check` run; the collect, loop, prepare and match are stubbed. The stub's per-reply nodes reproduce the first attempt's shape: 2 % one-legal-move replies at 490 nodes and 1.5 % lost positions at 4,400. Every scenario met its registered expectation:
+
+| Scenario | Result |
+|---|---|
+| Everything valid | 7 + 7 cells valid; start 0.019 [0.015, 0.022]; diagnostic tabled; VS51–60 valid; the controller steps 0.002 per generation; METER SATURATED from generation 57; the arm continues to its word (HARM AT ONE DEPTH in the stub) |
+| 6 % one-legal-move replies in every new cell (the first attempt's rule fails these: mean about 4,720) / the same in every VS generation | **valid**, same start |
+| A rank-2 reply in the regret-0 cell | **valid** |
+| Median 4,900 / 30 % of multi-move replies at 4,500 / one reply at 5,600 / one receipt missing (a new cell; and the first two in a VS generation) | each **INVALID, exit 12**, naming the one failing node check |
+| Fallback 0.3 % in the regret-0 cell of the first attempt | **INVALID, exit 12, nothing played** |
+| The first attempt's 0.05 cell edited **and resealed** after pinning | **INVALID, exit 12, nothing played** (pinned digests) |
+| A MultiPV-6 cell sealed where the fit's 0.01 cell belongs | **INVALID, exit 12** (MultiPV and settings) |
+| `calibrate` on that bank | **refused**: "sealed MultiPV 6 is not 40: refused by the fit" |
+| A diagnostic cell with fallback 1 % | logged INVALID (reported); stage 2 runs from the same start |
+| Hand-written `run_VS2cal/calibration.json` | **INVALID, exit 12** |
+| Wrong checkpoint / unregistered `topk` / a cell with no scored game | each **INVALID, exit 12** |
+| Low-end, high-end and noisy curves | the start and flags in the table above |
+| Emergency branch (150 losses) | valid; regret 0.019 → 0.0215 (up 0.0025) |
+| The controller ran emergency 0.02 or 0.01, or alpha 0.5, or stepped 0.04, under a correct seal; a seal of `regret_max_step` 0.04; the settings key at 0.04 | each **INVALID, exit 12** |
+| A slower controller (0.001 per generation) | valid; no saturation flag |
+| VS51 collect 600 s | **STOPPED, exit 13** |
+
+**Code mutants of `vs10_rule2.py`** (applied to the stub copy; each must turn an expectation above into a failure):
+
+- **Detected:**
+  - the first attempt's node rule restored (exit 12 on the 6 %-single scenario);
+  - the pinned-digest check dropped (the edited cell runs to the end);
+  - regret 0 added to the fit (the fit line changes);
+  - the saturation threshold disabled (no flag);
+  - the first attempt's regret-0 rank check restored (exit 12 on a rank-2 reply);
+  - the controller values reverted to 0.04 (every generation INVALID);
+  - all three MultiPV guards dropped (the MultiPV-6 cell is accepted, exit 0);
+  - the fit's refusal alone dropped (`calibrate` then accepts the MultiPV-6 cell).
+- **Not detected, disclosed:** dropping the cell check's MultiPV line together with the fit's refusal. The settings check still refuses the cell (exit 12), so the guard is layered and the behaviour is unchanged.
+
+**Readiness** (`check_VS2_ready.sh` filled as a stub, on a stub bank, with the real VS pin worktree and a faked merge test). It reports **READY**:
+
+- with no VF line;
+- with a "VF: STOPPED" line;
+- with a live `arms_VS2.pid`.
+
+It reports **NOT READY** in each of these cases:
+
+- a live `arms_DEQ.pid`;
+- a live `arms_VS.pid`;
+- a live `run_DEQ/launcher.pid`;
+- a live process running a bank script;
+- no "VA next: finished";
+- VA60 unsealed;
+- the PR unmerged;
+- an edited rule file;
+- an unfilled PR number;
+- STOP_ALL.
+
+**Refusals on the registered bank.** `run_VS2.sh` with a dry-run override set exits 9 ("override set while the bank is the registered bank"), and without the registered `check_VS2_ready.sh` it exits 9 ("not the registered file"). Each refusal comes before any write, and the bank's top-level listing was unchanged.
+
+One dry-run scenario hit the second refusal by accident: the harness was edited while it ran, and that scenario's driver started without its stub-bank override. It refused at its first check; nothing was written, and the bank listing confirms it. The scenario was rerun.
+
+**Bank writes by this amendment:** the new directory `analysis_vs10_stage1_diagnosis_20261211/` only, written by copy and then made read-only. The top-level listing before and after differs by that directory alone. `SHA256SUMS` covers 32 files; the sha256 of `SHA256SUMS` itself is `fa2ec0e678d1bd6fd5a5dc740e4026309cc15270014d48b6ec164dd25751d9b4`.
+
+### Confounds added by Amendment 1
+
+- **The claimed-regret axis is a label, not true regret.** The handicap acts through real blunders (see "The controller values").
+- **A two-session calibration.** The fit joins seven new cells to one cell (0.05) sealed in the first attempt. That cell has the same pin, binary, openings, seed and checkpoint. Box load may differ between sessions, but the budget is node-limited.
+- **The controller dynamics come from a simulation on a modelled curve below 0.05.** If stage 1 measures a different slope, the step is mis-sized in proportion to it.
