@@ -674,8 +674,9 @@ generation-15 set:
   - Each arm's ten generations moved its policy toward its own search's targets and barely toward the other's:
     - on VD's targets, VA gained only 0.037 over VA50, against VD's 0.241;
     - on VA's targets, VD did not improve on VA50 (+0.018).
-  - The two kinds of targets therefore pull the policy in measurably different directions. Their difference is more
-    than a sharpening of the same distribution.
+  - **Hypothesis, not a finding:** the two kinds of targets pull the policy in different directions, more than a
+    sharpening of the same distribution would. **Limit:** each arm's held-out set is its own games, so the two sets
+    differ in positions as well as in targets; this reading cannot separate the two.
   - **On the fixed older set the two averages are level** (−0.004). Both are slightly worse than VA50 there (+0.04).
     This is the same "fits its own current distribution" signature extensions 2 and 3 showed.
   - **Raw nets on the fixed set.** The raw VD60 is worse than the raw VA60 (+0.056, z +3.7). VD's averaging removes
@@ -714,11 +715,22 @@ generation-15 set:
   single-variable candidate; it is not pre-chosen here."
 - **The candidates queued now** are arm VF (more fast moves, [#1899](2026-12-10-rl-scratch-gumbel-arm-vf-more-fast-moves.md))
   and arm VS10 (one game in ten against Stockfish), both from VA50 against VA51–60.
-- The coordinator's decision follows.
+- The coordinator's decision follows. Its intent for the next depth record departs from the pre-stated consequence
+  in one respect, stated there; nothing changes until that record is registered.
 
 ### Coordinator decision
 
-The registered word NOT RESOLVED stands and no strength claim is made for deeper collect. Arms VF (more fast moves) and VS10 (one game in ten against Stockfish) run next as registered, both from VA50 against VA51–60. The depth question gets its own record before any further GPU time: the intent is to carry the 256-sim line forward as the provisional main line (it is the strongest net banked, and the 256-depth reading and the direct match are both outside their error bars) and to settle the 100-depth reading inside that extension with a sample size fixed in advance. That is an operating choice, not a claim that deeper collect is stronger at both depths.
+The registered word NOT RESOLVED stands and no strength claim is made for deeper collect. By the registered
+consequence the 100-sim recipe stays. Arms VF (more fast moves) and VS10 (one game in ten against Stockfish) run next
+as registered, both from VA50 against VA51–60.
+
+The depth question gets its own record before any further GPU time. The coordinator's intent for that record
+**departs from "the 100-sim recipe stays" in one respect**: it would carry the 256-sim line forward beside the
+control instead of dropping it. The grounds are that VD60 has the higher score on both rungs, and is ahead of VA60
+outside error bars at 256 sims, where the Stockfish reading and the 256-sim direct match agree; at 100 sims neither
+reading is outside its error bars. That record will fix in advance the 100-sim sample size and an equal-GPU-hour
+comparison, because the cost-adjusted advantage at 256 sims depends on the cost measure. Nothing changes until it is
+registered. This is an operating intent, not a claim that deeper collect is stronger at both depths.
 
 ### Confounds and limits (readout)
 
