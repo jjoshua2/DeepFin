@@ -111,3 +111,65 @@ def test_every_arena_gets_the_run_pause_file_and_the_driver_markers(
     for cmd in cmds:
         markers = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--pause-marker"]
         assert markers == [str(tmp_path / "PAUSE"), str(window)]
+
+
+def test_resume_checks_policy_entropy_after_the_interrupted_generation_trains(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    # Use the real driver, stage boundaries and tripwire table, with small
+    # manifests in place of a chess engine and trainer.
+    def seal(g: int, stage: str, data: dict[str, Any]) -> None:
+        d = tmp_path / f"gen_{g:04d}" / stage
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "manifest.json").write_text(json.dumps(data))
+
+    seal(0, "", {})
+    for g in (1, 2):
+        seal(g, "collect", {"stats": {}})
+    seal(1, "train", {"summary": {"heldout_after": {"policy_entropy": 1.5}}})
+    trained: list[int] = []
+
+    def train(_a: argparse.Namespace, _run: Path, g: int) -> None:
+        trained.append(g)
+        seal(g, "train", {"summary": {"heldout_after": {"policy_entropy": 0.25}}})
+
+    monkeypatch.setattr(simple_rl_loop, "verify_stage", lambda *_a, **_kw: None)
+    monkeypatch.setattr(simple_rl_loop, "do_train", train)
+    argv = ["run", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path),
+            "--generations", "2", "--no-eval", "--tripwire", "--min-policy-entropy", "1"]
+    assert simple_rl_loop.main(argv) == simple_rl_loop.EXIT_TRIPWIRE
+    assert trained == [2]
+    assert "gen 2: policy_entropy=0.2500" in capsys.readouterr().err
+    # Rechecking a finished run must still catch the breach before extending it.
+    assert simple_rl_loop.main([*argv, "--generations", "3"]) == simple_rl_loop.EXIT_TRIPWIRE
+    assert trained == [2]
+    assert not (tmp_path / "gen_0003").exists()
+    # A shorter request ends at generation 1, regardless of later manifests.
+    assert simple_rl_loop.main([*argv, "--generations", "1"]) == 0
+
+
+@pytest.mark.parametrize(("column", "limit", "value"), [
+    ("policy_entropy", "min_policy_entropy", float("inf")),
+    ("draw_rate", "max_draw_rate", float("-inf")),
+])
+def test_nonfinite_readings_do_not_pass_a_tripwire(column: str, limit: str, value: float) -> None:
+    breaches = ev.check_tripwires([{"generation": 1, column: value}], {limit: 0.5})
+    assert len(breaches) == 1
+    assert "unavailable" in breaches[0]
+
+
+def test_rechecking_sealed_evaluation_uses_requested_generation(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(simple_rl_loop, "verify_before", lambda *_a, **_kw: None)
+    for g, rate in [(1, 0.95), (2, 0.1)]:
+        for stage, data in [("collect", {"stats": {"draw_rate": rate}}), ("eval", {})]:
+            d = tmp_path / f"gen_{g:04d}" / stage
+            d.mkdir(parents=True)
+            (d / "manifest.json").write_text(json.dumps(data))
+    argv = ["evaluate", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path),
+            "--eval-opening-plies", "16", "--tripwire", "--max-draw-rate", "0.9"]
+    assert simple_rl_loop.main([*argv, "--generation", "1"]) == simple_rl_loop.EXIT_TRIPWIRE
+    assert simple_rl_loop.main([*argv, "--generation", "2"]) == 0
+    # Missing data cannot pass using an earlier generation's healthy row.
+    (tmp_path / "gen_0003" / "eval").mkdir(parents=True)
+    (tmp_path / "gen_0003" / "eval" / "manifest.json").write_text("{}")
+    assert simple_rl_loop.main([*argv, "--generation", "3"]) == 2

@@ -184,12 +184,12 @@ TRIPWIRE_FIELDS: dict[str, tuple[str, str]] = {
 }
 
 
-def tripwire_table(run_dir: Path) -> list[dict[str, Any]]:
+def tripwire_table(run_dir: Path, *, through: int | None = None) -> list[dict[str, Any]]:
     """One row per generation with a finished collect (and train, if done)."""
     rows = []
     for gen_dir in sorted(Path(run_dir).glob("gen_[0-9][0-9][0-9][0-9]")):
         g = int(gen_dir.name.split("_")[1])
-        if g == 0:
+        if g == 0 or (through is not None and g > through):
             continue
         collect = read_manifest(gen_dir / "collect")
         if collect is None:
@@ -226,7 +226,7 @@ def check_tripwires(rows: list[dict[str, Any]], thresholds: dict[str, float | No
     for name, limit in armed.items():
         column, kind = TRIPWIRE_FIELDS[name]
         value = row.get(column)
-        if value is None or (isinstance(value, float) and math.isnan(value)):
+        if value is None or not math.isfinite(value):
             breaches.append(f"gen {row['generation']}: {column} unavailable for --{name.replace('_', '-')}")
             continue
         if (kind == "min" and value < limit) or (kind == "max" and value > limit):

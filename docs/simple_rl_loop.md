@@ -237,8 +237,12 @@ A weak or random net at low sims can hit that; pass `--eval-no-syzygy` or a high
 `--eval-max-plies` for such runs.
 The tripwire table (policy entropy, target entropy, prior entropy, KL, draw and
 decisive rate, repeat rates) prints after every generation. `--tripwire` exits 3
-when the newest generation crosses an armed threshold; with no threshold flag it
-refuses to run rather than pass.
+when an armed threshold is crossed or its measurement is missing or nonfinite.
+On resume, the driver checks the latest trained generation in the requested
+range before advancing. An interrupted generation gets its own check after its
+remaining stages finish. A standalone `evaluate` checks the selected generation,
+including when its results are already sealed. With no threshold flag the check
+exits 2.
 
 ## Defaults and why
 
