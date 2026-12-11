@@ -287,11 +287,98 @@ into run_VA; the lean copy holds exactly what the loop reads (`prepare_run_VG.sh
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; not installed; none launched)
 
-@@APPARATUS@@
+| New file | Copied from | sha256 |
+|---|---|---|
+| `run_VG.sh` | `run_VFE.sh` (#1919's FIX round, `eaecc38b…`) | `da97eb7a3be665c08ea15fb4962a72a6322e879ef36088effa17a29114c8236a` |
+| `check_VG_ready.sh` (`REC_PR=1921`) | `check_VFE_ready.sh` (`2e84d68c…`) | `ed3fb90854ad5ce6b7370ae1af21740dc5abc78b051f58686c9fcecbabd67339` |
+| `va_vg_rule.py` | new; imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `5d252df848bb7c522d21ae039cf5f759d15dd45be07599858fba9eb6ebd0c576` |
+| `launch_scratch_VG.sh` | `launch_scratch_VS.sh` (`3824949e…`) | `8c59c90f088517debde18d7cf5a28e13fad4812454a9e6643a44cb6ae500353f` |
+| `prepare_run_VG.sh` | `prepare_run_VFE.sh` (lean, `56d0849d…`) | `3bb5e17b9c4705b161fb12cb57110a45b21f2842b0a575fa386d3bed66e40dfb` |
+
+- **`launch_scratch_VG.sh`**: VS's launcher with one arm added. ARM=VG is VA's settings exactly at VS's pin and
+  worktree (read-only use), plus `RESIGN_FLAGS` (the five resign flags above), passed after the collect flags on
+  the loop's command line; every other arm expands to its original command. The loop refuses unless `run_VG` was built
+  by the prepare script, the collect shape is VA's (SIMS 100, FAST_SIMS 16, FULL_PROB 0.25, 6 processes, 3,840 games),
+  the resign flags are exactly the registered string, no Stockfish flag is set and the pin is VS's.
+- **`prepare_run_VG.sh`**: VFE's lean prepare script with the destination `run_VG`. Its header records that the
+  read list (established at VA's pin) was re-checked at `4acb64300` by code diff: `learn.py` and `lineage.py` are
+  byte-identical between the pins, and `collect.py`'s readers of earlier generations are unchanged apart from an
+  empty-rows guard and the resign stats (which read only the current generation).
+- **`run_VG.sh`**: VFE's gate, retry, cell runner, cell check, re-check and resume units, plus the VG validity block,
+  the VA60 cell plan (reuse the fork's and the depth run's, play the rest), the interim, the rule and the report. No
+  projection, no control selection, no direct match.
+- **`va_vg_rule.py`**: the words, the saving, the consequence, the power table, the resign / length / conversion /
+  value-loss readings.
+- The readiness check also pins these unchanged files: `va_next_rule.py` `d9f4ac07…`, `deq_rule.py` `901268c3…`,
+  `ladder2_rule.py` `50f62394…`, `anchor_rule.py` `e0eb86a7…`, `openings_ladder3/ladder3_2400.jsonl` `88f57a51…`.
+- The driver checks the readiness check's sha256 at its start; the driver's own sha256 is recorded here.
+- **The bank replay** (`resign_replay.py.txt` in the source directory) ran as
+  `python -I resign_replay.py <BANK> <OPENINGS> <OUT>` (the lint venv: numpy, zarr, python-chess; CPU, 2 cores,
+  67 s). sha256: script `1258b659a92721ffa75ece3a5f08b0977b82dc4a345c5d6b7e002a987d864782`, output
+  `resign_replay.json` `5751bd713858ac11a6a8a84dc87cb8d2b606c67746a37e4606780d7dcc4d418f` (two runs, identical).
 
 ## Dry runs (CPU only, ≤ 2 cores, nice 19; stub banks; the real driver and rule file)
 
-@@DRYRUNS@@
+**What was real and what was stubbed.**
+
+- **Real:** `run_VG.sh` (filled), `va_vg_rule.py`, `va_next_rule.py`, `deq_rule.py`, `anchor_rule.check`; the real
+  ladder2 and ladder3 openings files; VA 51–60's real rows, plies and collect seconds (so VA's registered costs are the
+  real ones, sum 79.9 min).
+- **Stubbed:** the VG loop (fake generations: collect settings = VA's same generation + the resign keys + the
+  Stockfish keys off; `stats.json` with a resign record; 3,840-game `games.jsonl` with resigned, played-out and
+  untriggered games; train manifests, loop matches, timeline); the prepare script (a plain copy); the matches (seeded
+  win / loss games from fixed probabilities); readiness; the depth run's cells (same fake match, ladder3 sha).
+- Base bank: VFE's stub base (arm VF's finished stub bank + VA 61–67 seals + the depth run's cells, including VA60
+  chunks 8–15), with synthetic VA 51–60 `games.jsonl` (40 games each, the length report only).
+
+| Scenario | Result |
+|---|---|
+| Everything in place (VG plies 75, resigned share 0.6, 2 wrong per generation) | validity ok at every generation; interim CONTINUE; VA60's chunks reused (none played); VG60's 32 cells played; 96 cells re-checked before the rule and again before the report; **NO HARM** (+29.2 / +21.4, stub fixtures); **saving 13.5 %** (69.1 vs 79.9 min; simulations 17.9 %); **consequence ON**; pooled false resign 20 / 2,560, Wilson [0.0051, 0.0120]; rows VG / VA 0.819; every reported line printed; exit 0 |
+| The depth run's VA60 cells absent | this driver plays VA60's chunks 8–15 (never 0–7); decides; exit 0 |
+| VG60 far below at 256 / below at 256 only (UB < 0 at one depth) | **HARM**, consequence OFF |
+| VG60 level at both (LB −21 / −23) / LB −18.1 at 100 and +4.1 at 256 | **NOT RESOLVED**, OFF (both) |
+| VG plies 84 (saving 6.1 %) with NO HARM | **consequence OFF** |
+| VG55 far below VA55 | **KILLED**, generations 56–60 not run, consequence OFF |
+| VG60 at 0.85 on e2050 | read on the fallback e2200; VG60 and VA60 play its 16 chunks |
+| 25 wrong of 256 played-out per generation | **FALSE-RESIGN CAVEAT** printed; word unchanged |
+| Resign flag accepted then ignored (settings say −0.9, no resign record, no resigned game) | **INVALID, exit 12** at VG51 |
+| Resigned share 0.2 / played-out share 0.3 / a resigned game scored a win for the resigner / the record's count off by one | each **INVALID, exit 12** at VG51, naming its check |
+| The collect ran threshold −0.8 / `sf_opponent_one_in` 10 / a non-registered key differing from VA's at VG53 / a further `run_config.json` change at VG53 / VA's pin | each **INVALID, exit 12** (the VG53 cases after "VG gen 52: ok") |
+| A depth-run VA60 cell with a wrong recorded net sha | **INVALID, exit 12**, before the interim |
+| Loop failure at VG53, then a rerun | exit 1, then exit 0 from the sealed generations (NO HARM, same readings) |
+| STOP_ALL | exit 0 before anything runs |
+
+**Mutants, all caught** (each turns its scenario's expectation into a failure; 22 in total):
+
+- **rule (13):** HARM only at both depths; the NO HARM margin −20; NO HARM at either depth; the saving bar 5 %; the
+  consequence ignoring the saving; simulations as 100 × rows only; RATE 33,100 or c0 2.20 in the rule but not the
+  record (the base scenario's exact saving line); every cell checked against ladder2's sha; the depth run's VA60
+  cells not reused; the kill threshold disabled; the band test over 800 pairs; the pooled false-resign interval over
+  triggered instead of played-out games.
+- **driver (9):** the cell re-check removed (the wrong-sha cell is read, exit 0); the resign-record checks removed
+  (the ignored flag passes); each single check removed against its own scenario: resigned share, loss scoring, counts,
+  played-out share, Stockfish keys off, other keys equal to VA's, `run_config.json` changes.
+
+**The real prepare script** on a synthetic run_VA (generations 0–50, manifests sealing `sha256_tree` digests):
+`CHECK_SOURCE_ONLY=1` passes (319 outputs); the copy checks 205 outputs and lists 163 omitted ones; generation 30
+keeps manifests, metrics, `presented.npz` and meta files only; generation 1 keeps `model.pt` and 46 `model_avg.pt`;
+an existing destination is refused; a source `games.jsonl` edited after sealing is refused (the copy kept as
+`run_VG.partial`).
+
+**The launcher** (a copy pointed at a stub bank, stopped right after its refusals; nothing started): ARM=VG refuses
+without `run_VG`; with it, passes at VS's pin and worktree with GAMES 3840, FULL_PROB 0.25 and exactly
+` --resign-threshold -0.9 --resign-consecutive 1 --resign-min-ply 0 --resign-playthrough 0.1 --resign-false-max 0.05`
+on the command line; GAMES changed or an extra resign flag is refused. ARM=VA and ARM=VS refuse as before.
+
+**The real readiness check** (filled, on a stub bank with the real pinned files, faked merge test), 22 cases, each as
+expected: READY at baseline, with its own `arms_VG.pid` or `run_VG/launcher.pid` live, and at the end; NOT READY,
+naming the cause, for a live `arms_DEQ.pid`, `arms_VFE.pid`, `run_VA/launcher.pid` or `run_VFE/launcher.pid`, a live
+bank script, VA60 unsealed, each of six edited pinned files, no `run_VAnext/rule.json`, a missing VA57 `stats.json`
+or `games.jsonl`, the PR unmerged, an unfilled PR number, STOP_ALL.
+
+**Not dry-run:** a real loop at `4acb64300` resuming from a lean copy (the read set was checked by code diff; if
+the loop needed an omitted file, VG51 fails with exit 1, retryable, and the file is still in run_VA); the real
+prepare script against the real bank (it would write into the bank while the depth run is live).
 
 ## Confounds and limits
 
