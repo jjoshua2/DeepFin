@@ -259,6 +259,13 @@ approximation; the same true difference at both depths, depths independent.
     simulations per second / 35,500**. The raw mean is printed beside it.
   - **Successful attempts only.** A failed attempt's minutes never enter c0(VR) or the realised cost check; the report
     lists them as "failed attempts excluded" (#1919's rule: "a failed attempt's time never enters any cost sum").
+  - **A known under-count, for the reader (the delta review of `ad4100470`, finding 1; no re-stamp).** If a
+    generation's collect sealed inside a failed attempt, the rerun's successful attempt is training only, yet the
+    whole collect's active minutes are still subtracted. That generation's non-collect minutes can then read low or
+    negative and move the reported control earlier. **Reading rule:** when "failed attempts excluded" names a
+    generation, read its `noncollect_raw_per_gen` in `run_VRnext/control.json`; if it is low or negative, take c0(VR)
+    over the generations without a failed attempt instead. This becomes the rule if the rule file is ever re-stamped.
+    The reading is reported only; no word depends on it.
   - **Deviation from #1919, stated.** #1919 could hold c0 at VA's 1.95 because VFE's rows and updates equalled VA's.
     VR's updates equal VA's but each does about 4× the row-work, so a fixed c0 would price VR's train at VA's.
     Re-measuring c0 for VR keeps #1919's simulation count for the collect and prices the train as realised.
