@@ -1759,17 +1759,23 @@ The meter orders the VA line VA50 < VA60 < VA67, as the outside ladder does.
 - Decisive share is 84–90 % everywhere.
 - These are readings only.
 
-**Resolution as an in-loop progress signal** (the owner's "independent progress meter" question). This comes from the ten played cells' per-game variance: the per-game score SD is 0.4535, with draws as half points.
+**Resolution as an in-loop progress signal** (the owner's "independent progress meter" question).
 
-At the arm's 384 Stockfish games per generation, a reading at a fixed regret near score .50 has **SE 0.023 in score, about 16.1 Elo per generation.** In practice:
-- **Two single generations:** a difference has SE 22.7, so it shows at LB95 > 0 only above about +45 Elo. A +35 step between two single generations does not show.
-- **Two nets that each stay fixed:** a +35 step shows if each net is read over at least 2 generations' games (4 generations in all).
-- **A steady gain** shows at LB95 > 0 on an OLS trend:
-  - after 10 generations at +3.9 Elo per generation (+35 over generations 51–60);
-  - after 10 generations at VA's upper outside rate (+37 per ten generations);
-  - only after 15 generations at VA's lower outside rate (+19 per ten).
-- **These are the best case.** The arm runs the controller, which holds the score near .50 by moving the regret. The in-loop meter therefore reads progress through the regret trajectory and the curve's slope, not through a fixed-regret score.
-- **The registered controller simulation** put that reading's resolution at about +50–60 Elo over ten generations at 2σ.
-- **The slope differs from what the simulation assumed.** VA50's pooled curve between regret 0.10 and 0.20 is about 1,200 Elo per unit of regret; the simulation assumed 950. Stage 1 measures the curve on seven cells before the arm starts.
+**The arm reads the meter through its controller, so the fixed-regret numbers below are a best case.** The controller holds the score near .50 by moving the regret, so the in-loop meter reads progress through the regret trajectory and the curve's slope, not through a fixed-regret score. The applicable figure is the registered controller simulation's: about +50–60 Elo over ten generations at 2σ. Also, in the loop the net trains on its own ruler's games (the HARM hypothesis and "What the stage cannot show"). Nothing measured here covers that case.
+
+**Every threshold below is in METER Elo.** The conversion from meter Elo to outside Elo is unknown. This stage read 0.95 of the outside 100-sim step and 0.41 of the 256-sim step. A gain of +37 outside (256 sims) per ten generations would be about +15 on the meter at 0.41. That is below every threshold in this paragraph: an OLS trend over ten generations has power 0.13 for it, and needs about 23 generations for 0.8.
+
+**The best case, from the sealed cells.**
+- **Per-generation SE.** The ten played cells' per-game score SD is 0.4535 (draws as half points). At the arm's 384 Stockfish games per generation, a reading at a fixed regret near score .50 has SE 0.023 in score, about **16.1 meter Elo per generation**.
+- **Two single generations.** A difference has SE 22.7, so LB95 > 0 needs an observed difference above about +45. A true +35 step between two single generations shows with power 0.34.
+- **Two nets that each stay fixed,** each read over k generations' games, with a true +35 step between them: power 0.59 at k = 2 and 0.87 at k = 4 (8 generations in all).
+- **A steady gain.** The estimator is an OLS trend over the per-generation readings, and the test is LB95 > 0 on the cumulative gain.
+  - The generation counts where that LB95 is first expected to clear zero have only about even odds: power 0.59 at 10 generations for +3.9 per generation (+35 over 51–60), 0.55 at 10 for +3.7, 0.51 at 15 for +1.9.
+  - **For power 0.8:** about **12 generations at +3.9** meter Elo per generation, **13 at +3.7** and **19 at +1.9**.
+
+**The curve's slope.** VA50's pooled curve between regret 0.10 and 0.20 is **1,199 meter Elo per unit of regret [905, 1,492]**, an interval that contains the simulation's 950.
+- All four nets together give **1,313 (SE 101) [1,115, 1,511]** (inverse-variance weighted; the four slopes are mutually consistent, Q = 2.14, p = 0.71). That interval excludes 950.
+- **The two readings are not independent of the simulation's input.** The 950 fit used Amendment 1's 0.10 and 0.20 cells, and those two cells are now pooled into VA50.
+- Stage 1 measures the curve on seven cells before the arm starts.
 
 **Disk.** The stage wrote ten cells, 655 MB, under `run_VS3meter/`. The banked analysis directory is about 37 kB.
