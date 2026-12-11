@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +14,8 @@ from chess_anti_engine.model.transformer import ChessNet
 from chess_anti_engine.moves import FULL_TO_COMPACT_POLICY, move_to_index
 from chess_anti_engine.uci.model_loader import load_model_from_checkpoint, model_config_from_arch
 from tests.simple_rl_helpers import S256X8, S256X8_PARAMS
+
+_TWO_PASS_ORDER = (0, 1, 2, 3, 4, 3, 4, 5, 6, 7)
 
 
 def test_s256x8_checkpoint_and_eager_forwards(tmp_path: Path) -> None:
@@ -71,9 +74,8 @@ def test_s256x8_checkpoint_and_eager_forwards(tmp_path: Path) -> None:
             torch.testing.assert_close(legal["policy_own"], two_pass["policy_own"][legal_rows, compact])
             torch.testing.assert_close(legal["wdl"], two_pass["wdl"], rtol=0, atol=0)
 
-    order = (0, 1, 2, 3, 4, 3, 4, 5, 6, 7)
     assert [(kind, idx) for kind, idx, _ in trace] == [
-        (kind, idx) for idx in order for kind in ("smolgen", "block")
+        (kind, idx) for idx in _TWO_PASS_ORDER for kind in ("smolgen", "block")
     ]
     for bias_call, block_call in zip(trace[::2], trace[1::2], strict=True):
         assert bias_call[2] is block_call[2]
@@ -91,6 +93,55 @@ def _small_config() -> ModelConfig:
     )
 
 
+def _backward(model: nn.Module, x: torch.Tensor, *, middle_block_passes: int = 1) -> dict[str, torch.Tensor]:
+    outputs = model(x, middle_block_passes=middle_block_passes)
+    loss = outputs["policy_own"].square().mean() + outputs["wdl"].square().mean()
+    loss.backward()
+    return outputs
+
+
+def test_shared_gradients_sum_untied_executions() -> None:
+    torch.manual_seed(1924)
+    shared = cast(ChessNet, build_model(_small_config())).eval()
+    assert shared.layer_smolgens is not None
+    # Use the ordinary traversal to unroll the ten executions. Copy initialized
+    # modules to retain the eight-block DeepNorm scaling and untie each use.
+    unrolled = deepcopy(shared)
+    unrolled.blocks = nn.ModuleList(deepcopy(shared.blocks[idx]) for idx in _TWO_PASS_ORDER)
+    unrolled.layer_smolgens = nn.ModuleList(deepcopy(shared.layer_smolgens[idx]) for idx in _TWO_PASS_ORDER)
+    unrolled.width_adapters = nn.ModuleList(nn.Identity() for _ in _TWO_PASS_ORDER[:-1])
+
+    x = torch.randn(2, shared.cfg.in_planes, 8, 8)
+    expected = _backward(unrolled, x)
+    actual = _backward(shared, x, middle_block_passes=2)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    # Group by parameter identity so the Smolgen generator shared across all
+    # layers receives all ten gradients, while other repeated weights get two.
+    contributions: dict[nn.Parameter, list[torch.Tensor]] = {}
+    for idx, block, smolgen in zip(_TWO_PASS_ORDER, unrolled.blocks, unrolled.layer_smolgens, strict=True):
+        for original, untied in ((shared.blocks[idx], block), (shared.layer_smolgens[idx], smolgen)):
+            for name, param in original.named_parameters():
+                grad = untied.get_parameter(name).grad
+                assert grad is not None, (idx, name)
+                contributions.setdefault(param, []).append(grad)
+
+    generator = shared.layer_smolgens[0].get_parameter("gen_weight.weight")
+    assert len(contributions[generator]) == len(_TWO_PASS_ORDER)
+    names = {param: name for name, param in shared.named_parameters()}
+    for param, grads in contributions.items():
+        assert param.grad is not None, names[param]
+        torch.testing.assert_close(
+            param.grad, torch.stack(grads).sum(dim=0), rtol=1e-5, atol=1e-7,
+            msg=lambda message, name=names[param]: f"{name}\n{message}",
+        )
+    for idx in (3, 4):
+        for param in (shared.blocks[idx].get_parameter("out_proj.weight"),
+                      shared.layer_smolgens[idx].get_parameter("dense1.weight")):
+            assert len(contributions[param]) == 2
+            assert all(bool(grad.count_nonzero()) for grad in contributions[param])
+
+
 def test_two_pass_gradient_checkpointing() -> None:
     torch.manual_seed(1924)
     cfg = _small_config()
@@ -101,9 +152,7 @@ def test_two_pass_gradient_checkpointing() -> None:
 
     def run(model: nn.Module) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         x = inputs.detach().requires_grad_()
-        outputs = model(x, middle_block_passes=2)
-        loss = outputs["policy_own"].square().mean() + outputs["wdl"].square().mean()
-        loss.backward()
+        outputs = _backward(model, x, middle_block_passes=2)
         assert x.grad is not None
         grads = {name: p.grad for name, p in model.named_parameters() if p.grad is not None}
         return outputs, {**grads, "input": x.grad}

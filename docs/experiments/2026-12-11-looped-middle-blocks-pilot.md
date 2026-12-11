@@ -25,7 +25,9 @@ The pass count lives on the call, so both passes load the same architecture meta
 
 The scratch-run initializer (`scripts.simple_rl_loop.init_run`) wrote a seeded `s256x8` checkpoint at draft head `8a08012f58df2ae3abfa0e0a06b3eca1bdd60b53`. Loading that same checkpoint through `load_model_from_checkpoint`, both default and explicit one-pass calls matched all 20 forward tensors and 271 parameter gradient tensors bit for bit on two encoded boards. This included dense, legal-count, legal-row, and inference-only outputs. The state keys and the unique parameter count of 16,001,237 matched.
 
-`python -m pytest tests/test_looped_middle_blocks.py` checks the original block and Smolgen execution order, finite values and gradients, gradient-checkpointing parity, agreement between dense and legal outputs, and refusal to capture a two-pass call after compiling a one-pass call. The checks used Python 3.13.15 and PyTorch 2.14.0+cpu. Production checkpoints, physical CUDA graph capture, and playing strength remain unverified.
+`python -m pytest tests/test_looped_middle_blocks.py` checks block and Smolgen execution order, finite outputs and gradients, gradient-checkpointing parity, agreement between dense and legal outputs, and refusal to capture a two-pass call after compiling a one-pass call. An untied ten-execution reference with the same DeepNorm constants and dropout disabled checks the forward outputs and that each shared block and Smolgen gradient equals the sum of its untied contributions. Detaching the weights of a repeated block or Smolgen on its second execution triggered the gradient check while preserving the outputs.
+
+The checks used Python 3.13.15 and PyTorch 2.14.0+cpu. Production checkpoints, physical CUDA graph capture, and playing strength remain unverified.
 
 ## Staged training and search
 
