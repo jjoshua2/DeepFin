@@ -31,6 +31,7 @@ from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.model import ModelConfig, build_model
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.multi_gpu_pucv_pool import (
+    ALL_DEVICES_FAILED,
     DEVICE_DROPPED_NOTE,
     MultiGpuPucvConfig,
     MultiGpuPucvPool,
@@ -699,7 +700,27 @@ def _degraded_lines(out: _Out) -> list[str]:
 
 _UNSEARCHED = ("search error", "bestmove_fallback_used", "deadline watchdog", "UNSEARCHED")
 
+# The engine tests below that assert NO unsearched answer in the whole
+# transcript take `roomy_finish`. With the production finish slack
+# (`engine._MOVETIME_FINISH_SLACK_MS`, 20 ms) a movetime search ends about
+# 90-150 ms before the deadline watchdog's last moment (movetime - 8 ms), so a
+# loaded runner that deschedules the search thread for ~200 ms in its final
+# chunk makes the watchdog answer at the last moment ("deadline watchdog"): in
+# time, with the search's PV head, but counted as a fallback -- and the test
+# failed on load, not on the device fault it is about (CI, a 2-vCPU serial
+# suite; reproduced with one injected 200 ms search-thread stall). 400 ms keeps
+# the property strict: a device fault that holds the search past its deadline
+# (a hang is >= the 0.4 s stall floor these tests set, or never released)
+# still reaches the watchdog, and an unsearched answer still fails.
+_ROOMY_FINISH_SLACK_MS = 400.0
 
+
+@pytest.fixture
+def roomy_finish(monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "_MOVETIME_FINISH_SLACK_MS", _ROOMY_FINISH_SLACK_MS)
+
+
+@pytest.mark.usefixtures("roomy_finish")
 def test_engine_device_raising_mid_search_keeps_playing_on_the_rest(out) -> None:
     bad = _Faulty(_evaluator(), mode="raise", after=3)
     engine, worker = _engine_with_pool([_evaluator(), bad, _evaluator()])
@@ -717,10 +738,34 @@ def test_engine_device_raising_mid_search_keeps_playing_on_the_rest(out) -> None
         # Subsequent moves: searched on the survivors, no second announcement.
         move2, _ = _searched_go(engine, out, "e2e4 e7e5", 800, 2)
         assert _legal_after("e2e4 e7e5", move2)
-        assert not any(marker in out.text() for marker in _UNSEARCHED)
+        assert not any(marker in out.text() for marker in _UNSEARCHED), out.text()
         assert len(_degraded_lines(out)) == 1
         assert worker.failed_pool_devices() == ("cpu:1",)
     finally:
+        engine.close()
+        worker.close()
+
+
+def test_engine_every_device_hung_from_the_start_plays_the_counted_fallback(out) -> None:
+    """A clocked go where every pool device hangs on its first call: nothing
+    reaches the root, so the move is the engine's root-policy fallback, counted
+    in `bestmove_fallback_used` -- not the first child of a zero-visit root
+    (#1911 review finding 3)."""
+    hung = [_Faulty(_evaluator(), mode="hang", after=0) for _ in range(2)]
+    engine, worker = _engine_with_pool(list(hung))
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(parse_command("go wtime 30000 btime 30000"))
+        got = out.wait_bestmoves(1, timeout=30)
+        assert len(got) == 1, out.text()
+        assert _legal_after("e2e4", got[0])
+        text = out.text()
+        assert "bestmove_fallback_used=1" in text, text
+        assert f"source=root_policy move={got[0]}" in text, text
+        assert "0 visits" not in text, text
+    finally:
+        for device in hung:
+            device.release.set()
         engine.close()
         worker.close()
 
@@ -743,6 +788,7 @@ def test_engine_every_device_failing_still_answers(out) -> None:
         worker.close()
 
 
+@pytest.mark.usefixtures("roomy_finish")
 def test_engine_hung_device_answers_by_the_deadline_and_recovers(out, monkeypatch) -> None:
     monkeypatch.setattr(pool_module, "_STALL_FLOOR_S", 0.4)
     stuck = _Faulty(_evaluator(), mode="hang", after=2)
@@ -757,7 +803,7 @@ def test_engine_hung_device_answers_by_the_deadline_and_recovers(out, monkeypatc
         # The search was not parked: the next go is searched on the survivor.
         move2, _ = _searched_go(engine, out, "g1f3 g8f6", 800, 2)
         assert _legal_after("g1f3 g8f6", move2)
-        assert not any(marker in out.text() for marker in _UNSEARCHED)
+        assert not any(marker in out.text() for marker in _UNSEARCHED), out.text()
     finally:
         stuck.release.set()
         engine.close()
@@ -790,6 +836,7 @@ def test_engine_short_move_on_a_hung_device_does_not_park_the_next_one(out) -> N
         worker.close()
 
 
+@pytest.mark.usefixtures("roomy_finish")
 def test_engine_primary_failure_moves_root_evals_to_the_pool(out) -> None:
     """devices[0] dying takes the primary (root-eval) evaluator with it; the
     root prior then comes from a surviving pool device, announced once."""
@@ -845,6 +892,161 @@ def _run(pool: MultiGpuPucvPool, sims: int) -> tuple[int, MCTSTree]:
                     stop_event=threading.Event())
     _assert_no_vloss(tree)
     return done, tree
+
+
+class _SlowOnSignal:
+    """A HEALTHY device that, once ``arm`` is set, blocks its next submission
+    until ``release`` is set (a descheduled process on a loaded host), with
+    ``entered`` set while it is inside that call. Blocked, not slept: the stop
+    threshold's verdict forgives up to `_MAX_FORGIVEN_S` of watcher lateness,
+    so on a contended runner a fixed sleep could end before the abandonment
+    (#1911 re-check A2). The test sets ``release`` in its ``finally``."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.arm = threading.Event()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self._lock = threading.Lock()
+        self._used = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def evaluate_inplace_async(self, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            slow = self.arm.is_set() and not self._used
+            self._used = self._used or slow
+        if slow:
+            self.entered.set()
+            self.release.wait(120)
+        return self._inner.evaluate_inplace_async(*args, **kwargs)
+
+
+def _stop_inside_the_slow_call(pool: MultiGpuPucvPool, survivor: _SlowOnSignal,
+                               stop: threading.Event, dropped: tuple[str, ...]) -> threading.Thread:
+    """Arm the survivor's slow call once ``dropped`` are out, and set ``stop``
+    while it is inside that call: the stop threshold then abandons it."""
+
+    def drive() -> None:
+        deadline = time.monotonic() + 30
+        while pool.failed_devices() != dropped and time.monotonic() < deadline:
+            time.sleep(0.01)
+        survivor.arm.set()
+        survivor.entered.wait(30)
+        stop.set()
+
+    thread = threading.Thread(target=drive)
+    thread.start()
+    return thread
+
+
+@pytest.mark.parametrize("first_fault", ["raise", "hang"])
+def test_the_last_device_slow_at_the_stop_keeps_the_searched_tree(monkeypatch, first_fault) -> None:
+    """One device is lost mid-search -- it RAISES (degraded normally), or it
+    HANGS (dropped at the mid-search patience) -- then the survivor, the last
+    live device, is slow over one call while the job is stopped, and is
+    abandoned at the stop threshold. The run returns the results the tree
+    holds. Before: it raised (the already-handled error, or `every device has
+    failed`), the search raised, and the engine played an unsearched fallback.
+
+    Deterministic on a loaded runner: the survivor's slow call blocks until
+    the test releases it, so only the stop threshold can end it; only the
+    hang variant lowers the mid-search patience, to 2 s, which no healthy CPU
+    call reaches. The budget is 50 000 sims, not 1 000 000: `run` reserves
+    tree headroom for it in one GIL-holding C call before any device starts
+    (~12 s quiet, ~28 s contended at 1 000 000), which ate the driver's 30 s
+    window (#1911 re-check A1); 50 000 cannot drain before the stop."""
+    if first_fault == "hang":
+        monkeypatch.setattr(pool_module, "_STALL_FLOOR_S", 2.0)
+    first = _Faulty(_evaluator(), mode=first_fault, after=2)
+    survivor = _SlowOnSignal(_evaluator())
+    pool = MultiGpuPucvPool(
+        MultiGpuPucvConfig(n_gpus=2, gather=8, device_labels=("cpu:0", "cpu:1")),
+        evaluators=[survivor, first],
+    )
+    stop = threading.Event()
+    driver = _stop_inside_the_slow_call(pool, survivor, stop, ("cpu:1",))
+    try:
+        tree, rid, cb = _seed_tree()
+        done = pool.run(tree=tree, root_id=rid, root_cboard=cb,
+                        target_sims=50_000, stop_event=stop)
+        driver.join(30)
+        assert stop.is_set()
+        assert set(pool.failed_devices()) == {"cpu:0", "cpu:1"}
+        assert done > 0
+        _assert_no_vloss(tree)
+        _, visits = tree.get_children_visits(rid)
+        assert int(np.asarray(visits).sum()) > 0
+        # Nothing is live: the next run says so at its start (the engine's
+        # fallback answers that move) unless a device has answered again.
+        with pytest.raises(RuntimeError, match=ALL_DEVICES_FAILED):
+            pool.run(tree=tree, root_id=rid, root_cboard=cb,
+                     target_sims=10, stop_event=threading.Event())
+    finally:
+        first.release.set()
+        survivor.release.set()
+        pool.close()
+
+
+def test_a_stopped_run_with_nothing_on_the_root_still_raises() -> None:
+    """Every device hangs from its first call, so nothing reaches the root;
+    both are abandoned at the stop. The run raises as before, so the engine's
+    root-policy fallback answers (counted), instead of the search answering
+    from a zero-visit root (the first child in tree order)."""
+    a = _Faulty(_evaluator(), mode="hang", after=0)
+    b = _Faulty(_evaluator(), mode="hang", after=0)
+    pool = MultiGpuPucvPool(
+        MultiGpuPucvConfig(n_gpus=2, gather=8, device_labels=("cpu:0", "cpu:1")),
+        evaluators=[a, b],
+    )
+    stop = threading.Event()
+
+    def drive() -> None:
+        a.entered.wait(30)
+        b.entered.wait(30)
+        stop.set()
+
+    driver = threading.Thread(target=drive)
+    driver.start()
+    try:
+        tree, rid, cb = _seed_tree()
+        with pytest.raises(RuntimeError, match=ALL_DEVICES_FAILED):
+            pool.run(tree=tree, root_id=rid, root_cboard=cb,
+                     target_sims=50_000, stop_event=stop)
+        driver.join(30)
+        _assert_no_vloss(tree)
+    finally:
+        a.release.set()
+        b.release.set()
+        pool.close()
+
+
+def test_a_stuck_worker_is_abandoned_just_past_the_mid_search_patience() -> None:
+    """The mid-search patience is an upper bound too (#1911 review): with a
+    worker still progressing, a stuck one is kept just under the threshold and
+    abandoned just past it."""
+    pool = MultiGpuPucvPool(
+        MultiGpuPucvConfig(n_gpus=3, gather=8, device_labels=("g0", "g1", "g2")),
+        evaluators=[_evaluator(), _evaluator(), _evaluator()],
+    )
+    try:
+        limit = pool.stall_threshold_s(2)
+        now = time.monotonic()
+        with pool._cv:
+            pool._running = {1, 2}
+            pool._busy_since[1] = now - 0.2  # progressing: the mid-search branch
+            pool._busy_since[2] = now - limit + 0.2  # just under
+            pool._abandon_stuck_locked(None)
+            assert not pool._abandoned[2]
+            pool._busy_since[2] = now - limit - 0.2  # just past
+            pool._abandon_stuck_locked(None)
+            assert pool._abandoned[2]
+            assert not pool._abandoned[1]
+            pool._running = set()
+            pool._busy_since = [None, None, None]
+    finally:
+        pool.close()
 
 
 def _ended_or_parked(thread: threading.Thread) -> bool:
@@ -1116,6 +1318,7 @@ def test_a_late_clean_answer_with_an_undrainable_receipt_is_not_restored(monkeyp
 # -- round 2: idle survivors, caps, stall-then-raise ----------------------------
 
 
+@pytest.mark.usefixtures("roomy_finish")
 def test_a_stuck_device_does_not_cost_the_move_once_the_others_are_idle(out) -> None:
     """At the SHIPPED 5 s floor, device 1 hangs early in a 2 s move. The other
     device drains each chunk's budget and goes idle, so patience buys nothing:
@@ -1233,6 +1436,7 @@ def test_a_tail_hiccup_under_the_idle_floor_is_kept(delay) -> None:
         pool.close()
 
 
+@pytest.mark.usefixtures("roomy_finish")
 def test_a_dropped_slow_device_is_back_at_the_next_chunk_of_the_same_go(out) -> None:
     """A healthy 1.2 s call with the survivor idle is dropped at the 1 s idle
     floor; once it answers, the NEXT CHUNK of the same search re-admits it, so
