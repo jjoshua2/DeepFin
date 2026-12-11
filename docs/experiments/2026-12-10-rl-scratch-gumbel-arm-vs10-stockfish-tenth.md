@@ -1,4 +1,4 @@
-# 2026-12-10: RL — arm VS10: one game in ten against handicapped Stockfish (a strength meter and a harm screen) from VA50, against arm VA's generations 51–60 (registered; first attempt stopped INVALID after stage 1 on 2026-12-11; Amendment 1 stopped at its decision point after stage 1 on 2026-12-11; Amendment 2 registered, not launched)
+# 2026-12-10: RL — arm VS10: one game in ten against handicapped Stockfish (a strength meter and a harm screen) from VA50, against arm VA's generations 51–60 (registered; first attempt stopped INVALID after stage 1 on 2026-12-11; Amendment 1 stopped at its decision point after stage 1 on 2026-12-11; Amendment 2 registered; **meter-validation stage READ 2026-12-11: METER TRACKS**, M +34.3 [+12.3, +56.3]; in-loop arm queued)
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
 
@@ -1688,3 +1688,88 @@ If the meter invocation never ran, the arm invocation runs the meter stage first
 - **VD60 is another line** (256-sim collect). It is pooled with VA67 because both read about +36 at 100 sims outside.
 - **The value-bias reading's rows come from each run's own nets**, so each net has a home advantage on one source.
 - **The out-of-range stop truncates the harm screen.** If it fires, VS60 does not exist and the rule's word is not read; the coordinator decides. On the fitted curve the simulation puts its rate at 0 % up to 15 Elo per generation. Off it the rate is not small: 31 % at 15 Elo per generation with the slope halved, and 97 % with the .50 point at 0.12 (the review's table under the out-of-range stop).
+
+### Meter-validation result (2026-12-11, read)
+
+**The word, by the registered rule: METER TRACKS.** M = mean(VA67, VD60) − VA50 = **+34.3 Elo [+12.3, +56.3]** (SE 11.2). LB95 > 0 is the first clause that holds. The outside ladder against VA50 is +35.95 at 100 sims and +83.35 at 256 sims, so M is 0.95 of the 100-sim step and 0.41 of the 256-sim step.
+
+**Registered consequence.** The stage does not stop the arm. The in-loop arm runs as its own invocation (`run_VS3.sh`, no argument), queued behind arm VG. Its in-loop meter is read with this word beside it.
+
+**Source.**
+- The driver (`run_VS3.sh meter`, attempt 1, exit 0) played the ten cells and finished the stage at 17:35 local, with the log line "meter.json re-derived from the 12 sealed meter cells".
+- I re-derived the whole reading separately, from the per-game records in each cell's `games.jsonl`, not from the collect's summaries or the log. The script, its output and `SHA256SUMS` are banked in the new bank directory `analysis_vs10_meter_validation_20261211/`.
+- Checks the re-derivation made:
+  - every cell's files match its manifest seal and the digests in `run_VS3meter/meter.json`;
+  - every cell's seed, regret and MultiPV 6 match the plan;
+  - VA50's six cells name one checkpoint (`be6a165c…`);
+  - every per-game score and SE equals the summary's.
+- M, its SE and the word equal the driver's to four decimals. **No number differs from the driver's log.**
+
+**The cells** (384 games per played cell; the two `run_VS2diag` cells are Amendment 1's sealed 192-game cells, pooled into VA50):
+
+| Cell | Seed | Scored (unresolved) | W–D–L | Score (SE) | Elo (SE) | Plies mean / median | Tablebase-adjudicated | Decisive |
+|---|---|---|---|---|---|---|---:|---:|
+| VA50 0.10 | 2026121110 | 384 (0) | 128–50–206 | 0.398 (0.023) | −71.6 (16.9) | 130.1 / 126 | 55.2 % | 87.0 % |
+| VA50-seedB 0.10 | 2026121111 | 383 (1) | 115–61–207 | 0.380 (0.023) | −85.1 (16.7) | 136.7 / 130 | 57.8 % | 83.9 % |
+| `run_VS2diag` 0.10 | 2026121010 | 192 (0) | 65–28–99 | 0.411 (0.033) | −62.2 (23.5) | 132.3 / 127 | 53.1 % | 85.4 % |
+| VA60 0.10 | 2026121110 | 384 (0) | 127–59–198 | 0.408 (0.023) | −65.0 (16.6) | 130.5 / 127 | 53.9 % | 84.6 % |
+| VA67 0.10 | 2026121110 | 384 (0) | 141–63–180 | 0.449 (0.023) | −35.4 (16.3) | 125.3 / 120 | 51.6 % | 83.6 % |
+| VD60 0.10 | 2026121110 | 384 (0) | 130–59–195 | 0.415 (0.023) | −59.4 (16.5) | 131.8 / 128 | 58.6 % | 84.6 % |
+| VA50 0.20 | 2026121120 | 384 (0) | 197–52–135 | 0.581 (0.023) | +56.6 (16.7) | 113.8 / 110 | 41.9 % | 86.5 % |
+| VA50-seedB 0.20 | 2026121121 | 384 (0) | 203–37–144 | 0.577 (0.024) | +53.8 (17.1) | 113.7 / 111 | 41.4 % | 90.4 % |
+| `run_VS2diag` 0.20 | 2026121010 | 191 (1) | 82–29–80 | 0.505 (0.033) | +3.6 (23.2) | 125.7 / 113 | 52.1 % | 84.4 % |
+| VA60 0.20 | 2026121120 | 384 (0) | 216–51–117 | 0.629 (0.023) | +91.6 (17.0) | 119.6 / 108 | 39.3 % | 86.7 % |
+| VA67 0.20 | 2026121120 | 384 (0) | 224–52–108 | 0.651 (0.022) | +108.3 (17.2) | 115.8 / 109 | 39.3 % | 86.5 % |
+| VD60 0.20 | 2026121120 | 384 (0) | 203–47–134 | 0.590 (0.023) | +63.1 (16.9) | 114.4 / 111 | 41.1 % | 87.8 % |
+
+VA50 pooled by the registered rule, 959 scored games per regret: **0.394 (SE 0.015) at 0.10**, −75.1 Elo (SE 10.6); **0.564 (SE 0.015) at 0.20**, +44.8 Elo (SE 10.6).
+
+**Against VA50 on the meter** (net Elo = mean over the two regrets; unpaired), beside the outside ladder:
+
+| Net | Meter − VA50 | Outside, 100 sims | Outside, 256 sims | Meter / outside 256 |
+|---|---|---|---|---:|
+| VA60 (reported only, never in M) | +28.4 [+0.9, +56.0] | +19.3 [−5.0, +43.6] | +37.3 [+13.3, +61.2] | 0.76 |
+| VA67 | **+51.6 [+24.1, +79.0]** | +36.2 [+12.8, +59.6] | +81.8 [+58.8, +104.9] | 0.63 |
+| VD60 | **+17.0 [−10.4, +44.4]** | +35.7 [+11.9, +59.6] | +84.9 [+61.3, +108.5] | 0.20 |
+
+Per regret against VA50's pooled score (Elo, unpaired):
+
+| Regret | VA60 | VA67 | VD60 |
+|---|---|---|---|
+| 0.10 | +10.1 [−28.5, +48.6] | +39.6 [+1.6, +77.7] | +15.7 [−22.8, +54.1] |
+| 0.20 | +46.8 [+7.6, +86.1] | +63.5 [+24.0, +103.1] | +18.3 [−20.7, +57.3] |
+
+The meter orders the VA line VA50 < VA60 < VA67, as the outside ladder does.
+
+**What TRACKS establishes and what it does not.**
+- **It establishes** that one pooled contrast, the mean of the two strong nets against VA50, has a lower bound above zero (+12.3). The meter moves in the right direction for that contrast.
+- **It does not establish the meter's scale.** M is 0.95 of the outside 100-sim step but 0.41 of the 256-sim step. The registered bar is the 100-sim step, and nothing here says which depth the meter's Elo corresponds to.
+- **It does not establish that the meter ranks nets the way the outside ladder does.** VD60 − VA50 alone is not resolved on the meter (+17.0 [−10.4, +44.4]), while the outside ladder puts VD60 level with VA67 (+0.5 at 100 sims, −3.1 at 256). On the meter, **VA67 − VD60 = +34.6 [+1.8, +67.4]** (SE 16.7, unpaired).
+  - Per regret, paired by game on the shared seed-A openings and seats, the score difference is +0.034 (SE 0.033) at 0.10 and +0.061 (SE 0.032) at 0.20.
+  - This record reports the disagreement and does not explain it.
+
+**VA50's seed-to-seed spread.** Each cell's score is tested against the weighted mean using its own game-level SE (Cochran's Q, χ² with 2 df).
+- **At 0.20:** 0.581 / 0.577 / 0.505 (seeds A, B and Amendment 1's). Q = 3.89, p = 0.14. Amendment 1's 192-game cell sits 1.85 and 1.74 SE below the two 384-game cells, which agree with each other (z +0.12).
+- **At 0.10:** 0.398 / 0.380 / 0.411. Q = 0.71, p = 0.70.
+- Both spreads are inside binomial noise at the 5 % level.
+
+**Mechanism readings (game shape).**
+- At 0.10 the cells adjudicate 52–59 % of games by tablebase, with plies averaging 125–137. At 0.20 the played cells adjudicate 39–42 %, with plies averaging 114–120.
+- Amendment 1's 0.20 cell, the low one of VA50's three, has 52.1 % adjudicated and 125.7 mean plies. That is the 0.10 cells' shape rather than the other 0.20 cells'.
+- Decisive share is 84–90 % everywhere.
+- These are readings only.
+
+**Resolution as an in-loop progress signal** (the owner's "independent progress meter" question). This comes from the ten played cells' per-game variance: the per-game score SD is 0.4535, with draws as half points.
+
+At the arm's 384 Stockfish games per generation, a reading at a fixed regret near score .50 has **SE 0.023 in score, about 16.1 Elo per generation.** In practice:
+- **Two single generations:** a difference has SE 22.7, so it shows at LB95 > 0 only above about +45 Elo. A +35 step between two single generations does not show.
+- **Two nets that each stay fixed:** a +35 step shows if each net is read over at least 2 generations' games (4 generations in all).
+- **A steady gain** shows at LB95 > 0 on an OLS trend:
+  - after 10 generations at +3.9 Elo per generation (+35 over generations 51–60);
+  - after 10 generations at VA's upper outside rate (+37 per ten generations);
+  - only after 15 generations at VA's lower outside rate (+19 per ten).
+- **These are the best case.** The arm runs the controller, which holds the score near .50 by moving the regret. The in-loop meter therefore reads progress through the regret trajectory and the curve's slope, not through a fixed-regret score.
+- **The registered controller simulation** put that reading's resolution at about +50–60 Elo over ten generations at 2σ.
+- **The slope differs from what the simulation assumed.** VA50's pooled curve between regret 0.10 and 0.20 is about 1,200 Elo per unit of regret; the simulation assumed 950. Stage 1 measures the curve on seven cells before the arm starts.
+
+**Disk.** The stage wrote ten cells, 655 MB, under `run_VS3meter/`. The banked analysis directory is about 37 kB.
