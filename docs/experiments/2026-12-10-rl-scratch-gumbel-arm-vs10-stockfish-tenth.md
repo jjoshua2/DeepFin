@@ -1092,6 +1092,16 @@ One dry-run scenario hit the second refusal by accident: the harness was edited 
 
 **It launches nothing.** The registered text above stays as written. Where this amendment replaces a part, that part is marked "superseded by Amendment 2".
 
+**Review round (2026-12-11, before any launch).** The non-author review of #1923 asked for FIX on two points, and the coordinator decided both. Everything below already carries the result:
+
+- **The meter allocation is amended.** VA50 now plays a second-seed pair, and its score pools Amendment 1's two sealed 192-game cells. VA60 is reported only, never in M. Power at the two deciding cells goes from 0.70 to 0.89.
+- **The driver's resume test** is now the launcher's `gen N done:` line, not `vs_prev` DONE alone.
+- **Record additions:**
+  - what METER DOES NOT TRACK means and the options after it;
+  - the range stop's sensitivity off the fitted curve;
+  - the value-bias noise floor (VF60 − VA60);
+  - the decision to keep training on the Stockfish games' rows.
+
 ### What stopped
 
 The Amendment 1 driver started at 10:16 on 2026-12-11 with the installed apparatus:
@@ -1190,6 +1200,8 @@ At regret 0, 107 of 6,958 replies log a claimed regret above 0. That is the mixe
 | CONTROLLER STEP MIS-SIZED's three conditions | two conditions on the MultiPV-6 grid (below) |
 | The loop `run_VS`, the cells `run_VS2next`, the direct match `run_x_VS_VA` | `run_VS3`, `run_VS3next`, `run_x_VS3_VA` |
 | Amendment 1's files and waiter | Amendment 2's files and waiter (below) |
+| Amendment 2's first meter allocation (8 cells; VA50 replayed at 384 only; VA60 played as a tested net) and its power table (SE 14.5) | the amended allocation (review round): VA50 at two seeds pooled with Amendment 1's sealed cells, VA60 reported only, SE 11.2 |
+| the first registration's value-bias arrow "both above 0: the mechanism's prediction holds" | the reading beside its noise floor VF60 − VA60, no arrow |
 | Amendment 1's reported-only diagnostic | it became stage 1's data (three of its cells join the fit) |
 
 ### What stays as registered
@@ -1206,6 +1218,10 @@ Everything in stage 2 except the opponent's settings:
 
 A meter-only run (`--sf-opponent-no-train-rows`) stays the registered next candidate if the arm reads HARM, HARM AT ONE DEPTH or KILLED.
 
+**Training on the Stockfish games' rows was decided again here.** The author recommended a meter-only first run, because outcomes against an opponent that throws away won positions could inflate the value targets. The coordinator decided to keep training on the rows. That concern is now the registered HARM hypothesis, with its mechanism reading below. The meter-only run is the fallback, reached through HARM, HARM AT ONE DEPTH or KILLED.
+
+Note what this means for a modest real cost. NO EVIDENCE OF HARM keeps the rows, and at 800 pairs per depth a true −20 at both depths is "not adopted" with probability 0.61. So the most likely outcome of a 10–20 Elo cost is that the rows stay.
+
 ### The meter-validation stage (new; runs first)
 
 **Question (registered).** Does the handicapped-Stockfish score move with net strength, in the direction and at roughly the size the outside ladder implies? This answers the owner's "independent progress meter" question with no training confound and no controller. It also says whether the in-loop meter is worth reading at all.
@@ -1221,42 +1237,52 @@ A meter-only run (`--sf-opponent-no-train-rows`) stays the registered next candi
 
 The VA67 and VD60 rows are the depth-at-equal-cost verdict's "added" rows on VA50's extension-3 cells (pairs [0, 800)). The VA60 row is from the after-extension-3 record.
 
-**Cells.** Each net plays the all-Stockfish calibration collect of stage 1 at regret 0.10 and 0.20 (8 cells) with these settings:
+**Cells: the amended allocation (review of #1923, the coordinator's decision).** The first registration gave every net two 384-game cells. The non-author review showed that VA50 carries two thirds of Var(M) while VA60 carries none of it. The allocation below replaces that registration and keeps VA60 as a reported reading. Every played cell is the all-Stockfish calibration collect of stage 1 with these settings:
 
 - MultiPV 6, 5,000 nodes;
 - **384 games per cell**, the 2,980 calibration openings;
 - zero rows;
-- the VS pin, VA's collect search;
-- seed 2026121110 at regret 0.10 and 2026121120 at 0.20.
+- the VS pin, VA's collect search.
 
-They are written to `run_VS3meter/<net>/regret-0.100` and `regret-0.200`.
+| Cell (`run_VS3meter/…`) | Net | Regret | Seed | Role |
+|---|---|---|---|---|
+| `VA50/regret-0.100`, `-0.200` | VA50 | 0.10, 0.20 | A: 2026121110, 2026121120 | pooled into VA50 |
+| `VA50-seedB/regret-0.100`, `-0.200` | VA50 | 0.10, 0.20 | B: 2026121111, 2026121121 | pooled into VA50 |
+| `run_VS2diag/regret-0.100`, `-0.200` (Amendment 1's, **not played**) | VA50 | 0.10, 0.20 | 2026121010 | pooled into VA50; read only, by path and pinned digests |
+| `VA67/…`, `VD60/…` | VA67, VD60 | 0.10, 0.20 | A | in M |
+| `VA60/…` | VA60 | 0.10, 0.20 | A | **reported only** (the ordering reading; never in M) |
 
-- **Within a regret, every net plays the same 384 openings in the same seats.** The dole is seeded and does not depend on the checkpoint: Amendment 1's six diagnostic cells, one seed, have identical opening ids game for game.
-- **The two regrets draw independent opening samples.**
+That is 10 played cells and two sealed ones.
 
-**Reuse or replay VA50's 192-game cells: replay at 384.**
+- **Within a regret, every net's seed-A cell plays the same 384 openings in the same seats.** The dole is seeded and does not depend on the checkpoint: Amendment 1's six diagnostic cells, one seed, have identical opening ids game for game.
+- **VA50's three cells at a regret are three independent opening samples.** The driver checks this from the seeds sealed in their manifests; equal seeds are INVALID.
+- **The reviewer measured the same-opening correlation** on the sealed cells: about 0.05 at MultiPV 6. Pairing therefore buys under 5 % of the SE, and pooling VA50's samples costs nothing that the unpaired estimator would use.
 
-- A top-up at the same seed redoes the same openings (the dole is seeded), so it adds duplicates, not information.
-- A top-up at another seed makes VA50's cell a two-collect composite, unlike the other three nets' cells.
-- A fresh 384 on the meter seeds gives all four nets one common-opening design.
-- It costs about 6 GPU-minutes.
+**Amendment 1's two VA50 cells are pooled, not replaced.** They have the same collect, pin, binary, checkpoint and openings set at another seed. They are read only, by path and by the pinned digests of `OLD_CELLS`.
 
-The 192-game cells are reported beside the new ones as a reproducibility reading.
+- `meter-old-check` re-checks them before any meter cell plays, and `meter-check` re-checks them with the cells. A missing or altered cell is INVALID with exit 12, and nothing is played.
+- This reverses the first registration's "replay, not top up" for VA50. A composite VA50 does no harm to an unpaired estimator, and the extra 192 games per regret are free.
 
-**Each cell's validity** (any failure: INVALID, exit 12; cells kept):
+**Each played cell's validity** (any failure: INVALID, exit 12; cells kept):
 
 - the stage-1 cell checks at MultiPV 6 (below), with 384 games, 192 per colour;
 - the cell's seed;
 - the checkpoint is the named net's pinned `model_avg`.
 
+The two pooled cells pass the same checks at 192 games and their own seed, and must also match their pinned digests.
+
 **The estimator (registered).**
 
-- Each cell's score is converted to logistic Elo, its game-level SE (the collect's own, draws included) carried through the delta method. Unresolved games are excluded.
-- A net's meter Elo is the mean over its two regrets.
-- **M = mean(meter Elo of VA67, VD60) − meter Elo of VA50**, with SE √((SE₆₇² + SE_D60²)/4 + SE₅₀²).
-- The SE treats the nets as unpaired. That is conservative: within a regret the nets share openings and seats, so outcomes correlate positively. The paired-by-game difference is reported beside it.
+- **The pooling rule for VA50** at each regret (`pool_cells`). Let cell k have n_k scored games, score s_k (draws as half points) and its own game-level SE se_k. Then:
+  - N = Σ n_k;
+  - the pooled score is Σ n_k s_k / N, so every game counts once;
+  - its SE is √(Σ (n_k se_k)²) / N, because the samples are independent.
+- **Conversion to Elo.** Each pooled VA50 score and each single cell of VA60, VA67 and VD60 is converted to logistic Elo. The SE is carried through the delta method. Unresolved games are excluded.
+- **A net's meter Elo** is the mean over its two regrets.
+- **M = mean(meter Elo of VA67, VD60) − meter Elo of VA50**, with SE √((SE₆₇² + SE_D60²)/4 + SE₅₀²). VA60 never enters M.
+- **The SE treats the nets as unpaired.** That is conservative, but by under 5 % (see the correlation above). The paired-by-game difference on the seed-A cells is reported beside it.
 - **The outside step it is read against:** E100 = mean(+36.2, +35.7) = **+35.95** at 100 sims; E256 = +83.35 at 256 sims (reported beside).
-- The collect agent plays 100/16 sims with root noise, so the 100-sim step is the bar.
+- The collect agent plays 100/16 sims with root noise, so the 100-sim step is the bar. The bar stays there (the coordinator's decision).
 
 **Words.** The first that holds is the word:
 
@@ -1264,43 +1290,57 @@ The 192-game cells are reported beside the new ones as a reproducibility reading
 2. **METER DOES NOT TRACK:** UB95(M) < E100. The meter excludes even the 100-sim outside step.
 3. **NOT RESOLVED:** anything else.
 
-The first two cannot both hold while SE(M) > E100 / (2 × 1.96) = 9.2. The planned SE is about 14.5.
+The first two cannot both hold while SE(M) > E100 / (2 × 1.96) = 9.2. The planned SE is about 11.2.
+
+**What METER DOES NOT TRACK means here.** At SE 11.2 the word can fire only when the observed M is below E100 − 1.96 × 11.2 ≈ **+14**, under 40 % of the outside step.
+
+- Such a meter would be compressed that far. By this record's own simulation, the in-loop regret slope then resolves about +50–60 Elo over ten generations at 2σ. So the meter could not show VA's +19 to +37 per ten generations at all.
+- **A false stop does have a real chance.** The collect agent plays three quarters of its moves at 16 sims, and this line's outside steps grow with depth (+36 at 100 sims, +83 at 256). A good meter could therefore read a true step of half the 100-sim step. At a true +18 the word fires with probability about 0.36.
+- **Such a false stop ends an arm whose meter would not have been readable** in the loop anyway.
+- No bar fixes this at this cost. Moving the bar to half the outside step drops P(DOES NOT TRACK at 0) to about 0.36. Resolving +18 from 0 at 0.8 power needs SE ≈ 6.4, about five times the games.
 
 **Consequences, pre-stated:**
 
-- **METER DOES NOT TRACK:** STOPPED, exit 13, before any stage-1 cell. The coordinator decides.
+- **METER DOES NOT TRACK:** STOPPED, exit 13, before any stage-1 cell. The coordinator then decides between two named options. The harm screen does not depend on the meter.
+  - (a) Run the arm as a diversity test, the calibration-games question alone with no meter claim, under a short amendment that registers that.
+  - (b) Drop the one-in-ten share.
 - **METER TRACKS or NOT RESOLVED:** the arm continues. Its in-loop meter is read with the stage's word beside it.
 
-**Power.** These are planning numbers: SE(M) = 14.5, from 384-game cells near .45 with about 15 % draws. The realised SE is printed with the reading.
+**Power at the registered allocation.**
 
-| True meter step M (Elo) | P(METER TRACKS) | P(METER DOES NOT TRACK) | P(NOT RESOLVED) |
-|---:|---:|---:|---:|
-| −20 | 0.00 | 0.97 | 0.03 |
-| 0 | 0.02 | 0.70 | 0.28 |
-| +10 | 0.10 | 0.43 | 0.47 |
-| +18 (half of E100) | 0.24 | 0.24 | 0.53 |
-| +25 | 0.41 | 0.11 | 0.48 |
-| +36 (E100) | 0.70 | 0.02 | 0.28 |
-| +50 | 0.93 | 0.00 | 0.07 |
-| +83 (E256) | 1.00 | 0.00 | 0.00 |
+- These are planning numbers. SE(M) = 11.2 comes from the first registration's planning SE (14.5, from 384-game cells near .45 with about 15 % draws) rescaled to VA50's 960 games per regret: per-cell Elo SE 16.7, VA50 7.5, the strong pair 8.4.
+- `vs10_rule3.py meter-power` prints the table, and the reviewer's recomputation gives the same values.
+- The realised SE is printed with the reading.
+- The last column is a stated sensitivity, not the rule. The bar E100 is itself an estimate with SE ≈ 10.4 (the two outside readings share VA50's cells), so that column assumes a true outside step of E100 with Ê ~ N(E100, 10.4²).
 
-At SE 17 (no draws), these become 0.56 / 0.02 / 0.41 at a true +36, and 0.02 / 0.56 / 0.41 at a true 0.
+| True meter step M (Elo) | P(METER TRACKS) | P(METER DOES NOT TRACK) | P(NOT RESOLVED) | P(DOES NOT TRACK), bar SE 10.4 |
+|---:|---:|---:|---:|---:|
+| −20 | 0.00 | 1.00 | 0.00 | 0.99 |
+| 0 | 0.02 | **0.89** | 0.08 | 0.82 |
+| +10 | 0.14 | 0.64 | 0.22 | 0.60 |
+| +18 (half of E100) | 0.36 | 0.36 | 0.28 | 0.40 |
+| +25 | 0.61 | 0.16 | 0.23 | 0.24 |
+| +36 (E100) | **0.89** | 0.02 | 0.08 | 0.08 |
+| +50 | 0.99 | 0.00 | 0.01 | 0.01 |
+| +83 (E256) | 1.00 | 0.00 | 0.00 | 0.00 |
+
+The first registration's allocation (SE 14.5) gave 0.70 / 0.70 at the two bold cells and 0.24 / 0.24 / 0.53 at +18. With the bar's own SE included, a meter that reproduces the true outside step reads DOES NOT TRACK with probability 0.08 at SE 11.2 (0.06 at 14.5), against the nominal 0.02.
 
 **What the stage cannot show:**
 
 - **That the meter's Elo scale equals the ladder's.** The opponents differ: the handicapped Stockfish loses through its own blunders, and the e1750 / e2050 rungs are UCI-Elo-limited. TRACKS establishes direction and that the step is not grossly compressed. It does not establish a calibration.
-- **Steps of about +20.** VA60 − VA50 (+19.3 outside) has an SE of about 20 on the meter, so it is reported, not tested.
+- **Steps of about +20.** VA60 − VA50 (+19.3 outside) has an SE of about 20 on the meter, so it is reported only, as the ordering reading.
 - **Anything about the controller**, or about how the meter behaves when the net trains on its own ruler's games (the in-loop case).
 - **Whether the meter separates lines.** VA67 and VD60 are about equal outside, and they are pooled.
-- **The outside readings' own uncertainty** (SE about 12) is not propagated into the words. That makes METER DOES NOT TRACK slightly eager when the true outside step is below its point estimate.
+- **The outside readings' own uncertainty** is not in the words; the sensitivity column above shows its size.
 
 **Reported beside the word:**
 
-- each net against VA50, per regret and pooled, with the outside readings;
-- the paired-by-game score differences;
+- each net against VA50, per regret and pooled, with the outside readings, VA60 included;
+- the paired-by-game score differences on the seed-A cells;
 - the meter's ordering of VA50, VA60 and VA67;
 - per cell: score, Wilson interval, unresolved count, plies (mean and median), tablebase-adjudicated share and decisive share;
-- VA50's 384-game cells beside Amendment 1's 192-game cells.
+- VA50's three cells per regret side by side, with the pooled value.
 
 **A separate invocation.** `run_VS3.sh meter` runs this stage alone. It needs nothing from the arm: no `run_VS3`, no calibration, no control cells. It ends with exit 0 (METER TRACKS or NOT RESOLVED) or 13. `run_VS3.sh` (the arm) runs the same stage first. If the stage is complete, the arm re-derives `meter.json` from the sealed cells (identical, or INVALID) and plays nothing again.
 
@@ -1358,7 +1398,20 @@ On resume it re-derives the decision and stops again without playing anything. T
 - At generation 60 the same condition is a flag only (METER OUT OF RANGE).
 - A regret above 0.40 is flagged as "above the measured range": the curve is held at the grid's end there.
 - It is re-derived from the sealed collect on every pass, so a resume stops again.
-- In the simulation below, the registered values cross 0.05 in 0 % of generations at every growth rate up to 15 Elo per generation.
+- **How often it fires depends on the curve.** In the simulation below, on the fitted curve, the registered values cross 0.05 in 0 % of generations at every growth rate up to 15 Elo per generation. Off the fitted curve that no longer holds. The non-author review rebuilt the simulation with the pin's `DifficultyPID`, the registered start rule and stop, and 400 seeds:
+
+| Curve | Runs ending in the range stop at 0 / 3 / 6 / 15 Elo per generation | Other |
+|---|---|---|
+| the fit (950 Elo per unit, .50 at 0.189) | 0 / 0 / 0 / 0 % | |
+| slope halved | 0 / 0 / 0 / **31 %** | start SD 0.031 |
+| slope doubled | 0 / 0 / 0 / 0 % | |
+| .50 at 0.12 | 0 / 0 / 1.2 / **97 %** | |
+| .50 at 0.12, flat region to 0.08 | 0 / 0 / 0.8 / 91 % | |
+| .50 at 0.12, slope halved | 0 / 0.5 / 31 / 99 % | stage-1 low-end stop in 4.5 % of runs |
+| .50 at 0.28 | 0 / 0 / 0 / 0 % | |
+| .50 at 0.28 with saturation above 0.25 | 0 / 0 / 0 / 0 % | start 0.394; **above 0.40 (a flag) in 80–99 % of runs** |
+
+  The stop becomes likely when (start − 0.05) × slope is below about the meter Elo the net gains in nine generations. A net that trains on its ruler's games can gain on the meter faster than it gains outside, so a start at or below about 0.12 is where to expect the stop. No alternative setting does better across these curves (the review's comparison: 0.02 / 1.0 / 0.01 is 2 points worse at 15 Elo per generation on the fit; 0.08 / 1.0 / 0.04 ends 27 % of runs in the range stop at 15 on the fit and 98 % with the slope halved).
 
 ### The controller values: 0.04 / 1.0 / 0.02
 
@@ -1388,7 +1441,7 @@ The table gives, at net growth of 0 / 3 / 6 / 15 Elo per generation:
 | 0.25 | **0.04 / 1.0 / 0.02 (registered)** | **2.52 / 2.67 / 2.94 / 4.70** | **2.6 %** | −2.7 / −5.4 / −8.2 / −15.6 |
 | 0.25 | 0.08 / 1.0 / 0.04 | 2.78 / 3.06 / 3.20 / 3.39 | 2.1 % | (3.3 % of generations fall below 0.05) |
 
-- **0.04 / 1.0 / 0.02 is within about 0.15 points of the best setting at 0–3 Elo per generation, and the best that never leaves the range.**
+- **0.04 / 1.0 / 0.02 is within about 0.15 points of the best setting at 0–3 Elo per generation, and the best that never leaves the range on the fitted curve.** Off it, see the out-of-range stop's sensitivity table above.
 - The production values track as well at no growth but fall 8 points behind at 15 Elo per generation.
 - 0.08 tracks a fast-growing net better but crosses below 0.05 in 3 % of generations.
 - **As a meter, the regret slope resolves about +50–60 Elo over ten generations at 2σ, not +20–30.** At 3 Elo per generation the slope is −1.7 ± 1.8 × 10⁻³.
@@ -1401,18 +1454,29 @@ The table gives, at net growth of 0 / 3 / 6 / 15 Elo per generation:
 **Prediction (registered, reported only, no word).** If the mechanism operates, on held-out self-play positions:
 
 - VS60's mean (predicted value − realised outcome) exceeds VA60's;
-- VS60's value NLL exceeds VA60's.
+- VS60's value NLL exceeds VA60's;
+- both by more than the same reading gives for an arm without Stockfish games (the noise floor below).
+
+**The null is not zero.** The non-author review ran the registered function on CPU on real sealed rows (generation 60 only), with arm VF standing in for `run_VS3`. Arm VF has no Stockfish games, yet "VS60 − VA60" read bias −0.011 [−0.017, −0.005] on its own rows and NLL +0.012 [+0.0005, +0.024] on VA's rows. Ordinary arm differences and the home advantage are of the size this reading resolves (five generations give intervals near ±0.002 to ±0.003 on the bias). So:
+
+- the reading now prints the same quantities for **VF60 − VA60** as its noise floor;
+- the first registration's line "both above 0: the mechanism's prediction holds" is removed;
+- no arrow or word is printed.
 
 **The reading** (`vs10_rule3.py value-bias`, run once after the direct match, with the production interpreter at the VS pin; a failure is logged and never stops the driver):
 
-- **Rows.** The held-out self-play rows of generations 56–60 of both `run_VA` and `run_VS3`. These are the train stage's own hold-out games: `is_holdout_game` at each generation's sealed `holdout_frac`, read by the pin's `load_generation_rows_where`, `holdout_mask` and `TRAIN_KEYS`. Neither net ever trained on them. The Stockfish games' rows are excluded by game id from `games.jsonl`.
-- **Scoring.** The rows are scored by VS60's and VA60's sealed playing weights, using the pin's `load_model_from_checkpoint` and the train stage's `_forward`.
+- **Rows.** The held-out self-play rows of generations 56–60 of `run_VA`, `run_VS3` and `run_VF` (the floor). These are the train stage's own hold-out games: `is_holdout_game` at each generation's sealed `holdout_frac`, read by the pin's `load_generation_rows_where`, `holdout_mask` and `TRAIN_KEYS`. Neither net ever trained on them. The Stockfish games' rows are excluded by game id from `games.jsonl`.
+- **Scoring.** `run_VA`'s rows are scored by VS60, VA60 and VF60; `run_VS3`'s rows by VS60 and VA60; `run_VF`'s rows by VF60 and VA60. Each net uses its sealed playing weights, the pin's `load_model_from_checkpoint` and the train stage's `_forward` (`VBIAS_SOURCES`).
 - **Quantities.** Predicted value = W − L of softmax(`wdl`), side to move. Realised = +1 / 0 / −1 from `wdl_target`. NLL is as the train stage's `heldout_metrics` computes it.
-- **Output.** Per source (VA's rows, VS's rows): each net's bias and NLL, and the paired difference VS60 − VA60 on the same rows, with game-clustered 95 % intervals. Rows of one game are not independent.
+- **Output.** Per source: each net's bias and NLL, and the paired differences on the same rows, all with game-clustered 95 % intervals (rows of one game are not independent).
+  - On `run_VA`'s rows: VS60 − VA60, VF60 − VA60 and VS60 − VF60. On these rows neither VS60 nor VF60 is at home, so VS60 − VF60 is the floor-corrected reading.
+  - On `run_VS3`'s rows: VS60 − VA60.
+  - On `run_VF`'s rows: VF60 − VA60.
+  - If VF60 cannot be read, the floor prints "not read" and the VS60 − VA60 lines still print.
 - **What it cannot show.**
   - Each source is the distribution of its own run's nets, so each net has a home advantage on its own run's rows. That is why both sources are printed.
   - A bias is not a strength difference: the HARM word stays the ladder's.
-  - The torch part of this step was not executed in the checks below. See "Checks run".
+  - The exclusion of the Stockfish games' rows by a non-empty id set is untested: no sealed collect with trained Stockfish rows exists yet. A failure there is loud and harmless: the rule's word is logged before this step, and a non-zero exit or an empty file logs "not read".
 
 **Conversion readings, per generation** (from the Stockfish receipts; reported with the in-loop meter):
 
@@ -1427,21 +1491,21 @@ Amendment 1's files and run directories stay in the bank unchanged. `run_VS2diag
 
 | New file | Copied from | Changes |
 |---|---|---|
-| `run_VS3.sh` | `run_VS2.sh` (`0bf591d1…`) | the meter stage first (net guard, cells, `meter-word`, `meter-decision`; mode `meter` ends there); stage 1 at MultiPV 6 (`old-check` on `run_VS2diag`, new cells into `run_VS3cal`); the decision point; `run_VS3` built by the lean prepare; `range-check` after every generation; on a resume a sealed generation's launcher is not called again (its checks and stops are re-derived); the value-bias reading after the direct match; `train_dir` maps VS → `run_VS3`; checks `check_VS3_ready.sh`'s hash |
+| `run_VS3.sh` | `run_VS2.sh` (`0bf591d1…`) | the meter stage first (net guard, cells, `meter-word`, `meter-decision`; mode `meter` ends there); stage 1 at MultiPV 6 (`old-check` on `run_VS2diag`, new cells into `run_VS3cal`); the decision point; `run_VS3` built by the lean prepare; `range-check` after every generation; on a resume a generation whose launcher logged `gen N done:` (written after its last loop match) is not launched again, and one without that line is (the launcher replays its missing matches); the pooled sealed cells re-checked before any meter cell plays (`meter-old-check`); the value-bias reading after the direct match; `train_dir` maps VS → `run_VS3`; checks `check_VS3_ready.sh`'s hash |
 | `check_VS3_ready.sh` | `check_VS2_ready.sh` (`f7cbdafe…`) | pins the three files below; requires VA50, VA67 and VD60 sealed besides VA60; this run's own pid files are exempt in 7. |
 | `launch_scratch_VS3.sh` | `launch_scratch_VS2.sh` (`df8973d2…`) | `ARM=VS3` (`run_VS3`); MultiPV 6; controller 0.04 / 1.0 / 0.02; `vs10_rule3.py` for `ctrl-values` and `start` |
 | `prepare_run_VS3.sh` | arm VFE's **lean** `prepare_run_VFE.sh` (`56d0849d…`) | destination `run_VS3`, the record, `vs10_rule3.py ready` |
-| `vs10_rule3.py` | `vs10_rule2.py` (`5d9c83dd…`) | `METER_NETS`, `net-guard`, `meter-plan` / `meter-check` / `meter-word` / `meter-decision` / `meter-words` / `meter-power`; the MultiPV-6 grid and `OLD_CELLS` (`run_VS2diag`); the per-reply checks; the start flags and the decision point; controller 0.04 / 1.0 / 0.02; `range-check` and the range flags; conversion readings; `value-bias` |
+| `vs10_rule3.py` | `vs10_rule2.py` (`5d9c83dd…`) | `METER_NETS`, `net-guard`, `meter-plan` / `meter-check` / `meter-word` / `meter-decision` / `meter-words` / `meter-power`; the MultiPV-6 grid and `OLD_CELLS` (`run_VS2diag`); the per-reply checks; the start flags and the decision point; controller 0.04 / 1.0 / 0.02; `range-check` and the range flags; conversion readings; `value-bias`; review round: the amended meter allocation (`METER_CELLS`, `METER_SEEDS_B`, `METER_POOLED_OLD`, `pool_cells`, `meter-old-check`, the distinct-seed check, VA60 reported only), the power table at SE 11.2 with the bar-SE column, the value-bias noise floor (`VBIAS_SOURCES`, VF60), `report` prints an unfinished loop match as "missing" |
 
 **The lean prepare at the VS pin.** Arm VFE's lean copy keeps every manifest, `games.jsonl`, `stats.json`, `presented.npz` and shard meta file of generations 0–49, generation 50 whole, and the two weight files the loop's matches read. Its reads were established for the loop at arm VA's pin `5bc99931f`. The VS pin's `learn.py`, `lineage.py` and `presentation.py` are byte-identical to that pin's. Its `collect.py` diff (1,152 lines) adds within-generation resume / damage handling and the Stockfish opponent. A search of the diff found no new read of another generation's weights or row stores. `union.py`, `reference.py` and `weight_average.py` change only settings tables and refusals.
 
 | File | sha256 |
 |---|---|
-| `run_VS3.sh` | `2fe68c59bdc0f3664763ffabb97ddabd6d4327f2c0aff1c46719cf78bf29e8fc` |
-| `check_VS3_ready.sh` | `903a84b73cb2aa1b42eb19d0742b9a29d49695d493dd14a918e29bdef0022d52` (`REC_PR` 1923) |
+| `run_VS3.sh` | `0a53abc97cacf3c81c9588136cc8d3ad7a9c4d6643e32ea05f5f6893df075b91` |
+| `check_VS3_ready.sh` | `0fccbb8c65773df3735e0a617c1f46f3361c8b0d6b4f5fde711e47729e8ea8aa` (`REC_PR` 1923) |
 | `launch_scratch_VS3.sh` | `f2401d065d4073ca3326b7eb8bb2c40d0f0ff5318e278bbbf1b1ba17bf4018e3` |
 | `prepare_run_VS3.sh` | `7d8b8decbdd4b505589234dbc7d4979a35373534463ca9468bb4729f7d52a38c` |
-| `vs10_rule3.py` | `bd418e9d72ca02de7b56be29739dbcaabdd82ddc34602a2b1deb00af6c88ae57` |
+| `vs10_rule3.py` | `45a4b024f797aa60277de2e5844da2b0fea354ab90d88115aba9dc7069e9b2d2` |
 
 **What `check_VS3_ready.sh` requires:** Amendment 1's conditions with the new files, plus these:
 
@@ -1469,21 +1533,21 @@ If the meter invocation never ran, the arm invocation runs the meter stage first
 
 **Cost.**
 
-- **Meter stage: about 35 GPU-minutes.** That is 8 cells of 384 games; Amendment 1's 192-game MultiPV-6 cells took 0.75–1.9 min, so a 384-game cell takes 2.5–3.5 min, plus about 40 s of gate per cell.
+- **Meter stage: about 44 GPU-minutes** at the amended allocation. That is 10 cells of 384 games; Amendment 1's two pooled cells are not replayed. Amendment 1's 192-game MultiPV-6 cells took 0.75–1.9 min, so a 384-game cell takes 2.5–3.5 min, plus about 40 s of gate per cell.
 - **Stage 1:** about 9 min (4 cells of 192 games).
 - **Stage 2, interim, final and direct:** as registered, about 4.4–4.9 GPU-h.
-- **Value-bias reading:** about 5 min.
-- **Total ≈ 5.2–5.7 GPU-h,** of which the meter invocation is about 0.6 h.
+- **Value-bias reading:** about 10 min, for three sources and three nets including the floor. The review's CPU run of one generation and two sources took 3.4 min.
+- **Total ≈ 5.3–5.8 GPU-h,** of which the meter invocation is about 0.75 h.
 
-**Disk** (bank volume: 118 GB free at registration, 97 % used):
+**Disk** (bank volume: 118 GB free at registration, 108 GB at this review round, 97 % used):
 
 | Item | Size |
 |---|---|
-| meter cells (8 × about 125 MB; Amendment 1's 192-game cells are 64 MB) | ≈ 1.0 GB |
+| meter cells (10 × about 125 MB; Amendment 1's 192-game cells are 64 MB) | ≈ 1.25 GB |
 | stage-1 cells | ≈ 0.25 GB |
 | `run_VS3`: the lean base (≈ 1.2 GB, as `run_VFE`) plus ten generations at about 0.5 GB | ≈ 6–6.5 GB |
 | cells and direct blocks | < 0.1 GB |
-| **Total** | **≈ 8 GB** |
+| **Total** | **≈ 8.3 GB** |
 
 ### Checks run for Amendment 2 (CPU only, ≤ 2 cores, nice 19)
 
@@ -1497,7 +1561,7 @@ If the meter invocation never ran, the arm invocation runs the meter stage first
 
 | Scenario | Result |
 |---|---|
-| Everything valid | 8 meter cells valid; M +60.4 [+30.0, +90.8] → **METER TRACKS**; 4 + 6 stage-1 cells valid; the fit .302 … .630, start **0.194**; VS51–60 valid; the rule's word (HARM AT ONE DEPTH in the stub); value-bias lines; exit 0 |
+| Everything valid | 8 meter cells valid (first registration's allocation; see the review round below); M +60.4 [+30.0, +90.8] → **METER TRACKS**; 4 + 6 stage-1 cells valid; the fit .302 … .630, start **0.194**; VS51–60 valid; the rule's word (HARM AT ONE DEPTH in the stub); value-bias lines; exit 0 |
 | `run_VS3.sh meter` | the meter stage only (no control cells, no stage-1 cell, no `run_VS3`), "finished: the meter-validation stage", exit 0 |
 | Strong nets +25 | **NOT RESOLVED**; the arm continues to its word, exit 0 |
 | All nets equal | **METER DOES NOT TRACK** (M 0, UB95 +30.4 < +35.95); **STOPPED, exit 13**, before any stage-1 cell, in both invocations |
@@ -1524,7 +1588,7 @@ If the meter invocation never ran, the arm invocation runs the meter stage first
 
 | Mutant | Scenario | Result |
 |---|---|---|
-| METER TRACKS needs LB95 > E100 instead of > 0 | everything valid | detected (word NOT RESOLVED) |
+| METER TRACKS needs LB95 > E100 instead of > 0 | everything valid (review round: strong nets +40) | detected (word NOT RESOLVED) |
 | METER DOES NOT TRACK never fires | all nets equal | detected (exit 0, the arm ran) |
 | METER DOES NOT TRACK against E256 instead of E100 | strong nets +25 | detected (exit 13) |
 | the DOES NOT TRACK stop message dropped in the stage-1 decision | all nets equal | detected (no STOPPED line; the exit code still 13 from `meter-decision`) |
@@ -1567,19 +1631,60 @@ If the meter invocation never ran, the arm invocation runs the meter stage first
   - Both refusals come before any write.
 - **The real prepare.** `prepare_run_VS3.sh` with `RULE` pointing at a copy whose `PID_MAX_STEP` is `None` refuses ("controller values are placeholders"). With the registered rule file it reaches its own source check.
 - **The pin accepts the commands.** At `4acb64300`, the pin's `parser()` and `collect_settings()` accept the meter and calibration collect commands: regret 0.10 / 384 games / seed 2026121110 (VA67), 0.20 / 384 / 2026121120 (VD60), and 0.15 and 0.40 / 192 / 2026121010. Each realises one-in 1, no train rows, block = games, regret, nodes 5,000, MultiPV 6, workers 2 and the controller off.
-  - This ran without torch (torch imports blocked), so `collect.validate_settings` was not run: it imports torch at the pin.
+  - This ran without torch (torch imports blocked), so `collect.validate_settings` was not run here: it imports torch at the pin. The non-author review ran it with torch (CPU) on the four commands, and all passed.
   - Amendment 1's six MultiPV-6 cells passed it live, with the same flags except games and seed.
-- **The value-bias reading's torch part was not executed** (no torch beside a live run). It calls the pin's own loader and row reader exactly as `scripts/simple_rl_model_gates.py` does. Its arithmetic (`bias_stats`, game-clustered SEs) and its report lines ran in every stub scenario through the stub value-bias step. A failure at readout logs "not read" and stops nothing.
+- **The value-bias reading's torch part** was first run by the non-author review (CPU, one generation). This review round ran it again with the floor; see below.
 - **`vs10_rule3.py meter-words` and `meter-power`** reproduce the word boundaries and the power table above.
+
+**Review round (after the non-author review of #1923 at `c7d4ba66a`; CPU only, ≤ 2 cores, nice 19).**
+
+- **The stub suite rerun on the amended files: 45 of 45 scenarios pass (the first round's 35, amended where the allocation changed their numbers, plus the eleven below).** The changed and new scenarios:
+
+| Scenario | Result |
+|---|---|
+| Everything valid | 10 meter cells and both pooled cells valid; VA50 pooled over 3 cells (960 scored games) per regret; M = mean(VA67, VD60) − VA50 +60.2 [+36.7, +83.8], SE 12.0 → **METER TRACKS**; VA60 "reported (never in M)"; value-bias lines with VF60 − VA60 and VS60 − VF60; no loop match "missing"; exit 0 |
+| Strong nets +20 | **NOT RESOLVED**; the arm continues, exit 0 |
+| Strong nets +40 | M +40.1 [+16.6, +63.6] → **METER TRACKS**; exit 0 |
+| Amendment 1's 0.10 cell edited and resealed | the pooled-cell check refuses before any meter cell plays: **INVALID, exit 12, nothing played** |
+| Amendment 1's 0.05 cell edited and resealed (not pooled) | meter stage passes; stage 1's `old-check` refuses: **INVALID, exit 12, nothing played** |
+| Amendment 1's pooled 0.20 cell missing (`games.jsonl` removed); also in `run_VS3.sh meter` | **INVALID, exit 12, nothing played** |
+| VA50's seed-B 0.20 cell played at seed A | **INVALID, exit 12** (the cell's seed, and "distinct opening samples … INVALID") |
+| VF60 unreadable for the floor | "noise floor (VF60 − VA60): not read"; VS60 − VA60 still printed; exit 0 |
+| Loop stopped (rc 8) after VS60's `vs_prev`, before `avg_vs_raw`; then a resume | first run exit 1; the resume calls the launcher for 60 (no `gen 60 done:` line), which replays `avg_vs_raw`; report has no "missing"; exit 0 |
+| The same after VS56's `vs_prev` (`avg_vs_raw`, `vs_back5`, `vs_g0001` still to play) | the resume replays all three; exit 0 |
+| A finished run, then VS56's `vs_back5` DONE removed and the driver rerun | the report prints "56: missing" for `vs_back5_s256` |
+| Amendment 1's 0.10 cell at .30 (the others .41) | VA50's pooled 0.10 score 0.388 (game-weighted; equal weights would give 0.373) |
+
+- **Mutants for this round: all detected.**
+
+| Mutant | Scenario | Result |
+|---|---|---|
+| Amendment 1's cells dropped from the pooling (and its check) | everything valid; pooled 0.20 cell missing | detected (the pooling line; with the cell missing, stage 1 still refuses, but only after the meter played) |
+| VA50's seed B equal to seed A | everything valid | detected (exit 12: the distinct-seed check) |
+| VA60 enters M | everything valid | detected (M's line) |
+| pooling weights cells equally instead of by games | the .30 cell | detected (0.373 instead of 0.388) |
+| the floor's pairs dropped from `run_VA`'s rows | everything valid | detected (no VS60 − VF60 line) |
+| `report` omits an unfinished loop match | `vs_back5` DONE removed | detected (no "missing") |
+| driver: `done_to` back to `vs_prev` DONE | loop stopped after VS60's `vs_prev` | detected (the resume never replays `avg_vs_raw`; the report prints "60: missing") |
+| driver: the pooled-cell pre-check result ignored | pooled 0.20 cell missing | detected (meter cells played before the refusal) |
+
+- **Every mutant from the first round was rerun on the amended files: all 25 detected except the expected miss (MultiPV dropped from the cell check; the settings check still refuses). One scenario had to be changed: METER TRACKS needing LB95 > E100 was no longer caught by the everything-valid scenario, because at SE 12 its LB95 (+36.7) clears E100. It is now tested with strong nets at +40 (M +40.1 [+16.6, +63.6]), where the mutant turns TRACKS into NOT RESOLVED.**
+- **The value-bias reading on real rows.** The amended `value-bias` was run on CPU (lint-ci-pin interpreter, `PYTHONPATH` = the VS pin's sources, generation 60 only, 7.9 min), following the review's method. `run_VA` was used as itself; arm VF stood in for both `run_VS3` and the floor, so VS60 = VF60. It exited 0, and the results reproduce the review's numbers:
+  - on `run_VA`'s rows (4,626 rows, 195 games), VS60 − VA60 NLL was +0.0123 [+0.0005, +0.0240];
+  - on the stand-in's rows (3,207 rows, 283 games), bias was −0.0111 [−0.0169, −0.0053];
+  - VS60 − VF60 was exactly 0, as it must be when the two nets are the same file;
+  - the floor source printed the same values as the stand-in source.
+- **The real rule on the real sealed files:** `meter-old-check` ok for both pooled cells; `old-check` ok for all six; `net-guard` "the pinned net" for all four.
+- **The readiness check on a stub bank.** This used the non-author review's harness (the registered `check_VS3_ready.sh` with this round's hashes, a scratch git checkout as the pin worktree, `XF_BANK` / `XF_PINW` / `XF_FAKE_MERGED`), with 20 cases: all as expected. READY when everything holds, and READY with this run's own three pid files live or a live non-bank script. NOT READY, naming the cause, for: VA50, VA67 or VD60 unsealed; each pinned file edited; the PR not merged; STOP_ALL; another arm's pid; Amendment 1's `run_VS` launcher pid; a bank script run by absolute path or bare name; a tracked edit in the pin worktree; an extension not built for cpython-310; a placeholder controller value; the after-extension-3 run unfinished.
 
 **Bank writes by this amendment:** none. The analysis directory `analysis_vs10_amendment1_stop_20261211/` was banked by the diagnosis job before this amendment.
 
 ### Confounds added by Amendment 2
 
 - **The handicap acts through real blunders.** At regret 0.2, 12 % [7.7, 16.9] of Stockfish's replies lose more than 0.2 of win fraction, and the true regret is 0.057 per reply against 0.0195 claimed. The harm screen, the meter and the meter-validation stage are all about this opponent at this budget. The MultiPV-6 regret axis is not comparable to MultiPV 40's, to production's PID regret, or to any other budget.
-- **The meter's resolution.** In-loop, the regret slope resolves about +50–60 Elo over ten generations at 2σ, not +20–30. The meter-validation stage resolves about +36 at 384 games per cell (P(TRACKS) 0.70 at a true +36).
-- **The meter measures the collect agent:** 100/16 sims with root noise, and 75 % of DeepFin's moves are 16-sim fast moves. Its steps can be smaller than the 100-sim ladder's, which makes METER DOES NOT TRACK more likely for a meter that is real but compressed.
+- **The meter's resolution.** In-loop, the regret slope resolves about +50–60 Elo over ten generations at 2σ, not +20–30. The meter-validation stage, at the amended allocation, resolves about +36: P(TRACKS) = P(DOES NOT TRACK at 0) ≈ 0.89, SE ≈ 11.2.
+- **The meter measures the collect agent:** 100/16 sims with root noise, and 75 % of DeepFin's moves are 16-sim fast moves. Its steps can be smaller than the 100-sim ladder's, which makes METER DOES NOT TRACK more likely for a meter that is real but compressed. At a true +18 it fires ≈ 0.36. Such a meter could not resolve VA's +19 to +37 per ten generations in the loop anyway (see "What METER DOES NOT TRACK means here").
 - **A two-session calibration.** Three fit cells come from Amendment 1's session and four from this one, with the same pin, binary, openings, seed and checkpoint.
 - **VD60 is another line** (256-sim collect). It is pooled with VA67 because both read about +36 at 100 sims outside.
 - **The value-bias reading's rows come from each run's own nets**, so each net has a home advantage on one source.
-- **The out-of-range stop truncates the harm screen.** If it fires, VS60 does not exist and the rule's word is not read; the coordinator decides. The simulation puts its rate at 0 % up to 15 Elo per generation.
+- **The out-of-range stop truncates the harm screen.** If it fires, VS60 does not exist and the rule's word is not read; the coordinator decides. On the fitted curve the simulation puts its rate at 0 % up to 15 Elo per generation. Off it the rate is not small: 31 % at 15 Elo per generation with the slope halved, and 97 % with the .50 point at 0.12 (the review's table under the out-of-range stop).
