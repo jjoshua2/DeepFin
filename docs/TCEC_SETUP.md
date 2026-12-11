@@ -809,7 +809,8 @@ only the usual share again.
 **Deadline watchdog.** A clocked `go` that the search will not answer in time is
 answered by the engine itself:
 `info string WARNING search stalled: ...` then
-`... deadline watchdog answers <how> source=... move=...`. It fires when the
+`... deadline watchdog answers <how> source=... move=... bestmove_fallback_used=N
+watchdog_answers=M` (`M`: the session's watchdog answers). It fires when the
 search is past its deadline and has completed no chunk for 4 chunk times (at least
 300 ms, at most 2 s), or unconditionally 8 ms before the real budget: the `movetime`,
 or in a clock game the remaining clock less `MoveOverheadMs` (the GUI charges its
@@ -849,7 +850,9 @@ for about 36 ms per million nodes reserved on the development machine, so the
 under about 200 ms can overrun.
 
 **Unhealthy state and the game boundary.** Three counted fallback moves in a row,
-or a failed search-path re-warm at `isready`, print
+three moves in a row answered by the deadline watchdog (any source, including a
+searched `last_pv` / `ponder_tree` answer: a move that keeps running to within
+8 ms of its budget), or a failed search-path re-warm at `isready`, print
 `info string WARNING engine unhealthy: ...` once; every `go` is still answered. At
 the next `isready` after a game boundary (`ucinewgame`, or `position startpos` with
 no moves) the engine rebuilds the evaluator and reruns the strict startup check.

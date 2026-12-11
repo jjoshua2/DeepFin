@@ -991,6 +991,12 @@ class Engine:
   # Search phases in a row that published a fallback move (reset by any phase
   # that returns a searched result). See `_note_fallback_phase`.
         self._consecutive_search_failures = 0
+  # Moves in a row the deadline watchdog answered, from any source (reset by a
+  # phase that returns a searched result, `_note_searched_phase`). Separate from
+  # the fallback streak: a `last_pv` / `ponder_tree` answer is a searched move,
+  # not a fallback, but a move that runs to within 8 ms of its budget every
+  # time is still the case the game-boundary re-check exists for (#1912 review).
+        self._consecutive_watchdog_answers = 0
   # Solved roots whose proof named no move (`SolvedRootWitnessUnavailable`):
   # counted here, NOT in the streak above -- a property of the position.
         self._witness_unavailable_roots = 0
@@ -4498,6 +4504,7 @@ class Engine:
         self._warmup_dirty = False
         self._unhealthy = None
         self._consecutive_search_failures = 0
+        self._consecutive_watchdog_answers = 0
         if degraded is not None:
             _println(
                 f"info string WARNING engine health check passed on a DEGRADED path "
@@ -4621,6 +4628,7 @@ class Engine:
         if not searched:
             self._bestmove_fallback_used += 1
             self._note_unsearched_reply()
+        self._note_watchdog_answer()
         elapsed_ms = int((time.monotonic() - entry.started_at) * 1000)
         with _answer_owner():
             self._publish_bestmove(entry.gen, move, prelude=(
@@ -4628,7 +4636,8 @@ class Engine:
                 f"clocked move; deadline watchdog answers "
                 f"{_WATCHDOG_SEARCHED_SOURCES[source] if searched else 'unsearched'} "
                 f"source={source} "
-                f"move={move} bestmove_fallback_used={self._bestmove_fallback_used}"
+                f"move={move} bestmove_fallback_used={self._bestmove_fallback_used} "
+                f"watchdog_answers={self._watchdog_fires}"
             ))
 
     def _counts_for_streak(self) -> bool:
@@ -4640,10 +4649,23 @@ class Engine:
         with self._state_lock:
             return current not in self._orphan_threads
 
+    def _note_watchdog_answer(self) -> None:
+        """Count a move the deadline watchdog answered (any source): at
+        `_UNHEALTHY_FALLBACK_STREAK` in a row the engine is marked unhealthy,
+        as for fallbacks. Runs on the watchdog thread; the answered search's
+        thread is silenced, so it neither resets nor extends this streak."""
+        self._consecutive_watchdog_answers += 1
+        if self._consecutive_watchdog_answers >= _UNHEALTHY_FALLBACK_STREAK:
+            self._mark_unhealthy(
+                f"{self._consecutive_watchdog_answers} consecutive moves were answered "
+                f"by the deadline watchdog"
+            )
+
     def _note_searched_phase(self) -> None:
         if not self._counts_for_streak():
             return
         self._consecutive_search_failures = 0
+        self._consecutive_watchdog_answers = 0
         self._ponder_fallback_pending = False
 
     def _note_fallback_phase(self, *, is_ponder: bool = False) -> None:

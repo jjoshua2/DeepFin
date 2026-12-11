@@ -78,6 +78,7 @@ class _ImmediateWorker:
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        on_best_move: object = None,
     ) -> SearchResult:
         del (
             stop_event,
@@ -96,6 +97,7 @@ class _ImmediateWorker:
             final_info,
             chunk_ms_cap,
             info_lead_move,
+            on_best_move,
         )
         move = board.legal_moves()[0]
         self.turns.append(board.turn)
@@ -140,6 +142,7 @@ class _BlockingWorker(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        on_best_move: object = None,
     ) -> SearchResult:
         self._calls += 1
         if self._calls == 1:
@@ -165,6 +168,7 @@ class _BlockingWorker(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
+            on_best_move=on_best_move,
         )
 
 
@@ -196,6 +200,7 @@ class _FaultThenRun(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        on_best_move: object = None,
     ) -> SearchResult:
         self._calls += 1
         if self._calls == 1:
@@ -221,6 +226,7 @@ class _FaultThenRun(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
+            on_best_move=on_best_move,
         )
 
 
@@ -253,6 +259,7 @@ class _DeclineThenRun(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        on_best_move: object = None,
     ) -> SearchResult:
         self._calls += 1
         result = super().run(
@@ -274,6 +281,7 @@ class _DeclineThenRun(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
+            on_best_move=on_best_move,
         )
 
         if self._calls == 1 or self.decline_main:

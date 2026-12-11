@@ -289,6 +289,7 @@ def search_fixture(rpg=True):
     # The stub tree's `visits` counter stands in for the root's child visits,
     # which `_run_one_chunk` now reads as the chunk's real completed count.
     worker._emit_pv_info = lambda *_args, **_kwargs: None  # final-info hook (not under test)
+    worker._in_search_head_uci = lambda *_args, **_kwargs: None  # watchdog publish (not under test)
     worker._proven_root_note = lambda *_args, **_kwargs: None  # final-line note (#1747; not under test)
     worker._root_visit_total = lambda: (
         getattr(worker._tree, 'visits', 0) if worker._root_id is not None else 0
