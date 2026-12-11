@@ -15,11 +15,18 @@ production pair, by hand), ``ucinewgame``, ``position``, ``go nodes``,
 
 What still imports python-chess, by design: engine start, once, for an
 unreachable (tolerated) root's cross-check (refused when python-chess is
-missing, tested below), and ``--selfcheck``. A refused table file is named
-without it (``utils.syzygy_names``; tests/test_uci_tb_dropped_names.py).
+missing, tested below). ``--selfcheck`` compares with recorded outputs
+(tests/test_uci_match_install.py, tests/test_uci_selfcheck_golden.py) and a
+refused table file is named without it (``utils.syzygy_names``;
+tests/test_uci_tb_dropped_names.py).
+
+python-chess is not a core dependency (#1831): CI's ``match-no-chess`` job runs
+this file where it is not installed at all. The twins need nothing from it;
+the tests that compare with python-chess itself are marked `needs_chess`.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -27,17 +34,20 @@ import sys
 import textwrap
 from pathlib import Path
 
-import chess
 import numpy as np
 import pytest
 import torch
 
+from chess_anti_engine.position import from_fen
 from chess_anti_engine.uci.subprocess_client import LineReader, send_line
 from chess_anti_engine.utils import chess_ints
 from tests._child_env import gpu_free_env
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE_TABLES = REPO / "tests" / "fixtures" / "syzygy_3man"
+STARTING_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+HAVE_CHESS = importlib.util.find_spec("chess") is not None
+needs_chess = pytest.mark.skipif(not HAVE_CHESS, reason="compares with python-chess itself")
 
 # Records every python-chess import attempt in the child to $NOCHESS_LOG (one
 # record per attempt: the module, the thread, the stack), then refuses it --
@@ -177,10 +187,10 @@ def _assert_only_the_off_clock_resolution(log: str) -> None:
 
 
 def _legal(fen: str, moves: list[str], answer: str) -> bool:
-    board = chess.Board(fen)
+    position = from_fen(fen)
     for mv in moves:
-        board.push_uci(mv)
-    return chess.Move.from_uci(answer) in board.legal_moves
+        position.push(mv)
+    return answer in position.legal_moves()
 
 
 @pytest.mark.parametrize("path", sorted(_PATHS))
@@ -202,7 +212,7 @@ def test_an_engine_session_imports_no_python_chess(ckpt: Path, tmp_path: Path, p
         config = twin.until("info")  # the first line names the realized path
         assert f"searchconfig path={path} " in config[-1], "\n".join(twin.transcript)
         twin.send("ucinewgame")
-        start = chess.STARTING_FEN
+        start = STARTING_FEN
         krk = "6k1/1R6/8/8/8/8/8/K7 w - - 0 1"
         for fen, moves, go in [
             (start, ["e2e4", "e7e5"], "go nodes 64"),
@@ -248,7 +258,7 @@ def test_the_rarer_commands_import_no_python_chess(ckpt: Path, tmp_path: Path) -
                      f"setoption name SyzygyPath value {tables}", "isready"]:
             twin.send(line)
         twin.until("readyok")
-        start = chess.STARTING_FEN
+        start = STARTING_FEN
         mate_in_2 = "r5k1/5ppp/8/8/8/8/4RPPP/4R1K1 w - - 0 1"
         kqk = "8/8/8/4k3/8/8/8/3QK3 w - - 0 1"
         drawn = "8/8/8/4k3/8/8/3K4/3R4 w - - 150 120"
@@ -299,13 +309,14 @@ def test_a_tolerated_root_without_python_chess_is_refused_visibly(
         assert "cannot be cross-checked: python-chess is not available" in rejected[0], rejected
         twin.send("position startpos moves e2e4")
         twin.send("go nodes 32")
-        assert _legal(chess.STARTING_FEN, ["e2e4"], twin.bestmove())
+        assert _legal(STARTING_FEN, ["e2e4"], twin.bestmove())
     finally:
         rc = twin.close()
     _assert_only_the_off_clock_resolution(twin.refused())
     assert rc == 0, "\n".join(twin.transcript)
 
 
+@needs_chess
 def test_python_chess_is_imported_at_engine_start_never_on_a_go(ckpt: Path, tmp_path: Path) -> None:
     """#1889 review MAJOR: with python-chess installed, the first unreachable
     root of a process imported it while `position` was handled, so the `go`
@@ -360,6 +371,41 @@ def test_the_engine_modules_import_without_python_chess(tmp_path: Path) -> None:
     assert not log.exists(), log.read_text()
 
 
+def test_lazy_chess_without_python_chess_answers_attribute_probes_with_attribute_error(
+    tmp_path: Path,
+) -> None:
+    """#1901 review BLOCKER: Inductor pickles every FX graph for its cache
+    key, and `pickle.whichmodule` probes ``getattr(module, name)`` on every
+    module in sys.modules -- `lazy_chess` included. It raised
+    ModuleNotFoundError there (whichmodule absorbs only AttributeError), so
+    every torch.compile of the engine failed in a match install. Without
+    python-chess, every name is now absent as an AttributeError, the cause
+    chained."""
+    log = tmp_path / "refused.log"
+    code = _REFUSE + textwrap.dedent('''
+        import pickle
+        from chess_anti_engine.utils import lazy_chess
+        def f():
+            return 1
+        f.__module__ = None
+        print(pickle.whichmodule(f, "f"))
+        print(hasattr(lazy_chess, "torch"))
+        print(getattr(lazy_chess, "Board", "absent"))
+        try:
+            lazy_chess.Board
+        except AttributeError as exc:
+            print("python-chess is not installed" in str(exc))
+    ''')
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=gpu_free_env(_child_env(log)), cwd=str(tmp_path), timeout=120, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().splitlines() == ["__main__", "False", "absent", "True"], done.stdout
+    # One import attempt answers every later probe (a failed import is not
+    # cached by Python and re-scans sys.path each time).
+    assert [r[0] for r in _import_records(log.read_text())] == ["chess"], log.read_text()
+
+
+@needs_chess
 def test_lazy_chess_imports_python_chess_on_first_use_only(tmp_path: Path) -> None:
     code = textwrap.dedent('''
         import sys
@@ -384,7 +430,10 @@ def test_lazy_chess_imports_python_chess_on_first_use_only(tmp_path: Path) -> No
     assert done.stdout.strip() == "ok", done.stdout + done.stderr
 
 
+@needs_chess
 def test_chess_ints_are_python_chess_values() -> None:
+    import chess
+
     names = ("WHITE", "BLACK", "PAWN", "KNIGHT", "BISHOP", "ROOK", "QUEEN", "KING",
              "A1", "H1", "A8", "H8")
     for name in names:
@@ -398,10 +447,13 @@ def test_chess_ints_are_python_chess_values() -> None:
         assert chess_ints.square(chess.square_file(sq), chess.square_rank(sq)) == sq
 
 
+@needs_chess
 def test_the_startup_gate_encodes_the_start_board_python_chess_built() -> None:
     """`selfcheck.feature_planes_nonzero_problem` now builds the start position
     from `Position`; the planes are the ones ``CBoard.from_board(chess.Board())``
     gave."""
+    import chess
+
     from chess_anti_engine.encoding._lc0_ext import CBoard
     from chess_anti_engine.encoding.cboard_encode import encode_cboard
     from chess_anti_engine.position import startpos
@@ -413,6 +465,7 @@ def test_the_startup_gate_encodes_the_start_board_python_chess_built() -> None:
     assert now[112:].any()
 
 
+@needs_chess
 @pytest.mark.parametrize(("right", "bit"), [("K", 1), ("Q", 2), ("k", 4), ("q", 8)])
 def test_the_oracle_reads_each_castling_right_into_the_c_board_bit(right: str, bit: int) -> None:
     """`engine._py_board_state` (the unreachable-root cross-check's reading of
@@ -420,6 +473,8 @@ def test_the_oracle_reads_each_castling_right_into_the_c_board_bit(right: str, b
     1 2 4 8). A swapped corner in `_CASTLING_BITS` would make the cross-check
     refuse every tolerated root holding that right -- or, if the C side were
     swapped the same way, admit a wrong one."""
+    import chess
+
     from chess_anti_engine.encoding._lc0_ext import CBoard
     from chess_anti_engine.uci.engine import _c_board_state, _movegen_disagreement, _py_board_state
 
@@ -456,7 +511,7 @@ def test_a_dropped_table_file_without_python_chess_makes_no_second_import(
             assert any(stray in ln for ln in lines), "\n".join(twin.transcript)
         twin.send("position startpos")
         twin.send("go nodes 16")
-        assert _legal(chess.STARTING_FEN, [], twin.bestmove())
+        assert _legal(STARTING_FEN, [], twin.bestmove())
     finally:
         rc = twin.close()
     _assert_only_the_off_clock_resolution(twin.refused())

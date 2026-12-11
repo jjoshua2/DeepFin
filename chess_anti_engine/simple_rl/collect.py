@@ -38,6 +38,7 @@ import chess
 import numpy as np
 
 from chess_anti_engine.simple_rl.common import (
+    SF_OPPONENT_PID_TUNING_DEFAULTS,
     append_jsonl,
     input_ref,
     resolve_collect_dir,
@@ -128,11 +129,15 @@ class CollectSettings:
     sf_nodes: int = 1
     sf_hash_mb: int = 16
     sf_timeout_s: float = 30.0
-    sf_opponent_half: bool = False
+    sf_opponent_one_in: int | None = None
+    sf_opponent_no_train_rows: bool = False
     sf_opponent_nodes: int = 5000
     sf_opponent_value_rows: bool = False
     sf_opponent_pid: bool = False
     sf_opponent_pid_target: float = 0.50
+    sf_opponent_pid_max_step: float = SF_OPPONENT_PID_TUNING_DEFAULTS["sf_opponent_pid_max_step"]
+    sf_opponent_pid_ema_alpha: float = SF_OPPONENT_PID_TUNING_DEFAULTS["sf_opponent_pid_ema_alpha"]
+    sf_opponent_pid_emergency_ease_step: float = SF_OPPONENT_PID_TUNING_DEFAULTS["sf_opponent_pid_emergency_ease_step"]
     sf_opponent_pid_nodes: bool = False
     sf_opponent_block_games: int = DEFAULT_BLOCK_GAMES
     sf_opponent_regret: float | None = None
@@ -211,9 +216,9 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
     game = GameConfig(
         max_plies=int(settings.max_plies),
         selfplay_fraction=1.0,
-        doled_stockfish_half=settings.sf_opponent_half,
+        doled_stockfish_one_in=settings.sf_opponent_one_in,
         doled_stockfish_value_rows=settings.sf_opponent_value_rows,
-        sf_move_nodes=settings.sf_opponent_nodes if settings.sf_opponent_half else 0,
+        sf_move_nodes=settings.sf_opponent_nodes if settings.sf_opponent_one_in else 0,
         policy_row_retention="all_eligible",
         record_fast_ply_value=bool(settings.fast_value_rows),
         record_dense_sf_policy=False,
@@ -541,7 +546,7 @@ def realised_eval_chunk_rows(settings: CollectSettings) -> int:
 
 
 def _verify_opponent_binary(settings: CollectSettings) -> None:
-    if settings.sf_opponent_half:
+    if settings.sf_opponent_one_in:
         path = shutil.which(settings.sf_path)
         if path is None or sha256_file(Path(path)) != settings.sf_opponent_sha256:
             raise ValueError("mixed Stockfish binary missing, not executable, or SHA-256 mismatch")
@@ -553,27 +558,43 @@ def validate_settings(settings: CollectSettings) -> None:
     The loop driver calls this BEFORE pinning run_config.json, so a refused
     setting is never pinned (dropping it again would need --allow-config-change).
     """
-    if settings.sf_opponent_half:
+    one_in = settings.sf_opponent_one_in
+    if one_in is not None:
+        if type(one_in) is not int or one_in < 1:
+            raise ValueError("--sf-opponent-one-in must be an integer >= 1")
         if not settings.syzygy:
-            raise ValueError("--sf-opponent-half requires Syzygy")
-        if settings.collect_procs < 1 or settings.games % (4 * settings.collect_procs):
-            raise ValueError("--sf-opponent-half requires a multiple of four games per collect process")
+            raise ValueError("Stockfish opponent mode requires Syzygy")
+        group = 2 * one_in
+        if settings.collect_procs < 1 or settings.games < 1 or settings.games % (group * settings.collect_procs):
+            raise ValueError(f"Stockfish opponent mode requires a positive multiple of {group} games per collect "
+                             f"process (2N for N={one_in}), got {settings.games} games / {settings.collect_procs} processes")
         regret = settings.sf_opponent_regret
         if regret is None or not math.isfinite(regret) or not 0.0 <= regret <= 1.0:
-            raise ValueError("--sf-opponent-half requires --sf-opponent-regret in [0, 1]")
+            raise ValueError("Stockfish opponent mode requires --sf-opponent-regret in [0, 1]")
         if settings.sf_opponent_nodes <= 1 or settings.sf_opponent_multipv < 2 or settings.sf_opponent_workers < 1:
             raise ValueError("mixed Stockfish requires >1 node, >=2 MultiPV and >=1 CPU worker")
         if settings.sf_opponent_block_games < 2 or settings.sf_opponent_block_games % 2:
             raise ValueError("--sf-opponent-block-games must be positive and even (paired Stockfish colors)")
+        if settings.sf_opponent_no_train_rows and settings.sf_opponent_value_rows:
+            raise ValueError("--sf-opponent-no-train-rows and --sf-opponent-value-rows are mutually exclusive")
         _verify_opponent_binary(settings)
     elif (settings.sf_opponent_regret is not None or settings.sf_opponent_sha256 is not None
           or settings.sf_opponent_multipv != 4 or settings.sf_opponent_workers != 1
-          or settings.sf_opponent_nodes != 5000 or settings.sf_opponent_value_rows
+          or settings.sf_opponent_nodes != 5000 or settings.sf_opponent_value_rows or settings.sf_opponent_no_train_rows
           or settings.sf_opponent_pid or settings.sf_opponent_block_games != DEFAULT_BLOCK_GAMES):
-        raise ValueError("Stockfish opponent settings require --sf-opponent-half")
+        raise ValueError("Stockfish opponent settings require --sf-opponent-one-in or --sf-opponent-half")
     if not 0.0 < settings.sf_opponent_pid_target < 1.0:
         raise ValueError("--sf-opponent-pid-target must be in (0, 1)")
-    if not settings.sf_opponent_pid and (settings.sf_opponent_pid_nodes or settings.sf_opponent_pid_target != 0.50):
+    if not 0.0 < settings.sf_opponent_pid_max_step <= 0.2:
+        raise ValueError("--sf-opponent-pid-max-step must be in (0, 0.2]")
+    if not 0.0 < settings.sf_opponent_pid_ema_alpha <= 1.0:
+        raise ValueError("--sf-opponent-pid-ema-alpha must be in (0, 1]")
+    if not 0.0 < settings.sf_opponent_pid_emergency_ease_step <= 0.2:
+        raise ValueError("--sf-opponent-pid-emergency-ease-step must be in (0, 0.2]")
+    if not settings.sf_opponent_pid and (
+        settings.sf_opponent_pid_nodes or settings.sf_opponent_pid_target != 0.50
+        or any(getattr(settings, key) != default for key, default in SF_OPPONENT_PID_TUNING_DEFAULTS.items())
+    ):
         raise ValueError("Stockfish PID settings require --sf-opponent-pid")
     if settings.opening_sampling not in OPENING_SAMPLING:
         raise ValueError(f"opening_sampling must be one of {OPENING_SAMPLING}")
@@ -1854,7 +1875,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     rng_indices = [spec.game_rng_offset + i for i in doled]
     # The in-flight games of a killed attempt: replayed with their journaled plies forced.
     forced: dict[int, list[dict[str, Any]]] = {}
-    for e in _read_journal(proc_dir / JOURNAL) if resume is not None and not settings.sf_opponent_half else []:
+    for e in _read_journal(proc_dir / JOURNAL) if resume is not None and not settings.sf_opponent_one_in else []:
         forced.setdefault(int(e["i"]), []).append(e)
     if resume is None:
         (proc_dir / JOURNAL).unlink(missing_ok=True)
@@ -1913,7 +1934,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "tb_policy_override": np.asarray([m[3] for m in buffered_meta], dtype=np.bool_),
             "x_hash": np.asarray([m[4] for m in buffered_meta], dtype=np.uint64),
             **({"played_by_stockfish": np.asarray(buffered_sf_seats, dtype=np.bool_)}
-               if settings.sf_opponent_half else {})})
+               if settings.sf_opponent_one_in else {})})
         # Last: the commit record that lets a resume keep this shard and the
         # games.jsonl lines written so far. It records the digests of the store
         # and meta file as written, and is written only once they (and the
@@ -1943,6 +1964,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         pending[int(batch.samples[0].game_id)] = list(batch.samples)
 
     resign_on = settings.resign_threshold is not None
+    one_in = settings.sf_opponent_one_in
     # Observed in THIS process, from the play_batch state itself (the consumer):
     # the resign rule its tracker holds, and what the finished games did.
     resign_seen: dict[str, Any] = {"tracker_config": None, "resigned": 0, "triggered": 0, "played_out": 0}
@@ -1971,11 +1993,13 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         if by_line.get(line.rstrip()) is None or row["line"].rstrip() != line.rstrip():
             raise ValueError(f"game {audit.start.start_ordinal} of process {spec.proc} started from {line!r}, "
                              f"not its doled opening #{dole_index} ({row['line']!r})")
-        if settings.sf_opponent_half and (
-            bool(audit.start.is_selfplay) != (game_index % 4 < 2)
+        if one_in is not None and (
+            bool(audit.start.is_selfplay) != (game_index % (2 * one_in) < 2 * one_in - 2)
             or bool(audit.start.net_color) != (game_index % 2 == 0)
         ):
             raise ValueError(f"wrong opponent or color for process {spec.proc}, dole {dole_index}")
+        if settings.sf_opponent_no_train_rows and not audit.start.is_selfplay:
+            samples.clear()
         tb_plies = {int(p) for p in audit.tablebase_policy_applied_plies}
         final = chess.Board(audit.final_fen)
         try:
@@ -1985,7 +2009,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                              f"opening {row['id']}) refused: {exc}") from exc
         for s in samples:
             buffered.append(s)
-            if settings.sf_opponent_half:
+            if settings.sf_opponent_one_in:
                 buffered_sf_seats.append(s.played_by_stockfish)
             buffered_meta.append((int(audit.game_id), int(s.ply_index), row["id"],
                                   int(s.ply_index) in tb_plies, x_hash(s.x)))
@@ -2006,7 +2030,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 "game_index": game_index, "handicap_nodes": settings.sf_opponent_nodes,
                 "handicap_regret": settings.sf_opponent_regret,
                 "stockfish_moves": [asdict(m) for m in state.sf_move_observations.get(audit.start.slot, ())],
-                } if settings.sf_opponent_half else {}),
+                } if settings.sf_opponent_one_in else {}),
             # Only with resign on, so a collect without it writes the same bytes.
             **({"resign": _resign_record(trigger, str(audit.result))} if resign_on else {}),
         })
@@ -2030,7 +2054,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         with ExitStack() as engines:
             engines.callback(pool.close)
             opponent_pool = None
-            if settings.sf_opponent_half:
+            if settings.sf_opponent_one_in:
                 opponent_pool = spec.sf_factory(settings, opponent=True)
                 engines.callback(opponent_pool.close)
             _, batch_stats = play_batch(
@@ -2039,9 +2063,9 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 curriculum_stockfish=opponent_pool,
                 target_games=len(openings), on_game_complete=on_samples, on_game_provenance=on_game,
                 fen_dole_queue=queue, pause_fn=gate, game_rng_base=seed, doled_game_indices=rng_indices,
-                game_journal=None if settings.sf_opponent_half else journal.write, forced_prefixes=forced,
+                game_journal=None if settings.sf_opponent_one_in else journal.write, forced_prefixes=forced,
                 deal_fn=lambda: not stop_file.exists(), retain_samples=False,
-                on_state_ready=on_state_ready if resign_on or settings.sf_opponent_half else None, **cfg,
+                on_state_ready=on_state_ready if resign_on or settings.sf_opponent_one_in else None, **cfg,
             )
         played_games = int(batch_stats.games)
     flush()
@@ -2321,6 +2345,8 @@ def build_stockfish_controller(settings: CollectSettings) -> DifficultyPID | Non
         wdl_regret_stage_end=0.0 if settings.sf_opponent_pid_nodes else -1.0,
         min_nodes=min(1000, settings.sf_opponent_nodes), max_nodes=max(50000, settings.sf_opponent_nodes),
         regret_safety_floor=settings.sf_opponent_pid_target,
+        regret_max_step=settings.sf_opponent_pid_max_step, ema_alpha=settings.sf_opponent_pid_ema_alpha,
+        regret_emergency_ease_step=settings.sf_opponent_pid_emergency_ease_step,
         min_games_between_adjust=sample_floor, min_games_for_adjust=sample_floor,
     )
 
@@ -2330,14 +2356,18 @@ def _play_stockfish_blocks(
 ) -> tuple[dict[int, dict[str, Any]], set[int], list[Path], list[dict[str, Any]]]:
     """Fix each block's handicap before any worker can start it.
 
-    Each worker keeps its original opening slice and its two-pure/two-SF
-    roster. Interleave groups of four by worker to number the generation.
+    Interleave each worker's consecutive 2N-game roster groups to assign
+    generation indices. A full block of B Stockfish games covers B*N
+    indices. Even B keeps every group intact, including in the final block.
     Retry an incomplete worker's whole block to preserve its search batches.
     """
     first = specs[0]
     gen_dir = Path(first.gen_dir)
     settings = first.settings
-    block_size = 2 * settings.sf_opponent_block_games
+    one_in = settings.sf_opponent_one_in
+    assert one_in is not None
+    group = 2 * one_in
+    block_size = one_in * settings.sf_opponent_block_games
     k = len(specs)
     records: dict[int, dict[str, Any]] = {}
     fresh: set[int] = set()
@@ -2363,7 +2393,7 @@ def _play_stockfish_blocks(
         done = {}
         todo = []
         for spec in specs:
-            indices = [4 * (i // 4 * k + spec.proc) + i % 4 for i in range(len(spec.openings))]
+            indices = [group * (i // group * k + spec.proc) + i % group for i in range(len(spec.openings))]
             assigned = [(i, idx, spec.openings[i]) for i, idx in enumerate(indices) if low <= idx < high]
             if not assigned:
                 continue
@@ -2406,8 +2436,11 @@ def _play_stockfish_blocks(
             if child.proc in ran:
                 fresh.add(task)
         block_games.sort(key=lambda g: g["game_index"])
-        trajectory.append({"block": block, "first_game_index": low, "end_game_index_exclusive": high,
-                           **handicap, **score_block(block_games, settings.sf_opponent_block_games, pid)})
+        block_record = {"block": block, "first_game_index": low, "end_game_index_exclusive": high,
+                        **handicap, "multipv": settings.sf_opponent_multipv,
+                        **score_block(block_games, settings.sf_opponent_block_games, pid, one_in=one_in),
+                        "meter": stockfish_summary(block_games, assigned=(high - low) // one_in)}
+        trajectory.append(block_record)
     return records, fresh, directories, trajectory
 
 
@@ -2531,7 +2564,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         print(f"[simple_rl] generation {generation}: keeping finished collect process(es) {sorted(done)}", flush=True)
     t0 = time.perf_counter()
     trajectory = []
-    if settings.sf_opponent_half:
+    if settings.sf_opponent_one_in:
         done, fresh, proc_dirs, trajectory = _play_stockfish_blocks(specs, pid)
     else:
         todo = [s for s in specs if s.proc not in done]
@@ -2555,16 +2588,20 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         raise ValueError(f"incomplete generation: {games_done}/{settings.games} games, or the openings played "
                          "differ from the ones drawn")
     summary_outputs = {}
-    if settings.sf_opponent_half:
-        # Keep the qualification readout even if all games were censored and
-        # the row-based seal below refuses the collect.
+    if (one_in := settings.sf_opponent_one_in) is not None:
         game_receipts = [json.loads(line) for line in (gen_dir / GAMES).read_text().splitlines()]
-        summary = stockfish_summary(game_receipts, assigned=settings.games // 2)
+        summary = stockfish_summary(game_receipts, assigned=settings.games // one_in)
         del game_receipts
         summary["blocks"] = trajectory
+        distinct = dict.fromkeys((b["nodes"], b["regret"], b["multipv"]) for b in trajectory)
+        summary["handicaps"] = [
+            {"nodes": nodes, "regret": regret, "multipv": multipv} for nodes, regret, multipv in distinct
+        ]
         if pid is not None:
             summary["controller"] = {"target_score": pid.target, "node_lever": settings.sf_opponent_pid_nodes,
-                                     "start_state": plan["stockfish_controller_start"], "state": pid.state_dict()}
+                                     "start_state": plan["stockfish_controller_start"], "state": pid.state_dict(),
+                                     "regret_max_step": pid.regret_lever.max_step, "ema_alpha": pid.alpha,
+                                     "regret_emergency_ease_step": pid.regret_lever.emergency_ease_step}
         write_json_atomic(gen_dir / SUMMARY, summary)
         summary_outputs["stockfish_opponent"] = input_ref(gen_dir / SUMMARY)
     stats = generation_stats(gen_dir, previous=[p for p in sorted(run_dir.glob("gen_*/collect"))
@@ -2687,10 +2724,10 @@ def _gen_number(collect_dir: Path) -> int:
     return int(Path(collect_dir).parent.name.split("_")[1])
 
 
-def generation_shards(collect_dir: Path) -> list[Path]:
+def generation_shards(collect_dir: Path, *, allow_empty: bool = False) -> list[Path]:
     """One generation's shard stores in load order."""
     shards = sorted((resolve_collect_dir(collect_dir) / "shards").glob("shard_*.zarr"))
-    if not shards:
+    if not shards and not allow_empty:
         raise ValueError(f"no shards in {resolve_collect_dir(collect_dir) / 'shards'}")
     return shards
 
@@ -3007,6 +3044,7 @@ GENERATION_STATS_KEYS = ("policy_target", "wdl_target", "has_policy", "root_log_
 
 
 def stream_generation_row_stats(collect_dir: Path, *, chunk_rows: int = STATS_CHUNK_ROWS,
+                                allow_empty: bool = False,
                                 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """``policy_stats`` plus the search-budget row counts and the row count over
     one generation, ONE SHARD AT A TIME (never ``x``, never the whole
@@ -3014,7 +3052,12 @@ def stream_generation_row_stats(collect_dir: Path, *, chunk_rows: int = STATS_CH
     float64 temporaries. Also returns the concatenated row-meta sidecar."""
     from chess_anti_engine.replay.shard import open_shard_arrays, zeros_for_storage_field
 
-    shards = generation_shards(collect_dir)
+    shards = generation_shards(collect_dir, allow_empty=allow_empty)
+    if not shards:
+        return {"rows": 0, "policy": PolicyStatsAccumulator().result()}, {
+            "game_id": np.empty(0, dtype=np.int64), "ply_index": np.empty(0, dtype=np.int32),
+            "x_hash": np.empty(0, dtype=np.uint64), "tb_policy_override": np.empty(0, dtype=np.bool_),
+        }
     present: list[str] = []
     for s in shards:      # union of fields, as the concatenated arrays would carry them
         with open_shard_arrays(s, lazy=True, validate=True) as (arrs, _meta):
@@ -3100,7 +3143,8 @@ def generation_stats(collect_dir: Path, *, previous: list[Path], generation: int
     games = [json.loads(r) for r in (collect_dir / GAMES).read_text().splitlines() if r.strip()]
     # Streamed shard by shard: memory independent of the generation's size (the
     # whole-generation load OOM-killed the pilot's 762k-row seal at ~84 GB RSS).
-    row_stats, meta = stream_generation_row_stats(collect_dir)
+    allow_empty = bool(settings is not None and settings.sf_opponent_no_train_rows and all(g["rows"] == 0 for g in games))
+    row_stats, meta = stream_generation_row_stats(collect_dir, allow_empty=allow_empty)
     n = int(row_stats["rows"])
     results = [g["result"] for g in games]
     w, d, l_ = results.count("1-0"), results.count("1/2-1/2"), results.count("0-1")
@@ -3148,7 +3192,7 @@ def generation_stats(collect_dir: Path, *, previous: list[Path], generation: int
         "cap_reached_games": sum(1 for g in games if g["cap_reached"]),
         "unresolved_games": sum(1 for g in games if g["resolution"] == "unresolved"),
         "tb_policy_override_rows": int(np.asarray(meta["tb_policy_override"]).sum()),
-        "repeat_rate_within": 1.0 - len({int(h) for h in hashes}) / max(1, n),
+        "repeat_rate_within": 1.0 - len({int(h) for h in hashes}) / n if n else 0.0,
         # Constant-memory estimate (dup_sketch.py) unless the exact set is asked for.
         "repeat_rate_vs_previous": (exact_rate if exact_rate is not None
                                     else (dup["rate"] if previous else 0.0)),

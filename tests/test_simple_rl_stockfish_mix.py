@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from concurrent.futures import Future
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +53,7 @@ def test_flags_binary_guard_and_legacy_default(tmp_path: Path) -> None:
     sha = hashlib.sha256(b"fake").hexdigest()
     base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1"]
     old = collect_settings(parser().parse_args(base))
-    assert not build_configs(old, _ARCH, tmp_path / "starts")["game"].doled_stockfish_half
+    assert build_configs(old, _ARCH, tmp_path / "starts")["game"].doled_stockfish_one_in is None
     args = [*base, "--games", "12", "--collect-procs", "3", "--syzygy", "fake-tables",
             "--sf-path", str(exe), "--sf-opponent-nodes", "8", "--sf-opponent-half",
             "--sf-opponent-regret", "0.03", "--sf-opponent-sha256", sha]
@@ -73,13 +73,13 @@ def test_flags_binary_guard_and_legacy_default(tmp_path: Path) -> None:
         True, True, True,
     )
     assert (adaptive.sf_opponent_pid_target, adaptive.sf_opponent_block_games) == (0.6, 4)
-    with pytest.raises(ValueError, match="multiple of four"):
+    with pytest.raises(ValueError, match="multiple of 4 games per collect process"):
         validate_settings(replace(cfg, games=10))
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         validate_settings(replace(cfg, sf_opponent_sha256="0" * 64))
     from chess_anti_engine.simple_rl.reference import settings_diff
 
-    with pytest.raises(ValueError, match="pre-split Stockfish collect"):
+    with pytest.raises(ValueError, match="old half-share Stockfish collect"):
         settings_diff({"config": {"settings": {"sf_opponent_half": True}}}, cfg)
 
 
@@ -90,11 +90,11 @@ def test_real_play_batch_routes_stockfish_plies_without_network_policy(tmp_path:
     starts.write_text("\n".join(_LINES) + "\n")
     # No real engines, table files or GPU. Here the finite-board cap scores
     # draws so sample retention is observable; the public flag requires Syzygy.
-    settings = CollectSettings(games=4, sf_opponent_half=True, sf_opponent_regret=0.03,
+    settings = CollectSettings(games=4, sf_opponent_one_in=2, sf_opponent_regret=0.03,
                                sf_opponent_nodes=8, sims=8, max_plies=6)
 
     def play(indices: list[int], *, value_rows: bool = False, mixed: bool = True):
-        cfg = build_configs(replace(settings, sf_opponent_half=mixed, sf_opponent_value_rows=value_rows), _ARCH, starts)
+        cfg = build_configs(replace(settings, sf_opponent_one_in=2 if mixed else None, sf_opponent_value_rows=value_rows), _ARCH, starts)
         audited: list[Any] = []
         active = list(indices)
         rows, _ = play_batch(
@@ -209,7 +209,7 @@ def test_delayed_stockfish_reply_does_not_spend_the_step_budget(
     monkeypatch.setattr(stockfish_turn, "wait", wait)
     starts = tmp_path / "starts.txt"
     starts.write_text(chess.STARTING_FEN + "\n")
-    settings = CollectSettings(games=1, sf_opponent_half=True, sf_opponent_nodes=8,
+    settings = CollectSettings(games=1, sf_opponent_one_in=2, sf_opponent_nodes=8,
                                sf_opponent_regret=0.03, sims=8, max_plies=8)
     cfg = build_configs(settings, _ARCH, starts)
     _, stats = play_batch(
@@ -254,7 +254,7 @@ def test_stockfish_reply_order_preserves_the_next_network_batch(
     monkeypatch.setattr(manager, "run_network_turn", record_batch)
     starts = tmp_path / "starts.txt"
     starts.write_text("\n".join(_LINES) + "\n")
-    cfg = build_configs(CollectSettings(games=4, sf_opponent_half=True, sf_opponent_nodes=8,
+    cfg = build_configs(CollectSettings(games=4, sf_opponent_one_in=2, sf_opponent_nodes=8,
                                         sf_opponent_regret=.03, sims=8, max_plies=8), _ARCH, starts)
 
     def play(pool: _CpuPool) -> tuple[list[tuple[int, ...]], list[Any]]:
@@ -284,7 +284,7 @@ def _collect_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **override
                              for i, line in enumerate(openings)))
     opts: dict[str, Any] = {
         "games": 8, "concurrency": 2, "max_plies": 12, "sims": 8, "book_mix": (1.0,),
-        "rows_per_shard": 4, "sf_opponent_half": True, "sf_opponent_nodes": 8, "sf_opponent_regret": 0.03,
+        "rows_per_shard": 4, "sf_opponent_one_in": 2, "sf_opponent_nodes": 8, "sf_opponent_regret": 0.03,
         "sf_opponent_block_games": 2, "sf_path": str(exe), "syzygy": "test-tables",
         "sf_opponent_sha256": hashlib.sha256(b"fake").hexdigest(),
     }
@@ -297,6 +297,379 @@ def _collect_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **override
 
 def _receipts(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (path / "games.jsonl").read_text().splitlines()]
+
+
+def _assert_uci_bestmoves(games: list[dict[str, Any]], train: Path, legal_index: int) -> None:
+    opening_lines = {row["id"]: row["line"] for row in map(json.loads, train.read_text().splitlines())}
+    for game in games:
+        fen, moves = opening_lines[game["opening_id"]].split(" | ")
+        board = chess.Board(fen)
+        for move in moves.split():
+            board.push_uci(move)
+        stockfish_turn = chess.BLACK if game["deepfin_color"] == "white" else chess.WHITE
+        assert game["stockfish_moves"]
+        assert all(m["rank"] == 1 and m["regret"] == 0.0 and m["eligible_moves"] == 1
+                   for m in game["stockfish_moves"])
+        for move in game["uci"]:
+            if board.turn == stockfish_turn:
+                assert move == sorted(m.uci() for m in board.legal_moves)[legal_index]
+            board.push_uci(move)
+
+
+def test_one_in_validation_and_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl.reference import settings_diff
+    from scripts.simple_rl_loop import collect_settings, parser
+
+    base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1"]
+    default = collect_settings(parser().parse_args(base))
+    assert default.sf_opponent_one_in is None
+    assert not default.sf_opponent_no_train_rows
+    with pytest.raises(SystemExit):
+        parser().parse_args([*base, "--sf-opponent-one-in", "1.5"])
+    with pytest.raises(SystemExit):
+        parser().parse_args([*base, "--sf-opponent-one-in", "2", "--sf-opponent-half"])
+    settings, _, _ = _collect_fixture(
+        tmp_path, monkeypatch, games=3840, collect_procs=6, sf_opponent_one_in=10,
+    )
+    validate_settings(settings)
+    parsed = collect_settings(parser().parse_args([*base, "--sf-opponent-one-in", "10", "--sf-opponent-no-train-rows"]))
+    assert parsed.sf_opponent_one_in == 10
+    assert parsed.sf_opponent_no_train_rows
+    for overrides, error in [
+        ({"sf_opponent_one_in": 0}, "integer >= 1"),
+        ({"sf_opponent_one_in": -1}, "integer >= 1"),
+        ({"games": 3860}, "positive multiple of 20 games per collect process"),
+        ({"sf_opponent_block_games": 3}, "positive and even"),
+        ({"sf_opponent_no_train_rows": True, "sf_opponent_value_rows": True}, "mutually exclusive"),
+    ]:
+        with pytest.raises(ValueError, match=error):
+            validate_settings(replace(settings, **overrides))
+    with pytest.raises(ValueError, match="require --sf-opponent-one-in"):
+        validate_settings(replace(default, sf_opponent_no_train_rows=True))
+
+    prior = json.loads(json.dumps(asdict(default)))
+    del prior["sf_opponent_one_in"], prior["sf_opponent_no_train_rows"]
+    manifest = {"config": {"settings": prior}}
+    assert settings_diff(manifest, default) == {}
+    assert set(settings_diff(manifest, replace(default, sf_opponent_no_train_rows=True))) == {"sf_opponent_no_train_rows"}
+
+
+def test_pid_tuning_flags_reach_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+    from chess_anti_engine.simple_rl.reference import settings_diff
+    from scripts.simple_rl_loop import check_run_config, collect_settings, parser
+
+    fixed, _, _ = _collect_fixture(tmp_path, monkeypatch)
+    base = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1",
+            "--sf-opponent-pid", "--sf-opponent-regret", "0.2"]
+    tuned_args = [*base, "--sf-opponent-pid-max-step", "0.08", "--sf-opponent-pid-ema-alpha", "0.5",
+                  "--sf-opponent-pid-emergency-ease-step", "0.02"]
+    parse = parser().parse_args
+    legacy = parse(base)
+    args = parse(tuned_args)
+    pid = build_stockfish_controller(collect_settings(args))
+    assert pid is not None
+    won = pid.observe(wins=384, draws=0, losses=0)
+    assert won.wdl_regret_after == pytest.approx(0.16)  # First ordinary step is half the cap.
+    assert won.ema_winrate == 0.75
+    lost = pid.observe(wins=0, draws=0, losses=384)
+    assert lost.regret_diag is not None
+    assert lost.regret_diag.reason == "airbag"
+    assert lost.wdl_regret_after == pytest.approx(0.18)
+
+    default_keys = {"sf_opponent_pid_max_step", "sf_opponent_pid_ema_alpha", "sf_opponent_pid_emergency_ease_step"}
+    check_run_config(legacy, tmp_path)
+    path = tmp_path / "run_config.json"
+    original = path.read_bytes()
+    # Defaults are written like every other setting: one record shape whatever the values.
+    recorded = json.loads(original)["settings"]
+    assert {key: recorded[key] for key in default_keys} == {
+        "sf_opponent_pid_max_step": 0.01, "sf_opponent_pid_ema_alpha": 0.03,
+        "sf_opponent_pid_emergency_ease_step": 0.01}
+    explicit_defaults = [*base, "--sf-opponent-pid-max-step", "0.01", "--sf-opponent-pid-ema-alpha", "0.03",
+                         "--sf-opponent-pid-emergency-ease-step", "0.01"]
+    check_run_config(parse(explicit_defaults), tmp_path)
+    assert path.read_bytes() == original
+    with pytest.raises(SystemExit, match="run settings differ"):
+        check_run_config(args, tmp_path)
+    old_settings = collect_settings(legacy)
+    old = {k: v for k, v in asdict(old_settings).items() if k not in default_keys}
+    manifest = {"config": {"settings": json.loads(json.dumps(old))}}
+    assert settings_diff(manifest, old_settings) == {}
+    assert set(settings_diff(manifest, collect_settings(args))) == default_keys
+
+    for key, maximum in [("max_step", 0.2), ("ema_alpha", 1.0), ("emergency_ease_step", 0.2)]:
+        flag = "--sf-opponent-pid-" + key.replace("_", "-")
+        field = "sf_opponent_pid_" + key
+        for invalid in [0.0, -0.1, maximum + 0.001, float("inf"), float("nan")]:
+            with pytest.raises(ValueError, match=flag):
+                validate_settings(replace(fixed, sf_opponent_pid=True, **{field: invalid}))
+        validate_settings(replace(fixed, sf_opponent_pid=True, **{field: maximum}))
+        with pytest.raises(ValueError, match="require --sf-opponent-pid"):
+            validate_settings(replace(fixed, **{field: maximum}))
+
+
+def test_default_pid_trajectory_matches_previous_constructor() -> None:
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+    from chess_anti_engine.stockfish.pid import DifficultyPID
+
+    previous = DifficultyPID(
+        initial_nodes=5000, initial_wdl_regret=0.2, target_winrate=0.5,
+        wdl_regret_min=0.0, min_nodes=1000, max_nodes=50000, regret_safety_floor=0.5,
+        min_games_between_adjust=60, min_games_for_adjust=60,
+        regret_max_step=0.01, ema_alpha=0.03, regret_emergency_ease_step=0.01,
+    )
+    current = build_stockfish_controller(CollectSettings(games=3840, sf_opponent_pid=True, sf_opponent_regret=0.2))
+    assert current is not None
+    for wins, draws, losses in [(100, 20, 0), (90, 25, 5), (40, 60, 20),
+                                (60, 0, 60), (0, 0, 20), (0, 5, 115), (95, 5, 20)]:
+        assert current.observe(wins=wins, draws=draws, losses=losses) == previous.observe(
+            wins=wins, draws=draws, losses=losses,
+        )
+        assert current.state_dict() == previous.state_dict()
+
+
+def test_one_in_ten_single_block_updates_once_and_restores_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.simple_rl import collect
+    from chess_anti_engine.simple_rl.common import read_manifest
+    from chess_anti_engine.stockfish.pid import DifficultyPID, PIDUpdate
+
+    # Divide the 3840-game roster by 32, preserving six processes and 2N groups.
+    settings, checkpoint, train = _collect_fixture(
+        tmp_path, monkeypatch, games=120, collect_procs=6, sf_opponent_one_in=10, sf_opponent_block_games=12,
+        sf_opponent_pid=True, sf_opponent_pid_target=0.9, sf_opponent_pid_max_step=0.04,
+        sf_opponent_pid_ema_alpha=0.5, sf_opponent_pid_emergency_ease_step=0.02,
+        max_plies=6, concurrency=10, rows_per_shard=160, sf_opponent_no_train_rows=True,
+    )
+    rounds = []
+    calls = []
+    observe = DifficultyPID.observe
+
+    def run_procs(specs: list[collect.ProcSpec]) -> list[dict[str, Any]]:
+        rounds.append({s.proc: (s.block, s.game_indices) for s in specs})
+        return [collect._play_proc(s) for s in specs]
+
+    def record(self: DifficultyPID, *, wins: int, draws: int, losses: int, force: bool = False) -> PIDUpdate:
+        calls.append((wins, draws, losses))
+        return observe(self, wins=wins, draws=draws, losses=losses, force=force)
+
+    monkeypatch.setattr(collect, "_run_procs", run_procs)
+    monkeypatch.setattr(DifficultyPID, "observe", record)
+    parent_state = parent_ref = None
+    for generation in (1, 2):
+        gen = tmp_path / f"gen_{generation:04d}" / "collect"
+        collect.collect_generation(gen_dir=gen, generation=generation, checkpoint=checkpoint,
+                                   train_jsonl=train, settings=settings)
+        assert len(rounds) == len(calls) == generation
+        assert rounds[-1] == {p: (0, tuple(range(p * 20, (p + 1) * 20))) for p in range(6)}
+        assert calls[-1] == (0, 12, 0)
+        summary = json.loads((gen / "stockfish_opponent.json").read_bytes())
+        assert summary["games_assigned"] == summary["games_finished"] == 12
+        block, = summary["blocks"]
+        assert (block["first_game_index"], block["end_game_index_exclusive"], block["adjusted"]) == (0, 120, True)
+        controller = summary["controller"]
+        assert controller["regret_max_step"] == 0.04
+        assert controller["ema_alpha"] == 0.5
+        assert controller["regret_emergency_ease_step"] == 0.02
+        assert block["regret"] == pytest.approx(0.03 + 0.02 * (generation - 1))
+        assert controller["state"]["wdl_regret"] == pytest.approx(0.03 + 0.02 * generation)
+        manifest = read_manifest(gen)
+        assert manifest is not None
+        for name in ("max_step", "ema_alpha", "emergency_ease_step"):
+            key = "sf_opponent_pid_" + name
+            assert manifest["config"]["settings"][key] == getattr(settings, key)
+        if parent_state is not None:
+            assert controller["start_state"] == parent_state
+            assert manifest["inputs"]["stockfish_controller_parent"] == parent_ref
+        parent_state = controller["state"]
+        parent_ref = manifest["outputs"]["stockfish_opponent"]
+
+
+def test_half_cli_alias_seals_identical_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numcodecs.blosc as blosc
+
+    from chess_anti_engine.replay import shard
+    from chess_anti_engine.simple_rl.common import read_manifest, sha256_tree
+    from scripts import simple_rl_loop as loop
+
+    settings, actor, train = _collect_fixture(tmp_path, monkeypatch)
+    save = shard.save_local_shard_arrays
+
+    def save_deterministic(path: Path, *, arrs: Any, meta: Any) -> Path:
+        previous = blosc.set_nthreads(1)
+        try:
+            return save(path, arrs=arrs, meta=replace(meta, generated_at_unix=1))
+        finally:
+            blosc.set_nthreads(previous)
+
+    monkeypatch.setattr(shard, "save_local_shard_arrays", save_deterministic)
+    args = [
+        "--openings-dir", str(train.parent), "--init-checkpoint", str(actor), "--device", "cpu",
+        "--games", "4", "--concurrency", "2", "--sims", "8", "--max-plies", "8", "--book-mix", "1",
+        "--syzygy", "test-tables", "--sf-path", settings.sf_path, "--sf-opponent-sha256", settings.sf_opponent_sha256,
+        "--sf-opponent-regret", "0", "--sf-opponent-block-games", "2",
+    ]
+
+    paths = []
+    manifests = []
+    for spelling in (["--sf-opponent-half"], ["--sf-opponent-one-in", "2"]):
+        run_dir = tmp_path / spelling[0].removeprefix("--")
+        assert loop.main(["collect", "--generation", "1", "--run-dir", str(run_dir), *args, *spelling]) == 0
+        path = run_dir / "gen_0001" / "collect"
+        paths.append(path)
+        manifest = read_manifest(path)
+        assert manifest is not None
+        manifests.append(manifest)
+    half, one_in_two = paths
+    for artifact in ("starts.txt", "games.jsonl", "stockfish_opponent.json", "shards"):
+        assert sha256_tree(half / artifact) == sha256_tree(one_in_two / artifact), artifact
+    assert manifests[0]["config"]["settings"] == manifests[1]["config"]["settings"]
+    assert manifests[0]["config"]["settings"]["sf_opponent_one_in"] == 2
+    assert manifests[0]["config"]["dataclasses"]["game"] == manifests[1]["config"]["dataclasses"]["game"]
+    summary = json.loads((half / "stockfish_opponent.json").read_text())
+    assert summary["schema_version"] == summary["blocks"][0]["meter"]["schema_version"] == 2
+    assert summary["games_scored"] == 2
+    assert summary["handicaps"] == [{"nodes": 5000, "regret": 0.0, "multipv": 4}]
+    games = [g for g in _receipts(half) if g["stockfish_opponent"]]
+    assert len(games) == 2
+    _assert_uci_bestmoves(games, train, 0)
+
+
+def test_one_in_ten_block_roster_pid_and_meter_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl import collect
+
+    settings, actor, train = _collect_fixture(
+        tmp_path, monkeypatch, games=80, collect_procs=2,
+        sf_opponent_one_in=10, sf_opponent_block_games=6, sf_opponent_pid=True, sf_opponent_pid_target=0.9,
+        max_plies=6, concurrency=10, rows_per_shard=160, sf_opponent_multipv=40,
+    )
+    assignments: list[dict[int, tuple[int, ...]]] = []
+
+    def run_procs(specs: list[collect.ProcSpec]) -> list[dict[str, Any]]:
+        assignments.append({s.proc: s.game_indices for s in specs})
+        return [collect._play_proc(s) for s in specs]
+
+    monkeypatch.setattr(collect, "_run_procs", run_procs)
+    paths = []
+    for meter_only in (False, True):
+        path = tmp_path / str(meter_only) / "gen_0001" / "collect"
+        paths.append(path)
+        collect.collect_generation(gen_dir=path, generation=1, checkpoint=actor, train_jsonl=train,
+                                   settings=replace(settings, sf_opponent_no_train_rows=meter_only))
+    full, meter_only_path = paths
+    assert assignments == [
+        {0: (*range(20), *range(40, 60)), 1: tuple(range(20, 40))}, {1: tuple(range(60, 80))},
+    ] * 2
+    assert (full / "stockfish_opponent.json").read_bytes() == (meter_only_path / "stockfish_opponent.json").read_bytes()
+    summary = json.loads((full / "stockfish_opponent.json").read_text())
+    assert (summary["games_assigned"], summary["games_finished"], summary["games_unresolved"]) == (8, 8, 0)
+    assert [b["end_game_index_exclusive"] for b in summary["blocks"]] == [60, 80]
+    assert [b["meter"]["games_assigned"] for b in summary["blocks"]] == [6, 2]
+    assert [b["meter"]["games_finished"] for b in summary["blocks"]] == [6, 2]
+    assert [b["meter"]["games_unresolved"] for b in summary["blocks"]] == [0, 0]
+    assert [b["meter"]["score_se"] for b in summary["blocks"]] == [0.0, 0.0]
+    assert [b["regret"] for b in summary["blocks"]] == [0.03, 0.04]
+    assert [b["adjusted"] for b in summary["blocks"]] == [True, False]
+    assert summary["controller"]["state"]["games_since_adjust"] == 0
+    assert summary["handicaps"] == [{"nodes": 8, "regret": r, "multipv": 40} for r in (0.03, 0.04)]
+    assert summary["score"] == 0.5
+    assert summary["score_se"] == 0.0
+    for b in summary["blocks"]:
+        assert b["multipv"] == 40
+        assert b["meter"]["played_rank"]["count"] == b["meter"]["moves"] > 0
+        assert b["meter"]["played_regret"]["count"] == b["meter"]["moves"]
+    receipts = _receipts(full)
+    assert sorted(int(g["game_index"]) for g in receipts) == list(range(80))
+    sf_games = [g for g in receipts if g["stockfish_opponent"]]
+    assert {g["game_index"]: g["deepfin_color"] for g in sf_games} == {
+        i: color for base in range(0, 80, 20) for i, color in [(base + 18, "white"), (base + 19, "black")]
+    }
+    assert all(g["rows"] > 0 for g in sf_games)
+    sf_mask = np.asarray([g["game_id"] for g in sf_games])
+    arr_full, meta_full = collect.load_generation_rows(full)
+    arr_meter, meta_meter = collect.load_generation_rows(meter_only_path)
+    pure_rows = ~np.isin(meta_full["game_id"], sf_mask)
+    assert not pure_rows.all()
+    assert not meta_full["played_by_stockfish"].any()
+    assert not np.isin(meta_meter["game_id"], sf_mask).any()
+    assert set(arr_meter) <= set(arr_full)
+    for key, rows in arr_meter.items():
+        expected_rows = arr_full[key] if key.startswith("_") else arr_full[key][pure_rows]
+        np.testing.assert_array_equal(rows, expected_rows, err_msg=key)
+    for key, rows in meta_meter.items():
+        np.testing.assert_array_equal(rows, meta_full[key][pure_rows], err_msg=key)
+    expected = [{**g, **({"rows": 0, "tb_policy_rows": 0} if g["stockfish_opponent"] else {})} for g in receipts]
+    assert _receipts(meter_only_path) == expected
+
+
+def test_meter_score_uses_resolved_game_scores_and_sample_se() -> None:
+    from chess_anti_engine.simple_rl.stockfish_opponent import stockfish_summary
+
+    games = [
+        {"result": result, "deepfin_color": color, "stockfish_opponent": sf, "stockfish_moves": []}
+        for result, color, sf in [("1-0", "white", True), ("1/2-1/2", "black", True), ("1-0", "black", True),
+                                  ("*", "white", True), ("1-0", None, False)]
+    ]
+    summary = stockfish_summary(games, assigned=4)
+    assert (summary["games_assigned"], summary["games_finished"], summary["games_unresolved"]) == (4, 4, 1)
+    assert summary["games_scored"] == 3
+    assert summary["deepfin_wdl_by_color"] == {
+        "white": {"wins": 1, "draws": 0, "losses": 0, "unresolved": 1},
+        "black": {"wins": 0, "draws": 1, "losses": 1, "unresolved": 0},
+    }
+    assert summary["score"] == 0.5
+    assert summary["score_se"] == pytest.approx(np.std([1.0, 0.5, 0.0], ddof=1) / np.sqrt(3))
+    assert stockfish_summary(games[:1], assigned=1)["score_se"] is None
+    empty = stockfish_summary(games[3:], assigned=1)
+    assert empty["score"] is empty["score_se"] is None
+
+
+def test_calibration_cli_seals_zero_rows_and_uses_uci_bestmove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.simple_rl import collect
+    from chess_anti_engine.simple_rl.common import read_manifest, sha256_file, sha256_tree
+    from scripts.simple_rl_loop import main
+
+    class BestmovePool(_CpuPool):
+        def submit(self, fen: str, **kwargs: Any) -> Future:
+            reply = super().submit(fen, **kwargs)
+            result = reply.result()
+            # Equal-WDL alternatives, with the UCI bestmove distinct from PV[0].
+            result.bestmove_uci = result.pvs[1].move_uci
+            return reply
+
+    settings, actor, train = _collect_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(collect, "_open_stockfish", lambda _settings, **_kw: BestmovePool())
+    run_dir = tmp_path / "run"
+    args = [
+        "--run-dir", str(run_dir), "--openings-dir", str(train.parent), "--init-checkpoint", str(actor),
+        "--device", "cpu", "--games", "4", "--concurrency", "2", "--sims", "8", "--max-plies", "8",
+        "--book-mix", "1", "--syzygy", "test-tables", "--sf-path", settings.sf_path,
+        "--sf-opponent-sha256", settings.sf_opponent_sha256, "--sf-opponent-one-in", "1",
+        "--sf-opponent-no-train-rows", "--sf-opponent-regret", "0.0", "--sf-opponent-block-games", "4",
+    ]
+    with pytest.raises(SystemExit, match="use the collect subcommand"):
+        main(["run", "--generations", "1", *args])
+    assert not run_dir.exists()
+    argv = ["collect", "--generation", "1", *args]
+    assert main(argv) == 0
+    assert main(argv) == 0  # A sealed calibration is reusable through the stage entry point.
+    path = run_dir / "gen_0001" / "collect"
+    manifest = read_manifest(path)
+    assert manifest is not None
+    assert manifest["inputs"]["checkpoint"]["sha256"] == sha256_file(actor)
+    assert manifest["counts"]["games"] == 4
+    assert manifest["counts"]["rows"] == manifest["counts"]["shards"] == 0
+    assert manifest["outputs"]["stockfish_opponent"]["sha256"] == sha256_file(path / "stockfish_opponent.json")
+    assert manifest["outputs"]["shards"]["sha256"] == sha256_tree(path / "shards")
+    assert list((path / "shards").iterdir()) == []
+    games = _receipts(path)
+    assert sorted(g["deepfin_color"] for g in games) == ["black", "black", "white", "white"]
+    assert all(game["stockfish_opponent"] and game["rows"] == 0 for game in games)
+    _assert_uci_bestmoves(games, train, 1)
 
 
 def test_switches_off_collect_keeps_selfplay_and_opening_colors(
@@ -401,6 +774,7 @@ def test_handicap_summary_counts_fallback_single_and_realized_rank(
     gen = tmp_path / "gen_0001" / "collect"
     collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint, train_jsonl=train, settings=settings)
     summary = json.loads((gen / "stockfish_opponent.json").read_text())
+    assert summary["schema_version"] == 2
     assert summary["games_assigned"] == summary["games_finished"] == 4
     games = [g for g in _receipts(gen) if g["stockfish_opponent"]]
     assert all(g["pid_eligible"] and g["opening_source"] == "fenlist" for g in games)
@@ -415,14 +789,16 @@ def test_handicap_summary_counts_fallback_single_and_realized_rank(
     assert summary["played_rank"]["count"] == sum(m["usable_pvs"] > 0 for m in moves)
 
 
+@pytest.mark.parametrize("one_in", [2, 3])
 def test_controller_resume_replays_incomplete_block_and_inherits_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_in: int,
 ) -> None:
     from chess_anti_engine.simple_rl import collect
     from scripts.simple_rl_collect_gates import content_digest
 
     settings, checkpoint, train = _collect_fixture(
-        tmp_path, monkeypatch, games=16, collect_procs=2, sf_opponent_block_games=4,
+        tmp_path, monkeypatch, games=8 * one_in, collect_procs=2, sf_opponent_block_games=4,
+        sf_opponent_one_in=one_in,
         sf_opponent_pid=True, sf_opponent_pid_target=0.9, sf_opponent_value_rows=True,
     )
 
@@ -456,6 +832,9 @@ def test_controller_resume_replays_incomplete_block_and_inherits_state(
     assert [b["nodes"] for b in summary["blocks"]] == [8, 8]
     assert [b["score"] for b in summary["blocks"]] == [.5, .5]
     assert summary["controller"]["target_score"] == 0.9
+    # The seal names the dynamics in force even at their defaults (consumers verify them from here).
+    assert {key: summary["controller"][key] for key in ("regret_max_step", "ema_alpha", "regret_emergency_ease_step")} == {
+        "regret_max_step": 0.01, "ema_alpha": 0.03, "regret_emergency_ease_step": 0.01}
     later = json.loads((run("interrupted", generation=2) / "stockfish_opponent.json").read_text())
     assert later["controller"]["start_state"] == summary["controller"]["state"]
     assert later["blocks"][0]["regret"] == summary["controller"]["state"]["wdl_regret"]
@@ -490,6 +869,23 @@ def test_controller_restore_refuses_previous_union(tmp_path: Path) -> None:
         restore_controller(pid, tmp_path / "gen_0002" / "collect", 2, enable_nodes=False)
 
 
+def test_controller_reaches_exactly_zero_regret_without_float_residue() -> None:
+    """From 0.05 the steps go .01 -> .005 -> 0: the last one must be 0.0, not 5e-18. Zero regret is tested
+    by equality where the engine's best move is played, and by <= where the node stage begins."""
+    from chess_anti_engine.simple_rl.collect import build_stockfish_controller
+
+    for start in (0.05, 0.07, 0.04):
+        pid = build_stockfish_controller(CollectSettings(games=3840, sf_opponent_pid=True, sf_opponent_regret=start,
+                                                         sf_opponent_block_games=384))
+        assert pid is not None
+        seen = []
+        for _ in range(40):
+            pid.observe(wins=384, draws=0, losses=0)
+            seen.append(pid.wdl_regret)
+        assert seen[-1] == 0.0
+        assert all(value == 0.0 or value > 1e-6 for value in seen), seen
+
+
 def test_node_stage_is_opt_in_and_harvested_seeds_do_not_feed_pid() -> None:
     from chess_anti_engine.simple_rl.collect import build_stockfish_controller
     from chess_anti_engine.simple_rl.stockfish_opponent import score_block
@@ -502,8 +898,8 @@ def test_node_stage_is_opt_in_and_harvested_seeds_do_not_feed_pid() -> None:
     enabled = build_stockfish_controller(replace(settings, sf_opponent_pid_nodes=True))
     assert frozen is not None
     assert enabled is not None
-    score = score_block(games, 2, enabled)
-    score_block(games, 2, frozen)
+    score = score_block(games, 2, enabled, one_in=2)
+    score_block(games, 2, frozen, one_in=2)
     assert score["score"] == 1.0
     assert score["eligible"] == 2
     assert frozen.nodes == 5000 < enabled.nodes

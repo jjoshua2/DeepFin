@@ -220,7 +220,6 @@ version = "0.0.3"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
-    { name = "python-chess" },
     { name = "torch", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-17-chess-anti-engine-cpu' and extra == 'extra-17-chess-anti-engine-cu130') or (extra != 'extra-17-chess-anti-engine-cpu' and extra != 'extra-17-chess-anti-engine-cu130')" },
     { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-17-chess-anti-engine-cpu'" },
     { name = "torch", version = "2.14.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-17-chess-anti-engine-cu130'" },
@@ -228,6 +227,7 @@ dependencies = [
 
 [package.optional-dependencies]
 client = [
+    { name = "python-chess" },
     { name = "pyyaml" },
     { name = "requests" },
     { name = "zarr" },
@@ -254,6 +254,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
+    { name = "python-chess" },
     { name = "python-multipart" },
     { name = "pytorch-optimizer" },
     { name = "pyyaml" },
@@ -271,11 +272,15 @@ dev = [
     { name = "zclip" },
     { name = "zstandard" },
 ]
+match-test = [
+    { name = "pytest" },
+]
 onnx = [
     { name = "msgspec" },
     { name = "onnx" },
     { name = "onnxruntime" },
     { name = "onnxscript" },
+    { name = "python-chess" },
     { name = "pyyaml" },
     { name = "requests" },
     { name = "zarr" },
@@ -284,6 +289,7 @@ server = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "optuna" },
+    { name = "python-chess" },
     { name = "python-multipart" },
     { name = "pytorch-optimizer" },
     { name = "pyyaml" },
@@ -295,6 +301,7 @@ server = [
     { name = "zclip" },
 ]
 train = [
+    { name = "python-chess" },
     { name = "pytorch-optimizer" },
     { name = "pyyaml" },
     { name = "requests" },
@@ -304,12 +311,14 @@ train = [
 ]
 tune = [
     { name = "optuna" },
+    { name = "python-chess" },
     { name = "pyyaml" },
     { name = "ray", extra = ["tune"] },
     { name = "requests" },
     { name = "zarr" },
 ]
 worker = [
+    { name = "python-chess" },
     { name = "pyyaml" },
     { name = "requests" },
     { name = "zarr" },
@@ -337,9 +346,10 @@ requires-dist = [
     { name = "optuna", marker = "extra == 'tune'", specifier = ">=3.0" },
     { name = "pyarrow", marker = "extra == 'dev'", specifier = ">=14.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
+    { name = "pytest", marker = "extra == 'match-test'", specifier = ">=7.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
-    { name = "python-chess", specifier = ">=1.10" },
+    { name = "python-chess", marker = "extra == 'client'", specifier = ">=1.10" },
     { name = "python-multipart", marker = "extra == 'server'", specifier = ">=0.0.9" },
     { name = "pytorch-optimizer", marker = "extra == 'train'", specifier = ">=3.0" },
     { name = "pyyaml", marker = "extra == 'client'", specifier = ">=6.0" },
@@ -358,7 +368,7 @@ requires-dist = [
     { name = "zclip", marker = "extra == 'train'", specifier = ">=1.0" },
     { name = "zstandard", marker = "extra == 'dev'", specifier = ">=0.21" },
 ]
-provides-extras = ["cpu", "cu130", "match", "client", "worker", "train", "dev", "tune", "onnx", "server"]
+provides-extras = ["cpu", "cu130", "match", "match-test", "client", "worker", "train", "dev", "tune", "onnx", "server"]
 
 [[package]]
 name = "click"

@@ -191,11 +191,14 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         resign_min_ply=a.resign_min_ply, resign_playthrough=a.resign_playthrough,
         resign_false_max=a.resign_false_max,
         syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes,
-        sf_opponent_half=a.sf_opponent_half, sf_opponent_regret=a.sf_opponent_regret,
+        sf_opponent_regret=a.sf_opponent_regret,
+        sf_opponent_one_in=a.sf_opponent_one_in, sf_opponent_no_train_rows=a.sf_opponent_no_train_rows,
         sf_opponent_multipv=a.sf_opponent_multipv, sf_opponent_workers=a.sf_opponent_workers,
         sf_opponent_sha256=a.sf_opponent_sha256,
         sf_opponent_nodes=a.sf_opponent_nodes, sf_opponent_value_rows=a.sf_opponent_value_rows,
         sf_opponent_pid=a.sf_opponent_pid, sf_opponent_pid_target=a.sf_opponent_pid_target,
+        sf_opponent_pid_max_step=a.sf_opponent_pid_max_step, sf_opponent_pid_ema_alpha=a.sf_opponent_pid_ema_alpha,
+        sf_opponent_pid_emergency_ease_step=a.sf_opponent_pid_emergency_ease_step,
         sf_opponent_pid_nodes=a.sf_opponent_pid_nodes, sf_opponent_block_games=a.sf_opponent_block_games,
         book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
@@ -564,11 +567,13 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     lineage and the snapshot plan against the phase's planned updates.
     """
     settings = train_settings(a, run_dir)
+    cs = collect_settings(a)
     try:
-        validate_settings(collect_settings(a))
+        validate_settings(cs)
     except ValueError as exc:
         raise SystemExit(f"collect settings refused: {exc}") from exc
-    cs = collect_settings(a)
+    if a.command == "run" and cs.sf_opponent_one_in == 1 and cs.sf_opponent_no_train_rows:
+        raise SystemExit("all-Stockfish meter-only mode has zero training rows; use the collect subcommand")
     if cs.sf_opponent_value_rows and int(settings.accum_steps) > 1 and float(settings.w_policy) > 0:
         raise SystemExit("--sf-opponent-value-rows requires --accum-steps 1 when training policy")
     if int(settings.accum_steps) > 1 and float(settings.w_policy) > 0 \
@@ -874,10 +879,13 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--syzygy", default=None, help="Syzygy path(s); enables the strict rule50 TB route")
     c.add_argument("--sf-path", default=None, help="Stockfish binary (required by play_batch; labels unused)")
     c.add_argument("--sf-nodes", type=int, default=1)
-    c.add_argument("--sf-opponent-half", action="store_true",
-                   help="collect half of games against CPU Stockfish (default off)")
+    share = c.add_mutually_exclusive_group()
+    share.add_argument("--sf-opponent-half", action="store_const", const=2, dest="sf_opponent_one_in",
+                       help="collect half of games against CPU Stockfish (equivalent to --sf-opponent-one-in 2)")
+    share.add_argument("--sf-opponent-one-in", type=int, metavar="N",
+                       help="play two Stockfish games per 2N doled games in each process (default off)")
     c.add_argument("--sf-opponent-regret", type=float,
-                   help="sample uniformly within this win-score gap from the best MultiPV move")
+                   help="play UCI bestmove at zero, otherwise sample uniformly within this win-score gap")
     c.add_argument("--sf-opponent-multipv", type=int, default=4)
     c.add_argument("--sf-opponent-workers", type=int, default=1, help="CPU engines per collect process")
     c.add_argument("--sf-opponent-sha256", help="required pinned SHA-256 of the Stockfish binary")
@@ -885,9 +893,20 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="nodes per Stockfish opponent move, independent of --sf-nodes for P1 labels")
     c.add_argument("--sf-opponent-value-rows", action="store_true",
                    help="retain outcome-only rows from Stockfish's seat (default off)")
+    c.add_argument("--sf-opponent-no-train-rows", action="store_true",
+                   help="play and report Stockfish games without writing their training rows (default off)")
     c.add_argument("--sf-opponent-pid", action="store_true",
                    help="drive the shared difficulty controller from completed Stockfish blocks")
     c.add_argument("--sf-opponent-pid-target", type=float, default=0.50, help="DeepFin score target")
+    c.add_argument("--sf-opponent-pid-max-step", type=float,
+                   default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_pid_max_step"],
+                   help="absolute regret step cap per observation (default 0.01)")
+    c.add_argument("--sf-opponent-pid-ema-alpha", type=float,
+                   default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_pid_ema_alpha"],
+                   help="weight of the latest score observation in the EMA (default 0.03)")
+    c.add_argument("--sf-opponent-pid-emergency-ease-step", type=float,
+                   default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_pid_emergency_ease_step"],
+                   help="emergency regret increase before applying the step cap (default 0.01)")
     c.add_argument("--sf-opponent-pid-nodes", action="store_true",
                    help="enable the controller's node stage when regret reaches its floor")
     c.add_argument("--sf-opponent-block-games", type=int, default=COLLECT_SETTINGS_ADDED_SINCE["sf_opponent_block_games"],
