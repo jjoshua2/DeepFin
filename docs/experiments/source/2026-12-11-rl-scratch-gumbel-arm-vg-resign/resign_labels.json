@@ -1,0 +1,562 @@
+{
+ "grid": [
+  [
+   -0.99,
+   1,
+   0
+  ],
+  [
+   -0.99,
+   2,
+   0
+  ],
+  [
+   -0.99,
+   3,
+   0
+  ],
+  [
+   -0.97,
+   1,
+   0
+  ],
+  [
+   -0.97,
+   2,
+   0
+  ],
+  [
+   -0.97,
+   3,
+   0
+  ],
+  [
+   -0.95,
+   1,
+   0
+  ],
+  [
+   -0.95,
+   2,
+   0
+  ],
+  [
+   -0.95,
+   3,
+   0
+  ],
+  [
+   -0.9,
+   1,
+   0
+  ],
+  [
+   -0.9,
+   2,
+   0
+  ],
+  [
+   -0.9,
+   3,
+   0
+  ],
+  [
+   -0.85,
+   1,
+   0
+  ],
+  [
+   -0.85,
+   2,
+   0
+  ],
+  [
+   -0.85,
+   3,
+   0
+  ],
+  [
+   -0.8,
+   1,
+   0
+  ],
+  [
+   -0.8,
+   2,
+   0
+  ],
+  [
+   -0.8,
+   3,
+   0
+  ],
+  [
+   -0.7,
+   1,
+   0
+  ],
+  [
+   -0.7,
+   2,
+   0
+  ],
+  [
+   -0.7,
+   3,
+   0
+  ]
+ ],
+ "playthrough": 0.1,
+ "gens": {
+  "51": {
+   "games": 3840,
+   "sims_total": 12778932.0,
+   "policy_rows": 85793,
+   "plies_after_book": 348270,
+   "length_quantiles": [
+    50.0,
+    72.0,
+    91.0,
+    108.0,
+    125.0
+   ],
+   "results": {
+    "1-0": 1767,
+    "0-1": 1681,
+    "1/2-1/2": 392,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2243,
+    "tablebase_adjudication": 1597
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2485,
+     "wrong": 30,
+     "false_rate": 0.012072434607645875,
+     "saved_sims_share": 0.1823808750214807,
+     "saved_cost_share": 0.13764312179136465,
+     "saved_rows_share": 0.1803293975032928,
+     "saved_plies_share": 0.18503402532517874
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1488,
+     "tablebase_adjudication": 997
+    },
+    "wrong_draw": 18,
+    "wrong_win": 12
+   }
+  },
+  "52": {
+   "games": 3840,
+   "sims_total": 12866244.0,
+   "policy_rows": 86437,
+   "plies_after_book": 350346,
+   "length_quantiles": [
+    53.0,
+    73.0,
+    91.0,
+    108.0,
+    125.0
+   ],
+   "results": {
+    "1-0": 1703,
+    "0-1": 1723,
+    "1/2-1/2": 414,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2183,
+    "tablebase_adjudication": 1657
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2577,
+     "wrong": 25,
+     "false_rate": 0.009701202949165696,
+     "saved_sims_share": 0.18593594214442072,
+     "saved_cost_share": 0.14056011653289266,
+     "saved_rows_share": 0.18474380184411768,
+     "saved_plies_share": 0.18748009110993136
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1549,
+     "tablebase_adjudication": 1028
+    },
+    "wrong_draw": 15,
+    "wrong_win": 10
+   }
+  },
+  "53": {
+   "games": 3840,
+   "sims_total": 12636784.0,
+   "policy_rows": 84860,
+   "plies_after_book": 344284,
+   "length_quantiles": [
+    53.0,
+    72.0,
+    90.0,
+    106.0,
+    123.0
+   ],
+   "results": {
+    "1-0": 1814,
+    "0-1": 1665,
+    "1/2-1/2": 361,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2213,
+    "tablebase_adjudication": 1627
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2610,
+     "wrong": 32,
+     "false_rate": 0.012260536398467433,
+     "saved_sims_share": 0.1801814132456486,
+     "saved_cost_share": 0.13560899863278073,
+     "saved_rows_share": 0.17834551025218007,
+     "saved_plies_share": 0.18255713306456298
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1566,
+     "tablebase_adjudication": 1044
+    },
+    "wrong_draw": 21,
+    "wrong_win": 11
+   }
+  },
+  "54": {
+   "games": 3840,
+   "sims_total": 12818128.0,
+   "policy_rows": 86036,
+   "plies_after_book": 349444,
+   "length_quantiles": [
+    55.0,
+    73.0,
+    91.0,
+    107.0,
+    125.0
+   ],
+   "results": {
+    "1-0": 1715,
+    "0-1": 1718,
+    "1/2-1/2": 407,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2173,
+    "tablebase_adjudication": 1667
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2565,
+     "wrong": 26,
+     "false_rate": 0.0101364522417154,
+     "saved_sims_share": 0.18096377255711601,
+     "saved_cost_share": 0.13667615151593002,
+     "saved_rows_share": 0.17965270351945697,
+     "saved_plies_share": 0.18265845171186226
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1530,
+     "tablebase_adjudication": 1035
+    },
+    "wrong_draw": 18,
+    "wrong_win": 8
+   }
+  },
+  "55": {
+   "games": 3840,
+   "sims_total": 12904352.0,
+   "policy_rows": 87036,
+   "plies_after_book": 349583,
+   "length_quantiles": [
+    54.0,
+    72.0,
+    91.0,
+    108.0,
+    126.0
+   ],
+   "results": {
+    "1-0": 1781,
+    "0-1": 1682,
+    "1/2-1/2": 377,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2140,
+    "tablebase_adjudication": 1700
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2628,
+     "wrong": 13,
+     "false_rate": 0.004946727549467275,
+     "saved_sims_share": 0.18419255767356627,
+     "saved_cost_share": 0.1393426089052713,
+     "saved_rows_share": 0.18300703157314216,
+     "saved_plies_share": 0.18574215565402208
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1524,
+     "tablebase_adjudication": 1104
+    },
+    "wrong_draw": 8,
+    "wrong_win": 5
+   }
+  },
+  "56": {
+   "games": 3840,
+   "sims_total": 12829780.0,
+   "policy_rows": 86237,
+   "plies_after_book": 349117,
+   "length_quantiles": [
+    52.900000000000034,
+    72.0,
+    90.0,
+    108.0,
+    127.0
+   ],
+   "results": {
+    "1-0": 1769,
+    "0-1": 1687,
+    "1/2-1/2": 384,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2171,
+    "tablebase_adjudication": 1669
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2597,
+     "wrong": 26,
+     "false_rate": 0.010011551790527531,
+     "saved_sims_share": 0.18651294098573787,
+     "saved_cost_share": 0.140898577895436,
+     "saved_rows_share": 0.1845565128657073,
+     "saved_plies_share": 0.1890500892251022
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1536,
+     "tablebase_adjudication": 1061
+    },
+    "wrong_draw": 16,
+    "wrong_win": 10
+   }
+  },
+  "57": {
+   "games": 3840,
+   "sims_total": 12925504.0,
+   "policy_rows": 87148,
+   "plies_after_book": 350317,
+   "length_quantiles": [
+    51.900000000000034,
+    73.0,
+    91.0,
+    109.0,
+    129.0
+   ],
+   "results": {
+    "1-0": 1830,
+    "0-1": 1644,
+    "1/2-1/2": 366,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2192,
+    "tablebase_adjudication": 1648
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2633,
+     "wrong": 24,
+     "false_rate": 0.009115077857956703,
+     "saved_sims_share": 0.19618274072717012,
+     "saved_cost_share": 0.14847240506530712,
+     "saved_rows_share": 0.1947101482535457,
+     "saved_plies_share": 0.19810600113611387
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1568,
+     "tablebase_adjudication": 1065
+    },
+    "wrong_draw": 15,
+    "wrong_win": 9
+   }
+  },
+  "58": {
+   "games": 3840,
+   "sims_total": 12657044.0,
+   "policy_rows": 85105,
+   "plies_after_book": 344264,
+   "length_quantiles": [
+    51.0,
+    70.0,
+    89.0,
+    108.0,
+    127.0
+   ],
+   "results": {
+    "1-0": 1771,
+    "0-1": 1707,
+    "1/2-1/2": 362,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2242,
+    "tablebase_adjudication": 1598
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2594,
+     "wrong": 24,
+     "false_rate": 0.009252120277563608,
+     "saved_sims_share": 0.2012417749357591,
+     "saved_cost_share": 0.15151954630379602,
+     "saved_rows_share": 0.19871805416838026,
+     "saved_plies_share": 0.2045171728673344
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1566,
+     "tablebase_adjudication": 1028
+    },
+    "wrong_draw": 18,
+    "wrong_win": 6
+   }
+  },
+  "59": {
+   "games": 3840,
+   "sims_total": 12842980.0,
+   "policy_rows": 86281,
+   "plies_after_book": 349711,
+   "length_quantiles": [
+    52.0,
+    71.0,
+    90.0,
+    109.0,
+    129.0
+   ],
+   "results": {
+    "1-0": 1770,
+    "0-1": 1694,
+    "1/2-1/2": 376,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2158,
+    "tablebase_adjudication": 1682
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2674,
+     "wrong": 28,
+     "false_rate": 0.010471204188481676,
+     "saved_sims_share": 0.21091048962156758,
+     "saved_cost_share": 0.1593694223745152,
+     "saved_rows_share": 0.20847463520357903,
+     "saved_plies_share": 0.2140656141785646
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1567,
+     "tablebase_adjudication": 1107
+    },
+    "wrong_draw": 20,
+    "wrong_win": 8
+   }
+  },
+  "60": {
+   "games": 3840,
+   "sims_total": 13323508.0,
+   "policy_rows": 89673,
+   "plies_after_book": 361936,
+   "length_quantiles": [
+    54.900000000000034,
+    74.0,
+    92.0,
+    112.0,
+    132.0
+   ],
+   "results": {
+    "1-0": 1739,
+    "0-1": 1760,
+    "1/2-1/2": 341,
+    "*": 0
+   },
+   "resolutions": {
+    "natural": 2103,
+    "tablebase_adjudication": 1737
+   },
+   "points": [
+    {
+     "t": -0.9,
+     "n": 1,
+     "min_ply": 0,
+     "triggered": 2655,
+     "wrong": 22,
+     "false_rate": 0.008286252354048965,
+     "saved_sims_share": 0.21593232052699635,
+     "saved_cost_share": 0.1646149043360282,
+     "saved_rows_share": 0.2151416814425747,
+     "saved_plies_share": 0.21696073338932853
+    }
+   ],
+   "labels": {
+    "trig_res": {
+     "natural": 1505,
+     "tablebase_adjudication": 1150
+    },
+    "wrong_draw": 12,
+    "wrong_win": 10
+   }
+  }
+ }
+}
