@@ -589,10 +589,11 @@ A percentile bootstrap over opening pairs (2,000 resamples, seed 2026121101) giv
 
 - **The depth difference** (256) − (100) of VFE60 − VA63 is **−28.9 [−53.0, −4.7]** (per-pair correlation −0.01).
   This contrast was not registered and decides nothing.
-- **It is matched, as an exact identity, by the control's own readings.** On the same 1,600 pairs:
+- **By arithmetic, it is VFE60 − VA60's depth difference (+3.7) minus the control's VA63 − VA60 depth difference
+  (+32.6); not a cause.** On the same 1,600 pairs:
   - VFE60 − VA63 = (VFE60 − VA60) − (VA63 − VA60);
-  - VFE60 − VA60 is +31.6 / +35.3;
-  - VA63 − VA60 is −5.3 [−21.5, +11.0] / +27.3 [+10.1, +44.6].
+  - VFE60 − VA60 is +31.6 / +35.3, depth difference **+3.7 [−19.9, +27.4]**;
+  - VA63 − VA60 is −5.3 [−21.5, +11.0] / +27.3 [+10.1, +44.6], depth difference **+32.6 [+8.4, +56.8]**.
   - That is arithmetic on the same cells, not an explanation.
 - **Halves of the pair set:** VFE60 − VA63 on [0, 800) reads +32.2 / +3.6, and on [800, 1600) +41.6 / +12.6.
 
@@ -785,7 +786,7 @@ because generations are serially dependent; * marks an interval excluding 0):
 
 - **The registered consequence stands.** The full-search share stays 0.25 and no third fast-move arm is queued. Nothing here reopens the axis.
 - **No re-read on more pairs is queued.** Resolving +8 at 256 sims needs about 7,500 pairs per depth for even odds. The ladder file holds 2,400 pairs, 1,600 of them already used by this readout, so a larger read would need a new opening set and a fresh registration judged on fresh pairs alone. It would cost more GPU time than a new ten-generation arm.
-- **A design point for later arms.** The control line itself moved by −5.3 at 100 sims and +27.3 at 256 between VA60 and VA63 on these pairs (reported only). That is three generations of the same recipe, and the 256-sim movement is as large as the effects these arms are built to detect. A deciding contrast between two single endpoint generations therefore carries the line's generation-to-generation movement as well as the arm's effect. Records registered after this one should pool several late generations per arm in the deciding contrast, or run longer. Arms VG, VR and VS10's amended run are already registered with single endpoints and are read as registered.
+- **A design point for later arms.** Between VA60 and VA63 the control read −5.3 [−21.5, +11.0] / +27.3 [+10.1, +44.6] (reported only). The 256-sim step is above the line's earlier pace (≈ +11) by an unresolved margin. VA63 reads below both VA60 (−5.3, not resolved) and VA67 (+33.3 [+10.0, +56.7] the other way) at 100 sims, and the control's own depth asymmetry (+32.6 [+8.4, +56.8]) accounts arithmetically for nearly all of the primary's −28.9. Single-endpoint scatter of a size comparable to the effects these arms target is therefore plausible, but it is not measured. Later records should consider pooling several late generations per arm (with a cost basis for the pool) or replicate seeds. Arms VG, VR and VS10's amended run are already registered with single endpoints and are read as registered.
 - **Not a strength claim.** The 100-sim interval excludes zero and the 256-sim one does not. Under the co-primary rule this is not a gain for the line, and VFE60 does not become the main line; the main line remains VA67.
 
 ### Reproduction
