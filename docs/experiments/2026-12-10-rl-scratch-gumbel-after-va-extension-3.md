@@ -1,7 +1,9 @@
-# 2026-12-10: RL — after VA extension 3: extension 4 if still improving, otherwise a fork from VA50 with deeper full searches (arm VD) against arm VA (registered; not launched)
+# 2026-12-10: RL — after VA extension 3: extension 4 if still improving, otherwise a fork from VA50 with deeper full searches (arm VD) against arm VA (registered; ran 2026-12-10 10:32–19:47, the fork; **READ 2026-12-10: NOT RESOLVED** — VD60 − VA60 +16.4 [−8.0, +40.8] at 100 sims vs e1750, +47.6 [+23.3, +71.8] at 256 vs e2050)
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record. The coordinator starts the driver after this PR
 is merged; the driver refuses while [VA extension 3](2026-12-10-rl-scratch-gumbel-va-extension-3.md) is still running.
+
+**Ran** 2026-12-10 10:32:34 → 19:47:19 (one attempt; extension 3 read NOT RESOLVED, so the fork ran). [Verdict below](#verdict-2026-12-10-not-resolved-by-the-registered-rule-the-fork).
 
 **Why this run exists.** Extension 3 (VA40 → VA50) ends about 10:45–11:00 today. Its interim read VA45 − VA40 +7.5
 [−25.3, +40.3] at 100 sims (e1750) and +4.4 [−29.2, +38.0] at 256 (e2050), well below extension 2's pace. This record
@@ -373,3 +375,410 @@ The readiness check also verifies these unchanged files:
   rung are read.
 - **Self-play has overstated the outside gain** (extension 2's both-depth ratio was 0.63), so loop matches stay
   reported only.
+
+## Verdict (2026-12-10): **NOT RESOLVED** by the registered rule (the fork)
+
+The driver ran 2026-12-10 10:32:34 → 19:47:19 in one attempt (wrapper `run_VAnext attempt 1 rc=0`). It re-derived
+extension 3's word (NOT RESOLVED, agreeing with its `rule.json`), chose **the fork**, and wrote `run_VAnext/rule.json`
+with the word `NOT RESOLVED`, read on the deciding rungs e1750 (100 sims) and e2050 (256 sims). Every contrast net was
+in band on all 800 pairs, so no fallback rung was played. The interim kill check said CONTINUE.
+
+**The word, with the measured cost ratio in the same sentence (as registered):** VD60 − VA60 reads NOT RESOLVED, at a
+measured cost of **1.33× VA's GPU time per generation** (22.3 against 16.8 min, collect + train + loop matches;
+1.69× for collect + train alone, 13.5 against 8.0 min).
+
+**What the word says, and what it does not say:**
+
+- **No strength claim is made for deeper collect.** The rule needs the 95 % lower bound above 0 at both depths.
+- **At 256 sims the reading is outside its error bars:** +47.6 [+23.3, +71.8].
+- **At 100 sims it is not:** +16.4 [−8.0, +40.8].
+- **It is not NO HELP.** The 256-sim upper bound (+71.8) is far above +30.
+
+### How the numbers here were checked
+
+I recomputed every reading below from the sealed per-game rows with my own standard-library script
+(`recompute_fork.py`). It imports no bank code. It read:
+
+- the cells' `games_*.jsonl`: this run's 48 cells, and extension 3's sealed cells for VA50 and VA40;
+- the four direct blocks' `games.jsonl`;
+- the loop arenas' `games.jsonl`;
+- the loops' `timeline.txt`, collect `stats.json`, and the driver's lines in `arms.log` for the timings.
+
+It also checks that every cell's `checkpoint_sha256` equals its net's sealed train-manifest `model_avg` sha, and that
+the direct blocks name VD60 and VA60 by sha. No game was unresolved.
+
+The method is extension 3's:
+
+- **Pair score:** the mean of the two colours.
+- **Elo:** 400·log10(m/(1−m)).
+- **Paired differences:** by opening pair, with the delta method.
+- **Bootstraps:** percentile, resampling opening pairs.
+
+All levels, differences, standard errors, the word, the direct pentanomials and the gap intervals (the driver's seed,
+2026121001) agree with the driver's lines to 0.1 Elo. So do the GPU hours (2.79 / 3.72 h) and the four Elo-per-GPU-hour
+lines. I found no disagreement with the log. The files are banked in `analysis_vafork_verdict_20261210/` in the
+scratch-loop bank (see [Reproduction](#reproduction)). Nothing in this verdict was executed from the bank: scripts ran
+from a scratch directory, CPU only, niced to 2 cores, while arm VF ran on the GPU.
+
+### The deciding reading
+
+All 800 pairs per net per depth.
+
+| Depth, rung | VA60 score (Elo vs rung) | VD60 score (Elo vs rung) | VD60 − VA60, paired |
+|---|---|---|---|
+| 100 sims, e1750 | 0.562 (+43.0 [+25.8, +60.5]) | 0.585 (+59.4 [+42.3, +76.8]) | **+16.4 [−8.0, +40.8]** (SE 12.5) |
+| 256 sims, e2050 | 0.631 (+92.9 [+76.4, +109.9]) | 0.692 (+140.5 [+123.6, +158.1]) | **+47.6 [+23.3, +71.8]** (SE 12.4) |
+
+**Interim** (generation 55, pairs [0, 400), reported only): VD55 − VA55 read −11.0 [−44.1, +22.1] at 100 sims and +25.2
+[−8.8, +59.3] at 256. The kill check said CONTINUE.
+
+### Reported only (decides nothing)
+
+**The direct match VD60 − VA60**, two 400-game blocks per depth (seeds 2026120602 / 2026120603), pooled:
+
+| Depth | VD60 − VA60 | Pentanomial (WW/WD/DD+WL/LD/LL) | Blocks |
+|---|---|---|---|
+| 100 sims | +18.7 [−5.0, +42.5] | 105/18/168/33/76 | +10.4, +27.0 |
+| 256 sims | +46.7 [+23.5, +70.4] | 113/30/170/25/62 | +49.8, +43.7 |
+
+**Outside against direct** (the driver's estimator, 2,000 resamples, seed 2026121001). The gap is outside − direct:
+
+| | Gap |
+|---|---|
+| 100 sims | −2.3 [−36.4, +30.9] |
+| 256 sims | +0.8 [−33.7, +36.1] |
+| Both depths | −0.7 [−23.8, +23.0], not resolved |
+
+The direct match and the Stockfish readings agree at both depths. In extensions 2 and 3, by contrast, the outside gain
+was the smaller one in aggregate.
+
+**Each arm's gain from VA50, and the 20-generation reading** (same rungs, all 800 pairs; VA50's and VA40's extension 3
+cells reused, not replayed):
+
+| Contrast | 100 sims, e1750 | 256 sims, e2050 | Extension rule's word |
+|---|---|---|---|
+| VA60 − VA50 | +19.3 [−5.0, +43.6] | +37.3 [+13.3, +61.2] | NOT RESOLVED |
+| VD60 − VA50 | +35.7 [+11.9, +59.6] | +84.9 [+61.3, +108.5] | STILL IMPROVING |
+| VA60 − VA40 (20 generations) | +86.9 [+62.8, +110.9] | +56.3 [+34.2, +78.4] | — |
+| VD60 − VA40 (not in the driver's report) | +103.3 [+79.1, +127.5] | +103.9 [+80.5, +127.3] | — |
+
+These readings answer extension 3's open question in part. Its coordinator decision said the fork's VA60 − VA40 would
+address whether the loop is still gaining at 256 sims. It is resolved at both depths (+56.3 at 256). This is a
+20-generation reading and does not say whether VA40 → VA50 alone gained at 256.
+
+**Generation 55 to 60 on the interim's 400 pairs** (point readings only, none resolved except as noted):
+
+| Depth, rung | VD55 − VA50 | VA55 − VA50 | VD60 − VD55 | VA60 − VA55 |
+|---|---|---|---|---|
+| 100 sims, e1750 | +15.8 [−16.5, +48.0] | +26.8 [−6.2, +59.8] | +21.7 [−11.5, +55.0] | −5.8 [−40.3, +28.8] |
+| 256 sims, e2050 | **+64.3 [+29.4, +99.3]** | **+39.1 [+4.5, +73.7]** | +19.4 [−13.5, +52.2] | +17.5 [−17.4, +52.4] |
+
+No timing pattern across generations is supported: the 55 → 60 steps are each unresolved.
+
+**The loop's own matches, generations 51–60** (each interval about ±32):
+
+- **`vs_prev_s100` steps.** VA's steps sum to +0.7 and VD's to +125.8. The only resolved steps are VA 53 (−46.3), VD 55
+  (+57.0) and VD 57 (+38.4).
+
+  | Arm | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | VA | −9.6 | +17.4 | −46.3 | +13.0 | +27.0 | +12.2 | −9.6 | +19.1 | −13.9 | −8.7 |
+  | VD | +11.3 | −0.9 | −4.3 | +16.5 | +57.0 | −21.7 | +38.4 | −12.2 | +13.0 | +28.7 |
+
+  Neither sum matches the outside readings: VA60 − VA50 was +19.3 and VD60 − VA50 +35.7 at 100 sims. Self-play steps
+  remain reported only.
+- **`avg_vs_raw_s100`** (the average against the raw net, every generation; the average beats the raw net in every
+  generation of both arms):
+
+  | Arm | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | VA | +59.6 | +111.4 | +118.1 | +44.5 | +79.5 | +28.7 | +54.3 | +75.9 | +143.1 | +67.7 |
+  | VD | +129.0 | +202.6 | +177.2 | +61.4 | +234.1 | +43.7 | +113.3 | +72.2 | +85.0 | +53.4 |
+
+- **`vs_back5_s256`:** VA +32.2 (51), +37.5 (56); VD +41.0 (51), +34.0 (56).
+
+### Cost
+
+**GPU time per arm** (each loop's timeline, "collect+train start" to "done:", generations 51–60; the registered
+measure). The table also shows collect + train alone, without the loop's own matches. Those matches cost about 8.8 min
+per generation in both arms, including the extra `vs_back5_s256` and `vs_g0001_s100` matches at generations 51 and 56.
+
+| | VA 51–60 | VD 51–60 | VD / VA |
+|---|---|---|---|
+| Generation (collect + train + loop matches) | 2.79 h (16.8 min each; 51 and 56: 24.6, 23.5) | 3.72 h (22.3 min each; 51 and 56: 32.3, 30.8) | **1.33** |
+| Collect + train only | 1.33 h (8.0 min each) | 2.25 h (13.5 min each) | 1.69 |
+| Collect alone (`active_seconds`, mean) | 6.0 min | 11.6 min | 1.92 |
+| Stored rows per generation (mean) | 86,461 | 83,237 | 0.963 |
+| Optimizer updates per generation (mean) | 320.9 | 309.7 | 0.965 |
+
+Rows per generation:
+
+| Arm | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| VA | 85,793 | 86,437 | 84,860 | 86,036 | 87,036 | 86,237 | 87,148 | 85,105 | 86,281 | 89,673 |
+| VD | 84,792 | 84,208 | 82,121 | 82,701 | 83,870 | 83,314 | 82,895 | 82,128 | 82,014 | 84,327 |
+
+VD's generation 53 includes about 1.6 min of GPU-gate retries before its `vs_prev_s100` match (two refusals, rc 8). It
+is counted in VD's hours, as the registered measure counts it. VA had none.
+
+**Gain from VA50 per unit cost, and the VD − VA difference.** The interval for the difference is built on the same
+800 opening pairs. Each arm's gain is Elo(X60) − Elo(VA50) through the same rung, and the cost is treated as fixed.
+The contrast is gain_VD / cost_VD − gain_VA / cost_VA, with a delta-method interval (one influence value per opening
+pair, over the three nets). A percentile bootstrap over opening pairs (seed 2026121014, 2,000 resamples) gives the
+same resolved / not-resolved call in every row. Its endpoints differ from the delta method's by at most 0.8, except
+the per-million-rows 256-sim upper end (+89.5 against +87.4).
+
+| Per | Depth | VA | VD | **VD − VA** | Resolved? |
+|---|---|---|---|---|---|
+| GPU-hour (registered measure) | 100 | +6.9 [−1.8, +15.6] | +9.6 [+3.2, +16.0] | **+2.7 [−5.2, +10.6]** | no |
+| GPU-hour (registered measure) | 256 | +13.3 [+4.8, +21.9] | +22.8 [+16.5, +29.2] | **+9.5 [+1.7, +17.3]** | yes |
+| GPU-hour (collect + train only) | 100 | +14.5 [−3.8, +32.8] | +15.9 [+5.3, +26.4] | +1.4 [−14.7, +17.4] | no |
+| GPU-hour (collect + train only) | 256 | +28.0 [+10.0, +46.0] | +37.7 [+27.2, +48.2] | +9.7 [−6.2, +25.6] | no |
+| Generation | 100 | +1.9 [−0.5, +4.4] | +3.6 [+1.2, +6.0] | +1.6 [−0.8, +4.1] | no |
+| Generation | 256 | +3.7 [+1.3, +6.1] | +8.5 [+6.1, +10.9] | +4.8 [+2.3, +7.2] | yes |
+| Million stored rows | 100 | +22.3 [−5.8, +50.4] | +42.9 [+14.3, +71.6] | +20.6 [−8.2, +49.4] | no |
+| Million stored rows | 256 | +43.1 [+15.4, +70.8] | +102.0 [+73.7, +130.3] | +58.9 [+30.3, +87.4] | yes |
+
+- **Per generation**, the difference is the deciding reading divided by ten.
+- **Per stored row**, it is slightly larger, because VD stored 3.7 % fewer rows.
+- **Per GPU-hour, at 256 sims, VD gained more on the registered measure.** That reading depends on counting the loop's
+  monitoring matches as cost. Those matches cost the same in both arms, so they dilute VD's extra collect time. On
+  collect + train alone (ratio 1.69), the 256-sim difference is +9.7 [−6.2, +25.6], not resolved.
+- **At 100 sims, no per-cost difference is resolved** on any basis.
+
+**Wall clock of the run** (driver lines in `arms.log`): **9.25 h**, against a registered estimate of about 9.3 h with no
+fallback rung needed.
+
+| Stage | Minutes |
+|---|---|
+| Prepare `run_VD` (copy and verify generations 0–50) | 8.3 |
+| VD 51–55 | 117.0 |
+| VA 51–55, then the cross-check | 89.0 |
+| Interim cells (16), with gates | 39.9 |
+| VD 56–60 | 115.5 |
+| VA 56–60, then the cross-check | 89.0 |
+| Final cells (32), with gates | 75.0 |
+| Direct blocks (4) and report | 21.0 |
+
+The mean cell took 1.28 min at 100 sims and 2.18 min at 256 (24 cells each).
+
+### Mechanism readings (reported only; readings with their limits, not conclusions)
+
+The banked per-generation files were read with `mech_tables.py`: each loop's collect `stats.json` and `games.jsonl`,
+and each train `manifest.json`. Each arm has ten generations. A Welch interval over the generations is given for each
+arm difference. Generations are one serially dependent trajectory per arm, so these intervals are descriptive, not
+inferential. **Generation 51 is the clean comparison of the data itself.** Both arms collected it with the same net
+(VA50's average, sha `be6a165c8a9c`) and the same opening list (`starts.txt` byte-identical). The only difference in
+that data is the search: 256 against 100 full-search simulations, with collect processes 4 against 6.
+
+**(a) What the deeper search changed in the policy targets: sharper, and further from the prior.** This is present at
+generation 51 with the same net, so it comes from the search, not from the net. Generation 51 is one generation
+with no per-row interval here, but its three target differences are each at least 7 times the larger arm's
+generation-to-generation SD.
+
+| Collect statistic (all stored rows) | VA mean 51–60 | VD mean 51–60 | VD − VA (Welch 95 %) | Generation 51, VA / VD |
+|---|---|---|---|---|
+| Target entropy (nats) | 0.199 | 0.145 | **−0.054 [−0.060, −0.048]** | 0.194 / 0.138 |
+| KL(target ‖ prior) | 1.336 | 1.548 | **+0.212 [+0.191, +0.234]** | 1.374 / 1.622 |
+| Target top-1 = prior top-1 | 0.501 | 0.453 | **−0.048 [−0.053, −0.043]** | 0.488 / 0.439 |
+| Root children visited | 14.42 | 14.40 | −0.02 [−0.06, +0.02] | 14.46 / 14.41 |
+| Mean root node Q | −0.062 | −0.093 | −0.032 [−0.034, −0.029] | −0.059 / −0.089 |
+| Survivor Q − root node Q | 0.109 | 0.122 | +0.013 [+0.011, +0.015] | 0.108 / 0.118 |
+
+- With 256 visits per root, the stored policy target is about 27 % lower in entropy. It disagrees with the net's prior
+  top move about 5 points more often. Its KL from the prior is about 16 % larger.
+- The project treats KL(target ‖ prior) as the training signal. On that reading, each VD row carries more policy
+  signal than each VA row.
+- The breadth of the root search is unchanged (top-k 16; about 14.4 children visited in both arms). The extra visits
+  deepen the same children.
+- The root's backed-up Q is lower at 256 visits, already at generation 51. **Observation only.** The data here do not
+  say why. The value target takes no search value (`realised_search_wdl_frac` 0.0), so this Q does not enter the value
+  target.
+
+**(b) What changed in training.** These readings come from the train manifests, generations 51–60.
+
+| Train statistic | VA mean | VD mean | VD − VA (Welch 95 %) |
+|---|---|---|---|
+| Policy change per generation on the fixed 2,048-row probe set (KL previous → new) | 0.116 | 0.124 | +0.009 [+0.001, +0.016] |
+| Probe top-1 agreement with the previous generation | 0.796 | 0.778 | −0.018 [−0.028, −0.009] |
+| Net's prior entropy on its own collect positions | 1.444 | 1.553 | +0.109 [+0.084, +0.134] |
+| Held-out policy entropy, average net | 1.444 | 1.563 | +0.119 [+0.104, +0.134] |
+| Held-out policy CE, average net, against its own arm's targets | 1.523 | 1.667 | +0.144 [+0.119, +0.169] |
+| Held-out value NLL, average net | 0.632 | 0.629 | −0.003 [−0.056, +0.050] |
+| Average − raw held-out policy CE | −0.046 | −0.051 | −0.005 [−0.013, +0.003] |
+| Average − raw held-out value NLL | −0.010 | −0.014 | −0.005 [−0.010, +0.001] |
+| l2 raw-to-average | 32.29 | 31.76 | −0.53 [−0.73, −0.33] |
+| Optimizer updates | 320.9 | 309.7 | −11.2 [−15.0, −7.4] |
+
+- **VD's net moves its policy a little more per generation** on the same fixed probe set (the two runs' `probe.npz` are
+  byte-identical), despite 3.5 % fewer updates.
+- **VD's net is less confident, not more,** on its own positions (prior entropy) and on held-out rows, although it
+  trains on sharper targets. Its prior entropy was the same as VA's at generation 51 (1.477 / 1.471, the same net), and
+  it rose over the generations. *Hypothesis:* targets that disagree with the prior more often are harder to predict,
+  and a likelihood fit to harder targets spreads its mass. The positions also differ between arms. These data cannot
+  separate the two.
+- **Held-out policy CE is not comparable across arms** in this table: each arm is scored against its own search's
+  targets. The cross-arm reading in (d) holds the targets fixed.
+- **Value head: nothing.** Held-out value NLL, and the average-against-raw difference in value NLL, do not differ
+  between arms.
+- **Weight averaging: nothing specific.** l2 raw-to-average is 1.6 % smaller in VD. It has 3.5 % fewer updates per
+  generation, and the data cannot separate these. The averaged-against-raw loop gaps in (c) are larger on average in
+  VD but not resolved.
+
+**(c) Games and rows.**
+
+| Statistic | VA mean | VD mean | VD − VA (Welch 95 %, generations 51–60) | Generation 51, VD − VA (game-level 95 %) |
+|---|---|---|---|---|
+| Game length (plies) | 106.5 | 103.1 | **−3.3 [−4.5, −2.2]** | −1.0 [−2.4, +0.3] |
+| Stored rows per game | 22.5 | 21.7 | −0.84 [−1.13, −0.55] | −0.26 [−0.65, +0.12] |
+| Decisive rate | 0.902 | 0.905 | +0.003 [−0.002, +0.009] | −0.002 [−0.016, +0.012] |
+| Games ending in mate | 0.555 | 0.571 | +0.017 [+0.005, +0.028] | +0.014 [−0.008, +0.036] |
+| Tablebase-adjudicated share | 0.432 | 0.417 | −0.015 [−0.028, −0.002] | — |
+| White wins | 0.460 | 0.473 | +0.013 [+0.005, +0.021] | +0.014 [−0.008, +0.037] |
+| Full-search share of plies after the book | 0.2472 | 0.2470 | −0.0002 [−0.0009, +0.0006] | 0.2463 / 0.2463 |
+| `avg_vs_raw_s100` loop gap (Elo) | +78.3 (sd 35.8) | +117.2 (sd 67.0) | +38.9 [−13.0, +90.8] | +59.6 / +129.0 |
+
+- **The full-search share is identical:** 0.247 of the plies after the book in both arms (registered full-search
+  probability 0.25). Every VD row's search budget was 256 with realised root visits median 256 (the driver's validity lines). The knob took effect, and only it
+  changed.
+- **Over the ten generations VD's games are about 3 plies shorter.** They end in mate a little more often and are
+  adjudicated by tablebase a little less often. VD stores 3.7 % fewer rows, and so takes 3.5 % fewer updates.
+  **At generation 51, with the same net, none of these is resolved.** They appear as VD's nets diverge, so they are
+  readings of how VD's nets play, not of the search alone.
+- **The decisive rate shows nothing.**
+- **The averaged-against-raw loop gaps** are larger on average in VD and twice as variable (202.6 at 52 and 234.1 at
+  55), but the difference is not resolved.
+
+**(d) Held-out policy CE across arms** (the registered reported-only reading; the extension mechanism method, CPU
+only). Each arm's generation-60 average is scored on both arms' generation-60 held-out games, and on the fixed older
+generation-15 set:
+
+- **Check.** Each net reproduces its own train manifest's held-out readings exactly on its own arm's set: VD60avg 1.6537
+  / 0.6536 and VD60 1.7044 / 0.6614 (policy CE / value NLL); VA60avg 1.5408 / 0.5419 and VA60 1.5906 / 0.5468.
+  VA50avg on the fixed set reproduces extension 3's value (2.2266).
+- **The sets.** VD generation 60: 4,223 rows, 197 games, target entropy 0.145. VA generation 60: 4,626 rows, 195 games,
+  target entropy 0.210. Fixed generation 15 (arm K's held-out games; neither arm's targets): 4,309 rows, 193 games,
+  target entropy 0.218.
+- **Readings.** Game-clustered, z = mean / SE. Within a set the targets are fixed, so a CE difference is also a
+  difference in KL(target ‖ net):
+
+  | Set | VD60avg − VA60avg policy CE | VD60avg − VA50avg | VA60avg − VA50avg | VD60avg − VA60avg value NLL |
+  |---|---|---|---|---|
+  | VD's generation-60 held-out | **−0.204 (z −14.2)** | **−0.241 (z −17.0)** | −0.037 (z −2.8) | −0.007 (z −1.0) |
+  | VA's generation-60 held-out | **+0.179 (z +15.4)** | +0.018 (z +1.6) | **−0.160 (z −14.3)** | +0.005 (z +0.7) |
+  | Fixed older (generation 15) | −0.004 (z −0.3) | +0.038 (z +2.6) | +0.041 (z +3.2) | −0.011 (z −1.4) |
+
+- **What it shows.**
+  - **Each arm's net fits its own arm's targets better,** by about 0.2 nats in each direction. That is **expected by
+    construction**, as registered, and it is not strength evidence.
+  - Each arm's ten generations moved its policy toward its own search's targets and barely toward the other's:
+    - on VD's targets, VA gained only 0.037 over VA50, against VD's 0.241;
+    - on VA's targets, VD did not improve on VA50 (+0.018).
+  - The two kinds of targets therefore pull the policy in measurably different directions. Their difference is more
+    than a sharpening of the same distribution.
+  - **On the fixed older set the two averages are level** (−0.004). Both are slightly worse than VA50 there (+0.04).
+    This is the same "fits its own current distribution" signature extensions 2 and 3 showed.
+  - **Raw nets on the fixed set.** The raw VD60 is worse than the raw VA60 (+0.056, z +3.7). VD's averaging removes
+    this: average − raw is −0.065 (z −9.5) for VD against −0.005 (z −0.7) for VA. Point reading; one set.
+  - **Value NLL shows no arm difference on any set** (|z| ≤ 1.4).
+- **Limits.** Policy CE against a loop's own search targets measures agreement with that search, not strength. Each
+  set is about 200 games.
+
+**What these readings support, and what they do not:**
+
+- **Supported, as what changed in the data:** at 256 visits the policy targets are sharper and further from the prior.
+  This shows already with the same net (generation 51), and it holds at every generation. Mechanically, this is the
+  change deeper collect made to what the net trains on.
+- **A hypothesis, not established:** that this richer policy signal is what made VD stronger at 256 sims. It is
+  consistent with the direction of the readings: a larger per-row KL, a net that moves more per generation, and a gain
+  that shows at the depth that matches its training searches. One trajectory per arm cannot show that the targets
+  *caused* the 256-sim gain, or why the 100-sim gain is smaller. *A second hypothesis, also unestablished:* a net
+  trained on 256-visit targets is better matched to being searched at 256 visits.
+- **Also supported, as what changed in the net:** each arm's policy moved toward its own search's targets and not
+  toward the other's (d); on positions neither arm trained on, the two averages are level.
+- **Looked at, and showing nothing:** the decisive and draw rates, the full-search share, root breadth, held-out value
+  NLL on every set (own, cross-arm, fixed), the average-against-raw differences in held-out CE and NLL, and the loop's averaged-against-raw gaps (not
+  resolved).
+- **The depth pattern is a point pattern.** VD60 − VA60 is larger at 256 (+47.6) than at 100 (+16.4). The difference
+  between the depths, on the same 800 pairs, is +31.2 [−2.8, +65.2] by the delta method (bootstrap [−1.8, +64.6], seed
+  2026121013): not resolved. The two depths are also read on different rungs. Extension 3 showed that the rung choice
+  can flip a depth contrast.
+- **Contrast with fast-volume G1 on the SL base.** There, the gain over the SL base *shrank* with depth: +19.2 at 64
+  sims, +1.5 [−5.6, +8.6] at 256. Here the point reading is larger at the deeper evaluation. G1 was a different
+  intervention (more data volume, starting from the SL base), and here the depth difference itself is not resolved.
+  The data do not support a general statement about which kinds of change transfer to deeper search.
+
+### Consequence (as registered)
+
+- **The pre-stated consequence of NOT RESOLVED:** "the 100-sim recipe stays. The verdict names the next
+  single-variable candidate; it is not pre-chosen here."
+- **The candidates queued now** are arm VF (more fast moves, [#1899](2026-12-10-rl-scratch-gumbel-arm-vf-more-fast-moves.md))
+  and arm VS10 (one game in ten against Stockfish), both from VA50 against VA51–60.
+- The coordinator's decision follows.
+
+### Coordinator decision
+
+The registered word NOT RESOLVED stands and no strength claim is made for deeper collect. Arms VF (more fast moves) and VS10 (one game in ten against Stockfish) run next as registered, both from VA50 against VA51–60. The depth question gets its own record before any further GPU time: the intent is to carry the 256-sim line forward as the provisional main line (it is the strongest net banked, and the 256-depth reading and the direct match are both outside their error bars) and to settle the 100-depth reading inside that extension with a sample size fixed in advance. That is an operating choice, not a claim that deeper collect is stronger at both depths.
+
+### Confounds and limits (readout)
+
+- **One trajectory and one seed per arm.** Every arm difference here is one draw.
+- **Sequential, not concurrent.** The arms ran one after the other on the same GPU and host, interleaved in blocks of
+  five, with VD first in each block: VD 51–55, VA 51–55, VD 56–60, VA 56–60. The cells interleaved VD and VA chunk
+  by chunk. The wall-clock cost is a single-box measurement.
+- **The forced second change**, from the registration: collect processes 6 → 4 in VD. It is a throughput-only change
+  that also changes the collect seeds. Games, openings, search settings other than the simulations, and training
+  settings were verified identical by the driver's cross-check at 55 and 60.
+- **Equal generations, not equal compute.** VD cost 1.33× per generation on the registered measure, and 1.69× on
+  collect + train alone. The per-cost contrasts above are reported only.
+- **Fewer rows, fewer updates in VD** (−3.7 %, −3.5 %). This is a consequence of its shorter games, not a separate
+  knob, but VD's nets did take slightly fewer optimizer steps.
+- **Different Stockfish rungs at the two depths** (e1750 at 100, e2050 at 256). A between-depth comparison inherits
+  their different sensitivities. The rungs are nominal limiter labels, and only differences against the same rung are
+  read.
+- **The GPU hours include the loop's monitoring matches**, which are equal in both arms, and about 1.6 min of gate
+  retries in VD's generation 53.
+- **The self-play loop matches overstate the outside gains** in both arms (VD's steps sum to +125.8 against +35.7
+  outside at 100 sims), so they stay reported only.
+
+### Reproduction
+
+All scripts ran from a scratch copy, never from the bank, with the bank path as an argument. The outputs were then
+copied into `analysis_vafork_verdict_20261210/` in the scratch-loop bank.
+
+```bash
+# standard library only (system python3), CPU, niced, 2 cores
+nice -n 19 taskset -c 30,31 python3 -I recompute_fork.py <bank> .   > recompute.log    # -> out.json
+nice -n 19 taskset -c 30,31 python3 -I mech_tables.py    <bank> .   > mech_tables.log  # -> mech_tables.json, mech_summary.json, mech_gen51_games.json
+# cross-arm held-out CE: the lint-ci-pin python (CPU-only torch), code tree = the loop's pin worktree at 5bc99931f
+CUDA_VISIBLE_DEVICES= nice -n 19 taskset -c 30,31 <lint-ci-pin python> -I -B run_mech.py mech_fork.py <pin tree> mech/<set dir> <SET> -- VD60avg VA60avg VD60 VA60 VA50avg
+#   SET = "vset VD 60" | "vset VA 60" | "held15"     (run_ce.sh runs the three in turn)
+<lint-ci-pin python> -I mech/contrast_fork.py mech/contrasts.json vd60_heldout=mech/vsetVD60/per_row.npz va60_heldout=mech/vsetVA60/per_row.npz fixed_k15=mech/held15/per_row.npz > mech/contrasts.txt
+```
+
+- `run_mech.py` is byte-identical to extension 3's copy.
+- `mech_fork.py` is extension 3's `mech_vaext.py` with two marked changes: `vset ARM G` selects `run_VA` or `run_VD`,
+  and the per-row target entropy and top probability are banked.
+- `contrast_fork.py` is extension 3's `contrast_vaext3.py` with the fork's contrast pairs.
+
+Bank directory `analysis_vafork_verdict_20261210/` (read-only; `SHA256SUMS` sha256 `f4dc946ba2c2edbdc56a37a65dcea9a911dc4c94cd80acb697d1bb558c110c8e`, which also covers README.txt, the per-set logs and the summary.json files):
+
+| File | sha256 |
+|---|---|
+| `recompute_fork.py` | `b308f80678d7ff6b5b064fc6ddbf90420c4efbb095c446b4378c7e51702ade8b` |
+| `recompute.log` | `b6767cdc85125395d58a9d7bba7b8f590b48b229458224baa2be0413af04408f` |
+| `out.json` | `86fc4233d25b0d5d96e2de0d4d4b2e89d55b30d29c6cd9ead92df447da66dd2e` |
+| `mech_tables.py` | `c6f85d25cba81997cf65c52fdc85fe27723ea7656a719c21146ef5aa71b3da20` |
+| `mech_tables.log` | `92294d9ce6df798a566138b42bfe7aaa5a9f84063a378bcb4dc0dbec1241e784` |
+| `mech_tables.json` | `ad5891baf0f430cc52c0cc7066621451e5ae047c04d874f96c1d07eea79bf3f8` |
+| `mech_summary.json` | `bd7c20a9dea4a2b50680e4da14dbba6c12d3cb2d59f31a2c691e0128a6dd3e2c` |
+| `mech_gen51_games.json` | `6874d4a5dbab6ff50528f228d1a5f07cda4d6e2ea2cecd6b48c00dcc84c2f45f` |
+| `run_ce.sh` | `9123bbfe3db09e1799e3b16498f6e5b39a96bfab29001269c947c65e8ba2c865` |
+| `run_mech.py` | `03e196595d0a42231d7da8fd0dc6626fa4ddfd6a48cee6baa43e8b9071e7f512` |
+| `mech_fork.py` | `b9ce53ed2c0958cc5b835fc830b2c536ddab458b423d098990e578070db521ec` |
+| `mech/contrast_fork.py` | `9c99a9afdb37cb95b514246d422804450320eff9a2cee5e46565a104863bd6f2` |
+| `mech/contrasts.txt` | `1a8c52740fbcf758906bb1a39dbc377ee1001b96b0aeeef8bfb666629c24a167` |
+| `mech/contrasts.json` | `1b8b33a4aed7868e8d7e01df135faf30386c31a4a13e3c5f3cab667926a3d94e` |
+| `mech/vsetVD60/per_row.npz` | `f05686ae293ee54aa5bec30eeea28d66538174bd900e95e347137ad749c240f4` |
+| `mech/vsetVA60/per_row.npz` | `aa865b0ea035cfa5fb921cb4de895164bc5d26dbf25dfec5cfdc075081104767` |
+| `mech/held15/per_row.npz` | `76c953b4ccf5ec70eb3e109ce616304b240a90b4d267d6c3faea9a9b125b0661` |
