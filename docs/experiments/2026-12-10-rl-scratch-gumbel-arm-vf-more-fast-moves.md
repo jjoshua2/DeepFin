@@ -333,7 +333,7 @@ searched at 100 simulations, and the realised full-ply share was 0.1227–0.1243
 - **No strength claim is made in either direction.** Neither depth's reading is outside its error bars.
 
 **The registered consequence of NOT RESOLVED**, quoted: "the equal-rows variant (7,680 games) or more pairs. The
-choice is made in the verdict." That choice is not recorded in this section. See [Coordinator
+choice is made in the verdict." The coordinator chose the equal-rows variant; see [Coordinator
 decision](#coordinator-decision).
 
 ### How the numbers here were checked
@@ -635,8 +635,7 @@ candidate.
 
 ### Coordinator decision
 
-Pending. The registration asks the verdict to choose between the equal-rows variant and more pairs. That choice is
-the coordinator's and is not yet recorded here.
+The registered word NOT RESOLVED stands. Its registered consequence is a choice between the equal-rows variant (7,680 games per generation at the 0.125 full-search share) and more pairs. The coordinator chooses the equal-rows variant: rows, updates, the window and the game count all moved together in this arm, so it cannot say which of them mattered, and more pairs would only sharpen a difference whose sign differs between the two depths. The equal-rows variant gets its own record and is queued behind arm VS10's amended run. Until it reads, the full-search share stays at 0.25 in the base recipe and no strength claim is made in either direction. The direct match and the Stockfish reading disagree at a resolved margin; that is recorded as a property of the rulers, not of the arm. Training the value head on fast-move positions (`--fast-value-rows`) remains a separate variable, not registered here. An earlier coordinator note read this arm as 'limited by trained rows, not distinct games'; the per-row and per-update contrasts at 256 sims point the other way, and that reading is withdrawn.
 
 ### Confounds and limits (readout)
 
