@@ -1,4 +1,4 @@
-# 2026-12-11: RL — arm VFE: arm VF's full-search share with equal rows (games 5376 → 7680) from VA50, at equal collect + train cost against arm VA (registered; not launched)
+# 2026-12-11: RL — arm VFE: arm VF's full-search share with equal rows (games 5376 → 7680) from VA50, at equal collect + train cost against arm VA (registered; ran 2026-12-11 10:47–17:06; **READ 2026-12-11: NOT RESOLVED** — VFE60 − VA63 +36.9 [+20.3, +53.5] at 100 sims vs e1750, +8.0 [−9.3, +25.4] at 256 vs e2050; cost check 0.975, within ±5 %)
 
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator starts the driver after this PR is
 merged and its files are installed. The driver refuses while any other bank stage or driver is running. It does not
@@ -506,3 +506,333 @@ fail with exit 1, retryable, and the file is still in run_VA).
 - **The shared full-search share.** VFE and VF both store 100-sim full-search rows only; fast plies are not trained on.
   Training the value head on fast-move positions is arm VR, a separate record.
 - **One trajectory and one seed per arm.**
+
+## Verdict (2026-12-11): **NOT RESOLVED** by the registered rule
+
+The driver ran 2026-12-11 10:47:59 → 17:06:00 (6.30 h) in one attempt (`run_VFE attempt 1 rc=0`). No `VFE:` line
+precedes 10:47:59. An empty `launch_VFE_driver.out.aborted_0828` (0 lines) is in the bank. The driver logged:
+- no match gate refusals or retries;
+- no failed generation attempt;
+- no COLLECT RATE OUT OF BAND, COST CAVEAT or ROWS CAVEAT.
+
+The loops' own gate checks and waits are in the compute split below.
+
+- VFE 51–60 trained, and each generation passed validity: games 7,680, full-ply share 0.1229–0.1246, no value-only rows.
+- The interim said CONTINUE.
+- The control was derived after VFE60 and before any deciding cell: **VA63**. VFE 51–60's registered cost is
+  107.67 min, against VA 51–63's cumulative 104.60 and VA 51–64's 112.70.
+- Both nets were in band on the deciding rungs over all 1,600 pairs, so no fallback rung was played.
+- `run_VFEnext/rule.json` reads NOT RESOLVED.
+- The reported-only direct match and readings followed.
+
+**The word:** VFE60 − VA63 reads **NOT RESOLVED**.
+
+- **At 100 sims (e1750): +36.9 [+20.3, +53.5].** This interval **excludes zero**.
+- **At 256 sims (e2050): +8.0 [−9.3, +25.4].** This interval **does not**.
+- **The two depths are co-primary.** HELPS needs LB95 > 0 at **both** depths, and the 256-sim lower bound is −9.3.
+  NO HELP needs UB95 < +30 at both, and the 100-sim upper bound is +53.5.
+- **No strength claim either way**, and none from the 100-sim reading alone.
+- **Cost check:** within ±5 %. Realised collect + train (successful attempts) is VA 51–63 107.7 min against VFE 51–60
+  110.4 min, VA / VFE 0.975. The registered cost is 104.60 against 107.67, 0.971.
+- **Rows check:** VFE 51–60 averaged 88,066 stored rows a generation against VA 51–60's 86,461, a ratio of 1.019,
+  inside [0.90, 1.10].
+
+**Registered consequence (verbatim, from the rule table):** "the share stays 0.25 on cost; the fast-move axis is closed
+for now: no third fast-move arm without a new idea (**the same consequence as NO HELP**)".
+
+### How the numbers here were checked
+
+I recomputed every number below myself from the sealed per-game rows, using a standard-library script
+(`recompute_vfe.py`) that imports no bank code. It is derived from the VF verdict's `recompute_vf.py`, with the same
+estimators. It read 144 cells:
+
+- this run's 56 cells (VFE60, VFE55, VA63 chunks 8–15);
+- the depth run's 32 (VA63 chunks 0–7, VA60 chunks 8–15);
+- the fork's 24 (VA60 chunks 0–7, VA55 chunks 0–3);
+- arm VF's 16 (VF60);
+- extension 3's 16 (VA50).
+
+It also read the four direct blocks' `games.jsonl`, the loop arenas' `games.jsonl`, the loops' `timeline.txt`, every
+generation's collect `stats.json` and train manifest, `run_VFEnext/control.json`, and the driver's lines in
+`arms.log`.
+
+Before each cell is read, the script checks:
+
+- its `checkpoint_sha256` equals its net's sealed `model_avg` sha;
+- its openings sha is ladder3's for `run_VFEnext` and `run_DEQ`, and the ladder2 prefix for the older runs;
+- its `pair_offset`, simulations, `UCI_Elo` rung and `go nodes 4096` match its name;
+- its file has 200 games, with both colours for every pair.
+
+No game was unresolved. No cell name exists in two directories.
+
+**Result:** everything below agrees with the driver's lines to 0.1 Elo, including:
+
+- the levels, deciding differences, SEs, band checks and the word;
+- the interim, every reported-only line and the direct match (pentanomials included);
+- the outside − direct gaps (seed 2026121001);
+- the eight per-unit lines and their p values;
+- the compute split and the collect rates;
+- the rows table and the loop matches;
+- the control (it agrees with `control.json`), the cost check and the rows check.
+
+I found no disagreement with the log.
+
+A percentile bootstrap over opening pairs (2,000 resamples, seed 2026121101) gives [+20.3, +53.7] at 100 sims and
+[−10.1, +25.2] at 256, the same picture as the delta-method intervals.
+
+### Deciding readings (VFE60 − VA63, 1,600 pairs per depth, Stockfish at `go nodes 4096`)
+
+| Depth (rung) | VA63 score | VFE60 score | VFE60 − VA63 | SE | HELPS needs LB > 0 |
+|---|---|---|---|---|---|
+| 100 sims (e1750) | 0.5470 (+32.8) | 0.5989 (+69.6) | **+36.9 [+20.3, +53.5]** | 8.5 | ✔ |
+| 256 sims (e2050) | 0.6677 (+121.2) | 0.6778 (+129.2) | **+8.0 [−9.3, +25.4]** | 8.8 | ✘ |
+
+- **The depth difference** (256) − (100) of VFE60 − VA63 is **−28.9 [−53.0, −4.7]** (per-pair correlation −0.01).
+  This contrast was not registered and decides nothing.
+- **By arithmetic, it is VFE60 − VA60's depth difference (+3.7) minus the control's VA63 − VA60 depth difference
+  (+32.6); not a cause.** On the same 1,600 pairs:
+  - VFE60 − VA63 = (VFE60 − VA60) − (VA63 − VA60);
+  - VFE60 − VA60 is +31.6 / +35.3, depth difference **+3.7 [−19.9, +27.4]**;
+  - VA63 − VA60 is −5.3 [−21.5, +11.0] / +27.3 [+10.1, +44.6], depth difference **+32.6 [+8.4, +56.8]**.
+  - That is arithmetic on the same cells, not an explanation.
+- **Halves of the pair set:** VFE60 − VA63 on [0, 800) reads +32.2 / +3.6, and on [800, 1600) +41.6 / +12.6.
+
+### Reported only (decides nothing)
+
+Each line is a paired difference by opening pair on the deciding rungs (e1750 at 100 sims, e2050 at 256).
+
+| Reading | pairs | 100 sims | 256 sims |
+|---|---|---|---|
+| Interim VFE55 − VA55 (CONTINUE) | [0, 400) | −18.5 [−52.2, +15.2] | +9.4 [−24.5, +43.3] |
+| **VFE60 − VA60** (equal rows, equal generations) | [0, 1600): 1,600 pairs overlap | +31.6 [+15.4, +47.8] | +35.3 [+18.0, +52.7] |
+| VFE60 − VA60, by half | [0, 800) / [800, 1600) | +15.8 / +47.6 | +23.0 / +48.0 |
+| **VFE60 − VF60** (one variable: games 5,376 → 7,680) | [0, 800) | +30.9 [+7.6, +54.2] | +7.9 [−16.9, +32.8] |
+| VF60 − VA60 (arm VF's primary, recomputed) | [0, 800) | −15.1 [−39.5, +9.2] | +15.1 [−8.9, +39.1] |
+| VFE60 − VA50 | [0, 800) | +35.0 [+10.9, +59.2] | +60.3 [+36.3, +84.3] |
+| VA63 − VA50 (the control) | [0, 800) | +2.8 [−20.6, +26.2] | +56.7 [+33.0, +80.4] |
+| VA60 − VA50 | [0, 800) | +19.3 [−5.0, +43.6] | +37.3 [+13.3, +61.2] |
+| *added:* VF60 − VA50 | [0, 800) | +4.1 [−18.9, +27.2] | +52.4 [+28.9, +75.9] |
+| *added:* VA63 − VA60 | [0, 1600) | −5.3 [−21.5, +11.0] | +27.3 [+10.1, +44.6] |
+| *added:* VFE60 − VFE55 / VA60 − VA55 | [0, 400) | +31.0 / −5.8 | +15.4 / +17.5 |
+| **Direct VFE60 − VA63** (2 × 400 games per depth, seeds 2026120602 / 2026120603) | 400 pairs | **+46.7 [+24.4, +69.5]** | **+34.4 [+11.5, +57.7]** |
+| Outside − direct gap (extension 3's estimator) | | −9.9 [−38.6, +18.7] | −26.4 [−54.9, +3.5] |
+
+- **VFE60 − VA60, equal rows and equal generations.** All 1,600 pairs overlap: VA60's cells cover [0, 800) from the
+  fork and [800, 1600) from the depth run.
+  - It reads +31.6 / +35.3, both lower bounds above 0. That is the registered mechanism reading: rows, updates, the
+    window and the average's length held at VA's, and the game count doubled.
+  - It decides nothing, and it is not an equal-cost comparison.
+  - The halves differ: [0, 800) reads +15.8 / +23.0 and [800, 1600) +47.6 / +48.0. The differences, +31.8
+    [−0.5, +64.2] and +25.0 [−9.8, +59.8], are not resolved.
+  - VA60's two halves come from different sessions and different opening sources. VFE60 played both in this run.
+- **VFE60 − VF60, the one variable against VF** (games 5,376 → 7,680; the same share and the same pin). It reads +30.9
+  [+7.6, +54.2] at 100 sims and +7.9 [−16.9, +32.8] at 256, on VF60's 800 pairs.
+- **VF's depth pattern against VFE's.**
+  - The coordinator's comparison sets VF60 − VA60 (−15.1 / +15.1) against VFE60 − VA63 (+36.9 / +8.0). Those are
+    different contrasts: equal generations against equal cost, 800 pairs against 1,600.
+  - Like for like, on [0, 800) against VA60:
+    - VF60 − VA60 is −15.1 / +15.1, with depth difference (256) − (100) +30.2 [−3.2, +63.7];
+    - VFE60 − VA60 is +15.8 / +23.0, with depth difference +7.3 [−26.6, +41.1];
+    - VFE60 − VF60's depth difference is −23.0 [−56.1, +10.2].
+  - None of these depth differences is resolved.
+- **The direct match reads larger than the Stockfish reading at 256 sims** (+34.4 against +8.0). The gap, −26.4
+  [−54.9, +3.5] at 256 and −18.1 [−38.0, +2.1] over both depths, is not resolved. The direct match is self-play against
+  the control, and it decides nothing.
+- **The control's own gain from VA50 is uneven across depths:** VA63 − VA50 is +2.8 at 100 sims and +56.7 at 256. On
+  [0, 1600), VA63 − VA60 is −5.3 at 100.
+
+**Per-unit contrasts, the registered family of 8.** The gain from VA50 is VFE60 − VA50 against VA60 − VA50 on pairs
+[0, 800), divided by each arm's units over generations 51–60. Intervals are uncorrected. **Holm at family α 0.05
+(two-sided): none of the 8 survives**, so none is resolved.
+
+| Unit (VFE / VA over 51–60) | 100 sims: VFE − VA [95 %], p | 256 sims: VFE − VA [95 %], p |
+|---|---|---|
+| phase-compute GPU-hour (3.117 / 2.524 h) | +3.6 [−5.0, +12.2], 0.413 | +4.6 [−4.3, +13.5], 0.314 |
+| collect + train GPU-hour (1.841 / 1.332 h) | +4.6 [−11.4, +20.5], 0.575 | +4.8 [−11.6, +21.2], 0.569 |
+| million stored rows (0.881 / 0.865) | +17.5 [−9.6, +44.5], 0.205 | +25.4 [−2.7, +53.4], 0.077 |
+| thousand optimizer updates (3.275 / 3.209) | +4.7 [−2.6, +12.0], 0.207 | +6.8 [−0.8, +14.4], 0.078 |
+
+The coordinator also asked for per game and per simulation. Those two bases are **outside the registered family**, and
+are labelled so as the record requires:
+
+- **Per thousand games** (76.8 / 38.4): −0.05 [−0.59, +0.49] at 100 sims, −0.19 [−0.73, +0.36] at 256.
+- **Per billion simulations** (0.188 / 0.129): +36.6 [−127.0, +200.1] at 100 sims, +31.2 [−137.0, +199.3] at 256.
+- Neither resolves uncorrected. None of the 12 survives Holm over all 12 either.
+
+### Cost, compute split, collect rate, wall clock
+
+| Run (minutes, from each loop's timeline) | whole span | phase compute | gate checks / waits | collect + train |
+|---|---|---|---|---|
+| VFE 51–60 | 203.2 | 187.0 | 16.2 | 110.4 |
+| VA 51–60 | 167.7 | 151.5 | 16.2 | 79.9 |
+| VA 51–63 | 231.4 | 209.8 | 21.6 | 107.7 |
+
+- **Collect + train per VFE generation:** 11.9 (51), then 10.8–11.2. VA 61–63's were 10.0, 9.2 and 8.6.
+- **Collect rate, VFE 51–60:** 32.8 k (51), then 34.3–35.7 k simulations per second; pooled 34.8 k. That is 18.6–18.9 M
+  simulations per generation, against VA 51–60's 12.6–13.3 M.
+- **Collect rate, VA 51–63:** 34.1–36.8 k at 51–60; 30.4, 32.6 and 35.0 k at 61–63.
+- **None of these rates is outside [28 k, 40 k].**
+- **Registered cost per VFE generation:** 10.67–10.84 min. The record expected about 10.72.
+- **Wall clock of the run:**
+
+  | Segment | minutes |
+  |---|---|
+  | start, checks, prepare | 0.6 |
+  | VFE 51–55 | 106.7 |
+  | interim (8 cells) | 20.9 |
+  | VFE 56–60 | 105.3 |
+  | primary cells (24), re-check, rule | 121.0 |
+  | direct match and report | 23.6 |
+  | **total** | **6.30 h** (record: ≈ 6.1 h) |
+
+  The 56 cells took 103.1 min from start to done.
+
+### Power
+
+At this run's per-pair variance (SE 8.5 / 8.8 at 1,600 pairs), resolving a true **+8 at 256 sims** (LB95 > 0) needs:
+
+- **7,500 pairs per depth at 50 % power** (4.7× this run);
+- **15,400 at 80 %** (9.6×);
+- 20,600 at 90 %.
+
+The book's EVAL rows are used up, and ladder3 holds 2,400 rows, so any such test needs a new opening source.
+
+At the observed +36.9 / +8.0, the registered rule at 1,600 pairs reads HELPS with probability 0.14.
+
+### Mechanism (reported only; descriptive)
+
+**Collect and training, VFE 51–60 against VA 51–60** (`mech_tables_vfe.py`; Welch over generations, descriptive,
+because generations are serially dependent; * marks an interval excluding 0):
+
+| Reading (per generation) | VA 51–60 | VFE 51–60 | VFE − VA 51–60 | VFE − VA 51–63 |
+|---|---|---|---|---|
+| games / stored rows | 3,840 / 86,461 | 7,680 / 88,066 | rows +1,605 [+575, +2,635]* | +763 [−552, +2,079] |
+| rows per game | 22.5 | 11.5 | −11.1* | −11.3* |
+| optimizer updates | 320.9 | 327.5 | +6.6 [+4.1, +9.1]* | +3.8 [−0.1, +7.7] |
+| mean game plies | 106.5 | 108.1 | +1.6 [+0.6, +2.5]* | +0.7 [−0.7, +2.0] |
+| draw rate (self-play) | 0.0984 | 0.0987 | +0.0003 [−0.0050, +0.0056] | +0.0002 [−0.0046, +0.0050] |
+| target entropy | 0.199 | 0.197 | −0.002 [−0.007, +0.004] | −0.005 [−0.011, +0.001] |
+| KL(target‖prior) | 1.336 | 1.327 | −0.009 [−0.024, +0.006] | −0.016 [−0.032, +0.000] |
+| held-out policy CE (average, own set) | 1.523 | 1.509 | −0.014 [−0.033, +0.006] | −0.022 [−0.042, −0.001]* |
+| held-out value NLL (average, own set) | 0.632 | 0.622 | −0.010 [−0.061, +0.041] | −0.001 [−0.043, +0.042] |
+| value gap, held-out − train (raw) | +0.015 | +0.002 | −0.013 [−0.067, +0.041] | −0.009 [−0.052, +0.035] |
+| collect active seconds | 362 | 539 | +177* | +165* |
+| averaged minus raw, loop match | +78.3 | +72.1 | −6 [−42, +30] | +1 [−33, +36] |
+
+- **What moved by design.** VFE stored as many rows as VA (+1.9 %) from twice the games (11.5 rows per game against
+  22.5), at 1.49× the collect seconds. Updates rose by 2 % (6.6 a generation).
+- **What did not move.** The per-row search targets are level: entropy, KL(target‖prior) and top-1 agreement. So is
+  the self-play draw rate.
+- **Games ran slightly longer:** +1.6 plies against VA 51–60, but level against VA 51–63, whose generations 61–63 ran
+  long.
+- **Held-out readings on each generation's own set.** Policy CE is lower by 0.014 against VA 51–60 (not resolved) and
+  by 0.022 against VA 51–63 (the Welch interval excludes 0). Value NLL is level. Its spread over generations is smaller
+  in VFE (sd 0.021 against 0.069). Each generation's held-out set is different, so these are statements about the sets.
+- **What these do not support.** They do not say why VFE60 reads higher than VA63 at 100 sims and not at 256. No
+  per-generation statistic separates the depths. Arm K's history showed that mean losses can stay blind to Elo moves of
+  hundreds.
+
+**Cross-arm held-out reading** (`mech_fork.py` unchanged; the nets' `model_avg.pt`; game-clustered contrasts,
+`mech/contrast_vfe.py`). The check passes: VFE60avg on its own set reproduces its train manifest's held-out average
+(policy CE 1.532).
+
+| Set (rows, games) | VFE60avg − VA60avg: value NLL (z), policy CE (z) | VFE60avg − VA63avg | VFE60avg − VF60avg |
+|---|---|---|---|
+| VFE60 held-out | −0.001 (−0.1), **−0.098 (−9.3)** | +0.001 (+0.1), **−0.092 (−8.3)** | −0.002 (−0.4), **−0.115 (−9.5)** |
+| VA60 held-out | +0.006 (+1.3), **+0.104 (+9.6)** | −0.001 (−0.3), **+0.074 (+7.0)** | −0.006 (−0.9), −0.014 (−1.2) |
+| K gen 15, fixed | +0.001 (+0.2), +0.034 (+2.7) | −0.003 (−0.6), +0.032 (+2.3) | +0.006 (+1.0), +0.032 (+2.3) |
+
+- **Each net fits its own generation's search targets best,** by about 0.1 nats. Held-out games are excluded, but the
+  positions and targets come from the same generation's net and search, so this is expected by construction (the fork
+  and VF verdicts found the same).
+- **On the fixed older K15 set,** which none of these nets generated, VFE60avg's policy CE is about 0.03 higher than
+  each of VA60's, VA63's and VF60's (z +2.3 to +2.7). Its value NLL is level with all three.
+  - VFE60avg's mean q on K15 is lower: −0.012 against VA60avg, z −4.8.
+  - These differences run opposite in sign to VFE60's 100-sim Stockfish lead. They are descriptive. They do not
+    establish a cause for either.
+- **VFE60avg's value NLL is level with each other net's on every set** (|z| ≤ 1.3).
+
+**Loop matches, VFE 51–60** (re-derived from the arenas' games; 200 pairs; 100 sims unless marked):
+
+- **Steps against the previous generation:** −4.3, −29.6, −7.8, −10.4, +7.8, +10.4, −0.9, −10.4, +2.6, +16.5 (sum
+  −26.1). For VA the sum is +0.6 over 51–60 and +10.2 through 63.
+- **Averaged net against raw final:** +112.3, +93.4, +60.5, +49.8, +76.8, +151.3, +12.2, +85.0, +41.0, +38.4. Every
+  point estimate is positive, and every lower bound is above 0 except generation 57's (+12.2 [−20.2, +44.7]).
+- **vs_back5 at 256 sims:** +27.9 [−3.3, +59.5] at generation 51 and +38.4 [+5.7, +71.7] at 56.
+- **vs generation 1:** 400 / 400 at both 51 and 56.
+- **The self-play steps do not track the outside reading.** They sum to −26.1, while VFE60 − VA50 through Stockfish
+  is +35.0 / +60.3.
+
+### Confounds and limits (readout)
+
+- **One trajectory and one seed per arm.**
+- **Not equal generations.** Ten VFE generations are compared with thirteen VA generations, at the registered cost
+  basis. VFE60 − VA60 (equal generations) is reported for the mechanism and decides nothing.
+- **The cost basis is a registered model.** The realised wall-clock check agrees within 3 % (0.975).
+- **Time-separated nets and sessions:**
+  - VA 61–63 were trained by the depth run, on the slow night;
+  - VA63's cells come from two sessions (chunks 0–7 the depth run, 8–15 this run);
+  - VA60's cells come from the fork and the depth run.
+  - The rungs are node-limited.
+- **Different openings by construction.** VFE drew 76,800 self-play games over ten generations against VA's 38,400.
+- **Different rungs at the two depths.** Between-depth differences inherit the rungs' different sensitivities, so the
+  unregistered depth difference (−28.9) is a description, not a finding.
+- **The direct match and the Stockfish reading** differ by 26 Elo at 256 sims; that gap is not resolved.
+- **The coordinator's list differs from the registered per-unit family.** It named per row, per update, per game and
+  per simulation. The registered family of 8 is phase-compute GPU-hours, collect + train GPU-hours, rows and updates.
+  Per game and per simulation are reported outside the family and labelled.
+
+### Coordinator notes (not a verdict)
+
+- **The registered consequence stands.** The full-search share stays 0.25 and no third fast-move arm is queued. Nothing here reopens the axis.
+- **No re-read on more pairs is queued.** Resolving +8 at 256 sims needs about 7,500 pairs per depth for even odds. The ladder file holds 2,400 pairs, 1,600 of them already used by this readout, so a larger read would need a new opening set and a fresh registration judged on fresh pairs alone. It would cost more GPU time than a new ten-generation arm.
+- **A design point for later arms.** Between VA60 and VA63 the control read −5.3 [−21.5, +11.0] / +27.3 [+10.1, +44.6] (reported only). The 256-sim step is above the line's earlier pace (≈ +11) by an unresolved margin. VA63 reads below both VA60 (−5.3, not resolved) and VA67 (VA67 − VA63 +33.3 [+10.0, +56.7] on pairs [0, 800), the other way) at 100 sims, and the primary's depth difference (−28.9) is, by arithmetic, VFE60 − VA60's (+3.7 [−19.9, +27.4]) minus the control's own (+32.6 [+8.4, +56.8]). Single-endpoint scatter of a size comparable to the effects these arms target is therefore plausible, but it is not measured. Later records should consider pooling several late generations per arm (with a cost basis for the pool) or replicate seeds. Arms VG, VR and VS10's amended run are already registered with single endpoints and are read as registered.
+- **Not a strength claim.** The 100-sim interval excludes zero and the 256-sim one does not. Under the co-primary rule this is not a gain for the line, and VFE60 does not become the main line; the main line remains VA67.
+
+### Reproduction
+
+All scripts ran from a scratch copy, never from the bank, with the bank path as an argument. CPU only, niced, on 2
+cores. The outputs were then copied into `analysis_vfe_verdict_20261211/` in the scratch-loop bank.
+
+```bash
+# standard library only (system python3)
+nice -n 19 taskset -c 30,31 python3 -I recompute_vfe.py   <bank> .  > recompute.log    # -> out.json
+nice -n 19 taskset -c 30,31 python3 -I mech_tables_vfe.py <bank> .  > mech_tables.log  # -> mech_tables.json, mech_summary.json, mech_summary_va5163.json, mech_gen51_games.json
+# cross-arm held-out CE: the lint-ci-pin python (CPU-only torch), code tree = the loop's pin worktree at 5bc99931f
+CUDA_VISIBLE_DEVICES= nice -n 19 taskset -c 30,31 <lint-ci-pin python> -I -B run_mech.py mech_fork.py <pin tree> mech/<set dir> <SET> -- VFE60avg VA60avg VF60avg VA63avg VA50avg
+#   SET = "vset VFE 60" | "vset VA 60" | "held15"     (run_ce.sh runs the three in turn)
+<lint-ci-pin python> -I mech/contrast_vfe.py mech/contrasts.json vfe60_heldout=mech/vsetVFE60/per_row.npz va60_heldout=mech/vsetVA60/per_row.npz fixed_k15=mech/held15/per_row.npz > mech/contrasts.txt
+```
+
+- `run_mech.py` and `mech_fork.py` are byte-identical to the VF verdict's copies (`03e19659…`, `b9ce53ed…`).
+- `mech/contrast_vfe.py` is the VF verdict's `contrast_vf.py` with VFE's contrast pairs (one constant) and its
+  docstring.
+- `mech_tables_vfe.py` departs from the record's prescription of "one constant". It is the VF verdict's
+  `mech_tables_vf.py` with three changes:
+  - `run_VF` → `run_VFE`;
+  - the collect check's game count 5,376 → 7,680, without which the copy refuses VFE's generations;
+  - VA 61–63 also read, with a VFE 51–60 against VA 51–63 block appended.
+  - Each change is marked in the file.
+
+Bank directory `analysis_vfe_verdict_20261211/` (read-only; `SHA256SUMS` sha256 `1f27be4cc16abbe2433284d2458c696fa3105f40f440cc5618af90fa6e626038`, 25 entries, which also cover README.txt, the per-set logs and the summary.json files):
+
+| File | sha256 |
+|---|---|
+| `mech/contrast_vfe.py` | `1a4a7bf356bb513499dd929bf36b9a18878f81ccd6e5c8c7522625b371a38393` |
+| `mech/contrasts.json` | `acecea35c82d77fdc62a7624d350e286d19a16e8a094d03a6a3145f74d3dc053` |
+| `mech/contrasts.txt` | `8a7f322ae4b3bbbe4e04f2a2e18275292339e4a00855ce3df4ea0320b27f2758` |
+| `mech/held15/per_row.npz` | `de679ef07fcccfeb23ca8926e27fbb44f399c3984729bc402289a093c8a61365` |
+| `mech/vsetVA60/per_row.npz` | `8ea309b1f0a5aac01a74f3a2ea5ae28072106fcabc1aad2c720e66caec8d8953` |
+| `mech/vsetVFE60/per_row.npz` | `cd4154cb467f84d31d577a4053f682818840f6a7fbf75a47262ec93df242deab` |
+| `mech_fork.py` | `b9ce53ed2c0958cc5b835fc830b2c536ddab458b423d098990e578070db521ec` |
+| `mech_gen51_games.json` | `5a27a081d45b59b748c253fb2b6fd41ed8b250b898a513a07acf20ace4f83475` |
+| `mech_summary.json` | `8ce21a44ae9ea7e4028f36d3d15bdbe7bfdaad2fa965b2ebfb2b5ad52d9549fd` |
+| `mech_summary_va5163.json` | `b08878c4223b528b1f6567964b0aa2d10e37632e274d3d30ecf905c38e871865` |
+| `mech_tables.json` | `4d7f3dce2f3ccdbc2b83a69e482218162e0d11d6ae239c1e5f02c1825308c548` |
+| `mech_tables.log` | `89f9863d3fee7f7327f13cf6229d4ebb14b9503a3a3226d4558283c614ee155c` |
+| `mech_tables_vfe.py` | `4d6433cdc8364df897ef7d8b646c478f58515978d30ec9eae3461ed82be79ce6` |
+| `out.json` | `e758ad0d0436618fcc96ecc558ffe27c0faee0b160cc471383a3160ef63f021e` |
+| `recompute.log` | `c7fc92cc2ad97449ff2311d7cee4f90b79740aefc3fa750ccb2dc2108f101582` |
+| `recompute_vfe.py` | `0bf4d0ca71be4de39feff57657c55ff0f7dfee75ed4025ff945b1014fc8bd7ad` |
+| `run_ce.sh` | `5cc632944ea1791b3a6c2b49cdf7b4cc53994c6ddd885b4c5968562682490e05` |
+| `run_mech.py` | `03e196595d0a42231d7da8fd0dc6626fa4ddfd6a48cee6baa43e8b9071e7f512` |
