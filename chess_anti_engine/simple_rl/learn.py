@@ -1007,7 +1007,8 @@ def plan_batches(n_own: int, *, batch_size: int, sl_frac: float, sl_available: i
 
 
 def load_sl_corpus(path: Path, *, max_rows: int, seed: int, need_search: bool,
-                   consumed: list[Path] | None = None) -> dict[str, np.ndarray]:
+                   consumed: list[Path] | None = None,
+                   shard_refs: dict[str, dict[str, Any]] | None = None) -> dict[str, np.ndarray]:
     from chess_anti_engine.replay.shard import load_shard_arrays
 
     shards = sorted(p for p in Path(path).rglob("*.zarr") if p.is_dir())
@@ -1015,7 +1016,9 @@ def load_sl_corpus(path: Path, *, max_rows: int, seed: int, need_search: bool,
         raise ValueError(f"--sl-mix-dir {path}: no .zarr shards found")
     order = np.random.default_rng(seed).permutation(len(shards))
     parts, rows = [], 0
-    for i in order:
+    for k, i in enumerate(order):
+        if shard_refs is not None:
+            shard_refs[f"sl_shard_{k:04d}"] = input_ref(shards[int(i)])
         arrays, _ = load_shard_arrays(shards[int(i)], lazy=False, validate=True)
         missing = [k for k in REQUIRED_KEYS if k not in arrays]
         if need_search and "search_wdl" not in arrays:
@@ -2265,6 +2268,18 @@ def build_sibling_term(settings: TrainSettings, *, trainer: Any, sampler: Any, r
     return term, sidecar
 
 
+def _reference_inputs(name: str, path: Path) -> dict[str, dict[str, Any]]:
+    # Follow the same ancestor search as the model loader. A legacy Ray
+    # checkpoint can change predictions through params.json alone.
+    from chess_anti_engine.uci.model_loader import _find_params_json, _resolve_trainer_pt
+
+    refs = {name: input_ref(path)}
+    params = _find_params_json(_resolve_trainer_pt(path))
+    if params is not None:
+        refs[f"{name}_params"] = input_ref(params)
+    return refs
+
+
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings) -> dict[str, Any]:
     import torch
@@ -2298,10 +2313,14 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         prev_train.read_text())["summary"].get("trained_on_capped_rows", False))
     refuse_capped_collects(lineage_capped, settings)  # direct OR inherited: the same refusal
     train_rows, holdout, gens, row_ids = load_window(run_dir, generation, settings)
+    # Capture optional inputs before reading them. A path alone cannot identify
+    # a replacement checkpoint or the contents and order of the SL shards.
+    external_inputs: dict[str, dict[str, Any]] = {}
     reference_prior: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None
     if float(settings.policy_prior_mix) < 1.0 and settings.prior_mix_source == "reference":
         if not settings.prior_mix_reference:
             raise ValueError("policy_prior_mix < 1 with prior_mix_source=reference needs prior_mix_reference")
+        external_inputs.update(_reference_inputs("prior_mix_reference", Path(settings.prior_mix_reference)))
         ref_model = load_model_from_checkpoint(Path(settings.prior_mix_reference), device=settings.device)
 
         def _reference_prior(x: np.ndarray, legal: np.ndarray) -> np.ndarray:
@@ -2357,7 +2376,6 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     before = heldout_metrics(trainer.model, holdout, settings.device)
     counts_before, sl_cursor = presentation_counts(run_dir, before_generation=generation)
     sl_rows = None
-    sl_shards: list[Path] = []
     if settings.sl_mix_frac > 0:
         if not settings.sl_mix_dir:
             raise ValueError("--sl-mix-frac > 0 needs --sl-mix-dir")
@@ -2366,7 +2384,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         sl_rows = load_sl_corpus(Path(settings.sl_mix_dir), max_rows=settings.sl_mix_max_rows,
                                  seed=seed_for(settings.seed, "sl"),
                                  need_search=settings.w_wdl > 0 and settings.search_wdl_frac() > 0,
-                                 consumed=sl_shards)
+                                 shard_refs=external_inputs)
         perm = np.random.default_rng(seed_for(settings.seed, "sl-order")).permutation(int(sl_rows["x"].shape[0]))
         sl_rows = {k: (v if str(k).startswith("_") else np.asarray(v)[perm]) for k, v in sl_rows.items()}
     sampler: ScheduledSampler | WindowSampler
@@ -2404,6 +2422,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     if settings.kl_policy > 0 or settings.kl_wdl > 0:
         if not settings.kl_reference:
             raise ValueError("a KL anchor needs a reference checkpoint")
+        external_inputs.update(_reference_inputs("kl_reference", Path(settings.kl_reference)))
         reference = load_model_from_checkpoint(Path(settings.kl_reference), device=settings.device)
         anchor = ReferenceAnchor(reference, policy_coef=settings.kl_policy, wdl_coef=settings.kl_wdl)
     sibling: Any = None
@@ -2453,14 +2472,12 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         done = updates
     else:
         assert isinstance(sampler, ScheduledSampler)  # validate(): exact-once only
-        resume_key = snapshot_resume_key(settings=settings, generation=generation, init_checkpoint=init_checkpoint,
-                                         prev_trainer_checkpoint=prev_trainer_checkpoint if continued else None,
-                                         run_dir=run_dir, gens=gens, probe_path=probe_path, batches=sampler.batches,
-                                         carried_average=carried_average)
         key_kw: dict[str, Any] = {"settings": settings, "generation": generation, "init_checkpoint": init_checkpoint,
                                   "prev_trainer_checkpoint": prev_trainer_checkpoint if continued else None,
                                   "run_dir": run_dir, "gens": gens, "probe_path": probe_path,
-                                  "batches": sampler.batches, "carried_average": carried_average}
+                                  "batches": sampler.batches, "carried_average": carried_average,
+                                  "external_inputs": external_inputs}
+        resume_key = snapshot_resume_key(**key_kw)
         states = snapshot_sibling_states(out_dir) if float(settings.w_sibling) > 0 else {}
         legacy = {u: st for u, st in states.items() if "chunk_segments" not in st}
         compatible, incompatible = legacy_resume_keys(
@@ -2654,10 +2671,21 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
               **{f"gen_{g:04d}": input_ref(run_dir / f"gen_{g:04d}" / "collect" / "manifest.json") for g in gens}}
     if continued and prev_trainer_checkpoint is not None:
         inputs["prev_trainer_checkpoint"] = input_ref(prev_trainer_checkpoint)
-    if settings.kl_reference and anchor is not None:
-        inputs["kl_reference"] = input_ref(Path(settings.kl_reference))
-    if reference_prior is not None and settings.prior_mix_reference:
-        inputs["prior_mix_reference"] = input_ref(Path(settings.prior_mix_reference))
+    if snapshots:
+        # Re-resolve params as well as rehashing. A nearer params.json can
+        # supersede the original without changing any of the original files.
+        for name, ref in external_inputs.items():
+            path = Path(ref["path"])
+            if name.endswith("_params"):
+                continue  # checked with its checkpoint
+            if name.startswith("sl_shard_"):
+                changed = input_ref(path) != ref
+            else:
+                now = _reference_inputs(name, path)
+                changed = now[name] != ref or now.get(f"{name}_params") != external_inputs.get(f"{name}_params")
+            if changed:
+                raise RuntimeError(f"{name} changed during training: {path}; refusing to seal the phase")
+    inputs.update(external_inputs)
     inputs["probe"] = input_ref(probe_path)
     if carried_average is not None:
         inputs[wavg.CARRIED_INPUT] = input_ref(carried_average)
@@ -2666,8 +2694,6 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
 
         for g in gens:
             inputs[f"sibling_gen_{g:04d}"] = input_ref(Path(str(settings.sibling_dir)) / f"gen_{g:04d}" / SIDECAR_MANIFEST)
-    for k, shard in enumerate(sl_shards):
-        inputs[f"sl_shard_{k:04d}"] = input_ref(shard)
     # Each snapshot's files, re-hashed now: the seal vouches for what is on disk.
     snapshot_outputs = {f"snapshot_{r['update']}_{name.split('.')[0]}": input_ref(snapshot_dir(out_dir, r["update"]) / name)
                         for r in snapshot_records for name in (MODEL_FILE, "metrics.json")}
@@ -2814,7 +2840,8 @@ def legacy_resume_keys(*, chunks: list[int] | tuple[int, ...] = (), **kw: Any) -
 def snapshot_resume_key(*, settings: TrainSettings, generation: int, init_checkpoint: Path,
                         prev_trainer_checkpoint: Path | None, run_dir: Path, gens: list[int], probe_path: Path,
                         batches: list[tuple[np.ndarray, np.ndarray]], order_form: bool = True,
-                        key_chunk: bool = False, carried_average: Path | None = None) -> str:
+                        key_chunk: bool = False, carried_average: Path | None = None,
+                        external_inputs: dict[str, dict[str, Any]] | None = None) -> str:
     """Identity of one phase attempt: a snapshot resumes only an attempt with
     the same settings, inputs (by sha256) and batch plan. ``order_form=False`` /
     ``key_chunk=True`` rebuild the #1501-era keys (``legacy_resume_keys``)."""
@@ -2836,6 +2863,8 @@ def snapshot_resume_key(*, settings: TrainSettings, generation: int, init_checkp
              "prev": None if prev_trainer_checkpoint is None else sha256_file(prev_trainer_checkpoint),
              "collects": {g: sha256_file(Path(run_dir) / f"gen_{g:04d}" / "collect" / "manifest.json") for g in gens},
              "probe": sha256_file(probe_path), "plan": h.hexdigest()}
+    if external_inputs:
+        ident["external_inputs"] = external_inputs
     if float(settings.w_sibling) > 0:
         # The sidecar CONTENT, not just its path: a re-materialised sidecar at the
         # same --sibling-dir is another phase. Added only with the term on, so the

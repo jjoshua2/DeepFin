@@ -992,8 +992,13 @@ rows, RNG streams, KL-anchor counters, the chunk metrics so far), restored by
 are written, and the result equals the uninterrupted phase (tested on CPU). Only
 the newest snapshot keeps the resume files, and sealing the stage deletes them. A
 snapshot resumes only an attempt with the same resume key, which covers the
-settings, the SHA-256 of every input, and the batch plan. Snapshots from any other
-attempt are deleted and redone.
+settings, input hashes and the batch plan. This includes the active KL and
+policy-prior reference checkpoints, any `params.json` the loader reads for them,
+and the supervised shards in load order.
+Replacing any of them at the same path invalidates the snapshot. An interrupted
+phase that used these inputs before their hashes were included must also restart
+from its first update. Phases without these inputs keep their existing keys.
+The trainer rechecks these inputs before sealing a snapshotted phase.
 
 ## Training arms on one collection
 
