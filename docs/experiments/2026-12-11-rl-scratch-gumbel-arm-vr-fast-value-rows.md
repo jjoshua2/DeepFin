@@ -18,6 +18,24 @@ for the VA line. This round makes four changes and states the rest:
 - **Also:** the sharper row check is reported, the prepare script copies only what the loop reads, and the disk figure
   is corrected.
 
+**FIX round 2 (the delta review's four minors; MERGE-WHEN-INSTALLED; reported readings and the pre-flight only, the
+deciding word is unchanged).**
+
+1. **c0(VR) counts the successful attempt only.** A failed attempt's minutes no longer enter c0(VR) or the realised
+   cost check (#1919's parser; the reviewer's stub showed a 6-minute failed attempt moving c0 from 5.15 to 5.75 min and
+   the control from VA64 to VA65).
+2. **Each generation's non-collect minutes are scaled by its own collect rate** (simulations per second / 35,500),
+   which removes the box's night-to-night drift; the raw mean is printed beside it. Still reported only.
+3. **The pre-flight** sampler also records the minimum sample; the driver prints peak, minimum and difference (the
+   absolute ceiling stays the test). The record now says what a decision after exit 13 looks like, and quotes the
+   reviewer's CPU memory estimate as an estimate.
+4. **A reported TRAIN RATE flag** per generation (drawn rows / train wall seconds, flagged below 0.6 × the median of
+   VR 51–60): a step that spills into shared system memory runs slowly instead of failing.
+
+**Context (2026-12-11).** Arm VFE started at 10:48 on its lean copy, and VFE51 sealed valid (7,680 games, 87,793 rows,
+326 updates): the lean prepare that this arm copies (`prepare_run_VR.sh` differs only in its destination and header)
+is now proven on the GPU stages, not only by code reading and the reviewer's stub.
+
 **What this decides.** This is a **recipe** question: whether arm VA's loop should keep its fast-move positions as
 value-only training rows, with the batch enlarged so that the optimizer's steps stay as VA's. It is **not a strength
 claim** for either line.
@@ -236,13 +254,21 @@ approximation; the same true difference at both depths, depths independent.
 - **VA's cumulative cost** is #1919's table unchanged (VA 51 … g, g ≤ 67): 60: 79.9, 61: 88.0, 62: 96.2, 63: 104.6,
   64: 112.7, 65: 120.8, 66: 129.0, 67: 137.0 min.
 - **VR's cost = its simulations / R + 10 × c0(VR)**:
-  - **c0(VR)** is the same measured quantity for VR: VR 51–60's mean of (collect + train minutes − collect active
-    minutes).
+  - **c0(VR)** is the same measured quantity for VR, with two corrections (FIX round 2): VR 51–60's mean of
+    (collect + train minutes of the **successful attempt** − collect active minutes) **× that generation's collect
+    simulations per second / 35,500**. The raw mean is printed beside it.
+  - **Successful attempts only.** A failed attempt's minutes never enter c0(VR) or the realised cost check; the report
+    lists them as "failed attempts excluded" (#1919's rule: "a failed attempt's time never enters any cost sum").
   - **Deviation from #1919, stated.** #1919 could hold c0 at VA's 1.95 because VFE's rows and updates equalled VA's.
     VR's updates equal VA's but each does about 4× the row-work, so a fixed c0 would price VR's train at VA's.
     Re-measuring c0 for VR keeps #1919's simulation count for the collect and prices the train as realised.
-  - The non-collect minutes carry night-to-night box drift, which the simulation count removed from the collect. The
-    reading is reported only.
+  - **Box drift removed without an assumption.** The non-collect minutes carry night-to-night drift, which the
+    simulation count removed from the collect. The same generation's collect measures the box's speed that night: its
+    simulations per second against the registered 35,500. In the bank the two moved together (the reviewer: VA 61–67's
+    non-collect minutes were 11 % above VA 51–60's while its collect rate was 7 % below), so each generation's
+    non-collect minutes are multiplied by its collect rate / 35,500. A count-based price for the train (rows × a per-row
+    rate measured at batch 512) is not registered: nothing measures the per-row rate at batch 2,048.
+  - The reading stays reported only.
 - **G = the VA generation whose cumulative cost is nearest to VR's; a tie goes to the later generation.**
   - It is derived after VR60 from the ten realised generations, never as 10 × VR51. VR51's window is 2.5× VA's, not
     4×, so it would understate VR's train cost (the review's finding 4).
@@ -255,8 +281,8 @@ approximation; the same true difference at both depths, depths independent.
   gives VR about 100–120 min. Above about 81 min of total c0 (c0(VR) > 8.1 min) the reading is not taken.
 - **What is read:** VR60 − VA<G> on pairs [0, 800) of the rung each depth was read on. VA<G>'s chunks 0–7 come from
   the depth run (VA63, VA67), arm VFE's cells (VA<G> if VFE played it), or this run (played after the rule).
-- **The realised check:** VA 51–G's realised collect + train minutes against VR 51–60's (wall clock). Outside ±5 % the
-  report prints a COST CAVEAT beside the reading.
+- **The realised check:** VA 51–G's realised collect + train minutes against VR 51–60's (wall clock, successful
+  attempts only). Outside ±5 % the report prints a COST CAVEAT beside the reading.
 
 ## The memory pre-flight (registered; after VR51, before any deciding work)
 
@@ -267,21 +293,35 @@ approximation; the same true difference at both depths, depths independent.
   - During VR51's loop the launcher samples the GPU's `memory.used` once a second. Sampling runs from the moment
     generation 51's collect manifest is sealed until the loop exits, so it covers the training phase at batch 2048,
     first step included. The sampler (`memwatch`) also exits if the launcher dies.
-  - It writes the peak, `memory.total`, the sample count and the first and last sample times to
-    `run_VR/preflight_vr51_mem.json`.
+  - It writes the peak, **the minimum** (FIX round 2: the trough before training starts), `memory.total`, the sample
+    count and the first and last sample times to `run_VR/preflight_vr51_mem.json`.
+  - The driver prints **peak, minimum and their difference**. The absolute ceiling stays the test, because a spill
+    depends on the total; the difference lets the reader attribute a stop to the step or to the desktop. A file
+    without the minimum is unreadable (exit 13).
   - The readiness gate guarantees the GPU starts idle, so other processes count only up to the idle ceiling.
 - **The check (driver, `va_vr_rule.py preflight`).** The arm **STOPS for the coordinator (exit 13, not retryable)**
   before the collect check, VR52 or any cell if either holds:
   - the peak exceeds **0.90 × memory.total** (29,346 MiB on the 32,607-MiB card);
-  - the file is missing, or holds fewer than 30 samples.
+  - the file is missing, lacks the minimum, or holds fewer than 30 samples.
 - **A deviation from the queued wording, stated.** The queued pre-flight compares against "the launcher's memory
   ceiling", but that ceiling (`memory_ceiling`) is the idle-GPU gate: the idle baseline plus a margin. Any training
   step exceeds it. The registered ceiling is therefore 0.90 × the card's memory.
 - **A CUDA out-of-memory failure in any VR generation** (`CUDA out of memory` / `OutOfMemoryError` in the part of
   `run_VR/loop.log` written by that attempt) also stops the arm with exit 13. The waiter's retries would only repeat
   it.
-- **The coordinator's options on 13:** switch on `--pack-window-rows` (host memory, not GPU), measure a step in a pause
-  window, or close the arm. These are recorded in the verdict.
+- **The expected memory, an estimate (the reviewer's, CPU only; not a GPU measurement).** With the pin's model code
+  (16.00 M parameters, this arm's architecture, bf16 autocast as the trainer uses) the tensors saved for the backward
+  pass are **7.97 MiB per row** (the slope between 16 and 64 rows; 10.74 in fp32): about 16.3 GiB at 2,048 rows, or
+  about 11 GiB if CUDA autocast keeps everything in bf16, so **about 14–21 GiB** for the training process with
+  allocator overhead, parameters, optimizer state and the context. **Expected `memory.used` about 15–25 GiB** with the
+  desktop's 1–4 GiB, against the **29.3 GiB** ceiling: 4–14 GiB of margin. A false stop from desktop use needs the
+  desktop to hold about 8 GiB or more while the step is at the top of that range; ordinary use does not, a game would
+  (and runs stop for games anyway). A stop there costs VR51 only.
+- **Exit 13 is not resumable by design.** A rerun reads the same `preflight_vr51_mem.json` and stops again. **A new
+  decision is a record amendment**, reviewed like this one: either an amended ceiling in a re-stamped rule file (new
+  sha256 in the record and the readiness check), or a re-registered batch (a new arm). The coordinator's options to
+  weigh there: switch on `--pack-window-rows` (host memory, not GPU), measure a step in a pause window, or close the
+  arm. The choice is recorded in the verdict.
 
 ## Validity: every VR generation
 
@@ -309,7 +349,13 @@ After each VR generation the driver fails the run INVALID (exit 12) unless all o
 
 - **The depth difference** (256 − 100) of VR60 − VA60, on the same pairs, with its bootstrap interval.
 - **The equal-cost contrast** VR60 − VA<G> (#1919's basis, VR's ten realised generations), with the cost check.
-- **The memory pre-flight's reading** (peak, total, samples) and **the row check** at VR51.
+- **The memory pre-flight's reading** (peak, minimum, difference, total, samples) and **the row check** at VR51.
+- **TRAIN RATE** (FIX round 2): per VR generation, drawn rows / train wall seconds from its own train manifest
+  (`drawn_rows`, `wall_seconds`), with the median of VR 51–60; a generation below **0.6 × that median** is flagged
+  **TRAIN RATE FLAG**. A step that outgrows dedicated GPU memory can spill into shared system memory on this box and run
+  slowly instead of failing: the out-of-memory stop does not fire, the collect caveat does not look at training, and
+  the realised c0(VR) would absorb the slowdown as cost. VA 51–60's median at batch 512 is printed for scale (VA55:
+  164,271 rows in 45.0 s, about 3,650 rows / s; the reviewer's figure over VA's phases is about 3,100).
 - **VR60 − VA50 and VA60 − VA50**, pairs [0, 800).
 - **Per-unit contrasts, a family fixed now: exactly 8.** Each arm's gain from VA50 divided by its units over
   generations 51–60, on 4 cost bases (phase-compute GPU-hours, collect + train GPU-hours, million stored rows,
@@ -379,7 +425,8 @@ covers the VR51 memory pre-flight over its ceiling or unreadable, and a CUDA out
 **Recovery.** No live-deployment change; everything is in the bank. A rerun after rc 1 / 3 / 8 resumes. It replays only
 an unfinished cell, skips sealed generations and direct blocks, and re-derives G (after VR60). If a training phase runs
 out of host memory, `--pack-window-rows` may be switched on mid-run (unpinned, byte-identical batches): a coordinator
-decision, recorded in the verdict. GPU memory: see the pre-flight (exit 13).
+decision, recorded in the verdict. GPU memory: see the pre-flight (exit 13; not resumable, a new decision is a record
+amendment).
 
 ## Cost (from arm VA's realised timings)
 
@@ -402,37 +449,45 @@ decision, recorded in the verdict. GPU memory: see the pre-flight (exit 13).
   (VA55's 0.30 GB).
 - Free space on the bank's disk was 123 GB on 2026-12-11; arm VFE's run needs about 6.5 GB.
 
-**Host memory:** the training window is about 17–19 GiB at peak. **GPU memory:** not measured; see the pre-flight.
+**Host memory:** the training window is about 17–19 GiB at peak. **GPU memory:** not measured; the reviewer's CPU
+estimate is about 15–25 GiB of `memory.used` against the 29.3 GiB ceiling (see the pre-flight).
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; not installed; none launched)
 
 | New file | Copied from | sha256 |
 |---|---|---|
-| `run_VR.sh` | `run_VFE.sh` (`f15151b5…`, arm VFE's first registration) | `e6e3e9104accc776cd5ce477637629066e30e591f7bbea21262becef4cf216d7` |
-| `check_VR_ready.sh` (`REC_PR=1920`) | `check_VFE_ready.sh` (`90fb04a1…`) | `e8a807063da32f08c2d2ed981709cd886fdc7d5c505869c69a411a54f71f6eda` |
-| `va_vr_rule.py` | `va_vfe_rule.py` (`42382986…`); imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `028166df0b68a231d0c7abd2d6a455e92d64b5d11673c7d1319adef5c9770a56` |
-| `launch_scratch_VR.sh` | `launch_scratch_VF.sh` (`c1b6befd…`) | `27157368b79f69eb1ebd8348d5ab4e97e94dce761f79dc41cf0c5d1323754c4f` |
+| `run_VR.sh` | `run_VFE.sh` (`f15151b5…`, arm VFE's first registration) | `031bbcf6f22753dcdf1a8666bde168c487dde0c6f7c0be7c4ba85bd02bd71a96` |
+| `check_VR_ready.sh` (`REC_PR=1920`) | `check_VFE_ready.sh` (`90fb04a1…`) | `0e40abedf8f81fe4b1653619123670d50d5f000cafe415878087379708d4dbe0` |
+| `va_vr_rule.py` | `va_vfe_rule.py` (`42382986…`); imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `8a0c1dcc3e7ae8a95eb62fd2916c46a9c0ac3de472809b9ce06a4d47969020e6` |
+| `launch_scratch_VR.sh` | `launch_scratch_VF.sh` (`c1b6befd…`) | `ff2367453028a10ced130a293c4963b0708b71c54f845a3f6edf27d089b87089` |
 | `prepare_run_VR.sh` | `prepare_run_VFE.sh` (lean, FIX round 1 of #1919, `56d0849d…`) | `8d603112848e05894629f2ff65fe394594b74b2c86d6792508fcec2614b28278` |
+
+Re-stamped for FIX round 2: `run_VR.sh`, `check_VR_ready.sh`, `va_vr_rule.py` and `launch_scratch_VR.sh` changed
+(previous version `e6e3e910…`, `e8a80706…`, `028166df…`, `27157368…`); `prepare_run_VR.sh` is unchanged.
 
 - **`launch_scratch_VR.sh`**: a VR block (VA's settings plus `FAST_VALUE_ROWS=1`, which appends `--fast-value-rows` to
   the collect flags, and `BATCH=2048`, which the trainer flags carry as `--batch-size 2048`) and VR refusals:
   - the loop refuses unless SIMS 100, FAST_SIMS 16, FULL_PROB 0.25, COLLECT_PROCS 6, GAMES 3840, FAST_VALUE_ROWS 1 and
     BATCH 2048, and unless `run_VR` was built by `prepare_run_VR.sh`;
   - any other arm with `FAST_VALUE_ROWS` set or BATCH ≠ 512 is refused;
-  - VR's generation 51 runs `memwatch`, the pre-flight's sampler (above);
+  - VR's generation 51 runs `memwatch`, the pre-flight's sampler (above; FIX round 2: it also writes the minimum);
   - the VF block is kept as copied.
 - **`prepare_run_VR.sh`**: arm VFE's lean prepare (generation 50 whole; generations 0–49 without weights or row
   stores, except the two weight files the launcher's matches play) with the destination `run_VFE` → `run_VR`. Its header
   records why VR's two settings add no read of an earlier generation (code reading at the pin).
 - **`run_VR.sh`**: arm VFE's gate, retry, cell runner, cell check, re-check, resume units and xmatch call, plus:
   - VR's validity (both settings' consumer-side proof);
-  - the VR51 memory pre-flight and the out-of-memory stop (exit 13);
+  - the VR51 memory pre-flight and the out-of-memory stop (exit 13; FIX round 2: its stop line names the
+    amendment route);
   - the row check;
   - the equal-cost generation, derived after VR60 and reported, with no stop;
   - the primary contrast VR60 − VA60, and the direct match against VA60.
 - **`va_vr_rule.py`**: arm VFE's rule file with the arms, the contrast, the word source (VR60 − VA60), plus:
   - the equal-cost reading on #1919's basis over VR's realised generations;
-  - the pre-flight check and the collect check;
+  - the pre-flight check (FIX round 2: peak, minimum and difference; a file without the minimum is unreadable) and
+    the collect check;
+  - FIX round 2: c0(VR) from successful attempts only, each scaled by its collect rate / 35,500 (raw mean printed),
+    the realised cost check on successful attempts, and the reported TRAIN RATE flag (`train-rate`);
   - the row check, the depth-difference bootstrap and the memorisation reading.
 - The readiness check also pins these unchanged files: `launch_scratch_VA.sh` `3c798d1b…`, `va_next_rule.py`
   `d9f4ac07…`, `deq_rule.py` `901268c3…`, `ladder2_rule.py` `50f62394…`, `anchor_rule.py` `e0eb86a7…`,
@@ -440,7 +495,7 @@ decision, recorded in the verdict. GPU memory: see the pre-flight (exit 13).
 
 ## Dry runs (CPU only, ≤ 2 cores, nice 19; stub banks; the real driver and rule file)
 
-Rerun in full for FIX round 1.
+Rerun in full for FIX round 1 and again for FIX round 2.
 
 - **Real:** `run_VR.sh`, `va_vr_rule.py`, `va_next_rule.py`, `deq_rule.py`, `anchor_rule.check`, `blocks_rule.py`;
   **the real `run_VA/timeline.txt`**; the real openings files; VA 51–67's real rows, plies, collect seconds, and their
@@ -448,8 +503,9 @@ Rerun in full for FIX round 1.
 - **Stubbed:**
   - the VR loop: fake generations whose collect settings are VA's same generation with the switch on; policy rows are
     VA's same generation's, value-only rows 3.05× those; train settings are VA's with `batch_size` 2048; trainer
-    records follow the window arithmetic at 2,048 rows a step; the launcher's pre-flight file at VR51; a timeline with
-    collect + train = collect active minutes + a non-collect knob;
+    records follow the window arithmetic at 2,048 rows a step (FIX round 2: with `wall_seconds` at 3,000 rows / s); the
+    launcher's pre-flight file at VR51 (FIX round 2: with a minimum); a timeline with collect + train = collect active
+    minutes + a non-collect knob, optionally preceded by a failed attempt;
   - the prepare script (a plain copy), the matches (seeded games from fixed win probabilities), readiness, and the
     depth run's cells.
 - The stub's VA train manifests gained `batch_size` 512, which every real VA manifest carries (checked: VA51, 60, 67).
@@ -457,18 +513,21 @@ Rerun in full for FIX round 1.
 
 | Scenario | Result |
 |---|---|
-| Everything in place (non-collect minutes 3.8 at VR51, 5.3 after) | updates 202 at VR51 (0.627× VA51's), 326 at VR56 (1.012×); rows `{'100': 85793, '16': 261669}`; drawn ×2.51 at VR51 and ×4.05 after; pre-flight 21,500 of 32,607 MiB, within; row check printed; interim CONTINUE; VA60's 1,600 pairs reused, VR60's 16 chunks played; **HELPS** (stub fixtures); equal-cost after VR60: 60.4 + 10 × 5.15 = 111.9 min → **VA64** (112.7), sealed, then agreeing before the report; its chunks 0–7 played after the rule; every reported reading printed; exit 0 |
+| Everything in place (non-collect minutes 3.8 at VR51, 5.3 after) | updates 202 at VR51 (0.627× VA51's), 326 at VR56 (1.012×); rows `{'100': 85793, '16': 261669}`; drawn ×2.51 at VR51 and ×4.05 after; pre-flight peak 21,500, minimum 1,800, difference 19,700 of 32,607 MiB, within; row check printed; interim CONTINUE; VA60's 1,600 pairs reused, VR60's 16 chunks played; **HELPS** (stub fixtures); equal-cost after VR60: 60.4 + 10 × 5.02 (scaled by each generation's collect rate; raw mean 5.15; no failed attempt) = 110.5 min → **VA64** (112.7), sealed, then agreeing before the report; its chunks 0–7 played after the rule; train rate median 3,000 rows / s, no generation flagged; every reported reading printed; exit 0 |
+| A failed 6-minute attempt before VR55's successful one | c0(VR) unchanged (5.02; raw 5.15), "failed attempts excluded: VR55 6.0 min"; VA64 |
+| The pre-flight file without its minimum / with a minimum of 20,000 MiB | **STOPPED, exit 13** (unreadable; the stop line names the amendment route) / within, difference 1,500 MiB printed |
+| VR55's train at 0.5× / 0.7× the median rows per second | **TRAIN RATE FLAG at VR55** (1,500 < 1,800) / no generation flagged (2,100); HELPS either way |
 | Train settings at batch 512 (no batch change at all) | **INVALID, exit 12** at VR51 (run_config change and train settings) |
 | Train settings 512 while the change and the steps say 2048 (the train check isolated) | **INVALID, exit 12** at VR51, by the train-settings check only |
 | Settings 2048 but the trainer stepped by 512 rows (accepted, then ignored) | **INVALID, exit 12** (updates ≠ ceil(drawn / 2048)) |
 | `run_config.json` change without `batch_size` / a second train setting (lr) differing from VA's | **INVALID, exit 12** (each) |
 | The switch recorded on but no value-only rows / collect settings record it off / b / a 2.5 / five rows of g−1 presented three times / updates off by 5 / held-out policy share 0.5 | **INVALID, exit 12** (each, at VR51) |
-| Pre-flight peak 30,000 MiB / the file missing / 10 samples | **STOPPED, exit 13** after VR51; VR52 not started (each) |
+| Pre-flight peak 30,000 MiB / the file missing / 10 samples | **STOPPED, exit 13** after VR51; VR52 not started (each); the stop line says a rerun stops again and names the amendment route |
 | A CUDA out-of-memory failure at VR51 / at VR53 | **STOPPED, exit 13** (each), not the retryable exit 1 |
 | Arm VFE's VA64 cells sealed | equal-cost VA64, all reused, none played |
 | Non-collect 9 min a generation / 1.95 min | equal-cost reading not taken ("beyond VA67" / "nearest VA60"); no stop; HELPS; exit 0 |
 | VR51 collect 500 s | **COLLECT CAVEAT** beside the word; G unchanged (VA64) |
-| VR 52–60 collect 480 s (wall clock slower, simulations unchanged) | G unchanged (VA64); **COST CAVEAT** (VA / VR 0.895) beside the equal-cost reading |
+| VR 52–60 collect 480 s (simulations unchanged, the stub's non-collect minutes held at 5.3) | the scaling reads the box as slow (collect rate about 26.8 k / s), so c0(VR) 3.97 (raw 5.15) → G = **VA62** (96.2; 100.1 min); **COST CAVEAT** (VA / VR 0.764). A real slow night would slow the non-collect minutes too; the stub isolates the scaling |
 | VR55 far below VA55 | **KILLED**, generations 56–60 not run |
 | VR60 at 0.85 on e2050 | read on the fallback e2200; VR60 and VA60 play its 16 chunks |
 | VR60 level with VA60 at 256 only / at both | **NOT RESOLVED** / **NO HELP** |
@@ -476,11 +535,12 @@ Rerun in full for FIX round 1.
 | A depth-run VA60 cell with a wrong recorded net sha | **INVALID, exit 12**, before the interim |
 | Loop failure at VR53 | exit 1 (retryable) |
 
-All 29 scenario runs pass (14.8 min wall on 2 cores). The filled driver reran the base scenario: PASS.
+All 34 scenario runs pass (23.3 min wall on 2 cores; base and the cost-caveat row rerun after an expectation update
+for the "(successful attempts)" wording and the scaled G). The filled driver reran the base scenario: PASS.
 
-**Mutants, all caught** (each turns its scenario's expectation into a failure; 23 in total):
+**Mutants, all caught** (each turns its scenario's expectation into a failure; 27 in total):
 
-- **rule (12):**
+- **rule (15):**
   - HELPS at either depth;
   - every cell checked against ladder2's sha;
   - the depth run's VA60 cells not reused (replayed);
@@ -493,7 +553,12 @@ All 29 scenario runs pass (14.8 min wall on 2 cores). The filled driver reran th
     - G from 10 × VR51's registered cost (the review's finding 4): 98.0 min → VA62 instead of VA64;
     - #1919's c0 taken literally for VR (1.95 min): VA60, the reading not taken;
     - the pre-flight ceiling 0.95 instead of 0.90;
-    - the sample floor 5 instead of 30.
+    - the sample floor 5 instead of 30;
+  - new in FIX round 2:
+    - **a failed attempt counted** (the depth run's every-attempt parser in c0(VR)): the failed-attempt scenario's
+      c0 line changes;
+    - **the scaling dropped** (the raw mean as c0(VR)): the base scenario's c0 line changes (5.15 instead of 5.02);
+    - **the flag threshold** 0.3 instead of 0.6: the 0.5× generation is not flagged.
 - **driver (11):**
   - every cell re-check removed: the wrong-sha VA60 cell is read, HELPS, exit 0;
   - the b / a check removed;
@@ -513,7 +578,12 @@ All 29 scenario runs pass (14.8 min wall on 2 cores). The filled driver reran th
 - no sample is taken before the seal file exists;
 - it samples with `--query-gpu=memory.used,memory.total --format=csv,noheader,nounits` and records the peak, the total
   and the count when the stop file appears;
-- with its parent killed and no stop file, it still ends and writes its file, leaving no orphan.
+- with its parent killed and no stop file, it still ends and writes its file, leaving no orphan;
+- FIX round 2 (`mwtest/t3.sh`, the launcher's own function extracted by `sed`, then the rule's `preflight` reading
+  its output from a temporary bank): 33 samples rising from 1,500 to 17,500 MiB → the file records minimum 1,500 and
+  peak 17,500, and the rule prints "minimum 1500 MiB, difference 16000 MiB", rc 0;
+- **mutant: the minimum not written** (the launcher's `printf` without `min_used_mib`): the rule reads the file as
+  unreadable (rc 2, exit 13 in the driver): caught.
 
 **The launcher** (a copy with the bank path pointed at a scratch directory, stopped right after its refusals; nothing
 started; no gate, git or GPU call reached):
@@ -533,8 +603,8 @@ with exit codes:
 - an existing destination is refused, exit 1;
 - a source `games.jsonl` edited after sealing is refused, exit 1 (the copy kept as `run_VR.partial`).
 
-**The real readiness check** (filled with this record's hashes, on a stub bank with the real pinned files and a faked
-merge test), 22 cases, each as expected:
+**The real readiness check** (filled with this record's hashes, FIX round 2's re-stamped files, on a stub bank with the
+real pinned files and a faked merge test), 22 cases, each as expected:
 
 - **READY:** everything in place with no VS2, DEQ or VFE line in `arms.log` at all (independence); 40 GiB available;
   a live `arms_VR.pid`, `run_VR/launcher.pid` or `run_x_VR_VA/launcher.pid` (its own).
