@@ -1774,7 +1774,7 @@ The meter orders the VA line VA50 < VA60 < VA67, as the outside ladder does.
   - **For power 0.8:** about **12 generations at +3.9** meter Elo per generation, **13 at +3.7** and **19 at +1.9**.
 
 **The curve's slope.** VA50's pooled curve between regret 0.10 and 0.20 is **1,199 meter Elo per unit of regret [905, 1,492]**, an interval that contains the simulation's 950.
-- All four nets together give **1,313 (SE 101) [1,115, 1,511]** (inverse-variance weighted; the four slopes are mutually consistent, Q = 2.14, p = 0.71). That interval excludes 950.
+- All four nets together give **1,313 (SE 101) [1,115, 1,511]** (inverse-variance weighted; the four slopes are mutually consistent, Q = 2.14, 3 df, p = 0.54). That interval excludes 950.
 - **The two readings are not independent of the simulation's input.** The 950 fit used Amendment 1's 0.10 and 0.20 cells, and those two cells are now pooled into VA50.
 - Stage 1 measures the curve on seven cells before the arm starts.
 
