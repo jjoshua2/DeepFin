@@ -377,16 +377,16 @@ A rerun after rc 1/3/8 resumes.
 
 | File | sha256 | Mode |
 |---|---|---|
-| `run_DEQ.sh` | `@@RUN_SHA@@` | 0555 |
-| `check_DEQ_ready.sh` | `@@CHECK_SHA@@` | 0555 |
-| `deq_rule.py` | `@@R_SHA@@` | 0444 |
+| `run_DEQ.sh` | `a4ecef7e1c051c5966be9fb80f613b27d35d539ef9e0ac836b627e60169b4ac9` | 0555 |
+| `check_DEQ_ready.sh` | `47790a5e9e15e238236b130af94cef403ce61e14568180e4ac40f5258bf087fd` | 0555 |
+| `deq_rule.py` | `761556c86539203e658410fc729b3e2a57470ea7cc809b899001c0342bc677fe` | 0444 |
 | `openings_ladder3/ladder3_1600.jsonl` | `b4bb5a1e59d819caa402e4ee42370a3ca0747f21169060a8b8325fb3b4b717fd` | 0444 |
 
 - **Unchanged, verified by readiness:**
   - `launch_scratch_VA.sh` `3c798d1b…`
   - `ladder2_rule.py` `50f62394…`
   - `anchor_rule.py` `e0eb86a7…`
-- `run_DEQ.sh` verifies `check_DEQ_ready.sh`'s sha at its start. That check verifies `deq_rule.py`, the ladder files,
+- `check_DEQ_ready.sh` carries `REC_PR=1913` (this PR). `run_DEQ.sh` verifies `check_DEQ_ready.sh`'s sha at its start. That check verifies `deq_rule.py`, the ladder files,
   the openings file and the launcher.
 - Stub-test scripts (`harness.sh`, `fake_loop_deq.py`, `mutate_pre.py`, `mut_*.sh`, `rule_mut.sh`, `ready_mut.sh`,
   `audit_pos.py`) are kept with the analysis at install, not in the bank root.
