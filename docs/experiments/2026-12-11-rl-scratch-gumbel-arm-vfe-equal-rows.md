@@ -783,7 +783,10 @@ because generations are serially dependent; * marks an interval excluding 0):
 
 ### Coordinator notes (not a verdict)
 
-to be filled by the coordinator
+- **The registered consequence stands.** The full-search share stays 0.25 and no third fast-move arm is queued. Nothing here reopens the axis.
+- **No re-read on more pairs is queued.** Resolving +8 at 256 sims needs about 7,500 pairs per depth for even odds. The ladder file holds 2,400 pairs, 1,600 of them already used by this readout, so a larger read would need a new opening set and a fresh registration judged on fresh pairs alone. It would cost more GPU time than a new ten-generation arm.
+- **A design point for later arms.** The control line itself moved by −5.3 at 100 sims and +27.3 at 256 between VA60 and VA63 on these pairs (reported only). That is three generations of the same recipe, and the 256-sim movement is as large as the effects these arms are built to detect. A deciding contrast between two single endpoint generations therefore carries the line's generation-to-generation movement as well as the arm's effect. Records registered after this one should pool several late generations per arm in the deciding contrast, or run longer. Arms VG, VR and VS10's amended run are already registered with single endpoints and are read as registered.
+- **Not a strength claim.** The 100-sim interval excludes zero and the 256-sim one does not. Under the co-primary rule this is not a gain for the line, and VFE60 does not become the main line; the main line remains VA67.
 
 ### Reproduction
 
