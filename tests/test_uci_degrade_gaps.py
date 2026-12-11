@@ -359,7 +359,11 @@ def _rpg_engine(groups: list[Any]) -> tuple[Engine, SearchWorker]:
 
 
 @pytest.mark.parametrize("mode", ["raise", "hang"])
-@pytest.mark.parametrize("go", ["go movetime 1500", "go nodes 2000"])
+# 2500, not 1500 (#1911 review): a first-chunk hang on the rpg path is found at
+# the 1 s idle floor, and RPG retirement plus a classic chunk must then finish
+# before the deadline; at 1500 that left ~340 ms, and a 0.4 s delay in the
+# retirement (a loaded runner) made the watchdog answer unsearched.
+@pytest.mark.parametrize("go", ["go movetime 2500", "go nodes 2000"])
 def test_rpg_device_failure_retires_rpg_and_the_move_is_searched(out, mode, go) -> None:
     bad = _Faulty(_evaluator(), mode=mode, after=3)
     engine, worker = _rpg_engine([_evaluator(), bad])
