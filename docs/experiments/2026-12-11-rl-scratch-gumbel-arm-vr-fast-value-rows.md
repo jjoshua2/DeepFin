@@ -313,11 +313,11 @@ the training window is about 17–19 GiB at peak.
 
 | New file | Copied from | sha256 |
 |---|---|---|
-| `run_VR.sh` | `run_VFE.sh` (`f15151b5…`, arm VFE's record) | `@@H_RUN@@` |
-| `check_VR_ready.sh` (`REC_PR=@@PR@@`) | `check_VFE_ready.sh` (`90fb04a1…`) | `@@H_CHK@@` |
-| `va_vr_rule.py` | `va_vfe_rule.py` (`42382986…`); imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `@@H_RULE@@` |
-| `launch_scratch_VR.sh` | `launch_scratch_VF.sh` (`c1b6befd…`) | `@@H_LAUNCH@@` |
-| `prepare_run_VR.sh` | `prepare_run_VF.sh` (`a6c28068…`) | `@@H_PREP@@` |
+| `run_VR.sh` | `run_VFE.sh` (`f15151b5…`, arm VFE's record) | `0cf97dc9d12c77883b779168a4f351c329e0ff2ec0af3fce6ebfd270e433507f` |
+| `check_VR_ready.sh` (`REC_PR=1920`) | `check_VFE_ready.sh` (`90fb04a1…`) | `acc05f28ff4193d0073cff71c1544987202c061bd81ab0ffa63efcfac986c23c` |
+| `va_vr_rule.py` | `va_vfe_rule.py` (`42382986…`); imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `1c4d148058d5ca0a698dd1e65a65ea6711cbaa31439953445562a018c1f37dd3` |
+| `launch_scratch_VR.sh` | `launch_scratch_VF.sh` (`c1b6befd…`) | `c2daea4fbab3f7b1ba263e4802a63c896994e9689d0b89316fb60bb387dab8f7` |
+| `prepare_run_VR.sh` | `prepare_run_VF.sh` (`a6c28068…`) | `2eae3d3ac2d38d84a989ccda252a0f184497de8ec344caa80d990c1ce954b93c` |
 
 - **`launch_scratch_VR.sh`**: a VR block (VA's settings plus `FAST_VALUE_ROWS=1`, which appends `--fast-value-rows` to
   the collect flags) and VR refusals. The loop refuses unless SIMS 100, FAST_SIMS 16, FULL_PROB 0.25, COLLECT_PROCS 6,
@@ -389,7 +389,18 @@ for ARM=VR only (VA 0, VF 0); a VR block without `FAST_VALUE_ROWS` or with GAMES
 by the prepare script is refused.
 
 **The real readiness check** (filled with this record's hashes, on a stub bank with the real pinned files and a faked
-merge test): @@READY_RESULTS@@
+merge test). Every case gives its expected result:
+
+- **READY:** everything in place with no VS2, DEQ or VFE line in `arms.log` at all (independence); 40 GiB available;
+  a live `arms_VR.pid`, `run_VR/launcher.pid` or `run_x_VR_VA/launcher.pid` (its own).
+- **NOT READY**, naming the cause:
+  - a live `arms_DEQ.pid`, `arms_VS2.pid`, `arms_VFE.pid` or `run_VA/launcher.pid`;
+  - a live process running a bank script;
+  - VA64 unsealed;
+  - an edited `deq_rule.py`, `va_vr_rule.py`, `launch_scratch_VR.sh` or ladder3 openings file;
+  - no `run_VAnext/rule.json`;
+  - 39 GiB available;
+  - the PR unmerged; an unfilled PR number; STOP_ALL.
 
 **Not dry-run:** the real `prepare_run_VR.sh` (VF's file with the destination changed); any bank script, while bank
 stages were live.
