@@ -1,0 +1,118 @@
+"""resign_labels.py BANK OPENINGS OUT: resign_replay.py restricted to the registered rule (threshold -0.9, N 1, min-ply 0,
+playthrough 0.1), adding per generation the resolution of every triggered game as VA played it out (natural / tablebase
+adjudication) and the split of wrong triggers into draws and wins for the triggering side (READ-ONLY on the bank; CPU;
+stdlib + numpy + zarr + python-chess from the lint-ci-pin venv). Feeds the label-source numbers of arm VG's record.
+
+The rule replayed is selfplay/resign.py at VS10's pin 4acb64300: per side, consecutive FULL-search plies of that side
+with the search value <= T; trigger when the streak reaches N at >= MIN plies after the game's starting position and
+the position after the ply's move is not in tablebase reach (<= 6 men and no castling rights; VA ran the strict
+Syzygy route with the 3-6 man pair). The value is the row's root_survivor_q (else root_net_value): the sequential-
+halving survivor's completed Q, side-to-move POV -- the stored counterpart of the value the resign check reads. The
+stored rows are the full-search plies (VA: rows = policy rows); plies that were not searched (one legal move, a
+tablebase proof) are not rows and do not count toward the streak in the code either. Not modelled: the rule's refusal
+in a position the strict route already decides (rare) and the root-node Q on a proven loss. A triggered game plays on
+with probability P (the playthrough share, 0.1) and resigns otherwise; savings are scaled by (1 - P).
+Writes OUT/resign_labels.json (per generation: the replay's counts and a 'labels' entry).
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import chess
+import numpy as np
+import zarr
+
+bank, openings, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+GENS = range(51, 61)
+GRID = [(t, n, m) for t in (-0.99, -0.97, -0.95, -0.9, -0.85, -0.8, -0.7) for n in (1, 2, 3) for m in (0,)]
+PLAYTHROUGH = 0.1
+R, C0 = 35500.0, 1.95
+lines = {}
+for ln in (openings / "train.jsonl").read_text().splitlines():
+    d = json.loads(ln)
+    lines[d["id"]] = d["line"]
+
+
+def opening_board(oid: str) -> chess.Board:
+    fen, _, moves = lines[oid].partition(" | ")
+    b = chess.Board(fen)
+    for u in moves.split():
+        b.push_uci(u)
+    return b
+
+
+res: dict = {"grid": [list(x) for x in GRID], "playthrough": PLAYTHROUGH, "gens": {}}
+for g in GENS:
+    cdir = bank / "run_VA" / "loop" / f"gen_{g:04d}" / "collect"
+    st = json.loads((cdir / "stats.json").read_text())
+    games = {int(x["game_id"]): x for x in (json.loads(r) for r in (cdir / "games.jsonl").read_text().splitlines() if r.strip())}
+    rows: dict[int, list[tuple[int, float]]] = {}
+    for sh in sorted((cdir / "shards").glob("shard_*.zarr")):
+        z = zarr.open_group(str(sh), mode="r")
+        gid = np.asarray(z["game_id"][:]).astype(np.int64)
+        ply = np.asarray(z["ply_index"][:]).astype(np.int64)
+        q = np.asarray(z["root_survivor_q"][:], dtype=np.float64).reshape(len(gid), -1)[:, 0]
+        hq = np.asarray(z["has_root_survivor_q"][:]).astype(bool).reshape(len(gid), -1)[:, 0]
+        nv = np.asarray(z["root_net_value"][:], dtype=np.float64).reshape(len(gid), -1)[:, 0]
+        hp = np.asarray(z["has_policy"][:]).astype(bool).reshape(len(gid), -1)[:, 0]
+        for a, p, v, h, n_, pol in zip(gid, ply, q, hq, nv, hp, strict=True):
+            if pol:
+                rows.setdefault(int(a), []).append((int(p), float(v) if h else float(n_)))
+    sims_total = 100 * st["policy_rows"] + 16 * (st["games"] * st["mean_plies_after_book"] - st["policy_rows"])
+    tb_block: dict[int, list[bool]] = {}   # per game: after-move position in TB reach, by plies_played index
+    lengths = []
+    for gid_, gm in games.items():
+        b = opening_board(gm["opening_id"])
+        assert b.ply() == int(gm["start_ply"]), (gid_, b.ply(), gm["start_ply"])
+        blk = []
+        for u in gm["uci"]:
+            b.push_uci(u)
+            blk.append(chess.popcount(b.occupied) <= 6 and b.castling_rights == 0)
+        tb_block[gid_] = blk
+        lengths.append(len(gm["uci"]))
+    gres = {"games": len(games), "sims_total": sims_total, "policy_rows": st["policy_rows"],
+            "plies_after_book": int(sum(lengths)), "length_quantiles": [float(x) for x in np.quantile(lengths, [0.1, 0.25, 0.5, 0.75, 0.9])],
+            "results": {k: sum(1 for x in games.values() if x["result"] == k) for k in ("1-0", "0-1", "1/2-1/2", "*")},
+            "resolutions": {}, "points": []}
+    for x in games.values():
+        gres["resolutions"][x["resolution"]] = gres["resolutions"].get(x["resolution"], 0) + 1
+    for t, n, m in [(-0.9, 1, 0)]:
+        LAB = {'trig_res': {}, 'wrong_draw': 0, 'wrong_win': 0}
+        trig = wrong = 0
+        saved_plies = saved_full = saved_rows_late = 0.0
+        saved_decisive_rows = 0
+        for gid_, gm in games.items():
+            sp = int(gm["start_ply"])
+            streak = [0, 0]
+            for p, v in sorted(rows.get(gid_, [])):
+                side = 1 if p % 2 == 0 else 0   # board ply parity: white to move on even plies
+                streak[side] = streak[side] + 1 if v <= t else 0
+                played = p - sp
+                if streak[side] >= n and played >= m and not tb_block[gid_][played]:
+                    trig += 1
+                    loser = "0-1" if side == 1 else "1-0"
+                    wrong += gm["result"] != loser
+                    LAB["trig_res"][gm["resolution"]] = LAB["trig_res"].get(gm["resolution"], 0) + 1
+                    if gm["result"] != loser:
+                        LAB["wrong_draw" if gm["result"] == "1/2-1/2" else "wrong_win"] += 1
+                    rem = int(gm["total_plies"]) - (p + 1)
+                    full_after = sum(1 for pp, _ in rows[gid_] if pp > p)
+                    saved_plies += rem
+                    saved_full += full_after
+                    break
+        saved_sims = (1 - PLAYTHROUGH) * (100 * saved_full + 16 * (saved_plies - saved_full))
+        cost = sims_total / R / 60 + C0
+        gres["labels"] = LAB
+        gres["points"].append({"t": t, "n": n, "min_ply": m, "triggered": trig, "wrong": wrong,
+                               "false_rate": wrong / trig if trig else None,
+                               "saved_sims_share": saved_sims / sims_total,
+                               "saved_cost_share": (saved_sims / R / 60) / cost,
+                               "saved_rows_share": (1 - PLAYTHROUGH) * saved_full / st["policy_rows"],
+                               "saved_plies_share": (1 - PLAYTHROUGH) * saved_plies / sum(lengths)})
+    res["gens"][str(g)] = gres
+    print(f"gen {g} done: {len(games)} games", flush=True)
+out.mkdir(parents=True, exist_ok=True)
+(out / "resign_labels.json").write_text(json.dumps(res, indent=1))
+print('done')
