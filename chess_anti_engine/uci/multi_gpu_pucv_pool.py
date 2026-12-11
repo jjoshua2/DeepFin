@@ -514,6 +514,9 @@ class MultiGpuPucvPool:
         self._startup_timed_out: set[int] = set()
         self._shutdown = threading.Event()
         self._errors: list[BaseException] = []
+        # Set when a device is abandoned at the STOP threshold during the
+        # current run (`_abandon_stuck_locked`); read by `run`'s end.
+        self._stop_abandoned_this_run = False
         self._retained_error: BaseException | None = None
         self._init_errors: list[BaseException] = []
         self._init_error_by_worker: dict[int, BaseException] = {}
@@ -943,6 +946,8 @@ class MultiGpuPucvPool:
             self._abandoned[k] = True
             self._late_ok[k] = False
             self._live[k] = False
+            if stopped:
+                self._stop_abandoned_this_run = True
             self._stall_drops_this_search[k] += 1
             wedge.mark_wedged(self._threads[k], f"device {self._labels[k]} call",
                               device=self._labels[k])
@@ -1011,6 +1016,26 @@ class MultiGpuPucvPool:
         with self._stats_lock:
             return self._last_stats
 
+    def _keeps_its_tree_after_the_stop(self, job: _Job) -> bool:
+        """No device is left, but the run returns instead of raising: the job
+        was stopped, the last device(s) were abandoned at the STOP threshold
+        in this run (slow to finish a call nobody waits for any more), and the
+        root has visits. Then the tree holds every result integrated before
+        the stop, and the search answers from it; raising threw it away and
+        the engine played an unsearched fallback. This holds also when
+        another device RAISED earlier in the run and was degraded normally.
+
+        It raises as before when the run was not stopped, when every device
+        was lost to a raise, or when nothing reached the root: a zero-visit
+        root would otherwise answer with the first child in tree order,
+        skipping the engine's root-policy fallback and its count. The next
+        run raises at its start unless a device has answered again
+        (`restore_recovered_devices`)."""
+        if not (job.stop_event.is_set() and self._stop_abandoned_this_run):
+            return False
+        _, visits = job.tree.get_children_visits(job.root_id)
+        return int(np.asarray(visits).sum()) > 0
+
     def run(
         self,
         *,
@@ -1045,6 +1070,7 @@ class MultiGpuPucvPool:
         with self._job_lock:
             self._errors = []
             self._retained_error = None
+            self._stop_abandoned_this_run = False
             self._run_started = time.perf_counter()
             self._worker_stats = [
                 MultiGpuPucvWorkerStats(worker_index=k)
@@ -1073,22 +1099,12 @@ class MultiGpuPucvPool:
 
         if self._retained_error is not None:
             raise self._retained_error
-        if not any(self._live):
+        if not any(self._live) and not self._keeps_its_tree_after_the_stop(job):
             if self._errors:
                 raise self._errors[0]
-            if not stop_event.is_set():
-                raise RuntimeError(
-                    f"{ALL_DEVICES_FAILED} ({', '.join(self.failed_devices())})"
-                )
-            # Stopped, and the last live device was abandoned for being slow to
-            # finish a job nobody waits for any more (`_abandon_stuck_locked`'s
-            # stop threshold): nothing raised, and the tree holds every result
-            # integrated before the stop. Return it, so the search answers from
-            # its own tree. Raising here threw the searched tree away and the
-            # engine played an unsearched fallback (a hung device dropped
-            # mid-move, then the survivor 0.25 s late at the stop). The next
-            # run raises at its start unless a device has answered again
-            # (`restore_recovered_devices`).
+            raise RuntimeError(
+                f"{ALL_DEVICES_FAILED} ({', '.join(self.failed_devices())})"
+            )
         elapsed = time.perf_counter() - self._run_started
         cache_hits = 0
         cache_misses = 0
