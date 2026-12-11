@@ -1076,9 +1076,19 @@ class MultiGpuPucvPool:
         if not any(self._live):
             if self._errors:
                 raise self._errors[0]
-            raise RuntimeError(
-                f"{ALL_DEVICES_FAILED} ({', '.join(self.failed_devices())})"
-            )
+            if not stop_event.is_set():
+                raise RuntimeError(
+                    f"{ALL_DEVICES_FAILED} ({', '.join(self.failed_devices())})"
+                )
+            # Stopped, and the last live device was abandoned for being slow to
+            # finish a job nobody waits for any more (`_abandon_stuck_locked`'s
+            # stop threshold): nothing raised, and the tree holds every result
+            # integrated before the stop. Return it, so the search answers from
+            # its own tree. Raising here threw the searched tree away and the
+            # engine played an unsearched fallback (a hung device dropped
+            # mid-move, then the survivor 0.25 s late at the stop). The next
+            # run raises at its start unless a device has answered again
+            # (`restore_recovered_devices`).
         elapsed = time.perf_counter() - self._run_started
         cache_hits = 0
         cache_misses = 0
