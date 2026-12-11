@@ -303,11 +303,11 @@ an unfinished cell, skips sealed generations and direct blocks, and re-derives G
 
 | New file | Copied from | sha256 |
 |---|---|---|
-| `run_VFE.sh` | `run_VF.sh` (`ab0ba44c…`) | `@@H_RUN@@` |
-| `check_VFE_ready.sh` (`REC_PR=@@PR@@`) | `check_VF_ready.sh` (`0ce9324f…`) | `@@H_CHK@@` |
-| `va_vfe_rule.py` | new; imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `@@H_RULE@@` |
-| `launch_scratch_VFE.sh` | `launch_scratch_VF.sh` (`c1b6befd…`) | `@@H_LAUNCH@@` |
-| `prepare_run_VFE.sh` | `prepare_run_VF.sh` (`a6c28068…`) | `@@H_PREP@@` |
+| `run_VFE.sh` | `run_VF.sh` (`ab0ba44c…`) | `f15151b5c169adc45901f535b924f287d9e50bb583bcfac4bfc838b8e98a375a` |
+| `check_VFE_ready.sh` (`REC_PR=1919`) | `check_VF_ready.sh` (`0ce9324f…`) | `90fb04a19b66e0233ca2b24765de17aae07df73085914d04950ba452bfe342e8` |
+| `va_vfe_rule.py` | new; imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `4238298639aa5fc25c68307f0a987c85ac330704606d36bf381092c6896a6c86` |
+| `launch_scratch_VFE.sh` | `launch_scratch_VF.sh` (`c1b6befd…`) | `935b025e7090467710e1046680d419652a448fa8c6288c75480c6a09748589fd` |
+| `prepare_run_VFE.sh` | `prepare_run_VF.sh` (`a6c28068…`) | `c7925b8b9e1cf90cb608579fb1308f9328f5dde3983ccc682579f7f70d644f3d` |
 
 - **`launch_scratch_VFE.sh`**: a VFE block (VF's settings with GAMES 7680) and VFE refusals: the loop refuses unless
   SIMS 100, FAST_SIMS 16, FULL_PROB 0.125, COLLECT_PROCS 6 and GAMES 7680, and unless `run_VFE` was built by
@@ -364,7 +364,17 @@ an unfinished cell, skips sealed generations and direct blocks, and re-derives G
   the games validity check removed.
 
 **The real readiness check** (`check_VFE_ready.sh`, filled with this record's hashes, on a stub bank with the real
-pinned files and a faked merge test): @@READY_RESULTS@@
+pinned files and a faked merge test). Every case gives its expected result:
+
+- **READY:** everything in place with no VS2 or DEQ line in `arms.log` at all (independence); a live `arms_VFE.pid`,
+  `run_VFE/launcher.pid` or `run_x_VFE_VA/launcher.pid` (its own).
+- **NOT READY**, naming the cause:
+  - a live `arms_DEQ.pid`, `arms_VS2.pid` or `run_VA/launcher.pid`;
+  - a live process running a bank script;
+  - VA64 unsealed;
+  - an edited `deq_rule.py`, `va_vfe_rule.py`, `launch_scratch_VFE.sh` or ladder3 openings file;
+  - no `run_VAnext/rule.json`; no VF51 stats;
+  - the PR unmerged; an unfilled PR number; STOP_ALL.
 
 **Not dry-run:** the real `prepare_run_VFE.sh` and `launch_scratch_VFE.sh`. They are VF's files with the destination,
 the arm name and the games changed.
