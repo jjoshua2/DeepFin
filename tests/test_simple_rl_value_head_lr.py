@@ -29,29 +29,9 @@ from chess_anti_engine.simple_rl.learn import (
     continue_optimizer,
     value_head_parameters,
 )
-from tests.simple_rl_helpers import tiny_model_config
+from tests.simple_rl_helpers import S256X8, S256X8_PARAMS, tiny_model_config
 
 _REPO = Path(__file__).resolve().parents[1]
-
-# The scratch loop's net (operations bank rl-scratch-gumbel-20261206, models/s256x8.json), as overrides of
-# ModelConfig(); its unique-storage parameter count is in the 2026-12-06 scratch-loop record.
-S256X8: dict[str, Any] = {
-    "arc_attention_bias": "none", "aux_policy_head_dim": 128, "categorical_head_coupled": True,
-    "dynamic_relation_count": 5, "embed_dim": 256, "embed_dim_by_layer": None, "enable_policy_sf_head": True,
-    "ffn_mult": 1.5, "ffn_mult_by_layer": None, "history_rep_fix": True, "input_extra_features": "v2_threats",
-    "input_global_embedding": "none", "input_global_embedding_channels": 0,
-    "input_history_encoding": "lc0_root_legacy_meta", "input_pos_encoding": "arc_adapter",
-    "input_square_embedding": "none", "kind": "transformer", "num_heads": 8, "num_layers": 8,
-    "phase_output_adapter": False, "phase_output_adapter_dim": 64, "phase_piece_thresholds": [13, 22],
-    "phase_smolgen": False, "policy_dynamic_relations": False, "policy_embedding_mode": "linear",
-    "policy_encoding": "lc0_1858", "qkv_projection": "split", "smolgen_bias_norm": "center_rms",
-    "smolgen_bias_scale": "layer_head", "smolgen_gen_sz": 256, "smolgen_hidden_channels": 32,
-    "smolgen_hidden_sz": 256, "smolgen_mode": "per_layer", "smolgen_pooling": "flatten",
-    "smolgen_relation_basis": True, "smolgen_relation_coeff_norm": "none", "smolgen_relation_norm": "none",
-    "smolgen_relation_scale": "none", "use_deepnorm": True, "use_dynamic_relations": False,
-    "use_gradient_checkpointing": False, "use_nla": False, "use_qk_rmsnorm": False, "use_smolgen": True,
-}
-S256X8_PARAMS = 16_001_237
 
 
 def _scheduled(steps: int, batch: int = 8) -> Any:

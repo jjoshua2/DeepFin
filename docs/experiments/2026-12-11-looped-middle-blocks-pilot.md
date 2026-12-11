@@ -15,14 +15,23 @@ The current VA scratch line uses `s256x8`: width 256, eight blocks, eight heads,
 | C | 8 | 8 or 10 | B, with the pre-loop representation fed back on the extra pass; follow-up if B is stable |
 | D | 10 | 10 | Same width, additional independent blocks; compute-depth control, not an exact runtime match |
 
-Train B with useful one- and two-pass outputs. Start with fixed budgets and a predeclared mix of one- and two-pass batches; no learned gate. Report whether a one-pass warm start exactly preserves the reference checkpoint before finetuning, and whether it remains competitive afterwards. Additional passes on ordinary leaves and extrapolation beyond trained depth are separate follow-ups. Prefer a fixed second-pass root evaluation with one-pass leaves for the initial search comparison, once the engine path is verified.
+## Fixed-pass model implementation
 
-## Implementation and bounded validation
+Pass `middle_block_passes=2` to an eager `ChessNet` call or to `forward_legal_policy` or `forward_legal_policy_rows`. The keyword defaults to `1`. Two passes require eight uniform-width blocks with per-layer Smolgen and execute blocks `1, 2, 3, 4, 5, 4, 5, 6, 7, 8`. Each execution uses the original block and its Smolgen instance, which recomputes the attention bias from the current tokens. Training-mode gradient checkpointing uses the same non-reentrant checkpoint call for each execution. Both pass counts use the original eight-block DeepNorm initialization and residual scaling.
 
-- Keep the default path identical. Reuse the actual block instances, including the corresponding per-layer attention-bias modules; recompute state-dependent biases on each pass. Do not add parameters by cloning the blocks. Check DeepNorm scaling and gradient flow rather than changing the legacy path.
-- Establish CPU parity with the same state dictionary at one pass; test two-pass head shapes, finite outputs and gradients, shared weights and unchanged parameter count. Exercise the standard forward and legal-move policy entry points or explicitly reject unsupported combinations.
-- If evaluation supports multiple pass counts, separate their result identities wherever inference can be cached or captured. Reject unsupported callers rather than treating architectural work as proof of runtime support.
-- Start with saved, compatible labeled positions, split by whole game. Use identical source data, label semantics, and recorded initialization and seeds. Compare matched data exposure first; report actual training cost and use equal training budgets for any decision about the full training recipe. Report policy loss and value calibration on a frozen natural holdout, with a second label source where available. These are screening metrics, not Elo.
+The pass count lives on the call, so both passes load the same architecture metadata and state dictionary. Engine and evaluator calls use one pass, including cached inference. The two-pass guard covers engine inference-only mode, `torch.compile`, `torch.export`, TorchScript tracing, and CUDA graph capture.
+
+## Bounded CPU validation
+
+The scratch-run initializer (`scripts.simple_rl_loop.init_run`) wrote a seeded `s256x8` checkpoint at draft head `8a08012f58df2ae3abfa0e0a06b3eca1bdd60b53`. Loading that same checkpoint through `load_model_from_checkpoint`, both default and explicit one-pass calls matched all 20 forward tensors and 271 parameter gradient tensors bit for bit on two encoded boards. This included dense, legal-count, legal-row, and inference-only outputs. The state keys and the unique parameter count of 16,001,237 matched.
+
+`python -m pytest tests/test_looped_middle_blocks.py` checks the original block and Smolgen execution order, finite values and gradients, gradient-checkpointing parity, agreement between dense and legal outputs, and refusal to capture a two-pass call after compiling a one-pass call. The checks used Python 3.13.15 and PyTorch 2.14.0+cpu. Production checkpoints, physical CUDA graph capture, and playing strength remain unverified.
+
+## Staged training and search
+
+Train B with useful one- and two-pass outputs. Predeclare a mix of fixed one- and two-pass batches, and test whether the warm-started one-pass output remains competitive after finetuning. Start with saved, compatible labeled positions, split by whole game. Use identical source data, label semantics, and recorded initialization and seeds. Compare matched data exposure first. Report actual training cost and use equal training budgets for any decision about the full training recipe. Report policy loss and value calibration on a frozen natural holdout, with a second label source where available.
+
+Once the engine path and cache identities are verified, test a fixed second pass at the root with one-pass leaves. A learned halting head, variable-depth leaves, input recall, and more than two passes are follow-ups.
 
 ## Promotion, cost and recovery
 
