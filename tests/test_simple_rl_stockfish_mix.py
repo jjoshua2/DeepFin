@@ -647,6 +647,31 @@ def _stockfish_replies(game: dict[str, Any], train: Path) -> list[tuple[chess.Bo
     return replies
 
 
+def test_stockfish_value_rows_store_the_pre_move_legal_mask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.moves import move_to_index_for_encoding
+    from chess_anti_engine.simple_rl import collect
+
+    settings, actor, train = _collect_fixture(tmp_path, monkeypatch, games=4, max_plies=6,
+                                              sf_opponent_value_rows=True)
+    gen = tmp_path / "gen_0001" / "collect"
+    collect.collect_generation(gen_dir=gen, generation=1, checkpoint=actor, train_jsonl=train, settings=settings)
+    rows, meta = collect.load_generation_rows(gen, keys=("has_policy", "legal_mask", "has_legal_mask"))
+    expected = {
+        (game["game_id"], board.ply()): {move_to_index_for_encoding(m, board) for m in board.legal_moves}
+        for game in _receipts(gen) if game["stockfish_opponent"]
+        for board, _ in _stockfish_replies(game, train)
+    }
+    indices = np.flatnonzero(meta["played_by_stockfish"])
+    assert len(indices) == len(expected) > 0
+    for i in indices:
+        assert not rows["has_policy"][i]
+        assert rows["has_legal_mask"][i]
+        key = (int(meta["game_id"][i]), int(meta["ply_index"][i]))
+        assert set(np.flatnonzero(rows["legal_mask"][i])) == expected.pop(key)
+
+
 @pytest.mark.parametrize("regret", [0.0, 0.03])
 def test_reply_records_bestmove_legal_moves_depths_and_score_kind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, regret: float,

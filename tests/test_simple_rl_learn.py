@@ -464,6 +464,31 @@ def test_heldout_policy_metrics_skip_value_only_rows() -> None:
     assert got["value_nll"] == pytest.approx(base["value_nll"])
 
 
+def test_probe_drift_skips_empty_legacy_masks_only_for_policy() -> None:
+    from chess_anti_engine.simple_rl.learn import probe_drift
+
+    rows = samples_to_arrays(_rows(12, marker=0.0, seed=3)[0])
+    probe = {k: rows[k].copy() for k in ("x", "legal_mask")}
+    old, new = tiny_model(seed=1), tiny_model(seed=2)
+    full = probe_drift(new, old, probe, "cpu")
+    valid = probe_drift(new, old, {k: v[:6] for k, v in probe.items()}, "cpu")
+    # Older probes include Stockfish value rows with no legal mask. Treating
+    # two all-masked argmaxes as agreement biases both policy diagnostics.
+    with np.errstate(invalid="raise"):
+        probe["legal_mask"][6:] = 0
+        mixed = probe_drift(new, old, probe, "cpu")
+        probe["legal_mask"][:] = 0
+        empty = probe_drift(new, old, probe, "cpu")
+    for measured in (mixed, empty):
+        assert measured["probe_rows"] == 12
+        assert measured["mean_abs_dq"] == full["mean_abs_dq"]
+    assert mixed["policy_rows"] == 6
+    assert empty["policy_rows"] == 0
+    for key in ("policy_kl_prev_to_new", "top1_agree_prev"):
+        assert mixed[key] == pytest.approx(valid[key])
+        assert empty[key] is None
+
+
 def test_training_refuses_an_unsealed_collect(tmp_path: Path) -> None:
     _write_generation(tmp_path, 1, 20)
     (tmp_path / "gen_0001" / "collect" / "manifest.json").unlink()

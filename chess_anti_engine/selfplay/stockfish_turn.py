@@ -1772,6 +1772,10 @@ def _push_curriculum_opponent_move(
         # This placeholder is excluded by has_policy; finalization adds outcome.
         placeholder = np.zeros(POLICY_SIZE, dtype=np.float32)
         placeholder[opp_move_idx] = 1.0
+        # Policy drift compares model predictions on the legal moves even
+        # when this position contributes only an outcome to training.
+        legal_mask = np.zeros(POLICY_SIZE, dtype=np.uint8)
+        legal_mask[legal_indices] = 1
         row = _NetRecord(
             x=encode_cboard(
                 cb,
@@ -1781,7 +1785,7 @@ def _push_curriculum_opponent_move(
             policy_probs=placeholder,
             net_wdl_est=neutral, search_wdl_est=neutral,
             pov_color=bool(cb.turn),
-            ply_index=int(cb.ply), has_policy=False, priority=1.0,
+            ply_index=int(cb.ply), has_policy=False, legal_mask=legal_mask, priority=1.0,
             sample_weight=1.0, keep_prob=1.0,
             move_offset=len(state.move_idx_history[idx]), pos_hash=int(cb.zobrist_hash),
         )
