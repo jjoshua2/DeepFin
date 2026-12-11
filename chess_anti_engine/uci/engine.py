@@ -4260,8 +4260,12 @@ class Engine:
         phase_limits = (replace(limits, searchmoves=())
                         if limits.ponder and popped_at_start is not None and limits.searchmoves
                         else limits)
-        if limits.ponder and self._counts_for_streak():
-            self._ponder_searched_pending = False  # this go's ponder phase decides it
+        if self._counts_for_streak():
+            # Every live go starts with neither pending flag: a ponder search
+            # parked between setting one and resolving it must not leave it for
+            # this go to consume (a reset after a fallback, or the reverse).
+            self._ponder_searched_pending = False
+            self._ponder_fallback_pending = False
         result = self._run_one_phase(
             phase_limits, is_ponder=limits.ponder, root=root, clock_started_at=go_received_at,
             gen=gen,
@@ -4345,6 +4349,9 @@ class Engine:
                 self._applied_moves = (*self._applied_moves, popped)
             if quick is not None:
                 result = quick
+                # The ponder tree's searched move answers the move with no
+                # phase run, so nothing else resets the streaks (Codex P2).
+                self._note_searched_phase()
             else:
                 result = self._run_one_phase(
                     real_limits, is_ponder=False, root=real_root, started_at=started_at,

@@ -69,6 +69,7 @@ class _HoldAfterChunk:
         self._plan = plan
         self._hold_when = hold_when  # by the phase's `run` kwargs, instead of ``plan``
         self.phases: list[bool] = []  # `final_info` of each `run` call (False: a ponder phase)
+        self.run_sims = 0  # sims completed by the current `run` call's chunks
         self._gos = 0
         self._go_line0 = 0
         self._this_go_held = False
@@ -88,6 +89,7 @@ class _HoldAfterChunk:
         go = self._gos
         self._gos += 1
         self.phases.append(bool(kwargs.get("final_info", True)))
+        self.run_sims = 0
         if self._hold_when is not None:
             self._this_go_held = self._hold_when(kwargs)
         else:
@@ -104,6 +106,7 @@ class _HoldAfterChunk:
                allowed_root_indices: set[int] | None, *args: Any, **kwargs: Any) -> Any:
         result = self._orig_chunk(chunk, root, stop_event, tb_probe, allowed_root_indices,
                                   *args, **kwargs)
+        self.run_sims += int(result[1])
         if (self._this_go_held and not self._armed
                 and len(self._infos_this_go()) >= self._after_info):
             w = self._w
@@ -227,17 +230,21 @@ def test_a_searched_move_resets_the_watchdog_streak(
     assert not any("engine unhealthy" in seg for seg in segs), segs
 
 
-def _ponder_go(engine: Engine, out: _Out, phases: list[bool], n: int, finish: str) -> str:
-    """One `go ponder` on a 30 s clock, ended by ``finish`` (``ponderhit`` or
-    ``stop``) once its ponder phase is searching; returns the go's transcript
-    (its bestmove is the ``n``-th)."""
+def _ponder_go(engine: Engine, out: _Out, phases: list[bool], n: int, finish: str,
+               clock: str = "wtime 30000 btime 30000",
+               ready: Callable[[], bool] | None = None) -> str:
+    """One `go ponder` on ``clock``, ended by ``finish`` (``ponderhit`` or
+    ``stop``) once its ponder phase is searching -- and, with ``ready``, once
+    that holds; returns the go's transcript (its bestmove is the ``n``-th)."""
     start, seen = len(out.lines), len(phases)
-    engine.dispatch(parse_command("go ponder wtime 30000 btime 30000"))
+    engine.dispatch(parse_command(f"go ponder {clock}"))
     end = time.monotonic() + 30
     while len(phases) == seen and time.monotonic() < end:  # the ponder phase started
         time.sleep(0.01)
     assert phases[seen:] == [False], phases
     time.sleep(0.2)
+    while ready is not None and not ready() and time.monotonic() < end + 30:
+        time.sleep(0.01)
     engine.dispatch(parse_command(finish))
     assert len(out.wait_bestmoves(n, timeout=60)) == n, out.text()
     return "\n".join(list(out.lines)[start:])
@@ -350,6 +357,92 @@ def test_ponderhits_whose_real_phases_fall_back_make_the_engine_unhealthy(
             assert "injected real-phase failure" in seg, seg
         assert not any("engine unhealthy" in seg for seg in segs[:2]), segs
         assert "engine unhealthy: 3 consecutive moves were fallbacks" in segs[2], segs[2]
+    finally:
+        _join_search(engine)
+        engine.close()
+        worker.close()
+
+
+def test_a_quick_ponderhit_answer_resets_the_watchdog_streak(
+    out: _Out, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """late, late, a ponderhit with no time left (answered from the ponder tree
+    with no phase run), late: never unhealthy. The quick answer is a searched
+    move, so it resets the streaks itself (Codex P2 on #1912)."""
+    monkeypatch.setattr(engine_module, "_MOVETIME_FINISH_SLACK_MS", 400.0)
+    worker = _tiny_worker()
+    engine = _ponder_engine(worker)
+    held = {"on": True}
+    hold = _HoldAfterChunk(monkeypatch, worker, out, hold_s=2.5,
+                           hold_when=lambda kw: held["on"] and bool(kw.get("final_info", True)))
+    try:
+        n = 0
+        segs = []
+        for step in ("late", "late", "quick", "late"):
+            if step == "quick":
+                held["on"] = False
+                n += 1
+                # 300 ms is an exhausted clock (`test_uci_time_forfeits`): the
+                # ponderhit cannot search, yet the 270 ms budget left after
+                # MoveOverheadMs keeps the watchdog's last moment well clear
+                # of the quick answer (at 50 ms it was 12 ms and won the race).
+                # ... and only once the ponder tree holds an answer to the
+                # predicted reply: on a starved runner 0.2 s is ~25 sims, and
+                # with none below the reply there is no quick answer to test.
+                segs.append(_ponder_go(engine, out, hold.phases, n, "ponderhit",
+                                       clock="wtime 300 btime 300",
+                                       ready=lambda: hold.run_sims >= 512))
+                held["on"] = True
+            else:
+                start = len(out.lines)
+                engine.dispatch(parse_command("go movetime 1500"))
+                n += 1
+                assert len(out.wait_bestmoves(n, timeout=60)) == n, out.text()
+                segs.append("\n".join(list(out.lines)[start:]))
+            _join_search(engine)
+        assert "ponderhit with no time left to search; answering source=ponder_tree" in segs[2], segs[2]
+        assert "deadline watchdog" not in segs[2], segs[2]
+        assert "watchdog_answers=3" in segs[3], segs[3]
+        assert not any("engine unhealthy" in seg for seg in segs), segs
+    finally:
+        hold.release.set()
+        _join_search(engine)
+        engine.close()
+        worker.close()
+
+
+@pytest.mark.parametrize("leaked", ["searched", "fallback"])
+def test_a_leaked_ponder_pending_flag_is_cleared_when_a_go_starts(
+    out: _Out, monkeypatch: pytest.MonkeyPatch, leaked: str,
+) -> None:
+    """A ponder search parked between setting a pending flag and resolving it
+    leaves the flag set. The next go -- here a non-ponder one that falls back
+    -- starts by clearing it, so it cannot consume it: a leaked "searched" flag
+    would reset the streak after this go's fallback, a leaked "fallback" flag
+    would count this go's fallback twice."""
+    worker = _tiny_worker()
+    engine = Engine(worker)
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+
+        def run(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("injected search failure")
+
+        monkeypatch.setattr(worker, "run", run)  # this go falls back
+        engine._consecutive_search_failures = 1
+        if leaked == "searched":
+            engine._ponder_searched_pending = True
+        else:
+            engine._ponder_fallback_pending = True
+        engine.dispatch(parse_command("go movetime 300"))
+        assert len(out.wait_bestmoves(1, timeout=60)) == 1, out.text()
+        _join_search(engine)
+        assert "injected search failure" in out.text(), out.text()
+        # Exactly this go's fallback: not reset by a leaked "searched" flag,
+        # not counted twice through a leaked "fallback" flag.
+        assert engine._consecutive_search_failures == 2
+        assert not engine._ponder_searched_pending
+        assert not engine._ponder_fallback_pending
     finally:
         _join_search(engine)
         engine.close()
