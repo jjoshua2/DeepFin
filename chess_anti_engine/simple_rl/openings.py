@@ -75,6 +75,22 @@ def position_keys(board: chess.Board) -> set[str]:
             mirrored.transform(chess.flip_horizontal).epd()}
 
 
+def _overlap_key(epd: str) -> str:
+    """Compare sets of reflected positions, even when castling rights differ.
+
+    In standard chess a file flip moves a castling king from e to d, so
+    python-chess drops its rights. Flipping back cannot reconstruct them.
+    Two otherwise equal positions with different rights therefore already
+    share a reflected EPD. Normalize this field for split membership only.
+    """
+    placement, turn, _, ep = epd.split()
+    return f"{placement} {turn} {ep}"
+
+
+def _overlap_keys(board: chess.Board) -> set[str]:
+    return {_overlap_key(key) for key in position_keys(board)}
+
+
 def path_boards(line: BookLine) -> Iterator[chess.Board]:
     board = chess.Board(line.root_fen)
     yield board.copy(stack=False)
@@ -141,7 +157,7 @@ def split_lines(lines: list[BookLine], *, eval_lines: int, salt: str) -> tuple[l
     eval_final: set[str] = set()  # orbits of EVAL final positions
     eval_duplicates = 0
     for line in eval_set:
-        keys = position_keys(line.final_board())
+        keys = _overlap_keys(line.final_board())
         eval_duplicates += bool(keys & eval_final)
         eval_final |= keys
     if eval_duplicates:
@@ -152,12 +168,12 @@ def split_lines(lines: list[BookLine], *, eval_lines: int, salt: str) -> tuple[l
     eval_path: set[str] = set()  # orbits of every position on every EVAL path
     for line in eval_set:
         for board in path_boards(line):
-            eval_path |= position_keys(board)
+            eval_path |= _overlap_keys(board)
     train: list[BookLine] = []
     excluded = {"final_matches_eval_start": 0, "passes_through_eval_start": 0, "ends_on_eval_path": 0}
     for line in rest:
-        path = [board.epd() for board in path_boards(line)]
-        # Both sets are orbit-closed, so a raw epd test is the orbit test.
+        # Expand only the smaller EVAL set. Each TRAIN ply needs one lookup.
+        path = [_overlap_key(board.epd()) for board in path_boards(line)]
         if path[-1] in eval_final:
             excluded["final_matches_eval_start"] += 1
         elif any(p in eval_final for p in path[:-1]):
@@ -170,7 +186,7 @@ def split_lines(lines: list[BookLine], *, eval_lines: int, salt: str) -> tuple[l
     eval_set.sort(key=lambda line: line.line)
     finals = [line.final_board() for line in train]
     raw = [b.epd() for b in finals]
-    orbit_rep = [min(position_keys(b)) for b in finals]
+    orbit_rep = [min(_overlap_keys(b)) for b in finals]
     counts = {"parsed": len(lines), "unique": len(unique), "usable": len(candidates),
               "eval": len(eval_set), "eval_orbit_duplicates": eval_duplicates,
               "train": len(train), "train_excluded_by_eval_position": sum(excluded.values()),

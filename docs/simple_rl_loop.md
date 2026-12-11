@@ -126,7 +126,11 @@ deduplicated, and filtered to non-terminal starts with at least two legal moves;
 game with a PGN parse error is rejected and counted (never kept as a truncated
 prefix). A position's orbit is the position, its colour mirror, its left-right
 reflection (the trainer's mirror augmentation) and the reflection of the colour
-mirror. EVAL is the `--eval-lines` (default 4,000) lines with the smallest
+mirror. A file flip moves a king from e to d and drops its castling rights.
+The split conservatively ignores castling rights when checking for overlap in
+either direction. It still distinguishes side to move and legal en passant.
+The saved lines retain all original rights.
+EVAL is the `--eval-lines` (default 4,000) lines with the smallest
 `sha256(salt, line)`; two EVAL lines whose final positions share an orbit are
 refused (counted as `eval_orbit_duplicates`), never silently dropped. A remaining line is excluded from TRAIN when any position on
 its path is in the orbit of an EVAL start, or when its final position is in the
