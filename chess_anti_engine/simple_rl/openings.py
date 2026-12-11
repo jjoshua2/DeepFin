@@ -88,7 +88,7 @@ def read_book(path: Path, *, book: int, max_plies: int, stats: dict[str, int] | 
     parser keeps only the legal prefix) is rejected, never truncated silently;
     a blob that is not valid UTF-8 is decoded with replacement characters and
     counted, so its damaged games surface as parse errors."""
-    from chess_anti_engine.selfplay.opening import _iter_pgn_bytes_from_path
+    from chess_anti_engine.selfplay.opening import _iter_pgn_bytes_from_path, pgn_prefix
 
     stats = stats if stats is not None else {}
     stats.setdefault("rejected_parse_errors", 0)
@@ -105,17 +105,13 @@ def read_book(path: Path, *, book: int, max_plies: int, stats: dict[str, int] | 
             game = chess.pgn.read_game(stream)
             if game is None:
                 break
-            if game.errors:
+            prefix = pgn_prefix(game, max_plies)
+            if prefix is None:
                 stats["rejected_parse_errors"] += 1
                 continue
-            board = game.board()
-            moves: list[str] = []
-            for move in game.mainline_moves():
-                if len(moves) >= int(max_plies):
-                    break
-                moves.append(move.uci())
+            root, moves = prefix
             if moves:
-                lines.append(BookLine(book=book, root_fen=board.fen(), moves=tuple(moves)))
+                lines.append(BookLine(book=book, root_fen=root, moves=moves))
     return lines
 
 
@@ -184,10 +180,9 @@ def split_lines(lines: list[BookLine], *, eval_lines: int, salt: str) -> tuple[l
 def write_pgn(path: Path, lines: list[BookLine]) -> None:
     with Path(path).open("w") as fh:
         for line in lines:
-            if line.root_fen != STANDARD_FEN:
-                raise ValueError("eval PGN lines must start from the standard position "
-                                 "(arena_standard replays book moves from startpos)")
             game = chess.pgn.Game()
+            if line.root_fen != STANDARD_FEN:
+                game.setup(chess.Board(line.root_fen))
             game.headers["Event"] = f"simple_rl eval {line_id(line.line)}"
             node: chess.pgn.GameNode = game
             for uci in line.moves:

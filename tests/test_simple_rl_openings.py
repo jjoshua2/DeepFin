@@ -177,3 +177,22 @@ def test_pgn_parse_errors_are_rejected_and_counted(tmp_path) -> None:
     lines = read_book(pgn, book=1, max_plies=8, stats=stats)
     assert [x.moves for x in lines] == [("e2e4", "e7e5", "g1f3")]
     assert stats["rejected_parse_errors"] == 1
+
+
+def test_eval_pgn_preserves_black_to_move_setup_and_history(tmp_path) -> None:
+    import numpy as np
+
+    from chess_anti_engine.simple_rl.openings import write_pgn
+    from scripts.arena_standard import load_paired_openings
+    from scripts.fit_value_recal import opening_keys
+
+    root = chess.Board()
+    root.push_uci("d2d4")
+    line = BookLine(book=1, root_fen=root.fen(), moves=("g8f6", "c2c4"))
+    out = tmp_path / "eval.pgn"
+    write_pgn(out, [line])
+    board, = load_paired_openings(out, n_pairs=1, max_plies=2, rng=np.random.default_rng(17))
+    assert board.root().fen() == line.root_fen
+    assert tuple(m.uci() for m in board.move_stack) == line.moves
+    assert board.fen() == line.final_board().fen()
+    assert opening_keys(out, opening_plies=2) == {board.epd()}
