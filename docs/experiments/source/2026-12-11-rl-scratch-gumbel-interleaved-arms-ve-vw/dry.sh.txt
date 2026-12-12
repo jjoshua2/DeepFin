@@ -1,0 +1,17 @@
+#!/bin/bash
+# dry.sh NAME [ENV=VAL ...]: copy the base stub bank to NAME (unless it exists, for a resume) and run the real run_VI.sh on it
+S=<SCRATCH>
+N=$1; shift
+D=$S/dry/$N
+[ -e "$D" ] || cp -a "$S/dry/base" "$D"
+cp "${RULE_SRC:-$S/app/va_vi_rule.py}" "$D/va_vi_rule.py"; cp "$S/app/run_VI.sh" "$D/"
+export XF_BANK=$D XF_PY=<PY310> XF_L=$S/stubtools/fake_launcher.sh \
+  XF_PREPARE=$S/stubtools/stub_prepare.sh XF_READY=$S/stubtools/stub_ready.sh XF_FAKE_MATCH=$S/stubtools/fake_match.sh XF_DRY=1 \
+  XF_TEMPLATE=$S/dry/base/run_DEQ/cells/e1750_VA67_s100_c0/settings_e1750_VA67_s100_c0.json \
+  XF_ELO=${XF_ELO:-'{"VA@100": 50, "VE@100": 66, "VW@100": 46, "VA@256": 132, "VE@256": 152, "VW@256": 128}'} \
+  XF_SLOPE=${XF_SLOPE:-'{"100": 2, "256": 4}'} XF_FREE_GIB=${XF_FREE_GIB:-100} XF_MEM_GIB=${XF_MEM_GIB:-80}
+for kv in "$@"; do export "${kv?}"; done
+cd /tmp && nice -n 19 taskset -c 30,31 bash "$D/run_VI.sh" > "$D/driver.out" 2>&1
+rc=$?
+echo "scenario $N: rc=$rc"
+exit $rc

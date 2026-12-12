@@ -1,0 +1,15 @@
+#!/bin/bash
+# Re-run every dry run against the current apparatus files; outputs beside each harness.
+S=<SCRATCH>
+cd /tmp
+sha256sum $S/app/* > $S/dry_run_apparatus_sha256.txt
+H=$S/home; BK=$H/chess-artifacts/operations/rl-scratch-gumbel-20261206
+for A in VA VE VW; do rm -rf $BK/run_$A/loop/gen_006[89]; cp $S/dry/base/run_VA/loop/run_config.json $BK/run_$A/loop/; done
+cp $S/app/launch_scratch_VI.sh $BK/
+$S/launcher_test.sh > $S/launcher_test.out 2>&1
+$S/stubtools/prepare_dry.sh > $S/prepare_dry.out 2>&1
+$S/stubtools/ready_dry.sh > $S/ready_dry.out 2>&1
+rm -rf $S/dry/happy && $S/stubtools/dry.sh happy > /dev/null 2>&1; echo "happy rc=$?" > $S/happy_rc.txt
+$S/stubtools/scenarios.sh > $S/dry/scenarios.txt 2>&1
+nice -n 19 taskset -c 30,31 <CPU_PY> -I $S/stubtools/mutants.py > $S/mutants.out 2>&1
+echo ALL DONE

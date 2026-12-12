@@ -1,0 +1,16 @@
+#!/bin/bash
+export HOME=<STUBHOME> PATH=<STUBHOME>/bin:/usr/bin:/bin STUB_LOG=<SCRATCH>/launcher_argv.log
+rm -f $STUB_LOG
+L=<STUBHOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/launch_scratch_VI.sh
+r() { local want=$1; shift; env "$@" bash $L loop > /dev/null 2>&1; local rc=$?; echo "$* -> rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL)"; }
+r 0 ARM=VA MAX_GEN=68
+r 0 ARM=VE MAX_GEN=68
+r 0 ARM=VE MAX_GEN=69
+r 0 ARM=VW MAX_GEN=69
+r 2 ARM=VA MAX_GEN=80
+r 2 ARM=VS MAX_GEN=70
+r 2 ARM=VA MAX_GEN=
+mv <STUBHOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VE/prepared_from_VA67.json <STUBHOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VE/p.json; r 9 ARM=VE MAX_GEN=70; mv <STUBHOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VE/p.json <STUBHOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VE/prepared_from_VA67.json
+<STUBHOME>/projects/chess/.venv/bin/python -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['changes'].append({'diff':{'x':1}}); json.dump(d,open(p,'w'))" <STUBHOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VE/loop/run_config.json
+r 9 ARM=VE MAX_GEN=70
+echo "loop invocations:"; awk '{n=split($0,a," "); s=""; for(i=1;i<=n;i++){ if(a[i]=="--run-dir"||a[i]=="--generations") s=s" "a[i]" "a[i+1]; if(a[i]=="--allow-config-change"||a[i]=="--sample-with-replacement") s=s" "a[i]; if(a[i]=="--weight-average"||a[i]=="--weight-average-decay"||a[i]=="--updates"||a[i]=="--window"||a[i]=="--snapshot-updates") s=s" "a[i]" "a[i+1]} print s}' $STUB_LOG | sed "s|<STUBHOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/||"

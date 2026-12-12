@@ -1,0 +1,19 @@
+guard probes on the registered file (exit 1 = refused, 0 = allowed): VS12 1 VS70 1 VA６７ 1 VA67x 1 va67 1 VA66 1 VE67 1 VA80 1 VE79 0 VA50 0 VA67 0 VW68 0
+CAUGHT  rule mutant: HELPS at either depth
+CAUGHT  rule mutant: ADOPT without the mean-of-depths bound
+CAUGHT  rule mutant: ADOPT mean bound -10 -> -20
+CAUGHT  rule mutant: ADOPT point > 0 at either depth
+CAUGHT  rule mutant: HARM only at both depths
+CAUGHT  rule mutant: PLATEAU bound +10 -> +20
+CAUGHT  rule mutant: CONTINUED IMPROVEMENT at either depth
+CAUGHT  rule mutant: pooled SE / sqrt(n) instead of / n
+CAUGHT  rule mutant: pilot threshold 0.68 -> 0.78
+CAUGHT  rule mutant: band check dropped
+CAUGHT  rule mutant: blocks not stratified (76 = chunks 0-3)
+CAUGHT  rule mutant: guard admits VS
+CAUGHT  rule mutant: both qualify -> the smaller estimate
+CAUGHT  validity mutant: VE settings / record checks dropped (scenario VE:68:decay998: exit 0, the original exits 13)
+CAUGHT  validity mutant: VW realised sampling check dropped (scenario VW:68:drawn: exit 0, the original exits 13)
+CAUGHT  validity mutant: VE carry check dropped (scenario VE:71:nocarry: exit 0, the original exits 13)
+CAUGHT  validity mutant: cross-check with VA's same generation dropped (scenario VA:72:settingsleak: exit 0, the original exits 13)
+ALL CAUGHT

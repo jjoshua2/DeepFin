@@ -1,0 +1,15 @@
+ARM=VA MAX_GEN=68 -> rc 0 (want 0) PASS
+ARM=VE MAX_GEN=68 -> rc 0 (want 0) PASS
+ARM=VE MAX_GEN=69 -> rc 0 (want 0) PASS
+ARM=VW MAX_GEN=69 -> rc 0 (want 0) PASS
+ARM=VA MAX_GEN=80 -> rc 2 (want 2) PASS
+ARM=VS MAX_GEN=70 -> rc 2 (want 2) PASS
+ARM=VA MAX_GEN= -> rc 2 (want 2) PASS
+ARM=VE MAX_GEN=70 -> rc 9 (want 9) PASS
+ARM=VE MAX_GEN=70 -> rc 9 (want 9) PASS
+loop invocations:
+ --run-dir run_VA/loop --generations 68 --snapshot-updates 125 --weight-average tail
+ --run-dir run_VE/loop --generations 68 --snapshot-updates 125 --weight-average ema --weight-average-decay 0.996 --allow-config-change
+ --run-dir run_VE/loop --generations 69 --snapshot-updates 125 --weight-average ema --weight-average-decay 0.996
+ --run-dir run_VW/loop --generations 68 --weight-average tail --sample-with-replacement --window 4 --updates 329 --allow-config-change
+ --run-dir run_VW/loop --generations 69 --weight-average tail --sample-with-replacement --window 4 --updates 329

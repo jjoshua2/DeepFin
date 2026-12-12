@@ -1,0 +1,11 @@
+#!/bin/bash
+# stub prepare: a plain copy of the stub run_VA's generations (50-67) + prepared_from_VA67.json
+set -eu
+L=$1; D=$XF_BANK/run_$L
+[ -e "$D" ] && { echo "exists"; exit 1; }
+mkdir -p "$D.partial/loop"
+cp -a "$XF_BANK"/run_VA/loop/gen_00[5-6]* "$D.partial/loop/"
+cp "$XF_BANK/run_VA/loop/run_config.json" "$D.partial/loop/"
+echo '{"line": "'"$L"'", "stub": true}' > "$D.partial/prepared_from_VA67.json"
+echo "$(date -Is) stub prepared" > "$D.partial/timeline.txt"
+mv -T "$D.partial" "$D"

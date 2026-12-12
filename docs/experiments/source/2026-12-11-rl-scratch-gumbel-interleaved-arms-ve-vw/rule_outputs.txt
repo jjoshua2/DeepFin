@@ -1,0 +1,61 @@
+$ va_vi_rule.py table
+| arm - VA at 100 [LB95, UB95] | at 256 [LB95, UB95] | mean of depths [LB95] | word |
+|---|---|---|---|
+| [+3, +37] | [+2, +36] | +19.5 [+7.5] | HELPS |
+| [-5, +29] | [+1, +35] | +15.0 [+3.0] | ADOPT |
+| [-12, +22] | [-10, +24] | +6.0 [-6.0] | ADOPT |
+| [-14, +20] | [-15, +19] | +2.5 [-9.5] | ADOPT |
+| [-30, +4] | [-12, +22] | -4.0 [-16.0] | NOT RESOLVED |
+| [-40, -6] | [-5, +29] | -5.5 [-17.5] | HARM |
+| [-25, +9] | [-28, +6] | -9.5 [-21.5] | NOT RESOLVED |
+| [+5, +39] | [-20, +14] | +9.5 [-2.5] | NOT RESOLVED |
+| [-18, +20] | [-16, +20] | +1.5 [-11.6] | NOT RESOLVED |
+
+$ va_vi_rule.py power
+pair sampling only (the rule's SE: the nets are fixed): SE 8.6 / 8.8, mean of depths 6.1
+
+| true arm - VA at both depths | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |
+|---|---|---|---|---|---|
+| -20 | 0.00 | 0.00 | 0.00 | 0.87 | 0.13 |
+| -10 | 0.00 | 0.01 | 0.01 | 0.37 | 0.61 |
+| +0 | 0.00 | 0.23 | 0.23 | 0.05 | 0.72 |
+| +5 | 0.01 | 0.49 | 0.50 | 0.01 | 0.49 |
+| +10 | 0.04 | 0.72 | 0.76 | 0.00 | 0.24 |
+| +15 | 0.17 | 0.75 | 0.92 | 0.00 | 0.08 |
+| +20 | 0.40 | 0.58 | 0.98 | 0.00 | 0.02 |
+| +25 | 0.67 | 0.32 | 1.00 | 0.00 | 0.00 |
+| +30 | 0.87 | 0.13 | 1.00 | 0.00 | 0.00 |
+| +40 | 0.99 | 0.01 | 1.00 | 0.00 | 0.00 |
+
+detectable at 0.8 power (two-sided 95 % bound > 0): per depth 24.0 / 24.7; at both depths together (0.894 each) 27.4 / 28.3; on the mean of the two depths 17.2
+
+main line VA(76-79) - VA67 (SE 8.6 / 8.8): P(PLATEAU: UB95 < +10 at both depths) at a true 0: 0.04 (at +20 instead of +10 it would be 0.40); P(CONTINUED IMPROVEMENT) at a true +25 / +50 (100 / 256): 0.83, at +15 / +30: 0.39
+
+plus snapshot noise tau 10 per net (the arm's effect as estimand): SE 11.1 / 11.3, mean of depths 7.9
+
+| true arm - VA at both depths | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |
+|---|---|---|---|---|---|
+| -20 | 0.00 | 0.00 | 0.00 | 0.68 | 0.32 |
+| -10 | 0.00 | 0.02 | 0.02 | 0.27 | 0.72 |
+| +0 | 0.00 | 0.18 | 0.18 | 0.05 | 0.77 |
+| +5 | 0.00 | 0.38 | 0.38 | 0.02 | 0.60 |
+| +10 | 0.02 | 0.59 | 0.61 | 0.00 | 0.39 |
+| +15 | 0.07 | 0.73 | 0.80 | 0.00 | 0.20 |
+| +20 | 0.19 | 0.73 | 0.92 | 0.00 | 0.08 |
+| +25 | 0.37 | 0.60 | 0.97 | 0.00 | 0.03 |
+| +30 | 0.58 | 0.41 | 0.99 | 0.00 | 0.01 |
+| +40 | 0.90 | 0.10 | 1.00 | 0.00 | 0.00 |
+
+detectable at 0.8 power (two-sided 95 % bound > 0): per depth 31.1 / 31.7; at both depths together (0.894 each) 35.6 / 36.3; on the mean of the two depths 22.2
+
+main line VA(76-79) - VA67 (SE 14.1 / 14.2): P(PLATEAU: UB95 < +10 at both depths) at a true 0: 0.01 (at +20 instead of +10 it would be 0.09); P(CONTINUED IMPROVEMENT) at a true +25 / +50 (100 / 256): 0.40, at +15 / +30: 0.10
+
+generations: 36 x 9.4 min = 5.6 h
+pilot: 6 chunk-pairs x 4.74 min = 28 min
+deciding cells: 48 chunk-pairs x 4.74 min = 3.79 h
+VA67 on a fallback rung: 16 chunks x 1.94 (100) / 2.80 (256) min = 31 / 45 min (0 on a deciding rung: the depth run's cells)
+$ va_vi_rule.py snapshot <BANK>   (read-only, the registered bank)
+  100 sims vs e1750, VA40-VA67: trend +3.24 Elo / generation; residuals VA40 -12.8 (SE 8.5), VA45 -16.9 (SE 11.4), VA50 +22.4 (SE 8.4), VA55 +33.3 (SE 12.1), VA60 +4.4 (SE 6.1), VA63 -10.6 (SE 5.9), VA67 -1.7 (SE 6.1); Q 22.86 on 5 df; tau DerSimonian-Laird 13.2, moments 19.1
+  100 sims vs e1750, VA50-VA67: trend +1.34 Elo / generation; residuals VA50 -1.4 (SE 8.4), VA55 +18.9 (SE 12.1), VA60 -0.5 (SE 6.1), VA63 -9.7 (SE 5.9), VA67 +6.7 (SE 6.1); Q 6.44 on 3 df; tau DerSimonian-Laird 6.6, moments 10.1
+  256 sims vs e2050, VA40-VA67: trend +3.75 Elo / generation; residuals VA40 +8.1 (SE 8.3), VA45 -2.2 (SE 12.6), VA50 -10.4 (SE 8.6), VA55 +8.7 (SE 12.4), VA60 -9.6 (SE 6.0), VA63 +6.4 (SE 6.3), VA67 +3.1 (SE 6.2); Q 6.78 on 5 df; tau DerSimonian-Laird 4.3, moments 0.0
+  256 sims vs e2050, VA50-VA67: trend +4.52 Elo / generation; residuals VA50 -0.9 (SE 8.6), VA55 +14.3 (SE 12.4), VA60 -7.9 (SE 6.0), VA63 +5.9 (SE 6.3), VA67 -0.6 (SE 6.2); Q 3.92 on 3 df; tau DerSimonian-Laird 3.5, moments 5.7
