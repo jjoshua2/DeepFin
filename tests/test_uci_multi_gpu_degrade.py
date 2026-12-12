@@ -475,7 +475,13 @@ def test_a_run_never_reallocs_the_arena_under_a_descending_worker(monkeypatch) -
         rid = tree.add_root(0, 0.0)
         legal = cb.legal_move_indices().astype(np.int32)
         tree.expand(rid, legal, np.full(legal.size, 1.0 / legal.size, dtype=np.float64))
+        # Fill the unused slots with unrelated roots so the first expansion
+        # must cross the old capacity, whatever the random evaluators select.
+        initial = tree.memory_stats()
+        for _ in range(initial["node_cap"] - initial["node_count"]):
+            tree.add_root(0, 0.0)
         before = tree.memory_stats()
+        assert before["node_count"] == before["node_cap"]
         assert pool.run(tree=tree, root_id=rid, root_cboard=cb,
                         target_sims=300, stop_event=threading.Event()) == 300
         after = tree.memory_stats()
@@ -1212,7 +1218,12 @@ def test_engine_says_degraded_on_every_go_isready_and_searchconfig(out) -> None:
     bad = _Faulty(_evaluator(), mode="raise", after=3)
     engine, worker = _engine_with_pool([_evaluator(), bad, _evaluator()])
     try:
-        _searched_go(engine, out, "e2e4", 600, 1)
+        # Drive the fourth batch submission even on a slow runner. A short
+        # movetime can expire before the injected fault has a chance to fire.
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(parse_command("go nodes 1024"))
+        assert len(out.wait_bestmoves(1, timeout=20)) == 1
+        assert bad.entered.is_set()
         assert worker.failed_pool_devices() == ("cpu:1",)
         assert _degraded_go_lines(out) == []  # the drop happened DURING that search
         _searched_go(engine, out, "e2e4 e7e5", 400, 2)
