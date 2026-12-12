@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from chess_anti_engine.replay import DiskReplayBuffer
+from chess_anti_engine.replay.outcome_modes import ROW_MODES, row_modes
 from chess_anti_engine.replay.shard import (
     copy_or_link_shard,
     delete_shard_path,
@@ -473,10 +474,11 @@ def _ingest_one_shard(
     loaded = _load_shard_arrays_with_retry(sp, retries=5, sleep_s=0.12)
     if loaded is None:
         return False
-    shard_arrs, _meta = loaded
+    shard_arrs, meta = loaded
     n_samples = int(np.asarray(shard_arrs["x"]).shape[0])
     if n_samples <= 0:
         return False
+    shard_arrs = {**shard_arrs, ROW_MODES: row_modes(meta, n_samples)}
     if share_fraction < 1.0:
         # Python round(): half-to-even (n*f = 2.5 -> 2, 3.5 -> 4), floor 1.
         k = max(1, round(n_samples * share_fraction))

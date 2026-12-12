@@ -169,6 +169,7 @@ _STATUS_COLS = (
     # The old column sampled the optimizer after the train phase, i.e. at the
     # trough of the sqrt_release ramp (docs/rl_loop_audit.md I19).
     "stale", "train_loss", "best_loss", "win", "draw", "loss", "lr_mean", "startup",
+    "replay_rows_by_syzygy_outcome_mode",
 )
 
 
@@ -207,6 +208,7 @@ def _write_status_csv_row(
     total_l: int,
     opt_lr_mean: float,
     startup_source: str,
+    replay_rows_by_syzygy_outcome_mode: dict[str, int],
 ) -> None:
     """Append a compact status CSV row (best-effort)."""
     try:
@@ -232,6 +234,7 @@ def _write_status_csv_row(
                 int(total_l),
                 f"{float(opt_lr_mean):.2e}",
                 str(startup_source),
+                json.dumps(replay_rows_by_syzygy_outcome_mode, separators=(",", ":")),
             ])
     except Exception:
         pass
@@ -1599,6 +1602,7 @@ def _build_report_dict(
     iter_t0: float,
     iteration_idx: int,
     buf_size: int,
+    replay_rows_by_syzygy_outcome_mode: dict[str, int] | None = None,
     holdout_buf_size: int,
     holdout_frozen: bool,
     holdout_generation: int,
@@ -1642,6 +1646,7 @@ def _build_report_dict(
         "iter": int(iteration_idx),
         "global_iter": int(iteration_idx),
         "replay": int(buf_size),
+        "replay_rows_by_syzygy_outcome_mode": replay_rows_by_syzygy_outcome_mode or {},
         "test_replay": int(holdout_buf_size),
         "matching_positions": sp.matching_positions,
         "replay_positions_ingested": int(sp.replay_positions_ingested),
