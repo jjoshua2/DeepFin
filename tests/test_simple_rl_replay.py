@@ -490,3 +490,65 @@ def test_the_normal_loop_still_refuses_off_policy_rows_and_the_replay_run_dir(
         with pytest.raises(SystemExit) as exc:
             simple_rl_loop.parser().parse_args(argv)
         assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(("fraction", "sl", "steps", "smallest"), [(0.5, 28, 7, 8), (0.25, 9, 5, 5)])
+def test_mixed_replay_counts_supervised_rows_in_optimizer_batches(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], fraction: float, sl: int, steps: int, smallest: int) -> None:
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_sl_cursor import _shard
+
+    src = _source_run(tmp_path, 1)
+    corpus = tmp_path / "sl"
+    _shard(corpus / "a.zarr", 0)
+    _shard(corpus / "b.zarr", 1)
+    out = tmp_path / "out"
+    argv = _argv(out, _sources_file(tmp_path, src, [1]), _model_config(tmp_path),
+                 "--sl-mix-dir", str(corpus), "--sl-mix-frac", str(fraction), "--presentations", "1")
+    assert simple_rl_loop.main(argv) == 0
+    plan = next(json.loads(line) for line in capsys.readouterr().out.splitlines() if '"stage": "replay_plan"' in line)
+    m = json.loads((out / rp.REPLAY_MANIFEST).read_text())
+    window = m["windows"][0]
+    own = _trainable(1)
+    assert own == 28
+    assert window["realised"]["rows_per_optimizer_step"] == {
+        "steps": steps, "min": smallest, "max": 8, "rows": own + sl}
+    assert plan["train_rows_presented"] == own + sl
+    for record in (plan, window, m["totals"]):
+        assert record["source_rows_presented"] == own
+        assert record["sl_rows_presented"] == sl
+    assert window["rows_presented"] == m["totals"]["rows_presented"] == own + sl
+    assert m["flags"]["batch_size"]["realised"] == 8
+    assert m["realised_differs"] == []
+
+
+def test_replay_distinguishes_inactive_controls_from_real_differences(tmp_path: Path) -> None:
+    from scripts import simple_rl_loop
+
+    src = _source_run(tmp_path, 2)
+    out = tmp_path / "out"
+    argv = _argv(out, _sources_file(tmp_path, src, [1, 2]), _model_config(tmp_path),
+                 "--weight-average", "ema", "--weight-average-decay", "0.95", "--value-head-lr-mult", "1")
+    assert simple_rl_loop.main(argv) == 0
+    m = json.loads((out / rp.REPLAY_MANIFEST).read_text())
+    assert m["realised_differs"] == []
+    assert m["flags"]["weight_average_decay"]["realised"] == 0.95
+    assert m["flags"]["weight_average_tail_start"]["realised"] is None
+    assert m["flags"]["value_head_lr_mult"]["realised"] == 1.0
+    for w in m["windows"]:
+        assert w["realised"]["weight_average"]["decay"] == 0.95
+        assert w["realised"]["value_head_step_ratio"] is None
+    flags = m["flags"]
+    flags["weight_average_decay"]["realised"] = 0.9501
+    flags["value_head_lr_mult"]["requested"] = 0.25
+    assert {d["flag"] for d in simple_rl_loop._realised_differs(flags)} == {
+        "value_head_lr_mult", "weight_average_decay"}
+
+
+def test_replay_checks_each_windows_step_ratio_within_tolerance(replayed: dict[str, Any]) -> None:
+    from scripts import simple_rl_loop
+
+    flags = dict(replayed["manifest"]["flags"])
+    for last, differs in ((0.250001, False), (0.3, True), (None, True)):
+        flags["value_head_lr_mult"] = {"requested": 0.25, "realised": [0.249999, last]}
+        assert bool(simple_rl_loop._realised_differs(flags)) == differs

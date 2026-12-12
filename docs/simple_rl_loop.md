@@ -1146,6 +1146,13 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   train losses, held-out and trained-row policy CE / value NLL for the raw and
   averaged weights (with the sampled trained rows' game ids), wall time and peak RSS.
 
+  Window and run totals count all rows in `rows_presented`, broken down into
+  `source_rows_presented` and `sl_rows_presented`. Older manifests without this
+  breakdown counted only source rows. The source presentation limit and
+  `--snapshot-rows` milestones still count source rows only.
+  The report compares tail start only in tail mode and decay only in EMA mode.
+  An unscaled value head reports a multiplier of 1 with no measured step ratio.
+
 ## Collect gates
 
 `scripts/simple_rl_collect_gates.py <run>/gen_NNNN/collect` prints JSON
