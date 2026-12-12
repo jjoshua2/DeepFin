@@ -1,0 +1,25 @@
+"""Cross-depth correlation of the per-pair paired-difference influence, from the depth run's sealed cells (read-only):
+for X - VA67 on the same pairs at 100 sims (e1750) and 256 sims (e2050), z_k(s) = g_X (x_Xk - mu_X) - g_VA (x_VAk - mu_VA)
+(anchor_rule.lincomb's per-pair term); rho = corr(z(100), z(256)) over the common pairs. Usage: cross_depth_rho.py RULEDIR BANK"""
+import math
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import va_next_rule as vn  # noqa: E402
+bank = Path(sys.argv[2])
+cells = [bank / "run_DEQ" / "cells"]
+rg = {100: "e1750", 256: "e2050"}
+def z(net, s, chunks):
+    a = vn.cells_of(cells, net, rg[s], s, chunks); b = vn.cells_of(cells, "VA67", rg[s], s, chunks)
+    ga = 400.0 / (math.log(10.0) * a["score"] * (1 - a["score"])); gb = 400.0 / (math.log(10.0) * b["score"] * (1 - b["score"]))
+    return {k: ga * (a["pair_x"][k] - a["score"]) - gb * (b["pair_x"][k] - b["score"]) for k in a["pair_x"]}
+tot_n, acc = 0, 0.0
+for net, chunks in (("VD60", range(8, 24)), ("VA60", range(8, 16)), ("VA63", range(0, 8))):
+    z1, z2 = z(net, 100, chunks), z(net, 256, chunks)
+    ks = sorted(set(z1) & set(z2)); n = len(ks)
+    m1 = sum(z1[k] for k in ks) / n; m2 = sum(z2[k] for k in ks) / n
+    c = sum((z1[k] - m1) * (z2[k] - m2) for k in ks); v1 = sum((z1[k] - m1) ** 2 for k in ks); v2 = sum((z2[k] - m2) ** 2 for k in ks)
+    r = c / math.sqrt(v1 * v2)
+    print(f"{net} - VA67, {n} pairs: cross-depth correlation of the paired per-pair influence {r:+.3f} (SE ~{(1 - r * r) / math.sqrt(n - 3):.3f})")
+    tot_n += n; acc += n * r
+print(f"pair-weighted mean {acc / tot_n:+.3f} over {tot_n} pair-readings")

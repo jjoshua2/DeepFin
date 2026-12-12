@@ -1,0 +1,852 @@
+"""Interleaved arms VE / VW against the main line VA (record docs/experiments/2026-12-11-rl-scratch-gumbel-interleaved-
+arms-ve-vw.md on main), run "VI". Standard library only (no torch, no GPU). Imports the after-extension-3 rule file
+(va_next_rule.py: rung plan, ladder, cell names, cell reader) and the depth run's rule file (deq_rule.py: the ladder3
+openings check and the registered rung plan); both are sha-pinned by the readiness check and unchanged.
+
+  LINES   three lines from VA67, generations 68-79, trained interleaved generation by generation (VA68, VE68, VW68, VA69,
+          ...): VA = the main line, arm VA's recipe unchanged (run_VA itself); VE = VA + the weight average carried
+          across generations (ema, decay 0.996, zero-initialised and bias-corrected at VE68); VW = VA + a four-generation
+          replay window sampled WITH replacement for 329 updates per generation (VA: two generations, exact-once, about
+          329 updates). No line plays a per-generation self-play match.
+  CELLS   generations 76-79 of every line, each generation on its own 400-pair block of openings_ladder3/ladder3_2400
+          (the same block for all three lines), each block 200 pairs from rows 0-799 and 200 from rows 800-1599:
+            76: chunks 0, 1, 8, 9   77: 2, 3, 10, 11   78: 4, 5, 12, 13   79: 6, 7, 14, 15   (chunk c = pairs [100c, 100c+100))
+          both depths (100 and 256 sims) against Stockfish UCI_LimitStrength at 4,096 nodes. VA67 plays all 16 chunks
+          (its deciding-rung cells from the depth run are reused).
+  RUNG    one rung per depth for every cell, fixed BEFORE any deciding cell by a pilot that is never reused: VA79, VE79 and
+          VW79 on chunks 16-17 (pairs [1600, 1800)) of the deciding rung (e1750 @ 100, e2050 @ 256). If the highest of
+          the three pilot scores is above 0.68 the depth is read on the fallback rung (e1900 / e2200), otherwise on the
+          deciding rung. Sealed in RUN/rungs.json; re-derived and compared before the rule.
+  ESTIMATOR per depth, per contrast X - Y: d_g = Elo(X_g) - Elo(Y_g) on block g's 400 pairs (paired delta method,
+          anchor_rule.diff), g = 76..79; D = mean of the four d_g; SE = sqrt(sum SE_g^2) / 4 (disjoint pairs, independent
+          games). Reported beside it: the between-generation SD of the four d_g, SD / 2, and Cochran's Q.
+  BAND    a contrast is read at a depth only if both lines' pooled scores over their 1,600 pairs lie in [0.25, 0.75] on
+          the chosen rung and no block is saturated; otherwise that contrast is UNREAD at that depth.
+  WORDS (per arm, arm - VA pooled over 76-79), the first that holds:
+          UNREAD        a depth is unread
+          HELPS         LB95 > 0 at both depths                                       (a strength claim)
+          ADOPT         mean-of-depths point > +5 and neither depth's UB95 < 0         (operating choice)
+          HARM          UB95 < 0 at either depth
+          NOT RESOLVED  otherwise
+        HELPS or ADOPT -> the main line continues from that arm's generation 79 with its setting (both qualify -> the
+        larger mean-of-depths estimate). Otherwise the main line continues from VA79.
+        MEAN OF DEPTHS per block anchor_rule.lincomb(+.5 X@100, -.5 Y@100, +.5 X@256, -.5 Y@256) (the four cells share
+        the block's pairs, so it is paired across depths), pooled over the four blocks like D.
+  MAIN LINE VA(76-79 pooled) - VA67 on the same blocks and rung: CONTINUED IMPROVEMENT if LB95 > 0 at both depths;
+        PLATEAU if UB95 < +20 at both depths; UNREAD; otherwise NOT RESOLVED. VA67 is ONE snapshot: its snapshot noise
+        is not in the interval (the record states P(PLATEAU) with it included).
+  GUARD   nets VA67 and VA / VE / VW 68-79 only (ASCII digits): rows 800-2399 of ladder3 are arm VS10's Stockfish-share
+          openings and must never read a VS10-line net.
+
+  start RUN BANK                 -> first start: VA67 sealed and nothing beyond it in run_VA (writes RUN/start.json);
+                                    later: run_VA's VA67 is still the sealed one in start.json (exit 1 otherwise)
+  need-gib RUN BANK              -> GiB of free disk the rest of the run needs (registered per-generation sizes)
+  sealed LINE G BANK             -> exit 0 if generation G of LINE is sealed (train manifest seals model_avg)
+  valid LINE LAST BANK           -> validity of LINE's generations 68..LAST (exit 1 on any failure)
+  collect-rate LINE FIRST LAST BANK -> simulations per second per generation (reported only)
+  plan-pilot RUN BANK / rung-select RUN BANK / plan RUN BANK -> CELL NET SIMS RUNG PAIR_OFFSET PAIRS ROLE
+  reads RUN BANK                 -> DIR CELL NET SIMS RUNG PAIR_OFFSET PAIRS OPENINGS_SHA: every sealed cell the rung
+                                    choice, the rule or the report reads (the driver re-checks each one)
+  rule RUN BANK / report RUN BANK
+  words LB100 UB100 LB256 UB256 / main-words LB100 UB100 LB256 UB256 / table / cost / snapshot BANK
+  (power: power_sim.py beside the record simulates these words as computed; it is not part of the apparatus)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import va_next_rule as vn  # noqa: E402  (bank, sha-pinned; also loads ladder2_rule / anchor_rule)
+import deq_rule as dq  # noqa: E402  (bank, sha-pinned; the ladder3 openings check, the registered rung plan)
+
+ar = vn.ar
+SIMS, PPC = vn.SIMS, vn.PAIRS_PER_CHUNK
+LINES, ARMS = ("VA", "VE", "VW"), ("VE", "VW")
+FIRST, LAST, BASE_GEN = 68, 79, 67
+BASE = f"VA{BASE_GEN}"
+OLD = "VA50"                                    # the old-pace reading's start (extension 3's cells, ladder2 rows 0-799; reported only)
+DECIDE = (76, 77, 78, 79)
+BLOCKS = {76: (0, 1, 8, 9), 77: (2, 3, 10, 11), 78: (4, 5, 12, 13), 79: (6, 7, 14, 15)}
+ALL_CHUNKS = tuple(sorted(c for cs in BLOCKS.values() for c in cs))
+HALVES = (("rows 0-799", range(0, 800)), ("rows 800-1599", range(800, 1600)))
+PILOT_GEN, PILOT_CHUNKS, PILOT_MAX = 79, (16, 17), 0.68
+BAND = vn.BAND
+ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0
+VW_UPDATES, VW_WINDOW, VE_DECAY, BATCH = 329, 4, 0.996, 512
+FULL_SIMS, FAST_SIMS, FULL_PROB, GAMES, PROCS = 100, 16, 0.25, 3840, 6
+SHARE = (0.235, 0.265)                          # realised full-ply share (VA 51-67: 0.243-0.252)
+RATE_BAND = (28000.0, 40000.0)                  # simulations / s outside -> COLLECT RATE OUT OF BAND (reported)
+SE_REG = {100: 8.55, 256: 8.83}                 # the depth run's realised 2,400-pair paired SEs (VD60 - VA67: 6.98 / 7.21) x sqrt(2400 / 1600)
+TAU_REG = 10.0                                  # registered snapshot noise per net per depth, Elo (`snapshot`: 3.5-13.2)
+CELL_MIN = {100: 1.94, 256: 2.80}               # the fork's realised cell start-to-next-start minutes
+GEN_MIN = 9.4                                   # registered minutes per generation: VA 51-67 collect + train 8.34 + gate ~1
+GIB_PER_GEN = {"VA": 0.45, "VE": 0.58, "VW": 0.38}   # run_VA gen 66/67: 0.43 GiB; VE + 128 MiB EMA state; VW - the snapshot
+PREP_GIB = {"VE": 1.40, "VW": 1.65}             # lean copies measured on run_VA (read-only sizing)
+DISK_MARGIN_GIB = 5.0
+L2_SHA, L3_SHA = dq.L2_SHA, dq.L3_SHA
+OUT, DEQ, EXT3 = "run_VInext", "run_DEQ", vn.EXT3
+NET_RE = re.compile(r"(VA|VE|VW)([0-9]+)", re.ASCII)
+VA_CHANGES = [{"snapshot_updates": {"was": None, "now": "125"}},
+              {"value_head_lr_mult": {"was": 1.0, "now": 0.25}, "w_wdl": {"was": 1.0, "now": 0.25}},
+              {"weight_average": {"was": "off", "now": "tail"}}]
+ARM_CHANGE = {"VA": None,
+              "VE": {"weight_average": {"was": "tail", "now": "ema"}, "weight_average_decay": {"was": 0.99, "now": VE_DECAY}},
+              "VW": {"sample_with_replacement": {"was": False, "now": True}, "window": {"was": None, "now": VW_WINDOW},
+                     "updates": {"was": 0, "now": VW_UPDATES}, "snapshot_updates": {"was": "125", "now": None}}}
+ARM_TRAIN_KEYS = {"VA": [], "VE": ["weight_average", "weight_average_decay"],
+                  "VW": ["sample_with_replacement", "snapshot_updates", "updates", "window"]}
+
+
+def guard(net: str) -> tuple[str, int]:
+    m = NET_RE.fullmatch(net)
+    if not m or not (FIRST <= int(m.group(2)) <= LAST or net in (BASE, OLD)):
+        raise SystemExit(f"REFUSED: net {net!r} is not VA50, VA67 or a VA / VE / VW net of generations {FIRST}-{LAST}; rows "
+                         "800-2399 of ladder3_2400 are arm VS10's Stockfish-share openings and must never read a VS10-line net")
+    return m.group(1), int(m.group(2))
+
+
+def cell(rung: str, net: str, sims: int, c: int) -> str:
+    guard(net)
+    return vn.cell(rung, net, sims, c)
+
+
+def pilot_cell(rung: str, net: str, sims: int, c: int) -> str:
+    return "pilot_" + cell(rung, net, sims, c)
+
+
+def rungs(bank: Path) -> dict[int, dict]:
+    rg = vn.rungs(bank)
+    if {s: {"rung": rg[s]["rung"], "fallback": rg[s]["fallback"]} for s in SIMS} != dq.RUNG_PLAN:
+        raise SystemExit(f"REFUSED: the rung plan {rg} is not the registered {dq.RUNG_PLAN}")
+    return rg
+
+
+def dirs_for(run: Path, bank: Path, net: str) -> list[Path]:
+    """VA67: the depth run's sealed cells first (deciding rungs, ladder3 rows 0-2399), then this run's. VA50: extension 3's
+    (ladder2_800; the old-pace reading only). Every other net: this run only."""
+    guard(net)
+    if net == OLD:
+        return [bank / EXT3 / "cells"]
+    return [bank / DEQ / "cells", run / "cells"] if net == BASE else [run / "cells"]
+
+
+def done_in(run: Path, bank: Path, net: str, name: str) -> Path | None:
+    for d in dirs_for(run, bank, net):
+        if (d / name / "DONE").exists():
+            return d / name
+    return None
+
+
+def reused(run: Path, bank: Path, net: str, name: str) -> bool:
+    hit = done_in(run, bank, net, name)
+    return hit is not None and hit.parent != run / "cells"
+
+
+def _summ(pair_x: dict[int, float]) -> dict:
+    counts = [sum(1 for x in pair_x.values() if abs(x - v / 2.0) < 1e-9) for v in ar.PAIR_SCORES]
+    s = ar.summarize(counts)
+    s["pair_x"] = dict(pair_x)
+    return s
+
+
+def restrict(s: dict, pairs: set[int]) -> dict:
+    return _summ({k: v for k, v in s["pair_x"].items() if k in pairs})
+
+
+def chunk_pairs(chunks) -> set[int]:
+    return {c * PPC + i for c in chunks for i in range(PPC)}
+
+
+def net_cells(run: Path, bank: Path, net: str, rung: str, sims: int, chunks) -> dict | None:
+    """The net's sealed cells on these chunks (None unless EVERY chunk is sealed)."""
+    if any(done_in(run, bank, net, cell(rung, net, sims, c)) is None for c in chunks):
+        return None
+    return vn.cells_of(dirs_for(run, bank, net), net, rung, sims, chunks)
+
+
+def in_band(s: dict | None, pairs: set[int]) -> bool:
+    return s is not None and set(s["pair_x"]) == pairs and BAND[0] <= round(s["score"], 9) <= BAND[1]
+
+
+# ---- the run's start, disk, seals -------------------------------------------------------------------------------------
+def _man(bank: Path, line: str, g: int, stage: str) -> dict | None:
+    p = bank / f"run_{line}" / "loop" / f"gen_{g:04d}" / stage / "manifest.json"
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def _stats(bank: Path, line: str, g: int) -> dict | None:
+    p = bank / f"run_{line}" / "loop" / f"gen_{g:04d}" / "collect" / "stats.json"
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def sealed(bank: Path, line: str, g: int) -> bool:
+    t = _man(bank, line, g, "train")
+    return t is not None and "model_avg" in t.get("outputs", {})
+
+
+def start(run: Path, bank: Path) -> tuple[int, str]:
+    """First start: VA67 sealed and run_VA holds no generation beyond 67 (this run trains the main line's 68-79).
+    Writes RUN/start.json. Later starts: VA67's seal is the one start.json recorded."""
+    t = _man(bank, "VA", BASE_GEN, "train")
+    if t is None or "model_avg" not in t["outputs"]:
+        return 1, f"{BASE} is not sealed"
+    seal = {"VA67_model_sha256": t["outputs"]["model"]["sha256"], "VA67_model_avg_sha256": t["outputs"]["model_avg"]["sha256"]}
+    p = run / "start.json"
+    if p.is_file():
+        old = json.loads(p.read_text())
+        if {k: old.get(k) for k in seal} != seal:
+            return 1, f"{BASE}'s seal changed since this run started ({old}): INVALID"
+        return 0, f"resume: {BASE}'s seal agrees with start.json"
+    beyond = sorted(x.name for x in (bank / "run_VA" / "loop").glob("gen_*") if x.name > f"gen_{BASE_GEN:04d}")
+    if beyond:
+        return 1, f"run_VA already holds {beyond} (this run trains the main line from VA67; the coordinator decides)"
+    for line in ARMS:
+        if (bank / f"run_{line}").exists() or (bank / f"run_{line}.partial").exists():
+            return 1, f"run_{line} exists before this run's first start (the coordinator decides)"
+    run.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({**seal, "started_unix": dt.datetime.now().timestamp()}, indent=1))
+    return 0, f"first start: {BASE} sealed (model_avg {seal['VA67_model_avg_sha256'][:12]}), nothing beyond it in run_VA"
+
+
+def need_gib(run: Path, bank: Path) -> float:
+    rem = sum(GIB_PER_GEN[ln] for ln in LINES for g in range(FIRST, LAST + 1) if not sealed(bank, ln, g))
+    rem += sum(PREP_GIB[a] for a in ARMS if not (bank / f"run_{a}").exists())
+    return round(rem + DISK_MARGIN_GIB, 1)
+
+
+# ---- validity ---------------------------------------------------------------------------------------------------------
+def window_of(line: str, g: int) -> list[int]:
+    return list(range(g - VW_WINDOW + 1, g + 1)) if line == "VW" else [g - 1, g]
+
+
+def trainable_rows(bank: Path, line: str, k: int) -> int | None:
+    """Rows of generation k a phase trains on: stored rows (collect stats.json) minus the rows held out of training
+    (recorded by generation k's own train phase as holdout_rows)."""
+    st, t = _stats(bank, line, k), _man(bank, line, k, "train")
+    if st is None or t is None:
+        return None
+    return int(st["rows"]) - int(t["summary"]["holdout_rows"])
+
+
+def valid_gen(bank: Path, line: str, g: int, pin: str) -> tuple[list[str], str]:
+    loop = bank / f"run_{line}" / "loop"
+    t, c, prev = _man(bank, line, g, "train"), _man(bank, line, g, "collect"), _man(bank, line, g - 1, "train")
+    if t is None or c is None or prev is None:
+        return [f"generation {g} (or {g - 1}'s train) is not sealed"], ""
+    s, out, sm = t["config"]["settings"], t["outputs"], t["summary"]
+    wa, v = sm.get("weight_average") or {}, sm.get("value_head_lr") or {}
+    upd = sm["updates"]
+    avg_sha, raw_prev = out.get("model_avg", {}).get("sha256"), prev["outputs"]["model"]["sha256"]
+    prev_play = prev["outputs"].get("model_avg", prev["outputs"]["model"])["sha256"]
+    r = v.get("realised_step_ratio")
+    cs, cdc = c["config"]["settings"], c["config"]["dataclasses"]["search"]
+    st = _stats(bank, line, g) or {}
+    share = st["rows"] / (st["games"] * st["mean_plies_after_book"]) if st else -1.0
+    win = window_of(line, g)
+    tr = [trainable_rows(bank, line, k) for k in win[:-1]] + [int(st.get("rows", 0)) - int(sm.get("holdout_rows", 0))]
+    ck = {
+        "value head: applied, mult 0.25, realised ratio 0.25 on every update": v.get("applied") is True and v.get("mult") == 0.25
+            and r is not None and abs(r - 0.25) < 1e-4 and v.get("steps_scaled") == upd,
+        "realised_w_wdl 0.25": sm.get("realised_w_wdl") == 0.25,
+        "model_avg.pt sealed; the average record's sha256 is the sealed model_avg": avg_sha is not None and wa.get("sha256") == avg_sha,
+        "train restored generation g-1's RAW model.pt": t["inputs"]["init_checkpoint"]["sha256"] == raw_prev
+            and t["inputs"].get("prev_trainer_checkpoint", {}).get("sha256") == raw_prev,
+        "collect played generation g-1's PLAYING weights (its average)": c["inputs"]["checkpoint"]["sha256"] == prev_play
+            and "model_avg" in prev["outputs"],
+        "train and collect at arm VA's pin, clean": t["git"] == {"sha": pin, "dirty": False} and c["git"] == {"sha": pin, "dirty": False},
+        f"collect settings sims {FULL_SIMS}, fast_sims {FAST_SIMS}, full_prob {FULL_PROB}, collect_procs {PROCS}, games {GAMES}, fast_value_rows off":
+            (cs.get("sims"), cs.get("fast_sims"), cs.get("full_prob"), cs.get("collect_procs"), cs.get("games"), cs.get("fast_value_rows"))
+            == (FULL_SIMS, FAST_SIMS, FULL_PROB, PROCS, GAMES, False),
+        f"SearchConfig simulations {FULL_SIMS}, fast_simulations {FAST_SIMS}, playout_cap_fraction {FULL_PROB}":
+            (cdc.get("simulations"), cdc.get("fast_simulations"), cdc.get("playout_cap_fraction")) == (FULL_SIMS, FAST_SIMS, FULL_PROB),
+        f"the collect played {GAMES} games (stats.json games)": st.get("games") == GAMES,
+        f"every stored row a {FULL_SIMS}-sim full-search row with a policy target": bool(st)
+            and st.get("rows_by_search_budget") == {str(FULL_SIMS): st.get("rows")} and st.get("policy_rows") == st.get("rows"),
+        f"realised full-ply share rows / (games x mean plies after book) in {list(SHARE)}": SHARE[0] <= share <= SHARE[1],
+        f"the phase read generations {win} (window_generations, and each as a sealed collect input)":
+            sm.get("window_generations") == win and all(f"gen_{k:04d}" in t["inputs"] for k in win),
+        "window_rows == sum over the window of (stored rows - held-out rows), from the collects' stats and each phase's record":
+            None not in tr and sm.get("window_rows") == sum(tr),   # type: ignore[arg-type]
+    }
+    if line == "VW":
+        ck.update({
+            f"settings: sample_with_replacement, window {VW_WINDOW}, updates {VW_UPDATES}, no snapshot":
+                (s.get("sample_with_replacement"), s.get("window"), s.get("updates"), s.get("snapshot_updates") or [])
+                == (True, VW_WINDOW, VW_UPDATES, []),
+            f"realised: sampling with_replacement, {VW_UPDATES} updates, {VW_UPDATES} x {BATCH} rows drawn":
+                sm.get("sampling") == "with_replacement" and upd == VW_UPDATES and sm.get("drawn_rows") == VW_UPDATES * BATCH,
+        })
+    else:
+        ck.update({
+            "settings: exact-once, presentations 2, snapshot at update 125": s.get("sample_with_replacement") is False
+                and s.get("presentations") == 2 and s.get("window") is None and s.get("updates") == 0 and s.get("snapshot_updates") == [125],
+            "realised: scheduled_exact_once, updates = ceil(window_rows / 512), every window row drawn once":
+                sm.get("sampling") == "scheduled_exact_once" and upd == math.ceil(sm.get("window_rows", 0) / BATCH)
+                and sm.get("drawn_rows") == sm.get("window_rows"),
+        })
+    if line == "VE":
+        st_out = out.get("weight_average_state", {}).get("sha256")
+        ck.update({
+            f"settings weight_average ('ema', 0.0, {VE_DECAY})": (s.get("weight_average"), s.get("weight_average_tail_start"), s.get("weight_average_decay")) == ("ema", 0.0, VE_DECAY),
+            f"average: ema, decay {VE_DECAY}, start_share 0, every update 1..{upd}, carried state sealed":
+                (wa.get("mode"), wa.get("decay"), wa.get("start_share"), wa.get("points"), wa.get("first_update"), wa.get("last_update"))
+                == ("ema", VE_DECAY, 0.0, upd, 1, upd) and st_out is not None,
+        })
+        if g == FIRST:
+            ck["VE68: initialised_from zero_bias_corrected, no carried input, total_updates == updates"] = (
+                wa.get("initialised_from") == "zero_bias_corrected" and wa.get("carried_from") is None
+                and "weight_average_carried" not in t["inputs"] and wa.get("total_updates") == upd)
+        else:
+            pst = prev["outputs"].get("weight_average_state", {}).get("sha256")
+            ptot = (prev.get("summary", {}).get("weight_average") or {}).get("total_updates")
+            ck[f"carried from VE{g - 1}'s sealed state (input and record sha), total_updates == VE{g - 1}'s + updates"] = (
+                wa.get("initialised_from") == "carried_state" and pst is not None
+                and (wa.get("carried_from") or {}).get("sha256") == pst
+                and t["inputs"].get("weight_average_carried", {}).get("sha256") == pst
+                and ptot is not None and wa.get("total_updates") == ptot + upd)
+    else:
+        ck.update({
+            "settings weight_average ('tail', 0.0, 0.99)": (s.get("weight_average"), s.get("weight_average_tail_start"), s.get("weight_average_decay")) == ("tail", 0.0, 0.99),
+            f"average: tail over every update 1..{upd}": (wa.get("mode"), wa.get("points"), wa.get("first_update"), wa.get("last_update")) == ("tail", upd, 1, upd),
+        })
+    rc = json.loads((loop / "run_config.json").read_text())
+    want = VA_CHANGES + ([ARM_CHANGE[line]] if ARM_CHANGE[line] else [])
+    ck[f"run_config.json changes: arm VA's three{' + this arm’s one' if ARM_CHANGE[line] else ' (unchanged)'}"] = [x["diff"] for x in rc["changes"]] == want
+    # cross-check with the main line's same generation (VA g trains before VE g and VW g) or, for VA, with VA67
+    ref = (FIRST - 1) if line == "VA" else g
+    vt, vc = _man(bank, "VA", ref, "train"), _man(bank, "VA", ref, "collect")
+    if vt is None or vc is None:
+        ck[f"VA{ref} sealed for the cross-check"] = False
+    else:
+        vs, vcs = vt["config"]["settings"], vc["config"]["settings"]
+        tdiff = sorted(k for k in set(s) | set(vs) if s.get(k) != vs.get(k))
+        cdiff = sorted(k for k in set(cs) | set(vcs) if cs.get(k) != vcs.get(k))
+        ck[f"train settings differ from VA{ref}'s in {ARM_TRAIN_KEYS[line] or 'nothing'} only; collect settings identical"] = (
+            tdiff == ARM_TRAIN_KEYS[line] and cdiff == [])
+    bad = [k for k, ok in ck.items() if not ok]
+    info = (f"updates {upd}, window {sm.get('window_generations')} rows {sm.get('window_rows')}, drawn {sm.get('drawn_rows')}, "
+            f"value-head ratio {r}, average {wa.get('mode')} points {wa.get('points')}"
+            + (f" total {wa.get('total_updates')} from {wa.get('initialised_from')}" if line == "VE" else "")
+            + f"; games {st.get('games')}, rows {st.get('rows')}, full-ply share {share:.4f}")
+    return bad, info
+
+
+def valid(bank: Path, line: str, last: int, pin: str) -> tuple[bool, list[str]]:
+    if line not in LINES:
+        raise SystemExit(f"unknown line {line!r}")
+    ok, out = True, []
+    for g in range(FIRST, last + 1):
+        bad, info = valid_gen(bank, line, g, pin)
+        out.append(f"{line} gen {g}: " + ("ok" if not bad else "INVALID: " + "; ".join(bad)) + (f" ({info})" if info else ""))
+        ok = ok and not bad
+    return ok, out
+
+
+def sims_of(st: dict) -> float:
+    full = st["policy_rows"]
+    return FULL_SIMS * full + FAST_SIMS * (st["games"] * st["mean_plies_after_book"] - full)
+
+
+def rate_lines(bank: Path, line: str, first: int, last: int) -> list[str]:
+    out = []
+    for g in range(first, last + 1):
+        st = _stats(bank, line, g)
+        if not st or not st.get("active_seconds"):
+            continue
+        r = sims_of(st) / st["active_seconds"]
+        bad = not RATE_BAND[0] <= r <= RATE_BAND[1]
+        out.append(f"  {line}{g}: {sims_of(st) / 1e6:.2f} M simulations in {st['active_seconds']:.0f} s = {r / 1e3:.1f} k/s"
+                   + (f" COLLECT RATE OUT OF BAND {[int(x) for x in RATE_BAND]} (reported; no stop)" if bad else ""))
+    return out
+
+
+# ---- pilot and rung --------------------------------------------------------------------------------------------------
+def row(name: str, net: str, sims: int, rung: str, c: int, role: str) -> tuple:
+    return (name, net, sims, rung, c * PPC, PPC, role)
+
+
+def plan_pilot(bank: Path) -> list[tuple]:
+    rg = rungs(bank)
+    return [row(pilot_cell(rg[s]["rung"], f"{ln}{PILOT_GEN}", s, c), f"{ln}{PILOT_GEN}", s, rg[s]["rung"], c, "pilot")
+            for c in PILOT_CHUNKS for s in SIMS for ln in LINES]
+
+
+def pilot_scores(run: Path, bank: Path) -> dict[int, dict[str, float]] | None:
+    rg, out = rungs(bank), {}
+    for s in SIMS:
+        out[s] = {}
+        for ln in LINES:
+            net = f"{ln}{PILOT_GEN}"
+            names = [pilot_cell(rg[s]["rung"], net, s, c) for c in PILOT_CHUNKS]
+            if not all((run / "cells" / n / "DONE").exists() for n in names):
+                return None
+            counts, w = ar.read_games([run / "cells" / n / f"games_{n}.jsonl" for n in names])
+            if set(w["pair_x"]) != chunk_pairs(PILOT_CHUNKS):
+                return None
+            out[s][net] = ar.summarize(counts)["score"]
+    return out
+
+
+def derive_rungs(run: Path, bank: Path) -> tuple[dict | None, str]:
+    sc = pilot_scores(run, bank)
+    if sc is None:
+        return None, "rung: the pilot cells are incomplete"
+    rg, js, parts = rungs(bank), {}, []
+    for s in SIMS:
+        m = max(sc[s].values())
+        fb = m > PILOT_MAX and rg[s]["fallback"] is not None
+        chosen = rg[s]["fallback"] if fb else rg[s]["rung"]
+        js[str(s)] = {"rung": chosen, "deciding": rg[s]["rung"], "fallback": rg[s]["fallback"],
+                      "pilot": {k: round(v, 9) for k, v in sc[s].items()}, "pilot_max": round(m, 9)}
+        parts.append(f"{s} sims: pilot on {rg[s]['rung']} (pairs [1600, 1800)) " + ", ".join(f"{k} {v:.3f}" for k, v in sc[s].items())
+                     + f"; max {m:.3f} {'>' if m > PILOT_MAX else '<='} {PILOT_MAX} -> {chosen}")
+    return js, "rung: " + "; ".join(parts)
+
+
+def rung_select(run: Path, bank: Path) -> tuple[int, str]:
+    js, line = derive_rungs(run, bank)
+    if js is None:
+        return 2, line
+    p = run / "rungs.json"
+    if p.is_file():
+        if json.loads(p.read_text()) != js:
+            return 2, f"{line}; DISAGREES with the sealed rungs.json: INVALID"
+        return 0, line + " (agrees with the sealed rungs.json)"
+    p.write_text(json.dumps(js, indent=1, sort_keys=True))
+    return 0, line + " (sealed in rungs.json)"
+
+
+def chosen(run: Path) -> dict[int, str]:
+    p = run / "rungs.json"
+    if not p.is_file():
+        raise SystemExit("no RUN/rungs.json (the rung is fixed by the pilot before any deciding cell)")
+    return {s: json.loads(p.read_text())[str(s)]["rung"] for s in SIMS}
+
+
+def plan(run: Path, bank: Path) -> list[tuple]:
+    """Block by block, chunk by chunk, both depths, the three lines' generation-g nets and VA67 next to each other in time.
+    VA67's cells the depth run sealed on the chosen rung are reused."""
+    rg, out = chosen(run), []
+    for g in DECIDE:
+        for c in BLOCKS[g]:
+            for s in SIMS:
+                for net in [f"{ln}{g}" for ln in LINES] + [BASE]:
+                    name = cell(rg[s], net, s, c)
+                    if not reused(run, bank, net, name):
+                        out.append(row(name, net, s, rg[s], c, "deciding" if net != BASE else "main-line base"))
+    return out
+
+
+def reads(run: Path, bank: Path) -> list[tuple]:
+    """Every sealed cell the rung choice, the rule or the report reads, wherever it lives (all ladder3)."""
+    out, seen = [], set()
+    rg = rungs(bank)
+    for c in PILOT_CHUNKS:
+        for s in SIMS:
+            for ln in LINES:
+                net = f"{ln}{PILOT_GEN}"
+                name = pilot_cell(rg[s]["rung"], net, s, c)
+                d = run / "cells" / name
+                if (d / "DONE").exists():
+                    out.append((str(d), name, net, s, rg[s]["rung"], c * PPC, PPC, L3_SHA))
+    rd = rungs(bank)
+    for net in (OLD, BASE):   # the old-pace reading (report): VA50 and VA67 on chunks 0-7 of the deciding rungs
+        for s in SIMS:
+            for c in range(8):
+                name = cell(rd[s]["rung"], net, s, c)
+                d = done_in(run, bank, net, name)
+                if d is not None and str(d) not in seen:
+                    seen.add(str(d))
+                    out.append((str(d), name, net, s, rd[s]["rung"], c * PPC, PPC, L2_SHA if net == OLD else L3_SHA))
+    if not (run / "rungs.json").is_file():
+        return out
+    ch = chosen(run)
+    for g in DECIDE:
+        for net in [f"{ln}{g}" for ln in LINES] + [BASE]:
+            for s in SIMS:
+                for c in (ALL_CHUNKS if net == BASE else BLOCKS[g]):
+                    name = cell(ch[s], net, s, c)
+                    d = done_in(run, bank, net, name)
+                    if d is not None and str(d) not in seen:
+                        seen.add(str(d))
+                        out.append((str(d), name, net, s, ch[s], c * PPC, PPC, L3_SHA))
+    return out
+
+
+# ---- the estimator, words, rule ---------------------------------------------------------------------------------------
+def pooled(per: list[dict | None]) -> dict | None:
+    if any(d is None for d in per):
+        return None
+    ds = [d["diff"] for d in per]   # type: ignore[index]
+    n = len(ds)
+    se = math.sqrt(sum(d["se"] ** 2 for d in per)) / n   # type: ignore[index]
+    m = sum(ds) / n
+    sd = math.sqrt(sum((x - m) ** 2 for x in ds) / (n - 1)) if n > 1 else 0.0
+    return {"diff": m, "lo": m - 1.96 * se, "hi": m + 1.96 * se, "se": se, "how": f"mean of {n} paired blocks",
+            "per_gen": ds, "per_gen_se": [d["se"] for d in per], "between_sd": sd, "between_se": sd / math.sqrt(n)}   # type: ignore[index]
+
+
+def line_net(line: str, g: int) -> str:
+    return BASE if line == BASE else f"{line}{g}"
+
+
+def contrast(run: Path, bank: Path, new: str, old: str, s: int, rung: str, half: range | None = None) -> tuple[dict | None, list[dict | None], dict]:
+    """new / old are lines (VA, VE, VW) or BASE. Per block g: d_g on block g's pairs (or their intersection with a half)."""
+    per, pools = [], {new: {}, old: {}}
+    for g in DECIDE:
+        pairs = chunk_pairs(BLOCKS[g]) if half is None else chunk_pairs(BLOCKS[g]) & set(half)
+        cs = {}
+        for ln in (new, old):
+            x = net_cells(run, bank, line_net(ln, g), rung, s, BLOCKS[g])
+            cs[ln] = None if x is None or not pairs <= set(x["pair_x"]) else restrict(x, pairs)
+            if cs[ln] is not None:
+                pools[ln].update(cs[ln]["pair_x"])
+        per.append(None if cs[new] is None or cs[old] is None else ar.diff(cs[new], cs[old]))
+    return pooled(per), per, {ln: (_summ(p) if p else None) for ln, p in pools.items()}
+
+
+def arm_word(d: dict[int, dict | None], md: dict | None) -> str:
+    """d: the pooled contrast per depth; md: the mean of the two depths (mean_contrast, paired across depths)."""
+    if any(d.get(s) is None for s in SIMS) or md is None:
+        return "UNREAD"
+    if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]
+        return "HELPS"
+    if md["diff"] > ADOPT_MEAN_MIN and not any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]
+        return "ADOPT"
+    if any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]
+        return "HARM"
+    return "NOT RESOLVED"
+
+
+def main_word(d: dict[int, dict | None]) -> str:
+    if any(d.get(s) is None for s in SIMS):
+        return "UNREAD"
+    if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]
+        return "CONTINUED IMPROVEMENT"
+    if all(d[s]["hi"] < PLATEAU_UB for s in SIMS):   # type: ignore[index]
+        return "PLATEAU"
+    return "NOT RESOLVED"
+
+
+def mean_of_depths(d: dict[int, dict | None]) -> dict | None:
+    """From the two depths' estimates alone, depths independent: used only by the `words` / `table` probes, which have no
+    cells (ADOPT reads only the point, which is the same either way)."""
+    if any(d.get(s) is None for s in SIMS):
+        return None
+    m = sum(d[s]["diff"] for s in SIMS) / 2   # type: ignore[index]
+    se = math.sqrt(sum(d[s]["se"] ** 2 for s in SIMS)) / 2   # type: ignore[index]
+    return {"diff": m, "lo": m - 1.96 * se, "hi": m + 1.96 * se, "se": se}
+
+
+def mean_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str]) -> dict | None:
+    """The mean of the two depths, paired across depths: per block g, anchor_rule.lincomb over the four cells (X and Y at
+    100 and 256 sims, all on block g's pairs), pooled over the four blocks like D."""
+    per = []
+    for g in DECIDE:
+        pairs = chunk_pairs(BLOCKS[g])
+        terms = []
+        for s in SIMS:
+            for ln, w in ((new, 0.5), (old, -0.5)):
+                x = net_cells(run, bank, line_net(ln, g), rg[s], s, BLOCKS[g])
+                if x is None or not pairs <= set(x["pair_x"]):
+                    return None
+                terms.append((w, restrict(x, pairs)))
+        per.append(ar.lincomb(terms))
+    return pooled(per)
+
+
+def heterogeneity(per: list[dict | None]) -> str:
+    est = [d for d in per if d is not None and d["se"] > 0]
+    if len(est) < 2:
+        return "heterogeneity: fewer than two readable blocks"
+    w = [1 / d["se"] ** 2 for d in est]
+    mean = sum(wi * d["diff"] for wi, d in zip(w, est)) / sum(w)
+    q = sum(wi * (d["diff"] - mean) ** 2 for wi, d in zip(w, est))
+    return f"heterogeneity across the {len(est)} generation blocks: Cochran Q {q:.2f} on {len(est) - 1} df, p {vn.l2._chi2_sf(q, len(est) - 1):.3f}"
+
+
+def score_txt(s: dict | None) -> str:
+    return "no cells" if s is None else f"{s['score']:.3f} over {len(s['pair_x'])} pairs"
+
+
+def per_gpu_h(d: dict | None, hours: float) -> str:
+    return "unread" if d is None else f"{d['diff']:+.1f} Elo / {hours:.2f} GPU-h = {d['diff'] / hours:+.1f} Elo / GPU-h"
+
+
+def fmt(d: dict | None) -> str:
+    return "unread" if d is None else f"{d['diff']:+.1f} [{d['lo']:+.1f}, {d['hi']:+.1f}] (SE {d['se']:.1f})"
+
+
+def read_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str]) -> tuple[dict[int, dict | None], list[str]]:
+    out, lines = {}, []
+    full = chunk_pairs(ALL_CHUNKS)
+    for s in SIMS:
+        p, per, pools = contrast(run, bank, new, old, s, rg[s])
+        bands = {ln: in_band(pools[ln], full) for ln in (new, old)}
+        ok = p is not None and all(bands.values())
+        out[s] = p if ok else None
+        sc = ", ".join(f"{ln if ln == BASE else ln + ' 76-79'} {score_txt(pools[ln])}" for ln in (new, old))
+        lines.append(f"  {s} sims vs {rg[s]}: {sc}" + ("" if ok else " -> UNREAD (a line out of [0.25, 0.75], pairs missing, or a block saturated)"))
+        if p is not None:
+            lines.append(f"    {new} - {old}: {fmt(p)}; per generation " + ", ".join(f"{g}: {x:+.1f}" for g, x in zip(DECIDE, p["per_gen"]))
+                         + f"; between-generation SD {p['between_sd']:.1f} (SD / 2 = {p['between_se']:.1f} against the pooled SE {p['se']:.1f}); "
+                         + heterogeneity(per))
+    return out, lines
+
+
+def decide(run: Path, bank: Path) -> tuple[dict, list[str]]:
+    rg = chosen(run)
+    lines, js = [], {"rungs": {str(s): rg[s] for s in SIMS}, "arms": {}, "estimator": "mean over generations 76-79 of the "
+                     "per-block paired difference; SE = sqrt(sum SE_g^2) / 4; mean of depths per block paired across depths "
+                     "(lincomb of four cells), pooled the same way"}
+    cand = []
+    for arm in ARMS:
+        d, ls = read_contrast(run, bank, arm, "VA", rg)
+        md = mean_contrast(run, bank, arm, "VA", rg) if all(d[s] is not None for s in SIMS) else None
+        w = arm_word(d, md)
+        lines += [f"{arm} - VA (generations 76-79 pooled):"] + ls + [f"  mean of the two depths: {fmt(md)}", f"  arm {arm} word: {w}"]
+        js["arms"][arm] = {"word": w, "diffs": {str(s): d[s] for s in SIMS}, "mean_of_depths": md}
+        if w in ("HELPS", "ADOPT"):
+            cand.append((md["diff"], arm))   # type: ignore[index]
+    d, ls = read_contrast(run, bank, "VA", BASE, rg)
+    mw = main_word(d)
+    lines += ["main line VA(76-79 pooled) - VA67:"] + ls + [f"  main-line word: {mw}"]
+    js["main_line"] = {"word": mw, "diffs": {str(s): d[s] for s in SIMS}}
+    if cand:
+        best = max(cand)[1]
+        js["main_line_next"] = f"{best}{LAST}"
+        nxt = (f"the main line continues from {best}{LAST} with {best}'s setting"
+               + (f"; {[a for _, a in cand if a != best][0]} is re-tested on top of it later (not assumed additive)" if len(cand) > 1 else ""))
+    else:
+        js["main_line_next"] = f"VA{LAST}"
+        nxt = f"the main line continues from VA{LAST} unchanged; neither lever is adopted (no re-run in this form)"
+    lines.append(f"  consequence (registered): {nxt}")
+    js["consequence"] = nxt
+    return js, lines
+
+
+# ---- cost (reported; power is simulated by power_sim.py beside the record) ----------------------------------------
+def cost_lines() -> list[str]:
+    cells = len(DECIDE) * len(LINES) * 4
+    per = CELL_MIN[100] + CELL_MIN[256]
+    base = 36 * GEN_MIN + len(PILOT_CHUNKS) * len(LINES) * per + cells * per
+    return [f"generations: 36 x {GEN_MIN} min = {36 * GEN_MIN / 60:.1f} h",
+            f"pilot: {len(PILOT_CHUNKS) * len(LINES)} chunk-pairs x {per:.2f} min = {len(PILOT_CHUNKS) * len(LINES) * per:.0f} min",
+            f"deciding cells: {cells} chunk-pairs x {per:.2f} min = {cells * per / 60:.2f} h",
+            f"VA67 on a fallback rung: 16 chunks x {CELL_MIN[100]:.2f} (100) / {CELL_MIN[256]:.2f} (256) min = "
+            f"{16 * CELL_MIN[100]:.0f} / {16 * CELL_MIN[256]:.0f} min (0 on a deciding rung: the depth run's cells)",
+            f"total, the sum of the above: {(base + 16 * CELL_MIN[256]) / 60:.2f} h expected (fallback at 256 sims only); "
+            f"{base / 60:.2f} h with both depths on the deciding rungs, {(base + 16 * per) / 60:.2f} h with both on fallbacks"]
+
+
+# ---- snapshot noise (reported; how TAU_REG was derived) ---------------------------------------------------------------
+SNAP_SETS = {"VA40": range(8), "VA45": range(4), "VA50": range(8), "VA55": range(4), "VA60": range(16), "VA63": range(16), "VA67": range(16)}
+SNAP_DIRS = ("run_VAext3", "run_VAnext", "run_DEQ", "run_VFEnext")
+
+
+def snapshot(bank: Path) -> list[str]:
+    """VA's sealed readings on the deciding rungs (largest chunk set within rows 0-1599 per generation) against a weighted
+    linear trend in the generation: residual chi-square, and the between-net variance by DerSimonian-Laird and by moments."""
+    out = []
+    for s, rung in ((100, "e1750"), (256, "e2050")):
+        for lo in (40, 50):
+            pts = []
+            for net, ch in SNAP_SETS.items():
+                if int(net[2:]) < lo:
+                    continue
+                x = vn.cells_of([bank / d / "cells" for d in SNAP_DIRS], net, rung, s, ch)
+                if x is None or len(x["pair_x"]) != len(ch) * PPC:
+                    out.append(f"  {s} sims: {net} cells missing")
+                    continue
+                pts.append((int(net[2:]), x["elo"], x["se_elo"]))
+            if len(pts) < 3:
+                continue
+            w = [1 / e ** 2 for *_, e in pts]
+            sw = sum(w)
+            mx = sum(wi * g for wi, (g, _, _) in zip(w, pts)) / sw
+            my = sum(wi * e for wi, (_, e, _) in zip(w, pts)) / sw
+            b = sum(wi * (g - mx) * (e - my) for wi, (g, e, _) in zip(w, pts)) / sum(wi * (g - mx) ** 2 for wi, (g, _, _) in zip(w, pts))
+            res = [(g, e - (my + b * (g - mx)), se) for g, e, se in pts]
+            q = sum((r / se) ** 2 for _, r, se in res)
+            df = len(pts) - 2
+            c = sw - sum(wi * wi for wi in w) / sw
+            tau_dl = math.sqrt(max(0.0, (q - df) / c))
+            mom = sum(r * r for _, r, _ in res) / df - sum(se * se for *_, se in res) / len(pts)
+            out.append(f"  {s} sims vs {rung}, VA{lo}-VA67: trend {b:+.2f} Elo / generation; residuals "
+                       + ", ".join(f"VA{g} {r:+.1f} (SE {se:.1f})" for g, r, se in res)
+                       + f"; Q {q:.2f} on {df} df; tau DerSimonian-Laird {tau_dl:.1f}, moments {math.sqrt(max(mom, 0.0)):.1f}")
+    return out
+
+
+# ---- reported readings -----------------------------------------------------------------------------------------------
+def _timeline_spans(bank: Path, line: str, first: int, last: int) -> dict[int, dict[str, float]]:
+    """Per generation from the loop's timeline: the successful collect + train attempt's minutes and its start -> 'done:'
+    span (gate waits inside the launcher precede 'start' and are not in either)."""
+    p = bank / f"run_{line}" / "timeline.txt"
+    out: dict[int, dict[str, float]] = {}
+    if not p.is_file():
+        return out
+    st: dict[int, dict] = {}
+    for ln in p.read_text().splitlines():
+        m = re.match(r"(\S+) gen (\d+) (collect\+train start|collect\+train end rc=(\d+)|done:)", ln, re.ASCII)
+        if not m:
+            continue
+        g, t = int(m.group(2)), dt.datetime.fromisoformat(m.group(1))
+        if not first <= g <= last or g in out:
+            continue
+        x = st.setdefault(g, {})
+        if m.group(3) == "collect+train start":
+            x["start"] = t
+        elif m.group(4) is not None and "start" in x and m.group(4) == "0":
+            x["ct"] = (t - x["start"]).total_seconds() / 60
+        elif m.group(3) == "done:" and "ct" in x:
+            out[g] = {"ct": x["ct"], "whole": (t - x["start"]).total_seconds() / 60}
+    return out
+
+
+def arms_log_hours(bank: Path) -> list[str]:
+    p = bank / "arms.log"
+    if not p.is_file():
+        return ["  GPU hours: no arms.log"]
+    t0 = t1 = None
+    gen_m = cell_m = 0.0
+    open_: dict[str, dt.datetime] = {}
+    for ln in p.read_text().splitlines():
+        m = re.match(r"(\S+) VI: (.*)$", ln)
+        if not m:
+            continue
+        t, msg = dt.datetime.fromisoformat(m.group(1)), m.group(2)
+        t0 = t0 or t
+        t1 = t
+        if (k := re.match(r"(VA|VE|VW) to generation (\d+): start", msg)):
+            open_["g" + k.group(1) + k.group(2)] = t
+        elif (k := re.match(r"(VA|VE|VW) to generation (\d+): rc=0", msg)) and ("g" + k.group(1) + k.group(2)) in open_:
+            gen_m += (t - open_.pop("g" + k.group(1) + k.group(2))).total_seconds() / 60
+        elif (k := re.match(r"cell (\S+) start", msg)):
+            open_["c" + k.group(1)] = t
+        elif (k := re.match(r"cell (\S+) done", msg)) and ("c" + k.group(1)) in open_:
+            cell_m += (t - open_.pop("c" + k.group(1))).total_seconds() / 60
+    if t0 is None or t1 is None:
+        return ["  GPU hours: no VI lines in arms.log"]
+    return [f"  wall from the first to the last VI line: {(t1 - t0).total_seconds() / 3600:.2f} h (every launch, retry and gate wait included); "
+            f"generation launches (successful) {gen_m / 60:.2f} h; cells {cell_m / 60:.2f} h (each start -> done)"]
+
+
+def pace(run: Path, bank: Path, main: dict[int, dict | None], rg: dict[int, str]) -> list[str]:
+    """Elo per GPU-hour of the stripped main line (VA(76-79) - VA67 over 10.5 generations of VA 68-79's measured minutes)
+    against the old pace (VA67 - VA50 on pairs [0, 800) of the deciding rungs, over VA 51-67's minutes with matches)."""
+    new, old = _timeline_spans(bank, "VA", FIRST, LAST), _timeline_spans(bank, "VA", 51, BASE_GEN)
+    out = []
+    if len(new) != LAST - FIRST + 1:
+        return ["  pace: VA 68-79 timeline incomplete"]
+    nw = sum(v["whole"] for v in new.values()) / len(new)
+    nct = sum(v["ct"] for v in new.values()) / len(new)
+    out.append(f"  VA 68-79 per generation: collect + train {nct:.2f} min, start -> done {nw:.2f} min (no loop matches; the gate wait before "
+               "'start' is in neither span, for either period)")
+    ow = sum(v["whole"] for v in old.values()) / max(1, len(old))
+    oct_ = sum(v["ct"] for v in old.values()) / max(1, len(old))
+    out.append(f"  VA 51-67 per generation ({len(old)} read): collect + train {oct_:.2f} min, start -> done {ow:.2f} min (with loop matches)")
+    rd = vn.rungs(bank)
+    for s in SIMS:
+        d = main.get(s)
+        nh = 10.5 * nw / 60
+        a = net_cells(run, bank, OLD, rd[s]["rung"], s, range(8))
+        b = net_cells(run, bank, BASE, rd[s]["rung"], s, range(8))
+        od = ar.diff(b, a) if a and b and set(a["pair_x"]) == set(b["pair_x"]) == chunk_pairs(range(8)) else None
+        oh = (BASE_GEN - 50) * ow / 60
+        out.append(f"  {s} sims: new {per_gpu_h(d, nh)} (vs {rg[s]}); old VA67 - VA50 {per_gpu_h(od, oh)} "
+                   f"(vs {rd[s]['rung']}, pairs [0, 800)); different rungs, generation spans and nights: reported only")
+    return out
+
+
+def report(run: Path, bank: Path, pin: str) -> list[str]:
+    rg = chosen(run)
+    lines = ["REPORTED ONLY (decides nothing):"]
+    for new, old in (("VE", "VA"), ("VW", "VA"), ("VE", "VW"), ("VA", BASE)):
+        for s in SIMS:
+            for lab, half in HALVES:
+                p, _, _ = contrast(run, bank, new, old, s, rg[s], half)
+                lines.append(f"  {new} - {old} @ {s} vs {rg[s]}, {lab} (200 pairs per block): {fmt(p)}")
+    main = {s: contrast(run, bank, "VA", BASE, s, rg[s])[0] for s in SIMS}
+    for s in SIMS:
+        p, _, _ = contrast(run, bank, "VE", "VW", s, rg[s])
+        lines.append(f"  VE - VW @ {s} (both halves, reported only): {fmt(p)}")
+    lines += pace(run, bank, main, rg)
+    lines += arms_log_hours(bank)
+    lines.append("  collect rate (simulations / s; band [28 k, 40 k], reported only):")
+    for ln in LINES:
+        lines += rate_lines(bank, ln, FIRST, LAST)
+    lines.append("  per generation (validity lines):")
+    for ln in LINES:
+        lines += ["    " + x for x in valid(bank, ln, LAST, pin)[1]]
+    return lines
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        raise SystemExit(__doc__)
+    cmd, rest = argv[0], argv[1:]
+    tsv = lambda rs: sys.stdout.write("".join("\t".join(str(v) for v in r) + "\n" for r in rs))  # noqa: E731
+    if cmd == "start":
+        rc, line = start(Path(rest[0]), Path(rest[1]))
+        print(line)
+        return rc
+    if cmd == "need-gib":
+        print(need_gib(Path(rest[0]), Path(rest[1])))
+    elif cmd == "sealed":
+        return 0 if sealed(Path(rest[2]), rest[0], int(rest[1])) else 1
+    elif cmd == "valid":
+        ok, out = valid(Path(rest[2]), rest[0], int(rest[1]), rest[3])
+        print("\n".join(out))
+        return 0 if ok else 1
+    elif cmd == "collect-rate":
+        print("\n".join(rate_lines(Path(rest[3]), rest[0], int(rest[1]), int(rest[2]))).strip())
+    elif cmd == "plan-pilot":
+        tsv(plan_pilot(Path(rest[1])))
+    elif cmd == "rung-select":
+        rc, line = rung_select(Path(rest[0]), Path(rest[1]))
+        print(line)
+        return rc
+    elif cmd == "plan":
+        tsv(plan(Path(rest[0]), Path(rest[1])))
+    elif cmd == "reads":
+        tsv(reads(Path(rest[0]), Path(rest[1])))
+    elif cmd == "rule":
+        js, lines = decide(Path(rest[0]), Path(rest[1]))
+        (Path(rest[0]) / "rule.json").write_text(json.dumps(js, indent=1, default=str))
+        print("\n".join(lines + [f"  VI rule (mechanical): VE {js['arms']['VE']['word']}; VW {js['arms']['VW']['word']}; "
+                                 f"main line {js['main_line']['word']}; next main-line net {js['main_line_next']}"]))
+    elif cmd == "report":
+        print("\n".join(report(Path(rest[0]), Path(rest[1]), rest[2])))
+    elif cmd == "words":
+        b1, u1, b2, u2 = map(float, rest)
+        d = {100: {"lo": b1, "hi": u1, "diff": (b1 + u1) / 2, "se": (u1 - b1) / 3.92},
+             256: {"lo": b2, "hi": u2, "diff": (b2 + u2) / 2, "se": (u2 - b2) / 3.92}}
+        print(arm_word(d, mean_of_depths(d)))
+    elif cmd == "main-words":
+        b1, u1, b2, u2 = map(float, rest)
+        print(main_word({100: {"lo": b1, "hi": u1}, 256: {"lo": b2, "hi": u2}}))
+    elif cmd == "table":
+        print("| arm - VA at 100 [LB95, UB95] | at 256 [LB95, UB95] | mean of depths (point) | word |\n|---|---|---|---|")
+        for b in ((3, 37, 2, 36), (-5, 29, 1, 35), (-0.5, 33, -0.5, 34), (-12, 22, -10, 24), (-12, 24, -17, 18), (-14, 20, -17, 18),
+                  (-20, 14, 3, 37), (-30, 4, -12, 22), (-40, -6, -5, 29), (-25, 9, -28, 6), (5, 39, -20, 14), (20, 54, -36, -2)):
+            d = {100: {"lo": b[0], "hi": b[1], "diff": (b[0] + b[1]) / 2, "se": (b[1] - b[0]) / 3.92},
+                 256: {"lo": b[2], "hi": b[3], "diff": (b[2] + b[3]) / 2, "se": (b[3] - b[2]) / 3.92}}
+            md = mean_of_depths(d)
+            print(f"| [{b[0]:+g}, {b[1]:+g}] | [{b[2]:+g}, {b[3]:+g}] | {md['diff']:+.2f} | {arm_word(d, md)} |")   # type: ignore[index]
+    elif cmd == "cost":
+        print("\n".join(cost_lines()))
+    elif cmd == "snapshot":
+        print("\n".join(snapshot(Path(rest[0]))))
+    else:
+        raise SystemExit(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

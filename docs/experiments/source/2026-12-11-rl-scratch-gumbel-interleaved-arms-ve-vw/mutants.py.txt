@@ -1,0 +1,118 @@
+"""Mutation check of va_vi_rule.py: each mutant is one textual change; it is CAUGHT if any probe's output differs from
+the original's (rule-level probes), or if its driver scenario no longer gives the expected exit code (validity mutants)."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+S = Path("<SCRATCH>")
+PY = "<PY310>"
+SRC = (S / "final" / "va_vi_rule.py").read_text()
+DEPS = [S / "ref" / f for f in ("va_next_rule.py", "deq_rule.py", "ladder2_rule.py", "anchor_rule.py")]
+BANKS = ["happy", "helps", "null", "unread", "strong100"]
+
+RULE_MUTANTS = {
+    "HELPS at either depth": ('    if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "HELPS"',
+                              '    if any(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "HELPS"'),
+    "HELPS at LB95 > -1 (reviewer's)": ('    if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "HELPS"',
+                                        '    if all(d[s]["lo"] > -1 for s in SIMS):   # type: ignore[index]\n        return "HELPS"'),
+    "ADOPT without the neither-UB95-below-0 clause": (' and not any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "ADOPT"',
+                                                      ':   # type: ignore[index]\n        return "ADOPT"'),
+    "ADOPT threshold +5 -> 0": ("ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0", "ADOPT_MEAN_MIN, PLATEAU_UB = 0.0, 20.0"),
+    "ADOPT threshold +5 -> +10": ("ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0", "ADOPT_MEAN_MIN, PLATEAU_UB = 10.0, 20.0"),
+    "ADOPT >= instead of >": ('    if md["diff"] > ADOPT_MEAN_MIN and', '    if md["diff"] >= ADOPT_MEAN_MIN and'),
+    "ADOPT mean from the 100-sim estimate only (reviewer's)": ('    if md["diff"] > ADOPT_MEAN_MIN and', '    if d[100]["diff"] > ADOPT_MEAN_MIN and'),
+    "ADOPT mean from the 256-sim estimate only": ('    if md["diff"] > ADOPT_MEAN_MIN and', '    if d[256]["diff"] > ADOPT_MEAN_MIN and'),
+    "HARM only at both depths": ('    if any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "HARM"',
+                                 '    if all(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "HARM"'),
+    "HARM at UB95 < -5": ('    if any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "HARM"',
+                          '    if any(d[s]["hi"] < -5 for s in SIMS):   # type: ignore[index]\n        return "HARM"'),
+    "PLATEAU bound +20 -> +10": ("ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0", "ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 10.0"),
+    "PLATEAU bound +20 -> +30": ("ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0", "ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 30.0"),
+    "PLATEAU at either depth": ('    if all(d[s]["hi"] < PLATEAU_UB for s in SIMS):', '    if any(d[s]["hi"] < PLATEAU_UB for s in SIMS):'),
+    "CONTINUED IMPROVEMENT at either depth": ('    if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "CONTINUED',
+                                              '    if any(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "CONTINUED'),
+    "mean of depths weights 0.5 -> 1": ("            for ln, w in ((new, 0.5), (old, -0.5)):", "            for ln, w in ((new, 1.0), (old, -1.0)):"),
+    "mean of depths unpaired (from the depth estimates)": ('        md = mean_contrast(run, bank, arm, "VA", rg) if all(d[s] is not None for s in SIMS) else None',
+                                                            '        md = mean_of_depths(d)'),
+    "pooled SE / sqrt(n) instead of / n": ('    se = math.sqrt(sum(d["se"] ** 2 for d in per)) / n', '    se = math.sqrt(sum(d["se"] ** 2 for d in per)) / math.sqrt(n)'),
+    "pilot threshold 0.68 -> 0.78": ("PILOT_GEN, PILOT_CHUNKS, PILOT_MAX = 79, (16, 17), 0.68", "PILOT_GEN, PILOT_CHUNKS, PILOT_MAX = 79, (16, 17), 0.78"),
+    "band check dropped": ("        ok = p is not None and all(bands.values())", "        ok = p is not None"),
+    "blocks not stratified (76 = chunks 0-3)": ("BLOCKS = {76: (0, 1, 8, 9), 77: (2, 3, 10, 11), 78: (4, 5, 12, 13), 79: (6, 7, 14, 15)}",
+                                                "BLOCKS = {76: (0, 1, 2, 3), 77: (4, 5, 6, 7), 78: (8, 9, 10, 11), 79: (12, 13, 14, 15)}"),
+    "guard admits VS": ('NET_RE = re.compile(r"(VA|VE|VW)([0-9]+)", re.ASCII)', 'NET_RE = re.compile(r"(VA|VE|VW|VS)([0-9]+)", re.ASCII)'),
+    "both qualify -> the smaller estimate": ("        best = max(cand)[1]", "        best = min(cand)[1]"),
+}
+VALID_MUTANTS = {
+    "VE settings / record checks dropped": (('        ck.update({\n            f"settings weight_average (\'ema\', 0.0, {VE_DECAY})"',
+                                             '        ck.update({} if True else {\n            f"settings weight_average (\'ema\', 0.0, {VE_DECAY})"'), "v_VE_68_decay998", "VE:68:decay998"),
+    "VW realised sampling check dropped": (('            f"realised: sampling with_replacement, {VW_UPDATES} updates, {VW_UPDATES} x {BATCH} rows drawn":\n                sm.get("sampling")',
+                                            '            f"realised: sampling with_replacement, {VW_UPDATES} updates, {VW_UPDATES} x {BATCH} rows drawn":\n                True or sm.get("sampling")'), "v_VW_68_drawn", "VW:68:drawn"),
+    "VE carry check dropped": (('            ck[f"carried from VE{g - 1}\'s sealed state (input and record sha), total_updates == VE{g - 1}\'s + updates"] = (\n',
+                                '            ck[f"carried from VE{g - 1}\'s sealed state (input and record sha), total_updates == VE{g - 1}\'s + updates"] = True or (\n'), "v_VE_71_nocarry", "VE:71:nocarry"),
+    "cross-check with VA's same generation dropped": (('            tdiff == ARM_TRAIN_KEYS[line] and cdiff == [])', '            True)'), "v_VA_72_settingsleak", "VA:72:settingsleak"),
+}
+PROBES = [["table"], ["words", "1", "30", "-5", "20"], ["words", "-1", "30", "5", "20"], ["words", "-15", "20", "-12", "21"],
+          ["words", "-30", "-1", "5", "40"],
+          # the reviewer's two probes (round 1), adapted to the round-2 ADOPT rule, and the new ADOPT / PLATEAU edges
+          ["words", "-0.5", "33", "-0.5", "34"], ["words", "-14", "20", "-17", "18"], ["words", "-12", "24", "-17", "18"],
+          ["words", "-20", "14", "3", "37"], ["words", "20", "54", "-36", "-2"], ["words", "-15", "25", "-15", "25"],
+          ["words", "-13", "21", "-11", "23"], ["words", "-16", "26", "-14", "24"], ["words", "-28", "16", "-27", "17"],
+          ["main-words", "1", "30", "-5", "8"], ["main-words", "-10", "9", "-12", "15"], ["main-words", "-5", "19", "-6", "19.5"],
+          ["main-words", "-5", "21", "-6", "19"], ["main-words", "-25", "19.9", "-30", "19.9"], ["main-words", "1", "19", "-1", "18"],
+          ["main-words", "-5", "29", "-6", "29"]]
+
+
+def probe(d: Path) -> list[str]:
+    outs = []
+    for p in PROBES:
+        outs.append(subprocess.run([PY, "-I", str(d / "va_vi_rule.py"), *p], capture_output=True, text=True).stdout)
+    for net in ("VS12", "VS70", "VA\uff16\uff17", "VA67x", "va67", "VA66", "VE67", "VA80", "VE79", "VA50", "VA67", "VW68"):
+        outs.append(net + " " + str(subprocess.run([PY, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import va_vi_rule as r; r.cell('e1750', sys.argv[2], 100, 0)",
+                                                    str(d), net], capture_output=True, text=True).returncode))
+    for b in BANKS:
+        bank = S / "dry" / b
+        for cmd in (["rung-select"], ["rule"], ["plan"]):
+            outs.append(subprocess.run([PY, "-I", str(d / "va_vi_rule.py"), *cmd, str(bank / "run_VInext"), str(bank)],
+                                       capture_output=True, text=True).stdout)
+    return outs
+
+
+def main() -> int:
+    tmp = S / "mut"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
+    for f in DEPS:
+        shutil.copy(f, tmp / f.name)
+    saved = {b: (S / "dry" / b / "run_VInext" / "rule.json").read_bytes() for b in BANKS}
+    (tmp / "va_vi_rule.py").write_text(SRC)
+    golden = probe(tmp)
+    print("guard probes on the registered file (exit 1 = refused, 0 = allowed):", " ".join(x for x in golden if len(x) < 12 and x.count(" ") == 1))
+    allc = True
+    for name, (a, b) in RULE_MUTANTS.items():
+        assert SRC.count(a) == 1, f"mutant anchor not unique: {name}"
+        (tmp / "va_vi_rule.py").write_text(SRC.replace(a, b))
+        got = probe(tmp)
+        caught = got != golden
+        allc &= caught
+        print(f"{'CAUGHT ' if caught else 'MISSED '} rule mutant: {name}")
+    for b in BANKS:
+        (S / "dry" / b / "run_VInext" / "rule.json").write_bytes(saved[b])
+    for name, ((a, b), scen, fault) in VALID_MUTANTS.items():
+        assert SRC.count(a) == 1, f"mutant anchor not unique: {name}"
+        (tmp / "va_vi_rule.py").write_text(SRC.replace(a, b))
+        n = "mut_" + scen
+        shutil.rmtree(S / "dry" / n, ignore_errors=True)
+        rc = subprocess.run([str(S / "stubtools" / "dry.sh"), n, f"XF_FAULT={fault}"], env={"RULE_SRC": str(tmp / "va_vi_rule.py"), "PATH": "/usr/bin:/bin", "HOME": "<HOME>"},
+                            capture_output=True, text=True).returncode
+        caught = rc != 13
+        allc &= caught
+        print(f"{'CAUGHT ' if caught else 'MISSED '} validity mutant: {name} (scenario {fault}: exit {rc}, the original exits 13)")
+    print("ALL CAUGHT" if allc else "SOME MISSED")
+    return 0 if allc else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

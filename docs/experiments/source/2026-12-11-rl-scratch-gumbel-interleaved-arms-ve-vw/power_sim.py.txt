@@ -1,0 +1,105 @@
+"""Power of the VI rule, simulated as the rule computes it (record 2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw).
+
+Usage: power_sim.py RULEDIR [N]   (RULEDIR holds va_vi_rule.py and the files it imports; N simulations per row)
+
+The words come from va_vi_rule.arm_word / main_word themselves, fed the dicts the rule builds. Per depth s the pooled
+estimate is D_s = truth + snapshot part + pair part, and the rule's interval is D_s +- 1.96 SE_s with the PAIR-ONLY
+SE_s (SE_REG: 8.55 / 8.83), as the registered rule computes it from the games; snapshot noise enters the truth only.
+
+  pair part      N(0, SE_s^2), cross-depth correlation RHO (measured +0.004 on the depth run's cells: cross_depth_rho.py)
+  snapshot part  each net has a per-depth deviation N(0, tau^2), correlated KAPPA across depths (0 = independent, 1 =
+                 shared). Arm - VA pooled over four blocks: mean_g (u_Xg - u_VAg) -> variance tau^2 / 2. Main line
+                 VA(76-79) - VA67: mean_g u_VAg - u_VA67 -> variance tau^2 / 4 + tau^2 = 1.25 tau^2 (VA67 is one snapshot).
+  mean of depths (D_100 + D_256) / 2; ADOPT reads only its point.
+"""
+from __future__ import annotations
+
+import math
+import random
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
+import va_vi_rule as r  # noqa: E402
+
+N = int(sys.argv[2]) if len(sys.argv) > 2 else 200_000
+SE = r.SE_REG
+TAU = r.TAU_REG
+RHO_MEASURED = 0.0
+
+
+def draw2(rng: random.Random, sd: tuple[float, float], corr: float) -> tuple[float, float]:
+    z1, z2 = rng.gauss(0, 1), rng.gauss(0, 1)
+    return sd[0] * z1, sd[1] * (corr * z1 + math.sqrt(max(0.0, 1 - corr * corr)) * z2)
+
+
+def depth_dicts(dv: tuple[float, float]) -> dict[int, dict]:
+    return {s: {"diff": x, "lo": x - 1.96 * SE[s], "hi": x + 1.96 * SE[s], "se": SE[s]} for s, x in zip((100, 256), dv)}
+
+
+def sim_arm(delta: float, tau: float, kappa: float, rho: float, seed: int) -> dict[str, float]:
+    rng = random.Random(seed)
+    cnt = {"HELPS": 0, "ADOPT": 0, "HARM": 0, "NOT RESOLVED": 0, "UNREAD": 0}
+    snap = (tau / math.sqrt(2), tau / math.sqrt(2))
+    for _ in range(N):
+        p = draw2(rng, (SE[100], SE[256]), rho)
+        u = draw2(rng, snap, kappa) if tau > 0 else (0.0, 0.0)
+        d = depth_dicts((delta + u[0] + p[0], delta + u[1] + p[1]))
+        md = {"diff": (d[100]["diff"] + d[256]["diff"]) / 2}
+        cnt[r.arm_word(d, md)] += 1
+    return {k: v / N for k, v in cnt.items()}
+
+
+def sim_main(delta: tuple[float, float], tau: float, kappa: float, rho: float, seed: int) -> dict[str, float]:
+    rng = random.Random(seed)
+    cnt = {"CONTINUED IMPROVEMENT": 0, "PLATEAU": 0, "NOT RESOLVED": 0, "UNREAD": 0}
+    snap = (tau * math.sqrt(1.25), tau * math.sqrt(1.25))
+    for _ in range(N):
+        p = draw2(rng, (SE[100], SE[256]), rho)
+        u = draw2(rng, snap, kappa) if tau > 0 else (0.0, 0.0)
+        cnt[r.main_word(depth_dicts((delta[0] + u[0] + p[0], delta[1] + u[1] + p[1])))] += 1
+    return {k: v / N for k, v in cnt.items()}
+
+
+def phi(x: float) -> float:
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def main() -> None:
+    print(f"# VI power, simulated ({N:,} draws per row; Monte-Carlo SE of a probability <= {0.5 / math.sqrt(N):.4f})")
+    print(f"# rule: ADOPT_MEAN_MIN {r.ADOPT_MEAN_MIN:+.0f}, PLATEAU_UB {r.PLATEAU_UB:+.0f}; pair-only SE {SE[100]} / {SE[256]}; tau {TAU}")
+    configs = [("A pair sampling only (the nets fixed), rho 0", 0.0, 0.0, 0.0),
+               ("B tau 10, snapshot noise SHARED across depths (kappa 1), rho 0", TAU, 1.0, 0.0),
+               ("C tau 10, snapshot noise independent across depths (kappa 0), rho 0", TAU, 0.0, 0.0),
+               ("D sensitivity: pair sampling only, cross-depth pair correlation rho 0.3", 0.0, 0.0, 0.3)]
+    print("\n## Arm - VA (true difference equal at both depths)\n")
+    print("| true | config | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |")
+    print("|---|---|---|---|---|---|---|")
+    seed = 20261211
+    for delta in (-20, -10, -5, 0, 5, 10, 15, 20, 25, 30):
+        for lab, tau, kappa, rho in configs:
+            seed += 1
+            p = sim_arm(delta, tau, kappa, rho, seed)
+            print(f"| {delta:+d} | {lab[0]} | {p['HELPS']:.3f} | {p['ADOPT']:.3f} | {p['HELPS'] + p['ADOPT']:.3f} | {p['HARM']:.3f} | "
+                  f"{p['NOT RESOLVED']:.3f} |")
+    print("\n" + "\n".join(f"config {lab}" for lab, *_ in configs))
+    print("\n## Main line VA(76-79) - VA67\n")
+    print("| true (100 / 256) | config | P(CONTINUED IMPROVEMENT) | P(PLATEAU) | P(NOT RESOLVED) |")
+    print("|---|---|---|---|---|")
+    for delta in ((0, 0), (10, 10), (20, 20), (30, 30), (14, 47)):
+        for lab, tau, kappa, rho in configs[:3]:
+            seed += 1
+            p = sim_main(delta, tau, kappa, rho, seed)
+            print(f"| {delta[0]:+d} / {delta[1]:+d} | {lab[0]} | {p['CONTINUED IMPROVEMENT']:.3f} | {p['PLATEAU']:.3f} | {p['NOT RESOLVED']:.3f} |")
+    print("\n(+14 / +47 = the VA50-67 pace, +1.34 / +4.52 Elo per generation, over the 10.5-generation lag.)")
+    print("\n## Detectable at 0.8 power, one depth (the rule's bound 1.96 x pair-only SE; the estimate's spread with snapshot noise)\n")
+    for lab, extra in (("pair sampling only", 0.0), (f"arm contrast with tau {TAU:.0f} (spread sqrt(SE^2 + tau^2 / 2))", TAU * TAU / 2),
+                       (f"main line with tau {TAU:.0f} (spread sqrt(SE^2 + 1.25 tau^2))", 1.25 * TAU * TAU)):
+        mdes = [1.96 * SE[s] + 0.8416 * math.sqrt(SE[s] ** 2 + extra) for s in (100, 256)]
+        print(f"- {lab}: {mdes[0]:.1f} at 100 sims, {mdes[1]:.1f} at 256 sims")
+    print("- check (pair only, analytic): P(lo > 0) at the 100-sim MDE = "
+          f"{phi((1.96 * SE[100] + 0.8416 * SE[100]) / SE[100] - 1.96):.3f}")
+
+
+if __name__ == "__main__":
+    main()

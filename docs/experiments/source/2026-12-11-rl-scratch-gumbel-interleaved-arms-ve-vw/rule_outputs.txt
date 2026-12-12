@@ -1,0 +1,22 @@
+$ va_vi_rule.py table
+| arm - VA at 100 [LB95, UB95] | at 256 [LB95, UB95] | mean of depths (point) | word |
+|---|---|---|---|
+| [+3, +37] | [+2, +36] | +19.50 | HELPS |
+| [-5, +29] | [+1, +35] | +15.00 | ADOPT |
+| [-0.5, +33] | [-0.5, +34] | +16.50 | ADOPT |
+| [-12, +22] | [-10, +24] | +6.00 | ADOPT |
+| [-12, +24] | [-17, +18] | +3.25 | NOT RESOLVED |
+| [-14, +20] | [-17, +18] | +1.75 | NOT RESOLVED |
+| [-20, +14] | [+3, +37] | +8.50 | ADOPT |
+| [-30, +4] | [-12, +22] | -4.00 | NOT RESOLVED |
+| [-40, -6] | [-5, +29] | -5.50 | HARM |
+| [-25, +9] | [-28, +6] | -9.50 | NOT RESOLVED |
+| [+5, +39] | [-20, +14] | +9.50 | ADOPT |
+| [+20, +54] | [-36, -2] | +9.00 | HARM |
+
+$ va_vi_rule.py cost
+generations: 36 x 9.4 min = 5.6 h
+pilot: 6 chunk-pairs x 4.74 min = 28 min
+deciding cells: 48 chunk-pairs x 4.74 min = 3.79 h
+VA67 on a fallback rung: 16 chunks x 1.94 (100) / 2.80 (256) min = 31 / 45 min (0 on a deciding rung: the depth run's cells)
+total, the sum of the above: 10.65 h expected (fallback at 256 sims only); 9.91 h with both depths on the deciding rungs, 11.17 h with both on fallbacks

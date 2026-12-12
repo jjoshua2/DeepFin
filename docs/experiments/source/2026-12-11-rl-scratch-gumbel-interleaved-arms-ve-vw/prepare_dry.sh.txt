@@ -1,0 +1,32 @@
+#!/bin/bash
+# Dry runs of the REAL prepare_run_VI.sh on a synthetic run_VA (scratch only)
+S=<SCRATCH>
+P=<CPU_PY>
+D=$S/prep; rm -rf $D; mkdir -p $D
+$P -I $S/stubtools/synth_run_va.py $D/run_VA $D/run_V $D/run_K
+export SRC=$D/run_VA V_SRC=$D/run_V K_SRC=$D/run_K PY=$P
+pr() { local want=$1 lab=$2; shift 2; "$@" > $D/last.out 2>&1; local rc=$?; echo "$lab: rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL) | $(grep -E 'REFUSED|BAD|done|OK' $D/last.out | head -2 | sed "s|$D/||g" | tr '\n' ' ' | cut -c1-220)"; }
+pr 0 "CHECK_SOURCE_ONLY VE" env CHECK_SOURCE_ONLY=1 DST=$D/run_VE bash $S/final/prepare_run_VI.sh VE
+pr 0 "build run_VE" env DST=$D/run_VE bash $S/final/prepare_run_VI.sh VE
+pr 0 "build run_VW" env DST=$D/run_VW bash $S/final/prepare_run_VI.sh VW
+pr 1 "rebuild run_VE (exists)" env DST=$D/run_VE bash $S/final/prepare_run_VI.sh VE
+pr 2 "bad line" env DST=$D/run_VX bash $S/final/prepare_run_VI.sh VX
+for L in VE VW; do
+  R=$D/run_$L/loop
+  echo "$L: gen 67 whole: $(ls $R/gen_0067/train | tr '\n' ' '); zarr in 67/65/66/64 collect: $(for g in 67 65 66 64; do [ -d $R/gen_00$g/collect/shards/shard_00000.zarr ] && echo -n "y " || echo -n "n "; done); weights kept below 67: $(find $R -path '*gen_006[0-6]*' \( -name 'model*.pt' -o -path '*snapshots*' \) | wc -l); meta files 0-66: $(find $R -name '*.meta.npz' | wc -l); omitted listed: $($P -I -c "import json,sys; print(len(json.load(open(sys.argv[1]))))" $D/run_$L/omitted_outputs.json); prepared json: $(test -f $D/run_$L/prepared_from_VA67.json && echo yes)"
+done
+# refusals on edited sources: each from its own freshly built synthetic source (its manifests record its own paths)
+mk() { mkdir -p $D/$1; $P -I $S/stubtools/synth_run_va.py $D/$1/run_VA $D/$1/run_V $D/$1/run_K > /dev/null; }
+rf() { local want=$1 lab=$2 n=$3 line=$4; pr "$want" "$lab" env SRC=$D/$n/run_VA V_SRC=$D/$n/run_V K_SRC=$D/$n/run_K DST=$D/$n/run_$line bash $S/final/prepare_run_VI.sh "$line"; }
+mk edit; echo tampered >> $D/edit/run_VA/loop/gen_0030/collect/games.jsonl
+rf 1 "source games.jsonl (gen 30) edited after sealing" edit VE
+echo "   left for inspection: $(ls -d $D/edit/run_VE.partial 2>/dev/null | sed "s|$D/||"); run_VE exists: $([ -e $D/edit/run_VE ] && echo yes || echo no)"
+mk rc; $P -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['changes'].append({'diff': {'lr': {'was': 0.001, 'now': 0.002}}}); json.dump(d, open(p, 'w'))" $D/rc/run_VA/loop/run_config.json
+rf 1 "a fourth VA settings change in run_config.json" rc VE
+mk pin; $P -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['git']['dirty']=True; json.dump(d, open(p, 'w'))" $D/pin/run_VA/loop/gen_0040/train/manifest.json
+rf 1 "a train (gen 40) not at VA's pin, clean" pin VE
+mk w; echo x >> $D/w/run_VA/loop/gen_0065/collect/shards/shard_00000.zarr/x/0
+rf 1 "VW: generation 65's row store altered after sealing (copied whole for VW)" w VW
+rf 0 "VE from the same source (65's row store is not copied for VE)" w VE
+mk g68; mkdir -p $D/g68/run_VA/loop/gen_0068/collect
+pr 1 "CHECK_SOURCE_ONLY with a generation 68 in run_VA" env CHECK_SOURCE_ONLY=1 SRC=$D/g68/run_VA V_SRC=$D/g68/run_V K_SRC=$D/g68/run_K DST=$D/g68/run_VE bash $S/final/prepare_run_VI.sh VE

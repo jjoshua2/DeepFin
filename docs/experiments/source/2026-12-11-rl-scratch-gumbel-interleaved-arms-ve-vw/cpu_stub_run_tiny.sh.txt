@@ -1,0 +1,26 @@
+#!/bin/bash
+# Tiny CPU stub of the scratch loop at pin 5bc99931f: VA's flag strings at toy scale; then VE / VW forks.
+set -u -o pipefail
+S=<SCRATCH>
+PINW=$S/pinwt; PY=<CPU_PY>
+OPENINGS=<OPENINGS>
+TB=<SYZYGY_PAIR>
+SF=<SF_BINARY>
+COLLECT="--openings-dir $OPENINGS --device cpu --threads 2 --sims 4 --topk 4 --c-visit 50 --c-scale 1.0 \
+ --full-prob 0.5 --fast-sims 2 --policy-temp 1.0 --repetition-draw in_tree_twofold --draw-rule threefold --root-noise 1.0 \
+ --root-noise-after 1.0 --temp-start 0 --temp-floor 0 --no-tree-reuse \
+ --syzygy $TB --sf-path $SF --sf-nodes 1 --eval-chunk-rows 512 --seed 2026120601"
+TRAIN_BASE="--presentations 2 --batch-size 32 --optimizer nadamw --lr 1e-3 --lr-schedule flat \
+ --warmup-steps 5 --warmup-start 0 --optimizer-state continue --init-optimizer-state fresh --grad-clip zclip \
+ --mirror-prob 0.5 --mirror-rule no_castling_rights --w-policy 1 --w-wdl 0.25 --value-outcome-weight 1 \
+ --value-search-weight 0 --train-target-temp 1.0 --kl-policy 0 --kl-wdl 0 --sl-mix-frac 0 --holdout-frac 0.05 --value-head-lr-mult 0.25"
+VA_T="$TRAIN_BASE --snapshot-updates 5 --weight-average tail --weight-average-tail-start 0"
+case "$1" in
+  VA) T=$VA_T;;
+  VE) T="$TRAIN_BASE --snapshot-updates 5 --weight-average ema --weight-average-decay 0.996";;
+  VW) T="$TRAIN_BASE --weight-average tail --weight-average-tail-start 0 --sample-with-replacement --window 4 --updates 40";;
+esac
+RUN=$2; G=$3; CH=${4:-}
+cd "$PINW" && CUDA_VISIBLE_DEVICES= PYTHONPATH=. nice -n 19 taskset -c 30,31 "$PY" -u ${HARNESS:-scripts/simple_rl_loop.py} ${HARNESS:+$HARNESS_OUT} run --run-dir "$RUN" \
+  --generations "$G" --no-eval --random-init --model-config "$S/cpustub/tiny.json" --games 16 --collect-procs 1 --concurrency 16 \
+  --max-plies 300 $COLLECT $T $CH

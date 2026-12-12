@@ -1,0 +1,4 @@
+VD60 - VA67, 1600 pairs: cross-depth correlation of the paired per-pair influence +0.003 (SE ~0.025)
+VA60 - VA67, 800 pairs: cross-depth correlation of the paired per-pair influence +0.020 (SE ~0.035)
+VA63 - VA67, 800 pairs: cross-depth correlation of the paired per-pair influence -0.010 (SE ~0.035)
+pair-weighted mean +0.004 over 3200 pair-readings

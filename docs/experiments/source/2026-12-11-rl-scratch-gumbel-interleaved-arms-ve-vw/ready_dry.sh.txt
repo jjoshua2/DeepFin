@@ -1,0 +1,30 @@
+#!/bin/bash
+# Dry runs of the FINAL check_VI_ready.sh (placeholders filled, byte-identical to the registered file) on a stub bank
+# holding the final apparatus and the real pinned files; XF_PINW = a clean checkout; XF_FAKE_MERGED fakes the merge test.
+S=<SCRATCH>
+RB=$S/readybank; rm -rf $RB; mkdir -p $RB/openings_ladder3 $RB/run_VA/loop/gen_0067/train $RB/run_VAext3 $RB/run_VE $RB/run_VW
+cp $S/final/launch_scratch_VI.sh $S/final/prepare_run_VI.sh $S/final/va_vi_rule.py $S/ref/va_next_rule.py $S/ref/deq_rule.py $S/ref/ladder2_rule.py $S/ref/anchor_rule.py $RB/
+cp $S/dry/base/openings_ladder3/ladder3_2400.jsonl $RB/openings_ladder3/; chmod u+w $RB/openings_ladder3/ladder3_2400.jsonl
+cp $S/dry/base/run_VA/loop/gen_0067/train/manifest.json $RB/run_VA/loop/gen_0067/train/
+cp $S/dry/base/run_VAext3/rule.json $RB/run_VAext3/
+cp $S/final/check_VI_ready.sh $RB/check_VI_ready.sh; chmod +x $RB/check_VI_ready.sh   # the FINAL file, unmodified (REC_PR 1935; the merge test faked)
+export XF_BANK=$RB XF_PINW=$S/pinwt XF_FAKE_MERGED=true
+c() { local want=$1 lab=$2; out=$(bash "${CHK:-$RB/check_VI_ready.sh}" 2>&1); rc=$?; r=$([ $rc = 0 ] && echo READY || echo "NOT READY"); echo "$lab: $r (want $want) $([ "$r" = "$want" ] && echo PASS || echo FAIL) | $(echo "$out" | grep 'NOT READY' | head -2 | sed "s|$S/||g" | cut -c40-200 | tr '\n' ' ')"; }
+c READY "everything in place"
+sleep 300 & P1=$!
+echo $P1 > $RB/run_VE/launcher.pid; echo $P1 > $RB/run_VW/launcher.pid; echo $P1 > $RB/arms_VI.pid; c READY "live run_VE / run_VW launcher.pid and arms_VI.pid (this run's own)"
+rm -f $RB/run_VE/launcher.pid $RB/run_VW/launcher.pid $RB/arms_VI.pid
+echo $P1 > $RB/run_VA/launcher.pid; c "NOT READY" "a live run_VA/launcher.pid"; rm -f $RB/run_VA/launcher.pid
+echo $P1 > $RB/arms_VG.pid; c "NOT READY" "a live arms_VG.pid"; rm -f $RB/arms_VG.pid
+echo 999999 > $RB/arms_VG.pid; c READY "a stale arms_VG.pid (no process)"; rm -f $RB/arms_VG.pid
+printf '#!/bin/bash\nsleep 30\n' > $RB/other.sh; chmod +x $RB/other.sh; bash $RB/other.sh & P2=$!; sleep 0.5
+c "NOT READY" "a live process running a bank script"; kill $P2 2>/dev/null; wait $P2 2>/dev/null; rm -f $RB/other.sh
+cp $RB/va_vi_rule.py /tmp/x_rule_$$; echo "# edit" >> $RB/va_vi_rule.py; c "NOT READY" "an edited va_vi_rule.py"; cp /tmp/x_rule_$$ $RB/va_vi_rule.py; rm -f /tmp/x_rule_$$
+cp $RB/openings_ladder3/ladder3_2400.jsonl /tmp/x_l3_$$; echo >> $RB/openings_ladder3/ladder3_2400.jsonl; c "NOT READY" "an edited ladder3 openings file"; cp /tmp/x_l3_$$ $RB/openings_ladder3/ladder3_2400.jsonl; rm -f /tmp/x_l3_$$
+M=$RB/run_VA/loop/gen_0067/train/manifest.json; cp $M /tmp/x_m_$$; echo '{"outputs": {}}' > $M; c "NOT READY" "VA67 unsealed"; cp /tmp/x_m_$$ $M; rm -f /tmp/x_m_$$
+mv $RB/run_VAext3/rule.json $RB/run_VAext3/r; c "NOT READY" "no run_VAext3/rule.json"; mv $RB/run_VAext3/r $RB/run_VAext3/rule.json
+touch $RB/STOP_ALL; c "NOT READY" "STOP_ALL"; rm -f $RB/STOP_ALL
+XF_FAKE_MERGED=false c "NOT READY" "the PR not merged"
+sed "s/^REC_PR=1935 /REC_PR=__REC_PR__ /" $RB/check_VI_ready.sh > $RB/check_unfilled.sh; CHK=$RB/check_unfilled.sh c "NOT READY" "an unfilled PR number"; rm -f $RB/check_unfilled.sh
+kill $P1 2>/dev/null; wait $P1 2>/dev/null
+c READY "everything in place again"

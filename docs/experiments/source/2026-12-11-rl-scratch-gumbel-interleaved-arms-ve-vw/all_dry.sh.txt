@@ -1,0 +1,17 @@
+#!/bin/bash
+# Re-run every dry run against the FINAL apparatus files (placeholders filled); outputs beside each harness.
+S=<SCRATCH>
+P=<CPU_PY>
+cd /tmp
+sha256sum $S/final/* > $S/dry_run_apparatus_sha256.txt
+# the rule file's words / table / cost and the power simulation (the final rule, its sha-pinned imports beside it)
+rm -rf $S/powerrule; mkdir -p $S/powerrule; cp $S/final/va_vi_rule.py $S/ref/va_next_rule.py $S/ref/deq_rule.py $S/ref/ladder2_rule.py $S/ref/anchor_rule.py $S/powerrule/
+nice -n 19 taskset -c 30,31 <PY310> -I $S/power/power_sim.py $S/powerrule 200000 > $S/power/power_sim.out 2>&1
+{ echo '$ va_vi_rule.py table'; <PY310> -I $S/powerrule/va_vi_rule.py table; echo; echo '$ va_vi_rule.py cost'; <PY310> -I $S/powerrule/va_vi_rule.py cost; } > $S/rule_outputs.txt 2>&1
+$S/stubtools/launcher_stub_home.sh > /dev/null && $S/launcher_test.sh > $S/launcher_test.out 2>&1
+$S/stubtools/prepare_dry.sh > $S/prepare_dry.out 2>&1
+$S/stubtools/ready_dry.sh > $S/ready_dry.out 2>&1
+rm -rf $S/dry/happy && $S/stubtools/dry.sh happy > /dev/null 2>&1; echo "happy rc=$?" > $S/happy_rc.txt
+$S/stubtools/scenarios.sh > $S/dry/scenarios.txt 2>&1
+nice -n 19 taskset -c 30,31 $P -I $S/stubtools/mutants.py > $S/mutants.out 2>&1
+echo ALL DONE

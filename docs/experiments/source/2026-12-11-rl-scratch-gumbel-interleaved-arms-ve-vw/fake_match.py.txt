@@ -1,0 +1,56 @@
+"""Stub of scripts/bt4_node_odds_match.py for the VI driver dry runs: writes settings / summary / games files that
+anchor_rule.check accepts (template: a real depth-run cell's settings), with seeded game results from a strength table.
+XF_ELO (JSON): {"VA@100": elo, "VE@256": elo, ...} = each line's Elo against the DECIDING rung at generation 67;
+XF_SLOPE (JSON): {"100": per-generation gain, "256": ...}; fallback rungs are 115 Elo stronger; XF_TAU = per-net noise;
+XF_WRONG_SHA=<label> writes a wrong checkpoint sha into that cell."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import re
+import sys
+from pathlib import Path
+
+ap = argparse.ArgumentParser()
+for k in ("checkpoint", "checkpoint-sha256", "openings", "openings-sha256", "pair-offset", "pairs", "sims", "lc0-nodes", "seed",
+          "draw-rule", "max-plies", "device", "lc0-cmd", "lc0-procs", "opponent-name", "pgn-event", "gumbel", "syzygy",
+          "eval-max-batch", "torch-threads", "out-dir", "label"):
+    ap.add_argument("--" + k)
+ap.add_argument("--engine-option", action="append", default=[])
+a = ap.parse_args()
+tmpl = json.loads(Path(os.environ["XF_TEMPLATE"]).read_text())
+m = re.search(r"run_(VA|VE|VW)/loop/gen_(\d+)/", a.checkpoint)
+line, g, sims = m.group(1), int(m.group(2)), int(a.sims)
+elo_tab, slope = json.loads(os.environ["XF_ELO"]), json.loads(os.environ["XF_SLOPE"])
+tau = float(os.environ.get("XF_TAU", "0"))
+rung = a.opponent_name.removeprefix("SF_")
+noise = random.Random(f"net{line}{g}{sims}").gauss(0, tau) if g != 67 else 0.0
+elo = elo_tab[f"{line}@{sims}"] + slope[str(sims)] * (g - 67) + noise - (115 if rung in ("e1900", "e2200") else 0)
+p = 1 / (1 + 10 ** (-elo / 400))
+rnd = random.Random(int(hashlib.sha256(a.label.encode()).hexdigest()[:12], 16))
+out = Path(a.out_dir)
+st = json.loads(json.dumps(tmpl))
+st["label"] = a.label
+st["ours"]["sha256"] = "f" * 64 if os.environ.get("XF_WRONG_SHA") == a.label else a.checkpoint_sha256
+st["ours"]["sims"] = sims
+st["ours"]["checkpoint"] = a.checkpoint
+st["ours"]["syzygy"] = a.syzygy
+st["lc0"]["go"] = f"go nodes {a.lc0_nodes}"
+st["lc0"]["options"] = [list(o.split("=", 1)) for o in a.engine_option]
+st["openings"].update(sha256=a.openings_sha256, pair_offset=int(a.pair_offset), pairs=int(a.pairs))
+rows, w = [], 0.0
+for pid in range(int(a.pair_offset), int(a.pair_offset) + int(a.pairs)):
+    for half in (0, 1):
+        u = rnd.random()
+        d = min(0.12, 2 * min(p, 1 - p))
+        s = 1.0 if u < p - d / 2 else (0.5 if u < p + d / 2 else 0.0)
+        w += s
+        rows.append({"label": a.label, "pair_id": pid, "half": half, "our_score": s, "result": "1-0"})
+(out / f"settings_{a.label}.json").write_text(json.dumps(st))
+(out / f"games_{a.label}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+(out / f"summary_{a.label}.json").write_text(json.dumps({"label": a.label, "games": len(rows), "score": w / len(rows)}))
+print(f"fake match {a.label}: {line}{g} @ {sims} vs {rung} p {p:.3f} score {w / len(rows):.3f}")
+sys.exit(0)

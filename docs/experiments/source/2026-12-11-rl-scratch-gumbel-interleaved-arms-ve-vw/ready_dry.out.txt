@@ -1,0 +1,14 @@
+everything in place: READY (want READY) PASS | 
+live run_VE / run_VW launcher.pid and arms_VI.pid (this run's own): READY (want READY) PASS | 
+a live run_VA/launcher.pid: NOT READY (want NOT READY) PASS | y: NOT READY: readybank/run_VA/launcher.pid: pid 2084320 is running (sleep 300 ) 
+a live arms_VG.pid: NOT READY (want NOT READY) PASS | y: NOT READY: readybank/arms_VG.pid: pid 2084320 is running (sleep 300 ) 
+a stale arms_VG.pid (no process): READY (want READY) PASS | 
+a live process running a bank script: NOT READY (want NOT READY) PASS | y: NOT READY: pid 2084761 runs a bank script: bash readybank/other.sh  
+an edited va_vi_rule.py: NOT READY (want NOT READY) PASS | y: NOT READY: va_vi_rule.py differs from the registered file (d2c70d11a9da) 
+an edited ladder3 openings file: NOT READY (want NOT READY) PASS | y: NOT READY: openings_ladder3/ladder3_2400.jsonl differs from the registered file (88f57a51eab6) 
+VA67 unsealed: NOT READY (want NOT READY) PASS | y: NOT READY: VA67 is not sealed (its train manifest seals no model_avg) 
+no run_VAext3/rule.json: NOT READY (want NOT READY) PASS | y: NOT READY: run_VAext3/rule.json is missing or unreadable 
+STOP_ALL: NOT READY (want NOT READY) PASS | y: NOT READY: STOP_ALL present in the bank 
+the PR not merged: NOT READY (want NOT READY) PASS | y: NOT READY: PR 1935 not merged (dry run) 
+an unfilled PR number: NOT READY (want NOT READY) PASS | y: NOT READY: PR number not filled in ('__REC_PR__') 
+everything in place again: READY (want READY) PASS | 
