@@ -1990,8 +1990,8 @@ def heldout_metrics(model: Any, rows: dict[str, np.ndarray], device: str) -> dic
             "value_nll": float(nll.mean())}
 
 
-def probe_drift(new: Any, old: Any, probe: dict[str, np.ndarray], device: str) -> dict[str, float]:
-    """mean |Q_new - Q_old| (Q = W - L) and KL(old || new) on the fixed probe set."""
+def probe_drift(new: Any, old: Any, probe: dict[str, np.ndarray], device: str) -> dict[str, float | None]:
+    """Value drift on all probe rows and policy drift on rows with known legal moves."""
     if int(probe["x"].shape[0]) == 0:
         return {"probe_rows": 0}
     pol_n, wdl_n = _forward(new, probe["x"], device)
@@ -2003,11 +2003,23 @@ def probe_drift(new: Any, old: Any, probe: dict[str, np.ndarray], device: str) -
         e /= e.sum(axis=1, keepdims=True)
         return e[:, 0] - e[:, 2]
 
+    # Older fixed probes can contain Stockfish outcome rows with an empty
+    # mask. They contribute to value drift, but have no policy distribution.
+    valid = mask.any(axis=1)
+    result: dict[str, float | None] = {
+        "probe_rows": len(mask), "mean_abs_dq": float(np.abs(q(wdl_n) - q(wdl_o)).mean()),
+        "policy_rows": int(valid.sum()), "policy_kl_prev_to_new": None, "top1_agree_prev": None,
+    }
+    if not valid.any():
+        return result
+    if not valid.all():
+        pol_o, pol_n, mask = pol_o[valid], pol_n[valid], mask[valid]
     lo, ln = _log_softmax_masked(pol_o, mask), _log_softmax_masked(pol_n, mask)
     kl = np.where(mask, np.exp(lo) * (np.where(mask, lo, 0.0) - np.where(mask, ln, 0.0)), 0.0).sum(axis=1)
     top1 = np.where(mask, pol_n, -np.inf).argmax(axis=1) == np.where(mask, pol_o, -np.inf).argmax(axis=1)
-    return {"probe_rows": len(kl), "mean_abs_dq": float(np.abs(q(wdl_n) - q(wdl_o)).mean()),
-            "policy_kl_prev_to_new": float(kl.mean()), "top1_agree_prev": float(top1.mean())}
+    result["policy_kl_prev_to_new"] = float(kl.mean())
+    result["top1_agree_prev"] = float(top1.mean())
+    return result
 
 
 SNAPSHOTS = "snapshots"
