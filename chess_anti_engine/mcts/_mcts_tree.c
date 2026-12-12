@@ -1916,11 +1916,11 @@ static int32_t gss_build_queries(GumbelSimState *g) {
                 int32_t *nr = nb ? realloc(g->q_root_ids, new_cap * sizeof(int32_t)) : NULL;
                 int32_t *nf = nr ? realloc(g->q_forced,   new_cap * sizeof(int32_t)) : NULL;
                 if (!nb || !nr || !nf) {
-                    /* Commit whatever succeeded (prevents leaking the grown buffers)
-                     * but leave q_cap at its old value so next call retries growth. */
+                    /* Retain every successful realloc for gss_free. A partial
+                     * query list must not be scored as an exhausted round. */
                     if (nb) g->q_board_idx = nb;
                     if (nr) g->q_root_ids  = nr;
-                    return n;
+                    return -1;
                 }
                 g->q_board_idx = nb;
                 g->q_root_ids  = nr;
@@ -1951,7 +1951,7 @@ static int32_t gss_build_queries(GumbelSimState *g) {
  * gumbel sim state's query arrays.  Pure C, no GIL needed.
  * Appends to StoredPrepState, writes encoded positions to enc_data.
  * Returns the number of new leaves that need GPU eval, or -1 on OOM
- * (StoredPrepState left in its pre-call state — caller should abort). */
+ * (the caller must discard any leaves already appended to this batch). */
 static int32_t gss_prepare_batch(
     TreeData *t, StoredPrepState *s, GumbelSimState *g,
     int32_t n_queries, void *enc_data)
@@ -2288,6 +2288,7 @@ static int32_t gss_step(TreeData *t, StoredPrepState *s, GumbelSimState *g, void
             n_queries = g->q_pending_n;
         } else {
             n_queries = gss_build_queries(g);
+            if (n_queries < 0) return -1;
             g->q_pending_n = n_queries;
         }
 
@@ -4749,6 +4750,25 @@ static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObj
     return PyLong_FromLongLong((long long)self->gsim.buffer_full_flushes);
 }
 
+/* Only appended leaves have virtual loss. Drop it on both an intentional
+ * stop and an allocation failure partway through building a batch. */
+static void gss_discard_batch(MCTSTreeObject *self) {
+    GumbelSimState *g = &self->gsim;
+    StoredPrepState *s = &self->stored;
+    if (g->sel.vloss_weight > 0 && self->tree.virtual_loss != NULL) {
+        for (int32_t li = 0; li < s->n_leaves; li++)
+            tree_remove_vloss_path(&self->tree, s->path_flat + s->path_offset[li],
+                                   s->path_count[li]);
+    }
+    s->n_leaves = 0;
+    s->n_terminals = 0;
+    s->legal_flat_used = 0;
+    s->path_flat_used = 0;
+    s->term_path_flat_used = 0;
+    g->q_resume = -1;
+    g->q_pending_n = 0;
+}
+
 /* abandon_gumbel_sims() -> bool. End a Gumbel search that is waiting for the
  * evaluation of a pending batch (phase 1) WITHOUT backing that batch up: the
  * pending leaves' virtual loss is removed from their paths, the batch is
@@ -4764,20 +4784,8 @@ static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObj
  * Opt-in: only a caller that asks for it (the UCI engine on `stop`) calls it. */
 static PyObject *MCTSTree_abandon_gumbel_sims(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
     GumbelSimState *g = &self->gsim;
-    StoredPrepState *s = &self->stored;
     if (g->phase != 1) Py_RETURN_FALSE;
-    if (g->sel.vloss_weight > 0 && self->tree.virtual_loss != NULL) {
-        for (int32_t li = 0; li < s->n_leaves; li++)
-            tree_remove_vloss_path(&self->tree, s->path_flat + s->path_offset[li],
-                                   s->path_count[li]);
-    }
-    s->n_leaves = 0;
-    s->n_terminals = 0;
-    s->legal_flat_used = 0;
-    s->path_flat_used = 0;
-    s->term_path_flat_used = 0;
-    g->q_resume = -1;
-    g->q_pending_n = 0;
+    gss_discard_batch(self);
     /* Rank the unfinished round's candidates by the halving score on the
      * completed simulations, so get_gumbel_remaining()[0] is the round's
      * current best rather than whatever order the last halving left. */
@@ -5233,6 +5241,26 @@ static void cboard_encode_planes_lc0_root_legacy_meta_bf16_into(const CBoard *b,
 
 
 
+/* Start and both continuations have the same failure boundary. A failed
+ * step may have prepared only a prefix of a batch. Never accept evaluations
+ * for that prefix or expose the candidates as a completed search. */
+static PyObject *gss_advance(MCTSTreeObject *self) {
+    GumbelSimState *g = &self->gsim;
+    int32_t n;
+    Py_BEGIN_ALLOW_THREADS
+    n = gss_step(&self->tree, &self->stored, g, g->enc_data);
+    Py_END_ALLOW_THREADS
+
+    if (n < 0) {
+        gss_discard_batch(self);
+        gss_free(g);
+        return PyErr_NoMemory();
+    }
+    if (n == 0) Py_RETURN_NONE;  /* gss_step set phase 2 */
+    return PyLong_FromLong(n);
+}
+
+
 /*
  * start_gumbel_sims(root_cboards, root_ids, remaining_per_board,
  *                   gumbels_per_board, root_priors, budget_remaining,
@@ -5418,9 +5446,11 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         }
     }
 
-    /* Free previous sim state */
-    GumbelSimState *g = &self->gsim;
-    gss_free(g);
+    /* Stage the replacement separately. A refused start must leave any
+     * previous pending batch, its buffers and the root edge priors intact. */
+    GumbelSimState next = {0};
+    GumbelSimState *g = &next;
+    PyObject *dense_priors = NULL;
 
     /* Initialize */
     g->n_boards = n_boards;
@@ -5466,63 +5496,44 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
 
     if (!g->root_ids || !g->budget_remaining || !g->root_qs || !g->root_cboards ||
         !g->cands_offset || !g->cands_count || !g->visits_per_action || !g->active) {
-        gss_free(g);
-        Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-        Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-        return PyErr_NoMemory();
+        PyErr_NoMemory();
+        goto refused;
     }
 
     memcpy(g->root_ids, PyArray_DATA(root_ids_arr), n_boards * sizeof(int32_t));
     memcpy(g->budget_remaining, PyArray_DATA(budget_arr), n_boards * sizeof(int32_t));
     memcpy(g->root_qs, PyArray_DATA(root_qs_arr), n_boards * sizeof(double));
 
-    /* Validate root_id is -1 (inactive sentinel, used by dual-tree PBT) or
-     * a real in-range node, before any blind indexing of tree arrays. */
-    int32_t node_count = self->tree.node_count;
-    for (int32_t i = 0; i < n_boards; i++) {
-        int32_t rid = g->root_ids[i];
-        if (rid != -1 && (rid < 0 || rid >= node_count)) {
-            gss_free(g);
-            Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-            Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-            PyErr_Format(PyExc_ValueError, "root_id[%d]=%d out of range [-1, %d)",
-                         i, rid, node_count);
-            return NULL;
-        }
-    }
-
     /* Validate root_cbs_list items — extract_cboards caches the PyCBoard
      * type pointer and rejects anything else. Do it before dereferencing
      * raw pcb->board through PyList_GET_ITEM. */
     if (extract_cboards(root_cbs_list, n_boards, g->root_cboards, NULL) < 0) {
-        gss_free(g);
-        Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-        Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-        return NULL;
+        goto refused;
     }
 
     int32_t total_cands = 0;
     for (int32_t i = 0; i < n_boards; i++) {
         PyObject *item = PyList_GET_ITEM(remaining_list, i);
-        if (item == Py_None) {
-            g->cands_offset[i] = total_cands;
-            g->cands_count[i] = 0;
-        } else {
-            Py_ssize_t len = PyList_Size(item);
-            g->cands_offset[i] = total_cands;
-            g->cands_count[i] = (int32_t)len;
-            total_cands += (int32_t)len;
+        if (item != Py_None && !PyList_Check(item)) {
+            PyErr_Format(PyExc_TypeError, "remaining_list[%d] must be a list or None", i);
+            goto refused;
         }
+        Py_ssize_t len = item == Py_None ? 0 : PyList_GET_SIZE(item);
+        if (len > INT32_MAX - total_cands) {
+            PyErr_SetString(PyExc_OverflowError, "too many Gumbel candidates");
+            goto refused;
+        }
+        g->cands_offset[i] = total_cands;
+        g->cands_count[i] = (int32_t)len;
+        total_cands += (int32_t)len;
     }
     g->cands_flat_cap = total_cands > 0 ? total_cands : 1;
     g->cands_flat = (int32_t *)malloc(g->cands_flat_cap * sizeof(int32_t));
     g->root_priors = (double *)malloc(g->cands_flat_cap * sizeof(double));
     g->gumbels = (double *)malloc(g->cands_flat_cap * sizeof(double));
     if (!g->cands_flat || !g->root_priors || !g->gumbels) {
-        gss_free(g);
-        Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-        Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-        return PyErr_NoMemory();
+        PyErr_NoMemory();
+        goto refused;
     }
     /* Validate candidate actions at ingest so the hot path can index
      * action_to_slot without per-use range checks. Cost is paid once here. */
@@ -5533,68 +5544,16 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         for (Py_ssize_t j = 0; j < PyList_Size(item); j++) {
             long v = PyLong_AsLong(PyList_GET_ITEM(item, j));
             if (v == -1 && PyErr_Occurred()) {
-                gss_free(g);
-                Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-                Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-                return NULL;
+                goto refused;
             }
             if (v < 0 || v >= GSS_POLICY_SIZE) {
-                gss_free(g);
-                Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-                Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
                 PyErr_Format(PyExc_ValueError,
                     "remaining_list[%d][%zd]=%ld out of range [0, %d)",
                     i, (Py_ssize_t)j, v, GSS_POLICY_SIZE);
-                return NULL;
+                goto refused;
             }
             g->cands_flat[off + j] = (int32_t)v;
         }
-    }
-
-    /* The prior API is dense for a reason: a persistent root can carry child
-     * nodes created on the previous ply, whose t->prior values therefore name
-     * the PREVIOUS evaluation of this position. gss_score_and_halve uses those
-     * edge priors to weight visited child Qs in mctx's mixed value, so leaving
-     * them stale makes tree carry score the same statistics differently from a
-     * fresh root.
-     *
-     * Refresh every current root edge from THIS search's dense prior before the
-     * state machine begins. This runs while the tree is quiescent (before the
-     * GIL is dropped for any descent). We still retain only the candidate priors
-     * in GumbelSimState, so there is no n_boards*4672 persistent-memory cost. */
-    for (int32_t i = 0; i < n_boards; i++) {
-        PyArrayObject *pri = FROMANY_1D(PyList_GET_ITEM(priors_list, i), NPY_FLOAT64);
-        if (!pri) {
-            gss_free(g);
-            Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-            Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-            return NULL;
-        }
-        if (PyArray_DIM(pri, 0) < GSS_POLICY_SIZE) {
-            Py_DECREF(pri);
-            gss_free(g);
-            Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-            Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-            PyErr_SetString(PyExc_ValueError, "priors array must have at least GSS_POLICY_SIZE elements");
-            return NULL;
-        }
-        const double *src = (const double *)PyArray_DATA(pri);
-
-        int32_t rid = g->root_ids[i];
-        if (rid >= 0 && __atomic_load_n(&self->tree.expanded[rid], __ATOMIC_ACQUIRE)) {
-            int32_t n_ch = self->tree.num_children[rid];
-            int32_t ch_off = self->tree.children_offset[rid];
-            for (int32_t j = 0; j < n_ch; j++) {
-                int32_t action = self->tree.child_action[ch_off + j];
-                int32_t cid = self->tree.child_node[ch_off + j];
-                self->tree.prior[cid] = src[action];
-            }
-        }
-
-        int32_t off = g->cands_offset[i];
-        for (int32_t j = 0; j < g->cands_count[i]; j++)
-            g->root_priors[off + j] = src[g->cands_flat[off + j]];
-        Py_DECREF(pri);
     }
 
     for (int32_t i = 0; i < n_boards; i++) {
@@ -5607,18 +5566,12 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         }
         PyArrayObject *garr = FROMANY_1D(item, NPY_FLOAT64);
         if (!garr) {
-            gss_free(g);
-            Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-            Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-            return NULL;
+            goto refused;
         }
         if (PyArray_DIM(garr, 0) < GSS_POLICY_SIZE) {
             Py_DECREF(garr);
-            gss_free(g);
-            Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-            Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
             PyErr_SetString(PyExc_ValueError, "gumbels array must have at least GSS_POLICY_SIZE elements");
-            return NULL;
+            goto refused;
         }
         const double *src = (const double *)PyArray_DATA(garr);
         for (int32_t j = 0; j < count; j++)
@@ -5636,32 +5589,73 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         uint8_t *rel_data = NULL;
         if (!parse_relations_buffer(rel_buf_obj, (int)PyArray_DIM(enc_arr, 0),
                                     &rel_arr, &rel_data)) {
-            /* Same release set as every earlier error return: the three
-             * PyArray_FROMANY refs and enc_arr's (the strong ref into g is
-             * only taken below), and gss_free so a half-initialized g can't
-             * be used. These returns used to release enc_arr ONLY, leaking
-             * one reference to root_ids/budget/root_qs per refused call. */
-            gss_free(g);
-            Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-            Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
-            return NULL;
+            goto refused;
         }
         g->rel_data = rel_data;
         g->rel_arr_ref = (PyObject *)rel_arr;  /* may be NULL (no relations) */
     }
     g->enc_capacity = (int32_t)PyArray_DIM(enc_arr, 0);
     if (g->enc_capacity < 1) {
-        /* The buffer-full flush needs room for at least one leaf, or it
-         * would return with nothing to evaluate. gss_free also drops the
-         * relations ref taken just above. */
-        gss_free(g);
-        Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
-        Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
         PyErr_SetString(PyExc_ValueError, "start_gumbel_sims: enc_buf must have at least one row");
-        return NULL;
+        goto refused;
     }
-    Py_INCREF(enc_arr);
+
+    /* Hold the converted arrays until every board has passed validation.
+     * Converting a later row can fail even when its input has the right shape. */
+    dense_priors = PyTuple_New(n_boards);
+    if (!dense_priors) goto refused;
+    for (int32_t i = 0; i < n_boards; i++) {
+        PyArrayObject *pri = FROMANY_1D(PyList_GET_ITEM(priors_list, i), NPY_FLOAT64);
+        if (!pri) goto refused;
+        PyTuple_SET_ITEM(dense_priors, i, (PyObject *)pri);
+        if (PyArray_DIM(pri, 0) < GSS_POLICY_SIZE) {
+            PyErr_SetString(PyExc_ValueError, "priors array must have at least GSS_POLICY_SIZE elements");
+            goto refused;
+        }
+    }
+
+    /* No input refusal beyond this point. Transfer ownership to the tree. */
     g->enc_arr_ref = (PyObject *)enc_arr;
+    /* A successful restart can turn virtual loss off. Release the replaced
+     * batch's own penalties before its paths and weight are forgotten. Both
+     * reset variants already invalidate phase 1 before reusing node ids. */
+    if (self->gsim.phase == 1) gss_discard_batch(self);
+    gss_free(&self->gsim);
+    self->gsim = next;
+    g = &self->gsim;
+
+    /* The prior API is dense for a reason: a persistent root can carry child
+     * nodes created on the previous ply, whose t->prior values therefore name
+     * the PREVIOUS evaluation of this position. gss_score_and_halve uses those
+     * edge priors to weight visited child Qs in mctx's mixed value, so leaving
+     * them stale makes tree carry score the same statistics differently from a
+     * fresh root.
+     *
+     * Refresh every current root edge from THIS search's dense prior before the
+     * state machine begins. This runs while the tree is quiescent (before the
+     * GIL is dropped for any descent). We still retain only the candidate priors
+     * in GumbelSimState, so there is no n_boards*4672 persistent-memory cost. */
+    for (int32_t i = 0; i < n_boards; i++) {
+        PyArrayObject *pri = (PyArrayObject *)PyTuple_GET_ITEM(dense_priors, i);
+        const double *src = (const double *)PyArray_DATA(pri);
+
+        int32_t rid = g->root_ids[i];
+        if (rid >= 0 && __atomic_load_n(&self->tree.expanded[rid], __ATOMIC_ACQUIRE)) {
+            int32_t n_ch = self->tree.num_children[rid];
+            int32_t ch_off = self->tree.children_offset[rid];
+            for (int32_t j = 0; j < n_ch; j++) {
+                int32_t action = self->tree.child_action[ch_off + j];
+                int32_t cid = self->tree.child_node[ch_off + j];
+                self->tree.prior[cid] = src[action];
+            }
+        }
+
+        int32_t off = g->cands_offset[i];
+        for (int32_t j = 0; j < g->cands_count[i]; j++)
+            g->root_priors[off + j] = src[g->cands_flat[off + j]];
+    }
+
+    Py_DECREF(dense_priors);
 
     /* Minibatch target (0 => fall back to GSS_GPU_BATCH in gss_step) */
     g->target_batch = (int32_t)target_batch;
@@ -5669,13 +5663,8 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     g->q_pending_n = 0;
     g->buffer_full_flushes = 0;
 
-    /* Start every virtual-loss search from a clean slate. Every penalty this
-     * path applies is removed in gss_finish_batch, but a search ABANDONED
-     * between start and the final continue (a Python-side exception, an OOM
-     * return) leaves its penalties behind — and selfplay reuses one tree
-     * across plies, so a leaked count would quietly bias every later search on
-     * it. O(nodes) once per search against O(sims x depth) of work, and only
-     * when virtual loss is on at all. */
+    /* Keep the existing clean slate for virtual-loss searches on a reused
+     * tree. Searches with virtual loss off leave unrelated penalties alone. */
     if (vloss_weight > 0 && self->tree.virtual_loss != NULL) {
         memset(self->tree.virtual_loss, 0,
                (size_t)self->tree.node_count * sizeof(int32_t));
@@ -5692,7 +5681,6 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     Py_DECREF(root_ids_arr);
     Py_DECREF(budget_arr);
     Py_DECREF(root_qs_arr);
-    Py_DECREF(enc_arr);  /* PyArray_FROMANY ref; strong ref held in g->enc_arr_ref */
 
     /* Reset stored state */
     StoredPrepState *s = &self->stored;
@@ -5715,19 +5703,16 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         Py_RETURN_NONE;
     }
 
-    /* Run simulation until GPU eval needed */
-    int32_t n_leaves_start;
-    Py_BEGIN_ALLOW_THREADS
-    n_leaves_start = gss_step(&self->tree, s, g, g->enc_data);
-    Py_END_ALLOW_THREADS
+    return gss_advance(self);
 
-    if (n_leaves_start < 0) return PyErr_NoMemory();
-    if (n_leaves_start == 0) {
-        g->phase = 2;
-        Py_RETURN_NONE;
-    }
-
-    return PyLong_FromLong(n_leaves_start);
+refused:
+    Py_XDECREF(dense_priors);
+    gss_free(&next);
+    Py_DECREF(root_ids_arr);
+    Py_DECREF(budget_arr);
+    Py_DECREF(root_qs_arr);
+    Py_DECREF(enc_arr);
+    return NULL;
 }
 
 
@@ -5801,18 +5786,7 @@ static PyObject *MCTSTree_continue_gumbel_sims(MCTSTreeObject *self, PyObject *a
     Py_DECREF(wdl_arr);
 
     /* Continue simulation */
-    int32_t n_leaves_cont;
-    Py_BEGIN_ALLOW_THREADS
-    n_leaves_cont = gss_step(&self->tree, s, g, g->enc_data);
-    Py_END_ALLOW_THREADS
-
-    if (n_leaves_cont < 0) return PyErr_NoMemory();
-    if (n_leaves_cont == 0) {
-        g->phase = 2;
-        Py_RETURN_NONE;
-    }
-
-    return PyLong_FromLong(n_leaves_cont);
+    return gss_advance(self);
 }
 
 static PyObject *MCTSTree_continue_gumbel_sims_legal_bf16(MCTSTreeObject *self, PyObject *args) {
@@ -5867,18 +5841,7 @@ static PyObject *MCTSTree_continue_gumbel_sims_legal_bf16(MCTSTreeObject *self, 
     Py_DECREF(pol_arr);
     Py_DECREF(wdl_arr);
 
-    int32_t n_leaves_cont;
-    Py_BEGIN_ALLOW_THREADS
-    n_leaves_cont = gss_step(&self->tree, s, g, g->enc_data);
-    Py_END_ALLOW_THREADS
-
-    if (n_leaves_cont < 0) return PyErr_NoMemory();
-    if (n_leaves_cont == 0) {
-        g->phase = 2;
-        Py_RETURN_NONE;
-    }
-
-    return PyLong_FromLong(n_leaves_cont);
+    return gss_advance(self);
 }
 
 static PyObject *MCTSTree_get_pending_legal_indices(MCTSTreeObject *self, PyObject *Py_UNUSED(ignored)) {

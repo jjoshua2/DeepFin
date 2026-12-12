@@ -502,7 +502,13 @@ def _under_a_sanitizer() -> bool:
         return any("libasan" in line or "libtsan" in line for line in f)
 
 
-@pytest.mark.skipif(_under_a_sanitizer(), reason="RLIMIT_AS cannot coexist with ASan's shadow reservations")
+_needs_linux_rlimit = pytest.mark.skipif(
+    platform.system() != "Linux" or _under_a_sanitizer(),
+    reason="address-space fault injection needs Linux /proc without sanitizer shadow reservations",
+)
+
+
+@_needs_linux_rlimit
 def test_add_root_rolls_back_when_caching_its_board_fails() -> None:
     """A real allocation failure, not a mock: in a subprocess, fill the CBoard
     pool to its capacity, cap the address space just above current use, and
@@ -539,6 +545,64 @@ def test_add_root_rolls_back_when_caching_its_board_fails() -> None:
     outcome, before, after = proc.stdout.strip().splitlines()[-1].split()
     assert outcome == "MemoryError"  # the probe really induced the failure
     assert int(after) == int(before)
+
+
+@_needs_linux_rlimit
+def test_gumbel_step_oom_discards_incomplete_batch() -> None:
+    """Allow the 4,096-board start, then refuse the 81,920-leaf CBoard allocation."""
+    import subprocess
+    import sys
+
+    code = """
+import resource, chess
+import numpy as np
+from chess_anti_engine.mcts._mcts_tree import MCTSTree
+from chess_anti_engine.encoding._lc0_ext import CBoard
+cb = CBoard.from_board(chess.Board())
+legal = cb.legal_move_indices().astype(np.int32)
+t = MCTSTree()
+rid = t.add_root(1, 0.0, cb)
+t.expand(rid, legal, np.full(legal.size, 1.0 / legal.size))
+pri = np.zeros(4672)
+pri[legal[0]] = 1.0
+n = 4096
+args = ([cb] * n, np.full(n, rid, np.int32), [legal.tolist()] * n, [None] * n,
+        [pri] * n, np.full(n, 20, np.int32), np.zeros(n), 0.1, 50., 2.5, 1.2,
+        True, np.empty((1, 146, 8, 8), np.float32))
+limit = resource.getrlimit(resource.RLIMIT_AS)
+with open("/proc/self/status") as f:
+    vm = next(int(line.split()[1]) * 1024 for line in f if line.startswith("VmSize:"))
+resource.setrlimit(resource.RLIMIT_AS, (vm + (32 << 20), limit[1]))
+try:
+    t.start_gumbel_sims(*args)
+except MemoryError:
+    pass
+else:
+    raise AssertionError("expected leaf batch allocation failure")
+finally:
+    resource.setrlimit(resource.RLIMIT_AS, limit)
+# These priors distinguish a step failure from a rejected start.
+assert t.get_children_priors(rid)[1][0] == 1.0
+assert t.abandon_gumbel_sims() is False
+wdl = np.zeros((1, 3), np.float32)
+for resume in (
+    t.get_pending_legal_indices,
+    t.get_gumbel_remaining,
+    lambda: t.continue_gumbel_sims(np.zeros((1, 4672), np.float32), wdl),
+    lambda: t.continue_gumbel_sims_legal_bf16(np.zeros(256, np.uint16), wdl),
+):
+    try:
+        resume()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("failed batch remained resumable")
+assert t.start_gumbel_sims([cb], np.array([rid], np.int32), [legal[:2].tolist()],
+                           [None], [pri], np.array([8], np.int32), np.zeros(1),
+                           *args[7:]) == 1
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_chunk_sims_is_bounded_by_the_node_id_headroom() -> None:
