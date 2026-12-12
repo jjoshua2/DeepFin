@@ -97,23 +97,29 @@ def _fit_inverse_lever_diagnostics(
         for i in range(n):
             age = (n - 1) - i
             weights[i] *= 0.5 ** (age / recency_half_life)
-    sw = sum(weights)
-    swx = sum(w * x for w, x in zip(weights, x_vals, strict=True))
-    swr = sum(w * v for w, v in zip(weights, w_vals, strict=True))
-    swxx = sum(w * x * x for w, x in zip(weights, x_vals, strict=True))
-    swxr = sum(w * x * v for w, x, v in zip(weights, x_vals, w_vals, strict=True))
-    det = sw * swxx - swx * swx
-    if abs(det) < 1e-12:
+    # At a bound every observation can have exactly the same setting.
+    # Subtracting large raw moments can invent a slope there, or lose a
+    # small real spread at high node budgets. Center before multiplying.
+    if min(x_vals) == max(x_vals) or min(w_vals) == max(w_vals):
         return None
-    a = (swxx * swr - swx * swxr) / det
-    b = (sw * swxr - swx * swr) / det
+    sw = sum(weights)
+    if sw == 0.0:  # extreme saved errors can make every inverse weight zero
+        return None
+    mean_x = sum(w * x for w, x in zip(weights, x_vals, strict=True)) / sw
+    mean_wr = sum(w * v for w, v in zip(weights, w_vals, strict=True)) / sw
+    dx = [x - mean_x for x in x_vals]
+    sxx = sum(w * d * d for w, d in zip(weights, dx, strict=True))
+    if sw * sxx < 1e-12:  # same determinant threshold as the uncentered fit
+        return None
+    sxr = sum(w * d * (v - mean_wr) for w, d, v in zip(weights, dx, w_vals, strict=True))
+    b = sxr / sxx
     # Reject only floating-point zeros and wrong-sign slopes — nodes-side
     # b is O(1e-6/node), so a 1e-4 cutoff would reject every real fit.
     if b * expected_slope_sign <= 1e-12:
         return None
     return _LeverFitDiagnostics(
-        predicted_value=(target_wr - a) / b,
-        intercept=a,
+        predicted_value=mean_x + (target_wr - mean_wr) / b,
+        intercept=mean_wr - b * mean_x,
         slope=b,
     )
 
@@ -692,10 +698,8 @@ class DifficultyPID:
 
         # Node bounds are live so the operator can ratchet the fixed (stage-1)
         # node count up without a restart. Only act when a bound VALUE actually
-        # changes — the flattened live config always carries these keys, so
-        # re-clamping every iter would rewrite the nodes lever's fractional
-        # accumulator through the ceil-based `nodes` property and defeat the
-        # sub-integer float accumulation the nodes PID relies on.
+        # changes. Clamp the accumulator itself, since going through the
+        # ceil-based `nodes` property loses precision even on a wider range.
         #
         # Both bounds are parsed BEFORE either is assigned, so a bad max can no
         # longer land after the min has already moved. A value that is not a
@@ -724,7 +728,7 @@ class DifficultyPID:
                 self.min_nodes, self.max_nodes = new_min, new_max
                 self.nodes_lever.min_value = float(new_min)
                 self.nodes_lever.max_value = float(new_max)
-                self.nodes = int(_clamp(int(self.nodes), self.min_nodes, self.max_nodes))
+                self.nodes_lever.value = _clamp(self.nodes_lever.value, float(new_min), float(new_max))
                 # Only on an actual change, and at WARNING: INFO is discarded on
                 # some paths here, and the realized value must be verifiable even
                 # when the clamp does not bite.
@@ -739,6 +743,11 @@ class DifficultyPID:
     def state_dict(self) -> dict:
         return {
             "nodes": int(self.nodes),
+            # Stockfish gets the ceiling, but the next fit and step start
+            # from the unrounded value. Omit it when the integer suffices
+            # so older sealed controller states still round-trip exactly.
+            **({"nodes_lever_value": self.nodes_lever.value}
+               if self.nodes_lever.value != self.nodes else {}),
             "wdl_regret": float(self.wdl_regret),
             "ema_winrate": float(self.ema_winrate),
             "games_since_adjust": int(self._games_since_adjust),
@@ -786,7 +795,20 @@ class DifficultyPID:
                 raw_nodes, self.nodes,
             )
         else:
-            self.nodes = int(_clamp(restored_nodes, self.min_nodes, self.max_nodes))
+            self.nodes = restored_nodes
+            if "nodes_lever_value" in state:
+                value = state["nodes_lever_value"]
+                # Validate against the saved budget before applying live bounds.
+                if (isinstance(value, float) and math.isfinite(value) and value > 0
+                        and math.ceil(value) == restored_nodes):
+                    self.nodes_lever.value = _clamp(value, float(self.min_nodes), float(self.max_nodes))
+                else:
+                    self.restore_fallbacks += 1
+                    _LOG.error(
+                        "PID restore: nodes_lever_value=%r inconsistent with saved nodes=%r; "
+                        "using integer budget %d (see pid_restore_fallbacks).",
+                        value, raw_nodes, self.nodes,
+                    )
 
         if self._regret_enabled:
             self.wdl_regret = _clamp(

@@ -193,6 +193,27 @@ def test_fit_rejects_insufficient_span():
     assert fit is None
 
 
+def test_constant_regret_with_different_scores_has_no_slope() -> None:
+    history = [(0.10, 0.40, 0.05), (0.10, 0.40, 0.05), (0.10, 0.65, 0.05)]
+    assert _fit_inverse_regret(history, target_wr=0.50) is None
+
+
+def test_nodes_leave_the_floor_by_the_degenerate_step() -> None:
+    pid = DifficultyPID(initial_nodes=1000, min_nodes=1000, target_winrate=0.5)
+    # Fill the fit window entirely at the floor, aging out the seed.
+    for _ in range(19):
+        pid.observe(wins=30, draws=0, losses=34)
+    update = pid.observe(wins=38, draws=0, losses=26)
+    assert update.nodes_diag is not None
+    assert update.nodes_diag.reason == "degenerate"
+    assert update.nodes_after == 1050  # half of the 10% step cap
+
+
+def test_zero_total_fit_weight_has_no_slope() -> None:
+    history = [(0.10, 0.40, 1e200), (0.15, 0.50, 1e200), (0.20, 0.60, 1e200)]
+    assert _fit_inverse_regret(history, target_wr=0.50) is None
+
+
 def test_fit_rejects_wrong_sign_slope():
     # Non-physical: higher regret maps to LOWER winrate (e.g. model collapsing)
     history = [
@@ -621,6 +642,14 @@ def test_fit_inverse_lever_recovers_negative_slope_for_nodes():
     assert predicted is not None
     # target 0.57 → nodes ≈ (0.80-0.57)/0.000004 ≈ 57500. Allow ±10%.
     assert 50_000 < predicted < 65_000
+
+
+def test_fit_preserves_small_spread_at_high_node_budgets() -> None:
+    # The target lies at the middle observation of an exact straight line.
+    history = [(999999.0, 0.60, 0.05), (999999.5, 0.55, 0.05), (1000000.0, 0.50, 0.05)]
+    fit = _fit_inverse_lever(history, target_wr=0.55, expected_slope_sign=-1)
+    assert fit is not None
+    assert abs(fit - 999999.5) < 1e-8
 
 
 def test_fit_inverse_lever_rejects_positive_slope_for_nodes():
