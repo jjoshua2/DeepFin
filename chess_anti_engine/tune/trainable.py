@@ -374,6 +374,22 @@ def _insane_pid_values(state: dict) -> list[str]:
     games = _finite("games_since_adjust")
     if games is None or games < 0 or games != int(games):
         bad.append(f"games_since_adjust={state.get('games_since_adjust')!r}")
+    # Older controllers stored just the gate counter. Once resumed, they
+    # can save fewer held outcomes than games, but never more. A partial
+    # triple would silently fill the missing results with zeros.
+    held_keys = ("held_wins", "held_draws", "held_losses")
+    if any(key in state for key in held_keys):
+        total = 0
+        for key in held_keys:
+            count = state.get(key)
+            if type(count) is not int or count < 0:
+                bad.append(f"{key}={count!r}")
+            else:
+                total += count
+        if games is not None and total > games:
+            bad.append(f"held outcomes ({total}) exceed games_since_adjust={games}")
+    if "regret_stage_complete" in state and not isinstance(state["regret_stage_complete"], bool):
+        bad.append(f"regret_stage_complete={state['regret_stage_complete']!r}")
     for key in ("regret_history", "nodes_history"):
         value = state.get(key, state.get("inverse_history") if key == "regret_history" else None)
         if not isinstance(value, list):

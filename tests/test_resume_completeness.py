@@ -434,6 +434,39 @@ def test_a_resume_refuses_pid_values_that_cannot_describe_a_difficulty(
         _init_pid(_pid_tc(), {}, state, None, require_complete=True)
 
 
+@pytest.mark.parametrize(("field", "value"), [
+    ("held_wins", -1), ("held_losses", 1.5), ("held_draws", True),
+    ("held_losses", float("inf")), ("regret_stage_complete", "false"),
+])
+def test_strict_pid_resume_rejects_invalid_pooled_state(field: str, value: object) -> None:
+    state = {**_PID_STATE, "games_since_adjust": 4, field: value}
+    with pytest.raises(IncompleteResumeCheckpointError, match=field):
+        _init_pid(_pid_tc(), {}, state, None, require_complete=True)
+
+
+def test_strict_pid_resume_checks_the_whole_held_sample() -> None:
+    state = {**_PID_STATE, "games_since_adjust": 4, "held_wins": 2, "held_draws": 2}
+    pid = _init_pid(_pid_tc(), {}, state, None, require_complete=True)
+    assert pid is not None
+    assert pid.observe(wins=0, draws=0, losses=6).raw_winrate == pytest.approx(0.3)
+    with pytest.raises(IncompleteResumeCheckpointError, match="held"):
+        _init_pid(_pid_tc(), {}, {**state, "held_losses": 1}, None, require_complete=True)
+    del state["held_draws"]
+    with pytest.raises(IncompleteResumeCheckpointError, match="held_draws"):
+        _init_pid(_pid_tc(), {}, state, None, require_complete=True)
+
+
+def test_legacy_pid_without_held_results_can_resume_and_resave() -> None:
+    state = {k: v for k, v in _PID_STATE.items() if not k.startswith("held_")}
+    state["games_since_adjust"] = 4
+    pid = _init_pid(_pid_tc(), {}, state, None, require_complete=True)
+    assert pid is not None
+    pid.observe(wins=2, draws=0, losses=0)
+    resumed = _init_pid(_pid_tc(), {}, pid.state_dict(), None, require_complete=True)
+    assert resumed is not None
+    assert resumed.observe(wins=0, draws=0, losses=4).raw_winrate == pytest.approx(2 / 6)
+
+
 def test_an_empty_pid_state_refuses_a_resume() -> None:
     with pytest.raises(IncompleteResumeCheckpointError, match="lacks"):
         _init_pid(_pid_tc(), {}, {}, None, require_complete=True)
