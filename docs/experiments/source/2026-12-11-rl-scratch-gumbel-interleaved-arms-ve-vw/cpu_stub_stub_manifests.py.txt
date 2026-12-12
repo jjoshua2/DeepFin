@@ -1,0 +1,24 @@
+import json, sys, math
+from pathlib import Path
+run = Path(sys.argv[1]); first, last = int(sys.argv[2]), int(sys.argv[3])
+rc = json.loads((run / "run_config.json").read_text())
+print("run_config changes:", [c["diff"] for c in rc["changes"]])
+for g in range(first, last + 1):
+    t = json.loads((run / f"gen_{g:04d}/train/manifest.json").read_text())
+    sm, s = t["summary"], t["config"]["settings"]
+    T = {}
+    for k in sm["window_generations"]:
+        st = json.loads((run / f"gen_{k:04d}/collect/stats.json").read_text())
+        h = json.loads((run / f"gen_{k:04d}/train/manifest.json").read_text())["summary"]["holdout_rows"] if k < g else sm["holdout_rows"]
+        T[k] = st["rows"] - h
+    wa = sm.get("weight_average") or {}
+    print(f"gen {g}: sampling {sm['sampling']}, window_generations {sm['window_generations']}, window_rows {sm['window_rows']} "
+          f"(sum of stats rows - holdout over the window {sum(T.values())}), updates {sm['updates']}, drawn_rows {sm['drawn_rows']} "
+          f"(= updates x 32: {sm['updates'] * 32}), settings (swr {s['sample_with_replacement']}, window {s['window']}, updates {s['updates']}, "
+          f"snapshot_updates {s['snapshot_updates']}, wa {s['weight_average']}, decay {s['weight_average_decay']}); inputs "
+          f"{sorted(k for k in t['inputs'] if k.startswith('gen_'))}; value head steps_scaled {sm['value_head_lr']['steps_scaled']} ratio "
+          f"{sm['value_head_lr']['realised_step_ratio']:.6f}; outputs {sorted(t['outputs'])}")
+    print("   average record:", {k: wa.get(k) for k in ("mode", "decay", "points", "first_update", "last_update", "steps_seen", "total_updates",
+                                                      "initialised_from", "start_share", "planned_updates")},
+          "carried_from:", (wa.get("carried_from") or {}).get("sha256", None) and (wa["carried_from"]["sha256"][:12], wa["carried_from"].get("total_updates")),
+          "restarted_from:", wa.get("restarted_from"))

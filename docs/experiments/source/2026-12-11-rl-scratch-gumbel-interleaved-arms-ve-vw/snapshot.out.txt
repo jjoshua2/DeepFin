@@ -1,0 +1,5 @@
+$ va_vi_rule.py snapshot <BANK>   (the final rule file; read-only on the registered bank)
+  100 sims vs e1750, VA40-VA67: trend +3.24 Elo / generation; residuals VA40 -12.8 (SE 8.5), VA45 -16.9 (SE 11.4), VA50 +22.4 (SE 8.4), VA55 +33.3 (SE 12.1), VA60 +4.4 (SE 6.1), VA63 -10.6 (SE 5.9), VA67 -1.7 (SE 6.1); Q 22.86 on 5 df; tau DerSimonian-Laird 13.2, moments 19.1
+  100 sims vs e1750, VA50-VA67: trend +1.34 Elo / generation; residuals VA50 -1.4 (SE 8.4), VA55 +18.9 (SE 12.1), VA60 -0.5 (SE 6.1), VA63 -9.7 (SE 5.9), VA67 +6.7 (SE 6.1); Q 6.44 on 3 df; tau DerSimonian-Laird 6.6, moments 10.1
+  256 sims vs e2050, VA40-VA67: trend +3.75 Elo / generation; residuals VA40 +8.1 (SE 8.3), VA45 -2.2 (SE 12.6), VA50 -10.4 (SE 8.6), VA55 +8.7 (SE 12.4), VA60 -9.6 (SE 6.0), VA63 +6.4 (SE 6.3), VA67 +3.1 (SE 6.2); Q 6.78 on 5 df; tau DerSimonian-Laird 4.3, moments 0.0
+  256 sims vs e2050, VA50-VA67: trend +4.52 Elo / generation; residuals VA50 -0.9 (SE 8.6), VA55 +14.3 (SE 12.4), VA60 -7.9 (SE 6.0), VA63 +5.9 (SE 6.3), VA67 -0.6 (SE 6.2); Q 3.92 on 3 df; tau DerSimonian-Laird 3.5, moments 5.7

@@ -1,0 +1,40 @@
+resume                       want 1   got 1   PASS | VI: VE stopped short at generation 70 (rc=1): driver stops for the coordinator
+resume                       want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
+   resume: generations started on the rerun: 29 (want 29: VE70 .. VW79); prepares: 0 (want 0)
+resume                       want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
+   rerun after completion: cells started 0, generations started 0, prepares 0 (want 0 / 0 / 0)
+stopall                      want 0   got 0   PASS | VI: STOP_ALL present before VA to generation 70
+   stopall: last generation sealed: 10 VW gens; VA70 sealed? no (want no)
+stopall                      want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
+v_VW_69_window2              want 13  got 13  PASS | VI: STOPPED: line VW generation 69 INVALID (a generation did not collect / train / average / sample the registered thing): VW gen 69: INVALID: the phase read generations [66, 67, 68, 69] (window_generations, and each as a sealed colle
+v_VW_70_updates300           want 13  got 13  PASS | VI: STOPPED: line VW generation 70 INVALID (a generation did not collect / train / average / sample the registered thing): VW gen 70: INVALID: settings: sample_with_replacement, window 4, updates 329, no snapshot; realised: sampling w
+v_VW_68_drawn                want 13  got 13  PASS | VI: STOPPED: line VW generation 68 INVALID (a generation did not collect / train / average / sample the registered thing): VW gen 68: INVALID: realised: sampling with_replacement, 329 updates, 329 x 512 rows drawn (updates 329, window
+v_VE_68_decay998             want 13  got 13  PASS | VI: STOPPED: line VE generation 68 INVALID (a generation did not collect / train / average / sample the registered thing): VE gen 68: INVALID: settings weight_average ('ema', 0.0, 0.996); average: ema, decay 0.996, start_share 0, ever
+v_VE_71_nocarry              want 13  got 13  PASS | VI: STOPPED: line VE generation 71 INVALID (a generation did not collect / train / average / sample the registered thing): VE gen 71: INVALID: carried from VE70's sealed state (input and record sha), total_updates == VE70's + updates 
+v_VE_69_tail                 want 13  got 13  PASS | VI: STOPPED: line VE generation 69 INVALID (a generation did not collect / train / average / sample the registered thing): VE gen 69: INVALID: settings weight_average ('ema', 0.0, 0.996); average: ema, decay 0.996, start_share 0, ever
+v_VE_69_rows                 want 13  got 13  PASS | VI: STOPPED: line VE generation 69 INVALID (a generation did not collect / train / average / sample the registered thing): VE gen 69: INVALID: window_rows == sum over the window of (stored rows - held-out rows), from the collects' sta
+v_VA_72_settingsleak         want 13  got 13  PASS | VI: STOPPED: line VA generation 72 INVALID (a generation did not collect / train / average / sample the registered thing): VA gen 72: INVALID: train settings differ from VA67's in nothing only; collect settings identical (updates 337,
+v_VA_70_pin                  want 13  got 13  PASS | VI: STOPPED: line VA generation 70 INVALID (a generation did not collect / train / average / sample the registered thing): VA gen 70: INVALID: train and collect at arm VA's pin, clean (updates 328, window [69, 70] rows 167468, drawn 1
+v_VW_71_games                want 13  got 13  PASS | VI: STOPPED: line VW generation 71 INVALID (a generation did not collect / train / average / sample the registered thing): VW gen 71: INVALID: the collect played 3840 games (stats.json games); realised full-ply share rows / (games x m
+v_VE_72_runconfig            want 13  got 13  PASS | VI: STOPPED: line VE generation 72 INVALID (a generation did not collect / train / average / sample the registered thing): VE gen 68: INVALID: run_config.json changes: arm VA's three + this arm’s one (updates 326, window [67, 68] ro
+v_VA_68_fullprob             want 13  got 13  PASS | VI: STOPPED: line VA generation 68 INVALID (a generation did not collect / train / average / sample the registered thing): VA gen 68: INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_
+launcher_refuse9             want 9   got 9   PASS | VI: REFUSED: launch_scratch_VI.sh refused VE70 (rc=9: settings, pin, run or change count; see launch_VI.out); driver stops (not retryable)
+launcher_refuse2             want 9   got 9   PASS | VI: REFUSED: launch_scratch_VI.sh refused VW68 (rc=2: settings, pin, run or change count; see launch_VI.out); driver stops (not retryable)
+pause                        want 10  got 10  PASS | VI: PAUSED: run_VA/loop/PAUSE marker present; VA71 is unsealed; remove the marker and rerun (not retryable)
+pause                        want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
+   pause: after removing the marker the rerun starts at VA to generation 71 (want VA to generation 71)
+prepfail                     want 9   got 9   PASS | VI: REFUSED: prepare_run_VI.sh VW failed rc=1 (see launch_VI.out; run_VW.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+prepfail                     want 9   got 9   PASS | VI: REFUSED: run_VW.partial exists (a failed prepare left it for inspection): remove it by its literal path, then rerun; driver stops (not retryable)
+   prepfail rerun names the leftover: 1 line(s); generations started: 0 (want 1 / 0)
+prepfail                     want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
+notready                     want 3   got 3   PASS | VI: not ready (start): see launch_VI.out; driver stops
+memory                       want 3   got 3   PASS | VI: not ready: memory: 10 GiB available before VA68 (needs 20); driver stops (retryable)
+disk                         want 9   got 9   PASS | VI: REFUSED: 20 GiB free on the bank's filesystem, the rest of the run needs about 25.0 GiB (coordinator decides)
+va68                         want 9   got 9   PASS | VI: REFUSED: run_VA already holds ['gen_0068'] (this run trains the main line from VA67; the coordinator decides)
+rungseed                     want 12  got 12  PASS | VI: INVALID: the rung cannot be derived from the pilot or disagrees with rungs.json
+badcell                      want 12  got 12  PASS | VI: INVALID cell e2200_VW77_s256_c3: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != c92f90a1ec2239e38948e3872243fb6ef391bd494bf722e009207825b7c87b96;
+badreuse                     want 12  got 12  PASS | VI: INVALID cell run_DEQ/cells/e1750_VA67_s100_c9 (before the rule): INVALID: ours.sims: 256 != 100;
+strong100                    want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE HELPS; VW NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net VE79
+unread                       want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE UNREAD; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VA79
+null                         want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE NOT RESOLVED; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VA79
+helps                        want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE HELPS; VW ADOPT; main line CONTINUED IMPROVEMENT; next main-line net VE79

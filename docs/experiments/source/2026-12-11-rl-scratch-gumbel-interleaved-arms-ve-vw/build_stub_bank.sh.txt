@@ -1,0 +1,31 @@
+#!/bin/bash
+# Build a stub bank for the VI driver dry runs: real light files (manifests, stats, cells, openings, rule files) copied
+# read-only from the registered bank; the VI apparatus from the author's scratch copy. Never writes to the bank.
+set -eu
+S=<SCRATCH>
+RB=<BANK>
+D=${1:?dest}
+[ -e "$D" ] && { echo "exists: $D"; exit 1; }
+mkdir -p "$D"
+cp "$S/ref/va_next_rule.py" "$S/ref/deq_rule.py" "$S/ref/ladder2_rule.py" "$S/ref/anchor_rule.py" "$D/"
+cp "$S/final/va_vi_rule.py" "$S/final/run_VI.sh" "$S/final/check_VI_ready.sh" "$S/final/launch_scratch_VI.sh" "$S/final/prepare_run_VI.sh" "$D/"
+mkdir -p "$D/openings_ladder3" "$D/run_ladder2" "$D/run_VAext3/cells" "$D/run_DEQ/cells" "$D/run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0" "$D/models"
+cp "$RB/openings_ladder3/ladder3_2400.jsonl" "$D/openings_ladder3/"
+cp "$RB/run_ladder2/ladder2_800.jsonl" "$D/run_ladder2/"
+cp "$RB/run_VAext3/rule.json" "$D/run_VAext3/"
+cp "$RB/run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/results.jsonl" "$D/run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/"
+cp "$RB/models/s256x8.json" "$D/models/"
+for c in "$RB"/run_VAext3/cells/e1750_VA50_s100_c* "$RB"/run_VAext3/cells/e2050_VA50_s256_c*; do cp -a "$c" "$D/run_VAext3/cells/"; done
+for c in "$RB"/run_DEQ/cells/e1750_VA67_s100_c* "$RB"/run_DEQ/cells/e2050_VA67_s256_c*; do cp -a "$c" "$D/run_DEQ/cells/"; done
+mkdir -p "$D/run_VA/loop"
+cp "$RB/run_VA/prepared_from_V.json" "$RB/run_VA/timeline.txt" "$D/run_VA/"
+cp "$RB/run_VA/loop/run_config.json" "$D/run_VA/loop/"
+for g in $(seq 50 67); do
+  gd=$(printf 'gen_%04d' "$g")
+  mkdir -p "$D/run_VA/loop/$gd/collect" "$D/run_VA/loop/$gd/train"
+  cp "$RB/run_VA/loop/$gd/collect/manifest.json" "$RB/run_VA/loop/$gd/collect/stats.json" "$D/run_VA/loop/$gd/collect/"
+  cp "$RB/run_VA/loop/$gd/train/manifest.json" "$D/run_VA/loop/$gd/train/"
+done
+cp "$RB/run_VA/loop/gen_0050/train/model_avg.pt" "$D/run_VA/loop/gen_0050/train/"
+cp "$RB/run_VA/loop/gen_0067/train/model_avg.pt" "$D/run_VA/loop/gen_0067/train/"
+echo "stub bank $D built"

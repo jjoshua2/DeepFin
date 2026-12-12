@@ -1,0 +1,49 @@
+"""A synthetic run_VA (generations 0-67, small files) whose manifests seal sha256_tree digests the way the loop's do,
+with the recorded-path prefixes of run_K (0-12c), run_V (12t-17c) and run_VA (17t-67), for prepare_run_VI.sh dry runs."""
+import hashlib, json, sys
+from pathlib import Path
+root, vsrc, ksrc = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+PIN = "5bc99931fbc702118717370b4ff37294cd7db05e"
+loop = root / "loop"
+def sha_file(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+def sha_tree(p):
+    if p.is_file():
+        return sha_file(p)
+    h = hashlib.sha256()
+    for c in sorted(x for x in p.rglob("*") if x.is_file()):
+        h.update(str(c.relative_to(p)).encode()); h.update(b"\0"); h.update(sha_file(c).encode()); h.update(b"\n")
+    return h.hexdigest()
+def w(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(data if isinstance(data, bytes) else data.encode())
+def rec(stage_dir, g, stage):
+    pre = ksrc if (g < 12 or (g == 12 and stage == "collect")) else (vsrc if (g < 17 or (g == 17 and stage == "collect")) else root)
+    return lambda name: str(pre / "loop" / stage_dir.relative_to(loop) / name)
+w(loop / "gen_0000/model.pt", b"m0")
+(loop / "gen_0000/manifest.json").write_text(json.dumps({"outputs": {"model": {"path": str(ksrc / "loop/gen_0000/model.pt"), "sha256": sha_file(loop / "gen_0000/model.pt")}}}))
+for g in range(1, 68):
+    c = loop / f"gen_{g:04d}/collect"
+    w(c / "shards/shard_00000.zarr/x/0", f"rows{g}".encode() * 100); w(c / "shards/shard_00000.zarr/.zarray", b"{}")
+    w(c / "shards/shard_00000.meta.npz", f"meta{g}".encode())
+    w(c / "games.jsonl", f'{{"g": {g}}}\n'); w(c / "stats.json", json.dumps({"rows": 1000 + g})); w(c / "starts.txt", "x")
+    r = rec(c, g, "collect")
+    (c / "manifest.json").write_text(json.dumps({"outputs": {"shards": {"path": r("shards"), "sha256": sha_tree(c / "shards")},
+                                                             "games": {"path": r("games.jsonl"), "sha256": sha_file(c / "games.jsonl")}},
+                                                 "git": {"sha": PIN if g >= 18 else "old", "dirty": False}}))
+    t = loop / f"gen_{g:04d}/train"
+    w(t / "model.pt", f"raw{g}".encode()); w(t / "presented.npz", f"pres{g}".encode()); w(t / "metrics.json", "{}")
+    w(t / "snapshots/step_125/model.pt", f"snap{g}".encode())
+    r = rec(t, g, "train")
+    out = {"model": {"path": r("model.pt"), "sha256": sha_file(t / "model.pt")},
+           "presented": {"path": r("presented.npz"), "sha256": sha_file(t / "presented.npz")},
+           "snapshot_125_model": {"path": r("snapshots/step_125/model.pt"), "sha256": sha_file(t / "snapshots/step_125/model.pt")}}
+    if g >= 17:
+        w(t / "model_avg.pt", f"avg{g}".encode())
+        out["model_avg"] = {"path": r("model_avg.pt"), "sha256": sha_file(t / "model_avg.pt")}
+    (t / "manifest.json").write_text(json.dumps({"outputs": out, "git": {"sha": PIN if g >= 17 else "old", "dirty": False}}))
+w(loop / "probe.npz", b"probe")
+(loop / "run_config.json").write_text(json.dumps({"settings": {"sims": 100, "fast_sims": 16, "full_prob": 0.25, "collect_procs": 6, "concurrency": 128, "games": 3840},
+    "changes": [{"diff": {"snapshot_updates": {"was": None, "now": "125"}}},
+                {"diff": {"value_head_lr_mult": {"was": 1.0, "now": 0.25}, "w_wdl": {"was": 1.0, "now": 0.25}}},
+                {"diff": {"weight_average": {"was": "off", "now": "tail"}}}]}))
+print("synthetic run_VA built")

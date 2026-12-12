@@ -1,0 +1,26 @@
+"""CPU harness (NOT the production path): runs the pin's simple_rl_loop.py `run` unchanged, with one observer wrapped
+around WindowSampler.sample_batch_arrays that replays the sampler's own generator on a deep copy to record which window
+rows each batch drew. Writes draws.json beside the run: draws per window generation and the per-row draw histogram."""
+import copy, json, runpy, sys
+from pathlib import Path
+import numpy as np
+from chess_anti_engine.simple_rl import learn
+out = Path(sys.argv[1]); sys.argv = sys.argv[1:]; sys.argv[0] = "scripts/simple_rl_loop.py"
+drawn = []
+orig = learn.WindowSampler.sample_batch_arrays
+def observed(self, batch_size):
+    probe = copy.deepcopy(self.rng)
+    n_sl = round(self.sl_frac * batch_size) if self.sl_rows is not None else 0
+    drawn.append(probe.integers(0, self.n, size=batch_size - n_sl))
+    return orig(self, batch_size)
+learn.WindowSampler.sample_batch_arrays = observed
+try:
+    runpy.run_path("scripts/simple_rl_loop.py", run_name="__main__")
+except SystemExit as e:
+    code = e.code
+else:
+    code = 0
+idx = np.concatenate(drawn) if drawn else np.zeros(0, np.int64)
+np.save(out, idx)
+print("harness: recorded", idx.size, "draws; loop exit", code)
+sys.exit(code or 0)

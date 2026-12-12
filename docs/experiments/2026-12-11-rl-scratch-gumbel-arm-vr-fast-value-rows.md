@@ -1,4 +1,17 @@
-# 2026-12-11: RL — arm VR: fast-ply value rows (`--fast-value-rows`, with `--batch-size 2048` to hold the optimizer steps) from VA50, against VA60 at equal generations (registered; not launched)
+# 2026-12-11: RL — arm VR: fast-ply value rows (`--fast-value-rows`, with `--batch-size 2048` to hold the optimizer steps) from VA50, against VA60 at equal generations (WITHDRAWN BY THE COORDINATOR, NOT LAUNCHED)
+
+**WITHDRAWN BY THE COORDINATOR, NOT LAUNCHED (2026-12-11).** This arm will not run in this form, and its driver must not
+be started. The reasons:
+
+- **The premise is gone.** The value-memorisation premise was withdrawn in this record's own FIX round 1: held-out value
+  NLL minus the phase's train WDL loss is +0.015 on average over VA 51–60.
+- **A win could not be attributed.** `--batch-size 2048` overlaps the averaging and learning-rate levers, so a win
+  could not be credited to the fast-ply value rows.
+- **Even HELPS would not be adoptable.** The arm is judged at equal generations, not at equal cost.
+
+Its six-hour slot goes to the interleaved arms run
+([record](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md)). The registration below is kept unchanged as the
+record of what was proposed.
 
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator starts the driver after this PR is
 merged and its files are installed. The driver refuses while any other bank stage or driver is running. It does not

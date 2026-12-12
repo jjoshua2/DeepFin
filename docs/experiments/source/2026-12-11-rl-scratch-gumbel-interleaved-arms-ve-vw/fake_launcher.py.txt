@@ -1,0 +1,154 @@
+"""Stub of launch_scratch_VI.sh for the driver dry runs: fakes sealed generations 68..MAX_GEN of ARM in XF_BANK from the
+line's previous generation (templates: run_VA's real gen-67 manifests), with the settings and records each line's real
+code writes (field names from the CPU stub run of the pin). Faults: XF_FAULT="LINE:G:kind[,...]"
+(kinds include refuse9 / refuse2: the launcher refuses; pause: a PAUSE marker, exit 0 unsealed, once)."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+import os
+import random
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+PIN = "5bc99931fbc702118717370b4ff37294cd7db05e"
+bank = Path(os.environ["XF_BANK"])
+arm, max_gen = os.environ["ARM"], int(os.environ["MAX_GEN"])
+faults = {}
+for f in filter(None, os.environ.get("XF_FAULT", "").split(",")):
+    ln, g, kind = f.split(":")
+    faults.setdefault((ln, int(g)), set()).add(kind)
+run = bank / f"run_{arm}"
+loop = run / "loop"
+VA_CHANGE = {"VE": {"weight_average": {"was": "tail", "now": "ema"}, "weight_average_decay": {"was": 0.99, "now": 0.996}},
+             "VW": {"sample_with_replacement": {"was": False, "now": True}, "window": {"was": None, "now": 4},
+                    "updates": {"was": 0, "now": 329}, "snapshot_updates": {"was": "125", "now": None}}}
+
+
+def man(g: int, s: str) -> dict:
+    return json.loads((loop / f"gen_{g:04d}" / s / "manifest.json").read_text())
+
+
+def stats(g: int) -> dict:
+    return json.loads((loop / f"gen_{g:04d}" / "collect" / "stats.json").read_text())
+
+
+def blob(p: Path, seed: str) -> str:
+    data = hashlib.sha256(seed.encode()).digest() * 64
+    p.write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def tl(msg: str, t: datetime) -> None:
+    with open(run / "timeline.txt", "a") as fh:
+        fh.write(f"{t.isoformat(timespec='seconds')}-05:00 {msg}\n")
+
+
+def main() -> int:
+    rc = json.loads((loop / "run_config.json").read_text())
+    clock = datetime(2026, 12, 12, 0, 0, 0) + timedelta(minutes=30 * (max_gen - 67) + {"VA": 0, "VE": 10, "VW": 20}[arm])
+    for g in range(68, max_gen + 1):
+        if (loop / f"gen_{g:04d}" / "train" / "manifest.json").is_file():
+            continue
+        fl = faults.get((arm, g), set())
+        if "refuse9" in fl or "refuse2" in fl:
+            print(f"fake launcher: REFUSED {arm}{g} (fault)")
+            return 9 if "refuse9" in fl else 2
+        if "pause" in fl and not (loop / "PAUSE.done").exists():
+            (loop / "PAUSE").touch(); (loop / "PAUSE.done").touch()
+            tl("loop stopped by a marker (STOP drain / PAUSE); rerun to resume", clock)
+            return 0
+        if "fail" in fl:
+            tl(f"gen {g} collect+train start", clock)
+            tl(f"gen {g} collect+train end rc=1", clock + timedelta(minutes=3))
+            print(f"fake launcher: {arm}{g} failed (fault)")
+            return 1
+        if arm != "VA" and len(rc["changes"]) == 3:
+            rc["changes"].append({"diff": VA_CHANGE[arm], "argv": ["fake"]})
+        if "runconfig" in fl:
+            rc["changes"].append({"diff": {"lr": {"was": 0.001, "now": 0.002}}, "argv": ["fake"]})
+        (loop / "run_config.json").write_text(json.dumps(rc, indent=1))
+        rnd = random.Random(f"{arm}{g}")
+        prev_t, prev_c = man(g - 1, "train"), man(g - 1, "collect")
+        d = loop / f"gen_{g:04d}"
+        (d / "collect").mkdir(parents=True, exist_ok=True)
+        (d / "train").mkdir(parents=True, exist_ok=True)
+        # collect
+        c = copy.deepcopy(prev_c)
+        c["generation"] = g
+        c["inputs"]["checkpoint"] = {"path": str(loop / f"gen_{g - 1:04d}/train/model_avg.pt"),
+                                     "sha256": prev_t["outputs"]["model_avg"]["sha256"]}
+        c["git"] = {"sha": PIN, "dirty": "pin" in fl}
+        if "fullprob" in fl:
+            c["config"]["settings"]["full_prob"] = 0.125
+        st = copy.deepcopy(stats(g - 1))
+        rows = int(rnd.gauss(87500, 1500))
+        st.update(games=3000 if "games" in fl else 3840, rows=rows, policy_rows=rows, rows_by_search_budget={"100": rows},
+                  mean_plies_after_book=rows / (3840 * rnd.uniform(0.244, 0.252)), active_seconds=rnd.uniform(350, 420))
+        (d / "collect" / "stats.json").write_text(json.dumps(st))
+        (d / "collect" / "manifest.json").write_text(json.dumps(c))
+        # train
+        t = copy.deepcopy(prev_t)
+        t["generation"] = g
+        s = t["config"]["settings"]
+        hold = int(rnd.gauss(4300, 300))
+        win = list(range(g - 3, g + 1)) if arm == "VW" and "window2" not in fl else [g - 1, g]
+        tr = [stats(k)["rows"] - man(k, "train")["summary"]["holdout_rows"] for k in win[:-1]] + [rows - hold]
+        wrows = sum(tr) + (1000 if "rows" in fl else 0)
+        if arm == "VW":
+            s.update(sample_with_replacement=True, window=4, updates=300 if "updates300" in fl else 329, snapshot_updates=[])
+            upd = s["updates"]
+            drawn = wrows if "drawn" in fl else upd * 512
+            sampling = "with_replacement"
+        else:
+            upd = math.ceil(wrows / 512)
+            drawn, sampling = wrows, "scheduled_exact_once"
+        if arm == "VE":
+            s.update(weight_average="tail" if "tail" in fl else "ema", weight_average_decay=0.99 if "tail" in fl else (0.998 if "decay998" in fl else 0.996))
+        if "settingsleak" in fl:
+            s["lr"] = 0.002
+        sm = t["summary"]
+        out = {"model": {"path": str(d / "train/model.pt"), "sha256": blob(d / "train/model.pt", f"raw{arm}{g}")},
+               "model_avg": {"path": str(d / "train/model_avg.pt"), "sha256": blob(d / "train/model_avg.pt", f"avg{arm}{g}")},
+               "presented": prev_t["outputs"]["presented"]}
+        if arm != "VW":
+            out["snapshot_125_model"] = {"path": "x", "sha256": "0" * 64}
+        inputs = {"init_checkpoint": {"path": "x", "sha256": prev_t["outputs"]["model"]["sha256"]},
+                  "prev_trainer_checkpoint": {"path": "x", "sha256": prev_t["outputs"]["model"]["sha256"]},
+                  **{f"gen_{k:04d}": {"path": "x", "sha256": "1" * 64} for k in win}, "probe": {"path": "x", "sha256": "2" * 64}}
+        wa = {"mode": "tail", "points": upd, "first_update": 1, "last_update": upd, "sha256": out["model_avg"]["sha256"],
+              "steps_seen": upd, "tail_start": 0.0}
+        if arm == "VE" and "tail" not in fl:
+            out["weight_average_state"] = {"path": str(d / "train/weight_average_state.pt"),
+                                           "sha256": blob(d / "train/weight_average_state.pt", f"state{arm}{g}")}
+            pst = prev_t["outputs"].get("weight_average_state")
+            ptot = (prev_t["summary"].get("weight_average") or {}).get("total_updates") or 0
+            carried = pst is not None and "nocarry" not in fl
+            wa = {"mode": "ema", "decay": s["weight_average_decay"], "start_share": 0.0, "points": upd, "first_update": 1,
+                  "last_update": upd, "sha256": out["model_avg"]["sha256"], "steps_seen": upd,
+                  "initialised_from": "carried_state" if carried else "zero_bias_corrected",
+                  "carried_from": {"sha256": pst["sha256"], "total_updates": ptot, "decay": 0.996} if carried else None,
+                  "total_updates": (ptot if carried else 0) + upd}
+            if carried:
+                inputs["weight_average_carried"] = {"path": "x", "sha256": pst["sha256"]}
+        sm.update(updates=upd, window_generations=win, window_rows=wrows, holdout_rows=hold, drawn_rows=drawn, sampling=sampling,
+                  realised_w_wdl=0.25, weight_average=wa, snapshot_updates=[] if arm == "VW" else [125])
+        sm["value_head_lr"] = {**sm["value_head_lr"], "steps_scaled": upd, "realised_step_ratio": 0.25000000012, "applied": True, "mult": 0.25}
+        t["outputs"], t["inputs"], t["summary"] = out, inputs, sm
+        t["git"] = {"sha": PIN, "dirty": False}
+        (d / "train" / "manifest.json").write_text(json.dumps(t))
+        mins = 8.3 + rnd.uniform(-0.3, 0.6)
+        tl(f"gen {g} collect+train start", clock)
+        tl(f"gen {g} collect+train end rc=0", clock + timedelta(minutes=mins))
+        tl(f"gen {g} done: collect+train sealed (record VI: no loop matches)", clock + timedelta(minutes=mins))
+        if "stopall" in fl:
+            (bank / "STOP_ALL").touch()
+    tl(f"MAX_GEN {max_gen} reached", clock)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

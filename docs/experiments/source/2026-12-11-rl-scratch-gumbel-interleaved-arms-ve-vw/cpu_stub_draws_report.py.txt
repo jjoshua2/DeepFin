@@ -1,0 +1,17 @@
+import json, sys
+from pathlib import Path
+import numpy as np
+run, g = Path(sys.argv[1]), int(sys.argv[2])
+idx = np.load(sys.argv[3])
+t = json.loads((run / f"gen_{g:04d}/train/manifest.json").read_text()); sm = t["summary"]
+T = []
+for k in sm["window_generations"]:
+    st = json.loads((run / f"gen_{k:04d}/collect/stats.json").read_text())
+    T.append(st["rows"] - json.loads((run / f"gen_{k:04d}/train/manifest.json").read_text())["summary"]["holdout_rows"])
+edges = np.cumsum([0] + T)
+per = {k: int(((idx >= edges[i]) & (idx < edges[i + 1])).sum()) for i, k in enumerate(sm["window_generations"])}
+cnt = np.bincount(idx, minlength=sm["window_rows"])
+print(f"VW generation {g} through draw_harness.py: window {sm['window_generations']}, trainable rows per generation {T} (sum {sum(T)}; manifest window_rows {sm['window_rows']})")
+print(f"updates {sm['updates']}; rows drawn by the observer {idx.size}; manifest drawn_rows {sm['drawn_rows']}")
+print(f"draws per window generation {per}; row shares {[round(x / sum(T), 3) for x in T]}; draw shares {[round(v / idx.size, 3) for v in per.values()]}")
+print(f"per-row draw histogram {dict((int(k), int(v)) for k, v in zip(*np.unique(cnt, return_counts=True)))}")

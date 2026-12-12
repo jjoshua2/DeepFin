@@ -1,0 +1,227 @@
+#!/bin/bash
+# Record 2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw (docs/experiments/ on main): the loop launcher of the
+# interleaved run "VI". Three lines from VA67, generations 68-79: VA (the main line, run_VA itself), VE (carried
+# exponential weight average) and VW (a four-generation replay window at VA's update count). run_VI.sh calls it once per
+# line per generation (ARM=<line> MAX_GEN=<g> launch_scratch_VI.sh loop); it never plays a match.
+#
+# A COPY of launch_scratch_VA.sh (sha256 3c798d1b000fbc6e5367ff61cdbf799e2c4e40053c7b05d4301a5ce2652f5fad, the file arm
+# VA ran generations 17-67 with). Edits, all marked "VI":
+#   - the stages pilot, h2h and xmatch, the arena() function, the per-generation matches (vs_prev, avg_vs_raw, vs_back5,
+#     vs_g0001, vs_sl) and the scratch_glue.py readout are REMOVED: no line plays a per-generation self-play match;
+#   - ARM is VA, VE or VW only; the loop runs generations 68..MAX_GEN only (MAX_GEN 68-79, required), refuses unless
+#     generation 67 is sealed, and logs "gen <g> done: collect+train sealed (record VI: no loop matches)";
+#   - ARM=VA: arm VA's block exactly (settings, pin, averaging), EXCEPT ALLOW_CHANGE 1 -> 0: the main line's pinned
+#     run_config.json is never changed by this launcher (the loop refuses any differing setting);
+#   - ARM=VE: VA's block with WAVG_FLAGS "--weight-average ema --weight-average-decay 0.996" (carried across generations,
+#     zero-initialised and bias-corrected at VE68; the playing net is the average, the raw net trains on);
+#   - ARM=VW: VA's block with SAMPLER_FLAGS "--sample-with-replacement --window 4 --updates 329" and no
+#     --snapshot-updates (the pin refuses snapshot_updates with sample_with_replacement). The update-125 snapshot is
+#     also the pin's in-phase resume point (learn.py resumable_snapshot / resume_from_snapshot), so a crashed VW train
+#     restarts from update 0; tail averaging is online over every update and no validity check reads the snapshot, so
+#     dropping it is no training confound beyond resume granularity;
+#   - VE / VW: ALLOW_CHANGE is 1 only while the run's run_config.json still holds VA's three changes and nothing else
+#     (the arm's own change is adopted once, at generation 68); 0 afterwards. The loop refuses unless prepare_run_VI.sh
+#     built the run (prepared_from_VA67.json);
+#   - the GPU gate calls the PIN's memory_ceiling (unchanged); no --allow-busy-gpu anywhere.
+#
+# Launch form (run_VI.sh only):  ARM=VA|VE|VW MAX_GEN=<68-79> <this> loop
+# Stop  = touch <BANK>/run_<ARM>/loop/STOP (a running collect drains and exits unsealed); remove it before relaunching.
+# Pause = touch <BANK>/run_<ARM>/loop/PAUSE (exit 0 at the next stage boundary; relaunch after removing it).
+# Exit codes: 0 done / STOP / PAUSE boundary; 2 usage or refused settings; 3 already running; 8 GPU not idle after
+#   GATE_WAIT_S; 9 pin or run refused; anything else = the failing stage's own exit code.
+set -u -o pipefail
+
+# ---- pin and paths (as launch_scratch_VA.sh) -------------------------------------------------------------------------
+BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+PY=$HOME/projects/chess/.venv/bin/python             # shared production venv; never modified
+OPENINGS=$HOME/chess-artifacts/operations/rl-run1-pilot/openings   # read-only TRAIN/EVAL split (simple_rl split-openings)
+TB=$HOME/projects/chess/data/syzygy_3-4-5:$HOME/projects/chess/data/syzygy_6
+SF=$HOME/local_stockfish_linux_latest/stockfish/stockfish-ubuntu-x86-64-bmi2   # play_batch needs a handle; 1 node, no target uses it
+
+# ======================================================================================================================
+# SETTINGS -- launch_scratch_VA.sh's values (the pilot and arena settings it no longer uses are removed: VI).
+# ======================================================================================================================
+MODEL=s256x8
+GAMES=1536
+COLLECT_PROCS=6
+CONCURRENCY=128
+SIMS=100
+TOPK=16
+C_VISIT=50
+C_SCALE=0.1            # set by ARM below
+POLICY_TEMP=1.0
+FULL_PROB=1.0          # set by ARM below
+FAST_SIMS=16
+ROOT_NOISE=1.0
+ROOT_NOISE_AFTER=1.0
+TEMP_START=0
+TEMP_FLOOR=0
+TREE_REUSE=0
+REP=in_tree_twofold
+DRAW=threefold
+MAX_PLIES=450
+PRESENTATIONS=2
+SNAPSHOT_UPDATES=
+BATCH=512
+OPT=nadamw
+LR=1e-3
+WAVG_FLAGS=
+W_WDL=1
+VHEAD_MULT=
+SAMPLER_FLAGS=         # VI: arm VW's replay-window flags (empty = the exact-once schedule, as every other line)
+WARMUP=500
+GRAD_CLIP=zclip
+SEED=2026120601
+MAX_GEN=${MAX_GEN:-}   # VI: required, 68-79
+ALLOW_CHANGE=0
+GATE_POLL_S=20
+GATE_WAIT_S=600
+FIRST_GEN=68           # VI: the first generation of every line (all three fork at VA67)
+LAST_GEN=79
+VW_UPDATES=329         # VI: arm VA's mean realised updates per generation over VA 58-67 (3,286 / 10 = 328.6)
+# ======================================================================================================================
+
+ARM=${ARM:-}
+VA_PIN=5bc99931fbc702118717370b4ff37294cd7db05e   # = arm S's pin (c39ae7857 + #1849 as merged in main 70ae7bc29)
+VA_PINW=$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-7617972af-wavg2
+case "$ARM" in
+  # arm VA (record 2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va), exactly as launch_scratch_VA.sh, except
+  # ALLOW_CHANGE 0 (VI: the main line's run_config.json is never changed here)
+  VA) C_SCALE=1.0; FULL_PROB=0.25; GAMES=3840; SNAPSHOT_UPDATES=125; ALLOW_CHANGE=0; VHEAD_MULT=0.25; W_WDL=0.25
+      WAVG_FLAGS="--weight-average tail --weight-average-tail-start 0"
+      PIN=$VA_PIN; PINW=$VA_PINW;;
+  # VI arm VE: VA's block; the weight average is the carried exponential (ONE change: the averaging mode and its decay)
+  VE) C_SCALE=1.0; FULL_PROB=0.25; GAMES=3840; SNAPSHOT_UPDATES=125; VHEAD_MULT=0.25; W_WDL=0.25
+      WAVG_FLAGS="--weight-average ema --weight-average-decay 0.996"
+      PIN=$VA_PIN; PINW=$VA_PINW;;
+  # VI arm VW: VA's block; a four-generation window sampled with replacement for VW_UPDATES updates per generation (the
+  # window and the sampler change together: the pin's exact-once schedule caps the window at two generations)
+  VW) C_SCALE=1.0; FULL_PROB=0.25; GAMES=3840; SNAPSHOT_UPDATES=; VHEAD_MULT=0.25; W_WDL=0.25
+      WAVG_FLAGS="--weight-average tail --weight-average-tail-start 0"
+      SAMPLER_FLAGS="--sample-with-replacement --window 4 --updates $VW_UPDATES"
+      PIN=$VA_PIN; PINW=$VA_PINW;;
+  *) echo "ARM must be VA, VE or VW"; exit 2;; esac
+RUN=$BANK/run_$ARM
+LOOP=$RUN/loop
+STOP_FILE=$LOOP/STOP
+PIDFILE=$RUN/launcher.pid
+TL=$RUN/timeline.txt
+REUSE_FLAG=; [ "$TREE_REUSE" = 1 ] || REUSE_FLAG=--no-tree-reuse
+COLLECT="--openings-dir $OPENINGS --device cuda --sims $SIMS --topk $TOPK --c-visit $C_VISIT --c-scale $C_SCALE \
+ --full-prob $FULL_PROB --fast-sims $FAST_SIMS --policy-temp $POLICY_TEMP --repetition-draw $REP --draw-rule $DRAW --root-noise $ROOT_NOISE \
+ --root-noise-after $ROOT_NOISE_AFTER --temp-start $TEMP_START --temp-floor $TEMP_FLOOR $REUSE_FLAG \
+ --syzygy $TB --sf-path $SF --sf-nodes 1 --eval-chunk-rows 512 --seed $SEED"
+TRAIN="--presentations $PRESENTATIONS --batch-size $BATCH --optimizer $OPT --lr $LR --lr-schedule flat \
+ --warmup-steps $WARMUP --warmup-start 0 --optimizer-state continue --init-optimizer-state fresh --grad-clip $GRAD_CLIP \
+ --mirror-prob 0.5 --mirror-rule no_castling_rights --w-policy 1 --w-wdl $W_WDL --value-outcome-weight 1 \
+ --value-search-weight 0 --train-target-temp 1.0 --kl-policy 0 --kl-wdl 0 --sl-mix-frac 0 --holdout-frac 0.05${SNAPSHOT_UPDATES:+ --snapshot-updates $SNAPSHOT_UPDATES}${VHEAD_MULT:+ --value-head-lr-mult $VHEAD_MULT}${WAVG_FLAGS:+ $WAVG_FLAGS}${SAMPLER_FLAGS:+ $SAMPLER_FLAGS}"
+
+tl() { echo "$(date -Is) $*" >> "$TL"; echo "$(date -Is) $*"; }
+stopped() { [ -e "$STOP_FILE" ] || [ -L "$STOP_FILE" ]; }
+
+# GPU gate, as launch_scratch_VA.sh: used memory <= the PIN's memory_ceiling(Path.home())[0] and utilisation < 10 %,
+# polled every GATE_POLL_S; 3 consecutive idle samples pass; after GATE_WAIT_S without that the caller exits 8.
+gate() {
+  local ceil line used util good=0 waited=0
+  ceil=$(cd "$PINW" && PYTHONPATH=. "$PY" -c \
+    'from pathlib import Path; from chess_anti_engine.utils.gpu_gate import memory_ceiling; print(memory_ceiling(Path.home())[0])') \
+    || { tl "GATE: memory_ceiling failed"; return 1; }
+  [[ $ceil =~ ^[0-9]+$ ]] || { tl "GATE: ceiling unreadable ('$ceil')"; return 1; }
+  while :; do
+    line=$(nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits | head -1 | tr -d ' ')
+    used=${line%,*} util=${line#*,}
+    if [[ $used =~ ^[0-9]+$ && $util =~ ^[0-9]+$ ]] && (( used <= ceil && util < 10 )); then
+      good=$((good + 1)); [ "$good" -ge 3 ] && return 0
+    else
+      good=0
+    fi
+    if [ "$waited" -ge "$GATE_WAIT_S" ]; then
+      tl "GATE: not idle before $1 within ${GATE_WAIT_S}s; last smi '$line' (memory.used,util%), ceiling ${ceil} MiB"
+      return 1
+    fi
+    sleep "$GATE_POLL_S"; waited=$((waited + GATE_POLL_S))
+  done
+}
+
+# retry8 LABEL cmd...: the PIN's own gate can refuse on a desktop spike with exit 8 before any GPU work starts. Then wait
+# at the gate again and rerun, up to GATE_RETRIES times. Nothing runs while refused.
+GATE_RETRIES=20
+retry8() {
+  local label=$1 n=0 rc; shift
+  while :; do
+    "$@"; rc=$?
+    { [ $rc -eq 8 ] && [ $n -lt "$GATE_RETRIES" ]; } || return $rc
+    n=$((n + 1)); echo "$(date -Is) $label: the PIN's GPU gate refused (rc 8); retry $n/$GATE_RETRIES" >> "$TL"
+    gate "$label" || return 8
+  done
+}
+
+loopcmd() {  # loopcmd SUBCOMMAND RUN_DIR [args...]: simple_rl_loop.py at the PIN
+  local sub=$1 dir=$2; shift 2
+  (cd "$PINW" && PYTHONPATH=. "$PY" -u scripts/simple_rl_loop.py "$sub" --run-dir "$dir" "$@")
+}
+
+# ---- start -----------------------------------------------------------------------------------------------------------
+STAGE=${1:-}
+[ "$STAGE" = loop ] || { echo "usage: ARM=VA|VE|VW MAX_GEN=<$FIRST_GEN-$LAST_GEN> $0 loop"; exit 2; }
+[[ $MAX_GEN =~ ^[0-9]+$ ]] && [ "$MAX_GEN" -ge "$FIRST_GEN" ] && [ "$MAX_GEN" -le "$LAST_GEN" ] \
+  || { echo "MAX_GEN must be $FIRST_GEN-$LAST_GEN (got '$MAX_GEN')"; exit 2; }
+# VI: every line starts from VA67's sealed generation 67 (run_VA itself, or a copy prepare_run_VI.sh built)
+if [ ! -f "$LOOP/gen_0067/train/manifest.json" ] || [ ! -f "$LOOP/run_config.json" ]; then
+  echo "$(date -Is) REFUSED: $LOOP has no sealed generation 67 or no run_config.json"; exit 9
+fi
+if [ "$ARM" = VA ] && [ ! -f "$RUN/prepared_from_V.json" ]; then
+  echo "$(date -Is) REFUSED: $RUN is not arm VA's run (no prepared_from_V.json)"; exit 9
+fi
+if { [ "$ARM" = VE ] || [ "$ARM" = VW ]; } && [ ! -f "$RUN/prepared_from_VA67.json" ]; then
+  echo "$(date -Is) REFUSED: $RUN was not built by prepare_run_VI.sh (no prepared_from_VA67.json)"; exit 9
+fi
+# VI: the settings each line is registered with (refused otherwise)
+if [ "$SIMS" != 100 ] || [ "$FAST_SIMS" != 16 ] || [ "$FULL_PROB" != 0.25 ] || [ "$GAMES" != 3840 ] || [ "$COLLECT_PROCS" != 6 ] \
+   || [ "$VHEAD_MULT" != 0.25 ] || [ "$W_WDL" != 0.25 ] || [ "$C_SCALE" != 1.0 ]; then
+  echo "$(date -Is) REFUSED: arm VA's collect and value settings are required for every line"; exit 2
+fi
+case "$ARM" in
+  VA) [ "$WAVG_FLAGS" = "--weight-average tail --weight-average-tail-start 0" ] && [ -z "$SAMPLER_FLAGS" ] && [ "$SNAPSHOT_UPDATES" = 125 ] \
+        && [ "$ALLOW_CHANGE" = 0 ] || { echo "REFUSED: line VA's settings"; exit 2; };;
+  VE) [ "$WAVG_FLAGS" = "--weight-average ema --weight-average-decay 0.996" ] && [ -z "$SAMPLER_FLAGS" ] && [ "$SNAPSHOT_UPDATES" = 125 ] \
+        || { echo "REFUSED: line VE's settings"; exit 2; };;
+  VW) [ "$WAVG_FLAGS" = "--weight-average tail --weight-average-tail-start 0" ] && [ -z "$SNAPSHOT_UPDATES" ] \
+        && [ "$SAMPLER_FLAGS" = "--sample-with-replacement --window 4 --updates 329" ] || { echo "REFUSED: line VW's settings"; exit 2; };;
+esac
+mkdir -p "$RUN" "$LOOP"
+if [ -f "$PIDFILE" ] && [ -d "/proc/$(cat "$PIDFILE")" ]; then echo "already running: pid $(cat "$PIDFILE")"; exit 3; fi
+echo $$ > "$PIDFILE"
+trap 'rm -f "$PIDFILE"' EXIT
+[ "$(git -C "$PINW" rev-parse HEAD 2>/dev/null)" = "$PIN" ] || { tl "REFUSED: $PINW is not at $PIN"; exit 9; }
+[ -n "$(git -C "$PINW" status --porcelain --untracked-files=no)" ] && { tl "REFUSED: $PINW has tracked edits"; exit 9; }
+stopped && { tl "STOP file present ($STOP_FILE): not starting $STAGE"; exit 0; }
+# VI: VE / VW adopt their own change once. While run_config.json holds exactly VA's three changes, ALLOW_CHANGE=1 for this
+# launch (the loop records the arm's change as the fourth); with any other count it stays 0 and the loop refuses a change.
+if [ "$ARM" != VA ]; then
+  NCH=$("$PY" -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["changes"]))' "$LOOP/run_config.json") \
+    || { tl "REFUSED: cannot read $LOOP/run_config.json"; exit 9; }
+  if [ "$NCH" = 3 ]; then ALLOW_CHANGE=1; elif [ "$NCH" = 4 ]; then ALLOW_CHANGE=0
+  else tl "REFUSED: $LOOP/run_config.json holds $NCH changes (VA's 3, then this arm's 1)"; exit 9; fi
+fi
+
+# ---- loop ------------------------------------------------------------------------------------------------------------
+[ -f "$BANK/models/$MODEL.json" ] || { tl "REFUSED: no models/$MODEL.json"; exit 2; }
+for g in $(seq "$FIRST_GEN" "$MAX_GEN"); do
+  if [ ! -f "$LOOP/$(printf 'gen_%04d' "$g")/train/manifest.json" ]; then
+    stopped && { tl "STOP before gen $g"; exit 0; }
+    CHANGE_FLAG=; [ "$ALLOW_CHANGE" = 1 ] && CHANGE_FLAG=--allow-config-change
+    gate "gen $g collect+train" || exit 8
+    tl "gen $g collect+train start"
+    retry8 "gen $g collect+train" loopcmd run "$LOOP" --generations "$g" --no-eval --random-init --model-config "$BANK/models/$MODEL.json" \
+      --games "$GAMES" --collect-procs "$COLLECT_PROCS" --concurrency "$CONCURRENCY" --max-plies "$MAX_PLIES" \
+      $COLLECT $TRAIN $CHANGE_FLAG >> "$RUN/loop.log" 2>&1
+    rc=$?
+    tl "gen $g collect+train end rc=$rc"
+    [ $rc -eq 4 ] && { tl "loop stopped by a marker (STOP drain / PAUSE); rerun to resume"; exit 0; }
+    [ $rc -eq 0 ] || exit $rc
+    ALLOW_CHANGE=0   # VI: a change is adopted at most once, by the first generation this launch trains
+  fi
+  tl "gen $g done: collect+train sealed (record VI: no loop matches)"
+done
+tl "MAX_GEN $MAX_GEN reached"

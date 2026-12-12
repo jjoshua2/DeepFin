@@ -40,6 +40,12 @@ set and measurement code. `test_wdl_loss` changed on 2026-07-26 from a hard one-
 diagnostic to the blended optimizer loss; the old diagnostic remains
 `test_wdl_onehot_loss`. A delta across those definitions is not meaningful.
 
+For PGN books, the arena and self-play replay up to the configured ply limit
+from each game's FEN header (the standard start when omitted). The root and
+moves together identify a weighted book entry. Games with parser errors are
+skipped, since their surviving moves may be only a prefix. For positions with
+no book moves, use the arena's `--openings-fen` option.
+
 A paired arena uses the production UHO opening book by default, plays each opening
 with colors swapped, and computes Elo intervals from pentanomial pair scores. The
 opening pair is the unit of analysis. Example commands below are illustrative budgets,

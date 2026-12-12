@@ -126,7 +126,11 @@ deduplicated, and filtered to non-terminal starts with at least two legal moves;
 game with a PGN parse error is rejected and counted (never kept as a truncated
 prefix). A position's orbit is the position, its colour mirror, its left-right
 reflection (the trainer's mirror augmentation) and the reflection of the colour
-mirror. EVAL is the `--eval-lines` (default 4,000) lines with the smallest
+mirror. A file flip moves a king from e to d and drops its castling rights.
+The split conservatively ignores castling rights when checking for overlap in
+either direction. It still distinguishes side to move and legal en passant.
+The saved lines retain all original rights.
+EVAL is the `--eval-lines` (default 4,000) lines with the smallest
 `sha256(salt, line)`; two EVAL lines whose final positions share an orbit are
 refused (counted as `eval_orbit_duplicates`), never silently dropped. A remaining line is excluded from TRAIN when any position on
 its path is in the orbit of an EVAL start, or when its final position is in the
@@ -138,6 +142,12 @@ start, 80 end on an EVAL path), 0 TRAIN lines sharing a final position or orbit.
 Rerunning with different `--eval-lines`, `--salt` or books into an existing split
 is refused. Outputs `train.jsonl`, `eval.jsonl`, `eval.pgn` (for the arena's
 `--openings`) and `summary.json` (whose `eval_max_plies` the arena replays).
+
+Repeating `split-openings` checks the source books and all four outputs against
+the manifest before reusing the split. Use a new output directory or `--force`
+to rebuild. A run checks the recorded files needed for collection or evaluation
+before pinning its settings. It can consume a completed split without the original
+books. For older splits, the manifest counts supply the expected summary.
 
 **collect.** `--games` games from TRAIN lines, 95% / 5% by book as production
 (`--book-mix`). Both seats are the net. Openings CYCLE across generations by
@@ -237,8 +247,12 @@ A weak or random net at low sims can hit that; pass `--eval-no-syzygy` or a high
 `--eval-max-plies` for such runs.
 The tripwire table (policy entropy, target entropy, prior entropy, KL, draw and
 decisive rate, repeat rates) prints after every generation. `--tripwire` exits 3
-when the newest generation crosses an armed threshold; with no threshold flag it
-refuses to run rather than pass.
+when an armed threshold is crossed or its measurement is missing or nonfinite.
+On resume, the driver checks the latest trained generation in the requested
+range before advancing. An interrupted generation gets its own check after its
+remaining stages finish. A standalone `evaluate` checks the selected generation,
+including when its results are already sealed. With no threshold flag the check
+exits 2.
 
 ## Defaults and why
 
