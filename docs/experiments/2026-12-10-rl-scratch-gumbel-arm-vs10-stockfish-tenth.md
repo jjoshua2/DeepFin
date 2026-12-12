@@ -1883,7 +1883,7 @@ resolved". That reading is reported only, and the driver's estimator is the regi
 | Outside − direct gap (driver) | | −35.0 [−68.6, −0.9] | −13.0 [−46.2, +21.8] |
 
 **Loop matches** (the driver's lines, not re-derived; 100 sims, 200 pairs). The steps against the previous generation,
-51–60, sum to −20.0 and alternate in sign (−38.4, +33.1, −3.5, +11.3, −13.9, +16.5, −17.4, +20.0, −21.7, −6.1). The
+51–60, sum to −20.0 and alternate in sign through generation 59 (−38.4, +33.1, −3.5, +11.3, −13.9, +16.5, −17.4, +20.0, −21.7, −6.1). The
 averaged net beat its raw final in every generation (+38.4 to +171.7). `vs_back5` at 256 sims read +22.6 (51) and
 +7.8 (56).
 
@@ -1932,8 +1932,9 @@ predicts VS60 − VA60 > 0 in bias (predicted − realised) and in NLL, beyond t
 I re-derived this reading on CPU from the sealed weights (`value_bias_cpu.py`; the VS pin's own row loader, hold-out
 function, forward and checkpoint loader from a detached checkout of `4acb64300`, with my own selection, clustering and
 differences). Every number in the table reproduces to four decimals, row and game counts included; 1,840 Stockfish-game
-rows fell in the hold-out on `run_VS3` and were excluded. The script also scored those 1,840 held-out Stockfish-game
-rows (120 games), which the driver does not read: realised mean −0.285, VS60 predicts −0.043 and VA60 +0.014, so
+rows fell in the hold-out on `run_VS3` and were excluded. As an added reading that is not
+registered (the registered reading uses self-play rows only), the script also scored those 1,840 held-out
+Stockfish-game rows (120 games): realised mean −0.285, VS60 predicts −0.043 and VA60 +0.014, so
 **VS60 − VA60 = −0.057 [−0.072, −0.042]** there. Both nets are over-optimistic on these positions, VS60 by less.
 
 - **On the neutral rows,** VS60 is *less* optimistic than VF60 by 0.009, with an interval that excludes zero. The
@@ -1948,14 +1949,14 @@ rows (120 games), which the driver does not read: realised mean −0.285, VS60 p
 - **52,101 rows, 6.2 % of VS's rows.** Their value-target mean, pooled, is **−0.166**, and −0.079 to −0.277 per
   generation, while DeepFin *scored* 0.515 in those games.
 - **The cause is game length.** DeepFin's wins are short: 1,695 games of 94.7 plies on average, 10.0 rows each. Its
-  losses are long: 1,581 games of 147.6 plies, 16.2 rows each. Draws run 154.9 plies with 17.1 rows each. Stockfish's
-  handicapped blunders end DeepFin's wins quickly, and its losses come after long games.
+  losses are long: 1,581 games of 147.6 plies, 16.2 rows each. Draws run 154.8 plies with 17.1 rows each. That is
+  consistent with Stockfish's handicapped blunders ending DeepFin's wins quickly; its losses come after long games.
 - **The size of the effect.** At 6.2 % of the rows, these rows move a generation's mean value target by about
-  **−0.010**, against what the self-play rows alone would give. That equals, within its interval, the neutral-row
+  **−0.011**, against what the self-play rows alone would give. That equals, within its interval, the neutral-row
   pessimism VS60 − VF60 = −0.0092.
 - **Checked from the shards.** Every one of the 52,101 rows was read back from `run_VS3`'s shards: the row counts
   equal `games.jsonl`'s in every generation, every row's `wdl_target` is DeepFin's game result, and the per-generation
-  means equal those above (−0.095 … −0.277). The self-play held-out rows' realised mean is +0.011 to +0.021 (by
+  means equal those above (generation 51 −0.095 … generation 60 −0.277; range −0.079 to −0.277). The self-play held-out rows' realised mean is +0.011 to +0.021 (by
   source), so the shift against self-play rows alone is 0.062 × (−0.166 − 0.013) ≈ −0.011.
 
 **3. The Stockfish games themselves** (per generation, re-derived):
@@ -2035,19 +2036,19 @@ approximation). All re-derived.
 - **The registered implied gain VS59 − VA50 is −8.5 [−58.2, +41.2].** Measured against generation 51's own reading,
   which removes that offset, it is −53.1 [−125.8, +19.7]. Beside it, the ladder's VS60 − VA50 reads −7.8 at 100 sims
   and +50.0 at 256 (one generation later; no comparison is registered).
-- **The trend.** An OLS trend over the ten readings is −1.2 meter Elo per generation, SE 2.9 from the per-point SEs.
+- **The trend.** An OLS trend over the ten readings is −1.2 meter Elo per generation, SE 2.9 from the per-point SEs. Those SEs count the curve's error as independent from generation to generation; it is largely shared, and from the games alone the SE is 1.96 (±34.6 over nine steps).
   That is −10.9 ± 50.4 over nine steps.
 
 **How coarse it is.** A single generation moves the reading by a full step. Generation 60's 0.440 took the reading from
-+38.7 to −8.5, a swing of 47 meter Elo between adjacent generations (about 1.3 SE of the difference), and it fired the
++38.7 to −8.5, a swing of 47 meter Elo between adjacent generations (about 1.9 SE of the difference: both generations were read at regret 0.129, so the curve's error cancels and the difference's SE is 25.2, from the games alone), and it fired the
 emergency branch. Each reading has SE ≈ 25 meter Elo: 17.7 from the 384 games, the rest from the curve. The registered
-simulation said about ±50–60 over ten generations at 2σ, and the realised trend's ±50 matches it. VA's own ten-generation
+simulation said about ±50–60 over ten generations at 2σ, and the realised trend's interval, between ±35 (games only) and ±50 (curve error counted per point), is of that size. VA's own ten-generation
 outside gain (VA60 − VA50 +19.3 / +37.3) is below that resolution even before the meter's compression (0.41–0.95 of the
 outside step in the validation stage).
 
 **What the meter costs.**
 
-- **In this arm,** the Stockfish games added 8.7 % to collect time (+31.5 s a generation). Collect + train went
+- **In this arm,** the Stockfish games added 8.7 % to collect time (+31.4 s a generation). Collect + train went
   from 79.9 to 85.8 min over ten generations, and whole generations from 2.79 to 2.92 h (+7.8 min, loop matches
   included).
 - **The meter-only variant** would keep that time and drop the 52,101 Stockfish-game rows as well. It would store
@@ -2064,7 +2065,7 @@ outside step in the validation stage).
 - **The outside ladder already resolves about ±24 per depth for about 41 GPU-min per net.**
 - **If an independent second ruler is still wanted,** the meter-validation design is the better buy. It uses
   fixed-regret all-Stockfish cells on sealed nets: 2 × 384 games at regret 0.10 and 0.20, 2.8 min per cell as realised
-  on 2026-12-11, so about 6–7 min per net. A per-net meter SE ≈ 12 is reachable that way with no controller, no
+  on 2026-12-11, so about 5.5–6 min per net (gates included). A per-net meter SE ≈ 12 is reachable that way, so a difference between two nets has SE ≈ 17 meter Elo (VA67 − VD60 read 16.7), with no controller, no
   training rows lost and no own-ruler confound. It could be played every ten generations beside the ladder.
 - This is a recommendation, not a registered consequence. The registered consequence names the meter-only variant as
   the next candidate.
