@@ -370,20 +370,24 @@ def collect_redo_command(argv: list[str] | None, g: int, cwd: str | None = None)
     return f"cd {shlex.quote(cwd)} && {command}" if cwd else command
 
 
+def _reference_collect(a: argparse.Namespace, run_dir: Path, g: int, *, check_only: bool) -> dict[str, Any]:
+    return reference_collect(collect_dir=gen_dir(run_dir, g) / "collect", generation=g,
+                             source_run_dir=Path(a.collect_from), actor_checkpoint=playing_model(run_dir, g - 1),
+                             gen0_model=sealed_model(run_dir, 0), train_jsonl=Path(a.openings_dir) / "train.jsonl",
+                             settings=collect_settings(a), check_only=check_only)
+
+
 def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
-    ckpt = playing_model(run_dir, g - 1)
     if a.collect_from:
         try:
-            stats = reference_collect(collect_dir=gen_dir(run_dir, g) / "collect", generation=g,
-                                      source_run_dir=Path(a.collect_from), actor_checkpoint=ckpt,
-                                      gen0_model=sealed_model(run_dir, 0),
-                                      train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a))
-        except ValueError as exc:
+            stats = _reference_collect(a, run_dir, g, check_only=False)
+        except (OSError, ValueError) as exc:
             raise SystemExit(str(exc)) from exc
         print(json.dumps({"stage": "collect", "generation": g, "reference_to": str(Path(a.collect_from).resolve()),
                           **{k: stats.get(k) for k in ("games", "rows", "decisive_rate", "draw_rate")}},
                          default=str), flush=True)
         return
+    ckpt = playing_model(run_dir, g - 1)
     try:
         stats = collect_generation(gen_dir=gen_dir(run_dir, g) / "collect", generation=g, checkpoint=ckpt,
                                    train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a),
@@ -657,8 +661,14 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
                 g for g in gens if not stage_done(gen_dir(run_dir, g) / "collect")]
             try:
                 for g in to_collect:
-                    precheck_source(Path(a.collect_from), g, collect_settings(a))
-            except ValueError as exc:
+                    target = gen_dir(run_dir, g) / "collect"
+                    if (gen_dir(Path(a.collect_from), g) / "collect").resolve() == target.resolve():
+                        raise ValueError("--collect-from: the source is this run")
+                    if a.command == "collect" and a.redo and (stage_done(target) or later_sealed(run_dir, g, "collect")):
+                        _reference_collect(a, run_dir, g, check_only=True)
+                    else:
+                        precheck_source(Path(a.collect_from), g, cs)
+            except (OSError, ValueError) as exc:
                 raise SystemExit(str(exc)) from exc
 
 
@@ -1496,7 +1506,10 @@ def cmd_replay(a: argparse.Namespace) -> int:
         raise RuntimeError("replay: the sealed init's arch is not the --model-config parsed for the plan")
     flags["model_config"]["realised"] = init["config"]["arch"]  # read back from the sealed init
     for k, (store, record) in enumerate(zip(stores, records, strict=True), start=1):
-        rp.write_replay_reference(run_dir=run_dir, index=k, store=store, record=record)
+        try:
+            rp.write_replay_reference(run_dir=run_dir, index=k, store=store, record=record)
+        except (rp.ReplayRefused, OSError) as exc:
+            raise SystemExit(f"replay: {exc}") from exc
     for p in plan:
         realised = planned_phase_updates(run_dir, p["window"], settings)
         if realised != p["updates"]:
