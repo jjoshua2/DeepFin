@@ -1,0 +1,340 @@
+#!/bin/bash
+# Record 2026-12-12-rl-scratch-gumbel-larger-net-vl driver ("VL"): after VI, three lines at equal registered cost
+# (launch_scratch_VL.sh, no loop matches):
+#   M   the main line VI's sealed decision names (VA79, VE79 or VW79), generations 80-115, its recipe + resign (arm VG's)
+#   VH  M's recipe + resign with lr 5e-4 (value head x0.25 of that), forked from M79 (prepare_run_VL.sh), 80-115
+#   VL  s384x10 brought up by `simple_rl_loop.py replay` over run_VA 48-79 (VL0), then continued in the loop with M's
+#       recipe + resign: as many generations as fit M's 36-generation registered cost (plus its bring-up)
+#   FL  the control bring-up (s256x8, same replay): gate cells only
+# Stages:
+#  -1. start checks: VI finished with a sealed decision (read mechanically, re-derived from VI's sealed cells; otherwise
+#      exit 9), M79 sealed, nothing beyond it (first start; RUN/start.json), the ladder3 file, disk
+#   0. the cost model: four benchmark parts (M79 and random-init s384x10 collect at the loop's shape, 1,536 games capped
+#      at 64 plies; one replay window over VA79 for s256x8 and s384x10), peak GPU memory each; bench.json sealed before
+#      anything else. M79's rate outside [32,000, 40,000] simulations / s: the parts are moved aside, exit 1 (retryable).
+#      s384x10 peak memory over 30,500 MiB: exit 13.
+#   1. run_VH built from M's generations 0-79 (prepare_run_VL.sh, lean)
+#   2. the bring-ups: VL (s384x10) then FL (s256x8); each validated (a failure STOPS the run, exit 13)
+#   3. the gate: VL0 and FL0 on generation 79's block at VI's rungs (VA79's VI cells reused), sealed in gate.json;
+#      BRING-UP SHORT (VL0 - VA79 below -25 at both depths) -> VL trains nothing; M and VH continue
+#   4. the equal-cost schedule: before every training phase va_vl_rule.py `next` names the line with the least
+#      cumulative registered cost (ties M, VH, VL); after M's 36th generation VL's K is decided by the walk and sealed in
+#      k.json. Before each phase: STOP_ALL, readiness, disk >= 10 GiB (exit 9) and memory >= 20 GiB (exit 3); after
+#      each: that line's validity through the generation (exit 13) and its false-resign stop (M: exit 13; VH / VL: that
+#      line stops, its word is STOPPED (false resign))
+#   5. the pilot (each read line's final net on chunks 18-19, walking the ladder from VI's rung toward 0.5; never
+#      reused) -> rungs.json, sealed before any deciding cell
+#   6. the deciding cells (each line's last four generations on VI's blocks; M79 on all 16 chunks, reported), every
+#      cell read re-checked, the rung and K re-derived and compared, the rule
+#   7. the reported-only readings
+# Writes run_VLnext/ (bench, bringup, cells, start.json, bench.json, gate.json, k.json, rungs.json, rule.json),
+# run_<M>/loop/gen_0080-0115, run_VH/, run_VL/, its log / pid files and lines starting "VL:" in arms.log.
+# Exit codes (the waiter retries 1, 3 and 8 only):
+#   0 done, or STOP_ALL; 1 a stage failed (retryable), including stage 0's control rate out of band; 3 not ready or
+#   memory short (retryable); 8 GPU not idle (retryable); 9 refused input, not retryable: VI has no sealed decision, M79
+#   not the last sealed generation of M's run at the first start, an existing run_VH / run_VL / bring-up, a prepare
+#   refusal or a leftover run_VH.partial, a launcher refusal (its exit 2 or 9), disk short, the openings file, an unsealed
+#   net, any dry-run override on the registered bank; 10 PAUSED, not retryable: a per-run STOP or PAUSE marker stopped
+#   the launcher with the generation unsealed; 12 INVALID (a cell fails its check, or gate.json / rungs.json / k.json /
+#   bench.json disagrees with its re-derivation); 13 STOPPED, not retryable: a generation or a bring-up failed its
+#   validity check, M's false-resign stop, or s384x10's stage-0 memory over the ceiling.
+# DRY RUN (CPU only, a STUB bank only; every override is refused when the bank resolves to the registered bank):
+#   XF_BANK=<stub> XF_PY=<python> XF_L=<stub VL launcher> XF_PREPARE=<stub prepare> XF_READY=<stub check>
+#   XF_FAKE_MATCH=<script> XF_DRY=1 [XF_FREE_GIB=<n>] [XF_MEM_GIB=<n>]: no GPU gate, no pin worktree checks, no Stockfish
+#   sha check.
+set -u -o pipefail
+REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
+CHECK_SHA=65b3f583dd8d7eb49c5f422089614863d0e8dd7323f006d59530636877b328b8   # check_VL_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
+B=${XF_BANK:-$REAL_BANK}
+if [ "$(readlink -f "$B")" = "$(readlink -f "$REAL_BANK")" ]; then
+  for v in XF_PY XF_L XF_PREPARE XF_READY XF_FAKE_MATCH XF_DRY XF_FREE_GIB XF_MEM_GIB; do
+    [ -n "${!v+x}" ] && { echo "REFUSED: dry-run override $v is set while the bank is the registered bank" >&2; exit 9; }
+  done
+  [ "$(sha256sum < "$B/check_VL_ready.sh" 2>/dev/null | cut -d' ' -f1)" = "$CHECK_SHA" ] \
+    || { echo "REFUSED: check_VL_ready.sh is not the registered file (${CHECK_SHA:0:12})" >&2; exit 9; }
+fi
+PY=${XF_PY:-$HOME/projects/chess/.venv/bin/python}   # stdlib; the match (GPU) and the gate's memory_ceiling use MPY
+MPY=$HOME/projects/chess/.venv/bin/python
+LVL=${XF_L:-$B/launch_scratch_VL.sh}
+PREPARE=${XF_PREPARE:-$B/prepare_run_VL.sh}
+READY=${XF_READY:-$B/check_VL_ready.sh}
+DRY=${XF_DRY:-0}
+OUT=$B/run_VLnext; LOG=$B/arms.log; STOP=$B/STOP_ALL; PIDF=$B/arms_VL.pid
+RA=$B/run_anchor
+LADDER_PIN=e1ee5c606cdf0953c6f98df6bacffb73f88f768f
+PINW=$HOME/projects/chess-worktrees/scratch-anchor-pin-${LADDER_PIN:0:9}
+L3=$B/openings_ladder3/ladder3_2400.jsonl   # every cell of this run: rows 0-1599 (gate, deciding) and 1800-1999 (pilot)
+L3_SHA=88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+SF_SHA=2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e     # run_anchor/bin/stockfish
+SF_ID="Stockfish dev-20260420-ed651aab"
+TB=$HOME/projects/chess/data/syzygy_3-4-5:$HOME/projects/chess/data/syzygy_6
+REF_SEARCH=$B/run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/results.jsonl
+GUMBEL="c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold"
+SEED_MAIN=2026120814   # ladder 2's main seed
+SF_PROCS=8; TORCH_THREADS=2
+GATE_POLL_S=20; GATE_WAIT_S=600; GATE_RETRIES=20
+MIN_MEM_GIB=20         # before every phase: MemAvailable (exit 3 below it; VW's four-generation window is ~9.4 GB)
+if [ "$DRY" = 1 ]; then
+  [ -x "${XF_FAKE_MATCH:-}" ] && [ -x "$READY" ] && [ -x "$LVL" ] && [ -x "$PREPARE" ] \
+    || { echo "dry run needs XF_FAKE_MATCH, XF_READY, XF_L and XF_PREPARE"; exit 9; }
+fi
+R="$PY -I $B/va_vl_rule.py"; RN="$PY -I $B/va_next_rule.py"
+mkdir -p "$OUT/cells"
+log() { echo "$(date -Is) VL: $*" | tee -a "$LOG"; }
+if [ -f "$PIDF" ] && [ -d "/proc/$(cat "$PIDF")" ]; then echo "VL driver already running"; exit 3; fi
+echo $$ > "$PIDF"; trap 'rm -f "$PIDF"' EXIT
+ready() { "$READY" >> "$B/launch_VL.out" 2>&1 || { log "not ready ($1): see launch_VL.out; driver stops"; exit 3; }; }
+stop_all() { [ -e "$STOP" ] && { log "STOP_ALL present before $1"; exit 0; }; return 0; }
+free_gib() { if [ "$DRY" = 1 ] && [ -n "${XF_FREE_GIB:-}" ]; then echo "$XF_FREE_GIB"; else df -Pk "$B" | awk 'NR == 2 {printf "%.1f", $4 / 1048576}'; fi; }
+mem_gib() { if [ "$DRY" = 1 ] && [ -n "${XF_MEM_GIB:-}" ]; then echo "$XF_MEM_GIB"; else awk '/^MemAvailable:/ {printf "%.1f", $2 / 1048576}' /proc/meminfo; fi; }
+lt() { awk -v a="$1" -v b="$2" 'BEGIN {exit !(a < b)}'; }
+FLOOR=$($R free-floor)
+preflight() {  # preflight LABEL: STOP_ALL, readiness, disk (exit 9), memory (exit 3)
+  local f m
+  stop_all "$1"
+  ready "before $1"
+  f=$(free_gib); m=$(mem_gib)
+  lt "$f" "$FLOOR" && { log "REFUSED: disk: $f GiB free before $1 (needs $FLOOR); coordinator decides"; exit 9; }
+  lt "$m" "$MIN_MEM_GIB" && { log "not ready: memory: $m GiB available before $1 (needs $MIN_MEM_GIB); driver stops (retryable)"; exit 3; }
+  PF="disk $f GiB free, memory $m GiB available"
+}
+launcher_rc() {  # launcher_rc LABEL RC: the launcher's refusals and GPU gate, as run_VI.sh
+  [ "$2" -eq 8 ] && { log "$1: GPU not idle through the launcher's gate; driver stops (retryable)"; exit 8; }
+  { [ "$2" -eq 2 ] || [ "$2" -eq 9 ]; } && { log "REFUSED: launch_scratch_VL.sh refused $1 (rc=$2: settings, pin, run or change count; see launch_VL.out); driver stops (not retryable)"; exit 9; }
+  return 0
+}
+
+# ---- -1. start --------------------------------------------------------------------------------------------------------
+stop_all "start"
+ready "start"
+if [ "$DRY" != 1 ]; then
+  [ "$(cat "$RA/PIN" 2>/dev/null)" = "$LADDER_PIN" ] || { log "REFUSED: run_anchor/PIN is not $LADDER_PIN"; exit 9; }
+  [ "$(git -C "$PINW" rev-parse HEAD 2>/dev/null)" = "$LADDER_PIN" ] || { log "REFUSED: $PINW is not at $LADDER_PIN"; exit 9; }
+  [ -z "$(git -C "$PINW" status --porcelain --untracked-files=no)" ] || { log "REFUSED: $PINW has tracked edits"; exit 9; }
+  [ "$(sha256sum < "$RA/bin/stockfish" | cut -d' ' -f1)" = "$SF_SHA" ] || { log "REFUSED: run_anchor/bin/stockfish is not $SF_SHA"; exit 9; }
+fi
+OK3=$($PY -I "$B/deq_rule.py" openings-ok "$B") || { log "REFUSED: $(echo "$OK3" | tr '\n' ';')"; exit 9; }
+log "start: VL (s384x10 replay bring-up + loop), VH (lr 5e-4), main line M (+ resign) at equal registered cost after VI; dry=$DRY"
+ST=$($R start "$OUT" "$B") || { log "REFUSED: $ST (not retryable: the coordinator decides)"; exit 9; }
+log "$ST"
+MLINE=$($PY -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["M"])' "$OUT/start.json")
+NEED=$($R need-gib "$OUT" "$B") || { log "disk need cannot be computed"; exit 1; }
+FREE=$(free_gib)
+lt "$FREE" "$NEED" && { log "REFUSED: $FREE GiB free on the bank's filesystem, the rest of the run needs about $NEED GiB (coordinator decides)"; exit 9; }
+log "disk: $FREE GiB free, the rest of the run needs about $NEED GiB (main line $MLINE)"
+
+declare -A RUNG_NODES RUNG_OPTS
+while IFS=$'\t' read -r -a f; do RUNG_NODES[${f[0]}]=${f[1]}; RUNG_OPTS[${f[0]}]=$(printf '%s\n' "${f[@]:2}"); done < <($RN ladder "$TB")
+
+gate() {
+  [ "$DRY" = 1 ] && return 0
+  local ceil line used util good=0 waited=0
+  ceil=$(cd "$PINW" && PYTHONPATH=. "$MPY" -c \
+    'from pathlib import Path; from chess_anti_engine.utils.gpu_gate import memory_ceiling; print(memory_ceiling(Path.home())[0])') \
+    || { log "GATE: memory_ceiling failed"; return 1; }
+  [[ $ceil =~ ^[0-9]+$ ]] || { log "GATE: ceiling unreadable ('$ceil')"; return 1; }
+  while :; do
+    line=$(nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits | head -1 | tr -d ' ')
+    used=${line%,*} util=${line#*,}
+    if [[ $used =~ ^[0-9]+$ && $util =~ ^[0-9]+$ ]] && (( used <= ceil && util < 10 )); then
+      good=$((good + 1)); [ "$good" -ge 3 ] && return 0
+    else good=0; fi
+    if [ "$waited" -ge "$GATE_WAIT_S" ]; then log "GATE: not idle before $1 within ${GATE_WAIT_S}s; last smi '$line'"; return 1; fi
+    sleep "$GATE_POLL_S"; waited=$((waited + GATE_POLL_S))
+  done
+}
+retry8() {
+  local label=$1 n=0 rc; shift
+  while :; do
+    "$@"; rc=$?
+    { [ $rc -eq 8 ] && [ $n -lt "$GATE_RETRIES" ]; } || return $rc
+    n=$((n + 1)); log "$label: the match's GPU gate refused (rc 8); retry $n/$GATE_RETRIES"
+    gate "$label" || return 8
+  done
+}
+
+declare -A NET_SHA NET_PATH
+net_sha() {  # net_sha NET: va_vl_rule.py `net` (the guard, the seal, the file hashed against it)
+  local net=$1 o
+  [ -n "${NET_SHA[$net]:-}" ] && { echo "${NET_SHA[$net]}"; return 0; }
+  o=$($R net "$net" "$OUT" "$B" 2>/dev/null) || return 1
+  NET_PATH[$net]=${o%%$'\t'*}; NET_SHA[$net]=${o##*$'\t'}
+  echo "${NET_SHA[$net]}"
+}
+check_cell() {  # check_cell DIR LABEL NET SIMS RUNG OFF PAIRS OPENINGS_SHA -> exit status of anchor_rule.check
+  local d=$1 cell=$2 net=$3 sims=$4 rung=$5 off=$6 pairs=$7 osha=$8
+  $RN check "$d" label="$cell" sha="${NET_SHA[$net]}" sims="$sims" rung="$rung" tb="$TB" pair_offset="$off" pairs="$pairs" \
+    openings_sha="$osha" sf_sha="$SF_SHA" sf_id="$SF_ID" pin="$LADDER_PIN" ref_search="$REF_SEARCH" 2>&1
+}
+run_cell() {  # CELL NET SIMS RUNG PAIR_OFFSET PAIRS ROLE
+  local cell=$1 net=$2 sims=$3 rung=$4 off=$5 pairs=$6 role=$7 d rc chk opts=() o args
+  d=$OUT/cells/$cell
+  [ -e "$d/DONE" ] && return 0
+  stop_all "cell $cell"
+  net_sha "$net" > /dev/null || { log "REFUSED: $net is not sealed (its seal records no model_avg, or the file differs)"; exit 9; }
+  ready "before cell $cell"
+  while IFS= read -r o; do [ -n "$o" ] && opts+=(--engine-option "$o"); done <<< "${RUNG_OPTS[$rung]}"
+  gate "cell $cell" || exit 8
+  [ -e "$d" ] && mv "$d" "$d.partial_$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$d"
+  log "cell $cell start ($role: $net @ $sims sims vs SF $rung, pairs [$off, $((off + pairs))))"
+  args=(--checkpoint "${NET_PATH[$net]}" --checkpoint-sha256 "${NET_SHA[$net]}" --openings "$L3"
+    --openings-sha256 "$L3_SHA" --pair-offset "$off" --pairs "$pairs" --sims "$sims"
+    --lc0-nodes "${RUNG_NODES[$rung]}" --seed "$SEED_MAIN" --draw-rule threefold --max-plies 600 --device cuda
+    --lc0-cmd "$RA/bin/stockfish" --lc0-procs "$SF_PROCS" "${opts[@]}" --opponent-name "SF_$rung" --pgn-event scratch-vl
+    --gumbel "$GUMBEL" --syzygy "$TB" --eval-max-batch 4096 --torch-threads "$TORCH_THREADS" --out-dir "$d" --label "$cell")
+  if [ "$DRY" = 1 ]; then
+    match() { "$XF_FAKE_MATCH" "${args[@]}" >> "$d/match.log" 2>&1; }
+  else
+    match() { (cd "$PINW" && PYTHONPATH=. nice -n 5 "$MPY" -u scripts/bt4_node_odds_match.py "${args[@]}") >> "$d/match.log" 2>&1; }
+  fi
+  retry8 "cell $cell" match; rc=$?
+  [ $rc -eq 8 ] && { log "cell $cell: GPU not idle through every retry; stops"; exit 8; }
+  [ $rc -eq 0 ] || { log "cell $cell match failed rc=$rc (rerun replays the whole cell)"; exit 1; }
+  chk=$(check_cell "$d" "$cell" "$net" "$sims" "$rung" "$off" "$pairs" "$L3_SHA"); rc=$?
+  [ $rc -eq 0 ] || { log "INVALID cell $cell: $(echo "$chk" | tr '\n' ';')"; exit 12; }
+  touch "$d/DONE"
+  log "cell $cell done"
+}
+cells() { local c n s r o p ro; while IFS=$'\t' read -r c n s r o p ro; do [ -n "$c" ] && run_cell "$c" "$n" "$s" "$r" "$o" "$p" "$ro" < /dev/null; done; }
+recheck() {  # recheck LABEL: every sealed cell the gate / rung choice / rule / report reads (any run's) passes anchor_rule.check again
+  local d c nt s r o p osha n=0 chk rows
+  rows=$($R reads "$OUT" "$B") || { log "REFUSED: the cells to read cannot be listed"; exit 9; }
+  while IFS=$'\t' read -r d c nt s r o p osha; do
+    [ -n "$d" ] || continue
+    net_sha "$nt" > /dev/null || { log "REFUSED: $nt is not sealed"; exit 9; }
+    chk=$(check_cell "$d" "$c" "$nt" "$s" "$r" "$o" "$p" "$osha") || { log "INVALID cell ${d#"$B"/} ($1): $(echo "$chk" | tr '\n' ';')"; exit 12; }
+    n=$((n + 1))
+  done <<< "$rows"
+  log "$1: $n sealed cells re-checked and valid (this run's and the reused ones; none replayed)"
+}
+
+# ---- 0. the cost model (sealed before anything else) -----------------------------------------------------------------
+part_done() {
+  case "$1" in *_collect) [ -f "$OUT/bench/$1/gen_0001/collect/stats.json" ];; *_train) [ -f "$OUT/bench/$1/replay_manifest.json" ];; esac \
+    && [ -f "$OUT/bench/$1.peak_mib" ]
+}
+if [ ! -f "$OUT/bench.json" ]; then
+  for P in M_collect L_collect M_train L_train; do
+    part_done "$P" && continue
+    preflight "stage 0 $P"
+    log "stage 0 $P: start ($PF)"
+    PART=$P "$LVL" bench >> "$B/launch_VL.out" 2>&1; rc=$?
+    log "stage 0 $P: rc=$rc; $(tail -1 "$OUT/bench/timeline.txt" 2>/dev/null | cut -c1-160)"
+    launcher_rc "stage 0 $P" $rc
+    { [ $rc -eq 0 ] && part_done "$P"; } || { log "stage 0 $P failed (rc=$rc): driver stops (retryable; the launcher moves the attempt aside)"; exit 1; }
+  done
+fi
+BS=$($R bench-seal "$OUT" "$B"); brc=$?
+log "$BS"
+case $brc in
+  0) ;;
+  2) ts=$(date -u +%Y%m%dT%H%M%SZ)
+     for P in M_collect L_collect M_train L_train; do
+       for x in "$OUT/bench/$P" "$OUT/bench/$P.peak_mib"; do [ -e "$x" ] && mv "$x" "$x.outofband_$ts"; done
+     done
+     log "stage 0: M79's collect rate is outside the registered band; the parts are moved aside and the stage retries (exit 1)"; exit 1;;
+  13) log "STOPPED: s384x10's stage-0 peak GPU memory is over the registered ceiling (not retryable)"; exit 13;;
+  12) log "INVALID: bench.json disagrees with stage 0's outputs"; exit 12;;
+  *) log "stage 0 cannot be derived (rc=$brc)"; exit 1;;
+esac
+
+# ---- 1. run_VH ------------------------------------------------------------------------------------------------------
+if [ ! -d "$B/run_VH" ]; then
+  [ -e "$B/run_VH.partial" ] && { log "REFUSED: run_VH.partial exists (a failed prepare left it for inspection): remove it by its literal path, then rerun; driver stops (not retryable)"; exit 9; }
+  preflight "prepare run_VH"
+  log "building run_VH from run_$MLINE generations 0-79 (prepare_run_VL.sh, lean)"
+  "$PREPARE" >> "$B/launch_VL.out" 2>&1; prc=$?
+  [ $prc -eq 0 ] || { log "REFUSED: prepare_run_VL.sh failed rc=$prc (see launch_VL.out$([ -e "$B/run_VH.partial" ] && echo "; run_VH.partial left for inspection: remove it by its literal path before rerunning")); driver stops (not retryable)"; exit 9; }
+fi
+[ -f "$B/run_VH/prepared_from_M79.json" ] || { log "run_VH exists but was not built by prepare_run_VL.sh; driver stops"; exit 9; }
+
+# ---- 2. the bring-ups -------------------------------------------------------------------------------------------------
+for NET in VL FL; do
+  if [ ! -f "$OUT/bringup/$NET/replay_manifest.json" ]; then
+    preflight "bring-up $NET"
+    log "bring-up $NET: start ($PF)"
+    NET=$NET "$LVL" replay >> "$B/launch_VL.out" 2>&1; rc=$?
+    log "bring-up $NET: rc=$rc; $(tail -1 "$OUT/bringup/timeline_$NET.txt" 2>/dev/null | cut -c1-160)"
+    launcher_rc "bring-up $NET" $rc
+    { [ $rc -eq 0 ] && [ -f "$OUT/bringup/$NET/replay_manifest.json" ]; } || { log "bring-up $NET failed (rc=$rc): driver stops (retryable; the partial output is moved aside at the rerun)"; exit 1; }
+  fi
+  chk=$($R replay-valid "$NET" "$OUT" "$B" 2>&1); vrc=$?
+  log "$chk"
+  [ $vrc -eq 0 ] || { log "STOPPED: bring-up $NET INVALID (the replay did not train the registered thing); not retryable"; exit 13; }
+done
+
+# ---- 3. the gate ------------------------------------------------------------------------------------------------------
+cells < <($R plan-gate "$OUT" "$B")
+recheck "before the gate"
+GL=$($R gate "$OUT" "$B"); grc=$?
+while IFS= read -r ln; do log "gate: $ln"; done <<< "$GL"
+[ $grc -eq 0 ] || { log "INVALID: the gate cannot be derived or disagrees with gate.json"; exit 12; }
+GW=$($R gate-word "$OUT")
+[ "$GW" = "BRING-UP SHORT" ] && log "gate: BRING-UP SHORT: VL trains no loop generation; M and VH continue"
+
+# ---- 4. the equal-cost schedule ---------------------------------------------------------------------------------------
+run_of() { case "$1" in M) echo "run_$MLINE";; *) echo "run_$1";; esac; }
+while :; do
+  NX=$($R next "$OUT" "$B") || { log "the schedule cannot be computed"; exit 1; }
+  WHAT=${NX%%$'\t'*}; INFO=${NX#*$'\t'}
+  case "$WHAT" in
+    DONE) log "schedule: every line finished ($INFO)"; break;;
+    MSTOP) log "STOPPED: the main line's false-resign stop fired ($INFO); not retryable"; exit 13;;
+    K\ *) K=${WHAT#K }; log "schedule: VL's K = $K ($INFO); $($R seal-k "$K" "$OUT" "$B")"
+          $R k-check "$OUT" "$B" > /dev/null || { log "INVALID: k.json disagrees with its re-derivation"; exit 12; }
+          continue;;
+  esac
+  A=${WHAT% *}; G=${WHAT#* }; RD=$(run_of "$A")
+  if ! $R sealed "$A" "$G" "$OUT" "$B"; then
+    preflight "$A to generation $G"
+    log "$A to generation $G: start (schedule: $INFO; $PF)"
+    ARM=$A MAX_GEN=$G "$LVL" loop >> "$B/launch_VL.out" 2>&1; rc=$?
+    log "$A to generation $G: rc=$rc; $(tail -1 "$B/$RD/timeline.txt" 2>/dev/null | cut -c1-160)"
+    launcher_rc "$A$G" $rc
+    if [ $rc -eq 0 ] && ! $R sealed "$A" "$G" "$OUT" "$B"; then
+      for MK in STOP PAUSE; do
+        [ -e "$B/$RD/loop/$MK" ] && { log "PAUSED: $RD/loop/$MK marker present; $A$G is unsealed; remove the marker and rerun (not retryable)"; exit 10; }
+      done
+    fi
+    { [ $rc -eq 0 ] && $R sealed "$A" "$G" "$OUT" "$B"; } || { log "$A stopped short at generation $G (rc=$rc): driver stops for the coordinator"; exit 1; }
+  fi
+  chk=$($R valid "$A" "$G" "$OUT" "$B" 2>&1); vrc=$?
+  log "$A validity through generation $G: $(echo "$chk" | tail -1)"
+  [ $vrc -eq 0 ] || { log "STOPPED: line $A generation $G INVALID (a generation did not collect / train / average / sample the registered thing): $(echo "$chk" | grep INVALID | tr '\n' ';')"; exit 13; }
+  RS=$($R resign-stop "$A" "$OUT" "$B"); rrc=$?
+  log "$RS"
+  if [ $rrc -ne 0 ]; then
+    [ "$A" = M ] && { log "STOPPED: the main line's false-resign stop fired at generation $G; not retryable"; exit 13; }
+    log "$A: its false-resign stop fired at generation $G: the line trains no further (word STOPPED (false resign)); the others continue"
+  fi
+done
+KC=$($R k-check "$OUT" "$B") || { log "INVALID: $KC"; exit 12; }
+log "$KC"
+
+# ---- 5. the pilot (never reused), the rung sealed before any deciding cell -------------------------------------------
+while :; do
+  PP=$($R plan-pilot "$OUT" "$B") || { log "the pilot cannot be planned"; exit 1; }
+  [ -n "$PP" ] || break
+  cells <<< "$PP"
+done
+recheck "before the rung choice"
+RS=$($R rung-select "$OUT" "$B"); rsrc=$?
+log "$RS"
+[ $rsrc -eq 0 ] || { log "INVALID: the rung cannot be derived from the pilot or disagrees with rungs.json"; exit 12; }
+
+# ---- 6. deciding cells, rule ------------------------------------------------------------------------------------------
+cells < <($R plan "$OUT" "$B")
+recheck "before the rule"
+RS=$($R rung-select "$OUT" "$B"); rsrc=$?   # re-derived from the sealed pilot cells and compared before the rule reads it
+log "$RS"
+[ $rsrc -eq 0 ] || { log "INVALID: rungs.json disagrees with the pilot before the rule"; exit 12; }
+GL=$($R gate "$OUT" "$B") || { log "INVALID: gate.json disagrees with its re-derivation before the rule"; exit 12; }
+KC=$($R k-check "$OUT" "$B") || { log "INVALID: $KC"; exit 12; }
+RL=$($R rule "$OUT" "$B") || { log "rule failed"; exit 1; }
+while IFS= read -r ln; do log "deciding: $ln"; done <<< "$RL"
+
+# ---- 7. reported readings ---------------------------------------------------------------------------------------------
+REP=$($R report "$OUT" "$B" 2>&1) || { log "reported readings failed: $(echo "$REP" | tail -1)"; exit 1; }
+while IFS= read -r ln; do log "$ln"; done <<< "$REP"
+log "finished: $(echo "$RL" | tail -1 | sed 's/^ *//')"

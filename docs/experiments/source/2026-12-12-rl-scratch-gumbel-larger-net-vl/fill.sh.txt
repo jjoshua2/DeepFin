@@ -1,0 +1,15 @@
+#!/bin/bash
+# fill.sh PR : the apparatus with its placeholders filled -> $S/final (the registered files); prints their sha256
+set -eu
+S=<SCRATCH>
+PR=$1
+F=$S/final; rm -rf $F; mkdir -p $F
+for f in run_VL.sh check_VL_ready.sh va_vl_rule.py launch_scratch_VL.sh prepare_run_VL.sh; do cp $S/app/$f $F/; done
+chmod +x $F/*.sh
+sh() { sha256sum < "$1" | cut -d' ' -f1; }
+L=$(sh $F/launch_scratch_VL.sh); P=$(sh $F/prepare_run_VL.sh); R=$(sh $F/va_vl_rule.py)
+sed -i -e "s/^REC_PR=__REC_PR__ /REC_PR=$PR /" -e "s/^LVL_SHA=__LVL_SHA__ /LVL_SHA=$L /" -e "s/^P_SHA=__P_SHA__ /P_SHA=$P /" -e "s/^R_SHA=__R_SHA__ /R_SHA=$R /" $F/check_VL_ready.sh
+C=$(sh $F/check_VL_ready.sh)
+sed -i "s/^CHECK_SHA=__CHECK_SHA__ /CHECK_SHA=$C /" $F/run_VL.sh
+if grep -n "__[A-Z_]*__" $F/check_VL_ready.sh $F/run_VL.sh; then echo "placeholders remain"; exit 1; fi
+for f in run_VL.sh check_VL_ready.sh va_vl_rule.py launch_scratch_VL.sh prepare_run_VL.sh; do echo "$(sh $F/$f)  $f"; done

@@ -1,0 +1,33 @@
+#!/bin/bash
+# Dry runs of the FINAL check_VL_ready.sh (placeholders filled, byte-identical to the registered file) on a stub bank
+# holding the final apparatus and the real pinned files; XF_PINW = a clean checkout with built extensions (the loop pin's
+# worktree, read only); XF_FAKE_MERGED fakes the merge test.
+S=<SCRATCH>
+RB=$S/readybank; rm -rf $RB; mkdir -p $RB/openings_ladder3 $RB/run_VInext $RB/models $RB/run_VH $RB/run_VL $RB/run_VA
+cp $S/final/launch_scratch_VL.sh $S/final/prepare_run_VL.sh $S/final/va_vl_rule.py $S/ref/va_vi_rule.py $S/ref/va_next_rule.py $S/ref/deq_rule.py $S/ref/ladder2_rule.py $S/ref/anchor_rule.py $RB/
+cp $S/dry/base_va/openings_ladder3/ladder3_2400.jsonl $RB/openings_ladder3/; chmod u+w $RB/openings_ladder3/ladder3_2400.jsonl
+cp $S/dry/base_va/models/s256x8.json $S/templates/s384x10.json $RB/models/
+cp $S/dry/base_va/run_VInext/rule.json $RB/run_VInext/
+cp $S/final/check_VL_ready.sh $RB/check_VL_ready.sh; chmod +x $RB/check_VL_ready.sh   # the FINAL file, unmodified (the merge test faked)
+export XF_BANK=$RB XF_PINW=<WORKTREES>/rl-scratch-gumbel-pin-vs10 XF_FAKE_MERGED=true
+c() { local want=$1 lab=$2; out=$(bash "${CHK:-$RB/check_VL_ready.sh}" 2>&1); rc=$?; r=$([ $rc = 0 ] && echo READY || echo "NOT READY"); echo "$lab: $r (want $want) $([ "$r" = "$want" ] && echo PASS || echo FAIL) | $(echo "$out" | grep 'NOT READY' | head -2 | sed "s|$S/||g" | cut -c40-200 | tr '\n' ' ')"; }
+c READY "everything in place"
+sleep 300 & P1=$!
+echo $P1 > $RB/run_VH/launcher.pid; echo $P1 > $RB/run_VL/launcher.pid; echo $P1 > $RB/arms_VL.pid; c READY "live run_VH / run_VL launcher.pid and arms_VL.pid (this run's own)"
+rm -f $RB/run_VH/launcher.pid $RB/run_VL/launcher.pid $RB/arms_VL.pid
+echo $P1 > $RB/run_VA/launcher.pid; c "NOT READY" "a live run_VA/launcher.pid (the main line's run is not exempt)"; rm -f $RB/run_VA/launcher.pid
+echo $P1 > $RB/arms_VI.pid; c "NOT READY" "a live arms_VI.pid"; rm -f $RB/arms_VI.pid
+echo 999999 > $RB/arms_VI.pid; c READY "a stale arms_VI.pid (no process)"; rm -f $RB/arms_VI.pid
+printf '#!/bin/bash\nsleep 30\n' > $RB/other.sh; chmod +x $RB/other.sh; bash $RB/other.sh & P2=$!; sleep 0.5
+c "NOT READY" "a live process running a bank script"; kill $P2 2>/dev/null; wait $P2 2>/dev/null; rm -f $RB/other.sh
+for f in va_vl_rule.py va_vi_rule.py launch_scratch_VL.sh prepare_run_VL.sh models/s384x10.json openings_ladder3/ladder3_2400.jsonl; do
+  cp $RB/$f /tmp/x_f_$$; chmod u+w $RB/$f; echo "# edit" >> $RB/$f; c "NOT READY" "an edited $f"; cp /tmp/x_f_$$ $RB/$f; rm -f /tmp/x_f_$$
+done
+mv $RB/run_VInext/rule.json $RB/run_VInext/r; c "NOT READY" "no run_VInext/rule.json (VI has not decided)"; mv $RB/run_VInext/r $RB/run_VInext/rule.json
+touch $RB/STOP_ALL; c "NOT READY" "STOP_ALL"; rm -f $RB/STOP_ALL
+XF_FAKE_MERGED=false c "NOT READY" "the PR not merged"
+sed "s/^REC_PR=[0-9]* /REC_PR=__REC_PR__ /" $RB/check_VL_ready.sh > $RB/check_unfilled.sh; CHK=$RB/check_unfilled.sh c "NOT READY" "an unfilled PR number"; rm -f $RB/check_unfilled.sh
+XF_PINW=$S/nosuchdir c "NOT READY" "a pin worktree missing"
+XF_PINW=<WORKTREES>/next-run-vl c "NOT READY" "a clean pin checkout without built extensions"
+kill $P1 2>/dev/null; wait $P1 2>/dev/null
+c READY "everything in place again"

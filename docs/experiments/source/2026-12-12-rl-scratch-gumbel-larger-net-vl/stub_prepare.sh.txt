@@ -1,0 +1,15 @@
+#!/bin/bash
+# stub prepare (driver dry runs): run_VH = hard links of the main line's generations 75-79 + run_config / probe +
+# prepared_from_M79.json (the real prepare_run_VL.sh is dry-run separately on synthetic 0-79 trees: prepare_dry.sh)
+set -eu
+B=$XF_BANK; D=$B/run_VH
+M=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["M"])' "$B/run_VLnext/start.json")
+[ -e "$D" ] && { echo "exists"; exit 1; }
+[ -e "$D.partial" ] && { echo "partial exists"; exit 1; }
+mkdir -p "$D.partial/loop"
+[ -n "${XF_PREPARE_FAIL:-}" ] && { echo "stub prepare: REFUSED (fault); $D.partial left for inspection"; exit 1; }
+cp -al "$B"/run_$M/loop/gen_007[5-9] "$D.partial/loop/"
+cp "$B/run_$M/loop/run_config.json" "$D.partial/loop/"
+echo '{"line": "VH", "main_line": "'"$M"'", "stub": true}' > "$D.partial/prepared_from_M79.json"
+echo "$(date -Is) stub prepared" > "$D.partial/timeline.txt"
+mv -T "$D.partial" "$D"

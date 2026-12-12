@@ -1,0 +1,105 @@
+"""The registered validity functions of va_vl_rule.py run on REAL manifests written by the loop at its pin (4acb64300)
+and by the replay at its pin (fbf5a64db), CPU, toy scale (cpustub/toy.sh). Only the registered numbers that depend on
+scale are patched (games 16, 1 process, 4 / 2 sims, playout 0.5, batch 32, snapshot 5, warmup 60, window-4 updates 40,
+toy generation numbers, bands opened); every check's logic and every field it reads is the registered file's.
+
+Usage: toy_validity.py SCRATCH  (prints one line per check run; exit 1 if any registered check fails on real output)
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+S = Path(sys.argv[1])
+sys.path.insert(0, str(S / "app"))
+sys.path.insert(1, str(S / "ref"))
+import va_vl_rule as r  # noqa: E402
+
+T, TB = S / "toy", S / "toybanks"
+shutil.rmtree(TB, ignore_errors=True)
+
+
+def bank(name: str, m: str, links: dict[str, str], bringup: dict[str, str]) -> Path:
+    b = TB / name
+    (b / "models").mkdir(parents=True)
+    shutil.copy(S / "cpustub" / "tiny.json", b / "models" / "s256x8.json")
+    shutil.copy(S / "cpustub" / "tiny2.json", b / "models" / "s384x10.json")
+    for run, src in links.items():
+        (b / run).mkdir(parents=True)
+        (b / run / "loop").symlink_to(T / src)
+    (b / r.OUT / "bringup").mkdir(parents=True)
+    for net, src in bringup.items():
+        (b / r.OUT / "bringup" / net).symlink_to(T / src)
+    (b / r.OUT / "start.json").write_text(json.dumps({"M": m}))
+    return b
+
+
+def patch(base: int) -> None:
+    r.BASE_GEN, r.M_FIRST, r.M_LAST = base, base + 1, base + 2
+    r.GAMES, r.PROCS, r.FULL_SIMS, r.FAST_SIMS, r.FULL_PROB, r.BATCH = 16, 1, 4, 2, 0.5, 32
+    r.SHARE, r.RESIGNED, r.PLAYED_OUT = (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)
+    r.SNAPSHOT, r.VW_UPDATES = [5], 40
+    ve = {"weight_average": {"was": "tail", "now": "ema"}, "weight_average_decay": {"was": 0.99, "now": 0.996}}
+    vw = {"sample_with_replacement": {"was": False, "now": True}, "snapshot_updates": {"was": "5", "now": None},
+          "updates": {"was": 0, "now": 40}, "window": {"was": None, "now": 4}}
+    r.VI_CHANGES = {"VA": [], "VE": [ve], "VW": [vw]}
+
+
+fails = 0
+
+
+def show(label: str, bad: list[str], info: str) -> None:
+    global fails
+    fails += bool(bad)
+    print(f"{label}: " + ("ok" if not bad else "FAILED: " + "; ".join(bad)) + (f"  [{info}]" if info else ""))
+
+
+# kind VA: M = toy run m (VI-analog generation 5, M80-analog 6, 7), VH = vh (6, 7), VL = vl (1, 2) from the replay outL
+patch(5)
+b = bank("va", "VA", {"run_VA": "m", "run_VH": "vh", "run_VL": "vl"}, {"VL": "outL", "FL": "outF"})
+run = b / r.OUT
+for line, gens in (("M", (6, 7)), ("VH", (6, 7)), ("VL", (1, 2))):
+    for g in gens:
+        show(f"kind VA, {line} generation {g}", *r.valid_gen(run, b, line, g))
+# kind VE and VW: M's VI change at toy generation 6 (the VI-analog base), resign adopted at 7; VL continued with that recipe
+patch(6)
+for kind, src, vl in (("VE", "ve", "vle"), ("VW", "vw", "vlw")):
+    b = bank(kind.lower(), kind, {f"run_{kind}": src, "run_VL": vl}, {"VL": "outL", "FL": "outF"})
+    run = b / r.OUT
+    gens = (7, 8) if kind == "VE" else (7,)
+    for g in gens:
+        show(f"kind {kind}, M generation {g}", *r.valid_gen(run, b, "M", g))
+    for g in (1, 2):
+        show(f"kind {kind}, VL generation {g}", *r.valid_gen(run, b, "VL", g))
+# the bring-ups: the replay's real manifests over toy sources 2-5 (run_VA = the toy source run)
+patch(5)
+r.REPLAY_WARMUP = 60
+b = bank("replay", "VA", {"run_VA": "src"}, {"VL": "outL", "FL": "outF"})
+for net in ("VL", "FL"):
+    show(f"bring-up {net} (real replay manifest)", *r.replay_valid(b / r.OUT, b, net, sources=(2, 3, 4, 5)))
+# negative controls on the real files: the wrong architecture, the wrong sources order, a wrong warmup
+b2 = bank("replay_neg", "VA", {"run_VA": "src"}, {"VL": "outF", "FL": "outL"})
+bad, _ = r.replay_valid(b2 / r.OUT, b2, "VL", sources=(2, 3, 4, 5))
+print("negative control, VL slot holding the s256x8-like replay:", "caught" if any("architecture" in x for x in bad) else "MISSED")
+fails += not any("architecture" in x for x in bad)
+bad, _ = r.replay_valid(b / r.OUT, b, "VL", sources=(3, 2, 4, 5))
+print("negative control, sources out of order:", "caught" if any("sources" in x for x in bad) else "MISSED")
+fails += not any("sources" in x for x in bad)
+r.REPLAY_WARMUP = 50
+bad, _ = r.replay_valid(b / r.OUT, b, "VL", sources=(2, 3, 4, 5))
+print("negative control, registered warmup 50 against a real warmup of 60:", "caught" if any("measured lr" in x for x in bad) else "MISSED")
+fails += not any("measured lr" in x for x in bad)
+patch(5)
+b = TB / "va"
+r.LR["VH"] = 1e-3
+bad, _ = r.valid_gen(b / r.OUT, b, "VH", 6)
+print("negative control, VH registered at lr 1e-3 against its real 5e-4:", "caught" if any("lr" in x for x in bad) else "MISSED")
+fails += not any("lr" in x for x in bad)
+r.LR["VH"] = 5e-4
+bad, _ = r.valid_gen(b / r.OUT, b, "VL", 1, pin="0" * 40)
+print("negative control, another loop pin:", "caught" if any("pin" in x for x in bad) else "MISSED")
+fails += not any("pin" in x for x in bad)
+print(f"real-manifest checks failed: {fails}")
+sys.exit(1 if fails else 0)

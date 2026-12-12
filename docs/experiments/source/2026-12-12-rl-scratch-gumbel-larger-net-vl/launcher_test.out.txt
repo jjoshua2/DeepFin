@@ -1,0 +1,54 @@
+loop ARM=M MAX_GEN=80 -> rc 0 (want 0) PASS
+loop ARM=M MAX_GEN=81 -> rc 0 (want 0) PASS
+loop ARM=VH MAX_GEN=80 -> rc 9 (want 9) PASS
+loop ARM=VH MAX_GEN=80 -> rc 0 (want 0) PASS
+loop ARM=VH MAX_GEN=81 -> rc 0 (want 0) PASS
+loop ARM=VL MAX_GEN=1 -> rc 9 (want 9) PASS
+loop ARM=VL MAX_GEN=2 -> rc 1 (want 0) FAIL
+loop ARM=M MAX_GEN=79 -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN=116 -> rc 2 (want 2) PASS
+loop ARM=VL MAX_GEN=61 -> rc 2 (want 2) PASS
+loop ARM=VX MAX_GEN=80 -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN= -> rc 2 (want 2) PASS
+bogus  -> rc 2 (want 2) PASS
+replay NET=XL -> rc 2 (want 2) PASS
+replay NET=VL -> rc 0 (want 0) PASS
+replay NET=VL -> rc 0 (want 0) PASS
+replay NET=FL -> rc 0 (want 0) PASS
+   FL partial moved aside: 1
+bench PART=M_collect -> rc 0 (want 0) PASS
+bench PART=L_collect -> rc 0 (want 0) PASS
+bench PART=M_train -> rc 0 (want 0) PASS
+bench PART=L_train -> rc 0 (want 0) PASS
+<SCRATCH>/stubtools/launcher_test.sh: line 78: o: command not found
+bench PART=M_collect -> rc 0 (want 0) PASS
+bench PART=L_collect -> rc 0 (want 0) PASS
+bench PART=M_train -> rc 0 (want 0) PASS
+bench PART=L_train -> rc 0 (want 0) PASS
+bench PART=M_collect -> rc 0 (want 0) PASS
+   bench: peak files 4 (value 1234), earlier attempt moved aside 2
+bench PART=X -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN=82 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=82 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=80 -> rc 0 (want 0) PASS
+loop ARM=M MAX_GEN=80 -> rc 0 (want 0) PASS
+invocations (flags that differ between lines):
+ run --run-dir run_VA/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail --allow-config-change
+ run --run-dir run_VA/loop --generations 81 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ run --run-dir run_VH/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 5e-4 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail --reapply-optimizer-hparams
+ run --run-dir run_VH/loop --generations 81 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 5e-4 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail --reapply-optimizer-hparams
+ run --run-dir run_VL/loop --generations 1 --init-checkpoint run_VLnext/bringup/VL/model.pt --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 0 --init-optimizer-state checkpoint --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VLnext/bringup/VL --sources-file run_VLnext/bringup/sources.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VLnext/bringup/FL --sources-file run_VLnext/bringup/sources.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VLnext/bench/M_collect --generation 1 --init-checkpoint run_VA/loop/gen_0079/train/model_avg.pt --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VLnext/bench/L_collect --generation 1 --random-init --model-config models/s384x10.json --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VLnext/bench/M_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VLnext/bench/L_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VLnext/bench/M_collect --generation 1 --init-checkpoint run_VA/loop/gen_0079/train/model_avg.pt --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VLnext/bench/L_collect --generation 1 --random-init --model-config models/s384x10.json --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VLnext/bench/M_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VLnext/bench/L_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VLnext/bench/M_collect --generation 1 --init-checkpoint run_VA/loop/gen_0079/train/model_avg.pt --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ run --run-dir run_VW/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --weight-average tail --sample-with-replacement --window 4 --updates 329 --allow-config-change
+ run --run-dir run_VE/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average ema --allow-config-change
+   sources file: 32 lines, first run_VA/loop/gen_0048/collect, last run_VA/loop/gen_0079/collect
