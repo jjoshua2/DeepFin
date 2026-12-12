@@ -416,11 +416,14 @@ def do_evaluate(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     print(json.dumps({"stage": "evaluate", "generation": g, **results}, default=str), flush=True)
 
 
-def tripwire_exit(a: argparse.Namespace, run_dir: Path) -> int:
-    rows = tripwire_table(run_dir)
+def tripwire_exit(a: argparse.Namespace, run_dir: Path, generation: int) -> int:
+    rows = tripwire_table(run_dir, through=generation)
     print(format_table(rows), flush=True)
     if not a.tripwire:
         return 0
+    if not rows or rows[-1]["generation"] != generation:
+        print(f"tripwire: no finished collect for generation {generation}", file=sys.stderr)
+        return 2
     try:
         breaches = check_tripwires(rows, thresholds(a))
     except ValueError as exc:
@@ -721,7 +724,12 @@ def cmd_run(a: argparse.Namespace) -> int:
                 print(f"stopping before gen {g} {name}: " + "; ".join(blocked), file=sys.stderr)
                 return EXIT_BLOCKED
             fn(a, run_dir, g)
-        code = tripwire_exit(a, run_dir)
+        # On resume, recheck the latest trained generation before advancing.
+        # Older rows are history, and a later collect may still lack its train
+        # metrics precisely because this invocation needs to finish that stage.
+        if g < a.generations and stage_done(gen_dir(run_dir, g + 1) / "train"):
+            continue
+        code = tripwire_exit(a, run_dir, g)
         if code:
             return code
     return 0
@@ -743,6 +751,8 @@ def cmd_stage(a: argparse.Namespace) -> int:
     if stage_done(stage_dir) and not a.redo:
         verify_before(run_dir, a.generation, stage, inclusive=True)
         print(f"{stage_dir} is already complete (manifest present); --redo to replace it", file=sys.stderr)
+        if a.command == "evaluate" and a.tripwire:
+            return tripwire_exit(a, run_dir, a.generation)
         return 0
     if a.redo_downstream and not a.redo:
         raise SystemExit("--redo-downstream needs --redo")
@@ -767,7 +777,7 @@ def cmd_stage(a: argparse.Namespace) -> int:
         init_run(run_dir, init_checkpoint=a.init_checkpoint, random_init=a.random_init,
                  model_config=a.model_config, arch_from=a.arch_from, seed=a.seed)
     {"collect": do_collect, "train": do_train, "evaluate": do_evaluate}[a.command](a, run_dir, a.generation)
-    return tripwire_exit(a, run_dir) if a.command == "evaluate" else 0
+    return tripwire_exit(a, run_dir, a.generation) if a.command == "evaluate" else 0
 
 
 def cmd_split(a: argparse.Namespace) -> int:
