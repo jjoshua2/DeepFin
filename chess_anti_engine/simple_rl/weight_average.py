@@ -168,7 +168,8 @@ class WeightAverage:
         if start is None and int(start_total) != 0:
             raise ValueError("start_total without a carried start")
         # ema: updates in the accumulator since the EMA began (carried ones included).
-        self.total = int(start_total)
+        self.start_total = int(start_total)
+        self.total = self.start_total
         self.steps = 0
         self.points = 0
         self.first_included: int | None = None
@@ -267,7 +268,10 @@ class WeightAverage:
                 "keys": list(self.keys), "acc": [a.detach().cpu().clone() for a in self.acc],
                 **({"total": self.total} if self.mode == "ema" else {})}
 
-    def restore(self, state: dict[str, Any]) -> None:
+    def restore(self, state: dict[str, Any], *, expected_steps: int | None = None) -> None:
+        """Check the snapshot against the phase and carry before replacing any accumulator."""
+        import torch
+
         if (state.get("mode"), state.get("planned"), state.get("first"), list(state.get("keys", []))) != (
                 self.mode, self.planned, self.first, self.keys):
             raise RuntimeError("weight average: the snapshot's averaging state was made for another mode, plan or "
@@ -277,10 +281,34 @@ class WeightAverage:
                                "the ema bias correction (its accumulator started from the phase-start weights), so "
                                "resuming it would publish a differently defined average. Redo this train phase "
                                "(--redo), or remove its snapshots/ to restart the phase from its first update")
-        for a, saved in zip(self.acc, state["acc"], strict=True):
+        steps = state.get("steps")
+        if type(steps) is not int or not 0 <= steps <= self.planned:
+            raise RuntimeError(f"weight average: invalid snapshot steps {steps} for {self.planned} planned updates")
+        if expected_steps is not None and steps != expected_steps:
+            raise RuntimeError(f"weight average: snapshot steps {steps}, expected {expected_steps}")
+        # The count divides the tail sum and controls the EMA bias correction.
+        # An EMA snapshot includes the updates carried into this phase, even
+        # though the phase's post-hook counter starts again at zero.
+        points = max(0, steps - self.first + 1)
+        expected = {"points": points, "first_included": self.first if points else None,
+                    "last_included": steps if points else None}
+        if self.mode == "ema":
+            expected["total"] = self.start_total + steps
+        for key, want in expected.items():
+            if key not in state or type(state[key]) is not type(want) or state[key] != want:
+                raise RuntimeError(f"weight average: snapshot {key} is {state.get(key)}, expected {want}")
+        saved_acc = state.get("acc")
+        if not isinstance(saved_acc, list) or len(saved_acc) != len(self.acc):
+            raise RuntimeError("weight average: snapshot accumulator count does not match the model")
+        for key, a, saved in zip(self.keys, self.acc, saved_acc, strict=True):
+            # copy_ accepts broadcast shapes and implicit dtype conversions.
+            if not torch.is_tensor(saved) or saved.shape != a.shape or saved.dtype != a.dtype:
+                raise RuntimeError(f"weight average: snapshot accumulator {key} must be {a.dtype} "
+                                   f"with shape {tuple(a.shape)}")
+        for a, saved in zip(self.acc, saved_acc, strict=True):
             a.copy_(saved)
-        self.steps = int(state["steps"])
-        self.points = int(state["points"])
+        self.steps = steps
+        self.points = points
         self.first_included = state["first_included"]
         self.last_included = state["last_included"]
         if self.mode == "ema":
@@ -358,10 +386,14 @@ def load_carry_state(path: Path) -> dict[str, Any]:
 def recorded_mode(train_manifest: dict[str, Any]) -> str:
     """The averaging mode a sealed train stage ran, checked against its outputs (the average is sealed iff it ran)."""
     mode = str(train_manifest.get("config", {}).get("settings", {}).get("weight_average", "off"))
-    has = AVERAGE_OUTPUT in train_manifest.get("outputs", {})
-    if (mode != "off") != has:
-        raise ValueError(f"train manifest records weight_average {mode!r} but "
-                         f"{'seals' if has else 'does not seal'} {AVERAGE_MODEL_FILE}")
+    if mode not in MODES:
+        raise ValueError(f"train manifest records unknown weight_average {mode!r}")
+    outputs = train_manifest.get("outputs", {})
+    for key, filename, needed in ((AVERAGE_OUTPUT, AVERAGE_MODEL_FILE, mode != "off"),
+                                  (AVERAGE_STATE_OUTPUT, AVERAGE_STATE_FILE, mode == "ema")):
+        if (key in outputs) != needed:
+            raise ValueError(f"train manifest records weight_average {mode!r} but "
+                             f"{'seals' if key in outputs else 'does not seal'} {filename}")
     return mode
 
 
