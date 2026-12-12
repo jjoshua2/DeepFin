@@ -1349,7 +1349,7 @@ def build_weight_average(trainer: Any, settings: TrainSettings, *, run_dir: Path
     if settings.weight_average == "ema" and int(generation) > 1:
         prev = Path(run_dir) / f"gen_{int(generation) - 1:04d}" / "train"
         manifest = read_manifest(prev)
-        if manifest is not None and wavg.AVERAGE_STATE_OUTPUT in manifest.get("outputs", {}):
+        if manifest is not None and wavg.recorded_mode(manifest) == "ema":
             path = prev / wavg.AVERAGE_STATE_FILE
             want = manifest["outputs"][wavg.AVERAGE_STATE_OUTPUT]["sha256"]
             if not path.is_file() or sha256_file(path) != want:
@@ -2207,7 +2207,7 @@ def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: S
     if averager is not None:
         if not isinstance(state.get("weight_average"), dict):
             raise RuntimeError(f"snapshot step_{update} has no weight-average state but the phase averages")
-        averager.restore(state["weight_average"])
+        averager.restore(state["weight_average"], expected_steps=update)
     _set_rng_states(state["rng"])
     return list(state["chunks"])
 
