@@ -144,7 +144,7 @@ def test_a_fen_list_line_with_moves_is_keyed_by_the_position_the_match_starts_fr
 
 def test_a_pgn_line_is_keyed_where_the_arena_starts_it_after_opening_plies(tmp_path: Path) -> None:
     """Review of #1459 (note): the arena truncates a PGN line at --opening-plies, so the guard keys
-    the position after min(len, opening_plies) plies, and refuses a FEN header the arena ignores."""
+    the position after min(len, opening_plies) plies, from the declared root."""
     from scripts.fit_value_recal import opening_keys
 
     pgn = tmp_path / "eval.pgn"
@@ -158,8 +158,8 @@ def test_a_pgn_line_is_keyed_where_the_arena_starts_it_after_opening_plies(tmp_p
     assert opening_keys(pgn, opening_plies=2) == {after2.epd()}      # truncated as the arena would
     fen_game = tmp_path / "fen.pgn"
     fen_game.write_text(f'[Event "x"]\n[SetUp "1"]\n[FEN "{after2.fen()}"]\n\n2. Nf3 *\n')
-    with pytest.raises(SystemExit, match="FEN header"):
-        opening_keys(fen_game)
+    after2.push_uci("g1f3")
+    assert opening_keys(fen_game) == {after2.epd()}
 
 
 def test_the_cli_opening_plies_reaches_the_overlap_guard_and_its_record(tmp_path: Path) -> None:

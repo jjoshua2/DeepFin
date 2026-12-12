@@ -7,6 +7,7 @@ import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 
 import chess
@@ -164,11 +165,32 @@ def _iter_pgn_bytes_from_path(path: Path) -> Iterable[bytes]:
     raise ValueError(f"Unsupported opening book format: {path}")
 
 
+PgnPrefix = tuple[str, tuple[str, ...]]
+
+
+def pgn_prefix(game: chess.pgn.Game, max_plies: int) -> PgnPrefix | None:
+    """Root FEN and capped mainline, or None for a damaged or unsupported game."""
+    # python-chess can return a legal prefix alongside a parse error. Sampling
+    # that prefix would silently move the start of a match.
+    if game.errors:
+        return None
+    root = chess.STARTING_FEN
+    if "FEN" in game.headers or "Variant" in game.headers:
+        board = game.board()
+        if board.chess960 or board.uci_variant != "chess" or not board.is_valid():
+            return None
+        root = board.fen()
+    moves = tuple(islice(game.mainline_moves(), max(0, max_plies)))
+    if not all(moves):  # PGN analysis null moves are not legal game moves
+        return None
+    return root, tuple(move.uci() for move in moves)
+
+
 @lru_cache(maxsize=8)
 def _load_pgn_opening_sequences(
     path_str: str, *, max_plies: int, max_games: int
-) -> tuple[list[tuple[str, ...]], list[int]]:
-    """Load PGN games into a weighted list of UCI move sequences.
+) -> tuple[list[PgnPrefix], list[int]]:
+    """Load PGN games into weighted prefixes, keyed by both root and UCI moves.
 
     We aggregate identical prefixes into counts so large PGN books remain manageable.
     Cache keys are path-based, so replacing a book in place requires a process
@@ -178,27 +200,19 @@ def _load_pgn_opening_sequences(
     Returns (seqs, weights).
     """
     path = Path(path_str)
-    counts: dict[tuple[str, ...], int] = {}
+    counts: dict[PgnPrefix, int] = {}
 
     games_read = 0
     for blob in _iter_pgn_bytes_from_path(path):
-        pgn_io = io.StringIO(blob.decode("utf-8", errors="ignore"))
+        pgn_io = io.StringIO(blob.decode("utf-8", errors="replace"))
         while True:
             game = chess.pgn.read_game(pgn_io)
             if game is None:
                 break
-            node = game
-            seq: list[str] = []
-            for _ in range(int(max_plies)):
-                nxt = node.variation(0) if node.variations else None
-                if nxt is None:
-                    break
-                mv = nxt.move
-                seq.append(mv.uci())
-                node = nxt
-
-            if seq:
-                key = tuple(seq)
+            key = pgn_prefix(game, max_plies)
+            if key is None:
+                _log.warning("Skipping malformed or unsupported PGN game %d in %s", games_read + 1, path)
+            elif key[1]:
                 counts[key] = counts.get(key, 0) + 1
 
             games_read += 1
@@ -227,12 +241,10 @@ def _sample_from_pgn(*, rng, path: str, max_plies: int, max_games: int) -> chess
     p /= float(p.sum())
     idx = int(rng.choice(np.arange(len(seqs)), p=p))
 
-    b = chess.Board()
-    for u in seqs[idx]:
-        mv = chess.Move.from_uci(u)
-        if mv not in b.legal_moves:
-            break
-        b.push(mv)
+    root, moves = seqs[idx]
+    b = chess.Board(root)
+    for u in moves:
+        b.push_uci(u)
     return b
 
 

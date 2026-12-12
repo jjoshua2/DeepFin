@@ -175,3 +175,31 @@ def test_selected_secondary_empty_opening_book_raises(tmp_path):
                 random_start_plies=2,
             ),
         )
+
+
+def test_pgn_weights_distinguish_identical_moves_from_different_roots(tmp_path):
+    import chess
+
+    from scripts.arena_standard import load_paired_openings
+
+    pgn = tmp_path / "mixed.pgn.zip"
+    root = chess.Board()
+    root.push_uci("e2e4")
+    root.push_uci("e7e5")
+    standard = '[Event "normal"]\n\n1. Nf3 Nc6 *\n\n'
+    setup = f'[Event "setup"]\n[SetUp "1"]\n[FEN "{root.fen()}"]\n\n2. Nf3 Nc6 *\n\n'
+    with zipfile.ZipFile(pgn, "w") as z:
+        z.writestr("a.pgn", standard + setup)
+        z.writestr("b.pgn", setup)
+    boards = load_paired_openings(pgn, n_pairs=2, max_plies=1, rng=np.random.default_rng(42))
+    assert {b.root().fen() for b in boards} == {chess.STARTING_FEN, root.fen()}
+    assert all([m.uci() for m in b.move_stack] == ["g1f3"] for b in boards)
+    _, weights = _load_pgn_opening_sequences(str(pgn), max_plies=1, max_games=0)
+    assert weights == [1, 2]
+
+
+def test_pgn_illegal_move_does_not_turn_into_an_opening_prefix(tmp_path):
+    path = tmp_path / "damaged.pgn"
+    path.write_text('[Event "bad"]\n\n1. e4 e5 2. Ke3 *\n')
+    with pytest.raises(ValueError, match="no usable opening moves"):
+        make_starting_board(rng=np.random.default_rng(0), cfg=OpeningConfig(opening_book_path=str(path)))
