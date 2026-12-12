@@ -56,6 +56,7 @@ from chess_anti_engine.simple_rl.evaluate import (
     format_table,
     tripwire_table,
     validate_arena_options,
+    validate_tripwires,
 )
 from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
@@ -585,7 +586,9 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     """
     # These options are pinned even when the split is not available yet.
     try:
-        validate_arena_options(a.eval_games, tuple(a.arena_arg or ()))
+        validate_arena_options(a.eval_games, tuple(a.arena_arg or ()), sims=a.eval_sims, seed=a.eval_seed,
+                               max_plies=a.eval_max_plies, max_concurrent_games=a.eval_concurrency,
+                               opening_plies=a.eval_opening_plies)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     settings = train_settings(a, run_dir)
@@ -1638,6 +1641,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_union(a)
     if a.command == "replay":
         return cmd_replay(a)
+    if a.command in ("run", "evaluate") and a.tripwire:
+        try:
+            validate_tripwires(thresholds(a))
+        except ValueError as exc:
+            print(f"tripwire: {exc}", file=sys.stderr)
+            return 2
     if a.command == "run":
         return cmd_run(a)
     return cmd_stage(a)

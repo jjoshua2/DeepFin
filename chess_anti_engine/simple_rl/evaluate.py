@@ -30,13 +30,24 @@ _LOOP_ARENA_OPTIONS = (
     "--sims-reference", "--games", "--sprt", "--openings", "--openings-fen", "--opening-plies",
     "--max-plies", "--seed", "--draw-rule", "--device", "--compile", "--max-concurrent-games",
     "--label", "--out", "--pgn-out", "--games-out", "--pgn-candidate-name", "--pgn-reference-name",
-    "--no-gumbel-noise", "--syzygy", "--resume",
+    "--no-gumbel-noise", "--syzygy", "--resume", "--max-seconds", "--sprt-lookahead-pairs",
+    "--candidate-value-from", "--reference-value-from", "--candidate-value-recal", "--reference-value-recal",
+    "--durable-seal", "--durable-seal-sha256", "--pair-receipts-dir",
 )
 
 
-def validate_arena_options(games: int, extra_args: tuple[str, ...]) -> None:
+def validate_arena_options(games: int, extra_args: tuple[str, ...], *, sims: int, seed: int,
+                           max_plies: int, max_concurrent_games: int, opening_plies: int | None) -> None:
     if type(games) is not int or games <= 0 or games % 2:
         raise ValueError("--eval-games must be a positive even number (paired openings)")
+    for flag, count in (("sims", sims), ("max-plies", max_plies), ("concurrency", max_concurrent_games),
+                        ("opening-plies", opening_plies)):
+        if count is None and flag == "opening-plies":  # inferred from the split once available
+            continue
+        if type(count) is not int or count < 1:
+            raise ValueError(f"--eval-{flag} must be a positive integer")
+    if type(seed) is not int or seed < 0:
+        raise ValueError("--eval-seed must be a nonnegative integer")
     for i, arg in enumerate(extra_args):
         option, sep, value = arg.partition("=")
         if not option.startswith("--"):
@@ -74,7 +85,9 @@ class EvalSettings:
     extra_args: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
-        validate_arena_options(self.games, self.extra_args)
+        validate_arena_options(self.games, self.extra_args, sims=self.sims, seed=self.seed,
+                               max_plies=self.max_plies, max_concurrent_games=self.max_concurrent_games,
+                               opening_plies=self.opening_plies)
 
 
 def _engine_name(checkpoint: Path) -> str:
@@ -246,8 +259,8 @@ def tripwire_table(run_dir: Path, *, through: int | None = None) -> list[dict[st
     return rows
 
 
-def check_tripwires(rows: list[dict[str, Any]], thresholds: dict[str, float | None]) -> list[str]:
-    """Breaches in the NEWEST generation's row. Raises when nothing is armed."""
+def validate_tripwires(thresholds: dict[str, float | None]) -> dict[str, float]:
+    """Validate the limits before the first stage and return the armed ones."""
     armed = {k: v for k, v in thresholds.items() if v is not None}
     unknown = set(armed) - set(TRIPWIRE_FIELDS)
     if unknown:
@@ -257,6 +270,12 @@ def check_tripwires(rows: list[dict[str, Any]], thresholds: dict[str, float | No
     bad = {k: v for k, v in armed.items() if not math.isfinite(float(v))}
     if bad:
         raise ValueError(f"tripwire thresholds must be finite (a NaN/inf limit can never trip): {bad}")
+    return armed
+
+
+def check_tripwires(rows: list[dict[str, Any]], thresholds: dict[str, float | None]) -> list[str]:
+    """Breaches in the NEWEST generation's row. Raises when nothing is armed."""
+    armed = validate_tripwires(thresholds)
     if not rows:
         raise ValueError("no finished generation to check")
     row = rows[-1]

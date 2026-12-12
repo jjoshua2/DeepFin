@@ -251,7 +251,10 @@ which can differ from the loop's own collection flags. Use repeated
 `--arena-arg` flags for search tuning, e.g. `--arena-arg=--cand-gumbel=topk=8`
 and `--arena-arg=--ref-gumbel=topk=8`. The loop refuses overrides of its
 checkpoints, openings, budgets, match settings or output paths before pinning
-the run. Relative paths use the directory where the loop was started.
+the run. To substitute or recalibrate either seat’s value head, run
+`arena_standard.py` separately. Simulation counts, concurrency and ply limits
+must be positive and the evaluation seed must be nonnegative. Relative paths
+use the directory where the loop was started.
 With `--syzygy` the arena is strict by default. A single game still unresolved at
 `--eval-max-plies` invalidates the match unless `--arena-arg=--on-max-plies=draw` is set.
 A weak or random net at low sims can hit that; pass `--eval-no-syzygy` or a higher
@@ -262,8 +265,8 @@ when an armed threshold is crossed or its measurement is missing or nonfinite.
 On resume, the driver checks the latest trained generation in the requested
 range before advancing. An interrupted generation gets its own check after its
 remaining stages finish. A standalone `evaluate` checks the selected generation,
-including when its results are already sealed. With no threshold flag the check
-exits 2.
+including when its results are already sealed. With `--tripwire`, missing or
+nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 
 ## Defaults and why
 
