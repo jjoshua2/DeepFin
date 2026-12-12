@@ -798,7 +798,8 @@ Per generation (76, 77, 78, 79):
   −10**" with snapshot noise shared across depths; 0.21, 0.05 and 0.01 with the nets fixed. A null lever reads ADOPT
   (or HELPS) between one time in five and three times in ten.
 - **What the run does show about VE.** A loss of about 16 Elo or more at 256 sims, or 2 or more at 100, sits outside
-  the intervals of these eight snapshots. Their mean-of-depths reading is +7.9 [−4.2, +19.9].
+  the pair-sampling intervals of these eight snapshots (with τ = 10 snapshot noise, about 21 and 7; Limits). Their
+  mean-of-depths reading is +7.9 [−4.2, +19.9].
 - **VW HARM is a strength reading against the bundle at both depths.** Both upper bounds are below zero. It is not a
   reading on longer windows in general.
 - **CONTINUED IMPROVEMENT is a reading of the main line's progress** from VA67 to VA76–79. Its interval counts pair
@@ -932,7 +933,10 @@ rows, and that is every line's starting point.
   On the lines' own rows over 69–79, value NLL is level with VA (0.617 against 0.614, average) while policy CE is about
   0.08–0.10 nats higher.
 - **VW's policy is sharper and generalises worse.** Train loss is lower (1.408 against 1.466) and held-out CE higher,
-  so the train − held-out gap is 2.5× VA's. Its entropy is lower on held-out rows, and so is its collect prior's.
+  so the train − held-out gap is 2.5× VA's. The train losses are over different row mixes (about three quarters of
+  VW's draws are older generations' rows, against half of VA's), so part of the lower train loss is expected without
+  extra over-fitting; the held-out CE is the firmer reading. Its entropy is lower on held-out rows, and so is its
+  collect prior's.
 - **VW's own search corrects its prior more.** KL(target ‖ prior) is 1.400 against 1.329. **Its policy also moves more
   per generation, not less**: probe KL 0.145 against 0.114.
 - **How stale the targets are, in Elo.** A drawn VW row is on average 1.0 generation older than a VA row, and the
@@ -947,10 +951,14 @@ rows, and that is every line's starting point.
 - **"Stale targets" in the sense of a weaker teacher is too small by an order of magnitude:** about 2 Elo against −35.
   If staleness is the channel, it acts through the targets' distribution: the old net's search improving the old net's
   prior, on positions the old net reached. Target strength is not it.
-- **"Fewer presentations of the newest data" is a weak fit too.**
-  - Lifetime presentations are equal in expectation (2.03 against 2).
-  - A recency deficit predicts a lagging, slower-moving policy, and VW's moved *more* per generation.
-  - At generation 68 the fresh rows' CE got worse, not merely less improved.
+- **"Fewer presentations of the newest data" fits generation 68 poorly; elsewhere it is not tested.**
+  - At generation 68 the fresh rows' CE got worse (1.613 → 1.704), not merely less improved. A pure recency deficit
+    predicts a smaller gain, not a loss. This is the one reading against it.
+  - Lifetime presentations are equal in expectation (2.03 against 2). This reading is about timing, though: the
+    newest rows get about half the draws before the net plays the next collect (42,024 against 84,294), and lifetime
+    equality does not bear on that.
+  - VW's larger per-generation probe KL (0.145 against 0.114) is not a clean test either. With-replacement draws over
+    a four-generation window can move the net for reasons other than recency.
 - **What the banked data fit better is a third reading from inside the declared bundle.** Re-presentation through the
   with-replacement sampler and the window over-fits the policy: rows drawn 3 or more times, and generation 65–66 rows
   given a third presentation at VW68. The signs are a lower train loss, a sharper policy, a higher held-out CE on
@@ -1003,8 +1011,9 @@ rows, and that is every line's starting point.
 
 - **A longer-memory playing average smooths phase-to-phase noise in the raw net.** The arm S / arm K screens showed the
   same thing in a collapsing line.
-- **It may buy a small gain in a line that does not collapse.** On this run's readings that gain is under about 20
-  Elo at both depths, with zero not excluded. Nothing here shows a depth-specific effect.
+- **It may buy a small gain in a line that does not collapse.** On this run's readings the mean-of-depths interval
+  puts that gain under about 20 Elo (UB95 +19.9; alone, +33.0 at 100 sims and +16.2 at 256), with zero not excluded.
+  Nothing here shows a depth-specific effect.
 
 #### Main line: VA50 → VA60 → VA67 → VA76–79
 
@@ -1060,7 +1069,8 @@ Absolute readings against the rung (score, Elo). "VA76–79" pools the four gene
   - VA − VA67 reads +19.2 [−8.5, +46.9] and +23.4 [−3.9, +50.7]. Neither excludes zero.
 
   So CONTINUED IMPROVEMENT depends on VA67 not sitting high among its neighbours. Its registered residual from VA's
-  50–67 trend was +6.7 at 100 sims and −0.6 at 256. The words stand as registered.
+  50–67 trend was +6.7 at 100 sims (e1750) and −0.6 at 256 on e2050; no residual was registered on e2200, the rung read here.
+  The words stand as registered.
 - **VE and VA share generation 68's games** (byte-identical, with VW too) and VE68's raw net (tensor-identical). Every
   generation's openings are common to the three lines. This is the registered design: VE's own data begin at
   generation 69. Common openings reduce the variance of the differences; they do not bias them.
