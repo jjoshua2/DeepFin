@@ -724,6 +724,11 @@ def planned_phase_updates(run_dir: Path, generation: int, settings: TrainSetting
         if not (Path(run_dir) / f"gen_{g:04d}" / "collect" / "manifest.json").is_file():
             return None
         n += int((~holdout_mask(_generation_meta(run_dir, g), settings.holdout_frac)).sum())
+    return updates_for_rows(n, settings)
+
+
+def updates_for_rows(n: int, settings: TrainSettings) -> int:
+    """The exact-once phase's optimizer updates over ``n`` trainable rows."""
     if int(settings.accum_steps) > 1:
         return len(step_row_counts(n, batch_size=int(settings.batch_size), accum_steps=int(settings.accum_steps)))
     return math.ceil(n / settings.own_rows_per_batch())
@@ -748,6 +753,13 @@ def planned_snapshot_updates(run_dir: Path, generation: int, settings: TrainSett
     n = phase_train_rows(run_dir, generation, settings)
     if n is None:
         return None
+    return snapshot_updates_for_phase_rows(n, settings)
+
+
+def snapshot_updates_for_phase_rows(n: int, settings: TrainSettings) -> tuple[int, ...]:
+    """snapshot_updates, or snapshot_rows resolved against an exact-once phase of ``n`` trainable rows."""
+    if not settings.snapshot_rows:
+        return tuple(int(k) for k in settings.snapshot_updates)
     return snapshot_updates_for_rows(settings.snapshot_rows, step_row_counts(
         n, batch_size=int(settings.own_rows_per_batch()), accum_steps=int(settings.accum_steps)))
 

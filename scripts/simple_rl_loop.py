@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Plain self-play RL loop: split-openings, init, collect, train, evaluate, run.
+"""Plain self-play RL loop: split-openings, init, collect, train, evaluate, run (and the off-policy
+``replay`` bring-up, chess_anti_engine/simple_rl/replay.py).
 
 See docs/simple_rl_loop.md. Every stage is resumable at its boundary: a stage
 directory with a manifest.json is complete and is skipped by ``run``; one
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shlex
 import shutil
@@ -64,6 +66,7 @@ from chess_anti_engine.simple_rl.learn import (
 from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings, verify_split
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
+from chess_anti_engine.simple_rl.replay import refuse_replay_run_dir
 from chess_anti_engine.simple_rl.weight_average import MODES as WEIGHT_AVERAGE_MODES
 from chess_anti_engine.simple_rl.weight_average import playing_output, raw_output
 from chess_anti_engine.utils.claimable_outcome import (
@@ -119,12 +122,31 @@ def playing_model(run_dir: Path, g: int) -> Path:
 # init
 # ---------------------------------------------------------------------------
 
+def random_init_arch(*, model_config: str | None, arch_from: str | None) -> tuple[dict[str, Any], Any]:
+    """(arch, ModelConfig) of a --random-init: ModelConfig defaults (or --arch-from's embedded arch) with the
+    --model-config JSON overrides, strictly parsed (an unknown key is refused)."""
+    import torch
+
+    from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig
+    from chess_anti_engine.uci.model_loader import model_config_from_arch
+
+    if arch_from:
+        base = dict(torch.load(arch_from, map_location="cpu", weights_only=True)["arch"])
+    else:
+        base = {"_schema_version": ARCH_SCHEMA_VERSION, **asdict(ModelConfig())}
+    overrides = json.loads(Path(model_config).read_text()) if model_config else {}
+    unknown = set(overrides) - {f.name for f in fields(ModelConfig)}
+    if unknown:
+        raise SystemExit(f"--model-config has unknown ModelConfig keys {sorted(unknown)}")
+    arch = {**base, **overrides, "_schema_version": ARCH_SCHEMA_VERSION}
+    return arch, model_config_from_arch(arch)
+
+
 def init_run(run_dir: Path, *, init_checkpoint: str | None, random_init: bool,
              model_config: str | None, arch_from: str | None, seed: int) -> Path:
     """Create gen_0000/model.pt (the generation-0 actor), once."""
     import torch
 
-    from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig
     from chess_anti_engine.simple_rl.learn import build_trainer
     from chess_anti_engine.uci.model_loader import model_config_from_arch
 
@@ -147,16 +169,7 @@ def init_run(run_dir: Path, *, init_checkpoint: str | None, random_init: bool,
         inputs = {"init_checkpoint": input_ref(src)}
         config: dict[str, Any] = {"kind": "checkpoint"}
     else:
-        if arch_from:
-            base = dict(torch.load(arch_from, map_location="cpu", weights_only=True)["arch"])
-        else:
-            base = {"_schema_version": ARCH_SCHEMA_VERSION, **asdict(ModelConfig())}
-        overrides = json.loads(Path(model_config).read_text()) if model_config else {}
-        unknown = set(overrides) - {f.name for f in fields(ModelConfig)}
-        if unknown:
-            raise SystemExit(f"--model-config has unknown ModelConfig keys {sorted(unknown)}")
-        arch = {**base, **overrides, "_schema_version": ARCH_SCHEMA_VERSION}
-        cfg = model_config_from_arch(arch)
+        arch, cfg = random_init_arch(model_config=model_config, arch_from=arch_from)
         torch_seed = int(seed) & 0xFFFFFFFF
         torch.manual_seed(torch_seed)
         # The Trainer only serialises the fresh weights in the standard
@@ -717,6 +730,7 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
 
 def cmd_run(a: argparse.Namespace) -> int:
     run_dir = Path(a.run_dir)
+    refuse_replay_run_dir(run_dir)
     markers = [Path(m) for m in (a.pause_marker or ())]
     blocked = blocking_markers(run_dir, markers)
     if blocked:
@@ -760,6 +774,7 @@ def cmd_run(a: argparse.Namespace) -> int:
 
 def cmd_stage(a: argparse.Namespace) -> int:
     run_dir = Path(a.run_dir)
+    refuse_replay_run_dir(run_dir)
     blocked = blocking_markers(run_dir, [Path(m) for m in (a.pause_marker or ())])
     if blocked:
         print("not starting: " + "; ".join(blocked), file=sys.stderr)
@@ -990,6 +1005,12 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "collect of the same generation instead of playing games (same gen-0 model, actor, "
                         "TRAIN openings and collect flags required; see docs/simple_rl_loop.md)")
 
+    _train_args(p)
+    _eval_args(p)
+
+
+def _train_args(p: argparse.ArgumentParser) -> None:
+    """The train step's flags: the loop's stages and ``replay`` share this one definition."""
     t = p.add_argument_group("train")
     t.add_argument("--presentations", type=int, default=1,
                    help="times each trainable row is presented in its lifetime, shuffled, without replacement: "
@@ -1160,6 +1181,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     t.add_argument("--holdout-frac", type=float, default=0.05, help="share of games held out of training")
     t.add_argument("--probe-rows", type=int, default=2048)
 
+
+def _eval_args(p: argparse.ArgumentParser) -> None:
     e = p.add_argument_group("evaluate")
     e.add_argument("--no-eval", action="store_true", help="run: skip the arena stage")
     e.add_argument("--eval-games", type=int, default=400)
@@ -1226,11 +1249,29 @@ def parser() -> argparse.ArgumentParser:
     un.add_argument("--accept-collect-rules", required=True, metavar="REP+DRAW[,REP+DRAW...]",
                     help="EXACTLY the draw-rule sets the sources were collected under, e.g. "
                          "any_twofold+claimable,in_tree_twofold+threefold (recorded; anything else is refused)")
+    rp = sub.add_parser("replay", help="OFF-POLICY bring-up: train a NEW net from random weights on an ordered list "
+                                       "of another run's sealed collects, on the loop's own train schedule, in one "
+                                       "process (chess_anti_engine/simple_rl/replay.py). The only door to off-policy "
+                                       "rows; the loop continues from its output with --init-checkpoint")
+    rp.add_argument("--out-dir", required=True,
+                    help="output dir: must not exist (or be empty). Never resumed or appended to: a partial output "
+                         "is refused, start again in a new dir")
+    rp.add_argument("--sources-file", required=True,
+                    help="the ORDERED sources: one sealed collect dir (<run>/gen_NNNN/collect) per line; window k "
+                         "trains on sources k-P+1..k (P = --presentations)")
+    rp.add_argument("--model-config", required=True,
+                    help="JSON of ModelConfig overrides for the new net's random init (strict, as the loop's)")
+    rp.add_argument("--seed", type=int, required=True,
+                    help="init weights, and each window's batch plan / mirror draws (as the loop's per-generation seeds)")
+    rp.add_argument("--device", default="cpu")
+    rp.add_argument("--threads", type=int, default=0, help="torch intra-op threads (0 = torch default)")
+    from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument
+    _train_args(rp)
+    add_allow_busy_gpu_argument(rp)
     r = sub.add_parser("run", help="generations 1..G of collect -> train -> evaluate")
     _common(r)
     r.add_argument("--generations", type=int, required=True)
     r.add_argument("--allow-config-change", action="store_true")
-    from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument
     add_allow_busy_gpu_argument(r)
     return p
 
@@ -1261,6 +1302,321 @@ def cmd_union(a: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# replay: the ONE door to off-policy rows (chess_anti_engine/simple_rl/replay.py)
+# ---------------------------------------------------------------------------
+
+# Replay's own flags, each with how its realised value is read; every other replay flag is a train flag: its
+# "requested" value is the TrainSettings field of the same name (or the alias below) the windows run with, and its
+# "realised" value, where the trainer exposes one, is read off the windows' own records (_flag_readings).
+REPLAY_OWN_FLAGS = ("out_dir", "sources_file", "model_config", "threads", "allow_busy_gpu")
+REPLAY_FLAG_ALIASES = {"train_target_temp": "policy_target_temp", "pack_window_rows": "pack_window"}
+# argparse bookkeeping set by main(), not flags.
+_NOT_FLAGS = ("command", "argv", "cwd")
+
+
+def _comparable(key: str, value: Any) -> Any:
+    if key in ("snapshot_updates", "snapshot_rows") and isinstance(value, str):
+        value = parse_snapshot_updates(value, flag=f"--{key.replace('_', '-')}")
+    return list(value) if isinstance(value, tuple) else value
+
+
+def replay_flag_record(a: argparse.Namespace, settings: TrainSettings,
+                       own: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Every flag replay parsed: a train flag as {"given", "requested"}, where "requested" is read off the
+    TrainSettings the windows run with (so a flag the settings do not carry has none, and is refused; a given
+    non-None value the settings carry differently is refused too), and a replay flag as {"given", "realised"} off
+    ``own``. Raises SystemExit: the command never runs with a flag accepted and silently ignored. The trainer-level
+    realised values are added after the run (``_flag_readings``)."""
+    names = {f.name for f in fields(TrainSettings)}
+    out: dict[str, dict[str, Any]] = {}
+    for key, given in sorted(vars(a).items()):
+        if key in _NOT_FLAGS:
+            continue
+        if key in REPLAY_OWN_FLAGS:
+            if key not in own:
+                raise SystemExit(f"replay: flag --{key.replace('_', '-')} has no realised value recorded")
+            out[key] = {"given": given, "realised": own[key]}
+            continue
+        name = REPLAY_FLAG_ALIASES.get(key, key)
+        if name not in names:
+            raise SystemExit(f"replay: flag --{key.replace('_', '-')} reaches no train setting (it would be accepted "
+                             "and silently ignored); refusing")
+        requested = getattr(settings, name)
+        if given is not None and _comparable(key, given) != _comparable(key, requested):
+            raise SystemExit(f"replay: --{key.replace('_', '-')} {given!r} reached the train settings as "
+                             f"{requested!r}; refusing")
+        out[key] = {"given": given, "requested": _comparable(key, requested)}
+    return out
+
+
+def _one(values: list[Any]) -> Any:
+    """A per-window reading: the value when every window agrees, else the list of per-window values."""
+    return values[0] if values and all(v == values[0] for v in values) else values
+
+
+# Flags whose trainer-level reading must equal the requested value (where a value was requested); a difference is
+# recorded in the manifest's realised_differs (the run is already spent, so it is reported, not refused).
+_COMPARED_READINGS = ("batch_size", "accum_steps", "mirror_rule", "mirror_prob", "grad_clip", "w_wdl",
+                      "train_target_temp", "warmup_steps", "presentations", "weight_average",
+                      "weight_average_tail_start", "seed", "value_head_lr_mult")
+
+
+def _flag_readings(windows: list[dict[str, Any]], sources: list[dict[str, Any]],
+                   peak_lr: dict[str, list[float]]) -> dict[str, Any]:
+    """Each train flag's value as the trainer realised it, read off the windows' records (themselves read off the
+    live trainer, optimizer, sampler and ledger), never off the settings."""
+    r = [w["realised"] for w in windows]
+    return {
+        "lr": peak_lr,  # per optimizer class: each group's highest lr at any update
+        "batch_size": max(x["rows_per_optimizer_step"]["max"] for x in r) // max(x["accum_steps"] for x in r),
+        "accum_steps": _one([x["accum_steps"] for x in r]),
+        "mirror_rule": _one([x["mirror_rule"] for x in r]),
+        "mirror_prob": _one([x["mirror_prob"] for x in r]),
+        "grad_clip": _one([x["grad_clip"]["mode"] for x in r]),
+        "zclip_max_norm": _one([x["grad_clip"]["zclip_max_norm"] for x in r]),
+        "w_wdl": _one([x["w_wdl"] for x in r]),
+        "train_target_temp": _one([x["policy_target_temp"] for x in r]),
+        "warmup_steps": _one([x["warmup_steps"] for x in r]),
+        "optimizer": _one([x["optimizer_class"] for x in r]),
+        "device": _one([x["device"] for x in r]),
+        "value_head_lr_mult": _one([None if x["value_head_step_ratio"] is None else round(x["value_head_step_ratio"], 6)
+                                    for x in r]),
+        "optimizer_state": "continue" if all(x["optimizer_continued"] for x in r[1:]) else "fresh",
+        "presentations": max((int(c) for s in sources for c in s["presentations_histogram"]), default=0),
+        "weight_average": _one([(x["weight_average"] or {}).get("mode", "off") for x in r]),
+        "weight_average_tail_start": _one([(x["weight_average"] or {}).get("tail_start") for x in r]),
+        "snapshot_updates": _one([x["snapshot_updates"] for x in r]),
+        "seed": _one([x["seed_base"] for x in r]),
+    }
+
+
+def _realised_differs(flags: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for key in _COMPARED_READINGS:
+        rec = flags[key]
+        want, got = rec["requested"], rec.get("realised")
+        if want is None or (key == "grad_clip" and want == "none" and got == "none"):
+            continue
+        same = (math.isclose(float(got), float(want), rel_tol=1e-3) if isinstance(want, float)
+                and isinstance(got, (int, float)) else got == want)
+        if not same:
+            out.append({"flag": key, "requested": want, "realised": got})
+    return out
+
+
+def _refuse_replay_settings(settings: TrainSettings) -> None:
+    """The train settings replay cannot honour, refused before anything is written."""
+    if settings.sample_with_replacement:
+        raise SystemExit("replay: --sample-with-replacement has no per-row presentation bound; replay presents every "
+                         "row on the exact-once schedule (--presentations)")
+    if float(settings.w_sibling) > 0:
+        raise SystemExit("replay: --w-sibling needs sidecars keyed by the source run's generations; not supported")
+    if settings.optimizer_state != "continue":
+        raise SystemExit("replay: pass --optimizer-state continue: the optimizer state carries from window to window "
+                         "(as the loop's continue); 'fresh' would restart it every window")
+    if settings.init_optimizer_state != "fresh":
+        raise SystemExit("replay: the replayed net starts from random weights, which have no optimizer state; use "
+                         "--init-optimizer-state fresh")
+
+
+def _peak_rss_bytes() -> int:
+    import resource
+
+    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024  # KiB on Linux
+
+
+def replay_plan(a: argparse.Namespace, settings: TrainSettings) -> dict[str, Any]:
+    """Every source check and the whole schedule, refused (SystemExit) before anything is written; reads only.
+    Returns the arch, the stores and their records, each source's planned presentations and the per-window plan."""
+    from chess_anti_engine.simple_rl import replay as rp
+    from chess_anti_engine.simple_rl.learn import phase_generations, snapshot_updates_for_phase_rows, updates_for_rows
+
+    arch, _ = random_init_arch(model_config=a.model_config, arch_from=None)
+    try:
+        stores = rp.read_sources_file(Path(a.sources_file))
+        checked = [rp.check_source(s, arch=arch, holdout_frac=float(settings.holdout_frac)) for s in stores]
+        records = [r for r, _ in checked]
+        windows = [phase_generations(k, settings) for k in range(1, len(records) + 1)]
+        planned = rp.planned_presentations(windows, len(records))
+        rp.refuse_overpresentation(records, [g for _, g in checked], planned)
+        refuse_capped_collects({k + 1: r["capped_collect"] for k, r in enumerate(records) if r["capped_collect"]},
+                               settings)
+        plan = []
+        for k, window in enumerate(windows, start=1):
+            rows = sum(records[g - 1]["trainable_rows"] for g in window)
+            updates = updates_for_rows(rows, settings)
+            snaps = snapshot_updates_for_phase_rows(rows, settings)
+            check_snapshot_plan(snaps, updates)
+            plan.append({"window": k, "sources": window, "train_rows": rows, "updates": updates,
+                         "snapshot_updates": list(snaps)})
+    except ValueError as exc:
+        raise SystemExit(f"replay: {exc}") from exc
+    return {"arch": arch, "stores": stores, "records": records, "planned": planned, "plan": plan}
+
+
+def cmd_replay(a: argparse.Namespace) -> int:
+    import time
+
+    import torch
+
+    from chess_anti_engine.simple_rl import replay as rp
+    from chess_anti_engine.simple_rl.common import git_identity, runtime_identity
+    from chess_anti_engine.simple_rl.learn import LEDGER, recorded_settings
+    from chess_anti_engine.simple_rl.weight_average import AVERAGE_MODEL_FILE
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    t_start = time.perf_counter()
+    out = Path(a.out_dir).expanduser().resolve()
+    run_dir = out / rp.REPLAY_RUN
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise SystemExit(f"replay: {out} exists and is not an empty directory; replay never resumes or appends "
+                         "(a partial output is not continued). Use a new --out-dir")
+    try:
+        settings = train_settings(a, run_dir)
+    except ValueError as exc:
+        raise SystemExit(f"replay: {exc}") from exc
+    _refuse_replay_settings(settings)
+    gate = require_gpu_idle("simple_rl_loop", allow_reason=a.allow_busy_gpu, device=a.device)
+    planning = replay_plan(a, settings)
+    arch, stores, records = planning["arch"], planning["stores"], planning["records"]
+    planned, plan, n = planning["planned"], planning["plan"], len(planning["records"])
+    own = {"out_dir": str(out), "sources_file": [r["path"] for r in records], "model_config": arch,
+           "threads": int(torch.get_num_threads()), "allow_busy_gpu": gate.status}
+    flags = replay_flag_record(a, settings, own)
+
+    run_dir.mkdir(parents=True)
+    rp.write_marker(run_dir, {"off_policy_replay": True, "out_dir": str(out), "sources": records, "flags": flags})
+    init_run(run_dir, init_checkpoint=None, random_init=True, model_config=a.model_config, arch_from=None,
+             seed=a.seed)
+    init = read_manifest(gen_dir(run_dir, 0))
+    assert init is not None
+    if init["config"]["arch"] != json.loads(json.dumps(arch)):  # as JSON: tuples come back as lists
+        raise RuntimeError("replay: the sealed init's arch is not the --model-config parsed for the plan")
+    flags["model_config"]["realised"] = init["config"]["arch"]  # read back from the sealed init
+    for k, (store, record) in enumerate(zip(stores, records, strict=True), start=1):
+        rp.write_replay_reference(run_dir=run_dir, index=k, store=store, record=record)
+    for p in plan:
+        realised = planned_phase_updates(run_dir, p["window"], settings)
+        if realised != p["updates"]:
+            raise RuntimeError(f"replay window {p['window']}: planned {p['updates']} updates, the loop's own plan "
+                               f"over the sealed references says {realised}")
+    print(json.dumps({"stage": "replay_plan", "sources": n, "updates": sum(p["updates"] for p in plan),
+                      "train_rows_presented": sum(p["train_rows"] for p in plan)}), flush=True)
+
+    window_records = []
+    lr_steps = rp.OptimizerStepLr()  # each update's lr, read off the optimizer as it steps
+    try:
+        for p in plan:
+            k = p["window"]
+            t0 = time.perf_counter()
+            do_train(a, run_dir, k)  # the loop's own train stage: restores window k-1's RAW model.pt + optimizer
+            manifest = read_manifest(gen_dir(run_dir, k) / "train")
+            assert manifest is not None
+            summary = manifest["summary"]
+            realised_cfg = manifest["config"]["realised"]
+            opt = realised_cfg["optimizer"]
+            train_wall = time.perf_counter() - t0
+            raw, play = sealed_model(run_dir, k), playing_model(run_dir, k)
+            models = {"raw": load_model_from_checkpoint(raw, device=settings.device)}
+            if play != raw:
+                models["average"] = load_model_from_checkpoint(play, device=settings.device)
+            trained = rp.trained_row_metrics(run_dir=run_dir, generation=k, gens=list(summary["window_generations"]),
+                                             holdout_frac=float(settings.holdout_frac), models=models,
+                                             device=settings.device, seed=int(settings.seed))
+            del models
+            average = summary.get("weight_average")
+            rec = {
+                "window": k, "sources": [records[g - 1]["label"] for g in summary["window_generations"]],
+                "source_indices": summary["window_generations"], "updates": summary["updates"],
+                "planned_updates": p["updates"], "start_step": summary["start_step"], "end_step": summary["end_step"],
+                "rows_presented": summary["window_rows"], "holdout_rows": summary["holdout_rows"],
+                "train_losses_running": summary["losses"],
+                "heldout_newest_raw": summary["heldout_after"], "heldout_newest_before": summary["heldout_before"],
+                "heldout_newest_average": None if average is None else average.get("heldout_average"),
+                "trained_rows": trained,
+                # Read off the live trainer / optimizer / sampler (the window's sealed train manifest) and, for the
+                # per-update lrs, off the optimizer as it stepped -- never off the settings.
+                "realised": {
+                    "lr_per_update": lr_steps.window(),  # per optimizer class: first and last update's group lrs
+                    "lr_after_window": opt["param_group_lr"],
+                    "optimizer_class": opt["optimizer_class"],
+                    "weight_decay": [g.get("weight_decay") for g in opt["param_group_table"]],
+                    "param_group_table": opt["param_group_table"],
+                    "grad_clip": opt["grad_clip"], "warmup_steps": opt["lr_schedule"]["warmup_steps"],
+                    "value_head_step_ratio": summary["value_head_lr"].get("realised_step_ratio"),
+                    "value_head_lr": summary["value_head_lr"],
+                    "rows_per_optimizer_step": summary["rows_per_optimizer_step"],
+                    "accum_steps": realised_cfg["accum_steps"],
+                    "mirror_rule": realised_cfg["mirror_rule"], "mirror_prob": realised_cfg["mirror_prob"],
+                    "w_wdl": summary["realised_w_wdl"], "policy_target_temp": summary["realised_policy_target_temp"],
+                    "amp": realised_cfg["amp"], "device": realised_cfg["device"],
+                    "optimizer_continued": summary["optimizer_continued"],
+                    "snapshot_updates": summary["snapshot_updates"], "seed_base": manifest["seeds"]["base"],
+                    "weight_average": None if average is None else {
+                        k2: average.get(k2) for k2 in ("mode", "tail_start", "points", "first_update", "last_update",
+                                                       "sha256", "l2_raw_to_average")},
+                },
+                "model_sha256": manifest["outputs"]["model"]["sha256"],
+                "wall_seconds": (wall := time.perf_counter() - t0), "train_stage_wall_seconds": train_wall,
+                "trainer_wall_seconds": summary["wall_seconds"], "peak_rss_bytes": _peak_rss_bytes(),
+            }
+            window_records.append(rec)
+            append_progress = out / rp.PROGRESS
+            with append_progress.open("a") as fh:
+                fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+            print(json.dumps({"stage": "replay_window", "window": k, "of": n, "updates": rec["updates"],
+                              "heldout_raw": rec["heldout_newest_raw"], "wall_seconds": round(wall, 1)},
+                             default=str), flush=True)
+    finally:
+        lr_steps.close()
+    ledger = json.loads((run_dir / LEDGER).read_text())
+    sources_out = []
+    for k, record in enumerate(records, start=1):
+        h = ledger["generations"][str(k)]
+        realised = {int(c): int(f) for c, f in h["histogram"].items()}
+        if max(realised, default=0) > rp.MAX_PRESENTATIONS or h["holdout_presented"]:
+            raise RuntimeError(f"replay source {k}: presentation histogram {h}")
+        sources_out.append({"index": k, **record, "planned_presentations": planned[k - 1],
+                            "presentations_histogram": h["histogram"], "holdout_presented": h["holdout_presented"]})
+    for key, reading in _flag_readings(window_records, sources_out, lr_steps.peak).items():
+        flags[key]["realised"] = reading
+    differs = _realised_differs(flags)
+    if differs:
+        print(json.dumps({"stage": "replay", "warning": "realised differs from requested", "flags": differs},
+                         default=str), file=sys.stderr, flush=True)
+    final_raw, final_play = sealed_model(run_dir, n), playing_model(run_dir, n)
+    shutil.copyfile(final_raw, out / MODEL_FILE)
+    outputs = {"model": input_ref(out / MODEL_FILE)}
+    if final_play != final_raw:
+        shutil.copyfile(final_play, out / AVERAGE_MODEL_FILE)
+        outputs["model_avg"] = input_ref(out / AVERAGE_MODEL_FILE)
+    for name, ref in outputs.items():
+        src = final_raw if name == "model" else final_play
+        if ref["sha256"] != input_ref(src)["sha256"]:
+            raise RuntimeError(f"replay: the copy of {src} does not match it")
+    write_json_atomic(out / rp.REPLAY_MANIFEST, {
+        "schema": "SIMPLE_RL_REPLAY_V1", "off_policy_replay": True, "written_unix": time.time(),
+        "flags": flags, "realised_differs": differs, "settings_requested": recorded_settings(settings),
+        "arch": arch,
+        "sources": sources_out, "windows": window_records,
+        "totals": {"windows": n, "updates": sum(w["updates"] for w in window_records),
+                   "rows_presented": sum(w["rows_presented"] for w in window_records),
+                   "wall_seconds": time.perf_counter() - t_start, "peak_rss_bytes": _peak_rss_bytes()},
+        "weights": {
+            "trains_from": "each window restores the previous window's RAW model.pt and its optimizer state (the "
+                           "loop's do_train); window 1 starts from the random init with a fresh optimizer",
+            "average": settings.weight_average,
+            "plays": AVERAGE_MODEL_FILE if "model_avg" in outputs else MODEL_FILE,
+            "rng": "reseeded per window from (--seed, 'train', window), as the loop reseeds per generation"},
+        "outputs": outputs, "run_dir": str(run_dir), "init_model_sha256": init["outputs"]["model"]["sha256"],
+        "git": git_identity(), "runtime": runtime_identity(),
+    })
+    print(json.dumps({"stage": "replay", "complete": True, "out": str(out), **outputs}, default=str), flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     a.argv = list(sys.argv[1:] if argv is None else argv)  # names the exact redo command in a collect refusal
@@ -1280,6 +1636,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_retarget(a)
     if a.command == "union":
         return cmd_union(a)
+    if a.command == "replay":
+        return cmd_replay(a)
     if a.command == "run":
         return cmd_run(a)
     return cmd_stage(a)
