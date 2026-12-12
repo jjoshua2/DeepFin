@@ -18,7 +18,8 @@ except ``policy_target``, the row metadata, games and starts copied, and a
 manifest whose config, inputs, counts and seeds are the source's (the games
 were played exactly as the source recorded) plus a ``retarget`` block: the
 source run / collect / manifest sha256, the rebuild settings, and the row
-accounting. Its shard digest therefore differs from the source's.
+accounting. The target diagnostics in the manifest and stats.json describe the
+rebuilt policy rows. Its shard digest therefore differs from the source's.
 
 The sealed settings state the target (``target_q_rescale`` is the rebuilt
 one), so an arm must pass the matching flag (``--no-target-q-rescale``) and its
@@ -58,6 +59,7 @@ from chess_anti_engine.simple_rl.common import (
     read_manifest,
     sha256_file,
     sha256_tree,
+    write_json_atomic,
     write_manifest,
 )
 
@@ -152,6 +154,9 @@ def retarget_collect(*, source_run_dir: Path, generation: int, out_run_dir: Path
     """Write ``out_run_dir`` (must not exist) as a retargeted copy of the source
     run's generation-``generation`` collect. Returns the ``retarget`` record."""
     from chess_anti_engine.replay.shard import load_shard_arrays, save_local_shard_arrays
+    from chess_anti_engine.simple_rl.collect import (
+        GENERATION_STATS_KEYS, STATS, STATS_CHUNK_ROWS, PolicyStatsAccumulator,
+    )
 
     source_run_dir = Path(source_run_dir).resolve()
     out_run_dir = Path(out_run_dir)
@@ -176,6 +181,7 @@ def retarget_collect(*, source_run_dir: Path, generation: int, out_run_dir: Path
         out_collect = _gen(tmp, generation) / "collect"
         (out_collect / "shards").mkdir(parents=True)
         totals: dict[str, Any] = {}
+        policy = PolicyStatsAccumulator()
         for shard in sorted((src / "shards").glob("shard_*.zarr")):
             arrays, shard_meta = load_shard_arrays(shard, lazy=False, validate=True)
             meta_path = shard.with_name(shard.name.replace(".zarr", ".meta.npz"))
@@ -183,12 +189,26 @@ def retarget_collect(*, source_run_dir: Path, generation: int, out_run_dir: Path
                 meta = {k: z[k] for k in z.files}
             arrays["policy_target"], counts = rebuild_rows(arrays, meta, cfg)
             save_local_shard_arrays(out_collect / "shards" / shard.name, arrs=arrays, meta=shard_meta)
+            # Measure the actual stored dtype, including untouched rows, with
+            # collect's pooled denominators and bounded float64 temporaries.
+            for start in range(0, counts["rows"], STATS_CHUNK_ROWS):
+                policy.add({k: arrays[k][start:start + STATS_CHUNK_ROWS] for k in GENERATION_STATS_KEYS if k in arrays})
             shutil.copy2(meta_path, out_collect / "shards" / meta_path.name)
             for k, v in counts.items():
                 totals[k] = max(totals.get(k, 0.0), v) if k.startswith("max_") else totals.get(k, 0) + v
         for p in sorted(src.iterdir()):
-            if p.name not in ("manifest.json", "shards"):
+            if p.name not in ("manifest.json", "shards", STATS):
                 (shutil.copytree if p.is_dir() else shutil.copy2)(p, out_collect / p.name)
+        # Tripwires (also on referencing arms) read the sealed stats. Keep
+        # play-time diagnostics but replace every metric that depends on the
+        # target, dropping unavailable ones just as a fresh collect would.
+        stats = dict(manifest["stats"])
+        rebuilt = policy.result()
+        for key in ("target_entropy", "kl_target_prior", "top1_agreement"):
+            stats.pop(key, None)
+            if key in rebuilt:
+                stats[key] = rebuilt[key]
+        write_json_atomic(out_collect / STATS, stats)
         final_collect = _gen(out_run_dir, generation) / "collect"
         record = {"source_run_dir": str(source_run_dir), "source_collect_dir": str(src),
                   "source_manifest_sha256": sha256_file(src / "manifest.json"),
@@ -230,7 +250,7 @@ def retarget_collect(*, source_run_dir: Path, generation: int, out_run_dir: Path
                               "git", "runtime")}
         write_manifest(out_collect, stage="collect", config=config, inputs=inputs, outputs=outputs,
                        counts=manifest.get("counts", {}), seeds=manifest.get("seeds", {}),
-                       extra={**extra, RETARGET: record})
+                       extra={**extra, "stats": stats, RETARGET: record})
         tmp.rename(out_run_dir)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
