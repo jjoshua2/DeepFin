@@ -118,3 +118,40 @@ def test_the_sketch_round_trips_and_buckets_by_ply(tmp_path: Path) -> None:
     assert a == b
     assert sum(v["sampled_rows"] for v in a["by_ply_after_book"].values()) == a["sampled_rows"]
     assert set(a["by_ply_after_book"]) == {"0-3", "4-9", "10-19", "20-39", "40+"}
+
+
+def test_seed_changes_finish_each_books_current_pass(tmp_path: Path) -> None:
+    path = _book(tmp_path, {1: 6, 2: 6})
+    cursor = None
+    used: dict[int, list[str]] = {1: [], 2: []}
+    # Book 2 has not started when the seed first changes. Book 1 rolls
+    # into its second pass while book 2 still has four lines left.
+    for g, (book, seed, games) in enumerate(((1, 77, 4), (2, 78, 2), (1, 78, 4), (2, 79, 4), (1, 79, 4)), 1):
+        picked, cursor, _ = cycle_openings(path, games=games, book_mix=(1., 0.) if book == 1 else (0., 1.),
+                                           base_seed=seed, generation=g, start=cursor)
+        used[book].extend(row["id"] for row in picked)
+    for book, seed, offset in ((1, 77, 0), (1, 78, 6), (2, 78, 0)):
+        control, _, _ = cycle_openings(path, games=offset + 6, book_mix=(1., 0.) if book == 1 else (0., 1.),
+                                        base_seed=seed, generation=1, start=None)
+        assert used[book][offset:offset + 6] == [row["id"] for row in control[offset:]]
+
+
+@pytest.mark.parametrize("damage", ["missing_book", "negative", "overflow", "zero_pass", "fraction"])
+def test_invalid_cursor_cannot_replay_or_skip_lines(tmp_path: Path, damage: str) -> None:
+    path = _book(tmp_path, {1: 6})
+    _, cursor, _ = cycle_openings(path, games=4, book_mix=(1.,), base_seed=77, generation=1, start=None)
+    if damage == "missing_book":
+        del cursor["books"]["1"]
+    elif damage == "zero_pass":
+        cursor["books"]["1"]["pass"] = 0
+    else:
+        cursor["books"]["1"]["pos"] = {"negative": -1, "overflow": 7, "fraction": 1.5}[damage]
+    with pytest.raises(ValueError, match="cursor"):
+        cycle_openings(path, games=2, book_mix=(1.,), base_seed=77, generation=2, start=cursor)
+
+
+@pytest.mark.parametrize("mix", [(0.,), (-1.,), (0., 1.), (1., float("nan"))])
+def test_independent_sampling_refuses_invalid_or_unavailable_weights(tmp_path: Path, mix: tuple[float, ...]) -> None:
+    path = _book(tmp_path, {1: 6})
+    with pytest.raises(ValueError, match="book-mix"):
+        sample_openings(path, games=2, book_mix=mix, seed=7)

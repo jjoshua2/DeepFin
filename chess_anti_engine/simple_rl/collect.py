@@ -39,6 +39,7 @@ import numpy as np
 
 from chess_anti_engine.simple_rl.common import (
     SF_OPPONENT_PID_TUNING_DEFAULTS,
+    UNION,
     append_jsonl,
     input_ref,
     resolve_collect_dir,
@@ -285,6 +286,22 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
             "diff_focus": DiffFocusConfig(enabled=False)}
 
 
+def _validate_book_mix(book_mix: tuple[float, ...]) -> None:
+    if (not all(math.isfinite(w) and w >= 0 for w in book_mix)
+            or not 0 < sum(book_mix) < math.inf):
+        raise ValueError("--book-mix needs nonnegative finite weights with a positive finite sum")
+
+
+def _book_weights(books: list[int], book_mix: tuple[float, ...]) -> np.ndarray:
+    _validate_book_mix(book_mix)
+    if not books or books[0] < 1:
+        raise ValueError("TRAIN openings need at least one line and positive book numbers")
+    weights = np.asarray([book_mix[b - 1] if b <= len(book_mix) else 0.0 for b in books], dtype=np.float64)
+    if weights.sum() <= 0:
+        raise ValueError(f"--book-mix gives every available TRAIN book weight 0: {books}")
+    return weights
+
+
 def sample_openings(train_jsonl: Path, *, games: int, book_mix: tuple[float, ...], seed: int,
                     exclude_ids: set[str] | None = None) -> list[dict[str, Any]]:
     """``games`` TRAIN lines, without replacement within the generation.
@@ -292,18 +309,13 @@ def sample_openings(train_jsonl: Path, *, games: int, book_mix: tuple[float, ...
     Each game first draws its book by ``book_mix`` and then an unused line of
     that book; a book that runs dry falls back to the others.
     """
-    rows = load_lines(train_jsonl)
-    by_book: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        if exclude_ids and row["id"] in exclude_ids:
-            continue
-        by_book.setdefault(int(row["book"]), []).append(row)
+    by_book = _books(train_jsonl, exclude_ids)
     rng = np.random.default_rng(seed)
     for book in by_book:
         order = rng.permutation(len(by_book[book]))
         by_book[book] = [by_book[book][int(i)] for i in order]
     books = sorted(by_book)
-    weights = np.asarray([book_mix[b - 1] if b - 1 < len(book_mix) else 0.0 for b in books], dtype=np.float64)
+    weights = _book_weights(books, book_mix)
     if games > sum(len(v) for v in by_book.values()):
         raise ValueError(f"{games} games requested but only {sum(len(v) for v in by_book.values())} TRAIN lines")
     picked: list[dict[str, Any]] = []
@@ -322,10 +334,18 @@ def sample_openings(train_jsonl: Path, *, games: int, book_mix: tuple[float, ...
 OPENING_SAMPLING = ("cycle", "independent")
 
 
-def _books(train_jsonl: Path) -> dict[int, list[dict[str, Any]]]:
+def _books(train_jsonl: Path, exclude_ids: set[str] | None = None) -> dict[int, list[dict[str, Any]]]:
     by_book: dict[int, list[dict[str, Any]]] = {}
-    for row in load_lines(train_jsonl):
-        by_book.setdefault(int(row["book"]), []).append(row)
+    for index, row in enumerate(load_lines(train_jsonl), 1):
+        if (not isinstance(row.get("id"), str) or not row["id"].strip()
+                or not isinstance(row.get("line"), str) or not row["line"].strip()
+                or "\n" in row["line"] or "\r" in row["line"]):
+            raise ValueError(f"{train_jsonl}: opening {index} needs an id and a single nonempty line")
+        book = row.get("book")
+        if type(book) is not int and not (isinstance(book, str) and book.isdecimal()):
+            raise ValueError(f"{train_jsonl}: opening {index} needs a positive integer book number")
+        if not exclude_ids or row["id"] not in exclude_ids:
+            by_book.setdefault(int(book), []).append(row)
     return by_book
 
 
@@ -351,14 +371,28 @@ def cycle_openings(train_jsonl: Path, *, games: int, book_mix: tuple[float, ...]
     if start is not None and start.get("train_sha256") != sha:
         raise ValueError("the TRAIN openings changed since the previous generation's cursor "
                          f"({start.get('train_sha256')} -> {sha}); a cursor over another book is meaningless")
-    cursor = {b: dict((start or {}).get("books", {}).get(str(b), {"pass": 1, "pos": 0})) for b in books}
-    for b in books:
-        if int(cursor[b].get("lines", len(by_book[b]))) != len(by_book[b]):
-            raise ValueError(f"book {b} line count changed under the cursor")
-    perms = {b: _cycle_permutation(base_seed, b, int(cursor[b]["pass"]), len(by_book[b])) for b in books}
-    weights = np.asarray([book_mix[b - 1] if b - 1 < len(book_mix) else 0.0 for b in books], dtype=np.float64)
-    if weights.sum() <= 0:
-        raise ValueError("book_mix gives every book weight 0")
+    cursor = {b: {"pass": 1, "pos": 0, "lines": len(by_book[b])} for b in books}
+    seeds = {str(b): base_seed for b in books}
+    if start is not None:
+        saved, previous_seeds = start.get("books"), start.get("pass_seeds")
+        if (not isinstance(saved, dict) or set(saved) != set(seeds)
+                or not isinstance(previous_seeds, dict) or set(previous_seeds) != set(seeds)):
+            raise ValueError("opening cursor does not cover the TRAIN books and their pass seeds")
+        for b in books:
+            state = saved[str(b)]
+            seed = previous_seeds[str(b)]
+            if (not isinstance(state, dict) or type(seed) is not int
+                    or type(state.get("lines")) is not int or state["lines"] != len(by_book[b])
+                    or type(state.get("pass")) is not int or state["pass"] < 1
+                    or type(state.get("pos")) is not int or not 0 <= state["pos"] <= len(by_book[b])):
+                raise ValueError(f"invalid opening cursor for book {b}")
+            cursor[b] = dict(state)
+            # A cursor is an offset in a specific permutation. A seed change
+            # applies to the next pass of each book, including an untouched book.
+            if state["pos"]:
+                seeds[str(b)] = seed
+    perms = {b: _cycle_permutation(seeds[str(b)], b, cursor[b]["pass"], len(by_book[b])) for b in books}
+    weights = _book_weights(books, book_mix)
     rng = np.random.default_rng(seed_for(base_seed, "openings", generation))
     picked: list[dict[str, Any]] = []
     log: list[str] = []
@@ -367,13 +401,12 @@ def cycle_openings(train_jsonl: Path, *, games: int, book_mix: tuple[float, ...]
         c = cursor[b]
         if int(c["pos"]) >= len(by_book[b]):
             c["pass"], c["pos"] = int(c["pass"]) + 1, 0
-            perms[b] = _cycle_permutation(base_seed, b, int(c["pass"]), len(by_book[b]))
+            seeds[str(b)] = base_seed
+            perms[b] = _cycle_permutation(base_seed, b, c["pass"], len(by_book[b]))
             log.append(f"generation {generation}: book {b} exhausted; starting pass {c['pass']}")
         picked.append(by_book[b][int(perms[b][int(c["pos"])])])
         c["pos"] = int(c["pos"]) + 1
-    after = {"train_sha256": sha,
-             "books": {str(b): {"pass": int(cursor[b]["pass"]), "pos": int(cursor[b]["pos"]),
-                                "lines": len(by_book[b])} for b in books}}
+    after = {"train_sha256": sha, "pass_seeds": seeds, "books": {str(b): cursor[b] for b in books}}
     return picked, after, log
 
 
@@ -386,7 +419,33 @@ def previous_cursor(gen_dir: Path, generation: int) -> dict[str, Any] | None:
     prev = read_manifest(Path(gen_dir).parent.parent / f"gen_{generation - 1:04d}" / "collect")
     if prev is None:
         raise ValueError(f"generation {generation - 1} collect is not sealed; its opening cursor is unknown")
-    return prev.get("opening_cursor")  # None when it used independent sampling
+    cursor = prev.get("opening_cursor")
+    settings = prev.get("config", {}).get("settings", {})
+    if cursor is None and (settings.get("opening_sampling") != "cycle" or UNION in prev):
+        return None  # independent sampling or a union has no single cursor
+    if not isinstance(cursor, dict) or not isinstance(cursor.get("books"), dict):
+        raise ValueError(f"generation {generation - 1} has no valid opening cursor")
+    if "pass_seeds" not in cursor:
+        # Before per-book seeds, every generation rebuilt every permutation
+        # from its own seed. Use the sealed collect, never the current run config.
+        seed = prev.get("seeds", {}).get("base", settings.get("seed"))
+        if type(seed) is not int:
+            raise ValueError(f"generation {generation - 1} has no base seed for its opening cursor")
+        cursor = {**cursor, "pass_seeds": dict.fromkeys(cursor["books"], seed)}
+    return cursor
+
+
+def draw_openings(gen_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings) -> tuple[
+        list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None, list[str]]:
+    """Draw without advancing any on-disk state, including during redo preflight."""
+    if settings.opening_sampling == "cycle":
+        before = previous_cursor(gen_dir, generation)
+        openings, after, log = cycle_openings(train_jsonl, games=settings.games, book_mix=settings.book_mix,
+                                              base_seed=settings.seed, generation=generation, start=before)
+        return openings, before, after, log
+    openings = sample_openings(train_jsonl, games=settings.games, book_mix=settings.book_mix,
+                               seed=seed_for(settings.seed, "openings", generation))
+    return openings, None, None, []
 
 
 def x_hash(x: np.ndarray) -> np.uint64:
@@ -596,6 +655,7 @@ def validate_settings(settings: CollectSettings) -> None:
         or any(getattr(settings, key) != default for key, default in SF_OPPONENT_PID_TUNING_DEFAULTS.items())
     ):
         raise ValueError("Stockfish PID settings require --sf-opponent-pid")
+    _validate_book_mix(settings.book_mix)
     if settings.opening_sampling not in OPENING_SAMPLING:
         raise ValueError(f"opening_sampling must be one of {OPENING_SAMPLING}")
     validate_draw_rule(settings.draw_rule)
@@ -2472,17 +2532,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     gen_dir = Path(gen_dir)
     run_dir = gen_dir.parent.parent
     k_procs = int(settings.collect_procs)
-    cursor_before = previous_cursor(gen_dir, generation) if settings.opening_sampling == "cycle" else None
-    cursor_after: dict[str, Any] | None = None
-    if settings.opening_sampling == "cycle":
-        openings, cursor_after, cycle_log = cycle_openings(
-            train_jsonl, games=settings.games, book_mix=settings.book_mix, base_seed=settings.seed,
-            generation=generation, start=cursor_before)
-        for line in cycle_log:
-            print(f"[simple_rl] {line}", flush=True)
-    else:
-        openings = sample_openings(train_jsonl, games=settings.games, book_mix=settings.book_mix,
-                                   seed=seed_for(settings.seed, "openings", generation))
+    openings, cursor_before, cursor_after, cycle_log = draw_openings(gen_dir, generation, train_jsonl, settings)
+    for line in cycle_log:
+        print(f"[simple_rl] {line}", flush=True)
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
     pid = build_stockfish_controller(settings)
     controller_input = {}

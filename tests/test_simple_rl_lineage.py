@@ -369,6 +369,9 @@ def test_init_optimizer_source_is_refused_before_pinning(tmp_path: Path) -> None
         with pytest.raises(SystemExit, match=match):
             loop.validate_before_pinning(a, tmp_path / "run", {"collect", "train"})
     assert not (tmp_path / "run").exists()
+    from tests.test_simple_rl_resume import _LINES
+
+    (tmp_path / "train.jsonl").write_text(json.dumps({"id": "o0", "book": 1, "line": _LINES[0]}))
     ok = loop.parser().parse_args([*base, "--init-checkpoint", str(nadam)])
     loop.validate_before_pinning(ok, tmp_path / "run", {"collect", "train"})
 

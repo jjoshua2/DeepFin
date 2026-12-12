@@ -36,6 +36,7 @@ from chess_anti_engine.simple_rl.collect import (
     CollectUnreplayable,
     collect_generation,
     default_collect_shape,
+    draw_openings,
     validate_settings,
 )
 from chess_anti_engine.simple_rl.common import (
@@ -189,6 +190,10 @@ def init_run(run_dir: Path, *, init_checkpoint: str | None, random_init: bool,
 # ---------------------------------------------------------------------------
 
 def collect_settings(a: argparse.Namespace) -> CollectSettings:
+    try:
+        book_mix = tuple(float(x) for x in a.book_mix.split(","))
+    except ValueError as exc:
+        raise SystemExit("--book-mix needs comma-separated numeric weights") from exc
     return CollectSettings(
         games=a.games, concurrency=resolve_collect_shape(a)[1], sims=a.sims, full_prob=a.full_prob, fast_sims=a.fast_sims,
         fast_value_rows=a.fast_value_rows, tree_reuse=not a.no_tree_reuse, topk=a.topk, c_scale=a.c_scale,
@@ -214,7 +219,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         sf_opponent_pid_max_step=a.sf_opponent_pid_max_step, sf_opponent_pid_ema_alpha=a.sf_opponent_pid_ema_alpha,
         sf_opponent_pid_emergency_ease_step=a.sf_opponent_pid_emergency_ease_step,
         sf_opponent_pid_nodes=a.sf_opponent_pid_nodes, sf_opponent_block_games=a.sf_opponent_block_games,
-        book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
+        book_mix=book_mix, rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
@@ -568,6 +573,23 @@ def resolve_collect_procs(a: argparse.Namespace) -> int:
     return resolve_collect_shape(a)[0]
 
 
+def _check_opening_draw(run_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings) -> None:
+    from chess_anti_engine.selfplay.opening import _fen_reject_reason, seed_board_from_line
+    from chess_anti_engine.simple_rl.openings import BookLine
+
+    drawn, _, _, _ = draw_openings(gen_dir(run_dir, generation) / "collect", generation, train_jsonl, settings)
+    if stage_done(train_jsonl.parent):  # split-openings already checked and formatted its lines
+        return
+    # Manual books must round-trip through the collector's game provenance.
+    for line, book in {row["line"]: int(row["book"]) for row in drawn}.items():
+        if reason := _fen_reject_reason(line):
+            raise ValueError(f"{train_jsonl}: {reason} in {line!r}")
+        board = seed_board_from_line(line)
+        canonical = BookLine(book, board.root().fen(), tuple(m.uci() for m in board.move_stack)).line
+        if line != canonical:
+            raise ValueError(f"{train_jsonl}: use canonical opening {canonical!r} instead of {line!r}")
+
+
 def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[str]) -> None:
     """Raise every settings-only refusal BEFORE any side effect.
 
@@ -652,6 +674,17 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     if "collect" in stages:
         if not stage_done(gen_dir(run_dir, 0)) and bool(a.init_checkpoint) == bool(a.random_init):
             raise SystemExit("exactly one of --init-checkpoint / --random-init is required to create generation 0")
+        if "collect" in pending and not a.collect_from:
+            # Only the first pending draw has a known predecessor. Check before
+            # pinning settings or rewinding stages, including for a manual book.
+            redo = a.command == "collect" and a.redo
+            first = next((g for g in gens if redo or not stage_done(gen_dir(run_dir, g) / "collect")), None)
+            if first is not None:
+                train_jsonl = Path(a.openings_dir) / "train.jsonl"
+                try:
+                    _check_opening_draw(run_dir, first, train_jsonl, cs)
+                except (OSError, ValueError) as exc:
+                    raise SystemExit(f"opening draw refused: {exc}") from exc
         if a.collect_from:
             to_collect = gens if getattr(a, "generation", None) is not None else [
                 g for g in gens if not stage_done(gen_dir(run_dir, g) / "collect")]
