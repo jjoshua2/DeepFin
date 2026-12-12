@@ -22,6 +22,40 @@ from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE
 LEDGER = "ledger.jsonl"
 
 
+# arena_standard accepts repeated options (last one wins), per-seat budget
+# overrides and abbreviated long options. Keep the loop's match and artifact
+# settings authoritative while still allowing search tuning via --arena-arg.
+_LOOP_ARENA_OPTIONS = (
+    "--candidate", "--reference", "--mode", "--search-shape", "--sims", "--sims-candidate",
+    "--sims-reference", "--games", "--sprt", "--openings", "--openings-fen", "--opening-plies",
+    "--max-plies", "--seed", "--draw-rule", "--device", "--compile", "--max-concurrent-games",
+    "--label", "--out", "--pgn-out", "--games-out", "--pgn-candidate-name", "--pgn-reference-name",
+    "--no-gumbel-noise", "--syzygy", "--resume",
+)
+
+
+def validate_arena_options(games: int, extra_args: tuple[str, ...]) -> None:
+    if type(games) is not int or games <= 0 or games % 2:
+        raise ValueError("--eval-games must be a positive even number (paired openings)")
+    for i, arg in enumerate(extra_args):
+        option, sep, value = arg.partition("=")
+        if not option.startswith("--"):
+            continue
+        if any(name.startswith(option) for name in _LOOP_ARENA_OPTIONS):
+            raise ValueError(f"--arena-arg cannot override loop-controlled arena option {option}")
+        if "--cand-gumbel".startswith(option) or "--ref-gumbel".startswith(option):
+            # Import only after the driver's GPU gate. Importing the eval
+            # package also imports torch through its puzzle evaluators.
+            from chess_anti_engine.eval.arena_options import RESERVED_GUMBEL_FIELDS
+
+            if not sep and i + 1 < len(extra_args):
+                value = extra_args[i + 1]
+            keys = {part.partition("=")[0].strip() for part in value.split(",")}
+            conflicts = RESERVED_GUMBEL_FIELDS.intersection(keys)
+            if conflicts:
+                raise ValueError(f"--arena-arg cannot override arena or checkpoint fields {sorted(conflicts)}")
+
+
 @dataclass(frozen=True)
 class EvalSettings:
     games: int = 200
@@ -39,6 +73,9 @@ class EvalSettings:
     draw_rule: str = DEFAULT_DRAW_RULE
     extra_args: tuple[str, ...] = field(default_factory=tuple)
 
+    def __post_init__(self) -> None:
+        validate_arena_options(self.games, self.extra_args)
+
 
 def _engine_name(checkpoint: Path) -> str:
     """``gen_0003`` for a loop checkpoint, else the file stem (PGN player names)."""
@@ -51,8 +88,6 @@ def _engine_name(checkpoint: Path) -> str:
 
 def arena_command(*, candidate: Path, reference: Path, openings_pgn: Path, out: Path, label: str,
                   settings: EvalSettings) -> list[str]:
-    if settings.games <= 0 or settings.games % 2:
-        raise ValueError("arena games must be a positive even number (paired openings)")
     cmd = [sys.executable, "-u", str(REPO_ROOT / "scripts" / "arena_standard.py"),
            "--candidate", str(candidate), "--reference", str(reference),
            "--mode", "matched_sims", "--search-shape", "training",
@@ -78,7 +113,9 @@ def arena_command(*, candidate: Path, reference: Path, openings_pgn: Path, out: 
 def run_arena(cmd: list[str], *, out: Path, log: Path) -> dict[str, Any]:
     out.unlink(missing_ok=True)
     with log.open("w") as fh:
-        proc = subprocess.run(cmd, cwd=REPO_ROOT, stdout=fh, stderr=subprocess.STDOUT, check=False,
+        # The script and PYTHONPATH are absolute. Inherit the driver's cwd so
+        # relative checkpoints, books, pause markers and outputs agree.
+        proc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, check=False,
                               env=_child_env())
     if proc.returncode != 0:
         tail = log.read_text().strip().splitlines()[-1:] or [""]
@@ -88,16 +125,16 @@ def run_arena(cmd: list[str], *, out: Path, log: Path) -> dict[str, Any]:
     rows = [json.loads(r) for r in out.read_text().splitlines() if r.strip()]
     if len(rows) != 1:
         raise RuntimeError(f"expected exactly one final arena record in {out}, found {len(rows)}")
-    return check_complete(rows[0], out)
+    return rows[0]
 
 
-def check_complete(record: dict[str, Any], out: Path) -> dict[str, Any]:
+def check_complete(record: dict[str, Any], out: Path, *, expected_games: int) -> None:
     """A fixed-N yardstick: a truncated or short arena is not this generation's result."""
     games, requested = record.get("games"), record.get("games_requested")
-    if record.get("truncated") or games is None or requested is None or int(games) != int(requested):
+    if (record.get("truncated") or type(games) is not int or type(requested) is not int
+            or games != expected_games or requested != expected_games):
         raise RuntimeError(f"arena record in {out} is incomplete (games={games}, games_requested={requested}, "
-                           f"truncated={record.get('truncated')}); a fixed-N result needs every game")
-    return record
+                           f"truncated={record.get('truncated')}); expected {expected_games} games")
 
 
 def _child_env() -> dict[str, str]:
@@ -133,8 +170,9 @@ def evaluate_generation(*, run_dir: Path, generation: int, candidate: Path, prev
         cmd = arena_command(candidate=candidate, reference=opponent, openings_pgn=openings_pgn,
                             out=out, label=label, settings=settings) + pause_args
         record = run_arena(cmd, out=out, log=out_dir / f"arena_{name}.log")
+        check_complete(record, out, expected_games=settings.games)
         results[name] = {"opponent": str(opponent), "score": record.get("score"), "elo": record.get("elo"),
-                         "elo_ci95": record.get("elo_ci95"), "games": record.get("games", settings.games),
+                         "elo_ci95": record.get("elo_ci95"), "games": record["games"],
                          "pentanomial": record.get("pentanomial"),
                          # games scored as draws at the ply cap (arena --on-max-plies); None from an older arena
                          "max_plies_unresolved": record.get("max_plies_unresolved")}

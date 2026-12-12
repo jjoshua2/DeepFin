@@ -64,6 +64,11 @@ if TYPE_CHECKING:
     from chess_anti_engine.eval.production_shape import LiveConfig
     from chess_anti_engine.tablebase import SyzygyProbe
 
+from chess_anti_engine.eval.arena_options import (
+    ARENA_OWNED_GUMBEL_FIELDS,
+    CHECKPOINT_OWNED_GUMBEL_FIELDS,
+    RESERVED_GUMBEL_FIELDS,
+)
 from chess_anti_engine.eval.arena_pgn import (
     ArenaGame,
     ArenaPgnWriter,
@@ -363,28 +368,6 @@ SYZYGY_LEAF_DTZ_DRAW = "draw-value-v1"
 # and a new GumbelConfig FIELD fails the partition pin in the test by name until
 # somebody classifies it.
 
-# Fields the ARENA sets from its own flags. The sim budget, the move-selection
-# temperature and the root-noise policy are properties of the MATCH, not of the
-# training config: an arena at production's `mcts_simulations` and
-# `add_noise=True` would be measuring selfplay's exploration, not playing strength.
-ARENA_OWNED_GUMBEL_FIELDS: frozenset[str] = frozenset(
-    {"simulations", "temperature", "add_noise", "gumbel_scale"}
-)
-
-# Fields the CHECKPOINT owns. `selfplay/match.pick_moves_for_boards` reads all
-# four off the loaded model (`model.input_history_encoding` etc.), because an
-# older checkpoint may genuinely need `v1` planes or a different policy encoding.
-# Forcing production's value here would mis-encode the very cross-era arenas the
-# script exists for, so these are excluded ON PURPOSE and not by omission.
-CHECKPOINT_OWNED_GUMBEL_FIELDS: frozenset[str] = frozenset(
-    {
-        "input_history_encoding",
-        "input_extra_features",
-        "policy_encoding",
-        "compute_relations",
-    }
-)
-
 SEARCH_SHAPES = ("play", "training")
 
 _GUMBEL_INT_KEYS = {"topk", "halving_div", "simulations"}
@@ -499,6 +482,12 @@ class SideSearch:
 
         from chess_anti_engine.mcts.gumbel import GumbelConfig, validate_gumbel_config
 
+        # match.pick_moves_for_boards applies this dict last. Overriding
+        # these fields would play a different match than the record names.
+        conflicts = RESERVED_GUMBEL_FIELDS.intersection(self.gumbel)
+        if conflicts:
+            raise SystemExit(f"[shape] {self.source}: per-side Gumbel overrides cannot replace "
+                             f"arena or checkpoint fields {sorted(conflicts)}")
         try:
             validate_gumbel_config(
                 _dc.replace(GumbelConfig(), **self.gumbel), where=f"[shape] {self.source}",
@@ -5162,7 +5151,8 @@ def main() -> None:
     p.add_argument("--cand-gumbel", default=None,
                    help="candidate gumbel knob overrides as k=v,k=v "
                         "(c_scale,c_visit,c_visit_root,c_scale_root,topk,halving_div,"
-                        "policy_temp). Use the SAME checkpoint for "
+                        "policy_temp). Match and checkpoint fields are reserved. "
+                        "Use the SAME checkpoint for "
                         "--candidate/--reference + differing gumbel here = a pure "
                         "search-config Swiss (matched_sims). c_puct/fpu_reduction/"
                         "cpuct_factor/cpuct_base are REJECTED: they cannot affect a "
