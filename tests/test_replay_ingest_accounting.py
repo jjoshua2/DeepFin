@@ -266,7 +266,14 @@ def test_ingest_count_reaches_window_training_and_report(
     assert row["replay_window_growth_positions"] == (0 if all_holdout else 8)
 
 
-def test_mixed_rules_survive_reblocking_export_partial_share_and_eviction(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rules", [
+    ("rule50_match_v1", "none", None),
+    ("rule50_v1+rule_aware", "theoretical_wdl+rule_aware", "none+rule_aware"),
+    ("rule50_match_v1+rule_aware", "rule50_match_v1", None),
+])
+def test_mixed_rules_survive_reblocking_export_partial_share_and_eviction(
+    tmp_path: Path, rules: tuple[str, str, str | None],
+) -> None:
     # 10 rows per input, 7 per local shard. Both the middle shards and
     # the sibling export must describe more than one outcome rule.
     def open_replay() -> DiskReplayBuffer:
@@ -277,7 +284,7 @@ def test_mixed_rules_survive_reblocking_export_partial_share_and_eviction(tmp_pa
 
     buf = open_replay()
     holdout = ArrayReplayBuffer(32, rng=np.random.default_rng(1))
-    for i, mode in enumerate(["rule50_match_v1", "none", None]):
+    for i, mode in enumerate(rules):
         path = _save(tmp_path, str(i), _arrays(i * 10), {"syzygy_outcome_mode": mode})
         runtime._process_shard(
             path, inbox_dir=tmp_path / "inbox", processed_dir=tmp_path / "processed",
@@ -287,7 +294,8 @@ def test_mixed_rules_survive_reblocking_export_partial_share_and_eviction(tmp_pa
         )
     before = buf.rows_by_syzygy_outcome_mode()
     assert len(buf) == sum(before.values()) == 30
-    assert before["rule50_match_v1"] == before["none"] == before["legacy_none"] == 10
+    labels = [rule or "legacy_none" for rule in rules]
+    assert all(before[label] == 10 for label in labels)
     buf.flush()
     assert buf.rows_by_syzygy_outcome_mode() == before
     assert [n for _, n in buf.shard_inventory()] == [7, 7, 7, 7, 2]
@@ -311,16 +319,16 @@ def test_mixed_rules_survive_reblocking_export_partial_share_and_eviction(tmp_pa
     ])
     mixed = recipient.rows_by_syzygy_outcome_mode()
     assert sum(mixed.values()) == len(ids) == 15
-    for group, label in enumerate(["rule50_match_v1", "none", "legacy_none"]):
+    for group, label in enumerate(labels):
         assert mixed[label] == int(np.count_nonzero(ids // 10 == group))
     recipient.close()
 
     buf.capacity = 16
     buf.enforce_window()
     retained = buf.rows_by_syzygy_outcome_mode()
-    assert retained["rule50_match_v1"] == 0
-    assert retained["none"] == 6
-    assert retained["legacy_none"] == 10
+    assert retained[labels[0]] == 0
+    assert retained[labels[1]] == 6
+    assert retained[labels[2]] == 10
     assert len(buf) == sum(retained.values()) == 16
     buf.clear()
     assert sum(buf.rows_by_syzygy_outcome_mode().values()) == 0

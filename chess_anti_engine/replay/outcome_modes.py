@@ -20,7 +20,11 @@ from .shard import ReplayShardMeta, ShardMeta
 ROW_MODES = "_replay_syzygy_modes"
 # Zero is also the fill for untagged, pre-provenance rows. "none" explicitly
 # means a worker without a tablebase path, distinct from missing metadata.
-MODES = ("legacy_none", "none", *SYZYGY_OUTCOME_MODES, "unknown")
+# finalize._outcome_rule can rescore with a separate table set even when
+# the generating worker had no tablebase. Preserve the compound stamp.
+_WORKER_RULES = ("none", *SYZYGY_OUTCOME_MODES)
+MODES = ("legacy_none", *_WORKER_RULES, "unknown",
+         *(f"{rule}+rule_aware" for rule in _WORKER_RULES))
 
 
 def _code(mode: object) -> int:
