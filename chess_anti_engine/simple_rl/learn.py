@@ -649,6 +649,29 @@ def refuse_capped_collects(capped: dict[int, dict[str, Any]], settings: TrainSet
             "--allow-capped-collect-rows to train on them anyway (recorded as trained_on_capped_rows)")
 
 
+def verify_window_shards(run_dir: Path, generation: int, settings: TrainSettings) -> None:
+    """Verify the actual row stores and game-id sidecars that this phase will read."""
+    from chess_anti_engine.simple_rl.common import COLLECT_REFERENCE, sha256_tree
+    from chess_anti_engine.simple_rl.lineage import verify_stage
+
+    for g in phase_generations(generation, settings):
+        collect = Path(run_dir) / f"gen_{g:04d}" / "collect"
+        manifest = read_manifest(collect)
+        if manifest is None:
+            raise ValueError(f"generation {g} collect is not sealed; refusing to train on its rows")
+        if manifest.get(COLLECT_REFERENCE):
+            verify_stage(run_dir, g, "collect")  # individual source files and membership
+            continue
+        # Pre-seal row stores may have only a completion marker. Never let
+        # a missing digest in an actual stage manifest bypass verification.
+        if "outputs" not in manifest and "stage" not in manifest:
+            continue
+        shards = collect / "shards"
+        expected = manifest.get("outputs", {}).get("shards", {}).get("sha256")
+        if not expected or not shards.is_dir() or sha256_tree(shards) != expected:
+            raise ValueError(f"{shards} does not match the sealed collect; restore the shards or redo the collect")
+
+
 def load_window(run_dir: Path, generation: int, settings: TrainSettings) -> tuple[
         dict[str, np.ndarray], dict[str, np.ndarray], list[int], np.ndarray]:
     """(train rows, held-out rows of the newest generation, gens, row ids).
@@ -656,17 +679,12 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings) -> tupl
     Row ids are ``(generation, row index within that generation's collect
     rows in load order)``, the key of the presentation ledger.
     """
+    verify_window_shards(run_dir, generation, settings)
     gens = phase_generations(generation, settings)
     train_group: list[tuple[Path, np.ndarray | None]] = []
     holdout_group: list[tuple[Path, np.ndarray | None]] = []
     ids: list[np.ndarray] = []
     for g in gens:
-        if not (Path(run_dir) / f"gen_{g:04d}" / "collect" / "manifest.json").is_file():
-            raise ValueError(f"generation {g} collect is not sealed; refusing to train on its rows")
-        if resolve_collect_dir(Path(run_dir) / f"gen_{g:04d}" / "collect") != Path(run_dir) / f"gen_{g:04d}" / "collect":
-            from chess_anti_engine.simple_rl.lineage import verify_stage
-
-            verify_stage(run_dir, g, "collect")  # a reference: the source still matches what it sealed
         shards = generation_shards(Path(run_dir) / f"gen_{g:04d}" / "collect")
         held = [holdout_mask(shard_row_meta(s), settings.holdout_frac) for s in shards]
         train_group += [(s, ~h) for s, h in zip(shards, held, strict=True)]
@@ -755,6 +773,22 @@ def _generation_meta(run_dir: Path, g: int) -> dict[str, np.ndarray]:
     return {"game_id": np.concatenate(metas) if metas else np.zeros(0, np.int64)}
 
 
+def verified_presentation_records(run_dir: Path, *, before_generation: int) -> list[Path]:
+    """The prior sealed phases' row records, also checked before a destructive redo."""
+    records: list[Path] = []
+    for g in range(1, int(before_generation)):
+        train_dir = Path(run_dir) / f"gen_{g:04d}" / "train"
+        manifest = read_manifest(train_dir)
+        if manifest is None:
+            continue
+        record = train_dir / PRESENTED
+        expected = manifest.get("outputs", {}).get("presented", {}).get("sha256")
+        if not record.is_file() or sha256_file(record) != expected:
+            raise ValueError(f"{record} does not match the sealed training phase; cannot trust the row counts or SL cursor")
+        records.append(record)
+    return records
+
+
 def presentation_counts(run_dir: Path, *, before_generation: int) -> tuple[dict[int, np.ndarray], int]:
     """Per-row presentation counts from every COMPLETED train phase (one with a
     manifest) of a generation below ``before_generation``, plus the SL cursor.
@@ -765,11 +799,8 @@ def presentation_counts(run_dir: Path, *, before_generation: int) -> tuple[dict[
     """
     counts: dict[int, np.ndarray] = {}
     sl_cursor = 0
-    for g in range(1, int(before_generation)):
-        train_dir = Path(run_dir) / f"gen_{g:04d}" / "train"
-        if not (train_dir / "manifest.json").exists():
-            continue
-        with np.load(train_dir / PRESENTED) as z:
+    for record in verified_presentation_records(run_dir, before_generation=before_generation):
+        with np.load(record) as z:
             gen, row = z["gen"], z["row"]
             sl_cursor = max(sl_cursor, int(z["sl_end"]))
         for pg in np.unique(gen):
@@ -2381,10 +2412,6 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         assert planned_snaps is not None
         check_snapshot_plan(planned_snaps, planned)
     out_dir = run_dir / f"gen_{generation:04d}" / "train"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "manifest.json").unlink(missing_ok=True)  # a redo is unsealed until its own manifest lands
-    for name in (wavg.AVERAGE_MODEL_FILE, wavg.AVERAGE_STATE_FILE):
-        (out_dir / name).unlink(missing_ok=True)  # an earlier attempt's average is never left beside this one's
     seed = seed_for(settings.seed, "train", generation)
     global_seed = seed & 0xFFFFFFFF  # numpy's legacy seed is 32-bit; record what was realised
     np.random.seed(global_seed)
@@ -2446,6 +2473,11 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     # snapshot resume's trainer.load below too).
     value_head = attach_value_head_lr(trainer, settings)
 
+    counts_before, sl_cursor = presentation_counts(run_dir, before_generation=generation)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "manifest.json").unlink(missing_ok=True)  # a redo is unsealed until its own manifest lands
+    for name in (wavg.AVERAGE_MODEL_FILE, wavg.AVERAGE_STATE_FILE):
+        (out_dir / name).unlink(missing_ok=True)  # an earlier attempt's average is never left beside this one's
     probe_path = run_dir / "probe.npz"
     if not probe_path.exists():
         # Fixed for the whole run: the first trained generation's held-out rows
@@ -2458,7 +2490,6 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         probe = {k: z[k] for k in ("x", "legal_mask")}
 
     before = heldout_metrics(trainer.model, holdout, settings.device)
-    counts_before, sl_cursor = presentation_counts(run_dir, before_generation=generation)
     sl_rows = None
     if settings.sl_mix_frac > 0:
         assert settings.sl_mix_dir  # validate()
