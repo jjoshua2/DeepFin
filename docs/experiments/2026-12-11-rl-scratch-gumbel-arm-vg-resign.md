@@ -1,4 +1,4 @@
-# 2026-12-11: RL — arm VG: calibrated hard resign (threshold −0.9) from VA50, a gross-harm screen at equal cost against arm VA plus a four-condition adoption rule (registered; not launched)
+# 2026-12-11: RL — arm VG: calibrated hard resign (threshold −0.9) from VA50, a gross-harm screen at equal cost against arm VA plus a four-condition adoption rule (registered; ran 2026-12-11 17:37 – 2026-12-12 01:09; **READ 2026-12-12: NO HARM, adoption ON** — VG62 − VA60 at equal cost +4.1 [−9.4, +17.6] at 100 sims vs e1750, +16.0 [+2.0, +30.0] at 256 vs e2050; saving 14.9 %; false resign 0.97 %; conversion not worse)
 
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator starts the driver after this PR is
 merged and its files are installed. The driver refuses while any other bank stage or driver is running. Queue:
@@ -690,3 +690,213 @@ match (VA's launcher and `blocks_rule.py` are the unchanged files the fork and V
   instead of a played-out one (18 % tablebase-labelled instead of 43 %).
 - **VG51's training window** includes VA50's rows, collected without resign.
 - **One trajectory and one seed per arm.**
+
+## Verdict (2026-12-12): **NO HARM**, adoption **ON**, by the registered rule
+
+The driver ran 2026-12-11 17:37:48 → 2026-12-12 01:09:57 EST (7.54 h) in one attempt (`run_VG  attempt 1 rc=0`). An
+empty `launch_VG_driver.out.rechained_1437` (0 lines) is in the bank. The driver logged no INVALID, no exit 13, no
+failed generation attempt, no retry, no COLLECT RATE OUT OF BAND (every generation 33.6–36.2 k simulations / s) and no
+FALSE-RESIGN CAVEAT.
+
+- VG 51–62 trained, and each generation passed validity: games 3,840, full-ply share 0.2456–0.2497, value-head ratio
+  0.25, resigned share 0.590–0.628 (band [0.30, 0.85]), played-out share of triggered games 0.094–0.118 (band [0.06,
+  0.14]), every resign key at its registered value, cross-checked against VA's same generation.
+- The interim (VG55 − VA55, pairs [0, 400)) said CONTINUE.
+- **K = 62** by (a′): VG 51–g cumulative registered cost 68.1 (60), 74.8 (61), 81.5 (62) against VA 51–60's 79.9;
+  VG63 projected at VG62's cost (88.2) would be farther. Sealed in `run_VGnext/k.json` at 21:21:08 and re-derived,
+  agreeing, before the rule and before the report. cum_K / target = 1.021.
+- Both nets were in band on the deciding rungs over all 2,400 pairs, so no fallback rung was played. 128 sealed cells
+  were re-checked before the rule and 144 before the report; none was replayed.
+- `run_VGnext/rule.json` reads word NO HARM, all four conditions true, consequence ON.
+
+**The word, mechanically.** The rule's first clause that holds:
+
+- UNREAD: no (both depths read on the deciding rung).
+- HARM (UB95 < 0 at either depth): no. The upper bounds are +17.6 and +30.0.
+- **NO HARM (LB95 > −20 at both depths): yes.** The lower bounds are −9.4 at 100 sims and +2.0 at 256.
+
+**Adoption (c), all four hold → ON:**
+
+| | Condition | Bar | Realised | Holds |
+|---|---|---|---|---|
+| (i) | word at equal cost | NO HARM | NO HARM | ✔ |
+| (ii) | saving per generation | ≥ 10 % | **14.9 %** (VG 51–62 6.79 min a generation against VA 51–60's 7.99) | ✔ |
+| (iii) | pooled played-out false-resign rate | ≤ 2.5 % | **31 / 3,207 = 0.97 %**, Wilson 95 % [0.68 %, 1.37 %] | ✔ |
+| (iv) | conversion vs Stockfish, both depths | draw ≤ +0.012, won-game plies ≤ +6.7 | draw −0.002 / −0.004; won-game plies −3.3 / −1.8 | ✔ |
+
+**Registered consequence (verbatim, (c)):** "**Resign joins the base recipe ("ON") only if ALL four hold; otherwise it
+stays off ("OFF")**". All four hold, so resign joins the scratch loop's base recipe. The record's opening paragraph
+still applies: this is "**not a strength claim**", and "hard resign in the production loop is still the owner's call,
+and this record does not make it."
+
+### How the numbers were checked
+
+I re-derived every deciding and reported number from frozen copies of the sealed files with `rederive_vg.py`
+(standard library only; it imports no bank rule file and implements the estimators from this record's definitions). It
+read 144 cells (VG62 and VA60 × 24 chunks × 2 depths; VG60 and VA50 × 8 × 2; VG55 and VA55 × 4 × 2), the four direct
+blocks' per-game logs, and VA 51–60's and VG 51–62's collect `stats.json`, `games.jsonl` and train manifests. Before a
+cell is read the script checks: its recorded net sha equals the net's sealed `model_avg.pt` sha (hashed from the bank:
+VG62 `25dc9841…`, VA60 `9f645786…`); its openings sha is ladder3's (`88f57a51…`) for the depth run's and this run's
+cells and ladder2's (`c557de6f…`) for the fork's and extension 3's; its pair offset, pair count and `go nodes 4096`;
+both colours of every pair; and, in every contrast, the same opening id for a pair id in both nets. No cell name exists
+in two read directories. VA60's 24 chunks came from the fork (0–7), the depth run (8–15) and this run (16–23), as
+registered. Each input copy was hashed against the bank original (684 files, 0 mismatches).
+
+**Result: everything reproduces.** Every number in the driver's lines agrees with the re-derivation to the printed
+precision. Nothing failed to reproduce.
+
+| Deciding reading (VG62 − VA60, 2,400 pairs, equal cost) | Driver (`arms.log`, 00:04:26) | Re-derived (delta method) | Re-derived (pair bootstrap, 4,000) |
+|---|---|---|---|
+| 100 sims vs e1750: VG62 / VA60 score | 0.558 / 0.552 | 0.5582 (+40.6) / 0.5524 (+36.5) | |
+| **100 sims: VG62 − VA60** | **+4.1 [−9.4, +17.6]**, SE 6.9 | +4.10 [−9.35, +17.56], SE 6.87 | [−9.40, +17.63] |
+| 256 sims vs e2050: VG62 / VA60 score | 0.654 / 0.633 | 0.6540 (+110.6) / 0.6328 (+94.6) | |
+| **256 sims: VG62 − VA60** | **+16.0 [+2.0, +30.0]**, SE 7.1 | +16.01 [+2.02, +30.00], SE 7.14 | [+1.89, +29.73] |
+| K / VG 51–62 cumulative cost / target | 62 / 81.5 / 79.9 | 62 / 81.53 / 79.87 | |
+| (ii) saving | 14.9 % (simulations alone 19.8 %) | 14.94 % from `stats.json`, 14.94 % from `games.jsonl` rows and plies (19.76 %) | |
+| (iii) false resign | 31 / 3,207 = 0.0097 [0.0068, 0.0137] | 31 / 3,207 = 0.0097 [0.0068, 0.0137], counted from `games.jsonl`; `stats.json` counts equal in every generation | |
+| (iv) 100 sims (4,800 common games) | draw −0.002, won-length −3.3 | VG62 D 0.044 / VA60 0.046; won games 2,573 of 86.78 plies / 2,540 of 90.07 | |
+| (iv) 256 sims (4,800 common games) | draw −0.004, won-length −1.8 | VG62 D 0.056 / VA60 0.060; won games 3,005 of 89.17 plies / 2,894 of 91.00 | |
+
+From `games.jsonl` the script also confirmed that every resigned game (28,042) was not played out, triggered at a value
+≤ −0.9 and was scored a loss for the resigning side.
+
+### Reported only (decides nothing)
+
+Every row of the table except the outside − direct gap was re-derived (the direct pentanomials from the per-game logs,
+equal to each block's `results.jsonl`); all agree with the driver's lines.
+
+| Reading | Pairs | 100 sims (e1750) | 256 sims (e2050) |
+|---|---|---|---|
+| Interim VG55 − VA55 (CONTINUE) | [0, 400) | −51.2 [−83.6, −18.7] | +4.7 [−28.8, +38.2] |
+| VG60 − VA60 (equal generations, the mechanism reading) | [0, 800) | +13.3 [−11.0, +37.6] | +25.2 [+1.2, +49.3] |
+| VG62 − VA50 (gain from the fork point) | [0, 800) | +4.8 [−18.5, +28.1] | +50.7 [+26.5, +74.9] |
+| VA60 − VA50 (VA's 51–60 gain) | [0, 800) | +19.3 [−5.0, +43.6] | +37.3 [+13.3, +61.2] |
+| Direct VG62 − VA60 (2 × 400 games per depth, seeds 2026120602 / 2026120603; pentanomials 90/30/196/20/64 and 100/42/147/36/75) | 400 | +27.0 [+5.1, +49.1] | +24.4 [+0.7, +48.3] |
+| Outside − direct gap (driver) | | −22.9 [−48.2, +3.0] | −8.3 [−36.3, +18.8] |
+
+- **By arithmetic on the same cells,** VG62 − VA60 on [0, 800) is (VG62 − VA50) − (VA60 − VA50) = **−14.5 at 100 sims
+  and +13.4 at 256**. The 2,400-pair reading (+4.1 / +16.0) is higher at 100 sims, so pairs [800, 2400) read above
+  the first 800 there. Not resolved either way; it is the same uncertainty the interval states.
+- **The direct match reads higher than the Stockfish reading at 100 sims** (+27.0 against +4.1); the gap is not
+  resolved. It is self-play on a different opening book and decides nothing.
+- Loop matches (the driver's lines, not re-derived; 100 sims, 200 pairs): steps against the previous generation 51–62
+  sum to +32.3 (VG55's step was −28.7); the averaged net beat its raw final in every generation (+49.9 to +232.8); vs_back5 at 256 sims +52.5 (51), +21.7
+  (56), −3.5 (61); vs generation 1 400 / 400 (saturated; the driver prints `None`).
+
+### Mechanism: what resign changed in the data
+
+**Measured** (`rederive_vg.json`; VA 51–60 against VG 51–62, pooled):
+
+| Reading | VA 51–60 | VG 51–62 | Bank replay prediction |
+|---|---|---|---|
+| games | 38,400 | 46,080 | |
+| triggered share of games | — | 0.678 (0.666–0.700 per generation) | 0.678 |
+| resigned share (outcome written by the net's value read) | 0 | 0.609 (0.590–0.628) | 0.610 |
+| tablebase-adjudicated share of games | 0.432 (0.416–0.452) | 0.183 (0.161–0.195) | 0.183 |
+| natural end (mate, rules) share of games | 0.568 | 0.209 | |
+| share of **stored rows** by label source: tablebase / natural / resign | 0.505 / 0.495 / 0 | 0.263 / 0.192 / 0.544 | |
+| self-play draw share | 0.098 | 0.095 | |
+| plies after book, mean (q10 q25 q50 q75 q90) | 91.1 (53 72 91 108 127) | 72.9 (37 50 69 91 112) | |
+| — resigned games | | 64.5 (35 46 61 80 98); per-generation median trigger ply after book 58–62 | |
+| — tablebase-adjudicated games | 105.9 (80 89 102 118 136) | 105.3 (77 87 100 117 138) | |
+| plies saved (the collect's estimate, per generation) | — | 0.178–0.206 | |
+| stored rows per generation | 86,461 | 69,523 (ratio 0.804) | 0.81 |
+| optimizer updates per generation | 320.9 | 261.6 (ratio 0.815) | ≈ 261 |
+| rows / updates in total (VG 51–62 against VA 51–60) | 864,606 / 3,209 | 834,271 / 3,139 (0.965 / 0.978) | 0.97 |
+| collect seconds per generation | 353–377 | 273–314 | |
+| registered cost per generation, min | 7.88–8.21 | 6.59–6.91 | 6.83 |
+| wrong played-out triggers: draws / wins for the resigning side | — | 24 / 7 (77 % draws) | 161 / 89 (64 % draws) |
+| false-resign rate, first half (51–55) / second half (56–62) | — | 1.04 % / 0.91 % | 0.96 % true rate |
+| train WDL loss after the phase | 0.598–0.645 | 0.688 (51), then 0.744–0.766 | rises by composition |
+| held-out value NLL after the phase (each arm's own set) | 0.547–0.774 | 0.692–0.803 | rises by composition |
+
+- **The realised rule matched the replay almost exactly.** Triggered, resigned and tablebase shares are within 0.001
+  of the bank replay of VA's games; the saving (14.9 %) is 0.4 points above the replay's 14.5 %.
+- **Where the cost went.** Resigned games end at a median of 61 plies after book; VA's median game is 91. Only plies
+  before the 6-man boundary can be cut, and tablebase-adjudicated games that did reach it are the same length in both
+  arms (105.3 against 105.9). Simulations fell 19.8 %; the registered cost fell 14.9 % because the fixed 1.95 min per
+  generation does not shrink.
+- **Where the training signal went.** About 20 % fewer rows and updates per generation; at equal cost the two extra
+  generations returned 96.5 % of the rows and 97.8 % of the updates. Half of VA's rows carried a tablebase-exact
+  outcome; in VG 26 % do, and 54 % carry an outcome the net's own search declared (about 1 % of those wrongly, by the
+  played-out sample).
+- **No sign of the predicted drift.** The registration said a real value effect would show as the value head becoming
+  less confident in decided positions, with the triggered share falling over generations. It did not fall (0.666 at
+  VG51, 0.691 at VG62), and the false-resign rate did not climb (1.04 % → 0.91 %).
+- **Value losses are not comparable across arms.** VG's rows lack most near-certain late positions, and each arm's
+  held-out set is its own generation's games. VG's higher train and held-out value losses are what the registration
+  predicted from composition alone; they say nothing about value strength.
+- **The registered harm channel did not appear.** Against Stockfish VG62's won games are shorter than VA60's (−3.3 /
+  −1.8 plies, about 3.4 / 2.0 SE) and its draw share is not higher (−0.002 / −0.004).
+
+**Conjecture (not measured here).** The removed plies are mostly the stretch between a decisive advantage and the
+6-man boundary, where the value target is near ±1 and the search target is low-information, so dropping them costs
+little per update; the saved compute bought two more generations, which returned almost all the updates. That would
+explain cheaper with no measurable harm. Nothing in this run separates the three confounded changes (fewer late rows,
+fewer updates per generation, net-written labels), and no per-row information measure was taken.
+
+### Limits
+
+- **Single-generation endpoints on each side.** The deciding intervals cover match noise only. The later interleaved
+  record registered τ ≈ 10 Elo of snapshot noise per net as its planning value
+  ([interleaved arms VE / VW](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md), Power). With τ = 10 on each
+  of VG62 and VA60 the 95 % spread becomes ±1.96 × √(SE² + 2τ²) ≈ ±31: +4.1 [−26.7, +34.9] at 100 sims and +16.0
+  [−15.0, +47.1] at 256. Under that model the 100-sim lower bound would sit below −20. The registered rule does not
+  include τ and the word stands as registered; the illustration says how far the word extends from these two snapshots
+  to the recipes.
+- **VA60's own standing among its neighbours.** On pairs [0, 1600), VA63 − VA60 reads −5.3 [−21.5, +11.0] at 100 sims
+  and +27.3 [+10.1, +44.6] at 256 ([VFE verdict](2026-12-11-rl-scratch-gumbel-arm-vfe-equal-rows.md)); on [0, 400),
+  VA60 − VA55 is −5.8 / +17.5. VA60 may sit low among VA's 256-sim snapshots, which would favour VG at 256. This is
+  not measured for VG62 against any other VA net.
+- **NO HARM + cheaper is not "stronger".** NO HARM excludes a loss of about 20 Elo or more at equal cost for these two
+  nets. It does not exclude a smaller loss, and the positive point estimates (+4.1 / +16.0; +13.3 / +25.2 at equal
+  generations) are not a claim that resign makes the net stronger. The 256-sim interval excludes zero, but the rule has
+  no strength word and the 100-sim one does not.
+- **The interim at generation 55.** VG55 − VA55 at 100 sims read −51.2 [−83.6, −18.7]: its upper bound was 1.3 Elo
+  above the −20 kill line, and the kill needed both depths (256 read +4.7). VG55's own loop step against VG54 was −28.7.
+  By VG60 / VG62 the 100-sim reading was +13.3 / +4.1 (different pair sets). Whether VG55 was a one-snapshot dip is not
+  established; the loop's own step match also put it below VG54.
+- **What the false-resign sample covers.** Only the played-out tenth of triggered games (3,207 of 31,249), chosen by a
+  per-game roll independent of the search, so it estimates the wrong-trigger rate of triggered games. "Wrong" means the
+  triggering side did not lose when **VG's own net at 100 sims** played it out; it is not a perfect-play judgement, and
+  a game saved by an opponent's self-play error counts as wrong. The threshold is fixed at −0.9 and was not
+  recalibrated per generation; a net whose values move later could change both the rate and the saving. Nothing here
+  measures the label error in the 28,042 resigned games beyond that sample's rate.
+- **Conversion is read against node-limited Stockfish rungs** (e1750 / e2050 at `go nodes 4096`), on the bars fixed
+  from VA's 3–5-generation spread; it does not test endgame technique against stronger opposition.
+- **The direct match and the outside reading disagree at 100 sims** by 22.9 Elo (not resolved).
+- **Confounds as registered:** VG ran at VS10's pin `4acb64300` (A1 identity switches-off with VA's pin); VG51's
+  window included VA50's rows (collected without resign); VA 51–60 were trained earlier; VA60's cells come from three
+  sessions; one trajectory and one seed per arm.
+- **Run length.** 7.54 h against the record's ≈ 6.7 h at K = 62: VG 51–55 83.7 min, interim 20.8, VG 56–60 80.5, VG
+  61–62 38.0, primary cells + re-check + rule 163.1, VG60's reported cells 41.2, direct match + report 24.3.
+- **A rule-file nit (no effect).** `va_vg_rule.py`'s `consequence()` docstring says "(iii) pooled false-resign rate <=
+  5 %"; the code (`FALSE_MAX = 0.025`) and this record use 2.5 %, and 2.5 % decided.
+
+### Coordinator decision (not part of the verdict)
+
+The queued three-line interleaved run ([VA / VE / VW, generations 68–79](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md))
+runs as registered, **without resign**, so its three lines stay comparable with each other and with VA's history.
+Resign joins the scratch main-line recipe at the first registration after that run. Whether to enable hard resign in
+the **production** loop remains the owner's decision; this record is evidence for that decision, not the decision.
+
+### Reproduction
+
+Inputs were copied read-only from the bank to a scratch directory; the script ran on the copy (CPU only, 2 cores, nice
+19, the lint-ci-pin Python 3.13):
+
+```bash
+python -I rederive_vg.py <scratch copy of the inputs> rederive_vg.json > rederive_vg.log
+```
+
+Bank directory `analysis_vg_verdict_20261212/` (read-only; `SHA256SUMS` sha256
+`36b2a6001c5e931caa7565e64e1d8a0714d1f7099d350ef2ab4a7155b2a88029`):
+
+| File | sha256 |
+|---|---|
+| `README.txt` | `cc453584cbb01678b78273026d49b62036bbd1636b9d03202093e2aec372f8f7` |
+| `inputs_sha256.txt` (684 input files with bank-relative paths) | `583734d3a878561d1c75c9be1c5c6335510d929fc86121a9abf97050558fe017` |
+| `rederive_vg.json` | `589cd71e4fa2f200cb62e5a9d63fdaee6425137d9d73bfd123784f0510b18070` |
+| `rederive_vg.log` | `46e58c65e65db8a3fdc4f99ec1bb6a41b06b41bba6a4d0178b53724afc40f361` |
+| `rederive_vg.py` | `eb6547e9a4267099d641327ec9c85954753a7c9d4af048447a18bf70a36b5241` |
+| `vg_arms_log_lines.txt` (the 333 ` VG: ` lines of `arms.log`) | `b354a744f9114bc79f8eafefeeff9431b460769d6520e02299c1dd7e37555320` |
