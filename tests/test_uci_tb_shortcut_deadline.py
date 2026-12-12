@@ -1792,20 +1792,24 @@ def test_go_depth_zero_on_a_screened_root_plays_no_refuted_prior(capture, held, 
         real_ensure(b, tb_probe)
         screen = worker._tb_screen
         assert screen is not None
-        screen.done.wait(5)  # deterministic: the screen has finished
+        assert screen.done.wait(5)
 
+    # Bound only the held probe. A move clock lets the watchdog answer
+    # before the depth-zero branch gets to use the completed screen.
+    monkeypatch.setattr(worker, "_tb_shortcut_limit_ms", lambda _deadline: 1.0)
     monkeypatch.setattr(worker, "_ensure_root_eval_cached", ensure_after_the_screen)
     monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_HANG}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go depth 0 movetime 300")
+        _go(engine, "go depth 0")
         lines = capture.text().splitlines()[n0:]
     finally:
         held.release.set()
         engine.close()
     best = capture.bestmoves()[-1]
+    assert any("tb_shortcut outcome=timeout" in ln for ln in lines), lines
     assert [ln for ln in lines if "search skipped reason=go_depth_0" in ln], lines
     assert best not in _HANGS, lines
     assert _child_wdl(_HANG, best) == -2
