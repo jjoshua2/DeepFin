@@ -556,6 +556,25 @@ def _topology_serial(obj: object) -> object:
         return ("id", id(obj))
 
 
+@dataclasses.dataclass
+class _RestrictedTiming:
+    """Classic chunks beside a different route, scoped to one go (#1809).
+
+    Use one minimal timed chunk to learn the rate. Only count work from
+    this route, since a mate hunt can switch paths partway through a go.
+    """
+
+    sims: int = 0
+    ms: float = 0.0
+
+    def predict(self, sims: int) -> float | None:
+        return self.ms * sims / self.sims if self.sims else None
+
+    def cap(self, chunk: int, budget_ms: float, floor: int) -> int:
+        fit = int(budget_ms * self.sims / (self.ms * _DEFAULT_CHUNK_OVERRUN)) if self.ms else 0
+        return min(chunk, max(floor, fit))
+
+
 @dataclasses.dataclass(frozen=True)
 class _ChunkRecord:
     """One chunk of a search, for the `debug on` chunk line (#1787).
@@ -2319,6 +2338,7 @@ class SearchWorker:
     def _timed_stop_margin_ms(
         self, optimum_ms: int | None, start_remaining_ms: int | None,
         deadline: Deadline, total_nodes: int, *, fixed_time: bool,
+        restricted: _RestrictedTiming | None = None,
     ) -> float:
         """Stop launching chunks when not even a `_MIN_TIME_CAPPED_CHUNK` chunk
         fits before the deadline (its modelled time, or this search's nps before
@@ -2327,12 +2347,15 @@ class SearchWorker:
         Same gating as `_clock_time_margin_ms` (clock games, or ``movetime``
         when the engine opts in; ClockBatchMarginSigmas 0 disables); root-
         parallel Gumbel keeps that older batch-duration margin."""
-        if getattr(self, "_rpg_pool", None) is not None:
+        if restricted is None and getattr(self, "_rpg_pool", None) is not None:
             return self._clock_time_margin_ms(optimum_ms, start_remaining_ms, fixed_time=fixed_time)
         if optimum_ms is None and not (fixed_time and start_remaining_ms is not None):
             return 0.0
         if getattr(self, "_batch_margin_sigmas", _BATCH_MARGIN_SIGMAS) <= 0.0:
             return 0.0
+        if restricted is not None:
+            smallest = restricted.predict(_MIN_TIME_CAPPED_CHUNK)
+            return (smallest or 0.0) * _DEFAULT_CHUNK_OVERRUN + _stop_reserve_ms(deadline)
         smallest = self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
         if smallest is None:
             elapsed = deadline.elapsed_ms()
@@ -2792,7 +2815,7 @@ class SearchWorker:
         never run two root probes at once (#1781)."""
         self._tb_gate = gate
 
-    def _tb_shortcut_limit_ms(self, deadline: Deadline) -> float | None:
+    def _tb_shortcut_limit_ms(self, deadline: Deadline, *, unpriced: bool = False) -> float | None:
         """How long the search's root shortcut may wait for its probe (#1789):
         what is left of the go's deadline minus the reserve for the search
         that follows a give-up (`_tb_shortcut_reserve_ms`: the measured price
@@ -2806,7 +2829,8 @@ class SearchWorker:
             return None
         if remaining <= 0:
             return 0.0
-        return max(remaining - self._tb_shortcut_reserve_ms(), remaining / 2.0)
+        reserve = _TB_SHORTCUT_RESERVE_MS if unpriced else self._tb_shortcut_reserve_ms()
+        return max(remaining - reserve, remaining / 2.0)
 
     def _tb_shortcut_reserve_ms(self) -> float:
         """What a give-up leaves the search: this process's measured minimal
@@ -3181,7 +3205,10 @@ class SearchWorker:
                     status = "done"
                 else:
                     assert stop_event is not None
-                    limit_ms = self._tb_shortcut_limit_ms(deadline)
+                    if allowed_root_indices is not None and self._installed_chunk_route() != "classic":
+                        limit_ms = self._tb_shortcut_limit_ms(deadline, unpriced=True)
+                    else:
+                        limit_ms = self._tb_shortcut_limit_ms(deadline)
                     reuse = self._tb_inflight
                     if reuse is not None and reuse.returned.is_set():
                         # Returned since it was given up: its answer, if any
@@ -5688,6 +5715,7 @@ class SearchWorker:
   # unreachable (see `reply_book_bestmove`).
         self._snapshot_reply_book(root, force=True)
         adopted: SearchResult | None = None
+        classic_timing: _RestrictedTiming | None = None
         while True:
             # A given-up root probe that has returned since: its exact answer
             # beats any search (the 50-move edge, P2-1 on #1795).
@@ -5703,16 +5731,26 @@ class SearchWorker:
                 if remaining <= 0:
                     break
                 chunk = min(chunk, remaining)
-  # The deadline is only checked *between* chunks, and the pucv pool receives
-  # stop_event but not the deadline, so a large scaled multi-GPU chunk could
-  # otherwise run well past the time budget. Cap it to the sims that fit in the
-  # remaining time (estimated from the running nps), but never below the base
-  # chunk so single-GPU stop latency is unchanged.
-            chunk = self._time_capped_chunk(chunk, deadline, total_nodes)
-            if chunk_ms_cap is not None:
-                chunk = self._latency_capped_chunk(
-                    chunk, chunk_ms_cap, total_nodes, deadline.elapsed_ms(),
-                )
+            # Restricted roots always run classic chunks, even beside RPG.
+            # In that case neither the installed fit nor its schedule floor
+            # describes this chunk. Recheck on every mate-hunt transition.
+            restricted = None
+            if allowed_root_indices is not None and self._installed_chunk_route() != "classic":
+                if classic_timing is None:
+                    classic_timing = _RestrictedTiming()
+                restricted = classic_timing
+                remaining_ms = deadline.remaining_ms()
+                if remaining_ms is not None:
+                    chunk = restricted.cap(chunk, max(0.0, remaining_ms - _stop_reserve_ms(deadline)),
+                                           _MIN_TIME_CAPPED_CHUNK)
+                if chunk_ms_cap is not None:
+                    chunk = restricted.cap(chunk, chunk_ms_cap, self._full_width_chunk_sims())
+            else:
+                chunk = self._time_capped_chunk(chunk, deadline, total_nodes)
+                if chunk_ms_cap is not None:
+                    chunk = self._latency_capped_chunk(
+                        chunk, chunk_ms_cap, total_nodes, deadline.elapsed_ms(),
+                    )
             if forced_root:
                 chunk = min(chunk, _FORCED_ROOT_CHUNK_SIMS)
             if max_depth is not None:
@@ -5751,7 +5789,10 @@ class SearchWorker:
                         )
                     break
 
-            _chunk_pred_ms = None if chunk_log is None else self._predict_chunk_ms(int(chunk))
+            _chunk_pred_ms = None
+            if chunk_log is not None:
+                predict = restricted.predict if restricted is not None else self._predict_chunk_ms
+                _chunk_pred_ms = predict(int(chunk))
             _chunk_restricted = allowed_root_indices is not None
             _chunk_t0 = time.monotonic()
             _footprint_before = self._tree_footprint_bytes()
@@ -5870,7 +5911,10 @@ class SearchWorker:
                 # that ran elsewhere -- a `searchmoves` chunk on the classic
                 # path beside a pucv chunker or a pool -- is neither judged
                 # against nor folded into it.
-                if getattr(self, "_last_chunk_route", None) == self._installed_chunk_route():
+                if restricted is not None:
+                    restricted.ms += _chunk_ms
+                    restricted.sims += int(completed)
+                elif getattr(self, "_last_chunk_route", None) == self._installed_chunk_route():
                     self._note_chunk_overrun(int(completed), _chunk_ms)  # judged first,
                     self._note_chunk_time(int(completed), _chunk_ms)  # then folded in
                 self._snapshot_reply_book(root)
@@ -5920,6 +5964,7 @@ class SearchWorker:
   # estimate can't reserve away the whole move (see `_clock_time_margin_ms`).
             time_margin_ms = self._timed_stop_margin_ms(
                 optimum_ms, start_remaining_ms, deadline, total_nodes, fixed_time=fixed_time_margin,
+                restricted=restricted,
             )
             stop_reason = self._should_stop_search(
                 stop_event=stop_event, deadline=deadline,
