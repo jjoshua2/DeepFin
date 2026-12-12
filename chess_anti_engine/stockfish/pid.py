@@ -272,31 +272,8 @@ def _step_lever(
         else abs_tighten_step
     )
 
-    if raw_wr + 1.5 * se < lever.safety_floor:
-        lever.history.append((value_before, raw_wr, se))
-        # Emergency ease optionally scales with the normal ease cap via
-        # emergency_ease_mult. Default: mult=2 for NODES (auto-tracks node
-        # growth instead of a fixed step) and mult=0 for REGRET (legacy: just
-        # emergency_ease_step), so existing regret-airbag tuning is unchanged
-        # even for configs with a nonzero regret ease_step_frac. The
-        # emergency_ease_step floor keeps a meaningful jump for small-valued
-        # levers; the absolute max_step still caps it (sentinel for nodes so 2x
-        # scales freely, a real cap for regret so one noisy batch can't
-        # over-loosen).
-        ease_mag = min(
-            max(lever.emergency_ease_mult * abs_ease_step, lever.emergency_ease_step),
-            lever.max_step,
-        )
-        delta = ease_sign * ease_mag
-        new_value = _clamp(value_before + delta, lever.min_value, lever.max_value)
-        reason = "airbag"
-        predicted_value = None
-        fit_slope = None
-        raw_delta = delta
-        cap = ease_mag
-        tighten_gain_applied = 1.0
-        crash_ease_applied = False
-    elif in_deadband:
+    airbag = raw_wr + 1.5 * se < lever.safety_floor
+    if in_deadband and not airbag:
         return LeverStepDiagnostics(
             name=lever.name,
             value_before=value_before,
@@ -308,8 +285,26 @@ def _step_lever(
             ema_deadband=ema_deadband,
             history_len=history_len_before,
         )
+
+    lever.history.append((value_before, raw_wr, se))
+    # The airbag sets a minimum ease. Only evaluate the usual response
+    # (including its sparse-history fallback) when it could ease further.
+    # Nodes normally use twice the fractional ease, regret a fixed floor.
+    emergency_step = min(
+        max(lever.emergency_ease_mult * abs_ease_step, lever.emergency_ease_step),
+        lever.max_step,
+    )
+    ease_limit = min(abs_ease_step, lever.max_step)
+    capped_key = None
+    predicted_value = None
+    fit_slope = None
+    tighten_gain_applied = 1.0
+    crash_ease_applied = False
+    if airbag and (in_deadband or ease_limit <= emergency_step):
+        reason = "airbag"
+        raw_delta = delta = ease_sign * emergency_step
+        cap = emergency_step
     else:
-        lever.history.append((value_before, raw_wr, se))
         fit = _fit_inverse_lever_diagnostics(
             list(lever.history),
             target_wr=target_wr,
@@ -323,14 +318,11 @@ def _step_lever(
             cap = abs_ease_step if raw_delta * ease_sign >= 0 else abs_tighten_step
             delta = _clamp(raw_delta, -cap, cap)
             if abs(raw_delta) > cap + 1e-12:
-                key = "ease_capped" if raw_delta * ease_sign >= 0 else "tighten_capped"
-                lever.cap_hits[key] = lever.cap_hits.get(key, 0) + 1
+                capped_key = "ease_capped" if raw_delta * ease_sign >= 0 else "tighten_capped"
                 reason = "fit_capped"
             else:
                 reason = "fit"
         else:
-            predicted_value = None
-            fit_slope = None
             if err > 0:
                 cap = abs_ease_step
                 delta = ease_sign * lever.degen_step_frac * cap
@@ -351,7 +343,6 @@ def _step_lever(
             delta = -ease_sign * 0.5 * cap
             reason = "raw_override"
 
-        tighten_gain_applied = 1.0
         if delta * ease_sign < -1e-12:
             tighten_gain = lever.tighten_gain
             if (
@@ -368,7 +359,6 @@ def _step_lever(
             # `tighten_gain_applied`. Clobbering `reason` here would hide the
             # branch that actually chose the step.
 
-        crash_ease_applied = False
         if (
             lever.crash_ease_z > 0.0
             and lever.crash_ease_min_frac > 0.0
@@ -382,14 +372,32 @@ def _step_lever(
             # keep `reason` pointing at the magnitude-deciding branch.
             crash_ease_applied = abs(delta - old_delta) > 1e-12
 
-        new_value = _clamp(value_before + delta, lever.min_value, lever.max_value)
-        # A step that lands on a bound can leave float residue (0.005 - 0.005
-        # steps give 5e-18, not 0.0). That is the bound: consumers test it by
-        # equality (zero regret plays the engine's best move) and the stage
-        # gate by <=, so residue would cost one observation at the wrong setting.
-        for bound in (lever.min_value, lever.max_value):
-            if abs(new_value - bound) <= 1e-12:
-                new_value = float(bound)
+        if airbag:
+            if delta * ease_sign <= emergency_step:
+                predicted_value = None
+                fit_slope = None
+                raw_delta = delta = ease_sign * emergency_step
+                cap = emergency_step
+                capped_key = None
+                crash_ease_applied = False
+            else:
+                cap = ease_limit
+                delta = ease_sign * min(delta * ease_sign, cap)
+                if reason == "fit" and abs(raw_delta) > cap + 1e-12:
+                    capped_key = "ease_capped"
+            tighten_gain_applied = 1.0
+            reason = "airbag"
+
+    if capped_key is not None:
+        lever.cap_hits[capped_key] = lever.cap_hits.get(capped_key, 0) + 1
+    new_value = _clamp(value_before + delta, lever.min_value, lever.max_value)
+    # A step that lands on a bound can leave float residue (0.005 - 0.005
+    # steps give 5e-18, not 0.0). That is the bound: consumers test it by
+    # equality (zero regret plays the engine's best move) and the stage
+    # gate by <=, so residue would cost one observation at the wrong setting.
+    for bound in (lever.min_value, lever.max_value):
+        if abs(new_value - bound) <= 1e-12:
+            new_value = float(bound)
 
     lever.value = new_value
     return LeverStepDiagnostics(
@@ -980,7 +988,7 @@ class DifficultyPID:
   # gate needs d(winrate)/d(regret) to size the difficulty gap between
   # its two arms in Elo, and it runs earlier in the iteration than the
   # PID does -- so it reads the most recent fit rather than this one.
-  # Deliberately NOT reset to None on a deadband or airbag step: the
+  # Keep the last estimate when a deadband or fixed airbag skips the fit. The
   # slope is a slowly-varying regression over the lever's history, and
   # the last real estimate is a better answer than "unknown" for an
   # iteration where the controller simply chose not to move.

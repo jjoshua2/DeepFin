@@ -1313,9 +1313,8 @@ class DifficultyState:
   # here because the promotion gate needs it to convert the difficulty gap
   # between its two arms into Elo, and ``ds`` is already threaded to the gating
   # phase -- a second loose local in ``train_trial`` is what this dataclass
-  # exists to avoid. NaN whenever the PID had no usable fit (deadband, airbag,
-  # or fewer than 3 history points), which is honest: no fit means no
-  # prediction, not a prediction of zero.
+  # exists to avoid. NaN until the PID has a usable fit. A fixed airbag
+  # keeps the last estimate and a fitted recovery can refresh it.
     regret_fit_slope: float = float("nan")
 
     @classmethod
