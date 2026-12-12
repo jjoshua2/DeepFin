@@ -1015,8 +1015,16 @@ A killed phase resumes from its newest complete snapshot: the snapshot also keep
 rows, RNG streams, KL-anchor counters, the chunk metrics so far), restored by
 `Trainer.load(exact_resume=True)`. Earlier snapshots are not rewritten, later ones
 are written, and the result equals the uninterrupted phase (tested on CPU). Only
-the newest snapshot keeps the resume files, and sealing the stage deletes them. A
-snapshot resumes only an attempt with the same resume key, which covers the
+the newest snapshot keeps the resume files, and sealing the stage deletes them.
+
+Before restoring training, the loop checks the update and resume key in
+`resume_state.pt` against `snapshot.json`. The record stores the SHA-256 of
+`resume_state.pt`, which in turn stores the SHA-256 of `resume_trainer.pt`.
+A mismatch stops recovery and preserves the snapshot. Older snapshots without
+either digest can still resume if the restored weights match the saved
+`model.pt`. Their optimizer and sampler contents lack independent hashes.
+
+A snapshot resumes only an attempt with the same resume key, which covers the
 settings, input hashes and the batch plan. This includes the active KL and
 policy-prior reference checkpoints, any `params.json` the loader reads for them,
 and the supervised shards in load order.

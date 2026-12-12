@@ -2235,6 +2235,7 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
     write_json_atomic(d / "metrics.json", metrics)
     trainer.save(d / RESUME_TRAINER)
     torch.save({"resume_key": resume_key, "update": int(update), "cursor": int(sampler.cursor),
+                "resume_trainer_sha256": sha256_file(d / RESUME_TRAINER),
                 "served": list(sampler.served), "served_sl": list(sampler.served_sl),
                 # The seal's mirror evidence (config.realised.mirror_rule, summary.mirror.served_batches_by_rule)
                 # is read off served_rules: a resume restores it, so it covers the batches served before the kill.
@@ -2249,6 +2250,7 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
                 **({} if averager is None else {"weight_average": averager.state()})},
                str(d / RESUME_STATE))
     record = {"update": int(update), "resume_key": resume_key,
+              "resume_state_sha256": sha256_file(d / RESUME_STATE),
               "files": {name: input_ref(d / name) for name in (MODEL_FILE, "metrics.json")}}
     write_json_atomic(d / SNAPSHOT_RECORD, record)
     for other in Path(out_dir, SNAPSHOTS).glob("step_*"):
@@ -2272,9 +2274,21 @@ def resumable_snapshot(out_dir: Path, resume_key: str | list[str]) -> int | None
         rec = d / SNAPSHOT_RECORD
         if not (rec.is_file() and (d / RESUME_TRAINER).is_file() and (d / RESUME_STATE).is_file()):
             continue
-        data = json.loads(rec.read_text())
-        if data.get("resume_key") in keys and (best is None or int(data["update"]) > best):
-            best = int(data["update"])
+        try:
+            data = json.loads(rec.read_text())
+            if not isinstance(data, dict) or not isinstance(data.get("resume_key"), str) or not data["resume_key"]:
+                raise ValueError("missing or invalid resume key")
+            update = data.get("update")
+            if type(update) is not int or update < 1 or d != snapshot_dir(out_dir, update):
+                raise ValueError(f"inconsistent snapshot update {update!r}")
+        except (OSError, ValueError) as exc:
+            raise _unreadable(d, SNAPSHOT_RECORD, exc) from exc
+        if data["resume_key"] not in keys:
+            # The caller deletes snapshots of stale plans. A damaged record alone
+            # must never turn the current plan into a stale one.
+            _verify_resume_identity(d, update, load_resume_state(d), data)
+        elif best is None or update > best:
+            best = update
     return best
 
 
@@ -2333,6 +2347,38 @@ def restored_served_rules(state: dict[str, Any], *, update: int, rule: str) -> l
     return rules
 
 
+def _verify_resume_identity(d: Path, update: int, state: dict[str, Any], record: dict[str, Any]) -> None:
+    if (type(state.get("update")) is not int or state["update"] != update
+            or state.get("resume_key") != record["resume_key"]):
+        raise _unreadable(d, RESUME_STATE, ValueError("snapshot update or resume key mismatch"))
+
+
+def _verify_resume_files(d: Path, update: int, state: dict[str, Any], record: dict[str, Any]) -> None:
+    """Check the snapshot -> sampler state -> trainer chain before restoring either object."""
+    _verify_resume_identity(d, update, state, record)
+    if "resume_state_sha256" not in record and "resume_trainer_sha256" not in state:
+        return  # Legacy snapshot. Cross-check the restored weights below.
+    for name, expected in ((RESUME_STATE, record.get("resume_state_sha256")),
+                           (RESUME_TRAINER, state.get("resume_trainer_sha256"))):
+        if not expected or sha256_file(d / name) != expected:
+            raise _unreadable(d, name, ValueError("missing or mismatched sha256"))
+
+
+def _check_legacy_weights(d: Path, record: dict[str, Any], trainer: Any) -> None:
+    """Old snapshots sealed the public weights, but neither transient resume file."""
+    import torch
+
+    from chess_anti_engine.train.trainer import strip_compile_prefix
+
+    path = d / MODEL_FILE
+    if sha256_file(path) != record["files"][MODEL_FILE]["sha256"]:
+        raise ValueError(f"{MODEL_FILE} changed after it was written")
+    expected = torch.load(path, map_location="cpu", weights_only=True)["model"]
+    actual = strip_compile_prefix(trainer.model.state_dict())
+    if actual.keys() != expected.keys() or any(not torch.equal(t.cpu(), expected[k]) for k, t in actual.items()):
+        raise ValueError(f"restored weights differ from {MODEL_FILE}")
+
+
 def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: ScheduledSampler,
                          anchor: ReferenceAnchor | None, sibling: Any = None,
                          value_head: Any = None, averager: Any = None) -> list[dict[str, Any]]:
@@ -2341,8 +2387,12 @@ def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: S
     d = snapshot_dir(out_dir, update)
     state = load_resume_state(d)
     served_rules = restored_served_rules(state, update=update, rule=sampler.mirror_rule)
+    record = json.loads((d / SNAPSHOT_RECORD).read_text())
+    _verify_resume_files(d, update, state, record)
     try:
         trainer.load(d / RESUME_TRAINER, exact_resume=True)
+        if "resume_state_sha256" not in record:
+            _check_legacy_weights(d, record, trainer)
     except Exception as e:   # any unreadable file: refuse with a message, never delete
         raise _unreadable(d, RESUME_TRAINER, e) from e
     sampler.cursor = int(state["cursor"])

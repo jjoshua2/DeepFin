@@ -10,6 +10,8 @@ Covered (through ``train_generation`` on the tiny real collect):
 """
 from __future__ import annotations
 
+import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -147,3 +149,87 @@ def test_a_truncated_resume_trainer_is_refused_by_name_with_the_term_off(
     with pytest.raises(RuntimeError, match=f"snapshot step_3: {RESUME_TRAINER} could not be restored"):
         _train(run, d, s)
     assert _files(snap) == before
+
+
+@pytest.mark.parametrize("name", ["resume_trainer.pt", "resume_state.pt"])
+def test_same_step_from_another_phase_is_refused(
+        run: dict[str, Path], monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Both files are loadable, and the step, architecture and optimizer layout agree."""
+    d, s, snap = _phase(run, f"original_{name}", monkeypatch)
+    _, _, other = _phase(run, f"foreign_{name}", monkeypatch, term=True)
+    assert (snap / name).read_bytes() != (other / name).read_bytes()
+    shutil.copyfile(other / name, snap / name)
+    before = _files(snap)
+    with pytest.raises(RuntimeError, match=f"snapshot step_3: {name} could not be restored"):
+        _train(run, d, s)
+    assert _files(snap) == before
+    assert not (snap.parent.parent / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("name", ["resume_trainer.pt", "resume_state.pt"])
+def test_readable_changes_to_the_same_resume_are_refused(
+        run: dict[str, Path], monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Even a matching resume key and update do not prove the training state is intact."""
+    d, s, snap = _phase(run, f"edited_{name}", monkeypatch)
+    path = snap / name
+    data = torch.load(path, map_location="cpu", weights_only=False)
+    if name == "resume_trainer.pt":
+        next(iter(data["opt"]["state"].values()))["exp_avg"].zero_()
+    else:
+        data["chunks"][0]["loss"] += 1
+    torch.save(data, path)
+    before = _files(snap)
+    with pytest.raises(RuntimeError, match=f"snapshot step_3: {name} could not be restored.*sha256"):
+        _train(run, d, s)
+    assert _files(snap) == before
+    assert not (snap.parent.parent / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("damage", ["none", "trainer", "key", "update"])
+def test_legacy_resume_checks_snapshot_identity_and_weights(
+        run: dict[str, Path], monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    d, s, snap = _phase(run, f"legacy_{damage}", monkeypatch)
+    record = snap / "snapshot.json"
+    info = json.loads(record.read_text())
+    del info["resume_state_sha256"]
+    record.write_text(json.dumps(info))
+    path = snap / "resume_state.pt"
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    del state["resume_trainer_sha256"]
+    if damage == "key":
+        state["resume_key"] = "another phase"
+    if damage == "update":
+        state["update"] += 1
+    torch.save(state, path)
+    if damage == "none":
+        assert _train(run, d, s)["resumed_from_snapshot"] == 3
+        return
+    if damage == "trainer":
+        _, _, other = _phase(run, "legacy_other", monkeypatch, term=True)
+        shutil.copyfile(other / "resume_trainer.pt", snap / "resume_trainer.pt")
+    before = _files(snap)
+    with pytest.raises(RuntimeError, match="restored weights differ" if damage == "trainer" else "resume key mismatch"):
+        _train(run, d, s)
+    assert _files(snap) == before
+
+
+@pytest.mark.parametrize("damage", ["changed_key", "missing_key", "wrong_step", "list", "bad_json"])
+def test_damaged_snapshot_record_cannot_trigger_stale_plan_cleanup(
+        run: dict[str, Path], monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    d, s, snap = _phase(run, f"record_{damage}", monkeypatch)
+    record = snap / "snapshot.json"
+    info = json.loads(record.read_text())
+    if damage == "changed_key":
+        info["resume_key"] = "another phase"
+    elif damage == "missing_key":
+        del info["resume_key"]
+    elif damage == "wrong_step":
+        info["update"] += 1
+    elif damage == "list":
+        info = []
+    record.write_text("{" if damage == "bad_json" else json.dumps(info))
+    before = _files(snap)
+    with pytest.raises(RuntimeError, match=r"snapshot step_3: .* could not be restored"):
+        _train(run, d, s)
+    assert _files(snap) == before
+    assert not (snap.parent.parent / "manifest.json").exists()
