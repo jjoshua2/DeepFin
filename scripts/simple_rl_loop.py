@@ -61,7 +61,7 @@ from chess_anti_engine.simple_rl.learn import (
     trainer_kwargs,
 )
 from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
-from chess_anti_engine.simple_rl.openings import split_openings
+from chess_anti_engine.simple_rl.openings import split_openings, verify_split
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
 from chess_anti_engine.simple_rl.weight_average import MODES as WEIGHT_AVERAGE_MODES
 from chess_anti_engine.simple_rl.weight_average import playing_output, raw_output
@@ -586,6 +586,19 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
         raise SystemExit(f"--accum-steps {settings.accum_steps} refused with --full-prob {cs.full_prob} "
                          "--fast-value-rows: fast plies store value-only rows, which accumulation refuses; "
                          "use --accum-steps 1 or drop --fast-value-rows")
+    # Verify only the split files this invocation will read. Training on a
+    # referenced collect and inspecting a completed run need no source books.
+    pending = run_stages_left(a, run_dir) if a.command == "run" else stages
+    files: list[str] = []
+    if "collect" in pending:
+        files.append("train.jsonl")
+    if "eval" in pending:
+        files.extend(("eval.pgn", "summary.json"))
+    if files:
+        try:
+            verify_split(Path(a.openings_dir), files=tuple(files))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"opening split refused: {exc}") from exc
     # Without the split's summary.json and an explicit --eval-opening-plies the
     # opening plies are unknowable, which only an executing `eval` must refuse.
     knowable = a.eval_opening_plies is not None or (Path(a.openings_dir) / "summary.json").is_file()
@@ -796,9 +809,17 @@ def cmd_split(a: argparse.Namespace) -> int:
         if have != want:
             raise SystemExit(f"{out} was split with different settings {have}; asked for {want}. "
                              "Use another --out, or --force to replace it")
+        try:
+            verify_split(out, books=books)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"{exc}. Use another --out, or --force to replace the split") from exc
         print(f"{out} already split with these settings (manifest present); --force to redo", file=sys.stderr)
         return 0
-    print(json.dumps(split_openings(books=books, out_dir=out, eval_lines=a.eval_lines, salt=a.salt)), flush=True)
+    try:
+        summary = split_openings(books=books, out_dir=out, eval_lines=a.eval_lines, salt=a.salt)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(summary), flush=True)
     return 0
 
 
