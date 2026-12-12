@@ -83,6 +83,9 @@ from chess_anti_engine.tune.trial_config import DifficultyState, RestoreResult, 
 
 import re as _re
 import contextlib
+import functools
+from collections.abc import Callable
+from typing import ParamSpec, TypeVar
 
 _AVG_BATCH_RE = _re.compile(rb"avg=([0-9.]+)")
 
@@ -897,6 +900,44 @@ def _quarantine_inbox_on_resume(
         )
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _releases_cudagraph_tls_stash_on_exit(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run ``fn``, then release the calling thread's cudagraph TLS stash on
+    every exit, a raise before ``fn``'s own ``try`` included (#1771).
+
+    ``train_trial`` runs on Ray's function-trainable runner thread. With a
+    cudagraph compile mode that thread imports ``torch._inductor.cudagraph_trees``
+    and stashes its thread-local dicts in torch's C++ thread-local store, which
+    on torch < 2.12 holds no reference (#1755); the thread ends when ``fn``
+    returns, before its actor process does. Wrapping the whole function makes
+    the release structural: no code path in ``fn``, now or added later, can end
+    the thread with the stash still in place. On a thread with nothing stashed
+    the release is a no-op that imports nothing.
+
+    The release never raises out of here: it runs while ``fn``'s own exception
+    may be unwinding, and a raise would replace it. It is logged instead.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            try:
+                from chess_anti_engine.inference_dispatcher import release_cudagraph_tls_stash
+                release_cudagraph_tls_stash()
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "releasing the trial thread's cudagraph TLS stash failed; carrying on"
+                )
+
+    return wrapper
+
+
+@_releases_cudagraph_tls_stash_on_exit
 def train_trial(config: dict):
     """Ray Tune trainable.
 
