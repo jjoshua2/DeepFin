@@ -227,7 +227,20 @@ generation's validity line.
 
 The words at their boundaries (`va_vl_rule.py table`; VL's and VH's words from the same bounds):
 
-__TABLE__
+| VL − M at 100 [LB95, UB95] | at 256 [LB95, UB95] | mean of depths (point) | VL word | VH word (VI's, same bounds) |
+|---|---|---|---|---|
+| [+3, +37] | [+2, +36] | +19.50 | HELPS | HELPS |
+| [-5, +29] | [+1, +35] | +15.00 | ADOPT | ADOPT |
+| [-0.5, +33] | [-0.5, +34] | +16.50 | ADOPT | ADOPT |
+| [-6, +28] | [-4, +30] | +12.00 | ADOPT | ADOPT |
+| [-8, +26] | [-6, +28] | +10.00 | NOT RESOLVED | ADOPT |
+| [-12, +22] | [-10, +24] | +6.00 | NOT RESOLVED | ADOPT |
+| [-14, +20] | [-17, +18] | +1.75 | NOT RESOLVED | NOT RESOLVED |
+| [-20, +14] | [+3, +37] | +8.50 | NOT RESOLVED | ADOPT |
+| [-30, +4] | [-12, +22] | -4.00 | NOT RESOLVED | NOT RESOLVED |
+| [-40, -6] | [-5, +29] | -5.50 | HARM | HARM |
+| [+5, +39] | [-20, +14] | +9.50 | NOT RESOLVED | ADOPT |
+| [+20, +54] | [-36, -2] | +9.00 | HARM | HARM |
 
 ## Power (simulated with the rule as computed: `power_sim.py`)
 
@@ -235,7 +248,51 @@ Pair-only SE per depth: VI's 8.55 / 8.83 (four 400-pair blocks). Snapshot noise:
 τ_VL = 15 (registered: a larger net early in its loop life); a four-block contrast carries (τ_X² + τ_M²) / 4. κ = the
 snapshot noise's correlation across depths (1 shared, 0 independent). 200,000 draws per row.
 
-__POWER__
+**VL - M (vl_word): true difference equal at both depths; snapshot spread sqrt(tau_X^2 + tau_M^2) / 2 = 9.0 per depth**
+
+| true | kappa | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |
+|---|---|---|---|---|---|---|
+| -20 | 1 | 0.000 | 0.003 | 0.003 | 0.754 | 0.243 |
+| -20 | 0 | 0.000 | 0.000 | 0.000 | 0.834 | 0.166 |
+| -10 | 1 | 0.002 | 0.031 | 0.033 | 0.425 | 0.542 |
+| -10 | 0 | 0.000 | 0.012 | 0.012 | 0.493 | 0.495 |
+| +0 | 1 | 0.028 | 0.152 | 0.180 | 0.145 | 0.675 |
+| +0 | 0 | 0.007 | 0.121 | 0.129 | 0.166 | 0.705 |
+| +10 | 1 | 0.150 | 0.351 | 0.501 | 0.029 | 0.470 |
+| +10 | 0 | 0.082 | 0.418 | 0.500 | 0.030 | 0.470 |
+| +20 | 1 | 0.433 | 0.387 | 0.821 | 0.003 | 0.176 |
+| +20 | 0 | 0.353 | 0.518 | 0.871 | 0.003 | 0.126 |
+| +30 | 1 | 0.757 | 0.209 | 0.966 | 0.000 | 0.034 |
+| +30 | 0 | 0.722 | 0.265 | 0.988 | 0.000 | 0.012 |
+
+**VH - M (VI's arm_word): true difference equal at both depths; snapshot spread sqrt(tau_X^2 + tau_M^2) / 2 = 7.1 per depth**
+
+| true | kappa | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |
+|---|---|---|---|---|---|---|
+| -20 | 1 | 0.000 | 0.004 | 0.004 | 0.783 | 0.213 |
+| -20 | 0 | 0.000 | 0.001 | 0.001 | 0.843 | 0.156 |
+| -10 | 1 | 0.001 | 0.053 | 0.054 | 0.415 | 0.532 |
+| -10 | 0 | 0.000 | 0.029 | 0.029 | 0.459 | 0.512 |
+| +0 | 1 | 0.013 | 0.283 | 0.296 | 0.116 | 0.589 |
+| +0 | 0 | 0.004 | 0.261 | 0.264 | 0.123 | 0.612 |
+| +10 | 1 | 0.117 | 0.586 | 0.702 | 0.015 | 0.283 |
+| +10 | 0 | 0.070 | 0.665 | 0.735 | 0.016 | 0.249 |
+| +20 | 1 | 0.425 | 0.519 | 0.945 | 0.001 | 0.054 |
+| +20 | 0 | 0.365 | 0.606 | 0.971 | 0.001 | 0.028 |
+| +30 | 1 | 0.791 | 0.206 | 0.996 | 0.000 | 0.004 |
+| +30 | 0 | 0.768 | 0.231 | 0.999 | 0.000 | 0.001 |
+
+**The gate: P(BRING-UP SHORT) by the true VL0 - VA79 (equal at both depths), one 400-pair block per depth**
+
+| true VL0 - VA79 | pair only | tau_VL 15, kappa 1 | tau_VL 15, kappa 0 |
+|---|---|---|---|
+| +25 | 0.000 | 0.002 | 0.000 |
+| +0 | 0.006 | 0.045 | 0.019 |
+| -10 | 0.037 | 0.116 | 0.067 |
+| -25 | 0.249 | 0.320 | 0.251 |
+| -40 | 0.651 | 0.602 | 0.555 |
+| -50 | 0.856 | 0.771 | 0.743 |
+| -75 | 0.996 | 0.972 | 0.971 |
 
 The ADOPT bar for VL (+10) is twice VH's (+5) because adopting VL changes the net, the cost of every later
 generation and every later comparison: P(VL HELPS or ADOPT | true 0) = 0.13–0.18 against VH's 0.26–0.30.
@@ -319,7 +376,19 @@ own run the coordinator decides about M's generations.
 GPU-hours by stage (`va_vl_rule.py cost`; cells at VI's realised 1.94 / 2.80 min per chunk for `s256x8`, 1.5–2.8× for
 `s384x10`):
 
-__COST__
+| stage | GPU-hours (low) | GPU-hours (high) |
+|---|---|---|
+| stage 0 (four parts, startup included) | 0.13 | 0.20 |
+| bring-up FL (s256x8, about 10,100 updates + 32 window loads / saves) | 0.55 | 0.80 |
+| bring-up VL (s384x10, the same at 0.31-0.45 s / update) | 1.10 | 1.65 |
+| gate (VL0 and FL0, 4 chunks x 2 depths each) | 0.79 | 1.20 |
+| M, 36 generations (registered 6.6-6.8 min + checks and gate waits, 7-8 min of wall) | 4.20 | 4.80 |
+| VH, 36 generations | 4.20 | 4.80 |
+| VL, loop generations within M's registered cost less the bring-up (about 145-185 registered min) | 2.50 | 3.40 |
+| pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs) | 1.11 | 2.28 |
+| deciding cells: M and VH 16 chunks each, VL 16 at 1.5-2.8x | 4.42 | 6.07 |
+| main line's 79 on all 16 chunks (reported; VI's 4 reused if the rung is VI's) | 0.95 | 1.26 |
+| total, sequential | 19.9 | 26.5 |
 
 **Disk** (GiB; `va_vl_rule.py need-gib` at the first start; the driver refuses below it, and below 10 GiB free before
 every stage part, bring-up and phase):
@@ -342,11 +411,11 @@ with a `.txt` suffix. Install each without the suffix; the sha256 is the same.
 
 | New file (bank name) | Derived from | sha256 |
 |---|---|---|
-| `run_VL.sh` | `run_VI.sh` (`0ee534ae…`): gate, retry, cell runner, cell check, re-check, resume units | __RUN_SHA__ |
-| `check_VL_ready.sh` (`REC_PR` = this PR) | `check_VI_ready.sh` (`284c71d8…`) | __CHECK_SHA__ |
-| `va_vl_rule.py` | new; imports `va_vi_rule.py` (and through it the four pinned rule files), all unchanged | __RULE_SHA__ |
-| `launch_scratch_VL.sh` | `launch_scratch_VI.sh` (`9341b22a…`) loop strings + `launch_scratch_VG.sh`'s resign string; replay and bench stages new | __LAUNCH_SHA__ |
-| `prepare_run_VL.sh` | `prepare_run_VI.sh` (`508dfeea…`): source = M's run, fork 79, `run_VH`, VW's 77–78 collects whole, refuses a source holding 80 | __PREPARE_SHA__ |
+| `run_VL.sh` | `run_VI.sh` (`0ee534ae…`): gate, retry, cell runner, cell check, re-check, resume units | `3ff5d9ffd6b585df0f5e3aed7b647321b1077ec7f190626a47fa327153e9ba2a` |
+| `check_VL_ready.sh` (`REC_PR` = this PR) | `check_VI_ready.sh` (`284c71d8…`) | `1243ea2daf01c13caba264702fda36ab3863540e032103f560c0793c678be157` |
+| `va_vl_rule.py` | new; imports `va_vi_rule.py` (and through it the four pinned rule files), all unchanged | `2ea4e6ed9b6f7bbc6a1f94f79e3e07ed8b2d8de78d7739f25d369555a1f1e2b0` |
+| `launch_scratch_VL.sh` | `launch_scratch_VI.sh` (`9341b22a…`) loop strings + `launch_scratch_VG.sh`'s resign string; replay and bench stages new | `01dbcca1b9d5ffd6cef36e43a305cd0a102f8b04cd81d7d5b85807d8bc1aa390` |
+| `prepare_run_VL.sh` | `prepare_run_VI.sh` (`508dfeea…`): source = M's run, fork 79, `run_VH`, VW's 77–78 collects whole, refuses a source holding 80 | `2f070b4bf38acc3fc1d42a9cfb981ebb9cb39d4f4434c3371e09b2241cd89835` |
 
 The readiness check also pins: `va_vi_rule.py` `d2c70d11…`, `va_next_rule.py` `d9f4ac07…`, `deq_rule.py` `901268c3…`,
 `ladder2_rule.py` `50f62394…`, `anchor_rule.py` `e0eb86a7…`, `openings_ladder3/ladder3_2400.jsonl` `88f57a51…`,
@@ -355,7 +424,7 @@ The readiness check also pins: `va_vi_rule.py` `d2c70d11…`, `va_next_rule.py` 
 ## Dry runs (CPU only, 2 cores, nice 19; scratch stub banks; the real driver, rule, launcher, prepare and check)
 
 Harnesses and outputs in the source directory (local paths replaced by placeholders): `scenarios.sh` / `.out`,
-`mutants.py` / `.out`, `power_sim.py` / `.out`, `prepare_dry.sh` / `.out`, `synth_run_m.py`, `launcher_test.sh` /
+`scenarios2.sh` / `.out`, `mutants.py` / `.out`, `power_sim.py` / `.out`, `prepare_dry.sh` / `.out`, `synth_run_m.py`, `launcher_test.sh` /
 `.out`, `ready_dry.sh` / `.out`, `toy_validity.py` / `.out`, `toy.sh`, `build_stub_bank.sh`, `dry.sh`,
 `fake_launcher.py`, `fake_match.py`, `stub_*.sh`, `rule_outputs.txt`, `happy_driver.out`.
 
@@ -370,17 +439,139 @@ Harnesses and outputs in the source directory (local paths replaced by placehold
 - **Stubbed:** the launcher (fake sealed generations, replays and benchmark parts with fault injection), the prepare in
   driver runs (the real one is dry-run separately), readiness, the match (seeded games from a strength table).
 
-__SCENARIOS__
+**Driver scenarios** (`scenarios.sh`, `scenarios.out.txt`; `happy_va` comes from the same session's run, its log is
+`happy_driver.out.txt`): **72 / 72 checks pass** (each line compares the driver's exit code with the expected one).
 
-**Mutants** (`mutants.py`, on the final rule file): __MUTANTS__
+The scenario banks installed `va_vl_rule.py`, `launch_scratch_VL.sh` and `prepare_run_VL.sh` byte-identical to the
+registered files. Their `run_VL.sh` and `check_VL_ready.sh` were the copies from before the PR number was known. These
+differ from the registered files only in five constants: `CHECK_SHA`, and `REC_PR` / `LVL_SHA` / `P_SHA` / `R_SHA`.
+A dry run never reads them: readiness is stubbed, and the driver compares `CHECK_SHA` only when the bank is the
+registered one. `happy_va` ran on the registered files themselves.
+
+- **VI's three outcomes, end to end** (exit 0; K = 12 in all three; gate PASS):
+  - VI → VA79: VL HARM (at this horizon), VH NOT RESOLVED, next VA115.
+  - VI → VE79: VL HELPS, VH ADOPT, next **VL12** (both qualify → VL).
+  - VI → VW79: VL HARM, VH ADOPT, next VH115.
+- **The schedule:** 84 phase starts in each of the three runs, re-checked against the cumulative costs the driver
+  printed (to 0.001 min). None was not the least-cost line under the M, VH, VL tie order. After M's 36th generation, VL's
+  walk decides. Walk probes: TRAIN; K 2; K 2; K 1 (tie to the earlier); K 0.
+- **BRING-UP SHORT** (exit 0): VL trains nothing; M and VH seal 36 / 36. **UNREAD** (a bring-up costing most of M's
+  budget): K = 1 → VL UNREAD.
+- **VI has no usable decision** (exit 9 each): not finished; no `rule.json`; `main_line_next` edited; a word edited; a
+  VI cell edited (re-derivation differs).
+- **Stage 0:** control rate below the band → exit 1 with all 8 part outputs moved aside and nothing sealed; the rerun
+  runs the 4 parts again and finishes. `s384x10` peak over the ceiling → exit 13.
+- **Validity faults** (exit 13 each, naming the line, generation and check):
+  - M: resign off; resign counts ≠ `games.jsonl`; another pin; train from the average; collect from the raw model; a
+    settings leak; an extra `run_config` change; a wrong game count; the full-search share setting; the window; `window_rows`; lr; a warmup ramp.
+  - VH: no reapply; lr; settings leak.
+  - VL: VL1 not from the replay's raw model; wrong architecture; collect from the raw model.
+  - The main line's false-resign stop. VE without the carried EMA; VW's window.
+  - Bring-up VL: sources out of order; presentations 3; held-out rows presented; window updates; lr ramp;
+    `realised_differs`; requested settings; architecture; pin. Bring-up FL: architecture.
+- **A line's own false-resign stop** (VH at 84): VH stops at 5 generations; the run finishes with VH STOPPED (false
+  resign).
+- **Resume at every stage** (first run exits 1 or 12, rerun exits 0):
+  - A loop failure at M85: the rerun starts no stage-0 part, bring-up, prepare or gate cell, and starts at M85.
+  - A failed bring-up: the partial is moved aside; stage 0 is not rerun.
+  - An invalid gate cell: the rerun plays 7 gate cells, namely the invalid one plus the 6 never played. The 9 sealed
+    cells are skipped (read from the rerun's own log). The harness's printed "want 1" label is wrong; the behaviour is
+    right.
+  - An invalid pilot cell: 5 started → rerun 20 (the invalid one + 19 unplayed; 24 in all, as in `happy_va`); no
+    generation restarted.
+  - An invalid deciding cell: 115 + 54 starts = `happy_va`'s 168 + the one replayed.
+  - A rerun after completion starts nothing.
+- **Sealed files tampered** (exit 12 each): `gate.json`, `rungs.json`, `k.json`, `bench.json`.
+- **Refusals and stops:**
+  - The launcher's 9 and 2 → exit 9.
+  - PAUSE → exit 10; after the marker is removed the rerun starts at M82.
+  - A failed prepare → exit 9, and its rerun names the leftover `run_VH.partial`.
+  - Not ready → 3; memory 10 GiB → 3; disk 60 GiB → 9; M's run already holding generation 80 → 9.
+  - A bad deciding cell → 12; a reused VI cell with altered settings → 12.
+- **Net guard:** refuses VS12, VE80 (main line VA), VA079, a full-width-digit VA79, va79, VH79, VH116, VL61 and FL1.
+  Allows VA79, VA115, VH80, VL0, VL12 and FL0.
+
+**Added scenarios** (`scenarios2.sh`, `scenarios2.out.txt`). The first mutation pass showed that three checks were
+never exercised, so these were added: **3 / 3 as expected.**
+
+- **A line out of band:** VL is about +550 over M. The pilot settles on e2050 / e2500, where VL scores 0.888 / 0.855
+  and M 0.293 / 0.269 (from the run's own driver log; the harness's second `band:` detail line printed empty, a regex
+  miss). The result is **VL UNREAD**, exit 0.
+- **K = 3** (a bring-up of 11,718 s): K = 3 → **VL UNREAD**.
+- **An exact pilot tie:** a copy of `happy_va` with the 100-sim pilot games rewritten so the means are 0.600 at e1750
+  and 0.400 at e1900. `rung-select` picks **e1900**, the stronger rung.
+
+**Mutants** (`mutants.py`, on the final rule file): **68 / 68 caught** (`mutants.out.txt`; 119 read-only probes).
+
+- Each mutant is one textual change to a copy of the final `va_vl_rule.py`. It counts as caught if any probe's exit code
+  or output differs from the original's.
+- The mutants cover:
+  - every VL / VH word boundary, the ADOPT bars, the both-qualify consequence and the band;
+  - the blocks, the deciding nets and K ≥ 4;
+  - the gate threshold, its depth rule and its reference;
+  - the pilot's tie, nearest-to-0.5 and start rung;
+  - the schedule's tie order and least-cost choice, the bring-up charge, ρ, the train rate, the fixed part, the walk's
+    tie and overshoot, and 36 generations;
+  - the control band and the memory ceiling;
+  - the false-resign stop's level and its Wilson LB;
+  - every replay check;
+  - every resign check, the resigned-share band, the VH80 reapply and the VL1 hand-off;
+  - the lr, cross-check, architecture, collect-played, train-restored, `run_config`, pin, warmup, VE-carry, window,
+    games, collect-shape and `window_rows` checks;
+  - VI's decision (re-derivation, consequence, finished line);
+  - the net guard (leading zeros, VL61, FL1).
+- **First pass: 63 / 68.** It was run on the same final rule file before `scenarios2.sh` existed. Five survived:
+  - **Band dropped, K ≥ 3, pilot tie to the weaker rung:** no bank exercised these cases. `scenarios2.sh` adds the
+    three banks (above), with their probes.
+  - **Train-restored check dropped:** the mutant removed one of the check's two clauses. The fault sets both the init
+    and the previous-trainer checkpoint, so the other clause still failed. The mutant now drops both clauses.
+  - **Replay sources order not checked:** an equivalent mutant. The manifest-sha clause is zipped with the expected
+    path order, so any reordering already fails it. The mutant now drops the whole sources check.
 
 **The real prepare script** (synthetic main-line runs 0–79 sealing `sha256_tree` digests, with VI's fork-layout path
-prefixes): __PREPARE__
+prefixes): **17 / 17 pass** (`prepare_dry.out.txt`).
+
+- For each main line (VA, VE, VW): the source-only check passes; `run_VH` builds; generation 79 is copied whole;
+  collect row stores are kept only for 79 (VA, VE) or 77–79 (VW); no weight file is kept below 79;
+  `prepared_from_M79.json` names VH and the main line; rebuilding over an existing `run_VH` is refused.
+- A main line that VI itself built lean (`run_VE` generations 0–66 without weights or row stores, with
+  `omitted_outputs.json`): the source-only check passes and `run_VH` builds.
+- Refusals (exit 1): the source already holds generation 80; a fifth `run_config` change in `run_VE`; generation 77's
+  row store altered after sealing (VW copies it whole; the copy is left as `.partial`); a VI train (generation 72)
+  recorded dirty; `start.json` naming a line whose run is absent; `start.json` naming no line.
 
 **The real launcher** (stub home: the real loop and replay pin worktrees, a fake `nvidia-smi`, a stub python that logs
-`simple_rl_loop.py`'s argv): __LAUNCHER__
+`simple_rl_loop.py`'s argv): **27 / 27 pass** (`launcher_test.out.txt`).
 
-**The final readiness check:** __READY__
+- M80 (with `--allow-config-change`, the one recorded change) then M81 (without). VH80 is refused before
+  `prepared_from_M79.json` exists (exit 9), then runs with `--lr 5e-4 --reapply-optimizer-hparams
+  --allow-config-change`; VH81 without the allow. VL is refused before the bring-up's `replay_manifest.json` exists
+  (exit 9), then VL1–2 run from `--init-checkpoint run_VLnext/bringup/VL/model.pt --init-optimizer-state checkpoint
+  --warmup-steps 0`, never with the allow.
+- The replays: VL with `models/s384x10.json`, FL with `models/s256x8.json`, a 32-line sources file (run_VA 48 …
+  79 in order); a complete bring-up is not rerun; a partial FL is moved aside first.
+- The benchmark parts: the collects at 1,536 games, `--max-plies 64` (M79's average; random-init `s384x10`), the
+  trains as one-source replays of VA79; four peak-memory files; an earlier attempt moved aside.
+- Refused (exit 2): MAX_GEN 79 or 116 for M, 61 for VL, ARM VX, an empty MAX_GEN, an unknown stage, NET XL, PART X.
+  Refused (exit 9): a `run_config.json` with two changes beyond VI's; `start.json` naming VS.
+- With `start.json` naming VE or VW, M80 runs that line's VI recipe in `run_VE` / `run_VW`.
+- **Argument for argument against VI's launcher** (`simple_rl_loop.py` argv as logged by both stub pythons):
+  - M80 vs VI's VA68, VE80 vs VE68, VW80 vs VW69: identical except the generation, the ten resign tokens and (VA, VW)
+    `--allow-config-change`;
+  - VH80 vs VA68: additionally the run dir, `--lr 1e-3 → 5e-4` and `--reapply-optimizer-hparams`;
+  - VL1 vs VA68: the run dir, `--random-init --model-config models/s256x8.json → --init-checkpoint <replay>/model.pt`,
+    `--warmup-steps 500 → 0` and `--init-optimizer-state fresh → checkpoint`.
+
+**The final readiness check** (unmodified; a stub bank holding the final apparatus and the real pinned files; a
+faked merge test; `XF_PINW` points all three pin worktrees at the loop pin's real worktree, and under it the HEAD test
+accepts any clean checkout, so **the production comparison of HEAD with each pin sha is not exercised**; the check
+refuses both overrides on the registered bank): **19 / 19 pass** (`ready_dry.out.txt`).
+
+- READY: everything in place; live `run_VH` / `run_VL` launcher pids and `arms_VL.pid`; a stale `arms_VI.pid`.
+- NOT READY: a live `run_VA/launcher.pid` (the main line's run is not exempt); a live `arms_VI.pid`; a process
+  running a bank script; an edited `va_vl_rule.py`, `va_vi_rule.py`, `launch_scratch_VL.sh`, `prepare_run_VL.sh`,
+  `models/s384x10.json` or ladder3 file; no VI `rule.json`; STOP_ALL; the PR not merged; an unfilled PR number; a
+  missing pin worktree; a clean checkout with no built extension.
 
 ## What is unverifiable without the GPU
 
@@ -390,6 +581,7 @@ prefixes): __PREPARE__
 - The real loop with an `s384x10` net under resign (the resign share band is a guess at a stronger / weaker net).
 - `bt4_node_odds_match.py` playing an `s384x10` checkpoint on the GPU (the CPU load test at the ladder pin passed).
 - Whether everything fits on disk (Departures 8).
+- The readiness check's HEAD-equals-pin comparison and its `gh` merge test on the real bank (dry runs override both).
 
 ## Confounds and limits
 

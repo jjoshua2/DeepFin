@@ -27,7 +27,8 @@ mv $RB/run_VInext/rule.json $RB/run_VInext/r; c "NOT READY" "no run_VInext/rule.
 touch $RB/STOP_ALL; c "NOT READY" "STOP_ALL"; rm -f $RB/STOP_ALL
 XF_FAKE_MERGED=false c "NOT READY" "the PR not merged"
 sed "s/^REC_PR=[0-9]* /REC_PR=__REC_PR__ /" $RB/check_VL_ready.sh > $RB/check_unfilled.sh; CHK=$RB/check_unfilled.sh c "NOT READY" "an unfilled PR number"; rm -f $RB/check_unfilled.sh
-XF_PINW=$S/nosuchdir c "NOT READY" "a pin worktree missing"
-XF_PINW=<WORKTREES>/next-run-vl c "NOT READY" "a clean pin checkout without built extensions"
+XF_PINW=$S/nosuchdir c "NOT READY" "a pin worktree missing (in a dry run its HEAD test compares two empty strings; the extension test refuses it)"
+rm -rf $S/nosorepo; git init -q $S/nosorepo && git -C $S/nosorepo -c user.name=x -c user.email=x@x commit -q --allow-empty -m x
+XF_PINW=$S/nosorepo c "NOT READY" "a clean checkout without built extensions (a scratch git repo)"
 kill $P1 2>/dev/null; wait $P1 2>/dev/null
 c READY "everything in place again"

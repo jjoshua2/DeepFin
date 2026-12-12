@@ -8,12 +8,13 @@ Usage: toy_validity.py SCRATCH  (prints one line per check run; exit 1 if any re
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
 
 S = Path(sys.argv[1])
-sys.path.insert(0, str(S / "app"))
+sys.path.insert(0, os.environ.get("APP", str(S / "app")))
 sys.path.insert(1, str(S / "ref"))
 import va_vl_rule as r  # noqa: E402
 

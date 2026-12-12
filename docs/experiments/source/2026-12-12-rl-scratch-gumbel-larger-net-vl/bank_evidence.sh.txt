@@ -14,7 +14,7 @@ scrub() { sed -e "s|$S|<SCRATCH>|g" -e "s|${S%/next-run-vl}/vi-author|<VI_SCRATC
 for f in stubtools/*.sh stubtools/*.py cpustub/toy.sh cpustub/tiny.json cpustub/tiny2.json vi/run_vi.sh; do
   [ -f "$S/$f" ] && scrub "$S/$f" "$W/$(basename "$f").txt"
 done
-for f in scenarios.out mutants.out power/power_sim.out prepare_dry.out launcher_test.out ready_dry.out toy_validity.out rule_outputs.txt happy_driver.out; do
+for f in scenarios.out scenarios2.out mutants.out power/power_sim.out prepare_dry.out launcher_test.out ready_dry.out toy_validity.out rule_outputs.txt happy_driver.out; do
   [ -f "$S/$f" ] && scrub "$S/$f" "$W/$(basename "$f").txt"
 done
 grep -rl "$HOMEROOT\|$TMPROOT" "$W" && { echo "LOCAL PATHS REMAIN"; exit 1; }

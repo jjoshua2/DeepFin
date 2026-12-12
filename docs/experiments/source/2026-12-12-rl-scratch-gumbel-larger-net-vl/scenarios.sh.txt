@@ -105,9 +105,12 @@ echo "   resume_cells rerun: cells started $(cnt resume_cells 'cell .* start') (
 again resume_cells va 0
 echo "   rerun after completion: cells $(cnt resume_cells 'cell .* start'), generations $(cnt resume_cells 'to generation [0-9]*: start'), bring-ups $(cnt resume_cells 'bring-up [VF]L: start'), stage 0 $(cnt resume_cells 'stage 0 [A-Z]_[a-z]*: start') (want 0 / 0 / 0 / 0)"
 echo "== sealed files that disagree with their re-derivation (12)"
+# Tampered in place on a hard-linked twin AT happy_va's own path (the bring-up manifests record absolute source paths,
+# which a copy under another name would not match); the result is then filed as seal_<x> and happy_va put back.
 for x in gate rungs k bench; do
-  rm -rf $S/dry/seal_$x; cp -al $S/dry/happy_va $S/dry/seal_$x; cp $S/dry/happy_va/arms.log $S/dry/seal_$x/arms.log.c; rm $S/dry/seal_$x/arms.log; mv $S/dry/seal_$x/arms.log.c $S/dry/seal_$x/arms.log
-  f=$S/dry/seal_$x/run_VLnext/$x.json
+  rm -rf $S/dry/seal_$x $S/dry/happy_va.keep; mv $S/dry/happy_va $S/dry/happy_va.keep; cp -al $S/dry/happy_va.keep $S/dry/happy_va
+  for f in arms.log driver.out; do cp $S/dry/happy_va.keep/$f $S/dry/happy_va/$f.c; rm $S/dry/happy_va/$f; mv $S/dry/happy_va/$f.c $S/dry/happy_va/$f; done
+  f=$S/dry/happy_va/run_VLnext/$x.json
   $P -I -c "
 import json,sys,os
 p,x=sys.argv[1],sys.argv[2]; d=json.load(open(p)); os.unlink(p)
@@ -116,7 +119,9 @@ if x=='rungs': d['100']['rung']='e1750'
 if x=='k': d['K']=d['K']-1
 if x=='bench': d['rho']=0.5
 json.dump(d, open(p,'w'))" $f $x
-  again seal_$x va 12
+  $T happy_va va > /dev/null 2>&1; rc=$?
+  mv $S/dry/happy_va $S/dry/seal_$x; mv $S/dry/happy_va.keep $S/dry/happy_va
+  res seal_$x 12 $rc
 done
 echo "== launcher refusals, PAUSE, prepare, readiness, memory, disk, an existing M80"
 run launcher_refuse9 va 9 XF_FAULT=VH:80:refuse9

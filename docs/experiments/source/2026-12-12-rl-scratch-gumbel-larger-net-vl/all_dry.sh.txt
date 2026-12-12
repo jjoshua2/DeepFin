@@ -1,0 +1,20 @@
+#!/bin/bash
+# Re-run every dry run against the FINAL apparatus files (placeholders filled); outputs beside each harness.
+S=<SCRATCH>
+P=<CPU_PY>
+export APP=$S/final
+cd /tmp
+sha256sum $S/final/* > $S/dry_run_apparatus_sha256.txt
+rm -rf $S/powerrule; mkdir -p $S/powerrule $S/power; cp $S/final/va_vl_rule.py $S/ref/va_vi_rule.py $S/ref/va_next_rule.py $S/ref/deq_rule.py $S/ref/ladder2_rule.py $S/ref/anchor_rule.py $S/powerrule/
+nice -n 19 taskset -c 28,29 $P -I $S/stubtools/power_sim.py $S/powerrule 200000 > $S/power/power_sim.out 2>&1
+{ echo '$ va_vl_rule.py table'; $P -I $S/powerrule/va_vl_rule.py table; echo; echo '$ va_vl_rule.py cost'; $P -I $S/powerrule/va_vl_rule.py cost;
+  echo; echo '$ va_vl_rule.py basis <bank>   (read-only, the registered bank)'; $P -I $S/powerrule/va_vl_rule.py basis <BANK>; } > $S/rule_outputs.txt 2>&1
+nice -n 19 taskset -c 28,29 $P -I $S/stubtools/toy_validity.py $S > $S/toy_validity.out 2>&1; echo "toy_validity rc=$?" >> $S/toy_validity.out
+$S/stubtools/prepare_dry.sh > $S/prepare_dry.out 2>&1
+$S/stubtools/launcher_test.sh > $S/launcher_test.out 2>&1
+$S/stubtools/ready_dry.sh > $S/ready_dry.out 2>&1
+$S/stubtools/build_stub_bank.sh > $S/build_stub_bank.out 2>&1
+rm -rf $S/dry/happy_va && $S/stubtools/dry.sh happy_va va > /dev/null 2>&1; echo "happy_va rc=$?" > $S/happy_rc.txt; cp $S/dry/happy_va/driver.out $S/happy_driver.out
+$S/stubtools/scenarios.sh > $S/scenarios.out 2>&1
+nice -n 19 taskset -c 28,29 $P -I $S/stubtools/mutants.py $S/final/va_vl_rule.py > $S/mutants.out 2>&1
+echo ALL DONE

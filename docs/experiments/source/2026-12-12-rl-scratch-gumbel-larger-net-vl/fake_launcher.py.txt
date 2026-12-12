@@ -294,6 +294,7 @@ def replay_stage() -> int:
     if d.exists():
         d.rename(d.with_name(f"{net}.partial_{datetime.now().strftime('%H%M%S%f')}"))
     if "fail" in fl and not (OUT / "bringup" / f"FAIL{net}.done").exists():
+        (OUT / "bringup").mkdir(parents=True, exist_ok=True)
         (OUT / "bringup" / f"FAIL{net}.done").touch()
         d.mkdir(parents=True)
         (d / "model.pt").write_bytes(b"partial")

@@ -1,0 +1,42 @@
+#!/bin/bash
+# Scenarios added after the first mutation pass left three checks unexercised (band, K = 3, a pilot tie). Same format as
+# scenarios.sh: NAME want-rc got-rc PASS/FAIL | the driver's last line.
+S=<SCRATCH>
+P=<CPU_PY>
+T=$S/stubtools/dry.sh
+res() { local n=$1 want=$2 got=$3; printf '%-30s want %-3s got %-3s %s | %s\n' "$n" "$want" "$got" "$([ "$want" = "$got" ] && echo PASS || echo FAIL)" "$(grep 'VL: ' "$S/dry/$n/driver.out" | tail -1 | cut -c27-300)"; }
+run() { local n=$1 o=$2 want=$3; shift 3; rm -rf "$S/dry/$n"; $T "$n" "$o" "$@" > /dev/null 2>&1; res "$n" "$want" $?; }
+
+echo "== a line outside [0.25, 0.75] at the chosen rung -> VL UNREAD (VL ~+550 over M at both depths)"
+run band va 0 XF_ELO='{"M@100": 74, "VH@100": 74, "VL@100": 600, "VL0@100": 70, "FL0@100": 60, "M@256": 180, "VH@256": 180, "VL@256": 700, "VL0@256": 176, "FL0@256": 165}'
+echo "   band: $(grep -o 'VL rule (mechanical): VL [A-Z -]*;' $S/dry/band/driver.out | tail -1) (want VL UNREAD); $(grep -o 'UNREAD (a line out of [^)]*)' $S/dry/band/driver.out | sort -u | head -1)"
+echo "   band: $(grep -o '  [0-9]* sims vs e[0-9]*: VL[0-9]* [^,]*, VA[0-9]* [^-]*' $S/dry/band/driver.out | head -2 | tr '\n' ';')"
+
+echo "== K = 3 (bring-up 11,718 s leaves room for three VL generations) -> VL UNREAD"
+run unread3 va 0 XF_BRINGUP_S=11718
+echo "   unread3: $(grep -o "VL's K = [0-9]*" $S/dry/unread3/driver.out | tail -1) (want 3); $(grep -o 'VL rule (mechanical): VL [A-Z -]*;' $S/dry/unread3/driver.out | tail -1) (want VL UNREAD)"
+
+echo "== an exact pilot tie (|mean - 0.5| equal at two played rungs) -> the stronger rung"
+rm -rf $S/dry/pilot_tie; cp -al $S/dry/happy_va $S/dry/pilot_tie; rm $S/dry/pilot_tie/run_VLnext/rungs.json
+$P -I - "$S/dry/pilot_tie/run_VLnext/cells" <<'PY'
+import json, sys
+from pathlib import Path
+cells = Path(sys.argv[1])
+for rung, wins in (("e1750", 240), ("e1900", 160)):   # of 400 games per net: score 0.6 and 0.4
+    for net in ("VA115", "VH115", "VL12"):
+        rows = []
+        for c in (18, 19):
+            name = f"pilot_{rung}_{net}_s100_c{c}"
+            p = cells / name / f"games_{name}.jsonl"
+            rows += [(p, json.loads(x)) for x in p.read_text().splitlines() if x.strip()]
+        out: dict = {}
+        for i, (p, r) in enumerate(rows):
+            r["our_score"] = 1.0 if i < wins else 0.0
+            out.setdefault(p, []).append(json.dumps(r))
+        for p, ls in out.items():
+            p.unlink()   # break the hard link to happy_va's file before writing
+            p.write_text("\n".join(ls) + "\n")
+PY
+(cd /tmp && $P -I $S/dry/pilot_tie/va_vl_rule.py rung-select $S/dry/pilot_tie/run_VLnext $S/dry/pilot_tie > /dev/null)
+echo "   pilot_tie: $(cd /tmp && $P -I $S/dry/pilot_tie/va_vl_rule.py rung-select $S/dry/pilot_tie/run_VLnext $S/dry/pilot_tie | cut -c1-200) (want e1750 0.600, e1900 0.400 -> e1900)"
+echo SCENARIOS2 DONE
