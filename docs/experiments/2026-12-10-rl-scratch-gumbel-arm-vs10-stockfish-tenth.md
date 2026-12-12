@@ -1,7 +1,9 @@
-# 2026-12-10: RL — arm VS10: one game in ten against handicapped Stockfish (a strength meter and a harm screen) from VA50, against arm VA's generations 51–60 (registered; first attempt stopped INVALID after stage 1 on 2026-12-11; Amendment 1 stopped at its decision point after stage 1 on 2026-12-11; Amendment 2 registered; **meter-validation stage READ 2026-12-11: METER TRACKS**, M +34.3 [+12.3, +56.3]; in-loop arm queued)
+# 2026-12-10: RL — arm VS10: one game in ten against handicapped Stockfish (a strength meter and a harm screen) from VA50, against arm VA's generations 51–60 (registered; first attempt stopped INVALID after stage 1 on 2026-12-11; Amendment 1 stopped at its decision point after stage 1 on 2026-12-11; Amendment 2 registered; **meter-validation stage READ 2026-12-11: METER TRACKS**, M +34.3 [+12.3, +56.3]; in-loop arm ran 2026-12-12; **READ 2026-12-12: HARM AT ONE DEPTH, not adopted** — VS60 − VA60 −27.1 [−51.7, −2.5] at 100 sims vs e1750, +12.7 [−11.1, +36.5] at 256 vs e2050; the registered HARM mechanism not supported; meter-only variant not recommended by the author)
 
 Bank: `rl-scratch-gumbel-20261206`. Nothing is launched by this record.
 
+> **Verdict (2026-12-12)** is the last section of this record: HARM AT ONE DEPTH by the registered rule, so the 10 % share with its rows trained is not adopted; the registered next candidate is the meter-only variant.
+>
 > **Amendment 2 (2026-12-11)** follows Amendment 1 at the end of this record. Amendment 1 stopped at its decision point (the MultiPV-40 grid is a plateau; start 0.005). Amendment 2 adds a meter-validation stage on sealed nets, moves stage 1 and stage 2's opponent to MultiPV 6 with controller 0.04 / 1.0 / 0.02, and adds an out-of-range stop.
 >
 > **Amendment 1 (2026-12-11)** is at the end of this record. The first attempt stopped INVALID after stage 1: two validity checks tested the wrong thing, and the curve has a measured cliff between regret 0 (.042) and 0.05 (.708) that the registered grid and controller values were too coarse for. The amendment registers a fine-grid stage 1, corrected checks, controller values 0.005 / 1.0 / 0.0025, a meter-saturation flag, a CONTROLLER STEP MIS-SIZED flag, a decision point that stops before stage 2 if the .50 point is at or below 0.010, and a reported-only MultiPV-6 diagnostic, under new file names. **Confound:** the claimed-regret axis is a label, not true regret; at regret 0.05 about 11 % of Stockfish's replies lose more than 0.2 of win fraction, so both the meter and the harm screen are read against an opponent that blunders. The text below is the registration as written; parts the amendment replaces are marked "superseded by Amendment 1".
@@ -1779,3 +1781,363 @@ The meter orders the VA line VA50 < VA60 < VA67, as the outside ladder does.
 - Stage 1 measures the curve on seven cells before the arm starts.
 
 **Disk.** The stage wrote ten cells, 655 MB, under `run_VS3meter/`. The banked analysis directory is about 37 kB.
+
+## Verdict (2026-12-12): **HARM AT ONE DEPTH**, not adopted, by the registered rule
+
+The arm invocation (`run_VS3.sh`, no argument) ran 2026-12-12 01:11:52 → 05:54:22 EST (4.71 h) in one attempt
+(`run_VS3  attempt 1 rc=0`). It logged no INVALID, no exit 13, no retry and no flag.
+
+- **Before stage 2.** The meter stage was re-derived from its 12 sealed cells (METER TRACKS, nothing played), the 40
+  control cells were valid, and Amendment 1's six MultiPV-6 cells passed `old-check`. Stage 1 played its four new
+  cells (0.15, 0.25, 0.30, 0.40) between 01:12:38 and 01:19:52. The fit equals the raw cells (.298, .411, .482, .505,
+  .609, .742, .867 at 0.05 … 0.40; monotone, no flag), so the start is **0.189**, bootstrap 95 % [0.134, 0.217].
+- **VS51–60.** Each generation passed validity. The collect-time check read 1.139 (bar 1.5). The range check held
+  every generation (lowest regret 0.129). Every meter generation was usable (0 of 384 unresolved each time, bestmove
+  fallback 0).
+- **The interim** (VS55 − VA55, pairs [0, 400)) said CONTINUE.
+- **The final cells.** Both nets were in band on the deciding rungs over all 800 pairs, so no fallback rung was played.
+- `run_VS3next/rule.json` reads word HARM AT ONE DEPTH.
+
+**The word, mechanically.** The rule's first clause that holds:
+
+- UNREAD: no. Both depths read on the deciding rung.
+- HELPS (LB95 > 0 at both depths): no. The lower bounds are −51.7 and −11.1.
+- HARM (UB95 < 0 at both depths): no. The upper bounds are −2.5 at 100 sims and +36.5 at 256.
+- **HARM AT ONE DEPTH (UB95 < 0 at exactly one depth): yes**, at 100 sims.
+
+| Deciding reading, VS60 − VA60, 800 pairs | Score VS60 / VA60 | Difference (paired delta method) |
+|---|---|---|
+| 100 sims vs e1750 | 0.5228 / 0.5616 | **−27.1 [−51.7, −2.5]**, SE 12.6 |
+| 256 sims vs e2050 | 0.6475 / 0.6306 | **+12.7 [−11.1, +36.5]**, SE 12.2 |
+
+**Registered consequence (verbatim, "The rule"):** "**HARM or HARM AT ONE DEPTH (or KILLED):** not adopted. The next
+candidate is the meter-only variant, `--sf-opponent-no-train-rows`, where the games are played and metered but not
+trained on." Amendment 2 kept it: "A meter-only run (`--sf-opponent-no-train-rows`) stays the registered next candidate
+if the arm reads HARM, HARM AT ONE DEPTH or KILLED." So the 10 % share with its rows trained is **not adopted**.
+Whether to run the meter-only variant is the coordinator's call; my recommendation is under "The meter as a progress
+instrument".
+
+**What this does not show.**
+
+- **Not that training on the Stockfish games costs strength.** It shows one contrast between two single nets: VS60
+  read below VA60 against e1750 at 100 sims, with an upper bound 2.5 Elo below zero. At 256 sims the point estimate
+  is +12.7, and the interval admits a gain or a loss of about the same size. By the power table, a true zero at both
+  depths reads HARM AT ONE DEPTH 5 % of the time.
+- **Not the registered HARM mechanism.** The value-bias reading moves the other way (below).
+- **Not a strength claim of any kind,** for or against.
+
+### How the numbers were checked
+
+I re-derived every deciding number, every reported Stockfish and direct-match reading, the outside − direct gap, the
+meter, the conversion readings and the rows from frozen copies of the sealed files, with `rederive_vs3.py`. It uses
+the standard library only, imports no bank rule file, and implements the estimators from this record's definitions.
+
+**Checks made before a cell is read:**
+
+- the cell's recorded net sha equals the net's sealed `model_avg.pt` sha, hashed from the bank (VS60 `82c18d4d…`,
+  VA60 `9f645786…`, VS55 `428bd011…`, VA55 `9a4050f3…`, VA50 `be6a165c…`);
+- the opponent is the pinned binary (`2764e7ef…`) at `go nodes 4096` with the rung's `UCI_Elo`;
+- the pair offset and pair count are right;
+- every game's opening id equals the ladder file's row at its pair id;
+- both colours of every pair were played;
+- each cell has exactly one sealed copy in the read directories.
+
+All 1,215 input copies were hashed against the bank originals at copy time: 0 mismatches.
+
+**VA60's cells are the same sealed files the VG verdict read.** Its 16 deciding cells are the fork's (`run_VAnext`,
+chunks 0–7 at each depth), and all 64 of their `DONE`, games, settings and summary files have the same sha256 as in the
+VG verdict's input list. They were not replayed. VS60's and VA60's cells were played by the same ladder pin
+(`e1ee5c606`).
+
+**Result: everything reproduces.** Every number in the driver's lines agrees with the re-derivation to the printed
+precision. Nothing failed to reproduce.
+
+| Reading | Driver (`arms.log`) | Re-derived (delta method) | Re-derived (pair bootstrap, 4,000) |
+|---|---|---|---|
+| **100 sims: VS60 − VA60** | **−27.1 [−51.7, −2.5]**, SE 12.6 | −27.13 [−51.73, −2.53], SE 12.55 | [−52.31, −3.05] |
+| **256 sims: VS60 − VA60** | **+12.7 [−11.1, +36.5]**, SE 12.2 | +12.71 [−11.12, +36.54], SE 12.16 | [−11.12, +36.51] |
+| Interim VS55 − VA55, [0, 400) | −22.4 [−55.1, +10.3] / −10.6 [−43.9, +22.7] | −22.44 [−55.14, +10.25] / −10.65 [−43.95, +22.66] | |
+| VS60 − VA50, [0, 800) | −7.8 [−31.7, +16.0] / +50.0 [+26.7, +73.3] | −7.84 [−31.73, +16.04] / +50.01 [+26.70, +73.31] | |
+| Direct VS60 vs VA60, 100 sims (pentanomial 94/27/172/17/90) | +7.8 [−16.0, +31.7] | +7.82 [−15.98, +31.70] | |
+| Direct, 256 sims (pentanomial 96/39/163/32/70) | +25.7 [+2.7, +48.9] | +25.67 [+2.65, +48.91] | |
+| Gap outside − direct, 100 sims | −35.0 [−68.6, −0.9] (driver's bootstrap) | −34.95, analytic [−69.18, −0.72] | own bootstrap [−68.31, −0.52] |
+| Gap outside − direct, 256 sims | −13.0 [−46.2, +21.8] | −12.96, analytic [−46.14, +20.22] | own bootstrap [−45.94, +18.95] |
+| Both depths, mean gap | −24.0 [−47.1, +0.2], "not resolved" | −23.96, analytic [−47.79, −0.12] | |
+| Meter scores, regrets, conversion, rows, updates, collect times | as logged | identical, from `games.jsonl`, `stockfish_opponent.json`, `stats.json` and the train manifests | |
+| Stage-1 start / implied gain VS59 − VA50 | 0.189 / −9 [−58, +41] | 0.189 (isotonic refit from the ten cells' games) / −8.5 [−58.2, +41.2] | |
+
+The direct pentanomials were counted from the per-game logs and equal each block's `results.jsonl`.
+
+**One interval sits differently, and the word does not change.** The both-depth mean gap's analytic interval
+[−47.79, −0.12] just excludes zero. The driver's registered bootstrap [−47.1, +0.2] just includes it and prints "not
+resolved". That reading is reported only, and the driver's estimator is the registered one.
+
+### Reported only (decides nothing)
+
+| Reading | Pairs | 100 sims (e1750) | 256 sims (e2050) |
+|---|---|---|---|
+| Interim VS55 − VA55 (CONTINUE) | [0, 400) | −22.4 [−55.1, +10.3] | −10.6 [−43.9, +22.7] |
+| VS60 − VA50 (gain from the fork point) | [0, 800) | −7.8 [−31.7, +16.0] | +50.0 [+26.7, +73.3] |
+| VA60 − VA50 (VA's 51–60 gain) | [0, 800) | +19.3 [−5.0, +43.6] | +37.3 [+13.3, +61.2] |
+| Direct VS60 − VA60 (2 × 200 pairs per depth, seeds 2026120602 / 2026120603) | 400 | +7.8 [−16.0, +31.7] | +25.7 [+2.7, +48.9] |
+| Outside − direct gap (driver) | | −35.0 [−68.6, −0.9] | −13.0 [−46.2, +21.8] |
+
+**Loop matches** (the driver's lines, not re-derived; 100 sims, 200 pairs). The steps against the previous generation,
+51–60, sum to −20.0 and alternate in sign (−38.4, +33.1, −3.5, +11.3, −13.9, +16.5, −17.4, +20.0, −21.7, −6.1). The
+averaged net beat its raw final in every generation (+38.4 to +171.7). `vs_back5` at 256 sims read +22.6 (51) and
++7.8 (56).
+
+### Where VS60 sits among VA50's descendants (reported only; not registered)
+
+These are the sealed cells of every net from VA50 that the ladder has read on the same 800 pairs and rungs. No new cell
+was played. Each net is read against VA50 with the paired estimator above; "VS60 − net" is paired on the same pairs.
+
+| Net (generations from VA50; recipe) | Net − VA50, 100 sims | Net − VA50, 256 sims | VS60 − net, 100 sims | VS60 − net, 256 sims |
+|---|---|---|---|---|
+| VA60 (10; main line) | +19.3 [−5.0, +43.6] | +37.3 [+13.3, +61.2] | −27.1 (deciding) | +12.7 (deciding) |
+| VA63 (13; main line) | +2.8 [−20.6, +26.2] | +56.7 [+33.0, +80.4] | −10.7 [−34.7, +13.3] | −6.7 [−30.5, +17.1] |
+| VA67 (17; main line) | +36.2 [+12.8, +59.6] | +81.8 [+58.8, +104.9] | −44.0 [−68.5, −19.6] | −31.8 [−56.1, −7.6] |
+| VD60 (10; 256-sim collect) | +35.7 [+11.9, +59.6] | +84.9 [+61.3, +108.5] | −43.6 [−68.0, −19.2] | −34.9 [−58.9, −10.9] |
+| VF60 (10; more fast moves) | +4.1 [−18.9, +27.2] | +52.4 [+28.9, +75.9] | −12.0 [−35.3, +11.3] | −2.4 [−26.6, +21.8] |
+| VFE60 (10; VF at equal rows) | +35.0 [+10.9, +59.2] | +60.3 [+36.3, +84.3] | −42.9 [−66.8, −19.0] | −10.3 [−34.9, +14.2] |
+| VG60 (10; resign) | +32.6 [+9.6, +55.6] | +62.5 [+38.7, +86.3] | −40.4 [−64.4, −16.5] | −12.5 [−36.7, +11.7] |
+| VG62 (12; resign) | +4.8 [−18.5, +28.1] | +50.7 [+26.5, +74.9] | −12.6 [−35.6, +10.3] | −0.7 [−24.1, +22.7] |
+| **VS60** (10; this arm) | **−7.8 [−31.7, +16.0]** | **+50.0 [+26.7, +73.3]** | | |
+
+- **At 256 sims VS60 (+50.0) is level with VF60 (+52.4) and VG62 (+50.7)** and above VA60 (+37.3), the lowest of
+  the ten- to twelve-generation nets there. VG60, VFE60 and VD60 read higher (+60.3 to +84.9).
+- **At 100 sims VS60 is the lowest of all nine.** Three nets read within 13 Elo of it, none resolved: VA63, VF60 and
+  VG62.
+- **VA60 has the flattest depth profile of the nine.** Its 100-sim reading minus its 256-sim reading, both against
+  VA50, is −18.0. The other eight read −25.3 (VFE60) to −57.9 (VS60). The same line moves through that range within
+  three generations: VA60 reads +19.3 / +37.3 and VA63 +2.8 / +56.7.
+- So the deciding contrast pairs the net with the steepest profile against the net with the flattest. That is
+  arithmetic on these cells, not a measured cause.
+
+### Mechanism (the owner's requirement: every generation verdict carries one)
+
+**Measured.**
+
+**1. The registered HARM mechanism is not supported.** The hypothesis: outcomes against an opponent that throws away
+won positions inflate the value targets, so VS's value head becomes over-optimistic on its own self-play positions. It
+predicts VS60 − VA60 > 0 in bias (predicted − realised) and in NLL, beyond the floor VF60 − VA60. The driver's reading
+(on the GPU; held-out self-play rows of generations 56–60, Stockfish games excluded):
+
+| Rows (held-out self-play, gens 56–60) | VS60 − VA60 bias | VF60 − VA60 bias (floor) | VS60 − VF60 bias | VS60 − VA60 NLL |
+|---|---|---|---|---|
+| `run_VA` (21,800 rows, 946 games; neither VS60 nor VF60 at home) | −0.0096 [−0.0123, −0.0069] | −0.0003 [−0.0028, +0.0021] | **−0.0092 [−0.0119, −0.0065]** | −0.0004 [−0.0075, +0.0067] |
+| `run_VS3` (20,479 rows, 867 games; VS60 at home) | −0.0106 [−0.0136, −0.0077] | | | +0.0021 [−0.0042, +0.0084] |
+| `run_VF` (15,562 rows, 1,355 games; VF60 at home) | | −0.0094 [−0.0117, −0.0070] | | (floor NLL −0.0009 [−0.0070, +0.0052]) |
+
+I re-derived this reading on CPU from the sealed weights (`value_bias_cpu.py`; the VS pin's own row loader, hold-out
+function, forward and checkpoint loader from a detached checkout of `4acb64300`, with my own selection, clustering and
+differences). Every number in the table reproduces to four decimals, row and game counts included; 1,840 Stockfish-game
+rows fell in the hold-out on `run_VS3` and were excluded. The script also scored those 1,840 held-out Stockfish-game
+rows (120 games), which the driver does not read: realised mean −0.285, VS60 predicts −0.043 and VA60 +0.014, so
+**VS60 − VA60 = −0.057 [−0.072, −0.042]** there. Both nets are over-optimistic on these positions, VS60 by less.
+
+- **On the neutral rows,** VS60 is *less* optimistic than VF60 by 0.009, with an interval that excludes zero. The
+  floor there is zero (−0.0003). The sign is the opposite of the prediction.
+- **On home rows,** VS60 − VA60 (−0.0106) is the same size as the floor's home reading VF60 − VA60 (−0.0094). That
+  is consistent with an ordinary home advantage and nothing beyond it.
+- **No NLL difference is resolved on any row set** (all within ±0.003, every interval spans zero).
+- So no row set shows VS60 over-optimistic, and none shows it worse calibrated beyond the floor.
+
+**2. What the Stockfish games put into the value target.** DeepFin's rows from the 3,840 Stockfish games of VS51–60:
+
+- **52,101 rows, 6.2 % of VS's rows.** Their value-target mean, pooled, is **−0.166**, and −0.079 to −0.277 per
+  generation, while DeepFin *scored* 0.515 in those games.
+- **The cause is game length.** DeepFin's wins are short: 1,695 games of 94.7 plies on average, 10.0 rows each. Its
+  losses are long: 1,581 games of 147.6 plies, 16.2 rows each. Draws run 154.9 plies with 17.1 rows each. Stockfish's
+  handicapped blunders end DeepFin's wins quickly, and its losses come after long games.
+- **The size of the effect.** At 6.2 % of the rows, these rows move a generation's mean value target by about
+  **−0.010**, against what the self-play rows alone would give. That equals, within its interval, the neutral-row
+  pessimism VS60 − VF60 = −0.0092.
+- **Checked from the shards.** Every one of the 52,101 rows was read back from `run_VS3`'s shards: the row counts
+  equal `games.jsonl`'s in every generation, every row's `wdl_target` is DeepFin's game result, and the per-generation
+  means equal those above (−0.095 … −0.277). The self-play held-out rows' realised mean is +0.011 to +0.021 (by
+  source), so the shift against self-play rows alone is 0.062 × (−0.166 − 0.013) ≈ −0.011.
+
+**3. The Stockfish games themselves** (per generation, re-derived):
+
+- DeepFin scored 0.440–0.564 at regret 0.129–0.189.
+- Games ran 117.9–132.7 plies on average. 41–53 % were tablebase-adjudicated and 83–88 % were decisive.
+- 28.5–32.7 % of Stockfish's replies were not its rank-1 move.
+- 366–380 of 384 games per generation contain at least one Stockfish pick of claimed regret ≥ 0.05. The registered
+  "picked vs the rest" split therefore compares nearly all games with 4–18, and it says nothing.
+- At generation 60, DeepFin's 0.440 came with Black scoring 0.370, against 0.510 with White.
+
+**4. Rows and updates.** VS 51–60 stored 840,122 rows against VA's 864,606 (0.972×). It trained 3,125 updates against
+3,209 (0.974×, 309–318 against 318–327 per generation). Its collect time was 3,938 s against 3,623 s (1.087×; per
+generation 1.022–1.151).
+
+**5. The ladder games, VS60 against VA60.**
+
+- **At 100 sims** VS60 loses more games: W / D / L 0.501 / 0.043 / 0.456 against 0.539 / 0.044 / 0.416. Draws are
+  equal, and its wins are shorter (85.7 against 91.5 plies).
+- **At 256 sims:** 0.613 / 0.070 / 0.318 against 0.603 / 0.055 / 0.342.
+- **No stratum carries the 100-sim deficit.** By colour: White −34.3 [−68.2, −0.4], Black −20.4 [−54.4, +13.6]
+  (Q p = 0.57). By book: p = 0.75. By chunk of 100 pairs: p = 0.70.
+- By the opening's first move the spread is larger: 1.c4 −83.6, 1.d4 −52.4, 1.e4 −13.1, 1.Nf3 +60.0, other −2.9
+  (Q = 9.1, 4 df, p = 0.059). That is one of four post-hoc groupings and is not significant after any correction for
+  them. At 256 sims the same groups read +38.1 / +34.4 / −14.0 / −10.5 / +43.1 (p = 0.37).
+
+**6. The two rulers disagree at 100 sims.** Self-play has VS60 level with or above VA60: direct +7.8 at 100 and +25.7
+at 256. Stockfish has it below at 100: −27.1. The gap at 100 is −35.0 [−68.6, −0.9]. Earlier arms on this ladder
+showed gaps of the same size in both directions:
+
+- VF: both-depth gap +28.7 [+6.1, +52.9];
+- VG: −22.9 at 100 sims.
+
+So a one-ruler reading of about ±30 is not unusual here.
+
+**Conjecture (not measured).**
+
+- **The depth split is mostly about the two snapshots' depth profiles.** VS60 reads level with VF60 and VG62 at 256
+  sims and about 12 Elo below them at 100 (unresolved). VA60 has the flattest profile of nine
+  nets. With τ ≈ 10 Elo of snapshot noise per net, a 100-sim contrast of −27 between these two nets is within what
+  snapshot choice moves. VA60 − VA63 on the same cells is +16.5 at 100 sims and −19.4 at 256.
+- **The Stockfish rows shift the value head's level down, and they do not inflate it.** The shift is largest where the
+  rows come from (−0.057 on held-out Stockfish-game positions) and about 0.01 on neutral self-play rows. The
+  neutral-row pessimism and the arithmetic of item 2 agree. Whether a −0.01 level shift costs anything at 100 sims is not tested
+  here. A level offset in a value head that only ranks moves within one position should matter little to search.
+- **The row and update shortfall** (−2.8 % rows, −2.6 % updates) is small beside arm VF's −29 % / −27 %, which read
+  −15.1 / +15.1, unresolved. It is unlikely to explain −27 alone. It cannot be separated from the other changes.
+- **Not tested:** whether training against an opponent that blunders changes DeepFin's play against the e1750 rung's
+  own strength-limited Stockfish. Nothing here measures it.
+
+### The meter as a progress instrument (reported only; no word)
+
+Generation g's Stockfish games are played by net g − 1. "Meter Elo" is Elo(score) − Elo(VA50's stage-1 curve at the
+regret in force). The SE combines the generation's binomial SE with the curve's neighbouring-cell SEs (the registered
+approximation). All re-derived.
+
+| Gen (net) | Regret in force → end | Score [Wilson] | Meter Elo vs VA50's curve (SE) |
+|---|---|---|---|
+| 51 (VA50) | 0.189 → 0.169 | 0.564 [0.514, 0.613] | +44.5 (27.1) |
+| 52 (VS51) | 0.169 → 0.169 | 0.523 [0.473, 0.573] | +22.8 (25.5) |
+| 53 (VS52) | 0.169 → 0.169 | 0.514 [0.464, 0.564] | +16.4 (25.4) |
+| 54 (VS53) | 0.169 → 0.169 | 0.521 [0.471, 0.570] | +21.0 (25.5) |
+| 55 (VS54) | 0.169 → 0.169 | 0.496 [0.446, 0.546] | +3.8 (25.4) |
+| 56 (VS55) | 0.169 → 0.149 | 0.542 [0.492, 0.591] | +35.5 (25.5) |
+| 57 (VS56) | 0.149 → 0.129 | 0.549 [0.499, 0.599] | +48.1 (30.4) |
+| 58 (VS57) | 0.129 → 0.129 | 0.491 [0.441, 0.541] | +27.0 (25.3) |
+| 59 (VS58) | 0.129 → 0.129 | 0.508 [0.458, 0.557] | +38.7 (25.3) |
+| 60 (VS59) | 0.129 → 0.149 (emergency branch) | 0.440 [0.391, 0.490] | **−8.5 (25.4)** |
+
+**What ten generations showed.**
+
+- **The controller moved four times, each by 0.02:** down after generations 51, 56 and 57, and back up after 60 by
+  the emergency branch (0.440 + 1.5 × 0.0255 < .50). Regret's OLS slope is −0.0065 per generation, descriptive only.
+- **VA50 itself reads +44.5 [−8.6, +97.6] at generation 51.** That is the offset between the loop setting (one in
+  ten, training openings) and the stage-1 curve (all-Stockfish, EVAL openings): the registered generation-51 check,
+  +0.064 [−0.012, +0.140] in score, not resolved.
+- **The registered implied gain VS59 − VA50 is −8.5 [−58.2, +41.2].** Measured against generation 51's own reading,
+  which removes that offset, it is −53.1 [−125.8, +19.7]. Beside it, the ladder's VS60 − VA50 reads −7.8 at 100 sims
+  and +50.0 at 256 (one generation later; no comparison is registered).
+- **The trend.** An OLS trend over the ten readings is −1.2 meter Elo per generation, SE 2.9 from the per-point SEs.
+  That is −10.9 ± 50.4 over nine steps.
+
+**How coarse it is.** A single generation moves the reading by a full step. Generation 60's 0.440 took the reading from
++38.7 to −8.5, a swing of 47 meter Elo between adjacent generations (about 1.3 SE of the difference), and it fired the
+emergency branch. Each reading has SE ≈ 25 meter Elo: 17.7 from the 384 games, the rest from the curve. The registered
+simulation said about ±50–60 over ten generations at 2σ, and the realised trend's ±50 matches it. VA's own ten-generation
+outside gain (VA60 − VA50 +19.3 / +37.3) is below that resolution even before the meter's compression (0.41–0.95 of the
+outside step in the validation stage).
+
+**What the meter costs.**
+
+- **In this arm,** the Stockfish games added 8.7 % to collect time (+31.5 s a generation). Collect + train went
+  from 79.9 to 85.8 min over ten generations, and whole generations from 2.79 to 2.92 h (+7.8 min, loop matches
+  included).
+- **The meter-only variant** would keep that time and drop the 52,101 Stockfish-game rows as well. It would store
+  0.911× VA's rows at 1.087× VA's collect time: 0.839× VA's self-play rows per collect-second.
+- **The outside ladder,** by comparison: one net's 800 pairs at both depths took 40.6 GPU-min here (the final cells,
+  04:46:28 → 05:27:06). That gives SE ≈ 12 outside Elo per depth on a paired difference.
+
+**Recommendation (the coordinator decides).** **Do not queue the meter-only variant as the next in-loop arm.**
+
+- **In the loop it cannot resolve this line's progress.** It reads about ±50 meter Elo over ten generations, against
+  a VA step of +19 to +37 outside per ten generations.
+- **It reads the collect agent on a scale of unknown conversion.**
+- **It costs about 9 % of the rows per generation for the whole run,** on top of the 8.7 % collect time.
+- **The outside ladder already resolves about ±24 per depth for about 41 GPU-min per net.**
+- **If an independent second ruler is still wanted,** the meter-validation design is the better buy. It uses
+  fixed-regret all-Stockfish cells on sealed nets: 2 × 384 games at regret 0.10 and 0.20, 2.8 min per cell as realised
+  on 2026-12-11, so about 6–7 min per net. A per-net meter SE ≈ 12 is reachable that way with no controller, no
+  training rows lost and no own-ruler confound. It could be played every ten generations beside the ladder.
+- This is a recommendation, not a registered consequence. The registered consequence names the meter-only variant as
+  the next candidate.
+
+### Limits
+
+- **Single-generation endpoints on each side.** The deciding intervals cover match noise only. The interleaved record
+  registered τ ≈ 10 Elo of snapshot noise per net as its planning value
+  ([interleaved arms VE / VW](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md), Power). With τ = 10 on each of
+  VS60 and VA60, the 95 % spread becomes ±1.96 × √(SE² + 2τ²):
+  - −27.1 [−64.2, +9.9] at 100 sims;
+  - +12.7 [−23.8, +49.3] at 256.
+
+  Under that model neither depth excludes zero. The registered rule does not include τ, and the word stands as
+  registered. The illustration says how far the word extends from these two snapshots to the recipes.
+- **800 pairs per depth.** Power at a true −20 at both depths was 0.61 for "not adopted", and at a true zero 0.05 for
+  a false HARM AT ONE DEPTH.
+- **The depths disagree,** and both are co-primary. The owner's rule is that a strength claim needs both depths
+  outside error bars. Neither direction meets it here: −27.1 at 100 and +12.7 at 256.
+- **VA60's cells come from the fork session** (2026-12-10). VS60's were played on 2026-12-12 by the same ladder pin
+  against the node-limited rungs.
+- **The value-bias reading** is the driver's (GPU), re-derived on CPU from the sealed weights as stated above.
+  It shares the pin's loader and forward with the driver, so it checks the selection, the arithmetic and the
+  sealed weights, not the forward pass itself.
+- **Confounds as registered:** the VS pin `4acb64300` against VA's pin (A1), a shared transposition table between
+  self-play and Stockfish games in one worker, the Stockfish opponent blunders (about 12 % of replies at regret 0.2
+  lose more than 0.2), a time-separated control, and one trajectory and one seed per arm.
+- **The meter's curve is VA50's.** It is applied to nets trained on the ruler's own games. The validation stage tested
+  sealed nets only.
+
+### Cost (actual)
+
+| Stage | Wall (EST) | h |
+|---|---|---|
+| First attempt, stage 1 (INVALID) | 2026-12-11 02:38:06 → 02:49:08 | 0.18 |
+| Amendment 1, stage 1 + diagnostic (STOPPED at its decision point) | 2026-12-11 10:16:08 → 10:45:45 | 0.49 |
+| Amendment 2, meter-validation stage | 2026-12-11 17:07:47 → 17:35:22 | 0.46 |
+| Amendment 2, the arm: stage 1 (4 cells) | 2026-12-12 01:12:38 → 01:19:52 | 0.12 |
+| — VS51–55 (collect, train, loop matches) | 01:20:33 → 02:52:46 | 1.54 |
+| — interim cells (8) | 02:53:32 → 03:13:07 | 0.33 |
+| — VS56–60 | 03:13:08 → 04:45:40 | 1.54 |
+| — final cells (16) | 04:46:28 → 05:27:06 | 0.68 |
+| — direct match (4 blocks) | 05:27:06 → 05:50:59 | 0.40 |
+| — value bias + report | 05:50:59 → 05:54:22 | 0.06 |
+| **The arm invocation, end to end** | 01:11:52 → 05:54:22 | **4.71** |
+| **All four invocations** | | **5.84** |
+
+The GPU was the run's alone throughout; gates and reads between stages are included. Amendment 2's estimate was
+≈ 5.3–5.8 GPU-h. The two Amendment 2 invocations took 5.17 h.
+
+### Reproduction
+
+Inputs were copied read-only from the bank to a scratch directory. The scripts ran on CPU only (2 cores, nice 19, the
+lint-ci-pin Python 3.13):
+
+```bash
+python -I rederive_vs3.py <scratch copy of the inputs> rederive_vs3.json > rederive_vs3.log
+PYTHONPATH=<detached checkout of 4acb64300, extensions built> python -B value_bias_cpu.py <the bank, read only> value_bias_cpu.json > value_bias_cpu.log
+```
+
+Bank directory `analysis_vs3_verdict_20261212/` (read-only; `SHA256SUMS` sha256 `1bbac48e7179af4fedcdfe97b10172622708a2db07c33cc119a001d61541050b`):
+
+| File | sha256 |
+|---|---|
+| `README.txt` | `e6f10e9a6bd76686061d2941cffbf37e5ea88e85240f12876c2d301c89970a91` |
+| `inputs_sha256.txt` (1,215 input files with bank-relative paths) | `10ab0e7dccbf7991543c4326238ba5d95663920094e70c71570de1b275297a27` |
+| `rederive_vs3.json` | `6959a9080299609000161e929c765cd922a8104ee15bce936fbdc38be11b97c1` |
+| `rederive_vs3.log` | `84dcdcb676ed72daf5e6dbfc3f672150b6d3d992eb4bf44790631e4890f76571` |
+| `rederive_vs3.py` | `d53a53ff12d4766cddbf0dbde2691ebadf9cc3a70c3675e188b8469de5431f31` |
+| `value_bias_cpu.json` | `edadbd3ccb70d09ce71c2253e892af232881fc8b2efe713ce387c3e877353864` |
+| `value_bias_cpu.log` | `500e5ad6334e7ab3b1c91455a00c6c8acafd060d2dc22d626dad0557a6f5717d` |
+| `value_bias_cpu.py` | `c0fcd9fa9cb8be87a322a9aa9e83c2ae4a4fd900f08e6d64516a8067f77d55d0` |
+| `vs3_arms_log_lines.txt` (the 341 ` VS3: ` lines of `arms.log`) | `a441725883cc22e0426245aa0dd22a5d79730a301d87a2a4380e0066aff85198` |
+
+**Bank writes by this verdict:** the new directory `analysis_vs3_verdict_20261212/` only, written by a no-clobber copy and
+then made read-only. Nothing else in the bank was written.
