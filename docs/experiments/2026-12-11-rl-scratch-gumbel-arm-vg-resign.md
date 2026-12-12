@@ -731,7 +731,8 @@ and this record does not make it."
 
 ### How the numbers were checked
 
-I re-derived every deciding and reported number from frozen copies of the sealed files with `rederive_vg.py`
+I re-derived every deciding number and every reported Stockfish and direct-match reading (not the loop matches or the
+outside − direct gap) from frozen copies of the sealed files with `rederive_vg.py`
 (standard library only; it imports no bank rule file and implements the estimators from this record's definitions). It
 read 144 cells (VG62 and VA60 × 24 chunks × 2 depths; VG60 and VA50 × 8 × 2; VG55 and VA55 × 4 × 2), the four direct
 blocks' per-game logs, and VA 51–60's and VG 51–62's collect `stats.json`, `games.jsonl` and train manifests. Before a
@@ -855,10 +856,10 @@ fewer updates per generation, net-written labels), and no per-row information me
 - **The interim at generation 55.** VG55 − VA55 at 100 sims read −51.2 [−83.6, −18.7]: its upper bound was 1.3 Elo
   above the −20 kill line, and the kill needed both depths (256 read +4.7). VG55's own loop step against VG54 was −28.7.
   By VG60 / VG62 the 100-sim reading was +13.3 / +4.1 (different pair sets). Whether VG55 was a one-snapshot dip is not
-  established; the loop's own step match also put it below VG54.
+  established; the loop's own step match read VG55 − VG54 −28.7 [−61.1, +3.2] (not resolved).
 - **What the false-resign sample covers.** Only the played-out tenth of triggered games (3,207 of 31,249), chosen by a
   per-game roll independent of the search, so it estimates the wrong-trigger rate of triggered games. "Wrong" means the
-  triggering side did not lose when **VG's own net at 100 sims** played it out; it is not a perfect-play judgement, and
+  triggering side did not lose when **VG's own net** played it out in the collect's regime (100-sim full plies, 16-sim fast plies); it is not a perfect-play judgement, and
   a game saved by an opponent's self-play error counts as wrong. The threshold is fixed at −0.9 and was not
   recalibrated per generation; a net whose values move later could change both the rate and the saving. Nothing here
   measures the label error in the 28,042 resigned games beyond that sample's rate.
@@ -877,7 +878,7 @@ fewer updates per generation, net-written labels), and no per-row information me
 
 The queued three-line interleaved run ([VA / VE / VW, generations 68–79](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md))
 runs as registered, **without resign**, so its three lines stay comparable with each other and with VA's history.
-Resign joins the scratch main-line recipe at the first registration after that run. Whether to enable hard resign in
+Resign joins the scratch main-line recipe at the next registration after that run. Whether to enable hard resign in
 the **production** loop remains the owner's decision; this record is evidence for that decision, not the decision.
 
 ### Reproduction
