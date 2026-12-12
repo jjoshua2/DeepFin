@@ -83,7 +83,7 @@ def _model_config(root: Path) -> Path:
 
 # Arm VA's train flags (launch_scratch_VA.sh), at a tiny batch.
 VA_TRAIN = ["--presentations", "2", "--batch-size", "8", "--optimizer", "nadamw", "--lr", "1e-3",
-            "--lr-schedule", "flat", "--warmup-steps", "3", "--warmup-start", "0", "--optimizer-state", "continue",
+            "--lr-schedule", "flat", "--warmup-steps", "6", "--warmup-start", "0", "--optimizer-state", "continue",
             "--init-optimizer-state", "fresh", "--grad-clip", "zclip", "--mirror-prob", "0.5",
             "--mirror-rule", "no_castling_rights", "--w-policy", "1", "--w-wdl", "0.25", "--value-outcome-weight", "1",
             "--value-search-weight", "0", "--train-target-temp", "1.0", "--kl-policy", "0", "--kl-wdl", "0",
@@ -159,12 +159,15 @@ def test_each_window_trains_from_the_previous_raw_weights_and_optimizer_and_play
     assert m["weights"]["plays"] == "model_avg.pt"
     assert m["weights"]["average"] == "tail"
     for w in m["windows"]:
-        assert w["value_head_lr"]["mult"] == 0.25
-        assert w["value_head_lr"]["applied"] is True
-        assert w["value_head_lr_ratio"] == pytest.approx(0.25, rel=1e-3)
-        assert (w["realised_w_wdl"], w["amp"], w["mirror_rule"]) == (0.25, False, "no_castling_rights")
-        assert w["param_group_lr"]
-        assert all(lr > 0 for lr in w["param_group_lr"])
+        r = w["realised"]
+        assert r["value_head_lr"]["mult"] == 0.25
+        assert r["value_head_lr"]["applied"] is True
+        assert r["value_head_step_ratio"] == pytest.approx(0.25, rel=1e-3)
+        assert (r["w_wdl"], r["amp"], r["mirror_rule"], r["grad_clip"]["mode"]) == (0.25, False, "no_castling_rights",
+                                                                                     "zclip")
+        assert r["rows_per_optimizer_step"]["max"] == 8
+        assert r["weight_decay"]
+        assert all(lr > 0 for lr in r["lr_after_window"])
         # the mechanism reading: held-out and trained rows, raw and averaged weights
         assert w["heldout_newest_raw"]["rows"] > 0
         assert w["heldout_newest_average"]["rows"] > 0
@@ -172,10 +175,55 @@ def test_each_window_trains_from_the_previous_raw_weights_and_optimizer_and_play
             reading = w["trained_rows"][g]
             assert reading["rows"] > 0
             assert {"raw", "average"} <= set(reading)
+            assert reading["game_ids"]
+            assert not any(_held(gid) for gid in reading["game_ids"]), "a held-out game in the trained-row sample"
             assert math.isfinite(reading["raw"]["value_nll"])
             assert math.isfinite(reading["average"]["policy_ce"])
     assert [w["trained_rows"][str(g)]["presentations_so_far"] for w in m["windows"][1:]
             for g in w["source_indices"]] == [2, 1, 2, 1]
+
+
+def test_each_windows_first_and_last_update_lr_is_measured_and_warmup_runs_once(replayed: dict[str, Any]) -> None:
+    """--warmup-steps 6 over windows of ~4 / ~8 / ~8 updates: window 1 ends below the peak, window 2 starts below it
+    and ends at it, window 3 trains at it throughout (warmup is not re-applied per window). Read at each update off
+    the optimizer, so an lr echoed from --lr would fail."""
+    peak = 1e-3
+    lrs = [w["realised"]["lr_per_update"] for w in replayed["manifest"]["windows"]]
+    assert all(set(x) == {"NAdam"} for x in lrs), lrs
+    w1, w2, w3 = (x["NAdam"] for x in lrs)
+    assert [w["steps"] for w in (w1, w2, w3)] == [w["updates"] for w in replayed["manifest"]["windows"]]
+    assert all(lr < peak for lr in w1["lr_first_update"] + w1["lr_last_update"])
+    assert all(lr < peak for lr in w2["lr_first_update"])
+    assert w2["lr_last_update"] == pytest.approx([peak] * len(w2["lr_last_update"]))
+    assert w3["lr_first_update"] == pytest.approx([peak] * len(w3["lr_first_update"]))
+    assert w3["lr_last_update"] == pytest.approx([peak] * len(w3["lr_last_update"]))
+    assert w1["lr_first_update"][0] < w1["lr_last_update"][0] < w2["lr_first_update"][0]
+
+
+def test_a_source_changed_between_windows_is_refused_before_the_next_window_trains(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each window re-hashes its sources' shards (lineage.verify_stage on the reference): a shard file of source 3
+    edited after window 2 sealed stops window 3 before it trains."""
+    from scripts import simple_rl_loop
+
+    src = _source_run(tmp_path, 3)
+    real = simple_rl_loop.do_train
+
+    def tamper_before_window_3(a: Any, run_dir: Path, g: int) -> None:
+        if g == 3:
+            chunk = next(p for p in sorted((src / "gen_0003" / "collect" / "shards" / "shard_00000.zarr").rglob("*"))
+                         if p.is_file() and p.stat().st_size > 0)
+            chunk.write_bytes(chunk.read_bytes() + b"\0")
+        real(a, run_dir, g)
+
+    monkeypatch.setattr(simple_rl_loop, "do_train", tamper_before_window_3)
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match="changed after the reference was sealed"):
+        simple_rl_loop.main(_argv(out, _sources_file(tmp_path, src, [1, 2, 3]), _model_config(tmp_path)))
+    run = out / rp.REPLAY_RUN
+    assert (run / "gen_0002" / "train" / "manifest.json").is_file()
+    assert not (run / "gen_0003" / "train" / "manifest.json").exists()
+    assert not (out / rp.REPLAY_MANIFEST).exists()
 
 
 def test_replay_is_byte_identical_to_the_loops_own_train_stages_over_the_same_rows(
@@ -255,7 +303,8 @@ def test_a_row_past_two_presentations_is_refused_before_anything_is_written(tmp_
     assert not out.exists()
 
 
-@pytest.mark.parametrize("damage", ["unsealed", "short", "edited", "holdout", "encoding", "reference"])
+@pytest.mark.parametrize("damage", ["unsealed", "short", "edited", "holdout", "encoding", "reference", "shard_count",
+                                    "union"])
 def test_an_unsealed_short_or_mismatched_source_is_refused(tmp_path: Path, damage: str) -> None:
     from scripts import simple_rl_loop
 
@@ -263,7 +312,8 @@ def test_an_unsealed_short_or_mismatched_source_is_refused(tmp_path: Path, damag
     collect = src / "gen_0002" / "collect"
     manifest = json.loads((collect / "manifest.json").read_text())
     match = {"unsealed": "is not sealed", "short": "manifest recorded", "edited": "no longer matches",
-             "holdout": "holdout_frac 0.1", "encoding": "encoded for another", "reference": "reference collect"}[damage]
+             "holdout": "holdout_frac 0.1", "encoding": "encoded for another", "reference": "reference collect",
+             "shard_count": "1 shards on disk, its manifest recorded 2", "union": "is a union of other collects"}[damage]
     if damage == "unsealed":
         (collect / "manifest.json").unlink()
     elif damage == "short":
@@ -274,9 +324,13 @@ def test_an_unsealed_short_or_mismatched_source_is_refused(tmp_path: Path, damag
         (src / "run_config.json").write_text(json.dumps({"settings": {"holdout_frac": 0.1}}))
     elif damage == "encoding":
         manifest["config"]["arch"]["input_extra_features"] = "none"
-    else:
+    elif damage == "reference":
         manifest["collect_reference"] = {"source_collect_dir": "elsewhere"}
-    if damage in ("short", "encoding", "reference"):
+    elif damage == "shard_count":
+        manifest["counts"]["shards"] = 2
+    else:
+        manifest["union"] = {"sources": [], "accepted_rule_sets": ["any_twofold+claimable"]}
+    if damage in ("short", "encoding", "reference", "shard_count", "union"):
         (collect / "manifest.json").write_text(json.dumps(manifest))
     out = tmp_path / "out"
     with pytest.raises(SystemExit, match=match):
@@ -339,14 +393,25 @@ def _replay_dests() -> set[str]:
 
 
 def test_every_flag_is_recorded_with_its_realised_value(replayed: dict[str, Any]) -> None:
-    flags = replayed["manifest"]["flags"]
+    m = replayed["manifest"]
+    flags = m["flags"]
     assert set(flags) == _replay_dests()
-    given = {"presentations": 2, "batch_size": 8, "lr": 1e-3, "warmup_steps": 3, "optimizer_state": "continue",
+    given = {"presentations": 2, "batch_size": 8, "lr": 1e-3, "warmup_steps": 6, "optimizer_state": "continue",
              "grad_clip": "zclip", "mirror_rule": "no_castling_rights", "w_wdl": 0.25, "holdout_frac": HOLDOUT,
              "snapshot_updates": [2], "value_head_lr_mult": 0.25, "weight_average": "tail", "seed": 5,
              "device": "cpu", "train_target_temp": 1.0}
     for k, v in given.items():
+        assert flags[k]["requested"] == v, k
+    # read off the trainer / optimizer / sampler / ledger, not the settings
+    realised = {"presentations": 2, "batch_size": 8, "warmup_steps": 6, "optimizer_state": "continue",
+                "grad_clip": "zclip", "mirror_rule": "no_castling_rights", "mirror_prob": 0.5, "w_wdl": 0.25,
+                "snapshot_updates": [2], "value_head_lr_mult": 0.25, "weight_average": "tail",
+                "weight_average_tail_start": 0.0, "seed": 5, "device": "cpu", "train_target_temp": 1.0,
+                "accum_steps": 1}
+    for k, v in realised.items():
         assert flags[k]["realised"] == v, k
+    assert all(lr == pytest.approx(1e-3) for lrs in flags["lr"]["realised"].values() for lr in lrs)
+    assert m["realised_differs"] == []
     assert flags["model_config"]["realised"]["embed_dim"] == TINY_ARCH["embed_dim"]
     assert flags["sources_file"]["realised"] == [str(replayed["src"] / f"gen_{g:04d}" / "collect") for g in (1, 2, 3)]
     assert flags["allow_busy_gpu"]["realised"] == "OK cpu-only"
@@ -361,7 +426,7 @@ def test_a_flag_that_reaches_no_setting_or_is_realised_differently_is_refused(tm
     own = {"out_dir": "o", "sources_file": [], "model_config": {}, "threads": 1, "allow_busy_gpu": "OK"}
     assert set(simple_rl_loop.replay_flag_record(a, settings, own)) == _replay_dests()
     # a value the settings dropped (here: the value-head multiplier back at its default)
-    with pytest.raises(SystemExit, match=r"--value-head-lr-mult 0\.25 was realised as 1\.0"):
+    with pytest.raises(SystemExit, match=r"--value-head-lr-mult 0\.25 reached the train settings as 1\.0"):
         simple_rl_loop.replay_flag_record(a, replace(settings, value_head_lr_mult=1.0), own)
     # a parsed flag with no setting behind it
     bogus = argparse.Namespace(**vars(a), bogus_knob=3)

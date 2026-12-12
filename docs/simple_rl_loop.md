@@ -1118,20 +1118,33 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   layout, a source split with another `--holdout-frac` (its held-out games stay
   held out), any game that would be presented more than twice or that two sources
   hold, `--sample-with-replacement`, `--w-sibling`, `--optimizer-state fresh`,
-  `--init-optimizer-state checkpoint`, and every flag whose value the train
-  settings did not realise. No resume: an existing non-empty `--out-dir` is refused.
+  `--init-optimizer-state checkpoint`, and every flag the train settings do not
+  carry. No resume: an existing non-empty `--out-dir` is refused.
 - `OUT/run` carries `OFF_POLICY_REPLAY.json`: every normal-loop stage refuses that
   run dir, and its reference collects are refused as `--collect-from` / `union` /
-  `retarget` sources. The loop continues only through `--init-checkpoint OUT/model.pt`
-  (raw weights + optimizer). That collect plays `model.pt`, not the average:
-  `OUT/model_avg.pt` is the averaged weights for arenas. `--init-optimizer-state
-  checkpoint` restores the moments but not the trainer step or scheduler, so a
-  non-zero `--warmup-steps` warms up again from `--warmup-start`.
-- `OUT/replay_manifest.json` (written last) records every flag as given and as
-  realised, each source's identity (path, manifest SHA-256, rows, actor checkpoint
-  SHA-256) and presentation histogram, and per window: updates, rows, per-group lr,
-  the value-head step ratio, running train losses, held-out and trained-row
-  policy CE / value NLL for the raw and averaged weights, wall time and peak RSS.
+  `retarget` sources. The loop continues only through `--init-checkpoint OUT/model.pt
+  --init-optimizer-state checkpoint` (raw weights + optimizer moments), including at
+  an older pin such as arm VA's `5bc99931f`. Two hand-off facts:
+  - the continued run does NOT adopt the trainer step or the scheduler, so a
+    non-zero `--warmup-steps` warms up a second time from `--warmup-start`: pass
+    `--warmup-steps 0` to the continued run (it is pinned at its first launch);
+  - the continued run's first collect plays the init checkpoint, i.e. the RAW final
+    weights, not the average (`OUT/model_avg.pt`, weights only, is for arenas); from
+    its generation-1 train on, `--weight-average` makes the average play again.
+- No resume: a crash loses the whole replay (the out dir is then refused; start a
+  new one). Disk per net: every window keeps `model.pt` with optimizer state,
+  `model_avg.pt` and any snapshot, about 0.3 GB per window at `s256x8` (about 6 GB
+  for 20 windows) and roughly 2.5-3x that at `s384x10`.
+- `OUT/replay_manifest.json` (written last) records every train flag as given,
+  as `requested` (the train settings the windows ran with) and, where the trainer
+  exposes it, as `realised` (read off the live optimizer, trainer and sampler
+  records; any difference from `requested` is listed in `realised_differs`); each
+  source's identity (path, manifest SHA-256, rows, actor checkpoint SHA-256) and
+  presentation histogram; and per window: updates, rows, each param group's lr at
+  the window's first and last update (read at the optimizer step, so a warmup ramp
+  shows), weight decay, the value-head step ratio, rows per optimizer step, running
+  train losses, held-out and trained-row policy CE / value NLL for the raw and
+  averaged weights (with the sampled trained rows' game ids), wall time and peak RSS.
 
 ## Collect gates
 

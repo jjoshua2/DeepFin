@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shlex
 import shutil
@@ -1305,8 +1306,9 @@ def cmd_union(a: argparse.Namespace) -> int:
 # replay: the ONE door to off-policy rows (chess_anti_engine/simple_rl/replay.py)
 # ---------------------------------------------------------------------------
 
-# Replay's own flags, each with how its realised value is read; every other replay flag is a train flag and is
-# realised as the TrainSettings field of the same name (or the alias below).
+# Replay's own flags, each with how its realised value is read; every other replay flag is a train flag: its
+# "requested" value is the TrainSettings field of the same name (or the alias below) the windows run with, and its
+# "realised" value, where the trainer exposes one, is read off the windows' own records (_flag_readings).
 REPLAY_OWN_FLAGS = ("out_dir", "sources_file", "model_config", "threads", "allow_busy_gpu")
 REPLAY_FLAG_ALIASES = {"train_target_temp": "policy_target_temp", "pack_window_rows": "pack_window"}
 # argparse bookkeeping set by main(), not flags.
@@ -1321,10 +1323,11 @@ def _comparable(key: str, value: Any) -> Any:
 
 def replay_flag_record(a: argparse.Namespace, settings: TrainSettings,
                        own: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Every flag replay parsed, as {"given", "realised"}: a train flag's realised value is read off the
-    TrainSettings the phases run with (so a flag the settings do not carry has none, and is refused), a replay flag's
-    off ``own``. A given (non-None) value that the settings realised differently is refused too. Raises SystemExit:
-    the command never runs with a flag accepted and silently ignored."""
+    """Every flag replay parsed: a train flag as {"given", "requested"}, where "requested" is read off the
+    TrainSettings the windows run with (so a flag the settings do not carry has none, and is refused; a given
+    non-None value the settings carry differently is refused too), and a replay flag as {"given", "realised"} off
+    ``own``. Raises SystemExit: the command never runs with a flag accepted and silently ignored. The trainer-level
+    realised values are added after the run (``_flag_readings``)."""
     names = {f.name for f in fields(TrainSettings)}
     out: dict[str, dict[str, Any]] = {}
     for key, given in sorted(vars(a).items()):
@@ -1339,10 +1342,66 @@ def replay_flag_record(a: argparse.Namespace, settings: TrainSettings,
         if name not in names:
             raise SystemExit(f"replay: flag --{key.replace('_', '-')} reaches no train setting (it would be accepted "
                              "and silently ignored); refusing")
-        realised = getattr(settings, name)
-        if given is not None and _comparable(key, given) != _comparable(key, realised):
-            raise SystemExit(f"replay: --{key.replace('_', '-')} {given!r} was realised as {realised!r}; refusing")
-        out[key] = {"given": given, "realised": _comparable(key, realised)}
+        requested = getattr(settings, name)
+        if given is not None and _comparable(key, given) != _comparable(key, requested):
+            raise SystemExit(f"replay: --{key.replace('_', '-')} {given!r} reached the train settings as "
+                             f"{requested!r}; refusing")
+        out[key] = {"given": given, "requested": _comparable(key, requested)}
+    return out
+
+
+def _one(values: list[Any]) -> Any:
+    """A per-window reading: the value when every window agrees, else the list of per-window values."""
+    return values[0] if values and all(v == values[0] for v in values) else values
+
+
+# Flags whose trainer-level reading must equal the requested value (where a value was requested); a difference is
+# recorded in the manifest's realised_differs (the run is already spent, so it is reported, not refused).
+_COMPARED_READINGS = ("batch_size", "accum_steps", "mirror_rule", "mirror_prob", "grad_clip", "w_wdl",
+                      "train_target_temp", "warmup_steps", "presentations", "weight_average",
+                      "weight_average_tail_start", "seed", "value_head_lr_mult")
+
+
+def _flag_readings(windows: list[dict[str, Any]], sources: list[dict[str, Any]],
+                   peak_lr: dict[str, list[float]]) -> dict[str, Any]:
+    """Each train flag's value as the trainer realised it, read off the windows' records (themselves read off the
+    live trainer, optimizer, sampler and ledger), never off the settings."""
+    r = [w["realised"] for w in windows]
+    return {
+        "lr": peak_lr,  # per optimizer class: each group's highest lr at any update
+        "batch_size": max(x["rows_per_optimizer_step"]["max"] for x in r) // max(x["accum_steps"] for x in r),
+        "accum_steps": _one([x["accum_steps"] for x in r]),
+        "mirror_rule": _one([x["mirror_rule"] for x in r]),
+        "mirror_prob": _one([x["mirror_prob"] for x in r]),
+        "grad_clip": _one([x["grad_clip"]["mode"] for x in r]),
+        "zclip_max_norm": _one([x["grad_clip"]["zclip_max_norm"] for x in r]),
+        "w_wdl": _one([x["w_wdl"] for x in r]),
+        "train_target_temp": _one([x["policy_target_temp"] for x in r]),
+        "warmup_steps": _one([x["warmup_steps"] for x in r]),
+        "optimizer": _one([x["optimizer_class"] for x in r]),
+        "device": _one([x["device"] for x in r]),
+        "value_head_lr_mult": _one([None if x["value_head_step_ratio"] is None else round(x["value_head_step_ratio"], 6)
+                                    for x in r]),
+        "optimizer_state": "continue" if all(x["optimizer_continued"] for x in r[1:]) else "fresh",
+        "presentations": max((int(c) for s in sources for c in s["presentations_histogram"]), default=0),
+        "weight_average": _one([(x["weight_average"] or {}).get("mode", "off") for x in r]),
+        "weight_average_tail_start": _one([(x["weight_average"] or {}).get("tail_start") for x in r]),
+        "snapshot_updates": _one([x["snapshot_updates"] for x in r]),
+        "seed": _one([x["seed_base"] for x in r]),
+    }
+
+
+def _realised_differs(flags: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for key in _COMPARED_READINGS:
+        rec = flags[key]
+        want, got = rec["requested"], rec.get("realised")
+        if want is None or (key == "grad_clip" and want == "none" and got == "none"):
+            continue
+        same = (math.isclose(float(got), float(want), rel_tol=1e-3) if isinstance(want, float)
+                and isinstance(got, (int, float)) else got == want)
+        if not same:
+            out.append({"flag": key, "requested": want, "realised": got})
     return out
 
 
@@ -1431,6 +1490,11 @@ def cmd_replay(a: argparse.Namespace) -> int:
     rp.write_marker(run_dir, {"off_policy_replay": True, "out_dir": str(out), "sources": records, "flags": flags})
     init_run(run_dir, init_checkpoint=None, random_init=True, model_config=a.model_config, arch_from=None,
              seed=a.seed)
+    init = read_manifest(gen_dir(run_dir, 0))
+    assert init is not None
+    if init["config"]["arch"] != json.loads(json.dumps(arch)):  # as JSON: tuples come back as lists
+        raise RuntimeError("replay: the sealed init's arch is not the --model-config parsed for the plan")
+    flags["model_config"]["realised"] = init["config"]["arch"]  # read back from the sealed init
     for k, (store, record) in enumerate(zip(stores, records, strict=True), start=1):
         rp.write_replay_reference(run_dir=run_dir, index=k, store=store, record=record)
     for p in plan:
@@ -1442,54 +1506,71 @@ def cmd_replay(a: argparse.Namespace) -> int:
                       "train_rows_presented": sum(p["train_rows"] for p in plan)}), flush=True)
 
     window_records = []
-    for p in plan:
-        k = p["window"]
-        t0 = time.perf_counter()
-        do_train(a, run_dir, k)  # the loop's own train stage: restores window k-1's RAW model.pt + optimizer
-        manifest = read_manifest(gen_dir(run_dir, k) / "train")
-        assert manifest is not None
-        summary = manifest["summary"]
-        train_wall = time.perf_counter() - t0
-        raw, play = sealed_model(run_dir, k), playing_model(run_dir, k)
-        models = {"raw": load_model_from_checkpoint(raw, device=settings.device)}
-        if play != raw:
-            models["average"] = load_model_from_checkpoint(play, device=settings.device)
-        trained = rp.trained_row_metrics(run_dir=run_dir, generation=k, gens=list(summary["window_generations"]),
-                                         holdout_frac=float(settings.holdout_frac), models=models,
-                                         device=settings.device, seed=int(settings.seed))
-        del models
-        average = summary.get("weight_average")
-        rec = {
-            "window": k, "sources": [records[g - 1]["label"] for g in summary["window_generations"]],
-            "source_indices": summary["window_generations"], "updates": summary["updates"],
-            "planned_updates": p["updates"], "start_step": summary["start_step"], "end_step": summary["end_step"],
-            "rows_presented": summary["window_rows"], "holdout_rows": summary["holdout_rows"],
-            "train_losses_running": summary["losses"],
-            "heldout_newest_raw": summary["heldout_after"], "heldout_newest_before": summary["heldout_before"],
-            "heldout_newest_average": None if average is None else average.get("heldout_average"),
-            "trained_rows": trained,
-            "param_group_lr": summary["realised_lr_param_groups"],
-            "value_head_lr": summary["value_head_lr"],
-            "value_head_lr_ratio": summary["value_head_lr"].get("realised_step_ratio"),
-            "realised_w_wdl": summary["realised_w_wdl"],
-            "amp": manifest["config"]["realised"]["amp"], "device": manifest["config"]["realised"]["device"],
-            "mirror_rule": manifest["config"]["realised"]["mirror_rule"],
-            "optimizer_continued": summary["optimizer_continued"],
-            "weight_average": None if average is None else {
-                k2: average.get(k2) for k2 in ("mode", "points", "first_update", "last_update", "sha256",
-                                               "l2_raw_to_average")},
-            "model_sha256": manifest["outputs"]["model"]["sha256"],
-            "wall_seconds": (wall := time.perf_counter() - t0), "train_stage_wall_seconds": train_wall,
-            "trainer_wall_seconds": summary["wall_seconds"], "peak_rss_bytes": _peak_rss_bytes(),
-        }
-        window_records.append(rec)
-        append_progress = out / rp.PROGRESS
-        with append_progress.open("a") as fh:
-            fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
-        print(json.dumps({"stage": "replay_window", "window": k, "of": n, "updates": rec["updates"],
-                          "heldout_raw": rec["heldout_newest_raw"], "wall_seconds": round(wall, 1)},
-                         default=str), flush=True)
-
+    lr_steps = rp.OptimizerStepLr()  # each update's lr, read off the optimizer as it steps
+    try:
+        for p in plan:
+            k = p["window"]
+            t0 = time.perf_counter()
+            do_train(a, run_dir, k)  # the loop's own train stage: restores window k-1's RAW model.pt + optimizer
+            manifest = read_manifest(gen_dir(run_dir, k) / "train")
+            assert manifest is not None
+            summary = manifest["summary"]
+            realised_cfg = manifest["config"]["realised"]
+            opt = realised_cfg["optimizer"]
+            train_wall = time.perf_counter() - t0
+            raw, play = sealed_model(run_dir, k), playing_model(run_dir, k)
+            models = {"raw": load_model_from_checkpoint(raw, device=settings.device)}
+            if play != raw:
+                models["average"] = load_model_from_checkpoint(play, device=settings.device)
+            trained = rp.trained_row_metrics(run_dir=run_dir, generation=k, gens=list(summary["window_generations"]),
+                                             holdout_frac=float(settings.holdout_frac), models=models,
+                                             device=settings.device, seed=int(settings.seed))
+            del models
+            average = summary.get("weight_average")
+            rec = {
+                "window": k, "sources": [records[g - 1]["label"] for g in summary["window_generations"]],
+                "source_indices": summary["window_generations"], "updates": summary["updates"],
+                "planned_updates": p["updates"], "start_step": summary["start_step"], "end_step": summary["end_step"],
+                "rows_presented": summary["window_rows"], "holdout_rows": summary["holdout_rows"],
+                "train_losses_running": summary["losses"],
+                "heldout_newest_raw": summary["heldout_after"], "heldout_newest_before": summary["heldout_before"],
+                "heldout_newest_average": None if average is None else average.get("heldout_average"),
+                "trained_rows": trained,
+                # Read off the live trainer / optimizer / sampler (the window's sealed train manifest) and, for the
+                # per-update lrs, off the optimizer as it stepped -- never off the settings.
+                "realised": {
+                    "lr_per_update": lr_steps.window(),  # per optimizer class: first and last update's group lrs
+                    "lr_after_window": opt["param_group_lr"],
+                    "optimizer_class": opt["optimizer_class"],
+                    "weight_decay": [g.get("weight_decay") for g in opt["param_group_table"]],
+                    "param_group_table": opt["param_group_table"],
+                    "grad_clip": opt["grad_clip"], "warmup_steps": opt["lr_schedule"]["warmup_steps"],
+                    "value_head_step_ratio": summary["value_head_lr"].get("realised_step_ratio"),
+                    "value_head_lr": summary["value_head_lr"],
+                    "rows_per_optimizer_step": summary["rows_per_optimizer_step"],
+                    "accum_steps": realised_cfg["accum_steps"],
+                    "mirror_rule": realised_cfg["mirror_rule"], "mirror_prob": realised_cfg["mirror_prob"],
+                    "w_wdl": summary["realised_w_wdl"], "policy_target_temp": summary["realised_policy_target_temp"],
+                    "amp": realised_cfg["amp"], "device": realised_cfg["device"],
+                    "optimizer_continued": summary["optimizer_continued"],
+                    "snapshot_updates": summary["snapshot_updates"], "seed_base": manifest["seeds"]["base"],
+                    "weight_average": None if average is None else {
+                        k2: average.get(k2) for k2 in ("mode", "tail_start", "points", "first_update", "last_update",
+                                                       "sha256", "l2_raw_to_average")},
+                },
+                "model_sha256": manifest["outputs"]["model"]["sha256"],
+                "wall_seconds": (wall := time.perf_counter() - t0), "train_stage_wall_seconds": train_wall,
+                "trainer_wall_seconds": summary["wall_seconds"], "peak_rss_bytes": _peak_rss_bytes(),
+            }
+            window_records.append(rec)
+            append_progress = out / rp.PROGRESS
+            with append_progress.open("a") as fh:
+                fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+            print(json.dumps({"stage": "replay_window", "window": k, "of": n, "updates": rec["updates"],
+                              "heldout_raw": rec["heldout_newest_raw"], "wall_seconds": round(wall, 1)},
+                             default=str), flush=True)
+    finally:
+        lr_steps.close()
     ledger = json.loads((run_dir / LEDGER).read_text())
     sources_out = []
     for k, record in enumerate(records, start=1):
@@ -1499,8 +1580,12 @@ def cmd_replay(a: argparse.Namespace) -> int:
             raise RuntimeError(f"replay source {k}: presentation histogram {h}")
         sources_out.append({"index": k, **record, "planned_presentations": planned[k - 1],
                             "presentations_histogram": h["histogram"], "holdout_presented": h["holdout_presented"]})
-    init = read_manifest(gen_dir(run_dir, 0))
-    assert init is not None
+    for key, reading in _flag_readings(window_records, sources_out, lr_steps.peak).items():
+        flags[key]["realised"] = reading
+    differs = _realised_differs(flags)
+    if differs:
+        print(json.dumps({"stage": "replay", "warning": "realised differs from requested", "flags": differs},
+                         default=str), file=sys.stderr, flush=True)
     final_raw, final_play = sealed_model(run_dir, n), playing_model(run_dir, n)
     shutil.copyfile(final_raw, out / MODEL_FILE)
     outputs = {"model": input_ref(out / MODEL_FILE)}
@@ -1513,7 +1598,8 @@ def cmd_replay(a: argparse.Namespace) -> int:
             raise RuntimeError(f"replay: the copy of {src} does not match it")
     write_json_atomic(out / rp.REPLAY_MANIFEST, {
         "schema": "SIMPLE_RL_REPLAY_V1", "off_policy_replay": True, "written_unix": time.time(),
-        "flags": flags, "settings_realised": recorded_settings(settings), "arch": arch,
+        "flags": flags, "realised_differs": differs, "settings_requested": recorded_settings(settings),
+        "arch": arch,
         "sources": sources_out, "windows": window_records,
         "totals": {"windows": n, "updates": sum(w["updates"] for w in window_records),
                    "rows_presented": sum(w["rows_presented"] for w in window_records),

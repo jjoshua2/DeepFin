@@ -257,6 +257,41 @@ def trained_row_metrics(*, run_dir: Path, generation: int, gens: list[int], hold
             group.append((s, chosen[start:start + h.size]))
             start += h.size
         rows = gather_rows([group], keys=TRAIN_KEYS, pack=[False])[0]
+        game_ids = np.concatenate([shard_row_meta(s)["game_id"] for s in shards]).astype(np.int64)[pick]
         out[str(g)] = {"presentations_so_far": int(generation) - int(g) + 1, "rows": int(pick.size),
+                       # the sampled rows' games, so a reader can check none is held out
+                       "game_ids": sorted({int(x) for x in game_ids}),
                        **{name: heldout_metrics(model, rows, device) for name, model in models.items()}}
     return out
+
+
+class OptimizerStepLr:
+    """Records, at every optimizer step in this process, each param group's lr as the step reads it (a global torch
+    step pre-hook, so it is the optimizer's own value at the moment of the update, not a setting). ``window()``
+    returns the first and last update's lrs per optimizer class since the previous call, and the step count."""
+
+    def __init__(self) -> None:
+        from torch.optim.optimizer import register_optimizer_step_pre_hook
+
+        self.steps: list[tuple[str, list[float]]] = []
+        self.peak: dict[str, list[float]] = {}
+        self._handle = register_optimizer_step_pre_hook(self._hook)
+
+    def _hook(self, opt: Any, _args: Any, _kwargs: Any) -> None:
+        lrs = [float(g["lr"]) for g in opt.param_groups]
+        name = type(opt).__name__
+        self.steps.append((name, lrs))
+        prev = self.peak.get(name)
+        self.peak[name] = lrs if prev is None or len(prev) != len(lrs) else [max(a, b) for a, b in zip(prev, lrs)]
+
+    def window(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for name, lrs in self.steps:
+            rec = out.setdefault(name, {"steps": 0, "lr_first_update": lrs})
+            rec["steps"] += 1
+            rec["lr_last_update"] = lrs
+        self.steps = []
+        return out
+
+    def close(self) -> None:
+        self._handle.remove()
