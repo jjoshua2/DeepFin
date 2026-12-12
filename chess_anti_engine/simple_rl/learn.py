@@ -1064,9 +1064,9 @@ def plan_batches(n_own: int, *, batch_size: int, sl_frac: float, sl_available: i
     for i in range(0, order.size, own_per):
         own = order[i:i + own_per]
         k = n_sl if own.size == own_per else round(own.size * n_sl / own_per)
-        if sl_pos + k > int(sl_available):
+        if k and sl_pos + k > int(sl_available):
             raise ValueError(f"SL corpus exhausted: need rows {sl_pos}..{sl_pos + k}, have {sl_available} "
-                             "(each SL row is used at most once per run; raise --sl-mix-max-rows)")
+                             "(each SL row is used at most once; size --sl-mix-max-rows before the run)")
         batches.append((own, np.arange(sl_pos, sl_pos + k, dtype=np.int64)))
         sl_pos += k
     return batches, sl_pos
@@ -1091,8 +1091,14 @@ def load_sl_corpus(path: Path, *, max_rows: int, seed: int, need_search: bool,
             missing.append("search_wdl")
         if missing:
             raise ValueError(f"SL corpus shard {shards[int(i)]} lacks {missing}, which the configured loss needs")
-        if not np.all(np.asarray(arrays["has_legal_mask"]) == 1):
+        # A mixed shard can have the array but no target for some rows.
+        # Only the prefix up to the cap enters the corpus shuffle.
+        selected = slice(0, max_rows - rows)
+        if not np.all(np.asarray(arrays["has_legal_mask"])[selected] == 1):
             raise ValueError(f"SL corpus shard {shards[int(i)]} has rows without a legal mask")
+        if need_search and ("has_search_wdl" not in arrays
+                            or not np.all(np.asarray(arrays["has_search_wdl"])[selected] == 1)):
+            raise ValueError(f"SL corpus shard {shards[int(i)]} has rows without search_wdl")
         parts.append({k: v for k, v in arrays.items() if k in TRAIN_KEYS or str(k).startswith("_")})
         if consumed is not None:
             consumed.append(shards[int(i)])  # provenance: the shards actually read
@@ -1103,6 +1109,65 @@ def load_sl_corpus(path: Path, *, max_rows: int, seed: int, need_search: bool,
     if int(out["x"].shape[0]) > max_rows:
         out = {k: (v if str(k).startswith("_") else v[:max_rows]) for k, v in out.items()}
     return out
+
+
+def _check_sl_cursor(run_dir: Path, generation: int, settings: TrainSettings, cursor: int,
+                     inputs: dict[str, dict[str, Any]]) -> None:
+    """A position in a permutation only identifies a row while the order is fixed."""
+    if settings.sample_with_replacement:
+        return
+
+    def shard_digests(refs: dict[str, Any]) -> dict[str, str]:
+        # The numbered keys are the concatenation order, independent of path.
+        return {key: ref["sha256"] for key, ref in refs.items() if key.startswith("sl_shard_")}
+
+    current = shard_digests(inputs)
+    end = 0
+    for g in range(1, generation):
+        phase = read_manifest(run_dir / f"gen_{g:04d}" / "train")
+        if phase is None:
+            continue
+        start, stop = phase["summary"]["sl_cursor"]
+        if start == stop:  # SL disabled or drawn with replacement
+            continue
+        previous = phase["config"]["settings"]
+        if (start != end or previous["seed"] != settings.seed
+                or previous["sl_mix_max_rows"] != settings.sl_mix_max_rows
+                or shard_digests(phase["inputs"]) != current):
+            raise ValueError(f"SL cursor {cursor} cannot continue generation {g}'s order. Restore the same "
+                             "supervised shards, --seed and --sl-mix-max-rows or start a new run")
+        end = stop
+    if end != cursor:
+        raise ValueError(f"SL cursor {cursor} differs from the sealed phases' cursor {end}")
+
+
+def _load_sl_mix(run_dir: Path, generation: int, settings: TrainSettings, cursor: int,
+                 inputs: dict[str, dict[str, Any]]) -> dict[str, np.ndarray]:
+    assert settings.sl_mix_dir  # validate()
+    rows = load_sl_corpus(Path(settings.sl_mix_dir), max_rows=settings.sl_mix_max_rows,
+                          seed=seed_for(settings.seed, "sl"),
+                          need_search=settings.w_wdl > 0 and settings.search_wdl_frac() > 0,
+                          shard_refs=inputs)
+    _check_sl_cursor(run_dir, generation, settings, cursor, inputs)
+    return rows
+
+
+def preflight_train_redo(run_dir: Path, generation: int, settings: TrainSettings) -> None:
+    """Check the replacement inputs before the driver rewinds any sealed phase."""
+    verify_window_shards(run_dir, generation, settings)
+    records = verified_presentation_records(run_dir, before_generation=generation)
+    if not settings.sl_mix_frac:
+        return
+    cursor = 0
+    for record in records:
+        with np.load(record) as z:
+            cursor = max(cursor, int(z["sl_end"]))
+    available = len(_load_sl_mix(run_dir, generation, settings, cursor, {})["x"])
+    n = phase_train_rows(run_dir, generation, settings)
+    if n is not None:  # exact-once, with sealed collects
+        plan_batches(n, batch_size=settings.batch_size, sl_frac=settings.sl_mix_frac,
+                     sl_available=available, rng=np.random.default_rng(seed_for(settings.seed, "train", generation)),
+                     sl_start=cursor, accum_steps=settings.accum_steps)
 
 
 class WindowSampler:
@@ -2438,31 +2503,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     value_head = attach_value_head_lr(trainer, settings)
 
     counts_before, sl_cursor = presentation_counts(run_dir, before_generation=generation)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "manifest.json").unlink(missing_ok=True)  # a redo is unsealed until its own manifest lands
-    for name in (wavg.AVERAGE_MODEL_FILE, wavg.AVERAGE_STATE_FILE):
-        (out_dir / name).unlink(missing_ok=True)  # an earlier attempt's average is never left beside this one's
-    probe_path = run_dir / "probe.npz"
-    if not probe_path.exists():
-        # Fixed for the whole run: the first trained generation's held-out rows
-        # (its training rows only if nothing was held out).
-        source = holdout if int(holdout["x"].shape[0]) > 0 else train_rows
-        n = min(int(settings.probe_rows), int(source["x"].shape[0]))
-        np.savez(probe_path, x=source["x"][:n], legal_mask=source["legal_mask"][:n],
-                 source=np.asarray("holdout" if source is holdout else "train"))
-    with np.load(probe_path) as z:
-        probe = {k: z[k] for k in ("x", "legal_mask")}
-
-    before = heldout_metrics(trainer.model, holdout, settings.device)
     sl_rows = None
     if settings.sl_mix_frac > 0:
-        assert settings.sl_mix_dir  # validate()
-        # One corpus order for the whole run (not per generation), consumed
-        # from the ledger's cursor: no SL row is used twice in a run.
-        sl_rows = load_sl_corpus(Path(settings.sl_mix_dir), max_rows=settings.sl_mix_max_rows,
-                                 seed=seed_for(settings.seed, "sl"),
-                                 need_search=settings.w_wdl > 0 and settings.search_wdl_frac() > 0,
-                                 shard_refs=external_inputs)
+        sl_rows = _load_sl_mix(run_dir, generation, settings, sl_cursor, external_inputs)
         perm = np.random.default_rng(seed_for(settings.seed, "sl-order")).permutation(int(sl_rows["x"].shape[0]))
         sl_rows = {k: (v if str(k).startswith("_") else np.asarray(v)[perm]) for k, v in sl_rows.items()}
     sampler: ScheduledSampler | WindowSampler
@@ -2495,6 +2538,23 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         updates = len(batches) // int(settings.accum_steps)
         if planned is not None and planned != updates:
             raise RuntimeError(f"planned_phase_updates said {planned} updates, the batch plan has {updates}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "manifest.json").unlink(missing_ok=True)  # a redo is unsealed until its own manifest lands
+    for name in (wavg.AVERAGE_MODEL_FILE, wavg.AVERAGE_STATE_FILE):
+        (out_dir / name).unlink(missing_ok=True)  # an earlier attempt's average is never left beside this one's
+    probe_path = run_dir / "probe.npz"
+    if not probe_path.exists():
+        # Fixed for the whole run: the first trained generation's held-out rows
+        # (its training rows only if nothing was held out).
+        source = holdout if int(holdout["x"].shape[0]) > 0 else train_rows
+        n = min(int(settings.probe_rows), int(source["x"].shape[0]))
+        np.savez(probe_path, x=source["x"][:n], legal_mask=source["legal_mask"][:n],
+                 source=np.asarray("holdout" if source is holdout else "train"))
+    with np.load(probe_path) as z:
+        probe = {k: z[k] for k in ("x", "legal_mask")}
+
+    before = heldout_metrics(trainer.model, holdout, settings.device)
 
     anchor = None
     if settings.kl_policy > 0 or settings.kl_wdl > 0:

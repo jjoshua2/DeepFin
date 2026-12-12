@@ -1793,7 +1793,14 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
   order for the whole run, consumed from a cursor kept in the presentation
   records, so under the exact-once schedule each is used at most once per run
   (under `--sample-with-replacement` SL rows are drawn with replacement too and
-  the cursor does not move); an exhausted corpus is an error. The sha256 of every
-  corpus shard actually read, and of `probe.npz`, is in the train manifest; a
-  corpus without a
-  legal mask (or without `search_wdl` when the value target needs it) is refused.
+  the cursor does not move). An exhausted corpus is an error. Size
+  `--sl-mix-max-rows` before the first draw. Once the cursor advances, changing
+  the seed, row limit or ordered shard contents can reshuffle already-used rows
+  into later batches. The next exact-once phase using the corpus refuses those
+  changes even with `--allow-config-change`. A phase with mixing disabled
+  leaves the cursor in place. A standalone `train --redo` checks the supervised
+  corpus and batch plan before changing the pinned settings or unsealing any
+  stages. This costs one additional corpus read on a redo with mixing enabled.
+  The train manifest records a SHA-256 digest for
+  each corpus shard read and for `probe.npz`. A selected row without a legal
+  mask or a required `search_wdl` label causes the phase to fail.
