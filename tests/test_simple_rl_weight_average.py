@@ -342,6 +342,21 @@ def test_ema_is_carried_generation_two_average_depends_on_generation_one(
             assert torch.allclose(wb[k] - v, torch.full_like(v, want), rtol=0, atol=tol), k
 
 
+def test_a_sealed_ema_without_its_state_output_cannot_silently_restart(tmp_path: Path) -> None:
+    run = _phase_run(tmp_path)
+    settings = TrainSettings(**_COMMON, weight_average="ema")
+    train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                     prev_trainer_checkpoint=None, settings=settings)
+    prev = run / "gen_0001" / "train"
+    manifest = json.loads((prev / "manifest.json").read_text())
+    del manifest["outputs"][wavg.AVERAGE_STATE_OUTPUT]
+    (prev / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="does not seal weight_average_state"):
+        train_generation(run_dir=run, generation=2, init_checkpoint=prev / "model.pt",
+                         prev_trainer_checkpoint=prev / "model.pt", settings=settings)
+    assert not (run / "gen_0002" / "train" / "manifest.json").exists()
+
+
 @pytest.mark.parametrize("first", ["off", "tail"])
 def test_a_mid_run_switch_to_ema_starts_a_fresh_ema_and_earlier_generations_keep_their_record(
         tmp_path: Path, first: str) -> None:
@@ -574,6 +589,50 @@ def test_a_phase_killed_after_a_snapshot_resumes_to_the_straight_average(
         assert resumed["weight_average"]["bias_correction"] == summary["weight_average"]["bias_correction"]
 
 
+def test_ema_snapshot_count_must_include_the_carry_before_any_tensor_is_restored() -> None:
+    model = _Pair()
+    _set(model, 0)
+    first = wavg.WeightAverage(model, mode="ema", updates=3, decay=0.9)
+    for _ in range(3):
+        first.update()
+    carry = first.carry_state(generation=1)
+    current = wavg.WeightAverage(model, mode="ema", updates=4, decay=0.9, start=carry["tensors"], start_total=3)
+    _set(model, 1)
+    current.update()
+    current.update()
+    snap = current.state()
+    assert snap["total"] == 5
+    fresh = wavg.WeightAverage(model, mode="ema", updates=4, decay=0.9, start=carry["tensors"], start_total=3)
+    with pytest.raises(RuntimeError, match="snapshot steps 2, expected 3"):
+        fresh.restore(snap, expected_steps=3)
+    # Dividing by 1-d^2 instead of 1-d^5 inflates every published weight.
+    with pytest.raises(RuntimeError, match="total"):
+        fresh.restore({**snap, "total": 2})
+    assert (fresh.total, fresh.steps) == (3, 0)
+    assert all(torch.equal(a, carry["tensors"][k]) for k, a in zip(fresh.keys, fresh.acc, strict=True))
+    fresh.restore(snap)
+    assert fresh.total == 5
+    assert all(torch.equal(a, b) for a, b in zip(fresh.averaged(), current.averaged(), strict=True))
+
+
+@pytest.mark.parametrize("mode", ["tail", "ema"])
+def test_snapshot_refuses_wrong_point_count_or_broadcast_accumulator(mode: str) -> None:
+    model = _Pair()
+    avg = wavg.WeightAverage(model, mode=mode, updates=4, tail_start=0.5)
+    avg.update()
+    avg.update()
+    snap = avg.state()
+    fresh = wavg.WeightAverage(model, mode=mode, updates=4, tail_start=0.5)
+    with pytest.raises(RuntimeError, match="points"):
+        fresh.restore({**snap, "points": snap["points"] + 1})
+    # copy_ would broadcast a single value to the entire bias tensor.
+    snap["acc"][-1] = snap["acc"][-1][:1]
+    with pytest.raises(RuntimeError, match="accumulator"):
+        fresh.restore(snap)
+    assert fresh.steps == 0
+    assert all(not bool(a.any()) for a in fresh.acc)
+
+
 def test_an_ema_snapshot_state_from_before_the_bias_correction_is_refused_with_its_cause() -> None:
     """A mid-phase ema snapshot written by the pre-correction code has no update count: a stated refusal, not a bare
     KeyError, and nothing is restored."""
@@ -675,6 +734,11 @@ def test_playing_output_reads_the_sealed_record(tmp_path: Path) -> None:
     assert wavg.raw_output(run, 1) == (run / "gen_0001" / "train" / "model.pt", "model")
     with pytest.raises(ValueError, match="not sealed"):
         wavg.playing_output(run, 3)
+    # A leftover EMA seal cannot turn a tail into a carry.
+    tail = _manifest(run, 1, "train")
+    tail["outputs"][wavg.AVERAGE_STATE_OUTPUT] = {"sha256": "stale"}
+    with pytest.raises(ValueError, match="seals weight_average_state"):
+        wavg.recorded_mode(tail)
     # A record whose settings and outputs disagree is refused, never guessed.
     m = json.loads((run / "gen_0002" / "train" / "manifest.json").read_text())
     m["config"]["settings"]["weight_average"] = "ema"
