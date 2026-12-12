@@ -1410,6 +1410,9 @@ class RestoreResult:
   # None means "nothing to restore from" -- a fresh start, which is the only
   # case where an empty holdout is the truth rather than a loss.
     holdout_state_dir: Any = None
+    # Same-trial preflight verifies these before loading weights. Hand them
+    # directly to the buffer and release them, without reopening the sidecar.
+    verified_holdout: dict[str, Any] | None = field(default=None, repr=False)
     holdout_frozen: bool = False
     holdout_generation: int = 0
   # Identity of the MEASUREMENT the restored generation was earned under, so a

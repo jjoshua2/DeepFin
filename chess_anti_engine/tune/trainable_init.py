@@ -43,6 +43,7 @@ from chess_anti_engine.replay.shard import (
 )
 from chess_anti_engine.tune._utils import (
     DURABLE_GATE_STATE,
+    SIDECAR_HOLDOUT_ROWS,
     SIDECAR_PID_STATE,
     SIDECAR_RNG_STATE,
     SIDECAR_TRIAL_META,
@@ -51,6 +52,7 @@ from chess_anti_engine.tune._utils import (
 )
 from chess_anti_engine.tune.holdout_state import (
     load_holdout_rows,
+    read_holdout_arrays,
     restored_holdout_scalars,
 )
 from chess_anti_engine.tune.recovery import (
@@ -210,7 +212,8 @@ def peek_checkpoint_arch(ckpt) -> dict | None:
 #                     PB2 exploit clone forks a fresh stream by design
 # Optional, with the reason:
 #   holdout.npz       required when trial_meta.json says holdout_rows_saved > 0;
-#                     otherwise optional (a zero-row holdout writes no file)
+#                     verify count, saved shape and SHA-256 (when recorded)
+#                     on same-trial resume. A zero-row holdout writes no file.
 #   replay_identity.json  required when trial_meta.json records replay_fingerprint;
 #                     the replay directory is checked against it before the
 #                     buffer opens (``_check_replay_identity``; rules in
@@ -602,7 +605,7 @@ def _restore_from_ray_checkpoint(
         owner = str(restored_trial_meta.get("owner_trial_id", "") or "")
         same_trial = not owner or owner == trial_id
         saved_rows = restored_trial_meta.get("holdout_rows_saved")
-        if type(saved_rows) is int and saved_rows > 0 and not (ckpt_dir / "holdout.npz").is_file():
+        if type(saved_rows) is int and saved_rows > 0 and not (ckpt_dir / SIDECAR_HOLDOUT_ROWS).is_file():
             problems.append(
                 f"holdout.npz (the {saved_rows} frozen holdout rows trial_meta.json "
                 "says were saved) is missing"
@@ -635,6 +638,29 @@ def _restore_from_ray_checkpoint(
         restored_rng_state = load_optional_json(ckpt_dir / SIDECAR_RNG_STATE)
     _refuse_incomplete_resume(ckpt_dir, problems)
 
+    arch = peek_checkpoint_arch(ckpt) if same_trial else None
+    if same_trial and restored_trial_meta is not None:
+        meta = restored_trial_meta
+        saved_rows = meta.get("holdout_rows_saved", 0)
+        if type(saved_rows) is not int or saved_rows < 0 or (not saved_rows and "holdout_sha256" in meta):
+            _refuse_incomplete_resume(ckpt_dir, ["holdout.npz has invalid holdout_rows_saved metadata"])
+        elif saved_rows:
+            tc = TrialConfig.from_dict(config)
+            try:
+                arrays = read_holdout_arrays(ckpt_dir / SIDECAR_HOLDOUT_ROWS, meta)
+                # A deliberate encoding migration can change the live plane
+                # count. Validate the saved set against the original network.
+                encoding = (arch or {}).get("input_extra_features", tc.input_extra_features)
+                if arrays["x"].shape[1] != input_plane_count(encoding):
+                    raise ValueError("input plane count does not match the checkpoint")
+                if arrays["policy_target"].shape[1] != policy_size_for_encoding(tc.policy_encoding):
+                    raise ValueError("policy width does not match the run")
+                rr.verified_holdout = arrays
+            except Exception as exc:
+                _refuse_incomplete_resume(ckpt_dir, [f"holdout.npz could not be restored ({exc})"])
+        elif "holdout_rows_saved" in meta:
+            rr.verified_holdout = {}  # zero marker excludes any stale file
+
     owner_optimizer = (
         str(restored_trial_meta.get("optimizer", "") or "")
         if isinstance(restored_trial_meta, dict) else ""
@@ -665,7 +691,7 @@ def _restore_from_ray_checkpoint(
                     if callable(restore_torch_rng) else "not recorded"
                 ),
                 migration=derive_resume_migration(
-                    peek_checkpoint_arch(ckpt),
+                    arch,
                     getattr(trainer, "_model_config", None),
                     getattr(trainer, "model", None),
                 ),
@@ -1486,7 +1512,9 @@ def _restore_holdout_buffer(
         holdout_buf=holdout_buf,
         expected_planes=input_plane_count(tc.input_extra_features),
         expected_policy_size=policy_size_for_encoding(tc.policy_encoding),
+        verified_holdout=restore.verified_holdout,
     )
+    restore.verified_holdout = None
     restore.holdout_frozen, restore.holdout_generation = restored_holdout_scalars(
         rows_restored=rows,
         stored_frozen=restore.holdout_frozen,
