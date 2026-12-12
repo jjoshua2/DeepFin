@@ -16,7 +16,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from chess_anti_engine.eval.arena_options import RESERVED_GUMBEL_FIELDS
 from chess_anti_engine.simple_rl.common import REPO_ROOT, append_jsonl, input_ref, read_manifest, write_manifest
 from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE
 
@@ -45,6 +44,10 @@ def validate_arena_options(games: int, extra_args: tuple[str, ...]) -> None:
         if any(name.startswith(option) for name in _LOOP_ARENA_OPTIONS):
             raise ValueError(f"--arena-arg cannot override loop-controlled arena option {option}")
         if "--cand-gumbel".startswith(option) or "--ref-gumbel".startswith(option):
+            # Import only after the driver's GPU gate. Importing the eval
+            # package also imports torch through its puzzle evaluators.
+            from chess_anti_engine.eval.arena_options import RESERVED_GUMBEL_FIELDS
+
             if not sep and i + 1 < len(extra_args):
                 value = extra_args[i + 1]
             keys = {part.partition("=")[0].strip() for part in value.split(",")}
