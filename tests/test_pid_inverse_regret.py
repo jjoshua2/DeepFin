@@ -257,6 +257,80 @@ def test_emergency_ease_never_exceeds_max_step():
     assert pid.wdl_regret <= 0.15 + 0.01 + 1e-9
 
 
+def test_airbag_uses_larger_fitted_ease_within_both_caps():
+    # Scores of .30, .35, .40 at .10, .15, .20 predict .37 at the .57 target.
+    for fraction, expected in [(0.0, 0.08), (0.20, 0.04), (0.60, 0.08), (0.05, 0.02)]:
+        pid = _mk_pid(regret_max_step=0.08, regret_emergency_ease_step=0.02,
+                      regret_ease_step_frac=fraction)
+        pid.regret_lever.history.clear()
+        _feed_observations(pid, [(0.10, 0.30), (0.15, 0.35)])
+        pid.wdl_regret = 0.20
+        diag = pid.observe(wins=320, draws=0, losses=480, force=True).regret_diag
+        assert diag is not None
+        assert diag.reason == "airbag"
+        assert math.isclose(pid.wdl_regret, 0.20 + expected)
+        assert len(pid.regret_lever.history) == 3
+        if expected > 0.02:
+            assert diag.raw_delta is not None
+            assert math.isclose(diag.raw_delta, 0.17)
+            assert diag.cap is not None
+            assert math.isclose(diag.cap, expected)
+            assert diag.fit_slope is not None
+            assert math.isclose(diag.fit_slope, 1.0)
+
+
+def test_airbag_preserves_minimum_when_fit_would_tighten_or_is_missing():
+    pid = _mk_pid(regret_max_step=0.03, regret_emergency_ease_step=0.02)
+    pid.regret_lever.history.clear()
+    pid.observe(wins=320, draws=0, losses=480, force=True)
+    assert math.isclose(pid.wdl_regret, 0.17)
+    # Nearly all prior batches were strong, so the fit still wants a lower regret.
+    _feed_observations(pid, [(0.20, 0.75), (0.25, 0.85)] * 3)
+    pid.wdl_regret = 0.25
+    diag = pid.observe(wins=320, draws=0, losses=480, force=True).regret_diag
+    fit = _fit_inverse_regret(list(pid.regret_lever.history), target_wr=pid.target)
+    assert fit is not None
+    assert fit < 0.25
+    assert diag is not None
+    assert diag.reason == "airbag"
+    assert diag.fit_slope is None
+    assert math.isclose(pid.wdl_regret, 0.27)
+
+
+def test_airbag_keeps_larger_normal_step_before_fit_is_available():
+    pid = _mk_pid(regret_max_step=0.08, regret_emergency_ease_step=0.02)
+    diag = pid.observe(wins=320, draws=0, losses=480, force=True).regret_diag
+    assert diag is not None
+    assert diag.reason == "airbag"
+    assert diag.fit_slope is None
+    assert math.isclose(pid.wdl_regret, 0.15 + 0.04)
+
+
+def test_nodes_airbag_fitted_ease_reduces_nodes_without_jumping_to_cap():
+    pid = _mk_pid(initial_nodes=12000, initial_wdl_regret=-1.0, nodes_safety_floor=0.5,
+                  nodes_max_step_frac=0.30, nodes_emergency_ease_mult=0.0,
+                  nodes_emergency_ease_step=500)
+    pid.nodes_lever.history.clear()
+    for nodes, wins in [(12000, 160), (11000, 240)]:
+        pid.nodes = nodes
+        pid.observe(wins=wins, draws=0, losses=800 - wins, force=True)
+    pid.nodes = 10000
+    diag = pid.observe(wins=320, draws=0, losses=480, force=True).nodes_diag
+    assert diag is not None
+    assert diag.reason == "airbag"
+    # .40 at 10k with +.10 per 1k reduction predicts .57 at 8300.
+    assert math.isclose(pid.nodes_lever.value, 8300)
+    assert diag.fit_slope is not None
+    assert diag.fit_slope < 0.0
+
+
+def test_airbag_snaps_to_exact_bound():
+    pid = _mk_pid(initial_wdl_regret=0.70, wdl_regret_max=0.80,
+                  regret_max_step=0.10, regret_emergency_ease_step=0.10)
+    pid.observe(wins=0, draws=0, losses=800, force=True)
+    assert pid.wdl_regret == 0.80
+
+
 def test_saturated_batches_do_not_dominate_fit():
     # Codex HIGH finding #2: all-win/all-draw batches should NOT get unbounded
     # weight. The SE floor caps their influence.

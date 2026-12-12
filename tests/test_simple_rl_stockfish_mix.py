@@ -376,7 +376,16 @@ def test_pid_tuning_flags_reach_controller(tmp_path: Path, monkeypatch: pytest.M
     lost = pid.observe(wins=0, draws=0, losses=384)
     assert lost.regret_diag is not None
     assert lost.regret_diag.reason == "airbag"
-    assert lost.wdl_regret_after == pytest.approx(0.18)
+    # The fitted recovery exceeds the configured .02 minimum.
+    assert lost.regret_diag.predicted_value is not None
+    assert lost.wdl_regret_after == pytest.approx(lost.regret_diag.predicted_value)
+    assert 0.18 < lost.wdl_regret_after < 0.24
+
+    # A larger emergency floor must still reach the real controller.
+    stronger = build_stockfish_controller(collect_settings(parse([*tuned_args[:-1], "0.05"])))
+    assert stronger is not None
+    stronger.observe(wins=384, draws=0, losses=0)
+    assert stronger.observe(wins=0, draws=0, losses=384).wdl_regret_after == pytest.approx(0.21)
 
     default_keys = {"sf_opponent_pid_max_step", "sf_opponent_pid_ema_alpha", "sf_opponent_pid_emergency_ease_step"}
     check_run_config(legacy, tmp_path)
