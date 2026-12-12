@@ -1,0 +1,22 @@
+kind VA, M generation 6: ok  [updates 36, window [5, 6] rows 1151, value-head ratio 0.2500000000182691, lr [0.001, 0.001], average tail points 36; games 16, rows 537, full-ply share 0.4625; resigned 1 (0.062), triggered 1, played out 0 (0.000), wrong 0]
+kind VA, M generation 7: ok  [updates 38, window [6, 7] rows 1213, value-head ratio 0.2499999999867506, lr [0.001, 0.001], average tail points 38; games 16, rows 714, full-ply share 0.5028; resigned 0 (0.000), triggered 0, played out 0 (0.000), wrong 0]
+kind VA, VH generation 6: ok  [updates 36, window [5, 6] rows 1151, value-head ratio 0.24999999993460498, lr [0.0005, 0.0005], average tail points 36; games 16, rows 537, full-ply share 0.4625; resigned 1 (0.062), triggered 1, played out 0 (0.000), wrong 0]
+kind VA, VH generation 7: ok  [updates 35, window [6, 7] rows 1117, value-head ratio 0.2500000000682073, lr [0.0005, 0.0005], average tail points 35; games 16, rows 652, full-ply share 0.5150; resigned 1 (0.062), triggered 2, played out 1 (0.500), wrong 0]
+kind VA, VL generation 1: ok  [updates 29, window [1] rows 899, value-head ratio 0.25000000000897776, lr [0.001, 0.001], average tail points 29; games 16, rows 943, full-ply share 0.4995; resigned 1 (0.062), triggered 1, played out 0 (0.000), wrong 0]
+kind VA, VL generation 2: ok  [updates 53, window [1, 2] rows 1673, value-head ratio 0.25000000000765193, lr [0.001, 0.001], average tail points 53; games 16, rows 774, full-ply share 0.4874; resigned 1 (0.062), triggered 1, played out 0 (0.000), wrong 0]
+kind VE, M generation 7: ok  [updates 38, window [6, 7] rows 1187, value-head ratio 0.24999999988306956, lr [0.001, 0.001], average ema points 38; games 16, rows 688, full-ply share 0.5059; resigned 0 (0.000), triggered 0, played out 0 (0.000), wrong 0]
+kind VE, M generation 8: ok  [updates 38, window [7, 8] rows 1214, value-head ratio 0.24999999986425392, lr [0.001, 0.001], average ema points 38; games 16, rows 526, full-ply share 0.4791; resigned 2 (0.125), triggered 2, played out 0 (0.000), wrong 0]
+kind VE, VL generation 1: ok  [updates 29, window [1] rows 899, value-head ratio 0.25000000000897776, lr [0.001, 0.001], average ema points 29; games 16, rows 943, full-ply share 0.4995; resigned 1 (0.062), triggered 1, played out 0 (0.000), wrong 0]
+kind VE, VL generation 2: ok  [updates 55, window [1, 2] rows 1743, value-head ratio 0.25000000001642403, lr [0.001, 0.001], average ema points 55; games 16, rows 844, full-ply share 0.5087; resigned 0 (0.000), triggered 0, played out 0 (0.000), wrong 0]
+kind VW, M generation 7: ok  [updates 40, window [4, 5, 6, 7] rows 2479, value-head ratio 0.25000000000021994, lr [0.001, 0.001], average tail points 40; games 16, rows 567, full-ply share 0.4682; resigned 0 (0.000), triggered 0, played out 0 (0.000), wrong 0]
+kind VW, VL generation 1: ok  [updates 40, window [1] rows 899, value-head ratio 0.25000000000285166, lr [0.001, 0.001], average tail points 40; games 16, rows 943, full-ply share 0.4995; resigned 1 (0.062), triggered 1, played out 0 (0.000), wrong 0]
+kind VW, VL generation 2: ok  [updates 40, window [1, 2] rows 1625, value-head ratio 0.25000000004883516, lr [0.001, 0.001], average tail points 40; games 16, rows 726, full-ply share 0.4922; resigned 1 (0.062), triggered 1, played out 0 (0.000), wrong 0]
+bring-up VL (real replay manifest): ok  [VL: 4 windows, 159 updates, 5006 rows presented, wall 0.5 min; final model_avg 5f2cb1e53833]
+bring-up FL (real replay manifest): ok  [FL: 4 windows, 159 updates, 5006 rows presented, wall 0.4 min; final model_avg 64f1841dbcb7]
+negative control, VL slot holding the s256x8-like replay: caught
+negative control, sources out of order: caught
+negative control, registered warmup 50 against a real warmup of 60: caught
+negative control, VH registered at lr 1e-3 against its real 5e-4: caught
+negative control, another loop pin: caught
+real-manifest checks failed: 0
+toy_validity rc=0

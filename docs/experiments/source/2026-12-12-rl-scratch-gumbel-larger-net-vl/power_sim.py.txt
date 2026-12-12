@@ -1,0 +1,95 @@
+"""Power of the VL rule, simulated as the rule computes it (record 2026-12-12-rl-scratch-gumbel-larger-net-vl). VI's
+power_sim.py (sha256 in VI's record) with this run's contrasts and the gate.
+
+Usage: power_sim.py RULEDIR [N]   (RULEDIR holds va_vl_rule.py and the files it imports; N simulations per row)
+
+The words come from va_vl_rule.vl_word (VL - M) and va_vi_rule.arm_word (VH - M) themselves. Per depth s the pooled
+estimate is D_s = truth + snapshot part + pair part; the rule's interval is D_s +- 1.96 SE_s with the PAIR-ONLY SE_s
+(VI's SE_REG 8.55 / 8.83 for four 400-pair blocks), as the rule computes it from the games; snapshot noise enters the
+truth only.
+  pair part      N(0, SE_s^2), cross-depth correlation 0 (VI measured +0.004)
+  snapshot part  each net has a per-depth deviation N(0, tau^2), correlated KAPPA across depths (0 or 1). A contrast
+                 pooled over four blocks, one net of each line per block: variance (tau_X^2 + tau_M^2) / 4.
+                 tau_M = tau_VH = 10 (VI's TAU_REG); tau_VL = 15 (registered: a larger net early in its loop life)
+  the gate       VL0 - VA79 on ONE 400-pair block per depth: pair SE 2 x SE_REG (17.1 / 17.7); snapshot: VL0 is one net
+                 (tau_VL), VA79's cells are VI's sealed ones (its snapshot deviation is part of the truth being compared)
+"""
+from __future__ import annotations
+
+import math
+import random
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
+import va_vl_rule as r  # noqa: E402
+
+vi = r.vi
+N = int(sys.argv[2]) if len(sys.argv) > 2 else 200_000
+SE = vi.SE_REG
+TAU_M, TAU_VL = vi.TAU_REG, 15.0
+
+
+def draw2(rng: random.Random, sd: tuple[float, float], corr: float) -> tuple[float, float]:
+    z1, z2 = rng.gauss(0, 1), rng.gauss(0, 1)
+    return sd[0] * z1, sd[1] * (corr * z1 + math.sqrt(max(0.0, 1 - corr * corr)) * z2)
+
+
+def depth_dicts(dv: tuple[float, float], se: dict[int, float]) -> dict[int, dict]:
+    return {s: {"diff": x, "lo": x - 1.96 * se[s], "hi": x + 1.96 * se[s], "se": se[s]} for s, x in zip((100, 256), dv)}
+
+
+def sim(word, delta: float, tau_x: float, kappa: float, seed: int, words: list[str]) -> dict[str, float]:
+    rng = random.Random(seed)
+    cnt = {w: 0 for w in words}
+    sd = math.sqrt(tau_x ** 2 + TAU_M ** 2) / 2
+    for _ in range(N):
+        p = draw2(rng, (SE[100], SE[256]), 0.0)
+        u = draw2(rng, (sd, sd), kappa)
+        d = depth_dicts((delta + u[0] + p[0], delta + u[1] + p[1]), SE)
+        w = word(d, {"diff": (d[100]["diff"] + d[256]["diff"]) / 2})
+        cnt[w.split(" (")[0]] += 1
+    return {k: v / N for k, v in cnt.items()}
+
+
+def gate(delta: float, tau: float, kappa: float, seed: int) -> float:
+    rng = random.Random(seed)
+    se1 = (2 * SE[100], 2 * SE[256])
+    hit = 0
+    for _ in range(N):
+        p = draw2(rng, se1, 0.0)
+        u = draw2(rng, (tau, tau), kappa)
+        hit += all(delta + u[i] + p[i] < r.SHORT_ELO for i in range(2))
+    return hit / N
+
+
+def main() -> None:
+    print(f"# VL power, simulated ({N:,} draws per row; Monte-Carlo SE of a probability <= {0.5 / math.sqrt(N):.4f})")
+    print(f"# rule: VL ADOPT mean-of-depths > {r.ADOPT_VL:+.0f}; VH ADOPT > {vi.ADOPT_MEAN_MIN:+.0f} (VI's); pair-only SE "
+          f"{SE[100]} / {SE[256]}; tau_M = tau_VH {TAU_M}, tau_VL {TAU_VL}; BRING-UP SHORT below {r.SHORT_ELO:+.0f} at both depths")
+    seed = 20261212
+    for name, fn, tau, words in (("VL - M (vl_word)", r.vl_word, TAU_VL, ["HELPS", "ADOPT", "HARM", "NOT RESOLVED", "UNREAD"]),
+                                 ("VH - M (VI's arm_word)", vi.arm_word, TAU_M, ["HELPS", "ADOPT", "HARM", "NOT RESOLVED", "UNREAD"])):
+        print(f"\n## {name}: true difference equal at both depths; snapshot spread sqrt(tau_X^2 + tau_M^2) / 2 = "
+              f"{math.sqrt(tau ** 2 + TAU_M ** 2) / 2:.1f} per depth\n")
+        print("| true | kappa | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |")
+        print("|---|---|---|---|---|---|---|")
+        for delta in (-20, -10, 0, 10, 20, 30):
+            for kappa in (1.0, 0.0):
+                seed += 1
+                p = sim(fn, delta, tau, kappa, seed, words)
+                print(f"| {delta:+d} | {kappa:.0f} | {p['HELPS']:.3f} | {p['ADOPT']:.3f} | {p['HELPS'] + p['ADOPT']:.3f} | "
+                      f"{p['HARM']:.3f} | {p['NOT RESOLVED']:.3f} |")
+    print("\n## The gate: P(BRING-UP SHORT) by the true VL0 - VA79 (equal at both depths), one 400-pair block per depth\n")
+    print("| true VL0 - VA79 | pair only | tau_VL 15, kappa 1 | tau_VL 15, kappa 0 |")
+    print("|---|---|---|---|")
+    for delta in (25, 0, -10, -25, -40, -50, -75):
+        vals = []
+        for tau, kappa in ((0.0, 0.0), (TAU_VL, 1.0), (TAU_VL, 0.0)):
+            seed += 1
+            vals.append(gate(delta, tau, kappa, seed))
+        print(f"| {delta:+d} | " + " | ".join(f"{v:.3f}" for v in vals) + " |")
+
+
+if __name__ == "__main__":
+    main()

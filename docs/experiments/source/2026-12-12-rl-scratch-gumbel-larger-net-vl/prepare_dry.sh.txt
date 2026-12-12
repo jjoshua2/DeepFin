@@ -1,0 +1,52 @@
+#!/bin/bash
+# Dry runs of the REAL prepare_run_VL.sh on synthetic main-line runs (scratch only)
+S=<SCRATCH>
+P=<CPU_PY>
+A=${APP:-$S/app}
+D=$S/prep; rm -rf $D; mkdir -p $D
+mk() {  # mk NAME LINE: a synthetic tree NAME with run_<LINE> (and run_VA for VE / VW lines) + start.json
+  local n=$1 l=$2; mkdir -p $D/$n
+  $P -I $S/stubtools/synth_run_m.py $D/$n/run_$l $D/$n/run_V $D/$n/run_K $D/$n/run_VA $l > /dev/null
+  echo "{\"M\": \"$l\"}" > $D/$n/start.json
+}
+pr() { local want=$1 lab=$2; shift 2; "$@" > $D/last.out 2>&1; local rc=$?; echo "$lab: rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL) | $(grep -E 'REFUSED|BAD|done|OK' $D/last.out | head -2 | sed "s|$D/||g" | tr '\n' ' ' | cut -c1-230)"; }
+run() { local want=$1 lab=$2 n=$3 l=$4; shift 4; pr "$want" "$lab" env PY=$P START=$D/$n/start.json SRC=$D/$n/run_$l VA_SRC=$D/$n/run_VA V_SRC=$D/$n/run_V K_SRC=$D/$n/run_K DST=$D/$n/run_VH "$@" bash $A/prepare_run_VL.sh; }
+for l in VA VE VW; do
+  mk $l $l
+  run 0 "CHECK_SOURCE_ONLY, main line $l" $l $l CHECK_SOURCE_ONLY=1
+  run 0 "build run_VH from run_$l" $l $l
+  R=$D/$l/run_VH/loop
+  echo "   $l: gen 79 whole: $(ls $R/gen_0079/train | tr '\n' ' '); zarr in 79/78/77/76 collect: $(for g in 79 78 77 76; do [ -d $R/gen_00$g/collect/shards/shard_00000.zarr ] && echo -n "y " || echo -n "n "; done); weights kept below 79: $(find $R -path '*gen_007[0-8]*' \( -name 'model*.pt' -o -path '*snapshots*' \) | wc -l); prepared json: $(test -f $D/$l/run_VH/prepared_from_M79.json && $P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["line"], d["main_line"])' $D/$l/run_VH/prepared_from_M79.json)"
+  run 1 "rebuild run_VH (exists), main line $l" $l $l
+done
+mk g80 VA; mkdir -p $D/g80/run_VA/loop/gen_0080/collect
+run 1 "the source holds generation 80" g80 VA
+mk rc VE; $P -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['changes'].append({'diff': {'resign_threshold': {'was': None, 'now': -0.9}}}); json.dump(d, open(p, 'w'))" $D/rc/run_VE/loop/run_config.json
+run 1 "a fifth settings change in run_VE's run_config.json" rc VE
+mk vw VW; echo x >> $D/vw/run_VW/loop/gen_0077/collect/shards/shard_00000.zarr/x/0
+run 1 "VW: generation 77's row store altered after sealing (copied whole for VW)" vw VW
+mk pin VE; $P -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['git']['dirty']=True; json.dump(d, open(p, 'w'))" $D/pin/run_VE/loop/gen_0072/train/manifest.json
+run 1 "a VI train (gen 72) not at VA's pin, clean" pin VE
+mk wrongline VE; echo '{"M": "VA"}' > $D/wrongline/start.json
+run 1 "start.json names VA but only run_VE exists" wrongline VA
+mk noline VA; echo '{}' > $D/noline/start.json
+run 1 "start.json names no line" noline VA
+# a main line that VI itself built lean (run_VE / run_VW: generations 0-66 without weights / row stores, omitted_outputs.json)
+mk lean VE
+$P -I - $D/lean/run_VE <<'PY'
+import json, shutil, sys
+from pathlib import Path
+root = Path(sys.argv[1]); loop = root / "loop"; om = []
+for g in range(0, 67):
+    d = loop / f"gen_{g:04d}"
+    for p in sorted(d.rglob("*")):
+        r = str(p.relative_to(loop))
+        if p.is_file() and (r.endswith(("/model.pt", "/model_avg.pt")) or "/snapshots/" in r):
+            om.append({"output": r, "sha256": "x"}); p.unlink()
+    z = d / "collect" / "shards" / "shard_00000.zarr"
+    if z.exists():
+        shutil.rmtree(z); om.append({"output": f"gen_{g:04d}/collect/shards (row stores; meta files copied)", "sha256": "x"})
+(root / "omitted_outputs.json").write_text(json.dumps(om))
+PY
+run 0 "CHECK_SOURCE_ONLY on a lean run_VE (VI's fork layout)" lean VE CHECK_SOURCE_ONLY=1
+run 0 "build run_VH from a lean run_VE" lean VE

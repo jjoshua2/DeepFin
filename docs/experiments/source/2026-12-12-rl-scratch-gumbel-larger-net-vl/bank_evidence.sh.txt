@@ -1,0 +1,21 @@
+#!/bin/bash
+# Copy the FINAL apparatus (byte for byte) and the harnesses / outputs (local paths replaced by placeholders) into the
+# record's source directory.
+set -eu
+TMPROOT="/tmp/""claude-1000"; HOMEROOT="/home/""josh"
+S=<SCRATCH>
+W=<WORKTREES>/next-run-vl/docs/experiments/source/2026-12-12-rl-scratch-gumbel-larger-net-vl
+rm -rf "$W"; mkdir -p "$W"; cd "$S"
+for f in run_VL.sh check_VL_ready.sh va_vl_rule.py launch_scratch_VL.sh prepare_run_VL.sh; do cp "$S/final/$f" "$W/$f.txt"; done
+scrub() { sed -e "s|$S|<SCRATCH>|g" -e "s|${S%/next-run-vl}/vi-author|<VI_SCRATCH>|g" -e "s|<BANK>|<BANK>|g" \
+  -e "s|<CPU_PY>|<CPU_PY>|g" -e "s|$TMPROOT/[^ ]*/tasks|<TASKS>|g" \
+  -e "s|<WORKTREES>|<WORKTREES>|g" -e "s|<ARTIFACTS>|<ARTIFACTS>|g" \
+  -e "s|<LIVE_CHECKOUT>|<LIVE_CHECKOUT>|g" -e "s|<SF_DIR>|<SF_DIR>|g" -e "s|<HOME>|<HOME>|g" "$1" > "$2"; }
+for f in stubtools/*.sh stubtools/*.py cpustub/toy.sh cpustub/tiny.json cpustub/tiny2.json vi/run_vi.sh; do
+  [ -f "$S/$f" ] && scrub "$S/$f" "$W/$(basename "$f").txt"
+done
+for f in scenarios.out scenarios2.out mutants.out power/power_sim.out prepare_dry.out launcher_test.out ready_dry.out toy_validity.out rule_outputs.txt happy_driver.out; do
+  [ -f "$S/$f" ] && scrub "$S/$f" "$W/$(basename "$f").txt"
+done
+grep -rl "$HOMEROOT\|$TMPROOT" "$W" && { echo "LOCAL PATHS REMAIN"; exit 1; }
+ls "$W" | wc -l

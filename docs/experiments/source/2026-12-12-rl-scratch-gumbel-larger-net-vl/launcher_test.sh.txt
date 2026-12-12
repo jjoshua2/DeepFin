@@ -1,0 +1,94 @@
+#!/bin/bash
+# The REAL launch_scratch_VL.sh under a stub home (scratch only; no GPU touched): the real pin worktrees (symlinks), a
+# fake nvidia-smi printing an idle GPU, a stub python that logs simple_rl_loop.py's argv and seals what was asked (a
+# generation, a benchmark collect, a replay); the real python otherwise.
+S=<SCRATCH>
+A=${APP:-$S/app}
+H=$S/home; rm -rf $H; mkdir -p $H/bin $H/projects/chess/.venv/bin $H/projects/chess-worktrees
+ln -s <WORKTREES>/rl-scratch-gumbel-pin-vs10 $H/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+ln -s <WORKTREES>/next-run-vl-pin-fbf5a64 $H/projects/chess-worktrees/rl-scratch-gumbel-pin-replay-fbf5a64
+BK=$H/chess-artifacts/operations/rl-scratch-gumbel-20261206; mkdir -p $BK/models $BK/run_VLnext/bringup/VL
+cp $S/templates/s384x10.json $S/dry/base_va/models/s256x8.json $BK/models/; cp $A/launch_scratch_VL.sh $BK/
+for L in VA VE VW; do mkdir -p $BK/run_$L/loop/gen_0079/train; cp $S/dry/base_$(echo $L | tr A-Z a-z)/run_$L/loop/run_config.json $BK/run_$L/loop/; echo '{}' > $BK/run_$L/loop/gen_0079/train/manifest.json; done
+echo '{"M": "VA"}' > $BK/run_VLnext/start.json
+cat > $H/bin/nvidia-smi <<'X'
+#!/bin/bash
+# stub: idle GPU (never touches a GPU)
+case "$*" in *utilization*) echo "1000, 0";; *) echo "1000"; echo "1234";; esac
+X
+cat > $H/projects/chess/.venv/bin/python <<'X'
+#!/bin/bash
+REAL=<CPU_PY>
+for a in "$@"; do
+  if [ "$a" = scripts/simple_rl_loop.py ]; then
+    printf '%s\n' "$*" >> "$STUB_LOG"
+    exec "$REAL" -I - "$@" <<'PYEOF'
+import json, sys
+from pathlib import Path
+a = sys.argv[1:]
+sub = a[a.index("scripts/simple_rl_loop.py") + 1]
+if sub == "run":
+    run = Path(a[a.index("--run-dir") + 1]); g = int(a[a.index("--generations") + 1])
+    rc = json.loads((run / "run_config.json").read_text()) if (run / "run_config.json").is_file() else {"changes": []}
+    run.mkdir(parents=True, exist_ok=True); (run / "run_config.json").write_text(json.dumps(rc))
+    if "--allow-config-change" in a:
+        rc["changes"].append({"diff": {"stub": {"was": 0, "now": 1}}, "argv": a})
+        (run / "run_config.json").write_text(json.dumps(rc))
+    d = run / f"gen_{g:04d}" / "train"; d.mkdir(parents=True, exist_ok=True); (d / "manifest.json").write_text("{}")
+elif sub == "collect":
+    d = Path(a[a.index("--run-dir") + 1]) / "gen_0001" / "collect"; d.mkdir(parents=True, exist_ok=True); (d / "stats.json").write_text("{}")
+elif sub == "replay":
+    d = Path(a[a.index("--out-dir") + 1])
+    if d.exists():
+        raise SystemExit("replay: the out dir exists (refused, as the real replay)")
+    d.mkdir(parents=True); (d / "replay_manifest.json").write_text("{}")
+PYEOF
+  fi
+done
+case "$*" in *memory_ceiling*) echo 30000; exit 0;; esac
+exec "$REAL" "$@"
+X
+chmod +x $H/bin/nvidia-smi $H/projects/chess/.venv/bin/python
+export HOME=$H PATH=$H/bin:/usr/bin:/bin STUB_LOG=$S/launcher_argv.log GATE_POLL_S=0
+rm -f $STUB_LOG
+L=$BK/launch_scratch_VL.sh
+r() { local want=$1 st=$2; shift 2; env "$@" bash $L $st > /dev/null 2>&1; local rc=$?; echo "$st $* -> rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL)"; }
+mkdir -p $BK/run_VH/loop/gen_0079/train; cp $BK/run_VA/loop/run_config.json $BK/run_VH/loop/   # as prepare_run_VL.sh: before M80
+mv $BK/run_VH/loop $BK/run_VH_loop_held   # VH not prepared yet (refused below)
+r 0 loop ARM=M MAX_GEN=80
+r 0 loop ARM=M MAX_GEN=81
+mv $BK/run_VH_loop_held $BK/run_VH/loop
+r 9 loop ARM=VH MAX_GEN=80
+echo '{}' > $BK/run_VH/prepared_from_M79.json
+r 0 loop ARM=VH MAX_GEN=80
+r 0 loop ARM=VH MAX_GEN=81
+r 9 loop ARM=VL MAX_GEN=1
+echo '{}' > $BK/run_VLnext/bringup/VL/replay_manifest.json
+r 0 loop ARM=VL MAX_GEN=2
+r 2 loop ARM=M MAX_GEN=79
+r 2 loop ARM=M MAX_GEN=116
+r 2 loop ARM=VL MAX_GEN=61
+r 2 loop ARM=VX MAX_GEN=80
+r 2 loop ARM=M MAX_GEN=
+r 2 bogus
+r 2 replay NET=XL
+rm -rf $BK/run_VLnext/bringup/VL
+r 0 replay NET=VL
+r 0 replay NET=VL
+mkdir -p $BK/run_VLnext/bringup/FL; echo partial > $BK/run_VLnext/bringup/FL/model.pt
+r 0 replay NET=FL
+echo "   FL partial moved aside: $(ls $BK/run_VLnext/bringup | grep -c 'FL.partial_')"
+for p in M_collect L_collect M_train L_train; do r 0 bench PART=$p; done
+r 0 bench PART=M_collect
+echo "   bench: peak files $(ls $BK/run_VLnext/bench/*.peak_mib | wc -l) (value $(cat $BK/run_VLnext/bench/M_collect.peak_mib)), earlier attempt moved aside $(ls $BK/run_VLnext/bench | grep -c 'M_collect.partial_')"
+r 2 bench PART=X
+<CPU_PY> -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['changes'].append({'diff':{'x':1}}); d['changes'].append({'diff':{'y':1}}); json.dump(d,open(p,'w'))" $BK/run_VA/loop/run_config.json
+r 9 loop ARM=M MAX_GEN=82
+echo '{"M": "VS"}' > $BK/run_VLnext/start.json; r 9 loop ARM=M MAX_GEN=82
+echo '{"M": "VW"}' > $BK/run_VLnext/start.json; r 0 loop ARM=M MAX_GEN=80
+echo '{"M": "VE"}' > $BK/run_VLnext/start.json; r 0 loop ARM=M MAX_GEN=80
+echo "invocations (flags that differ between lines):"
+awk '{n=split($0,a," "); s=""; for(i=1;i<=n;i++){ if(a[i]=="run"||a[i]=="collect"||a[i]=="replay") if(a[i-1]=="scripts/simple_rl_loop.py") s=s" "a[i];
+  if(a[i]=="--run-dir"||a[i]=="--out-dir"||a[i]=="--generations"||a[i]=="--generation"||a[i]=="--lr"||a[i]=="--warmup-steps"||a[i]=="--init-optimizer-state"||a[i]=="--init-checkpoint"||a[i]=="--model-config"||a[i]=="--resign-threshold"||a[i]=="--max-plies"||a[i]=="--games"||a[i]=="--weight-average"||a[i]=="--window"||a[i]=="--updates"||a[i]=="--snapshot-updates"||a[i]=="--sources-file") s=s" "a[i]" "a[i+1];
+  if(a[i]=="--allow-config-change"||a[i]=="--reapply-optimizer-hparams"||a[i]=="--random-init"||a[i]=="--sample-with-replacement") s=s" "a[i]} print s}' $STUB_LOG | sed "s|$BK/||g; s|$H/||g"
+echo "   sources file: $(wc -l < $BK/run_VLnext/bringup/sources.txt) lines, first $(head -1 $BK/run_VLnext/bringup/sources.txt | sed "s|$BK/||"), last $(tail -1 $BK/run_VLnext/bringup/sources.txt | sed "s|$BK/||")"

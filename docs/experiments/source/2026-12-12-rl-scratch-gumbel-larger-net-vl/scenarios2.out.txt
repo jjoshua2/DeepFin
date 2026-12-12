@@ -1,0 +1,21 @@
+== a line outside [0.25, 0.75] at the chosen rung -> VL UNREAD (VL ~+550 over M at both depths)
+band                           want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL UNREAD; VH ADOPT; next main-line net VH115
+   band: VL rule (mechanical): VL UNREAD; (want VL UNREAD); UNREAD (a line out of [0.25, 0.75], pairs missing, or a block saturated)
+   band: 
+== K = 3 (bring-up 11,718 s leaves room for three VL generations) -> VL UNREAD
+unread3                        want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL UNREAD; VH NOT RESOLVED; next main-line net VA115
+   unread3: VL's K = 3 (want 3); VL rule (mechanical): VL UNREAD; (want VL UNREAD)
+== an exact pilot tie (|mean - 0.5| equal at two played rungs) -> the stronger rung
+   pilot_tie: rung: 100 sims: pilot means e1750 0.600, e1900 0.400 -> e1900; 256 sims: pilot means e2200 0.670, e2350 0.465 -> e2350 (agrees with the sealed rungs.json) (want e1750 0.600, e1900 0.400 -> e1900)
+== stage 0: M79's rate above 40,000 is reported only (the run continues; a bring-up fault stops it right after)
+rate_high                      want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+   rate_high: 1 report line (want 1); bench.json sealed: yes (want yes); rate_above_report True (want True); bring-up VL started 1 (want 1)
+== the disk runs out mid-phase -> exit 9 (not retryable), and the rerun refuses at its start
+disk_midrun                    want 9   got 9   PASS | VL: REFUSED: disk: 5 GiB free after M82 failed (below the 10.0 GiB floor; the disk may have run out mid-stage); coordinator decides (not retryable)
+disk_midrun                    want 9   got 9   PASS | VL: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 52.7 GiB (coordinator decides)
+   disk_midrun: generations sealed 2 (want 2: 80-81)
+== mutant of the driver: the after-failure disk check removed -> the same failure exits 1 (would be retried)
+   mutated lines: 1 (want 1)
+disk_midrun_mutant             want 1   got 1   PASS | VL: M stopped short at generation 82 (rc=1): driver stops for the coordinator
+   (want 1 here: the mutant is caught by the exit code differing from disk_midrun's 9)
+SCENARIOS2 DONE

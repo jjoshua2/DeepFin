@@ -1,0 +1,208 @@
+"""Mutation check of va_vl_rule.py (VI's mutants.py, sha256 in VI's record, with this run's checks). Each mutant is one
+textual change of a copy of the rule; it is CAUGHT if any read-only probe's output or exit code differs from the
+original's. Probes: the words at every boundary, the table, the walk, and the rule's own commands on the finished dry
+banks (rule-dry, gate, rung-select, k-check, next, report, valid, replay-valid, resign-stop, bench-seal, vi-decision,
+net), including every validity-fault bank at its faulty generation.
+
+Usage: mutants.py RULE   (RULE = the rule file to mutate; its imports are taken from <scratch>/ref)"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+import sys
+from pathlib import Path
+
+S = Path("<SCRATCH>")
+PY = "<CPU_PY>"
+SRC = Path(sys.argv[1]).read_text()
+DEPS = [S / "ref" / f for f in ("va_vi_rule.py", "va_next_rule.py", "deq_rule.py", "ladder2_rule.py", "anchor_rule.py")]
+D = S / "dry"
+
+
+def bank(n: str) -> list[str]:
+    return [str(D / n / "run_VLnext"), str(D / n)]
+
+
+PROBES: list[list[str]] = [["table"]]
+for w in (("0", "30", "0.1", "30"), ("0.1", "30", "0.1", "30"), ("-10", "30", "-10", "30"), ("-9.9", "30", "-10", "30"),
+          ("-30", "0", "-10", "30"), ("-30", "-0.1", "-10", "30"), ("-30", "-0.1", "50", "90"), ("-5", "25", "-6", "24")):
+    PROBES += [["vl-words", *w], ["words", *w]]
+for a in (("[70,84]", "[14]", "100"), ("[70,84,98]", "[14,14]", "100"), ("[70,84,98,112]", "[14,14,14]", "100"),
+          ("[70,90,110]", "[20,20]", "100"), ("[120]", "[]", "100")):
+    PROBES.append(["walk", *a])
+for n in ("happy_va", "happy_ve", "happy_vw", "short", "unread", "vh_falsestop", "band", "unread3"):
+    PROBES += [["rule-dry", *bank(n)], ["gate", *bank(n)], ["rung-select", *bank(n)], ["k-check", *bank(n)]]
+PROBES.append(["rung-select", *bank("pilot_tie")])
+PROBES += [["report", *bank("happy_va")], ["report", *bank("happy_ve")], ["next", *bank("launcher_refuse2")],
+           ["next", *bank("happy_va")]]
+for ln, g in (("M", "115"), ("VH", "115"), ("VL", "12")):
+    PROBES.append(["valid", ln, g, *bank("happy_va")])
+PROBES += [["valid", "M", "115", *bank("happy_ve")], ["valid", "VL", "4", *bank("happy_ve")],
+           ["valid", "M", "115", *bank("happy_vw")], ["valid", "VL", "4", *bank("happy_vw")]]
+for net in ("VL", "FL"):
+    PROBES.append(["replay-valid", net, *bank("happy_va")])
+for net in ("VA079", "VS12", "VL12", "VL61", "FL1", "VH79", "VA80"):
+    PROBES.append(["net", net, *bank("happy_va")])
+FAULTS = {"v_M_80_noresign": ("M", 80), "v_M_80_resignwrongcount": ("M", 80), "v_M_81_pin": ("M", 81), "v_M_81_rawinit": ("M", 81),
+          "v_M_82_playraw": ("M", 82), "v_M_82_settingsleak": ("M", 82), "v_M_83_runconfig": ("M", 83), "v_M_83_games": ("M", 83),
+          "v_M_84_fullprob": ("M", 84), "v_M_84_window": ("M", 84), "v_M_85_rows": ("M", 85), "v_M_85_lr": ("M", 85),
+          "v_M_86_warmup": ("M", 86), "v_VH_80_noreapply": ("VH", 80), "v_VH_81_lr": ("VH", 81), "v_VH_82_settingsleak": ("VH", 82),
+          "v_VL_1_initstep": ("VL", 1), "v_VL_2_arch": ("VL", 2), "v_VL_2_playraw": ("VL", 2), "v_VE_M_81_nocarry": ("M", 81),
+          "v_VW_M_81_window": ("M", 81)}
+for n, (ln, g) in FAULTS.items():
+    PROBES.append(["valid", ln, str(g), *bank(n)])
+for f in ("order", "pres3", "holdout", "updates", "lr", "differs", "settings", "arch", "pin"):
+    PROBES.append(["replay-valid", "VL", *bank(f"r_VL_{f}")])
+PROBES += [["replay-valid", "FL", *bank("r_FL_arch")], ["resign-stop", "VH", *bank("vh_falsestop")],
+           ["resign-stop", "M", *bank("v_M_82_falseresign")], ["resign-stop", "VH", *bank("happy_va")],
+           ["bench-seal", *bank("mem_high")], ["bench-seal", *bank("happy_va")], ["bench-seal", *bank("rate_high")]]
+for n in ("vi_unfinished", "vi_norule", "vi_edited", "vi_words", "vi_cell", "happy_va", "happy_ve", "happy_vw"):
+    PROBES.append(["vi-decision", str(D / n)])
+
+T = "    if all(d[s][\"lo\"] > 0 for s in SIMS):   # type: ignore[index]\n        return \"HELPS\"\n    if md[\"diff\"] > ADOPT_VL"
+MUTANTS = {
+    # words
+    "VL HELPS at either depth": (T, T.replace("if all(", "if any(")),
+    "VL HELPS at LB95 > -1": (T, T.replace('["lo"] > 0', '["lo"] > -1')),
+    "VL ADOPT bar +10 -> +5": ("ADOPT_VL = 10.0", "ADOPT_VL = 5.0"),
+    "VL ADOPT bar +10 -> +15": ("ADOPT_VL = 10.0", "ADOPT_VL = 15.0"),
+    "VL ADOPT >= instead of >": ('    if md["diff"] > ADOPT_VL and', '    if md["diff"] >= ADOPT_VL and'),
+    "VL ADOPT without the neither-UB95-below-0 clause": ('    if md["diff"] > ADOPT_VL and not any(d[s]["hi"] < 0 for s in SIMS):',
+                                                          '    if md["diff"] > ADOPT_VL:'),
+    "VL ADOPT from the 100-sim point only": ('    if md["diff"] > ADOPT_VL and', '    if d[100]["diff"] > ADOPT_VL and'),
+    "VL HARM only at both depths": ('        return "ADOPT"\n    if any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "HARM"\n    return "NOT RESOLVED"\n\n\ndef read_contrast',
+                                    '        return "ADOPT"\n    if all(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "HARM"\n    return "NOT RESOLVED"\n\n\ndef read_contrast'),
+    "VH words use VL's (bar +10)": ("        w = vl_word(d, md) if arm == \"VL\" else vi.arm_word(d, md)", "        w = vl_word(d, md)"),
+    "mean of depths unpaired (from the depth estimates)": ('        md = mean_contrast(run, bank, arm, "M", rg) if all(d[s] is not None for s in SIMS) else None',
+                                                            '        md = vi.mean_of_depths(d) if all(d[s] is not None for s in SIMS) else None'),
+    "both qualify -> VH": ('    if words["VL"] in ("HELPS", "ADOPT"):\n        nxt = f"VL{vl_k(run)}"', '    if words["VL"] in ("HELPS", "ADOPT") and words["VH"] not in ("HELPS", "ADOPT"):\n        nxt = f"VL{vl_k(run)}"'),
+    "band check dropped": ("        ok = p is not None and all(bands.values())", "        ok = p is not None"),
+    "blocks reversed (offset j plays VI's block 79 - j)": ("BLOCK = {j: vi.BLOCKS[76 + j] for j in DECIDE}", "BLOCK = {j: vi.BLOCKS[79 - j] for j in DECIDE}"),
+    "VL's deciding nets one generation early": ('    return f"{m if line == \'M\' else line}{last - 3 + j}"', '    return f"{m if line == \'M\' else line}{last - 4 + j}"'),
+    "VL read with K >= 3": ("VL_CAP, VL_MIN_READ = 60, 4", "VL_CAP, VL_MIN_READ = 60, 3"),
+    # the gate
+    "SHORT at -25 -> -15": ("SHORT_ELO = -25.0", "SHORT_ELO = -15.0"),
+    "SHORT at either depth": ("    short = all(p is None or p < SHORT_ELO for p in pts.values()) and all(", "    short = any(p is not None and p < SHORT_ELO for p in pts.values()) and all("),
+    "gate reference = the main line's 79, not VA79": ('        cs = {n: net_cells(run, bank, n, rg[s], s, GATE_CHUNKS) for n in ("VL0", "FL0", "VA79")}',
+                                                       '        cs = {n: net_cells(run, bank, n if n != "VA79" else f"{m_line(run)}79", rg[s], s, GATE_CHUNKS) for n in ("VL0", "FL0", "VA79")}'),
+    # the pilot
+    "pilot: tie to the weaker rung": ("            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))",
+                                      "            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), LADDER_ORDER.index(x)))"),
+    "pilot: the rung farthest from 0.5": ("            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))",
+                                          "            best = max(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))"),
+    "pilot starts one rung stronger than VI's": ("    r = vi_rungs(bank)[s]\n    played", "    r = LADDER_ORDER[LADDER_ORDER.index(vi_rungs(bank)[s]) + 1]\n    played"),
+    # cost and schedule
+    "schedule ties VH before M": ('    ln = min(pick, key=lambda x: (lines[x]["cum"], ("M", "VH", "VL").index(x)))', '    ln = min(pick, key=lambda x: (lines[x]["cum"], ("VH", "M", "VL").index(x)))'),
+    "schedule picks the MOST cumulative cost": ('    ln = min(pick, key=lambda x: (lines[x]["cum"], ("M", "VH", "VL").index(x)))', '    ln = max(pick, key=lambda x: (lines[x]["cum"], ("M", "VH", "VL").index(x)))'),
+    "bring-up not charged": ('        base = (bringup_charge_min(run) or 0.0) if ln == "VL" else 0.0\n        stopped', '        base = 0.0\n        stopped'),
+    "s384x10 collect rate = s256x8's (rho ignored)": ('out.update(rho=rho, R={"M": R_BASE, "VH": R_BASE, "VL": R_BASE * rho},', 'out.update(rho=rho, R={"M": R_BASE, "VH": R_BASE, "VL": R_BASE},'),
+    "s384x10 train rate = s256x8's": ('"VL": M_S_PER_UPDATE * out["updates_per_s"]["M"] / out["updates_per_s"]["L"]})', '"VL": M_S_PER_UPDATE})'),
+    "fixed part = #1919's whole c0 (train counted twice)": ("FIXED_MIN = 1.19 ", "FIXED_MIN = 1.95 "),
+    "walk: ties to the later generation": ("        if abs(cum[j] - target) < abs(cum[best] - target):\n            best = j\n    return best",
+                                           "        if abs(cum[j] - target) <= abs(cum[best] - target):\n            best = j\n    return best"),
+    "walk: train while still below T (overshoot allowed)": ("    elif n == 0 or abs(cum[n] + costs[-1] - target) < abs(cum[n] - target):", "    elif n == 0 or cum[n] < target:"),
+    "M and VH 35 generations": ("M_FIRST, M_LAST, BASE_GEN = 80, 115, 79", "M_FIRST, M_LAST, BASE_GEN = 80, 114, 79"),
+    "control rate floor 32k -> 36k": ("RATE_FLOOR = 32000.0", "RATE_FLOOR = 36000.0"),
+    "control rate above 40k fatal again (not report-only)": ('    rm_ok = out["rates"]["M"] >= RATE_FLOOR\n',
+                                                             '    rm_ok = RATE_FLOOR <= out["rates"]["M"] <= RATE_REPORT\n'),
+    "control rate above 40k not reported": ('    out["rate_above_report"] = out["rates"]["M"] > RATE_REPORT',
+                                            '    out["rate_above_report"] = False'),
+    "memory ceiling 30,500 -> 32,000 MiB": ("MEM_CEIL_MIB = 30500", "MEM_CEIL_MIB = 32000"),
+    # false resign
+    "false-resign stop at LB > 0.10": ("FALSE_STOP_LB = 0.025", "FALSE_STOP_LB = 0.10"),
+    "false-resign stop on the point, not the Wilson LB": ("    stop = n > 0 and lo > FALSE_STOP_LB", "    stop = n > 0 and w / n > 0.2"),
+    # the replay's validity
+    # The order clause alone is an equivalent mutant: the manifest-sha clause is zipped with the expected path order, so
+    # any reordering already fails it. The mutant drops the whole sources check.
+    "replay: sources check dropped (order and manifest shas)": ('[s.get("path") for s in src] == want_paths and [s.get("source_generation") for s in src] == list(sources)\n            and all(Path(p, "manifest.json").is_file() and s.get("manifest_sha256") == sha_file(Path(p, "manifest.json"))\n                    for s, p in zip(src, want_paths)),',
+                                                               "True,"),
+    "replay: presentations / held-out not checked": ('            and all(max((int(k) for k in s.get("presentations_histogram", {})), default=9) <= s["planned_presentations"]\n                    and s.get("holdout_presented") == 0 for s in src),',
+                                                     '            and True,'),
+    "replay: VA's per-window updates not checked": ("            upd_ok = upd_ok and t is not None and w[\"updates\"] == t[\"summary\"][\"updates\"]", "            upd_ok = upd_ok and t is not None"),
+    "replay: lr ramp not checked (any lr)": ("        lr_ok = lr_ok and r.get(\"steps\") == w[\"updates\"] and close(r.get(\"lr_first_update\"), first) and close(r.get(\"lr_last_update\"), last)",
+                                             "        lr_ok = lr_ok and r.get(\"steps\") == w[\"updates\"]"),
+    "replay: warmup 500 -> flat lr": ("    return base * min(1.0, step / warmup) if warmup > 0 else base", "    return base"),
+    "replay: realised_differs not checked": ('        "realised_differs empty": m.get("realised_differs") == [],', '        "realised_differs empty": True,'),
+    "replay: requested settings not checked": ('            and m.get("settings_requested") == va_ref["config"]["settings"] and m["settings_requested"].get("seed") == SEED,', '            and True,'),
+    "replay: architecture not checked": ('        f"architecture = models/{ARCH[net]}.json": spec_ok(m.get("arch") or {}, spec),', '        f"architecture = models/{ARCH[net]}.json": True,'),
+    "replay: pin not checked": ('        f"the replay ran at {pin[:9]}, clean": m.get("git") == {"sha": pin, "dirty": False},', '        f"the replay ran at {pin[:9]}, clean": True,'),
+    # loop validity
+    "resign settings not checked": ('        "collect settings: every resign key at its registered value": all(cs.get(k) == v for k, v in RESIGN.items()),',
+                                    '        "collect settings: every resign key at its registered value": True,'),
+    "resign counts vs games.jsonl not checked": ("            (len(resigned), len(triggered), len(played_out)) == (rs.get(\"resigned\"), rs.get(\"triggered\"), rs.get(\"played_out\")),", "            True,"),
+    "resigned-share band [0.15, 0.90] -> [0.65, 0.90]": ("RESIGNED = (0.15, 0.90)", "RESIGNED = (0.65, 0.90)"),
+    "VH80 reapply check dropped": ('        ck["VH80: the restored optimizer\'s lr was REAPPLIED (checkpoint 0.001 -> requested 0.0005)"] = oc.get("reapplied") is True and \\',
+                                   '        ck["VH80: the restored optimizer\'s lr was REAPPLIED (checkpoint 0.001 -> requested 0.0005)"] = True or \\'),
+    "VL1 hand-off check dropped": ('                and oi.get("state_step_max") == (rep.get("totals") or {}).get("updates") and oi.get("zclip_state_restored") is True,',
+                                   '                and True,'),
+    "lr check dropped": ('        f"realised param-group lr [{lr:g}, {lr:g}] and value-head lr [{lr / 4:g}, {lr / 4:g}]": sm.get("realised_lr_param_groups") == [lr, lr]',
+                         '        f"realised param-group lr [{lr:g}, {lr:g}] and value-head lr [{lr / 4:g}, {lr / 4:g}]": True or sm.get("realised_lr_param_groups") == [lr, lr]'),
+    "VH registered at lr 1e-3": ('LR = {"M": 1e-3, "VH": 5e-4, "VL": 1e-3}', 'LR = {"M": 1e-3, "VH": 1e-3, "VL": 1e-3}'),
+    "cross-check with M79 dropped": ("            tdiff == sorted(TRAIN_KEYS_VS_M79[line]) and set(cdiff) <= set(NEW_AT_PIN)", "            True"),
+    "architecture check dropped": ('        f"architecture = models/{ARCH[line]}.json": spec_ok(', '        f"architecture = models/{ARCH[line]}.json": True or spec_ok('),
+    "collect-played check dropped": ('            "collect played generation g-1\'s PLAYING weights (its average)": c["inputs"]["checkpoint"]["sha256"] == prev_play',
+                                     '            "collect played generation g-1\'s PLAYING weights (its average)": True'),
+    "train-restored check dropped (both clauses)": ('t["inputs"]["init_checkpoint"]["sha256"] == raw_prev\n                and t["inputs"].get("prev_trainer_checkpoint", {}).get("sha256") == raw_prev,',
+                                                  "True,"),
+    "run_config check dropped": ("        [x[\"diff\"] for x in rc[\"changes\"]] == want", "        True"),
+    "pin check dropped": ('        f"train and collect at the loop pin {pin[:9]}, clean": t["git"] == {"sha": pin, "dirty": False} and c["git"] == {"sha": pin, "dirty": False},',
+                          '        f"train and collect at the loop pin {pin[:9]}, clean": True,'),
+    "warmup check dropped": ('            "no warmup ramp inside the phase (start step >= warmup steps)": sm.get("start_step", -1) >= s.get("warmup_steps", 10**9),',
+                             '            "no warmup ramp inside the phase (start step >= warmup steps)": True,'),
+    "VE carry check dropped": ('            ck[f"carried from generation {g - 1}\'s sealed state (input and record sha), total_updates == its + updates"] = (',
+                               '            ck[f"carried from generation {g - 1}\'s sealed state (input and record sha), total_updates == its + updates"] = True or ('),
+    "window check dropped": ('            sm.get("window_generations") == win and all(', '            True or all('),
+    "games check dropped": ('        f"the collect played {GAMES} games (stats.json games)": st.get("games") == GAMES,', '        f"the collect played {GAMES} games (stats.json games)": True,'),
+    "collect shape check dropped": ('            == (FULL_SIMS, FAST_SIMS, FULL_PROB, PROCS, GAMES, False),', '            == (FULL_SIMS, FAST_SIMS, FULL_PROB, PROCS, GAMES, False) or True,'),
+    "window_rows check dropped": ('        "window_rows == sum over the window of (stored rows - held-out rows)": None not in tr and sm.get("window_rows") == sum(tr),',
+                                  '        "window_rows == sum over the window of (stored rows - held-out rows)": True,'),
+    # VI's decision and the guard
+    "VI's decision not re-derived": ("    if json.loads(json.dumps(again, default=str)) != js:", "    if False:"),
+    "VI's consequence consistency not checked": ("    if nxt != want:\n        return None, f\"VI's main_line_next", "    if False:\n        return None, f\"VI's main_line_next"),
+    "VI's finished line not required": ("    if not fin:\n        return None, \"VI has not finished", "    if False:\n        return None, \"VI has not finished"),
+    "guard admits leading zeros": ('    ok = mm is not None and mm.group(2) == str(int(mm.group(2)))', '    ok = mm is not None'),
+    "guard admits VL61": ("VL_CAP, VL_MIN_READ = 60, 4", "VL_CAP, VL_MIN_READ = 61, 4"),
+    "guard admits FL1": ('or (ln == "VL" and 0 <= g <= VL_CAP) or net == "FL0")', 'or (ln == "VL" and 0 <= g <= VL_CAP) or ln == "FL")'),
+}
+
+
+def one(rule_dir: Path, p: list[str]) -> tuple[int, str]:
+    r = subprocess.run([PY, "-I", str(rule_dir / "va_vl_rule.py"), *p], capture_output=True, text=True, cwd="/tmp", timeout=900)
+    return r.returncode, (r.stdout + str(r.stderr.splitlines()[-1:])) if r.returncode not in (0, 1, 2, 9, 12, 13) else r.stdout
+
+
+def run_all(rule_dir: Path) -> list[tuple[int, str]]:
+    with ThreadPoolExecutor(max_workers=2) as ex:   # two subprocesses at a time (the caller pins them to two cores)
+        return list(ex.map(lambda p: one(rule_dir, p), PROBES))
+
+
+def main() -> int:
+    base = S / "mut" / "base"
+    shutil.rmtree(S / "mut", ignore_errors=True)
+    base.mkdir(parents=True)
+    for d in DEPS:
+        shutil.copy(d, base)
+    (base / "va_vl_rule.py").write_text(SRC)
+    ref = run_all(base)
+    print(f"{len(PROBES)} probes; original exit codes: " + " ".join(str(rc) for rc, _ in ref))
+    caught = 0
+    for i, (name, (old, new)) in enumerate(MUTANTS.items()):
+        n = SRC.count(old)
+        if n != 1:
+            print(f"BAD MUTANT ({n} matches): {name}")
+            continue
+        md = S / "mut" / f"m{i:02d}"
+        shutil.copytree(base, md)
+        (md / "va_vl_rule.py").write_text(SRC.replace(old, new))
+        got = run_all(md)
+        diff = [PROBES[k] for k in range(len(PROBES)) if got[k] != ref[k]]
+        caught += bool(diff)
+        print(("CAUGHT  " if diff else "SURVIVED") + f" {name}" + (f"  (first differing probe: {' '.join(x if '/' not in x else x.split('/')[-1] for x in diff[0][:4])})" if diff else ""))
+        shutil.rmtree(md)
+    print(f"{caught} / {len(MUTANTS)} mutants caught")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

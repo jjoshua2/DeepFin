@@ -1,0 +1,147 @@
+#!/bin/bash
+# The VL driver dry-run scenarios (real run_VL.sh, real va_vl_rule.py, fake launcher / match / prepare, stub banks of VI's
+# three outcomes). Each line: NAME want-rc got-rc PASS/FAIL | the driver's last line.
+S=<SCRATCH>
+P=<CPU_PY>
+T=$S/stubtools/dry.sh
+res() { local n=$1 want=$2 got=$3; printf '%-30s want %-3s got %-3s %s | %s\n' "$n" "$want" "$got" "$([ "$want" = "$got" ] && echo PASS || echo FAIL)" "$(grep 'VL: ' "$S/dry/$n/driver.out" | tail -1 | cut -c27-300)"; }
+run() { local n=$1 o=$2 want=$3; shift 3; rm -rf "$S/dry/$n"; $T "$n" "$o" "$@" > /dev/null 2>&1; res "$n" "$want" $?; }
+again() { local n=$1 o=$2 want=$3; shift 3; cp "$S/dry/$n/driver.out" "$S/dry/$n/driver.out.$(date +%s%N)"; $T "$n" "$o" "$@" > /dev/null 2>&1; res "$n" "$want" $?; }
+cnt() { grep -c "$2" "$S/dry/$1/driver.out"; }
+ELO_VE_HELPS='{"M@100": 114, "VH@100": 128, "VL@100": 180, "VL0@100": 80, "FL0@100": 70, "M@256": 220, "VH@256": 234, "VL@256": 299, "VL0@256": 190, "FL0@256": 175}'
+ELO_VW_VH='{"M@100": 114, "VH@100": 140, "VL@100": 140, "VL0@100": 80, "FL0@100": 70, "M@256": 220, "VH@256": 246, "VL@256": 240, "VL0@256": 190, "FL0@256": 175}'
+ELO_SHORT='{"M@100": 74, "VH@100": 74, "VL@100": 70, "VL0@100": 10, "FL0@100": 60, "M@256": 180, "VH@256": 180, "VL@256": 176, "VL0@256": 120, "FL0@256": 165}'
+
+echo "== the three VI outcomes, end to end"
+run happy_ve ve 0 XF_ELO="$ELO_VE_HELPS"
+run happy_vw vw 0 XF_ELO="$ELO_VW_VH"
+for n in happy_va happy_ve happy_vw; do
+  [ -f $S/dry/$n/run_VLnext/rule.json ] && echo "   $n: $($P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("M", d["M"], "| K", d["K_VL"], "| VL", d["arms"]["VL"]["word"], "| VH", d["arms"]["VH"]["word"], "| next", d["main_line_next"])' $S/dry/$n/run_VLnext/rule.json)"
+done
+echo "== the equal-cost schedule (every phase start re-checked against the costs it printed; ties M, VH, VL)"
+for n in happy_va happy_ve happy_vw; do
+  $P -I - "$S/dry/$n/driver.out" <<'PY'
+import re, sys
+txt = open(sys.argv[1]).read()
+vl_trains = " VL: VL to generation " in txt
+bad = n = 0
+order = ("M", "VH", "VL")
+for ln in txt.splitlines():
+    m = re.search(r"VL: (M|VH|VL) to generation (\d+): start \(schedule: (.*?); disk", ln)
+    if not m:
+        continue
+    n += 1
+    cum = {}
+    for part in m.group(3).split("; "):
+        k = re.match(r"(VA|VE|VW|VH|VL): (\d+) generation\(s\), cumulative ([0-9.]+) min", part)
+        if k:
+            cum["M" if k.group(1) in ("VA", "VE", "VW") else k.group(1)] = (float(k.group(3)), int(k.group(2)))
+    if cum["M"][1] >= 36:
+        continue   # M finished: VL's walk toward T decides (checked by k-check)
+    cand = [x for x in order if (x in ("M", "VH") and cum[x][1] < 36) or (x == "VL" and vl_trains)]
+    best = min(cand, key=lambda x: (cum[x][0], order.index(x)))
+    # the printed costs are rounded to 0.001 min: a pick within 0.0005 of the least is a rounding tie, not a violation
+    if m.group(1) != best and cum[m.group(1)][0] - cum[best][0] > 0.0005:
+        bad += 1
+        print("  NOT the least cumulative:", ln.strip()[:200])
+print(f"   {sys.argv[1].split('/')[-2]}: {n} phase starts, {bad} not the least-cost choice (printed to 0.001 min; after M's 36th, VL's walk decides)")
+PY
+done
+W() { (cd $S/dry/happy_va && $P -I va_vl_rule.py walk "$@"); }
+echo "   walk probes (CUM COSTS T -> TRAIN or K): [70,84] [14] 100 -> $(W '[70,84]' '[14]' 100) (want TRAIN); [70,84,98] [14,14] 100 -> $(W '[70,84,98]' '[14,14]' 100) (want K 2); [70,84,98,112] [14,14,14] 100 -> $(W '[70,84,98,112]' '[14,14,14]' 100) (want K 2); [70,90,110] [20,20] 100 -> $(W '[70,90,110]' '[20,20]' 100) (want K 1, tie to the earlier); [120] [] 100 -> $(W '[120]' '[]' 100) (want K 0)"
+echo "== BRING-UP SHORT"
+run short va 0 XF_ELO="$ELO_SHORT"
+echo "   short: VL generations trained $(ls $S/dry/short/run_VL/loop 2>/dev/null | grep -c gen_000[1-9]) (want 0); M / VH sealed $(ls $S/dry/short/run_VA/loop | grep -c 'gen_0\(0[89]\|1[01]\)') / $(ls $S/dry/short/run_VH/loop | grep -c 'gen_0\(0[89]\|1[01]\)') (want 36 / 36); word: $(grep -o 'VL rule (mechanical): VL [A-Z -]*;' $S/dry/short/driver.out | tail -1)"
+echo "== VL UNREAD (K < 4: a bring-up that costs most of M's budget)"
+run unread va 0 XF_BRINGUP_S=13200
+echo "   unread: $(grep -o "VL's K = [0-9]*" $S/dry/unread/driver.out | tail -1); $(grep -o 'VL rule (mechanical): VL [A-Z -]*;' $S/dry/unread/driver.out | tail -1)"
+echo "== VI has no sealed decision (exit 9) and VI's decision tampered"
+rm -rf $S/dry/vi_unfinished; cp -al $S/dry/base_va $S/dry/vi_unfinished; grep -v 'VI: finished:' $S/dry/base_va/arms.log > $S/dry/vi_unfinished/arms.log.new; rm $S/dry/vi_unfinished/arms.log; mv $S/dry/vi_unfinished/arms.log.new $S/dry/vi_unfinished/arms.log
+$T vi_unfinished va > /dev/null 2>&1; res vi_unfinished 9 $?
+rm -rf $S/dry/vi_norule; cp -al $S/dry/base_va $S/dry/vi_norule; rm $S/dry/vi_norule/run_VInext/rule.json
+$T vi_norule va > /dev/null 2>&1; res vi_norule 9 $?
+rm -rf $S/dry/vi_edited; cp -al $S/dry/base_va $S/dry/vi_edited; f=$S/dry/vi_edited/run_VInext/rule.json
+$P -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['main_line_next']='VE79'; import os; os.unlink(p); json.dump(d, open(p,'w'), indent=1)" $f
+$T vi_edited va > /dev/null 2>&1; res vi_edited 9 $?
+rm -rf $S/dry/vi_words; cp -al $S/dry/base_va $S/dry/vi_words; f=$S/dry/vi_words/run_VInext/rule.json
+$P -I -c "import json,sys,os; p=sys.argv[1]; d=json.load(open(p)); d['arms']['VE']['word']='ADOPT'; d['main_line_next']='VE79'; os.unlink(p); json.dump(d, open(p,'w'), indent=1)" $f
+$T vi_words va > /dev/null 2>&1; res vi_words 9 $?
+rm -rf $S/dry/vi_cell; cp -al $S/dry/base_va $S/dry/vi_cell; c=$(ls -d $S/dry/vi_cell/run_VInext/cells/e1750_VE79_s100_c6); g=$c/games_e1750_VE79_s100_c6.jsonl
+$P -I -c "import sys,os; p=sys.argv[1]; t=open(p).read().replace('\"our_score\": 0.0','\"our_score\": 1.0'); os.unlink(p); open(p,'w').write(t)" $g
+$T vi_cell va > /dev/null 2>&1; res vi_cell 9 $?
+echo "== stage 0"
+run rate_low va 1 XF_RATE_M=30000
+echo "   rate_low: parts moved aside $(ls $S/dry/rate_low/run_VLnext/bench | grep -c belowfloor); bench.json sealed: $([ -f $S/dry/rate_low/run_VLnext/bench.json ] && echo yes || echo no) (want 8 / no)"
+again rate_low va 0
+echo "   rate_low rerun: stage 0 parts started $(cnt rate_low 'stage 0 [A-Z]_[a-z]*: start') (want 4)"
+run mem_high va 13 XF_PEAK_L=31000
+echo "== validity faults (each -> 13)"
+for f in M:80:noresign M:80:resignwrongcount M:81:pin M:81:rawinit M:82:playraw M:82:settingsleak M:83:runconfig M:83:games M:84:fullprob M:84:window M:85:rows M:85:lr M:86:warmup VH:80:noreapply VH:81:lr VH:82:settingsleak VL:1:initstep VL:2:arch VL:2:playraw M:82:falseresign; do
+  run "v_${f//:/_}" va 13 XF_FAULT=$f
+done
+run v_VE_M_81_nocarry ve 13 XF_FAULT=M:81:nocarry
+run v_VW_M_81_window vw 13 XF_FAULT=M:81:window
+for f in order pres3 holdout updates lr differs settings arch pin; do run "r_VL_$f" va 13 XF_FAULT=replayVL:0:$f; done
+run r_FL_arch va 13 XF_FAULT=replayFL:0:arch
+echo "== a line's false-resign stop (VH stops, the run finishes)"
+run vh_falsestop va 0 XF_FAULT=VH:84:falseresign
+echo "   vh_falsestop: VH generations $(ls $S/dry/vh_falsestop/run_VH/loop | grep -c 'gen_0\(0[89]\|1[01]\)') (want 5: 80-84); $(grep -o 'VL rule (mechanical): .*' $S/dry/vh_falsestop/driver.out | tail -1)"
+echo "== resume at every stage, nothing sealed replayed"
+run resume_loop va 1 XF_FAULT=M:85:fail
+again resume_loop va 0
+echo "   resume_loop rerun: stage-0 parts $(cnt resume_loop 'stage 0 [A-Z]_[a-z]*: start'), bring-ups $(cnt resume_loop 'bring-up [VF]L: start'), prepares $(cnt resume_loop 'building run_VH'), gate cells $(grep -c 'cell .*_\(VL0\|FL0\)_.* start' $S/dry/resume_loop/driver.out), first phase $(grep -m1 -o '[A-Z]* to generation [0-9]*: start' $S/dry/resume_loop/driver.out) (want 0 / 0 / 0 / 0 / M to generation 85)"
+run resume_replay va 1 XF_FAULT=replayVL:0:fail
+again resume_replay va 0
+echo "   resume_replay rerun: stage-0 parts $(cnt resume_replay 'stage 0 [A-Z]_[a-z]*: start'), partial moved aside $(ls $S/dry/resume_replay/run_VLnext/bringup | grep -c partial) (want 0 / 1)"
+run resume_gate va 12 XF_WRONG_SHA=e1750_FL0_s100_c14
+again resume_gate va 0
+echo "   resume_gate rerun: cells started $(grep -c 'cell .*_\(VL0\|FL0\)_.* start' $S/dry/resume_gate/driver.out) gate cells (want 1: the invalid one, moved aside)"
+run resume_pilot va 12 XF_WRONG_SHA=pilot_e1750_VH115_s100_c19
+again resume_pilot va 0
+echo "   resume_pilot rerun: pilot cells started $(grep -c 'cell pilot_.* start' $S/dry/resume_pilot/driver.out) (want 1 + the next rung's), generations started $(cnt resume_pilot 'to generation [0-9]*: start') (want 0)"
+run resume_cells va 12 XF_WRONG_SHA=e1900_VL11_s100_c5
+again resume_cells va 0
+echo "   resume_cells rerun: cells started $(cnt resume_cells 'cell .* start') (want the invalid one + the cells not yet played), pilot cells $(grep -c 'cell pilot_.* start' $S/dry/resume_cells/driver.out) (want 0)"
+again resume_cells va 0
+echo "   rerun after completion: cells $(cnt resume_cells 'cell .* start'), generations $(cnt resume_cells 'to generation [0-9]*: start'), bring-ups $(cnt resume_cells 'bring-up [VF]L: start'), stage 0 $(cnt resume_cells 'stage 0 [A-Z]_[a-z]*: start') (want 0 / 0 / 0 / 0)"
+echo "== sealed files that disagree with their re-derivation (12)"
+# Tampered in place on a hard-linked twin AT happy_va's own path (the bring-up manifests record absolute source paths,
+# which a copy under another name would not match); the result is then filed as seal_<x> and happy_va put back.
+for x in gate rungs k bench; do
+  rm -rf $S/dry/seal_$x $S/dry/happy_va.keep; mv $S/dry/happy_va $S/dry/happy_va.keep; cp -al $S/dry/happy_va.keep $S/dry/happy_va
+  for f in arms.log driver.out; do cp $S/dry/happy_va.keep/$f $S/dry/happy_va/$f.c; rm $S/dry/happy_va/$f; mv $S/dry/happy_va/$f.c $S/dry/happy_va/$f; done
+  f=$S/dry/happy_va/run_VLnext/$x.json
+  $P -I -c "
+import json,sys,os
+p,x=sys.argv[1],sys.argv[2]; d=json.load(open(p)); os.unlink(p)
+if x=='gate': d['word']='BRING-UP SHORT'
+if x=='rungs': d['100']['rung']='e1750'
+if x=='k': d['K']=d['K']-1
+if x=='bench': d['rho']=0.5
+json.dump(d, open(p,'w'))" $f $x
+  $T happy_va va > /dev/null 2>&1; rc=$?
+  mv $S/dry/happy_va $S/dry/seal_$x; mv $S/dry/happy_va.keep $S/dry/happy_va
+  res seal_$x 12 $rc
+done
+echo "== launcher refusals, PAUSE, prepare, readiness, memory, disk, an existing M80"
+run launcher_refuse9 va 9 XF_FAULT=VH:80:refuse9
+run launcher_refuse2 va 9 XF_FAULT=M:80:refuse2
+run pause va 10 XF_FAULT=M:82:pause
+rm -f $S/dry/pause/run_VA/loop/PAUSE; again pause va 0
+echo "   pause: the rerun starts at $(grep -m1 -o '[A-Z]* to generation [0-9]*: start' $S/dry/pause/driver.out) (want M to generation 82)"
+run prepfail va 9 XF_PREPARE_FAIL=1
+again prepfail va 9
+echo "   prepfail rerun names the leftover: $(cnt prepfail 'run_VH.partial exists') line(s)"
+rm -rf $S/dry/notready; cp -al $S/dry/base_va $S/dry/notready; touch $S/dry/notready/.notready; $T notready va > /dev/null 2>&1; res notready 3 $?
+run memory va 3 XF_MEM_GIB=10
+run disk_start va 9 XF_FREE_GIB=60
+rm -rf $S/dry/m80; cp -al $S/dry/base_va $S/dry/m80; mkdir -p $S/dry/m80/run_VA/loop/gen_0080/collect; $T m80 va > /dev/null 2>&1; res m80 9 $?
+echo "== bad cells (12)"
+run badcell va 12 XF_WRONG_SHA=e1900_VH113_s100_c3
+rm -rf $S/dry/badreuse; cp -al $S/dry/base_va $S/dry/badreuse; c=$S/dry/badreuse/run_VInext/cells/e1750_VA79_s100_c6/settings_e1750_VA79_s100_c6.json
+$P -I -c "import json,sys,os; p=sys.argv[1]; d=json.load(open(p)); os.unlink(p); d['ours']['sims']=256; json.dump(d, open(p,'w'))" $c
+$T badreuse va > /dev/null 2>&1; res badreuse 12 $?
+echo "   badreuse: a reused VI cell's settings altered (VI's decision reads only games, so it still re-derives) -> the gate's re-check refuses it"
+echo "== net guard (va_vl_rule.py net NET on happy_va; 1 = refused or unsealed, 0 = allowed)"
+printf '   '; for n in VS12 VA80 VE80 VA079 VA７９ va79 VH79 VH116 VL61 FL1 VA79 VA115 VH80 VL0 VL12 FL0; do printf '%s %s  ' $n "$(cd /tmp && $P -I $S/dry/happy_va/va_vl_rule.py net $n $S/dry/happy_va/run_VLnext $S/dry/happy_va > /dev/null 2>&1; echo $?)"; done; echo
+echo SCENARIOS DONE

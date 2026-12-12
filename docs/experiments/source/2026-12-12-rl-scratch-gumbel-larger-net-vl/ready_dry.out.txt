@@ -1,0 +1,19 @@
+everything in place: READY (want READY) PASS | 
+live run_VH / run_VL launcher.pid and arms_VL.pid (this run's own): READY (want READY) PASS | 
+a live run_VA/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | y: NOT READY: readybank/run_VA/launcher.pid: pid 3339991 is running (sleep 300 ) 
+a live arms_VI.pid: NOT READY (want NOT READY) PASS | y: NOT READY: readybank/arms_VI.pid: pid 3339991 is running (sleep 300 ) 
+a stale arms_VI.pid (no process): READY (want READY) PASS | 
+a live process running a bank script: NOT READY (want NOT READY) PASS | y: NOT READY: pid 3340560 runs a bank script: bash readybank/other.sh  
+an edited va_vl_rule.py: NOT READY (want NOT READY) PASS | y: NOT READY: va_vl_rule.py differs from the registered file (baa8f03ec130) 
+an edited va_vi_rule.py: NOT READY (want NOT READY) PASS | y: NOT READY: va_vi_rule.py differs from the registered file (d2c70d11a9da) 
+an edited launch_scratch_VL.sh: NOT READY (want NOT READY) PASS | y: NOT READY: launch_scratch_VL.sh differs from the registered file (01dbcca1b9d5) 
+an edited prepare_run_VL.sh: NOT READY (want NOT READY) PASS | y: NOT READY: prepare_run_VL.sh differs from the registered file (2f070b4bf38a) 
+an edited models/s384x10.json: NOT READY (want NOT READY) PASS | y: NOT READY: models/s384x10.json differs from the registered file (97024e7d12ba) 
+an edited openings_ladder3/ladder3_2400.jsonl: NOT READY (want NOT READY) PASS | y: NOT READY: openings_ladder3/ladder3_2400.jsonl differs from the registered file (88f57a51eab6) 
+no run_VInext/rule.json (VI has not decided): NOT READY (want NOT READY) PASS | y: NOT READY: run_VInext/rule.json is missing or unreadable (VI has not decided) 
+STOP_ALL: NOT READY (want NOT READY) PASS | y: NOT READY: STOP_ALL present in the bank 
+the PR not merged: NOT READY (want NOT READY) PASS | y: NOT READY: PR 1945 not merged (dry run) 
+an unfilled PR number: NOT READY (want NOT READY) PASS | y: NOT READY: PR number not filled in ('__REC_PR__') 
+a pin worktree missing (in a dry run its HEAD test compares two empty strings; the extension test refuses it): NOT READY (want NOT READY) PASS | y: NOT READY: nosuchdir holds no built C extension (scripts/build_production_extensions.py) y: NOT READY: nosuchdir holds no built C extension (scripts/build_production_extensions.py) 
+a clean checkout without built extensions (a scratch git repo): NOT READY (want NOT READY) PASS | y: NOT READY: nosorepo holds no built C extension (scripts/build_production_extensions.py) y: NOT READY: nosorepo holds no built C extension (scripts/build_production_extensions.py) 
+everything in place again: READY (want READY) PASS | 

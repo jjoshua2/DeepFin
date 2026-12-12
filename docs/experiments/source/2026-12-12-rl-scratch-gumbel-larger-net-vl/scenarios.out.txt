@@ -1,0 +1,108 @@
+== the three VI outcomes, end to end
+happy_ve                       want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HELPS; VH ADOPT; next main-line net VL12
+happy_vw                       want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH ADOPT; next main-line net VH115
+   happy_va: M VA | K 12 | VL HARM (at this horizon) | VH NOT RESOLVED | next VA115
+   happy_ve: M VE | K 12 | VL HELPS | VH ADOPT | next VL12
+   happy_vw: M VW | K 12 | VL HARM (at this horizon) | VH ADOPT | next VH115
+== the equal-cost schedule (every phase start re-checked against the costs it printed; ties M, VH, VL)
+   happy_va: 84 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, VL's walk decides)
+   happy_ve: 84 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, VL's walk decides)
+   happy_vw: 84 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, VL's walk decides)
+   walk probes (CUM COSTS T -> TRAIN or K): [70,84] [14] 100 -> TRAIN (want TRAIN); [70,84,98] [14,14] 100 -> K 2 (want K 2); [70,84,98,112] [14,14,14] 100 -> K 2 (want K 2); [70,90,110] [20,20] 100 -> K 1 (want K 1, tie to the earlier); [120] [] 100 -> K 0 (want K 0)
+== BRING-UP SHORT
+short                          want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL BRING-UP SHORT; VH NOT RESOLVED; next main-line net VA115
+   short: VL generations trained 0 (want 0); M / VH sealed 36 / 36 (want 36 / 36); word: VL rule (mechanical): VL BRING-UP SHORT;
+== VL UNREAD (K < 4: a bring-up that costs most of M's budget)
+unread                         want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL UNREAD; VH NOT RESOLVED; next main-line net VA115
+   unread: VL's K = 1; VL rule (mechanical): VL UNREAD;
+== VI has no sealed decision (exit 9) and VI's decision tampered
+vi_unfinished                  want 9   got 9   PASS | VL: REFUSED: VI has no sealed decision: VI has not finished (no 'VI: finished:' line in arms.log) (not retryable: the coordinator decides)
+vi_norule                      want 9   got 9   PASS | VL: REFUSED: VI has no sealed decision: VI's run_VInext/rule.json is missing or unreadable ([Errno 2] No such file or directory: '<SCRATCH>/dry/vi_norule/run_VInext/rule.json') (not
+vi_edited                      want 9   got 9   PASS | VL: REFUSED: VI has no sealed decision: VI's main_line_next VE79 does not follow from its words (VI's consequence gives VA79) (not retryable: the coordinator decides)
+vi_words                       want 9   got 9   PASS | VL: REFUSED: VI has no sealed decision: VI's rule.json differs from its re-derivation from VI's sealed cells (not retryable: the coordinator decides)
+vi_cell                        want 9   got 9   PASS | VL: REFUSED: VI has no sealed decision: VI's rule.json differs from its re-derivation from VI's sealed cells (not retryable: the coordinator decides)
+== stage 0
+rate_low                       want 1   got 1   PASS | VL: stage 0: M79's collect rate is below the registered floor (32,000 simulations / s: the starved regime); the parts are moved aside and the stage retries (exit 1)
+   rate_low: parts moved aside 8; bench.json sealed: no (want 8 / no)
+rate_low                       want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   rate_low rerun: stage 0 parts started 4 (want 4)
+mem_high                       want 13  got 13  PASS | VL: STOPPED: s384x10's stage-0 peak GPU memory is over the registered ceiling (not retryable)
+== validity faults (each -> 13)
+v_M_80_noresign                want 13  got 13  PASS | VL: STOPPED: line M generation 80 INVALID (a generation did not collect / train / average / sample the registered thing): VA80: INVALID: collect settings: every resign key at its registered value; train settings differ from VA79's in nothing only; collect settings differ on
+v_M_80_resignwrongcount        want 13  got 13  PASS | VL: STOPPED: line M generation 80 INVALID (a generation did not collect / train / average / sample the registered thing): VA80: INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 297, window [79, 80] rows 151591, value-head rati
+v_M_81_pin                     want 13  got 13  PASS | VL: STOPPED: line M generation 81 INVALID (a generation did not collect / train / average / sample the registered thing): VA81: INVALID: train and collect at the loop pin 4acb64300, clean (updates 256, window [80, 81] rows 130586, value-head ratio 0.25000000012, lr [0.001, 
+v_M_81_rawinit                 want 13  got 13  PASS | VL: STOPPED: line M generation 81 INVALID (a generation did not collect / train / average / sample the registered thing): VA81: INVALID: train restored generation g-1's RAW model.pt (updates 256, window [80, 81] rows 130586, value-head ratio 0.25000000012, lr [0.001, 0.001]
+v_M_82_playraw                 want 13  got 13  PASS | VL: STOPPED: line M generation 82 INVALID (a generation did not collect / train / average / sample the registered thing): VA82: INVALID: collect played generation g-1's PLAYING weights (its average) (updates 255, window [81, 82] rows 130188, value-head ratio 0.25000000012, 
+v_M_82_settingsleak            want 13  got 13  PASS | VL: STOPPED: line M generation 82 INVALID (a generation did not collect / train / average / sample the registered thing): VA82: INVALID: train settings differ from VA79's in nothing only; collect settings differ only in the keys new at the loop pin (resign registered, Stock
+v_M_83_runconfig               want 13  got 13  PASS | VL: STOPPED: line M generation 83 INVALID (a generation did not collect / train / average / sample the registered thing): VA80: INVALID: run_config.json changes: VI line VA + this line's one (updates 297, window [79, 80] rows 151591, value-head ratio 0.25000000012, lr [0.00
+v_M_83_games                   want 13  got 13  PASS | VL: STOPPED: line M generation 83 INVALID (a generation did not collect / train / average / sample the registered thing): VA83: INVALID: the collect played 3840 games (stats.json games); realised full-ply share rows / (games x mean plies after book) in [0.235, 0.265] (updat
+v_M_84_fullprob                want 13  got 13  PASS | VL: STOPPED: line M generation 84 INVALID (a generation did not collect / train / average / sample the registered thing): VA84: INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_value_rows off; train settings differ from VA7
+v_M_84_window                  want 13  got 13  PASS | VL: STOPPED: line M generation 84 INVALID (a generation did not collect / train / average / sample the registered thing): VA84: INVALID: the phase read generations [83, 84] (window_generations, and each as a sealed collect input); window_rows == sum over the window of (stor
+v_M_85_rows                    want 13  got 13  PASS | VL: STOPPED: line M generation 85 INVALID (a generation did not collect / train / average / sample the registered thing): VA85: INVALID: window_rows == sum over the window of (stored rows - held-out rows) (updates 257, window [84, 85] rows 131127, value-head ratio 0.2500000
+v_M_85_lr                      want 13  got 13  PASS | VL: STOPPED: line M generation 85 INVALID (a generation did not collect / train / average / sample the registered thing): VA85: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 255, window [84, 85] rows 130127, value-head ratio 0
+v_M_86_warmup                  want 13  got 13  PASS | VL: STOPPED: line M generation 86 INVALID (a generation did not collect / train / average / sample the registered thing): VA86: INVALID: no warmup ramp inside the phase (start step >= warmup steps); train settings differ from VA79's in nothing only; collect settings differ 
+v_VH_80_noreapply              want 13  got 13  PASS | VL: STOPPED: line VH generation 80 INVALID (a generation did not collect / train / average / sample the registered thing): VH80: INVALID: VH80: the restored optimizer's lr was REAPPLIED (checkpoint 0.001 -> requested 0.0005) (updates 295, window [79, 80] rows 150988, value-
+v_VH_81_lr                     want 13  got 13  PASS | VL: STOPPED: line VH generation 81 INVALID (a generation did not collect / train / average / sample the registered thing): VH81: INVALID: realised param-group lr [0.0005, 0.0005] and value-head lr [0.000125, 0.000125] (updates 255, window [80, 81] rows 130052, value-head ra
+v_VH_82_settingsleak           want 13  got 13  PASS | VL: STOPPED: line VH generation 82 INVALID (a generation did not collect / train / average / sample the registered thing): VH82: INVALID: train settings differ from VA79's in ['lr', 'reapply_optimizer_hparams'] only; collect settings differ only in the keys new at the loop 
+v_VL_1_initstep                want 13  got 13  PASS | VL: STOPPED: line VL generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): VL1: INVALID: VL1 trained from the replay's RAW model.pt (generation 0 = its copy) with its optimizer state (step = the replay's updates) (updates 127, 
+v_VL_2_arch                    want 13  got 13  PASS | VL: STOPPED: line VL generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): VL2: INVALID: architecture = models/s384x10.json (updates 254, window [1, 2] rows 129660, value-head ratio 0.25000000012, lr [0.001, 0.001], average tai
+v_VL_2_playraw                 want 13  got 13  PASS | VL: STOPPED: line VL generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): VL2: INVALID: collect played generation g-1's PLAYING weights (its average) (updates 254, window [1, 2] rows 129660, value-head ratio 0.25000000012, lr 
+v_M_82_falseresign             want 13  got 13  PASS | VL: STOPPED: the main line's false-resign stop fired at generation 82; not retryable
+v_VE_M_81_nocarry              want 13  got 13  PASS | VL: STOPPED: line M generation 81 INVALID (a generation did not collect / train / average / sample the registered thing): VE81: INVALID: carried from generation 80's sealed state (input and record sha), total_updates == its + updates (updates 256, window [80, 81] rows 13058
+v_VW_M_81_window               want 13  got 13  PASS | VL: STOPPED: line M generation 81 INVALID (a generation did not collect / train / average / sample the registered thing): VW81: INVALID: the phase read generations [78, 79, 80, 81] (window_generations, and each as a sealed collect input); window_rows == sum over the window 
+r_VL_order                     want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_VL_pres3                     want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_VL_holdout                   want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_VL_updates                   want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_VL_lr                        want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_VL_differs                   want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_VL_settings                  want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_VL_arch                      want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_VL_pin                       want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+r_FL_arch                      want 13  got 13  PASS | VL: STOPPED: bring-up FL INVALID (the replay did not train the registered thing); not retryable
+== a line's false-resign stop (VH stops, the run finishes)
+vh_falsestop                   want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH STOPPED (false resign); next main-line net VA115
+   vh_falsestop: VH generations 5 (want 5: 80-84); VL rule (mechanical): VL HARM (at this horizon); VH STOPPED (false resign); next main-line net VA115
+== resume at every stage, nothing sealed replayed
+resume_loop                    want 1   got 1   PASS | VL: M stopped short at generation 85 (rc=1): driver stops for the coordinator
+resume_loop                    want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   resume_loop rerun: stage-0 parts 0, bring-ups 0, prepares 0, gate cells 0, first phase M to generation 85: start (want 0 / 0 / 0 / 0 / M to generation 85)
+resume_replay                  want 1   got 1   PASS | VL: bring-up VL failed (rc=1): driver stops (retryable; the partial output is moved aside at the rerun)
+resume_replay                  want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   resume_replay rerun: stage-0 parts 0, partial moved aside 1 (want 0 / 1)
+resume_gate                    want 12  got 12  PASS | VL: INVALID cell e1750_FL0_s100_c14: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != fd516d8ae484c7ce908d731abef1c99f1e5e57722f1b03c7029ba7f101ca7ed6;
+resume_gate                    want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   resume_gate rerun: cells started 7 gate cells (want 1: the invalid one, moved aside)
+resume_pilot                   want 12  got 12  PASS | VL: INVALID cell pilot_e1750_VH115_s100_c19: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != 60ab344e98c16be435d5e26f7c806ad7d652941a9fa08639ffbb4d92429fd04c;
+resume_pilot                   want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   resume_pilot rerun: pilot cells started 20 (want 1 + the next rung's), generations started 0 (want 0)
+resume_cells                   want 12  got 12  PASS | VL: INVALID cell e1900_VL11_s100_c5: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != 705ae6caf3e70a87de387179d290eb5806b2db441ebdadb1dbb38c8f89d29396;
+resume_cells                   want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   resume_cells rerun: cells started 54 (want the invalid one + the cells not yet played), pilot cells 0 (want 0)
+resume_cells                   want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   rerun after completion: cells 0, generations 0, bring-ups 0, stage 0 0 (want 0 / 0 / 0 / 0)
+== sealed files that disagree with their re-derivation (12)
+seal_gate                      want 12  got 12  PASS | VL: INVALID: the gate cannot be derived or disagrees with gate.json
+seal_rungs                     want 12  got 12  PASS | VL: INVALID: the rung cannot be derived from the pilot or disagrees with rungs.json
+seal_k                         want 12  got 12  PASS | VL: INVALID: VL's K re-derived 12 (target 236.5 min) vs sealed 11: DISAGREES: INVALID
+seal_bench                     want 12  got 12  PASS | VL: INVALID: bench.json disagrees with stage 0's outputs
+== launcher refusals, PAUSE, prepare, readiness, memory, disk, an existing M80
+launcher_refuse9               want 9   got 9   PASS | VL: REFUSED: launch_scratch_VL.sh refused VH80 (rc=9: settings, pin, run or change count; see launch_VL.out); driver stops (not retryable)
+launcher_refuse2               want 9   got 9   PASS | VL: REFUSED: launch_scratch_VL.sh refused M80 (rc=2: settings, pin, run or change count; see launch_VL.out); driver stops (not retryable)
+pause                          want 10  got 10  PASS | VL: PAUSED: run_VA/loop/PAUSE marker present; M82 is unsealed; remove the marker and rerun (not retryable)
+pause                          want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   pause: the rerun starts at M to generation 82: start (want M to generation 82)
+prepfail                       want 9   got 9   PASS | VL: REFUSED: prepare_run_VL.sh failed rc=1 (see launch_VL.out; run_VH.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+prepfail                       want 9   got 9   PASS | VL: REFUSED: run_VH.partial exists (a failed prepare left it for inspection): remove it by its literal path, then rerun; driver stops (not retryable)
+   prepfail rerun names the leftover: 1 line(s)
+notready                       want 3   got 3   PASS | VL: not ready (start): see launch_VL.out; driver stops
+memory                         want 3   got 3   PASS | VL: not ready: memory: 10 GiB available before stage 0 M_collect (needs 20); driver stops (retryable)
+disk_start                     want 9   got 9   PASS | VL: REFUSED: 60 GiB free on the bank's filesystem, the rest of the run needs about 99.5 GiB (coordinator decides)
+m80                            want 9   got 9   PASS | VL: REFUSED: run_VA already holds ['gen_0080'] (this run trains the main line from VA79; the coordinator decides) (not retryable: the coordinator decides)
+== bad cells (12)
+badcell                        want 12  got 12  PASS | VL: INVALID cell e1900_VH113_s100_c3: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != ed16f8f26923472aeaf54137c46addb8b0fd046b8a4535e2278f971bccbd76d3;
+badreuse                       want 12  got 12  PASS | VL: INVALID cell run_VInext/cells/e1750_VA79_s100_c6 (before the gate): INVALID: ours.sims: 256 != 100;
+   badreuse: a reused VI cell's settings altered (VI's decision reads only games, so it still re-derives) -> the gate's re-check refuses it
+== net guard (va_vl_rule.py net NET on happy_va; 1 = refused or unsealed, 0 = allowed)
+   VS12 1  VA80 0  VE80 1  VA079 1  VA７９ 1  va79 1  VH79 1  VH116 1  VL61 1  FL1 1  VA79 0  VA115 0  VH80 0  VL0 0  VL12 0  FL0 0  
+SCENARIOS DONE

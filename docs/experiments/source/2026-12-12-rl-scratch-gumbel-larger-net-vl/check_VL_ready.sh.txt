@@ -1,0 +1,96 @@
+#!/bin/bash
+# Record 2026-12-12-rl-scratch-gumbel-larger-net-vl ("VL"): launch preconditions. It never launches anything and never
+# waits; it prints each condition and exits 0 only if all hold. A parameterised copy of check_VI_ready.sh (sha256
+# 284c71d8b691acb79fe0b59e248634fdd6cf64a48510d7b1bf5a6935c31dd5c4). run_VL.sh runs it before every stage (each stage-0
+# part, each bring-up, the prepare, each generation, every cell).
+#   1. launch_scratch_VL.sh and prepare_run_VL.sh are the registered files; the loop pin's worktree (4acb64300, arm VG's
+#      / VS10's), the replay pin's worktree (fbf5a64db, created for this run) and the ladder's worktree (e1ee5c606) are
+#      at their pins, clean, and each holds built C extensions (chess_anti_engine/**/*.so)
+#   2. every script the run executes or imports is the registered file: va_vl_rule.py, va_vi_rule.py, va_next_rule.py,
+#      deq_rule.py, ladder2_rule.py, anchor_rule.py; the ladder3 openings file; models/s256x8.json and models/s384x10.json
+#   3. VI's run_VInext/rule.json parses (VI's decision exists; run_VL.sh reads and re-derives it mechanically)
+#   4. this record's PR is merged on GitHub
+#   5. no STOP_ALL in the bank
+#   6. no other bank stage or driver is running: no live launcher.pid in any run_* directory except run_VH's and run_VL's
+#      (this run's own lines; the main line's run dir is NOT exempt: this check runs between launches, so a live
+#      launcher there is someone else's), no live arms_*.pid except arms_VL.pid, and no other live process running a
+#      bank *.sh or *.py script that is not an ancestor of this check
+#   7. no dry-run override (XF_FAKE_MERGED, XF_PINW) is set while the bank is the registered bank
+# run_VL.sh verifies THIS file's sha256 at its start; the driver itself is not verified at run time (a file cannot carry
+# its own hash): its sha256 is in the record.
+REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
+B=${XF_BANK:-$REAL_BANK}
+REC_PR=1945   # this record's PR
+LVL_SHA=01dbcca1b9d5ffd6cef36e43a305cd0a102f8b04cd81d7d5b85807d8bc1aa390   # launch_scratch_VL.sh
+P_SHA=2f070b4bf38acc3fc1d42a9cfb981ebb9cb39d4f4434c3371e09b2241cd89835       # prepare_run_VL.sh
+R_SHA=baa8f03ec130a445bd064ad1a8a76479815e146c9cf517a7621ceaae3a22c2f9       # va_vl_rule.py
+VI_SHA=d2c70d11a9daf7891af2b51f66109d19bf3f89e638312368cfaadc5155c6ff6f   # va_vi_rule.py (imported, unchanged)
+RN_SHA=d9f4ac07e30acfa54e26a107c3b7851a4de276580797965ed8d364f7dd7bcbb4   # va_next_rule.py (imported, unchanged)
+L2_SHA=50f62394bddaf0b2b08cc6f44446b428a9109d5ce2d19685a667d2f9c071dd08   # ladder2_rule.py (unchanged)
+AR_SHA=e0eb86a78bb0979f1cb17d86ee5b896dbed183c9e17cfeafccd40ba7bc4bd7ac   # anchor_rule.py (unchanged)
+DQ_SHA=901268c3110c5dee6fc5e44706524c4f4e3333e6bde9bd6b0267aa4b24003cb1   # deq_rule.py (imported, unchanged)
+L3_SHA=88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf   # openings_ladder3/ladder3_2400.jsonl
+S256_SHA=7027c360acb6bc64ed051630fb8d8c7815521606551315d1590b30e7b8902d8e # models/s256x8.json
+S384_SHA=97024e7d12ba6c34c08820c045b21dae0c34c2f687c1e26e8be9362b779eb951 # models/s384x10.json
+LOOP_PIN=4acb64300261f975c75b44ca8926d9194c442d0e
+REPLAY_PIN=fbf5a64db3cd7b92564f4dba24616e82155802c6
+LADDER_PIN=e1ee5c606cdf0953c6f98df6bacffb73f88f768f
+LOOP_PINW=${XF_PINW:-$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10}
+REPLAY_PINW=${XF_PINW:-$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-replay-fbf5a64}
+LADDER_PINW=${XF_PINW:-$HOME/projects/chess-worktrees/scratch-anchor-pin-e1ee5c606}
+ok=1
+say() { echo "$(date -Is) check_VL_ready: $*"; }
+bad() { say "NOT READY: $*"; ok=0; }
+if [ "$(readlink -f "$B")" = "$(readlink -f "$REAL_BANK")" ]; then
+  for v in XF_FAKE_MERGED XF_PINW; do [ -n "${!v+x}" ] && bad "dry-run override $v is set while the bank is the registered bank"; done
+fi
+shaf() { sha256sum < "$1" 2>/dev/null | cut -d' ' -f1; }
+
+for f in launch_scratch_VL.sh:$LVL_SHA prepare_run_VL.sh:$P_SHA va_vl_rule.py:$R_SHA va_vi_rule.py:$VI_SHA va_next_rule.py:$RN_SHA \
+         deq_rule.py:$DQ_SHA ladder2_rule.py:$L2_SHA anchor_rule.py:$AR_SHA openings_ladder3/ladder3_2400.jsonl:$L3_SHA \
+         models/s256x8.json:$S256_SHA models/s384x10.json:$S384_SHA; do
+  n=${f%%:*} s=${f#*:}
+  [ "$(shaf "$B/$n")" = "$s" ] && say "$n is the registered file" || bad "$n differs from the registered file (${s:0:12})"
+done
+for w in "$LOOP_PINW:$LOOP_PIN" "$REPLAY_PINW:$REPLAY_PIN" "$LADDER_PINW:$LADDER_PIN"; do
+  d=${w%:*} p=${w##*:}
+  [ -n "${XF_PINW:-}" ] && p=$(git -C "$d" rev-parse HEAD 2>/dev/null)   # dry run: any clean checkout
+  if [ "$(git -C "$d" rev-parse HEAD 2>/dev/null)" != "$p" ]; then bad "$d is not at $p"
+  elif [ -n "$(git -C "$d" status --porcelain --untracked-files=no)" ]; then bad "$d has tracked edits"
+  elif [ -z "$(find "$d/chess_anti_engine" -name '*.so' -print -quit 2>/dev/null)" ]; then bad "$d holds no built C extension (scripts/build_production_extensions.py)"
+  else say "worktree $d at ${p:0:9}, clean, extensions built"; fi
+done
+
+w=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["main_line_next"])' "$B/run_VInext/rule.json" 2>/dev/null)
+[ -n "$w" ] && say "run_VInext/rule.json parses (VI's decision: $w; the driver re-derives it)" || bad "run_VInext/rule.json is missing or unreadable (VI has not decided)"
+
+if [[ ! $REC_PR =~ ^[0-9]+$ ]]; then bad "PR number not filled in ('$REC_PR')"
+elif [ -n "${XF_FAKE_MERGED:-}" ] && [ "$(readlink -f "$B")" != "$(readlink -f "$REAL_BANK")" ]; then [ "$XF_FAKE_MERGED" = true ] && say "PR $REC_PR merged (dry run)" || bad "PR $REC_PR not merged (dry run)"
+else
+  m=$(cd /tmp && gh api "repos/jjoshua2/DeepFin/pulls/$REC_PR" --jq .merged 2>/dev/null)
+  [ "$m" = true ] && say "PR $REC_PR merged" || bad "PR $REC_PR not merged ($m)"
+fi
+
+[ -e "$B/STOP_ALL" ] && bad "STOP_ALL present in the bank" || say "no STOP_ALL"
+
+for f in "$B"/run_*/launcher.pid "$B"/arms_*.pid; do
+  [ -f "$f" ] || continue
+  case "$f" in "$B/run_VH/launcher.pid"|"$B/run_VL/launcher.pid"|"$B/arms_VL.pid") continue;; esac
+  p=$(cat "$f" 2>/dev/null)
+  if [ -n "$p" ] && [ -d "/proc/$p" ]; then bad "$f: pid $p is running ($(tr '\0' ' ' < "/proc/$p/cmdline" | cut -c1-120))"; fi
+done
+anc=" $$ "; p=$$
+while [ "$p" -gt 1 ] 2>/dev/null; do p=$(awk '/^PPid:/ {print $2}' "/proc/$p/status" 2>/dev/null) || break; [ -n "$p" ] || break; anc="$anc$p "; done
+for d in /proc/[0-9]*; do
+  q=${d#/proc/}
+  case "$anc" in *" $q "*) continue;; esac
+  { mapfile -d '' -t argv < "$d/cmdline"; } 2>/dev/null || continue
+  [ "${#argv[@]}" -gt 0 ] || continue
+  for a in "${argv[@]:0:4}"; do
+    case "$a" in *.sh|*.py) ;; *) continue;; esac
+    [ "${a:0:1}" = / ] || a=$(cd "$d/cwd" 2>/dev/null && readlink -f -- "$a") || continue
+    case "$a" in "$B/"*) bad "pid $q runs a bank script: $({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null | cut -c1-160)"; break;; esac
+  done
+done
+[ $ok = 1 ] && say "READY" && exit 0
+exit 1
