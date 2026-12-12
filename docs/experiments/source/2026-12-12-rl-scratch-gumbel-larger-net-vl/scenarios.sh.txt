@@ -71,7 +71,7 @@ $P -I -c "import sys,os; p=sys.argv[1]; t=open(p).read().replace('\"our_score\":
 $T vi_cell va > /dev/null 2>&1; res vi_cell 9 $?
 echo "== stage 0"
 run rate_low va 1 XF_RATE_M=30000
-echo "   rate_low: parts moved aside $(ls $S/dry/rate_low/run_VLnext/bench | grep -c outofband); bench.json sealed: $([ -f $S/dry/rate_low/run_VLnext/bench.json ] && echo yes || echo no) (want 8 / no)"
+echo "   rate_low: parts moved aside $(ls $S/dry/rate_low/run_VLnext/bench | grep -c belowfloor); bench.json sealed: $([ -f $S/dry/rate_low/run_VLnext/bench.json ] && echo yes || echo no) (want 8 / no)"
 again rate_low va 0
 echo "   rate_low rerun: stage 0 parts started $(cnt rate_low 'stage 0 [A-Z]_[a-z]*: start') (want 4)"
 run mem_high va 13 XF_PEAK_L=31000

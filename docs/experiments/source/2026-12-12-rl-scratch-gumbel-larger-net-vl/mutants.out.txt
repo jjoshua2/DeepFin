@@ -1,4 +1,4 @@
-119 probes; original exit codes: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 13 13 0 13 0 1 1 1 1 1 0 0 0
+120 probes; original exit codes: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 13 13 0 13 0 0 1 1 1 1 1 0 0 0
 CAUGHT   VL HELPS at either depth  (first differing probe: table)
 CAUGHT   VL HELPS at LB95 > -1  (first differing probe: table)
 CAUGHT   VL ADOPT bar +10 -> +5  (first differing probe: table)
@@ -29,7 +29,9 @@ CAUGHT   fixed part = #1919's whole c0 (train counted twice)  (first differing p
 CAUGHT   walk: ties to the later generation  (first differing probe: walk [70,90,110] [20,20] 100)
 CAUGHT   walk: train while still below T (overshoot allowed)  (first differing probe: walk [70,84,98] [14,14] 100)
 CAUGHT   M and VH 35 generations  (first differing probe: rule-dry run_VLnext happy_va)
-CAUGHT   control rate band [32k, 40k] -> [32k, 36k]  (first differing probe: bench-seal run_VLnext mem_high)
+CAUGHT   control rate floor 32k -> 36k  (first differing probe: bench-seal run_VLnext mem_high)
+CAUGHT   control rate above 40k fatal again (not report-only)  (first differing probe: bench-seal run_VLnext rate_high)
+CAUGHT   control rate above 40k not reported  (first differing probe: bench-seal run_VLnext rate_high)
 CAUGHT   memory ceiling 30,500 -> 32,000 MiB  (first differing probe: bench-seal run_VLnext mem_high)
 CAUGHT   false-resign stop at LB > 0.10  (first differing probe: rule-dry run_VLnext vh_falsestop)
 CAUGHT   false-resign stop on the point, not the Wilson LB  (first differing probe: rule-dry run_VLnext vh_falsestop)
@@ -67,4 +69,4 @@ CAUGHT   VI's finished line not required  (first differing probe: vi-decision vi
 CAUGHT   guard admits leading zeros  (first differing probe: net VA079 run_VLnext happy_va)
 CAUGHT   guard admits VL61  (first differing probe: net VL61 run_VLnext happy_va)
 CAUGHT   guard admits FL1  (first differing probe: net FL1 run_VLnext happy_va)
-68 / 68 mutants caught
+70 / 70 mutants caught

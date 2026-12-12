@@ -15,19 +15,21 @@ $ va_vl_rule.py table
 | [+20, +54] | [-36, -2] | +9.00 | HARM | HARM |
 
 $ va_vl_rule.py cost
-| stage | GPU-hours (low) | GPU-hours (high) |
-|---|---|---|
-| stage 0 (four parts, startup included) | 0.13 | 0.20 |
-| bring-up FL (s256x8, about 10,100 updates + 32 window loads / saves) | 0.55 | 0.80 |
-| bring-up VL (s384x10, the same at 0.31-0.45 s / update) | 1.10 | 1.65 |
-| gate (VL0 and FL0, 4 chunks x 2 depths each) | 0.79 | 1.20 |
-| M, 36 generations (registered 6.6-6.8 min + checks and gate waits, 7-8 min of wall) | 4.20 | 4.80 |
-| VH, 36 generations | 4.20 | 4.80 |
-| VL, loop generations within M's registered cost less the bring-up (about 145-185 registered min) | 2.50 | 3.40 |
-| pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs) | 1.11 | 2.28 |
-| deciding cells: M and VH 16 chunks each, VL 16 at 1.5-2.8x | 4.42 | 6.07 |
-| main line's 79 on all 16 chunks (reported; VI's 4 reused if the rung is VI's) | 0.95 | 1.26 |
-| total, sequential | 19.9 | 26.5 |
+| stage | GPU hours (low) | GPU hours (high) | wall hours (low) | wall hours (high) |
+|---|---|---|---|---|
+| stage 0 (four parts, startup included) | 0.13 | 0.20 | 0.15 | 0.25 |
+| prepare run_VH (CPU and disk only) | 0.00 | 0.00 | 0.10 | 0.50 |
+| bring-up VL (s384x10, about 10,100 updates at 0.31-0.45 s / update + 32 window loads / saves) | 1.10 | 1.65 | 1.10 | 1.65 |
+| bring-up FL (s256x8, the same updates) | 0.55 | 0.80 | 0.55 | 0.80 |
+| gate (VL0 and FL0, 4 chunks x 2 depths each) | 0.79 | 1.20 | 0.79 | 1.20 |
+| M, 36 generations (registered 6.6-6.8 min each; 7-8 min of wall with checks and gate waits) | 3.96 | 4.08 | 4.20 | 4.80 |
+| VH, 36 generations | 3.96 | 4.08 | 4.20 | 4.80 |
+| VL, loop generations within M's registered cost less the bring-up (about 145-185 registered min) | 2.40 | 3.10 | 2.50 | 3.40 |
+| pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs) | 1.11 | 2.28 | 1.11 | 2.28 |
+| deciding cells: M and VH 16 chunks each, VL 16 at 1.5-2.8x | 4.42 | 6.07 | 4.42 | 6.07 |
+| main line's 79 on all 16 chunks (reported; VI's 4 reused if the rung is VI's) | 0.95 | 1.26 | 0.95 | 1.26 |
+| re-checks of every read cell (twice), K / rung / gate re-derivations, rule, report (CPU) | 0.00 | 0.00 | 0.10 | 0.30 |
+| total, sequential | 19.4 | 24.7 | 20.2 | 27.3 |
 
 $ va_vl_rule.py basis <bank>   (read-only, the registered bank)
 VA 51-60: c0 (collect + train span minus collect active) 1.951 min; train wall 455.9 s over 3209 updates = 0.1421 s / update (0.760 min a generation); fixed part 1.191 min (registered: c0 1.95, m 0.1421, fixed 1.19)

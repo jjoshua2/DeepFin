@@ -11,7 +11,8 @@
 #      exit 9), M79 sealed, nothing beyond it (first start; RUN/start.json), the ladder3 file, disk
 #   0. the cost model: four benchmark parts (M79 and random-init s384x10 collect at the loop's shape, 1,536 games capped
 #      at 64 plies; one replay window over VA79 for s256x8 and s384x10), peak GPU memory each; bench.json sealed before
-#      anything else. M79's rate outside [32,000, 40,000] simulations / s: the parts are moved aside, exit 1 (retryable).
+#      anything else. M79's rate below 32,000 simulations / s (the starved regime): the parts are moved aside, exit 1
+#      (retryable); above 40,000: a log line only (reported; the run continues).
 #      s384x10 peak memory over 30,500 MiB: exit 13.
 #   1. run_VH built from M's generations 0-79 (prepare_run_VL.sh, lean)
 #   2. the bring-ups: VL (s384x10) then FL (s256x8); each validated (a failure STOPS the run, exit 13)
@@ -30,21 +31,22 @@
 # Writes run_VLnext/ (bench, bringup, cells, start.json, bench.json, gate.json, k.json, rungs.json, rule.json),
 # run_<M>/loop/gen_0080-0115, run_VH/, run_VL/, its log / pid files and lines starting "VL:" in arms.log.
 # Exit codes (the waiter retries 1, 3 and 8 only):
-#   0 done, or STOP_ALL; 1 a stage failed (retryable), including stage 0's control rate out of band; 3 not ready or
+#   0 done, or STOP_ALL; 1 a stage failed (retryable), including stage 0's control rate below the floor; 3 not ready or
 #   memory short (retryable); 8 GPU not idle (retryable); 9 refused input, not retryable: VI has no sealed decision, M79
 #   not the last sealed generation of M's run at the first start, an existing run_VH / run_VL / bring-up, a prepare
-#   refusal or a leftover run_VH.partial, a launcher refusal (its exit 2 or 9), disk short, the openings file, an unsealed
+#   refusal or a leftover run_VH.partial, a launcher refusal (its exit 2 or 9), disk short (at the start, before a part /
+#   bring-up / phase, or after any failure), the openings file, an unsealed
 #   net, any dry-run override on the registered bank; 10 PAUSED, not retryable: a per-run STOP or PAUSE marker stopped
 #   the launcher with the generation unsealed; 12 INVALID (a cell fails its check, or gate.json / rungs.json / k.json /
 #   bench.json disagrees with its re-derivation); 13 STOPPED, not retryable: a generation or a bring-up failed its
 #   validity check, M's false-resign stop, or s384x10's stage-0 memory over the ceiling.
 # DRY RUN (CPU only, a STUB bank only; every override is refused when the bank resolves to the registered bank):
 #   XF_BANK=<stub> XF_PY=<python> XF_L=<stub VL launcher> XF_PREPARE=<stub prepare> XF_READY=<stub check>
-#   XF_FAKE_MATCH=<script> XF_DRY=1 [XF_FREE_GIB=<n>] [XF_MEM_GIB=<n>]: no GPU gate, no pin worktree checks, no Stockfish
+#   XF_FAKE_MATCH=<script> XF_DRY=1 [XF_FREE_GIB=<n, or a file holding n>] [XF_MEM_GIB=<n>]: no GPU gate, no pin worktree checks, no Stockfish
 #   sha check.
 set -u -o pipefail
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
-CHECK_SHA=1243ea2daf01c13caba264702fda36ab3863540e032103f560c0793c678be157   # check_VL_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
+CHECK_SHA=33a948a6aecdcfdfe32b3265fa2c3a95e175a1a786038f344edcbb2eebf29828   # check_VL_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
 B=${XF_BANK:-$REAL_BANK}
 if [ "$(readlink -f "$B")" = "$(readlink -f "$REAL_BANK")" ]; then
   for v in XF_PY XF_L XF_PREPARE XF_READY XF_FAKE_MATCH XF_DRY XF_FREE_GIB XF_MEM_GIB; do
@@ -85,7 +87,7 @@ if [ -f "$PIDF" ] && [ -d "/proc/$(cat "$PIDF")" ]; then echo "VL driver already
 echo $$ > "$PIDF"; trap 'rm -f "$PIDF"' EXIT
 ready() { "$READY" >> "$B/launch_VL.out" 2>&1 || { log "not ready ($1): see launch_VL.out; driver stops"; exit 3; }; }
 stop_all() { [ -e "$STOP" ] && { log "STOP_ALL present before $1"; exit 0; }; return 0; }
-free_gib() { if [ "$DRY" = 1 ] && [ -n "${XF_FREE_GIB:-}" ]; then echo "$XF_FREE_GIB"; else df -Pk "$B" | awk 'NR == 2 {printf "%.1f", $4 / 1048576}'; fi; }
+free_gib() { if [ "$DRY" = 1 ] && [ -n "${XF_FREE_GIB:-}" ]; then if [ -f "$XF_FREE_GIB" ]; then cat "$XF_FREE_GIB"; else echo "$XF_FREE_GIB"; fi; else df -Pk "$B" | awk 'NR == 2 {printf "%.1f", $4 / 1048576}'; fi; }
 mem_gib() { if [ "$DRY" = 1 ] && [ -n "${XF_MEM_GIB:-}" ]; then echo "$XF_MEM_GIB"; else awk '/^MemAvailable:/ {printf "%.1f", $2 / 1048576}' /proc/meminfo; fi; }
 lt() { awk -v a="$1" -v b="$2" 'BEGIN {exit !(a < b)}'; }
 FLOOR=$($R free-floor)
@@ -97,6 +99,12 @@ preflight() {  # preflight LABEL: STOP_ALL, readiness, disk (exit 9), memory (ex
   lt "$f" "$FLOOR" && { log "REFUSED: disk: $f GiB free before $1 (needs $FLOOR); coordinator decides"; exit 9; }
   lt "$m" "$MIN_MEM_GIB" && { log "not ready: memory: $m GiB available before $1 (needs $MIN_MEM_GIB); driver stops (retryable)"; exit 3; }
   PF="disk $f GiB free, memory $m GiB available"
+}
+failed() {  # failed LABEL MESSAGE: a stage, bring-up, phase or cell failed. With free disk below the floor the failure
+  # may be the disk running out: a registered, non-retrying stop (exit 9), never a retry into a full disk. Else exit 1.
+  local f; f=$(free_gib)
+  lt "$f" "$FLOOR" && { log "REFUSED: disk: $f GiB free after $1 failed (below the $FLOOR GiB floor; the disk may have run out mid-stage); coordinator decides (not retryable)"; exit 9; }
+  log "$2"; exit 1
 }
 launcher_rc() {  # launcher_rc LABEL RC: the launcher's refusals and GPU gate, as run_VI.sh
   [ "$2" -eq 8 ] && { log "$1: GPU not idle through the launcher's gate; driver stops (retryable)"; exit 8; }
@@ -190,7 +198,7 @@ run_cell() {  # CELL NET SIMS RUNG PAIR_OFFSET PAIRS ROLE
   fi
   retry8 "cell $cell" match; rc=$?
   [ $rc -eq 8 ] && { log "cell $cell: GPU not idle through every retry; stops"; exit 8; }
-  [ $rc -eq 0 ] || { log "cell $cell match failed rc=$rc (rerun replays the whole cell)"; exit 1; }
+  [ $rc -eq 0 ] || failed "cell $cell" "cell $cell match failed rc=$rc (rerun replays the whole cell)"
   chk=$(check_cell "$d" "$cell" "$net" "$sims" "$rung" "$off" "$pairs" "$L3_SHA"); rc=$?
   [ $rc -eq 0 ] || { log "INVALID cell $cell: $(echo "$chk" | tr '\n' ';')"; exit 12; }
   touch "$d/DONE"
@@ -222,18 +230,18 @@ if [ ! -f "$OUT/bench.json" ]; then
     PART=$P "$LVL" bench >> "$B/launch_VL.out" 2>&1; rc=$?
     log "stage 0 $P: rc=$rc; $(tail -1 "$OUT/bench/timeline.txt" 2>/dev/null | cut -c1-160)"
     launcher_rc "stage 0 $P" $rc
-    { [ $rc -eq 0 ] && part_done "$P"; } || { log "stage 0 $P failed (rc=$rc): driver stops (retryable; the launcher moves the attempt aside)"; exit 1; }
+    { [ $rc -eq 0 ] && part_done "$P"; } || failed "stage 0 $P" "stage 0 $P failed (rc=$rc): driver stops (retryable; the launcher moves the attempt aside)"
   done
 fi
 BS=$($R bench-seal "$OUT" "$B"); brc=$?
 log "$BS"
 case $brc in
-  0) ;;
+  0) [[ $BS == *"ABOVE "* ]] && log "stage 0: M79's collect rate is above 40,000 simulations / s: reported only, the run continues (rho is unaffected)";;
   2) ts=$(date -u +%Y%m%dT%H%M%SZ)
      for P in M_collect L_collect M_train L_train; do
-       for x in "$OUT/bench/$P" "$OUT/bench/$P.peak_mib"; do [ -e "$x" ] && mv "$x" "$x.outofband_$ts"; done
+       for x in "$OUT/bench/$P" "$OUT/bench/$P.peak_mib"; do [ -e "$x" ] && mv "$x" "$x.belowfloor_$ts"; done
      done
-     log "stage 0: M79's collect rate is outside the registered band; the parts are moved aside and the stage retries (exit 1)"; exit 1;;
+     log "stage 0: M79's collect rate is below the registered floor (32,000 simulations / s: the starved regime); the parts are moved aside and the stage retries (exit 1)"; exit 1;;
   13) log "STOPPED: s384x10's stage-0 peak GPU memory is over the registered ceiling (not retryable)"; exit 13;;
   12) log "INVALID: bench.json disagrees with stage 0's outputs"; exit 12;;
   *) log "stage 0 cannot be derived (rc=$brc)"; exit 1;;
@@ -257,7 +265,7 @@ for NET in VL FL; do
     NET=$NET "$LVL" replay >> "$B/launch_VL.out" 2>&1; rc=$?
     log "bring-up $NET: rc=$rc; $(tail -1 "$OUT/bringup/timeline_$NET.txt" 2>/dev/null | cut -c1-160)"
     launcher_rc "bring-up $NET" $rc
-    { [ $rc -eq 0 ] && [ -f "$OUT/bringup/$NET/replay_manifest.json" ]; } || { log "bring-up $NET failed (rc=$rc): driver stops (retryable; the partial output is moved aside at the rerun)"; exit 1; }
+    { [ $rc -eq 0 ] && [ -f "$OUT/bringup/$NET/replay_manifest.json" ]; } || failed "bring-up $NET" "bring-up $NET failed (rc=$rc): driver stops (retryable; the partial output is moved aside at the rerun)"
   fi
   chk=$($R replay-valid "$NET" "$OUT" "$B" 2>&1); vrc=$?
   log "$chk"
@@ -297,7 +305,7 @@ while :; do
         [ -e "$B/$RD/loop/$MK" ] && { log "PAUSED: $RD/loop/$MK marker present; $A$G is unsealed; remove the marker and rerun (not retryable)"; exit 10; }
       done
     fi
-    { [ $rc -eq 0 ] && $R sealed "$A" "$G" "$OUT" "$B"; } || { log "$A stopped short at generation $G (rc=$rc): driver stops for the coordinator"; exit 1; }
+    { [ $rc -eq 0 ] && $R sealed "$A" "$G" "$OUT" "$B"; } || failed "$A$G" "$A stopped short at generation $G (rc=$rc): driver stops for the coordinator"
   fi
   chk=$($R valid "$A" "$G" "$OUT" "$B" 2>&1); vrc=$?
   log "$A validity through generation $G: $(echo "$chk" | tail -1)"

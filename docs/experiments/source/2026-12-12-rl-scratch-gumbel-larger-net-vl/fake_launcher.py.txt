@@ -98,6 +98,10 @@ def loop_stage() -> int:
             (loop / "PAUSE").touch(); (loop / "PAUSE.done").touch()
             tl(run / "timeline.txt", "loop stopped by a marker (STOP drain / PAUSE); rerun to resume")
             return 0
+        if "diskfull" in fl:   # the disk runs out mid-phase: the free-space reading drops, the phase fails
+            Path(os.environ["XF_FREE_GIB"]).write_text("5")
+            tl(run / "timeline.txt", f"gen {g} collect+train end rc=1 (no space left on device)")
+            return 1
         if "fail" in fl and not (loop / f"FAIL{g}.done").exists():
             (loop / f"FAIL{g}.done").touch()
             tl(run / "timeline.txt", f"gen {g} collect+train end rc=1")

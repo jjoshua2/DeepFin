@@ -56,7 +56,7 @@ for f in ("order", "pres3", "holdout", "updates", "lr", "differs", "settings", "
     PROBES.append(["replay-valid", "VL", *bank(f"r_VL_{f}")])
 PROBES += [["replay-valid", "FL", *bank("r_FL_arch")], ["resign-stop", "VH", *bank("vh_falsestop")],
            ["resign-stop", "M", *bank("v_M_82_falseresign")], ["resign-stop", "VH", *bank("happy_va")],
-           ["bench-seal", *bank("mem_high")], ["bench-seal", *bank("happy_va")]]
+           ["bench-seal", *bank("mem_high")], ["bench-seal", *bank("happy_va")], ["bench-seal", *bank("rate_high")]]
 for n in ("vi_unfinished", "vi_norule", "vi_edited", "vi_words", "vi_cell", "happy_va", "happy_ve", "happy_vw"):
     PROBES.append(["vi-decision", str(D / n)])
 
@@ -103,7 +103,11 @@ MUTANTS = {
                                            "        if abs(cum[j] - target) <= abs(cum[best] - target):\n            best = j\n    return best"),
     "walk: train while still below T (overshoot allowed)": ("    elif n == 0 or abs(cum[n] + costs[-1] - target) < abs(cum[n] - target):", "    elif n == 0 or cum[n] < target:"),
     "M and VH 35 generations": ("M_FIRST, M_LAST, BASE_GEN = 80, 115, 79", "M_FIRST, M_LAST, BASE_GEN = 80, 114, 79"),
-    "control rate band [32k, 40k] -> [32k, 36k]": ("RATE_BAND = (32000.0, 40000.0)", "RATE_BAND = (32000.0, 36000.0)"),
+    "control rate floor 32k -> 36k": ("RATE_FLOOR = 32000.0", "RATE_FLOOR = 36000.0"),
+    "control rate above 40k fatal again (not report-only)": ('    rm_ok = out["rates"]["M"] >= RATE_FLOOR\n',
+                                                             '    rm_ok = RATE_FLOOR <= out["rates"]["M"] <= RATE_REPORT\n'),
+    "control rate above 40k not reported": ('    out["rate_above_report"] = out["rates"]["M"] > RATE_REPORT',
+                                            '    out["rate_above_report"] = False'),
     "memory ceiling 30,500 -> 32,000 MiB": ("MEM_CEIL_MIB = 30500", "MEM_CEIL_MIB = 32000"),
     # false resign
     "false-resign stop at LB > 0.10": ("FALSE_STOP_LB = 0.025", "FALSE_STOP_LB = 0.10"),

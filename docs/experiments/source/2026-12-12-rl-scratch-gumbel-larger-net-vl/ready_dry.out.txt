@@ -1,10 +1,10 @@
 everything in place: READY (want READY) PASS | 
 live run_VH / run_VL launcher.pid and arms_VL.pid (this run's own): READY (want READY) PASS | 
-a live run_VA/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | y: NOT READY: readybank/run_VA/launcher.pid: pid 2776461 is running (sleep 300 ) 
-a live arms_VI.pid: NOT READY (want NOT READY) PASS | y: NOT READY: readybank/arms_VI.pid: pid 2776461 is running (sleep 300 ) 
+a live run_VA/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | y: NOT READY: readybank/run_VA/launcher.pid: pid 3339991 is running (sleep 300 ) 
+a live arms_VI.pid: NOT READY (want NOT READY) PASS | y: NOT READY: readybank/arms_VI.pid: pid 3339991 is running (sleep 300 ) 
 a stale arms_VI.pid (no process): READY (want READY) PASS | 
-a live process running a bank script: NOT READY (want NOT READY) PASS | y: NOT READY: pid 2777109 runs a bank script: bash readybank/other.sh  
-an edited va_vl_rule.py: NOT READY (want NOT READY) PASS | y: NOT READY: va_vl_rule.py differs from the registered file (2ea4e6ed9b6f) 
+a live process running a bank script: NOT READY (want NOT READY) PASS | y: NOT READY: pid 3340560 runs a bank script: bash readybank/other.sh  
+an edited va_vl_rule.py: NOT READY (want NOT READY) PASS | y: NOT READY: va_vl_rule.py differs from the registered file (baa8f03ec130) 
 an edited va_vi_rule.py: NOT READY (want NOT READY) PASS | y: NOT READY: va_vi_rule.py differs from the registered file (d2c70d11a9da) 
 an edited launch_scratch_VL.sh: NOT READY (want NOT READY) PASS | y: NOT READY: launch_scratch_VL.sh differs from the registered file (01dbcca1b9d5) 
 an edited prepare_run_VL.sh: NOT READY (want NOT READY) PASS | y: NOT READY: prepare_run_VL.sh differs from the registered file (2f070b4bf38a) 

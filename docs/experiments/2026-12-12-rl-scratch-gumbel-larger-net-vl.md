@@ -35,11 +35,12 @@ Each is also in the hand-back. None changes a registered decision silently.
    - **train** is a one-source `replay` of VA79's collect (one window, ≈ 160 updates at batch 512, arm VA's flags, AMP)
      at the replay pin — the code path that trains the bring-up, and the same trainer the loop uses.
    - Expected about 8–12 GPU-minutes; the brief's "≤ 10" may be exceeded by two minutes of process start-up.
-2. **The absolute control band** [32,000, 40,000] simulations / s applies to a 1,536-game capped collect, not to a
-   3,840-game uncapped one; a capped collect keeps every slot busy (no tail), so its rate may sit above VA's realised
-   35,065 median. If M79's benchmark rate lands above 40,000 the stage retries forever (exit 1 each time); the
-   coordinator should then widen the band by amendment. The ratio ρ = rate_L / rate_M, which is all the cost model
-   uses, is unaffected by the shape.
+2. **The control rate: a floor, and an upper bound that is reported only** (amended at the coordinator's decision,
+   2026-12-12). A rate band exists to catch the starved collect regime (≈ 12,000 simulations / s), which is a lower
+   bound. M79's benchmark rate **below 32,000** → the parts are moved aside and stage 0 retries (exit 1). **Above
+   40,000** → a log line only, `rate_above_report` in `bench.json`, and the run continues. A capped 1,536-game collect has
+   no tail, so it may run faster than VA's realised 35,065 median. An upper bound that failed the stage could then exit
+   1 on every attempt with nothing behind it. ρ's definition is unchanged.
 3. **The cost model uses each generation's realised updates** (`sims / R / 60 + 1.19 + updates × m / 60`), not a fixed
    329 updates. The brief's `c0_L = 1.19 + 329 / u_L` assumes VW's 329 updates; an exact-once line runs ≈ 250–330
    updates a generation. Basis (re-derived by `va_vl_rule.py basis` from VA 51–60's sealed timeline and manifests):
@@ -58,11 +59,17 @@ Each is also in the hand-back. None changes a registered decision silently.
    The played-out share of triggered games must lie in [0.06, 0.14] (registered 0.1).
 7. **M's false-resign stop is exit 13** (the run stops): the main line cannot stop alone while the arms read against it.
    VH's or VL's stop ends that line only; its word is STOPPED (false resign).
-8. **Disk: the start check will probably refuse today.** The rest of the run needs about 99.5 GiB at the first start
-   (table under Cost; the replay's per-window checkpoints dominate: 32 × 0.75–0.9 GiB for `s384x10` by the replay's own
-   documentation, 32 × 0.33 GiB for `s256x8`). The bank filesystem shows about 112 GiB free now and VI will use about
-   19 GiB. The coordinator decides (free space, or an amendment that deletes each replay's per-window checkpoints after
-   its validation — not done here: irreversible, not registered).
+8. **Disk** (the coordinator's decision, 2026-12-12: nothing is deleted and no write is avoided; the registered start
+   requirement stays as it is). The start check asks for about 99.5 GiB (`va_vl_rule.py need-gib`), and the coordinator
+   expects about 112 GiB free when VI ends. The measured sizes behind it (table under Disk) put the real need at about
+   75–93 GiB, depending on M's line, so the registered figure is conservative. A shortage mid-run stops cleanly
+   and never retries into a full disk:
+   - at every start, the remaining need is checked (exit 9);
+   - before every stage-0 part, bring-up and phase, the 10 GiB floor is checked (exit 9);
+   - **after any failed stage part, bring-up, phase or cell** with free space below the floor, the driver exits 9, not
+     the retryable 1 (the failure may be the disk running out).
+   An opt-in replay flag that keeps only the last window's weight files would bring the measured need to about
+   51–68 GiB. It was drafted and then withdrawn at the coordinator's decision; it is not part of this run.
 9. **Gate reference.** The brief's gate is VL0 − VA79. If VI's decision names VE79 or VW79 the gate still reads against
    VA79 (VI's sealed VA79 cells on generation 79's block), as written. FL0 − VA79 is the like-for-like replay control.
 
@@ -142,8 +149,9 @@ Four parts, in order, each behind the PIN's GPU gate, with `nvidia-smi memory.us
 - `ρ = rate_L / rate_M`; `R_M = R_VH = 35,500`; `R_VL = 35,500 × ρ`; `m_M = m_VH = 0.1421`;
   `m_VL = 0.1421 × u_M / u_L` s / update.
 
-M79's rate outside **[32,000, 40,000]** → every part moved aside (`*.outofband_<UTC>`), **exit 1** (retryable: the waiter
-reruns stage 0). `s384x10` peak (collect or train) above **30,500 MiB** → **exit 13** (the net does not fit beside the
+M79's rate **below 32,000** (the starved regime) → every part moved aside (`*.belowfloor_<UTC>`), **exit 1** (retryable:
+the waiter reruns stage 0, at most 8 times). **Above 40,000** → reported only: a `VL:` log line, `rate_above_report` true
+in `bench.json`, and the run continues. `s384x10` peak (collect or train) above **30,500 MiB** → **exit 13** (the net does not fit beside the
 desktop; the coordinator decides). Otherwise `bench.json` is sealed; every later start re-derives and compares it
 (disagreement → 12).
 
@@ -353,10 +361,10 @@ their pins, clean, extensions built; VI's `rule.json` parses; this PR merged; no
 | Code | Meaning |
 |---|---|
 | 0 | done, or STOP_ALL |
-| 1 | a stage failed — retryable (including stage 0's control rate out of band; parts moved aside) |
+| 1 | a stage failed — retryable (including stage 0's control rate below the floor; parts moved aside), unless free disk is then below the floor (→ 9) |
 | 3 | not ready, or memory short (< 20 GiB available before a stage part, phase or bring-up) — retryable |
 | 8 | GPU not idle through every retry — retryable |
-| 9 | refused input, **not retryable**: VI has no sealed decision; M's run beyond 79, or `run_VH` / `run_VL` / a bring-up / stage 0 existing, at the first start; a prepare refusal or a leftover `run_VH.partial`; a launcher refusal (its 2 or 9); free disk below the run's need at the start or below 10 GiB before a part; the openings file; an unsealed net; a dry-run override on the registered bank |
+| 9 | refused input, **not retryable**: VI has no sealed decision; M's run beyond 79, or `run_VH` / `run_VL` / a bring-up / stage 0 existing, at the first start; a prepare refusal or a leftover `run_VH.partial`; a launcher refusal (its 2 or 9); free disk below the run's need at the start, below 10 GiB before a stage part / bring-up / phase, or below 10 GiB after any failed part / bring-up / phase / cell; the openings file; an unsealed net; a dry-run override on the registered bank |
 | 10 | PAUSED, not retryable: a per-run `STOP` / `PAUSE` marker left a generation unsealed (remove it, rerun) |
 | 12 | INVALID: a cell fails its check, or `bench.json` / `gate.json` / `k.json` / `rungs.json` disagrees with its re-derivation |
 | 13 | STOPPED, not retryable: a generation or a bring-up failed validity; M's false-resign stop; `s384x10` over the memory ceiling |
@@ -366,6 +374,27 @@ their pins, clean, extensions built; VI's `rule.json` parses; this PR merged; no
 in `arms.log`; the terminal line is `VL: finished: …` or one of `VL: STOPPED …`, `VL: INVALID …`, `VL: REFUSED …`,
 `VL: PAUSED …`. Pid file `arms_VL.pid`; output `launch_VL.out`.
 
+**The waiter cannot loop on a registered stop.** The waiter retries exit 1, 3 or 8, at most 8 times, 10 minutes apart.
+
+- **Every registered stop exits with a code the waiter does not retry:**
+  - 9: VI with no decision; any refusal; a launcher refusal; disk short at the start, before a part, bring-up or phase,
+    or after any failure;
+  - 10: PAUSE or STOP;
+  - 12: a cell or a seal disagreeing;
+  - 13: validity; M's false-resign stop; memory over the ceiling;
+  - 0: done, or STOP_ALL.
+  A rerun of any of these re-derives the same condition and exits the same way.
+- **Exit 1, 3 and 8 come only from conditions that may clear on their own:**
+  - 1: a failed stage-0 part, bring-up, loop phase or cell with free disk at or above the floor; stage 0's rate below
+    the floor; a rule, report, schedule or pilot-plan step that cannot be computed;
+  - 3: not ready; a second driver running; available memory below 20 GiB;
+  - 8: the GPU not idle through the gate's retries.
+- **The worst case is bounded.** If a condition persists, the waiter gives up after 8 attempts. The costliest case is a
+  stage-0 rate stuck below the floor: 8 × (≈ 12 GPU-minutes + 10 minutes) ≈ 3 hours of wall time and 1.6 GPU-hours.
+- **Checked against the final `run_VL.sh`:** every `exit` in the file was listed and matched to its code (`exit 1` at 8
+  sites, one of them inside `failed`, which is called from 4 places; `exit 3` at 3; `exit 8` at 3). The scenarios exercise exits 0, 1, 3, 9, 10, 12 and 13. Exit 8 (the GPU gate) is skipped in a
+  dry run and is not exercised.
+
 **Recovery.** No live-deployment change. A rerun after 1 / 3 / 8 resumes: sealed stage-0 parts, bring-ups, generations
 and cells are skipped and re-validated; a partial stage-0 part or bring-up is moved aside and rerun (the replay has no
 resume); only an unfinished cell replays. **The main line is not rolled back by anything here**; on a stop inside M's
@@ -373,36 +402,82 @@ own run the coordinator decides about M's generations.
 
 ## Cost
 
-GPU-hours by stage (`va_vl_rule.py cost`; cells at VI's realised 1.94 / 2.80 min per chunk for `s256x8`, 1.5–2.8× for
-`s384x10`):
+GPU hours and wall hours by stage (`va_vl_rule.py cost`; cells at VI's realised 1.94 / 2.80 min per chunk for `s256x8`,
+1.5–2.8× for `s384x10`). GPU hours = the time a stage holds the GPU. Wall hours add the driver's work between GPU
+stages. The run is sequential, so the wall total is its duration from the first start, excluding the waiter's
+10-minute pauses after a retryable exit:
 
-| stage | GPU-hours (low) | GPU-hours (high) |
-|---|---|---|
-| stage 0 (four parts, startup included) | 0.13 | 0.20 |
-| bring-up FL (s256x8, about 10,100 updates + 32 window loads / saves) | 0.55 | 0.80 |
-| bring-up VL (s384x10, the same at 0.31-0.45 s / update) | 1.10 | 1.65 |
-| gate (VL0 and FL0, 4 chunks x 2 depths each) | 0.79 | 1.20 |
-| M, 36 generations (registered 6.6-6.8 min + checks and gate waits, 7-8 min of wall) | 4.20 | 4.80 |
-| VH, 36 generations | 4.20 | 4.80 |
-| VL, loop generations within M's registered cost less the bring-up (about 145-185 registered min) | 2.50 | 3.40 |
-| pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs) | 1.11 | 2.28 |
-| deciding cells: M and VH 16 chunks each, VL 16 at 1.5-2.8x | 4.42 | 6.07 |
-| main line's 79 on all 16 chunks (reported; VI's 4 reused if the rung is VI's) | 0.95 | 1.26 |
-| total, sequential | 19.9 | 26.5 |
+| stage | GPU hours (low) | GPU hours (high) | wall hours (low) | wall hours (high) |
+|---|---|---|---|---|
+| stage 0 (four parts, startup included) | 0.13 | 0.20 | 0.15 | 0.25 |
+| prepare run_VH (CPU and disk only) | 0.00 | 0.00 | 0.10 | 0.50 |
+| bring-up VL (s384x10, about 10,100 updates at 0.31-0.45 s / update + 32 window loads / saves) | 1.10 | 1.65 | 1.10 | 1.65 |
+| bring-up FL (s256x8, the same updates) | 0.55 | 0.80 | 0.55 | 0.80 |
+| gate (VL0 and FL0, 4 chunks x 2 depths each) | 0.79 | 1.20 | 0.79 | 1.20 |
+| M, 36 generations (registered 6.6-6.8 min each; 7-8 min of wall with checks and gate waits) | 3.96 | 4.08 | 4.20 | 4.80 |
+| VH, 36 generations | 3.96 | 4.08 | 4.20 | 4.80 |
+| VL, loop generations within M's registered cost less the bring-up (about 145-185 registered min) | 2.40 | 3.10 | 2.50 | 3.40 |
+| pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs) | 1.11 | 2.28 | 1.11 | 2.28 |
+| deciding cells: M and VH 16 chunks each, VL 16 at 1.5-2.8x | 4.42 | 6.07 | 4.42 | 6.07 |
+| main line's 79 on all 16 chunks (reported; VI's 4 reused if the rung is VI's) | 0.95 | 1.26 | 0.95 | 1.26 |
+| re-checks of every read cell (twice), K / rung / gate re-derivations, rule, report (CPU) | 0.00 | 0.00 | 0.10 | 0.30 |
+| total, sequential | 19.4 | 24.7 | 20.2 | 27.3 |
 
-**Disk** (GiB; `va_vl_rule.py need-gib` at the first start; the driver refuses below it, and below 10 GiB free before
-every stage part, bring-up and phase):
+**Disk.** The registered start check is unchanged (`va_vl_rule.py need-gib`). At the first start the driver refuses below
+it (exit 9), and below 10 GiB free before every stage part, bring-up and phase, or after any failure (exit 9).
 
-| Item | Estimate |
+| Item (registered, GiB) | Estimate |
 |---|---|
-| M 80–115 | 36 × 0.47 (VG's realised 466 MB) = 16.9 |
+| M 80–115 | 36 × 0.47 = 16.9 |
 | VH 80–115 | 16.9 |
 | VL loop (14 generations budgeted) | 14 × 0.80 = 11.2 |
-| VL bring-up (32 windows × 0.75–0.9 GiB, the replay's documented `s384x10` figure; a CPU-toy ratio suggests ≈ 0.55) | 29.0 |
-| FL bring-up (32 × 0.33) | 10.5 |
+| VL bring-up | 29.0 |
+| FL bring-up | 10.5 |
 | stage 0 / `run_VH` lean copy | 3.0 / 2.0 |
 | floor | 10.0 |
-| **Total at the first start** | **≈ 99.5** (see Departures 8) |
+| **Total at the first start** | **≈ 99.5** |
+
+**What the run actually writes** (measured on the bank's sealed generations: VG62 for a VA-recipe generation with
+resign, VA67, VE69 and VW69; `s384x10` weight files are 1.751× `s256x8`'s, 112.2 MB of fp32 weights against 64.1 MB):
+
+Per loop line-generation, with resign (MiB):
+
+| Part | VA recipe (M or VH) | VE recipe | VW recipe | each ×1.751 for a VL generation |
+|---|---|---|---|---|
+| `train/model.pt` (weights + optimizer state) | 173 | 173 | 173 | yes |
+| `train/model_avg.pt` | 61 | 61 | 61 | yes |
+| `train/snapshots/step_125/model.pt` | 62 | 62 | — (VW has no snapshot) | yes |
+| `train/weight_average_state.pt` (the carried EMA) | — | 122 | — | yes |
+| `train/presented.npz`, metrics, manifest | 1 | 1 | < 1 | |
+| `collect/shards` (rows; 164 with resign, 198 without) | 164 | 164 | 164 | |
+| `collect/games.jsonl`, `starts.txt`, stats, manifest | 5 | 6 | 5 | |
+| **a generation** | **466** | **589** | **404** | **VL: 689 / 904 / 580** |
+
+The bring-ups (one replay window = one VA-recipe train stage; there are no collects, since the sources are references):
+
+| Replay | Per window | 32 windows | Final `model.pt` + `model_avg.pt` | init | Total |
+|---|---|---|---|---|---|
+| FL (`s256x8`) | 297 MiB (model 173, average 61, snapshot 62, presented 1) | 9.3 GiB | 0.23 GiB | 0.06 GiB | **≈ 9.6 GiB** |
+| VL (`s384x10`) | 520 MiB | 16.3 GiB | 0.40 GiB | 0.10 GiB | **≈ 16.8 GiB** |
+
+Per-window checkpoints are 97 % of each replay. Of a loop generation, the weight files are 64 % (VA recipe) and the row
+shards 35 %.
+
+| Measured need at the first start (GiB) | M = VA | M = VE | M = VW |
+|---|---|---|---|
+| M 80–115 + VH 80–115 (36 + 36 generations) | 32.8 | 41.4 | 28.4 |
+| VL loop (14 generations) | 9.4 | 12.3 | 8.0 |
+| bring-ups VL + FL | 26.4 | 26.4 | 26.4 |
+| stage 0 (two capped collects, two one-window replays) | 1.8 | 1.8 | 1.8 |
+| `run_VH` lean copy (generation 79 whole; VW also 77–78's collects) | 0.5 | 0.6 | 0.8 |
+| floor | 10.0 | 10.0 | 10.0 |
+| **total** | **≈ 81** | **≈ 93** | **≈ 75** |
+
+The registered 99.5 GiB is conservative against all three; the replays' sizes were overestimated (the docs' 2.5–3× for
+`s384x10`, against the measured 1.75×) while VE's per-generation size is underestimated (0.47 against 0.58). No
+existing loop flag avoids a per-generation write without changing a registered recipe (the snapshot, the EMA state and
+the row shards are each part of a recipe). The withdrawn replay flag (Departures 8) would remove about 24.7 of the bring-ups'
+26.4 GiB (31 of 32 windows' weight files each).
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; not installed; none launched)
 
@@ -411,9 +486,9 @@ with a `.txt` suffix. Install each without the suffix; the sha256 is the same.
 
 | New file (bank name) | Derived from | sha256 |
 |---|---|---|
-| `run_VL.sh` | `run_VI.sh` (`0ee534ae…`): gate, retry, cell runner, cell check, re-check, resume units | `3ff5d9ffd6b585df0f5e3aed7b647321b1077ec7f190626a47fa327153e9ba2a` |
-| `check_VL_ready.sh` (`REC_PR` = this PR) | `check_VI_ready.sh` (`284c71d8…`) | `1243ea2daf01c13caba264702fda36ab3863540e032103f560c0793c678be157` |
-| `va_vl_rule.py` | new; imports `va_vi_rule.py` (and through it the four pinned rule files), all unchanged | `2ea4e6ed9b6f7bbc6a1f94f79e3e07ed8b2d8de78d7739f25d369555a1f1e2b0` |
+| `run_VL.sh` | `run_VI.sh` (`0ee534ae…`): gate, retry, cell runner, cell check, re-check, resume units | `628ba5235e3bd1152c6a01a1ef19f9a33cad10e0a0973bb1271199c9e5e0458a` |
+| `check_VL_ready.sh` (`REC_PR` = this PR) | `check_VI_ready.sh` (`284c71d8…`) | `33a948a6aecdcfdfe32b3265fa2c3a95e175a1a786038f344edcbb2eebf29828` |
+| `va_vl_rule.py` | new; imports `va_vi_rule.py` (and through it the four pinned rule files), all unchanged | `baa8f03ec130a445bd064ad1a8a76479815e146c9cf517a7621ceaae3a22c2f9` |
 | `launch_scratch_VL.sh` | `launch_scratch_VI.sh` (`9341b22a…`) loop strings + `launch_scratch_VG.sh`'s resign string; replay and bench stages new | `01dbcca1b9d5ffd6cef36e43a305cd0a102f8b04cd81d7d5b85807d8bc1aa390` |
 | `prepare_run_VL.sh` | `prepare_run_VI.sh` (`508dfeea…`): source = M's run, fork 79, `run_VH`, VW's 77–78 collects whole, refuses a source holding 80 | `2f070b4bf38acc3fc1d42a9cfb981ebb9cb39d4f4434c3371e09b2241cd89835` |
 
@@ -442,11 +517,8 @@ Harnesses and outputs in the source directory (local paths replaced by placehold
 **Driver scenarios** (`scenarios.sh`, `scenarios.out.txt`; `happy_va` comes from the same session's run, its log is
 `happy_driver.out.txt`): **72 / 72 checks pass** (each line compares the driver's exit code with the expected one).
 
-The scenario banks installed `va_vl_rule.py`, `launch_scratch_VL.sh` and `prepare_run_VL.sh` byte-identical to the
-registered files. Their `run_VL.sh` and `check_VL_ready.sh` were the copies from before the PR number was known. These
-differ from the registered files only in five constants: `CHECK_SHA`, and `REC_PR` / `LVL_SHA` / `P_SHA` / `R_SHA`.
-A dry run never reads them: readiness is stubbed, and the driver compares `CHECK_SHA` only when the bank is the
-registered one. `happy_va` ran on the registered files themselves.
+Every scenario bank installed the five registered files byte for byte. This was checked after the run (69 banks).
+The one exception is `disk_midrun_mutant`, which runs a deliberately mutated driver.
 
 - **VI's three outcomes, end to end** (exit 0; K = 12 in all three; gate PASS):
   - VI → VA79: VL HARM (at this horizon), VH NOT RESOLVED, next VA115.
@@ -459,7 +531,7 @@ registered one. `happy_va` ran on the registered files themselves.
   budget): K = 1 → VL UNREAD.
 - **VI has no usable decision** (exit 9 each): not finished; no `rule.json`; `main_line_next` edited; a word edited; a
   VI cell edited (re-derivation differs).
-- **Stage 0:** control rate below the band → exit 1 with all 8 part outputs moved aside and nothing sealed; the rerun
+- **Stage 0:** control rate below the floor → exit 1 with all 8 part outputs moved aside and nothing sealed; the rerun
   runs the 4 parts again and finishes. `s384x10` peak over the ceiling → exit 13.
 - **Validity faults** (exit 13 each, naming the line, generation and check):
   - M: resign off; resign counts ≠ `games.jsonl`; another pin; train from the average; collect from the raw model; a
@@ -491,17 +563,25 @@ registered one. `happy_va` ran on the registered files themselves.
 - **Net guard:** refuses VS12, VE80 (main line VA), VA079, a full-width-digit VA79, va79, VH79, VH116, VL61 and FL1.
   Allows VA79, VA115, VH80, VL0, VL12 and FL0.
 
-**Added scenarios** (`scenarios2.sh`, `scenarios2.out.txt`). The first mutation pass showed that three checks were
-never exercised, so these were added: **3 / 3 as expected.**
+**Added scenarios** (`scenarios2.sh`, `scenarios2.out.txt`): **8 / 8 as expected.** The first three cases were added
+after the first mutation pass showed three checks never exercised. The rest came with the amendments.
 
 - **A line out of band:** VL is about +550 over M. The pilot settles on e2050 / e2500, where VL scores 0.888 / 0.855
-  and M 0.293 / 0.269 (from the run's own driver log; the harness's second `band:` detail line printed empty, a regex
+  and M 0.293 / 0.269 (from the run's driver log; the harness's second `band:` detail line prints empty, a regex
   miss). The result is **VL UNREAD**, exit 0.
 - **K = 3** (a bring-up of 11,718 s): K = 3 → **VL UNREAD**.
 - **An exact pilot tie:** a copy of `happy_va` with the 100-sim pilot games rewritten so the means are 0.600 at e1750
   and 0.400 at e1900. `rung-select` picks **e1900**, the stronger rung.
+- **Stage 0 above 40,000** (M79 at 45,000): the report line is logged once, `bench.json` is sealed with
+  `rate_above_report` true, and the run goes on to the bring-up. A bring-up fault then stops it with exit 13, which ends
+  the scenario early.
+- **The disk runs out mid-phase:** M82 fails after the free-space reading drops to 5 GiB. The driver exits **9**
+  ("5 GiB free after M82 failed (below the 10.0 GiB floor …)"), not 1. The rerun refuses at its start with exit 9, and
+  generations 80–81 stay sealed.
+- **Mutant of the driver:** the same failure with the after-failure disk check removed exits **1**, which the waiter would
+  retry. The check is caught.
 
-**Mutants** (`mutants.py`, on the final rule file): **68 / 68 caught** (`mutants.out.txt`; 119 read-only probes).
+**Mutants** (`mutants.py`, on the final rule file): **70 / 70 caught** (`mutants.out.txt`; 120 read-only probes).
 
 - Each mutant is one textual change to a copy of the final `va_vl_rule.py`. It counts as caught if any probe's exit code
   or output differs from the original's.
@@ -512,7 +592,8 @@ never exercised, so these were added: **3 / 3 as expected.**
   - the pilot's tie, nearest-to-0.5 and start rung;
   - the schedule's tie order and least-cost choice, the bring-up charge, ρ, the train rate, the fixed part, the walk's
     tie and overshoot, and 36 generations;
-  - the control band and the memory ceiling;
+  - the control rate's floor, the upper bound staying report-only (made fatal again; not reported) and the memory
+    ceiling;
   - the false-resign stop's level and its Wilson LB;
   - every replay check;
   - every resign check, the resigned-share band, the VH80 reapply and the VL1 hand-off;
@@ -520,7 +601,7 @@ never exercised, so these were added: **3 / 3 as expected.**
     games, collect-shape and `window_rows` checks;
   - VI's decision (re-derivation, consequence, finished line);
   - the net guard (leading zeros, VL61, FL1).
-- **First pass: 63 / 68.** It was run on the same final rule file before `scenarios2.sh` existed. Five survived:
+- **First pass: 63 / 68.** It was run on the rule as first registered, before `scenarios2.sh` existed. Five survived:
   - **Band dropped, K ≥ 3, pilot tie to the weaker rung:** no bank exercised these cases. `scenarios2.sh` adds the
     three banks (above), with their probes.
   - **Train-restored check dropped:** the mutant removed one of the check's two clauses. The fault sets both the init
@@ -580,7 +661,9 @@ refuses both overrides on the registered bank): **19 / 19 pass** (`ready_dry.out
   is anywhere near VA79 (the gate's premise). The CPU toy proves the flags and records, not the outcome.
 - The real loop with an `s384x10` net under resign (the resign share band is a guess at a stronger / weaker net).
 - `bt4_node_odds_match.py` playing an `s384x10` checkpoint on the GPU (the CPU load test at the ladder pin passed).
-- Whether everything fits on disk (Departures 8).
+- Whether everything fits on disk (Departures 8), and how the real loop and replay fail when the disk runs out
+  mid-write. The dry run simulates it with a failed phase and a dropped free-space reading; the driver's exit 9
+  depends only on the free space it reads after the failure.
 - The readiness check's HEAD-equals-pin comparison and its `gh` merge test on the real bank (dry runs override both).
 
 ## Confounds and limits

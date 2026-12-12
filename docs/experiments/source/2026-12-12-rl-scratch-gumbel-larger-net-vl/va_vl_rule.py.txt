@@ -42,7 +42,7 @@ through it, va_next_rule.py / deq_rule.py / ladder2_rule.py / anchor_rule.py; al
   vi-decision BANK / start RUN BANK / need-gib RUN BANK / free-floor
   net NET RUN BANK                  -> PATH SHA of the net's playing weights (the file hashed against its seal)
   bench-seal RUN BANK               -> derive the cost model from stage 0's outputs; seal bench.json or compare (exit 2:
-                                       the control rate is out of band; exit 13: memory over the ceiling; 1: missing)
+                                       M79's rate below the floor; exit 13: memory over the ceiling; 1: missing)
   replay-valid NET RUN BANK         -> validity of the bring-up NET (VL or FL)
   sealed LINE G BANK / valid LINE LAST RUN BANK / resign-stop LINE RUN BANK
   next RUN BANK                     -> the next phase "LINE G", "K <k>" (VL's K sealed now) or "DONE"
@@ -105,7 +105,8 @@ ARCH = {"M": "s256x8", "VH": "s256x8", "VL": "s384x10", "FL": "s256x8"}
 R_BASE = 35500.0                                          # simulations / s, s256x8 (#1919: VA 51-60's realised)
 FIXED_MIN = 1.19                                          # c0 1.951 min (VA 51-60) minus their train wall 0.760 min
 M_S_PER_UPDATE = 0.1421                                   # VA 51-60: train wall 456.0 s / 3,209 updates
-RATE_BAND = (32000.0, 40000.0)                            # stage 0: M79's benchmark collect rate, else the stage retries
+RATE_FLOOR = 32000.0     # stage 0: M79's benchmark collect rate below it (the starved regime) -> the stage retries
+RATE_REPORT = 40000.0    # above it: reported only (a capped 1,536-game collect has no tail; rho is unaffected)
 MEM_CEIL_MIB = 30500                                      # stage 0: s384x10 collect / train peak GPU memory, else STOPPED
 BENCH_GAMES, BENCH_MAX_PLIES = 1536, 64
 SIMS_PER_PLY = FULL_PROB * FULL_SIMS + (1 - FULL_PROB) * FAST_SIMS   # 37: the expected simulations of a searched ply
@@ -326,11 +327,13 @@ def derive_bench(run: Path, bank: Path) -> tuple[dict | None, str]:
     out.update(rho=rho, R={"M": R_BASE, "VH": R_BASE, "VL": R_BASE * rho},
                s_per_update={"M": M_S_PER_UPDATE, "VH": M_S_PER_UPDATE,
                              "VL": M_S_PER_UPDATE * out["updates_per_s"]["M"] / out["updates_per_s"]["L"]})
-    rm_ok = RATE_BAND[0] <= out["rates"]["M"] <= RATE_BAND[1]
+    rm_ok = out["rates"]["M"] >= RATE_FLOOR
+    out["rate_above_report"] = out["rates"]["M"] > RATE_REPORT
     mem = max(out["peak_mib"]["L_collect"], out["peak_mib"]["L_train"])
-    out["verdict"] = "OK" if rm_ok and mem <= MEM_CEIL_MIB else ("RATE OUT OF BAND" if not rm_ok else "MEMORY OVER CEILING")
-    line = (f"stage 0: collect M {out['rates']['M']:.0f} / L {out['rates']['L']:.0f} simulations / s (rho {rho:.3f}; M's band "
-            f"{[int(x) for x in RATE_BAND]}), train M {out['updates_per_s']['M']:.2f} / L {out['updates_per_s']['L']:.2f} "
+    out["verdict"] = "OK" if rm_ok and mem <= MEM_CEIL_MIB else ("RATE BELOW FLOOR" if not rm_ok else "MEMORY OVER CEILING")
+    line = (f"stage 0: collect M {out['rates']['M']:.0f} / L {out['rates']['L']:.0f} simulations / s (rho {rho:.3f}; M's floor "
+            f"{RATE_FLOOR:.0f}" + (f", ABOVE {RATE_REPORT:.0f}: reported only" if out["rate_above_report"] else "")
+            + f"), train M {out['updates_per_s']['M']:.2f} / L {out['updates_per_s']['L']:.2f} "
             f"updates / s -> R_L {out['R']['VL']:.0f} / s, m_L {out['s_per_update']['VL']:.4f} s / update; peak GPU memory "
             + ", ".join(f"{k} {v} MiB" for k, v in out["peak_mib"].items()) + f" (s384x10 ceiling {MEM_CEIL_MIB}) -> {out['verdict']}")
     return out, line
@@ -340,7 +343,7 @@ def bench_seal(run: Path, bank: Path) -> tuple[int, str]:
     out, line = derive_bench(run, bank)
     if out is None:
         return 1, line
-    if out["verdict"] == "RATE OUT OF BAND":
+    if out["verdict"] == "RATE BELOW FLOOR":
         return 2, line
     if out["verdict"] == "MEMORY OVER CEILING":
         return 13, line
@@ -1148,23 +1151,35 @@ def report(run: Path, bank: Path) -> list[str]:
 
 
 def cost_lines() -> list[str]:
-    """The registered GPU-time estimate (decides nothing). Ranges: s384x10 collect at rho 0.33-0.50 of s256x8's rate,
-    train at u_L / u_M 0.31-0.45 (2.2-3.2 against 7.0 updates / s); cells at 1.5-2.8x the s256x8 cell minutes."""
+    """The registered time estimate (decides nothing). Ranges: s384x10 collect at rho 0.33-0.50 of s256x8's rate,
+    train at u_L / u_M 0.31-0.45 (2.2-3.2 against 7.0 updates / s); cells at 1.5-2.8x the s256x8 cell minutes. GPU
+    hours = the time a stage holds the GPU; wall hours add what the driver does between GPU work (gate waits, the
+    validity / re-check / rule steps, the CPU-only prepare). The run is sequential, so the wall total is its duration
+    from the first start, excluding the waiter's own 10-minute pauses after a retryable exit."""
     cm = {s: CELL_MIN[s] for s in SIMS}
     chunk = sum(cm.values())                                  # one chunk at both depths, s256x8 (VI's realised)
-    rows = [("stage 0 (four parts, startup included)", 0.13, 0.20),
-            ("bring-up FL (s256x8, about 10,100 updates + 32 window loads / saves)", 0.55, 0.80),
-            ("bring-up VL (s384x10, the same at 0.31-0.45 s / update)", 1.10, 1.65),
-            ("gate (VL0 and FL0, 4 chunks x 2 depths each)", (4 * chunk * (1 + 1.5)) / 60, (4 * chunk * (1 + 2.8)) / 60),
-            ("M, 36 generations (registered 6.6-6.8 min + checks and gate waits, 7-8 min of wall)", 36 * 7 / 60, 36 * 8 / 60),
-            ("VH, 36 generations", 36 * 7 / 60, 36 * 8 / 60),
-            ("VL, loop generations within M's registered cost less the bring-up (about 145-185 registered min)", 2.5, 3.4),
-            ("pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs)", 2 * 2 * chunk * (2 + 1.5) / 60, 3 * 2 * chunk * (2 + 2.8) / 60),
-            ("deciding cells: M and VH 16 chunks each, VL 16 at 1.5-2.8x", 16 * chunk * (2 + 1.5) / 60, 16 * chunk * (2 + 2.8) / 60),
-            ("main line's 79 on all 16 chunks (reported; VI's 4 reused if the rung is VI's)", 12 * chunk / 60, 16 * chunk / 60)]
-    out = ["| stage | GPU-hours (low) | GPU-hours (high) |", "|---|---|---|"]
-    out += [f"| {n} | {lo:.2f} | {hi:.2f} |" for n, lo, hi in rows]
-    out.append(f"| total, sequential | {sum(r[1] for r in rows):.1f} | {sum(r[2] for r in rows):.1f} |")
+    gate_lo, gate_hi = (4 * chunk * (1 + 1.5)) / 60, (4 * chunk * (1 + 2.8)) / 60
+    pilot_lo, pilot_hi = 2 * 2 * chunk * (2 + 1.5) / 60, 3 * 2 * chunk * (2 + 2.8) / 60
+    cells_lo, cells_hi = 16 * chunk * (2 + 1.5) / 60, 16 * chunk * (2 + 2.8) / 60
+    m79_lo, m79_hi = 12 * chunk / 60, 16 * chunk / 60
+    # (stage, GPU low, GPU high, wall low, wall high)
+    rows = [("stage 0 (four parts, startup included)", 0.13, 0.20, 0.15, 0.25),
+            ("prepare run_VH (CPU and disk only)", 0.0, 0.0, 0.10, 0.50),
+            ("bring-up VL (s384x10, about 10,100 updates at 0.31-0.45 s / update + 32 window loads / saves)", 1.10, 1.65, 1.10, 1.65),
+            ("bring-up FL (s256x8, the same updates)", 0.55, 0.80, 0.55, 0.80),
+            ("gate (VL0 and FL0, 4 chunks x 2 depths each)", gate_lo, gate_hi, gate_lo, gate_hi),
+            ("M, 36 generations (registered 6.6-6.8 min each; 7-8 min of wall with checks and gate waits)",
+             36 * 6.6 / 60, 36 * 6.8 / 60, 36 * 7 / 60, 36 * 8 / 60),
+            ("VH, 36 generations", 36 * 6.6 / 60, 36 * 6.8 / 60, 36 * 7 / 60, 36 * 8 / 60),
+            ("VL, loop generations within M's registered cost less the bring-up (about 145-185 registered min)", 2.40, 3.10, 2.50, 3.40),
+            ("pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs)", pilot_lo, pilot_hi, pilot_lo, pilot_hi),
+            ("deciding cells: M and VH 16 chunks each, VL 16 at 1.5-2.8x", cells_lo, cells_hi, cells_lo, cells_hi),
+            ("main line's 79 on all 16 chunks (reported; VI's 4 reused if the rung is VI's)", m79_lo, m79_hi, m79_lo, m79_hi),
+            ("re-checks of every read cell (twice), K / rung / gate re-derivations, rule, report (CPU)", 0.0, 0.0, 0.10, 0.30)]
+    out = ["| stage | GPU hours (low) | GPU hours (high) | wall hours (low) | wall hours (high) |", "|---|---|---|---|---|"]
+    out += [f"| {n} | {g0:.2f} | {g1:.2f} | {w0:.2f} | {w1:.2f} |" for n, g0, g1, w0, w1 in rows]
+    out.append(f"| total, sequential | {sum(r[1] for r in rows):.1f} | {sum(r[2] for r in rows):.1f} | "
+               f"{sum(r[3] for r in rows):.1f} | {sum(r[4] for r in rows):.1f} |")
     return out
 
 

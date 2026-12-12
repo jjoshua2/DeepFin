@@ -15,6 +15,8 @@ $S/stubtools/launcher_test.sh > $S/launcher_test.out 2>&1
 $S/stubtools/ready_dry.sh > $S/ready_dry.out 2>&1
 $S/stubtools/build_stub_bank.sh > $S/build_stub_bank.out 2>&1
 rm -rf $S/dry/happy_va && $S/stubtools/dry.sh happy_va va > /dev/null 2>&1; echo "happy_va rc=$?" > $S/happy_rc.txt; cp $S/dry/happy_va/driver.out $S/happy_driver.out
-$S/stubtools/scenarios.sh > $S/scenarios.out 2>&1
+cp $S/stubtools/scenarios.sh $S/scenarios_frozen.sh; cp $S/stubtools/scenarios2.sh $S/scenarios2_frozen.sh
+nice -n 19 taskset -c 28,29 bash $S/scenarios_frozen.sh > $S/scenarios.out 2>&1
+nice -n 19 taskset -c 28,29 bash $S/scenarios2_frozen.sh > $S/scenarios2.out 2>&1
 nice -n 19 taskset -c 28,29 $P -I $S/stubtools/mutants.py $S/final/va_vl_rule.py > $S/mutants.out 2>&1
 echo ALL DONE

@@ -39,4 +39,20 @@ for rung, wins in (("e1750", 240), ("e1900", 160)):   # of 400 games per net: sc
 PY
 (cd /tmp && $P -I $S/dry/pilot_tie/va_vl_rule.py rung-select $S/dry/pilot_tie/run_VLnext $S/dry/pilot_tie > /dev/null)
 echo "   pilot_tie: $(cd /tmp && $P -I $S/dry/pilot_tie/va_vl_rule.py rung-select $S/dry/pilot_tie/run_VLnext $S/dry/pilot_tie | cut -c1-200) (want e1750 0.600, e1900 0.400 -> e1900)"
+echo "== stage 0: M79's rate above 40,000 is reported only (the run continues; a bring-up fault stops it right after)"
+run rate_high va 13 XF_RATE_M=45000 XF_FAULT=replayVL:0:order
+echo "   rate_high: $(grep -c "above 40,000 simulations / s: reported only" $S/dry/rate_high/driver.out) report line (want 1); bench.json sealed: $([ -f $S/dry/rate_high/run_VLnext/bench.json ] && echo yes || echo no) (want yes); rate_above_report $($P -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["rate_above_report"])' $S/dry/rate_high/run_VLnext/bench.json 2>/dev/null) (want True); bring-up VL started $(grep -c 'bring-up VL: start' $S/dry/rate_high/driver.out) (want 1)"
+
+echo "== the disk runs out mid-phase -> exit 9 (not retryable), and the rerun refuses at its start"
+echo 200 > $S/dry/free_gib_midrun.txt
+run disk_midrun va 9 XF_FREE_GIB=$S/dry/free_gib_midrun.txt XF_FAULT=M:82:diskfull
+cp $S/dry/disk_midrun/driver.out $S/dry/disk_midrun/driver.out.first; $T disk_midrun va XF_FREE_GIB=$S/dry/free_gib_midrun.txt > /dev/null 2>&1; res disk_midrun 9 $?   # the rerun
+echo "   disk_midrun: generations sealed $(ls $S/dry/disk_midrun/run_VA/loop | grep -c 'gen_008[0-9]') (want 2: 80-81)"
+echo "== mutant of the driver: the after-failure disk check removed -> the same failure exits 1 (would be retried)"
+A0=${APP:-$S/app}; rm -rf $S/app_mut; cp -r $A0 $S/app_mut
+sed -i 's/^  lt "\$f" "\$FLOOR" \&\& { log "REFUSED: disk: \$f GiB free after/  false \&\& { log "REFUSED: disk: $f GiB free after/' $S/app_mut/run_VL.sh
+echo "   mutated lines: $(diff $A0/run_VL.sh $S/app_mut/run_VL.sh | grep -c '^>') (want 1)"
+echo 200 > $S/dry/free_gib_midrun.txt
+APP=$S/app_mut run disk_midrun_mutant va 1 XF_FREE_GIB=$S/dry/free_gib_midrun.txt XF_FAULT=M:82:diskfull
+echo "   (want 1 here: the mutant is caught by the exit code differing from disk_midrun's 9)"
 echo SCENARIOS2 DONE

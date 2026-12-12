@@ -22,7 +22,7 @@ vi_edited                      want 9   got 9   PASS | VL: REFUSED: VI has no se
 vi_words                       want 9   got 9   PASS | VL: REFUSED: VI has no sealed decision: VI's rule.json differs from its re-derivation from VI's sealed cells (not retryable: the coordinator decides)
 vi_cell                        want 9   got 9   PASS | VL: REFUSED: VI has no sealed decision: VI's rule.json differs from its re-derivation from VI's sealed cells (not retryable: the coordinator decides)
 == stage 0
-rate_low                       want 1   got 1   PASS | VL: stage 0: M79's collect rate is outside the registered band; the parts are moved aside and the stage retries (exit 1)
+rate_low                       want 1   got 1   PASS | VL: stage 0: M79's collect rate is below the registered floor (32,000 simulations / s: the starved regime); the parts are moved aside and the stage retries (exit 1)
    rate_low: parts moved aside 8; bench.json sealed: no (want 8 / no)
 rate_low                       want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
    rate_low rerun: stage 0 parts started 4 (want 4)
