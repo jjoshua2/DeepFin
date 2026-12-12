@@ -782,7 +782,7 @@ def _pid_step_diag_dict(prefix: str, diag: Any | None) -> dict:
         f"{prefix}_crash_ease_applied": (1 if bool(getattr(diag, "crash_ease_applied", False)) else 0),
     }
     # Always emit predicted_value/fit_slope so active-step rows share a stable
-    # schema; NaN marks the steps where no fit ran (airbag/degenerate). The
+    # schema. NaN marks steps without a fit, including fixed airbag steps. The
     # TensorBoard scalars stay guarded against None separately, since NaN
     # pollutes those plots.
     predicted_value = getattr(diag, "predicted_value", None)
