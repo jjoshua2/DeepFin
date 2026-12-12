@@ -3,7 +3,9 @@
 set -eu
 L=$1; D=$XF_BANK/run_$L
 [ -e "$D" ] && { echo "exists"; exit 1; }
+[ -e "$D.partial" ] && { echo "partial exists"; exit 1; }
 mkdir -p "$D.partial/loop"
+[ "${XF_PREPARE_FAIL:-}" = "$L" ] && { echo "stub prepare: REFUSED (fault); $D.partial left for inspection"; exit 1; }
 cp -a "$XF_BANK"/run_VA/loop/gen_00[5-6]* "$D.partial/loop/"
 cp "$XF_BANK/run_VA/loop/run_config.json" "$D.partial/loop/"
 echo '{"line": "'"$L"'", "stub": true}' > "$D.partial/prepared_from_VA67.json"

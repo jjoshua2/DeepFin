@@ -1,11 +1,20 @@
 guard probes on the registered file (exit 1 = refused, 0 = allowed): VS12 1 VS70 1 VA６７ 1 VA67x 1 va67 1 VA66 1 VE67 1 VA80 1 VE79 0 VA50 0 VA67 0 VW68 0
 CAUGHT  rule mutant: HELPS at either depth
-CAUGHT  rule mutant: ADOPT without the mean-of-depths bound
-CAUGHT  rule mutant: ADOPT mean bound -10 -> -20
-CAUGHT  rule mutant: ADOPT point > 0 at either depth
+CAUGHT  rule mutant: HELPS at LB95 > -1 (reviewer's)
+CAUGHT  rule mutant: ADOPT without the neither-UB95-below-0 clause
+CAUGHT  rule mutant: ADOPT threshold +5 -> 0
+CAUGHT  rule mutant: ADOPT threshold +5 -> +10
+CAUGHT  rule mutant: ADOPT >= instead of >
+CAUGHT  rule mutant: ADOPT mean from the 100-sim estimate only (reviewer's)
+CAUGHT  rule mutant: ADOPT mean from the 256-sim estimate only
 CAUGHT  rule mutant: HARM only at both depths
-CAUGHT  rule mutant: PLATEAU bound +10 -> +20
+CAUGHT  rule mutant: HARM at UB95 < -5
+CAUGHT  rule mutant: PLATEAU bound +20 -> +10
+CAUGHT  rule mutant: PLATEAU bound +20 -> +30
+CAUGHT  rule mutant: PLATEAU at either depth
 CAUGHT  rule mutant: CONTINUED IMPROVEMENT at either depth
+CAUGHT  rule mutant: mean of depths weights 0.5 -> 1
+CAUGHT  rule mutant: mean of depths unpaired (from the depth estimates)
 CAUGHT  rule mutant: pooled SE / sqrt(n) instead of / n
 CAUGHT  rule mutant: pilot threshold 0.68 -> 0.78
 CAUGHT  rule mutant: band check dropped

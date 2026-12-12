@@ -8,7 +8,7 @@ run() { local n=$1 want=$2; shift 2; rm -rf "$S/dry/$n"; $T "$n" "$@" > /dev/nul
 rm -rf $S/dry/resume; $T resume XF_FAULT=VE:70:fail > /dev/null 2>&1; res resume 1 $?
 cp $S/dry/resume/driver.out $S/dry/resume/driver.out.1
 $T resume > /dev/null 2>&1; res resume 0 $?
-echo "   resume: generations started on the rerun: $(grep -c 'to generation [0-9]*: start' $S/dry/resume/driver.out) (want 28: VE70 .. VW79); prepares: $(grep -c 'building run_' $S/dry/resume/driver.out) (want 0)"
+echo "   resume: generations started on the rerun: $(grep -c 'to generation [0-9]*: start' $S/dry/resume/driver.out) (want 29: VE70 .. VW79); prepares: $(grep -c 'building run_' $S/dry/resume/driver.out) (want 0)"
 $T resume > /dev/null 2>&1; res resume 0 $?
 echo "   rerun after completion: cells started $(grep -c 'cell .* start' $S/dry/resume/driver.out), generations started $(grep -c 'to generation [0-9]*: start' $S/dry/resume/driver.out), prepares $(grep -c 'building run_' $S/dry/resume/driver.out) (want 0 / 0 / 0)"
 # STOP_ALL mid-run, then resume
@@ -19,6 +19,16 @@ rm -f $S/dry/stopall/STOP_ALL; $T stopall > /dev/null 2>&1; res stopall 0 $?
 for f in VW:69:window2 VW:70:updates300 VW:68:drawn VE:68:decay998 VE:71:nocarry VE:69:tail VE:69:rows VA:72:settingsleak VA:70:pin VW:71:games VE:72:runconfig VA:68:fullprob; do
   n=v_${f//:/_}; run "$n" 13 XF_FAULT=$f
 done
+# non-retryable stops: a launcher refusal (9 and 2), a per-run PAUSE marker, a prepare refusal (+ the rerun with its .partial)
+run launcher_refuse9 9 XF_FAULT=VE:70:refuse9
+run launcher_refuse2 9 XF_FAULT=VW:68:refuse2
+rm -rf $S/dry/pause; $T pause XF_FAULT=VA:71:pause > /dev/null 2>&1; res pause 10 $?
+rm -f $S/dry/pause/run_VA/loop/PAUSE; $T pause > /dev/null 2>&1; res pause 0 $?
+echo "   pause: after removing the marker the rerun starts at $(grep -m1 'to generation [0-9]*: start' $S/dry/pause/driver.out | sed 's/.*VI: //; s/: start.*//') (want VA to generation 71)"
+rm -rf $S/dry/prepfail; $T prepfail XF_PREPARE_FAIL=VW > /dev/null 2>&1; res prepfail 9 $?
+$T prepfail > /dev/null 2>&1; res prepfail 9 $?
+echo "   prepfail rerun names the leftover: $(grep -c 'run_VW.partial exists' $S/dry/prepfail/driver.out) line(s); generations started: $(grep -c 'to generation [0-9]*: start' $S/dry/prepfail/driver.out) (want 1 / 0)"
+rm -rf $S/dry/prepfail/run_VW.partial; $T prepfail > /dev/null 2>&1; res prepfail 0 $?
 # readiness, memory, disk, a pre-existing VA68, a pre-seeded rung, a bad cell, a corrupted reused cell
 rm -rf $S/dry/notready; cp -a $S/dry/base $S/dry/notready; touch $S/dry/notready/.notready; $T notready > /dev/null 2>&1; res notready 3 $?
 run memory 3 XF_MEM_GIB=10

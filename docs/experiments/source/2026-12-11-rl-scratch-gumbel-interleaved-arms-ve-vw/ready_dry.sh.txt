@@ -1,15 +1,13 @@
 #!/bin/bash
-# Dry runs of the REAL check_VI_ready.sh (its placeholders filled with the apparatus' current sha256s and a fake PR
-# number) on a stub bank holding the real pinned files; XF_PINW = a clean checkout; XF_FAKE_MERGED fakes the merge test.
+# Dry runs of the FINAL check_VI_ready.sh (placeholders filled, byte-identical to the registered file) on a stub bank
+# holding the final apparatus and the real pinned files; XF_PINW = a clean checkout; XF_FAKE_MERGED fakes the merge test.
 S=<SCRATCH>
 RB=$S/readybank; rm -rf $RB; mkdir -p $RB/openings_ladder3 $RB/run_VA/loop/gen_0067/train $RB/run_VAext3 $RB/run_VE $RB/run_VW
-cp $S/app/launch_scratch_VI.sh $S/app/prepare_run_VI.sh $S/app/va_vi_rule.py $S/ref/va_next_rule.py $S/ref/deq_rule.py $S/ref/ladder2_rule.py $S/ref/anchor_rule.py $RB/
+cp $S/final/launch_scratch_VI.sh $S/final/prepare_run_VI.sh $S/final/va_vi_rule.py $S/ref/va_next_rule.py $S/ref/deq_rule.py $S/ref/ladder2_rule.py $S/ref/anchor_rule.py $RB/
 cp $S/dry/base/openings_ladder3/ladder3_2400.jsonl $RB/openings_ladder3/; chmod u+w $RB/openings_ladder3/ladder3_2400.jsonl
 cp $S/dry/base/run_VA/loop/gen_0067/train/manifest.json $RB/run_VA/loop/gen_0067/train/
 cp $S/dry/base/run_VAext3/rule.json $RB/run_VAext3/
-sh() { sha256sum < "$1" | cut -d' ' -f1; }
-sed -e "s/__REC_PR__/1/" -e "s/__LVI_SHA__/$(sh $RB/launch_scratch_VI.sh)/" -e "s/__P_SHA__/$(sh $RB/prepare_run_VI.sh)/" -e "s/__R_SHA__/$(sh $RB/va_vi_rule.py)/" \
-  $S/app/check_VI_ready.sh > $RB/check_VI_ready.sh; chmod +x $RB/check_VI_ready.sh
+cp $S/final/check_VI_ready.sh $RB/check_VI_ready.sh; chmod +x $RB/check_VI_ready.sh   # the FINAL file, unmodified (REC_PR 1935; the merge test faked)
 export XF_BANK=$RB XF_PINW=$S/pinwt XF_FAKE_MERGED=true
 c() { local want=$1 lab=$2; out=$(bash "${CHK:-$RB/check_VI_ready.sh}" 2>&1); rc=$?; r=$([ $rc = 0 ] && echo READY || echo "NOT READY"); echo "$lab: $r (want $want) $([ "$r" = "$want" ] && echo PASS || echo FAIL) | $(echo "$out" | grep 'NOT READY' | head -2 | sed "s|$S/||g" | cut -c40-200 | tr '\n' ' ')"; }
 c READY "everything in place"
@@ -27,6 +25,6 @@ M=$RB/run_VA/loop/gen_0067/train/manifest.json; cp $M /tmp/x_m_$$; echo '{"outpu
 mv $RB/run_VAext3/rule.json $RB/run_VAext3/r; c "NOT READY" "no run_VAext3/rule.json"; mv $RB/run_VAext3/r $RB/run_VAext3/rule.json
 touch $RB/STOP_ALL; c "NOT READY" "STOP_ALL"; rm -f $RB/STOP_ALL
 XF_FAKE_MERGED=false c "NOT READY" "the PR not merged"
-sed "s/^REC_PR=1 /REC_PR=__REC_PR__ /" $RB/check_VI_ready.sh > $RB/check_unfilled.sh; CHK=$RB/check_unfilled.sh c "NOT READY" "an unfilled PR number"; rm -f $RB/check_unfilled.sh
+sed "s/^REC_PR=1935 /REC_PR=__REC_PR__ /" $RB/check_VI_ready.sh > $RB/check_unfilled.sh; CHK=$RB/check_unfilled.sh c "NOT READY" "an unfilled PR number"; rm -f $RB/check_unfilled.sh
 kill $P1 2>/dev/null; wait $P1 2>/dev/null
 c READY "everything in place again"

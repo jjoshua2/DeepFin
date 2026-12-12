@@ -1,6 +1,6 @@
 resume                       want 1   got 1   PASS | VI: VE stopped short at generation 70 (rc=1): driver stops for the coordinator
 resume                       want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
-   resume: generations started on the rerun: 29 (want 28: VE70 .. VW79); prepares: 0 (want 0)
+   resume: generations started on the rerun: 29 (want 29: VE70 .. VW79); prepares: 0 (want 0)
 resume                       want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
    rerun after completion: cells started 0, generations started 0, prepares 0 (want 0 / 0 / 0)
 stopall                      want 0   got 0   PASS | VI: STOP_ALL present before VA to generation 70
@@ -18,6 +18,15 @@ v_VA_70_pin                  want 13  got 13  PASS | VI: STOPPED: line VA genera
 v_VW_71_games                want 13  got 13  PASS | VI: STOPPED: line VW generation 71 INVALID (a generation did not collect / train / average / sample the registered thing): VW gen 71: INVALID: the collect played 3840 games (stats.json games); realised full-ply share rows / (games x m
 v_VE_72_runconfig            want 13  got 13  PASS | VI: STOPPED: line VE generation 72 INVALID (a generation did not collect / train / average / sample the registered thing): VE gen 68: INVALID: run_config.json changes: arm VA's three + this arm’s one (updates 326, window [67, 68] ro
 v_VA_68_fullprob             want 13  got 13  PASS | VI: STOPPED: line VA generation 68 INVALID (a generation did not collect / train / average / sample the registered thing): VA gen 68: INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_
+launcher_refuse9             want 9   got 9   PASS | VI: REFUSED: launch_scratch_VI.sh refused VE70 (rc=9: settings, pin, run or change count; see launch_VI.out); driver stops (not retryable)
+launcher_refuse2             want 9   got 9   PASS | VI: REFUSED: launch_scratch_VI.sh refused VW68 (rc=2: settings, pin, run or change count; see launch_VI.out); driver stops (not retryable)
+pause                        want 10  got 10  PASS | VI: PAUSED: run_VA/loop/PAUSE marker present; VA71 is unsealed; remove the marker and rerun (not retryable)
+pause                        want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
+   pause: after removing the marker the rerun starts at VA to generation 71 (want VA to generation 71)
+prepfail                     want 9   got 9   PASS | VI: REFUSED: prepare_run_VI.sh VW failed rc=1 (see launch_VI.out; run_VW.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+prepfail                     want 9   got 9   PASS | VI: REFUSED: run_VW.partial exists (a failed prepare left it for inspection): remove it by its literal path, then rerun; driver stops (not retryable)
+   prepfail rerun names the leftover: 1 line(s); generations started: 0 (want 1 / 0)
+prepfail                     want 0   got 0   PASS | VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
 notready                     want 3   got 3   PASS | VI: not ready (start): see launch_VI.out; driver stops
 memory                       want 3   got 3   PASS | VI: not ready: memory: 10 GiB available before VA68 (needs 20); driver stops (retryable)
 disk                         want 9   got 9   PASS | VI: REFUSED: 20 GiB free on the bank's filesystem, the rest of the run needs about 25.0 GiB (coordinator decides)

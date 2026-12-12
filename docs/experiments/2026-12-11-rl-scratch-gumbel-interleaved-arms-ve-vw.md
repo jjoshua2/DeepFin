@@ -4,6 +4,25 @@ Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinato
 driver after this PR is merged. The driver refuses while any other bank stage or driver is running. It takes arm VR's
 slot ([VR record](2026-12-11-rl-scratch-gumbel-arm-vr-fast-value-rows.md), withdrawn by the coordinator in this PR).
 
+**Revision 2 (2026-12-11, before install), after the non-author review (FIX, 7 findings).** The coordinator accepted
+every finding and decided the two rule questions:
+
+- **ADOPT** is now: the mean-of-depths point estimate > +5 and neither depth's UB95 < 0. It was: point > 0 at both
+  depths and the mean-of-depths LB95 > −10.
+- **PLATEAU** is now UB95 < +20 at both depths. It was +10.
+- **The mean of the two depths** is computed paired across depths.
+- **Power** is now simulated with the rule as computed. The first version widened the rule's interval with snapshot
+  noise, which understated how often words fire.
+- **A launcher refusal, a per-run STOP / PAUSE marker and a prepare refusal** now stop the driver with non-retryable
+  codes (9, 10, 9), each with a named log line.
+- **Corrected in this revision:**
+  - the snapshot wording;
+  - the cost total (≈ 10.65 h, the sum of its parts);
+  - the table's rows;
+  - the disk figure;
+  - the notes on VW's recency, VE's prior and the main line's expected 100-sim reading.
+- **The pinned sha256s are re-stamped.** Every dry run below was re-run on the final, placeholder-filled files.
+
 **What this decides.**
 
 1. Whether two levers that cost no GPU time join the main line's recipe:
@@ -48,32 +67,47 @@ This design responds to each:
    - The record registers exactly one decay: **0.996**, the flag string arm S registered for its ema mode
      (`--weight-average ema --weight-average-decay 0.996`). Changing it is one constant in the launcher, the rule and
      the validity check.
+   - **VE's prior is lower than +20.9 suggests.** That reading was taken across K15's collapsed phase, where a carried
+     average bridges the damage. The VA line does not collapse. So the expected gain here is smaller and is not
+     registered as an expectation.
 2. **VW is three changes, not one: there is no one-variable spelling at the pin.** At pin `5bc99931f`, the exact-once
    schedule caps the window at two generations (`presentations` must be 1 or 2). `--window`, `--updates` and
    `--passes` apply only with `--sample-with-replacement`. `--snapshot-updates` is refused with replacement.
    - The arm therefore changes together:
      - the window, two generations → four;
      - the sampler, exact-once → uniform with replacement;
-     - the snapshot at update 125 is dropped. It is a diagnostic weights file no stage reads, and the cross-check
-       confirms nothing else in the train settings changes.
-   - Each row still averages two presentations in its life: 329 × 512 draws a phase over about 4 × 83.5 k window rows,
-     for four phases. Under replacement the count is Poisson(2), so about 13.5 % of rows are never drawn (e^−2). This
-     is the **declared confound**: a VW result cannot separate the longer window from the sampler.
+     - the snapshot at update 125 is dropped. At the pin that snapshot is also the **in-phase resume point**
+       (`learn.py` `resumable_snapshot` / `resume_from_snapshot`), so a crashed VW train restarts from update 0. Tail
+       averaging is online over every update, and no validity check reads the snapshot. Dropping it is therefore no
+       training confound beyond resume granularity. The cross-check confirms nothing else in the train settings
+       changes.
+   - **Each row still averages two presentations in its life:** 329 × 512 draws a phase over about 4 × 83.5 k window
+     rows, for four phases. Under replacement the count is Poisson(2), so about 13.5 % of rows are never drawn (e^−2).
+   - **Recency halves.** Under exact-once, about half of a phase's draws are the newest generation's rows. Under VW's
+     uniform four-generation window, about a quarter are. That is a material on-policy change.
+   - The window, the sampler and the recency change together are the **declared confound**. A VW word adopts or
+     rejects the bundle. It cannot say which part did it, and a NOT RESOLVED does not close longer windows.
 3. **VW's updates are 329.** That is arm VA's mean over VA 58–67: 3,286 / 10 = 328.6, realised range 318–336. VA's
    own count follows its rows; VW's is fixed.
 4. **The pilot that fixes the rung plays the three generation-79 nets** on rows 1600–1799 (chunks 16–17), never reused.
    It uses a threshold of 0.68. There is **no in-run fallback after it**: a line out of band on the chosen rung leaves
    its contrast UNREAD at that depth. The coordinator decides; nothing replays.
-5. **PLATEAU's bound (+10) is kept as specified, but it can barely fire.** At the expected SEs it holds with
-   probability 0.04 at a true zero gain; at +20 it would be 0.40 (Power). A flat main line will most likely read NOT
-   RESOLVED.
-6. **ADOPT's false-adopt rate at a true zero is 0.23.** It is 0.01 at a true −10. This follows from the brief's own
-   condition (point > 0 at both depths, mean-of-depths LB95 > −10). It is stated here, not changed.
-7. **Generation validity failures exit 13, as the brief asks.** A cell or seal failure stays 12, as in `run_VFE.sh`.
+5. **PLATEAU's bound is +20** (revision 2, the coordinator's decision; first registered as +10, under which P(PLATEAU)
+   at a true 0 was 0.04). The baseline stays VA67 alone, a single snapshot. P(PLATEAU) with VA67's snapshot noise
+   included is in Power.
+6. **ADOPT is the mean-of-depths point > +5 with neither depth's UB95 < 0** (revision 2, the coordinator's decision).
+   It replaces "point > 0 at both depths and mean-of-depths LB95 > −10". With the nets fixed, P(HELPS or ADOPT) is
+   0.208 at a true 0 and 0.052 at a true −5 (Power).
+7. **Exit codes.**
+   - Generation validity failures exit 13, as the brief asks. A cell or seal failure stays 12, as in `run_VFE.sh`.
+   - The following are **not retryable** (revision 2):
+     - a launcher refusal (its exit 2 or 9) exits 9;
+     - a per-run STOP / PAUSE marker that left the generation unsealed exits **10**;
+     - a prepare refusal, or a leftover `run_<LINE>.partial`, exits 9, naming the leftover.
 8. **The main line's launcher refuses any settings change** (`ALLOW_CHANGE` 1 → 0 for VA). The main line's
    `run_config.json` is never touched.
-9. **The cost is about 10.4 h, not 5.1 h plus cells** (Cost). The generations alone are about 5.6 h: a gate wait of at
-   least 40 s and the driver's checks come before every phase.
+9. **The cost is about 10.65 h, not 5.1 h plus cells** (Cost; the total is the sum of its parts). The generations
+   alone are about 5.6 h: a gate wait of at least 40 s and the driver's checks come before every phase.
 
 ## Lines and settings
 
@@ -190,7 +224,12 @@ For a contrast X − Y at one depth:
   - their between-generation SD and SD / 2, the empirical SE with 3 df, which includes snapshot noise;
   - Cochran's Q across the four blocks;
   - the estimate on each opening half alone.
-- **The mean of the two depths** is (D₁₀₀ + D₂₅₆) / 2, with SE √(SE₁₀₀² + SE₂₅₆²) / 2.
+- **The mean of the two depths, paired across depths** (revision 2). Per block g:
+  `anchor_rule.lincomb([(+½, X_g@100), (−½, Y_g@100), (+½, X_g@256), (−½, Y_g@256)])`. The four cells share block g's
+  pairs, so the per-pair influences combine with their cross-depth covariance. The four blocks are then pooled like D.
+  - Its point is (D₁₀₀ + D₂₅₆) / 2; ADOPT reads only that point.
+  - On the depth run's cells, the cross-depth correlation of the per-pair paired influence is +0.004 over 3,200
+    pair-readings (`cross_depth_rho.py`). The two depths play different opponents in different games.
 
 ### Rule (pre-committed, mechanical)
 
@@ -206,27 +245,34 @@ python3 -I <bank>/va_vi_rule.py rule <bank>/run_VInext <bank>
 |---|---|---|
 | **UNREAD** | a depth is unread (band, missing pairs, saturation) | nothing is adopted; the coordinator decides |
 | **HELPS** (a strength claim) | LB95 > 0 at **both** depths | the main line continues from that arm's generation 79 with its setting |
-| **ADOPT** (an operating choice for a zero-cost lever; no strength claim) | point > 0 at **both** depths **and** LB95 of the mean of the two depths > −10 | the same as HELPS |
+| **ADOPT** (an operating choice for a zero-cost lever; no strength claim) | mean-of-depths point **> +5** **and** neither depth's UB95 < 0 | the same as HELPS |
 | **HARM** | UB95 < 0 at **either** depth | not adopted |
 | **NOT RESOLVED** | otherwise | not adopted; the lever is not re-run in this form |
 
 - If both arms are HELPS or ADOPT, the main line continues from the one with the larger mean-of-depths estimate. The
   other is re-tested on top of it later, not assumed additive.
 - With no arm adopted, the main line continues from VA79.
-- HELPS implies ADOPT's condition, and both exclude HARM, so the words are disjoint as ordered.
+- HELPS and ADOPT both exclude HARM (LB95 > 0 at both depths, or neither UB95 < 0), so the words are disjoint as ordered.
+- **The price of the zero-cost ADOPT word.** With snapshot noise τ 10 shared across depths (Power, configuration B),
+  P(HELPS or ADOPT) is **0.30 at a true 0, 0.14 at a true −5 and 0.055 at a true −10**. With the nets fixed it is
+  0.21, 0.05 and 0.01. An adopted lever is an operating choice, not evidence that it helps.
 
-`va_vi_rule.py table` (synthetic bounds):
+`va_vi_rule.py table` (synthetic bounds; all twelve rows the shipped `table` prints):
 
-| arm − VA at 100 [LB95, UB95] | at 256 [LB95, UB95] | mean of depths [LB95] | word |
+| arm − VA at 100 [LB95, UB95] | at 256 [LB95, UB95] | mean of depths (point) | word |
 |---|---|---|---|
-| [+3, +37] | [+2, +36] | +19.5 [+7.5] | HELPS |
-| [−5, +29] | [+1, +35] | +15.0 [+3.0] | ADOPT |
-| [−12, +22] | [−10, +24] | +6.0 [−6.0] | ADOPT |
-| [−14, +20] | [−15, +19] | +2.5 [−9.5] | ADOPT |
-| [−30, +4] | [−12, +22] | −4.0 [−16.0] | NOT RESOLVED |
-| [−40, −6] | [−5, +29] | −5.5 [−17.5] | HARM |
-| [−25, +9] | [−28, +6] | −9.5 [−21.5] | NOT RESOLVED |
-| [+5, +39] | [−20, +14] | +9.5 [−2.5] | NOT RESOLVED |
+| [+3, +37] | [+2, +36] | +19.50 | HELPS |
+| [−5, +29] | [+1, +35] | +15.00 | ADOPT |
+| [−0.5, +33] | [−0.5, +34] | +16.50 | ADOPT |
+| [−12, +22] | [−10, +24] | +6.00 | ADOPT |
+| [−12, +24] | [−17, +18] | +3.25 | NOT RESOLVED |
+| [−14, +20] | [−17, +18] | +1.75 | NOT RESOLVED |
+| [−20, +14] | [+3, +37] | +8.50 | ADOPT |
+| [−30, +4] | [−12, +22] | −4.00 | NOT RESOLVED |
+| [−40, −6] | [−5, +29] | −5.50 | HARM |
+| [−25, +9] | [−28, +6] | −9.50 | NOT RESOLVED |
+| [+5, +39] | [−20, +14] | +9.50 | ADOPT |
+| [+20, +54] | [−36, −2] | +9.00 | HARM |
 
 **Main line: VA(76–79 pooled) − VA67**, on the same blocks and rung (the owner's standing request for fixed
 improvement / plateau rules):
@@ -235,21 +281,31 @@ improvement / plateau rules):
 |---|---|
 | UNREAD | a depth is unread |
 | **CONTINUED IMPROVEMENT** | LB95 > 0 at both depths |
-| **PLATEAU** | UB95 < +10 at both depths |
+| **PLATEAU** | UB95 < **+20** at both depths |
 | NOT RESOLVED | otherwise |
 
 The main-line word decides nothing about the arms. It is the registered reading of the main line's progress.
 
-## Power (registered; `va_vi_rule.py power`)
+- **VA67 is a single snapshot.** Its snapshot noise is not in the interval, which is pair sampling only.
+  P(PLATEAU) with that noise included is in Power.
+- **At 100 sims a NOT RESOLVED is the expected reading at the recent pace.** VA50–67 gained +1.34 Elo a generation, so
+  VA(76–79) − VA67 should be about +14 over the 10.5-generation lag. At SE 8.55, LB95 > 0 needs an estimate above
+  +16.8, and UB95 < +20 needs one below +3.2. At 256 sims the same pace gives about +47.
+  - P(CONTINUED IMPROVEMENT) at +14 / +47 is 0.37 with the nets fixed (Power).
+  - Otherwise the reading is NOT RESOLVED, not PLATEAU.
+
+## Power (registered; simulated with the rule as computed: `power_sim.py`)
 
 **SEs.** The depth run's realised 2,400-pair paired SEs (VD60 − VA67) were 6.98 at 100 sims and 7.21 at 256. Scaled by
-√(2400 / 1600), they give **8.55 / 8.83** for a pooled four-block contrast. The normal approximation is used, with the
-same true difference at both depths and the depths independent.
+√(2400 / 1600), they give **8.55 / 8.83** for a pooled four-block contrast. **The rule's interval uses these pair-only
+SEs**, because the rule computes its SE from the games. Snapshot noise enters only the truth the estimate scatters
+around.
 
-**Snapshot noise, and how it was derived** (`va_vi_rule.py snapshot <bank>`). Each VA generation's sealed reading on
-the deciding rungs was fitted to a weighted linear trend in the generation. Each generation used its largest chunk set
-inside rows 0–1599: VA40, VA50 and VA60 / 63 / 67 on 0–7 or 0–15, VA45 and VA55 on 0–3. The between-net standard
-deviation was then estimated by DerSimonian–Laird:
+**Snapshot noise, and how it was derived** (`va_vi_rule.py snapshot <bank>`, read-only; `snapshot.out.txt`, re-run on
+the final rule file and identical to revision 1). Each VA generation's sealed reading on the deciding rungs was fitted
+to a weighted linear trend in the generation. Each generation used its largest chunk set inside rows 0–1599: VA40,
+VA50 and VA60 / 63 / 67 on 0–7 or 0–15, VA45 and VA55 on 0–3. The between-net standard deviation was then estimated
+by DerSimonian–Laird:
 
 | Depth, span | Trend, Elo / generation | Q (df) | τ (DerSimonian–Laird) |
 |---|---|---|---|
@@ -261,38 +317,100 @@ deviation was then estimated by DerSimonian–Laird:
 - **τ = 10 Elo per net is registered at both depths.** That is conservative at 256 sims.
 - On 1,600 pairs, VA63's residual is −10.6 at 100 sims. The design study's "about 24 below trend" was VA63 on chunks
   0–7 alone.
-- A pooled arm contrast's variance with snapshot noise is SE² + τ² / 2: four nets per line, two lines. A single
-  endpoint on 1,600 pairs would carry SE² + 2τ², SE 16.5 instead of 11.1.
 
-| True arm − VA at both depths | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) | the same with τ 10: P(HELPS or ADOPT) / P(HARM) |
+**The simulation** (`power_sim.py`, 200,000 draws per row, Monte-Carlo SE ≤ 0.0011; output `power_sim.out.txt`).
+
+- **The words come from `va_vi_rule.arm_word` / `main_word` themselves.** Per depth, the pooled estimate is truth +
+  snapshot part + pair part, with interval ± 1.96 × the pair-only SE.
+- **Arm − VA:** the snapshot part has variance τ² / 2 (four nets per line, two lines).
+- **Main line − VA67:** the snapshot part has variance 1.25 τ². VA67 is one net, so its noise does not average out.
+- **Configurations:**
+  - **A:** pair sampling only, nets fixed.
+  - **B:** τ 10, snapshot noise **shared** across depths.
+  - **C:** τ 10, snapshot noise independent across depths.
+  - **D:** pair only, with a cross-depth pair correlation of 0.3 (a sensitivity case; the measured value is +0.004).
+
+**Arm − VA, true difference equal at both depths:**
+
+| true | config | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |
 |---|---|---|---|---|---|---|
-| −20 | 0.00 | 0.00 | 0.00 | 0.87 | 0.13 | 0.00 / 0.68 |
-| −10 | 0.00 | 0.01 | 0.01 | 0.37 | 0.61 | 0.02 / 0.27 |
-| 0 | 0.00 | 0.23 | 0.23 | 0.05 | 0.72 | 0.18 / 0.05 |
-| +5 | 0.01 | 0.49 | 0.50 | 0.01 | 0.49 | 0.38 / 0.02 |
-| +10 | 0.04 | 0.72 | 0.76 | 0.00 | 0.24 | 0.61 / 0.00 |
-| +15 | 0.17 | 0.75 | 0.92 | 0.00 | 0.08 | 0.80 / 0.00 |
-| +20 | 0.40 | 0.58 | 0.98 | 0.00 | 0.02 | 0.92 / 0.00 |
-| +25 | 0.67 | 0.32 | 1.00 | 0.00 | 0.00 | 0.97 / 0.00 |
-| +30 | 0.87 | 0.13 | 1.00 | 0.00 | 0.00 | 0.99 / 0.00 |
-| +40 | 0.99 | 0.01 | 1.00 | 0.00 | 0.00 | 1.00 / 0.00 |
+| −20 | A | 0.000 | 0.000 | 0.000 | 0.866 | 0.134 |
+| −20 | B | 0.000 | 0.004 | 0.004 | 0.784 | 0.212 |
+| −20 | C | 0.000 | 0.001 | 0.001 | 0.843 | 0.156 |
+| −20 | D | 0.000 | 0.000 | 0.000 | 0.822 | 0.178 |
+| −10 | A | 0.000 | 0.008 | 0.008 | 0.376 | 0.617 |
+| −10 | B | 0.001 | 0.055 | 0.055 | 0.413 | 0.532 |
+| −10 | C | 0.000 | 0.029 | 0.029 | 0.461 | 0.509 |
+| −10 | D | 0.000 | 0.016 | 0.016 | 0.347 | 0.637 |
+| −5 | A | 0.000 | 0.052 | 0.052 | 0.160 | 0.788 |
+| −5 | B | 0.003 | 0.140 | 0.143 | 0.238 | 0.620 |
+| −5 | C | 0.001 | 0.103 | 0.104 | 0.261 | 0.635 |
+| −5 | D | 0.000 | 0.076 | 0.076 | 0.151 | 0.773 |
+| +0 | A | 0.001 | 0.207 | 0.208 | 0.050 | 0.742 |
+| +0 | B | 0.014 | 0.283 | 0.297 | 0.115 | 0.588 |
+| +0 | C | 0.004 | 0.260 | 0.264 | 0.124 | 0.611 |
+| +0 | D | 0.003 | 0.233 | 0.236 | 0.047 | 0.717 |
+| +5 | A | 0.008 | 0.493 | 0.501 | 0.011 | 0.489 |
+| +5 | B | 0.044 | 0.454 | 0.498 | 0.046 | 0.455 |
+| +5 | C | 0.020 | 0.481 | 0.500 | 0.049 | 0.451 |
+| +5 | D | 0.016 | 0.483 | 0.499 | 0.011 | 0.490 |
+| +10 | A | 0.044 | 0.747 | 0.791 | 0.002 | 0.207 |
+| +10 | B | 0.116 | 0.586 | 0.702 | 0.015 | 0.283 |
+| +10 | C | 0.071 | 0.664 | 0.735 | 0.016 | 0.250 |
+| +10 | D | 0.072 | 0.691 | 0.763 | 0.002 | 0.235 |
+| +15 | A | 0.167 | 0.781 | 0.948 | 0.000 | 0.052 |
+| +15 | B | 0.248 | 0.609 | 0.857 | 0.004 | 0.139 |
+| +15 | C | 0.182 | 0.713 | 0.895 | 0.004 | 0.101 |
+| +15 | D | 0.212 | 0.711 | 0.924 | 0.000 | 0.076 |
+| +20 | A | 0.402 | 0.591 | 0.993 | 0.000 | 0.007 |
+| +20 | B | 0.429 | 0.517 | 0.946 | 0.001 | 0.053 |
+| +20 | C | 0.365 | 0.605 | 0.970 | 0.001 | 0.029 |
+| +20 | D | 0.446 | 0.537 | 0.984 | 0.000 | 0.016 |
+| +25 | A | 0.673 | 0.327 | 0.999 | 0.000 | 0.001 |
+| +25 | B | 0.623 | 0.361 | 0.983 | 0.000 | 0.016 |
+| +25 | C | 0.580 | 0.414 | 0.994 | 0.000 | 0.006 |
+| +25 | D | 0.696 | 0.302 | 0.998 | 0.000 | 0.002 |
+| +30 | A | 0.868 | 0.132 | 1.000 | 0.000 | 0.000 |
+| +30 | B | 0.789 | 0.207 | 0.996 | 0.000 | 0.004 |
+| +30 | C | 0.767 | 0.232 | 0.999 | 0.000 | 0.001 |
+| +30 | D | 0.875 | 0.125 | 1.000 | 0.000 | 0.000 |
 
-**Detectable at 0.8 power** (a two-sided 95 % bound above 0):
+**Main line VA(76–79) − VA67:**
 
-| | Per depth (100 / 256) | HELPS (both depths together) | Mean of the two depths |
-|---|---|---|---|
-| Pair sampling only (the rule's SE; the nets are fixed) | 24.0 / 24.7 | 27.4 / 28.3 | 17.2 |
-| With τ 10 (the arm's effect as the estimand) | 31.1 / 31.7 | 35.6 / 36.3 | 22.2 |
+| true (100 / 256) | config | P(CONTINUED IMPROVEMENT) | P(PLATEAU) | P(NOT RESOLVED) |
+|---|---|---|---|---|
+| +0 / +0 | A | 0.001 | 0.401 | 0.599 |
+| +0 / +0 | B | 0.048 | 0.444 | 0.507 |
+| +0 / +0 | C | 0.013 | 0.340 | 0.647 |
+| +10 / +10 | A | 0.044 | 0.044 | 0.912 |
+| +10 / +10 | B | 0.184 | 0.184 | 0.632 |
+| +10 / +10 | C | 0.096 | 0.097 | 0.808 |
+| +20 / +20 | A | 0.401 | 0.001 | 0.598 |
+| +20 / +20 | B | 0.445 | 0.048 | 0.507 |
+| +20 / +20 | C | 0.339 | 0.013 | 0.648 |
+| +30 / +30 | A | 0.869 | 0.000 | 0.131 |
+| +30 / +30 | B | 0.729 | 0.007 | 0.263 |
+| +30 / +30 | C | 0.673 | 0.001 | 0.326 |
+| +14 / +47 | A | 0.373 | 0.000 | 0.627 |
+| +14 / +47 | B | 0.421 | 0.001 | 0.578 |
+| +14 / +47 | C | 0.415 | 0.000 | 0.585 |
 
-**Main line** (VA67 is one net, so its snapshot noise does not average out: SE² + 1.25 τ²):
+**Detectable at 0.8 power at one depth.** The bound is 1.96 × the pair-only SE; the spread includes snapshot noise.
 
-- **CONTINUED IMPROVEMENT:** P 0.83 at a true +25 / +50 (100 / 256), the VA line's trend for about 10.5 generations;
-  P 0.39 at +15 / +30. With τ: 0.40 and 0.10.
-- **PLATEAU:** P 0.04 at a true 0 (0.01 with τ). A +20 bound would give 0.40.
+- pair sampling only: 24.0 at 100 sims, 24.7 at 256 sims
+- arm contrast with tau 10 (spread sqrt(SE^2 + tau^2 / 2)): 26.1 at 100 sims, 26.8 at 256 sims
+- main line with tau 10 (spread sqrt(SE^2 + 1.25 tau^2)): 28.6 at 100 sims, 29.3 at 256 sims
 
-**The expected effect, stated plainly.** Neither lever has a measured effect at this point of the line. The one direct
-reading behind VE is +20.9 [−10.5, +52.6] at K16 (one match, 100 sims). At SE 8.6 / 8.8, a true +10 is adopted three
-times in four, and a true +25 is HELPS two times in three.
+**The expected effect, stated plainly.**
+
+- Neither lever has a measured effect at this point of the line.
+- The one direct reading behind VE is +20.9 [−10.5, +52.6] at K16 (one match, 100 sims). It was taken across a collapsed
+  phase (Departures 1), so VE's prior is lower than that.
+- With the nets fixed:
+  - a true +10 is adopted about four times in five;
+  - a true +25 is HELPS two times in three;
+  - a true −5 is adopted one time in twenty.
+- With snapshot noise shared across depths, P(HELPS or ADOPT) at a true −5 is 0.14 and P(HARM) at a true 0 is 0.12.
 
 ## Stages
 
@@ -360,6 +478,8 @@ These are what the CPU stub's manifests showed.
   - the summed cells.
 - **Per generation, per line:** collect rate (COLLECT RATE OUT OF BAND outside [28 k, 40 k] simulations per second, no
   stop) and every validity line (updates, window, rows drawn, value-head ratio, average record, games, rows, share).
+- **`run_VA/readout.{txt,json}` stay at generation 67.** The VI launcher drops the per-generation readout, so this
+  record's `rule` / `report` lines in `arms.log` are the readings of VA 68–79.
 
 ## Readiness, exit codes, waiter, recovery
 
@@ -383,16 +503,17 @@ These are what the CPU stub's manifests showed.
 | 1 | a stage failed — retryable |
 | 3 | not ready, or memory short (< 20 GiB available before a phase) — retryable |
 | 8 | GPU not idle through every retry — retryable |
-| 9 | refused input. Any one of: `run_VA` already beyond VA67 at the first start; `run_VE` / `run_VW` existing before it; free disk below the rest of the run's need (start) or 5 GiB (before a phase); the openings file; an unsealed net; a dry-run override on the registered bank |
+| 9 | refused input, **not retryable**. Any one of: `run_VA` already beyond VA67 at the first start; `run_VE` / `run_VW` existing before it; **a prepare refusal, or a leftover `run_VE.partial` / `run_VW.partial`** (named: inspect it, remove it by its literal path, rerun); **a launcher refusal** (its exit 2 or 9: settings, pin, run, change count); free disk below the rest of the run's need (start) or 5 GiB (before a phase); the openings file; an unsealed net; a dry-run override on the registered bank |
+| 10 | **PAUSED, not retryable:** a per-run `run_<LINE>/loop/STOP` or `PAUSE` marker stopped the launcher with the generation unsealed (named: remove the marker, rerun) |
 | 12 | INVALID: a cell fails its check, or `rungs.json` disagrees with the pilot |
 | 13 | STOPPED, not retryable: a generation failed validity; the line, generation and checks are named |
 
 **For the coordinator's waiter (outside the bank).**
 
 - Start `run_VI.sh` by its absolute path once no `arms_*.pid` and no `run_*/launcher.pid` names a live process.
-- Retry on rc 1, 3 or 8, bounded (8 attempts, 10 min apart). Stop on 0, 9, 12 or 13.
-- Lines start `VI:` in `arms.log`. The terminal line is `VI: finished: …`, or `VI: STOPPED …` / `VI: INVALID …` /
-  `VI: REFUSED …`.
+- Retry on rc 1, 3 or 8, bounded (8 attempts, 10 min apart). Stop on 0, 9, 10, 12 or 13.
+- Lines start `VI:` in `arms.log`. The terminal line is `VI: finished: …`, or one of `VI: STOPPED …`,
+  `VI: INVALID …`, `VI: REFUSED …` or `VI: PAUSED …`.
 - Pid file `arms_VI.pid`; output `launch_VI.out`; outputs in `run_VInext/`, `run_VA/loop/gen_0068…0079`, `run_VE/`,
   `run_VW/`.
 
@@ -417,11 +538,11 @@ gate before every phase takes at least 40 s (three idle samples 20 s apart). VW 
 | Rung pilot: 6 chunk-pairs × 4.74 min (the fork's realised cell minutes, 1.94 + 2.80) | ≈ 28 min |
 | Deciding cells: 12 net readings × 4 chunk-pairs × 4.74 min | ≈ 3.8 h |
 | VA67 on a fallback rung (expected at 256 sims only): 16 × 2.80 min; at 100 sims also: + 16 × 1.94 | ≈ 45 min (+ 31) |
-| **Total, GPU-bound, sequential** | **≈ 10.4 h** expected (9.8 h if both depths stay on the deciding rungs, 11.1 h if both fall back) |
+| **Total, GPU-bound, sequential** (the sum of the rows above; `va_vi_rule.py cost`) | **≈ 10.65 h** expected (5.64 + 0.47 + 3.79 + 0.75); 9.9 h if both depths stay on the deciding rungs, 11.2 h if both fall back |
 
-**Wall-clock expectation:** about 10.5–11 h from launch, plus any gate waits while the desktop is in use.
+**Wall-clock expectation:** about 10.7–11 h from launch, plus any gate waits while the desktop is in use.
 
-**Disk** (bank filesystem at 97 %, about 100 GB free at registration):
+**Disk.** The bank filesystem showed **82.7 GiB free (98 %)** at the review, while VG was running:
 
 | Item | Estimate |
 |---|---|
@@ -430,7 +551,7 @@ gate before every phase takes at least 40 s (three idle samples 20 s apart). VW 
 | VE 68–79 | 12 × about 0.56 GiB (+ the 128 MiB float64 EMA state) |
 | VW 68–79 | 12 × about 0.36 GiB (no snapshot) |
 | Cells | under 0.1 GiB |
-| **Total** | **≈ 19 GiB**, of which 5.2 GiB would exist anyway |
+| **Total** | **≈ 19 GiB** (about 23 % of the 83 GiB free), of which 5.2 GiB would exist anyway |
 
 The driver refuses to start below the rest of the run's need plus 5 GiB (25 GiB at the first start). Before every phase
 it refuses below 5 GiB free.
@@ -443,20 +564,19 @@ with a `.txt` suffix. Install each without the suffix; the sha256 is the same.
 
 | New file (bank name) | Copied from | sha256 |
 |---|---|---|
-| `run_VI.sh` | `run_VFE.sh` (`eaecc38b…`): gate, retry, cell runner, cell check, re-check and resume units | `80ff26a984be423fb85ce2c7d57719d8a3d29e618f41927f1b9f0ca0163da97f` |
-| `check_VI_ready.sh` (`REC_PR` = this PR) | `check_VFE_ready.sh` (`2e84d68c…`) | `f15faac9c21274015d490460c4eda2f9fd91f9f48a2f1b246f66e9dc41072512` |
-| `va_vi_rule.py` | new; imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `ff2b8167cb2ce99b81b8253a58b0e8c2b03096b6addcb5bc9699a5a77aa12562` |
-| `launch_scratch_VI.sh` | `launch_scratch_VA.sh` (`3c798d1b…`): matches, pilot, h2h, xmatch and readout removed; VE / VW blocks; VA `ALLOW_CHANGE` 0 | `4ce7e9d9c19e082705546d4e6ac0cca550dd57d408236b54b8688fb715803c08` |
+| `run_VI.sh` | `run_VFE.sh` (`eaecc38b…`): gate, retry, cell runner, cell check, re-check and resume units | `0ee534ae28b953c6e5b12b96578dfc024c71d0c5f8ab9e146b7e6386b3c8ff4e` |
+| `check_VI_ready.sh` (`REC_PR` = this PR) | `check_VFE_ready.sh` (`2e84d68c…`) | `284c71d8b691acb79fe0b59e248634fdd6cf64a48510d7b1bf5a6935c31dd5c4` |
+| `va_vi_rule.py` | new; imports `va_next_rule.py` and `deq_rule.py` (both unchanged) | `d2c70d11a9daf7891af2b51f66109d19bf3f89e638312368cfaadc5155c6ff6f` |
+| `launch_scratch_VI.sh` | `launch_scratch_VA.sh` (`3c798d1b…`): matches, pilot, h2h, xmatch and readout removed; VE / VW blocks; VA `ALLOW_CHANGE` 0 | `9341b22a7c46b8f9495a56df20a48a3bce46a5994ac9508310636afbb950c702` |
 | `prepare_run_VI.sh` | `prepare_run_VFE.sh` (`56d0849d…`): fork 67, line argument, no arenas or old weights, VW's 65–66 collects whole | `508dfeea862a62be0745bf61900634880db874b573ab084b66286bdfc7d0ba62` |
 
-The dry runs below ran on these files **before** their placeholders were filled:
+**Revision 2: every dry run below ran on these five FINAL files**, placeholders filled, byte-identical to the table
+(`fill.sh`).
 
-- `check_VI_ready.sh` `a827b1b6…`, `run_VI.sh` `9f2325ff…`;
-- `va_vi_rule.py`, `launch_scratch_VI.sh` and `prepare_run_VI.sh` have no placeholders and are byte-identical to the
-  files dry-run.
-
-The filled files differ from those only in four lines of `check_VI_ready.sh` (`REC_PR`, `LVI_SHA`, `P_SHA`, `R_SHA`)
-and one line of `run_VI.sh` (`CHECK_SHA`). The readiness dry run fills the same four values itself.
+- The readiness dry run runs the final `check_VI_ready.sh` unmodified. `REC_PR` is 1935; only the GitHub merge test is
+  faked, by its own `XF_FAKE_MERGED` hook.
+- The driver scenarios run the final `run_VI.sh`. Its `CHECK_SHA` test applies only to the registered bank, so on a
+  stub bank nothing in it is bypassed beyond the declared `XF_*` dry-run hooks.
 
 The readiness check also pins these unchanged files:
 
@@ -469,9 +589,11 @@ The readiness check also pins these unchanged files:
 ## Dry runs (CPU only, ≤ 2 cores, nice 19; scratch stub banks; the real driver, rule, launcher, prepare and check)
 
 The harnesses and their outputs are in the source directory, with local paths replaced by placeholders:
-`build_stub_bank.sh`, `dry.sh`, `fake_launcher.py`, `fake_match.py`, `stub_*.sh`, `scenarios.sh` / `.out`,
-`mutants.py` / `.out`, `synth_run_va.py`, `prepare_dry.sh` / `.out`, `ready_dry.sh` / `.out`, `launcher_stub_home.sh`, `launcher_test.sh` /
-`.out`, the CPU stub scripts, and `cpu_stub_manifests.txt`.
+`all_dry.sh` (runs them all), `fill.sh`, `build_stub_bank.sh`, `dry.sh`, `fake_launcher.py`, `fake_match.py`,
+`stub_*.sh`, `scenarios.sh` / `.out`, `mutants.py` / `.out`, `synth_run_va.py`, `prepare_dry.sh` / `.out`,
+`ready_dry.sh` / `.out`, `launcher_stub_home.sh`, `launcher_test.sh` / `.out`, `power_sim.py` / `.out`,
+`cross_depth_rho.py` / `.out`, `snapshot.out`, `rule_outputs.txt`, `happy_driver.out`, the CPU stub scripts, and
+`cpu_stub_manifests.txt`.
 
 **What was real and what was stubbed (driver scenarios).**
 
@@ -495,6 +617,9 @@ The harnesses and their outputs are in the source directory, with local paths re
 | STOP_ALL appears after VW69 | exit 0 before VA70; after removal the rerun finishes, exit 0 |
 | VW window 2 / VW updates 300 / VW rows drawn = window rows / VE decay 0.998 / VE carry missing at VE71 / VE tail / window rows off by 1,000 / VA train settings changed / dirty pin / 3,000 games / an extra `run_config` change / VA collect full_prob 0.125 | each **exit 13 at that generation**, the checks named |
 | Readiness fails / memory 10 GiB / disk 20 GiB at start | exit 3 / **3** / **9** |
+| The launcher refuses VE70 (its exit 9) / VW68 (its exit 2) | **exit 9** each, "REFUSED: launch_scratch_VI.sh refused …" (revision 2) |
+| A `PAUSE` marker in `run_VA/loop` leaves VA71 unsealed (launcher exit 0) | **exit 10**, "PAUSED: run_VA/loop/PAUSE marker present …"; after removing the marker the rerun resumes at VA71 and finishes, exit 0 (revision 2) |
+| The VW prepare fails and leaves `run_VW.partial` | **exit 9** naming it; the rerun exits 9 again naming the leftover, with no generation started; after removing it the rerun finishes, exit 0 (revision 2) |
 | `run_VA` already holds generation 68 | exit 9 before anything runs |
 | A pre-seeded `rungs.json` that disagrees with the pilot | exit 12 before any deciding cell |
 | A deciding cell with a wrong recorded net sha | exit 12 at that cell |
@@ -503,30 +628,41 @@ The harnesses and their outputs are in the source directory, with local paths re
 | VE far above the band at 256 | VE **UNREAD**; next main-line net VA79 |
 | VE +40 / +40 (`helps`) / every line level (`null`) | VE HELPS / VE NOT RESOLVED |
 
-**Mutants** (`mutants.py`): **all 17 caught** (`mutants.out.txt`). Each mutant edits one line of a copy of the
-rule or the driver and is probed against the registered file's outputs. The probes are: `table`, `words`,
-`main-words`, `rung-select`, `rule` and `plan` on five completed stub banks (happy, helps, null, unread, strong100),
-and twelve guard probes. The guard probes refuse `VS12`, `VS70`, `VA` with full-width digits, `VA67x`, `va67`, `VA66`,
-`VE67` and `VA80`, and admit `VE79`, `VA50`, `VA67` and `VW68`.
-  - Rule mutants (13):
+**Mutants** (`mutants.py`, on the final rule file): **all 26 caught** (`mutants.out.txt`). Each mutant edits one line of a copy of the final rule
+file, and is caught when any probe's output differs from the registered file's.
+  - **The probes:**
+    - `table`;
+    - 14 `words` probes and 7 `main-words` probes, including the reviewer's `−0.5 33 −0.5 34` and `−14 20 −17 18`,
+      the adapted `−12 24 −17 18`, and the edges of ADOPT (mean exactly +5, a UB95 < 0 beside a mean > +5) and PLATEAU
+      (UB95 19.9 / 21);
+    - `rung-select`, `rule` and `plan` on five completed stub banks (happy, helps, null, unread, strong100);
+    - twelve guard probes. They refuse `VS12`, `VS70`, `VA` with full-width digits, `VA67x`, `va67`, `VA66`, `VE67`
+      and `VA80`, and admit `VE79`, `VA50`, `VA67` and `VW68`.
+  - **Rule mutants (22):**
     - HELPS at either depth;
-    - ADOPT without the mean-of-depths bound;
-    - ADOPT's mean bound −10 → −20;
-    - ADOPT's point at either depth;
+    - HELPS at LB95 > −1 (the reviewer's);
+    - ADOPT without the neither-UB95-below-0 clause;
+    - ADOPT threshold +5 → 0, and +5 → +10;
+    - ADOPT `>=` for `>`;
+    - ADOPT's mean from the 100-sim estimate only (the reviewer's), and from the 256-sim estimate only;
     - HARM only at both depths;
-    - PLATEAU +10 → +20;
+    - HARM at UB95 < −5;
+    - PLATEAU +20 → +10, and +20 → +30;
+    - PLATEAU at either depth;
     - CONTINUED IMPROVEMENT at either depth;
-    - pooled SE / √n instead of / n;
+    - mean-of-depths weights ½ → 1;
+    - mean of depths unpaired;
+    - pooled SE / √n;
     - pilot threshold 0.68 → 0.78;
     - band check dropped;
     - unstratified blocks;
     - guard admitting `VS`;
     - "both qualify" picking the smaller estimate.
-  - Validity mutants (4): VE's settings / record check, VW's realised sampling check, VE's carry check, and the
-    cross-check with VA's same generation each dropped. Each mutant lets its fault scenario exit 0 where the
-    original exits 13.
-  - The first pass missed three mutants (the ADOPT bound pair and the guard); the table gained the row
-    `[−18, +20] / [−16, +20]` and the guard gained probes, then all were caught.
+  - **Validity mutants (4):** VE's settings / record check, VW's realised sampling check, VE's carry check, and the
+    cross-check with VA's same generation, each dropped. Each mutant lets its fault scenario exit 0 where the original
+    exits 13.
+  - **Of the reviewer's ten round-1 mutants,** the two it found missed are now caught. Three were equivalent (HARM
+    before ADOPT, PLATEAU before CONTINUED IMPROVEMENT, `diff > 0` → `>= 0`).
 
 **The real prepare script** (synthetic `run_VA`, generations 0–67, manifests sealing `sha256_tree` digests, run_K /
 run_V / run_VA path prefixes): **11 / 11 pass** (`prepare_dry.out.txt`).
@@ -539,8 +675,8 @@ run_V / run_VA path prefixes): **11 / 11 pass** (`prepare_dry.out.txt`).
   - The same altered source still builds VE (65's store is not copied for VE). A generation 68 in the source is
     refused. A bad line argument exits 2.
 
-**The real readiness check** (filled with the files' sha256s, a stub bank with the real pinned files, a fake merge
-test, a clean checkout for both worktrees): **14 / 14 pass** (`ready_dry.out.txt`).
+**The final readiness check** (unmodified; a stub bank with the final apparatus and the real pinned files, a faked
+merge test, a clean checkout for both worktrees): **14 / 14 pass** (`ready_dry.out.txt`).
   - READY:
     - with everything in place;
     - with live `run_VE` / `run_VW` launcher pids and `arms_VI.pid`;
@@ -583,8 +719,8 @@ idle GPU, a stub python that logs `simple_rl_loop.py`'s argv and seals the gener
 
 ## Confounds and limits
 
-- **VW is window + sampler + no snapshot** (Departures 2). A VW word cannot say which of the window or the sampler did
-  it.
+- **VW is window + sampler + recency + no snapshot** (Departures 2). A VW word adopts or rejects the bundle. It cannot
+  say which part did it, and a NOT RESOLVED does not close longer windows.
 - **One trajectory and one seed per line.** The four generations average snapshot noise, not seed variation.
 - **The rung is chosen from generation-79 pilots.** All three lines and VA67 are read on the same rung, so the choice
   cannot favour a line.
@@ -592,6 +728,7 @@ idle GPU, a stub python that logs `simple_rl_loop.py`'s argv and seals the gener
   timings, not readings). On a fallback rung they are played here, block by block, beside the generation-g nets.
 - **VE68 / VW68's collects** are VA68's collect up to GPU nondeterminism. The arms' own data enters from generation 69's
   collect.
-- **The main-line reading compares a moving line with one net** (VA67), so VA67's snapshot noise enters undiluted
-  (Power).
+- **The main-line reading compares a moving line with one net** (VA67). VA67's snapshot noise enters undiluted and is
+  not in the rule's interval (Power).
+  - Pooling VA63 and VA67 as the baseline was raised in review and not adopted. The coordinator kept VA67 alone.
 - **The pace comparison** spans different rungs, generation ranges and nights: reported only.

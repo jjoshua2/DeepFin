@@ -20,9 +20,9 @@
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
 B=${XF_BANK:-$REAL_BANK}
 REC_PR=1935   # this record's PR
-LVI_SHA=4ce7e9d9c19e082705546d4e6ac0cca550dd57d408236b54b8688fb715803c08   # launch_scratch_VI.sh
+LVI_SHA=9341b22a7c46b8f9495a56df20a48a3bce46a5994ac9508310636afbb950c702   # launch_scratch_VI.sh
 P_SHA=508dfeea862a62be0745bf61900634880db874b573ab084b66286bdfc7d0ba62       # prepare_run_VI.sh
-R_SHA=ff2b8167cb2ce99b81b8253a58b0e8c2b03096b6addcb5bc9699a5a77aa12562       # va_vi_rule.py
+R_SHA=d2c70d11a9daf7891af2b51f66109d19bf3f89e638312368cfaadc5155c6ff6f       # va_vi_rule.py
 RN_SHA=d9f4ac07e30acfa54e26a107c3b7851a4de276580797965ed8d364f7dd7bcbb4   # va_next_rule.py (imported, unchanged)
 L2_SHA=50f62394bddaf0b2b08cc6f44446b428a9109d5ce2d19685a667d2f9c071dd08   # ladder2_rule.py (unchanged)
 AR_SHA=e0eb86a78bb0979f1cb17d86ee5b896dbed183c9e17cfeafccd40ba7bc4bd7ac   # anchor_rule.py (unchanged)

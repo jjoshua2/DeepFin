@@ -16,18 +16,22 @@
 #   6. the reported-only readings
 # Writes run_VInext/ (cells, start.json, rungs.json, rule.json), run_VA/loop/gen_0068-0079, run_VE/, run_VW/, its log /
 # pid files and lines starting "VI:" in arms.log.
-# Exit codes: 0 done or STOP_ALL; 1 a stage failed (retryable); 3 not ready or memory short (retryable); 8 GPU not idle
-#   (retryable); 9 refused input (VA67 not the last sealed VA generation at the first start, an existing run_VE / run_VW,
-#   disk short, the openings file, an unsealed net, any dry-run override on the registered bank); 12 INVALID (a cell
-#   fails its check, or rungs.json disagrees with the pilot); 13 STOPPED, not retryable: a generation failed its
-#   validity check (the line and the failed checks are named).
+# Exit codes (the waiter retries 1, 3 and 8 only):
+#   0 done, or STOP_ALL; 1 a stage failed (retryable); 3 not ready or memory short (retryable); 8 GPU not idle
+#   (retryable); 9 refused input, not retryable: VA67 not the last sealed VA generation at the first start, an existing
+#   run_VE / run_VW, a prepare refusal or a leftover run_VE.partial / run_VW.partial (named; inspect, remove by its
+#   literal path, rerun), a launcher refusal (its exit 2 or 9: settings, pin, run, change count), disk short, the
+#   openings file, an unsealed net, any dry-run override on the registered bank; 10 PAUSED, not retryable: a per-run
+#   STOP or PAUSE marker (run_<LINE>/loop/STOP or PAUSE) stopped the launcher with the generation unsealed (named;
+#   remove the marker and rerun); 12 INVALID (a cell fails its check, or rungs.json disagrees with the pilot);
+#   13 STOPPED, not retryable: a generation failed its validity check (the line and the failed checks are named).
 # DRY RUN (CPU only, a STUB bank only; every override is refused when the bank resolves to the registered bank):
 #   XF_BANK=<stub> XF_PY=<python> XF_L=<stub VI launcher> XF_PREPARE=<stub prepare> XF_READY=<stub check>
 #   XF_FAKE_MATCH=<script> XF_DRY=1 [XF_FREE_GIB=<n>] [XF_MEM_GIB=<n>]: no GPU gate, no pin worktree checks, no Stockfish
 #   sha check.
 set -u -o pipefail
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
-CHECK_SHA=f15faac9c21274015d490460c4eda2f9fd91f9f48a2f1b246f66e9dc41072512   # check_VI_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
+CHECK_SHA=284c71d8b691acb79fe0b59e248634fdd6cf64a48510d7b1bf5a6935c31dd5c4   # check_VI_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
 B=${XF_BANK:-$REAL_BANK}
 if [ "$(readlink -f "$B")" = "$(readlink -f "$REAL_BANK")" ]; then
   for v in XF_PY XF_L XF_PREPARE XF_READY XF_FAKE_MATCH XF_DRY XF_FREE_GIB XF_MEM_GIB; do
@@ -184,10 +188,12 @@ recheck() {  # recheck LABEL: every sealed cell the rung choice / rule / report 
 # ---- 2. run_VE, run_VW ------------------------------------------------------------------------------------------------
 for A in VE VW; do
   if [ ! -d "$B/run_$A" ]; then
+    [ -e "$B/run_$A.partial" ] && { log "REFUSED: run_$A.partial exists (a failed prepare left it for inspection): remove it by its literal path, then rerun; driver stops (not retryable)"; exit 9; }
     stop_all "prepare run_$A"
     ready "before prepare run_$A"
     log "building run_$A from run_VA generations 0-67 (prepare_run_VI.sh $A, lean)"
-    "$PREPARE" "$A" >> "$B/launch_VI.out" 2>&1 || { log "prepare_run_VI.sh $A refused (see launch_VI.out); driver stops"; exit 1; }
+    "$PREPARE" "$A" >> "$B/launch_VI.out" 2>&1; prc=$?
+    [ $prc -eq 0 ] || { log "REFUSED: prepare_run_VI.sh $A failed rc=$prc (see launch_VI.out$([ -e "$B/run_$A.partial" ] && echo "; run_$A.partial left for inspection: remove it by its literal path before rerunning")); driver stops (not retryable)"; exit 9; }
   fi
   [ -f "$B/run_$A/prepared_from_VA67.json" ] || { log "run_$A exists but was not built by prepare_run_VI.sh; driver stops"; exit 9; }
 done
@@ -205,6 +211,12 @@ for G in $(seq 68 79); do
       ARM=$A MAX_GEN=$G "$LVI" loop >> "$B/launch_VI.out" 2>&1; rc=$?
       log "$A to generation $G: rc=$rc; $(tail -1 "$B/run_$A/timeline.txt" 2>/dev/null | cut -c1-160)"
       [ $rc -eq 8 ] && { log "$A$G: GPU not idle through the launcher's gate; driver stops (retryable)"; exit 8; }
+      { [ $rc -eq 2 ] || [ $rc -eq 9 ]; } && { log "REFUSED: launch_scratch_VI.sh refused $A$G (rc=$rc: settings, pin, run or change count; see launch_VI.out); driver stops (not retryable)"; exit 9; }
+      if [ $rc -eq 0 ] && ! $R sealed "$A" "$G" "$B"; then
+        for MK in STOP PAUSE; do
+          [ -e "$B/run_$A/loop/$MK" ] && { log "PAUSED: run_$A/loop/$MK marker present; $A$G is unsealed; remove the marker and rerun (not retryable)"; exit 10; }
+        done
+      fi
       { [ $rc -eq 0 ] && $R sealed "$A" "$G" "$B"; } || { log "$A stopped short at generation $G (rc=$rc): driver stops for the coordinator"; exit 1; }
     fi
     chk=$($R valid "$A" "$G" "$B" "$VA_PIN" 2>&1); vrc=$?

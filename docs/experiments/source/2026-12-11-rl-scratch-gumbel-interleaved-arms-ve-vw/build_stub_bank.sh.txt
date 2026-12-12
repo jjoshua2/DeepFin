@@ -8,7 +8,7 @@ D=${1:?dest}
 [ -e "$D" ] && { echo "exists: $D"; exit 1; }
 mkdir -p "$D"
 cp "$S/ref/va_next_rule.py" "$S/ref/deq_rule.py" "$S/ref/ladder2_rule.py" "$S/ref/anchor_rule.py" "$D/"
-cp "$S/app/va_vi_rule.py" "$S/app/run_VI.sh" "$S/app/check_VI_ready.sh" "$S/app/launch_scratch_VI.sh" "$S/app/prepare_run_VI.sh" "$D/"
+cp "$S/final/va_vi_rule.py" "$S/final/run_VI.sh" "$S/final/check_VI_ready.sh" "$S/final/launch_scratch_VI.sh" "$S/final/prepare_run_VI.sh" "$D/"
 mkdir -p "$D/openings_ladder3" "$D/run_ladder2" "$D/run_VAext3/cells" "$D/run_DEQ/cells" "$D/run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0" "$D/models"
 cp "$RB/openings_ladder3/ladder3_2400.jsonl" "$D/openings_ladder3/"
 cp "$RB/run_ladder2/ladder2_800.jsonl" "$D/run_ladder2/"

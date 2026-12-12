@@ -25,13 +25,16 @@ openings check and the registered rung plan); both are sha-pinned by the readine
   WORDS (per arm, arm - VA pooled over 76-79), the first that holds:
           UNREAD        a depth is unread
           HELPS         LB95 > 0 at both depths                                       (a strength claim)
-          ADOPT         point > 0 at both depths and LB95 of the mean of the two depths > -10   (operating choice)
+          ADOPT         mean-of-depths point > +5 and neither depth's UB95 < 0         (operating choice)
           HARM          UB95 < 0 at either depth
           NOT RESOLVED  otherwise
         HELPS or ADOPT -> the main line continues from that arm's generation 79 with its setting (both qualify -> the
         larger mean-of-depths estimate). Otherwise the main line continues from VA79.
+        MEAN OF DEPTHS per block anchor_rule.lincomb(+.5 X@100, -.5 Y@100, +.5 X@256, -.5 Y@256) (the four cells share
+        the block's pairs, so it is paired across depths), pooled over the four blocks like D.
   MAIN LINE VA(76-79 pooled) - VA67 on the same blocks and rung: CONTINUED IMPROVEMENT if LB95 > 0 at both depths;
-        PLATEAU if UB95 < +10 at both depths; UNREAD; otherwise NOT RESOLVED.
+        PLATEAU if UB95 < +20 at both depths; UNREAD; otherwise NOT RESOLVED. VA67 is ONE snapshot: its snapshot noise
+        is not in the interval (the record states P(PLATEAU) with it included).
   GUARD   nets VA67 and VA / VE / VW 68-79 only (ASCII digits): rows 800-2399 of ladder3 are arm VS10's Stockfish-share
           openings and must never read a VS10-line net.
 
@@ -45,7 +48,8 @@ openings check and the registered rung plan); both are sha-pinned by the readine
   reads RUN BANK                 -> DIR CELL NET SIMS RUNG PAIR_OFFSET PAIRS OPENINGS_SHA: every sealed cell the rung
                                     choice, the rule or the report reads (the driver re-checks each one)
   rule RUN BANK / report RUN BANK
-  words LB100 UB100 LB256 UB256 / main-words LB100 UB100 LB256 UB256 / table / power / snapshot BANK
+  words LB100 UB100 LB256 UB256 / main-words LB100 UB100 LB256 UB256 / table / cost / snapshot BANK
+  (power: power_sim.py beside the record simulates these words as computed; it is not part of the apparatus)
 """
 from __future__ import annotations
 
@@ -72,7 +76,7 @@ ALL_CHUNKS = tuple(sorted(c for cs in BLOCKS.values() for c in cs))
 HALVES = (("rows 0-799", range(0, 800)), ("rows 800-1599", range(800, 1600)))
 PILOT_GEN, PILOT_CHUNKS, PILOT_MAX = 79, (16, 17), 0.68
 BAND = vn.BAND
-ADOPT_MEAN_LB, PLATEAU_UB = -10.0, 10.0
+ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0
 VW_UPDATES, VW_WINDOW, VE_DECAY, BATCH = 329, 4, 0.996, 512
 FULL_SIMS, FAST_SIMS, FULL_PROB, GAMES, PROCS = 100, 16, 0.25, 3840, 6
 SHARE = (0.235, 0.265)                          # realised full-ply share (VA 51-67: 0.243-0.252)
@@ -506,14 +510,13 @@ def contrast(run: Path, bank: Path, new: str, old: str, s: int, rung: str, half:
     return pooled(per), per, {ln: (_summ(p) if p else None) for ln, p in pools.items()}
 
 
-def arm_word(d: dict[int, dict | None]) -> str:
-    if any(d.get(s) is None for s in SIMS):
+def arm_word(d: dict[int, dict | None], md: dict | None) -> str:
+    """d: the pooled contrast per depth; md: the mean of the two depths (mean_contrast, paired across depths)."""
+    if any(d.get(s) is None for s in SIMS) or md is None:
         return "UNREAD"
     if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]
         return "HELPS"
-    m = sum(d[s]["diff"] for s in SIMS) / 2   # type: ignore[index]
-    se = math.sqrt(sum(d[s]["se"] ** 2 for s in SIMS)) / 2   # type: ignore[index]
-    if all(d[s]["diff"] > 0 for s in SIMS) and m - 1.96 * se > ADOPT_MEAN_LB:   # type: ignore[index]
+    if md["diff"] > ADOPT_MEAN_MIN and not any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]
         return "ADOPT"
     if any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]
         return "HARM"
@@ -531,11 +534,30 @@ def main_word(d: dict[int, dict | None]) -> str:
 
 
 def mean_of_depths(d: dict[int, dict | None]) -> dict | None:
+    """From the two depths' estimates alone, depths independent: used only by the `words` / `table` probes, which have no
+    cells (ADOPT reads only the point, which is the same either way)."""
     if any(d.get(s) is None for s in SIMS):
         return None
     m = sum(d[s]["diff"] for s in SIMS) / 2   # type: ignore[index]
     se = math.sqrt(sum(d[s]["se"] ** 2 for s in SIMS)) / 2   # type: ignore[index]
     return {"diff": m, "lo": m - 1.96 * se, "hi": m + 1.96 * se, "se": se}
+
+
+def mean_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str]) -> dict | None:
+    """The mean of the two depths, paired across depths: per block g, anchor_rule.lincomb over the four cells (X and Y at
+    100 and 256 sims, all on block g's pairs), pooled over the four blocks like D."""
+    per = []
+    for g in DECIDE:
+        pairs = chunk_pairs(BLOCKS[g])
+        terms = []
+        for s in SIMS:
+            for ln, w in ((new, 0.5), (old, -0.5)):
+                x = net_cells(run, bank, line_net(ln, g), rg[s], s, BLOCKS[g])
+                if x is None or not pairs <= set(x["pair_x"]):
+                    return None
+                terms.append((w, restrict(x, pairs)))
+        per.append(ar.lincomb(terms))
+    return pooled(per)
 
 
 def heterogeneity(per: list[dict | None]) -> str:
@@ -580,11 +602,13 @@ def read_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str])
 def decide(run: Path, bank: Path) -> tuple[dict, list[str]]:
     rg = chosen(run)
     lines, js = [], {"rungs": {str(s): rg[s] for s in SIMS}, "arms": {}, "estimator": "mean over generations 76-79 of the "
-                     "per-block paired difference; SE = sqrt(sum SE_g^2) / 4"}
+                     "per-block paired difference; SE = sqrt(sum SE_g^2) / 4; mean of depths per block paired across depths "
+                     "(lincomb of four cells), pooled the same way"}
     cand = []
     for arm in ARMS:
         d, ls = read_contrast(run, bank, arm, "VA", rg)
-        w, md = arm_word(d), mean_of_depths(d)
+        md = mean_contrast(run, bank, arm, "VA", rg) if all(d[s] is not None for s in SIMS) else None
+        w = arm_word(d, md)
         lines += [f"{arm} - VA (generations 76-79 pooled):"] + ls + [f"  mean of the two depths: {fmt(md)}", f"  arm {arm} word: {w}"]
         js["arms"][arm] = {"word": w, "diffs": {str(s): d[s] for s in SIMS}, "mean_of_depths": md}
         if w in ("HELPS", "ADOPT"):
@@ -606,67 +630,18 @@ def decide(run: Path, bank: Path) -> tuple[dict, list[str]]:
     return js, lines
 
 
-# ---- power -----------------------------------------------------------------------------------------------------------
-def _phi(x: float) -> float:
-    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
-
-
-def p_words(delta: float, se: dict[int, float]) -> tuple[float, float, float, float]:
-    """P(HELPS), P(ADOPT, as the word), P(HARM), P(NOT RESOLVED) for one true difference at both depths, depths independent
-    normal estimates with these SEs (ADOPT's joint condition by numerical integration over the 100-sim estimate)."""
-    a, b = se[100], se[256]
-    sem = math.sqrt(a * a + b * b) / 2
-    helps = _phi(delta / a - 1.96) * _phi(delta / b - 1.96)
-    region, n, lo, hi = 0.0, 4000, 0.0, delta + 8 * a
-    h = (hi - lo) / n
-    for i in range(n):
-        x = lo + (i + 0.5) * h
-        need = max(0.0, 2 * (ADOPT_MEAN_LB + 1.96 * sem) - x)
-        region += math.exp(-0.5 * ((x - delta) / a) ** 2) / (a * math.sqrt(2 * math.pi)) * (1 - _phi((need - delta) / b)) * h
-    harm = 1 - (1 - _phi(-delta / a - 1.96)) * (1 - _phi(-delta / b - 1.96))
-    adopt = max(0.0, region - helps)
-    return helps, adopt, harm, max(0.0, 1 - helps - adopt - harm)
-
-
-def mde(se: float, power: float = 0.8) -> float:
-    z = {0.8: 0.8416, 0.894: 1.2481}[power]
-    return (1.96 + z) * se
-
-
-def power(tau: float = TAU_REG) -> list[str]:
-    out = []
-    for lab, t in (("pair sampling only (the rule's SE: the nets are fixed)", 0.0),
-                   (f"plus snapshot noise tau {tau:.0f} per net (the arm's effect as estimand)", tau)):
-        se = {s: math.sqrt(SE_REG[s] ** 2 + t * t / 2) for s in SIMS}
-        sem = math.sqrt(se[100] ** 2 + se[256] ** 2) / 2
-        out += [f"{lab}: SE {se[100]:.1f} / {se[256]:.1f}, mean of depths {sem:.1f}", "",
-                "| true arm - VA at both depths | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |",
-                "|---|---|---|---|---|---|"]
-        for dlt in (-20, -10, 0, 5, 10, 15, 20, 25, 30, 40):
-            h, a, m, n = p_words(dlt, se)
-            out.append(f"| {dlt:+d} | {h:.2f} | {a:.2f} | {h + a:.2f} | {m:.2f} | {n:.2f} |")
-        out += ["", f"detectable at 0.8 power (two-sided 95 % bound > 0): per depth {mde(se[100]):.1f} / {mde(se[256]):.1f}; "
-                f"at both depths together (0.894 each) {mde(se[100], 0.894):.1f} / {mde(se[256], 0.894):.1f}; "
-                f"on the mean of the two depths {mde(sem):.1f}", ""]
-        # main line: VA_g - VA67 per block; VA_g's snapshot noise averages over four nets, VA67's (one net) does not
-        sm_ = {s: math.sqrt(SE_REG[s] ** 2 + 1.25 * t * t) for s in SIMS}
-        out.append(f"main line VA(76-79) - VA67 (SE {sm_[100]:.1f} / {sm_[256]:.1f}): P(PLATEAU: UB95 < +{PLATEAU_UB:.0f} at both depths) "
-                   f"at a true 0: {_phi(PLATEAU_UB / sm_[100] - 1.96) * _phi(PLATEAU_UB / sm_[256] - 1.96):.2f} (at +20 instead of "
-                   f"+10 it would be {_phi(20 / sm_[100] - 1.96) * _phi(20 / sm_[256] - 1.96):.2f}); P(CONTINUED IMPROVEMENT) at a true "
-                   f"+25 / +50 (100 / 256): {_phi(25 / sm_[100] - 1.96) * _phi(50 / sm_[256] - 1.96):.2f}, at +15 / +30: "
-                   f"{_phi(15 / sm_[100] - 1.96) * _phi(30 / sm_[256] - 1.96):.2f}")
-        out.append("")
-    return out
-
-
+# ---- cost (reported; power is simulated by power_sim.py beside the record) ----------------------------------------
 def cost_lines() -> list[str]:
     cells = len(DECIDE) * len(LINES) * 4
     per = CELL_MIN[100] + CELL_MIN[256]
+    base = 36 * GEN_MIN + len(PILOT_CHUNKS) * len(LINES) * per + cells * per
     return [f"generations: 36 x {GEN_MIN} min = {36 * GEN_MIN / 60:.1f} h",
             f"pilot: {len(PILOT_CHUNKS) * len(LINES)} chunk-pairs x {per:.2f} min = {len(PILOT_CHUNKS) * len(LINES) * per:.0f} min",
             f"deciding cells: {cells} chunk-pairs x {per:.2f} min = {cells * per / 60:.2f} h",
             f"VA67 on a fallback rung: 16 chunks x {CELL_MIN[100]:.2f} (100) / {CELL_MIN[256]:.2f} (256) min = "
-            f"{16 * CELL_MIN[100]:.0f} / {16 * CELL_MIN[256]:.0f} min (0 on a deciding rung: the depth run's cells)"]
+            f"{16 * CELL_MIN[100]:.0f} / {16 * CELL_MIN[256]:.0f} min (0 on a deciding rung: the depth run's cells)",
+            f"total, the sum of the above: {(base + 16 * CELL_MIN[256]) / 60:.2f} h expected (fallback at 256 sims only); "
+            f"{base / 60:.2f} h with both depths on the deciding rungs, {(base + 16 * per) / 60:.2f} h with both on fallbacks"]
 
 
 # ---- snapshot noise (reported; how TAU_REG was derived) ---------------------------------------------------------------
@@ -850,21 +825,22 @@ def main(argv: list[str]) -> int:
         print("\n".join(report(Path(rest[0]), Path(rest[1]), rest[2])))
     elif cmd == "words":
         b1, u1, b2, u2 = map(float, rest)
-        print(arm_word({100: {"lo": b1, "hi": u1, "diff": (b1 + u1) / 2, "se": (u1 - b1) / 3.92},
-                        256: {"lo": b2, "hi": u2, "diff": (b2 + u2) / 2, "se": (u2 - b2) / 3.92}}))
+        d = {100: {"lo": b1, "hi": u1, "diff": (b1 + u1) / 2, "se": (u1 - b1) / 3.92},
+             256: {"lo": b2, "hi": u2, "diff": (b2 + u2) / 2, "se": (u2 - b2) / 3.92}}
+        print(arm_word(d, mean_of_depths(d)))
     elif cmd == "main-words":
         b1, u1, b2, u2 = map(float, rest)
         print(main_word({100: {"lo": b1, "hi": u1}, 256: {"lo": b2, "hi": u2}}))
     elif cmd == "table":
-        print("| arm - VA at 100 [LB95, UB95] | at 256 [LB95, UB95] | mean of depths [LB95] | word |\n|---|---|---|---|")
-        for b in ((3, 37, 2, 36), (-5, 29, 1, 35), (-12, 22, -10, 24), (-14, 20, -15, 19), (-30, 4, -12, 22), (-40, -6, -5, 29),
-                  (-25, 9, -28, 6), (5, 39, -20, 14), (-18, 20, -16, 20)):
+        print("| arm - VA at 100 [LB95, UB95] | at 256 [LB95, UB95] | mean of depths (point) | word |\n|---|---|---|---|")
+        for b in ((3, 37, 2, 36), (-5, 29, 1, 35), (-0.5, 33, -0.5, 34), (-12, 22, -10, 24), (-12, 24, -17, 18), (-14, 20, -17, 18),
+                  (-20, 14, 3, 37), (-30, 4, -12, 22), (-40, -6, -5, 29), (-25, 9, -28, 6), (5, 39, -20, 14), (20, 54, -36, -2)):
             d = {100: {"lo": b[0], "hi": b[1], "diff": (b[0] + b[1]) / 2, "se": (b[1] - b[0]) / 3.92},
                  256: {"lo": b[2], "hi": b[3], "diff": (b[2] + b[3]) / 2, "se": (b[3] - b[2]) / 3.92}}
             md = mean_of_depths(d)
-            print(f"| [{b[0]:+d}, {b[1]:+d}] | [{b[2]:+d}, {b[3]:+d}] | {md['diff']:+.1f} [{md['lo']:+.1f}] | {arm_word(d)} |")   # type: ignore[index]
-    elif cmd == "power":
-        print("\n".join(power() + cost_lines()))
+            print(f"| [{b[0]:+g}, {b[1]:+g}] | [{b[2]:+g}, {b[3]:+g}] | {md['diff']:+.2f} | {arm_word(d, md)} |")   # type: ignore[index]
+    elif cmd == "cost":
+        print("\n".join(cost_lines()))
     elif cmd == "snapshot":
         print("\n".join(snapshot(Path(rest[0]))))
     else:

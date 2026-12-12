@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the stub home that launcher_test.sh runs the REAL launch_scratch_VI.sh under (scratch only; no GPU touched).
 S=<SCRATCH>
-H=$S/home; rm -rf $H; mkdir -p $H/bin $H/projects/chess/.venv/bin $H/projects/chess-worktrees $H/chess-artifacts/operations/rl-scratch-gumbel-20261206/models && ln -s $S/pinwt $H/projects/chess-worktrees/rl-scratch-gumbel-pin-7617972af-wavg2 && BK=$H/chess-artifacts/operations/rl-scratch-gumbel-20261206 && cp $S/dry/base/models/s256x8.json $BK/models/ && cp $S/app/launch_scratch_VI.sh $BK/ && for A in VA VE VW; do mkdir -p $BK/run_$A/loop/gen_0067/train; cp $S/dry/base/run_VA/loop/run_config.json $BK/run_$A/loop/; echo '{}' > $BK/run_$A/loop/gen_0067/train/manifest.json; done; echo '{}' > $BK/run_VA/prepared_from_V.json; echo '{}' > $BK/run_VE/prepared_from_VA67.json; echo '{}' > $BK/run_VW/prepared_from_VA67.json
+H=$S/home; rm -rf $H; mkdir -p $H/bin $H/projects/chess/.venv/bin $H/projects/chess-worktrees $H/chess-artifacts/operations/rl-scratch-gumbel-20261206/models && ln -s $S/pinwt $H/projects/chess-worktrees/rl-scratch-gumbel-pin-7617972af-wavg2 && BK=$H/chess-artifacts/operations/rl-scratch-gumbel-20261206 && cp $S/dry/base/models/s256x8.json $BK/models/ && cp $S/final/launch_scratch_VI.sh $BK/ && for A in VA VE VW; do mkdir -p $BK/run_$A/loop/gen_0067/train; cp $S/dry/base/run_VA/loop/run_config.json $BK/run_$A/loop/; echo '{}' > $BK/run_$A/loop/gen_0067/train/manifest.json; done; echo '{}' > $BK/run_VA/prepared_from_V.json; echo '{}' > $BK/run_VE/prepared_from_VA67.json; echo '{}' > $BK/run_VW/prepared_from_VA67.json
 cat > $H/bin/nvidia-smi <<'EOF'
 #!/bin/bash
 # stub: idle GPU (never touches a GPU)

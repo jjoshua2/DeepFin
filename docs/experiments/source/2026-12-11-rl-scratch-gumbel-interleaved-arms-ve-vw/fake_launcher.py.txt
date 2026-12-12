@@ -1,6 +1,7 @@
 """Stub of launch_scratch_VI.sh for the driver dry runs: fakes sealed generations 68..MAX_GEN of ARM in XF_BANK from the
 line's previous generation (templates: run_VA's real gen-67 manifests), with the settings and records each line's real
-code writes (field names from the CPU stub run of the pin). Faults: XF_FAULT="LINE:G:kind[,...]"."""
+code writes (field names from the CPU stub run of the pin). Faults: XF_FAULT="LINE:G:kind[,...]"
+(kinds include refuse9 / refuse2: the launcher refuses; pause: a PAUSE marker, exit 0 unsealed, once)."""
 from __future__ import annotations
 
 import copy
@@ -53,6 +54,13 @@ def main() -> int:
         if (loop / f"gen_{g:04d}" / "train" / "manifest.json").is_file():
             continue
         fl = faults.get((arm, g), set())
+        if "refuse9" in fl or "refuse2" in fl:
+            print(f"fake launcher: REFUSED {arm}{g} (fault)")
+            return 9 if "refuse9" in fl else 2
+        if "pause" in fl and not (loop / "PAUSE.done").exists():
+            (loop / "PAUSE").touch(); (loop / "PAUSE.done").touch()
+            tl("loop stopped by a marker (STOP drain / PAUSE); rerun to resume", clock)
+            return 0
         if "fail" in fl:
             tl(f"gen {g} collect+train start", clock)
             tl(f"gen {g} collect+train end rc=1", clock + timedelta(minutes=3))

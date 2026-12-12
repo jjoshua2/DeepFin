@@ -4,7 +4,7 @@ S=<SCRATCH>
 N=$1; shift
 D=$S/dry/$N
 [ -e "$D" ] || cp -a "$S/dry/base" "$D"
-cp "${RULE_SRC:-$S/app/va_vi_rule.py}" "$D/va_vi_rule.py"; cp "$S/app/run_VI.sh" "$D/"
+cp "${RULE_SRC:-$S/final/va_vi_rule.py}" "$D/va_vi_rule.py"; cp "$S/final/run_VI.sh" "$D/"
 export XF_BANK=$D XF_PY=<PY310> XF_L=$S/stubtools/fake_launcher.sh \
   XF_PREPARE=$S/stubtools/stub_prepare.sh XF_READY=$S/stubtools/stub_ready.sh XF_FAKE_MATCH=$S/stubtools/fake_match.sh XF_DRY=1 \
   XF_TEMPLATE=$S/dry/base/run_DEQ/cells/e1750_VA67_s100_c0/settings_e1750_VA67_s100_c0.json \

@@ -9,20 +9,34 @@ from pathlib import Path
 
 S = Path("<SCRATCH>")
 PY = "<PY310>"
-SRC = (S / "app" / "va_vi_rule.py").read_text()
+SRC = (S / "final" / "va_vi_rule.py").read_text()
 DEPS = [S / "ref" / f for f in ("va_next_rule.py", "deq_rule.py", "ladder2_rule.py", "anchor_rule.py")]
 BANKS = ["happy", "helps", "null", "unread", "strong100"]
 
 RULE_MUTANTS = {
     "HELPS at either depth": ('    if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "HELPS"',
                               '    if any(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "HELPS"'),
-    "ADOPT without the mean-of-depths bound": (' and m - 1.96 * se > ADOPT_MEAN_LB:', ':'),
-    "ADOPT mean bound -10 -> -20": ("ADOPT_MEAN_LB, PLATEAU_UB = -10.0, 10.0", "ADOPT_MEAN_LB, PLATEAU_UB = -20.0, 10.0"),
-    "ADOPT point > 0 at either depth": ('    if all(d[s]["diff"] > 0 for s in SIMS) and', '    if any(d[s]["diff"] > 0 for s in SIMS) and'),
-    "HARM only at both depths": ('    if any(d[s]["hi"] < 0 for s in SIMS):', '    if all(d[s]["hi"] < 0 for s in SIMS):'),
-    "PLATEAU bound +10 -> +20": ("ADOPT_MEAN_LB, PLATEAU_UB = -10.0, 10.0", "ADOPT_MEAN_LB, PLATEAU_UB = -10.0, 20.0"),
+    "HELPS at LB95 > -1 (reviewer's)": ('    if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "HELPS"',
+                                        '    if all(d[s]["lo"] > -1 for s in SIMS):   # type: ignore[index]\n        return "HELPS"'),
+    "ADOPT without the neither-UB95-below-0 clause": (' and not any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "ADOPT"',
+                                                      ':   # type: ignore[index]\n        return "ADOPT"'),
+    "ADOPT threshold +5 -> 0": ("ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0", "ADOPT_MEAN_MIN, PLATEAU_UB = 0.0, 20.0"),
+    "ADOPT threshold +5 -> +10": ("ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0", "ADOPT_MEAN_MIN, PLATEAU_UB = 10.0, 20.0"),
+    "ADOPT >= instead of >": ('    if md["diff"] > ADOPT_MEAN_MIN and', '    if md["diff"] >= ADOPT_MEAN_MIN and'),
+    "ADOPT mean from the 100-sim estimate only (reviewer's)": ('    if md["diff"] > ADOPT_MEAN_MIN and', '    if d[100]["diff"] > ADOPT_MEAN_MIN and'),
+    "ADOPT mean from the 256-sim estimate only": ('    if md["diff"] > ADOPT_MEAN_MIN and', '    if d[256]["diff"] > ADOPT_MEAN_MIN and'),
+    "HARM only at both depths": ('    if any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "HARM"',
+                                 '    if all(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "HARM"'),
+    "HARM at UB95 < -5": ('    if any(d[s]["hi"] < 0 for s in SIMS):   # type: ignore[index]\n        return "HARM"',
+                          '    if any(d[s]["hi"] < -5 for s in SIMS):   # type: ignore[index]\n        return "HARM"'),
+    "PLATEAU bound +20 -> +10": ("ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0", "ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 10.0"),
+    "PLATEAU bound +20 -> +30": ("ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 20.0", "ADOPT_MEAN_MIN, PLATEAU_UB = 5.0, 30.0"),
+    "PLATEAU at either depth": ('    if all(d[s]["hi"] < PLATEAU_UB for s in SIMS):', '    if any(d[s]["hi"] < PLATEAU_UB for s in SIMS):'),
     "CONTINUED IMPROVEMENT at either depth": ('    if all(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "CONTINUED',
                                               '    if any(d[s]["lo"] > 0 for s in SIMS):   # type: ignore[index]\n        return "CONTINUED'),
+    "mean of depths weights 0.5 -> 1": ("            for ln, w in ((new, 0.5), (old, -0.5)):", "            for ln, w in ((new, 1.0), (old, -1.0)):"),
+    "mean of depths unpaired (from the depth estimates)": ('        md = mean_contrast(run, bank, arm, "VA", rg) if all(d[s] is not None for s in SIMS) else None',
+                                                            '        md = mean_of_depths(d)'),
     "pooled SE / sqrt(n) instead of / n": ('    se = math.sqrt(sum(d["se"] ** 2 for d in per)) / n', '    se = math.sqrt(sum(d["se"] ** 2 for d in per)) / math.sqrt(n)'),
     "pilot threshold 0.68 -> 0.78": ("PILOT_GEN, PILOT_CHUNKS, PILOT_MAX = 79, (16, 17), 0.68", "PILOT_GEN, PILOT_CHUNKS, PILOT_MAX = 79, (16, 17), 0.78"),
     "band check dropped": ("        ok = p is not None and all(bands.values())", "        ok = p is not None"),
@@ -41,7 +55,14 @@ VALID_MUTANTS = {
     "cross-check with VA's same generation dropped": (('            tdiff == ARM_TRAIN_KEYS[line] and cdiff == [])', '            True)'), "v_VA_72_settingsleak", "VA:72:settingsleak"),
 }
 PROBES = [["table"], ["words", "1", "30", "-5", "20"], ["words", "-1", "30", "5", "20"], ["words", "-15", "20", "-12", "21"],
-          ["words", "-30", "-1", "5", "40"], ["main-words", "1", "30", "-5", "8"], ["main-words", "-10", "9", "-12", "15"]]
+          ["words", "-30", "-1", "5", "40"],
+          # the reviewer's two probes (round 1), adapted to the round-2 ADOPT rule, and the new ADOPT / PLATEAU edges
+          ["words", "-0.5", "33", "-0.5", "34"], ["words", "-14", "20", "-17", "18"], ["words", "-12", "24", "-17", "18"],
+          ["words", "-20", "14", "3", "37"], ["words", "20", "54", "-36", "-2"], ["words", "-15", "25", "-15", "25"],
+          ["words", "-13", "21", "-11", "23"], ["words", "-16", "26", "-14", "24"], ["words", "-28", "16", "-27", "17"],
+          ["main-words", "1", "30", "-5", "8"], ["main-words", "-10", "9", "-12", "15"], ["main-words", "-5", "19", "-6", "19.5"],
+          ["main-words", "-5", "21", "-6", "19"], ["main-words", "-25", "19.9", "-30", "19.9"], ["main-words", "1", "19", "-1", "18"],
+          ["main-words", "-5", "29", "-6", "29"]]
 
 
 def probe(d: Path) -> list[str]:

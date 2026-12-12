@@ -1,214 +1,214 @@
-2026-12-11T18:50:31-05:00 VI: start: interleaved lines VA / VE (ema 0.996) / VW (window 4, with replacement, 329 updates) from VA67, generations 68-79, no loop matches; deciding cells on generations 76-79; dry=1
-2026-12-11T18:50:31-05:00 VI: first start: VA67 sealed (model_avg 9d714c436c24), nothing beyond it in run_VA
-2026-12-11T18:50:32-05:00 VI: disk: 100 GiB free, the rest of the run needs about 25.0 GiB
-2026-12-11T18:50:32-05:00 VI: building run_VE from run_VA generations 0-67 (prepare_run_VI.sh VE, lean)
-2026-12-11T18:50:32-05:00 VI: building run_VW from run_VA generations 0-67 (prepare_run_VI.sh VW, lean)
-2026-12-11T18:50:32-05:00 VI: VA to generation 68: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:32-05:00 VI: VA to generation 68: rc=0; 2026-12-12T00:30:00-05:00 MAX_GEN 68 reached
-2026-12-11T18:50:32-05:00 VI: VA validity through generation 68: VA gen 68: ok (updates 331, window [67, 68] rows 169132, drawn 169132, value-head ratio 0.25000000012, average tail points 331; games 3840, rows 90398, full-ply share 0.2450)
-2026-12-11T18:50:32-05:00 VI: VE to generation 68: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:32-05:00 VI: VE to generation 68: rc=0; 2026-12-12T00:40:00-05:00 MAX_GEN 68 reached
-2026-12-11T18:50:32-05:00 VI: VE validity through generation 68: VE gen 68: ok (updates 326, window [67, 68] rows 166670, drawn 166670, value-head ratio 0.25000000012, average ema points 326 total 326 from zero_bias_corrected; games 3840, rows 87789, full-ply share 0.2451)
-2026-12-11T18:50:33-05:00 VI: VW to generation 68: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:33-05:00 VI: VW to generation 68: rc=0; 2026-12-12T00:50:00-05:00 MAX_GEN 68 reached
-2026-12-11T18:50:33-05:00 VI: VW validity through generation 68: VW gen 68: ok (updates 329, window [65, 66, 67, 68] rows 335608, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 87782, full-ply share 0.2476)
-2026-12-11T18:50:33-05:00 VI: collect rate (reported only): VA68: 13.50 M simulations in 385 s = 35.0 k/s;VE68: 13.11 M simulations in 418 s = 31.3 k/s;VW68: 13.05 M simulations in 381 s = 34.3 k/s;
-2026-12-11T18:50:33-05:00 VI: VA to generation 69: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:33-05:00 VI: VA to generation 69: rc=0; 2026-12-12T01:00:00-05:00 MAX_GEN 69 reached
-2026-12-11T18:50:33-05:00 VI: VA validity through generation 69: VA gen 69: ok (updates 335, window [68, 69] rows 171510, drawn 171510, value-head ratio 0.25000000012, average tail points 335; games 3840, rows 89607, full-ply share 0.2502)
-2026-12-11T18:50:33-05:00 VI: VE to generation 69: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:33-05:00 VI: VE to generation 69: rc=0; 2026-12-12T01:10:00-05:00 MAX_GEN 69 reached
-2026-12-11T18:50:33-05:00 VI: VE validity through generation 69: VE gen 69: ok (updates 331, window [68, 69] rows 169225, drawn 169225, value-head ratio 0.25000000012, average ema points 331 total 657 from carried_state; games 3840, rows 89802, full-ply share 0.2485)
-2026-12-11T18:50:34-05:00 VI: VW to generation 69: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:34-05:00 VI: VW to generation 69: rc=0; 2026-12-12T01:20:00-05:00 MAX_GEN 69 reached
-2026-12-11T18:50:34-05:00 VI: VW validity through generation 69: VW gen 69: ok (updates 329, window [66, 67, 68, 69] rows 335767, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88199, full-ply share 0.2504)
-2026-12-11T18:50:34-05:00 VI: collect rate (reported only): VA69: 13.26 M simulations in 398 s = 33.3 k/s;VE69: 13.33 M simulations in 392 s = 34.0 k/s;VW69: 13.04 M simulations in 385 s = 33.9 k/s;
-2026-12-11T18:50:34-05:00 VI: VA to generation 70: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:34-05:00 VI: VA to generation 70: rc=0; 2026-12-12T01:30:00-05:00 MAX_GEN 70 reached
-2026-12-11T18:50:34-05:00 VI: VA validity through generation 70: VA gen 70: ok (updates 328, window [69, 70] rows 167468, drawn 167468, value-head ratio 0.25000000012, average tail points 328; games 3840, rows 86358, full-ply share 0.2450)
-2026-12-11T18:50:34-05:00 VI: VE to generation 70: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:35-05:00 VI: VE to generation 70: rc=0; 2026-12-12T01:40:00-05:00 MAX_GEN 70 reached
-2026-12-11T18:50:35-05:00 VI: VE validity through generation 70: VE gen 70: ok (updates 329, window [69, 70] rows 168279, drawn 168279, value-head ratio 0.25000000012, average ema points 329 total 986 from carried_state; games 3840, rows 86736, full-ply share 0.2454)
-2026-12-11T18:50:35-05:00 VI: VW to generation 70: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:35-05:00 VI: VW to generation 70: rc=0; 2026-12-12T01:50:00-05:00 MAX_GEN 70 reached
-2026-12-11T18:50:35-05:00 VI: VW validity through generation 70: VW gen 70: ok (updates 329, window [67, 68, 69, 70] rows 334159, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 87531, full-ply share 0.2487)
-2026-12-11T18:50:35-05:00 VI: collect rate (reported only): VA70: 12.89 M simulations in 380 s = 33.9 k/s;VE70: 12.94 M simulations in 392 s = 33.0 k/s;VW70: 12.98 M simulations in 364 s = 35.7 k/s;
-2026-12-11T18:50:35-05:00 VI: VA to generation 71: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:35-05:00 VI: VA to generation 71: rc=0; 2026-12-12T02:00:00-05:00 MAX_GEN 71 reached
-2026-12-11T18:50:36-05:00 VI: VA validity through generation 71: VA gen 71: ok (updates 327, window [70, 71] rows 167194, drawn 167194, value-head ratio 0.25000000012, average tail points 327; games 3840, rows 88921, full-ply share 0.2519)
-2026-12-11T18:50:36-05:00 VI: VE to generation 71: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:36-05:00 VI: VE to generation 71: rc=0; 2026-12-12T02:10:00-05:00 MAX_GEN 71 reached
-2026-12-11T18:50:36-05:00 VI: VE validity through generation 71: VE gen 71: ok (updates 328, window [70, 71] rows 167753, drawn 167753, value-head ratio 0.25000000012, average ema points 328 total 1314 from carried_state; games 3840, rows 88875, full-ply share 0.2517)
-2026-12-11T18:50:36-05:00 VI: VW to generation 71: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:36-05:00 VI: VW to generation 71: rc=0; 2026-12-12T02:20:00-05:00 MAX_GEN 71 reached
-2026-12-11T18:50:36-05:00 VI: VW validity through generation 71: VW gen 71: ok (updates 329, window [68, 69, 70, 71] rows 334059, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 87410, full-ply share 0.2460)
-2026-12-11T18:50:36-05:00 VI: collect rate (reported only): VA71: 13.12 M simulations in 352 s = 37.2 k/s;VE71: 13.12 M simulations in 410 s = 32.0 k/s;VW71: 13.03 M simulations in 402 s = 32.4 k/s;
-2026-12-11T18:50:36-05:00 VI: VA to generation 72: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:36-05:00 VI: VA to generation 72: rc=0; 2026-12-12T02:30:00-05:00 MAX_GEN 72 reached
-2026-12-11T18:50:37-05:00 VI: VA validity through generation 72: VA gen 72: ok (updates 337, window [71, 72] rows 172355, drawn 172355, value-head ratio 0.25000000012, average tail points 337; games 3840, rows 91336, full-ply share 0.2519)
-2026-12-11T18:50:37-05:00 VI: VE to generation 72: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:37-05:00 VI: VE to generation 72: rc=0; 2026-12-12T02:40:00-05:00 MAX_GEN 72 reached
-2026-12-11T18:50:37-05:00 VI: VE validity through generation 72: VE gen 72: ok (updates 331, window [71, 72] rows 169470, drawn 169470, value-head ratio 0.25000000012, average ema points 331 total 1645 from carried_state; games 3840, rows 89223, full-ply share 0.2503)
-2026-12-11T18:50:37-05:00 VI: VW to generation 72: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:37-05:00 VI: VW to generation 72: rc=0; 2026-12-12T02:50:00-05:00 MAX_GEN 72 reached
-2026-12-11T18:50:37-05:00 VI: VW validity through generation 72: VW gen 72: ok (updates 329, window [69, 70, 71, 72] rows 331127, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 85306, full-ply share 0.2501)
-2026-12-11T18:50:38-05:00 VI: collect rate (reported only): VA72: 13.47 M simulations in 410 s = 32.9 k/s;VE72: 13.20 M simulations in 381 s = 34.7 k/s;VW72: 12.62 M simulations in 398 s = 31.7 k/s;
-2026-12-11T18:50:38-05:00 VI: VA to generation 73: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:38-05:00 VI: VA to generation 73: rc=0; 2026-12-12T03:00:00-05:00 MAX_GEN 73 reached
-2026-12-11T18:50:38-05:00 VI: VA validity through generation 73: VA gen 73: ok (updates 333, window [72, 73] rows 170120, drawn 170120, value-head ratio 0.25000000012, average tail points 333; games 3840, rows 87339, full-ply share 0.2446)
-2026-12-11T18:50:38-05:00 VI: VE to generation 73: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:38-05:00 VI: VE to generation 73: rc=0; 2026-12-12T03:10:00-05:00 MAX_GEN 73 reached
-2026-12-11T18:50:38-05:00 VI: VE validity through generation 73: VE gen 73: ok (updates 326, window [72, 73] rows 166486, drawn 166486, value-head ratio 0.25000000012, average ema points 326 total 1971 from carried_state; games 3840, rows 86146, full-ply share 0.2489)
-2026-12-11T18:50:38-05:00 VI: VW to generation 73: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:38-05:00 VI: VW to generation 73: rc=0; 2026-12-12T03:20:00-05:00 MAX_GEN 73 reached
-2026-12-11T18:50:38-05:00 VI: VW validity through generation 73: VW gen 73: ok (updates 329, window [70, 71, 72, 73] rows 331460, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88656, full-ply share 0.2485)
-2026-12-11T18:50:39-05:00 VI: collect rate (reported only): VA73: 13.05 M simulations in 383 s = 34.1 k/s;VE73: 12.77 M simulations in 360 s = 35.5 k/s;VW73: 13.16 M simulations in 403 s = 32.6 k/s;
-2026-12-11T18:50:39-05:00 VI: VA to generation 74: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:39-05:00 VI: VA to generation 74: rc=0; 2026-12-12T03:30:00-05:00 MAX_GEN 74 reached
-2026-12-11T18:50:39-05:00 VI: VA validity through generation 74: VA gen 74: ok (updates 330, window [73, 74] rows 168581, drawn 168581, value-head ratio 0.25000000012, average tail points 330; games 3840, rows 89308, full-ply share 0.2470)
-2026-12-11T18:50:39-05:00 VI: VE to generation 74: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:39-05:00 VI: VE to generation 74: rc=0; 2026-12-12T03:40:00-05:00 MAX_GEN 74 reached
-2026-12-11T18:50:39-05:00 VI: VE validity through generation 74: VE gen 74: ok (updates 322, window [73, 74] rows 164457, drawn 164457, value-head ratio 0.25000000012, average ema points 322 total 2293 from carried_state; games 3840, rows 86920, full-ply share 0.2486)
-2026-12-11T18:50:39-05:00 VI: VW to generation 74: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:39-05:00 VI: VW to generation 74: rc=0; 2026-12-12T03:50:00-05:00 MAX_GEN 74 reached
-2026-12-11T18:50:39-05:00 VI: VW validity through generation 74: VW gen 74: ok (updates 329, window [71, 72, 73, 74] rows 331708, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88379, full-ply share 0.2486)
-2026-12-11T18:50:40-05:00 VI: collect rate (reported only): VA74: 13.29 M simulations in 351 s = 37.9 k/s;VE74: 12.89 M simulations in 371 s = 34.8 k/s;VW74: 13.11 M simulations in 412 s = 31.8 k/s;
-2026-12-11T18:50:40-05:00 VI: VA to generation 75: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:40-05:00 VI: VA to generation 75: rc=0; 2026-12-12T04:00:00-05:00 MAX_GEN 75 reached
-2026-12-11T18:50:40-05:00 VI: VA validity through generation 75: VA gen 75: ok (updates 331, window [74, 75] rows 169403, drawn 169403, value-head ratio 0.25000000012, average tail points 331; games 3840, rows 88252, full-ply share 0.2516)
-2026-12-11T18:50:40-05:00 VI: VE to generation 75: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:40-05:00 VI: VE to generation 75: rc=0; 2026-12-12T04:10:00-05:00 MAX_GEN 75 reached
-2026-12-11T18:50:40-05:00 VI: VE validity through generation 75: VE gen 75: ok (updates 324, window [74, 75] rows 165881, drawn 165881, value-head ratio 0.25000000012, average ema points 324 total 2617 from carried_state; games 3840, rows 87954, full-ply share 0.2441)
-2026-12-11T18:50:40-05:00 VI: VW to generation 75: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:40-05:00 VI: VW to generation 75: rc=0; 2026-12-12T04:20:00-05:00 MAX_GEN 75 reached
-2026-12-11T18:50:41-05:00 VI: VW validity through generation 75: VW gen 75: ok (updates 329, window [72, 73, 74, 75] rows 333248, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88735, full-ply share 0.2494)
-2026-12-11T18:50:41-05:00 VI: collect rate (reported only): VA75: 13.02 M simulations in 418 s = 31.2 k/s;VE75: 13.15 M simulations in 401 s = 32.8 k/s;VW75: 13.15 M simulations in 406 s = 32.4 k/s;
-2026-12-11T18:50:41-05:00 VI: VA to generation 76: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:41-05:00 VI: VA to generation 76: rc=0; 2026-12-12T04:30:00-05:00 MAX_GEN 76 reached
-2026-12-11T18:50:41-05:00 VI: VA validity through generation 76: VA gen 76: ok (updates 326, window [75, 76] rows 166801, drawn 166801, value-head ratio 0.25000000012, average tail points 326; games 3840, rows 87157, full-ply share 0.2520)
-2026-12-11T18:50:41-05:00 VI: VE to generation 76: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:41-05:00 VI: VE to generation 76: rc=0; 2026-12-12T04:40:00-05:00 MAX_GEN 76 reached
-2026-12-11T18:50:41-05:00 VI: VE validity through generation 76: VE gen 76: ok (updates 323, window [75, 76] rows 165297, drawn 165297, value-head ratio 0.25000000012, average ema points 323 total 2940 from carried_state; games 3840, rows 86202, full-ply share 0.2454)
-2026-12-11T18:50:41-05:00 VI: VW to generation 76: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:41-05:00 VI: VW to generation 76: rc=0; 2026-12-12T04:50:00-05:00 MAX_GEN 76 reached
-2026-12-11T18:50:42-05:00 VI: VW validity through generation 76: VW gen 76: ok (updates 329, window [73, 74, 75, 76] rows 333839, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 85848, full-ply share 0.2506)
-2026-12-11T18:50:42-05:00 VI: collect rate (reported only): VA76: 12.86 M simulations in 398 s = 32.3 k/s;VE76: 12.86 M simulations in 402 s = 32.0 k/s;VW76: 12.69 M simulations in 380 s = 33.4 k/s;
-2026-12-11T18:50:42-05:00 VI: VA to generation 77: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:42-05:00 VI: VA to generation 77: rc=0; 2026-12-12T05:00:00-05:00 MAX_GEN 77 reached
-2026-12-11T18:50:42-05:00 VI: VA validity through generation 77: VA gen 77: ok (updates 329, window [76, 77] rows 168187, drawn 168187, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88899, full-ply share 0.2503)
-2026-12-11T18:50:42-05:00 VI: VE to generation 77: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:42-05:00 VI: VE to generation 77: rc=0; 2026-12-12T05:10:00-05:00 MAX_GEN 77 reached
-2026-12-11T18:50:42-05:00 VI: VE validity through generation 77: VE gen 77: ok (updates 324, window [76, 77] rows 165384, drawn 165384, value-head ratio 0.25000000012, average ema points 324 total 3264 from carried_state; games 3840, rows 87880, full-ply share 0.2493)
-2026-12-11T18:50:42-05:00 VI: VW to generation 77: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:43-05:00 VI: VW to generation 77: rc=0; 2026-12-12T05:20:00-05:00 MAX_GEN 77 reached
-2026-12-11T18:50:43-05:00 VI: VW validity through generation 77: VW gen 77: ok (updates 329, window [74, 75, 76, 77] rows 332370, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 86767, full-ply share 0.2443)
-2026-12-11T18:50:43-05:00 VI: collect rate (reported only): VA77: 13.15 M simulations in 354 s = 37.2 k/s;VE77: 13.02 M simulations in 351 s = 37.1 k/s;VW77: 12.97 M simulations in 395 s = 32.9 k/s;
-2026-12-11T18:50:43-05:00 VI: VA to generation 78: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:43-05:00 VI: VA to generation 78: rc=0; 2026-12-12T05:30:00-05:00 MAX_GEN 78 reached
-2026-12-11T18:50:43-05:00 VI: VA validity through generation 78: VA gen 78: ok (updates 332, window [77, 78] rows 169822, drawn 169822, value-head ratio 0.25000000012, average tail points 332; games 3840, rows 89295, full-ply share 0.2488)
-2026-12-11T18:50:43-05:00 VI: VE to generation 78: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:43-05:00 VI: VE to generation 78: rc=0; 2026-12-12T05:40:00-05:00 MAX_GEN 78 reached
-2026-12-11T18:50:43-05:00 VI: VE validity through generation 78: VE gen 78: ok (updates 330, window [77, 78] rows 168889, drawn 168889, value-head ratio 0.25000000012, average ema points 330 total 3594 from carried_state; games 3840, rows 88776, full-ply share 0.2479)
-2026-12-11T18:50:44-05:00 VI: VW to generation 78: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:44-05:00 VI: VW to generation 78: rc=0; 2026-12-12T05:50:00-05:00 MAX_GEN 78 reached
-2026-12-11T18:50:44-05:00 VI: VW validity through generation 78: VW gen 78: ok (updates 329, window [75, 76, 77, 78] rows 330516, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 86138, full-ply share 0.2471)
-2026-12-11T18:50:44-05:00 VI: collect rate (reported only): VA78: 13.24 M simulations in 388 s = 34.2 k/s;VE78: 13.19 M simulations in 418 s = 31.5 k/s;VW78: 12.81 M simulations in 379 s = 33.8 k/s;
-2026-12-11T18:50:44-05:00 VI: VA to generation 79: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:44-05:00 VI: VA to generation 79: rc=0; 2026-12-12T06:00:00-05:00 MAX_GEN 79 reached
-2026-12-11T18:50:44-05:00 VI: VA validity through generation 79: VA gen 79: ok (updates 334, window [78, 79] rows 170771, drawn 170771, value-head ratio 0.25000000012, average tail points 334; games 3840, rows 90597, full-ply share 0.2452)
-2026-12-11T18:50:44-05:00 VI: VE to generation 79: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:44-05:00 VI: VE to generation 79: rc=0; 2026-12-12T06:10:00-05:00 MAX_GEN 79 reached
-2026-12-11T18:50:45-05:00 VI: VE validity through generation 79: VE gen 79: ok (updates 327, window [78, 79] rows 167238, drawn 167238, value-head ratio 0.25000000012, average ema points 327 total 3921 from carried_state; games 3840, rows 86250, full-ply share 0.2473)
-2026-12-11T18:50:45-05:00 VI: VW to generation 79: start (disk 100 GiB free, memory 80 GiB available)
-2026-12-11T18:50:45-05:00 VI: VW to generation 79: rc=0; 2026-12-12T06:20:00-05:00 MAX_GEN 79 reached
-2026-12-11T18:50:45-05:00 VI: VW validity through generation 79: VW gen 79: ok (updates 329, window [76, 77, 78, 79] rows 328588, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 86723, full-ply share 0.2445)
-2026-12-11T18:50:45-05:00 VI: collect rate (reported only): VA79: 13.52 M simulations in 385 s = 35.2 k/s;VE79: 12.83 M simulations in 406 s = 31.6 k/s;VW79: 12.96 M simulations in 405 s = 32.0 k/s;
-2026-12-11T18:50:50-05:00 VI: before the rung choice: 44 sealed cells re-checked and valid (this run's and the reused ones; none replayed)
-2026-12-11T18:50:50-05:00 VI: rung: 100 sims: pilot on e1750 (pairs [1600, 1800)) VA79 0.598, VE79 0.630, VW79 0.569; max 0.630 <= 0.68 -> e1750; 256 sims: pilot on e2050 (pairs [1600, 1800)) VA79 0.762, VE79 0.734, VW79 0.736; max 0.762 > 0.68 -> e2200 (sealed in rungs.json)
-2026-12-11T18:51:14-05:00 VI: before the rule: 164 sealed cells re-checked and valid (this run's and the reused ones; none replayed)
-2026-12-11T18:51:14-05:00 VI: rung: 100 sims: pilot on e1750 (pairs [1600, 1800)) VA79 0.598, VE79 0.630, VW79 0.569; max 0.630 <= 0.68 -> e1750; 256 sims: pilot on e2050 (pairs [1600, 1800)) VA79 0.762, VE79 0.734, VW79 0.736; max 0.762 > 0.68 -> e2200 (agrees with the sealed rungs.json)
-2026-12-11T18:51:15-05:00 VI: deciding: VE - VA (generations 76-79 pooled):
-2026-12-11T18:51:15-05:00 VI: deciding:   100 sims vs e1750: VE 76-79 0.621 over 1600 pairs, VA 76-79 0.610 over 1600 pairs
-2026-12-11T18:51:15-05:00 VI: deciding:     VE - VA: +8.2 [-8.4, +24.7] (SE 8.4); per generation 76: +15.7, 77: +39.4, 78: -18.2, 79: -4.2; between-generation SD 25.0 (SD / 2 = 12.5 against the pooled SE 8.4); heterogeneity across the 4 generation blocks: Cochran Q 6.85 on 3 df, p 0.077
-2026-12-11T18:51:15-05:00 VI: deciding:   256 sims vs e2200: VE 76-79 0.617 over 1600 pairs, VA 76-79 0.574 over 1600 pairs
-2026-12-11T18:51:15-05:00 VI: deciding:     VE - VA: +30.8 [+14.3, +47.4] (SE 8.4); per generation 76: +47.4, 77: +17.5, 78: +50.8, 79: +7.6; between-generation SD 21.6 (SD / 2 = 10.8 against the pooled SE 8.4); heterogeneity across the 4 generation blocks: Cochran Q 4.95 on 3 df, p 0.175
-2026-12-11T18:51:15-05:00 VI: deciding:   mean of the two depths: +19.5 [+7.8, +31.2] (SE 6.0)
-2026-12-11T18:51:15-05:00 VI: deciding:   arm VE word: ADOPT
-2026-12-11T18:51:15-05:00 VI: deciding: VW - VA (generations 76-79 pooled):
-2026-12-11T18:51:15-05:00 VI: deciding:   100 sims vs e1750: VW 76-79 0.579 over 1600 pairs, VA 76-79 0.610 over 1600 pairs
-2026-12-11T18:51:15-05:00 VI: deciding:     VW - VA: -22.2 [-38.6, -5.8] (SE 8.4); per generation 76: -37.1, 77: +9.4, 78: -34.3, 79: -26.8; between-generation SD 21.5 (SD / 2 = 10.8 against the pooled SE 8.4); heterogeneity across the 4 generation blocks: Cochran Q 4.86 on 3 df, p 0.182
-2026-12-11T18:51:15-05:00 VI: deciding:   256 sims vs e2200: VW 76-79 0.578 over 1600 pairs, VA 76-79 0.574 over 1600 pairs
-2026-12-11T18:51:15-05:00 VI: deciding:     VW - VA: +2.2 [-14.1, +18.5] (SE 8.3); per generation 76: +16.8, 77: +2.2, 78: +0.0, 79: -10.2; between-generation SD 11.1 (SD / 2 = 5.6 against the pooled SE 8.3); heterogeneity across the 4 generation blocks: Cochran Q 1.47 on 3 df, p 0.689
-2026-12-11T18:51:15-05:00 VI: deciding:   mean of the two depths: -10.0 [-21.6, +1.6] (SE 5.9)
-2026-12-11T18:51:15-05:00 VI: deciding:   arm VW word: HARM
-2026-12-11T18:51:15-05:00 VI: deciding: main line VA(76-79 pooled) - VA67:
-2026-12-11T18:51:15-05:00 VI: deciding:   100 sims vs e1750: VA 76-79 0.610 over 1600 pairs, VA67 0.578 over 1600 pairs
-2026-12-11T18:51:15-05:00 VI: deciding:     VA - VA67: +22.8 [+6.2, +39.4] (SE 8.5); per generation 76: +20.7, 77: +4.5, 78: +25.9, 79: +40.2; between-generation SD 14.8 (SD / 2 = 7.4 against the pooled SE 8.5); heterogeneity across the 4 generation blocks: Cochran Q 2.24 on 3 df, p 0.524
-2026-12-11T18:51:15-05:00 VI: deciding:   256 sims vs e2200: VA 76-79 0.574 over 1600 pairs, VA67 0.542 over 1600 pairs
-2026-12-11T18:51:15-05:00 VI: deciding:     VA - VA67: +23.1 [+7.1, +39.2] (SE 8.2); per generation 76: +4.4, 77: +46.5, 78: +28.9, 79: +12.8; between-generation SD 18.6 (SD / 2 = 9.3 against the pooled SE 8.2); heterogeneity across the 4 generation blocks: Cochran Q 3.87 on 3 df, p 0.276
-2026-12-11T18:51:15-05:00 VI: deciding:   main-line word: CONTINUED IMPROVEMENT
-2026-12-11T18:51:15-05:00 VI: deciding:   consequence (registered): the main line continues from VE79 with VE's setting
-2026-12-11T18:51:15-05:00 VI: deciding:   VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
-2026-12-11T18:51:16-05:00 VI: REPORTED ONLY (decides nothing):
-2026-12-11T18:51:16-05:00 VI:   VE - VA @ 100 vs e1750, rows 0-799 (200 pairs per block): +2.0 [-21.4, +25.5] (SE 12.0)
-2026-12-11T18:51:16-05:00 VI:   VE - VA @ 100 vs e1750, rows 800-1599 (200 pairs per block): +14.4 [-9.0, +37.8] (SE 11.9)
-2026-12-11T18:51:16-05:00 VI:   VE - VA @ 256 vs e2200, rows 0-799 (200 pairs per block): +36.9 [+13.9, +60.0] (SE 11.8)
-2026-12-11T18:51:16-05:00 VI:   VE - VA @ 256 vs e2200, rows 800-1599 (200 pairs per block): +25.0 [+1.1, +48.8] (SE 12.2)
-2026-12-11T18:51:16-05:00 VI:   VW - VA @ 100 vs e1750, rows 0-799 (200 pairs per block): -32.2 [-55.3, -9.2] (SE 11.8)
-2026-12-11T18:51:16-05:00 VI:   VW - VA @ 100 vs e1750, rows 800-1599 (200 pairs per block): -12.3 [-35.8, +11.2] (SE 12.0)
-2026-12-11T18:51:16-05:00 VI:   VW - VA @ 256 vs e2200, rows 0-799 (200 pairs per block): +9.9 [-13.0, +32.8] (SE 11.7)
-2026-12-11T18:51:16-05:00 VI:   VW - VA @ 256 vs e2200, rows 800-1599 (200 pairs per block): -5.4 [-28.8, +18.0] (SE 11.9)
-2026-12-11T18:51:16-05:00 VI:   VE - VW @ 100 vs e1750, rows 0-799 (200 pairs per block): +34.3 [+10.9, +57.7] (SE 11.9)
-2026-12-11T18:51:16-05:00 VI:   VE - VW @ 100 vs e1750, rows 800-1599 (200 pairs per block): +26.7 [+3.8, +49.6] (SE 11.7)
-2026-12-11T18:51:16-05:00 VI:   VE - VW @ 256 vs e2200, rows 0-799 (200 pairs per block): +27.0 [+3.7, +50.4] (SE 11.9)
-2026-12-11T18:51:16-05:00 VI:   VE - VW @ 256 vs e2200, rows 800-1599 (200 pairs per block): +30.3 [+6.8, +53.9] (SE 12.0)
-2026-12-11T18:51:16-05:00 VI:   VA - VA67 @ 100 vs e1750, rows 0-799 (200 pairs per block): +27.9 [+5.0, +50.9] (SE 11.7)
-2026-12-11T18:51:16-05:00 VI:   VA - VA67 @ 100 vs e1750, rows 800-1599 (200 pairs per block): +17.7 [-6.3, +41.8] (SE 12.3)
-2026-12-11T18:51:16-05:00 VI:   VA - VA67 @ 256 vs e2200, rows 0-799 (200 pairs per block): +24.6 [+2.4, +46.9] (SE 11.4)
-2026-12-11T18:51:16-05:00 VI:   VA - VA67 @ 256 vs e2200, rows 800-1599 (200 pairs per block): +21.7 [-1.6, +45.0] (SE 11.9)
-2026-12-11T18:51:16-05:00 VI:   VE - VW @ 100 (both halves, reported only): +30.4 [+14.0, +46.7] (SE 8.3)
-2026-12-11T18:51:16-05:00 VI:   VE - VW @ 256 (both halves, reported only): +28.6 [+12.1, +45.2] (SE 8.4)
-2026-12-11T18:51:16-05:00 VI:   VA 68-79 per generation: collect + train 8.47 min, start -> done 8.47 min (no loop matches; the gate wait before 'start' is in neither span, for either period)
-2026-12-11T18:51:16-05:00 VI:   VA 51-67 per generation (17 read): collect + train 8.34 min, start -> done 17.94 min (with loop matches)
-2026-12-11T18:51:16-05:00 VI:   100 sims: new +22.8 Elo / 1.48 GPU-h = +15.4 Elo / GPU-h (vs e1750); old VA67 - VA50 +36.2 Elo / 5.08 GPU-h = +7.1 Elo / GPU-h (vs e1750, pairs [0, 800)); different rungs, generation spans and nights: reported only
-2026-12-11T18:51:16-05:00 VI:   256 sims: new +23.1 Elo / 1.48 GPU-h = +15.6 Elo / GPU-h (vs e2200); old VA67 - VA50 +81.8 Elo / 5.08 GPU-h = +16.1 Elo / GPU-h (vs e2050, pairs [0, 800)); different rungs, generation spans and nights: reported only
-2026-12-11T18:51:16-05:00 VI:   wall from the first to the last VI line: 0.01 h (every launch, retry and gate wait included); generation launches (successful) 0.00 h; cells 0.00 h (each start -> done)
-2026-12-11T18:51:16-05:00 VI:   collect rate (simulations / s; band [28 k, 40 k], reported only):
-2026-12-11T18:51:16-05:00 VI:   VA68: 13.50 M simulations in 385 s = 35.0 k/s
-2026-12-11T18:51:16-05:00 VI:   VA69: 13.26 M simulations in 398 s = 33.3 k/s
-2026-12-11T18:51:16-05:00 VI:   VA70: 12.89 M simulations in 380 s = 33.9 k/s
-2026-12-11T18:51:16-05:00 VI:   VA71: 13.12 M simulations in 352 s = 37.2 k/s
-2026-12-11T18:51:16-05:00 VI:   VA72: 13.47 M simulations in 410 s = 32.9 k/s
-2026-12-11T18:51:16-05:00 VI:   VA73: 13.05 M simulations in 383 s = 34.1 k/s
-2026-12-11T18:51:16-05:00 VI:   VA74: 13.29 M simulations in 351 s = 37.9 k/s
-2026-12-11T18:51:16-05:00 VI:   VA75: 13.02 M simulations in 418 s = 31.2 k/s
-2026-12-11T18:51:16-05:00 VI:   VA76: 12.86 M simulations in 398 s = 32.3 k/s
-2026-12-11T18:51:16-05:00 VI:   VA77: 13.15 M simulations in 354 s = 37.2 k/s
-2026-12-11T18:51:16-05:00 VI:   VA78: 13.24 M simulations in 388 s = 34.2 k/s
-2026-12-11T18:51:16-05:00 VI:   VA79: 13.52 M simulations in 385 s = 35.2 k/s
-2026-12-11T18:51:16-05:00 VI:   VE68: 13.11 M simulations in 418 s = 31.3 k/s
-2026-12-11T18:51:16-05:00 VI:   VE69: 13.33 M simulations in 392 s = 34.0 k/s
-2026-12-11T18:51:16-05:00 VI:   VE70: 12.94 M simulations in 392 s = 33.0 k/s
-2026-12-11T18:51:16-05:00 VI:   VE71: 13.12 M simulations in 410 s = 32.0 k/s
-2026-12-11T18:51:16-05:00 VI:   VE72: 13.20 M simulations in 381 s = 34.7 k/s
-2026-12-11T18:51:16-05:00 VI:   VE73: 12.77 M simulations in 360 s = 35.5 k/s
-2026-12-11T18:51:16-05:00 VI:   VE74: 12.89 M simulations in 371 s = 34.8 k/s
-2026-12-11T18:51:16-05:00 VI:   VE75: 13.15 M simulations in 401 s = 32.8 k/s
-2026-12-11T18:51:16-05:00 VI:   VE76: 12.86 M simulations in 402 s = 32.0 k/s
-2026-12-11T18:51:16-05:00 VI:   VE77: 13.02 M simulations in 351 s = 37.1 k/s
-2026-12-11T18:51:16-05:00 VI:   VE78: 13.19 M simulations in 418 s = 31.5 k/s
-2026-12-11T18:51:16-05:00 VI:   VE79: 12.83 M simulations in 406 s = 31.6 k/s
-2026-12-11T18:51:16-05:00 VI:   VW68: 13.05 M simulations in 381 s = 34.3 k/s
-2026-12-11T18:51:16-05:00 VI:   VW69: 13.04 M simulations in 385 s = 33.9 k/s
-2026-12-11T18:51:16-05:00 VI:   VW70: 12.98 M simulations in 364 s = 35.7 k/s
-2026-12-11T18:51:16-05:00 VI:   VW71: 13.03 M simulations in 402 s = 32.4 k/s
-2026-12-11T18:51:16-05:00 VI:   VW72: 12.62 M simulations in 398 s = 31.7 k/s
-2026-12-11T18:51:16-05:00 VI:   VW73: 13.16 M simulations in 403 s = 32.6 k/s
-2026-12-11T18:51:16-05:00 VI:   VW74: 13.11 M simulations in 412 s = 31.8 k/s
-2026-12-11T18:51:16-05:00 VI:   VW75: 13.15 M simulations in 406 s = 32.4 k/s
-2026-12-11T18:51:16-05:00 VI:   VW76: 12.69 M simulations in 380 s = 33.4 k/s
-2026-12-11T18:51:16-05:00 VI:   VW77: 12.97 M simulations in 395 s = 32.9 k/s
-2026-12-11T18:51:16-05:00 VI:   VW78: 12.81 M simulations in 379 s = 33.8 k/s
-2026-12-11T18:51:16-05:00 VI:   VW79: 12.96 M simulations in 405 s = 32.0 k/s
-2026-12-11T18:51:16-05:00 VI:   per generation (validity lines):
-2026-12-11T18:51:17-05:00 VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
+2026-12-11T19:39:45-05:00 VI: start: interleaved lines VA / VE (ema 0.996) / VW (window 4, with replacement, 329 updates) from VA67, generations 68-79, no loop matches; deciding cells on generations 76-79; dry=1
+2026-12-11T19:39:45-05:00 VI: first start: VA67 sealed (model_avg 9d714c436c24), nothing beyond it in run_VA
+2026-12-11T19:39:45-05:00 VI: disk: 100 GiB free, the rest of the run needs about 25.0 GiB
+2026-12-11T19:39:45-05:00 VI: building run_VE from run_VA generations 0-67 (prepare_run_VI.sh VE, lean)
+2026-12-11T19:39:46-05:00 VI: building run_VW from run_VA generations 0-67 (prepare_run_VI.sh VW, lean)
+2026-12-11T19:39:46-05:00 VI: VA to generation 68: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:46-05:00 VI: VA to generation 68: rc=0; 2026-12-12T00:30:00-05:00 MAX_GEN 68 reached
+2026-12-11T19:39:46-05:00 VI: VA validity through generation 68: VA gen 68: ok (updates 331, window [67, 68] rows 169132, drawn 169132, value-head ratio 0.25000000012, average tail points 331; games 3840, rows 90398, full-ply share 0.2450)
+2026-12-11T19:39:46-05:00 VI: VE to generation 68: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:46-05:00 VI: VE to generation 68: rc=0; 2026-12-12T00:40:00-05:00 MAX_GEN 68 reached
+2026-12-11T19:39:46-05:00 VI: VE validity through generation 68: VE gen 68: ok (updates 326, window [67, 68] rows 166670, drawn 166670, value-head ratio 0.25000000012, average ema points 326 total 326 from zero_bias_corrected; games 3840, rows 87789, full-ply share 0.2451)
+2026-12-11T19:39:46-05:00 VI: VW to generation 68: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:46-05:00 VI: VW to generation 68: rc=0; 2026-12-12T00:50:00-05:00 MAX_GEN 68 reached
+2026-12-11T19:39:46-05:00 VI: VW validity through generation 68: VW gen 68: ok (updates 329, window [65, 66, 67, 68] rows 335608, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 87782, full-ply share 0.2476)
+2026-12-11T19:39:46-05:00 VI: collect rate (reported only): VA68: 13.50 M simulations in 385 s = 35.0 k/s;VE68: 13.11 M simulations in 418 s = 31.3 k/s;VW68: 13.05 M simulations in 381 s = 34.3 k/s;
+2026-12-11T19:39:47-05:00 VI: VA to generation 69: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:47-05:00 VI: VA to generation 69: rc=0; 2026-12-12T01:00:00-05:00 MAX_GEN 69 reached
+2026-12-11T19:39:47-05:00 VI: VA validity through generation 69: VA gen 69: ok (updates 335, window [68, 69] rows 171510, drawn 171510, value-head ratio 0.25000000012, average tail points 335; games 3840, rows 89607, full-ply share 0.2502)
+2026-12-11T19:39:47-05:00 VI: VE to generation 69: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:47-05:00 VI: VE to generation 69: rc=0; 2026-12-12T01:10:00-05:00 MAX_GEN 69 reached
+2026-12-11T19:39:47-05:00 VI: VE validity through generation 69: VE gen 69: ok (updates 331, window [68, 69] rows 169225, drawn 169225, value-head ratio 0.25000000012, average ema points 331 total 657 from carried_state; games 3840, rows 89802, full-ply share 0.2485)
+2026-12-11T19:39:47-05:00 VI: VW to generation 69: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:47-05:00 VI: VW to generation 69: rc=0; 2026-12-12T01:20:00-05:00 MAX_GEN 69 reached
+2026-12-11T19:39:47-05:00 VI: VW validity through generation 69: VW gen 69: ok (updates 329, window [66, 67, 68, 69] rows 335767, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88199, full-ply share 0.2504)
+2026-12-11T19:39:47-05:00 VI: collect rate (reported only): VA69: 13.26 M simulations in 398 s = 33.3 k/s;VE69: 13.33 M simulations in 392 s = 34.0 k/s;VW69: 13.04 M simulations in 385 s = 33.9 k/s;
+2026-12-11T19:39:47-05:00 VI: VA to generation 70: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:47-05:00 VI: VA to generation 70: rc=0; 2026-12-12T01:30:00-05:00 MAX_GEN 70 reached
+2026-12-11T19:39:48-05:00 VI: VA validity through generation 70: VA gen 70: ok (updates 328, window [69, 70] rows 167468, drawn 167468, value-head ratio 0.25000000012, average tail points 328; games 3840, rows 86358, full-ply share 0.2450)
+2026-12-11T19:39:48-05:00 VI: VE to generation 70: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:48-05:00 VI: VE to generation 70: rc=0; 2026-12-12T01:40:00-05:00 MAX_GEN 70 reached
+2026-12-11T19:39:48-05:00 VI: VE validity through generation 70: VE gen 70: ok (updates 329, window [69, 70] rows 168279, drawn 168279, value-head ratio 0.25000000012, average ema points 329 total 986 from carried_state; games 3840, rows 86736, full-ply share 0.2454)
+2026-12-11T19:39:48-05:00 VI: VW to generation 70: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:48-05:00 VI: VW to generation 70: rc=0; 2026-12-12T01:50:00-05:00 MAX_GEN 70 reached
+2026-12-11T19:39:48-05:00 VI: VW validity through generation 70: VW gen 70: ok (updates 329, window [67, 68, 69, 70] rows 334159, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 87531, full-ply share 0.2487)
+2026-12-11T19:39:48-05:00 VI: collect rate (reported only): VA70: 12.89 M simulations in 380 s = 33.9 k/s;VE70: 12.94 M simulations in 392 s = 33.0 k/s;VW70: 12.98 M simulations in 364 s = 35.7 k/s;
+2026-12-11T19:39:48-05:00 VI: VA to generation 71: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:48-05:00 VI: VA to generation 71: rc=0; 2026-12-12T02:00:00-05:00 MAX_GEN 71 reached
+2026-12-11T19:39:48-05:00 VI: VA validity through generation 71: VA gen 71: ok (updates 327, window [70, 71] rows 167194, drawn 167194, value-head ratio 0.25000000012, average tail points 327; games 3840, rows 88921, full-ply share 0.2519)
+2026-12-11T19:39:48-05:00 VI: VE to generation 71: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:49-05:00 VI: VE to generation 71: rc=0; 2026-12-12T02:10:00-05:00 MAX_GEN 71 reached
+2026-12-11T19:39:49-05:00 VI: VE validity through generation 71: VE gen 71: ok (updates 328, window [70, 71] rows 167753, drawn 167753, value-head ratio 0.25000000012, average ema points 328 total 1314 from carried_state; games 3840, rows 88875, full-ply share 0.2517)
+2026-12-11T19:39:49-05:00 VI: VW to generation 71: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:49-05:00 VI: VW to generation 71: rc=0; 2026-12-12T02:20:00-05:00 MAX_GEN 71 reached
+2026-12-11T19:39:49-05:00 VI: VW validity through generation 71: VW gen 71: ok (updates 329, window [68, 69, 70, 71] rows 334059, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 87410, full-ply share 0.2460)
+2026-12-11T19:39:49-05:00 VI: collect rate (reported only): VA71: 13.12 M simulations in 352 s = 37.2 k/s;VE71: 13.12 M simulations in 410 s = 32.0 k/s;VW71: 13.03 M simulations in 402 s = 32.4 k/s;
+2026-12-11T19:39:49-05:00 VI: VA to generation 72: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:49-05:00 VI: VA to generation 72: rc=0; 2026-12-12T02:30:00-05:00 MAX_GEN 72 reached
+2026-12-11T19:39:49-05:00 VI: VA validity through generation 72: VA gen 72: ok (updates 337, window [71, 72] rows 172355, drawn 172355, value-head ratio 0.25000000012, average tail points 337; games 3840, rows 91336, full-ply share 0.2519)
+2026-12-11T19:39:49-05:00 VI: VE to generation 72: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:49-05:00 VI: VE to generation 72: rc=0; 2026-12-12T02:40:00-05:00 MAX_GEN 72 reached
+2026-12-11T19:39:50-05:00 VI: VE validity through generation 72: VE gen 72: ok (updates 331, window [71, 72] rows 169470, drawn 169470, value-head ratio 0.25000000012, average ema points 331 total 1645 from carried_state; games 3840, rows 89223, full-ply share 0.2503)
+2026-12-11T19:39:50-05:00 VI: VW to generation 72: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:50-05:00 VI: VW to generation 72: rc=0; 2026-12-12T02:50:00-05:00 MAX_GEN 72 reached
+2026-12-11T19:39:50-05:00 VI: VW validity through generation 72: VW gen 72: ok (updates 329, window [69, 70, 71, 72] rows 331127, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 85306, full-ply share 0.2501)
+2026-12-11T19:39:50-05:00 VI: collect rate (reported only): VA72: 13.47 M simulations in 410 s = 32.9 k/s;VE72: 13.20 M simulations in 381 s = 34.7 k/s;VW72: 12.62 M simulations in 398 s = 31.7 k/s;
+2026-12-11T19:39:50-05:00 VI: VA to generation 73: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:50-05:00 VI: VA to generation 73: rc=0; 2026-12-12T03:00:00-05:00 MAX_GEN 73 reached
+2026-12-11T19:39:50-05:00 VI: VA validity through generation 73: VA gen 73: ok (updates 333, window [72, 73] rows 170120, drawn 170120, value-head ratio 0.25000000012, average tail points 333; games 3840, rows 87339, full-ply share 0.2446)
+2026-12-11T19:39:50-05:00 VI: VE to generation 73: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:50-05:00 VI: VE to generation 73: rc=0; 2026-12-12T03:10:00-05:00 MAX_GEN 73 reached
+2026-12-11T19:39:50-05:00 VI: VE validity through generation 73: VE gen 73: ok (updates 326, window [72, 73] rows 166486, drawn 166486, value-head ratio 0.25000000012, average ema points 326 total 1971 from carried_state; games 3840, rows 86146, full-ply share 0.2489)
+2026-12-11T19:39:51-05:00 VI: VW to generation 73: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:51-05:00 VI: VW to generation 73: rc=0; 2026-12-12T03:20:00-05:00 MAX_GEN 73 reached
+2026-12-11T19:39:51-05:00 VI: VW validity through generation 73: VW gen 73: ok (updates 329, window [70, 71, 72, 73] rows 331460, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88656, full-ply share 0.2485)
+2026-12-11T19:39:51-05:00 VI: collect rate (reported only): VA73: 13.05 M simulations in 383 s = 34.1 k/s;VE73: 12.77 M simulations in 360 s = 35.5 k/s;VW73: 13.16 M simulations in 403 s = 32.6 k/s;
+2026-12-11T19:39:51-05:00 VI: VA to generation 74: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:51-05:00 VI: VA to generation 74: rc=0; 2026-12-12T03:30:00-05:00 MAX_GEN 74 reached
+2026-12-11T19:39:51-05:00 VI: VA validity through generation 74: VA gen 74: ok (updates 330, window [73, 74] rows 168581, drawn 168581, value-head ratio 0.25000000012, average tail points 330; games 3840, rows 89308, full-ply share 0.2470)
+2026-12-11T19:39:51-05:00 VI: VE to generation 74: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:51-05:00 VI: VE to generation 74: rc=0; 2026-12-12T03:40:00-05:00 MAX_GEN 74 reached
+2026-12-11T19:39:51-05:00 VI: VE validity through generation 74: VE gen 74: ok (updates 322, window [73, 74] rows 164457, drawn 164457, value-head ratio 0.25000000012, average ema points 322 total 2293 from carried_state; games 3840, rows 86920, full-ply share 0.2486)
+2026-12-11T19:39:51-05:00 VI: VW to generation 74: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:51-05:00 VI: VW to generation 74: rc=0; 2026-12-12T03:50:00-05:00 MAX_GEN 74 reached
+2026-12-11T19:39:52-05:00 VI: VW validity through generation 74: VW gen 74: ok (updates 329, window [71, 72, 73, 74] rows 331708, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88379, full-ply share 0.2486)
+2026-12-11T19:39:52-05:00 VI: collect rate (reported only): VA74: 13.29 M simulations in 351 s = 37.9 k/s;VE74: 12.89 M simulations in 371 s = 34.8 k/s;VW74: 13.11 M simulations in 412 s = 31.8 k/s;
+2026-12-11T19:39:52-05:00 VI: VA to generation 75: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:52-05:00 VI: VA to generation 75: rc=0; 2026-12-12T04:00:00-05:00 MAX_GEN 75 reached
+2026-12-11T19:39:52-05:00 VI: VA validity through generation 75: VA gen 75: ok (updates 331, window [74, 75] rows 169403, drawn 169403, value-head ratio 0.25000000012, average tail points 331; games 3840, rows 88252, full-ply share 0.2516)
+2026-12-11T19:39:52-05:00 VI: VE to generation 75: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:52-05:00 VI: VE to generation 75: rc=0; 2026-12-12T04:10:00-05:00 MAX_GEN 75 reached
+2026-12-11T19:39:52-05:00 VI: VE validity through generation 75: VE gen 75: ok (updates 324, window [74, 75] rows 165881, drawn 165881, value-head ratio 0.25000000012, average ema points 324 total 2617 from carried_state; games 3840, rows 87954, full-ply share 0.2441)
+2026-12-11T19:39:52-05:00 VI: VW to generation 75: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:52-05:00 VI: VW to generation 75: rc=0; 2026-12-12T04:20:00-05:00 MAX_GEN 75 reached
+2026-12-11T19:39:52-05:00 VI: VW validity through generation 75: VW gen 75: ok (updates 329, window [72, 73, 74, 75] rows 333248, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88735, full-ply share 0.2494)
+2026-12-11T19:39:53-05:00 VI: collect rate (reported only): VA75: 13.02 M simulations in 418 s = 31.2 k/s;VE75: 13.15 M simulations in 401 s = 32.8 k/s;VW75: 13.15 M simulations in 406 s = 32.4 k/s;
+2026-12-11T19:39:53-05:00 VI: VA to generation 76: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:53-05:00 VI: VA to generation 76: rc=0; 2026-12-12T04:30:00-05:00 MAX_GEN 76 reached
+2026-12-11T19:39:53-05:00 VI: VA validity through generation 76: VA gen 76: ok (updates 326, window [75, 76] rows 166801, drawn 166801, value-head ratio 0.25000000012, average tail points 326; games 3840, rows 87157, full-ply share 0.2520)
+2026-12-11T19:39:53-05:00 VI: VE to generation 76: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:53-05:00 VI: VE to generation 76: rc=0; 2026-12-12T04:40:00-05:00 MAX_GEN 76 reached
+2026-12-11T19:39:53-05:00 VI: VE validity through generation 76: VE gen 76: ok (updates 323, window [75, 76] rows 165297, drawn 165297, value-head ratio 0.25000000012, average ema points 323 total 2940 from carried_state; games 3840, rows 86202, full-ply share 0.2454)
+2026-12-11T19:39:53-05:00 VI: VW to generation 76: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:53-05:00 VI: VW to generation 76: rc=0; 2026-12-12T04:50:00-05:00 MAX_GEN 76 reached
+2026-12-11T19:39:53-05:00 VI: VW validity through generation 76: VW gen 76: ok (updates 329, window [73, 74, 75, 76] rows 333839, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 85848, full-ply share 0.2506)
+2026-12-11T19:39:54-05:00 VI: collect rate (reported only): VA76: 12.86 M simulations in 398 s = 32.3 k/s;VE76: 12.86 M simulations in 402 s = 32.0 k/s;VW76: 12.69 M simulations in 380 s = 33.4 k/s;
+2026-12-11T19:39:54-05:00 VI: VA to generation 77: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:54-05:00 VI: VA to generation 77: rc=0; 2026-12-12T05:00:00-05:00 MAX_GEN 77 reached
+2026-12-11T19:39:54-05:00 VI: VA validity through generation 77: VA gen 77: ok (updates 329, window [76, 77] rows 168187, drawn 168187, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 88899, full-ply share 0.2503)
+2026-12-11T19:39:54-05:00 VI: VE to generation 77: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:54-05:00 VI: VE to generation 77: rc=0; 2026-12-12T05:10:00-05:00 MAX_GEN 77 reached
+2026-12-11T19:39:54-05:00 VI: VE validity through generation 77: VE gen 77: ok (updates 324, window [76, 77] rows 165384, drawn 165384, value-head ratio 0.25000000012, average ema points 324 total 3264 from carried_state; games 3840, rows 87880, full-ply share 0.2493)
+2026-12-11T19:39:54-05:00 VI: VW to generation 77: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:54-05:00 VI: VW to generation 77: rc=0; 2026-12-12T05:20:00-05:00 MAX_GEN 77 reached
+2026-12-11T19:39:54-05:00 VI: VW validity through generation 77: VW gen 77: ok (updates 329, window [74, 75, 76, 77] rows 332370, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 86767, full-ply share 0.2443)
+2026-12-11T19:39:54-05:00 VI: collect rate (reported only): VA77: 13.15 M simulations in 354 s = 37.2 k/s;VE77: 13.02 M simulations in 351 s = 37.1 k/s;VW77: 12.97 M simulations in 395 s = 32.9 k/s;
+2026-12-11T19:39:55-05:00 VI: VA to generation 78: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:55-05:00 VI: VA to generation 78: rc=0; 2026-12-12T05:30:00-05:00 MAX_GEN 78 reached
+2026-12-11T19:39:55-05:00 VI: VA validity through generation 78: VA gen 78: ok (updates 332, window [77, 78] rows 169822, drawn 169822, value-head ratio 0.25000000012, average tail points 332; games 3840, rows 89295, full-ply share 0.2488)
+2026-12-11T19:39:55-05:00 VI: VE to generation 78: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:55-05:00 VI: VE to generation 78: rc=0; 2026-12-12T05:40:00-05:00 MAX_GEN 78 reached
+2026-12-11T19:39:55-05:00 VI: VE validity through generation 78: VE gen 78: ok (updates 330, window [77, 78] rows 168889, drawn 168889, value-head ratio 0.25000000012, average ema points 330 total 3594 from carried_state; games 3840, rows 88776, full-ply share 0.2479)
+2026-12-11T19:39:55-05:00 VI: VW to generation 78: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:55-05:00 VI: VW to generation 78: rc=0; 2026-12-12T05:50:00-05:00 MAX_GEN 78 reached
+2026-12-11T19:39:55-05:00 VI: VW validity through generation 78: VW gen 78: ok (updates 329, window [75, 76, 77, 78] rows 330516, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 86138, full-ply share 0.2471)
+2026-12-11T19:39:55-05:00 VI: collect rate (reported only): VA78: 13.24 M simulations in 388 s = 34.2 k/s;VE78: 13.19 M simulations in 418 s = 31.5 k/s;VW78: 12.81 M simulations in 379 s = 33.8 k/s;
+2026-12-11T19:39:55-05:00 VI: VA to generation 79: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:55-05:00 VI: VA to generation 79: rc=0; 2026-12-12T06:00:00-05:00 MAX_GEN 79 reached
+2026-12-11T19:39:56-05:00 VI: VA validity through generation 79: VA gen 79: ok (updates 334, window [78, 79] rows 170771, drawn 170771, value-head ratio 0.25000000012, average tail points 334; games 3840, rows 90597, full-ply share 0.2452)
+2026-12-11T19:39:56-05:00 VI: VE to generation 79: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:56-05:00 VI: VE to generation 79: rc=0; 2026-12-12T06:10:00-05:00 MAX_GEN 79 reached
+2026-12-11T19:39:56-05:00 VI: VE validity through generation 79: VE gen 79: ok (updates 327, window [78, 79] rows 167238, drawn 167238, value-head ratio 0.25000000012, average ema points 327 total 3921 from carried_state; games 3840, rows 86250, full-ply share 0.2473)
+2026-12-11T19:39:56-05:00 VI: VW to generation 79: start (disk 100 GiB free, memory 80 GiB available)
+2026-12-11T19:39:56-05:00 VI: VW to generation 79: rc=0; 2026-12-12T06:20:00-05:00 MAX_GEN 79 reached
+2026-12-11T19:39:56-05:00 VI: VW validity through generation 79: VW gen 79: ok (updates 329, window [76, 77, 78, 79] rows 328588, drawn 168448, value-head ratio 0.25000000012, average tail points 329; games 3840, rows 86723, full-ply share 0.2445)
+2026-12-11T19:39:56-05:00 VI: collect rate (reported only): VA79: 13.52 M simulations in 385 s = 35.2 k/s;VE79: 12.83 M simulations in 406 s = 31.6 k/s;VW79: 12.96 M simulations in 405 s = 32.0 k/s;
+2026-12-11T19:40:00-05:00 VI: before the rung choice: 44 sealed cells re-checked and valid (this run's and the reused ones; none replayed)
+2026-12-11T19:40:00-05:00 VI: rung: 100 sims: pilot on e1750 (pairs [1600, 1800)) VA79 0.598, VE79 0.630, VW79 0.569; max 0.630 <= 0.68 -> e1750; 256 sims: pilot on e2050 (pairs [1600, 1800)) VA79 0.762, VE79 0.734, VW79 0.736; max 0.762 > 0.68 -> e2200 (sealed in rungs.json)
+2026-12-11T19:40:18-05:00 VI: before the rule: 164 sealed cells re-checked and valid (this run's and the reused ones; none replayed)
+2026-12-11T19:40:18-05:00 VI: rung: 100 sims: pilot on e1750 (pairs [1600, 1800)) VA79 0.598, VE79 0.630, VW79 0.569; max 0.630 <= 0.68 -> e1750; 256 sims: pilot on e2050 (pairs [1600, 1800)) VA79 0.762, VE79 0.734, VW79 0.736; max 0.762 > 0.68 -> e2200 (agrees with the sealed rungs.json)
+2026-12-11T19:40:18-05:00 VI: deciding: VE - VA (generations 76-79 pooled):
+2026-12-11T19:40:18-05:00 VI: deciding:   100 sims vs e1750: VE 76-79 0.621 over 1600 pairs, VA 76-79 0.610 over 1600 pairs
+2026-12-11T19:40:18-05:00 VI: deciding:     VE - VA: +8.2 [-8.4, +24.7] (SE 8.4); per generation 76: +15.7, 77: +39.4, 78: -18.2, 79: -4.2; between-generation SD 25.0 (SD / 2 = 12.5 against the pooled SE 8.4); heterogeneity across the 4 generation blocks: Cochran Q 6.85 on 3 df, p 0.077
+2026-12-11T19:40:18-05:00 VI: deciding:   256 sims vs e2200: VE 76-79 0.617 over 1600 pairs, VA 76-79 0.574 over 1600 pairs
+2026-12-11T19:40:18-05:00 VI: deciding:     VE - VA: +30.8 [+14.3, +47.4] (SE 8.4); per generation 76: +47.4, 77: +17.5, 78: +50.8, 79: +7.6; between-generation SD 21.6 (SD / 2 = 10.8 against the pooled SE 8.4); heterogeneity across the 4 generation blocks: Cochran Q 4.95 on 3 df, p 0.175
+2026-12-11T19:40:18-05:00 VI: deciding:   mean of the two depths: +19.5 [+7.6, +31.4] (SE 6.1)
+2026-12-11T19:40:18-05:00 VI: deciding:   arm VE word: ADOPT
+2026-12-11T19:40:18-05:00 VI: deciding: VW - VA (generations 76-79 pooled):
+2026-12-11T19:40:18-05:00 VI: deciding:   100 sims vs e1750: VW 76-79 0.579 over 1600 pairs, VA 76-79 0.610 over 1600 pairs
+2026-12-11T19:40:18-05:00 VI: deciding:     VW - VA: -22.2 [-38.6, -5.8] (SE 8.4); per generation 76: -37.1, 77: +9.4, 78: -34.3, 79: -26.8; between-generation SD 21.5 (SD / 2 = 10.8 against the pooled SE 8.4); heterogeneity across the 4 generation blocks: Cochran Q 4.86 on 3 df, p 0.182
+2026-12-11T19:40:18-05:00 VI: deciding:   256 sims vs e2200: VW 76-79 0.578 over 1600 pairs, VA 76-79 0.574 over 1600 pairs
+2026-12-11T19:40:18-05:00 VI: deciding:     VW - VA: +2.2 [-14.1, +18.5] (SE 8.3); per generation 76: +16.8, 77: +2.2, 78: +0.0, 79: -10.2; between-generation SD 11.1 (SD / 2 = 5.6 against the pooled SE 8.3); heterogeneity across the 4 generation blocks: Cochran Q 1.47 on 3 df, p 0.689
+2026-12-11T19:40:18-05:00 VI: deciding:   mean of the two depths: -10.0 [-21.6, +1.6] (SE 5.9)
+2026-12-11T19:40:18-05:00 VI: deciding:   arm VW word: HARM
+2026-12-11T19:40:18-05:00 VI: deciding: main line VA(76-79 pooled) - VA67:
+2026-12-11T19:40:18-05:00 VI: deciding:   100 sims vs e1750: VA 76-79 0.610 over 1600 pairs, VA67 0.578 over 1600 pairs
+2026-12-11T19:40:18-05:00 VI: deciding:     VA - VA67: +22.8 [+6.2, +39.4] (SE 8.5); per generation 76: +20.7, 77: +4.5, 78: +25.9, 79: +40.2; between-generation SD 14.8 (SD / 2 = 7.4 against the pooled SE 8.5); heterogeneity across the 4 generation blocks: Cochran Q 2.24 on 3 df, p 0.524
+2026-12-11T19:40:18-05:00 VI: deciding:   256 sims vs e2200: VA 76-79 0.574 over 1600 pairs, VA67 0.542 over 1600 pairs
+2026-12-11T19:40:18-05:00 VI: deciding:     VA - VA67: +23.1 [+7.1, +39.2] (SE 8.2); per generation 76: +4.4, 77: +46.5, 78: +28.9, 79: +12.8; between-generation SD 18.6 (SD / 2 = 9.3 against the pooled SE 8.2); heterogeneity across the 4 generation blocks: Cochran Q 3.87 on 3 df, p 0.276
+2026-12-11T19:40:18-05:00 VI: deciding:   main-line word: CONTINUED IMPROVEMENT
+2026-12-11T19:40:18-05:00 VI: deciding:   consequence (registered): the main line continues from VE79 with VE's setting
+2026-12-11T19:40:18-05:00 VI: deciding:   VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
+2026-12-11T19:40:19-05:00 VI: REPORTED ONLY (decides nothing):
+2026-12-11T19:40:19-05:00 VI:   VE - VA @ 100 vs e1750, rows 0-799 (200 pairs per block): +2.0 [-21.4, +25.5] (SE 12.0)
+2026-12-11T19:40:19-05:00 VI:   VE - VA @ 100 vs e1750, rows 800-1599 (200 pairs per block): +14.4 [-9.0, +37.8] (SE 11.9)
+2026-12-11T19:40:19-05:00 VI:   VE - VA @ 256 vs e2200, rows 0-799 (200 pairs per block): +36.9 [+13.9, +60.0] (SE 11.8)
+2026-12-11T19:40:19-05:00 VI:   VE - VA @ 256 vs e2200, rows 800-1599 (200 pairs per block): +25.0 [+1.1, +48.8] (SE 12.2)
+2026-12-11T19:40:19-05:00 VI:   VW - VA @ 100 vs e1750, rows 0-799 (200 pairs per block): -32.2 [-55.3, -9.2] (SE 11.8)
+2026-12-11T19:40:19-05:00 VI:   VW - VA @ 100 vs e1750, rows 800-1599 (200 pairs per block): -12.3 [-35.8, +11.2] (SE 12.0)
+2026-12-11T19:40:19-05:00 VI:   VW - VA @ 256 vs e2200, rows 0-799 (200 pairs per block): +9.9 [-13.0, +32.8] (SE 11.7)
+2026-12-11T19:40:19-05:00 VI:   VW - VA @ 256 vs e2200, rows 800-1599 (200 pairs per block): -5.4 [-28.8, +18.0] (SE 11.9)
+2026-12-11T19:40:19-05:00 VI:   VE - VW @ 100 vs e1750, rows 0-799 (200 pairs per block): +34.3 [+10.9, +57.7] (SE 11.9)
+2026-12-11T19:40:19-05:00 VI:   VE - VW @ 100 vs e1750, rows 800-1599 (200 pairs per block): +26.7 [+3.8, +49.6] (SE 11.7)
+2026-12-11T19:40:19-05:00 VI:   VE - VW @ 256 vs e2200, rows 0-799 (200 pairs per block): +27.0 [+3.7, +50.4] (SE 11.9)
+2026-12-11T19:40:19-05:00 VI:   VE - VW @ 256 vs e2200, rows 800-1599 (200 pairs per block): +30.3 [+6.8, +53.9] (SE 12.0)
+2026-12-11T19:40:19-05:00 VI:   VA - VA67 @ 100 vs e1750, rows 0-799 (200 pairs per block): +27.9 [+5.0, +50.9] (SE 11.7)
+2026-12-11T19:40:19-05:00 VI:   VA - VA67 @ 100 vs e1750, rows 800-1599 (200 pairs per block): +17.7 [-6.3, +41.8] (SE 12.3)
+2026-12-11T19:40:19-05:00 VI:   VA - VA67 @ 256 vs e2200, rows 0-799 (200 pairs per block): +24.6 [+2.4, +46.9] (SE 11.4)
+2026-12-11T19:40:19-05:00 VI:   VA - VA67 @ 256 vs e2200, rows 800-1599 (200 pairs per block): +21.7 [-1.6, +45.0] (SE 11.9)
+2026-12-11T19:40:19-05:00 VI:   VE - VW @ 100 (both halves, reported only): +30.4 [+14.0, +46.7] (SE 8.3)
+2026-12-11T19:40:19-05:00 VI:   VE - VW @ 256 (both halves, reported only): +28.6 [+12.1, +45.2] (SE 8.4)
+2026-12-11T19:40:19-05:00 VI:   VA 68-79 per generation: collect + train 8.47 min, start -> done 8.47 min (no loop matches; the gate wait before 'start' is in neither span, for either period)
+2026-12-11T19:40:19-05:00 VI:   VA 51-67 per generation (17 read): collect + train 8.34 min, start -> done 17.94 min (with loop matches)
+2026-12-11T19:40:19-05:00 VI:   100 sims: new +22.8 Elo / 1.48 GPU-h = +15.4 Elo / GPU-h (vs e1750); old VA67 - VA50 +36.2 Elo / 5.08 GPU-h = +7.1 Elo / GPU-h (vs e1750, pairs [0, 800)); different rungs, generation spans and nights: reported only
+2026-12-11T19:40:19-05:00 VI:   256 sims: new +23.1 Elo / 1.48 GPU-h = +15.6 Elo / GPU-h (vs e2200); old VA67 - VA50 +81.8 Elo / 5.08 GPU-h = +16.1 Elo / GPU-h (vs e2050, pairs [0, 800)); different rungs, generation spans and nights: reported only
+2026-12-11T19:40:19-05:00 VI:   wall from the first to the last VI line: 0.01 h (every launch, retry and gate wait included); generation launches (successful) 0.00 h; cells 0.00 h (each start -> done)
+2026-12-11T19:40:19-05:00 VI:   collect rate (simulations / s; band [28 k, 40 k], reported only):
+2026-12-11T19:40:19-05:00 VI:   VA68: 13.50 M simulations in 385 s = 35.0 k/s
+2026-12-11T19:40:19-05:00 VI:   VA69: 13.26 M simulations in 398 s = 33.3 k/s
+2026-12-11T19:40:19-05:00 VI:   VA70: 12.89 M simulations in 380 s = 33.9 k/s
+2026-12-11T19:40:19-05:00 VI:   VA71: 13.12 M simulations in 352 s = 37.2 k/s
+2026-12-11T19:40:19-05:00 VI:   VA72: 13.47 M simulations in 410 s = 32.9 k/s
+2026-12-11T19:40:19-05:00 VI:   VA73: 13.05 M simulations in 383 s = 34.1 k/s
+2026-12-11T19:40:19-05:00 VI:   VA74: 13.29 M simulations in 351 s = 37.9 k/s
+2026-12-11T19:40:19-05:00 VI:   VA75: 13.02 M simulations in 418 s = 31.2 k/s
+2026-12-11T19:40:19-05:00 VI:   VA76: 12.86 M simulations in 398 s = 32.3 k/s
+2026-12-11T19:40:19-05:00 VI:   VA77: 13.15 M simulations in 354 s = 37.2 k/s
+2026-12-11T19:40:19-05:00 VI:   VA78: 13.24 M simulations in 388 s = 34.2 k/s
+2026-12-11T19:40:19-05:00 VI:   VA79: 13.52 M simulations in 385 s = 35.2 k/s
+2026-12-11T19:40:19-05:00 VI:   VE68: 13.11 M simulations in 418 s = 31.3 k/s
+2026-12-11T19:40:19-05:00 VI:   VE69: 13.33 M simulations in 392 s = 34.0 k/s
+2026-12-11T19:40:19-05:00 VI:   VE70: 12.94 M simulations in 392 s = 33.0 k/s
+2026-12-11T19:40:19-05:00 VI:   VE71: 13.12 M simulations in 410 s = 32.0 k/s
+2026-12-11T19:40:19-05:00 VI:   VE72: 13.20 M simulations in 381 s = 34.7 k/s
+2026-12-11T19:40:19-05:00 VI:   VE73: 12.77 M simulations in 360 s = 35.5 k/s
+2026-12-11T19:40:19-05:00 VI:   VE74: 12.89 M simulations in 371 s = 34.8 k/s
+2026-12-11T19:40:19-05:00 VI:   VE75: 13.15 M simulations in 401 s = 32.8 k/s
+2026-12-11T19:40:19-05:00 VI:   VE76: 12.86 M simulations in 402 s = 32.0 k/s
+2026-12-11T19:40:19-05:00 VI:   VE77: 13.02 M simulations in 351 s = 37.1 k/s
+2026-12-11T19:40:19-05:00 VI:   VE78: 13.19 M simulations in 418 s = 31.5 k/s
+2026-12-11T19:40:19-05:00 VI:   VE79: 12.83 M simulations in 406 s = 31.6 k/s
+2026-12-11T19:40:19-05:00 VI:   VW68: 13.05 M simulations in 381 s = 34.3 k/s
+2026-12-11T19:40:19-05:00 VI:   VW69: 13.04 M simulations in 385 s = 33.9 k/s
+2026-12-11T19:40:19-05:00 VI:   VW70: 12.98 M simulations in 364 s = 35.7 k/s
+2026-12-11T19:40:19-05:00 VI:   VW71: 13.03 M simulations in 402 s = 32.4 k/s
+2026-12-11T19:40:19-05:00 VI:   VW72: 12.62 M simulations in 398 s = 31.7 k/s
+2026-12-11T19:40:19-05:00 VI:   VW73: 13.16 M simulations in 403 s = 32.6 k/s
+2026-12-11T19:40:19-05:00 VI:   VW74: 13.11 M simulations in 412 s = 31.8 k/s
+2026-12-11T19:40:19-05:00 VI:   VW75: 13.15 M simulations in 406 s = 32.4 k/s
+2026-12-11T19:40:19-05:00 VI:   VW76: 12.69 M simulations in 380 s = 33.4 k/s
+2026-12-11T19:40:19-05:00 VI:   VW77: 12.97 M simulations in 395 s = 32.9 k/s
+2026-12-11T19:40:19-05:00 VI:   VW78: 12.81 M simulations in 379 s = 33.8 k/s
+2026-12-11T19:40:19-05:00 VI:   VW79: 12.96 M simulations in 405 s = 32.0 k/s
+2026-12-11T19:40:19-05:00 VI:   per generation (validity lines):
+2026-12-11T19:40:19-05:00 VI: finished: VI rule (mechanical): VE ADOPT; VW HARM; main line CONTINUED IMPROVEMENT; next main-line net VE79
