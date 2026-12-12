@@ -154,6 +154,20 @@ def test_a_later_applied_change_drops_the_pending_refusal(engine, out, monkeypat
     assert not [ln for ln in after if "NOT applied" in ln], after
 
 
+def _watch_wait(monkeypatch, done: threading.Event) -> threading.Event:
+    """Keep the lookup in flight until dispatch actually waits for it."""
+    waiting = threading.Event()
+    original = done.wait
+
+    def wait(timeout=None):
+        if timeout is not None and timeout > 0:
+            waiting.set()
+        return original(timeout)
+
+    monkeypatch.setattr(done, "wait", wait)
+    return waiting
+
+
 def test_a_probe_that_returns_within_the_bound_is_waited_for_then_the_tables_reload(
     engine, out, monkeypatch,
 ) -> None:
@@ -161,9 +175,13 @@ def test_a_probe_that_returns_within_the_bound_is_waited_for_then_the_tables_rel
     assert probe is not None
     lock = _WriteLock(probe)
     monkeypatch.setattr(tb_root, "load", lock.load)
-    threading.Timer(0.05, probe.set).start()
+    waiting = _watch_wait(monkeypatch, probe)
     t = _dispatch_in_thread(engine, "setoption name SyzygyPath value /tb/new")
-    t.join(3.0)
+    try:
+        assert waiting.wait(3.0), "setoption never waited for the probe"
+    finally:
+        probe.set()
+        t.join(3.0)
     assert not t.is_alive()
     assert len(lock.calls) == 1
     assert lock.calls[0][2], "the load started before the in-flight probe returned"
@@ -385,9 +403,11 @@ def test_a_screen_that_ends_within_the_bound_is_waited_for_then_the_tables_reloa
     other = tmp_path / "tables"
     shutil.copytree(FIXTURE, other)
     loads = _recording_load(monkeypatch, screen)
-    threading.Timer(0.1, release.set).start()
+    waiting = _watch_wait(monkeypatch, screen.done)
     try:
         t = _dispatch_in_thread(eng, f"setoption name SyzygyPath value {other}")
+        assert waiting.wait(3.0), "setoption never waited for the screen"
+        release.set()
         t.join(5.0)
         assert not t.is_alive()
         assert loads == [True], "the load started while the screen was mid look-up"
