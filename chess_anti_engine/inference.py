@@ -8,12 +8,12 @@ import os
 import queue
 import random
 import struct
+import sys
 import threading
 import time
 import zlib
 from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, fields as dataclass_fields, replace as dataclass_replace
-from multiprocessing import resource_tracker
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from types import ModuleType
@@ -331,22 +331,44 @@ def _bf16_bits_to_float32_np(x: np.ndarray) -> np.ndarray:
     return (np.ascontiguousarray(x).astype(np.uint32) << 16).view(np.float32)
 
 
-def _detach_attached_shm_from_resource_tracker(shm: SharedMemory) -> None:
-    """Prevent attach-only clients from unlinking broker-owned POSIX SHM.
+class _PosixSlotAttachment:
+    """Attach without registering on Python versions before track=False.
 
-    Python's resource tracker registers every SharedMemory handle, including
-    create=False attachments. If a worker exits after only attaching to a
-    broker-owned slot, the worker's resource tracker can incorrectly unlink
-    that shared-memory name and wedge the live broker. The creating broker
-    remains responsible for unlinking the slot.
+    Keep the original fd for the client's ownership lock. Only the broker
+    creates and unlinks segments, using ordinary tracked SharedMemory.
     """
-    name = str(getattr(shm, "_name", "") or getattr(shm, "name", "")).strip()
-    if not name:
-        return
-    try:
-        resource_tracker.unregister(name, "shared_memory")
-    except KeyError:
-        pass  # already unregistered (race between parent/child detach)
+
+    def __init__(self, name: str) -> None:
+        import mmap
+        import weakref
+
+        self.name = name
+        self._fd = _import_posixshmem().shm_open(_posix_shm_name(name), os.O_RDWR, mode=0o600)
+        self._close_fd = weakref.finalize(self, os.close, self._fd)
+        try:
+            self.size = os.fstat(self._fd).st_size
+            self._mapping = mmap.mmap(self._fd, self.size)
+            self.buf = memoryview(self._mapping)
+        except BaseException:
+            self._close_fd()
+            raise
+
+    def close(self) -> None:
+        try:
+            self.buf.release()
+            self._mapping.close()
+        finally:
+            self._close_fd()
+
+
+def _attach_slot(*, name: str) -> SharedMemory | _PosixSlotAttachment:
+    # The resource tracker stores a set, not a refcount. Registering then
+    # unregistering an attachment can drop a creator's shared tracker entry.
+    if tuple(sys.version_info[:2]) >= (3, 13):
+        # The repository also checks against Python 3.10's constructor.
+        options: dict[str, Any] = {"track": False}
+        return SharedMemory(name=name, create=False, **options)
+    return _PosixSlotAttachment(name)
 
 
 # CPython's message when SharedMemory(create=False) maps a zero-length segment.
@@ -2137,11 +2159,50 @@ def model_constant_source(model: torch.nn.Module) -> dict[str, torch.Tensor]:
     return src
 
 
+AOT_SHAPES_KEY = "DEEPFIN_CONSTANT_SHAPES_V1"
+
+
+def aot_constant_shapes(
+    models: Mapping[int, Any], fqns: Sequence[str], *, require_metadata: bool = False,
+) -> dict[str, tuple[int, ...]]:
+    """Read the shapes of the declared constants before binding any bucket.
+
+    The loader exposes constant names but no shapes. New packages include
+    the source shapes as AOTInductor metadata. Older packages can only be
+    checked against the first binding or another bucket's metadata.
+    """
+    shapes: dict[str, tuple[int, ...]] = {}
+    legacy = []
+    for bucket, model in models.items():
+        metadata = model.get_metadata() if hasattr(model, "get_metadata") else {}
+        if AOT_SHAPES_KEY not in metadata:
+            if require_metadata:
+                raise ValueError(f"AOT bucket {bucket} missing constant shape metadata")
+            legacy.append(bucket)
+            continue
+        recorded = json.loads(metadata[AOT_SHAPES_KEY])
+        if not isinstance(recorded, dict):
+            raise ValueError(f"AOT bucket {bucket} invalid constant shape metadata")
+        for fqn in fqns:
+            dims = recorded.get(fqn)
+            if not isinstance(dims, list) or any(type(d) is not int or d < 0 for d in dims):
+                raise ValueError(f"AOT bucket {bucket} missing or invalid shape for {fqn}")
+            if shapes.setdefault(fqn, tuple(dims)) != tuple(dims):
+                raise ValueError(f"AOT bucket {bucket} disagrees on the shape of {fqn}")
+    if legacy:
+        log.warning(
+            "AOT buckets %s lack compiled shapes. Rebuild for first-bind validation. "
+            "Checking rebinds for shape drift.", legacy,
+        )
+    return shapes
+
+
 def build_aot_constants(
     state_dict: Mapping[str, torch.Tensor],
     constant_fqns: Sequence[str],
     *,
     device: str,
+    expected_shapes: Mapping[str, tuple[int, ...]] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Build ``load_constants`` payload from a checkpoint state_dict.
 
@@ -2161,6 +2222,14 @@ def build_aot_constants(
         raise KeyError(
             f"checkpoint missing {len(missing)} AOT constant fqn(s): {preview}{more}"
         )
+
+    if expected_shapes:
+        for fqn in constant_fqns:
+            actual = tuple(state_dict[fqn].shape)
+            if actual != expected_shapes[fqn]:
+                raise ValueError(
+                    f"AOT shape mismatch for {fqn}: expected {expected_shapes[fqn]}, got {actual}"
+                )
 
     def _prep(t: torch.Tensor) -> torch.Tensor:
         t = t.to(device=device)
@@ -2311,6 +2380,7 @@ class AOTEvaluator:
         self._models = load_aot_packages(aot_dir, buckets=buckets)
         self._sorted_buckets = sorted(self._models.keys())
         self._constant_fqns = assert_uniform_constant_fqns(self._models)
+        self._constant_shapes = aot_constant_shapes(self._models, self._constant_fqns)
         # Missing packages cannot supply their requested capacity.
         self._max_batch = min(self._max_batch, self._sorted_buckets[-1])
         self._ownership = threading.RLock()
@@ -2364,7 +2434,7 @@ class AOTEvaluator:
             for receipt in tuple(self._pending):
                 receipt.synchronize()
             constants = build_aot_constants(
-                source, self._constant_fqns, device=self.device,
+                source, self._constant_fqns, device=self.device, expected_shapes=self._constant_shapes,
             )
             check_full = aot_check_full_update_enabled()
             for bucket, model in self._models.items():
@@ -2391,6 +2461,8 @@ class AOTEvaluator:
 
                     poison(self, constants, exc)
                     raise
+            if not self._constant_shapes:
+                self._constant_shapes = {k: tuple(v.shape) for k, v in constants.items()}
 
     def _pick_bucket(self, bsz: int) -> int:
         if not 0 <= bsz <= self._max_batch:
@@ -2858,7 +2930,7 @@ class _InferenceSlot:
     )
     _buf: memoryview
 
-    def __init__(self, shm: SharedMemory, layout: _SlotLayout, *, owns: bool = False):
+    def __init__(self, shm: SharedMemory | _PosixSlotAttachment, layout: _SlotLayout, *, owns: bool = False):
         self._shm = shm
         self._layout = layout
         self._owns = owns
@@ -2969,7 +3041,7 @@ class _InferenceSlot:
     def close(self) -> None:
         with contextlib.suppress(Exception):
             self._shm.close()
-        if self._owns:
+        if self._owns and not isinstance(self._shm, _PosixSlotAttachment):
             with contextlib.suppress(Exception):
                 self._shm.unlink()
 
@@ -3084,6 +3156,7 @@ class SlotBroker:
             with self._hang_watchdog.stage("aot_package_load"):
                 self._aot_models = load_aot_packages(aot_raw, buckets=aot_buckets)
                 self._aot_constant_fqns = assert_uniform_constant_fqns(self._aot_models)
+                self._aot_constant_shapes = aot_constant_shapes(self._aot_models, self._aot_constant_fqns)
             print(
                 f"[broker] AOT packages loaded n={len(self._aot_models)} "
                 f"elapsed_s={time.perf_counter() - t_aot:.2f} "
@@ -3252,6 +3325,7 @@ class SlotBroker:
                 model_constant_source(raw_model),
                 self._aot_constant_fqns,
                 device=self.device,
+                expected_shapes=self._aot_constant_shapes,
             )
             check_full = aot_check_full_update_enabled()
             for bucket, aot_model in self._aot_models.items():
@@ -3266,6 +3340,8 @@ class SlotBroker:
                         f"scripts/build_aot_packages.py) rather than serving "
                         f"stale build-time weights."
                     ) from exc
+            if not self._aot_constant_shapes:
+                self._aot_constant_shapes = {k: tuple(v.shape) for k, v in constants.items()}
 
         t_model = time.perf_counter()
         if self.compile_inference and self.device.startswith("cuda"):
@@ -4127,7 +4203,7 @@ class SlotInferenceClient:
     ) -> None:
         self._slot_name = str(slot_name)
         self._layout = _SlotLayout.compute(max_batch, int(input_planes))
-        self._shm: SharedMemory | None = None
+        self._shm: SharedMemory | _PosixSlotAttachment | None = None
         self._slot: _InferenceSlot | None = None
         self._request_timeout_s = max(0.001, float(request_timeout_s))
         self._lock = threading.Lock()
@@ -4175,7 +4251,7 @@ class SlotInferenceClient:
             with contextlib.suppress(Exception):
                 shm.close()
 
-    def _claim_ownership(self, shm: SharedMemory) -> bool:
+    def _claim_ownership(self, shm: SharedMemory | _PosixSlotAttachment) -> bool:
         """Take the exclusive slot lock on *shm*'s own descriptor; False if held.
 
         Locks the descriptor of the segment actually mapped, never a re-opened
@@ -4222,7 +4298,7 @@ class SlotInferenceClient:
         self._next_request_id = (rid + 1) & _REQUEST_ID_MASK
         return rid
 
-    def _validate_segment(self, shm: SharedMemory) -> tuple[str, bool]:
+    def _validate_segment(self, shm: SharedMemory | _PosixSlotAttachment) -> tuple[str, bool]:
         """Check the segment is this client's slot layout (audit I2).
 
         Returns ``("", False)`` when the segment is usable, else
@@ -4284,7 +4360,7 @@ class SlotInferenceClient:
             if slot is not None:
                 return slot
             try:
-                shm = SharedMemory(name=self._slot_name, create=False)
+                shm = _attach_slot(name=self._slot_name)
             except (FileNotFoundError, ValueError) as exc:
                 # POSIX publishes the name before the creator sizes the segment.
                 # Only a ValueError from a segment that is still zero-length is
@@ -4312,7 +4388,6 @@ class SlotInferenceClient:
                     ) from exc
                 time.sleep(0.01)
                 continue
-            _detach_attached_shm_from_resource_tracker(shm)
             reason, still_settling = self._validate_segment(shm)
             if reason:
                 with contextlib.suppress(Exception):
@@ -4543,14 +4618,17 @@ class SlotInferenceClient:
                 if state != _STATE_REQUEST:
                     retry = True
                     break
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     last_timeout = True
                     retry = True
                     break
                 spins += 1
                 if spins >= 1000:
-                    time.sleep(0.0001)
-                    spins = 0
+                    # Spin only once per submission. Poll briefly for a
+                    # typical forward, then back off if the broker stalls.
+                    wait_s = 0.00005 if spins < 1100 else 0.001
+                    time.sleep(min(wait_s, remaining))
 
             self._disconnect()
             if time.monotonic() >= deadline:

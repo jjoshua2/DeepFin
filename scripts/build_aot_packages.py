@@ -20,6 +20,7 @@ Example::
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 from pathlib import Path
@@ -32,10 +33,12 @@ import torch
 from chess_anti_engine.encoding import encode_positions_batch, input_plane_count
 from chess_anti_engine.encoding.model_inputs import model_encoding_kwargs
 from chess_anti_engine.inference import (
+    AOT_SHAPES_KEY,
     _COMPILED_BATCH_BUCKETS,
     _aoti_load_package,
     _policy_output_full,
     aot_check_full_update_enabled,
+    aot_constant_shapes,
     build_aot_constants,
     model_constant_source,
 )
@@ -507,10 +510,18 @@ def compile_bucket_package(
         f"  compiling bucket={bucket} planes={input_planes} -> {out_path} ...",
         flush=True,
     )
+    # Include non-persistent buffers. AOTInductor declares those as
+    # constants too, even though the checkpoint does not contain them.
+    source = model_constant_source(model)
+    configs = dict(inductor_configs)
+    configs["aot_inductor.metadata"] = {
+        **configs.get("aot_inductor.metadata", {}),
+        AOT_SHAPES_KEY: json.dumps({k: list(t.shape) for k, t in source.items()}),
+    }
     torch._inductor.aoti_compile_and_package(
         exported,
         package_path=str(tmp_path),
-        inductor_configs=dict(inductor_configs),
+        inductor_configs=configs,
     )
 
     # Fail loud before renaming if constants are not updatable.
@@ -518,6 +529,9 @@ def compile_bucket_package(
     fqns = assert_package_has_updatable_constants(
         compiled, state_dict, bucket=int(bucket),
     )
+    shapes = aot_constant_shapes({bucket: compiled}, fqns, require_metadata=True)
+    if any(shapes[k] != tuple(source[k].shape) for k in fqns):
+        raise ValueError(f"AOT bucket {bucket} did not preserve constant shapes")
     del compiled
     tmp_path.replace(out_path)
     print(
@@ -1361,7 +1375,10 @@ def verify_packages(
             # Match the runtime default and its explicit emergency override.
             # Verification must not silently disable the coverage check.
             pkg.load_constants(
-                build_aot_constants(weight_source, fqns, device=device),
+                build_aot_constants(
+                    weight_source, fqns, device=device,
+                    expected_shapes=aot_constant_shapes({b: pkg}, fqns),
+                ),
                 check_full_update=aot_check_full_update_enabled(),
             )
             all_ok = True
