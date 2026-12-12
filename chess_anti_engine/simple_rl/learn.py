@@ -93,6 +93,25 @@ SPLIT_KNOBS = ("matrix_lr_multiplier", "matrix_weight_decay", "aux_weight_decay"
 _CHECKPOINT_CLIP_FIELD = "grad_clip_mode"
 
 
+def _sl_rows_per_batch(batch_size: int, sl_frac: float) -> int:
+    """The full-batch mix shared by preflight and both samplers."""
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be positive, got {batch_size}")
+    if not 0.0 <= sl_frac < 1.0:
+        raise ValueError(f"sl_mix_frac must be in [0, 1), got {sl_frac}")
+    n_sl = round(sl_frac * batch_size)
+    if sl_frac > 0 and not 0 < n_sl < batch_size:
+        raise ValueError(f"sl_mix_frac {sl_frac} rounds to {n_sl} SL rows in a batch of {batch_size}; "
+                         "a mixed batch needs both self-play and SL rows")
+    return n_sl
+
+
+def _loss_weight(name: str, value: float) -> float:
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be finite and nonnegative, got {value}")
+    return value
+
+
 @dataclass(frozen=True)
 class TrainSettings:
     # Presentation schedule (default): every trainable row is presented
@@ -272,12 +291,31 @@ class TrainSettings:
         return int(self.batch_size) * int(self.accum_steps)
 
     def search_wdl_frac(self) -> float:
-        total = float(self.value_outcome_weight) + float(self.value_search_weight)
-        if total <= 0:
-            raise ValueError("value_outcome_weight + value_search_weight must be > 0")
-        return float(self.value_search_weight) / total
+        outcome = _loss_weight("value_outcome_weight", float(self.value_outcome_weight))
+        search = _loss_weight("value_search_weight", float(self.value_search_weight))
+        total = outcome + search
+        if not math.isfinite(total) or total <= 0:
+            raise ValueError("value_outcome_weight + value_search_weight must be finite and > 0")
+        return search / total
+
+    def validate_loss_weights(self) -> None:
+        # A negative head weight reverses the gradient. A negative KL weight
+        # can either disable the anchor or reverse one term of a joint anchor.
+        for name in ("w_policy", "w_wdl", "kl_policy", "kl_wdl"):
+            _loss_weight(name, float(getattr(self, name)))
+        self.search_wdl_frac()
 
     def validate(self) -> None:
+        self.validate_loss_weights()
+        if not 0.0 <= self.holdout_frac < 1.0:
+            raise ValueError(f"holdout_frac must be in [0, 1), got {self.holdout_frac}")
+        if not 0.0 <= self.mirror_prob <= 1.0:
+            raise ValueError(f"mirror_prob must be in [0, 1], got {self.mirror_prob}")
+        _sl_rows_per_batch(self.batch_size, self.sl_mix_frac)
+        if self.sl_mix_frac > 0 and not self.sl_mix_dir:
+            raise ValueError("--sl-mix-frac > 0 needs --sl-mix-dir")
+        if self.sl_mix_frac > 0 and self.sl_mix_max_rows < 1:
+            raise ValueError("sl_mix_max_rows must be positive with an SL mix")
         if self.presentations not in (1, 2):
             raise ValueError(f"presentations must be 1 or 2 (the cap is 2), got {self.presentations}")
         if not self.sample_with_replacement and (
@@ -437,8 +475,7 @@ class TrainSettings:
 
     def own_rows_per_batch(self) -> int:
         """Self-play rows in a full exact-once batch (the rest is the SL share)."""
-        n_sl = round(float(self.sl_mix_frac) * int(self.batch_size)) if self.sl_mix_frac > 0 else 0
-        return int(self.batch_size) - n_sl
+        return self.batch_size - _sl_rows_per_batch(self.batch_size, self.sl_mix_frac)
 
     def uses_survivor_value(self) -> bool:
         return (float(self.w_wdl) > 0 and self.search_wdl_frac() > 0
@@ -612,6 +649,29 @@ def refuse_capped_collects(capped: dict[int, dict[str, Any]], settings: TrainSet
             "--allow-capped-collect-rows to train on them anyway (recorded as trained_on_capped_rows)")
 
 
+def verify_window_shards(run_dir: Path, generation: int, settings: TrainSettings) -> None:
+    """Verify the actual row stores and game-id sidecars that this phase will read."""
+    from chess_anti_engine.simple_rl.common import COLLECT_REFERENCE, sha256_tree
+    from chess_anti_engine.simple_rl.lineage import verify_stage
+
+    for g in phase_generations(generation, settings):
+        collect = Path(run_dir) / f"gen_{g:04d}" / "collect"
+        manifest = read_manifest(collect)
+        if manifest is None:
+            raise ValueError(f"generation {g} collect is not sealed; refusing to train on its rows")
+        if manifest.get(COLLECT_REFERENCE):
+            verify_stage(run_dir, g, "collect")  # individual source files and membership
+            continue
+        # Pre-seal row stores may have only a completion marker. Never let
+        # a missing digest in an actual stage manifest bypass verification.
+        if "outputs" not in manifest and "stage" not in manifest:
+            continue
+        shards = collect / "shards"
+        expected = manifest.get("outputs", {}).get("shards", {}).get("sha256")
+        if not expected or not shards.is_dir() or sha256_tree(shards) != expected:
+            raise ValueError(f"{shards} does not match the sealed collect; restore the shards or redo the collect")
+
+
 def load_window(run_dir: Path, generation: int, settings: TrainSettings) -> tuple[
         dict[str, np.ndarray], dict[str, np.ndarray], list[int], np.ndarray]:
     """(train rows, held-out rows of the newest generation, gens, row ids).
@@ -619,17 +679,12 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings) -> tupl
     Row ids are ``(generation, row index within that generation's collect
     rows in load order)``, the key of the presentation ledger.
     """
+    verify_window_shards(run_dir, generation, settings)
     gens = phase_generations(generation, settings)
     train_group: list[tuple[Path, np.ndarray | None]] = []
     holdout_group: list[tuple[Path, np.ndarray | None]] = []
     ids: list[np.ndarray] = []
     for g in gens:
-        if not (Path(run_dir) / f"gen_{g:04d}" / "collect" / "manifest.json").is_file():
-            raise ValueError(f"generation {g} collect is not sealed; refusing to train on its rows")
-        if resolve_collect_dir(Path(run_dir) / f"gen_{g:04d}" / "collect") != Path(run_dir) / f"gen_{g:04d}" / "collect":
-            from chess_anti_engine.simple_rl.lineage import verify_stage
-
-            verify_stage(run_dir, g, "collect")  # a reference: the source still matches what it sealed
         shards = generation_shards(Path(run_dir) / f"gen_{g:04d}" / "collect")
         held = [holdout_mask(shard_row_meta(s), settings.holdout_frac) for s in shards]
         train_group += [(s, ~h) for s, h in zip(shards, held, strict=True)]
@@ -730,6 +785,22 @@ def _generation_meta(run_dir: Path, g: int) -> dict[str, np.ndarray]:
     return {"game_id": np.concatenate(metas) if metas else np.zeros(0, np.int64)}
 
 
+def verified_presentation_records(run_dir: Path, *, before_generation: int) -> list[Path]:
+    """The prior sealed phases' row records, also checked before a destructive redo."""
+    records: list[Path] = []
+    for g in range(1, int(before_generation)):
+        train_dir = Path(run_dir) / f"gen_{g:04d}" / "train"
+        manifest = read_manifest(train_dir)
+        if manifest is None:
+            continue
+        record = train_dir / PRESENTED
+        expected = manifest.get("outputs", {}).get("presented", {}).get("sha256")
+        if not record.is_file() or sha256_file(record) != expected:
+            raise ValueError(f"{record} does not match the sealed training phase; cannot trust the row counts or SL cursor")
+        records.append(record)
+    return records
+
+
 def presentation_counts(run_dir: Path, *, before_generation: int) -> tuple[dict[int, np.ndarray], int]:
     """Per-row presentation counts from every COMPLETED train phase (one with a
     manifest) of a generation below ``before_generation``, plus the SL cursor.
@@ -740,11 +811,8 @@ def presentation_counts(run_dir: Path, *, before_generation: int) -> tuple[dict[
     """
     counts: dict[int, np.ndarray] = {}
     sl_cursor = 0
-    for g in range(1, int(before_generation)):
-        train_dir = Path(run_dir) / f"gen_{g:04d}" / "train"
-        if not (train_dir / "manifest.json").exists():
-            continue
-        with np.load(train_dir / PRESENTED) as z:
+    for record in verified_presentation_records(run_dir, before_generation=before_generation):
+        with np.load(record) as z:
             gen, row = z["gen"], z["row"]
             sl_cursor = max(sl_cursor, int(z["sl_end"]))
         for pg in np.unique(gen):
@@ -990,6 +1058,7 @@ def plan_batches(n_own: int, *, batch_size: int, sl_frac: float, sl_available: i
     native ``batch_size * accum_steps`` plan would use, split into
     ``accum_steps`` near-equal parts, so the step presents the same rows.
     """
+    n_sl = _sl_rows_per_batch(batch_size, sl_frac)
     order = rng.permutation(int(n_own))
     if int(accum_steps) > 1:
         if sl_frac > 0:
@@ -1001,25 +1070,23 @@ def plan_batches(n_own: int, *, batch_size: int, sl_frac: float, sl_available: i
             micro.extend((part, empty) for part in np.array_split(order[start:start + c], int(accum_steps)))
             start += c
         return micro, int(sl_start)
-    n_sl = round(float(sl_frac) * int(batch_size)) if sl_frac > 0 else 0
     own_per = int(batch_size) - n_sl
-    if own_per <= 0:
-        raise ValueError("sl_frac leaves no room for self-play rows in a batch")
     batches: list[tuple[np.ndarray, np.ndarray]] = []
     sl_pos = int(sl_start)
     for i in range(0, order.size, own_per):
         own = order[i:i + own_per]
         k = n_sl if own.size == own_per else round(own.size * n_sl / own_per)
-        if sl_pos + k > int(sl_available):
+        if k and sl_pos + k > int(sl_available):
             raise ValueError(f"SL corpus exhausted: need rows {sl_pos}..{sl_pos + k}, have {sl_available} "
-                             "(each SL row is used at most once per run; raise --sl-mix-max-rows)")
+                             "(each SL row is used at most once; size --sl-mix-max-rows before the run)")
         batches.append((own, np.arange(sl_pos, sl_pos + k, dtype=np.int64)))
         sl_pos += k
     return batches, sl_pos
 
 
 def load_sl_corpus(path: Path, *, max_rows: int, seed: int, need_search: bool,
-                   consumed: list[Path] | None = None) -> dict[str, np.ndarray]:
+                   consumed: list[Path] | None = None,
+                   shard_refs: dict[str, dict[str, Any]] | None = None) -> dict[str, np.ndarray]:
     from chess_anti_engine.replay.shard import load_shard_arrays
 
     shards = sorted(p for p in Path(path).rglob("*.zarr") if p.is_dir())
@@ -1027,15 +1094,23 @@ def load_sl_corpus(path: Path, *, max_rows: int, seed: int, need_search: bool,
         raise ValueError(f"--sl-mix-dir {path}: no .zarr shards found")
     order = np.random.default_rng(seed).permutation(len(shards))
     parts, rows = [], 0
-    for i in order:
+    for k, i in enumerate(order):
+        if shard_refs is not None:
+            shard_refs[f"sl_shard_{k:04d}"] = input_ref(shards[int(i)])
         arrays, _ = load_shard_arrays(shards[int(i)], lazy=False, validate=True)
         missing = [k for k in REQUIRED_KEYS if k not in arrays]
         if need_search and "search_wdl" not in arrays:
             missing.append("search_wdl")
         if missing:
             raise ValueError(f"SL corpus shard {shards[int(i)]} lacks {missing}, which the configured loss needs")
-        if not np.all(np.asarray(arrays["has_legal_mask"]) == 1):
+        # A mixed shard can have the array but no target for some rows.
+        # Only the prefix up to the cap enters the corpus shuffle.
+        selected = slice(0, max_rows - rows)
+        if not np.all(np.asarray(arrays["has_legal_mask"])[selected] == 1):
             raise ValueError(f"SL corpus shard {shards[int(i)]} has rows without a legal mask")
+        if need_search and ("has_search_wdl" not in arrays
+                            or not np.all(np.asarray(arrays["has_search_wdl"])[selected] == 1)):
+            raise ValueError(f"SL corpus shard {shards[int(i)]} has rows without search_wdl")
         parts.append({k: v for k, v in arrays.items() if k in TRAIN_KEYS or str(k).startswith("_")})
         if consumed is not None:
             consumed.append(shards[int(i)])  # provenance: the shards actually read
@@ -1046,6 +1121,65 @@ def load_sl_corpus(path: Path, *, max_rows: int, seed: int, need_search: bool,
     if int(out["x"].shape[0]) > max_rows:
         out = {k: (v if str(k).startswith("_") else v[:max_rows]) for k, v in out.items()}
     return out
+
+
+def _check_sl_cursor(run_dir: Path, generation: int, settings: TrainSettings, cursor: int,
+                     inputs: dict[str, dict[str, Any]]) -> None:
+    """A position in a permutation only identifies a row while the order is fixed."""
+    if settings.sample_with_replacement:
+        return
+
+    def shard_digests(refs: dict[str, Any]) -> dict[str, str]:
+        # The numbered keys are the concatenation order, independent of path.
+        return {key: ref["sha256"] for key, ref in refs.items() if key.startswith("sl_shard_")}
+
+    current = shard_digests(inputs)
+    end = 0
+    for g in range(1, generation):
+        phase = read_manifest(run_dir / f"gen_{g:04d}" / "train")
+        if phase is None:
+            continue
+        start, stop = phase["summary"]["sl_cursor"]
+        if start == stop:  # SL disabled or drawn with replacement
+            continue
+        previous = phase["config"]["settings"]
+        if (start != end or previous["seed"] != settings.seed
+                or previous["sl_mix_max_rows"] != settings.sl_mix_max_rows
+                or shard_digests(phase["inputs"]) != current):
+            raise ValueError(f"SL cursor {cursor} cannot continue generation {g}'s order. Restore the same "
+                             "supervised shards, --seed and --sl-mix-max-rows or start a new run")
+        end = stop
+    if end != cursor:
+        raise ValueError(f"SL cursor {cursor} differs from the sealed phases' cursor {end}")
+
+
+def _load_sl_mix(run_dir: Path, generation: int, settings: TrainSettings, cursor: int,
+                 inputs: dict[str, dict[str, Any]]) -> dict[str, np.ndarray]:
+    assert settings.sl_mix_dir  # validate()
+    rows = load_sl_corpus(Path(settings.sl_mix_dir), max_rows=settings.sl_mix_max_rows,
+                          seed=seed_for(settings.seed, "sl"),
+                          need_search=settings.w_wdl > 0 and settings.search_wdl_frac() > 0,
+                          shard_refs=inputs)
+    _check_sl_cursor(run_dir, generation, settings, cursor, inputs)
+    return rows
+
+
+def preflight_train_redo(run_dir: Path, generation: int, settings: TrainSettings) -> None:
+    """Check the replacement inputs before the driver rewinds any sealed phase."""
+    verify_window_shards(run_dir, generation, settings)
+    records = verified_presentation_records(run_dir, before_generation=generation)
+    if not settings.sl_mix_frac:
+        return
+    cursor = 0
+    for record in records:
+        with np.load(record) as z:
+            cursor = max(cursor, int(z["sl_end"]))
+    available = len(_load_sl_mix(run_dir, generation, settings, cursor, {})["x"])
+    n = phase_train_rows(run_dir, generation, settings)
+    if n is not None:  # exact-once, with sealed collects
+        plan_batches(n, batch_size=settings.batch_size, sl_frac=settings.sl_mix_frac,
+                     sl_available=available, rng=np.random.default_rng(seed_for(settings.seed, "train", generation)),
+                     sl_start=cursor, accum_steps=settings.accum_steps)
 
 
 class WindowSampler:
@@ -1090,7 +1224,7 @@ class WindowSampler:
         return self.n
 
     def sample_batch_arrays(self, batch_size: int) -> dict[str, np.ndarray]:
-        n_sl = round(self.sl_frac * batch_size) if self.sl_rows is not None else 0
+        n_sl = _sl_rows_per_batch(batch_size, self.sl_frac)
         own = self.rng.integers(0, self.n, size=batch_size - n_sl)
         batch = {k: (v if str(k).startswith("_") else take(v, own)) for k, v in self.rows.items()}
         if n_sl:
@@ -1361,7 +1495,7 @@ def build_weight_average(trainer: Any, settings: TrainSettings, *, run_dir: Path
     if settings.weight_average == "ema" and int(generation) > 1:
         prev = Path(run_dir) / f"gen_{int(generation) - 1:04d}" / "train"
         manifest = read_manifest(prev)
-        if manifest is not None and wavg.AVERAGE_STATE_OUTPUT in manifest.get("outputs", {}):
+        if manifest is not None and wavg.recorded_mode(manifest) == "ema":
             path = prev / wavg.AVERAGE_STATE_FILE
             want = manifest["outputs"][wavg.AVERAGE_STATE_OUTPUT]["sha256"]
             if not path.is_file() or sha256_file(path) != want:
@@ -1429,6 +1563,7 @@ def schedule_period(settings: TrainSettings, phase_updates: int | None) -> int:
 def trainer_kwargs(settings: TrainSettings, *, phase_updates: int | None = None) -> dict[str, Any]:
     from chess_anti_engine.train.losses import policy_target_temp_active
 
+    settings.validate_loss_weights()  # also covers direct build_trainer callers
     policy_target_temp_active(settings.policy_target_temp)  # range check, raises on a typo
     floor = settings.lr if settings.lr_floor is None else settings.lr_floor
     return {
@@ -2002,8 +2137,8 @@ def heldout_metrics(model: Any, rows: dict[str, np.ndarray], device: str) -> dic
             "value_nll": float(nll.mean())}
 
 
-def probe_drift(new: Any, old: Any, probe: dict[str, np.ndarray], device: str) -> dict[str, float]:
-    """mean |Q_new - Q_old| (Q = W - L) and KL(old || new) on the fixed probe set."""
+def probe_drift(new: Any, old: Any, probe: dict[str, np.ndarray], device: str) -> dict[str, float | None]:
+    """Value drift on all probe rows and policy drift on rows with known legal moves."""
     if int(probe["x"].shape[0]) == 0:
         return {"probe_rows": 0}
     pol_n, wdl_n = _forward(new, probe["x"], device)
@@ -2015,11 +2150,23 @@ def probe_drift(new: Any, old: Any, probe: dict[str, np.ndarray], device: str) -
         e /= e.sum(axis=1, keepdims=True)
         return e[:, 0] - e[:, 2]
 
+    # Older fixed probes can contain Stockfish outcome rows with an empty
+    # mask. They contribute to value drift, but have no policy distribution.
+    valid = mask.any(axis=1)
+    result: dict[str, float | None] = {
+        "probe_rows": len(mask), "mean_abs_dq": float(np.abs(q(wdl_n) - q(wdl_o)).mean()),
+        "policy_rows": int(valid.sum()), "policy_kl_prev_to_new": None, "top1_agree_prev": None,
+    }
+    if not valid.any():
+        return result
+    if not valid.all():
+        pol_o, pol_n, mask = pol_o[valid], pol_n[valid], mask[valid]
     lo, ln = _log_softmax_masked(pol_o, mask), _log_softmax_masked(pol_n, mask)
     kl = np.where(mask, np.exp(lo) * (np.where(mask, lo, 0.0) - np.where(mask, ln, 0.0)), 0.0).sum(axis=1)
     top1 = np.where(mask, pol_n, -np.inf).argmax(axis=1) == np.where(mask, pol_o, -np.inf).argmax(axis=1)
-    return {"probe_rows": len(kl), "mean_abs_dq": float(np.abs(q(wdl_n) - q(wdl_o)).mean()),
-            "policy_kl_prev_to_new": float(kl.mean()), "top1_agree_prev": float(top1.mean())}
+    result["policy_kl_prev_to_new"] = float(kl.mean())
+    result["top1_agree_prev"] = float(top1.mean())
+    return result
 
 
 SNAPSHOTS = "snapshots"
@@ -2219,7 +2366,7 @@ def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: S
     if averager is not None:
         if not isinstance(state.get("weight_average"), dict):
             raise RuntimeError(f"snapshot step_{update} has no weight-average state but the phase averages")
-        averager.restore(state["weight_average"])
+        averager.restore(state["weight_average"], expected_steps=update)
     _set_rng_states(state["rng"])
     return list(state["chunks"])
 
@@ -2277,6 +2424,18 @@ def build_sibling_term(settings: TrainSettings, *, trainer: Any, sampler: Any, r
     return term, sidecar
 
 
+def _reference_inputs(name: str, path: Path) -> dict[str, dict[str, Any]]:
+    # Follow the same ancestor search as the model loader. A legacy Ray
+    # checkpoint can change predictions through params.json alone.
+    from chess_anti_engine.uci.model_loader import _find_params_json, _resolve_trainer_pt
+
+    refs = {name: input_ref(path)}
+    params = _find_params_json(_resolve_trainer_pt(path))
+    if params is not None:
+        refs[f"{name}_params"] = input_ref(params)
+    return refs
+
+
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings) -> dict[str, Any]:
     import torch
@@ -2294,10 +2453,6 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         assert planned_snaps is not None
         check_snapshot_plan(planned_snaps, planned)
     out_dir = run_dir / f"gen_{generation:04d}" / "train"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "manifest.json").unlink(missing_ok=True)  # a redo is unsealed until its own manifest lands
-    for name in (wavg.AVERAGE_MODEL_FILE, wavg.AVERAGE_STATE_FILE):
-        (out_dir / name).unlink(missing_ok=True)  # an earlier attempt's average is never left beside this one's
     seed = seed_for(settings.seed, "train", generation)
     global_seed = seed & 0xFFFFFFFF  # numpy's legacy seed is 32-bit; record what was realised
     np.random.seed(global_seed)
@@ -2310,10 +2465,14 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         prev_train.read_text())["summary"].get("trained_on_capped_rows", False))
     refuse_capped_collects(lineage_capped, settings)  # direct OR inherited: the same refusal
     train_rows, holdout, gens, row_ids = load_window(run_dir, generation, settings)
+    # Capture optional inputs before reading them. A path alone cannot identify
+    # a replacement checkpoint or the contents and order of the SL shards.
+    external_inputs: dict[str, dict[str, Any]] = {}
     reference_prior: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None
     if float(settings.policy_prior_mix) < 1.0 and settings.prior_mix_source == "reference":
         if not settings.prior_mix_reference:
             raise ValueError("policy_prior_mix < 1 with prior_mix_source=reference needs prior_mix_reference")
+        external_inputs.update(_reference_inputs("prior_mix_reference", Path(settings.prior_mix_reference)))
         ref_model = load_model_from_checkpoint(Path(settings.prior_mix_reference), device=settings.device)
 
         def _reference_prior(x: np.ndarray, legal: np.ndarray) -> np.ndarray:
@@ -2355,30 +2514,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     # snapshot resume's trainer.load below too).
     value_head = attach_value_head_lr(trainer, settings)
 
-    probe_path = run_dir / "probe.npz"
-    if not probe_path.exists():
-        # Fixed for the whole run: the first trained generation's held-out rows
-        # (its training rows only if nothing was held out).
-        source = holdout if int(holdout["x"].shape[0]) > 0 else train_rows
-        n = min(int(settings.probe_rows), int(source["x"].shape[0]))
-        np.savez(probe_path, x=source["x"][:n], legal_mask=source["legal_mask"][:n],
-                 source=np.asarray("holdout" if source is holdout else "train"))
-    with np.load(probe_path) as z:
-        probe = {k: z[k] for k in ("x", "legal_mask")}
-
-    before = heldout_metrics(trainer.model, holdout, settings.device)
     counts_before, sl_cursor = presentation_counts(run_dir, before_generation=generation)
     sl_rows = None
-    sl_shards: list[Path] = []
     if settings.sl_mix_frac > 0:
-        if not settings.sl_mix_dir:
-            raise ValueError("--sl-mix-frac > 0 needs --sl-mix-dir")
-        # One corpus order for the whole run (not per generation), consumed
-        # from the ledger's cursor: no SL row is used twice in a run.
-        sl_rows = load_sl_corpus(Path(settings.sl_mix_dir), max_rows=settings.sl_mix_max_rows,
-                                 seed=seed_for(settings.seed, "sl"),
-                                 need_search=settings.w_wdl > 0 and settings.search_wdl_frac() > 0,
-                                 consumed=sl_shards)
+        sl_rows = _load_sl_mix(run_dir, generation, settings, sl_cursor, external_inputs)
         perm = np.random.default_rng(seed_for(settings.seed, "sl-order")).permutation(int(sl_rows["x"].shape[0]))
         sl_rows = {k: (v if str(k).startswith("_") else np.asarray(v)[perm]) for k, v in sl_rows.items()}
     sampler: ScheduledSampler | WindowSampler
@@ -2412,10 +2551,28 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         if planned is not None and planned != updates:
             raise RuntimeError(f"planned_phase_updates said {planned} updates, the batch plan has {updates}")
 
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "manifest.json").unlink(missing_ok=True)  # a redo is unsealed until its own manifest lands
+    for name in (wavg.AVERAGE_MODEL_FILE, wavg.AVERAGE_STATE_FILE):
+        (out_dir / name).unlink(missing_ok=True)  # an earlier attempt's average is never left beside this one's
+    probe_path = run_dir / "probe.npz"
+    if not probe_path.exists():
+        # Fixed for the whole run: the first trained generation's held-out rows
+        # (its training rows only if nothing was held out).
+        source = holdout if int(holdout["x"].shape[0]) > 0 else train_rows
+        n = min(int(settings.probe_rows), int(source["x"].shape[0]))
+        np.savez(probe_path, x=source["x"][:n], legal_mask=source["legal_mask"][:n],
+                 source=np.asarray("holdout" if source is holdout else "train"))
+    with np.load(probe_path) as z:
+        probe = {k: z[k] for k in ("x", "legal_mask")}
+
+    before = heldout_metrics(trainer.model, holdout, settings.device)
+
     anchor = None
     if settings.kl_policy > 0 or settings.kl_wdl > 0:
         if not settings.kl_reference:
             raise ValueError("a KL anchor needs a reference checkpoint")
+        external_inputs.update(_reference_inputs("kl_reference", Path(settings.kl_reference)))
         reference = load_model_from_checkpoint(Path(settings.kl_reference), device=settings.device)
         anchor = ReferenceAnchor(reference, policy_coef=settings.kl_policy, wdl_coef=settings.kl_wdl)
     sibling: Any = None
@@ -2465,14 +2622,12 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         done = updates
     else:
         assert isinstance(sampler, ScheduledSampler)  # validate(): exact-once only
-        resume_key = snapshot_resume_key(settings=settings, generation=generation, init_checkpoint=init_checkpoint,
-                                         prev_trainer_checkpoint=prev_trainer_checkpoint if continued else None,
-                                         run_dir=run_dir, gens=gens, probe_path=probe_path, batches=sampler.batches,
-                                         carried_average=carried_average)
         key_kw: dict[str, Any] = {"settings": settings, "generation": generation, "init_checkpoint": init_checkpoint,
                                   "prev_trainer_checkpoint": prev_trainer_checkpoint if continued else None,
                                   "run_dir": run_dir, "gens": gens, "probe_path": probe_path,
-                                  "batches": sampler.batches, "carried_average": carried_average}
+                                  "batches": sampler.batches, "carried_average": carried_average,
+                                  "external_inputs": external_inputs}
+        resume_key = snapshot_resume_key(**key_kw)
         states = snapshot_sibling_states(out_dir) if float(settings.w_sibling) > 0 else {}
         legacy = {u: st for u, st in states.items() if "chunk_segments" not in st}
         compatible, incompatible = legacy_resume_keys(
@@ -2666,10 +2821,21 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
               **{f"gen_{g:04d}": input_ref(run_dir / f"gen_{g:04d}" / "collect" / "manifest.json") for g in gens}}
     if continued and prev_trainer_checkpoint is not None:
         inputs["prev_trainer_checkpoint"] = input_ref(prev_trainer_checkpoint)
-    if settings.kl_reference and anchor is not None:
-        inputs["kl_reference"] = input_ref(Path(settings.kl_reference))
-    if reference_prior is not None and settings.prior_mix_reference:
-        inputs["prior_mix_reference"] = input_ref(Path(settings.prior_mix_reference))
+    if snapshots:
+        # Re-resolve params as well as rehashing. A nearer params.json can
+        # supersede the original without changing any of the original files.
+        for name, ref in external_inputs.items():
+            path = Path(ref["path"])
+            if name.endswith("_params"):
+                continue  # checked with its checkpoint
+            if name.startswith("sl_shard_"):
+                changed = input_ref(path) != ref
+            else:
+                now = _reference_inputs(name, path)
+                changed = now[name] != ref or now.get(f"{name}_params") != external_inputs.get(f"{name}_params")
+            if changed:
+                raise RuntimeError(f"{name} changed during training: {path}; refusing to seal the phase")
+    inputs.update(external_inputs)
     inputs["probe"] = input_ref(probe_path)
     if carried_average is not None:
         inputs[wavg.CARRIED_INPUT] = input_ref(carried_average)
@@ -2678,8 +2844,6 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
 
         for g in gens:
             inputs[f"sibling_gen_{g:04d}"] = input_ref(Path(str(settings.sibling_dir)) / f"gen_{g:04d}" / SIDECAR_MANIFEST)
-    for k, shard in enumerate(sl_shards):
-        inputs[f"sl_shard_{k:04d}"] = input_ref(shard)
     # Each snapshot's files, re-hashed now: the seal vouches for what is on disk.
     snapshot_outputs = {f"snapshot_{r['update']}_{name.split('.')[0]}": input_ref(snapshot_dir(out_dir, r["update"]) / name)
                         for r in snapshot_records for name in (MODEL_FILE, "metrics.json")}
@@ -2826,7 +2990,8 @@ def legacy_resume_keys(*, chunks: list[int] | tuple[int, ...] = (), **kw: Any) -
 def snapshot_resume_key(*, settings: TrainSettings, generation: int, init_checkpoint: Path,
                         prev_trainer_checkpoint: Path | None, run_dir: Path, gens: list[int], probe_path: Path,
                         batches: list[tuple[np.ndarray, np.ndarray]], order_form: bool = True,
-                        key_chunk: bool = False, carried_average: Path | None = None) -> str:
+                        key_chunk: bool = False, carried_average: Path | None = None,
+                        external_inputs: dict[str, dict[str, Any]] | None = None) -> str:
     """Identity of one phase attempt: a snapshot resumes only an attempt with
     the same settings, inputs (by sha256) and batch plan. ``order_form=False`` /
     ``key_chunk=True`` rebuild the #1501-era keys (``legacy_resume_keys``)."""
@@ -2848,6 +3013,8 @@ def snapshot_resume_key(*, settings: TrainSettings, generation: int, init_checkp
              "prev": None if prev_trainer_checkpoint is None else sha256_file(prev_trainer_checkpoint),
              "collects": {g: sha256_file(Path(run_dir) / f"gen_{g:04d}" / "collect" / "manifest.json") for g in gens},
              "probe": sha256_file(probe_path), "plan": h.hexdigest()}
+    if external_inputs:
+        ident["external_inputs"] = external_inputs
     if float(settings.w_sibling) > 0:
         # The sidecar CONTENT, not just its path: a re-materialised sidecar at the
         # same --sibling-dir is another phase. Added only with the term on, so the

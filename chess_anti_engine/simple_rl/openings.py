@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +42,7 @@ from typing import Any
 import chess
 import chess.pgn
 
-from chess_anti_engine.simple_rl.common import input_ref, write_json_atomic, write_manifest
+from chess_anti_engine.simple_rl.common import input_ref, read_manifest, sha256_file, write_json_atomic, write_manifest
 
 STANDARD_FEN = chess.STARTING_FEN
 
@@ -75,6 +76,22 @@ def position_keys(board: chess.Board) -> set[str]:
             mirrored.transform(chess.flip_horizontal).epd()}
 
 
+def _overlap_key(epd: str) -> str:
+    """Compare sets of reflected positions, even when castling rights differ.
+
+    In standard chess a file flip moves a castling king from e to d, so
+    python-chess drops its rights. Flipping back cannot reconstruct them.
+    Two otherwise equal positions with different rights therefore already
+    share a reflected EPD. Normalize this field for split membership only.
+    """
+    placement, turn, _, ep = epd.split()
+    return f"{placement} {turn} {ep}"
+
+
+def _overlap_keys(board: chess.Board) -> set[str]:
+    return {_overlap_key(key) for key in position_keys(board)}
+
+
 def path_boards(line: BookLine) -> Iterator[chess.Board]:
     board = chess.Board(line.root_fen)
     yield board.copy(stack=False)
@@ -88,7 +105,7 @@ def read_book(path: Path, *, book: int, max_plies: int, stats: dict[str, int] | 
     parser keeps only the legal prefix) is rejected, never truncated silently;
     a blob that is not valid UTF-8 is decoded with replacement characters and
     counted, so its damaged games surface as parse errors."""
-    from chess_anti_engine.selfplay.opening import _iter_pgn_bytes_from_path
+    from chess_anti_engine.selfplay.opening import _iter_pgn_bytes_from_path, pgn_prefix
 
     stats = stats if stats is not None else {}
     stats.setdefault("rejected_parse_errors", 0)
@@ -105,17 +122,13 @@ def read_book(path: Path, *, book: int, max_plies: int, stats: dict[str, int] | 
             game = chess.pgn.read_game(stream)
             if game is None:
                 break
-            if game.errors:
+            prefix = pgn_prefix(game, max_plies)
+            if prefix is None:
                 stats["rejected_parse_errors"] += 1
                 continue
-            board = game.board()
-            moves: list[str] = []
-            for move in game.mainline_moves():
-                if len(moves) >= int(max_plies):
-                    break
-                moves.append(move.uci())
+            root, moves = prefix
             if moves:
-                lines.append(BookLine(book=book, root_fen=board.fen(), moves=tuple(moves)))
+                lines.append(BookLine(book=book, root_fen=root, moves=moves))
     return lines
 
 
@@ -141,7 +154,7 @@ def split_lines(lines: list[BookLine], *, eval_lines: int, salt: str) -> tuple[l
     eval_final: set[str] = set()  # orbits of EVAL final positions
     eval_duplicates = 0
     for line in eval_set:
-        keys = position_keys(line.final_board())
+        keys = _overlap_keys(line.final_board())
         eval_duplicates += bool(keys & eval_final)
         eval_final |= keys
     if eval_duplicates:
@@ -152,12 +165,12 @@ def split_lines(lines: list[BookLine], *, eval_lines: int, salt: str) -> tuple[l
     eval_path: set[str] = set()  # orbits of every position on every EVAL path
     for line in eval_set:
         for board in path_boards(line):
-            eval_path |= position_keys(board)
+            eval_path |= _overlap_keys(board)
     train: list[BookLine] = []
     excluded = {"final_matches_eval_start": 0, "passes_through_eval_start": 0, "ends_on_eval_path": 0}
     for line in rest:
-        path = [board.epd() for board in path_boards(line)]
-        # Both sets are orbit-closed, so a raw epd test is the orbit test.
+        # Expand only the smaller EVAL set. Each TRAIN ply needs one lookup.
+        path = [_overlap_key(board.epd()) for board in path_boards(line)]
         if path[-1] in eval_final:
             excluded["final_matches_eval_start"] += 1
         elif any(p in eval_final for p in path[:-1]):
@@ -170,7 +183,7 @@ def split_lines(lines: list[BookLine], *, eval_lines: int, salt: str) -> tuple[l
     eval_set.sort(key=lambda line: line.line)
     finals = [line.final_board() for line in train]
     raw = [b.epd() for b in finals]
-    orbit_rep = [min(position_keys(b)) for b in finals]
+    orbit_rep = [min(_overlap_keys(b)) for b in finals]
     counts = {"parsed": len(lines), "unique": len(unique), "usable": len(candidates),
               "eval": len(eval_set), "eval_orbit_duplicates": eval_duplicates,
               "train": len(train), "train_excluded_by_eval_position": sum(excluded.values()),
@@ -184,10 +197,9 @@ def split_lines(lines: list[BookLine], *, eval_lines: int, salt: str) -> tuple[l
 def write_pgn(path: Path, lines: list[BookLine]) -> None:
     with Path(path).open("w") as fh:
         for line in lines:
-            if line.root_fen != STANDARD_FEN:
-                raise ValueError("eval PGN lines must start from the standard position "
-                                 "(arena_standard replays book moves from startpos)")
             game = chess.pgn.Game()
+            if line.root_fen != STANDARD_FEN:
+                game.setup(chess.Board(line.root_fen))
             game.headers["Event"] = f"simple_rl eval {line_id(line.line)}"
             node: chess.pgn.GameNode = game
             for uci in line.moves:
@@ -205,9 +217,46 @@ def load_lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(row) for row in Path(path).read_text().splitlines() if row.strip()]
 
 
+SPLIT_FILES = ("train.jsonl", "eval.jsonl", "eval.pgn", "summary.json")
+_PUBLISHING = ".split-in-progress"
+
+
+def verify_split(out_dir: Path, *, files: tuple[str, ...] = SPLIT_FILES,
+                 books: list[tuple[Path, int]] | None = None) -> None:
+    """Check a recorded split. Only split-openings needs the original books."""
+    if (out_dir / _PUBLISHING).exists():
+        raise ValueError(f"{out_dir}: interrupted opening split, rebuild with split-openings --force")
+    manifest = read_manifest(out_dir)
+    if manifest is None and books is None:
+        return  # separately prepared opening files
+    if not manifest or manifest.get("stage") != "split-openings":
+        raise ValueError(f"{out_dir}: missing or invalid opening split manifest")
+
+    def check(path: Path, ref: dict[str, Any] | None) -> None:
+        if not path.is_file() or not ref or sha256_file(path) != ref.get("sha256"):
+            raise ValueError(f"{path} missing or changed since split-openings")
+
+    for i, (book, _) in enumerate(books or [], start=1):
+        check(book, manifest.get("inputs", {}).get(f"book{i}"))
+    outputs = manifest.get("outputs", {})
+    for name in files:
+        path = out_dir / name
+        if name == "summary.json" and name not in outputs:
+            # Older manifests recorded the entire summary under counts.
+            counts = manifest["counts"]
+            expected = {k: counts.get(k) for k in ("eval_max_plies", "train_by_book", "eval_by_book")}
+            if not path.is_file() or json.loads(path.read_text()) != expected:
+                raise ValueError(f"{path} missing or changed since split-openings")
+        else:
+            check(path, outputs.get(name))
+
+
 def split_openings(*, books: list[tuple[Path, int]], out_dir: Path, eval_lines: int, salt: str) -> dict[str, Any]:
     """``books`` = [(path, max_plies), ...]; book numbers are 1-based list order."""
+    if eval_lines < 1:
+        raise ValueError("eval_lines must be positive")
     out_dir = Path(out_dir)
+    inputs = {f"book{i}": input_ref(p) for i, (p, _) in enumerate(books, start=1)}
     out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[BookLine] = []
     per_book: dict[str, int] = {}
@@ -220,20 +269,31 @@ def split_openings(*, books: list[tuple[Path, int]], out_dir: Path, eval_lines: 
         lines.extend(parsed)
     train, eval_set, counts = split_lines(lines, eval_lines=eval_lines, salt=salt)
     counts["read_by_book"] = read_stats
-    write_jsonl(out_dir / "train.jsonl", train)
-    write_jsonl(out_dir / "eval.jsonl", eval_set)
-    write_pgn(out_dir / "eval.pgn", eval_set)
     max_eval_plies = max(len(line.moves) for line in eval_set)
     summary = {"eval_max_plies": max_eval_plies,
                "train_by_book": {str(b): sum(1 for line in train if line.book == b) for b in range(1, len(books) + 1)},
                "eval_by_book": {str(b): sum(1 for line in eval_set if line.book == b) for b in range(1, len(books) + 1)}}
-    write_json_atomic(out_dir / "summary.json", summary)
+    # A failed rewrite must not leave stale completion evidence over new
+    # files. Stage everything first and flag interruptions during publication.
+    with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
+        staged = Path(tmp)
+        write_jsonl(staged / "train.jsonl", train)
+        write_jsonl(staged / "eval.jsonl", eval_set)
+        write_pgn(staged / "eval.pgn", eval_set)
+        write_json_atomic(staged / "summary.json", summary)
+        for i, (book, _) in enumerate(books, start=1):
+            if sha256_file(book) != inputs[f"book{i}"]["sha256"]:
+                raise ValueError(f"{book} changed during split-openings")
+        (out_dir / _PUBLISHING).touch()
+        for name in SPLIT_FILES:
+            (staged / name).replace(out_dir / name)
     write_manifest(
         out_dir, stage="split-openings",
         config={"eval_lines": eval_lines, "salt": salt,
                 "books": [{"path": str(p), "max_plies": m, "book": i + 1} for i, (p, m) in enumerate(books)]},
-        inputs={f"book{i + 1}": input_ref(p) for i, (p, _m) in enumerate(books)},
-        outputs={name: input_ref(out_dir / name) for name in ("train.jsonl", "eval.jsonl", "eval.pgn")},
+        inputs=inputs,
+        outputs={name: input_ref(out_dir / name) for name in SPLIT_FILES},
         counts={**counts, "parsed_by_book": per_book, **summary}, seeds={"salt": salt},
     )
+    (out_dir / _PUBLISHING).unlink()
     return {**counts, **summary}

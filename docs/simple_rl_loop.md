@@ -126,7 +126,11 @@ deduplicated, and filtered to non-terminal starts with at least two legal moves;
 game with a PGN parse error is rejected and counted (never kept as a truncated
 prefix). A position's orbit is the position, its colour mirror, its left-right
 reflection (the trainer's mirror augmentation) and the reflection of the colour
-mirror. EVAL is the `--eval-lines` (default 4,000) lines with the smallest
+mirror. A file flip moves a king from e to d and drops its castling rights.
+The split conservatively ignores castling rights when checking for overlap in
+either direction. It still distinguishes side to move and legal en passant.
+The saved lines retain all original rights.
+EVAL is the `--eval-lines` (default 4,000) lines with the smallest
 `sha256(salt, line)`; two EVAL lines whose final positions share an orbit are
 refused (counted as `eval_orbit_duplicates`), never silently dropped. A remaining line is excluded from TRAIN when any position on
 its path is in the orbit of an EVAL start, or when its final position is in the
@@ -138,6 +142,12 @@ start, 80 end on an EVAL path), 0 TRAIN lines sharing a final position or orbit.
 Rerunning with different `--eval-lines`, `--salt` or books into an existing split
 is refused. Outputs `train.jsonl`, `eval.jsonl`, `eval.pgn` (for the arena's
 `--openings`) and `summary.json` (whose `eval_max_plies` the arena replays).
+
+Repeating `split-openings` checks the source books and all four outputs against
+the manifest before reusing the split. Use a new output directory or `--force`
+to rebuild. A run checks the recorded files needed for collection or evaluation
+before pinning its settings. It can consume a completed split without the original
+books. For older splits, the manifest counts supply the expected summary.
 
 **collect.** `--games` games from TRAIN lines, 95% / 5% by book as production
 (`--book-mix`). Both seats are the net. Openings CYCLE across generations by
@@ -212,6 +222,13 @@ sampling with replacement over the last `--window` generations (default 4) for
 recorded as `sampling: with_replacement`. `--window`, `--updates` and
 `--passes` are refused without it.
 
+Before training, the learner checks the sealed shard directory of each generation
+in its window, including the game IDs that determine the holdout split. For a
+referenced collect it checks the source file list as well as the individual
+hashes. It also verifies the earlier phases' `presented.npz` hashes before
+using their row counts or supervised corpus cursor. A standalone `train --redo`
+checks these inputs before unsealing the phase or moving later stages.
+
 A `--holdout-frac` share of games (by game id) is never trained on;
 the newest generation's held-out rows give policy CE to the stored target, policy
 entropy and value NLL before and after the phase. Mean |ΔQ| and policy KL against
@@ -226,19 +243,27 @@ samples moves at its default temperature 0.1, so the two games of an opening pai
 are not mirror images of each other. Book plies replayed default to the split's
 `eval_max_plies`; a smaller `--eval-opening-plies` is refused (games would start
 mid-line). Only each arena's final record is read, and it must be complete
-(`games == games_requested`, not truncated) or the stage fails. Both matches'
+(`games == games_requested == --eval-games`, not truncated) or the stage fails. Both matches'
 records are written to `ledger.jsonl` together, replacing any rows an interrupted
 attempt left for that generation, so a redo never duplicates them. `--search-shape
 training` takes c_scale/topk/policy temperature from this tree's production yaml,
-which need not equal the loop's own collection flags; add `--arena-arg` to override.
-With `--syzygy` the arena is strict: a single game still unresolved at
-`--eval-max-plies` invalidates the match (the arena refuses to score it a draw).
+which can differ from the loop's own collection flags. Use repeated
+`--arena-arg` flags for search tuning, e.g. `--arena-arg=--cand-gumbel=topk=8`
+and `--arena-arg=--ref-gumbel=topk=8`. The loop refuses overrides of its
+checkpoints, openings, budgets, match settings or output paths before pinning
+the run. Relative paths use the directory where the loop was started.
+With `--syzygy` the arena is strict by default. A single game still unresolved at
+`--eval-max-plies` invalidates the match unless `--arena-arg=--on-max-plies=draw` is set.
 A weak or random net at low sims can hit that; pass `--eval-no-syzygy` or a higher
 `--eval-max-plies` for such runs.
 The tripwire table (policy entropy, target entropy, prior entropy, KL, draw and
 decisive rate, repeat rates) prints after every generation. `--tripwire` exits 3
-when the newest generation crosses an armed threshold; with no threshold flag it
-refuses to run rather than pass.
+when an armed threshold is crossed or its measurement is missing or nonfinite.
+On resume, the driver checks the latest trained generation in the requested
+range before advancing. An interrupted generation gets its own check after its
+remaining stages finish. A standalone `evaluate` checks the selected generation,
+including when its results are already sealed. With no threshold flag the check
+exits 2.
 
 ## Defaults and why
 
@@ -992,8 +1017,13 @@ rows, RNG streams, KL-anchor counters, the chunk metrics so far), restored by
 are written, and the result equals the uninterrupted phase (tested on CPU). Only
 the newest snapshot keeps the resume files, and sealing the stage deletes them. A
 snapshot resumes only an attempt with the same resume key, which covers the
-settings, the SHA-256 of every input, and the batch plan. Snapshots from any other
-attempt are deleted and redone.
+settings, input hashes and the batch plan. This includes the active KL and
+policy-prior reference checkpoints, any `params.json` the loader reads for them,
+and the supervised shards in load order.
+Replacing any of them at the same path invalidates the snapshot. An interrupted
+phase that used these inputs before their hashes were included must also restart
+from its first update. Phases without these inputs keep their existing keys.
+The trainer rechecks these inputs before sealing a snapshotted phase.
 
 ## Training arms on one collection
 
@@ -1809,7 +1839,14 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
   order for the whole run, consumed from a cursor kept in the presentation
   records, so under the exact-once schedule each is used at most once per run
   (under `--sample-with-replacement` SL rows are drawn with replacement too and
-  the cursor does not move); an exhausted corpus is an error. The sha256 of every
-  corpus shard actually read, and of `probe.npz`, is in the train manifest; a
-  corpus without a
-  legal mask (or without `search_wdl` when the value target needs it) is refused.
+  the cursor does not move). An exhausted corpus is an error. Size
+  `--sl-mix-max-rows` before the first draw. Once the cursor advances, changing
+  the seed, row limit or ordered shard contents can reshuffle already-used rows
+  into later batches. The next exact-once phase using the corpus refuses those
+  changes even with `--allow-config-change`. A phase with mixing disabled
+  leaves the cursor in place. A standalone `train --redo` checks the supervised
+  corpus and batch plan before changing the pinned settings or unsealing any
+  stages. This costs one additional corpus read on a redo with mixing enabled.
+  The train manifest records a SHA-256 digest for
+  each corpus shard read and for `probe.npz`. A selected row without a legal
+  mask or a required `search_wdl` label causes the phase to fail.

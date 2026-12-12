@@ -1137,6 +1137,14 @@ def test_an_unlayered_shape_reports_no_cli_provenance() -> None:
     assert "CLI" not in apply_search_overrides(resolve_search_shape("training")).source
 
 
+@pytest.mark.parametrize("spec", [
+    "topk=8,simulations=1", "temperature=1", "add_noise=true", "gumbel_scale=0", "compute_relations=false",
+])
+def test_a_seat_cannot_replace_the_match_or_checkpoint_fields(spec: str) -> None:
+    with pytest.raises(SystemExit, match="arena or checkpoint fields"):
+        apply_search_overrides(resolve_search_shape("play"), spec=spec)
+
+
 def test_a_malformed_override_is_rejected() -> None:
     with pytest.raises(SystemExit, match="expected k=v pairs"):
         apply_search_overrides(resolve_search_shape("play"), spec="c_scale")

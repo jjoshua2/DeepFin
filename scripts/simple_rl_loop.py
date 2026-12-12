@@ -54,15 +54,16 @@ from chess_anti_engine.simple_rl.evaluate import (
     evaluate_generation,
     format_table,
     tripwire_table,
+    validate_arena_options,
 )
 from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
     check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
-    trainer_kwargs,
+    preflight_train_redo, trainer_kwargs,
 )
 from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
-from chess_anti_engine.simple_rl.openings import split_openings
+from chess_anti_engine.simple_rl.openings import split_openings, verify_split
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
 from chess_anti_engine.simple_rl.replay import refuse_replay_run_dir
 from chess_anti_engine.simple_rl.weight_average import MODES as WEIGHT_AVERAGE_MODES
@@ -428,11 +429,14 @@ def do_evaluate(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     print(json.dumps({"stage": "evaluate", "generation": g, **results}, default=str), flush=True)
 
 
-def tripwire_exit(a: argparse.Namespace, run_dir: Path) -> int:
-    rows = tripwire_table(run_dir)
+def tripwire_exit(a: argparse.Namespace, run_dir: Path, generation: int) -> int:
+    rows = tripwire_table(run_dir, through=generation)
     print(format_table(rows), flush=True)
     if not a.tripwire:
         return 0
+    if not rows or rows[-1]["generation"] != generation:
+        print(f"tripwire: no finished collect for generation {generation}", file=sys.stderr)
+        return 2
     try:
         breaches = check_tripwires(rows, thresholds(a))
     except ValueError as exc:
@@ -578,6 +582,11 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     ``--collect-from`` source, "train" the init-optimizer source, the capped
     lineage and the snapshot plan against the phase's planned updates.
     """
+    # These options are pinned even when the split is not available yet.
+    try:
+        validate_arena_options(a.eval_games, tuple(a.arena_arg or ()))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     settings = train_settings(a, run_dir)
     cs = collect_settings(a)
     try:
@@ -595,6 +604,19 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
         raise SystemExit(f"--accum-steps {settings.accum_steps} refused with --full-prob {cs.full_prob} "
                          "--fast-value-rows: fast plies store value-only rows, which accumulation refuses; "
                          "use --accum-steps 1 or drop --fast-value-rows")
+    # Verify only the split files this invocation will read. Training on a
+    # referenced collect and inspecting a completed run need no source books.
+    pending = run_stages_left(a, run_dir) if a.command == "run" else stages
+    files: list[str] = []
+    if "collect" in pending:
+        files.append("train.jsonl")
+    if "eval" in pending:
+        files.extend(("eval.pgn", "summary.json"))
+    if files:
+        try:
+            verify_split(Path(a.openings_dir), files=tuple(files))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"opening split refused: {exc}") from exc
     # Without the split's summary.json and an explicit --eval-opening-plies the
     # opening plies are unknowable, which only an executing `eval` must refuse.
     knowable = a.eval_opening_plies is not None or (Path(a.openings_dir) / "summary.json").is_file()
@@ -614,6 +636,10 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
         try:
             refuse_capped_collects(lineage_capped_collects(run_dir, max(to_train, default=0)), settings)
             for g in to_train:
+                # A standalone redo unseals the old phase and may move all
+                # later stages before train_generation gets to load_window.
+                if a.command == "train" and a.redo:
+                    preflight_train_redo(run_dir, g, settings)
                 # Knowable only once the phase's collects are sealed; otherwise
                 # train_generation refuses before its first update.
                 planned = planned_phase_updates(run_dir, g, settings)
@@ -734,7 +760,12 @@ def cmd_run(a: argparse.Namespace) -> int:
                 print(f"stopping before gen {g} {name}: " + "; ".join(blocked), file=sys.stderr)
                 return EXIT_BLOCKED
             fn(a, run_dir, g)
-        code = tripwire_exit(a, run_dir)
+        # On resume, recheck the latest trained generation before advancing.
+        # Older rows are history, and a later collect may still lack its train
+        # metrics precisely because this invocation needs to finish that stage.
+        if g < a.generations and stage_done(gen_dir(run_dir, g + 1) / "train"):
+            continue
+        code = tripwire_exit(a, run_dir, g)
         if code:
             return code
     return 0
@@ -757,6 +788,8 @@ def cmd_stage(a: argparse.Namespace) -> int:
     if stage_done(stage_dir) and not a.redo:
         verify_before(run_dir, a.generation, stage, inclusive=True)
         print(f"{stage_dir} is already complete (manifest present); --redo to replace it", file=sys.stderr)
+        if a.command == "evaluate" and a.tripwire:
+            return tripwire_exit(a, run_dir, a.generation)
         return 0
     if a.redo_downstream and not a.redo:
         raise SystemExit("--redo-downstream needs --redo")
@@ -781,7 +814,7 @@ def cmd_stage(a: argparse.Namespace) -> int:
         init_run(run_dir, init_checkpoint=a.init_checkpoint, random_init=a.random_init,
                  model_config=a.model_config, arch_from=a.arch_from, seed=a.seed)
     {"collect": do_collect, "train": do_train, "evaluate": do_evaluate}[a.command](a, run_dir, a.generation)
-    return tripwire_exit(a, run_dir) if a.command == "evaluate" else 0
+    return tripwire_exit(a, run_dir, a.generation) if a.command == "evaluate" else 0
 
 
 def cmd_split(a: argparse.Namespace) -> int:
@@ -800,9 +833,17 @@ def cmd_split(a: argparse.Namespace) -> int:
         if have != want:
             raise SystemExit(f"{out} was split with different settings {have}; asked for {want}. "
                              "Use another --out, or --force to replace it")
+        try:
+            verify_split(out, books=books)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"{exc}. Use another --out, or --force to replace the split") from exc
         print(f"{out} already split with these settings (manifest present); --force to redo", file=sys.stderr)
         return 0
-    print(json.dumps(split_openings(books=books, out_dir=out, eval_lines=a.eval_lines, salt=a.salt)), flush=True)
+    try:
+        summary = split_openings(books=books, out_dir=out, eval_lines=a.eval_lines, salt=a.salt)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(summary), flush=True)
     return 0
 
 
@@ -1163,7 +1204,8 @@ def _eval_args(p: argparse.ArgumentParser) -> None:
                         "run_config.json. A run pinned before #1604 evaluated under claimable on either route, so "
                         "its resume needs --eval-draw-rule claimable (or --draw-rule claimable on the strict route)")
     e.add_argument("--reference-checkpoint", default=None, help="new-vs-reference opponent (default: generation 0)")
-    e.add_argument("--arena-arg", action="append", help="extra argument passed to arena_standard (repeatable)")
+    e.add_argument("--arena-arg", action="append",
+                   help="extra arena tuning argument (repeatable); cannot override loop-controlled settings")
     e.add_argument("--tripwire", action="store_true", help="exit 3 when an armed threshold is crossed")
     for name, (column, kind) in TRIPWIRE_FIELDS.items():
         e.add_argument("--" + name.replace("_", "-"), type=float, default=None,

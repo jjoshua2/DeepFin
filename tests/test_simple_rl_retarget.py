@@ -18,8 +18,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from chess_anti_engine.simple_rl.collect import load_generation_rows
+from chess_anti_engine.simple_rl.collect import load_generation_rows, policy_stats
 from chess_anti_engine.simple_rl.common import sha256_tree
+from chess_anti_engine.simple_rl.evaluate import check_tripwires, tripwire_table
 from chess_anti_engine.simple_rl.retarget import rebuild_rows, retarget_collect
 from scripts import simple_rl_loop
 from tests.test_simple_rl_resume import _setup
@@ -110,6 +111,24 @@ def test_the_retargeted_collect_is_a_new_sealed_artifact_with_lineage(
             assert np.array_equal(a[k], r[k]), k
             assert a[k].dtype == r[k].dtype, k
     assert r["policy_target"].dtype == a["policy_target"].dtype
+
+
+def test_retarget_stats_describe_the_rebuilt_rows(pair: tuple[Path, Path, Path, Path, Path]) -> None:
+    _, _, source, _, out = pair
+    collect = out / "gen_0001" / "collect"
+    arrays, _ = load_generation_rows(collect)
+    expected = policy_stats(arrays)
+    old = tripwire_table(source)[0]
+    assert abs(old["target_entropy"] - expected["target_entropy"]) > 1e-3
+    assert abs(old["kl_target_prior"] - expected["kl_target_prior"]) > 1e-3
+    manifest = json.loads((collect / "manifest.json").read_text())
+    for stats in (manifest["stats"], json.loads((collect / "stats.json").read_text())):
+        for key in ("target_entropy", "kl_target_prior", "top1_agreement"):
+            assert stats[key] == pytest.approx(expected[key]), key
+    # Choose a threshold where the source and retarget give opposite decisions.
+    limit = (old["target_entropy"] + expected["target_entropy"]) / 2
+    breaches = check_tripwires(tripwire_table(out), {"min_target_entropy": limit})
+    assert bool(breaches) == (expected["target_entropy"] < limit)
 
 
 def test_an_arm_trains_on_the_retargeted_collect_and_the_source_never_moves(

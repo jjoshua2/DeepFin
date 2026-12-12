@@ -168,6 +168,55 @@ def test_eval_orbit_duplicates_are_refused_and_the_ban_is_orbit_closed() -> None
     assert _leaks(train, eval_set)["train_through_eval_start"] == 0
 
 
+def _swapped_royals() -> BookLine:
+    # The horizontal reflection of 1.e4 e5, reached legally from startpos.
+    # Both kings leave their home files, so neither side can castle.
+    return BookLine(1, START, ("d2d4", "d7d5", "d1d2", "d8d7", "e1d1", "e8d8", "d2e1", "d7e8"))
+
+
+@pytest.mark.parametrize("direction", ["same_end", "through_eval", "on_eval_path"])
+def test_mirror_exclusion_handles_castling_rights_in_both_directions(direction: str) -> None:
+    normal = BookLine(1, START, ("e2e4", "e7e5"))
+    reflected = _swapped_royals()
+    assert reflected.final_board().epd() in position_keys(normal.final_board())
+    assert normal.final_board().epd() not in position_keys(reflected.final_board())
+    unrelated = BookLine(1, START, ("c2c4", "g8f6"))
+    for held, other in ((reflected, normal), (normal, reflected)):
+        if direction == "through_eval":
+            other = BookLine(1, START, (*other.moves, "g1f3"))
+        if direction == "on_eval_path":
+            held = BookLine(1, START, (*held.moves, "g1f3"))
+        lines = [held, other, unrelated]
+        train, evaluation, counts = split_lines(lines, eval_lines=1, salt=_force_eval(lines, [held]))
+        assert evaluation == [held]
+        assert train == [unrelated]
+        assert counts["train_excluded_by_eval_position"] == 1
+
+
+def test_mirror_counts_use_the_same_equivalence_as_eval_duplicate_detection() -> None:
+    # Move the queenside knight to change which EPD sorts first.
+    normal = BookLine(1, START, ("e2e4", "e7e5", "d2d4", "b8c6"))
+    reflected = BookLine(1, START, (*_swapped_royals().moves, "e2e4", "g8f6"))
+    unrelated = BookLine(1, START, ("c2c4", "g8f6"))
+    lines = [normal, reflected, unrelated]
+    with pytest.raises(ValueError, match="share a final-position orbit"):
+        split_lines(lines, eval_lines=2, salt=_force_eval(lines, [normal, reflected]))
+    _, _, counts = split_lines(lines, eval_lines=1, salt=_force_eval(lines, [unrelated]))
+    assert counts["train_lines_sharing_a_final_position"] == 0
+    assert counts["train_lines_sharing_a_final_orbit"] == 1
+
+
+def test_mirror_comparison_preserves_legal_en_passant() -> None:
+    held = BookLine(1, START, ("e2e4", "a7a6", "e4e5", "d7d5"))
+    expired = held.final_board()
+    assert expired.has_legal_en_passant()
+    expired.ep_square = None
+    other = BookLine(1, expired.fen(), ())
+    lines = [held, other]
+    train, _, _ = split_lines(lines, eval_lines=1, salt=_force_eval(lines, [held]))
+    assert train == [other]
+
+
 def test_pgn_parse_errors_are_rejected_and_counted(tmp_path) -> None:
     from chess_anti_engine.simple_rl.openings import read_book
 
@@ -177,3 +226,22 @@ def test_pgn_parse_errors_are_rejected_and_counted(tmp_path) -> None:
     lines = read_book(pgn, book=1, max_plies=8, stats=stats)
     assert [x.moves for x in lines] == [("e2e4", "e7e5", "g1f3")]
     assert stats["rejected_parse_errors"] == 1
+
+
+def test_eval_pgn_preserves_black_to_move_setup_and_history(tmp_path) -> None:
+    import numpy as np
+
+    from chess_anti_engine.simple_rl.openings import write_pgn
+    from scripts.arena_standard import load_paired_openings
+    from scripts.fit_value_recal import opening_keys
+
+    root = chess.Board()
+    root.push_uci("d2d4")
+    line = BookLine(book=1, root_fen=root.fen(), moves=("g8f6", "c2c4"))
+    out = tmp_path / "eval.pgn"
+    write_pgn(out, [line])
+    board, = load_paired_openings(out, n_pairs=1, max_plies=2, rng=np.random.default_rng(17))
+    assert board.root().fen() == line.root_fen
+    assert tuple(m.uci() for m in board.move_stack) == line.moves
+    assert board.fen() == line.final_board().fen()
+    assert opening_keys(out, opening_plies=2) == {board.epd()}

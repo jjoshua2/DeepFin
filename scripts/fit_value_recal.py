@@ -112,12 +112,11 @@ ARENA_OPENING_PLIES = 16   # arena_standard --opening-plies default = simple-RL 
 def opening_keys(path: Path, opening_plies: int = ARENA_OPENING_PLIES) -> set[str]:
     """Positions the match starts from.
 
-    * ``.pgn``: the position the arena starts each game from: the standard start
+    * ``.pgn``: the position the arena starts each game from: the declared root
       plus the mainline's first ``min(len, opening_plies)`` plies -- exactly
       ``arena_standard.load_paired_openings`` -> ``_sample_from_pgn`` with
       ``--opening-plies``, which truncates a longer line (pass the match's own
-      ``--opening-plies``). The arena ignores a ``FEN`` header, so a game with
-      one is refused rather than keyed at a position the match never plays.
+      ``--opening-plies``).
     * anything else is an arena ``--openings-fen`` seed list, read with the
       arena's own reader (``_load_fen_list``: ``#`` comments and blanks skipped)
       and keyed by ``seed_board_from_line``, which REPLAYS a
@@ -128,8 +127,6 @@ def opening_keys(path: Path, opening_plies: int = ARENA_OPENING_PLIES) -> set[st
     weighted subset of its lines per seed, so there is no fixed opening set to
     compare against: refused.
     """
-    import chess.pgn
-
     from chess_anti_engine.selfplay.opening import _load_fen_list, seed_board_from_line
 
     suffix = path.suffix.lower()
@@ -140,17 +137,9 @@ def opening_keys(path: Path, opening_plies: int = ARENA_OPENING_PLIES) -> set[st
     if int(opening_plies) < 1:
         raise SystemExit(f"--opening-plies must be >= 1, got {opening_plies}")
     if suffix == ".pgn":
-        with open(path) as fh:
-            while (game := chess.pgn.read_game(fh)) is not None:
-                if "FEN" in game.headers:
-                    raise SystemExit(f"{path}: a game with a FEN header; the arena starts every PGN line from "
-                                     "the standard position, so this key would not be where the match starts")
-                board = chess.Board()
-                for k, mv in enumerate(game.mainline_moves()):
-                    if k >= int(opening_plies):
-                        break
-                    board.push(mv)
-                keys.add(_position_key(board))
+        from chess_anti_engine.simple_rl.openings import read_book
+
+        keys.update(_position_key(line.final_board()) for line in read_book(path, book=1, max_plies=opening_plies))
     else:
         try:
             lines = _load_fen_list(str(path))

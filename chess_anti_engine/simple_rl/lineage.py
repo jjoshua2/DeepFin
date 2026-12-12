@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from chess_anti_engine.simple_rl.common import (
-    MANIFEST, SHA_CACHE, read_manifest, sha256_tree, stat_stamp, write_json_atomic,
+    COLLECT_REFERENCE, MANIFEST, SHA_CACHE, read_manifest, sha256_tree, stat_stamp, write_json_atomic,
 )
 from chess_anti_engine.simple_rl.weight_average import AVERAGE_MODEL_FILE, recorded_shas
 
@@ -151,6 +151,17 @@ def verify_stage(run_dir: Path, generation: int, stage: str, *, cache: _ShaCache
         now = own.sha(p) if p.exists() else None
         if now != ref["sha256"]:
             bad.append(f"{name}: {p} is {now and now[:12]}, sealed as {str(ref['sha256'])[:12]}")
+    if stage == "collect" and (source := manifest.get(COLLECT_REFERENCE)):
+        # Per-file hashes alone miss new shards picked up by the loader's glob.
+        root = Path(source["source_collect_dir"]) / "shards"
+        # Match the paths actually read, including the parent directory.
+        # A redirected reference may have all the same shard basenames.
+        sealed = {Path(ref["path"]) for name, ref in manifest["inputs"].items()
+                  if name.startswith("source_shard_") and isinstance(ref, dict) and ref.get("sha256")}
+        actual = set(root.iterdir()) if root.is_dir() else set()
+        if not actual or sealed != actual:
+            changed = [str(p) for p in sorted(sealed ^ actual)[:5]]
+            bad.append(f"source_shards: wrong or missing files in {root}: {changed}")
     if cache is None:
         own.save()
     if bad and any(b.startswith(SOURCE_INPUT_PREFIX) for b in bad):
