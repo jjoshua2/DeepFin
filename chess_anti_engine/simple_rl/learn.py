@@ -93,6 +93,25 @@ SPLIT_KNOBS = ("matrix_lr_multiplier", "matrix_weight_decay", "aux_weight_decay"
 _CHECKPOINT_CLIP_FIELD = "grad_clip_mode"
 
 
+def _sl_rows_per_batch(batch_size: int, sl_frac: float) -> int:
+    """The full-batch mix shared by preflight and both samplers."""
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be positive, got {batch_size}")
+    if not 0.0 <= sl_frac < 1.0:
+        raise ValueError(f"sl_mix_frac must be in [0, 1), got {sl_frac}")
+    n_sl = round(sl_frac * batch_size)
+    if sl_frac > 0 and not 0 < n_sl < batch_size:
+        raise ValueError(f"sl_mix_frac {sl_frac} rounds to {n_sl} SL rows in a batch of {batch_size}; "
+                         "a mixed batch needs both self-play and SL rows")
+    return n_sl
+
+
+def _loss_weight(name: str, value: float) -> float:
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be finite and nonnegative, got {value}")
+    return value
+
+
 @dataclass(frozen=True)
 class TrainSettings:
     # Presentation schedule (default): every trainable row is presented
@@ -272,12 +291,31 @@ class TrainSettings:
         return int(self.batch_size) * int(self.accum_steps)
 
     def search_wdl_frac(self) -> float:
-        total = float(self.value_outcome_weight) + float(self.value_search_weight)
-        if total <= 0:
-            raise ValueError("value_outcome_weight + value_search_weight must be > 0")
-        return float(self.value_search_weight) / total
+        outcome = _loss_weight("value_outcome_weight", float(self.value_outcome_weight))
+        search = _loss_weight("value_search_weight", float(self.value_search_weight))
+        total = outcome + search
+        if not math.isfinite(total) or total <= 0:
+            raise ValueError("value_outcome_weight + value_search_weight must be finite and > 0")
+        return search / total
+
+    def validate_loss_weights(self) -> None:
+        # A negative head weight reverses the gradient. A negative KL weight
+        # can either disable the anchor or reverse one term of a joint anchor.
+        for name in ("w_policy", "w_wdl", "kl_policy", "kl_wdl"):
+            _loss_weight(name, float(getattr(self, name)))
+        self.search_wdl_frac()
 
     def validate(self) -> None:
+        self.validate_loss_weights()
+        if not 0.0 <= self.holdout_frac < 1.0:
+            raise ValueError(f"holdout_frac must be in [0, 1), got {self.holdout_frac}")
+        if not 0.0 <= self.mirror_prob <= 1.0:
+            raise ValueError(f"mirror_prob must be in [0, 1], got {self.mirror_prob}")
+        _sl_rows_per_batch(self.batch_size, self.sl_mix_frac)
+        if self.sl_mix_frac > 0 and not self.sl_mix_dir:
+            raise ValueError("--sl-mix-frac > 0 needs --sl-mix-dir")
+        if self.sl_mix_frac > 0 and self.sl_mix_max_rows < 1:
+            raise ValueError("sl_mix_max_rows must be positive with an SL mix")
         if self.presentations not in (1, 2):
             raise ValueError(f"presentations must be 1 or 2 (the cap is 2), got {self.presentations}")
         if not self.sample_with_replacement and (
@@ -437,8 +475,7 @@ class TrainSettings:
 
     def own_rows_per_batch(self) -> int:
         """Self-play rows in a full exact-once batch (the rest is the SL share)."""
-        n_sl = round(float(self.sl_mix_frac) * int(self.batch_size)) if self.sl_mix_frac > 0 else 0
-        return int(self.batch_size) - n_sl
+        return self.batch_size - _sl_rows_per_batch(self.batch_size, self.sl_mix_frac)
 
     def uses_survivor_value(self) -> bool:
         return (float(self.w_wdl) > 0 and self.search_wdl_frac() > 0
@@ -978,6 +1015,7 @@ def plan_batches(n_own: int, *, batch_size: int, sl_frac: float, sl_available: i
     native ``batch_size * accum_steps`` plan would use, split into
     ``accum_steps`` near-equal parts, so the step presents the same rows.
     """
+    n_sl = _sl_rows_per_batch(batch_size, sl_frac)
     order = rng.permutation(int(n_own))
     if int(accum_steps) > 1:
         if sl_frac > 0:
@@ -989,10 +1027,7 @@ def plan_batches(n_own: int, *, batch_size: int, sl_frac: float, sl_available: i
             micro.extend((part, empty) for part in np.array_split(order[start:start + c], int(accum_steps)))
             start += c
         return micro, int(sl_start)
-    n_sl = round(float(sl_frac) * int(batch_size)) if sl_frac > 0 else 0
     own_per = int(batch_size) - n_sl
-    if own_per <= 0:
-        raise ValueError("sl_frac leaves no room for self-play rows in a batch")
     batches: list[tuple[np.ndarray, np.ndarray]] = []
     sl_pos = int(sl_start)
     for i in range(0, order.size, own_per):
@@ -1078,7 +1113,7 @@ class WindowSampler:
         return self.n
 
     def sample_batch_arrays(self, batch_size: int) -> dict[str, np.ndarray]:
-        n_sl = round(self.sl_frac * batch_size) if self.sl_rows is not None else 0
+        n_sl = _sl_rows_per_batch(batch_size, self.sl_frac)
         own = self.rng.integers(0, self.n, size=batch_size - n_sl)
         batch = {k: (v if str(k).startswith("_") else take(v, own)) for k, v in self.rows.items()}
         if n_sl:
@@ -1417,6 +1452,7 @@ def schedule_period(settings: TrainSettings, phase_updates: int | None) -> int:
 def trainer_kwargs(settings: TrainSettings, *, phase_updates: int | None = None) -> dict[str, Any]:
     from chess_anti_engine.train.losses import policy_target_temp_active
 
+    settings.validate_loss_weights()  # also covers direct build_trainer callers
     policy_target_temp_active(settings.policy_target_temp)  # range check, raises on a typo
     floor = settings.lr if settings.lr_floor is None else settings.lr_floor
     return {
@@ -2371,8 +2407,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     sl_rows = None
     sl_shards: list[Path] = []
     if settings.sl_mix_frac > 0:
-        if not settings.sl_mix_dir:
-            raise ValueError("--sl-mix-frac > 0 needs --sl-mix-dir")
+        assert settings.sl_mix_dir  # validate()
         # One corpus order for the whole run (not per generation), consumed
         # from the ledger's cursor: no SL row is used twice in a run.
         sl_rows = load_sl_corpus(Path(settings.sl_mix_dir), max_rows=settings.sl_mix_max_rows,
