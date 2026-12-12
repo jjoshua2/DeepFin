@@ -1057,6 +1057,52 @@ batch plan (seeded by `--seed` and the generation). A test asserts that two arms
 differing only in `--w-wdl` are served byte-identical batches in the same order
 and write byte-identical `presented.npz`.
 
+## Off-policy replay bring-up (`replay`)
+
+`--collect-from`, `union` and `retarget` refuse rows the arm's own previous
+generation did not play. `replay` is the one command that trains on such rows: it
+brings up a NEW net (any `--model-config`) from random weights on an ORDERED list
+of another run's sealed collects, on the loop's own train schedule, in one process
+(`simple_rl/replay.py`, driver `cmd_replay`).
+
+```bash
+ls -d SRC/gen_00{48..67}/collect > sources.txt          # one sealed collect per line, in training order
+python scripts/simple_rl_loop.py replay --out-dir OUT --sources-file sources.txt \
+    --model-config s384x10.json --seed S --device cuda <the source arm's train flags>
+python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.pt \
+    --init-optimizer-state checkpoint ...                 # continue in the normal loop
+```
+
+- Window k is generation k of an internal run dir `OUT/run`: source k is sealed
+  there as a reference collect, and the loop's own `do_train` trains phase k over
+  `phase_generations(k)` (with `--presentations 2`: sources k-1 and k, each
+  trainable row once per phase, so twice in its life; the last source once). Each
+  window restores the previous window's RAW `model.pt` and optimizer state; with
+  `--weight-average tail` the average restarts each window and is what plays.
+  Batch plans and mirror draws are reseeded per window from `--seed`, as the loop
+  reseeds per generation. A test holds the replay byte-identical to the loop's
+  train stages over the same rows.
+- Refused before anything is written: an unsealed source, one whose outputs no
+  longer match their recorded SHA-256 or whose shards hold another row count than
+  recorded, a reference or union source, rows encoded for another input/policy
+  layout, a source split with another `--holdout-frac` (its held-out games stay
+  held out), any game that would be presented more than twice or that two sources
+  hold, `--sample-with-replacement`, `--w-sibling`, `--optimizer-state fresh`,
+  `--init-optimizer-state checkpoint`, and every flag whose value the train
+  settings did not realise. No resume: an existing non-empty `--out-dir` is refused.
+- `OUT/run` carries `OFF_POLICY_REPLAY.json`: every normal-loop stage refuses that
+  run dir, and its reference collects are refused as `--collect-from` / `union` /
+  `retarget` sources. The loop continues only through `--init-checkpoint OUT/model.pt`
+  (raw weights + optimizer). That collect plays `model.pt`, not the average:
+  `OUT/model_avg.pt` is the averaged weights for arenas. `--init-optimizer-state
+  checkpoint` restores the moments but not the trainer step or scheduler, so a
+  non-zero `--warmup-steps` warms up again from `--warmup-start`.
+- `OUT/replay_manifest.json` (written last) records every flag as given and as
+  realised, each source's identity (path, manifest SHA-256, rows, actor checkpoint
+  SHA-256) and presentation histogram, and per window: updates, rows, per-group lr,
+  the value-head step ratio, running train losses, held-out and trained-row
+  policy CE / value NLL for the raw and averaged weights, wall time and peak RSS.
+
 ## Collect gates
 
 `scripts/simple_rl_collect_gates.py <run>/gen_NNNN/collect` prints JSON
