@@ -1,8 +1,12 @@
-# 2026-12-11: RL — interleaved arms VE (carried weight average) and VW (four-generation replay window) against the main line VA, from VA67, generations 68–79, no per-generation matches (registered; not launched)
+# 2026-12-11: RL — interleaved arms VE (carried weight average) and VW (four-generation replay window) against the main line VA, from VA67, generations 68–79, no per-generation matches (registered; ran 2026-12-12 05:56–17:16; **READ 2026-12-12: VE ADOPT (an operating choice, not a strength claim), VW HARM, main line CONTINUED IMPROVEMENT** — VE − VA +15.4 [−2.2, +33.0] at 100 sims vs e1750, +0.3 [−15.5, +16.2] at 256 vs e2200, mean of depths +7.9; VW − VA −33.1 [−50.3, −15.9] / −36.4 [−53.1, −19.7]; VA(76–79) − VA67 +19.2 [+2.3, +36.2] / +23.4 [+7.1, +39.7]; the main line continues from VE79 with VE's setting)
 
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator installs the apparatus and starts the
 driver after this PR is merged. The driver refuses while any other bank stage or driver is running. It takes arm VR's
 slot ([VR record](2026-12-11-rl-scratch-gumbel-arm-vr-fast-value-rows.md), withdrawn by the coordinator in this PR).
+
+> **Verdict (2026-12-12)** is the last section of this record: VE ADOPT by the registered rule (an operating choice;
+> neither depth's interval excludes zero, so no strength claim), VW HARM at both depths (the bundle is not adopted), and
+> the main line CONTINUED IMPROVEMENT. By the registered consequence the main line continues from VE79 with VE's setting.
 
 **Revision 2 (2026-12-11, before install), after the non-author review (FIX, 7 findings).** The coordinator accepted
 every finding and decided the two rule questions:
@@ -732,3 +736,399 @@ idle GPU, a stub python that logs `simple_rl_loop.py`'s argv and seals the gener
   not in the rule's interval (Power).
   - Pooling VA63 and VA67 as the baseline was raised in review and not adopted. The coordinator kept VA67 alone.
 - **The pace comparison** spans different rungs, generation ranges and nights: reported only.
+
+## Verdict (2026-12-12): **VE ADOPT** (an operating choice, not a strength claim), **VW HARM**, main line **CONTINUED IMPROVEMENT**, by the registered rule
+
+The driver (`run_VI.sh`) ran 2026-12-12 05:56:28 → 17:16:11 EST (11.33 h) in one attempt (`run_VI  attempt 1 rc=0`).
+It logged no INVALID, no exit 13, no failed launch, no retry, no PAUSE or REFUSED line and no COLLECT RATE OUT OF BAND
+(every phase 34.4–36.2 k simulations / s).
+
+- **All 36 phases passed validity.** Every line played 3,840 games a generation with a full-ply share of 0.2454–0.2492
+  and a value-head ratio of 0.25. VA and VE ran exact-once over two generations (323–338 updates). VW ran with
+  replacement over four generations: 329 updates and 168,448 rows drawn every generation. VE's average was
+  zero-initialised and bias-corrected at VE68, then carried through VE79 (total 3,944 updates).
+- **The pilot chose e1750 at 100 sims and the fallback e2200 at 256.** At 100 sims the pilot read VA79 0.604, VE79 0.613
+  and VW79 0.519 (max ≤ 0.68). At 256 sims it read 0.688, 0.764 and 0.666 on e2050 (max 0.764 > 0.68). This is the
+  outcome the registration expected. VA67 therefore played its 16 chunks on e2200 in this run. Its 16 e1750 chunks were
+  reused from the depth run.
+- **Re-checks.** 44 sealed cells were re-checked before the rung choice and 164 before the rule. None was replayed.
+  `rungs.json` was re-derived and agreed.
+- `run_VInext/rule.json` reads: VE ADOPT, VW HARM, main line CONTINUED IMPROVEMENT, next main-line net VE79.
+
+**The words, mechanically.** All three contrasts are in band at both depths. The pooled scores over 1,600 pairs are:
+
+- at 100 sims vs e1750: VA 0.605, VE 0.626, VW 0.558, VA67 0.578;
+- at 256 vs e2200: VA 0.506, VE 0.506, VW 0.453, VA67 0.472.
+
+No block is saturated.
+
+| Contrast (generations 76–79 pooled, 1,600 pairs per depth) | 100 sims vs e1750 | 256 sims vs e2200 | Mean of depths (paired) | First clause that holds | Word |
+|---|---|---|---|---|---|
+| **VE − VA** | +15.4 [−2.2, +33.0] (SE 9.0) | +0.3 [−15.5, +16.2] (SE 8.1) | **+7.9** [−4.2, +19.9] | HELPS no (LB95 −2.2 / −15.5); **ADOPT yes**: mean +7.9 > +5, and neither UB95 < 0 (+33.0 / +16.2) | **ADOPT** |
+| **VW − VA** | −33.1 [−50.3, −15.9] (SE 8.8) | −36.4 [−53.1, −19.7] (SE 8.5) | −34.7 [−46.4, −23.0] | HELPS no; ADOPT no (mean −34.7); **HARM yes**: UB95 < 0 at both depths | **HARM** |
+| **VA(76–79) − VA67** | +19.2 [+2.3, +36.2] (SE 8.7) | +23.4 [+7.1, +39.7] (SE 8.3) | (+21.3 [+9.5, +33.1]; not in the main-line rule) | **CONTINUED IMPROVEMENT yes**: LB95 > 0 at both depths | **CONTINUED IMPROVEMENT** |
+
+Per generation (76, 77, 78, 79):
+
+- VE − VA: +14.4, +27.2, +5.4, +14.6 at 100; −7.0, −16.1, +33.9, −9.6 at 256.
+- VW − VA: −56.3, −48.3, −9.9, −17.9 at 100; −21.8, −43.5, −28.8, −51.4 at 256.
+- VA − VA67: +28.5, +17.5, +7.6, +23.3 at 100; +22.2, +15.6, +30.1, +25.6 at 256.
+
+**Registered consequences (verbatim, "Rule").**
+
+- **VE, ADOPT.** The table registers ADOPT as "**an operating choice for a zero-cost lever; no strength claim**", with
+  consequence "**the same as HELPS**", that is, "**the main line continues from that arm's generation 79 with its
+  setting**". The driver printed: "the main line continues from VE79 with VE's setting". VW is not adopted, so the
+  both-qualify clause does not apply.
+- **VW, HARM.** The consequence is "**not adopted**". Under the declared confound, "**A VW word adopts or rejects the
+  bundle. It cannot say which part did it**". The bundle rejected is: window 4, sampling with replacement, the newest
+  generation's share of draws halved, and no update-125 snapshot.
+- **Main line, CONTINUED IMPROVEMENT.** "**The main-line word decides nothing about the arms. It is the registered
+  reading of the main line's progress.**"
+
+**What ADOPT means here, and what this run did not show.**
+
+- **ADOPT is an operating choice, not a strength claim.** The registration says so twice. One is the word's own row.
+  The other: "**An adopted lever is an operating choice, not evidence that it helps.**"
+- **VE was not shown stronger than VA at either depth.** Both intervals include zero: [−2.2, +33.0] at 100 sims and
+  [−15.5, +16.2] at 256. The owner's rule is that a strength claim needs both depths outside error bars. Neither depth
+  meets it.
+- **The word rests on the 100-sim reading.** The 256-sim point is +0.3.
+- **The registered price of the word.** "P(HELPS or ADOPT) is **0.30 at a true 0, 0.14 at a true −5 and 0.055 at a true
+  −10**" with snapshot noise shared across depths; 0.21, 0.05 and 0.01 with the nets fixed. A null lever reads ADOPT
+  (or HELPS) between one time in five and three times in ten.
+- **What the run does show about VE.** A loss of about 16 Elo or more at 256 sims, or 2 or more at 100, sits outside
+  the intervals of these eight snapshots. Their mean-of-depths reading is +7.9 [−4.2, +19.9].
+- **VW HARM is a strength reading against the bundle at both depths.** Both upper bounds are below zero. It is not a
+  reading on longer windows in general.
+- **CONTINUED IMPROVEMENT is a reading of the main line's progress** from VA67 to VA76–79. Its interval counts pair
+  sampling only (Limits).
+
+### How the numbers were checked
+
+I re-derived every deciding number, every reported Stockfish reading, the pilot, the rung choice, the pace and the
+hours from frozen copies of the sealed files with `rederive_vi.py`. It uses the standard library only, imports no bank
+rule file, and implements the estimators from this record's Estimator and Rule sections. It read 276 cells:
+
+- this run's 124 (12 pilot, 96 deciding, VA67's 16 on e2200);
+- VA67's 48 from the depth run;
+- 104 cells of VA50, VA55, VA60 and VA63 from extension 3, the fork, the depth run, VFE and VG, for the trajectory.
+
+**Checks made before a cell is read:**
+
+- the recorded net sha equals the net's sealed `model_avg.pt`, hashed from the bank;
+- the pinned Stockfish binary (`2764e7ef…`) at `go nodes 4096` with `UCI_LimitStrength` and the rung's `UCI_Elo`;
+- the openings sha: ladder3 `88f57a51…`, or ladder2 `c557de6f…` for extension 3's VA50 cells;
+- the pair offset, the pair count, the match pin `e1ee5c606`, threefold and 600 plies;
+- both colours of every pair;
+- every game's opening id equal to the settings' list;
+- in every contrast, the same opening id for a pair id in both nets. ladder2's rows equal ladder3's rows 0–799 by id;
+- one sealed copy of each cell across the read directories.
+
+`start.json`'s VA67 seal equals the hashed VA67 `model_avg.pt` (`9d714c43…`). All 1,355 input copies were hashed
+against the bank originals at copy time: 0 mismatches. A further 78 weight files were hashed in place.
+
+**Result: everything reproduces.** Every number in the driver's `deciding` and `REPORTED ONLY` lines agrees with the
+re-derivation to the printed precision. That covers the words, D, the SEs, the per-generation d_g, the between-generation
+SDs, Cochran's Q, the opening halves, VE − VW, the pace, the hours, the collect rates and the per-generation validity
+fields. The rule's json agrees to 10⁻⁶. **Nothing in the log failed to reproduce.**
+
+| Reading | Driver (`arms.log` 17:16:08) | Re-derived (delta method) | Pair bootstrap (4,000, within blocks) |
+|---|---|---|---|
+| VE − VA, 100 sims | +15.4 [−2.2, +33.0], SE 9.0 | +15.43 [−2.19, +33.05], SE 8.99 | [−2.4, +33.6] |
+| VE − VA, 256 sims | +0.3 [−15.5, +16.2], SE 8.1 | +0.34 [−15.54, +16.22], SE 8.10 | [−15.9, +15.7] |
+| VE − VA, mean of depths | +7.9 [−4.2, +19.9], SE 6.2 | +7.88 [−4.18, +19.95], SE 6.15 | |
+| VW − VA, 100 sims | −33.1 [−50.3, −15.9], SE 8.8 | −33.10 [−50.29, −15.92], SE 8.77 | [−50.6, −16.0] |
+| VW − VA, 256 sims | −36.4 [−53.1, −19.7], SE 8.5 | −36.37 [−53.07, −19.67], SE 8.52 | [−53.1, −20.2] |
+| VW − VA, mean of depths | −34.7 [−46.4, −23.0], SE 6.0 | −34.74 [−46.44, −23.03], SE 5.97 | |
+| VA − VA67, 100 sims | +19.2 [+2.3, +36.2], SE 8.7 | same | [+3.1, +36.7] |
+| VA − VA67, 256 sims | +23.4 [+7.1, +39.7], SE 8.3 | same | [+7.1, +39.6] |
+| Pilot max / rung | 0.613 → e1750; 0.764 → e2200 | 0.6125 → e1750; 0.76375 → e2200 | |
+
+### Reported only (decides nothing)
+
+| Reading | 100 sims vs e1750 | 256 sims vs e2200 |
+|---|---|---|
+| VE − VW, 1,600 pairs | +48.5 [+31.4, +65.6] | +36.7 [+20.6, +52.8] |
+| VE − VA, rows 0–799 / 800–1599 | +10.0 [−15.1, +35.2] / +20.6 [−4.1, +45.3] | +4.2 [−18.0, +26.4] / −3.5 [−26.2, +19.2] |
+| VW − VA, rows 0–799 / 800–1599 | −39.5 [−63.8, −15.3] / −27.0 [−51.3, −2.6] | −35.3 [−58.7, −11.9] / −37.5 [−61.4, −13.6] |
+| VE − VW, rows 0–799 / 800–1599 | +49.6 / +47.6 | +39.5 / +34.0 |
+| VA − VA67, rows 0–799 / 800–1599 | +16.7 [−6.8, +40.2] / +21.9 [−2.6, +46.5] | +21.3 [−2.0, +44.6] / +25.5 [+2.5, +48.4] |
+| Depth interaction D₁₀₀ − D₂₅₆, paired per block (not registered) | VE − VA +15.1 [−8.2, +38.4] (z 1.27); VW − VA +3.3 [−21.2, +27.8]; VA − VA67 −4.2 [−27.7, +19.4] | |
+
+- **Elo per GPU-hour** (the driver's line, re-derived). These span different rungs, generation spans and nights, and
+  are reported only.
+  - New: VA(76–79) − VA67 over 10.5 generations × 8.37 min = 1.47 GPU-h. That is **+13.1 Elo / GPU-h at 100 sims**
+    (e1750) and **+16.0 at 256** (e2200).
+  - Old: VA67 − VA50 on pairs [0, 800) over 17 generations × 17.94 min = 5.08 GPU-h. That is +36.2 [+12.8, +59.6] →
+    **+7.1** at 100 (e1750), and +81.8 [+58.8, +104.9] → **+16.1** at 256 (e2050).
+- **The opening halves agree** for every contrast: no half reverses a resolved sign. VE − VA at 256 sims reads +4.2
+  and −3.5, both near zero.
+- **VE − VW at 100 sims is the only contrast with Cochran p < 0.05:** Q 8.46 on 3 df, p 0.037. It is reported only
+  and moves no word.
+
+**The pilot (registered as never reused).** These readings are not registered, and they are not part of any word.
+
+- **VE79 − VA79, 200 pairs [1600, 1800):** +6.4 [−38.7, +51.4] at 100 sims on e1750, and **+66.9 [+15.8, +118.0]** at
+  256 on e2050.
+- On block 79 of the deciding cells, the same two nets read +14.6 and −9.6.
+- **VW79 − VA79 on the pilot:** −60.1 [−104.7, −15.5] and −16.9 [−66.5, +32.8].
+- These are other pairs and, at 256 sims, another rung. The point is the size of a single 200-pair block's scatter,
+  about ±50.
+
+### Mechanism (the owner's requirement: every verdict carries one)
+
+All "measured" numbers come from the sealed train and collect manifests (`rederive_vi.json`, per generation and line)
+and the cells. "Own held-out" means each line's own generation-g held-out rows (about 5 %), which differ between lines
+from generation 69 on.
+
+**Common to all three lines (measured).**
+
+- **Generation 68's collect is byte-identical across VA, VE and VW**: one `games.jsonl` sha256, `37e2bc83…`.
+- **Every generation's openings (`starts.txt`) are identical across the lines.** They share the seed, so the lines play
+  common openings every generation.
+- **VE68's raw net is VA68's raw net.** All 278 model tensors are equal under a CPU comparison (`raw68_compare.out`).
+  Their `presented.npz` and held-out raw metrics are identical too. The `model.pt` files differ only outside the weights.
+- So VE and VA first differ in VE68's **average**, and VE's own data enter at generation 69. VW first differs in its
+  generation-68 training window.
+
+#### VW: why a four-generation window with replacement at 329 updates loses about 35 Elo
+
+**Measured.**
+
+| Generations 69–79, mean | VA | VE | VW |
+|---|---|---|---|
+| newest generation's share of the window's rows (so of draws) | 0.501 | 0.501 | **0.250** |
+| mean age of a drawn row, generations | 0.50 | 0.50 | **1.50** |
+| presentations of a row over its life | exactly 2 (`presentation_histograms`: every completed generation `{2: n}`) | exactly 2 | Poisson, mean **2.03** (λ 2.022–2.036 for generations 68–76): **13.1 % never drawn**, about a third drawn 3 or more times; not recorded per row at the pin (`presented.npz` empty, histograms `{0: n}`), so this is the sampler's expectation from the manifests' window rows and draws |
+| the newest generation's draws in its first phase (mean of 68–79) | 84,294 (every row once) | | **42,024** (expected) |
+| train policy loss over the phase | 1.466 | 1.458 | **1.408** |
+| own held-out policy CE, raw / average | 1.574 / 1.524 | 1.584 / 1.528 | **1.674 / 1.607** |
+| train − held-out gap (raw CE − train policy loss) | 0.108 | 0.126 | **0.266** |
+| own held-out policy entropy, raw | 1.486 | 1.475 | **1.421** |
+| own held-out value NLL, raw / average | 0.633 / 0.614 | 0.608 / 0.599 | 0.627 / 0.617 |
+| probe (fixed 2,048 rows, same file on every line): KL(previous → new), top-1 agreement | 0.114, 0.796 | 0.113, 0.799 | **0.145, 0.784** |
+| collect: KL(search target ‖ prior) / prior entropy | 1.329 / 1.450 | 1.324 / 1.443 | **1.400 / 1.406** |
+
+**Generation 68 is the one reading on common held-out rows.** These are the 4,979 held-out rows of the identical
+generation-68 collect, which VA67 played. Before any training on them, VA67's raw net scored policy CE 1.6134 on these
+rows, and that is every line's starting point.
+
+| On generation 68's common held-out rows | raw policy CE | average policy CE | raw entropy | raw value NLL | average value NLL |
+|---|---|---|---|---|---|
+| VA68 (= VE68 raw) | 1.5875 | 1.5407 | 1.552 | 0.6734 | 0.6716 |
+| VE68 | 1.5875 | 1.5413 | 1.552 | 0.6734 | 0.6725 |
+| **VW68** | **1.7039** | **1.6014** | **1.368** | 0.6929 | **0.6669** |
+
+- **VW68's training moved its raw policy away from the fresh targets.** Its CE rose from 1.613 to 1.704, while VA68's
+  fell to 1.588.
+- VW68's window held generations 65–68 in near-equal shares (83.7 k, 84.9 k, 83.1 k and 82.5 k rows), so about a
+  quarter of its draws came from these rows' generation and about half from generations 65–66. VA's exact-once
+  schedule had already presented those rows twice.
+- VW68's average (the playing net) is sharper than VA68's (entropy 1.348 against 1.457) and worse on policy (+0.061
+  nats). It is not worse on value: average NLL 0.6669 against 0.6716. VW68's raw net is worse on both (value NLL
+  +0.020).
+- **The harm sits in the policy, not the value head.** On the common rows the playing average is worse on policy only.
+  On the lines' own rows over 69–79, value NLL is level with VA (0.617 against 0.614, average) while policy CE is about
+  0.08–0.10 nats higher.
+- **VW's policy is sharper and generalises worse.** Train loss is lower (1.408 against 1.466) and held-out CE higher,
+  so the train − held-out gap is 2.5× VA's. Its entropy is lower on held-out rows, and so is its collect prior's.
+- **VW's own search corrects its prior more.** KL(target ‖ prior) is 1.400 against 1.329. **Its policy also moves more
+  per generation, not less**: probe KL 0.145 against 0.114.
+- **How stale the targets are, in Elo.** A drawn VW row is on average 1.0 generation older than a VA row, and the
+  oldest window generation is 3 older. The main line gained 1.8 Elo a generation at 100 sims (+19.2 / 10.5) and 2.2 at
+  256 (+23.4 / 10.5). So VW's policy targets come from searches about **2 Elo** weaker on average, and at most about
+  5–7 Elo weaker for the oldest rows.
+- **No compounding is resolved.** The per-generation VW − VA readings do not grow over 76–79 (Q p 0.17 at 100 sims and
+  0.60 at 256).
+
+**Which reading the data support.**
+
+- **"Stale targets" in the sense of a weaker teacher is too small by an order of magnitude:** about 2 Elo against −35.
+  If staleness is the channel, it acts through the targets' distribution: the old net's search improving the old net's
+  prior, on positions the old net reached. Target strength is not it.
+- **"Fewer presentations of the newest data" is a weak fit too.**
+  - Lifetime presentations are equal in expectation (2.03 against 2).
+  - A recency deficit predicts a lagging, slower-moving policy, and VW's moved *more* per generation.
+  - At generation 68 the fresh rows' CE got worse, not merely less improved.
+- **What the banked data fit better is a third reading from inside the declared bundle.** Re-presentation through the
+  with-replacement sampler and the window over-fits the policy: rows drawn 3 or more times, and generation 65–66 rows
+  given a third presentation at VW68. The signs are a lower train loss, a sharper policy, a higher held-out CE on
+  common and own rows, no value effect, and larger generation-to-generation moves.
+- **This is a conjecture fitted to proxies.** None of these losses is a strength measurement. Over-fitting and stale
+  distribution are not separated by any banked reading.
+- **Between the two readings named in the brief, neither is supported over the other.** The measured part is where
+  the harm sits (the policy, generalisation) and what it is not (a 2-Elo teacher gap, a lifetime shortfall of
+  presentations).
+
+**A discriminating follow-up** (named, not proposed for launch):
+
+- **CPU only, no GPU.** Score VA79 and VW79, raw and average, on held-out rows grouped by age: generations 76–79 of
+  both lines' collects, with the pin's loader. Stale-distribution predicts VW fits older generations relatively better
+  and the newest worse. Over-fitting predicts VW worse at every age.
+- **Two arms against VA at equal updates**, each changing one part of the bundle:
+  - a two-generation window sampled with replacement (the sampler alone);
+  - a four-generation window whose newest generation keeps half the draws, exact-once where the pin allows (the old
+    rows alone).
+
+#### VE: carried EMA against the within-phase tail average
+
+**Measured.**
+
+- **At generation 68 the two averages are the same net in effect.** On the common rows VE68's average scores CE 1.5413
+  against VA68's 1.5407, and NLL 0.6725 against 0.6716. The bias-corrected EMA over one phase is close to the tail
+  average.
+- **VE's average differs by carrying.**
+  - Decay 0.996 means an age of about 249 updates. The tail average's mean age is about 165.
+  - VE's record reports about 499 effective points from VE73 on (285 at VE68), against VA's 323–338 tail points.
+  - VE's playing net sits farther from its raw net: L2 35.2 against 32.8.
+- **On own held-out rows (69–79), average − raw:**
+  - policy CE −0.056 against VA's −0.050;
+  - value NLL −0.009 against VA's −0.019.
+
+  The rows are not common, so this is suggestive only.
+- **VE's collects look like VA's:** KL(target ‖ prior) 1.324 against 1.329, prior entropy 1.443 against 1.450, draw
+  rate 0.093 against 0.094, probe KL 0.113 against 0.114. Nothing in the banked losses separates the two lines beyond
+  the average itself.
+- **The 100-versus-256 pattern is not resolved from noise.**
+  - The paired depth interaction D₁₀₀ − D₂₅₆ is +15.1 [−8.2, +38.4], z 1.27.
+  - At 100 sims the four generations agree: Q 0.77, p 0.86, range +5.4 to +27.2.
+  - At 256 sims one block carries the mean: generation 78's +33.9 against −7.0, −16.1 and −9.6. Q is 5.96, p 0.11.
+    Without generation 78 the mean is −10.9; without any one of the others it is +2.8 to +5.8.
+  - The never-reused pilot went the other way: VE79 − VA79 +6.4 at 100 and +66.9 at 256, on other pairs and e2050.
+  - Single 200–400-pair blocks scatter by ±30–50 Elo here. "Helps at 100, not at 256" is not distinguishable from
+    that scatter.
+
+**Conjecture.**
+
+- **A longer-memory playing average smooths phase-to-phase noise in the raw net.** The arm S / arm K screens showed the
+  same thing in a collapsing line.
+- **It may buy a small gain in a line that does not collapse.** On this run's readings that gain is under about 20
+  Elo at both depths, with zero not excluded. Nothing here shows a depth-specific effect.
+
+#### Main line: VA50 → VA60 → VA67 → VA76–79
+
+Absolute readings against the rung (score, Elo). "VA76–79" pools the four generations, each on its own pairs.
+
+| Net (generations from VA50) | 100 sims vs e1750, pairs [0, 800) | 256 sims vs e2050, pairs [0, 800) | 256 sims vs e2200, pairs [0, 1600) |
+|---|---|---|---|
+| VA50 (0) | 0.534 (+23.7) | 0.579 (+55.6) | — |
+| VA60 (10) | 0.562 (+43.0) | 0.631 (+92.9) | — |
+| VA63 (13) | 0.538 (+26.5) | 0.656 (+112.3) | — |
+| VA67 (17) | 0.585 (+59.9) | 0.688 (+137.5) | 0.472 (−19.5) |
+| VA76–79 (26–29) | 0.608 (+76.3) | not played | 0.506 (+3.9) |
+
+**Steps (paired on the same pairs).**
+
+| Step | 100 sims vs e1750 | 256 sims |
+|---|---|---|
+| VA60 − VA50, [0, 800) | +19.3 [−5.0, +43.6] | +37.3 [+13.3, +61.2] (e2050) |
+| VA63 − VA60, [0, 800) | −16.5 [−39.9, +7.0] | +19.4 [−4.3, +43.1] (e2050) |
+| VA67 − VA63, [0, 800) | +33.3 [+10.0, +56.7] | +25.1 [+1.6, +48.7] (e2050) |
+| VA67 − VA50, [0, 800) | +36.2 [+12.8, +59.6] | +81.8 [+58.8, +104.9] (e2050) |
+| VA76–79 − VA67, [0, 800) | +16.5 [−7.0, +40.0] | +21.3 [−1.9, +44.5] (e2200) |
+| **VA76–79 − VA67, [0, 1600)** (deciding) | **+19.2 [+2.3, +36.2]** | **+23.4 [+7.1, +39.7]** (e2200) |
+
+- **Pace per generation.**
+  - At 100 sims: +2.1 Elo a generation over VA50 → VA67 (+36.2 / 17), and +1.8 over VA67 → VA76–79 (+19.2 / 10.5).
+  - At 256 sims: +4.8 a generation on e2050 (+81.8 / 17), and +2.2 on e2200 (+23.4 / 10.5).
+  - The registration extrapolated +47 at 256. The realised +23.4 is half that.
+- **The 256 rung change.**
+  - VA67 reads +132.8 on e2050 and −19.5 on e2200 over pairs [0, 1600), so the rungs sit 152.3 [135.5, 169.0] apart
+    for this net.
+  - The one same-rung check is the never-reused pilot (unregistered, 200 pairs). On e2050 it reads VA79 − VA67 at
+    **+23.7** [−26.8, +74.1]. That agrees with e2200's +23.4, but it is far too coarse to rule out a rung effect.
+  - Whether the 256-sim pace slowed, or e2200 reads differences smaller than e2050, is not separated here.
+- **Cost and pace.**
+  - Dropping the loop matches cut a main-line generation from **17.94 to 8.37 min**. Collect + train was unchanged:
+    8.34 → 8.37.
+  - The same GPU-hour now buys 2.14 × the generations.
+  - Elo per GPU-hour rose at 100 sims (+7.1 → +13.1) and held level at 256 (+16.1 → +16.0). The driver's caveat
+    applies: different rungs, generation spans and nights, so this is reported only.
+  - The new figure counts only VA's own generations, not the arms or the cells.
+
+### Limits
+
+- **The rung at 256 changed to e2200** by the registered pilot. The arm contrasts share the rung, so they are unaffected.
+  The main-line reading at 256 is on e2200, and its comparison with the earlier e2050 pace is across rungs (above).
+- **The pooled generations are one lineage per line, not independent snapshots.** The four d_g share each line's
+  history, so they average snapshot noise only partly.
+- **Snapshot noise τ ≈ 10 Elo per net** (the registered planning value) is not in any rule interval. As an illustration
+  with τ = 10, spread √(SE² + τ²/2) for arm contrasts and √(SE² + 1.25 τ²) for the main line:
+  - VE − VA reads +15.4 [−7.0, +37.8] and +0.3 [−20.7, +21.4].
+  - VW − VA reads −33.1 [−55.2, −11.0] and −36.4 [−58.1, −14.7]. Both still exclude zero.
+  - VA − VA67 reads +19.2 [−8.5, +46.9] and +23.4 [−3.9, +50.7]. Neither excludes zero.
+
+  So CONTINUED IMPROVEMENT depends on VA67 not sitting high among its neighbours. Its registered residual from VA's
+  50–67 trend was +6.7 at 100 sims and −0.6 at 256. The words stand as registered.
+- **VE and VA share generation 68's games** (byte-identical, with VW too) and VE68's raw net (tensor-identical). Every
+  generation's openings are common to the three lines. This is the registered design: VE's own data begin at
+  generation 69. Common openings reduce the variance of the differences; they do not bias them.
+- **VA67's e1750 cells come from the depth run** (2026-12-11), as registered. Its e2200 cells and all line cells were
+  played in this run, block by block, side by side.
+- **The VW word is for the bundle:** window, sampler, recency and no snapshot. The mechanism above does not separate
+  them.
+- **One trajectory and one seed per line.**
+- **The mechanism's losses are proxies.** Policy CE, entropy, probe KL and collect KL are not strength measurements.
+  Only generation 68 is on common held-out rows.
+
+### Cost (actual)
+
+| Stage | Wall (EST, 2026-12-12) | h |
+|---|---|---|
+| Start checks + `run_VE` / `run_VW` lean prepares | 05:56:28 → 05:57:54 | 0.02 |
+| 36 phases (VA → VE → VW per generation; launches VA 1.81 h, VE 1.82 h, VW 2.00 h start → rc=0) | 05:57:54 → 11:36:12 | 5.64 |
+| Rung pilot (12 cells, 0.39 h start → done) + re-check + rung | 11:36:12 → 12:07:50 | 0.53 |
+| Deciding cells (96 line cells 3.18 h + VA67's 16 on e2200 0.68 h, start → done; gates between) | 12:07:50 → 17:16:00 | 5.14 |
+| Re-check (164 cells) + rule + report | 17:16:00 → 17:16:11 | 0.00 |
+| **Total (GPU-bound, sequential; the GPU was the run's alone)** | 05:56:28 → 17:16:11 | **11.33** |
+
+The registered estimate was ≈ 10.65 h with the fallback at 256 sims only. The deciding stage took 5.14 h against
+≈ 4.54 h registered. The cells' own start → done time was 3.86 h; the 40 s gate before each cell and the per-cell
+checks took the rest.
+
+### What it means for the next run (information only; no registration here)
+
+- **By the registered consequence, the main line continues from VE79 with VE's setting.** That is
+  `--weight-average ema --weight-average-decay 0.996`, carried from VE79's sealed `weight_average_state.pt`. The raw
+  net trains; the average plays.
+- **VA79 is now a sibling, not the main line.** VW's bundle is not adopted.
+- **This is an operating choice.** The next line's readings should not treat VE as having been shown stronger.
+- **Resign joins with it.** Per the VG record's coordinator note, resign joins the scratch main-line recipe at the
+  next registration after this run. So the next main-line run changes two things against VA's recipe: the carried
+  average, and resign.
+
+### Reproduction
+
+Inputs were copied read-only from the bank to a scratch directory. The scripts ran from there on CPU only (2 cores,
+nice 19, the lint-ci-pin Python 3.13). None ran from a bank path.
+
+```bash
+python -I copy_inputs.py <the bank> <scratch>/inputs
+python -I rederive_vi.py <scratch>/inputs <scratch>/inputs_sha256.txt rederive_vi.json > rederive_vi.log
+python -I pilot_bridge.py <scratch>/inputs <scratch>/inputs_sha256.txt > pilot_bridge.out
+python -I starts_check.py <the bank, read only> > starts_check.out
+python -I raw68_compare.py <the bank, read only> | cut -c1-400 > raw68_compare.out   # CPU torch, weights_only
+```
+
+Bank directory `analysis_vi_verdict_20261212/` (read-only; `SHA256SUMS` sha256
+`8b25ebee2782f2ed41caf0e6e479a4f0c4078d86692d3869c1e808eeb2ed6e48`):
+
+| File | sha256 |
+|---|---|
+| `README.txt` | `485575ea3ef0c9baa39e3359d2a40da5f3552eb8bafa446e44f97c04e5989bf8` |
+| `copy_inputs.py` | `afbfa970430003548b64d33fb6acd45fb56d81a43abd36571d3aa313c872ff66` |
+| `inputs_sha256.txt` (1,355 copied inputs + 78 weights hashed in place, bank-relative paths) | `e3c93c319961946ba89eefd0d9ac15a9ede170ac0fbf8f8e81961be21ae135ef` |
+| `pilot_bridge.out` | `de1781ebf941e4651b79abd84d11029fe7137fb68fad74d8d41987437ece7b4a` |
+| `pilot_bridge.py` | `25c03fd95bf7c6c8311eeb39f73410969063bf877e9d768ed94bd0febd754264` |
+| `raw68_compare.out` | `caa0cbb1089f59bc36e335191077fa805be672e2382a2b3de9ad63951c97ca17` |
+| `raw68_compare.py` | `1d60cbe4ca5537bdfa8c245b7373b4356a61284aeecd13f13fc26827c178a0b0` |
+| `rederive_vi.json` | `371902446e6c3a8a0ca798e41a585793235b8abee9256252c265e91e54b21cb8` |
+| `rederive_vi.log` | `439bbb7ae27b2f392c8376da282df7650f91be74830b8aa4369d27e18fc3d72f` |
+| `rederive_vi.py` | `91bdd3ed82d6f0330198491c1434276087e1c4e4437821e80c04bdb06646b940` |
+| `starts_check.out` | `d09947fae4865d74d9a1bdf499104d2e9ec7ef7a6b8931fd962007d2894ddeb5` |
+| `starts_check.py` | `553e55e817d9537348407725419a48303cfc9c4c47ebc4c166bdba69505dc39d` |
+| `vi_arms_log_lines.txt` (the 498 ` VI: ` lines of `arms.log`) | `35ff6593ed0b11de0772a20357118a99402a89809e5dd7bb678b1e2b68780d5a` |
+
+**Bank writes by this verdict:** the new directory `analysis_vi_verdict_20261212/` only, written by a no-clobber copy
+and then made read-only. Nothing else in the bank was written.
