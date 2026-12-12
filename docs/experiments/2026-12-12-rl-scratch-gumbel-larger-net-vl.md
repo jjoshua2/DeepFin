@@ -140,8 +140,20 @@ below run by the registered validity functions on the real manifests (`toy_valid
 
 ## Stage 0: the cost model (sealed before anything else)
 
-Four parts, in order, each behind the PIN's GPU gate, with `nvidia-smi memory.used` polled every 0.5 s for the peak:
-`M_collect` (M79's average), `L_collect` (random-init `s384x10`), `M_train` (`s256x8`), `L_train` (`s384x10`).
+Four parts, in order, each behind the PIN's GPU gate: `M_collect` (M79's average), `L_collect` (random-init
+`s384x10`), `M_train` (`s256x8`), `L_train` (`s384x10`).
+
+**The peak-memory sampler never exists while a gated python starts.** The pins' `gpu_gate` refuses a gated python while
+any same-user process that is not its ancestor or descendant holds the GPU device, and `nvidia-smi` holds `/dev/dxg`
+while it queries. So the launcher starts the python first and starts the sampler only after the python's own gate line
+(`gpu_gate: simple_rl_loop: OK …`, printed after the gate's last device check) is in the part's log. The sampler is the
+installed VA launcher's `mem_sampler` form: one-shot `nvidia-smi --query-gpu=memory.used` queries 2 s apart. It is
+stopped when the python exits, before any retry's next gated start. A part that passes with no sample → exit 1
+(retryable). The python's own child processes inherit its gate pass and do not re-scan. In the launcher dry run, a
+fake gate refuses whenever a sampler process exists; the final launcher passes it, and a mutant that starts the sampler
+before the python is refused on all 21 attempts. **Not yet observed on the real GPU.** The first real observation is
+stage 0's first part, `M_collect`: its gate passes (the gate line in `bench/M_collect.log`, no `REFUSED`), and
+`bench/M_collect.poll` is non-empty.
 `va_vl_rule.py bench-seal` derives:
 
 - `rate_X = games × mean_plies_after_book × 37 / active_seconds` (stats.json of each benchmark collect);
@@ -154,6 +166,12 @@ the waiter reruns stage 0, at most 8 times). **Above 40,000** → reported only:
 in `bench.json`, and the run continues. `s384x10` peak (collect or train) above **30,500 MiB** → **exit 13** (the net does not fit beside the
 desktop; the coordinator decides). Otherwise `bench.json` is sealed; every later start re-derives and compares it
 (disagreement → 12).
+
+**The bring-ups' settings-level checks run here first.** `M_train` and `L_train` run the replay pin with the bring-ups'
+seed and flags, so `bench-seal` applies to them the part of `replay-valid` that does not depend on the 32 sources: pin
+and clean tree, the measured lr at the window's first and last update, value-head ratio 0.25, tail average, snapshot
+[125], `realised_differs` empty, requested settings = VA79's, and the architecture (`s256x8` / `s384x10`). Any failure
+→ **exit 13** before any bring-up starts, so a pin or settings drift costs minutes, not a bring-up.
 
 ## The bring-ups and the gate
 
@@ -177,6 +195,8 @@ replayed. Point estimates of VL0 − VA79 (VI's paired estimator on 400 pairs):
   M and VH continue; VL's word is BRING-UP SHORT; the consequence reads VH alone.
 - Otherwise PASS. Sealed in `gate.json`; re-derived and compared before the rule.
 - Reported only: VL0 − FL0 (capacity at equal data) and FL0 − VA79 (what replay loses against the on-policy line).
+- VL0 is the replay's averaged output; VL1's first collect plays the raw `model.pt` (the documented hand-off). The gap
+  between the two at `s384x10` is unmeasured, so a PASS does not say that VL's first actor is near VA79.
 
 ## The equal-cost schedule
 
@@ -228,7 +248,8 @@ UB95 < 0) / HARM / NOT RESOLVED; STOPPED (false resign) if its stop fired.
 ADOPT → from VH115 (lr 5e-4). Otherwise from M115 unchanged. Both qualify → VL; VH's setting is then re-tested on the
 larger net (not assumed additive).
 
-**Reported only:** M112–115 − M79 with VI's main-line words, **confounded by resign entering at generation 80**; every
+**Reported only:** M112–115 − M79 with VI's main-line words, **confounded at generation 80 by resign entering and by
+the loop pin moving from `5bc99931f` to `4acb64300`**; every
 contrast split by ladder3 half; VL − VH; the gate's two reported contrasts; stage 0's numbers; each line's registered
 cost and pooled false-resign rate; the bring-up charge by both measures; GPU hours by stage from `arms.log`; every
 generation's validity line.
@@ -308,7 +329,11 @@ generation and every later comparison: P(VL HELPS or ADOPT | true 0) = 0.13–0.
 ## Validity: every generation of every line (consumer-side)
 
 After every training phase `va_vl_rule.py valid LINE G` re-checks the line from its first generation; any failure
-**stops the run, exit 13**, naming the line, the generation and the failed checks.
+**stops the run, exit 13**, naming the line, the generation and the failed checks. **After the schedule** (before the
+pilot), `revalidate` re-checks every line through its last sealed generation, whether or not this invocation trained it.
+This covers a rerun after an exit-13 stop at a line's last generation, and a driver killed between a phase's seal and
+its validity call. Any failure → exit 13 before any cell is played. **The rule itself refuses** (exit 13, no
+`rule.json`) when a line it reads is not valid through its last sealed generation.
 
 - **As VI / VG:** value head applied (mult 0.25, realised ratio 0.25 on every update), `realised_w_wdl` 0.25, the average
   sealed, pin clean (train and collect), collect shape (100 / 16 / 0.25 / 6 processes / 3,840 games / no fast value
@@ -366,8 +391,8 @@ their pins, clean, extensions built; VI's `rule.json` parses; this PR merged; no
 | 8 | GPU not idle through every retry — retryable |
 | 9 | refused input, **not retryable**: VI has no sealed decision; M's run beyond 79, or `run_VH` / `run_VL` / a bring-up / stage 0 existing, at the first start; a prepare refusal or a leftover `run_VH.partial`; a launcher refusal (its 2 or 9); free disk below the run's need at the start, below 10 GiB before a stage part / bring-up / phase, or below 10 GiB after any failed part / bring-up / phase / cell; the openings file; an unsealed net; a dry-run override on the registered bank |
 | 10 | PAUSED, not retryable: a per-run `STOP` / `PAUSE` marker left a generation unsealed (remove it, rerun) |
-| 12 | INVALID: a cell fails its check, or `bench.json` / `gate.json` / `k.json` / `rungs.json` disagrees with its re-derivation |
-| 13 | STOPPED, not retryable: a generation or a bring-up failed validity; M's false-resign stop; `s384x10` over the memory ceiling |
+| 12 | INVALID: a cell fails its check, or `bench.json` / `gate.json` / `k.json` / `rungs.json` disagrees with its re-derivation; the pilot cannot converge (a DONE pilot cell that does not cover its pairs, or more than 15 pilot steps) |
+| 13 | STOPPED, not retryable: a generation or a bring-up failed validity (after its phase, at the schedule's end for every line through its last sealed generation, or at the rule); stage 0's train replays not at the registered settings; M's false-resign stop; `s384x10` over the memory ceiling |
 
 **For the coordinator's waiter:** unchanged from VI. Start `run_VL.sh` by its absolute path once no `arms_*.pid` and no
 `run_*/launcher.pid` names a live process; retry on 1, 3 or 8 (bounded); stop on 0, 9, 10, 12, 13. Lines start `VL:`
@@ -380,18 +405,22 @@ in `arms.log`; the terminal line is `VL: finished: …` or one of `VL: STOPPED �
   - 9: VI with no decision; any refusal; a launcher refusal; disk short at the start, before a part, bring-up or phase,
     or after any failure;
   - 10: PAUSE or STOP;
-  - 12: a cell or a seal disagreeing;
-  - 13: validity; M's false-resign stop; memory over the ceiling;
+  - 12: a cell or a seal disagreeing; a pilot that cannot converge;
+  - 13: validity (re-checked for every line through its last sealed generation after the schedule, and by the rule);
+    stage 0's replay settings; M's false-resign stop; memory over the ceiling;
   - 0: done, or STOP_ALL.
-  A rerun of any of these re-derives the same condition and exits the same way.
+  A rerun of any of these re-derives the same condition and exits the same way. The independent review found one case
+  where this was false: an exit 13 at a line's LAST generation, after which a rerun skipped that generation's validity
+  and finished with a verdict. The after-schedule re-validation and the rule's refusal close it; the rerun now exits 13
+  again (`scenarios2.sh`, `lastgen_invalid`).
 - **Exit 1, 3 and 8 come only from conditions that may clear on their own:**
   - 1: a failed stage-0 part, bring-up, loop phase or cell with free disk at or above the floor; stage 0's rate below
-    the floor; a rule, report, schedule or pilot-plan step that cannot be computed;
+    the floor; a rule, report, schedule, or gate / pilot / deciding-cell plan step that cannot be computed;
   - 3: not ready; a second driver running; available memory below 20 GiB;
   - 8: the GPU not idle through the gate's retries.
 - **The worst case is bounded.** If a condition persists, the waiter gives up after 8 attempts. The costliest case is a
   stage-0 rate stuck below the floor: 8 × (≈ 12 GPU-minutes + 10 minutes) ≈ 3 hours of wall time and 1.6 GPU-hours.
-- **Checked against the final `run_VL.sh`:** every `exit` in the file was listed and matched to its code (`exit 1` at 8
+- **Checked against the final `run_VL.sh`:** every `exit` in the file was listed and matched to its code (`exit 1` at 10
   sites, one of them inside `failed`, which is called from 4 places; `exit 3` at 3; `exit 8` at 3). The scenarios exercise exits 0, 1, 3, 9, 10, 12 and 13. Exit 8 (the GPU gate) is skipped in a
   dry run and is not exercised.
 
@@ -486,10 +515,10 @@ with a `.txt` suffix. Install each without the suffix; the sha256 is the same.
 
 | New file (bank name) | Derived from | sha256 |
 |---|---|---|
-| `run_VL.sh` | `run_VI.sh` (`0ee534ae…`): gate, retry, cell runner, cell check, re-check, resume units | `628ba5235e3bd1152c6a01a1ef19f9a33cad10e0a0973bb1271199c9e5e0458a` |
-| `check_VL_ready.sh` (`REC_PR` = this PR) | `check_VI_ready.sh` (`284c71d8…`) | `33a948a6aecdcfdfe32b3265fa2c3a95e175a1a786038f344edcbb2eebf29828` |
-| `va_vl_rule.py` | new; imports `va_vi_rule.py` (and through it the four pinned rule files), all unchanged | `baa8f03ec130a445bd064ad1a8a76479815e146c9cf517a7621ceaae3a22c2f9` |
-| `launch_scratch_VL.sh` | `launch_scratch_VI.sh` (`9341b22a…`) loop strings + `launch_scratch_VG.sh`'s resign string; replay and bench stages new | `01dbcca1b9d5ffd6cef36e43a305cd0a102f8b04cd81d7d5b85807d8bc1aa390` |
+| `run_VL.sh` | `run_VI.sh` (`0ee534ae…`): gate, retry, cell runner, cell check, re-check, resume units | `7f8897fa7dd16cecf7b03f004d89c66ab3d2c04b2a3f3a815ae36a38dd9de1b4` |
+| `check_VL_ready.sh` (`REC_PR` = this PR) | `check_VI_ready.sh` (`284c71d8…`) | `3bd1176c989f43234222adaad95df6ff6a7f470bef18f801b96067f63458679c` |
+| `va_vl_rule.py` | new; imports `va_vi_rule.py` (and through it the four pinned rule files), all unchanged | `9f9db932a545c251d7478df367fbf817655d0ab0ccf7d4c56bfdb331fb885b71` |
+| `launch_scratch_VL.sh` | `launch_scratch_VI.sh` (`9341b22a…`) loop strings + `launch_scratch_VG.sh`'s resign string; replay and bench stages new | `fdb0d42f074f0b44f24f45ed229e4a13b509e865cb364f15fdd22a218ecbf2e3` |
 | `prepare_run_VL.sh` | `prepare_run_VI.sh` (`508dfeea…`): source = M's run, fork 79, `run_VH`, VW's 77–78 collects whole, refuses a source holding 80 | `2f070b4bf38acc3fc1d42a9cfb981ebb9cb39d4f4434c3371e09b2241cd89835` |
 
 The readiness check also pins: `va_vi_rule.py` `d2c70d11…`, `va_next_rule.py` `d9f4ac07…`, `deq_rule.py` `901268c3…`,
@@ -517,8 +546,9 @@ Harnesses and outputs in the source directory (local paths replaced by placehold
 **Driver scenarios** (`scenarios.sh`, `scenarios.out.txt`; `happy_va` comes from the same session's run, its log is
 `happy_driver.out.txt`): **72 / 72 checks pass** (each line compares the driver's exit code with the expected one).
 
-Every scenario bank installed the five registered files byte for byte. This was checked after the run (69 banks).
-The one exception is `disk_midrun_mutant`, which runs a deliberately mutated driver.
+Every scenario bank installed the five registered files byte for byte. This was checked after the runs (79 banks,
+counting the hard-linked twins). The two exceptions are `disk_midrun_mutant` and `lastgen_mut_a`, which run deliberately
+mutated drivers.
 
 - **VI's three outcomes, end to end** (exit 0; K = 12 in all three; gate PASS):
   - VI → VA79: VL HARM (at this horizon), VH NOT RESOLVED, next VA115.
@@ -547,8 +577,7 @@ The one exception is `disk_midrun_mutant`, which runs a deliberately mutated dri
   - A loop failure at M85: the rerun starts no stage-0 part, bring-up, prepare or gate cell, and starts at M85.
   - A failed bring-up: the partial is moved aside; stage 0 is not rerun.
   - An invalid gate cell: the rerun plays 7 gate cells, namely the invalid one plus the 6 never played. The 9 sealed
-    cells are skipped (read from the rerun's own log). The harness's printed "want 1" label is wrong; the behaviour is
-    right.
+    cells are skipped (read from the rerun's own log).
   - An invalid pilot cell: 5 started → rerun 20 (the invalid one + 19 unplayed; 24 in all, as in `happy_va`); no
     generation restarted.
   - An invalid deciding cell: 115 + 54 starts = `happy_va`'s 168 + the one replayed.
@@ -563,12 +592,12 @@ The one exception is `disk_midrun_mutant`, which runs a deliberately mutated dri
 - **Net guard:** refuses VS12, VE80 (main line VA), VA079, a full-width-digit VA79, va79, VH79, VH116, VL61 and FL1.
   Allows VA79, VA115, VH80, VL0, VL12 and FL0.
 
-**Added scenarios** (`scenarios2.sh`, `scenarios2.out.txt`): **8 / 8 as expected.** The first three cases were added
-after the first mutation pass showed three checks never exercised. The rest came with the amendments.
+**Added scenarios** (`scenarios2.sh`, `scenarios2.out.txt`): **15 / 15 exit-code checks pass, and every detail line
+shows the wanted value.** The first three cases were added after the first mutation pass showed three checks never
+exercised. The next five came with the coordinator's amendments, and the rest with the independent review.
 
 - **A line out of band:** VL is about +550 over M. The pilot settles on e2050 / e2500, where VL scores 0.888 / 0.855
-  and M 0.293 / 0.269 (from the run's driver log; the harness's second `band:` detail line prints empty, a regex
-  miss). The result is **VL UNREAD**, exit 0.
+  and M 0.293 / 0.269. The result is **VL UNREAD**, exit 0.
 - **K = 3** (a bring-up of 11,718 s): K = 3 → **VL UNREAD**.
 - **An exact pilot tie:** a copy of `happy_va` with the 100-sim pilot games rewritten so the means are 0.600 at e1750
   and 0.400 at e1900. `rung-select` picks **e1900**, the stronger rung.
@@ -580,8 +609,25 @@ after the first mutation pass showed three checks never exercised. The rest came
   generations 80–81 stay sealed.
 - **Mutant of the driver:** the same failure with the after-failure disk check removed exits **1**, which the waiter would
   retry. The check is caught.
+- **A line's last generation invalid, then a rerun** (review blocker 2): M115 sealed with realised lr 2e-3. The first
+  run exits 13 at M115's own validity call. The rerun exits **13 again**, at the after-schedule re-validation
+  (`VA validity through generation 115: INVALID`), with no cell played and no `rule.json`.
+- **Driver mutant (a):** the same two runs with the after-schedule re-validation removed. The rerun plays 152 pilot and
+  deciding cells and is stopped only by the rule's own refusal (13, no `rule.json`). The mutant is caught by the cells
+  played; the rule's refusal (b) is shown working on its own. Removing (b) as well is the reviewer's reproduction (exit
+  0 with a verdict); mutant (b) alone is in `mutants.py`.
+- **VL0 saturated low** (VL0 scores 0.000 at both depths, so it has no Elo): **BRING-UP SHORT**; VL trains nothing.
+- **VL reads ADOPT** (clear at 100 sims, not at 256, mean of depths above +10): `main_line_next` **VL12**.
+- **Stage 0's train replays at a wrong setting:** `L_train` requesting a setting VA79 did not → exit 13 at `bench-seal`,
+  no bring-up started, no `bench.json`. `M_train` run from a dirty tree → exit 13 the same way.
+- **A DONE pilot cell missing a whole pair:** the rerun stops with **12**. The re-check before the gate reaches the
+  damaged cell first, so the 12 comes from there, and no pilot cell is started. `plan-pilot` itself refuses with 12 on
+  the same bank (its backstop role: damage between that re-check and the pilot loop). The loop is also capped at 15
+  steps (exit 12).
+- **Probe-only banks** for the mutation check: VL's walk at its last trained generation with `k.json` removed (`next`
+  → K 12); VL trained two generations past K + 1 (`k-check` → DISAGREES, 2).
 
-**Mutants** (`mutants.py`, on the final rule file): **70 / 70 caught** (`mutants.out.txt`; 120 read-only probes).
+**Mutants** (`mutants.py`, on the final rule file): **85 / 85 caught** (`mutants.out.txt`; 142 read-only probes).
 
 - Each mutant is one textual change to a copy of the final `va_vl_rule.py`. It counts as caught if any probe's exit code
   or output differs from the original's.
@@ -600,7 +646,14 @@ after the first mutation pass showed three checks never exercised. The rest came
   - the lr, cross-check, architecture, collect-played, train-restored, `run_config`, pin, warmup, VE-carry, window,
     games, collect-shape and `window_rows` checks;
   - VI's decision (re-derivation, consequence, finished line);
-  - the net guard (leading zeros, VL61, FL1).
+  - the net guard (leading zeros, VL61, FL1);
+  - added after the independent review: its surviving mutants R4 (the walk trains on an exact tie; a `walk` probe at an
+    exact tie), R6 (the gate's saturated-VL0 branch inverted; bank `gate_sat`), R12 (VL ADOPT not adopted; bank
+    `vl_adopt`), R15 (`k-check` without the `len(vl) <= K + 1` clause; bank `k_overrun`) and R17 (the schedule's VL
+    cumulative list one generation late; bank `vl_kopen`), plus R9, R10 and R13 with the reviewer's own seven probes;
+  - the review's fixes: the rule's refusal of an invalid line (b); the after-schedule re-validation covering M only,
+    stopping one generation short, or exiting 0 on a failure (a); `plan-pilot`'s DONE-only refusal; stage 0's replay
+    settings unchecked, or checked against the wrong architecture.
 - **First pass: 63 / 68.** It was run on the rule as first registered, before `scenarios2.sh` existed. Five survived:
   - **Band dropped, K ≥ 3, pilot tie to the weaker rung:** no bank exercised these cases. `scenarios2.sh` adds the
     three banks (above), with their probes.
@@ -622,7 +675,7 @@ prefixes): **17 / 17 pass** (`prepare_dry.out.txt`).
   recorded dirty; `start.json` naming a line whose run is absent; `start.json` naming no line.
 
 **The real launcher** (stub home: the real loop and replay pin worktrees, a fake `nvidia-smi`, a stub python that logs
-`simple_rl_loop.py`'s argv): **27 / 27 pass** (`launcher_test.out.txt`).
+`simple_rl_loop.py`'s argv): **28 / 28 pass** (`launcher_test.out.txt`).
 
 - M80 (with `--allow-config-change`, the one recorded change) then M81 (without). VH80 is refused before
   `prepared_from_M79.json` exists (exit 9), then runs with `--lr 5e-4 --reapply-optimizer-hparams
@@ -632,7 +685,11 @@ prefixes): **17 / 17 pass** (`prepare_dry.out.txt`).
 - The replays: VL with `models/s384x10.json`, FL with `models/s256x8.json`, a 32-line sources file (run_VA 48 …
   79 in order); a complete bring-up is not rerun; a partial FL is moved aside first.
 - The benchmark parts: the collects at 1,536 games, `--max-plies 64` (M79's average; random-init `s384x10`), the
-  trains as one-source replays of VA79; four peak-memory files; an earlier attempt moved aside.
+  trains as one-source replays of VA79; four peak-memory files; an earlier attempt moved aside, its poll file too.
+- **The sampler and the gate** (review blocker 1): the stub python acts as a gate that refuses whenever a sampler process
+  exists, and holds each part 6 s after its gate line. All four parts pass with 3 samples each, 0 refusals in the part
+  logs and no sampler left running. A mutant launcher that starts the sampler before the python is refused on the first
+  attempt and all 20 retries (21 refusals, exit 8).
 - Refused (exit 2): MAX_GEN 79 or 116 for M, 61 for VL, ARM VX, an empty MAX_GEN, an unknown stage, NET XL, PART X.
   Refused (exit 9): a `run_config.json` with two changes beyond VI's; `start.json` naming VS.
 - With `start.json` naming VE or VW, M80 runs that line's VI recipe in `run_VE` / `run_VW`.
@@ -656,7 +713,10 @@ refuses both overrides on the registered bank): **19 / 19 pass** (`ready_dry.out
 
 ## What is unverifiable without the GPU
 
-- Stage 0's real rates, ρ and memory peaks (the cost model's inputs) and whether M79's benchmark rate lands in the band.
+- Stage 0's real rates, ρ and memory peaks (the cost model's inputs) and whether M79's benchmark rate is above the floor.
+- Whether the peak-memory sampler and the pins' GPU gate coexist on the real GPU (Stage 0). The dry run proves the
+  order (no sampler at any gated start), not the gate's real device scan. The first real observation settles it: stage
+  0's `M_collect` passes its gate and leaves a non-empty `bench/M_collect.poll`.
 - The real replay at `s384x10` scale: its wall (the bring-up charge), its disk per window, its memory, and whether VL0
   is anywhere near VA79 (the gate's premise). The CPU toy proves the flags and records, not the outcome.
 - The real loop with an `s384x10` net under resign (the resign share band is a guess at a stronger / weaker net).
@@ -674,6 +734,13 @@ refuses both overrides on the registered bank): **19 / 19 pass** (`ready_dry.out
   HARM is "at this horizon".
 - **VH's learning rate is halved for both the trunk and the value head** (the value head stays at ×0.25 of the lr);
   a VH word cannot separate the two.
-- **The main line's own reading (M112–115 − M79) is confounded with resign**, which enters every line at generation 80.
+- **The main line's own reading (M112–115 − M79) is confounded** with resign, which enters every line at generation 80,
+  and with the loop-pin change at the same generation (`5bc99931f` → `4acb64300`; 20 collect settings differ, the 15
+  Stockfish keys off). The cross-check proves the realised values, not code identity.
+- **VL's train cost may be under-charged.** `m_L` comes from stage 0's one-window replays of about 160 updates.
+  `trainer_wall_seconds` includes fixed start-up (graph warm-up, window load), which is a larger share of a short window
+  and pulls `u_M / u_L` toward 1. VL may therefore get slightly more than equal cost. Train is about 12–20 % of a
+  generation's cost, so the bias is small, but it favours the arm. The cost model is not changed; the report prints the
+  bring-up's own count-model charge (`updates × m_L`) beside its measured wall.
 - One trajectory and one seed per line; the four generations average snapshot noise, not seed variation.
 - The rung is chosen from the final nets' pilots; all lines are read on the same rung, so the choice cannot favour a line.

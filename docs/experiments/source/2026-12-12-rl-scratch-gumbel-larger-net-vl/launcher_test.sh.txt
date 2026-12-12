@@ -25,8 +25,26 @@ for a in "$@"; do
     exec "$REAL" -I - "$@" <<'PYEOF'
 import json, sys
 from pathlib import Path
+import os, time
 a = sys.argv[1:]
 sub = a[a.index("scripts/simple_rl_loop.py") + 1]
+# A fake of the pins' gpu_gate, STRICTER than the real one: refuse (exit 8) when any vl_mem_sampler process exists at gate
+# time (the real gate refuses a sibling holding the GPU device; the sampler's nvidia-smi holds it while it queries).
+samplers = []
+for d in Path("/proc").iterdir():
+    if d.name.isdigit():
+        try:
+            argv0 = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if b"vl_mem_sampler" in argv0:
+            samplers.append(d.name)
+if samplers:
+    print(f"gpu_gate: simple_rl_loop: REFUSED: a process holds the GPU device (vl_mem_sampler pid {samplers[0]})", file=sys.stderr, flush=True)
+    raise SystemExit(8)
+print("gpu_gate: simple_rl_loop: OK idle (stub)", file=sys.stderr, flush=True)
+if sub in ("collect", "replay") and "/bench/" in " ".join(a):
+    time.sleep(6)   # the part's work: the sampler must start (after the line above) and take samples meanwhile
 if sub == "run":
     run = Path(a[a.index("--run-dir") + 1]); g = int(a[a.index("--generations") + 1])
     rc = json.loads((run / "run_config.json").read_text()) if (run / "run_config.json").is_file() else {"changes": []}
@@ -81,6 +99,13 @@ echo "   FL partial moved aside: $(ls $BK/run_VLnext/bringup | grep -c 'FL.parti
 for p in M_collect L_collect M_train L_train; do r 0 bench PART=$p; done
 r 0 bench PART=M_collect
 echo "   bench: peak files $(ls $BK/run_VLnext/bench/*.peak_mib | wc -l) (value $(cat $BK/run_VLnext/bench/M_collect.peak_mib)), earlier attempt moved aside $(ls $BK/run_VLnext/bench | grep -c 'M_collect.partial_')"
+echo "   bench: samples per part $(for p in M_collect L_collect M_train L_train; do printf '%s ' $(wc -l < $BK/run_VLnext/bench/$p.poll); done)(want >= 1 each, and the rerun M_collect's own samples only: the earlier attempt's poll file moved aside $(ls $BK/run_VLnext/bench | grep -c 'M_collect.poll.partial_')); gate refusals in the part logs $(cat $BK/run_VLnext/bench/*.log | grep -c REFUSED) (want 0); samplers left running $(for d in /proc/[0-9]*; do tr '\0' ' ' < $d/cmdline 2>/dev/null | grep -q '^bash -c while.*vl_mem_sampler' && echo x; done | wc -l) (want 0)"
+# MUTANT: the sampler started before the gated python (as the -lms poller was) -> the fake gate refuses every attempt
+sed 's/^  "\$@" >> "\$log" 2>&1 & pid=\$!$/  mem_sampler "$poll" \& SMP=$!; "$@" >> "$log" 2>\&1 \& pid=$!/' $A/launch_scratch_VL.sh > $BK/launch_scratch_VL.sh
+echo "   mutant (sampler before the python): $(diff $A/launch_scratch_VL.sh $BK/launch_scratch_VL.sh | grep -c '^>') line changed (want 1)"
+r 8 bench PART=L_train
+echo "   mutant: gate refusals in L_train.log $(grep -c REFUSED $BK/run_VLnext/bench/L_train.log) (want 21: the first attempt + 20 retries)"
+cp $A/launch_scratch_VL.sh $BK/launch_scratch_VL.sh
 r 2 bench PART=X
 <CPU_PY> -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['changes'].append({'diff':{'x':1}}); d['changes'].append({'diff':{'y':1}}); json.dump(d,open(p,'w'))" $BK/run_VA/loop/run_config.json
 r 9 loop ARM=M MAX_GEN=82

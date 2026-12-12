@@ -327,7 +327,14 @@ def bench_stage() -> int:
         jw(d / "gen_0001" / "collect" / "stats.json", st)
     else:
         ups = float(env("XF_UPS_L", "3.0") if part.startswith("L") else env("XF_UPS_M", "7.0"))
-        jw(d / "replay_manifest.json", {"windows": [{"updates": 165, "trainer_wall_seconds": 165 / ups}], "totals": {"updates": 165}})
+        d.mkdir(parents=True, exist_ok=True)
+        # a one-source replay as the real one writes it (the bench-seal settings checks read it); faults: bench:0:settings
+        # (L_train requested a setting VA79 did not) or bench:0:pin (M_train ran dirty)
+        rm = replay_manifest(part, d, [79], "s384x10" if part.startswith("L") else "s256x8",
+                             ({"settings"} & fl if part == "L_train" else set()) | ({"pin"} & fl if part == "M_train" else set()), 0.0)
+        w = rm["windows"][0]
+        w["trainer_wall_seconds"] = w["updates"] / ups
+        jw(d / "replay_manifest.json", rm)
     peak = int(env("XF_PEAK_L", "21000")) if part.startswith("L") else 14000
     (OUT / "bench" / f"{part}.peak_mib").write_text(f"{peak}\n")
     tl(OUT / "bench" / "timeline.txt", f"stage 0 {part} end rc=0")

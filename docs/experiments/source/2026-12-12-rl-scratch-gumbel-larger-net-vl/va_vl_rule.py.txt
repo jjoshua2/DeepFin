@@ -146,7 +146,7 @@ def vi_decision(bank: Path) -> tuple[str | None, str]:
             if "diff" not in md:
                 return None, f"VI's arm {arm} reads {a.get('word')} without a mean-of-depths estimate"
             cand.append((md["diff"], arm))
-    want = f"{max(cand)[1]}79" if cand else "VA79"
+    want = f"{max(cand)[1]}79" if cand else "VA79"   # VI's own tie rule: va_vi_rule.decide picks max((diff, arm)) too
     if nxt != want:
         return None, f"VI's main_line_next {nxt} does not follow from its words (VI's consequence gives {want})"
     try:
@@ -318,6 +318,9 @@ def derive_bench(run: Path, bank: Path) -> tuple[dict | None, str]:
             return None, f"stage 0: {net}'s benchmark replay is missing"
         w = rm["windows"][0]
         out["updates_per_s"][net] = w["updates"] / w["trainer_wall_seconds"]
+        bad = [k for k, ok in replay_settings_checks(rm, bank, "s256x8" if net == "M" else ARCH["VL"], REPLAY_SOURCES[-1], 1).items() if not ok]
+        if bad:
+            out.setdefault("replay_settings_bad", {})[f"{net}_train"] = bad
     for part, d in parts.items():
         try:
             out["peak_mib"][part] = int((d.parent / f"{part}.peak_mib").read_text().split()[0])
@@ -330,12 +333,15 @@ def derive_bench(run: Path, bank: Path) -> tuple[dict | None, str]:
     rm_ok = out["rates"]["M"] >= RATE_FLOOR
     out["rate_above_report"] = out["rates"]["M"] > RATE_REPORT
     mem = max(out["peak_mib"]["L_collect"], out["peak_mib"]["L_train"])
-    out["verdict"] = "OK" if rm_ok and mem <= MEM_CEIL_MIB else ("RATE BELOW FLOOR" if not rm_ok else "MEMORY OVER CEILING")
+    out["verdict"] = ("REPLAY SETTINGS INVALID" if out.get("replay_settings_bad") else "OK" if rm_ok and mem <= MEM_CEIL_MIB
+                      else "RATE BELOW FLOOR" if not rm_ok else "MEMORY OVER CEILING")
     line = (f"stage 0: collect M {out['rates']['M']:.0f} / L {out['rates']['L']:.0f} simulations / s (rho {rho:.3f}; M's floor "
             f"{RATE_FLOOR:.0f}" + (f", ABOVE {RATE_REPORT:.0f}: reported only" if out["rate_above_report"] else "")
             + f"), train M {out['updates_per_s']['M']:.2f} / L {out['updates_per_s']['L']:.2f} "
             f"updates / s -> R_L {out['R']['VL']:.0f} / s, m_L {out['s_per_update']['VL']:.4f} s / update; peak GPU memory "
-            + ", ".join(f"{k} {v} MiB" for k, v in out["peak_mib"].items()) + f" (s384x10 ceiling {MEM_CEIL_MIB}) -> {out['verdict']}")
+            + ", ".join(f"{k} {v} MiB" for k, v in out["peak_mib"].items()) + f" (s384x10 ceiling {MEM_CEIL_MIB}); replay settings "
+            + ("; ".join(f"{p} FAILS: " + " | ".join(b) for p, b in out["replay_settings_bad"].items()) if out.get("replay_settings_bad")
+               else "ok in M_train and L_train") + f" -> {out['verdict']}")
     return out, line
 
 
@@ -345,7 +351,7 @@ def bench_seal(run: Path, bank: Path) -> tuple[int, str]:
         return 1, line
     if out["verdict"] == "RATE BELOW FLOOR":
         return 2, line
-    if out["verdict"] == "MEMORY OVER CEILING":
+    if out["verdict"] in ("MEMORY OVER CEILING", "REPLAY SETTINGS INVALID"):
         return 13, line
     p = run / "bench.json"
     js = json.loads(json.dumps(out))
@@ -373,25 +379,49 @@ def expected_lr(base: float, step: int, warmup: int) -> float:
     return base * min(1.0, step / warmup) if warmup > 0 else base
 
 
+def replay_settings_checks(m: dict, bank: Path, spec_name: str, ref_gen: int, n_windows: int, pin: str = REPLAY_PIN) -> dict[str, bool]:
+    """The settings-level subset of a replay's validity: what the replay was asked and realised, independent of how many
+    sources it read. Run on the bring-ups and, at bench-seal, on stage 0's two one-window train replays (same pin, seed and
+    flags), so a settings or pin drift fails in minutes rather than after a bring-up."""
+    spec = json.loads((bank / "models" / f"{spec_name}.json").read_text())
+    va_ref = _man(bank, "run_VA", ref_gen, "train")
+    win = m.get("windows", [])
+    def close(xs: object, want: float) -> bool:
+        return isinstance(xs, list) and len(xs) == 2 and all(
+            isinstance(x, (int, float)) and abs(x - want) <= 1e-12 + 1e-9 * want for x in xs)
+    lr_ok = len(win) == n_windows
+    for w in win:
+        r = (w.get("realised") or {}).get("lr_per_update", {}).get("NAdam", {})
+        first, last = expected_lr(REPLAY_LR, w["start_step"], REPLAY_WARMUP), expected_lr(REPLAY_LR, w["end_step"] - 1, REPLAY_WARMUP)
+        lr_ok = lr_ok and r.get("steps") == w["updates"] and close(r.get("lr_first_update"), first) and close(r.get("lr_last_update"), last)
+    return {
+        "schema SIMPLE_RL_REPLAY_V1, off_policy_replay true": m.get("schema") == "SIMPLE_RL_REPLAY_V1" and m.get("off_policy_replay") is True,
+        f"the replay ran at {pin[:9]}, clean": m.get("git") == {"sha": pin, "dirty": False},
+        f"measured lr at every window's first and last update = {REPLAY_LR:g} x min(1, step / {REPLAY_WARMUP}) (ramp only inside the warmup)": lr_ok,
+        "value-head step ratio 0.25, tail average over every update, snapshot [125] in every window": len(win) == n_windows and all(
+            abs((w["realised"].get("value_head_step_ratio") or 0) - 0.25) < 1e-4
+            and (w["realised"].get("weight_average") or {}).get("mode") == "tail"
+            and (w["realised"]["weight_average"].get("points"), w["realised"]["weight_average"].get("first_update"),
+                 w["realised"]["weight_average"].get("last_update")) == (w["updates"], 1, w["updates"])
+            and w["realised"].get("snapshot_updates") == SNAPSHOT for w in win),
+        "realised_differs empty": m.get("realised_differs") == [],
+        f"requested settings = VA{ref_gen}'s train settings (VA's flags, seed {SEED})": va_ref is not None
+            and m.get("settings_requested") == va_ref["config"]["settings"] and m["settings_requested"].get("seed") == SEED,
+        f"architecture = models/{spec_name}.json": spec_ok(m.get("arch") or {}, spec),
+    }
+
+
 def replay_valid(run: Path, bank: Path, net: str, sources=REPLAY_SOURCES, pin: str = REPLAY_PIN) -> tuple[list[str], str]:
     d = run / BRINGUP[net]
     m = _json(d / "replay_manifest.json")
     if m is None:
         return ["replay_manifest.json present (the replay's output is complete only with it)"], ""
-    spec = json.loads((bank / "models" / f"{ARCH[net]}.json").read_text())
-    va_ref = _man(bank, "run_VA", sources[-1], "train")
     src, win = m.get("sources", []), m.get("windows", [])
     want_paths = [str((bank / "run_VA" / "loop" / f"gen_{g:04d}" / "collect").resolve()) for g in sources]
     n = len(sources)
     planned = [2] * (n - 1) + [1]
-    lr_ok, upd_ok = len(win) == n, len(win) == n
-    def close(xs: object, want: float) -> bool:
-        return isinstance(xs, list) and len(xs) == 2 and all(
-            isinstance(x, (int, float)) and abs(x - want) <= 1e-12 + 1e-9 * want for x in xs)
+    upd_ok = len(win) == n
     for k, w in enumerate(win, start=1):
-        r = (w.get("realised") or {}).get("lr_per_update", {}).get("NAdam", {})
-        first, last = expected_lr(REPLAY_LR, w["start_step"], REPLAY_WARMUP), expected_lr(REPLAY_LR, w["end_step"] - 1, REPLAY_WARMUP)
-        lr_ok = lr_ok and r.get("steps") == w["updates"] and close(r.get("lr_first_update"), first) and close(r.get("lr_last_update"), last)
         if k >= 2:
             t = _man(bank, "run_VA", sources[k - 1], "train")
             upd_ok = upd_ok and t is not None and w["updates"] == t["summary"]["updates"]
@@ -401,8 +431,7 @@ def replay_valid(run: Path, bank: Path, net: str, sources=REPLAY_SOURCES, pin: s
         w["end_step"] - w["start_step"] == w["updates"] for w in win)
     outs = m.get("outputs", {})
     ck = {
-        "schema SIMPLE_RL_REPLAY_V1, off_policy_replay true": m.get("schema") == "SIMPLE_RL_REPLAY_V1" and m.get("off_policy_replay") is True,
-        f"the replay ran at {pin[:9]}, clean": m.get("git") == {"sha": pin, "dirty": False},
+        **replay_settings_checks(m, bank, ARCH[net], sources[-1], n, pin),
         f"sources = run_VA generations {sources[0]}-{sources[-1]} in order, each manifest sha256 as sealed now":
             [s.get("path") for s in src] == want_paths and [s.get("source_generation") for s in src] == list(sources)
             and all(Path(p, "manifest.json").is_file() and s.get("manifest_sha256") == sha_file(Path(p, "manifest.json"))
@@ -412,17 +441,6 @@ def replay_valid(run: Path, bank: Path, net: str, sources=REPLAY_SOURCES, pin: s
                     and s.get("holdout_presented") == 0 for s in src),
         f"window updates = planned; windows 2-{n} = run_VA's own realised phase updates of generations {sources[1]}-{sources[-1]}": upd_ok,
         "trainer steps contiguous from 0 (warmup once)": steps_ok,
-        f"measured lr at every window's first and last update = {REPLAY_LR:g} x min(1, step / {REPLAY_WARMUP}) (ramp only inside the warmup)": lr_ok,
-        "value-head step ratio 0.25, tail average over every update, snapshot [125] in every window": len(win) == n and all(
-            abs((w["realised"].get("value_head_step_ratio") or 0) - 0.25) < 1e-4
-            and (w["realised"].get("weight_average") or {}).get("mode") == "tail"
-            and (w["realised"]["weight_average"].get("points"), w["realised"]["weight_average"].get("first_update"),
-                 w["realised"]["weight_average"].get("last_update")) == (w["updates"], 1, w["updates"])
-            and w["realised"].get("snapshot_updates") == SNAPSHOT for w in win),
-        "realised_differs empty": m.get("realised_differs") == [],
-        f"requested settings = VA{sources[-1]}'s train settings (VA's flags, seed {SEED})": va_ref is not None
-            and m.get("settings_requested") == va_ref["config"]["settings"] and m["settings_requested"].get("seed") == SEED,
-        f"architecture = models/{ARCH[net]}.json": spec_ok(m.get("arch") or {}, spec),
         "model.pt and model_avg.pt sealed and unchanged": all(
             k in outs and (d / Path(outs[k]["path"]).name).is_file() and sha_file(d / Path(outs[k]["path"]).name) == outs[k]["sha256"]
             for k in ("model", "model_avg")),
@@ -633,6 +651,28 @@ def valid(run: Path, bank: Path, line: str, last: int, pin: str = LOOP_PIN) -> t
         out.append(f"{name}{g}: " + ("ok" if not bad else "INVALID: " + "; ".join(bad)) + (f" ({info})" if info else ""))
         ok = ok and not bad
     return ok, out
+
+
+def lines_valid(run: Path, bank: Path) -> tuple[list[str], list[str]]:
+    """Each line validated through its LAST SEALED generation (every generation from its first; a generation sealed by a
+    phase whose own validity call never ran, e.g. after a kill or a rerun past an exit-13 stop, is covered too).
+    Returns (the INVALID generations, one summary line per line)."""
+    m = m_line(run)
+    bad, out = [], []
+    for ln in ("M", "VH", "VL"):
+        last = last_sealed(bank, run_of(ln, m), first_gen(ln), VL_CAP if ln == "VL" else M_LAST)
+        name = m if ln == "M" else ln
+        if last < first_gen(ln):
+            out.append(f"{name}: no sealed generation")
+            continue
+        ok, ls = valid(run, bank, ln, last)
+        bad += [x for x in ls if ": INVALID" in x]
+        out.append(f"{name} validity through generation {last}: " + ("ok" if ok else "INVALID"))
+    return bad, out
+
+
+class RuleRefused(Exception):
+    """The rule reads a line that is not valid through its last sealed generation (exit 13)."""
 
 
 # ---- the false-resign stop -------------------------------------------------------------------------------------------
@@ -1047,6 +1087,9 @@ def read_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str])
 
 
 def decide(run: Path, bank: Path) -> tuple[dict, list[str]]:
+    bad, _ = lines_valid(run, bank)
+    if bad:
+        raise RuleRefused("the rule refuses: a line it reads is not valid through its last sealed generation: " + "; ".join(bad))
     rg, m = chosen(run), m_line(run)
     rl = read_lines(run, bank)
     js: dict = {"M": m, "rungs": {str(s): rg[s] for s in SIMS}, "gate": gate_word(run), "K_VL": vl_k(run), "arms": {},
@@ -1130,7 +1173,7 @@ def report(run: Path, bank: Path) -> list[str]:
         for s in SIMS:
             lines.append(f"  VL - VH @ {s} (both halves): {vi.fmt(contrast(run, bank, 'VL', 'VH', s, rg[s])[0])}")
     d, ls = read_contrast(run, bank, "M", "BASE", rg)
-    lines += [f"  main line {m}112-115 - {m}79 (confound: resign entered at generation 80):"] + ls + [f"    VI's main-line words, reported: {vi.main_word(d)}"]
+    lines += [f"  main line {m}112-115 - {m}79 (confounds at generation 80: resign entered, and the loop pin moved 5bc99931f -> 4acb64300):"] + ls + [f"    VI's main-line words, reported: {vi.main_word(d)}"]
     b = bench(run)
     lines.append(f"  stage 0: rho {b['rho']:.3f}, R_L {b['R']['VL']:.0f} / s, m_L {b['s_per_update']['VL']:.4f} s / update; peaks {b['peak_mib']}")
     for ln in ("M", "VH", "VL"):
@@ -1263,7 +1306,12 @@ def main(argv: list[str]) -> int:
     elif cmd == "gate-word":
         print(gate_word(P(0)) or "NONE")
     elif cmd == "plan-pilot":
-        tsv(plan_pilot(P(0), P(1)))
+        rows = plan_pilot(P(0), P(1))
+        if rows and all((P(0) / "cells" / r[0] / "DONE").exists() for r in rows):
+            print("plan-pilot: every planned pilot cell is already DONE but the walk cannot read them (a DONE cell does not cover "
+                  "its chunks' pairs): INVALID", file=sys.stderr)
+            return 12
+        tsv(rows)
     elif cmd == "rung-select":
         rc, line = rung_select(P(0), P(1))
         print(line)
@@ -1272,13 +1320,25 @@ def main(argv: list[str]) -> int:
         tsv(plan(P(0), P(1)))
     elif cmd == "reads":
         tsv(reads(P(0), P(1)))
+    elif cmd == "revalidate":
+        bad, lines = lines_valid(P(0), P(1))
+        print("\n".join(lines + [f"  INVALID {x}" for x in bad]))
+        return 13 if bad else 0
     elif cmd == "rule":
-        js, lines = decide(P(0), P(1))
+        try:
+            js, lines = decide(P(0), P(1))
+        except RuleRefused as e:
+            print(e)
+            return 13
         (P(0) / "rule.json").write_text(json.dumps(js, indent=1, default=str))
         print("\n".join(lines + [f"  VL rule (mechanical): VL {js['arms']['VL']['word']}; VH {js['arms']['VH']['word']}; "
                                  f"next main-line net {js['main_line_next']}"]))
     elif cmd == "rule-dry":   # the rule's lines and json, nothing written (mutation probes)
-        js, lines = decide(P(0), P(1))
+        try:
+            js, lines = decide(P(0), P(1))
+        except RuleRefused as e:
+            print(e)
+            return 13
         print("\n".join(lines) + "\n" + json.dumps(js, default=str, sort_keys=True))
     elif cmd == "report":
         print("\n".join(report(P(0), P(1))))

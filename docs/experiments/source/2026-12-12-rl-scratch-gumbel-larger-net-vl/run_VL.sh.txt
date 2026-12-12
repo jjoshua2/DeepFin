@@ -46,7 +46,7 @@
 #   sha check.
 set -u -o pipefail
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
-CHECK_SHA=33a948a6aecdcfdfe32b3265fa2c3a95e175a1a786038f344edcbb2eebf29828   # check_VL_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
+CHECK_SHA=3bd1176c989f43234222adaad95df6ff6a7f470bef18f801b96067f63458679c   # check_VL_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
 B=${XF_BANK:-$REAL_BANK}
 if [ "$(readlink -f "$B")" = "$(readlink -f "$REAL_BANK")" ]; then
   for v in XF_PY XF_L XF_PREPARE XF_READY XF_FAKE_MATCH XF_DRY XF_FREE_GIB XF_MEM_GIB; do
@@ -239,10 +239,12 @@ case $brc in
   0) [[ $BS == *"ABOVE "* ]] && log "stage 0: M79's collect rate is above 40,000 simulations / s: reported only, the run continues (rho is unaffected)";;
   2) ts=$(date -u +%Y%m%dT%H%M%SZ)
      for P in M_collect L_collect M_train L_train; do
-       for x in "$OUT/bench/$P" "$OUT/bench/$P.peak_mib"; do [ -e "$x" ] && mv "$x" "$x.belowfloor_$ts"; done
+       for x in "$OUT/bench/$P" "$OUT/bench/$P.peak_mib" "$OUT/bench/$P.poll"; do [ -e "$x" ] && mv "$x" "$x.belowfloor_$ts"; done
      done
      log "stage 0: M79's collect rate is below the registered floor (32,000 simulations / s: the starved regime); the parts are moved aside and the stage retries (exit 1)"; exit 1;;
-  13) log "STOPPED: s384x10's stage-0 peak GPU memory is over the registered ceiling (not retryable)"; exit 13;;
+  13) if [[ $BS == *"REPLAY SETTINGS INVALID"* ]]; then
+        log "STOPPED: a stage-0 train replay did not request or realise the registered settings (pin, VA79's settings, lr, value head, average, snapshot, architecture): the bring-ups would not either (not retryable)"
+      else log "STOPPED: s384x10's stage-0 peak GPU memory is over the registered ceiling (not retryable)"; fi; exit 13;;
   12) log "INVALID: bench.json disagrees with stage 0's outputs"; exit 12;;
   *) log "stage 0 cannot be derived (rc=$brc)"; exit 1;;
 esac
@@ -273,7 +275,8 @@ for NET in VL FL; do
 done
 
 # ---- 3. the gate ------------------------------------------------------------------------------------------------------
-cells < <($R plan-gate "$OUT" "$B")
+PG=$($R plan-gate "$OUT" "$B") || { log "the gate's cells cannot be planned (rc=$?)"; exit 1; }
+cells <<< "$PG"
 recheck "before the gate"
 GL=$($R gate "$OUT" "$B"); grc=$?
 while IFS= read -r ln; do log "gate: $ln"; done <<< "$GL"
@@ -317,13 +320,23 @@ while :; do
     log "$A: its false-resign stop fired at generation $G: the line trains no further (word STOPPED (false resign)); the others continue"
   fi
 done
+# every line valid through its last sealed generation, whether or not this invocation trained it (a rerun after an exit-13
+# stop at a line's last generation, or a driver killed between a phase's seal and its validity call, reaches here with
+# that generation sealed and unchecked); before anything is played or decided
+RV=$($R revalidate "$OUT" "$B" 2>&1); rvrc=$?
+while IFS= read -r ln; do log "schedule end: $ln"; done <<< "$RV"
+[ $rvrc -eq 0 ] || { log "STOPPED: a line is INVALID through its last sealed generation (re-validated after the schedule); not retryable"; exit 13; }
 KC=$($R k-check "$OUT" "$B") || { log "INVALID: $KC"; exit 12; }
 log "$KC"
 
 # ---- 5. the pilot (never reused), the rung sealed before any deciding cell -------------------------------------------
+NP=0
 while :; do
-  PP=$($R plan-pilot "$OUT" "$B") || { log "the pilot cannot be planned"; exit 1; }
+  PP=$($R plan-pilot "$OUT" "$B" 2>&1); pprc=$?
+  [ $pprc -eq 12 ] && { log "INVALID: $PP; not retryable"; exit 12; }
+  [ $pprc -eq 0 ] || { log "the pilot cannot be planned (rc=$pprc)"; exit 1; }
   [ -n "$PP" ] || break
+  NP=$((NP + 1)); [ $NP -le 15 ] || { log "INVALID: the pilot did not converge in 15 steps; not retryable"; exit 12; }
   cells <<< "$PP"
 done
 recheck "before the rung choice"
@@ -332,14 +345,17 @@ log "$RS"
 [ $rsrc -eq 0 ] || { log "INVALID: the rung cannot be derived from the pilot or disagrees with rungs.json"; exit 12; }
 
 # ---- 6. deciding cells, rule ------------------------------------------------------------------------------------------
-cells < <($R plan "$OUT" "$B")
+PL=$($R plan "$OUT" "$B") || { log "the deciding cells cannot be planned (rc=$?)"; exit 1; }
+cells <<< "$PL"
 recheck "before the rule"
 RS=$($R rung-select "$OUT" "$B"); rsrc=$?   # re-derived from the sealed pilot cells and compared before the rule reads it
 log "$RS"
 [ $rsrc -eq 0 ] || { log "INVALID: rungs.json disagrees with the pilot before the rule"; exit 12; }
 GL=$($R gate "$OUT" "$B") || { log "INVALID: gate.json disagrees with its re-derivation before the rule"; exit 12; }
 KC=$($R k-check "$OUT" "$B") || { log "INVALID: $KC"; exit 12; }
-RL=$($R rule "$OUT" "$B") || { log "rule failed"; exit 1; }
+RL=$($R rule "$OUT" "$B"); rlrc=$?
+[ $rlrc -eq 13 ] && { log "STOPPED: $RL; not retryable"; exit 13; }
+[ $rlrc -eq 0 ] || { log "rule failed (rc=$rlrc)"; exit 1; }
 while IFS= read -r ln; do log "deciding: $ln"; done <<< "$RL"
 
 # ---- 7. reported readings ---------------------------------------------------------------------------------------------

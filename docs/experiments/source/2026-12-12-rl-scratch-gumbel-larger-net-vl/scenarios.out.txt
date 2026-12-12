@@ -72,10 +72,10 @@ resume_replay                  want 0   got 0   PASS | VL: finished: VL rule (me
    resume_replay rerun: stage-0 parts 0, partial moved aside 1 (want 0 / 1)
 resume_gate                    want 12  got 12  PASS | VL: INVALID cell e1750_FL0_s100_c14: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != fd516d8ae484c7ce908d731abef1c99f1e5e57722f1b03c7029ba7f101ca7ed6;
 resume_gate                    want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
-   resume_gate rerun: cells started 7 gate cells (want 1: the invalid one, moved aside)
+   resume_gate rerun: cells started 7 gate cells (want 7: the invalid one, moved aside, + the 6 the stop left unplayed)
 resume_pilot                   want 12  got 12  PASS | VL: INVALID cell pilot_e1750_VH115_s100_c19: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != 60ab344e98c16be435d5e26f7c806ad7d652941a9fa08639ffbb4d92429fd04c;
 resume_pilot                   want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
-   resume_pilot rerun: pilot cells started 20 (want 1 + the next rung's), generations started 0 (want 0)
+   resume_pilot rerun: pilot cells started 20 (want 20: the invalid one, moved aside, + the cells the stop left unplayed and the walk's next rungs), generations started 0 (want 0)
 resume_cells                   want 12  got 12  PASS | VL: INVALID cell e1900_VL11_s100_c5: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != 705ae6caf3e70a87de387179d290eb5806b2db441ebdadb1dbb38c8f89d29396;
 resume_cells                   want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
    resume_cells rerun: cells started 54 (want the invalid one + the cells not yet played), pilot cells 0 (want 0)

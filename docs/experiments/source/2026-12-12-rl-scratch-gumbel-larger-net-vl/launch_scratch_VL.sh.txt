@@ -79,6 +79,31 @@ retry8() {
     gate "$label" || return 8
   done
 }
+# Stage 0's peak-memory sampler. The pins' gpu_gate refuses a gated python while any SIBLING process holds the GPU device
+# (only the caller's ancestors and descendants are exempt), and nvidia-smi holds /dev/dxg while it queries. So no
+# sampler may exist while a gated python is starting: sampled_run starts the python first, starts the sampler only
+# after the python's own gate has passed (its "gpu_gate: simple_rl_loop: OK" line, printed after the gate's last device
+# check), and stops it when the python exits (before any retry's next gated start). The sampler is the installed VA
+# launcher's mem_sampler form, one-shot queries 2 s apart, run under the process name vl_mem_sampler.
+SMP=
+mem_sampler() {
+  exec bash -c 'while :; do echo "$(date +%s),$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1 | tr -d " ")"; sleep 2; done >> "$1"' vl_mem_sampler "$1"
+}
+stop_sampler() { [ -n "$SMP" ] && { pkill -P "$SMP" 2>/dev/null; kill "$SMP" 2>/dev/null; wait "$SMP" 2>/dev/null; SMP=; }; return 0; }
+sampled_run() {  # sampled_run LOG POLL CMD...
+  local log=$1 poll=$2 pid n0 rc; shift 2
+  n0=$(grep -c '^gpu_gate: simple_rl_loop: OK' "$log" 2>/dev/null); n0=${n0:-0}
+  "$@" >> "$log" 2>&1 & pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ -z "$SMP" ] && [ "$(grep -c '^gpu_gate: simple_rl_loop: OK' "$log" 2>/dev/null)" -gt "$n0" ]; then
+      mem_sampler "$poll" & SMP=$!
+    fi
+    sleep 1
+  done
+  wait "$pid"; rc=$?
+  stop_sampler
+  return $rc
+}
 pincheck() {
   [ "$(git -C "$PINW" rev-parse HEAD 2>/dev/null)" = "$PIN" ] || { tl "REFUSED: $PINW is not at $PIN"; exit 9; }
   [ -n "$(git -C "$PINW" status --porcelain --untracked-files=no)" ] && { tl "REFUSED: $PINW has tracked edits"; exit 9; }
@@ -199,8 +224,9 @@ bench)
   mkdir -p "$OUT/bench"
   lockrun "$OUT/bench"
   pincheck
-  if [ -e "$D" ] || [ -e "$D.peak_mib" ]; then
-    ts=$(date -u +%Y%m%dT%H%M%SZ); [ -e "$D" ] && mv "$D" "$D.partial_$ts"; [ -e "$D.peak_mib" ] && mv "$D.peak_mib" "$D.peak_mib.partial_$ts"
+  if [ -e "$D" ] || [ -e "$D.peak_mib" ] || [ -e "$D.poll" ]; then
+    ts=$(date -u +%Y%m%dT%H%M%SZ)
+    for x in "$D" "$D.peak_mib" "$D.poll"; do [ -e "$x" ] && mv "$x" "$x.partial_$ts"; done
     tl "stage 0 $PART: an earlier attempt moved aside"
   fi
   case "$PART" in
@@ -214,20 +240,23 @@ bench)
   gate "stage 0 $PART" || exit 8
   tl "stage 0 $PART start"
   POLL=$OUT/bench/$PART.poll
-  nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -lms 500 > "$POLL" 2>/dev/null &
-  SMI=$!
+  trap 'stop_sampler; rm -f "$PIDFILE"' EXIT
   case "$PART" in
     # shellcheck disable=SC2086
-    *_collect) retry8 "stage 0 $PART" bash -c 'cd "$1" && shift && PYTHONPATH=. exec "$@"' _ "$PINW" "$PY" -u "scripts/${CMD[0]}" "${CMD[@]:1}" \
+    *_collect) retry8 "stage 0 $PART" sampled_run "$OUT/bench/$PART.log" "$POLL" \
+                 bash -c 'cd "$1" && shift && PYTHONPATH=. exec "$@"' _ "$PINW" "$PY" -u "scripts/${CMD[0]}" "${CMD[@]:1}" \
                  --games "$BENCH_GAMES" --collect-procs "$COLLECT_PROCS" --concurrency "$CONCURRENCY" --max-plies "$BENCH_MAX_PLIES" \
-                 $COLLECT $TRAIN >> "$OUT/bench/$PART.log" 2>&1;;
+                 $COLLECT $TRAIN;;
     # shellcheck disable=SC2086
-    *_train) retry8 "stage 0 $PART" bash -c 'cd "$1" && shift && PYTHONPATH=. exec "$@"' _ "$PINW" "$PY" -u "scripts/${CMD[0]}" "${CMD[@]:1}" \
-               $TRAIN_VA >> "$OUT/bench/$PART.log" 2>&1;;
+    *_train) retry8 "stage 0 $PART" sampled_run "$OUT/bench/$PART.log" "$POLL" \
+               bash -c 'cd "$1" && shift && PYTHONPATH=. exec "$@"' _ "$PINW" "$PY" -u "scripts/${CMD[0]}" "${CMD[@]:1}" \
+               $TRAIN_VA;;
   esac
   rc=$?
-  kill "$SMI" 2>/dev/null; wait "$SMI" 2>/dev/null
-  [ $rc -eq 0 ] && { sort -n "$POLL" | tail -1 | tr -d ' ' > "$D.peak_mib.tmp" && mv "$D.peak_mib.tmp" "$D.peak_mib"; }
+  [ $rc -eq 0 ] && { cut -d, -f2 "$POLL" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -1 > "$D.peak_mib.tmp"; }
+  [ $rc -eq 0 ] && [ -s "$D.peak_mib.tmp" ] && mv "$D.peak_mib.tmp" "$D.peak_mib"
+  rm -f "$D.peak_mib.tmp"
+  [ $rc -eq 0 ] && [ ! -s "$D.peak_mib" ] && { tl "stage 0 $PART: no memory sample was taken (the python's gate line never appeared, or it ended within 2 s)"; rc=1; }
   tl "stage 0 $PART end rc=$rc (peak memory.used $(cat "$D.peak_mib" 2>/dev/null || echo '?') MiB)"
   exit $rc;;
 esac

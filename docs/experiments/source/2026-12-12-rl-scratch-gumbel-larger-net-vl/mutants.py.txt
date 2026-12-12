@@ -59,6 +59,14 @@ PROBES += [["replay-valid", "FL", *bank("r_FL_arch")], ["resign-stop", "VH", *ba
            ["bench-seal", *bank("mem_high")], ["bench-seal", *bank("happy_va")], ["bench-seal", *bank("rate_high")]]
 for n in ("vi_unfinished", "vi_norule", "vi_edited", "vi_words", "vi_cell", "happy_va", "happy_ve", "happy_vw"):
     PROBES.append(["vi-decision", str(D / n)])
+# added after the independent review (its 7 probes, then banks for its surviving mutants and for the review's fixes)
+PROBES += [["next", *bank(n)] for n in ("vh_falsestop", "v_M_82_falseresign", "happy_ve", "short", "unread")]
+PROBES += [["net", "VL0", *bank("happy_va")], ["net", "FL0", *bank("happy_va")]]
+PROBES += [["gate", *bank("gate_sat")], ["rule-dry", *bank("gate_sat")], ["rule-dry", *bank("vl_adopt")], ["gate", *bank("vl_adopt")],
+           ["walk", "[70,84]", "[14]", "91"], ["next", *bank("vl_kopen")], ["k-check", *bank("k_overrun")],
+           ["revalidate", *bank("happy_va")], ["revalidate", *bank("lastgen_invalid")], ["revalidate", *bank("lastgen_mut_a")],
+           ["rule-dry", *bank("lastgen_mut_a")], ["plan-pilot", *bank("pilot_short")], ["plan-pilot", *bank("happy_va")],
+           ["bench-seal", *bank("bench_settings")], ["bench-seal", *bank("bench_pin")]]
 
 T = "    if all(d[s][\"lo\"] > 0 for s in SIMS):   # type: ignore[index]\n        return \"HELPS\"\n    if md[\"diff\"] > ADOPT_VL"
 MUTANTS = {
@@ -125,7 +133,7 @@ MUTANTS = {
     "replay: warmup 500 -> flat lr": ("    return base * min(1.0, step / warmup) if warmup > 0 else base", "    return base"),
     "replay: realised_differs not checked": ('        "realised_differs empty": m.get("realised_differs") == [],', '        "realised_differs empty": True,'),
     "replay: requested settings not checked": ('            and m.get("settings_requested") == va_ref["config"]["settings"] and m["settings_requested"].get("seed") == SEED,', '            and True,'),
-    "replay: architecture not checked": ('        f"architecture = models/{ARCH[net]}.json": spec_ok(m.get("arch") or {}, spec),', '        f"architecture = models/{ARCH[net]}.json": True,'),
+    "replay: architecture not checked": ('        f"architecture = models/{spec_name}.json": spec_ok(m.get("arch") or {}, spec),', '        f"architecture = models/{spec_name}.json": True,'),
     "replay: pin not checked": ('        f"the replay ran at {pin[:9]}, clean": m.get("git") == {"sha": pin, "dirty": False},', '        f"the replay ran at {pin[:9]}, clean": True,'),
     # loop validity
     "resign settings not checked": ('        "collect settings: every resign key at its registered value": all(cs.get(k) == v for k, v in RESIGN.items()),',
@@ -163,6 +171,25 @@ MUTANTS = {
     "VI's finished line not required": ("    if not fin:\n        return None, \"VI has not finished", "    if False:\n        return None, \"VI has not finished"),
     "guard admits leading zeros": ('    ok = mm is not None and mm.group(2) == str(int(mm.group(2)))', '    ok = mm is not None'),
     "guard admits VL61": ("VL_CAP, VL_MIN_READ = 60, 4", "VL_CAP, VL_MIN_READ = 61, 4"),
+    # added after the independent review: its surviving mutants R4, R6, R12, R15, R17 (R9, R10, R13 are caught by its probes,
+    # added above), and the review's fixes (blocker 2 (a) and (b), minor 1, minor 2)
+    "R4 walk trains on an exact tie": ("    elif n == 0 or abs(cum[n] + costs[-1] - target) < abs(cum[n] - target):", "    elif n == 0 or abs(cum[n] + costs[-1] - target) <= abs(cum[n] - target):"),
+    "R6 gate's saturated-VL0 branch inverted": ('GATE_CHUNKS)["score"] < 0.5 for s, p in pts.items())', 'GATE_CHUNKS)["score"] > 0.5 for s, p in pts.items())'),
+    "R12 consequence: VL ADOPT not adopted": ('    if words["VL"] in ("HELPS", "ADOPT"):\n        nxt = f"VL{vl_k(run)}"', '    if words["VL"] in ("HELPS",):\n        nxt = f"VL{vl_k(run)}"'),
+    "R15 k re-derivation drops len(vl) <= K + 1": (' and len(vl) <= kj["K"] + 1', ''),
+    "R17 schedule's VL cumulative list lags one generation": ('"cum_list": [base] + [base + sum(cs[:i + 1]) for i in range(len(cs))]', '"cum_list": [base] + [base + sum(cs[:i]) for i in range(len(cs))]'),
+    "R13 gate's VL0 = the replay's raw model.pt": ('        return d / "model_avg.pt", (man or {}).get("outputs", {}).get("model_avg", {}).get("sha256")',
+                                                  '        return d / "model.pt", (man or {}).get("outputs", {}).get("model", {}).get("sha256")'),
+    "R9 a false-resign-stopped VH stays schedulable": (' and not lines["VH"]["stopped"],', ','),
+    "R10 M's false-resign stop not mapped to MSTOP": ('    if lines["M"]["stopped"]:\n        return "MSTOP", info', '    if False:\n        return "MSTOP", info'),
+    "(b) the rule does not refuse an invalid line": ("    if bad:\n        raise RuleRefused(", "    if False:\n        raise RuleRefused("),
+    "(a) re-validation covers M only": ('    for ln in ("M", "VH", "VL"):\n        last = last_sealed(bank, run_of(ln, m), first_gen(ln), VL_CAP if ln == "VL" else M_LAST)\n        name = m if ln == "M" else ln',
+                                        '    for ln in ("M",):\n        last = last_sealed(bank, run_of(ln, m), first_gen(ln), VL_CAP if ln == "VL" else M_LAST)\n        name = m if ln == "M" else ln'),
+    "(a) re-validation stops one generation short of the last sealed": ("        ok, ls = valid(run, bank, ln, last)\n", "        ok, ls = valid(run, bank, ln, last - 1)\n"),
+    "(a) revalidate exits 0 on an invalid line": ("        return 13 if bad else 0\n    elif cmd == \"rule\":", "        return 0\n    elif cmd == \"rule\":"),
+    "minor 2: a DONE-only pilot plan not refused": ("        if rows and all((P(0) / \"cells\"", "        if False and all((P(0) / \"cells\""),
+    "minor 1: stage 0's replay settings not checked": ('        if bad:\n            out.setdefault("replay_settings_bad", {})', '        if False:\n            out.setdefault("replay_settings_bad", {})'),
+    "minor 1: stage 0's settings checks read VL's architecture for M_train": ('replay_settings_checks(rm, bank, "s256x8" if net == "M" else ARCH["VL"]', 'replay_settings_checks(rm, bank, ARCH["VL"]'),
     "guard admits FL1": ('or (ln == "VL" and 0 <= g <= VL_CAP) or net == "FL0")', 'or (ln == "VL" and 0 <= g <= VL_CAP) or ln == "FL")'),
 }
 

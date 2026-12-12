@@ -95,10 +95,10 @@ again resume_replay va 0
 echo "   resume_replay rerun: stage-0 parts $(cnt resume_replay 'stage 0 [A-Z]_[a-z]*: start'), partial moved aside $(ls $S/dry/resume_replay/run_VLnext/bringup | grep -c partial) (want 0 / 1)"
 run resume_gate va 12 XF_WRONG_SHA=e1750_FL0_s100_c14
 again resume_gate va 0
-echo "   resume_gate rerun: cells started $(grep -c 'cell .*_\(VL0\|FL0\)_.* start' $S/dry/resume_gate/driver.out) gate cells (want 1: the invalid one, moved aside)"
+echo "   resume_gate rerun: cells started $(grep -c 'cell .*_\(VL0\|FL0\)_.* start' $S/dry/resume_gate/driver.out) gate cells (want 7: the invalid one, moved aside, + the 6 the stop left unplayed)"
 run resume_pilot va 12 XF_WRONG_SHA=pilot_e1750_VH115_s100_c19
 again resume_pilot va 0
-echo "   resume_pilot rerun: pilot cells started $(grep -c 'cell pilot_.* start' $S/dry/resume_pilot/driver.out) (want 1 + the next rung's), generations started $(cnt resume_pilot 'to generation [0-9]*: start') (want 0)"
+echo "   resume_pilot rerun: pilot cells started $(grep -c 'cell pilot_.* start' $S/dry/resume_pilot/driver.out) (want 20: the invalid one, moved aside, + the cells the stop left unplayed and the walk's next rungs), generations started $(cnt resume_pilot 'to generation [0-9]*: start') (want 0)"
 run resume_cells va 12 XF_WRONG_SHA=e1900_VL11_s100_c5
 again resume_cells va 0
 echo "   resume_cells rerun: cells started $(cnt resume_cells 'cell .* start') (want the invalid one + the cells not yet played), pilot cells $(grep -c 'cell pilot_.* start' $S/dry/resume_cells/driver.out) (want 0)"
