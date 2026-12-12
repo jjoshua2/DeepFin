@@ -205,6 +205,87 @@ def _arm(tmp_path: Path, name: str, source: tuple[Path, Path, Path], *extra: str
                  init=src / "gen_0000" / "model.pt")
 
 
+@pytest.mark.parametrize("kind", ["kl_reference", "prior_mix_reference", "sl_shard_0000", "kl_reference_params"])
+def test_snapshot_cannot_mix_old_and_new_inputs_at_the_same_path(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: tuple[Path, Path, Path], kind: str) -> None:
+    from tests.simple_rl_helpers import save_tiny_checkpoint
+
+    shards = sorted((source[2] / "gen_0001" / "collect" / "shards").glob("*.zarr"))
+    if kind == "kl_reference_params":
+        # A Ray checkpoint with no embedded architecture reads its parent's
+        # params.json. Keep the actual weights file unchanged across the kill.
+        checkpoint = tmp_path / "trial" / "checkpoint_000001"
+        checkpoint.mkdir(parents=True)
+        legacy = save_tiny_checkpoint(checkpoint / "trainer.pt", seed=1)
+        payload = torch.load(legacy, map_location="cpu", weights_only=True)
+        path = checkpoint.parent / "params.json"
+        path.write_text(json.dumps(payload.pop("arch")))
+        torch.save(payload, legacy)
+        flags = ["--kl-wdl", "1", "--kl-reference", str(checkpoint)]
+    elif kind == "sl_shard_0000":
+        # Two different 25-row shards yield the same batch plan and cursor.
+        path = tmp_path / "sl" / "only.zarr"
+        shutil.copytree(shards[0], path)
+        flags = ["--sl-mix-dir", str(path.parent), "--sl-mix-frac", "0.125"]
+    else:
+        path = save_tiny_checkpoint(tmp_path / "reference.pt", seed=1)
+        flags = (["--kl-policy", "1", "--kl-reference", str(path)] if kind == "kl_reference" else
+                 ["--policy-prior-mix", "0.5", "--prior-mix-reference", str(path)])
+    argv = _arm(tmp_path, "interrupted", source, "--snapshot-updates", "2", *flags)
+    real = learn_mod.write_snapshot
+
+    def die(**kw: Any) -> None:
+        real(**kw)
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(learn_mod, "write_snapshot", die)
+        with pytest.raises(Killed):
+            simple_rl_loop.main(argv)
+
+    if kind == "kl_reference_params":
+        params = json.loads(path.read_text())
+        params["use_deepnorm"] = not params["use_deepnorm"]
+        path.write_text(json.dumps(params))
+    elif kind == "sl_shard_0000":
+        shutil.rmtree(path)
+        shutil.copytree(shards[1], path)
+    else:
+        save_tiny_checkpoint(path, seed=2)
+    assert simple_rl_loop.main(argv) == 0
+    assert simple_rl_loop.main(_arm(tmp_path, "clean", source, "--snapshot-updates", "2", *flags)) == 0
+    train = _train(tmp_path / "interrupted")
+    manifest = json.loads((train / "manifest.json").read_text())
+    assert manifest["inputs"][kind]["sha256"] == sha256_tree(path)
+    assert _same(_weights(train / "model.pt"), _weights(_train(tmp_path / "clean") / "model.pt"))
+    assert manifest["summary"]["resumed_from_snapshot"] is None
+
+
+def test_reference_change_before_seal_preserves_snapshot_for_original_input(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: tuple[Path, Path, Path]) -> None:
+    from tests.simple_rl_helpers import save_tiny_checkpoint
+
+    path = save_tiny_checkpoint(tmp_path / "anchor.pt", seed=7)
+    original = path.read_bytes()
+    argv = _arm(tmp_path, "arm", source, "--snapshot-updates", "2", "--kl-wdl", "1", "--kl-reference", str(path))
+    train = _train(tmp_path / "arm")
+    real = learn_mod.write_snapshot
+
+    def swap(**kw: Any) -> Any:
+        record = real(**kw)
+        path.write_bytes(b"replaced")
+        return record
+
+    with monkeypatch.context() as patch:
+        patch.setattr(learn_mod, "write_snapshot", swap)
+        with pytest.raises(RuntimeError, match="kl_reference changed during training"):
+            simple_rl_loop.main(argv)
+    assert not (train / "manifest.json").exists()
+    path.write_bytes(original)
+    assert simple_rl_loop.main(argv) == 0
+    assert json.loads((train / "manifest.json").read_text())["summary"]["resumed_from_snapshot"] == 2
+
+
 def test_arms_on_one_collect_see_identical_batches(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: tuple[Path, Path, Path]) -> None:
     src = source[2]
