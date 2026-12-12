@@ -58,7 +58,7 @@ from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
     check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
-    trainer_kwargs,
+    trainer_kwargs, verified_presentation_records, verify_window_shards,
 )
 from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings
@@ -602,6 +602,11 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
         try:
             refuse_capped_collects(lineage_capped_collects(run_dir, max(to_train, default=0)), settings)
             for g in to_train:
+                # A standalone redo unseals the old phase and may move all
+                # later stages before train_generation gets to load_window.
+                if a.command == "train" and a.redo:
+                    verify_window_shards(run_dir, g, settings)
+                    verified_presentation_records(run_dir, before_generation=g)
                 # Knowable only once the phase's collects are sealed; otherwise
                 # train_generation refuses before its first update.
                 planned = planned_phase_updates(run_dir, g, settings)

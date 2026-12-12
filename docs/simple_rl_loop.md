@@ -212,6 +212,13 @@ sampling with replacement over the last `--window` generations (default 4) for
 recorded as `sampling: with_replacement`. `--window`, `--updates` and
 `--passes` are refused without it.
 
+Before training, the learner checks the sealed shard directory of each generation
+in its window, including the game IDs that determine the holdout split. For a
+referenced collect it checks the source file list as well as the individual
+hashes. It also verifies the earlier phases' `presented.npz` hashes before
+using their row counts or supervised corpus cursor. A standalone `train --redo`
+checks these inputs before unsealing the phase or moving later stages.
+
 A `--holdout-frac` share of games (by game id) is never trained on;
 the newest generation's held-out rows give policy CE to the stored target, policy
 entropy and value NLL before and after the phase. Mean |ΔQ| and policy KL against
