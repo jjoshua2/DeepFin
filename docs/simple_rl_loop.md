@@ -226,13 +226,17 @@ samples moves at its default temperature 0.1, so the two games of an opening pai
 are not mirror images of each other. Book plies replayed default to the split's
 `eval_max_plies`; a smaller `--eval-opening-plies` is refused (games would start
 mid-line). Only each arena's final record is read, and it must be complete
-(`games == games_requested`, not truncated) or the stage fails. Both matches'
+(`games == games_requested == --eval-games`, not truncated) or the stage fails. Both matches'
 records are written to `ledger.jsonl` together, replacing any rows an interrupted
 attempt left for that generation, so a redo never duplicates them. `--search-shape
 training` takes c_scale/topk/policy temperature from this tree's production yaml,
-which need not equal the loop's own collection flags; add `--arena-arg` to override.
-With `--syzygy` the arena is strict: a single game still unresolved at
-`--eval-max-plies` invalidates the match (the arena refuses to score it a draw).
+which can differ from the loop's own collection flags. Use repeated
+`--arena-arg` flags for search tuning, e.g. `--arena-arg=--cand-gumbel=topk=8`
+and `--arena-arg=--ref-gumbel=topk=8`. The loop refuses overrides of its
+checkpoints, openings, budgets, match settings or output paths before pinning
+the run. Relative paths use the directory where the loop was started.
+With `--syzygy` the arena is strict by default. A single game still unresolved at
+`--eval-max-plies` invalidates the match unless `--arena-arg=--on-max-plies=draw` is set.
 A weak or random net at low sims can hit that; pass `--eval-no-syzygy` or a higher
 `--eval-max-plies` for such runs.
 The tripwire table (policy entropy, target entropy, prior entropy, KL, draw and

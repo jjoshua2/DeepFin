@@ -53,6 +53,7 @@ from chess_anti_engine.simple_rl.evaluate import (
     evaluate_generation,
     format_table,
     tripwire_table,
+    validate_arena_options,
 )
 from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
@@ -566,6 +567,11 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     ``--collect-from`` source, "train" the init-optimizer source, the capped
     lineage and the snapshot plan against the phase's planned updates.
     """
+    # These options are pinned even when the split is not available yet.
+    try:
+        validate_arena_options(a.eval_games, tuple(a.arena_arg or ()))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     settings = train_settings(a, run_dir)
     cs = collect_settings(a)
     try:
@@ -1141,7 +1147,8 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "run_config.json. A run pinned before #1604 evaluated under claimable on either route, so "
                         "its resume needs --eval-draw-rule claimable (or --draw-rule claimable on the strict route)")
     e.add_argument("--reference-checkpoint", default=None, help="new-vs-reference opponent (default: generation 0)")
-    e.add_argument("--arena-arg", action="append", help="extra argument passed to arena_standard (repeatable)")
+    e.add_argument("--arena-arg", action="append",
+                   help="extra arena tuning argument (repeatable); cannot override loop-controlled settings")
     e.add_argument("--tripwire", action="store_true", help="exit 3 when an armed threshold is crossed")
     for name, (column, kind) in TRIPWIRE_FIELDS.items():
         e.add_argument("--" + name.replace("_", "-"), type=float, default=None,

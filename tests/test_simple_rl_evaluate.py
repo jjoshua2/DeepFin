@@ -52,11 +52,78 @@ def test_a_kill_between_the_two_matches_leaves_no_duplicate_ledger_rows(
     {"games": 8, "games_requested": 8, "truncated": True},
     {"games": 6, "games_requested": 8, "truncated": False},
     {"games": 8, "truncated": False},
+    {"games": 8.5, "games_requested": 8, "truncated": False},
+    {"games": 8, "games_requested": 8.5, "truncated": False},
 ])
 def test_an_incomplete_arena_record_is_refused(tmp_path: Path, record: dict[str, Any]) -> None:
     with pytest.raises(RuntimeError, match="incomplete"):
-        ev.check_complete(record, tmp_path / "arena.jsonl")
-    ev.check_complete({"games": 8, "games_requested": 8, "truncated": False}, tmp_path / "arena.jsonl")
+        ev.check_complete(record, tmp_path / "arena.jsonl", expected_games=8)
+    ev.check_complete({"games": 8, "games_requested": 8, "truncated": False}, tmp_path / "arena.jsonl", expected_games=8)
+
+
+@pytest.mark.parametrize("flags", [
+    ["--eval-games", "3"],
+    ["--arena-arg=--games=2"],
+    ["--arena-arg=--reference", "--arena-arg=other.pt"],
+    ["--arena-arg=--opening-pl=1"],  # argparse accepts unambiguous prefixes
+    ["--arena-arg=--sims-reference=1"],
+    ["--arena-arg=--cand-gumbel=topk=8, simulations =1"],
+    ["--arena-arg=--ref-gum", "--arena-arg=add_noise=true"],
+    ["--arena-arg=--sprt"],
+    ["--arena-arg=--draw-rule=claimable"],
+    ["--arena-arg=--out=other.jsonl"],
+])
+def test_invalid_arena_settings_are_refused_before_pinning(tmp_path: Path, flags: list[str]) -> None:
+    run = tmp_path / "run"
+    with pytest.raises(SystemExit, match=r"--arena-arg|--eval-games"):
+        simple_rl_loop.main(["run", "--run-dir", str(run), "--openings-dir", str(tmp_path),
+                             "--generations", "1", "--device", "cpu", "--random-init",
+                             "--eval-opening-plies", "16", *flags])
+    assert not run.exists()
+
+
+def test_arena_search_tuning_is_still_forwarded(tmp_path: Path) -> None:
+    extra = ("--cand-gumbel", "topk=8", "--ref-gumbel=topk=8", "--temperature=0.2")
+    cmd = ev.arena_command(candidate=tmp_path / "a.pt", reference=tmp_path / "b.pt",
+                           openings_pgn=tmp_path / "o.pgn", out=tmp_path / "out.jsonl", label="test",
+                           settings=ev.EvalSettings(extra_args=extra))
+    assert cmd[-len(extra):] == list(extra)
+
+
+def test_wrong_size_second_match_cannot_replace_ledger_or_seal_eval(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(cmd: list[str], *, out: Path, log: Path) -> dict[str, Any]:
+        del cmd, log
+        games = 200 if "vs_previous" in out.name else 2
+        record = {"games": games, "games_requested": games, "truncated": False}
+        out.write_text(json.dumps(record) + "\n")
+        return record
+
+    monkeypatch.setattr(ev, "run_arena", fake)
+    kw = _kw(tmp_path)
+    kw["settings"] = ev.EvalSettings(games=200)
+    ledger = tmp_path / ev.LEDGER
+    old = json.dumps({"generation": 0, "match": "older"}) + "\n"
+    ledger.write_text(old)
+    with pytest.raises(RuntimeError, match="200"):
+        ev.evaluate_generation(**kw)
+    assert ledger.read_text() == old
+    assert ev.read_manifest(tmp_path / "gen_0001" / "eval") is None
+
+
+def test_arena_sees_relative_paths_from_the_loop_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    monkeypatch.setattr(ev, "REPO_ROOT", tmp_path)
+    # A real child must see both the caller's pause marker and output directory.
+    Path("PAUSE").touch()
+    out = Path("arena.jsonl")
+    script = ("from pathlib import Path; assert Path('PAUSE').is_file(); "
+              """Path('arena.jsonl').write_text('{"games":2,"games_requested":2,"truncated":false}')""")
+    assert ev.run_arena([sys.executable, "-c", script], out=out, log=Path("arena.log"))["games"] == 2
 
 
 @pytest.mark.parametrize("limit", [float("nan"), float("inf"), float("-inf")])
