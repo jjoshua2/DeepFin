@@ -1,0 +1,16 @@
+#!/bin/bash
+# Build the VL dry-run base banks: one per VI outcome (VI's own registered driver run on VI's stub bank, scratch vi/<o>:
+# main_line_next VA79 / VE79 / VW79), hard-linked (no byte is copied; every later writer replaces files, never edits
+# them in place), plus run_VA generations 48-49's light records (copied read-only from the registered bank: the replay's
+# first two sources) and models/s384x10.json. Never writes to the bank.
+set -eu
+S=<SCRATCH>
+for o in va ve vw; do
+  D=$S/dry/base_$o
+  rm -rf "$D"; mkdir -p "$S/dry"
+  cp -al "$S/vi/$o" "$D"
+  rm -f "$D/driver.out" "$D/arms_VI.pid"
+  cp -a "$S/templates/va/gen_0048" "$S/templates/va/gen_0049" "$D/run_VA/loop/"
+  cp "$S/templates/s384x10.json" "$D/models/"
+  echo "base bank $o: VI says $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["main_line_next"])' "$D/run_VInext/rule.json")"
+done

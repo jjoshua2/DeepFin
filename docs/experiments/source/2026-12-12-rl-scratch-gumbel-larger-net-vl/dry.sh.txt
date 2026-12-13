@@ -1,0 +1,27 @@
+#!/bin/bash
+# dry.sh NAME OUTCOME [ENV=VAL ...]: hard-link the base bank of VI outcome OUTCOME (va / ve / vw) to NAME (unless it
+# exists, for a resume), copy the VL apparatus in, run the real run_VL.sh on it (CPU only)
+S=<SCRATCH>
+P=<CPU_PY>
+N=$1 O=$2; shift 2
+D=$S/dry/$N
+A=${APP:-$S/app}
+if [ ! -e "$D" ]; then
+  cp -al "$S/dry/base_$O" "$D"
+  for f in "$D/arms.log"; do cp "$f" "$f.tmp" && mv "$f.tmp" "$f"; done   # appended by the driver: a private copy
+fi
+for f in driver.out launch_VL.out arms.log run_VLnext/rule.json; do   # files a rerun rewrites or appends: private copies
+  [ -f "$D/$f" ] && cp "$D/$f" "$D/$f.priv" && mv "$D/$f.priv" "$D/$f"
+done
+for f in va_vl_rule.py run_VL.sh check_VL_ready.sh launch_scratch_VL.sh prepare_run_VL.sh; do rm -f "$D/$f"; cp "$A/$f" "$D/$f"; done
+[ -n "${RULE_SRC:-}" ] && { rm -f "$D/va_vl_rule.py"; cp "$RULE_SRC" "$D/va_vl_rule.py"; }
+export XF_BANK=$D XF_PY=$P XF_L=$S/stubtools/fake_launcher.sh XF_TPL=$S/templates \
+  XF_PREPARE=$S/stubtools/stub_prepare.sh XF_READY=$S/stubtools/stub_ready.sh XF_FAKE_MATCH=$S/stubtools/fake_match.sh XF_DRY=1 \
+  XF_TEMPLATE=$S/dry/base_va/run_DEQ/cells/e1750_VA67_s100_c0/settings_e1750_VA67_s100_c0.json \
+  XF_ELO=${XF_ELO:-'{"M@100": 74, "VH@100": 74, "VL@100": 70, "VL0@100": 70, "FL0@100": 60, "M@256": 180, "VH@256": 180, "VL@256": 176, "VL0@256": 176, "FL0@256": 165}'} \
+  XF_SLOPE=${XF_SLOPE:-'{"100": 2, "256": 3, "VL100": 4, "VL256": 6}'} XF_FREE_GIB=${XF_FREE_GIB:-200} XF_MEM_GIB=${XF_MEM_GIB:-80}
+for kv in "$@"; do export "${kv?}"; done
+cd /tmp && nice -n 19 taskset -c 28,29 bash "$D/run_VL.sh" > "$D/driver.out" 2>&1
+rc=$?
+echo "scenario $N: rc=$rc"
+exit $rc
