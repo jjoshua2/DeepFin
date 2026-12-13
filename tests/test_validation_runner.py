@@ -161,7 +161,8 @@ def _fake_lint_venv(root: Path, torch_version: str) -> Path:
     bin_dir.mkdir(parents=True)
     (bin_dir / "python").write_text(f"#!/bin/sh\necho {torch_version}\n")
     for name in ("ruff", "basedpyright", "vulture"):
-        (bin_dir / name).write_text(f'#!/bin/sh\necho "$0 $*" > "{root}/{name}.argv"\n')
+        (bin_dir / name).write_text(f'#!/bin/sh\necho "$0 $*" > "{root}/{name}.argv"\n'
+                                    f'echo "$NODE_OPTIONS" > "{root}/{name}.node_options"\n')
     for path in bin_dir.iterdir():
         path.chmod(0o755)
     return root
@@ -184,6 +185,9 @@ def test_lint_venv_supplies_the_tools_and_basedpyrights_interpreter(tmp_path: Pa
     for name in ("ruff", "basedpyright", "vulture"):
         assert (venv / f"{name}.argv").read_text().startswith(f"{venv}/bin/{name} "), name
     assert f"--pythonpath {venv}/bin/python tests/test_param_count.py" in (venv / "basedpyright.argv").read_text()
+    # Node's default ~4 GB heap makes basedpyright flush its type cache mid-scan,
+    # which reports used `import a.b` statements as unused at random.
+    assert "--max-old-space-size=8192" in (venv / "basedpyright.node_options").read_text()
     assert f"lint environment (CAE_LINT_VENV): python={pin}+cpu torch={pin}+cpu pyproject_pin={pin}" in result.stdout
     assert "WARNING" not in result.stderr
     # Another torch is named, loudly, because its findings are not CI's.

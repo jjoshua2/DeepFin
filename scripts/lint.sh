@@ -176,10 +176,19 @@ run_basedpyright() {
     # tests/test_replay_disk_buffer.py, which that PR did not touch. A scoped run
     # structurally cannot see that. --changed is the commit-time form, where the
     # whole-repo scan is worth the 34s.
+    #
+    # HEAP. basedpyright empties its type cache whenever node's heap passes 90% of
+    # the limit. With node's default limit (~4.2 GB) the whole-repo scan crossed it
+    # ~20 times per run (measured 2026-12-13). A flush while a file is being checked
+    # re-creates the synthesized submodule symbol of an `import a.b` statement, so
+    # the access recorded before the flush no longer matches and a USED import is
+    # reported as unused (reportUnusedImport) -- a random false finding on whichever
+    # file was mid-check. At 8 GB the scan peaked at 4.4 GB and never flushed.
     local interpreter=()
     if [[ -n "$LINT_VENV" ]]; then
         interpreter=(--pythonpath "$LINT_VENV/bin/python")
     fi
+    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=8192"
     if [[ $USER_SET_PATHS -eq 1 && $USE_CHANGED -eq 0 ]]; then
         "$(tool basedpyright)" "${interpreter[@]}" "${PATHS[@]}"
     else
