@@ -168,8 +168,11 @@ def _fake_lint_venv(root: Path, torch_version: str) -> Path:
     return root
 
 
-def _run_lint(venv: Path | None, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_lint(venv: Path | None, *args: str,
+              node_options: str = "--trace-warnings") -> subprocess.CompletedProcess[str]:
+    # NODE_OPTIONS is always the test's own value, never whatever the runner inherited.
     env = {key: value for key, value in os.environ.items() if key != "CAE_LINT_VENV"}
+    env["NODE_OPTIONS"] = node_options
     if venv is not None:
         env["CAE_LINT_VENV"] = str(venv)
     return subprocess.run(["bash", "scripts/lint.sh", *args], cwd=validate.ROOT, env=env,
@@ -185,9 +188,6 @@ def test_lint_venv_supplies_the_tools_and_basedpyrights_interpreter(tmp_path: Pa
     for name in ("ruff", "basedpyright", "vulture"):
         assert (venv / f"{name}.argv").read_text().startswith(f"{venv}/bin/{name} "), name
     assert f"--pythonpath {venv}/bin/python tests/test_param_count.py" in (venv / "basedpyright.argv").read_text()
-    # Node's default ~4 GB heap makes basedpyright flush its type cache mid-scan,
-    # which reports used `import a.b` statements as unused at random.
-    assert "--max-old-space-size=8192" in (venv / "basedpyright.node_options").read_text()
     assert f"lint environment (CAE_LINT_VENV): python={pin}+cpu torch={pin}+cpu pyproject_pin={pin}" in result.stdout
     assert "WARNING" not in result.stderr
     # Another torch is named, loudly, because its findings are not CI's.
@@ -195,6 +195,26 @@ def test_lint_venv_supplies_the_tools_and_basedpyrights_interpreter(tmp_path: Pa
     result = _run_lint(other, "tests/test_param_count.py")
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"WARNING: lint is NOT using the pinned torch (2.10.0+cu128 here, {pin} in pyproject.toml)" in result.stderr
+
+
+@pytest.mark.parametrize(("caller", "received"), [
+    # No caller limit, or a smaller one: 8 GB is appended (node honours the last flag).
+    ("--trace-warnings", "--trace-warnings --max-old-space-size=8192"),
+    ("--max-old-space-size=4096", "--max-old-space-size=4096 --max-old-space-size=8192"),
+    ("--max_old_space_size=2048", "--max_old_space_size=2048 --max-old-space-size=8192"),
+    # A caller limit at least as large is left alone.
+    ("--max-old-space-size=8192", "--max-old-space-size=8192"),
+    ("--trace-warnings --max-old-space-size=16384", "--trace-warnings --max-old-space-size=16384"),
+])
+def test_lint_gives_basedpyright_at_least_an_8gb_node_heap(tmp_path: Path, caller: str, received: str) -> None:
+    # Node's default ~4 GB heap makes basedpyright flush its type cache mid-scan,
+    # which reports used `import a.b` statements as unused at random.
+    venv = _fake_lint_venv(tmp_path / "venv", "0")
+    result = _run_lint(venv, "tests/test_param_count.py", node_options=caller)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (venv / "basedpyright.node_options").read_text().strip() == received
+    # Only basedpyright's job gets the flag.
+    assert (venv / "ruff.node_options").read_text().strip() == caller
 
 
 def test_lint_venv_without_the_tools_stops_before_linting(tmp_path: Path) -> None:
