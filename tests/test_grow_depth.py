@@ -442,6 +442,23 @@ def _alter_group(payload: dict) -> None:
     payload["opt"]["param_groups"][0]["weight_decay"] = 0.123
 
 
+def _state_on_a_new_slot(payload: dict) -> None:
+    """Gives the new block's q_proj (positions (0, 1): block 1 is new) a copy of old block 0's q_proj state."""
+    names, state = payload["opt_param_names"], payload["opt"]["state"]
+    old = state[names.index("blocks.0.q_proj.weight")]
+    state[names.index("blocks.1.q_proj.weight")] = {k: (v.clone() if torch.is_tensor(v) else v) for k, v in old.items()}
+
+
+def _shifted_loader(real: Any) -> Any:
+    """The loop's loader returning a net that differs in function from the file (in-memory objects untouched)."""
+    def load(*a: Any, **kw: Any) -> Any:
+        model = real(*a, **kw)
+        with torch.no_grad():
+            model.value_wdl.net[2].bias.add_(1e-3)
+        return model
+    return load
+
+
 def _defect_write_raw(edit: Any) -> Any:
     from scripts import grow_checkpoint as gc
 
@@ -478,11 +495,14 @@ def _bad_rescale(real: Any) -> Any:
     ("loop_refuses", "the loop's acceptance refused"),
     ("altered_zclip", "zclip state .* is not the source's"),
     ("altered_group", "group hyperparameters are not the source's"),
+    ("state_on_new_slot", "a new parameter must have none"),
+    ("loader_differs", r"the grown net differs from the source beyond 0\.0005 \(fp32\)"),
 ])
 def test_tool_refuses_a_defect_in_what_it_wrote(mainline: dict[str, Path], tmp_path: Path,
                                                 monkeypatch: pytest.MonkeyPatch, defect: str, match: str) -> None:
     """The read-back checks REFUSE: a corrupted weight, the raw net written as the average, a dropped or altered
-    zclip state, altered group hyperparameters, a wrong optimizer rescale, a file the loop's own init route refuses -- each removes the output."""
+    zclip state, altered group hyperparameters, a wrong optimizer rescale, optimizer state on a new
+    parameter, a written file the loop's loader reads as another function (the fp32 gate on the read-back file), a file the loop's own init route refuses -- each removes the output."""
     from scripts import grow_checkpoint as gc
 
     if defect == "raw_tensor":
@@ -495,6 +515,13 @@ def test_tool_refuses_a_defect_in_what_it_wrote(mainline: dict[str, Path], tmp_p
         monkeypatch.setattr(gc, "write_raw", _defect_write_raw(_alter_zclip))
     elif defect == "altered_group":
         monkeypatch.setattr(gc, "write_raw", _defect_write_raw(_alter_group))
+    elif defect == "state_on_new_slot":
+        monkeypatch.setattr(gc, "write_raw", _defect_write_raw(_state_on_a_new_slot))
+    elif defect == "loader_differs":
+        from chess_anti_engine.uci import model_loader
+
+        monkeypatch.setattr(model_loader, "load_model_from_checkpoint",
+                            _shifted_loader(model_loader.load_model_from_checkpoint))
     elif defect == "loop_refuses":
         from chess_anti_engine.simple_rl import learn
 
@@ -648,4 +675,8 @@ def test_the_loop_trains_a_grown_checkpoint_at_generation_one(mainline: dict[str
     assert math.isfinite(after["policy_ce"]), after
     assert after["policy_ce"] != before["policy_ce"], (before, after)
     grown = torch.load(tmp_path / "grown" / "model.pt", map_location="cpu", weights_only=True)["model"]
-    assert not torch.equal(trained["model"]["blocks.0.q_proj.weight"], grown["blocks.0.q_proj.weight"])
+    # Old and new blocks both train, including the new block's upstream tensors and its new Smolgen, which first
+    # receive gradient at the second update (out_proj alone gets gradient at step 0 even if they were dead).
+    for name in ("blocks.0.q_proj.weight", "blocks.1.out_proj.weight", "blocks.1.q_proj.weight",
+                 "layer_smolgens.1.dense1.weight"):
+        assert not torch.equal(trained["model"][name], grown[name]), name
