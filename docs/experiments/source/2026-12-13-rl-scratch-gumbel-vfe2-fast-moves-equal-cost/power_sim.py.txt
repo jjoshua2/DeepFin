@@ -1,0 +1,82 @@
+"""Power of the VFE2 rule, simulated as the rule computes it (record 2026-12-13-rl-scratch-gumbel-vfe2-fast-moves-equal-cost).
+VL's power_sim.py (sha256 in VL's record) with this run's two readings: F - M (va_vi_rule.arm_word, as VL's VH - M rows)
+and the main-line word M(148-151) - M115 (va_vi_rule.main_word).
+
+Usage: power_sim.py RULEDIR [N]   (RULEDIR holds va_vfe2_rule.py and the files it imports; N simulations per row)
+
+Per depth s the pooled estimate is D_s = truth + snapshot part + pair part; the rule's interval is D_s +- 1.96 SE_s with the
+PAIR-ONLY SE_s (VI's SE_REG 8.55 / 8.83 for four 400-pair blocks), as the rule computes it from the games; snapshot noise
+enters the truth only.
+  pair part      N(0, SE_s^2), cross-depth correlation 0 (VI measured +0.004)
+  snapshot part  each net has a per-depth deviation N(0, tau^2), correlated KAPPA across depths (0 or 1), tau = 10 (VI's
+                 TAU_REG) for every net. F - M pools four nets of each line, one per block: variance (tau^2 + tau^2) / 4.
+                 M(148-151) - M115 pools four M nets against ONE start net (on every block): variance tau^2 / 4 + tau^2.
+The generation counts (M 36, F K about 27 at the measured cost ratio 1.32) enter only through this design: each line is
+read on its last four generations, whatever K is (K >= 4).
+"""
+from __future__ import annotations
+
+import math
+import random
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
+import va_vfe2_rule as r  # noqa: E402
+
+vi = r.vi
+N = int(sys.argv[2]) if len(sys.argv) > 2 else 200_000
+SE = vi.SE_REG
+TAU = vi.TAU_REG
+
+
+def draw2(rng: random.Random, sd: tuple[float, float], corr: float) -> tuple[float, float]:
+    z1, z2 = rng.gauss(0, 1), rng.gauss(0, 1)
+    return sd[0] * z1, sd[1] * (corr * z1 + math.sqrt(max(0.0, 1 - corr * corr)) * z2)
+
+
+def depth_dicts(dv: tuple[float, float], se: dict[int, float]) -> dict[int, dict]:
+    return {s: {"diff": x, "lo": x - 1.96 * se[s], "hi": x + 1.96 * se[s], "se": se[s]} for s, x in zip((100, 256), dv)}
+
+
+def sim(word, delta: float, snap_sd: float, kappa: float, seed: int, words: list[str]) -> dict[str, float]:
+    rng = random.Random(seed)
+    cnt = {w: 0 for w in words}
+    for _ in range(N):
+        p = draw2(rng, (SE[100], SE[256]), 0.0)
+        u = draw2(rng, (snap_sd, snap_sd), kappa)
+        d = depth_dicts((delta + u[0] + p[0], delta + u[1] + p[1]), SE)
+        cnt[word(d)] += 1
+    return {k: v / N for k, v in cnt.items()}
+
+
+def main() -> None:
+    print(f"# VFE2 power, simulated ({N:,} draws per row; Monte-Carlo SE of a probability <= {0.5 / math.sqrt(N):.4f})")
+    print(f"# rule: F - M by va_vi_rule.arm_word (ADOPT mean-of-depths > {vi.ADOPT_MEAN_MIN:+.0f}, neither UB95 < 0); main line by "
+          f"va_vi_rule.main_word (PLATEAU UB95 < {vi.PLATEAU_UB:+.0f} at both depths); pair-only SE {SE[100]} / {SE[256]}; tau {TAU} per net")
+    seed = 20261213
+    sd_f = math.sqrt(2 * TAU ** 2) / 2
+    print(f"\n## F - M (VI's arm_word): true difference equal at both depths; snapshot spread sqrt(tau^2 + tau^2) / 2 = {sd_f:.1f} per depth\n")
+    print("| true | kappa | P(HELPS) | P(ADOPT) | P(HELPS or ADOPT) | P(HARM) | P(NOT RESOLVED) |")
+    print("|---|---|---|---|---|---|---|")
+    for delta in (-20, -10, -5, 0, 5, 10, 20, 30):
+        for kappa in (1.0, 0.0):
+            seed += 1
+            p = sim(lambda d: vi.arm_word(d, {"diff": (d[100]["diff"] + d[256]["diff"]) / 2}), delta, sd_f, kappa, seed,
+                    ["HELPS", "ADOPT", "HARM", "NOT RESOLVED", "UNREAD"])
+            print(f"| {delta:+d} | {kappa:.0f} | {p['HELPS']:.3f} | {p['ADOPT']:.3f} | {p['HELPS'] + p['ADOPT']:.3f} | "
+                  f"{p['HARM']:.3f} | {p['NOT RESOLVED']:.3f} |")
+    sd_m = math.sqrt(TAU ** 2 / 4 + TAU ** 2)
+    print(f"\n## main line M(148-151) - M115 (VI's main_word): true gain equal at both depths; snapshot spread "
+          f"sqrt(tau^2 / 4 + tau^2) = {sd_m:.1f} per depth (one start net)\n")
+    print("| true gain | kappa | P(CONTINUED IMPROVEMENT) | P(PLATEAU) | P(NOT RESOLVED) |")
+    print("|---|---|---|---|---|")
+    for delta in (0, 10, 20, 30, 45, 60):
+        for kappa in (1.0, 0.0):
+            seed += 1
+            p = sim(vi.main_word, delta, sd_m, kappa, seed, ["CONTINUED IMPROVEMENT", "PLATEAU", "NOT RESOLVED", "UNREAD"])
+            print(f"| {delta:+d} | {kappa:.0f} | {p['CONTINUED IMPROVEMENT']:.3f} | {p['PLATEAU']:.3f} | {p['NOT RESOLVED']:.3f} |")
+
+
+if __name__ == "__main__":
+    main()

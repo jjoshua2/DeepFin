@@ -1,0 +1,601 @@
+2026-12-13T03:12:11-05:00 VFE2: start: F (arm VFE's setting: full-search share 0.125, 7,680 games) and the main line M at equal registered cost after VL2; dry=1
+2026-12-13T03:12:23-05:00 VFE2: first start: VL2's sealed decision: the main line continues from VE115 (VL BRING-UP SHORT, VH NOT RESOLVED); VE115 sealed (model_avg 4f1fd83af145), nothing beyond it
+2026-12-13T03:12:23-05:00 VFE2: disk: 200 GiB free, the rest of the run needs about 50.4 GiB (main line VE)
+2026-12-13T03:12:23-05:00 VFE2: building run_VFE2 from run_VE generations 0-115 (prepare_run_VFE2.sh, lean)
+2026-12-13T03:12:23-05:00 VFE2: M to generation 116: start (schedule: VE: 0 generation(s), cumulative 0.000 min; F: 0 generation(s), cumulative 0.000 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:23-05:00 VFE2: M to generation 116: rc=0; 2026-12-13T03:12:23-05:00 MAX_GEN 116 reached
+2026-12-13T03:12:24-05:00 VFE2: M validity through generation 116: VE116: ok (updates 258, window [115, 116] rows 131869, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 258; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:24-05:00 VFE2: M false resign pooled over 1 generations: 5/264 played-out games wrong = 0.0189, Wilson 95 % [0.0081, 0.0436]; stop if LB > 0.025: continue
+2026-12-13T03:12:24-05:00 VFE2: F to generation 116: start (schedule: VE: 1 generation(s), cumulative 6.674 min; F: 0 generation(s), cumulative 0.000 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:24-05:00 VFE2: F to generation 116: rc=0; 2026-12-13T03:12:24-05:00 MAX_GEN 116 reached
+2026-12-13T03:12:25-05:00 VFE2: F validity through generation 116: F116: ok (updates 257, window [115, 116] rows 131495, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 257; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:12:25-05:00 VFE2: F false resign pooled over 1 generations: 8/552 played-out games wrong = 0.0145, Wilson 95 % [0.0074, 0.0283]; stop if LB > 0.025: continue
+2026-12-13T03:12:25-05:00 VFE2: M to generation 117: start (schedule: VE: 1 generation(s), cumulative 6.674 min; F: 1 generation(s), cumulative 8.806 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:25-05:00 VFE2: M to generation 117: rc=0; 2026-12-13T03:12:25-05:00 MAX_GEN 117 reached
+2026-12-13T03:12:25-05:00 VFE2: M validity through generation 117: VE117: ok (updates 260, window [116, 117] rows 132878, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:26-05:00 VFE2: M false resign pooled over 2 generations: 10/528 played-out games wrong = 0.0189, Wilson 95 % [0.0103, 0.0345]; stop if LB > 0.025: continue
+2026-12-13T03:12:26-05:00 VFE2: F to generation 117: start (schedule: VE: 2 generation(s), cumulative 13.353 min; F: 1 generation(s), cumulative 8.806 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:26-05:00 VFE2: F to generation 117: rc=0; 2026-12-13T03:12:26-05:00 MAX_GEN 117 reached
+2026-12-13T03:12:27-05:00 VFE2: F validity through generation 117: F117: ok (updates 259, window [116, 117] rows 132542, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 259; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:12:27-05:00 VFE2: F false resign pooled over 2 generations: 16/1104 played-out games wrong = 0.0145, Wilson 95 % [0.0089, 0.0234]; stop if LB > 0.025: continue
+2026-12-13T03:12:27-05:00 VFE2: M to generation 118: start (schedule: VE: 2 generation(s), cumulative 13.353 min; F: 2 generation(s), cumulative 17.617 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:27-05:00 VFE2: M to generation 118: rc=0; 2026-12-13T03:12:27-05:00 MAX_GEN 118 reached
+2026-12-13T03:12:28-05:00 VFE2: M validity through generation 118: VE118: ok (updates 261, window [117, 118] rows 133154, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:28-05:00 VFE2: M false resign pooled over 3 generations: 15/792 played-out games wrong = 0.0189, Wilson 95 % [0.0115, 0.0310]; stop if LB > 0.025: continue
+2026-12-13T03:12:28-05:00 VFE2: F to generation 118: start (schedule: VE: 3 generation(s), cumulative 20.034 min; F: 2 generation(s), cumulative 17.617 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:28-05:00 VFE2: F to generation 118: rc=0; 2026-12-13T03:12:28-05:00 MAX_GEN 118 reached
+2026-12-13T03:12:29-05:00 VFE2: F validity through generation 118: F118: ok (updates 260, window [117, 118] rows 132769, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:12:29-05:00 VFE2: F false resign pooled over 3 generations: 24/1656 played-out games wrong = 0.0145, Wilson 95 % [0.0098, 0.0215]; stop if LB > 0.025: continue
+2026-12-13T03:12:30-05:00 VFE2: M to generation 119: start (schedule: VE: 3 generation(s), cumulative 20.034 min; F: 3 generation(s), cumulative 26.430 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:30-05:00 VFE2: M to generation 119: rc=0; 2026-12-13T03:12:30-05:00 MAX_GEN 119 reached
+2026-12-13T03:12:31-05:00 VFE2: M validity through generation 119: VE119: ok (updates 262, window [118, 119] rows 133796, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:31-05:00 VFE2: M false resign pooled over 4 generations: 20/1056 played-out games wrong = 0.0189, Wilson 95 % [0.0123, 0.0291]; stop if LB > 0.025: continue
+2026-12-13T03:12:31-05:00 VFE2: F to generation 119: start (schedule: VE: 4 generation(s), cumulative 26.717 min; F: 3 generation(s), cumulative 26.430 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:31-05:00 VFE2: F to generation 119: rc=0; 2026-12-13T03:12:31-05:00 MAX_GEN 119 reached
+2026-12-13T03:12:32-05:00 VFE2: F validity through generation 119: F119: ok (updates 262, window [118, 119] rows 133641, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:12:32-05:00 VFE2: F false resign pooled over 4 generations: 32/2208 played-out games wrong = 0.0145, Wilson 95 % [0.0103, 0.0204]; stop if LB > 0.025: continue
+2026-12-13T03:12:33-05:00 VFE2: M to generation 120: start (schedule: VE: 4 generation(s), cumulative 26.717 min; F: 4 generation(s), cumulative 35.247 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:33-05:00 VFE2: M to generation 120: rc=0; 2026-12-13T03:12:33-05:00 MAX_GEN 120 reached
+2026-12-13T03:12:34-05:00 VFE2: M validity through generation 120: VE120: ok (updates 262, window [119, 120] rows 133853, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:34-05:00 VFE2: M false resign pooled over 5 generations: 25/1320 played-out games wrong = 0.0189, Wilson 95 % [0.0129, 0.0278]; stop if LB > 0.025: continue
+2026-12-13T03:12:34-05:00 VFE2: M to generation 121: start (schedule: VE: 5 generation(s), cumulative 33.401 min; F: 4 generation(s), cumulative 35.247 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:34-05:00 VFE2: M to generation 121: rc=0; 2026-12-13T03:12:34-05:00 MAX_GEN 121 reached
+2026-12-13T03:12:36-05:00 VFE2: M validity through generation 121: VE121: ok (updates 261, window [120, 121] rows 133536, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:36-05:00 VFE2: M false resign pooled over 6 generations: 30/1584 played-out games wrong = 0.0189, Wilson 95 % [0.0133, 0.0269]; stop if LB > 0.025: continue
+2026-12-13T03:12:36-05:00 VFE2: F to generation 120: start (schedule: VE: 6 generation(s), cumulative 40.082 min; F: 4 generation(s), cumulative 35.247 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:36-05:00 VFE2: F to generation 120: rc=0; 2026-12-13T03:12:36-05:00 MAX_GEN 120 reached
+2026-12-13T03:12:38-05:00 VFE2: F validity through generation 120: F120: ok (updates 261, window [119, 120] rows 133604, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:12:38-05:00 VFE2: F false resign pooled over 5 generations: 40/2760 played-out games wrong = 0.0145, Wilson 95 % [0.0107, 0.0197]; stop if LB > 0.025: continue
+2026-12-13T03:12:38-05:00 VFE2: M to generation 122: start (schedule: VE: 6 generation(s), cumulative 40.082 min; F: 5 generation(s), cumulative 44.063 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:38-05:00 VFE2: M to generation 122: rc=0; 2026-12-13T03:12:38-05:00 MAX_GEN 122 reached
+2026-12-13T03:12:40-05:00 VFE2: M validity through generation 122: VE122: ok (updates 261, window [121, 122] rows 133243, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:40-05:00 VFE2: M false resign pooled over 7 generations: 35/1848 played-out games wrong = 0.0189, Wilson 95 % [0.0136, 0.0262]; stop if LB > 0.025: continue
+2026-12-13T03:12:40-05:00 VFE2: F to generation 121: start (schedule: VE: 7 generation(s), cumulative 46.763 min; F: 5 generation(s), cumulative 44.063 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:41-05:00 VFE2: F to generation 121: rc=0; 2026-12-13T03:12:40-05:00 MAX_GEN 121 reached
+2026-12-13T03:12:43-05:00 VFE2: F validity through generation 121: F121: ok (updates 261, window [120, 121] rows 133146, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:12:43-05:00 VFE2: F false resign pooled over 6 generations: 48/3312 played-out games wrong = 0.0145, Wilson 95 % [0.0109, 0.0192]; stop if LB > 0.025: continue
+2026-12-13T03:12:43-05:00 VFE2: M to generation 123: start (schedule: VE: 7 generation(s), cumulative 46.763 min; F: 6 generation(s), cumulative 52.878 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:43-05:00 VFE2: M to generation 123: rc=0; 2026-12-13T03:12:43-05:00 MAX_GEN 123 reached
+2026-12-13T03:12:45-05:00 VFE2: M validity through generation 123: VE123: ok (updates 261, window [122, 123] rows 133511, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:45-05:00 VFE2: M false resign pooled over 8 generations: 40/2112 played-out games wrong = 0.0189, Wilson 95 % [0.0139, 0.0257]; stop if LB > 0.025: continue
+2026-12-13T03:12:45-05:00 VFE2: F to generation 122: start (schedule: VE: 8 generation(s), cumulative 53.444 min; F: 6 generation(s), cumulative 52.878 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:45-05:00 VFE2: F to generation 122: rc=0; 2026-12-13T03:12:45-05:00 MAX_GEN 122 reached
+2026-12-13T03:12:47-05:00 VFE2: F validity through generation 122: F122: ok (updates 261, window [121, 122] rows 133306, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:12:48-05:00 VFE2: F false resign pooled over 7 generations: 56/3864 played-out games wrong = 0.0145, Wilson 95 % [0.0112, 0.0188]; stop if LB > 0.025: continue
+2026-12-13T03:12:48-05:00 VFE2: M to generation 124: start (schedule: VE: 8 generation(s), cumulative 53.444 min; F: 7 generation(s), cumulative 61.693 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:48-05:00 VFE2: M to generation 124: rc=0; 2026-12-13T03:12:48-05:00 MAX_GEN 124 reached
+2026-12-13T03:12:49-05:00 VFE2: M validity through generation 124: VE124: ok (updates 261, window [123, 124] rows 133595, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:50-05:00 VFE2: M false resign pooled over 9 generations: 45/2376 played-out games wrong = 0.0189, Wilson 95 % [0.0142, 0.0252]; stop if LB > 0.025: continue
+2026-12-13T03:12:50-05:00 VFE2: M to generation 125: start (schedule: VE: 9 generation(s), cumulative 60.125 min; F: 7 generation(s), cumulative 61.693 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:50-05:00 VFE2: M to generation 125: rc=0; 2026-12-13T03:12:50-05:00 MAX_GEN 125 reached
+2026-12-13T03:12:52-05:00 VFE2: M validity through generation 125: VE125: ok (updates 262, window [124, 125] rows 133642, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:52-05:00 VFE2: M false resign pooled over 10 generations: 50/2640 played-out games wrong = 0.0189, Wilson 95 % [0.0144, 0.0249]; stop if LB > 0.025: continue
+2026-12-13T03:12:52-05:00 VFE2: F to generation 123: start (schedule: VE: 10 generation(s), cumulative 66.809 min; F: 7 generation(s), cumulative 61.693 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:52-05:00 VFE2: F to generation 123: rc=0; 2026-12-13T03:12:52-05:00 MAX_GEN 123 reached
+2026-12-13T03:12:55-05:00 VFE2: F validity through generation 123: F123: ok (updates 261, window [122, 123] rows 133612, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:12:55-05:00 VFE2: F false resign pooled over 8 generations: 64/4416 played-out games wrong = 0.0145, Wilson 95 % [0.0114, 0.0185]; stop if LB > 0.025: continue
+2026-12-13T03:12:55-05:00 VFE2: M to generation 126: start (schedule: VE: 10 generation(s), cumulative 66.809 min; F: 8 generation(s), cumulative 70.509 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:55-05:00 VFE2: M to generation 126: rc=0; 2026-12-13T03:12:55-05:00 MAX_GEN 126 reached
+2026-12-13T03:12:57-05:00 VFE2: M validity through generation 126: VE126: ok (updates 261, window [125, 126] rows 133295, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:12:57-05:00 VFE2: M false resign pooled over 11 generations: 55/2904 played-out games wrong = 0.0189, Wilson 95 % [0.0146, 0.0246]; stop if LB > 0.025: continue
+2026-12-13T03:12:58-05:00 VFE2: F to generation 124: start (schedule: VE: 11 generation(s), cumulative 73.490 min; F: 8 generation(s), cumulative 70.509 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:12:58-05:00 VFE2: F to generation 124: rc=0; 2026-12-13T03:12:58-05:00 MAX_GEN 124 reached
+2026-12-13T03:13:01-05:00 VFE2: F validity through generation 124: F124: ok (updates 262, window [123, 124] rows 133677, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:13:01-05:00 VFE2: F false resign pooled over 9 generations: 72/4968 played-out games wrong = 0.0145, Wilson 95 % [0.0115, 0.0182]; stop if LB > 0.025: continue
+2026-12-13T03:13:01-05:00 VFE2: M to generation 127: start (schedule: VE: 11 generation(s), cumulative 73.490 min; F: 9 generation(s), cumulative 79.327 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:01-05:00 VFE2: M to generation 127: rc=0; 2026-12-13T03:13:01-05:00 MAX_GEN 127 reached
+2026-12-13T03:13:03-05:00 VFE2: M validity through generation 127: VE127: ok (updates 260, window [126, 127] rows 132731, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:04-05:00 VFE2: M false resign pooled over 12 generations: 60/3168 played-out games wrong = 0.0189, Wilson 95 % [0.0147, 0.0243]; stop if LB > 0.025: continue
+2026-12-13T03:13:04-05:00 VFE2: F to generation 125: start (schedule: VE: 12 generation(s), cumulative 80.169 min; F: 9 generation(s), cumulative 79.327 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:04-05:00 VFE2: F to generation 125: rc=0; 2026-12-13T03:13:04-05:00 MAX_GEN 125 reached
+2026-12-13T03:13:07-05:00 VFE2: F validity through generation 125: F125: ok (updates 261, window [124, 125] rows 133349, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:13:08-05:00 VFE2: F false resign pooled over 10 generations: 80/5520 played-out games wrong = 0.0145, Wilson 95 % [0.0117, 0.0180]; stop if LB > 0.025: continue
+2026-12-13T03:13:08-05:00 VFE2: M to generation 128: start (schedule: VE: 12 generation(s), cumulative 80.169 min; F: 10 generation(s), cumulative 88.142 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:08-05:00 VFE2: M to generation 128: rc=0; 2026-12-13T03:13:08-05:00 MAX_GEN 128 reached
+2026-12-13T03:13:10-05:00 VFE2: M validity through generation 128: VE128: ok (updates 259, window [127, 128] rows 132590, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 259; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:10-05:00 VFE2: M false resign pooled over 13 generations: 65/3432 played-out games wrong = 0.0189, Wilson 95 % [0.0149, 0.0241]; stop if LB > 0.025: continue
+2026-12-13T03:13:10-05:00 VFE2: M to generation 129: start (schedule: VE: 13 generation(s), cumulative 86.845 min; F: 10 generation(s), cumulative 88.142 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:10-05:00 VFE2: M to generation 129: rc=0; 2026-12-13T03:13:10-05:00 MAX_GEN 129 reached
+2026-12-13T03:13:13-05:00 VFE2: M validity through generation 129: VE129: ok (updates 261, window [128, 129] rows 133219, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:13-05:00 VFE2: M false resign pooled over 14 generations: 70/3696 played-out games wrong = 0.0189, Wilson 95 % [0.0150, 0.0239]; stop if LB > 0.025: continue
+2026-12-13T03:13:13-05:00 VFE2: F to generation 126: start (schedule: VE: 14 generation(s), cumulative 93.526 min; F: 10 generation(s), cumulative 88.142 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:13-05:00 VFE2: F to generation 126: rc=0; 2026-12-13T03:13:13-05:00 MAX_GEN 126 reached
+2026-12-13T03:13:17-05:00 VFE2: F validity through generation 126: F126: ok (updates 261, window [125, 126] rows 133585, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:13:17-05:00 VFE2: F false resign pooled over 11 generations: 88/6072 played-out games wrong = 0.0145, Wilson 95 % [0.0118, 0.0178]; stop if LB > 0.025: continue
+2026-12-13T03:13:18-05:00 VFE2: M to generation 130: start (schedule: VE: 14 generation(s), cumulative 93.526 min; F: 11 generation(s), cumulative 96.957 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:18-05:00 VFE2: M to generation 130: rc=0; 2026-12-13T03:13:18-05:00 MAX_GEN 130 reached
+2026-12-13T03:13:20-05:00 VFE2: M validity through generation 130: VE130: ok (updates 261, window [129, 130] rows 133197, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:20-05:00 VFE2: M false resign pooled over 15 generations: 75/3960 played-out games wrong = 0.0189, Wilson 95 % [0.0151, 0.0237]; stop if LB > 0.025: continue
+2026-12-13T03:13:20-05:00 VFE2: F to generation 127: start (schedule: VE: 15 generation(s), cumulative 100.207 min; F: 11 generation(s), cumulative 96.957 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:21-05:00 VFE2: F to generation 127: rc=0; 2026-12-13T03:13:20-05:00 MAX_GEN 127 reached
+2026-12-13T03:13:24-05:00 VFE2: F validity through generation 127: F127: ok (updates 261, window [126, 127] rows 133528, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:13:25-05:00 VFE2: F false resign pooled over 12 generations: 96/6624 played-out games wrong = 0.0145, Wilson 95 % [0.0119, 0.0177]; stop if LB > 0.025: continue
+2026-12-13T03:13:25-05:00 VFE2: M to generation 131: start (schedule: VE: 15 generation(s), cumulative 100.207 min; F: 12 generation(s), cumulative 105.773 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:25-05:00 VFE2: M to generation 131: rc=0; 2026-12-13T03:13:25-05:00 MAX_GEN 131 reached
+2026-12-13T03:13:28-05:00 VFE2: M validity through generation 131: VE131: ok (updates 260, window [130, 131] rows 132957, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:28-05:00 VFE2: M false resign pooled over 16 generations: 80/4224 played-out games wrong = 0.0189, Wilson 95 % [0.0152, 0.0235]; stop if LB > 0.025: continue
+2026-12-13T03:13:28-05:00 VFE2: F to generation 128: start (schedule: VE: 16 generation(s), cumulative 106.886 min; F: 12 generation(s), cumulative 105.773 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:28-05:00 VFE2: F to generation 128: rc=0; 2026-12-13T03:13:28-05:00 MAX_GEN 128 reached
+2026-12-13T03:13:33-05:00 VFE2: F validity through generation 128: F128: ok (updates 260, window [127, 128] rows 132976, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:13:33-05:00 VFE2: F false resign pooled over 13 generations: 104/7176 played-out games wrong = 0.0145, Wilson 95 % [0.0120, 0.0175]; stop if LB > 0.025: continue
+2026-12-13T03:13:33-05:00 VFE2: M to generation 132: start (schedule: VE: 16 generation(s), cumulative 106.886 min; F: 13 generation(s), cumulative 114.586 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:33-05:00 VFE2: M to generation 132: rc=0; 2026-12-13T03:13:33-05:00 MAX_GEN 132 reached
+2026-12-13T03:13:35-05:00 VFE2: M validity through generation 132: VE132: ok (updates 260, window [131, 132] rows 132889, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:35-05:00 VFE2: M false resign pooled over 17 generations: 85/4488 played-out games wrong = 0.0189, Wilson 95 % [0.0153, 0.0234]; stop if LB > 0.025: continue
+2026-12-13T03:13:36-05:00 VFE2: M to generation 133: start (schedule: VE: 17 generation(s), cumulative 113.565 min; F: 13 generation(s), cumulative 114.586 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:36-05:00 VFE2: M to generation 133: rc=0; 2026-12-13T03:13:36-05:00 MAX_GEN 133 reached
+2026-12-13T03:13:38-05:00 VFE2: M validity through generation 133: VE133: ok (updates 260, window [132, 133] rows 133033, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:38-05:00 VFE2: M false resign pooled over 18 generations: 90/4752 played-out games wrong = 0.0189, Wilson 95 % [0.0154, 0.0232]; stop if LB > 0.025: continue
+2026-12-13T03:13:38-05:00 VFE2: F to generation 129: start (schedule: VE: 18 generation(s), cumulative 120.244 min; F: 13 generation(s), cumulative 114.586 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:38-05:00 VFE2: F to generation 129: rc=0; 2026-12-13T03:13:38-05:00 MAX_GEN 129 reached
+2026-12-13T03:13:42-05:00 VFE2: F validity through generation 129: F129: ok (updates 261, window [128, 129] rows 133471, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:13:42-05:00 VFE2: F false resign pooled over 14 generations: 112/7728 played-out games wrong = 0.0145, Wilson 95 % [0.0121, 0.0174]; stop if LB > 0.025: continue
+2026-12-13T03:13:42-05:00 VFE2: M to generation 134: start (schedule: VE: 18 generation(s), cumulative 120.244 min; F: 14 generation(s), cumulative 123.401 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:42-05:00 VFE2: M to generation 134: rc=0; 2026-12-13T03:13:42-05:00 MAX_GEN 134 reached
+2026-12-13T03:13:45-05:00 VFE2: M validity through generation 134: VE134: ok (updates 261, window [133, 134] rows 133581, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:45-05:00 VFE2: M false resign pooled over 19 generations: 95/5016 played-out games wrong = 0.0189, Wilson 95 % [0.0155, 0.0231]; stop if LB > 0.025: continue
+2026-12-13T03:13:45-05:00 VFE2: F to generation 130: start (schedule: VE: 19 generation(s), cumulative 126.925 min; F: 14 generation(s), cumulative 123.401 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:45-05:00 VFE2: F to generation 130: rc=0; 2026-12-13T03:13:45-05:00 MAX_GEN 130 reached
+2026-12-13T03:13:49-05:00 VFE2: F validity through generation 130: F130: ok (updates 261, window [129, 130] rows 133616, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:13:49-05:00 VFE2: F false resign pooled over 15 generations: 120/8280 played-out games wrong = 0.0145, Wilson 95 % [0.0121, 0.0173]; stop if LB > 0.025: continue
+2026-12-13T03:13:49-05:00 VFE2: M to generation 135: start (schedule: VE: 19 generation(s), cumulative 126.925 min; F: 15 generation(s), cumulative 132.216 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:49-05:00 VFE2: M to generation 135: rc=0; 2026-12-13T03:13:49-05:00 MAX_GEN 135 reached
+2026-12-13T03:13:52-05:00 VFE2: M validity through generation 135: VE135: ok (updates 261, window [134, 135] rows 133546, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:13:52-05:00 VFE2: M false resign pooled over 20 generations: 100/5280 played-out games wrong = 0.0189, Wilson 95 % [0.0156, 0.0230]; stop if LB > 0.025: continue
+2026-12-13T03:13:52-05:00 VFE2: F to generation 131: start (schedule: VE: 20 generation(s), cumulative 133.606 min; F: 15 generation(s), cumulative 132.216 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:52-05:00 VFE2: F to generation 131: rc=0; 2026-12-13T03:13:52-05:00 MAX_GEN 131 reached
+2026-12-13T03:13:57-05:00 VFE2: F validity through generation 131: F131: ok (updates 261, window [130, 131] rows 133185, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:13:57-05:00 VFE2: F false resign pooled over 16 generations: 128/8832 played-out games wrong = 0.0145, Wilson 95 % [0.0122, 0.0172]; stop if LB > 0.025: continue
+2026-12-13T03:13:57-05:00 VFE2: M to generation 136: start (schedule: VE: 20 generation(s), cumulative 133.606 min; F: 16 generation(s), cumulative 141.032 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:13:57-05:00 VFE2: M to generation 136: rc=0; 2026-12-13T03:13:57-05:00 MAX_GEN 136 reached
+2026-12-13T03:14:00-05:00 VFE2: M validity through generation 136: VE136: ok (updates 260, window [135, 136] rows 132965, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:00-05:00 VFE2: M false resign pooled over 21 generations: 105/5544 played-out games wrong = 0.0189, Wilson 95 % [0.0157, 0.0229]; stop if LB > 0.025: continue
+2026-12-13T03:14:00-05:00 VFE2: M to generation 137: start (schedule: VE: 21 generation(s), cumulative 140.285 min; F: 16 generation(s), cumulative 141.032 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:00-05:00 VFE2: M to generation 137: rc=0; 2026-12-13T03:14:00-05:00 MAX_GEN 137 reached
+2026-12-13T03:14:03-05:00 VFE2: M validity through generation 137: VE137: ok (updates 260, window [136, 137] rows 132740, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:03-05:00 VFE2: M false resign pooled over 22 generations: 110/5808 played-out games wrong = 0.0189, Wilson 95 % [0.0157, 0.0228]; stop if LB > 0.025: continue
+2026-12-13T03:14:03-05:00 VFE2: F to generation 132: start (schedule: VE: 22 generation(s), cumulative 146.963 min; F: 16 generation(s), cumulative 141.032 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:03-05:00 VFE2: F to generation 132: rc=0; 2026-12-13T03:14:03-05:00 MAX_GEN 132 reached
+2026-12-13T03:14:07-05:00 VFE2: F validity through generation 132: F132: ok (updates 261, window [131, 132] rows 133209, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:14:07-05:00 VFE2: F false resign pooled over 17 generations: 136/9384 played-out games wrong = 0.0145, Wilson 95 % [0.0123, 0.0171]; stop if LB > 0.025: continue
+2026-12-13T03:14:07-05:00 VFE2: M to generation 138: start (schedule: VE: 22 generation(s), cumulative 146.963 min; F: 17 generation(s), cumulative 149.847 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:08-05:00 VFE2: M to generation 138: rc=0; 2026-12-13T03:14:08-05:00 MAX_GEN 138 reached
+2026-12-13T03:14:10-05:00 VFE2: M validity through generation 138: VE138: ok (updates 261, window [137, 138] rows 133260, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:10-05:00 VFE2: M false resign pooled over 23 generations: 115/6072 played-out games wrong = 0.0189, Wilson 95 % [0.0158, 0.0227]; stop if LB > 0.025: continue
+2026-12-13T03:14:11-05:00 VFE2: F to generation 133: start (schedule: VE: 23 generation(s), cumulative 153.644 min; F: 17 generation(s), cumulative 149.847 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:11-05:00 VFE2: F to generation 133: rc=0; 2026-12-13T03:14:11-05:00 MAX_GEN 133 reached
+2026-12-13T03:14:15-05:00 VFE2: F validity through generation 133: F133: ok (updates 260, window [132, 133] rows 133058, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:14:15-05:00 VFE2: F false resign pooled over 18 generations: 144/9936 played-out games wrong = 0.0145, Wilson 95 % [0.0123, 0.0170]; stop if LB > 0.025: continue
+2026-12-13T03:14:15-05:00 VFE2: M to generation 139: start (schedule: VE: 23 generation(s), cumulative 153.644 min; F: 18 generation(s), cumulative 158.660 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:15-05:00 VFE2: M to generation 139: rc=0; 2026-12-13T03:14:15-05:00 MAX_GEN 139 reached
+2026-12-13T03:14:18-05:00 VFE2: M validity through generation 139: VE139: ok (updates 261, window [138, 139] rows 133517, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:18-05:00 VFE2: M false resign pooled over 24 generations: 120/6336 played-out games wrong = 0.0189, Wilson 95 % [0.0159, 0.0226]; stop if LB > 0.025: continue
+2026-12-13T03:14:18-05:00 VFE2: F to generation 134: start (schedule: VE: 24 generation(s), cumulative 160.326 min; F: 18 generation(s), cumulative 158.660 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:19-05:00 VFE2: F to generation 134: rc=0; 2026-12-13T03:14:19-05:00 MAX_GEN 134 reached
+2026-12-13T03:14:23-05:00 VFE2: F validity through generation 134: F134: ok (updates 260, window [133, 134] rows 133056, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:14:24-05:00 VFE2: F false resign pooled over 19 generations: 152/10488 played-out games wrong = 0.0145, Wilson 95 % [0.0124, 0.0170]; stop if LB > 0.025: continue
+2026-12-13T03:14:24-05:00 VFE2: M to generation 140: start (schedule: VE: 24 generation(s), cumulative 160.326 min; F: 19 generation(s), cumulative 167.473 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:24-05:00 VFE2: M to generation 140: rc=0; 2026-12-13T03:14:24-05:00 MAX_GEN 140 reached
+2026-12-13T03:14:27-05:00 VFE2: M validity through generation 140: VE140: ok (updates 262, window [139, 140] rows 133657, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:27-05:00 VFE2: M false resign pooled over 25 generations: 125/6600 played-out games wrong = 0.0189, Wilson 95 % [0.0159, 0.0225]; stop if LB > 0.025: continue
+2026-12-13T03:14:27-05:00 VFE2: M to generation 141: start (schedule: VE: 25 generation(s), cumulative 167.009 min; F: 19 generation(s), cumulative 167.473 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:27-05:00 VFE2: M to generation 141: rc=0; 2026-12-13T03:14:27-05:00 MAX_GEN 141 reached
+2026-12-13T03:14:30-05:00 VFE2: M validity through generation 141: VE141: ok (updates 262, window [140, 141] rows 133776, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:30-05:00 VFE2: M false resign pooled over 26 generations: 130/6864 played-out games wrong = 0.0189, Wilson 95 % [0.0160, 0.0224]; stop if LB > 0.025: continue
+2026-12-13T03:14:30-05:00 VFE2: F to generation 135: start (schedule: VE: 26 generation(s), cumulative 173.693 min; F: 19 generation(s), cumulative 167.473 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:30-05:00 VFE2: F to generation 135: rc=0; 2026-12-13T03:14:30-05:00 MAX_GEN 135 reached
+2026-12-13T03:14:35-05:00 VFE2: F validity through generation 135: F135: ok (updates 261, window [134, 135] rows 133238, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:14:35-05:00 VFE2: F false resign pooled over 20 generations: 160/11040 played-out games wrong = 0.0145, Wilson 95 % [0.0124, 0.0169]; stop if LB > 0.025: continue
+2026-12-13T03:14:35-05:00 VFE2: M to generation 142: start (schedule: VE: 26 generation(s), cumulative 173.693 min; F: 20 generation(s), cumulative 176.289 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:35-05:00 VFE2: M to generation 142: rc=0; 2026-12-13T03:14:35-05:00 MAX_GEN 142 reached
+2026-12-13T03:14:39-05:00 VFE2: M validity through generation 142: VE142: ok (updates 261, window [141, 142] rows 133186, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:39-05:00 VFE2: M false resign pooled over 27 generations: 135/7128 played-out games wrong = 0.0189, Wilson 95 % [0.0160, 0.0224]; stop if LB > 0.025: continue
+2026-12-13T03:14:39-05:00 VFE2: F to generation 136: start (schedule: VE: 27 generation(s), cumulative 180.374 min; F: 20 generation(s), cumulative 176.289 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:39-05:00 VFE2: F to generation 136: rc=0; 2026-12-13T03:14:39-05:00 MAX_GEN 136 reached
+2026-12-13T03:14:44-05:00 VFE2: F validity through generation 136: F136: ok (updates 260, window [135, 136] rows 133052, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:14:44-05:00 VFE2: F false resign pooled over 21 generations: 168/11592 played-out games wrong = 0.0145, Wilson 95 % [0.0125, 0.0168]; stop if LB > 0.025: continue
+2026-12-13T03:14:45-05:00 VFE2: M to generation 143: start (schedule: VE: 27 generation(s), cumulative 180.374 min; F: 21 generation(s), cumulative 185.102 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:45-05:00 VFE2: M to generation 143: rc=0; 2026-12-13T03:14:45-05:00 MAX_GEN 143 reached
+2026-12-13T03:14:48-05:00 VFE2: M validity through generation 143: VE143: ok (updates 260, window [142, 143] rows 132735, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:48-05:00 VFE2: M false resign pooled over 28 generations: 140/7392 played-out games wrong = 0.0189, Wilson 95 % [0.0161, 0.0223]; stop if LB > 0.025: continue
+2026-12-13T03:14:48-05:00 VFE2: F to generation 137: start (schedule: VE: 28 generation(s), cumulative 187.052 min; F: 21 generation(s), cumulative 185.102 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:48-05:00 VFE2: F to generation 137: rc=0; 2026-12-13T03:14:48-05:00 MAX_GEN 137 reached
+2026-12-13T03:14:53-05:00 VFE2: F validity through generation 137: F137: ok (updates 260, window [136, 137] rows 132769, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:14:53-05:00 VFE2: F false resign pooled over 22 generations: 176/12144 played-out games wrong = 0.0145, Wilson 95 % [0.0125, 0.0168]; stop if LB > 0.025: continue
+2026-12-13T03:14:54-05:00 VFE2: M to generation 144: start (schedule: VE: 28 generation(s), cumulative 187.052 min; F: 22 generation(s), cumulative 193.915 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:54-05:00 VFE2: M to generation 144: rc=0; 2026-12-13T03:14:54-05:00 MAX_GEN 144 reached
+2026-12-13T03:14:57-05:00 VFE2: M validity through generation 144: VE144: ok (updates 260, window [143, 144] rows 133064, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:14:57-05:00 VFE2: M false resign pooled over 29 generations: 145/7656 played-out games wrong = 0.0189, Wilson 95 % [0.0161, 0.0222]; stop if LB > 0.025: continue
+2026-12-13T03:14:57-05:00 VFE2: M to generation 145: start (schedule: VE: 29 generation(s), cumulative 193.731 min; F: 22 generation(s), cumulative 193.915 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:14:57-05:00 VFE2: M to generation 145: rc=0; 2026-12-13T03:14:57-05:00 MAX_GEN 145 reached
+2026-12-13T03:15:00-05:00 VFE2: M validity through generation 145: VE145: ok (updates 261, window [144, 145] rows 133223, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:15:00-05:00 VFE2: M false resign pooled over 30 generations: 150/7920 played-out games wrong = 0.0189, Wilson 95 % [0.0162, 0.0222]; stop if LB > 0.025: continue
+2026-12-13T03:15:00-05:00 VFE2: F to generation 138: start (schedule: VE: 30 generation(s), cumulative 200.412 min; F: 22 generation(s), cumulative 193.915 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:00-05:00 VFE2: F to generation 138: rc=0; 2026-12-13T03:15:00-05:00 MAX_GEN 138 reached
+2026-12-13T03:15:07-05:00 VFE2: F validity through generation 138: F138: ok (updates 259, window [137, 138] rows 132586, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 259; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:15:07-05:00 VFE2: F false resign pooled over 23 generations: 184/12696 played-out games wrong = 0.0145, Wilson 95 % [0.0126, 0.0167]; stop if LB > 0.025: continue
+2026-12-13T03:15:07-05:00 VFE2: M to generation 146: start (schedule: VE: 30 generation(s), cumulative 200.412 min; F: 23 generation(s), cumulative 202.725 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:07-05:00 VFE2: M to generation 146: rc=0; 2026-12-13T03:15:07-05:00 MAX_GEN 146 reached
+2026-12-13T03:15:10-05:00 VFE2: M validity through generation 146: VE146: ok (updates 261, window [145, 146] rows 133331, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:15:11-05:00 VFE2: M false resign pooled over 31 generations: 155/8184 played-out games wrong = 0.0189, Wilson 95 % [0.0162, 0.0221]; stop if LB > 0.025: continue
+2026-12-13T03:15:11-05:00 VFE2: F to generation 139: start (schedule: VE: 31 generation(s), cumulative 207.093 min; F: 23 generation(s), cumulative 202.725 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:11-05:00 VFE2: F to generation 139: rc=0; 2026-12-13T03:15:11-05:00 MAX_GEN 139 reached
+2026-12-13T03:15:16-05:00 VFE2: F validity through generation 139: F139: ok (updates 260, window [138, 139] rows 133006, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:15:17-05:00 VFE2: F false resign pooled over 24 generations: 192/13248 played-out games wrong = 0.0145, Wilson 95 % [0.0126, 0.0167]; stop if LB > 0.025: continue
+2026-12-13T03:15:17-05:00 VFE2: M to generation 147: start (schedule: VE: 31 generation(s), cumulative 207.093 min; F: 24 generation(s), cumulative 211.538 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:17-05:00 VFE2: M to generation 147: rc=0; 2026-12-13T03:15:17-05:00 MAX_GEN 147 reached
+2026-12-13T03:15:20-05:00 VFE2: M validity through generation 147: VE147: ok (updates 261, window [146, 147] rows 133226, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:15:20-05:00 VFE2: M false resign pooled over 32 generations: 160/8448 played-out games wrong = 0.0189, Wilson 95 % [0.0162, 0.0221]; stop if LB > 0.025: continue
+2026-12-13T03:15:20-05:00 VFE2: F to generation 140: start (schedule: VE: 32 generation(s), cumulative 213.774 min; F: 24 generation(s), cumulative 211.538 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:20-05:00 VFE2: F to generation 140: rc=0; 2026-12-13T03:15:20-05:00 MAX_GEN 140 reached
+2026-12-13T03:15:26-05:00 VFE2: F validity through generation 140: F140: ok (updates 261, window [139, 140] rows 133219, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:15:26-05:00 VFE2: F false resign pooled over 25 generations: 200/13800 played-out games wrong = 0.0145, Wilson 95 % [0.0126, 0.0166]; stop if LB > 0.025: continue
+2026-12-13T03:15:26-05:00 VFE2: M to generation 148: start (schedule: VE: 32 generation(s), cumulative 213.774 min; F: 25 generation(s), cumulative 220.354 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:26-05:00 VFE2: M to generation 148: rc=0; 2026-12-13T03:15:26-05:00 MAX_GEN 148 reached
+2026-12-13T03:15:29-05:00 VFE2: M validity through generation 148: VE148: ok (updates 260, window [147, 148] rows 133069, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:15:29-05:00 VFE2: M false resign pooled over 33 generations: 165/8712 played-out games wrong = 0.0189, Wilson 95 % [0.0163, 0.0220]; stop if LB > 0.025: continue
+2026-12-13T03:15:29-05:00 VFE2: F to generation 141: start (schedule: VE: 33 generation(s), cumulative 220.453 min; F: 25 generation(s), cumulative 220.354 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:29-05:00 VFE2: F to generation 141: rc=0; 2026-12-13T03:15:29-05:00 MAX_GEN 141 reached
+2026-12-13T03:15:35-05:00 VFE2: F validity through generation 141: F141: ok (updates 260, window [140, 141] rows 132989, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:15:35-05:00 VFE2: F false resign pooled over 26 generations: 208/14352 played-out games wrong = 0.0145, Wilson 95 % [0.0127, 0.0166]; stop if LB > 0.025: continue
+2026-12-13T03:15:35-05:00 VFE2: M to generation 149: start (schedule: VE: 33 generation(s), cumulative 220.453 min; F: 26 generation(s), cumulative 229.167 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:35-05:00 VFE2: M to generation 149: rc=0; 2026-12-13T03:15:35-05:00 MAX_GEN 149 reached
+2026-12-13T03:15:39-05:00 VFE2: M validity through generation 149: VE149: ok (updates 260, window [148, 149] rows 133052, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:15:39-05:00 VFE2: M false resign pooled over 34 generations: 170/8976 played-out games wrong = 0.0189, Wilson 95 % [0.0163, 0.0220]; stop if LB > 0.025: continue
+2026-12-13T03:15:39-05:00 VFE2: M to generation 150: start (schedule: VE: 34 generation(s), cumulative 227.132 min; F: 26 generation(s), cumulative 229.167 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:39-05:00 VFE2: M to generation 150: rc=0; 2026-12-13T03:15:39-05:00 MAX_GEN 150 reached
+2026-12-13T03:15:42-05:00 VFE2: M validity through generation 150: VE150: ok (updates 260, window [149, 150] rows 133111, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:15:42-05:00 VFE2: M false resign pooled over 35 generations: 175/9240 played-out games wrong = 0.0189, Wilson 95 % [0.0164, 0.0219]; stop if LB > 0.025: continue
+2026-12-13T03:15:42-05:00 VFE2: F to generation 142: start (schedule: VE: 35 generation(s), cumulative 233.811 min; F: 26 generation(s), cumulative 229.167 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:42-05:00 VFE2: F to generation 142: rc=0; 2026-12-13T03:15:42-05:00 MAX_GEN 142 reached
+2026-12-13T03:15:48-05:00 VFE2: F validity through generation 142: F142: ok (updates 260, window [141, 142] rows 132909, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:15:48-05:00 VFE2: F false resign pooled over 27 generations: 216/14904 played-out games wrong = 0.0145, Wilson 95 % [0.0127, 0.0165]; stop if LB > 0.025: continue
+2026-12-13T03:15:49-05:00 VFE2: M to generation 151: start (schedule: VE: 35 generation(s), cumulative 233.811 min; F: 27 generation(s), cumulative 237.980 min; disk 200 GiB free, memory 80 GiB available)
+2026-12-13T03:15:49-05:00 VFE2: M to generation 151: rc=0; 2026-12-13T03:15:49-05:00 MAX_GEN 151 reached
+2026-12-13T03:15:52-05:00 VFE2: M validity through generation 151: VE151: ok (updates 261, window [150, 151] rows 133464, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:15:52-05:00 VFE2: M false resign pooled over 36 generations: 180/9504 played-out games wrong = 0.0189, Wilson 95 % [0.0164, 0.0219]; stop if LB > 0.025: continue
+2026-12-13T03:15:52-05:00 VFE2: schedule: F's K = 27 (last F generation 142; VE: 36 generation(s), cumulative 240.492 min; F: 27 generation(s), cumulative 237.980 min); sealed in k.json
+2026-12-13T03:15:52-05:00 VFE2: schedule: every line finished (VE: 36 generation(s), cumulative 240.492 min; F: 27 generation(s), cumulative 237.980 min)
+2026-12-13T03:16:01-05:00 VFE2: schedule end: VE validity through generation 151: ok
+2026-12-13T03:16:01-05:00 VFE2: schedule end: F validity through generation 142: ok
+2026-12-13T03:16:01-05:00 VFE2: F's K re-derived 27 (target 240.5 min) vs sealed 27: agrees
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e1900_VE151_s100_c18 start (pilot: VE151 @ 100 sims vs SF e1900, pairs [1800, 1900))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e1900_VE151_s100_c18 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e1900_F142_s100_c18 start (pilot: F142 @ 100 sims vs SF e1900, pairs [1800, 1900))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e1900_F142_s100_c18 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e1900_VE151_s100_c19 start (pilot: VE151 @ 100 sims vs SF e1900, pairs [1900, 2000))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e1900_VE151_s100_c19 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e1900_F142_s100_c19 start (pilot: F142 @ 100 sims vs SF e1900, pairs [1900, 2000))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e1900_F142_s100_c19 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2350_VE151_s256_c18 start (pilot: VE151 @ 256 sims vs SF e2350, pairs [1800, 1900))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2350_VE151_s256_c18 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2350_F142_s256_c18 start (pilot: F142 @ 256 sims vs SF e2350, pairs [1800, 1900))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2350_F142_s256_c18 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2350_VE151_s256_c19 start (pilot: VE151 @ 256 sims vs SF e2350, pairs [1900, 2000))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2350_VE151_s256_c19 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2350_F142_s256_c19 start (pilot: F142 @ 256 sims vs SF e2350, pairs [1900, 2000))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2350_F142_s256_c19 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2050_VE151_s100_c18 start (pilot: VE151 @ 100 sims vs SF e2050, pairs [1800, 1900))
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2050_VE151_s100_c18 done
+2026-12-13T03:16:02-05:00 VFE2: cell pilot_e2050_F142_s100_c18 start (pilot: F142 @ 100 sims vs SF e2050, pairs [1800, 1900))
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2050_F142_s100_c18 done
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2050_VE151_s100_c19 start (pilot: VE151 @ 100 sims vs SF e2050, pairs [1900, 2000))
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2050_VE151_s100_c19 done
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2050_F142_s100_c19 start (pilot: F142 @ 100 sims vs SF e2050, pairs [1900, 2000))
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2050_F142_s100_c19 done
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2500_VE151_s256_c18 start (pilot: VE151 @ 256 sims vs SF e2500, pairs [1800, 1900))
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2500_VE151_s256_c18 done
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2500_F142_s256_c18 start (pilot: F142 @ 256 sims vs SF e2500, pairs [1800, 1900))
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2500_F142_s256_c18 done
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2500_VE151_s256_c19 start (pilot: VE151 @ 256 sims vs SF e2500, pairs [1900, 2000))
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2500_VE151_s256_c19 done
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2500_F142_s256_c19 start (pilot: F142 @ 256 sims vs SF e2500, pairs [1900, 2000))
+2026-12-13T03:16:03-05:00 VFE2: cell pilot_e2500_F142_s256_c19 done
+2026-12-13T03:16:04-05:00 VFE2: before the rung choice: 16 sealed cells re-checked and valid (this run's and the reused ones; none replayed)
+2026-12-13T03:16:04-05:00 VFE2: rung: 100 sims: pilot means e1900 0.548, e2050 0.345 -> e1900; 256 sims: pilot means e2350 0.601, e2500 0.361 -> e2350 (sealed in rungs.json)
+2026-12-13T03:16:05-05:00 VFE2: cell e1900_VE148_s100_c0 start (deciding: VE148 @ 100 sims vs SF e1900, pairs [0, 100))
+2026-12-13T03:16:05-05:00 VFE2: cell e1900_VE148_s100_c0 done
+2026-12-13T03:16:05-05:00 VFE2: cell e1900_F139_s100_c0 start (deciding: F139 @ 100 sims vs SF e1900, pairs [0, 100))
+2026-12-13T03:16:05-05:00 VFE2: cell e1900_F139_s100_c0 done
+2026-12-13T03:16:05-05:00 VFE2: cell e1900_VE115_s100_c0 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [0, 100))
+2026-12-13T03:16:05-05:00 VFE2: cell e1900_VE115_s100_c0 done
+2026-12-13T03:16:05-05:00 VFE2: cell e2350_VE148_s256_c0 start (deciding: VE148 @ 256 sims vs SF e2350, pairs [0, 100))
+2026-12-13T03:16:05-05:00 VFE2: cell e2350_VE148_s256_c0 done
+2026-12-13T03:16:05-05:00 VFE2: cell e2350_F139_s256_c0 start (deciding: F139 @ 256 sims vs SF e2350, pairs [0, 100))
+2026-12-13T03:16:05-05:00 VFE2: cell e2350_F139_s256_c0 done
+2026-12-13T03:16:05-05:00 VFE2: cell e2350_VE115_s256_c0 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [0, 100))
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_VE115_s256_c0 done
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_VE148_s100_c1 start (deciding: VE148 @ 100 sims vs SF e1900, pairs [100, 200))
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_VE148_s100_c1 done
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_F139_s100_c1 start (deciding: F139 @ 100 sims vs SF e1900, pairs [100, 200))
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_F139_s100_c1 done
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_VE115_s100_c1 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [100, 200))
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_VE115_s100_c1 done
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_VE148_s256_c1 start (deciding: VE148 @ 256 sims vs SF e2350, pairs [100, 200))
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_VE148_s256_c1 done
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_F139_s256_c1 start (deciding: F139 @ 256 sims vs SF e2350, pairs [100, 200))
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_F139_s256_c1 done
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_VE115_s256_c1 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [100, 200))
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_VE115_s256_c1 done
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_VE148_s100_c8 start (deciding: VE148 @ 100 sims vs SF e1900, pairs [800, 900))
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_VE148_s100_c8 done
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_F139_s100_c8 start (deciding: F139 @ 100 sims vs SF e1900, pairs [800, 900))
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_F139_s100_c8 done
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_VE115_s100_c8 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [800, 900))
+2026-12-13T03:16:06-05:00 VFE2: cell e1900_VE115_s100_c8 done
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_VE148_s256_c8 start (deciding: VE148 @ 256 sims vs SF e2350, pairs [800, 900))
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_VE148_s256_c8 done
+2026-12-13T03:16:06-05:00 VFE2: cell e2350_F139_s256_c8 start (deciding: F139 @ 256 sims vs SF e2350, pairs [800, 900))
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_F139_s256_c8 done
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_VE115_s256_c8 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [800, 900))
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_VE115_s256_c8 done
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_VE148_s100_c9 start (deciding: VE148 @ 100 sims vs SF e1900, pairs [900, 1000))
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_VE148_s100_c9 done
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_F139_s100_c9 start (deciding: F139 @ 100 sims vs SF e1900, pairs [900, 1000))
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_F139_s100_c9 done
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_VE115_s100_c9 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [900, 1000))
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_VE115_s100_c9 done
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_VE148_s256_c9 start (deciding: VE148 @ 256 sims vs SF e2350, pairs [900, 1000))
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_VE148_s256_c9 done
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_F139_s256_c9 start (deciding: F139 @ 256 sims vs SF e2350, pairs [900, 1000))
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_F139_s256_c9 done
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_VE115_s256_c9 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [900, 1000))
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_VE115_s256_c9 done
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_VE149_s100_c2 start (deciding: VE149 @ 100 sims vs SF e1900, pairs [200, 300))
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_VE149_s100_c2 done
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_F140_s100_c2 start (deciding: F140 @ 100 sims vs SF e1900, pairs [200, 300))
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_F140_s100_c2 done
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_VE115_s100_c2 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [200, 300))
+2026-12-13T03:16:07-05:00 VFE2: cell e1900_VE115_s100_c2 done
+2026-12-13T03:16:07-05:00 VFE2: cell e2350_VE149_s256_c2 start (deciding: VE149 @ 256 sims vs SF e2350, pairs [200, 300))
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_VE149_s256_c2 done
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_F140_s256_c2 start (deciding: F140 @ 256 sims vs SF e2350, pairs [200, 300))
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_F140_s256_c2 done
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_VE115_s256_c2 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [200, 300))
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_VE115_s256_c2 done
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_VE149_s100_c3 start (deciding: VE149 @ 100 sims vs SF e1900, pairs [300, 400))
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_VE149_s100_c3 done
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_F140_s100_c3 start (deciding: F140 @ 100 sims vs SF e1900, pairs [300, 400))
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_F140_s100_c3 done
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_VE115_s100_c3 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [300, 400))
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_VE115_s100_c3 done
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_VE149_s256_c3 start (deciding: VE149 @ 256 sims vs SF e2350, pairs [300, 400))
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_VE149_s256_c3 done
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_F140_s256_c3 start (deciding: F140 @ 256 sims vs SF e2350, pairs [300, 400))
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_F140_s256_c3 done
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_VE115_s256_c3 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [300, 400))
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_VE115_s256_c3 done
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_VE149_s100_c10 start (deciding: VE149 @ 100 sims vs SF e1900, pairs [1000, 1100))
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_VE149_s100_c10 done
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_F140_s100_c10 start (deciding: F140 @ 100 sims vs SF e1900, pairs [1000, 1100))
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_F140_s100_c10 done
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_VE115_s100_c10 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [1000, 1100))
+2026-12-13T03:16:08-05:00 VFE2: cell e1900_VE115_s100_c10 done
+2026-12-13T03:16:08-05:00 VFE2: cell e2350_VE149_s256_c10 start (deciding: VE149 @ 256 sims vs SF e2350, pairs [1000, 1100))
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_VE149_s256_c10 done
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_F140_s256_c10 start (deciding: F140 @ 256 sims vs SF e2350, pairs [1000, 1100))
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_F140_s256_c10 done
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_VE115_s256_c10 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [1000, 1100))
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_VE115_s256_c10 done
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_VE149_s100_c11 start (deciding: VE149 @ 100 sims vs SF e1900, pairs [1100, 1200))
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_VE149_s100_c11 done
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_F140_s100_c11 start (deciding: F140 @ 100 sims vs SF e1900, pairs [1100, 1200))
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_F140_s100_c11 done
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_VE115_s100_c11 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [1100, 1200))
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_VE115_s100_c11 done
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_VE149_s256_c11 start (deciding: VE149 @ 256 sims vs SF e2350, pairs [1100, 1200))
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_VE149_s256_c11 done
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_F140_s256_c11 start (deciding: F140 @ 256 sims vs SF e2350, pairs [1100, 1200))
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_F140_s256_c11 done
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_VE115_s256_c11 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [1100, 1200))
+2026-12-13T03:16:09-05:00 VFE2: cell e2350_VE115_s256_c11 done
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_VE150_s100_c4 start (deciding: VE150 @ 100 sims vs SF e1900, pairs [400, 500))
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_VE150_s100_c4 done
+2026-12-13T03:16:09-05:00 VFE2: cell e1900_F141_s100_c4 start (deciding: F141 @ 100 sims vs SF e1900, pairs [400, 500))
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_F141_s100_c4 done
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_VE115_s100_c4 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [400, 500))
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_VE115_s100_c4 done
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_VE150_s256_c4 start (deciding: VE150 @ 256 sims vs SF e2350, pairs [400, 500))
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_VE150_s256_c4 done
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_F141_s256_c4 start (deciding: F141 @ 256 sims vs SF e2350, pairs [400, 500))
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_F141_s256_c4 done
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_VE115_s256_c4 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [400, 500))
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_VE115_s256_c4 done
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_VE150_s100_c5 start (deciding: VE150 @ 100 sims vs SF e1900, pairs [500, 600))
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_VE150_s100_c5 done
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_F141_s100_c5 start (deciding: F141 @ 100 sims vs SF e1900, pairs [500, 600))
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_F141_s100_c5 done
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_VE115_s100_c5 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [500, 600))
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_VE115_s100_c5 done
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_VE150_s256_c5 start (deciding: VE150 @ 256 sims vs SF e2350, pairs [500, 600))
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_VE150_s256_c5 done
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_F141_s256_c5 start (deciding: F141 @ 256 sims vs SF e2350, pairs [500, 600))
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_F141_s256_c5 done
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_VE115_s256_c5 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [500, 600))
+2026-12-13T03:16:10-05:00 VFE2: cell e2350_VE115_s256_c5 done
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_VE150_s100_c12 start (deciding: VE150 @ 100 sims vs SF e1900, pairs [1200, 1300))
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_VE150_s100_c12 done
+2026-12-13T03:16:10-05:00 VFE2: cell e1900_F141_s100_c12 start (deciding: F141 @ 100 sims vs SF e1900, pairs [1200, 1300))
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_F141_s100_c12 done
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_VE115_s100_c12 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [1200, 1300))
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_VE115_s100_c12 done
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_VE150_s256_c12 start (deciding: VE150 @ 256 sims vs SF e2350, pairs [1200, 1300))
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_VE150_s256_c12 done
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_F141_s256_c12 start (deciding: F141 @ 256 sims vs SF e2350, pairs [1200, 1300))
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_F141_s256_c12 done
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_VE115_s256_c12 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [1200, 1300))
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_VE115_s256_c12 done
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_VE150_s100_c13 start (deciding: VE150 @ 100 sims vs SF e1900, pairs [1300, 1400))
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_VE150_s100_c13 done
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_F141_s100_c13 start (deciding: F141 @ 100 sims vs SF e1900, pairs [1300, 1400))
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_F141_s100_c13 done
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_VE115_s100_c13 start (main-line start: VE115 @ 100 sims vs SF e1900, pairs [1300, 1400))
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_VE115_s100_c13 done
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_VE150_s256_c13 start (deciding: VE150 @ 256 sims vs SF e2350, pairs [1300, 1400))
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_VE150_s256_c13 done
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_F141_s256_c13 start (deciding: F141 @ 256 sims vs SF e2350, pairs [1300, 1400))
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_F141_s256_c13 done
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_VE115_s256_c13 start (main-line start: VE115 @ 256 sims vs SF e2350, pairs [1300, 1400))
+2026-12-13T03:16:11-05:00 VFE2: cell e2350_VE115_s256_c13 done
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_VE151_s100_c6 start (deciding: VE151 @ 100 sims vs SF e1900, pairs [600, 700))
+2026-12-13T03:16:11-05:00 VFE2: cell e1900_VE151_s100_c6 done
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_F142_s100_c6 start (deciding: F142 @ 100 sims vs SF e1900, pairs [600, 700))
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_F142_s100_c6 done
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_VE151_s256_c6 start (deciding: VE151 @ 256 sims vs SF e2350, pairs [600, 700))
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_VE151_s256_c6 done
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_F142_s256_c6 start (deciding: F142 @ 256 sims vs SF e2350, pairs [600, 700))
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_F142_s256_c6 done
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_VE151_s100_c7 start (deciding: VE151 @ 100 sims vs SF e1900, pairs [700, 800))
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_VE151_s100_c7 done
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_F142_s100_c7 start (deciding: F142 @ 100 sims vs SF e1900, pairs [700, 800))
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_F142_s100_c7 done
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_VE151_s256_c7 start (deciding: VE151 @ 256 sims vs SF e2350, pairs [700, 800))
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_VE151_s256_c7 done
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_F142_s256_c7 start (deciding: F142 @ 256 sims vs SF e2350, pairs [700, 800))
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_F142_s256_c7 done
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_VE151_s100_c14 start (deciding: VE151 @ 100 sims vs SF e1900, pairs [1400, 1500))
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_VE151_s100_c14 done
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_F142_s100_c14 start (deciding: F142 @ 100 sims vs SF e1900, pairs [1400, 1500))
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_F142_s100_c14 done
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_VE151_s256_c14 start (deciding: VE151 @ 256 sims vs SF e2350, pairs [1400, 1500))
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_VE151_s256_c14 done
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_F142_s256_c14 start (deciding: F142 @ 256 sims vs SF e2350, pairs [1400, 1500))
+2026-12-13T03:16:12-05:00 VFE2: cell e2350_F142_s256_c14 done
+2026-12-13T03:16:12-05:00 VFE2: cell e1900_VE151_s100_c15 start (deciding: VE151 @ 100 sims vs SF e1900, pairs [1500, 1600))
+2026-12-13T03:16:13-05:00 VFE2: cell e1900_VE151_s100_c15 done
+2026-12-13T03:16:13-05:00 VFE2: cell e1900_F142_s100_c15 start (deciding: F142 @ 100 sims vs SF e1900, pairs [1500, 1600))
+2026-12-13T03:16:13-05:00 VFE2: cell e1900_F142_s100_c15 done
+2026-12-13T03:16:13-05:00 VFE2: cell e2350_VE151_s256_c15 start (deciding: VE151 @ 256 sims vs SF e2350, pairs [1500, 1600))
+2026-12-13T03:16:13-05:00 VFE2: cell e2350_VE151_s256_c15 done
+2026-12-13T03:16:13-05:00 VFE2: cell e2350_F142_s256_c15 start (deciding: F142 @ 256 sims vs SF e2350, pairs [1500, 1600))
+2026-12-13T03:16:13-05:00 VFE2: cell e2350_F142_s256_c15 done
+2026-12-13T03:16:17-05:00 VFE2: before the rule: 112 sealed cells re-checked and valid (this run's and the reused ones; none replayed)
+2026-12-13T03:16:17-05:00 VFE2: rung: 100 sims: pilot means e1900 0.548, e2050 0.345 -> e1900; 256 sims: pilot means e2350 0.601, e2500 0.361 -> e2350 (agrees with the sealed rungs.json)
+2026-12-13T03:16:29-05:00 VFE2: deciding: lines read: M = VE148-151; F = F139-F142; main-line start VE115
+2026-12-13T03:16:29-05:00 VFE2: deciding: F - M (F139-F142 against VE148-151, pooled):
+2026-12-13T03:16:30-05:00 VFE2: deciding:   100 sims vs e1900: F 0.573 over 1600 pairs, M 0.540 over 1600 pairs
+2026-12-13T03:16:30-05:00 VFE2: deciding:     F - M: +23.4 [+7.3, +39.4] (SE 8.2); per block +39.4, +19.7, +9.2, +25.1; between-block SD 12.6 (SD / 2 = 6.3); heterogeneity across the 4 generation blocks: Cochran Q 1.76 on 3 df, p 0.624
+2026-12-13T03:16:30-05:00 VFE2: deciding:   256 sims vs e2350: F 0.575 over 1600 pairs, M 0.560 over 1600 pairs
+2026-12-13T03:16:30-05:00 VFE2: deciding:     F - M: +10.8 [-5.2, +26.8] (SE 8.2); per block +26.4, -1.8, +22.1, -3.6; between-block SD 15.7 (SD / 2 = 7.8); heterogeneity across the 4 generation blocks: Cochran Q 2.79 on 3 df, p 0.426
+2026-12-13T03:16:30-05:00 VFE2: deciding:   mean of the two depths: +17.1 [+5.8, +28.4] (SE 5.8)
+2026-12-13T03:16:30-05:00 VFE2: deciding:   arm F word: ADOPT
+2026-12-13T03:16:30-05:00 VFE2: deciding: main line VE148-151 - VE115 (VI's main-line words):
+2026-12-13T03:16:30-05:00 VFE2: deciding:   100 sims vs e1900: M 0.540 over 1600 pairs, BASE 0.506 over 1600 pairs
+2026-12-13T03:16:30-05:00 VFE2: deciding:     M - BASE: +23.4 [+7.5, +39.3] (SE 8.1); per block +33.1, +20.4, +36.6, +3.5; between-block SD 15.0 (SD / 2 = 7.5); heterogeneity across the 4 generation blocks: Cochran Q 2.61 on 3 df, p 0.457
+2026-12-13T03:16:30-05:00 VFE2: deciding:   256 sims vs e2350: M 0.560 over 1600 pairs, BASE 0.481 over 1600 pairs
+2026-12-13T03:16:30-05:00 VFE2: deciding:     M - BASE: +55.2 [+39.2, +71.2] (SE 8.2); per block +58.3, +56.3, +41.0, +65.2; between-block SD 10.2 (SD / 2 = 5.1); heterogeneity across the 4 generation blocks: Cochran Q 1.21 on 3 df, p 0.750
+2026-12-13T03:16:30-05:00 VFE2: deciding:   main-line word: CONTINUED IMPROVEMENT
+2026-12-13T03:16:30-05:00 VFE2: deciding:   consequence (registered): the main line continues from F142 with F's setting (full-search share 0.125, 7,680 games a generation)
+2026-12-13T03:16:30-05:00 VFE2: deciding:   VFE2 rule (mechanical): F ADOPT; main line CONTINUED IMPROVEMENT; next main-line net F142
+2026-12-13T03:16:44-05:00 VFE2: REPORTED ONLY (decides nothing):
+2026-12-13T03:16:44-05:00 VFE2:   F - M @ 100 vs e1900, rows 0-799: +16.7 [-5.7, +39.1] (SE 11.4)
+2026-12-13T03:16:44-05:00 VFE2:   F - M @ 100 vs e1900, rows 800-1599: +30.0 [+7.1, +53.0] (SE 11.7)
+2026-12-13T03:16:44-05:00 VFE2:   F - M @ 256 vs e2350, rows 0-799: +7.4 [-14.9, +29.7] (SE 11.4)
+2026-12-13T03:16:45-05:00 VFE2:   F - M @ 256 vs e2350, rows 800-1599: +14.3 [-8.7, +37.3] (SE 11.7)
+2026-12-13T03:16:45-05:00 VFE2:   M - BASE @ 100 vs e1900, rows 0-799: +23.3 [+1.5, +45.2] (SE 11.1)
+2026-12-13T03:16:45-05:00 VFE2:   M - BASE @ 100 vs e1900, rows 800-1599: +23.5 [+0.4, +46.6] (SE 11.8)
+2026-12-13T03:16:45-05:00 VFE2:   M - BASE @ 256 vs e2350, rows 0-799: +64.1 [+42.3, +86.0] (SE 11.2)
+2026-12-13T03:16:45-05:00 VFE2:   M - BASE @ 256 vs e2350, rows 800-1599: +46.3 [+22.9, +69.7] (SE 11.9)
+2026-12-13T03:16:45-05:00 VFE2:   registered cost VE: 36 generations, 240.5 min
+2026-12-13T03:16:45-05:00 VFE2:     M false resign pooled over 36 generations: 180/9504 played-out games wrong = 0.0189, Wilson 95 % [0.0164, 0.0219]; stop if LB > 0.025: continue
+2026-12-13T03:16:45-05:00 VFE2:   registered cost F: 27 generations, 238.0 min
+2026-12-13T03:16:45-05:00 VFE2:     F false resign pooled over 27 generations: 216/14904 played-out games wrong = 0.0145, Wilson 95 % [0.0127, 0.0165]; stop if LB > 0.025: continue
+2026-12-13T03:16:45-05:00 VFE2:   mechanism readings (registered, reported only):
+2026-12-13T03:16:45-05:00 VFE2:   VE 116-151 (mean [min, max] over generations):
+2026-12-13T03:16:45-05:00 VFE2:     games: 3840 [3840, 3840] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     stored (full-search) rows: 7.005e+04 [7.005e+04, 7.005e+04] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     policy rows: 7.005e+04 [7.005e+04, 7.005e+04] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     rows per game: 18.24 [18.24, 18.24] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     mean game plies: 88.55 [88.55, 88.55] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     mean plies after book: 73.17 [73.17, 73.17] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     resigned share: 0.6271 [0.6271, 0.6271] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     played-out share of triggered: 0.0988 [0.0988, 0.0988] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     updates: 260.7 [258, 262] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     window rows: 1.332e+05 [1.319e+05, 1.339e+05] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     rows of g-1 presented twice (share): 1 [1, 1] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     held-out policy CE (own set): 1.507 [1.507, 1.507] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     held-out value NLL (own set): 0.752 [0.752, 0.752] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     collect + train minutes: 0 [0, 0] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:     registered cost (min): 6.68 [6.674, 6.683] (n 36)
+2026-12-13T03:16:45-05:00 VFE2:   F 116-142 (mean [min, max] over generations):
+2026-12-13T03:16:45-05:00 VFE2:     games: 7680 [7680, 7680] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     stored (full-search) rows: 7e+04 [7e+04, 7e+04] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     policy rows: 7e+04 [7e+04, 7e+04] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     rows per game: 9.114 [9.114, 9.114] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     mean game plies: 88.55 [88.55, 88.55] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     mean plies after book: 73.61 [73.61, 73.61] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     resigned share: 0.6288 [0.6288, 0.6288] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     played-out share of triggered: 0.1026 [0.1026, 0.1026] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     updates: 260.4 [257, 262] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     window rows: 1.331e+05 [1.315e+05, 1.337e+05] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     rows of g-1 presented twice (share): 1 [1, 1] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     held-out policy CE (own set): 1.507 [1.507, 1.507] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     held-out value NLL (own set): 0.752 [0.752, 0.752] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     collect + train minutes: 0 [0, 0] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:     registered cost (min): 8.814 [8.806, 8.818] (n 27)
+2026-12-13T03:16:45-05:00 VFE2:   wall from the first to the last VFE2 line: 0.07 h; generations M 0.00 h, generations F 0.00 h, cells 0.00 h
+2026-12-13T03:16:45-05:00 VFE2:   per generation (validity lines):
+2026-12-13T03:16:45-05:00 VFE2:     VE116: ok (updates 258, window [115, 116] rows 131869, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 258; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE117: ok (updates 260, window [116, 117] rows 132878, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE118: ok (updates 261, window [117, 118] rows 133154, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE119: ok (updates 262, window [118, 119] rows 133796, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE120: ok (updates 262, window [119, 120] rows 133853, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE121: ok (updates 261, window [120, 121] rows 133536, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE122: ok (updates 261, window [121, 122] rows 133243, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE123: ok (updates 261, window [122, 123] rows 133511, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE124: ok (updates 261, window [123, 124] rows 133595, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE125: ok (updates 262, window [124, 125] rows 133642, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE126: ok (updates 261, window [125, 126] rows 133295, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE127: ok (updates 260, window [126, 127] rows 132731, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE128: ok (updates 259, window [127, 128] rows 132590, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 259; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE129: ok (updates 261, window [128, 129] rows 133219, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE130: ok (updates 261, window [129, 130] rows 133197, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE131: ok (updates 260, window [130, 131] rows 132957, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE132: ok (updates 260, window [131, 132] rows 132889, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE133: ok (updates 260, window [132, 133] rows 133033, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE134: ok (updates 261, window [133, 134] rows 133581, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE135: ok (updates 261, window [134, 135] rows 133546, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE136: ok (updates 260, window [135, 136] rows 132965, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE137: ok (updates 260, window [136, 137] rows 132740, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE138: ok (updates 261, window [137, 138] rows 133260, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE139: ok (updates 261, window [138, 139] rows 133517, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE140: ok (updates 262, window [139, 140] rows 133657, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE141: ok (updates 262, window [140, 141] rows 133776, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE142: ok (updates 261, window [141, 142] rows 133186, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE143: ok (updates 260, window [142, 143] rows 132735, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE144: ok (updates 260, window [143, 144] rows 133064, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE145: ok (updates 261, window [144, 145] rows 133223, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE146: ok (updates 261, window [145, 146] rows 133331, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE147: ok (updates 261, window [146, 147] rows 133226, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE148: ok (updates 260, window [147, 148] rows 133069, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE149: ok (updates 260, window [148, 149] rows 133052, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE150: ok (updates 260, window [149, 150] rows 133111, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     VE151: ok (updates 261, window [150, 151] rows 133464, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-13T03:16:45-05:00 VFE2:     F116: ok (updates 257, window [115, 116] rows 131495, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 257; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F117: ok (updates 259, window [116, 117] rows 132542, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 259; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F118: ok (updates 260, window [117, 118] rows 132769, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F119: ok (updates 262, window [118, 119] rows 133641, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F120: ok (updates 261, window [119, 120] rows 133604, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F121: ok (updates 261, window [120, 121] rows 133146, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F122: ok (updates 261, window [121, 122] rows 133306, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F123: ok (updates 261, window [122, 123] rows 133612, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F124: ok (updates 262, window [123, 124] rows 133677, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 262; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F125: ok (updates 261, window [124, 125] rows 133349, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F126: ok (updates 261, window [125, 126] rows 133585, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F127: ok (updates 261, window [126, 127] rows 133528, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F128: ok (updates 260, window [127, 128] rows 132976, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F129: ok (updates 261, window [128, 129] rows 133471, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F130: ok (updates 261, window [129, 130] rows 133616, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F131: ok (updates 261, window [130, 131] rows 133185, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F132: ok (updates 261, window [131, 132] rows 133209, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F133: ok (updates 260, window [132, 133] rows 133058, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F134: ok (updates 260, window [133, 134] rows 133056, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F135: ok (updates 261, window [134, 135] rows 133238, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F136: ok (updates 260, window [135, 136] rows 133052, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F137: ok (updates 260, window [136, 137] rows 132769, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F138: ok (updates 259, window [137, 138] rows 132586, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 259; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F139: ok (updates 260, window [138, 139] rows 133006, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F140: ok (updates 261, window [139, 140] rows 133219, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 261; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F141: ok (updates 260, window [140, 141] rows 132989, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2:     F142: ok (updates 260, window [141, 142] rows 132909, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 260; games 7680, rows 69998, full-ply share 0.1238; resigned 4829 (0.629), triggered 5381, played out 552 (0.103), wrong 8)
+2026-12-13T03:16:45-05:00 VFE2: finished: VFE2 rule (mechanical): F ADOPT; main line CONTINUED IMPROVEMENT; next main-line net F142

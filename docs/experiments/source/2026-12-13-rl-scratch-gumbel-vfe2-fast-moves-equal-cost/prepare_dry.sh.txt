@@ -1,0 +1,43 @@
+#!/bin/bash
+# Dry runs of the REAL prepare_run_VFE2.sh on synthetic main-line runs 0-115 (scratch only)
+S=<SCRATCH>
+P=<CPU_PY>
+A=${APP:-$S/app}
+D=$S/prep; rm -rf $D; mkdir -p $D
+mk() {  # mk NAME LINE: a synthetic tree NAME with run_<LINE> (lean below 67 for VE, as VI left it; below 79 for VH, as VL2) + start.json
+  local n=$1 l=$2 lb; mkdir -p $D/$n; lb=67; [ "$l" = VH ] && lb=79
+  $P -I $S/stubtools/synth_run_m.py $D/$n/run_$l $D/$n/run_V $D/$n/run_K $D/$n/run_VA $D/$n/run_VE $l $lb > /dev/null
+  echo "{\"M\": \"$l\"}" > $D/$n/start.json
+}
+pr() { local want=$1 lab=$2; shift 2; "$@" > $D/last.out 2>&1; local rc=$?; echo "$lab: rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL) | $(grep -E 'REFUSED|BAD|done|OK' $D/last.out | head -2 | sed "s|$D/||g" | tr '\n' ' ' | cut -c1-230)"; }
+run() { local want=$1 lab=$2 n=$3 l=$4; shift 4; pr "$want" "$lab" env PY=$P START=$D/$n/start.json SRC=$D/$n/run_$l VE_SRC=$D/$n/run_VE VA_SRC=$D/$n/run_VA V_SRC=$D/$n/run_V K_SRC=$D/$n/run_K DST=$D/$n/run_VFE2 "$@" bash $A/prepare_run_VFE2.sh; }
+for l in VE VH; do
+  mk $l $l
+  run 0 "CHECK_SOURCE_ONLY, main line $l" $l $l CHECK_SOURCE_ONLY=1
+  run 0 "build run_VFE2 from run_$l" $l $l
+  R=$D/$l/run_VFE2/loop
+  echo "   $l: gen 115 whole: $(ls $R/gen_0115/train | tr '\n' ' '); zarr in 115/114 collect: $(for g in 115 114; do [ -d $R/gen_0$g/collect/shards/shard_00000.zarr ] && echo -n "y " || echo -n "n "; done); weights kept below 115: $(find $R -path '*gen_0*' ! -path '*gen_0115*' \( -name 'model*.pt' -o -name 'weight_average_state.pt' -o -path '*snapshots*' \) | wc -l); games.jsonl kept 1-115: $(ls $R/gen_0*/collect/games.jsonl | wc -l); prepared json: $(test -f $D/$l/run_VFE2/prepared_from_M115.json && $P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["line"], d["main_line"], d["fork_generation"])' $D/$l/run_VFE2/prepared_from_M115.json)"
+  run 1 "rebuild run_VFE2 (exists), main line $l" $l $l
+done
+mk g116 VE; mkdir -p $D/g116/run_VE/loop/gen_0116/collect
+run 1 "the source holds generation 116" g116 VE
+mk rc VE; $P -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['changes'].append({'diff': {'lr': {'was': 0.001, 'now': 0.002}}}); json.dump(d, open(p, 'w'))" $D/rc/run_VE/loop/run_config.json
+run 1 "a sixth settings change in run_VE's run_config.json" rc VE
+mk rcvh VH; cp $D/VE/run_VE/loop/run_config.json $D/rcvh/run_VH/loop/run_config.json
+run 1 "run_VH holding run_VE's changes (resign, not VH's lr)" rcvh VH
+mk alt VE; echo x >> $D/alt/run_VE/loop/gen_0115/collect/shards/shard_00000.zarr/x/0
+run 1 "generation 115's row store altered after sealing (copied whole)" alt VE
+mk alt2 VE; echo x >> $D/alt2/run_VE/loop/gen_0115/train/weight_average_state.pt
+run 1 "generation 115's carried EMA state altered after sealing" alt2 VE
+mk pin VE; $P -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['git']['dirty']=True; json.dump(d, open(p, 'w'))" $D/pin/run_VE/loop/gen_0100/train/manifest.json
+run 1 "a VL2 train (gen 100) recorded dirty" pin VE
+mk pin2 VE; $P -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['git']['sha']='5bc99931fbc702118717370b4ff37294cd7db05e'; json.dump(d, open(p, 'w'))" $D/pin2/run_VE/loop/gen_0090/collect/manifest.json
+run 1 "a VL2 collect (gen 90) at VA's pin, not the loop pin" pin2 VE
+mk meta VE; echo x >> $D/meta/run_VE/loop/gen_0050/collect/shards/shard_00000.meta.npz
+run 0 "INHERITED LIMIT (prepare_run_VL.sh): a lean generation's shard meta file altered in the SOURCE is copied and compared with the source, not the seal (the seal covers the absent row store)" meta VE
+mk wrongline VE; echo '{"M": "VA"}' > $D/wrongline/start.json
+run 1 "start.json names VA" wrongline VA
+mk noline VE; echo '{}' > $D/noline/start.json
+run 1 "start.json names no line" noline VE
+mk vhsrc VH; echo '{"M": "VE"}' > $D/vhsrc/start.json
+run 1 "start.json names VE but only run_VH exists" vhsrc VE

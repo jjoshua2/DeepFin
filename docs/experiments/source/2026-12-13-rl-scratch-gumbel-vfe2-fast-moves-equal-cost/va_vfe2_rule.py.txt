@@ -1,0 +1,999 @@
+"""Run VFE2: arm VFE's fast-move setting (full-search share 0.125, 7,680 games a generation) against the main line at
+equal registered cost, both forked from the net run VL2's sealed decision names (record
+docs/experiments/2026-12-13-rl-scratch-gumbel-vfe2-fast-moves-equal-cost.md on main). Standard library only (no torch,
+no GPU). Imports run VL2's rule file (va_vl2_rule.py: its decision is re-derived through it; its resign, cost and cell
+helpers are reused) and, through it, va_vi_rule.py / va_next_rule.py / deq_rule.py / ladder2_rule.py / anchor_rule.py;
+all sha-pinned by the readiness check. A cut-down copy of va_vl2_rule.py: no stage 0, no bring-up, no gate, no VL / VH.
+
+  M       the main line: the net VL2's sealed decision names (run_VL2next/rule.json "main_line_next": VE115 or VH115,
+          read mechanically and re-derived from VL2's sealed cells and generations), continued in ITS OWN run dir
+          (run_VE or run_VH), generations 116-151, its recipe exactly (VI's VE recipe + resign; VH: lr 5e-4 as well)
+  F       M's recipe with ONE change, arm VFE's: --full-prob 0.125 --games 7680 (half the full-search share, twice the
+          games); run_VFE2 is a lean copy of M's run at generation 115 (prepare_run_VFE2.sh); generations 116, 117, ...
+          as many as fit M's 36-generation registered cost
+  COST    a generation costs sims / 35,500 / 60 + 1.19 + updates x 0.1421 / 60 minutes, from ITS OWN sealed records
+          (sims as #1919: 100 per stored full-search row + 16 per fast ply = games x mean plies after book - rows;
+          updates from its train manifest); the constants are VL2's (#1919's basis); the same net, so no benchmark
+  SCHEDULE before every training phase: the line with the least cumulative cost among those not finished (M: 36
+          generations; F: its walk), ties M, F. Once M has finished, F trains n+1 only while
+          |cum_n + cost_n - T| < |cum_n - T| (T = M's 36-generation cost); K = the F generation count whose cumulative
+          cost is nearest T (ties: the earlier), sealed in k.json and re-derived before the rule. K < 4 -> F UNREAD.
+  CELLS   each line's LAST FOUR generations (M: 148-151; F: F(115+K-3)..F(115+K)) on VI's four stratified 400-pair
+          blocks (offset j = 0..3 -> VI's blocks of generations 76..79), both depths, VI's estimator; M115 (the start
+          net) on all 16 chunks (the main-line word; VL2's cells of M115 reused where the rung is VL2's). Rung per
+          depth: a never-reused pilot (each read line's final net on chunks 18-19) walks the ladder from VL2's chosen
+          rung toward 0.5 and picks the played rung whose mean pilot score is nearest 0.5 (ties: the stronger). Band
+          [0.25, 0.75] as VI.
+  WORDS   F - M: VI's arm words unchanged (va_vi_rule.arm_word: HELPS / ADOPT (mean-of-depths point > +5, neither UB95
+          < 0) / HARM / NOT RESOLVED / UNREAD); STOPPED (false resign) if F's false-resign stop fired; UNREAD if K < 4.
+          M(148-151) - M115: VI's main-line words (va_vi_rule.main_word: CONTINUED IMPROVEMENT / PLATEAU / NOT RESOLVED).
+          Consequence: F HELPS or ADOPT -> the main line continues from F<115+K> with F's setting; else from M151.
+  GUARD   nets M115-M151 (M = VE or VH, as VL2 decided) and F116-F151 only (ASCII digits, no leading zeros).
+
+  vl2-decision BANK / start RUN BANK / need-gib RUN BANK / free-floor
+  net NET RUN BANK                  -> PATH SHA of the net's playing weights (the file hashed against its seal)
+  sealed LINE G RUN BANK / valid LINE LAST RUN BANK / resign-stop LINE RUN BANK / revalidate RUN BANK
+  next RUN BANK                     -> the next phase "LINE G", "K <k>" (F's K sealed now), "MSTOP" or "DONE"
+  seal-k K RUN BANK / k-check RUN BANK / plan-pilot / rung-select / plan / reads / rule / rule-dry / report  RUN BANK
+  words LB100 UB100 LB256 UB256 / walk CUM COSTS T / cost
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import va_vl2_rule as vl2  # noqa: E402  (bank, sha-pinned; imports va_vi_rule and through it the four pinned rule files)
+
+vi = vl2.vi
+vn, ar = vi.vn, vi.ar
+SIMS, PPC = vi.SIMS, vi.PPC
+OUT, VL2_OUT = "run_VFE2next", vl2.OUT
+F_RUN = "run_VFE2"                                        # line F's run dir (prepare_run_VFE2.sh)
+LOOP_PIN = vl2.LOOP_PIN                                   # 4acb64300: every VL2 generation ran there
+M_FIRST, M_LAST, BASE_GEN = 116, 151, 115                 # M: 36 generations; F from 116 too
+F_CAP, F_MIN_READ = 151, 4                                # F: at most 36 generations; K < 4 -> UNREAD
+DECIDE, BLOCK, ALL_CHUNKS = vl2.DECIDE, vl2.BLOCK, vl2.ALL_CHUNKS
+PILOT_CHUNKS = (18, 19)                                   # pairs [1800, 2000): VL2's pilot chunks; never a deciding cell
+LADDER_ORDER = vl2.LADDER_ORDER
+BAND = vi.BAND
+FALSE_STOP_LB = 0.025                                     # a line stops when its pooled false-resign Wilson LB exceeds this
+RESIGN, NEW_AT_PIN = vl2.RESIGN, vl2.NEW_AT_PIN
+RESIGNED, PLAYED_OUT = vl2.RESIGNED, vl2.PLAYED_OUT       # resigned share [0.15, 0.90]; played-out share [0.06, 0.14]
+FULL_SIMS, FAST_SIMS, PROCS, BATCH = 100, 16, 6, 512
+# the collect shape of each line: M as VL2 (0.25 / 3,840 / VL2's band); F arm VFE's (0.125 / 7,680 / VFE's band [0.110,
+# 0.135], registered from VF's realised 0.1227-0.1243; VFE realised 0.1229-0.1246 without resign)
+SHAPE = {"M": (0.25, 3840, (0.235, 0.265)), "F": (0.125, 7680, (0.110, 0.135))}
+SNAPSHOT = [125]
+VE_DECAY = vi.VE_DECAY
+LR = {"VE": 1e-3, "VH": 5e-4}                             # by M's line: VL2's VE (1e-3) or its VH arm (5e-4)
+START_CHANGES = {"VE": vl2.VI_CHANGES["VE"] + [vl2.RESIGN_CHANGE], "VH": vl2.VI_CHANGES["VE"] + [vl2.VH_CHANGE]}
+F_CHANGE = {"full_prob": {"was": 0.25, "now": 0.125}, "games": {"was": 3840, "now": 7680}}   # run_VFE's own record of it
+ARCH = "s256x8"
+R_BASE, FIXED_MIN, M_S_PER_UPDATE = vl2.R_BASE, vl2.FIXED_MIN, vl2.M_S_PER_UPDATE   # 35,500 / 1.19 / 0.1421
+# ---- disk (GiB; measured: VE80, VE81 and VH80 hold 591 MiB each; an F generation the same weights + twice the games'
+# records, about 600 MiB; the lean copy of 0-115 about 8 GiB: 1.7 of records, 0.6 for 115 whole, and the 47 carried EMA
+# states of 68-114 at 122 MiB that the inherited lean copy keeps, as run_VH's 68-79 hold them) ------------------------
+GIB = {"M": 0.58, "F": 0.60, "prep_F": 8.0}
+F_DISK_GENS = 30                                          # F's budgeted generations (K about 27-28 expected)
+FLOOR_GIB = 10.0                                          # before every phase, and after any failure
+CELL_MIN = vi.CELL_MIN
+NET_RE = re.compile(r"(VE|VH|F)([0-9]+)", re.ASCII)
+
+
+# ---- VL2's sealed decision and this run's start ---------------------------------------------------------------------
+def vl2_decision(bank: Path) -> tuple[dict | None, str]:
+    """The start net, read mechanically from VL2's sealed decision. Refused (None) unless: arms.log holds VL2's terminal
+    'VL2: finished:' line, run_VL2next/rule.json parses, VL2's main line was VE, its main_line_next follows from its own
+    words by VL2's registered consequence and is an s256x8 net (VE115 or VH115), and va_vl2_rule.decide re-derives the
+    same rule.json from VL2's sealed cells and generations."""
+    log = bank / "arms.log"
+    fin = log.is_file() and any(re.match(r"\S+ VL2: finished: ", ln) for ln in log.read_text().splitlines())
+    if not fin:
+        return None, "VL2 has not finished (no 'VL2: finished:' line in arms.log)"
+    run = bank / VL2_OUT
+    try:
+        js = json.loads((run / "rule.json").read_text())
+        m = vl2.m_line(run)
+    except (OSError, ValueError, KeyError, SystemExit) as e:
+        return None, f"VL2's {VL2_OUT}/rule.json or start.json is missing or unreadable ({e})"
+    if m != "VE":
+        return None, f"VL2's main line is {m!r}, not VE (this run continues VI's VE recipe only)"
+    words = {a: (js.get("arms", {}).get(a) or {}).get("word") for a in ("VL", "VH")}
+    nxt = js.get("main_line_next")
+    want = (f"VL{js.get('K_VL')}" if words["VL"] in ("HELPS", "ADOPT") else f"VH{vl2.M_LAST}" if words["VH"] in ("HELPS", "ADOPT")
+            else f"{m}{vl2.M_LAST}")
+    if nxt != want:
+        return None, f"VL2's main_line_next {nxt!r} does not follow from its words (VL2's consequence gives {want})"
+    if nxt not in (f"{m}{BASE_GEN}", f"VH{BASE_GEN}"):
+        return None, f"VL2's main_line_next is {nxt}: this run continues an s256x8 line ({m}{BASE_GEN} or VH{BASE_GEN}) only; the coordinator decides"
+    try:
+        again, _ = vl2.decide(run, bank)
+    except (SystemExit, vl2.RuleRefused) as e:
+        return None, f"VL2's rule cannot be re-derived from its sealed cells and generations ({e})"
+    if json.loads(json.dumps(again, default=str)) != js:
+        return None, "VL2's rule.json differs from its re-derivation from VL2's sealed cells and generations"
+    return {"M": nxt[:2], "net": nxt}, f"VL2's sealed decision: the main line continues from {nxt} (VL {words['VL']}, VH {words['VH']})"
+
+
+def _man(bank: Path, run: str, g: int, stage: str) -> dict | None:
+    p = bank / run / "loop" / f"gen_{g:04d}" / stage / "manifest.json"
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def _stats(bank: Path, run: str, g: int) -> dict | None:
+    p = bank / run / "loop" / f"gen_{g:04d}" / "collect" / "stats.json"
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def _json(p: Path) -> dict | None:
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def m_line(run: Path) -> str:
+    p = run / "start.json"
+    if not p.is_file():
+        raise SystemExit(f"no {OUT}/start.json (the run has not started)")
+    return json.loads(p.read_text())["M"]
+
+
+def run_of(line: str, m: str) -> str:
+    return {"M": f"run_{m}", "F": F_RUN}[line]
+
+
+def sealed(bank: Path, run: str, g: int) -> bool:
+    t = _man(bank, run, g, "train")
+    return t is not None and "model_avg" in t.get("outputs", {})
+
+
+def start(run: Path, bank: Path) -> tuple[int, str]:
+    """First start: VL2's decision read (exit 1 if none), M115 sealed, nothing beyond 115 in M's run, no run_VFE2 yet;
+    writes RUN/start.json. Later starts: VL2's decision and M115's seal are those start.json recorded."""
+    dec, why = vl2_decision(bank)
+    if dec is None:
+        return 1, f"VL2 has no usable sealed decision: {why}"
+    m = dec["M"]
+    t = _man(bank, f"run_{m}", BASE_GEN, "train")
+    if t is None or "model_avg" not in t["outputs"]:
+        return 1, f"{m}{BASE_GEN} is not sealed"
+    seal = {"M": m, "start_net": dec["net"], "M115_model_sha256": t["outputs"]["model"]["sha256"],
+            "M115_model_avg_sha256": t["outputs"]["model_avg"]["sha256"],
+            "VL2_rule_sha256": hashlib.sha256((bank / VL2_OUT / "rule.json").read_bytes()).hexdigest()}
+    p = run / "start.json"
+    if p.is_file():
+        old = json.loads(p.read_text())
+        if {k: old.get(k) for k in seal} != seal:
+            return 1, f"VL2's decision or {m}{BASE_GEN}'s seal changed since this run started ({old}): INVALID"
+        return 0, f"resume: {why}; {m}{BASE_GEN}'s seal agrees with start.json"
+    beyond = sorted(x.name for x in (bank / f"run_{m}" / "loop").glob("gen_*") if x.name > f"gen_{BASE_GEN:04d}")
+    if beyond:
+        return 1, f"run_{m} already holds {beyond} (this run trains the main line from {m}{BASE_GEN}; the coordinator decides)"
+    for d in (F_RUN, F_RUN + ".partial"):
+        if (bank / d).exists():
+            return 1, f"{d} exists before this run's first start (the coordinator decides)"
+    run.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({**seal, "started_unix": dt.datetime.now().timestamp()}, indent=1))
+    return 0, f"first start: {why}; {m}{BASE_GEN} sealed (model_avg {seal['M115_model_avg_sha256'][:12]}), nothing beyond it"
+
+
+def need_gib(run: Path, bank: Path) -> float:
+    m = m_line(run)
+    rem = sum(GIB["M"] for g in range(M_FIRST, M_LAST + 1) if not sealed(bank, run_of("M", m), g))
+    rem += GIB["F"] * max(0, F_DISK_GENS - sum(1 for g in range(M_FIRST, F_CAP + 1) if sealed(bank, F_RUN, g)))
+    rem += GIB["prep_F"] if not (bank / F_RUN).exists() else 0.0
+    return round(rem + FLOOR_GIB, 1)
+
+
+# ---- nets ----------------------------------------------------------------------------------------------------------
+def guard(net: str, m: str) -> tuple[str, int]:
+    mm = NET_RE.fullmatch(net)
+    ok = mm is not None and mm.group(2) == str(int(mm.group(2)))
+    if ok:
+        ln, g = mm.group(1), int(mm.group(2))   # type: ignore[union-attr]
+        ok = (ln == m and BASE_GEN <= g <= M_LAST) or (ln == "F" and M_FIRST <= g <= F_CAP)
+    if not ok:
+        raise SystemExit(f"REFUSED: net {net!r} is not {m}{BASE_GEN}-{m}{M_LAST} or F{M_FIRST}-F{F_CAP} (rows 800-2399 of "
+                         "ladder3 are arm VS10's Stockfish-share openings and must never read a VS10-line net)")
+    return mm.group(1), int(mm.group(2))   # type: ignore[union-attr]
+
+
+def net_file(run: Path, bank: Path, net: str) -> tuple[Path, str | None]:
+    """The net's playing weights and the sha256 its seal records (None if not sealed)."""
+    m = m_line(run)
+    ln, g = guard(net, m)
+    rd = run_of("F" if ln == "F" else "M", m)
+    t = _man(bank, rd, g, "train")
+    return bank / rd / "loop" / f"gen_{g:04d}" / "train" / "model_avg.pt", (t or {}).get("outputs", {}).get("model_avg", {}).get("sha256")
+
+
+sha_file = vl2.sha_file
+
+
+def cell(rung: str, net: str, sims: int, c: int, m: str) -> str:
+    guard(net, m)
+    return vn.cell(rung, net, sims, c)
+
+
+def pilot_cell(rung: str, net: str, sims: int, c: int, m: str) -> str:
+    return "pilot_" + cell(rung, net, sims, c, m)
+
+
+def dirs_for(run: Path, bank: Path, net: str) -> list[Path]:
+    """The start net M115: VL2's sealed cells first (never its pilot cells), then this run's. Others: this run."""
+    m = m_line(run)
+    guard(net, m)
+    return [bank / VL2_OUT / "cells", run / "cells"] if net == f"{m}{BASE_GEN}" else [run / "cells"]
+
+
+def done_in(run: Path, bank: Path, net: str, name: str) -> Path | None:
+    for d in dirs_for(run, bank, net):
+        if (d / name / "DONE").exists():
+            return d / name
+    return None
+
+
+def net_cells(run: Path, bank: Path, net: str, rung: str, sims: int, chunks) -> dict | None:
+    m = m_line(run)
+    if any(done_in(run, bank, net, cell(rung, net, sims, c, m)) is None for c in chunks):
+        return None
+    return vn.cells_of(dirs_for(run, bank, net), net, rung, sims, chunks)
+
+
+# ---- loop generations: validity --------------------------------------------------------------------------------
+def trainable_rows(bank: Path, rd: str, k: int) -> int | None:
+    st, t = _stats(bank, rd, k), _man(bank, rd, k, "train")
+    if st is None or t is None:
+        return None
+    return int(st["rows"]) - int(t["summary"]["holdout_rows"])
+
+
+def resign_checks(bank: Path, rd: str, g: int, st: dict, cs: dict, games_want: int) -> tuple[dict, dict]:
+    cdir = bank / rd / "loop" / f"gen_{g:04d}" / "collect"
+    games = [json.loads(x) for x in (cdir / "games.jsonl").read_text().splitlines() if x.strip()] if (cdir / "games.jsonl").is_file() else []
+    rs = st.get("resign") or {}
+    resigned = [x for x in games if x.get("resolution") == "resign"]
+    triggered = [x for x in games if x.get("resign") is not None]
+    played_out = [x for x in triggered if x["resign"].get("played_out")]
+    loss_ok = all(x["resign"].get("played_out") is False and x["resign"]["value"] <= RESIGN["resign_threshold"]
+                  and x["result"] == {"white": "0-1", "black": "1-0"}.get(x["resign"].get("side")) for x in resigned)
+    rshare = len(resigned) / max(1, len(games))
+    pshare = len(played_out) / max(1, len(triggered))
+    ck = {
+        "collect settings: every resign key at its registered value": all(cs.get(k) == v for k, v in RESIGN.items()),
+        "stats.json resign record (the collect's own) carries the registered settings, full-search plies, every game":
+            all(rs.get(k[len("resign_"):]) == RESIGN[k] for k in RESIGN) and rs.get("counts_plies") == "full_search_only"
+            and rs.get("games") == games_want,
+        "games.jsonl resigned / triggered / played-out counts equal the resign record's":
+            (len(resigned), len(triggered), len(played_out)) == (rs.get("resigned"), rs.get("triggered"), rs.get("played_out")),
+        "every resigned game: not played out, trigger value <= threshold, scored a loss for the side that triggered": loss_ok,
+        f"resign took effect: resigned share of games in {list(RESIGNED)}": RESIGNED[0] <= rshare <= RESIGNED[1],
+        f"played-out share of triggered games in {list(PLAYED_OUT)}": PLAYED_OUT[0] <= pshare <= PLAYED_OUT[1],
+    }
+    return ck, {"resigned": len(resigned), "rshare": rshare, "triggered": len(triggered), "played_out": len(played_out),
+                "pshare": pshare, "wrong": rs.get("played_out_wrong")}
+
+
+def valid_gen(run: Path, bank: Path, line: str, g: int, pin: str = LOOP_PIN) -> tuple[list[str], str]:
+    m = m_line(run)
+    rd = run_of(line, m)
+    loop = bank / rd / "loop"
+    t, c = _man(bank, rd, g, "train"), _man(bank, rd, g, "collect")
+    prev = _man(bank, rd, g - 1, "train")
+    if t is None or c is None or prev is None:
+        return [f"generation {g} (or {g - 1}'s train) is not sealed"], ""
+    s, out, sm = t["config"]["settings"], t["outputs"], t["summary"]
+    wa, v = sm.get("weight_average") or {}, sm.get("value_head_lr") or {}
+    upd = sm["updates"]
+    avg_sha = out.get("model_avg", {}).get("sha256")
+    r = v.get("realised_step_ratio")
+    cs, cdc = c["config"]["settings"], c["config"]["dataclasses"]["search"]
+    st = _stats(bank, rd, g) or {}
+    share = st["rows"] / (st["games"] * st["mean_plies_after_book"]) if st else -1.0
+    full_prob, games, band = SHAPE[line]
+    win = [g - 1, g]
+    tr = [trainable_rows(bank, rd, g - 1), int(st.get("rows", 0)) - int(sm.get("holdout_rows", 0))]
+    lr = LR[m]
+    ck: dict[str, bool] = {
+        "value head: applied, mult 0.25, realised ratio 0.25 on every update": v.get("applied") is True and v.get("mult") == 0.25
+            and r is not None and abs(r - 0.25) < 1e-4 and v.get("steps_scaled") == upd,
+        "realised_w_wdl 0.25": sm.get("realised_w_wdl") == 0.25,
+        "model_avg.pt sealed; the average record's sha256 is the sealed model_avg": avg_sha is not None and wa.get("sha256") == avg_sha,
+        f"train and collect at the loop pin {pin[:9]}, clean": t["git"] == {"sha": pin, "dirty": False} and c["git"] == {"sha": pin, "dirty": False},
+        f"collect settings sims {FULL_SIMS}, fast_sims {FAST_SIMS}, full_prob {full_prob}, collect_procs {PROCS}, games {games}, fast_value_rows off":
+            (cs.get("sims"), cs.get("fast_sims"), cs.get("full_prob"), cs.get("collect_procs"), cs.get("games"), cs.get("fast_value_rows"))
+            == (FULL_SIMS, FAST_SIMS, full_prob, PROCS, games, False),
+        f"SearchConfig simulations {FULL_SIMS}, fast_simulations {FAST_SIMS}, playout_cap_fraction {full_prob}":
+            (cdc.get("simulations"), cdc.get("fast_simulations"), cdc.get("playout_cap_fraction")) == (FULL_SIMS, FAST_SIMS, full_prob),
+        f"the collect played {games} games (stats.json games)": st.get("games") == games,
+        f"every stored row a {FULL_SIMS}-sim full-search row with a policy target": bool(st)
+            and st.get("rows_by_search_budget") == {str(FULL_SIMS): st.get("rows")} and st.get("policy_rows") == st.get("rows"),
+        f"realised full-ply share rows / (games x mean plies after book) in {list(band)}": band[0] <= share <= band[1],
+        f"the phase read generations {win} (window_generations, and each as a sealed collect input)":
+            sm.get("window_generations") == win and all(f"gen_{k:04d}" in t["inputs"] for k in win),
+        "window_rows == sum over the window of (stored rows - held-out rows)": None not in tr and sm.get("window_rows") == sum(tr),   # type: ignore[arg-type]
+        f"architecture = models/{ARCH}.json": vl2.spec_ok(t["config"].get("arch") or {}, json.loads((bank / "models" / f"{ARCH}.json").read_text())),
+        f"realised param-group lr [{lr:g}, {lr:g}] and value-head lr [{lr / 4:g}, {lr / 4:g}]": sm.get("realised_lr_param_groups") == [lr, lr]
+            and v.get("final_effective_lr") == [lr / 4, lr / 4],
+        "train restored generation g-1's RAW model.pt": t["inputs"]["init_checkpoint"]["sha256"] == prev["outputs"]["model"]["sha256"]
+            and t["inputs"].get("prev_trainer_checkpoint", {}).get("sha256") == prev["outputs"]["model"]["sha256"],
+        "collect played generation g-1's PLAYING weights (its average)": "model_avg" in prev["outputs"]
+            and c["inputs"]["checkpoint"]["sha256"] == prev["outputs"]["model_avg"]["sha256"],
+        "no warmup ramp inside the phase (start step >= warmup steps)": sm.get("start_step", -1) >= s.get("warmup_steps", 10**9),
+        "settings: exact-once, presentations 2, snapshot at update 125": s.get("sample_with_replacement") is False
+            and s.get("presentations") == 2 and s.get("window") is None and s.get("updates") == 0 and s.get("snapshot_updates") == SNAPSHOT,
+        "realised: scheduled_exact_once, updates = ceil(window_rows / 512), every window row drawn once":
+            sm.get("sampling") == "scheduled_exact_once" and upd == math.ceil(sm.get("window_rows", 0) / BATCH)
+            and sm.get("drawn_rows") == sm.get("window_rows"),
+    }
+    # the average: VI's VE recipe, the EMA carried from generation g-1's sealed state (F116: M115's, copied whole)
+    st_out = out.get("weight_average_state", {}).get("sha256")
+    pst = prev["outputs"].get("weight_average_state", {}).get("sha256")
+    ptot = (prev.get("summary", {}).get("weight_average") or {}).get("total_updates")
+    ck[f"average: ema, decay {VE_DECAY}, start_share 0, every update 1..{upd}, carried state sealed"] = (
+        (s.get("weight_average"), s.get("weight_average_tail_start"), s.get("weight_average_decay")) == ("ema", 0.0, VE_DECAY)
+        and (wa.get("mode"), wa.get("decay"), wa.get("start_share"), wa.get("points"), wa.get("first_update"), wa.get("last_update"))
+        == ("ema", VE_DECAY, 0.0, upd, 1, upd) and st_out is not None)
+    ck[f"carried from generation {g - 1}'s sealed state (input and record sha), total_updates == its + updates"] = (
+        wa.get("initialised_from") == "carried_state" and pst is not None and (wa.get("carried_from") or {}).get("sha256") == pst
+        and t["inputs"].get("weight_average_carried", {}).get("sha256") == pst and ptot is not None and wa.get("total_updates") == ptot + upd)
+    rck, rinfo = resign_checks(bank, rd, g, st, cs, games)
+    ck.update(rck)
+    # the pinned settings changes: M's run as VL2 left it; F's one change on top
+    rc = json.loads((loop / "run_config.json").read_text())
+    want = START_CHANGES[m] + ([F_CHANGE] if line == "F" else [])
+    ck[f"run_config.json changes: VL2's for run_{m}" + (" + F's one (full_prob 0.25 -> 0.125, games 3840 -> 7680)" if line == "F" else " (none added)")] = \
+        [x["diff"] for x in rc["changes"]] == want
+    # the registered cross-check: every generation against the start net M115 (same pin)
+    rt, rcm = _man(bank, f"run_{m}", BASE_GEN, "train"), _man(bank, f"run_{m}", BASE_GEN, "collect")
+    if rt is None or rcm is None:
+        ck[f"{m}{BASE_GEN} sealed for the cross-check"] = False
+    else:
+        vs, vcs = rt["config"]["settings"], rcm["config"]["settings"]
+        tdiff = sorted(k for k in set(s) | set(vs) if s.get(k) != vs.get(k))
+        cdiff = sorted(k for k in set(cs) | set(vcs) if cs.get(k) != vcs.get(k))
+        cwant = ["full_prob", "games"] if line == "F" else []
+        ck[f"train settings identical to {m}{BASE_GEN}'s; collect settings differ from {m}{BASE_GEN}'s in {cwant or 'nothing'} only"
+           + ("" if line == "M" else " (0.125, 7680)") + "; resign registered, Stockfish off, all present"] = (
+            tdiff == [] and cdiff == cwant and all(cs.get(k) == F_CHANGE[k]["now"] for k in cwant)
+            and all(k in cs and cs[k] == val for k, val in NEW_AT_PIN.items()))
+    bad = [k for k, ok in ck.items() if not ok]
+    info = (f"updates {upd}, window {sm.get('window_generations')} rows {sm.get('window_rows')}, value-head ratio {r}, lr "
+            f"{sm.get('realised_lr_param_groups')}, average {wa.get('mode')} points {wa.get('points')}; games {st.get('games')}, rows "
+            f"{st.get('rows')}, full-ply share {share:.4f}; resigned {rinfo['resigned']} ({rinfo['rshare']:.3f}), triggered "
+            f"{rinfo['triggered']}, played out {rinfo['played_out']} ({rinfo['pshare']:.3f}), wrong {rinfo['wrong']}")
+    return bad, info
+
+
+def last_sealed(bank: Path, rd: str, first: int, cap: int) -> int:
+    g = first - 1
+    while g < cap and sealed(bank, rd, g + 1):
+        g += 1
+    return g
+
+
+def cap_of(line: str) -> int:
+    return F_CAP if line == "F" else M_LAST
+
+
+def valid(run: Path, bank: Path, line: str, last: int, pin: str = LOOP_PIN) -> tuple[bool, list[str]]:
+    if line not in ("M", "F"):
+        raise SystemExit(f"unknown line {line!r}")
+    ok, out = True, []
+    m = m_line(run)
+    name = m if line == "M" else "F"
+    for g in range(M_FIRST, last + 1):
+        bad, info = valid_gen(run, bank, line, g, pin)
+        out.append(f"{name}{g}: " + ("ok" if not bad else "INVALID: " + "; ".join(bad)) + (f" ({info})" if info else ""))
+        ok = ok and not bad
+    return ok, out
+
+
+def lines_valid(run: Path, bank: Path) -> tuple[list[str], list[str]]:
+    """Each line validated through its LAST SEALED generation (every generation from 116; a generation sealed by a phase
+    whose own validity call never ran is covered too). Returns (the INVALID generations, one summary line per line)."""
+    m = m_line(run)
+    bad, out = [], []
+    for ln in ("M", "F"):
+        last = last_sealed(bank, run_of(ln, m), M_FIRST, cap_of(ln))
+        name = m if ln == "M" else "F"
+        if last < M_FIRST:
+            out.append(f"{name}: no sealed generation")
+            continue
+        ok, ls = valid(run, bank, ln, last)
+        bad += [x for x in ls if ": INVALID" in x]
+        out.append(f"{name} validity through generation {last}: " + ("ok" if ok else "INVALID"))
+    return bad, out
+
+
+class RuleRefused(Exception):
+    """The rule reads a line that is not valid through its last sealed generation (exit 13)."""
+
+
+# ---- the false-resign stop -------------------------------------------------------------------------------------------
+wilson = vl2.wilson
+
+
+def resign_pool(run: Path, bank: Path, line: str) -> tuple[int, int, int]:
+    """(played-out wrong, played out, generations) pooled over the line's sealed generations from 116."""
+    rd = run_of(line, m_line(run))
+    w = n = gens = 0
+    for g in range(M_FIRST, cap_of(line) + 1):
+        if not sealed(bank, rd, g):
+            break
+        r = (_stats(bank, rd, g) or {}).get("resign") or {}
+        w, n, gens = w + int(r.get("played_out_wrong") or 0), n + int(r.get("played_out") or 0), gens + 1
+    return w, n, gens
+
+
+def resign_stopped(run: Path, bank: Path, line: str) -> tuple[bool, str]:
+    w, n, gens = resign_pool(run, bank, line)
+    lo, hi = wilson(w, n)
+    stop = n > 0 and lo > FALSE_STOP_LB
+    return stop, (f"{line} false resign pooled over {gens} generations: {w}/{n} played-out games wrong"
+                  + (f" = {w / n:.4f}" if n else "") + f", Wilson 95 % [{lo:.4f}, {hi:.4f}]; stop if LB > {FALSE_STOP_LB}: "
+                  + ("STOPPED" if stop else "continue"))
+
+
+# ---- the cost model and the equal-cost schedule ----------------------------------------------------------------------
+def gen_cost(bank: Path, rd: str, g: int) -> float | None:
+    """A sealed generation's registered cost in minutes, from its own records: sims / R / 60 + fixed + updates x m / 60."""
+    st, t = _stats(bank, rd, g), _man(bank, rd, g, "train")
+    if not st or t is None or "model_avg" not in t.get("outputs", {}):
+        return None
+    sims = FULL_SIMS * st["policy_rows"] + FAST_SIMS * (st["games"] * st["mean_plies_after_book"] - st["policy_rows"])
+    return sims / R_BASE / 60.0 + FIXED_MIN + t["summary"]["updates"] * M_S_PER_UPDATE / 60.0
+
+
+def line_costs(run: Path, bank: Path, line: str) -> list[float]:
+    """Registered cost of each sealed generation of the line from 116, in order."""
+    rd = run_of(line, m_line(run))
+    out = []
+    for g in range(M_FIRST, cap_of(line) + 1):
+        c = gen_cost(bank, rd, g)
+        if c is None:
+            break
+        out.append(c)
+    return out
+
+
+def walk_k(cum: list[float], costs: list[float], target: float) -> int | None:
+    """None: train the next F generation; else K (the number of F generations whose cumulative cost is nearest the
+    target, ties to the earlier). cum[n] = cumulative cost through F's n-th generation (cum[0] = 0)."""
+    n = len(costs)
+    if n >= F_CAP - M_FIRST + 1:
+        pass
+    elif n == 0 or abs(cum[n] + costs[-1] - target) < abs(cum[n] - target):
+        return None
+    best = 0
+    for j in range(1, n + 1):
+        if abs(cum[j] - target) < abs(cum[best] - target):
+            best = j
+    return best
+
+
+def schedule(run: Path, bank: Path) -> tuple[str, list[str]]:
+    """The next phase: 'M g' / 'F g', 'K k' (F's K decided now), 'MSTOP' or 'DONE'."""
+    m = m_line(run)
+    lines, info = {}, []
+    for ln in ("M", "F"):
+        cs = line_costs(run, bank, ln)
+        stopped, why = resign_stopped(run, bank, ln) if cs else (False, "")
+        lines[ln] = {"n": len(cs), "cum": sum(cs), "cum_list": [0.0] + [sum(cs[:i + 1]) for i in range(len(cs))],
+                     "costs": cs, "stopped": stopped}
+        info.append(f"{m if ln == 'M' else ln}: {len(cs)} generation(s), cumulative {sum(cs):.3f} min" + (f"; {why}" if stopped else ""))
+    if lines["M"]["stopped"]:
+        return "MSTOP", info
+    kj = _json(run / "k.json")
+    f_open = kj is None and not lines["F"]["stopped"]
+    avail = {"M": lines["M"]["n"] < M_LAST - M_FIRST + 1, "F": f_open and lines["F"]["n"] < F_CAP - M_FIRST + 1}
+    if f_open and not avail["M"]:   # M finished: F's walk toward T decides whether it trains again
+        k = walk_k(lines["F"]["cum_list"], lines["F"]["costs"], lines["M"]["cum"])
+        if k is not None:
+            return f"K {k}", info
+    pick = [ln for ln in ("M", "F") if avail[ln]]
+    if not pick:
+        return "DONE", info
+    ln = min(pick, key=lambda x: (lines[x]["cum"], ("M", "F").index(x)))
+    return f"{ln} {M_FIRST + lines[ln]['n']}", info
+
+
+def seal_k(run: Path, bank: Path, k: int) -> str:
+    m_cum = sum(line_costs(run, bank, "M"))
+    fc = line_costs(run, bank, "F")
+    js = {"K": k, "last_F_generation": BASE_GEN + k, "target_M_cum_min": m_cum, "F_costs_min": fc,
+          "F_cum_min": [sum(fc[:i]) for i in range(len(fc) + 1)]}
+    js = json.loads(json.dumps(js))
+    p = run / "k.json"
+    if p.is_file():
+        return "agrees with the sealed k.json" if json.loads(p.read_text()) == js else "DISAGREES with the sealed k.json"
+    p.write_text(json.dumps(js, indent=1))
+    return "sealed in k.json"
+
+
+def k_rederive(run: Path, bank: Path) -> tuple[int, str]:
+    """K re-derived from the sealed stats (the walk at F's last trained generation) and compared with k.json."""
+    kj = _json(run / "k.json")
+    if kj is None:
+        return 0, "no k.json (F stopped by its false-resign stop, or not decided)"
+    fc = line_costs(run, bank, "F")
+    cum = [sum(fc[:i]) for i in range(len(fc) + 1)]
+    target = sum(line_costs(run, bank, "M"))
+    best = 0
+    for j in range(1, len(fc) + 1):
+        if abs(cum[j] - target) < abs(cum[best] - target):
+            best = j
+    ok = best == kj["K"] and abs(target - kj["target_M_cum_min"]) < 1e-9 and len(fc) <= kj["K"] + 1
+    return (0 if ok else 2), f"F's K re-derived {best} (target {target:.1f} min) vs sealed {kj['K']}: {'agrees' if ok else 'DISAGREES: INVALID'}"
+
+
+def f_k(run: Path) -> int | None:
+    kj = _json(run / "k.json")
+    return None if kj is None else int(kj["K"])
+
+
+# ---- the pilot and the rung -----------------------------------------------------------------------------------------
+def read_lines(run: Path, bank: Path) -> dict[str, str | None]:
+    """Each line's state for the cells: its last-generation net, or None with the reason it is not read."""
+    m = m_line(run)
+    out: dict[str, str | None] = {"M": f"{m}{M_LAST}"}
+    k = f_k(run)
+    out["F"] = f"F{BASE_GEN + k}" if k is not None and k >= F_MIN_READ and not resign_stopped(run, bank, "F")[0] else None
+    return out
+
+
+def f_state(run: Path, bank: Path) -> str:
+    k = f_k(run)
+    if resign_stopped(run, bank, "F")[0]:
+        return "STOPPED (false resign)"
+    if k is None:
+        return "NOT DECIDED"
+    return "UNREAD (fewer than 4 generations at equal cost)" if k < F_MIN_READ else "READ"
+
+
+def pilot_nets(run: Path, bank: Path) -> list[str]:
+    return [n for n in read_lines(run, bank).values() if n]
+
+
+def start_rungs(bank: Path) -> dict[int, str]:
+    """The pilot's starting rung per depth: the rung VL2's sealed rungs.json chose."""
+    js = _json(bank / VL2_OUT / "rungs.json")
+    if js is None:
+        raise SystemExit(f"no {VL2_OUT}/rungs.json")
+    return {s: js[str(s)]["rung"] for s in SIMS}
+
+
+def pilot_scores(run: Path, bank: Path, rung: str, s: int) -> float | None:
+    m, sc = m_line(run), []
+    for net in pilot_nets(run, bank):
+        names = [pilot_cell(rung, net, s, c, m) for c in PILOT_CHUNKS]
+        if not all((run / "cells" / n / "DONE").exists() for n in names):
+            return None
+        counts, w = ar.read_games([run / "cells" / n / f"games_{n}.jsonl" for n in names])
+        if set(w["pair_x"]) != vi.chunk_pairs(PILOT_CHUNKS):
+            return None
+        sc.append(ar.summarize(counts)["score"])
+    return sum(sc) / len(sc)
+
+
+def pilot_walk(run: Path, bank: Path, s: int) -> tuple[str | None, dict[str, float], str | None]:
+    """(the rung to play next or None, the played rungs' mean pilot scores, the chosen rung once the walk ended)."""
+    r = start_rungs(bank)[s]
+    played: dict[str, float] = {}
+    while True:
+        sc = pilot_scores(run, bank, r, s)
+        if sc is None:
+            return r, played, None
+        played[r] = sc
+        i = LADDER_ORDER.index(r)
+        nxt = None if sc == 0.5 else (LADDER_ORDER[i + 1] if sc > 0.5 and i + 1 < len(LADDER_ORDER) else
+                                      (LADDER_ORDER[i - 1] if sc < 0.5 and i > 0 else None))
+        if nxt is None or nxt in played:
+            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))
+            return None, played, best
+        r = nxt
+
+
+def plan_pilot(run: Path, bank: Path) -> list[tuple]:
+    m, out = m_line(run), []
+    for s in SIMS:
+        nxt, _, _ = pilot_walk(run, bank, s)
+        if nxt is not None:
+            out += [(pilot_cell(nxt, net, s, c, m), net, s, nxt, c * PPC, PPC, "pilot") for c in PILOT_CHUNKS for net in pilot_nets(run, bank)]
+    return out
+
+
+def rung_select(run: Path, bank: Path) -> tuple[int, str]:
+    js, parts = {}, []
+    for s in SIMS:
+        nxt, played, best = pilot_walk(run, bank, s)
+        if nxt is not None or best is None:
+            return 2, f"rung: the pilot at {s} sims is incomplete"
+        js[str(s)] = {"rung": best, "start": start_rungs(bank)[s], "pilot_mean": {k: round(v, 9) for k, v in played.items()},
+                      "nets": pilot_nets(run, bank)}
+        parts.append(f"{s} sims: pilot means " + ", ".join(f"{k} {v:.3f}" for k, v in played.items()) + f" -> {best}")
+    line = "rung: " + "; ".join(parts)
+    p = run / "rungs.json"
+    if p.is_file():
+        if json.loads(p.read_text()) != js:
+            return 2, f"{line}; DISAGREES with the sealed rungs.json: INVALID"
+        return 0, line + " (agrees with the sealed rungs.json)"
+    p.write_text(json.dumps(js, indent=1, sort_keys=True))
+    return 0, line + " (sealed in rungs.json)"
+
+
+def chosen(run: Path) -> dict[int, str]:
+    p = run / "rungs.json"
+    if not p.is_file():
+        raise SystemExit(f"no {OUT}/rungs.json (the rung is fixed by the pilot before any deciding cell)")
+    return {s: json.loads(p.read_text())[str(s)]["rung"] for s in SIMS}
+
+
+# ---- the deciding cells -------------------------------------------------------------------------------------------
+def line_net(run: Path, bank: Path, line: str, j: int) -> str | None:
+    """The net line `line` plays on block j (None if the line is not read); 'BASE' = the start net M115."""
+    m, rl = m_line(run), read_lines(run, bank)
+    if line == "BASE":
+        return f"{m}{BASE_GEN}"
+    if rl[line] is None:
+        return None
+    last = int(NET_RE.fullmatch(rl[line]).group(2))   # type: ignore[union-attr]
+    return f"{m if line == 'M' else 'F'}{last - 3 + j}"
+
+
+def plan(run: Path, bank: Path) -> list[tuple]:
+    rg, m, out = chosen(run), m_line(run), []
+    for j in DECIDE:
+        for c in BLOCK[j]:
+            for s in SIMS:
+                for ln in ("M", "F", "BASE"):
+                    net = line_net(run, bank, ln, j)
+                    if net is None:
+                        continue
+                    name = cell(rg[s], net, s, c, m)
+                    if done_in(run, bank, net, name) is None or done_in(run, bank, net, name).parent == run / "cells":   # type: ignore[union-attr]
+                        out.append((name, net, s, rg[s], c * PPC, PPC, "deciding" if ln != "BASE" else "main-line start"))
+    return out
+
+
+def reads(run: Path, bank: Path) -> list[tuple]:
+    """Every sealed cell the rung choice, the rule or the report reads (DIR CELL NET SIMS RUNG OFF PAIRS OSHA)."""
+    m, out, seen = m_line(run), [], set()
+
+    def add(d: Path | None, name: str, net: str, s: int, rung: str, c: int) -> None:
+        if d is not None and str(d) not in seen:
+            seen.add(str(d))
+            out.append((str(d), name, net, s, rung, c * PPC, PPC, vi.L3_SHA))
+    for s in SIMS:
+        _, played, _ = pilot_walk(run, bank, s)
+        for rung in list(played) + [r for r in LADDER_ORDER if r not in played]:
+            for net in pilot_nets(run, bank):
+                for c in PILOT_CHUNKS:
+                    name = pilot_cell(rung, net, s, c, m)
+                    if (run / "cells" / name / "DONE").exists():
+                        add(run / "cells" / name, name, net, s, rung, c)
+    if not (run / "rungs.json").is_file():
+        return out
+    rg = chosen(run)
+    for j in DECIDE:
+        for ln in ("M", "F", "BASE"):
+            net = line_net(run, bank, ln, j)
+            if net is None:
+                continue
+            for s in SIMS:
+                for c in BLOCK[j]:
+                    name = cell(rg[s], net, s, c, m)
+                    add(done_in(run, bank, net, name), name, net, s, rg[s], c)
+    return out
+
+
+# ---- the estimator, the words, the rule --------------------------------------------------------------------------
+def contrast(run: Path, bank: Path, new: str, old: str, s: int, rung: str, half: range | None = None) -> tuple[dict | None, list, dict]:
+    per, pools = [], {new: {}, old: {}}
+    for j in DECIDE:
+        pairs = vi.chunk_pairs(BLOCK[j]) if half is None else vi.chunk_pairs(BLOCK[j]) & set(half)
+        cs = {}
+        for ln in (new, old):
+            net = line_net(run, bank, ln, j)
+            x = None if net is None else net_cells(run, bank, net, rung, s, BLOCK[j])
+            cs[ln] = None if x is None or not pairs <= set(x["pair_x"]) else vi.restrict(x, pairs)
+            if cs[ln] is not None:
+                pools[ln].update(cs[ln]["pair_x"])
+        per.append(None if cs[new] is None or cs[old] is None else ar.diff(cs[new], cs[old]))
+    return vi.pooled(per), per, {ln: (vi._summ(p) if p else None) for ln, p in pools.items()}
+
+
+def mean_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str]) -> dict | None:
+    per = []
+    for j in DECIDE:
+        pairs = vi.chunk_pairs(BLOCK[j])
+        terms = []
+        for s in SIMS:
+            for ln, w in ((new, 0.5), (old, -0.5)):
+                net = line_net(run, bank, ln, j)
+                x = None if net is None else net_cells(run, bank, net, rg[s], s, BLOCK[j])
+                if x is None or not pairs <= set(x["pair_x"]):
+                    return None
+                terms.append((w, vi.restrict(x, pairs)))
+        per.append(ar.lincomb(terms))
+    return vi.pooled(per)
+
+
+def read_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str]) -> tuple[dict[int, dict | None], list[str]]:
+    out, lines = {}, []
+    full = vi.chunk_pairs(ALL_CHUNKS)
+    for s in SIMS:
+        p, per, pools = contrast(run, bank, new, old, s, rg[s])
+        bands = {ln: vi.in_band(pools[ln], full) for ln in (new, old)}
+        ok = p is not None and all(bands.values())
+        out[s] = p if ok else None
+        lines.append(f"  {s} sims vs {rg[s]}: " + ", ".join(f"{ln} {vi.score_txt(pools[ln])}" for ln in (new, old))
+                     + ("" if ok else " -> UNREAD (a line out of [0.25, 0.75], pairs missing, or a block saturated)"))
+        if p is not None:
+            lines.append(f"    {new} - {old}: {vi.fmt(p)}; per block " + ", ".join(f"{x:+.1f}" for x in p["per_gen"])
+                         + f"; between-block SD {p['between_sd']:.1f} (SD / 2 = {p['between_se']:.1f}); " + vi.heterogeneity(per))
+    return out, lines
+
+
+def decide(run: Path, bank: Path) -> tuple[dict, list[str]]:
+    bad, _ = lines_valid(run, bank)
+    if bad:
+        raise RuleRefused("the rule refuses: a line it reads is not valid through its last sealed generation: " + "; ".join(bad))
+    rg, m = chosen(run), m_line(run)
+    rl = read_lines(run, bank)
+    k = f_k(run)
+    js: dict = {"M": m, "rungs": {str(s): rg[s] for s in SIMS}, "K_F": k, "arms": {},
+                "estimator": "mean over the four last generations of the per-block paired difference (VI's blocks); SE = sqrt(sum SE^2) / 4; "
+                             "mean of depths per block paired across depths, pooled the same way"}
+    fl = f"F{BASE_GEN + k - 3}-F{BASE_GEN + k}" if rl["F"] else f_state(run, bank)   # type: ignore[operator]
+    lines = [f"lines read: M = {m}{M_LAST - 3}-{M_LAST}; F = {fl}; main-line start {m}{BASE_GEN}"]
+    if rl["F"] is None:
+        w = f_state(run, bank)
+        w = "UNREAD" if w.startswith("UNREAD") or w == "NOT DECIDED" else w
+        js["arms"]["F"] = {"word": w, "diffs": None, "mean_of_depths": None}
+        lines.append(f"F - M: not read -> word {w}")
+    else:
+        d, ls = read_contrast(run, bank, "F", "M", rg)
+        md = mean_contrast(run, bank, "F", "M", rg) if all(d[s] is not None for s in SIMS) else None
+        w = vi.arm_word(d, md)
+        js["arms"]["F"] = {"word": w, "diffs": {str(s): d[s] for s in SIMS}, "mean_of_depths": md}
+        lines += [f"F - M ({fl} against {m}{M_LAST - 3}-{M_LAST}, pooled):"] + ls + [f"  mean of the two depths: {vi.fmt(md)}", f"  arm F word: {w}"]
+    d, ls = read_contrast(run, bank, "M", "BASE", rg)
+    mw = vi.main_word(d)
+    js["main_line"] = {"word": mw, "diffs": {str(s): d[s] for s in SIMS}}
+    lines += [f"main line {m}{M_LAST - 3}-{M_LAST} - {m}{BASE_GEN} (VI's main-line words):"] + ls + [f"  main-line word: {mw}"]
+    if js["arms"]["F"]["word"] in ("HELPS", "ADOPT"):
+        nxt, cons = f"F{BASE_GEN + k}", (f"the main line continues from F{BASE_GEN + k} with F's setting (full-search share 0.125, "   # type: ignore[operator]
+                                         "7,680 games a generation)")
+    else:
+        nxt, cons = f"{m}{M_LAST}", f"the main line continues from {m}{M_LAST} unchanged; F's setting is not adopted"
+    js["main_line_next"], js["consequence"] = nxt, cons
+    lines.append(f"  consequence (registered): {cons}")
+    return js, lines
+
+
+# ---- reported readings --------------------------------------------------------------------------------------------
+def arms_log_hours(bank: Path) -> list[str]:
+    p = bank / "arms.log"
+    if not p.is_file():
+        return ["  GPU hours: no arms.log"]
+    t0 = t1 = None
+    acc = {"generations M": 0.0, "generations F": 0.0, "cells": 0.0}
+    open_: dict[str, tuple[str, dt.datetime]] = {}
+    for ln in p.read_text().splitlines():
+        mm = re.match(r"(\S+) VFE2: (.*)$", ln)
+        if not mm:
+            continue
+        t, msg = dt.datetime.fromisoformat(mm.group(1)), mm.group(2)
+        t0, t1 = t0 or t, t
+        for pat, key, end in ((r"(\S+) to generation (\d+): start", "gen", r"(\S+) to generation (\d+): rc=0"), (r"cell (\S+) start", "cells", r"cell (\S+) done")):
+            k = re.match(pat, msg)
+            if k:
+                open_[pat + "|".join(k.groups())] = (key if key != "gen" else "generations " + k.group(1), t)
+            k = re.match(end, msg)
+            if k and (pat + "|".join(k.groups())) in open_:
+                name, ts = open_.pop(pat + "|".join(k.groups()))
+                acc[name if name in acc else "generations M"] += (t - ts).total_seconds() / 3600
+    if t0 is None or t1 is None:
+        return ["  GPU hours: no VFE2 lines in arms.log"]
+    return [f"  wall from the first to the last VFE2 line: {(t1 - t0).total_seconds() / 3600:.2f} h; " + ", ".join(f"{k} {v:.2f} h" for k, v in acc.items())]
+
+
+def gen_minutes(bank: Path, rd: str) -> dict[int, float]:
+    """Each generation's collect + train wall minutes from the line's timeline (its successful attempt: the last start
+    before a 'end rc=0')."""
+    p = bank / rd / "timeline.txt"
+    out: dict[int, float] = {}
+    st: dict[int, dt.datetime] = {}
+    for ln in (p.read_text().splitlines() if p.is_file() else []):
+        mm = re.match(r"(\S+) gen (\d+) collect\+train (start|end rc=0)", ln)
+        if mm:
+            g, t = int(mm.group(2)), dt.datetime.fromisoformat(mm.group(1))
+            if mm.group(3) == "start":
+                st[g] = t
+            elif g in st:
+                out[g] = (t - st[g]).total_seconds() / 60
+    return out
+
+
+def mechanism(run: Path, bank: Path) -> list[str]:
+    """The registered mechanism readings (reported only): per line, means over its generations from 116."""
+    m, lines = m_line(run), []
+    for ln in ("M", "F"):
+        rd = run_of(ln, m)
+        last = last_sealed(bank, rd, M_FIRST, cap_of(ln))
+        mins = gen_minutes(bank, rd)
+        acc: dict[str, list[float]] = {}
+        for g in range(M_FIRST, last + 1):
+            st, sm = _stats(bank, rd, g) or {}, (_man(bank, rd, g, "train") or {}).get("summary", {})
+            rs, ho = st.get("resign") or {}, sm.get("heldout_after") or {}
+            hist = (sm.get("presentation_histograms") or {}).get(str(g - 1), {}).get("histogram", {})
+            vals = {"games": st.get("games"), "stored (full-search) rows": st.get("rows"), "policy rows": st.get("policy_rows"),
+                    "rows per game": st["rows"] / st["games"], "mean game plies": st.get("mean_game_plies"),
+                    "mean plies after book": st.get("mean_plies_after_book"), "resigned share": rs.get("resigned_share"),
+                    "played-out share of triggered": (rs.get("played_out") or 0) / max(1, rs.get("triggered") or 0),
+                    "updates": sm.get("updates"), "window rows": sm.get("window_rows"),
+                    f"rows of g-1 presented twice (share)": (hist.get("2", 0) / max(1, sum(hist.values()))) if hist else None,
+                    "held-out policy CE (own set)": ho.get("policy_ce"), "held-out value NLL (own set)": ho.get("value_nll"),
+                    "collect + train minutes": mins.get(g), "rows per collect + train minute": (st["rows"] / mins[g]) if mins.get(g) else None,
+                    "registered cost (min)": gen_cost(bank, rd, g)}
+            for k, x in vals.items():
+                if isinstance(x, (int, float)):
+                    acc.setdefault(k, []).append(float(x))
+        name = m if ln == "M" else "F"
+        lines.append(f"  {name} {M_FIRST}-{last} (mean [min, max] over generations):")
+        lines += [f"    {k}: {sum(v) / len(v):.4g} [{min(v):.4g}, {max(v):.4g}] (n {len(v)})" for k, v in acc.items()]
+    return lines
+
+
+def report(run: Path, bank: Path) -> list[str]:
+    lines = ["REPORTED ONLY (decides nothing):"]
+    rg, m, rl = chosen(run), m_line(run), read_lines(run, bank)
+    for new, old in (("F", "M"), ("M", "BASE")):
+        if rl.get(new, "x") is None:
+            continue
+        for s in SIMS:
+            for lab, half in vi.HALVES:
+                p, _, _ = contrast(run, bank, new, old, s, rg[s], half)
+                lines.append(f"  {new} - {old} @ {s} vs {rg[s]}, {lab}: {vi.fmt(p)}")
+    for ln in ("M", "F"):
+        cs = line_costs(run, bank, ln)
+        lines.append(f"  registered cost {m if ln == 'M' else ln}: {len(cs)} generations, {sum(cs):.1f} min")
+        lines.append("    " + resign_stopped(run, bank, ln)[1] if cs else f"    {ln}: no generation")
+    lines += ["  mechanism readings (registered, reported only):"] + mechanism(run, bank)
+    lines += arms_log_hours(bank)
+    lines.append("  per generation (validity lines):")
+    for ln in ("M", "F"):
+        last = last_sealed(bank, run_of(ln, m), M_FIRST, cap_of(ln))
+        if last >= M_FIRST:
+            lines += ["    " + x for x in valid(run, bank, ln, last)[1]]
+    return lines
+
+
+def cost_lines() -> list[str]:
+    """The registered time estimate (decides nothing). Per generation: M as VL2's M (VE 80-81, VH 80: registered 6.68-6.78
+    min, 7.4-8.0 min of wall with checks); F from arm VFE's realised 10.7-10.9 registered min a generation scaled by
+    resign's measured shrink of the simulations (VE 80-81 / VE 68-79: 0.787): about 8.8 registered min, 9.5-10.5 of
+    wall. Cells at VI's realised 1.94 / 2.80 min per chunk."""
+    cm = {s: CELL_MIN[s] for s in SIMS}
+    chunk = sum(cm.values())
+    pilot_lo, pilot_hi = 2 * 2 * chunk * 2 / 60, 3 * 2 * chunk * 2 / 60
+    cells = 2 * 16 * chunk / 60
+    base_lo, base_hi = 12 * chunk / 60, 16 * chunk / 60
+    rows = [("start (VL2's decision re-derived), prepare run_VFE2 (CPU and disk only)", 0.0, 0.0, 0.05, 0.30),
+            ("M, 36 generations (registered 6.7-6.8 min each; 7.4-8.0 min of wall with checks)", 36 * 6.7 / 60, 36 * 6.8 / 60, 36 * 7.4 / 60, 36 * 8.0 / 60),
+            ("F, about 27-28 generations within M's registered cost (registered 8.6-9.0 min each)", 27 * 8.6 / 60, 28 * 9.0 / 60, 27 * 9.5 / 60, 28 * 10.5 / 60),
+            ("pilot (2 nets x 2 chunks x 2 depths, 2-3 rungs)", pilot_lo, pilot_hi, pilot_lo, pilot_hi),
+            ("deciding cells: M and F, 16 chunks each at both depths", cells, cells, cells, cells),
+            ("the start net M115 on all 16 chunks (12 if VL2's rung is chosen: its 4 cells reused)", base_lo, base_hi, base_lo, base_hi),
+            ("re-checks of every read cell (twice), K / rung re-derivations, rule, report (CPU)", 0.0, 0.0, 0.10, 0.30)]
+    out = ["| stage | GPU hours (low) | GPU hours (high) | wall hours (low) | wall hours (high) |", "|---|---|---|---|---|"]
+    out += [f"| {n} | {g0:.2f} | {g1:.2f} | {w0:.2f} | {w1:.2f} |" for n, g0, g1, w0, w1 in rows]
+    out.append(f"| total, sequential | {sum(r[1] for r in rows):.1f} | {sum(r[2] for r in rows):.1f} | "
+               f"{sum(r[3] for r in rows):.1f} | {sum(r[4] for r in rows):.1f} |")
+    return out
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        raise SystemExit(__doc__)
+    cmd, rest = argv[0], argv[1:]
+    tsv = lambda rs: sys.stdout.write("".join("\t".join(str(v) for v in r) + "\n" for r in rs))  # noqa: E731
+    P = lambda i: Path(rest[i])  # noqa: E731
+    if cmd == "vl2-decision":
+        dec, why = vl2_decision(P(0))
+        print(dec["net"] if dec else f"NONE: {why}")
+        return 0 if dec else 1
+    if cmd == "start":
+        rc, line = start(P(0), P(1))
+        print(line)
+        return rc
+    if cmd == "need-gib":
+        print(need_gib(P(0), P(1)))
+    elif cmd == "free-floor":
+        print(FLOOR_GIB)
+    elif cmd == "net":
+        p, s = net_file(P(1), P(2), rest[0])
+        if s is None or not p.is_file() or sha_file(p) != s:
+            print(f"{rest[0]} is not sealed or its file differs from its seal")
+            return 1
+        print(f"{p}\t{s}")
+    elif cmd == "sealed":
+        rd = run_of(rest[0], m_line(P(2)))
+        return 0 if sealed(P(3), rd, int(rest[1])) else 1
+    elif cmd == "valid":
+        ok, out = valid(P(2), P(3), rest[0], int(rest[1]))
+        print("\n".join(out))
+        return 0 if ok else 1
+    elif cmd == "resign-stop":
+        stop, line = resign_stopped(P(1), P(2), rest[0])
+        print(line)
+        return 13 if stop else 0
+    elif cmd == "next":
+        nxt, info = schedule(P(0), P(1))
+        print(nxt + "\t" + "; ".join(info))
+    elif cmd == "seal-k":
+        print(seal_k(P(1), P(2), int(rest[0])))
+    elif cmd == "k-check":
+        rc, line = k_rederive(P(0), P(1))
+        print(line)
+        return rc
+    elif cmd == "plan-pilot":
+        rows = plan_pilot(P(0), P(1))
+        if rows and all((P(0) / "cells" / r[0] / "DONE").exists() for r in rows):
+            print("plan-pilot: every planned pilot cell is already DONE but the walk cannot read them (a DONE cell does not cover "
+                  "its chunks' pairs): INVALID", file=sys.stderr)
+            return 12
+        tsv(rows)
+    elif cmd == "rung-select":
+        rc, line = rung_select(P(0), P(1))
+        print(line)
+        return rc
+    elif cmd == "plan":
+        tsv(plan(P(0), P(1)))
+    elif cmd == "reads":
+        tsv(reads(P(0), P(1)))
+    elif cmd == "revalidate":
+        bad, lines = lines_valid(P(0), P(1))
+        print("\n".join(lines + [f"  INVALID {x}" for x in bad]))
+        return 13 if bad else 0
+    elif cmd == "rule":
+        try:
+            js, lines = decide(P(0), P(1))
+        except RuleRefused as e:
+            print(e)
+            return 13
+        (P(0) / "rule.json").write_text(json.dumps(js, indent=1, default=str))
+        print("\n".join(lines + [f"  VFE2 rule (mechanical): F {js['arms']['F']['word']}; main line {js['main_line']['word']}; "
+                                 f"next main-line net {js['main_line_next']}"]))
+    elif cmd == "rule-dry":   # the rule's lines and json, nothing written (mutation probes)
+        try:
+            js, lines = decide(P(0), P(1))
+        except RuleRefused as e:
+            print(e)
+            return 13
+        print("\n".join(lines) + "\n" + json.dumps(js, default=str, sort_keys=True))
+    elif cmd == "report":
+        print("\n".join(report(P(0), P(1))))
+    elif cmd == "words":
+        b1, u1, b2, u2 = map(float, rest)
+        d = {100: {"lo": b1, "hi": u1, "diff": (b1 + u1) / 2, "se": (u1 - b1) / 3.92},
+             256: {"lo": b2, "hi": u2, "diff": (b2 + u2) / 2, "se": (u2 - b2) / 3.92}}
+        print(vi.arm_word(d, vi.mean_of_depths(d)) + " / " + vi.main_word(d))
+    elif cmd == "walk":
+        cum, costs, target = json.loads(rest[0]), json.loads(rest[1]), float(rest[2])
+        k = walk_k(cum, costs, target)
+        print("TRAIN" if k is None else f"K {k}")
+    elif cmd == "cost":
+        print("\n".join(cost_lines()))
+    else:
+        raise SystemExit(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,248 @@
+"""Mutation check of va_vfe2_rule.py (VL2's mutants.py, sha256 in VL's record, with this run's checks). Each mutant is
+one textual change of a copy of the rule; it is CAUGHT if any read-only probe's output or exit code differs from the
+original's. Probes: the words at every boundary, the walk, and the rule's own commands on the finished dry banks and the
+probe banks (probe_banks.py): rule-dry, rung-select, k-check, next, report, valid (every validity-fault bank at its
+faulty generation, and the `edits` bank with one clause broken per generation), resign-stop, net, need-gib, plan,
+reads, start (on a bank whose start.json disagrees: read-only) and vl2-decision on VL2's outcome banks and every
+tampered one. Probes run cheapest first (by the original's measured time), two at a time; a mutant stops at its first
+differing probe (CAUGHT). A SURVIVED mutant has run every probe.
+
+Usage: mutants.py RULE SCRATCH   (RULE = the rule file to mutate; its imports are taken from SCRATCH/ref)
+MUTANTS_ONLY=<regex> runs only the mutants whose name matches (a scoped re-run)."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SRC = Path(sys.argv[1]).read_text()
+S = Path(sys.argv[2])
+PY = os.environ.get("CPU_PY", sys.executable)
+DEPS = [S / "ref" / f for f in ("va_vl2_rule.py", "va_vi_rule.py", "va_next_rule.py", "deq_rule.py", "ladder2_rule.py", "anchor_rule.py")]
+D = S / "dry"
+
+
+def bank(n: str) -> list[str]:
+    b = D / n if (D / n).exists() else D / "probe" / n
+    return [str(b / "run_VFE2next"), str(b)]
+
+
+BOUNDS = [(3, 37, 2, 36), (-5, 29, 1, 35), (-0.5, 33, -0.5, 34), (-12, 22, -10, 24), (-12, 24, -17, 18), (-14, 20, -17, 18),
+          (-20, 14, 3, 37), (-30, 4, -12, 22), (-40, -6, -5, 29), (-25, 9, -28, 6), (5, 39, -20, 14), (20, 54, -36, -2),
+          (0, 10, 0, 10), (0.01, 30, 0.01, 30), (-15, 19.99, -15, 19.99), (-15, 20.01, -15, 19.99), (-17, 27, -17, 27),
+          (-16, 26, -16, 26), (-30, -0.01, 5, 15), (-30, 0, 5, 15)]
+PROBES: list[list[str]] = [["words", *map(str, b)] for b in BOUNDS] + [["cost"]]
+PROBES += [["walk", *w] for w in (("[0,9]", "[9]", "20"), ("[0,9,18]", "[9,9]", "20"), ("[0,9,18,27]", "[9,9,9]", "20"),
+                                   ("[0,10,20]", "[10,10]", "15"), ("[0]", "[]", "5"), ("[0,10,20]", "[10,10]", "14.9"))]
+for n in ("happy_ve", "happy_vh", "f_unread", "f_falsestop", "band"):
+    PROBES += [["rule-dry", *bank(n)], ["k-check", *bank(n)], ["next", *bank(n)], ["rung-select", *bank(n)],
+               ["resign-stop", "F", *bank(n)], ["resign-stop", "M", *bank(n)], ["plan", *bank(n)], ["reads", *bank(n)]]
+PROBES += [["report", *bank("happy_ve")], ["report", *bank("happy_vh")], ["need-gib", *bank("happy_ve")]]
+for n in ("mid1", "tie0", "mdone_f15", "fdone", "k_overrun", "v_M_117_falseresign"):
+    PROBES += [["next", *bank(n)], ["k-check", *bank(n)]]
+PROBES += [["need-gib", *bank("mid1")], ["need-gib", *bank("tie0")], ["rung-select", *bank("pilot_tie")], ["plan-pilot", *bank("pilot_tie")],
+           ["resign-stop", "M", *bank("v_M_117_falseresign")], ["valid", "M", "151", *bank("edits")], ["valid", "F", "142", *bank("edits")],
+           ["start", *bank("start_changed")], ["start", *bank("happy_ve")], ["start", *bank("happy_vh")]]
+FAULTS = ("M:116:noresign M:116:pin M:117:rawinit M:117:playraw M:118:settingsleak M:118:collectleak M:119:runconfig M:119:games "
+          "M:120:fullprob M:120:window M:121:rows M:121:lr M:122:warmup M:122:nocarry M:123:resignwrongcount M:123:arch "
+          "F:116:nochange F:116:pin F:117:games F:117:fullprob F:118:share F:118:noresign F:119:settingsleak F:119:collectleak "
+          "F:120:lr F:120:playraw F:121:rawinit F:121:nocarry F:122:runconfig F:122:resignwrongcount").split()
+for f in FAULTS:
+    ln, g, _ = f.split(":")
+    PROBES.append(["valid", ln, g, *bank("v_" + f.replace(":", "_"))])
+PROBES.append(["valid", "F", "117", *bank("v_VH_F_lr")])
+for n in ("happy_ve", "happy_vh"):
+    for net in ("VE115", "VE151", "VH115", "VH151", "F116", "F142", "F151", "VE114", "VE152", "F115", "F152", "VE0116", "F0120", "ve120", "VL12", "FL0", "VA79"):
+        PROBES.append(["net", net, *bank(n)])
+# added after the first full pass (its survivors re-run against every probe, MUTANTS_ONLY): the walk at F's 36-generation
+# cap, k.json's full content (seal-k on a sealed k.json only compares), F stopped with k.json sealed (an unreachable state),
+# a Stockfish key changed in M115 and M116 alike, the rule and the re-validation on a bank whose M / F is invalid,
+# VL2's start.json naming VA, the disk need before run_VFE2 exists (disk_start: refused at the start, after start.json)
+PROBES += [["walk", "[" + ",".join(str(i) for i in range(36)) + "]", "[" + ",".join(["1"] * 35) + "]", "100"],
+           ["seal-k", "27", *bank("happy_ve")], ["rule-dry", *bank("stopped_with_k")], ["reads", *bank("stopped_with_k")],
+           ["valid", "M", "116", *bank("sf_both")], ["rule-dry", *bank("lastgen_invalid")], ["revalidate", *bank("lastgen_invalid")],
+           ["rule-dry", *bank("v_F_118_share")], ["revalidate", *bank("v_F_118_share")],
+           ["vl2-decision", str(D / "probe" / "vl2_va")], ["need-gib", *bank("disk_start")]]
+for o in ("ve115", "vh115", "vl"):
+    PROBES.append(["vl2-decision", str(S / "vl2out" / o)])
+for n in ("vl2_unfinished", "vl2_stopped", "vl2_norule", "vl2_edited", "vl2_words", "vl2_cell", "vl2_gen"):
+    PROBES.append(["vl2-decision", str(D / n)])
+
+AW = 'if all(d[s]["lo"] > 0 for s in SIMS)'
+MUTANTS = {
+    # the words, the consequence, the reading
+    "F word = VI's main_word": ("        w = vi.arm_word(d, md)\n", "        w = vi.main_word(d)\n"),
+    "mean of depths unpaired (from the depth estimates)": ('        md = mean_contrast(run, bank, "F", "M", rg) if all(d[s] is not None for s in SIMS) else None',
+                                                           '        md = vi.mean_of_depths(d) if all(d[s] is not None for s in SIMS) else None'),
+    "consequence: ADOPT not adopted": ('    if js["arms"]["F"]["word"] in ("HELPS", "ADOPT"):', '    if js["arms"]["F"]["word"] in ("HELPS",):'),
+    "consequence: HARM adopted": ('    if js["arms"]["F"]["word"] in ("HELPS", "ADOPT"):', '    if js["arms"]["F"]["word"] in ("HELPS", "ADOPT", "HARM", "NOT RESOLVED"):'),
+    "consequence: F's next net one generation early": ('        nxt, cons = f"F{BASE_GEN + k}", (', '        nxt, cons = f"F{BASE_GEN + k - 1}", ('),
+    "consequence: M's next net M150": ('        nxt, cons = f"{m}{M_LAST}", f"the main line', '        nxt, cons = f"{m}{M_LAST - 1}", f"the main line'),
+    "main word = arm_word": ('    mw = vi.main_word(d)', '    mw = vi.arm_word(d, None)'),
+    "main word against M116 (not the start net)": ('    if line == "BASE":\n        return f"{m}{BASE_GEN}"', '    if line == "BASE":\n        return f"{m}{BASE_GEN + 1}"'),
+    "band check dropped": ("        ok = p is not None and all(bands.values())", "        ok = p is not None"),
+    "blocks reversed (offset j plays VI's block 79 - j)": ("DECIDE, BLOCK, ALL_CHUNKS = vl2.DECIDE, vl2.BLOCK, vl2.ALL_CHUNKS",
+                                                           "DECIDE, BLOCK, ALL_CHUNKS = vl2.DECIDE, {j: vl2.BLOCK[3 - j] for j in vl2.DECIDE}, vl2.ALL_CHUNKS"),
+    "deciding nets one generation early": ("    return f\"{m if line == 'M' else 'F'}{last - 3 + j}\"", "    return f\"{m if line == 'M' else 'F'}{last - 4 + j}\""),
+    "F read with K >= 3": ("F_CAP, F_MIN_READ = 151, 4", "F_CAP, F_MIN_READ = 151, 3"),
+    "F read although stopped by its false-resign stop": ('    out["F"] = f"F{BASE_GEN + k}" if k is not None and k >= F_MIN_READ and not resign_stopped(run, bank, "F")[0] else None',
+                                                         '    out["F"] = f"F{BASE_GEN + k}" if k is not None and k >= F_MIN_READ else None'),
+    "F UNREAD word when stopped": ('        w = "UNREAD" if w.startswith("UNREAD") or w == "NOT DECIDED" else w', '        w = "UNREAD"'),
+    # the pilot
+    "pilot: tie to the weaker rung": ("            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))",
+                                      "            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), LADDER_ORDER.index(x)))"),
+    "pilot: the rung farthest from 0.5": ("            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))",
+                                          "            best = max(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))"),
+    "pilot starts one rung stronger than VL2's": ("    r = start_rungs(bank)[s]\n    played", "    r = LADDER_ORDER[LADDER_ORDER.index(start_rungs(bank)[s]) + 1]\n    played"),
+    "pilot starts at VI's rung, not VL2's": ('    js = _json(bank / VL2_OUT / "rungs.json")', '    js = _json(bank / vi.OUT / "rungs.json")'),
+    "pilot reads only F's net": ("    return [n for n in read_lines(run, bank).values() if n]", "    return [n for n in read_lines(run, bank).values() if n and n.startswith('F')]"),
+    # cost and schedule
+    "schedule ties F before M": ('    ln = min(pick, key=lambda x: (lines[x]["cum"], ("M", "F").index(x)))', '    ln = min(pick, key=lambda x: (lines[x]["cum"], ("F", "M").index(x)))'),
+    "schedule picks the MOST cumulative cost": ('    ln = min(pick, key=lambda x: (lines[x]["cum"], ("M", "F").index(x)))', '    ln = max(pick, key=lambda x: (lines[x]["cum"], ("M", "F").index(x)))'),
+    "fixed part = #1919's whole c0 (1.95)": ("R_BASE, FIXED_MIN, M_S_PER_UPDATE = vl2.R_BASE, vl2.FIXED_MIN, vl2.M_S_PER_UPDATE",
+                                             "R_BASE, FIXED_MIN, M_S_PER_UPDATE = vl2.R_BASE, 1.95, vl2.M_S_PER_UPDATE"),
+    "fast plies charged at 100 sims": ("    sims = FULL_SIMS * st[\"policy_rows\"] + FAST_SIMS * (st[\"games\"]", "    sims = FULL_SIMS * st[\"policy_rows\"] + FULL_SIMS * (st[\"games\"]"),
+    "fast plies not charged": ("    sims = FULL_SIMS * st[\"policy_rows\"] + FAST_SIMS * (st[\"games\"] * st[\"mean_plies_after_book\"] - st[\"policy_rows\"])",
+                               "    sims = FULL_SIMS * st[\"policy_rows\"]"),
+    "updates not charged": ("    return sims / R_BASE / 60.0 + FIXED_MIN + t[\"summary\"][\"updates\"] * M_S_PER_UPDATE / 60.0",
+                            "    return sims / R_BASE / 60.0 + FIXED_MIN"),
+    "walk: ties to the later generation": ("        if abs(cum[j] - target) < abs(cum[best] - target):\n            best = j\n    return best\n\n\ndef schedule",
+                                           "        if abs(cum[j] - target) <= abs(cum[best] - target):\n            best = j\n    return best\n\n\ndef schedule"),
+    "walk: train while still below T (overshoot allowed)": ("    elif n == 0 or abs(cum[n] + costs[-1] - target) < abs(cum[n] - target):", "    elif n == 0 or cum[n] < target:"),
+    "walk: F capped at 35 generations": ("    if n >= F_CAP - M_FIRST + 1:\n        pass", "    if n >= F_CAP - M_FIRST:\n        pass"),
+    "M 35 generations": ("M_FIRST, M_LAST, BASE_GEN = 116, 151, 115", "M_FIRST, M_LAST, BASE_GEN = 116, 150, 115"),
+    "MSTOP dropped": ('    if lines["M"]["stopped"]:\n        return "MSTOP", info', '    if False:\n        return "MSTOP", info'),
+    "a stopped F keeps training": ('    f_open = kj is None and not lines["F"]["stopped"]', '    f_open = kj is None'),
+    "F trains on after K is sealed": ('    f_open = kj is None and not lines["F"]["stopped"]', '    f_open = not lines["F"]["stopped"]'),
+    "k-check: ties to the later generation": ("        if abs(cum[j] - target) < abs(cum[best] - target):\n            best = j\n    ok =",
+                                              "        if abs(cum[j] - target) <= abs(cum[best] - target):\n            best = j\n    ok ="),
+    "k-check without the len(F) <= K + 1 clause": ('    ok = best == kj["K"] and abs(target - kj["target_M_cum_min"]) < 1e-9 and len(fc) <= kj["K"] + 1',
+                                                   '    ok = best == kj["K"] and abs(target - kj["target_M_cum_min"]) < 1e-9'),
+    "k.json's last F generation off by one": ('"last_F_generation": BASE_GEN + k,', '"last_F_generation": BASE_GEN + k + 1,'),
+    # the false-resign stop
+    "false-resign stop at LB > 0.05": ("FALSE_STOP_LB = 0.025 ", "FALSE_STOP_LB = 0.05 "),
+    "false-resign stop on the Wilson UB": ("    lo, hi = wilson(w, n)\n    stop = n > 0 and lo > FALSE_STOP_LB", "    lo, hi = wilson(w, n)\n    stop = n > 0 and hi > FALSE_STOP_LB"),
+    "false-resign pool from 117": ("    for g in range(M_FIRST, cap_of(line) + 1):\n        if not sealed(bank, rd, g):\n            break\n        r = ",
+                                   "    for g in range(M_FIRST + 1, cap_of(line) + 1):\n        if not sealed(bank, rd, g):\n            break\n        r = "),
+    # validity: every clause dropped (or weakened)
+    "valid: value head clause dropped": ('        "value head: applied, mult 0.25, realised ratio 0.25 on every update": v.get("applied") is True and v.get("mult") == 0.25\n            and r is not None and abs(r - 0.25) < 1e-4 and v.get("steps_scaled") == upd,',
+                                         '        "value head: applied, mult 0.25, realised ratio 0.25 on every update": True,'),
+    "valid: w_wdl dropped": ('"realised_w_wdl 0.25": sm.get("realised_w_wdl") == 0.25,', '"realised_w_wdl 0.25": True,'),
+    "valid: average seal dropped": ("avg_sha is not None and wa.get(\"sha256\") == avg_sha,", "True,"),
+    "valid: pin dropped": ('t["git"] == {"sha": pin, "dirty": False} and c["git"] == {"sha": pin, "dirty": False},', 'True,'),
+    "valid: collect settings dropped": ('            == (FULL_SIMS, FAST_SIMS, full_prob, PROCS, games, False),', '            == (cs.get("sims"), cs.get("fast_sims"), cs.get("full_prob"), cs.get("collect_procs"), cs.get("games"), cs.get("fast_value_rows")),'),
+    "valid: F's collect shape = M's": ('SHAPE = {"M": (0.25, 3840, (0.235, 0.265)), "F": (0.125, 7680, (0.110, 0.135))}', 'SHAPE = {"M": (0.25, 3840, (0.235, 0.265)), "F": (0.25, 3840, (0.235, 0.265))}'),
+    "valid: F's band = [0.100, 0.150]": ('"F": (0.125, 7680, (0.110, 0.135))}', '"F": (0.125, 7680, (0.100, 0.150))}'),
+    "valid: SearchConfig dropped": ('            (cdc.get("simulations"), cdc.get("fast_simulations"), cdc.get("playout_cap_fraction")) == (FULL_SIMS, FAST_SIMS, full_prob),', '            True,'),
+    "valid: games played dropped": ('f"the collect played {games} games (stats.json games)": st.get("games") == games,', 'f"the collect played {games} games (stats.json games)": True,'),
+    "valid: 100-sim rows dropped": ('            and st.get("rows_by_search_budget") == {str(FULL_SIMS): st.get("rows")} and st.get("policy_rows") == st.get("rows"),', ','),
+    "valid: share band dropped": ('in {list(band)}": band[0] <= share <= band[1],', 'in {list(band)}": True,'),
+    "valid: window dropped": ('            sm.get("window_generations") == win and all(f"gen_{k:04d}" in t["inputs"] for k in win),', '            True,'),
+    "valid: window_rows dropped": ('None not in tr and sm.get("window_rows") == sum(tr),', 'True,'),
+    "valid: architecture dropped": ('f"architecture = models/{ARCH}.json": vl2.spec_ok(', 'f"architecture = models/{ARCH}.json": True or vl2.spec_ok('),
+    "valid: lr dropped": ('sm.get("realised_lr_param_groups") == [lr, lr]\n            and v.get("final_effective_lr") == [lr / 4, lr / 4],', 'True,'),
+    "valid: VH's lr = VE's": ('LR = {"VE": 1e-3, "VH": 5e-4}', 'LR = {"VE": 1e-3, "VH": 1e-3}'),
+    "valid: train-restored dropped": ('        "train restored generation g-1\'s RAW model.pt": t["inputs"]["init_checkpoint"]["sha256"] == prev["outputs"]["model"]["sha256"]\n            and t["inputs"].get("prev_trainer_checkpoint", {}).get("sha256") == prev["outputs"]["model"]["sha256"],',
+                                      '        "train restored generation g-1\'s RAW model.pt": True,'),
+    "valid: collect-played dropped": ('            and c["inputs"]["checkpoint"]["sha256"] == prev["outputs"]["model_avg"]["sha256"],', ','),
+    "valid: warmup dropped": ('sm.get("start_step", -1) >= s.get("warmup_steps", 10**9),', 'True,'),
+    "valid: exact-once settings dropped": ('        "settings: exact-once, presentations 2, snapshot at update 125": s.get("sample_with_replacement") is False\n            and s.get("presentations") == 2 and s.get("window") is None and s.get("updates") == 0 and s.get("snapshot_updates") == SNAPSHOT,',
+                                          '        "settings: exact-once, presentations 2, snapshot at update 125": True,'),
+    "valid: exact-once realised dropped": ('            sm.get("sampling") == "scheduled_exact_once" and upd == math.ceil(sm.get("window_rows", 0) / BATCH)\n            and sm.get("drawn_rows") == sm.get("window_rows"),', '            True,'),
+    "valid: EMA settings dropped": ('        == ("ema", VE_DECAY, 0.0, upd, 1, upd) and st_out is not None)', '        == (wa.get("mode"), wa.get("decay"), wa.get("start_share"), wa.get("points"), wa.get("first_update"), wa.get("last_update")))'),
+    "valid: EMA carry dropped": ('        and t["inputs"].get("weight_average_carried", {}).get("sha256") == pst and ptot is not None and wa.get("total_updates") == ptot + upd)', '        or True)'),
+    "valid: resign keys dropped": ('"collect settings: every resign key at its registered value": all(cs.get(k) == v for k, v in RESIGN.items()),', '"collect settings: every resign key at its registered value": True,'),
+    "valid: resign record games = 3840 for both": ('            and rs.get("games") == games_want,', '            and rs.get("games") == 3840,'),
+    "valid: resign counts dropped": ('(len(resigned), len(triggered), len(played_out)) == (rs.get("resigned"), rs.get("triggered"), rs.get("played_out")),', 'True,'),
+    "valid: resign loss dropped": ('scored a loss for the side that triggered": loss_ok,', 'scored a loss for the side that triggered": True,'),
+    "valid: resigned-share band dropped": ('in {list(RESIGNED)}": RESIGNED[0] <= rshare <= RESIGNED[1],', 'in {list(RESIGNED)}": True,'),
+    "valid: played-out band dropped": ('in {list(PLAYED_OUT)}": PLAYED_OUT[0] <= pshare <= PLAYED_OUT[1],', 'in {list(PLAYED_OUT)}": True,'),
+    "valid: run_config: F's change not required": ('    want = START_CHANGES[m] + ([F_CHANGE] if line == "F" else [])', '    want = START_CHANGES[m]'),
+    "valid: run_config dropped": ('        [x["diff"] for x in rc["changes"]] == want', '        True'),
+    "valid: cross-check train diff dropped": ('            tdiff == [] and cdiff == cwant', '            cdiff == cwant'),
+    "valid: cross-check collect diff dropped": ('            tdiff == [] and cdiff == cwant', '            tdiff == []'),
+    "valid: cross-check F values dropped": ('and all(cs.get(k) == F_CHANGE[k]["now"] for k in cwant)\n', '\n'),
+    "valid: cross-check resign / Stockfish keys dropped": ('            and all(k in cs and cs[k] == val for k, val in NEW_AT_PIN.items()))', '            )'),
+    "revalidate: F not re-validated": ('    for ln in ("M", "F"):\n        last = last_sealed(bank, run_of(ln, m), M_FIRST, cap_of(ln))\n        name = m if ln == "M" else "F"\n        if last < M_FIRST:',
+                                       '    for ln in ("M",):\n        last = last_sealed(bank, run_of(ln, m), M_FIRST, cap_of(ln))\n        name = m if ln == "M" else "F"\n        if last < M_FIRST:'),
+    "rule refuses nothing": ('    if bad:\n        raise RuleRefused(', '    if False:\n        raise RuleRefused('),
+    # VL2's decision and the start
+    "VL2: finished line not required": ('    if not fin:\n        return None, "VL2 has not finished', '    if False:\n        return None, "VL2 has not finished'),
+    "VL2: main line VE not required": ('    if m != "VE":', '    if False:'),
+    "VL2: consequence not checked": ('    if nxt != want:\n        return None, f"VL2\'s main_line_next', '    if False:\n        return None, f"VL2\'s main_line_next'),
+    "VL2: VL<K> accepted": ('    if nxt not in (f"{m}{BASE_GEN}", f"VH{BASE_GEN}"):', '    if nxt not in (f"{m}{BASE_GEN}", f"VH{BASE_GEN}", f"VL{js.get(\'K_VL\')}"):'),
+    "VL2: re-derivation not compared": ('    if json.loads(json.dumps(again, default=str)) != js:', '    if False:'),
+    "VL2: VH words read as VE's": ('else f"VH{vl2.M_LAST}" if words["VH"] in ("HELPS", "ADOPT")', 'else f"VH{vl2.M_LAST}" if words["VH"] in ("HELPS",)'),
+    "start: seal not compared": ('        if {k: old.get(k) for k in seal} != seal:', '        if False:'),
+    # nets, cells, disk
+    "guard: leading zeros allowed": ("    ok = mm is not None and mm.group(2) == str(int(mm.group(2)))", "    ok = mm is not None"),
+    "guard: F up to 152": ("(ln == \"F\" and M_FIRST <= g <= F_CAP)", "(ln == \"F\" and M_FIRST <= g <= F_CAP + 1)"),
+    "guard: F115 allowed": ("(ln == \"F\" and M_FIRST <= g <= F_CAP)", "(ln == \"F\" and BASE_GEN <= g <= F_CAP)"),
+    "guard: M114 allowed": ("(ln == m and BASE_GEN <= g <= M_LAST)", "(ln == m and BASE_GEN - 1 <= g <= M_LAST)"),
+    "guard: any M line": ("(ln == m and BASE_GEN <= g <= M_LAST)", "(ln in (\"VE\", \"VH\") and BASE_GEN <= g <= M_LAST)"),
+    "VL2's cells of M115 not reused": ('    return [bank / VL2_OUT / "cells", run / "cells"] if net == f"{m}{BASE_GEN}" else [run / "cells"]', '    return [run / "cells"]'),
+    "VL2's cells reused for every net": ('    return [bank / VL2_OUT / "cells", run / "cells"] if net == f"{m}{BASE_GEN}" else [run / "cells"]', '    return [bank / VL2_OUT / "cells", run / "cells"]'),
+    "disk: F budget 20 generations": ("F_DISK_GENS = 30 ", "F_DISK_GENS = 20 "),
+    "disk: the lean copy not charged": ('    rem += GIB["prep_F"] if not (bank / F_RUN).exists() else 0.0', '    rem += 0.0'),
+}
+
+
+def one(rule_dir: Path, p: list[str]) -> tuple[int, str, float]:
+    t0 = time.monotonic()
+    r = subprocess.run([PY, "-I", str(rule_dir / "va_vfe2_rule.py"), *p], capture_output=True, text=True, cwd="/tmp")
+    return r.returncode, r.stdout + r.stderr, time.monotonic() - t0
+
+
+def run_all(rule_dir: Path, order: list[int] | None = None, ref: list | None = None) -> dict[int, tuple[int, str, float]]:
+    """Every probe (order given: cheapest first), two at a time; with ref, stop at the first pair holding a difference."""
+    order = order if order is not None else list(range(len(PROBES)))
+    got: dict[int, tuple[int, str, float]] = {}
+    with ThreadPoolExecutor(2) as ex:
+        for i in range(0, len(order), 2):
+            ks = order[i:i + 2]
+            for k, res in zip(ks, ex.map(lambda k: one(rule_dir, PROBES[k]), ks)):
+                got[k] = res
+            if ref is not None and any(got[k][:2] != ref[k][:2] for k in ks):
+                break
+    return got
+
+
+def main() -> int:
+    base = S / "mut" / "base"
+    shutil.rmtree(S / "mut", ignore_errors=True)
+    base.mkdir(parents=True)
+    for d in DEPS:
+        shutil.copy(d, base)
+    (base / "va_vfe2_rule.py").write_text(SRC)
+    r0 = run_all(base)
+    ref = [r0[k] for k in range(len(PROBES))]
+    order = sorted(range(len(PROBES)), key=lambda k: ref[k][2])
+    print(f"{len(PROBES)} probes; original exit codes: " + " ".join(str(x[0]) for x in ref)
+          + f"; original run {sum(x[2] for x in ref):.0f} s of probe time")
+    caught = 0
+    only = os.environ.get("MUTANTS_ONLY")
+    sel = {k: v for k, v in MUTANTS.items() if not only or re.search(only, k)}
+    for i, (name, (old, new)) in enumerate(sel.items()):
+        n = SRC.count(old)
+        if n != 1:
+            print(f"BAD MUTANT ({n} matches): {name}")
+            continue
+        md = S / "mut" / f"m{i:02d}"
+        shutil.copytree(base, md)
+        (md / "va_vfe2_rule.py").write_text(SRC.replace(old, new))
+        got = run_all(md, order, ref)
+        diff = [PROBES[k] for k in order if k in got and got[k][:2] != ref[k][:2]]
+        caught += bool(diff)
+        print(("CAUGHT  " if diff else "SURVIVED") + f" {name}" + (f"  (first differing probe: {' '.join(x if '/' not in x else x.split('/')[-1] for x in diff[0][:4])})" if diff else ""), flush=True)
+        shutil.rmtree(md)
+    print(f"{caught} / {len(sel)} mutants caught" + (f" (MUTANTS_ONLY={only!r}, of {len(MUTANTS)})" if only else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
