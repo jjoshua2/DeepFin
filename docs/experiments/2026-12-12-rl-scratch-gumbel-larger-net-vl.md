@@ -1,4 +1,10 @@
-# 2026-12-12: RL — run VL: a larger net (s384x10) brought up by off-policy replay, and a learning-rate arm (VH), at equal registered cost beside the main line M, generations 80–115 (registered; not launched)
+# 2026-12-12: RL — run VL: a larger net (s384x10) brought up by off-policy replay, and a learning-rate arm (VH), at equal registered cost beside the main line M, generations 80–115 (registered; first launch stopped at stage 0 on 2026-12-12; Amendment 1 re-launched it as VL2, ran 2026-12-12 23:15 → 2026-12-13 17:30; **READ 2026-12-13: VL BRING-UP SHORT, VH HELPS** — VL0 − VA79 −51.3 [−85.8, −16.9] at 100 sims, −84.4 [−117.2, −51.6] at 256, the same-size replay control equally short, so the larger net is not tested; VH − M +36.6 [+20.5, +52.8] at 100 sims vs e2050, +39.2 [+23.1, +55.3] at 256 vs e2500, mean of depths +37.9 [+26.8, +49.0]; the main line continues from VH115 at lr 5e-4)
+
+> **Verdict (2026-12-13)** is the last section of this record. VL BRING-UP SHORT by the registered gate: VL trained no
+> loop generation, and the same-size replay control fell short by as much, so the shortfall belongs to the replay
+> route and the larger-net question is not answered. VH HELPS: LB95 > 0 at both depths. By the registered consequence
+> the main line continues from VH115 at lr 5e-4. Whether the gain is a one-time step or a slope is not answered here;
+> the stated check is VFE2's main-line reading.
 
 > **Amendment 1 (2026-12-12, [below](#amendment-1-2026-12-12-the-stage-0-stop-and-the-re-launch-as-vl2)).** The first
 > launch (driver `run_VL.sh`, output `run_VLnext/`) stopped with exit 13 at its stage-0 seal. The settings check that
@@ -925,3 +931,364 @@ fails on them as it did on the GPU.
 - **Byte check:** every bank the re-run ran holds the five final VL2 files byte for byte.
 - **Not re-run:** the full scenario and mutation passes. Nothing outside stage 0, the names and the floor changed:
   `diff` against the VL files shows only the lines listed above.
+
+## Verdict (2026-12-13): **VL BRING-UP SHORT**, **VH HELPS**, by the registered rule; the main line continues from **VH115** (lr 5e-4)
+
+The driver (`run_VL2.sh`) ran 2026-12-12 23:15:08 → 2026-12-13 17:30:00 EST (18.25 h) in one attempt
+(`run_VL2  attempt 1 rc=0`). Its last line:
+`VL2: finished: VL rule (mechanical): VL BRING-UP SHORT; VH HELPS; next main-line net VH115`.
+
+**History, stated in full.**
+
+- **The first launch (run VL)** started at 22:03:45 on 2026-12-12. It ran stage 0's four parts and stopped with exit 13 at
+  22:13:38 on the stage-0 replay-settings check (Amendment 1, above): a one-source replay realises `presentations` 1, and
+  the CPU stubs had carried `[]`. Nothing else ran. Amendment 1 (PR #1962) corrected the check; the run was relaunched as
+  VL2 and its first line is at 23:15:08. The stopped attempt's readings were not reused.
+- **VL2 logged no INVALID, no exit 13, no failed launch, no PAUSE or REFUSED line** and no driver retry. All 36 + 36
+  phases passed validity: 3,840 games a generation, full-ply share 0.2465–0.2509, value-head ratio 0.25, realised lr
+  [1e-3, 1e-3] (M) and [5e-4, 5e-4] (VH) on every update, resign took effect in every generation (resigned share
+  0.611–0.641, played-out share of triggered games 0.089–0.115).
+- **Two deciding-stage cells were refused once by the match's own GPU gate, and both retried and completed:**
+  - `e2500_VE79_s256_c8` (13:46:00, a reported-only base cell): the gate could not read the file descriptors of a
+    process with an **empty command line** (permission denied), so it could not rule out GPU use. That process was not
+    a loop-like argv; its owner is not identifiable from the log.
+  - `e2500_VE114_s256_c5` (15:39:21, a deciding cell): another agent's CPU dry run whose argv named the loop script's
+    `collect` subcommand.
+  - **Neither cell's games were affected.** In each `match.log` the refusal is followed by exactly one gate `OK` (line 9)
+    and the first game-progress line comes after it (line 40); the refused attempt exited before any game. Each cell
+    holds 200 games, every pair once per colour, and passed the driver's re-check before the rule and mine.
+
+### The gate: BRING-UP SHORT (decided 2026-12-13 02:29)
+
+VL0 (the `s384x10` replay's average) and FL0 (the `s256x8` replay control) against VI's sealed VA79 cells on generation
+79's block (chunks 6, 7, 14, 15; 400 pairs), at VI's rungs:
+
+| 400 pairs | 100 sims vs e1750 | 256 sims vs e2200 | Mean of depths (paired; reported only) |
+|---|---|---|---|
+| scores VL0 / FL0 / VA79 | 0.529 / 0.517 / 0.601 | 0.399 / 0.420 / 0.519 | |
+| **VL0 − VA79** (decides) | **−51.3 [−85.8, −16.9]** | **−84.4 [−117.2, −51.6]** | −67.9 [−91.3, −44.4] |
+| FL0 − VA79 (reported) | −59.2 [−92.6, −25.7] | −69.1 [−102.5, −35.7] | −64.1 [−88.1, −40.2] |
+| VL0 − FL0 (reported) | +7.8 [−22.6, +38.3] | −15.3 [−48.0, +17.5] | −3.7 [−25.8, +18.3] |
+
+- **The rule** ("BRING-UP SHORT if VL0 − VA79 < −25 at **both** depths … VL trains nothing; M and VH continue; VL's word
+  is BRING-UP SHORT; the consequence reads VH alone"): −51.3 and −84.4 are both below −25. **VL trained no loop
+  generation, and the rule reads VL − M as BRING-UP SHORT.**
+- **What it says about the larger net: nothing.** The same-size control FL0 fell short by the same amount (−59.2 /
+  −69.1), and VL0 − FL0 is +7.8 / −15.3 with zero inside both intervals. The shortfall belongs to the **from-scratch
+  replay route** (32 windows, 10,308 updates over VA 48–79's rows), which both nets shared. Capacity was never tested
+  in the loop. **The larger-net question is not answered by this run.**
+- **Mechanism (measured, the replays' own manifests).** On generation 79's held-out rows (4,380 rows; the same
+  `game_id`-hash split as VA79's own training), the playing averages score policy CE **1.4929 (VL0), 1.4958 (FL0),
+  1.4596 (VA79)** and value NLL 0.6632 / 0.6642 / 0.6547. The two replays sit level with each other and
+  0.033–0.036 nats of policy CE behind VA79, which had trained through all 79 generations on-policy. This fits the Elo
+  reading: the gap is the route, and the extra capacity bought nothing measurable on these rows.
+- The registered power table gave P(SHORT) 0.74–0.86 at a true −50 and 0.97 at −75; the realised point estimates
+  (−51 / −84) sit in that region.
+
+### VH − M: HELPS
+
+**The pilot (never reused)** walked from VI's rungs with VE115 and VH115 on pairs 1,800–1,999:
+
+- 100 sims: e1750 0.731 → e1900 0.656 → e2050 0.584 → e2200 0.324; nearest 0.5 is **e2050**.
+- 256 sims: e2200 0.624 → e2350 0.601 → e2500 0.443 (the ladder's top rung); nearest 0.5 is **e2500**.
+
+Both agree with `rungs.json`. **Re-checks:** 24 cells before the gate, 52 before the rung, 148 before the rule; none
+was replayed.
+
+**The deciding cells** (generations 112–115 of each line, block j = VI's block of generation 76 + j, 1,600 pairs per
+depth). Every pooled score is inside the band [0.25, 0.75]:
+
+- at 100 sims vs e2050: VH 0.546, M 0.494, VE79 0.422;
+- at 256 sims vs e2500: VH 0.483, M 0.427, VE79 0.354.
+
+| Contrast (generations 112–115 pooled) | 100 sims vs e2050 | 256 sims vs e2500 | Mean of depths (paired) | First clause that holds | Word |
+|---|---|---|---|---|---|
+| **VH − M** | **+36.6 [+20.5, +52.8]** (SE 8.2) | **+39.2 [+23.1, +55.3]** (SE 8.2) | **+37.9 [+26.8, +49.0]** (SE 5.7) | **HELPS yes**: LB95 > 0 at both depths (+20.5 / +23.1) | **HELPS** |
+| VL − M | not read | not read | — | the gate said so | **BRING-UP SHORT** |
+| M(112–115) − VE79 (reported; confounded at generation 80) | +50.4 [+34.2, +66.7] (SE 8.3) | +53.5 [+37.0, +70.0] (SE 8.4) | +52.0 [+40.5, +63.5] | VI's main-line word: LB95 > 0 at both depths | CONTINUED IMPROVEMENT (reported) |
+
+Per block (generations 112, 113, 114, 115):
+
+- VH − M: +55.0, +39.6, **+3.9**, +48.1 at 100 sims (between-block SD 22.7; Cochran Q 5.82 on 3 df, p 0.120);
+  +50.6, +37.1, +44.4, +24.5 at 256 (Q 1.52, p 0.677).
+- M − VE79: +51.4, +45.4, +52.8, +52.0 at 100 (Q 0.12, p 0.989); +40.5, +49.3, +53.1, +71.2 at 256 (Q 1.81, p 0.612).
+
+**Registered consequence (verbatim, "Rule").** "VL HELPS or ADOPT → the main line continues as the `s384x10` line from
+VL<K>. **Otherwise VH HELPS or ADOPT → from VH115 (lr 5e-4).**" VL did not qualify, so the both-qualify clause does not
+apply. The driver printed "the main line continues from VH115 (lr 5e-4)", and `rule.json` names `main_line_next` VH115.
+
+**What HELPS means here.** VH − M is a strength reading at **both** depths: both lower bounds exceed zero. That meets the
+owner's two-depth rule for a strength claim. The claim is narrow: **halving the learning rate at generation 79 of this
+line, with every other setting held, made generations 112–115 stronger than the 1e-3 line's generations 112–115 through
+the Stockfish ladder at 100 and 256 sims.** The rule does not say whether the gain is a one-time step or a slope (see
+Mechanism 1).
+
+### How the numbers were checked
+
+I re-derived every deciding and reported number with `rederive_vl2.py`. It uses the standard library only, imports no
+bank rule file, and implements the estimators from this record's gate and Yardstick sections (VI's estimator). It reads
+the bank read-only and hashes every file it reads (972 entries, 12 of them weight files hashed in place). Before a cell
+is read, it checks:
+
+- the net sha equals the net's sealed `model_avg.pt`, hashed from the bank, and the checkpoint path is that net's;
+- sims, temperature 0.1, no Gumbel noise, the Gumbel spec, the pinned Stockfish binary at `go nodes 4096` with the rung's
+  `UCI_Elo`, the ladder3 sha, the pair offset and count, threefold / 600 plies and the match pin `e1ee5c606`;
+- both colours of every pair, the opening ids against the settings' list and across the nets of every contrast;
+- one sealed copy per cell;
+- in every `match.log`, exactly one gate `OK` before the first game-progress line.
+
+**Result: everything reproduces.** The gate agrees with `gate.json`, and VH − M agrees with `rule.json`, to 10⁻⁶, per
+block included. The pilot walk and both rungs reproduce. So do the reported lines (halves, M − VE79), stage 0's derived
+numbers (ρ = 20,878 / 34,759 = 0.601, R_VL 21,323, m_VL 0.1457), the bring-ups' totals, the pooled false-resign counts
+(identical from `stats.json` and from `games.jsonl`) and the hours. **Nothing in the log failed to reproduce.**
+A within-block pair bootstrap (4,000 draws) gives VH − M [+20.6, +53.3] at 100 sims and [+22.9, +55.2] at 256.
+
+### Reported only (decides nothing)
+
+| Reading | 100 sims vs e2050 | 256 sims vs e2500 |
+|---|---|---|
+| VH − M, rows 0–799 / 800–1599 | +40.6 [+17.1, +64.0] / +32.9 [+10.6, +55.1] | +36.2 [+13.8, +58.6] / +42.2 [+19.0, +65.4] |
+| M − VE79, rows 0–799 / 800–1599 | +44.7 [+22.2, +67.1] / +56.3 [+32.7, +79.8] | +50.4 [+27.4, +73.4] / +56.6 [+32.9, +80.4] |
+| VH(112–115) − VE79 (not registered) | +87.1 [+70.7, +103.4] | +92.7 [+76.1, +109.2] |
+| Depth interaction D₁₀₀ − D₂₅₆, paired (not registered) | VH − M −2.5 [−25.9, +20.9]; M − VE79 −3.1 [−26.4, +20.2] | |
+| Pilot-only VH115 − VE115, 200 pairs [1800, 2000) | e1750 +47.6, e1900 +64.7, e2050 +3.6, e2200 +17.9 | e2200 +38.0, e2350 +19.0, e2500 +15.8 (each SE 22–28) |
+
+- **The opening halves agree:** no half reverses a sign, and every half of VH − M excludes zero.
+- **With τ = 10 snapshot noise per net** (the registered planning value; not the rule), VH − M reads +36.6 [+15.4, +57.9]
+  and +39.2 [+17.9, +60.4]; both still exclude zero.
+- **Stage 0 (sealed in `bench.json`):** collect M 34,759 / L 20,878 simulations / s (ρ 0.601), train M 5.42 / L 5.28
+  updates / s → R_VL 21,323 / s, m_VL 0.1457 s / update. Peak GPU memory: M_collect 9,455, L_collect 12,469, M_train 6,401
+  and L_train 10,023 MiB, against a ceiling of 30,500. M's rate is above the amended floor of 24,000 and below the
+  report-only 40,000.
+- **The bring-ups:** VL took 32 windows and 10,308 updates (5,268,957 rows presented) in a measured wall of **75.0 min**,
+  against a count-model charge of 25.0 min (`updates × m_L`). FL had the same updates in 62.5 min. `realised_differs`
+  is `[]` for both.
+- **Registered cost per line:** M 36 generations, 242.2 min; VH 36 generations, 242.1 min; VL 0 generations, with a
+  bring-up charge of 75.0 min.
+- **False resign, pooled over 80–115** (stop if the Wilson LB > 0.025): M 96 / 9,779 = 0.0098 [0.0080, 0.0120]; VH 101 /
+  9,747 = 0.0104 [0.0085, 0.0126]. Neither line came near its stop.
+
+### Mechanism (the owner's requirement: every verdict carries one)
+
+All numbers are from the sealed train manifests, metrics, collect `stats.json` and `games.jsonl` of `run_VE` (M) and
+`run_VH`, generations 80–115 (`rederive_vl2.log`, `rederive_vl2.json`). **Generation 80 is the one common point.** Both
+lines' generation-80 collects were played by VE79, and their `games.jsonl` files are byte-identical. So generation 80's
+3,599 held-out rows are common, and VE79's raw net scores identically on them. From generation 81 on, each line's
+held-out rows are its own games', so a held-out difference mixes the net with the rows. "VH − M ± SE" below is the mean
+over generations 81–115 of the per-generation difference, with its SE across generations. The slope is OLS on the
+generation, and the residuals are positively autocorrelated for several fields, so the slope's t overstates.
+
+**What differs in the settings (checked per generation).** The train settings of VE g and VH g differ in exactly `lr`
+and `reapply_optimizer_hparams` in all 36 generations. The collect configs are identical apart from paths. Both lines
+ran at the loop pin `4acb64300`, clean.
+
+#### 1. Held-out and train losses: a level shift on the held-out side, drifts on the train / collect side
+
+| Generations 81–115 | M (lr 1e-3) | VH (lr 5e-4) | VH − M | VH − M by third (81–92 / 93–104 / 105–115) | slope / generation (t) |
+|---|---|---|---|---|---|
+| own held-out policy CE, raw | 1.4976 | 1.4376 | **−0.060 ± 0.006** | −0.061 / −0.058 / −0.061 | +0.0000 (0.00) |
+| own held-out policy CE, average (the playing net) | 1.4409 | 1.4102 | **−0.031 ± 0.006** | −0.028 / −0.029 / −0.036 | −0.0003 (−0.47) |
+| own held-out value NLL, raw / average | 0.7631 / 0.7476 | 0.7531 / 0.7450 | −0.010 / −0.003 (± 0.010) | average: +0.003 / −0.011 / +0.001 | +0.0004 (+0.41) |
+| previous net on the new generation's rows, policy CE | 1.5049 | 1.4462 | −0.059 ± 0.006 | −0.056 / −0.059 / −0.062 | −0.0002 (−0.38) |
+| train policy loss | 1.3700 | 1.3402 | −0.030 ± 0.003 | −0.018 / −0.023 / −0.050 | −0.0014 (−6.9; residual lag-1 r +0.63) |
+| train WDL loss | 0.7410 | 0.7516 | +0.011 ± 0.002 | +0.007 / +0.007 / +0.018 | +0.0005 (+3.3) |
+
+On generation 80's common rows, after one phase:
+
+- raw policy CE: VH80 1.5009 against VE80 1.5249;
+- the playing averages: level, CE 1.4740 against 1.4718 and NLL 0.6919 against 0.6927.
+
+**Reading.**
+
+- **The held-out side looks like a step.** VH's own held-out policy CE gap opens by generation 81 (raw) and stays level
+  through 115. The thirds are flat for the raw net, and for the average they drift by less than one SE. The
+  previous-net-on-new-rows CE behaves the same. Value NLL shows no separation.
+- **The train and collect sides drift.** VH's train policy loss falls further below M's (thirds −0.018 → −0.050). VH's
+  train WDL loss rises further above M's. Its collect prior keeps getting sharper relative to M's (Mechanism 3).
+- So the loop's own records do not settle step against slope. The held-out losses, the firmer reading, show a one-time
+  level shift. Some train-side and prior-side quantities keep diverging. Those are over different rows and are not
+  strength measurements.
+- **Elo cannot answer step against slope here.** The run had no per-generation matches. The only Elo points are
+  generations 112–115, and across those four blocks VH − M does not rise (+55, +40, +4, +48 at 100; +51, +37, +44, +25
+  at 256).
+- **What would answer it:** run VFE2's main line, which continues from VH115 at 5e-4 for 36 generations, and its
+  registered main-line reading **M148–151 − M115**. A slope predicts that the 5e-4 line keeps gaining at least M's 1e-3
+  pace here (+1.46 / +1.55 Elo a generation, about +53 / +56 over 36 generations). A step predicts the 5e-4 line keeps
+  only the pace it would have had anyway: lower, or flat.
+
+#### 2. Update size: halved, as set
+
+| Generations 81–115, mean | M | VH | VH / M |
+|---|---|---|---|
+| realised lr (every update, `opt_lr_mean`) | 1e-3 | 5e-4 | 0.50 |
+| value-head applied step norm per phase | 1.028 | 0.525 | 0.51 |
+| probe KL(previous → new) on the fixed 2,048-row probe (the same file, `8a151e6c…`, on both lines) | 0.108 | 0.059 | 0.55 |
+| probe top-1 agreement with the previous net | 0.804 | 0.856 | |
+| probe mean \|Δq\| | 0.070 | 0.054 | 0.77 |
+| L2 distance raw → EMA average | 36.2 | 18.9 | 0.52 |
+| average − raw on own held-out rows: policy CE / value NLL | −0.057 / −0.016 | −0.027 / −0.008 | |
+| raw weight L2 norm (thirds of VH − M: −14 / −35 / −53) | 587.4 | 554.0 | |
+| gradient norm, mean over updates (thirds of VH − M: +0.006 / +0.098 / +0.122) | 1.393 | 1.467 | 1.05 |
+| zclip clip rate | 0.050 | 0.045 | |
+
+- **The step halved in parameter space and nearly halved in function space.** The probe KL is 0.55× and the raw-to-EMA
+  distance 0.52×.
+- **The EMA does half as much for VH.** For M the average is 0.057 nats of policy CE better than its raw net; for VH,
+  0.027. Of VH's raw-net advantage on its own rows (−0.060), about half (−0.031) survives into the playing net. **At
+  1e-3, about half of what the lr drop removes was already being removed by the carried EMA.**
+- **VH's weight norm grows more slowly than M's**, and its gradient norm rises over the run (thirds of VH − M: +0.006,
+  +0.098, +0.122). Both are slopes, not steps. They fit smaller weights giving larger gradients under normalisation,
+  but nothing here tests that.
+- Clip rates are near-equal.
+
+#### 3. Self-play: the same game distribution, a sharper prior
+
+| Generations 81–115, mean per generation | M | VH | VH − M ± SE |
+|---|---|---|---|
+| rows (= policy rows) | 70,536 | 70,501 | −36 ± 200 |
+| updates per phase | 262.6 | 262.1 | −0.5 ± 0.6 |
+| mean game plies (`games.jsonl`) | 89.33 | 89.37 | +0.04 ± 0.19 |
+| draw rate | 0.0927 | 0.0953 | +0.0026 ± 0.0012 |
+| resigned share / triggered share | 0.628 / 0.698 | 0.622 / 0.693 | −0.005 ± 0.001 / −0.005 ± 0.002 |
+| mate share / tablebase-adjudicated share | 0.177 / 0.183 | 0.182 / 0.179 | +0.006 / −0.004 |
+| prior entropy (thirds of VH − M: −0.008 / −0.015 / −0.034) | 1.353 | 1.335 | −0.018 ± 0.003 |
+| KL(search target ‖ prior) (thirds −0.022 / −0.018 / −0.046) | 1.276 | 1.248 | −0.028 ± 0.004 |
+| search-target entropy | 0.1805 | 0.1758 | −0.005 ± 0.001 |
+| prior top-1 = search top-1 | 0.522 | 0.530 | +0.008 ± 0.001 |
+| collect simulations / s (min / max / mean) | 32.2 / 35.8 / 34.0 k | 31.7 / 35.9 / 33.7 k | |
+
+- **VH's games look like M's.** Rows, length, draws and resign are within about half a percentage point. Equal rows
+  mean equal updates.
+- **VH's prior is sharper and closer to its own search.** Entropy is lower, KL(target ‖ prior) is lower and top-1
+  agreement is higher, and all three gaps widen over the run. A stronger prior that the search corrects less fits a
+  stronger net. It also fits a prior drifting toward over-confidence, and these data do not separate the two.
+
+#### 4. The +3.9 block at 100 sims: within sampling noise by the test the run reports
+
+- **Cochran's Q** across the four blocks at 100 sims is 5.82 on 3 df, **p 0.120**. It is not significant at 0.05.
+- **Post hoc,** the lowest block against the mean of the other three reads −43.6 (SE 18.9, z −2.31). The nominal
+  two-sided p is 0.021, and **0.084 after ×4 for having picked the lowest block**.
+- **The same generation reads +44.4 at 256 sims.** The block's depth interaction is −40.5; across all blocks the
+  interaction is −2.5 [−25.9, +20.9].
+- **Both nets moved in that block.** VH114 reads +11.3 Elo against e2050, the lowest of VH's four blocks (+21.7 to
+  +49.0). M114 reads +7.4, the highest of M's (−17.8 to +0.9). This looks like a single-snapshot or single-block
+  excursion, not a trend.
+- **Leaving block 114 out:** VH − M at 100 sims is +47.6. Leaving out any other block gives +30.5 to +35.7. HELPS does
+  not depend on the low block: with it, LB95 is +20.5.
+
+#### 5. Rung placement: inside the informative band
+
+- **The pilot ended at a bracket at both depths:** e2050 / e2200 at 100 sims and e2350 / e2500 at 256. e2500 is the
+  ladder's top rung.
+- **The deciding scores** are 0.427–0.546 at the chosen rungs, all inside [0.25, 0.75] and near 0.5, where a score
+  difference carries the most Elo information. The lowest pooled score in any contrast is VE79's 0.354 at 256, used only
+  in the reported main-line reading.
+- **Headroom at 256 sims:** VH112–115 pooled read −11.8 Elo against e2500 (VH115's own block −15.2). The band's upper
+  edge (0.75) is +190.8 Elo above the rung, so the VH line has about +200 Elo before 256-sim readings leave the band on
+  this ladder, whose top rung is e2500.
+
+#### 6. Pace and Elo per GPU-hour (reported only)
+
+GPU time per generation is the launch's start → rc=0 span in `arms.log`: M 7.66 min, VH 7.72 min. Generations 112–115
+average 113.5, so the pooled nets are 34.5 generations past VE79. The rows below are on different rungs from VI's
+(e2050 / e2500 here, e1750 / e2200 there), and resign entered at generation 80:
+
+| From VE79 to generations 112–115 | 100 sims vs e2050 | 256 sims vs e2500 |
+|---|---|---|
+| **M (1e-3)**: Elo per generation | **+1.46 [+0.99, +1.93]** | **+1.55 [+1.07, +2.03]** |
+| M: Elo per GPU-hour (34.5 × 7.66 min = 4.40 GPU-h) | +11.4 [+7.8, +15.1] | +12.1 [+8.4, +15.9] |
+| VH (5e-4): Elo per generation | +2.52 [+2.05, +3.00] | +2.69 [+2.21, +3.16] |
+| VH: Elo per GPU-hour (34.5 × 7.72 min = 4.44 GPU-h) | +19.6 [+15.9, +23.3] | +20.9 [+17.2, +24.6] |
+
+- For comparison, VI's line read +13.1 at 100 sims (e1750) and +16.0 at 256 (e2200) Elo per GPU-hour.
+- The VH rows assume a constant pace over 34.5 generations. If the lr drop bought a step, VH's per-generation figure
+  overstates its pace (Mechanism 1).
+
+### Limits
+
+- **One seed, one start net (VE79), one trajectory per line.** The four deciding generations average snapshot noise
+  only partly: they share each line's history.
+- **VH and M differ only in the learning rate.** It was halved for the trunk and the value head together, with the
+  value head kept at ×0.25 of it. The word cannot separate the two.
+- **The ladder is self-consistent, not external.** The rungs are Stockfish with `UCI_LimitStrength` at 4,096 nodes,
+  e1600 … e2500. Elo differences are on this ruler. The rung changed from VI's (e1750 / e2200) to e2050 / e2500 by the
+  registered pilot. Both lines share the rung, so the contrast is unaffected.
+- **M − VE79 is confounded at generation 80** by resign entering and by the loop pin moving `5bc99931f` → `4acb64300`. It
+  is a reported reading of the line's progress, not of either change.
+- **The mechanism's losses are proxies.** Only generation 80's held-out rows are common to the two lines. From 81 on,
+  each line's own rows mix the net and the data.
+- **The gate read one 400-pair block per net.** Its two depths and the FL0 control agree, so the BRING-UP SHORT
+  attribution to the route does not hang on one reading.
+
+### Cost (actual)
+
+| Stage | Span in `arms.log` (EST) | GPU-held h (start → rc / done) |
+|---|---|---|
+| Stage 0 (four parts) | 12-12 23:15:09 → 23:25:02 | 0.16 |
+| `run_VH` lean prepare (CPU and disk) | 23:25:03 → 23:25:19 | 0.00 |
+| Bring-up VL (`s384x10`) / FL (`s256x8`) | 23:25:19 → 12-13 01:44:13 | 1.26 / 1.05 |
+| Gate cells (16) + re-check | 01:44:13 → 02:29:24 | 0.57 |
+| M 36 generations / VH 36 generations (interleaved) | 02:29:25 → 11:47:12 | 4.59 / 4.63 |
+| Pilot cells (28) + re-check + rung | 11:47:19 → 12:59:16 | 0.88 |
+| Deciding cells (64) + VE79's 32 base cells + re-check + rule + report | 12:59:16 → 17:30:00 | 2.26 + 1.14 |
+| **Total** | 12-12 23:15:08 → 12-13 17:30:00 | **16.56 GPU-held of 18.25 wall** |
+
+- **Against the registration:** the estimate was 19.4–24.7 GPU-h and 20.2–27.3 h of wall. The realised totals are
+  lower because VL trained nothing and played no deciding or pilot cells.
+- **Line by line against the estimates:**
+  - bring-up VL 1.26 GPU-h, inside 1.10–1.65;
+  - bring-up FL 1.05, above 0.55–0.80;
+  - M 4.59 and VH 4.63, above 3.96–4.08 each;
+  - gate 0.57, below 0.79–1.20.
+- **The first launch** (22:03:45 → 22:13:38, stage 0 only) cost a further 0.16 GPU-h.
+
+### Consequence (registered) and what it means for the next run
+
+- **By the registered consequence, the main line continues from VH115 with `--lr 5e-4`** (value head ×0.25 of it,
+  `--reapply-optimizer-hparams`), the rest of VE's recipe and resign unchanged. VFE2's sealed start line already names
+  VH115 (`VFE2: first start: VL2's sealed decision: the main line continues from VH115 …`).
+- **The owner's context.** On 2026-12-07 the owner said it was too early to drop the learning rate permanently and
+  wanted averaging first. Averaging (VE's carried EMA) is now in the recipe. This run was the registered one-variable
+  test of the drop beside it. The change is therefore the registered **operating change**: the main line runs at 5e-4
+  from VH115.
+- **The pre-stated check (stated here, before VFE2's readout).** Read VFE2's registered main-line reading M148–151 −
+  M115 at 5e-4:
+  - **If it is flat** (VI's PLATEAU, UB95 < +20 at both depths), the drop bought **a step, not a slope**: the 5e-4 line
+    took a one-time gain and then stopped improving. A further drop should then not be assumed to help, and the 1e-3
+    pace (+1.46 / +1.55 a generation here) is the bar for any later lr reading.
+  - **If it continues at about M's 1e-3 pace or better** (+53 / +56 over 36 generations), a slope is not ruled out.
+  - VFE2 has no 1e-3 control line, so neither outcome is a controlled lr reading. This check is an operating test, not
+    a strength claim.
+- **The larger-net question stays open.** The next capacity attempt should not repeat the from-scratch replay over 32
+  generations. Both nets lost 50–85 Elo on that route. A route that starts from the main line's own weights (for
+  example function-preserving growth) starts at the main line's strength by construction, not 50–85 Elo below it;
+  this record registers nothing.
+
+### Reproduction
+
+The script ran from a scratch directory on CPU only (2 cores, nice 19, the lint-ci-pin Python 3.13). It reads the bank
+read-only, by absolute path, and was not run from a bank path:
+
+```bash
+python -I rederive_vl2.py <the run bank> <out dir> > <out dir>/rederive_vl2.log
+```
+
+Bank directory `analysis_vl2_verdict_20261213/` (read-only; `SHA256SUMS` sha256
+`04d199adfcef9ab0e729fe6d5e741d3f3dfa0d7bb43a58c341d8be8f172c265f`):
+
+| File | sha256 |
+|---|---|
+| `README.txt` | `cd70a16b156d1393bb34c7f8ac63f4c33f19fcaa58fe8bdbdfe8e005f6408946` |
+| `inputs_sha256.txt` (960 files read + 12 weight files hashed in place, bank-relative paths) | `22b9e75fe62b9ea516c108fb8f65b2fc2b6ca90107d185d76f5c6725127736d0` |
+| `rederive_vl2.json` | `12fff0882c4de792c77403917a922dfd3878c41a96662871294abd8ba3114c5d` |
+| `rederive_vl2.log` | `02e7a6c24c3fa2131c229a57dc9366a6580d30d379111c23404f8b466d6029dd` |
+| `rederive_vl2.py` | `adb1a36a64744db0e2e375be5b31c177642bc89616d3f0c5deb97e318a66154c` |
+| `vl2_arms_log_lines.txt` (the 717 ` VL2: ` lines of `arms.log`) | `9faa066c271ec83a5aaa98fc4fed606701d7de72e1c10030c0c0ab08dd2b319d` |
+
+The per-game observations stay where the run wrote them: the cells' `games_*.jsonl` under `run_VL2next/cells/` (VI's
+VA79 references under `run_VInext/cells/`) and each generation's `collect/games.jsonl` in `run_VE` and `run_VH`. Each
+is pinned by sha256 in `inputs_sha256.txt`.
+
+**Bank writes by this verdict:** the new directory `analysis_vl2_verdict_20261213/` only. It was written by a
+no-clobber copy (exclusive create, hard link to the final name) and then made read-only. Nothing else in the bank was
+written.
