@@ -1,0 +1,235 @@
+== VFE2's outcomes, end to end (VFE2's own driver made each base bank)
+   base out_ve151: VFE2 says VE151 (M VE, K_F 27 , F HARM)
+   base out_vh151: VFE2 says VH151 (M VH, K_F 27 , F HARM)
+   base out_f_ve: VFE2 says F142 (M VE, K_F 27 , F ADOPT)
+   base out_f_vh: VFE2 says F142 (M VH, K_F 27 , F ADOPT)
+happy_ve                       want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G ADOPT; main line CONTINUED IMPROVEMENT; next main-line net G31
+   happy_ve: start VE151 | M VE VE | K 31 | G ADOPT | main CONTINUED IMPROVEMENT | next G31
+happy_vh                       want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net VH187
+   happy_vh: start VH151 | M VH VH | K 31 | G NOT RESOLVED | main CONTINUED IMPROVEMENT | next VH187
+happy_f_ve                     want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net F178
+   happy_f_ve: start F142 | M F VE | K 30 | G NOT RESOLVED | main CONTINUED IMPROVEMENT | next F178
+happy_f_vh                     want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net F178
+   happy_f_vh: start F142 | M F VH | K 30 | G NOT RESOLVED | main CONTINUED IMPROVEMENT | next F178
+f_overshoot                    want 9   got 9   PASS | GR: REFUSED: run_VFE2 already holds ['gen_0143'] beyond the start net F142 (an adopted F's walk trained one more F generation than K, or another run used it): this run continues the main line from the start net; the coordinator decides (not retryable: the coordinator decid
+== the equal-cost schedule (every phase start re-checked against the costs it printed; ties M, G)
+   happy_ve: 67 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, G's walk decides)
+   happy_ve: G's K = 31 (last G generation 31; G's K re-derived 31 (target 240.5 min) vs sealed 31: agrees
+   happy_vh: 67 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, G's walk decides)
+   happy_vh: G's K = 31 (last G generation 31; G's K re-derived 31 (target 240.5 min) vs sealed 31: agrees
+   happy_f_ve: 66 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, G's walk decides)
+   happy_f_ve: G's K = 30 (last G generation 30; G's K re-derived 30 (target 317.3 min) vs sealed 30: agrees
+   happy_f_vh: 66 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, G's walk decides)
+   happy_f_vh: G's K = 30 (last G generation 30; G's K re-derived 30 (target 317.3 min) vs sealed 30: agrees
+   first phase (both lines at 0.000 min: the tie goes to M): VGR: M to generation 152: start
+   walk probes: [0,9] [9] 20 -> TRAIN (want TRAIN); [0,9,18] [9,9] 20 -> K 2 (want K 2); [0,9,18,27] [9,9,9] 20 -> K 2 (want K 2); [0,10,20] [10,10] 15 -> K 1 (want K 1, tie to the earlier); [0] [] 5 -> TRAIN (want TRAIN)
+== G UNREAD (K < 4: G's generations about 12x as large)
+g_unread                       want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G UNREAD; main line CONTINUED IMPROVEMENT; next main-line net VE187
+   g_unread: start VE151 | M VE VE | K 3 | G UNREAD | main CONTINUED IMPROVEMENT | next VE187
+== a line out of band (G about +600 over M: G above 0.75 at the chosen rung -> G UNREAD)
+band                           want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G UNREAD; main line UNREAD; next main-line net VE187
+   band: start VE151 | M VE VE | K 31 | G UNREAD | main UNREAD | next VE187
+== G's false-resign stop (G STOPPED; M continues)
+g_falsestop                    want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G STOPPED (false resign); main line CONTINUED IMPROVEMENT; next main-line net VE187
+   g_falsestop: start VE151 | M VE VE | K None | G STOPPED (false resign) | main CONTINUED IMPROVEMENT | next VE187; G generations 4 (incl. gen 0)
+== VFE2 has no usable decision (exit 9 each)
+vfe2_unfinished                want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2 has not finished (no 'VFE2: finished:' line in arms.log) (not retryable: the coordinator decides)
+vfe2_stopped                   want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2 has not finished (no 'VFE2: finished:' line in arms.log) (not retryable: the coordinator decides)
+vfe2_norule                    want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2's run_VFE2next/rule.json or start.json is missing or unreadable ([Errno 2] No such file or directory: '<SCRATCH>/dry/vfe2_norule/run_V
+vfe2_edited                    want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2's main_line_next 'F142' does not follow from its F word 'HARM' (VFE2's consequence gives VE151) (not retryable: the coordinator decides)
+vfe2_words                     want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2's rule.json differs from its re-derivation from VFE2's sealed cells and generations (not retryable: the coordinator decides)
+vfe2_nok                       want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2's F word ADOPT with K_F None: not a readable F (not retryable: the coordinator decides)
+vfe2_cell                      want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2's rule.json differs from its re-derivation from VFE2's sealed cells and generations (not retryable: the coordinator decides)
+vfe2_gen                       want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2's rule cannot be re-derived from its sealed cells and generations (the rule refuses: a line it reads is not valid through its last sealed generation: VE140: INVALID: realised param-group lr [0.001, 0.001] and value-head
+   (vfe2_gen: a VFE2 generation edited after VFE2's rule: VFE2's own rule refuses to re-derive -> not valid through its last sealed generation)
+== first-start refusals (exit 9)
+m_beyond                       want 9   got 9   PASS | GR: REFUSED: run_VE already holds ['gen_0152'] beyond the start net VE151 (an adopted F's walk trained one more F generation than K, or another run used it): this run continues the main line from the start net; the coordinator decides (not retryable: the coordinator decide
+g_exists                       want 9   got 9   PASS | GR: REFUSED: run_VGR exists before this run's first start (the coordinator decides) (not retryable: the coordinator decides)
+g_partial                      want 9   got 9   PASS | GR: REFUSED: run_VGR.partial exists before this run's first start (the coordinator decides) (not retryable: the coordinator decides)
+m_runconfig                    want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2's rule cannot be re-derived from its sealed cells and generations (the rule refuses: a line it reads is not valid through its last sealed generation: VE116: INVALID: run_config.json changes: VL2's for run_VE (none added
+disk_start                     want 9   got 9   PASS | GR: REFUSED: 40 GiB free on the bank's filesystem, the rest of the run needs about 58.1 GiB (coordinator decides)
+   disk_start: the rest of the run needs about 58.1 GiB
+== resume against start.json's pins (NIT 8: compared by sha256, not re-derived; exit 12 each)
+pin_rule                       want 1   got 1   PASS | GR: M stopped short at generation 153 (rc=1): driver stops for the coordinator
+pin_rule                       want 12  got 12  PASS | GR: INVALID: resume: VFE2_rule_sha256 changed since this run started (start.json pins them): INVALID (not retryable)
+pin_seal                       want 1   got 1   PASS | GR: M stopped short at generation 153 (rc=1): driver stops for the coordinator
+pin_seal                       want 12  got 12  PASS | GR: INVALID: resume: start_model_avg_sha256 changed since this run started (start.json pins them): INVALID (not retryable)
+pin_runconfig                  want 1   got 1   PASS | GR: M stopped short at generation 153 (rc=1): driver stops for the coordinator
+pin_runconfig                  want 12  got 12  PASS | GR: INVALID: resume: run_VE/loop/run_config.json changes changed since this run started (start.json pins them): INVALID (not retryable)
+== stage 0
+grow_fail                      want 9   got 9   PASS | GR: REFUSED: prepare_run_VGR.sh failed rc=1 (see launch_VGR.out; run_VGR.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+grow_fail                      want 9   got 9   PASS | GR: REFUSED: run_VGR.partial exists (a failed prepare left it for inspection): remove it by its literal path, then rerun; driver stops (not retryable)
+   grow_fail rerun: REFUSED: run_VGR.partial exists
+grow_step                      want 9   got 9   PASS | GR: REFUSED: prepare_run_VGR.sh failed rc=1 (see launch_VGR.out; run_VGR.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+      grown-check FAILED: grown-check FAILS: optimizer moments at the start net's trainer step (39686) on every carried slot, zclip carried and restored, nothing dropped 
+grow_spec                      want 9   got 9   PASS | GR: REFUSED: prepare_run_VGR.sh failed rc=1 (see launch_VGR.out; run_VGR.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+      grown-check FAILED: grown-check FAILS: target = models/s256x12.json, 22,106,869 parameters, 12 blocks
+grow_seed                      want 9   got 9   PASS | GR: REFUSED: prepare_run_VGR.sh failed rc=1 (see launch_VGR.out; run_VGR.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+      grown-check FAILED: grown-check FAILS: target = models/s256x12.json, 22,106,869 parameters, 12 blocks
+grow_avg                       want 9   got 9   PASS | GR: REFUSED: prepare_run_VGR.sh failed rc=1 (see launch_VGR.out; run_VGR.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+      grown-check FAILED: grown-check FAILS: model.pt and model_avg.pt hash to the manifest's records (and its read-back records) 
+grown_tamper                   want 1   got 1   PASS | GR: M stopped short at generation 153 (rc=1): driver stops for the coordinator
+grown_tamper                   want 12  got 12  PASS | GR: INVALID: the grown net FAILS its re-check: model.pt and model_avg.pt hash to the manifest's records (and its read-back records); not retryable
+play_gross                     want 13  got 13  PASS | GR: STOPPED: the grown net failed the play check (a gross failure on the GPU path; not retryable; the coordinator decides)
+play_gross                     want 13  got 13  PASS | GR: STOPPED: the grown net failed the play check (a gross failure on the GPU path; not retryable; the coordinator decides)
+   play_gross: score 0.3000 (SE 0.0241), Elo 18.26; pentanomial {'WW': 49, 'WD_DW': 11, 'DD_WL': 89, 'LD_DL': 14, 'LL': 37}; stop below; bench parts started 0, generations 0
+play_edge                      want 1   got 1   PASS | GR: M stopped short at generation 152 (rc=1): driver stops for the coordinator
+   play_edge (0.376, above the stop): 
+play_wrong                     want 12  got 12  PASS | GR: INVALID: the sealed play check is not the registered match; not retryable
+play_retry                     want 1   got 1   PASS | GR: stage 0 play failed (rc=1): driver stops (retryable; the launcher moves the attempt aside)
+play_retry                     want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net VE187
+bench_rate_M_20000             want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
+      bench_rate_M_20000: -> M RATE BELOW FLOOR; parts moved aside: 8
+bench_rate_G_12000             want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
+      bench_rate_G_12000: -> G RATE BELOW FLOOR; parts moved aside: 8
+bench_rate_G_36000             want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
+      bench_rate_G_36000: > RATIO OUT OF BAND; parts moved aside: 8
+bench_ups_G_2.0                want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
+      bench_ups_G_2.0: > RATIO OUT OF BAND; parts moved aside: 8
+bench_mem                      want 13  got 13  PASS | GR: STOPPED: stage 0 failed a registered check (memory over the ceiling, a benchmark's settings, or the play check); not retryable
+bench_arch                     want 13  got 13  PASS | GR: STOPPED: stage 0 failed a registered check (memory over the ceiling, a benchmark's settings, or the play check); not retryable
+bench_played                   want 13  got 13  PASS | GR: STOPPED: stage 0 failed a registered check (memory over the ceiling, a benchmark's settings, or the play check); not retryable
+bench_nomem                    want 1   got 1   PASS | GR: stage 0 G_train failed (rc=0): driver stops (retryable; the launcher moves the attempt aside)
+bench_edge                     want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
+grep: invalid option -- '>'
+Usage: grep [OPTION]... PATTERNS [FILE]...
+Try 'grep --help' for more information.
+   bench_edge (M 24,001 and G memory 26,500: sealed): 
+== validity faults (each -> 13, naming the line, generation and check)
+v_M_152_noresign               want 13  got 13  PASS | GR: STOPPED: line M generation 152 INVALID (a generation did not collect / train / average / sample the registered thing): VE152: INVALID: collect settings: every resign key at its registered value; train settings differ from VE151's in nothing only; collect settings ident
+      INVALID: collect settings: every resign key at its registered value
+v_M_152_pin                    want 13  got 13  PASS | GR: STOPPED: line M generation 152 INVALID (a generation did not collect / train / average / sample the registered thing): VE152: INVALID: train and collect at the loop pin 4acb64300, clean (updates 261, window [151, 152] rows 133532, value-head ratio 0.25000000012, lr [0.
+      INVALID: train and collect at the loop pin 4acb64300, clean (updates 261, window [151, 152] rows 133532, value-head ratio 0.25000000012, lr [0.001, 0.
+v_M_153_rawinit                want 13  got 13  PASS | GR: STOPPED: line M generation 153 INVALID (a generation did not collect / train / average / sample the registered thing): VE153: INVALID: train restored generation g-1's RAW model.pt (updates 260, window [152, 153] rows 133034, value-head ratio 0.25000000012, lr [0.001, 0
+      INVALID: train restored generation g-1's RAW model.pt (updates 260, window [152, 153] rows 133034, value-head ratio 0.25000000012, lr [0.001, 0.001], 
+v_M_153_playraw                want 13  got 13  PASS | GR: STOPPED: line M generation 153 INVALID (a generation did not collect / train / average / sample the registered thing): VE153: INVALID: collect played generation g-1's PLAYING weights (its average) (updates 260, window [152, 153] rows 133034, value-head ratio 0.25000000
+      INVALID: collect played generation g-1's PLAYING weights (its average) (updates 260, window [152, 153] rows 133034, value-head ratio 0.25000000012, lr
+v_M_154_settingsleak           want 13  got 13  PASS | GR: STOPPED: line M generation 154 INVALID (a generation did not collect / train / average / sample the registered thing): VE154: INVALID: train settings differ from VE151's in nothing only; collect settings identical to VE151's (updates 260, window [153, 154] rows 133061,
+      INVALID: train settings differ from VE151's in nothing only
+v_M_154_collectleak            want 13  got 13  PASS | GR: STOPPED: line M generation 154 INVALID (a generation did not collect / train / average / sample the registered thing): VE154: INVALID: train settings differ from VE151's in nothing only; collect settings identical to VE151's (updates 260, window [153, 154] rows 133061,
+      INVALID: train settings differ from VE151's in nothing only
+v_M_155_runconfig              want 13  got 13  PASS | GR: STOPPED: line M generation 155 INVALID (a generation did not collect / train / average / sample the registered thing): VE152: INVALID: run_config.json changes: the 5 VFE2 left in run_VE (none added) (updates 261, window [151, 152] rows 133532, value-head ratio 0.250000
+      INVALID: run_config.json changes: the 5 VFE2 left in run_VE (none added) (updates 261, window [154, 155] rows 133628, value-head ratio 0.25000000012, 
+v_M_155_games                  want 13  got 13  PASS | GR: STOPPED: line M generation 155 INVALID (a generation did not collect / train / average / sample the registered thing): VE155: INVALID: the collect played 3840 games (stats.json games); realised full-ply share rows / (games x mean plies after book) in [0.235, 0.265] (up
+      INVALID: the collect played 3840 games (stats.json games)
+v_M_156_fullprob               want 13  got 13  PASS | GR: STOPPED: line M generation 156 INVALID (a generation did not collect / train / average / sample the registered thing): VE156: INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_value_rows off; SearchConfig simulations 10
+      INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_value_rows off
+v_M_156_window                 want 13  got 13  PASS | GR: STOPPED: line M generation 156 INVALID (a generation did not collect / train / average / sample the registered thing): VE156: INVALID: the phase read generations [155, 156] (window_generations, and each as a sealed collect input); window_rows == sum over the window of 
+      INVALID: the phase read generations [155, 156] (window_generations, and each as a sealed collect input)
+v_M_157_rows                   want 13  got 13  PASS | GR: STOPPED: line M generation 157 INVALID (a generation did not collect / train / average / sample the registered thing): VE157: INVALID: window_rows == sum over the window of (stored rows - held-out rows) (updates 263, window [156, 157] rows 134508, value-head ratio 0.25
+      INVALID: window_rows == sum over the window of (stored rows - held-out rows) (updates 263, window [156, 157] rows 134508, value-head ratio 0.250000000
+v_M_157_lr                     want 13  got 13  PASS | GR: STOPPED: line M generation 157 INVALID (a generation did not collect / train / average / sample the registered thing): VE157: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [156, 157] rows 133508, value-head ra
+      INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [156, 157] rows 133508, value-head ratio 0.2
+v_M_158_warmup                 want 13  got 13  PASS | GR: STOPPED: line M generation 158 INVALID (a generation did not collect / train / average / sample the registered thing): VE158: INVALID: no warmup ramp inside the phase (start step >= warmup steps); train settings differ from VE151's in nothing only; collect settings ide
+      INVALID: no warmup ramp inside the phase (start step >= warmup steps)
+v_M_158_nocarry                want 13  got 13  PASS | GR: STOPPED: line M generation 158 INVALID (a generation did not collect / train / average / sample the registered thing): VE158: INVALID: carried from generation 157's sealed state (input and record sha), total_updates == its + updates (updates 261, window [157, 158] rows
+      INVALID: carried from generation 157's sealed state (input and record sha), total_updates == its + updates (updates 261, window [157, 158] rows 133565
+v_M_159_resignwrongcount       want 13  got 13  PASS | GR: STOPPED: line M generation 159 INVALID (a generation did not collect / train / average / sample the registered thing): VE159: INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 261, window [158, 159] rows 133250, value-head
+      INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 261, window [158, 159] rows 133250, value-head ratio 
+v_M_159_arch                   want 13  got 13  PASS | GR: STOPPED: line M generation 159 INVALID (a generation did not collect / train / average / sample the registered thing): VE159: INVALID: architecture = models/s256x8.json (num_layers 8), the collect's too (updates 261, window [158, 159] rows 133250, value-head ratio 0.25
+      INVALID: architecture = models/s256x8.json (num_layers 8), the collect's too (updates 261, window [158, 159] rows 133250, value-head ratio 0.250000000
+v_M_153_falseresign            want 13  got 13  PASS | GR: STOPPED: the main line's false-resign stop fired at generation 153; not retryable
+      STOPPED: the main line's false-resign stop fired at generation 153
+v_G_1_rawinit                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1 trained from the grown RAW model.pt (generation 0 = its copy), no previous trainer checkpoint (updates 131, window [1] rows 66750, value
+      INVALID: G1 trained from the grown RAW model.pt (generation 0 = its copy), no previous trainer checkpoint (updates 131, window [1] rows 66750, value-h
+v_G_1_playavg                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1's collect played the grown RAW model.pt (the documented hand-off) (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, l
+      INVALID: G1's collect played the grown RAW model.pt (the documented hand-off) (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr 
+v_G_1_startstep                want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: warmup 0 and the trainer step restarted at 0 (flat lr from the first update) (updates 131, window [1] rows 66750, value-head ratio 0.250000
+      INVALID: warmup 0 and the trainer step restarted at 0 (flat lr from the first update) (updates 131, window [1] rows 66750, value-head ratio 0.25000000
+v_G_1_optstep                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored (updates 131, window [1] rows 66750,
+      INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored (updates 131, window [1] rows 66750, v
+v_G_1_nozclip                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored (updates 131, window [1] rows 66750,
+      INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored (updates 131, window [1] rows 66750, v
+v_G_1_carry1                   want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1: the average starts at zero (bias-corrected), no carried input (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [
+      INVALID: G1: the average starts at zero (bias-corrected), no carried input (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.
+v_G_1_window                   want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: the phase read generations [1] (window_generations, and each as a sealed collect input) (updates 131, window [0, 1] rows 66750, value-head 
+      INVALID: the phase read generations [1] (window_generations, and each as a sealed collect input) (updates 131, window [0, 1] rows 66750, value-head ra
+v_G_1_arch                     want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: architecture = models/s256x12.json (num_layers 12), the collect's too (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, 
+      INVALID: architecture = models/s256x12.json (num_layers 12), the collect's too (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr
+v_G_1_runconfig                want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: run_config.json changes: none (pinned at G1's launch) (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001
+      INVALID: run_config.json changes: none (pinned at G1's launch) (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001],
+v_G_1_pin                      want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: train and collect at the loop pin 4acb64300, clean (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001], 
+      INVALID: train and collect at the loop pin 4acb64300, clean (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001], av
+v_G_2_nocarry                  want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: carried from generation 1's sealed state (input and record sha), total_updates == its + updates (updates 261, window [1, 2] rows 133224, va
+      INVALID: carried from generation 1's sealed state (input and record sha), total_updates == its + updates (updates 261, window [1, 2] rows 133224, valu
+v_G_2_playraw                  want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: collect played generation g-1's PLAYING weights (its average) (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000000012, lr [
+      INVALID: collect played generation g-1's PLAYING weights (its average) (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000000012, lr [0.
+v_G_2_rawinit                  want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: train restored generation g-1's RAW model.pt (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000000012, lr [0.001, 0.001], av
+      INVALID: train restored generation g-1's RAW model.pt (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000000012, lr [0.001, 0.001], aver
+v_G_2_settingsleak             want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: train settings differ from VE151's in ['init_optimizer_state', 'warmup_steps'] only (0 and checkpoint); collect settings identical to VE151
+      INVALID: train settings differ from VE151's in ['init_optimizer_state', 'warmup_steps'] only (0 and checkpoint)
+v_G_2_collectleak              want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: train settings differ from VE151's in ['init_optimizer_state', 'warmup_steps'] only (0 and checkpoint); collect settings identical to VE151
+      INVALID: train settings differ from VE151's in ['init_optimizer_state', 'warmup_steps'] only (0 and checkpoint)
+v_G_3_lr                       want 13  got 13  PASS | GR: STOPPED: line G generation 3 INVALID (a generation did not collect / train / average / sample the registered thing): G3: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [2, 3] rows 133261, value-head ratio 0.250
+      INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [2, 3] rows 133261, value-head ratio 0.25000
+v_G_3_games                    want 13  got 13  PASS | GR: STOPPED: line G generation 3 INVALID (a generation did not collect / train / average / sample the registered thing): G3: INVALID: the collect played 3840 games (stats.json games); realised full-ply share rows / (games x mean plies after book) in [0.235, 0.265] (updates
+      INVALID: the collect played 3840 games (stats.json games)
+v_G_4_share                    want 13  got 13  PASS | GR: STOPPED: line G generation 4 INVALID (a generation did not collect / train / average / sample the registered thing): G4: INVALID: realised full-ply share rows / (games x mean plies after book) in [0.235, 0.265] (updates 260, window [3, 4] rows 133001, value-head ratio 
+      INVALID: realised full-ply share rows / (games x mean plies after book) in [0.235, 0.265] (updates 260, window [3, 4] rows 133001, value-head ratio 0.
+v_G_4_noresign                 want 13  got 13  PASS | GR: STOPPED: line G generation 4 INVALID (a generation did not collect / train / average / sample the registered thing): G4: INVALID: collect settings: every resign key at its registered value; train settings differ from VE151's in ['init_optimizer_state', 'warmup_steps'] 
+      INVALID: collect settings: every resign key at its registered value
+v_G_4_fullprob                 want 13  got 13  PASS | GR: STOPPED: line G generation 4 INVALID (a generation did not collect / train / average / sample the registered thing): G4: INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_value_rows off; SearchConfig simulations 100, fa
+      INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_value_rows off
+v_G_5_resignwrongcount         want 13  got 13  PASS | GR: STOPPED: line G generation 5 INVALID (a generation did not collect / train / average / sample the registered thing): G5: INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 260, window [4, 5] rows 133090, value-head ratio 0.
+      INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 260, window [4, 5] rows 133090, value-head ratio 0.25
+v_G_6_numel                    want 13  got 13  PASS | GR: STOPPED: line G generation 6 INVALID (a generation did not collect / train / average / sample the registered thing): G6: INVALID: the average covers 22,106,869 parameters (weight_average.averaged_numel; unique storage) (updates 261, window [5, 6] rows 133564, value-hea
+      INVALID: the average covers 22,106,869 parameters (weight_average.averaged_numel
+v_M_160_numel                  want 13  got 13  PASS | GR: STOPPED: line M generation 160 INVALID (a generation did not collect / train / average / sample the registered thing): VE160: INVALID: the average covers 16,001,237 parameters (weight_average.averaged_numel; unique storage) (updates 260, window [159, 160] rows 133092, 
+      INVALID: the average covers 16,001,237 parameters (weight_average.averaged_numel
+v_VH_G_lr                      want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: realised param-group lr [0.0005, 0.0005] and value-head lr [0.000125, 0.000125] (updates 261, window [1, 2] rows 133224, value-head ratio 0
+v_F_G_fullprob                 want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: collect settings sims 100, fast_sims 16, full_prob 0.125, collect_procs 6, games 7680, fast_value_rows off; SearchConfig simulations 100, f
+== resume at every stage (first run exits 1 / 10 / 12, rerun exits 0)
+resume_loop                    want 1   got 1   PASS | GR: M stopped short at generation 156 (rc=1): driver stops for the coordinator
+resume_loop                    want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net VE187
+   resume_loop: prepares started 0, stage-0 parts started 0 (this driver.out: the rerun; want 0 / 0); first phase of the rerun VGR: M to generation 156: start
+pause                          want 10  got 10  PASS | GR: PAUSED: run_VGR/loop/PAUSE marker present; G3 is unsealed; remove the marker and rerun (not retryable)
+pause                          want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net VE187
+   pause rerun: first phase VGR: G to generation 3: start
+   (happy_ve: K 31, the first G pilot cell pilot_e1900_G31_s100_c19, the 100-sim rung e2050)
+resume_pilot                   want 12  got 12  PASS | GR: INVALID cell pilot_e1900_G31_s100_c19: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != 10a69c4c3d9fefe34e42553a33bcc02b2f478194e41903c2037a6536ea0e517d;
+resume_pilot                   want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G ADOPT; main line CONTINUED IMPROVEMENT; next main-line net G31
+   resume_pilot: cells started in the rerun 109; generations started 0 (want 0)
+resume_cells                   want 12  got 12  PASS | GR: INVALID cell e2050_VE186_s100_c5: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != f71d0ad6f98703fd6e0eed87829623d0736ed7d98c75f5ae3c7c9bda98707387;
+resume_cells                   want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G ADOPT; main line CONTINUED IMPROVEMENT; next main-line net G31
+   resume_cells: cells started in the rerun 42; start VE151 | M VE VE | K 31 | G ADOPT | main CONTINUED IMPROVEMENT | next G31
+happy_ve                       want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G ADOPT; main line CONTINUED IMPROVEMENT; next main-line net G31
+   happy_ve rerun after completion: generations started 0, cells started 0, stage-0 parts 0 (want 0 / 0 / 0)
+== sealed files tampered (exit 12 each)
+seal_k                         want 12  got 12  PASS | GR: INVALID: G's K re-derived 31 (target 240.5 min) vs sealed 30: DISAGREES: INVALID
+seal_rungs                     want 12  got 12  PASS | GR: INVALID: the rung cannot be derived from the pilot or disagrees with rungs.json
+seal_stage0                    want 12  got 12  PASS | GR: INVALID: stage0.json disagrees with stage 0's outputs
+== refusals and stops
+launcher_refuse9               want 9   got 9   PASS | GR: REFUSED: launch_scratch_VGR.sh refused G2 (rc=9: settings, pin, run or change count; see launch_VGR.out); driver stops (not retryable)
+launcher_refuse2               want 9   got 9   PASS | GR: REFUSED: launch_scratch_VGR.sh refused M153 (rc=2: settings, pin, run or change count; see launch_VGR.out); driver stops (not retryable)
+notready                       want 3   got 3   PASS | GR: not ready (start): see launch_VGR.out; driver stops
+memory                         want 3   got 3   PASS | GR: not ready: memory: 10 GiB available before prepare run_VGR (needs 20); driver stops (retryable)
+stopall                        want 0   got 0   PASS | GR: STOP_ALL present before G to generation 3
+   stopall: STOP_ALL present before G to generation 3
+disk_midrun                    want 9   got 9   PASS | GR: REFUSED: disk: 5 GiB free after M155 failed (below the 10.0 GiB floor; the disk may have run out mid-stage); coordinator decides (not retryable)
+disk_midrun                    want 9   got 9   PASS | GR: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 51.2 GiB (coordinator decides)
+   disk_midrun rerun: GR: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 51.2 GiB (coordinator decides)
+== a line's last generation invalid, then a rerun (exit 13 both times; no cell, no rule.json)
+lastgen_invalid                want 13  got 13  PASS | GR: STOPPED: line M generation 187 INVALID (a generation did not collect / train / average / sample the registered thing): VE187: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 260, window [186, 187] rows 133070, value-head ra
+lastgen_invalid                want 13  got 13  PASS | GR: STOPPED: a line is INVALID through its last sealed generation (re-validated before the schedule); not retryable
+   lastgen rerun: before the schedule: VE validity through generation 187: INVALID; generations started in the rerun 0; cells started 0; rule.json no
+midgen_invalid                 want 13  got 13  PASS | GR: STOPPED: line M generation 153 INVALID (a generation did not collect / train / average / sample the registered thing): VE153: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 260, window [152, 153] rows 133034, value-head ra
+midgen_invalid                 want 13  got 13  PASS | GR: STOPPED: a line is INVALID through its last sealed generation (re-validated before the schedule); not retryable
+   midgen rerun (M153 invalid, G1 not yet trained): before the schedule: VE validity through generation 153: INVALID; generations started in the rerun 0 (want 0)
+== net guard (va_vgr_rule.py net on happy_ve; M = VE from VE151)
+   VE151: allowed (a81018e8d36a0b54cec7b
+   VE187: allowed (5226924e7ee80ee40b224
+   G1: allowed (a9874c10ef6acc276c7a9a42
+   G31: allowed (10a69c4c3d9fefe34e42553
+   G40: allowed by the guard, not sealed here
+   VE150: REFUSED
+   VE188: REFUSED
+   G0: REFUSED
+   G41: REFUSED
+   F160: REFUSED
+   VH160: REFUSED
+   VE0152: REFUSED
+   G01: REFUSED
+   ve160: REFUSED
+   VE１６０: REFUSED
+   VA79: REFUSED
+   VL12: REFUSED

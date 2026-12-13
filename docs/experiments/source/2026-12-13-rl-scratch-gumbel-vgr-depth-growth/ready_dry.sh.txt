@@ -1,0 +1,39 @@
+#!/bin/bash
+# Dry runs of the FINAL check_VGR_ready.sh (placeholders filled, byte-identical to the registered file) on a stub bank
+# holding the final apparatus and the real pinned files; XF_PINW = a clean checkout (the grow tool's worktree at its pin,
+# extensions built for both the production python 3.10 and the CPU venv 3.13); XF_PY = the python whose extension
+# suffix the check requires (it reads sysconfig only); XF_FAKE_MERGED fakes the merge test.
+S=<SCRATCH>
+F=$S/final
+RB=$S/readybank; rm -rf $RB; mkdir -p $RB/openings_ladder3 $RB/run_VFE2next $RB/models $RB/run_VGR $RB/run_VE $RB/run_VH $RB/run_VFE2
+cp $F/launch_scratch_VGR.sh $F/prepare_run_VGR.sh $F/va_vgr_rule.py $S/ref/va_vfe2_rule.py $S/ref/va_vl2_rule.py $S/ref/va_vi_rule.py $S/ref/va_next_rule.py $S/ref/deq_rule.py $S/ref/ladder2_rule.py $S/ref/anchor_rule.py $RB/
+cp <VL_SCRATCH>/dry/base_va/openings_ladder3/ladder3_2400.jsonl $RB/openings_ladder3/; chmod u+w $RB/openings_ladder3/ladder3_2400.jsonl
+cp $S/s256x8.json $RB/models/; cp $F/s256x12.json $RB/models/
+cp $S/vfe2run/dry/out_ve151/run_VFE2next/rule.json $RB/run_VFE2next/
+cp $F/check_VGR_ready.sh $RB/check_VGR_ready.sh; chmod +x $RB/check_VGR_ready.sh   # the FINAL file, unmodified (the merge test faked)
+export XF_BANK=$RB XF_PINW=<HOME>/projects/chess-worktrees/vgr-grow-tool-b89d4007 XF_FAKE_MERGED=true XF_PY=<CPU_PY>
+c() { local want=$1 lab=$2; out=$(bash "${CHK:-$RB/check_VGR_ready.sh}" 2>&1); rc=$?; r=$([ $rc = 0 ] && echo READY || echo "NOT READY"); echo "$lab: $r (want $want) $([ "$r" = "$want" ] && echo PASS || echo FAIL) | $(echo "$out" | grep 'NOT READY' | head -2 | sed "s|$S/||g; s|$HOME/||g" | cut -c40-220 | tr '\n' ' ')"; }
+c READY "everything in place"
+sleep 300 & P1=$!
+echo $P1 > $RB/run_VGR/launcher.pid; echo $P1 > $RB/arms_VGR.pid; c READY "live run_VGR/launcher.pid and arms_VGR.pid (this run's own)"
+rm -f $RB/run_VGR/launcher.pid $RB/arms_VGR.pid
+for d in run_VE run_VH run_VFE2; do echo $P1 > $RB/$d/launcher.pid; c "NOT READY" "a live $d/launcher.pid (the main line's run is not exempt)"; rm -f $RB/$d/launcher.pid; done
+echo $P1 > $RB/arms_VFE2.pid; c "NOT READY" "a live arms_VFE2.pid (VFE2 still running)"; rm -f $RB/arms_VFE2.pid
+echo 999999 > $RB/arms_VFE2.pid; c READY "a stale arms_VFE2.pid (no process)"; rm -f $RB/arms_VFE2.pid
+printf '#!/bin/bash\nsleep 30\n' > $RB/other.sh; chmod +x $RB/other.sh; bash $RB/other.sh & P2=$!; sleep 0.5
+c "NOT READY" "a live process running a bank script"; kill $P2 2>/dev/null; wait $P2 2>/dev/null; rm -f $RB/other.sh
+for f in va_vgr_rule.py va_vfe2_rule.py va_vl2_rule.py va_vi_rule.py va_next_rule.py deq_rule.py ladder2_rule.py anchor_rule.py launch_scratch_VGR.sh prepare_run_VGR.sh models/s256x8.json models/s256x12.json openings_ladder3/ladder3_2400.jsonl; do
+  cp $RB/$f $S/x_f_$$; chmod u+w $RB/$f; echo "# edit" >> $RB/$f; c "NOT READY" "an edited $f"; cp $S/x_f_$$ $RB/$f; rm -f $S/x_f_$$
+done
+mv $RB/run_VFE2next/rule.json $RB/run_VFE2next/r; c "NOT READY" "no run_VFE2next/rule.json (VFE2 has not decided)"; mv $RB/run_VFE2next/r $RB/run_VFE2next/rule.json
+touch $RB/STOP_ALL; c "NOT READY" "STOP_ALL"; rm -f $RB/STOP_ALL
+XF_FAKE_MERGED=false c "NOT READY" "the PR not merged"
+sed "s/^REC_PR=[0-9]* /REC_PR=__REC_PR__ /" $RB/check_VGR_ready.sh > $RB/check_unfilled.sh; CHK=$RB/check_unfilled.sh c "NOT READY" "an unfilled PR number"; rm -f $RB/check_unfilled.sh
+XF_PINW=$S/nosuchdir c "NOT READY" "a pin worktree missing"
+rm -rf $S/nosorepo; git init -q $S/nosorepo && git -C $S/nosorepo -c user.name=x -c user.email=x@x commit -q --allow-empty -m x
+XF_PINW=$S/nosorepo c "NOT READY" "a clean checkout without built extensions (a scratch git repo)"
+XF_PINW=<HOME>/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10 c "NOT READY" "the loop pin's worktree (extensions built for 3.10 only) against the 3.13 CPU venv: built for another python"
+XF_PINW=<HOME>/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10 XF_PY=<LIVE_CHECKOUT>/.venv/bin/python c READY "the same worktree against the production python 3.10 (sysconfig read only)"
+kill $P1 2>/dev/null; wait $P1 2>/dev/null
+c READY "everything in place again"
+rm -rf $S/nosorepo

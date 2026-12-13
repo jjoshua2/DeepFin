@@ -1,0 +1,135 @@
+#!/bin/bash
+# The REAL launch_scratch_VGR.sh (and, for the argument comparison, VFE2's installed launch_scratch_VFE2.sh and VL2's
+# installed launch_scratch_VL2.sh) under a stub home (scratch only; no GPU touched): the real pin worktrees (symlinks;
+# only `git rev-parse` / `git status` read them), a fake nvidia-smi printing an idle GPU, a stub python that logs
+# simple_rl_loop.py's / arena_standard.py's argv and seals a stub stage (a benchmark part's python stays alive past its
+# registered memory-read time: 31 s for a collect, 37 s after its gate line for a train (read at 15 s)); memory_ceiling answered by the
+# stub python (the real call is the launchers' own, byte for byte).
+S=<SCRATCH>
+A=${APP:-$S/app}
+H=$S/home; rm -rf $H; mkdir -p $H/bin $H/projects/chess/.venv/bin $H/projects/chess-worktrees $H/chess-artifacts/operations/rl-run1-pilot/openings
+for w in rl-scratch-gumbel-pin-vs10 rl-scratch-gumbel-pin-replay-fbf5a64; do ln -s <HOME>/projects/chess-worktrees/$w $H/projects/chess-worktrees/$w; done
+echo '{"eval_max_plies": 16}' > $H/chess-artifacts/operations/rl-run1-pilot/openings/summary.json
+BK=$H/chess-artifacts/operations/rl-scratch-gumbel-20261206; mkdir -p $BK/models $BK/run_VGRnext $BK/run_VFE2next $BK/run_VL2next
+cp $S/ref/launch_scratch_VFE2.sh $S/ref/launch_scratch_VL2.sh $A/launch_scratch_VGR.sh $BK/
+cp $A/s256x12.json $BK/models/s256x12.json; cp $S/s256x8.json $BK/models/s256x8.json
+five='{"changes": [{"diff": 1}, {"diff": 2}, {"diff": 3}, {"diff": 4}, {"diff": 5}]}'
+six='{"changes": [{"diff": 1}, {"diff": 2}, {"diff": 3}, {"diff": 4}, {"diff": 5}, {"diff": 6}]}'
+mk() { mkdir -p "$BK/$1/loop/$(printf 'gen_%04d' "$2")/train"; echo '{}' > "$BK/$1/loop/$(printf 'gen_%04d' "$2")/train/manifest.json"; touch "$BK/$1/loop/$(printf 'gen_%04d' "$2")/train/model.pt" "$BK/$1/loop/$(printf 'gen_%04d' "$2")/train/model_avg.pt"; }
+for L in VE VH; do mk run_$L 151; mk run_$L 115; echo "$five" > $BK/run_$L/loop/run_config.json; done
+mk run_VFE2 140; mk run_VFE2 115; echo "$six" > $BK/run_VFE2/loop/run_config.json; echo '{}' > $BK/run_VFE2/prepared_from_M115.json
+si() { echo "{\"line\": \"$1\", \"recipe\": \"$2\", \"run\": \"$3\", \"base\": $4, \"net\": \"$1$4\"}" > $BK/run_VGRnext/start.json; }
+cat > $H/bin/nvidia-smi <<'X'
+#!/bin/bash
+# stub: idle GPU (never touches a GPU)
+case "$*" in *utilization*) echo "1000, 0";; *) echo "1000";; esac
+X
+cat > $H/projects/chess/.venv/bin/python <<'X'
+#!/bin/bash
+REAL=<CPU_PY>
+for a in "$@"; do
+  case "$a" in
+    scripts/simple_rl_loop.py|scripts/arena_standard.py)
+    printf '%s\n' "$*" >> "$STUB_LOG"
+    exec "$REAL" -I - "$@" <<'PYEOF'
+import json, sys, time
+from pathlib import Path
+a = sys.argv[1:]
+if "scripts/arena_standard.py" in a:
+    Path(a[a.index("--out") + 1]).write_text("{}\n")
+    sys.exit(0)
+sub = a[a.index("scripts/simple_rl_loop.py") + 1]
+if sub == "run":
+    run = Path(a[a.index("--run-dir") + 1]); g = int(a[a.index("--generations") + 1])
+    p = run / "run_config.json"
+    rc = json.loads(p.read_text()) if p.is_file() else {"changes": []}
+    if "--allow-config-change" in a:
+        rc["changes"].append({"diff": {"stub": {"was": 0, "now": 1}}, "argv": a})
+    p.write_text(json.dumps(rc))
+    d = run / f"gen_{g:04d}" / "train"; d.mkdir(parents=True, exist_ok=True); (d / "manifest.json").write_text("{}")
+elif sub == "collect":
+    time.sleep(31)
+else:   # replay: the gate line, then past the read time
+    print("gpu_gate: simple_rl_loop: OK", flush=True)
+    time.sleep(37)
+PYEOF
+    ;;
+  esac
+done
+case "$*" in *memory_ceiling*) echo 30000; exit 0;; esac
+exec "$REAL" "$@"
+X
+chmod +x $H/bin/nvidia-smi $H/projects/chess/.venv/bin/python
+export HOME=$H PATH=$H/bin:/usr/bin:/bin STUB_LOG=$S/launcher_argv.log GATE_POLL_S=0
+rm -f $STUB_LOG
+L=$BK/launch_scratch_VGR.sh
+r() { local want=$1 st=$2; shift 2; env "$@" bash $L $st > /dev/null 2>&1; local rc=$?; echo "$st $* -> rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL)"; }
+ng() { [ -f "$1" ] && grep -o '"diff"' "$1" | wc -l || echo "none"; }
+grownseal() { mkdir -p $BK/run_VGR/grown; touch $BK/run_VGR/grown/model.pt; echo '{}' > $BK/run_VGR/prepared_from_$1.json; }
+echo "== start VE151 (run_VE)"
+si VE VE run_VE 151
+r 0 loop ARM=M MAX_GEN=152        # log 1
+r 0 loop ARM=M MAX_GEN=153        # log 2
+echo "   run_VE changes after M152-153: $(ng $BK/run_VE/loop/run_config.json) (want 5: M never records a change)"
+r 9 loop ARM=G MAX_GEN=1
+grownseal VE151
+r 0 loop ARM=G MAX_GEN=1          # log 3
+r 0 loop ARM=G MAX_GEN=2          # log 4
+echo "   run_VGR changes after G1-2: $(ng $BK/run_VGR/loop/run_config.json) (want 0: pinned at G1, never changed)"
+r 0 bench PART=M_collect          # log 5
+r 0 bench PART=G_collect          # log 6
+r 0 bench PART=M_train            # log 7
+r 0 bench PART=G_train            # log 8
+echo "   memory reads: $(for p in M_collect G_collect M_train G_train; do printf '%s=%s ' $p "$(cat $BK/run_VGRnext/bench/$p.mem_mib 2>/dev/null)"; done)(want one read each: 1000)"
+r 0 play                          # log 9
+echo "   play: DONE $([ -e $BK/run_VGRnext/play/DONE ] && echo yes || echo no)"
+r 0 play                          # (DONE: nothing logged)
+echo "== refusals"
+r 2 loop ARM=M MAX_GEN=151
+r 2 loop ARM=M MAX_GEN=188
+r 2 loop ARM=G MAX_GEN=0
+r 2 loop ARM=G MAX_GEN=41
+r 2 loop ARM=F MAX_GEN=152
+r 2 loop ARM=M MAX_GEN=
+r 2 bench PART=L_collect
+r 2 replay NET=VL
+echo "$six" > $BK/run_VE/loop/run_config.json; r 9 loop ARM=M MAX_GEN=154; echo "$five" > $BK/run_VE/loop/run_config.json
+echo '{"changes": [{"diff": 1}]}' > $BK/run_VGR/loop/run_config.json; r 9 loop ARM=G MAX_GEN=3; echo '{"changes": []}' > $BK/run_VGR/loop/run_config.json
+mv $BK/run_VE/loop/gen_0151 $BK/run_VE/loop/gen_0151.held; r 9 loop ARM=M MAX_GEN=154; mv $BK/run_VE/loop/gen_0151.held $BK/run_VE/loop/gen_0151
+mv $BK/run_VGR/prepared_from_VE151.json $BK/run_VGR/held.json; r 9 loop ARM=G MAX_GEN=3; mv $BK/run_VGR/held.json $BK/run_VGR/prepared_from_VE151.json
+si VA VE run_VA 151; r 9 loop ARM=M MAX_GEN=154
+si VE VW run_VE 151; r 9 loop ARM=M MAX_GEN=154
+si F VE run_VE 151; r 9 loop ARM=M MAX_GEN=154
+si VE VE run_VE 115; r 9 loop ARM=M MAX_GEN=154
+rm $BK/run_VGRnext/start.json; r 9 loop ARM=M MAX_GEN=154
+echo "== start VH151 (run_VH; lr 5e-4 on both lines)"
+si VH VH run_VH 151; rm -rf $BK/run_VGR
+r 0 loop ARM=M MAX_GEN=152        # log 10
+grownseal VH151
+r 0 loop ARM=G MAX_GEN=1          # log 11
+echo "== start F140 (F adopted from VFE2's VE line: run_VFE2, F's collect setting on both lines)"
+si F VE run_VFE2 140; rm -rf $BK/run_VGR
+r 0 loop ARM=M MAX_GEN=141        # log 12
+echo "   run_VFE2 changes after M141: $(ng $BK/run_VFE2/loop/run_config.json) (want 6)"
+grownseal F140
+r 0 loop ARM=G MAX_GEN=1          # log 13
+echo "== VFE2's installed launcher, the same stub home (the reference argv)"
+echo '{"M": "VE"}' > $BK/run_VFE2next/start.json
+for L2 in VE VH; do mk run_$L2 116; done
+( export ARM=M MAX_GEN=117; bash $BK/launch_scratch_VFE2.sh loop > /dev/null 2>&1; echo "VFE2 M117 (VE) rc $?" )    # log 14
+( export ARM=F MAX_GEN=117; mk run_VFE2 116; bash $BK/launch_scratch_VFE2.sh loop > /dev/null 2>&1; echo "VFE2 F117 (VE) rc $?" )   # log 15
+echo '{"M": "VH"}' > $BK/run_VFE2next/start.json
+( export ARM=M MAX_GEN=117; bash $BK/launch_scratch_VFE2.sh loop > /dev/null 2>&1; echo "VFE2 M117 (VH) rc $?" )    # log 16
+echo "== VL2's installed launcher's stage-0 parts, the same stub home (the reference argv; its sampler queries the stub)"
+echo '{"M": "VE"}' > $BK/run_VL2next/start.json; mk run_VE 79
+for p in M_collect M_train L_train; do ( export PART=$p; bash $BK/launch_scratch_VL2.sh bench > /dev/null 2>&1; echo "VL2 $p rc $?" ); done   # logs 17-19
+echo "== argv, token by token (generation, run dir and the start generation masked)"
+norm() { sed -n "$1p" $STUB_LOG | tr ' ' '\n' | sed "s|$BK/||; s|^run_[A-Z0-9]*/loop$|RUN/loop|; s|^run_[A-Za-z0-9]*next/bench/[A-Z]_[a-z]*$|BENCHDIR|; s|run_[A-Z0-9]*/loop/gen_[0-9]*/train/model_avg.pt|START/model_avg.pt|" | awk 'prev=="--generations"{$0="G"} {print; prev=$0}' | grep -v '^$'; }
+n=$(wc -l < $STUB_LOG); echo "   $n invocations logged"
+for pair in "1 14 VGR M152 (VE151) vs VFE2 M117 (VE)" "10 16 VGR M152 (VH151) vs VFE2 M117 (VH)" "12 15 VGR M141 (F140) vs VFE2 F117 (VE)" \
+            "2 1 VGR M153 vs M152" "4 3 VGR G2 vs G1" "3 1 VGR G1 vs M152 (VE151)" "11 10 VGR G1 vs M152 (VH151)" "13 12 VGR G1 vs M141 (F140)" \
+            "5 17 VGR M_collect vs VL2 M_collect" "6 5 VGR G_collect vs VGR M_collect" "7 18 VGR M_train vs VL2 M_train" "8 19 VGR G_train vs VL2 L_train" "8 7 VGR G_train vs VGR M_train"; do
+  set -- $pair; a=$1 b=$2; shift 2
+  echo "   $*: $(diff <(norm $a) <(norm $b) | grep '^[<>]' | tr '\n' ' ')"
+done
+echo "   the play check's argv: $(sed -n 9p $STUB_LOG | sed "s|$BK/||g; s|$H/||g" | cut -c1-900)"

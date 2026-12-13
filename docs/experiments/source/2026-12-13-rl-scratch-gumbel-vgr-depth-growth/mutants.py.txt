@@ -1,0 +1,591 @@
+"""Mutation check of va_vgr_rule.py (VFE2's mutants.py, its sha256 in VFE2's record, with this run's new and changed
+logic). Each mutant is one textual change of a copy of the rule; it is CAUGHT if any read-only probe's output or exit
+code differs from the original's. Probes: the words and walk at their boundaries, the rule's own commands on the finished
+dry banks (scenarios.sh), valid on every validity-fault bank at its faulty generation, vfe2-decision on VFE2's outcome
+banks and every tampered one, and FRESH probes: a throw-away hard-link copy of happy_ve with one edit (each written file
+unlinked first: the copies share inodes), the command run on the copy, the copy removed (stage 0's seal at each floor /
+band / ceiling edge, the grown-net checks with one manifest field changed, the play check at its threshold, the start /
+resume paths, the schedule at mid-run states). Probes run cheapest first, two at a time; a mutant stops at its first
+differing probe. Usage: mutants.py RULE SCRATCH   (imports from SCRATCH/ref). MUTANTS_ONLY=<regex>: a scoped re-run."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SRC = Path(sys.argv[1]).read_text()
+S = Path(sys.argv[2])
+PY = os.environ.get("CPU_PY", sys.executable)
+DEPS = [S / "ref" / f for f in ("va_vfe2_rule.py", "va_vl2_rule.py", "va_vi_rule.py", "va_next_rule.py", "deq_rule.py", "ladder2_rule.py", "anchor_rule.py")]
+D = S / "dry"
+HV = D / "happy_ve"
+
+
+def bank(n: str) -> list[str]:
+    return [str(D / n / "run_VGRnext"), str(D / n)]
+
+
+# ---- fresh-copy edits ------------------------------------------------------------------------------------------------
+def wjson(p: Path, f) -> None:
+    d = json.loads(p.read_text())
+    f(d)
+    p.unlink()
+    p.write_text(json.dumps(d, indent=1))
+
+
+def rm(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p)
+    elif p.exists():
+        p.unlink()
+
+
+def no_stage0(b: Path) -> None:
+    rm(b / "run_VGRnext" / "stage0.json")
+
+
+def bench_rate(net: str, rate: float):
+    def f(b: Path) -> None:
+        no_stage0(b)
+        wjson(b / f"run_VGRnext/bench/{net}_collect/gen_0001/collect/stats.json",
+              lambda d: d.update(active_seconds=d["games"] * d["mean_plies_after_book"] * 37 / rate))
+    return f
+
+
+def bench_ups(net: str, ups: float):
+    def f(b: Path) -> None:
+        no_stage0(b)
+        wjson(b / f"run_VGRnext/bench/{net}_train/replay_manifest.json",
+              lambda d: d["windows"][0].update(trainer_wall_seconds=d["windows"][0]["updates"] / ups))
+    return f
+
+
+def bench_mem(part: str, mib: int):
+    def f(b: Path) -> None:
+        no_stage0(b)
+        p = b / f"run_VGRnext/bench/{part}.mem_mib"
+        rm(p)
+        p.write_text(f"{mib}\n")
+    return f
+
+
+def bench_json(rel: str, fn):
+    def f(b: Path) -> None:
+        no_stage0(b)
+        wjson(b / rel, fn)
+    return f
+
+
+def play_score(sc: float):
+    def f(b: Path) -> None:
+        p = b / "run_VGRnext/play/results.jsonl"
+        r = json.loads(p.read_text().splitlines()[0])
+        r["score"] = sc
+        rm(p)
+        p.write_text(json.dumps(r) + "\n")
+    return f
+
+
+def play_field(k: str, v):
+    def f(b: Path) -> None:
+        p = b / "run_VGRnext/play/results.jsonl"
+        r = json.loads(p.read_text().splitlines()[0])
+        r[k] = v
+        rm(p)
+        p.write_text(json.dumps(r) + "\n")
+    return f
+
+
+def grown_man(fn):
+    return lambda b: wjson(b / "run_VGR/grown/manifest.json", fn)
+
+
+def seal_field(k: str, v):
+    return lambda b: wjson(next((b / "run_VGR").glob("prepared_from_*.json")), lambda d: d.update({k: v}))
+
+
+def trunc(m_keep: int, g_keep: int, keep_k: bool = False):
+    """Every generation of M beyond base + m_keep and of G beyond g_keep removed; k.json (unless keep_k), rungs.json,
+    rule.json and this run's cells removed."""
+    def f(b: Path) -> None:
+        si = json.loads((b / "run_VGRnext/start.json").read_text())
+        base = int(si["base"])
+        for g in range(base + m_keep + 1, base + 40):
+            rm(b / si["run"] / "loop" / f"gen_{g:04d}")
+        for g in range(g_keep + 1, 45):
+            rm(b / "run_VGR" / "loop" / f"gen_{g:04d}")
+        for n in (("rungs.json", "rule.json", "cells") + (() if keep_k else ("k.json",))):
+            rm(b / "run_VGRnext" / n)
+    return f
+
+
+def fresh_start(edit=None):
+    """A first start: this run's M generations, start.json and run_VGR removed (so the first start's refusals are
+    reached), then `edit`."""
+    def f(b: Path) -> None:
+        trunc(0, 0)(b)
+        rm(b / "run_VGRnext" / "start.json")
+        rm(b / "run_VGR")
+        if edit:
+            edit(b)
+    return f
+
+
+def mkdir(rel: str):
+    return lambda b: (b / rel).mkdir(parents=True, exist_ok=True)
+
+
+def resume_rule_edit(b: Path) -> None:
+    wjson(b / "run_VFE2next/rule.json", lambda d: d.update(consequence=d["consequence"] + " "))
+
+
+def resume_seal_edit(b: Path) -> None:
+    si = json.loads((b / "run_VGRnext/start.json").read_text())
+    wjson(b / si["run"] / "loop" / f"gen_{int(si['base']):04d}" / "train" / "manifest.json",
+          lambda d: d["outputs"]["model"].update(sha256="0" * 64))
+
+
+def resume_rc_edit(b: Path) -> None:
+    si = json.loads((b / "run_VGRnext/start.json").read_text())
+    wjson(b / si["run"] / "loop" / "run_config.json", lambda d: d["changes"].append({"diff": {"lr": {"was": 0.001, "now": 0.002}}}))
+
+
+def first_rc_edit(b: Path) -> None:
+    """A first start (start.json removed) whose M run's run_config.json carries one change more than VFE2's five:
+    happy_ve's M is run_VE (VFE2 says VE151)."""
+    wjson(b / "run_VE" / "loop" / "run_config.json", lambda d: d["changes"].append({"diff": {"lr": {"was": 0.001, "now": 0.002}}}))
+
+
+FRESH = {
+    "s0 ok": no_stage0, "s0 M 24001": bench_rate("M", 24001), "s0 M 23999": bench_rate("M", 23999),
+    "s0 G 16001": bench_rate("G", 16001), "s0 G 15999": bench_rate("G", 15999),
+    "s0 rho 1.01": bench_rate("G", 34759 * 1.01), "s0 rho 0.99": bench_rate("G", 34759 * 0.99),
+    "s0 rho 0.41": bench_rate("G", 34759 * 0.41), "s0 rho 0.69 M 23k": lambda b: (bench_rate("G", 16100)(b), bench_rate("M", 23000)(b)),
+    "s0 u 0.44": bench_ups("G", 5.415 * 0.44), "s0 u 0.46": bench_ups("G", 5.415 * 0.46), "s0 u 1.11": bench_ups("G", 5.415 * 1.11),
+    "s0 u 1.09": bench_ups("G", 5.415 * 1.09), "s0 M rate 41000": bench_rate("M", 41000),
+    "s0 G_collect 26501": bench_mem("G_collect", 26501), "s0 G_train 26501": bench_mem("G_train", 26501),
+    "s0 G_train 26500": bench_mem("G_train", 26500), "s0 M_collect 30000": bench_mem("M_collect", 30000),
+    "s0 M_train mem missing": lambda b: (no_stage0(b), rm(b / "run_VGRnext/bench/M_train.mem_mib")),
+    "s0 M played raw": bench_json("run_VGRnext/bench/M_collect/gen_0001/collect/manifest.json",
+                                  lambda d: d["inputs"]["checkpoint"].update(sha256="1" * 64)),
+    "s0 G played other": bench_json("run_VGRnext/bench/G_collect/gen_0001/collect/manifest.json",
+                                    lambda d: d["inputs"]["checkpoint"].update(sha256="1" * 64)),
+    "s0 G collect arch 8": bench_json("run_VGRnext/bench/G_collect/gen_0001/collect/manifest.json",
+                                      lambda d: d["config"]["arch"].update(num_layers=8)),
+    "s0 M collect dirty": bench_json("run_VGRnext/bench/M_collect/gen_0001/collect/manifest.json",
+                                     lambda d: d.update(git={"sha": d["git"]["sha"], "dirty": True})),
+    "s0 G train arch": bench_json("run_VGRnext/bench/G_train/replay_manifest.json", lambda d: d["arch"].update(num_layers=10)),
+    "s0 games 1500": bench_json("run_VGRnext/bench/G_collect/gen_0001/collect/stats.json", lambda d: d.update(games=1500)),
+    "s0 play 0.3749": lambda b: (no_stage0(b), play_score(0.3749)(b)),
+    "s0 sealed edited": lambda b: wjson(b / "run_VGRnext/stage0.json", lambda d: d["R"].update(G=d["R"]["G"] * 1.001)),
+    "play 0.3749": play_score(0.3749), "play 0.375": play_score(0.375), "play 0.376": play_score(0.376),
+    "play reference avg": play_field("reference_sha256", "2" * 64), "play 398 games": play_field("games", 398),
+    "play 256 sims": play_field("sims_candidate", 256), "play other pin": play_field("git_sha", "0" * 40),
+    "play no se": play_field("score_se", None), "play truncated": play_field("truncated", True),
+    "play no DONE": lambda b: rm(b / "run_VGRnext/play/DONE"),
+    "grown seed": grown_man(lambda d: d.update(seed=d["seed"] + 1)),
+    "grown insert": grown_man(lambda d: d["plan"].update(insert_after=[0, 2, 4, 6])),
+    "grown step": grown_man(lambda d: d["optimizer"]["written"].update(state_step_max=d["optimizer"]["written"]["state_step_max"] + 1)),
+    "grown step min": grown_man(lambda d: d["optimizer"]["written"].update(state_step_min=0)),
+    "grown source step": grown_man(lambda d: d["source"].update(trainer_step=1)),
+    "grown zclip": grown_man(lambda d: d["optimizer"]["written"].update(zclip_state_restored=False)),
+    "grown zclip carried": grown_man(lambda d: d.update(zclip_carried=False)),
+    "grown dropped": grown_man(lambda d: d["dropped_source_keys"].update(dropped=["x"])),
+    "grown fp32": grown_man(lambda d: d["written_raw"]["max_abs_difference_fp32"].update(policy=6e-4)),
+    "grown fp64": grown_man(lambda d: d["written_average"]["max_abs_difference_fp64_eps0_regrow"].update(policy=2e-9)),
+    "grown rtol": grown_man(lambda d: d["written_raw"].update(max_relative_tensor_deviation=2e-6)),
+    "grown src avg": grown_man(lambda d: d["source"].update(average_sha256="3" * 64)),
+    "grown src raw": grown_man(lambda d: d["source"].update(checkpoint_sha256="3" * 64)),
+    "grown src params": grown_man(lambda d: d["source"].update(unique_params=1)),
+    "grown src layers": grown_man(lambda d: d["source"].update(layers=10)),
+    "grown tgt params": grown_man(lambda d: d["target"].update(unique_params=22106870)),
+    "grown tgt layers": grown_man(lambda d: d["target"].update(layers=10)),
+    "grown tgt spec": grown_man(lambda d: d["target"].update(spec_sha256="4" * 64)),
+    "grown src spec": grown_man(lambda d: d["source"].update(spec_sha256="4" * 64)),
+    "grown tool": grown_man(lambda d: d.update(tool="scripts/other.py")),
+    "grown written sha": grown_man(lambda d: d["written_raw"].update(sha256="5" * 64)),
+    "grown avg written sha": grown_man(lambda d: d["written_average"].update(sha256="5" * 64)),
+    "seal tool pin": seal_field("tool_pin", "0" * 40), "seal tool dirty": seal_field("tool_clean", False),
+    "seal grown sha": seal_field("grown_model_sha256", "6" * 64),
+    "resume rule": resume_rule_edit, "resume seal": resume_seal_edit, "resume rc": resume_rc_edit,
+    "first ok": fresh_start(), "first beyond": fresh_start(mkdir("run_VE/loop/gen_0188/collect")),
+    "first partial": fresh_start(mkdir("run_VGR.partial")), "first rc": fresh_start(first_rc_edit),
+    "first vgr": fresh_start(mkdir("run_VGR/loop")),
+    "mid 0 0": trunc(0, 0), "mid 1 0": trunc(1, 0), "mid 1 1": trunc(1, 1), "mid 10 8": trunc(10, 8), "mid 10 9": trunc(10, 9),
+    "mid 36 30": trunc(36, 30), "mid 36 31": trunc(36, 31), "mid 35 31": trunc(35, 31), "mid 36 31 k": trunc(36, 31, True),
+    "mid 36 32": trunc(36, 32), "mid 36 32 k": trunc(36, 32, True),
+    # second round (survivors of round 1): G1 / G2 clauses, the K seal and the K re-check's overshoot clause
+    "validg g0 sha": lambda b: wjson(b / "run_VGR/loop/gen_0000/manifest.json", lambda d: d["outputs"]["model"].update(sha256="7" * 64)),
+    "validg carried": lambda b: wjson(b / "run_VGR/loop/gen_0001/train/manifest.json",
+                                      lambda d: d["summary"]["weight_average"].update(initialised_from="carried_state")),
+    "validg warmup 100": lambda b: wjson(b / "run_VGR/loop/gen_0002/train/manifest.json",
+                                         lambda d: d["config"]["settings"].update(warmup_steps=100)),
+    "kseal again": lambda b: None,
+    "kover two": lambda b: [subprocess.run(["cp", "-al", str(b / "run_VGR/loop/gen_0031"), str(b / "run_VGR/loop" / f"gen_{g:04d}")], check=True)
+                            for g in (32, 33)],
+}
+FRESH_BY_NAME = {"validg g0 sha": ["valid", "G", "1"], "validg carried": ["valid", "G", "1"], "validg warmup 100": ["valid", "G", "2"],
+                 "kseal again": ["seal-k", "31"], "kover two": ["k-check"]}
+FRESH_CMDS = {"s0": ["stage0-seal"], "play": ["play-check"], "grown": ["grown-verify"], "seal": ["grown-verify"],
+              "resume": ["start"], "first": ["start"], "mid": ["next"]}
+
+
+def fresh_cmds(name: str) -> list[list[str]]:
+    if name in FRESH_BY_NAME:
+        return [FRESH_BY_NAME[name]]
+    c = FRESH_CMDS[name.split()[0]]
+    if name.startswith("mid"):
+        return [["next"], ["k-check"], ["need-gib"]]
+    if name.startswith("s0"):
+        return [c, ["play-check"]] if name.startswith("s0 play") else [c]
+    return [c]
+
+
+# ---- PYI probes: the (mutated) rule imported and one function called on a copy. Used where a clause cannot be reached
+# through the CLI on a stub bank: VFE2's words HELPS / NOT RESOLVED (VFE2's re-derivation pins rule.json to its own
+# outcome banks, which hold HARM and ADOPT only), checks that VFE2's re-derivation runs first (rederive=False), exact
+# float ties, and a line's false-resign stop where no stub bank has one with K >= 4.
+def vfe2_word(w: str):
+    return lambda b: wjson(b / "run_VFE2next/rule.json", lambda d: d["arms"]["F"].update(word=w))
+
+
+def vfe2_mline(b: Path) -> None:
+    wjson(b / "run_VFE2next/start.json", lambda d: d.update(M="VX"))
+    wjson(b / "run_VFE2next/rule.json", lambda d: d.update(main_line_next="VX151"))
+    subprocess.run(["cp", "-al", str(b / "run_VE"), str(b / "run_VX")], check=True)
+
+
+PYI_HEAD = ("import sys, json, functools, tempfile\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
+            "import va_vgr_rule as r\nrun, bank = Path(sys.argv[2]), Path(sys.argv[3])\n")
+DEC = "d, m = r.vfe2_decision(bank, rederive=False)\nprint(d, m)\n"
+NORED = "r.vfe2_decision = functools.partial(r.vfe2_decision, rederive=False)\n"
+PYI = {  # name: (base bank or None (the bank read in place), edit of the copy or None, body)
+    "vfe2 HELPS": ("happy_f_ve", vfe2_word("HELPS"), DEC),
+    "vfe2 NOT RESOLVED": ("happy_ve", vfe2_word("NOT RESOLVED"), DEC),
+    "vfe2 start unsealed": ("happy_ve", lambda b: wjson(b / "run_VE/loop/gen_0151/train/manifest.json", lambda d: d["outputs"].pop("model_avg")), DEC),
+    "vfe2 M VX": ("happy_ve", vfe2_mline, DEC),
+    "first rc, VFE2 not re-derived": ("happy_ve", fresh_start(first_rc_edit), NORED + "print(r.start(run, bank))\n"),
+    "first start F shape": ("happy_f_ve", fresh_start(), "print(r.start(run, bank))\nsj = json.loads((run / 'start.json').read_text())\nsj.pop('started_unix')\nprint(sj)\n"),
+    "M stopped": ("happy_ve", None, "r.resign_stopped = lambda run, bank, line: (line == 'M', 'stub')\nprint(r.schedule(run, bank)[0])\n"),
+    "G stopped, K 31": ("happy_ve", None, "r.resign_stopped = lambda run, bank, line: (line == 'G', 'stub')\nprint(r.read_lines(run, bank))\n"),
+    "K tie": (None, None, "run = Path(tempfile.mkdtemp(dir=sys.argv[1]))\n(run / 'k.json').write_text(json.dumps({'K': 2, 'target_M_cum_min': 5.0}))\n"
+              "r.line_costs = lambda run, bank, line: {'M': [5.0], 'G': [2.0, 2.0, 2.0]}[line]\nprint(r.k_rederive(run, bank))\n"),
+    "pilot tie": ("happy_ve", None, "L = r.LADDER_ORDER\nr.start_rungs = lambda b: {s: L[2] for s in r.SIMS}\n"
+                  "sc = {L[2]: 0.6, L[3]: 0.4}\nr.pilot_scores = lambda run, bank, rung, s: sc.get(rung)\n"
+                  "print(r.pilot_walk(run, bank, r.SIMS[0]))\n"),
+}
+
+
+# ---- probes -----------------------------------------------------------------------------------------------------------
+BOUNDS = [(3, 37, 2, 36), (-5, 29, 1, 35), (-0.5, 33, -0.5, 34), (-12, 22, -10, 24), (-12, 24, -17, 18), (-14, 20, -17, 18),
+          (-20, 14, 3, 37), (-30, 4, -12, 22), (-40, -6, -5, 29), (5, 39, -20, 14), (20, 54, -36, -2), (-15, 19.99, -15, 19.99),
+          (-17, 27, -17, 27), (-30, -0.01, 5, 15), (-30, 0, 5, 15)]
+PROBES: list[list[str]] = [["words", *map(str, b)] for b in BOUNDS] + [["cost"]]
+PROBES += [["walk", *w] for w in (("[0,9]", "[9]", "20"), ("[0,9,18]", "[9,9]", "20"), ("[0,9,18,27]", "[9,9,9]", "20"),
+                                   ("[0,10,20]", "[10,10]", "15"), ("[0]", "[]", "5"), ("[0,10,20]", "[10,10]", "14.9"),
+                                   ("[" + ",".join(str(i) for i in range(41)) + "]", "[" + ",".join(["1"] * 40) + "]", "100"),
+                                   ("[" + ",".join(str(i) for i in range(40)) + "]", "[" + ",".join(["1"] * 39) + "]", "100"))]
+for n in ("happy_ve", "happy_vh", "happy_f_ve", "happy_f_vh", "g_unread", "band", "g_falsestop"):
+    PROBES += [["rule-dry", *bank(n)], ["k-check", *bank(n)], ["next", *bank(n)], ["rung-select", *bank(n)],
+               ["resign-stop", "G", *bank(n)], ["resign-stop", "M", *bank(n)], ["plan", *bank(n)], ["reads", *bank(n)],
+               ["grown-verify", *bank(n)], ["play-check", *bank(n)], ["stage0-seal", *bank(n)], ["start", *bank(n)]]
+PROBES += [["report", *bank(n)] for n in ("happy_ve", "happy_vh", "happy_f_ve")]
+PROBES += [["need-gib", *bank("happy_ve")], ["need-gib", *bank("disk_start")], ["revalidate", *bank("lastgen_invalid")],
+           ["rule-dry", *bank("lastgen_invalid")]]
+FAULTS = ("M:152:noresign M:152:pin M:153:rawinit M:153:playraw M:154:settingsleak M:154:collectleak M:155:runconfig M:155:games "
+          "M:156:fullprob M:156:window M:157:rows M:157:lr M:158:warmup M:158:nocarry M:159:resignwrongcount M:159:arch M:160:numel "
+          "G:1:rawinit G:1:playavg G:1:startstep G:1:optstep G:1:nozclip G:1:carry1 G:1:window G:1:arch G:1:runconfig G:1:pin "
+          "G:2:nocarry G:2:playraw G:2:rawinit G:2:settingsleak G:2:collectleak G:3:lr G:3:games G:4:share G:4:noresign "
+          "G:4:fullprob G:5:resignwrongcount G:6:numel").split()
+for f in FAULTS:
+    ln, g, _ = f.split(":")
+    PROBES.append(["valid", ln, g, *bank("v_" + f.replace(":", "_"))])
+PROBES += [["valid", "G", "2", *bank("v_VH_G_lr")], ["valid", "G", "2", *bank("v_F_G_fullprob")], ["resign-stop", "M", *bank("v_M_153_falseresign")]]
+for o in ("out_ve151", "out_vh151", "out_f_ve", "out_f_vh"):
+    PROBES.append(["vfe2-decision", str(S / "vfe2run" / "dry" / o)])
+for n in ("vfe2_unfinished", "vfe2_stopped", "vfe2_norule", "vfe2_edited", "vfe2_words", "vfe2_nok", "vfe2_cell", "vfe2_gen", "f_overshoot"):
+    PROBES.append(["vfe2-decision", str(D / n)])
+for n in ("pin_rule", "pin_seal", "pin_runconfig", "f_overshoot", "m_beyond", "g_exists", "g_partial", "m_runconfig"):
+    if (D / n / "run_VGRnext" / "start.json").is_file():
+        PROBES.append(["start", *bank(n)])
+for n in ("happy_ve", "happy_f_ve"):
+    for net in ("VE151", "VE187", "G1", "G31", "G40", "VE150", "VE188", "G0", "G41", "F142", "F178", "F141", "F179", "VH160",
+                "VE0152", "G01", "ve160", "VA79"):
+        PROBES.append(["net", net, *bank(n)])
+for name in FRESH:
+    for c in fresh_cmds(name):
+        PROBES.append(["FRESH", name, *c])
+for name in PYI:
+    PROBES.append(["PYI", name])
+
+
+def one(rule_dir: Path, probe: list[str]) -> tuple[int, str, float]:
+    t0 = time.time()
+    tmp = None
+    if probe[0] == "FRESH":
+        tmp = Path(tempfile.mkdtemp(dir=S / "mut", prefix="fresh_"))
+        b = tmp / "bank"
+        subprocess.run(["cp", "-al", str(HV), str(b)], check=True)
+        for f in ("arms.log", "driver.out"):
+            if (b / f).exists():
+                data = (b / f).read_bytes()
+                (b / f).unlink()
+                (b / f).write_bytes(data)
+        FRESH[probe[1]](b)
+        argv = [*probe[2:], str(b / "run_VGRnext"), str(b)]
+    elif probe[0] == "PYI":
+        base, edit, body = PYI[probe[1]]
+        b = D / (base or "happy_ve")
+        if edit is not None:
+            tmp = Path(tempfile.mkdtemp(dir=S / "mut", prefix="fresh_"))
+            b = tmp / "bank"
+            subprocess.run(["cp", "-al", str(D / base), str(b)], check=True)
+            edit(b)
+        p = subprocess.run([PY, "-I", "-c", PYI_HEAD + body, str(rule_dir), str(b / "run_VGRnext"), str(b)],
+                           capture_output=True, text=True, cwd="/tmp", timeout=900)
+        if tmp is not None:
+            shutil.rmtree(tmp)
+        out = (p.stdout + p.stderr).replace(str(tmp) if tmp else "\0", "<FRESH>").replace(str(rule_dir), "<RULE>")
+        out = re.sub(r"/tmp[^ '\"]*/tmp[a-z0-9_]+", "<TMP>", out)
+        return p.returncode, out, time.time() - t0
+    else:
+        argv = probe
+    p = subprocess.run([PY, "-I", str(rule_dir / "va_vgr_rule.py"), *argv], capture_output=True, text=True, cwd="/tmp", timeout=900)
+    if tmp is not None:
+        shutil.rmtree(tmp)
+    out = (p.stdout + p.stderr).replace(str(tmp) if tmp else "\0", "<FRESH>")
+    out = re.sub(r"started_unix\": [0-9.]+", "started_unix", out)
+    return p.returncode, out, time.time() - t0
+
+
+MUTANTS = {
+    # VFE2's decision and the start
+    "vfe2: finished line not required": ('    if not fin:\n        return None, "VFE2 has not finished', '    if False:\n        return None, "VFE2 has not finished'),
+    "vfe2: HELPS not adopted": ('    adopted = fw in ("HELPS", "ADOPT")', '    adopted = fw in ("ADOPT",)'),
+    "vfe2: ADOPT not adopted": ('    adopted = fw in ("HELPS", "ADOPT")', '    adopted = fw in ("HELPS",)'),
+    "vfe2: NOT RESOLVED adopted": ('    adopted = fw in ("HELPS", "ADOPT")', '    adopted = fw in ("HELPS", "ADOPT", "NOT RESOLVED")'),
+    "vfe2: K_F not checked": ('    if adopted and not (isinstance(k, int) and vfe2.F_MIN_READ <= k <= vfe2.F_CAP - VFE2_BASE):', '    if False:'),
+    "vfe2: F's net one generation late": ('    want = f"F{VFE2_BASE + k}" if adopted', '    want = f"F{VFE2_BASE + k + 1}" if adopted'),
+    "vfe2: main_line_next not compared": ('    if nxt != want:\n        return None, f"VFE2\'s main_line_next', '    if False:\n        return None, f"VFE2\'s main_line_next'),
+    "vfe2: start net not required sealed": ('    if not sealed(bank, rd, base):\n        return None, f"{nxt} is not sealed', '    if False:\n        return None, f"{nxt} is not sealed'),
+    "vfe2: not re-derived": ("    if rederive:\n        try:", "    if False:\n        try:"),
+    "vfe2: re-derivation not compared": ('        if json.loads(json.dumps(again, default=str)) != js:', '        if False:'),
+    "vfe2: M not checked": ('    if m not in LR:\n        return None', '    if False:\n        return None'),
+    "start: resume does not compare the VFE2 rule sha": ('"VFE2_rule_sha256": sha_bytes(bank / VFE2_OUT / "rule.json") if (bank / VFE2_OUT / "rule.json").is_file() else None,',
+                                                         '"VFE2_rule_sha256": old.get("VFE2_rule_sha256"),'),
+    "start: resume does not compare the start seal": ('               "start_model_sha256": (t.get("outputs") or {}).get("model", {}).get("sha256"),\n               "start_model_avg',
+                                                      '               "start_model_sha256": old.get("start_model_sha256"),\n               "start_model_avg'),
+    "start: resume does not compare run_config": ('        if [x.get("diff") for x in rc.get("changes", [])] != want_changes(old):\n            bad.append',
+                                                  '        if False:\n            bad.append'),
+    "start: nothing-beyond not checked": ('    if beyond:\n        return 1, (f"{rd} already holds', '    if False:\n        return 1, (f"{rd} already holds'),
+    "start: run_VGR.partial allowed": ('    for d in (G_RUN, G_RUN + ".partial"):', '    for d in (G_RUN,):'),
+    "start: first-start run_config not checked": ('    if [x.get("diff") for x in rc.get("changes", [])] != want_changes(si):\n        return 1',
+                                                  '    if False:\n        return 1'),
+    "start: F shape never set": ('    si = {**dec, "shape": "F" if dec["line"] == "F" else "M",', '    si = {**dec, "shape": "M",'),
+    "want_changes: F's change not added": ('    return vfe2.START_CHANGES[si["recipe"]] + ([vfe2.F_CHANGE] if si["line"] == "F" else [])',
+                                           '    return vfe2.START_CHANGES[si["recipe"]]'),
+    # disk
+    "disk: G per generation 0.58": ('GIB = {"M": 0.58, "F": 0.60, "G": 0.76,', 'GIB = {"M": 0.58, "F": 0.60, "G": 0.58,'),
+    "disk: G 30 generations": ("G_DISK_GENS = 32", "G_DISK_GENS = 30"),
+    "disk: grown not charged": ('    rem += GIB["grown"] if not (bank / G_RUN / "grown").exists() else 0.0', '    rem += 0.0'),
+    "disk: stage 0 not charged": ('    rem += GIB["stage0"] if not (run / "stage0.json").is_file() else 0.0', '    rem += 0.0'),
+    # the guard
+    "guard: G0 allowed": ('(ln == "G" and G_FIRST <= g <= G_CAP)', '(ln == "G" and 0 <= g <= G_CAP)'),
+    "guard: G41 allowed": ('(ln == "G" and G_FIRST <= g <= G_CAP)', '(ln == "G" and G_FIRST <= g <= G_CAP + 1)'),
+    "guard: M beyond 36 allowed": ('(ln == si["line"] and int(si["base"]) <= g <= m_last(si))', '(ln == si["line"] and int(si["base"]) <= g <= m_last(si) + 1)'),
+    "guard: leading zeros allowed": ('    ok = mm is not None and mm.group(2) == str(int(mm.group(2)))', '    ok = mm is not None'),
+    "guard: any M-line name": ('(ln == si["line"] and int(si["base"])', '(ln != "G" and int(si["base"])'),
+    "start net's cells not reused from VFE2": ('    return [bank / VFE2_OUT / "cells", run / "cells"] if net == si["net"] else [run / "cells"]', '    return [run / "cells"]'),
+    # the grown net
+    "grown: tool pin dropped": ('tool_sha == TOOL_PIN and tool_clean is True,', 'tool_clean is True,'),
+    "grown: tool clean dropped": ('tool_sha == TOOL_PIN and tool_clean is True,', 'tool_sha == TOOL_PIN,'),
+    "grown: tool name dropped": ('m.get("tool") == "scripts/grow_checkpoint.py",', 'True,'),
+    "grown: source shas dropped": ('src.get("checkpoint_sha256") == si["start_model_sha256"] and src.get("average_sha256") == si["start_model_avg_sha256"]\n            and',
+                                   'True\n            and'),
+    "grown: source params dropped": ('and src.get("unique_params") == PARAMS["s256x8"] and src.get("layers") == 8,', 'and src.get("layers") == 8,'),
+    "grown: source layers dropped": ('and src.get("unique_params") == PARAMS["s256x8"] and src.get("layers") == 8,', 'and src.get("unique_params") == PARAMS["s256x8"],'),
+    "grown: source spec dropped": ('            and src.get("spec_sha256") == sha_file(bank / "models" / f"{ARCH[\'M\']}.json")\n', ''),
+    "grown: target spec dropped": ('tgt.get("spec_sha256") == sha_file(bank / "models" / f"{ARCH[\'G\']}.json") and tgt.get("unique_params")', 'tgt.get("unique_params")'),
+    "grown: target params dropped": ('and tgt.get("unique_params") == PARAMS["s256x12"]\n', '\n'),
+    "grown: insert_after dropped": ('and pl.get("insert_after") == INSERT_AFTER and m.get("seed") == GROW_SEED,', 'and m.get("seed") == GROW_SEED,'),
+    "grown: seed dropped": ('and pl.get("insert_after") == INSERT_AFTER and m.get("seed") == GROW_SEED,', 'and pl.get("insert_after") == INSERT_AFTER,'),
+    "grown: target layers dropped": ('            and tgt.get("layers") == 12 and pl.get', '            and pl.get'),
+    "grown: file shas vs read-back dropped": ('== tgt.get("checkpoint_sha256") == (m.get("written_raw") or {}).get("sha256")', '== tgt.get("checkpoint_sha256")'),
+    "grown: gates dropped": ('            gates_ok(m.get("written_raw")) and gates_ok(m.get("written_average")),', '            True,'),
+    "grown: average gates dropped": ('            gates_ok(m.get("written_raw")) and gates_ok(m.get("written_average")),', '            gates_ok(m.get("written_raw")),'),
+    "grown: fp32 tolerance 1e-3": ('tol = {"fp32": 5e-4,', 'tol = {"fp32": 1e-3,'),
+    "grown: fp64 tolerance 1e-8": ('"fp64": 1e-9,', '"fp64": 1e-8,'),
+    "grown: rtol 1e-5": ('"rtol": 1e-6}', '"rtol": 1e-5}'),
+    "grown: step max only": ('and ow.get("state_step_max") == step and ow.get("state_step_min") == step', 'and ow.get("state_step_max") == step'),
+    "grown: source step dropped": ('step is not None and src.get("trainer_step") == step and ow', 'step is not None and ow'),
+    "grown: zclip restored dropped": ('            and ow.get("zclip_state_restored") is True and m.get("zclip_carried") is True', '            and m.get("zclip_carried") is True'),
+    "grown: dropped keys not checked": ('            and (m.get("dropped_source_keys") or {}).get("dropped") == [],', ','),
+    "grown-verify: seal not compared": ('    diff = sorted(k for k in info if info[k] != seal.get(k))', '    diff = []'),
+    # the play check
+    "play: stop at 0.30": ("PLAY_GAMES, PLAY_SIMS, PLAY_STOP = 400, 100, 0.375", "PLAY_GAMES, PLAY_SIMS, PLAY_STOP = 400, 100, 0.30"),
+    "play: stop at <= ": ("if sc < PLAY_STOP else (0, line", "if sc <= PLAY_STOP else (0, line"),
+    "play: shas not checked": ('r.get("candidate_sha256") == gs.get("grown_model_sha256") and r.get("reference_sha256") == si["start_model_sha256"],', 'True,'),
+    "play: reference not checked": ('and r.get("reference_sha256") == si["start_model_sha256"],', ','),
+    "play: games / sims not checked": ('            == (PLAY_GAMES, PLAY_GAMES // 2, PLAY_SIMS, PLAY_SIMS, False),', '            == (r.get("games"), r.get("pairs"), r.get("sims_candidate"), r.get("sims_reference"), r.get("truncated")),'),
+    "play: pin not checked": ('f"played at the loop pin {LOOP_PIN[:9]}": r.get("git_sha") == LOOP_PIN,', 'f"played at the loop pin {LOOP_PIN[:9]}": True,'),
+    "play: invalid record read as ok": ('    if bad:\n        return 12, "play check: the sealed', '    if False:\n        return 12, "play check: the sealed'),
+    # stage 0
+    "s0: M floor 23000": ('RATE_FLOOR = {"M": 24000.0, "G": 16000.0}', 'RATE_FLOOR = {"M": 23000.0, "G": 16000.0}'),
+    "s0: G floor 15000": ('RATE_FLOOR = {"M": 24000.0, "G": 16000.0}', 'RATE_FLOOR = {"M": 24000.0, "G": 15000.0}'),
+    "s0: G floor = M's": ('RATE_FLOOR = {"M": 24000.0, "G": 16000.0}', 'RATE_FLOOR = {"M": 24000.0, "G": 24000.0}'),
+    "s0: rho band to 1.05": ("RHO_BAND = (0.40, 1.00)", "RHO_BAND = (0.40, 1.05)"),
+    "s0: rho band from 0.30": ("RHO_BAND = (0.40, 1.00)", "RHO_BAND = (0.30, 1.00)"),
+    "s0: u band to 1.15": ("U_BAND = (0.45, 1.10)", "U_BAND = (0.45, 1.15)"),
+    "s0: u band from 0.40": ("U_BAND = (0.45, 1.10)", "U_BAND = (0.40, 1.10)"),
+    "s0: memory ceiling 30500": ("MEM_CEIL_MIB = 26500", "MEM_CEIL_MIB = 30500"),
+    "s0: memory = G_train only": ('    mem = max(out["mem_mib"]["G_collect"], out["mem_mib"]["G_train"])', '    mem = out["mem_mib"]["G_train"]'),
+    "s0: rate without 37 sims a ply": ('out["rates"][net] = st["games"] * st["mean_plies_after_book"] * SIMS_PER_PLY / st["active_seconds"]',
+                                       'out["rates"][net] = st["games"] * st["mean_plies_after_book"] * 36 / st["active_seconds"]'),
+    "s0: R_G not scaled by rho": ('R={"M": R_BASE, "G": R_BASE * rho}', 'R={"M": R_BASE, "G": R_BASE}'),
+    "s0: m_G = m_M x u": ('s_per_update={"M": M_S_PER_UPDATE, "G": M_S_PER_UPDATE / u}', 's_per_update={"M": M_S_PER_UPDATE, "G": M_S_PER_UPDATE * u}'),
+    "s0: M played the raw net accepted": ('        want_sha = si["start_model_avg_sha256"] if net == "M" else gs.get("grown_model_sha256")',
+                                          '        want_sha = (cm.get("inputs") or {}).get("checkpoint", {}).get("sha256")'),
+    "s0: collect checks ignored": ('    v = ("REPLAY SETTINGS INVALID" if out.get("replay_settings_bad") else "BENCH COLLECT INVALID" if out.get("collect_bad")',
+                                   '    v = ("REPLAY SETTINGS INVALID" if out.get("replay_settings_bad") else "BENCH COLLECT INVALID" if False'),
+    "s0: replay checks ignored": ('    v = ("REPLAY SETTINGS INVALID" if out.get("replay_settings_bad") else', '    v = ("REPLAY SETTINGS INVALID" if False else'),
+    "s0: replay arch = M's for G": ('vl2.replay_settings_checks(rm, bank, ARCH[net],', 'vl2.replay_settings_checks(rm, bank, ARCH["M"],'),
+    "s0: games count not checked": ('or st.get("games") != BENCH_GAMES:', ':'),
+    "s0: out of band = stop (13), not retry": ('    if out["verdict"] in ("M RATE BELOW FLOOR", "G RATE BELOW FLOOR", "RATIO OUT OF BAND"):\n        return 2, line',
+                                              '    if out["verdict"] in ():\n        return 2, line'),
+    "s0: sealed not compared": ("        return (0, line + \" (agrees with the sealed stage0.json)\") if json.loads(p.read_text()) == js \\",
+                                "        return (0, line + \" (agrees with the sealed stage0.json)\") if True \\"),
+    "s0: play score not a stop": ('         else "PLAY CHECK FAILED" if float(r["score"]) < PLAY_STOP\n', '\n'),
+    # validity
+    "window: G1 reads [0, 1]": ('    return [g] if line == "G" and g == G_FIRST else [g - 1, g]', '    return [g - 1, g]'),
+    "valid: averaged_numel dropped": ('            wa.get("averaged_numel") == PARAMS[ARCH[line]],', '            True,'),
+    "valid: G arch = M's": ('ARCH = {"M": "s256x8", "G": "s256x12"}', 'ARCH = {"M": "s256x8", "G": "s256x8"}'),
+    "valid: G1 init sha dropped": ('            gsha is not None and t["inputs"].get("init_checkpoint", {}).get("sha256") == gsha\n', '            True\n'),
+    "valid: G1 gen_0000 dropped": ('                and (g0.get("outputs") or {}).get("model", {}).get("sha256") == gsha and "prev_trainer_checkpoint"', '                and "prev_trainer_checkpoint"'),
+    "valid: G1 optimizer step dropped": ('                oi.get("state_step_max") == gs.get("source_optimizer_step") and oi.get("zclip_state_restored") is True,',
+                                         '                oi.get("zclip_state_restored") is True,'),
+    "valid: G1 zclip dropped": ('                oi.get("state_step_max") == gs.get("source_optimizer_step") and oi.get("zclip_state_restored") is True,',
+                                '                oi.get("state_step_max") == gs.get("source_optimizer_step"),'),
+    "valid: G1 collect sha dropped": ('"G1\'s collect played the grown RAW model.pt (the documented hand-off)": c["inputs"]["checkpoint"]["sha256"] == gsha,',
+                                      '"G1\'s collect played the grown RAW model.pt (the documented hand-off)": True,'),
+    "valid: G1 start step dropped": ('s.get("warmup_steps") == 0 and sm.get("start_step") == 0,', 's.get("warmup_steps") == 0,'),
+    "valid: G1 zero-start dropped": ('"G1: the average starts at zero (bias-corrected), no carried input": wa.get("initialised_from") == "zero_bias_corrected"',
+                                     '"G1: the average starts at zero (bias-corrected), no carried input": True'),
+    "valid: G1 treated as G2": ("    if g1:\n        # the documented hand-off", "    if False:\n        # the documented hand-off"),
+    "valid: G run_config may change": ('    want = want_changes(si) if line == "M" else []', '    want = want_changes(si) if line == "M" else [x["diff"] for x in rc["changes"]]'),
+    "valid: G_TRAIN_DIFF ignored": ('        twant = G_TRAIN_DIFF if line == "G" else []', '        twant = tdiff'),
+    "valid: G (0, checkpoint) not checked": ('tdiff == twant and (line == "M" or (s.get("warmup_steps"), s.get("init_optimizer_state")) == (0, "checkpoint"))', 'tdiff == twant'),
+    "valid: G lr = VE's always": ('    lr = LR[si["recipe"]]', '    lr = 1e-3'),
+    "valid: carry dropped": ('wa.get("initialised_from") == "carried_state" and pst is not None', 'pst is not None or True'),
+    "valid: collect played raw allowed": ('                and c["inputs"]["checkpoint"]["sha256"] == prev["outputs"]["model_avg"]["sha256"],   # type: ignore[index]',
+                                          '                ,'),
+    "valid: F shape ignored": ('    full_prob, games, band = SHAPE[si["shape"]]', '    full_prob, games, band = SHAPE["M"]'),
+    "valid: resign checks dropped": ("    ck.update(rck)\n", ""),
+    # schedule and K
+    "schedule ties G before M": ('    ln = min(pick, key=lambda x: (lines[x]["cum"], ("M", "G").index(x)))', '    ln = min(pick, key=lambda x: (lines[x]["cum"], ("G", "M").index(x)))'),
+    "schedule picks the MOST cost": ('    ln = min(pick, key=lambda x: (lines[x]["cum"], ("M", "G").index(x)))', '    ln = max(pick, key=lambda x: (lines[x]["cum"], ("M", "G").index(x)))'),
+    "M 35 generations": ("M_N, G_FIRST, G_CAP, G_MIN_READ = 36, 1, 40, 4", "M_N, G_FIRST, G_CAP, G_MIN_READ = 35, 1, 40, 4"),
+    "G cap 39": ("M_N, G_FIRST, G_CAP, G_MIN_READ = 36, 1, 40, 4", "M_N, G_FIRST, G_CAP, G_MIN_READ = 36, 1, 39, 4"),
+    "G read with K >= 3": ("M_N, G_FIRST, G_CAP, G_MIN_READ = 36, 1, 40, 4", "M_N, G_FIRST, G_CAP, G_MIN_READ = 36, 1, 40, 3"),
+    "walk: ties to the later": ("        if abs(cum[j] - target) < abs(cum[best] - target):\n            best = j\n    return best\n\n\ndef schedule",
+                                "        if abs(cum[j] - target) <= abs(cum[best] - target):\n            best = j\n    return best\n\n\ndef schedule"),
+    "walk: train while below T": ("    elif n == 0 or abs(cum[n] + costs[-1] - target) < abs(cum[n] - target):", "    elif n == 0 or cum[n] < target:"),
+    "walk: cap one short": ("    if n >= G_CAP - G_FIRST + 1:\n        pass", "    if n >= G_CAP - G_FIRST:\n        pass"),
+    "MSTOP dropped": ('    if lines["M"]["stopped"]:\n        return "MSTOP", info', '    if False:\n        return "MSTOP", info'),
+    "a stopped G keeps training": ('    g_open = kj is None and not lines["G"]["stopped"]', '    g_open = kj is None'),
+    "G trains on after K is sealed": ('    g_open = kj is None and not lines["G"]["stopped"]', '    g_open = not lines["G"]["stopped"]'),
+    "k-check: ties to the later": ("        if abs(cum[j] - target) < abs(cum[best] - target):\n            best = j\n    ok =",
+                                   "        if abs(cum[j] - target) <= abs(cum[best] - target):\n            best = j\n    ok ="),
+    "k-check without len <= K + 1": ('    ok = best == kj["K"] and abs(target - kj["target_M_cum_min"]) < 1e-9 and len(fc) <= kj["K"] + 1',
+                                     '    ok = best == kj["K"] and abs(target - kj["target_M_cum_min"]) < 1e-9'),
+    "k.json last G generation off by one": ('"last_G_generation": G_FIRST - 1 + k,', '"last_G_generation": G_FIRST + k,'),
+    "G's cost at M's rates": ('        c = gen_cost(bank, rd, g, b["R"][line], b["s_per_update"][line])', '        c = gen_cost(bank, rd, g, b["R"]["M"], b["s_per_update"]["M"])'),
+    "cost: updates not charged": ('    return sims / R / 60.0 + FIXED_MIN + t["summary"]["updates"] * s_per_update / 60.0', '    return sims / R / 60.0 + FIXED_MIN'),
+    "cost: fast plies at 100 sims": ('    sims = FULL_SIMS * st["policy_rows"] + FAST_SIMS * (st["games"]', '    sims = FULL_SIMS * st["policy_rows"] + FULL_SIMS * (st["games"]'),
+    # false resign
+    "false-resign stop at LB > 0.05": ("FALSE_STOP_LB = 0.025", "FALSE_STOP_LB = 0.05"),
+    "false-resign on the UB": ("    stop = n > 0 and lo > FALSE_STOP_LB", "    stop = n > 0 and hi > FALSE_STOP_LB"),
+    "G read although stopped": ('k >= G_MIN_READ and not resign_stopped(run, bank, "G")[0] else None', 'k >= G_MIN_READ else None'),
+    # pilot, reading, words, consequence
+    "pilot: tie to the weaker rung": ("            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))",
+                                      "            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), LADDER_ORDER.index(x)))"),
+    "pilot starts one rung stronger than VFE2's": ("    r = start_rungs(bank)[s]\n    played", "    r = LADDER_ORDER[LADDER_ORDER.index(start_rungs(bank)[s]) + 1]\n    played"),
+    "pilot reads only G": ("    return [n for n in read_lines(run, bank).values() if n]", "    return [n for n in read_lines(run, bank).values() if n and n.startswith('G')]"),
+    "deciding nets one generation early": ('    return f"{name_of(line, si)}{last - 3 + j}"', '    return f"{name_of(line, si)}{last - 4 + j}"'),
+    "base = the first M generation": ('    if line == "BASE":\n        return si["net"]', '    if line == "BASE":\n        return f"{si[\'line\']}{int(si[\'base\']) + 1}"'),
+    "G word = main_word": ("        w = vi.arm_word(d, md)\n", "        w = vi.main_word(d)\n"),
+    "mean of depths unpaired": ('        md = mean_contrast(run, bank, "G", "M", rg) if all(d[s] is not None for s in SIMS) else None',
+                                '        md = vi.mean_of_depths(d) if all(d[s] is not None for s in SIMS) else None'),
+    "band check dropped": ("        ok = p is not None and all(bands.values())", "        ok = p is not None"),
+    "consequence: ADOPT not adopted": ('    if js["arms"]["G"]["word"] in ("HELPS", "ADOPT"):', '    if js["arms"]["G"]["word"] in ("HELPS",):'),
+    "consequence: NOT RESOLVED adopted": ('    if js["arms"]["G"]["word"] in ("HELPS", "ADOPT"):', '    if js["arms"]["G"]["word"] in ("HELPS", "ADOPT", "NOT RESOLVED"):'),
+    "consequence: G one generation early": ('        nxt, cons = f"G{k}", (', '        nxt, cons = f"G{k - 1}", ('),
+    "consequence: M's next net one early": ('        nxt, cons = f"{ml}{mn}", f"the main line', '        nxt, cons = f"{ml}{mn - 1}", f"the main line'),
+    "rule refuses nothing": ("    if bad:\n        raise RuleRefused(", "    if False:\n        raise RuleRefused("),
+    "UNREAD word when not decided": ('        w = "UNREAD" if w.startswith("UNREAD") or w == "NOT DECIDED" else w', '        w = w'),
+}
+
+
+def run_all(rule_dir: Path, order: list[int] | None = None, ref: list | None = None) -> dict[int, tuple[int, str, float]]:
+    order = order if order is not None else list(range(len(PROBES)))
+    got: dict[int, tuple[int, str, float]] = {}
+    with ThreadPoolExecutor(2) as ex:
+        for i in range(0, len(order), 2):
+            ks = order[i:i + 2]
+            for k, res in zip(ks, ex.map(lambda k: one(rule_dir, PROBES[k]), ks)):
+                got[k] = res
+            if ref is not None and any(got[k][:2] != ref[k][:2] for k in ks):
+                break
+    return got
+
+
+def main() -> int:
+    base = S / "mut" / "base"
+    shutil.rmtree(S / "mut", ignore_errors=True)
+    base.mkdir(parents=True)
+    for d in DEPS:
+        shutil.copy(d, base)
+    (base / "va_vgr_rule.py").write_text(SRC)
+    r0 = run_all(base)
+    r1 = run_all(base)
+    ref = [r0[k] for k in range(len(PROBES))]
+    flaky = [PROBES[k] for k in range(len(PROBES)) if r0[k][:2] != r1[k][:2]]
+    if flaky:
+        print("NON-DETERMINISTIC PROBES (the original twice differs):", flaky)
+        return 1
+    order = sorted(range(len(PROBES)), key=lambda k: ref[k][2])
+    print(f"{len(PROBES)} probes (the original run twice: identical); original exit codes: " + " ".join(str(x[0]) for x in ref)
+          + f"; original run {sum(x[2] for x in ref):.0f} s of probe time")
+    for k in range(len(PROBES)):
+        if PROBES[k][0] in ("FRESH", "PYI"):
+            print(f"  fresh probe {' '.join(PROBES[k][1:])}: rc {ref[k][0]} | {ref[k][1].strip().splitlines()[-1][:220] if ref[k][1].strip() else ''}")
+    caught = 0
+    only = os.environ.get("MUTANTS_ONLY")
+    sel = {k: v for k, v in MUTANTS.items() if not only or re.search(only, k)}
+    bad = 0
+    for i, (name, (old, new)) in enumerate(sel.items()):
+        n = SRC.count(old)
+        if n != 1:
+            print(f"BAD MUTANT ({n} matches): {name}")
+            bad += 1
+            continue
+        md = S / "mut" / f"m{i:03d}"
+        shutil.copytree(base, md)
+        (md / "va_vgr_rule.py").write_text(SRC.replace(old, new))
+        got = run_all(md, order, ref)
+        diff = [PROBES[k] for k in order if k in got and got[k][:2] != ref[k][:2]]
+        caught += bool(diff)
+        print(("CAUGHT  " if diff else "SURVIVED") + f" {name}" + (f"  (first differing probe: {' '.join(x if '/' not in x else x.split('/')[-1] for x in diff[0][:4])})" if diff else ""), flush=True)
+        shutil.rmtree(md)
+    print(f"{caught} / {len(sel) - bad} mutants caught" + (f"; {bad} BAD" if bad else "") + (f" (MUTANTS_ONLY={only!r}, of {len(MUTANTS)})" if only else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

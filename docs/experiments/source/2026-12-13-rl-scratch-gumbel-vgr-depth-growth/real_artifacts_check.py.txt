@@ -1,0 +1,281 @@
+"""VGR: every rule check that reads an artefact, run against REAL artefacts of the same kind (CPU only, stdlib only; the
+bank is read-only: the needed manifests / stats / games / timelines / run_config are copied to VIEW first, nothing is run
+from the bank). Usage: real_artifacts_check.py BANK RULEDIR VIEW REAL
+  RULEDIR holds va_vgr_rule.py and copies of the bank's va_vfe2_rule.py / va_vl2_rule.py / va_vi_rule.py /
+  va_next_rule.py / deq_rule.py / ladder2_rule.py / anchor_rule.py. VIEW: an empty scratch dir. REAL: the author's
+  scratch holding real/ (the VE96 / VH96 records copied from the bank and real/grown_VE96 / grown_VH96, the shipped
+  tool at b89d4007 on the real nets) and the real CPU hand-offs (handoff/G_ve, G_vh: the loop at its pin 4acb64300,
+  `--init-checkpoint <grown> --init-optimizer-state checkpoint --warmup-steps 0`, production flags at toy scale).
+Where a check needs this run's constants pointed at another real run (VL2's stage 0 measured s384x10, not s256x12), the
+change is stated on the line. Prints one line per check: PROVEN / FAILED (and INFO lines)."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import shutil
+import sys
+from pathlib import Path
+
+BANK, RULEDIR, VIEW, REAL = (Path(a) for a in sys.argv[1:5])
+sys.path.insert(0, str(RULEDIR.resolve()))
+import va_vgr_rule as r  # noqa: E402
+
+nfail = 0
+TOY = {"batch_size", "device", "snapshot_updates", "use_amp"}   # the hand-off's toy-scale train flags
+# the clauses a toy-scale generation fails by construction (4 games, 8 sims, batch 16, snapshot 1, toy resign flags)
+TOY_CLAUSES = ("collect settings sims", "SearchConfig simulations", "the collect played", "every stored row", "realised full-ply share",
+               "settings: exact-once", "realised: scheduled_exact_once", "collect settings: every resign key", "stats.json resign record",
+               "games.jsonl resigned", "resign took effect", "played-out share", "train settings differ")
+
+
+def say(ok: bool, what: str) -> None:
+    global nfail
+    nfail += 0 if ok else 1
+    print(("PROVEN  " if ok else "FAILED  ") + what)
+
+
+def cp(src: Path, dst: Path) -> bool:
+    if not src.is_file():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    return True
+
+
+def copy_gen(src_loop: Path, dst_loop: Path, g: int) -> bool:
+    s = src_loop / f"gen_{g:04d}"
+    if not (s / "train" / "manifest.json").is_file():
+        return False
+    for rel in ("collect/manifest.json", "collect/stats.json", "collect/games.jsonl", "train/manifest.json"):
+        cp(s / rel, dst_loop / f"gen_{g:04d}" / rel)
+    return True
+
+
+def sj(p: Path, d: dict) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(d, indent=1))
+
+
+def start_json(view: Path, line: str, run: str, base: int, model: str, avg: str) -> Path:
+    run_dir = view / "run_VGRnext"
+    sj(run_dir / "start.json", {"line": line, "recipe": line, "run": run, "base": base, "net": f"{line}{base}", "shape": "M",
+                                "start_model_sha256": model, "start_model_avg_sha256": avg})
+    return run_dir
+
+
+def models(view: Path) -> None:
+    for f in ("s256x8.json", "s384x10.json"):
+        cp(BANK / "models" / f, view / "models" / f)
+    cp(RULEDIR / "s256x12.json", view / "models" / "s256x12.json")
+
+
+def main() -> int:
+    # ---- 1. M's validity on the live main line's real generations (VL2's M, 80+), every clause --------------------------
+    v1 = VIEW / "m"
+    models(v1)
+    for line, rd in (("VE", "run_VE"), ("VH", "run_VH")):
+        gens = [g for g in range(80, 400) if copy_gen(BANK / rd / "loop", v1 / rd / "loop", g)]
+        cp(BANK / rd / "loop" / "run_config.json", v1 / rd / "loop" / "run_config.json")
+        cp(BANK / rd / "timeline.txt", v1 / rd / "timeline.txt")
+        print(f"INFO    {rd}: real generations copied {gens[0]}-{gens[-1]} (manifests, stats.json, games.jsonl; no weights / rows)")
+        b = gens[0]
+        t0 = json.loads((v1 / rd / "loop" / f"gen_{b:04d}" / "train" / "manifest.json").read_text())
+        run = start_json(v1, line, rd, b, t0["outputs"]["model"]["sha256"], t0["outputs"]["model_avg"]["sha256"])
+        rc = json.loads((v1 / rd / "loop" / "run_config.json").read_text())
+        say([x["diff"] for x in rc["changes"]] == r.want_changes(r.start_info(run)),
+            f"{rd}'s real run_config.json holds exactly VFE2's START_CHANGES[{line}] ({len(rc['changes'])} changes): the start clause and "
+            "every M generation's run_config clause read it")
+        bads = {}
+        for g in gens[1:]:
+            bad, info = r.valid_gen(run, v1, "M", g)
+            bads[g] = bad
+        ok = [g for g, bad in bads.items() if not bad]
+        say(len(ok) == len(bads), f"M = {line}: valid_gen(M, g) on real {line}{gens[1]}-{gens[-1]} against base {line}{b} "
+            f"(every clause, including the new averaged_numel == {r.PARAMS['s256x8']:,}): {len(ok)}/{len(bads)} ok"
+            + "".join(f"; {line}{g}: {bad}" for g, bad in bads.items() if bad))
+        print(f"INFO      last: {line}{gens[-1]}: {r.valid_gen(run, v1, 'M', gens[-1])[1]}")
+        # negative control: G's checks on the same real s256x8 generation fail on the G-specific clauses only
+        r.G_RUN = rd
+        bad, _ = r.valid_gen(run, v1, "G", gens[2])
+        r.G_RUN = "run_VGR"
+        want = {"the average covers", "architecture = models/s256x12.json", "run_config.json changes: none", "train settings differ"}
+        hit = {w for w in want if any(x.startswith(w) for x in bad)}
+        say(hit == want and len(bad) == len(want), f"negative control: G's checks on real {line}{gens[2]} (an s256x8 generation) fail "
+            f"exactly on {sorted(hit)} ({len(bad)} failing: {bad})")
+        # the cost model and the readings on the same real records
+        r_m, m_m = r.R_BASE, r.M_S_PER_UPDATE
+        cs = [round(r.gen_cost(v1, rd, g, r_m, m_m) or -1, 3) for g in gens[:4]]
+        print(f"INFO    registered cost of real {line}{gens[0]}-{gens[3]} at R {r_m:.0f} / m {m_m}: {cs} (VL2's arms.log: VE80 6.778, "
+              "VE80+81 13.454, VH80 6.778)")
+        if line == "VE":
+            c80, c81 = r.gen_cost(v1, rd, 80, r_m, m_m), r.gen_cost(v1, rd, 81, r_m, m_m)
+            say(c80 is not None and c81 is not None and abs(c80 - 6.778) < 5e-4 and abs(c80 + c81 - 13.454) < 5e-4,
+                f"gen_cost(R {r_m:.0f}, m {m_m}) on real VE80 / VE81 = {c80:.3f} / {c80 + c81:.3f} cumulative = VL2's printed schedule; "
+                "G's charge is the same formula at R_G = R x rho and m_G = m / u (stage 0)")
+        mins = r.gen_minutes(v1, rd)
+        say(all(5 < mins.get(g, 0) < 15 for g in gens[1:4]),
+            f"gen_minutes on the real {rd} timeline: " + ", ".join(f"{g}: {mins.get(g, 0):.2f}" for g in gens[1:4]) + " min")
+        pool = r.resign_pool(run, v1, "M")
+        print(f"INFO    resign pool over real {line}{gens[1]}-{gens[-1]} (played out, wrong, generations): {pool}; "
+              f"{r.resign_stopped(run, v1, 'M')[1]}")
+
+    # ---- 2. the grown nets: the shipped tool's real outputs on VE96 / VH96 -------------------------------------------
+    v2 = VIEW / "grow"
+    models(v2)
+    for line in ("VE", "VH"):
+        src = REAL / "real" / f"{line}96"
+        cp(src / "manifest.json", v2 / f"run_{line}" / "loop" / "gen_0096" / "train" / "manifest.json")
+        for f in ("manifest.json", "stats.json"):
+            cp(src / "collect" / f, v2 / f"run_{line}" / "loop" / "gen_0096" / "collect" / f)
+        t = json.loads((src / "manifest.json").read_text())
+        run = start_json(v2, line, f"run_{line}", 96, t["outputs"]["model"]["sha256"], t["outputs"]["model_avg"]["sha256"])
+        say(r.sha_file(src / "model.pt") == t["outputs"]["model"]["sha256"] and r.sha_file(src / "model_avg.pt") == t["outputs"]["model_avg"]["sha256"],
+            f"the copied real {line}96 model.pt / model_avg.pt hash to their train-manifest seals")
+        gd = REAL / "real" / f"grown_{line}96"
+        bad, info = r.grown_check(gd, run, v2, r.TOOL_PIN, True)
+        say(not bad, f"grown_check on the tool's real output for {line}96 (every clause: tool, source shas / spec / "
+            f"{r.PARAMS['s256x8']:,} params / 8 layers, target spec c4da0e94 / {r.PARAMS['s256x12']:,} / 12 layers / insert_after "
+            f"{r.INSERT_AFTER} / seed {r.GROW_SEED}, file shas, gates, optimizer moments at step {info.get('source_optimizer_step')} = "
+            f"{line}96's end_step, zclip, nothing dropped)" + (f": {bad}" if bad else ""))
+        m = json.loads((gd / "manifest.json").read_text())
+        print(f"INFO      {line}96 grown: raw {info.get('grown_model_sha256', '')[:12]}, average {info.get('grown_model_avg_sha256', '')[:12]}; "
+              f"fp32 gate max {max(m['written_raw']['max_abs_difference_fp32'].values()):.2e}, fp64 eps0 max "
+              f"{max(m['written_raw']['max_abs_difference_fp64_eps0_regrow'].values()):.2e}, tensor rtol "
+              f"{m['written_raw']['max_relative_tensor_deviation']:.2e}; written optimizer {m['optimizer']['written']['state_entries']} entries")
+        bad2, _ = r.grown_check(gd, run, v2, "0" * 40, True)
+        say(len(bad2) == 1 and "tool ran from its pinned worktree" in bad2[0], f"negative control: the same output with another tool "
+            f"commit fails exactly the pin clause ({bad2})")
+        alt = v2 / f"grown_{line}96_seed"
+        shutil.copytree(gd, alt, dirs_exist_ok=True)
+        mm = json.loads((alt / "manifest.json").read_text())
+        mm["seed"] += 1
+        (alt / "manifest.json").write_text(json.dumps(mm))
+        bad3, _ = r.grown_check(alt, run, v2, r.TOOL_PIN, True)
+        say(len(bad3) == 1 and bad3[0].startswith("target = "), f"negative control: another seed recorded fails exactly the target clause")
+        shutil.rmtree(alt)
+        # the seal, as prepare_run_VGR.sh writes it (for section 3)
+        sj(v2 / "run_VGR" / f"prepared_from_{line}96.json", info)
+        (v2 / f"seal_{line}.json").write_text(json.dumps(info))
+
+    # ---- 3. G's validity on the real CPU hand-off (the loop at its pin; toy scale) -----------------------------------
+    for line, name, lr in (("VE", "G_ve", 1e-3), ("VH", "G_vh", 5e-4)):
+        v3 = VIEW / f"handoff_{line}"
+        models(v3)
+        src = REAL / "real" / f"{line}96"
+        cp(src / "manifest.json", v3 / f"run_{line}" / "loop" / "gen_0096" / "train" / "manifest.json")
+        for f in ("manifest.json", "stats.json"):
+            cp(src / "collect" / f, v3 / f"run_{line}" / "loop" / "gen_0096" / "collect" / f)
+        t = json.loads((src / "manifest.json").read_text())
+        run = start_json(v3, line, f"run_{line}", 96, t["outputs"]["model"]["sha256"], t["outputs"]["model_avg"]["sha256"])
+        cp(VIEW / "grow" / f"seal_{line}.json", v3 / "run_VGR" / f"prepared_from_{line}96.json")
+        hl = REAL / "handoff" / name / "loop"
+        gens = [g for g in range(1, 10) if copy_gen(hl, v3 / "run_VGR" / "loop", g)]
+        cp(hl / "gen_0000" / "manifest.json", v3 / "run_VGR" / "loop" / "gen_0000" / "manifest.json")
+        cp(hl / "run_config.json", v3 / "run_VGR" / "loop" / "run_config.json")
+        if not gens:
+            print(f"SKIPPED {name}: no sealed hand-off generation yet")
+            continue
+        g0 = json.loads((hl / "gen_0000" / "manifest.json").read_text())
+        print(f"INFO    {name}: real hand-off generations {gens}; gen_0000 = {json.dumps(g0.get('outputs', {}))[:160]}")
+        for g in gens:
+            bad, info = r.valid_gen(run, v3, "G", g)
+            unexpected = [b for b in bad if not b.startswith(TOY_CLAUSES)]
+            say(not unexpected, f"{name}: valid_gen(G, {g}) on the REAL hand-off: every non-toy clause passes "
+                + ("(G1's: trained from the grown raw model.pt = gen_0000's copy, no previous trainer checkpoint; optimizer moments at "
+                   "the source step with zclip restored; collect played the grown raw net; warmup 0 and start step 0; the average "
+                   "zero-started (bias-corrected), no carried input; window [1])" if g == 1 else
+                   "(the carry: raw g-1 restored, collect played g-1's average, the average carried from g-1's sealed state)")
+                + f"; arch s256x12, averaged_numel {r.PARAMS['s256x12']:,}, lr [{lr:g}, {lr:g}], value-head ratio, run_config "
+                f"changes none, the pin; failing only {len(bad)} toy-scale clauses" + (f"; UNEXPECTED {unexpected}" if unexpected else "")
+                + f" ({info})")
+            tm = json.loads((v3 / "run_VGR" / "loop" / f"gen_{g:04d}" / "train" / "manifest.json").read_text())
+            s, vs = tm["config"]["settings"], t["config"]["settings"]
+            tdiff = sorted(k for k in set(s) | set(vs) if s.get(k) != vs.get(k))
+            say(sorted(set(tdiff) - TOY) == r.G_TRAIN_DIFF and (s.get("warmup_steps"), s.get("init_optimizer_state")) == (0, "checkpoint"),
+                f"{name} G{g}'s real train settings differ from the real {line}96's in {tdiff}: minus the toy-scale keys "
+                f"{sorted(TOY)} exactly G_TRAIN_DIFF {r.G_TRAIN_DIFF} (0, checkpoint)")
+        if 1 in gens:
+            sm = json.loads((v3 / "run_VGR" / "loop" / "gen_0001" / "train" / "manifest.json").read_text())["summary"]
+            oi = sm["optimizer_from_init_checkpoint"]
+            print(f"INFO      {name} G1 summary: start_step {sm['start_step']}, window {sm['window_generations']}, optimizer_from_init_checkpoint "
+                  f"{ {k: oi[k] for k in ('state_entries', 'state_step_min', 'state_step_max', 'zclip_state_restored', 'not_adopted', 'reapplied', 'param_group_lr_set')} }, "
+                  f"average initialised_from {sm['weight_average']['initialised_from']}, averaged_numel {sm['weight_average']['averaged_numel']}")
+        rcj = json.loads((hl / "run_config.json").read_text())
+        say(rcj.get("changes") == [] and str(rcj["settings"].get("init_checkpoint", "")).endswith("model.pt"),
+            f"{name}: the loop pinned init_checkpoint in run_config.json and recorded no change over generations {gens} "
+            f"(re-invoked once per generation for G3 where present: the launcher's pattern)")
+
+    # ---- 4. stage 0 on VL2's REAL benchmark outputs (constants moved: G's spec = s384x10, the net VL2 measured) ---------
+    v4 = VIEW / "stage0"
+    models(v4)
+    vl = BANK / "run_VL2next"
+    st0 = json.loads((vl / "start.json").read_text())
+    run = v4 / "run_VGRnext"
+    sj(run / "start.json", {"line": "VE", "recipe": "VE", "run": "run_VE", "base": 79, "net": "VE79", "shape": "M",
+                            "start_model_sha256": st0["M79_model_sha256"], "start_model_avg_sha256": st0["M79_model_avg_sha256"]})
+    lm = json.loads((vl / "bench" / "L_collect" / "gen_0001" / "collect" / "manifest.json").read_text())
+    sj(v4 / "run_VGR" / "prepared_from_VE79.json", {"grown_model_sha256": lm["inputs"]["checkpoint"]["sha256"]})
+    for a, b in (("M", "M"), ("L", "G")):
+        for f in ("stats.json", "manifest.json"):
+            cp(vl / "bench" / f"{a}_collect" / "gen_0001" / "collect" / f, run / "bench" / f"{b}_collect" / "gen_0001" / "collect" / f)
+        cp(vl / "bench" / f"{a}_train" / "replay_manifest.json", run / "bench" / f"{b}_train" / "replay_manifest.json")
+    for g in (79,):
+        copy_gen(BANK / "run_VA" / "loop", v4 / "run_VA" / "loop", g)
+    # the one-shot read this run takes, reconstructed from VL2's 2-s poll: collect at start + 30 s; train at start + 35 s
+    # (the trainer's gate line precedes its CUDA init, which the poll shows at start + 20-22 s; the read is 15 s after it)
+    tl = {}
+    for ln in (vl / "bench" / "timeline.txt").read_text().splitlines():
+        p = ln.split()
+        if len(p) >= 5 and p[4] == "start":
+            tl[p[3]] = dt.datetime.fromisoformat(p[0]).timestamp()
+    for a, b in (("M", "M"), ("L", "G")):
+        for k, off in (("collect", 30), ("train", 35)):
+            rows = [tuple(map(int, x.split(","))) for x in (vl / "bench" / f"{a}_{k}.poll").read_text().split()]
+            t0 = tl[f"{a}_{k}"]
+            one = next((m for t, m in rows if t >= t0 + off), rows[-1][1])
+            peak = max(m for _, m in rows)
+            (run / "bench" / f"{b}_{k}.mem_mib").write_text(f"{one}\n")
+            print(f"INFO    VL2 {a}_{k}: one read at start + {off} s = {one} MiB; the poll's peak {peak} MiB ({one / peak:.3f})")
+    vg = BANK / "run_VG" / "arenas" / "g0054_vs_prev_s100" / "results.jsonl"
+    row = json.loads(vg.read_text().splitlines()[0])
+    row.update(candidate_sha256=lm["inputs"]["checkpoint"]["sha256"], reference_sha256=st0["M79_model_sha256"])
+    (run / "play").mkdir(parents=True, exist_ok=True)
+    (run / "play" / "results.jsonl").write_text(json.dumps(row) + "\n")
+    (run / "play" / "DONE").touch()
+    r.ARCH["G"] = "s384x10"
+    out, line = r.derive_stage0(run, v4)
+    r.ARCH["G"] = "s256x12"
+    say(out is not None and not out.get("replay_settings_bad") and not out.get("collect_bad"),
+        "derive_stage0 on VL2's real stage-0 outputs (M = VE79's average, 'G' = VL's grown s384x10 (ARCH['G'] moved), the "
+        "real VG arena row as the play record with its two shas set to this view's): every collect / replay-settings clause "
+        f"passes; {line}")
+    if out:
+        say(abs(out["rates"]["M"] - 34759) < 50 and abs(out["updates_per_s"]["M"] - 5.42) < 0.02,
+            f"the M rate {out['rates']['M']:.0f} sims / s and {out['updates_per_s']['M']:.3f} updates / s = VL2's sealed bench "
+            "(34.8k, 5.42): this derivation is VL2's on the same files")
+        print(f"INFO    s384x10 against s256x8 on the real bench: rho {out['rho']:.3f}, u {out['u_ratio']:.3f}; for s256x12 (22.1M "
+              "parameters, 12 x 256 blocks) the registered bands [0.40, 1.00] / [0.45, 1.05] and floor 16,000 hold this pair "
+              f"({'inside' if r.RHO_BAND[0] <= out['rho'] <= r.RHO_BAND[1] and r.U_BAND[0] <= out['u_ratio'] <= r.U_BAND[1] else 'OUTSIDE'})")
+    # ---- 5. the play check on the real loop-pin arena record (VG's g0054 vs g0053, 400 games at 100 sims) --------------
+    v5 = VIEW / "play"
+    row0 = json.loads(vg.read_text().splitlines()[0])
+    sj(v5 / "run_VGRnext" / "start.json", {"line": "VE", "recipe": "VE", "run": "run_VE", "base": 1, "net": "VE1", "shape": "M",
+                                          "start_model_sha256": row0["reference_sha256"], "start_model_avg_sha256": "x"})
+    sj(v5 / "run_VGR" / "prepared_from_VE1.json", {"grown_model_sha256": row0["candidate_sha256"]})
+    (v5 / "run_VGRnext" / "play").mkdir(parents=True)
+    cp(vg, v5 / "run_VGRnext" / "play" / "results.jsonl")
+    (v5 / "run_VGRnext" / "play" / "DONE").touch()
+    rr, bad = r.play_result(v5 / "run_VGRnext", v5)
+    rc, ln = r.play_check(v5 / "run_VGRnext", v5)
+    fields = bad or "games, pairs, sims, truncated, git_sha, score, score_se"
+    say(not bad and rc == 0, f"play_result / play_check on the real arena record at the loop pin (VG's g0054 vs g0053; the start / "
+        f"grown shas set to its reference / candidate): every field read ({fields}); {ln}")
+    # ---- 6. VFE2's decision on the real bank now ----------------------------------------------------------------------
+    d, why = r.vfe2_decision(BANK)
+    say(d is None, f"vfe2_decision on the real bank now refuses: {why}")
+    print(f"{nfail} FAILED")
+    return 1 if nfail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

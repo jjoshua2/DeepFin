@@ -249,7 +249,7 @@ check. A sealed stage 0 is re-derived on every later start and compared (exit 12
 | M collect rate floor | **24,000** sims/s | VL2's: measured 34,759 for s256x8; the starved regime is ≈ 12k |
 | G collect rate floor | **16,000** sims/s | s256x12 has 1.5× the trunk compute; expected ρ ≈ 0.75–0.85 → ≈ 26–30k; 16k is ρ ≈ 0.46 of VL2's M, above a starved G (≈ 12k × ρ) |
 | ρ = rate_G / rate_M band | **[0.40, 1.00]** | G cannot be faster than M; below 0.40 is an inconsistent pair of reads |
-| u = upd/s_G / upd/s_M band | **[0.45, 1.05]** | on VL2's real bench **s384x10 read u = 0.975** (training at batch 512 is not compute-bound), so s256x12 is expected at u ≈ 0.95–1.00; 1.10 leaves room for one replay window's noise |
+| u = upd/s_G / upd/s_M band | **[0.45, 1.10]** | on VL2's real bench **s384x10 read u = 0.975** (training at batch 512 is not compute-bound), so s256x12 is expected at u ≈ 0.95–1.00; 1.10 leaves room for one replay window's noise |
 | M rate report line | > 40,000 | reported only (VL2's) |
 | memory ceiling (one read, G parts) | **26,500 MiB** | 30,500 / 1.15: a one-shot read sits ≤ 13 % below a part's peak on VL2's polls (table below) |
 
@@ -594,7 +594,18 @@ Banked in this PR under
 [`source/2026-12-13-rl-scratch-gumbel-vgr-depth-growth/`](source/2026-12-13-rl-scratch-gumbel-vgr-depth-growth/) with a
 `.txt` suffix (`s256x12.json` as `s256x12.json.txt`). Install each without the suffix; the sha256 is the same.
 
-@@APPTABLE@@
+| File | sha256 | What it is |
+|---|---|---|
+| `run_VGR.sh` | `3499cc67c19106aafd0822ed3d67b6535b2f54705e21418c540cf7cf972bbe20` | the driver: start, grow, stage 0, the equal-cost interleave, pilot, cells, rule, report; it pins `check_VGR_ready.sh` by sha256 |
+| `check_VGR_ready.sh` | `c559cc2aed4943d9b134878c94cde09d851f77a8833e2595c6b0ccf01ff5a7cb` | readiness: 13 pinned files, four pinned worktrees and their extensions for the production python, VFE2's `rule.json`, live pids, STOP_ALL, PR 1967 merged |
+| `va_vgr_rule.py` | `a2a48b95c9e22fd314eabe712f252bd0bbe3f3b2cb7b8f3d536bcc6c1e2b4088` | the rule: VFE2's decision, the start, the grow seal, stage 0, validity, the schedule and K, the pilot, words, consequence, report |
+| `launch_scratch_VGR.sh` | `7ed0f44124063e56c8971b523e07eaf0fedcb5fec3815691b6910f7b2befb3f4` | the launcher: M and G generations, the four benchmark parts (one memory read each), the play check |
+| `prepare_run_VGR.sh` | `903c5a7ccb7e13995990d1060e2c0e9359ff928a67acaa6a73722d4498f0f7a8` | the grow: the tool from its pinned worktree into `run_VGR.partial`, its gates, the seal, then the rename |
+| `models/s256x12.json` | `c4da0e94b2407e8599ebd6c63e5da27a0b698bec14f0e6ed9e904f5b259305c4` | the target spec: `models/s256x8.json` with `num_layers` 12 |
+
+The two filled files' sha256 values come from `fill.sh 1967`, which fills `REC_PR`, `LVL_SHA`, `P_SHA` and `R_SHA` in
+`check_VGR_ready.sh` and then `CHECK_SHA` in `run_VGR.sh`. The source directory holds exactly these bytes
+(`cmp` in `ship.sh`).
 
 The readiness check also pins these unchanged bank files:
 
@@ -743,7 +754,7 @@ shard), with the CPU venv:
   (`RepFixUnavailableError`), as Departures 2 records. The prepare left `run_VGR.partial`, and the driver maps that to
   exit 9.
 
-**Readiness** (`ready_dry.sh`, `.out`): @@READY@@ The FINAL `check_VGR_ready.sh` (placeholders filled,
+**Readiness** (`ready_dry.sh`, `.out`): **30 / 30 as wanted.** The FINAL `check_VGR_ready.sh` (placeholders filled,
 byte-identical to the registered file; the merge test faked) ran on a stub bank holding the final apparatus and the
 real pinned files.
 

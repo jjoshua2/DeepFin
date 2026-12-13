@@ -1,0 +1,65 @@
+== start VE151 (run_VE)
+loop ARM=M MAX_GEN=152 -> rc 0 (want 0) PASS
+loop ARM=M MAX_GEN=153 -> rc 0 (want 0) PASS
+   run_VE changes after M152-153: 5 (want 5: M never records a change)
+loop ARM=G MAX_GEN=1 -> rc 9 (want 9) PASS
+loop ARM=G MAX_GEN=1 -> rc 0 (want 0) PASS
+loop ARM=G MAX_GEN=2 -> rc 0 (want 0) PASS
+   run_VGR changes after G1-2: 0 (want 0: pinned at G1, never changed)
+bench PART=M_collect -> rc 0 (want 0) PASS
+bench PART=G_collect -> rc 0 (want 0) PASS
+bench PART=M_train -> rc 0 (want 0) PASS
+bench PART=G_train -> rc 0 (want 0) PASS
+   memory reads: M_collect=1000 G_collect=1000 M_train=1000 G_train=1000 (want one read each: 1000)
+play  -> rc 0 (want 0) PASS
+   play: DONE yes
+play  -> rc 0 (want 0) PASS
+== refusals
+loop ARM=M MAX_GEN=151 -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN=188 -> rc 2 (want 2) PASS
+loop ARM=G MAX_GEN=0 -> rc 2 (want 2) PASS
+loop ARM=G MAX_GEN=41 -> rc 2 (want 2) PASS
+loop ARM=F MAX_GEN=152 -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN= -> rc 2 (want 2) PASS
+bench PART=L_collect -> rc 2 (want 2) PASS
+replay NET=VL -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN=154 -> rc 9 (want 9) PASS
+loop ARM=G MAX_GEN=3 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=154 -> rc 9 (want 9) PASS
+loop ARM=G MAX_GEN=3 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=154 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=154 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=154 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=154 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=154 -> rc 9 (want 9) PASS
+== start VH151 (run_VH; lr 5e-4 on both lines)
+loop ARM=M MAX_GEN=152 -> rc 0 (want 0) PASS
+loop ARM=G MAX_GEN=1 -> rc 0 (want 0) PASS
+== start F140 (F adopted from VFE2's VE line: run_VFE2, F's collect setting on both lines)
+loop ARM=M MAX_GEN=141 -> rc 0 (want 0) PASS
+   run_VFE2 changes after M141: 6 (want 6)
+loop ARM=G MAX_GEN=1 -> rc 0 (want 0) PASS
+== VFE2's installed launcher, the same stub home (the reference argv)
+VFE2 M117 (VE) rc 0
+VFE2 F117 (VE) rc 0
+VFE2 M117 (VH) rc 0
+== VL2's installed launcher's stage-0 parts, the same stub home (the reference argv; its sampler queries the stub)
+VL2 M_collect rc 0
+VL2 M_train rc 0
+VL2 L_train rc 0
+== argv, token by token (generation, run dir and the start generation masked)
+   19 invocations logged
+   VGR M152 (VE151) vs VFE2 M117 (VE): 
+   VGR M152 (VH151) vs VFE2 M117 (VH): 
+   VGR M141 (F140) vs VFE2 F117 (VE): 
+   VGR M153 vs M152: 
+   VGR G2 vs G1: 
+   VGR G1 vs M152 (VE151): < --init-checkpoint < run_VGR/grown/model.pt > --random-init > --model-config > models/s256x8.json < 0 > 500 < checkpoint > fresh 
+   VGR G1 vs M152 (VH151): < --init-checkpoint < run_VGR/grown/model.pt > --random-init > --model-config > models/s256x8.json < 0 > 500 < checkpoint > fresh 
+   VGR G1 vs M141 (F140): < --init-checkpoint < run_VGR/grown/model.pt > --random-init > --model-config > models/s256x8.json < 0 > 500 < checkpoint > fresh 
+   VGR M_collect vs VL2 M_collect: 
+   VGR G_collect vs VGR M_collect: < run_VGR/grown/model.pt > START/model_avg.pt 
+   VGR M_train vs VL2 M_train: < run_VGRnext/bench/sources_1.txt > run_VL2next/bench/sources_1.txt 
+   VGR G_train vs VL2 L_train: < run_VGRnext/bench/sources_1.txt > run_VL2next/bench/sources_1.txt < models/s256x12.json > models/s384x10.json 
+   VGR G_train vs VGR M_train: < models/s256x12.json > models/s256x8.json 
+   the play check's argv: -u scripts/arena_standard.py --mode matched_sims --search-shape training --sims 100 --games 400 --openings chess-artifacts/operations/rl-run1-pilot/openings/eval.pgn --opening-plies 16 --max-plies 600 --on-max-plies draw --draw-rule threefold --temperature 0.1 --cand-gumbel c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold --ref-gumbel c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold --no-gumbel-noise --compile off --syzygy projects/chess/data/syzygy_3-4-5:projects/chess/data/syzygy_6 --max-concurrent-games 128 --eval-max-batch 4096 --device cuda --seed 2026120602 --candidate run_VGR/grown/model.pt --reference run_VE/loop/gen_0151/train/model.pt --pgn-candidate-name cand_grown_VE151 --pgn-reference-name ref_VE151 --label scratch_vgr_play_check --pause-marker run_VGRnext/PAUSE --out run_VGRnext/play/results.jsonl --pgn-out run_VGR

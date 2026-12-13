@@ -1,0 +1,40 @@
+#!/bin/bash
+# The REAL prepare_run_VGR.sh on a stub bank holding the REAL VE96 (raw model.pt with its optimizer state, model_avg.pt,
+# its train manifest and first collect shard, copied out of the bank) as the start net, driving the REAL grow tool in its
+# pinned worktree (b89d4007; no XF_TOOLW), CPU only, with the CPU venv (XF_PY). Then: a second prepare refuses (run_VGR
+# exists), and on a fresh stub bank a start net whose model_avg.pt differs from its seal is refused before the tool runs.
+S=<SCRATCH>
+P=<CPU_PY>
+mk() {
+  local D=$1; rm -rf "$D"; mkdir -p "$D/models" "$D/run_VGRnext" "$D/run_VE/loop/gen_0096/train" "$D/run_VE/loop/gen_0096/collect/shards"
+  cp "$S/s256x8.json" "$D/models/"; cp "$S/app/s256x12.json" "$D/models/"
+  cp "$S/real/VE96/model.pt" "$S/real/VE96/model_avg.pt" "$S/real/VE96/manifest.json" "$D/run_VE/loop/gen_0096/train/"
+  cp -r "$S/real/VE96/shard_00000.zarr" "$D/run_VE/loop/gen_0096/collect/shards/"
+  cp "$S/app/va_vgr_rule.py" "$S/app/prepare_run_VGR.sh" "$D/"
+  for f in va_vfe2_rule.py va_vl2_rule.py va_vi_rule.py va_next_rule.py deq_rule.py ladder2_rule.py anchor_rule.py; do cp "$S/ref/$f" "$D/"; done
+  "$P" -I - "$D" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+d = Path(sys.argv[1]); t = d / "run_VE/loop/gen_0096/train"
+sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+(d / "run_VGRnext/start.json").write_text(json.dumps({"line": "VE", "recipe": "VE", "net": "VE96", "base": 96, "run": "run_VE",
+    "shape": "M", "start_model_sha256": sha(t / "model.pt"), "start_model_avg_sha256": sha(t / "model_avg.pt")}, indent=1))
+PY
+}
+D=$S/prepdry/bank
+mk "$D"
+cd /tmp
+echo "== the real prepare, the real tool at its pin, on the real VE96"
+time (XF_BANK=$D XF_PY=$P nice -n 19 taskset -c 28,29 bash "$D/prepare_run_VGR.sh"; echo "rc=$?")
+ls -la "$D/run_VGR" "$D/run_VGR/grown" | sed "s#$S#<SCRATCH>#"
+echo "-- the seal:"; sed "s#$S#<SCRATCH>#" "$D/run_VGR/prepared_from_VE96.json"
+echo "-- grow.log tail:"; tail -5 "$D/run_VGR/grow.log" | sed "s#$S#<SCRATCH>#" | cut -c1-300
+echo "-- grown-check re-read against the seal (as run_VGR.sh's grown-verify):"
+(cd /tmp && XF_BANK=$D "$P" -I "$D/va_vgr_rule.py" grown-verify "$D/run_VGRnext" "$D"; echo "rc=$?") | sed "s#$S#<SCRATCH>#"
+echo "== a second prepare (run_VGR exists)"
+XF_BANK=$D XF_PY=$P bash "$D/prepare_run_VGR.sh" 2>&1 | sed "s#$S#<SCRATCH>#"; echo "rc=${PIPESTATUS[0]}"
+echo "== a start net whose model_avg.pt differs from its seal"
+D2=$S/prepdry/bank_tamper; mk "$D2"; printf 'x' >> "$D2/run_VE/loop/gen_0096/train/model_avg.pt"
+XF_BANK=$D2 XF_PY=$P bash "$D2/prepare_run_VGR.sh" 2>&1 | sed "s#$S#<SCRATCH>#"; echo "rc=${PIPESTATUS[0]}; run_VGR $([ -e $D2/run_VGR ] && echo exists || echo absent), run_VGR.partial $([ -e $D2/run_VGR.partial ] && echo exists || echo absent)"
+echo "== the tool's dry-run override refused on the registered bank path"
+XF_TOOLW=/nonexistent bash "$D/prepare_run_VGR.sh" 2>&1 | head -2; echo "rc=${PIPESTATUS[0]}"
