@@ -1,5 +1,12 @@
 # 2026-12-12: RL — run VL: a larger net (s384x10) brought up by off-policy replay, and a learning-rate arm (VH), at equal registered cost beside the main line M, generations 80–115 (registered; not launched)
 
+> **Amendment 1 (2026-12-12, [below](#amendment-1-2026-12-12-the-stage-0-stop-and-the-re-launch-as-vl2)).** The first
+> launch (driver `run_VL.sh`, output `run_VLnext/`) stopped with exit 13 at its stage-0 seal. The settings check that
+> stage 0 applies to its two train replays wrongly required `realised_differs == []`, and a one-source replay
+> necessarily realises `presentations` 1 against the requested 2. Nothing else ran. The run is re-launched as **VL2**
+> (`run_VL2.sh`, output `run_VL2next/`) with that check corrected and the stage-0 rate floor at 24,000 (was 32,000).
+> Everything else is unchanged.
+
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator installs the apparatus and queues the
 driver behind run VI ([record](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md)); the driver refuses to start
 until VI has finished with a sealed decision, and while any other bank stage or driver is running.
