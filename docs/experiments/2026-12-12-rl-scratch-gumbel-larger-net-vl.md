@@ -944,7 +944,7 @@ The driver (`run_VL2.sh`) ran 2026-12-12 23:15:08 → 2026-12-13 17:30:00 EST (1
   22:13:38 on the stage-0 replay-settings check (Amendment 1, above): a one-source replay realises `presentations` 1, and
   the CPU stubs had carried `[]`. Nothing else ran. Amendment 1 (PR #1962) corrected the check; the run was relaunched as
   VL2 and its first line is at 23:15:08. The stopped attempt's readings were not reused.
-- **VL2 logged no INVALID, no exit 13, no failed launch, no PAUSE or REFUSED line** and no driver retry. All 36 + 36
+- **VL2 logged no INVALID, no exit 13, no failed launch, no PAUSE or REFUSED line** and no driver-attempt retry (`run_VL2  attempt 1 rc=0`); the only retries are the two cell-level ones below. All 36 + 36
   phases passed validity: 3,840 games a generation, full-ply share 0.2465–0.2509, value-head ratio 0.25, realised lr
   [1e-3, 1e-3] (M) and [5e-4, 5e-4] (VH) on every update, resign took effect in every generation (resigned share
   0.611–0.641, played-out share of triggered games 0.089–0.115).
@@ -954,8 +954,8 @@ The driver (`run_VL2.sh`) ran 2026-12-12 23:15:08 → 2026-12-13 17:30:00 EST (1
     a loop-like argv; its owner is not identifiable from the log.
   - `e2500_VE114_s256_c5` (15:39:21, a deciding cell): another agent's CPU dry run whose argv named the loop script's
     `collect` subcommand.
-  - **Neither cell's games were affected.** In each `match.log` the refusal is followed by exactly one gate `OK` (line 9)
-    and the first game-progress line comes after it (line 40); the refused attempt exited before any game. Each cell
+  - **Neither cell's games were affected.** In each `match.log` the refusal is followed by exactly one gate `OK` (line 10)
+    and the first game-progress line comes after it (line 41); the refused attempt exited before any game. Each cell
     holds 200 games, every pair once per colour, and passed the driver's re-check before the rule and mine.
 
 ### The gate: BRING-UP SHORT (decided 2026-12-13 02:29)
@@ -1105,15 +1105,16 @@ On generation 80's common rows, after one phase:
   previous-net-on-new-rows CE behaves the same. Value NLL shows no separation.
 - **The train and collect sides drift.** VH's train policy loss falls further below M's (thirds −0.018 → −0.050). VH's
   train WDL loss rises further above M's. Its collect prior keeps getting sharper relative to M's (Mechanism 3).
-- So the loop's own records do not settle step against slope. The held-out losses, the firmer reading, show a one-time
-  level shift. Some train-side and prior-side quantities keep diverging. Those are over different rows and are not
-  strength measurements.
+- So the loop's own records do not settle step against slope. The held-out policy CE gap is level (a one-time
+  shift), which is what an lr cut's lower optimisation noise produces whatever strength does afterwards; some
+  train-side and prior-side quantities keep diverging. All of these are fit readings on each line's own rows, not
+  strength measurements, and none of them favours step or slope.
 - **Elo cannot answer step against slope here.** The run had no per-generation matches. The only Elo points are
   generations 112–115, and across those four blocks VH − M does not rise (+55, +40, +4, +48 at 100; +51, +37, +44, +25
   at 256).
 - **What would answer it:** run VFE2's main line, which continues from VH115 at 5e-4 for 36 generations, and its
   registered main-line reading **M148–151 − M115**. A slope predicts that the 5e-4 line keeps gaining at least M's 1e-3
-  pace here (+1.46 / +1.55 Elo a generation, about +53 / +56 over 36 generations). A step predicts the 5e-4 line keeps
+  pace here (+1.46 / +1.55 Elo a generation, about +50 / +54 over the reading's 34.5-generation span). A step predicts the 5e-4 line keeps
   only the pace it would have had anyway: lower, or flat.
 
 #### 2. Update size: halved, as set
@@ -1134,8 +1135,8 @@ On generation 80's common rows, after one phase:
 - **The step halved in parameter space and nearly halved in function space.** The probe KL is 0.55× and the raw-to-EMA
   distance 0.52×.
 - **The EMA does half as much for VH.** For M the average is 0.057 nats of policy CE better than its raw net; for VH,
-  0.027. Of VH's raw-net advantage on its own rows (−0.060), about half (−0.031) survives into the playing net. **At
-  1e-3, about half of what the lr drop removes was already being removed by the carried EMA.**
+  0.027 (each within its own line's rows). Across lines (different rows), VH − M is −0.060 for the raw nets and −0.031
+  for the playing nets: **at 1e-3 the carried EMA already closed about half of the raw-net gap** (a fit reading).
 - **VH's weight norm grows more slowly than M's**, and its gradient norm rises over the run (thirds of VH − M: +0.006,
   +0.098, +0.122). Both are slopes, not steps. They fit smaller weights giving larger gradients under normalisation,
   but nothing here tests that.
@@ -1197,8 +1198,8 @@ average 113.5, so the pooled nets are 34.5 generations past VE79. The rows below
 |---|---|---|
 | **M (1e-3)**: Elo per generation | **+1.46 [+0.99, +1.93]** | **+1.55 [+1.07, +2.03]** |
 | M: Elo per GPU-hour (34.5 × 7.66 min = 4.40 GPU-h) | +11.4 [+7.8, +15.1] | +12.1 [+8.4, +15.9] |
-| VH (5e-4): Elo per generation | +2.52 [+2.05, +3.00] | +2.69 [+2.21, +3.16] |
-| VH: Elo per GPU-hour (34.5 × 7.72 min = 4.44 GPU-h) | +19.6 [+15.9, +23.3] | +20.9 [+17.2, +24.6] |
+| VH (5e-4): endpoint gain ÷ 34.5 generations (not a rate: step against slope is open) | +2.52 [+2.05, +3.00] | +2.69 [+2.21, +3.16] |
+| VH: endpoint gain ÷ GPU-hours (34.5 × 7.72 min = 4.44 GPU-h; not a rate) | +19.6 [+15.9, +23.3] | +20.9 [+17.2, +24.6] |
 
 - For comparison, VI's line read +13.1 at 100 sims (e1750) and +16.0 at 256 (e2200) Elo per GPU-hour.
 - The VH rows assume a constant pace over 34.5 generations. If the lr drop bought a step, VH's per-generation figure
@@ -1253,10 +1254,11 @@ average 113.5, so the pooled nets are 34.5 generations past VE79. The rows below
   from VH115.
 - **The pre-stated check (stated here, before VFE2's readout).** Read VFE2's registered main-line reading M148–151 −
   M115 at 5e-4:
-  - **If it is flat** (VI's PLATEAU, UB95 < +20 at both depths), the drop bought **a step, not a slope**: the 5e-4 line
-    took a one-time gain and then stopped improving. A further drop should then not be assumed to help, and the 1e-3
-    pace (+1.46 / +1.55 a generation here) is the bar for any later lr reading.
-  - **If it continues at about M's 1e-3 pace or better** (+53 / +56 over 36 generations), a slope is not ruled out.
+  - **If it is flat** (VI's PLATEAU, UB95 < +20 at both depths), the reading fits **a step, not a slope**, but it
+    cannot separate that from a 1e-3 line that would also have flattened over 116–151. A further drop should then not
+    be assumed to help, and the 1e-3 pace (+1.46 / +1.55 a generation here) is the bar for any later lr reading.
+  - **If it continues at about M's 1e-3 pace or better** (+50 / +54 over the reading's 34.5-generation span, the span
+    of M112–115 − VE79 here), a slope is not ruled out.
   - VFE2 has no 1e-3 control line, so neither outcome is a controlled lr reading. This check is an operating test, not
     a strength claim.
 - **The larger-net question stays open.** The next capacity attempt should not repeat the from-scratch replay over 32
