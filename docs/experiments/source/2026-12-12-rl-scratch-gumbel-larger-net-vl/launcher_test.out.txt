@@ -28,7 +28,7 @@ bench PART=L_train -> rc 8 (want 8) PASS
    mutant: gate refusals in L_train.log 21 (want 21: the first attempt + 20 retries)
    mutant (collect parts on the gate-line trigger): 1 line changed (want 1)
 bench PART=M_collect -> rc 1 (want 1) PASS
-<SCRATCH>/launcher_test_frozen.sh: line 116: <SCRATCH>/home/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VLnext/bench/M_collect.poll: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 116: <SCRATCH>/<STUB_HOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VLnext/bench/M_collect.poll: No such file or directory
    mutant: M_collect samples 0 (want 0: the mutant is caught by the exit code the final launcher's M_collect does not give)
 <SCRATCH>/launcher_test_frozen.sh: line 119: /proc/660904/cmdline: No such file or directory
 <SCRATCH>/launcher_test_frozen.sh: line 119: /proc/662727/cmdline: No such file or directory

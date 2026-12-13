@@ -2,7 +2,7 @@
 # Copy the FINAL apparatus (byte for byte) and the harnesses / outputs (local paths replaced by placeholders) into the
 # record's source directory.
 set -eu
-TMPROOT="/tmp/""claude-1000"; HOMEROOT="/home/""josh"
+TMPROOT="<TMPROOT>"; HOMEROOT="<HOME>"
 S=<SCRATCH>
 W=<WORKTREES>/next-run-vl/docs/experiments/source/2026-12-12-rl-scratch-gumbel-larger-net-vl
 rm -rf "$W"; mkdir -p "$W"; cd "$S"
