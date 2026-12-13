@@ -322,6 +322,12 @@ def test_reply_thread_that_never_answers_still_gets_one_bestmove(monkeypatch) ->
 
 
 def test_reply_thread_parked_between_claim_and_print_still_prints(monkeypatch) -> None:
+    """The reply thread has claimed the go and stalls before printing; `stop`
+    parks it, must not answer a second time, and the owner still prints.
+
+    `stop` joins the reply thread only once it has claimed and stalled: its
+    0.05 s join is otherwise a race a loaded runner can lose (park then claims
+    first and the reply thread drops its answer, the sibling case above)."""
     out: list[str] = []
     ref: list = [None]
     release, entered = threading.Event(), threading.Event()
@@ -329,6 +335,14 @@ def test_reply_thread_parked_between_claim_and_print_still_prints(monkeypatch) -
                               line_prefix="info string search not started", when="before")
     engine, _r, _e = _faulted_go_engine(monkeypatch, out, hold=hold)
     ref[0] = engine
+    real_join = engine_module.join_thread
+
+    def join_after_the_claim(thread, timeout, **kwargs):
+        if thread is engine._fallback_reply_thread:
+            assert entered.wait(5), "the reply thread never claimed"
+        return real_join(thread, timeout, **kwargs)
+
+    monkeypatch.setattr(engine_module, "join_thread", join_after_the_claim)
     engine.dispatch(parse_command("go infinite"))
     engine.dispatch(parse_command("stop"))  # it claimed, then stalled before printing
     assert entered.is_set()
