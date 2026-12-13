@@ -1146,6 +1146,77 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   train losses, held-out and trained-row policy CE / value NLL for the raw and
   averaged weights (with the sampled trained rows' game ids), wall time and peak RSS.
 
+## Depth growth (`scripts/grow_checkpoint.py`)
+
+A deeper net can start from a trained one at the same function instead of from
+random weights (`chess_anti_engine/model/grow.py`, CPU only):
+
+```bash
+PYTHONPATH=. python scripts/grow_checkpoint.py --source-checkpoint SRC/gen_G/train/model.pt \
+    --source-average SRC/gen_G/train/model_avg.pt --source-spec s256x8.json \
+    --target-spec s256x12.json --insert-after 1,3,5,7 --seed S \
+    --rows SRC/gen_G/collect/shards/shard_00000.zarr --out-dir OUT
+python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.pt \
+    --init-optimizer-state checkpoint --warmup-steps 0 ...   # continue in the normal loop
+```
+
+- **What it guarantees.** One new block after each listed OLD block. Its residual
+  branches (`out_proj`, `ffn.2`) are zero. The preceding block's `ln2` gamma/beta
+  move to the new block's `ln2`; that block's `ln2` and the new `ln1` become the
+  identity. Deepnorm's branch scale depends on the layer count, so every old
+  `out_proj` / `ffn.2` is multiplied by `k = s_old / s_new` ((12/8)^0.25 for
+  8 -> 12). The grown net then computes the source's function up to LayerNorm
+  `eps`, and exactly with `eps = 0`. Every check runs on the files read back
+  from disk (the manifest hashes are of those files), and any failure removes
+  the output. Two function checks, on every output head over the given rows
+  (CPU), for the raw net against the source and the average against the source
+  average: (a) the grow redone on fp64 copies with every LayerNorm `eps` at 0
+  agrees to 1e-9 (VE79: about 3e-14); this is the correctness check, since a
+  defect in the construction shows at 1e-3 or more. (b) The written net as the
+  loop runs it (fp32, real `eps`) agrees to 5e-4. Every written tensor must also
+  equal its fp64 re-derivation to a relative 1e-6. A NaN or infinity anywhere
+  (source weights, moments, outputs) is refused. The `eps` residual is
+  per-token: it re-normalises an already-normalised residual. On the scratch
+  line's VE79 grown 8 -> 12, over 4,096 collect rows, it measured 6.5e-5 (raw)
+  and 1.13e-4 (average) on the policy logits, and at most 6.3e-6 on any
+  legal-move probability. The new blocks train from the first
+  update: the zeroed projections get gradient at once, everything behind them
+  after one step.
+- **Optimizer state.** Old parameters keep their moments under their new names.
+  For the `k`-scaled tensors, `exp_avg /= k` and `exp_avg_sq /= k**2`. The moved
+  `ln2` moments go with their values. New parameters, and the preceding block's
+  now-identity `ln2`, have no state, so NAdam starts them at step 0. Per-layer
+  rows (`smolgen_layer_head_scale`) are re-indexed, with zero moments in the new
+  rows. zclip's state is carried, and the param-group hyperparameters are copied
+  verbatim. The tool re-derives every written slot from the source on its own,
+  and runs the loop's own `init_optimizer_from_checkpoint` on the file (adopting
+  its groups, so a source with a non-default weight decay is accepted).
+  `manifest.json` lists every slot as mapped, rescaled, moved or fresh, and any
+  source checkpoint key it does not carry (also printed on stderr).
+- **A stated property, not a defect.** The gradient of a `k`-scaled tensor is
+  `g / k`, so with the moments rescaled the next NAdam update is the same step in
+  parameter space as the source would have taken. Relative to the branch's
+  function, that step is `1 / k` (about 0.904 for 8 -> 12) of the source's, as
+  for any 12-layer deepnorm net. Decoupled weight decay is proportional and is
+  unaffected. Do not read a small early change in effective LR as an effect of
+  depth.
+- **What it refuses.** An existing `--out-dir`; a source checkpoint whose `arch`
+  is not `--source-spec`; a target spec that differs from the source in
+  anything but `num_layers` (or whose depth is not the source's plus the
+  insertions); a position before block 0 or past the last block; per-layer
+  width or FFN schedules; any block that is not the post-norm `TransformerBlock`;
+  unknown or missing state keys; a broken `gen_weight` tie; an optimizer other
+  than NAdamW / AdamW, or one whose slot layout its Trainer does not reproduce;
+  an average of another architecture; `--max-rows` below 1.
+- **Three hand-off confounds of the `--init-checkpoint` route.** A grown arm
+  started this way differs from its parent line in more than depth:
+  1. generation 1 collects with the RAW grown weights, not a weight average;
+  2. generation 1's train window holds only its own collect, about half a normal
+     phase of updates;
+  3. the weight average restarts (the EMA is zero-initialised at generation 1;
+     `model_avg.pt` is for arenas and is not read by the loop).
+  The scheduler and trainer step are not adopted either; pass `--warmup-steps 0`.
+
 ## Collect gates
 
 `scripts/simple_rl_collect_gates.py <run>/gen_NNNN/collect` prints JSON
