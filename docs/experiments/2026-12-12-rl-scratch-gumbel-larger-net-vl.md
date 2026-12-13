@@ -1,5 +1,12 @@
 # 2026-12-12: RL — run VL: a larger net (s384x10) brought up by off-policy replay, and a learning-rate arm (VH), at equal registered cost beside the main line M, generations 80–115 (registered; not launched)
 
+> **Amendment 1 (2026-12-12, [below](#amendment-1-2026-12-12-the-stage-0-stop-and-the-re-launch-as-vl2)).** The first
+> launch (driver `run_VL.sh`, output `run_VLnext/`) stopped with exit 13 at its stage-0 seal. The settings check that
+> stage 0 applies to its two train replays wrongly required `realised_differs == []`, and a one-source replay
+> necessarily realises `presentations` 1 against the requested 2. Nothing else ran. The run is re-launched as **VL2**
+> (`run_VL2.sh`, output `run_VL2next/`) with that check corrected and the stage-0 rate floor at 24,000 (was 32,000).
+> Everything else is unchanged.
+
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator installs the apparatus and queues the
 driver behind run VI ([record](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md)); the driver refuses to start
 until VI has finished with a sealed decision, and while any other bank stage or driver is running.
@@ -776,3 +783,145 @@ refuses both overrides on the registered bank): **19 / 19 pass** (`ready_dry.out
   bring-up's own count-model charge (`updates × m_L`) beside its measured wall.
 - One trajectory and one seed per line; the four generations average snapshot noise, not seed variation.
 - The rung is chosen from the final nets' pilots; all lines are read on the same rung, so the choice cannot favour a line.
+
+## Amendment 1 (2026-12-12): the stage-0 stop, and the re-launch as VL2
+
+Registered in PR #1962. Nothing here was launched; the coordinator installs and starts it.
+
+### What stopped
+
+The registered apparatus (PR #1945) was installed and launched at 22:03. It ran stage 0's four parts on the GPU:
+
+- **The sampler and the pins' gate coexisted.** Every part returned rc 0, every poll file is non-empty, and
+  `M_train`'s in-process gate line is in its log.
+- **Then the driver stopped with exit 13** at 22:13:38:
+  `replay settings M_train FAILS: realised_differs empty; L_train FAILS: realised_differs empty -> REPLAY SETTINGS INVALID`.
+- Nothing else ran. `run_VH` and `run_VL` were never created, and the waiter exited.
+- The stopped output directory `run_VLnext/` stays in the bank untouched, as evidence.
+
+### Why
+
+- **The check could not pass.** The stage-0 settings check (added for the first review's MINOR 1) required
+  `realised_differs == []`. A one-source replay cannot meet that:
+  - At the replay pin, the realised `presentations` reading is the largest count in the sources' presentation
+    histograms.
+  - With one window, no row is presented twice. Both real manifests show one source, planned 1, histogram `{"1": 84837}`.
+  - So both real manifests carry exactly `[{"flag": "presentations", "realised": 1, "requested": 2}]` and nothing
+    else.
+- **The 32-source bring-up check is unaffected.** Its realised maximum is 2.
+- **The dry runs hid it.** The stub manifests were not shaped like real one-source output: they carried `[]`.
+
+### What changed (and nothing else)
+
+1. **Stage 0's settings check** accepts `realised_differs` equal to exactly that one entry (requested 2, realised 1),
+   and nothing else: an empty list, a second entry or a different entry all fail. The bring-up check keeps `== []`.
+   Every other clause is unchanged.
+2. **M79's benchmark rate floor is 24,000 simulations / s** (was 32,000; see the evidence below). Below it, stage 0
+   still moves its parts aside and exits 1 (retryable).
+3. **Names:**
+   - The driver's log prefix is `VL2:`, its pid file `arms_VL2.pid`, its output directory `run_VL2next/` and its launcher
+     log `launch_VL2.out`.
+   - The bank's installed files are never overwritten, so every changed file gets a new name, following the
+     VS → VS2 → VS3 precedent.
+   - Stage 0 is re-run from scratch by the amended driver (≈ 12 GPU-minutes). The stopped attempt's readings are not
+     reused.
+
+| Bank file | Status | Why | sha256 |
+|---|---|---|---|
+| `run_VL2.sh` | new (from `run_VL.sh`) | output dir, log prefix, pid file, launcher log; the file names below; `CHECK_SHA`; passes `START=$OUT/start.json` to the unchanged prepare; the floor's log text | `820104494fbb48ed2a3c6ee4240d813cc6d415341d9648184a83425ad85ae6a1` |
+| `check_VL2_ready.sh` | new (from `check_VL_ready.sh`) | the changed file names and their sha256s, `arms_VL2.pid` exempt, `REC_PR=1962` | `68588da27fbff5b9ba6a0eaff8c0dbc85983a11a839729ffb2a3c1a95cec1da4` |
+| `va_vl2_rule.py` | new (from `va_vl_rule.py`) | the stage-0 check (1), the floor (2), `OUT = run_VL2next`, the `VL2:` prefix in the GPU-hours reading | `4f8109186d78ca3b89469c60534b140acf2a0e1520d03db4f0c120c73163a62f` |
+| `launch_scratch_VL2.sh` | new (from `launch_scratch_VL.sh`) | `OUT=$BANK/run_VL2next` (hard-coded; the bring-ups and VL's init checkpoint live there) and comments | `f0060099a980332e8811d0c83d60d29a9b1e16a0ce174d487af23e228d0e9c4c` |
+| `prepare_run_VL.sh` | **unchanged, byte-identical** (`2f070b4b…`) | its `START` default names `run_VLnext/start.json`; the amended driver passes `START=$OUT/start.json` | `2f070b4bf38acc3fc1d42a9cfb981ebb9cb39d4f4434c3371e09b2241cd89835` |
+
+**One departure, stated.** The prepare's own comment calls `START=` a dry-run override. Nothing in the file enforces
+that, and the amended driver passes it on the registered bank so the prepare stays byte-identical and reads this run's
+own `start.json`, not the stopped attempt's. That use is not exercised by a driver dry run, whose prepare is a stub;
+the earlier prepare dry run (17 / 17) exercised `START`.
+
+The imported rule files, the ladder3 file and both model specs are unchanged. The readiness check pins the same
+sha256s. The run directories `run_VH` and `run_VL` keep their names; neither exists.
+
+**For the waiter:** the arm is **VL2**.
+- Start `./run_VL2.sh` by its absolute path.
+- Its lines in `arms.log` start `VL2:`. The terminal line is `VL2: finished: …` or one of `VL2: STOPPED …`,
+  `VL2: INVALID …`, `VL2: REFUSED …`, `VL2: PAUSED …`.
+- Exit codes and the retry policy are unchanged.
+
+### The stopped attempt's real stage-0 readings (reported; NOT reused)
+
+| Reading | Value |
+|---|---|
+| collect rate, M (VE79) / L (random-init `s384x10`) | 33,292 / 20,911 simulations / s (ρ 0.628) |
+| train rate, M / L | 5.70 / 4.98 updates / s |
+| derived R_L, m_L | 22,298 / s, 0.1628 s / update |
+| peak GPU memory, M_collect / L_collect / M_train / L_train | 9,296 / 11,538 / 6,375 / 10,034 MiB (ceiling 30,500) |
+
+These are from the attempt that stopped. VL2 measures stage 0 again and seals its own `bench.json`.
+
+ρ (0.628) is above the cost table's range (0.33–0.50), and u_L / u_M (0.873) is far above its range (0.31–0.45). If
+VL2 reads the same, the arm's per-generation cost is below the registered estimate. That changes how many
+generations VL gets (K is measured), not the rule.
+
+### The floor (evidence)
+
+- **The benchmark runs systematically slower than a loop generation.** It is a 1,536-game collect capped at 64 plies,
+  and its 105 active seconds include the process and CUDA-graph start-up. The poll file shows about 8 s of ramp to
+  full memory.
+  - The real benchmark read **33,292** for VE79.
+  - The 36 loop generations 68–79 of VI's three lines read **35,555 ± 510** (sd; range 34,536–36,425), by the same
+    formula from their own `stats.json`.
+  - The benchmark is therefore **0.936 ×** the loop.
+- **32,000 is only 4 % below the one real reading.** At the loop's relative spread (1.44 %), 32,000 is 2.7 sd below
+  33,292. A rerun would trip it now and then, and each trip costs a retry of about 12 GPU-minutes.
+- **The floor exists to catch the starved regime (≈ 12,000 / s).**
+  - 24,000 is 2× the starved rate and 28 % below the real benchmark reading (about 18 sd).
+  - A benchmark at 24,000 would be 30 % below anything VI's lines produced in the loop. That is no longer the parallel
+    regime.
+- The upper report-only bound (40,000) is unchanged.
+
+### Proved on real data (CPU only; the bank read-only, nothing run from a bank path)
+
+`real_artifacts_check.sh` / `.out` (under `source/…/amendment1/`) runs every check that reads a real artefact, against
+the real artefacts that exist now. It uses a scratch directory of symlinks to the bank's entries (the stopped
+`run_VLnext` excluded) plus a scratch copy of the stopped attempt's stage-0 outputs as `run_VL2next/bench` (manifests,
+stats, logs, polls, peaks; no weights, shards or games).
+
+- **The amended `bench-seal` on the real outputs:**
+  - It passes, sealing `bench.json` with exactly the readings above: M 33,292 and L 20,911 simulations / s, ρ 0.628,
+    M 5.70 and L 4.98 updates / s, R_L 22,298, m_L 0.1628, the four peaks, `rate_above_report` false, verdict OK.
+  - A second call re-derives and agrees.
+- **On both real manifests:**
+  - The bring-up form of the check (`== []`, kept) fails on exactly `realised_differs`; the stage-0 form passes.
+  - The one source is VA79's collect, its `manifest_sha256` equal to the file's sha256 now.
+  - `model.pt` and `model_avg.pt` (the stopped attempt's files, hashed read-only) match their seals.
+- **The gate's inputs:**
+  - `net VA79` and `net VE79` hash to their seals. The guard refuses VW79, VA48 and VA78, as it should.
+  - `plan-gate` lists the 16 VL0 / FL0 cells.
+  - `reads` lists VI's 8 sealed VA79 gate cells; all 8 pass `anchor_rule.check` with the driver's exact arguments.
+- **The bring-ups' 32 sources:** run_VA 48–79's collect manifests are all present. Generations 49–79's train summaries
+  carry the updates the windows must equal (318–338 each, 10,144 in all), and VA79's train settings are present.
+- **`need-gib`** gives 99.5 (main line VE).
+- **Found and NOT a defect of the run: `vi-decision` and `start` fail under this CPU interpreter.**
+  - Under the lint python, VI's `rule.json` differs from its re-derivation in the last floating-point digits, and the
+    check compares exactly.
+  - The live driver ran the same check under the production venv at 22:03:46 and passed (its first-start line in
+    `arms.log`), and VL2 runs it under the same venv.
+  - For the checks above that need `start.json`, the stopped attempt's own `start.json` (same VI decision, same VE79
+    and VA79 seals) was copied in.
+  - The fragility (an exact float comparison across interpreters) is recorded here and not changed by this amendment.
+- **Not runnable yet:** any check of a loop generation (none exists), the bring-ups' full `replay-valid` (no bring-up
+  exists), and the cells. Their inputs that exist were checked above.
+
+### Re-run on the final VL2 files (stubs now shaped like real one-source output)
+
+The stub's one-source replays now carry the real `realised_differs` entry and an all-ones histogram, so the old check
+fails on them as it did on the GPU.
+
+- **`stage0_rerun.sh` / `.out`:** **13 / 13 pass.** The happy path; the stage-0 scenarios of both scenario files (rate below the floor (now 20,000) and its rerun, memory over the ceiling, a tampered `bench.json`, rate above 40,000, wrong replay settings, a dirty pin). New cases: a stage-0 replay with a second `realised_differs` entry (13), one with none (13), a 32-source bring-up carrying the one-source entry (13: the bring-up check keeps `[]`), a rate of 25,000 (sealed; the run goes on) and 23,000 (exit 1, 8 parts moved aside).
+- **The launcher harness, all cases:** **29 / 29 pass** (unchanged cases; the bench and bring-up paths now under `run_VL2next/`).
+- **Readiness:** **19 / 19 pass.**
+- **Mutants of `va_vl2_rule.py` that touch stage 0 or this amendment:** **15 / 15 caught** with the 17 stage-0 probes. They are: accept any `realised_differs`; accept nothing (the old `== []`); accept a superset of the entry; stage 0 run with the bring-up form; the bring-ups accepting the entry too; the floor back at 32,000; the floor at 22,000; and the 8 earlier stage-0 mutants.
+- **Byte check:** every bank the re-run ran holds the five final VL2 files byte for byte.
+- **Not re-run:** the full scenario and mutation passes. Nothing outside stage 0, the names and the floor changed:
+  `diff` against the VL files shows only the lines listed above.
