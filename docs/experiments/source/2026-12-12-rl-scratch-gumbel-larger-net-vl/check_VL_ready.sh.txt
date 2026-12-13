@@ -21,7 +21,7 @@
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
 B=${XF_BANK:-$REAL_BANK}
 REC_PR=1945   # this record's PR
-LVL_SHA=fdb0d42f074f0b44f24f45ed229e4a13b509e865cb364f15fdd22a218ecbf2e3   # launch_scratch_VL.sh
+LVL_SHA=a4cf794fba1391dfb570b226c7d315716b0dd01b745b2840e49f4216ccb6e8d7   # launch_scratch_VL.sh
 P_SHA=2f070b4bf38acc3fc1d42a9cfb981ebb9cb39d4f4434c3371e09b2241cd89835       # prepare_run_VL.sh
 R_SHA=9f9db932a545c251d7478df367fbf817655d0ab0ccf7d4c56bfdb331fb885b71       # va_vl_rule.py
 VI_SHA=d2c70d11a9daf7891af2b51f66109d19bf3f89e638312368cfaadc5155c6ff6f   # va_vi_rule.py (imported, unchanged)

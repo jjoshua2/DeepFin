@@ -22,10 +22,59 @@ bench PART=M_train -> rc 0 (want 0) PASS
 bench PART=L_train -> rc 0 (want 0) PASS
 bench PART=M_collect -> rc 0 (want 0) PASS
    bench: peak files 4 (value 1000), earlier attempt moved aside 1
-   bench: samples per part 3 3 3 3 (want >= 1 each, and the rerun M_collect's own samples only: the earlier attempt's poll file moved aside 1); gate refusals in the part logs 0 (want 0); samplers left running 0 (want 0)
+   bench: samples per part 4 4 3 3 (want >= 1 each, and the rerun M_collect's own samples only: the earlier attempt's poll file moved aside 1); gate refusals in the part logs 0 (want 0); samplers left running 0 (want 0)
    mutant (sampler before the python): 1 line changed (want 1)
 bench PART=L_train -> rc 8 (want 8) PASS
    mutant: gate refusals in L_train.log 21 (want 21: the first attempt + 20 retries)
+   mutant (collect parts on the gate-line trigger): 1 line changed (want 1)
+bench PART=M_collect -> rc 1 (want 1) PASS
+<SCRATCH>/launcher_test_frozen.sh: line 116: <SCRATCH>/home/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VLnext/bench/M_collect.poll: No such file or directory
+   mutant: M_collect samples 0 (want 0: the mutant is caught by the exit code the final launcher's M_collect does not give)
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/660904/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/662727/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/664083/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/665211/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/665216/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/660516/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/663629/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/660968/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/667709/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/667711/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/667713/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/670195/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/670197/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/670199/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/672678/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/673817/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/673822/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/674692/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/674716/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/674720/cmdline: No such file or directory
+   launcher SIGKILLed (want 1 then 0): samplers before the SIGKILL 1, 9 s after it 0
+   mutant (sampler loops forever, as before the fix): 1 line changed (want 1)
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/676041/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/676046/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/677397/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/677402/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/678752/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/678754/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/678756/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/676272/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/680112/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/675633/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/682824/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/684187/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/675093/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/685543/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/685548/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/682823/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/686899/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/686901/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/686903/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/688258/cmdline: No such file or directory
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/682215/cmdline: No such file or directory
+   mutant SIGKILLed (want 1 then 1: caught): samplers before the SIGKILL 1, 9 s after it 1
+<SCRATCH>/launcher_test_frozen.sh: line 119: /proc/690183/cmdline: No such file or directory
 bench PART=X -> rc 2 (want 2) PASS
 loop ARM=M MAX_GEN=82 -> rc 9 (want 9) PASS
 loop ARM=M MAX_GEN=82 -> rc 9 (want 9) PASS
@@ -66,6 +115,9 @@ invocations (flags that differ between lines):
  replay --out-dir run_VLnext/bench/L_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
  replay --out-dir run_VLnext/bench/L_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
  replay --out-dir run_VLnext/bench/L_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VLnext/bench/M_collect --generation 1 --init-checkpoint run_VA/loop/gen_0079/train/model_avg.pt --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VLnext/bench/M_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VLnext/bench/M_train --sources-file run_VLnext/bench/sources_1.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
  run --run-dir run_VW/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --weight-average tail --sample-with-replacement --window 4 --updates 329 --allow-config-change
  run --run-dir run_VE/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average ema --allow-config-change
    sources file: 32 lines, first run_VA/loop/gen_0048/collect, last run_VA/loop/gen_0079/collect

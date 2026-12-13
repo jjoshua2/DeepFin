@@ -4,9 +4,12 @@ original's. Probes: the words at every boundary, the table, the walk, and the ru
 banks (rule-dry, gate, rung-select, k-check, next, report, valid, replay-valid, resign-stop, bench-seal, vi-decision,
 net), including every validity-fault bank at its faulty generation.
 
-Usage: mutants.py RULE   (RULE = the rule file to mutate; its imports are taken from <scratch>/ref)"""
+Usage: mutants.py RULE   (RULE = the rule file to mutate; its imports are taken from <scratch>/ref)
+MUTANTS_ONLY=<regex> runs only the mutants whose name matches (a scoped re-run); every probe still runs."""
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -214,7 +217,9 @@ def main() -> int:
     ref = run_all(base)
     print(f"{len(PROBES)} probes; original exit codes: " + " ".join(str(rc) for rc, _ in ref))
     caught = 0
-    for i, (name, (old, new)) in enumerate(MUTANTS.items()):
+    only = os.environ.get("MUTANTS_ONLY")
+    sel = {k: v for k, v in MUTANTS.items() if not only or re.search(only, k)}
+    for i, (name, (old, new)) in enumerate(sel.items()):
         n = SRC.count(old)
         if n != 1:
             print(f"BAD MUTANT ({n} matches): {name}")
@@ -227,7 +232,7 @@ def main() -> int:
         caught += bool(diff)
         print(("CAUGHT  " if diff else "SURVIVED") + f" {name}" + (f"  (first differing probe: {' '.join(x if '/' not in x else x.split('/')[-1] for x in diff[0][:4])})" if diff else ""))
         shutil.rmtree(md)
-    print(f"{caught} / {len(MUTANTS)} mutants caught")
+    print(f"{caught} / {len(sel)} mutants caught" + (f" (MUTANTS_ONLY={only!r}, of {len(MUTANTS)})" if only else ""))
     return 0
 
 

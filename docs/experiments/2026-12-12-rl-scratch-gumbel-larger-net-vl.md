@@ -140,20 +140,29 @@ below run by the registered validity functions on the real manifests (`toy_valid
 
 ## Stage 0: the cost model (sealed before anything else)
 
-Four parts, in order, each behind the PIN's GPU gate: `M_collect` (M79's average), `L_collect` (random-init
-`s384x10`), `M_train` (`s256x8`), `L_train` (`s384x10`).
+Four parts, in order, each behind the launcher's shell gate (`gate`: the PIN's `memory_ceiling`, utilisation, three
+idle samples): `M_collect` (M79's average), `L_collect` (random-init `s384x10`), `M_train` (`s256x8`), `L_train`
+(`s384x10`). Only the two train parts also gate inside the process: `replay` at `fbf5a64db` calls `require_gpu_idle`,
+while `collect` at `4acb64300` does not (in both pins only `cmd_run` and, at `fbf5a64db`, `cmd_replay` call it).
 
-**The peak-memory sampler never exists while a gated python starts.** The pins' `gpu_gate` refuses a gated python while
-any same-user process that is not its ancestor or descendant holds the GPU device, and `nvidia-smi` holds `/dev/dxg`
-while it queries. So the launcher starts the python first and starts the sampler only after the python's own gate line
-(`gpu_gate: simple_rl_loop: OK …`, printed after the gate's last device check) is in the part's log. The sampler is the
-installed VA launcher's `mem_sampler` form: one-shot `nvidia-smi --query-gpu=memory.used` queries 2 s apart. It is
-stopped when the python exits, before any retry's next gated start. A part that passes with no sample → exit 1
-(retryable). The python's own child processes inherit its gate pass and do not re-scan. In the launcher dry run, a
-fake gate refuses whenever a sampler process exists; the final launcher passes it, and a mutant that starts the sampler
-before the python is refused on all 21 attempts. **Not yet observed on the real GPU.** The first real observation is
-stage 0's first part, `M_collect`: its gate passes (the gate line in `bench/M_collect.log`, no `REFUSED`), and
-`bench/M_collect.poll` is non-empty.
+**The peak-memory sampler never exists while a gate runs.** The pins' `gpu_gate` refuses a gated python while any
+same-user process that is not its ancestor or descendant holds the GPU device, and `nvidia-smi` holds `/dev/dxg` while
+it queries. The sampler is the installed VA launcher's `mem_sampler` form: one-shot `nvidia-smi
+--query-gpu=memory.used` queries 2 s apart. The launcher starts the python first, then the sampler, with a per-part
+trigger:
+
+- **Train parts** (`replay`, gated in-process): the sampler starts only after the python's own gate line
+  (`gpu_gate: simple_rl_loop: OK …`, printed after the gate's last device check) is in the part's log.
+- **Collect parts** (`collect`, no in-process gate): the sampler starts as soon as the python is running. The
+  launcher's shell gate has already run, before the python and while no sampler existed.
+
+The sampler stops when the python exits, before any retry's next gate. It loops only while the python's pid is alive,
+so it dies within 2 s of the python even if the launcher is SIGKILLed. A part that passes with no sample → exit 1
+(retryable).
+
+**Not yet observed on the real GPU.** The first real observation is stage 0's `M_collect`: `bench/M_collect.poll` is
+non-empty. That tests the shell gate only. The in-process gate is first tested by `M_train`: its gate line in
+`bench/M_train.log`, no `REFUSED`, and a non-empty `bench/M_train.poll`.
 `va_vl_rule.py bench-seal` derives:
 
 - `rate_X = games × mean_plies_after_book × 37 / active_seconds` (stats.json of each benchmark collect);
@@ -515,10 +524,10 @@ with a `.txt` suffix. Install each without the suffix; the sha256 is the same.
 
 | New file (bank name) | Derived from | sha256 |
 |---|---|---|
-| `run_VL.sh` | `run_VI.sh` (`0ee534ae…`): gate, retry, cell runner, cell check, re-check, resume units | `7f8897fa7dd16cecf7b03f004d89c66ab3d2c04b2a3f3a815ae36a38dd9de1b4` |
-| `check_VL_ready.sh` (`REC_PR` = this PR) | `check_VI_ready.sh` (`284c71d8…`) | `3bd1176c989f43234222adaad95df6ff6a7f470bef18f801b96067f63458679c` |
+| `run_VL.sh` | `run_VI.sh` (`0ee534ae…`): gate, retry, cell runner, cell check, re-check, resume units | `58c4201531f1c2cf2cb2c1ed6343b5b8eb46dab552ce820c12cf40d30a37cf5b` |
+| `check_VL_ready.sh` (`REC_PR` = this PR) | `check_VI_ready.sh` (`284c71d8…`) | `62ef1a17583ce476b02e32ab3a26d7b26d1c06e32e7b7314a46b77e3f75a5fc4` |
 | `va_vl_rule.py` | new; imports `va_vi_rule.py` (and through it the four pinned rule files), all unchanged | `9f9db932a545c251d7478df367fbf817655d0ab0ccf7d4c56bfdb331fb885b71` |
-| `launch_scratch_VL.sh` | `launch_scratch_VI.sh` (`9341b22a…`) loop strings + `launch_scratch_VG.sh`'s resign string; replay and bench stages new | `fdb0d42f074f0b44f24f45ed229e4a13b509e865cb364f15fdd22a218ecbf2e3` |
+| `launch_scratch_VL.sh` | `launch_scratch_VI.sh` (`9341b22a…`) loop strings + `launch_scratch_VG.sh`'s resign string; replay and bench stages new | `a4cf794fba1391dfb570b226c7d315716b0dd01b745b2840e49f4216ccb6e8d7` |
 | `prepare_run_VL.sh` | `prepare_run_VI.sh` (`508dfeea…`): source = M's run, fork 79, `run_VH`, VW's 77–78 collects whole, refuses a source holding 80 | `2f070b4bf38acc3fc1d42a9cfb981ebb9cb39d4f4434c3371e09b2241cd89835` |
 
 The readiness check also pins: `va_vi_rule.py` `d2c70d11…`, `va_next_rule.py` `d9f4ac07…`, `deq_rule.py` `901268c3…`,
@@ -548,7 +557,8 @@ Harnesses and outputs in the source directory (local paths replaced by placehold
 
 Every scenario bank installed the five registered files byte for byte. This was checked after the runs (79 banks,
 counting the hard-linked twins). The two exceptions are `disk_midrun_mutant` and `lastgen_mut_a`, which run deliberately
-mutated drivers.
+mutated drivers. That check was against the previous round's files. After the second review, the banks re-run on the
+final files were checked again (see the scoped re-run below).
 
 - **VI's three outcomes, end to end** (exit 0; K = 12 in all three; gate PASS):
   - VI → VA79: VL HARM (at this horizon), VH NOT RESOLVED, next VA115.
@@ -662,6 +672,19 @@ exercised. The next five came with the coordinator's amendments, and the rest wi
   - **Replay sources order not checked:** an equivalent mutant. The manifest-sha clause is zipped with the expected
     path order, so any reordering already fails it. The mutant now drops the whole sources check.
 
+**Scoped re-run after the second review** (`stage0_rerun.sh`, `stage0_rerun.out.txt`, `mutants_stage0.out.txt`). Only
+`launch_scratch_VL.sh` changed (the sampler's trigger and lifetime). Through its sha256 the readiness check's `LVL_SHA`
+and the driver's `CHECK_SHA` changed too; the driver's logic and the rule (`9f9db932…`) are byte-unchanged. The fake
+launcher stands in for the real one in every driver scenario, so the launcher change cannot alter them.
+
+- Re-run on the final files: the happy path and every stage-0 scenario, from both scenario files (rate below the floor
+  and its rerun, memory over the ceiling, a tampered `bench.json`, rate above 40,000, wrong replay settings, a dirty
+  replay pin). **9 / 9 pass**, and all 7 banks hold the five final files byte for byte.
+- The 9 mutants that touch stage 0: **9 / 9 caught** with all 142 probes.
+- The launcher harness (above) and the readiness check, both re-run in full.
+- `scenarios.out`, `scenarios2.out` and `mutants.out` are from the previous round's files, which differ from the final
+  ones only in these three places.
+
 **The real prepare script** (synthetic main-line runs 0–79 sealing `sha256_tree` digests, with VI's fork-layout path
 prefixes): **17 / 17 pass** (`prepare_dry.out.txt`).
 
@@ -675,7 +698,7 @@ prefixes): **17 / 17 pass** (`prepare_dry.out.txt`).
   recorded dirty; `start.json` naming a line whose run is absent; `start.json` naming no line.
 
 **The real launcher** (stub home: the real loop and replay pin worktrees, a fake `nvidia-smi`, a stub python that logs
-`simple_rl_loop.py`'s argv): **28 / 28 pass** (`launcher_test.out.txt`).
+`simple_rl_loop.py`'s argv): **29 / 29 pass** (`launcher_test.out.txt`).
 
 - M80 (with `--allow-config-change`, the one recorded change) then M81 (without). VH80 is refused before
   `prepared_from_M79.json` exists (exit 9), then runs with `--lr 5e-4 --reapply-optimizer-hparams
@@ -686,10 +709,17 @@ prefixes): **17 / 17 pass** (`prepare_dry.out.txt`).
   79 in order); a complete bring-up is not rerun; a partial FL is moved aside first.
 - The benchmark parts: the collects at 1,536 games, `--max-plies 64` (M79's average; random-init `s384x10`), the
   trains as one-source replays of VA79; four peak-memory files; an earlier attempt moved aside, its poll file too.
-- **The sampler and the gate** (review blocker 1): the stub python acts as a gate that refuses whenever a sampler process
-  exists, and holds each part 6 s after its gate line. All four parts pass with 3 samples each, 0 refusals in the part
-  logs and no sampler left running. A mutant launcher that starts the sampler before the python is refused on the first
-  attempt and all 20 retries (21 refusals, exit 8).
+- **The sampler and the gate** (review blocker 1 and the follow-up's blocker A / minor B): the stub python gates
+  in-process, and prints the gate line, only for `run` and `replay`, as the pins do. Its gate refuses whenever a sampler
+  process exists. Each benchmark part works for 6 s.
+  - All four parts pass: 4 / 4 / 3 / 3 samples (collect parts sample from the start, train parts from their gate
+    line). There are 0 refusals in the part logs and no sampler is left running.
+  - Mutant: the sampler started before the python. It is refused on the first attempt and all 20 retries (21
+    refusals, exit 8).
+  - Mutant: the collect parts on the gate-line trigger. No sample is taken and `M_collect` exits 1 (the final
+    launcher's gives 0).
+  - The launcher SIGKILLed mid-part: one sampler before, none 9 s after (it dies with the python). Mutant with the
+    pre-fix `while :` loop: the sampler is still running 9 s after (caught).
 - Refused (exit 2): MAX_GEN 79 or 116 for M, 61 for VL, ARM VX, an empty MAX_GEN, an unknown stage, NET XL, PART X.
   Refused (exit 9): a `run_config.json` with two changes beyond VI's; `start.json` naming VS.
 - With `start.json` naming VE or VW, M80 runs that line's VI recipe in `run_VE` / `run_VW`.
@@ -715,8 +745,10 @@ refuses both overrides on the registered bank): **19 / 19 pass** (`ready_dry.out
 
 - Stage 0's real rates, ρ and memory peaks (the cost model's inputs) and whether M79's benchmark rate is above the floor.
 - Whether the peak-memory sampler and the pins' GPU gate coexist on the real GPU (Stage 0). The dry run proves the
-  order (no sampler at any gated start), not the gate's real device scan. The first real observation settles it: stage
-  0's `M_collect` passes its gate and leaves a non-empty `bench/M_collect.poll`.
+  order (no sampler at any in-process gate), not the gate's real device scan. `M_collect` leaving a non-empty
+  `bench/M_collect.poll` tests the shell gate; `M_train` passing its in-process gate with a non-empty
+  `bench/M_train.poll` settles the rest. Also unobserved: whether a one-shot `nvidia-smi` beside a running replay
+  disturbs it, and whether 2-s sampling catches the true peak of a ≈ 160-update window.
 - The real replay at `s384x10` scale: its wall (the bring-up charge), its disk per window, its memory, and whether VL0
   is anywhere near VA79 (the gate's premise). The CPU toy proves the flags and records, not the outcome.
 - The real loop with an `s384x10` net under resign (the resign share band is a guess at a stronger / weaker net).
