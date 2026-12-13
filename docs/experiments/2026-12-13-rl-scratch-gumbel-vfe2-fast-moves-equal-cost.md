@@ -518,6 +518,28 @@ behaviour. `happy_ve_driver.out` is the first full happy run, made before the le
 - **ADOPT is an operating choice, not a strength claim** (P(ADOPT or HELPS | true 0) ≈ 0.26–0.30).
 - The main-line word reads M148–151 against M115, one start net on every block: its snapshot noise does not average.
 
+## Corrections after the independent review (apparatus unchanged)
+
+These correct statements made above; no apparatus file, threshold or rule changed.
+
+- **Disk (Departures 1) is out of date.** Session scratch outside the bank was cleared after that paragraph was
+  written; the bank had ≈ 104 GiB free with 46 VL2 phases left, so ≈ 77 GiB is expected when VL2 ends against the
+  56.9 GiB the first start needs. No bank data needs to be removed; `run_VL2next/bringup` and `run_VLnext` stay. Free
+  space is re-read immediately before the install.
+- **The table row claiming F's cross-check `cdiff == [full_prob, games]` was "proven on VFE51–60" was not true of the
+  author's script** (that clause sat in its expected-fail set). The reviewer proved it separately on real artefacts:
+  VFE51 against VA51 and VFE60 against VA60 differ in the collect settings in exactly `full_prob` and `games` and in
+  the train settings in nothing; VH85 against VE85 shows no run-directory path leaking into the settings.
+- **Confound added: the cost model slightly favours F.** Wall minutes per registered minute were 1.001 for VA, 1.024
+  for VFE and 1.022 for VF, so at equal registered cost F receives about 2.3 % more GPU time (roughly 0.6 of a
+  generation). The realised wall time per line is reported with the verdict.
+- **Expect K ≈ 25–26, not 27.** At full-search share 0.125 resign fires later and saves fewer plies, so an F generation
+  should cost about 9.5 registered minutes. K is whatever the realised costs give; nothing in the rule depends on 27.
+- **F does not store twice M's rows per generation.** With twice the games at half the full-search share it stores
+  about 1.1–1.25× M's rows; the two-generation, each-row-once window is arm VFE's registered recipe.
+- **Already proven, listed above as unproven:** F116's carried cross-generation average, raw restore and ledger
+  rebuild use the same lean-copy fork at the same pin as VH80, which sealed valid on the GPU with the carried state.
+
 ## Record of the session
 
 Registered by the author agent; reviewed by a separate, non-author review agent (comment on the PR). Not launched.
