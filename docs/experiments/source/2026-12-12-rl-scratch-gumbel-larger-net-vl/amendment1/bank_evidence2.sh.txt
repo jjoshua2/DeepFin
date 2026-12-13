@@ -1,0 +1,23 @@
+#!/bin/bash
+# Amendment 1: copy the FINAL VL2 apparatus (byte for byte, .txt suffix) into the record's source directory, and the
+# amendment's harnesses and outputs (local paths replaced by placeholders) into its amendment1/ subdirectory. Refuses
+# if any local path or the login survives. No path or login is written in this file: both come from the environment.
+set -eu
+S=$(cd "$(dirname "$0")/.." && pwd)
+WT=${WT:?set WT to the worktree root}
+W=$WT/docs/experiments/source/2026-12-12-rl-scratch-gumbel-larger-net-vl
+A=$W/amendment1
+rm -rf "$A"; mkdir -p "$A"
+for f in run_VL2.sh check_VL2_ready.sh va_vl2_rule.py launch_scratch_VL2.sh; do cp "$S/final2/$f" "$W/$f.txt"; done
+cmp -s "$S/final2/prepare_run_VL.sh" "$W/prepare_run_VL.sh.txt" || { echo "prepare_run_VL.sh differs from the banked one"; exit 1; }
+TMPROOT=${S%%/-*}                   # the scratch root, without the flattened home part
+scrub() { sed -e "s|$S/hom[e]/|<STUB_HOME>/|g" -e "s|$S|<SCRATCH>|g" -e "s|$TMPROOT/[^ ]*/tasks|<TASKS>|g" -e "s|$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206|<BANK>|g" \
+  -e "s|$HOME/chess-artifacts/venvs/lint-ci-pin/bin/python|<CPU_PY>|g" -e "s|$HOME/projects/chess-worktrees|<WORKTREES>|g" \
+  -e "s|$HOME/chess-artifacts|<ARTIFACTS>|g" -e "s|$HOME/projects/chess|<LIVE_CHECKOUT>|g" -e "s|$HOME|<HOME>|g" "$1" > "$2"; }
+for f in dry.sh fake_launcher.py fake_match.py stub_prepare.sh stub_ready.sh launcher_test.sh ready_dry.sh stage0_rerun.sh mutants.py \
+         fill.sh real_artifacts_check.sh bank_evidence2.sh; do scrub "$S/stubtools2/$f" "$A/$f.txt"; done
+for f in stage0_rerun.out launcher_test.out ready_dry.out mutants_stage0.out real_artifacts_check.out happy_driver.out; do scrub "$S/out2/$f" "$A/$f.txt"; done
+u=$(id -un)
+hd=$(basename "$(dirname "$HOME")")   # the home root's name, never written here
+if grep -rlE "/$hd/|-$hd-|$TMPROOT|\\b$u\\b" "$A" "$W"/*VL2*.txt; then echo "LOCAL PATHS OR THE LOGIN REMAIN"; exit 1; fi
+ls "$A" | wc -l
