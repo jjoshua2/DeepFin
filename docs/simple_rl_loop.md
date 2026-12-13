@@ -1146,6 +1146,62 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   train losses, held-out and trained-row policy CE / value NLL for the raw and
   averaged weights (with the sampled trained rows' game ids), wall time and peak RSS.
 
+## Depth growth (`scripts/grow_checkpoint.py`)
+
+A deeper net can start from a trained one at the same function instead of from
+random weights (`chess_anti_engine/model/grow.py`, CPU only):
+
+```bash
+PYTHONPATH=. python scripts/grow_checkpoint.py --source-checkpoint SRC/gen_G/train/model.pt \
+    --source-average SRC/gen_G/train/model_avg.pt --source-spec s256x8.json \
+    --target-spec s256x12.json --insert-after 1,3,5,7 --seed S \
+    --rows SRC/gen_G/collect/shards/shard_00000.zarr --out-dir OUT
+python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.pt \
+    --init-optimizer-state checkpoint --warmup-steps 0 ...   # continue in the normal loop
+```
+
+- **What it guarantees.** One new block after each listed OLD block. Its residual
+  branches (`out_proj`, `ffn.2`) are zero. The preceding block's `ln2` gamma/beta
+  move to the new block's `ln2`; that block's `ln2` and the new `ln1` become the
+  identity. Deepnorm's branch scale depends on the layer count, so every old
+  `out_proj` / `ffn.2` is multiplied by `k = s_old / s_new` ((12/8)^0.25 for
+  8 -> 12). The grown net then computes the source's function up to LayerNorm
+  `eps`, and exactly with `eps = 0`. The tool refuses to write unless two
+  checks pass, on every output head over the given rows (CPU). (a) fp64 copies
+  with every LayerNorm `eps` at 0 agree to 1e-8; this is the correctness check,
+  since a defect in the construction shows at 1e-3 or more. (b) The nets as the
+  loop runs them (fp32, real `eps`) agree to 5e-4. The `eps` residual is
+  per-token: it re-normalises an already-normalised residual. On the scratch
+  line's VE79 grown 8 -> 12, over 4,096 collect rows, it measured 6.5e-5 (raw)
+  and 1.13e-4 (average) on the policy logits, and at most 6.3e-6 on any
+  legal-move probability. The tool also checks the average, re-reads the
+  written file with the loader, and runs the loop's own
+  `init_optimizer_from_checkpoint` on it. The new blocks train from the first
+  update: the zeroed projections get gradient at once, everything behind them
+  after one step.
+- **Optimizer state.** Old parameters keep their moments under their new names.
+  For the `k`-scaled tensors, `exp_avg /= k` and `exp_avg_sq /= k**2`. The moved
+  `ln2` moments go with their values. New parameters, and the preceding block's
+  now-identity `ln2`, have no state, so NAdam starts them at step 0. Per-layer
+  rows (`smolgen_layer_head_scale`) are re-indexed, with zero moments in the new
+  rows. zclip's state is carried. `manifest.json` lists every slot as mapped,
+  rescaled, moved or fresh.
+- **What it refuses.** An existing `--out-dir`; a source checkpoint whose `arch`
+  is not `--source-spec`; a target spec that differs from the source in
+  anything but `num_layers` (or whose depth is not the source's plus the
+  insertions); a position before block 0 or past the last block; per-layer
+  width or FFN schedules; any block that is not the post-norm `TransformerBlock`;
+  unknown or missing state keys; a broken `gen_weight` tie; an optimizer other
+  than NAdamW / AdamW, or one whose slot layout its Trainer does not reproduce.
+- **Three hand-off confounds of the `--init-checkpoint` route.** A grown arm
+  started this way differs from its parent line in more than depth:
+  1. generation 1 collects with the RAW grown weights, not a weight average;
+  2. generation 1's train window holds only its own collect, about half a normal
+     phase of updates;
+  3. the weight average restarts (the EMA is zero-initialised at generation 1;
+     `model_avg.pt` is for arenas and is not read by the loop).
+  The scheduler and trainer step are not adopted either; pass `--warmup-steps 0`.
+
 ## Collect gates
 
 `scripts/simple_rl_collect_gates.py <run>/gen_NNNN/collect` prints JSON
