@@ -1,8 +1,10 @@
 """Function-preserving depth growth of a ``ChessNet`` (model state and optimizer state).
 
 A grown net computes the same function as its source, up to LayerNorm ``eps``
-(about 2e-5 on the logits of the scratch loop's ``s256x8``; exactly, with every
-LayerNorm ``eps`` at 0). The construction, for ``ChessNet``'s post-norm blocks
+(on the scratch line's VE79, ``s256x8`` grown to 12 blocks after blocks 1, 3, 5,
+7, over 4,096 collect rows: 6.5e-5 (raw) and 1.13e-4 (average) on the policy
+logits in fp32; about 3e-14 in fp64 with every LayerNorm ``eps`` at 0, where the
+construction is exact; the residual is linear in ``eps``). The construction, for ``ChessNet``'s post-norm blocks
 ``x = ln1(x + attn(x) * s)``, ``x = ln2(x + ffn(x) * s)``:
 
 * a new block is inserted AFTER an existing block ``j`` (never before block 0:
@@ -68,6 +70,14 @@ _MOMENT_KEYS = ("exp_avg", "exp_avg_sq")
 
 class GrowError(ValueError):
     """A growth request this module refuses (never a silent fallback)."""
+
+
+def require_finite(tensors: dict[str, Any], label: str) -> None:
+    """Refuse a NaN or an infinity in any tensor of ``tensors`` (a state dict, or one optimizer slot)."""
+    bad = sorted(k for k, v in tensors.items()
+                 if torch.is_tensor(v) and v.is_floating_point() and not bool(torch.isfinite(v).all()))
+    if bad:
+        raise GrowError(f"{label} holds non-finite values in {bad[:8]} ({len(bad)} tensors)")
 
 
 @dataclass(frozen=True)
@@ -215,6 +225,7 @@ def grow_model_state(source_state: dict[str, torch.Tensor], source_model: nn.Mod
     shapes = [k for k in want if tuple(want[k].shape) != tuple(source_state[k].shape)]
     if shapes:
         raise GrowError(f"the source state's shapes differ from the source spec at {shapes[:8]}")
+    require_finite(source_state, "the source state")
 
     k = branch_scale(source_model) / branch_scale(target_model)
     o2n = plan.old_to_new()
@@ -350,6 +361,7 @@ def grow_optimizer_state(source_opt: dict[str, Any], source_names: list[str], ta
             tgt_group[n] = gi
         base += s
     for slot, st in state.items():
+        require_finite(st, f"optimizer slot {slot} ({source_names[int(slot)]})")
         unknown = set(st) - ADAM_STATE_KEYS
         if unknown:
             raise GrowError(f"optimizer slot {slot} ({source_names[int(slot)]}) holds state {sorted(unknown)}: only "
@@ -420,33 +432,68 @@ def max_output_difference(a: nn.Module, b: nn.Module, x: torch.Tensor, *, batch:
             if set(oa) != set(ob):
                 raise GrowError(f"the models emit different heads: {sorted(set(oa) ^ set(ob))}")
             for key in oa:
+                # torch's max propagates NaN (and inf - inf is NaN), but Python's does not: ``max(0.0, nan)`` is
+                # 0.0. Keep a NaN once seen, so ``worst`` reads it as infinite.
                 d = float((oa[key].double() - ob[key].double()).abs().max())
-                out[key] = max(out.get(key, 0.0), d)
+                prev = out.get(key, 0.0)
+                out[key] = float("nan") if (d != d or prev != prev) else max(prev, d)
     finally:
         a.train(a_was)
         b.train(b_was)
     return out
 
 
+def _exact_copy(m: nn.Module) -> nn.Module:
+    import copy
+
+    c = copy.deepcopy(m).double()
+    for mod in c.modules():
+        if isinstance(mod, nn.LayerNorm):
+            mod.eps = 0.0
+    return c
+
+
+def exact_regrow(source: nn.Module, fresh_target: nn.Module,
+                 plan: GrowPlan) -> tuple[nn.Module, nn.Module, dict[str, torch.Tensor]]:
+    """The grow redone on fp64 copies (every LayerNorm ``eps`` 0): (source64, grown64, grown64's state)."""
+    src, tgt = _exact_copy(source), _exact_copy(fresh_target)
+    state, _ = grow_model_state(src.state_dict(), src, tgt, plan)
+    tgt.load_state_dict(state, strict=True)
+    return src, tgt, state
+
+
 def construction_difference(source: nn.Module, fresh_target: nn.Module, plan: GrowPlan, x: torch.Tensor,
                             *, batch: int = 256) -> dict[str, float]:
     """The construction's own error: ``source`` grown into ``fresh_target`` (a fresh target-spec model) on fp64
     copies, both with every LayerNorm ``eps`` at 0, where the construction is exact. A correct grow reads about
-    1e-12; a defect 1e-3 or more. (An fp32 grow adds fp32 rounding of the k-scaled weights and the eps residual;
+    1e-14; a defect 1e-3 or more. (An fp32 grow adds fp32 rounding of the k-scaled weights and the eps residual;
     ``max_output_difference`` on the fp32 nets measures those.)"""
-    import copy
-
-    def exact(m: nn.Module) -> nn.Module:
-        c = copy.deepcopy(m).double()
-        for mod in c.modules():
-            if isinstance(mod, nn.LayerNorm):
-                mod.eps = 0.0
-        return c
-
-    src, tgt = exact(source), exact(fresh_target)
-    state, _ = grow_model_state(src.state_dict(), src, tgt, plan)
-    tgt.load_state_dict(state, strict=True)
+    src, tgt, _ = exact_regrow(source, fresh_target, plan)
     return max_output_difference(src, tgt, x.double(), batch=batch)
+
+
+def state_deviation(written: dict[str, torch.Tensor], expected: dict[str, torch.Tensor]) -> tuple[float, str]:
+    """Largest relative deviation of ``written`` from ``expected`` (same keys; |w - e| / |e|, and |w| where e == 0),
+    with the key it occurs at. Non-finite values count as infinite. Refuses differing key sets or shapes."""
+    if set(written) != set(expected):
+        raise GrowError(f"written state keys differ from the expected: {sorted(set(written) ^ set(expected))[:8]}")
+    worst_v, worst_k = 0.0, ""
+    for k, e in expected.items():
+        w = written[k]
+        if tuple(w.shape) != tuple(e.shape):
+            raise GrowError(f"written {k} has shape {tuple(w.shape)}, expected {tuple(e.shape)}")
+        if not w.is_floating_point():
+            v = 0.0 if torch.equal(w, e.to(w.dtype)) else float("inf")
+        else:
+            wd, ed = w.double(), e.double()
+            if not bool(torch.isfinite(wd).all()):
+                v = float("inf")
+            else:
+                den = ed.abs()
+                v = float(torch.where(den > 0, (wd - ed).abs() / den.clamp_min(1e-300), wd.abs()).max()) if wd.numel() else 0.0
+        if v > worst_v or not worst_k:
+            worst_v, worst_k = v, k
+    return worst_v, worst_k
 
 
 def worst(diff: dict[str, float]) -> float:

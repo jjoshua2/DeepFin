@@ -7,8 +7,10 @@ init: on a freshly built net the LayerNorm move would be invisible (identity aff
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -252,6 +254,35 @@ def test_value_head_parameters_are_unchanged() -> None:
         assert torch.equal(a, b), n
 
 
+def test_a_nan_output_is_never_a_small_difference() -> None:
+    """``max(0.0, nan)`` is 0.0: a NaN head must still read as the worst difference, not as agreement."""
+    cfg = _cfg(TOY)
+    src = _perturbed(cfg)
+    bad = _perturbed(cfg)
+    with torch.no_grad():
+        bad.value_wdl.net[-1].bias.fill_(float("nan"))
+    diff = grow.max_output_difference(src, bad, _x(), batch=16)
+    assert diff["wdl"] != diff["wdl"]  # NaN survives every batch
+    assert grow.worst(diff) == float("inf")
+    assert grow.worst({"a": float("inf")}) == float("inf")
+
+
+def test_non_finite_source_weights_or_moments_are_refused() -> None:
+    cfg = _cfg(TOY)
+    src = _perturbed(cfg)
+    plan = grow.plan_growth(2, [1])
+    tgt = grow.build_fresh(dataclasses.replace(cfg, num_layers=3), 0)
+    for bad in (float("nan"), float("inf")):
+        state = {k: v.clone() for k, v in src.state_dict().items()}
+        state["blocks.0.ffn.0.weight"][0, 0] = bad
+        with pytest.raises(grow.GrowError, match="non-finite"):
+            grow.grow_model_state(state, src, tgt, plan)
+        opt = {"state": {0: {"step": torch.tensor(1.0), "exp_avg": torch.tensor([bad]),
+                             "exp_avg_sq": torch.ones(1)}}, "param_groups": [{"params": [0], "lr": 1e-3}]}
+        with pytest.raises(grow.GrowError, match="non-finite"):
+            grow.grow_optimizer_state(opt, ["a"], ["a"], [1], plan, 1.0, {"a": (1,)})
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the checkpoint tool and the loop's --init-optimizer-state checkpoint route
 # ---------------------------------------------------------------------------------------------------------------------
@@ -261,64 +292,114 @@ def _spec_file(path: Path, **over: Any) -> Path:
     return path
 
 
-def _source_checkpoint(path: Path) -> Path:
-    """A Trainer checkpoint of the toy spec with real optimizer moments (two steps) and perturbed weights."""
-    from chess_anti_engine.simple_rl.learn import TrainSettings, build_trainer
-
-    trainer = build_trainer(_cfg(TOY), TrainSettings(device="cpu", lr=1e-3), log_dir=None)
-    trainer.model.load_state_dict(_perturbed(_cfg(TOY)).state_dict())
-    for _ in range(2):
-        for p in trainer.model.parameters():
-            p.grad = torch.randn_like(p) * 1e-3
-        trainer.opt.step()
-    trainer.save(path)
-    return path
-
-
 def _rows(path: Path) -> Path:
     np.savez(path, x=_x(40).numpy().astype(np.float16))
     return path
 
 
-def _tool(tmp_path: Path, out: str = "grown", positions: tuple[int, ...] = (0, 1)) -> tuple[Path, dict]:
+#: The scratch main line's train options (launch_scratch_* strings), at toy scale.
+MAINLINE_TRAIN = ["--grad-clip", "zclip", "--value-head-lr-mult", "0.25", "--w-wdl", "0.25",
+                  "--weight-average", "ema", "--weight-average-decay", "0.996"]
+
+
+def _loop_argv(run: Path, openings: Path, spec: Path, *, games: int) -> list[str]:
+    from tests.test_simple_rl_resume import _argv
+
+    argv = _argv(run, openings, spec)
+    argv[argv.index("--generations") + 1] = "1"
+    argv[argv.index("--games") + 1] = str(games)
+    argv[argv.index("--batch-size") + 1] = "4"
+    return [*argv, *MAINLINE_TRAIN]
+
+
+@pytest.fixture(scope="module")
+def mainline(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """A toy source trained BY THE LOOP with the main line's options (zclip past its 25-step warmup, value-head LR
+    x0.25, w_wdl 0.25, the carried EMA 0.996), so its average differs from its raw weights."""
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_resume import _setup
+
+    tmp = tmp_path_factory.mktemp("mainline")
+    spec = _spec_file(tmp / "s.json")
+    with pytest.MonkeyPatch.context() as mp:
+        openings, _ = _setup(tmp, mp)
+        assert simple_rl_loop.main(_loop_argv(tmp / "run", openings, spec, games=8)) == 0
+    train = tmp / "run" / "gen_0001" / "train"
+    raw = torch.load(train / "model.pt", map_location="cpu", weights_only=True)
+    assert raw["zclip"]["initialized"], raw["zclip"]  # past zclip's warmup: a real EMA to carry
+    assert raw["grad_clip_mode"] == "zclip"
+    return {"raw": train / "model.pt", "avg": train / "model_avg.pt", "spec": spec, "openings": openings,
+            "rows": _rows(tmp / "rows.npz")}
+
+
+def _tool(m: dict[str, Path], out: Path, *, positions: tuple[int, ...] = (0, 1), raw: Path | None = None,
+          avg: Path | None = None) -> dict:
     from scripts.grow_checkpoint import grow_checkpoint
 
-    src = tmp_path / "src.pt"
-    if not src.exists():
-        _source_checkpoint(src)
-        torch.save({"model": torch.load(src, weights_only=True)["model"],
-                    "arch": torch.load(src, weights_only=True)["arch"]}, tmp_path / "src_avg.pt")
-    manifest = grow_checkpoint(
-        source_checkpoint=src, source_spec=_spec_file(tmp_path / "s.json"),
-        target_spec=_spec_file(tmp_path / "t.json", num_layers=2 + len(positions)), insert_after=list(positions),
-        seed=11, rows=_rows(tmp_path / "rows.npz"), out_dir=tmp_path / out, source_average=tmp_path / "src_avg.pt")
-    return tmp_path / out, manifest
+    target = _spec_file(out.parent / f"{out.name}_t.json", num_layers=2 + len(positions))
+    return grow_checkpoint(source_checkpoint=raw or m["raw"], source_spec=m["spec"], target_spec=target,
+                           insert_after=list(positions), seed=11, rows=m["rows"], out_dir=out,
+                           source_average=avg or m["avg"])
 
 
-def test_tool_writes_a_checkpoint_the_loop_init_route_accepts(tmp_path: Path) -> None:
+def _sha(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _outputs(path: Path) -> dict[str, torch.Tensor]:
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    with torch.no_grad():
+        return load_model_from_checkpoint(path, device="cpu").eval()(_x(40))
+
+
+def test_tool_writes_a_checkpoint_the_loop_init_route_accepts(mainline: dict[str, Path], tmp_path: Path) -> None:
     """``init_optimizer_from_checkpoint`` is the function the loop pin 4acb64300 calls at generation 1; it (with
     check_init_optimizer_source, load_weights, _resolve_group_diff, build_trainer) is byte-identical at that pin and
     on main, so main's copy is the pin's."""
     from chess_anti_engine.simple_rl.learn import TrainSettings, build_trainer, init_optimizer_from_checkpoint
 
-    out, manifest = _tool(tmp_path)
+    out = tmp_path / "grown"
+    manifest = _tool(mainline, out)
     assert sorted(p.name for p in out.iterdir()) == ["manifest.json", "model.pt", "model_avg.pt"]
-    assert manifest["max_abs_difference"]["raw"]["policy_own"] <= 1e-4
-    assert max(manifest["max_abs_difference"]["average"].values()) <= 1e-4
-    avg = torch.load(out / "model_avg.pt", map_location="cpu", weights_only=True)["model"]
-    tied = [t for n, t in avg.items() if grow._GEN_WEIGHT_RE.match(n)]
+    # The manifest hashes ARE the written files'.
+    assert manifest["target"]["checkpoint_sha256"] == _sha(out / "model.pt")
+    assert manifest["target"]["average_sha256"] == _sha(out / "model_avg.pt")
+    assert manifest["source"]["checkpoint_sha256"] == _sha(mainline["raw"])
+    for part in ("written_raw", "written_average"):
+        assert grow.worst(manifest[part]["max_abs_difference_fp32"]) <= 5e-4
+        assert grow.worst(manifest[part]["max_abs_difference_fp64_eps0_regrow"]) <= 1e-9
+        assert manifest[part]["max_relative_tensor_deviation"] <= 1e-6
+    # The average is the AVERAGE grown: it computes the source average's function, not the raw net's.
+    src_raw, src_avg = _outputs(mainline["raw"]), _outputs(mainline["avg"])
+    got_raw, got_avg = _outputs(out / "model.pt"), _outputs(out / "model_avg.pt")
+    assert float((src_raw["wdl"] - src_avg["wdl"]).abs().max()) > 1e-3  # the fixture's two nets differ
+    for key in src_raw:
+        assert float((got_avg[key] - src_avg[key]).abs().max()) <= 5e-4, key
+        assert float((got_raw[key] - src_raw[key]).abs().max()) <= 5e-4, key
+    avg_payload = torch.load(out / "model_avg.pt", map_location="cpu", weights_only=True)
+    tied = [t for n, t in avg_payload["model"].items() if grow._GEN_WEIGHT_RE.match(n)]
     assert len(tied) == 4
     assert len({t.untyped_storage().data_ptr() for t in tied}) == 1  # saved once
-    want = TrainSettings(device="cpu", lr=1e-3, init_optimizer_state="checkpoint", warmup_steps=0)
+
+    src = torch.load(mainline["raw"], map_location="cpu", weights_only=True)
     payload = torch.load(out / "model.pt", map_location="cpu", weights_only=True)
-    trainer = build_trainer(model_config_from_arch(payload["arch"]), want, log_dir=None)
-    info = init_optimizer_from_checkpoint(trainer, out / "model.pt", want)
-    assert info["state_step_min"] == info["state_step_max"] == 2
+    assert payload["zclip"] == src["zclip"]  # the source's adaptive clip state, carried
     assert payload["arch"]["num_layers"] == 4
     assert manifest["target"]["unique_params"] == manifest["target"]["fresh_target_spec_unique_params"]
+    steps = [int(st["step"]) for st in src["opt"]["state"].values()]
+    written = manifest["optimizer"]["written"]
+    assert (written["state_step_min"], written["state_step_max"]) == (min(steps), max(steps))
+    assert written["zclip_state_restored"] is True
+    want = TrainSettings(device="cpu", lr=1e-3, grad_clip="zclip", init_optimizer_state="checkpoint", warmup_steps=0)
+    info = init_optimizer_from_checkpoint(build_trainer(_cfg(TOY, num_layers=4), want, log_dir=None),
+                                          out / "model.pt", want)  # the loop's flags, without adopting groups
+    assert info["state_step_max"] == max(steps)
+    assert info["zclip_state_restored"] is True
 
     # Slot by slot, against the source's moments.
-    src = torch.load(tmp_path / "src.pt", map_location="cpu", weights_only=True)
     s_state = {n: src["opt"]["state"][i] for i, n in enumerate(src["opt_param_names"]) if i in src["opt"]["state"]}
     t_state = {n: payload["opt"]["state"].get(i) for i, n in enumerate(payload["opt_param_names"])}
     k = manifest["plan"]["k_branch_rescale"]
@@ -336,26 +417,171 @@ def test_tool_writes_a_checkpoint_the_loop_init_route_accepts(tmp_path: Path) ->
     assert torch.equal(rows[2], s_state["smolgen_layer_head_scale"]["exp_avg"][1])
     assert float(rows[1].abs().max()) == 0.0
     counts = manifest["optimizer"]["counts"]
-    assert (counts["no_source_state"], counts["rescaled"], counts["moved_ln2"]) == (0, 8, 4)
+    assert (counts["rescaled"], counts["moved_ln2"]) == (8, 4)
 
 
-def test_tool_refuses_and_leaves_nothing(tmp_path: Path) -> None:
+def _corrupt_file(path: Path, edit: Any) -> None:
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    edit(payload)
+    torch.save(payload, path)
+
+
+def _shift_value_head(payload: dict) -> None:
+    payload["model"]["value_wdl.net.2.bias"] = payload["model"]["value_wdl.net.2.bias"] + 1e-2
+
+
+def _drop_zclip(payload: dict) -> None:
+    payload.pop("zclip")
+
+
+def _alter_zclip(payload: dict) -> None:
+    payload["zclip"] = {**payload["zclip"], "mean": float(payload["zclip"]["mean"]) * 2.0}
+
+
+def _alter_group(payload: dict) -> None:
+    payload["opt"]["param_groups"][0]["weight_decay"] = 0.123
+
+
+def _defect_write_raw(edit: Any) -> Any:
+    from scripts import grow_checkpoint as gc
+
+    real = gc.write_raw
+
+    def write(trainer: Any, path: Path) -> None:
+        real(trainer, path)
+        _corrupt_file(path, edit)
+    return write
+
+
+def _swap_average(real: Any) -> Any:
+    """Writes the RAW grown net's tensors as the average (the file a wrong wiring would produce)."""
+    def write(_state: dict, cfg: Any, path: Path) -> None:
+        real(torch.load(path.parent / "model.pt", map_location="cpu", weights_only=True)["model"], cfg, path)
+    return write
+
+
+def _bad_rescale(real: Any) -> Any:
+    def wrapped(*a: Any, **kw: Any) -> Any:
+        sd, report = real(*a, **kw)
+        slot = next(iter(report["rescaled"]))
+        names = a[2]
+        sd["state"][names.index(slot)]["exp_avg_sq"] = sd["state"][names.index(slot)]["exp_avg_sq"] * a[5]
+        return sd, report
+    return wrapped
+
+
+@pytest.mark.parametrize(("defect", "match"), [
+    ("raw_tensor", "deviates from the fp64 re-derivation"),
+    ("swapped_average", "the grown average"),
+    ("dropped_zclip", "zclip"),
+    ("optimizer_rescale", "written optimizer slot"),
+    ("loop_refuses", "the loop's acceptance refused"),
+    ("altered_zclip", "zclip state .* is not the source's"),
+    ("altered_group", "group hyperparameters are not the source's"),
+])
+def test_tool_refuses_a_defect_in_what_it_wrote(mainline: dict[str, Path], tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch, defect: str, match: str) -> None:
+    """The read-back checks REFUSE: a corrupted weight, the raw net written as the average, a dropped or altered
+    zclip state, altered group hyperparameters, a wrong optimizer rescale, a file the loop's own init route refuses -- each removes the output."""
+    from scripts import grow_checkpoint as gc
+
+    if defect == "raw_tensor":
+        monkeypatch.setattr(gc, "write_raw", _defect_write_raw(_shift_value_head))
+    elif defect == "swapped_average":
+        monkeypatch.setattr(gc, "write_average", _swap_average(gc.write_average))
+    elif defect == "dropped_zclip":
+        monkeypatch.setattr(gc, "write_raw", _defect_write_raw(_drop_zclip))
+    elif defect == "altered_zclip":
+        monkeypatch.setattr(gc, "write_raw", _defect_write_raw(_alter_zclip))
+    elif defect == "altered_group":
+        monkeypatch.setattr(gc, "write_raw", _defect_write_raw(_alter_group))
+    elif defect == "loop_refuses":
+        from chess_anti_engine.simple_rl import learn
+
+        def refuse(*_a: Any, **_kw: Any) -> Any:
+            raise grow.GrowError("the loop's acceptance refused")
+        monkeypatch.setattr(learn, "init_optimizer_from_checkpoint", refuse)
+    else:
+        monkeypatch.setattr(grow, "grow_optimizer_state", _bad_rescale(grow.grow_optimizer_state))
+    with pytest.raises(grow.GrowError, match=match):
+        _tool(mainline, tmp_path / "grown")
+    assert not (tmp_path / "grown").exists()
+    assert not (tmp_path / "grown.partial").exists()
+
+
+def test_each_function_gate_refuses_on_every_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gates themselves: a 1e-3 shift in the VALUE head alone fails the fp32 gate (5e-4); a 1e-7 construction
+    defect, invisible to the fp32 gate, fails the fp64 regrow gate (1e-9); a NaN head fails both."""
+    from scripts.grow_checkpoint import check_function
+
+    cfg = _cfg(TOY)
+    src = _perturbed(cfg)
+    grown, _ = _grow(src, cfg, (0, 1), seed=11)
+    plan, tgt_cfg = grow.plan_growth(2, [0, 1]), _cfg(TOY, num_layers=4)
+    diff, exact = check_function(src, grown, _x(), "ok", plan=plan, tgt_cfg=tgt_cfg, seed=11)
+    assert grow.worst(exact) <= 1e-12
+    assert grow.worst(diff) <= 1e-4
+
+    shifted = copy.deepcopy(grown)
+    with torch.no_grad():
+        shifted.value_wdl.net[2].bias.add_(1e-3)
+    with pytest.raises(grow.GrowError, match=r"differs from the source beyond 0\.0005"):
+        check_function(src, shifted, _x(), "shifted", plan=plan, tgt_cfg=tgt_cfg, seed=11)
+    nan = copy.deepcopy(grown)
+    with torch.no_grad():
+        nan.value_wdl.net[2].bias.fill_(float("nan"))
+    with pytest.raises(grow.GrowError, match="differs from the source"):
+        check_function(src, nan, _x(), "nan", plan=plan, tgt_cfg=tgt_cfg, seed=11)
+
+    real = grow.grow_model_state
+
+    def slightly_wrong(*a: Any, **kw: Any) -> Any:
+        state, report = real(*a, **kw)
+        state["value_wdl.net.2.weight"] = state["value_wdl.net.2.weight"] + 1e-7
+        return state, report
+    monkeypatch.setattr(grow, "grow_model_state", slightly_wrong)
+    with pytest.raises(grow.GrowError, match=r"fp64, LayerNorm eps 0"):
+        check_function(src, grown, _x(), "defect", plan=plan, tgt_cfg=tgt_cfg, seed=11)
+
+
+def test_tool_refuses_inputs(mainline: dict[str, Path], tmp_path: Path) -> None:
     from scripts.grow_checkpoint import grow_checkpoint, main
 
-    _tool(tmp_path)
+    _tool(mainline, tmp_path / "grown")
     with pytest.raises(grow.GrowError, match="exists"):
-        _tool(tmp_path)
-    _spec_file(tmp_path / "t3.json", num_layers=3)
+        _tool(mainline, tmp_path / "grown")
+    kw: dict[str, Any] = {"source_checkpoint": mainline["raw"], "insert_after": [1], "seed": 1,
+                          "rows": mainline["rows"], "out_dir": tmp_path / "other"}
     with pytest.raises(grow.GrowError, match="architecture is not"):  # a consistent spec pair, not the checkpoint's
-        grow_checkpoint(source_checkpoint=tmp_path / "src.pt", source_spec=_spec_file(tmp_path / "w.json", ffn_mult=2.0),
-                        target_spec=_spec_file(tmp_path / "t3w.json", num_layers=3, ffn_mult=2.0), insert_after=[1],
-                        seed=1, rows=tmp_path / "rows.npz", out_dir=tmp_path / "other")
+        grow_checkpoint(source_spec=_spec_file(tmp_path / "w.json", ffn_mult=2.0),
+                        target_spec=_spec_file(tmp_path / "t3w.json", num_layers=3, ffn_mult=2.0), **kw)
+    t3 = _spec_file(tmp_path / "t3.json", num_layers=3)
+    # An average of another architecture.
+    other = tmp_path / "other_avg.pt"
+    payload = torch.load(mainline["avg"], map_location="cpu", weights_only=True)
+    torch.save({"model": payload["model"], "arch": {**payload["arch"], "smolgen_bias_norm": "none"}}, other)
+    with pytest.raises(grow.GrowError, match=r"other_avg\.pt's architecture is not"):
+        grow_checkpoint(source_spec=mainline["spec"], target_spec=t3, source_average=other, **kw)
+    # Non-finite source weights; non-finite source moments.
+    for name, edit in (("nan_w.pt", lambda p: p["model"]["blocks.0.ffn.0.weight"].__setitem__((0, 0), float("nan"))),
+                       ("inf_m.pt", lambda p: next(iter(p["opt"]["state"].values()))["exp_avg"].view(-1).__setitem__(
+                           0, float("inf")))):
+        bad = tmp_path / name
+        payload = torch.load(mainline["raw"], map_location="cpu", weights_only=True)
+        edit(payload)
+        torch.save(payload, bad)
+        bad_kw: dict[str, Any] = {**kw, "source_checkpoint": bad}
+        with pytest.raises(grow.GrowError, match="non-finite"):
+            grow_checkpoint(source_spec=mainline["spec"], target_spec=t3, **bad_kw)
+    with pytest.raises(grow.GrowError, match="at least 1"):
+        grow_checkpoint(source_spec=mainline["spec"], target_spec=t3, max_rows=-3, **kw)
     assert not (tmp_path / "other").exists()
     assert not (tmp_path / "other.partial").exists()
-    assert main(["--source-checkpoint", str(tmp_path / "src.pt"), "--source-spec", str(tmp_path / "s.json"),
-                 "--target-spec", str(tmp_path / "t3.json"), "--insert-after", "-1", "--seed", "1",
-                 "--rows", str(tmp_path / "rows.npz"), "--out-dir", str(tmp_path / "other")]) == 2
-    assert not (tmp_path / "other").exists()
+    base = ["--source-checkpoint", str(mainline["raw"]), "--source-spec", str(mainline["spec"]),
+            "--target-spec", str(t3), "--seed", "1", "--rows", str(mainline["rows"]), "--out-dir", str(tmp_path / "o")]
+    assert main([*base, "--insert-after", "-1"]) == 2
+    assert main([*base, "--insert-after", "1", "--max-rows", "0"]) == 2
+    assert not (tmp_path / "o").exists()
 
 
 def test_tool_refuses_non_adam_state() -> None:
@@ -366,27 +592,60 @@ def test_tool_refuses_non_adam_state() -> None:
         grow.grow_optimizer_state(opt, ["a"], ["a"], [1], plan, 1.0, {"a": (1,)})
 
 
-def test_the_loop_trains_a_grown_checkpoint_at_generation_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """End to end on CPU: a grown toy checkpoint enters ``simple_rl_loop.py run --init-checkpoint ...
-    --init-optimizer-state checkpoint --warmup-steps 0``; generation 1 collects with it and trains it, its old
-    parameters' moments come from the checkpoint, and the held-out loss falls."""
-    from scripts import simple_rl_loop
-    from tests.test_simple_rl_resume import _argv, _setup
+def test_non_default_group_hyperparameters_are_carried_and_extra_keys_listed(
+        mainline: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A source whose groups carry a non-default weight decay grows (the groups are copied verbatim and the loop's
+    acceptance adopts them), and a key the tool does not carry is listed, never silently dropped."""
+    src = torch.load(mainline["raw"], map_location="cpu", weights_only=True)
+    for g in src["opt"]["param_groups"]:
+        if g["weight_decay"] > 0:
+            g["weight_decay"] = 3e-4
+    src["some_future_key"] = {"x": 1}
+    custom = tmp_path / "custom.pt"
+    torch.save(src, custom)
+    manifest = _tool(mainline, tmp_path / "grown", raw=custom)
+    written = torch.load(tmp_path / "grown" / "model.pt", map_location="cpu", weights_only=True)
+    assert sorted(g["weight_decay"] for g in written["opt"]["param_groups"]) == [0.0, 3e-4]
+    assert manifest["dropped_source_keys"]["dropped"] == ["some_future_key"]
+    assert "scheduler" in manifest["dropped_source_keys"]["replaced_by_the_grown_trainer"]
+    assert "some_future_key" in capsys.readouterr().err
 
-    out, _ = _tool(tmp_path)
-    openings, model_config = _setup(tmp_path, monkeypatch)
-    argv = _argv(tmp_path / "run", openings, model_config)
-    argv[argv.index("--generations") + 1] = "1"
+
+def test_the_loop_trains_a_grown_checkpoint_at_generation_one(mainline: dict[str, Path], tmp_path: Path,
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end on CPU: a source trained by the loop with the main line's options is grown and enters
+    ``simple_rl_loop.py run --init-checkpoint ... --init-optimizer-state checkpoint --warmup-steps 0`` with the same
+    options; generation 1 collects with it and trains it, its old parameters' moments come from the checkpoint,
+    zclip is restored, the value-head LR multiplier and the EMA run, and old and new blocks both move."""
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_resume import _setup
+
+    _tool(mainline, tmp_path / "grown")
+    openings, _ = _setup(tmp_path, monkeypatch)
+    argv = _loop_argv(tmp_path / "run", openings, mainline["spec"], games=8)
+    argv[argv.index("--holdout-frac") + 1] = "0.5"  # game ids are hashed: hold out enough of 8 games to measure
     i = argv.index("--random-init")
-    argv[i:i + 1] = ["--init-checkpoint", str(out / "model.pt")]
+    argv[i:i + 1] = ["--init-checkpoint", str(tmp_path / "grown" / "model.pt")]
     del argv[argv.index("--model-config"):argv.index("--model-config") + 2]
     assert simple_rl_loop.main([*argv, "--init-optimizer-state", "checkpoint", "--warmup-steps", "0"]) == 0
-    summary = json.loads((tmp_path / "run" / "gen_0001" / "train" / "metrics.json").read_text())["summary"]
+    train = tmp_path / "run" / "gen_0001" / "train"
+    summary = json.loads((train / "metrics.json").read_text())["summary"]
     init = summary["optimizer_from_init_checkpoint"]
+    src_steps = [int(st["step"]) for st in torch.load(mainline["raw"], map_location="cpu",
+                                                     weights_only=True)["opt"]["state"].values()]
     assert init is not None
-    assert init["state_step_max"] == 2
-    trained = torch.load(tmp_path / "run" / "gen_0001" / "train" / "model.pt", map_location="cpu", weights_only=True)
+    assert init["state_step_max"] == max(src_steps)
+    assert init["zclip_state_restored"] is True
+    trained = torch.load(train / "model.pt", map_location="cpu", weights_only=True)
     assert trained["arch"]["num_layers"] == 4
     assert float(trained["model"]["blocks.1.out_proj.weight"].abs().max()) > 0  # the new block trained
+    assert (train / "model_avg.pt").is_file()  # the EMA ran
+    # Every loss is finite and the held-out read moved; whether 8 toy draws lower a 58-row held-out loss is noise
+    # (test_new_blocks_train_from_step_one shows the grown net's loss falls on a fixed batch).
+    assert all(math.isfinite(v) for v in summary["losses"].values()), summary["losses"]
     before, after = summary["heldout_before"], summary["heldout_after"]
-    assert after["policy_ce"] + after["value_nll"] < before["policy_ce"] + before["value_nll"], (before, after)
+    assert before["rows"] > 0, before
+    assert math.isfinite(after["policy_ce"]), after
+    assert after["policy_ce"] != before["policy_ce"], (before, after)
+    grown = torch.load(tmp_path / "grown" / "model.pt", map_location="cpu", weights_only=True)["model"]
+    assert not torch.equal(trained["model"]["blocks.0.q_proj.weight"], grown["blocks.0.q_proj.weight"])

@@ -1166,17 +1166,20 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   identity. Deepnorm's branch scale depends on the layer count, so every old
   `out_proj` / `ffn.2` is multiplied by `k = s_old / s_new` ((12/8)^0.25 for
   8 -> 12). The grown net then computes the source's function up to LayerNorm
-  `eps`, and exactly with `eps = 0`. The tool refuses to write unless two
-  checks pass, on every output head over the given rows (CPU). (a) fp64 copies
-  with every LayerNorm `eps` at 0 agree to 1e-8; this is the correctness check,
-  since a defect in the construction shows at 1e-3 or more. (b) The nets as the
-  loop runs them (fp32, real `eps`) agree to 5e-4. The `eps` residual is
+  `eps`, and exactly with `eps = 0`. Every check runs on the files read back
+  from disk (the manifest hashes are of those files), and any failure removes
+  the output. Two function checks, on every output head over the given rows
+  (CPU), for the raw net against the source and the average against the source
+  average: (a) the grow redone on fp64 copies with every LayerNorm `eps` at 0
+  agrees to 1e-9 (VE79: about 3e-14); this is the correctness check, since a
+  defect in the construction shows at 1e-3 or more. (b) The written net as the
+  loop runs it (fp32, real `eps`) agrees to 5e-4. Every written tensor must also
+  equal its fp64 re-derivation to a relative 1e-6. A NaN or infinity anywhere
+  (source weights, moments, outputs) is refused. The `eps` residual is
   per-token: it re-normalises an already-normalised residual. On the scratch
   line's VE79 grown 8 -> 12, over 4,096 collect rows, it measured 6.5e-5 (raw)
   and 1.13e-4 (average) on the policy logits, and at most 6.3e-6 on any
-  legal-move probability. The tool also checks the average, re-reads the
-  written file with the loader, and runs the loop's own
-  `init_optimizer_from_checkpoint` on it. The new blocks train from the first
+  legal-move probability. The new blocks train from the first
   update: the zeroed projections get gradient at once, everything behind them
   after one step.
 - **Optimizer state.** Old parameters keep their moments under their new names.
@@ -1184,15 +1187,27 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   `ln2` moments go with their values. New parameters, and the preceding block's
   now-identity `ln2`, have no state, so NAdam starts them at step 0. Per-layer
   rows (`smolgen_layer_head_scale`) are re-indexed, with zero moments in the new
-  rows. zclip's state is carried. `manifest.json` lists every slot as mapped,
-  rescaled, moved or fresh.
+  rows. zclip's state is carried, and the param-group hyperparameters are copied
+  verbatim. The tool re-derives every written slot from the source on its own,
+  and runs the loop's own `init_optimizer_from_checkpoint` on the file (adopting
+  its groups, so a source with a non-default weight decay is accepted).
+  `manifest.json` lists every slot as mapped, rescaled, moved or fresh, and any
+  source checkpoint key it does not carry (also printed on stderr).
+- **A stated property, not a defect.** The gradient of a `k`-scaled tensor is
+  `g / k`, so with the moments rescaled the next NAdam update is the same step in
+  parameter space as the source would have taken. Relative to the branch's
+  function, that step is `1 / k` (about 0.904 for 8 -> 12) of the source's, as
+  for any 12-layer deepnorm net. Decoupled weight decay is proportional and is
+  unaffected. Do not read a small early change in effective LR as an effect of
+  depth.
 - **What it refuses.** An existing `--out-dir`; a source checkpoint whose `arch`
   is not `--source-spec`; a target spec that differs from the source in
   anything but `num_layers` (or whose depth is not the source's plus the
   insertions); a position before block 0 or past the last block; per-layer
   width or FFN schedules; any block that is not the post-norm `TransformerBlock`;
   unknown or missing state keys; a broken `gen_weight` tie; an optimizer other
-  than NAdamW / AdamW, or one whose slot layout its Trainer does not reproduce.
+  than NAdamW / AdamW, or one whose slot layout its Trainer does not reproduce;
+  an average of another architecture; `--max-rows` below 1.
 - **Three hand-off confounds of the `--init-checkpoint` route.** A grown arm
   started this way differs from its parent line in more than depth:
   1. generation 1 collects with the RAW grown weights, not a weight average;
