@@ -126,20 +126,27 @@ echo "   play_edge (0.376, above the stop): $(grep -o 'score 0.3760[^;]*-> ok' $
 run play_wrong out_ve151 12 XF_PLAY=wrongcand
 run play_retry out_ve151 1 XF_PLAY=fail
 again play_retry out_ve151 0
-for b in rate_M=20000 rate_G=12000 rate_G=36000 ups_G=2.0; do
+for b in rate_M=20000 rate_G=19999 rate_G=20500 rate_G=36000 ups_G=2.0; do
   n=bench_${b%%=*}_${b##*=}; run $n out_ve151 1 XF_BENCH=$b
   echo "      $n: $(grep -o '> [A-Z ]*BAND\|-> [A-Z ]*FLOOR' $S/dry/$n/driver.out | head -1); parts moved aside: $(ls $S/dry/$n/run_VGRnext/bench | grep -c outofband)"
 done
 run bench_mem out_ve151 13 XF_BENCH=mem_G_collect=27000
+run bench_mem_rate out_ve151 13 XF_BENCH=mem_G_collect=27000,rate_G=15000
+echo "   bench_mem_rate (memory over the ceiling AND a rate below its floor: the stop, not a retry): $(grep -o -e '-> MEMORY OVER CEILING' $S/dry/bench_mem_rate/driver.out | head -1)"
+run bench_idle out_ve151 1 XF_BENCH=mem_G_train=1360
+echo "   bench_idle (G_train's read at the idle level: measured nothing, retried): $(grep -o -e '-> MEMORY READ AT IDLE' $S/dry/bench_idle/driver.out | head -1); parts moved aside: $(ls $S/dry/bench_idle/run_VGRnext/bench | grep -c outofband); stage0.json $([ -f $S/dry/bench_idle/run_VGRnext/stage0.json ] && echo yes || echo no)"
 run bench_arch out_ve151 13 XF_BENCH=arch_G
 run bench_played out_ve151 13 XF_BENCH=played_M
 run bench_nomem out_ve151 1 XF_BENCH=nomem_G_train
-run bench_edge out_ve151 1 XF_BENCH=rate_M=24001,mem_G_train=26500 XF_FAULT=M:152:fail
-echo "   bench_edge (M 24,001 and G memory 26,500: sealed): $(grep -o '-> OK (sealed in stage0.json)' $S/dry/bench_edge/driver.out | head -1)"
+run bench_edge out_ve151 1 XF_BENCH=rate_M=24001,rate_G=20001,mem_G_train=26500,mem_M_train=3000 XF_FAULT=M:152:fail
+echo "   bench_edge (M 24,001, G 20,001 (rho 0.833), G memory 26,500, a read of 3,000: sealed): $(grep -o -e '-> OK[^;]*' $S/dry/bench_edge/driver.out | head -1 | cut -c1-60); stage0.json $([ -f $S/dry/bench_edge/run_VGRnext/stage0.json ] && echo yes || echo no)"
+run g1_snapshot_short out_ve151 13 XF_FAULT=G:1:snapshort
+again g1_snapshot_short out_ve151 13 XF_FAULT=G:1:snapshort
+echo "   g1_snapshot_short: $(grep -o "STOPPED: G1's sealed collect[^(]*([^)]*)" $S/dry/g1_snapshot_short/driver.out | head -1 | cut -c1-200)"
 echo "== validity faults (each -> 13, naming the line, generation and check)"
 for f in M:152:noresign M:152:pin M:153:rawinit M:153:playraw M:154:settingsleak M:154:collectleak M:155:runconfig M:155:games M:156:fullprob M:156:window M:157:rows M:157:lr M:158:warmup M:158:nocarry M:159:resignwrongcount M:159:arch M:153:falseresign \
          G:1:rawinit G:1:playavg G:1:startstep G:1:optstep G:1:nozclip G:1:carry1 G:1:window G:1:arch G:1:runconfig G:1:pin \
-         G:2:nocarry G:2:playraw G:2:rawinit G:2:settingsleak G:2:collectleak G:3:lr G:3:games G:4:share G:4:noresign G:4:fullprob G:5:resignwrongcount G:6:numel M:160:numel; do
+         G:1:prevckpt G:1:tot G:1:optcont G:2:tot G:2:optcont G:2:nocarry G:2:playraw G:2:rawinit G:2:settingsleak G:2:collectleak G:3:lr G:3:games G:4:share G:4:noresign G:4:fullprob G:5:resignwrongcount G:6:numel M:160:numel; do
   run "v_${f//:/_}" out_ve151 13 XF_FAULT=$f
   echo "      $(grep -o 'INVALID: [^;]*' $S/dry/v_${f//:/_}/driver.out | head -1 | cut -c1-150)$(grep -o "STOPPED: the main line's false-resign stop[^;]*" $S/dry/v_${f//:/_}/driver.out | head -1)"
 done

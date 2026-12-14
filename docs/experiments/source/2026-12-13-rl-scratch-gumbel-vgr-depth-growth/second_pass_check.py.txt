@@ -1,0 +1,120 @@
+"""VGR's second pass before install (#1967 review MINOR-5): the checks that read VL2's finished files and VFE2's first
+real generations, which did not exist when VGR was registered. Run by second_pass.sh (never from the bank; stdlib only;
+the bank is only read: VGR's own checks run on copies of the records they need in VIEW, which needs a start.json).
+Usage: second_pass_check.py BANK RULEDIR VIEW. RULEDIR holds VGR's registered va_vgr_rule.py and models/s256x12.json and
+copies of the seven bank rule files it imports. Prints PROVEN / FAILED / UNPROVEN lines; exit 0 only if every check is
+PROVEN (VL2's decision re-derived by VFE2's own reader; VFE2's start agrees with it; VGR's M clauses on every sealed
+real VFE2 M generation 116+ and VGR's F-shaped M clauses on every sealed real F generation 116+, at least one of each)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import sys
+from pathlib import Path
+
+BANK, RULEDIR, VIEW = (Path(a) for a in sys.argv[1:4])
+sys.path.insert(0, str(RULEDIR.resolve()))
+import va_vgr_rule as r  # noqa: E402
+
+vfe2 = r.vfe2
+fails = unproven = 0
+
+
+def say(ok: bool | None, what: str) -> None:
+    global fails, unproven
+    if ok is None:
+        unproven += 1
+        print("UNPROVEN " + what)
+        return
+    fails += 0 if ok else 1
+    print(("PROVEN   " if ok else "FAILED   ") + what)
+
+
+def cp(src: Path, dst: Path) -> bool:
+    if not src.is_file():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    return True
+
+
+def copy_gen(rd: str, g: int) -> bool:
+    s = BANK / rd / "loop" / f"gen_{g:04d}"
+    if not (s / "train" / "manifest.json").is_file() or "model_avg" not in json.loads((s / "train" / "manifest.json").read_text()).get("outputs", {}):
+        return False
+    for rel in ("collect/manifest.json", "collect/stats.json", "collect/games.jsonl", "train/manifest.json"):
+        cp(s / rel, VIEW / rd / "loop" / f"gen_{g:04d}" / rel)
+    return True
+
+
+def main() -> int:
+    for f in ("s256x8.json",):
+        cp(BANK / "models" / f, VIEW / "models" / f)
+    cp(RULEDIR / "models" / "s256x12.json", VIEW / "models" / "s256x12.json")
+    # ---- 1. VL2's finished decision. Before VFE2 starts: re-derived by VFE2's own reader (what VFE2's first start runs).
+    # After: VFE2's start.json is the sealed reading (it pins VL2's rule.json by sha256); a re-derivation then would read
+    # VFE2's own new main-line generations, which is why VFE2 itself never re-derives on resume ------------------------
+    sp = BANK / vfe2.OUT / "start.json"
+    vl2_rule = BANK / vfe2.VL2_OUT / "rule.json"
+    if not sp.is_file():
+        dec, why = vfe2.vl2_decision(BANK)
+        say(dec is not None, f"VL2's sealed decision re-derived by va_vfe2_rule.vl2_decision (VFE2 has not started): {why}")
+        say(None, "VFE2 has not started (no run_VFE2next/start.json): nothing of VFE2 to check yet")
+        print(f"second pass: {fails} FAILED, {unproven} UNPROVEN")
+        return 1
+    st = json.loads(sp.read_text())
+    log = (BANK / "arms.log").read_text() if (BANK / "arms.log").is_file() else ""
+    try:
+        js = json.loads(vl2_rule.read_text())
+    except (OSError, ValueError) as e:
+        js = {}
+        say(False, f"VL2's rule.json unreadable ({e})")
+    say(any(" VL2: finished: " in ln for ln in log.splitlines()) and bool(js)
+        and st.get("VL2_rule_sha256") == hashlib.sha256(vl2_rule.read_bytes()).hexdigest()
+        and st.get("start_net") == js.get("main_line_next") and st.get("M") == str(js.get("main_line_next", ""))[:2],
+        f"VL2 finished; VFE2's start.json (M {st.get('M')}, start {st.get('start_net')}) is VL2's main_line_next "
+        f"({js.get('main_line_next')}) and pins VL2's rule.json by sha256 (VFE2's first start re-derived it)")
+    m = st.get("M")
+    if m not in r.LR:
+        say(False, f"VFE2's main line is {m!r}, not VE or VH")
+        return 1
+    # ---- 2. VGR's M clauses on VFE2's real generations. M: from VFE2's start net (115) on, as VGR's M continues it. F:
+    # from F's first sealed generation (116) on, against it as the start net: VGR's F-shaped M starts at F(115+K), K >= 4,
+    # so F116's own hand-off from M115 is VFE2's business, not VGR's ----------------------------------------------------
+    for shape, rd in (("M", f"run_{m}"), ("F", vfe2.F_RUN)):
+        base = vfe2.BASE_GEN if shape == "M" else vfe2.BASE_GEN + 1
+        if not copy_gen(rd, base):
+            say(None, f"{rd} holds no sealed generation {base} yet (VGR's {shape}-shaped clauses are cross-checked against it)")
+            continue
+        gens = [g for g in range(base + 1, base + 41) if copy_gen(rd, g)]
+        cp(BANK / rd / "loop" / "run_config.json", VIEW / rd / "loop" / "run_config.json")
+        t0 = json.loads((VIEW / rd / "loop" / f"gen_{base:04d}" / "train" / "manifest.json").read_text())
+        run = VIEW / f"run_VGRnext_{shape}"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "start.json").write_text(json.dumps({
+            "line": "F" if shape == "F" else m, "recipe": m, "run": rd, "base": base, "net": f"{'F' if shape == 'F' else m}{base}",
+            "shape": shape, "start_model_sha256": t0["outputs"]["model"]["sha256"],
+            "start_model_avg_sha256": t0["outputs"]["model_avg"]["sha256"]}, indent=1))
+        if not gens:
+            say(None, f"{rd}: no sealed real generation {base + 1}+ yet (VGR's {shape}-shaped M clauses unproven on real records)")
+            continue
+        rc = json.loads((VIEW / rd / "loop" / "run_config.json").read_text())
+        say([x["diff"] for x in rc["changes"]] == r.want_changes(r.start_info(run)),
+            f"{rd}'s run_config.json holds exactly the changes VGR's {shape}-shaped M requires ({len(rc['changes'])})")
+        bads = {g: r.valid_gen(run, VIEW, "M", g)[0] for g in gens}
+        say(not any(bads.values()), f"VGR's {shape}-shaped M clauses (VFE2's + averaged_numel) on the bank's {rd} generations "
+            f"{gens[0]}-{gens[-1]} against {rd} {base}: {sum(1 for b in bads.values() if not b)}/{len(bads)} ok"
+            + "".join(f"; {g}: {b}" for g, b in bads.items() if b))
+    # ---- 3. the disk, for the coordinator (reported only: the run's own start check decides) ---------------------------
+    du = shutil.disk_usage(BANK)
+    print(f"INFO     the bank's filesystem now: {du.free / 2**30:.1f} GiB free; VGR's first start needs "
+          f"{sum(r.GIB['M'] for _ in range(36)) + r.GIB['G'] * r.G_DISK_GENS + r.GIB['grown'] + r.GIB['gen0'] + r.GIB['stage0'] + r.FLOOR_GIB:.1f} GiB "
+          f"(VE / VH) or {sum(r.GIB['F'] for _ in range(36)) + r.GIB['GF'] * r.G_DISK_GENS + r.GIB['grown'] + r.GIB['gen0'] + r.GIB['stage0'] + r.FLOOR_GIB:.1f} "
+          "(F adopted), after VFE2 has written the rest of its own run")
+    print(f"second pass: {fails} FAILED, {unproven} UNPROVEN")
+    return 0 if fails == 0 and unproven == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

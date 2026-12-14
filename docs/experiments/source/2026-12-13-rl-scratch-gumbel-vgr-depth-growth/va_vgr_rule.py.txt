@@ -75,17 +75,23 @@ G_TRAIN_DIFF = ["init_optimizer_state", "warmup_steps"]
 R_BASE, FIXED_MIN, M_S_PER_UPDATE = vl2.R_BASE, vl2.FIXED_MIN, vl2.M_S_PER_UPDATE   # 35,500 / 1.19 / 0.1421
 # ---- stage 0 -----------------------------------------------------------------------------------------------------
 BENCH_GAMES, BENCH_MAX_PLIES, SIMS_PER_PLY = vl2.BENCH_GAMES, vl2.BENCH_MAX_PLIES, vl2.SIMS_PER_PLY   # 1,536 / 64 / 37
-RATE_FLOOR = {"M": 24000.0, "G": 16000.0}   # below it: the starved regime (~12k s256x8); the parts move aside, exit 1
+RATE_FLOOR = {"M": 24000.0, "G": 20000.0}   # below it: the starved regime (~12k s256x8); the parts move aside, exit 1.
+#   M: VL2's (0.69 of its measured 34,759). G: the same margin on G's expected rate, 24,000 x rho 0.85 (#1967 review MINOR-4)
 RATE_REPORT = 40000.0                       # M above it: reported only (VL2's)
-RHO_BAND = (0.40, 1.00)                     # rate_G / rate_M outside it: an inconsistent pair of reads; retried
+RHO_BAND = (0.60, 1.00)                     # rate_G / rate_M outside it: a starved or inconsistent pair of reads; retried. s256x12
+#   is expected at rho ~0.85 (VL2's s384x10, ~2.8x s256x8's trunk FLOPs, read 0.601; s256x12 is 1.5x); below 0.60 a
+#   partly starved G read would be sealed and overcharge every G generation (#1967 review MINOR-4)
 U_BAND = (0.45, 1.10)                       # u_G / u_M outside it: likewise (VL2 read s384x10 at u 0.975: training is not compute-bound at batch 512, so s256x12 sits near 1)
 MEM_CEIL_MIB = 26500                        # one-shot memory.used read of a G part above it -> STOPPED (13)
+MEM_IDLE_MAX_MIB = 3000                     # a read below it measured nothing (the idle GPU, before the part's CUDA init):
+#   never sealed; retried. VL2's real polls: idle 1,360 MiB; the smallest part plateau 6,365 (M_train) (#1967 review MAJOR-1)
 PLAY_GAMES, PLAY_SIMS, PLAY_STOP = 400, 100, 0.375   # the play check: candidate score below 0.375 -> STOPPED (13)
 BENCH_PARTS = ("M_collect", "G_collect", "M_train", "G_train")
 # ---- disk (GiB; measured: an s256x8 generation 591 MiB, of it 417 MiB of weights (model 173, EMA state 122, snapshot
 # 61, average 61) and 175 MiB of collect; s256x12 weights x 22.1 / 16.0 = 577 MiB) ---------------------------------
-GIB = {"M": 0.58, "F": 0.60, "G": 0.76, "grown": 0.40, "stage0": 2.5}
-G_DISK_GENS = 32
+GIB = {"M": 0.58, "F": 0.60, "G": 0.76, "GF": 0.78, "grown": 0.40, "gen0": 0.2, "stage0": 2.5}   # GF: a G generation on F's
+#   collect setting (F's collect +0.02 as M); gen0: the loop's generation-0 copy of the grown raw net
+G_DISK_GENS = 40                            # = G_CAP: K up to 34 is plausible at rho 0.85-0.90 (#1967 review NIT-3)
 FLOOR_GIB = 10.0
 CELL_MIN = vi.CELL_MIN
 NET_RE = re.compile(r"(VE|VH|F|G)([0-9]+)", re.ASCII)
@@ -236,8 +242,9 @@ def need_gib(run: Path, bank: Path) -> float:
     si = start_info(run)
     rem = sum(GIB[si["shape"] if si["shape"] == "F" else "M"] for g in range(first_of("M", si), m_last(si) + 1)
               if not sealed(bank, si["run"], g))
-    rem += GIB["G"] * max(0, G_DISK_GENS - sum(1 for g in range(G_FIRST, G_CAP + 1) if sealed(bank, G_RUN, g)))
+    rem += GIB["GF" if si["shape"] == "F" else "G"] * max(0, G_DISK_GENS - sum(1 for g in range(G_FIRST, G_CAP + 1) if sealed(bank, G_RUN, g)))
     rem += GIB["grown"] if not (bank / G_RUN / "grown").exists() else 0.0
+    rem += GIB["gen0"] if not (bank / G_RUN / "loop" / "gen_0000").exists() else 0.0
     rem += GIB["stage0"] if not (run / "stage0.json").is_file() else 0.0
     return round(rem + FLOOR_GIB, 1)
 
@@ -455,16 +462,18 @@ def derive_stage0(run: Path, bank: Path) -> tuple[dict | None, str]:
     mem = max(out["mem_mib"]["G_collect"], out["mem_mib"]["G_train"])
     v = ("REPLAY SETTINGS INVALID" if out.get("replay_settings_bad") else "BENCH COLLECT INVALID" if out.get("collect_bad")
          else "PLAY CHECK FAILED" if float(r["score"]) < PLAY_STOP
+         else "MEMORY OVER CEILING" if mem > MEM_CEIL_MIB
+         else "MEMORY READ AT IDLE" if min(out["mem_mib"].values()) < MEM_IDLE_MAX_MIB
          else "M RATE BELOW FLOOR" if out["rates"]["M"] < RATE_FLOOR["M"] else "G RATE BELOW FLOOR" if out["rates"]["G"] < RATE_FLOOR["G"]
-         else "RATIO OUT OF BAND" if not (RHO_BAND[0] <= rho <= RHO_BAND[1] and U_BAND[0] <= u <= U_BAND[1])
-         else "MEMORY OVER CEILING" if mem > MEM_CEIL_MIB else "OK")
+         else "RATIO OUT OF BAND" if not (RHO_BAND[0] <= rho <= RHO_BAND[1] and U_BAND[0] <= u <= U_BAND[1]) else "OK")
     out["verdict"] = v
     line = (f"stage 0: collect M {out['rates']['M']:.0f} / G {out['rates']['G']:.0f} simulations / s (rho {rho:.3f}; floors "
             f"{RATE_FLOOR['M']:.0f} / {RATE_FLOOR['G']:.0f}; band {list(RHO_BAND)}"
             + (f"; M ABOVE {RATE_REPORT:.0f}: reported only" if out["rate_above_report"] else "")
             + f"), train M {out['updates_per_s']['M']:.2f} / G {out['updates_per_s']['G']:.2f} updates / s (ratio {u:.3f}, band "
             f"{list(U_BAND)}) -> R_G {out['R']['G']:.0f} / s, m_G {out['s_per_update']['G']:.4f} s / update; memory.used (one read "
-            "per part) " + ", ".join(f"{k} {x} MiB" for k, x in out["mem_mib"].items()) + f" (G ceiling {MEM_CEIL_MIB}); play score "
+            "per part) " + ", ".join(f"{k} {x} MiB" for k, x in out["mem_mib"].items()) + f" (G ceiling {MEM_CEIL_MIB}; idle below "
+            f"{MEM_IDLE_MAX_MIB}); play score "
             f"{float(r['score']):.4f}; " + ("; ".join(f"{p} FAILS: " + " | ".join(b) for p, b in out.get("replay_settings_bad", {}).items())
                                            or "replay settings ok") + "; "
             + ("; ".join(f"{p} FAILS: " + " | ".join(b) for p, b in out.get("collect_bad", {}).items()) or "bench collects ok")
@@ -478,7 +487,7 @@ def stage0_seal(run: Path, bank: Path) -> tuple[int, str]:
     out, line = derive_stage0(run, bank)
     if out is None:
         return 1, line
-    if out["verdict"] in ("M RATE BELOW FLOOR", "G RATE BELOW FLOOR", "RATIO OUT OF BAND"):
+    if out["verdict"] in ("MEMORY READ AT IDLE", "M RATE BELOW FLOOR", "G RATE BELOW FLOOR", "RATIO OUT OF BAND"):
         return 2, line
     if out["verdict"] != "OK":
         return 13, line
@@ -577,8 +586,10 @@ def valid_gen(run: Path, bank: Path, line: str, g: int, pin: str = LOOP_PIN) -> 
             "G1 trained from the grown RAW model.pt (generation 0 = its copy), no previous trainer checkpoint":
                 gsha is not None and t["inputs"].get("init_checkpoint", {}).get("sha256") == gsha
                 and (g0.get("outputs") or {}).get("model", {}).get("sha256") == gsha and "prev_trainer_checkpoint" not in t["inputs"],
-            f"G1's optimizer state from the grown checkpoint (moments at the start net's step {gs.get('source_optimizer_step')}), zclip restored":
-                oi.get("state_step_max") == gs.get("source_optimizer_step") and oi.get("zclip_state_restored") is True,
+            f"G1's optimizer state from the grown checkpoint (moments at the start net's step {gs.get('source_optimizer_step')}), zclip restored, "
+            "not continued from a trainer checkpoint":
+                oi.get("state_step_max") == gs.get("source_optimizer_step") and oi.get("zclip_state_restored") is True
+                and sm.get("optimizer_continued") is False,
             "G1's collect played the grown RAW model.pt (the documented hand-off)": c["inputs"]["checkpoint"]["sha256"] == gsha,
             "warmup 0 and the trainer step restarted at 0 (flat lr from the first update)": s.get("warmup_steps") == 0 and sm.get("start_step") == 0,
             "G1: the average starts at zero (bias-corrected), no carried input": wa.get("initialised_from") == "zero_bias_corrected"
@@ -594,6 +605,8 @@ def valid_gen(run: Path, bank: Path, line: str, g: int, pin: str = LOOP_PIN) -> 
             "collect played generation g-1's PLAYING weights (its average)": "model_avg" in prev["outputs"]   # type: ignore[index]
                 and c["inputs"]["checkpoint"]["sha256"] == prev["outputs"]["model_avg"]["sha256"],   # type: ignore[index]
             "no warmup ramp inside the phase (start step >= warmup steps)": sm.get("start_step", -1) >= s.get("warmup_steps", 10**9),
+            "the optimizer continued from generation g-1's trainer state (not re-adopted from the init checkpoint)":
+                sm.get("optimizer_continued") is True and sm.get("optimizer_from_init_checkpoint") is None,
             f"carried from generation {g - 1}'s sealed state (input and record sha), total_updates == its + updates": (
                 wa.get("initialised_from") == "carried_state" and pst is not None and (wa.get("carried_from") or {}).get("sha256") == pst
                 and t["inputs"].get("weight_average_carried", {}).get("sha256") == pst and ptot is not None and wa.get("total_updates") == ptot + upd),
@@ -1145,31 +1158,41 @@ def report(run: Path, bank: Path) -> list[str]:
     return lines
 
 
-G_COST_MIN = (7.6, 8.4)          # registered estimate of a G generation (min), from rho 0.75-0.85 and u 0.95-1.00 (stage 0 decides)
+G_COST_MIN = (7.2, 7.6)          # registered estimate of a G generation (min), from rho 0.85-0.90 and u 0.95-1.00 (stage 0 decides)
 G_CELL_FACTOR = (1.15, 1.35)     # a G cell's wall over an s256x8 cell's (the ladder match's net share at 100 / 256 sims)
 
 
 def cost_lines() -> list[str]:
-    """The registered time estimate (decides nothing). M per generation as VFE2's M (VE / VH 6.7-6.8 registered min; F
-    shape about 9.0-9.5); G from the cost model at rho 0.75-0.85, u_G / u_M 0.95-1.00 (stage 0 measures both), so about
-    29-31 G generations in M's 36-generation cost. Cells at VI's realised minutes per chunk; G's cells x 1.15-1.35."""
+    """The registered time estimate (decides nothing), for both branches of VFE2's decision. M per generation as VFE2's
+    M: VE / VH 6.7-6.8 registered min; an F-shaped M (F adopted: 7,680 games at share 0.125 on both lines) 8.7-8.9
+    (the F-shaped stub run's sealed 317.3 min over 36). G is cut at M's registered cost, so its GPU hours equal M's in
+    each branch (about 29-34 generations; stage 0 measures rho and u). Cells at VI's realised minutes per chunk; G's
+    cells x 1.15-1.35."""
     cm = {s: CELL_MIN[s] for s in SIMS}
     chunk = sum(cm.values())
     pilot_lo, pilot_hi = 2 * 2 * chunk * 2 / 60 * 1.1, 3 * 2 * chunk * 2 / 60 * 1.2
     cells = 16 * chunk / 60 * (1 + G_CELL_FACTOR[0]), 16 * chunk / 60 * (1 + G_CELL_FACTOR[1])
     base_lo, base_hi = 12 * chunk / 60, 16 * chunk / 60
-    rows = [("start (VFE2's decision re-derived), the grow (CPU only: the tool on 4,096 rows)", 0.0, 0.0, 0.15, 0.50),
-            ("stage 0: play check (400 games at 100 sims) + 4 benchmark parts", 0.20, 0.30, 0.25, 0.40),
-            ("M, 36 generations (registered 6.7-6.8 min each; 7.4-8.0 min of wall with checks)", 36 * 6.7 / 60, 36 * 6.8 / 60, 36 * 7.4 / 60, 36 * 8.0 / 60),
-            ("G, about 29-31 generations within M's registered cost", 4.02, 4.08, 4.44, 4.80),
-            ("pilot (2 nets x 2 chunks x 2 depths, 2-3 rungs)", pilot_lo, pilot_hi, pilot_lo, pilot_hi),
-            ("deciding cells: M and G, 16 chunks each at both depths", cells[0], cells[1], cells[0], cells[1]),
-            ("the start net on all 16 chunks (12 if VFE2's rung is chosen: its 4 cells reused)", base_lo, base_hi, base_lo, base_hi),
-            ("re-checks of every read cell (twice), K / rung re-derivations, rule, report (CPU)", 0.0, 0.0, 0.10, 0.30)]
+    common = [("start (VFE2's decision re-derived), the grow (CPU only: the tool on 4,096 rows)", 0.0, 0.0, 0.15, 0.50),
+              ("stage 0: play check (400 games at 100 sims) + 4 benchmark parts", 0.20, 0.30, 0.25, 0.40),
+              ("pilot (2 nets x 2 chunks x 2 depths, 2-3 rungs)", pilot_lo, pilot_hi, pilot_lo, pilot_hi),
+              ("deciding cells: M and G, 16 chunks each at both depths", cells[0], cells[1], cells[0], cells[1]),
+              ("the start net on all 16 chunks (12 if VFE2's rung is chosen: its 4 cells reused)", base_lo, base_hi, base_lo, base_hi),
+              ("re-checks of every read cell (twice), K / rung re-derivations, rule, report (CPU)", 0.0, 0.0, 0.10, 0.30)]
+    branch = {"VE / VH": [("M, 36 generations (registered 6.7-6.8 min each; 7.4-8.0 min of wall with checks)",
+                           36 * 6.7 / 60, 36 * 6.8 / 60, 36 * 7.4 / 60, 36 * 8.0 / 60),
+                          ("G, within M's registered cost", 36 * 6.7 / 60, 36 * 6.8 / 60, 36 * 7.4 / 60, 36 * 8.0 / 60)],
+              "F adopted": [("M F-shaped, 36 generations (registered 8.7-8.9 min each; 9.4-10.1 min of wall)",
+                             36 * 8.7 / 60, 36 * 8.9 / 60, 36 * 9.4 / 60, 36 * 10.1 / 60),
+                            ("G on F's collect setting, within M's registered cost", 36 * 8.7 / 60, 36 * 8.9 / 60, 36 * 9.4 / 60, 36 * 10.1 / 60)]}
     out = ["| stage | GPU hours (low) | GPU hours (high) | wall hours (low) | wall hours (high) |", "|---|---|---|---|---|"]
-    out += [f"| {n} | {g0:.2f} | {g1:.2f} | {w0:.2f} | {w1:.2f} |" for n, g0, g1, w0, w1 in rows]
-    out.append(f"| total, sequential | {sum(r[1] for r in rows):.1f} | {sum(r[2] for r in rows):.1f} | "
-               f"{sum(r[3] for r in rows):.1f} | {sum(r[4] for r in rows):.1f} |")
+    out += [f"| {n} | {g0:.2f} | {g1:.2f} | {w0:.2f} | {w1:.2f} |" for n, g0, g1, w0, w1 in common]
+    for br, rows in branch.items():
+        out += [f"| [{br}] {n} | {g0:.2f} | {g1:.2f} | {w0:.2f} | {w1:.2f} |" for n, g0, g1, w0, w1 in rows]
+    for br, rows in branch.items():
+        rs = common + rows
+        out.append(f"| **total, sequential, {br}** | {sum(r[1] for r in rs):.1f} | {sum(r[2] for r in rs):.1f} | "
+                   f"{sum(r[3] for r in rs):.1f} | {sum(r[4] for r in rs):.1f} |")
     return out
 
 

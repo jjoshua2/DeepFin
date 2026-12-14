@@ -10,10 +10,12 @@ bench PART=M_collect -> rc 0 (want 0) PASS
 bench PART=G_collect -> rc 0 (want 0) PASS
 bench PART=M_train -> rc 0 (want 0) PASS
 bench PART=G_train -> rc 0 (want 0) PASS
-   memory reads: M_collect=1000 G_collect=1000 M_train=1000 G_train=1000 (want one read each: 1000)
+   memory reads: M_collect=9300 G_collect=9300 M_train=6365 G_train=6365 (want one read each, after the part allocated: 9300 / 9300 / 6365 / 6365)
 play  -> rc 0 (want 0) PASS
    play: DONE yes
 play  -> rc 0 (want 0) PASS
+== negative control: the same launcher with round 1's MEM_TRAIN_AFTER_GATE_S=15 (its read lands before CUDA init)
+bench PART=M_train (15 s) -> rc 1 (want 1: the idle read is refused, not sealed) PASS | the one memory read, 1360 MiB, is below the idle level 3000 MiB: it measured nothing (the part's CUDA init had not happened)
 == refusals
 loop ARM=M MAX_GEN=151 -> rc 2 (want 2) PASS
 loop ARM=M MAX_GEN=188 -> rc 2 (want 2) PASS

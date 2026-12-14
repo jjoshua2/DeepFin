@@ -7,7 +7,7 @@ S=<SCRATCH>
 F=$S/final
 RB=$S/readybank; rm -rf $RB; mkdir -p $RB/openings_ladder3 $RB/run_VFE2next $RB/models $RB/run_VGR $RB/run_VE $RB/run_VH $RB/run_VFE2
 cp $F/launch_scratch_VGR.sh $F/prepare_run_VGR.sh $F/va_vgr_rule.py $S/ref/va_vfe2_rule.py $S/ref/va_vl2_rule.py $S/ref/va_vi_rule.py $S/ref/va_next_rule.py $S/ref/deq_rule.py $S/ref/ladder2_rule.py $S/ref/anchor_rule.py $RB/
-cp <VL_SCRATCH>/dry/base_va/openings_ladder3/ladder3_2400.jsonl $RB/openings_ladder3/; chmod u+w $RB/openings_ladder3/ladder3_2400.jsonl
+cp <BANK>/openings_ladder3/ladder3_2400.jsonl $RB/openings_ladder3/; chmod u+w $RB/openings_ladder3/ladder3_2400.jsonl
 cp $S/s256x8.json $RB/models/; cp $F/s256x12.json $RB/models/
 cp $S/vfe2run/dry/out_ve151/run_VFE2next/rule.json $RB/run_VFE2next/
 cp $F/check_VGR_ready.sh $RB/check_VGR_ready.sh; chmod +x $RB/check_VGR_ready.sh   # the FINAL file, unmodified (the merge test faked)

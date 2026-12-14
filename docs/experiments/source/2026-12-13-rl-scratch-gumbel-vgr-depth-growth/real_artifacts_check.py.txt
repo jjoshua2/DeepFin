@@ -221,8 +221,10 @@ def main() -> int:
         cp(vl / "bench" / f"{a}_train" / "replay_manifest.json", run / "bench" / f"{b}_train" / "replay_manifest.json")
     for g in (79,):
         copy_gen(BANK / "run_VA" / "loop", v4 / "run_VA" / "loop", g)
-    # the one-shot read this run takes, reconstructed from VL2's 2-s poll: collect at start + 30 s; train at start + 35 s
-    # (the trainer's gate line precedes its CUDA init, which the poll shows at start + 20-22 s; the read is 15 s after it)
+    # the one-shot read this run takes, reconstructed from VL2's 2-s poll. Collect: timeline start + MEM_COLLECT_AT_S (30).
+    # Train: the launcher reads MEM_TRAIN_AFTER_GATE_S (35) after the trainer's own gate line, and VL2's launcher started
+    # each train poll AT that line, so the poll's FIRST sample is the anchor (#1967 review MAJOR-1: round 1 anchored the
+    # train read at the timeline start, i.e. gate + 28-29 s, not the registered gate + 15 s, which reads the idle GPU).
     tl = {}
     for ln in (vl / "bench" / "timeline.txt").read_text().splitlines():
         p = ln.split()
@@ -231,11 +233,27 @@ def main() -> int:
     for a, b in (("M", "M"), ("L", "G")):
         for k, off in (("collect", 30), ("train", 35)):
             rows = [tuple(map(int, x.split(","))) for x in (vl / "bench" / f"{a}_{k}.poll").read_text().split()]
-            t0 = tl[f"{a}_{k}"]
-            one = next((m for t, m in rows if t >= t0 + off), rows[-1][1])
+            t0 = tl[f"{a}_{k}"] if k == "collect" else rows[0][0]
+            one = next((m for t, m in rows if t >= t0 + off), None)
             peak = max(m for _, m in rows)
+            if one is None:
+                say(False, f"VL2 {a}_{k}: the python ended before the read at {'start' if k == 'collect' else 'gate'} + {off} s")
+                continue
             (run / "bench" / f"{b}_{k}.mem_mib").write_text(f"{one}\n")
-            print(f"INFO    VL2 {a}_{k}: one read at start + {off} s = {one} MiB; the poll's peak {peak} MiB ({one / peak:.3f})")
+            extra = ""
+            if k == "train":
+                old = next((m for t, m in rows if t >= t0 + 15), None)
+                end = rows[-1][0] - t0
+                extra = (f"; gate line at timeline start + {rows[0][0] - tl[f'{a}_{k}']:.0f} s, the poll's last sample at gate + {end:.0f} s; "
+                         f"round 1's read at gate + 15 s would have read {old} MiB")
+            print(f"INFO    VL2 {a}_{k}: one read at {'start' if k == 'collect' else 'gate'} + {off} s = {one} MiB; the poll's peak "
+                  f"{peak} MiB ({one / peak:.3f}){extra}")
+            say(one >= r.MEM_IDLE_MAX_MIB, f"VL2 {a}_{k}: the registered read ({one} MiB) is above the idle level {r.MEM_IDLE_MAX_MIB} "
+                f"MiB and {one / peak:.3f} of the part's peak")
+            if k == "train":
+                say(old is not None and old < r.MEM_IDLE_MAX_MIB,
+                    f"VL2 {a}_{k}: negative control: a read at gate + 15 s ({old} MiB) falls below the idle level, so the launcher "
+                    "and derive_stage0 would refuse to seal it (rc 1 / MEMORY READ AT IDLE, retried)")
     vg = BANK / "run_VG" / "arenas" / "g0054_vs_prev_s100" / "results.jsonl"
     row = json.loads(vg.read_text().splitlines()[0])
     row.update(candidate_sha256=lm["inputs"]["checkpoint"]["sha256"], reference_sha256=st0["M79_model_sha256"])
@@ -253,9 +271,29 @@ def main() -> int:
         say(abs(out["rates"]["M"] - 34759) < 50 and abs(out["updates_per_s"]["M"] - 5.42) < 0.02,
             f"the M rate {out['rates']['M']:.0f} sims / s and {out['updates_per_s']['M']:.3f} updates / s = VL2's sealed bench "
             "(34.8k, 5.42): this derivation is VL2's on the same files")
-        print(f"INFO    s384x10 against s256x8 on the real bench: rho {out['rho']:.3f}, u {out['u_ratio']:.3f}; for s256x12 (22.1M "
-              "parameters, 12 x 256 blocks) the registered bands [0.40, 1.00] / [0.45, 1.05] and floor 16,000 hold this pair "
-              f"({'inside' if r.RHO_BAND[0] <= out['rho'] <= r.RHO_BAND[1] and r.U_BAND[0] <= out['u_ratio'] <= r.U_BAND[1] else 'OUTSIDE'})")
+        print(f"INFO    s384x10 against s256x8 on the real bench: rho {out['rho']:.3f}, u {out['u_ratio']:.3f}, G rate "
+              f"{out['rates']['G']:.0f}; the registered bands {list(r.RHO_BAND)} / {list(r.U_BAND)} and G floor "
+              f"{r.RATE_FLOOR['G']:.0f} would hold even this larger net "
+              f"({'inside' if r.RHO_BAND[0] <= out['rho'] <= r.RHO_BAND[1] and r.U_BAND[0] <= out['u_ratio'] <= r.U_BAND[1] and out['rates']['G'] >= r.RATE_FLOOR['G'] else 'OUTSIDE'}); "
+              "s256x12 is expected at rho ~0.85")
+    # ---- 4b. G1's one-collect window against the recipe's snapshot at update 125 (#1967 review MINOR-1) ----------------
+    import math
+    plans = []
+    for rd in ("run_VE", "run_VH"):
+        for g in range(81, 116):
+            tm = json.loads((BANK / rd / "loop" / f"gen_{g:04d}" / "train" / "manifest.json").read_text())
+            n1 = (tm["summary"]["presentation_histograms"].get(str(g)) or {}).get("trainable_rows")
+            if n1:
+                plans.append((math.ceil(n1 / 512), n1, f"{rd[4:]}{g}"))
+    plans.sort()
+    mean = sum(p[0] for p in plans) / len(plans)
+    sd = (sum((p[0] - mean) ** 2 for p in plans) / (len(plans) - 1)) ** 0.5
+    print(f"INFO    one-collect planned updates (ceil(trainable rows / 512), each generation's newest collect, real VE / VH 81-115, "
+          f"n {len(plans)}): min {plans[0][0]} ({plans[0][2]}, {plans[0][1]:,} rows), max {plans[-1][0]}, mean {mean:.1f}, sd {sd:.2f}; "
+          f"the snapshot at 125 needs >= 63,489 trainable rows; margin {(plans[0][0] - 125)} updates at the minimum, "
+          f"{(mean - 125) / sd:.1f} sd at the mean")
+    say(plans[0][0] >= 125, "G1's snapshot plan: every real one-collect window of VE / VH 81-115 plans >= 125 updates (a shorter one is "
+        "the driver's clean exit-13 stop, never a retry)")
     # ---- 5. the play check on the real loop-pin arena record (VG's g0054 vs g0053, 400 games at 100 sims) --------------
     v5 = VIEW / "play"
     row0 = json.loads(vg.read_text().splitlines()[0])

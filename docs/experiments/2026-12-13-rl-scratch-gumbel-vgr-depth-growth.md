@@ -11,7 +11,7 @@ or driver is running.
 
 1. **G − M:** whether the main line becomes the grown net. G is the start net grown from 8 to 12 blocks by the shipped
    function-preserving tool (#1963), then trained with the main line's recipe unchanged. The only change is the net.
-   G trains as many generations as fit M's 36-generation registered cost (expected K ≈ 29–31).
+   G trains as many generations as fit M's 36-generation registered cost (expected K ≈ 31–34 at ρ 0.85–0.90).
 2. **The main line M** advances 36 generations from the start net whatever G reads.
 
 **Why this run exists.** Run VL2's from-scratch bring-up of a larger net fell short (BRING-UP SHORT,
@@ -28,21 +28,25 @@ Stockfish ladder rung chosen by the registered pilot. VFE2's words and threshold
 
 ## Departures from, and decisions left to, the coordinator
 
-Each is also in the hand-back. None changes a registered decision silently.
+Each is also in the hand-back. None changes a registered decision silently. Round 2 (the independent review of #1967
+at `bd8e483b`, CHANGES REQUESTED) changed items 1, 3, 4 and added 13–17; every finding's disposition is under
+"Review round 2" at the end.
 
 1. **Disk: VGR does not fit as the bank is expected to stand when VFE2 ends.**
-   - Need: the registered start check (`va_vgr_rule.py need-gib`) asks for **58.1 GiB** at the first start:
+   - Need: the registered start check (`va_vgr_rule.py need-gib`) asks at the first start for **64.4 GiB** (VFE2's M
+     continues) or **65.9 GiB** (F adopted):
      - M 36 × 0.58 = 20.9 (F-shaped M: 36 × 0.60 = 21.6);
-     - G 32 × 0.76 = 24.3;
-     - the grown net 0.4;
+     - G **40** × 0.76 = 30.4 (on F's collect setting 40 × 0.78 = 31.2): budgeted to `G_CAP` = 40, since K = 32–34 is
+       plausible at ρ 0.85–0.90 (round 1 budgeted 32, review NIT-3);
+     - the grown net 0.4, and the loop's generation-0 copy of it 0.2;
      - stage 0 2.5;
      - the 10 GiB floor.
-   - Expected free: the bank had **69.2 GiB** free at 13:13 on 2026-12-13 (`df`), with VL2's generations finished
-     (through 115) and VL2 in its deciding cells. At 08:00, with VL2 at generation ≈ 100, it had 89.4.
+   - Expected free: the bank had **76.5 GiB** free at 15:32 on 2026-12-13 (`df`), with VL2's generations finished
+     (through 115) and VL2 in its deciding cells. (89.4 at 08:00; 69.2 at 13:13.)
      - VFE2 then needs ≈ 47 GiB (M 20.9 + F 18.0 + its lean copy 8.0).
-     - That leaves **≈ 20–22 GiB** when VFE2 ends.
-   - **Short by ≈ 36–38 GiB: the driver will refuse with exit 9 (not retryable) unless the coordinator frees space
-     first.** The record does not choose what to free.
+     - That leaves **≈ 29 GiB** when VFE2 ends.
+   - **Short by ≈ 35–37 GiB: the driver will refuse with exit 9 (not retryable) unless the coordinator frees space
+     first.** The record does not choose what to free. `second_pass.sh` prints both needs against the free space.
    - Candidates, measured read-only with `du` (MiB):
 
      | Candidate | MiB | Note |
@@ -70,14 +74,21 @@ Each is also in the hand-back. None changes a registered decision silently.
 3. **Stage 0 measures memory without a sampler.**
    - Each benchmark part takes **one** `nvidia-smi --query-gpu=memory.used` read:
      - collects: 30 s after the python starts;
-     - trains: 15 s after the trainer prints its own `gpu_gate: simple_rl_loop: OK` line.
-   - On VL2's polls the gate line precedes CUDA init (start + 20–22 s), memory plateaus by start + 24 s, the 166
-     updates take ≈ 31 s and the python ends at ≈ start + 68 s. A read at gate + 15 s therefore lands at ≈ start + 35 s,
-     inside the plateau, with ≈ 30 s to spare. A read at gate + 35 s would have risked landing after the python ended,
-     failing the part on every retry.
+     - trains: **35 s** after the trainer prints its own `gpu_gate: simple_rl_loop: OK` line.
+   - **Corrected in round 2 (review MAJOR-1).** VL2's launcher starts each train poll at that gate line, so a poll's
+     first sample *is* the gate line. On VL2's real polls the gate line comes at timeline start + 6–7 s, CUDA init
+     20–25 s **after** it, the plateau by gate + 24–27 s, and the python ends at gate + 68–72 s. Round 1 anchored these
+     times at the timeline start and registered gate + 15 s: that read lands before CUDA init and reads the idle GPU
+     (1,360 MiB on both real polls). Gate + 35 s reads 6,365 / 9,839 MiB (0.994 / 0.982 of the peaks) and leaves
+     ≥ 33 s before the python ends.
+   - **A read below 3,000 MiB measured nothing** (`MEM_IDLE_MAX_MIB`; VL2's polls: idle 1,360, the smallest plateau
+     6,365). The launcher does not write it (part rc 1, retryable), and `derive_stage0` would not seal one either
+     (`MEMORY READ AT IDLE`, parts moved aside, exit 1). The launcher test's stub now models the CUDA-init delay, and
+     its negative control shows round 1's 15 s refused there.
    - The read lands in `<part>.mem_mib`. With no read, the part fails (exit 1, retryable).
-   - On VL2's real polls, a one-shot read at these times would have read ≥ 88 % of each part's peak (table under
-     Stage 0). The ceiling for G's parts is therefore **26,500 MiB**, which is VL2's hard ceiling 30,500 ÷ 1.15.
+   - On VL2's real polls, a one-shot read at these times reads ≥ 88 % of each part's peak (table under Stage 0). The
+     ceiling for G's parts is therefore **26,500 MiB**, which is VL2's hard ceiling 30,500 ÷ 1.15. Memory over the
+     ceiling is checked **before** any retryable rate verdict (round 2, review MINOR-3).
    - There is no persistent sampler, no polling loop and no bypass flag. Every GPU stage passes the shared idle gate
      (`memory_ceiling(Path.home())`), as in `launch_scratch_VFE2.sh`.
 4. **Cost is VL2's count model with stage-0 rates for G.**
@@ -108,6 +119,36 @@ Each is also in the hand-back. None changes a registered decision silently.
 11. **The main-line word decides nothing mechanical**, as in VI and VFE2.
 12. **The start net's deciding cells are VFE2's where the rung is VFE2's.** The same net, settings and ladder pin apply,
     so they are read from `run_VFE2next/cells`. Pilot cells are never reused.
+13. **The grow has run under the production interpreter and torch** (round 2, review MAJOR-2). The prepare runs the
+    tool with the shared production venv (python 3.10.12, torch 2.10.0); round 1's dry run and #1963's CI used torch
+    2.14. A scratch venv outside the shared one (`uv venv --python /usr/bin/python3`, the interpreter the production
+    venv is built on; torch **2.10.0+cpu** from the PyTorch CPU index; numpy 2.2.6, zarr 2.18.3, numcodecs 0.13.1,
+    chess 1.11.2, pyyaml 6.0.3, zclip 1.0.0 at the production venv's versions, only what the tool imports) ran the
+    **real `prepare_run_VGR.sh` and the real tool in its pinned worktree** on the real VE115 (the newest main-line
+    net) and on VE96: every gate passed and `grown-verify` agrees (`torch210_grow.sh`, `.out`; numbers under "The grown
+    net"). The pinned worktree was not modified: its existing 3.10 extension builds imported, and
+    `PYTHONDONTWRITEBYTECODE=1` kept it free of new files (tracked edits 0, untracked 0 after).
+14. **G1's snapshot plan is a clean stop, not a retry loop** (round 2, review MINOR-1). G1 trains one collect
+    (window `[1]`) against the recipe's mid-phase snapshot at update 125, which needs ≥ 63,489 trainable rows. The
+    real one-collect plans over VE / VH 81–115 read 127–135 updates. `--snapshot-updates` is a launcher flag, but it
+    is pinned in `run_config.json`, so a G1-only value would be a recorded configuration change on G's run (G must
+    hold none), and giving every G generation another value would be a second difference from M's recipe. So the
+    value stays 125, and the driver turns the loop's own refusal at G1 (`snapshot_updates [125] reach past the
+    phase's N planned updates`, read from this phase's new `loop.log` lines) into **exit 13** with that message. Every
+    retry would read the same sealed collect.
+15. **ρ band [0.60, 1.00], G collect floor 20,000** (round 2, review MINOR-4; round 1: [0.40, 1.00] and 16,000).
+    s256x12 is expected at ρ ≈ 0.85 (VL2's s384x10, ≈ 2.8× the trunk FLOPs, read 0.601). A partly starved G read at
+    ρ 0.49–0.58 passed round 1's band and would have been sealed, overcharging every G generation 1.45–1.7× and
+    biasing K low. The G floor applies M's margin (24,000 = 0.69 of the measured 34,759) to G's expected rate:
+    24,000 × 0.85 ≈ 20,000. Out of band stays exit 1 (re-measured), bounded by the waiter's 8 attempts; when they run
+    out the waiter stops with the driver's last exit 1, nothing is sealed, and the coordinator decides (a later rerun
+    re-measures from scratch).
+16. **The cost and disk budget cover both branches of VFE2's decision** (round 2, review MINOR-2 = Codex thread
+    `4905541470`). An F-shaped M costs 8.7–8.9 registered minutes a generation (the F-shaped stub run sealed 317.3 min
+    over 36 against 240.5 for VE / VH), so the F branch is ≈ 15.0–16.4 GPU-h against 12.6–13.8. `cost_lines()` prints
+    both; `need-gib` charges an F-shaped M at 0.60 and G on F's collect setting at 0.78 GiB a generation.
+17. **The second pass is a script the coordinator runs before installing** (round 2, review MINOR-5), and **VGR must be
+    chained on VFE2's waiter, never on VFE2's driver pid** (review NIT-4). See "Before install".
 
 ## Lines and settings
 
@@ -191,10 +232,19 @@ every check passes. Every later start re-runs `grown-check` and compares it with
 
 **On the real nets** (the shipped tool at b89d4007, CPU):
 
-| Source | fp32 max (raw / avg) | fp64 eps0 max | tensor rtol | moments at step | written optimizer |
-|---|---|---|---|---|---|
-| VE96 | 1.13e-4 / 9.7e-5 | 3.2e-14 | 8.1e-8 | 29,518 (= VE96's end_step) | 230 entries |
-| VH96 | 7.1e-5 / 7.2e-5 | 5.0e-14 | 8.1e-8 | 29,511 (= VH96's end_step) | 230 entries |
+| Source | interpreter / torch | fp32 max (raw / avg) | fp64 eps0 max | tensor rtol | moments at step | written optimizer |
+|---|---|---|---|---|---|---|
+| VE96 | 3.13 / 2.14.0+cpu (round 1) | 1.13e-4 / 9.7e-5 | 3.2e-14 | 8.1e-8 | 29,518 (= VE96's end_step) | 230 entries |
+| VH96 | 3.13 / 2.14.0+cpu (round 1) | 7.1e-5 / 7.2e-5 | 5.0e-14 | 8.1e-8 | 29,511 (= VH96's end_step) | 230 entries |
+| **VE115** | **3.10.12 / 2.10.0+cpu** (round 2: the production pair) | 8.6e-5 / 1.21e-4 | 3.4e-14 | 8.1e-8 | 34,520 (= VE115's end_step) | 230 entries |
+| VE96 | 3.10.12 / 2.10.0+cpu (round 2) | 1.13e-4 / 9.7e-5 | 3.2e-14 | 8.1e-8 | 29,518 | 230 entries |
+
+**Under the production interpreter and torch** (round 2, Departures 13; `torch210_grow.sh`, `.out`): the real
+`prepare_run_VGR.sh` and the real tool in its pinned worktree, python 3.10.12 + torch 2.10.0+cpu, grew **VE115** in
+277 s and VE96 in 288 s on 2 cores, every gate passing, sealed, and `grown-verify` agreeing (VE115: raw `c4bf2ea0…`,
+average `9a8186ad…`). Its VE96 output against round 1's torch-2.14 VE96 output, tensor by tensor: the average is
+byte-identical (`080ab6a9…`), and the raw checkpoint's 1,306 weight / optimizer tensors are bit-identical; the one that
+differs is the saved CPU RNG state, as between any two grows (below).
 
 `grown-check` passes every clause on both. With another tool commit it fails exactly the pin clause; with another seed
 recorded it fails exactly the target clause.
@@ -247,25 +297,33 @@ check. A sealed stage 0 is re-derived on every later start and compared (exit 12
 | Quantity | Registered | Derivation |
 |---|---|---|
 | M collect rate floor | **24,000** sims/s | VL2's: measured 34,759 for s256x8; the starved regime is ≈ 12k |
-| G collect rate floor | **16,000** sims/s | s256x12 has 1.5× the trunk compute; expected ρ ≈ 0.75–0.85 → ≈ 26–30k; 16k is ρ ≈ 0.46 of VL2's M, above a starved G (≈ 12k × ρ) |
-| ρ = rate_G / rate_M band | **[0.40, 1.00]** | G cannot be faster than M; below 0.40 is an inconsistent pair of reads |
+| G collect rate floor | **20,000** sims/s | M's margin on G's expected rate: 24,000 × ρ 0.85 (round 1: 16,000) |
+| ρ = rate_G / rate_M band | **[0.60, 1.00]** | G cannot be faster than M; s256x12 is expected at ρ ≈ 0.85 (VL2's s384x10, ≈ 2.8× the trunk FLOPs, read 0.601); below 0.60 is a partly starved or inconsistent pair of reads (round 1: 0.40) |
 | u = upd/s_G / upd/s_M band | **[0.45, 1.10]** | on VL2's real bench **s384x10 read u = 0.975** (training at batch 512 is not compute-bound), so s256x12 is expected at u ≈ 0.95–1.00; 1.10 leaves room for one replay window's noise |
 | M rate report line | > 40,000 | reported only (VL2's) |
 | memory ceiling (one read, G parts) | **26,500 MiB** | 30,500 / 1.15: a one-shot read sits ≤ 13 % below a part's peak on VL2's polls (table below) |
+| idle level (one read, every part) | **< 3,000 MiB** | VL2's polls: the idle GPU 1,360; the smallest part plateau 6,365 (M_train). A read below it measured nothing: never sealed, retried |
 
-- A rate below its floor, or a ratio outside its band, moves the four parts aside (`.outofband_<ts>`) and exits 1:
-  retryable, the waiter's retry re-measures.
+- Verdict order: a part's settings, the play check, **memory over the ceiling (13), then a read at the idle level,
+  then the rates** (round 2: memory first, so a memory stop is never hidden behind a rate retry).
+- A read at the idle level, a rate below its floor, or a ratio outside its band moves the four parts aside
+  (`.outofband_<ts>`) and exits 1: retryable, the waiter's retry re-measures. After the waiter's 8th attempt the
+  waiter stops on the driver's exit 1 with nothing sealed; the coordinator decides.
 - Memory over the ceiling, a part's settings failing, or the play check failing → exit 13.
 - The sealed values are rates M / G, updates/s M / G, ρ, u, R_G, m_G, the four memory reads and the play record.
 
-**One-shot reads on VL2's real stage-0 polls** (2-s `nvidia-smi` samples; the read time this run uses):
+**One-shot reads on VL2's real stage-0 polls** (2-s `nvidia-smi` samples; the read time this run uses; the train
+anchor is the poll's first sample, which VL2's launcher took at the trainer's gate line):
 
-| Part (VL2) | one read at the registered time | the poll's peak | read / peak |
-|---|---|---|---|
-| M_collect (s256x8) | 9,307 MiB (start + 30 s) | 9,455 | 0.984 |
-| M_train (s256x8) | 6,365 MiB (start + 35 s) | 6,401 | 0.994 |
-| L_collect (s384x10) | 11,003 MiB (start + 30 s) | 12,469 | 0.882 |
-| L_train (s384x10) | 9,837 MiB (start + 35 s ≈ the gate line + 15 s) | 10,023 | 0.981 |
+| Part (VL2) | one read at the registered time | the poll's peak | read / peak | round 1's gate + 15 s |
+|---|---|---|---|---|
+| M_collect (s256x8) | 9,307 MiB (start + 30 s) | 9,455 | 0.984 | — |
+| M_train (s256x8) | 6,365 MiB (gate + 35 s; the gate at start + 7 s) | 6,401 | 0.994 | **1,360 (idle)** |
+| L_collect (s384x10) | 11,003 MiB (start + 30 s) | 12,469 | 0.882 | — |
+| L_train (s384x10) | 9,839 MiB (gate + 35 s; the gate at start + 6 s) | 10,023 | 0.982 | **1,360 (idle)** |
+
+Round 1's table read the train parts at timeline start + 35 s (gate + 28–29 s), not at its registered gate + 15 s; that
+is how the idle read went unseen (`real_artifacts_check.py` now anchors at the gate line and checks both).
 
 s384x10 is larger than s256x12 in every activation term, so G's parts are expected below L's ≈ 12.5k / 10.0k peaks.
 The 26,500 MiB ceiling stops only a gross excess.
@@ -288,6 +346,7 @@ The loop's own records give:
 | collect played the grown raw net | `b336f548…` |
 | `summary.optimizer_from_init_checkpoint`: `state_step_min` = `state_step_max` = the grown seal's source step; `zclip_state_restored` true | 29,518 / 29,518, true; 230 entries; `not_adopted` = scheduler, per-group lr, trainer step |
 | warmup 0, `start_step` 0 | 0, 0 (`end_step` = updates) |
+| `summary.optimizer_continued` false (G ≥ 2: true, and `optimizer_from_init_checkpoint` null) — round 2, review NIT-1 | false at G1; true / null at the real G2, G3 (VE) and G2 (VH) |
 | average `initialised_from` `zero_bias_corrected`, `carried_from` null, no `weight_average_carried` input, `total_updates` = updates | as stated |
 | window [1] | [1] |
 | `weight_average.averaged_numel` = 22,106,869 | 22,106,869 (real s256x8 generations: 16,001,237) |
@@ -310,8 +369,9 @@ As VFE2's, with G for F:
   re-derived before the rule (exit 12).
 - **K < 4 → G UNREAD.** G also closes at its false-resign stop or at 40.
 
-**Expected K.** A G generation costs ≈ 7.5–7.9 registered minutes at ρ 0.82 and u 0.85 (the dry run's stub rates).
-M's costs ≈ 6.7 min. K ≈ 31 in the dry run; the brief's 29–31 at ρ 0.75–0.85. Stage 0 fixes the real rates.
+**Expected K.** A G generation costs 4.87 / ρ + 1.19 + 0.62 / u registered minutes: ≈ 7.2–7.5 at ρ 0.85–0.90 and
+u ≈ 1, so K ≈ 32–34 against M's 240.5 min. The dry run's stub rates (ρ 0.82, u 0.85) give K = 31. Stage 0 fixes the
+real rates.
 
 ## Yardstick and the deciding cells
 
@@ -474,7 +534,14 @@ Each line has its own expectations:
 | train settings vs the start net's | identical | differ in exactly `init_optimizer_state` (checkpoint) and `warmup_steps` (0) |
 | collect settings vs the start net's | identical; the resign / Stockfish keys new at the pin present | the same |
 | generation B+1 / 1 | the carry from B's sealed state | **the hand-off clauses** (above) |
-| generation ≥ 2 | the carry | the carry (raw g−1 restored, collect played g−1's average, average carried, `total_updates` = g−1's + updates, no warmup ramp: start step ≥ 0) |
+| generation ≥ 2 | the carry | the carry (raw g−1 restored, collect played g−1's average, average carried, `total_updates` = g−1's + updates, no warmup ramp: start step ≥ 0, **the optimizer continued from g−1's trainer state, not re-adopted** (round 2)) |
+
+**G1's snapshot plan (round 2, review MINOR-1).** G1 trains one collect, and the recipe snapshots at update 125, which
+needs ≥ 63,489 trainable rows (125 updates at batch 512). At the loop pin, `check_snapshot_plan` refuses a shorter
+phase before any write, and on every rerun of the same sealed collect. Real one-collect plans over VE / VH 81–115
+(`presentation_histograms`, each generation's newest collect) read **127–135 updates (n 70), mean 131.4, sd 1.73**;
+the minimum (VH94, 64,757 rows) leaves 2 updates, the mean 3.7 sd. A G1 collect planning fewer is a clean **exit 13** with the loop's own message, never a
+retry (scenario `g1_snapshot_short`). G ≥ 2 and every M generation read two collects (≈ 260 updates).
 
 **False-resign stop** (each line, VFE2's): pooled played-out-wrong over its generations, Wilson LB95 > 0.025.
 
@@ -514,18 +581,23 @@ start). It requires:
 | Code | Meaning |
 |---|---|
 | 0 | done, or STOP_ALL |
-| 1 | a phase, stage-0 part, play check or cell failed with free disk at or above the floor; stage 0's rates outside their floors / bands (parts moved aside); a schedule, plan, rule or report step that cannot be computed — retryable |
+| 1 | a phase, stage-0 part, play check or cell failed with free disk at or above the floor (a stage-0 part whose one memory read was at the idle level fails so); stage 0's rates outside their floors / bands or a read at the idle level (parts moved aside); a schedule, plan, rule or report step that cannot be computed — retryable |
 | 3 | not ready; a second driver running; memory short (< 20 GiB available before a phase) — retryable |
 | 8 | GPU not idle through every retry — retryable |
 | 9 | refused input, **not retryable**: VFE2 has no usable sealed decision; M's run beyond B, `run_VGR` / `run_VGR.partial` existing, or M's changes not VFE2's, at the first start; a prepare refusal (the tool's gates, a seal, the tool pin) or a leftover `run_VGR.partial`; a launcher refusal (its 2 or 9); free disk below the run's need at the start, below 10 GiB before a phase, or below 10 GiB after any failure; the openings file; an unsealed net; a dry-run override on the registered bank |
 | 10 | PAUSED, not retryable: a per-run STOP / PAUSE marker left a generation unsealed (remove it, rerun) |
 | 12 | INVALID: `start.json`'s pins differ on resume; the grown net differs from its seal; the sealed play record is not the registered match; `stage0.json`, `k.json` or `rungs.json` disagrees with its re-derivation; a cell fails its check; the pilot cannot converge |
-| 13 | STOPPED, not retryable: the play check's gross failure (score < 0.375); stage 0's memory over the ceiling or a benchmark's settings; a generation failed validity (after its phase, before / after the schedule, or at the rule); M's false-resign stop |
+| 13 | STOPPED, not retryable: the play check's gross failure (score < 0.375); stage 0's memory over the ceiling or a benchmark's settings; G1's collect planning fewer than 125 updates (the loop's snapshot refusal); a generation failed validity (after its phase, before / after the schedule, or at the rule); M's false-resign stop |
 
 **For the coordinator's waiter:** arm name **`VGR`**.
 
 - The waiter runs `./run_VGR.sh` from the bank. It retries exit 1, 3 or 8 at most 8 times, 10 minutes apart, and stops
   on 0, 9, 10, 12 and 13.
+- **Chain VGR on VFE2's waiter, never on VFE2's driver pid** (review NIT-4). VFE2's waiter exits only when VFE2 is
+  finished, stopped terminally or out of retries. So "no `VFE2: finished:` line" at VGR's first start means VFE2 will
+  not finish without the coordinator, and exit 9 (not retryable; the coordinator decides) is the right answer. Chained
+  on VFE2's driver pid instead, a retryable VFE2 exit 1 would make VGR refuse permanently while VFE2's waiter was about
+  to retry.
 - Lines start `VGR:` in `arms.log`. The terminal line is `VGR: finished: …` or one of `VGR: STOPPED …`,
   `VGR: INVALID …`, `VGR: REFUSED …`, `VGR: PAUSED …`.
 - Pid file `arms_VGR.pid`; output `launch_VGR.out`; output dir `run_VGRnext`.
@@ -541,7 +613,7 @@ start). It requires:
 | 9 | 18 | — |
 | 10 | 1 | — |
 | 12 | 13 | — |
-| 13 | 8 | — |
+| 13 | 9 | one new in round 2: G1's snapshot plan |
 
 - A rerun after any registered stop re-derives the same condition and exits the same way. Scenarios:
   `lastgen_invalid`, `midgen_invalid`, `play_gross`, `grow_fail`, `disk_midrun`, the `vfe2_*` cases.
@@ -567,26 +639,34 @@ GPU hours and wall hours by stage (`va_vgr_rule.py cost`; cells at VI's realised
 |---|---|---|---|---|
 | start (VFE2's decision re-derived), the grow (CPU only: the tool on 4,096 rows) | 0.00 | 0.00 | 0.15 | 0.50 |
 | stage 0: play check (400 games at 100 sims) + 4 benchmark parts | 0.20 | 0.30 | 0.25 | 0.40 |
-| M, 36 generations (registered 6.7-6.8 min each; 7.4-8.0 min of wall with checks) | 4.02 | 4.08 | 4.44 | 4.80 |
-| G, about 29-31 generations within M's registered cost | 4.02 | 4.08 | 4.44 | 4.80 |
 | pilot (2 nets x 2 chunks x 2 depths, 2-3 rungs) | 0.70 | 1.14 | 0.70 | 1.14 |
 | deciding cells: M and G, 16 chunks each at both depths | 2.72 | 2.97 | 2.72 | 2.97 |
 | the start net on all 16 chunks (12 if VFE2's rung is chosen: its 4 cells reused) | 0.95 | 1.26 | 0.95 | 1.26 |
 | re-checks of every read cell (twice), K / rung re-derivations, rule, report (CPU) | 0.00 | 0.00 | 0.10 | 0.30 |
-| total, sequential | 12.6 | 13.8 | 13.7 | 16.2 |
+| [VE / VH] M, 36 generations (registered 6.7-6.8 min each; 7.4-8.0 min of wall with checks) | 4.02 | 4.08 | 4.44 | 4.80 |
+| [VE / VH] G, within M's registered cost | 4.02 | 4.08 | 4.44 | 4.80 |
+| [F adopted] M F-shaped, 36 generations (registered 8.7-8.9 min each; 9.4-10.1 min of wall) | 5.22 | 5.34 | 5.64 | 6.06 |
+| [F adopted] G on F's collect setting, within M's registered cost | 5.22 | 5.34 | 5.64 | 6.06 |
+| **total, sequential, VE / VH** | 12.6 | 13.8 | 13.7 | 16.2 |
+| **total, sequential, F adopted** | 15.0 | 16.4 | 16.1 | 18.7 |
 
-**≈ 12.6–13.8 GPU-h, 13.7–16.2 wall hours.** G's generations cost 7.6–8.4 registered minutes at ρ 0.75–0.85 and u 0.95–1.00 (stage 0 fixes them); the G phase is ≈ 4.0 GPU-h whatever K is, because it is cut at M's registered cost.
+**VFE2's M continues (VE / VH): ≈ 12.6–13.8 GPU-h, 13.7–16.2 wall hours. F adopted: ≈ 15.0–16.4 GPU-h, 16.1–18.7
+wall hours** (round 2, review MINOR-2: an F-shaped M is 8.7–8.9 registered minutes a generation; the F-shaped stub run
+sealed 317.3 min over 36 against 240.5). G's generations cost ≈ 7.2–7.5 registered minutes at ρ 0.85–0.90 and u ≈ 1
+(stage 0 fixes them); the G phase costs what M's does in each branch, whatever K is, because it is cut at M's
+registered cost.
 
 **Disk:** Departures 1.
 
 | Item (registered, GiB) | Estimate | Basis |
 |---|---|---|
 | M B+1 … B+36 | 36 × 0.58 = 20.9 (F: 36 × 0.60) | VE97: 593 MiB (weights 417: model 173, EMA state 122, snapshot 61, average 61; collect 175) |
-| G (32 generations budgeted) | 32 × 0.76 = 24.3 | weights × 22.1 / 16.0 = 577 MiB + the same collect |
+| G (40 = `G_CAP` generations budgeted; round 1: 32) | 40 × 0.76 = 30.4 (on F's collect setting: 40 × 0.78 = 31.2) | weights × 22.1 / 16.0 = 577 MiB + the same collect |
 | `run_VGR/grown` | 0.4 | real grown VE96: `model.pt` 205.7 MB, `model_avg.pt` 88.6 MB |
+| `run_VGR/loop/gen_0000` (the loop's copy of the grown raw net; round 2) | 0.2 | the grown raw `model.pt` |
 | stage 0 | 2.5 | VL2's four parts ≈ 1.9 GiB, plus the play check |
 | floor | 10.0 | |
-| **Total at the first start** | **58.1** | |
+| **Total at the first start** | **64.4** (F adopted: **65.9**) | |
 
 ## Apparatus (bank `rl-scratch-gumbel-20261206`; new files only; not installed; none launched)
 
@@ -596,10 +676,10 @@ Banked in this PR under
 
 | File | sha256 | What it is |
 |---|---|---|
-| `run_VGR.sh` | `3499cc67c19106aafd0822ed3d67b6535b2f54705e21418c540cf7cf972bbe20` | the driver: start, grow, stage 0, the equal-cost interleave, pilot, cells, rule, report; it pins `check_VGR_ready.sh` by sha256 |
-| `check_VGR_ready.sh` | `c559cc2aed4943d9b134878c94cde09d851f77a8833e2595c6b0ccf01ff5a7cb` | readiness: 13 pinned files, four pinned worktrees and their extensions for the production python, VFE2's `rule.json`, live pids, STOP_ALL, PR 1967 merged |
-| `va_vgr_rule.py` | `a2a48b95c9e22fd314eabe712f252bd0bbe3f3b2cb7b8f3d536bcc6c1e2b4088` | the rule: VFE2's decision, the start, the grow seal, stage 0, validity, the schedule and K, the pilot, words, consequence, report |
-| `launch_scratch_VGR.sh` | `7ed0f44124063e56c8971b523e07eaf0fedcb5fec3815691b6910f7b2befb3f4` | the launcher: M and G generations, the four benchmark parts (one memory read each), the play check |
+| `run_VGR.sh` | `377b8b21f6579ee847c76e29b64566c89f387d0be5b7a3f37ced74f69655dfe2` | the driver: start, grow, stage 0, the equal-cost interleave, pilot, cells, rule, report; it pins `check_VGR_ready.sh` by sha256 |
+| `check_VGR_ready.sh` | `7b97cd76350cd024c5a7f754cd032668dff893bd6ea345263454f8d6cab3dac9` | readiness: 13 pinned files, four pinned worktrees and their extensions for the production python, VFE2's `rule.json`, live pids, STOP_ALL, PR 1967 merged |
+| `va_vgr_rule.py` | `37cc6b5769b51446d760d8af316906896b3e4660f85af29248260bef648af993` | the rule: VFE2's decision, the start, the grow seal, stage 0, validity, the schedule and K, the pilot, words, consequence, report |
+| `launch_scratch_VGR.sh` | `fc08b5eef93212fe1cb5397ed7793be7a05c4554c49e787e663672943b4ced69` | the launcher: M and G generations, the four benchmark parts (one memory read each), the play check |
 | `prepare_run_VGR.sh` | `903c5a7ccb7e13995990d1060e2c0e9359ff928a67acaa6a73722d4498f0f7a8` | the grow: the tool from its pinned worktree into `run_VGR.partial`, its gates, the seal, then the rename |
 | `models/s256x12.json` | `c4da0e94b2407e8599ebd6c63e5da27a0b698bec14f0e6ed9e904f5b259305c4` | the target spec: `models/s256x8.json` with `num_layers` 12 |
 
@@ -638,25 +718,29 @@ every function's length was checked against the file.
 
 `real_artifacts_check.py` runs the registered rule functions on scratch copies of real bank artefacts and on the real
 CPU hand-off. The bank is read only; nothing is run from it. It runs under the production interpreter version
-(python 3.10, stdlib only). Output: `real_artifacts.out`: **33 PROVEN, 0 FAILED** (re-run on the final rule).
+(python 3.10, stdlib only). Output: `real_artifacts.out`: **40 PROVEN, 0 FAILED** (re-run on the round-2 rule).
 
 | Check (rule function) | Real artefact | Result |
 |---|---|---|
-| `valid_gen` M, every clause (VFE2's M clauses + the new `averaged_numel`; the cross-check against the start net) | VE81–115 against base VE80 (lr 1e-3); VH81–115 against VH80 (lr 5e-4): every generation VL2 trained | **proven**: 35 / 35 ok on each line |
+| `valid_gen` M, every clause (VFE2's M clauses + the new `averaged_numel`; the cross-check against the start net) | VE81–115 against base VE80 (lr 1e-3); VH81–121 against VH80 (lr 5e-4): every generation trained so far | **proven**: 35 / 35 (VE) and 41 / 41 (VH) ok |
 | `want_changes` (M's `run_config.json`: the start clause and every M generation) | the real `run_VE` / `run_VH` `run_config.json` | **proven**: exactly VFE2's five each |
 | negative control: G's clauses on an s256x8 generation | VE82, VH82 | **proven**: fail on exactly architecture, `averaged_numel`, `run_config` none, train-settings diff |
 | `grown_check` (every clause) and the seal | the shipped tool's real outputs on VE96 and VH96 (at b89d4007, CPU) | **proven** on both; negative controls: another tool commit fails only the pin clause, another seed only the target clause |
-| `valid_gen` G1, the hand-off clauses (init sha = `gen_0000` = grown raw; collect played it; optimizer moments at the source step, zclip restored; warmup 0, start step 0; average zero-started, no carry; window [1]; `averaged_numel` 22,106,869; lr; value head; `run_config` none; pin) | the **real loop at the pin on CPU** from the real grown VE96 (lr 1e-3) and VH96 (lr 5e-4 + reapply) | **proven** on both; only the toy-scale clauses fail (games, sims, share, batch → updates, snapshot, resign bands, the four toy train keys) |
+| **the grow under the production interpreter and torch** (round 2) | the real prepare + tool at b89d4007 under python 3.10.12 / torch 2.10.0+cpu on the real VE115 and VE96 (`torch210_grow.out`) | **proven**: every gate, the seal, `grown-verify`; VE96's output bit-identical to round 1's torch-2.14 output except the saved RNG state |
+| `valid_gen` G1, the hand-off clauses (init sha = `gen_0000` = grown raw; collect played it; optimizer moments at the source step, zclip restored, `optimizer_continued` false; warmup 0, start step 0; average zero-started, no carry; window [1]; `averaged_numel` 22,106,869; lr; value head; `run_config` none; pin) | the **real loop at the pin on CPU** from the real grown VE96 (lr 1e-3) and VH96 (lr 5e-4 + reapply) | **proven** on both; only the toy-scale clauses fail (games, sims, share, batch → updates, snapshot, resign bands, the four toy train keys) |
 | `G_TRAIN_DIFF` = [`init_optimizer_state`, `warmup_steps`] | real G1–G3 train settings against the real VE96 / VH96 train settings | **proven**: the diff is exactly those two plus the four toy keys |
-| `valid_gen` G ≥ 2, the carry | real G2, G3 (VE; G3 by a second invocation, the launcher's pattern) and G2 (VH) | **proven**; `run_config.json` unchanged across re-invocations with `--init-checkpoint` |
+| `valid_gen` G ≥ 2, the carry (round 2: `optimizer_continued` true, `optimizer_from_init_checkpoint` null) | real G2, G3 (VE; G3 by a second invocation, the launcher's pattern) and G2 (VH) | **proven**; `run_config.json` unchanged across re-invocations with `--init-checkpoint` |
+| G1's snapshot plan (round 2) | every real one-collect window of VE / VH 81–115 (`presentation_histograms`) | **proven**: 127–135 planned updates ≥ 125; a shorter one is the driver's exit 13 (scenario `g1_snapshot_short`) |
 | `gen_cost` | VE80, VE81 at R 35,500 / m 0.1421 | **proven**: 6.778 / 13.454 = VL2's printed schedule (G uses the same formula at R_G, m_G) |
 | `gen_minutes`, `resign_pool` / `resign_stopped` | `run_VE` / `run_VH` timelines and VE / VH 81–115 | **proven** |
-| `derive_stage0` (rates, updates/s, collect / replay checks, memory files, play record) | VL2's real stage-0 outputs (M = VE79's average; "G" = VL's grown s384x10, `ARCH['G']` moved; memory from VL2's polls at this run's read times) | **proven**: every clause passes; M 34,759 sims/s and 5.415 upd/s = VL2's seal; s384x10 ρ 0.601, u 0.975 (inside the bands) |
+| `derive_stage0` (rates, updates/s, collect / replay checks, memory files, play record) | VL2's real stage-0 outputs (M = VE79's average; "G" = VL's grown s384x10, `ARCH['G']` moved; memory from VL2's polls at this run's read times) | **proven**: every clause passes; M 34,759 sims/s and 5.415 upd/s = VL2's seal; s384x10 ρ 0.601, u 0.975 (inside the round-2 bands, just) |
+| the one memory read per part (round 2: train anchored at the gate line, the poll's first sample) | VL2's real 2-s polls of all four parts | **proven**: collect at start + 30 s, train at gate + 35 s: ≥ 0.88 of each peak and above the idle level; **negative control**: round 1's gate + 15 s reads the idle 1,360 MiB on both train polls, which the launcher and `derive_stage0` now refuse to seal |
 | `play_result` / `play_check` (fields, pin, games, pairs, sims) | VG's real loop-pin arena record (g0054 vs g0053) | **proven**: every field read |
 | the arena's loader on the grown raw `model.pt` | `chess_anti_engine.uci.model_loader` at the loop pin, CPU | **proven**: complete load, 22,106,869 parameters, 12 blocks; a 4-game CPU arena with the play check's argv (CPU, 8 sims) ran and wrote every field `play_result` reads (candidate = the grown raw `b336f548…`, reference = VE96 raw, git_sha = the loop pin; `play_cpu.out`) |
-| `vfe2_decision` | the real bank now | **proven** for the unfinished case (refuses); the finished case is **pending** VFE2 (second pass), proven on VFE2's own driver's output in stub banks |
-| VFE2's real `rule.json` / `rungs.json` / cells, VFE2's M116+ | do not exist yet | **pending** (second pass, below) |
-| G's full-scale G1 (batch 512, AMP, snapshot 125) and GPU memory / rates | none exists | **unproven** — stage 0 and G1's own validity check prove them on the GPU; the bands are wide (above) |
+| `vfe2_decision` | the real bank now | **proven** for the unfinished case (refuses); the finished case is checked by the run's own first start (exit 9; "Before install" (b)), proven on VFE2's own driver's output in stub banks |
+| VL2's finished decision; VGR's M and F-shaped M clauses on VFE2's real M116+ / F117+ and their `run_config.json` | do not exist yet | **pending**: `second_pass.sh` before install ("Before install" (a)); dry-run PROVEN end to end on VFE2's stub bank |
+| VFE2's real `rule.json` / `rungs.json` / reused cells | do not exist until VFE2 finishes | checked by the run itself ("Before install" (b)): 9 / 12 / 1 |
+| G's full-scale G1 (batch 512, AMP, snapshot 125) and GPU memory / rates | none exists | **unproven** — stage 0 and G1's own validity check prove them on the GPU; a starved or idle stage-0 read is re-measured, never sealed |
 | `prepare_run_VGR.sh` | the real tool at its pin on the real VE96 in a stub bank | **proven** (below) |
 | launcher argv | VFE2's and VL2's installed launchers under the same stub home | **proven** (below) |
 
@@ -686,8 +770,20 @@ to the installed files) on VL2's outcome banks, which VL2's own driver made (`ma
   - injects one fault per scenario.
 - **Grow tool:** a stub (`faketool/scripts/grow_checkpoint.py`) writes the real grown manifest's shape. The **real
   `prepare_run_VGR.sh`** drives it in every scenario.
+- **Every stub is argv-neutral to the shared GPU gate.** The gate treats a same-uid process as GPU work by its argv:
+  the first script argument after the interpreter's options, matched by basename against `gpu_entry_points`. In round
+  2's first launcher test, the stub python ran its sleeping part as `python -I - -u scripts/simple_rl_loop.py collect …`.
+  For as long as that stub slept, it caused the live run's gate to refuse a real VL2 cell (2026-12-13, 15:39; the cell
+  retried and survived).
+  - Now the wrapper logs the real argv for the argv comparison, writes the argv to a file, and execs
+    `python -I stub_body.py <file>`. No dry-run process names an entry point: `stub_body.py`, `fake_launcher.py`,
+    `fake_match.py`, `run_VGR.sh` and `bash -c` are not on the list.
+  - `gate_neutral_check.sh` (`.out`) runs the wrapper, extracted from `launcher_test.sh`, as a 74 s stub part. At 5,
+    30 and 60 s it applies the gate's own two process clauses at the loop pin to the stub and to every process naming
+    the scratch dir: `argv_entry_point` on `/proc/<pid>/cmdline`, and an fd on `gpu_device_rdevs`. Result: **none
+    classified** at all three times. Negative control: round 1's argv is classified as `simple_rl_loop.py`.
 
-**Scenarios** (`scenarios.sh`, `scenarios.out`): **115 / 115 PASS**, no traceback. Each scenario runs the real
+**Scenarios** (`scenarios.sh`, `scenarios.out`): **125 / 125 PASS**, no traceback. Each scenario runs the real
 `run_VGR.sh` end to end (or to its registered stop) on a hard-linked copy of a VFE2 outcome bank, and checks the exit
 code and the log line. The two full driver logs are banked (`happy_ve_driver.out`, `happy_f_vh_driver.out`).
 
@@ -697,10 +793,11 @@ code and the log line. The two full driver logs are banked (`happy_ve_driver.out
 | the equal-cost schedule | every phase start of the four happy runs re-checked against the costs the driver printed | 67 / 67 / 66 / 66 phase starts, **0 not the least-cost choice**; the first tie goes to M; K re-derived from the sealed costs agrees each time (240.5 min M target; 317.3 for an F-shaped M) |
 | G UNREAD, out of band, G's false-resign stop | `g_unread` (K 3), `band` (G ≈ +600), `g_falsestop` (0) | G UNREAD; G UNREAD with the main line UNREAD; G STOPPED with M continuing to VE187 |
 | VFE2 has no usable decision | unfinished, stopped, no rule, an edited decision, edited words, ADOPT with no K, an edited cell, an edited generation (9 each) | refused, naming the reason |
-| first-start refusals | M beyond its start, `run_VGR` exists, `run_VGR.partial`, M's `run_config.json` changed, disk short of 58.1 GiB (9 each) | refused |
+| first-start refusals | M beyond its start, `run_VGR` exists, `run_VGR.partial`, M's `run_config.json` changed, disk short of 64.4 GiB (9 each) | refused |
 | resume against `start.json`'s pins (NIT 8) | VFE2's `rule.json`, the grow seal, M's `run_config.json` changed after the first start (1, then 12 each) | INVALID, compared by sha256 |
-| stage 0 | the tool fails (and a rerun with `.partial` left), wrong step / spec / seed / average (9); the grown net tampered (12); play: gross failure (13, twice), at the edge (passes), the wrong match (12), a retry (1, then 0); bench: rates under each floor, updates/s low, memory over the ceiling, the wrong architecture or played net (13), no memory read, at the edge | each as wanted (23) |
-| validity faults | 17 on M (generations 152–160) and 25 on G (generations 1–6, and the VH- and F-shaped G) (13 each) | each STOPPED, naming the line, generation and failed clause |
+| stage 0 | the tool fails (and a rerun with `.partial` left), wrong step / spec / seed / average (9); the grown net tampered (12); play: gross failure (13, twice), at the edge (passes), the wrong match (12), a retry (1, then 0); bench: each rate under its floor and ρ outside [0.60, 1.00] (1), updates/s low, memory over the ceiling (13), memory over the ceiling with a rate under its floor (13: the stop, not a retry), a read at the idle level (1: retried, not sealed), the wrong architecture or played net (13), no memory read, at the edge (M 24,001, G 20,001, ρ 0.833, a read of 3,000: sealed) | each as wanted (27) |
+| G1's snapshot at update 125 | `g1_snapshot_short`: the loop refuses G1's plan (13, and 13 again on a rerun) | STOPPED naming the snapshot, never a retry |
+| validity faults | 18 on M (generations 152–160) and 29 on G (generations 1–6, and the VH- and F-shaped G), including round 2's G1 previous checkpoint, total updates + 1 at G1 and G2, and `optimizer_continued` flipped at G1 and G2 (13 each) | each STOPPED, naming the line, generation and failed clause |
 | resume at every stage | the loop, a pause, the pilot, the cells (first run 1 / 10 / 12; rerun 0) | each rerun finishes (exit 0) without redoing sealed work: no prepare or stage-0 part after the loop stop; no generation after a pilot / cell INVALID; a rerun of the finished `happy_ve` starts nothing |
 | sealed files tampered | `k.json`, `rungs.json`, `stage0.json` (12 each) | INVALID |
 | refusals and stops | the launcher refuses (exit 9 / 2 → 9), not ready (3), memory (3), STOP_ALL (0), the disk mid-run (9, twice) | as wanted |
@@ -708,8 +805,10 @@ code and the log line. The two full driver logs are banked (`happy_ve_driver.out
 | the net guard | `va_vgr_rule.py net` on `happy_ve` | allows VE151–VE187 and G1–G40; refuses VE150, VE188, G0, G41, F160, VH160, zero-padded, lower-case, full-width digits, VA79, VL12 |
 
 **Launcher** (`launcher_test.sh`, `.out`). The real `launch_scratch_VGR.sh` and, for reference, the installed
-`launch_scratch_VFE2.sh` and `launch_scratch_VL2.sh` ran under a stub home: a stub python logging argv and a fake
-`nvidia-smi` printing an idle GPU. The gate code runs unchanged. Argv compared token by token, with the generation,
+`launch_scratch_VFE2.sh` and `launch_scratch_VL2.sh` ran under a stub home: an argv-neutral stub python (it logs the
+argv, then runs `stub_body.py`) and a fake `nvidia-smi`. The fake prints the idle GPU (1,360 MiB) until a stub part
+"allocates" on VL2's real timing: a collect at start + 14 s; a train's gate line at start + 6 s, CUDA init at gate + 20 s
+and the end at gate + 68 s. The gate code runs unchanged. Argv compared token by token, with the generation,
 run dir and start generation masked:
 
 | Comparison | Token diff |
@@ -725,7 +824,10 @@ run dir and start generation masked:
 | `M_train` vs VL2's | the sources file's directory only |
 | `G_train` vs VL2's `L_train` | the same, and `models/s256x12.json` for `models/s384x10.json` |
 
-- One memory read per part (stub: 1000 MiB each); the play check's argv is listed in the output.
+- One memory read per part, each after the part allocated: 9,300 / 9,300 / 6,365 / 6,365 MiB. The play check's argv
+  is listed in the output.
+- Negative control: the same launcher with round 1's `MEM_TRAIN_AFTER_GATE_S=15` reads 1,360 MiB on `M_train` and
+  exits 1 ("measured nothing", not sealed).
 - `run_config.json` change counts: M stays at 5 (6 for F); G has none.
 - Refusals, exit 2: generation B or B+37, G0 or G41, an unknown arm or part, no generation.
 - Refusals, exit 9:
@@ -734,7 +836,7 @@ run dir and start generation masked:
   - G's seal missing;
   - start.json naming another line, an unknown recipe, F in another run, a stale base, or nothing.
 
-**32 / 32 PASS**; 19 invocations logged; every token diff as tabled.
+**33 / 33 PASS**; 19 invocations logged; every token diff as tabled.
 
 **Prepare** (`prepare_dry.sh`, `.out`): the real `prepare_run_VGR.sh` and **the real tool in its pinned worktree** (no
 override) on a stub bank holding the real VE96 (raw with optimizer state, average, train manifest, first collect
@@ -756,7 +858,8 @@ shard), with the CPU venv:
 
 **Readiness** (`ready_dry.sh`, `.out`): **30 / 30 as wanted.** The FINAL `check_VGR_ready.sh` (placeholders filled,
 byte-identical to the registered file; the merge test faked) ran on a stub bank holding the final apparatus and the
-real pinned files.
+real pinned files (round 2: the ladder openings file is copied from the bank, read only, since the
+scratch copy round 1 used is gone).
 
 - READY:
   - with everything in place;
@@ -776,26 +879,36 @@ real pinned files.
   - a clean checkout without built extensions;
   - the loop pin's worktree (3.10 build only) checked against the 3.13 venv.
 
-**Mutants** (`mutants.py`, `mutants.out`): **132 / 132 caught.** Each mutant is one edit of `va_vgr_rule.py`. It is
-caught when any of 328 probes changes its exit code or output against the unmutated rule, which is run twice first
-(identical). The probes are the rule's CLI on the scenario banks, FRESH probes on hard-linked copies of `happy_ve` with
-one edit each, and PYI probes.
+**Mutants** (`mutants.py`, `mutants.out`): **147 / 147 caught** (review round 2's rule). Each mutant is one edit of
+`va_vgr_rule.py`. It is caught when any of 354 probes changes its exit code or output against the unmutated rule, which
+is run twice first (identical). The probes are the rule's CLI on the scenario banks, FRESH probes on hard-linked copies
+of `happy_ve` with one edit each, and PYI probes.
 
-- **Groups:**
+- **Groups** (by the mutant's tag in `mutants.out`):
   - the grow seal and `grown-verify` (23);
-  - stage 0 (20) and the play check (7);
-  - validity (19);
-  - VFE2's decision (11) and the start (8);
-  - the net guard (5) and the disk (4);
-  - the schedule, the walk, K, the cost and the false-resign stop (18);
-  - the pilot, the reading, the words and the consequence (17).
-- **Round 1: 117 / 132, with 15 survivors.**
-  - The probes could not reach the clauses those 15 mutants edit; no mutant showed a defect in the rule.
-  - Round 2 added 15 probes, and every survivor is now caught:
-    - three G1 / G2 validity faults: gen 0's sha, a carried average at G1, warmup 100 at G2;
-    - `seal-k` again on a finished bank;
-    - two G generations past K + 1;
-    - 10 PYI probes.
+  - stage 0 (25) and the play check (7);
+  - validity (24);
+  - VFE2's decision (12) and the start (7);
+  - the net guard (5) and the disk (7);
+  - the schedule, the walk, K, the cost, the window and the reading (the rest, 37).
+- **Review round 2 added 15 mutants**, each caught:
+  - idle-read floors, an idle read sealed, and an idle read made a stop;
+  - memory checked after the rates (MINOR-3);
+  - `optimizer_continued` at G1, at G ≥ 2, and re-adoption at G ≥ 2 (NIT-1);
+  - the G-side disk on F's setting, the generation-0 copy, and 32 G generations in place of 40;
+  - the reviewer's five survivors:
+
+| Reviewer's mutant | Caught by (first differing probe) |
+|---|---|
+| R9: G ≥ 2 `total_updates == prev + updates` dropped | `valid G 2` on the fault bank `v_G_2_tot` (checked: the only validity bank whose output changes) |
+| R10: G1 `prev_trainer_checkpoint` allowed | `valid G 1` on `v_G_1_prevckpt` (the only one) |
+| R11: an F-shaped M charged at 0.58 GiB | PYI `need-gib, F-shaped, nothing trained` |
+| R14: G1 average `total_updates == updates` dropped | `valid G 1` on `v_G_1_tot` (the only one) |
+| R15: VFE2 `STOPPED (false resign)` taken as adopted | PYI `vfe2 STOPPED (false resign)` |
+
+- **Round 1's history:** the first round-1 run caught 117 / 132. The 15 survivors edited clauses the probes could not
+  reach (no defect in the rule), and 15 probes were added: three G1 / G2 validity faults, `seal-k` on a finished bank,
+  two G generations past K + 1, and 10 PYI probes.
 - **PYI probes.** A PYI probe imports the (mutated) rule and calls one function. They are used only where the CLI
   cannot reach a clause on a stub bank:
   - VFE2's F word HELPS or NOT RESOLVED. VFE2's re-derivation pins `rule.json` to its own outcome banks, which hold
@@ -815,31 +928,57 @@ placeholders (`__REC_PR__`, `__CHECK_SHA__`, …). The registered files differ f
 runs skip the `CHECK_SHA` test (it applies to the registered bank only), so the behaviour tested is the registered
 behaviour.
 
-## Second pass before install (waits on real files that do not exist yet)
+## Before install (round 2, review MINOR-5)
 
-Run `real_artifacts_check.py` again, with these added, before the coordinator installs:
+The planned chain starts `./run_VGR.sh` 90 s after VFE2's waiter exits, so no human step fits between VFE2 and VGR. The
+checks that read VL2's finished files and VFE2's real generations are therefore split in two.
 
-1. **VL2's real `rule.json` and `start.json`** (VL2 finishing): VFE2's first start reads them. For this run they only
-   matter through VFE2.
-2. **VFE2's real outputs** (from ≈ 17:00 today onward):
-   - `run_VFE2next/start.json`, `rule.json`, `rungs.json` and `k.json`;
-   - M116+ and F116+ generations: `valid_gen` M on the real M116+ against the real base;
-   - `vfe2_decision` on the real finished bank, including the exact re-derivation by `va_vfe2_rule.decide` under the
-     production python;
-   - `start` on a scratch copy;
-   - `start_rungs` reading the real `rungs.json`;
-   - the start net's reused cells from the real `run_VFE2next/cells`.
-3. If F is adopted: `valid_gen` M on the real F116+ generations (F-shaped M, six changes) and the real `run_VFE2`
-   `run_config.json`.
-4. The disk reading of Departures 1, re-measured immediately before install.
+**(a) The coordinator runs, before installing** (once VL2 has finished and VFE2 has sealed its first generations of
+both lines), from this PR's source directory or a copy of it, never from the bank:
+
+```
+bash second_pass.sh.txt <an empty scratch directory outside the bank>     # exit 0 = every check PROVEN
+```
+
+`second_pass.sh` copies VGR's registered rule and `s256x12.json` out of the source directory and the seven bank rule
+files out of the bank, each checked against the sha256 `check_VGR_ready.sh` pins, then runs `second_pass_check.py`
+under the production interpreter (`-I`, stdlib only). The bank is only read; VGR's checks run on copies of the records
+in the scratch directory. It checks:
+
+1. VL2's finished decision: before VFE2 starts, re-derived by VFE2's own reader (`va_vfe2_rule.vl2_decision`); once
+   VFE2 has started, VFE2's `start.json` is the sealed reading. It must equal VL2's `main_line_next` and pin VL2's
+   `rule.json` by sha256 (a re-derivation then would read VFE2's own new generations; VFE2 never re-derives on resume).
+2. VGR's M clauses (VFE2's + `averaged_numel`) on every sealed real VFE2 M generation 116+, against M115, and on
+   M's real `run_config.json` (five changes).
+3. VGR's **F-shaped** M clauses on every sealed real F generation 117+, against F116, and on `run_VFE2`'s
+   `run_config.json` (six changes): what an adopted F's M will be checked against.
+4. Reported: the bank's free space against VGR's two first-start needs (64.4 / 65.9 GiB).
+
+At least one generation of each line is required; anything missing is UNPROVEN and the exit is 1. Dry runs
+(`second_pass_dry.sh`, `.out`): on VFE2's F-ADOPT stub bank with the field the real loop writes (`averaged_numel`,
+which VFE2's stub launcher predates) added: **every check PROVEN, exit 0** (36 M and 26 F generations). The same bank as
+made: FAILED on exactly `averaged_numel`, exit 1. The real bank now: VL2 unfinished, VFE2 not started, exit 1.
+
+**(b) What only the run checks, at its own start:**
+
+| Check | When | Exit |
+|---|---|---|
+| VFE2 finished (`VFE2: finished:` in `arms.log`) and its `rule.json` re-derived exactly by `va_vfe2_rule.decide` from VFE2's sealed cells and generations; `main_line_next` follows from F's word; the start net sealed; an adopted F's run holds nothing past F(115+K) | first start | 9 (not retryable; the coordinator decides) |
+| `start.json`'s pins: VFE2's `rule.json`, the start net's two seals, M's `run_config.json` changes (NIT 8) | every later start | 12 |
+| VFE2's reused cells of the start net (`anchor_rule.check` twice more) | before the rule | 12 |
+| VFE2's `rungs.json` readable (the pilot's starting rung) | after the loop | 1 (retryable; every generation stays sealed) |
+| the grown net against its seal, `stage0.json`, `k.json`, `rungs.json` against their re-derivations | every later start / before the rule | 12 |
 
 ## What is unverifiable without the GPU
 
-- **The grown net on the GPU.** The play check (stage 0) is the proof: CUDA, the AMP path and the compiled / batched
-  evaluator on 12 blocks. A gross failure stops the run (exit 13) before any generation.
+- **The grown net on the GPU.** The play check (stage 0) proves the grown net loads and plays on CUDA through the
+  arena's evaluator, which runs with `--compile off` (round 2, review NIT-2: round 1 claimed it proved the compiled
+  evaluator; it does not). The loop's own collect path on 12 blocks (CUDA graphs, batched) is first exercised by
+  stage 0's `G_collect`, whose settings and played net are checked (exit 13). A gross play failure stops the run
+  (exit 13) before any generation.
 - G's benchmark rates and memory (stage 0 measures them; floors / bands / ceiling as above).
 - G1 at full scale: the optimizer state from the checkpoint at batch 512, AMP and the snapshot at update 125. G1's own
-  validity check is the proof (exit 13).
+  validity check is the proof (exit 13); a G1 collect planning fewer than 125 updates is a clean exit 13 (Departures 14).
 - The realised K (from G's realised costs).
 - The GPU gate (exit 8) and the cells' wall time.
 
@@ -856,11 +995,33 @@ Run `real_artifacts_check.py` again, with these added, before the coordinator in
 - **The main-line word reads M(B+33…B+36) against one start net** on every block; its snapshot noise does not average.
 - **Snapshot noise of G is assumed equal to M's** (τ = 10) in the power table.
 
+## Review round 2 (independent review of #1967 at `bd8e483b`: CHANGES REQUESTED) — dispositions
+
+| Finding | Disposition |
+|---|---|
+| MAJOR-1 the train memory read lands on the idle GPU | **fixed**: `MEM_TRAIN_AFTER_GATE_S` 15 → 35; a read below 3,000 MiB is never sealed (launcher rc 1; `derive_stage0` `MEMORY READ AT IDLE`, retried); the launcher test's stub models the CUDA-init delay and its negative control refuses round 1's 15 s; `real_artifacts_check.py` anchors train reads at the gate line; Departures 3 and the one-shot table corrected |
+| MAJOR-2 the grow never ran on python 3.10 / torch 2.10 | **proven**: the real prepare + tool at its pin, scratch venv (3.10.12, torch 2.10.0+cpu), real VE115 and VE96, every gate passing, `grown-verify` agreeing; VE96 bit-identical to torch 2.14's except the RNG state (Departures 13). The pinned worktree was not modified |
+| MINOR-1 G1's snapshot at 125 on one collect | **documented + a clean stop**: margin from real records (127–135 planned updates); the loop's refusal at G1 is the driver's exit 13, never a retry (Departures 14; scenario `g1_snapshot_short`). A G1-only value was not used: `--snapshot-updates` is pinned in `run_config.json` |
+| MINOR-2 (Codex `4905541470`) no budget for the F branch | **fixed**: `cost_lines()` and the record carry both branches (F: 15.0–16.4 GPU-h); `need-gib` is branch-aware for G too (0.78 GiB on F's collect setting) |
+| MINOR-3 (Codex `4905541473`) memory masked by a rate retry | **fixed**: memory over the ceiling is checked before the idle read and every rate verdict (scenario `bench_mem_rate`, mutant "MINOR-3 memory checked after the rates") |
+| MINOR-4 ρ's lower edge 0.40 | **fixed**: ρ band [0.60, 1.00], G floor 20,000 (M's margin on ρ 0.85); out of band stays exit 1, bounded by the waiter's 8 attempts, then the coordinator (Departures 15) |
+| MINOR-5 the second pass cannot run inside the chain | **fixed**: `second_pass.sh` (exit 0 = all PROVEN) for the coordinator before install, and a table of what only the run checks at its start with its exit codes ("Before install") |
+| NIT-1 `optimizer_continued` not asserted | **fixed**: G1 false; G ≥ 2 true with `optimizer_from_init_checkpoint` null; proven on the real CPU G1–G3 |
+| NIT-2 the play check does not prove the compiled evaluator | **fixed** in "What is unverifiable" (the arena runs `--compile off`; `G_collect` exercises the loop's path) |
+| NIT-3 disk for K up to 34 | **fixed**: `G_DISK_GENS` 32 → 40 (= `G_CAP`), and the generation-0 copy (0.2 GiB) charged: need 64.4 / 65.9 GiB |
+| NIT-4 chain on VFE2's waiter | **stated** under the waiter: exit 9 on an unfinished VFE2 is right because the chain waits for VFE2's waiter |
+| R9, R10, R11, R14, R15 (the reviewer's surviving mutants) | **killed** (147 / 147 caught); first differing probe: R9 `valid G 2` on bank `v_G_2_tot`, R10 `valid G 1` on `v_G_1_prevckpt`, R14 `valid G 1` on `v_G_1_tot`, R11 PYI `need-gib, F-shaped, nothing trained`, R15 PYI `vfe2 STOPPED (false resign)`; the FRESH probes `validg g2 total+1` / `g1 prev ckpt` / `g1 total+1` back them up (table under Mutants) |
+| (coordinator, during round 2) a dry-run stub refused the live run's GPU gate | **fixed**: the launcher test's stub is argv-neutral (`stub_body.py`); `gate_neutral_check.sh` proves it with the gate's own clauses (see "The stub tools") |
+| Codex `4905511850` the apparatus absent | already fixed in `bd8e483b`: the apparatus and evidence are in `docs/experiments/source/2026-12-13-rl-scratch-gumbel-vgr-depth-growth/` (`.txt` suffix) and the table's sha256 values are filled |
+
 ## Record of the session
 
 - Author: this record's agent. The PR is reviewed by a separate, non-author agent. Nothing was merged, installed or
   launched.
 - CPU only: the lint-pin venv (CPU torch); `nice -n 19 taskset -c 28,29`. No `nvidia-smi`, no GPU, no process signalled
   that this session did not start. The bank was read and copied from, never written; no script ran from it.
+- One harness defect touched the live run. Round 2's first launcher test ran a stub whose argv named
+  `scripts/simple_rl_loop.py`, and the live gate refused a real VL2 cell at 15:39 (the cell retried and survived). I
+  stopped that job (my own PIDs), made the stub argv-neutral and proved it with the gate's own clauses before any rerun.
 - Created outside scratch: the worktree `chess-worktrees/vgr-grow-tool-b89d4007` (detached at b89d4007, extensions
   built), and `chess-worktrees/vgr-cpu-pin-4acb643` (a CPU copy of the loop pin for the hand-off run).

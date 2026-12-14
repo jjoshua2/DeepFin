@@ -42,7 +42,7 @@
 #   checks, no Stockfish sha check.
 set -u -o pipefail
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
-CHECK_SHA=c559cc2aed4943d9b134878c94cde09d851f77a8833e2595c6b0ccf01ff5a7cb   # check_VGR_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
+CHECK_SHA=7b97cd76350cd024c5a7f754cd032668dff893bd6ea345263454f8d6cab3dac9   # check_VGR_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
 B=${XF_BANK:-$REAL_BANK}
 if [ "$(readlink -f "$B")" = "$(readlink -f "$REAL_BANK")" ]; then
   for v in XF_PY XF_L XF_PREPARE XF_READY XF_FAKE_MATCH XF_DRY XF_FREE_GIB XF_MEM_GIB; do
@@ -294,9 +294,18 @@ while :; do
   if ! $R sealed "$A" "$G" "$OUT" "$B"; then
     preflight "$A to generation $G"
     log "$A to generation $G: start (schedule: $INFO; $PF)"
+    L0=$(cat "$B/$RD/loop.log" 2>/dev/null | wc -l)
     ARM=$A MAX_GEN=$G "$LVL" loop >> "$B/launch_VGR.out" 2>&1; rc=$?
     log "$A to generation $G: rc=$rc; $(tail -1 "$B/$RD/timeline.txt" 2>/dev/null | cut -c1-160)"
     launcher_rc "$A$G" $rc
+    # G1 trains one collect (window [1]) against the recipe's snapshot at update 125: a G1 collect planning fewer than 125
+    # updates (< 63,489 trainable rows) makes the loop refuse, the same way on every retry of the same sealed collect.
+    # A clean, non-retrying stop (#1967 review MINOR-1); real single-collect plans read 127-135.
+    if [ "$A" = G ] && [ "$G" = 1 ] && [ $rc -ne 0 ] \
+       && tail -n +"$((L0 + 1))" "$B/$RD/loop.log" 2>/dev/null | grep -q "snapshot_updates \[125\] reach past the phase's"; then
+      log "STOPPED: G1's sealed collect plans fewer than 125 updates, so the recipe's snapshot at update 125 cannot be planned ($(tail -n +"$((L0 + 1))" "$B/$RD/loop.log" | grep -o "snapshot_updates \[125\] reach past the phase's [0-9]* planned updates" | head -1)); every retry reads the same collect; not retryable (the coordinator decides)"
+      exit 13
+    fi
     if [ $rc -eq 0 ] && ! $R sealed "$A" "$G" "$OUT" "$B"; then
       for MK in STOP PAUSE; do
         [ -e "$B/$RD/loop/$MK" ] && { log "PAUSED: $RD/loop/$MK marker present; $A$G is unsealed; remove the marker and rerun (not retryable)"; exit 10; }

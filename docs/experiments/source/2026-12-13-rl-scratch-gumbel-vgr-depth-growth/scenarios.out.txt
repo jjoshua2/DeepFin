@@ -47,8 +47,8 @@ m_beyond                       want 9   got 9   PASS | GR: REFUSED: run_VE alrea
 g_exists                       want 9   got 9   PASS | GR: REFUSED: run_VGR exists before this run's first start (the coordinator decides) (not retryable: the coordinator decides)
 g_partial                      want 9   got 9   PASS | GR: REFUSED: run_VGR.partial exists before this run's first start (the coordinator decides) (not retryable: the coordinator decides)
 m_runconfig                    want 9   got 9   PASS | GR: REFUSED: VFE2 has no usable sealed decision: VFE2's rule cannot be re-derived from its sealed cells and generations (the rule refuses: a line it reads is not valid through its last sealed generation: VE116: INVALID: run_config.json changes: VL2's for run_VE (none added
-disk_start                     want 9   got 9   PASS | GR: REFUSED: 40 GiB free on the bank's filesystem, the rest of the run needs about 58.1 GiB (coordinator decides)
-   disk_start: the rest of the run needs about 58.1 GiB
+disk_start                     want 9   got 9   PASS | GR: REFUSED: 40 GiB free on the bank's filesystem, the rest of the run needs about 64.4 GiB (coordinator decides)
+   disk_start: the rest of the run needs about 64.4 GiB
 == resume against start.json's pins (NIT 8: compared by sha256, not re-derived; exit 12 each)
 pin_rule                       want 1   got 1   PASS | GR: M stopped short at generation 153 (rc=1): driver stops for the coordinator
 pin_rule                       want 12  got 12  PASS | GR: INVALID: resume: VFE2_rule_sha256 changed since this run started (start.json pins them): INVALID (not retryable)
@@ -80,21 +80,27 @@ play_retry                     want 1   got 1   PASS | GR: stage 0 play failed (
 play_retry                     want 0   got 0   PASS | GR: finished: VGR rule (mechanical): G NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net VE187
 bench_rate_M_20000             want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
       bench_rate_M_20000: -> M RATE BELOW FLOOR; parts moved aside: 8
-bench_rate_G_12000             want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
-      bench_rate_G_12000: -> G RATE BELOW FLOOR; parts moved aside: 8
+bench_rate_G_19999             want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
+      bench_rate_G_19999: -> G RATE BELOW FLOOR; parts moved aside: 8
+bench_rate_G_20500             want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
+      bench_rate_G_20500: > RATIO OUT OF BAND; parts moved aside: 8
 bench_rate_G_36000             want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
       bench_rate_G_36000: > RATIO OUT OF BAND; parts moved aside: 8
 bench_ups_G_2.0                want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
       bench_ups_G_2.0: > RATIO OUT OF BAND; parts moved aside: 8
 bench_mem                      want 13  got 13  PASS | GR: STOPPED: stage 0 failed a registered check (memory over the ceiling, a benchmark's settings, or the play check); not retryable
+bench_mem_rate                 want 13  got 13  PASS | GR: STOPPED: stage 0 failed a registered check (memory over the ceiling, a benchmark's settings, or the play check); not retryable
+   bench_mem_rate (memory over the ceiling AND a rate below its floor: the stop, not a retry): -> MEMORY OVER CEILING
+bench_idle                     want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
+   bench_idle (G_train's read at the idle level: measured nothing, retried): -> MEMORY READ AT IDLE; parts moved aside: 8; stage0.json no
 bench_arch                     want 13  got 13  PASS | GR: STOPPED: stage 0 failed a registered check (memory over the ceiling, a benchmark's settings, or the play check); not retryable
 bench_played                   want 13  got 13  PASS | GR: STOPPED: stage 0 failed a registered check (memory over the ceiling, a benchmark's settings, or the play check); not retryable
 bench_nomem                    want 1   got 1   PASS | GR: stage 0 G_train failed (rc=0): driver stops (retryable; the launcher moves the attempt aside)
-bench_edge                     want 1   got 1   PASS | GR: stage 0: a collect rate below its floor or a rate ratio outside its band (the starved regime or an inconsistent pair of reads); the four benchmark parts are moved aside and the stage retries (exit 1)
-grep: invalid option -- '>'
-Usage: grep [OPTION]... PATTERNS [FILE]...
-Try 'grep --help' for more information.
-   bench_edge (M 24,001 and G memory 26,500: sealed): 
+bench_edge                     want 1   got 1   PASS | GR: M stopped short at generation 152 (rc=1): driver stops for the coordinator
+   bench_edge (M 24,001, G 20,001 (rho 0.833), G memory 26,500, a read of 3,000: sealed): -> OK (sealed in stage0.json); stage0.json yes
+g1_snapshot_short              want 13  got 13  PASS | GR: STOPPED: G1's sealed collect plans fewer than 125 updates, so the recipe's snapshot at update 125 cannot be planned (snapshot_updates [125] reach past the phase's 124 planned updates); every retry reads the same collect; not retryable (the coordinator decides)
+g1_snapshot_short              want 13  got 13  PASS | GR: STOPPED: G1's sealed collect plans fewer than 125 updates, so the recipe's snapshot at update 125 cannot be planned (snapshot_updates [125] reach past the phase's 124 planned updates); every retry reads the same collect; not retryable (the coordinator decides)
+   g1_snapshot_short: STOPPED: G1's sealed collect plans fewer than 125 updates, so the recipe's snapshot at update 125 cannot be planned (snapshot_updates [125] reach past the phase's 124 planned updates)
 == validity faults (each -> 13, naming the line, generation and check)
 v_M_152_noresign               want 13  got 13  PASS | GR: STOPPED: line M generation 152 INVALID (a generation did not collect / train / average / sample the registered thing): VE152: INVALID: collect settings: every resign key at its registered value; train settings differ from VE151's in nothing only; collect settings ident
       INVALID: collect settings: every resign key at its registered value
@@ -136,10 +142,10 @@ v_G_1_playavg                  want 13  got 13  PASS | GR: STOPPED: line G gener
       INVALID: G1's collect played the grown RAW model.pt (the documented hand-off) (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr 
 v_G_1_startstep                want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: warmup 0 and the trainer step restarted at 0 (flat lr from the first update) (updates 131, window [1] rows 66750, value-head ratio 0.250000
       INVALID: warmup 0 and the trainer step restarted at 0 (flat lr from the first update) (updates 131, window [1] rows 66750, value-head ratio 0.25000000
-v_G_1_optstep                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored (updates 131, window [1] rows 66750,
-      INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored (updates 131, window [1] rows 66750, v
-v_G_1_nozclip                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored (updates 131, window [1] rows 66750,
-      INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored (updates 131, window [1] rows 66750, v
+v_G_1_optstep                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored, not continued from a trainer checkp
+      INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored, not continued from a trainer checkpoi
+v_G_1_nozclip                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored, not continued from a trainer checkp
+      INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored, not continued from a trainer checkpoi
 v_G_1_carry1                   want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1: the average starts at zero (bias-corrected), no carried input (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [
       INVALID: G1: the average starts at zero (bias-corrected), no carried input (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.
 v_G_1_window                   want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: the phase read generations [1] (window_generations, and each as a sealed collect input) (updates 131, window [0, 1] rows 66750, value-head 
@@ -150,6 +156,16 @@ v_G_1_runconfig                want 13  got 13  PASS | GR: STOPPED: line G gener
       INVALID: run_config.json changes: none (pinned at G1's launch) (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001],
 v_G_1_pin                      want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: train and collect at the loop pin 4acb64300, clean (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001], 
       INVALID: train and collect at the loop pin 4acb64300, clean (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001], av
+v_G_1_prevckpt                 want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1 trained from the grown RAW model.pt (generation 0 = its copy), no previous trainer checkpoint (updates 131, window [1] rows 66750, value
+      INVALID: G1 trained from the grown RAW model.pt (generation 0 = its copy), no previous trainer checkpoint (updates 131, window [1] rows 66750, value-h
+v_G_1_tot                      want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1: the average starts at zero (bias-corrected), no carried input (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [
+      INVALID: G1: the average starts at zero (bias-corrected), no carried input (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.
+v_G_1_optcont                  want 13  got 13  PASS | GR: STOPPED: line G generation 1 INVALID (a generation did not collect / train / average / sample the registered thing): G1: INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored, not continued from a trainer checkp
+      INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored, not continued from a trainer checkpoi
+v_G_2_tot                      want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: carried from generation 1's sealed state (input and record sha), total_updates == its + updates (updates 261, window [1, 2] rows 133224, va
+      INVALID: carried from generation 1's sealed state (input and record sha), total_updates == its + updates (updates 261, window [1, 2] rows 133224, valu
+v_G_2_optcont                  want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: the optimizer continued from generation g-1's trainer state (not re-adopted from the init checkpoint) (updates 261, window [1, 2] rows 1332
+      INVALID: the optimizer continued from generation g-1's trainer state (not re-adopted from the init checkpoint) (updates 261, window [1, 2] rows 133224
 v_G_2_nocarry                  want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: carried from generation 1's sealed state (input and record sha), total_updates == its + updates (updates 261, window [1, 2] rows 133224, va
       INVALID: carried from generation 1's sealed state (input and record sha), total_updates == its + updates (updates 261, window [1, 2] rows 133224, valu
 v_G_2_playraw                  want 13  got 13  PASS | GR: STOPPED: line G generation 2 INVALID (a generation did not collect / train / average / sample the registered thing): G2: INVALID: collect played generation g-1's PLAYING weights (its average) (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000000012, lr [
@@ -206,8 +222,8 @@ memory                         want 3   got 3   PASS | GR: not ready: memory: 10
 stopall                        want 0   got 0   PASS | GR: STOP_ALL present before G to generation 3
    stopall: STOP_ALL present before G to generation 3
 disk_midrun                    want 9   got 9   PASS | GR: REFUSED: disk: 5 GiB free after M155 failed (below the 10.0 GiB floor; the disk may have run out mid-stage); coordinator decides (not retryable)
-disk_midrun                    want 9   got 9   PASS | GR: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 51.2 GiB (coordinator decides)
-   disk_midrun rerun: GR: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 51.2 GiB (coordinator decides)
+disk_midrun                    want 9   got 9   PASS | GR: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 57.3 GiB (coordinator decides)
+   disk_midrun rerun: GR: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 57.3 GiB (coordinator decides)
 == a line's last generation invalid, then a rerun (exit 13 both times; no cell, no rule.json)
 lastgen_invalid                want 13  got 13  PASS | GR: STOPPED: line M generation 187 INVALID (a generation did not collect / train / average / sample the registered thing): VE187: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 260, window [186, 187] rows 133070, value-head ra
 lastgen_invalid                want 13  got 13  PASS | GR: STOPPED: a line is INVALID through its last sealed generation (re-validated before the schedule); not retryable

@@ -24,9 +24,9 @@
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
 B=${XF_BANK:-$REAL_BANK}
 REC_PR=1967   # this record's PR
-LVL_SHA=7ed0f44124063e56c8971b523e07eaf0fedcb5fec3815691b6910f7b2befb3f4   # launch_scratch_VGR.sh
+LVL_SHA=fc08b5eef93212fe1cb5397ed7793be7a05c4554c49e787e663672943b4ced69   # launch_scratch_VGR.sh
 P_SHA=903c5a7ccb7e13995990d1060e2c0e9359ff928a67acaa6a73722d4498f0f7a8   # prepare_run_VGR.sh
-R_SHA=a2a48b95c9e22fd314eabe712f252bd0bbe3f3b2cb7b8f3d536bcc6c1e2b4088   # va_vgr_rule.py
+R_SHA=37cc6b5769b51446d760d8af316906896b3e4660f85af29248260bef648af993   # va_vgr_rule.py
 VFE2_SHA=4f4b18146d2e5014c0045b6436f6f746714904a3efa701bb2d5b50351aeafbb1   # va_vfe2_rule.py (imported, unchanged)
 VL2_SHA=4f8109186d78ca3b89469c60534b140acf2a0e1520d03db4f0c120c73163a62f     # va_vl2_rule.py (imported, unchanged)
 VI_SHA=d2c70d11a9daf7891af2b51f66109d19bf3f89e638312368cfaadc5155c6ff6f   # va_vi_rule.py (imported, unchanged)

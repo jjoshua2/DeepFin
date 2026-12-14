@@ -1,10 +1,16 @@
 #!/bin/bash
 # The REAL launch_scratch_VGR.sh (and, for the argument comparison, VFE2's installed launch_scratch_VFE2.sh and VL2's
 # installed launch_scratch_VL2.sh) under a stub home (scratch only; no GPU touched): the real pin worktrees (symlinks;
-# only `git rev-parse` / `git status` read them), a fake nvidia-smi printing an idle GPU, a stub python that logs
-# simple_rl_loop.py's / arena_standard.py's argv and seals a stub stage (a benchmark part's python stays alive past its
-# registered memory-read time: 31 s for a collect, 37 s after its gate line for a train (read at 15 s)); memory_ceiling answered by the
-# stub python (the real call is the launchers' own, byte for byte).
+# only `git rev-parse` / `git status` read them), a fake nvidia-smi printing the idle GPU (1,360 MiB) unless a stub part
+# has "allocated" (a flag file), a stub python that logs simple_rl_loop.py's / arena_standard.py's argv and seals a stub
+# stage. A benchmark part follows VL2's REAL polls (#1967 review MAJOR-1): a collect allocates at start + 14 s and runs
+# 40 s; a train prints its gate line at start + 6 s, allocates at gate + 20 s (CUDA init) and ends at gate + 68 s. So a
+# read taken before the allocation sees the idle GPU, as on the GPU. memory_ceiling answered by the stub python (the
+# real call is the launchers' own, byte for byte).
+# The stub is ARGV-NEUTRAL: the shared GPU gate classifies a same-uid process as GPU work by its argv, so the
+# wrapper logs the real argv, writes it to a file and execs `python -I stub_body.py <file>` (a stub whose argv read
+# `... scripts/simple_rl_loop.py collect ...` refused the live run's gate while it slept, 2026-12-13). Proven by
+# gate_neutral_check.sh with the gate's own clauses.
 S=<SCRATCH>
 A=${APP:-$S/app}
 H=$S/home; rm -rf $H; mkdir -p $H/bin $H/projects/chess/.venv/bin $H/projects/chess-worktrees $H/chess-artifacts/operations/rl-run1-pilot/openings
@@ -21,8 +27,9 @@ mk run_VFE2 140; mk run_VFE2 115; echo "$six" > $BK/run_VFE2/loop/run_config.jso
 si() { echo "{\"line\": \"$1\", \"recipe\": \"$2\", \"run\": \"$3\", \"base\": $4, \"net\": \"$1$4\"}" > $BK/run_VGRnext/start.json; }
 cat > $H/bin/nvidia-smi <<'X'
 #!/bin/bash
-# stub: idle GPU (never touches a GPU)
-case "$*" in *utilization*) echo "1000, 0";; *) echo "1000";; esac
+# stub (never touches a GPU): the idle GPU (1,360 MiB, VL2's polls) unless a stub part has allocated ($HOME/alloc_mib)
+m=$(cat "$HOME/alloc_mib" 2>/dev/null || echo 1360)
+case "$*" in *utilization*) echo "$m, 0";; *) echo "$m";; esac
 X
 cat > $H/projects/chess/.venv/bin/python <<'X'
 #!/bin/bash
@@ -31,28 +38,10 @@ for a in "$@"; do
   case "$a" in
     scripts/simple_rl_loop.py|scripts/arena_standard.py)
     printf '%s\n' "$*" >> "$STUB_LOG"
-    exec "$REAL" -I - "$@" <<'PYEOF'
-import json, sys, time
-from pathlib import Path
-a = sys.argv[1:]
-if "scripts/arena_standard.py" in a:
-    Path(a[a.index("--out") + 1]).write_text("{}\n")
-    sys.exit(0)
-sub = a[a.index("scripts/simple_rl_loop.py") + 1]
-if sub == "run":
-    run = Path(a[a.index("--run-dir") + 1]); g = int(a[a.index("--generations") + 1])
-    p = run / "run_config.json"
-    rc = json.loads(p.read_text()) if p.is_file() else {"changes": []}
-    if "--allow-config-change" in a:
-        rc["changes"].append({"diff": {"stub": {"was": 0, "now": 1}}, "argv": a})
-    p.write_text(json.dumps(rc))
-    d = run / f"gen_{g:04d}" / "train"; d.mkdir(parents=True, exist_ok=True); (d / "manifest.json").write_text("{}")
-elif sub == "collect":
-    time.sleep(31)
-else:   # replay: the gate line, then past the read time
-    print("gpu_gate: simple_rl_loop: OK", flush=True)
-    time.sleep(37)
-PYEOF
+    # argv-neutral (#1967 round 2): the real argv goes to a file; the long-lived child runs as
+    # `python -I stub_body.py <file>`, which the shared GPU gate does not classify as GPU work
+    f=$(mktemp "$HOME/stubargv.XXXXXX"); printf '%s\0' "$@" > "$f"
+    exec "$REAL" -I <SCRATCH>/stubtools/stub_body.py "$f"
     ;;
   esac
 done
@@ -80,10 +69,19 @@ r 0 bench PART=M_collect          # log 5
 r 0 bench PART=G_collect          # log 6
 r 0 bench PART=M_train            # log 7
 r 0 bench PART=G_train            # log 8
-echo "   memory reads: $(for p in M_collect G_collect M_train G_train; do printf '%s=%s ' $p "$(cat $BK/run_VGRnext/bench/$p.mem_mib 2>/dev/null)"; done)(want one read each: 1000)"
+echo "   memory reads: $(for p in M_collect G_collect M_train G_train; do printf '%s=%s ' $p "$(cat $BK/run_VGRnext/bench/$p.mem_mib 2>/dev/null)"; done)(want one read each, after the part allocated: 9300 / 9300 / 6365 / 6365)"
 r 0 play                          # log 9
 echo "   play: DONE $([ -e $BK/run_VGRnext/play/DONE ] && echo yes || echo no)"
 r 0 play                          # (DONE: nothing logged)
+echo "== negative control: the same launcher with round 1's MEM_TRAIN_AFTER_GATE_S=15 (its read lands before CUDA init)"
+sed 's/^MEM_COLLECT_AT_S=30; MEM_TRAIN_AFTER_GATE_S=35 /MEM_COLLECT_AT_S=30; MEM_TRAIN_AFTER_GATE_S=15 /' $L > $BK/launch_r1.sh
+grep -c '^MEM_COLLECT_AT_S=30; MEM_TRAIN_AFTER_GATE_S=15 ' $BK/launch_r1.sh > /dev/null || echo "   (the sed did not apply)"
+for f in M_train M_train.mem_mib; do [ -e $BK/run_VGRnext/bench/$f ] && mv $BK/run_VGRnext/bench/$f $BK/run_VGRnext/bench/$f.kept; done
+PART=M_train bash $BK/launch_r1.sh bench > /dev/null 2>&1; rc=$?
+echo "bench PART=M_train (15 s) -> rc $rc (want 1: the idle read is refused, not sealed) $([ $rc = 1 ] && [ ! -e $BK/run_VGRnext/bench/M_train.mem_mib ] && echo PASS || echo FAIL) | $(grep -o 'the one memory read, [0-9]* MiB[^;]*' $BK/run_VGRnext/bench/timeline.txt | tail -1)"
+sed -i '$d' $STUB_LOG   # its argv line (identical to M_train's) is not part of the argv table
+rm -rf $BK/run_VGRnext/bench/M_train $BK/run_VGRnext/bench/M_train.partial_* $BK/launch_r1.sh
+for f in M_train M_train.mem_mib; do [ -e $BK/run_VGRnext/bench/$f.kept ] && mv $BK/run_VGRnext/bench/$f.kept $BK/run_VGRnext/bench/$f; done
 echo "== refusals"
 r 2 loop ARM=M MAX_GEN=151
 r 2 loop ARM=M MAX_GEN=188

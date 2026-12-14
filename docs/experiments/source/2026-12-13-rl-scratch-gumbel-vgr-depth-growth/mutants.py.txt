@@ -166,6 +166,11 @@ def first_rc_edit(b: Path) -> None:
 FRESH = {
     "s0 ok": no_stage0, "s0 M 24001": bench_rate("M", 24001), "s0 M 23999": bench_rate("M", 23999),
     "s0 G 16001": bench_rate("G", 16001), "s0 G 15999": bench_rate("G", 15999),
+    "s0 G 20001": bench_rate("G", 20001), "s0 G 19999": bench_rate("G", 19999),
+    "s0 rho 0.61": bench_rate("G", 34759 * 0.61), "s0 rho 0.59": bench_rate("G", 34759 * 0.59),
+    "s0 G_train 2999": bench_mem("G_train", 2999), "s0 M_train 2999": bench_mem("M_train", 2999), "s0 M_collect 3000": bench_mem("M_collect", 3000),
+    "s0 G_collect 26501 G 15000": lambda b: (bench_mem("G_collect", 26501)(b), bench_rate("G", 15000)(b)),
+    "s0 G_train 1360 G 15000": lambda b: (bench_mem("G_train", 1360)(b), bench_rate("G", 15000)(b)),
     "s0 rho 1.01": bench_rate("G", 34759 * 1.01), "s0 rho 0.99": bench_rate("G", 34759 * 0.99),
     "s0 rho 0.41": bench_rate("G", 34759 * 0.41), "s0 rho 0.69 M 23k": lambda b: (bench_rate("G", 16100)(b), bench_rate("M", 23000)(b)),
     "s0 u 0.44": bench_ups("G", 5.415 * 0.44), "s0 u 0.46": bench_ups("G", 5.415 * 0.46), "s0 u 1.11": bench_ups("G", 5.415 * 1.11),
@@ -228,11 +233,25 @@ FRESH = {
     "validg warmup 100": lambda b: wjson(b / "run_VGR/loop/gen_0002/train/manifest.json",
                                          lambda d: d["config"]["settings"].update(warmup_steps=100)),
     "kseal again": lambda b: None,
+    "validg g1 prev ckpt": lambda b: wjson(b / "run_VGR/loop/gen_0001/train/manifest.json",
+                                           lambda d: d["inputs"].update(prev_trainer_checkpoint={"path": "x", "sha256": "8" * 64})),
+    "validg g1 total+1": lambda b: wjson(b / "run_VGR/loop/gen_0001/train/manifest.json",
+                                         lambda d: d["summary"]["weight_average"].update(total_updates=d["summary"]["weight_average"]["total_updates"] + 1)),
+    "validg g2 total+1": lambda b: wjson(b / "run_VGR/loop/gen_0002/train/manifest.json",
+                                         lambda d: d["summary"]["weight_average"].update(total_updates=d["summary"]["weight_average"]["total_updates"] + 1)),
+    "validg g1 continued": lambda b: wjson(b / "run_VGR/loop/gen_0001/train/manifest.json", lambda d: d["summary"].update(optimizer_continued=True)),
+    "validg g2 not continued": lambda b: wjson(b / "run_VGR/loop/gen_0002/train/manifest.json", lambda d: d["summary"].update(optimizer_continued=False)),
+    "validg g2 re-adopted": lambda b: wjson(b / "run_VGR/loop/gen_0002/train/manifest.json",
+                                            lambda d: d["summary"].update(optimizer_from_init_checkpoint={"state_entries": 230})),
+    "disk no gen0": lambda b: (trunc(0, 0)(b), rm(b / "run_VGR/loop/gen_0000")),
     "kover two": lambda b: [subprocess.run(["cp", "-al", str(b / "run_VGR/loop/gen_0031"), str(b / "run_VGR/loop" / f"gen_{g:04d}")], check=True)
                             for g in (32, 33)],
 }
 FRESH_BY_NAME = {"validg g0 sha": ["valid", "G", "1"], "validg carried": ["valid", "G", "1"], "validg warmup 100": ["valid", "G", "2"],
-                 "kseal again": ["seal-k", "31"], "kover two": ["k-check"]}
+                 "kseal again": ["seal-k", "31"], "kover two": ["k-check"],
+                 "validg g1 prev ckpt": ["valid", "G", "1"], "validg g1 total+1": ["valid", "G", "1"], "validg g2 total+1": ["valid", "G", "2"],
+                 "validg g1 continued": ["valid", "G", "1"], "validg g2 not continued": ["valid", "G", "2"],
+                 "validg g2 re-adopted": ["valid", "G", "2"], "disk no gen0": ["need-gib"]}
 FRESH_CMDS = {"s0": ["stage0-seal"], "play": ["play-check"], "grown": ["grown-verify"], "seal": ["grown-verify"],
               "resume": ["start"], "first": ["start"], "mid": ["next"]}
 
@@ -269,6 +288,9 @@ NORED = "r.vfe2_decision = functools.partial(r.vfe2_decision, rederive=False)\n"
 PYI = {  # name: (base bank or None (the bank read in place), edit of the copy or None, body)
     "vfe2 HELPS": ("happy_f_ve", vfe2_word("HELPS"), DEC),
     "vfe2 NOT RESOLVED": ("happy_ve", vfe2_word("NOT RESOLVED"), DEC),
+    "vfe2 STOPPED (false resign)": ("happy_ve", vfe2_word("STOPPED (false resign)"), DEC),
+    "need-gib, F-shaped, nothing trained": ("happy_f_ve", trunc(0, 0), "print(r.need_gib(run, bank))\n"),
+    "need-gib, VE, nothing trained": ("happy_ve", trunc(0, 0), "print(r.need_gib(run, bank))\n"),
     "vfe2 start unsealed": ("happy_ve", lambda b: wjson(b / "run_VE/loop/gen_0151/train/manifest.json", lambda d: d["outputs"].pop("model_avg")), DEC),
     "vfe2 M VX": ("happy_ve", vfe2_mline, DEC),
     "first rc, VFE2 not re-derived": ("happy_ve", fresh_start(first_rc_edit), NORED + "print(r.start(run, bank))\n"),
@@ -297,11 +319,12 @@ for n in ("happy_ve", "happy_vh", "happy_f_ve", "happy_f_vh", "g_unread", "band"
                ["resign-stop", "G", *bank(n)], ["resign-stop", "M", *bank(n)], ["plan", *bank(n)], ["reads", *bank(n)],
                ["grown-verify", *bank(n)], ["play-check", *bank(n)], ["stage0-seal", *bank(n)], ["start", *bank(n)]]
 PROBES += [["report", *bank(n)] for n in ("happy_ve", "happy_vh", "happy_f_ve")]
-PROBES += [["need-gib", *bank("happy_ve")], ["need-gib", *bank("disk_start")], ["revalidate", *bank("lastgen_invalid")],
+PROBES += [["need-gib", *bank("happy_ve")], ["need-gib", *bank("happy_f_ve")], ["need-gib", *bank("disk_start")], ["cost"], ["revalidate", *bank("lastgen_invalid")],
            ["rule-dry", *bank("lastgen_invalid")]]
 FAULTS = ("M:152:noresign M:152:pin M:153:rawinit M:153:playraw M:154:settingsleak M:154:collectleak M:155:runconfig M:155:games "
           "M:156:fullprob M:156:window M:157:rows M:157:lr M:158:warmup M:158:nocarry M:159:resignwrongcount M:159:arch M:160:numel "
           "G:1:rawinit G:1:playavg G:1:startstep G:1:optstep G:1:nozclip G:1:carry1 G:1:window G:1:arch G:1:runconfig G:1:pin "
+          "G:1:prevckpt G:1:tot G:1:optcont G:2:tot G:2:optcont "
           "G:2:nocarry G:2:playraw G:2:rawinit G:2:settingsleak G:2:collectleak G:3:lr G:3:games G:4:share G:4:noresign "
           "G:4:fullprob G:5:resignwrongcount G:6:numel").split()
 for f in FAULTS:
@@ -393,7 +416,10 @@ MUTANTS = {
                                            '    return vfe2.START_CHANGES[si["recipe"]]'),
     # disk
     "disk: G per generation 0.58": ('GIB = {"M": 0.58, "F": 0.60, "G": 0.76,', 'GIB = {"M": 0.58, "F": 0.60, "G": 0.58,'),
-    "disk: G 30 generations": ("G_DISK_GENS = 32", "G_DISK_GENS = 30"),
+    "disk: G 32 generations": ("G_DISK_GENS = 40", "G_DISK_GENS = 32"),
+    "disk: R11 an F-shaped M charged at 0.58": ('    rem = sum(GIB[si["shape"] if si["shape"] == "F" else "M"]', '    rem = sum(GIB["M"]'),
+    "disk: G on F's setting charged as G": ('    rem += GIB["GF" if si["shape"] == "F" else "G"]', '    rem += GIB["G"]'),
+    "disk: gen_0000 copy not charged": ('    rem += GIB["gen0"] if not (bank / G_RUN / "loop" / "gen_0000").exists() else 0.0', '    rem += 0.0'),
     "disk: grown not charged": ('    rem += GIB["grown"] if not (bank / G_RUN / "grown").exists() else 0.0', '    rem += 0.0'),
     "disk: stage 0 not charged": ('    rem += GIB["stage0"] if not (run / "stage0.json").is_file() else 0.0', '    rem += 0.0'),
     # the guard
@@ -437,11 +463,16 @@ MUTANTS = {
     "play: pin not checked": ('f"played at the loop pin {LOOP_PIN[:9]}": r.get("git_sha") == LOOP_PIN,', 'f"played at the loop pin {LOOP_PIN[:9]}": True,'),
     "play: invalid record read as ok": ('    if bad:\n        return 12, "play check: the sealed', '    if False:\n        return 12, "play check: the sealed'),
     # stage 0
-    "s0: M floor 23000": ('RATE_FLOOR = {"M": 24000.0, "G": 16000.0}', 'RATE_FLOOR = {"M": 23000.0, "G": 16000.0}'),
-    "s0: G floor 15000": ('RATE_FLOOR = {"M": 24000.0, "G": 16000.0}', 'RATE_FLOOR = {"M": 24000.0, "G": 15000.0}'),
-    "s0: G floor = M's": ('RATE_FLOOR = {"M": 24000.0, "G": 16000.0}', 'RATE_FLOOR = {"M": 24000.0, "G": 24000.0}'),
-    "s0: rho band to 1.05": ("RHO_BAND = (0.40, 1.00)", "RHO_BAND = (0.40, 1.05)"),
-    "s0: rho band from 0.30": ("RHO_BAND = (0.40, 1.00)", "RHO_BAND = (0.30, 1.00)"),
+    "s0: M floor 23000": ('RATE_FLOOR = {"M": 24000.0, "G": 20000.0}', 'RATE_FLOOR = {"M": 23000.0, "G": 20000.0}'),
+    "s0: G floor 16000 (round 1's)": ('RATE_FLOOR = {"M": 24000.0, "G": 20000.0}', 'RATE_FLOOR = {"M": 24000.0, "G": 16000.0}'),
+    "s0: G floor = M's": ('RATE_FLOOR = {"M": 24000.0, "G": 20000.0}', 'RATE_FLOOR = {"M": 24000.0, "G": 24000.0}'),
+    "s0: rho band to 1.05": ("RHO_BAND = (0.60, 1.00)", "RHO_BAND = (0.60, 1.05)"),
+    "s0: rho band from 0.40 (round 1's)": ("RHO_BAND = (0.60, 1.00)", "RHO_BAND = (0.40, 1.00)"),
+    "s0: idle floor 1000": ("MEM_IDLE_MAX_MIB = 3000", "MEM_IDLE_MAX_MIB = 1000"),
+    "s0: idle floor 4000": ("MEM_IDLE_MAX_MIB = 3000", "MEM_IDLE_MAX_MIB = 4000"),
+    "s0: an idle read sealed": ('         else "MEMORY READ AT IDLE" if min(out["mem_mib"].values()) < MEM_IDLE_MAX_MIB\n', ''),
+    "s0: an idle read = stop (13)": ('    if out["verdict"] in ("MEMORY READ AT IDLE", "M RATE BELOW FLOOR",', '    if out["verdict"] in ("M RATE BELOW FLOOR",'),
+    "s0: MINOR-3 memory checked after the rates": ('         else "MEMORY OVER CEILING" if mem > MEM_CEIL_MIB\n', ''),
     "s0: u band to 1.15": ("U_BAND = (0.45, 1.10)", "U_BAND = (0.45, 1.15)"),
     "s0: u band from 0.40": ("U_BAND = (0.45, 1.10)", "U_BAND = (0.40, 1.10)"),
     "s0: memory ceiling 30500": ("MEM_CEIL_MIB = 26500", "MEM_CEIL_MIB = 30500"),
@@ -457,8 +488,8 @@ MUTANTS = {
     "s0: replay checks ignored": ('    v = ("REPLAY SETTINGS INVALID" if out.get("replay_settings_bad") else', '    v = ("REPLAY SETTINGS INVALID" if False else'),
     "s0: replay arch = M's for G": ('vl2.replay_settings_checks(rm, bank, ARCH[net],', 'vl2.replay_settings_checks(rm, bank, ARCH["M"],'),
     "s0: games count not checked": ('or st.get("games") != BENCH_GAMES:', ':'),
-    "s0: out of band = stop (13), not retry": ('    if out["verdict"] in ("M RATE BELOW FLOOR", "G RATE BELOW FLOOR", "RATIO OUT OF BAND"):\n        return 2, line',
-                                              '    if out["verdict"] in ():\n        return 2, line'),
+    "s0: out of band = stop (13), not retry": ('    if out["verdict"] in ("MEMORY READ AT IDLE", "M RATE BELOW FLOOR", "G RATE BELOW FLOOR", "RATIO OUT OF BAND"):\n        return 2, line',
+                                              '    if out["verdict"] in ("MEMORY READ AT IDLE",):\n        return 2, line'),
     "s0: sealed not compared": ("        return (0, line + \" (agrees with the sealed stage0.json)\") if json.loads(p.read_text()) == js \\",
                                 "        return (0, line + \" (agrees with the sealed stage0.json)\") if True \\"),
     "s0: play score not a stop": ('         else "PLAY CHECK FAILED" if float(r["score"]) < PLAY_STOP\n', '\n'),
@@ -468,10 +499,21 @@ MUTANTS = {
     "valid: G arch = M's": ('ARCH = {"M": "s256x8", "G": "s256x12"}', 'ARCH = {"M": "s256x8", "G": "s256x8"}'),
     "valid: G1 init sha dropped": ('            gsha is not None and t["inputs"].get("init_checkpoint", {}).get("sha256") == gsha\n', '            True\n'),
     "valid: G1 gen_0000 dropped": ('                and (g0.get("outputs") or {}).get("model", {}).get("sha256") == gsha and "prev_trainer_checkpoint"', '                and "prev_trainer_checkpoint"'),
-    "valid: G1 optimizer step dropped": ('                oi.get("state_step_max") == gs.get("source_optimizer_step") and oi.get("zclip_state_restored") is True,',
-                                         '                oi.get("zclip_state_restored") is True,'),
-    "valid: G1 zclip dropped": ('                oi.get("state_step_max") == gs.get("source_optimizer_step") and oi.get("zclip_state_restored") is True,',
-                                '                oi.get("state_step_max") == gs.get("source_optimizer_step"),'),
+    "valid: G1 optimizer step dropped": ('                oi.get("state_step_max") == gs.get("source_optimizer_step") and oi.get("zclip_state_restored") is True\n',
+                                         '                oi.get("zclip_state_restored") is True\n'),
+    "valid: G1 zclip dropped": ('                oi.get("state_step_max") == gs.get("source_optimizer_step") and oi.get("zclip_state_restored") is True\n',
+                                '                oi.get("state_step_max") == gs.get("source_optimizer_step")\n'),
+    "valid: NIT-1 G1 optimizer_continued not checked": ('                and sm.get("optimizer_continued") is False,', '                and True,'),
+    "valid: NIT-1 G>=2 optimizer_continued not checked": ('                sm.get("optimizer_continued") is True and sm.get("optimizer_from_init_checkpoint") is None,',
+                                                          '                sm.get("optimizer_from_init_checkpoint") is None,'),
+    "valid: NIT-1 G>=2 re-adoption not checked": ('                sm.get("optimizer_continued") is True and sm.get("optimizer_from_init_checkpoint") is None,',
+                                                  '                sm.get("optimizer_continued") is True,'),
+    "valid: R9 G>=2 total_updates == prev + updates dropped": ('and ptot is not None and wa.get("total_updates") == ptot + upd),', 'and ptot is not None),'),
+    "valid: R10 G1 prev_trainer_checkpoint allowed": ('and (g0.get("outputs") or {}).get("model", {}).get("sha256") == gsha and "prev_trainer_checkpoint" not in t["inputs"],',
+                                                       'and (g0.get("outputs") or {}).get("model", {}).get("sha256") == gsha,'),
+    "valid: R14 G1 average total_updates == updates dropped": ('and "weight_average_carried" not in t["inputs"] and wa.get("total_updates") == upd,',
+                                                               'and "weight_average_carried" not in t["inputs"],'),
+    "vfe2: R15 STOPPED (false resign) adopted": ('    adopted = fw in ("HELPS", "ADOPT")', '    adopted = fw in ("HELPS", "ADOPT") or str(fw).startswith("STOPPED")'),
     "valid: G1 collect sha dropped": ('"G1\'s collect played the grown RAW model.pt (the documented hand-off)": c["inputs"]["checkpoint"]["sha256"] == gsha,',
                                       '"G1\'s collect played the grown RAW model.pt (the documented hand-off)": True,'),
     "valid: G1 start step dropped": ('s.get("warmup_steps") == 0 and sm.get("start_step") == 0,', 's.get("warmup_steps") == 0,'),

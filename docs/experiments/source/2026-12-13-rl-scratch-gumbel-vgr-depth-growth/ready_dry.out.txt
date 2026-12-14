@@ -1,12 +1,12 @@
 everything in place: READY (want READY) PASS | 
 live run_VGR/launcher.pid and arms_VGR.pid (this run's own): READY (want READY) PASS | 
-a live run_VE/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VE/launcher.pid: pid 2251524 is running (sleep 300 ) 
-a live run_VH/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VH/launcher.pid: pid 2251524 is running (sleep 300 ) 
-a live run_VFE2/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VFE2/launcher.pid: pid 2251524 is running (sleep 300 ) 
-a live arms_VFE2.pid (VFE2 still running): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/arms_VFE2.pid: pid 2251524 is running (sleep 300 ) 
+a live run_VE/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VE/launcher.pid: pid 2910644 is running (sleep 300 ) 
+a live run_VH/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VH/launcher.pid: pid 2910644 is running (sleep 300 ) 
+a live run_VFE2/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VFE2/launcher.pid: pid 2910644 is running (sleep 300 ) 
+a live arms_VFE2.pid (VFE2 still running): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/arms_VFE2.pid: pid 2910644 is running (sleep 300 ) 
 a stale arms_VFE2.pid (no process): READY (want READY) PASS | 
-a live process running a bank script: NOT READY (want NOT READY) PASS | dy: NOT READY: pid 2252429 runs a bank script: bash readybank/other.sh  
-an edited va_vgr_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vgr_rule.py differs from the registered file (a2a48b95c9e2) 
+a live process running a bank script: NOT READY (want NOT READY) PASS | dy: NOT READY: pid 2911597 runs a bank script: bash readybank/other.sh  
+an edited va_vgr_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vgr_rule.py differs from the registered file (37cc6b5769b5) 
 an edited va_vfe2_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vfe2_rule.py differs from the registered file (4f4b18146d2e) 
 an edited va_vl2_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vl2_rule.py differs from the registered file (4f8109186d78) 
 an edited va_vi_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vi_rule.py differs from the registered file (d2c70d11a9da) 
@@ -14,7 +14,7 @@ an edited va_next_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_n
 an edited deq_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: deq_rule.py differs from the registered file (901268c3110c) 
 an edited ladder2_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: ladder2_rule.py differs from the registered file (50f62394bdda) 
 an edited anchor_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: anchor_rule.py differs from the registered file (e0eb86a78bb0) 
-an edited launch_scratch_VGR.sh: NOT READY (want NOT READY) PASS | dy: NOT READY: launch_scratch_VGR.sh differs from the registered file (7ed0f4412406) 
+an edited launch_scratch_VGR.sh: NOT READY (want NOT READY) PASS | dy: NOT READY: launch_scratch_VGR.sh differs from the registered file (fc08b5eef932) 
 an edited prepare_run_VGR.sh: NOT READY (want NOT READY) PASS | dy: NOT READY: prepare_run_VGR.sh differs from the registered file (903c5a7ccb7e) 
 an edited models/s256x8.json: NOT READY (want NOT READY) PASS | dy: NOT READY: models/s256x8.json differs from the registered file (7027c360acb6) 
 an edited models/s256x12.json: NOT READY (want NOT READY) PASS | dy: NOT READY: models/s256x12.json differs from the registered file (c4da0e94b240) 

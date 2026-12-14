@@ -106,6 +106,11 @@ def loop_stage() -> int:
             Path(os.environ["XF_FREE_GIB"]).write_text("5")
             tl(run / "timeline.txt", f"gen {g} collect+train end rc=1 (no space left on device)")
             return 1
+        if "snapshort" in fl:   # the loop's own refusal at the pin (learn.check_snapshot_plan) for a short one-collect window
+            with open(run / "loop.log", "a") as f:
+                f.write(f"SystemExit: snapshot_updates [125] reach past the phase's 124 planned updates\n")
+            tl(run / "timeline.txt", f"gen {g} collect+train end rc=1")
+            return 1
         if "fail" in fl and not (loop / f"FAIL{g}.done").exists():
             (loop / f"FAIL{g}.done").touch()
             tl(run / "timeline.txt", f"gen {g} collect+train end rc=1")
@@ -207,6 +212,8 @@ def loop_stage() -> int:
         if g1:
             raw = grown["grown_model_sha256"] if "rawinit" not in fl else grown["grown_model_avg_sha256"]
             inputs = {"init_checkpoint": {"path": "x", "sha256": raw}}
+            if "prevckpt" in fl:
+                inputs["prev_trainer_checkpoint"] = {"path": "x", "sha256": raw}
             start_step = 0 if "startstep" not in fl else 50
             sm["optimizer_from_init_checkpoint"] = {"state_entries": 230, "state_step_min": grown["source_optimizer_step"],
                                                     "state_step_max": grown["source_optimizer_step"] + (3 if "optstep" in fl else 0),
@@ -228,12 +235,13 @@ def loop_stage() -> int:
               "sha256": out["model_avg"]["sha256"], "steps_seen": upd,
               "initialised_from": "carried_state" if carried else "zero_bias_corrected",
               "carried_from": {"sha256": csha, "total_updates": ptot, "decay": 0.996} if carried else None,
-              "total_updates": (ptot if carried else 0) + upd}
+              "total_updates": (ptot if carried else 0) + upd + (1 if "tot" in fl else 0)}
         if carried:
             inputs["weight_average_carried"] = {"path": "x", "sha256": csha}
         sm.update(updates=upd, window_generations=win, window_rows=wrows, holdout_rows=hold, drawn_rows=wrows,
                   sampling="scheduled_exact_once", realised_w_wdl=0.25, weight_average=wa, snapshot_updates=[125],
-                  start_step=start_step, end_step=start_step + upd, realised_lr_param_groups=[lr, lr])
+                  start_step=start_step, end_step=start_step + upd, realised_lr_param_groups=[lr, lr],
+                  optimizer_continued=(not g1) != ("optcont" in fl))   # the real CPU hand-off: G1 false, G >= 2 true
         sm["presentation_histograms"] = ({str(g): {"histogram": {"1": st["rows"] - hold}}} if g1 else
                                          {str(g - 1): {"histogram": {"2": trainable(g - 1)}}, str(g): {"histogram": {"1": st["rows"] - hold}}})
         sm["value_head_lr"] = {**sm["value_head_lr"], "steps_scaled": upd, "realised_step_ratio": 0.25000000012, "applied": True,

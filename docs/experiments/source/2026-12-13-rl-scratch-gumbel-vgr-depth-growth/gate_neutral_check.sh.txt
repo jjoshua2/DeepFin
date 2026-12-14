@@ -1,0 +1,64 @@
+#!/bin/bash
+# The launcher test's stub python wrapper is argv-neutral to the shared GPU gate (#1967 round 2). Runs the wrapper,
+# extracted byte for byte from launcher_test.sh, as a stub train part (a 74 s sleep, no GPU) and, at 5 s, 30 s and
+# 60 s, applies the gate's own two process clauses at the loop pin (chess_anti_engine/utils/gpu_gate.py:
+# argv_entry_point on /proc/<pid>/cmdline, and the fd-on-GPU-device test with gpu_device_rdevs) to the stub and to
+# every process of this uid whose argv names this scratch dir. Negative control: round 1's argv (`python -I - -u
+# scripts/simple_rl_loop.py replay ...`) is classified as GPU work. PASS = no stub process classified, control hit.
+S=<SCRATCH>
+PINW=<HOME>/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+REAL=<CPU_PY>
+G=$S/gatechk; rm -rf $G; mkdir -p $G
+sed -n "/^cat > \$H\/projects\/chess\/.venv\/bin\/python <<'X'$/,/^X$/p" $S/stubtools/launcher_test.sh | sed '1d;$d' > $G/python
+chmod +x $G/python
+grep -q stub_body.py $G/python || { echo "FAIL: wrapper not extracted"; exit 1; }
+HOME=$G STUB_LOG=$G/argv.log $G/python -u scripts/simple_rl_loop.py replay --out-dir $G/out --sources-file x > $G/stub.out 2>&1 &
+SP=$!
+check() {
+  "$REAL" -I -c '
+import os, stat, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from chess_anti_engine.utils import gpu_gate as gg
+sp, tag, s = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+rdevs = gg.gpu_device_rdevs(Path("/dev"))
+bad, seen = [], []
+for d in Path("/proc").iterdir():
+    if not d.name.isdigit():
+        continue
+    argv = gg._read_nul(d / "cmdline")
+    if not argv or (int(d.name) != sp and not any(s in x for x in argv)) or int(d.name) == os.getpid():
+        continue
+    if d.stat().st_uid != os.getuid():
+        continue
+    seen.append(int(d.name))
+    hit = gg.argv_entry_point(argv)
+    gpu = False
+    try:
+        for fd in (d / "fd").iterdir():
+            try:
+                st = os.stat(fd)
+            except OSError:
+                continue
+            gpu |= stat.S_ISCHR(st.st_mode) and st.st_rdev in rdevs
+    except OSError:
+        pass
+    if hit or gpu:
+        bad.append((int(d.name), hit, gpu, " ".join(argv)[:160]))
+alive = sp in seen
+sargv = " ".join(os.path.basename(x) for x in (gg._read_nul(Path("/proc/%d/cmdline" % sp)) or []))
+print("%s: stub pid %d alive=%s argv=%r; %d processes checked; classified as GPU work: %s" % (tag, sp, alive, sargv, len(seen), bad or "none"))
+ctl = gg.argv_entry_point([sys.executable, "-I", "-", "-u", "scripts/simple_rl_loop.py", "replay", "--out-dir", "x"])
+print("%s: negative control (round 1 argv) -> %r" % (tag, ctl))
+sys.exit(0 if alive and not bad and ctl == "simple_rl_loop.py" else 1)
+' "$PINW" "$SP" "$1" "$S"
+}
+rc=0
+sleep 5;  check "t=5s"  || rc=1
+sleep 25; check "t=30s" || rc=1
+sleep 30; check "t=60s" || rc=1
+kill "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
+echo "stub output: $(tr '\n' ' ' < $G/stub.out)"
+rm -rf $G
+[ $rc = 0 ] && echo "PASS: the stub part is not GPU work to the gate's own clauses" || echo "FAIL"
+exit $rc

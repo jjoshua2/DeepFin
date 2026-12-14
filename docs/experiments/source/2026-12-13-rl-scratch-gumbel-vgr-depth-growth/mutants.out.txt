@@ -1,32 +1,41 @@
-328 probes (the original run twice: identical); original exit codes: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 13 0 0 0 0 0 0 0 0 0 0 0 0 13 13 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 13 0 0 0 0 1 1 1 1 1 1 1 1 0 1 1 1 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 0 0 1 1 1 1 1 1 1 0 2 2 0 2 2 0 2 2 2 0 2 0 0 13 13 0 0 1 13 13 13 13 13 1 13 13 12 13 0 0 12 12 12 12 12 12 1 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 1 1 1 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 0 2 0 0 0 0 0 0 0 0 0 0; original run 394 s of probe time
-  fresh probe s0 ok stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 M 24001 stage0-seal: rc 2 | stage 0: collect M 24001 / G 28500 simulations / s (rho 1.187; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 42154 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 M 23999 stage0-seal: rc 2 | stage 0: collect M 23999 / G 28500 simulations / s (rho 1.188; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 42158 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 G 16001 stage0-seal: rc 0 | stage 0: collect M 34759 / G 16001 simulations / s (rho 0.460; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 16342 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 G 15999 stage0-seal: rc 2 | stage 0: collect M 34759 / G 15999 simulations / s (rho 0.460; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 16340 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 rho 1.01 stage0-seal: rc 2 | stage 0: collect M 34759 / G 35107 simulations / s (rho 1.010; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 35855 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 rho 0.99 stage0-seal: rc 0 | stage 0: collect M 34759 / G 34411 simulations / s (rho 0.990; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 35145 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 rho 0.41 stage0-seal: rc 2 | stage 0: collect M 34759 / G 14251 simulations / s (rho 0.410; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 14555 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 rho 0.69 M 23k stage0-seal: rc 2 | stage 0: collect M 23000 / G 16100 simulations / s (rho 0.700; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 24850 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 u 0.44 stage0-seal: rc 2 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 2.38 updates / s (ratio 0.440, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.3230 s / update; memory.use
-  fresh probe s0 u 0.46 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 2.49 updates / s (ratio 0.460, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.3089 s / update; memory.use
-  fresh probe s0 u 1.11 stage0-seal: rc 2 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 6.01 updates / s (ratio 1.110, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1280 s / update; memory.use
-  fresh probe s0 u 1.09 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 5.90 updates / s (ratio 1.090, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1304 s / update; memory.use
-  fresh probe s0 M rate 41000 stage0-seal: rc 0 | stage 0: collect M 41000 / G 28500 simulations / s (rho 0.695; floors 24000 / 16000; band [0.4, 1.0]; M ABOVE 40000: reported only), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 24677 / s, m_G
-  fresh probe s0 G_collect 26501 stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 G_train 26501 stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 G_train 26500 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 M_collect 30000 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+354 probes (the original run twice: identical); original exit codes: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 13 0 0 0 0 0 0 0 0 0 0 0 0 0 0 13 13 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 13 0 0 0 0 1 1 1 1 1 1 1 1 0 1 1 1 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 0 0 1 1 1 1 1 1 1 0 2 2 2 2 2 2 0 2 2 2 0 13 2 2 0 2 2 2 0 2 0 0 13 13 0 0 1 13 13 13 13 13 1 13 13 12 13 0 0 12 12 12 12 12 12 1 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 1 1 1 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 0 1 1 1 1 1 1 0 2 0 0 0 0 0 0 0 0 0 0 0 0 0; original run 453 s of probe time
+  fresh probe s0 ok stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 M 24001 stage0-seal: rc 2 | stage 0: collect M 24001 / G 28500 simulations / s (rho 1.187; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 42154 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 M 23999 stage0-seal: rc 2 | stage 0: collect M 23999 / G 28500 simulations / s (rho 1.188; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 42158 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G 16001 stage0-seal: rc 2 | stage 0: collect M 34759 / G 16001 simulations / s (rho 0.460; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 16342 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G 15999 stage0-seal: rc 2 | stage 0: collect M 34759 / G 15999 simulations / s (rho 0.460; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 16340 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G 20001 stage0-seal: rc 2 | stage 0: collect M 34759 / G 20001 simulations / s (rho 0.575; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 20427 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G 19999 stage0-seal: rc 2 | stage 0: collect M 34759 / G 19999 simulations / s (rho 0.575; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 20425 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 rho 0.61 stage0-seal: rc 0 | stage 0: collect M 34759 / G 21203 simulations / s (rho 0.610; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 21655 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 rho 0.59 stage0-seal: rc 2 | stage 0: collect M 34759 / G 20508 simulations / s (rho 0.590; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 20945 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G_train 2999 stage0-seal: rc 2 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 M_train 2999 stage0-seal: rc 2 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 M_collect 3000 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G_collect 26501 G 15000 stage0-seal: rc 13 | stage 0: collect M 34759 / G 15000 simulations / s (rho 0.432; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 15320 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G_train 1360 G 15000 stage0-seal: rc 2 | stage 0: collect M 34759 / G 15000 simulations / s (rho 0.432; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 15320 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 rho 1.01 stage0-seal: rc 2 | stage 0: collect M 34759 / G 35107 simulations / s (rho 1.010; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 35855 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 rho 0.99 stage0-seal: rc 0 | stage 0: collect M 34759 / G 34411 simulations / s (rho 0.990; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 35145 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 rho 0.41 stage0-seal: rc 2 | stage 0: collect M 34759 / G 14251 simulations / s (rho 0.410; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 14555 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 rho 0.69 M 23k stage0-seal: rc 2 | stage 0: collect M 23000 / G 16100 simulations / s (rho 0.700; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 24850 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 u 0.44 stage0-seal: rc 2 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 2.38 updates / s (ratio 0.440, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.3230 s / update; memory.use
+  fresh probe s0 u 0.46 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 2.49 updates / s (ratio 0.460, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.3089 s / update; memory.use
+  fresh probe s0 u 1.11 stage0-seal: rc 2 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 6.01 updates / s (ratio 1.110, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1280 s / update; memory.use
+  fresh probe s0 u 1.09 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 5.90 updates / s (ratio 1.090, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1304 s / update; memory.use
+  fresh probe s0 M rate 41000 stage0-seal: rc 0 | stage 0: collect M 41000 / G 28500 simulations / s (rho 0.695; floors 24000 / 20000; band [0.6, 1.0]; M ABOVE 40000: reported only), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 24677 / s, m_G
+  fresh probe s0 G_collect 26501 stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G_train 26501 stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G_train 26500 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 M_collect 30000 stage0-seal: rc 0 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
   fresh probe s0 M_train mem missing stage0-seal: rc 1 | stage 0: no memory reading for M_train
-  fresh probe s0 M played raw stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 G played other stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 G collect arch 8 stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 M collect dirty stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
-  fresh probe s0 G train arch stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 M played raw stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G played other stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G collect arch 8 stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 M collect dirty stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 G train arch stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
   fresh probe s0 games 1500 stage0-seal: rc 1 | stage 0: G's benchmark collect is missing or not 1536 games
-  fresh probe s0 play 0.3749 stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 play 0.3749 stage0-seal: rc 13 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
   fresh probe s0 play 0.3749 play-check: rc 13 | play check (grown raw vs VE151 raw, 200 pairs at 100 sims): score 0.3749 (SE 0.0241), Elo 18.26; pentanomial {'WW': 49, 'WD_DW': 11, 'DD_WL': 89, 'LD_DL': 14, 'LL': 37}; stop below 0.375 -> GROSS FAILURE: the grown net i
-  fresh probe s0 sealed edited stage0-seal: rc 12 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 16000; band [0.4, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
+  fresh probe s0 sealed edited stage0-seal: rc 12 | stage 0: collect M 34759 / G 28500 simulations / s (rho 0.820; floors 24000 / 20000; band [0.6, 1.0]), train M 5.42 / G 4.62 updates / s (ratio 0.853, band [0.45, 1.1]) -> R_G 29108 / s, m_G 0.1666 s / update; memory.use
   fresh probe play 0.3749 play-check: rc 13 | play check (grown raw vs VE151 raw, 200 pairs at 100 sims): score 0.3749 (SE 0.0241), Elo 18.26; pentanomial {'WW': 49, 'WD_DW': 11, 'DD_WL': 89, 'LD_DL': 14, 'LL': 37}; stop below 0.375 -> GROSS FAILURE: the grown net i
   fresh probe play 0.375 play-check: rc 0 | play check (grown raw vs VE151 raw, 200 pairs at 100 sims): score 0.3750 (SE 0.0241), Elo 18.26; pentanomial {'WW': 49, 'WD_DW': 11, 'DD_WL': 89, 'LD_DL': 14, 'LL': 37}; stop below 0.375 -> ok
   fresh probe play 0.376 play-check: rc 0 | play check (grown raw vs VE151 raw, 200 pairs at 100 sims): score 0.3760 (SE 0.0241), Elo 18.26; pentanomial {'WW': 49, 'WD_DW': 11, 'DD_WL': 89, 'LD_DL': 14, 'LL': 37}; stop below 0.375 -> ok
@@ -72,44 +81,54 @@
   fresh probe first vgr start: rc 1 | run_VGR exists before this run's first start (the coordinator decides)
   fresh probe mid 0 0 next: rc 0 | M 152	VE: 0 generation(s), cumulative 0.000 min; G: 0 generation(s), cumulative 0.000 min
   fresh probe mid 0 0 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 0 0 need-gib: rc 0 | 55.2
+  fresh probe mid 0 0 need-gib: rc 0 | 61.3
   fresh probe mid 1 0 next: rc 0 | G 1	VE: 1 generation(s), cumulative 6.681 min; G: 0 generation(s), cumulative 0.000 min
   fresh probe mid 1 0 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 1 0 need-gib: rc 0 | 54.6
+  fresh probe mid 1 0 need-gib: rc 0 | 60.7
   fresh probe mid 1 1 next: rc 0 | M 153	VE: 1 generation(s), cumulative 6.681 min; G: 1 generation(s), cumulative 7.497 min
   fresh probe mid 1 1 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 1 1 need-gib: rc 0 | 53.9
+  fresh probe mid 1 1 need-gib: rc 0 | 59.9
   fresh probe mid 10 8 next: rc 0 | G 9	VE: 10 generation(s), cumulative 66.806 min; G: 8 generation(s), cumulative 62.492 min
   fresh probe mid 10 8 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 10 8 need-gib: rc 0 | 43.3
+  fresh probe mid 10 8 need-gib: rc 0 | 49.4
   fresh probe mid 10 9 next: rc 0 | M 162	VE: 10 generation(s), cumulative 66.806 min; G: 9 generation(s), cumulative 70.347 min
   fresh probe mid 10 9 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 10 9 need-gib: rc 0 | 42.6
+  fresh probe mid 10 9 need-gib: rc 0 | 48.6
   fresh probe mid 36 30 next: rc 0 | G 31	VE: 36 generation(s), cumulative 240.492 min; G: 30 generation(s), cumulative 235.344 min
   fresh probe mid 36 30 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 36 30 need-gib: rc 0 | 11.5
+  fresh probe mid 36 30 need-gib: rc 0 | 17.6
   fresh probe mid 36 31 next: rc 0 | K 31	VE: 36 generation(s), cumulative 240.492 min; G: 31 generation(s), cumulative 243.202 min
   fresh probe mid 36 31 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 36 31 need-gib: rc 0 | 10.8
+  fresh probe mid 36 31 need-gib: rc 0 | 16.8
   fresh probe mid 35 31 next: rc 0 | M 187	VE: 35 generation(s), cumulative 233.813 min; G: 31 generation(s), cumulative 243.202 min
   fresh probe mid 35 31 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 35 31 need-gib: rc 0 | 11.3
+  fresh probe mid 35 31 need-gib: rc 0 | 17.4
   fresh probe mid 36 31 k next: rc 0 | DONE	VE: 36 generation(s), cumulative 240.492 min; G: 31 generation(s), cumulative 243.202 min
   fresh probe mid 36 31 k k-check: rc 0 | G's K re-derived 31 (target 240.5 min) vs sealed 31: agrees
-  fresh probe mid 36 31 k need-gib: rc 0 | 10.8
+  fresh probe mid 36 31 k need-gib: rc 0 | 16.8
   fresh probe mid 36 32 next: rc 0 | K 31	VE: 36 generation(s), cumulative 240.492 min; G: 31 generation(s), cumulative 243.202 min
   fresh probe mid 36 32 k-check: rc 0 | no k.json (G stopped by its false-resign stop, or not decided)
-  fresh probe mid 36 32 need-gib: rc 0 | 10.8
+  fresh probe mid 36 32 need-gib: rc 0 | 16.8
   fresh probe mid 36 32 k next: rc 0 | DONE	VE: 36 generation(s), cumulative 240.492 min; G: 31 generation(s), cumulative 243.202 min
   fresh probe mid 36 32 k k-check: rc 0 | G's K re-derived 31 (target 240.5 min) vs sealed 31: agrees
-  fresh probe mid 36 32 k need-gib: rc 0 | 10.8
+  fresh probe mid 36 32 k need-gib: rc 0 | 16.8
   fresh probe validg g0 sha valid G 1: rc 1 | G1: INVALID: G1 trained from the grown RAW model.pt (generation 0 = its copy), no previous trainer checkpoint (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 131
   fresh probe validg carried valid G 1: rc 1 | G1: INVALID: G1: the average starts at zero (bias-corrected), no carried input (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 131 from carried_state; games 3840
   fresh probe validg warmup 100 valid G 2: rc 1 | G2: INVALID: train settings differ from VE151's in ['init_optimizer_state', 'warmup_steps'] only (0 and checkpoint); collect settings identical to VE151's (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000
   fresh probe kseal again seal-k 31: rc 0 | agrees with the sealed k.json
+  fresh probe validg g1 prev ckpt valid G 1: rc 1 | G1: INVALID: G1 trained from the grown RAW model.pt (generation 0 = its copy), no previous trainer checkpoint (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 131
+  fresh probe validg g1 total+1 valid G 1: rc 1 | G1: INVALID: G1: the average starts at zero (bias-corrected), no carried input (updates 131, window [1] rows 66750, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 131 from zero_bias_corrected; game
+  fresh probe validg g2 total+1 valid G 2: rc 1 | G2: INVALID: carried from generation 1's sealed state (input and record sha), total_updates == its + updates (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema points 
+  fresh probe validg g1 continued valid G 1: rc 1 | G1: INVALID: G1's optimizer state from the grown checkpoint (moments at the start net's step 39686), zclip restored, not continued from a trainer checkpoint (updates 131, window [1] rows 66750, value-head ratio 0.2500000
+  fresh probe validg g2 not continued valid G 2: rc 1 | G2: INVALID: the optimizer continued from generation g-1's trainer state (not re-adopted from the init checkpoint) (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema p
+  fresh probe validg g2 re-adopted valid G 2: rc 1 | G2: INVALID: the optimizer continued from generation g-1's trainer state (not re-adopted from the init checkpoint) (updates 261, window [1, 2] rows 133224, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema p
+  fresh probe disk no gen0 need-gib: rc 0 | 61.5
   fresh probe kover two k-check: rc 2 | G's K re-derived 31 (target 240.5 min) vs sealed 31: DISAGREES: INVALID
   fresh probe vfe2 HELPS: rc 0 | {'line': 'F', 'recipe': 'VE', 'net': 'F142', 'base': 142, 'run': 'run_VFE2'} VFE2's sealed decision: the main line continues from F142 (F HELPS, main line CONTINUED IMPROVEMENT)
   fresh probe vfe2 NOT RESOLVED: rc 0 | {'line': 'VE', 'recipe': 'VE', 'net': 'VE151', 'base': 151, 'run': 'run_VE'} VFE2's sealed decision: the main line continues from VE151 (F NOT RESOLVED, main line CONTINUED IMPROVEMENT)
+  fresh probe vfe2 STOPPED (false resign): rc 0 | {'line': 'VE', 'recipe': 'VE', 'net': 'VE151', 'base': 151, 'run': 'run_VE'} VFE2's sealed decision: the main line continues from VE151 (F STOPPED (false resign), main line CONTINUED IMPROVEMENT)
+  fresh probe need-gib, F-shaped, nothing trained: rc 0 | 62.8
+  fresh probe need-gib, VE, nothing trained: rc 0 | 61.3
   fresh probe vfe2 start unsealed: rc 0 | None VE151 is not sealed in run_VE
   fresh probe vfe2 M VX: rc 0 | None VFE2's main line is 'VX', not VE or VH
   fresh probe first rc, VFE2 not re-derived: rc 0 | (1, 'run_VE/loop/run_config.json does not hold the changes VFE2 left for line VE (the coordinator decides)')
@@ -118,7 +137,7 @@
   fresh probe G stopped, K 31: rc 0 | {'M': 'VE187', 'G': None}
   fresh probe K tie: rc 0 | (0, "G's K re-derived 2 (target 5.0 min) vs sealed 2: agrees")
   fresh probe pilot tie: rc 0 | (None, {'e1900': 0.6, 'e2050': 0.4}, 'e2050')
-CAUGHT   vfe2: finished line not required  (first differing probe: vfe2-decision vfe2_unfinished)
+CAUGHT   vfe2: finished line not required  (first differing probe: vfe2-decision vfe2_stopped)
 CAUGHT   vfe2: HELPS not adopted  (first differing probe: PYI vfe2 HELPS)
 CAUGHT   vfe2: ADOPT not adopted  (first differing probe: vfe2-decision vfe2_nok)
 CAUGHT   vfe2: NOT RESOLVED adopted  (first differing probe: PYI vfe2 NOT RESOLVED)
@@ -126,8 +145,8 @@ CAUGHT   vfe2: K_F not checked  (first differing probe: vfe2-decision vfe2_nok)
 CAUGHT   vfe2: F's net one generation late  (first differing probe: PYI vfe2 HELPS)
 CAUGHT   vfe2: main_line_next not compared  (first differing probe: vfe2-decision vfe2_edited)
 CAUGHT   vfe2: start net not required sealed  (first differing probe: PYI vfe2 start unsealed)
-CAUGHT   vfe2: not re-derived  (first differing probe: FRESH first rc start)
-CAUGHT   vfe2: re-derivation not compared  (first differing probe: vfe2-decision vfe2_cell)
+CAUGHT   vfe2: not re-derived  (first differing probe: vfe2-decision vfe2_gen)
+CAUGHT   vfe2: re-derivation not compared  (first differing probe: vfe2-decision vfe2_words)
 CAUGHT   vfe2: M not checked  (first differing probe: PYI vfe2 M VX)
 CAUGHT   start: resume does not compare the VFE2 rule sha  (first differing probe: start run_VGRnext pin_rule)
 CAUGHT   start: resume does not compare the start seal  (first differing probe: FRESH resume seal start)
@@ -136,17 +155,20 @@ CAUGHT   start: nothing-beyond not checked  (first differing probe: FRESH first 
 CAUGHT   start: run_VGR.partial allowed  (first differing probe: FRESH first partial start)
 CAUGHT   start: first-start run_config not checked  (first differing probe: PYI first rc, VFE2 not re-derived)
 CAUGHT   start: F shape never set  (first differing probe: PYI first start F shape)
-CAUGHT   want_changes: F's change not added  (first differing probe: start run_VGRnext happy_f_vh)
+CAUGHT   want_changes: F's change not added  (first differing probe: start run_VGRnext happy_f_ve)
 CAUGHT   disk: G per generation 0.58  (first differing probe: need-gib run_VGRnext disk_start)
-CAUGHT   disk: G 30 generations  (first differing probe: need-gib run_VGRnext disk_start)
+CAUGHT   disk: G 32 generations  (first differing probe: need-gib run_VGRnext disk_start)
+CAUGHT   disk: R11 an F-shaped M charged at 0.58  (first differing probe: PYI need-gib, F-shaped, nothing trained)
+CAUGHT   disk: G on F's setting charged as G  (first differing probe: need-gib run_VGRnext happy_f_ve)
+CAUGHT   disk: gen_0000 copy not charged  (first differing probe: need-gib run_VGRnext disk_start)
 CAUGHT   disk: grown not charged  (first differing probe: need-gib run_VGRnext disk_start)
 CAUGHT   disk: stage 0 not charged  (first differing probe: need-gib run_VGRnext disk_start)
 CAUGHT   guard: G0 allowed  (first differing probe: net G0 run_VGRnext happy_ve)
 CAUGHT   guard: G41 allowed  (first differing probe: net G41 run_VGRnext happy_ve)
-CAUGHT   guard: M beyond 36 allowed  (first differing probe: net F179 run_VGRnext happy_f_ve)
+CAUGHT   guard: M beyond 36 allowed  (first differing probe: net VE188 run_VGRnext happy_ve)
 CAUGHT   guard: leading zeros allowed  (first differing probe: net G01 run_VGRnext happy_f_ve)
-CAUGHT   guard: any M-line name  (first differing probe: net F179 run_VGRnext happy_ve)
-CAUGHT   start net's cells not reused from VFE2  (first differing probe: reads run_VGRnext g_unread)
+CAUGHT   guard: any M-line name  (first differing probe: net VH160 run_VGRnext happy_f_ve)
+CAUGHT   start net's cells not reused from VFE2  (first differing probe: reads run_VGRnext g_falsestop)
 CAUGHT   grown: tool pin dropped  (first differing probe: FRESH seal tool pin grown-verify)
 CAUGHT   grown: tool clean dropped  (first differing probe: FRESH seal tool dirty grown-verify)
 CAUGHT   grown: tool name dropped  (first differing probe: FRESH grown tool grown-verify)
@@ -160,7 +182,7 @@ CAUGHT   grown: insert_after dropped  (first differing probe: FRESH grown insert
 CAUGHT   grown: seed dropped  (first differing probe: FRESH grown seed grown-verify)
 CAUGHT   grown: target layers dropped  (first differing probe: FRESH grown tgt layers grown-verify)
 CAUGHT   grown: file shas vs read-back dropped  (first differing probe: FRESH grown written sha grown-verify)
-CAUGHT   grown: gates dropped  (first differing probe: FRESH grown fp32 grown-verify)
+CAUGHT   grown: gates dropped  (first differing probe: FRESH grown fp64 grown-verify)
 CAUGHT   grown: average gates dropped  (first differing probe: FRESH grown fp64 grown-verify)
 CAUGHT   grown: fp32 tolerance 1e-3  (first differing probe: FRESH grown fp32 grown-verify)
 CAUGHT   grown: fp64 tolerance 1e-8  (first differing probe: FRESH grown fp64 grown-verify)
@@ -170,40 +192,52 @@ CAUGHT   grown: source step dropped  (first differing probe: FRESH grown source 
 CAUGHT   grown: zclip restored dropped  (first differing probe: FRESH grown zclip grown-verify)
 CAUGHT   grown: dropped keys not checked  (first differing probe: FRESH grown dropped grown-verify)
 CAUGHT   grown-verify: seal not compared  (first differing probe: FRESH seal grown sha grown-verify)
-CAUGHT   play: stop at 0.30  (first differing probe: play-check run_VGRnext happy_f_vh)
+CAUGHT   play: stop at 0.30  (first differing probe: play-check run_VGRnext happy_vh)
 CAUGHT   play: stop at <=   (first differing probe: FRESH play 0.375 play-check)
 CAUGHT   play: shas not checked  (first differing probe: FRESH play reference avg play-check)
 CAUGHT   play: reference not checked  (first differing probe: FRESH play reference avg play-check)
-CAUGHT   play: games / sims not checked  (first differing probe: FRESH play truncated play-check)
+CAUGHT   play: games / sims not checked  (first differing probe: FRESH play 256 sims play-check)
 CAUGHT   play: pin not checked  (first differing probe: FRESH play other pin play-check)
-CAUGHT   play: invalid record read as ok  (first differing probe: FRESH play other pin play-check)
-CAUGHT   s0: M floor 23000  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: G floor 15000  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: G floor = M's  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: rho band to 1.05  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: rho band from 0.30  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: u band to 1.15  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: u band from 0.40  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: memory ceiling 30500  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: memory = G_train only  (first differing probe: FRESH s0 G_collect 26501 stage0-seal)
-CAUGHT   s0: rate without 37 sims a ply  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: R_G not scaled by rho  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
-CAUGHT   s0: m_G = m_M x u  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
+CAUGHT   play: invalid record read as ok  (first differing probe: FRESH play no se play-check)
+CAUGHT   s0: M floor 23000  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: G floor 16000 (round 1's)  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: G floor = M's  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: rho band to 1.05  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: rho band from 0.40 (round 1's)  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: idle floor 1000  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: idle floor 4000  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: an idle read sealed  (first differing probe: FRESH s0 G_train 2999 stage0-seal)
+CAUGHT   s0: an idle read = stop (13)  (first differing probe: FRESH s0 G_train 2999 stage0-seal)
+CAUGHT   s0: MINOR-3 memory checked after the rates  (first differing probe: FRESH s0 G_collect 26501 G 15000 stage0-seal)
+CAUGHT   s0: u band to 1.15  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: u band from 0.40  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: memory ceiling 30500  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: memory = G_train only  (first differing probe: FRESH s0 G_collect 26501 G 15000 stage0-seal)
+CAUGHT   s0: rate without 37 sims a ply  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: R_G not scaled by rho  (first differing probe: stage0-seal run_VGRnext happy_vh)
+CAUGHT   s0: m_G = m_M x u  (first differing probe: stage0-seal run_VGRnext happy_vh)
 CAUGHT   s0: M played the raw net accepted  (first differing probe: FRESH s0 G played other stage0-seal)
-CAUGHT   s0: collect checks ignored  (first differing probe: FRESH s0 M collect dirty stage0-seal)
+CAUGHT   s0: collect checks ignored  (first differing probe: FRESH s0 G collect arch 8 stage0-seal)
 CAUGHT   s0: replay checks ignored  (first differing probe: FRESH s0 G train arch stage0-seal)
-CAUGHT   s0: replay arch = M's for G  (first differing probe: stage0-seal run_VGRnext happy_f_vh)
+CAUGHT   s0: replay arch = M's for G  (first differing probe: stage0-seal run_VGRnext happy_vh)
 CAUGHT   s0: games count not checked  (first differing probe: FRESH s0 games 1500 stage0-seal)
-CAUGHT   s0: out of band = stop (13), not retry  (first differing probe: FRESH s0 rho 0.41 stage0-seal)
+CAUGHT   s0: out of band = stop (13), not retry  (first differing probe: FRESH s0 rho 0.69 M 23k stage0-seal)
 CAUGHT   s0: sealed not compared  (first differing probe: FRESH s0 sealed edited stage0-seal)
 CAUGHT   s0: play score not a stop  (first differing probe: FRESH s0 play 0.3749 stage0-seal)
 CAUGHT   window: G1 reads [0, 1]  (first differing probe: valid G 1 run_VGRnext)
 CAUGHT   valid: averaged_numel dropped  (first differing probe: valid G 6 run_VGRnext)
-CAUGHT   valid: G arch = M's  (first differing probe: grown-verify run_VGRnext g_falsestop)
+CAUGHT   valid: G arch = M's  (first differing probe: grown-verify run_VGRnext happy_vh)
 CAUGHT   valid: G1 init sha dropped  (first differing probe: valid G 1 run_VGRnext)
 CAUGHT   valid: G1 gen_0000 dropped  (first differing probe: FRESH validg g0 sha valid G)
 CAUGHT   valid: G1 optimizer step dropped  (first differing probe: valid G 1 run_VGRnext)
 CAUGHT   valid: G1 zclip dropped  (first differing probe: valid G 1 run_VGRnext)
+CAUGHT   valid: NIT-1 G1 optimizer_continued not checked  (first differing probe: valid G 1 run_VGRnext)
+CAUGHT   valid: NIT-1 G>=2 optimizer_continued not checked  (first differing probe: valid G 2 run_VGRnext)
+CAUGHT   valid: NIT-1 G>=2 re-adoption not checked  (first differing probe: FRESH validg g2 re-adopted valid G)
+CAUGHT   valid: R9 G>=2 total_updates == prev + updates dropped  (first differing probe: valid G 2 run_VGRnext)
+CAUGHT   valid: R10 G1 prev_trainer_checkpoint allowed  (first differing probe: valid G 1 run_VGRnext)
+CAUGHT   valid: R14 G1 average total_updates == updates dropped  (first differing probe: valid G 1 run_VGRnext)
+CAUGHT   vfe2: R15 STOPPED (false resign) adopted  (first differing probe: PYI vfe2 STOPPED (false resign))
 CAUGHT   valid: G1 collect sha dropped  (first differing probe: valid G 1 run_VGRnext)
 CAUGHT   valid: G1 start step dropped  (first differing probe: valid G 1 run_VGRnext)
 CAUGHT   valid: G1 zero-start dropped  (first differing probe: FRESH validg carried valid G)
@@ -217,32 +251,32 @@ CAUGHT   valid: collect played raw allowed  (first differing probe: valid M 153 
 CAUGHT   valid: F shape ignored  (first differing probe: valid G 2 run_VGRnext)
 CAUGHT   valid: resign checks dropped  (first differing probe: valid M 152 run_VGRnext)
 CAUGHT   schedule ties G before M  (first differing probe: FRESH mid 0 0 next)
-CAUGHT   schedule picks the MOST cost  (first differing probe: FRESH mid 0 0 next)
+CAUGHT   schedule picks the MOST cost  (first differing probe: FRESH mid 10 9 next)
 CAUGHT   M 35 generations  (first differing probe: PYI G stopped, K 31)
-CAUGHT   G cap 39  (first differing probe: net F142 run_VGRnext happy_ve)
-CAUGHT   G read with K >= 3  (first differing probe: rung-select run_VGRnext g_unread)
+CAUGHT   G cap 39  (first differing probe: net VE188 run_VGRnext happy_ve)
+CAUGHT   G read with K >= 3  (first differing probe: reads run_VGRnext g_unread)
 CAUGHT   walk: ties to the later  (first differing probe: walk [0,10,20] [10,10] 15)
 CAUGHT   walk: train while below T  (first differing probe: walk [0,9,18] [9,9] 20)
 CAUGHT   walk: cap one short  (first differing probe: walk [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39] [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] 100)
 CAUGHT   MSTOP dropped  (first differing probe: PYI M stopped)
 CAUGHT   a stopped G keeps training  (first differing probe: next run_VGRnext g_falsestop)
-CAUGHT   G trains on after K is sealed  (first differing probe: next run_VGRnext happy_ve)
+CAUGHT   G trains on after K is sealed  (first differing probe: next run_VGRnext happy_vh)
 CAUGHT   k-check: ties to the later  (first differing probe: PYI K tie)
 CAUGHT   k-check without len <= K + 1  (first differing probe: FRESH kover two k-check)
 CAUGHT   k.json last G generation off by one  (first differing probe: FRESH kseal again seal-k 31)
 CAUGHT   G's cost at M's rates  (first differing probe: next run_VGRnext g_falsestop)
-CAUGHT   cost: updates not charged  (first differing probe: k-check run_VGRnext g_unread)
-CAUGHT   cost: fast plies at 100 sims  (first differing probe: k-check run_VGRnext g_unread)
+CAUGHT   cost: updates not charged  (first differing probe: k-check run_VGRnext happy_f_vh)
+CAUGHT   cost: fast plies at 100 sims  (first differing probe: k-check run_VGRnext happy_f_vh)
 CAUGHT   false-resign stop at LB > 0.05  (first differing probe: resign-stop M run_VGRnext v_M_153_falseresign)
 CAUGHT   false-resign on the UB  (first differing probe: resign-stop G run_VGRnext g_unread)
 CAUGHT   G read although stopped  (first differing probe: PYI G stopped, K 31)
 CAUGHT   pilot: tie to the weaker rung  (first differing probe: PYI pilot tie)
 CAUGHT   pilot starts one rung stronger than VFE2's  (first differing probe: PYI pilot tie)
-CAUGHT   pilot reads only G  (first differing probe: rung-select run_VGRnext g_unread)
-CAUGHT   deciding nets one generation early  (first differing probe: reads run_VGRnext g_unread)
-CAUGHT   base = the first M generation  (first differing probe: reads run_VGRnext g_unread)
-CAUGHT   G word = main_word  (first differing probe: rule-dry run_VGRnext happy_vh)
-CAUGHT   mean of depths unpaired  (first differing probe: rule-dry run_VGRnext happy_vh)
+CAUGHT   pilot reads only G  (first differing probe: reads run_VGRnext g_falsestop)
+CAUGHT   deciding nets one generation early  (first differing probe: reads run_VGRnext g_falsestop)
+CAUGHT   base = the first M generation  (first differing probe: reads run_VGRnext g_falsestop)
+CAUGHT   G word = main_word  (first differing probe: rule-dry run_VGRnext happy_ve)
+CAUGHT   mean of depths unpaired  (first differing probe: rule-dry run_VGRnext happy_ve)
 CAUGHT   band check dropped  (first differing probe: rule-dry run_VGRnext band)
 CAUGHT   consequence: ADOPT not adopted  (first differing probe: rule-dry run_VGRnext happy_ve)
 CAUGHT   consequence: NOT RESOLVED adopted  (first differing probe: rule-dry run_VGRnext happy_vh)
@@ -250,4 +284,4 @@ CAUGHT   consequence: G one generation early  (first differing probe: rule-dry r
 CAUGHT   consequence: M's next net one early  (first differing probe: rule-dry run_VGRnext g_falsestop)
 CAUGHT   rule refuses nothing  (first differing probe: rule-dry run_VGRnext lastgen_invalid)
 CAUGHT   UNREAD word when not decided  (first differing probe: rule-dry run_VGRnext g_unread)
-132 / 132 mutants caught
+147 / 147 mutants caught
