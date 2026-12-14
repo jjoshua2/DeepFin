@@ -1,0 +1,49 @@
+"""Function bodies of the VLR shell files against VGR's installed ones: identical, identical with VGR -> VLR names
+normalised, or differing (with the diff). Usage: units_check.py VLR_DIR VGR_DIR"""
+from __future__ import annotations
+
+import difflib
+import re
+import sys
+from pathlib import Path
+
+
+def funcs(text: str) -> dict[str, str]:
+    out, lines = {}, text.splitlines()
+    for i, ln in enumerate(lines):
+        m = re.match(r"^([a-z_0-9]+)\(\) \{", ln)
+        if not m:
+            continue
+        if ln.rstrip().endswith("}") and ln.count("{") == ln.count("}"):
+            out[m.group(1)] = ln
+            continue
+        j = i + 1
+        # the closing "}" line; a function without one (jget: one line of shell over three, the python inside at
+        # column 0) ends before the next blank, comment or function line. Indented lines ending "; }" (run_cell's
+        # nested match(), its `|| { ...; }`) never end one.
+        while j < len(lines) and lines[j] != "}":
+            if not lines[j].strip() or lines[j].startswith("#") or re.match(r"^[a-z_0-9]+\(\) \{", lines[j]):
+                j -= 1
+                break
+            j += 1
+        out[m.group(1)] = "\n".join(lines[i:j + 1])
+    return out
+
+
+a, b = Path(sys.argv[1]), Path(sys.argv[2])
+for mine, theirs, names in (("launch_scratch_VLR.sh", "launch_scratch_VGR.sh", ("tl", "gate", "retry8", "pincheck", "lockrun", "jget")),
+                            ("run_VLR.sh", "run_VGR.sh", ("gate", "retry8", "net_sha", "check_cell", "recheck", "failed", "run_cell",
+                                                           "preflight", "launcher_rc", "cells", "ready", "stop_all", "free_gib", "mem_gib", "lt"))):
+    fa, fb = funcs((a / mine).read_text()), funcs((b / theirs).read_text())
+    for n in names:
+        x, y = fa.get(n), fb.get(n)
+        if x is None or y is None:
+            print(f"{mine} {n}: {'missing here' if x is None else 'not in ' + theirs}")
+        elif x == y:
+            print(f"{mine} {n}: byte-identical to {theirs}")
+        elif x.replace("VLR", "VGR").replace("vlr", "vgr") == y:
+            print(f"{mine} {n}: identical with VLR / VGR names normalised")
+        else:
+            d = [l for l in difflib.unified_diff(y.splitlines(), x.replace("VLR", "VGR").replace("vlr", "vgr").splitlines(), lineterm="", n=0)
+                 if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+            print(f"{mine} {n}: DIFFERS from {theirs} (names normalised): " + " | ".join(d)[:600])

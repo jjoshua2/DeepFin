@@ -1,0 +1,22 @@
+[s256x8 start: VGR's G not adopted (VH187)]
+| stage | GPU hours (low) | GPU hours (high) |
+|---|---|---|
+| M, H, Q: 36 generations each (7.6-8.2 GPU-held min each) | 13.68 | 14.76 |
+| pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs per depth) | 0.95 | 1.42 |
+| deciding cells, late pools: M, H, Q x 16 chunks at both depths | 3.79 | 3.79 |
+| step vs slope, early pools: M, H, Q x 16 chunks at both depths | 3.79 | 3.79 |
+| the start net on 16 chunks (12 if VGR's rung is chosen: its 4 cells reused) | 0.95 | 1.26 |
+| start, two lean copies, re-checks, rule, report (CPU and disk only) | 0.00 | 0.00 |
+| **total, sequential** | 23.2 | 25.0 |
+| (without the early pools) | 19.4 | 21.2 |
+[s256x12 start: VGR's G adopted (G<K>)]
+| stage | GPU hours (low) | GPU hours (high) |
+|---|---|---|
+| M, H, Q: 24 generations each (9.0-10.0 GPU-held min each) | 10.80 | 12.00 |
+| pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs per depth) | 1.09 | 1.92 |
+| deciding cells, late pools: M, H, Q x 16 chunks at both depths | 4.36 | 5.12 |
+| step vs slope, early pools: M, H, Q x 16 chunks at both depths | 4.36 | 5.12 |
+| the start net on 16 chunks (12 if VGR's rung is chosen: its 4 cells reused) | 1.09 | 1.71 |
+| start, two lean copies, re-checks, rule, report (CPU and disk only) | 0.00 | 0.00 |
+| **total, sequential** | 21.7 | 25.9 |
+| (without the early pools) | 17.3 | 20.7 |

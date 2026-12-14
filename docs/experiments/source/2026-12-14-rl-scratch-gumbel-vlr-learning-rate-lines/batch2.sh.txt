@@ -1,0 +1,9 @@
+#!/bin/bash
+# gate-neutral check first, then the real-artefact check and the scenarios (CPU, cores 30-31, one job at a time)
+cd /tmp
+bash <SCRATCH>/stubtools/gate_neutral_check.sh > <SCRATCH>/gate_neutral_check.out 2>&1 || { echo "GATE CHECK FAILED"; exit 1; }
+tail -1 <SCRATCH>/gate_neutral_check.out
+cp <SCRATCH>/app/va_vlr_rule.py <SCRATCH>/ref/va_vlr_rule.py
+rm -rf <SCRATCH>/radir; mkdir -p <SCRATCH>/radir
+nice -n 19 ionice -c3 taskset -c 30,31 <CPU_PY> -I <SCRATCH>/stubtools/real_artifacts_check.py <BANK> <SCRATCH>/ref <SCRATCH>/radir <SCRATCH>/app/prepare_run_VLR.sh <SCRATCH>/sf_uci.out > <SCRATCH>/real_artifacts.out 2>&1; echo "real_artifacts rc $?"
+SCEN=${SCEN:-.} nice -n 19 taskset -c 30,31 bash <SCRATCH>/stubtools/scenarios.sh > <SCRATCH>/scenarios.out 2>&1; echo "scenarios rc $?"

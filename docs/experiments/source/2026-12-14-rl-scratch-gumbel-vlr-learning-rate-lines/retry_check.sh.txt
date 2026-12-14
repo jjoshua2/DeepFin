@@ -1,0 +1,28 @@
+#!/bin/bash
+# The gate race: the pinned loop / match exits 8 when the shared GPU gate refuses (#1969, on main, not in the pins, closes
+# the race at its source). Both registered retry8 bodies (run_VLR.sh's, around every match; launch_scratch_VLR.sh's,
+# around every collect+train) are extracted verbatim from the FINAL files and driven with a stub command and a stub
+# `gate` (no GPU, no nvidia-smi). Usage: retry_check.sh FINAL_DIR
+F=${1:?FINAL_DIR}
+X=$(mktemp -d); trap 'rm -rf "$X"' EXIT
+fail=0
+for file in run_VLR.sh launch_scratch_VLR.sh; do
+  awk '/^retry8\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$F/$file" > "$X/retry8.sh"
+  [ -s "$X/retry8.sh" ] || { echo "FAIL $file: no retry8 body"; fail=1; continue; }
+  for case in "8 8 0|ok|0|2" "8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8|ok|8|20" "1|ok|1|0" "0|ok|0|0" "8 0|refuse|8|1" "8 9|ok|9|1"; do
+    IFS='|' read -r seq gatemode want wantn <<< "$case"
+    got=$( (
+      GATE_RETRIES=20; TL=$X/tl; : > "$X/tl"; : > "$X/log"
+      log() { echo "$*" >> "$X/log"; }
+      gate() { [ "$gatemode" = ok ]; }
+      echo "$seq" > "$X/seq"
+      cmd() { local s; read -r -a s < "$X/seq"; echo "${s[*]:1}" > "$X/seq"; return "${s[0]}"; }
+      source "$X/retry8.sh"
+      retry8 "cell test" cmd; rc=$?
+      n=$(cat "$X/tl" "$X/log" | grep -c "refused (rc 8); retry")
+      echo "$rc $n" ) )
+    r=$([ "$got" = "$want $wantn" ] && echo PASS || { fail=1; echo FAIL; })
+    printf '%-24s cmd exits [%s], gate %-6s -> rc %s, retries %s (want %s %s) %s\n' "$file" "${seq:0:20}$([ ${#seq} -gt 20 ] && echo ...)" "$gatemode" ${got} "$want" "$wantn" "$r"
+  done
+done
+exit $fail

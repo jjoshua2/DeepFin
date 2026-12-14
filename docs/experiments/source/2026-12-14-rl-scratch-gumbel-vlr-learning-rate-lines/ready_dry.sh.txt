@@ -1,0 +1,39 @@
+#!/bin/bash
+# Dry runs of the FINAL check_VLR_ready.sh (placeholders filled, byte-identical to the registered file) on a stub bank
+# holding the final apparatus and read-only copies of the real pinned files; XF_PINW = a clean checkout with extensions
+# built for both the production python 3.10 and the CPU venv 3.13 (VGR's grow-tool worktree, only read); XF_PY = the
+# python whose extension suffix the check requires (it reads sysconfig only); XF_FAKE_MERGED fakes the merge test.
+V=<SCRATCH>
+F=$V/final
+RB=$V/readybank; rm -rf $RB; mkdir -p $RB/openings_ladder3 $RB/run_VGRnext $RB/models $RB/run_VLRH $RB/run_VLRQ $RB/run_VH $RB/run_VGR
+cp $F/launch_scratch_VLR.sh $F/prepare_run_VLR.sh $F/va_vlr_rule.py $V/bank_src/va_vgr_rule.py $V/bank_src/va_vfe2_rule.py $V/bank_src/va_vl2_rule.py $V/bank_src/va_vi_rule.py $V/bank_src/va_next_rule.py $V/bank_src/deq_rule.py $V/bank_src/ladder2_rule.py $V/bank_src/anchor_rule.py $RB/
+cp <BANK>/openings_ladder3/ladder3_2400.jsonl $RB/openings_ladder3/; chmod u+w $RB/openings_ladder3/ladder3_2400.jsonl $RB/*.py
+cp $V/s256x8.json $V/s256x12.json $RB/models/
+cp $V/vgrrun/vgr_vh/run_VGRnext/rule.json $RB/run_VGRnext/
+cp $F/check_VLR_ready.sh $RB/check_VLR_ready.sh; chmod +x $RB/check_VLR_ready.sh   # the FINAL file, unmodified (the merge test faked)
+export XF_BANK=$RB XF_PINW=<HOME>/projects/chess-worktrees/vgr-grow-tool-b89d4007 XF_FAKE_MERGED=true XF_PY=<CPU_PY>
+c() { local want=$1 lab=$2; out=$(bash "${CHK:-$RB/check_VLR_ready.sh}" 2>&1); rc=$?; r=$([ $rc = 0 ] && echo READY || echo "NOT READY"); echo "$lab: $r (want $want) $([ "$r" = "$want" ] && echo PASS || echo FAIL) | $(echo "$out" | grep 'NOT READY' | head -2 | sed "s|$V/||g; s|$HOME/||g" | cut -c40-220 | tr '\n' ' ')"; }
+c READY "everything in place"
+sleep 300 & P1=$!
+echo $P1 > $RB/run_VLRH/launcher.pid; echo $P1 > $RB/run_VLRQ/launcher.pid; echo $P1 > $RB/arms_VLR.pid; c READY "live run_VLRH / run_VLRQ launcher.pid and arms_VLR.pid (this run's own)"
+rm -f $RB/run_VLRH/launcher.pid $RB/run_VLRQ/launcher.pid $RB/arms_VLR.pid
+for d in run_VH run_VGR; do echo $P1 > $RB/$d/launcher.pid; c "NOT READY" "a live $d/launcher.pid (the main line's run is not exempt)"; rm -f $RB/$d/launcher.pid; done
+echo $P1 > $RB/arms_VGR.pid; c "NOT READY" "a live arms_VGR.pid (VGR still running)"; rm -f $RB/arms_VGR.pid
+echo 999999 > $RB/arms_VGR.pid; c READY "a stale arms_VGR.pid (no process)"; rm -f $RB/arms_VGR.pid
+printf '#!/bin/bash\nsleep 30\n' > $RB/other.sh; chmod +x $RB/other.sh; bash $RB/other.sh & P2=$!; sleep 0.5
+c "NOT READY" "a live process running a bank script"; kill $P2 2>/dev/null; wait $P2 2>/dev/null; rm -f $RB/other.sh
+for f in va_vlr_rule.py va_vgr_rule.py va_vfe2_rule.py va_vl2_rule.py va_vi_rule.py va_next_rule.py deq_rule.py ladder2_rule.py anchor_rule.py launch_scratch_VLR.sh prepare_run_VLR.sh models/s256x8.json models/s256x12.json openings_ladder3/ladder3_2400.jsonl; do
+  cp $RB/$f $V/x_f_$$; chmod u+w $RB/$f; echo "# edit" >> $RB/$f; c "NOT READY" "an edited $f"; cp $V/x_f_$$ $RB/$f; rm -f $V/x_f_$$
+done
+mv $RB/run_VGRnext/rule.json $RB/run_VGRnext/r; c "NOT READY" "no run_VGRnext/rule.json (VGR has not decided)"; mv $RB/run_VGRnext/r $RB/run_VGRnext/rule.json
+touch $RB/STOP_ALL; c "NOT READY" "STOP_ALL"; rm -f $RB/STOP_ALL
+XF_FAKE_MERGED=false c "NOT READY" "the PR not merged"
+sed "s/^REC_PR=[0-9]* /REC_PR=__PR__ /" $RB/check_VLR_ready.sh > $RB/check_unfilled.sh; CHK=$RB/check_unfilled.sh c "NOT READY" "an unfilled PR number"; rm -f $RB/check_unfilled.sh
+XF_PINW=$V/nosuchdir c "NOT READY" "a pin worktree missing"
+rm -rf $V/nosorepo; git init -q $V/nosorepo && git -C $V/nosorepo -c user.name=x -c user.email=x@x commit -q --allow-empty -m x
+XF_PINW=$V/nosorepo c "NOT READY" "a clean checkout without built extensions (a scratch git repo)"
+XF_PINW=<HOME>/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10 c "NOT READY" "the loop pin's worktree (extensions built for 3.10 only) against the 3.13 CPU venv: built for another python"
+XF_PINW=<HOME>/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10 XF_PY=<LIVE_CHECKOUT>/.venv/bin/python c READY "the same worktree against the production python 3.10 (sysconfig read only)"
+kill $P1 2>/dev/null; wait $P1 2>/dev/null
+c READY "everything in place again"
+rm -rf $V/nosorepo

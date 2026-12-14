@@ -1,0 +1,30 @@
+everything in place: READY (want READY) PASS | 
+live run_VLRH / run_VLRQ launcher.pid and arms_VLR.pid (this run's own): READY (want READY) PASS | 
+a live run_VH/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VH/launcher.pid: pid 61764 is running (sleep 300 ) 
+a live run_VGR/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VGR/launcher.pid: pid 61764 is running (sleep 300 ) 
+a live arms_VGR.pid (VGR still running): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/arms_VGR.pid: pid 61764 is running (sleep 300 ) 
+a stale arms_VGR.pid (no process): READY (want READY) PASS | 
+a live process running a bank script: NOT READY (want NOT READY) PASS | dy: NOT READY: pid 62800 runs a bank script: bash readybank/other.sh  
+an edited va_vlr_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vlr_rule.py differs from the registered file (9ce5436b2e6e) 
+an edited va_vgr_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vgr_rule.py differs from the registered file (555f906f090b) 
+an edited va_vfe2_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vfe2_rule.py differs from the registered file (4f4b18146d2e) 
+an edited va_vl2_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vl2_rule.py differs from the registered file (4f8109186d78) 
+an edited va_vi_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vi_rule.py differs from the registered file (d2c70d11a9da) 
+an edited va_next_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_next_rule.py differs from the registered file (d9f4ac07e30a) 
+an edited deq_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: deq_rule.py differs from the registered file (901268c3110c) 
+an edited ladder2_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: ladder2_rule.py differs from the registered file (50f62394bdda) 
+an edited anchor_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: anchor_rule.py differs from the registered file (e0eb86a78bb0) 
+an edited launch_scratch_VLR.sh: NOT READY (want NOT READY) PASS | dy: NOT READY: launch_scratch_VLR.sh differs from the registered file (34b66da2ca27) 
+an edited prepare_run_VLR.sh: NOT READY (want NOT READY) PASS | dy: NOT READY: prepare_run_VLR.sh differs from the registered file (cdafcea7c595) 
+an edited models/s256x8.json: NOT READY (want NOT READY) PASS | dy: NOT READY: models/s256x8.json differs from the registered file (7027c360acb6) 
+an edited models/s256x12.json: NOT READY (want NOT READY) PASS | dy: NOT READY: models/s256x12.json differs from the registered file (c4da0e94b240) 
+an edited openings_ladder3/ladder3_2400.jsonl: NOT READY (want NOT READY) PASS | dy: NOT READY: openings_ladder3/ladder3_2400.jsonl differs from the registered file (88f57a51eab6) 
+no run_VGRnext/rule.json (VGR has not decided): NOT READY (want NOT READY) PASS | dy: NOT READY: run_VGRnext/rule.json is missing or unreadable (VGR has not decided) 
+STOP_ALL: NOT READY (want NOT READY) PASS | dy: NOT READY: STOP_ALL present in the bank 
+the PR not merged: NOT READY (want NOT READY) PASS | dy: NOT READY: PR 9999 not merged (dry run) 
+an unfilled PR number: NOT READY (want NOT READY) PASS | dy: NOT READY: PR number not filled in ('__PR__') 
+a pin worktree missing: NOT READY (want NOT READY) PASS | dy: NOT READY: nosuchdir holds no _lc0_ext / _mcts_tree built for chess-artifacts/venvs/lint-ci-pin/bin/python (.cpython-313-x86_64-linux-gnu.so; scripts/build_production_extensions dy: NOT READY: nosuchdir holds no _lc0_ext / _mcts_tree built for chess-artifacts/venvs/lint-ci-pin/bin/python (.cpython-313-x86_64-linux-gnu.so; scripts/build_production_extensions 
+a clean checkout without built extensions (a scratch git repo): NOT READY (want NOT READY) PASS | dy: NOT READY: nosorepo holds no _lc0_ext / _mcts_tree built for chess-artifacts/venvs/lint-ci-pin/bin/python (.cpython-313-x86_64-linux-gnu.so; scripts/build_production_extensions. dy: NOT READY: nosorepo holds no _lc0_ext / _mcts_tree built for chess-artifacts/venvs/lint-ci-pin/bin/python (.cpython-313-x86_64-linux-gnu.so; scripts/build_production_extensions. 
+the loop pin's worktree (extensions built for 3.10 only) against the 3.13 CPU venv: built for another python: NOT READY (want NOT READY) PASS | dy: NOT READY: projects/chess-worktrees/rl-scratch-gumbel-pin-vs10 holds no _lc0_ext / _mcts_tree built for chess-artifacts/venvs/lint-ci-pin/bin/python (.cpython-313-x86_64-linux-g dy: NOT READY: projects/chess-worktrees/rl-scratch-gumbel-pin-vs10 holds no _lc0_ext / _mcts_tree built for chess-artifacts/venvs/lint-ci-pin/bin/python (.cpython-313-x86_64-linux-g 
+the same worktree against the production python 3.10 (sysconfig read only): READY (want READY) PASS | 
+everything in place again: READY (want READY) PASS | 

@@ -1,0 +1,580 @@
+"""Mutation check of va_vlr_rule.py (VGR's mutants.py engine, VLR's probes and mutants). Each mutant is one textual change
+of a copy of the rule; it is CAUGHT if any read-only probe's output or exit code differs from the original's. Probes: the
+words and step words at their boundaries, cost, ladder, the rule's own commands on the finished dry banks (scenarios.sh),
+valid on every validity-fault bank at its faulty generation, vgr-decision on VGR's outcome banks and every tampered one,
+start on the pin / first-start banks, the net guard, FRESH probes (a throw-away hard-link copy of happy_vh with one
+edit, each written file unlinked first, the command run on the copy, the copy removed) and PYI probes (the mutated rule
+imported, one function called). Probes run cheapest first, two at a time; a mutant stops at its first differing probe.
+Usage: mutants.py RULE SCRATCH   (imports from SCRATCH/ref). MUTANTS_ONLY=<regex>: a scoped re-run."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SRC = Path(sys.argv[1]).read_text()
+S = Path(sys.argv[2])
+PY = os.environ.get("CPU_PY", sys.executable)
+DEPS = [S / "ref" / f for f in ("va_vgr_rule.py", "va_vfe2_rule.py", "va_vl2_rule.py", "va_vi_rule.py", "va_next_rule.py", "deq_rule.py",
+                                "ladder2_rule.py", "anchor_rule.py")]
+D = S / "dry"
+HV = D / "happy_vh"
+
+
+def bank(n: str) -> list[str]:
+    return [str(D / n / "run_VLRnext"), str(D / n)]
+
+
+def wjson(p: Path, f) -> None:
+    d = json.loads(p.read_text())
+    f(d)
+    p.unlink()
+    p.write_text(json.dumps(d, indent=1))
+
+
+def rm(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p)
+    elif p.exists():
+        p.unlink()
+
+
+def tman(run: str, g: int, fn, stage: str = "train"):
+    return lambda b: wjson(b / run / "loop" / f"gen_{g:04d}" / stage / "manifest.json", fn)
+
+
+def sm(k: str, v):
+    return lambda d: d["summary"].update({k: v})
+
+
+def occ(v):
+    return lambda d: d["summary"].update(optimizer_continue_check={**d["summary"]["optimizer_continue_check"], **v})
+
+
+def ropt(k: str, v):
+    return lambda d: d["config"]["realised"]["optimizer"].update({k: v})
+
+
+def fresh_start(edit=None):
+    def f(b: Path) -> None:
+        rm(b / "run_VLRnext" / "start.json")
+        for x in ("run_VLRH", "run_VLRQ"):
+            rm(b / x)
+        for g in range(188, 224):
+            rm(b / "run_VH" / "loop" / f"gen_{g:04d}")
+        if edit is not None:
+            edit(b)
+    return f
+
+
+def trunc(m: int, h: int, q: int):
+    def f(b: Path) -> None:
+        for rd, n in (("run_VH", m), ("run_VLRH", h), ("run_VLRQ", q)):
+            for g in range(188 + n, 224):
+                rm(b / rd / "loop" / f"gen_{g:04d}")
+    return f
+
+
+def rc_edit(rd: str, diff: dict):
+    return lambda b: wjson(b / rd / "loop" / "run_config.json", lambda d: d["changes"].append({"diff": diff}))
+
+
+H1, Q1, M1 = "run_VLRH", "run_VLRQ", "run_VH"
+FRESH = {
+    # the lr clauses on happy_vh's real-shaped records (the fork's first generation and a later one)
+    "h188 realised 5e-4": (tman(H1, 188, sm("realised_lr_param_groups", [5e-4, 5e-4])), ["valid", "H", "188"]),
+    "h188 realised one group": (tman(H1, 188, sm("realised_lr_param_groups", [1e-3])), ["valid", "H", "188"]),
+    "h188 realised 1e-3 + 1e-12": (tman(H1, 188, sm("realised_lr_param_groups", [1e-3 + 1e-12, 1e-3])), ["valid", "H", "188"]),
+    "h188 realised 1e-3 + 1e-11": (tman(H1, 188, sm("realised_lr_param_groups", [1e-3 + 2e-12, 1e-3 + 1e-11])), ["valid", "H", "188"]),
+    "h188 settings lr 5e-4": (tman(H1, 188, lambda d: d["config"]["settings"].update(lr=5e-4)), ["valid", "H", "188"]),
+    "h188 value head 5e-4/4": (tman(H1, 188, lambda d: d["summary"]["value_head_lr"].update(final_effective_lr=[1.25e-4, 1.25e-4])), ["valid", "H", "188"]),
+    "h188 value head one": (tman(H1, 188, lambda d: d["summary"]["value_head_lr"].update(final_effective_lr=[2.5e-4])), ["valid", "H", "188"]),
+    "h188 not reapplied": (tman(H1, 188, occ({"reapplied": False})), ["valid", "H", "188"]),
+    "h188 differed empty": (tman(H1, 188, occ({"differed": {}})), ["valid", "H", "188"]),
+    "h188 differed peak only": (tman(H1, 188, occ({"differed": {"peak_lr": {"checkpoint": 5e-4, "requested": 1e-3}}})), ["valid", "H", "188"]),
+    "h188 differed from 1e-3": (tman(H1, 188, occ({"differed": {k: {"checkpoint": 1e-3, "requested": 1e-3} for k in ("lr_floor", "peak_lr")}})), ["valid", "H", "188"]),
+    "h188 differed to 2e-3": (tman(H1, 188, occ({"differed": {k: {"checkpoint": 5e-4, "requested": 2e-3} for k in ("lr_floor", "peak_lr")}})), ["valid", "H", "188"]),
+    "h188 differed + eps": (tman(H1, 188, occ({"differed": {**{k: {"checkpoint": 5e-4, "requested": 1e-3} for k in ("lr_floor", "peak_lr")}, "eps": {"checkpoint": 1e-7, "requested": 1e-8}}})), ["valid", "H", "188"]),
+    "h188 occ absent": (tman(H1, 188, lambda d: d["summary"].pop("optimizer_continue_check")), ["valid", "H", "188"]),
+    "h189 reapplied": (tman(H1, 189, occ({"reapplied": True})), ["valid", "H", "189"]),
+    "h189 differed": (tman(H1, 189, occ({"differed": {"peak_lr": {"checkpoint": 1e-3, "requested": 1e-3}}})), ["valid", "H", "189"]),
+    "m188 reapplied": (tman(M1, 188, occ({"reapplied": True})), ["valid", "M", "188"]),
+    "m188 differed": (tman(M1, 188, occ({"differed": {"x": 1}})), ["valid", "M", "188"]),
+    "h188 eta_min 5e-4": (tman(H1, 188, lambda d: d["config"]["realised"]["optimizer"]["lr_schedule"].update(eta_min=5e-4)), ["valid", "H", "188"]),
+    "h188 base_lrs": (tman(H1, 188, ropt("base_lrs", [5e-4, 5e-4])), ["valid", "H", "188"]),
+    "h188 peak_lr": (tman(H1, 188, ropt("peak_lr", 5e-4)), ["valid", "H", "188"]),
+    "h188 lr_floor": (tman(H1, 188, ropt("lr_floor", 5e-4)), ["valid", "H", "188"]),
+    "h188 param_group_lr": (tman(H1, 188, ropt("param_group_lr", [1e-3, 5e-4])), ["valid", "H", "188"]),
+    "h188 realised absent": (tman(H1, 188, lambda d: d["config"].pop("realised")), ["valid", "H", "188"]),
+    "q188 realised 1e-3": (tman(Q1, 188, sm("realised_lr_param_groups", [1e-3, 1e-3])), ["valid", "Q", "188"]),
+    "q190 value head": (tman(Q1, 190, lambda d: d["summary"]["value_head_lr"].update(final_effective_lr=[1.25e-4, 1.25e-4])), ["valid", "Q", "190"]),
+    "m200 realised 1e-3": (tman(M1, 200, sm("realised_lr_param_groups", [1e-3, 1e-3])), ["valid", "M", "200"]),
+    "m200 not continued": (tman(M1, 200, sm("optimizer_continued", False)), ["valid", "M", "200"]),
+    "h200 re-adopted": (tman(H1, 200, sm("optimizer_from_init_checkpoint", {"state_entries": 230})), ["valid", "H", "200"]),
+    "h fork manifest": (tman(H1, 187, lambda d: d["summary"].update(updates=d["summary"]["updates"] + 1)), ["valid", "H", "188"]),
+    "q fork collect manifest": (tman(Q1, 187, lambda d: d.update(generation=1), "collect"), ["valid", "Q", "188"]),
+    "h fork manifest missing": (lambda b: rm(b / H1 / "loop/gen_0187/collect/manifest.json"), ["valid", "H", "188"]),
+    "h run_config change 2e-3": (lambda b: wjson(b / H1 / "loop/run_config.json", lambda d: d["changes"][-1]["diff"]["lr"].update(now=2e-3)), ["valid", "H", "188"]),
+    "h run_config two changes": (rc_edit(H1, {"w_policy": {"was": 1.0, "now": 2.0}}), ["valid", "H", "188"]),
+    "m run_config a change": (rc_edit(M1, {"lr": {"was": 5e-4, "now": 1e-3}}), ["valid", "M", "188"]),
+    "h188 train settings w_policy": (tman(H1, 188, lambda d: d["config"]["settings"].update(w_policy=2)), ["valid", "H", "188"]),
+    "m188 train settings lr 1e-3": (tman(M1, 188, lambda d: d["config"]["settings"].update(lr=1e-3)), ["valid", "M", "188"]),
+    "h188 collect settings": (tman(H1, 188, lambda d: d["config"]["settings"].update(c_scale=0.5), "collect"), ["valid", "H", "188"]),
+    "h188 numel": (tman(H1, 188, lambda d: d["summary"]["weight_average"].update(averaged_numel=22106869)), ["valid", "H", "188"]),
+    # the start and the resume
+    "first ok": (fresh_start(), ["start"]),
+    "first beyond": (fresh_start(lambda b: (b / "run_VH/loop/gen_0188/collect").mkdir(parents=True)), ["start"]),
+    "first h exists": (fresh_start(lambda b: (b / "run_VLRH").mkdir()), ["start"]),
+    "first q partial": (fresh_start(lambda b: (b / "run_VLRQ.partial").mkdir()), ["start"]),
+    "first h partial": (fresh_start(lambda b: (b / "run_VLRH.partial").mkdir()), ["start"]),
+    "first rc": (fresh_start(rc_edit(M1, {"lr": {"was": 5e-4, "now": 1e-3}})), ["start"]),
+    "first unsealed avg": (fresh_start(tman(M1, 187, lambda d: d["outputs"].pop("model_avg"))), ["start"]),
+    "first no stage0": (fresh_start(lambda b: rm(b / "run_VGRnext/stage0.json")), ["start"]),
+    "resume rule": (lambda b: wjson(b / "run_VGRnext/rule.json", lambda d: d.update(consequence=d["consequence"] + " ")), ["start"]),
+    "resume seal raw": (tman(M1, 187, lambda d: d["outputs"]["model"].update(sha256="0" * 64)), ["start"]),
+    "resume seal avg": (tman(M1, 187, lambda d: d["outputs"]["model_avg"].update(sha256="0" * 64)), ["start"]),
+    "resume rc": (rc_edit(M1, {"lr": {"was": 5e-4, "now": 1e-3}}), ["start"]),
+    "resume no vgr rule": (lambda b: rm(b / "run_VGRnext/rule.json"), ["start"]),
+    # the schedule, the stop, the disk need at mid-run states
+    "mid 0 0 0": (trunc(0, 0, 0), ["next"]), "mid 1 0 0": (trunc(1, 0, 0), ["next"]), "mid 1 1 0": (trunc(1, 1, 0), ["next"]),
+    "mid 1 1 1": (trunc(1, 1, 1), ["next"]), "mid 10 9 9": (trunc(10, 9, 9), ["next"]), "mid 36 36 35": (trunc(36, 36, 35), ["next"]),
+    "mid 36 35 36": (trunc(36, 35, 36), ["next"]), "mid 35 36 36": (trunc(35, 36, 36), ["next"]),
+    "need 0 0 0": (trunc(0, 0, 0), ["need-gib"]), "need 10 9 9": (trunc(10, 9, 9), ["need-gib"]),
+    "need no forks": (lambda b: (trunc(0, 0, 0)(b), rm(b / "run_VLRH"), rm(b / "run_VLRQ")), ["need-gib"]),
+    "need no H": (lambda b: (trunc(0, 0, 0)(b), rm(b / "run_VLRH")), ["need-gib"]),
+    "stop h": (lambda b: [wjson(b / H1 / "loop" / f"gen_{g:04d}" / "collect" / "stats.json",
+                                lambda d: d["resign"].update(played_out_wrong=d["resign"]["played_out"] // 2)) for g in (190,)], ["next"]),
+    "stop m": (lambda b: [wjson(b / M1 / "loop" / f"gen_{g:04d}" / "collect" / "stats.json",
+                                lambda d: d["resign"].update(played_out_wrong=d["resign"]["played_out"] // 2)) for g in (190,)], ["next"]),
+    "stop q rule": (lambda b: [wjson(b / Q1 / "loop" / f"gen_{g:04d}" / "collect" / "stats.json",
+                                     lambda d: d["resign"].update(played_out_wrong=d["resign"]["played_out"] // 2)) for g in (190,)], ["rule-dry"]),
+    "stop edge 3.3%": (lambda b: [wjson(b / H1 / "loop" / f"gen_{g:04d}" / "collect" / "stats.json",
+                                        lambda d: d["resign"].update(played_out_wrong=int(d["resign"]["played_out"] * 0.033))) for g in range(188, 224)], ["resign-stop", "H"]),
+    # the pilot and the rung
+    "rungs edited": (lambda b: wjson(b / "run_VLRnext/rungs.json", lambda d: d["256"].update(rung="e2350")), ["rung-select"]),
+    "rungs bracketed flag": (lambda b: wjson(b / "run_VLRnext/rungs.json", lambda d: d["256"].update(bracketed=not d["256"]["bracketed"])), ["rung-select"]),
+    "rungs fresh": (lambda b: rm(b / "run_VLRnext/rungs.json"), ["rung-select"]),
+    "vgr rungs e2650": (lambda b: (wjson(b / "run_VGRnext/rungs.json", lambda d: d["256"].update(rung="e2650")), rm(b / "run_VLRnext/rungs.json")), ["plan-pilot"]),
+    "vgr rungs e3100": (lambda b: (wjson(b / "run_VGRnext/rungs.json", lambda d: d["256"].update(rung="e3100")), rm(b / "run_VLRnext/rungs.json")), ["plan-pilot"]),
+}
+
+
+# ---- PYI probes: the (mutated) rule imported and one function called ---------------------------------------------------
+PYI_HEAD = ("import sys, json, functools, tempfile\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
+            "import va_vlr_rule as r\nrun, bank = Path(sys.argv[2]), Path(sys.argv[3])\n")
+W = lambda w, md: "{'word': '%s', 'mean_of_depths': {'diff': %r}}" % (w, md)   # noqa: E731
+PYI = {
+    "pick: none": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("NOT RESOLVED", 9.0), W("HARM", -9.0)),
+    "pick: H ADOPT": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("ADOPT", 6.0), W("NOT RESOLVED", 9.0)),
+    "pick: Q HELPS": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("STOPPED (false resign)", 0.0), W("HELPS", 20.0)),
+    "pick: HELPS over ADOPT": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("ADOPT", 30.0), W("HELPS", 20.0)),
+    "pick: both HELPS, larger": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("HELPS", 20.0), W("HELPS", 20.5)),
+    "pick: both ADOPT, larger H": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("ADOPT", 9.0), W("ADOPT", 8.0)),
+    "pick: exact tie": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("HELPS", 20.0), W("HELPS", 20.0)),
+    "pick: UNREAD": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("UNREAD", 0.0), W("UNREAD", 0.0)),
+    "snapshot var": "print(r.with_snapshot({'diff': 3.0, 'se': 4.0, 'lo': 0, 'hi': 0}, 9.0))\nprint(r.with_snapshot(None, 1.0))\n",
+    "diff_of": "print(r.diff_of({'diff': 10.0, 'se': 3.0}, {'diff': 4.0, 'se': 4.0}))\nprint(r.diff_of(None, {'diff': 1, 'se': 1}))\n",
+    "near": "print([r.near(x, 1e-3) for x in (1e-3, 1e-3 * (1 + 5e-10), 1e-3 * (1 + 2e-9), 5e-4, True, None, '0.001', [1e-3])])\n"
+            "print([r.near(x, 1.0) for x in (True, 1, 1.0)])\n"
+            "print([r.near_all(x, 1e-3, 2) for x in ([1e-3, 1e-3], [1e-3], [1e-3, 1e-3, 1e-3], (1e-3, 1e-3), [1e-3, 5e-4])])\n",
+    # decide() on happy_vh with the contrasts stubbed: H's delta resolved on pair-only SEs (+25, SE 8.1) but not once
+    # snapshot noise is added (SE 12.8); Q's early gap resolved pair-only (+12, SE 5.7) but not with tau^2/2 (SE 8.9)
+    "step snapshot": ("mk = lambda d, se: {'diff': d, 'se': se, 'lo': d - 1.96 * se, 'hi': d + 1.96 * se}\n"
+                      "V = {('H', 'late'): 25.0, ('H', 'early'): 0.0, ('Q', 'late'): 12.0, ('Q', 'early'): 12.0, ('M', 'late'): 30.0, ('M', 'early'): 0.0}\n"
+                      "r.read_contrast = lambda run, bank, a, b, rg, pool: ({s: mk(V[(a, pool)], 8.0) for s in r.SIMS}, [])\n"
+                      "r.mean_contrast = lambda run, bank, a, b, rg, pool: mk(V[(a, pool)], 5.7)\n"
+                      "js, _ = r.decide(run, bank)\nprint({a: js['step_slope'][a]['word'] for a in ('H', 'Q')})\n"),
+    "step word unread": ("g = {'diff': 15.0, 'lo': 5.0, 'hi': 25.0, 'se': 5.1}\n"
+                         "print([r.step_word('H', e, d) for e, d in ((g, None), (None, g), (None, None))])\n"),
+    "ladder ext": "print(r.LADDER_ORDER)\nprint([x for x in r.ar.LADDER if x[0] in ('e2500', 'e2650', 'e3100')])\nprint(r.ar.RUNGS)\n",
+    "constants": "print(r.LR_OF, r.N_GENS, r.EARLY, r.FORK_RUN, r.LINES, r.GIB, r.COPY_GIB, r.FLOOR_GIB, r.TAU, r.VGR_START, r.START_CHANGES, r.LR_CHANGE)\n",
+    "start g overshoot": None,
+    "start stub vh ok": None,
+    "start stub vh run_config": None,
+    "start stub vh no model_avg": None,
+    "start stub vh fork partial": None,
+    "start stub g ok": None,
+    "start stub g unsealed G32": None,
+    "start stub g G32 + G33": None,
+    "start stub as vh line on run_VGR": None,
+    "walk tie": ("L = r.LADDER_ORDER\nr.start_rungs = lambda b: {s: L[7] for s in r.SIMS}\nsc = {L[7]: 0.6, L[8]: 0.4}\n"
+                 "r.pilot_scores = lambda run, bank, rung, s: sc.get(rung)\nprint(r.pilot_walk(run, bank, r.SIMS[0]))\n"),
+    "walk top": ("L = r.LADDER_ORDER\nr.start_rungs = lambda b: {s: L[-2] for s in r.SIMS}\nsc = {L[-2]: 0.8, L[-1]: 0.7}\n"
+                 "r.pilot_scores = lambda run, bank, rung, s: sc.get(rung)\nprint(r.pilot_walk(run, bank, r.SIMS[0]))\n"),
+    "walk exact half": ("L = r.LADDER_ORDER\nr.start_rungs = lambda b: {s: L[8] for s in r.SIMS}\nsc = {L[8]: 0.5}\n"
+                        "r.pilot_scores = lambda run, bank, rung, s: sc.get(rung)\nprint(r.pilot_walk(run, bank, r.SIMS[0]))\n"),
+    "cost basis": "print(r.cost_basis(bank, 's256x8'), r.cost_basis(bank, 's256x12'))\n",
+    "line_net": "print([r.line_net(run, bank, ln, j, p) for ln in ('M', 'H', 'Q', 'BASE') for j in r.DECIDE for p in ('late', 'early')])\n",
+    "early bound": "print(r.EARLY[0] + 3 <= r.N_GENS['s256x12'] - 4, r.EARLY)\n",
+}
+# start()'s own first-start clauses behind VGR's decision: VGR's re-derivation already refuses a run_config change or an
+# unsealed start net, so these call start() with the decision stubbed (VH223 on happy_vh: nothing beyond it; G31 on
+# g_overshoot: G32 beyond it), the fork dirs renamed away, a fresh run dir, and one input edited
+STUB_VH = ("import tempfile\ndec = {'line': 'VH', 'recipe': 'VH', 'arch': 's256x8', 'net': 'VH223', 'run': 'run_VH', 'base': 223, 'n_gens': 36}\n"
+           "r.vgr_decision = lambda b, rederive=True: (dict(dec), 'stub decision')\n"
+           "r.FORK_RUN = {'H': 'run_VLRH_absent', 'Q': 'run_VLRQ_absent'}\n")
+STUB_G = ("import tempfile\ndec = {'line': 'G', 'recipe': 'VH', 'arch': 's256x12', 'net': 'G31', 'run': 'run_VGR', 'base': 31, 'n_gens': 24}\n"
+          "r.vgr_decision = lambda b, rederive=True: (dict(dec), 'stub decision')\n"
+          "r.FORK_RUN = {'H': 'run_VLRH_absent', 'Q': 'run_VLRQ_absent'}\n")
+CALL = ("with tempfile.TemporaryDirectory() as td:\n    rc, msg = r.start(Path(td) / 'run', bank)\n"
+        "    sj = Path(td) / 'run' / 'start.json'\n"
+        "    print(rc, msg)\n    print(sorted((k, v) for k, v in json.loads(sj.read_text()).items() if k != 'started_unix') if sj.is_file() else 'no start.json')\n")
+RC_EDIT = ("j0 = r._json\n"
+           "def j1(p):\n    d = j0(p)\n    if d and Path(p).name == 'run_config.json':\n        d['changes'].append({'diff': {'lr': {'was': 5e-4, 'now': 1e-3}}})\n    return d\n"
+           "r._json = j1\n")
+NO_AVG = ("m0 = r._man\n"
+          "def m1(*a):\n    t = m0(*a)\n    if t:\n        t['outputs'].pop('model_avg', None)\n    return t\n"
+          "r._man = m1\n")
+PYI_BANK = {"start g overshoot": "g_overshoot", "start stub g ok": "g_pre", "start stub g unsealed G32": "g_pre",
+            "start stub g G32 + G33": "g_pre", "start stub as vh line on run_VGR": "g_pre"}
+PYI_BODY = {"start g overshoot": "sj = json.loads((run / 'start.json').read_text())\nsj.pop('started_unix')\nprint(sj)\nprint(r.start(run, bank))\n",
+            "start stub vh ok": STUB_VH + CALL,
+            "start stub vh run_config": STUB_VH + RC_EDIT + CALL,
+            "start stub vh no model_avg": STUB_VH + NO_AVG + CALL,
+            "start stub vh fork partial": STUB_VH + "r.FORK_RUN = {'H': 'run_VLRH_absent', 'Q': 'run_VLRQ'}\n" + CALL,
+            "start stub g ok": STUB_G + CALL,
+            "start stub g unsealed G32": STUB_G + "s0 = r.sealed\nr.sealed = lambda b, rd, g: False if g == 32 else s0(b, rd, g)\n" + CALL,
+            "start stub g G32 + G33": STUB_G + "dec.update(base=30, net='G30')\n" + CALL,
+            "start stub as vh line on run_VGR": STUB_G + "dec.update(line='VH')\n" + CALL}
+
+# ---- probes -----------------------------------------------------------------------------------------------------------
+BOUNDS = [(3, 37, 2, 36), (-5, 29, 1, 35), (-0.5, 33, -0.5, 34), (-12, 22, -10, 24), (-20, 14, 3, 37), (-40, -6, -5, 29),
+          (5, 39, -20, 14), (20, 54, -36, -2), (-17, 27, -17, 27), (-30, -0.01, 5, 15), (-30, 0, 5, 15)]
+SBOUNDS = [(-5, 30, -10, 20), (5, 30, -10, 20), (-30, -5, -10, 20), (-5, 30, 0.01, 20), (-5, 30, -20, -0.01), (5, 30, 1, 40),
+           (-30, -1, -40, -1), (0, 30, -10, 20), (-30, 0, -10, 20), (-5, 30, 0, 20), (-5, 30, -20, 0)]
+PROBES: list[list[str]] = [["words", *map(str, b)] for b in BOUNDS] + [["step-words", *map(str, b)] for b in SBOUNDS]
+PROBES += [["cost"], ["ladder", "/a:/b"], ["free-floor"]]
+for n in ("happy_vh", "happy_g", "g_overshoot", "h_step", "h_slope", "q_harm", "both_help", "q_loses", "top_unbracketed", "h_band", "h_falsestop"):
+    if (D / n / "run_VLRnext" / "start.json").is_file():
+        PROBES += [["rule-dry", *bank(n)], ["next", *bank(n)], ["rung-select", *bank(n)], ["plan", *bank(n)], ["reads", *bank(n)],
+                   ["resign-stop", "H", *bank(n)], ["start", *bank(n)], ["need-gib", *bank(n)], ["plan-pilot", *bank(n)]]
+PROBES += [["report", *bank(n)] for n in ("happy_vh", "happy_g")]
+PROBES += [["revalidate", *bank("lastgen_invalid")], ["rule-dry", *bank("lastgen_invalid")], ["need-gib", *bank("disk_start")],
+           ["need-gib", *bank("disk_start_g")]]
+FAULTS = ("H:188:lrignored Q:188:lrignored H:188:noreapply Q:188:noreapply H:188:sched Q:189:sched H:188:vhlr H:188:differed H:189:differed "
+          "H:188:changewrong Q:188:nochange H:190:forkman H:191:runconfig M:188:pin M:189:rawinit M:189:playraw M:190:settingsleak "
+          "M:190:collectleak M:191:runconfig M:191:games M:192:window M:192:rows M:193:warmup M:193:nocarry M:194:resignwrongcount "
+          "M:194:arch M:195:numel H:192:tot Q:192:optcont M:188:noresign M:189:share Q:193:settingsleak").split()
+for f in FAULTS:
+    ln, g, _ = f.split(":")
+    PROBES.append(["valid", ln, g, *bank("v_" + f.replace(":", "_"))])
+for f in "H:32:lrignored Q:32:noreapply M:33:numel M:32:arch H:33:sched".split():
+    ln, g, _ = f.split(":")
+    PROBES.append(["valid", ln, g, *bank("vg_" + f.replace(":", "_"))])
+PROBES.append(["resign-stop", "M", *bank("v_M_189_falseresign")])
+for o in ("vgr_vh", "vgr_g"):
+    PROBES.append(["vgr-decision", str(S / "vgrrun" / o)])
+for n in ("vgr_unfinished", "vgr_norule", "vgr_edited", "vgr_words", "vgr_wordsg", "vgr_nok", "vgr_start", "vgr_cons", "vgr_gen", "g_overshoot2"):
+    PROBES.append(["vgr-decision", str(D / n)])
+for n in ("pin_rule", "pin_seal", "pin_runconfig", "m_beyond", "h_exists", "q_partial", "m_runconfig", "g_runconfig", "g_overshoot2"):
+    if (D / n / "run_VLRnext" / "start.json").is_file():
+        PROBES.append(["start", *bank(n)])
+    else:
+        PROBES.append(["start", *bank(n)])
+for net in ("VH187", "VH223", "H188", "H223", "Q188", "Q223", "VH186", "VH224", "H187", "H224", "Q187", "Q224", "G31", "G188", "F188",
+            "VH0188", "h188", "VA79", "M188"):
+    PROBES.append(["net", net, *bank("happy_vh")])
+for net in ("G31", "G55", "H32", "Q55", "G30", "G56", "H31", "H56", "VH187", "G032"):
+    PROBES.append(["net", net, *bank("happy_g")])
+for name in FRESH:
+    PROBES.append(["FRESH", name])
+for name in PYI:
+    PROBES.append(["PYI", name])
+if os.environ.get("PROBES_ONLY"):   # a scoped follow-up: only the probes whose words match (the baseline is over these)
+    PROBES = [x for x in PROBES if re.search(os.environ["PROBES_ONLY"], " ".join(x))]
+
+
+WRITERS = ("start", "rung-select")
+
+
+def one(rule_dir: Path, probe: list[str]) -> tuple[int, str, float]:
+    t0 = time.time()
+    tmp = None
+    if probe[0] == "FRESH":
+        edit, cmd = FRESH[probe[1]]
+        tmp = Path(tempfile.mkdtemp(dir=S / "mut", prefix="fresh_"))
+        b = tmp / "bank"
+        subprocess.run(["cp", "-al", str(HV), str(b)], check=True)
+        for f in ("arms.log", "driver.out"):
+            if (b / f).exists():
+                data = (b / f).read_bytes()
+                (b / f).unlink()
+                (b / f).write_bytes(data)
+        edit(b)
+        argv = [*cmd, str(b / "run_VLRnext"), str(b)]
+    elif probe[0] == "PYI":
+        nm = probe[1]
+        b = D / PYI_BANK.get(nm, "happy_vh")
+        body = PYI_BODY.get(nm) or PYI[nm]
+        p = subprocess.run([PY, "-I", "-c", PYI_HEAD + body, str(rule_dir), str(b / "run_VLRnext"), str(b)],   # type: ignore[operator]
+                           capture_output=True, text=True, cwd="/tmp", timeout=900)
+        out = (p.stdout + p.stderr).replace(str(rule_dir), "<RULE>")
+        return p.returncode, out, time.time() - t0
+    elif probe[0] in WRITERS and len(probe) >= 3 and Path(probe[-1]).parent == D:
+        # a command that can write into its bank (start: start.json; rung-select: rungs.json) runs on a private
+        # hard-link copy with those files unshared, so a mutant that writes cannot change the bank later probes and
+        # later mutants read; its output is mapped back to the bank's own path
+        orig = Path(probe[-1])
+        tmp = Path(tempfile.mkdtemp(dir=S / "mut", prefix="w_"))
+        b = tmp / orig.name
+        subprocess.run(["cp", "-al", str(orig), str(b)], check=True)
+        for f in ("run_VLRnext/start.json", "run_VLRnext/rungs.json", "run_VLRnext/rule.json", "arms.log", "driver.out"):
+            if (b / f).exists():
+                data = (b / f).read_bytes()
+                (b / f).unlink()
+                (b / f).write_bytes(data)
+        argv = [*probe[:-2], str(b / "run_VLRnext"), str(b)]
+        p = subprocess.run([PY, "-I", str(rule_dir / "va_vlr_rule.py"), *argv], capture_output=True, text=True, cwd="/tmp", timeout=900)
+        shutil.rmtree(tmp)
+        out = (p.stdout + p.stderr).replace(str(b), str(orig))
+        out = re.sub(r"started_unix\": [0-9.]+", "started_unix", out)
+        return p.returncode, out, time.time() - t0
+    else:
+        argv = probe
+    p = subprocess.run([PY, "-I", str(rule_dir / "va_vlr_rule.py"), *argv], capture_output=True, text=True, cwd="/tmp", timeout=900)
+    if tmp is not None:
+        shutil.rmtree(tmp)
+    out = (p.stdout + p.stderr).replace(str(tmp) if tmp else "\0", "<FRESH>")
+    out = re.sub(r"started_unix\": [0-9.]+", "started_unix", out)
+    return p.returncode, out, time.time() - t0
+
+
+MUTANTS = {
+    # VGR's decision and the start
+    "vgr: finished line not required": ('    if not (log.is_file() and any(re.match(r"\\S+ VGR: finished: ", ln) for ln in log.read_text().splitlines())):',
+                                        '    if not log.is_file():'),
+    "vgr: start not compared": ("    if got != VGR_START:\n", "    if False:\n"),
+    "vgr: start base not compared": ('VGR_START = {"line": "VH", "recipe": "VH", "shape": "M", "run": "run_VH", "base": 151}',
+                                     'VGR_START = {"line": "VH", "recipe": "VH", "shape": "M", "run": "run_VH"}'),
+    "vgr: HELPS not adopted": ('    adopted = gw in ("HELPS", "ADOPT")', '    adopted = gw in ("ADOPT",)'),
+    "vgr: ADOPT not adopted": ('    adopted = gw in ("HELPS", "ADOPT")', '    adopted = gw in ("HELPS",)'),
+    "vgr: NOT RESOLVED adopted": ('    adopted = gw in ("HELPS", "ADOPT")', '    adopted = gw in ("HELPS", "ADOPT", "NOT RESOLVED")'),
+    "vgr: K_G not checked": ("    if adopted and not (isinstance(k, int) and VGR_G_MIN <= k <= VGR_G_CAP - VGR_G_FIRST + 1):", "    if False:"),
+    "vgr: K_G min 1": ("VGR_G_MIN <= k <= VGR_G_CAP", "1 <= k <= VGR_G_CAP"),
+    "vgr: G one generation late": ('    want = f"G{k}" if adopted', '    want = f"G{k + 1}" if adopted'),
+    "vgr: VH186": ("    last = VGR_START[\"base\"] + VGR_M_N\n", "    last = VGR_START[\"base\"] + VGR_M_N - 1\n"),
+    "vgr: main_line_next not compared": ("    if nxt != want:\n", "    if False:\n"),
+    "vgr: start net not required sealed": ('    if not sealed(bank, rd, base):\n        return None, f"{nxt} is not sealed in {rd}"',
+                                           '    if False:\n        return None, f"{nxt} is not sealed in {rd}"'),
+    "vgr: not re-derived": ("    if rederive:\n        try:\n            again, _ = vgr.decide", "    if False:\n        try:\n            again, _ = vgr.decide"),
+    "vgr: re-derivation not compared": ("        if json.loads(json.dumps(again, default=str)) != js:", "        if False:"),
+    "vgr: G arch s256x8": ('("G", k, vgr.G_RUN, "s256x12")', '("G", k, vgr.G_RUN, "s256x8")'),
+    "start: resume does not compare the VGR rule sha": ('        now = {"VGR_rule_sha256": sha_bytes(bank / VGR_OUT / "rule.json") if (bank / VGR_OUT / "rule.json").is_file() else None,',
+                                                        '        now = {"VGR_rule_sha256": old.get("VGR_rule_sha256"),'),
+    "start: resume does not compare the raw seal": ('               "start_model_sha256": (t.get("outputs") or {}).get("model", {}).get("sha256"),\n               "start_model_avg_sha256": (t.get("outputs") or {}).get("model_avg", {}).get("sha256")}\n        bad',
+                                                    '               "start_model_sha256": old.get("start_model_sha256"),\n               "start_model_avg_sha256": (t.get("outputs") or {}).get("model_avg", {}).get("sha256")}\n        bad'),
+    "start: resume does not compare run_config": ('        if [x.get("diff") for x in rc.get("changes", [])] != START_CHANGES[old["line"]]:\n            bad.append',
+                                                  '        if False:\n            bad.append'),
+    "start: nothing-beyond not checked": ("    if beyond:\n        return 1, (f\"{rd} already holds", "    if False:\n        return 1, (f\"{rd} already holds"),
+    "start: overshoot allowed on VH too": ('    overshoot = f"gen_{base + 1:04d}" if dec["line"] == "G" and sealed(bank, rd, base + 1) else None',
+                                           '    overshoot = f"gen_{base + 1:04d}" if sealed(bank, rd, base + 1) or dec["line"] == "VH" else None'),
+    "start: overshoot never allowed": ('    overshoot = f"gen_{base + 1:04d}" if dec["line"] == "G" and sealed(bank, rd, base + 1) else None', '    overshoot = None'),
+    "start: overshoot need not be sealed": ('    overshoot = f"gen_{base + 1:04d}" if dec["line"] == "G" and sealed(bank, rd, base + 1) else None',
+                                            '    overshoot = f"gen_{base + 1:04d}" if dec["line"] == "G" else None'),
+    "start: .partial allowed": ('    for d in [x for ln in ("H", "Q") for x in (FORK_RUN[ln], FORK_RUN[ln] + ".partial")]:', '    for d in [FORK_RUN[ln] for ln in ("H", "Q")]:'),
+    "start: Q's dirs not checked": ('    for d in [x for ln in ("H", "Q") for x in (FORK_RUN[ln], FORK_RUN[ln] + ".partial")]:', '    for d in [x for ln in ("H",) for x in (FORK_RUN[ln], FORK_RUN[ln] + ".partial")]:'),
+    "start: first-start run_config not checked": ('    if [x.get("diff") for x in rc.get("changes", [])] != START_CHANGES[dec["line"]]:\n        return 1, f"{rd}/loop/run_config.json does not hold',
+                                                  '    if False:\n        return 1, f"{rd}/loop/run_config.json does not hold'),
+    "start: model_avg not required": ('    if t is None or "model_avg" not in t["outputs"]:', '    if t is None:'),
+    "cost basis: G at M's": ('        return R_BASE, M_S_PER_UPDATE\n    s0', '        return R_BASE, M_S_PER_UPDATE\n    return R_BASE, M_S_PER_UPDATE\n    s0'),
+    "cost basis: G's R from M": ('    return float(s0["R"]["G"]), float(s0["s_per_update"]["G"])', '    return float(s0["R"]["M"]), float(s0["s_per_update"]["G"])'),
+    # constants
+    "N: s256x12 36": ('N_GENS = {"s256x8": 36, "s256x12": 24}', 'N_GENS = {"s256x8": 36, "s256x12": 36}'),
+    "N: s256x8 35": ('N_GENS = {"s256x8": 36, "s256x12": 24}', 'N_GENS = {"s256x8": 35, "s256x12": 24}'),
+    "lr: H 2e-3": ('LR_OF = {"M": 5e-4, "H": 1e-3, "Q": 2.5e-4}', 'LR_OF = {"M": 5e-4, "H": 2e-3, "Q": 2.5e-4}'),
+    "lr: Q 5e-4": ('LR_OF = {"M": 5e-4, "H": 1e-3, "Q": 2.5e-4}', 'LR_OF = {"M": 5e-4, "H": 1e-3, "Q": 5e-4}'),
+    "early: 8-11": ("EARLY = (9, 12)", "EARLY = (8, 11)"),
+    "disk: s256x12 at 0.58": ('GIB = {"s256x8": 0.58, "s256x12": 0.76}', 'GIB = {"s256x8": 0.58, "s256x12": 0.58}'),
+    "disk: copies not charged": ("    rem += sum(COPY_GIB[si[\"run\"]] for ln in (\"H\", \"Q\") if not (bank / FORK_RUN[ln]).exists())\n", ""),
+    "disk: one copy charged": ('for ln in ("H", "Q") if not (bank / FORK_RUN[ln]).exists())', 'for ln in ("H",) if not (bank / FORK_RUN[ln]).exists())'),
+    "disk: M not charged": ("    rem = sum(GIB[si[\"arch\"]] for ln in LINES for g", "    rem = sum(GIB[si[\"arch\"]] for ln in (\"H\", \"Q\") for g"),
+    "disk: floor not added": ("    return round(rem + FLOOR_GIB, 1)", "    return round(rem, 1)"),
+    "ladder: e2650 not added": ("(2650, 2800, 2950, 3100)", "(2800, 2950, 3100)"),
+    "ladder: 2048 nodes": ('EXT_RUNGS = [(f"e{e}", 4096,', 'EXT_RUNGS = [(f"e{e}", 2048,'),
+    "ladder: no limiter": ('[("UCI_LimitStrength", "true"), ("UCI_Elo", str(e))]', '[("UCI_Elo", str(e))]'),
+    "ladder: order not extended": ("LADDER_ORDER = tuple(vgr.LADDER_ORDER) + tuple(r[0] for r in EXT_RUNGS)", "LADDER_ORDER = tuple(vgr.LADDER_ORDER)"),
+    "ladder rows: old list": ("    want = set(LADDER_ORDER)\n", "    want = set(vgr.LADDER_ORDER)\n"),
+    # the guard
+    "guard: VH186 allowed": ('(ln == si["line"] and int(si["base"]) <= g <= last_of(si))', '(ln == si["line"] and int(si["base"]) - 1 <= g <= last_of(si))'),
+    "guard: past N allowed": ('(ln == si["line"] and int(si["base"]) <= g <= last_of(si))', '(ln == si["line"] and int(si["base"]) <= g <= last_of(si) + 1)'),
+    "guard: H at B allowed": ('(ln in ("H", "Q") and first_of(si) <= g <= last_of(si))', '(ln in ("H", "Q") and int(si["base"]) <= g <= last_of(si))'),
+    "guard: H past N allowed": ('(ln in ("H", "Q") and first_of(si) <= g <= last_of(si))', '(ln in ("H", "Q") and first_of(si) <= g <= last_of(si) + 1)'),
+    "guard: leading zeros": ('    ok = mm is not None and mm.group(2) == str(int(mm.group(2)))', '    ok = mm is not None'),
+    "guard: any line name": ('(ln == si["line"] and int(si["base"])', '(ln in ("VH", "G") and int(si["base"])'),
+    "dirs: VGR's cells not reused": ('    return [bank / VGR_OUT / "cells", run / "cells"] if net == si["net"] else [run / "cells"]', '    return [run / "cells"]'),
+    "dirs: VGR's cells for every net": ('    return [bank / VGR_OUT / "cells", run / "cells"] if net == si["net"] else [run / "cells"]', '    return [bank / VGR_OUT / "cells", run / "cells"]'),
+    # validity: the lr clauses
+    "valid: configured lr unchecked": ('        f"the configured lr {lr:g} (train settings lr)": near(s.get("lr"), lr),', '        f"the configured lr {lr:g} (train settings lr)": True,'),
+    "valid: realised lr unchecked": ('            near_all(sm.get("realised_lr_param_groups"), lr, 2) and near_all(v.get("final_effective_lr"), lr / 4, 2),',
+                                     '            near_all(v.get("final_effective_lr"), lr / 4, 2),'),
+    "valid: value-head lr unchecked": ('            near_all(sm.get("realised_lr_param_groups"), lr, 2) and near_all(v.get("final_effective_lr"), lr / 4, 2),',
+                                       '            near_all(sm.get("realised_lr_param_groups"), lr, 2),'),
+    "valid: value head at lr/2": ('near_all(v.get("final_effective_lr"), lr / 4, 2),', 'near_all(v.get("final_effective_lr"), lr / 2, 2),'),
+    "valid: realised lr against M's": ('            near_all(sm.get("realised_lr_param_groups"), lr, 2) and', '            near_all(sm.get("realised_lr_param_groups"), LR_OF["M"], 2) and'),
+    "valid: first fork never": ('    first_fork = line != "M" and g == base + 1', '    first_fork = False'),
+    "valid: first fork at B+2": ('    first_fork = line != "M" and g == base + 1', '    first_fork = line != "M" and g == base + 2'),
+    "valid: first fork on M too": ('    first_fork = line != "M" and g == base + 1', '    first_fork = g == base + 1'),
+    "valid: reapplied not required": ('            (occ.get("reapplied") is True and isinstance(occ.get("differed"), dict)', '            (isinstance(occ.get("differed"), dict)'),
+    "valid: differed keys not checked": ('and sorted(occ["differed"]) == ["lr_floor", "peak_lr"]\n', '\n'),
+    "valid: differed values not checked": ('             and all(isinstance(x, dict) and near(x.get("checkpoint"), LR_OF["M"]) and near(x.get("requested"), lr) for x in occ["differed"].values()))',
+                                           '             and True)'),
+    "valid: differed requested not checked": ('near(x.get("checkpoint"), LR_OF["M"]) and near(x.get("requested"), lr) for x', 'near(x.get("checkpoint"), LR_OF["M"]) for x'),
+    "valid: differed checkpoint not checked": ('near(x.get("checkpoint"), LR_OF["M"]) and near(x.get("requested"), lr) for x', 'near(x.get("requested"), lr) for x'),
+    "valid: later reapplied allowed": ('            if first_fork else (occ.get("reapplied") is False and occ.get("differed") == {}),',
+                                       '            if first_fork else (occ.get("differed") == {}),'),
+    "valid: later differed allowed": ('            if first_fork else (occ.get("reapplied") is False and occ.get("differed") == {}),',
+                                      '            if first_fork else (occ.get("reapplied") is False),'),
+    "valid: scheduler unchecked": ('            near_all(ro.get("base_lrs"), lr, 2) and near_all(ro.get("param_group_lr"), lr, 2) and near(ro.get("peak_lr"), lr)\n            and near(ro.get("lr_floor"), lr) and near((ro.get("lr_schedule") or {}).get("eta_min"), lr),',
+                                   '            True,'),
+    "valid: eta_min unchecked": (' and near((ro.get("lr_schedule") or {}).get("eta_min"), lr),', ','),
+    "valid: lr_floor unchecked": ('            and near(ro.get("lr_floor"), lr) and near(', '            and near('),
+    "valid: base_lrs unchecked": ('            near_all(ro.get("base_lrs"), lr, 2) and near_all(ro.get("param_group_lr"), lr, 2)', '            near_all(ro.get("param_group_lr"), lr, 2)'),
+    "valid: param_group_lr unchecked": ('near_all(ro.get("base_lrs"), lr, 2) and near_all(ro.get("param_group_lr"), lr, 2) and near(ro.get("peak_lr"), lr)', 'near_all(ro.get("base_lrs"), lr, 2) and near(ro.get("peak_lr"), lr)'),
+    "valid: peak_lr unchecked": ('near_all(ro.get("param_group_lr"), lr, 2) and near(ro.get("peak_lr"), lr)\n', 'near_all(ro.get("param_group_lr"), lr, 2)\n'),
+    "near: tolerance 1e-6": ("abs(float(x) - want) <= 1e-9 * want", "abs(float(x) - want) <= 1e-6 * want"),
+    "near: exact": ("abs(float(x) - want) <= 1e-9 * want", "float(x) == want"),
+    "near: bool accepted": ("isinstance(x, (int, float)) and not isinstance(x, bool) and", "isinstance(x, (int, float)) and"),
+    "near_all: length unchecked": ("    return isinstance(xs, list) and len(xs) == n and all(near(x, want) for x in xs)", "    return isinstance(xs, list) and all(near(x, want) for x in xs)"),
+    "near_all: tuple accepted": ("    return isinstance(xs, list) and len(xs) == n and all", "    return isinstance(xs, (list, tuple)) and len(xs) == n and all"),
+    "valid: fork manifests not compared": ('            and sha_bytes(loop / f"gen_{base:04d}" / x / "manifest.json") == sha_bytes(src / x / "manifest.json") for x in ("train", "collect"))',
+                                           '            for x in ("train", "collect"))'),
+    "valid: fork collect manifest not compared": ('for x in ("train", "collect"))\n    rck', 'for x in ("train",))\n    rck'),
+    # EQUIVALENT, removed after the targeted pass (it SURVIVED there): "valid: fork clause on M" (`if line != "M":` ->
+    # `if True:` before the fork-manifest clause). For M the clause compares M's own generation-B manifests with
+    # themselves (loop == src), so it always holds and `valid` prints only failing clauses: no input can tell them apart.
+    "valid: fork's change not expected": ('    want = START_CHANGES[si["line"]] + ([] if line == "M" else [LR_CHANGE[line]])', '    want = START_CHANGES[si["line"]]'),
+    "valid: H's change for Q": ('    want = START_CHANGES[si["line"]] + ([] if line == "M" else [LR_CHANGE[line]])', '    want = START_CHANGES[si["line"]] + ([] if line == "M" else [LR_CHANGE["H"]])'),
+    "valid: cross-check allows lr on M": ('        twant = [] if line == "M" else ["lr"]', '        twant = ["lr"] if s.get("lr") != vs.get("lr") else []'),
+    "valid: cross-check off": ('            tdiff == twant and cdiff == []', '            cdiff == []'),
+    "valid: G numel at s256x8": ('wa.get("averaged_numel") == PARAMS[arch]', 'wa.get("averaged_numel") == PARAMS["s256x8"]'),
+    # the schedule and the stop
+    "schedule: ties to Q first": ('    ln = min(avail, key=lambda x: (n[x], LINES.index(x)))', '    ln = min(avail, key=lambda x: (n[x], -LINES.index(x)))'),
+    "schedule: most generations first": ('    ln = min(avail, key=lambda x: (n[x], LINES.index(x)))', '    ln = max(avail, key=lambda x: (n[x], -LINES.index(x)))'),
+    "schedule: M's stop ignored": ('    if stopped["M"]:\n        return "MSTOP", info', '    if False:\n        return "MSTOP", info'),
+    "schedule: stopped line trains": ("    avail = [ln for ln in LINES if n[ln] < n_of(si) and not stopped[ln]]", "    avail = [ln for ln in LINES if n[ln] < n_of(si)]"),
+    "stop: LB >= ": ("    stop = n > 0 and lo > FALSE_STOP_LB", "    stop = n > 0 and hi > FALSE_STOP_LB"),
+    "stop: pool stops early": ("        if not sealed(bank, rd, g):\n            break\n        r = (_stats", "        if not sealed(bank, rd, g) or g > first_of(si) + 3:\n            break\n        r = (_stats"),
+    "line_state: stopped read": ('    if resign_stopped(run, bank, line)[0]:\n        return "STOPPED (false resign)"', '    if False:\n        return "STOPPED (false resign)"'),
+    "line_state: N-1 read": ('    return "READ" if n_sealed(run, bank, line) >= n_of(si) else "NOT DONE"', '    return "READ" if n_sealed(run, bank, line) >= n_of(si) - 1 else "NOT DONE"'),
+    # pools, the pilot, the rung
+    "late: shifted by one": ("    g = last_of(si) - 3 + j if pool == \"late\" else", "    g = last_of(si) - 4 + j if pool == \"late\" else"),
+    "early: shifted by one": ('int(si["base"]) + EARLY[0] + j', 'int(si["base"]) + EARLY[0] + j + 1'),
+    "early: reads the late pool": ('    g = last_of(si) - 3 + j if pool == "late" else int(si["base"]) + EARLY[0] + j', '    g = last_of(si) - 3 + j'),
+    "plan: early pool not played": ('    for pool in POOLS:\n                    for ln in LINES + ("BASE",):', '    for pool in ("late",):\n                    for ln in LINES + ("BASE",):'),
+    "plan: base early played": ('                        if ln == "BASE" and pool == "early":\n                            continue\n', ''),
+    "plan: reused base replayed": ("                        if d is None or d.parent == run / \"cells\":", "                        if True:"),
+    "reads: early not re-checked": ('    for j in DECIDE:\n        for pool in POOLS:\n            for ln in LINES + ("BASE",):\n                net = line_net(run, bank, ln, j, pool)\n                if net is None:\n                    continue\n                for s in SIMS:',
+                                    '    for j in DECIDE:\n        for pool in ("late",):\n            for ln in LINES + ("BASE",):\n                net = line_net(run, bank, ln, j, pool)\n                if net is None:\n                    continue\n                for s in SIMS:'),
+    "pilot: Q's net not played": ('    return [f"{name_of(ln, si)}{last_of(si)}" for ln in LINES if rl[ln]]', '    return [f"{name_of(ln, si)}{last_of(si)}" for ln in ("M", "H") if rl[ln]]'),
+    "pilot: ties to the weaker": ('key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))', 'key=lambda x: (round(abs(played[x] - 0.5), 9), LADDER_ORDER.index(x)))'),
+    "pilot: no walk up": ("LADDER_ORDER[i + 1] if sc > 0.5 and i + 1 < len(LADDER_ORDER)", "LADDER_ORDER[i] if sc > 0.5 and i + 1 < len(LADDER_ORDER)"),
+    "pilot: starts at e2500": ('    r = start_rungs(bank)[s]\n', '    r = "e2500"\n'),
+    "rung: bracketed always": ('"bracketed": not top and not (best == LADDER_ORDER[0] and played[best] < 0.5)}', '"bracketed": True}'),
+    "rung: sealed not compared": ('        if json.loads(p.read_text()) != js:\n            return 2', '        if False:\n            return 2'),
+    # the words and the consequence
+    "pick: ADOPT over HELPS": ('rank = {a: (1 if words[a]["word"] == "HELPS" else 0,', 'rank = {a: (0 if words[a]["word"] == "HELPS" else 1,'),
+    "pick: smaller wins": ('    return None if h == q else ("H" if h > q else "Q")', '    return None if h == q else ("H" if h < q else "Q")'),
+    "pick: tie to H": ('    return None if h == q else ("H" if h > q else "Q")', '    return "H" if h >= q else "Q"'),
+    "pick: ADOPT not adopted": ('    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS", "ADOPT")]', '    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS",)]'),
+    "pick: NOT RESOLVED adopted": ('    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS", "ADOPT")]', '    cand = [a for a in ("H", "Q") if words[a]["word"] not in ("HARM", "UNREAD")]'),
+    "pick: no rounding": ('round(words[a]["mean_of_depths"]["diff"], 9)', 'words[a]["mean_of_depths"]["diff"]'),
+    "decide: next net one early": ('        nxt, cons = f"{ml}{b + n}", f"the main line continues from', '        nxt, cons = f"{ml}{b + n - 1}", f"the main line continues from'),
+    "decide: adopted net is M's": ('        nxt, cons = f"{a}{b + n}", f"the main line continues from {a}', '        nxt, cons = f"{ml}{b + n}", f"the main line continues from {a}'),
+    "decide: M not required complete": ('    if not rl["M"]:\n        raise RuleRefused', '    if False:\n        raise RuleRefused'),
+    "decide: validity not required": ("    if bad:\n        raise RuleRefused(\"the rule refuses: a line it reads", "    if False:\n        raise RuleRefused(\"the rule refuses: a line it reads"),
+    "decide: stopped read as UNREAD": ("            w = w if w.startswith(\"STOPPED\") else \"UNREAD\"", "            w = \"UNREAD\""),
+    "decide: main line against the early pool": ('    d, ls = read_contrast(run, bank, "M", "BASE", rg, "late")', '    d, ls = read_contrast(run, bank, "M", "BASE", rg, "early")'),
+    "decide: arm words on the early pool": ('        d, ls = read_contrast(run, bank, a, "M", rg, "late")\n        md = mean_contrast(run, bank, a, "M", rg, "late")',
+                                            '        d, ls = read_contrast(run, bank, a, "M", rg, "early")\n        md = mean_contrast(run, bank, a, "M", rg, "early")'),
+    "decide: mean of depths late from early": ('        md = mean_contrast(run, bank, a, "M", rg, "late")', '        md = mean_contrast(run, bank, a, "M", rg, "early")'),
+    # step vs slope
+    "step: delta sign flipped": ('    d, se = a["diff"] - b["diff"], math.sqrt(a["se"] ** 2 + b["se"] ** 2)', '    d, se = b["diff"] - a["diff"], math.sqrt(a["se"] ** 2 + b["se"] ** 2)'),
+    "step: delta SE without early": ('    d, se = a["diff"] - b["diff"], math.sqrt(a["se"] ** 2 + b["se"] ** 2)', '    d, se = a["diff"] - b["diff"], a["se"]'),
+    "step: delta 1.64": ('    return {"diff": d, "lo": d - 1.96 * se, "hi": d + 1.96 * se, "se": se}', '    return {"diff": d, "lo": d - 1.64 * se, "hi": d + 1.64 * se, "se": se}'),
+    "step: no snapshot noise on delta": ("        emd_t, dmd_t = with_snapshot(emd, TAU ** 2 / 2), with_snapshot(dmd, TAU ** 2)", "        emd_t, dmd_t = with_snapshot(emd, TAU ** 2 / 2), dmd"),
+    "step: no snapshot noise on early": ("        emd_t, dmd_t = with_snapshot(emd, TAU ** 2 / 2), with_snapshot(dmd, TAU ** 2)", "        emd_t, dmd_t = emd, with_snapshot(dmd, TAU ** 2)"),
+    "step: snapshot tau^2 on early": ("        emd_t, dmd_t = with_snapshot(emd, TAU ** 2 / 2), with_snapshot(dmd, TAU ** 2)", "        emd_t, dmd_t = with_snapshot(emd, TAU ** 2), with_snapshot(dmd, TAU ** 2)"),
+    "step: words on pair-only": ("        sw = step_word(a, emd_t, dmd_t)", "        sw = step_word(a, emd, dmd)"),
+    "snapshot: se not added": ('    se = math.sqrt(d["se"] ** 2 + var)', '    se = d["se"]'),
+    "step: SLOPE gains needs lo >= ": ('    if delta_md["lo"] > 0:\n        return f"SLOPE ({arm} gains on M)"', '    if delta_md["lo"] > 1:\n        return f"SLOPE ({arm} gains on M)"'),
+    "step: SLOPE loses missing": ('    if delta_md["hi"] < 0:\n        return f"SLOPE ({arm} loses ground to M)"', '    if False:\n        return f"SLOPE ({arm} loses ground to M)"'),
+    "step: STEP before SLOPE": ('    if delta_md["lo"] > 0:\n        return f"SLOPE ({arm} gains on M)"\n    if delta_md["hi"] < 0:\n        return f"SLOPE ({arm} loses ground to M)"\n    if early_md["lo"] > 0:\n        return f"STEP ({arm} ahead)"',
+                                '    if early_md["lo"] > 0:\n        return f"STEP ({arm} ahead)"\n    if delta_md["lo"] > 0:\n        return f"SLOPE ({arm} gains on M)"\n    if delta_md["hi"] < 0:\n        return f"SLOPE ({arm} loses ground to M)"'),
+    "step: STEP behind missing": ('    if early_md["hi"] < 0:\n        return f"STEP ({arm} behind)"', '    if False:\n        return f"STEP ({arm} behind)"'),
+    "step: UNREAD on early only": ("    if early_md is None or delta_md is None:\n        return \"UNREAD\"", "    if early_md is None:\n        return \"UNREAD\""),
+    "step: STEP on the late gap": ("        sw = step_word(a, emd_t, dmd_t)", "        sw = step_word(a, with_snapshot(md, TAU ** 2 / 2), dmd_t)"),
+    # cost
+    "cost: two lines": ('    return [(f"M, H, Q: {n} generations each ({g0}-{g1} GPU-held min each)", 3 * n * g0 / 60, 3 * n * g1 / 60),',
+                        '    return [(f"M, H, Q: {n} generations each ({g0}-{g1} GPU-held min each)", 2 * n * g0 / 60, 2 * n * g1 / 60),'),
+    "cost: early pool free": ('            ("step vs slope, early pools: M, H, Q x 16 chunks at both depths", 3 * 16 * chunk * cf[0], 3 * 16 * chunk * cf[1]),',
+                              '            ("step vs slope, early pools: M, H, Q x 16 chunks at both depths", 0.0, 0.0),'),
+}
+
+
+def run_all(rule_dir: Path, order: list[int] | None = None, ref: list | None = None) -> dict[int, tuple[int, str, float]]:
+    order = order if order is not None else list(range(len(PROBES)))
+    got: dict[int, tuple[int, str, float]] = {}
+    with ThreadPoolExecutor(2) as ex:
+        for i in range(0, len(order), 2):
+            ks = order[i:i + 2]
+            for k, res in zip(ks, ex.map(lambda k: one(rule_dir, PROBES[k]), ks)):
+                got[k] = res
+            if ref is not None and any(got[k][:2] != ref[k][:2] for k in ks):
+                break
+    return got
+
+
+def main() -> int:
+    base = S / "mut" / "base"
+    shutil.rmtree(S / "mut", ignore_errors=True)
+    base.mkdir(parents=True)
+    for d in DEPS:
+        shutil.copy(d, base)
+    (base / "va_vlr_rule.py").write_text(SRC)
+    only = os.environ.get("MUTANTS_ONLY")
+    sel = {k: v for k, v in MUTANTS.items() if not only or re.search(only, k)}
+    bad = [k for k, (old, _) in sel.items() if SRC.count(old) != 1]
+    for k in bad:
+        print(f"BAD MUTANT ({SRC.count(sel[k][0])} matches): {k}")
+    if os.environ.get("ANCHORS_ONLY"):
+        print(f"{len(sel) - len(bad)} / {len(sel)} anchors unique")
+        return 1 if bad else 0
+    r0 = run_all(base)
+    r1 = run_all(base)
+    ref = [r0[k] for k in range(len(PROBES))]
+    flaky = [PROBES[k] for k in range(len(PROBES)) if r0[k][:2] != r1[k][:2]]
+    if flaky:
+        print("NON-DETERMINISTIC PROBES (the original twice differs):", flaky)
+        return 1
+    order = sorted(range(len(PROBES)), key=lambda k: ref[k][2])
+    print(f"{len(PROBES)} probes (the original run twice: identical); original exit codes: " + " ".join(str(x[0]) for x in ref)
+          + f"; original run {sum(x[2] for x in ref):.0f} s of probe time")
+    for k in range(len(PROBES)):
+        if PROBES[k][0] in ("FRESH", "PYI"):
+            last = ref[k][1].strip().splitlines()[-1][:220] if ref[k][1].strip() else ""
+            print(f"  fresh probe {' '.join(PROBES[k][1:])}: rc {ref[k][0]} | {last}")
+    caught = 0
+    for i, (name, (old, new)) in enumerate(sel.items()):
+        if name in bad:
+            continue
+        md = S / "mut" / f"m{i:03d}"
+        shutil.copytree(base, md)
+        (md / "va_vlr_rule.py").write_text(SRC.replace(old, new))
+        got = run_all(md, order, ref)
+        diff = [PROBES[k] for k in order if k in got and got[k][:2] != ref[k][:2]]
+        caught += bool(diff)
+        print(("CAUGHT  " if diff else "SURVIVED") + f" {name}" + (f"  (first differing probe: {' '.join(x if '/' not in x else x.split('/')[-1] for x in diff[0][:4])})" if diff else ""), flush=True)
+        shutil.rmtree(md)
+    print(f"{caught} / {len(sel) - len(bad)} mutants caught" + (f"; {len(bad)} BAD" if bad else "") + (f" (MUTANTS_ONLY={only!r}, of {len(MUTANTS)})" if only else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

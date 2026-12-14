@@ -1,0 +1,4 @@
+id name Stockfish dev-20260420-ed651aab
+option name Skill Level type spin default 20 min 0 max 20
+option name UCI_LimitStrength type check default false
+option name UCI_Elo type spin default 1320 min 1320 max 3190

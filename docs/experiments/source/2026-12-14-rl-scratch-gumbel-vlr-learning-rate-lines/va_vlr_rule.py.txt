@@ -1,0 +1,997 @@
+"""Run VLR: three learning-rate lines from the main line's newest net, after VGR (record
+docs/experiments/2026-12-14-rl-scratch-gumbel-vlr-learning-rate-lines.md on main). Standard library only (no torch, no
+GPU). Imports run VGR's rule file (va_vgr_rule.py: VGR's decision is re-derived through it at the first start; its
+cell, pilot-score and resign helpers are reused) and, through it, va_vfe2_rule.py / va_vl2_rule.py / va_vi_rule.py /
+va_next_rule.py / deq_rule.py / ladder2_rule.py / anchor_rule.py; all sha-pinned by the readiness check, none edited.
+
+  START   the net VGR's rule.json names as "main_line_next" (read mechanically): VH<151+36> (G not adopted: the main line
+          continues in run_VH, s256x8) or G<K> (G adopted: the main line continues in run_VGR, s256x12). VGR started from
+          VH151 (recipe VH, lr 5e-4 + reapply); any other VGR start or decision is refused.
+  LINES   from the start net B, all at the main line's recipe; only the NAdamW learning rate differs:
+            M  lr 5e-4   the main line itself, in its own run dir (run_VH or run_VGR), generations B+1 .. B+N
+            H  lr 1e-3   run_VLRH: a lean copy of M's run at B (prepare_run_VLR.sh), then --lr 0.001
+            Q  lr 2.5e-4 run_VLRQ: likewise, --lr 0.00025
+          H and Q restore B's raw model.pt AND B's trainer checkpoint (NAdam moments, step, mu_product, scheduler), carry
+          B's EMA state and read B's rows in their first window, exactly as M's B+1 does; the loop's
+          --reapply-optimizer-hparams rescales the restored param-group lr (and the flat scheduler's base / floor) to the
+          new value. N = 36 generations per line on s256x8, 24 on s256x12 (the cost cap; record "Cost").
+  SCHEDULE equal generations, interleaved: the open line with the fewest sealed generations trains next (ties M, H, Q).
+          M's false-resign stop stops the run (13); H's or Q's stops that line only (its words STOPPED).
+  CELLS   per line two four-generation pools on VI's four blocks at both depths: LATE = B+N-3 .. B+N and EARLY = B+9 ..
+          B+12 (block j plays generation B+N-3+j / B+9+j); the start net B on all 16 chunks (VGR's cells of it reused
+          where the rung is VGR's). One rung per depth for everything, from a never-reused pilot (the three lines' last
+          nets on chunks 18-19) starting at VGR's chosen rung, on the ladder extended upward by e2650 / e2800 / e2950 /
+          e3100 (UCI_Elo; the pinned Stockfish accepts 1320-3190; the existing rungs unchanged).
+  WORDS   H - M and Q - M (late pools): VI's arm words (HELPS / ADOPT / HARM / NOT RESOLVED; UNREAD; STOPPED).
+          Consequence: no arm HELPS or ADOPT -> the main line continues from M<B+N> at 5e-4. One -> from that line's last
+          net at its lr. Both -> HELPS over ADOPT, then the larger paired mean-of-depths estimate; an exact tie -> M.
+          M(late) - B: VI's main-line words (decides nothing). STEP vs SLOPE (registered, decides nothing), per arm X:
+          gap_early = X(early) - M(early), gap_late = X(late) - M(late), delta = gap_late - gap_early (independent cells:
+          SE^2 = SE_late^2 + SE_early^2), each per depth and as the paired mean of depths:
+          the intervals carry snapshot noise (tau 10 per net per depth, kappa 1: tau^2 / 2 on a gap, tau^2 on delta):
+            SLOPE (X gains on M) / SLOPE (X loses ground to M): the mean-of-depths delta's 95 % interval excludes 0
+            STEP (X ahead) / STEP (X behind): delta's interval includes 0 and the mean-of-depths gap_early's excludes 0
+            NOT SEPARATED: neither;  UNREAD: a pool unread (a line stopped, a block missing, a line out of band)
+
+  vgr-decision BANK / start RUN BANK / need-gib RUN BANK / free-floor / info KEY RUN / n-gens RUN
+  net NET RUN BANK -> PATH SHA / sealed LINE G RUN BANK / valid LINE LAST RUN BANK / resign-stop LINE RUN BANK
+  revalidate / next / plan-pilot / rung-select / plan / reads / rule / rule-dry / report  RUN BANK
+  words LB100 UB100 LB256 UB256 / step-words EARLY_LO EARLY_HI DELTA_LO DELTA_HI / cost / ladder TB / check DIR KEY=VALUE...
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import va_vgr_rule as vgr  # noqa: E402  (bank, sha-pinned; imports va_vfe2_rule and through it every older rule file)
+
+vfe2, vl2, vi = vgr.vfe2, vgr.vl2, vgr.vi
+vn, ar = vi.vn, vi.ar
+SIMS, PPC = vi.SIMS, vi.PPC
+OUT, VGR_OUT = "run_VLRnext", vgr.OUT                    # run_VLRnext / run_VGRnext
+FORK_RUN = {"H": "run_VLRH", "Q": "run_VLRQ"}
+LINES = ("M", "H", "Q")
+LOOP_PIN = vgr.LOOP_PIN                                    # 4acb64300: every VL2 / VFE2 / VGR generation ran there
+LR_OF = {"M": 5e-4, "H": 1e-3, "Q": 2.5e-4}                # the one variable; value head x 0.25 of it (relative, unchanged)
+N_GENS = {"s256x8": 36, "s256x12": 24}                     # per line (record "Cost": the s256x12 cap keeps the run near 24 GPU-h)
+EARLY = (9, 12)                                            # the early pool: generations B+9 .. B+12 (the 9th-12th after the fork)
+VGR_START = {"line": "VH", "recipe": "VH", "shape": "M", "run": "run_VH", "base": 151}   # VGR's sealed start (2026-12-14)
+VGR_M_N, VGR_G_FIRST, VGR_G_CAP, VGR_G_MIN = vgr.M_N, vgr.G_FIRST, vgr.G_CAP, vgr.G_MIN_READ
+DECIDE, BLOCK, ALL_CHUNKS = vgr.DECIDE, vgr.BLOCK, vgr.ALL_CHUNKS
+PILOT_CHUNKS = vgr.PILOT_CHUNKS                            # (18, 19): VL2's / VFE2's / VGR's pilot chunks; never a deciding cell
+BAND = vi.BAND
+FALSE_STOP_LB = vgr.FALSE_STOP_LB
+NEW_AT_PIN = vgr.NEW_AT_PIN
+FULL_SIMS, FAST_SIMS, PROCS, BATCH = vgr.FULL_SIMS, vgr.FAST_SIMS, vgr.PROCS, vgr.BATCH
+SHAPE_M = vgr.SHAPE["M"]                                   # 0.25 / 3,840 / [0.235, 0.265]
+SNAPSHOT, VE_DECAY = vgr.SNAPSHOT, vgr.VE_DECAY
+PARAMS = vgr.PARAMS
+START_CHANGES = {"VH": vfe2.START_CHANGES["VH"], "G": []}  # run_VH holds VL2's five; run_VGR none (pinned at G1's launch)
+LR_CHANGE = {ln: {"lr": {"was": LR_OF["M"], "now": LR_OF[ln]}} for ln in ("H", "Q")}   # the fork's one recorded change
+R_BASE, FIXED_MIN, M_S_PER_UPDATE = vgr.R_BASE, vgr.FIXED_MIN, vgr.M_S_PER_UPDATE
+# ---- the ladder, extended upward (the pinned anchor_rule / ladder2_rule / deq_rule / va_next_rule rungs unchanged) ------
+EXT_RUNGS = [(f"e{e}", 4096, [("UCI_LimitStrength", "true"), ("UCI_Elo", str(e))]) for e in (2650, 2800, 2950, 3100)]
+for _r in EXT_RUNGS:
+    if _r[0] not in ar.RUNGS:
+        ar.LADDER.append(_r)
+        ar.RUNGS.append(_r[0])
+LADDER_ORDER = tuple(vgr.LADDER_ORDER) + tuple(r[0] for r in EXT_RUNGS)   # e1600 .. e2500 (150 apart), then e2650 .. e3100
+# ---- disk (GiB; VGR's measured sizes) ----------------------------------------------------------------------------------
+GIB = {"s256x8": 0.58, "s256x12": 0.76}                    # a generation
+COPY_GIB = {"run_VH": 18.0, "run_VGR": 8.0}                # one lean fork copy: generation B whole + records + every carried
+#   EMA state below B, as prepare_run_VFE2.sh keeps them. Measured: run_VFE2's lean 0-114 of run_VH = 7.16 GiB; run_VH
+#   115-186 adds 72 x ~0.13 GiB (EMA state 122 MiB each) and VH187 0.58 -> ~17.1. run_VGR: up to 39 x ~0.18 (EMA 169 MiB)
+#   + G<K> 0.74 -> <= 7.8
+FLOOR_GIB = 10.0
+CELL_MIN = vi.CELL_MIN
+NET_RE = re.compile(r"(VH|G|H|Q)([0-9]+)", re.ASCII)
+_man, _stats, _json, sealed, sha_file = vgr._man, vgr._stats, vgr._json, vgr.sealed, vgr.sha_file
+
+
+def near(x, want: float) -> bool:
+    """x equals want to 1e-9 relative (a learning rate rescaled by the loop's set_peak_lr may differ in the last bit;
+    a lr accepted and ignored differs by a factor of 2 or 4). Lists compare element-wise; anything else is False."""
+    if isinstance(x, list):
+        return False
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and abs(float(x) - want) <= 1e-9 * want
+
+
+def near_all(xs, want: float, n: int) -> bool:
+    return isinstance(xs, list) and len(xs) == n and all(near(x, want) for x in xs)
+
+
+def sha_bytes(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+# ---- VGR's sealed decision and this run's start ---------------------------------------------------------------------
+def vgr_decision(bank: Path, rederive: bool = True) -> tuple[dict | None, str]:
+    """The start net, read mechanically from VGR's sealed decision. Refused (None) unless: arms.log holds VGR's terminal
+    'VGR: finished:' line; run_VGRnext/rule.json and start.json parse; VGR started from VH151 (recipe VH, M-shaped);
+    main_line_next follows from G's word by VGR's registered consequence (HELPS / ADOPT -> G<K>, else VH187); the
+    named net is sealed; and (first start) va_vgr_rule.decide re-derives the same rule.json."""
+    log = bank / "arms.log"
+    if not (log.is_file() and any(re.match(r"\S+ VGR: finished: ", ln) for ln in log.read_text().splitlines())):
+        return None, "VGR has not finished (no 'VGR: finished:' line in arms.log)"
+    run = bank / VGR_OUT
+    try:
+        js = json.loads((run / "rule.json").read_text())
+        vsi = vgr.start_info(run)
+    except (OSError, ValueError, KeyError, SystemExit) as e:
+        return None, f"VGR's {VGR_OUT}/rule.json or start.json is missing or unreadable ({e})"
+    got = {k: vsi.get(k) for k in VGR_START}
+    if got != VGR_START:
+        return None, f"VGR's start {got} is not the registered VH151 start {VGR_START}"
+    gw, k, nxt = (js.get("arms", {}).get("G") or {}).get("word"), js.get("K_G"), js.get("main_line_next")
+    adopted = gw in ("HELPS", "ADOPT")
+    if adopted and not (isinstance(k, int) and VGR_G_MIN <= k <= VGR_G_CAP - VGR_G_FIRST + 1):
+        return None, f"VGR's G word {gw} with K_G {k!r}: not a readable G"
+    last = VGR_START["base"] + VGR_M_N
+    want = f"G{k}" if adopted else f"VH{last}"
+    if nxt != want:
+        return None, f"VGR's main_line_next {nxt!r} does not follow from its G word {gw!r} (VGR's consequence gives {want})"
+    line, base, rd, arch = ("G", k, vgr.G_RUN, "s256x12") if adopted else ("VH", last, "run_VH", "s256x8")
+    if not sealed(bank, rd, base):
+        return None, f"{nxt} is not sealed in {rd}"
+    if rederive:
+        try:
+            again, _ = vgr.decide(run, bank)
+        except (SystemExit, vgr.RuleRefused, vfe2.RuleRefused, vl2.RuleRefused) as e:
+            return None, f"VGR's rule cannot be re-derived from its sealed cells and generations ({e})"
+        if json.loads(json.dumps(again, default=str)) != js:
+            return None, "VGR's rule.json differs from its re-derivation from VGR's sealed cells and generations"
+    return ({"line": line, "recipe": "VH", "arch": arch, "net": nxt, "base": base, "run": rd, "n_gens": N_GENS[arch]},
+            f"VGR's sealed decision: the main line continues from {nxt} (G {gw}, main line {(js.get('main_line') or {}).get('word')})")
+
+
+def start_info(run: Path) -> dict:
+    p = run / "start.json"
+    if not p.is_file():
+        raise SystemExit(f"no {OUT}/start.json (the run has not started)")
+    return json.loads(p.read_text())
+
+
+def cost_basis(bank: Path, arch: str) -> tuple[float, float]:
+    """(R, s per update) of a generation's registered cost: s256x8 at #1919's 35,500 / 0.1421; s256x12 at VGR's sealed
+    stage-0 R_G / m_G (the same net, measured on this GPU before G1)."""
+    if arch == "s256x8":
+        return R_BASE, M_S_PER_UPDATE
+    s0 = _json(bank / VGR_OUT / "stage0.json") or {}
+    return float(s0["R"]["G"]), float(s0["s_per_update"]["G"])
+
+
+def start(run: Path, bank: Path) -> tuple[int, str]:
+    """First start: VGR's decision read and re-derived (exit 1 if none), the start net sealed, nothing beyond it in M's
+    run, no run_VLRH / run_VLRQ yet, M's run_config.json as VGR left it; writes RUN/start.json. Later starts: VGR's
+    rule.json, the start net's seals and M's run_config.json are compared with what start.json pinned (VGR's rule is not
+    re-derived again)."""
+    p = run / "start.json"
+    if p.is_file():
+        old = json.loads(p.read_text())
+        rd, base = old["run"], int(old["base"])
+        t = _man(bank, rd, base, "train") or {}
+        now = {"VGR_rule_sha256": sha_bytes(bank / VGR_OUT / "rule.json") if (bank / VGR_OUT / "rule.json").is_file() else None,
+               "start_model_sha256": (t.get("outputs") or {}).get("model", {}).get("sha256"),
+               "start_model_avg_sha256": (t.get("outputs") or {}).get("model_avg", {}).get("sha256")}
+        bad = [k for k, v in now.items() if v != old.get(k)]
+        rc = _json(bank / rd / "loop" / "run_config.json") or {}
+        if [x.get("diff") for x in rc.get("changes", [])] != START_CHANGES[old["line"]]:
+            bad.append(f"{rd}/loop/run_config.json changes")
+        if bad:
+            return 1, f"resume: {', '.join(bad)} changed since this run started (start.json pins them): INVALID"
+        return 0, f"resume: start net {old['net']} ({rd}, {old['arch']}); VGR's rule.json, the start net's seals and M's run_config agree with start.json"
+    dec, why = vgr_decision(bank)
+    if dec is None:
+        return 1, f"VGR has no usable sealed decision: {why}"
+    rd, base = dec["run"], dec["base"]
+    t = _man(bank, rd, base, "train")
+    if t is None or "model_avg" not in t["outputs"]:
+        return 1, f"{dec['net']} is not sealed"
+    beyond = sorted(x.name for x in (bank / rd / "loop").glob("gen_*") if x.name > f"gen_{base:04d}")
+    # VGR's equal-cost walk may train one G generation past K (va_vgr_rule.k_rederive accepts K + 1): that sealed G<K+1>
+    # was trained from G<K> by the main line's recipe at the pin, so it is M's first generation here (validated as every
+    # M generation is). Anything else beyond the start net is refused.
+    overshoot = f"gen_{base + 1:04d}" if dec["line"] == "G" and sealed(bank, rd, base + 1) else None
+    beyond = [x for x in beyond if x != overshoot]
+    if beyond:
+        return 1, (f"{rd} already holds {beyond} beyond the start net {dec['net']} (VGR trained past its decision, or another "
+                   "run used it): this run continues the main line from the start net; the coordinator decides")
+    for d in [x for ln in ("H", "Q") for x in (FORK_RUN[ln], FORK_RUN[ln] + ".partial")]:
+        if (bank / d).exists():
+            return 1, f"{d} exists before this run's first start (the coordinator decides)"
+    rc = _json(bank / rd / "loop" / "run_config.json") or {}
+    if [x.get("diff") for x in rc.get("changes", [])] != START_CHANGES[dec["line"]]:
+        return 1, f"{rd}/loop/run_config.json does not hold the changes VGR left for line {dec['line']} (the coordinator decides)"
+    try:
+        R, m = cost_basis(bank, dec["arch"])
+    except (KeyError, TypeError, ValueError):
+        return 1, f"no readable cost basis for {dec['arch']} ({VGR_OUT}/stage0.json)"
+    si = {**dec, "start_model_sha256": t["outputs"]["model"]["sha256"], "start_model_avg_sha256": t["outputs"]["model_avg"]["sha256"],
+          "VGR_rule_sha256": sha_bytes(bank / VGR_OUT / "rule.json"), "R": R, "s_per_update": m}
+    run.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({**si, "started_unix": __import__("time").time()}, indent=1))
+    return 0, (f"first start: {why}; {dec['net']} ({dec['arch']}) sealed (model_avg {si['start_model_avg_sha256'][:12]}) in {rd}, "
+               + (f"and VGR's walk's G{base + 1} beyond it (M's first generation)" if overshoot else "nothing beyond it")
+               + f"; {dec['n_gens']} generations per line")
+
+
+def n_of(si: dict) -> int:
+    return int(si["n_gens"])
+
+
+def run_of(line: str, si: dict) -> str:
+    return si["run"] if line == "M" else FORK_RUN[line]
+
+
+def first_of(si: dict) -> int:
+    return int(si["base"]) + 1
+
+
+def last_of(si: dict) -> int:
+    return int(si["base"]) + n_of(si)
+
+
+def name_of(line: str, si: dict) -> str:
+    return si["line"] if line == "M" else line
+
+
+def need_gib(run: Path, bank: Path) -> float:
+    si = start_info(run)
+    rem = sum(GIB[si["arch"]] for ln in LINES for g in range(first_of(si), last_of(si) + 1) if not sealed(bank, run_of(ln, si), g))
+    rem += sum(COPY_GIB[si["run"]] for ln in ("H", "Q") if not (bank / FORK_RUN[ln]).exists())
+    return round(rem + FLOOR_GIB, 1)
+
+
+# ---- nets ------------------------------------------------------------------------------------------------------------
+def guard(net: str, si: dict) -> tuple[str, int]:
+    mm = NET_RE.fullmatch(net)
+    ok = mm is not None and mm.group(2) == str(int(mm.group(2)))
+    if ok:
+        ln, g = mm.group(1), int(mm.group(2))   # type: ignore[union-attr]
+        ok = (ln == si["line"] and int(si["base"]) <= g <= last_of(si)) or (ln in ("H", "Q") and first_of(si) <= g <= last_of(si))
+    if not ok:
+        raise SystemExit(f"REFUSED: net {net!r} is not {si['line']}{si['base']}-{si['line']}{last_of(si)}, H{first_of(si)}-H{last_of(si)} "
+                         f"or Q{first_of(si)}-Q{last_of(si)} (rows 800-2399 of ladder3 are arm VS10's Stockfish-share openings "
+                         "and must never read a VS10-line net)")
+    return mm.group(1), int(mm.group(2))   # type: ignore[union-attr]
+
+
+def line_of_net(ln: str, si: dict) -> str:
+    return "M" if ln == si["line"] else ln
+
+
+def net_file(run: Path, bank: Path, net: str) -> tuple[Path, str | None]:
+    si = start_info(run)
+    ln, g = guard(net, si)
+    rd = run_of(line_of_net(ln, si), si)
+    t = _man(bank, rd, g, "train")
+    return bank / rd / "loop" / f"gen_{g:04d}" / "train" / "model_avg.pt", (t or {}).get("outputs", {}).get("model_avg", {}).get("sha256")
+
+
+def cell(rung: str, net: str, sims: int, c: int, si: dict) -> str:
+    guard(net, si)
+    return vn.cell(rung, net, sims, c)
+
+
+def pilot_cell(rung: str, net: str, sims: int, c: int, si: dict) -> str:
+    return "pilot_" + cell(rung, net, sims, c, si)
+
+
+def dirs_for(run: Path, bank: Path, net: str) -> list[Path]:
+    """The start net: VGR's sealed cells first (never its pilot cells), then this run's. Others: this run."""
+    si = start_info(run)
+    guard(net, si)
+    return [bank / VGR_OUT / "cells", run / "cells"] if net == si["net"] else [run / "cells"]
+
+
+def done_in(run: Path, bank: Path, net: str, name: str) -> Path | None:
+    for d in dirs_for(run, bank, net):
+        if (d / name / "DONE").exists():
+            return d / name
+    return None
+
+
+def net_cells(run: Path, bank: Path, net: str, rung: str, sims: int, chunks) -> dict | None:
+    si = start_info(run)
+    if any(done_in(run, bank, net, cell(rung, net, sims, c, si)) is None for c in chunks):
+        return None
+    return vn.cells_of(dirs_for(run, bank, net), net, rung, sims, chunks)
+
+
+# ---- loop generations: validity ----------------------------------------------------------------------------------
+def valid_gen(run: Path, bank: Path, line: str, g: int, pin: str = LOOP_PIN) -> tuple[list[str], str]:
+    """Every generation of every line (all are continuation generations: none restarts the optimizer)."""
+    si = start_info(run)
+    rd, arch, lr, base = run_of(line, si), si["arch"], LR_OF[line], int(si["base"])
+    loop = bank / rd / "loop"
+    t, c, prev = _man(bank, rd, g, "train"), _man(bank, rd, g, "collect"), _man(bank, rd, g - 1, "train")
+    if t is None or c is None or prev is None:
+        return [f"generation {g} (or {g - 1}'s train) is not sealed"], ""
+    s, out, sm = t["config"]["settings"], t["outputs"], t["summary"]
+    wa, v = sm.get("weight_average") or {}, sm.get("value_head_lr") or {}
+    upd = sm["updates"]
+    avg_sha = out.get("model_avg", {}).get("sha256")
+    r = v.get("realised_step_ratio")
+    cs, cdc = c["config"]["settings"], c["config"]["dataclasses"]["search"]
+    st = _stats(bank, rd, g) or {}
+    share = st["rows"] / (st["games"] * st["mean_plies_after_book"]) if st else -1.0
+    full_prob, games, band = SHAPE_M
+    win = [g - 1, g]
+    tr = [vgr.trainable_rows(bank, rd, g - 1), int(st.get("rows", 0)) - int(sm.get("holdout_rows", 0))]
+    spec = json.loads((bank / "models" / f"{arch}.json").read_text())
+    occ = sm.get("optimizer_continue_check") or {}
+    ro = (t["config"].get("realised") or {}).get("optimizer") or {}
+    first_fork = line != "M" and g == base + 1
+    ck: dict[str, bool] = {
+        "value head: applied, mult 0.25, realised ratio 0.25 on every update": v.get("applied") is True and v.get("mult") == 0.25
+            and r is not None and abs(r - 0.25) < 1e-4 and v.get("steps_scaled") == upd,
+        "realised_w_wdl 0.25": sm.get("realised_w_wdl") == 0.25,
+        "model_avg.pt sealed; the average record's sha256 is the sealed model_avg": avg_sha is not None and wa.get("sha256") == avg_sha,
+        f"train and collect at the loop pin {pin[:9]}, clean": t["git"] == {"sha": pin, "dirty": False} and c["git"] == {"sha": pin, "dirty": False},
+        f"collect settings sims {FULL_SIMS}, fast_sims {FAST_SIMS}, full_prob {full_prob}, collect_procs {PROCS}, games {games}, fast_value_rows off":
+            (cs.get("sims"), cs.get("fast_sims"), cs.get("full_prob"), cs.get("collect_procs"), cs.get("games"), cs.get("fast_value_rows"))
+            == (FULL_SIMS, FAST_SIMS, full_prob, PROCS, games, False),
+        f"SearchConfig simulations {FULL_SIMS}, fast_simulations {FAST_SIMS}, playout_cap_fraction {full_prob}":
+            (cdc.get("simulations"), cdc.get("fast_simulations"), cdc.get("playout_cap_fraction")) == (FULL_SIMS, FAST_SIMS, full_prob),
+        f"the collect played {games} games (stats.json games)": st.get("games") == games,
+        f"every stored row a {FULL_SIMS}-sim full-search row with a policy target": bool(st)
+            and st.get("rows_by_search_budget") == {str(FULL_SIMS): st.get("rows")} and st.get("policy_rows") == st.get("rows"),
+        f"realised full-ply share rows / (games x mean plies after book) in {list(band)}": band[0] <= share <= band[1],
+        f"the phase read generations {win} (window_generations, and each as a sealed collect input)":
+            sm.get("window_generations") == win and all(f"gen_{k:04d}" in t["inputs"] for k in win),
+        "window_rows == sum over the window of (stored rows - held-out rows)": None not in tr and sm.get("window_rows") == sum(tr),   # type: ignore[arg-type]
+        f"architecture = models/{arch}.json (num_layers {spec['num_layers']}), the collect's too":
+            vl2.spec_ok(t["config"].get("arch") or {}, spec) and vl2.spec_ok(c["config"].get("arch") or {}, spec),
+        f"the average covers {PARAMS[arch]:,} parameters (weight_average.averaged_numel; unique storage)": wa.get("averaged_numel") == PARAMS[arch],
+        f"the configured lr {lr:g} (train settings lr)": near(s.get("lr"), lr),
+        f"REALISED param-group lr [{lr:g}, {lr:g}] and value-head lr [{lr / 4:g}, {lr / 4:g}] (the lr is not accepted and ignored)":
+            near_all(sm.get("realised_lr_param_groups"), lr, 2) and near_all(v.get("final_effective_lr"), lr / 4, 2),
+        (f"the restored optimizer was re-applied from 5e-4 to {lr:g}: optimizer_continue_check reapplied, differed exactly "
+         "peak_lr and lr_floor (VH80's real fork record)" if first_fork else
+         "the restored optimizer's hyper-parameters already equal the settings (optimizer_continue_check: nothing differed)"):
+            (occ.get("reapplied") is True and isinstance(occ.get("differed"), dict) and sorted(occ["differed"]) == ["lr_floor", "peak_lr"]
+             and all(isinstance(x, dict) and near(x.get("checkpoint"), LR_OF["M"]) and near(x.get("requested"), lr) for x in occ["differed"].values()))
+            if first_fork else (occ.get("reapplied") is False and occ.get("differed") == {}),
+        f"the realised scheduler: base_lrs [{lr:g}, {lr:g}], peak_lr = lr_floor = eta_min = {lr:g} (flat; it cannot drift back)":
+            near_all(ro.get("base_lrs"), lr, 2) and near_all(ro.get("param_group_lr"), lr, 2) and near(ro.get("peak_lr"), lr)
+            and near(ro.get("lr_floor"), lr) and near((ro.get("lr_schedule") or {}).get("eta_min"), lr),
+        "settings: exact-once, presentations 2, snapshot at update 125": s.get("sample_with_replacement") is False
+            and s.get("presentations") == 2 and s.get("window") is None and s.get("updates") == 0 and s.get("snapshot_updates") == SNAPSHOT,
+        "realised: scheduled_exact_once, updates = ceil(window_rows / 512), every window row drawn once":
+            sm.get("sampling") == "scheduled_exact_once" and upd == math.ceil(sm.get("window_rows", 0) / BATCH)
+            and sm.get("drawn_rows") == sm.get("window_rows"),
+    }
+    st_out = out.get("weight_average_state", {}).get("sha256")
+    ck[f"average: ema, decay {VE_DECAY}, start_share 0, every update 1..{upd}, its state sealed"] = (
+        (s.get("weight_average"), s.get("weight_average_tail_start"), s.get("weight_average_decay")) == ("ema", 0.0, VE_DECAY)
+        and (wa.get("mode"), wa.get("decay"), wa.get("start_share"), wa.get("points"), wa.get("first_update"), wa.get("last_update"))
+        == ("ema", VE_DECAY, 0.0, upd, 1, upd) and st_out is not None)
+    raw_prev = prev["outputs"]["model"]["sha256"]
+    pst = prev["outputs"].get("weight_average_state", {}).get("sha256")
+    ptot = (prev.get("summary", {}).get("weight_average") or {}).get("total_updates")
+    ck.update({
+        "train restored generation g-1's RAW model.pt and its trainer checkpoint": t["inputs"]["init_checkpoint"]["sha256"] == raw_prev
+            and t["inputs"].get("prev_trainer_checkpoint", {}).get("sha256") == raw_prev,
+        "collect played generation g-1's PLAYING weights (its average)": "model_avg" in prev["outputs"]
+            and c["inputs"]["checkpoint"]["sha256"] == prev["outputs"]["model_avg"]["sha256"],
+        "no warmup ramp inside the phase (start step >= warmup steps)": sm.get("start_step", -1) >= s.get("warmup_steps", 10**9),
+        "the optimizer continued from generation g-1's trainer state (not re-adopted from the init checkpoint)":
+            sm.get("optimizer_continued") is True and sm.get("optimizer_from_init_checkpoint") is None,
+        f"carried from generation {g - 1}'s sealed state (input and record sha), total_updates == its + updates": (
+            wa.get("initialised_from") == "carried_state" and pst is not None and (wa.get("carried_from") or {}).get("sha256") == pst
+            and t["inputs"].get("weight_average_carried", {}).get("sha256") == pst and ptot is not None and wa.get("total_updates") == ptot + upd),
+    })
+    if line != "M":
+        src = bank / si["run"] / "loop" / f"gen_{base:04d}"
+        ck[f"the fork's generation {base} is the start net's (train and collect manifests byte-identical to {si['run']}'s)"] = all(
+            (loop / f"gen_{base:04d}" / x / "manifest.json").is_file() and (src / x / "manifest.json").is_file()
+            and sha_bytes(loop / f"gen_{base:04d}" / x / "manifest.json") == sha_bytes(src / x / "manifest.json") for x in ("train", "collect"))
+    rck, rinfo = vfe2.resign_checks(bank, rd, g, st, cs, games)
+    ck.update(rck)
+    rc = json.loads((loop / "run_config.json").read_text())
+    want = START_CHANGES[si["line"]] + ([] if line == "M" else [LR_CHANGE[line]])
+    ck[f"run_config.json changes: the {len(START_CHANGES[si['line']])} VGR left in {si['run']}"
+       + ("" if line == "M" else f", then {line}'s one: {LR_CHANGE[line]}")] = [x["diff"] for x in rc["changes"]] == want
+    rt, rcm = _man(bank, si["run"], base, "train"), _man(bank, si["run"], base, "collect")
+    if rt is None or rcm is None:
+        ck[f"the start net {si['net']} sealed for the cross-check"] = False
+    else:
+        vs, vcs = rt["config"]["settings"], rcm["config"]["settings"]
+        tdiff = sorted(k for k in set(s) | set(vs) if s.get(k) != vs.get(k))
+        cdiff = sorted(k for k in set(cs) | set(vcs) if cs.get(k) != vcs.get(k))
+        twant = [] if line == "M" else ["lr"]
+        ck[f"train settings differ from {si['net']}'s in {twant or 'nothing'} only; collect settings identical to {si['net']}'s"] = (
+            tdiff == twant and cdiff == [] and all(k in cs and cs[k] == val for k, val in NEW_AT_PIN.items()))
+    bad = [k for k, ok in ck.items() if not ok]
+    info = (f"updates {upd}, window {sm.get('window_generations')} rows {sm.get('window_rows')}, value-head ratio {r}, lr "
+            f"{sm.get('realised_lr_param_groups')}, reapplied {occ.get('reapplied')}, average {wa.get('mode')} points {wa.get('points')} "
+            f"from {wa.get('initialised_from')}; games {st.get('games')}, rows {st.get('rows')}, full-ply share {share:.4f}; resigned "
+            f"{rinfo['resigned']} ({rinfo['rshare']:.3f}), triggered {rinfo['triggered']}, played out {rinfo['played_out']} "
+            f"({rinfo['pshare']:.3f}), wrong {rinfo['wrong']}")
+    return bad, info
+
+
+def last_sealed(bank: Path, rd: str, first: int, cap: int) -> int:
+    return vgr.last_sealed(bank, rd, first, cap)
+
+
+def valid(run: Path, bank: Path, line: str, last: int, pin: str = LOOP_PIN) -> tuple[bool, list[str]]:
+    if line not in LINES:
+        raise SystemExit(f"unknown line {line!r}")
+    si = start_info(run)
+    ok, out = True, []
+    for g in range(first_of(si), last + 1):
+        bad, info = valid_gen(run, bank, line, g, pin)
+        out.append(f"{name_of(line, si)}{g}: " + ("ok" if not bad else "INVALID: " + "; ".join(bad)) + (f" ({info})" if info else ""))
+        ok = ok and not bad
+    return ok, out
+
+
+def lines_valid(run: Path, bank: Path) -> tuple[list[str], list[str]]:
+    si = start_info(run)
+    bad, out = [], []
+    for ln in LINES:
+        last = last_sealed(bank, run_of(ln, si), first_of(si), last_of(si))
+        if last < first_of(si):
+            out.append(f"{name_of(ln, si)}: no sealed generation")
+            continue
+        ok, ls = valid(run, bank, ln, last)
+        bad += [x for x in ls if ": INVALID" in x]
+        out.append(f"{name_of(ln, si)} validity through generation {last}: " + ("ok" if ok else "INVALID"))
+    return bad, out
+
+
+class RuleRefused(Exception):
+    """The rule reads a line that is not valid through its last sealed generation (exit 13)."""
+
+
+# ---- the false-resign stop and the schedule -----------------------------------------------------------------------
+wilson = vl2.wilson
+
+
+def resign_pool(run: Path, bank: Path, line: str) -> tuple[int, int, int]:
+    si = start_info(run)
+    rd = run_of(line, si)
+    w = n = gens = 0
+    for g in range(first_of(si), last_of(si) + 1):
+        if not sealed(bank, rd, g):
+            break
+        r = (_stats(bank, rd, g) or {}).get("resign") or {}
+        w, n, gens = w + int(r.get("played_out_wrong") or 0), n + int(r.get("played_out") or 0), gens + 1
+    return w, n, gens
+
+
+def resign_stopped(run: Path, bank: Path, line: str) -> tuple[bool, str]:
+    w, n, gens = resign_pool(run, bank, line)
+    lo, hi = wilson(w, n)
+    stop = n > 0 and lo > FALSE_STOP_LB
+    return stop, (f"{line} false resign pooled over {gens} generations: {w}/{n} played-out games wrong"
+                  + (f" = {w / n:.4f}" if n else "") + f", Wilson 95 % [{lo:.4f}, {hi:.4f}]; stop if LB > {FALSE_STOP_LB}: "
+                  + ("STOPPED" if stop else "continue"))
+
+
+def n_sealed(run: Path, bank: Path, line: str) -> int:
+    si = start_info(run)
+    return last_sealed(bank, run_of(line, si), first_of(si), last_of(si)) - int(si["base"])
+
+
+def gen_cost(run: Path, bank: Path, line: str, g: int) -> float | None:
+    si = start_info(run)
+    return vgr.gen_cost(bank, run_of(line, si), g, float(si["R"]), float(si["s_per_update"]))
+
+
+def schedule(run: Path, bank: Path) -> tuple[str, list[str]]:
+    """The next phase: 'M g' / 'H g' / 'Q g', 'MSTOP' (M's false-resign stop) or 'DONE'."""
+    si = start_info(run)
+    n, stopped, info = {}, {}, []
+    for ln in LINES:
+        n[ln] = n_sealed(run, bank, ln)
+        stopped[ln], why = resign_stopped(run, bank, ln) if n[ln] else (False, "")
+        info.append(f"{name_of(ln, si)}: {n[ln]} generation(s)" + (f"; {why}" if stopped[ln] else ""))
+    if stopped["M"]:
+        return "MSTOP", info
+    avail = [ln for ln in LINES if n[ln] < n_of(si) and not stopped[ln]]
+    if not avail:
+        return "DONE", info
+    ln = min(avail, key=lambda x: (n[x], LINES.index(x)))
+    return f"{ln} {first_of(si) + n[ln]}", info
+
+
+# ---- the pilot and the rung -----------------------------------------------------------------------------------------
+def line_state(run: Path, bank: Path, line: str) -> str:
+    si = start_info(run)
+    if resign_stopped(run, bank, line)[0]:
+        return "STOPPED (false resign)"
+    return "READ" if n_sealed(run, bank, line) >= n_of(si) else "NOT DONE"
+
+
+def read_lines(run: Path, bank: Path) -> dict[str, bool]:
+    return {ln: line_state(run, bank, ln) == "READ" for ln in LINES}
+
+
+def pilot_nets(run: Path, bank: Path) -> list[str]:
+    si, rl = start_info(run), read_lines(run, bank)
+    return [f"{name_of(ln, si)}{last_of(si)}" for ln in LINES if rl[ln]]
+
+
+def start_rungs(bank: Path) -> dict[int, str]:
+    js = _json(bank / VGR_OUT / "rungs.json")
+    if js is None:
+        raise SystemExit(f"no {VGR_OUT}/rungs.json")
+    return {s: js[str(s)]["rung"] for s in SIMS}
+
+
+def pilot_scores(run: Path, bank: Path, rung: str, s: int) -> float | None:
+    si, sc = start_info(run), []
+    for net in pilot_nets(run, bank):
+        names = [pilot_cell(rung, net, s, c, si) for c in PILOT_CHUNKS]
+        if not all((run / "cells" / nm / "DONE").exists() for nm in names):
+            return None
+        counts, w = ar.read_games([run / "cells" / nm / f"games_{nm}.jsonl" for nm in names])
+        if set(w["pair_x"]) != vi.chunk_pairs(PILOT_CHUNKS):
+            return None
+        sc.append(ar.summarize(counts)["score"])
+    return sum(sc) / len(sc) if sc else None
+
+
+def pilot_walk(run: Path, bank: Path, s: int) -> tuple[str | None, dict[str, float], str | None]:
+    r = start_rungs(bank)[s]
+    played: dict[str, float] = {}
+    while True:
+        sc = pilot_scores(run, bank, r, s)
+        if sc is None:
+            return r, played, None
+        played[r] = sc
+        i = LADDER_ORDER.index(r)
+        nxt = None if sc == 0.5 else (LADDER_ORDER[i + 1] if sc > 0.5 and i + 1 < len(LADDER_ORDER) else
+                                      (LADDER_ORDER[i - 1] if sc < 0.5 and i > 0 else None))
+        if nxt is None or nxt in played:
+            best = min(played, key=lambda x: (round(abs(played[x] - 0.5), 9), -LADDER_ORDER.index(x)))
+            return None, played, best
+        r = nxt
+
+
+def plan_pilot(run: Path, bank: Path) -> list[tuple]:
+    si, out = start_info(run), []
+    for s in SIMS:
+        nxt, _, _ = pilot_walk(run, bank, s)
+        if nxt is not None:
+            out += [(pilot_cell(nxt, net, s, c, si), net, s, nxt, c * PPC, PPC, "pilot") for c in PILOT_CHUNKS for net in pilot_nets(run, bank)]
+    return out
+
+
+def rung_select(run: Path, bank: Path) -> tuple[int, str]:
+    js, parts = {}, []
+    for s in SIMS:
+        nxt, played, best = pilot_walk(run, bank, s)
+        if nxt is not None or best is None:
+            return 2, f"rung: the pilot at {s} sims is incomplete"
+        top = best == LADDER_ORDER[-1] and played[best] > 0.5
+        js[str(s)] = {"rung": best, "start": start_rungs(bank)[s], "pilot_mean": {k: round(v, 9) for k, v in played.items()},
+                      "nets": pilot_nets(run, bank), "bracketed": not top and not (best == LADDER_ORDER[0] and played[best] < 0.5)}
+        parts.append(f"{s} sims: pilot means " + ", ".join(f"{k} {v:.3f}" for k, v in played.items()) + f" -> {best}"
+                     + ("" if js[str(s)]["bracketed"] else " (UNBRACKETED: the ladder's end)"))
+    line = "rung: " + "; ".join(parts)
+    p = run / "rungs.json"
+    if p.is_file():
+        if json.loads(p.read_text()) != js:
+            return 2, f"{line}; DISAGREES with the sealed rungs.json: INVALID"
+        return 0, line + " (agrees with the sealed rungs.json)"
+    p.write_text(json.dumps(js, indent=1, sort_keys=True))
+    return 0, line + " (sealed in rungs.json)"
+
+
+def chosen(run: Path) -> dict[int, str]:
+    p = run / "rungs.json"
+    if not p.is_file():
+        raise SystemExit(f"no {OUT}/rungs.json (the rung is fixed by the pilot before any deciding cell)")
+    return {s: json.loads(p.read_text())[str(s)]["rung"] for s in SIMS}
+
+
+# ---- the deciding cells ---------------------------------------------------------------------------------------------
+def line_net(run: Path, bank: Path, line: str, j: int, pool: str = "late") -> str | None:
+    """The net `line` plays on block j in `pool` (None if the line is not read); line 'BASE' = the start net."""
+    si = start_info(run)
+    if line == "BASE":
+        return si["net"]
+    if not read_lines(run, bank)[line]:
+        return None
+    g = last_of(si) - 3 + j if pool == "late" else int(si["base"]) + EARLY[0] + j
+    return f"{name_of(line, si)}{g}"
+
+
+POOLS = ("late", "early")
+
+
+def plan(run: Path, bank: Path) -> list[tuple]:
+    rg, si, out = chosen(run), start_info(run), []
+    for j in DECIDE:
+        for c in BLOCK[j]:
+            for s in SIMS:
+                for pool in POOLS:
+                    for ln in LINES + ("BASE",):
+                        if ln == "BASE" and pool == "early":
+                            continue
+                        net = line_net(run, bank, ln, j, pool)
+                        if net is None:
+                            continue
+                        name = cell(rg[s], net, s, c, si)
+                        d = done_in(run, bank, net, name)
+                        if d is None or d.parent == run / "cells":
+                            out.append((name, net, s, rg[s], c * PPC, PPC, f"{pool} {ln}" if ln != "BASE" else "main-line start"))
+    return out
+
+
+def reads(run: Path, bank: Path) -> list[tuple]:
+    si, out, seen = start_info(run), [], set()
+
+    def add(d: Path | None, name: str, net: str, s: int, rung: str, c: int) -> None:
+        if d is not None and str(d) not in seen:
+            seen.add(str(d))
+            out.append((str(d), name, net, s, rung, c * PPC, PPC, vi.L3_SHA))
+    for s in SIMS:
+        _, played, _ = pilot_walk(run, bank, s)
+        for rung in list(played) + [r for r in LADDER_ORDER if r not in played]:
+            for net in pilot_nets(run, bank):
+                for c in PILOT_CHUNKS:
+                    name = pilot_cell(rung, net, s, c, si)
+                    if (run / "cells" / name / "DONE").exists():
+                        add(run / "cells" / name, name, net, s, rung, c)
+    if not (run / "rungs.json").is_file():
+        return out
+    rg = chosen(run)
+    for j in DECIDE:
+        for pool in POOLS:
+            for ln in LINES + ("BASE",):
+                net = line_net(run, bank, ln, j, pool)
+                if net is None:
+                    continue
+                for s in SIMS:
+                    for c in BLOCK[j]:
+                        name = cell(rg[s], net, s, c, si)
+                        add(done_in(run, bank, net, name), name, net, s, rg[s], c)
+    return out
+
+
+# ---- the estimator, the words, the rule --------------------------------------------------------------------------
+def contrast(run: Path, bank: Path, new: str, old: str, s: int, rung: str, pool: str = "late",
+             half: range | None = None) -> tuple[dict | None, list, dict]:
+    per, pools = [], {new: {}, old: {}}
+    for j in DECIDE:
+        pairs = vi.chunk_pairs(BLOCK[j]) if half is None else vi.chunk_pairs(BLOCK[j]) & set(half)
+        cs = {}
+        for ln in (new, old):
+            net = line_net(run, bank, ln, j, pool)
+            x = None if net is None else net_cells(run, bank, net, rung, s, BLOCK[j])
+            cs[ln] = None if x is None or not pairs <= set(x["pair_x"]) else vi.restrict(x, pairs)
+            if cs[ln] is not None:
+                pools[ln].update(cs[ln]["pair_x"])
+        per.append(None if cs[new] is None or cs[old] is None else ar.diff(cs[new], cs[old]))
+    return vi.pooled(per), per, {ln: (vi._summ(p) if p else None) for ln, p in pools.items()}
+
+
+def mean_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str], pool: str = "late") -> dict | None:
+    per = []
+    for j in DECIDE:
+        pairs = vi.chunk_pairs(BLOCK[j])
+        terms = []
+        for s in SIMS:
+            for ln, w in ((new, 0.5), (old, -0.5)):
+                net = line_net(run, bank, ln, j, pool)
+                x = None if net is None else net_cells(run, bank, net, rg[s], s, BLOCK[j])
+                if x is None or not pairs <= set(x["pair_x"]):
+                    return None
+                terms.append((w, vi.restrict(x, pairs)))
+        per.append(ar.lincomb(terms))
+    return vi.pooled(per)
+
+
+def read_contrast(run: Path, bank: Path, new: str, old: str, rg: dict[int, str], pool: str = "late") -> tuple[dict[int, dict | None], list[str]]:
+    out, lines = {}, []
+    full = vi.chunk_pairs(ALL_CHUNKS)
+    for s in SIMS:
+        p, per, pools = contrast(run, bank, new, old, s, rg[s], pool)
+        bands = {ln: vi.in_band(pools[ln], full) for ln in (new, old)}
+        ok = p is not None and all(bands.values())
+        out[s] = p if ok else None
+        lines.append(f"  {s} sims vs {rg[s]} ({pool}): " + ", ".join(f"{ln} {vi.score_txt(pools[ln])}" for ln in (new, old))
+                     + ("" if ok else " -> UNREAD (a line out of [0.25, 0.75], pairs missing, or a block saturated)"))
+        if p is not None:
+            lines.append(f"    {new} - {old}: {vi.fmt(p)}; per block " + ", ".join(f"{x:+.1f}" for x in p["per_gen"])
+                         + f"; between-block SD {p['between_sd']:.1f}; " + vi.heterogeneity(per))
+    return out, lines
+
+
+def diff_of(a: dict | None, b: dict | None) -> dict | None:
+    """a - b for two estimates from disjoint cells (independent): SE^2 = SE_a^2 + SE_b^2."""
+    if a is None or b is None:
+        return None
+    d, se = a["diff"] - b["diff"], math.sqrt(a["se"] ** 2 + b["se"] ** 2)
+    return {"diff": d, "lo": d - 1.96 * se, "hi": d + 1.96 * se, "se": se}
+
+
+TAU = vi.TAU_REG                                           # 10 Elo snapshot noise per net per depth (VI's registered value)
+
+
+def with_snapshot(d: dict | None, var: float) -> dict | None:
+    """The estimate with snapshot-noise variance added to its pair-only SE (the STEP vs SLOPE words' intervals)."""
+    if d is None:
+        return None
+    se = math.sqrt(d["se"] ** 2 + var)
+    return {**d, "se_pair": d["se"], "se": se, "lo": d["diff"] - 1.96 * se, "hi": d["diff"] + 1.96 * se}
+
+
+def step_word(arm: str, early_md: dict | None, delta_md: dict | None) -> str:
+    """The registered STEP vs SLOPE words, on the paired mean of depths, with snapshot noise in the intervals (a gap pool
+    of four nets per line carries tau^2 / 2 on the mean of depths at kappa 1; delta, two pools, tau^2; decide() adds it)."""
+    if early_md is None or delta_md is None:
+        return "UNREAD"
+    if delta_md["lo"] > 0:
+        return f"SLOPE ({arm} gains on M)"
+    if delta_md["hi"] < 0:
+        return f"SLOPE ({arm} loses ground to M)"
+    if early_md["lo"] > 0:
+        return f"STEP ({arm} ahead)"
+    if early_md["hi"] < 0:
+        return f"STEP ({arm} behind)"
+    return "NOT SEPARATED"
+
+
+def pick_next(words: dict[str, dict]) -> str | None:
+    """The adopted arm (H or Q) or None (M continues). HELPS over ADOPT; then the larger paired mean of depths; a tie -> M."""
+    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS", "ADOPT")]
+    if not cand:
+        return None
+    if len(cand) == 1:
+        return cand[0]
+    rank = {a: (1 if words[a]["word"] == "HELPS" else 0, round(words[a]["mean_of_depths"]["diff"], 9)) for a in cand}
+    h, q = rank["H"], rank["Q"]
+    return None if h == q else ("H" if h > q else "Q")
+
+
+def decide(run: Path, bank: Path) -> tuple[dict, list[str]]:
+    bad, _ = lines_valid(run, bank)
+    if bad:
+        raise RuleRefused("the rule refuses: a line it reads is not valid through its last sealed generation: " + "; ".join(bad))
+    rg, si = chosen(run), start_info(run)
+    rl = read_lines(run, bank)
+    if not rl["M"]:
+        raise RuleRefused(f"the rule refuses: M is not complete ({line_state(run, bank, 'M')})")
+    b, n = int(si["base"]), n_of(si)
+    js: dict = {"start_net": si["net"], "arch": si["arch"], "n_gens": n, "lr": LR_OF, "rungs": {str(s): rg[s] for s in SIMS},
+                "late": [b + n - 3, b + n], "early": [b + EARLY[0], b + EARLY[1]], "arms": {}, "step_slope": {},
+                "estimator": "mean over the four generations of the per-block paired difference (VI's blocks); SE = sqrt(sum SE^2) / 4; "
+                             "mean of depths per block paired across depths, pooled the same way; delta = late gap - early gap, "
+                             "SE^2 = SE_late^2 + SE_early^2"}
+    ml = si["line"]
+    lines = [f"lines read: late {b + n - 3}-{b + n}, early {b + EARLY[0]}-{b + EARLY[1]}; M = {ml} (lr {LR_OF['M']:g}), "
+             f"H (lr {LR_OF['H']:g}), Q (lr {LR_OF['Q']:g}); main-line start {si['net']}"]
+    for a in ("H", "Q"):
+        if not rl[a]:
+            w = line_state(run, bank, a)
+            w = w if w.startswith("STOPPED") else "UNREAD"
+            js["arms"][a] = {"word": w, "diffs": None, "mean_of_depths": None}
+            js["step_slope"][a] = {"word": "UNREAD"}
+            lines.append(f"{a} - M: not read -> word {w}; step vs slope UNREAD")
+            continue
+        d, ls = read_contrast(run, bank, a, "M", rg, "late")
+        md = mean_contrast(run, bank, a, "M", rg, "late") if all(d[s] is not None for s in SIMS) else None
+        w = vi.arm_word(d, md)
+        js["arms"][a] = {"word": w, "diffs": {str(s): d[s] for s in SIMS}, "mean_of_depths": md}
+        lines += [f"{a} - M, late ({a}{b + n - 3}-{b + n} against {ml}{b + n - 3}-{b + n}, pooled):"] + ls \
+            + [f"  mean of the two depths: {vi.fmt(md)}", f"  arm {a} word: {w}"]
+        e, le = read_contrast(run, bank, a, "M", rg, "early")
+        emd = mean_contrast(run, bank, a, "M", rg, "early") if all(e[s] is not None for s in SIMS) else None
+        dl = {s: diff_of(d[s], e[s]) for s in SIMS}
+        dmd = diff_of(md, emd)
+        emd_t, dmd_t = with_snapshot(emd, TAU ** 2 / 2), with_snapshot(dmd, TAU ** 2)
+        sw = step_word(a, emd_t, dmd_t)
+        js["step_slope"][a] = {"word": sw, "early": {str(s): e[s] for s in SIMS}, "early_mean_of_depths": emd,
+                               "delta": {str(s): dl[s] for s in SIMS}, "delta_mean_of_depths": dmd,
+                               "early_mean_of_depths_with_snapshot": emd_t, "delta_mean_of_depths_with_snapshot": dmd_t}
+        lines += [f"{a} - M, early ({a}{b + EARLY[0]}-{b + EARLY[1]} against {ml}{b + EARLY[0]}-{b + EARLY[1]}):"] + le \
+            + [f"  early, mean of the two depths: {vi.fmt(emd)}"] \
+            + [f"  delta = late gap - early gap @ {s}: {vi.fmt(dl[s])}" for s in SIMS] \
+            + [f"  delta, mean of the two depths: {vi.fmt(dmd)}",
+               f"  with snapshot noise (tau {TAU:g}): early {vi.fmt(emd_t)}; delta {vi.fmt(dmd_t)}", f"  step vs slope ({a}): {sw}"]
+    d, ls = read_contrast(run, bank, "M", "BASE", rg, "late")
+    mw = vi.main_word(d)
+    js["main_line"] = {"word": mw, "diffs": {str(s): d[s] for s in SIMS}}
+    lines += [f"main line {ml}{b + n - 3}-{b + n} - {si['net']} (VI's main-line words):"] + ls + [f"  main-line word: {mw}"]
+    a = pick_next(js["arms"])
+    if a is None:
+        nxt, cons = f"{ml}{b + n}", f"the main line continues from {ml}{b + n} ({si['run']}) at lr {LR_OF['M']:g}; no learning-rate change"
+    else:
+        nxt, cons = f"{a}{b + n}", f"the main line continues from {a}{b + n} ({FORK_RUN[a]}) at lr {LR_OF[a]:g}, the recipe otherwise unchanged"
+    js["main_line_next"], js["adopted_arm"], js["consequence"] = nxt, a, cons
+    lines.append(f"  consequence (registered): {cons}")
+    return js, lines
+
+
+# ---- reported readings --------------------------------------------------------------------------------------------
+def mechanism(run: Path, bank: Path) -> list[str]:
+    si, lines = start_info(run), []
+    for ln in LINES:
+        rd = run_of(ln, si)
+        last = last_sealed(bank, rd, first_of(si), last_of(si))
+        mins = vfe2.gen_minutes(bank, rd)
+        acc: dict[str, list[float]] = {}
+        for g in range(first_of(si), last + 1):
+            st, sm = _stats(bank, rd, g) or {}, (_man(bank, rd, g, "train") or {}).get("summary", {})
+            rs, ho = st.get("resign") or {}, sm.get("heldout_after") or {}
+            vals = {"realised lr": (sm.get("realised_lr_param_groups") or [None])[0], "games": st.get("games"),
+                    "stored rows": st.get("rows"), "mean plies after book": st.get("mean_plies_after_book"),
+                    "resigned share": rs.get("resigned_share"), "updates": sm.get("updates"), "window rows": sm.get("window_rows"),
+                    "held-out policy CE (own set)": ho.get("policy_ce"), "held-out value NLL (own set)": ho.get("value_nll"),
+                    "collect + train minutes": mins.get(g), "registered cost (min)": gen_cost(run, bank, ln, g)}
+            for k, x in vals.items():
+                if isinstance(x, (int, float)):
+                    acc.setdefault(k, []).append(float(x))
+        lines.append(f"  {name_of(ln, si)} {first_of(si)}-{last} (mean [min, max] over generations):")
+        lines += [f"    {k}: {sum(v) / len(v):.4g} [{min(v):.4g}, {max(v):.4g}] (n {len(v)})" for k, v in acc.items()]
+    return lines
+
+
+def report(run: Path, bank: Path) -> list[str]:
+    lines = ["REPORTED ONLY (decides nothing):"]
+    rg, si, rl = chosen(run), start_info(run), read_lines(run, bank)
+    for new, old, pool in [("H", "M", "late"), ("Q", "M", "late"), ("H", "M", "early"), ("Q", "M", "early"), ("M", "BASE", "late")]:
+        if any(x in ("H", "Q") and not rl[x] for x in (new, old)):
+            continue
+        for s in SIMS:
+            for lab, half in vi.HALVES:
+                p, _, _ = contrast(run, bank, new, old, s, rg[s], pool, half)
+                lines.append(f"  {new} - {old} ({pool}) @ {s} vs {rg[s]}, {lab}: {vi.fmt(p)}")
+    for ln in LINES:
+        n = n_sealed(run, bank, ln)
+        cs = [gen_cost(run, bank, ln, g) for g in range(first_of(si), first_of(si) + n)]
+        lines.append(f"  registered cost {name_of(ln, si)}: {n} generations, {sum(x or 0 for x in cs):.1f} min")
+        lines.append("    " + resign_stopped(run, bank, ln)[1] if n else f"    {ln}: no generation")
+    lines += ["  mechanism readings (registered, reported only):"] + mechanism(run, bank)
+    lines.append("  per generation (validity lines):")
+    for ln in LINES:
+        last = last_sealed(bank, run_of(ln, si), first_of(si), last_of(si))
+        if last >= first_of(si):
+            lines += ["    " + x for x in valid(run, bank, ln, last)[1]]
+    return lines
+
+
+GEN_WALL_MIN = {"s256x8": (7.6, 8.2), "s256x12": (9.0, 10.0)}   # a generation's GPU-held minutes with checks: VFE2's M 8.11,
+#   VGR's VH152 7.4 + checks; s256x12 by VGR's stage 0 (rho 0.825, u 0.801: registered 7.9 min against 6.7)
+CELL_FACTOR = {"s256x8": (1.0, 1.0), "s256x12": (1.15, 1.35)}
+
+
+def cost_rows(arch: str) -> list[tuple[str, float, float]]:
+    n, cf = N_GENS[arch], CELL_FACTOR[arch]
+    chunk = sum(CELL_MIN[s] for s in SIMS) / 60
+    g0, g1 = GEN_WALL_MIN[arch]
+    return [(f"M, H, Q: {n} generations each ({g0}-{g1} GPU-held min each)", 3 * n * g0 / 60, 3 * n * g1 / 60),
+            ("pilot (3 nets x 2 chunks x 2 depths, 2-3 rungs per depth)", 3 * 2 * chunk * 2 * cf[0], 3 * 2 * chunk * 3 * cf[1]),
+            ("deciding cells, late pools: M, H, Q x 16 chunks at both depths", 3 * 16 * chunk * cf[0], 3 * 16 * chunk * cf[1]),
+            ("step vs slope, early pools: M, H, Q x 16 chunks at both depths", 3 * 16 * chunk * cf[0], 3 * 16 * chunk * cf[1]),
+            ("the start net on 16 chunks (12 if VGR's rung is chosen: its 4 cells reused)", 12 * chunk * cf[0], 16 * chunk * cf[1]),
+            ("start, two lean copies, re-checks, rule, report (CPU and disk only)", 0.0, 0.0)]
+
+
+def cost_lines() -> list[str]:
+    out = []
+    for arch in ("s256x8", "s256x12"):
+        rows = cost_rows(arch)
+        out += [f"[{arch} start: VGR's G not adopted (VH187)]" if arch == "s256x8" else f"[{arch} start: VGR's G adopted (G<K>)]",
+                "| stage | GPU hours (low) | GPU hours (high) |", "|---|---|---|"]
+        out += [f"| {n} | {lo:.2f} | {hi:.2f} |" for n, lo, hi in rows]
+        out.append(f"| **total, sequential** | {sum(r[1] for r in rows):.1f} | {sum(r[2] for r in rows):.1f} |")
+        early = rows[3]
+        out.append(f"| (without the early pools) | {sum(r[1] for r in rows) - early[1]:.1f} | {sum(r[2] for r in rows) - early[2]:.1f} |")
+    return out
+
+
+def ladder_rows(tb: str) -> list[tuple]:
+    want = set(LADDER_ORDER)
+    return [(r, nd, *[f"{k}={v}" for k, v in ar.base_options(tb) + extra]) for r, nd, extra in ar.LADDER if r in want]
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        raise SystemExit(__doc__)
+    cmd, rest = argv[0], argv[1:]
+    tsv = lambda rs: sys.stdout.write("".join("\t".join(str(v) for v in r) + "\n" for r in rs))  # noqa: E731
+    P = lambda i: Path(rest[i])  # noqa: E731
+    if cmd == "vgr-decision":
+        dec, why = vgr_decision(P(0))
+        print(dec["net"] if dec else f"NONE: {why}")
+        return 0 if dec else 1
+    if cmd == "start":
+        rc, line = start(P(0), P(1))
+        print(line)
+        return rc
+    if cmd == "info":
+        print(start_info(P(1))[rest[0]])
+    elif cmd == "n-gens":
+        print(n_of(start_info(P(0))))
+    elif cmd == "need-gib":
+        print(need_gib(P(0), P(1)))
+    elif cmd == "free-floor":
+        print(FLOOR_GIB)
+    elif cmd == "net":
+        p, s = net_file(P(1), P(2), rest[0])
+        if s is None or not p.is_file() or sha_file(p) != s:
+            print(f"{rest[0]} is not sealed or its file differs from its seal")
+            return 1
+        print(f"{p}\t{s}")
+    elif cmd == "sealed":
+        si = start_info(P(2))
+        return 0 if sealed(P(3), run_of(rest[0], si), int(rest[1])) else 1
+    elif cmd == "valid":
+        ok, out = valid(P(2), P(3), rest[0], int(rest[1]))
+        print("\n".join(out))
+        return 0 if ok else 1
+    elif cmd == "resign-stop":
+        stop, line = resign_stopped(P(1), P(2), rest[0])
+        print(line)
+        return 13 if stop else 0
+    elif cmd == "next":
+        nxt, info = schedule(P(0), P(1))
+        print(nxt + "\t" + "; ".join(info))
+    elif cmd == "plan-pilot":
+        rows = plan_pilot(P(0), P(1))
+        if rows and all((P(0) / "cells" / r[0] / "DONE").exists() for r in rows):
+            print("plan-pilot: every planned pilot cell is already DONE but the walk cannot read them: INVALID", file=sys.stderr)
+            return 12
+        tsv(rows)
+    elif cmd == "rung-select":
+        rc, line = rung_select(P(0), P(1))
+        print(line)
+        return rc
+    elif cmd == "plan":
+        tsv(plan(P(0), P(1)))
+    elif cmd == "reads":
+        tsv(reads(P(0), P(1)))
+    elif cmd == "revalidate":
+        bad, lines = lines_valid(P(0), P(1))
+        print("\n".join(lines + [f"  INVALID {x}" for x in bad]))
+        return 13 if bad else 0
+    elif cmd in ("rule", "rule-dry"):
+        try:
+            js, lines = decide(P(0), P(1))
+        except RuleRefused as e:
+            print(e)
+            return 13
+        if cmd == "rule-dry":
+            print("\n".join(lines) + "\n" + json.dumps(js, default=str, sort_keys=True))
+            return 0
+        (P(0) / "rule.json").write_text(json.dumps(js, indent=1, default=str))
+        ss = "; ".join(f"{a} {js['step_slope'][a]['word']}" for a in ("H", "Q"))
+        print("\n".join(lines + [f"  VLR rule (mechanical): H {js['arms']['H']['word']}; Q {js['arms']['Q']['word']}; main line "
+                                 f"{js['main_line']['word']}; step vs slope: {ss}; next main-line net {js['main_line_next']}"]))
+    elif cmd == "report":
+        print("\n".join(report(P(0), P(1))))
+    elif cmd == "words":
+        b1, u1, b2, u2 = map(float, rest)
+        d = {100: {"lo": b1, "hi": u1, "diff": (b1 + u1) / 2, "se": (u1 - b1) / 3.92},
+             256: {"lo": b2, "hi": u2, "diff": (b2 + u2) / 2, "se": (u2 - b2) / 3.92}}
+        print(vi.arm_word(d, vi.mean_of_depths(d)) + " / " + vi.main_word(d))
+    elif cmd == "step-words":
+        el, eh, dl, dh = map(float, rest)
+        mk = lambda lo, hi: {"lo": lo, "hi": hi, "diff": (lo + hi) / 2, "se": (hi - lo) / 3.92}  # noqa: E731
+        print(step_word("X", mk(el, eh), mk(dl, dh)))
+    elif cmd == "cost":
+        print("\n".join(cost_lines()))
+    elif cmd == "ladder":
+        tsv(ladder_rows(rest[0]))
+    elif cmd == "check":
+        bad = ar.check(rest[0], dict(x.split("=", 1) for x in rest[1:]))
+        print("\n".join(f"INVALID: {b}" for b in bad) or "cell valid")
+        return 1 if bad else 0
+    else:
+        raise SystemExit(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
