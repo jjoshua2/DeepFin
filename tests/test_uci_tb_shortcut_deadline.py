@@ -64,7 +64,7 @@ class _HeldC:
     def probe_root_fen(self, fen: str, *args: Any, **kwargs: Any) -> Any:
         self.entered.append(fen)
         if self.hold.is_set():
-            self.release.wait(10)
+            self.release.wait(60)
         rows = real_tb_ext.probe_root_fen(fen, *args, **kwargs)
         self.returned.append(fen)
         return rows
@@ -119,25 +119,58 @@ def _child_wdl(fen: str, uci: str) -> int:
         return tb.probe_wdl(board)
 
 
+def _fixed_limit(monkeypatch: pytest.MonkeyPatch, worker: SearchWorker, ms: float, *,
+                 clocked_only: bool = False) -> None:
+    """The shortcut waits ``ms`` for its probe, whatever the go's clock.
+
+    A held probe then gives way as a real `timeout` of the gate's bounded
+    wait (`TbProbeGate.run_bounded`), paired with a `go nodes` search that
+    no watchdog answers. A limit derived from a 200-300 ms deadline could
+    be spent before the search thread even reached the shortcut on a
+    starved runner (`no_time`: no probe, nothing given up), and the
+    watchdog then answered before the search. `_tb_shortcut_limit_ms`'s
+    arithmetic is pinned on its own (`test_the_limit_leaves_the_search_its_reserve`);
+    a deadline-derived give-up end to end by
+    `test_an_adopted_answer_ends_the_search_at_the_next_chunk`.
+    ``clocked_only``: no limit for a go without a deadline (a ponder phase),
+    as the real one."""
+    def limit(deadline: Deadline) -> float | None:
+        if clocked_only and deadline.remaining_ms() is None:
+            return None
+        return ms
+
+    monkeypatch.setattr(worker, "_tb_shortcut_limit_ms", limit)
+
+
+def _late_lines_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The late stderr writer waits for its line (30 s) instead of dropping
+    it after 50 ms: on a starved runner its writer thread may not run within
+    50 ms, and the line was then dropped -- the bound is the writer's
+    business (`test_a_late_line_never_holds_the_reservation`), not the
+    content's."""
+    import chess_anti_engine.uci.search as search_module
+
+    monkeypatch.setattr(search_module, "_LATE_WRITE_LIMIT_S", 30.0)
+
+
 def test_a_slow_probe_gives_way_and_the_searched_root_keeps_its_win(capture, held, monkeypatch) -> None:
     """Review E, B-1: the probe is held past its limit, the root is searched,
     and the searched answer keeps the table's WDL class (the leaves see the
     tables and the proven-won stop answers a proven child). The held probe
     keeps the engine's reservation (the fallback's table tier would skip)."""
-    # The reserve is the measured minimal chunk + 8 ms (#1791's price): the
-    # 5090's 12 ms would leave this loaded CPU's first chunk short. The point
-    # here is the give-way; the reserve's arithmetic has its own test.
+    # The point here is the give-way; the limit's arithmetic has its own test
+    # (`_fixed_limit`: a clocked go's limit could be spent before the
+    # shortcut on a starved runner).
     engine, worker = _engine(move_overhead_ms=0)
-    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 142.0)  # a 150 ms reserve
+    _fixed_limit(monkeypatch, worker, 20.0)
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 300")
+        _go_untimed(engine, capture, "go nodes 64")
         lines, f, best = _goes(capture, n0)
         assert f is not None, lines
-        assert f["outcome"] == "timeout", lines
-        assert 100.0 <= float(f["limit_ms"]) <= 300.0, f
+        assert (f["outcome"], f["limit_ms"]) == ("timeout", "20.0"), lines
         assert not [ln for ln in lines if "search stalled" in ln or "bestmove_fallback_used" in ln], lines
         assert _child_wdl(_KRK, best) == -2, (best, lines)  # the opponent is lost after it
         assert held.entered == [_KRK]
@@ -148,26 +181,32 @@ def test_a_slow_probe_gives_way_and_the_searched_root_keeps_its_win(capture, hel
         engine.close()
 
 
-def test_a_probe_given_up_on_reports_its_numbers_late_on_stderr(capture, held, capsys) -> None:
+def test_a_probe_given_up_on_reports_its_numbers_late_on_stderr(capture, held, capsys, monkeypatch) -> None:
     """The timed-out tail is what #1789 measures: the go's own line reads
     `outcome=timeout` with zeros, and once the abandoned helper's probe
     returns it writes `outcome=late_return` with the real C look-ups (KRvK:
     239/239 on the fixture) to stderr, `late=1`, never to stdout."""
-    engine, _ = _engine(move_overhead_ms=0)
+    # An earlier test's released helper may still be writing its own late
+    # line: let it finish, and drop it, before this one's is read.
+    assert _wait_for(lambda: not [t for t in threading.enumerate()
+                                  if t.name in (SHORTCUT_THREAD_NAME, "uci-late-stderr")], 30.0)
+    capsys.readouterr()
+    engine, worker = _engine(move_overhead_ms=0)
+    _fixed_limit(monkeypatch, worker, 20.0)
+    _late_lines_kept(monkeypatch)
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 200")
+        _go_untimed(engine, capture, "go nodes 64")
         lines, f, _best = _goes(capture, n0)
         assert f is not None, lines
         assert f["outcome"] == "timeout", lines
         assert (f["root_probes"], f["dtz_lookups"]) == ("0", "0"), f
         held.release.set()
-        deadline = time.monotonic() + 5.0
-        while engine._tb_probe_pending() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        time.sleep(0.05)  # the line is written just after the probe's event
+        # The helper writes its line (waited for, `_late_lines_kept`) before
+        # it frees the reservation.
+        assert _wait_for(lambda: not engine._tb_probe_pending(), timeout=30.0)
     finally:
         held.release.set()
         engine.close()
@@ -199,23 +238,24 @@ def test_a_late_line_never_holds_the_reservation(capture, held, monkeypatch, std
         os.set_blocking(w, True)
         stream = os.fdopen(w, "w")
         monkeypatch.setattr(sys, "stderr", stream)
-    engine, _ = _engine(move_overhead_ms=0)
+    engine, worker = _engine(move_overhead_ms=0)
+    _fixed_limit(monkeypatch, worker, 20.0)
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 200")
+        _go_untimed(engine, capture, "go nodes 64")
         _lines, f, _best = _goes(capture, n0)
         assert f is not None
         assert f["outcome"] == "timeout"
         held.hold.clear()
         held.release.set()
-        t0 = time.monotonic()
-        while engine._tb_probe_pending() and time.monotonic() - t0 < 2.0:
-            time.sleep(0.01)
-        assert not engine._tb_probe_pending(), "the helper is stuck in its late write"
+        # Stuck, the helper would hold the reservation for good (a blocking
+        # write on the full pipe never returns); the cap only bounds a hang.
+        assert _wait_for(lambda: not engine._tb_probe_pending(), timeout=30.0), \
+            "the helper is stuck in its late write"
         n1 = len(capture.text().splitlines())
-        _go(engine, "go movetime 300")
+        _go_untimed(engine, capture, "go nodes 64")
         _lines, g, _best = _goes(capture, n1)
         assert g is not None, _lines
         # The same root again: the returned probe's answer is reused (P2-2's record).
@@ -242,16 +282,16 @@ def test_the_next_go_behind_a_pending_probe_searches_at_once(capture, held) -> N
         engine._tb_probe_done = threading.Event()  # an abandoned probe, still in C
         engine.dispatch(parse_command(f"position fen {_KQK}"))
         n0 = len(capture.text().splitlines())
-        started = time.monotonic()
-        _go(engine, "go movetime 300")
-        took = time.monotonic() - started
+        # A go with no deadline: had it waited behind the probe (which never
+        # returns), it would never answer -- no clock decides it.
+        _go_untimed(engine, capture, "go nodes 64")
         lines, f, best = _goes(capture, n0)
         assert f is not None, lines
         assert f["outcome"] == "skipped_pending", lines
         assert held.entered == []
         assert not [ln for ln in lines if "not started" in ln or "search stalled" in ln], lines
         assert _child_wdl(_KQK, best) == -2, (best, lines)
-        assert took < 2.0
+        assert not engine._tb_probe_done.is_set()  # answered while the probe was still out
     finally:
         engine.close()
 
@@ -293,13 +333,14 @@ def test_stop_during_an_unlimited_probe_answers_promptly(capture, held) -> None:
         while not held.entered and time.monotonic() < deadline:
             time.sleep(0.002)
         assert held.entered == [_KRK]
-        stopped_at = time.monotonic()
         engine.dispatch(parse_command("stop"))
+        assert capture.wait_bestmoves(1, timeout=30.0)
+        # Answered while the probe is still held in C (it would return only at
+        # the release, after 60 s): `stop`, not the C call, ended the wait.
+        assert held.returned == []
         thread = engine._search_thread
         if thread is not None:
-            thread.join(5)
-        assert capture.wait_bestmoves(1)
-        assert time.monotonic() - stopped_at < 1.0
+            thread.join(30)
         lines, f, _ = _goes(capture, n0)
         assert f is not None, lines
         assert (f["outcome"], f["limit_ms"]) == ("stopped", "none"), lines
@@ -397,14 +438,14 @@ def test_a_shortcut_helper_that_cannot_start_releases_the_reservation(
         monkeypatch.setattr(threading.Thread, "start", failing_start)
         engine.dispatch(parse_command(f"position fen {_KRK}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 300")
+        _go_untimed(engine, capture, "go nodes 64")  # no watchdog, whose fallback tier would probe too
         _, f, _ = _goes(capture, n0)
         assert f is not None
         assert f["outcome"] == "no_thread"
         assert not engine._tb_probe_pending()
         monkeypatch.setattr(threading.Thread, "start", real_start)  # not undo(): capture stays
         n1 = len(capture.text().splitlines())
-        _go(engine, "go movetime 300")
+        _go_untimed(engine, capture, "go nodes 64")
         _, f, _ = _goes(capture, n1)
         assert f is not None
         assert f["outcome"] == "answered"
@@ -425,7 +466,7 @@ def test_the_gate_hands_back_what_the_probe_raised() -> None:
     assert gate.run_bounded(lambda: 7, 1.0) == ("done", 7)
 
 
-# A `sitecustomize` holding every C root probe for 60 s, and marking entry.
+# A `sitecustomize` holding every C root probe for 120 s, and marking entry.
 _HOLD = """\
 import os
 from chess_anti_engine.tb import _tb_ext
@@ -434,7 +475,7 @@ def _held(fen, *a, **k):
     with open(os.environ["TB_HOLD_MARKER"], "a") as fh:
         fh.write("entered\\n")
     import time
-    time.sleep(60)
+    time.sleep(120)
     with open(os.environ["TB_HOLD_MARKER"], "a") as fh:
         fh.write("returned\\n")
     return _real(fen, *a, **k)
@@ -445,7 +486,12 @@ _tb_ext.probe_root_fen = _held
 def test_quit_while_a_helper_sits_in_a_slow_probe_exits_within_the_bound(tmp_path: Path) -> None:
     """Review E, B-4: an abandoned shortcut helper is a daemon in C without
     the GIL; `quit` never frees the tables (that would wait for the probe on
-    the table lock), so the engine process still leaves within #1757's bound."""
+    the table lock), so the engine process still leaves within #1757's bound.
+
+    Ordering, not seconds: the process has exited, cleanly, while the probe
+    is still held (it returns only after 120 s, and would write `returned`).
+    A wall bound on the exit failed on a starved runner, where the engine's
+    start-up alone outran the 60 s `uciok` wait."""
     from chess_anti_engine.uci.subprocess_client import LineReader, send_line
 
     checkpoint = _make_tiny_checkpoint(tmp_path)
@@ -465,26 +511,28 @@ def test_quit_while_a_helper_sits_in_a_slow_probe_exits_within_the_bound(tmp_pat
     reader = LineReader(proc)
     try:
         send_line(proc, "uci")
-        reader.read_until("uciok")
+        reader.read_until("uciok", timeout_s=300.0)
         send_line(proc, f"setoption name SyzygyPath value {FIXTURE}")
         send_line(proc, "setoption name MoveOverheadMs value 0")
         send_line(proc, "isready")
-        reader.read_until("readyok", timeout_s=60.0)
+        reader.read_until("readyok", timeout_s=300.0)
         send_line(proc, f"position fen {_KRK}")
-        send_line(proc, "go movetime 300")
+        # Given up by `stop` once the helper is in the held probe: a clocked
+        # go on a starved runner could reach the shortcut with no time left
+        # and start no helper at all (`no_time`).
+        send_line(proc, "go infinite")
+        assert _wait_for(lambda: marker.exists() and marker.read_text().split() == ["entered"], 300.0)
+        send_line(proc, "stop")
         reader.read_until("bestmove", timeout_s=30.0)
         assert marker.read_text().split() == ["entered"]
-        quit_at = time.monotonic()
         send_line(proc, "quit")
-        rc = proc.wait(timeout=30)
-        took = time.monotonic() - quit_at
+        rc = proc.wait(timeout=100)  # before the held probe could return (120 s)
     finally:
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=10)
     assert rc == 0
-    assert took < 8.75, took
-    assert marker.read_text().split() == ["entered"]
+    assert marker.read_text().split() == ["entered"]  # it never waited for the probe
 
 
 def test_the_helper_probes_its_own_board_copy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -549,6 +597,22 @@ def _inline_answer(fen: str, held: _HeldC, *, include_ponder: bool = False) -> s
         held.returned.clear()
 
 
+def _search_until_the_probe_returns(monkeypatch: pytest.MonkeyPatch, worker: SearchWorker) -> None:
+    """The search's own stop rules say "go on" until the given-up probe has
+    returned: a proven-won root could otherwise end the search first, and
+    whether the probe beat it would be a race. Once it has, the next check
+    between chunks (or the last one) adopts its answer."""
+    real_stop = worker._should_stop_search
+
+    def stop_once_returned(**kwargs: Any) -> Any:
+        record = worker._tb_inflight
+        if record is None or not record.returned.is_set():
+            return None
+        return real_stop(**kwargs)
+
+    monkeypatch.setattr(worker, "_should_stop_search", stop_once_returned)
+
+
 @pytest.mark.parametrize("halfmove", [80, 90, 98])
 def test_a_probe_returning_before_the_bestmove_is_adopted(
     capture, held, monkeypatch: pytest.MonkeyPatch, halfmove: int,
@@ -560,20 +624,23 @@ def test_a_probe_returning_before_the_bestmove_is_adopted(
     fen = _KRK_90.replace(" 90 ", f" {halfmove} ")
     want = _inline_answer(fen, held)
     engine, worker = _engine(move_overhead_ms=0)
-    # A 1 s price: the limit is the floor, half of what is left (~300 ms of 600).
-    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    _fixed_limit(monkeypatch, worker, 20.0)
+    _search_until_the_probe_returns(monkeypatch, worker)
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {fen}"))
         n0 = len(capture.text().splitlines())
-        engine.dispatch(parse_command("go movetime 600"))
-        assert _wait_for(lambda: "outcome=timeout" in capture.text())
+        # No deadline and no node count it can reach: only the adoption ends
+        # this go, so the probe returns between the give-up and the bestmove
+        # by construction, not by a 600 ms race.
+        engine.dispatch(parse_command("go nodes 100000000"))
+        assert _wait_for(lambda: "outcome=timeout" in capture.text(), timeout=30.0)
         assert capture.bestmoves() == []
         held.release.set()
-        assert capture.wait_bestmoves(1)
+        assert capture.wait_bestmoves(1, timeout=30.0)
         thread = engine._search_thread
         if thread is not None:
-            thread.join(5)
+            thread.join(30)
         lines = capture.text().splitlines()[n0:]
     finally:
         held.release.set()
@@ -630,8 +697,8 @@ def test_a_probe_returning_after_the_bestmove_is_not_adopted(capture, held, caps
         n0 = len(capture.text().splitlines())
         record = _give_up_by_stop(engine, worker, capture, held, _KRK)
         held.release.set()
+        # The helper writes `late_return` before it frees the reservation.
         assert _wait_for(lambda: not engine._tb_probe_pending(), timeout=30.0)
-        time.sleep(0.05)
         lines = capture.text().splitlines()[n0:]
     finally:
         held.release.set()
@@ -679,7 +746,7 @@ def test_stop_racing_an_adoption_gives_one_bestmove(capture, held, monkeypatch: 
         engine.close()
 
 
-def test_ponderhit_keeps_the_same_roots_probe(capture, held) -> None:
+def test_ponderhit_keeps_the_same_roots_probe(capture, held, monkeypatch) -> None:
     """Review E's P2-2 on #1795: `ponderhit` gave up the ponder phase's probe
     (`stopped`) and the real phase then skipped behind it. Now the probe's
     answer is played whichever phase is running when it lands: the real
@@ -689,19 +756,34 @@ def test_ponderhit_keeps_the_same_roots_probe(capture, held) -> None:
     (`outcome=adopted`). Either way: never `skipped_pending`, one bestmove,
     the exact tablebase move."""
     want = _inline_answer(_KRK, held, include_ponder=True)
+    import chess_anti_engine.uci.search as search_module
+
+    reuse_wait = threading.Event()
+    real_wait = search_module._TbInflight.wait
+
+    def noting_wait(self: Any, limit_s: float | None, stop: threading.Event) -> bool:
+        reuse_wait.set()
+        return real_wait(self, limit_s, stop)
+
+    monkeypatch.setattr(search_module._TbInflight, "wait", noting_wait)
     engine, _ = _engine(move_overhead_ms=0)
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
         n0 = len(capture.text().splitlines())
-        engine.dispatch(parse_command("go ponder wtime 5000 btime 5000"))
-        assert _wait_for(lambda: len(held.entered) == 1)
+        # A long clock: the real phase's limit (half of what is left) and its
+        # watchdog are minutes away. The probe is released once the real phase
+        # waits for it (a seam on `_TbInflight.wait`, not a 30 ms timer that a
+        # starved runner could fire before `ponderhit` was handled).
+        engine.dispatch(parse_command("go ponder wtime 600000 btime 600000"))
+        assert _wait_for(lambda: len(held.entered) == 1, timeout=30.0)
         engine.dispatch(parse_command("ponderhit"))
-        threading.Timer(0.03, held.release.set).start()
-        assert capture.wait_bestmoves(1)
+        assert reuse_wait.wait(30), capture.text()
+        held.release.set()
+        assert capture.wait_bestmoves(1, timeout=60.0)
         thread = engine._search_thread
         if thread is not None:
-            thread.join(5)
+            thread.join(30)
         lines = capture.text().splitlines()[n0:]
     finally:
         held.release.set()
@@ -721,7 +803,8 @@ def test_a_root_the_tables_cannot_answer_starts_no_helper(capture, held) -> None
     engine, _ = _engine()
     try:
         engine.dispatch(parse_command("position fen 8/8/8/4k3/8/8/4P3/KR6 w - - 0 1"))
-        _go(engine, "go movetime 200")
+        # No watchdog: its fallback's table tier may reserve a probe of its own.
+        _go_untimed(engine, capture, "go nodes 64")
         assert len(capture.bestmoves()) == 1
         assert held.entered == []
         assert engine._tb_gate.done is None
@@ -783,14 +866,17 @@ def test_an_adopted_answer_ends_the_search_at_the_next_chunk(
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
         engine.dispatch(parse_command("go movetime 4000"))
-        assert _wait_for(lambda: "outcome=timeout" in capture.text(), timeout=5.0)
-        released = time.monotonic()
+        assert _wait_for(lambda: "outcome=timeout" in capture.text(), timeout=30.0)
         held.release.set()
-        assert capture.wait_bestmoves(1, timeout=5.0)
-        took = time.monotonic() - released
-        assert "outcome=adopted" in capture.text()
-        assert took < 1.0, took
+        assert capture.wait_bestmoves(1, timeout=30.0)
+        text = capture.text()
+        # Ordering, not milliseconds: the deadline-derived limit (~2 s of 4)
+        # gave way, the answer was adopted between chunks -- the final result
+        # was never built -- and the search, not the 4 s watchdog, answered.
+        assert "outcome=adopted" in text
         assert builds == [], "adopted by the final check, not between chunks"
+        assert "search stalled" not in text, text
+        assert "bestmove_fallback_used" not in text, text
     finally:
         held.release.set()
         engine.close()
@@ -802,14 +888,15 @@ def test_an_answer_landing_after_the_last_chunk_is_adopted_before_the_result(
     """The last check runs just before the search's result goes out: a probe
     that returns while the final result is being built is still adopted."""
     engine, worker = _engine(move_overhead_ms=0)
-    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    _fixed_limit(monkeypatch, worker, 20.0)  # with `go nodes`: no watchdog to answer first
     real_build = worker._build_final_search_result
 
     def build_then_release(*args: Any, **kwargs: Any) -> Any:
         result = real_build(*args, **kwargs)
+        record = worker._tb_inflight
+        assert record is not None
         held.release.set()
-        assert _wait_for(lambda: len(held.returned) == 1)
-        time.sleep(0.02)  # the helper's record is filled just after its C call returns
+        assert record.returned.wait(30)  # its record is filled before this is set
         return result
 
     monkeypatch.setattr(worker, "_build_final_search_result", build_then_release)
@@ -817,11 +904,11 @@ def test_an_answer_landing_after_the_last_chunk_is_adopted_before_the_result(
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
-        _go(engine, "go movetime 400")
+        _go_untimed(engine, capture, "go nodes 64")
         want_line = [ln for ln in capture.text().splitlines() if ln.startswith(_LINE + "outcome=adopted ")]
         assert len(want_line) == 1, capture.text()
         want = want_line[0].split("move=")[1]
-        assert capture.wait_bestmoves(1), capture.text()
+        assert capture.wait_bestmoves(1, timeout=30.0), capture.text()
         assert capture.bestmoves()[-1] == want
     finally:
         held.release.set()
@@ -1000,60 +1087,85 @@ def test_another_roots_returned_answer_is_not_reused(capture, held, monkeypatch)
     assert chess.Move.from_uci(best) in chess.Board(_KQK).legal_moves
 
 
-def test_the_reuse_wait_is_bounded_by_this_gos_limit(capture, held) -> None:
+def test_the_reuse_wait_is_bounded_by_this_gos_limit(capture, held, monkeypatch) -> None:
     """Review E's P2-B (N2): after `ponderhit` the real phase waits for the
     ponder phase's in-flight probe only within ITS OWN limit -- with the probe
-    held throughout, the bestmove still comes on the go's clock."""
-    engine, _ = _engine(move_overhead_ms=0)
-    try:
-        held.hold.set()
-        engine.dispatch(parse_command(f"position fen {_KRK}"))
-        n0 = len(capture.text().splitlines())
-        engine.dispatch(parse_command("go ponder wtime 3000 btime 3000"))
-        assert _wait_for(lambda: len(held.entered) == 1)
-        engine.dispatch(parse_command("ponderhit"))
-        hit = time.monotonic()
-        assert capture.wait_bestmoves(1, timeout=5.0)
-        took = time.monotonic() - hit
-        lines = capture.text().splitlines()[n0:]
-    finally:
-        held.release.set()
-        engine.close()
-    assert took < 1.5, (took, lines)  # unbounded, it waits for the held probe (10 s)
-    outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
-    assert "timeout" in outcomes, lines
-    assert held.entered == [_KRK], held.entered
-
-
-def test_stop_ends_the_reuse_wait(capture, held) -> None:
-    """Review E's P2-B: `stop` during the real phase's wait for the ponder
-    phase's probe ends it at once (`outcome=stopped`)."""
-    engine, _ = _engine(move_overhead_ms=0)
+    held throughout, that wait gives way (`outcome=timeout`) and the search
+    goes on. The real phase's limit is fixed (`_fixed_limit`; the ponder
+    phase keeps none) and its clock is minutes long: unbounded, the wait
+    would end only at the probe's release, so the order of the two events
+    is the whole proof."""
+    engine, worker = _engine(move_overhead_ms=0)
+    _fixed_limit(monkeypatch, worker, 20.0, clocked_only=True)
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
         n0 = len(capture.text().splitlines())
         engine.dispatch(parse_command("go ponder wtime 600000 btime 600000"))
-        assert _wait_for(lambda: len(held.entered) == 1)
+        assert _wait_for(lambda: len(held.entered) == 1, timeout=30.0)
         engine.dispatch(parse_command("ponderhit"))
-        time.sleep(0.3)  # the real phase is inside the reuse wait (limit: seconds)
-        assert not capture.bestmoves()
-        engine.dispatch(parse_command("stop"))
-        stopped = time.monotonic()
-        assert capture.wait_bestmoves(1, timeout=5.0)
-        took = time.monotonic() - stopped
-        # The search thread itself left the wait (not only the engine's
-        # answer): with the probe still held, it is done within a second.
-        thread = engine._search_thread
-        if thread is not None:
-            thread.join(1.0)
-        search_done = thread is None or not thread.is_alive()
+        assert _wait_for(lambda: "outcome=timeout" in capture.text(), timeout=30.0), capture.text()
+        assert held.returned == []  # the wait gave way while the probe was still held
+        engine.dispatch(parse_command("stop"))  # the search may already have answered (a proven win)
+        assert capture.wait_bestmoves(1, timeout=30.0)
         lines = capture.text().splitlines()[n0:]
     finally:
         held.release.set()
         engine.close()
-    assert took < 1.0, (took, lines)
+    outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
+    assert "timeout" in outcomes, lines
+    assert held.entered == [_KRK], held.entered
+
+
+def test_stop_ends_the_reuse_wait(capture, held, monkeypatch) -> None:
+    """Review E's P2-B: `stop` during the real phase's wait for the ponder
+    phase's probe ends it at once (`outcome=stopped`).
+
+    Ordering, not milliseconds: the wait is entered (a seam on
+    `_TbInflight.wait`, not a 0.3 s sleep), `stop` is sent, and the search
+    thread itself answers and ends while the probe is still held -- held, it
+    would return only at its release (60 s); the wait's own limit is an hour.
+    `stop` joins the search for up
+    to 30 s here instead of 1 s: a starved search thread that missed the
+    1 s join was parked and answered from a fallback, which says nothing
+    about whether the wait ended."""
+    import chess_anti_engine.uci.search as search_module
+
+    entered_wait = threading.Event()
+    real_wait = search_module._TbInflight.wait
+
+    def noting_wait(self: Any, limit_s: float | None, stop: threading.Event) -> bool:
+        entered_wait.set()
+        return real_wait(self, limit_s, stop)
+
+    monkeypatch.setattr(search_module._TbInflight, "wait", noting_wait)
+    monkeypatch.setattr(engine_module, "_GO_WAIT_NO_CLOCK_S", 30.0)
+    engine, worker = _engine(move_overhead_ms=0)
+    # An hour-long reuse wait: only `stop` (or the probe's release, 60 s) can
+    # end it within the joins below -- not the real phase's own limit.
+    _fixed_limit(monkeypatch, worker, 3_600_000.0, clocked_only=True)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go ponder wtime 600000 btime 600000"))
+        assert _wait_for(lambda: len(held.entered) == 1, timeout=30.0)
+        engine.dispatch(parse_command("ponderhit"))
+        assert entered_wait.wait(30)  # the real phase is inside the reuse wait (limit: minutes)
+        assert not capture.bestmoves()
+        thread = engine._search_thread
+        assert thread is not None
+        engine.dispatch(parse_command("stop"))
+        assert capture.wait_bestmoves(1, timeout=30.0)
+        thread.join(30)
+        search_done = not thread.is_alive()
+        still_held = held.returned == []
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
     assert search_done, lines
+    assert still_held, held.returned
     assert not [ln for ln in lines if "watchdog" in ln or "bestmove_fallback_used" in ln], lines
     outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
     assert outcomes[-1] == "stopped", lines
@@ -1110,9 +1222,21 @@ def _rook_hanging_policy(board: chess.Board) -> Any:
     return policy
 
 
+def _stopped() -> threading.Event:
+    """A stop that is already set: with `Deadline(None)` the shortcut starts
+    its (held) probe and gives it up as `stopped` at the gate's first poll
+    (`TbProbeGate.run_bounded`), the same give-up as a timeout, with no
+    clock in it. A `Deadline(20)` give-up could reach the shortcut with
+    nothing left on a starved runner (`no_time`): no probe started, and
+    nothing was pending behind which to skip."""
+    stop = threading.Event()
+    stop.set()
+    return stop
+
+
 def _give_up(worker: SearchWorker, fen: str, *, wait: bool = True) -> Any:
-    short = worker._try_tb_shortcut(_as_position(chess.Board(fen)), Deadline(20), None, include_ponder=False,
-                                    stop_event=threading.Event())
+    short = worker._try_tb_shortcut(_as_position(chess.Board(fen)), Deadline(None), None, include_ponder=False,
+                                    stop_event=_stopped())
     assert short is None  # the held probe was given up on
     screen = worker._tb_screen
     assert screen is not None
@@ -1234,6 +1358,20 @@ def test_the_screen_is_dropped_with_the_tables_and_for_another_root(held) -> Non
         engine.close()
 
 
+def _watchdog_waits_for(monkeypatch: pytest.MonkeyPatch, engine: Engine, ready: threading.Event) -> None:
+    """The deadline watchdog answers only once ``ready`` is set (the hung
+    search has seen the screen finish). On a starved runner the 300 ms
+    watchdog could otherwise answer before the screen had refuted anything,
+    and the test would read the tiers without the screen."""
+    real_fire = engine._watchdog_fire
+
+    def fire_when_ready(entry: Any, reason: str = "stalled") -> None:
+        assert ready.wait(30)
+        real_fire(entry, reason)
+
+    monkeypatch.setattr(engine, "_watchdog_fire", fire_when_ready)
+
+
 def test_the_screen_answers_through_the_real_go_with_history(capture, held, monkeypatch) -> None:
     """End to end: `position ... moves`, a go whose probe is held and whose
     search hangs after the root eval; the deadline watchdog's root-policy
@@ -1242,14 +1380,17 @@ def test_the_screen_answers_through_the_real_go_with_history(capture, held, monk
     engine, worker = _engine(move_overhead_ms=0)
     board = chess.Board("8/8/8/8/4k3/8/8/K1R5 b - - 0 1")
     hang = threading.Event()
+    ready = threading.Event()
     real_ensure = worker._ensure_root_eval_cached
+    _watchdog_waits_for(monkeypatch, engine, ready)
 
     def ensure_then_hang(b: Position, tb_probe: Any) -> None:
         real_ensure(b, tb_probe)
         screen = worker._tb_screen
         assert screen is not None
-        screen.done.wait(5)  # deterministic: the screen has finished
-        hang.wait(10)
+        assert screen.done.wait(30)  # deterministic: the screen has finished
+        ready.set()
+        hang.wait(60)
 
     monkeypatch.setattr(worker, "_ensure_root_eval_cached", ensure_then_hang)
     board.push_uci("e4d4")
@@ -1259,7 +1400,7 @@ def test_the_screen_answers_through_the_real_go_with_history(capture, held, monk
         engine.dispatch(parse_command("position fen 8/8/8/8/4k3/8/8/K1R5 b - - 0 1 moves e4d4"))
         n0 = len(capture.text().splitlines())
         engine.dispatch(parse_command("go movetime 300"))
-        assert _wait_for(lambda: len(capture.bestmoves()) == 1, 5)
+        assert _wait_for(lambda: len(capture.bestmoves()) == 1, 30)
         lines = capture.text().splitlines()[n0:]
     finally:
         hang.set()
@@ -1276,23 +1417,24 @@ def test_a_screen_look_up_never_queues_behind_a_root_probe_in_c() -> None:
     """Coordinator (1) on #1795: the screen's look-ups take only the C
     extension's shared table lock. A root probe paused INSIDE C, holding the
     root mutex and the table lock as a cold read does (`_pause_next_root_probe`),
-    does not delay the screen: it finishes while the probe is still in C."""
+    does not delay the screen: it finishes while the probe is still in C.
+
+    Ordering, not milliseconds: the screen is done while the probe is still
+    pending. Queued behind the probe, it could finish only after the 4 s
+    pause, when the probe no longer is."""
     engine, worker = _engine()
     try:
-        real_tb_ext._pause_next_root_probe(1_500_000)
-        started = time.monotonic()
+        real_tb_ext._pause_next_root_probe(4_000_000)
         screen = _give_up(worker, _HANG, wait=False)
-        assert screen.done.wait(1.0)
-        screen_s = time.monotonic() - started
+        assert _wait_for(lambda: screen.done.is_set() or not engine._tb_probe_pending(), 30)
+        assert screen.done.is_set()
         assert engine._tb_probe_pending()  # the root probe is still paused in C
         assert screen.root_status == 1
         assert screen.refuted >= _HANGS
-        assert _wait_for(lambda: not engine._tb_probe_pending(), 5)
-        probe_s = time.monotonic() - started
+        assert _wait_for(lambda: not engine._tb_probe_pending(), 30)
     finally:
         real_tb_ext._pause_next_root_probe(0)
         engine.close()
-    assert screen_s < 1.0 < 1.4 <= probe_s, (screen_s, probe_s)
 
 
 def _blocking_status(monkeypatch: pytest.MonkeyPatch, child_fen: str) -> tuple[threading.Event, threading.Event]:
@@ -1569,8 +1711,8 @@ def test_the_one_call_refuted_set_is_keyed_on_the_root_and_its_history(held) -> 
     engine, worker = _engine()
     try:
         held.hold.set()
-        short = worker._try_tb_shortcut(_as_position(screened), Deadline(20), None, include_ponder=False,
-                                        stop_event=threading.Event())
+        short = worker._try_tb_shortcut(_as_position(screened), Deadline(None), None, include_ponder=False,
+                                        stop_event=_stopped())
         assert short is None  # the held probe was given up on
         screen = worker._tb_screen
         assert screen is not None
@@ -1593,8 +1735,8 @@ def test_behind_another_roots_pending_probe_the_screen_still_runs(held) -> None:
         held.hold.set()
         _give_up(worker, _KQK)
         assert engine._tb_probe_pending()
-        short = worker._try_tb_shortcut(_as_position(chess.Board(_HANG)), Deadline(20), None, include_ponder=False,
-                                        stop_event=threading.Event())
+        short = worker._try_tb_shortcut(_as_position(chess.Board(_HANG)), Deadline(None), None, include_ponder=False,
+                                        stop_event=_stopped())
         assert short is None
         screen = worker._tb_screen
         assert screen is not None
@@ -1617,8 +1759,8 @@ def test_a_table_win_that_hands_back_a_threefold_is_not_kept(held) -> None:
     engine, worker = _engine()
     try:
         held.hold.set()
-        short = worker._try_tb_shortcut(_as_position(board), Deadline(20), None, include_ponder=False,
-                                        stop_event=threading.Event())
+        short = worker._try_tb_shortcut(_as_position(board), Deadline(None), None, include_ponder=False,
+                                        stop_event=_stopped())
         assert short is None
         screen = worker._tb_screen
         assert screen is not None
@@ -1795,15 +1937,18 @@ def test_the_watchdogs_pv_answer_obeys_the_screen(capture, held, monkeypatch, pv
     engine, worker = _engine(move_overhead_ms=0)
     board = chess.Board(_HANG)
     hang = threading.Event()
+    ready = threading.Event()
     real_ensure = worker._ensure_root_eval_cached
+    _watchdog_waits_for(monkeypatch, engine, ready)
 
     def ensure_then_hang(b: Position, tb_probe: Any) -> None:
         real_ensure(b, tb_probe)
         screen = worker._tb_screen
         assert screen is not None
-        screen.done.wait(5)
+        assert screen.done.wait(30)
         engine._pv_snapshot = (b.fen(), pv_move)  # as a published PV line would
-        hang.wait(10)
+        ready.set()
+        hang.wait(60)
 
     monkeypatch.setattr(worker, "_ensure_root_eval_cached", ensure_then_hang)
     monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
@@ -1812,7 +1957,7 @@ def test_the_watchdogs_pv_answer_obeys_the_screen(capture, held, monkeypatch, pv
         engine.dispatch(parse_command(f"position fen {_HANG}"))
         n0 = len(capture.text().splitlines())
         engine.dispatch(parse_command("go movetime 300"))
-        assert _wait_for(lambda: len(capture.bestmoves()) == 1, 5)
+        assert _wait_for(lambda: len(capture.bestmoves()) == 1, 30)
         lines = capture.text().splitlines()[n0:]
     finally:
         hang.set()
