@@ -1,4 +1,9 @@
-# 2026-12-13: RL — run VFE2: arm VFE's fast-move setting (full-search share 0.125, 7,680 games) against the main line at equal registered cost after VL2, generations 116–151 (registered; not launched)
+# 2026-12-13: RL — run VFE2: arm VFE's fast-move setting (full-search share 0.125, 7,680 games) against the main line at equal registered cost after VL2, generations 116–151 (registered; ran 2026-12-13 17:32 → 2026-12-14 08:00; **READ 2026-12-14: F NOT RESOLVED, main line CONTINUED IMPROVEMENT** — F138–141 − VH148–151 −5.4 [−22.1, +11.4] at 100 sims vs e2200, −4.2 [−20.4, +11.9] at 256 vs e2500, mean of depths −4.8 [−16.3, +6.7]; VH148–151 − VH115 +37.1 [+20.3, +53.9] / +38.0 [+21.7, +54.4]; the main line continues from VH151 unchanged, full-search share 0.25)
+
+> **Verdict (2026-12-14)** is the last section of this record. F NOT RESOLVED by the registered rule: neither depth's
+> interval excludes zero, and the mean of depths is −4.8. The main line continues from VH151 unchanged; the full-search
+> share stays 0.25 at 3,840 games. Main line CONTINUED IMPROVEMENT at lr 5e-4 (+1.1 Elo a generation). Whether VL2's lr
+> drop bought a step or a slope is still not separated: there is no 1e-3 control.
 
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator installs the apparatus and queues the
 driver behind run VL2 ([record](2026-12-12-rl-scratch-gumbel-larger-net-vl.md), Amendment 1). The driver refuses to
@@ -543,3 +548,319 @@ These correct statements made above; no apparatus file, threshold or rule change
 ## Record of the session
 
 Registered by the author agent; reviewed by a separate, non-author review agent (comment on the PR). Not launched.
+
+## Verdict (2026-12-14): **F NOT RESOLVED**, main line **CONTINUED IMPROVEMENT**, by the registered rule; the main line continues from **VH151** unchanged
+
+The driver (`run_VFE2.sh`) ran 2026-12-13 17:32:27 → 2026-12-14 08:00:48 EST (14.47 h of wall) in one attempt
+(`run_VFE2  attempt 1 rc=0`). Its last line:
+`VFE2: finished: VFE2 rule (mechanical): F NOT RESOLVED; main line CONTINUED IMPROVEMENT; next main-line net VH151`.
+
+**What VL2's decision set up.** VL2 named VH115, so M is `run_VH` and both lines ran at lr 5e-4 (VH's setting). As
+registered under Confounds, F's result is conditional on that setting.
+
+### Validity, the schedule and K
+
+- **All 62 phases passed validity** (36 M, 26 F). No INVALID, STOPPED, REFUSED or PAUSED line and no exit 12 or 13
+  appears in the log.
+  - M: 3,840 games every generation, full-ply share 0.2466–0.2497, resigned share 0.611–0.649, played-out share of
+    triggered games 0.089–0.109.
+  - F: 7,680 games every generation, full-ply share 0.1234–0.1250 (band [0.110, 0.135]), resigned share 0.505–0.537,
+    played-out share 0.092–0.112.
+  - Realised lr [5e-4, 5e-4] on both lines.
+- **Train settings were identical between F g and M g** for every generation 116–141 (paths excluded). The collect
+  configs differ only in `full_prob`, `games` and `playout_cap_fraction` (the search dataclass's copy of `full_prob`).
+  Both lines ran at the loop pin `4acb64300`, clean.
+- **Equal registered cost.** M's 36 generations cost **241.1** registered minutes (6.59–6.82 each). F's 26 cost **242.5**
+  (9.19–9.47 each; 1.39× M's per generation).
+  - K = 26 (F116–F141): the cumulative cost nearest M's total is 242.49 at 26 against 233.18 at 25. This agrees with
+    `k.json`, and the re-derivation matches every per-generation cost to 10⁻⁹.
+  - The review's expected K of 25–26 held; the registration's first estimate was 27.
+- **Realised compute** (collect active seconds + train wall, summed from the sealed records) was M **212.1 min**
+  against F **222.4 min**: F received about 4.9 % more active compute. The registered +2.3 % confound was measured in
+  wall minutes; on that measure (collect + train wall from the run timelines, the gate-wait generations M125, F124
+  and F135 set to the median overhead) M took 262.1 min and F 260.0 (F −0.8 %), because F's 26 launches pay fewer
+  per-generation fixed costs than M's 36. F got more active compute but not more GPU-held time.
+
+### The two match-gate refusals
+
+Two cells were refused once by the match's own GPU gate, and both retried and completed:
+
+- `pilot_e2050_VH151_s100_c18` at 03:20:11;
+- `e2500_VH149_s256_c2` at 05:05:06.
+
+**The cause.** In both cases the gate could not read the file descriptors of a process with an empty command line
+(permission denied). That is the exiting-process race that #1969 addresses on main; #1969 merged after both refusals.
+
+**No games were affected.** In each `match.log` the refusal is followed by exactly one gate `OK` (line 10), and the
+first game-progress line comes after it (line 41). The script also checked all 108 cells read:
+
+- every pair of every chunk appears exactly once per colour;
+- every summary's W / D / L equals its games;
+- **no two cells hold byte-identical games files** (108 distinct sha256).
+
+**The loop's own GPU gate also refused** 5 times at F124 and F135 and once at M125. Those waits sit inside the launch
+spans (F124's collect + train span is 20.4 min against about 10), not in the compute. The registered cost is
+count-based and unaffected.
+
+### The pilot and the rungs
+
+The pilot read VH151 and F141 on pairs 1,800–1,999:
+
+- **100 sims**, from VL2's e2050: e2050 0.619 (VH151 0.616, F141 0.623) → e2200 0.392 (0.396 / 0.388). Nearest 0.5 is
+  **e2200**.
+- **256 sims**, from VL2's e2500: e2500 0.539 (VH151 0.556, F141 0.521). The mean is above 0.5, but **e2500 is the
+  ladder's top rung**, so the walk ended there unbracketed.
+
+Both agree with `rungs.json`. The driver re-checked 12 cells before the rung choice and 108 before the rule; none was
+replayed.
+
+### F − M: NOT RESOLVED
+
+**Pairing.** Block j = VI's block of generation 76 + j. Chunks (0, 1, 8, 9): F138 vs VH148; (2, 3, 10, 11): F139 vs
+VH149; (4, 5, 12, 13): F140 vs VH150; (6, 7, 14, 15): F141 vs VH151. The main-line start net VH115 plays every block.
+
+**Pooled scores over 1,600 pairs**, all inside [0.25, 0.75]:
+
+- at 100 sims vs e2200: F 0.393, M 0.400, VH115 0.350;
+- at 256 sims vs e2500: F 0.523, M 0.529, VH115 0.474.
+
+| Contrast (last four generations pooled) | 100 sims vs e2200 | 256 sims vs e2500 | Mean of depths (paired) | First clause that holds | Word |
+|---|---|---|---|---|---|
+| **F(138–141) − M(148–151)** | **−5.4 [−22.1, +11.4]** (SE 8.5) | **−4.2 [−20.4, +11.9]** (SE 8.2) | −4.8 [−16.3, +6.7] (SE 5.9) | HELPS no (LB95 −22.1 / −20.4); ADOPT no (mean −4.8 ≤ +5); HARM no (UB95 +11.4 / +11.9); so NOT RESOLVED | **NOT RESOLVED** |
+| **M(148–151) − VH115** (main line) | **+37.1 [+20.3, +53.9]** (SE 8.6) | **+38.0 [+21.7, +54.4]** (SE 8.3) | +37.6 [+26.1, +49.1] | CONTINUED IMPROVEMENT: LB95 > 0 at both depths | **CONTINUED IMPROVEMENT** |
+| F(138–141) − VH115 (reported, not registered) | +31.8 [+15.1, +48.4] | +33.8 [+17.7, +49.9] | +32.8 | | |
+
+**Per block (j0–j3):**
+
+- F − M: +1.8, +20.2, **0.0**, −43.4 at 100 sims (Cochran Q 7.36 on 3 df, p 0.061); −8.3, −10.9, +2.2, **0.0** at
+  256 (Q 0.45, p 0.930).
+- M − VH115: +5.0, +40.7, +37.7, +65.2 at 100 (Q 6.24, p 0.101); +43.5, +30.9, +39.1, +38.7 at 256 (Q 0.30, p 0.960).
+
+**The two exact-zero blocks are real ties, checked game by game:**
+
+- **100 sims, j2 (F140 vs VH150, chunks 4, 5, 12, 13):** F W/D/L 278 / 63 / 459 and M 283 / 53 / 464. Both total
+  309.5 points of 800.
+- **256 sims, j3 (F141 vs VH151, chunks 6, 7, 14, 15):** F 390 / 74 / 336 and M 383 / 88 / 329. Both total 427.0
+  points.
+- Equal totals make the Elo difference exactly 0. The games are not copies:
+  - the two nets' sha256 differ;
+  - the games files differ;
+  - only 367 and 341 of the 800 games, and 110 and 105 of the 400 pair scores, coincide.
+- A score total is a multiple of half a point, so with nets this close an exact tie in one block of eight is not
+  unusual.
+
+**The registered consequence (verbatim):** "NOT RESOLVED, HARM, UNREAD, STOPPED | the main line continues from **M151**
+unchanged; F's setting is not adopted". `rule.json` names VH151. **The full-search share stays 0.25 and a generation
+stays at 3,840 games.**
+
+**What the run does and does not show about F.**
+
+- It does not show F stronger, and it does not show F weaker. Both intervals include zero, and so does the mean of
+  depths [−16.3, +6.7].
+- The pair-sampling intervals exclude an F advantage larger than about +11 at either depth, and larger than +7 on the
+  mean of depths. These are not snapshot-noise intervals.
+- **The 100-sim spread comes from one block.** j3 (F141 vs VH151) reads −43.4. The lowest block against the mean of the
+  other three gives p 0.011, and 0.043 after ×4 for having picked the lowest; Cochran's Q gives p 0.061. Without j3,
+  F − M at 100 sims is +7.3, and without any other block it is −7.1 to −13.9.
+  - In j3, VH151 reads −48.1 Elo against e2200 and F141 −91.5. VH151 is the best of M's four blocks (−73.6 to −80.0).
+    F141 is the worst of F's (−53.4 to −80.0).
+  - At 256 the same block reads 0.0.
+  - Per-block scatter of this size has appeared in every recent run. The word does not depend on it: the rule pools the
+    four blocks.
+- **Opening halves:** F − M reads +11.7 [−12.2, +35.6] on rows 0–799 and −22.1 [−45.6, +1.4] on rows 800–1599 at 100
+  sims; −1.1 and −7.4 at 256. None excludes zero.
+
+**Two equal-cost fast-move tests, both NOT RESOLVED.**
+
+- **Arm VFE** (2026-12-11; VFE60 − VA63, VA recipe without resign, the carried EMA or the exact-once sampler, from
+  VA50, rungs e1750 / e2050) read +36.9 [+20.3, +53.5] at 100 sims and +8.0 [−9.3, +25.4] at 256.
+- **VFE2** (today's recipe from VH115, rungs e2200 / e2500) reads −5.4 [−22.1, +11.4] and −4.2 [−20.4, +11.9].
+- **What they do support.** The 100-sim lead VFE showed did not reproduce in VFE2: the two 100-sim intervals do not
+  overlap. As a post-hoc heterogeneity reading only (not registered; different rungs at both depths), VFE − VFE2 is
+  +42.3 (SE 12.0, z 3.5) at 100 sims and +12.2 (SE 12.1) at 256.
+- **What they do not support.**
+  - Neither test, alone or together, supports adopting the setting.
+  - Nothing here says which reading was wrong, or that the setting harms. The two tests differ in recipe (resign, the
+    carried EMA, exact-once sampling), start net, generation horizon, lr and rungs.
+  - Neither registration provides for pooling them, and they are not pooled into a new estimate here.
+- **The setting remains unadopted.** At 256 sims neither test excludes zero, and the points are +8.0 and −4.2.
+
+### The main line at lr 5e-4, and the step-or-slope question left by VL2
+
+**The registered reading** M148–151 − VH115 is **+37.1 [+20.3, +53.9]** at 100 sims (e2200) and **+38.0 [+21.7, +54.4]**
+at 256 (e2500): CONTINUED IMPROVEMENT. Over 34.5 generations (113.5 → 149.5) that is:
+
+| Pace (Elo per generation) | 100 sims | 256 sims (e2500 both times) |
+|---|---|---|
+| **VH line at 5e-4, VH115 → VH148–151 (this run)** | **+1.08 [+0.59, +1.56]** (e2200) | **+1.10 [+0.63, +1.58]** |
+| VL2: 1e-3 line, VE79 → VE112–115 (confounded at generation 80) | +1.46 (e2050) | +1.55 |
+| VL2: VH line at 5e-4, VE79 → VH112–115 | +2.52 (e2050) | +2.69 |
+| this pace − the 1e-3 pace (independent nets; SE) | −0.38 (0.35) | −0.45 (0.34) |
+| this pace − VH's own pace over 80–113.5 (SE) | −1.45 (0.35) | −1.58 (0.34) |
+
+VL2's VH − M gap was +36.6 / +39.2, about 25 generations of the 1e-3 line's pace.
+
+**Comparability.**
+
+- **256 sims is the cleaner comparison.** Both runs read it on the same rung, e2500.
+- **At 100 sims the rung changed** from e2050 (VL2) to e2200 (now). Elo differences read through a Stockfish limiter
+  rung are not guaranteed to be the same size on another rung: VI could not separate a pace change from a rung effect
+  between e2050 and e2200. So the 100-sim comparison carries an unquantified rung term.
+- **Stage confounds every row.** The paces cover different generation spans (79 → 113.5, then 115 → 149.5). Per-
+  generation gains here have usually shrunk as a line ages, so a lower later pace is expected even at a fixed lr.
+
+**What the data say.**
+
+- **The pace at 5e-4 has slowed.** The VH line gained +1.1 a generation from 115 on, against +2.5–2.7 over 80–113.5.
+  The drop is outside pair-sampling error (about 4 SE at each depth).
+- **Against the 1e-3 line's earlier pace the difference is not resolved:** −0.38 (SE 0.35) and −0.45 (SE 0.34).
+- **VL2's pre-stated check fires neither way.** It said: if this reading is flat (PLATEAU), the drop bought a step; if it
+  continues at about M's 1e-3 pace or better (about +50 / +54 over 34.5 generations), a slope is not ruled out. The
+  reading is CONTINUED IMPROVEMENT, not PLATEAU. Its points (+37.1 / +38.0) sit below the 1e-3 bar, with upper bounds
+  (+53.9 / +54.4) that reach it.
+- **So the data do not separate a one-time step from a sustained faster slope.** The VH line's front-loaded gain
+  (+37–39 over M by generation 112–115, then a pace no faster than the 1e-3 line's earlier one) is consistent with a
+  step, and equally with a slope if a 1e-3 line would have slowed with age as much; **VFE2 has no 1e-3 control line**.
+- **What would answer it:** a 1e-3 line run beside the 5e-4 line over the same generations, from the same start net,
+  read at both depths on the same rungs. For example, an arm that raises the lr back to 1e-3 from VH151 at equal cost.
+  A slope predicts the 5e-4 line stays ahead; a step predicts the two lines converge or the 1e-3 arm pulls ahead.
+- **The owner's position stands.** On 2026-12-07 the owner judged it too early to drop the learning rate permanently.
+  This run neither confirms nor refutes the drop as a lasting change; the main line runs at 5e-4 as an operating
+  choice.
+
+**Elo per GPU-hour (reported only).** M's launches held the GPU 8.11 min a generation (gate waits included). The
+34.5 generations come to 4.66 GPU-h, so +37.1 / +38.0 is **+8.0 / +8.2 Elo per GPU-hour**. VL2's VH line read +19.6 /
++20.9 over 80–113.5 (its endpoint gain ÷ GPU-hours, not a rate; 100 sims on e2050).
+
+### Headroom at 256 sims (flag only)
+
+- **The 256-sim pilot ended at the ladder's top rung, unbracketed.** VH151 scored 0.556 and F141 0.521 on e2500.
+- **At e2500 the pooled deciding scores were 0.529 (M) and 0.523 (F).** The start net VH115 read 0.474, and VH151's own
+  block 0.534 (+23.5 Elo).
+- **The band's upper edge (0.75) is about +191 Elo above the rung.** At about +1.1 Elo a generation the main line stays
+  inside the band for some time, but every later 256-sim reading will sit above 0.5. The Elo SE per pair grows from 1.0×
+  at 0.5 to 1.04× at 0.6 and 1.33× at 0.75, and the pilot can no longer pick a rung near 0.5.
+- **The next ruler needs rungs above e2500 at 256 sims.** This record flags the need and does not design the ruler.
+
+### False resign (pooled per line, Wilson 95 %, stop if LB > 0.025)
+
+- **M (VH116–151):** 109 / 9,581 = 0.0114 [0.0094, 0.0137].
+- **F (F116–141):** 112 / 11,505 = 0.0097 [0.0081, 0.0117].
+
+`stats.json` and `games.jsonl` give identical counts. Both lines are far from the stop.
+
+### Mechanism (the owner's requirement; observations, not causes)
+
+From the sealed manifests, metrics, `stats.json` and `games.jsonl`: M over VH116–151, F over F116–141. "F − M" is the
+mean over the matched generation numbers 116–141 of the per-generation difference, ± its SE across generations. Held-out
+losses are **each line's own held-out rows** (Departures 6): F's come from different games, with half the search plies,
+so a held-out difference mixes the net with the rows.
+
+| Reading (per generation) | M mean [min, max] | F mean [min, max] | F − M (116–141) |
+|---|---|---|---|
+| games | 3,840 | 7,680 | +3,840 |
+| stored rows (all 100-sim policy rows) | 70,132 [68,606, 71,816] | 74,800 [73,555, 76,307] | +4,571 ± 220 (1.07×) |
+| rows per game | 18.26 | 9.74 | −8.55 |
+| realised full-ply share | 0.2480 | 0.1241 | −0.1239 |
+| updates per phase / window rows | 260.7 / 133.2 k | 277.8 / 142.0 k | +16.8 / +8.6 k |
+| mean game plies (`games.jsonl`) | 89.03 | 93.91 | +4.75 ± 0.23 |
+| draw rate | 0.0989 | 0.1002 | +0.0023 ± 0.0011 |
+| resigned share / triggered share | 0.629 / 0.698 | 0.518 / 0.576 | −0.112 / −0.124 |
+| played-out share of triggered | 0.0992 | 0.1001 | +0.0004 |
+| mate share / tablebase-adjudicated share | 0.174 / 0.179 | 0.240 / 0.225 | +0.065 / +0.046 |
+| prior entropy (collect) | 1.303 | 1.286 | −0.020 ± 0.003 |
+| KL(search target ‖ prior) | 1.208 | 1.176 | −0.036 ± 0.003 |
+| prior top-1 = search top-1 | 0.540 | 0.547 | +0.008 ± 0.001 |
+| own held-out policy CE, raw / average | 1.412 / 1.378 | 1.392 / 1.359 | −0.021 / −0.022 (± 0.004) |
+| own held-out value NLL, raw / average | 0.767 / 0.758 | 0.728 / 0.721 | −0.043 / −0.041 (± 0.009) |
+| train policy / WDL loss | 1.314 / 0.753 | 1.293 / 0.719 | −0.024 / −0.033 |
+| probe KL(previous → new), the same 2,048-row probe | 0.0595 | 0.0630 | +0.0038 ± 0.0016 |
+| L2 raw → EMA average / value-head step norm | 18.72 / 0.511 | 18.57 / 0.523 | −0.16 / +0.010 |
+| gradient norm, mean / zclip rate | 1.554 / 0.056 | 1.534 / 0.051 | −0.021 / −0.005 |
+| registered cost / measured compute (min) | 6.70 / 5.89 | 9.33 / 8.55 | +2.62 / +2.62 |
+
+**What differs** (observed):
+
+- **The game distribution.** F's games are longer (+4.75 plies), resign less often (−11 points of resigned share) and
+  end more often in mate or tablebase adjudication. That fits fewer full-search moves reaching −0.9 later, but it is not
+  tested here.
+- **More rows and more updates.** F stores 1.07× M's rows per generation and trains 1.07× the updates. That is close
+  to the registration's "about the same rows" and below the review's 1.1–1.25× estimate.
+- **Own-row losses and the prior.** F's own held-out value NLL is lower by about 0.04 and its policy CE by about 0.02.
+  Its collect prior is slightly sharper and closer to its search. F's rows come from different positions, so none of
+  this is a like-for-like fit comparison.
+
+**What does not differ:**
+
+- the update size per phase (probe KL, raw-to-EMA distance, value-head step and gradient norms are within a few
+  percent);
+- the draw rate and the played-out share;
+- the realised lr.
+
+**None of these proxies predicted strength.** F's lower own-row losses sit beside a NOT RESOLVED Elo reading at both
+depths.
+
+### Cost (actual)
+
+| Stage (EST) | Span | GPU-held h (start → rc / done in `arms.log`) |
+|---|---|---|
+| Start checks + `run_VFE2` lean prepare | 12-13 17:32:27 → 17:33:29 | 0.00 |
+| M 36 generations / F 26 generations (interleaved; launch spans include gate waits) | 17:33:29 → 12-14 03:19:15 | 4.86 / 4.83 |
+| K seal and re-derivation | 03:19:15 → 03:19:25 | 0.00 |
+| Pilot (12 cells) + re-check + rung | 03:20:07 → 03:51:02 | 0.39 |
+| Deciding cells (64) + the start net VH115 (28; VL2's 4 at e2500 reused) + re-check + rule + report | 03:51:45 → 08:00:48 | 2.17 + 0.92 |
+| **Total** | 12-13 17:32:27 → 12-14 08:00:48 | **13.18 GPU-held of 14.47 wall** |
+
+The registered estimate was 12.0–13.0 GPU-h and 13.0–15.0 h of wall. The generation spans (M 4.86, F 4.83) exceed the
+registered 4.02–4.08 and 3.87–4.20 because they include checks and the loop's gate waits. Measured compute was 3.54 h
+(M) and 3.71 h (F).
+
+### Confounds and what is unverifiable
+
+- **One seed, one start net (VH115), one horizon** (F26 against M36 generations, read at F138–141 against M148–151 by
+  design).
+- **Both lines run at lr 5e-4**, so F's reading is conditional on VH's setting (registered).
+- **Equal registered cost is a count model.** Active compute favoured F by about 4.9 %; collect + train wall net of
+  gate waits did not (F −0.8 %). Either way the arm did not read ahead.
+- **The ruler is self-consistent, not external** (Stockfish `UCI_LimitStrength` rungs at 4,096 nodes). At 256 sims it is
+  at its top rung.
+- **The mechanism's held-out losses are own-row and not comparable across lines.** No common-rows evaluation exists in
+  this apparatus (Departures 6), and none was run here: it would need model inference.
+- **Snapshot noise is not in the rule's intervals.** With τ = 10 per net, as registered, both depths' F − M intervals
+  only widen.
+- **Unverifiable from these records:** whether F's gain or loss would appear at a longer horizon, and whether the 100-
+  sim pace comparison across rungs e2050 / e2200 is biased.
+
+### Reproduction
+
+The script ran from a scratch directory on CPU only (2 cores, nice 19, the lint-ci-pin Python 3.13). It reads the bank
+read-only, by absolute path, and was not run from a bank path:
+
+```bash
+python -I rederive_vfe2.py <the run bank> <out dir> > <out dir>/rederive_vfe2.log
+```
+
+**Result: everything reproduces.**
+
+- The script re-checked all 108 cells: the 104 cells of this run and VL2's 4 VH115 cells at e2500.
+- The registered costs and K agree with `k.json`; the pilot walk and rungs with `rungs.json`.
+- F − M, the main-line reading, per block included, both words and the consequence agree with `rule.json` to 10⁻⁶.
+- The halves, the pooled false-resign counts and the hours agree with the driver's lines.
+- Pair bootstrap (4,000, within blocks): F − M [−22.0, +10.9] and [−20.1, +11.8]; M − VH115 [+20.9, +54.1] and
+  [+21.7, +54.8].
+
+Analysis directory `analysis_vfe2_verdict_20261214/` (built outside the bank, installed read-only by the coordinator;
+`SHA256SUMS` sha256 `25e0dc1a2a30a4fa18eb7da1d0fe3e9743a70f1b0c76d02e3801fb66cc70e693`):
+
+| File | sha256 |
+|---|---|
+| `README.txt` | `f3117195176b442b22533bd0638d153de408c02519456411f871c8a7ecf9f766` |
+| `inputs_sha256.txt` (739 files read + 9 weight files hashed in place, bank-relative paths) | `3e9dce6070bb8515eec524249782f3b2e75e5f08a76ea65a09553c6c42ebced9` |
+| `rederive_vfe2.json` | `955eec18fd1c3eaef9019ba90270cd6b8e7fe20791c3a9153771e1f78d7fa8e1` |
+| `rederive_vfe2.log` | `be231cfdd1ce254360dba062fc8c9706c4ae9136799c5a585e003eb98e426f00` |
+| `rederive_vfe2.py` | `60739e0803897f0d2f851b18041b6e479956f2afad3c52f6dbe74c6fa0f4f62c` |
+| `vfe2_arms_log_lines.txt` (the 600 ` VFE2: ` lines of `arms.log`) | `912137572e9a6a66f08bf2392beea557c5614ebc689040681a9fb8495db70fcb` |
+
+The per-game observations stay where the run wrote them: the cells' `games_*.jsonl` under `run_VFE2next/cells/`
+(VL2's VH115 cells under `run_VL2next/cells/`) and each generation's `collect/games.jsonl` in `run_VH` and `run_VFE2`.
+Each is pinned by sha256 in `inputs_sha256.txt`.
