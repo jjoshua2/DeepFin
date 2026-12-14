@@ -576,8 +576,10 @@ registered under Confounds, F's result is conditional on that setting.
     `k.json`, and the re-derivation matches every per-generation cost to 10⁻⁹.
   - The review's expected K of 25–26 held; the registration's first estimate was 27.
 - **Realised compute** (collect active seconds + train wall, summed from the sealed records) was M **212.1 min**
-  against F **222.4 min**. At equal registered cost F received about 4.9 % more measured compute. The registered
-  confound expected about 2.3 % in F's favour, and the realised advantage is larger.
+  against F **222.4 min**: F received about 4.9 % more active compute. The registered +2.3 % confound was measured in
+  wall minutes; on that measure (collect + train wall from the run timelines, the gate-wait generations M125, F124
+  and F135 set to the median overhead) M took 262.1 min and F 260.0 (F −0.8 %), because F's 26 launches pay fewer
+  per-generation fixed costs than M's 36. F got more active compute but not more GPU-held time.
 
 ### The two match-gate refusals
 
@@ -589,8 +591,8 @@ Two cells were refused once by the match's own GPU gate, and both retried and co
 **The cause.** In both cases the gate could not read the file descriptors of a process with an empty command line
 (permission denied). That is the exiting-process race that #1969 addresses on main; #1969 merged after both refusals.
 
-**No games were affected.** In each `match.log` the refusal is followed by exactly one gate `OK` (line 9), and the
-first game-progress line comes after it (line 40). The script also checked all 108 cells read:
+**No games were affected.** In each `match.log` the refusal is followed by exactly one gate `OK` (line 10), and the
+first game-progress line comes after it (line 41). The script also checked all 108 cells read:
 
 - every pair of every chunk appears exactly once per colour;
 - every summary's W / D / L equals its games;
@@ -673,9 +675,9 @@ stays at 3,840 games.**
 - **Arm VFE** (2026-12-11; VFE60 − VA63, VA recipe without resign, the carried EMA or the exact-once sampler, from
   VA50, rungs e1750 / e2050) read +36.9 [+20.3, +53.5] at 100 sims and +8.0 [−9.3, +25.4] at 256.
 - **VFE2** (today's recipe from VH115, rungs e2200 / e2500) reads −5.4 [−22.1, +11.4] and −4.2 [−20.4, +11.9].
-- **What they do support.** The 100-sim lead VFE showed did not reproduce on today's recipe: the two 100-sim intervals
-  do not overlap. As a heterogeneity reading only, VFE − VFE2 is +42.3 (SE 12.0, z 3.5) at 100 sims and +12.2 (SE 12.1)
-  at 256.
+- **What they do support.** The 100-sim lead VFE showed did not reproduce in VFE2: the two 100-sim intervals do not
+  overlap. As a post-hoc heterogeneity reading only (not registered; different rungs at both depths), VFE − VFE2 is
+  +42.3 (SE 12.0, z 3.5) at 100 sims and +12.2 (SE 12.1) at 256.
 - **What they do not support.**
   - Neither test, alone or together, supports adopting the setting.
   - Nothing here says which reading was wrong, or that the setting harms. The two tests differ in recipe (resign, the
@@ -713,12 +715,12 @@ VL2's VH − M gap was +36.6 / +39.2, about 25 generations of the 1e-3 line's pa
   The drop is outside pair-sampling error (about 4 SE at each depth).
 - **Against the 1e-3 line's earlier pace the difference is not resolved:** −0.38 (SE 0.35) and −0.45 (SE 0.34).
 - **VL2's pre-stated check fires neither way.** It said: if this reading is flat (PLATEAU), the drop bought a step; if it
-  continues at about M's 1e-3 pace or better (about +50 / +53 over 34.5 generations), a slope is not ruled out. The
+  continues at about M's 1e-3 pace or better (about +50 / +54 over 34.5 generations), a slope is not ruled out. The
   reading is CONTINUED IMPROVEMENT, not PLATEAU. Its points (+37.1 / +38.0) sit below the 1e-3 bar, with upper bounds
   (+53.9 / +54.4) that reach it.
 - **So the data do not separate a one-time step from a sustained faster slope.** The VH line's front-loaded gain
-  (+37–39 over M by generation 112–115, then a pace no faster than the 1e-3 line's earlier one) fits a step better.
-  Ordinary slowing with age, which a 1e-3 line would also show, is not excluded, and **VFE2 has no 1e-3 control line**.
+  (+37–39 over M by generation 112–115, then a pace no faster than the 1e-3 line's earlier one) is consistent with a
+  step, and equally with a slope if a 1e-3 line would have slowed with age as much; **VFE2 has no 1e-3 control line**.
 - **What would answer it:** a 1e-3 line run beside the 5e-4 line over the same generations, from the same start net,
   read at both depths on the same rungs. For example, an arm that raises the lr back to 1e-3 from VH151 at equal cost.
   A slope predicts the 5e-4 line stays ahead; a step predicts the two lines converge or the 1e-3 arm pulls ahead.
@@ -728,7 +730,7 @@ VL2's VH − M gap was +36.6 / +39.2, about 25 generations of the 1e-3 line's pa
 
 **Elo per GPU-hour (reported only).** M's launches held the GPU 8.11 min a generation (gate waits included). The
 34.5 generations come to 4.66 GPU-h, so +37.1 / +38.0 is **+8.0 / +8.2 Elo per GPU-hour**. VL2's VH line read +19.6 /
-+20.9 over 80–113.5.
++20.9 over 80–113.5 (its endpoint gain ÷ GPU-hours, not a rate; 100 sims on e2050).
 
 ### Headroom at 256 sims (flag only)
 
@@ -818,8 +820,8 @@ registered 4.02–4.08 and 3.87–4.20 because they include checks and the loop'
 - **One seed, one start net (VH115), one horizon** (F26 against M36 generations, read at F138–141 against M148–151 by
   design).
 - **Both lines run at lr 5e-4**, so F's reading is conditional on VH's setting (registered).
-- **Equal registered cost is a count model.** Measured compute favoured F by about 4.9 %. That favours the arm, and the
-  arm still did not read ahead.
+- **Equal registered cost is a count model.** Active compute favoured F by about 4.9 %; collect + train wall net of
+  gate waits did not (F −0.8 %). Either way the arm did not read ahead.
 - **The ruler is self-consistent, not external** (Stockfish `UCI_LimitStrength` rungs at 4,096 nodes). At 256 sims it is
   at its top rung.
 - **The mechanism's held-out losses are own-row and not comparable across lines.** No common-rows evaluation exists in
