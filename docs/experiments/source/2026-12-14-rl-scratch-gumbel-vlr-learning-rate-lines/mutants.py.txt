@@ -146,6 +146,7 @@ FRESH = {
     "mid 0 0 0": (trunc(0, 0, 0), ["next"]), "mid 1 0 0": (trunc(1, 0, 0), ["next"]), "mid 1 1 0": (trunc(1, 1, 0), ["next"]),
     "mid 1 1 1": (trunc(1, 1, 1), ["next"]), "mid 10 9 9": (trunc(10, 9, 9), ["next"]), "mid 36 36 35": (trunc(36, 36, 35), ["next"]),
     "mid 36 35 36": (trunc(36, 35, 36), ["next"]), "mid 35 36 36": (trunc(35, 36, 36), ["next"]),
+    "rule M short": (trunc(35, 36, 36), ["rule-dry"]),
     "need 0 0 0": (trunc(0, 0, 0), ["need-gib"]), "need 10 9 9": (trunc(10, 9, 9), ["need-gib"]),
     "need no forks": (lambda b: (trunc(0, 0, 0)(b), rm(b / "run_VLRH"), rm(b / "run_VLRQ")), ["need-gib"]),
     "need no H": (lambda b: (trunc(0, 0, 0)(b), rm(b / "run_VLRH")), ["need-gib"]),
@@ -178,6 +179,12 @@ PYI = {
     "pick: both HELPS, larger": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("HELPS", 20.0), W("HELPS", 20.5)),
     "pick: both ADOPT, larger H": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("ADOPT", 9.0), W("ADOPT", 8.0)),
     "pick: exact tie": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("HELPS", 20.0), W("HELPS", 20.0)),
+    "lr_word regions": ("mk = lambda lo, hi: {'lo': lo, 'hi': hi, 'diff': (lo + hi) / 2, 'se': (hi - lo) / 3.92}\n"
+                        "for b in ((3, 37, 2, 36), (-0.5, 33, -0.5, 34), (-12, 22, -10, 24), (-20, 14, 3, 37), (-40, -6, -5, 29), (-17, 27, -17, 27)):\n"
+                        "    d = {100: mk(b[0], b[1]), 256: mk(b[2], b[3])}\n"
+                        "    print(b, r.lr_word(d, r.vi.mean_of_depths(d)), r.vi.arm_word(d, r.vi.mean_of_depths(d)))\n"
+                        "print(r.lr_word({100: None, 256: mk(1, 2)}, None))\n"),
+    "pick: tie within 1e-9": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("HELPS", 20.0), W("HELPS", 20.0 + 1e-12)),
     "pick: UNREAD": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("UNREAD", 0.0), W("UNREAD", 0.0)),
     "snapshot var": "print(r.with_snapshot({'diff': 3.0, 'se': 4.0, 'lo': 0, 'hi': 0}, 9.0))\nprint(r.with_snapshot(None, 1.0))\n",
     "diff_of": "print(r.diff_of({'diff': 10.0, 'se': 3.0}, {'diff': 4.0, 'se': 4.0}))\nprint(r.diff_of(None, {'diff': 1, 'se': 1}))\n",
@@ -251,7 +258,8 @@ SBOUNDS = [(-5, 30, -10, 20), (5, 30, -10, 20), (-30, -5, -10, 20), (-5, 30, 0.0
            (-30, -1, -40, -1), (0, 30, -10, 20), (-30, 0, -10, 20), (-5, 30, 0, 20), (-5, 30, -20, 0)]
 PROBES: list[list[str]] = [["words", *map(str, b)] for b in BOUNDS] + [["step-words", *map(str, b)] for b in SBOUNDS]
 PROBES += [["cost"], ["ladder", "/a:/b"], ["free-floor"]]
-for n in ("happy_vh", "happy_g", "g_overshoot", "h_step", "h_slope", "q_harm", "both_help", "q_loses", "top_unbracketed", "h_band", "h_falsestop"):
+for n in ("happy_vh", "happy_g", "g_overshoot", "h_step", "h_slope", "q_harm", "both_help", "q_loses", "top_unbracketed", "h_band", "h_falsestop",
+          "h_small", "q_one_depth", "h_helps_q_one_depth"):
     if (D / n / "run_VLRnext" / "start.json").is_file():
         PROBES += [["rule-dry", *bank(n)], ["next", *bank(n)], ["rung-select", *bank(n)], ["plan", *bank(n)], ["reads", *bank(n)],
                    ["resign-stop", "H", *bank(n)], ["start", *bank(n)], ["need-gib", *bank(n)], ["plan-pilot", *bank(n)]]
@@ -479,11 +487,16 @@ MUTANTS = {
     "rung: bracketed always": ('"bracketed": not top and not (best == LADDER_ORDER[0] and played[best] < 0.5)}', '"bracketed": True}'),
     "rung: sealed not compared": ('        if json.loads(p.read_text()) != js:\n            return 2', '        if False:\n            return 2'),
     # the words and the consequence
-    "pick: ADOPT over HELPS": ('rank = {a: (1 if words[a]["word"] == "HELPS" else 0,', 'rank = {a: (0 if words[a]["word"] == "HELPS" else 1,'),
+    # the decision as changed on 2026-12-14 (HELPS only; no ADOPT path for an lr)
+    "pick: ADOPT adopted": ('    cand = [a for a in ("H", "Q") if words[a]["word"] == "HELPS"]', '    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS", "ADOPT")]'),
+    "pick: NOT RESOLVED adopted": ('    cand = [a for a in ("H", "Q") if words[a]["word"] == "HELPS"]', '    cand = [a for a in ("H", "Q") if words[a]["word"] not in ("HARM", "UNREAD")]'),
+    "pick: any non-HARM read adopted": ('    cand = [a for a in ("H", "Q") if words[a]["word"] == "HELPS"]', '    cand = [a for a in ("H", "Q") if words[a]["word"] != "HARM"]'),
+    "lr_word: ADOPT kept": ('    return "NOT RESOLVED" if w == "ADOPT" else w', '    return w'),
+    "lr_word: ADOPT read as HELPS": ('    return "NOT RESOLVED" if w == "ADOPT" else w', '    return "HELPS" if w == "ADOPT" else w'),
+    "decide: VI's arm word": ('        w = lr_word(d, md)\n        js["arms"][a]', '        w = vi.arm_word(d, md)\n        js["arms"][a]'),
+    "words: VI's arm word": ('        print(lr_word(d, vi.mean_of_depths(d)) + " / " + vi.main_word(d))', '        print(vi.arm_word(d, vi.mean_of_depths(d)) + " / " + vi.main_word(d))'),
     "pick: smaller wins": ('    return None if h == q else ("H" if h > q else "Q")', '    return None if h == q else ("H" if h < q else "Q")'),
     "pick: tie to H": ('    return None if h == q else ("H" if h > q else "Q")', '    return "H" if h >= q else "Q"'),
-    "pick: ADOPT not adopted": ('    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS", "ADOPT")]', '    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS",)]'),
-    "pick: NOT RESOLVED adopted": ('    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS", "ADOPT")]', '    cand = [a for a in ("H", "Q") if words[a]["word"] not in ("HARM", "UNREAD")]'),
     "pick: no rounding": ('round(words[a]["mean_of_depths"]["diff"], 9)', 'words[a]["mean_of_depths"]["diff"]'),
     "decide: next net one early": ('        nxt, cons = f"{ml}{b + n}", f"the main line continues from', '        nxt, cons = f"{ml}{b + n - 1}", f"the main line continues from'),
     "decide: adopted net is M's": ('        nxt, cons = f"{a}{b + n}", f"the main line continues from {a}', '        nxt, cons = f"{ml}{b + n}", f"the main line continues from {a}'),

@@ -1,0 +1,7 @@
+4 probes (the original run twice: identical); original exit codes: 0 0 13 0; original run 68 s of probe time
+  fresh probe rule M short: rc 13 | the rule refuses: M is not complete (NOT DONE)
+  fresh probe pick: tie within 1e-9: rc 0 | None
+CAUGHT   decide: VI's arm word  (first differing probe: rule-dry run_VLRnext h_small)
+CAUGHT   pick: no rounding  (first differing probe: PYI pick: tie within 1e-9)
+CAUGHT   decide: M not required complete  (first differing probe: FRESH rule M short)
+3 / 3 mutants caught (MUTANTS_ONLY="^(decide: VI's arm word|pick: no rounding|decide: M not required complete)$", of 139)

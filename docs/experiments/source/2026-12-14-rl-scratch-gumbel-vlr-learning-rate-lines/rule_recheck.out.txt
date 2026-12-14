@@ -1,0 +1,38 @@
+both_help              sealed (first rule): H HELPS / Q HELPS / next Q223 | VI arm_word: H HELPS; Q HELPS
+                       new rule: H HELPS / Q HELPS / next Q223
+g_overshoot            sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next G55 | VI arm_word: H NOT RESOLVED; Q NOT RESOLVED
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next G55
+h_band                 sealed (first rule): H UNREAD / Q NOT RESOLVED / next VH223 | VI arm_word: H UNREAD; Q NOT RESOLVED
+                       new rule: H UNREAD / Q NOT RESOLVED / next VH223
+h_falsestop            sealed (first rule): H STOPPED (false resign) / Q NOT RESOLVED / next VH223 | VI arm_word: H STOPPED (false resign); Q NOT RESOLVED
+                       new rule: H STOPPED (false resign) / Q NOT RESOLVED / next VH223
+h_helps_q_one_depth    sealed (first rule): H HELPS / Q NOT RESOLVED / next H223 | VI arm_word: H HELPS; Q ADOPT
+                       new rule: H HELPS / Q NOT RESOLVED / next H223
+h_slope                sealed (first rule): H HELPS / Q NOT RESOLVED / next H223 | VI arm_word: H HELPS; Q NOT RESOLVED
+                       new rule: H HELPS / Q NOT RESOLVED / next H223
+h_small                sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next VH223 | VI arm_word: H ADOPT; Q NOT RESOLVED
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next VH223
+h_step                 sealed (first rule): H HELPS / Q NOT RESOLVED / next H223 | VI arm_word: H HELPS; Q NOT RESOLVED
+                       new rule: H HELPS / Q NOT RESOLVED / next H223
+happy_g                sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next G55 | VI arm_word: H NOT RESOLVED; Q NOT RESOLVED
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next G55
+happy_vh               sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next VH223 | VI arm_word: H NOT RESOLVED; Q NOT RESOLVED
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next VH223
+pause                  sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next VH223 | VI arm_word: H NOT RESOLVED; Q NOT RESOLVED
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next VH223
+q_harm                 sealed (first rule): H NOT RESOLVED / Q HARM / next VH223 | VI arm_word: H NOT RESOLVED; Q HARM
+                       new rule: H NOT RESOLVED / Q HARM / next VH223
+q_loses                sealed (first rule): H NOT RESOLVED / Q HARM / next VH223 | VI arm_word: H NOT RESOLVED; Q HARM
+                       new rule: H NOT RESOLVED / Q HARM / next VH223
+q_one_depth            sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next VH223 | VI arm_word: H NOT RESOLVED; Q ADOPT
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next VH223
+resume_early           sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next VH223 | VI arm_word: H NOT RESOLVED; Q NOT RESOLVED
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next VH223
+resume_loop            sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next VH223 | VI arm_word: H NOT RESOLVED; Q NOT RESOLVED
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next VH223
+resume_pilot           sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next VH223 | VI arm_word: H NOT RESOLVED; Q NOT RESOLVED
+                       new rule: H NOT RESOLVED / Q NOT RESOLVED / next VH223
+seal_rungs             sealed (first rule): H NOT RESOLVED / Q NOT RESOLVED / next VH223 | VI arm_word: H NOT RESOLVED; Q NOT RESOLVED
+                       new rule: H UNREAD / Q UNREAD / next VH223
+top_unbracketed        sealed (first rule): H UNREAD / Q UNREAD / next VH223 | VI arm_word: H UNREAD; Q UNREAD
+                       new rule: H UNREAD / Q UNREAD / next VH223

@@ -14,6 +14,7 @@ run() { local n=$1 o=$2 want=$3; shift 3; rm -rf "$V/dry/$n"; $T "$n" "$o" "$@" 
 again() { local n=$1 o=$2 want=$3; shift 3; cp "$V/dry/$n/driver.out" "$V/dry/$n/driver.out.$(date +%s%N)"; $T "$n" "$o" "$@" > /dev/null 2>&1; res "$n" "$want" $?; }
 cnt() { grep -c "$2" "$V/dry/$1/driver.out"; }
 word() { $P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d["arms"]; s=d["step_slope"]; print("start", d["start_net"], d["arch"], "N", d["n_gens"], "| rungs", d["rungs"], "| H", a["H"]["word"], "/", s["H"]["word"], "| Q", a["Q"]["word"], "/", s["Q"]["word"], "| main", d["main_line"]["word"], "| next", d["main_line_next"])' "$V/dry/$1/run_VLRnext/rule.json" 2>/dev/null || echo "no rule.json"; }
+viw() { $P -I $V/stubtools/viw.py "$V/dry/$1/run_VLRnext/rule.json" "$V/ref" 2>&1 | tail -1; }
 fresh() { rm -rf "$V/dry/$1"; mkdir -p "$V/dry"; cp -al "$V/vgrrun/$2" "$V/dry/$1"; rm -f "$V/dry/$1/driver.out"; for f in arms.log; do cp "$V/dry/$1/$f" "$V/dry/$1/$f.p" && mv "$V/dry/$1/$f.p" "$V/dry/$1/$f"; done; }
 pyedit() { $P -I -c "import json,sys,os; p=sys.argv[1]; d=json.load(open(p)); $2; os.unlink(p); json.dump(d, open(p,'w'), indent=1)" "$1"; }
 recells() {   # recells NEW FROM: NEW = FROM's generations (hard links) with no pilot / deciding cell, rungs.json or rule.json
@@ -50,10 +51,13 @@ echo "== the words (the same generations as happy_vh; only the cells differ: the
 for spec in "h_step|XF_STEP={\"H100\": 40, \"H256\": 40}" "h_slope|XF_SLOPE={\"M100\": 1, \"M256\": 1.5, \"H100\": 2.5, \"H256\": 3, \"Q100\": 1, \"Q256\": 1.5}" \
             "q_harm|XF_STEP={\"Q100\": -60, \"Q256\": -60}" "both_help|XF_STEP={\"H100\": 40, \"H256\": 40, \"Q100\": 60, \"Q256\": 60}" \
             "q_loses|XF_SLOPE={\"M100\": 1, \"M256\": 1.5, \"H100\": 1, \"H256\": 1.5, \"Q100\": -1, \"Q256\": -0.5}" \
-            "top_unbracketed|XF_ELO={\"B@100\": 248, \"B@256\": 1400}" "h_band|XF_STEP={\"H100\": 700, \"H256\": 700}"; do
+            "top_unbracketed|XF_ELO={\"B@100\": 248, \"B@256\": 1400}" "h_band|XF_STEP={\"H100\": 700, \"H256\": 700}" \
+            "h_small|XF_STEP={\"H100\": 18, \"H256\": 18}" "q_one_depth|XF_STEP={\"Q100\": 90, \"Q256\": 0}" \
+            "h_helps_q_one_depth|XF_STEP={\"H100\": 40, \"H256\": 40, \"Q100\": 120, \"Q256\": 0}"; do
   n=${spec%%|*}; kv=${spec#*|}
   recells $n happy_vh; $T $n vgr_vh "$kv" > /dev/null 2>&1; res $n 0 $?
   echo "   $n: $(word $n)"
+  echo "   $n: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): $(viw $n)"
 done
 echo "   top_unbracketed pilot: $($P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: (v["rung"], v["bracketed"], list(v["pilot_mean"])) for k, v in d.items()})' $V/dry/top_unbracketed/run_VLRnext/rungs.json)"
 fi

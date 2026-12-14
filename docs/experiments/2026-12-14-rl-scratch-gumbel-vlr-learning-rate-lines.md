@@ -26,7 +26,8 @@ generations from the same state.
 **Control.** M: the main line itself (5e-4), interleaved with H and Q on the same GPU, equal generations.
 **Yardstick (one, deciding).** For each arm X ∈ {H, Q}: X(B+N−3 … B+N) − M(B+N−3 … B+N), VI's paired per-block estimator
 pooled over VI's four 400-pair blocks, at 100 and 256 sims (co-primary) against the Stockfish rung a never-reused pilot
-picks, read by VI's arm words. The exact command (the driver runs it):
+picks. An lr replaces 5e-4 only on HELPS (LB95 > 0 at both depths; Departures 4). The exact command (the driver
+runs it):
 
 ```
 python -I va_vlr_rule.py rule run_VLRnext <bank>
@@ -48,12 +49,13 @@ Each is also in the hand-back.
    simulated false-SLOPE rate at a true Δ of 0 was 0.13–0.21. With VI's registered τ = 10 Elo per net per depth (κ = 1:
    τ²/2 on a gap's variance, τ² on Δ's) it is 0.05 (κ = 1) and 0.02 (κ = 0). The arm words keep VI's pair-only SEs
    unchanged, as the brief asks.
-4. **Two arms make adoption likelier under a null.** VI's ADOPT word (mean of depths > +5, no depth's UB95 < 0) fires
-   at 0.25–0.28 for one arm at a true 0. With two arms against one M and the registered tie-break, **the main line
-   changes its lr in 0.39–0.44 of runs where neither rate differs from 5e-4** (Power). This is the existing rule
-   applied as the brief asks ("adoption only as the existing rule allows"). ADOPT remains an operating choice, never a
-   strength claim. If the coordinator wants fewer null adoptions, the smallest change is to require HELPS for an lr
-   change in this run. Not done here.
+4. **The decision is HELPS only (changed on the coordinator's instruction, 2026-12-14, before review).** The first
+   draft used VI's arm words, including the non-inferiority word ADOPT. That draft changed the main line's lr in
+   0.39–0.44 of null runs. ADOPT exists for changes that are cheaper or simpler than the control (resign, averaging),
+   and a learning rate is neither. Now H or Q replaces 5e-4 **only on HELPS**: LB95 > 0 at both depths. That is the
+   bar VL2's VH line cleared when it was adopted (VL2's registered VH words were VI's arm words; VH read HELPS at both
+   depths). There is no ADOPT path for an lr here: VI's ADOPT region reads NOT RESOLVED, and M stays. Under a null an
+   lr change is now adopted in **0.008–0.028 of runs** (0.004–0.014 per arm). Power is in Power.
 5. **VGR's G may be adopted one generation past K.** VGR's equal-cost walk can train G<K+1> before it decides K
    (`va_vgr_rule.k_rederive` accepts it). When VGR adopts G<K>, a sealed G<K+1> in `run_VGR` is M's first generation
    here. It was trained from G<K> by the same recipe at the same pin and is validated like every M generation. Anything
@@ -188,24 +190,26 @@ UCI_Elo type spin default 1320 min 1320 max 3190` to `uci` (run on a copy, CPU o
 python -I va_vlr_rule.py rule run_VLRnext <bank>
 ```
 
-**H − M and Q − M** (late pools): VI's arm words unchanged (`va_vi_rule.arm_word`), preceded by two states:
+**H − M and Q − M** (late pools): VI's arm words (`va_vi_rule.arm_word`) **with the non-inferiority word ADOPT
+removed** (`va_vlr_rule.lr_word`; Departures 4). They are preceded by two states:
 
 | Word | Condition |
 |---|---|
 | STOPPED (false resign) | the arm's false-resign stop fired |
 | UNREAD | the arm did not complete N generations, a block's cells missing, or a line outside [0.25, 0.75] at the chosen rung |
-| HELPS | LB95 > 0 at both depths |
-| ADOPT | mean-of-depths point > **+5** and neither depth's UB95 < 0 (an operating choice; **no strength claim**) |
+| HELPS | LB95 > 0 at **both** depths (VL2's adoption bar for its VH lr line) |
 | HARM (at this horizon) | UB95 < 0 at either depth |
-| NOT RESOLVED | otherwise |
+| NOT RESOLVED | otherwise, including VI's ADOPT region (mean-of-depths point > +5 with neither UB95 < 0): not an adoption path for an lr |
 
-**Consequence (registered, every outcome):**
+**Consequence (registered, every outcome).** An lr replaces 5e-4 only on HELPS:
 
 | Words | The main line continues from |
 |---|---|
-| neither arm HELPS nor ADOPT | **M(B+N)** at 5e-4, its own run, unchanged |
-| exactly one arm HELPS or ADOPT | that arm's **X(B+N)** at its lr (`run_VLRH` / `run_VLRQ`), the recipe otherwise unchanged |
-| both | **tie-break:** HELPS beats ADOPT; then the larger paired mean-of-depths point estimate; an exact tie → M(B+N) unchanged |
+| neither arm HELPS (HARM, NOT RESOLVED, UNREAD, STOPPED) | **M(B+N)** at 5e-4, its own run, unchanged |
+| exactly one arm HELPS | that arm's **X(B+N)** at its lr (`run_VLRH` / `run_VLRQ`), the recipe otherwise unchanged |
+| both HELPS | the larger paired mean-of-depths point estimate; an exact tie → M(B+N) unchanged |
+
+The STEP / SLOPE words below are descriptive and never move the main line.
 
 **The main line:** M(late) − B with VI's main-line words (CONTINUED IMPROVEMENT / PLATEAU (UB95 < +20 at both depths) /
 NOT RESOLVED). Decides nothing.
@@ -244,26 +248,39 @@ Inputs are VFE2's realised block SEs: 8.5 Elo per four-generation pool contrast 
 mean of depths 5.9). Snapshot noise is τ = 10 per net per depth (VI's registered value), at κ = 1 (fully shared
 across depths) and κ = 0.
 
-**Arm words, one arm** (true late gap equal at both depths):
+**Arm words, one arm** (true late gap equal at both depths). P(adopted) = P(HELPS); VI's ADOPT column is shown only
+to say what the first draft would have adopted:
 
-| true gap | P(HELPS) | P(ADOPT) | P(HARM) | P(NOT RESOLVED) |
+| true gap | P(HELPS) = P(adopted) | P(VI's ADOPT; now NOT RESOLVED) | P(HARM) | P(NOT RESOLVED, VI) |
 |---|---|---|---|---|
 | −30 | 0.000 | 0.000 | 0.97–0.99 | 0.01–0.03 |
 | −15 | 0.000 | 0.01 | 0.62–0.69 | 0.31–0.37 |
-| 0 | 0.005–0.014 | 0.25–0.28 | 0.12–0.13 | 0.59–0.61 |
+| 0 | **0.005–0.014** | 0.25–0.28 | 0.12–0.13 | 0.59–0.61 |
 | +10 | 0.08–0.12 | 0.58–0.66 | 0.02 | 0.25–0.28 |
 | +20 | 0.38–0.45 | 0.50–0.59 | 0.00 | 0.03–0.05 |
-| +30 | 0.79–0.80 | 0.19–0.21 | 0.00 | 0.00 |
+| +25 | **0.60–0.64** | 0.34–0.40 | 0.00 | 0.01 |
+| +30 | 0.79–0.81 | 0.19–0.21 | 0.00 | 0.00 |
+| +37 | **0.94** | 0.06 | 0.00 | 0.00 |
 
-**The consequence with two arms** (shared M cells; tie-break as registered):
+**The consequence with two arms** (shared M cells; HELPS only; both HELPS → the larger mean of depths). The last
+column is the first draft's rule (HELPS or ADOPT):
 
-| true H − M | true Q − M | P(M continues) | P(H adopted) | P(Q adopted) |
-|---|---|---|---|---|
-| 0 | 0 | 0.56–0.61 | 0.20–0.22 | 0.20–0.22 |
-| +20 | 0 | 0.03–0.05 | 0.94–0.97 | 0.01 |
-| +10 | −10 | 0.26–0.29 | 0.70–0.74 | 0.00 |
-| +20 | +10 | 0.02–0.04 | 0.83–0.88 | 0.10–0.13 |
-| −20 | −20 | 0.99–1.00 | 0.00 | 0.00 |
+| true H − M | true Q − M | P(M continues) | P(H adopted) | P(Q adopted) | first draft: P(M continues) |
+|---|---|---|---|---|---|
+| 0 | 0 | **0.97–0.99** | 0.004–0.014 | 0.004–0.014 | 0.56–0.61 |
+| +25 | 0 | 0.36–0.40 | **0.60–0.64** | 0.00 | 0.01 |
+| +37 | 0 | 0.06–0.07 | **0.94** | 0.00 | 0.00 |
+| 0 | +25 | 0.36–0.40 | 0.00 | 0.60–0.64 | 0.01 |
+| 0 | +37 | 0.06–0.07 | 0.00 | 0.94 | 0.00 |
+| +25 | +25 | 0.20–0.22 | 0.39–0.40 | 0.39–0.40 | 0.00 |
+| +37 | +25 | 0.04–0.05 | 0.87–0.89 | 0.07–0.09 | 0.00 |
+| +20 | +10 | 0.53–0.60 | 0.37–0.42 | 0.03–0.05 | 0.02–0.04 |
+| +10 | −10 | 0.88–0.93 | 0.08–0.12 | 0.00 | 0.26–0.29 |
+| −20 | −20 | 1.00 | 0.00 | 0.00 | 0.99–1.00 |
+
+**False adoption under the null:** 0.004–0.014 per arm; 0.008–0.028 for the run (either arm). **Power to adopt a true
+gain at both depths:** +25 Elo 0.60–0.64; +37 Elo 0.94. The price is a real +10 to +20 gain, which now mostly reads
+NOT RESOLVED and keeps 5e-4. That is accepted: a +10 lr effect is not worth moving the main line on.
 
 **STEP vs SLOPE** (mean of depths, snapshot noise in the intervals):
 
@@ -379,9 +396,9 @@ with a `.txt` suffix. Install each without the suffix; the sha256 is the same.
 
 | File | sha256 | What it is |
 |---|---|---|
-| `run_VLR.sh` | `d7fe0ec918646af3df4cf1f5383ff42b052a9519a4e51bfaf773f75a2a74fecb` | the driver: start, the two forks, the interleaved loop, pilot, cells, rule, report; it pins `check_VLR_ready.sh` by sha256 |
-| `check_VLR_ready.sh` | `6be95984019cc5f9a1906b1993995958ca244389a382eb2f16e0c829dff3a353` | readiness: 14 pinned files, two pinned worktrees and their extensions, VGR's `rule.json`, live pids, STOP_ALL, this PR merged |
-| `va_vlr_rule.py` | `9ce5436b2e6ee1a9111b62d8bb10324249435f5bc754659538f9de25040368ec` | the rule: VGR's decision, the start, validity, the schedule, the extended ladder, the pilot, words, step vs slope, consequence, report, cost |
+| `run_VLR.sh` | `e821acffe27461b0914ebfb16cf9a1ba6f828605ff3f76e9af4d39d9847d6a61` | the driver: start, the two forks, the interleaved loop, pilot, cells, rule, report; it pins `check_VLR_ready.sh` by sha256 |
+| `check_VLR_ready.sh` | `05e520194c41b4678b78c6da6f4e38ad769a946ed2343d75c72f95ef20e82f0f` | readiness: 14 pinned files, two pinned worktrees and their extensions, VGR's `rule.json`, live pids, STOP_ALL, this PR merged |
+| `va_vlr_rule.py` | `0fbe3cc21e186ac16440ef2209e75b607d7dd2f50b016f0049ea029138f57a84` | the rule: VGR's decision, the start, validity, the schedule, the extended ladder, the pilot, words, step vs slope, consequence, report, cost |
 | `launch_scratch_VLR.sh` | `34b66da2ca27002c1ce5b8f11274037bb1f12032d93dd9a0bd9b17717877afde` | the launcher: M, H and Q generations |
 | `prepare_run_VLR.sh` | `cdafcea7c595652d6092587fa1929e610ba37badbc4c1049bc9a84b7a3a89666` | the fork copy: `run_VLR<X>.partial`, every sealed output re-hashed, pins, changes, then the rename |
 
@@ -413,7 +430,7 @@ VGR's installed `run_VGR.sh` / `va_vgr_rule.py` on VFE2's VH151 outcome bank, wi
 `vgr_vh` (G NOT RESOLVED → VH187) and `vgr_g` (G HELPS, K 31 → G31).
 
 **Driver scenarios** (`scenarios.sh`: the real `run_VLR.sh` and `va_vlr_rule.py` with every file they import; a stub
-launcher, prepare, match and readiness; cores 30–31): **95 result lines, all PASS** across three outputs.
+launcher, prepare, match and readiness; cores 30–31): **95 result lines, all PASS** across the first three outputs; then 10 / 10 decision scenarios on the changed rule.
 
 - **`scenarios_part1.out`:** 73 PASS and 1 FAIL. I edited `scenarios.sh` while bash was reading it, so the first pass
   stopped at the resume group.
@@ -428,6 +445,17 @@ Both FAILs were harness defects, and only the harness was changed:
 - `resume_early` FAILED because the fault named chunk c4, which no net plays, so the fault never fired. It now uses
   Q197's first played chunk. Re-run in part 3: exit 12, then 0 on the rerun, which replayed only the bad cell and the
   cells not yet played (11).
+
+- **`scenarios_part4.out` (after the decision change to HELPS only):** the decision scenarios re-run on the new rule,
+  10 / 10 PASS. These are the words group plus three new scenarios in VI's ADOPT region. `viw.py` prints VI's own
+  arm_word on the same diffs beside each:
+  - `h_small` (H +13.5 mean, 100-sim LB +1.0, 256-sim LB −6.0): VI would say ADOPT. Here H reads NOT RESOLVED, and M
+    continues (VH223).
+  - `q_one_depth` (Q +35.1 mean, resolved at 100 only): VI ADOPT. Here Q reads NOT RESOLVED and M continues, even though
+    Q's step word reads STEP (ahead).
+  - `h_helps_q_one_depth` (H HELPS at +37.0; Q at a larger +49.1 but one depth only, VI ADOPT): H223 is adopted.
+  - The seven earlier word scenarios read as before: `both_help` → Q223 (the larger mean); `h_step` / `h_slope` → H223.
+  - `rule_recheck.out`: the new rule on every finished bank, against the words the first rule sealed.
 
 - **Outcomes.**
   - `happy_vh`: VH187, s256x8, 36 a line. 248 of VGR's sealed cells were re-checked and reused; VLR played 24 start-net
@@ -566,8 +594,8 @@ bank's rule files at their pinned sha256 and the production python. It also prov
 
 Exit 0 means install.
 
-**Mutants** (`mutants.py` on the final `va_vlr_rule.py`). The tool has 135 single-text mutants, each anchored exactly
-once, and 321 read-only probes:
+**Mutants** (`mutants.py` on the final `va_vlr_rule.py`). The tool has 139 single-text mutants after the decision change, each
+anchored exactly once, and 351 read-only probes:
 
 - the words and step words at their boundaries, cost and ladder;
 - the rule's own commands on every finished dry bank;
@@ -593,7 +621,21 @@ banks that later probes read. The original was run twice with identical outputs.
       missing delta, also covers them.
   - `mutants_targeted2.out`: those four, scoped to the new probes, **4 / 4 CAUGHT**.
   - **No survivor remains in the targeted set.**
-- **The one full pass on the final files** (`mutants.out`): running at the push; its result is added to this record when it ends.
+- **After the decision change to HELPS only** (`mutants_decision.out`, then `mutants_decision2.out`): the 18
+  decision mutants, against the 322 probes then in the tool.
+  - Removed: 3 mutants of the old HELPS-or-ADOPT `pick_next`.
+  - Added: 7, which adopt on ADOPT, on NOT RESOLVED or on anything but HARM; keep ADOPT in `lr_word` or read it as
+    HELPS; and use VI's arm word in `decide` or in the `words` command.
+  - First pass: 15 / 18 CAUGHT.
+  - Survivors and their fixes:
+    - `decide: VI's arm word`: no probe read an ADOPT-region bank. The three new banks are now probed by the rule's
+      commands.
+    - `pick: no rounding`: there was no near-tie probe. One was added: 20.0 against 20.0 + 1e-12 → tie → M.
+    - `decide: M not required complete`: there was no rule probe on an incomplete M. A FRESH probe was added: M one
+      generation short → the rule refuses.
+  - The three survivors, scoped to their new probes: **3 / 3 CAUGHT**. No decision mutant survives.
+- **The one full pass on the final files** (`mutants.out`): running at the push; its result is added to this record
+  when it ends.
 
 **Power** (`power_sim.py`, `power_sim.out`) and **cost** (`va_vlr_rule.py cost`, `cost.out`): the tables above.
 
@@ -613,13 +655,15 @@ banks that later probes read. The original was run twice with identical outputs.
 - **H's and Q's first window digests rows made at 5e-4.** Their B+1 window is [B, B+1]: B's rows are M's, and B+1's
   collect is played by B's average, the same net M's B+1 collect plays (same settings and seed; they diverge only by
   GPU non-determinism). The lines' data differ from B+2 on.
-- **Weight decay and the value head's lr move with the lr** (Departures 7).
+- **Weight decay and the value head's lr move with the lr** (Departures 7). NAdamW's decoupled weight decay scales
+  with lr (lr × 1e-4 per step), so each line also has a different effective decay, as VL2's VH line did. The
+  value-head ratio stays 0.25 of each line's lr.
 - **Horizon:** the words compare the lines after N generations, not at convergence; a higher lr that wins early and
   plateaus, or a lower one that wins late, is read at N only. The step-vs-slope reading is the registered guard, and it
   is weak (Power).
 - **Snapshot noise** (τ ≈ 10) is in the truth, not in the arm words' intervals (as VI).
 - **One data-affecting change per arm.** Interleaving on one GPU shares wall-clock conditions across lines.
-- **Null adoptions** (Departures 4).
+- **Null adoptions:** 0.008–0.028 per run under HELPS-only (Departures 4; the first draft's 0.39–0.44 is withdrawn).
 
 ## Record of the session
 

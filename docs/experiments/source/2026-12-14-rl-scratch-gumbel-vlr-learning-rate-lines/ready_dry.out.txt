@@ -1,11 +1,11 @@
 everything in place: READY (want READY) PASS | 
 live run_VLRH / run_VLRQ launcher.pid and arms_VLR.pid (this run's own): READY (want READY) PASS | 
-a live run_VH/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VH/launcher.pid: pid 567627 is running (sleep 300 ) 
-a live run_VGR/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VGR/launcher.pid: pid 567627 is running (sleep 300 ) 
-a live arms_VGR.pid (VGR still running): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/arms_VGR.pid: pid 567627 is running (sleep 300 ) 
+a live run_VH/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VH/launcher.pid: pid 842831 is running (sleep 300 ) 
+a live run_VGR/launcher.pid (the main line's run is not exempt): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/run_VGR/launcher.pid: pid 842831 is running (sleep 300 ) 
+a live arms_VGR.pid (VGR still running): NOT READY (want NOT READY) PASS | dy: NOT READY: readybank/arms_VGR.pid: pid 842831 is running (sleep 300 ) 
 a stale arms_VGR.pid (no process): READY (want READY) PASS | 
-a live process running a bank script: NOT READY (want NOT READY) PASS | dy: NOT READY: pid 568334 runs a bank script: bash readybank/other.sh  
-an edited va_vlr_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vlr_rule.py differs from the registered file (9ce5436b2e6e) 
+a live process running a bank script: NOT READY (want NOT READY) PASS | dy: NOT READY: pid 843617 runs a bank script: bash readybank/other.sh  
+an edited va_vlr_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vlr_rule.py differs from the registered file (0fbe3cc21e18) 
 an edited va_vgr_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vgr_rule.py differs from the registered file (555f906f090b) 
 an edited va_vfe2_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vfe2_rule.py differs from the registered file (4f4b18146d2e) 
 an edited va_vl2_rule.py: NOT READY (want NOT READY) PASS | dy: NOT READY: va_vl2_rule.py differs from the registered file (4f8109186d78) 

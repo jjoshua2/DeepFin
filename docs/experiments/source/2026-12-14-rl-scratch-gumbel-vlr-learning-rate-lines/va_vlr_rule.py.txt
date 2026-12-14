@@ -22,9 +22,11 @@ va_next_rule.py / deq_rule.py / ladder2_rule.py / anchor_rule.py; all sha-pinned
           where the rung is VGR's). One rung per depth for everything, from a never-reused pilot (the three lines' last
           nets on chunks 18-19) starting at VGR's chosen rung, on the ladder extended upward by e2650 / e2800 / e2950 /
           e3100 (UCI_Elo; the pinned Stockfish accepts 1320-3190; the existing rungs unchanged).
-  WORDS   H - M and Q - M (late pools): VI's arm words (HELPS / ADOPT / HARM / NOT RESOLVED; UNREAD; STOPPED).
-          Consequence: no arm HELPS or ADOPT -> the main line continues from M<B+N> at 5e-4. One -> from that line's last
-          net at its lr. Both -> HELPS over ADOPT, then the larger paired mean-of-depths estimate; an exact tie -> M.
+  WORDS   H - M and Q - M (late pools): HELPS (LB95 > 0 at BOTH depths: VL2's bar, the one VL2's VH arm was adopted
+          on) / HARM (UB95 < 0 at either depth) / NOT RESOLVED; UNREAD; STOPPED. No non-inferiority word: VI's ADOPT
+          (for cheaper or simpler changes) is not a path here and reads NOT RESOLVED.
+          Consequence: an lr replaces 5e-4 ONLY on HELPS. No arm HELPS -> the main line continues from M<B+N> at 5e-4.
+          One -> from that line's last net at its lr. Both -> the larger paired mean-of-depths estimate; an exact tie -> M.
           M(late) - B: VI's main-line words (decides nothing). STEP vs SLOPE (registered, decides nothing), per arm X:
           gap_early = X(early) - M(early), gap_late = X(late) - M(late), delta = gap_late - gap_early (independent cells:
           SE^2 = SE_late^2 + SE_early^2), each per depth and as the paired mean of depths:
@@ -742,15 +744,21 @@ def step_word(arm: str, early_md: dict | None, delta_md: dict | None) -> str:
     return "NOT SEPARATED"
 
 
+def lr_word(d: dict[int, dict | None], md: dict | None) -> str:
+    """An lr arm's word: VI's arm_word with its non-inferiority word ADOPT removed (ADOPT is for cheaper or simpler
+    changes; an lr is neither). VI's ADOPT requires no depth's UB95 < 0, so it can only become NOT RESOLVED."""
+    w = vi.arm_word(d, md)
+    return "NOT RESOLVED" if w == "ADOPT" else w
+
+
 def pick_next(words: dict[str, dict]) -> str | None:
-    """The adopted arm (H or Q) or None (M continues). HELPS over ADOPT; then the larger paired mean of depths; a tie -> M."""
-    cand = [a for a in ("H", "Q") if words[a]["word"] in ("HELPS", "ADOPT")]
+    """The adopted arm (H or Q) or None (M continues): HELPS only; both -> the larger paired mean of depths; a tie -> M."""
+    cand = [a for a in ("H", "Q") if words[a]["word"] == "HELPS"]
     if not cand:
         return None
     if len(cand) == 1:
         return cand[0]
-    rank = {a: (1 if words[a]["word"] == "HELPS" else 0, round(words[a]["mean_of_depths"]["diff"], 9)) for a in cand}
-    h, q = rank["H"], rank["Q"]
+    h, q = (round(words[a]["mean_of_depths"]["diff"], 9) for a in ("H", "Q"))
     return None if h == q else ("H" if h > q else "Q")
 
 
@@ -781,7 +789,7 @@ def decide(run: Path, bank: Path) -> tuple[dict, list[str]]:
             continue
         d, ls = read_contrast(run, bank, a, "M", rg, "late")
         md = mean_contrast(run, bank, a, "M", rg, "late") if all(d[s] is not None for s in SIMS) else None
-        w = vi.arm_word(d, md)
+        w = lr_word(d, md)
         js["arms"][a] = {"word": w, "diffs": {str(s): d[s] for s in SIMS}, "mean_of_depths": md}
         lines += [f"{a} - M, late ({a}{b + n - 3}-{b + n} against {ml}{b + n - 3}-{b + n}, pooled):"] + ls \
             + [f"  mean of the two depths: {vi.fmt(md)}", f"  arm {a} word: {w}"]
@@ -975,7 +983,7 @@ def main(argv: list[str]) -> int:
         b1, u1, b2, u2 = map(float, rest)
         d = {100: {"lo": b1, "hi": u1, "diff": (b1 + u1) / 2, "se": (u1 - b1) / 3.92},
              256: {"lo": b2, "hi": u2, "diff": (b2 + u2) / 2, "se": (u2 - b2) / 3.92}}
-        print(vi.arm_word(d, vi.mean_of_depths(d)) + " / " + vi.main_word(d))
+        print(lr_word(d, vi.mean_of_depths(d)) + " / " + vi.main_word(d))
     elif cmd == "step-words":
         el, eh, dl, dh = map(float, rest)
         mk = lambda lo, hi: {"lo": lo, "hi": hi, "diff": (lo + hi) / 2, "se": (hi - lo) / 3.92}  # noqa: E731

@@ -69,9 +69,9 @@ def arm(true, kappa):
 
 
 print()
-print("| true late gap (both depths) | kappa | P(HELPS) | P(ADOPT) | P(HARM) | P(NOT RESOLVED) |")
+print("| true late gap (both depths) | kappa | P(HELPS) = P(adopted, one arm alone) | P(VI's ADOPT: not an adoption path in VLR) | P(HARM) | P(NOT RESOLVED) |")
 print("|---|---|---|---|---|---|")
-for true in (-30, -15, 0, 10, 20, 30, 40):
+for true in (-30, -15, 0, 10, 20, 25, 30, 37, 40):
     for kappa in (1.0, 0.0):
         c = {"HELPS": 0, "ADOPT": 0, "HARM": 0, "NOT RESOLVED": 0}
         for _ in range(DRAWS):
@@ -79,7 +79,9 @@ for true in (-30, -15, 0, 10, 20, 30, 40):
         print(f"| {true:+d} | {kappa:g} | {c['HELPS'] / DRAWS:.3f} | {c['ADOPT'] / DRAWS:.3f} | {c['HARM'] / DRAWS:.3f} | {c['NOT RESOLVED'] / DRAWS:.3f} |")
 
 
-# ---- two arms against one M (shared M cells: the contrasts are correlated), VLR's tie-break -------------------------
+# ---- two arms against one M (shared M cells: the contrasts are correlated). The registered decision (coordinator's
+# change, 2026-12-14): an arm is adopted ONLY on HELPS (LB95 > 0 at both depths, VL2's VH adoption bar); both HELPS ->
+# the larger mean of depths; exact tie -> M. Printed beside it: the first draft's rule (HELPS or VI's ADOPT), for comparison.
 def words2(th, tq, kappa):
     snap_sd = TAU / 2   # per line pool of four nets
     z = {k: rng.gauss(0, 1) for k in "MHQ"}
@@ -94,18 +96,22 @@ def words2(th, tq, kappa):
         md = sum(d) / 2
         w = "HELPS" if all(x > 0 for x in lo) else ("ADOPT" if md > 5 and not any(x < 0 for x in hi) else ("HARM" if any(x < 0 for x in hi) else "NR"))
         out[a] = (w, md)
-    cand = [a for a in "HQ" if out[a][0] in ("HELPS", "ADOPT")]
-    if not cand:
-        return None
-    return max(cand, key=lambda a: (out[a][0] == "HELPS", out[a][1]))
+    new = [a for a in "HQ" if out[a][0] == "HELPS"]
+    new_pick = None if not new else max(new, key=lambda a: out[a][1])
+    old = [a for a in "HQ" if out[a][0] in ("HELPS", "ADOPT")]
+    old_pick = None if not old else max(old, key=lambda a: (out[a][0] == "HELPS", out[a][1]))
+    return new_pick, old_pick
 
 
 print()
-print("| true H - M | true Q - M | kappa | P(M continues) | P(H adopted) | P(Q adopted) |")
-print("|---|---|---|---|---|---|")
-for th, tq in ((0, 0), (20, 0), (0, 20), (10, -10), (20, 10), (-20, -20)):
+print("| true H - M | true Q - M | kappa | P(M continues) | P(H adopted) | P(Q adopted) | first draft (HELPS or ADOPT): P(M continues) |")
+print("|---|---|---|---|---|---|---|")
+for th, tq in ((0, 0), (25, 0), (37, 0), (0, 25), (0, 37), (25, 25), (37, 25), (20, 10), (10, -10), (-20, -20)):
     for kappa in (1.0, 0.0):
         c = {None: 0, "H": 0, "Q": 0}
+        old_m = 0
         for _ in range(DRAWS):
-            c[words2(th, tq, kappa)] += 1
-        print(f"| {th:+d} | {tq:+d} | {kappa:g} | {c[None] / DRAWS:.3f} | {c['H'] / DRAWS:.3f} | {c['Q'] / DRAWS:.3f} |")
+            n_, o_ = words2(th, tq, kappa)
+            c[n_] += 1
+            old_m += o_ is None
+        print(f"| {th:+d} | {tq:+d} | {kappa:g} | {c[None] / DRAWS:.3f} | {c['H'] / DRAWS:.3f} | {c['Q'] / DRAWS:.3f} | {old_m / DRAWS:.3f} |")
