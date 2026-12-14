@@ -879,9 +879,9 @@ each with a new FRESH probe. In the pass on the round-3 rule, each of the four w
 | N9: the continuation clause skipped for line M | `validm m160 not continued` (`valid M 160`) |
 | N12: a resume with VFE2's `rule.json` missing takes the old sha | `resume no vfe2 rule` (`start`) |
 
-That pass ran on scenario banks broken by a harness defect (the fake match's template was gone), so its other counts
-are not a reading. The full pass on the rebuilt banks was still running at push time; `mutants.out` is round 2's
-final pass until a follow-up commit replaces it.
+The full pass on the rebuilt round-3 banks (`mutants.out`): **151 / 151 caught by 358 probes**, the unmutated rule
+run twice first (identical). The idle-floor mutants (1,000 and 5,000 in place of 4,608) are caught. An earlier pass
+on banks broken by a harness defect (the fake match's template was gone) is not a reading.
 
 **Mutants, round 2** (`mutants.py`, `mutants.out`): **147 / 147 caught** (review round 2's rule). Each mutant is one edit of
 `va_vgr_rule.py`. It is caught when any of 354 probes changes its exit code or output against the unmutated rule, which
