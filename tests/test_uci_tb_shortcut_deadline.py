@@ -1420,11 +1420,13 @@ def test_a_screen_look_up_never_queues_behind_a_root_probe_in_c() -> None:
     does not delay the screen: it finishes while the probe is still in C.
 
     Ordering, not milliseconds: the screen is done while the probe is still
-    pending. Queued behind the probe, it could finish only after the 4 s
-    pause, when the probe no longer is."""
+    pending. Queued behind the probe, it could finish only after the pause,
+    when the probe no longer is. The C pause cannot be cut short, so its
+    length is the one margin left here: 10 s (a 4 s pause lost to the
+    screen once in 100 runs on one starved core; 1.5 s, once in 5)."""
     engine, worker = _engine()
     try:
-        real_tb_ext._pause_next_root_probe(4_000_000)
+        real_tb_ext._pause_next_root_probe(10_000_000)
         screen = _give_up(worker, _HANG, wait=False)
         assert _wait_for(lambda: screen.done.is_set() or not engine._tb_probe_pending(), 30)
         assert screen.done.is_set()
