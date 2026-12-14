@@ -1,0 +1,25 @@
+The real CPU hand-off at the loop pin 4acb64300 (handoff.sh): the key train-manifest records of each G generation
+
+== G_ve: gen_0000 outputs.model.sha256 b336f54808a1982e559739e8511376444c62e880fa77b758066aa6eba4f00e62
+gen_0001: git {'dirty': False, 'sha': '4acb64300261f975c75b44ca8926d9194c442d0e'}; init_checkpoint b336f54808a1982e559739e8511376444c62e880fa77b758066aa6eba4f00e62; prev_trainer_checkpoint False
+  start_step 0, window [1], updates 2, realised lr [0.001, 0.001], warmup_steps 0, init_optimizer_state checkpoint
+  weight_average: initialised_from zero_bias_corrected, carried_from None, averaged_numel 22106869
+  optimizer_from_init_checkpoint: {"checkpoint_param_group_lr": [0.001, 0.001], "group_differed": [], "group_hparams_realised": [{"betas": [0.9, 0.98], "capturable": false, "decoupled_weight_decay": true, "differentiable": false, "eps": 1e-07, "foreach": null, "maximize": false, "momentum_decay": 0.004, "weight_decay": 0.0001}, {"betas": [0.9, 0.98], "capturable": false, "decoupled_weight_decay": true, "differentiable": false, "eps": 1e-07, "foreach": null, "maximize": false, "momentum_decay": 0.004, "weight_decay": 0.0}], "group_resolution": null, "not_adopted": ["scheduler", "per-group lr", "trainer step"], "param_group_lr_set": [0.001, 0.001], "reapplied": false, "scheduler_not_restored": {"checkpoint_last_epoch": 0, "checkpoint_peak_lr": 0.001}, "source": "<SCRATCH>/handoff/G_ve/loop/gen_0000/model.pt", "state_entries": 230, "state_step_max": 29518, "state_step_min": 29518, "zclip_state_restored": true}
+gen_0002: git {'dirty': False, 'sha': '4acb64300261f975c75b44ca8926d9194c442d0e'}; init_checkpoint 6261d5343f6e72adf81b7f31249c69507202a5dc3e7a9f3864eb501e72b79f46; prev_trainer_checkpoint True
+  start_step 2, window [1, 2], updates 2, realised lr [0.001, 0.001], warmup_steps 0, init_optimizer_state checkpoint
+  weight_average: initialised_from carried_state, carried_from {'decay': 0.996, 'path': '<SCRATCH>/handoff/G_ve/loop/gen_0001/train/weight_average_state.pt', 'sha256': '6bfa907a33023b3fa4f7dcf748ccbe5ba2773e74514fa6da10c59c302e369b59', 'total_updates': 2}, averaged_numel 22106869
+  optimizer_from_init_checkpoint: None
+gen_0003: git {'dirty': False, 'sha': '4acb64300261f975c75b44ca8926d9194c442d0e'}; init_checkpoint 73d5e8d25edd2ea9f4f73e2a7754a57fcb2c17e74d5b911d973409e63ee0e533; prev_trainer_checkpoint True
+  start_step 4, window [2, 3], updates 2, realised lr [0.001, 0.001], warmup_steps 0, init_optimizer_state checkpoint
+  weight_average: initialised_from carried_state, carried_from {'decay': 0.996, 'path': '<SCRATCH>/handoff/G_ve/loop/gen_0002/train/weight_average_state.pt', 'sha256': '95e87dba6444c943ad1d64142ebbab864d77fe06413333a71b2c3d1e6ca14758', 'total_updates': 4}, averaged_numel 22106869
+  optimizer_from_init_checkpoint: None
+
+== G_vh: gen_0000 outputs.model.sha256 84c5d027376382333339642b7ff3ecc253c9a506d2332a9aad2a273bfa5d6675
+gen_0001: git {'dirty': False, 'sha': '4acb64300261f975c75b44ca8926d9194c442d0e'}; init_checkpoint 84c5d027376382333339642b7ff3ecc253c9a506d2332a9aad2a273bfa5d6675; prev_trainer_checkpoint False
+  start_step 0, window [1], updates 1, realised lr [0.0005, 0.0005], warmup_steps 0, init_optimizer_state checkpoint
+  weight_average: initialised_from zero_bias_corrected, carried_from None, averaged_numel 22106869
+  optimizer_from_init_checkpoint: {"checkpoint_param_group_lr": [0.0005, 0.0005], "group_differed": [], "group_hparams_realised": [{"betas": [0.9, 0.98], "capturable": false, "decoupled_weight_decay": true, "differentiable": false, "eps": 1e-07, "foreach": null, "maximize": false, "momentum_decay": 0.004, "weight_decay": 0.0001}, {"betas": [0.9, 0.98], "capturable": false, "decoupled_weight_decay": true, "differentiable": false, "eps": 1e-07, "foreach": null, "maximize": false, "momentum_decay": 0.004, "weight_decay": 0.0}], "group_resolution": null, "not_adopted": ["scheduler", "per-group lr", "trainer step"], "param_group_lr_set": [0.0005, 0.0005], "reapplied": false, "scheduler_not_restored": {"checkpoint_last_epoch": 0, "checkpoint_peak_lr": 0.0005}, "source": "<SCRATCH>/handoff/G_vh/loop/gen_0000/model.pt", "state_entries": 230, "state_step_max": 29511, "state_step_min": 29511, "zclip_state_restored": true}
+gen_0002: git {'dirty': False, 'sha': '4acb64300261f975c75b44ca8926d9194c442d0e'}; init_checkpoint f45628fa66b5fa3a2f8a89cb85cdc7be532e0b58c5766a2f57fbbb1fe24a5e30; prev_trainer_checkpoint True
+  start_step 1, window [1, 2], updates 2, realised lr [0.0005, 0.0005], warmup_steps 0, init_optimizer_state checkpoint
+  weight_average: initialised_from carried_state, carried_from {'decay': 0.996, 'path': '<SCRATCH>/handoff/G_vh/loop/gen_0001/train/weight_average_state.pt', 'sha256': '54e99d8feb5262590aa8e52618c2e15fb443b647a931c5144671637933d387dc', 'total_updates': 1}, averaged_numel 22106869
+  optimizer_from_init_checkpoint: None

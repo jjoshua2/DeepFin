@@ -1,0 +1,27 @@
+# a 4-game CPU arena at the loop pin (CPU copy) with the play check's argv (--sims 8 --games 4 --device cpu --max-plies 80 --max-concurrent-games 4 --eval-max-batch 64; everything else as launch_scratch_VGR.sh play): the grown raw VE96 (candidate) against the real VE96 raw (reference)
+[arena] evaluator hoist OFF (device=cpu is not CUDA): every search call builds its own LocalModelEvaluator, and on CUDA its own stream
+[arena] matched_sims: candidate=8 sims/move, reference=8 sims/move, temp=0.1, noise=False
+[arena] Syzygy rule50-aware-root-leaf-and-adjudication-v1 ON (<=6-man, <LIVE_CHECKOUT>/data/syzygy_3-4-5:<LIVE_CHECKOUT>/data/syzygy_6)
+[arena] ROLLING pool: keep 4 games active, start a fresh one as each finishes
+[arena] wrote 4 games to <SCRATCH>/playcpu/games.pgn
+
+[arena] 4 games (2 opening pairs)
+[arena] pentanomial (candidate POV): {'WW': 0, 'WD_DW': 0, 'DD_WL': 2, 'LD_DL': 0, 'LL': 0}
+[arena] score: 0.5000 +/- 0.0000 (SE)
+[arena] score 95% CI: n/a (unavailable_zero_empirical_variance)
+[arena] Elo: +0.0  95% CI: [n/a, n/a]
+[arena] result appended to <SCRATCH>/playcpu/results.jsonl
+-- results.jsonl, the fields play_result reads:
+{
+ "games": 4,
+ "pairs": 2,
+ "sims_candidate": 8,
+ "sims_reference": 8,
+ "truncated": false,
+ "git_sha": "4acb64300261f975c75b44ca8926d9194c442d0e",
+ "score": 0.5,
+ "score_se": 0.0,
+ "elo": 0.0,
+ "candidate_sha256": "b336f54808a1982e559739e8511376444c62e880fa77b758066aa6eba4f00e62",
+ "reference_sha256": "580f4614e9a944f077a786d515fe5a22843b03da76dbc9b5e431630bc9021f20"
+}
