@@ -34,7 +34,7 @@ from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import CmdSetOption, parse_command, set_uci_debug
 from chess_anti_engine.uci.search import SearchWorker
-from chess_anti_engine.uci.search import _as_position
+from chess_anti_engine.uci.search import _as_position, _TbInflight
 from chess_anti_engine.uci.tb_probe_gate import SHORTCUT_THREAD_NAME, TbProbeGate
 from chess_anti_engine.uci.time_manager import Deadline
 from tests._child_env import gpu_free_env
@@ -586,18 +586,51 @@ def test_a_probe_returning_before_the_bestmove_is_adopted(
     assert lines[best[0]].split()[1] == want, (want, lines)
 
 
+def _give_up_by_stop(engine: Engine, worker: SearchWorker, capture: _Out, held: _HeldC,
+                     fen: str) -> _TbInflight:
+    """A go at ``fen`` gives its held probe up and answers; the probe is
+    still held, its record kept. Returns the record.
+
+    The give-up is `stop` during an unlimited go's probe, not a clocked go's
+    timeout: a `go movetime 200` on a starved CI runner reached the shortcut
+    with its deadline already spent (`outcome=no_time`, the watchdog at
+    204 ms of 200), so no probe started and no record was left. `stop` keeps
+    the record by the same branch as a timeout (`_try_tb_shortcut`), and
+    each step here waits on an event, so no clock decides whether the
+    record exists. The timeout itself is pinned by the clocked tests above."""
+    held.hold.set()
+    engine.dispatch(parse_command(f"position fen {fen}"))
+    before = len(capture.bestmoves())
+    entered = len(held.entered)
+    engine.dispatch(parse_command("go infinite"))
+    assert _wait_for(lambda: len(held.entered) == entered + 1, timeout=30.0), held.entered  # in the held probe
+    # The thread itself, taken before `stop`: a starved search that misses
+    # stop's short join is parked (`_search_thread` cleared) and runs on; it
+    # must have ENDED before the probe is released, or it adopts the answer
+    # after the bestmove and keeps the worker busy for the next command.
+    thread = engine._search_thread
+    assert thread is not None
+    engine.dispatch(parse_command("stop"))
+    assert capture.wait_bestmoves(before + 1, timeout=30.0), capture.text()
+    thread.join(60)
+    assert not thread.is_alive()
+    assert len(capture.bestmoves()) == before + 1, capture.text()
+    record = worker._tb_inflight
+    assert record is not None
+    assert record.gave_up
+    assert not record.returned.is_set()
+    return record
+
+
 def test_a_probe_returning_after_the_bestmove_is_not_adopted(capture, held, capsys) -> None:
     """B-3, narrowed: an answer that lands after the bestmove is never used
     for that go -- it only writes its `late_return` line."""
-    engine, _ = _engine(move_overhead_ms=0)
+    engine, worker = _engine(move_overhead_ms=0)
     try:
-        held.hold.set()
-        engine.dispatch(parse_command(f"position fen {_KRK}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 200")
-        assert len(capture.bestmoves()) == 1
+        record = _give_up_by_stop(engine, worker, capture, held, _KRK)
         held.release.set()
-        assert _wait_for(lambda: not engine._tb_probe_pending())
+        assert _wait_for(lambda: not engine._tb_probe_pending(), timeout=30.0)
         time.sleep(0.05)
         lines = capture.text().splitlines()[n0:]
     finally:
@@ -605,8 +638,13 @@ def test_a_probe_returning_after_the_bestmove_is_not_adopted(capture, held, caps
         engine.close()
     assert not [ln for ln in lines if "outcome=adopted" in ln], lines
     assert len([ln for ln in lines if ln.startswith("bestmove ")]) == 1, lines
-    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(_LINE)]
-    assert [_fields(ln)["outcome"] for ln in err] == ["late_return"], err
+    assert record.returned.is_set()
+    assert record.result is not None
+    assert not record.taken
+    # The go's own `stopped` line may also land here, `late=1`, if the
+    # engine answered `stop` before the search thread printed it.
+    err = [_fields(ln)["outcome"] for ln in capsys.readouterr().err.splitlines() if ln.startswith(_LINE)]
+    assert [o for o in err if o != "stopped"] == ["late_return"], err
 
 
 def test_stop_racing_an_adoption_gives_one_bestmove(capture, held, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -797,17 +835,15 @@ def test_another_roots_probe_is_never_adopted(capture, held, monkeypatch: pytest
     engine, worker = _engine(move_overhead_ms=0)
     monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
     try:
-        held.hold.set()
-        engine.dispatch(parse_command(f"position fen {_KRK}"))
-        _go(engine, "go movetime 200")  # gave up; the probe stays held past the bestmove
-        assert len(capture.bestmoves()) == 1
+        record = _give_up_by_stop(engine, worker, capture, held, _KRK)  # held past the bestmove
         engine.dispatch(parse_command(f"position fen {_KQK}"))
         # Without its own shortcut call the next go cannot replace the record:
         # only adoption's key check keeps the KRvK answer out.
         monkeypatch.setattr(worker, "_tb_root", None)
         held.release.set()  # the KRvK answer is in its record before the next go starts
-        assert _wait_for(lambda: len(held.returned) == 1)
-        time.sleep(0.02)
+        assert record.returned.wait(30)
+        assert record.result is not None
+        assert _wait_for(lambda: not engine._tb_probe_pending(), timeout=30.0)
         n0 = len(capture.text().splitlines())
         engine.dispatch(parse_command("go movetime 600"))
         assert capture.wait_bestmoves(2)
@@ -819,6 +855,8 @@ def test_another_roots_probe_is_never_adopted(capture, held, monkeypatch: pytest
         held.release.set()
         engine.close()
     assert not [ln for ln in lines if "outcome=adopted" in ln], lines
+    assert worker._tb_inflight is record
+    assert not record.taken
     best = next(ln for ln in lines if ln.startswith("bestmove ")).split()[1]
     assert chess.Move.from_uci(best) in chess.Board(_KQK).legal_moves
 
@@ -830,18 +868,25 @@ def _leave_an_answer_behind(engine: Engine, worker: SearchWorker, capture: _Out,
                             fen: str) -> None:
     """A go at ``fen`` gives its probe up; the probe returns AFTER the
     bestmove, leaving an unused answer in the worker's record."""
-    held.hold.set()
-    engine.dispatch(parse_command(f"position fen {fen}"))
-    _go(engine, "go movetime 200")
-    assert "outcome=timeout" in capture.text(), capture.text()
+    record = _give_up_by_stop(engine, worker, capture, held, fen)
     held.release.set()
-    assert _wait_for(lambda: len(held.returned) == 1)
-    time.sleep(0.05)
-    record = worker._tb_inflight
-    assert record is not None  # the answer is there, unused
-    assert record.returned.is_set()
+    assert record.returned.wait(30)
+    # The helper frees the engine's probe reservation just after it fills
+    # the record; a go before that would skip behind it (`skipped_pending`).
+    assert _wait_for(lambda: not engine._tb_probe_pending(), timeout=30.0)
+    assert worker._tb_inflight is record  # the answer is there, unused
+    assert record.result is not None
     assert not record.taken
     held.hold.clear()
+
+
+def _go_untimed(engine: Engine, capture: _Out, line: str) -> None:
+    """A go with no deadline (`go nodes`): the root shortcut waits for its
+    probe however slow the runner (`_tb_shortcut_limit_ms` is None), so a
+    starved runner cannot turn `answered` into `no_time` / `timeout`."""
+    before = len(capture.bestmoves())
+    _go(engine, line)
+    assert capture.wait_bestmoves(before + 1, timeout=30.0), capture.text()
 
 
 def _score_and_outcomes(capture: _Out, n0: int) -> tuple[list[str], list[str], str | None]:
@@ -873,7 +918,7 @@ def test_a_table_or_game_change_drops_the_kept_answer(capture, held, monkeypatch
         assert worker._tb_inflight is None
         engine.dispatch(parse_command(f"position fen {_KRK_95}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 300")
+        _go_untimed(engine, capture, "go nodes 64")
         lines, outcomes, score = _score_and_outcomes(capture, n0)
     finally:
         held.release.set()
@@ -894,17 +939,22 @@ def test_a_cleared_syzygy_path_neither_reuses_nor_adopts(capture, held, monkeypa
     monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
     try:
         _leave_an_answer_behind(engine, worker, capture, held, _KRK_95)
+        kept = worker._tb_inflight
+        assert kept is not None
         engine.dispatch(CmdSetOption(name="SyzygyPath", value=""))
         assert worker._tb_inflight is None
         engine.dispatch(parse_command(f"position fen {_KRK_95}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 300")
+        _go_untimed(engine, capture, "go nodes 64")
         lines = capture.text().splitlines()[n0:]
     finally:
         held.release.set()
         engine.close()
     assert not [ln for ln in lines if ln.startswith(_LINE)], lines
     assert len(held.entered) == 1, held.entered
+    # With the path cleared there is no notice to print an `outcome=adopted`
+    # line through, so adoption is read off the kept record itself.
+    assert not kept.taken, lines
 
 
 def test_a_record_from_an_older_epoch_is_never_used(capture, held, monkeypatch) -> None:
@@ -920,7 +970,7 @@ def test_a_record_from_an_older_epoch_is_never_used(capture, held, monkeypatch) 
         assert worker._tb_inflight is not None
         engine.dispatch(parse_command(f"position fen {_KRK_95}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 300")
+        _go_untimed(engine, capture, "go nodes 64")
         lines, outcomes, _score = _score_and_outcomes(capture, n0)
     finally:
         held.release.set()
@@ -939,7 +989,7 @@ def test_another_roots_returned_answer_is_not_reused(capture, held, monkeypatch)
         _leave_an_answer_behind(engine, worker, capture, held, _KRK)
         engine.dispatch(parse_command(f"position fen {_KQK}"))
         n0 = len(capture.text().splitlines())
-        _go(engine, "go movetime 300")
+        _go_untimed(engine, capture, "go nodes 64")
         lines, outcomes, _score = _score_and_outcomes(capture, n0)
     finally:
         held.release.set()
