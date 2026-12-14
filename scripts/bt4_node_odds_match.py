@@ -390,11 +390,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    coalesce_ms = 1.0 if args.coalesce_ms is None else float(args.coalesce_ms)
     if args.scheduler == "pipeline":
-        if args.coalesce_ms is None:
-            args.coalesce_ms = 1.0
         if (min(args.lc0_procs, args.eval_max_batch, args.lc0_nodes, args.sims, args.pairs) <= 0
-                or min(args.max_plies, args.pair_offset, args.seed) < 0 or not 0 <= args.coalesce_ms <= 100):
+                or min(args.max_plies, args.pair_offset, args.seed) < 0 or not 0 <= coalesce_ms <= 100):
             raise SystemExit("invalid pipeline budget")
     elif args.coalesce_ms is not None:
         raise SystemExit("--coalesce-ms requires --scheduler pipeline")
@@ -511,7 +510,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "python": sys.executable, "torch": torch.__version__, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     if args.scheduler == "pipeline":
-        settings["scheduler"] = {"name": "pipeline-v1", "coalesce_ms": args.coalesce_ms,
+        settings["scheduler"] = {"name": "pipeline-v1", "coalesce_ms": coalesce_ms,
                                  "root_batch_cap": args.eval_max_batch}
         settings["ours"]["rng"] = "default_rng([seed, absolute_pair_id, half])"
     with open(p_set, "x", encoding="utf-8") as fh:
@@ -576,7 +575,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pipeline_stats = pipeline(
                 boards=boards, we_white=we_white, pairs=pair_of, seed=args.seed, engines=engines,
                 nodes=args.lc0_nodes, max_plies=args.max_plies, batch_cap=args.eval_max_batch,
-                coalesce_ms=args.coalesce_ms, adjudicate=adjudicate, finish=finish,
+                coalesce_ms=coalesce_ms, adjudicate=adjudicate, finish=finish,
                 search_and_apply=search_and_apply, abort_engines=_reap_children,
                 report_nodes=lambda i, info: lc0_nodes[i].append(reported_nodes(info)),
             )
