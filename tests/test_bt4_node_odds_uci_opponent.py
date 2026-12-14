@@ -316,7 +316,7 @@ def test_pipeline_matches_deterministic_control(harness, tmp_path: Path) -> None
     assert all("per_game_rng" not in kw for kw in calls)
     calls.clear()
     test = run(*common, *PIPE, "--eval-max-batch", "1", label="candidate", procs=2)
-    assert gates == ["cpu", "cpu"]
+    assert gates == ["cuda", "cuda"]  # generic UCI devices retain the stricter gate
     assert len(calls) == 10
     assert all(kw["mcts_simulations"] == 256 and kw["temperature"] == 0.1 and
                len(kw["per_game_rng"]) == 1 for kw in calls)
@@ -383,3 +383,43 @@ def test_pipeline_failure_does_not_publish_summary(harness, monkeypatch: pytest.
         run(*SF_OPTS, *PIPE)
     assert not (tmp_path / "out" / "summary_L.json").exists()
     assert all(child.poll() is not None for child in match._CHILDREN)
+
+
+def test_pipeline_replays_across_batch_width_and_thread_count(harness, monkeypatch: pytest.MonkeyPatch,
+                                                               tmp_path: Path) -> None:
+    from chess_anti_engine.moves.encode import move_to_index
+    from chess_anti_engine.selfplay import match as play
+
+    run, *_ = harness
+    book = tmp_path / "eval.jsonl"
+    book.write_text("".join(json.dumps({"id": str(i), "line": f"{chess.STARTING_FEN} | "}) + "\n"
+                            for i in range(4)), encoding="utf-8")
+
+    def sampled(_model, boards, **kwargs):
+        choices = []
+        for board, stream in zip(boards, kwargs["per_game_rng"], strict=True):
+            moves = list(board.legal_moves)
+            choices.append(move_to_index(moves[stream.integers(len(moves))], board))
+        return choices
+
+    monkeypatch.setattr(play, "pick_moves_for_boards", sampled)
+    common = (*SF_OPTS, "--scheduler", "pipeline", "--max-plies", "9")
+    wide = run(*common, "--pairs", "4", procs=3, label="wide")
+    narrow = run(*common, "--pairs", "2", "--pair-offset", "2", "--eval-max-batch", "1", label="narrow")
+
+    def recorded(rows):
+        return {(r["pair_id"], r["half"]): r["moves"] for r in rows if r["pair_id"] >= 2}
+
+    assert len(recorded(wide["games"])) == 4
+    assert recorded(wide["games"]) == recorded(narrow["games"])
+
+
+def test_pipeline_syzygy_takes_precedence_over_ply_limit(harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    import chess_anti_engine.tablebase as tb
+
+    run, calls, *_ = harness
+    monkeypatch.setattr(tb, "rule50_match_result", lambda *_args, **_kwargs: "1-0")
+    result = run(*SF_OPTS, *PIPE, "--max-plies", "0")
+    assert [row["termination"] for row in result["games"]] == ["syzygy", "syzygy"]
+    assert [row["our_score"] for row in result["games"]] == [1.0, 0.0]
+    assert not calls
