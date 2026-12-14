@@ -15,7 +15,7 @@ play  -> rc 0 (want 0) PASS
    play: DONE yes
 play  -> rc 0 (want 0) PASS
 == negative control: the same launcher with round 1's MEM_TRAIN_AFTER_GATE_S=15 (its read lands before CUDA init)
-bench PART=M_train (15 s) -> rc 1 (want 1: the idle read is refused, not sealed) PASS | the one memory read, 1360 MiB, is below the idle level 3000 MiB: it measured nothing (the part's CUDA init had not happened)
+bench PART=M_train (15 s) -> rc 1 (want 1: the idle read is refused, not sealed) PASS | the one memory read, 1360 MiB, is below the idle level 4608 MiB: it measured nothing (the part's CUDA init had not happened)
 == refusals
 loop ARM=M MAX_GEN=151 -> rc 2 (want 2) PASS
 loop ARM=M MAX_GEN=188 -> rc 2 (want 2) PASS

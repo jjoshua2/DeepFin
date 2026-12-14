@@ -168,7 +168,7 @@ FRESH = {
     "s0 G 16001": bench_rate("G", 16001), "s0 G 15999": bench_rate("G", 15999),
     "s0 G 20001": bench_rate("G", 20001), "s0 G 19999": bench_rate("G", 19999),
     "s0 rho 0.61": bench_rate("G", 34759 * 0.61), "s0 rho 0.59": bench_rate("G", 34759 * 0.59),
-    "s0 G_train 2999": bench_mem("G_train", 2999), "s0 M_train 2999": bench_mem("M_train", 2999), "s0 M_collect 3000": bench_mem("M_collect", 3000),
+    "s0 G_train 4607": bench_mem("G_train", 4607), "s0 M_train 4607": bench_mem("M_train", 4607), "s0 M_collect 4608": bench_mem("M_collect", 4608),
     "s0 G_collect 26501 G 15000": lambda b: (bench_mem("G_collect", 26501)(b), bench_rate("G", 15000)(b)),
     "s0 G_train 1360 G 15000": lambda b: (bench_mem("G_train", 1360)(b), bench_rate("G", 15000)(b)),
     "s0 rho 1.01": bench_rate("G", 34759 * 1.01), "s0 rho 0.99": bench_rate("G", 34759 * 0.99),
@@ -244,6 +244,11 @@ FRESH = {
     "validg g2 re-adopted": lambda b: wjson(b / "run_VGR/loop/gen_0002/train/manifest.json",
                                             lambda d: d["summary"].update(optimizer_from_init_checkpoint={"state_entries": 230})),
     "disk no gen0": lambda b: (trunc(0, 0)(b), rm(b / "run_VGR/loop/gen_0000")),
+    # round 3 (#1967 review NIT-7: N7 / N8 / N9 / N12)
+    "validm m160 not continued": lambda b: wjson(b / "run_VE/loop/gen_0160/train/manifest.json", lambda d: d["summary"].update(optimizer_continued=False)),
+    "validg g2 continued absent": lambda b: wjson(b / "run_VGR/loop/gen_0002/train/manifest.json", lambda d: d["summary"].pop("optimizer_continued")),
+    "validg g1 continued absent": lambda b: wjson(b / "run_VGR/loop/gen_0001/train/manifest.json", lambda d: d["summary"].pop("optimizer_continued")),
+    "resume no vfe2 rule": lambda b: rm(b / "run_VFE2next/rule.json"),
     "kover two": lambda b: [subprocess.run(["cp", "-al", str(b / "run_VGR/loop/gen_0031"), str(b / "run_VGR/loop" / f"gen_{g:04d}")], check=True)
                             for g in (32, 33)],
 }
@@ -251,7 +256,9 @@ FRESH_BY_NAME = {"validg g0 sha": ["valid", "G", "1"], "validg carried": ["valid
                  "kseal again": ["seal-k", "31"], "kover two": ["k-check"],
                  "validg g1 prev ckpt": ["valid", "G", "1"], "validg g1 total+1": ["valid", "G", "1"], "validg g2 total+1": ["valid", "G", "2"],
                  "validg g1 continued": ["valid", "G", "1"], "validg g2 not continued": ["valid", "G", "2"],
-                 "validg g2 re-adopted": ["valid", "G", "2"], "disk no gen0": ["need-gib"]}
+                 "validg g2 re-adopted": ["valid", "G", "2"], "disk no gen0": ["need-gib"],
+                 "validm m160 not continued": ["valid", "M", "160"], "validg g2 continued absent": ["valid", "G", "2"],
+                 "validg g1 continued absent": ["valid", "G", "1"]}
 FRESH_CMDS = {"s0": ["stage0-seal"], "play": ["play-check"], "grown": ["grown-verify"], "seal": ["grown-verify"],
               "resume": ["start"], "first": ["start"], "mid": ["next"]}
 
@@ -468,8 +475,8 @@ MUTANTS = {
     "s0: G floor = M's": ('RATE_FLOOR = {"M": 24000.0, "G": 20000.0}', 'RATE_FLOOR = {"M": 24000.0, "G": 24000.0}'),
     "s0: rho band to 1.05": ("RHO_BAND = (0.60, 1.00)", "RHO_BAND = (0.60, 1.05)"),
     "s0: rho band from 0.40 (round 1's)": ("RHO_BAND = (0.60, 1.00)", "RHO_BAND = (0.40, 1.00)"),
-    "s0: idle floor 1000": ("MEM_IDLE_MAX_MIB = 3000", "MEM_IDLE_MAX_MIB = 1000"),
-    "s0: idle floor 4000": ("MEM_IDLE_MAX_MIB = 3000", "MEM_IDLE_MAX_MIB = 4000"),
+    "s0: idle floor 1000": ("MEM_IDLE_MAX_MIB = 4608", "MEM_IDLE_MAX_MIB = 1000"),
+    "s0: idle floor 5000": ("MEM_IDLE_MAX_MIB = 4608", "MEM_IDLE_MAX_MIB = 5000"),
     "s0: an idle read sealed": ('         else "MEMORY READ AT IDLE" if min(out["mem_mib"].values()) < MEM_IDLE_MAX_MIB\n', ''),
     "s0: an idle read = stop (13)": ('    if out["verdict"] in ("MEMORY READ AT IDLE", "M RATE BELOW FLOOR",', '    if out["verdict"] in ("M RATE BELOW FLOOR",'),
     "s0: MINOR-3 memory checked after the rates": ('         else "MEMORY OVER CEILING" if mem > MEM_CEIL_MIB\n', ''),
@@ -513,6 +520,13 @@ MUTANTS = {
                                                        'and (g0.get("outputs") or {}).get("model", {}).get("sha256") == gsha,'),
     "valid: R14 G1 average total_updates == updates dropped": ('and "weight_average_carried" not in t["inputs"] and wa.get("total_updates") == upd,',
                                                                'and "weight_average_carried" not in t["inputs"],'),
+    "valid: N7 G>=2 optimizer_continued is not False (a missing key passes)": ('sm.get("optimizer_continued") is True and sm.get("optimizer_from_init_checkpoint") is None,',
+                                                                               'sm.get("optimizer_continued") is not False and sm.get("optimizer_from_init_checkpoint") is None,'),
+    "valid: N8 G1 optimizer_continued is not True (a missing key passes)": ('and sm.get("optimizer_continued") is False,', 'and sm.get("optimizer_continued") is not True,'),
+    "valid: N9 the continuation clause skipped for line M": ('sm.get("optimizer_continued") is True and sm.get("optimizer_from_init_checkpoint") is None,',
+                                                             '(line == "M" or (sm.get("optimizer_continued") is True and sm.get("optimizer_from_init_checkpoint") is None)),'),
+    "start: N12 resume with VFE2's rule.json missing takes the old sha": ('if (bank / VFE2_OUT / "rule.json").is_file() else None,',
+                                                                          'if (bank / VFE2_OUT / "rule.json").is_file() else old.get("VFE2_rule_sha256"),'),
     "vfe2: R15 STOPPED (false resign) adopted": ('    adopted = fw in ("HELPS", "ADOPT")', '    adopted = fw in ("HELPS", "ADOPT") or str(fw).startswith("STOPPED")'),
     "valid: G1 collect sha dropped": ('"G1\'s collect played the grown RAW model.pt (the documented hand-off)": c["inputs"]["checkpoint"]["sha256"] == gsha,',
                                       '"G1\'s collect played the grown RAW model.pt (the documented hand-off)": True,'),

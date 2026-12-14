@@ -15,7 +15,7 @@
 #            resign; M = the start net's average, G = the grown raw net; trains at the REPLAY PIN: one replay window over
 #            VA79's rows with arm VA's flags, s256x8 / s256x12). NO memory sampler: ONE nvidia-smi memory.used query per
 #            part, while its python runs (collect: 30 s after the start; train: 35 s after the python's own gate line),
-#            written to run_VGRnext/bench/<PART>.mem_mib; a read below 3,000 MiB (the idle GPU) is not written (rc 1).
+#            written to run_VGRnext/bench/<PART>.mem_mib; a read below 4,608 MiB (the idle GPU) is not written (rc 1).
 #            A partial part is moved aside first.
 #   play   the play check into run_VGRnext/play: arena_standard.py (VG's arena command at the LOOP PIN) of the grown RAW
 #            net against the start net's RAW net, 400 games = 200 opening pairs, 100 sims a side; a partial one moved aside
@@ -46,7 +46,7 @@ LR=1e-3; WARMUP=500; INIT_OPT=fresh; LR_FLAGS=                          # recipe
 RESIGN_FLAGS="--resign-threshold -0.9 --resign-consecutive 1 --resign-min-ply 0 --resign-playthrough 0.1 --resign-false-max 0.05"
 BENCH_GAMES=1536; BENCH_MAX_PLIES=64; REPLAY_LAST=79                      # VGR: VL2's stage-0 parts
 MEM_COLLECT_AT_S=30; MEM_TRAIN_AFTER_GATE_S=35                            # VGR: the one memory.used read per part (VL2's real polls: collect plateau by start + 14 s; train: the gate line at start + 6-7 s, CUDA init at gate + 20-25 s, plateau by gate + 27 s, the trainer ends at gate + 68-72 s)
-MEM_IDLE_MAX_MIB=3000                                                     # VGR: a read below it measured the idle GPU (VL2's polls: idle 1,360 MiB; the smallest part plateau 6,365): never sealed, rc 1
+MEM_IDLE_MAX_MIB=4608                                                     # VGR: a read below it measured the idle GPU (= the gate's idle pass level, 4,096 + 512; VL2's polls: idle 1,360 MiB; the smallest part plateau 6,365): never sealed, rc 1
 EVAL_GAMES=400; EVAL_SIMS=100; EVAL_SEED=2026120602; ARENA_TEMP=0.1; EVAL_MAX_PLIES=600; EVAL_CONC=128; EVAL_MAX_BATCH=4096   # VG's arenas
 # ======================================================================================================================
 

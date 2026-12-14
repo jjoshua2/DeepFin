@@ -83,8 +83,9 @@ RHO_BAND = (0.60, 1.00)                     # rate_G / rate_M outside it: a star
 #   partly starved G read would be sealed and overcharge every G generation (#1967 review MINOR-4)
 U_BAND = (0.45, 1.10)                       # u_G / u_M outside it: likewise (VL2 read s384x10 at u 0.975: training is not compute-bound at batch 512, so s256x12 sits near 1)
 MEM_CEIL_MIB = 26500                        # one-shot memory.used read of a G part above it -> STOPPED (13)
-MEM_IDLE_MAX_MIB = 3000                     # a read below it measured nothing (the idle GPU, before the part's CUDA init):
-#   never sealed; retried. VL2's real polls: idle 1,360 MiB; the smallest part plateau 6,365 (M_train) (#1967 review MAJOR-1)
+MEM_IDLE_MAX_MIB = 4608                     # a read below it measured nothing (the idle GPU, before the part's CUDA init):
+#   never sealed; retried. = the GPU gate's idle pass level (GPU_IDLE_BASELINE 4,096 + 512; the gate's banked desktop idle
+#   is 3,382). VL2's real polls: idle 1,360 MiB; the smallest part plateau 6,365 (M_train) (#1967 review MAJOR-1, NIT-5)
 PLAY_GAMES, PLAY_SIMS, PLAY_STOP = 400, 100, 0.375   # the play check: candidate score below 0.375 -> STOPPED (13)
 BENCH_PARTS = ("M_collect", "G_collect", "M_train", "G_train")
 # ---- disk (GiB; measured: an s256x8 generation 591 MiB, of it 417 MiB of weights (model 173, EMA state 122, snapshot

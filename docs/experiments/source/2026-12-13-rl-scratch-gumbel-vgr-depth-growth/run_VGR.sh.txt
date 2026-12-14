@@ -42,7 +42,7 @@
 #   checks, no Stockfish sha check.
 set -u -o pipefail
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
-CHECK_SHA=7b97cd76350cd024c5a7f754cd032668dff893bd6ea345263454f8d6cab3dac9   # check_VGR_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
+CHECK_SHA=a8e633edc46ad7ba4b7dcd6a58db24b5e9f9c3961f4a30a80f2953118aa0a620   # check_VGR_ready.sh (verified here at start; it verifies the launcher and every script this driver calls)
 B=${XF_BANK:-$REAL_BANK}
 if [ "$(readlink -f "$B")" = "$(readlink -f "$REAL_BANK")" ]; then
   for v in XF_PY XF_L XF_PREPARE XF_READY XF_FAKE_MATCH XF_DRY XF_FREE_GIB XF_MEM_GIB; do

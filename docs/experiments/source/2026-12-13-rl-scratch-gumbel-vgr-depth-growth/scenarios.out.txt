@@ -97,7 +97,7 @@ bench_arch                     want 13  got 13  PASS | GR: STOPPED: stage 0 fail
 bench_played                   want 13  got 13  PASS | GR: STOPPED: stage 0 failed a registered check (memory over the ceiling, a benchmark's settings, or the play check); not retryable
 bench_nomem                    want 1   got 1   PASS | GR: stage 0 G_train failed (rc=0): driver stops (retryable; the launcher moves the attempt aside)
 bench_edge                     want 1   got 1   PASS | GR: M stopped short at generation 152 (rc=1): driver stops for the coordinator
-   bench_edge (M 24,001, G 20,001 (rho 0.833), G memory 26,500, a read of 3,000: sealed): -> OK (sealed in stage0.json); stage0.json yes
+   bench_edge (M 24,001, G 20,001 (rho 0.833), G memory 26,500, a read of 4,608: sealed): -> OK (sealed in stage0.json); stage0.json yes
 g1_snapshot_short              want 13  got 13  PASS | GR: STOPPED: G1's sealed collect plans fewer than 125 updates, so the recipe's snapshot at update 125 cannot be planned (snapshot_updates [125] reach past the phase's 124 planned updates); every retry reads the same collect; not retryable (the coordinator decides)
 g1_snapshot_short              want 13  got 13  PASS | GR: STOPPED: G1's sealed collect plans fewer than 125 updates, so the recipe's snapshot at update 125 cannot be planned (snapshot_updates [125] reach past the phase's 124 planned updates); every retry reads the same collect; not retryable (the coordinator decides)
    g1_snapshot_short: STOPPED: G1's sealed collect plans fewer than 125 updates, so the recipe's snapshot at update 125 cannot be planned (snapshot_updates [125] reach past the phase's 124 planned updates)

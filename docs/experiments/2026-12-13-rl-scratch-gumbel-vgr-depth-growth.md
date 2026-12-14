@@ -5,7 +5,7 @@ driver behind run VFE2 ([record](2026-12-13-rl-scratch-gumbel-vfe2-fast-moves-eq
 behind VL2. The driver refuses to start until VFE2 has finished with a sealed decision, and while any other bank stage
 or driver is running.
 
-**Disk: the run does not fit as the bank is expected to stand when VFE2 ends — see Departures 1 before installing.**
+**Disk: the run fits. The bank's filesystem had ≈ 373 GiB free on 2026-12-13 (22:37), against a need of 64.4 / 65.9 GiB (Departures 1).**
 
 **What this decides.**
 
@@ -32,7 +32,7 @@ Each is also in the hand-back. None changes a registered decision silently. Roun
 at `bd8e483b`, CHANGES REQUESTED) changed items 1, 3, 4 and added 13–17; every finding's disposition is under
 "Review round 2" at the end.
 
-1. **Disk: VGR does not fit as the bank is expected to stand when VFE2 ends.**
+1. **Disk: VGR fits (round 3, review NIT-6).**
    - Need: the registered start check (`va_vgr_rule.py need-gib`) asks at the first start for **64.4 GiB** (VFE2's M
      continues) or **65.9 GiB** (F adopted):
      - M 36 × 0.58 = 20.9 (F-shaped M: 36 × 0.60 = 21.6);
@@ -41,26 +41,13 @@ at `bd8e483b`, CHANGES REQUESTED) changed items 1, 3, 4 and added 13–17; every
      - the grown net 0.4, and the loop's generation-0 copy of it 0.2;
      - stage 0 2.5;
      - the 10 GiB floor.
-   - Expected free: the bank had **76.5 GiB** free at 15:32 on 2026-12-13 (`df`), with VL2's generations finished
-     (through 115) and VL2 in its deciding cells. (89.4 at 08:00; 69.2 at 13:13.)
-     - VFE2 then needs ≈ 47 GiB (M 20.9 + F 18.0 + its lean copy 8.0).
-     - That leaves **≈ 29 GiB** when VFE2 ends.
-   - **Short by ≈ 35–37 GiB: the driver will refuse with exit 9 (not retryable) unless the coordinator frees space
-     first.** The record does not choose what to free. `second_pass.sh` prints both needs against the free space.
-   - Candidates, measured read-only with `du` (MiB):
-
-     | Candidate | MiB | Note |
-     |---|---|---|
-     | `run_K_stab` | 188,981 | |
-     | `run_K_vw` | 59,103 | |
-     | `run_VA` | 38,356 | |
-     | `run_VL2next/bringup` | ≈ 27,000 (of `run_VL2next`'s 29,144) | unused since VL2's gate read BRING-UP SHORT |
-     | `run_VD` | 28,667 | |
-     | `run_VF` | 28,219 | |
-     | `run_VLnext` | 1,939 | |
-
-   - `run_VA` holds generation 79, which stage 0's train parts replay (VL2's benchmark source): keep at least
-     `run_VA/loop/gen_0079`. Nothing here deletes anything.
+   - Free: the bank's filesystem had **≈ 373 GiB** free at 22:37 on 2026-12-13 (`df`). Two cold directories were archived
+     to the external drive that day. VFE2 needs ≈ 47 GiB (M 20.9 + F 18.0 + its lean copy 8.0), which leaves ≈ 320 GiB
+     when VFE2 ends, about 5 times VGR's need. Round 2's warning (short by ≈ 35–37 GiB, from 76.5 GiB free at 15:32)
+     no longer holds, and nothing needs to be freed.
+   - The driver's own check still guards the first start: `need-gib` against the free space, exit 9 if short
+     (scenario `disk_start`), and again before every phase (`disk_midrun`). `second_pass.sh` prints both needs against
+     the free space.
 2. **The tool's worktree, and the python it needs.**
    - The worktree is `chess-worktrees/vgr-grow-tool-b89d4007`, detached at **b89d4007** (main with #1963 merged). It
      was created and built for this record: C extensions for the production python (3.10) and the CPU venv (3.13).
@@ -81,8 +68,9 @@ at `bd8e483b`, CHANGES REQUESTED) changed items 1, 3, 4 and added 13–17; every
      times at the timeline start and registered gate + 15 s: that read lands before CUDA init and reads the idle GPU
      (1,360 MiB on both real polls). Gate + 35 s reads 6,365 / 9,839 MiB (0.994 / 0.982 of the peaks) and leaves
      ≥ 33 s before the python ends.
-   - **A read below 3,000 MiB measured nothing** (`MEM_IDLE_MAX_MIB`; VL2's polls: idle 1,360, the smallest plateau
-     6,365). The launcher does not write it (part rc 1, retryable), and `derive_stage0` would not seal one either
+   - **A read below 4,608 MiB measured nothing** (`MEM_IDLE_MAX_MIB`, = the GPU gate's own idle pass level, 4,096 + 512;
+     the gate's banked desktop idle is 3,382; round 2's 3,000 sat below it, review NIT-5; VL2's polls: idle 1,360, the
+     smallest plateau 6,365). The launcher does not write it (part rc 1, retryable), and `derive_stage0` would not seal one either
      (`MEMORY READ AT IDLE`, parts moved aside, exit 1). The launcher test's stub now models the CUDA-init delay, and
      its negative control shows round 1's 15 s refused there.
    - The read lands in `<part>.mem_mib`. With no read, the part fails (exit 1, retryable).
@@ -302,7 +290,7 @@ check. A sealed stage 0 is re-derived on every later start and compared (exit 12
 | u = upd/s_G / upd/s_M band | **[0.45, 1.10]** | on VL2's real bench **s384x10 read u = 0.975** (training at batch 512 is not compute-bound), so s256x12 is expected at u ≈ 0.95–1.00; 1.10 leaves room for one replay window's noise |
 | M rate report line | > 40,000 | reported only (VL2's) |
 | memory ceiling (one read, G parts) | **26,500 MiB** | 30,500 / 1.15: a one-shot read sits ≤ 13 % below a part's peak on VL2's polls (table below) |
-| idle level (one read, every part) | **< 3,000 MiB** | VL2's polls: the idle GPU 1,360; the smallest part plateau 6,365 (M_train). A read below it measured nothing: never sealed, retried |
+| idle level (one read, every part) | **< 4,608 MiB** (round 3; round 2: 3,000) | the GPU gate's idle pass level (4,096 + 512), above its banked desktop idle 3,382; VL2's polls: the idle GPU 1,360; the smallest part plateau 6,365 (M_train). A read below it measured nothing: never sealed, retried |
 
 - Verdict order: a part's settings, the play check, **memory over the ceiling (13), then a read at the idle level,
   then the rates** (round 2: memory first, so a memory stop is never hidden behind a rate retry).
@@ -676,10 +664,10 @@ Banked in this PR under
 
 | File | sha256 | What it is |
 |---|---|---|
-| `run_VGR.sh` | `377b8b21f6579ee847c76e29b64566c89f387d0be5b7a3f37ced74f69655dfe2` | the driver: start, grow, stage 0, the equal-cost interleave, pilot, cells, rule, report; it pins `check_VGR_ready.sh` by sha256 |
-| `check_VGR_ready.sh` | `7b97cd76350cd024c5a7f754cd032668dff893bd6ea345263454f8d6cab3dac9` | readiness: 13 pinned files, four pinned worktrees and their extensions for the production python, VFE2's `rule.json`, live pids, STOP_ALL, PR 1967 merged |
-| `va_vgr_rule.py` | `37cc6b5769b51446d760d8af316906896b3e4660f85af29248260bef648af993` | the rule: VFE2's decision, the start, the grow seal, stage 0, validity, the schedule and K, the pilot, words, consequence, report |
-| `launch_scratch_VGR.sh` | `fc08b5eef93212fe1cb5397ed7793be7a05c4554c49e787e663672943b4ced69` | the launcher: M and G generations, the four benchmark parts (one memory read each), the play check |
+| `run_VGR.sh` | `0c89193cfd820cdc4971627cd892bb4c97bfa547751c6585d5d1acd699001987` | the driver: start, grow, stage 0, the equal-cost interleave, pilot, cells, rule, report; it pins `check_VGR_ready.sh` by sha256 |
+| `check_VGR_ready.sh` | `a8e633edc46ad7ba4b7dcd6a58db24b5e9f9c3961f4a30a80f2953118aa0a620` | readiness: 13 pinned files, four pinned worktrees and their extensions for the production python, VFE2's `rule.json`, live pids, STOP_ALL, PR 1967 merged |
+| `va_vgr_rule.py` | `555f906f090b4a6322b67d5664f441ca78038e84faeee667e79d95513d98e2b2` | the rule: VFE2's decision, the start, the grow seal, stage 0, validity, the schedule and K, the pilot, words, consequence, report |
+| `launch_scratch_VGR.sh` | `4cb321b1330f448595d04814e7a1761e3380af1d8d805b0c5b09bbc9650c0e69` | the launcher: M and G generations, the four benchmark parts (one memory read each), the play check |
 | `prepare_run_VGR.sh` | `903c5a7ccb7e13995990d1060e2c0e9359ff928a67acaa6a73722d4498f0f7a8` | the grow: the tool from its pinned worktree into `run_VGR.partial`, its gates, the seal, then the rename |
 | `models/s256x12.json` | `c4da0e94b2407e8599ebd6c63e5da27a0b698bec14f0e6ed9e904f5b259305c4` | the target spec: `models/s256x8.json` with `num_layers` 12 |
 
@@ -762,7 +750,9 @@ to the installed files) on VL2's outcome banks, which VL2's own driver made (`ma
 **The stub tools.**
 
 - **Match** (`fake_match.py`): scores each net at `XF_ELO[line@sims] + slope × generations` against the rung's Elo,
-  with real binomial noise per game, and writes VI-format cells that pass `anchor_rule.check`.
+  with real binomial noise per game, and writes VI-format cells that pass `anchor_rule.check`. Its cell template is the bank's
+  real `run_DEQ/cells/e1750_VA67_s100_c0/settings_*.json`, copied read-only (round 3: the scratch copy rounds 1–2 read
+  is gone).
 - **Launcher** (`fake_launcher.py`):
   - writes M's generations from the real VE81 records (or VFE2's hybrid F records for an F-shaped M);
   - writes G's from the same records with the hand-off fields the real CPU run wrote, and `models/s256x12.json`;
@@ -795,7 +785,7 @@ code and the log line. The two full driver logs are banked (`happy_ve_driver.out
 | VFE2 has no usable decision | unfinished, stopped, no rule, an edited decision, edited words, ADOPT with no K, an edited cell, an edited generation (9 each) | refused, naming the reason |
 | first-start refusals | M beyond its start, `run_VGR` exists, `run_VGR.partial`, M's `run_config.json` changed, disk short of 64.4 GiB (9 each) | refused |
 | resume against `start.json`'s pins (NIT 8) | VFE2's `rule.json`, the grow seal, M's `run_config.json` changed after the first start (1, then 12 each) | INVALID, compared by sha256 |
-| stage 0 | the tool fails (and a rerun with `.partial` left), wrong step / spec / seed / average (9); the grown net tampered (12); play: gross failure (13, twice), at the edge (passes), the wrong match (12), a retry (1, then 0); bench: each rate under its floor and ρ outside [0.60, 1.00] (1), updates/s low, memory over the ceiling (13), memory over the ceiling with a rate under its floor (13: the stop, not a retry), a read at the idle level (1: retried, not sealed), the wrong architecture or played net (13), no memory read, at the edge (M 24,001, G 20,001, ρ 0.833, a read of 3,000: sealed) | each as wanted (27) |
+| stage 0 | the tool fails (and a rerun with `.partial` left), wrong step / spec / seed / average (9); the grown net tampered (12); play: gross failure (13, twice), at the edge (passes), the wrong match (12), a retry (1, then 0); bench: each rate under its floor and ρ outside [0.60, 1.00] (1), updates/s low, memory over the ceiling (13), memory over the ceiling with a rate under its floor (13: the stop, not a retry), a read at the idle level (1: retried, not sealed), the wrong architecture or played net (13), no memory read, at the edge (M 24,001, G 20,001, ρ 0.833, a read of 4,608: sealed) | each as wanted (27) |
 | G1's snapshot at update 125 | `g1_snapshot_short`: the loop refuses G1's plan (13, and 13 again on a rerun) | STOPPED naming the snapshot, never a retry |
 | validity faults | 18 on M (generations 152–160) and 29 on G (generations 1–6, and the VH- and F-shaped G), including round 2's G1 previous checkpoint, total updates + 1 at G1 and G2, and `optimizer_continued` flipped at G1 and G2 (13 each) | each STOPPED, naming the line, generation and failed clause |
 | resume at every stage | the loop, a pause, the pilot, the cells (first run 1 / 10 / 12; rerun 0) | each rerun finishes (exit 0) without redoing sealed work: no prepare or stage-0 part after the loop stop; no generation after a pilot / cell INVALID; a rerun of the finished `happy_ve` starts nothing |
@@ -879,7 +869,21 @@ scratch copy round 1 used is gone).
   - a clean checkout without built extensions;
   - the loop pin's worktree (3.10 build only) checked against the 3.13 venv.
 
-**Mutants** (`mutants.py`, `mutants.out`): **147 / 147 caught** (review round 2's rule). Each mutant is one edit of
+**Mutants, round 3** (NIT-7): `mutants.py` now holds 151 mutants: round 2's 147 plus the reviewer's N7, N8, N9 and N12,
+each with a new FRESH probe. In the pass on the round-3 rule, each of the four was caught by its own probe:
+
+| Reviewer's mutant | Caught by (first differing probe) |
+|---|---|
+| N7: G ≥ 2 `optimizer_continued is not False` (a missing key passes) | `validg g2 continued absent` (`valid G 2`) |
+| N8: G1 `optimizer_continued is not True` (a missing key passes) | `validg g1 continued absent` (`valid G 1`) |
+| N9: the continuation clause skipped for line M | `validm m160 not continued` (`valid M 160`) |
+| N12: a resume with VFE2's `rule.json` missing takes the old sha | `resume no vfe2 rule` (`start`) |
+
+That pass ran on scenario banks broken by a harness defect (the fake match's template was gone), so its other counts
+are not a reading. The full pass on the rebuilt banks was still running at push time; `mutants.out` is round 2's
+final pass until a follow-up commit replaces it.
+
+**Mutants, round 2** (`mutants.py`, `mutants.out`): **147 / 147 caught** (review round 2's rule). Each mutant is one edit of
 `va_vgr_rule.py`. It is caught when any of 354 probes changes its exit code or output against the unmutated rule, which
 is run twice first (identical). The probes are the rule's CLI on the scenario banks, FRESH probes on hard-linked copies
 of `happy_ve` with one edit each, and PYI probes.
@@ -999,7 +1003,7 @@ made: FAILED on exactly `averaged_numel`, exit 1. The real bank now: VL2 unfinis
 
 | Finding | Disposition |
 |---|---|
-| MAJOR-1 the train memory read lands on the idle GPU | **fixed**: `MEM_TRAIN_AFTER_GATE_S` 15 → 35; a read below 3,000 MiB is never sealed (launcher rc 1; `derive_stage0` `MEMORY READ AT IDLE`, retried); the launcher test's stub models the CUDA-init delay and its negative control refuses round 1's 15 s; `real_artifacts_check.py` anchors train reads at the gate line; Departures 3 and the one-shot table corrected |
+| MAJOR-1 the train memory read lands on the idle GPU | **fixed**: `MEM_TRAIN_AFTER_GATE_S` 15 → 35; a read below 3,000 MiB (4,608 since round 3) is never sealed (launcher rc 1; `derive_stage0` `MEMORY READ AT IDLE`, retried); the launcher test's stub models the CUDA-init delay and its negative control refuses round 1's 15 s; `real_artifacts_check.py` anchors train reads at the gate line; Departures 3 and the one-shot table corrected |
 | MAJOR-2 the grow never ran on python 3.10 / torch 2.10 | **proven**: the real prepare + tool at its pin, scratch venv (3.10.12, torch 2.10.0+cpu), real VE115 and VE96, every gate passing, `grown-verify` agreeing; VE96 bit-identical to torch 2.14's except the RNG state (Departures 13). The pinned worktree was not modified |
 | MINOR-1 G1's snapshot at 125 on one collect | **documented + a clean stop**: margin from real records (127–135 planned updates); the loop's refusal at G1 is the driver's exit 13, never a retry (Departures 14; scenario `g1_snapshot_short`). A G1-only value was not used: `--snapshot-updates` is pinned in `run_config.json` |
 | MINOR-2 (Codex `4905541470`) no budget for the F branch | **fixed**: `cost_lines()` and the record carry both branches (F: 15.0–16.4 GPU-h); `need-gib` is branch-aware for G too (0.78 GiB on F's collect setting) |
@@ -1013,6 +1017,14 @@ made: FAILED on exactly `averaged_numel`, exit 1. The real bank now: VL2 unfinis
 | R9, R10, R11, R14, R15 (the reviewer's surviving mutants) | **killed** (147 / 147 caught); first differing probe: R9 `valid G 2` on bank `v_G_2_tot`, R10 `valid G 1` on `v_G_1_prevckpt`, R14 `valid G 1` on `v_G_1_tot`, R11 PYI `need-gib, F-shaped, nothing trained`, R15 PYI `vfe2 STOPPED (false resign)`; the FRESH probes `validg g2 total+1` / `g1 prev ckpt` / `g1 total+1` back them up (table under Mutants) |
 | (coordinator, during round 2) a dry-run stub refused the live run's GPU gate | **fixed**: the launcher test's stub is argv-neutral (`stub_body.py`); `gate_neutral_check.sh` proves it with the gate's own clauses (see "The stub tools") |
 | Codex `4905511850` the apparatus absent | already fixed in `bd8e483b`: the apparatus and evidence are in `docs/experiments/source/2026-12-13-rl-scratch-gumbel-vgr-depth-growth/` (`.txt` suffix) and the table's sha256 values are filled |
+
+## Review round 3 (the review of `4bafb7b8`: MERGE, three NITs) — dispositions
+
+| Finding | Disposition |
+|---|---|
+| NIT-5 the idle floor 3,000 MiB sits below the gate's banked desktop idle (3,382) | **fixed**: `MEM_IDLE_MAX_MIB` 4,608 (the gate's idle pass level) in the launcher and the rule; every real part plateau is ≥ 6,365 |
+| NIT-6 the disk warning is stale | **fixed**: Departures 1 and the title line now state ≈ 373 GiB free against 64.4 / 65.9 GiB; the need figures and the driver's check are unchanged |
+| NIT-7 mutants N7, N8, N9, N12 survive | **killed**, each by a new FRESH probe on a hard-linked `happy_ve` copy: N9 `validm m160 not continued` (M160's `optimizer_continued` false → INVALID); N7 `validg g2 continued absent` (the key deleted at G2); N8 `validg g1 continued absent` (deleted at G1); N12 `resume no vfe2 rule` (`run_VFE2next/rule.json` removed → `start` exit 1, INVALID) |
 
 ## Record of the session
 

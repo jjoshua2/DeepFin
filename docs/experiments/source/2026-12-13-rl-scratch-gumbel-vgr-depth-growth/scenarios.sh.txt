@@ -138,8 +138,8 @@ echo "   bench_idle (G_train's read at the idle level: measured nothing, retried
 run bench_arch out_ve151 13 XF_BENCH=arch_G
 run bench_played out_ve151 13 XF_BENCH=played_M
 run bench_nomem out_ve151 1 XF_BENCH=nomem_G_train
-run bench_edge out_ve151 1 XF_BENCH=rate_M=24001,rate_G=20001,mem_G_train=26500,mem_M_train=3000 XF_FAULT=M:152:fail
-echo "   bench_edge (M 24,001, G 20,001 (rho 0.833), G memory 26,500, a read of 3,000: sealed): $(grep -o -e '-> OK[^;]*' $S/dry/bench_edge/driver.out | head -1 | cut -c1-60); stage0.json $([ -f $S/dry/bench_edge/run_VGRnext/stage0.json ] && echo yes || echo no)"
+run bench_edge out_ve151 1 XF_BENCH=rate_M=24001,rate_G=20001,mem_G_train=26500,mem_M_train=4608 XF_FAULT=M:152:fail
+echo "   bench_edge (M 24,001, G 20,001 (rho 0.833), G memory 26,500, a read of 4,608: sealed): $(grep -o -e '-> OK[^;]*' $S/dry/bench_edge/driver.out | head -1 | cut -c1-60); stage0.json $([ -f $S/dry/bench_edge/run_VGRnext/stage0.json ] && echo yes || echo no)"
 run g1_snapshot_short out_ve151 13 XF_FAULT=G:1:snapshort
 again g1_snapshot_short out_ve151 13 XF_FAULT=G:1:snapshort
 echo "   g1_snapshot_short: $(grep -o "STOPPED: G1's sealed collect[^(]*([^)]*)" $S/dry/g1_snapshot_short/driver.out | head -1 | cut -c1-200)"
