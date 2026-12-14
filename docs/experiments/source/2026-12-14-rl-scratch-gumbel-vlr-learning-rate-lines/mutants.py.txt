@@ -25,6 +25,7 @@ PY = os.environ.get("CPU_PY", sys.executable)
 DEPS = [S / "ref" / f for f in ("va_vgr_rule.py", "va_vfe2_rule.py", "va_vl2_rule.py", "va_vi_rule.py", "va_next_rule.py", "deq_rule.py",
                                 "ladder2_rule.py", "anchor_rule.py")]
 D = S / "dry"
+MUT = Path(os.environ.get("MUT_DIR") or S / "mut")   # a scoped pass beside a running one uses its own MUT_DIR
 HV = D / "happy_vh"
 
 
@@ -185,6 +186,31 @@ PYI = {
                         "    print(b, r.lr_word(d, r.vi.mean_of_depths(d)), r.vi.arm_word(d, r.vi.mean_of_depths(d)))\n"
                         "print(r.lr_word({100: None, 256: mk(1, 2)}, None))\n"),
     "pick: tie within 1e-9": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("HELPS", 20.0), W("HELPS", 20.0 + 1e-12)),
+    # the review's survivors (PR #1975 review, NIT-6): R6, R9, R11, R14 -- harness probes only, no apparatus change
+    "R6 vgr_decision n_gens": "print(r.vgr_decision(bank, rederive=False))\n",
+    "R9 K range": ("import os, shutil, tempfile\n"
+                   "for k in (3, 4, 40, 41):\n"
+                   "    with tempfile.TemporaryDirectory() as td:\n"
+                   "        tb = Path(td)\n"
+                   "        os.symlink(bank / 'arms.log', tb / 'arms.log')\n"
+                   "        os.symlink(bank / 'run_VGR', tb / 'run_VGR')\n"
+                   "        shutil.copytree(bank / 'run_VGRnext', tb / 'run_VGRnext', symlinks=True)\n"
+                   "        js = json.loads((tb / 'run_VGRnext' / 'rule.json').read_text())\n"
+                   "        js.update(K_G=k, main_line_next=f'G{k}')\n"
+                   "        (tb / 'run_VGRnext' / 'rule.json').unlink()\n"
+                   "        (tb / 'run_VGRnext' / 'rule.json').write_text(json.dumps(js))\n"
+                   "        print(k, r.vgr_decision(tb, rederive=False))\n"),
+    "R11 band of both lines": ("r.vi.in_band = lambda pool, full: pool != 'OUT'\nr.vi.score_txt = lambda pool: pool\nr.vi.fmt = lambda p: 'p'\n"
+                               "r.vi.heterogeneity = lambda per: 'h'\nP = {'diff': 1.0, 'lo': 0.0, 'hi': 2.0, 'se': 0.5, 'per_gen': [1, 1, 1, 1], 'between_sd': 0.0}\n"
+                               "for pools in (('IN', 'IN'), ('IN', 'OUT'), ('OUT', 'IN')):\n"
+                               "    r.contrast = lambda run, bank, new, old, s, rung, pool, _p=pools: (dict(P), [], {new: _p[0], old: _p[1]})\n"
+                               "    d, _ = r.read_contrast(run, bank, 'H', 'M', {s: 'e2500' for s in r.SIMS})\n"
+                               "    print(pools, {s: d[s] is not None for s in r.SIMS})\n"),
+    "R14 ends of the ladder at 0.5": ("import tempfile\nL = r.LADDER_ORDER\nr.start_rungs = lambda b: {s: L[6] for s in r.SIMS}\nr.pilot_nets = lambda run, bank: ['X']\n"
+                                      "for rung, sc in ((L[-1], 0.5), (L[-1], 0.6), (L[0], 0.5), (L[0], 0.4), (L[5], 0.6)):\n"
+                                      "    r.pilot_walk = lambda run, bank, s, _r=rung, _s=sc: (None, {_r: _s}, _r)\n"
+                                      "    with tempfile.TemporaryDirectory() as td:\n"
+                                      "        print(rung, sc, r.rung_select(Path(td), bank)[0], json.loads((Path(td) / 'rungs.json').read_text())['100']['bracketed'])\n"),
     "pick: UNREAD": "print(r.pick_next({'H': %s, 'Q': %s}))\n" % (W("UNREAD", 0.0), W("UNREAD", 0.0)),
     "snapshot var": "print(r.with_snapshot({'diff': 3.0, 'se': 4.0, 'lo': 0, 'hi': 0}, 9.0))\nprint(r.with_snapshot(None, 1.0))\n",
     "diff_of": "print(r.diff_of({'diff': 10.0, 'se': 3.0}, {'diff': 4.0, 'se': 4.0}))\nprint(r.diff_of(None, {'diff': 1, 'se': 1}))\n",
@@ -239,7 +265,7 @@ RC_EDIT = ("j0 = r._json\n"
 NO_AVG = ("m0 = r._man\n"
           "def m1(*a):\n    t = m0(*a)\n    if t:\n        t['outputs'].pop('model_avg', None)\n    return t\n"
           "r._man = m1\n")
-PYI_BANK = {"start g overshoot": "g_overshoot", "start stub g ok": "g_pre", "start stub g unsealed G32": "g_pre",
+PYI_BANK = {"R6 vgr_decision n_gens": str(S / "vgrrun" / "vgr_g"), "R9 K range": str(S / "vgrrun" / "vgr_g"), "start g overshoot": "g_overshoot", "start stub g ok": "g_pre", "start stub g unsealed G32": "g_pre",
             "start stub g G32 + G33": "g_pre", "start stub as vh line on run_VGR": "g_pre"}
 PYI_BODY = {"start g overshoot": "sj = json.loads((run / 'start.json').read_text())\nsj.pop('started_unix')\nprint(sj)\nprint(r.start(run, bank))\n",
             "start stub vh ok": STUB_VH + CALL,
@@ -307,7 +333,7 @@ def one(rule_dir: Path, probe: list[str]) -> tuple[int, str, float]:
     tmp = None
     if probe[0] == "FRESH":
         edit, cmd = FRESH[probe[1]]
-        tmp = Path(tempfile.mkdtemp(dir=S / "mut", prefix="fresh_"))
+        tmp = Path(tempfile.mkdtemp(dir=MUT, prefix="fresh_"))
         b = tmp / "bank"
         subprocess.run(["cp", "-al", str(HV), str(b)], check=True)
         for f in ("arms.log", "driver.out"):
@@ -330,7 +356,7 @@ def one(rule_dir: Path, probe: list[str]) -> tuple[int, str, float]:
         # hard-link copy with those files unshared, so a mutant that writes cannot change the bank later probes and
         # later mutants read; its output is mapped back to the bank's own path
         orig = Path(probe[-1])
-        tmp = Path(tempfile.mkdtemp(dir=S / "mut", prefix="w_"))
+        tmp = Path(tempfile.mkdtemp(dir=MUT, prefix="w_"))
         b = tmp / orig.name
         subprocess.run(["cp", "-al", str(orig), str(b)], check=True)
         for f in ("run_VLRnext/start.json", "run_VLRnext/rungs.json", "run_VLRnext/rule.json", "arms.log", "driver.out"):
@@ -495,6 +521,10 @@ MUTANTS = {
     "lr_word: ADOPT read as HELPS": ('    return "NOT RESOLVED" if w == "ADOPT" else w', '    return "HELPS" if w == "ADOPT" else w'),
     "decide: VI's arm word": ('        w = lr_word(d, md)\n        js["arms"][a]', '        w = vi.arm_word(d, md)\n        js["arms"][a]'),
     "words: VI's arm word": ('        print(lr_word(d, vi.mean_of_depths(d)) + " / " + vi.main_word(d))', '        print(vi.arm_word(d, vi.mean_of_depths(d)) + " / " + vi.main_word(d))'),
+    "R6 n_gens fixed at 36": ('"run": rd, "n_gens": N_GENS[arch]}', '"run": rd, "n_gens": 36}'),
+    "R9 K_G cap widened": ("VGR_G_MIN <= k <= VGR_G_CAP - VGR_G_FIRST + 1):", "VGR_G_MIN <= k <= VGR_G_CAP - VGR_G_FIRST + 2):"),
+    "R11 band of the arm's line only": ("        bands = {ln: vi.in_band(pools[ln], full) for ln in (new, old)}", "        bands = {ln: vi.in_band(pools[ln], full) for ln in (new,)}"),
+    "R14 top unbracketed at exactly 0.5": ("        top = best == LADDER_ORDER[-1] and played[best] > 0.5", "        top = best == LADDER_ORDER[-1] and played[best] >= 0.5"),
     "pick: smaller wins": ('    return None if h == q else ("H" if h > q else "Q")', '    return None if h == q else ("H" if h < q else "Q")'),
     "pick: tie to H": ('    return None if h == q else ("H" if h > q else "Q")', '    return "H" if h >= q else "Q"'),
     "pick: no rounding": ('round(words[a]["mean_of_depths"]["diff"], 9)', 'words[a]["mean_of_depths"]["diff"]'),
@@ -545,20 +575,20 @@ def run_all(rule_dir: Path, order: list[int] | None = None, ref: list | None = N
 
 
 def main() -> int:
-    base = S / "mut" / "base"
-    shutil.rmtree(S / "mut", ignore_errors=True)
-    base.mkdir(parents=True)
-    for d in DEPS:
-        shutil.copy(d, base)
-    (base / "va_vlr_rule.py").write_text(SRC)
     only = os.environ.get("MUTANTS_ONLY")
     sel = {k: v for k, v in MUTANTS.items() if not only or re.search(only, k)}
     bad = [k for k, (old, _) in sel.items() if SRC.count(old) != 1]
     for k in bad:
         print(f"BAD MUTANT ({SRC.count(sel[k][0])} matches): {k}")
-    if os.environ.get("ANCHORS_ONLY"):
+    if os.environ.get("ANCHORS_ONLY"):   # before any file operation: an anchor check beside a running pass must not touch MUT
         print(f"{len(sel) - len(bad)} / {len(sel)} anchors unique")
         return 1 if bad else 0
+    base = MUT / "base"
+    shutil.rmtree(MUT, ignore_errors=True)
+    base.mkdir(parents=True)
+    for d in DEPS:
+        shutil.copy(d, base)
+    (base / "va_vlr_rule.py").write_text(SRC)
     r0 = run_all(base)
     r1 = run_all(base)
     ref = [r0[k] for k in range(len(PROBES))]
@@ -577,7 +607,7 @@ def main() -> int:
     for i, (name, (old, new)) in enumerate(sel.items()):
         if name in bad:
             continue
-        md = S / "mut" / f"m{i:03d}"
+        md = MUT / f"m{i:03d}"
         shutil.copytree(base, md)
         (md / "va_vlr_rule.py").write_text(SRC.replace(old, new))
         got = run_all(md, order, ref)

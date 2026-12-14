@@ -163,10 +163,29 @@ As VFE2's and VGR's, with three lines and one more pool:
 ### The ladder, extended upward
 
 VFE2's 256-sim pilot read 0.539 at e2500, the top rung, unbracketed. The main line has gained ≈ +38 since, and H or Q
-may gain more. The ladder therefore gets four more rungs at the same spacing: **e2650, e2800, e2950, e3100**. Each is
+may gain more. The ladder therefore gets four more rungs, nominally 150 UCI_Elo apart as before: **e2650, e2800,
+e2950, e3100**. Each is
 4,096 nodes with `UCI_LimitStrength true` and `UCI_Elo N`, exactly e2500's definition with only the Elo changed. The
 pinned binary (`run_anchor/bin/stockfish`, sha256 `2764e7ef…`, "Stockfish dev-20260420-ed651aab") prints `option name
 UCI_Elo type spin default 1320 min 1320 max 3190` to `uci` (run on a copy, CPU only), so all four lie inside its range.
+
+**At 4,096 nodes the new rungs are compressed, not 150 Elo apart** (the PR #1975 reviewer's measurement).
+
+- **Method:** on a copy of the pinned binary (CPU, one thread, each rung's exact options at `go nodes 4096`, 400
+  ladder opening-end positions), each rung's move agreement with full-strength Stockfish at 65,536 nodes. There is
+  one limiter sample per position, so this is a proxy, not an Elo measurement.
+
+  | rung | e2350 | e2500 | e2650 | e2800 | e2950 | e3100 | unhandicapped 4,096 nodes |
+  |---|---|---|---|---|---|---|---|
+  | agreement | 0.388 | 0.432 | 0.430 | 0.445 | 0.460 | 0.463 | 0.647 |
+
+- **Reading:** the four new rungs move agreement by about 0.03 in total, against 0.18 from e3100 to unhandicapped
+  4,096-node Stockfish. e3100 is well short of unhandicapped.
+- **Consequence: the four rungs add little headroom above e2500.** The reading stays protected. Contrasts are paired
+  scores at one chosen rung inside the [0.25, 0.75] band, and a line that outruns e3100 reads UNREAD (scenario
+  `top_unbracketed`).
+- **Follow-up, before the run after VLR:** a properly spaced ladder above e2500, built from unhandicapped Stockfish at
+  stepped node counts (for example an unhandicapped `n4096` rung above e3100, then more nodes).
 
 **What changes and what does not.**
 
@@ -180,9 +199,9 @@ UCI_Elo type spin default 1320 min 1320 max 3190` to `uci` (run on a copy, CPU o
   rules'; a real VFE2 cell checks valid through VLR's `check` exactly as through `va_next_rule`'s).
 - **Reused cells stay valid.** VGR's cells of the start net are reused only at VGR's rung, whose definition is
   unchanged, and the driver re-checks each before reading it.
-- At the top of the extended ladder the limiter approaches unhandicapped 4,096-node Stockfish. The walk stops there
-  and `rungs.json` records "UNBRACKETED" (scenario `top_unbracketed`). A line outside [0.25, 0.75] at the chosen rung
-  reads UNREAD.
+- At the top of the extended ladder (e3100, still well short of unhandicapped 4,096-node Stockfish; see the table
+  above) the walk stops and `rungs.json` records "UNBRACKETED" (scenario `top_unbracketed`). A line outside
+  [0.25, 0.75] at the chosen rung reads UNREAD.
 
 ### Rule (pre-committed, mechanical)
 
@@ -298,6 +317,8 @@ NOT RESOLVED and keeps 5e-4. That is accepted: a +10 lr effect is not worth movi
 and the N-th generation (≈ 1.3 Elo a generation over 24 generations on s256x8). VFE2's measured pace was ≈ 1.1 a
 generation for the whole main line, and lr effects on pace are plausibly a fraction of that. **NOT SEPARATED is the
 expected outcome unless the effect is large.** A step of ≈ 20 at both pools reads STEP about half the time.
+**On the G branch (N 24)** the early pool (B+9 … B+12) and the late pool (B+21 … B+24) are centred only 12 generations
+apart. The same ≈ 30-Elo Δ then needs **≈ 2.5 Elo a generation** of divergence to resolve SLOPE.
 
 ## Stages
 
@@ -372,6 +393,20 @@ one-collect window, 8.3); cells at VI's realised 1.94 / 2.80 min per chunk, an s
 | start, two lean copies, re-checks, rule, report (CPU and disk) | 0 | 0 | 0 | 0 |
 | **total** | **23.2** | **25.0** | **21.7** | **25.9** |
 | without the early pools | 19.4 | 21.2 | 17.3 | 20.7 |
+
+**M's measured phase time sits at the top of the s256x8 band** (the PR #1975 reviewer, from VGR's recent real
+generations).
+
+| | M (s256x8), min | G (s256x12), min |
+|---|---|---|
+| Measured mean | 8.15 | 9.13 |
+| Measured max | 9.02 | — |
+| Registered band | 7.6–8.2 | 9.0–10.0 |
+
+- **If every M, H and Q phase costs 8.15–9.02 min,** the s256x8 generations cost 14.67–16.24 GPU-h instead of
+  13.68–14.76. The s256x8 total becomes **≈ 24.2–26.5 GPU-h**, or 20.4–22.7 without the early pools.
+- **The G line stays inside its band.** Its total is unchanged.
+- The run's registered cost is used only for the report. No rule reads it, so this changes no word.
 
 Wall hours exceed GPU hours by the CPU stages (≈ 0.5 h: the two copies, VGR's re-derivation, re-checks).
 
@@ -634,8 +669,27 @@ banks that later probes read. The original was run twice with identical outputs.
     - `decide: M not required complete`: there was no rule probe on an incomplete M. A FRESH probe was added: M one
       generation short → the rule refuses.
   - The three survivors, scoped to their new probes: **3 / 3 CAUGHT**. No decision mutant survives.
-- **The one full pass on the final files** (`mutants.out`): running at the push; its result is added to this record
-  when it ends.
+- **The review's four survivors** (PR #1975 review, NIT-6; `mutants_review.out`). Each was reconstructed as a mutant
+  and given a harness-only probe, with no apparatus change. Scoped to the four new probes: **4 / 4 CAUGHT**.
+  - **R6** (n_gens fixed at 36 at the `vgr_decision` site): a PYI probe prints `vgr_decision` on VGR's G31 outcome bank,
+    where `n_gens` must be 24. On the real path this mutant would also fail later, with exit 9 at the launcher's
+    registered pair check.
+  - **R9** (K_G cap widened): a PYI probe runs `vgr_decision` on copies of that bank with K_G 3 / 4 / 40 / 41. The
+    expected results are refused / G4 / "G40 not sealed" / refused.
+  - **R11** (band check on the arm's line only): a PYI probe runs `read_contrast` with stubbed pools. M out of band with
+    the arm in band must read UNREAD at both depths.
+  - **R14** (top rung unbracketed at exactly 0.5): a PYI probe runs `rung_select` at e3100 / e1600 at 0.5, 0.6 and 0.4.
+    Exactly 0.5 at either end is bracketed.
+
+  The `vgr-decision` command's output is unchanged: printing `n_gens` there would have changed an apparatus file.
+- **The one full pass on the final files** (`mutants.out`): **running** at this push.
+  - **A first start crashed, my error** (`mutants_crashed.out`: 14 / 14 CAUGHT before it died). It was started at
+    16:58 on the final `va_vlr_rule.py` (0fbe3cc2…). At 17:29 I ran an anchor-only check of the tool beside it, and
+    that check removed the shared working directory before returning.
+  - **The harness is fixed.** The anchor check now touches no file, and a scoped pass can take its own `MUT_DIR`.
+  - **Restarted at 17:37** on the same rule with the current tool: 143 mutants and 355 probes, the review's four
+    included.
+  - Its result is added to this record when it ends.
 
 **Power** (`power_sim.py`, `power_sim.out`) and **cost** (`va_vlr_rule.py cost`, `cost.out`): the tables above.
 
@@ -662,6 +716,21 @@ banks that later probes read. The original was run twice with identical outputs.
   plateaus, or a lower one that wins late, is read at N only. The step-vs-slope reading is the registered guard, and it
   is weak (Power).
 - **Snapshot noise** (τ ≈ 10) is in the truth, not in the arm words' intervals (as VI).
+- **The contrast SE ignores shared openings** (PR #1975 review, NIT-2). VI's paired estimator treats the two lines'
+  cells as independent (`diff_of`). In fact they play the same openings, so the positive correlation makes the
+  reported SE **conservative** (too wide).
+- **The snapshot-noise term ignores correlation between adjacent pooled generations.** The EMA links neighbouring
+  nets, and the reviewer estimates that this makes the snapshot variance of a four-generation pool ≈ 1.7× the
+  independent τ² value. That makes the STEP / SLOPE intervals somewhat **anti-conservative** (too narrow) on that term.
+- **Known limit: the realised-lr clause reads optimizer state at phase end only** (NIT-1).
+  - A loop that ran its first updates at the old lr and later ones at X would pass.
+  - The pinned loop cannot do this. The reviewer proved, on a real VH178 under the pin, that update 1 already runs at
+    X (H/M step-norm ratio 2.000000, Q/M 0.500000).
+  - The reviewer's loop mutant "no base_lrs rescale" (lr falls back mid-phase) is caught at phase end.
+  - No apparatus change.
+- **Known limit: the readiness check's pid test is `/proc/<pid>` existence alone** (NIT-3). A stale pid file whose pid
+  has been reused (e.g. the bank's week-old `arms_K.pid`) gives a false "running": a transient exit 3, which the
+  waiter retries. It cannot strand the run. Archiving the stale pid file removes it. No apparatus change.
 - **One data-affecting change per arm.** Interleaving on one GPU shares wall-clock conditions across lines.
 - **Null adoptions:** 0.008–0.028 per run under HELPS-only (Departures 4; the first draft's 0.39–0.44 is withdrawn).
 
