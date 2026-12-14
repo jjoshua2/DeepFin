@@ -13,10 +13,12 @@ import os
 import shlex
 import signal
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 import chess
+import numpy as np
 import pytest
 
 from scripts import bt4_node_odds_match as match
@@ -296,3 +298,88 @@ def test_an_option_value_the_engine_would_clamp_or_ignore_is_refused(harness, op
     with pytest.raises(RuntimeError, match=why):
         run("--engine-option", "Threads=1", "--engine-option", opt)
     assert not calls
+
+
+PIPE = ("--scheduler", "pipeline", "--coalesce-ms", "0")
+
+
+def test_pipeline_matches_deterministic_control(harness, tmp_path: Path) -> None:
+    run, calls, gates, *_ = harness
+    # Uneven book lengths, a black-to-move opening, and a pre-existing mate.
+    book = tmp_path / "eval.jsonl"
+    book.write_text("".join(json.dumps({"id": str(i), "line": f"{chess.STARTING_FEN} | {line}"}) + "\n"
+                            for i, line in enumerate(("", "e2e4", "e2e4 e7e5", "f2f3 e7e5 g2g4 d8h4"))),
+                    encoding="utf-8")
+    common = (*SF_OPTS, "--gumbel", SPEC, "--pairs", "3", "--pair-offset", "1", "--sims", "256",
+              "--lc0-nodes", "7", "--max-plies", "5")
+    control = run(*common, label="control", procs=2)
+    assert all("per_game_rng" not in kw for kw in calls)
+    calls.clear()
+    test = run(*common, *PIPE, "--eval-max-batch", "1", label="candidate", procs=2)
+    assert gates == ["cpu", "cpu"]
+    assert len(calls) == 10
+    assert all(kw["mcts_simulations"] == 256 and kw["temperature"] == 0.1 and
+               len(kw["per_game_rng"]) == 1 for kw in calls)
+    assert test["settings"]["ours"]["rng"] == "default_rng([seed, absolute_pair_id, half])"
+    assert test["settings"]["lc0"]["go"] == "go nodes 7"
+
+    def normalized(data):
+        return sorted(({k: v for k, v in row.items() if k not in ("label", "t")} for row in data["games"]),
+                      key=lambda row: (row["pair_id"], row["half"]))
+
+    assert normalized(test) == normalized(control)
+    assert test["pgn"].replace("candidate", "control") == control["pgn"]
+    summary = json.loads((tmp_path / "out" / "summary_candidate.json").read_text())
+    assert summary["terminations"] == {"rules": 2, "max_plies": 4}
+    assert summary["pipeline"]["root_batch_histogram"] == {"1": 10}
+    assert summary["pipeline"]["plies"] == 20
+    assert summary["pipeline"]["opponent_worker_s"] >= summary["pipeline"]["opponent_any_busy_s"] > 0
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        run(*common, *PIPE, label="candidate")
+
+
+def test_pipeline_does_not_wait_for_slowest_game(harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, *_ = harness
+    from chess_anti_engine.selfplay import match as play
+
+    progress = threading.Event()
+    original = match.Lc0.search
+    pick = play.pick_moves_for_boards
+    draws = []
+
+    def blocked(engine, position, nodes):
+        # Stall the half where the opponent starts. Its partner should reach
+        # our second turn even though this game has not played a single move.
+        if position.endswith("moves e2e4 e7e5"):
+            assert progress.wait(timeout=5), "a global barrier would stall here"
+        return original(engine, position, nodes)
+
+    def observe(model, boards, **kwargs):
+        for board, stream in zip(boards, kwargs["per_game_rng"], strict=True):
+            if len(board.move_stack) in (2, 4):
+                draws.append(stream.random())
+            if len(board.move_stack) == 4:
+                progress.set()
+        return pick(model, boards, **kwargs)
+
+    monkeypatch.setattr(match.Lc0, "search", blocked)
+    monkeypatch.setattr(play, "pick_moves_for_boards", observe)
+    data = run(*SF_OPTS, *PIPE, procs=2)
+    assert len(data["games"]) == 2
+    assert draws == list(np.random.default_rng([1, 0, 0]).random(2))
+
+
+def test_pipeline_failure_does_not_publish_summary(harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    run, *_ = harness
+    original = match.Lc0.search
+
+    def bad(engine, position, nodes):
+        if position != "position startpos":
+            return "e2e4", None  # e2 is already empty after the opening
+        return original(engine, position, nodes)
+
+    monkeypatch.setattr(match.Lc0, "search", bad)
+    with pytest.raises(RuntimeError, match="illegal opponent move"):
+        run(*SF_OPTS, *PIPE)
+    assert not (tmp_path / "out" / "summary_L.json").exists()
+    assert all(child.poll() is not None for child in match._CHILDREN)
