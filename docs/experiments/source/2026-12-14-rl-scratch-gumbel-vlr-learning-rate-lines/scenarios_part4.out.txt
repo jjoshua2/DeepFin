@@ -1,0 +1,32 @@
+== the words (the same generations as happy_vh; only the cells differ: the stub match's strength table)
+h_step                         want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H HELPS; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H STEP (H ahead); Q NOT SEPARATED; next main-line net H223
+   h_step: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H HELPS / STEP (H ahead) | Q NOT RESOLVED / NOT SEPARATED | main CONTINUED IMPROVEMENT | next H223
+   h_step: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H HELPS; Q NOT RESOLVED
+h_slope                        want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H HELPS; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H SLOPE (H gains on M); Q NOT SEPARATED; next main-line net H223
+   h_slope: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H HELPS / SLOPE (H gains on M) | Q NOT RESOLVED / NOT SEPARATED | main CONTINUED IMPROVEMENT | next H223
+   h_slope: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H HELPS; Q NOT RESOLVED
+q_harm                         want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q HARM; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q STEP (Q behind); next main-line net VH223
+   q_harm: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H NOT RESOLVED / NOT SEPARATED | Q HARM / STEP (Q behind) | main CONTINUED IMPROVEMENT | next VH223
+   q_harm: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H NOT RESOLVED; Q HARM
+both_help                      want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H HELPS; Q HELPS; main line CONTINUED IMPROVEMENT; step vs slope: H STEP (H ahead); Q STEP (Q ahead); next main-line net Q223
+   both_help: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H HELPS / STEP (H ahead) | Q HELPS / STEP (Q ahead) | main CONTINUED IMPROVEMENT | next Q223
+   both_help: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H HELPS; Q HELPS
+q_loses                        want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q HARM; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q SLOPE (Q loses ground to M); next main-line net VH223
+   q_loses: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H NOT RESOLVED / NOT SEPARATED | Q HARM / SLOPE (Q loses ground to M) | main CONTINUED IMPROVEMENT | next VH223
+   q_loses: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H NOT RESOLVED; Q HARM
+top_unbracketed                want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H UNREAD; Q UNREAD; main line UNREAD; step vs slope: H UNREAD; Q UNREAD; next main-line net VH223
+   top_unbracketed: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e3100'} | H UNREAD / UNREAD | Q UNREAD / UNREAD | main UNREAD | next VH223
+   top_unbracketed: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H UNREAD; Q UNREAD
+h_band                         want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H UNREAD; Q NOT RESOLVED; main line UNREAD; step vs slope: H UNREAD; Q UNREAD; next main-line net VH223
+   h_band: start VH187 s256x8 N 36 | rungs {'100': 'e2200', '256': 'e2650'} | H UNREAD / UNREAD | Q NOT RESOLVED / UNREAD | main UNREAD | next VH223
+   h_band: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H UNREAD; Q NOT RESOLVED
+h_small                        want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net VH223
+   h_small: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H NOT RESOLVED / NOT SEPARATED | Q NOT RESOLVED / NOT SEPARATED | main CONTINUED IMPROVEMENT | next VH223
+   h_small: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H ADOPT; Q NOT RESOLVED
+q_one_depth                    want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q STEP (Q ahead); next main-line net VH223
+   q_one_depth: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H NOT RESOLVED / NOT SEPARATED | Q NOT RESOLVED / STEP (Q ahead) | main CONTINUED IMPROVEMENT | next VH223
+   q_one_depth: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H NOT RESOLVED; Q ADOPT
+h_helps_q_one_depth            want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H HELPS; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H STEP (H ahead); Q STEP (Q ahead); next main-line net H223
+   h_helps_q_one_depth: start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H HELPS / STEP (H ahead) | Q NOT RESOLVED / STEP (Q ahead) | main CONTINUED IMPROVEMENT | next H223
+   h_helps_q_one_depth: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): H HELPS; Q ADOPT
+   top_unbracketed pilot: {'100': ('e2050', True, ['e1900', 'e2050']), '256': ('e3100', False, ['e2500', 'e2650', 'e2800', 'e2950', 'e3100'])}

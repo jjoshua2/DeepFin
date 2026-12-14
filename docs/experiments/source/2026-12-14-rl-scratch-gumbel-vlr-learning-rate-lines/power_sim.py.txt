@@ -1,0 +1,117 @@
+"""Power of VLR's registered STEP vs SLOPE words (va_vlr_rule.step_word on the paired mean of depths), simulated.
+
+Per depth, a four-generation pool contrast X - M carries pair noise SE_PAIR (VFE2's realised F - M: 8.5 / 8.2 per
+depth) and snapshot noise: tau = 10 Elo per net per depth (VI's TAU_REG), four nets per line pool -> tau / 2 per line, so
+sqrt(2) x tau / 2 = 7.1 per gap; kappa = the snapshot noise's correlation across depths. The mean of depths averages
+the two depths (pair noise independent across depths, as VFE2's mean-of-depths SE 5.9 against 8.5 / 8.2 shows). The
+early and late gaps come from disjoint cells and nets: independent. 200,000 draws per row; true effects equal at both
+depths. The rule's intervals add the snapshot variance at kappa 1 (tau^2 / 2 on a gap, tau^2 on delta): with pair-only SEs the
+false SLOPE rate at a true delta of 0 was 0.13-0.21 (the first draft's table), so the registered words carry tau."""
+import math
+import random
+import sys
+
+SE_PAIR, TAU, DRAWS = 8.5, 10.0, int(sys.argv[1]) if len(sys.argv) > 1 else 200_000
+rng = random.Random(20261214)
+
+
+def gap(true, kappa):
+    snap_sd = math.sqrt(2) * TAU / 2
+    z = rng.gauss(0, 1)
+    sn = [snap_sd * (math.sqrt(kappa) * z + math.sqrt(1 - kappa) * rng.gauss(0, 1)) for _ in range(2)]
+    d = [true + sn[i] + rng.gauss(0, SE_PAIR) for i in range(2)]
+    return sum(d) / 2, SE_PAIR / math.sqrt(2)
+
+
+def sn(se, var):
+    return math.sqrt(se ** 2 + var)
+
+
+def word(e, ese, dl, dse):
+    if dl - 1.96 * dse > 0:
+        return "SLOPE+"
+    if dl + 1.96 * dse < 0:
+        return "SLOPE-"
+    if e - 1.96 * ese > 0 or e + 1.96 * ese < 0:
+        return "STEP"
+    return "NOT SEPARATED"
+
+
+print("| true early gap | true delta (late - early) | kappa | P(STEP) | P(SLOPE, true sign) | P(SLOPE, wrong sign) | P(NOT SEPARATED) |")
+print("|---|---|---|---|---|---|---|")
+for step, delta in ((0, 0), (-20, 0), (-37, 0), (20, 0), (0, -10), (0, -20), (0, -30), (0, -40), (-20, -20), (10, 10), (0, 20), (0, 30)):
+    for kappa in (1.0, 0.0):
+        c = {"STEP": 0, "SLOPE+": 0, "SLOPE-": 0, "NOT SEPARATED": 0}
+        for _ in range(DRAWS):
+            e, ese = gap(step, kappa)
+            late, lse = gap(step + delta, kappa)
+            c[word(e, sn(ese, TAU ** 2 / 2), late - e, sn(math.sqrt(ese ** 2 + lse ** 2), TAU ** 2))] += 1
+        right = c["SLOPE-"] if delta < 0 else c["SLOPE+"] if delta > 0 else 0
+        wrong = c["SLOPE+"] if delta < 0 else c["SLOPE-"] if delta > 0 else c["SLOPE+"] + c["SLOPE-"]
+        print(f"| {step:+d} | {delta:+d} | {kappa:g} | {c['STEP'] / DRAWS:.3f} | {right / DRAWS:.3f} | {wrong / DRAWS:.3f} | {c['NOT SEPARATED'] / DRAWS:.3f} |")
+
+
+# ---- the arm words (VI's arm_word on the late pools: HELPS = both depths' lo > 0; ADOPT = mean-of-depths point > +5 and
+# no depth's hi < 0; HARM = a depth's hi < 0), pair-only SEs as registered, snapshot noise in the truth
+def arm(true, kappa):
+    snap_sd = math.sqrt(2) * TAU / 2
+    z = rng.gauss(0, 1)
+    d = [true + snap_sd * (math.sqrt(kappa) * z + math.sqrt(1 - kappa) * rng.gauss(0, 1)) + rng.gauss(0, SE_PAIR) for _ in range(2)]
+    lo = [x - 1.96 * SE_PAIR for x in d]
+    hi = [x + 1.96 * SE_PAIR for x in d]
+    if all(x > 0 for x in lo):
+        return "HELPS"
+    if any(x < 0 for x in hi):
+        return "HARM"
+    if sum(d) / 2 > 5:
+        return "ADOPT"
+    return "NOT RESOLVED"
+
+
+print()
+print("| true late gap (both depths) | kappa | P(HELPS) = P(adopted, one arm alone) | P(VI's ADOPT: not an adoption path in VLR) | P(HARM) | P(NOT RESOLVED) |")
+print("|---|---|---|---|---|---|")
+for true in (-30, -15, 0, 10, 20, 25, 30, 37, 40):
+    for kappa in (1.0, 0.0):
+        c = {"HELPS": 0, "ADOPT": 0, "HARM": 0, "NOT RESOLVED": 0}
+        for _ in range(DRAWS):
+            c[arm(true, kappa)] += 1
+        print(f"| {true:+d} | {kappa:g} | {c['HELPS'] / DRAWS:.3f} | {c['ADOPT'] / DRAWS:.3f} | {c['HARM'] / DRAWS:.3f} | {c['NOT RESOLVED'] / DRAWS:.3f} |")
+
+
+# ---- two arms against one M (shared M cells: the contrasts are correlated). The registered decision (coordinator's
+# change, 2026-12-14): an arm is adopted ONLY on HELPS (LB95 > 0 at both depths, VL2's VH adoption bar); both HELPS ->
+# the larger mean of depths; exact tie -> M. Printed beside it: the first draft's rule (HELPS or VI's ADOPT), for comparison.
+def words2(th, tq, kappa):
+    snap_sd = TAU / 2   # per line pool of four nets
+    z = {k: rng.gauss(0, 1) for k in "MHQ"}
+    pools = {}
+    for ln, true in (("M", 0.0), ("H", th), ("Q", tq)):
+        pools[ln] = [true + snap_sd * (math.sqrt(kappa) * z[ln] + math.sqrt(1 - kappa) * rng.gauss(0, 1)) + rng.gauss(0, SE_PAIR / math.sqrt(2))
+                     for _ in range(2)]
+    out = {}
+    for a in "HQ":
+        d = [pools[a][i] - pools["M"][i] for i in range(2)]
+        lo, hi = [x - 1.96 * SE_PAIR for x in d], [x + 1.96 * SE_PAIR for x in d]
+        md = sum(d) / 2
+        w = "HELPS" if all(x > 0 for x in lo) else ("ADOPT" if md > 5 and not any(x < 0 for x in hi) else ("HARM" if any(x < 0 for x in hi) else "NR"))
+        out[a] = (w, md)
+    new = [a for a in "HQ" if out[a][0] == "HELPS"]
+    new_pick = None if not new else max(new, key=lambda a: out[a][1])
+    old = [a for a in "HQ" if out[a][0] in ("HELPS", "ADOPT")]
+    old_pick = None if not old else max(old, key=lambda a: (out[a][0] == "HELPS", out[a][1]))
+    return new_pick, old_pick
+
+
+print()
+print("| true H - M | true Q - M | kappa | P(M continues) | P(H adopted) | P(Q adopted) | first draft (HELPS or ADOPT): P(M continues) |")
+print("|---|---|---|---|---|---|---|")
+for th, tq in ((0, 0), (25, 0), (37, 0), (0, 25), (0, 37), (25, 25), (37, 25), (20, 10), (10, -10), (-20, -20)):
+    for kappa in (1.0, 0.0):
+        c = {None: 0, "H": 0, "Q": 0}
+        old_m = 0
+        for _ in range(DRAWS):
+            n_, o_ = words2(th, tq, kappa)
+            c[n_] += 1
+            old_m += o_ is None
+        print(f"| {th:+d} | {tq:+d} | {kappa:g} | {c[None] / DRAWS:.3f} | {c['H'] / DRAWS:.3f} | {c['Q'] / DRAWS:.3f} | {old_m / DRAWS:.3f} |")

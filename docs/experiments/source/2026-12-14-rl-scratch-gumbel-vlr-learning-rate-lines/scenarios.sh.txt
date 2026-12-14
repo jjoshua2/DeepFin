@@ -1,0 +1,195 @@
+#!/bin/bash
+# The VLR driver dry-run scenarios (real run_VLR.sh, real va_vlr_rule.py and every file it imports; stub launcher /
+# prepare / match / readiness; stub banks of VGR's outcomes made by VGR's OWN registered driver and rule on VFE2's
+# outcome bank made by VFE2's own driver). Each line: NAME want-rc got-rc PASS/FAIL | the driver's last line.
+# SCEN=<regex> runs only the matching groups.
+V=<SCRATCH>
+S=<VGR_SCRATCH>
+P=<CPU_PY>
+T=$V/stubtools/dry.sh
+G_=${SCEN:-.}
+grp() { [[ $1 =~ $G_ ]]; }
+res() { local n=$1 want=$2 got=$3; printf '%-30s want %-3s got %-3s %s | %s\n' "$n" "$want" "$got" "$([ "$want" = "$got" ] && echo PASS || echo FAIL)" "$(grep 'VLR: ' "$V/dry/$n/driver.out" | tail -1 | cut -c28-300)"; }
+run() { local n=$1 o=$2 want=$3; shift 3; rm -rf "$V/dry/$n"; $T "$n" "$o" "$@" > /dev/null 2>&1; res "$n" "$want" $?; }
+again() { local n=$1 o=$2 want=$3; shift 3; cp "$V/dry/$n/driver.out" "$V/dry/$n/driver.out.$(date +%s%N)"; $T "$n" "$o" "$@" > /dev/null 2>&1; res "$n" "$want" $?; }
+cnt() { grep -c "$2" "$V/dry/$1/driver.out"; }
+word() { $P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d["arms"]; s=d["step_slope"]; print("start", d["start_net"], d["arch"], "N", d["n_gens"], "| rungs", d["rungs"], "| H", a["H"]["word"], "/", s["H"]["word"], "| Q", a["Q"]["word"], "/", s["Q"]["word"], "| main", d["main_line"]["word"], "| next", d["main_line_next"])' "$V/dry/$1/run_VLRnext/rule.json" 2>/dev/null || echo "no rule.json"; }
+viw() { $P -I $V/stubtools/viw.py "$V/dry/$1/run_VLRnext/rule.json" "$V/ref" 2>&1 | tail -1; }
+fresh() { rm -rf "$V/dry/$1"; mkdir -p "$V/dry"; cp -al "$V/vgrrun/$2" "$V/dry/$1"; rm -f "$V/dry/$1/driver.out"; for f in arms.log; do cp "$V/dry/$1/$f" "$V/dry/$1/$f.p" && mv "$V/dry/$1/$f.p" "$V/dry/$1/$f"; done; }
+pyedit() { $P -I -c "import json,sys,os; p=sys.argv[1]; d=json.load(open(p)); $2; os.unlink(p); json.dump(d, open(p,'w'), indent=1)" "$1"; }
+recells() {   # recells NEW FROM: NEW = FROM's generations (hard links) with no pilot / deciding cell, rungs.json or rule.json
+  rm -rf "$V/dry/$1"; cp -al "$V/dry/$2" "$V/dry/$1"
+  for f in arms.log driver.out; do cp "$V/dry/$1/$f" "$V/dry/$1/$f.p" && mv "$V/dry/$1/$f.p" "$V/dry/$1/$f"; done
+  rm -rf "$V/dry/$1/run_VLRnext/cells" "$V/dry/$1/run_VLRnext/rungs.json" "$V/dry/$1/run_VLRnext/rule.json"; }
+SL='{"M100": 1, "M256": 1.5, "H100": 1, "H256": 1.5, "Q100": 1, "Q256": 1.5}'
+if grp outcomes; then
+echo "== VGR's outcomes, end to end (VGR's own driver made each base bank)"
+for o in vgr_vh vgr_g; do echo "   base $o: VGR says $($P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["main_line_next"], "(K_G", d["K_G"], ", G", d["arms"]["G"]["word"] + ")")' $V/vgrrun/$o/run_VGRnext/rule.json)"; done
+run happy_vh vgr_vh 0
+echo "   happy_vh: $(word happy_vh)"
+echo "   happy_vh: lines' generations $(for x in run_VH run_VLRH run_VLRQ; do printf '%s %s ' $x $(ls $V/dry/happy_vh/$x/loop | grep -c 'gen_0\(18[8-9]\|19[0-9]\|2[0-2][0-9]\)$'); done); pilot $($P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: v["pilot_mean"] for k, v in d.items()})' $V/dry/happy_vh/run_VLRnext/rungs.json)"
+echo "   happy_vh: base cells reused from VGR $(grep -o '[0-9]* sealed cells re-checked' $V/dry/happy_vh/driver.out | tail -1); start-net cells played by VLR $(ls $V/dry/happy_vh/run_VLRnext/cells | grep -c '_VH187_')"
+run happy_g vgr_g 0
+echo "   happy_g: $(word happy_g)"
+echo "   happy_g: $(grep -o 'first start: .*generations per line' $V/dry/happy_g/driver.out | head -1 | cut -c1-260)"
+fi
+if grp over; then
+echo "== VGR's walk past K (G<K+1> sealed: M's first generation; G<K+2>: refused)"
+fresh g_overshoot vgr_g
+( export XF_BANK=$V/dry/g_overshoot XF_TPL=$S/templates ARM=G MAX_GEN=32; $P -I $S/stubtools/fake_launcher.py loop > /dev/null 2>&1 )
+# VGR's stub launcher omits two fields the REAL loop writes (VGR's real G2 carries both, real_artifacts.out): the realised
+# scheduler and optimizer_continue_check; G32 gets them as the real loop would write them at lr 5e-4
+pyedit $V/dry/g_overshoot/run_VGR/loop/gen_0032/train/manifest.json "o=d['config'].setdefault('realised', {}).setdefault('optimizer', {}); o.update(base_lrs=[5e-4, 5e-4], peak_lr=5e-4, lr_floor=5e-4, param_group_lr=[5e-4, 5e-4]); o['lr_schedule']={**(o.get('lr_schedule') or {}), 'eta_min': 5e-4}; d['summary']['optimizer_continue_check']={'differed': {}, 'reapplied': False, 'group_differed': []}"
+$T g_overshoot vgr_g > /dev/null 2>&1; res g_overshoot 0 $?
+echo "   g_overshoot (VGR's walk trained G32 past K 31): $(grep -o "and VGR's walk's G32 beyond it[^;]*" $V/dry/g_overshoot/driver.out | head -1); first M phase $(grep -o 'VLR: M to generation [0-9]*: start' $V/dry/g_overshoot/driver.out | head -1); $(word g_overshoot)"
+fresh g_overshoot2 vgr_g
+( export XF_BANK=$V/dry/g_overshoot2 XF_TPL=$S/templates ARM=G MAX_GEN=33; $P -I $S/stubtools/fake_launcher.py loop > /dev/null 2>&1 )
+$T g_overshoot2 vgr_g > /dev/null 2>&1; res g_overshoot2 9 $?
+fi
+if grp words; then
+echo "== the words (the same generations as happy_vh; only the cells differ: the stub match's strength table)"
+for spec in "h_step|XF_STEP={\"H100\": 40, \"H256\": 40}" "h_slope|XF_SLOPE={\"M100\": 1, \"M256\": 1.5, \"H100\": 2.5, \"H256\": 3, \"Q100\": 1, \"Q256\": 1.5}" \
+            "q_harm|XF_STEP={\"Q100\": -60, \"Q256\": -60}" "both_help|XF_STEP={\"H100\": 40, \"H256\": 40, \"Q100\": 60, \"Q256\": 60}" \
+            "q_loses|XF_SLOPE={\"M100\": 1, \"M256\": 1.5, \"H100\": 1, \"H256\": 1.5, \"Q100\": -1, \"Q256\": -0.5}" \
+            "top_unbracketed|XF_ELO={\"B@100\": 248, \"B@256\": 1400}" "h_band|XF_STEP={\"H100\": 700, \"H256\": 700}" \
+            "h_small|XF_STEP={\"H100\": 18, \"H256\": 18}" "q_one_depth|XF_STEP={\"Q100\": 90, \"Q256\": 0}" \
+            "h_helps_q_one_depth|XF_STEP={\"H100\": 40, \"H256\": 40, \"Q100\": 120, \"Q256\": 0}"; do
+  n=${spec%%|*}; kv=${spec#*|}
+  recells $n happy_vh; $T $n vgr_vh "$kv" > /dev/null 2>&1; res $n 0 $?
+  echo "   $n: $(word $n)"
+  echo "   $n: VI's arm_word on the same diffs (VI's ADOPT is not an lr path here): $(viw $n)"
+done
+echo "   top_unbracketed pilot: $($P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: (v["rung"], v["bracketed"], list(v["pilot_mean"])) for k, v in d.items()})' $V/dry/top_unbracketed/run_VLRnext/rungs.json)"
+fi
+if grp vgr; then
+echo "== VGR has no usable decision (exit 9 each)"
+fresh vgr_unfinished vgr_vh; grep -v 'VGR: finished:' $V/vgrrun/vgr_vh/arms.log > $V/dry/vgr_unfinished/arms.log.new; mv $V/dry/vgr_unfinished/arms.log.new $V/dry/vgr_unfinished/arms.log
+$T vgr_unfinished vgr_vh > /dev/null 2>&1; res vgr_unfinished 9 $?
+fresh vgr_norule vgr_vh; rm $V/dry/vgr_norule/run_VGRnext/rule.json
+$T vgr_norule vgr_vh > /dev/null 2>&1; res vgr_norule 9 $?
+fresh vgr_edited vgr_vh; pyedit $V/dry/vgr_edited/run_VGRnext/rule.json "d['main_line_next']='VH186'"
+$T vgr_edited vgr_vh > /dev/null 2>&1; res vgr_edited 9 $?
+fresh vgr_words vgr_vh; pyedit $V/dry/vgr_words/run_VGRnext/rule.json "d['arms']['G']['word']='ADOPT'"
+$T vgr_words vgr_vh > /dev/null 2>&1; res vgr_words 9 $?
+fresh vgr_wordsg vgr_vh; pyedit $V/dry/vgr_wordsg/run_VGRnext/rule.json "d['arms']['G']['word']='ADOPT'; d['main_line_next']='G%d' % d['K_G']"
+$T vgr_wordsg vgr_vh > /dev/null 2>&1; res vgr_wordsg 9 $?
+fresh vgr_nok vgr_g; pyedit $V/dry/vgr_nok/run_VGRnext/rule.json "d['K_G']=2"
+$T vgr_nok vgr_g > /dev/null 2>&1; res vgr_nok 9 $?
+fresh vgr_start vgr_vh; pyedit $V/dry/vgr_start/run_VGRnext/start.json "d['base']=150"
+$T vgr_start vgr_vh > /dev/null 2>&1; res vgr_start 9 $?
+fresh vgr_cons vgr_vh; pyedit $V/dry/vgr_cons/run_VGRnext/rule.json "d['consequence'] += ' '"
+$T vgr_cons vgr_vh > /dev/null 2>&1; res vgr_cons 9 $?
+echo "   (vgr_cons: $(grep -o "differs from its re-derivation[^;]*" $V/dry/vgr_cons/driver.out | head -1))"
+fresh vgr_gen vgr_vh; pyedit $V/dry/vgr_gen/run_VH/loop/gen_0170/train/manifest.json "d['summary']['realised_lr_param_groups']=[0.002, 0.002]"
+$T vgr_gen vgr_vh > /dev/null 2>&1; res vgr_gen 9 $?
+echo "   (vgr_gen: a VGR generation edited after VGR's rule: VGR's own rule refuses to re-derive -> $(grep -o 'not valid through its last sealed generation' $V/dry/vgr_gen/driver.out | head -1))"
+fi
+if grp first; then
+echo "== first-start refusals (exit 9)"
+fresh m_beyond vgr_vh; mkdir -p $V/dry/m_beyond/run_VH/loop/gen_0188/collect
+$T m_beyond vgr_vh > /dev/null 2>&1; res m_beyond 9 $?
+fresh h_exists vgr_vh; mkdir -p $V/dry/h_exists/run_VLRH/loop
+$T h_exists vgr_vh > /dev/null 2>&1; res h_exists 9 $?
+fresh q_partial vgr_vh; mkdir -p $V/dry/q_partial/run_VLRQ.partial
+$T q_partial vgr_vh > /dev/null 2>&1; res q_partial 9 $?
+fresh m_runconfig vgr_vh; pyedit $V/dry/m_runconfig/run_VH/loop/run_config.json "d['changes'].append({'diff': {'lr': {'was': 0.0005, 'now': 0.001}}})"
+$T m_runconfig vgr_vh > /dev/null 2>&1; res m_runconfig 9 $?
+fresh g_runconfig vgr_g; pyedit $V/dry/g_runconfig/run_VGR/loop/run_config.json "d['changes'].append({'diff': {'lr': {'was': 0.0005, 'now': 0.001}}})"
+$T g_runconfig vgr_g > /dev/null 2>&1; res g_runconfig 9 $?
+run disk_start vgr_vh 9 XF_FREE_GIB=100
+echo "   disk_start: $(grep -o 'the rest of the run needs about [0-9.]* GiB' $V/dry/disk_start/driver.out | head -1)"
+run disk_start_g vgr_g 9 XF_FREE_GIB=70
+echo "   disk_start_g: $(grep -o 'the rest of the run needs about [0-9.]* GiB' $V/dry/disk_start_g/driver.out | head -1)"
+fi
+if grp pins; then
+echo "== resume against start.json's pins (exit 12 each)"
+for t in rule seal runconfig; do
+  n=pin_$t; run $n vgr_vh 1 XF_FAULT=M:189:fail
+  case $t in
+    rule) pyedit $V/dry/$n/run_VGRnext/rule.json "d['consequence'] += ' '";;
+    seal) pyedit $V/dry/$n/run_VH/loop/gen_0187/train/manifest.json "d['outputs']['model_avg']['sha256']='0'*64";;
+    runconfig) pyedit $V/dry/$n/run_VH/loop/run_config.json "d['changes'].append({'diff': {'lr': {'was': 0.0005, 'now': 0.001}}})";;
+  esac
+  again $n vgr_vh 12
+done
+echo "== the fork prepare"
+run prep_fail vgr_vh 9 XF_PREP_FAULT=fail
+again prep_fail vgr_vh 9
+echo "   prep_fail rerun: $(grep -o 'REFUSED: run_VLRH.partial exists' $V/dry/prep_fail/driver.out | head -1); generations started $(cnt prep_fail 'to generation [0-9]*: start') (want 0)"
+fi
+if grp valid; then
+echo "== validity faults (each -> 13, naming the line, generation and check)"
+for f in H:188:lrignored Q:188:lrignored H:188:noreapply Q:188:noreapply H:188:sched Q:189:sched H:188:vhlr H:188:differed H:189:differed \
+         H:188:changewrong Q:188:nochange H:190:forkman H:191:runconfig M:188:pin M:189:rawinit M:189:playraw M:190:settingsleak \
+         M:190:collectleak M:191:runconfig M:191:games M:192:window M:192:rows M:193:warmup M:193:nocarry M:194:resignwrongcount \
+         M:194:arch M:195:numel H:192:tot Q:192:optcont M:188:noresign M:189:share Q:193:settingsleak M:189:falseresign; do
+  run "v_${f//:/_}" vgr_vh 13 XF_FAULT=$f
+  echo "      $(grep -o 'INVALID: [^;]*' $V/dry/v_${f//:/_}/driver.out | head -1 | cut -c1-170)$(grep -o "STOPPED: the main line's false-resign stop[^;]*" $V/dry/v_${f//:/_}/driver.out | head -1)"
+done
+for f in H:32:lrignored Q:32:noreapply M:33:numel M:32:arch H:33:sched; do
+  run "vg_${f//:/_}" vgr_g 13 XF_FAULT=$f
+  echo "      $(grep -o 'INVALID: [^;]*' $V/dry/vg_${f//:/_}/driver.out | head -1 | cut -c1-170)"
+done
+echo "== H's false-resign stop (H STOPPED; M and Q continue)"
+run h_falsestop vgr_vh 0 XF_FAULT=H:190:falseresign
+echo "   h_falsestop: $(word h_falsestop); H generations $(ls $V/dry/h_falsestop/run_VLRH/loop | grep -c 'gen_0[12][0-9][0-9]$') (incl. 187)"
+fi
+if grp resume; then
+echo "== resume at every stage (first run exits 1 / 10 / 12, rerun exits 0)"
+run resume_loop vgr_vh 1 XF_FAULT=Q:195:fail
+again resume_loop vgr_vh 0
+echo "   resume_loop: prepares started $(cnt resume_loop 'building run_VLR') (this driver.out: the rerun; want 0); first phase of the rerun $(grep -o 'VLR: [MHQ] to generation [0-9]*: start' $V/dry/resume_loop/driver.out | head -1)"
+run pause vgr_vh 10 XF_FAULT=H:191:pause
+rm -f $V/dry/pause/run_VLRH/loop/PAUSE; again pause vgr_vh 0
+echo "   pause rerun: first phase $(grep -o 'VLR: [MHQ] to generation [0-9]*: start' $V/dry/pause/driver.out | head -1)"
+pc=$(grep -o "cell pilot_[a-z0-9]*_H223_s100_c19 start" $V/dry/happy_vh/driver.out | head -1 | cut -d' ' -f2)
+r100=$($P -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["100"]["rung"])' $V/dry/happy_vh/run_VLRnext/rungs.json)
+echo "   (happy_vh: the first H pilot cell $pc, the 100-sim rung $r100)"
+run resume_pilot vgr_vh 12 XF_WRONG_SHA=$pc
+again resume_pilot vgr_vh 0
+echo "   resume_pilot: cells started in the rerun $(cnt resume_pilot 'cell .* start'); generations started $(cnt resume_pilot 'to generation [0-9]*: start') (want 0)"
+fi
+if grp resume_early; then
+# an early-pool cell (Q197 at the 100-sim rung: its first chunk as happy_vh played it; VI's blocks give Q197 chunks 2, 3,
+# 10, 11 -- the first pass named c4, which no net plays, so the fault never fired)
+r100=$($P -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["100"]["rung"])' $V/dry/happy_vh/run_VLRnext/rungs.json)
+ec=$(ls $V/dry/happy_vh/run_VLRnext/cells | grep "^${r100}_Q197_s100_c" | sort -t c -k3 -n | head -1)
+echo "== resume at an early-pool cell ($ec: first run exits 12, rerun exits 0)"
+run resume_early vgr_vh 12 XF_WRONG_SHA=$ec
+n1=$(cnt resume_early 'cell .* start')
+again resume_early vgr_vh 0
+echo "   resume_early: cells started in the first run $n1, in both runs $(cnt resume_early 'cell .* start'); $(word resume_early)"
+fi
+if grp resume; then
+again happy_vh vgr_vh 0
+echo "   happy_vh rerun after completion: generations started $(cnt happy_vh 'to generation [0-9]*: start'), cells started $(cnt happy_vh 'cell .* start'), prepares $(cnt happy_vh 'building run_VLR') (want 0 / 0 / 0)"
+echo "== sealed files tampered (exit 12)"
+rm -rf $V/dry/seal_rungs; cp -al $V/dry/happy_vh $V/dry/seal_rungs
+for f in arms.log driver.out run_VLRnext/rule.json; do cp $V/dry/seal_rungs/$f $V/dry/seal_rungs/$f.p && mv $V/dry/seal_rungs/$f.p $V/dry/seal_rungs/$f; done
+pyedit $V/dry/seal_rungs/run_VLRnext/rungs.json "d['100']['rung'] = 'e1600' if d['100']['rung'] != 'e1600' else 'e1750'"
+$T seal_rungs vgr_vh > /dev/null 2>&1; res seal_rungs 12 $?
+fi
+if grp stops; then
+echo "== refusals and stops"
+run launcher_refuse9 vgr_vh 9 XF_FAULT=H:189:refuse9
+run launcher_refuse2 vgr_vh 9 XF_FAULT=M:190:refuse2
+fresh notready vgr_vh; touch $V/dry/notready/.notready; $T notready vgr_vh > /dev/null 2>&1; res notready 3 $?
+run memory vgr_vh 3 XF_MEM_GIB=10
+run stopall vgr_vh 0 XF_FAULT=M:190:stopall
+echo "   stopall: $(grep -o 'STOP_ALL present before [^;]*' $V/dry/stopall/driver.out | head -1)"
+echo 200 > $V/free_gib_midrun.txt
+run disk_midrun vgr_vh 9 XF_FREE_GIB=$V/free_gib_midrun.txt XF_FAULT=Q:191:diskfull
+again disk_midrun vgr_vh 9 XF_FREE_GIB=$V/free_gib_midrun.txt
+echo "   disk_midrun rerun: $(grep 'VLR: ' $V/dry/disk_midrun/driver.out | tail -1 | cut -c28-200)"
+echo "== a line's last generation invalid, then a rerun (exit 13 both times; no cell, no rule.json)"
+run lastgen_invalid vgr_vh 13 XF_FAULT=Q:223:rows
+again lastgen_invalid vgr_vh 13
+echo "   lastgen rerun: $(grep -o 'before the schedule: .*INVALID[^;]*' $V/dry/lastgen_invalid/driver.out | head -1 | cut -c1-160); generations started in the rerun $(cnt lastgen_invalid 'to generation [0-9]*: start'); cells started $(cnt lastgen_invalid 'cell .* start'); rule.json $([ -f $V/dry/lastgen_invalid/run_VLRnext/rule.json ] && echo yes || echo no)"
+fi
+if grp guard; then
+echo "== net guard (va_vlr_rule.py net on happy_vh: VH187 start, N 36)"
+for n in VH187 VH223 H188 H223 Q188 Q223 VH186 VH224 H187 H224 Q187 G31 G188 F188 VH0188 h188 VA79 H１８８; do
+  o=$(cd $V/dry/happy_vh && $P -I va_vlr_rule.py net "$n" run_VLRnext . 2>&1 | tail -1)
+  case "$o" in *REFUSED*) echo "   $n: REFUSED";; *"not sealed"*) echo "   $n: allowed by the guard, not sealed here";; *) echo "   $n: allowed (${o##*$'\t'})" | cut -c1-40;; esac
+done
+fi

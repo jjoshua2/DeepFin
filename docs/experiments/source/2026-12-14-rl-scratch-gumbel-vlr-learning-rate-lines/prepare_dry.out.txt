@@ -1,0 +1,38 @@
+vh/H                   want 0 got 0 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): done: <SCRATCH>/pdry/vh/run_VLRH (first loop stage = generation 82 COLL
+   vh/H: loop
+omitted_outputs.json
+prepared_from_VH81.json
+timeline.txt; gen_0081 whole: manifest.json model.pt model_avg.pt presented.npz snapshots weight_average_state.pt ; gen_0050 train lean: manifest.json presented.npz weight_average_state.pt ; gen_0050 shards: shard_00000.meta.npz 
+   omitted outputs listed: 321; seal: H VH 81 2026-12-14-rl-scratch-gumbel-vlr-learning-rate-lines.md
+   source untouched: 0 files modified
+vh/H                   want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: <SCRATCH>/pdry/vh/run_VLRH exists
+vh/Q                   want 0 got 0 PASS | prepare_run_VLR (run_VLRQ from run_VH at VH81): done: <SCRATCH>/pdry/vh/run_VLRQ (first loop stage = generation 82 COLL
+vh/X                   want 1 got 1 PASS | <TMPROOT> H|Q
+sha/H                  want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: checks failed on the copy; <SCRATCH>/pdry/sha/run_VLRH.partial
+   sha: BAD sha/run_VLRH.partial/loop/gen_0040/collect/games.jsonl: sha256 92e78d0b0329 ; .partial left: yes
+sha/H                  want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: <SCRATCH>/pdry/sha/run_VLRH.partial exists (an earlier attempt
+pin/H                  want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: checks failed on the copy; <SCRATCH>/pdry/pin/run_VLRH.partial
+   pin: BAD generation 80's train ran at {'sha': '5bc99931fbc702118717370b4ff37294cd7db05e'
+pin79/H                want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: checks failed on the copy; <SCRATCH>/pdry/pin79/run_VLRH.parti
+next/H                 want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: <SCRATCH>/pdry/next/run_VH already holds generation 82 (H must
+changes/H              want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: checks failed on the copy; <SCRATCH>/pdry/changes/run_VLRH.par
+shape/H                want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: checks failed on the copy; <SCRATCH>/pdry/shape/run_VLRH.parti
+meta/H                 want 0 got 0 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): done: <SCRATCH>/pdry/meta/run_VLRH (first loop stage = generation 82 CO
+   meta (a second meta file present in the source: copied, byte-identical): shard_00000.meta.npz shard_00001.meta.npz 
+noavg/H                want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: checks failed on the copy; <SCRATCH>/pdry/noavg/run_VLRH.parti
+nostart/H              want 1 got 1 PASS | <TMPROOT>
+badline/H              want 1 got 1 PASS | <TMPROOT> names line 'F' in 'run_VH'
+unsealed/H             want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VH at VH81): REFUSED: <SCRATCH>/pdry/unsealed/run_VH gen_0060/train is not sealed
+g/H                    want 0 got 0 PASS | prepare_run_VLR (run_VLRH from run_VGR at G3): done: <SCRATCH>/pdry/g/run_VLRH (first loop stage = generation 4 COLLECT
+g/Q                    want 0 got 0 PASS | prepare_run_VLR (run_VLRQ from run_VGR at G3): done: <SCRATCH>/pdry/g/run_VLRQ (first loop stage = generation 4 COLLECT
+   g/Q: loop
+omitted_outputs.json
+prepared_from_G3.json
+timeline.txt; gen_0001 train lean: manifest.json presented.npz weight_average_state.pt 
+gch/H                  want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VGR at G3): REFUSED: checks failed on the copy; <SCRATCH>/pdry/gch/run_VLRH.partial 
+gpin/H                 want 1 got 1 PASS | prepare_run_VLR (run_VLRH from run_VGR at G3): REFUSED: checks failed on the copy; <SCRATCH>/pdry/gpin/run_VLRH.partial
+== the registered bank with an override set (refused before anything is read)
+realbank+XF_PY         want 1 got 1 PASS | REFUSED: dry-run override XF_PY is set while the bank is the registered bank
+== the G source with VGR's walk's G<K+1> (allowed) and G<K+2> (refused)
+gover/H                want 0 got 0 PASS | prepare_run_VLR (run_VLRH from run_VGR at G3): done: <SCRATCH>/pdry/gover/run_VLRH (first loop stage = generation 4 COL
+gover/Q                want 1 got 1 PASS | prepare_run_VLR (run_VLRQ from run_VGR at G3): REFUSED: <SCRATCH>/pdry/gover/run_VGR already holds generation 5 (Q must

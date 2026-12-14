@@ -1,0 +1,67 @@
+"""A synthetic source run for prepare_dry.sh: BANK/RUN/loop gen_0000 .. gen_FORK (+ optional extra generation), every
+stage's outputs written as small files with their sealed sha256 computed by the loop's own tree hash (relative names +
+per-file digests), recorded paths under PREFIX_RUN (run_VE for VH's 0-79, as the real run_VH records) mapped by the
+prepare to the source. Usage: mk_prep_tree.py BANK LINE FORK"""
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+bank, line, fork = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+run = bank / ("run_VH" if line == "VH" else "run_VGR")
+VA_PIN, LOOP_PIN = "5bc99931fbc702118717370b4ff37294cd7db05e", "4acb64300261f975c75b44ca8926d9194c442d0e"
+
+
+def sha_file(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def sha_tree(p):
+    if p.is_file():
+        return sha_file(p)
+    h = hashlib.sha256()
+    for c in sorted(x for x in p.rglob("*") if x.is_file()):
+        h.update(str(c.relative_to(p)).encode()); h.update(b"\0"); h.update(sha_file(c).encode()); h.update(b"\n")
+    return h.hexdigest()
+
+
+def put(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+
+
+def rec(p, g):
+    rel = p.relative_to(run / "loop")
+    pre = bank / "run_VE" if line == "VH" and g <= 79 else run   # VH 0-79: recorded as run_VE's (VL2's lean copies)
+    return {"path": str(pre / "loop" / rel), "sha256": sha_tree(p)}
+
+
+loop = run / "loop"
+put(loop / "gen_0000" / "model.pt", b"init")
+(loop / "gen_0000" / "manifest.json").write_text(json.dumps({"stage": "init", "outputs": {"model": rec(loop / "gen_0000" / "model.pt", 0)}}))
+for g in range(1, fork + 1):
+    d = loop / f"gen_{g:04d}"
+    c, t = d / "collect", d / "train"
+    put(c / "games.jsonl", f"games {g}\n".encode()); put(c / "stats.json", json.dumps({"rows": g}).encode())
+    put(c / "shards" / "shard_00000.zarr" / "0.0", f"rows {g}".encode()); put(c / "shards" / "shard_00000.meta.npz", f"meta {g}".encode())
+    for f in ("model.pt", "model_avg.pt", "weight_average_state.pt"):
+        put(t / f, f"{f} {g}".encode())
+    put(t / "presented.npz", f"presented {g}".encode()); put(t / "snapshots" / "step_125" / "model.pt", f"snap {g}".encode())
+    pin = VA_PIN if line == "VH" and g <= 79 else LOOP_PIN
+    (c / "manifest.json").write_text(json.dumps({"stage": "collect", "git": {"sha": pin, "dirty": False},
+        "outputs": {n: rec(c / f, g) for n, f in (("games", "games.jsonl"), ("stats", "stats.json"), ("shards", "shards"))}}))
+    (t / "manifest.json").write_text(json.dumps({"stage": "train", "git": {"sha": pin, "dirty": False},
+        "outputs": {n: rec(t / f, g) for n, f in (("model", "model.pt"), ("model_avg", "model_avg.pt"), ("weight_average_state", "weight_average_state.pt"),
+                                                  ("presented", "presented.npz"), ("snapshot_125_model", "snapshots/step_125/model.pt"))}}))
+five = [{"snapshot_updates": {"was": None, "now": "125"}},
+        {"value_head_lr_mult": {"was": 1.0, "now": 0.25}, "w_wdl": {"was": 1.0, "now": 0.25}},
+        {"weight_average": {"was": "off", "now": "tail"}},
+        {"weight_average": {"was": "tail", "now": "ema"}, "weight_average_decay": {"was": 0.99, "now": 0.996}},
+        {"lr": {"was": 0.001, "now": 0.0005}, "reapply_optimizer_hparams": {"was": False, "now": True}, "resign_threshold": {"was": None, "now": -0.9}}]
+(loop / "run_config.json").write_text(json.dumps({"settings": {"sims": 100, "fast_sims": 16, "full_prob": 0.25, "collect_procs": 6, "concurrency": 128, "games": 3840},
+                                                  "changes": [{"diff": x} for x in (five if line == "VH" else [])]}))
+put(loop / "probe.npz", b"probe")
+start = bank / "run_VLRnext" / "start.json"
+start.parent.mkdir(parents=True, exist_ok=True)
+start.write_text(json.dumps({"line": line, "run": run.name, "base": fork, "net": f"{line}{fork}"}))
+print(f"synthetic {run.name}: generations 0-{fork}")

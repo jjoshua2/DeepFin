@@ -1,0 +1,8 @@
+t=5s: stub pid 945058 alive=True argv='python -I stub_body.py stubargv.n6rHeh'; 4 processes checked; classified as GPU work: none
+t=5s: negative control (round 1 argv) -> 'simple_rl_loop.py'
+t=30s: stub pid 945058 alive=True argv='python -I stub_body.py stubargv.n6rHeh'; 4 processes checked; classified as GPU work: none
+t=30s: negative control (round 1 argv) -> 'simple_rl_loop.py'
+t=60s: stub pid 945058 alive=True argv='python -I stub_body.py stubargv.n6rHeh'; 4 processes checked; classified as GPU work: none
+t=60s: negative control (round 1 argv) -> 'simple_rl_loop.py'
+stub output: gpu_gate: simple_rl_loop: OK 
+PASS: the stub part is not GPU work to the gate's own clauses

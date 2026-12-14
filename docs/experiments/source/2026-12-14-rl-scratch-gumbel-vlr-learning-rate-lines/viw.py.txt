@@ -1,0 +1,14 @@
+"""VI's arm_word on the diffs a VLR rule.json stores (to show where VI's non-inferiority ADOPT would have fired).
+Usage: viw.py RULE_JSON RULE_DIR"""
+import json
+import sys
+
+sys.path.insert(0, sys.argv[2])
+import va_vi_rule as vi  # noqa: E402
+
+d = json.load(open(sys.argv[1]))["arms"]
+out = []
+for a in ("H", "Q"):
+    x = d[a]
+    out.append(f"{a} {vi.arm_word({int(k): v for k, v in x['diffs'].items()}, x['mean_of_depths']) if x.get('diffs') else x['word']}")
+print("; ".join(out))
