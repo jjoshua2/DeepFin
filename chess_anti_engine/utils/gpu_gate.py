@@ -299,8 +299,20 @@ def _proc_state(pdir: Path) -> str | None:
 
 
 def _is_zombie(pdir: Path) -> bool:
-    """A zombie/dead task has released every fd (and its /proc fd dir reads EACCES), so it cannot hold the GPU."""
-    return _proc_state(pdir) in _DEAD_STATES
+    """A zombie/dead process has released every fd (and its /proc fd dir reads EACCES), so it cannot hold the GPU.
+
+    The leader's state alone is not enough: a thread-group leader that exited via pthread_exit / SYS_exit shows Z
+    (empty cmdline, EACCES fd dir) while its other threads still hold the fd table. Dead only if EVERY task under
+    /proc/<pid>/task is dead; an unreadable task dir fails closed."""
+    if _proc_state(pdir) not in _DEAD_STATES:
+        return False
+    try:
+        tasks = list((pdir / "task").iterdir())
+    except FileNotFoundError:
+        return True  # reaped since the state read
+    except OSError:
+        return False  # fail closed
+    return all(_proc_state(t) in _DEAD_STATES for t in tasks)
 
 
 def _exited_holding_nothing(pdir: Path, sleep: Callable[[float], None]) -> bool:
