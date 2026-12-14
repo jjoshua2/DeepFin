@@ -22,7 +22,7 @@
 # its own hash): its sha256 is in the record.
 REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206   # the registered bank
 B=${XF_BANK:-$REAL_BANK}
-REC_PR=__PR__   # this record's PR
+REC_PR=1975   # this record's PR
 LVL_SHA=34b66da2ca27002c1ce5b8f11274037bb1f12032d93dd9a0bd9b17717877afde   # launch_scratch_VLR.sh
 P_SHA=cdafcea7c595652d6092587fa1929e610ba37badbc4c1049bc9a84b7a3a89666   # prepare_run_VLR.sh
 R_SHA=9ce5436b2e6ee1a9111b62d8bb10324249435f5bc754659538f9de25040368ec   # va_vlr_rule.py

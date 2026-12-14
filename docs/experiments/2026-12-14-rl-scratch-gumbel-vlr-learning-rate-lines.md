@@ -379,8 +379,8 @@ with a `.txt` suffix. Install each without the suffix; the sha256 is the same.
 
 | File | sha256 | What it is |
 |---|---|---|
-| `run_VLR.sh` | `ec0431ee90d4f19c27a4f889f469c332c2e9f3a2ca913a7b4d31ef7cb296676b` | the driver: start, the two forks, the interleaved loop, pilot, cells, rule, report; it pins `check_VLR_ready.sh` by sha256 |
-| `check_VLR_ready.sh` | `15c53d14db7c8750605eb2f80a477bd9abe44075492a1dd08d77fe56ec179399` | readiness: 14 pinned files, two pinned worktrees and their extensions, VGR's `rule.json`, live pids, STOP_ALL, this PR merged |
+| `run_VLR.sh` | `d7fe0ec918646af3df4cf1f5383ff42b052a9519a4e51bfaf773f75a2a74fecb` | the driver: start, the two forks, the interleaved loop, pilot, cells, rule, report; it pins `check_VLR_ready.sh` by sha256 |
+| `check_VLR_ready.sh` | `6be95984019cc5f9a1906b1993995958ca244389a382eb2f16e0c829dff3a353` | readiness: 14 pinned files, two pinned worktrees and their extensions, VGR's `rule.json`, live pids, STOP_ALL, this PR merged |
 | `va_vlr_rule.py` | `9ce5436b2e6ee1a9111b62d8bb10324249435f5bc754659538f9de25040368ec` | the rule: VGR's decision, the start, validity, the schedule, the extended ladder, the pilot, words, step vs slope, consequence, report, cost |
 | `launch_scratch_VLR.sh` | `34b66da2ca27002c1ce5b8f11274037bb1f12032d93dd9a0bd9b17717877afde` | the launcher: M, H and Q generations |
 | `prepare_run_VLR.sh` | `cdafcea7c595652d6092587fa1929e610ba37badbc4c1049bc9a84b7a3a89666` | the fork copy: `run_VLR<X>.partial`, every sealed output re-hashed, pins, changes, then the rename |
@@ -555,8 +555,9 @@ READY with this run's own live pids. NOT READY for:
   - the new rows equal e2500's with only UCI_Elo changed;
   - VFE2's real cell `e2500_VH151_s256_c14` re-checks valid through VLR's extended ladder, and fails when claimed as e2650.
 
-**Second pass before install** (`second_pass.sh`, for the coordinator; I have not run it, because VGR has not
-finished). Once VGR's `finished:` line is in `arms.log`, it reruns the same checks on VGR's finished files, using the
+**Second pass before install** (`second_pass.sh`, for the coordinator). I ran it once as a smoke test from this
+source directory while VGR was unfinished (`second_pass_smoke.out`): rc 0, ALL PROVEN, with VGR's decision refused
+as expected. Once VGR's `finished:` line is in `arms.log`, it reruns the same checks on VGR's finished files, using the
 bank's rule files at their pinned sha256 and the production python. It also proves:
 
 - VGR's real sealed decision, re-derived;
