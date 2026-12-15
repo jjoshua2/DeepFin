@@ -1,6 +1,10 @@
 # 2026-12-15 · Can the first six blocks tell when four more will help?
 
-**CPU mechanism screen · preregistration · no study result yet.** The hypothesis is that a linear function of the board's intermediate tokens can identify boards where repeating the middle four blocks reduces prediction loss. The test compares this rule with uniform random assignment of exactly the same number of extra passes in each generation. A positive result would justify measuring routing cost. This experiment makes no strength, production or GPU scheduling decision.
+**[BELOW_SCREEN_SIZE](#verdict-on-2026-12-15).** Routing 25.3% of positions through the repeat gave a measured gain of −0.000102 nat per board over count-matched random selection. The upper confidence limit was +0.000161 nat per board, below the +0.002 required to nominate timing.
+
+## Preregistration
+
+The hypothesis is that a linear function of the board's intermediate tokens can identify boards where repeating the middle four blocks reduces prediction loss. The test compares this rule with uniform random assignment of exactly the same number of extra passes in each generation. A positive result would justify measuring routing cost. This experiment makes no strength, production or GPU scheduling decision.
 
 [Growing from eight to twelve blocks](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md) left the playing advantage unresolved at both search depths. Comparing separately trained networks also mixes extra depth with lineage and different training histories. Here the early and full predictions on a board come from **one set of weights**. A second arm with independent copies of the repeated blocks checks what depends on sharing weights. A shorter control detects damage to the early exit from training two exits jointly.
 
@@ -85,3 +89,74 @@ nice -n 19 taskset -c "$CORES" "$CPU_PY" -IB "$SRC/study.py" run --archive "$ARC
 ```
 
 Keep the external inventory digest and all stage locks. Require independent numerical replay of the saved logits, routes and opening draws, plus a non-author review before publishing a conclusion. A missing seal, incomplete quota, source change, budget breach, nonfinite value or failed check means **INCOMPLETE**. Wait for any missing source seals. Retain interrupted or failed output separately. An infrastructure interruption may be retried from the beginning with identical inputs, code, seed and remaining budget in a new directory, without inspecting partial gains. Document any code correction before rerunning. Reuse sealed observations for estimator corrections. Never substitute generations or retune on these tests.
+
+## Verdict on 2026-12-15
+
+**BELOW_SCREEN_SIZE.** The score sent 4,666 of 18,432 held-out boards through the extra four blocks. It gained **−0.000102 nat per board** over assigning those passes at random within each generation. The paired 95% interval [−0.000359, +0.000161] includes zero and its upper limit is below the registered +0.002. No GPU timing trial is nominated.
+
+The extra pass changed the predictions. The score failed to identify which changes would help. The tied model's short exit had lower mean loss than either always repeating or routing. Replacing the second visit with independently trainable copies gave a similar result. These are prediction losses on self-play roots after 96 updates. Fixed-depth RL, additional width, inference speed on search leaves and playing strength remain open.
+
+### Did extra work pay for itself?
+
+The unit is natural-log loss per original input. Smaller losses and larger gains are better. The random comparison is exact in expectation. The hash row is one independent count-matched assignment. Hindsight uses the best observed changes, including outcome noise. It is an upper bound for this sample.
+
+| Measurement | Tied | Untied, descriptive |
+|---|---:|---:|
+| Routed share | 25.31% | 25.24% |
+| Always short | 1.545450 | 1.545469 |
+| Always full | 1.546456 | 1.546648 |
+| Random assignment | 1.545702 | 1.545763 |
+| Learned assignment | 1.545804 | 1.545874 |
+| Gain vs random | −0.000102 | −0.000111 |
+| 95% interval | [−0.000359, +0.000161] | [−0.000378, +0.000163] |
+| Policy contribution | −0.0001033 | −0.0001024 |
+| Weighted WDL contribution | +0.0000017 | −0.0000082 |
+| Hash gain | +0.000076 | +0.000080 |
+| Hindsight gain | +0.012873 | +0.013350 |
+| Fraction captured | −0.79% | −0.83% |
+
+The unadapted actor scored 1.549313. Adapting only the short path gave 1.545498. The tied rule lost 0.000306 nat per board against that cheaper control. Of 8,901 boards with positive observed benefit, it selected 2,277, close to the random expectation of 2,253.1. Those boards gained 56.88 nats in total. The other 2,389 selected boards lost 63.40. The rule left 202.04 nats of positive changes unselected. Knowing which boards would gain requires predicting the sign and size of an uncertain change.
+
+Each row below covers 3,072 games. Each triple gives the number routed, the Spearman correlation of score with observed benefit, and gain in **thousandths of a nat**. The 18,432 test opening IDs were distinct, giving 18,432 effective clusters for the 10,000 paired draws.
+
+| Generation | Tied | Untied |
+|---|---:|---:|
+| VH191 | 814 / +0.007 / +0.190 | 821 / +0.007 / +0.240 |
+| VH192 | 782 / −0.031 / −0.477 | 772 / −0.032 / −0.456 |
+| VH193 | 740 / −0.009 / −0.282 | 751 / −0.011 / −0.424 |
+| VH194 | 758 / −0.008 / −0.258 | 754 / −0.006 / −0.318 |
+| VH195 | 792 / +0.000 / −0.015 | 781 / +0.003 / +0.060 |
+| VH196 | 780 / +0.016 / +0.232 | 774 / +0.013 / +0.234 |
+
+Only two tied gains were positive. Mean tied benefits by increasing score decile in the same units were −0.51, −0.52, −2.60, −0.22, −1.18, +0.20, −0.86, −1.73, −2.20 and −0.43. Both regressions retained all 256 channels at rank 256. Effective degrees of freedom were 40.94 each. Calibration score standard deviations were 0.004734 and 0.005038. The cutoffs were −0.001302 and −0.001494, with one board at each boundary. The quota therefore included boards for which the score itself predicted a loss.
+
+### Which mistakes changed?
+
+A policy conflict means the short exit chose a move outside the target's tied maxima. WDL uses the recorded result. Confidence is at least 0.8 on the short prediction. The groups overlap.
+
+| Tied arm | Routed | Missed | Expected routed at random |
+|---|---:|---:|---:|
+| Policy conflict | 1,917 | 6,307 | 2,082.0 |
+| Confident policy conflict | 98 | 393 | 124.4 |
+| Confident policy agreement | 1,129 | 2,722 | 974.9 |
+| WDL mismatch | 1,326 | 4,591 | 1,497.3 |
+| Confident WDL mismatch | 86 | 185 | 68.6 |
+| Confident WDL agreement | 1,471 | 2,971 | 1,124.9 |
+| Absolute expected-score error ≥ 1 | 862 | 3,485 | 1,100.1 |
+
+Always repeating would fix 103 policy choices and break 124. Routing realized 24 fixes and 32 new mistakes. For WDL the corresponding numbers were 98 and 113 with full repetition, 21 and 25 with routing. Neither arm flipped a confident prediction between right and wrong. Excluding resignations gave a tied gain of −0.000181 on 6,716 rows. Restricting to recorded roots gave −0.000095 on 18,247, excluding one-hot targets gave −0.000114 on 14,740, and requiring stable reconstructed targets gave −0.000104 on 18,130. These cuts preserve the frozen score and cutoff.
+
+### Intervention and cost
+
+Both gates were active on 94 of 96 updates and never hit the clamp. They finished at −0.06445 and −0.06633. The signed gate ended up subtracting a small fraction of the repeat residual. Median absolute loss changes of 0.01710 and 0.01761 cleared the 0.001 floor. The initial extra branch gradient and untied copy's first update were zero as required.
+
+Tied and untied adaptation trained 1,845,761 and 3,691,521 parameters respectively, out of 16,001,238 and 17,846,998. The plain control trained 1,845,760. A paired forward used 14 block applications per board with the shared prefix and two suffix calls. The plain path used eight. Sparse execution would average 9.013 and 9.010 applications against eight always short and twelve always full. On all 60 physical routing checks across the two arms and six test generations, the largest absolute logit discrepancy was 0.00000477. The subset checks account for actual block rows. Dense exits supplied the primary observations.
+
+The single CPU run took 39 minutes 53 seconds end to end, including preparation, all arms and sealing. Peak resident memory reached 1.41 GiB. No games or GPU hours were spent on this study. Hardware timing would have to include routing, padding and synchronization. The inference mix in search and the effects of longer training can differ from this one frozen stream.
+
+### Evidence
+
+- [Full numerical report](results/2026-12-15-rl-scratch-tied-routing/report.json) includes both arms' per-generation deciles, event counts, missed benefits, random expectations, losses and sensitivity cuts. [Subset checks](results/2026-12-15-rl-scratch-tied-routing/subset.json) and [resource measurements](results/2026-12-15-rl-scratch-tied-routing/cost.json) are from the same seal.
+- Registration commit `91881304b7b72d958f707a3620d44179ef5c4ac3`. The private evidence set `analysis_route_screen_20261215` preserves the 73-entry study inventory, raw observations, models, locks, run log and independent checks. The study inventory SHA-256 is `232f018921f2dcfeebeb14de81e8381e70397d0f333ac5fad4509233f00e854d`.
+- The registered replay reproduced the result. A separate NumPy implementation refit both scores by singular value decomposition, matched all 36,864 held-out decisions and reproduced both gains and all interval endpoints within 2 × 10⁻¹⁸. Its inventory SHA-256 is `87c56540cdab566b61846ba9e33d88488ec052a4257aef3abc1b194954ac0f92`.
+- A source audit reconstructed all 26,112 selections in order from 631,483 rows across 54 shards. It excluded 10,439 historical matches using 14,370,015 metadata entries. Replaying all selected games verified the board tensors, legal masks, final positions and side-to-move labels. The audit accepted recorded tablebase outcomes. The VH187 average carried over all 278 tensors exactly with one new zero gate.
