@@ -128,7 +128,9 @@ def read_games_jsonl(path: Path) -> dict[int, dict[str, Any]] | None:
         line = json.loads(raw)
         g = int(line["game_id"])
         if g in out:
-            raise GameTableRefused(f"{path}: game {g} has two lines")
+            raise GameTableRefused(f"{path}: game {g} has two lines (game ids are content hashes, so identical games "
+                                   "share one; see the collect's stats.duplicate_game_ids): the rows cannot be "
+                                   "split by game")
         out[g] = {k: line.get(k) for k in ("rows", "result", "resolution", "stockfish_opponent", "deepfin_color",
                                            "total_plies", "start_ply")}
     return out

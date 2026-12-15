@@ -34,7 +34,7 @@ The owner asked (2026-12-15) how this compares with the cap from PR #1468, then 
   positions chosen by a hash of (game, ply) and drops the rest from the value term (the same R in both presentations).
   With labels correlated within a game the spread version is the less noisy at equal per-game weight; Kish's effective
   row count in the `weights` report measures the difference on the real replay.
-- **In VS10's data** its Stockfish games carry 10.0 to 17.1 value rows a game, so a cap of 8 bites mildly on almost
+- **In VS10's data** its Stockfish games carry 10.0 (wins) to 17.1 (draws) value rows a game, so a cap of 8 bites mildly on almost
   every one, and hard on long self-play games.
 - **They cannot stack.** Settings validation refuses `--value-game-weighting` other than `position` together with
   `--value-rows-per-game > 0`, so no arm can correct twice.
@@ -125,25 +125,28 @@ PIN=<sha of main including this PR>
 git -C <main checkout> worktree add --detach "$W" "$PIN"
 (cd "$W" && "$PY" scripts/build_production_extensions.py)
 
+set -euo pipefail   # any failed step or check below stops the script before GPU time
 mkdir -p "$O"
 for g in $(seq 51 60); do printf '%s\n' "$B/run_VS3/loop/gen_$(printf %04d "$g")/collect"; done > "$O/sources.txt"
-test -f "$B/run_VA/loop/gen_0050/train/model.pt" && test -f "$B/run_VS3/loop/run_config.json" \
-  && xargs -n1 test -d < "$O/sources.txt" && echo paths ok
+test -f "$B/run_VA/loop/gen_0050/train/model.pt"
+test -f "$B/run_VS3/loop/run_config.json"
+xargs -n1 test -d < "$O/sources.txt"
+echo paths ok
 
 cd "$W"
 # Stage 0 (CPU)
 "$PY" scripts/value_game_weighting_screen.py train-flags --run-config "$B/run_VS3/loop/run_config.json" --out "$O/flags.txt"
 "$PY" scripts/value_game_weighting_screen.py weights --sources-file "$O/sources.txt" --out "$O/weights.json"
 mapfile -t FLAGS < "$O/flags.txt"
-i=$(printf '%s\n' "${FLAGS[@]}" | grep -nx -- '--value-rows-per-game' | cut -d: -f1)
-if [ -n "$i" ] && [ "${FLAGS[$i]}" = 0 ]; then echo "no cap pinned"; else echo "STOP: run_VS3 pinned a value-row cap"; fi
+i=$(printf '%s\n' "${FLAGS[@]}" | grep -nx -- '--value-rows-per-game' | cut -d: -f1 || true)
+if [ -n "$i" ] && [ "${FLAGS[$i]}" = 0 ]; then echo "no cap pinned"
+else echo "STOP: run_VS3 pinned a value-row cap (amend the record before any arm)"; exit 1; fi
 
 # Stage 1 (GPU): one arm at a time
 for arm in position sqrt game; do
   "$PY" scripts/simple_rl_loop.py replay --out-dir "$O/arm_$arm" --sources-file "$O/sources.txt" \
     --init-checkpoint "$B/run_VA/loop/gen_0050/train/model.pt" --seed 2026121501 --device cuda \
-    "${FLAGS[@]}" --init-optimizer-state checkpoint --warmup-steps 0 --value-game-weighting "$arm" \
-    || break
+    "${FLAGS[@]}" --init-optimizer-state checkpoint --warmup-steps 0 --value-game-weighting "$arm"
 done
 
 # The screen: playing nets (deciding), then raw nets (reported)
@@ -160,6 +163,11 @@ weights are then reported beside the schemes), train it with the same loop body 
 `--value-rows-per-game 8` in place of `--value-game-weighting "$arm"`, into `$O/arm_cap8`, and add
 `--model cap8="$O/arm_cap8/model_avg.pt"` (or `model.pt`) to each `eval`. It is read by the same rule as the other
 arms.
+
+**Duplicate game ids.** Game ids are content hashes, so two identical games share one id (each collect counts them
+in `stats.duplicate_game_ids`). The weighting cannot split such rows by game, so `weights` refuses a repeated id
+inside a collect (and the replay already refuses one across collects). If stage 0 stops on it, the experiment stops:
+the fix is an amendment that names the games, never a silent merge of their rows.
 
 If `run_VS3`'s collects or VA50's checkpoint sit elsewhere than these paths, stop and correct the paths in an
 amendment: the sources must be VS 51–60 and the start must be the net `run_VS3` started from (its `run_config.json`
@@ -192,7 +200,8 @@ NLL difference (arm − control):
 The script prints this word as `screen_verdict`. The +0.002 nat tolerance is a judgment call: small against the
 value NLL's spread across generations, large against the bootstrap noise expected on several thousand held-out games.
 If more than one arm reads PROMISING, stage 2 takes the one with the smaller row-weighted NLL difference (a tie goes
-to the smaller change: `cap8` if it ran, then `sqrt`, then `game`). No arm PROMISING: the flag stays off and this record closes with the readout.
+to `sqrt`, then `game`, then `cap8` if it ran: `sqrt` moves the weights least, and the cap drops rows from the
+value term). No arm PROMISING: the flag stays off and this record closes with the readout.
 
 Reported, deciding nothing: the raw nets' screen; Brier, bias and calibration error; every group's paired
 differences (short / long, length bins, outcome, opponent); the weight report.
