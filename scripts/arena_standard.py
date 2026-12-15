@@ -2755,6 +2755,7 @@ def play_paired_games_matched_sims_rolling(
     done = 0
     last_report = 0
     drain_freed = False
+    checked = 0
     announce_sprt_armed(sprt, where="rolling")
     while queue or boards:
         _PAUSE.hold()
@@ -2774,7 +2775,7 @@ def play_paired_games_matched_sims_rolling(
         ko: list[int] = []
         kt: list[float] = []
         unresolved_js: list[int] = []
-        for j in range(len(boards)):
+        for j in range(checked, len(boards)):
             b = boards[j]
             res: str | None = None
             termination = "rules"
@@ -2827,9 +2828,9 @@ def play_paired_games_matched_sims_rolling(
                 f"pair={ids[gids[first] // 2]} half={gids[first] % 2}; "
                 "refusing a fabricated draw (--on-max-plies abort)"
             )
-        boards[:], gids[:], awhite[:], gplies[:] = kb, kg, ka, kp
-        gfens[:], goffs[:], gt0[:] = kf, ko, kt
-        groots[:], gstacks[:] = kr, ks
+        boards[checked:], gids[checked:], awhite[checked:], gplies[checked:] = kb, kg, ka, kp
+        gfens[checked:], goffs[checked:], gt0[checked:] = kf, ko, kt
+        groots[checked:], gstacks[checked:] = kr, ks
         # Submit full pair IDs after reap. The monitor buffers faster suffix
         # completions until all earlier pairs are complete; no missing-pair
         # imputation or completion-order selection enters the LLR.
@@ -2854,7 +2855,14 @@ def play_paired_games_matched_sims_rolling(
                 flush=True,
             )
             break
-        _refill()  # backfill the slots the reaped games freed — keep the pool full
+        # Replacement openings need the same rules and tablebase checks as
+        # the initial pool before either seat searches. Only reap the new
+        # suffix until the pool is stable, leaving live games untouched.
+        checked = len(boards)
+        _refill()
+        if len(boards) > checked:
+            continue
+        checked = 0
         if free_cached_vram and not drain_freed and not queue and len(boards) < pool_size:
             # Drain has begun: the queue is empty, so the pool only shrinks from
             # here and the allocator's full-width segments will never be reused.
@@ -3449,6 +3457,17 @@ def run_arena(
             raise SystemExit("--syzygy requires compiled Gumbel search")
     if games < 2 or games % 2 != 0:
         raise SystemExit("--games must be even and >= 2 (paired openings)")
+    if max_plies < 1:
+        raise SystemExit("--max-plies must be positive (otherwise games can score without a move)")
+    if openings_path is not None and opening_plies < 1:
+        raise SystemExit("--opening-plies must be positive for an opening book")
+    if seed < 0:
+        raise SystemExit("--seed must be nonnegative")
+    if mode == "matched_sims":
+        if max_concurrent_games < 1:
+            raise SystemExit("--max-concurrent-games must be positive")
+        if sims_candidate < 1 or sims_reference < 1:
+            raise SystemExit("--sims must be positive for both seats (check --sims-candidate and --sims-reference)")
     value_candidate = value_candidate if value_candidate is not None and value_candidate.active else None
     value_reference = value_reference if value_reference is not None and value_reference.active else None
     hybrid_seats = [role for role, seat in (("candidate", value_candidate),
@@ -3649,6 +3668,15 @@ def run_arena(
         log_settings["on_max_plies"] = on_max_plies
     draw_rule = validate_draw_rule(draw_rule)
     log_settings.update(draw_rule_log_settings(draw_rule, strict=syzygy_path is not None))
+    # A legacy rolling refill could search an already decided opening.
+    # Rolling and chunked runs can resume each other, so version both, but
+    # preserve ordinary logs whose openings cannot be adjudicated at entry.
+    if mode == "matched_sims" and any(
+        outcome_for_rule(b, draw_rule) is not None
+        or (syzygy_path is not None and not b.castling_rights and chess.popcount(b.occupied) <= tb_max_pieces)
+        for b in openings
+    ):
+        log_settings["adjudicate_before_first_move"] = True
     if value_candidate is not None:
         log_settings["value_candidate"] = value_candidate.settings_record()
     if value_reference is not None:
