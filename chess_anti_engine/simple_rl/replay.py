@@ -30,8 +30,8 @@ from typing import Any
 import numpy as np
 
 from chess_anti_engine.simple_rl.common import (
-    COLLECT_REFERENCE, UNION, input_ref, is_holdout_game, read_manifest, sha256_file, sha256_tree, write_json_atomic,
-    write_manifest,
+    COLLECT_REFERENCE, UNION, input_ref, is_holdout_game, read_manifest, read_source_manifest, sha256_tree,
+    verified_shard_refs, write_json_atomic, write_manifest,
 )
 
 REPLAY_MARKER = "OFF_POLICY_REPLAY.json"
@@ -105,9 +105,10 @@ def check_source(store: Path, *, arch: dict[str, Any], holdout_frac: float) -> t
     from chess_anti_engine.simple_rl.collect import capped_collect_record, generation_shards, shard_row_meta
 
     store = Path(store)
-    manifest = read_manifest(store)
-    if manifest is None:
-        raise ReplayRefused(f"{store} is not sealed (no manifest.json); replay reads only a sealed collect")
+    try:
+        manifest, manifest_sha = read_source_manifest(store)
+    except ValueError as exc:
+        raise ReplayRefused(f"{store}: {exc}") from exc
     if manifest.get("stage") != "collect":
         raise ReplayRefused(f"{store}: its manifest is a {manifest.get('stage')!r} stage, not a collect")
     if COLLECT_REFERENCE in manifest:
@@ -119,8 +120,18 @@ def check_source(store: Path, *, arch: dict[str, Any], holdout_frac: float) -> t
     outputs = manifest.get("outputs", {})
     if "shards" not in outputs:
         raise ReplayRefused(f"{store}: its manifest records no shards output")
+    if Path(outputs["shards"].get("path", "")).name != "shards":
+        raise ReplayRefused(f"{store}: shards output does not name the shards directory")
+    try:
+        verified_shard_refs(store, manifest)
+    except ValueError as exc:
+        raise ReplayRefused(str(exc)) from exc
     for name, ref in sorted(outputs.items()):
+        if name == "shards":
+            continue
         p = store / Path(ref["path"]).name
+        if name in ("games", "starts") and p.name != {"games": "games.jsonl", "starts": "starts.txt"}[name]:
+            raise ReplayRefused(f"{store}: misdirected {name} output")
         if not p.exists() or sha256_tree(p) != ref["sha256"]:
             raise ReplayRefused(f"{store}: output {name} ({p}) no longer matches the sha256 its manifest sealed")
     counts = manifest.get("counts", {})
@@ -151,7 +162,7 @@ def check_source(store: Path, *, arch: dict[str, Any], holdout_frac: float) -> t
     held = np.fromiter((is_holdout_game(int(g), frac) for g in game_ids), dtype=bool, count=game_ids.size)
     record = {
         "label": source_label(store), "path": str(store),
-        "manifest_sha256": sha256_file(store / "manifest.json"),
+        "manifest_sha256": manifest_sha,
         "shards_sha256": str(outputs["shards"]["sha256"]),
         "rows": int(game_ids.size), "games": int(np.unique(game_ids).size),
         "trainable_rows": int((~held).sum()), "holdout_rows": int(held.sum()),
@@ -205,19 +216,28 @@ def write_replay_reference(*, run_dir: Path, index: int, store: Path, record: di
     ``reference.reference_collect`` it records no actor input: the rows are off-policy by construction, and the
     source's actor sha256 is in the ``off_policy_replay`` record instead."""
     store = Path(store)
-    manifest = read_manifest(store)
-    assert manifest is not None
+    try:
+        manifest, digest = read_source_manifest(store)
+        if digest != record["manifest_sha256"]:
+            raise ValueError("manifest.json changed after planning")
+        if source_holdout_frac(store)[0] != record["holdout_frac"]:
+            raise ValueError("source holdout fraction changed after planning")
+        shards = verified_shard_refs(store, manifest)
+    except ValueError as exc:
+        raise ReplayRefused(f"{store}: {exc}") from exc
+    inputs: dict[str, Any] = {"source_collect_manifest": {"path": str(store / "manifest.json"), "sha256": digest},
+                              **shards}
+    for name, filename in (("games", "games.jsonl"), ("starts", "starts.txt")):
+        path = store / filename
+        ref = manifest["outputs"].get(name)
+        if ref is None and not path.exists():
+            continue
+        actual = input_ref(path)
+        if not path.is_file() or (ref is not None and actual["sha256"] != ref["sha256"]):
+            raise ReplayRefused(f"{path} changed after planning")
+        inputs[f"source_{name}"] = actual
     collect_dir = Path(run_dir) / f"gen_{int(index):04d}" / "collect"
     collect_dir.mkdir(parents=True)
-    inputs: dict[str, Any] = {"source_collect_manifest": input_ref(store / "manifest.json")}
-    if inputs["source_collect_manifest"]["sha256"] != record["manifest_sha256"]:
-        raise ReplayRefused(f"{store}/manifest.json changed after it was checked")
-    for name in ("games.jsonl", "starts.txt"):
-        if (store / name).exists():
-            inputs[f"source_{name.split('.')[0]}"] = input_ref(store / name)
-    shards = sorted((store / "shards").iterdir())
-    for p in shards:
-        inputs[f"source_shard_{p.name}"] = input_ref(p)
     ref = {"source_run_dir": str(store.parent.parent), "source_collect_dir": str(store),
            "source_manifest_sha256": record["manifest_sha256"], "source_gen0_model_sha256": None,
            "source_shard_files": len(shards)}
