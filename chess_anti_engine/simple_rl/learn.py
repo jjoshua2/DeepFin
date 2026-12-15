@@ -2175,6 +2175,7 @@ SNAPSHOTS = "snapshots"
 SNAPSHOT_RECORD = "snapshot.json"
 RESUME_TRAINER = "resume_trainer.pt"
 RESUME_STATE = "resume_state.pt"
+_RESUME_FILES = (RESUME_TRAINER, RESUME_STATE)
 
 
 def snapshot_dir(out_dir: Path, update: int) -> Path:
@@ -2250,12 +2251,15 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
                 # Likewise only with weight averaging on: the running sum / EMA as of this update (float64, CPU).
                 **({} if averager is None else {"weight_average": averager.state()})},
                str(d / RESUME_STATE))
+    # Complete the record only after both saves. These two hashes describe temporary files,
+    # separate from the model and metrics that the final train manifest will seal.
     record = {"update": int(update), "resume_key": resume_key,
+              "resume_format": "sha256-v1", "resume_sha256": {name: sha256_file(d / name) for name in _RESUME_FILES},
               "files": {name: input_ref(d / name) for name in (MODEL_FILE, "metrics.json")}}
     write_json_atomic(d / SNAPSHOT_RECORD, record)
     for other in Path(out_dir, SNAPSHOTS).glob("step_*"):
         if other != d:
-            for name in (RESUME_TRAINER, RESUME_STATE):
+            for name in _RESUME_FILES:
                 (other / name).unlink(missing_ok=True)
     return {**record, "metrics": metrics}
 
@@ -2270,14 +2274,38 @@ def resumable_snapshot(out_dir: Path, resume_key: str | list[str]) -> int | None
     its first update."""
     keys = {resume_key} if isinstance(resume_key, str) else set(resume_key)
     best = None
-    for d in Path(out_dir, SNAPSHOTS).glob("step_*"):
-        rec = d / SNAPSHOT_RECORD
-        if not (rec.is_file() and (d / RESUME_TRAINER).is_file() and (d / RESUME_STATE).is_file()):
+    complete = [d for d in Path(out_dir, SNAPSHOTS).glob("step_*") if (d / SNAPSHOT_RECORD).is_file()]
+    for i, d in enumerate(sorted(complete, key=lambda p: int(p.name.split("_")[1]), reverse=True)):
+        present = [(d / name).is_file() for name in _RESUME_FILES]
+        # A seal prunes both files. After a newer snapshot commits, a kill between the
+        # two unlinks can also leave a single file on an older step.
+        if not any(present) or (i and not all(present)):
             continue
-        data = json.loads(rec.read_text())
-        if data.get("resume_key") in keys and (best is None or int(data["update"]) > best):
+        data = json.loads((d / SNAPSHOT_RECORD).read_text())
+        # Before selecting by key: the caller removes even a different attempt's
+        # snapshots. A damaged record must not look like a stale plan.
+        _verify_resume_files(d, data)
+        if all(present) and data.get("resume_key") in keys and best is None:
             best = int(data["update"])
     return best
+
+
+def _verify_resume_files(d: Path, record: dict[str, Any]) -> None:
+    """Detect changes after save. Old snapshots have neither field and retain their semantic checks."""
+    if "resume_format" not in record and "resume_sha256" not in record:
+        return
+    hashes = record.get("resume_sha256")
+    if (record.get("resume_format") != "sha256-v1" or not isinstance(hashes, dict)
+            or set(hashes) != set(_RESUME_FILES) or d.name != f"step_{record.get('update')}"
+            or not record.get("resume_key")):
+        raise _unreadable(d, SNAPSHOT_RECORD, ValueError("invalid or incomplete resume SHA-256 record"))
+    for name in _RESUME_FILES:
+        try:
+            actual = sha256_file(d / name)
+        except OSError as e:
+            raise _unreadable(d, name, e) from e
+        if hashes[name] != actual:
+            raise _unreadable(d, name, ValueError("SHA-256 mismatch against snapshot.json"))
 
 
 _STATE_KEYS = ("cursor", "served", "served_sl", "drawn_rows", "realised_sl_rows", "sampler_rng", "rng", "chunks")
@@ -2299,6 +2327,9 @@ def load_resume_state(d: Path) -> dict[str, Any]:
     """``resume_state.pt`` of snapshot ``d``, checked to be a snapshot state (a dict with the sampler / rng fields)."""
     import torch
 
+    # Sibling compatibility probing reads this before candidate selection. Also
+    # recheck on actual resume, including callers that skip selection entirely.
+    _verify_resume_files(d, json.loads((d / SNAPSHOT_RECORD).read_text()))
     try:
         state = torch.load(str(d / RESUME_STATE), map_location="cpu", weights_only=False)
         if not isinstance(state, dict):   # a str / list / tuple / set may CONTAIN the names; `in` alone would pass it
@@ -2879,7 +2910,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                    seeds={"train": seed, "global_seed_realised": global_seed, "base": settings.seed},
                    extra={"generation": generation, "summary": summary})
     for r in snapshot_records:  # sealed: the resume files have no further use
-        for name in (RESUME_TRAINER, RESUME_STATE):
+        for name in _RESUME_FILES:
             (snapshot_dir(out_dir, r["update"]) / name).unlink(missing_ok=True)
     return summary
 

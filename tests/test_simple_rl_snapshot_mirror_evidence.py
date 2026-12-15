@@ -22,6 +22,7 @@ import torch
 
 from chess_anti_engine.simple_rl import learn as learn_mod
 from scripts import simple_rl_loop
+from tests.simple_rl_helpers import legacy_snapshot_record
 from tests.test_simple_rl_packed_rows_e2e import _production
 from tests.test_simple_rl_resume import Killed
 from tests.test_simple_rl_snapshots_arms import _same, _train, _weights
@@ -112,6 +113,7 @@ def test_a_snapshot_without_the_served_rules_is_refused_and_kept(
     """Old code's snapshot: no record is not "no rule served". Refused like any snapshot missing state, not deleted."""
     updates = straight[3]
     argv, snap = _killed_after(tmp_path, monkeypatch, straight, "old", updates // 2)
+    legacy_snapshot_record(snap)
     state = torch.load(str(snap / learn_mod.RESUME_STATE), map_location="cpu", weights_only=False)
     assert state["served_rules"] == ["no_castling_rights"] * int(state["cursor"])   # what this code writes
     del state["served_rules"]
@@ -128,6 +130,7 @@ def test_a_snapshot_whose_served_rules_disagree_is_refused(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, straight: tuple[Path, Path, Path, int], damage: str) -> None:
     updates = straight[3]
     argv, snap = _killed_after(tmp_path, monkeypatch, straight, damage, updates // 2)
+    legacy_snapshot_record(snap)
     state = torch.load(str(snap / learn_mod.RESUME_STATE), map_location="cpu", weights_only=False)
     n = int(state["cursor"])
     assert n >= 2
