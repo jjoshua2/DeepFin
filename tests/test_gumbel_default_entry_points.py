@@ -75,17 +75,26 @@ def _record_match_routes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 # --------------------------------------------------------------------------
 
 
+@pytest.fixture
+def arena_models(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """Use the real CLI checkpoint readers for both tiny test opponents."""
+    from chess_anti_engine import arena as arena_mod
+
+    monkeypatch.setattr(arena_mod, "build_model", lambda _cfg: _DummyModel())
+    latest, best = tmp_path / "latest.pt", tmp_path / "best.pt"
+    for path in (latest, best):
+        torch.save({"model": _DummyModel().state_dict()}, path)
+    return ["--latest-model", str(latest), "--best-model", str(best)]
+
+
 def test_arena_cli_without_flags_plays_the_compiled_gumbel_search(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], arena_models: list[str],
 ) -> None:
     from chess_anti_engine import arena as arena_mod
 
     calls = _record_match_routes(monkeypatch)
-    monkeypatch.setattr(arena_mod, "build_model", lambda _cfg: _DummyModel())
-    monkeypatch.setattr(arena_mod, "load_state_dict_tolerant", lambda *_a, **_k: None)
-    monkeypatch.setattr(arena_mod, "_load_state_dict", lambda _p: {})
     monkeypatch.setattr(sys, "argv", [
-        "arena", "--latest-model", "unused-a.pt", "--best-model", "unused-b.pt",
+        "arena", *arena_models,
         "--device", "cpu", "--games", "2", "--max-plies", "4", "--mcts-simulations", "1",
     ])
 
@@ -98,15 +107,14 @@ def test_arena_cli_without_flags_plays_the_compiled_gumbel_search(
     assert "draw_rule=threefold" in out          # #1604 default, reported
 
 
-def test_arena_cli_forwards_its_draw_rule(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_arena_cli_forwards_its_draw_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], arena_models: list[str],
+) -> None:
     from chess_anti_engine import arena as arena_mod
 
     _record_match_routes(monkeypatch)
-    monkeypatch.setattr(arena_mod, "build_model", lambda _cfg: _DummyModel())
-    monkeypatch.setattr(arena_mod, "load_state_dict_tolerant", lambda *_a, **_k: None)
-    monkeypatch.setattr(arena_mod, "_load_state_dict", lambda _p: {})
     monkeypatch.setattr(sys, "argv", [
-        "arena", "--latest-model", "unused-a.pt", "--best-model", "unused-b.pt",
+        "arena", *arena_models,
         "--device", "cpu", "--games", "2", "--max-plies", "4", "--mcts-simulations", "1",
         "--draw-rule", "claimable",
     ])
@@ -412,16 +420,13 @@ def test_play_match_batch_normalises_a_mixed_case_search_type(
 
 
 def test_arena_cli_accepts_a_mixed_case_search_type(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], arena_models: list[str],
 ) -> None:
     from chess_anti_engine import arena as arena_mod
 
     calls = _record_match_routes(monkeypatch)
-    monkeypatch.setattr(arena_mod, "build_model", lambda _cfg: _DummyModel())
-    monkeypatch.setattr(arena_mod, "load_state_dict_tolerant", lambda *_a, **_k: None)
-    monkeypatch.setattr(arena_mod, "_load_state_dict", lambda _p: {})
     monkeypatch.setattr(sys, "argv", [
-        "arena", "--latest-model", "unused-a.pt", "--best-model", "unused-b.pt",
+        "arena", *arena_models,
         "--device", "cpu", "--games", "2", "--max-plies", "2", "--mcts-simulations", "100",
         "--mcts", "GUMBEL",
     ])
