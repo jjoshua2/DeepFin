@@ -139,6 +139,43 @@ def test_kill_after_a_snapshot_resumes_without_rewriting_or_skipping(
     assert not any(train.rglob("resume_*.pt"))
 
 
+@pytest.mark.parametrize("sealed", [False, True], ids=["superseded_step", "sealed_phase"])
+def test_interrupted_pruning_resumes_newer_step_or_redoes_sealed_phase(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sealed: bool) -> None:
+    openings, model_config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "interrupted"
+    train = _train(run)
+    argv = _argv(run, openings, model_config, "--snapshot-updates", "1,3")
+    step = learn_mod.snapshot_dir(train, 3 if sealed else 1)
+    target = step / learn_mod.RESUME_TRAINER
+    unlink = Path.unlink
+
+    def interrupt(path: Path, missing_ok: bool = False) -> None:
+        unlink(path, missing_ok=missing_ok)
+        if path == target:
+            raise Killed
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "unlink", interrupt)
+        with pytest.raises(Killed):
+            simple_rl_loop.main(argv)
+    manifest = train / "manifest.json"
+    assert manifest.is_file() == sealed
+    assert not target.exists()
+    state = (step / learn_mod.RESUME_STATE).read_bytes()
+    if sealed:
+        original = manifest.read_bytes()
+        assert simple_rl_loop.main(_stage(argv, "train", "--redo")) == 0
+        archived, = (run / "superseded").glob("*/gen_0001/train")
+        assert (archived / "manifest.json").read_bytes() == original
+        assert (archived / step.relative_to(train) / learn_mod.RESUME_STATE).read_bytes() == state
+    else:
+        assert simple_rl_loop.main(argv) == 0
+    summary = json.loads(manifest.read_text())["summary"]
+    assert summary["resumed_from_snapshot"] == (None if sealed else 3)
+    assert not list(train.rglob("resume_*.pt"))
+
+
 def test_stale_snapshots_of_another_plan_are_not_resumed(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, straight: tuple[Path, Path, Path, int]) -> None:
     """A killed attempt's snapshot whose resume key no longer matches (here a

@@ -235,7 +235,15 @@ def unseal_after(run_dir: Path, generation: int, stage: str, *, include_self: bo
 
     run_dir = Path(run_dir)
     k = stage_key(generation, stage)
-    targets = [gs for gs in sealed_stages(run_dir) if stage_key(*gs) > k]
+    sealed = sealed_stages(run_dir)
+    targets = [gs for gs in sealed if stage_key(*gs) > k]
+    # A kill just after sealing train can leave one or both temporary resume files.
+    # Preserve that stage whole before --redo removes its seal. Without the seal,
+    # leftovers would look like an active attempt (and a lone file like damage).
+    if include_self and stage == "train" and (generation, stage) in sealed:
+        train = stage_dir(run_dir, generation, stage)
+        if any(train.glob("snapshots/step_*/resume_*.pt")):
+            targets.append((generation, stage))
     dest = _fresh_superseded_dir(run_dir) if targets else None
     moved = []
     for g, s in targets:

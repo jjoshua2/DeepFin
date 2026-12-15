@@ -13,6 +13,7 @@ Covered (through ``train_generation`` on the tiny real collect):
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -61,6 +62,9 @@ def test_the_phase_resumes_from_an_intact_snapshot_with_the_term_off(
         run: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     d, s, snap = _phase(run, "intact", monkeypatch)
     record = json.loads((snap / learn.SNAPSHOT_RECORD).read_text())
+    checksum = record.pop("record_sha256")
+    canonical = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(canonical).hexdigest() == checksum
     assert record["resume_format"] == "sha256-v1"
     assert record["resume_sha256"] == {
         name: hashlib.sha256((snap / name).read_bytes()).hexdigest()
@@ -217,7 +221,8 @@ def test_readable_damage_refused_before_load_and_cleanup(
     assert not (snap.parent.parent / "manifest.json").exists()
 
 
-@pytest.mark.parametrize("missing", ["resume_format", "resume_sha256", learn.RESUME_TRAINER, learn.RESUME_STATE])
+@pytest.mark.parametrize("missing", ["resume_format", "resume_sha256", "record_sha256",
+                                     learn.RESUME_TRAINER, learn.RESUME_STATE])
 def test_incomplete_hash_record_is_not_legacy(
         run: dict[str, Path], monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
     d, s, snap = _phase(run, f"record_{missing}", monkeypatch)
@@ -234,17 +239,42 @@ def test_incomplete_hash_record_is_not_legacy(
     assert _files(snap) == before
 
 
-def test_interrupted_old_file_pruning_is_distinct_from_missing_current_file(
-        run: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    d, s, snap = _phase(run, "pruning", monkeypatch)
-    older = snap.parent / "step_1"
-    older.mkdir()
-    record = json.loads((snap / learn.SNAPSHOT_RECORD).read_text())
-    (older / learn.SNAPSHOT_RECORD).write_text(json.dumps({**record, "update": 1}))
-    (older / learn.RESUME_STATE).write_bytes(b"only one file left")
-    assert learn.resumable_snapshot(snap.parent.parent, record["resume_key"]) == 3
+@pytest.mark.parametrize("damage", ["digit", "other_lr", "update"])
+def test_changed_resume_identity_cannot_discard_or_relabel_an_attempt(
+        run: dict[str, Path], monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    key = learn.snapshot_resume_key
+    calls: list[dict[str, Any]] = []
+
+    def capture(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        return key(**kwargs)
+
+    monkeypatch.setattr(learn, "snapshot_resume_key", capture)
+    d, s, snap = _phase(run, f"identity_{damage}", monkeypatch)
+    path = snap / learn.SNAPSHOT_RECORD
+    record = json.loads(path.read_text())
+    original = record["resume_key"]
+    assert original == key(**calls[0])
+    if damage == "digit":
+        record["resume_key"] = ("0" if original[0] != "0" else "1") + original[1:]
+    elif damage == "other_lr":
+        assert s.lr == 1e-3
+        s = dataclasses.replace(s, lr=5e-4)
+        record["resume_key"] = key(**{**calls[0], "settings": s})
+        assert record["resume_key"] != original
+    else:
+        record["update"] += 1
+    path.write_text(json.dumps(record))
+    before = {p.name: p.read_bytes() for p in snap.iterdir()}
+    with pytest.raises(RuntimeError, match="invalid or incomplete resume SHA-256 record"):
+        _train(run, d, s)
+    assert {p.name: p.read_bytes() for p in snap.iterdir()} == before
+    assert not (snap.parent.parent / "manifest.json").exists()
+
+
+def test_missing_active_file_is_refused(run: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    d, s, snap = _phase(run, "missing_active", monkeypatch)
     (snap / learn.RESUME_STATE).unlink()
     with pytest.raises(RuntimeError, match=_REFUSED):
         _train(run, d, s)
     assert (snap / learn.RESUME_TRAINER).is_file()
-    assert (older / learn.RESUME_STATE).is_file()

@@ -2200,6 +2200,12 @@ def _set_rng_states(states: dict[str, Any]) -> None:
         torch.cuda.set_rng_state_all(states["torch_cuda"])
 
 
+def _snapshot_checksum(record: dict[str, Any]) -> str:
+    """Bind the attempt key and update to the file hashes before either can drive selection."""
+    body = {k: v for k, v in record.items() if k != "record_sha256"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, Any], sampler: ScheduledSampler,
                    anchor: ReferenceAnchor | None, chunks: list[dict[str, Any]], measure: Callable[[], dict[str, Any]],
                    resume_key: str, sibling: Any = None, value_head: Any = None,
@@ -2256,6 +2262,7 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
     record = {"update": int(update), "resume_key": resume_key,
               "resume_format": "sha256-v1", "resume_sha256": {name: sha256_file(d / name) for name in _RESUME_FILES},
               "files": {name: input_ref(d / name) for name in (MODEL_FILE, "metrics.json")}}
+    record["record_sha256"] = _snapshot_checksum(record)
     write_json_atomic(d / SNAPSHOT_RECORD, record)
     for other in Path(out_dir, SNAPSHOTS).glob("step_*"):
         if other != d:
@@ -2291,13 +2298,13 @@ def resumable_snapshot(out_dir: Path, resume_key: str | list[str]) -> int | None
 
 
 def _verify_resume_files(d: Path, record: dict[str, Any]) -> None:
-    """Detect changes after save. Old snapshots have neither field and retain their semantic checks."""
-    if "resume_format" not in record and "resume_sha256" not in record:
+    """Detect changes after save. Old snapshots have no checksums and retain their semantic checks."""
+    if not {"resume_format", "resume_sha256", "record_sha256"}.intersection(record):
         return
     hashes = record.get("resume_sha256")
     if (record.get("resume_format") != "sha256-v1" or not isinstance(hashes, dict)
             or set(hashes) != set(_RESUME_FILES) or d.name != f"step_{record.get('update')}"
-            or not record.get("resume_key")):
+            or not record.get("resume_key") or record.get("record_sha256") != _snapshot_checksum(record)):
         raise _unreadable(d, SNAPSHOT_RECORD, ValueError("invalid or incomplete resume SHA-256 record"))
     for name in _RESUME_FILES:
         try:
