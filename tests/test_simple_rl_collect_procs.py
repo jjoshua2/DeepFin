@@ -736,3 +736,114 @@ def test_the_cli_flag_reaches_collect_settings() -> None:
     a = simple_rl_loop.parser().parse_args(
         ["collect", "--run-dir", "x", "--generation", "1", "--openings-dir", "o", "--eval-chunk-rows", "2048"])
     assert simple_rl_loop.collect_settings(a).eval_chunk_rows == 2048
+
+
+def test_search_heads_only_real_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Observe actual CPU forwards and the evaluator construction boundary, then compare all games and rows."""
+    from chess_anti_engine.model.transformer import ChessNet
+
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    original = collect_mod._evaluator
+    before: list[bool] = []
+    seen: list[set[str]] = []
+
+    def build(model: ChessNet, settings: CollectSettings) -> Any:
+        before.append(model._inference_only)
+        model.register_forward_hook(lambda _m, _x, out: seen.append(set(out)))
+        return original(model, settings)
+
+    monkeypatch.setattr(collect_mod, "_evaluator", build)
+    full, a = _collect(tmp_path, "full", 1)
+    assert seen
+    assert all({"policy_own", "wdl", "policy_soft", "volatility"} <= keys for keys in seen)
+    assert "search_heads_only_realised" not in full
+    assert "search_heads_only" not in json.loads((a / "manifest.json").read_text())["config"]["settings"]
+    seen.clear()
+    two, b = _collect(tmp_path, "two", 1, replace(_settings(1), search_heads_only=True))
+    assert before == [False, True]
+    assert seen
+    assert all(keys == {"policy_own", "wdl"} for keys in seen)
+    assert two["search_heads_only_realised"] is True
+    assert two["procs"][0]["search_heads_only_realised"] is True
+    assert json.loads((b / "manifest.json").read_text())["config"]["settings"]["search_heads_only"] is True
+    for key in ("content_sha256", "games_sha256"):
+        assert content_digest(a)[key] == content_digest(b)[key]
+
+
+def test_search_heads_only_identity(tmp_path: Path) -> None:
+    from chess_anti_engine.simple_rl.reference import settings_diff
+
+    full = _driver_args(tmp_path)
+    two = _driver_args(tmp_path, "--search-heads-only")
+    assert not simple_rl_loop.collect_settings(full).search_heads_only
+    assert simple_rl_loop.collect_settings(two).search_heads_only
+    simple_rl_loop.check_run_config(full, tmp_path)
+    path = tmp_path / simple_rl_loop.RUN_CONFIG
+    assert "search_heads_only" not in json.loads(path.read_text())["settings"]
+    simple_rl_loop.check_run_config(full, tmp_path)
+    with pytest.raises(SystemExit, match="search_heads_only"):
+        simple_rl_loop.check_run_config(two, tmp_path)
+    two.allow_config_change = True
+    simple_rl_loop.check_run_config(two, tmp_path)
+    assert json.loads(path.read_text())["settings"]["search_heads_only"] is True
+    with pytest.raises(SystemExit, match="search_heads_only"):
+        simple_rl_loop.check_run_config(full, tmp_path)
+
+    settings = _settings(1)
+    opt = replace(settings, search_heads_only=True)
+    old = collect_mod._plan(settings, 1, path, [], None)
+    new = collect_mod._plan(opt, 1, path, [], None)
+    assert "search_heads_only" not in old["settings"]
+    assert new["settings"]["search_heads_only"] is True
+    assert settings_diff({"config": old}, settings) == {}
+    assert settings_diff({"config": old}, opt) == {"search_heads_only": {"source": False, "arm": True}}
+    assert settings_diff({"config": new}, settings) == {"search_heads_only": {"source": True, "arm": False}}
+
+
+def test_missing_heads_readback_cannot_seal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    run = collect_mod._run_procs
+
+    def damaged(specs: list[collect_mod.ProcSpec]) -> list[dict[str, Any]]:
+        records = run(specs)
+        records[0].pop("search_heads_only_realised")
+        return records
+
+    monkeypatch.setattr(collect_mod, "_run_procs", damaged)
+    with pytest.raises(ValueError, match="search-heads-only"):
+        _collect(tmp_path, "two", 1, replace(_settings(1, games=2), search_heads_only=True))
+    assert not (tmp_path / "two/gen_0001/collect/manifest.json").exists()
+
+
+@pytest.mark.parametrize(("opt", "damage"), [(False, False), (False, True), (True, False), (True, True)])
+def test_kept_head_mode_matches_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                     opt: bool, damage: bool) -> None:
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    settings = replace(_settings(1, games=2), search_heads_only=opt)
+    run = collect_mod._run_procs
+    saved = []
+
+    def interrupt(specs: list[collect_mod.ProcSpec]) -> list[dict[str, Any]]:
+        run(specs)
+        saved.extend(specs)
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(collect_mod, "_run_procs", interrupt)
+        with pytest.raises(InterruptedError):
+            _collect(tmp_path, "r", 1, settings)
+
+    [spec] = saved
+    path = spec.proc_dir / collect_mod.PROC_DONE
+    record = json.loads(path.read_text())
+    assert ("search_heads_only_realised" in record) is opt
+    if damage:
+        if opt:
+            del record["search_heads_only_realised"]
+        else:
+            record["search_heads_only_realised"] = True
+        path.write_text(json.dumps(record))
+    assert (collect_mod._proc_done(spec) is None) is damage
+    stats, _ = _collect(tmp_path, "r", 1, settings)
+    assert stats["procs_resumed"] == ([] if damage else [0])
+    assert stats.get("search_heads_only_realised", False) is opt

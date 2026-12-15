@@ -296,3 +296,39 @@ def test_an_option_value_the_engine_would_clamp_or_ignore_is_refused(harness, op
     with pytest.raises(RuntimeError, match=why):
         run("--engine-option", "Threads=1", "--engine-option", opt)
     assert not calls
+
+
+def test_two_heads_reach_match_search(harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import chess_anti_engine.uci.model_loader as loader
+    from scripts import arena_standard
+
+    run, calls, *_ = harness
+    before: list[bool] = []
+
+    def build(model: Any, **_kw: Any) -> Any:
+        before.append(model._inference_only)
+        return SimpleNamespace(model=model)
+
+    monkeypatch.setattr(loader, "load_model_from_checkpoint",
+                        lambda *a, **k: SimpleNamespace(training=False, _inference_only=False))
+    monkeypatch.setattr(arena_standard, "build_arena_evaluator", build)
+    default = run(*SF_OPTS, label="full")
+    assert "search_heads_only_realised" not in default["settings"]["ours"]
+    assert calls
+    assert all(not c["evaluator"].model._inference_only for c in calls)
+    calls.clear()
+    result = run(*SF_OPTS, "--search-heads-only", label="two")
+    assert before == [False, True]
+    assert result["settings"]["ours"]["search_heads_only_realised"] is True
+    assert calls
+    assert all(c["evaluator"].model._inference_only for c in calls)
+
+
+@pytest.mark.parametrize("field", ["volatility_fpu", "volatility_q_scale"])
+def test_two_heads_refuse_volatility(harness, field: str) -> None:
+    run, calls, *_ = harness
+    with pytest.raises(SystemExit, match="cannot serve a volatility"):
+        run("--search-heads-only", "--gumbel", f"{field}=0.25")
+    assert not calls

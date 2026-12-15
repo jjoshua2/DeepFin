@@ -222,6 +222,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
+        search_heads_only=a.search_heads_only,
         collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
     )
 
@@ -493,7 +494,7 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every collect before --collect-procs ran as one process.
                        "collect_procs": 1, "accum_steps": 1, "snapshot_rows": None,
                        # Every run before --eval-chunk-rows ran without the flag (execution-only: a forward-size bound).
-                       "eval_chunk_rows": None,
+                       "eval_chunk_rows": None, "search_heads_only": False,
                        # Every run before --value-rows-per-game trained the value on every row.
                        "value_rows_per_game": 0,
                        # Every run before --root-full-width searched the plain topk root.
@@ -709,9 +710,13 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current = {k: v for k, v in sorted(vars(a).items()) if k not in RUN_CONFIG_EXEMPT}
     # The rule the arena plays, not the flag's raw value (None = follow --draw-rule).
     current["eval_draw_rule"] = eval_draw_rule(a)
+    # Omit the default on disk, but always compare it to a previous explicit opt-in.
+    recorded = dict(current)
+    if not recorded.get("search_heads_only"):
+        recorded.pop("search_heads_only", None)
     path = run_dir / RUN_CONFIG
     if not path.exists():
-        write_json_atomic(path, {"settings": current, "changes": []})
+        write_json_atomic(path, {"settings": recorded, "changes": []})
         return
     stored = json.loads(path.read_text())
     # Only CURRENT flags are compared, so a key a later version removed (e.g.
@@ -740,7 +745,7 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
         raise SystemExit(f"run settings differ from {path}: {json.dumps(diff, default=str)}; "
                          "pass --allow-config-change to adopt them from the next stage on")
     stored["changes"].append({"diff": diff, "argv": sys.argv})
-    stored["settings"] = current
+    stored["settings"] = recorded
     write_json_atomic(path, stored)
 
 
@@ -1006,6 +1011,9 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--eval-max-batch", type=int, default=None,
                    help="CUDA evaluator batch cap (default: the search's leaf-buffer size at this "
                         "--concurrency / --topk; a smaller value is refused -- it would drop leaf evaluations)")
+    c.add_argument("--search-heads-only", action="store_true",
+                   help="collect with just the policy_own and wdl outputs. Pinned, off by default. "
+                        "Leaves training and the separate eval stage unchanged.")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "
