@@ -11,6 +11,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import subprocess
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -29,6 +32,8 @@ REPO = Path(__file__).resolve().parent.parent
     ("meta", "exists", "rows", "problem", "status"),
     [
         ({"holdout_rows_saved": 5, "holdout_sha256": "x"}, True, 5, None, pc.PASS),
+        # A row count with no digest: written before #1950 added the digest.
+        ({"holdout_rows_saved": 5}, True, 5, None, pc.PASS),
         ({"holdout_rows_saved": 5, "holdout_sha256": "x"}, False, None, None, pc.FAIL),
         (
             {"holdout_rows_saved": 5, "holdout_sha256": "x"},
@@ -53,6 +58,22 @@ def test_classify_holdout(meta, exists, rows, problem, status):
     r = pc.classify_holdout(meta=meta, file_exists=exists, rows=rows, problem=problem)
     assert r.status == status, r.summary
     assert r.name == "holdout"
+
+
+def test_holdout_pass_names_a_sha256_only_when_one_was_recorded():
+    with_digest = pc.classify_holdout(
+        meta={"holdout_rows_saved": 5, "holdout_sha256": "x"},
+        file_exists=True,
+        rows=5,
+        problem=None,
+    )
+    assert "SHA-256" in with_digest.summary
+    count_only = pc.classify_holdout(
+        meta={"holdout_rows_saved": 5}, file_exists=True, rows=5, problem=None
+    )
+    assert count_only.status == pc.PASS
+    assert "no SHA-256 recorded" in count_only.summary
+    assert "against the recorded SHA-256" not in count_only.summary
 
 
 def test_legacy_unusable_holdout_says_the_launch_would_not_refuse():
@@ -318,6 +339,38 @@ def test_live_checkout_is_refused_before_anything_runs(tmp_path, capsys):
     assert "is the live checkout" in capsys.readouterr().out
 
 
+def test_live_refusal_writes_no_bytecode_into_the_checkout(tmp_path):
+    """Run from a checkout on an ops/live-* branch, the check refuses it and
+    leaves no __pycache__ behind (the helper it loads would otherwise write one)."""
+    live = tmp_path / "live"
+    (live / "scripts").mkdir(parents=True)
+    for name in ("predeploy_check.py", "check_c_extensions_fresh.py"):
+        shutil.copy2(REPO / "scripts" / name, live / "scripts" / name)
+    (live / ".git").mkdir()
+    (live / ".git" / "HEAD").write_text("ref: refs/heads/ops/live-20260725\n")
+    yaml = tmp_path / "c.yaml"
+    yaml.write_text("{}")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(live / "scripts" / "predeploy_check.py"),
+            "--config",
+            str(yaml),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "is the live checkout" in proc.stdout
+    assert not list(live.rglob("__pycache__"))
+    assert not list(live.rglob("*.pyc"))
+
+
 def test_ops_live_branch_counts_as_live(tmp_path):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/ops/live-20260725\n")
@@ -336,6 +389,69 @@ def test_arguments_are_checked(tmp_path):
     with pytest.raises(SystemExit) as exc:
         pc.main(["--config", str(yaml), "--holdout-npz", str(yaml)])
     assert exc.value.code == 2
+    # A file where a folder belongs, and a folder where a file belongs, are
+    # argument errors, not tracebacks later.
+    for flag in (
+        "--checkpoint-dir",
+        "--replay-dir",
+        "--live-dir",
+        "--deploy-dir",
+        "--bank-dir",
+    ):
+        with pytest.raises(SystemExit) as exc:
+            pc.main(["--config", str(yaml), flag, str(yaml)])
+        assert exc.value.code == 2, flag
+    with pytest.raises(SystemExit) as exc:
+        pc.main(["--config", str(tmp_path)])
+    assert exc.value.code == 2
+    for flag in ("--trainer-pt", "--holdout-npz"):
+        with pytest.raises(SystemExit) as exc:
+            pc.main(
+                [
+                    "--config",
+                    str(yaml),
+                    "--checkpoint-dir",
+                    str(tmp_path),
+                    flag,
+                    str(tmp_path),
+                ]
+            )
+        assert exc.value.code == 2, flag
+
+
+def test_scratch_copy_failure_is_a_strict_resume_failure(tmp_path):
+    import argparse
+
+    src = tmp_path / "checkpoint_000001"
+    src.mkdir()
+    (src / "trial_meta.json").write_text("{}")
+    blocker = tmp_path / "scratch"
+    blocker.write_text("a file where the scratch folder goes")
+    args = argparse.Namespace(
+        checkpoint_dir=src, trainer_pt=None, holdout_npz=None, replay_dir=None
+    )
+    r = pc._strict_resume(
+        pc.Runner("python3", REPO), args, REPO, blocker, tmp_path / "c.yaml"
+    )
+    assert r.status == pc.FAIL
+    assert r.name == "strict-resume"
+    assert "scratch copy" in r.summary
+
+
+def test_probe_failure_carries_the_probe_output():
+    payload = {
+        "results": [{"status": pc.FAIL, "name": "config-launch", "summary": "exit 2"}]
+    }
+    out = (
+        "usage: run.py [-h]\nrun.py: error: unrecognized arguments: --bogus\n"
+        f"{pc.RESULT_MARKER}{json.dumps(payload)}\n"
+    )
+    (r,) = pc._probe_results(payload, out, "config-launch")
+    assert any("unrecognized arguments" in d for d in r.details)
+    assert not any(pc.RESULT_MARKER in d for d in r.details)
+    passed = {"results": [{"status": pc.PASS, "name": "x", "summary": "ok"}]}
+    (r,) = pc._probe_results(passed, "noise\n", "x")
+    assert r.details == []
 
 
 def test_child_environment_hides_the_gpu_and_stays_off_the_cpu():
@@ -558,6 +674,8 @@ def test_launch_probe_accepts_the_production_template(tmp_path, capsys):
     assert realized["base_config"]["work_dir"] == str(tmp_path / "work" / "tune")
     assert harness.run_tune is real
     assert not (tmp_path / "work").exists()
+    # Ray was blocked during the probe and the block is lifted afterwards.
+    assert sys.modules.get("ray", "absent") is not None
 
 
 def _write_checkpoint(

@@ -48,10 +48,14 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+# Write no .pyc anywhere: the helper this file loads from scripts/ would
+# otherwise leave one in the checkout it may be refusing as the live one.
+sys.dont_write_bytecode = True
 
 PASS, WARN, FAIL, INFO, SKIP = "PASS", "WARN", "FAIL", "INFO", "SKIP"
 RESULT_MARKER = "PREDEPLOY_PROBE_RESULT "
@@ -169,9 +173,12 @@ def classify_holdout(
     Mirrors ``trainable_init._restore_from_ray_checkpoint`` and
     ``holdout_state._read_optional_holdout`` (#1950). ``problem`` is why the
     file could not be read or does not match the run (None when it read and
-    matched). A checkpoint written before #1950 has no ``holdout_rows_saved``:
-    the resume then never refuses, and a file it cannot use silently becomes an
-    empty holdout with a new generation, so best-model selection moves to a new
+    matched). ``holdout_sha256`` was added by #1950; ``holdout_rows_saved`` is
+    older, so a checkpoint can record the row count without a digest, and then
+    only the count and shape are verified. A checkpoint with neither (an older
+    one still) never refuses on resume: a file it cannot use silently becomes an
+    empty holdout, and a resume that restores no rows advances the generation
+    (``restored_holdout_scalars``), so best-model selection moves to a new
     ruler. That case is a FAIL here even though the launch would succeed.
     """
     meta = meta or {}
@@ -194,7 +201,8 @@ def classify_holdout(
             return Result(
                 PASS,
                 "holdout",
-                f"the checkpoint recorded an empty holdout; it refills after the restart ({state})",
+                "the checkpoint recorded an empty holdout; it refills after the restart, and the "
+                f"resume advances the generation ({state})",
             )
         if not file_exists:
             return Result(
@@ -208,31 +216,33 @@ def classify_holdout(
                 "holdout",
                 f"the resume refuses: holdout.npz does not verify ({problem})",
             )
-        return Result(
-            PASS,
-            "holdout",
-            f"{rows} rows verified against the recorded SHA-256 and row count ({state})",
+        verified = (
+            "against the recorded SHA-256 and row count"
+            if "holdout_sha256" in meta
+            else "against the recorded row count and the run's shapes; no SHA-256 "
+            "recorded (written before #1950)"
         )
-    # Written before #1950: no digest, tolerant path.
+        return Result(PASS, "holdout", f"{rows} rows verified {verified} ({state})")
+    # An older checkpoint with no holdout marker: the tolerant path.
     if not file_exists:
         return Result(
             WARN,
             "holdout",
-            "no holdout.npz: the restart starts an empty holdout and a new generation "
-            "(best-model comparisons restart on a new ruler)",
+            "no holdout.npz: the restart starts an empty holdout, and a resume that restores "
+            "no rows advances the generation (best-model comparisons restart on a new ruler)",
         )
     if problem:
         return Result(
             FAIL,
             "holdout",
             f"holdout.npz cannot be used ({problem}). The launch would NOT refuse: it would "
-            "silently start an empty holdout with a new generation",
+            "silently start an empty holdout and advance the generation",
         )
     return Result(
         PASS,
         "holdout",
-        f"{rows} rows load (checkpoint predates #1950, so no digest to verify; "
-        f"the next checkpoint records one) ({state})",
+        f"{rows} rows load (an older checkpoint with no holdout marker, so no row count "
+        f"or digest to verify; the next checkpoint records both) ({state})",
     )
 
 
@@ -553,7 +563,7 @@ def _capture_launch_in(yaml_copy: str, work_dir: str) -> tuple[dict | None, str 
     targets = [m for m in (harness, run_mod) if hasattr(m, "run_tune")]
     saved = [(m, m.run_tune) for m in targets]
     for m in targets:
-        m.run_tune = _capture  # type: ignore[attr-defined]
+        setattr(m, "run_tune", _capture)
     argv = sys.argv
     sys.argv = launch_argv(yaml_copy, work_dir)
     why: str | None = None
@@ -569,12 +579,20 @@ def _capture_launch_in(yaml_copy: str, work_dir: str) -> tuple[dict | None, str 
             )
         else:
             why = f"the launch refuses this config: {exc.code}"
+    except ImportError as exc:
+        if (exc.name or "").split(".")[0] == "ray":
+            why = (
+                "this code imports Ray before run_tune, which the launch check blocks so that "
+                "nothing can start; the launch was not judged (not a config refusal)"
+            )
+        else:
+            why = f"the launch refuses this config: {type(exc).__name__}: {exc}"
     except Exception as exc:
         why = f"the launch refuses this config: {type(exc).__name__}: {exc}"
     finally:
         sys.argv = argv
         for m, fn in saved:
-            m.run_tune = fn  # type: ignore[attr-defined]
+            setattr(m, "run_tune", fn)
     if not captured:
         return None, why or "run.main() returned without reaching run_tune"
     return captured, None
@@ -608,6 +626,22 @@ def probe_launch(args: argparse.Namespace) -> None:
     dead-key refusal (category (d)). Also returns the realized config at three
     layers for the live/deploy diff.
     """
+    # Nothing on run.main()'s path to run_tune imports Ray (harness imports it
+    # inside functions), so block it: no Ray session can start here even if a
+    # later revision adds an import before the capture. Restored afterwards
+    # for an in-process caller (the tests).
+    modules: dict[str, Any] = sys.modules  # None is import's own "blocked" mark
+    blocked = "ray" not in modules
+    if blocked:
+        modules["ray"] = None
+    try:
+        _probe_launch(args)
+    finally:
+        if blocked and "ray" in modules and modules["ray"] is None:
+            del modules["ray"]
+
+
+def _probe_launch(args: argparse.Namespace) -> None:
     results: list[Result] = []
     base, why = _capture_launch(args.yaml_copy, args.work_dir)
     if base is None:
@@ -849,18 +883,27 @@ def probe_shm(_args: argparse.Namespace) -> None:
     owner = SharedMemory(name=name, create=True, size=4096)
     calls: list[str] = []
     try:
-        owner.buf[0] = 42
+        owner_buf = owner.buf
+        assert owner_buf is not None
+        owner_buf[0] = 42
         real = resource_tracker.register, resource_tracker.unregister
-        resource_tracker.register = lambda *a: calls.append(f"register{a}")  # type: ignore[assignment]
-        resource_tracker.unregister = lambda *a: calls.append(f"unregister{a}")  # type: ignore[assignment]
+        setattr(resource_tracker, "register", lambda *a: calls.append(f"register{a}"))
+        setattr(
+            resource_tracker, "unregister", lambda *a: calls.append(f"unregister{a}")
+        )
         try:
             client = _attach_slot(name=name)
-            seen = client.buf[0]
+            client_buf = client.buf
+            assert client_buf is not None
+            seen = client_buf[0]
             client.close()
         finally:
-            resource_tracker.register, resource_tracker.unregister = real
+            setattr(resource_tracker, "register", real[0])
+            setattr(resource_tracker, "unregister", real[1])
         again = SharedMemory(name=name, create=False)
-        survived = again.buf[0] == 42
+        again_buf = again.buf
+        assert again_buf is not None
+        survived = again_buf[0] == 42
         again.close()
         path = (
             "track=False" if sys.version_info >= (3, 13) else "untracked POSIX mapping"
@@ -1006,7 +1049,11 @@ class Runner:
 
 
 def _tail(text: str, n: int = 8) -> list[str]:
-    return [line for line in text.strip().splitlines() if line.strip()][-n:]
+    return [
+        line
+        for line in text.strip().splitlines()
+        if line.strip() and not line.startswith(RESULT_MARKER)
+    ][-n:]
 
 
 def _probe_results(
@@ -1016,7 +1063,14 @@ def _probe_results(
         return [
             Result(FAIL, name, "the check could not run (output below)", _tail(output))
         ]
-    return [Result.from_dict(d) for d in payload["results"]]
+    results = [Result.from_dict(d) for d in payload["results"]]
+    # A refusal's reason is often only in the output (an argparse error goes
+    # to stderr and leaves just its exit status in the exception).
+    tail = [f"output: {line}" for line in _tail(output, 6)]
+    for r in results:
+        if r.status == FAIL:
+            r.details += tail
+    return results
 
 
 def _git_run(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
@@ -1241,7 +1295,7 @@ def check_processes() -> Result:
 
 
 def manual_checklist(
-    broker_enabled: bool | None, included: dict[int, bool | None] | None = None
+    broker_enabled: bool | None, included: Mapping[int, bool | None] | None = None
 ) -> list[str]:
     """What can only be watched after the restart. PR-specific items appear
     only when the deploy adds that PR, or, when that is not known, labelled as
@@ -1301,6 +1355,9 @@ def _report(results: Sequence[Result], checklist: Sequence[str]) -> int:
         for i, item in enumerate(checklist, 1):
             print(f"  {i}. {item}")
     return 1 if counts[FAIL] else 0
+
+
+_FILE_ARGS = frozenset({"config", "trainer_pt", "holdout_npz"})
 
 
 def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -1385,8 +1442,15 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
             "bank_dir",
         ):
             val = getattr(args, opt)
-            if val is not None and not val.exists():
-                p.error(f"--{opt.replace('_', '-')} {val} does not exist")
+            flag = f"--{opt.replace('_', '-')}"
+            if val is None:
+                continue
+            if not val.exists():
+                p.error(f"{flag} {val} does not exist")
+            if opt in _FILE_ARGS and not val.is_file():
+                p.error(f"{flag} {val} is not a file")
+            if opt not in _FILE_ARGS and not val.is_dir():
+                p.error(f"{flag} {val} is not a directory")
         if args.checkpoint_dir is None and (
             args.trainer_pt or args.holdout_npz or args.replay_dir
         ):
@@ -1438,6 +1502,41 @@ def _config_diff(
         "the YAML realizes the same base config, TrialConfig and Trainer kwargs on live code and "
         "on this checkout, defaults included (run-specific keys excluded)",
     )
+
+
+def _strict_resume(
+    runner: Runner,
+    args: argparse.Namespace,
+    deploy: Path,
+    scratch: Path,
+    yaml_copy: Path,
+) -> Result:
+    """strict_resume.py on a scratch copy of the checkpoint folder."""
+    try:
+        notes = build_scratch_checkpoint(
+            args.checkpoint_dir.resolve(),
+            scratch,
+            trainer_pt=args.trainer_pt,
+            holdout_npz=args.holdout_npz,
+        )
+    except OSError as exc:
+        return Result(
+            FAIL,
+            "strict-resume",
+            f"could not make the scratch copy of the checkpoint folder: {exc}",
+        )
+    argv = [str(deploy / "scripts" / "strict_resume.py"), str(scratch), str(yaml_copy)]
+    if args.replay_dir:
+        argv += ["--replay-dir", str(args.replay_dir.resolve())]
+    try:
+        proc = runner.run(argv, code_root=deploy, timeout=3600)
+        r = classify_strict_resume(proc.returncode, proc.stdout)
+    except subprocess.TimeoutExpired:
+        r = Result(FAIL, "strict-resume", "timed out after 3600 s")
+    except OSError as exc:
+        r = Result(FAIL, "strict-resume", f"could not start: {exc}")
+    r.details = notes + r.details
+    return r
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1499,29 +1598,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     Result(SKIP, "strict-resume", "left out (--skip-strict-resume)")
                 )
             else:
-                scratch = tmp / "ckpt"
-                notes = build_scratch_checkpoint(
-                    args.checkpoint_dir.resolve(),
-                    scratch,
-                    trainer_pt=args.trainer_pt,
-                    holdout_npz=args.holdout_npz,
+                results.append(
+                    _strict_resume(runner, args, deploy, tmp / "ckpt", yaml_copy)
                 )
-                argv2 = [
-                    str(deploy / "scripts" / "strict_resume.py"),
-                    str(scratch),
-                    str(yaml_copy),
-                ]
-                if args.replay_dir:
-                    argv2 += ["--replay-dir", str(args.replay_dir.resolve())]
-                try:
-                    proc = runner.run(argv2, code_root=deploy, timeout=3600)
-                    r = classify_strict_resume(proc.returncode, proc.stdout)
-                except subprocess.TimeoutExpired:
-                    r = Result(FAIL, "strict-resume", "timed out after 3600 s")
-                except OSError as exc:
-                    r = Result(FAIL, "strict-resume", f"could not start: {exc}")
-                r.details = notes + r.details
-                results.append(r)
         else:
             results.append(
                 Result(
