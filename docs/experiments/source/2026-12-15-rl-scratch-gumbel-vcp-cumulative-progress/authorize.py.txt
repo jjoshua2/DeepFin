@@ -1,0 +1,34 @@
+"""Prepare a new detached authorization only after independently reviewed readout seals are known."""
+from pathlib import Path
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+
+# Arguments are external only. This program never installs anything or enters the bank.
+stage, waiter, lr, hd, file = sys.argv[1:]
+stage, out = Path(stage).resolve(), Path(file).absolute()
+if any(path.resolve().is_relative_to(Path.home() / "chess-artifacts") for path in (Path.cwd(), out, stage)):
+    raise SystemExit("use external scratch")
+if not waiter.isdigit() or int(waiter) <= 1 or Path("/proc", waiter).exists():
+    raise SystemExit("VHD waiter has not exited or PID is invalid")
+if lr == hd or not all(re.fullmatch(r"[a-f0-9]{64}", h) for h in (lr, hd)):
+    raise SystemExit("supply distinct reviewed audit SHA256SUMS digests")
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+pr = re.search(r'^PR = "([1-9][0-9]+)"$', (stage / "va_vcp_rule.py").read_text(), re.M)[1]
+manifest = stage / "VCP.sha256"
+if manifest.read_text() != "".join(sha(stage / name) + "  " + name + "\n" for name in ("va_vcp_rule.py", "run_VCP.sh")):
+    raise SystemExit("staging mismatch")
+auth = dict(pr=pr, package=sha(manifest), vhd_waiter=int(waiter),
+            audits={"VGR": "555209e18e375e2317b200db77abaea1d9b696648085f175adf2e4fa4de0dd53", "VLR": lr, "VHD": hd})
+with tempfile.NamedTemporaryFile(mode="w", dir=out.parent) as f:
+    json.dump(auth, f, sort_keys=True, indent=2)
+    f.write("\n")
+    f.flush()
+    os.fsync(f.fileno())
+    os.fchmod(f.fileno(), 0o444)
+    os.link(f.name, out)
+print(sha(out), " VCP.authorized.json")

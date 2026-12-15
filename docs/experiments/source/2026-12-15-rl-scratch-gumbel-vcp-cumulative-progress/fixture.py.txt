@@ -1,0 +1,51 @@
+"""Create a throwaway synthetic VHD with its registered neutral CPU fixtures. Never run a bank file."""
+from pathlib import Path
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+docs, reference, root = [Path(x).resolve() for x in sys.argv[1:4]]
+assert __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode
+assert sys.version_info[:2] == (3, 10) and os.getpriority(os.PRIO_PROCESS, 0) == 19
+assert os.sched_getaffinity(0) == {26, 27} and os.environ.get("CUDA_VISIBLE_DEVICES") == ""
+assert not Path.cwd().is_relative_to(reference) and root.is_relative_to(Path.cwd()) and not root.is_relative_to(reference)
+assert not root.is_relative_to(Path.home() / "chess-artifacts")
+src = docs / "source/2026-12-15-rl-scratch-gumbel-vhd-head-step"
+preview = root / "preview"
+bank = root / "synthetic"
+root.mkdir()
+preview.mkdir()
+bank.mkdir()
+(bank / ".scratch-only").touch()
+def sha(file):
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+def checked(file, out, digest):
+    assert sha(file) == digest
+    shutil.copyfile(file, out)
+    assert sha(out) == digest
+for row in (src / "staged.sha256.txt").read_text().splitlines():
+    digest, name = row.split()
+    folder = docs / "source/2026-12-14-stockfish-ladder-spacing-above-e2500" if name == "ladder4_rule.py" else src
+    checked(folder / (name + ".txt"), preview / name, digest)
+    checked(preview / name, bank / name, digest)
+ready = (preview / "check_VHD_ready.sh").read_text()
+assert sha(preview / "check_VHD_ready.sh") == "133e630ffcc67058d23d7c91df96c36e9f3ec8921a02564c97ffddc36f751111"
+pins = dict(re.findall(r"^(\w+_SHA)=([a-f0-9]{64})", ready, re.M))
+for file, key in re.findall(r"([\w./]+\.py):\$(\w+_SHA)\b", ready):
+    if not (bank / file).exists():
+        checked(reference / file, bank / file, pins[key])
+for file in ("dry.py", "panel.py", "opponent.py"):
+    (root / file).write_text((src / (file + ".txt")).read_text().replace("{24,25}", "{26,27}"))
+for label, args in [
+    ("prior", ["panel.py", "prior", "VH", "H", str(reference)]),
+    ("simulate", ["dry.py", str(bank), str(preview), str(preview), "clock"]),
+]:
+    with (root / (label + ".log")).open("x") as stream:
+        subprocess.run([sys.executable, "-IB", *args], cwd=root, check=True, stdout=stream, stderr=subprocess.STDOUT,
+            env={**os.environ, "PANEL_BANK": str(bank), "PANEL_HOURS": "19", "PANEL_T_SEC": "448", "TMPDIR": str(root)})
+for p in preview.iterdir():
+    shutil.copyfile(p, bank / p.name)
+print("Neutral CPU VHD, synthetic H parent, final 24 M")

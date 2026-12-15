@@ -1,0 +1,751 @@
+"""VCP. Measure the registered control path only. No forks, training, pilot or adoption."""
+from __future__ import annotations
+
+import datetime
+import contextlib
+import io
+import fcntl
+import hashlib
+import importlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import time
+
+PR = "@PR@"
+HOME = Path.home()
+BANK = HOME / "@BANK@"
+ARENA = HOME / "@ARENA@"
+PYTHON = HOME / "@PROD@"
+DATA = HOME / "projects/chess/data"
+TB = f"{DATA}/syzygy_3-4-5:{DATA}/syzygy_6"
+WAITER = "6bd8cb300747f5424f91c94e73b58896908e2b1c82e17554ddc1aa8f9d663561"
+GUMBEL = "c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold"
+ENGINE = "run_anchor/bin/stockfish"
+BASE_SHA = "7759906aadb0e5bc6cf56aaeda21c48d5218988ee93c537710d6df589192aa60"
+TRAIN_SHA = "3b445bc9b2aa37faa35b15264f6e4c4ea100e703a195d4ca2e4078973e0e9568"
+AUDIT_SHA = "555209e18e375e2317b200db77abaea1d9b696648085f175adf2e4fa4de0dd53"
+VHD_SHA = "133e630ffcc67058d23d7c91df96c36e9f3ec8921a02564c97ffddc36f751111"
+VHD_DRIVER = "764130fc1b2e031c9d7bfb72dc4c6b5b79e774f5a691767a071be1a1a580d5ba"
+OUT, AUTH = "run_VCPnext", "VCP.authorized.json"
+CUT = 1797476400
+SIMS = (100, 256)
+AUDITS = {"VGR": ("analysis_vgr_verdict_20261215", "inputs.sha256"),
+          "VLR": ("analysis_vlr_verdict_20261216", "inputs_sha256.txt"),
+          "VHD": ("analysis_vhd_verdict_20261216", "Inputs.json")}
+
+
+class Stop(Exception):
+    def __init__(self, message, rc=12):
+        self.rc = rc
+        super().__init__(message)
+
+
+def need(condition, what, rc=12):
+    if not condition:
+        raise Stop(what, rc)
+
+
+def regular(p):
+    need(p.is_file() and p.resolve() == p.absolute(), f"missing or linked {p.name}")
+    return p
+
+
+def digest(p):
+    h = hashlib.sha256()
+    with regular(p).open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def verify(p, expected):
+    need(digest(p) == expected, f"digest {p.name}")
+    return p
+
+
+def obj(p):
+    return json.loads(regular(p).read_bytes())
+
+
+def normal(value):
+    return json.loads(json.dumps(value, default=str, allow_nan=False))
+
+
+def inventory(p):
+    rows = {}
+    for line in regular(p).read_text().splitlines():
+        h, path = line.split("  ", 1)
+        need(re.fullmatch("[a-f0-9]{64}", h) and path and path not in rows and
+             not Path(path).is_absolute() and ".." not in Path(path).parts, f"bad inventory {p.name}")
+        rows[path] = h
+    return rows
+
+
+def load_rules(bank, scratch):
+    """Use only private byte-verified copies for imports, including all transitive ancestors."""
+    s = verify(bank / "check_VHD_ready.sh", VHD_SHA).read_text()
+    verify(bank / "run_VHD.sh", VHD_DRIVER)
+    pins = dict(re.findall(r"^(\w+_SHA)=([a-f0-9]{64})", s, re.M))
+    pairs = re.findall(r"([\w./]+):\$(\w+_SHA)\b", s)
+    need({key for _, key in pairs} == set(pins), "incomplete parent pin list")
+    for name, key in pairs:
+        source = verify(bank / name, pins[key])
+        if name.endswith(".py"):
+            shutil.copyfile(source, scratch / name)
+            verify(scratch / name, pins[key])
+            need(name[:-3] not in sys.modules, "module already loaded")
+    sys.path.insert(0, str(scratch))
+    r = importlib.import_module("va_vhd_rule")
+    for name, key in pairs:
+        if name.endswith(".py"):
+            need(Path(sys.modules[name[:-3]].__file__) == scratch / name, "import origin")
+    return r
+
+
+def audit(bank, tag, expected):
+    folder, listing = AUDITS[tag]
+    root = bank / folder
+    files = inventory(verify(root / "SHA256SUMS", expected))
+    need(listing in files and set(files) == {p.name for p in root.iterdir()} - {"SHA256SUMS"}, tag + " audit roster")
+    for name, h in files.items():
+        need(Path(name).name == name, "audit file")
+        verify(root / name, h)
+    if tag == "VHD":
+        answer = obj(root / "Result.json")
+        need(answer["mode"] == "vhd" and answer["status"] == "VERIFIED", "VHD audit failed")
+        records = obj(root / listing)
+    else:
+        records = inventory(root / listing)
+        if tag == "VLR":
+            need("PASS VLR sealed decision" in regular(root / "PASS.txt").read_text(), "VLR audit failed")
+            answer = obj(root / "rederive_vlr.json")
+            need(not answer["missing"], "missing VLR cells")
+    top = "run_" + tag + "next/"
+    for name in ("rule.json", "rungs.json"):
+        verify(bank / top / name, records[top + name])
+    for key, h in records.items():
+        if key.startswith(top + "cells/") or key in {top + "start.json", top + "k.json"}:
+            need(".." not in Path(key).parts, "cell path")
+            verify(bank / key, h)
+    return records
+
+
+def authorize(bank):
+    path = regular(bank / AUTH)
+    a = obj(path)
+    need(not path.stat().st_mode & 0o222 and a["pr"] == PR and a["audits"]["VGR"] == AUDIT_SHA, "authority")
+    need(set(a["audits"]) == set(AUDITS), "readout authority")
+    need(type(a["vhd_waiter"]) is int and a["vhd_waiter"] > 1 and
+         not Path(f"/proc/{a['vhd_waiter']}").exists(), "old waiter")
+    files = inventory(verify(bank / "VCP.sha256", a["package"]))
+    need(set(files) == {"run_VCP.sh", "va_vcp_rule.py"}, "package roster")
+    for name, h in files.items():
+        verify(bank / name, h)
+    need(files["va_vcp_rule.py"] == digest(Path(__file__).absolute()), "rule identity")
+    return a
+
+
+@contextlib.contextmanager
+def immutable_parent():
+    active = True
+    def check(event, args):
+        if active and ((event == "open" and args[2] & (os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_RDWR)) or
+                       event in ("os.mkdir", "os.remove", "os.link", "os.rename", "os.rmdir", "os.symlink")):
+            raise Stop("parent attempted to write")
+    sys.addaudithook(check)
+    try:
+        yield
+    finally:
+        active = False
+
+
+def parents(bank, r, auth):
+    records = {t: audit(bank, t, auth["audits"][t]) for t in AUDITS}
+    hd, lr = bank / r.OUT, bank / r.vlr.OUT
+    for f in (hd / "start.json", hd / "k.json", hd / "mechanism.json", lr / "start.json", lr / "rungs.json"):
+        regular(f)
+    lines = [x for x in (bank / "arms.log").read_bytes().splitlines(keepends=True) if b" VHD: " in x]
+    need(hashlib.sha256(b"".join(lines)).hexdigest() == records["VHD"]["arms.log#VHD:"], "VHD times")
+    logs = [x.decode().rstrip().split(" VHD: ", 1) for x in lines if re.match(rb"\S+ VHD: ", x)]
+    need(logs[-1][1].startswith("finished: "), "VHD incomplete")
+    # VHD decides through parent(), which verifies VGR custody, repeats the VLR pilot and
+    # reproduces the entire VLR decision under VLR's own order before checking VHD.
+    sealed = obj(hd / "rule.json")
+    # Hold a read-only boundary even if a predecessor file disappears between the
+    # presence check and rung_select (which normally seals a missing rung).
+    with immutable_parent(), contextlib.redirect_stdout(io.StringIO()):
+        result, _ = r.decide(hd, bank)
+        r.mechanism(hd, bank)
+    need(normal(result) == sealed and obj(hd / "k.json")["state"] == "READ", "no complete VHD panel")
+    si = r.start_info(hd)
+    need(si["base"] == 223 and si["origin"] == "VH" and si["arch"] == "s256x8"
+         and si["n_gens"] in (16, 24), "wrong parent")
+    need(obj(bank / AUDITS["VHD"][0] / "Result.json")["decision"]["main_line_next"] ==
+         sealed["main_line_next"], "wrong independent successor")
+    need(obj(bank / AUDITS["VLR"][0] / "rederive_vlr.json")["rule"]["main_line_next"] == si["net"],
+         "wrong independent LR choice")
+    path, h = r.vlr.net_file(lr, bank, "VH187")
+    need(h == BASE_SHA and path == bank / "run_VH/loop/gen_0187/train/model_avg.pt", "wrong baseline")
+    verify(path.parent / "manifest.json", TRAIN_SHA)
+    verify(path, BASE_SHA)
+    return records, logs, si, sealed
+
+
+def roster(r, si, chosen, old):
+    """Emit one exact paired panel. No search for substitute inputs."""
+    diagnostic = chosen == old
+    rows = []
+    for j in range(4):
+        for c in r.BLOCK[j]:
+            for s in SIMS:
+                rung = chosen[str(s)]
+                same = rung == old[str(s)]
+                vgr = j == 3 and rung == {100: "e2200", 256: "e2500"}[s]
+                source = "VGR" if vgr else "VLR" if same else "VCP"
+                for role, origin, net in [
+                    ("M", "VHD", f"M{220 + si['n_gens'] + j}"),
+                    ("B", source, "VH187"),
+                    *([("L", "VLR", f"{si['line']}{220 + j}")] if diagnostic else []),
+                ]:
+                    label = r.vn.cell(rung, net, s, c)
+                    rows.append(dict(role=role, source=origin, label=label, net=net, sims=s, rung=rung, chunk=c, block=j))
+    need(len(rows) == len({x["label"] for x in rows}) == (96 if diagnostic else 64), "roster")
+    return rows
+
+
+def budgets(logs, rows):
+    required = {x["label"]: x["sims"] for x in rows if x["role"] == "M"}
+    samples = {str(s): [] for s in SIMS}
+    previous, active, seen = None, None, set()
+    for stamp, line in logs:
+        m = re.fullmatch(r"cell (\w+) (start .*|done)", line)
+        if m:
+            t = datetime.datetime.fromisoformat(stamp)
+            need(t.utcoffset() is not None, "time zone")
+            name = m[1]
+            if m[2] != "done":
+                need(active is None and name not in seen, "ambiguous cell start")
+                active = name
+            else:
+                need(active == name, "ambiguous timing")
+                active = None
+                if name in required:
+                    delta = (t - previous).total_seconds()
+                    need(delta > 0, "invalid M time")
+                    samples[str(required[name])].append(math.ceil(delta))
+                previous = t
+                seen.add(name)
+        need("recovered completed cell" not in line, "ambiguous recovery timing")
+    need(not active and all(len(v) == 16 for v in samples.values()), "incomplete clock")
+    return samples, {s: max(240 if s == "100" else 360, math.ceil(1.25 * sorted(v)[14])) for s, v in samples.items()}
+
+
+def cell_path(bank, row):
+    return bank / ("run_" + row["source"] + "next") / "cells" / row["label"]
+
+
+def cell_check(bank, r, row, model, old, scratch, pending=False):
+    """Normalize only identity and wall timestamp. The opponent and all search options must agree."""
+    label, tag = row["label"], row["source"]
+    d = cell_path(bank, row)
+    marker = d / "DONE"
+    lo = row["chunk"] * 100
+    path, sha = model
+    need(d.resolve() == d.absolute(), "linked cell")
+    if not pending:
+        regular(marker)
+    else:
+        need(tag == "VCP" and not os.path.lexists(marker), "existing marker")
+    kv = dict(label=label, sha=sha, sims=row["sims"], rung=row["rung"], tb=TB, pair_offset=lo, pairs=100,
+              openings_sha=r.vi.L3_SHA, sf_sha=r.SF_SHA, sf_id="Stockfish dev-20260420-ed651aab",
+              pin=r.LADDER_PIN, ref_search=str(bank / r.REF))
+    legacy = tag in ("VGR", "VLR")
+    if legacy:
+        need(marker.stat().st_size == 0, "nonempty legacy marker")
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+        target = Path(tmp) / label if legacy else d
+        if legacy:
+            target.mkdir()
+        sums = {}
+        for name in (f"settings_{label}.json", f"summary_{label}.json", f"games_{label}.jsonl"):
+            p = d / name
+            sums[name] = digest(p)
+            if tag != "VCP":
+                need(old[tag][str(p.relative_to(bank))] == sums[name], "cell vs audit")
+            if legacy:
+                shutil.copyfile(p, target / name)
+        need(sums == r.checks(bank, target, kv), "cell digest")
+    cfg = obj(d / f"settings_{label}.json")
+    ours, sf = cfg["ours"], cfg["lc0"]
+    need(ours.pop("checkpoint") == str(path) and ours.pop("sha256") == sha, "model identity")
+    need(cfg.pop("label") == label and datetime.datetime.strptime(cfg.pop("started"), "%Y-%m-%dT%H:%M:%S%z").tzinfo is not None, "stamp")
+    need(cfg["python"] == str(PYTHON) and cfg["torch"] and cfg["openings"]["file"] == str(bank / r.OPENINGS)
+         and cfg["adjudication"] == "is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply"
+         and ours["mode"] == "arena matched_sims side" and ours["search_shape"] == "training"
+         and all(ours[k] == ours["search"][k] for k in ("tree_reuse", "target_batch", "vloss_weight"))
+         and isinstance(ours["gumbel"], dict) and sf["cmd"] == [str(bank / ENGINE)]
+         and sf["binary"] == str(bank / ENGINE) and sf["weights"] is None and sf["weights_sha256"] is None,
+         "producer settings")
+    games = d / f"games_{label}.jsonl"
+    ids = set()
+    for line in games.read_text().splitlines():
+        g = json.loads(line)
+        pair, half = g["pair_id"], g["half"]
+        need(type(pair) is type(half) is int and (pair, half) not in ids and
+             (g["our_score"] is None or type(g["our_score"]) in (float, int)), "game identity")
+        ids.add((pair, half))
+    need(ids == {(p, h) for p in range(lo, lo + 100) for h in (0, 1)}, "wrong halves")
+    _, data = r.ar.read_games([games])
+    return cfg, sums, data
+
+
+def measure(r, data, new, old, s, half=None):
+    blocks = []
+    for j in range(4):
+        pairs = r.vi.chunk_pairs(r.BLOCK[j])
+        if half is not None:
+            pairs &= set(half)
+        cells = [r.vi._summ({key: data[s, key2][key] for key in sorted(pairs)}) for key2 in (new, old)]
+        gap = r.ar.diff(*cells)
+        need(gap is None or gap["how"] == "paired", "unpaired")
+        blocks.append(gap)
+    return r.vi.pooled(blocks)
+
+
+def assessment(r, rows, data, counts, final):
+    bad, stats = [], {}
+    roles = sorted({x["role"] for x in rows})
+    full = set(range(1600))
+    for s in SIMS:
+        stats[s] = {}
+        for role in roles:
+            panel = data[s, role]
+            complete = set(panel) == full
+            need(complete or (not final and role == "B"), "missing panel")
+            if complete:
+                pool = r.vi._summ(panel)
+                if not r.vi.in_band(pool, full):
+                    bad.append((role, s, "pool"))
+                stats[s][role] = {k: v for k, v in pool.items() if k != "pair_x"}
+                stats[s][role]["counts"] = counts[s, role]
+            for j in range(4):
+                pairs = r.vi.chunk_pairs(r.BLOCK[j])
+                if pairs <= set(panel) and r.ar.saturated(r.vi._summ({k: panel[k] for k in pairs})):
+                    bad.append((role, s, j))
+    primary_bad = any(x[0] != "L" for x in bad)
+    if not final:
+        return primary_bad
+    def gaps(a, b):
+        return {s: dict(full=measure(r, data, a, b, s), halves=[
+            measure(r, data, a, b, s, h) for h in [range(800), range(800, 1600)]]) for s in SIMS}
+    primary = {} if primary_bad else gaps("M", "B")
+    secondary = "different rungs" if "L" not in roles else (
+        "outside band or saturated" if any(x[0] != "B" for x in bad) else gaps("L", "M"))
+    return dict(word=r.vi.main_word({s: value["full"] for s, value in primary.items()}),
+                primary_M_minus_VH187=primary, descriptive_L_minus_M=secondary, invalid_bands=bad, scores=stats)
+
+
+def panel(bank, r, scratch, parents_data, final=False):
+    records, logs, si, hd = parents_data
+    ladder = {s: entry["rung"] for s, entry in hd["rungs"].items()}
+    rows = roster(r, si, ladder, si["rungs"])
+    todo = [x for x in rows if x["source"] == "VCP"]
+    times, costs = budgets(logs, rows) if todo else ({}, {})
+    models, signatures, inherited, fresh, data, counts = {}, {}, {}, {}, {}, {}
+    done = set()
+    output = bank / OUT / "cells"
+    if output.exists():
+        need(output.resolve() == output, "linked output")
+        need({p.name for p in output.iterdir()} <= {x["label"] for x in todo}, "extra cell or pilot")
+    for x in rows:
+        label, net, tag, role, s = (x[k] for k in ("label", "net", "source", "role", "sims"))
+        d = cell_path(bank, x)
+        if role == "B":
+            for alt in ("VGR", "VLR"):
+                if alt != tag:
+                    need(not os.path.lexists(cell_path(bank, dict(x, source=alt))), "unexpected duplicate")
+        if net not in models:
+            path, h = (r.net_file(bank / r.OUT, bank, net) if role == "M"
+                       else r.vlr.net_file(bank / r.vlr.OUT, bank, net))
+            models[net] = (verify(path, h), h)
+        scores = data.setdefault((s, role), {})
+        total = counts.setdefault((s, role), dict.fromkeys(("W", "D", "L", "unresolved_as_draw"), 0))
+        if tag == "VCP" and not os.path.lexists(d / "DONE"):
+            need(not final, "missing fresh cell")
+            continue
+        cfg, sums, values = cell_check(bank, r, x, models[net], records, scratch)
+        key = s, x["chunk"]
+        need(signatures.setdefault(key, cfg) == cfg, "mixed settings")
+        (fresh if tag == "VCP" else inherited)[label] = sums
+        if tag == "VCP":
+            done.add(label)
+            if not final:
+                continue  # Fresh partial results never trigger a band decision.
+        need(not scores.keys() & values["pair_x"].keys(), "repeated opening")
+        scores.update(values["pair_x"])
+        for k in total:
+            total[k] += values[k]
+    need(done == {x["label"] for x in todo[:len(done)]}, "non-prefix completion")
+    plan = dict(roster=rows, budgets=costs, seconds=times, inherited=inherited, authority=digest(bank / AUTH),
+                parent={k: si[k] for k in ("net", "run", "arm", "lr", "n_gens", "parent_shas")},
+                vlr_words={k:v["word"] for k,v in obj(bank / r.vlr.OUT / "rule.json")["arms"].items()},
+                vhd_winner=hd["main_line_next"], path_generations=36 + si["n_gens"], chosen=ladder, old=si["rungs"],
+                models={k: v[1] for k, v in models.items()})
+    result = assessment(r, rows, data, counts, final)
+    return plan, todo[len(done):], result, fresh, signatures, models["VH187"]
+
+
+def wall():
+    stamp = time.time()
+    need(math.isfinite(stamp) and 1797200000 <= stamp < 2000000000, "clock", 14)
+    return int(stamp)
+
+
+def tick_ns():
+    return time.monotonic_ns()
+
+
+def reserve(remaining, costs, entry):
+    return (1800 if entry else 600) + sum(costs[str(x["sims"])] for x in remaining)
+
+
+def guard(bank, r, remaining, costs, entry=False):
+    need(not os.path.lexists(bank / "STOP_ALL"), "STOP_ALL", 10)
+    rc = r.resources(bank)
+    need(rc == 0, "RAM or disk", rc)
+    if entry:
+        need(shutil.disk_usage(bank).free >= 12 * 2**30, "entry disk", 9)
+    stamp = wall()
+    need(stamp + reserve(remaining, costs, entry) < CUT, "insufficient window", 14)
+    return stamp
+
+
+def proc_args(pid):
+    return [os.fsdecode(x) for x in (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0") if x]
+
+
+def exclusive(bank, auth, queue):
+    if queue:
+        pid = os.getppid()
+        argv = proc_args(pid)
+        parent = Path(f"/proc/{pid}")
+        need(len(argv) == 6 and Path(argv[0]).name == "bash" and
+             (parent / "exe").resolve() == Path("/bin/bash").resolve() and
+             (parent / "cwd").resolve() == bank, "wrong waiter process")
+        script = Path(argv[1])
+        need(argv[-4:] == [str(auth["vhd_waiter"]), "queue_next", "VCP", PR] and script.is_absolute()
+             and script.name == "queue_next.sh" and digest(script) == WAITER, "wrong waiter")
+        start = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+        born = int(re.search(r"^btime (\d+)", Path("/proc/stat").read_text(), re.M)[1])
+        need(born + start / os.sysconf("SC_CLK_TCK") >= (bank / AUTH).stat().st_ctime - 1, "prequeue")
+    for p in list(bank.glob("arms_*.pid")) + list(bank.glob("run_*/launcher.pid")):
+        value = p.read_text().strip()
+        need(not value or (value.isdigit() and not Path(f"/proc/{value}").exists()), "other live driver", 3)
+    ancestors = set()
+    p = os.getpid()
+    while p > 1:
+        ancestors.add(p)
+        p = int(re.search(r"^PPid:\s+(\d+)", Path(f"/proc/{p}/status").read_text(), re.M)[1])
+    for proc in Path("/proc").glob("[0-9]*"):
+        if int(proc.name) in ancestors:
+            continue
+        try:
+            args = proc_args(proc.name)
+            for arg in args[:4]:
+                if arg.endswith((".sh", ".py")):
+                    need(not (proc / "cwd" / arg).resolve().is_relative_to(bank), "another bank script", 3)
+            need(not (any(Path(t).name == "queue_next.sh" for t in args[:3])
+                      and ("VHD" in args or "VCP" in args)), "another waiter", 3)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+
+
+def command(args, pin=ARENA):
+    p = subprocess.run(args, cwd=pin, env={**os.environ, "PYTHONPATH": "."},
+                       text=True, capture_output=True, timeout=80)
+    need(p.returncode == 0, "readiness command", 3)
+    return p.stdout.strip()
+
+
+def ready(bank, r, auth, queue):
+    need(not any(k.startswith("XF_") or k in ("CAE_ALLOW_BUSY_GPU", "CAE_GPU_GATE_PASSED", "CAE_GPU_GATE_TEST",
+                                              "CHECK_SOURCE_ONLY") for k in os.environ), "gate override", 9)
+    need(not queue or os.environ.get("CUDA_VISIBLE_DEVICES", "0") == "0", "device override", 9)
+    need(ARENA.resolve() == ARENA and command(["git", "rev-parse", "HEAD"]) == r.LADDER_PIN
+         and not command(["git", "status", "--porcelain", "--untracked-files=normal"]), "dirty or wrong arena pin", 9)
+    need(command(["gh", "pr", "view", PR, "--json", "state,baseRefName", "--jq",
+                  '.state + " " + .baseRefName']) == "MERGED main", "unmerged registration", 9)
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    need(suffix.startswith(".") and suffix.endswith(".so"), "extension ABI")
+    for name in ("encoding/_lc0_ext", "mcts/_mcts_tree"):
+        regular(ARENA / "chess_anti_engine" / (name + suffix))
+    need((bank / "run_anchor/PIN").read_text().strip() == r.LADDER_PIN, "bank arena pin", 9)
+    verify(bank / ENGINE, r.SF_SHA)
+    verify(bank / r.REF, r.REF_SHA)
+    verify(bank / r.OPENINGS, r.vi.L3_SHA)
+    need(authorize(bank) == auth, "changed authorization")
+    exclusive(bank, auth, queue)
+
+
+def idle(guard_again):
+    raw = command([PYTHON, "-c", "from pathlib import Path; from chess_anti_engine.utils.gpu_gate import "
+                   "memory_ceiling; print(memory_ceiling(Path.home())[0])"])
+    need(raw.isdigit(), "memory ceiling", 8)
+    good = 0
+    for i in range(31):
+        guard_again()
+        text = command(["nvidia-smi", "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits"])
+        fields = re.fullmatch(r"(\d+),\s*(\d+)", text)
+        good = good + 1 if fields and int(fields[1]) <= int(raw) and int(fields[2]) < 10 else 0
+        if good == 3:
+            guard_again()
+            return
+        if i < 30:
+            time.sleep(20)
+    raise Stop("GPU not idle", 8)
+
+
+def producer(bank, r, x, model):
+    d = cell_path(bank, x)
+    rung = x["rung"]
+    nodes, pairs = r.ar.rung_options(rung, TB)
+    return list(map(str, [
+        "nice", "-n", 5, PYTHON, "-u", "scripts/bt4_node_odds_match.py", "--checkpoint", model[0],
+        "--checkpoint-sha256", model[1], "--openings", bank / r.OPENINGS, "--openings-sha256", r.vi.L3_SHA,
+        "--pair-offset", x["chunk"] * 100, "--pairs", 100, "--sims", x["sims"], "--lc0-nodes", nodes,
+        "--seed", 2026120814, "--draw-rule", "threefold", "--max-plies", 600, "--device", "cuda",
+        "--lc0-cmd", bank / ENGINE, "--lc0-procs", 8,
+        *[item for k, v in pairs for item in ("--engine-option", f"{k}={v}")], "--opponent-name", f"SF_{rung}",
+        "--pgn-event", "scratch-vcp", "--gumbel", GUMBEL, "--syzygy", TB, "--eval-max-batch", 4096,
+        "--torch-threads", 2, "--out-dir", d, "--label", x["label"]]))
+
+
+def append(path, event):
+    need(path.resolve() == path and not path.is_symlink(), "linked journal")
+    with path.open("a") as file:
+        print(json.dumps(event, allow_nan=False), file=file, flush=True)
+        os.fsync(file.fileno())
+
+
+def timeline(out, plan):
+    path = out / "attempts.jsonl"
+    attempts, successful, active = [], [], None
+    jobs = [x for x in plan["roster"] if x["source"] == "VCP"]
+    stamp = obj(out / "start.json")["admitted"]
+    need(type(stamp) is int, "noninteger admission")
+    tick = 0
+    if os.path.lexists(path):
+        for line in regular(path).read_text().splitlines():
+            e = json.loads(line)
+            need(type(e["wall"]) is type(e["tick"]) is int and stamp <= e["wall"] and tick < e["tick"],
+                 "noninteger or non-monotone clock")
+            tick, stamp = e["tick"], e["wall"]
+            todo = jobs[len(successful):]
+            need(todo and todo[0]["label"] == e["label"], "wrong cell order")
+            if e["event"] == "start":
+                need(not active and stamp + reserve(todo, plan["budgets"], False) < CUT, "overlap or late start")
+                active = e
+            else:
+                need(active and e["event"] == "exit" and type(e["rc"]) is int, "missing attempt interval")
+                elapsed_ns = tick - active["tick"]
+                need(abs(elapsed_ns - (stamp - active["wall"]) * 10**9) < 2 * 10**9, "attempt clocks disagree")
+                attempts.append(dict(label=e["label"], rc=e["rc"], duration_ns=elapsed_ns, end=stamp))
+                if e["rc"] == 0:
+                    cfg = obj(out / "cells" / e["label"] / ("settings_" + e["label"] + ".json"))
+                    started = datetime.datetime.strptime(cfg["started"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+                    need(int(active["wall"]) <= started <= stamp, "cell outside attempt")
+                    successful.append(e["label"])
+                active = None
+    need(active is None, "interrupted attempt lacks exit, preserve for inspection")
+    return attempts, successful
+
+
+def resume_state(bank, plan, remaining):
+    """Only the immediate next job may have an unmarked directory. Any data requires a recorded attempt."""
+    out = bank / OUT
+    need(not os.path.lexists(out / "rule.json"), "terminal rule exists")
+    attempts, completed = timeline(out, plan)
+    jobs = [x for x in plan["roster"] if x["source"] == "VCP"]
+    sealed = len(jobs) - len(remaining)
+    need(sealed <= len(completed) <= sealed + 1, "journal and markers disagree")
+    for x in remaining[1:]:
+        need(not os.path.lexists(cell_path(bank, x)), "future cell already present")
+    partial = out / "partial"
+    if os.path.lexists(partial):
+        need(partial.resolve() == partial and partial.is_dir(), "linked partial")
+        for p in partial.iterdir():
+            need(p.resolve() == p and p.is_dir() and not os.path.lexists(p / "DONE")
+                 and not any(p.glob("summary_*.json")), "completed or linked partial")
+    pending = len(completed) > sealed
+    if remaining:
+        label = remaining[0]["label"]
+        d = cell_path(bank, remaining[0])
+        if os.path.lexists(d):
+            need(d.resolve() == d and d.is_dir() and not os.path.lexists(d / "DONE"), "bad current cell")
+            # mkdir and opening the empty log precede the start stamp. An empty
+            # interruption there has no observations and is safe to move aside.
+            empty = all(p.name == "match.log" and regular(p).stat().st_size == 0 for p in d.iterdir())
+            need((empty and not pending) or (attempts and attempts[-1]["label"] == label and
+                 (attempts[-1]["rc"] == 0) == pending), "unexplained current cell")
+            want = {f"summary_{label}.json"} if pending else set()
+            need({p.name for p in d.glob("summary_*.json")} == want, "unexplained summary")
+        else:
+            need(not pending, "lost successful cell")
+    return pending
+
+
+def run_cell(bank, r, scratch, auth, remaining, plan, signatures, model):
+    out = bank / OUT
+    x = remaining[0]
+    label = x["label"]
+    d = cell_path(bank, x)
+    args = producer(bank, r, x, model)
+    def again():
+        return guard(bank, r, remaining, plan["budgets"])
+    for retry in range(21):
+        again()
+        ready(bank, r, auth, True)
+        again()
+        idle(again)
+        again()
+        verify(*model)
+        need(not resume_state(bank, plan, remaining), "pending successful cell")
+        if os.path.lexists(d):
+            need(d.resolve() == d and d.is_dir() and not os.path.lexists(d / "DONE")
+                 and not os.path.lexists(d / f"summary_{label}.json"), "prior completion")
+            partial = out / "partial"
+            partial.mkdir(exist_ok=True)
+            need(partial.resolve() == partial, "linked partial")
+            d.rename(partial / f"{label}.{time.monotonic_ns()}")
+        d.mkdir()
+        def stamp(event, **info):
+            append(out / "attempts.jsonl", dict(label=label, event=event, wall=again() if event == "start" else wall(),
+                                                 tick=tick_ns(), **info))
+        with (d / "match.log").open("xb") as log:
+            print("VCP cell", label, "attempt", retry + 1, flush=True)
+            stamp("start")
+            try:
+                again()
+            except Stop as exc:
+                stamp("exit", rc=exc.rc)
+                raise
+            rc = subprocess.run(args, cwd=ARENA, env={**os.environ, "PYTHONPATH": "."},
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
+            stamp("exit", rc=rc)
+        need(resume_state(bank, plan, remaining) == (rc == 0), "unexpected cell exit")
+        if not rc:
+            cfg, sums, _ = cell_check(bank, r, x, model, {}, scratch, pending=True)
+            need(cfg == signatures[x["sims"], x["chunk"]], "runtime mismatch")
+            r.seal(d / "DONE", sums)
+            return
+        need(not os.path.lexists(d / f"summary_{label}.json"), "failed job with completed summary")
+        need(shutil.disk_usage(bank).free >= 10 * 2**30, "disk after failure", 9)
+        if rc != 8 or retry == 20:
+            raise Stop("match failed", 8 if rc == 8 else 1)
+
+
+def finish(bank, r, scratch, auth):
+    out = bank / OUT
+    plan, todo, result, fresh, _, _ = panel(bank, r, scratch, parents(bank, r, auth), final=True)
+    need(not todo and authorize(bank) == auth, "incomplete")
+    start = obj(out / "start.json")
+    jobs = [x for x in plan["roster"] if x["source"] == "VCP"]
+    need(start["plan"] == plan and 1797200000 <= start["admitted"] < CUT - (reserve(jobs, plan["budgets"], True) if jobs else 600),
+         "plan or admission changed")
+    attempts, completed = timeline(out, plan)
+    need(completed == list(fresh), "job or timing gap")
+    return normal(dict(**result, start=digest(out / "start.json"), cells=fresh, attempts=attempts,
+                       new_job_hours=sum(e["duration_ns"] for e in attempts) / 3.6e12,
+                       overrun_s=max(0, attempts[-1]["end"] - CUT) if attempts else 0))
+
+
+def driver(mode, bank, r, scratch):
+    out = bank / OUT
+    auth = authorize(bank)
+    terminal = out / "rule.json"
+    if mode == "rule" or os.path.lexists(terminal):
+        sealed = regular(terminal).read_text()
+        result = finish(bank, r, scratch, auth)
+        need(sealed == json.dumps(result, indent=1, sort_keys=True, allow_nan=False) + "\n", "rule seal")
+        if mode == "plan":
+            print(json.dumps(dict(finished=True, remaining=0)))
+            return None
+        need(mode == "rule" or (mode == "run") == bool(result["cells"]), "wrong launch mode", 9)
+        return result
+    queue = mode == "run"
+    need(wall() < CUT, "deadline", 14)
+    guard(bank, r, [], {})
+    ready(bank, r, auth, queue)
+    plan, remaining, bad, _, signatures, model = panel(bank, r, scratch, parents(bank, r, auth))
+    jobs = [x for x in plan["roster"] if x["source"] == "VCP"]
+    start = out / "start.json"
+    pending = False
+    if os.path.lexists(start):
+        prior = obj(start)
+        need(prior["plan"] == plan, "changed evidence")
+        need(1797200000 <= prior["admitted"] < CUT - (reserve(jobs, plan["budgets"], True) if jobs else 600),
+             "bad entry reserve")
+        pending = resume_state(bank, plan, remaining)
+    else:
+        need(not os.path.lexists(out), "orphan output")
+    if pending:
+        x = remaining.pop(0)
+        cfg, sums, _ = cell_check(bank, r, x, model, {}, scratch, pending=True)
+        need(cfg == signatures[x["sims"], x["chunk"]], "recovered settings")
+    if mode == "plan":
+        print(json.dumps(dict(cells=len(jobs), remaining=len(remaining), budgets=plan["budgets"], recovery=pending,
+                              entry_seconds=reserve(jobs, plan["budgets"], True) if jobs else 600, disqualified=bad)))
+        return None
+    need(queue == bool(jobs), "wrong launch mode", 9)
+    need(not bad or not jobs, "UNREAD established from inherited panels", 13)
+    if not os.path.lexists(start):
+        need(not os.path.lexists(out), "orphan output")
+        admitted = guard(bank, r, remaining, plan["budgets"], True) if jobs else guard(bank, r, [], {})
+        out.mkdir()
+        (out / "cells").mkdir()
+        r.seal(start, dict(plan=plan, admitted=admitted))
+    if pending:
+        r.seal(cell_path(bank, x) / "DONE", sums)
+    while remaining:
+        run_cell(bank, r, scratch, auth, remaining, plan, signatures, model)
+        remaining.pop(0)
+    result = finish(bank, r, scratch, auth)
+    r.seal(out / "rule.json", result)
+    return result
+
+
+def main():
+    need(sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 10)
+         and sys.flags.isolated and sys.flags.dont_write_bytecode and __debug__, "use CPython 3.10 -IB")
+    mode, out, bank = sys.argv[1:]
+    bank = Path(bank).resolve()
+    need(PR != "999999" and bank == BANK and out == OUT and mode in ("plan", "reuse", "run", "rule"), "scope", 9)
+    if mode != "rule":
+        need(wall() < CUT, "expired before readiness", 14)
+    with regular(bank / AUTH).open("rb") as lock, tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        scratch = Path(tmp)
+        r = load_rules(bank, scratch)
+        result = driver(mode, bank, r, scratch)
+        if result is not None:
+            need(result == obj(bank / OUT / "rule.json"), "rule seal")
+            print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Stop as exc:
+        print("VCP stop", exc)
+        sys.exit(exc.rc)
+    except (Exception, SystemExit) as exc:
+        print("VCP invalid", type(exc).__name__, str(exc)[:240])
+        sys.exit(12)

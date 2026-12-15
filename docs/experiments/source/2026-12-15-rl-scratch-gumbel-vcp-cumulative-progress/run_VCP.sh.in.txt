@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+bank="$HOME/@BANK@"
+[[ "$PWD" = "$bank" && "$#" -le 1 ]] || exit 9
+case "${1:-}" in
+  "") mode=run ;;
+  --reuse) mode=reuse ;;
+  --plan) mode=plan ;;
+  *) exit 9 ;;
+esac
+[[ "$(sha256sum < va_vcp_rule.py | cut -d' ' -f1)" = "@RULE@" ]] || exit 9
+exec /usr/bin/python3.10 -IB va_vcp_rule.py "$mode" run_VCPnext .
