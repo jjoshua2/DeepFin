@@ -1,0 +1,35 @@
+import torch,json,sys,hashlib,gc
+import dataclasses
+from pathlib import Path
+from chess_anti_engine.simple_rl import learn
+from chess_anti_engine.uci.model_loader import model_config_from_arch
+base=Path(sys.argv[1])
+assert torch.version.cuda is None
+for run,g in [('VH',187),('VGR',31)]:
+    p=base/f'run_{run}/loop/gen_{g:04d}/train'
+    m=json.loads((p/'manifest.json').read_text())
+    ck=p/'model.pt'
+    assert hashlib.sha256(ck.read_bytes()).hexdigest()==m['outputs']['model']['sha256']
+    cfg=model_config_from_arch(m['config']['arch'])
+    ss=m['config']['settings'].copy()
+    unknown=ss.keys()-{f.name for f in dataclasses.fields(learn.TrainSettings)}
+    print('ignored',unknown)
+    for k in unknown: del ss[k]
+    ss.update(device='cpu', use_amp=False)
+    for lr in [5e-4,1e-3,2.5e-4]:
+        for scale in [.25,.5]:
+            s=learn.TrainSettings(**(ss|dict(lr=lr,value_head_lr_mult=scale)))
+            t=learn.build_trainer(cfg,s,log_dir=None)
+            ch=learn.continue_optimizer(t,ck,s)
+            assert ch['reapplied']==(lr!=5e-4)
+            hook=learn.attach_value_head_lr(t,s)
+            for p0 in hook.params:
+                p0.grad=torch.full_like(p0, 1e-4)
+            t.opt.step()
+            record=learn.value_head_lr_record(t,s,hook)
+            print('PROBE',run,g,lr,scale,record['realised_step_ratio'],record['steps_scaled'],record['final_effective_lr'])
+            assert abs(record['realised_step_ratio']-scale)<1e-4 and record['steps_scaled']==1
+            assert record['final_effective_lr']==[lr*scale]*2
+            hook.remove()
+            del t,hook
+            gc.collect()

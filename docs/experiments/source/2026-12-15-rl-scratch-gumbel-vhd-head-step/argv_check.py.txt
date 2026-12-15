@@ -1,0 +1,112 @@
+"""Pass captured arguments through the pinned CPU parser before constructing any alternative treatment."""
+from pathlib import Path
+import json
+import sys
+import tempfile
+import torch
+assert torch.version.cuda is None and __debug__
+import scripts.simple_rl_loop as loop
+
+bank = Path(sys.argv[1]).resolve()
+ref = Path(sys.argv[2]).resolve()
+assert (bank/".scratch-only").is_file() and not bank.is_relative_to(Path.home()/"chess-artifacts")
+si = json.loads((bank/"run_VHDnext/start.json").read_text())
+parser = loop.parser()
+
+
+def get(args, name):
+    assert args.count(name)==1, name
+    return args[args.index(name)+1]
+
+
+def original_template(origin, rate):
+    source="run_VH" if origin=="VH" else "run_VGR"
+    base=json.loads((ref/source/"loop/run_config.json").read_text())
+    if rate!=.0005:
+        base["changes"].append(dict(diff={"lr":{"was":.0005,"now":rate}}))
+        base["settings"]["lr"]=rate
+    return base
+
+
+def verify(argv, origin, rate, line, first):
+    assert "--pause-marker" not in argv
+    phase=parser.parse_args(argv)
+    assert phase.no_eval and phase.reapply_optimizer_hparams
+    assert phase.value_head_lr_mult==(.5 if line=="T" else .25)
+    assert phase.lr==rate and phase.allow_config_change is first
+    base=original_template(origin,rate)
+    target=base["settings"]
+    assert phase.warmup_steps==target["warmup_steps"]
+    assert phase.init_optimizer_state==target["init_optimizer_state"]
+    if origin=="VH":
+        assert phase.random_init and not phase.init_checkpoint
+        assert get(argv,"--model-config")==target["model_config"]
+    else:
+        assert not phase.random_init and not phase.model_config
+        assert get(argv,"--init-checkpoint")==target["init_checkpoint"]
+    if line=="T" and not first:
+        target["value_head_lr_mult"]=.5
+        base["changes"].append(dict(diff={"value_head_lr_mult":{"was":.25,"now":.5}}))
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        path=Path(tmp)/"run_config.json"
+        path.write_text(json.dumps(base))
+        loop.check_run_config(phase,path.parent)
+        result=json.loads(path.read_text())
+        s=loop.train_settings(phase,path.parent)
+        assert s.value_head_lr_mult==phase.value_head_lr_mult and s.w_wdl==.25 and s.lr==rate
+        assert s.optimizer=="nadamw" and s.optimizer_state=="continue"
+        if first:
+            assert result["changes"][:-1]==base["changes"]
+            assert result["changes"][-1]["diff"]=={"value_head_lr_mult":{"was":.25,"now":.5}}
+            assert result["settings"]=={**target,"value_head_lr_mult":.5}
+        else:
+            assert result==base
+
+
+def normalize(token):
+    return str(ref / Path(token).relative_to(bank)) if token.startswith(str(bank)+"/") else token
+
+
+# Before changing any argument, validate every recorded attempt, including rc=8 retries.
+seen={}
+attempts=0
+for raw in (bank/"phase.jsonl").read_text().splitlines():
+    args=json.loads(raw)
+    rd=Path(get(args,"--run-dir"))
+    assert rd in (bank/si["run"]/"loop",bank/"run_VHDT/loop")
+    ln="T" if rd.parent.name=="run_VHDT" else "M"
+    first=ln=="T" and ("T",True) not in seen
+    original=[normalize(x) for x in args]
+    verify(original,si["origin"],si["lr"],ln,first)
+    seen.setdefault((ln,first),original)
+    attempts+=1
+assert set(seen)=={("M",False),("T",True),("T",False)}
+print("PASS",attempts,"unaltered attempts (scratch prefix normalized), parent",si["net"])
+
+# Protect against hiding real flags by replaying a matrix of reconstructed alternatives.
+for option, other in [("--lr","0.00073"),("--warmup-steps","777"),("--init-optimizer-state","checkpoint" if si["origin"]=="VH" else "fresh"),
+                      ("--model-config" if si["origin"]=="VH" else "--init-checkpoint","wrong-file")]:
+    bad=seen["M",False][:]
+    bad[bad.index(option)+1]=other
+    try:
+        verify(bad,si["origin"],si["lr"],"M",False)
+    except (AssertionError,SystemExit):
+        print("PASS original flag mutant",option)
+    else:
+        raise AssertionError("unnoticed "+option)
+
+cases=0
+for (ln,first),args in seen.items():
+    for origin in ["VH","G"]:
+        for rate in [.0005,.00025,.001]:
+            target=original_template(origin,rate)["settings"]
+            argv=args[:]
+            argv[argv.index("--lr")+1]=str(rate)
+            idx=argv.index("--no-eval")+1
+            argv[idx:argv.index("--games")]=(["--random-init","--model-config",target["model_config"]] if origin=="VH"
+                                             else ["--init-checkpoint",target["init_checkpoint"]])
+            for field in ("init_optimizer_state","warmup_steps"):
+                argv[argv.index("--"+field.replace("_","-"))+1]=str(target[field])
+            verify(argv,origin,rate,ln,first)
+            cases+=1
+print("PASS",cases,"additional parser, train_settings and check_run_config combinations")

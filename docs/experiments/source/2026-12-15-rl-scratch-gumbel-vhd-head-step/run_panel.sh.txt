@@ -1,0 +1,44 @@
+#!/bin/bash
+# CPU-only reproduction. Arguments are a read-only reference bank, filled preview and new scratch directory.
+set -euo pipefail
+: "${SEAL_PY:?need CPython 3.10 for sealed rule calculations}" "${CPU_PY:?need lint-ci-pin Python}" "${PYTHONPATH:?need the CPU-built loop pin archive}"
+export PYTHONDONTWRITEBYTECODE=1 CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+"$SEAL_PY" -IB -c 'import sys; assert sys.version_info[:2]==(3,10) and sys.implementation.name=="cpython"'
+ref=$(realpath "$1")
+app=$(realpath "$2")
+out=$(realpath -m "$3")
+case "$out" in "$PWD"/*) ;; *) echo "output must be a new subdirectory of the harness scratch directory"; exit 2;; esac
+case "$PWD/" in "$ref/"*) exit 2;; esac
+"$CPU_PY" -B neutral.py
+"$SEAL_PY" -IB second_pass.py "$ref" "$app" pins
+mkdir "$out"
+mkdir "$out/imports"
+export TMPDIR="$out"
+# Copy the exact dependency list using only file data from the reference bank.
+for f in anchor_rule ladder2_rule deq_rule va_next_rule va_vi_rule va_vl2_rule va_vfe2_rule va_vgr_rule va_vlr_rule; do
+  cp "$ref/$f.py" "$out/imports/"
+done
+cp "$app"/{ladder4_rule,va_vhd_rule}.py "$out/imports/"
+"$SEAL_PY" -IB seal_probe.py "$out/imports" "$ref" > "$out/seal.log"
+"$SEAL_PY" -IB sample.py "$out/imports" "$ref" > "$out/reference.log"
+for choice in G VH; do
+  export PANEL_BANK=$out/$choice
+  mkdir "$PANEL_BANK"
+  touch "$PANEL_BANK/.scratch-only"
+  cp "$out"/imports/*.py "$PANEL_BANK/"
+  if [ "$choice" = G ]; then
+    "$SEAL_PY" -IB panel.py prior G Q "$ref"
+    PANEL_RETRY=1 PANEL_STOP=T PANEL_HOURS=14 PANEL_T_SEC=430 "$SEAL_PY" -IB dry.py "$PANEL_BANK" "$app" "$out/imports" clock > "$out/G-stop.log"
+    mv "$PANEL_BANK/STOP_ALL" "$PANEL_BANK/PANEL_STOP_SEEN"
+    PANEL_RETRY=1 PANEL_HOURS=19 PANEL_T_SEC=430 "$SEAL_PY" -IB dry.py "$PANEL_BANK" "$app" "$out/imports" clock > "$out/G.log"
+  else
+    "$SEAL_PY" -IB panel.py prior VH H "$ref"
+    PANEL_HOURS=19 PANEL_T_SEC=448 "$SEAL_PY" -IB dry.py "$PANEL_BANK" "$app" "$out/imports" clock > "$out/VH.log"
+  fi
+  "$SEAL_PY" -IB checks.py "$PANEL_BANK" "$app" > "$out/$choice-tests.log"
+  "$SEAL_PY" -IB boundaries.py "$PANEL_BANK" "$app" > "$out/$choice-boundaries.log"
+  "$SEAL_PY" -IB second_pass.py "$PANEL_BANK" "$app" > "$out/$choice-parent.log"
+  "$CPU_PY" -B argv_check.py "$PANEL_BANK" "$ref" > "$out/$choice-argv.log"
+  tail -1 "$out/$choice-tests.log"
+  (cd "$PANEL_BANK" && "$SEAL_PY" -IB "$out/imports/va_vhd_rule.py" rule run_VHDnext .) > "$out/$choice-rederive.log"
+done

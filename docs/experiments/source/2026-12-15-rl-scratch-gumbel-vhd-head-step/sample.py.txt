@@ -1,0 +1,36 @@
+"""Use a scratch rule import directory and inspect only the requested frozen references."""
+from pathlib import Path
+import json, sys
+sys.path.insert(0,str(Path(sys.argv[1]).resolve()))
+import va_vhd_rule as r
+b=Path(sys.argv[2]).resolve()
+print("opening SHA", r.vi.L3_SHA)
+for rd,a,g in [("run_VH","VH",187),("run_VGR","G",31)]:
+    cfg=b/rd/"loop/run_config.json"
+    si=dict(run=rd,base=g-4,arch="s256x8" if a=="VH" else "s256x12",config_sha256=r.sha_bytes(cfg),net=f"{a}{g-4}",
+            lr=.0005)
+    r.start_info=lambda path:si
+    for j in range(g-3,g+1):
+        bad,info=r.valid_gen(Path("."),b,"M",j)
+        print(a,j,bad,info)
+        assert not bad
+    print(a,g,"replay",r.replay_digests(b,rd,g))
+cells=sorted(p.parent for p in (b/"run_VGRnext/cells").glob("*/DONE") if ".partial" not in p.parent.name)
+deciding=next(d for d in cells if not d.name.startswith("pilot_"))
+pilot=next(d for d in cells if d.name.startswith("pilot_"))
+assert deciding != pilot
+tests=r.l4.probe(str(deciding))
+assert len(tests)==37 and all(line.startswith("PASS") for line in tests), tests
+print(*tests,sep="\n")
+for d in [deciding,pilot]:
+    st=json.loads((d/f"settings_{d.name}.json").read_text())
+    kv=dict(label=d.name,rung=d.name.removeprefix("pilot_").split("_")[0],sha=st["ours"]["sha256"],sims=st["ours"]["sims"],
+            tb=st["ours"]["syzygy"],pair_offset=st["openings"]["pair_offset"],pairs=r.PPC,openings_sha=r.vi.L3_SHA,
+            sf_sha=r.SF_SHA,sf_id="Stockfish dev-20260420-ed651aab",pin=r.LADDER_PIN,ref_search=str(b/r.REF))
+    # Old markers are empty, use a mirrored cell with settings, summary and raw games only.
+    import shutil,tempfile
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        dst=Path(tmp)/d.name
+        dst.mkdir()
+        for x in d.glob("*.json*"): shutil.copyfile(x,dst/x.name)
+        print(d.name,r.checks(b,dst,kv))
