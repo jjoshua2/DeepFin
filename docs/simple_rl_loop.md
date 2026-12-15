@@ -1969,3 +1969,6 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
   The train manifest records a SHA-256 digest for
   each corpus shard read and for `probe.npz`. A selected row without a legal
   mask or a required `search_wdl` label causes the phase to fail.
+  Under the exact-once schedule the phase's `rows_per_optimizer_step` (in
+  `metrics.json`) counts these SL rows together with the run's own rows; records
+  written before this change counted the run's own rows only.
