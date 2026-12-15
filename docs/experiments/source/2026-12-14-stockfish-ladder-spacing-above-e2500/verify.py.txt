@@ -1,0 +1,33 @@
+"""Verify the generated rule in a disposable import directory alongside the original modules."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from validate import INPUT, need
+
+sys.path.insert(0, str(INPUT / "rules"))
+sys.path.insert(0, str(out))
+import ladder4_rule as ladder
+
+result = json.loads((out / "fit.json").read_text())
+need(result["mode"] == "FULL", "incomplete")
+need(ladder.LADDER4_ORDER[7:] == tuple(result["recommendation"]["selected"]), "upper order")
+need([x[0] for x in ladder.ladder_rows("TB")] == list(ladder.LADDER4_ORDER), "rows")
+for n, k in ladder.UPPER:
+    need(ladder.FITTED[n] == tuple(round(result["ratings"][n][x], 4) for x in ("elo", "lo", "hi")), n)
+    need(
+        ladder.ar.rung_options(n, "TB")
+        == (k, [("Threads", "1"), ("Hash", "16"), ("SyzygyPath", "TB"), ("UCI_LimitStrength", "false")]),
+        n,
+    )
+for old in ladder.vlr.LADDER_ORDER:
+    need(ladder.start_rung(old) == (old if old in ladder.LADDER4_ORDER else "e2500"), old)
+checks = ladder.probe(str(INPUT / "cellcopy"))
+print(*checks, sep="\n")
+need(all(x.startswith("PASS") for x in checks), "mutant or cell validation")
+print("PASS emitted order, fitted values, UCI options, predecessor mapping and", len(checks), "rule probes")

@@ -1,0 +1,179 @@
+"""Ladder 4: unhandicapped, node-limited Stockfish rungs above e2500 (record
+docs/experiments/2026-12-14-stockfish-ladder-spacing-above-e2500.md on main). Standard library only (no torch, no GPU).
+
+Extends the ladder the way va_vlr_rule.py does (imports it, and through it every older rule file; none edited): the
+new rungs are added to anchor_rule's in-memory LADDER, built exactly as anchor_rule's own n-rungs are (Threads 1,
+Hash 16, SyzygyPath = the production pair, UCI_LimitStrength false, a cold search per move, go nodes N) so that
+anchor_rule.check validates a cell played against them unchanged. A rung whose name anchor_rule already defines (n1024,
+n4096) is REUSED, never redefined: the import refuses a name that exists with a different definition.
+
+  LADDER4_ORDER  weakest first: va_vlr_rule's rungs up to e2500 (e1600 .. e2500, unchanged), then the n-rungs of
+                 UPPER. The UCI_Elo rungs e2650 .. e3100 stay defined (va_vlr_rule) but are NOT in this order: see the
+                 record (SF-vs-SF they sit inside the n-rung span, and against the net they were reported bunched).
+  FITTED         the SF-vs-SF fitted Elo of each rung vs e2500 with its 95 % bootstrap interval (a DESIGN AID: the
+                 net-vs-rung scale can differ; the pilot's score band stays the validity guard).
+
+  ladder4_rule.py ladder TB                  -> NAME NODES OPT=VAL ... (tab-separated), LADDER4_ORDER, weakest first
+  ladder4_rule.py order                      -> LADDER4_ORDER, one per line, with the fitted Elo
+  ladder4_rule.py check CELL_DIR KEY=VAL...  -> anchor_rule.check with the new rungs known (exit 0 iff valid)
+  ladder4_rule.py probe CELL_DIR             -> the unit-style probes (exit 0 iff every probe passes); CELL_DIR = one
+                                                real finished ladder cell (settings_/summary_/games_<label>), read only
+"""
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import anchor_rule as _ar0  # noqa: E402  (bank, sha-pinned; unchanged)
+
+_BEFORE = {r[0]: copy.deepcopy(r) for r in _ar0.LADDER}   # anchor_rule's own rungs, before any extension
+import va_vlr_rule as vlr  # noqa: E402  (bank, sha-pinned; imports every older rule file; unchanged)
+
+ar = vlr.ar
+assert ar is _ar0
+
+UNHANDICAPPED = [("UCI_LimitStrength", "false")]
+# The upper ladder, weakest first: (name, go nodes). Names are anchor_rule's n-rung scheme (n<nodes>): it cannot
+# collide with an e-rung (e<UCI_Elo>), and a node count that anchor_rule already defines keeps its name and row.
+UPPER = [("n512", 512), ("n768", 768), ("n1024", 1024), ("n1536", 1536), ("n2048", 2048), ("n3072", 3072),
+         ("n4096", 4096)]
+NEW_RUNGS = [(name, nodes, list(UNHANDICAPPED)) for name, nodes in UPPER]
+for _r in NEW_RUNGS:
+    if _r[0] in ar.RUNGS:
+        _have = next(x for x in ar.LADDER if x[0] == _r[0])
+        if (_have[1], [tuple(o) for o in _have[2]]) != (_r[1], [tuple(o) for o in _r[2]]):
+            raise SystemExit(f"rung {_r[0]} already defined differently: {_have}")
+        continue
+    ar.LADDER.append(_r)
+    ar.RUNGS.append(_r[0])
+LADDER4_ORDER = tuple(vlr.LADDER_ORDER[:vlr.LADDER_ORDER.index("e2500") + 1]) + tuple(n for n, _ in UPPER)
+# SF-vs-SF fitted Elo vs e2500, 95 % bootstrap interval (opening pairs resampled): filled from fit.json of the run.
+FITTED: dict[str, tuple[float, float, float]] = {}
+
+
+def ladder_rows(tb: str) -> list[tuple]:
+    by = {r[0]: r for r in ar.LADDER}
+    return [(r, by[r][1], *[f"{k}={v}" for k, v in ar.base_options(tb) + by[r][2]]) for r in LADDER4_ORDER]
+
+
+# ---- probes ------------------------------------------------------------------------------------------------------------
+TB_PROBE = "/syzygy/a:/syzygy/b"
+
+
+def _fake_cell(real: Path, out: Path, rung: str, *, nodes: int | None = None, opts: list | None = None) -> tuple[str, dict]:
+    """A copy of a real finished cell whose opponent record is what run_cell writes against `rung` (or a mutant)."""
+    label = next(real.glob("settings_*.json")).name[len("settings_"):-len(".json")]
+    st = json.loads((real / f"settings_{label}.json").read_text(encoding="utf-8"))
+    n, o = ar.rung_options(rung, TB_PROBE)
+    st["lc0"]["go"] = f"go nodes {n if nodes is None else nodes}"
+    st["lc0"]["options"] = [list(x) for x in (o if opts is None else opts)]
+    st["ours"]["syzygy"] = TB_PROBE   # the cell's own tb is the probe's, so only the opponent record differs
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"settings_{label}.json").write_text(json.dumps(st), encoding="utf-8")
+    for f in (f"summary_{label}.json", f"games_{label}.jsonl"):
+        shutil.copyfile(real / f, out / f)
+    ref = out.parent / "ref_search.jsonl"
+    ref.write_text(json.dumps({"search_candidate": st["ours"]["search"]}) + "\n", encoding="utf-8")
+    kv = {"label": label, "sha": st["ours"]["sha256"], "sims": str(st["ours"]["sims"]), "rung": rung, "tb": TB_PROBE,
+          "pair_offset": str(st["openings"]["pair_offset"]), "pairs": str(st["openings"]["pairs"]),
+          "openings_sha": st["openings"]["sha256"], "sf_sha": st["lc0"]["binary_sha256"],
+          "sf_id": st["lc0"]["id"][0].split("id name ")[1], "pin": st["git_head"], "ref_search": str(ref)}
+    return label, kv
+
+
+def probe(real_cell: str) -> list[str]:
+    """Each line 'PASS ...' or 'FAIL ...'."""
+    res: list[str] = []
+
+    def want(ok: bool, what: str) -> None:
+        res.append(("PASS " if ok else "FAIL ") + what)
+
+    # 1. the pre-existing rungs are unchanged by every import (anchor_rule's own rows compared by value)
+    want(all(next(x for x in ar.LADDER if x[0] == k) == v for k, v in _BEFORE.items()),
+         "anchor_rule's own rungs are unchanged after importing va_vlr_rule and ladder4_rule")
+    # 2. every rung of the order resolves, and every upper rung is the unhandicapped definition
+    for name, nodes in UPPER:
+        n, o = ar.rung_options(name, TB_PROBE)
+        want(n == nodes and o == [("Threads", "1"), ("Hash", "16"), ("SyzygyPath", TB_PROBE),
+                                  ("UCI_LimitStrength", "false")], f"{name}: go nodes {nodes}, unhandicapped options")
+    want(len(set(LADDER4_ORDER)) == len(LADDER4_ORDER) and all(r in ar.RUNGS for r in LADDER4_ORDER),
+         "LADDER4_ORDER has no repeat and every rung is defined")
+    want([r[0] for r in ladder_rows(TB_PROBE)] == list(LADDER4_ORDER), "ladder rows follow LADDER4_ORDER")
+    want(not any(n.startswith("e") for n, _ in UPPER) and all(n == f"n{k}" for n, k in UPPER),
+         "upper names are n<nodes> (cannot collide with e<UCI_Elo>)")
+    real = Path(real_cell)
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        # 3. a cell that played exactly an upper rung validates as that rung
+        for name, _nodes in UPPER:
+            _, kv = _fake_cell(real, t / f"ok_{name}" / "cell", name)
+            bad = ar.check(str(t / f"ok_{name}" / "cell"), kv)
+            want(bad == [], f"a cell played against {name} validates as {name}" + (f": {bad}" if bad else ""))
+        # 4. mutants must be refused
+        top = UPPER[-1][0]
+        n_top, o_top = ar.rung_options(top, TB_PROBE)
+        mutants = {
+            "go nodes off by one": {"nodes": n_top - 1},
+            "limiter left on": {"opts": [x for x in o_top if x[0] != "UCI_LimitStrength"]
+                                + [("UCI_LimitStrength", "true"), ("UCI_Elo", "2500")]},
+            "Hash 32": {"opts": [("Hash", "32") if x[0] == "Hash" else x for x in o_top]},
+            "Threads 2": {"opts": [("Threads", "2") if x[0] == "Threads" else x for x in o_top]},
+            "no UCI_LimitStrength option": {"opts": [x for x in o_top if x[0] != "UCI_LimitStrength"]},
+        }
+        for mname, kw in mutants.items():
+            _, kv = _fake_cell(real, t / f"mut_{mname.replace(' ', '_')}" / "cell", top, **kw)
+            bad = ar.check(str(t / f"mut_{mname.replace(' ', '_')}" / "cell"), kv)
+            want(bad != [], f"mutant '{mname}' of {top} is refused")
+        # 5. a cell played against one upper rung does not validate as its neighbour
+        for (a, _), (b, _) in zip(UPPER, UPPER[1:]):
+            _, kv = _fake_cell(real, t / f"x_{a}" / "cell", a)
+            kv["rung"] = b
+            want(ar.check(str(t / f"x_{a}" / "cell"), kv) != [], f"a cell played against {a} is refused as {b}")
+        # 6. the real cell (an e2500 cell) is refused as any upper rung, and still valid as e2500 under its own settings
+        label = next(real.glob("settings_*.json")).name[len("settings_"):-len(".json")]
+        st = json.loads((real / f"settings_{label}.json").read_text(encoding="utf-8"))
+        ref = t / "ref_real.jsonl"
+        ref.write_text(json.dumps({"search_candidate": st["ours"]["search"]}) + "\n", encoding="utf-8")
+        kv = {"label": label, "sha": st["ours"]["sha256"], "sims": str(st["ours"]["sims"]), "tb": st["ours"]["syzygy"],
+              "pair_offset": str(st["openings"]["pair_offset"]), "pairs": str(st["openings"]["pairs"]),
+              "openings_sha": st["openings"]["sha256"], "sf_sha": st["lc0"]["binary_sha256"],
+              "sf_id": st["lc0"]["id"][0].split("id name ")[1], "pin": st["git_head"], "ref_search": str(ref)}
+        rung_of = next(r for r in ar.RUNGS if r.startswith("e") and st["lc0"]["options"][-1][1] == r[1:])
+        want(ar.check(str(real), {**kv, "rung": rung_of}) == [], f"the real cell is valid as {rung_of}")
+        for name, _ in UPPER:
+            want(ar.check(str(real), {**kv, "rung": name}) != [], f"the real {rung_of} cell is refused as {name}")
+    return res
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        raise SystemExit(__doc__)
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "ladder":
+        sys.stdout.write("".join("\t".join(str(v) for v in r) + "\n" for r in ladder_rows(rest[0])))
+    elif cmd == "order":
+        for r in LADDER4_ORDER:
+            f = FITTED.get(r)
+            print(r + ("" if f is None else f"\t{f[0]:+.1f} [{f[1]:+.1f}, {f[2]:+.1f}] vs e2500 (SF-vs-SF)"))
+    elif cmd == "check":
+        bad = ar.check(rest[0], dict(x.split("=", 1) for x in rest[1:]))
+        print("\n".join(f"INVALID: {b}" for b in bad) or "cell valid")
+        return 1 if bad else 0
+    elif cmd == "probe":
+        out = probe(rest[0])
+        print("\n".join(out))
+        nfail = sum(x.startswith("FAIL") for x in out)
+        print(f"{len(out) - nfail} PASS, {nfail} FAIL")
+        return 1 if nfail else 0
+    else:
+        raise SystemExit(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

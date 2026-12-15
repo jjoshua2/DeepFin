@@ -1,0 +1,72 @@
+#!/bin/bash
+# MAJOR-2 of #1967's review: the REAL prepare_run_VGR.sh driving the REAL grow tool in its pinned worktree (b89d4007; no
+# XF_TOOLW) under the production interpreter and torch: python 3.10.12 (the same /usr/bin/python3 the production venv
+# is built on) + torch 2.10.0 (CPU wheel), in a scratch venv outside the shared one (XF_PY), CPU only, nice 19 on 2 cores,
+# (packages: torch 2.10.0+cpu, numpy 2.2.6, zarr 2.18.3, numcodecs 0.13.1, chess 1.11.2, pyyaml 6.0.3, zclip 1.0.0 = the
+# production venv's versions), with PYTHONDONTWRITEBYTECODE=1 so nothing is written into the tool worktree. Sources (copied read-only out of the bank):
+#   1. the real VE115 (the newest real main-line net): the registered run's command exactly; then grown-verify;
+#   2. the real VE96 again, compared tensor by tensor with the shipped torch-2.14 output on VE96 (raw weights, average,
+#      every optimizer moment and step).
+S=<SCRATCH>
+V=${V:-$S/venv310t210}; P=$V/bin/python
+BANK=<BANK>
+TOOLW=<HOME>/projects/chess-worktrees/vgr-grow-tool-b89d4007
+mk() {   # mk DIR GEN SRCDIR
+  local D=$1 g=$2 src=$3 gg; gg=$(printf 'gen_%04d' "$g"); rm -rf "$D"
+  mkdir -p "$D/models" "$D/run_VGRnext" "$D/run_VE/loop/$gg/train" "$D/run_VE/loop/$gg/collect/shards"
+  cp "$S/s256x8.json" "$D/models/"; cp "$S/app/s256x12.json" "$D/models/"
+  cp "$src/model.pt" "$src/model_avg.pt" "$src/manifest.json" "$D/run_VE/loop/$gg/train/"
+  cp -r "$src/shard_00000.zarr" "$D/run_VE/loop/$gg/collect/shards/"
+  cp "$S/app/va_vgr_rule.py" "$S/app/prepare_run_VGR.sh" "$D/"
+  for f in va_vfe2_rule.py va_vl2_rule.py va_vi_rule.py va_next_rule.py deq_rule.py ladder2_rule.py anchor_rule.py; do cp "$S/ref/$f" "$D/"; done
+  "$P" -I - "$D" "$g" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+d, g = Path(sys.argv[1]), int(sys.argv[2]); t = d / f"run_VE/loop/gen_{g:04d}/train"
+sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+(d / "run_VGRnext/start.json").write_text(json.dumps({"line": "VE", "recipe": "VE", "net": f"VE{g}", "base": g, "run": "run_VE",
+    "shape": "M", "start_model_sha256": sha(t / "model.pt"), "start_model_avg_sha256": sha(t / "model_avg.pt")}, indent=1))
+PY
+}
+cd /tmp
+echo "== interpreter: $("$P" -c 'import sys, torch, numpy; print(sys.version.split()[0], "torch", torch.__version__, "numpy", numpy.__version__, "cuda available", torch.cuda.is_available())')"
+echo "== the scratch venv's packages (uv venv --python /usr/bin/python3; torch from the PyTorch CPU index; the rest at the production venv's versions, only what the tool imports): $(cd /tmp && uv pip freeze --python "$P" 2>/dev/null | tr '\n' ' ')"
+echo "== tool worktree: $(git -C "$TOOLW" rev-parse HEAD), tracked edits: $(git -C "$TOOLW" status --porcelain --untracked-files=no | wc -l)"
+X=$S/t210; mkdir -p "$X/VE115"
+for f in model.pt model_avg.pt manifest.json; do cp "$BANK/run_VE/loop/gen_0115/train/$f" "$X/VE115/"; done
+cp -r "$BANK/run_VE/loop/gen_0115/collect/shards/shard_00000.zarr" "$X/VE115/"
+for n in "115 $X/VE115" "96 $S/real/VE96"; do
+  set -- $n; g=$1; D=$X/bank_VE$g
+  mk "$D" "$g" "$2"
+  echo "== the real prepare + the real tool at its pin on the real VE$g (python 3.10 / torch 2.10, CPU)"
+  t0=$(date +%s)
+  XF_BANK=$D XF_PY=$P PYTHONDONTWRITEBYTECODE=1 nice -n 19 taskset -c 28,29 bash "$D/prepare_run_VGR.sh"; echo "rc=$? ($(( $(date +%s) - t0 )) s)"
+  echo "-- grow.log tail:"; tail -4 "$D/run_VGR/grow.log" 2>/dev/null | cut -c1-300
+  echo "-- the seal:"; cat "$D/run_VGR/prepared_from_VE$g.json" 2>/dev/null
+  echo "-- grown-verify (as run_VGR.sh):"; XF_BANK=$D "$P" -I "$D/va_vgr_rule.py" grown-verify "$D/run_VGRnext" "$D"; echo "rc=$?"
+done
+echo "== tool worktree after: tracked edits $(git -C "$TOOLW" status --porcelain --untracked-files=no | wc -l), untracked $(git -C "$TOOLW" status --porcelain | wc -l)"
+echo "== the torch-2.10 VE96 output against the shipped torch-2.14 VE96 output, tensor by tensor"
+"$P" -I - "$X/bank_VE96/run_VGR/grown" "$S/real/grown_VE96" <<'PY'
+import sys, torch
+from pathlib import Path
+a, b = Path(sys.argv[1]), Path(sys.argv[2])
+def flat(o, p=""):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield from flat(v, f"{p}/{k}")
+    elif isinstance(o, (list, tuple)):
+        for i, v in enumerate(o):
+            yield from flat(v, f"{p}/{i}")
+    else:
+        yield p, o
+for f in ("model.pt", "model_avg.pt"):
+    x, y = torch.load(a / f, map_location="cpu", weights_only=False), torch.load(b / f, map_location="cpu", weights_only=False)
+    fx, fy = dict(flat(x)), dict(flat(y))
+    keys = sorted(set(fx) | set(fy))
+    tens = [k for k in keys if torch.is_tensor(fx.get(k)) or torch.is_tensor(fy.get(k))]
+    diff = [k for k in tens if not (torch.is_tensor(fx.get(k)) and torch.is_tensor(fy.get(k)) and fx[k].shape == fy[k].shape
+                                    and fx[k].dtype == fy[k].dtype and torch.equal(fx[k], fy[k]))]
+    other = [k for k in keys if k not in tens and fx.get(k) != fy.get(k)]
+    print(f"{f}: {len(tens)} tensors, {len(tens) - len(diff)} bit-identical, differing: {diff[:8]}; non-tensor fields differing: {other[:8]}")
+PY

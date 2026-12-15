@@ -28,7 +28,7 @@ import torch
 
 from chess_anti_engine.simple_rl import sibling as sib
 from chess_anti_engine.simple_rl.learn import ScheduledSampler, TrainSettings, attach_anchor, build_trainer, plan_batches
-from tests.simple_rl_helpers import tiny_model_config
+from tests.simple_rl_helpers import legacy_snapshot_record, tiny_model_config
 from tests.test_simple_rl_accum_steps import _arrays
 from tests.test_simple_rl_sibling import Killed, _fresh_run, _independent_children, _kill_after, _settings
 from tests.test_simple_rl_sibling_chunked import FakePairs
@@ -565,6 +565,7 @@ def _phase_1501(run: dict[str, Path], name: str, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(learn_mod, "write_snapshot", real_snap)
     monkeypatch.setattr(learn_mod, "snapshot_resume_key", real_key)
     monkeypatch.setattr(sib.SiblingTerm, "state", real_state)
+    legacy_snapshot_record(d / "gen_0001" / "train" / "snapshots" / "step_3")
     return d, s
 
 

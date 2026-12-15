@@ -1,0 +1,38 @@
+PASS anchor_rule's own rungs are unchanged after importing va_vlr_rule and ladder4_rule
+PASS n512: go nodes 512, unhandicapped options
+PASS n768: go nodes 768, unhandicapped options
+PASS n1024: go nodes 1024, unhandicapped options
+PASS n1536: go nodes 1536, unhandicapped options
+PASS n2048: go nodes 2048, unhandicapped options
+PASS n3072: go nodes 3072, unhandicapped options
+PASS n4096: go nodes 4096, unhandicapped options
+PASS LADDER4_ORDER has no repeat and every rung is defined
+PASS ladder rows follow LADDER4_ORDER
+PASS upper names are n<nodes> (cannot collide with e<UCI_Elo>)
+PASS a cell played against n512 validates as n512
+PASS a cell played against n768 validates as n768
+PASS a cell played against n1024 validates as n1024
+PASS a cell played against n1536 validates as n1536
+PASS a cell played against n2048 validates as n2048
+PASS a cell played against n3072 validates as n3072
+PASS a cell played against n4096 validates as n4096
+PASS mutant 'go nodes off by one' of n4096 is refused
+PASS mutant 'limiter left on' of n4096 is refused
+PASS mutant 'Hash 32' of n4096 is refused
+PASS mutant 'Threads 2' of n4096 is refused
+PASS mutant 'no UCI_LimitStrength option' of n4096 is refused
+PASS a cell played against n512 is refused as n768
+PASS a cell played against n768 is refused as n1024
+PASS a cell played against n1024 is refused as n1536
+PASS a cell played against n1536 is refused as n2048
+PASS a cell played against n2048 is refused as n3072
+PASS a cell played against n3072 is refused as n4096
+PASS the real cell is valid as e2500
+PASS the real e2500 cell is refused as n512
+PASS the real e2500 cell is refused as n768
+PASS the real e2500 cell is refused as n1024
+PASS the real e2500 cell is refused as n1536
+PASS the real e2500 cell is refused as n2048
+PASS the real e2500 cell is refused as n3072
+PASS the real e2500 cell is refused as n4096
+PASS emitted order, fitted values, UCI options, predecessor mapping and 37 rule probes

@@ -63,8 +63,11 @@ NEVER_GATED = [
     "chess_anti_engine/uci/__main__.py", "chess_anti_engine/uci/cli.py", "scripts/deepfin",
 ]
 
-# Scripts that match the GPU signal below but cannot reach the GPU (reviewed by hand). Empty today.
-REVIEWED_NOT_GPU: frozenset[str] = frozenset()
+# Scripts that match the GPU signal below but cannot reach the GPU (reviewed by hand).
+REVIEWED_NOT_GPU: frozenset[str] = frozenset({
+    # The CUDA string checks the producer manifest. Both entry points require CPU torch.
+    "convert_tied_checkpoint.py",
+})
 GPU_SIGNAL = re.compile(
     r"""["']cuda(:\d*)?["']|torch\.cuda\.(is_available|set_device|synchronize)|CUDAExecutionProvider"""
     r"""|TensorrtExecutionProvider|--device[ =]cuda|-m chess_anti_engine\.(run|worker|uci|arena)\b"""

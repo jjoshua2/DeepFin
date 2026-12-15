@@ -1,0 +1,133 @@
+loop ARM=M MAX_GEN=80 -> rc 0 (want 0) PASS
+loop ARM=M MAX_GEN=81 -> rc 0 (want 0) PASS
+loop ARM=VH MAX_GEN=80 -> rc 9 (want 9) PASS
+loop ARM=VH MAX_GEN=80 -> rc 0 (want 0) PASS
+loop ARM=VH MAX_GEN=81 -> rc 0 (want 0) PASS
+loop ARM=VL MAX_GEN=1 -> rc 9 (want 9) PASS
+loop ARM=VL MAX_GEN=2 -> rc 0 (want 0) PASS
+loop ARM=M MAX_GEN=79 -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN=116 -> rc 2 (want 2) PASS
+loop ARM=VL MAX_GEN=61 -> rc 2 (want 2) PASS
+loop ARM=VX MAX_GEN=80 -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN= -> rc 2 (want 2) PASS
+bogus  -> rc 2 (want 2) PASS
+replay NET=XL -> rc 2 (want 2) PASS
+replay NET=VL -> rc 0 (want 0) PASS
+replay NET=VL -> rc 0 (want 0) PASS
+replay NET=FL -> rc 0 (want 0) PASS
+   FL partial moved aside: 1
+bench PART=M_collect -> rc 0 (want 0) PASS
+bench PART=L_collect -> rc 0 (want 0) PASS
+bench PART=M_train -> rc 0 (want 0) PASS
+bench PART=L_train -> rc 0 (want 0) PASS
+bench PART=M_collect -> rc 0 (want 0) PASS
+   bench: peak files 4 (value 1000), earlier attempt moved aside 1
+   bench: samples per part 4 4 3 3 (want >= 1 each, and the rerun M_collect's own samples only: the earlier attempt's poll file moved aside 1); gate refusals in the part logs 0 (want 0); samplers left running 0 (want 0)
+   mutant (sampler before the python): 1 line changed (want 1)
+bench PART=L_train -> rc 8 (want 8) PASS
+   mutant: gate refusals in L_train.log 21 (want 21: the first attempt + 20 retries)
+   mutant (collect parts on the gate-line trigger): 1 line changed (want 1)
+bench PART=M_collect -> rc 1 (want 1) PASS
+<SCRATCH>/launcher_test2_frozen.sh: line 116: <STUB_HOME>/chess-artifacts/operations/rl-scratch-gumbel-20261206/run_VL2next/bench/M_collect.poll: No such file or directory
+   mutant: M_collect samples 0 (want 0: the mutant is caught by the exit code the final launcher's M_collect does not give)
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/856605/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/856610/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/856835/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/856837/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/856839/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/857974/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/859325/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/859329/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/859331/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/859333/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/859336/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/859337/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/857514/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/861865/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/861867/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/861869/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/856423/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/863250/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/863252/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/864651/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/864653/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/864655/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/864656/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/866036/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/866038/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/866041/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/856604/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/867188/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/867193/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/864188/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/868557/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/868558/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/863122/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/869939/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/869941/cmdline: No such file or directory
+   launcher SIGKILLed (want 1 then 0): samplers before the SIGKILL 1, 9 s after it 0
+   mutant (sampler loops forever, as before the fix): 1 line changed (want 1)
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/872428/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/872430/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/872432/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/873814/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/873819/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/876800/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/878185/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/879561/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/880941/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/880943/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/880945/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/863724/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/882341/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/882346/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/883954/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/884659/cmdline: No such file or directory
+<SCRATCH>/launcher_test2_frozen.sh: line 119: /proc/885877/cmdline: No such file or directory
+   mutant SIGKILLed (want 1 then 1: caught): samplers before the SIGKILL 1, 9 s after it 1
+bench PART=X -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN=82 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=82 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=80 -> rc 0 (want 0) PASS
+loop ARM=M MAX_GEN=80 -> rc 0 (want 0) PASS
+invocations (flags that differ between lines):
+ run --run-dir run_VA/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail --allow-config-change
+ run --run-dir run_VA/loop --generations 81 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ run --run-dir run_VH/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 5e-4 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail --reapply-optimizer-hparams --allow-config-change
+ run --run-dir run_VH/loop --generations 81 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 5e-4 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail --reapply-optimizer-hparams
+ run --run-dir run_VL/loop --generations 1 --init-checkpoint run_VL2next/bringup/VL/model.pt --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 0 --init-optimizer-state checkpoint --snapshot-updates 125 --weight-average tail
+ run --run-dir run_VL/loop --generations 2 --init-checkpoint run_VL2next/bringup/VL/model.pt --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 0 --init-optimizer-state checkpoint --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bringup/VL --sources-file run_VL2next/bringup/sources.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bringup/FL --sources-file run_VL2next/bringup/sources.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VL2next/bench/M_collect --generation 1 --init-checkpoint run_VA/loop/gen_0079/train/model_avg.pt --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VL2next/bench/L_collect --generation 1 --random-init --model-config models/s384x10.json --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/M_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VL2next/bench/M_collect --generation 1 --init-checkpoint run_VA/loop/gen_0079/train/model_avg.pt --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/L_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s384x10.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ collect --run-dir run_VL2next/bench/M_collect --generation 1 --init-checkpoint run_VA/loop/gen_0079/train/model_avg.pt --games 1536 --max-plies 64 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/M_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ replay --out-dir run_VL2next/bench/M_train --sources-file run_VL2next/bench/sources_1.txt --model-config models/s256x8.json --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average tail
+ run --run-dir run_VW/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --weight-average tail --sample-with-replacement --window 4 --updates 329 --allow-config-change
+ run --run-dir run_VE/loop --generations 80 --random-init --model-config models/s256x8.json --games 3840 --max-plies 450 --resign-threshold -0.9 --lr 1e-3 --warmup-steps 500 --init-optimizer-state fresh --snapshot-updates 125 --weight-average ema --allow-config-change
+   sources file: 32 lines, first run_VA/loop/gen_0048/collect, last run_VA/loop/gen_0079/collect

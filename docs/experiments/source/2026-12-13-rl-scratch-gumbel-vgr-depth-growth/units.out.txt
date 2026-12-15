@@ -1,0 +1,20 @@
+launch_scratch_VGR.sh gate: byte-identical to launch_scratch_VFE2.sh
+launch_scratch_VGR.sh retry8: byte-identical to launch_scratch_VFE2.sh
+launch_scratch_VGR.sh pincheck: byte-identical to launch_scratch_VFE2.sh
+launch_scratch_VGR.sh lockrun: byte-identical to launch_scratch_VFE2.sh
+launch_scratch_VGR.sh jget: byte-identical to launch_scratch_VFE2.sh
+run_VGR.sh gate: byte-identical to run_VFE2.sh
+run_VGR.sh retry8: byte-identical to run_VFE2.sh
+run_VGR.sh net_sha: identical with VGR / VFE2 names normalised
+run_VGR.sh check_cell: byte-identical to run_VFE2.sh
+run_VGR.sh recheck: byte-identical to run_VFE2.sh
+run_VGR.sh failed: byte-identical to run_VFE2.sh
+run_VGR.sh run_cell: identical with VGR / VFE2 names normalised
+run_VGR.sh preflight: byte-identical to run_VFE2.sh
+run_VGR.sh launcher_rc: identical with VGR / VFE2 names normalised
+run_VGR.sh cells: byte-identical to run_VFE2.sh
+run_VGR.sh ready: identical with VGR / VFE2 names normalised
+run_VGR.sh stop_all: byte-identical to run_VFE2.sh
+run_VGR.sh free_gib: byte-identical to run_VFE2.sh
+run_VGR.sh mem_gib: byte-identical to run_VFE2.sh
+run_VGR.sh lt: byte-identical to run_VFE2.sh

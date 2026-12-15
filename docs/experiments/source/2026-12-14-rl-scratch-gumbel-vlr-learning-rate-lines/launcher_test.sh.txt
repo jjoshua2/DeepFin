@@ -1,0 +1,108 @@
+#!/bin/bash
+# The REAL launch_scratch_VLR.sh (and, for the argument comparison, VGR's installed launch_scratch_VGR.sh, a read-only
+# copy) under a stub home (scratch only; no GPU touched): the real loop-pin worktree (a symlink; only `git rev-parse` /
+# `git status` read it), a fake nvidia-smi printing the idle GPU, a stub python that logs simple_rl_loop.py's argv and
+# seals a stub generation (and appends one run_config change when --allow-config-change is passed, as the real loop
+# does). memory_ceiling answered by the stub python (the real call is the launchers' own, byte for byte).
+# The stub is ARGV-NEUTRAL (VGR's wrapper): it logs the real argv, writes it to a file and execs
+# `python -I stub_body.py <file>`; proven by gate_neutral_check.sh with the gate's own clauses.
+V=<SCRATCH>
+A=${APP:-$V/app}
+H=$V/home; rm -rf $H; mkdir -p $H/bin $H/projects/chess/.venv/bin $H/projects/chess-worktrees $H/chess-artifacts/operations/rl-run1-pilot/openings
+ln -s <HOME>/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10 $H/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+echo '{"eval_max_plies": 16}' > $H/chess-artifacts/operations/rl-run1-pilot/openings/summary.json
+BK=$H/chess-artifacts/operations/rl-scratch-gumbel-20261206; mkdir -p $BK/models $BK/run_VLRnext $BK/run_VGRnext
+cp $V/bank_src/launch_scratch_VGR.sh $A/launch_scratch_VLR.sh $BK/
+cp $V/s256x12.json $BK/models/s256x12.json; cp $V/s256x8.json $BK/models/s256x8.json
+five='{"changes": [{"diff": 1}, {"diff": 2}, {"diff": 3}, {"diff": 4}, {"diff": 5}]}'
+mk() { mkdir -p "$BK/$1/loop/$(printf 'gen_%04d' "$2")/train"; echo '{}' > "$BK/$1/loop/$(printf 'gen_%04d' "$2")/train/manifest.json"; touch "$BK/$1/loop/$(printf 'gen_%04d' "$2")/train/model.pt" "$BK/$1/loop/$(printf 'gen_%04d' "$2")/train/model_avg.pt"; }
+si() { echo "{\"line\": \"$1\", \"recipe\": \"$2\", \"run\": \"$3\", \"base\": $4, \"net\": \"$1$4\", \"n_gens\": $5, \"arch\": \"$6\"}" > $BK/run_VLRnext/start.json; }
+cat > $H/bin/nvidia-smi <<'X'
+#!/bin/bash
+# stub (never touches a GPU): the idle GPU (1,360 MiB)
+case "$*" in *utilization*) echo "1360, 0";; *) echo "1360";; esac
+X
+cat > $H/projects/chess/.venv/bin/python <<'X'
+#!/bin/bash
+REAL=<CPU_PY>
+for a in "$@"; do
+  case "$a" in
+    scripts/simple_rl_loop.py|scripts/arena_standard.py)
+    printf '%s\n' "$*" >> "$STUB_LOG"
+    # argv-neutral (#1967 round 2): the real argv goes to a file; the long-lived child runs as
+    # `python -I stub_body.py <file>`, which the shared GPU gate does not classify as GPU work
+    f=$(mktemp "$HOME/stubargv.XXXXXX"); printf '%s\0' "$@" > "$f"
+    exec "$REAL" -I <SCRATCH>/stubtools/stub_body.py "$f"
+    ;;
+  esac
+done
+case "$*" in *memory_ceiling*) echo 30000; exit 0;; esac
+exec "$REAL" "$@"
+X
+chmod +x $H/bin/nvidia-smi $H/projects/chess/.venv/bin/python
+export HOME=$H PATH=$H/bin:/usr/bin:/bin STUB_LOG=$V/launcher_argv.log GATE_POLL_S=0
+rm -f $STUB_LOG
+L=$BK/launch_scratch_VLR.sh
+r() { local want=$1 st=$2; shift 2; env "$@" bash $L $st > /dev/null 2>&1; local rc=$?; echo "$st $* -> rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL)"; }
+ng() { [ -f "$1" ] && grep -o '"diff"' "$1" | wc -l || echo "none"; }
+fork() { mkdir -p $BK/run_VLR$1/loop; cp -r $BK/$2/loop/$(printf 'gen_%04d' "$3") $BK/run_VLR$1/loop/; cp $BK/$2/loop/run_config.json $BK/run_VLR$1/loop/; echo '{}' > $BK/run_VLR$1/prepared_from_$4.json; }
+echo "== start VH187 (run_VH, s256x8, 36 generations per line)"
+mk run_VH 187; echo "$five" > $BK/run_VH/loop/run_config.json
+si VH VH run_VH 187 36 s256x8
+r 0 loop ARM=M MAX_GEN=188        # log 1
+r 0 loop ARM=M MAX_GEN=189        # log 2
+echo "   run_VH changes after M188-189: $(ng $BK/run_VH/loop/run_config.json) (want 5: M never records a change)"
+r 9 loop ARM=H MAX_GEN=188
+fork H run_VH 187 VH187; fork Q run_VH 187 VH187
+r 0 loop ARM=H MAX_GEN=188        # log 3
+echo "   run_VLRH changes after H188: $(ng $BK/run_VLRH/loop/run_config.json) (want 6: H's one change at its first launch)"
+r 0 loop ARM=H MAX_GEN=189        # log 4
+echo "   run_VLRH changes after H189: $(ng $BK/run_VLRH/loop/run_config.json) (want 6: never again)"
+r 0 loop ARM=Q MAX_GEN=188        # log 5
+r 0 loop ARM=Q MAX_GEN=189        # log 6
+echo "   run_VLRQ changes after Q188-189: $(ng $BK/run_VLRQ/loop/run_config.json) (want 6)"
+echo "== refusals"
+r 2 loop ARM=M MAX_GEN=187
+r 2 loop ARM=M MAX_GEN=224
+r 2 loop ARM=G MAX_GEN=190
+r 2 loop ARM=H MAX_GEN=
+echo '{"changes": [1,2,3,4,5,6,7]}' > $BK/run_VLRH/loop/run_config.json; r 9 loop ARM=H MAX_GEN=190
+echo '{"changes": [1,2,3,4]}' > $BK/run_VLRH/loop/run_config.json; r 9 loop ARM=H MAX_GEN=190
+echo '{"changes": [1,2,3,4,5,6]}' > $BK/run_VLRH/loop/run_config.json
+echo '{"changes": [1,2,3,4,5,6]}' > $BK/run_VH/loop/run_config.json; r 9 loop ARM=M MAX_GEN=190; echo "$five" > $BK/run_VH/loop/run_config.json
+mv $BK/run_VLRQ/prepared_from_VH187.json $BK/run_VLRQ/held.json; r 9 loop ARM=Q MAX_GEN=190; mv $BK/run_VLRQ/held.json $BK/run_VLRQ/prepared_from_VH187.json
+si VH VE run_VH 187 36 s256x8; r 9 loop ARM=M MAX_GEN=190
+si VH VH run_VH 186 36 s256x8; r 9 loop ARM=M MAX_GEN=190
+si VH VH run_VH 187 24 s256x8; r 9 loop ARM=M MAX_GEN=190
+si VH VH run_VH 187 36 s256x12; r 9 loop ARM=M MAX_GEN=190
+si G VH run_VH 187 36 s256x8; r 9 loop ARM=M MAX_GEN=190
+si VE VE run_VE 187 36 s256x8; r 9 loop ARM=M MAX_GEN=190
+si G VH run_VGR 24 36 s256x12; r 9 loop ARM=M MAX_GEN=25
+si G VH run_VGR 3 24 s256x12; r 9 loop ARM=M MAX_GEN=4
+si G VH run_VGR 41 24 s256x12; r 9 loop ARM=M MAX_GEN=42
+rm $BK/run_VLRnext/start.json; r 9 loop ARM=M MAX_GEN=190
+echo "== start G24 (run_VGR, s256x12, 24 generations per line)"
+mk run_VGR 24; echo '{"changes": []}' > $BK/run_VGR/loop/run_config.json
+si G VH run_VGR 24 24 s256x12
+r 9 loop ARM=M MAX_GEN=25         # no run_VGR/grown/model.pt
+mkdir -p $BK/run_VGR/grown; touch $BK/run_VGR/grown/model.pt
+r 0 loop ARM=M MAX_GEN=25         # log 7
+echo "   run_VGR changes after M25: $(ng $BK/run_VGR/loop/run_config.json) (want 0)"
+rm -rf $BK/run_VLRH $BK/run_VLRQ; fork H run_VGR 24 G24
+r 0 loop ARM=H MAX_GEN=25         # log 8
+echo "   run_VLRH changes after H25: $(ng $BK/run_VLRH/loop/run_config.json) (want 1)"
+r 2 loop ARM=H MAX_GEN=49
+echo "== VGR's installed launcher, the same stub home (the reference argv)"
+echo '{"line": "VH", "recipe": "VH", "run": "run_VH", "base": 151, "net": "VH151", "shape": "M"}' > $BK/run_VGRnext/start.json
+mk run_VH 151
+( export ARM=M MAX_GEN=152; bash $BK/launch_scratch_VGR.sh loop > /dev/null 2>&1; echo "VGR M152 (VH151) rc $?" )    # log 9
+echo '{}' > $BK/run_VGR/prepared_from_VH151.json; mkdir -p $BK/run_VGR/loop/gen_0001/train; echo '{}' > $BK/run_VGR/loop/gen_0001/train/manifest.json
+( export ARM=G MAX_GEN=2; bash $BK/launch_scratch_VGR.sh loop > /dev/null 2>&1; echo "VGR G2 rc $?" )    # log 10
+echo "== argv, token by token (generation, run dir and the start generation masked)"
+norm() { sed -n "$1p" $STUB_LOG | tr ' ' '\n' | sed "s|$BK/||; s|^run_[A-Z0-9]*/loop$|RUN/loop|" | awk 'prev=="--generations"{$0="G"} {print; prev=$0}' | grep -v '^$'; }
+n=$(wc -l < $STUB_LOG); echo "   $n invocations logged (want 10)"
+for pair in "1 9 VLR M188 (VH187) vs VGR M152 (VH151)" "2 1 VLR M189 vs M188" "3 1 VLR H188 vs M188" "4 2 VLR H189 vs M189" \
+            "5 1 VLR Q188 vs M188" "6 2 VLR Q189 vs M189" "7 10 VLR M25 (G24) vs VGR G2" "8 7 VLR H25 (G24) vs M25 (G24)"; do
+  set -- $pair; a=$1 b=$2; shift 2
+  echo "   $*: $(diff <(norm $a) <(norm $b) | grep '^[<>]' | tr '\n' ' ')"
+done

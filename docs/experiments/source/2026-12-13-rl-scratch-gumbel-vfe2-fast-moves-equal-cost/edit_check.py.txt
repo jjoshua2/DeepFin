@@ -1,0 +1,51 @@
+p = "app/check_VFE2_ready.sh"
+s = open(p).read()
+head_old = s[:s.index("REAL_BANK=")]
+head_new = '''#!/bin/bash
+# Record 2026-12-13-rl-scratch-gumbel-vfe2-fast-moves-equal-cost ("VFE2"): launch preconditions. It never launches
+# anything and never waits; it prints each condition and exits 0 only if all hold. check_VL2_ready.sh (sha256
+# 68588da27fbff5b9ba6a0eaff8c0dbc85983a11a839729ffb2a3c1a95cec1da4) with this run's files, no replay pin, and VL2's
+# decision in place of VI's. run_VFE2.sh runs it before every stage (the prepare, each generation, every cell).
+#   1. launch_scratch_VFE2.sh and prepare_run_VFE2.sh are the registered files; the loop pin's worktree (4acb64300, arm
+#      VG's / VS10's) and the ladder's worktree (e1ee5c606) are at their pins, clean, and each holds built C extensions
+#      (chess_anti_engine/**/*.so)
+#   2. every script the run executes or imports is the registered file: va_vfe2_rule.py, va_vl2_rule.py, va_vi_rule.py,
+#      va_next_rule.py, deq_rule.py, ladder2_rule.py, anchor_rule.py; the ladder3 openings file; models/s256x8.json
+#   3. VL2's run_VL2next/rule.json parses (VL2's decision exists; run_VFE2.sh reads and re-derives it mechanically)
+#   4. this record's PR is merged on GitHub
+#   5. no STOP_ALL in the bank
+#   6. no other bank stage or driver is running: no live launcher.pid in any run_* directory except run_VFE2's (this
+#      run's own line; the main line's run dir is NOT exempt: this check runs between launches, so a live launcher
+#      there is someone else's), no live arms_*.pid except arms_VFE2.pid, and no other live process running a bank *.sh
+#      or *.py script that is not an ancestor of this check
+#   7. no dry-run override (XF_FAKE_MERGED, XF_PINW) is set while the bank is the registered bank
+# run_VFE2.sh verifies THIS file's sha256 at its start; the driver itself is not verified at run time (a file cannot carry
+# its own hash): its sha256 is in the record.
+'''
+s = head_new + s[len(head_old):]
+rep = [
+ ('REC_PR=1962   # this record\'s PR\n', 'REC_PR=__REC_PR__   # this record\'s PR\n'),
+ ('LVL_SHA=f0060099a980332e8811d0c83d60d29a9b1e16a0ce174d487af23e228d0e9c4c   # launch_scratch_VL2.sh\n',
+  'LVL_SHA=__LVL_SHA__   # launch_scratch_VFE2.sh\n'),
+ ('P_SHA=2f070b4bf38acc3fc1d42a9cfb981ebb9cb39d4f4434c3371e09b2241cd89835       # prepare_run_VL.sh\n',
+  'P_SHA=__P_SHA__   # prepare_run_VFE2.sh\n'),
+ ('R_SHA=4f8109186d78ca3b89469c60534b140acf2a0e1520d03db4f0c120c73163a62f       # va_vl2_rule.py\n',
+  'R_SHA=__R_SHA__   # va_vfe2_rule.py\nVL2_SHA=4f8109186d78ca3b89469c60534b140acf2a0e1520d03db4f0c120c73163a62f     # va_vl2_rule.py (imported, unchanged)\n'),
+ ('S384_SHA=97024e7d12ba6c34c08820c045b21dae0c34c2f687c1e26e8be9362b779eb951 # models/s384x10.json\n', ''),
+ ('REPLAY_PIN=fbf5a64db3cd7b92564f4dba24616e82155802c6\n', ''),
+ ('REPLAY_PINW=${XF_PINW:-$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-replay-fbf5a64}\n', ''),
+ ('say() { echo "$(date -Is) check_VL2_ready: $*"; }', 'say() { echo "$(date -Is) check_VFE2_ready: $*"; }'),
+ ('for f in launch_scratch_VL2.sh:$LVL_SHA prepare_run_VL.sh:$P_SHA va_vl2_rule.py:$R_SHA va_vi_rule.py:$VI_SHA va_next_rule.py:$RN_SHA \\\n         deq_rule.py:$DQ_SHA ladder2_rule.py:$L2_SHA anchor_rule.py:$AR_SHA openings_ladder3/ladder3_2400.jsonl:$L3_SHA \\\n         models/s256x8.json:$S256_SHA models/s384x10.json:$S384_SHA; do\n',
+  'for f in launch_scratch_VFE2.sh:$LVL_SHA prepare_run_VFE2.sh:$P_SHA va_vfe2_rule.py:$R_SHA va_vl2_rule.py:$VL2_SHA va_vi_rule.py:$VI_SHA \\\n         va_next_rule.py:$RN_SHA deq_rule.py:$DQ_SHA ladder2_rule.py:$L2_SHA anchor_rule.py:$AR_SHA \\\n         openings_ladder3/ladder3_2400.jsonl:$L3_SHA models/s256x8.json:$S256_SHA; do\n'),
+ ('for w in "$LOOP_PINW:$LOOP_PIN" "$REPLAY_PINW:$REPLAY_PIN" "$LADDER_PINW:$LADDER_PIN"; do\n',
+  'for w in "$LOOP_PINW:$LOOP_PIN" "$LADDER_PINW:$LADDER_PIN"; do\n'),
+ ('w=$(python3 -I -c \'import json,sys; print(json.load(open(sys.argv[1]))["main_line_next"])\' "$B/run_VInext/rule.json" 2>/dev/null)\n[ -n "$w" ] && say "run_VInext/rule.json parses (VI\'s decision: $w; the driver re-derives it)" || bad "run_VInext/rule.json is missing or unreadable (VI has not decided)"\n',
+  'w=$(python3 -I -c \'import json,sys; print(json.load(open(sys.argv[1]))["main_line_next"])\' "$B/run_VL2next/rule.json" 2>/dev/null)\n[ -n "$w" ] && say "run_VL2next/rule.json parses (VL2\'s decision: $w; the driver re-derives it)" || bad "run_VL2next/rule.json is missing or unreadable (VL2 has not decided)"\n'),
+ ('  case "$f" in "$B/run_VH/launcher.pid"|"$B/run_VL/launcher.pid"|"$B/arms_VL2.pid") continue;; esac\n',
+  '  case "$f" in "$B/run_VFE2/launcher.pid"|"$B/arms_VFE2.pid") continue;; esac\n'),
+]
+for a, b in rep:
+    assert s.count(a) == 1, a[:90]
+    s = s.replace(a, b)
+open(p, "w").write(s)
+print("ok")

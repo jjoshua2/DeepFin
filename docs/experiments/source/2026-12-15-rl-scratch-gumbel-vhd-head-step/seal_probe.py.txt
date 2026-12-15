@@ -1,0 +1,37 @@
+"""Read-only exact replay of VGR and verification of the VLR initializer under a selected interpreter."""
+import json
+from pathlib import Path
+import sys
+
+assert __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode
+src,bank=map(lambda p:Path(p).resolve(),sys.argv[1:])
+assert src.is_relative_to(Path.cwd()) and not src.is_relative_to(bank)
+sys.path.insert(0,str(src))
+import va_vhd_rule as r
+
+def mismatches(a,b):
+    assert type(a)==type(b)
+    if isinstance(a,dict):
+        assert set(a)==set(b)
+        return [d for k in a for d in mismatches(a[k],b[k])]
+    if isinstance(a,list):
+        assert len(a)==len(b)
+        return [d for x,y in zip(a,b) for d in mismatches(x,y)]
+    if a==b:
+        return []
+    assert isinstance(a,float)
+    return [abs(a-b)]
+
+run=bank/r.vgr.OUT
+expected=r._json(run/"rule.json")
+actual,_=r.vgr.decide(run,bank)
+diff=mismatches(expected,json.loads(json.dumps(actual,default=str)))
+si=r.vlr.start_info(bank/r.vlr.OUT)
+assert r.sha_bytes(run/"rule.json")==si["VGR_rule_sha256"]
+prior,_=r.vlr.vgr_decision(bank,rederive=False)
+assert prior and all(si[k]==v for k,v in prior.items())
+r.verify_vlr_start(bank,si)
+print("VGR",si["VGR_rule_sha256"],"VLR start",si["net"],"verified")
+print("Python",sys.version.split()[0],"VGR exact replay differences",len(diff),"max absolute",max(diff,default=0))
+if diff:
+    sys.exit(1)

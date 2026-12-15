@@ -1,0 +1,50 @@
+"""Stub of scripts/grow_checkpoint.py for the VGR driver dry runs (CPU; stub banks only; run by the REAL
+prepare_run_VGR.sh through XF_TOOLW). Writes <out-dir>/{model.pt, model_avg.pt, manifest.json}: blob weights and the REAL
+grown manifest's shape (templates/grown_manifest.json, the tool's own output on the real VE96 net), with the source
+records taken from the files it is given and the trainer step from the source generation's train manifest.
+XF_GROW_FAULT: fail (exit 2, nothing written) | step (moments at another step) | spec (another target spec sha) |
+               avg (model_avg.pt differs from its record) | seed (another seed)."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+ap = argparse.ArgumentParser()
+for k in ("source-checkpoint", "source-average", "source-spec", "target-spec", "insert-after", "seed", "rows", "out-dir"):
+    ap.add_argument("--" + k, required=True)
+a = ap.parse_args()
+fault = os.environ.get("XF_GROW_FAULT", "")
+if fault == "fail":
+    print("grow_checkpoint: GrowError: (stub fault) the fp32 gate read 3.1e-2 > 5e-4", file=sys.stderr)
+    sys.exit(2)
+
+
+def sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+out = Path(a.out_dir)
+out.mkdir(parents=True)
+tpl = json.loads((Path(os.environ["XF_TPL"]) / "grown_manifest.json").read_text())
+src = Path(a.source_checkpoint)
+step = json.loads((src.parent / "manifest.json").read_text())["summary"]["end_step"]
+for name, seed in (("model.pt", "grownraw"), ("model_avg.pt", "grownavg")):
+    (out / name).write_bytes(hashlib.sha256((seed + sha(src)).encode()).digest() * 64)
+m = tpl
+m["seed"] = int(a.seed) + (1 if fault == "seed" else 0)
+m["plan"]["insert_after"] = [int(x) for x in a.insert_after.split(",")]
+m["source"].update(checkpoint_sha256=sha(src), average_sha256=sha(Path(a.source_average)), spec_sha256=sha(Path(a.source_spec)),
+                   trainer_step=step)
+m["target"].update(checkpoint_sha256=sha(out / "model.pt"), average_sha256=sha(out / "model_avg.pt"),
+                   spec_sha256="0" * 64 if fault == "spec" else sha(Path(a.target_spec)))
+m["written_raw"]["sha256"] = sha(out / "model.pt")
+m["written_average"]["sha256"] = sha(out / "model_avg.pt")
+m["optimizer"]["written"].update(state_step_max=step + (7 if fault == "step" else 0), state_step_min=step, sha256=sha(out / "model.pt"))
+(out / "manifest.json").write_text(json.dumps(m, indent=1, sort_keys=True) + "\n")
+if fault == "avg":
+    (out / "model_avg.pt").write_bytes(b"tampered")
+print(f"stub grow: {src} -> {out} (step {step})")

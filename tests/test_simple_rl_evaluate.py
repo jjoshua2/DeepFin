@@ -63,6 +63,17 @@ def test_an_incomplete_arena_record_is_refused(tmp_path: Path, record: dict[str,
 
 @pytest.mark.parametrize("flags", [
     ["--eval-games", "3"],
+    ["--eval-max-plies", "0"],
+    ["--eval-sims", "-1"],
+    ["--eval-seed", "-1"],
+    ["--eval-concurrency", "0"],
+    ["--eval-opening-plies", "0"],
+    ["--arena-arg=--candidate-value-from=other.pt"],
+    ["--arena-arg=--reference-value-f", "--arena-arg=other.pt"],
+    ["--arena-arg=--candidate-value-rec=1,0.1"],
+    ["--arena-arg=--reference-value-recal=1,0.1"],
+    ["--arena-arg=--sprt-lookahead-pairs=2"],
+    ["--arena-arg=--max-seconds=10"],
     ["--arena-arg=--games=2"],
     ["--arena-arg=--reference", "--arena-arg=other.pt"],
     ["--arena-arg=--opening-pl=1"],  # argparse accepts unambiguous prefixes
@@ -73,13 +84,32 @@ def test_an_incomplete_arena_record_is_refused(tmp_path: Path, record: dict[str,
     ["--arena-arg=--draw-rule=claimable"],
     ["--arena-arg=--out=other.jsonl"],
 ])
-def test_invalid_arena_settings_are_refused_before_pinning(tmp_path: Path, flags: list[str]) -> None:
+def test_invalid_arena_settings_are_refused_before_pinning(
+        tmp_path: Path, flags: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(simple_rl_loop, "check_run_config", lambda *_: pytest.fail("reached pinning"))
     run = tmp_path / "run"
-    with pytest.raises(SystemExit, match=r"--arena-arg|--eval-games"):
+    with pytest.raises(SystemExit, match=r"--arena-arg|--eval-"):
         simple_rl_loop.main(["run", "--run-dir", str(run), "--openings-dir", str(tmp_path),
                              "--generations", "1", "--device", "cpu", "--random-init",
                              "--eval-opening-plies", "16", *flags])
     assert not run.exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--max-draw-rate", "nan"]])
+def test_invalid_tripwire_cannot_start_a_run_or_unseal_a_redo(
+        tmp_path: Path, flags: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    run = tmp_path / "run"
+    common = ["--run-dir", str(run), "--openings-dir", str(tmp_path), "--device", "cpu",
+              "--eval-opening-plies", "16", "--tripwire", *flags]
+    monkeypatch.setattr(simple_rl_loop, "init_run", lambda *_a, **_kw: pytest.fail("reached init"))
+    assert simple_rl_loop.main(["run", "--generations", "1", "--random-init", "--no-eval", *common]) == 2
+    assert not run.exists()
+    sealed = run / "gen_0001" / "eval" / "manifest.json"
+    sealed.parent.mkdir(parents=True)
+    sealed.write_text("{}")
+    monkeypatch.setattr(simple_rl_loop, "do_evaluate", lambda *_: pytest.fail("reached evaluate"))
+    assert simple_rl_loop.main(["evaluate", "--generation", "1", "--redo", *common]) == 2
+    assert sealed.read_text() == "{}"
 
 
 def test_arena_search_tuning_is_still_forwarded(tmp_path: Path) -> None:

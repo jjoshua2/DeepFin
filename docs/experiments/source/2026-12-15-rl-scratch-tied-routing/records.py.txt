@@ -1,0 +1,382 @@
+"""Input pins, sealed stages and deterministic one-position-per-game sampling."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter, defaultdict
+
+import numpy as np
+
+BASE = 187
+FIT, CAL = 189, 190
+TEST = tuple(range(191, 197))
+QUOTA = {188: 3072, FIT: 3072, CAL: 1536, **dict.fromkeys(TEST, 3072)}
+SEED = 20261215
+ARCHIVE = "971afd3a4ee64c768b02a9e468fe832e20b97adc"
+ARCHIVE_PY = "119258a057fe046c0d1b89804d01ad302eb78b6cb250fb7572326e62b7114769"
+COLLECTOR = "4acb64300261f975c75b44ca8926d9194c442d0e"
+PARENT = "3b445bc9b2aa37faa35b15264f6e4c4ea100e703a195d4ca2e4078973e0e9568"
+META = "95071396e17fccbdd3326d20d5d3d5840e660349637f48061f4393a4767843b6"
+PINS = {
+    (187, "train"): PARENT,
+    (187, "collect"): "7a528ad04a201c69afbe6f1ffd0c18b2aa67c8ae51ec3925c03038f4e3589050",
+    (188, "train"): "6ac86110246f05112184c32be126ac845ef0605121e474328f7663848a1b403e",
+    (188, "collect"): "2e5f25f33068a0fe32100d8e1f28fed4b64b52a7e45291e6601cfb6da7558885",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def file_sha(path):
+    with path.open("rb") as f:
+        h = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+        return h.hexdigest()
+
+
+def fingerprint(obj):
+    return sha(json.dumps(obj, sort_keys=True, allow_nan=False).encode())
+
+
+def save(path, obj):
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(obj, f, sort_keys=True, allow_nan=False, indent=1)
+        f.write("\n")
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def archive_id(root):
+    h = hashlib.sha256()
+    for f in sorted(p for sub in ("scripts", "chess_anti_engine") for p in (root / sub).rglob("*.py")):
+        h.update(f.relative_to(root).as_posix().encode() + b"\0" + hashlib.sha256(f.read_bytes()).digest())
+    require(h.hexdigest() == ARCHIVE_PY, "use the registered source archive")
+    return h.hexdigest()
+
+
+def stage(root, g, kind):
+    return root / f"gen_{g:04d}" / kind
+
+
+def manifest(root, g, kind):
+    data = (stage(root, g, kind) / "manifest.json").read_bytes()
+    digest = sha(data)
+    require(digest == PINS.get((g, kind), digest), f"source pin mismatch {g} {kind}")
+    m = json.loads(data)
+    require(
+        (m["schema"], m["stage"], m["generation"]) == ("SIMPLE_RL_STAGE_V1", kind, g),
+        f"invalid {kind} manifest {g}",
+    )
+    return m, digest
+
+
+def history(root):
+    refs, arrays = {}, []
+    for g in range(1, BASE + 1):
+        c = stage(root, g, "collect")
+        m, _ = manifest(root, g, "collect")
+        files = sorted((c / "shards").glob("*.meta.npz"))
+        require(len(files) == m["counts"]["shards"] > 0, f"missing historical shard metadata {g}")
+        rows = 0
+        for f in files:
+            refs[f.relative_to(root).as_posix()] = file_sha(f)
+            with np.load(f, allow_pickle=False) as z:
+                x = z["x_hash"]
+            require(x.ndim == 1 and x.dtype == np.uint64, "invalid history hashes")
+            arrays.append(x)
+            rows += len(x)
+        require(rows == m["counts"]["rows"], f"history row count {g}")
+    require(fingerprint(refs) == META, "historical metadata drift")
+    return np.sort(np.concatenate(arrays)), refs
+
+
+def verify_training(tm, g):
+    """Check realized optimizer, exact window, applied updates and per-generation use."""
+    s = tm["summary"]
+    counts = tm["counts"]
+    window = [g - 1, g]
+    opt = tm["config"]["realised"]["optimizer"]
+    require(
+        s["optimizer_continued"]
+        and not s["trained_on_capped_rows"]
+        and s["window_generations"] == window
+        and s["sampling"] == "scheduled_exact_once"
+        and {k for k in tm["inputs"] if k.startswith("gen_")} == {f"gen_{j:04d}" for j in window}
+        and s["realised_optimizer"] == opt
+        and s["realised_lr_param_groups"] == opt["param_group_lr"] == [0.0005, 0.0005],
+        "realized train recipe",
+    )
+    require(
+        s["end_step"] - s["start_step"] == s["updates"] == counts["updates"] > 0
+        and s["drawn_rows"] == s["window_rows"] == counts["window_rows"] > 0,
+        "training counts",
+    )
+    total = 0
+    for j in window:
+        h = s["presentation_histograms"][str(j)]
+        rows = h["trainable_rows"]
+        require(
+            rows > 0
+            and h["holdout_presented"] == 0
+            and h["lifetime_complete"] == (j < g)
+            and h["histogram"] == {str(g - j + 1): rows},
+            "presentation history",
+        )
+        total += rows
+    require(total == s["window_rows"], "window coverage")
+
+
+def lineage(root, last):
+    """Read registered files by role. Never follow paths from a manifest or execute a producer."""
+    from chess_anti_engine.simple_rl.common import sha256_tree
+
+    refs = {}
+    prev = None
+    for g in range(BASE, last + 1):
+        cm, csha = manifest(root, g, "collect")
+        tm, tsha = manifest(root, g, "train")
+        require(cm["git"] == tm["git"] == {"sha": COLLECTOR, "dirty": False}, "producer pin")
+        cc, tc = cm["config"], tm["config"]
+        require(
+            fingerprint(cc["settings"]) == "5c4883d4a7c4d39e57755652ca45deb93d97668fa4db74af01abf87a4a314ec6"
+            and fingerprint(cc["dataclasses"]["search"])
+            == "9e896942a397f8250c1aec7124981add47f92b0c7ff63a4eaf1be922656f06d5"
+            and fingerprint(tc["settings"]) == "5b5e40bae6caa5f567cb2e313cfbf70422e819238a15759d99c735dcf0c05137",
+            f"source recipe changed {g}",
+        )
+        require(
+            cc["arch"] == tc["arch"]
+            and cm["counts"]["games"] == 3840
+            and tm["inputs"][f"gen_{g:04d}"]["sha256"] == csha
+            and cm["inputs"]["train_openings"]["sha256"]
+            == "1a98416db7263005da0412403267e722b8b0e814c2569728ee77e35421bcef1f",
+            "source identity",
+        )
+        verify_training(tm, g)
+        t, c = stage(root, g, "train"), stage(root, g, "collect")
+        if prev is not None:
+            require(
+                tc["arch"] == prev["config"]["arch"]
+                and cm["inputs"]["checkpoint"]["sha256"] == prev["outputs"]["model_avg"]["sha256"]
+                and tm["inputs"]["init_checkpoint"]["sha256"]
+                == tm["inputs"]["prev_trainer_checkpoint"]["sha256"]
+                == prev["outputs"]["model"]["sha256"]
+                and tm["inputs"]["weight_average_carried"]["sha256"]
+                == prev["outputs"]["weight_average_state"]["sha256"]
+                and tm["inputs"][f"gen_{g - 1:04d}"]["sha256"] == refs[str(g - 1)]["collect"]
+                and tm["summary"]["start_step"] == prev["summary"]["end_step"],
+                f"lineage mismatch {g}",
+            )
+        artifacts = {}
+        for k in ("model", "model_avg", "weight_average_state"):
+            artifacts[k] = file_sha(t / f"{k}.pt")
+            require(artifacts[k] == tm["outputs"][k]["sha256"], f"model seal {g} {k}")
+        for k, f in (("games", "games.jsonl"), ("starts", "starts.txt"), ("shards", "shards")):
+            artifacts[k] = sha256_tree(c / f)
+            require((c / f).exists() and artifacts[k] == cm["outputs"][k]["sha256"], f"collect seal {g} {k}")
+        refs[str(g)] = {
+            "train": tsha,
+            "collect": csha,
+            "actor": cm["inputs"]["checkpoint"]["sha256"],
+            "files": artifacts,
+        }
+        prev = tm
+    return refs
+
+
+def hash_key(domain, *parts):
+    return fingerprint([f"tied-router-v1/{domain}", "VH", *parts])
+
+
+def pick(g, games, candidates, used_x, forbidden, quota):
+    """An opening cannot cross adaptation, fit, calibration or test partitions."""
+    chosen, seen = [], set()
+    require(len(games) == len({e["game_id"] for e in games}), "ambiguous game")
+
+    def key(i):
+        entry = games[i]
+        return (g, entry["opening_id"], int(entry["game_id"]), i)
+
+    for i in sorted(range(len(games)), key=lambda i: hash_key("game", *key(i))):
+        _, op, gid, _ = key(i)
+        if op in forbidden or op in seen:
+            continue
+        eligible = [c for c in candidates.get(gid, ()) if c[2] not in used_x]
+        if not eligible:
+            continue
+        shard, row, h = min(eligible, key=lambda e: hash_key("row", *key(i), e[0], e[1]))
+        chosen.append((i, shard, row, h))
+        used_x.add(h)
+        seen.add(op)
+        if len(chosen) == quota:
+            break
+    require(len(chosen) == quota, f"insufficient disjoint games in {g}")
+    return chosen, seen
+
+
+def check_labels(p, mask, wdl, root):
+    require(mask.shape == p.shape and p.ndim == 2 and wdl.shape == root.shape == (len(p),), "label dimensions")
+    require(np.isin(mask, [0, 1]).all() and (mask.sum(1) >= 2).all(), "legal mask")
+    require(
+        np.isfinite(p).all()
+        and (p >= 0).all()
+        and (p[~mask.astype(bool)] == 0).all()
+        and (np.abs(p.sum(1, dtype=np.float64) - 1) <= 0.002).all(),
+        "invalid stored policy",
+    )
+    require(np.isin(wdl, [0, 1, 2]).all() and np.isin(root, [0, 1]).all(), "bad WDL or root flag")
+    one = (p > 0).sum(1) == 1
+    require((root.astype(bool) | one).all(), "non-one-hot without root statistics")
+    return one
+
+
+def eligible(full, forced, duplicate, override):
+    require(
+        full.shape == forced.shape == duplicate.shape == override.shape and np.isin(override, [0, 1]).all(),
+        "eligibility",
+    )
+    return full & ~forced & ~duplicate & ~override.astype(bool)
+
+
+def select(root, g, prior, used_x, forbidden):
+    import zarr
+
+    c = stage(root, g, "collect")
+    m, _ = manifest(root, g, "collect")
+    games = [json.loads(row) for row in (c / "games.jsonl").read_text().splitlines()]
+    owners = {e["game_id"]: e["opening_id"] for e in games}
+    require(len(owners) == len(games) == 3840, "ambiguous game ids")
+    candidates, covered = defaultdict(list), Counter()
+    shards = sorted((c / "shards").glob("*.zarr"))
+    require(len(shards) == m["counts"]["shards"] == 6, "shard count")
+    counters = Counter()
+    for j, path in enumerate(shards):
+        z = zarr.open_group(str(path), mode="r")
+        with np.load(path.with_suffix(".meta.npz"), allow_pickle=False) as f:
+            meta = dict(f)
+        gid, hx = meta["game_id"], meta["x_hash"]
+        require(
+            np.array_equal(gid, z["game_id"][:])
+            and np.array_equal(meta["ply_index"], z["ply_index"][:])
+            and all(owners[int(n)] == o for n, o in zip(gid, meta["opening_id"], strict=True)),
+            "row join",
+        )
+        covered.update(map(int, gid))
+        duplicate = prior[np.minimum(np.searchsorted(prior, hx), len(prior) - 1)] == hx
+        forced = z["legal_mask"][:].sum(1) < 2
+        full = (
+            (z["has_policy"][:] == 1)
+            & (z["has_legal_mask"][:] == 1)
+            & (z["has_search_budget"][:] == 1)
+            & (z["search_budget"][:] == 100)
+        )
+        tb = meta["tb_policy_override"]
+        counters.update(
+            {
+                "rows": len(hx),
+                "old": int(duplicate.sum()),
+                "forced": int(forced.sum()),
+                "nonfull": int((~full).sum()),
+                "tb": int(tb.sum()),
+            }
+        )
+        for k in np.flatnonzero(eligible(full, forced, duplicate, tb)):
+            candidates[int(gid[k])].append((j, int(k), int(hx[k])))
+    require(
+        counters["rows"] == m["counts"]["rows"] and all(covered[x["game_id"]] == x["rows"] for x in games),
+        "game count mismatch",
+    )
+    selected, ops = pick(g, games, candidates, used_x, forbidden, QUOTA[g])
+    return games, shards, selected, ops, dict(counters)
+
+
+def panel(root, g, prior, used_x, forbidden, out):
+    import zarr
+    from chess_anti_engine.simple_rl.retarget import gumbel_cfg_for, rebuild_rows
+
+    games, shards, selected, ops, counts = select(root, g, prior, used_x, forbidden)
+    cfg = gumbel_cfg_for(manifest(root, g, "collect")[0], target_q_rescale=True)
+    arrays, details = {}, [None] * len(selected)
+    for j, path in enumerate(shards):
+        sel = [(k, x) for k, x in enumerate(selected) if x[1] == j]
+        if not sel:
+            continue
+        ids = [x[2] for k, x in sel]
+        loc = [k for k, x in sel]
+        z = zarr.open_group(str(path), mode="r")
+        keys = ("x", "legal_mask", "policy_target", "wdl_target", "has_root_log_prior")
+        fields = (
+            *keys,
+            "has_policy",
+            "game_id",
+            "ply_index",
+            "root_log_prior",
+            "root_child_visits",
+            "root_child_q",
+            "root_net_value",
+        )
+        batch = {k: z[k][:][ids] for k in fields}
+        x = batch["x"]
+        require(
+            x.shape[1:] == (175, 8, 8)
+            and x.dtype == np.float16
+            and np.isfinite(x).all()
+            and batch["policy_target"].shape[1] == 1858,
+            "unexpected input",
+        )
+        ones = check_labels(
+            batch["policy_target"], batch["legal_mask"], batch["wdl_target"], batch["has_root_log_prior"]
+        )
+        rebuilt, _ = rebuild_rows(batch, {}, cfg)
+        require(np.isfinite(rebuilt).all(), "invalid rebuilt targets")
+        for k in keys:
+            if k not in arrays:
+                arrays[k] = np.empty((len(selected), *batch[k].shape[1:]), dtype=batch[k].dtype)
+            arrays[k][loc] = batch[k]
+        for n, (position, (i, _, row, hx)) in enumerate(sel):
+            game = games[i]
+            ply = int(batch["ply_index"][n])
+            encoded = np.ascontiguousarray(x[n]).tobytes()
+            require(int.from_bytes(hashlib.blake2b(encoded, digest_size=8).digest(), "little") == hx, "input hash")
+            white = {"1-0": 0, "1/2-1/2": 1, "0-1": 2}[game["result"]]
+            require(
+                int(batch["wdl_target"][n]) == (2 - white if ply % 2 else white)
+                and int(batch["game_id"][n]) == game["game_id"],
+                "wrong perspective or game",
+            )
+            p = batch["policy_target"][n]
+            stable = bool(
+                batch["has_root_log_prior"][n]
+                and np.argmax(p) == np.argmax(rebuilt[n])
+                and np.abs(p.astype(float) - rebuilt[n]).max() <= 0.002
+            )
+            details[position] = {
+                "generation": g,
+                "shard": j,
+                "row": row,
+                "game_index": i,
+                "game_id": game["game_id"],
+                "opening": game["opening_id"],
+                "ply": ply,
+                "resolution": game["resolution"],
+                "x_hash": str(hx),
+                "sha256": sha(encoded),
+                "has_root": bool(batch["has_root_log_prior"][n]),
+                "one_hot": bool(ones[n]),
+                "stable": stable,
+            }
+    require(all(details), "unpopulated row")
+    save(out / f"selection{g}.json", {"counts": counts, "records": details})
+    np.savez_compressed(out / f"panel{g}.npz", **arrays)
+    return ops

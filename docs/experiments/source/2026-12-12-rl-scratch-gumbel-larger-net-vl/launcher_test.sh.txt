@@ -1,0 +1,146 @@
+#!/bin/bash
+# The REAL launch_scratch_VL.sh under a stub home (scratch only; no GPU touched): the real pin worktrees (symlinks), a
+# fake nvidia-smi printing an idle GPU, a stub python that logs simple_rl_loop.py's argv and seals what was asked (a
+# generation, a benchmark collect, a replay); the real python otherwise.
+S=<SCRATCH>
+A=${APP:-$S/app}
+H=$S/home; rm -rf $H; mkdir -p $H/bin $H/projects/chess/.venv/bin $H/projects/chess-worktrees
+ln -s <WORKTREES>/rl-scratch-gumbel-pin-vs10 $H/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+ln -s <WORKTREES>/next-run-vl-pin-fbf5a64 $H/projects/chess-worktrees/rl-scratch-gumbel-pin-replay-fbf5a64
+BK=$H/chess-artifacts/operations/rl-scratch-gumbel-20261206; mkdir -p $BK/models $BK/run_VLnext/bringup/VL
+cp $S/templates/s384x10.json $S/dry/base_va/models/s256x8.json $BK/models/; cp $A/launch_scratch_VL.sh $BK/
+for L in VA VE VW; do mkdir -p $BK/run_$L/loop/gen_0079/train; cp $S/dry/base_$(echo $L | tr A-Z a-z)/run_$L/loop/run_config.json $BK/run_$L/loop/; echo '{}' > $BK/run_$L/loop/gen_0079/train/manifest.json; done
+echo '{"M": "VA"}' > $BK/run_VLnext/start.json
+cat > $H/bin/nvidia-smi <<'X'
+#!/bin/bash
+# stub: idle GPU (never touches a GPU)
+case "$*" in *utilization*) echo "1000, 0";; *) echo "1000"; echo "1234";; esac
+X
+cat > $H/projects/chess/.venv/bin/python <<'X'
+#!/bin/bash
+REAL=<CPU_PY>
+for a in "$@"; do
+  if [ "$a" = scripts/simple_rl_loop.py ]; then
+    printf '%s\n' "$*" >> "$STUB_LOG"
+    exec "$REAL" -I - "$@" <<'PYEOF'
+import json, sys
+from pathlib import Path
+import os, time
+a = sys.argv[1:]
+sub = a[a.index("scripts/simple_rl_loop.py") + 1]
+# A fake of the pins' in-process gpu_gate, STRICTER than the real one: refuse (exit 8) when any vl_mem_sampler process
+# exists at gate time (the real gate refuses a sibling holding the GPU device; the sampler's nvidia-smi holds it while it
+# queries). As at the pins, only `run` (cmd_run, both pins) and `replay` (cmd_replay, fbf5a64db) gate in-process and print
+# the gate line; `collect` / `train` (cmd_stage) never call the gate.
+gated = sub in ("run", "replay")
+samplers = []
+for d in Path("/proc").iterdir():
+    if d.name.isdigit():
+        try:
+            argv0 = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if b"vl_mem_sampler" in argv0:
+            samplers.append(d.name)
+if gated and samplers:
+    print(f"gpu_gate: simple_rl_loop: REFUSED: a process holds the GPU device (vl_mem_sampler pid {samplers[0]})", file=sys.stderr, flush=True)
+    raise SystemExit(8)
+if gated:
+    print("gpu_gate: simple_rl_loop: OK idle (stub)", file=sys.stderr, flush=True)
+if sub in ("collect", "replay") and "/bench/" in " ".join(a):
+    time.sleep(6)   # the part's work: the sampler must start and take samples meanwhile
+if sub == "run":
+    run = Path(a[a.index("--run-dir") + 1]); g = int(a[a.index("--generations") + 1])
+    rc = json.loads((run / "run_config.json").read_text()) if (run / "run_config.json").is_file() else {"changes": []}
+    run.mkdir(parents=True, exist_ok=True); (run / "run_config.json").write_text(json.dumps(rc))
+    if "--allow-config-change" in a:
+        rc["changes"].append({"diff": {"stub": {"was": 0, "now": 1}}, "argv": a})
+        (run / "run_config.json").write_text(json.dumps(rc))
+    d = run / f"gen_{g:04d}" / "train"; d.mkdir(parents=True, exist_ok=True); (d / "manifest.json").write_text("{}")
+elif sub == "collect":
+    d = Path(a[a.index("--run-dir") + 1]) / "gen_0001" / "collect"; d.mkdir(parents=True, exist_ok=True); (d / "stats.json").write_text("{}")
+elif sub == "replay":
+    d = Path(a[a.index("--out-dir") + 1])
+    if d.exists():
+        raise SystemExit("replay: the out dir exists (refused, as the real replay)")
+    d.mkdir(parents=True); (d / "replay_manifest.json").write_text("{}")
+PYEOF
+  fi
+done
+case "$*" in *memory_ceiling*) echo 30000; exit 0;; esac
+exec "$REAL" "$@"
+X
+chmod +x $H/bin/nvidia-smi $H/projects/chess/.venv/bin/python
+export HOME=$H PATH=$H/bin:/usr/bin:/bin STUB_LOG=$S/launcher_argv.log GATE_POLL_S=0
+rm -f $STUB_LOG
+L=$BK/launch_scratch_VL.sh
+r() { local want=$1 st=$2; shift 2; env "$@" bash $L $st > /dev/null 2>&1; local rc=$?; echo "$st $* -> rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL)"; }
+mkdir -p $BK/run_VH/loop/gen_0079/train; cp $BK/run_VA/loop/run_config.json $BK/run_VH/loop/   # as prepare_run_VL.sh: before M80
+mv $BK/run_VH/loop $BK/run_VH_loop_held   # VH not prepared yet (refused below)
+r 0 loop ARM=M MAX_GEN=80
+r 0 loop ARM=M MAX_GEN=81
+mv $BK/run_VH_loop_held $BK/run_VH/loop
+r 9 loop ARM=VH MAX_GEN=80
+echo '{}' > $BK/run_VH/prepared_from_M79.json
+r 0 loop ARM=VH MAX_GEN=80
+r 0 loop ARM=VH MAX_GEN=81
+r 9 loop ARM=VL MAX_GEN=1
+echo '{}' > $BK/run_VLnext/bringup/VL/replay_manifest.json
+r 0 loop ARM=VL MAX_GEN=2
+r 2 loop ARM=M MAX_GEN=79
+r 2 loop ARM=M MAX_GEN=116
+r 2 loop ARM=VL MAX_GEN=61
+r 2 loop ARM=VX MAX_GEN=80
+r 2 loop ARM=M MAX_GEN=
+r 2 bogus
+r 2 replay NET=XL
+rm -rf $BK/run_VLnext/bringup/VL
+r 0 replay NET=VL
+r 0 replay NET=VL
+mkdir -p $BK/run_VLnext/bringup/FL; echo partial > $BK/run_VLnext/bringup/FL/model.pt
+r 0 replay NET=FL
+echo "   FL partial moved aside: $(ls $BK/run_VLnext/bringup | grep -c 'FL.partial_')"
+for p in M_collect L_collect M_train L_train; do r 0 bench PART=$p; done
+r 0 bench PART=M_collect
+echo "   bench: peak files $(ls $BK/run_VLnext/bench/*.peak_mib | wc -l) (value $(cat $BK/run_VLnext/bench/M_collect.peak_mib)), earlier attempt moved aside $(ls $BK/run_VLnext/bench | grep -c 'M_collect.partial_')"
+echo "   bench: samples per part $(for p in M_collect L_collect M_train L_train; do printf '%s ' $(wc -l < $BK/run_VLnext/bench/$p.poll); done)(want >= 1 each, and the rerun M_collect's own samples only: the earlier attempt's poll file moved aside $(ls $BK/run_VLnext/bench | grep -c 'M_collect.poll.partial_')); gate refusals in the part logs $(cat $BK/run_VLnext/bench/*.log | grep -c REFUSED) (want 0); samplers left running $(for d in /proc/[0-9]*; do tr '\0' ' ' < $d/cmdline 2>/dev/null | grep -q '^bash -c while.*vl_mem_sampler' && echo x; done | wc -l) (want 0)"
+# MUTANT: the sampler started before the gated python (as the -lms poller was) -> the fake gate refuses every attempt
+sed 's/^  "\$@" >> "\$log" 2>&1 & pid=\$!$/  mem_sampler "$poll" $$ \& SMP=$!; "$@" >> "$log" 2>\&1 \& pid=$!/' $A/launch_scratch_VL.sh > $BK/launch_scratch_VL.sh
+echo "   mutant (sampler before the python): $(diff $A/launch_scratch_VL.sh $BK/launch_scratch_VL.sh | grep -c '^>') line changed (want 1)"
+r 8 bench PART=L_train
+echo "   mutant: gate refusals in L_train.log $(grep -c REFUSED $BK/run_VLnext/bench/L_train.log) (want 21: the first attempt + 20 retries)"
+# MUTANT: the collect parts on the train parts' gate-line trigger -> collect prints no gate line, no sample, the part exits 1
+sed 's/^    \*_collect) retry8 "stage 0 \$PART" sampled_run start /    *_collect) retry8 "stage 0 $PART" sampled_run gate /' $A/launch_scratch_VL.sh > $BK/launch_scratch_VL.sh
+echo "   mutant (collect parts on the gate-line trigger): $(diff $A/launch_scratch_VL.sh $BK/launch_scratch_VL.sh | grep -c '^>') line changed (want 1)"
+r 1 bench PART=M_collect
+echo "   mutant: M_collect samples $(wc -l < $BK/run_VLnext/bench/M_collect.poll 2>/dev/null || echo 0) (want 0: the mutant is caught by the exit code the final launcher's M_collect does not give)"
+cp $A/launch_scratch_VL.sh $BK/launch_scratch_VL.sh
+# the launcher SIGKILLed mid-part: the sampler must die with the python (it loops on the python's pid), not run forever
+sampler_pids() { for d in /proc/[0-9]*; do tr '\0' ' ' < $d/cmdline 2>/dev/null | grep -q '^bash -c while.*vl_mem_sampler' && echo ${d#/proc/}; done; }
+killtest() {  # killtest LABEL
+  (export HOME PATH STUB_LOG GATE_POLL_S PART=M_train; exec bash $L bench > /dev/null 2>&1) & local lp=$! i
+  for i in $(seq 1 240); do [ -n "$(sampler_pids)" ] && break; sleep 0.5; done
+  local before; before=$(sampler_pids | wc -l)
+  kill -9 $lp; wait $lp 2>/dev/null
+  sleep 9   # the stub python ends ~6 s after its gate line; the sampler checks the pid every 2 s
+  local after; after=$(sampler_pids | wc -l)
+  echo "   $1: samplers before the SIGKILL $before, 9 s after it $after"
+  for p in $(sampler_pids); do kill $p; done   # (the mutant's sampler: this test's own process)
+  rm -f $BK/run_VLnext/bench/launcher.pid
+}
+killtest "launcher SIGKILLed (want 1 then 0)"
+sed 's/exec bash -c '"'"'while kill -0 "\$2" 2>\/dev\/null; do/exec bash -c '"'"'while :; do/' $A/launch_scratch_VL.sh > $BK/launch_scratch_VL.sh
+echo "   mutant (sampler loops forever, as before the fix): $(diff $A/launch_scratch_VL.sh $BK/launch_scratch_VL.sh | grep -c '^>') line changed (want 1)"
+killtest "mutant SIGKILLed (want 1 then 1: caught)"
+cp $A/launch_scratch_VL.sh $BK/launch_scratch_VL.sh
+r 2 bench PART=X
+<CPU_PY> -I -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['changes'].append({'diff':{'x':1}}); d['changes'].append({'diff':{'y':1}}); json.dump(d,open(p,'w'))" $BK/run_VA/loop/run_config.json
+r 9 loop ARM=M MAX_GEN=82
+echo '{"M": "VS"}' > $BK/run_VLnext/start.json; r 9 loop ARM=M MAX_GEN=82
+echo '{"M": "VW"}' > $BK/run_VLnext/start.json; r 0 loop ARM=M MAX_GEN=80
+echo '{"M": "VE"}' > $BK/run_VLnext/start.json; r 0 loop ARM=M MAX_GEN=80
+echo "invocations (flags that differ between lines):"
+awk '{n=split($0,a," "); s=""; for(i=1;i<=n;i++){ if(a[i]=="run"||a[i]=="collect"||a[i]=="replay") if(a[i-1]=="scripts/simple_rl_loop.py") s=s" "a[i];
+  if(a[i]=="--run-dir"||a[i]=="--out-dir"||a[i]=="--generations"||a[i]=="--generation"||a[i]=="--lr"||a[i]=="--warmup-steps"||a[i]=="--init-optimizer-state"||a[i]=="--init-checkpoint"||a[i]=="--model-config"||a[i]=="--resign-threshold"||a[i]=="--max-plies"||a[i]=="--games"||a[i]=="--weight-average"||a[i]=="--window"||a[i]=="--updates"||a[i]=="--snapshot-updates"||a[i]=="--sources-file") s=s" "a[i]" "a[i+1];
+  if(a[i]=="--allow-config-change"||a[i]=="--reapply-optimizer-hparams"||a[i]=="--random-init"||a[i]=="--sample-with-replacement") s=s" "a[i]} print s}' $STUB_LOG | sed "s|$BK/||g; s|$H/||g"
+echo "   sources file: $(wc -l < $BK/run_VLnext/bringup/sources.txt) lines, first $(head -1 $BK/run_VLnext/bringup/sources.txt | sed "s|$BK/||"), last $(tail -1 $BK/run_VLnext/bringup/sources.txt | sed "s|$BK/||")"

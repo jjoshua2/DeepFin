@@ -1,0 +1,148 @@
+#!/bin/bash
+# One scheduled VHD continuation generation. The gate and loop parameters follow VLR.
+set -u -o pipefail
+
+BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+PY=$HOME/projects/chess/.venv/bin/python             # shared production venv; never modified
+OPENINGS=$HOME/chess-artifacts/operations/rl-run1-pilot/openings   # read-only TRAIN/EVAL split (simple_rl split-openings)
+TB=$HOME/projects/chess/data/syzygy_3-4-5:$HOME/projects/chess/data/syzygy_6
+SF=$HOME/local_stockfish_linux_latest/stockfish/stockfish-ubuntu-x86-64-bmi2   # play_batch needs a handle; 1 node, no target uses it
+LOOP_PIN=4acb64300261f975c75b44ca8926d9194c442d0e     # arm VG's pin (VS10's: main after #1908): resign, every VI recipe
+LOOP_PINW=$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+OUT=$BANK/run_VHDnext
+
+# ---- the registered settings (VI's VA block; nothing here is varied between lines except where marked) -----------------
+GAMES=3840; COLLECT_PROCS=6; CONCURRENCY=128; SIMS=100; TOPK=16; C_VISIT=50; C_SCALE=1.0; POLICY_TEMP=1.0
+FULL_PROB=0.25; FAST_SIMS=16; ROOT_NOISE=1.0; ROOT_NOISE_AFTER=1.0; TEMP_START=0; TEMP_FLOOR=0; REP=in_tree_twofold
+DRAW=threefold; MAX_PLIES=450; PRESENTATIONS=2; BATCH=512; OPT=nadamw; W_WDL=0.25; VHEAD_MULT=0.25; GRAD_CLIP=zclip
+SEED=2026120601; GATE_POLL_S=20; GATE_WAIT_S=600; GATE_RETRIES=20
+LR=5e-4; WARMUP=500; INIT_OPT=fresh; LR_FLAGS=--reapply-optimizer-hparams    # recipe VH (VGR started from VH151)
+RESIGN_FLAGS="--resign-threshold -0.9 --resign-consecutive 1 --resign-min-ply 0 --resign-playthrough 0.1 --resign-false-max 0.05"
+# ======================================================================================================================
+
+tl() { echo "$(date -Is) $*" >> "$TL"; echo "$(date -Is) $*"; }
+gate() {   # as launch_scratch_VI.sh: used memory <= the PIN's memory_ceiling(Path.home())[0], utilisation < 10 %, 3 samples
+  local ceil line used util good=0 waited=0
+  ceil=$(cd "$PINW" && PYTHONPATH=. "$PY" -c \
+    'from pathlib import Path; from chess_anti_engine.utils.gpu_gate import memory_ceiling; print(memory_ceiling(Path.home())[0])') \
+    || { tl "GATE: memory_ceiling failed"; return 1; }
+  [[ $ceil =~ ^[0-9]+$ ]] || { tl "GATE: ceiling unreadable ('$ceil')"; return 1; }
+  while :; do
+    line=$(nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits | head -1 | tr -d ' ')
+    used=${line%,*} util=${line#*,}
+    if [[ $used =~ ^[0-9]+$ && $util =~ ^[0-9]+$ ]] && (( used <= ceil && util < 10 )); then
+      good=$((good + 1)); [ "$good" -ge 3 ] && return 0
+    else good=0; fi
+    if [ "$waited" -ge "$GATE_WAIT_S" ]; then
+      tl "GATE: not idle before $1 within ${GATE_WAIT_S}s; last smi '$line' (memory.used,util%), ceiling ${ceil} MiB"; return 1
+    fi
+    sleep "$GATE_POLL_S"; waited=$((waited + GATE_POLL_S))
+  done
+}
+retry8() {
+  local label=$1 n=0 rc; shift
+  while :; do
+    "$@"; rc=$?
+    { [ $rc -eq 8 ] && [ $n -lt "$GATE_RETRIES" ]; } || return $rc
+    n=$((n + 1)); echo "$(date -Is) $label: the PIN's GPU gate refused (rc 8); retry $n/$GATE_RETRIES" >> "$TL"
+    gate "$label" || return 8
+  done
+}
+pincheck() {
+  [ "$(git -C "$PINW" rev-parse HEAD 2>/dev/null)" = "$PIN" ] || { tl "REFUSED: $PINW is not at $PIN"; exit 9; }
+  edits=$(git -C "$PINW" status --porcelain --untracked-files=no) || exit 9
+  [ -n "$edits" ] && { tl "REFUSED: $PINW has tracked edits"; exit 9; }
+  return 0
+}
+lockrun() {   # lockrun DIR: one launcher per run dir
+  PIDFILE=$1/launcher.pid
+  if [ -f "$PIDFILE" ] && [ -d "/proc/$(cat "$PIDFILE")" ]; then echo "already running: pid $(cat "$PIDFILE")"; exit 3; fi
+  echo $$ > "$PIDFILE" || exit 9; trap 'rm -f "$PIDFILE"' EXIT
+}
+jget() { "$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2:]: d=d[k] if not isinstance(d,list) else d[int(k)]
+print(d if not isinstance(d,(dict,list)) else len(d))' "$@"; }
+
+SI=$OUT/start.json
+MLINE=$(jget "$SI" line 2>/dev/null) || { echo "REFUSED: no $SI (run_VHD.sh writes it at its first start)"; exit 9; }
+ORIGIN=$(jget "$SI" origin) && LR=$(jget "$SI" lr) && MRUN=$(jget "$SI" run) && BASE=$(jget "$SI" base) && N=$(jget "$SI" n_gens) && ARCH=$(jget "$SI" arch) \
+  || { echo "REFUSED: $SI unreadable"; exit 9; }
+case "$MLINE:$MRUN:$LR" in
+  VH:run_VH:0.0005|G:run_VGR:0.0005|H:run_VLRH:0.001|Q:run_VLRQ:0.00025) ;;
+  *) echo "REFUSED: bad main-line identity or learning rate"; exit 9;;
+esac
+GROWN=$BANK/run_VGR/grown
+case "$ORIGIN:$ARCH" in
+  VH:s256x8) INIT="--random-init --model-config $BANK/models/s256x8.json";;
+  G:s256x12) WARMUP=0; INIT_OPT=checkpoint; INIT="--init-checkpoint $GROWN/model.pt"
+     [ -f "$GROWN/model.pt" ] || exit 9;;
+  *) echo "REFUSED: origin and architecture disagree"; exit 9;;
+esac
+SNAPSHOT_UPDATES=125; WAVG_FLAGS="--weight-average ema --weight-average-decay 0.996"; SAMPLER_FLAGS=
+STAGE=${1:-}
+ARM=${ARM:-}
+[ "$STAGE" = loop ] || exit 2
+case "$ARM" in
+  M) RUN=$BANK/$MRUN;;
+  T) RUN=$BANK/run_VHDT; VHEAD_MULT=0.5; N=$(jget "$SI" t_cap) || exit 9;;
+  *) echo "ARM must be M or T"; exit 2;;
+esac
+REUSE_FLAG=--no-tree-reuse
+COLLECT="--openings-dir $OPENINGS --device cuda --sims $SIMS --topk $TOPK --c-visit $C_VISIT --c-scale $C_SCALE \
+ --full-prob $FULL_PROB --fast-sims $FAST_SIMS --policy-temp $POLICY_TEMP --repetition-draw $REP --draw-rule $DRAW --root-noise $ROOT_NOISE \
+ --root-noise-after $ROOT_NOISE_AFTER --temp-start $TEMP_START --temp-floor $TEMP_FLOOR $REUSE_FLAG \
+ --syzygy $TB --sf-path $SF --sf-nodes 1 --eval-chunk-rows 512 --seed $SEED"
+train_flags() {   # train_flags LR WARMUP INIT_OPT SNAPSHOT WAVG SAMPLER EXTRA
+  echo "--presentations $PRESENTATIONS --batch-size $BATCH --optimizer $OPT --lr $1 --lr-schedule flat \
+ --warmup-steps $2 --warmup-start 0 --optimizer-state continue --init-optimizer-state $3 --grad-clip $GRAD_CLIP \
+ --mirror-prob 0.5 --mirror-rule no_castling_rights --w-policy 1 --w-wdl $W_WDL --value-outcome-weight 1 \
+ --value-search-weight 0 --train-target-temp 1.0 --kl-policy 0 --kl-wdl 0 --sl-mix-frac 0 --holdout-frac 0.05${4:+ --snapshot-updates $4} --value-head-lr-mult $VHEAD_MULT${5:+ $5}${6:+ $6}${7:+ $7}"
+}
+TRAIN=$(train_flags "$LR" "$WARMUP" "$INIT_OPT" "$SNAPSHOT_UPDATES" "$WAVG_FLAGS" "$SAMPLER_FLAGS" "$LR_FLAGS")
+
+case "$STAGE" in
+# ======================================================================================================================
+loop)
+  PIN=$LOOP_PIN; PINW=$LOOP_PINW; LOOP=$RUN/loop; TL=$RUN/timeline.txt; STOP_FILE=$LOOP/STOP
+  FIRST=$((BASE + 1)); LAST=$((BASE + N))
+  MAX_GEN=${MAX_GEN:-}
+  [[ $MAX_GEN =~ ^[0-9]+$ ]] && [ "$MAX_GEN" -ge "$FIRST" ] && [ "$MAX_GEN" -le "$LAST" ] \
+    || { echo "MAX_GEN must be $FIRST-$LAST for $ARM (got '$MAX_GEN')"; exit 2; }
+  case "$ARM" in
+    M)  { [ -f "$LOOP/$(printf 'gen_%04d' "$BASE")/train/manifest.json" ] && [ -f "$LOOP/run_config.json" ]; } \
+          || { echo "REFUSED: $LOOP has no sealed generation $BASE"; exit 9; };;
+    *)  { [ -f "$RUN/prepared_from_$MLINE$BASE.json" ] && [ -f "$LOOP/run_config.json" ]; } \
+          || { echo "REFUSED: $RUN was not built by prepare_run_VHD.sh (no prepared_from_$MLINE$BASE.json)"; exit 9; };;
+  esac
+  mkdir -p "$LOOP" || exit 9
+  lockrun "$RUN"
+  pincheck
+  RULE=$BANK/va_vhd_rule.py
+  g=$MAX_GEN
+  # Re-read config on retries. The first attempt may already have recorded the one allowed change.
+  # STOP_ALL is checked between attempts only. A loop pause marker can suspend live workers.
+  once() {
+    local allow rc
+    [ ! -e "$STOP_FILE" ] && [ ! -e "$LOOP/PAUSE" ] && [ ! -e "$BANK/STOP_ALL" ] || return 4
+    allow=$("$PY" -I "$RULE" config "$ARM" "$g" "$OUT" "$BANK") || return 9
+    CHANGE_FLAG=
+    case "$allow" in 1) CHANGE_FLAG=--allow-config-change;; 0) ;; *) return 9;; esac
+    "$PY" -I "$RULE" before generation "$OUT" "$BANK" || return $?
+    "$PY" -I "$RULE" stamp "$BANK" "$ARM" "$g" start || return $?
+    # shellcheck disable=SC2086
+    (cd "$PINW" && PYTHONPATH=. exec "$PY" -u scripts/simple_rl_loop.py run \
+      --run-dir "$LOOP" --generations "$g" --no-eval $INIT --games "$GAMES" --collect-procs "$COLLECT_PROCS" \
+      --concurrency "$CONCURRENCY" --max-plies "$MAX_PLIES" $COLLECT $RESIGN_FLAGS $TRAIN $CHANGE_FLAG)
+    rc=$?
+    "$PY" -I "$RULE" stamp "$BANK" "$ARM" "$g" "rc=$rc" || return 9
+    return "$rc"
+  }
+  gate "gen $g collect+train" || exit 8
+  tl "gen $g phase ($ARM, $MLINE, lr $LR, value-head mult $VHEAD_MULT)"
+  retry8 "gen $g collect+train" once >> "$RUN/loop.log" 2>&1
+  rc=$?
+  [ $rc -eq 4 ] && { tl "marker stopped loop"; exit 0; }
+  [ $rc -eq 0 ] || exit "$rc"
+  tl "gen $g done: collect+train sealed (record VHD: no loop matches)"
+  ;;
+esac

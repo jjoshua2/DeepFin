@@ -1,0 +1,977 @@
+2026-12-14T09:14:30-05:00 VLR: start: three learning-rate lines M (5e-4), H (1e-3), Q (2.5e-4) at equal generations after VGR; dry=1
+2026-12-14T09:14:41-05:00 VLR: first start: VGR's sealed decision: the main line continues from G31 (G HELPS, main line CONTINUED IMPROVEMENT); G31 (s256x12) sealed (model_avg 3659c351465e) in run_VGR, nothing beyond it; 24 generations per line
+2026-12-14T09:14:42-05:00 VLR: disk: 200 GiB free, the rest of the run needs about 80.7 GiB (main line G from G31 in run_VGR; 24 generations per line)
+2026-12-14T09:14:42-05:00 VLR: building run_VLRH: a lean copy of run_VGR at G31 (prepare_run_VLR.sh H)
+2026-12-14T09:14:42-05:00 VLR: run_VLRH prepared: run_VLRH prepared (stub) from run_VGR: generations 31
+2026-12-14T09:14:42-05:00 VLR: building run_VLRQ: a lean copy of run_VGR at G31 (prepare_run_VLR.sh Q)
+2026-12-14T09:14:42-05:00 VLR: run_VLRQ prepared: run_VLRQ prepared (stub) from run_VGR: generations 31
+2026-12-14T09:14:42-05:00 VLR: before the schedule: G: no sealed generation
+2026-12-14T09:14:42-05:00 VLR: before the schedule: H: no sealed generation
+2026-12-14T09:14:42-05:00 VLR: before the schedule: Q: no sealed generation
+2026-12-14T09:14:42-05:00 VLR: M to generation 32: start (schedule: G: 0 generation(s); H: 0 generation(s); Q: 0 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:42-05:00 VLR: M to generation 32: rc=0; 2026-12-14T09:14:42-05:00 MAX_GEN 32 reached
+2026-12-14T09:14:42-05:00 VLR: M validity through generation 32: G32: ok (updates 261, window [31, 32] rows 133214, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:43-05:00 VLR: M false resign pooled over 1 generations: 5/264 played-out games wrong = 0.0189, Wilson 95 % [0.0081, 0.0436]; stop if LB > 0.025: continue
+2026-12-14T09:14:43-05:00 VLR: H to generation 32: start (schedule: G: 1 generation(s); H: 0 generation(s); Q: 0 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:43-05:00 VLR: H to generation 32: rc=0; 2026-12-14T09:14:43-05:00 MAX_GEN 32 reached
+2026-12-14T09:14:43-05:00 VLR: H validity through generation 32: H32: ok (updates 261, window [31, 32] rows 133354, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied True, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:43-05:00 VLR: H false resign pooled over 1 generations: 5/264 played-out games wrong = 0.0189, Wilson 95 % [0.0081, 0.0436]; stop if LB > 0.025: continue
+2026-12-14T09:14:43-05:00 VLR: Q to generation 32: start (schedule: G: 1 generation(s); H: 1 generation(s); Q: 0 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:43-05:00 VLR: Q to generation 32: rc=0; 2026-12-14T09:14:43-05:00 MAX_GEN 32 reached
+2026-12-14T09:14:44-05:00 VLR: Q validity through generation 32: Q32: ok (updates 261, window [31, 32] rows 133469, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied True, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:44-05:00 VLR: Q false resign pooled over 1 generations: 5/264 played-out games wrong = 0.0189, Wilson 95 % [0.0081, 0.0436]; stop if LB > 0.025: continue
+2026-12-14T09:14:44-05:00 VLR: M to generation 33: start (schedule: G: 1 generation(s); H: 1 generation(s); Q: 1 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:44-05:00 VLR: M to generation 33: rc=0; 2026-12-14T09:14:44-05:00 MAX_GEN 33 reached
+2026-12-14T09:14:45-05:00 VLR: M validity through generation 33: G33: ok (updates 261, window [32, 33] rows 133551, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:45-05:00 VLR: M false resign pooled over 2 generations: 10/528 played-out games wrong = 0.0189, Wilson 95 % [0.0103, 0.0345]; stop if LB > 0.025: continue
+2026-12-14T09:14:45-05:00 VLR: H to generation 33: start (schedule: G: 2 generation(s); H: 1 generation(s); Q: 1 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:45-05:00 VLR: H to generation 33: rc=0; 2026-12-14T09:14:45-05:00 MAX_GEN 33 reached
+2026-12-14T09:14:45-05:00 VLR: H validity through generation 33: H33: ok (updates 261, window [32, 33] rows 133160, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:46-05:00 VLR: H false resign pooled over 2 generations: 10/528 played-out games wrong = 0.0189, Wilson 95 % [0.0103, 0.0345]; stop if LB > 0.025: continue
+2026-12-14T09:14:46-05:00 VLR: Q to generation 33: start (schedule: G: 2 generation(s); H: 2 generation(s); Q: 1 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:46-05:00 VLR: Q to generation 33: rc=0; 2026-12-14T09:14:46-05:00 MAX_GEN 33 reached
+2026-12-14T09:14:46-05:00 VLR: Q validity through generation 33: Q33: ok (updates 261, window [32, 33] rows 133359, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:46-05:00 VLR: Q false resign pooled over 2 generations: 10/528 played-out games wrong = 0.0189, Wilson 95 % [0.0103, 0.0345]; stop if LB > 0.025: continue
+2026-12-14T09:14:47-05:00 VLR: M to generation 34: start (schedule: G: 2 generation(s); H: 2 generation(s); Q: 2 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:47-05:00 VLR: M to generation 34: rc=0; 2026-12-14T09:14:47-05:00 MAX_GEN 34 reached
+2026-12-14T09:14:47-05:00 VLR: M validity through generation 34: G34: ok (updates 261, window [33, 34] rows 133250, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:47-05:00 VLR: M false resign pooled over 3 generations: 15/792 played-out games wrong = 0.0189, Wilson 95 % [0.0115, 0.0310]; stop if LB > 0.025: continue
+2026-12-14T09:14:47-05:00 VLR: H to generation 34: start (schedule: G: 3 generation(s); H: 2 generation(s); Q: 2 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:48-05:00 VLR: H to generation 34: rc=0; 2026-12-14T09:14:48-05:00 MAX_GEN 34 reached
+2026-12-14T09:14:48-05:00 VLR: H validity through generation 34: H34: ok (updates 260, window [33, 34] rows 133066, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:48-05:00 VLR: H false resign pooled over 3 generations: 15/792 played-out games wrong = 0.0189, Wilson 95 % [0.0115, 0.0310]; stop if LB > 0.025: continue
+2026-12-14T09:14:48-05:00 VLR: Q to generation 34: start (schedule: G: 3 generation(s); H: 3 generation(s); Q: 2 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:49-05:00 VLR: Q to generation 34: rc=0; 2026-12-14T09:14:48-05:00 MAX_GEN 34 reached
+2026-12-14T09:14:49-05:00 VLR: Q validity through generation 34: Q34: ok (updates 261, window [33, 34] rows 133289, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:49-05:00 VLR: Q false resign pooled over 3 generations: 15/792 played-out games wrong = 0.0189, Wilson 95 % [0.0115, 0.0310]; stop if LB > 0.025: continue
+2026-12-14T09:14:49-05:00 VLR: M to generation 35: start (schedule: G: 3 generation(s); H: 3 generation(s); Q: 3 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:50-05:00 VLR: M to generation 35: rc=0; 2026-12-14T09:14:50-05:00 MAX_GEN 35 reached
+2026-12-14T09:14:50-05:00 VLR: M validity through generation 35: G35: ok (updates 261, window [34, 35] rows 133191, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:50-05:00 VLR: M false resign pooled over 4 generations: 20/1056 played-out games wrong = 0.0189, Wilson 95 % [0.0123, 0.0291]; stop if LB > 0.025: continue
+2026-12-14T09:14:51-05:00 VLR: H to generation 35: start (schedule: G: 4 generation(s); H: 3 generation(s); Q: 3 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:51-05:00 VLR: H to generation 35: rc=0; 2026-12-14T09:14:51-05:00 MAX_GEN 35 reached
+2026-12-14T09:14:52-05:00 VLR: H validity through generation 35: H35: ok (updates 261, window [34, 35] rows 133307, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:52-05:00 VLR: H false resign pooled over 4 generations: 20/1056 played-out games wrong = 0.0189, Wilson 95 % [0.0123, 0.0291]; stop if LB > 0.025: continue
+2026-12-14T09:14:52-05:00 VLR: Q to generation 35: start (schedule: G: 4 generation(s); H: 4 generation(s); Q: 3 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:52-05:00 VLR: Q to generation 35: rc=0; 2026-12-14T09:14:52-05:00 MAX_GEN 35 reached
+2026-12-14T09:14:53-05:00 VLR: Q validity through generation 35: Q35: ok (updates 261, window [34, 35] rows 133416, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:53-05:00 VLR: Q false resign pooled over 4 generations: 20/1056 played-out games wrong = 0.0189, Wilson 95 % [0.0123, 0.0291]; stop if LB > 0.025: continue
+2026-12-14T09:14:53-05:00 VLR: M to generation 36: start (schedule: G: 4 generation(s); H: 4 generation(s); Q: 4 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:53-05:00 VLR: M to generation 36: rc=0; 2026-12-14T09:14:53-05:00 MAX_GEN 36 reached
+2026-12-14T09:14:54-05:00 VLR: M validity through generation 36: G36: ok (updates 261, window [35, 36] rows 133339, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:54-05:00 VLR: M false resign pooled over 5 generations: 25/1320 played-out games wrong = 0.0189, Wilson 95 % [0.0129, 0.0278]; stop if LB > 0.025: continue
+2026-12-14T09:14:55-05:00 VLR: H to generation 36: start (schedule: G: 5 generation(s); H: 4 generation(s); Q: 4 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:55-05:00 VLR: H to generation 36: rc=0; 2026-12-14T09:14:55-05:00 MAX_GEN 36 reached
+2026-12-14T09:14:56-05:00 VLR: H validity through generation 36: H36: ok (updates 261, window [35, 36] rows 133173, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:56-05:00 VLR: H false resign pooled over 5 generations: 25/1320 played-out games wrong = 0.0189, Wilson 95 % [0.0129, 0.0278]; stop if LB > 0.025: continue
+2026-12-14T09:14:56-05:00 VLR: Q to generation 36: start (schedule: G: 5 generation(s); H: 5 generation(s); Q: 4 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:56-05:00 VLR: Q to generation 36: rc=0; 2026-12-14T09:14:56-05:00 MAX_GEN 36 reached
+2026-12-14T09:14:57-05:00 VLR: Q validity through generation 36: Q36: ok (updates 260, window [35, 36] rows 132964, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:57-05:00 VLR: Q false resign pooled over 5 generations: 25/1320 played-out games wrong = 0.0189, Wilson 95 % [0.0129, 0.0278]; stop if LB > 0.025: continue
+2026-12-14T09:14:57-05:00 VLR: M to generation 37: start (schedule: G: 5 generation(s); H: 5 generation(s); Q: 5 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:57-05:00 VLR: M to generation 37: rc=0; 2026-12-14T09:14:57-05:00 MAX_GEN 37 reached
+2026-12-14T09:14:59-05:00 VLR: M validity through generation 37: G37: ok (updates 260, window [36, 37] rows 133050, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:14:59-05:00 VLR: M false resign pooled over 6 generations: 30/1584 played-out games wrong = 0.0189, Wilson 95 % [0.0133, 0.0269]; stop if LB > 0.025: continue
+2026-12-14T09:14:59-05:00 VLR: H to generation 37: start (schedule: G: 6 generation(s); H: 5 generation(s); Q: 5 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:14:59-05:00 VLR: H to generation 37: rc=0; 2026-12-14T09:14:59-05:00 MAX_GEN 37 reached
+2026-12-14T09:15:00-05:00 VLR: H validity through generation 37: H37: ok (updates 261, window [36, 37] rows 133156, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:00-05:00 VLR: H false resign pooled over 6 generations: 30/1584 played-out games wrong = 0.0189, Wilson 95 % [0.0133, 0.0269]; stop if LB > 0.025: continue
+2026-12-14T09:15:00-05:00 VLR: Q to generation 37: start (schedule: G: 6 generation(s); H: 6 generation(s); Q: 5 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:00-05:00 VLR: Q to generation 37: rc=0; 2026-12-14T09:15:00-05:00 MAX_GEN 37 reached
+2026-12-14T09:15:01-05:00 VLR: Q validity through generation 37: Q37: ok (updates 260, window [36, 37] rows 132975, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:02-05:00 VLR: Q false resign pooled over 6 generations: 30/1584 played-out games wrong = 0.0189, Wilson 95 % [0.0133, 0.0269]; stop if LB > 0.025: continue
+2026-12-14T09:15:02-05:00 VLR: M to generation 38: start (schedule: G: 6 generation(s); H: 6 generation(s); Q: 6 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:02-05:00 VLR: M to generation 38: rc=0; 2026-12-14T09:15:02-05:00 MAX_GEN 38 reached
+2026-12-14T09:15:03-05:00 VLR: M validity through generation 38: G38: ok (updates 261, window [37, 38] rows 133355, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:03-05:00 VLR: M false resign pooled over 7 generations: 35/1848 played-out games wrong = 0.0189, Wilson 95 % [0.0136, 0.0262]; stop if LB > 0.025: continue
+2026-12-14T09:15:03-05:00 VLR: H to generation 38: start (schedule: G: 7 generation(s); H: 6 generation(s); Q: 6 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:03-05:00 VLR: H to generation 38: rc=0; 2026-12-14T09:15:03-05:00 MAX_GEN 38 reached
+2026-12-14T09:15:05-05:00 VLR: H validity through generation 38: H38: ok (updates 261, window [37, 38] rows 133288, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:05-05:00 VLR: H false resign pooled over 7 generations: 35/1848 played-out games wrong = 0.0189, Wilson 95 % [0.0136, 0.0262]; stop if LB > 0.025: continue
+2026-12-14T09:15:05-05:00 VLR: Q to generation 38: start (schedule: G: 7 generation(s); H: 7 generation(s); Q: 6 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:05-05:00 VLR: Q to generation 38: rc=0; 2026-12-14T09:15:05-05:00 MAX_GEN 38 reached
+2026-12-14T09:15:06-05:00 VLR: Q validity through generation 38: Q38: ok (updates 262, window [37, 38] rows 133659, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:06-05:00 VLR: Q false resign pooled over 7 generations: 35/1848 played-out games wrong = 0.0189, Wilson 95 % [0.0136, 0.0262]; stop if LB > 0.025: continue
+2026-12-14T09:15:07-05:00 VLR: M to generation 39: start (schedule: G: 7 generation(s); H: 7 generation(s); Q: 7 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:07-05:00 VLR: M to generation 39: rc=0; 2026-12-14T09:15:07-05:00 MAX_GEN 39 reached
+2026-12-14T09:15:08-05:00 VLR: M validity through generation 39: G39: ok (updates 261, window [38, 39] rows 133336, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:08-05:00 VLR: M false resign pooled over 8 generations: 40/2112 played-out games wrong = 0.0189, Wilson 95 % [0.0139, 0.0257]; stop if LB > 0.025: continue
+2026-12-14T09:15:08-05:00 VLR: H to generation 39: start (schedule: G: 8 generation(s); H: 7 generation(s); Q: 7 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:08-05:00 VLR: H to generation 39: rc=0; 2026-12-14T09:15:08-05:00 MAX_GEN 39 reached
+2026-12-14T09:15:10-05:00 VLR: H validity through generation 39: H39: ok (updates 261, window [38, 39] rows 133143, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:10-05:00 VLR: H false resign pooled over 8 generations: 40/2112 played-out games wrong = 0.0189, Wilson 95 % [0.0139, 0.0257]; stop if LB > 0.025: continue
+2026-12-14T09:15:10-05:00 VLR: Q to generation 39: start (schedule: G: 8 generation(s); H: 8 generation(s); Q: 7 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:10-05:00 VLR: Q to generation 39: rc=0; 2026-12-14T09:15:10-05:00 MAX_GEN 39 reached
+2026-12-14T09:15:12-05:00 VLR: Q validity through generation 39: Q39: ok (updates 261, window [38, 39] rows 133513, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:12-05:00 VLR: Q false resign pooled over 8 generations: 40/2112 played-out games wrong = 0.0189, Wilson 95 % [0.0139, 0.0257]; stop if LB > 0.025: continue
+2026-12-14T09:15:12-05:00 VLR: M to generation 40: start (schedule: G: 8 generation(s); H: 8 generation(s); Q: 8 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:12-05:00 VLR: M to generation 40: rc=0; 2026-12-14T09:15:12-05:00 MAX_GEN 40 reached
+2026-12-14T09:15:14-05:00 VLR: M validity through generation 40: G40: ok (updates 261, window [39, 40] rows 133140, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:14-05:00 VLR: M false resign pooled over 9 generations: 45/2376 played-out games wrong = 0.0189, Wilson 95 % [0.0142, 0.0252]; stop if LB > 0.025: continue
+2026-12-14T09:15:14-05:00 VLR: H to generation 40: start (schedule: G: 9 generation(s); H: 8 generation(s); Q: 8 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:14-05:00 VLR: H to generation 40: rc=0; 2026-12-14T09:15:14-05:00 MAX_GEN 40 reached
+2026-12-14T09:15:15-05:00 VLR: H validity through generation 40: H40: ok (updates 261, window [39, 40] rows 133407, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:16-05:00 VLR: H false resign pooled over 9 generations: 45/2376 played-out games wrong = 0.0189, Wilson 95 % [0.0142, 0.0252]; stop if LB > 0.025: continue
+2026-12-14T09:15:16-05:00 VLR: Q to generation 40: start (schedule: G: 9 generation(s); H: 9 generation(s); Q: 8 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:16-05:00 VLR: Q to generation 40: rc=0; 2026-12-14T09:15:16-05:00 MAX_GEN 40 reached
+2026-12-14T09:15:17-05:00 VLR: Q validity through generation 40: Q40: ok (updates 260, window [39, 40] rows 133017, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:17-05:00 VLR: Q false resign pooled over 9 generations: 45/2376 played-out games wrong = 0.0189, Wilson 95 % [0.0142, 0.0252]; stop if LB > 0.025: continue
+2026-12-14T09:15:18-05:00 VLR: M to generation 41: start (schedule: G: 9 generation(s); H: 9 generation(s); Q: 9 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:18-05:00 VLR: M to generation 41: rc=0; 2026-12-14T09:15:18-05:00 MAX_GEN 41 reached
+2026-12-14T09:15:20-05:00 VLR: M validity through generation 41: G41: ok (updates 261, window [40, 41] rows 133509, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:20-05:00 VLR: M false resign pooled over 10 generations: 50/2640 played-out games wrong = 0.0189, Wilson 95 % [0.0144, 0.0249]; stop if LB > 0.025: continue
+2026-12-14T09:15:20-05:00 VLR: H to generation 41: start (schedule: G: 10 generation(s); H: 9 generation(s); Q: 9 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:20-05:00 VLR: H to generation 41: rc=0; 2026-12-14T09:15:20-05:00 MAX_GEN 41 reached
+2026-12-14T09:15:22-05:00 VLR: H validity through generation 41: H41: ok (updates 261, window [40, 41] rows 133372, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:22-05:00 VLR: H false resign pooled over 10 generations: 50/2640 played-out games wrong = 0.0189, Wilson 95 % [0.0144, 0.0249]; stop if LB > 0.025: continue
+2026-12-14T09:15:22-05:00 VLR: Q to generation 41: start (schedule: G: 10 generation(s); H: 10 generation(s); Q: 9 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:22-05:00 VLR: Q to generation 41: rc=0; 2026-12-14T09:15:22-05:00 MAX_GEN 41 reached
+2026-12-14T09:15:24-05:00 VLR: Q validity through generation 41: Q41: ok (updates 260, window [40, 41] rows 133061, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:24-05:00 VLR: Q false resign pooled over 10 generations: 50/2640 played-out games wrong = 0.0189, Wilson 95 % [0.0144, 0.0249]; stop if LB > 0.025: continue
+2026-12-14T09:15:25-05:00 VLR: M to generation 42: start (schedule: G: 10 generation(s); H: 10 generation(s); Q: 10 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:25-05:00 VLR: M to generation 42: rc=0; 2026-12-14T09:15:25-05:00 MAX_GEN 42 reached
+2026-12-14T09:15:26-05:00 VLR: M validity through generation 42: G42: ok (updates 261, window [41, 42] rows 133553, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:27-05:00 VLR: M false resign pooled over 11 generations: 55/2904 played-out games wrong = 0.0189, Wilson 95 % [0.0146, 0.0246]; stop if LB > 0.025: continue
+2026-12-14T09:15:27-05:00 VLR: H to generation 42: start (schedule: G: 11 generation(s); H: 10 generation(s); Q: 10 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:27-05:00 VLR: H to generation 42: rc=0; 2026-12-14T09:15:27-05:00 MAX_GEN 42 reached
+2026-12-14T09:15:29-05:00 VLR: H validity through generation 42: H42: ok (updates 260, window [41, 42] rows 132980, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:29-05:00 VLR: H false resign pooled over 11 generations: 55/2904 played-out games wrong = 0.0189, Wilson 95 % [0.0146, 0.0246]; stop if LB > 0.025: continue
+2026-12-14T09:15:29-05:00 VLR: Q to generation 42: start (schedule: G: 11 generation(s); H: 11 generation(s); Q: 10 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:29-05:00 VLR: Q to generation 42: rc=0; 2026-12-14T09:15:29-05:00 MAX_GEN 42 reached
+2026-12-14T09:15:31-05:00 VLR: Q validity through generation 42: Q42: ok (updates 260, window [41, 42] rows 132993, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:31-05:00 VLR: Q false resign pooled over 11 generations: 55/2904 played-out games wrong = 0.0189, Wilson 95 % [0.0146, 0.0246]; stop if LB > 0.025: continue
+2026-12-14T09:15:31-05:00 VLR: M to generation 43: start (schedule: G: 11 generation(s); H: 11 generation(s); Q: 11 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:31-05:00 VLR: M to generation 43: rc=0; 2026-12-14T09:15:31-05:00 MAX_GEN 43 reached
+2026-12-14T09:15:33-05:00 VLR: M validity through generation 43: G43: ok (updates 261, window [42, 43] rows 133303, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:33-05:00 VLR: M false resign pooled over 12 generations: 60/3168 played-out games wrong = 0.0189, Wilson 95 % [0.0147, 0.0243]; stop if LB > 0.025: continue
+2026-12-14T09:15:34-05:00 VLR: H to generation 43: start (schedule: G: 12 generation(s); H: 11 generation(s); Q: 11 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:34-05:00 VLR: H to generation 43: rc=0; 2026-12-14T09:15:34-05:00 MAX_GEN 43 reached
+2026-12-14T09:15:36-05:00 VLR: H validity through generation 43: H43: ok (updates 261, window [42, 43] rows 133236, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:36-05:00 VLR: H false resign pooled over 12 generations: 60/3168 played-out games wrong = 0.0189, Wilson 95 % [0.0147, 0.0243]; stop if LB > 0.025: continue
+2026-12-14T09:15:36-05:00 VLR: Q to generation 43: start (schedule: G: 12 generation(s); H: 12 generation(s); Q: 11 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:36-05:00 VLR: Q to generation 43: rc=0; 2026-12-14T09:15:36-05:00 MAX_GEN 43 reached
+2026-12-14T09:15:39-05:00 VLR: Q validity through generation 43: Q43: ok (updates 261, window [42, 43] rows 133286, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:39-05:00 VLR: Q false resign pooled over 12 generations: 60/3168 played-out games wrong = 0.0189, Wilson 95 % [0.0147, 0.0243]; stop if LB > 0.025: continue
+2026-12-14T09:15:39-05:00 VLR: M to generation 44: start (schedule: G: 12 generation(s); H: 12 generation(s); Q: 12 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:39-05:00 VLR: M to generation 44: rc=0; 2026-12-14T09:15:39-05:00 MAX_GEN 44 reached
+2026-12-14T09:15:41-05:00 VLR: M validity through generation 44: G44: ok (updates 261, window [43, 44] rows 133287, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:41-05:00 VLR: M false resign pooled over 13 generations: 65/3432 played-out games wrong = 0.0189, Wilson 95 % [0.0149, 0.0241]; stop if LB > 0.025: continue
+2026-12-14T09:15:41-05:00 VLR: H to generation 44: start (schedule: G: 13 generation(s); H: 12 generation(s); Q: 12 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:42-05:00 VLR: H to generation 44: rc=0; 2026-12-14T09:15:42-05:00 MAX_GEN 44 reached
+2026-12-14T09:15:44-05:00 VLR: H validity through generation 44: H44: ok (updates 261, window [43, 44] rows 133594, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:44-05:00 VLR: H false resign pooled over 13 generations: 65/3432 played-out games wrong = 0.0189, Wilson 95 % [0.0149, 0.0241]; stop if LB > 0.025: continue
+2026-12-14T09:15:44-05:00 VLR: Q to generation 44: start (schedule: G: 13 generation(s); H: 13 generation(s); Q: 12 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:44-05:00 VLR: Q to generation 44: rc=0; 2026-12-14T09:15:44-05:00 MAX_GEN 44 reached
+2026-12-14T09:15:46-05:00 VLR: Q validity through generation 44: Q44: ok (updates 262, window [43, 44] rows 133684, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:46-05:00 VLR: Q false resign pooled over 13 generations: 65/3432 played-out games wrong = 0.0189, Wilson 95 % [0.0149, 0.0241]; stop if LB > 0.025: continue
+2026-12-14T09:15:47-05:00 VLR: M to generation 45: start (schedule: G: 13 generation(s); H: 13 generation(s); Q: 13 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:47-05:00 VLR: M to generation 45: rc=0; 2026-12-14T09:15:47-05:00 MAX_GEN 45 reached
+2026-12-14T09:15:49-05:00 VLR: M validity through generation 45: G45: ok (updates 261, window [44, 45] rows 133293, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:50-05:00 VLR: M false resign pooled over 14 generations: 70/3696 played-out games wrong = 0.0189, Wilson 95 % [0.0150, 0.0239]; stop if LB > 0.025: continue
+2026-12-14T09:15:50-05:00 VLR: H to generation 45: start (schedule: G: 14 generation(s); H: 13 generation(s); Q: 13 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:50-05:00 VLR: H to generation 45: rc=0; 2026-12-14T09:15:50-05:00 MAX_GEN 45 reached
+2026-12-14T09:15:52-05:00 VLR: H validity through generation 45: H45: ok (updates 262, window [44, 45] rows 133691, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:52-05:00 VLR: H false resign pooled over 14 generations: 70/3696 played-out games wrong = 0.0189, Wilson 95 % [0.0150, 0.0239]; stop if LB > 0.025: continue
+2026-12-14T09:15:52-05:00 VLR: Q to generation 45: start (schedule: G: 14 generation(s); H: 14 generation(s); Q: 13 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:52-05:00 VLR: Q to generation 45: rc=0; 2026-12-14T09:15:52-05:00 MAX_GEN 45 reached
+2026-12-14T09:15:55-05:00 VLR: Q validity through generation 45: Q45: ok (updates 261, window [44, 45] rows 133595, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:55-05:00 VLR: Q false resign pooled over 14 generations: 70/3696 played-out games wrong = 0.0189, Wilson 95 % [0.0150, 0.0239]; stop if LB > 0.025: continue
+2026-12-14T09:15:55-05:00 VLR: M to generation 46: start (schedule: G: 14 generation(s); H: 14 generation(s); Q: 14 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:55-05:00 VLR: M to generation 46: rc=0; 2026-12-14T09:15:55-05:00 MAX_GEN 46 reached
+2026-12-14T09:15:58-05:00 VLR: M validity through generation 46: G46: ok (updates 261, window [45, 46] rows 133232, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:15:58-05:00 VLR: M false resign pooled over 15 generations: 75/3960 played-out games wrong = 0.0189, Wilson 95 % [0.0151, 0.0237]; stop if LB > 0.025: continue
+2026-12-14T09:15:58-05:00 VLR: H to generation 46: start (schedule: G: 15 generation(s); H: 14 generation(s); Q: 14 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:15:58-05:00 VLR: H to generation 46: rc=0; 2026-12-14T09:15:58-05:00 MAX_GEN 46 reached
+2026-12-14T09:16:01-05:00 VLR: H validity through generation 46: H46: ok (updates 261, window [45, 46] rows 133142, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:01-05:00 VLR: H false resign pooled over 15 generations: 75/3960 played-out games wrong = 0.0189, Wilson 95 % [0.0151, 0.0237]; stop if LB > 0.025: continue
+2026-12-14T09:16:01-05:00 VLR: Q to generation 46: start (schedule: G: 15 generation(s); H: 15 generation(s); Q: 14 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:01-05:00 VLR: Q to generation 46: rc=0; 2026-12-14T09:16:01-05:00 MAX_GEN 46 reached
+2026-12-14T09:16:04-05:00 VLR: Q validity through generation 46: Q46: ok (updates 261, window [45, 46] rows 133301, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:04-05:00 VLR: Q false resign pooled over 15 generations: 75/3960 played-out games wrong = 0.0189, Wilson 95 % [0.0151, 0.0237]; stop if LB > 0.025: continue
+2026-12-14T09:16:04-05:00 VLR: M to generation 47: start (schedule: G: 15 generation(s); H: 15 generation(s); Q: 15 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:04-05:00 VLR: M to generation 47: rc=0; 2026-12-14T09:16:04-05:00 MAX_GEN 47 reached
+2026-12-14T09:16:06-05:00 VLR: M validity through generation 47: G47: ok (updates 261, window [46, 47] rows 133352, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:07-05:00 VLR: M false resign pooled over 16 generations: 80/4224 played-out games wrong = 0.0189, Wilson 95 % [0.0152, 0.0235]; stop if LB > 0.025: continue
+2026-12-14T09:16:07-05:00 VLR: H to generation 47: start (schedule: G: 16 generation(s); H: 15 generation(s); Q: 15 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:07-05:00 VLR: H to generation 47: rc=0; 2026-12-14T09:16:07-05:00 MAX_GEN 47 reached
+2026-12-14T09:16:09-05:00 VLR: H validity through generation 47: H47: ok (updates 261, window [46, 47] rows 133309, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:10-05:00 VLR: H false resign pooled over 16 generations: 80/4224 played-out games wrong = 0.0189, Wilson 95 % [0.0152, 0.0235]; stop if LB > 0.025: continue
+2026-12-14T09:16:10-05:00 VLR: Q to generation 47: start (schedule: G: 16 generation(s); H: 16 generation(s); Q: 15 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:10-05:00 VLR: Q to generation 47: rc=0; 2026-12-14T09:16:10-05:00 MAX_GEN 47 reached
+2026-12-14T09:16:13-05:00 VLR: Q validity through generation 47: Q47: ok (updates 261, window [46, 47] rows 133160, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:13-05:00 VLR: Q false resign pooled over 16 generations: 80/4224 played-out games wrong = 0.0189, Wilson 95 % [0.0152, 0.0235]; stop if LB > 0.025: continue
+2026-12-14T09:16:13-05:00 VLR: M to generation 48: start (schedule: G: 16 generation(s); H: 16 generation(s); Q: 16 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:13-05:00 VLR: M to generation 48: rc=0; 2026-12-14T09:16:13-05:00 MAX_GEN 48 reached
+2026-12-14T09:16:16-05:00 VLR: M validity through generation 48: G48: ok (updates 262, window [47, 48] rows 133650, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:16-05:00 VLR: M false resign pooled over 17 generations: 85/4488 played-out games wrong = 0.0189, Wilson 95 % [0.0153, 0.0234]; stop if LB > 0.025: continue
+2026-12-14T09:16:16-05:00 VLR: H to generation 48: start (schedule: G: 17 generation(s); H: 16 generation(s); Q: 16 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:16-05:00 VLR: H to generation 48: rc=0; 2026-12-14T09:16:16-05:00 MAX_GEN 48 reached
+2026-12-14T09:16:19-05:00 VLR: H validity through generation 48: H48: ok (updates 261, window [47, 48] rows 133545, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:19-05:00 VLR: H false resign pooled over 17 generations: 85/4488 played-out games wrong = 0.0189, Wilson 95 % [0.0153, 0.0234]; stop if LB > 0.025: continue
+2026-12-14T09:16:19-05:00 VLR: Q to generation 48: start (schedule: G: 17 generation(s); H: 17 generation(s); Q: 16 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:19-05:00 VLR: Q to generation 48: rc=0; 2026-12-14T09:16:19-05:00 MAX_GEN 48 reached
+2026-12-14T09:16:22-05:00 VLR: Q validity through generation 48: Q48: ok (updates 261, window [47, 48] rows 133348, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:22-05:00 VLR: Q false resign pooled over 17 generations: 85/4488 played-out games wrong = 0.0189, Wilson 95 % [0.0153, 0.0234]; stop if LB > 0.025: continue
+2026-12-14T09:16:22-05:00 VLR: M to generation 49: start (schedule: G: 17 generation(s); H: 17 generation(s); Q: 17 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:22-05:00 VLR: M to generation 49: rc=0; 2026-12-14T09:16:22-05:00 MAX_GEN 49 reached
+2026-12-14T09:16:25-05:00 VLR: M validity through generation 49: G49: ok (updates 261, window [48, 49] rows 133505, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:25-05:00 VLR: M false resign pooled over 18 generations: 90/4752 played-out games wrong = 0.0189, Wilson 95 % [0.0154, 0.0232]; stop if LB > 0.025: continue
+2026-12-14T09:16:26-05:00 VLR: H to generation 49: start (schedule: G: 18 generation(s); H: 17 generation(s); Q: 17 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:26-05:00 VLR: H to generation 49: rc=0; 2026-12-14T09:16:26-05:00 MAX_GEN 49 reached
+2026-12-14T09:16:29-05:00 VLR: H validity through generation 49: H49: ok (updates 260, window [48, 49] rows 132976, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:29-05:00 VLR: H false resign pooled over 18 generations: 90/4752 played-out games wrong = 0.0189, Wilson 95 % [0.0154, 0.0232]; stop if LB > 0.025: continue
+2026-12-14T09:16:29-05:00 VLR: Q to generation 49: start (schedule: G: 18 generation(s); H: 18 generation(s); Q: 17 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:30-05:00 VLR: Q to generation 49: rc=0; 2026-12-14T09:16:29-05:00 MAX_GEN 49 reached
+2026-12-14T09:16:32-05:00 VLR: Q validity through generation 49: Q49: ok (updates 261, window [48, 49] rows 133236, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:33-05:00 VLR: Q false resign pooled over 18 generations: 90/4752 played-out games wrong = 0.0189, Wilson 95 % [0.0154, 0.0232]; stop if LB > 0.025: continue
+2026-12-14T09:16:33-05:00 VLR: M to generation 50: start (schedule: G: 18 generation(s); H: 18 generation(s); Q: 18 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:33-05:00 VLR: M to generation 50: rc=0; 2026-12-14T09:16:33-05:00 MAX_GEN 50 reached
+2026-12-14T09:16:36-05:00 VLR: M validity through generation 50: G50: ok (updates 261, window [49, 50] rows 133341, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:36-05:00 VLR: M false resign pooled over 19 generations: 95/5016 played-out games wrong = 0.0189, Wilson 95 % [0.0155, 0.0231]; stop if LB > 0.025: continue
+2026-12-14T09:16:36-05:00 VLR: H to generation 50: start (schedule: G: 19 generation(s); H: 18 generation(s); Q: 18 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:36-05:00 VLR: H to generation 50: rc=0; 2026-12-14T09:16:36-05:00 MAX_GEN 50 reached
+2026-12-14T09:16:39-05:00 VLR: H validity through generation 50: H50: ok (updates 261, window [49, 50] rows 133151, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:39-05:00 VLR: H false resign pooled over 19 generations: 95/5016 played-out games wrong = 0.0189, Wilson 95 % [0.0155, 0.0231]; stop if LB > 0.025: continue
+2026-12-14T09:16:39-05:00 VLR: Q to generation 50: start (schedule: G: 19 generation(s); H: 19 generation(s); Q: 18 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:39-05:00 VLR: Q to generation 50: rc=0; 2026-12-14T09:16:39-05:00 MAX_GEN 50 reached
+2026-12-14T09:16:43-05:00 VLR: Q validity through generation 50: Q50: ok (updates 260, window [49, 50] rows 132996, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:43-05:00 VLR: Q false resign pooled over 19 generations: 95/5016 played-out games wrong = 0.0189, Wilson 95 % [0.0155, 0.0231]; stop if LB > 0.025: continue
+2026-12-14T09:16:43-05:00 VLR: M to generation 51: start (schedule: G: 19 generation(s); H: 19 generation(s); Q: 19 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:43-05:00 VLR: M to generation 51: rc=0; 2026-12-14T09:16:43-05:00 MAX_GEN 51 reached
+2026-12-14T09:16:47-05:00 VLR: M validity through generation 51: G51: ok (updates 261, window [50, 51] rows 133180, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:47-05:00 VLR: M false resign pooled over 20 generations: 100/5280 played-out games wrong = 0.0189, Wilson 95 % [0.0156, 0.0230]; stop if LB > 0.025: continue
+2026-12-14T09:16:47-05:00 VLR: H to generation 51: start (schedule: G: 20 generation(s); H: 19 generation(s); Q: 19 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:47-05:00 VLR: H to generation 51: rc=0; 2026-12-14T09:16:47-05:00 MAX_GEN 51 reached
+2026-12-14T09:16:50-05:00 VLR: H validity through generation 51: H51: ok (updates 261, window [50, 51] rows 133599, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:50-05:00 VLR: H false resign pooled over 20 generations: 100/5280 played-out games wrong = 0.0189, Wilson 95 % [0.0156, 0.0230]; stop if LB > 0.025: continue
+2026-12-14T09:16:50-05:00 VLR: Q to generation 51: start (schedule: G: 20 generation(s); H: 20 generation(s); Q: 19 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:50-05:00 VLR: Q to generation 51: rc=0; 2026-12-14T09:16:50-05:00 MAX_GEN 51 reached
+2026-12-14T09:16:54-05:00 VLR: Q validity through generation 51: Q51: ok (updates 260, window [50, 51] rows 132968, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:54-05:00 VLR: Q false resign pooled over 20 generations: 100/5280 played-out games wrong = 0.0189, Wilson 95 % [0.0156, 0.0230]; stop if LB > 0.025: continue
+2026-12-14T09:16:54-05:00 VLR: M to generation 52: start (schedule: G: 20 generation(s); H: 20 generation(s); Q: 20 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:54-05:00 VLR: M to generation 52: rc=0; 2026-12-14T09:16:54-05:00 MAX_GEN 52 reached
+2026-12-14T09:16:58-05:00 VLR: M validity through generation 52: G52: ok (updates 261, window [51, 52] rows 133259, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:16:58-05:00 VLR: M false resign pooled over 21 generations: 105/5544 played-out games wrong = 0.0189, Wilson 95 % [0.0157, 0.0229]; stop if LB > 0.025: continue
+2026-12-14T09:16:58-05:00 VLR: H to generation 52: start (schedule: G: 21 generation(s); H: 20 generation(s); Q: 20 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:16:58-05:00 VLR: H to generation 52: rc=0; 2026-12-14T09:16:58-05:00 MAX_GEN 52 reached
+2026-12-14T09:17:02-05:00 VLR: H validity through generation 52: H52: ok (updates 261, window [51, 52] rows 133311, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:02-05:00 VLR: H false resign pooled over 21 generations: 105/5544 played-out games wrong = 0.0189, Wilson 95 % [0.0157, 0.0229]; stop if LB > 0.025: continue
+2026-12-14T09:17:02-05:00 VLR: Q to generation 52: start (schedule: G: 21 generation(s); H: 21 generation(s); Q: 20 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:02-05:00 VLR: Q to generation 52: rc=0; 2026-12-14T09:17:02-05:00 MAX_GEN 52 reached
+2026-12-14T09:17:06-05:00 VLR: Q validity through generation 52: Q52: ok (updates 261, window [51, 52] rows 133274, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:06-05:00 VLR: Q false resign pooled over 21 generations: 105/5544 played-out games wrong = 0.0189, Wilson 95 % [0.0157, 0.0229]; stop if LB > 0.025: continue
+2026-12-14T09:17:07-05:00 VLR: M to generation 53: start (schedule: G: 21 generation(s); H: 21 generation(s); Q: 21 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:07-05:00 VLR: M to generation 53: rc=0; 2026-12-14T09:17:07-05:00 MAX_GEN 53 reached
+2026-12-14T09:17:11-05:00 VLR: M validity through generation 53: G53: ok (updates 261, window [52, 53] rows 133554, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:11-05:00 VLR: M false resign pooled over 22 generations: 110/5808 played-out games wrong = 0.0189, Wilson 95 % [0.0157, 0.0228]; stop if LB > 0.025: continue
+2026-12-14T09:17:11-05:00 VLR: H to generation 53: start (schedule: G: 22 generation(s); H: 21 generation(s); Q: 21 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:11-05:00 VLR: H to generation 53: rc=0; 2026-12-14T09:17:11-05:00 MAX_GEN 53 reached
+2026-12-14T09:17:15-05:00 VLR: H validity through generation 53: H53: ok (updates 261, window [52, 53] rows 133209, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:15-05:00 VLR: H false resign pooled over 22 generations: 110/5808 played-out games wrong = 0.0189, Wilson 95 % [0.0157, 0.0228]; stop if LB > 0.025: continue
+2026-12-14T09:17:15-05:00 VLR: Q to generation 53: start (schedule: G: 22 generation(s); H: 22 generation(s); Q: 21 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:15-05:00 VLR: Q to generation 53: rc=0; 2026-12-14T09:17:15-05:00 MAX_GEN 53 reached
+2026-12-14T09:17:19-05:00 VLR: Q validity through generation 53: Q53: ok (updates 261, window [52, 53] rows 133401, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:19-05:00 VLR: Q false resign pooled over 22 generations: 110/5808 played-out games wrong = 0.0189, Wilson 95 % [0.0157, 0.0228]; stop if LB > 0.025: continue
+2026-12-14T09:17:19-05:00 VLR: M to generation 54: start (schedule: G: 22 generation(s); H: 22 generation(s); Q: 22 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:19-05:00 VLR: M to generation 54: rc=0; 2026-12-14T09:17:19-05:00 MAX_GEN 54 reached
+2026-12-14T09:17:23-05:00 VLR: M validity through generation 54: G54: ok (updates 262, window [53, 54] rows 133761, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:24-05:00 VLR: M false resign pooled over 23 generations: 115/6072 played-out games wrong = 0.0189, Wilson 95 % [0.0158, 0.0227]; stop if LB > 0.025: continue
+2026-12-14T09:17:24-05:00 VLR: H to generation 54: start (schedule: G: 23 generation(s); H: 22 generation(s); Q: 22 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:24-05:00 VLR: H to generation 54: rc=0; 2026-12-14T09:17:24-05:00 MAX_GEN 54 reached
+2026-12-14T09:17:28-05:00 VLR: H validity through generation 54: H54: ok (updates 261, window [53, 54] rows 133607, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:28-05:00 VLR: H false resign pooled over 23 generations: 115/6072 played-out games wrong = 0.0189, Wilson 95 % [0.0158, 0.0227]; stop if LB > 0.025: continue
+2026-12-14T09:17:28-05:00 VLR: Q to generation 54: start (schedule: G: 23 generation(s); H: 23 generation(s); Q: 22 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:28-05:00 VLR: Q to generation 54: rc=0; 2026-12-14T09:17:28-05:00 MAX_GEN 54 reached
+2026-12-14T09:17:32-05:00 VLR: Q validity through generation 54: Q54: ok (updates 260, window [53, 54] rows 133025, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:32-05:00 VLR: Q false resign pooled over 23 generations: 115/6072 played-out games wrong = 0.0189, Wilson 95 % [0.0158, 0.0227]; stop if LB > 0.025: continue
+2026-12-14T09:17:32-05:00 VLR: M to generation 55: start (schedule: G: 23 generation(s); H: 23 generation(s); Q: 23 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:32-05:00 VLR: M to generation 55: rc=0; 2026-12-14T09:17:32-05:00 MAX_GEN 55 reached
+2026-12-14T09:17:36-05:00 VLR: M validity through generation 55: G55: ok (updates 262, window [54, 55] rows 133765, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:36-05:00 VLR: M false resign pooled over 24 generations: 120/6336 played-out games wrong = 0.0189, Wilson 95 % [0.0159, 0.0226]; stop if LB > 0.025: continue
+2026-12-14T09:17:37-05:00 VLR: H to generation 55: start (schedule: G: 24 generation(s); H: 23 generation(s); Q: 23 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:37-05:00 VLR: H to generation 55: rc=0; 2026-12-14T09:17:37-05:00 MAX_GEN 55 reached
+2026-12-14T09:17:41-05:00 VLR: H validity through generation 55: H55: ok (updates 262, window [54, 55] rows 133708, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:41-05:00 VLR: H false resign pooled over 24 generations: 120/6336 played-out games wrong = 0.0189, Wilson 95 % [0.0159, 0.0226]; stop if LB > 0.025: continue
+2026-12-14T09:17:41-05:00 VLR: Q to generation 55: start (schedule: G: 24 generation(s); H: 24 generation(s); Q: 23 generation(s); disk 200 GiB free, memory 80 GiB available)
+2026-12-14T09:17:41-05:00 VLR: Q to generation 55: rc=0; 2026-12-14T09:17:41-05:00 MAX_GEN 55 reached
+2026-12-14T09:17:45-05:00 VLR: Q validity through generation 55: Q55: ok (updates 260, window [54, 55] rows 132940, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:17:45-05:00 VLR: Q false resign pooled over 24 generations: 120/6336 played-out games wrong = 0.0189, Wilson 95 % [0.0159, 0.0226]; stop if LB > 0.025: continue
+2026-12-14T09:17:45-05:00 VLR: schedule: every line finished (G: 24 generation(s); H: 24 generation(s); Q: 24 generation(s))
+2026-12-14T09:17:56-05:00 VLR: schedule end: G validity through generation 55: ok
+2026-12-14T09:17:56-05:00 VLR: schedule end: H validity through generation 55: ok
+2026-12-14T09:17:56-05:00 VLR: schedule end: Q validity through generation 55: ok
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_G55_s100_c18 start (pilot: G55 @ 100 sims vs SF e2050, pairs [1800, 1900))
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_G55_s100_c18 done
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_H55_s100_c18 start (pilot: H55 @ 100 sims vs SF e2050, pairs [1800, 1900))
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_H55_s100_c18 done
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_Q55_s100_c18 start (pilot: Q55 @ 100 sims vs SF e2050, pairs [1800, 1900))
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_Q55_s100_c18 done
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_G55_s100_c19 start (pilot: G55 @ 100 sims vs SF e2050, pairs [1900, 2000))
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_G55_s100_c19 done
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_H55_s100_c19 start (pilot: H55 @ 100 sims vs SF e2050, pairs [1900, 2000))
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_H55_s100_c19 done
+2026-12-14T09:17:57-05:00 VLR: cell pilot_e2050_Q55_s100_c19 start (pilot: Q55 @ 100 sims vs SF e2050, pairs [1900, 2000))
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2050_Q55_s100_c19 done
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_G55_s256_c18 start (pilot: G55 @ 256 sims vs SF e2500, pairs [1800, 1900))
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_G55_s256_c18 done
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_H55_s256_c18 start (pilot: H55 @ 256 sims vs SF e2500, pairs [1800, 1900))
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_H55_s256_c18 done
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_Q55_s256_c18 start (pilot: Q55 @ 256 sims vs SF e2500, pairs [1800, 1900))
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_Q55_s256_c18 done
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_G55_s256_c19 start (pilot: G55 @ 256 sims vs SF e2500, pairs [1900, 2000))
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_G55_s256_c19 done
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_H55_s256_c19 start (pilot: H55 @ 256 sims vs SF e2500, pairs [1900, 2000))
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_H55_s256_c19 done
+2026-12-14T09:17:58-05:00 VLR: cell pilot_e2500_Q55_s256_c19 start (pilot: Q55 @ 256 sims vs SF e2500, pairs [1900, 2000))
+2026-12-14T09:17:59-05:00 VLR: cell pilot_e2500_Q55_s256_c19 done
+2026-12-14T09:17:59-05:00 VLR: cell pilot_e2200_G55_s100_c18 start (pilot: G55 @ 100 sims vs SF e2200, pairs [1800, 1900))
+2026-12-14T09:17:59-05:00 VLR: cell pilot_e2200_G55_s100_c18 done
+2026-12-14T09:17:59-05:00 VLR: cell pilot_e2200_H55_s100_c18 start (pilot: H55 @ 100 sims vs SF e2200, pairs [1800, 1900))
+2026-12-14T09:17:59-05:00 VLR: cell pilot_e2200_H55_s100_c18 done
+2026-12-14T09:17:59-05:00 VLR: cell pilot_e2200_Q55_s100_c18 start (pilot: Q55 @ 100 sims vs SF e2200, pairs [1800, 1900))
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2200_Q55_s100_c18 done
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2200_G55_s100_c19 start (pilot: G55 @ 100 sims vs SF e2200, pairs [1900, 2000))
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2200_G55_s100_c19 done
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2200_H55_s100_c19 start (pilot: H55 @ 100 sims vs SF e2200, pairs [1900, 2000))
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2200_H55_s100_c19 done
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2200_Q55_s100_c19 start (pilot: Q55 @ 100 sims vs SF e2200, pairs [1900, 2000))
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2200_Q55_s100_c19 done
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2650_G55_s256_c18 start (pilot: G55 @ 256 sims vs SF e2650, pairs [1800, 1900))
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2650_G55_s256_c18 done
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2650_H55_s256_c18 start (pilot: H55 @ 256 sims vs SF e2650, pairs [1800, 1900))
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2650_H55_s256_c18 done
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2650_Q55_s256_c18 start (pilot: Q55 @ 256 sims vs SF e2650, pairs [1800, 1900))
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2650_Q55_s256_c18 done
+2026-12-14T09:18:00-05:00 VLR: cell pilot_e2650_G55_s256_c19 start (pilot: G55 @ 256 sims vs SF e2650, pairs [1900, 2000))
+2026-12-14T09:18:01-05:00 VLR: cell pilot_e2650_G55_s256_c19 done
+2026-12-14T09:18:01-05:00 VLR: cell pilot_e2650_H55_s256_c19 start (pilot: H55 @ 256 sims vs SF e2650, pairs [1900, 2000))
+2026-12-14T09:18:01-05:00 VLR: cell pilot_e2650_H55_s256_c19 done
+2026-12-14T09:18:01-05:00 VLR: cell pilot_e2650_Q55_s256_c19 start (pilot: Q55 @ 256 sims vs SF e2650, pairs [1900, 2000))
+2026-12-14T09:18:01-05:00 VLR: cell pilot_e2650_Q55_s256_c19 done
+2026-12-14T09:18:05-05:00 VLR: before the rung choice: 24 sealed cells re-checked and valid (this run's and the reused ones; none replayed)
+2026-12-14T09:18:05-05:00 VLR: rung: 100 sims: pilot means e2050 0.563, e2200 0.313 -> e2050; 256 sims: pilot means e2500 0.624, e2650 0.383 -> e2650 (sealed in rungs.json)
+2026-12-14T09:18:14-05:00 VLR: cell e2050_G52_s100_c0 start (late M: G52 @ 100 sims vs SF e2050, pairs [0, 100))
+2026-12-14T09:18:14-05:00 VLR: cell e2050_G52_s100_c0 done
+2026-12-14T09:18:14-05:00 VLR: cell e2050_H52_s100_c0 start (late H: H52 @ 100 sims vs SF e2050, pairs [0, 100))
+2026-12-14T09:18:14-05:00 VLR: cell e2050_H52_s100_c0 done
+2026-12-14T09:18:14-05:00 VLR: cell e2050_Q52_s100_c0 start (late Q: Q52 @ 100 sims vs SF e2050, pairs [0, 100))
+2026-12-14T09:18:14-05:00 VLR: cell e2050_Q52_s100_c0 done
+2026-12-14T09:18:14-05:00 VLR: cell e2050_G31_s100_c0 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [0, 100))
+2026-12-14T09:18:14-05:00 VLR: cell e2050_G31_s100_c0 done
+2026-12-14T09:18:15-05:00 VLR: cell e2050_G40_s100_c0 start (early M: G40 @ 100 sims vs SF e2050, pairs [0, 100))
+2026-12-14T09:18:15-05:00 VLR: cell e2050_G40_s100_c0 done
+2026-12-14T09:18:15-05:00 VLR: cell e2050_H40_s100_c0 start (early H: H40 @ 100 sims vs SF e2050, pairs [0, 100))
+2026-12-14T09:18:15-05:00 VLR: cell e2050_H40_s100_c0 done
+2026-12-14T09:18:15-05:00 VLR: cell e2050_Q40_s100_c0 start (early Q: Q40 @ 100 sims vs SF e2050, pairs [0, 100))
+2026-12-14T09:18:15-05:00 VLR: cell e2050_Q40_s100_c0 done
+2026-12-14T09:18:15-05:00 VLR: cell e2650_G52_s256_c0 start (late M: G52 @ 256 sims vs SF e2650, pairs [0, 100))
+2026-12-14T09:18:15-05:00 VLR: cell e2650_G52_s256_c0 done
+2026-12-14T09:18:15-05:00 VLR: cell e2650_H52_s256_c0 start (late H: H52 @ 256 sims vs SF e2650, pairs [0, 100))
+2026-12-14T09:18:15-05:00 VLR: cell e2650_H52_s256_c0 done
+2026-12-14T09:18:15-05:00 VLR: cell e2650_Q52_s256_c0 start (late Q: Q52 @ 256 sims vs SF e2650, pairs [0, 100))
+2026-12-14T09:18:15-05:00 VLR: cell e2650_Q52_s256_c0 done
+2026-12-14T09:18:15-05:00 VLR: cell e2650_G31_s256_c0 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [0, 100))
+2026-12-14T09:18:15-05:00 VLR: cell e2650_G31_s256_c0 done
+2026-12-14T09:18:15-05:00 VLR: cell e2650_G40_s256_c0 start (early M: G40 @ 256 sims vs SF e2650, pairs [0, 100))
+2026-12-14T09:18:15-05:00 VLR: cell e2650_G40_s256_c0 done
+2026-12-14T09:18:16-05:00 VLR: cell e2650_H40_s256_c0 start (early H: H40 @ 256 sims vs SF e2650, pairs [0, 100))
+2026-12-14T09:18:16-05:00 VLR: cell e2650_H40_s256_c0 done
+2026-12-14T09:18:16-05:00 VLR: cell e2650_Q40_s256_c0 start (early Q: Q40 @ 256 sims vs SF e2650, pairs [0, 100))
+2026-12-14T09:18:16-05:00 VLR: cell e2650_Q40_s256_c0 done
+2026-12-14T09:18:16-05:00 VLR: cell e2050_G52_s100_c1 start (late M: G52 @ 100 sims vs SF e2050, pairs [100, 200))
+2026-12-14T09:18:16-05:00 VLR: cell e2050_G52_s100_c1 done
+2026-12-14T09:18:16-05:00 VLR: cell e2050_H52_s100_c1 start (late H: H52 @ 100 sims vs SF e2050, pairs [100, 200))
+2026-12-14T09:18:16-05:00 VLR: cell e2050_H52_s100_c1 done
+2026-12-14T09:18:16-05:00 VLR: cell e2050_Q52_s100_c1 start (late Q: Q52 @ 100 sims vs SF e2050, pairs [100, 200))
+2026-12-14T09:18:16-05:00 VLR: cell e2050_Q52_s100_c1 done
+2026-12-14T09:18:16-05:00 VLR: cell e2050_G31_s100_c1 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [100, 200))
+2026-12-14T09:18:16-05:00 VLR: cell e2050_G31_s100_c1 done
+2026-12-14T09:18:16-05:00 VLR: cell e2050_G40_s100_c1 start (early M: G40 @ 100 sims vs SF e2050, pairs [100, 200))
+2026-12-14T09:18:16-05:00 VLR: cell e2050_G40_s100_c1 done
+2026-12-14T09:18:16-05:00 VLR: cell e2050_H40_s100_c1 start (early H: H40 @ 100 sims vs SF e2050, pairs [100, 200))
+2026-12-14T09:18:16-05:00 VLR: cell e2050_H40_s100_c1 done
+2026-12-14T09:18:16-05:00 VLR: cell e2050_Q40_s100_c1 start (early Q: Q40 @ 100 sims vs SF e2050, pairs [100, 200))
+2026-12-14T09:18:17-05:00 VLR: cell e2050_Q40_s100_c1 done
+2026-12-14T09:18:17-05:00 VLR: cell e2650_G52_s256_c1 start (late M: G52 @ 256 sims vs SF e2650, pairs [100, 200))
+2026-12-14T09:18:17-05:00 VLR: cell e2650_G52_s256_c1 done
+2026-12-14T09:18:17-05:00 VLR: cell e2650_H52_s256_c1 start (late H: H52 @ 256 sims vs SF e2650, pairs [100, 200))
+2026-12-14T09:18:17-05:00 VLR: cell e2650_H52_s256_c1 done
+2026-12-14T09:18:17-05:00 VLR: cell e2650_Q52_s256_c1 start (late Q: Q52 @ 256 sims vs SF e2650, pairs [100, 200))
+2026-12-14T09:18:17-05:00 VLR: cell e2650_Q52_s256_c1 done
+2026-12-14T09:18:17-05:00 VLR: cell e2650_G31_s256_c1 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [100, 200))
+2026-12-14T09:18:17-05:00 VLR: cell e2650_G31_s256_c1 done
+2026-12-14T09:18:17-05:00 VLR: cell e2650_G40_s256_c1 start (early M: G40 @ 256 sims vs SF e2650, pairs [100, 200))
+2026-12-14T09:18:17-05:00 VLR: cell e2650_G40_s256_c1 done
+2026-12-14T09:18:17-05:00 VLR: cell e2650_H40_s256_c1 start (early H: H40 @ 256 sims vs SF e2650, pairs [100, 200))
+2026-12-14T09:18:17-05:00 VLR: cell e2650_H40_s256_c1 done
+2026-12-14T09:18:17-05:00 VLR: cell e2650_Q40_s256_c1 start (early Q: Q40 @ 256 sims vs SF e2650, pairs [100, 200))
+2026-12-14T09:18:17-05:00 VLR: cell e2650_Q40_s256_c1 done
+2026-12-14T09:18:17-05:00 VLR: cell e2050_G52_s100_c8 start (late M: G52 @ 100 sims vs SF e2050, pairs [800, 900))
+2026-12-14T09:18:17-05:00 VLR: cell e2050_G52_s100_c8 done
+2026-12-14T09:18:17-05:00 VLR: cell e2050_H52_s100_c8 start (late H: H52 @ 100 sims vs SF e2050, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2050_H52_s100_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2050_Q52_s100_c8 start (late Q: Q52 @ 100 sims vs SF e2050, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2050_Q52_s100_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2050_G31_s100_c8 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2050_G31_s100_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2050_G40_s100_c8 start (early M: G40 @ 100 sims vs SF e2050, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2050_G40_s100_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2050_H40_s100_c8 start (early H: H40 @ 100 sims vs SF e2050, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2050_H40_s100_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2050_Q40_s100_c8 start (early Q: Q40 @ 100 sims vs SF e2050, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2050_Q40_s100_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2650_G52_s256_c8 start (late M: G52 @ 256 sims vs SF e2650, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2650_G52_s256_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2650_H52_s256_c8 start (late H: H52 @ 256 sims vs SF e2650, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2650_H52_s256_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2650_Q52_s256_c8 start (late Q: Q52 @ 256 sims vs SF e2650, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2650_Q52_s256_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2650_G31_s256_c8 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [800, 900))
+2026-12-14T09:18:18-05:00 VLR: cell e2650_G31_s256_c8 done
+2026-12-14T09:18:18-05:00 VLR: cell e2650_G40_s256_c8 start (early M: G40 @ 256 sims vs SF e2650, pairs [800, 900))
+2026-12-14T09:18:19-05:00 VLR: cell e2650_G40_s256_c8 done
+2026-12-14T09:18:19-05:00 VLR: cell e2650_H40_s256_c8 start (early H: H40 @ 256 sims vs SF e2650, pairs [800, 900))
+2026-12-14T09:18:19-05:00 VLR: cell e2650_H40_s256_c8 done
+2026-12-14T09:18:19-05:00 VLR: cell e2650_Q40_s256_c8 start (early Q: Q40 @ 256 sims vs SF e2650, pairs [800, 900))
+2026-12-14T09:18:19-05:00 VLR: cell e2650_Q40_s256_c8 done
+2026-12-14T09:18:19-05:00 VLR: cell e2050_G52_s100_c9 start (late M: G52 @ 100 sims vs SF e2050, pairs [900, 1000))
+2026-12-14T09:18:19-05:00 VLR: cell e2050_G52_s100_c9 done
+2026-12-14T09:18:19-05:00 VLR: cell e2050_H52_s100_c9 start (late H: H52 @ 100 sims vs SF e2050, pairs [900, 1000))
+2026-12-14T09:18:19-05:00 VLR: cell e2050_H52_s100_c9 done
+2026-12-14T09:18:19-05:00 VLR: cell e2050_Q52_s100_c9 start (late Q: Q52 @ 100 sims vs SF e2050, pairs [900, 1000))
+2026-12-14T09:18:19-05:00 VLR: cell e2050_Q52_s100_c9 done
+2026-12-14T09:18:19-05:00 VLR: cell e2050_G31_s100_c9 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [900, 1000))
+2026-12-14T09:18:19-05:00 VLR: cell e2050_G31_s100_c9 done
+2026-12-14T09:18:19-05:00 VLR: cell e2050_G40_s100_c9 start (early M: G40 @ 100 sims vs SF e2050, pairs [900, 1000))
+2026-12-14T09:18:19-05:00 VLR: cell e2050_G40_s100_c9 done
+2026-12-14T09:18:19-05:00 VLR: cell e2050_H40_s100_c9 start (early H: H40 @ 100 sims vs SF e2050, pairs [900, 1000))
+2026-12-14T09:18:19-05:00 VLR: cell e2050_H40_s100_c9 done
+2026-12-14T09:18:19-05:00 VLR: cell e2050_Q40_s100_c9 start (early Q: Q40 @ 100 sims vs SF e2050, pairs [900, 1000))
+2026-12-14T09:18:19-05:00 VLR: cell e2050_Q40_s100_c9 done
+2026-12-14T09:18:19-05:00 VLR: cell e2650_G52_s256_c9 start (late M: G52 @ 256 sims vs SF e2650, pairs [900, 1000))
+2026-12-14T09:18:20-05:00 VLR: cell e2650_G52_s256_c9 done
+2026-12-14T09:18:20-05:00 VLR: cell e2650_H52_s256_c9 start (late H: H52 @ 256 sims vs SF e2650, pairs [900, 1000))
+2026-12-14T09:18:20-05:00 VLR: cell e2650_H52_s256_c9 done
+2026-12-14T09:18:20-05:00 VLR: cell e2650_Q52_s256_c9 start (late Q: Q52 @ 256 sims vs SF e2650, pairs [900, 1000))
+2026-12-14T09:18:20-05:00 VLR: cell e2650_Q52_s256_c9 done
+2026-12-14T09:18:20-05:00 VLR: cell e2650_G31_s256_c9 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [900, 1000))
+2026-12-14T09:18:20-05:00 VLR: cell e2650_G31_s256_c9 done
+2026-12-14T09:18:20-05:00 VLR: cell e2650_G40_s256_c9 start (early M: G40 @ 256 sims vs SF e2650, pairs [900, 1000))
+2026-12-14T09:18:20-05:00 VLR: cell e2650_G40_s256_c9 done
+2026-12-14T09:18:20-05:00 VLR: cell e2650_H40_s256_c9 start (early H: H40 @ 256 sims vs SF e2650, pairs [900, 1000))
+2026-12-14T09:18:20-05:00 VLR: cell e2650_H40_s256_c9 done
+2026-12-14T09:18:20-05:00 VLR: cell e2650_Q40_s256_c9 start (early Q: Q40 @ 256 sims vs SF e2650, pairs [900, 1000))
+2026-12-14T09:18:20-05:00 VLR: cell e2650_Q40_s256_c9 done
+2026-12-14T09:18:20-05:00 VLR: cell e2050_G53_s100_c2 start (late M: G53 @ 100 sims vs SF e2050, pairs [200, 300))
+2026-12-14T09:18:20-05:00 VLR: cell e2050_G53_s100_c2 done
+2026-12-14T09:18:20-05:00 VLR: cell e2050_H53_s100_c2 start (late H: H53 @ 100 sims vs SF e2050, pairs [200, 300))
+2026-12-14T09:18:21-05:00 VLR: cell e2050_H53_s100_c2 done
+2026-12-14T09:18:21-05:00 VLR: cell e2050_Q53_s100_c2 start (late Q: Q53 @ 100 sims vs SF e2050, pairs [200, 300))
+2026-12-14T09:18:21-05:00 VLR: cell e2050_Q53_s100_c2 done
+2026-12-14T09:18:21-05:00 VLR: cell e2050_G31_s100_c2 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [200, 300))
+2026-12-14T09:18:21-05:00 VLR: cell e2050_G31_s100_c2 done
+2026-12-14T09:18:21-05:00 VLR: cell e2050_G41_s100_c2 start (early M: G41 @ 100 sims vs SF e2050, pairs [200, 300))
+2026-12-14T09:18:21-05:00 VLR: cell e2050_G41_s100_c2 done
+2026-12-14T09:18:21-05:00 VLR: cell e2050_H41_s100_c2 start (early H: H41 @ 100 sims vs SF e2050, pairs [200, 300))
+2026-12-14T09:18:21-05:00 VLR: cell e2050_H41_s100_c2 done
+2026-12-14T09:18:21-05:00 VLR: cell e2050_Q41_s100_c2 start (early Q: Q41 @ 100 sims vs SF e2050, pairs [200, 300))
+2026-12-14T09:18:21-05:00 VLR: cell e2050_Q41_s100_c2 done
+2026-12-14T09:18:21-05:00 VLR: cell e2650_G53_s256_c2 start (late M: G53 @ 256 sims vs SF e2650, pairs [200, 300))
+2026-12-14T09:18:21-05:00 VLR: cell e2650_G53_s256_c2 done
+2026-12-14T09:18:21-05:00 VLR: cell e2650_H53_s256_c2 start (late H: H53 @ 256 sims vs SF e2650, pairs [200, 300))
+2026-12-14T09:18:22-05:00 VLR: cell e2650_H53_s256_c2 done
+2026-12-14T09:18:22-05:00 VLR: cell e2650_Q53_s256_c2 start (late Q: Q53 @ 256 sims vs SF e2650, pairs [200, 300))
+2026-12-14T09:18:22-05:00 VLR: cell e2650_Q53_s256_c2 done
+2026-12-14T09:18:22-05:00 VLR: cell e2650_G31_s256_c2 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [200, 300))
+2026-12-14T09:18:22-05:00 VLR: cell e2650_G31_s256_c2 done
+2026-12-14T09:18:22-05:00 VLR: cell e2650_G41_s256_c2 start (early M: G41 @ 256 sims vs SF e2650, pairs [200, 300))
+2026-12-14T09:18:22-05:00 VLR: cell e2650_G41_s256_c2 done
+2026-12-14T09:18:22-05:00 VLR: cell e2650_H41_s256_c2 start (early H: H41 @ 256 sims vs SF e2650, pairs [200, 300))
+2026-12-14T09:18:22-05:00 VLR: cell e2650_H41_s256_c2 done
+2026-12-14T09:18:22-05:00 VLR: cell e2650_Q41_s256_c2 start (early Q: Q41 @ 256 sims vs SF e2650, pairs [200, 300))
+2026-12-14T09:18:22-05:00 VLR: cell e2650_Q41_s256_c2 done
+2026-12-14T09:18:22-05:00 VLR: cell e2050_G53_s100_c3 start (late M: G53 @ 100 sims vs SF e2050, pairs [300, 400))
+2026-12-14T09:18:22-05:00 VLR: cell e2050_G53_s100_c3 done
+2026-12-14T09:18:22-05:00 VLR: cell e2050_H53_s100_c3 start (late H: H53 @ 100 sims vs SF e2050, pairs [300, 400))
+2026-12-14T09:18:22-05:00 VLR: cell e2050_H53_s100_c3 done
+2026-12-14T09:18:22-05:00 VLR: cell e2050_Q53_s100_c3 start (late Q: Q53 @ 100 sims vs SF e2050, pairs [300, 400))
+2026-12-14T09:18:22-05:00 VLR: cell e2050_Q53_s100_c3 done
+2026-12-14T09:18:22-05:00 VLR: cell e2050_G31_s100_c3 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [300, 400))
+2026-12-14T09:18:22-05:00 VLR: cell e2050_G31_s100_c3 done
+2026-12-14T09:18:22-05:00 VLR: cell e2050_G41_s100_c3 start (early M: G41 @ 100 sims vs SF e2050, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2050_G41_s100_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2050_H41_s100_c3 start (early H: H41 @ 100 sims vs SF e2050, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2050_H41_s100_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2050_Q41_s100_c3 start (early Q: Q41 @ 100 sims vs SF e2050, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2050_Q41_s100_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2650_G53_s256_c3 start (late M: G53 @ 256 sims vs SF e2650, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2650_G53_s256_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2650_H53_s256_c3 start (late H: H53 @ 256 sims vs SF e2650, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2650_H53_s256_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2650_Q53_s256_c3 start (late Q: Q53 @ 256 sims vs SF e2650, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2650_Q53_s256_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2650_G31_s256_c3 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2650_G31_s256_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2650_G41_s256_c3 start (early M: G41 @ 256 sims vs SF e2650, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2650_G41_s256_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2650_H41_s256_c3 start (early H: H41 @ 256 sims vs SF e2650, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2650_H41_s256_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2650_Q41_s256_c3 start (early Q: Q41 @ 256 sims vs SF e2650, pairs [300, 400))
+2026-12-14T09:18:23-05:00 VLR: cell e2650_Q41_s256_c3 done
+2026-12-14T09:18:23-05:00 VLR: cell e2050_G53_s100_c10 start (late M: G53 @ 100 sims vs SF e2050, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2050_G53_s100_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2050_H53_s100_c10 start (late H: H53 @ 100 sims vs SF e2050, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2050_H53_s100_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2050_Q53_s100_c10 start (late Q: Q53 @ 100 sims vs SF e2050, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2050_Q53_s100_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2050_G31_s100_c10 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2050_G31_s100_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2050_G41_s100_c10 start (early M: G41 @ 100 sims vs SF e2050, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2050_G41_s100_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2050_H41_s100_c10 start (early H: H41 @ 100 sims vs SF e2050, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2050_H41_s100_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2050_Q41_s100_c10 start (early Q: Q41 @ 100 sims vs SF e2050, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2050_Q41_s100_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2650_G53_s256_c10 start (late M: G53 @ 256 sims vs SF e2650, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2650_G53_s256_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2650_H53_s256_c10 start (late H: H53 @ 256 sims vs SF e2650, pairs [1000, 1100))
+2026-12-14T09:18:24-05:00 VLR: cell e2650_H53_s256_c10 done
+2026-12-14T09:18:24-05:00 VLR: cell e2650_Q53_s256_c10 start (late Q: Q53 @ 256 sims vs SF e2650, pairs [1000, 1100))
+2026-12-14T09:18:25-05:00 VLR: cell e2650_Q53_s256_c10 done
+2026-12-14T09:18:25-05:00 VLR: cell e2650_G31_s256_c10 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [1000, 1100))
+2026-12-14T09:18:25-05:00 VLR: cell e2650_G31_s256_c10 done
+2026-12-14T09:18:25-05:00 VLR: cell e2650_G41_s256_c10 start (early M: G41 @ 256 sims vs SF e2650, pairs [1000, 1100))
+2026-12-14T09:18:25-05:00 VLR: cell e2650_G41_s256_c10 done
+2026-12-14T09:18:25-05:00 VLR: cell e2650_H41_s256_c10 start (early H: H41 @ 256 sims vs SF e2650, pairs [1000, 1100))
+2026-12-14T09:18:25-05:00 VLR: cell e2650_H41_s256_c10 done
+2026-12-14T09:18:25-05:00 VLR: cell e2650_Q41_s256_c10 start (early Q: Q41 @ 256 sims vs SF e2650, pairs [1000, 1100))
+2026-12-14T09:18:25-05:00 VLR: cell e2650_Q41_s256_c10 done
+2026-12-14T09:18:25-05:00 VLR: cell e2050_G53_s100_c11 start (late M: G53 @ 100 sims vs SF e2050, pairs [1100, 1200))
+2026-12-14T09:18:25-05:00 VLR: cell e2050_G53_s100_c11 done
+2026-12-14T09:18:25-05:00 VLR: cell e2050_H53_s100_c11 start (late H: H53 @ 100 sims vs SF e2050, pairs [1100, 1200))
+2026-12-14T09:18:25-05:00 VLR: cell e2050_H53_s100_c11 done
+2026-12-14T09:18:25-05:00 VLR: cell e2050_Q53_s100_c11 start (late Q: Q53 @ 100 sims vs SF e2050, pairs [1100, 1200))
+2026-12-14T09:18:25-05:00 VLR: cell e2050_Q53_s100_c11 done
+2026-12-14T09:18:25-05:00 VLR: cell e2050_G31_s100_c11 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [1100, 1200))
+2026-12-14T09:18:25-05:00 VLR: cell e2050_G31_s100_c11 done
+2026-12-14T09:18:25-05:00 VLR: cell e2050_G41_s100_c11 start (early M: G41 @ 100 sims vs SF e2050, pairs [1100, 1200))
+2026-12-14T09:18:25-05:00 VLR: cell e2050_G41_s100_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2050_H41_s100_c11 start (early H: H41 @ 100 sims vs SF e2050, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2050_H41_s100_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2050_Q41_s100_c11 start (early Q: Q41 @ 100 sims vs SF e2050, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2050_Q41_s100_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2650_G53_s256_c11 start (late M: G53 @ 256 sims vs SF e2650, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2650_G53_s256_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2650_H53_s256_c11 start (late H: H53 @ 256 sims vs SF e2650, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2650_H53_s256_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2650_Q53_s256_c11 start (late Q: Q53 @ 256 sims vs SF e2650, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2650_Q53_s256_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2650_G31_s256_c11 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2650_G31_s256_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2650_G41_s256_c11 start (early M: G41 @ 256 sims vs SF e2650, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2650_G41_s256_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2650_H41_s256_c11 start (early H: H41 @ 256 sims vs SF e2650, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2650_H41_s256_c11 done
+2026-12-14T09:18:26-05:00 VLR: cell e2650_Q41_s256_c11 start (early Q: Q41 @ 256 sims vs SF e2650, pairs [1100, 1200))
+2026-12-14T09:18:26-05:00 VLR: cell e2650_Q41_s256_c11 done
+2026-12-14T09:18:27-05:00 VLR: cell e2050_G54_s100_c4 start (late M: G54 @ 100 sims vs SF e2050, pairs [400, 500))
+2026-12-14T09:18:27-05:00 VLR: cell e2050_G54_s100_c4 done
+2026-12-14T09:18:27-05:00 VLR: cell e2050_H54_s100_c4 start (late H: H54 @ 100 sims vs SF e2050, pairs [400, 500))
+2026-12-14T09:18:27-05:00 VLR: cell e2050_H54_s100_c4 done
+2026-12-14T09:18:27-05:00 VLR: cell e2050_Q54_s100_c4 start (late Q: Q54 @ 100 sims vs SF e2050, pairs [400, 500))
+2026-12-14T09:18:27-05:00 VLR: cell e2050_Q54_s100_c4 done
+2026-12-14T09:18:27-05:00 VLR: cell e2050_G31_s100_c4 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [400, 500))
+2026-12-14T09:18:27-05:00 VLR: cell e2050_G31_s100_c4 done
+2026-12-14T09:18:27-05:00 VLR: cell e2050_G42_s100_c4 start (early M: G42 @ 100 sims vs SF e2050, pairs [400, 500))
+2026-12-14T09:18:27-05:00 VLR: cell e2050_G42_s100_c4 done
+2026-12-14T09:18:27-05:00 VLR: cell e2050_H42_s100_c4 start (early H: H42 @ 100 sims vs SF e2050, pairs [400, 500))
+2026-12-14T09:18:27-05:00 VLR: cell e2050_H42_s100_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2050_Q42_s100_c4 start (early Q: Q42 @ 100 sims vs SF e2050, pairs [400, 500))
+2026-12-14T09:18:28-05:00 VLR: cell e2050_Q42_s100_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2650_G54_s256_c4 start (late M: G54 @ 256 sims vs SF e2650, pairs [400, 500))
+2026-12-14T09:18:28-05:00 VLR: cell e2650_G54_s256_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2650_H54_s256_c4 start (late H: H54 @ 256 sims vs SF e2650, pairs [400, 500))
+2026-12-14T09:18:28-05:00 VLR: cell e2650_H54_s256_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2650_Q54_s256_c4 start (late Q: Q54 @ 256 sims vs SF e2650, pairs [400, 500))
+2026-12-14T09:18:28-05:00 VLR: cell e2650_Q54_s256_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2650_G31_s256_c4 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [400, 500))
+2026-12-14T09:18:28-05:00 VLR: cell e2650_G31_s256_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2650_G42_s256_c4 start (early M: G42 @ 256 sims vs SF e2650, pairs [400, 500))
+2026-12-14T09:18:28-05:00 VLR: cell e2650_G42_s256_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2650_H42_s256_c4 start (early H: H42 @ 256 sims vs SF e2650, pairs [400, 500))
+2026-12-14T09:18:28-05:00 VLR: cell e2650_H42_s256_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2650_Q42_s256_c4 start (early Q: Q42 @ 256 sims vs SF e2650, pairs [400, 500))
+2026-12-14T09:18:28-05:00 VLR: cell e2650_Q42_s256_c4 done
+2026-12-14T09:18:28-05:00 VLR: cell e2050_G54_s100_c5 start (late M: G54 @ 100 sims vs SF e2050, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2050_G54_s100_c5 done
+2026-12-14T09:18:29-05:00 VLR: cell e2050_H54_s100_c5 start (late H: H54 @ 100 sims vs SF e2050, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2050_H54_s100_c5 done
+2026-12-14T09:18:29-05:00 VLR: cell e2050_Q54_s100_c5 start (late Q: Q54 @ 100 sims vs SF e2050, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2050_Q54_s100_c5 done
+2026-12-14T09:18:29-05:00 VLR: cell e2050_G31_s100_c5 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2050_G31_s100_c5 done
+2026-12-14T09:18:29-05:00 VLR: cell e2050_G42_s100_c5 start (early M: G42 @ 100 sims vs SF e2050, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2050_G42_s100_c5 done
+2026-12-14T09:18:29-05:00 VLR: cell e2050_H42_s100_c5 start (early H: H42 @ 100 sims vs SF e2050, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2050_H42_s100_c5 done
+2026-12-14T09:18:29-05:00 VLR: cell e2050_Q42_s100_c5 start (early Q: Q42 @ 100 sims vs SF e2050, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2050_Q42_s100_c5 done
+2026-12-14T09:18:29-05:00 VLR: cell e2650_G54_s256_c5 start (late M: G54 @ 256 sims vs SF e2650, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2650_G54_s256_c5 done
+2026-12-14T09:18:29-05:00 VLR: cell e2650_H54_s256_c5 start (late H: H54 @ 256 sims vs SF e2650, pairs [500, 600))
+2026-12-14T09:18:29-05:00 VLR: cell e2650_H54_s256_c5 done
+2026-12-14T09:18:30-05:00 VLR: cell e2650_Q54_s256_c5 start (late Q: Q54 @ 256 sims vs SF e2650, pairs [500, 600))
+2026-12-14T09:18:30-05:00 VLR: cell e2650_Q54_s256_c5 done
+2026-12-14T09:18:30-05:00 VLR: cell e2650_G31_s256_c5 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [500, 600))
+2026-12-14T09:18:30-05:00 VLR: cell e2650_G31_s256_c5 done
+2026-12-14T09:18:30-05:00 VLR: cell e2650_G42_s256_c5 start (early M: G42 @ 256 sims vs SF e2650, pairs [500, 600))
+2026-12-14T09:18:30-05:00 VLR: cell e2650_G42_s256_c5 done
+2026-12-14T09:18:30-05:00 VLR: cell e2650_H42_s256_c5 start (early H: H42 @ 256 sims vs SF e2650, pairs [500, 600))
+2026-12-14T09:18:30-05:00 VLR: cell e2650_H42_s256_c5 done
+2026-12-14T09:18:30-05:00 VLR: cell e2650_Q42_s256_c5 start (early Q: Q42 @ 256 sims vs SF e2650, pairs [500, 600))
+2026-12-14T09:18:30-05:00 VLR: cell e2650_Q42_s256_c5 done
+2026-12-14T09:18:30-05:00 VLR: cell e2050_G54_s100_c12 start (late M: G54 @ 100 sims vs SF e2050, pairs [1200, 1300))
+2026-12-14T09:18:30-05:00 VLR: cell e2050_G54_s100_c12 done
+2026-12-14T09:18:30-05:00 VLR: cell e2050_H54_s100_c12 start (late H: H54 @ 100 sims vs SF e2050, pairs [1200, 1300))
+2026-12-14T09:18:30-05:00 VLR: cell e2050_H54_s100_c12 done
+2026-12-14T09:18:30-05:00 VLR: cell e2050_Q54_s100_c12 start (late Q: Q54 @ 100 sims vs SF e2050, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2050_Q54_s100_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2050_G31_s100_c12 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2050_G31_s100_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2050_G42_s100_c12 start (early M: G42 @ 100 sims vs SF e2050, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2050_G42_s100_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2050_H42_s100_c12 start (early H: H42 @ 100 sims vs SF e2050, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2050_H42_s100_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2050_Q42_s100_c12 start (early Q: Q42 @ 100 sims vs SF e2050, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2050_Q42_s100_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2650_G54_s256_c12 start (late M: G54 @ 256 sims vs SF e2650, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2650_G54_s256_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2650_H54_s256_c12 start (late H: H54 @ 256 sims vs SF e2650, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2650_H54_s256_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2650_Q54_s256_c12 start (late Q: Q54 @ 256 sims vs SF e2650, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2650_Q54_s256_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2650_G31_s256_c12 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [1200, 1300))
+2026-12-14T09:18:31-05:00 VLR: cell e2650_G31_s256_c12 done
+2026-12-14T09:18:31-05:00 VLR: cell e2650_G42_s256_c12 start (early M: G42 @ 256 sims vs SF e2650, pairs [1200, 1300))
+2026-12-14T09:18:32-05:00 VLR: cell e2650_G42_s256_c12 done
+2026-12-14T09:18:32-05:00 VLR: cell e2650_H42_s256_c12 start (early H: H42 @ 256 sims vs SF e2650, pairs [1200, 1300))
+2026-12-14T09:18:32-05:00 VLR: cell e2650_H42_s256_c12 done
+2026-12-14T09:18:32-05:00 VLR: cell e2650_Q42_s256_c12 start (early Q: Q42 @ 256 sims vs SF e2650, pairs [1200, 1300))
+2026-12-14T09:18:32-05:00 VLR: cell e2650_Q42_s256_c12 done
+2026-12-14T09:18:32-05:00 VLR: cell e2050_G54_s100_c13 start (late M: G54 @ 100 sims vs SF e2050, pairs [1300, 1400))
+2026-12-14T09:18:32-05:00 VLR: cell e2050_G54_s100_c13 done
+2026-12-14T09:18:32-05:00 VLR: cell e2050_H54_s100_c13 start (late H: H54 @ 100 sims vs SF e2050, pairs [1300, 1400))
+2026-12-14T09:18:32-05:00 VLR: cell e2050_H54_s100_c13 done
+2026-12-14T09:18:32-05:00 VLR: cell e2050_Q54_s100_c13 start (late Q: Q54 @ 100 sims vs SF e2050, pairs [1300, 1400))
+2026-12-14T09:18:32-05:00 VLR: cell e2050_Q54_s100_c13 done
+2026-12-14T09:18:32-05:00 VLR: cell e2050_G31_s100_c13 start (main-line start: G31 @ 100 sims vs SF e2050, pairs [1300, 1400))
+2026-12-14T09:18:32-05:00 VLR: cell e2050_G31_s100_c13 done
+2026-12-14T09:18:32-05:00 VLR: cell e2050_G42_s100_c13 start (early M: G42 @ 100 sims vs SF e2050, pairs [1300, 1400))
+2026-12-14T09:18:32-05:00 VLR: cell e2050_G42_s100_c13 done
+2026-12-14T09:18:32-05:00 VLR: cell e2050_H42_s100_c13 start (early H: H42 @ 100 sims vs SF e2050, pairs [1300, 1400))
+2026-12-14T09:18:32-05:00 VLR: cell e2050_H42_s100_c13 done
+2026-12-14T09:18:32-05:00 VLR: cell e2050_Q42_s100_c13 start (early Q: Q42 @ 100 sims vs SF e2050, pairs [1300, 1400))
+2026-12-14T09:18:33-05:00 VLR: cell e2050_Q42_s100_c13 done
+2026-12-14T09:18:33-05:00 VLR: cell e2650_G54_s256_c13 start (late M: G54 @ 256 sims vs SF e2650, pairs [1300, 1400))
+2026-12-14T09:18:33-05:00 VLR: cell e2650_G54_s256_c13 done
+2026-12-14T09:18:33-05:00 VLR: cell e2650_H54_s256_c13 start (late H: H54 @ 256 sims vs SF e2650, pairs [1300, 1400))
+2026-12-14T09:18:33-05:00 VLR: cell e2650_H54_s256_c13 done
+2026-12-14T09:18:33-05:00 VLR: cell e2650_Q54_s256_c13 start (late Q: Q54 @ 256 sims vs SF e2650, pairs [1300, 1400))
+2026-12-14T09:18:33-05:00 VLR: cell e2650_Q54_s256_c13 done
+2026-12-14T09:18:33-05:00 VLR: cell e2650_G31_s256_c13 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [1300, 1400))
+2026-12-14T09:18:33-05:00 VLR: cell e2650_G31_s256_c13 done
+2026-12-14T09:18:33-05:00 VLR: cell e2650_G42_s256_c13 start (early M: G42 @ 256 sims vs SF e2650, pairs [1300, 1400))
+2026-12-14T09:18:33-05:00 VLR: cell e2650_G42_s256_c13 done
+2026-12-14T09:18:33-05:00 VLR: cell e2650_H42_s256_c13 start (early H: H42 @ 256 sims vs SF e2650, pairs [1300, 1400))
+2026-12-14T09:18:33-05:00 VLR: cell e2650_H42_s256_c13 done
+2026-12-14T09:18:33-05:00 VLR: cell e2650_Q42_s256_c13 start (early Q: Q42 @ 256 sims vs SF e2650, pairs [1300, 1400))
+2026-12-14T09:18:33-05:00 VLR: cell e2650_Q42_s256_c13 done
+2026-12-14T09:18:33-05:00 VLR: cell e2050_G55_s100_c6 start (late M: G55 @ 100 sims vs SF e2050, pairs [600, 700))
+2026-12-14T09:18:34-05:00 VLR: cell e2050_G55_s100_c6 done
+2026-12-14T09:18:34-05:00 VLR: cell e2050_H55_s100_c6 start (late H: H55 @ 100 sims vs SF e2050, pairs [600, 700))
+2026-12-14T09:18:34-05:00 VLR: cell e2050_H55_s100_c6 done
+2026-12-14T09:18:34-05:00 VLR: cell e2050_Q55_s100_c6 start (late Q: Q55 @ 100 sims vs SF e2050, pairs [600, 700))
+2026-12-14T09:18:34-05:00 VLR: cell e2050_Q55_s100_c6 done
+2026-12-14T09:18:34-05:00 VLR: cell e2050_G43_s100_c6 start (early M: G43 @ 100 sims vs SF e2050, pairs [600, 700))
+2026-12-14T09:18:34-05:00 VLR: cell e2050_G43_s100_c6 done
+2026-12-14T09:18:34-05:00 VLR: cell e2050_H43_s100_c6 start (early H: H43 @ 100 sims vs SF e2050, pairs [600, 700))
+2026-12-14T09:18:34-05:00 VLR: cell e2050_H43_s100_c6 done
+2026-12-14T09:18:34-05:00 VLR: cell e2050_Q43_s100_c6 start (early Q: Q43 @ 100 sims vs SF e2050, pairs [600, 700))
+2026-12-14T09:18:34-05:00 VLR: cell e2050_Q43_s100_c6 done
+2026-12-14T09:18:34-05:00 VLR: cell e2650_G55_s256_c6 start (late M: G55 @ 256 sims vs SF e2650, pairs [600, 700))
+2026-12-14T09:18:34-05:00 VLR: cell e2650_G55_s256_c6 done
+2026-12-14T09:18:34-05:00 VLR: cell e2650_H55_s256_c6 start (late H: H55 @ 256 sims vs SF e2650, pairs [600, 700))
+2026-12-14T09:18:34-05:00 VLR: cell e2650_H55_s256_c6 done
+2026-12-14T09:18:34-05:00 VLR: cell e2650_Q55_s256_c6 start (late Q: Q55 @ 256 sims vs SF e2650, pairs [600, 700))
+2026-12-14T09:18:35-05:00 VLR: cell e2650_Q55_s256_c6 done
+2026-12-14T09:18:35-05:00 VLR: cell e2650_G31_s256_c6 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [600, 700))
+2026-12-14T09:18:35-05:00 VLR: cell e2650_G31_s256_c6 done
+2026-12-14T09:18:35-05:00 VLR: cell e2650_G43_s256_c6 start (early M: G43 @ 256 sims vs SF e2650, pairs [600, 700))
+2026-12-14T09:18:35-05:00 VLR: cell e2650_G43_s256_c6 done
+2026-12-14T09:18:35-05:00 VLR: cell e2650_H43_s256_c6 start (early H: H43 @ 256 sims vs SF e2650, pairs [600, 700))
+2026-12-14T09:18:35-05:00 VLR: cell e2650_H43_s256_c6 done
+2026-12-14T09:18:35-05:00 VLR: cell e2650_Q43_s256_c6 start (early Q: Q43 @ 256 sims vs SF e2650, pairs [600, 700))
+2026-12-14T09:18:35-05:00 VLR: cell e2650_Q43_s256_c6 done
+2026-12-14T09:18:35-05:00 VLR: cell e2050_G55_s100_c7 start (late M: G55 @ 100 sims vs SF e2050, pairs [700, 800))
+2026-12-14T09:18:35-05:00 VLR: cell e2050_G55_s100_c7 done
+2026-12-14T09:18:35-05:00 VLR: cell e2050_H55_s100_c7 start (late H: H55 @ 100 sims vs SF e2050, pairs [700, 800))
+2026-12-14T09:18:35-05:00 VLR: cell e2050_H55_s100_c7 done
+2026-12-14T09:18:35-05:00 VLR: cell e2050_Q55_s100_c7 start (late Q: Q55 @ 100 sims vs SF e2050, pairs [700, 800))
+2026-12-14T09:18:35-05:00 VLR: cell e2050_Q55_s100_c7 done
+2026-12-14T09:18:35-05:00 VLR: cell e2050_G43_s100_c7 start (early M: G43 @ 100 sims vs SF e2050, pairs [700, 800))
+2026-12-14T09:18:35-05:00 VLR: cell e2050_G43_s100_c7 done
+2026-12-14T09:18:35-05:00 VLR: cell e2050_H43_s100_c7 start (early H: H43 @ 100 sims vs SF e2050, pairs [700, 800))
+2026-12-14T09:18:36-05:00 VLR: cell e2050_H43_s100_c7 done
+2026-12-14T09:18:36-05:00 VLR: cell e2050_Q43_s100_c7 start (early Q: Q43 @ 100 sims vs SF e2050, pairs [700, 800))
+2026-12-14T09:18:36-05:00 VLR: cell e2050_Q43_s100_c7 done
+2026-12-14T09:18:36-05:00 VLR: cell e2650_G55_s256_c7 start (late M: G55 @ 256 sims vs SF e2650, pairs [700, 800))
+2026-12-14T09:18:36-05:00 VLR: cell e2650_G55_s256_c7 done
+2026-12-14T09:18:36-05:00 VLR: cell e2650_H55_s256_c7 start (late H: H55 @ 256 sims vs SF e2650, pairs [700, 800))
+2026-12-14T09:18:36-05:00 VLR: cell e2650_H55_s256_c7 done
+2026-12-14T09:18:36-05:00 VLR: cell e2650_Q55_s256_c7 start (late Q: Q55 @ 256 sims vs SF e2650, pairs [700, 800))
+2026-12-14T09:18:36-05:00 VLR: cell e2650_Q55_s256_c7 done
+2026-12-14T09:18:36-05:00 VLR: cell e2650_G31_s256_c7 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [700, 800))
+2026-12-14T09:18:36-05:00 VLR: cell e2650_G31_s256_c7 done
+2026-12-14T09:18:36-05:00 VLR: cell e2650_G43_s256_c7 start (early M: G43 @ 256 sims vs SF e2650, pairs [700, 800))
+2026-12-14T09:18:36-05:00 VLR: cell e2650_G43_s256_c7 done
+2026-12-14T09:18:36-05:00 VLR: cell e2650_H43_s256_c7 start (early H: H43 @ 256 sims vs SF e2650, pairs [700, 800))
+2026-12-14T09:18:36-05:00 VLR: cell e2650_H43_s256_c7 done
+2026-12-14T09:18:36-05:00 VLR: cell e2650_Q43_s256_c7 start (early Q: Q43 @ 256 sims vs SF e2650, pairs [700, 800))
+2026-12-14T09:18:37-05:00 VLR: cell e2650_Q43_s256_c7 done
+2026-12-14T09:18:37-05:00 VLR: cell e2050_G55_s100_c14 start (late M: G55 @ 100 sims vs SF e2050, pairs [1400, 1500))
+2026-12-14T09:18:37-05:00 VLR: cell e2050_G55_s100_c14 done
+2026-12-14T09:18:37-05:00 VLR: cell e2050_H55_s100_c14 start (late H: H55 @ 100 sims vs SF e2050, pairs [1400, 1500))
+2026-12-14T09:18:37-05:00 VLR: cell e2050_H55_s100_c14 done
+2026-12-14T09:18:37-05:00 VLR: cell e2050_Q55_s100_c14 start (late Q: Q55 @ 100 sims vs SF e2050, pairs [1400, 1500))
+2026-12-14T09:18:37-05:00 VLR: cell e2050_Q55_s100_c14 done
+2026-12-14T09:18:37-05:00 VLR: cell e2050_G43_s100_c14 start (early M: G43 @ 100 sims vs SF e2050, pairs [1400, 1500))
+2026-12-14T09:18:37-05:00 VLR: cell e2050_G43_s100_c14 done
+2026-12-14T09:18:37-05:00 VLR: cell e2050_H43_s100_c14 start (early H: H43 @ 100 sims vs SF e2050, pairs [1400, 1500))
+2026-12-14T09:18:37-05:00 VLR: cell e2050_H43_s100_c14 done
+2026-12-14T09:18:37-05:00 VLR: cell e2050_Q43_s100_c14 start (early Q: Q43 @ 100 sims vs SF e2050, pairs [1400, 1500))
+2026-12-14T09:18:37-05:00 VLR: cell e2050_Q43_s100_c14 done
+2026-12-14T09:18:37-05:00 VLR: cell e2650_G55_s256_c14 start (late M: G55 @ 256 sims vs SF e2650, pairs [1400, 1500))
+2026-12-14T09:18:37-05:00 VLR: cell e2650_G55_s256_c14 done
+2026-12-14T09:18:37-05:00 VLR: cell e2650_H55_s256_c14 start (late H: H55 @ 256 sims vs SF e2650, pairs [1400, 1500))
+2026-12-14T09:18:37-05:00 VLR: cell e2650_H55_s256_c14 done
+2026-12-14T09:18:37-05:00 VLR: cell e2650_Q55_s256_c14 start (late Q: Q55 @ 256 sims vs SF e2650, pairs [1400, 1500))
+2026-12-14T09:18:38-05:00 VLR: cell e2650_Q55_s256_c14 done
+2026-12-14T09:18:38-05:00 VLR: cell e2650_G31_s256_c14 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [1400, 1500))
+2026-12-14T09:18:38-05:00 VLR: cell e2650_G31_s256_c14 done
+2026-12-14T09:18:38-05:00 VLR: cell e2650_G43_s256_c14 start (early M: G43 @ 256 sims vs SF e2650, pairs [1400, 1500))
+2026-12-14T09:18:38-05:00 VLR: cell e2650_G43_s256_c14 done
+2026-12-14T09:18:38-05:00 VLR: cell e2650_H43_s256_c14 start (early H: H43 @ 256 sims vs SF e2650, pairs [1400, 1500))
+2026-12-14T09:18:38-05:00 VLR: cell e2650_H43_s256_c14 done
+2026-12-14T09:18:38-05:00 VLR: cell e2650_Q43_s256_c14 start (early Q: Q43 @ 256 sims vs SF e2650, pairs [1400, 1500))
+2026-12-14T09:18:38-05:00 VLR: cell e2650_Q43_s256_c14 done
+2026-12-14T09:18:38-05:00 VLR: cell e2050_G55_s100_c15 start (late M: G55 @ 100 sims vs SF e2050, pairs [1500, 1600))
+2026-12-14T09:18:38-05:00 VLR: cell e2050_G55_s100_c15 done
+2026-12-14T09:18:38-05:00 VLR: cell e2050_H55_s100_c15 start (late H: H55 @ 100 sims vs SF e2050, pairs [1500, 1600))
+2026-12-14T09:18:38-05:00 VLR: cell e2050_H55_s100_c15 done
+2026-12-14T09:18:38-05:00 VLR: cell e2050_Q55_s100_c15 start (late Q: Q55 @ 100 sims vs SF e2050, pairs [1500, 1600))
+2026-12-14T09:18:38-05:00 VLR: cell e2050_Q55_s100_c15 done
+2026-12-14T09:18:38-05:00 VLR: cell e2050_G43_s100_c15 start (early M: G43 @ 100 sims vs SF e2050, pairs [1500, 1600))
+2026-12-14T09:18:38-05:00 VLR: cell e2050_G43_s100_c15 done
+2026-12-14T09:18:38-05:00 VLR: cell e2050_H43_s100_c15 start (early H: H43 @ 100 sims vs SF e2050, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2050_H43_s100_c15 done
+2026-12-14T09:18:39-05:00 VLR: cell e2050_Q43_s100_c15 start (early Q: Q43 @ 100 sims vs SF e2050, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2050_Q43_s100_c15 done
+2026-12-14T09:18:39-05:00 VLR: cell e2650_G55_s256_c15 start (late M: G55 @ 256 sims vs SF e2650, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2650_G55_s256_c15 done
+2026-12-14T09:18:39-05:00 VLR: cell e2650_H55_s256_c15 start (late H: H55 @ 256 sims vs SF e2650, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2650_H55_s256_c15 done
+2026-12-14T09:18:39-05:00 VLR: cell e2650_Q55_s256_c15 start (late Q: Q55 @ 256 sims vs SF e2650, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2650_Q55_s256_c15 done
+2026-12-14T09:18:39-05:00 VLR: cell e2650_G31_s256_c15 start (main-line start: G31 @ 256 sims vs SF e2650, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2650_G31_s256_c15 done
+2026-12-14T09:18:39-05:00 VLR: cell e2650_G43_s256_c15 start (early M: G43 @ 256 sims vs SF e2650, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2650_G43_s256_c15 done
+2026-12-14T09:18:39-05:00 VLR: cell e2650_H43_s256_c15 start (early H: H43 @ 256 sims vs SF e2650, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2650_H43_s256_c15 done
+2026-12-14T09:18:39-05:00 VLR: cell e2650_Q43_s256_c15 start (early Q: Q43 @ 256 sims vs SF e2650, pairs [1500, 1600))
+2026-12-14T09:18:39-05:00 VLR: cell e2650_Q43_s256_c15 done
+2026-12-14T09:18:55-05:00 VLR: before the rule: 248 sealed cells re-checked and valid (this run's and the reused ones; none replayed)
+2026-12-14T09:18:55-05:00 VLR: rung: 100 sims: pilot means e2050 0.563, e2200 0.313 -> e2050; 256 sims: pilot means e2500 0.624, e2650 0.383 -> e2650 (agrees with the sealed rungs.json)
+2026-12-14T09:19:07-05:00 VLR: deciding: lines read: late 52-55, early 40-43; M = G (lr 0.0005), H (lr 0.001), Q (lr 0.00025); main-line start G31
+2026-12-14T09:19:07-05:00 VLR: deciding: H - M, late (H52-55 against G52-55, pooled):
+2026-12-14T09:19:07-05:00 VLR: deciding:   100 sims vs e2050 (late): H 0.537 over 1600 pairs, M 0.555 over 1600 pairs
+2026-12-14T09:19:07-05:00 VLR: deciding:     H - M: -12.7 [-28.6, +3.2] (SE 8.1); per block -6.1, -45.0, -6.1, +6.6; between-block SD 22.4; heterogeneity across the 4 generation blocks: Cochran Q 5.90 on 3 df, p 0.117
+2026-12-14T09:19:07-05:00 VLR: deciding:   256 sims vs e2650 (late): H 0.372 over 1600 pairs, M 0.360 over 1600 pairs
+2026-12-14T09:19:07-05:00 VLR: deciding:     H - M: +9.0 [-7.4, +25.3] (SE 8.4); per block +18.1, +12.4, -10.4, +15.8; between-block SD 13.1; heterogeneity across the 4 generation blocks: Cochran Q 1.84 on 3 df, p 0.606
+2026-12-14T09:19:07-05:00 VLR: deciding:   mean of the two depths: -1.9 [-13.2, +9.5] (SE 5.8)
+2026-12-14T09:19:07-05:00 VLR: deciding:   arm H word: NOT RESOLVED
+2026-12-14T09:19:07-05:00 VLR: deciding: H - M, early (H40-43 against G40-43):
+2026-12-14T09:19:07-05:00 VLR: deciding:   100 sims vs e2050 (early): H 0.523 over 1600 pairs, M 0.512 over 1600 pairs
+2026-12-14T09:19:07-05:00 VLR: deciding:     H - M: +7.4 [-8.7, +23.5] (SE 8.2); per block +31.8, -29.6, +18.7, +8.7; between-block SD 26.4; heterogeneity across the 4 generation blocks: Cochran Q 7.81 on 3 df, p 0.050
+2026-12-14T09:19:07-05:00 VLR: deciding:   256 sims vs e2650 (early): H 0.339 over 1600 pairs, M 0.345 over 1600 pairs
+2026-12-14T09:19:07-05:00 VLR: deciding:     H - M: -4.4 [-21.0, +12.2] (SE 8.5); per block -4.4, +13.6, -34.5, +7.7; between-block SD 21.4; heterogeneity across the 4 generation blocks: Cochran Q 5.14 on 3 df, p 0.162
+2026-12-14T09:19:07-05:00 VLR: deciding:   early, mean of the two depths: +1.5 [-10.2, +13.3] (SE 6.0)
+2026-12-14T09:19:07-05:00 VLR: deciding:   delta = late gap - early gap @ 100: -20.1 [-42.7, +2.5] (SE 11.5)
+2026-12-14T09:19:07-05:00 VLR: deciding:   delta = late gap - early gap @ 256: +13.3 [-10.0, +36.7] (SE 11.9)
+2026-12-14T09:19:07-05:00 VLR: deciding:   delta, mean of the two depths: -3.4 [-19.7, +13.0] (SE 8.3)
+2026-12-14T09:19:07-05:00 VLR: deciding:   with snapshot noise (tau 10): early +1.5 [-16.7, +19.7] (SE 9.3); delta -3.4 [-28.9, +22.1] (SE 13.0)
+2026-12-14T09:19:07-05:00 VLR: deciding:   step vs slope (H): NOT SEPARATED
+2026-12-14T09:19:07-05:00 VLR: deciding: Q - M, late (Q52-55 against G52-55, pooled):
+2026-12-14T09:19:07-05:00 VLR: deciding:   100 sims vs e2050 (late): Q 0.535 over 1600 pairs, M 0.555 over 1600 pairs
+2026-12-14T09:19:07-05:00 VLR: deciding:     Q - M: -14.3 [-30.8, +2.2] (SE 8.4); per block -3.1, -4.4, -27.9, -21.8; between-block SD 12.4; heterogeneity across the 4 generation blocks: Cochran Q 1.67 on 3 df, p 0.644
+2026-12-14T09:19:07-05:00 VLR: deciding:   256 sims vs e2650 (late): Q 0.365 over 1600 pairs, M 0.360 over 1600 pairs
+2026-12-14T09:19:07-05:00 VLR: deciding:     Q - M: +3.7 [-12.7, +20.2] (SE 8.4); per block +7.2, -14.6, +12.6, +9.8; between-block SD 12.4; heterogeneity across the 4 generation blocks: Cochran Q 1.54 on 3 df, p 0.673
+2026-12-14T09:19:07-05:00 VLR: deciding:   mean of the two depths: -5.3 [-17.0, +6.4] (SE 6.0)
+2026-12-14T09:19:07-05:00 VLR: deciding:   arm Q word: NOT RESOLVED
+2026-12-14T09:19:07-05:00 VLR: deciding: Q - M, early (Q40-43 against G40-43):
+2026-12-14T09:19:07-05:00 VLR: deciding:   100 sims vs e2050 (early): Q 0.510 over 1600 pairs, M 0.512 over 1600 pairs
+2026-12-14T09:19:07-05:00 VLR: deciding:     Q - M: -1.3 [-17.3, +14.7] (SE 8.2); per block -4.8, -12.6, -3.9, +16.1; between-block SD 12.2; heterogeneity across the 4 generation blocks: Cochran Q 1.84 on 3 df, p 0.607
+2026-12-14T09:19:08-05:00 VLR: deciding:   256 sims vs e2650 (early): Q 0.347 over 1600 pairs, M 0.345 over 1600 pairs
+2026-12-14T09:19:08-05:00 VLR: deciding:     Q - M: +1.4 [-15.3, +18.0] (SE 8.5); per block +12.9, +6.3, -26.6, +13.0; between-block SD 18.9; heterogeneity across the 4 generation blocks: Cochran Q 3.67 on 3 df, p 0.300
+2026-12-14T09:19:08-05:00 VLR: deciding:   early, mean of the two depths: +0.0 [-11.5, +11.6] (SE 5.9)
+2026-12-14T09:19:08-05:00 VLR: deciding:   delta = late gap - early gap @ 100: -13.0 [-36.0, +10.0] (SE 11.7)
+2026-12-14T09:19:08-05:00 VLR: deciding:   delta = late gap - early gap @ 256: +2.3 [-21.1, +25.8] (SE 12.0)
+2026-12-14T09:19:08-05:00 VLR: deciding:   delta, mean of the two depths: -5.3 [-21.8, +11.1] (SE 8.4)
+2026-12-14T09:19:08-05:00 VLR: deciding:   with snapshot noise (tau 10): early +0.0 [-18.0, +18.1] (SE 9.2); delta -5.3 [-30.9, +20.3] (SE 13.1)
+2026-12-14T09:19:08-05:00 VLR: deciding:   step vs slope (Q): NOT SEPARATED
+2026-12-14T09:19:08-05:00 VLR: deciding: main line G52-55 - G31 (VI's main-line words):
+2026-12-14T09:19:08-05:00 VLR: deciding:   100 sims vs e2050 (late): M 0.555 over 1600 pairs, BASE 0.499 over 1600 pairs
+2026-12-14T09:19:08-05:00 VLR: deciding:     M - BASE: +39.1 [+23.1, +55.2] (SE 8.2); per block +34.0, +50.2, +41.8, +30.5; between-block SD 8.8; heterogeneity across the 4 generation blocks: Cochran Q 0.84 on 3 df, p 0.841
+2026-12-14T09:19:08-05:00 VLR: deciding:   256 sims vs e2650 (late): M 0.360 over 1600 pairs, BASE 0.330 over 1600 pairs
+2026-12-14T09:19:08-05:00 VLR: deciding:     M - BASE: +23.0 [+6.2, +39.9] (SE 8.6); per block +13.7, +29.0, +28.9, +20.5; between-block SD 7.4; heterogeneity across the 4 generation blocks: Cochran Q 0.54 on 3 df, p 0.909
+2026-12-14T09:19:08-05:00 VLR: deciding:   main-line word: CONTINUED IMPROVEMENT
+2026-12-14T09:19:08-05:00 VLR: deciding:   consequence (registered): the main line continues from G55 (run_VGR) at lr 0.0005; no learning-rate change
+2026-12-14T09:19:08-05:00 VLR: deciding:   VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net G55
+2026-12-14T09:19:21-05:00 VLR: REPORTED ONLY (decides nothing):
+2026-12-14T09:19:21-05:00 VLR:   H - M (late) @ 100 vs e2050, rows 0-799: -25.1 [-47.4, -2.8] (SE 11.4)
+2026-12-14T09:19:21-05:00 VLR:   H - M (late) @ 100 vs e2050, rows 800-1599: -0.2 [-23.0, +22.6] (SE 11.6)
+2026-12-14T09:19:21-05:00 VLR:   H - M (late) @ 256 vs e2650, rows 0-799: -2.2 [-25.2, +20.8] (SE 11.7)
+2026-12-14T09:19:21-05:00 VLR:   H - M (late) @ 256 vs e2650, rows 800-1599: +20.3 [-3.1, +43.7] (SE 11.9)
+2026-12-14T09:19:21-05:00 VLR:   Q - M (late) @ 100 vs e2050, rows 0-799: -12.3 [-36.0, +11.5] (SE 12.1)
+2026-12-14T09:19:21-05:00 VLR:   Q - M (late) @ 100 vs e2050, rows 800-1599: -16.3 [-39.2, +6.5] (SE 11.7)
+2026-12-14T09:19:21-05:00 VLR:   Q - M (late) @ 256 vs e2650, rows 0-799: +1.0 [-22.5, +24.5] (SE 12.0)
+2026-12-14T09:19:21-05:00 VLR:   Q - M (late) @ 256 vs e2650, rows 800-1599: +6.7 [-16.5, +29.9] (SE 11.8)
+2026-12-14T09:19:21-05:00 VLR:   H - M (early) @ 100 vs e2050, rows 0-799: +7.4 [-15.9, +30.7] (SE 11.9)
+2026-12-14T09:19:21-05:00 VLR:   H - M (early) @ 100 vs e2050, rows 800-1599: +7.4 [-14.8, +29.7] (SE 11.4)
+2026-12-14T09:19:21-05:00 VLR:   H - M (early) @ 256 vs e2650, rows 0-799: -9.3 [-32.9, +14.3] (SE 12.0)
+2026-12-14T09:19:21-05:00 VLR:   H - M (early) @ 256 vs e2650, rows 800-1599: +0.8 [-22.7, +24.2] (SE 12.0)
+2026-12-14T09:19:21-05:00 VLR:   Q - M (early) @ 100 vs e2050, rows 0-799: +5.9 [-16.5, +28.2] (SE 11.4)
+2026-12-14T09:19:21-05:00 VLR:   Q - M (early) @ 100 vs e2050, rows 800-1599: -8.5 [-31.4, +14.5] (SE 11.7)
+2026-12-14T09:19:21-05:00 VLR:   Q - M (early) @ 256 vs e2650, rows 0-799: -7.8 [-31.1, +15.6] (SE 11.9)
+2026-12-14T09:19:21-05:00 VLR:   Q - M (early) @ 256 vs e2650, rows 800-1599: +10.5 [-13.3, +34.3] (SE 12.2)
+2026-12-14T09:19:21-05:00 VLR:   M - BASE (late) @ 100 vs e2050, rows 0-799: +33.6 [+11.7, +55.5] (SE 11.2)
+2026-12-14T09:19:21-05:00 VLR:   M - BASE (late) @ 100 vs e2050, rows 800-1599: +44.7 [+21.2, +68.3] (SE 12.0)
+2026-12-14T09:19:21-05:00 VLR:   M - BASE (late) @ 256 vs e2650, rows 0-799: +36.0 [+11.8, +60.1] (SE 12.3)
+2026-12-14T09:19:21-05:00 VLR:   M - BASE (late) @ 256 vs e2650, rows 800-1599: +10.0 [-13.4, +33.5] (SE 12.0)
+2026-12-14T09:19:21-05:00 VLR:   registered cost G: 24 generations, 188.6 min
+2026-12-14T09:19:21-05:00 VLR:     M false resign pooled over 24 generations: 120/6336 played-out games wrong = 0.0189, Wilson 95 % [0.0159, 0.0226]; stop if LB > 0.025: continue
+2026-12-14T09:19:21-05:00 VLR:   registered cost H: 24 generations, 188.6 min
+2026-12-14T09:19:21-05:00 VLR:     H false resign pooled over 24 generations: 120/6336 played-out games wrong = 0.0189, Wilson 95 % [0.0159, 0.0226]; stop if LB > 0.025: continue
+2026-12-14T09:19:21-05:00 VLR:   registered cost Q: 24 generations, 188.6 min
+2026-12-14T09:19:21-05:00 VLR:     Q false resign pooled over 24 generations: 120/6336 played-out games wrong = 0.0189, Wilson 95 % [0.0159, 0.0226]; stop if LB > 0.025: continue
+2026-12-14T09:19:21-05:00 VLR:   mechanism readings (registered, reported only):
+2026-12-14T09:19:21-05:00 VLR:   G 32-55 (mean [min, max] over generations):
+2026-12-14T09:19:21-05:00 VLR:     realised lr: 0.0005 [0.0005, 0.0005] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     games: 3840 [3840, 3840] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     stored rows: 7.005e+04 [7.005e+04, 7.005e+04] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     mean plies after book: 73.17 [73.17, 73.17] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     resigned share: 0.6271 [0.6271, 0.6271] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     updates: 261.1 [260, 262] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     window rows: 1.334e+05 [1.33e+05, 1.338e+05] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     held-out policy CE (own set): 1.507 [1.507, 1.507] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     held-out value NLL (own set): 0.752 [0.752, 0.752] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     collect + train minutes: 7.79 [7.467, 8.083] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     registered cost (min): 7.858 [7.855, 7.86] (n 24)
+2026-12-14T09:19:21-05:00 VLR:   H 32-55 (mean [min, max] over generations):
+2026-12-14T09:19:21-05:00 VLR:     realised lr: 0.001 [0.001, 0.001] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     games: 3840 [3840, 3840] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     stored rows: 7.005e+04 [7.005e+04, 7.005e+04] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     mean plies after book: 73.17 [73.17, 73.17] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     resigned share: 0.6271 [0.6271, 0.6271] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     updates: 261 [260, 262] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     window rows: 1.333e+05 [1.33e+05, 1.337e+05] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     held-out policy CE (own set): 1.507 [1.507, 1.507] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     held-out value NLL (own set): 0.752 [0.752, 0.752] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     collect + train minutes: 7.806 [7.5, 8.017] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     registered cost (min): 7.858 [7.855, 7.86] (n 24)
+2026-12-14T09:19:21-05:00 VLR:   Q 32-55 (mean [min, max] over generations):
+2026-12-14T09:19:21-05:00 VLR:     realised lr: 0.00025 [0.00025, 0.00025] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     games: 3840 [3840, 3840] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     stored rows: 7.005e+04 [7.005e+04, 7.005e+04] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     mean plies after book: 73.17 [73.17, 73.17] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     resigned share: 0.6271 [0.6271, 0.6271] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     updates: 260.7 [260, 262] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     window rows: 1.332e+05 [1.329e+05, 1.337e+05] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     held-out policy CE (own set): 1.507 [1.507, 1.507] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     held-out value NLL (own set): 0.752 [0.752, 0.752] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     collect + train minutes: 7.803 [7.5, 8.05] (n 24)
+2026-12-14T09:19:21-05:00 VLR:     registered cost (min): 7.857 [7.855, 7.86] (n 24)
+2026-12-14T09:19:21-05:00 VLR:   per generation (validity lines):
+2026-12-14T09:19:21-05:00 VLR:     G32: ok (updates 261, window [31, 32] rows 133214, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G33: ok (updates 261, window [32, 33] rows 133551, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G34: ok (updates 261, window [33, 34] rows 133250, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G35: ok (updates 261, window [34, 35] rows 133191, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G36: ok (updates 261, window [35, 36] rows 133339, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G37: ok (updates 260, window [36, 37] rows 133050, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G38: ok (updates 261, window [37, 38] rows 133355, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G39: ok (updates 261, window [38, 39] rows 133336, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G40: ok (updates 261, window [39, 40] rows 133140, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G41: ok (updates 261, window [40, 41] rows 133509, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G42: ok (updates 261, window [41, 42] rows 133553, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G43: ok (updates 261, window [42, 43] rows 133303, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G44: ok (updates 261, window [43, 44] rows 133287, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G45: ok (updates 261, window [44, 45] rows 133293, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G46: ok (updates 261, window [45, 46] rows 133232, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G47: ok (updates 261, window [46, 47] rows 133352, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G48: ok (updates 262, window [47, 48] rows 133650, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G49: ok (updates 261, window [48, 49] rows 133505, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G50: ok (updates 261, window [49, 50] rows 133341, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G51: ok (updates 261, window [50, 51] rows 133180, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G52: ok (updates 261, window [51, 52] rows 133259, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G53: ok (updates 261, window [52, 53] rows 133554, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G54: ok (updates 262, window [53, 54] rows 133761, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     G55: ok (updates 262, window [54, 55] rows 133765, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H32: ok (updates 261, window [31, 32] rows 133354, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied True, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H33: ok (updates 261, window [32, 33] rows 133160, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H34: ok (updates 260, window [33, 34] rows 133066, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H35: ok (updates 261, window [34, 35] rows 133307, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H36: ok (updates 261, window [35, 36] rows 133173, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H37: ok (updates 261, window [36, 37] rows 133156, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H38: ok (updates 261, window [37, 38] rows 133288, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H39: ok (updates 261, window [38, 39] rows 133143, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H40: ok (updates 261, window [39, 40] rows 133407, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H41: ok (updates 261, window [40, 41] rows 133372, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H42: ok (updates 260, window [41, 42] rows 132980, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H43: ok (updates 261, window [42, 43] rows 133236, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H44: ok (updates 261, window [43, 44] rows 133594, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H45: ok (updates 262, window [44, 45] rows 133691, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H46: ok (updates 261, window [45, 46] rows 133142, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H47: ok (updates 261, window [46, 47] rows 133309, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H48: ok (updates 261, window [47, 48] rows 133545, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H49: ok (updates 260, window [48, 49] rows 132976, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H50: ok (updates 261, window [49, 50] rows 133151, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H51: ok (updates 261, window [50, 51] rows 133599, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H52: ok (updates 261, window [51, 52] rows 133311, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H53: ok (updates 261, window [52, 53] rows 133209, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H54: ok (updates 261, window [53, 54] rows 133607, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     H55: ok (updates 262, window [54, 55] rows 133708, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q32: ok (updates 261, window [31, 32] rows 133469, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied True, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q33: ok (updates 261, window [32, 33] rows 133359, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q34: ok (updates 261, window [33, 34] rows 133289, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q35: ok (updates 261, window [34, 35] rows 133416, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q36: ok (updates 260, window [35, 36] rows 132964, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q37: ok (updates 260, window [36, 37] rows 132975, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q38: ok (updates 262, window [37, 38] rows 133659, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q39: ok (updates 261, window [38, 39] rows 133513, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q40: ok (updates 260, window [39, 40] rows 133017, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q41: ok (updates 260, window [40, 41] rows 133061, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q42: ok (updates 260, window [41, 42] rows 132993, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q43: ok (updates 261, window [42, 43] rows 133286, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q44: ok (updates 262, window [43, 44] rows 133684, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 262 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q45: ok (updates 261, window [44, 45] rows 133595, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q46: ok (updates 261, window [45, 46] rows 133301, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q47: ok (updates 261, window [46, 47] rows 133160, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q48: ok (updates 261, window [47, 48] rows 133348, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q49: ok (updates 261, window [48, 49] rows 133236, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q50: ok (updates 260, window [49, 50] rows 132996, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q51: ok (updates 260, window [50, 51] rows 132968, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q52: ok (updates 261, window [51, 52] rows 133274, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q53: ok (updates 261, window [52, 53] rows 133401, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q54: ok (updates 260, window [53, 54] rows 133025, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR:     Q55: ok (updates 260, window [54, 55] rows 132940, value-head ratio 0.25000000012, lr [0.00025, 0.00025], reapplied False, average ema points 260 from carried_state; games 3840, rows 70048, full-ply share 0.2493; resigned 2408 (0.627), triggered 2672, played out 264 (0.099), wrong 5)
+2026-12-14T09:19:21-05:00 VLR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net G55

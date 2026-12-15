@@ -1,0 +1,34 @@
+#!/bin/bash
+# VLR's second pass before install, for the coordinator: run it once VGR has finished (its `VGR: finished:` line in
+# arms.log), BEFORE installing VLR's apparatus. Exit 0 = every check PROVEN.
+#   second_pass.sh SCRATCH   (SCRATCH: an empty directory OUTSIDE the bank; this script and its .txt files are run from
+#                             this PR's source directory or a copy of it, never from the bank)
+# It copies VLR's registered rule (va_vlr_rule.py.txt) and prepare (prepare_run_VLR.sh.txt) out of this directory, the
+# eight bank rule files the rule imports out of the bank, each checked against the sha256 check_VLR_ready.sh pins, and
+# the pinned Stockfish binary (sha256-checked; its `uci` output read from the copy, CPU only); then runs
+# real_artifacts_check.py under the production interpreter (-I, stdlib only: no torch, no GPU). The bank is only read.
+# What it proves on VGR's real files: every VLR M clause on VGR's VH152-VH187 and on VGR's G line; VGR's sealed
+# decision re-derived and the start net it names (and nothing beyond it but VGR's G<K+1>); the disk need against the
+# free space; the fork clauses on VL2's real VH80 / VH81 fork; the prepare's verify on the real run_VH and run_VGR; the
+# extended ladder against the binary's UCI_Elo range and a real cell.
+set -u -o pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+PY=$HOME/projects/chess/.venv/bin/python
+X=${1:?usage: second_pass.sh SCRATCH (an empty directory outside the bank)}
+[ -e "$X" ] && [ -n "$(ls -A "$X" 2>/dev/null)" ] && { echo "REFUSED: $X is not empty"; exit 2; }
+case "$(readlink -f "$X")/" in "$(readlink -f "$BANK")"/*) echo "REFUSED: $X is inside the bank"; exit 2;; esac
+mkdir -p "$X/rule" "$X/view" "$X/sf"
+cp "$HERE/va_vlr_rule.py.txt" "$X/rule/va_vlr_rule.py"; cp "$HERE/prepare_run_VLR.sh.txt" "$X/prepare_run_VLR.sh"
+pin() { grep -F "# $1 (" "$HERE/check_VLR_ready.sh.txt" | grep -oE '[0-9a-f]{64}' | head -1; }
+for f in va_vgr_rule.py va_vfe2_rule.py va_vl2_rule.py va_vi_rule.py va_next_rule.py deq_rule.py ladder2_rule.py anchor_rule.py; do
+  cp "$BANK/$f" "$X/rule/$f" || { echo "FAILED: cannot copy $f out of the bank"; exit 1; }
+  want=$(pin "$f"); got=$(sha256sum < "$X/rule/$f" | cut -d' ' -f1)
+  [ -n "$want" ] && [ "$got" = "$want" ] || { echo "FAILED: the bank's $f ($got) is not the file check_VLR_ready.sh pins ($want)"; exit 1; }
+done
+cp "$BANK/run_anchor/bin/stockfish" "$X/sf/stockfish" || { echo "FAILED: cannot copy the pinned Stockfish"; exit 1; }
+[ "$(sha256sum < "$X/sf/stockfish" | cut -d' ' -f1)" = 2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e ] \
+  || { echo "FAILED: run_anchor/bin/stockfish is not the pinned binary"; exit 1; }
+(cd "$X" && printf 'uci\nquit\n' | timeout 20 nice -n 19 "$X/sf/stockfish") > "$X/sf_uci.out" 2>&1
+echo "rule files: VLR's from this PR, the bank's eight at their pinned sha256; the Stockfish copy at its pinned sha256"
+cd "$X" && "$PY" -I "$HERE/real_artifacts_check.py.txt" "$BANK" "$X/rule" "$X/view" "$X/prepare_run_VLR.sh" "$X/sf_uci.out"

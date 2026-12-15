@@ -29,10 +29,14 @@ from typing import Any
 import pytest
 import torch
 
+from chess_anti_engine.inference import reject_tied_aot
 from chess_anti_engine.model import (
     ARCH_SCHEMA_VERSION,
     ModelConfig,
+    TiedPassModelConfig,
     build_model,
+    check_loop_arch,
+    checkpoint_arch,
     load_state_dict_tolerant,
 )
 from chess_anti_engine.uci.model_loader import model_config_from_arch
@@ -85,6 +89,7 @@ def _exec_nodes(nodes: list[ast.stmt], env: dict[str, Any]) -> None:
 
 
 def _build_session(env: dict[str, Any]) -> Any:
+    env.update(check_loop_arch=check_loop_arch, reject_tied_aot=reject_tied_aot)
     tree = ast.parse(WORKER_PY.read_text())
     refused = next(
         node for node in tree.body
@@ -429,7 +434,7 @@ def _save(path: Path, cfg: ModelConfig, *, embed_arch: bool) -> dict[str, torch.
     sd = build_model(cfg).state_dict()
     payload: dict[str, Any] = {"model": sd}
     if embed_arch:
-        payload["arch"] = _arch(cfg)
+        payload["arch"] = checkpoint_arch(cfg)
     torch.save(payload, str(path))
     return sd
 
@@ -446,6 +451,25 @@ def test_real_best_of_different_depth_loads_every_weight_exactly(
     assert set(got) == set(saved)
     for key, tensor in saved.items():
         assert torch.equal(got[key], tensor), key
+
+
+def test_real_tied_best_loads_its_own_segment_and_refuses_aot(
+    real_session: Any, tmp_path: Path,
+) -> None:
+    cfg = TiedPassModelConfig(**dataclasses.asdict(_ACTIVE), loop_start=0, loop_length=1, loop_passes=2)
+    path = tmp_path / "best.pt"
+    _save(path, cfg, embed_arch=True)
+
+    def load() -> Any:
+        return real_session._load_and_compile_model(
+            path, _ACTIVE, label="worker-best", sha_short="best", checkpoint_arch=True,
+        )
+
+    model = load()
+    assert (model.loop_start, model.loop_stop, model.loop_passes) == (0, 1, 2)
+    real_session.args.aot_dir = "packages"
+    with pytest.raises(real_session.refused_cls, match=r"AOT.*tied"):
+        load()
 
 
 def test_real_arch_less_best_of_different_depth_is_refused(

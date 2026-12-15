@@ -1,0 +1,336 @@
+"""Run against a completed synthetic panel only. Never mutate the input. Temporary mutations live in isolated copies."""
+from pathlib import Path
+from unittest.mock import patch
+import subprocess
+import json
+import math
+import os
+import shutil
+import statistics
+import sys
+import tempfile
+
+assert __debug__
+src = Path(sys.argv[1]).resolve()
+assert (src / ".scratch-only").exists() and not src.is_relative_to(Path.home()/"chess-artifacts")
+sys.path.insert(0, str(src))
+sys.path.insert(0, str(Path(sys.argv[2]).resolve()))
+import va_vhd_rule as r
+
+successful=[]
+def ok(what, value):
+    assert value, what
+    successful.append(what)
+    print("PASS",what)
+
+def refused(what, fn):
+    try:
+        fn()
+    except (r.Refusal, ValueError, SystemExit):
+        ok(what, True)
+    else:
+        raise AssertionError(what)
+
+def swap(p, key, bad):
+    d=json.loads(p.read_text())
+    obj=d
+    for field in key.split(".")[:-1]:
+        obj=obj[field]
+    obj[key.split(".")[-1]]=bad
+    p.write_text(json.dumps(d))
+
+for arch, hours in (("s256x8",14.5),("s256x12",15.5)):
+    for threshold,n in [(hours,24),(hours-2.5,16)]:
+        t=int(r.CUTOFF-threshold*3600)
+        ok(f"{arch} exactly {threshold}h",r.horizon(t,arch)==(n,r.CUTOFF))
+        if n==24:
+            ok(f"{arch} shorter branch",r.horizon(t+1,arch)==(16,r.CUTOFF))
+        else:
+            refused(f"{arch} insufficient time",lambda:r.horizon(t+1,arch))
+    ok(f"{arch} 20h cap",r.horizon(r.CUTOFF-90000,arch)[1]==r.CUTOFF-18000)
+for a,b,want in [((1,8),(3,6),"HELPS"),((0,8),(3,6),"NOT RESOLVED"),((-1,1),(3,6),"NOT RESOLVED"),
+                 ((1,8),(-6,-.0001),"HARM"),((1,8),(-6,0),"NOT RESOLVED"),(None,(1,5),"UNREAD")]:
+    d={s:dict(lo=ab[0],hi=ab[1]) if ab else None for s,ab in zip([100,256],[a,b])}
+    ok(f"word {a} {b}",r.vlr.lr_word(d,dict(diff=1.))==want)
+for label,m,t,stop,k,state in [
+    ("exact",[100]*24,[100]*24,None,24,"READ"),
+    ("overshoot",[100]*24,[104]*24,None,23,"READ"),
+    ("tie earlier",[420]*24,[448]*23,None,22,"READ"),
+    ("mismatch threshold",[100]*16,[100]*15+[20,160],None,16,"READ"),
+    ("mismatch beyond",[100]*16,[100]*15+[19,164],None,16,"UNREAD"),
+    ("fewer than four",[100]*24,[800]*3,None,3,"UNREAD"),
+    ("T cap",[100]*24,[77]*30,None,None,"UNREAD"),
+    ("T wrong",[100]*24,[100],1,None,"STOPPED (false resign)")]:
+    with patch.object(r,"timing",return_value=("DONE",dict(M=m,T=t),dict(T=dict(stopped_at=stop)),[])):
+        obj=r.derive_k(None,None)
+        ok(label,(obj["K"],obj["state"])==(k,state))
+
+run=src/r.OUT
+si=r.start_info(run)
+decision=r._json(run/"rule.json")
+k=r.checked_k(run,src)
+ok("pilot cap",len(decision["rungs"]["256"]["pilot_mean"])==4 and not decision["rungs"]["256"]["bracketed"])
+ok("pilot bracket",decision["rungs"]["100"]["bracketed"])
+ok("64 cell plan",len(r.plan(run,src))==64)
+ok("no pilot deciding overlap",not (set(r.PILOT_CHUNKS)&set(r.ALL_CHUNKS)))
+ok("tenable timings",k["state"]=="READ" and abs(k["k_ns"]/k["target_ns"]-1)<=.05)
+ok("correct next",decision["adopted_arm"]=="T" and decision["next_generation"]==si["base"]+k["K"])
+refused("cannot read parent", lambda:r.net_file(run,src,si["net"]))
+refused("cannot read VS10", lambda:r.net_file(run,src,"VS101"))
+refused("cannot read a non-final checkpoint",lambda:r.net_file(run,src,f"T{si['base']+1}"))
+
+# Verify against the original source rather than the new T fork.
+source=r.vlr.start_info(src/r.vlr.OUT)
+r.verify_vlr_start(src,source)
+for key in ("start_model_sha256","start_model_avg_sha256"):
+    refused("wrong VLR "+key, lambda:r.verify_vlr_start(src, {**source,key:"0"*64}))
+start=run/"start.json"
+before=(start.read_bytes(),start.stat().st_mtime_ns)
+with patch.object(r,"parent",return_value=si) as derive:
+    assert r.verify_parent(run,src,si["deadline"]+1)==si
+    derive.assert_called_once_with(src,si["started_unix"])
+ok("second pass uses frozen start even after expiry",before==(start.read_bytes(),start.stat().st_mtime_ns))
+with patch.object(r,"parent",return_value={**si,"lr":9}):
+    refused("stale VHD parent on second pass",lambda:r.verify_parent(run,src,si["started_unix"]))
+events={l:list(r.attempts(src,si,l)) for l in r.LINES}
+*prefix,startwall,endwall=max(max(v) for v in events.values())
+late=si["deadline"]-100
+events[prefix[2]][-1]=(*prefix,late,late+(endwall-startwall))
+with patch.object(r,"attempts",side_effect=lambda b,i,l:events[l]):
+    refused("retrospective late interval",lambda:r.timing(run,src))
+
+fork=src/r.FORK/"loop"
+history=set()
+ancestor=src/si["run"]/"loop"
+for step in range(si["base"]+1):
+    d=fork/f"gen_{step:04d}"
+    for file in (d.glob("*/manifest.json") if step else [d/"manifest.json"]):
+        orig=ancestor/file.relative_to(fork)
+        assert file.read_bytes()==orig.read_bytes()
+        history.update(Path(v["path"]).relative_to(src).parts[0] for v in r._json(file)["outputs"].values())
+    if step==0:
+        assert not (d/"model.pt").exists()
+    elif step < si["base"]:
+        metadata=list((d/"collect/shards").glob("*.meta.npz"))
+        assert len(metadata)==2 and not list(d.rglob("*.zarr")) and not (d/"train/model.pt").exists()
+        for file in [*metadata,d/"train/weight_average_state.pt"]:
+            assert file.read_bytes()==(ancestor/file.relative_to(fork)).read_bytes()
+    else:
+        assert r.shard_digest(d/"collect/shards")==si["parent_replay"]["shards"]
+expected={"run_K","run_V","run_VA","run_VE","run_VH"} if si["origin"]=="VH" else {"run_VGR"}
+ok("historical prefixes, metadata, EMA and full fork replay",history==expected|{si["run"]})
+ok("strict saturation thresholds",all(r.ar.saturated(dict(score=p,se_elo=e))==sat for p,e,sat in
+    [(.10,1,False),(.90,1,False),(.099,1,True),(.901,1,True),(.5,None,True)]))
+
+with patch.object(sys,"version_info",(3,13,0)):
+    refused("refuse incompatible seal interpreter",lambda:r.parent(src,si["started_unix"]))
+# Exercise the actual first four planned rows of a fresh pilot for every possible VLR predecessor.
+upper=("n512","n768","n1024","n1536","n2048","n3072","n4096")
+assert r.LADDER==tuple(r.vlr.LADDER_ORDER[:r.vlr.LADDER_ORDER.index("e2500")+1])+upper
+ok("calibration coverage",set(r.l4.FITTED)==set(upper)|{"e2500"})
+for previous in r.vlr.LADDER_ORDER:
+    expected=previous if previous in r.LADDER else "e2500"
+    with patch.object(r,"start_info",return_value={**si,"rungs":{"100":previous}}), tempfile.TemporaryDirectory(dir=".") as td:
+        blank=Path(td)
+        shutil.copyfile(run/"k.json",blank/"k.json")
+        result,rows,todo=r.pilot_walk(blank,src,100)
+        assert result is None and todo==rows and len(rows)==4 and all(x[3]==expected for x in rows)
+    ok("pilot starts "+previous+" -> "+expected,True)
+with patch.object(r,"start_info",return_value={**si,"rungs":{"100":"n512"}}):
+    refused("new upper rung cannot be a VLR predecessor",lambda:r.pilot_walk(run,src,100))
+with patch.object(r.l4,"start_rung",return_value="n4096"):
+    refused("changed ladder handoff",lambda:r.pilot_walk(run,src,100))
+# Check paired estimator independently by re-reading game rows. Pair score = mean over the two colours.
+for sims in (100,256):
+    blocks=[]
+    for j in range(4):
+        by={}
+        for ln,t in (("M",si["n_gens"]),("T",k["K"])):
+            net=f"{ln}{si['base']+t-3+j}"
+            scores={}
+            for c in (2*j,2*j+1,2*j+8,2*j+9):
+                name=f"{decision['rungs'][str(sims)]['rung']}_{net}_s{sims}_c{c}"
+                path=run/"cells"/name/f"games_{name}.jsonl"
+                for row in map(json.loads,path.read_text().splitlines()):
+                    scores.setdefault(row["pair_id"],[]).append(.5 if row["result"]=="*" else row["our_score"])
+            assert len(scores)==400 and all(len(x)==2 for x in scores.values())
+            by[ln]=[sum(x)/2 for _,x in sorted(scores.items())]
+        m,t=by["M"],by["T"]
+        a,b=statistics.mean(m),statistics.mean(t)
+        gap=400*math.log10((b/(1-b))/(a/(1-a)))
+        effects=[400/math.log(10)*(y/(b*(1-b))-x/(a*(1-a))) for x,y in zip(m,t)]
+        blocks.append((gap,statistics.variance(effects)/400))
+    d=decision["arms"]["T"]["diffs"][str(sims)]
+    ok(f"{sims} raw cells pooled gap and SE",math.isclose(statistics.mean(x for x,y in blocks),d["diff"])
+       and math.isclose(math.sqrt(sum(y for x,y in blocks))/4,d["se"]))
+
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    bank=Path(tmp)
+    out=bank/r.OUT
+    out.mkdir()
+    def cp(p):
+        q=bank/p
+        q.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(src/p,q)
+        return q
+    for f in ["start.json","k.json","rungs.json"]:
+        cp(f"{r.OUT}/{f}")
+    cp(r.OPENINGS)
+    cp(r.REF)
+    cp("models/"+si["arch"]+".json")
+    swap(cp(f"{r.FORK}/prepared_from_{si['net']}.json"), "source_run", str(bank/si["run"]))
+    for rd in [si["run"],r.FORK]:
+        cp(f"{rd}/loop/run_config.json")
+        cp(f"{rd}/timeline.txt")
+        for g in range(si["base"],si["base"]+2):
+            for f in ["collect/manifest.json","collect/stats.json","train/manifest.json","collect/games.jsonl"]:
+                cp(f"{rd}/loop/gen_{g:04d}/{f}")
+    g=si["base"]+1
+    tr=f"{r.FORK}/loop/gen_{g:04d}/train/manifest.json"
+    def test():
+        return r.valid_gen(out,bank,"T",g)[0]
+    ok("positive T controls",not test())
+    for field,bad in [
+        ("config.settings.value_head_lr_mult",.25),("summary.value_head_lr.mult",.25),
+        ("summary.value_head_lr.realised_step_ratio",.25),("summary.value_head_lr.applied_step_norm",.11),
+        ("summary.value_head_lr.computed_step_norm",4.0),("summary.value_head_lr.steps_scaled",1),
+        ("summary.value_head_lr.peak_effective_lr",[0,0]),("summary.value_head_lr.final_effective_lr",[0,0]),
+        ("summary.value_head_lr.scaled_tensors",["wrong"]),("summary.value_head_lr.head_numel",1),
+        ("summary.realised_w_wdl",.5),("summary.realised_lr_param_groups",[.1,.1]),
+        ("summary.optimizer_continue_check.reapplied",True),("summary.optimizer_continue_check.group_differed",[1]),
+        ("summary.optimizer_continued",False),("summary.end_step",1),("summary.weight_average.total_updates",9),
+        ("summary.window_rows",1),("inputs.gen_0001",dict(sha256="0")),("inputs.init_checkpoint.sha256","0"),("inputs.prev_trainer_checkpoint.sha256","0"),
+        ("inputs.weight_average_carried.sha256","0"),(f"inputs.gen_{g:04d}.sha256","0"),("git.dirty",True)]:
+        swap(bank/tr,field,bad)
+        ok("reject "+field, bool(test()))
+        cp(tr)
+    rc=f"{r.FORK}/loop/run_config.json"
+    swap(bank/rc,"settings.w_wdl",.5)
+    refused("extra config change",test)
+    cp(rc)
+    swap(out/"k.json","K",1)
+    with patch.object(r,"derive_k",return_value=k):
+        refused("changed K seal",lambda:r.checked_k(out,bank))
+    cp(f"{r.OUT}/k.json")
+    path=bank/r.FORK/"timeline.txt"
+    old=path.read_text()
+    for tag,content in [("unmatched timing",old.splitlines()[0]+"\n"+next(x for x in old.splitlines() if " start mono_ns=" in x)),
+                        ("changed timing line",old.replace("mono_ns=","clock=")),("replayed timing",old+old)]:
+        path.write_text(content)
+        refused(tag,lambda:list(r.attempts(bank,si,"T")))
+    path.write_text("")
+    with patch.object(r, "wall_now", return_value=si["deadline"] - 1200):
+        ok("late timestamp rejected before opening interval", r.stamp(bank,"T",g,"start")==14 and not path.read_bytes())
+    with patch.object(r, "wall_now", return_value=si["started_unix"] + 1):
+        r.stamp(bank,"T",g,"start")
+        r.stamp(bank,"T",g,"rc=8")
+    ok("monotonic clock round trip",len(list(r.attempts(bank,si,"T")))==1)
+    stats=f"{r.FORK}/loop/gen_{g:04d}/collect/stats.json"
+    swap(bank/stats,"resign.played_out_wrong",250)
+    ok("Wilson stop",r.pool(bank,si,"T",1)["stopped_at"]==1)
+    ok("wrong-count mismatch",bool(test()))
+    cp(stats)
+    label,net,s,rung,offset,n,_=r.plan(run,src)[0]
+    cell=out/"cells"/label
+    shutil.copytree(run/"cells"/label,cell)
+    games=cell/f"games_{label}.jsonl"
+    st=r._json(cell/f"settings_{label}.json")
+    kv=dict(label=label,sha=st["ours"]["sha256"],sims=s,rung=rung,tb=st["ours"]["syzygy"],pair_offset=offset,
+            pairs=n,openings_sha=r.vi.L3_SHA,sf_sha=r.SF_SHA,sf_id="Stockfish dev-20260420-ed651aab",
+            pin=r.LADDER_PIN,ref_search=str(bank/r.REF))
+    ok("positive cell",bool(r.checks(bank,cell,kv)))
+    (cell/"DONE").rename(cell/"previous")
+    old=games.read_text()
+    first,rest=old.split("\n",1)
+    for key,value in [("we_are_white",False),("sims",1),("lc0_nodes",1),("opening_id","x"),("result","0-1")]:
+        games.write_text(json.dumps({**json.loads(first),key:value})+"\n"+rest)
+        refused("wrong "+key,lambda:r.checks(bank,cell,kv))
+    games.write_text(old)
+    rows=list(map(json.loads,old.splitlines()))
+    summary=cell/f"summary_{label}.json"
+    original=summary.read_bytes()
+    def put(rows):
+        games.write_text("".join(json.dumps(x)+"\n" for x in rows))
+    put([rows[0]]+[{**x,"lc0_reported_nodes":[]} for x in rows[1:]])
+    refused("199 missing node lists",lambda:r.checks(bank,cell,kv))
+    put([{**x,"termination":"other"} for x in rows])
+    swap(summary,"terminations",{"other":200})
+    refused("unknown termination with matching summary",lambda:r.checks(bank,cell,kv))
+    summary.write_bytes(original)
+    games.write_text(old)
+    game=rows[0]
+    def sample(plies,reports,reason="rules",side="w",opening=0,white=True):
+        return {**game,"plies":plies,"moves":["a"]*plies,"lc0_reported_nodes":reports,
+                "termination":reason,"opening_root_fen":"board "+side,"opening_uci":["b"]*opening,"we_are_white":white}
+    for side in ("w","b"):
+        for opening in (0,1):
+            for white in (True,False):
+                for plies in (0,1,2,3,599):
+                    count=sum(white!=((side=="w")==((opening+i)%2==0)) for i in range(plies))
+                    reports=[512]*count
+                    assert r.validate_moves(sample(plies,reports,"syzygy",side,opening,white),label)==reports
+    ok("40 turn-count controls incl zero opponent turns, both roots and colours",True)
+    ok("600-ply cap",len(r.validate_moves(sample(600,[512]*300,"max_plies"),label))==300)
+    for tag,mutant in [("too long",sample(601,[512]*300)),("early cap",sample(599,[512]*299,"max_plies")),
+                       ("odd reports",sample(3,[512]*2)),("zero nodes",sample(3,[0])),("non-int nodes",sample(3,[1.])),
+                       ("bad length",{**game,"plies":1}),("invalid root",sample(3,[512],side="?"))]:
+        refused(tag,lambda:r.validate_moves(mutant,label))
+    swap(cell/f"summary_{label}.json","finished",0)
+    refused("unfinished summary",lambda:r.checks(bank,cell,kv))
+    # Test on a fresh synthetic opponent command derived from the captured arguments.
+    args=next(a for a in map(json.loads,(src/"opponent.jsonl").read_text().splitlines()) if a[a.index("--label")+1]==label)
+    cp(Path(args[args.index("--checkpoint")+1]).relative_to(src))
+    bank=bank.resolve()
+    for f in src.glob("*.py"):
+        cp(f.name)
+    (bank/".scratch-only").touch()
+    shutil.rmtree(cell)
+    cell.mkdir()
+    args=[x.replace(str(src),str(bank)) for x in args]
+    idx=args.index("--gumbel")+1
+    args[idx]=args[idx].replace("c_visit=50","c_visit=49")
+    subprocess.run([sys.executable,"-IB","opponent.py",*args],check=True,cwd=bank,env={**os.environ,"PANEL_BANK":str(bank)})
+    changed=r._json(cell/f"settings_{label}.json")["ours"]
+    ok("opponent derives Gumbel settings from argv",changed["search"]["gumbel"]["c_visit"]==49 and changed["gumbel_spec"]==args[idx])
+    refused("changed Gumbel",lambda:r.checks(bank,cell,kv))
+
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    bank=Path(tmp).resolve()
+    cp(r.OUT+"/start.json")
+    # A link inside B must fail before the copy, even when unrelated to a sealed file.
+    base=bank/si["run"]/"loop"/f"gen_{si['base']:04d}"
+    base.mkdir(parents=True)
+    (base/"unexpected").symlink_to(bank/r.OUT/"start.json")
+    shell=(src/"prepare_run_VHD.sh").read_text().replace(str(src),str(bank))
+    assert str(sys.executable) in shell and f"BANK={bank}" in shell and ".venv/" not in shell
+    probe=subprocess.run(["bash","-s","T"],input=shell,capture_output=True,text=True)
+    ok("linked file in full generation refused before prepare",probe.returncode==1 and "symlink in source" in probe.stdout)
+    win=decision["next_run"]
+    g=decision["next_generation"]
+    d=Path(win)/"loop"/f"gen_{g:04d}"/"collect"
+    shutil.copytree(src/d,bank/d)
+    c=bank/d/"manifest.json"
+    c.write_text(c.read_text().replace(str(src),str(bank)))
+    def replay():
+        return r.replay_digests(bank,win,g)
+    ok("sealed latest collection",replay()==decision["next_replay"])
+    for key in ("starts.txt","games.jsonl","shards/shard_00000.meta.npz","shards/shard_00001.zarr/rows"):
+        item=bank/d/key
+        data=item.read_bytes()
+        item.write_bytes(data+b"!")
+        refused("changed "+key, replay)
+        item.unlink()
+        refused("missing "+key, replay)
+        item.symlink_to(src/d/key)
+        refused("linked "+key, replay)
+        item.unlink()
+        item.write_bytes(data)
+    before=c.read_bytes()
+    for name in ("starts","games","shards"):
+        fields=r._json(c)
+        del fields["outputs"][name]
+        c.write_text(json.dumps(fields))
+        refused("missing output "+name,replay)
+        c.write_bytes(before)
+    ok("restored collection",replay()==decision["next_replay"])
+print("checks",len(successful))

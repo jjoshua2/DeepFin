@@ -1,0 +1,106 @@
+"""Pure CPU controls, no engine subprocesses. Uses a verified local observation subset and synthetic data."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from analyze import fit, recommend, render, rule
+from validate import PLAN, INPUT, admit, row, need, settings
+
+
+def reject(fn, why):
+    try:
+        fn()
+    except ValueError as e:
+        need(str(e) == why, repr(e))
+        print("PASS reject", why)
+    else:
+        raise ValueError("missed mutant " + why)
+
+
+def main():
+    src = Path(sys.argv[1])
+    data = json.loads(Path(sys.argv[2]).read_text())
+    need(data["mode"] == "SMOKE", "smoke only")
+    for k, wdl in zip(list(PLAN)[:4], [[241, 82, 477], [273, 61, 466]], strict=False):
+        need(data["stats"][k]["wdl"] == wdl, "first controls")
+    key = "n256__e2500"
+    g = json.loads((src / "games" / (key + ".jsonl")).open().readline())
+    op = {"id": g["opening_id"], "line": g["opening_line"]}
+    ident = g["pair_id"], g["half"]
+    row(g, key, op, set(), 400)
+    reject(lambda: row(g, key, op, {ident}, 400), "duplicate")
+    for k, v, why in [
+        ("opening_line", "bad", "opening"),
+        ("white", g["black"], "colors"),
+        ("score_a", 2, "score"),
+        ("nodes", [], "array length"),
+        ("pair_id", 400, "range"),
+        ("nodes", [0] * g["plies"], "nodes"),
+    ]:
+        reject(lambda: row({**g, k: v}, key, op, set(), 400), why)
+    s = json.loads((src / "settings" / (key + ".json")).read_text())
+    ref = deepcopy(s["engines"]["n256"]["options"][:3])
+    for attr in ["go", "options", "tb_lines"]:
+        bad = deepcopy(s)
+        bad["engines"]["n256"][attr] = [] if attr != "go" else "go nodes 4096"
+        reject(lambda: settings(bad, key, ref), "n256 " + ("identity or tables" if attr == "tb_lines" else "protocol"))
+    with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as td:
+        tmp = Path(td)
+        reject(lambda: admit(tmp, tmp), "no PLAY_DONE")
+        (tmp / "PLAY_DONE").write_text("ok")
+        (tmp / "games").mkdir()
+        reject(lambda: admit(tmp, tmp), "file set")
+        (tmp / "FAILED").touch()
+        reject(lambda: admit(tmp, tmp), "FAILED present")
+        result = fit(data["pairs"], 64)
+        need(result == fit(data["pairs"], 64), "fit seed")
+        need(recommend(result) is None, "subset must not select")
+        render(data, result, tmp)
+        need(not (tmp / "ladder4_rule.py").exists(), "subset must not emit rule")
+        print("PASS repeat fit and subset hold")
+        print((tmp / "evidence.md").read_text())
+        # Exercise a full grid, including a saturated comparison and every 100-pair row.
+        strength = dict(
+            zip(
+                "e2350 e2500 n256 n384 n512 n768 n1024 n1536 n2048 n3072 n4096 e2650 e2800 e2950 e3100".split(),
+                [-100, 0, -80, -30, 40, 110, 180, 250, 320, 390, 460, 50, 80, 110, 140],
+                strict=True,
+            )
+        )
+        obs = {}
+        for label, n in PLAN.items():
+            a, b = label.split("__")
+            p = 1 / (1 + 10 ** ((strength[b] - strength[a]) / 400))
+            obs[label] = [2 * p] * n
+        expected = fit(obs, 64)
+        need(max(abs(expected["ratings"][k]["elo"] - strength[k]) for k in strength) < 1e-6, "fit scale")
+        choice = recommend(expected)
+        need(choice and len(choice["selected"]) == 7, "synthetic order")
+        rule(expected, choice, tmp)
+        sys.path.insert(0, str(INPUT / "rules"))
+        sys.path.insert(0, str(tmp))
+        import ladder4_rule as ladder
+
+        need(all(ladder.start_rung(r) == "e2500" for r in ["e2650", "e2800", "e2950", "e3100"]), "fallback")
+        need(ladder.start_rung("e2350") == "e2350", "preserve")
+        reject(lambda: ladder.start_rung("bogus"), "unknown VLR rung")
+        probes = ladder.probe(str(INPUT / "cellcopy"))
+        need(all(line.startswith("PASS") for line in probes), str(probes))
+        print("PASS synthetic 24-edge grid, ratings and fallback,", len(probes), "rule probes")
+        obs["n4096__e2500"] = [2.0] * 100
+        checked = fit(obs, 64)
+        need(
+            checked["direct"]["n4096__e2500"]["saturated"] == 65 and "elo" not in checked["direct"]["n4096__e2500"],
+            "saturation",
+        )
+        print("PASS saturated edge has no direct Elo")
+
+
+if __name__ == "__main__":
+    main()

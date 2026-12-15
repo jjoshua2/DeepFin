@@ -1,0 +1,135 @@
+"""No game data. Small random eight-block model, physical routing mutants and sealed replay."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import numpy as np
+import torch
+from chess_anti_engine.model import ModelConfig, build_model, checkpoint_arch
+
+import branch
+import checks
+import width as w
+from checks import reject
+
+
+@torch.no_grad()
+def mutants(actor):
+    model = branch.Optional(actor)
+    x = torch.randn(8, 175, 8, 8)
+    branch.compare(model, x, True)
+    model.extra[2].weight.normal_(0, 0.003)
+    model.extra[2].bias.normal_(0, 0.003)
+    branch.compare(model, x, False)
+
+    def dense(h, base, mask):
+        return torch.where(mask[:, None, None], base + model.extra(h), base)
+
+    def wrong(h, base, mask):
+        return sparse(h, base, mask).flip(0)
+
+    def bad_concat(h):
+        return model.block.ffn[2](model.block.ffn[1](model.block.ffn[0](h)))
+
+    sparse = model.sparse
+    with patch.object(model, "sparse", dense):
+        reject("physical schedule", branch.compare, model, x, False)
+    with patch.object(model, "sparse", wrong):
+        reject("logit mismatch", branch.compare, model, x, False)
+    with patch.object(model, "wider", bad_concat):
+        reject("logit mismatch", branch.compare, model, x, False)
+    with patch.object(model.block, "residual_branch_scale", 1.0):
+        reject("residual or normalization", branch.compare, model, x, False)
+    reject("routing mask", model.forward, x, "route", lambda h: h[:, 0])
+    reject("token mismatch", branch.token_error, x, x * float("nan"))
+
+
+def check():
+    with TemporaryDirectory() as tmp:
+        test = Path(tmp)
+        for file in w.HERE.glob("*.py"):
+            (test / file.name).write_bytes(file.read_bytes())
+        w.verify_archive(test)
+        (test / "records.py").write_bytes(b"changed")
+        reject("wrong shared modules", w.verify_archive, test)
+    checks.selectors()
+    checks.training_record()
+    checks.arithmetic()
+    with TemporaryDirectory() as tmp, patch.dict(w.r.QUOTA, dict.fromkeys(w.GROUPS, 32)):
+        root = Path(tmp)
+        actor = root / "synthetic.pt"
+        cfg = ModelConfig(
+            num_layers=8,
+            embed_dim=16,
+            num_heads=2,
+            ffn_mult=1.5,
+            smolgen_mode="per_layer",
+            smolgen_hidden_channels=4,
+            smolgen_hidden_sz=16,
+            smolgen_gen_sz=16,
+            smolgen_bias_scale="layer_head",
+            use_deepnorm=True,
+            input_pos_encoding="arc_adapter",
+            policy_embedding_mode="linear",
+            categorical_head_coupled=True,
+            policy_encoding="lc0_1858",
+        )
+        torch.save({"arch": checkpoint_arch(cfg), "model": build_model(cfg).state_dict()}, actor)
+        mutants(actor)
+        out = root / "evidence"
+        out.mkdir()
+        (out / "actor.pt").write_bytes(actor.read_bytes())
+        checks.fixtures(out)
+        for g in w.GROUPS:
+            file = out / f"selection{g}.json"
+            data = w.r.read(file)
+            for i, row in enumerate(data["records"]):
+                row["opening"] = f"{g}/{i}"
+            file.unlink()
+            w.r.save(file, data)
+        with (
+            patch.object(w, "OLD_IDS", w.r.fingerprint(["old"])),
+            patch.object(w, "HISTORY", w.r.fingerprint({})),
+            patch.object(w, "ACTOR", w.r.file_sha(actor)),
+            patch.object(branch, "DIM", 16),
+        ):
+
+            def budget():
+                return {}
+
+            w.r.save(out / "exclude.json", ["198/0"])
+            with patch.object(w, "OLD_IDS", w.r.fingerprint(["198/0"])):
+                reject("opening reuse", w.partitions, out)
+            (out / "exclude.json").unlink()
+            w.r.save(out / "exclude.json", ["old"])
+            sources = {str(g): {"actor": w.ACTOR, "files": {"model_avg": w.ACTOR}} for g in (197, *w.GROUPS)}
+            for g in (197, 198):
+                sources[str(g)].update({k: w.r.PINS[g, k] for k in ("train", "collect")})
+            w.r.save(out / "sources.json", sources)
+            w.r.save(out / "history.json", {})
+            w.r.save(out / "provenance.json", {"study": w.c.study_sources()})
+            w.freeze(out, "inputs")
+            branch.execute(actor, out, budget, {})
+            report = w.summary(out)
+            assert report["status"] == "WEAK_INTERVENTION"
+            assert report["effective_updates"] == 2
+            w.r.save(out / "report.json", report)
+            w.r.save(out / "cost.json", {})
+            w.seal_output(out, budget, report)
+            seal = w.r.file_sha(out / w.c.SEAL)
+            assert w.replay_result(out, seal) == report
+            audit = w.r.read(out / "audit.json")
+            audit["204"][0]["k"] += 1
+            raw = (out / "audit.json").read_bytes()
+            (out / "audit.json").unlink()
+            w.r.save(out / "audit.json", audit)
+            reject("audit discrepancy", w.summary, out)
+            (out / "audit.json").write_bytes(raw)
+            reject("wrong result seal", w.replay_result, out, "f" * 64)
+            with np.load(out / "pred204.npz", allow_pickle=False) as z:
+                changed = dict(z)
+            changed["routed"][0] ^= True
+            np.savez_compressed(out / "pred204.npz", **changed)
+            reject("router drift", w.summary, out)
+            reject("unexpected files", w.check_inventory, out, seal)

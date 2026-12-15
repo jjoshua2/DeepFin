@@ -1,0 +1,25 @@
+== the happy path (VI -> VA79)
+happy_va                       want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+== stage 0 (scenarios.sh)
+rate_low                       want 1   got 1   PASS | VL: stage 0: M79's collect rate is below the registered floor (32,000 simulations / s: the starved regime); the parts are moved aside and the stage retries (exit 1)
+   rate_low: parts moved aside 8; bench.json sealed: no (want 8 / no)
+rate_low                       want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL HARM (at this horizon); VH NOT RESOLVED; next main-line net VA115
+   rate_low rerun: stage 0 parts started 4 (want 4)
+mem_high                       want 13  got 13  PASS | VL: STOPPED: s384x10's stage-0 peak GPU memory is over the registered ceiling (not retryable)
+seal_bench                     want 12  got 12  PASS | VL: INVALID: bench.json disagrees with stage 0's outputs
+== stage 0 (scenarios2.sh)
+rate_high                      want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+   rate_high: 1 report line (want 1); bench.json sealed: yes (want yes); rate_above_report True (want True); bring-up VL started 1 (want 1)
+bench_settings                 want 13  got 13  PASS | VL: STOPPED: a stage-0 train replay did not request or realise the registered settings (pin, VA79's settings, lr, value head, average, snapshot, architecture): the bring-ups would not either (not retryable)
+   bench_settings: L_train FAILS: requested settings = VA79's train settings (VA's flags, seed 2026120601) - ; bring-up started 0 (want 0); bench.json absent (want absent)
+bench_pin                      want 13  got 13  PASS | VL: STOPPED: a stage-0 train replay did not request or realise the registered settings (pin, VA79's settings, lr, value head, average, snapshot, architecture): the bring-ups would not either (not retryable)
+   bench_pin: M_train FAILS: the replay ran at fbf5a64db, clean -
+== the five registered files in every bank this re-run ran
+   happy_va: byte-identical
+   rate_low: byte-identical
+   mem_high: byte-identical
+   seal_bench: byte-identical
+   rate_high: byte-identical
+   bench_settings: byte-identical
+   bench_pin: byte-identical
+STAGE0 RERUN DONE

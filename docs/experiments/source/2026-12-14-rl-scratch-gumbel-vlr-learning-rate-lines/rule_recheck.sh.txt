@@ -1,0 +1,15 @@
+#!/bin/bash
+# The changed decision on every finished dry bank: the new rule's rule-dry against the rule.json the first rule sealed
+# (same cells, same generations; only the words / next net may differ)
+V=<SCRATCH>; P=<CPU_PY>
+for d in $V/dry/*/run_VLRnext/rule.json; do
+  n=$(basename $(dirname $(dirname $d)))
+  new=$(cd /tmp && $P -I $V/ref/va_vlr_rule.py rule-dry $V/dry/$n/run_VLRnext $V/dry/$n 2>&1 | tail -1 | $P -I -c 'import json,sys
+try:
+    d = json.loads(sys.stdin.read()); print("H", d["arms"]["H"]["word"], "/ Q", d["arms"]["Q"]["word"], "/ next", d["main_line_next"])
+except ValueError:
+    print("(rule-dry refused)")')
+  old=$($P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("H", d["arms"]["H"]["word"], "/ Q", d["arms"]["Q"]["word"], "/ next", d["main_line_next"])' $d)
+  vi=$($P -I $V/stubtools/viw.py $d $V/ref)
+  printf '%-22s sealed (first rule): %s | VI arm_word: %s\n%-22s new rule: %s\n' "$n" "$old" "$vi" "" "${new:-(rule-dry refused or no line)}"
+done

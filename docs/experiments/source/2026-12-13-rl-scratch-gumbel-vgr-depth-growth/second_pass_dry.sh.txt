@@ -1,0 +1,28 @@
+#!/bin/bash
+# second_pass_check.py on stub banks of VFE2's outcomes (made by VFE2's own driver): as made, and with the field the
+# real loop writes and VFE2's stub launcher predates (weight_average.averaged_numel) added to VFE2's generations, so the
+# PROVEN path runs end to end; and on the real bank now (VL2 unfinished, VFE2 not started).
+S=<SCRATCH>
+P=/usr/bin/python3
+T=$S/sp_test; rm -rf $T; mkdir -p $T/rule/models
+cp $S/app/va_vgr_rule.py $T/rule/; cp $S/app/s256x12.json $T/rule/models/
+for f in va_vfe2_rule.py va_vl2_rule.py va_vi_rule.py va_next_rule.py deq_rule.py ladder2_rule.py anchor_rule.py; do cp $S/ref/$f $T/rule/; done
+run() { mkdir -p $T/view_$1; echo "== $2"; nice -n 19 $P -I $S/stubtools/second_pass_check.py "$3" $T/rule $T/view_$1 2>&1 | cut -c1-260; echo "rc=${PIPESTATUS[0]}"; }
+run f_ve_asmade "stub out_f_ve as VFE2's driver made it (no averaged_numel in its records)" $S/vfe2run/dry/out_f_ve
+cp -al $S/vfe2run/dry/out_f_ve $T/bank_f_ve
+$P -I - $T/bank_f_ve <<'PY'
+import json, sys
+from pathlib import Path
+b = Path(sys.argv[1])
+for rd in ("run_VE", "run_VFE2"):
+    for p in sorted((b / rd / "loop").glob("gen_*/train/manifest.json")):
+        if int(p.parent.parent.name[4:]) < 115:
+            continue
+        d = json.loads(p.read_text()); wa = d["summary"].get("weight_average")
+        if wa is None:
+            continue
+        wa["averaged_numel"] = 16001237
+        p.unlink(); p.write_text(json.dumps(d, indent=1))
+PY
+run f_ve_numel "stub out_f_ve with averaged_numel added (the PROVEN path)" $T/bank_f_ve
+run real "the real bank now" <BANK>

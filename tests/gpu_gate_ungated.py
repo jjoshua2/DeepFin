@@ -9,6 +9,7 @@ in neither list until it is gated: the coverage test fails until it is.
 from __future__ import annotations
 
 UNGATED: dict[str, str] = {
+    'scripts/convert_tied_checkpoint.py': 'offline CPU-only build required, CUDA identifies the saved RNG metadata only',
     'scripts/adapt_raw_bt4_sidecars.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
     'scripts/analyze_varying_budget_controller.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
     'scripts/arena_openings_minus_screen.py': "reviewed: imports arena_standard only for its opening samplers; no CUDA call and no child process (the enumeration's 'child' was docstring text)",

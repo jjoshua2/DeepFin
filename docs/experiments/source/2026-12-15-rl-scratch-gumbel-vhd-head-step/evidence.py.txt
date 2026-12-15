@@ -1,0 +1,63 @@
+"""Summarize the documented CPU runs. Write only portable identities and outcome fields."""
+import hashlib
+import json
+import sys
+from pathlib import Path
+assert __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode
+app,panel=map(Path,sys.argv[1:])
+
+def j(path):
+    return json.loads(path.read_text())
+
+def log(name):
+    return Path(name).read_text().rstrip()
+
+assert log(panel/"G-tests.log").replace("inputs.gen_0056.sha256","inputs.gen_0224.sha256")==log(panel/"VH-tests.log")
+assert log(panel/"G-boundaries.log")==log(panel/"VH-boundaries.log")
+assert (panel/"G/PANEL_STOP_SEEN").is_file() and "STOP_ALL present before next stage following T56" in log(panel/"G-stop.log")
+assert log(panel/"G-tests.log").splitlines()[-1]=="checks 129"
+assert sum(line.startswith("PASS ") for line in log(panel/"G-tests.log").splitlines())==129
+assert sum(int(line.split()[1]) for line in log(panel/"G-boundaries.log").splitlines())==36
+assert sum(line.startswith("PASS ") for line in log(panel/"reference.log").splitlines())==37
+assert log("mutants.log").count("CLI options and complete neutral cell")==7
+assert "VGR exact replay differences 0 max absolute 0" in log(panel/"seal.log")
+assert "VGR exact replay differences" in log("lint-seal.log")
+names=("ladder4_rule.py","launch_scratch_VHD.sh","prepare_run_VHD.sh","va_vhd_rule.py","check_VHD_ready.sh","run_VHD.sh")
+manifest=[hashlib.sha256((app/name).read_bytes()).hexdigest()+"  "+name for name in names]
+for module in ("ladder4_rule.py","va_vhd_rule.py"):
+    assert (app/module).read_bytes()==(panel/"imports"/module).read_bytes()
+evidence=["VHD verification. All VHD scores, timing intervals and outcomes here are synthetic.",
+          "Six installer inputs",*manifest,log("neutral.log"),"","VGR and VLR initializer",log(panel/"seal.log"),
+          "Comparison with the CPU parser environment",log("lint-seal.log"),"",
+          "Frozen references and ladder probes", log(panel/"reference.log"),"","Calibration and guard mutations",
+          log("mutants.log"),"","Restored optimizer with synthetic gradients"]
+probes=[l for l in Path("head.log").read_text().splitlines() if l.startswith("PROBE ")]
+assert len(probes)==12 and all(abs(float(l.split()[4])-float(l.split()[5]))<8e-8 for l in probes)
+evidence+=probes
+for base,origin,m,t,k,mt,tt,attempts in [(55,"G",16,16,16,6720,6881,33),(223,"VH",24,23,22,10080,9856,47)]:
+    root=panel/origin
+    out=root/"run_VHDnext"
+    d=j(out/"rule.json")
+    si=j(out/"start.json")
+    ks=j(out/"k.json")
+    assert (si["origin"],si["base"],si["n_gens"],ks["actual_t"],ks["K"])==(origin,base,m,t,k)
+    assert (d["durations_ns"]["M"],d["durations_ns"]["T"])==(mt*10**9,tt*10**9)
+    assert len(ks["attempts"])==attempts==len((root/"phase.jsonl").read_text().splitlines())
+    assert len(j(out/"mechanism.json"))==m+t
+    assert d["next_generation"]==base+k and d["adopted_arm"]=="T"
+    assert d["rungs"]["100"]["rung"]=="n512" and d["rungs"]["256"]["rung"]=="n1024"
+    assert "validated VLR parent" in log(panel/(origin+"-parent.log"))
+    assert "Continue T"+str(base+k)+" " in log(panel/(origin+"-rederive.log"))
+    cells=list((out/"cells").glob("*/DONE"))
+    assert len(cells)==88 and sum(p.parent.name.startswith("pilot_") for p in cells)==24
+    assert len((root/"opponent.jsonl").read_text().splitlines())==88
+    assert "finished: T - M: HELPS." in log(panel/(origin+".log"))
+    assert log(panel/(origin+"-argv.log")).count("PASS original flag mutant")==4
+    assert "PASS 18 additional parser" in log(panel/(origin+"-argv.log"))
+    assert "PASS "+str(attempts) in log(panel/(origin+"-argv.log"))
+    evidence += ["",f"Synthetic {origin} from {si['net']} with {m} M and {t} T, through K={k}, {mt}s vs {tt}s",
+                 f"{attempts} attempts, 24 pilots, 64 deciding cells, {m+t} mechanism rows",
+                 log(panel/(origin+"-parent.log")),log(panel/(origin+"-argv.log")),log(panel/(origin+"-rederive.log")),
+                 "Second rule invocation agreed with sealed rule.json"]
+evidence += ["","Both panels passed these controls and mutants. The gen_0056 input in G is gen_0224 in VH.",log(panel/"G-tests.log"),log(panel/"G-boundaries.log")]
+print(*evidence,sep="\n")

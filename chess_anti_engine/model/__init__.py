@@ -24,7 +24,7 @@ from chess_anti_engine.utils.architecture import (
 )
 
 from .tiny import TinyNet
-from .transformer import ChessNet, TransformerConfig
+from .transformer import ChessNet, TiedPassTransformerConfig, TransformerConfig, validate_loop
 
 # Bump this when ModelConfig gains a field that a defaulted value would
 # misrepresent. Trainer embeds this version when saving; the UCI loader
@@ -63,7 +63,8 @@ from .transformer import ChessNet, TransformerConfig
 # `dataclasses.asdict(ModelConfig)`, which emits the key even when it is None.
 # An arena / audit / UCI run driven from a pre-merge worktree will hard-fail on
 # a fresh checkpoint -- loudly, which is the point, but plan the merge for it.
-ARCH_SCHEMA_VERSION = 20
+ARCH_SCHEMA_VERSION = 20  # ordinary checkpoints, readable by deployed v20 workers
+TIED_PASS_SCHEMA_VERSION = 21  # explicit extension, requires all three loop fields
 
 
 @dataclass
@@ -127,6 +128,51 @@ class ModelConfig:
     phase_piece_thresholds: tuple[int, int] = DEFAULT_PHASE_PIECE_THRESHOLDS
 
 
+@dataclass(kw_only=True)
+class TiedPassModelConfig(ModelConfig):
+    """An explicit topology extension. Ordinary v20 checkpoint and manifest
+    payloads stay byte-compatible. Tied checkpoints write v21 so older
+    strict loaders refuse them before loading a single weight.
+    """
+
+    loop_start: int
+    loop_length: int
+    loop_passes: int
+
+    def __post_init__(self) -> None:
+        if self.kind != "transformer":
+            raise ValueError("tied passes require a transformer")
+        validate_loop(self.loop_start, self.loop_length, self.loop_passes, self.num_layers)
+
+
+_LOOP_KEYS = ("loop_start", "loop_length", "loop_passes")
+
+
+def model_config_type(payload: dict) -> type[ModelConfig]:
+    """Recognize only complete loop specs, including on resume."""
+    present = set(payload).intersection(_LOOP_KEYS)
+    if not present:
+        return ModelConfig
+    if len(present) != len(_LOOP_KEYS):
+        raise ValueError("loop_start, loop_length and loop_passes must be supplied together")
+    return TiedPassModelConfig
+
+
+def arch_version(config_type: type[ModelConfig]) -> int:
+    return TIED_PASS_SCHEMA_VERSION if issubclass(config_type, TiedPassModelConfig) else ARCH_SCHEMA_VERSION
+
+
+def checkpoint_arch(cfg: ModelConfig) -> dict:
+    """The exact architecture payload shared by training and export."""
+    return {"_schema_version": arch_version(type(cfg)), **dataclasses.asdict(cfg)}
+
+
+def _loop_fields(cfg: ModelConfig) -> dict[str, int]:
+    if isinstance(cfg, TiedPassModelConfig):
+        return {k: getattr(cfg, k) for k in _LOOP_KEYS}
+    return {}
+
+
 def model_config_from_manifest_dict(mc: dict) -> ModelConfig:
     """Build a ModelConfig from the ``model_config`` block of a publish manifest.
 
@@ -138,7 +184,8 @@ def model_config_from_manifest_dict(mc: dict) -> ModelConfig:
     silently rebuild with checkpointing OFF on resume and large runs could OOM.
     """
     num_layers = int(mc.get("num_layers", 6))
-    return ModelConfig(
+    return model_config_type(mc)(
+        **{k: mc[k] for k in _LOOP_KEYS if k in mc},
         kind=str(mc.get("kind", "transformer")),
         embed_dim=int(mc.get("embed_dim", 256)),
         num_layers=num_layers,
@@ -314,12 +361,16 @@ def _reject_incompatible_arch_schema(arch: dict) -> None:
     silent topology/optimizer-state mismatch this path prevents.
     """
     version = arch.get("_schema_version")
-    if isinstance(version, int) and version > ARCH_SCHEMA_VERSION:
+    config_type = model_config_type(arch)
+    supported = arch_version(config_type)
+    if config_type is TiedPassModelConfig and (type(version) is not int or version < supported):
+        raise ValueError(f"tied passes require checkpoint arch schema v{supported}")
+    if isinstance(version, int) and version > supported:
         raise ValueError(
             f"checkpoint arch schema v{version} is newer than this build "
-            f"(v{ARCH_SCHEMA_VERSION}); upgrade chess_anti_engine before resuming"
+            f"(v{supported}); upgrade chess_anti_engine before resuming"
         )
-    valid = {f.name for f in dataclasses.fields(ModelConfig)}
+    valid = {f.name for f in dataclasses.fields(config_type)}
     unknown = {k for k in arch if k != "_schema_version"} - valid
     if unknown:
         raise ValueError(
@@ -348,7 +399,8 @@ def model_config_from_flat_config(
     smaller fallback models when those keys were absent.
     """
     num_layers = int(cfg.get("num_layers", num_layers_default))
-    return ModelConfig(
+    return model_config_type(cfg)(
+        **{k: cfg[k] for k in _LOOP_KEYS if k in cfg},
         kind=str(cfg.get("model", "transformer")),
         embed_dim=int(cfg.get("embed_dim", embed_dim_default)),
         num_layers=num_layers,
@@ -423,6 +475,7 @@ def model_config_to_manifest_dict(cfg: ModelConfig) -> dict:
         num_layers=int(cfg.num_layers),
     )
     return {
+        **_loop_fields(cfg),
         "kind": str(cfg.kind),
         "embed_dim": int(cfg.embed_dim),
         "num_layers": int(cfg.num_layers),
@@ -537,7 +590,9 @@ def build_model(cfg: ModelConfig) -> torch.nn.Module:
     if cfg.kind == "tiny":
         return _attach_runtime_model_metadata(TinyNet(in_planes=in_planes), cfg)
     if cfg.kind == "transformer":
-        tcfg = TransformerConfig(
+        config_type = TiedPassTransformerConfig if isinstance(cfg, TiedPassModelConfig) else TransformerConfig
+        tcfg = config_type(
+            **_loop_fields(cfg),
             in_planes=in_planes,
             embed_dim=int(cfg.embed_dim),
             num_layers=int(cfg.num_layers),
@@ -886,6 +941,36 @@ class TolerantLoadReport:
     compile_prefix_normalized: bool
 
 
+def declares_tied_arch(arch: object) -> bool:
+    """Detect tied metadata, including a damaged or incomplete spec."""
+    return isinstance(arch, dict) and (
+        arch.get("_schema_version") == TIED_PASS_SCHEMA_VERSION or any(k in arch for k in _LOOP_KEYS)
+    )
+
+
+def check_loop_arch(arch: object, target: ModelConfig | torch.nn.Module) -> None:
+    """Gate shapes identify the number of visits, but not which blocks are revisited."""
+    if not isinstance(arch, dict):
+        return  # no embedded architecture, e.g. a bare state dict
+    cfg = getattr(target, "cfg", None) if isinstance(target, torch.nn.Module) else target
+    tied = isinstance(cfg, (TiedPassModelConfig, TiedPassTransformerConfig))
+    if not tied and not declares_tied_arch(arch):
+        return
+    if not tied or arch.get("_schema_version") != TIED_PASS_SCHEMA_VERSION or any(
+        type(arch.get(k)) is not int or arch[k] != getattr(cfg, k) for k in _LOOP_KEYS
+    ):
+        raise ValueError("tied segment mismatch between checkpoint architecture and model")
+
+
+def check_loop_gates(source: dict, target: dict) -> None:
+    """Refuse silent changes in effective depth before copying any weights."""
+    def gates(state: dict) -> dict:
+        return {k: v.shape for k, v in state.items() if k.rsplit(".", 1)[-1] == "loop_gates"}
+
+    if gates(source) != gates(target):
+        raise ValueError("loop_gates mismatch: a tied segment requires matching model and checkpoint topology")
+
+
 def load_state_dict_tolerant(
     model: torch.nn.Module,
     ckpt_state: dict,
@@ -895,7 +980,8 @@ def load_state_dict_tolerant(
 ) -> TolerantLoadReport:
     """Load checkpoint into *model*, tolerating shape and key mismatches.
 
-    Any key whose shape differs between checkpoint and model is silently
+    A tied segment requires matching loop_gates keys and shapes before
+    any copy. Any other key whose shape differs between checkpoint and model is
     dropped (model keeps its freshly-initialised weights for that layer).
     Missing and unexpected keys are logged but not fatal, allowing
     architecture changes (new layers, renamed modules) to load gracefully.
@@ -910,6 +996,7 @@ def load_state_dict_tolerant(
     raw_keys = set(ckpt_state)
     ckpt_state = _normalize_orig_mod_prefix(ckpt_state, model_state=model_state)
     prefix_normalized = set(ckpt_state) != raw_keys
+    check_loop_gates(ckpt_state, model_state)
     ckpt_state = _migrate_qkv_keys(ckpt_state, model_state=model_state, label=label)
     ckpt_state = _migrate_input_plane_columns(ckpt_state, model_state=model_state, label=label)
     filtered, skipped = _filter_shape_mismatches(ckpt_state, model_state)

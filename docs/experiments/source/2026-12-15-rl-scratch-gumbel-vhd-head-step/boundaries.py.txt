@@ -1,0 +1,152 @@
+"""Inject waits and resource loss into the neutral fixture's retry paths. Run in scratch only."""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+assert __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode
+assert os.getpriority(os.PRIO_PROCESS,0)==19 and len(os.sched_getaffinity(0))<=2
+assert not os.environ.get("CUDA_VISIBLE_DEVICES")
+src=Path(sys.argv[1]).resolve()
+assert (src/".scratch-only").is_file() and src.is_relative_to(Path.cwd()) and not src.is_relative_to(Path.home()/"chess-artifacts")
+sys.path.insert(0,str(src))
+app=Path(sys.argv[2]).resolve()
+sys.path.insert(0,str(app))
+import va_vhd_rule as r
+
+assert r.CUTOFF == 1797476400
+si=r.start_info(src/r.OUT)
+gi=2**30
+for disk,ram,expected in [
+    (10*gi, "MemAvailable: 20971520 kB", 0),
+    (10*gi-1, "MemAvailable: 20971520 kB", 9),
+    (10*gi, "MemAvailable: 20971519 kB", 3),
+    (10*gi, "MemAvailable: 30000000 MB", 3),
+    (10*gi, "", 3),
+    (10*gi, "MemAvailable: ?", 3),
+]:
+    with patch.object(shutil,"disk_usage",return_value=SimpleNamespace(free=disk)), patch.object(Path,"read_text",return_value=ram):
+        assert r.resources(src)==expected
+with patch.object(shutil,"disk_usage",side_effect=OSError):
+    assert r.resources(src)==9
+with patch.object(shutil,"disk_usage",return_value=SimpleNamespace(free=10*gi)),patch.object(Path,"read_text",side_effect=OSError):
+    assert r.resources(src)==3
+print("PASS 8 resource boundaries and unreadable inputs")
+for stage,reserve in (("generation",1200),("cell",600),("prepare",1800)):
+    assert r.enough_time(si,stage,si["deadline"]-reserve-.1)
+    assert not r.enough_time(si,stage,si["deadline"]-reserve)
+print("PASS 6 reserve boundaries")
+
+launcher=(src/"launch_scratch_VHD.sh").read_text()
+driver=(src/"scenario.sh").read_text()
+assert "--pause-marker" not in launcher and "panel.py" in launcher and "opponent.py" in driver
+assert not any(x in launcher+driver for x in ("scripts/","git -C","nvidia-smi",".venv/"))
+
+
+def part(s,left,right):
+    return s[s.index(left):s.index(right,s.index(left))]
+
+
+prelude=r"""
+set -u -o pipefail
+BANK=$PWD; B=$BANK; OUT=$B/run_VHDnext; STOP=$B/STOP_ALL; RULE=$B/va_vhd_rule.py
+ARM=M; g=1; LOOP=$B; PINW=$B; STOP_FILE=$LOOP/STOP; TL=$B/retries; d=$B; GATE_RETRIES=1
+GAMES=1; COLLECT_PROCS=1; CONCURRENCY=1; MAX_PLIES=1; INIT=''; COLLECT=''; RESIGN_FLAGS=''; TRAIN=''; args=()
+log() { :; }
+rule() { "$CPU_PY" -IB "$RULE" "$@"; }
+query() {
+  if [ "$3" = config ]; then echo 0; return 0; fi
+  shift 2
+  rule "$@"
+}
+PY=query
+attempt() { echo dummy >> "$B/attempts"; return 8; }
+MPY=attempt
+gates=0
+gate() {
+  gates=$((gates+1))
+  if [ "$gates" = "$WAIT" ]; then
+    case "$FAIL" in
+      stop) touch "$STOP";;
+      14) echo "$ELAPSED" > "$B/fixture_clock";;
+      *) echo "$FAIL" > "$B/resource";;
+    esac
+  fi
+}
+"""
+gscript=(prelude+part(launcher,"retry8() {","pincheck() {")+part(driver,"launcher_rc() {","stop_all start")
+         +part(launcher,"  once() {",'  tl "gen $g phase').replace('exec "$PY" -IB panel.py run','attempt')
+         +'retry8 phase once; rc=$?\nlauncher_rc phase "$rc"; exit "$rc"\n')
+cscript=(prelude+part(driver,"limit() {","FLOOR=10")+part(driver,"retry8() {","declare -A NET_SHA")
+         +part(driver,"  match() {",'  retry8 "cell $cell" match')
+         +'gate first || exit 8\nretry8 cell match; exit $?\n')
+assert 'attempt \\' in gscript and 'exec "$PY"' not in gscript
+assert 'limit cell' in cscript and 'before generation' in gscript
+# Read the current preview here, even when replaying an older dry panel.
+actual=(app/"run_VHD.sh").read_text()
+pscript=(prelude+part(actual,"stop_all() {","free_gib() {")+part(actual,"lt() {","failed() {")+r"""
+MIN_MEM_GIB=20; MRUN=parent; PREPARE=simulate_copy
+free_gib() { echo "40.0"; }
+mem_gib() { echo "30.0"; }
+ready() {
+  echo "$(( $(cat fixture_clock) + 2 ))" > fixture_clock
+  if [ "$FAIL" = stop ]; then touch "$STOP"; else echo "$FAIL" > resource; fi
+}
+simulate_copy() { [ "$1" = T ] && mkdir "$B/run_VHDT"; }
+"""+part(actual,'if [ ! -d "$B/run_VHDT" ]; then','run_of() {'))
+assert not any(x in pscript for x in ("scripts/","git -C","nvidia-smi",".venv/","$HOME","gh pr","prepare_run_VHD.sh"))
+cases=0
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    b=Path(tmp).resolve()
+    out=b/r.OUT
+    out.mkdir()
+    shutil.copyfile(src/r.OUT/"start.json",out/"start.json")
+    shutil.copyfile(src/"fixture_epoch",b/"fixture_epoch")
+    (b/si["run"]).mkdir()
+    for file in src.glob("*.py"):
+        shutil.copyfile(file,b/file.name)
+    wrapper=b/"va_vhd_rule.py"
+    text=wrapper.read_text()
+    assert "fixture_clock" in text and "fixture_epoch" in text
+    # Keep the CLI, checks, and real before/stamp/limit code. Stub only host resource observations.
+    text=text.replace("        rc = resources(bank)",'        rc = int((bank / "resource").read_text())')
+    assert 'rc = int((bank / "resource")' in text
+    wrapper.write_text(text)
+    # Readiness takes two seconds. Count a copy only if the substituted command was reached.
+    horizon=si["deadline"]-si["started_unix"]
+    for remaining,loss,expected,copied in [
+        (1801,0,14,False), (1802,0,14,False), (1804,0,0,True),
+        (1804,9,9,False), (1804,3,3,False), (1804,"stop",0,False),
+    ]:
+        (b/"resource").write_text("0")
+        (b/"fixture_clock").write_text(str(horizon-remaining))
+        env={**os.environ,"CPU_PY":sys.executable,"FAIL":str(loss)}
+        p=subprocess.run(["bash","-s"],input=pscript,capture_output=True,text=True,cwd=b,env=env)
+        after=horizon-int((b/"fixture_clock").read_text())
+        assert after==remaining-2 and (p.returncode,(b/r.FORK).exists())==(expected,copied), (remaining,after,loss,p)
+        if copied:
+            (b/r.FORK).rmdir()
+        (b/"STOP_ALL").unlink(missing_ok=True)
+    print("PASS 6 post-readiness preparation guards at 1799/1800/1802 s, disk, RAM and STOP_ALL")
+    for stage,script in [("generation",gscript),("cell",cscript)]:
+        for wait in (1,2):
+            for problem in (9,3,14,"stop"):
+                for item in ("STOP_ALL","attempts","retries",si["run"]+"/timeline.txt"):
+                    (b/item).unlink(missing_ok=True)
+                (b/"resource").write_text("0")
+                (b/"fixture_clock").write_text("0")
+                expected=(4 if stage=="generation" else 10) if problem=="stop" else problem
+                elapsed=si["deadline"]-si["started_unix"]-r.RESERVE[stage]
+                env={**os.environ,"CPU_PY":sys.executable,"WAIT":str(wait),"FAIL":str(problem),"ELAPSED":str(elapsed)}
+                p=subprocess.run(["bash","-s"],input=script,capture_output=True,text=True,cwd=b,env=env)
+                attempts=(b/"attempts").read_text().splitlines() if (b/"attempts").exists() else []
+                assert (p.returncode,attempts)==(expected,["dummy"]*(wait-1)), (stage,wait,problem,p,attempts)
+                if stage=="generation":
+                    path=b/si["run"]/"timeline.txt"
+                    assert (len(list(r.attempts(b,si,"M"))) if path.exists() else 0)==wait-1
+                cases+=1
+print("PASS",cases,"post-wait guard refusals at first attempt and rc=8 retry, preserving distinct exits")

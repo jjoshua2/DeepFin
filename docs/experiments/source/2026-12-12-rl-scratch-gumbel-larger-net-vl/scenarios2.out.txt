@@ -1,0 +1,53 @@
+== a line outside [0.25, 0.75] at the chosen rung -> VL UNREAD (VL ~+550 over M at both depths)
+band                           want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL UNREAD; VH ADOPT; next main-line net VH115
+   band: VL rule (mechanical): VL UNREAD; (want VL UNREAD); UNREAD (a line out of [0.25, 0.75], pairs missing, or a block saturated)
+   band: 100 sims vs e2050: VL 0.888 over 1600 pairs, M 0.293 over 1600 pairs;256 sims vs e2500: VL 0.855 over 1600 pairs, M 0.269 over 1600 pairs; (want VL outside [0.25, 0.75] at both depths)
+== K = 3 (bring-up 11,718 s leaves room for three VL generations) -> VL UNREAD
+unread3                        want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL UNREAD; VH NOT RESOLVED; next main-line net VA115
+   unread3: VL's K = 3 (want 3); VL rule (mechanical): VL UNREAD; (want VL UNREAD)
+== an exact pilot tie (|mean - 0.5| equal at two played rungs) -> the stronger rung
+   pilot_tie: rung: 100 sims: pilot means e1750 0.600, e1900 0.400 -> e1900; 256 sims: pilot means e2200 0.670, e2350 0.465 -> e2350 (agrees with the sealed rungs.json) (want e1750 0.600, e1900 0.400 -> e1900)
+== stage 0: M79's rate above 40,000 is reported only (the run continues; a bring-up fault stops it right after)
+rate_high                      want 13  got 13  PASS | VL: STOPPED: bring-up VL INVALID (the replay did not train the registered thing); not retryable
+   rate_high: 1 report line (want 1); bench.json sealed: yes (want yes); rate_above_report True (want True); bring-up VL started 1 (want 1)
+== the disk runs out mid-phase -> exit 9 (not retryable), and the rerun refuses at its start
+disk_midrun                    want 9   got 9   PASS | VL: REFUSED: disk: 5 GiB free after M82 failed (below the 10.0 GiB floor; the disk may have run out mid-stage); coordinator decides (not retryable)
+disk_midrun                    want 9   got 9   PASS | VL: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 52.7 GiB (coordinator decides)
+   disk_midrun: generations sealed 2 (want 2: 80-81)
+== mutant of the driver: the after-failure disk check removed -> the same failure exits 1 (would be retried)
+   mutated lines: 1 (want 1)
+disk_midrun_mutant             want 1   got 1   PASS | VL: M stopped short at generation 82 (rc=1): driver stops for the coordinator
+   (want 1 here: the mutant is caught by the exit code differing from disk_midrun's 9)
+== (review, blocker 2) M115 sealed INVALID -> exit 13; the RERUN must exit 13 again (it re-validates every line's last sealed generation after the schedule) and play no cell
+lastgen_invalid                want 13  got 13  PASS | VL: STOPPED: line M generation 115 INVALID (a generation did not collect / train / average / sample the registered thing): VA115: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 256, window [114, 115] rows 130565, value-head rat
+lastgen_invalid                want 13  got 13  PASS | VL: STOPPED: a line is INVALID through its last sealed generation (re-validated after the schedule); not retryable
+   lastgen_invalid rerun: stopped by the after-schedule re-validation 1 (want 1); VA validity through generation 115: INVALID (want 115: INVALID); cells started in the rerun 0 (want 0); rule.json absent (want absent)
+== mutant (a) of the driver: the after-schedule re-validation removed -> the rerun plays the pilot and deciding cells, and only the rule's own refusal (b) stops it (13)
+   mutated lines: 1 (want 1)
+lastgen_mut_a                  want 13  got 13  PASS | VL: STOPPED: line M generation 115 INVALID (a generation did not collect / train / average / sample the registered thing): VA115: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 256, window [114, 115] rows 130565, value-head rat
+lastgen_mut_a                  want 13  got 13  PASS | VL: STOPPED: the rule refuses: a line it reads is not valid through its last sealed generation: VA115: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 256, window [114, 115] rows 130565, value-head ratio 0.25000000012, lr [0.002
+   lastgen_mut_a rerun: cells started 152 (want > 0: the mutant is CAUGHT by lastgen_invalid's 0); stopped by the rule's refusal 1 (want 1); rule.json absent (want absent)
+   (mutant (b), the rule's refusal removed, is in mutants.py: its rule-dry probe on this finished bank must give 13 here and a verdict under the mutant)
+== (review, R6) VL0 saturated low at both depths (no Elo) -> BRING-UP SHORT
+gate_sat                       want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL BRING-UP SHORT; VH NOT RESOLVED; next main-line net VA115
+   gate_sat: BRING-UP SHORT (want BRING-UP SHORT); VL0's scores 0.000 0.000 (want 0.000 0.000); VL generations trained 0 (want 0)
+== (review, R12) VL reads ADOPT (mean of depths > +10, clear at 100 sims only) -> the main line continues as the s384x10 line
+vl_adopt                       want 0   got 0   PASS | VL: finished: VL rule (mechanical): VL ADOPT; VH NOT RESOLVED; next main-line net VL12
+   vl_adopt: VL rule (mechanical): VL ADOPT; VH NOT RESOLVED; next main-line net VL12 (want VL ADOPT, next VL<K>)
+== (review, minor 1) stage 0's train replays carry the settings-level checks: a wrong setting stops at bench-seal (13), before any bring-up
+bench_settings                 want 13  got 13  PASS | VL: STOPPED: a stage-0 train replay did not request or realise the registered settings (pin, VA79's settings, lr, value head, average, snapshot, architecture): the bring-ups would not either (not retryable)
+   bench_settings: L_train FAILS: requested settings = VA79's train settings (VA's flags, seed 2026120601) - ; bring-up started 0 (want 0); bench.json absent (want absent)
+bench_pin                      want 13  got 13  PASS | VL: STOPPED: a stage-0 train replay did not request or realise the registered settings (pin, VA79's settings, lr, value head, average, snapshot, architecture): the bring-ups would not either (not retryable)
+   bench_pin: M_train FAILS: the replay ran at fbf5a64db, clean -
+== (review, minor 2) a DONE pilot cell whose games do not cover its pairs (its last pair dropped whole) -> a stop (12), never a spin
+   (on a rerun the re-check before the gate reaches the damaged cell first, so the driver's 12 comes from there; plan-pilot's own
+   refusal, the backstop for damage between that re-check and the pilot loop, is probed directly below and in mutants.py)
+pilot_short                    want 12  got 12  PASS | VL: INVALID cell run_VLnext/cells/pilot_e1750_VA115_s100_c18 (before the gate): INVALID: games: 198 rows over 99 pairs, want every pair of [1800, 1900) exactly once per colour;
+   pilot_short: the driver's stop: INVALID cell run_VLnext/cells/pilot_e1750_VA115_s100_c18 (before the gate); pilot cells started 0 (want 0)
+   pilot_short plan-pilot: plan-pilot: every planned pilot cell is already DONE but the walk cannot read them (a DONE
+ rc 12 (want the refusal, rc 12)
+== probe-only banks for the mutation check (review R15 / R17; no driver run): hard-linked twins of happy_va
+   vl_kopen next: K 12 (want K 12)
+   k_overrun k-check: VL's K re-derived 12 (target 236.5 min) vs sealed 12: DISAGREES: INVALID
+ rc 2 (want DISAGREES, rc 2)
+SCENARIOS2 DONE

@@ -1,0 +1,63 @@
+#!/bin/bash
+# The REAL prepare_run_VLR.sh on synthetic source runs in a scratch stub bank (CPU, small files): the VH source (run_VH,
+# fork 81: generations 0-79 at arm VA's pin recorded as run_VE's paths, 80-81 at the loop pin, VL2's five changes) and
+# the G source (run_VGR, fork 3, no change). Each line: NAME want-rc got-rc PASS/FAIL | detail.
+V=<SCRATCH>
+P=<CPU_PY>
+A=${APP:-$V/app}
+PD=$V/pdry
+mk() { rm -rf "$PD/$1"; mkdir -p "$PD/$1"; $P -I $V/stubtools/mk_prep_tree.py "$PD/$1" "$2" "$3" > /dev/null; }
+run() { local n=$1 want=$2 fl=$3; shift 3; ( cd /tmp && env XF_BANK=$PD/$n XF_PY=$P "$@" nice -n 19 taskset -c 30,31 bash $A/prepare_run_VLR.sh "$fl" ) > $PD/$n.$fl.out 2>&1; local rc=$?
+  printf '%-22s want %s got %s %s | %s\n' "$n/$fl" "$want" "$rc" "$([ "$rc" = "$want" ] && echo PASS || echo FAIL)" "$(tail -1 $PD/$n.$fl.out | cut -c27-230)"; }
+pyedit() { $P -I -c "import json,sys,os; p=sys.argv[1]; d=json.load(open(p)); $2; os.unlink(p); json.dump(d, open(p,'w'))" "$1"; }
+rm -rf $PD; mkdir -p $PD
+mk vh VH 81
+run vh 0 H
+echo "   vh/H: $(ls $PD/vh/run_VLRH); gen_0081 whole: $(ls $PD/vh/run_VLRH/loop/gen_0081/train | tr '\n' ' '); gen_0050 train lean: $(ls $PD/vh/run_VLRH/loop/gen_0050/train | tr '\n' ' '); gen_0050 shards: $(ls $PD/vh/run_VLRH/loop/gen_0050/collect/shards | tr '\n' ' ')"
+echo "   omitted outputs listed: $($P -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' $PD/vh/run_VLRH/omitted_outputs.json); seal: $($P -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["line"], d["main_line"], d["fork_generation"], d["record"].split("/")[-1])' $PD/vh/run_VLRH/prepared_from_VH81.json)"
+echo "   source untouched: $(cd $PD/vh/run_VH && find . -newer $PD/vh/run_VLRnext/start.json -type f | wc -l) files modified"
+run vh 1 H
+run vh 0 Q
+run vh 1 X
+mk sha VH 81; echo tampered > $PD/sha/run_VH/loop/gen_0040/collect/games.jsonl
+run sha 1 H
+echo "   sha: $(grep -o 'BAD [^:]*games.jsonl: sha256[^!]*' $PD/sha.H.out | head -1 | sed "s|$PD/||"); .partial left: $([ -d $PD/sha/run_VLRH.partial ] && echo yes || echo no)"
+run sha 1 H
+mk pin VH 81; pyedit $PD/pin/run_VH/loop/gen_0080/train/manifest.json "d['git']['sha']='5bc99931fbc702118717370b4ff37294cd7db05e'"
+run pin 1 H
+echo "   pin: $(grep -o "BAD generation 80's train ran at [^,]*" $PD/pin.H.out | head -1)"
+mk pin79 VH 81; pyedit $PD/pin79/run_VH/loop/gen_0079/collect/manifest.json "d['git']['sha']='4acb64300261f975c75b44ca8926d9194c442d0e'"
+run pin79 1 H
+mk next VH 81; mkdir -p $PD/next/run_VH/loop/gen_0082/collect
+run next 1 H
+mk changes VH 81; pyedit $PD/changes/run_VH/loop/run_config.json "d['changes'].append({'diff': {'lr': {'was': 0.0005, 'now': 0.001}}})"
+run changes 1 H
+mk shape VH 81; pyedit $PD/shape/run_VH/loop/run_config.json "d['settings']['games']=7680"
+run shape 1 H
+mk meta VH 81; echo x > $PD/meta/run_VH/loop/gen_0030/collect/shards/shard_00001.meta.npz
+run meta 0 H
+echo "   meta (a second meta file present in the source: copied, byte-identical): $(ls $PD/meta/run_VLRH/loop/gen_0030/collect/shards | tr '\n' ' ')"
+mk noavg VH 81; pyedit $PD/noavg/run_VH/loop/gen_0081/train/manifest.json "del d['outputs']['model_avg']"
+run noavg 1 H
+mk nostart VH 81; rm $PD/nostart/run_VLRnext/start.json
+run nostart 1 H
+mk badline VH 81; pyedit $PD/badline/run_VLRnext/start.json "d['line']='F'"
+run badline 1 H
+mk unsealed VH 81; rm $PD/unsealed/run_VH/loop/gen_0060/train/manifest.json
+run unsealed 1 H
+mk g G 3
+run g 0 H
+run g 0 Q
+echo "   g/Q: $(ls $PD/g/run_VLRQ); gen_0001 train lean: $(ls $PD/g/run_VLRQ/loop/gen_0001/train | tr '\n' ' ')"
+mk gch G 3; pyedit $PD/gch/run_VGR/loop/run_config.json "d['changes'].append({'diff': {'lr': {'was': 0.0005, 'now': 0.001}}})"
+run gch 1 H
+mk gpin G 3; pyedit $PD/gpin/run_VGR/loop/gen_0002/collect/manifest.json "d['git']['dirty']=True"
+run gpin 1 H
+echo "== the registered bank with an override set (refused before anything is read)"
+( cd /tmp && env -u XF_BANK XF_PY=$P bash $A/prepare_run_VLR.sh H ) > $PD/realbank.out 2>&1; rc=$?
+printf '%-22s want 1 got %s %s | %s\n' "realbank+XF_PY" "$rc" "$([ $rc = 1 ] && grep -q 'dry-run override XF_PY' $PD/realbank.out && echo PASS || echo FAIL)" "$(tail -1 $PD/realbank.out | cut -c1-120)"
+echo "== the G source with VGR's walk's G<K+1> (allowed) and G<K+2> (refused)"
+mk gover G 3; mkdir -p $PD/gover/run_VGR/loop/gen_0004/train; echo '{}' > $PD/gover/run_VGR/loop/gen_0004/train/manifest.json
+run gover 0 H
+mkdir -p $PD/gover/run_VGR/loop/gen_0005/collect
+run gover 1 Q
