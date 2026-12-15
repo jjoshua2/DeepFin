@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -233,8 +233,12 @@ def game_result_classes(game: np.ndarray, n_games: int, *, is_value_row: np.ndar
 
 def weight_report(game: np.ndarray, *, is_value_row: np.ndarray, wdl_target: np.ndarray, n_per_game: np.ndarray,
                   opponent: np.ndarray, result: np.ndarray,
-                  schemes: Sequence[str] = tuple(VALUE_GAME_WEIGHTINGS)) -> dict[str, Any]:
+                  schemes: Sequence[str] = tuple(VALUE_GAME_WEIGHTINGS),
+                  extra: Mapping[str, np.ndarray] | None = None) -> dict[str, Any]:
     """How each scheme moves the value term's weight, by game length, row outcome, game result and opponent.
+
+    ``extra`` adds other per-row value weights over the same rows (full length, 0 off value rows), reported beside
+    the schemes, e.g. ``--value-rows-per-game``'s.
 
     For every group: games, value rows, the share of value rows (= the ``position`` weight share), each scheme's
     share of the total weight and its mean row weight; and, overall and per opponent, the weighted mean outcome
@@ -246,6 +250,10 @@ def weight_report(game: np.ndarray, *, is_value_row: np.ndarray, wdl_target: np.
     score = 1.0 - target.astype(np.float64)  # +1 win, 0 draw, -1 loss for the side to move
     n = np.asarray(n_per_game, dtype=np.int64)
     weights = {s: scheme_weights(game, is_value_row, n, s)[0][value] for s in schemes}
+    for name, w in (extra or {}).items():  # other per-row value weights over the same rows, e.g. the row cap
+        if name in weights:
+            raise ValueError(f"extra weight {name!r} shadows a scheme")
+        weights[name] = np.asarray(w, dtype=np.float64)[value]
     labels = length_bin_labels()
     dims = {
         "length": np.asarray([labels[i] for i in length_bin(np.maximum(n[g], 1))], dtype=object),
@@ -255,7 +263,7 @@ def weight_report(game: np.ndarray, *, is_value_row: np.ndarray, wdl_target: np.
     }
     total = {s: float(w.sum()) for s, w in weights.items()}
     rows_total = int(value.sum())
-    out: dict[str, Any] = {"value_rows": rows_total, "games": int((n > 0).sum()), "schemes": list(schemes),
+    out: dict[str, Any] = {"value_rows": rows_total, "games": int((n > 0).sum()), "schemes": list(weights),
                            "length_bins_value_rows": labels, "by": {}}
     for dim, lab in dims.items():
         groups: dict[str, Any] = {}

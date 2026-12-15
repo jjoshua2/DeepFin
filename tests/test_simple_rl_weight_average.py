@@ -240,7 +240,9 @@ def test_off_is_unchanged_and_on_adds_only_the_average(tmp_path: Path) -> None:
     for rec in (om, ox):
         assert not _contains_key(rec, "weight_average")
         assert not _contains_key(rec, wavg.AVERAGE_OUTPUT)
-    assert set(om["config"]["settings"]) == {f.name for f in dataclasses.fields(TrainSettings)} - set(wavg.OFF_SETTINGS)
+    # (value_game_weighting is likewise dropped at its default, "position".)
+    assert set(om["config"]["settings"]) == ({f.name for f in dataclasses.fields(TrainSettings)}
+                                             - set(wavg.OFF_SETTINGS) - {"value_game_weighting"})
     # On: removing the added keys gives the off records exactly (same losses, held-out readings, inputs, seeds).
     nm_settings = nm["config"]["settings"]
     assert {k: nm_settings.pop(k) for k in wavg.OFF_SETTINGS} == {**wavg.OFF_SETTINGS, "weight_average": "tail"}

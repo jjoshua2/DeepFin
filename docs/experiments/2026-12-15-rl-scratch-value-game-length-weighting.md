@@ -17,9 +17,31 @@ differ only in the per-row weight on the WDL value term (`--value-game-weighting
 
 n is the number of value rows the whole game contributes to training after every filter (network-turn rows with a
 value target, as the trainer counts them), never the count inside a minibatch. The weights are scaled so their mean
-over each phase's value rows is exactly 1.0, so the value term's scale, the learning rate it sees and its share
-against the policy loss are unchanged. Rows, the policy loss, sampling, optimizer, number of updates and seeds are
-identical across arms; only the value term's per-row weight moves.
+over each phase's value rows is exactly 1.0, so on average over a phase the value term's scale and its share against
+the policy loss are unchanged. Rows, the policy loss, sampling, optimizer, number of updates and seeds are identical
+across arms; only the value term's per-row weight moves.
+
+### The existing cap (`--value-rows-per-game`), an optional fourth arm
+
+The owner asked (2026-12-15) how this compares with the cap from PR #1468, then chose not to run it by default:
+`sqrt` is the expected winner, and the cap is close to a noisier `game`. It stays available as an optional arm
+(`cap8`, below), not in the default commands.
+
+- **Long games' total.** Above R value rows, `--value-rows-per-game R` gives every game the same total weight, as
+  `game` does; at or below R it leaves a game at its full count, as `position` does. So the cap sits between
+  `position` and `game`, with its bend at R.
+- **Which positions carry it.** `game` spreads a long game's weight over all its positions; the cap puts it on R
+  positions chosen by a hash of (game, ply) and drops the rest from the value term (the same R in both presentations).
+  With labels correlated within a game the spread version is the less noisy at equal per-game weight; Kish's effective
+  row count in the `weights` report measures the difference on the real replay.
+- **In VS10's data** its Stockfish games carry 10.0 to 17.1 value rows a game, so a cap of 8 bites mildly on almost
+  every one, and hard on long self-play games.
+- **They cannot stack.** Settings validation refuses `--value-game-weighting` other than `position` together with
+  `--value-rows-per-game > 0`, so no arm can correct twice.
+- **If the control pinned a cap, the control is the cap.** Stage 0 reads `run_VS3`'s pinned `value_rows_per_game`
+  and stops if it is not 0: the three arms as defined would then not share the control's value rows (and the two
+  weighting arms would be refused). The records show no cap on the scratch line (arm V's screen tried
+  `--value-rows-per-game 8` on one phase and the line kept every row); the check makes that a fact before any GPU time.
 
 ## Motivation, and what it does not show
 
@@ -46,9 +68,11 @@ either, and why only a strength match can nominate a change.
 ## Departures from, and additions to, the owner's brief
 
 1. **Normalisation is per phase, not over the whole replay.** Each replay window (a training phase) normalises its
-   own value rows to mean 1.0. The mean over every presentation in the replay is then also exactly 1.0, and each
-   update sees the same value-loss scale as the control. A single replay-wide constant would let the per-update scale
-   drift between windows with their mix of game lengths. The `weights` report gives the replay-wide view.
+   own value rows to mean 1.0. The mean over every presentation in the replay is then also 1.0, and on average over
+   a phase the value-loss scale equals the control's. A single batch can sit above or below 1 (under `game`, a batch
+   heavy in long-game rows sits below). A single replay-wide constant would let the scale drift between windows with
+   their mix of game lengths. The `weights` report gives the replay-wide view. Each window's train-loss columns are
+   the weighted loss, so they are not comparable across arms; held-out metrics are.
 2. **The replay starts from a checkpoint with its optimizer state.** `simple_rl_loop.py replay` gains
    `--init-checkpoint` (exactly one of it and `--model-config`), so all three arms start from VA50's raw net and
    NAdamW state and replay arm VS10's own collects 51–60. The control `position` arm is therefore close to a re-run of
@@ -103,15 +127,18 @@ git -C <main checkout> worktree add --detach "$W" "$PIN"
 
 mkdir -p "$O"
 for g in $(seq 51 60); do printf '%s\n' "$B/run_VS3/loop/gen_$(printf %04d "$g")/collect"; done > "$O/sources.txt"
-test -f "$B/run_VA/loop/gen_0050/train/model.pt" && xargs -n1 test -d < "$O/sources.txt" && echo paths ok
+test -f "$B/run_VA/loop/gen_0050/train/model.pt" && test -f "$B/run_VS3/loop/run_config.json" \
+  && xargs -n1 test -d < "$O/sources.txt" && echo paths ok
 
 cd "$W"
 # Stage 0 (CPU)
-"$PY" scripts/value_game_weighting_screen.py train-flags --run-config "$B/run_VS3/run_config.json" --out "$O/flags.txt"
+"$PY" scripts/value_game_weighting_screen.py train-flags --run-config "$B/run_VS3/loop/run_config.json" --out "$O/flags.txt"
 "$PY" scripts/value_game_weighting_screen.py weights --sources-file "$O/sources.txt" --out "$O/weights.json"
+mapfile -t FLAGS < "$O/flags.txt"
+i=$(printf '%s\n' "${FLAGS[@]}" | grep -nx -- '--value-rows-per-game' | cut -d: -f1)
+if [ -n "$i" ] && [ "${FLAGS[$i]}" = 0 ]; then echo "no cap pinned"; else echo "STOP: run_VS3 pinned a value-row cap"; fi
 
 # Stage 1 (GPU): one arm at a time
-mapfile -t FLAGS < "$O/flags.txt"
 for arm in position sqrt game; do
   "$PY" scripts/simple_rl_loop.py replay --out-dir "$O/arm_$arm" --sources-file "$O/sources.txt" \
     --init-checkpoint "$B/run_VA/loop/gen_0050/train/model.pt" --seed 2026121501 --device cuda \
@@ -128,18 +155,27 @@ done
   --model game="$O/arm_game/model.pt" --out "$O/eval_raw.json"
 ```
 
+**Optional fourth arm, `cap8`** (not run by default): add `--value-rows-per-game 8` to the `weights` command (its
+weights are then reported beside the schemes), train it with the same loop body and
+`--value-rows-per-game 8` in place of `--value-game-weighting "$arm"`, into `$O/arm_cap8`, and add
+`--model cap8="$O/arm_cap8/model_avg.pt"` (or `model.pt`) to each `eval`. It is read by the same rule as the other
+arms.
+
 If `run_VS3`'s collects or VA50's checkpoint sit elsewhere than these paths, stop and correct the paths in an
 amendment: the sources must be VS 51–60 and the start must be the net `run_VS3` started from (its `run_config.json`
 `init_checkpoint`). If the GPU gate refuses, wait; never pass `--allow-busy-gpu`.
 
 ### Validity (checked before any verdict; a failure makes the stage INVALID, not a negative result)
 
-- `train-flags` and `weights` exited 0; `weights.json` reads `rows match` for every source.
-- In each `replay_manifest.json`: `settings_requested` differs between arms only in `value_game_weighting`
-  (absent for `position`); `realised_differs` is the same list in all three; `totals.updates` and
-  `totals.rows_presented` are equal across arms; `sources` and the init checkpoint's sha256 are equal across arms.
+- `train-flags` and `weights` exited 0; `weights.json` reads `rows match` for every source; the cap check printed
+  `no cap pinned`.
+- In each `replay_manifest.json`: `settings_requested` differs between arms only in `value_game_weighting` (absent
+  for `position`; with the optional `cap8`, only in `value_rows_per_game`); `realised_differs` is empty in every
+  arm, and `flags.value_game_weighting.realised` / `flags.value_rows_per_game.realised` (read off every window's
+  train record) equal the arm's setting; `totals.updates` and `totals.rows_presented` are equal across arms;
+  `sources` and the init checkpoint's sha256 are equal across arms.
 - In every phase's train manifest of the `sqrt` and `game` arms, `summary.value_game_weighting.realised_mean_weight`
-  is 1 within 1e-6 and its verification block covers every window generation.
+  is 1 within 1e-4 (the trainer's own check) and its verification block covers every window generation.
 - `eval_avg.json` and `eval_raw.json` report the same `heldout_games` and `heldout_value_rows`.
 
 ### Deciding rule (on `eval_avg.json`, the playing nets)
@@ -155,8 +191,8 @@ NLL difference (arm − control):
 
 The script prints this word as `screen_verdict`. The +0.002 nat tolerance is a judgment call: small against the
 value NLL's spread across generations, large against the bootstrap noise expected on several thousand held-out games.
-If both arms read PROMISING, stage 2 takes the one with the smaller row-weighted NLL difference (a tie goes to
-`sqrt`, the smaller change). No arm PROMISING: the flag stays off and this record closes with the readout.
+If more than one arm reads PROMISING, stage 2 takes the one with the smaller row-weighted NLL difference (a tie goes
+to the smaller change: `cap8` if it ran, then `sqrt`, then `game`). No arm PROMISING: the flag stays off and this record closes with the readout.
 
 Reported, deciding nothing: the raw nets' screen; Brier, bias and calibration error; every group's paired
 differences (short / long, length bins, outcome, opponent); the weight report.
@@ -176,10 +212,10 @@ on the same net, so their training cost is equal; the match plays both at the sa
   match is a gate, not a strength claim.
 
 ```bash
-OPEN=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["openings_dir"])' "$B/run_VS3/run_config.json")
-RULE=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["draw_rule"])' "$B/run_VS3/run_config.json")
+OPEN=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["openings_dir"])' "$B/run_VS3/loop/run_config.json")
+RULE=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["draw_rule"])' "$B/run_VS3/loop/run_config.json")
 TB=$("$PY" -m chess_anti_engine.utils.syzygy)   # the production pair; check it lists both dirs
-X=sqrt   # or game: the arm stage 1 named
+X=sqrt   # or game (or cap8): the arm stage 1 named
 for sims_games in 256:1600 100:800; do
   sims=${sims_games%:*}; games=${sims_games#*:}
   "$PY" scripts/arena_standard.py --candidate "$O/arm_$X/model_avg.pt" --reference "$O/arm_position/model_avg.pt" \

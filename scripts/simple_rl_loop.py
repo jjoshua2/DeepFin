@@ -1381,7 +1381,8 @@ def _one(values: list[Any]) -> Any:
 # recorded in the manifest's realised_differs (the run is already spent, so it is reported, not refused).
 _COMPARED_READINGS = ("batch_size", "accum_steps", "mirror_rule", "mirror_prob", "grad_clip", "w_wdl",
                       "train_target_temp", "warmup_steps", "presentations", "weight_average",
-                      "weight_average_tail_start", "seed", "value_head_lr_mult")
+                      "weight_average_tail_start", "seed", "value_head_lr_mult", "value_game_weighting",
+                      "value_rows_per_game")
 
 
 def _flag_readings(windows: list[dict[str, Any]], sources: list[dict[str, Any]],
@@ -1410,6 +1411,8 @@ def _flag_readings(windows: list[dict[str, Any]], sources: list[dict[str, Any]],
         "weight_average_tail_start": _one([(x["weight_average"] or {}).get("tail_start") for x in r]),
         "snapshot_updates": _one([x["snapshot_updates"] for x in r]),
         "seed": _one([x["seed_base"] for x in r]),
+        "value_game_weighting": _one([x["value_game_weighting"] for x in r]),
+        "value_rows_per_game": _one([x["value_rows_per_game"] for x in r]),
     }
 
 
@@ -1610,6 +1613,9 @@ def cmd_replay(a: argparse.Namespace) -> int:
                     "amp": realised_cfg["amp"], "device": realised_cfg["device"],
                     "optimizer_continued": summary["optimizer_continued"],
                     "snapshot_updates": summary["snapshot_updates"], "seed_base": manifest["seeds"]["base"],
+                    # The per-row value weights the window's phase attached (absent record = off).
+                    "value_game_weighting": (summary.get("value_game_weighting") or {}).get("scheme", "position"),
+                    "value_rows_per_game": int((summary.get("value_rows") or {}).get("value_rows_per_game", 0)),
                     "weight_average": None if average is None else {
                         k2: average.get(k2) for k2 in ("mode", "tail_start", "points", "first_update", "last_update",
                                                        "sha256", "l2_raw_to_average")},

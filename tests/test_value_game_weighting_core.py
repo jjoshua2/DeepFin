@@ -218,3 +218,27 @@ def test_length_bins_cover_every_count() -> None:
     assert labels[-1] == "241+"
     assert [labels[i] for i in gw.length_bin(np.array([1, 40, 41, 240, 241, 999]))] == [
         "1-40", "1-40", "41-80", "161-240", "241+", "241+"]
+
+
+def test_the_report_puts_another_per_row_weight_beside_the_schemes() -> None:
+    """A cap of 8 value rows per game (as --value-rows-per-game 8 would weight it): the short wins keep 8 of 10
+    rows, the long losses 8 of 40, so per game the cap equals the game scheme here, with fewer rows behind it."""
+    r = _sf_replay()
+    n = gw.value_rows_per_game(r["game"], r["value"], 10)
+    opponent, result = gw.game_result_classes(r["game"], 10, is_value_row=r["value"], wdl_target=r["target"],
+                                              is_selfplay=r["selfplay"])
+    rank = np.concatenate([np.arange(k) for k in [10] * 6 + [40] * 4])
+    cap = (rank < 8).astype(np.float64)
+    cap *= r["value"].sum() / cap.sum()
+    rep = gw.weight_report(r["game"], is_value_row=r["value"], wdl_target=r["target"], n_per_game=n,
+                           opponent=opponent, result=result, extra={"cap8": cap})
+    assert rep["schemes"] == [*gw.VALUE_GAME_WEIGHTINGS, "cap8"]
+    win = rep["by"]["row_outcome"]["win"]["weight_share"]
+    assert win["cap8"] == pytest.approx(win["game"])
+    assert rep["mean_outcome_target"]["all"]["cap8"] == pytest.approx(0.2)
+    kish = rep["kish_effective_rows"]["all"]
+    assert kish["cap8"] == pytest.approx(80)  # 80 chosen rows of equal weight
+    assert kish["cap8"] < kish["game"]  # the game scheme spreads the same per-game weight over all 220 rows
+    with pytest.raises(ValueError, match="shadows"):
+        gw.weight_report(r["game"], is_value_row=r["value"], wdl_target=r["target"], n_per_game=n,
+                         opponent=opponent, result=result, extra={"game": cap})

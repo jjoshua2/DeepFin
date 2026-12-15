@@ -1419,7 +1419,8 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
     the realised mean weight, the per-generation verification and the effective
     weight by game length, row outcome, game result and opponent.
   - `scripts/value_game_weighting_screen.py` reports those weights over a whole
-    replay (`weights`) and compares arms' value loss and calibration on the same
+    replay (`weights`, with `--value-rows-per-game R` the cap's beside them) and
+    compares arms' value loss and calibration on the same
     held-out whole games (`eval`); see
     [the experiment record](experiments/2026-12-15-rl-scratch-value-game-length-weighting.md).
 

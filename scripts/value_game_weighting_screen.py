@@ -104,8 +104,10 @@ def cmd_weights(a: argparse.Namespace) -> int:
     srcs = _source_tables(rp.read_sources_file(Path(a.sources_file)))
     parts = [_load(s, held=False, keys=VALUE_KEYS) for s in srcs]
     c = _combine(srcs, parts)
+    extra = {} if a.value_rows_per_game <= 0 else {
+        f"cap{a.value_rows_per_game}": cap_weights(srcs, c["value"], a.value_rows_per_game)}
     report = gw.weight_report(c["game"], is_value_row=c["value"], wdl_target=c["target"], n_per_game=c["n"],
-                              opponent=c["opponent"], result=c["result"])
+                              opponent=c["opponent"], result=c["result"], extra=extra)
     n = c["n"][c["n"] > 0]
     out = {"schema": "VALUE_GAME_WEIGHTING_WEIGHTS_V1", "sources_file": str(a.sources_file),
            "sources": [{"label": s["label"], "path": str(s["store"]), "holdout_frac": s["holdout_frac"],
@@ -114,12 +116,29 @@ def cmd_weights(a: argparse.Namespace) -> int:
            "train_games": int(n.size), "value_rows_per_game": {
                "min": int(n.min()), "median": float(np.median(n)), "mean": float(n.mean()), "max": int(n.max())},
            "normalisers": {s: gw.scheme_weights(c["game"], c["value"], c["n"], s)[1] for s in gw.VALUE_GAME_WEIGHTINGS},
+           "value_rows_per_game_cap": None if not extra else {
+               "r": a.value_rows_per_game, "chosen_value_rows": int((next(iter(extra.values())) > 0).sum()),
+               "value_rows": int(c["value"].sum())},
            "report": report,
            "note": "over every source's train rows at once; each replay window normalises over its own rows and "
                    "records its own report (train metrics.json summary.value_game_weighting)"}
     Path(a.out).write_text(json.dumps(out, indent=2, sort_keys=True, default=str) + "\n")
     _print_weights(out)
     return 0
+
+
+def cap_weights(srcs: list[dict[str, Any]], value: np.ndarray, r: int) -> np.ndarray:
+    """``--value-rows-per-game r``'s weights over the sources' train rows, in ``_combine``'s row order: the rows
+    learn.value_row_choice picks (r per game, chosen over each collect's rows, as the trainer chooses over each
+    generation's), on value rows only, scaled to mean 1 over the value rows (the trainer's 1 / f, here over the whole
+    replay rather than one phase)."""
+    from chess_anti_engine.simple_rl.learn import value_row_choice
+
+    chosen = np.concatenate([value_row_choice(s["table"].game_id, s["table"].ply, r)[~s["held"]] for s in srcs])
+    w = (chosen & np.asarray(value, dtype=bool)).astype(np.float64)
+    if not w.any():
+        raise SystemExit(f"--value-rows-per-game {r}: no value row was chosen")
+    return w * (float(np.asarray(value, dtype=bool).sum()) / float(w.sum()))
 
 
 def _print_weights(out: dict[str, Any]) -> None:
@@ -152,7 +171,6 @@ def cmd_eval(a: argparse.Namespace) -> int:
     from chess_anti_engine.simple_rl import replay as rp
     from chess_anti_engine.simple_rl.learn import _forward
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
-
     from chess_anti_engine.utils.gpu_gate import require_gpu_idle
 
     models = dict(m.split("=", 1) for m in a.model)
@@ -231,7 +249,10 @@ def train_flags(run_config: dict[str, Any], *, accept_changes: bool = False) -> 
     loop = _loop_module()
     p = argparse.ArgumentParser(add_help=False)
     loop._train_args(p)
-    actions = [a for a in p._actions if a.option_strings and a.dest not in ARM_SET_TRAIN_FLAGS]
+    # Execution-only train flags (e.g. --pack-window-rows) are never pinned: run_config.json does not record them,
+    # so they are left to the replay's own defaults and listed in the output, not guessed.
+    actions = [a for a in p._actions if a.option_strings and a.dest not in ARM_SET_TRAIN_FLAGS
+               and a.dest not in loop.RUN_CONFIG_EXEMPT]
     dests = {a.dest for a in actions}
     touched = sorted({k for c in run_config.get("changes", []) for k in c.get("diff", {}) if k in dests})
     if touched and not accept_changes:
@@ -265,7 +286,15 @@ def cmd_train_flags(a: argparse.Namespace) -> int:
     argv = train_flags(json.loads(Path(a.run_config).read_text()), accept_changes=a.accept_changes)
     Path(a.out).write_text("".join(x + "\n" for x in argv))
     print(" ".join(argv))
+    print(f"left out: the arm's own {list(ARM_SET_TRAIN_FLAGS)}; unpinned (execution-only) train flags at their "
+          f"defaults: {sorted(d for d in _loop_module().RUN_CONFIG_EXEMPT if d in _train_dests())}", file=sys.stderr)
     return 0
+
+
+def _train_dests() -> set[str]:
+    p = argparse.ArgumentParser(add_help=False)
+    _loop_module()._train_args(p)
+    return {a.dest for a in p._actions if a.option_strings}
 
 
 def parser() -> argparse.ArgumentParser:
@@ -278,6 +307,9 @@ def parser() -> argparse.ArgumentParser:
     t.add_argument("--out", required=True, help="one argument per line (bash: mapfile -t FLAGS < OUT)")
     w = sub.add_parser("weights", help="verify game ids / counts and report the three schemes' weights (CPU)")
     w.add_argument("--sources-file", required=True, help="the replay's ordered sources file")
+    w.add_argument("--value-rows-per-game", type=int, default=0, metavar="R",
+                   help="also report the existing cap --value-rows-per-game R (the optional comparison arm); "
+                        "0 (default) = leave it out")
     w.add_argument("--out", required=True)
     e = sub.add_parser("eval", help="held-out whole-game value loss and calibration, arms vs the control")
     e.add_argument("--sources-file", required=True, help="the replay's ordered sources file (held-out games)")

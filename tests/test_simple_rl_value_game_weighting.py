@@ -180,12 +180,16 @@ def test_train_flags_rebuild_a_runs_pinned_train_recipe_without_the_arm_flags(
     for own in ("--value-game-weighting", "--init-optimizer-state", "--warmup-steps"):
         assert own not in flags
     assert flags[flags.index("--value-head-lr-mult") + 1] == "0.25"
+    # An execution-only train flag is not in run_config.json (so not in ADDED_SINCE_PINNING either): left out.
+    assert "pack_window_rows" not in cfg["settings"]
+    assert "pack_window_rows" in simple_rl_loop.RUN_CONFIG_EXEMPT
+    assert "--pack-window-rows" not in flags
     p = argparse.ArgumentParser()
     simple_rl_loop._train_args(p)
     back = vars(p.parse_args(flags))
     pinned = {**simple_rl_loop.ADDED_SINCE_PINNING, **cfg["settings"]}
-    assert {d: v for d, v in back.items() if d not in screen.ARM_SET_TRAIN_FLAGS} == {
-        d: pinned[d] for d in back if d not in screen.ARM_SET_TRAIN_FLAGS}
+    skip = set(screen.ARM_SET_TRAIN_FLAGS) | set(simple_rl_loop.RUN_CONFIG_EXEMPT)
+    assert {d: v for d, v in back.items() if d not in skip} == {d: pinned[d] for d in back if d not in skip}
     changed = tmp_path / "changed.json"
     changed.write_text(json.dumps({**cfg, "changes": [{"diff": {"lr": {"was": 1e-3, "now": 5e-4}}, "argv": []}]}))
     with pytest.raises(SystemExit, match="touch train flag"):
@@ -286,13 +290,18 @@ def test_the_screen_script_reports_weights_and_compares_arms_on_the_same_held_ou
     from scripts import value_game_weighting_screen as screen
 
     w = tmp_path / "weights.json"
-    assert screen.main(["weights", "--sources-file", str(arms["sources"]), "--out", str(w)]) == 0
+    assert screen.main(["weights", "--sources-file", str(arms["sources"]), "--value-rows-per-game", "3",
+                        "--out", str(w)]) == 0
     rep = json.loads(w.read_text())
+    assert rep["report"]["schemes"] == ["position", "sqrt", "game", "cap3"]
+    cap = rep["value_rows_per_game_cap"]
+    assert 0 < cap["chosen_value_rows"] < cap["value_rows"]  # games of 4-8 rows keep 3
     assert len(rep["sources"]) == 3
     assert all(s["verification"]["games_jsonl"] == "rows match" for s in rep["sources"])
     assert rep["normalisers"]["position"] == pytest.approx(1.0)
     for groups in rep["report"]["by"].values():
-        assert sum(g["weight_share"]["game"] for g in groups.values()) == pytest.approx(1.0)
+        for scheme in ("game", "cap3"):
+            assert sum(g["weight_share"][scheme] for g in groups.values()) == pytest.approx(1.0)
     e = tmp_path / "eval.json"
     assert screen.main(["eval", "--sources-file", str(arms["sources"]), "--control", "position",
                         "--model", f"position={arms['out']['position'] / 'model.pt'}",
