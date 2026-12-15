@@ -1,4 +1,8 @@
-# 2026-12-13: RL — run VGR: function-preserving depth growth s256x8 → s256x12 against the main line at equal registered cost after VFE2 (registered; not launched)
+# 2026-12-13: RL — run VGR: function-preserving depth growth s256x8 → s256x12 against the main line at equal registered cost after VFE2 (G and main line NOT RESOLVED, continue from VH187)
+
+**[Read the verdict](#verdict-on-2026-12-15)**
+
+## Original registration
 
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator installs the apparatus and queues the
 driver behind run VFE2 ([record](2026-12-13-rl-scratch-gumbel-vfe2-fast-moves-equal-cost.md)), which is itself queued
@@ -1037,3 +1041,182 @@ made: FAILED on exactly `averaged_numel`, exit 1. The real bank now: VL2 unfinis
   stopped that job (my own PIDs), made the stub argv-neutral and proved it with the gate's own clauses before any rerun.
 - Created outside scratch: the worktree `chess-worktrees/vgr-grow-tool-b89d4007` (detached at b89d4007, extensions
   built), and `chess-worktrees/vgr-cpu-pin-4acb643` (a CPU copy of the loop pin for the hand-off run).
+
+## Verdict on 2026-12-15
+
+**G NOT RESOLVED. Main line NOT RESOLVED. Continue from VH187 at eight blocks.**
+At matched registered cost, growing VH151 to twelve blocks gained an estimated 0.30 Elo averaged over depths.
+The point estimates differed in sign. Neither depth ruled out zero, and the mean fell short of the strict +5
+operating threshold. The experiment leaves smaller benefits and harms open.
+
+The eight-block line gained about 16 Elo at each depth relative to VH151. Each lower limit falls just below zero
+and each upper limit exceeds +20. A positive interval for the combined mean cannot establish CONTINUED IMPROVEMENT
+under the two co-primary tests. PLATEAU also fails.
+
+### Outside matches
+
+M pools VH184–187, G pools G28–31 and B is VH151. Pilot means over VH187 and G31 on chunks 18–19 were
+0.441875 at e2200 and 0.613750 at e2050 for 100 simulations. At 256 they were 0.568750 at e2500, the top
+of this ladder. The pilot picked e2200 and e2500 respectively. All deciding scores cleared the registered band.
+The 108 validated cells include 12 pilots, 64 late cells and 32 baseline cells. Eight baseline cells came from
+VFE2 on chunks 6, 7, 14 and 15 at both depths. All 21,600 games resolved.
+
+The following are raw wins, draws, losses and pooled score over 3,200 games per entry.
+
+| Sims | B | M | G |
+| --- | --- | --- | --- |
+| 100 | 1202 / 227 / 1771 (0.41109) | 1286 / 203 / 1711 (0.43359) | 1261 / 230 / 1709 (0.43000) |
+| 256 | 1552 / 338 / 1310 (0.53781) | 1633 / 316 / 1251 (0.55969) | 1659 / 292 / 1249 (0.56406) |
+
+Each opening contributes both colors. Transform the mean scores to Elo within each of four 400-pair blocks,
+difference within the block and average the four differences. The 95% intervals use paired opening effects,
+including the covariance across depths in the mean. The halves each keep 200 pairs per block. G − B and
+all halves are descriptive.
+
+| Contrast | Sims | Elo [95%] | First half | Second half |
+| --- | --- | --- | --- | --- |
+| G − M | 100 | -2.49 [-19.54, +14.56] | +2.49 [-21.75, +26.73] | -7.58 [-31.64, +16.49] |
+| G − M | 256 | +3.10 [-13.19, +19.38] | +6.76 [-16.41, +29.92] | -0.40 [-23.33, +22.52] |
+| G − M | mean | +0.30 [-11.71, +12.31] | +4.62 [-12.29, +21.54] | -3.99 [-21.09, +13.11] |
+| M − B | 100 | +16.03 [-0.46, +32.52] | +26.10 [+2.89, +49.30] | +6.02 [-17.45, +29.49] |
+| M − B | 256 | +15.38 [-0.59, +31.35] | +9.92 [-13.11, +32.95] | +20.93 [-1.25, +43.11] |
+| M − B | mean | +15.71 [+4.03, +27.38] | +18.01 [+1.45, +34.56] | +13.47 [-3.02, +29.97] |
+| G − B | 100 | +13.54 [-2.86, +29.94] | +28.59 [+5.52, +51.66] | -1.55 [-24.90, +21.79] |
+| G − B | 256 | +18.48 [+1.99, +34.96] | +16.67 [-6.75, +40.09] | +20.52 [-2.78, +43.82] |
+| G − B | mean | +16.01 [+4.35, +27.67] | +22.63 [+6.14, +39.12] | +9.48 [-7.06, +26.02] |
+
+The G − M estimates in generation order were −20.68, +9.39, −9.28, +10.61 at 100 and +6.68, −6.65, +26.37,
+−14.02 at 256. No block supplies an independent repeat of training. The intervals condition on one seed, one
+start, these snapshots and the chosen opponents. They omit snapshot and training-run variability.
+
+### What growth changed
+
+The stage 0 raw-net check scored 189/400, or 0.4725, for G0 against VH151. Pair counts from zero through two
+points were 44, 16, 93, 12, 35. The estimate was −19.13 Elo [−51.02, +12.44]. This cleared the gross-failure
+floor of 0.375. It gives little precision on initial strength.
+
+| Stage 0 measurement | M | G |
+| --- | --- | --- |
+| Collection simulations/s | 32,555 | 26,871 |
+| Updates/s | 6.128 | 4.909 |
+| Collection / training memory, MiB, single readings | 10,217 / 7,326 | 10,301 / 9,182 |
+| Registered simulations/s | 35,500 | 29,302 |
+| Registered seconds/update | 0.1421 | 0.1774 |
+
+The ratios ρ = 0.8254 and u = 0.8010 set G's cost. The schedule always trained the open line with the least
+cumulative registered cost, breaking ties toward M. M used 241.24 registered minutes for 36 generations.
+G used 244.47 for 31. G30 was farther away, and another generation at G31's cost would increase the distance.
+Thus K = 31. G made 7,970 updates against M's 9,402.
+
+G1 restored 230 optimizer entries at step 43,888 and the zclip state. The trainer step started at zero.
+G1 played the grown raw network, restarted the bias-corrected EMA and trained on a single collect. M played
+the carried average and used two collects. G2 onward used the usual carried average and two-collect window.
+The comparison therefore includes the cost of the growth transition. It cannot isolate an effect of architecture
+with all training history held fixed.
+
+### Training and safeguards
+
+All 67 generations passed the registered checks. Both parameter groups ran at 0.0005 with a realized head
+multiplier of 0.25 and EMA decay 0.996. The following entries give the generation mean [minimum, maximum].
+Played out is the share of triggers. The losses use each generation's own held-out rows.
+
+| Measure | M | G |
+| --- | --- | --- |
+| Games | 3840 [3840, 3840] | 3840 [3840, 3840] |
+| Stored rows | 70187.0 [68347.0, 72371.0] | 70301.4 [69096.0, 72462.0] |
+| Rows/game | 18.28 [17.80, 18.85] | 18.31 [17.99, 18.87] |
+| Plies after book | 73.66 [71.84, 75.73] | 73.75 [72.33, 75.89] |
+| Full-ply share | 0.2482 [0.2463, 0.2496] | 0.2482 [0.2463, 0.2498] |
+| Resigned share | 0.6248 [0.6076, 0.6396] | 0.6295 [0.6096, 0.6464] |
+| Played out | 0.0999 [0.0872, 0.1100] | 0.1004 [0.0884, 0.1098] |
+| Updates | 261.2 [255.0, 267.0] | 257.1 [129.0, 268.0] |
+| Window rows | 133464.5 [130173.0, 136561.0] | 131338.8 [65791.0, 136725.0] |
+| Policy CE | 1.3951 [1.3329, 1.4555] | 1.4056 [1.3575, 1.4795] |
+| Value NLL | 0.7755 [0.7063, 0.9040] | 0.7736 [0.6885, 0.8623] |
+| Collect + train minutes | 7.40 [6.92, 8.32] | 8.42 [7.62, 9.25] |
+| Registered minutes | 6.70 [6.58, 6.86] | 7.89 [7.41, 8.09] |
+
+False resignations in the played-out sample were 94/9,585 for M (0.98%, Wilson 95% [0.80%, 1.20%])
+and 92/8,361 for G (1.10% [0.90%, 1.35%]). Neither cumulative lower bound crossed 2.5%.
+
+The first three rows show G's shorter first window and its recovery to ordinary update counts. The small
+difference in mean value loss comes from different positions and gives no independent strength evidence.
+
+| M | CE / NLL | Updates / window rows | Minutes | G | CE / NLL | Updates / window rows | Minutes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| VH152 | 1.4190 / 0.9040 | 262 / 133849 | 7.38 | G1 | 1.4412 / 0.8077 | 129 / 65791 | 7.62 |
+| VH153 | 1.4091 / 0.7803 | 261 / 133150 | 7.23 | G2 | 1.3964 / 0.7831 | 260 / 132734 | 8.53 |
+| VH154 | 1.4157 / 0.7871 | 260 / 132739 | 7.15 | G3 | 1.3887 / 0.7950 | 263 / 134242 | 8.83 |
+| VH155 | 1.4555 / 0.7508 | 263 / 134568 | 7.80 | G4 | 1.4514 / 0.7975 | 265 / 135621 | 8.92 |
+| VH156 | 1.4236 / 0.7587 | 267 / 136561 | 8.25 | G5 | 1.4795 / 0.7341 | 268 / 136725 | 8.72 |
+| VH157 | 1.3846 / 0.7441 | 264 / 134758 | 8.32 | G6 | 1.3920 / 0.8623 | 263 / 134284 | 9.25 |
+| VH158 | 1.4022 / 0.7492 | 259 / 132432 | 7.63 | G7 | 1.3967 / 0.7608 | 258 / 131945 | 8.33 |
+| VH159 | 1.4075 / 0.7595 | 264 / 134933 | 7.43 | G8 | 1.3703 / 0.8039 | 259 / 132463 | 8.55 |
+| VH160 | 1.4174 / 0.7572 | 265 / 135379 | 7.83 | G9 | 1.4330 / 0.7744 | 260 / 132891 | 8.52 |
+| VH161 | 1.3890 / 0.8049 | 266 / 135757 | 7.80 | G10 | 1.4102 / 0.7764 | 260 / 132770 | 8.48 |
+| VH162 | 1.3824 / 0.7679 | 266 / 136039 | 7.35 | G11 | 1.4143 / 0.7759 | 259 / 132286 | 8.42 |
+| VH163 | 1.4053 / 0.7342 | 258 / 132031 | 7.20 | G12 | 1.3812 / 0.7187 | 261 / 133198 | 8.97 |
+| VH164 | 1.4176 / 0.7341 | 255 / 130527 | 7.40 | G13 | 1.4109 / 0.7856 | 263 / 134209 | 8.67 |
+| VH165 | 1.3967 / 0.7882 | 257 / 131374 | 7.88 | G14 | 1.4346 / 0.7604 | 263 / 134198 | 8.52 |
+| VH166 | 1.3424 / 0.7424 | 256 / 130724 | 7.63 | G15 | 1.4110 / 0.7994 | 262 / 134011 | 8.38 |
+| VH167 | 1.4043 / 0.8325 | 255 / 130173 | 7.48 | G16 | 1.3632 / 0.8560 | 261 / 133230 | 8.05 |
+| VH168 | 1.3727 / 0.7485 | 257 / 131508 | 7.53 | G17 | 1.4114 / 0.7511 | 260 / 132858 | 8.00 |
+| VH169 | 1.4088 / 0.7893 | 259 / 132568 | 7.32 | G18 | 1.4066 / 0.8101 | 259 / 132271 | 8.10 |
+| VH170 | 1.3793 / 0.7680 | 258 / 131917 | 6.92 | G19 | 1.3630 / 0.7327 | 259 / 132538 | 8.05 |
+| VH171 | 1.3866 / 0.7750 | 260 / 132739 | 7.07 | G20 | 1.4042 / 0.7587 | 261 / 133489 | 8.10 |
+| VH172 | 1.4075 / 0.7587 | 260 / 132908 | 7.13 | G21 | 1.3575 / 0.7264 | 261 / 133418 | 8.08 |
+| VH173 | 1.3549 / 0.8619 | 258 / 131632 | 7.02 | G22 | 1.3987 / 0.8322 | 261 / 133203 | 8.25 |
+| VH174 | 1.4138 / 0.7580 | 261 / 133586 | 7.28 | G23 | 1.3892 / 0.7709 | 264 / 135035 | 8.42 |
+| VH175 | 1.3577 / 0.7964 | 265 / 135245 | 7.22 | G24 | 1.4232 / 0.7791 | 267 / 136568 | 8.48 |
+| VH176 | 1.3728 / 0.7764 | 263 / 134633 | 7.05 | G25 | 1.3804 / 0.7591 | 265 / 135393 | 9.17 |
+| VH177 | 1.3618 / 0.7829 | 263 / 134350 | 7.30 | G26 | 1.3868 / 0.7830 | 262 / 133697 | 8.23 |
+| VH178 | 1.4362 / 0.7572 | 265 / 135634 | 7.40 | G27 | 1.3660 / 0.6885 | 259 / 132356 | 8.28 |
+| VH179 | 1.3941 / 0.8064 | 267 / 136344 | 7.45 | G28 | 1.4255 / 0.8016 | 258 / 131883 | 8.38 |
+| VH180 | 1.3900 / 0.8264 | 265 / 135347 | 7.45 | G29 | 1.4364 / 0.7320 | 259 / 132240 | 8.22 |
+| VH181 | 1.3695 / 0.7861 | 265 / 135396 | 7.58 | G30 | 1.4038 / 0.6961 | 260 / 132811 | 8.38 |
+| VH182 | 1.3966 / 0.7063 | 265 / 135566 | 7.33 | G31 | 1.4469 / 0.7691 | 261 / 133146 | 8.15 |
+| VH183 | 1.3610 / 0.7858 | 262 / 133773 | 7.12 | — | — | — | — |
+| VH184 | 1.3329 / 0.7878 | 257 / 131303 | 7.13 | — | — | — | — |
+| VH185 | 1.3968 / 0.7404 | 256 / 130675 | 7.03 | — | — | — | — |
+| VH186 | 1.4241 / 0.7392 | 259 / 132317 | 7.13 | — | — | — | — |
+| VH187 | 1.4347 / 0.7719 | 259 / 132287 | 7.05 | — | — | — | — |
+
+### Time and cost
+
+The driver ran from 08:03:14 EST on December 14 to 01:24:51 on December 15. Wall spans run through the start
+of the next stage and include checks and interruptions. The GPU-hour column follows the registered log convention
+from the last start of each successful job to its exit or cell completion. It includes internal gate waits.
+No counter measured active GPU cycles.
+
+| Stage | Wall hours | GPU-hours by job span |
+| --- | ---: | ---: |
+| Readiness and CPU growth | 0.066 | 0 |
+| Stage 0 play and benchmarks | 0.226 | 0.224 |
+| Interleaved schedule through first pilot | 9.624 | 4.843 M + 4.698 G |
+| Pilot and rung selection | 0.514 | 0.374 |
+| Decisions, baseline and final checks | 6.930 | 3.097 late + 1.029 baseline |
+| **Total** | **17.360** | **14.266** |
+
+Five driver attempts returned 8 at the GPU gate. The sixth finished successfully. The two starts of
+e2200 VH185 at 100 simulations on chunk 11 were 6,311 seconds apart. That gap includes stopped time.
+The earlier partial had only a log. The successful attempt included 17 gate retries for that cell.
+The admitted games use only complete cells. No baseline replay time was charged for the eight reused cells.
+
+The line timelines give 266.30 minutes for M and 261.05 for G. Per hour on this registered denominator,
+M − B was +3.61 and +3.47 Elo at 100 and 256, G − B was +3.11 and +4.25. Those ratios summarize endpoint
+gains over the run and cannot predict the next hour.
+
+Active collection plus trainer wall gives 210.26 minutes for M and 227.06 for G. On this narrower measure
+G received 8.0% more compute time. Collection took about 88% of both totals. The mean 200-game late cell took
+97.4 seconds for M and 105.2 for G at 100 simulations, 179.2 and 195.1 seconds at 256. Game lengths and host
+load also affect those timings. Any further depth experiment should price both data generation and match play.
+
+### Audit trail
+
+The bank holds `analysis_vgr_verdict_20261215`. Its standalone recount reads the game results by color, pairs
+openings, checks checkpoint digests and opponent settings, reconstructs the schedule, counts the played-out
+errors and recomputes the contrasts and both decisions. It checks the registered seal after computation.
+The directory includes per-generation statistics, all 67 validation lines, timing extracts, input hashes
+and a SHA256SUMS manifest. The rule digest begins `22ca9b9c4157`. A separate covariance calculation from
+the game rows reproduced all full and half estimates and their block standard errors to within 1e-10.
+The analysis manifest SHA256 is `555209e18e375e2317b200db77abaea1d9b696648085f175adf2e4fa4de0dd53`.
