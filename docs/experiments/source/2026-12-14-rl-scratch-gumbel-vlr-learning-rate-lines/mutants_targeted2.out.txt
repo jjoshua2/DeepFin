@@ -1,0 +1,9 @@
+3 probes (the original run twice: identical); original exit codes: 0 0 0; original run 12 s of probe time
+  fresh probe near: rc 0 | [True, False, False, False, False]
+  fresh probe step snapshot: rc 0 | {'H': 'NOT SEPARATED', 'Q': 'NOT SEPARATED'}
+  fresh probe step word unread: rc 0 | ['UNREAD', 'UNREAD', 'UNREAD']
+CAUGHT   near: bool accepted  (first differing probe: PYI near)
+CAUGHT   step: words on pair-only  (first differing probe: PYI step snapshot)
+CAUGHT   step: UNREAD on early only  (first differing probe: PYI step word unread)
+CAUGHT   step: STEP on the late gap  (first differing probe: PYI step snapshot)
+4 / 4 mutants caught (MUTANTS_ONLY='^(near: bool accepted|step: words on pair-only|step: UNREAD on early only|step: STEP on the late gap)$', of 135)

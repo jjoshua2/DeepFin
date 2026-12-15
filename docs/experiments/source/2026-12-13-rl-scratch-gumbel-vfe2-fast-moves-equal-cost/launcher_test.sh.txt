@@ -1,0 +1,93 @@
+#!/bin/bash
+# The REAL launch_scratch_VFE2.sh (and, for the argument comparison, VL2's own installed launch_scratch_VL2.sh) under a
+# stub home (scratch only; no GPU touched): the real loop pin worktree (a symlink; only `git rev-parse` / `git status`
+# read it), a fake nvidia-smi printing an idle GPU, a stub python that logs simple_rl_loop.py's argv and seals a stub
+# generation; memory_ceiling answered by the stub python (the real call is launch_scratch_VL2.sh's, byte for byte).
+S=<SCRATCH>
+A=${APP:-$S/app}
+H=$S/home; rm -rf $H; mkdir -p $H/bin $H/projects/chess/.venv/bin $H/projects/chess-worktrees
+ln -s <HOME>/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10 $H/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+BK=$H/chess-artifacts/operations/rl-scratch-gumbel-20261206; mkdir -p $BK/models $BK/run_VFE2next $BK/run_VL2next
+cp $S/ref/launch_scratch_VL2.sh $A/launch_scratch_VFE2.sh $BK/
+five='{"changes": [{"diff": 1}, {"diff": 2}, {"diff": 3}, {"diff": 4}, {"diff": 5}]}'
+four='{"changes": [{"diff": 1}, {"diff": 2}, {"diff": 3}, {"diff": 4}]}'
+for L in VE VH; do mkdir -p $BK/run_$L/loop/gen_0115/train $BK/run_$L/loop/gen_0079/train; echo "$five" > $BK/run_$L/loop/run_config.json
+  echo '{}' > $BK/run_$L/loop/gen_0115/train/manifest.json; echo '{}' > $BK/run_$L/loop/gen_0079/train/manifest.json; done
+echo '{"M": "VE"}' > $BK/run_VFE2next/start.json
+cat > $H/bin/nvidia-smi <<'X'
+#!/bin/bash
+# stub: idle GPU (never touches a GPU)
+case "$*" in *utilization*) echo "1000, 0";; *) echo "1000";; esac
+X
+cat > $H/projects/chess/.venv/bin/python <<'X'
+#!/bin/bash
+REAL=<CPU_PY>
+for a in "$@"; do
+  if [ "$a" = scripts/simple_rl_loop.py ]; then
+    printf '%s\n' "$*" >> "$STUB_LOG"
+    exec "$REAL" -I - "$@" <<'PYEOF'
+import json, sys
+from pathlib import Path
+a = sys.argv[1:]
+run = Path(a[a.index("--run-dir") + 1]); g = int(a[a.index("--generations") + 1])
+rc = json.loads((run / "run_config.json").read_text())
+if "--allow-config-change" in a:
+    rc["changes"].append({"diff": {"stub": {"was": 0, "now": 1}}, "argv": a})
+    (run / "run_config.json").write_text(json.dumps(rc))
+d = run / f"gen_{g:04d}" / "train"; d.mkdir(parents=True, exist_ok=True); (d / "manifest.json").write_text("{}")
+PYEOF
+  fi
+done
+case "$*" in *memory_ceiling*) echo 30000; exit 0;; esac
+exec "$REAL" "$@"
+X
+chmod +x $H/bin/nvidia-smi $H/projects/chess/.venv/bin/python
+export HOME=$H PATH=$H/bin:/usr/bin:/bin STUB_LOG=$S/launcher_argv.log GATE_POLL_S=0
+rm -f $STUB_LOG
+L=$BK/launch_scratch_VFE2.sh
+r() { local want=$1 st=$2; shift 2; env "$@" bash $L $st > /dev/null 2>&1; local rc=$?; echo "$st $* -> rc $rc (want $want) $([ $rc = $want ] && echo PASS || echo FAIL)"; }
+echo "== M = VE"
+r 0 loop ARM=M MAX_GEN=116
+r 0 loop ARM=M MAX_GEN=117
+echo "   run_VE changes after M116-117: $(grep -o '"diff"' $BK/run_VE/loop/run_config.json | wc -l) (want 5: M never records a change)"
+r 9 loop ARM=F MAX_GEN=116
+mkdir -p $BK/run_VFE2/loop/gen_0115/train; echo "$five" > $BK/run_VFE2/loop/run_config.json; echo '{}' > $BK/run_VFE2/loop/gen_0115/train/manifest.json
+r 9 loop ARM=F MAX_GEN=116
+echo '{}' > $BK/run_VFE2/prepared_from_M115.json
+r 0 loop ARM=F MAX_GEN=116
+r 0 loop ARM=F MAX_GEN=117
+echo "   run_VFE2 changes after F116-117: $(grep -o '"diff"' $BK/run_VFE2/loop/run_config.json | wc -l) (want 6: F's one, at F116 only)"
+echo "== refusals"
+r 2 loop ARM=M MAX_GEN=115
+r 2 loop ARM=M MAX_GEN=152
+r 2 loop ARM=F MAX_GEN=152
+r 2 loop ARM=VH MAX_GEN=116
+r 2 loop ARM=M MAX_GEN=
+r 2 bench PART=M_collect
+r 2 replay NET=VL
+echo "$four" > $BK/run_VE/loop/run_config.json; r 9 loop ARM=M MAX_GEN=118; echo "$five" > $BK/run_VE/loop/run_config.json
+echo '{"changes": [1,2,3,4,5,6,7]}' > $BK/run_VFE2/loop/run_config.json; r 9 loop ARM=F MAX_GEN=118
+echo "$five" > $BK/run_VFE2/loop/run_config.json
+mv $BK/run_VE/loop/gen_0115 $BK/run_VE/loop/gen_0115.held; r 9 loop ARM=M MAX_GEN=118; mv $BK/run_VE/loop/gen_0115.held $BK/run_VE/loop/gen_0115
+echo '{"M": "VA"}' > $BK/run_VFE2next/start.json; r 9 loop ARM=M MAX_GEN=118
+rm $BK/run_VFE2next/start.json; r 9 loop ARM=M MAX_GEN=118
+echo "== M = VH (a fresh run_VFE2 forked from VH115)"
+echo '{"M": "VH"}' > $BK/run_VFE2next/start.json
+rm -rf $BK/run_VFE2/loop/gen_011[6-9]; echo "$five" > $BK/run_VFE2/loop/run_config.json
+r 0 loop ARM=M MAX_GEN=116
+r 0 loop ARM=F MAX_GEN=116
+echo "== VL2's own launcher, the same stub home (the reference argv)"
+echo '{"M": "VE"}' > $BK/run_VL2next/start.json
+mkdir -p $BK/run_VH; echo '{}' > $BK/run_VH/prepared_from_M79.json
+for L2 in VE VH; do echo "$four" > $BK/run_$L2/loop/run_config.json; done
+( export ARM=M MAX_GEN=80; bash $BK/launch_scratch_VL2.sh loop > /dev/null 2>&1; echo "VL2 M80 rc $?" )
+( export ARM=M MAX_GEN=81; bash $BK/launch_scratch_VL2.sh loop > /dev/null 2>&1; echo "VL2 M81 rc $?" )
+( export ARM=VH MAX_GEN=81; bash $BK/launch_scratch_VL2.sh loop > /dev/null 2>&1; echo "VL2 VH80-81 rc $? (two invocations: VH80, then VH81)" )
+echo "== argv, token by token (generation and run dir masked)"
+norm() { sed -n "$1p" $STUB_LOG | tr ' ' '\n' | sed "s|$BK/||; s|^run_[A-Z0-9]*/loop$|RUN/loop|" | awk 'prev=="--generations"{$0="G"} {print; prev=$0}' | grep -v '^$'; }
+n=$(wc -l < $STUB_LOG); echo "   $n invocations logged"
+# line numbers in the log: 1 M116(VE) 2 M117 3 F116 4 F117 5 M116(VH) 6 F116(VH) 7 VL2 M80 8 VL2 M81 9 VL2 VH80 10 VL2 VH81
+for pair in "1 8 VFE2 M116 (VE) vs VL2 M81 (VE)" "5 10 VFE2 M116 (VH) vs VL2 VH81" "2 1 VFE2 M117 vs M116" "3 1 VFE2 F116 vs M116 (VE)" "4 2 VFE2 F117 vs M117 (VE)" "6 5 VFE2 F116 vs M116 (VH)"; do
+  set -- $pair; a=$1 b=$2; shift 2
+  echo "   $*: $(diff <(norm $a) <(norm $b) | grep '^[<>]' | tr '\n' ' ')"
+done

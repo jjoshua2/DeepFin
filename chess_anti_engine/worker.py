@@ -65,6 +65,7 @@ from chess_anti_engine.inference import (
     MultiSlotInferenceClient,
     SlotInferenceClient,
     model_constant_source,
+    reject_tied_aot,
     require_model_planes,
 )
 from chess_anti_engine.inference_threaded import ThreadedDispatcher
@@ -78,6 +79,7 @@ from chess_anti_engine.moves import (
 from chess_anti_engine.model import (
     ModelConfig,
     build_model,
+    check_loop_arch,
     load_state_dict_tolerant,
     model_config_from_manifest_dict,
 )
@@ -1469,6 +1471,7 @@ class WorkerSession:
   # AOT .pt2 artifacts are compiled for a fixed input width; size the
   # pinned buffers from the model so a v2_threats net fails loud at
   # weight load instead of corrupting a 146-channel buffer.
+            reject_tied_aot(model.state_dict())
             aot = AOTEvaluator(
                 self.args.aot_dir, device=device, max_batch=4096,
                 input_planes=input_plane_count(
@@ -1934,6 +1937,9 @@ class WorkerSession:
                     cfg = dataclasses.replace(
                         model_config_from_arch(arch), use_gradient_checkpointing=False,
                     )
+            if getattr(self.args, "aot_dir", None):
+                reject_tied_aot(sd, config=cfg, arch=ckpt.get("arch"))
+            check_loop_arch(ckpt.get("arch"), cfg)
             model = build_model(cfg)
             # Slot width vs the model actually built here. NOT the production
             # selfplay check: a worker with a broker client does not reach this

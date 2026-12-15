@@ -1,0 +1,47 @@
+"""Check the filled apparatus against the registered bank. Read source files only as data and execute scratch copies only."""
+from pathlib import Path
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+if not sys.flags.isolated or not sys.flags.dont_write_bytecode:
+    raise SystemExit("use CPU Python with -IB")
+b,src=map(lambda p:Path(p).resolve(),sys.argv[1:3])
+if Path.cwd().is_relative_to(b) or src.is_relative_to(b):
+    raise SystemExit("run in a separate scratch directory")
+ready=(src/"check_VHD_ready.sh").read_text()
+if os.getpriority(os.PRIO_PROCESS,0)!=19 or len(os.sched_getaffinity(0))>2:
+    raise SystemExit("use nice 19 and at most two cores")
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+def pins(text):
+    return dict(re.findall(r"^(\w+_SHA)=([a-f0-9]{64})(?: |$)",text,re.MULTILINE))
+fixed=pins(ready)
+if pins((src/"run_VHD.sh").read_text())["CHECK_SHA"]!=sha(src/"check_VHD_ready.sh"):
+    raise SystemExit("readiness file digest mismatch")
+with tempfile.TemporaryDirectory(dir=Path.cwd()) as t:
+    scratch=Path(t)
+    hosts={"ladder4_rule.py","launch_scratch_VHD.sh","prepare_run_VHD.sh","va_vhd_rule.py"}
+    pairs=re.findall(r"([a-zA-Z0-9_./]+):\$([A-Z0-9_]+_SHA)\b",ready)
+    if len(pairs)!=len(fixed) or set(fixed)!={name for _,name in pairs}:
+        raise SystemExit("incomplete dependency list")
+    for file,key in pairs:
+        p=(src if file in hosts else b)/file
+        if sha(p)!=fixed[key]:
+            raise SystemExit(f"digest mismatch {file}")
+        if p.suffix==".py":
+            q=scratch/p.name
+            shutil.copyfile(p,q)
+            if sha(q)!=fixed[key]:
+                raise SystemExit(f"copied module changed {file}")
+    print("verified driver dependency chain",len(pairs),"files",flush=True)
+    if sys.argv[3:]==["pins"]:
+        raise SystemExit(0)
+    if sys.implementation.name != "cpython" or sys.version_info[:2] != (3,10):
+        raise SystemExit("exact VLR verification requires CPython 3.10 with -IB")
+    subprocess.run([sys.executable,"-IB",str(scratch/"va_vhd_rule.py"),"parent",str(b/"run_VHDnext"),str(b)],
+                   check=True,cwd=scratch)

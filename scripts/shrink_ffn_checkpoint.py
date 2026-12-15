@@ -36,7 +36,8 @@ import numpy as np
 import torch
 
 from chess_anti_engine.model import (
-    ARCH_SCHEMA_VERSION,
+    check_loop_gates,
+    checkpoint_arch,
     ModelConfig,
     build_model,
     normalize_ffn_mult_by_layer,
@@ -191,6 +192,7 @@ def shrink_model_state_dict(
     unit_indices_by_layer: dict[int, torch.Tensor] | None = None,
 ) -> tuple[dict[str, torch.Tensor], list[str]]:
     """Return a target-shaped state dict with FFN hidden units pruned."""
+    check_loop_gates(source, target_template)
     out = {key: value.detach().clone() for key, value in target_template.items()}
     copied: list[str] = []
     mismatched: list[str] = []
@@ -955,10 +957,7 @@ def shrink_checkpoint(
             unit_scores_by_layer=unit_scores_by_layer,
             unit_indices_by_layer=unit_indices_by_layer,
         )
-    new_ckpt["arch"] = {
-        "_schema_version": ARCH_SCHEMA_VERSION,
-        **dataclasses.asdict(target_cfg),
-    }
+    new_ckpt["arch"] = checkpoint_arch(target_cfg)
     new_ckpt.pop("opt", None)
   # ⚑ The manifest MUST go with the state it describes. `new_ckpt = dict(ckpt)`
   # carries `opt_param_names` over, and popping `opt` alone leaves it behind

@@ -1,0 +1,69 @@
+"""Complete the neutral fixture's settings, simulated times and audit inventories once."""
+import datetime
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+bank = Path(sys.argv[1]).resolve()
+assert __debug__ and bank.is_relative_to(Path.cwd()) and (bank / ".scratch-only").is_file()
+assert not bank.is_relative_to(Path.home() / "chess-artifacts") and bank.name == "synthetic"
+assert os.getpriority(os.PRIO_PROCESS, 0) == 19 and os.sched_getaffinity(0) == {26,27}
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+def write(p, x):
+    p.write_text(json.dumps(x))
+def sums(folder):
+    return "".join(sha(p) + "  " + p.name + "\n" for p in sorted(folder.iterdir()) if p.is_file())
+def obj(p):
+    return json.loads(p.read_text())
+
+hd = bank / "run_VHDnext"
+# The registered stub only emits fields consumed by VHD. Add all remaining fields tested by VCP.
+for d in sorted((hd / "cells").glob("*")):
+    label = d.name
+    if label.startswith("pilot_"):
+        continue
+    p = d / f"settings_{label}.json"
+    cfg = obj(p)
+    net = label.split("_")[1]
+    origin = "run_VLRH" if net[0] == "M" else "run_VHDT"
+    path = bank / origin / f"loop/gen_{int(net[1:]):04d}/train/model_avg.pt"
+    assert sha(path) == cfg["ours"]["sha256"]
+    cfg.update(started="2026-12-16T14:31:00-0500", python=str(Path.home() / "projects/chess/.venv/bin/python"),
+        torch="synthetic", adjudication="is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply")
+    cfg["ours"].update(checkpoint=str(path), mode="arena matched_sims side", search_shape="training", gumbel={},
+        **{k: cfg["ours"]["search"][k] for k in ("tree_reuse", "target_batch", "vloss_weight")})
+    cfg["openings"]["file"] = str(bank / "openings_ladder3/ladder3_2400.jsonl")
+    sf = str(bank / "run_anchor/bin/stockfish")
+    cfg["lc0"].update(cmd=[sf], binary=sf, weights=None, weights_sha256=None)
+    write(p, cfg)
+    write(d / "DONE", {k: sha(d / k) for k in obj(d / "DONE")})
+lines = []
+clock = datetime.datetime.fromisoformat("2026-12-16T10:00:00-05:00")
+for line in (bank / "arms.log").read_text().splitlines():
+    if " VHD: " in line:
+        if " done" in line:
+            clock += datetime.timedelta(seconds=120)
+        line = clock.isoformat() + " VHD: " + line.split(" VHD: ", 1)[1]
+    lines.append(line + "\n")
+(bank / "arms.log").write_text("".join(lines))
+for tag, name, listing in [
+    ("VGR","analysis_vgr_verdict_20261215","inputs.sha256"),
+    ("VLR","analysis_vlr_verdict_20261216","inputs_sha256.txt"),
+    ("VHD","analysis_vhd_verdict_20261216","Inputs.json")]:
+    path = bank / name
+    path.mkdir()
+    inp = {str(p.relative_to(bank)): sha(p) for p in sorted((bank / f"run_{tag}next").rglob("*")) if p.is_file()}
+    if tag == "VHD":
+        inp["arms.log#VHD:"] = hashlib.sha256("".join(x for x in lines if " VHD: " in x).encode()).hexdigest()
+        write(path / listing, inp)
+        write(path / "Result.json", dict(mode="vhd",status="VERIFIED",decision=obj(hd/"rule.json")))
+    else:
+        (path / listing).write_text("".join(v + "  " + k + "\n" for k, v in inp.items()))
+        if tag == "VLR":
+            (path / "PASS.txt").write_text("PASS VLR sealed decision")
+            write(path / "rederive_vlr.json", dict(missing=[],rule=obj(bank / "run_VLRnext/rule.json")))
+    (path / "SHA256SUMS").write_text(sums(path))
+print("Synthetic inventories only")

@@ -1,0 +1,9 @@
+#!/bin/bash
+# g_pre: VGR's G31 outcome bank plus VGR's walk's G32 (VGR's own stub launcher; the two real-loop fields added as in
+# scenarios.sh's g_overshoot), before any VLR start: the bank the stubbed-decision start probes of mutants.py read
+V=<SCRATCH>; S=<VGR_SCRATCH>; P=<CPU_PY>
+rm -rf "${V:?}/dry/g_pre"; cp -al $V/vgrrun/vgr_g $V/dry/g_pre; rm -f $V/dry/g_pre/driver.out
+cp $V/dry/g_pre/arms.log $V/dry/g_pre/a.p && mv $V/dry/g_pre/a.p $V/dry/g_pre/arms.log
+( export XF_BANK=$V/dry/g_pre XF_TPL=$S/templates ARM=G MAX_GEN=32; cd /tmp && nice -n 19 taskset -c 30,31 $P -I $S/stubtools/fake_launcher.py loop > /dev/null 2>&1 )
+$P -I -c "import json,sys,os; p=sys.argv[1]; d=json.load(open(p)); o=d['config'].setdefault('realised', {}).setdefault('optimizer', {}); o.update(base_lrs=[5e-4, 5e-4], peak_lr=5e-4, lr_floor=5e-4, param_group_lr=[5e-4, 5e-4]); o['lr_schedule']={**(o.get('lr_schedule') or {}), 'eta_min': 5e-4}; d['summary']['optimizer_continue_check']={'differed': {}, 'reapplied': False, 'group_differed': []}; os.unlink(p); json.dump(d, open(p,'w'), indent=1)" $V/dry/g_pre/run_VGR/loop/gen_0032/train/manifest.json
+ls $V/dry/g_pre/run_VGR/loop | tail -2

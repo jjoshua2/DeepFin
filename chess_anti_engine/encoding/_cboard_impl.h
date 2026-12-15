@@ -1395,20 +1395,14 @@ static inline int cboard_legal_move_indices(const CBoard *b, int *indices, int s
                   : generate_legal_move_indices(&bs, indices);
 }
 
-/* Check for insufficient material (KK, KNK, KBK, KBKB same-color) */
+/* Bare kings, a lone knight, or bishops confined to one square color. */
 static int cboard_insufficient_material(const CBoard *b) {
     if (b->bb[PAWN] || b->bb[ROOK] || b->bb[QUEEN]) return 0;
-    uint64_t all = b->occ[0] | b->occ[1];
-    int total = popcount64(all);
-    if (total <= 2) return 1;  /* K vs K */
-    if (total == 3 && (b->bb[KNIGHT] || b->bb[BISHOP])) return 1;  /* KN/KB vs K */
-    if (total == 4 && popcount64(b->bb[BISHOP]) == 2) {
-        /* K+B vs K+B: draw only if same-color squares */
-        uint64_t light = 0x55AA55AA55AA55AAULL;
-        int on_light = popcount64(b->bb[BISHOP] & light);
-        if (on_light == 0 || on_light == 2) return 1;
-    }
-    return 0;
+    if (b->bb[KNIGHT]) return popcount64(b->occ[0] | b->occ[1]) == 3;
+    /* Underpromotions can leave any number of bishops on either side. */
+    const uint64_t bishops = b->bb[BISHOP];
+    const uint64_t light = 0x55AA55AA55AA55AAULL;
+    return !(bishops & light) || !(bishops & ~light);
 }
 
 /* Fast repetition: any prior occurrence (2-fold). Good for search pruning.

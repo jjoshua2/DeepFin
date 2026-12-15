@@ -135,3 +135,96 @@ def test_a_wrapper_never_reports_its_inner_evaluators_serial() -> None:
     assert getattr(cache, _TOPOLOGY_SERIAL_ATTR) == inner_serial  # the forwarding is real
     assert _topology_serial(cache) != inner_serial
     assert _topology_serial(EncodedEvalCache(inner, encoding_source=source)) not in {inner_serial, _topology_serial(cache)}
+
+
+def test_clocked_restriction_does_not_read_the_installed_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the real chunk loop, including debug predictions and the stop margin."""
+    from chess_anti_engine.uci.protocol import set_uci_debug
+
+    def foreign_price(*_args: object) -> None:
+        pytest.fail("the installed path cannot price a restricted classic chunk")
+
+    worker = _puct_worker(_SpreadEvaluator(), _puct_config())
+    try:
+        worker._chunk_sims = 256
+        for name in ("_predict_chunk_ms", "_sims_for_ms", "_chunk_overrun_hi"):
+            monkeypatch.setattr(worker, name, foreign_price)
+        set_uci_debug(True)
+        for _ in range(2):
+            worker.reset_tree()
+            result = worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(60_000),
+                                max_nodes=96, optimum_ms=50_000, root_moves=("e2e4", "d2d4", "g1f3"))
+            assert result.bestmove_uci in {"e2e4", "d2d4", "g1f3"}
+            line = worker.take_chunk_debug_line()
+            assert line is not None
+            chunks = line.split(" all=")[1].split(";")
+            assert chunks[0].startswith("16/16/")
+            assert chunks[0].endswith("/none")
+            assert float(chunks[1].split("/")[-1]) > 0
+    finally:
+        set_uci_debug(False)
+        worker.close()
+
+
+def test_restricted_clock_uses_only_completed_classic_work() -> None:
+    rate = search_module._RestrictedTiming()
+    assert rate.cap(512, 100.0, 16) == 16
+    assert rate.predict(16) is None
+    rate.sims, rate.ms = 32, 40.0
+    assert rate.predict(16) == 20.0
+    assert rate.cap(512, 100.0, 16) == 40
+    assert rate.cap(512, 10.0, 16) == 16
+    assert rate.cap(8, 100.0, 16) == 8
+
+
+@pytest.mark.parametrize("path", ["gumbel", "pucv", "pucv_pool", "rpg"])
+def test_searchmoves_cannot_borrow_a_different_routes_gate_price(path: str) -> None:
+    from chess_anti_engine.uci.engine import Engine, EngineOptions
+    from chess_anti_engine.uci.protocol import GoArgs
+    from tests.test_uci_time_forfeits import _mock_worker
+
+    worker = _mock_worker()
+    worker.realized_search_path.return_value = path
+    worker.fastest_min_chunk_ms.return_value = 4.0
+    worker.measured_min_chunk_ms.return_value = 6.0
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        args = GoArgs(searchmoves=("e2e4", "d2d4"))
+        if path == "gumbel":
+            assert engine._queued_gate_ms(args) == (12.0, 4.0)
+            assert engine._measured_min_chunk_ms(args) == 6.0
+        else:
+            assert engine._queued_gate_ms(args) == (20.0, None)
+            assert engine._measured_min_chunk_ms(args) is None
+        assert engine._queued_gate_ms(GoArgs()) == (12.0, 4.0)
+        assert engine._measured_min_chunk_ms(GoArgs()) == 6.0
+    finally:
+        engine.close()
+
+
+def test_mate_hunt_starts_its_own_clock_after_pool_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.uci.protocol import set_uci_debug
+    from tests.test_uci_mate_witness import ONLY_MATE_IN_3, _hunt_path_worker
+
+    predictions: list[tuple[bool, float | None]] = []
+    append = search_module._ChunkLog.append
+
+    def capture(log: search_module._ChunkLog, rec: search_module._ChunkRecord,
+                *, restricted: bool = False) -> None:
+        predictions.append((restricted, rec.pred_ms))
+        append(log, rec, restricted=restricted)
+
+    monkeypatch.setattr(search_module._ChunkLog, "append", capture)
+    worker = _hunt_path_worker("pool")
+    try:
+        set_uci_debug(True)
+        worker.set_gumbel_field("repetition_draw", "any_twofold")
+        worker.run(chess.Board(ONLY_MATE_IN_3), stop_event=threading.Event(), deadline=Deadline(None),
+                   max_nodes=3000, mate_moves=2)
+        first = next(i for i, (restricted, _) in enumerate(predictions) if restricted)
+        assert first > 0
+        assert predictions[first][1] is None
+        assert any(restricted and pred is not None for restricted, pred in predictions[first + 1:])
+    finally:
+        set_uci_debug(False)
+        worker.close()

@@ -770,7 +770,16 @@ def check_snapshot_plan(snapshots: tuple[int, ...] | list[int], updates: int) ->
 
 
 def holdout_mask(meta: dict[str, np.ndarray], frac: float) -> np.ndarray:
-    return np.asarray([is_holdout_game(int(gid), frac) for gid in meta["game_id"]], dtype=bool)
+    # A game usually occupies many adjacent rows. Hash each contiguous run just once
+    # and expand in row order. Reappearing IDs and shard boundaries need no special case.
+    ids = meta["game_id"]
+    # Subclasses such as MaskedArray may hide invalid IDs in comparisons.
+    if type(ids) is np.ndarray and ids.ndim == 1 and ids.dtype.kind in "iu" and ids.size:
+        cuts = np.flatnonzero(ids[1:] != ids[:-1]) + 1
+        edges = np.concatenate(([0], cuts, [ids.size]))
+        held = np.asarray([is_holdout_game(int(gid), frac) for gid in ids[edges[:-1]]], dtype=bool)
+        return np.repeat(held, np.diff(edges))
+    return np.asarray([is_holdout_game(int(gid), frac) for gid in ids], dtype=bool)
 
 
 PRESENTED = "presented.npz"
@@ -827,9 +836,8 @@ def presentation_histograms(run_dir: Path, counts: dict[int, np.ndarray], *, hol
                             through_generation: int, presentations: int) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for g in range(1, int(through_generation) + 1):
-        n = len(_generation_meta(run_dir, g)["game_id"])
-        c = counts.get(g, np.zeros(n, dtype=np.int64))
         held = holdout_mask(_generation_meta(run_dir, g), holdout_frac)
+        c = counts[g] if g in counts else np.zeros(len(held), dtype=np.int64)
         values, freq = np.unique(c[~held], return_counts=True)
         out[str(g)] = {
             "trainable_rows": int((~held).sum()), "holdout_rows": int(held.sum()),
@@ -2079,9 +2087,11 @@ def load_arch_config(checkpoint: Path) -> tuple[dict[str, Any], Any]:
 def load_weights(trainer: Any, checkpoint: Path) -> None:
     import torch
 
+    from chess_anti_engine.model import check_loop_arch
     from chess_anti_engine.train.trainer import align_compile_prefix
 
     payload = torch.load(str(checkpoint), map_location=trainer.device, weights_only=True)
+    check_loop_arch(payload.get("arch"), trainer.model)
     trainer.model.load_state_dict(align_compile_prefix(payload["model"], reference=trainer.model.state_dict()),
                                   strict=True)
 
@@ -2173,6 +2183,7 @@ SNAPSHOTS = "snapshots"
 SNAPSHOT_RECORD = "snapshot.json"
 RESUME_TRAINER = "resume_trainer.pt"
 RESUME_STATE = "resume_state.pt"
+_RESUME_FILES = (RESUME_TRAINER, RESUME_STATE)
 
 
 def snapshot_dir(out_dir: Path, update: int) -> Path:
@@ -2195,6 +2206,12 @@ def _set_rng_states(states: dict[str, Any]) -> None:
     torch.set_rng_state(states["torch_cpu"])
     if "torch_cuda" in states:
         torch.cuda.set_rng_state_all(states["torch_cuda"])
+
+
+def _snapshot_checksum(record: dict[str, Any]) -> str:
+    """Bind the attempt key and update to the file hashes before either can drive selection."""
+    body = {k: v for k, v in record.items() if k != "record_sha256"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, Any], sampler: ScheduledSampler,
@@ -2248,12 +2265,16 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
                 # Likewise only with weight averaging on: the running sum / EMA as of this update (float64, CPU).
                 **({} if averager is None else {"weight_average": averager.state()})},
                str(d / RESUME_STATE))
+    # Complete the record only after both saves. These two hashes describe temporary files,
+    # separate from the model and metrics that the final train manifest will seal.
     record = {"update": int(update), "resume_key": resume_key,
+              "resume_format": "sha256-v1", "resume_sha256": {name: sha256_file(d / name) for name in _RESUME_FILES},
               "files": {name: input_ref(d / name) for name in (MODEL_FILE, "metrics.json")}}
+    record["record_sha256"] = _snapshot_checksum(record)
     write_json_atomic(d / SNAPSHOT_RECORD, record)
     for other in Path(out_dir, SNAPSHOTS).glob("step_*"):
         if other != d:
-            for name in (RESUME_TRAINER, RESUME_STATE):
+            for name in _RESUME_FILES:
                 (other / name).unlink(missing_ok=True)
     return {**record, "metrics": metrics}
 
@@ -2268,14 +2289,38 @@ def resumable_snapshot(out_dir: Path, resume_key: str | list[str]) -> int | None
     its first update."""
     keys = {resume_key} if isinstance(resume_key, str) else set(resume_key)
     best = None
-    for d in Path(out_dir, SNAPSHOTS).glob("step_*"):
-        rec = d / SNAPSHOT_RECORD
-        if not (rec.is_file() and (d / RESUME_TRAINER).is_file() and (d / RESUME_STATE).is_file()):
+    complete = [d for d in Path(out_dir, SNAPSHOTS).glob("step_*") if (d / SNAPSHOT_RECORD).is_file()]
+    for i, d in enumerate(sorted(complete, key=lambda p: int(p.name.split("_")[1]), reverse=True)):
+        present = [(d / name).is_file() for name in _RESUME_FILES]
+        # A seal prunes both files. After a newer snapshot commits, a kill between the
+        # two unlinks can also leave a single file on an older step.
+        if not any(present) or (i and not all(present)):
             continue
-        data = json.loads(rec.read_text())
-        if data.get("resume_key") in keys and (best is None or int(data["update"]) > best):
+        data = json.loads((d / SNAPSHOT_RECORD).read_text())
+        # Before selecting by key: the caller removes even a different attempt's
+        # snapshots. A damaged record must not look like a stale plan.
+        _verify_resume_files(d, data)
+        if all(present) and data.get("resume_key") in keys and best is None:
             best = int(data["update"])
     return best
+
+
+def _verify_resume_files(d: Path, record: dict[str, Any]) -> None:
+    """Detect changes after save. Old snapshots have no checksums and retain their semantic checks."""
+    if not {"resume_format", "resume_sha256", "record_sha256"}.intersection(record):
+        return
+    hashes = record.get("resume_sha256")
+    if (record.get("resume_format") != "sha256-v1" or not isinstance(hashes, dict)
+            or set(hashes) != set(_RESUME_FILES) or d.name != f"step_{record.get('update')}"
+            or not record.get("resume_key") or record.get("record_sha256") != _snapshot_checksum(record)):
+        raise _unreadable(d, SNAPSHOT_RECORD, ValueError("invalid or incomplete resume SHA-256 record"))
+    for name in _RESUME_FILES:
+        try:
+            actual = sha256_file(d / name)
+        except OSError as e:
+            raise _unreadable(d, name, e) from e
+        if hashes[name] != actual:
+            raise _unreadable(d, name, ValueError("SHA-256 mismatch against snapshot.json"))
 
 
 _STATE_KEYS = ("cursor", "served", "served_sl", "drawn_rows", "realised_sl_rows", "sampler_rng", "rng", "chunks")
@@ -2297,6 +2342,9 @@ def load_resume_state(d: Path) -> dict[str, Any]:
     """``resume_state.pt`` of snapshot ``d``, checked to be a snapshot state (a dict with the sampler / rng fields)."""
     import torch
 
+    # Sibling compatibility probing reads this before candidate selection. Also
+    # recheck on actual resume, including callers that skip selection entirely.
+    _verify_resume_files(d, json.loads((d / SNAPSHOT_RECORD).read_text()))
     try:
         state = torch.load(str(d / RESUME_STATE), map_location="cpu", weights_only=False)
         if not isinstance(state, dict):   # a str / list / tuple / set may CONTAIN the names; `in` alone would pass it
@@ -2877,7 +2925,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                    seeds={"train": seed, "global_seed_realised": global_seed, "base": settings.seed},
                    extra={"generation": generation, "summary": summary})
     for r in snapshot_records:  # sealed: the resume files have no further use
-        for name in (RESUME_TRAINER, RESUME_STATE):
+        for name in _RESUME_FILES:
             (snapshot_dir(out_dir, r["update"]) / name).unlink(missing_ok=True)
     return summary
 

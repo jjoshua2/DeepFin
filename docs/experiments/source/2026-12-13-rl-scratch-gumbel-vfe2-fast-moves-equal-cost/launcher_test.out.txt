@@ -1,0 +1,37 @@
+== M = VE
+loop ARM=M MAX_GEN=116 -> rc 0 (want 0) PASS
+loop ARM=M MAX_GEN=117 -> rc 0 (want 0) PASS
+   run_VE changes after M116-117: 5 (want 5: M never records a change)
+loop ARM=F MAX_GEN=116 -> rc 9 (want 9) PASS
+loop ARM=F MAX_GEN=116 -> rc 9 (want 9) PASS
+loop ARM=F MAX_GEN=116 -> rc 0 (want 0) PASS
+loop ARM=F MAX_GEN=117 -> rc 0 (want 0) PASS
+   run_VFE2 changes after F116-117: 6 (want 6: F's one, at F116 only)
+== refusals
+loop ARM=M MAX_GEN=115 -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN=152 -> rc 2 (want 2) PASS
+loop ARM=F MAX_GEN=152 -> rc 2 (want 2) PASS
+loop ARM=VH MAX_GEN=116 -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN= -> rc 2 (want 2) PASS
+bench PART=M_collect -> rc 2 (want 2) PASS
+replay NET=VL -> rc 2 (want 2) PASS
+loop ARM=M MAX_GEN=118 -> rc 9 (want 9) PASS
+loop ARM=F MAX_GEN=118 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=118 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=118 -> rc 9 (want 9) PASS
+loop ARM=M MAX_GEN=118 -> rc 9 (want 9) PASS
+== M = VH (a fresh run_VFE2 forked from VH115)
+loop ARM=M MAX_GEN=116 -> rc 0 (want 0) PASS
+loop ARM=F MAX_GEN=116 -> rc 0 (want 0) PASS
+== VL2's own launcher, the same stub home (the reference argv)
+VL2 M80 rc 0
+VL2 M81 rc 0
+VL2 VH80-81 rc 0 (two invocations: VH80, then VH81)
+== argv, token by token (generation and run dir masked)
+   10 invocations logged
+   VFE2 M116 (VE) vs VL2 M81 (VE): 
+   VFE2 M116 (VH) vs VL2 VH81: 
+   VFE2 M117 vs M116: 
+   VFE2 F116 vs M116 (VE): < 7680 > 3840 < 0.125 > 0.25 < --allow-config-change 
+   VFE2 F117 vs M117 (VE): < 7680 > 3840 < 0.125 > 0.25 
+   VFE2 F116 vs M116 (VH): < 7680 > 3840 < 0.125 > 0.25 < --allow-config-change 

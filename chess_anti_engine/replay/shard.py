@@ -1935,6 +1935,21 @@ def load_shard_arrays(
         return result
 
 
+def load_npz_arrays(
+    source: str | io.BytesIO, *, validate: bool = True,
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Decode an NPZ file or the exact snapshot whose digest was checked."""
+    with np.load(source, allow_pickle=False) as z:
+        arrs = {k: np.array(z[k], copy=False) for k in z.files if k != "meta_json"}
+        meta_json = z["meta_json"].item() if "meta_json" in z.files else "{}"
+    meta = json.loads(str(meta_json)) if meta_json else {}
+    _attach_identity_meta_arrays(arrs, meta)
+    _attach_policy_metadata(arrs, meta)
+    if validate:
+        validate_arrays(arrs)
+    return arrs, meta
+
+
 def _load_shard_arrays(
     path: str | Path,
     *,
@@ -1978,15 +1993,7 @@ def _load_shard_arrays(
     """
     p = Path(path)
     if p.suffix == LEGACY_SHARD_SUFFIX:
-        with np.load(str(p), allow_pickle=False) as z:
-            arrs = {k: np.array(z[k], copy=False) for k in z.files if k != "meta_json"}
-            meta_json = z["meta_json"].item() if "meta_json" in z.files else "{}"
-        meta = json.loads(str(meta_json)) if meta_json else {}
-        _attach_identity_meta_arrays(arrs, meta)
-        _attach_policy_metadata(arrs, meta)
-        if validate:
-            validate_arrays(arrs)
-        return arrs, meta
+        return load_npz_arrays(str(p), validate=validate)
     from .target_overlay import has_overlay, overlay_content_sha256, overlay_proxies, seal_for_overlay
     is_overlay = has_overlay(p)
     if is_overlay and not allow_target_overlay:

@@ -836,8 +836,8 @@ class AnchoredSample:
     cur_wdl_regret: float = float("nan")
     prev_wdl_regret: float = float("nan")
     # d(winrate)/d(wdl_regret) from the PID's own inverse fit
-    # (``pid_regret_fit_slope``). NaN when the PID had no usable fit this
-    # iteration (deadband, airbag, or fewer than 3 history points).
+    # (``pid_regret_fit_slope``). NaN until the first usable fit. A fixed
+    # airbag preserves the last estimate and a fitted recovery can refresh it.
     regret_fit_slope: float = float("nan")
 
     @property

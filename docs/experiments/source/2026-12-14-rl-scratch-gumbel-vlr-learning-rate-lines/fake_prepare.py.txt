@@ -1,0 +1,34 @@
+"""Stub of prepare_run_VLR.sh for the VLR driver dry runs (the REAL prepare is tested on its own by prepare_dry.sh and on
+the real run_VH / run_VGR by real_artifacts_check.py): run_VLR<line>.partial with the source's generation B hard-linked
+whole, run_config.json and probe.npz copied, prepared_from_<net>.json and timeline.txt, renamed in one step.
+XF_PREP_FAULT=fail (exit 1, the .partial left)."""
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+bank = Path(os.environ["XF_BANK"])
+fl = sys.argv[1]
+si = json.loads((bank / "run_VLRnext" / "start.json").read_text())
+src, b = bank / si["run"], int(si["base"])
+dst, tmp = bank / f"run_VLR{fl}", bank / f"run_VLR{fl}.partial"
+if dst.exists() or tmp.exists():
+    print(f"REFUSED: {dst.name} or its .partial exists")
+    sys.exit(1)
+nxt = b + (2 if si["line"] == "G" else 1)   # as the real prepare: run_VGR may hold VGR's walk's G<K+1>
+if (src / "loop" / f"gen_{nxt:04d}").exists():
+    print(f"REFUSED: {si['run']} already holds generation {nxt}")
+    sys.exit(1)
+(tmp / "loop").mkdir(parents=True)
+if os.environ.get("XF_PREP_FAULT") == "fail":
+    print("stub prepare: failing (fault)")
+    sys.exit(1)
+shutil.copytree(src / "loop" / f"gen_{b:04d}", tmp / "loop" / f"gen_{b:04d}", copy_function=os.link)
+for f in ("run_config.json", "probe.npz"):
+    if (src / "loop" / f).is_file():
+        shutil.copyfile(src / "loop" / f, tmp / "loop" / f)
+(tmp / f"prepared_from_{si['line']}{b}.json").write_text(json.dumps({"line": fl, "main_line": si["line"], "fork_generation": b}))
+(tmp / "timeline.txt").write_text(f"run_VLR{fl} prepared (stub) from {si['run']}: generations {b}\n")
+tmp.rename(dst)
+print(f"stub prepare: {dst.name} from {si['run']} at {b}")

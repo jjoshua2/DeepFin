@@ -723,6 +723,19 @@ Recovery depends on the cause:
   with full trainer state. Note that `salvage-export` skips folders that hold only
   sidecars (`salvage.py:134`).
 
+For a same-trial resume with `holdout_rows_saved > 0`, the checkpoint reader
+validates `holdout.npz` before loading weights. It checks the saved row count,
+input planes, policy width and replay array shapes. New checkpoints record
+`holdout_sha256` in `trial_meta.json`, so substituting even a valid file of
+the same size and shape fails the check. Restore the exact file from that
+checkpoint. Recompressing it changes its digest.
+
+Count-only checkpoints still receive row and shape checks. Older checkpoints
+without a row marker keep their best-effort restore. A zero count excludes
+any stale file. An acknowledged input plane migration validates the original
+rows against the saved model and starts a new holdout if the planes change.
+A deliberate capacity reduction still drops the oldest rows after validation.
+
 Replay window, torch RNG and scheduler (since #1627):
 - **Replay:** each checkpoint banks the window's identity in `replay_identity.json`:
   every shard's name and row count, oldest first, plus a SHA-256 over that list. It
@@ -902,7 +915,7 @@ Still unguarded:
   lookup as ENOENT (some network FUSE mounts) an intact oldest shard could be
   accepted as an unfinished trim. It would then be tracked at the 0 rows it reads,
   as the buffer would do anyway. Nothing is deleted either way
-- `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
+- same-shaped holdout substitutions in checkpoints predating `holdout_sha256`
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`
 

@@ -1,0 +1,508 @@
+"""Adversarial rehearsal. External operations and producer are strict in-process doubles, no subprocess may escape."""
+from __future__ import annotations
+import datetime
+import contextlib
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
+
+b, stage = [Path(arg).resolve() for arg in sys.argv[1:]]
+assert __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode and sys.version_info[:2] == (3,10)
+assert b.is_relative_to(Path.cwd()) and stage.is_relative_to(Path.cwd()) and (b/".scratch-only").is_file()
+assert b.name=="synthetic" and not b.is_relative_to(Path.home()/"chess-artifacts") and os.environ["CUDA_VISIBLE_DEVICES"]==""
+assert os.getpriority(os.PRIO_PROCESS,0)==19 and os.sched_getaffinity(0)=={26,27}
+sys.path.insert(0,str(stage))
+import va_vcp_rule as a
+
+def write(path,j):
+    path.write_text(json.dumps(j))
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+def fails(fn, exc=a.Stop, rc=None):
+    global rejects
+    try:
+        fn()
+    except exc as err:
+        if rc is not None:
+            assert err.rc == rc, (err,rc)
+        rejects+=1
+        return
+    raise AssertionError("survived")
+rejects=0
+sandbox=tempfile.TemporaryDirectory(dir=Path.cwd())
+scratch=Path(sandbox.name)
+r=a.load_rules(b,scratch)
+out=b/a.OUT
+# Each test iteration gets a distinct synthetic inventory and detached package. Never touch real roots.
+for name in (a.OUT, a.AUTH, "VCP.sha256", "run_VCP.sh", "va_vcp_rule.py", "run_anchor", "fake-abi"):
+    p=b/name
+    if p.exists():
+        (b/"retained").mkdir(exist_ok=True)
+        p.rename(b/"retained"/(name+"."+str(a.time.monotonic_ns())))
+for f in stage.iterdir():
+    shutil.copyfile(f,b/f.name)
+root=b/"run_VH/loop/gen_0187/train"
+a.BASE_SHA=sha(root/"model_avg.pt")
+a.TRAIN_SHA=sha(root/"manifest.json")
+a.BANK=b
+auth=dict(pr=a.PR,package=sha(b/"VCP.sha256"),vhd_waiter=9000000,
+          audits={name:sha(b/p[0]/"SHA256SUMS") for name,p in a.AUDITS.items()})
+a.AUDIT_SHA=auth["audits"]["VGR"]
+write(b/a.AUTH,auth)
+fails(lambda:a.authorize(b))
+(b/a.AUTH).chmod(0o444)
+assert a.authorize(b)==auth
+with patch.object(a,"proc_args",lambda _:["/bin/bash","/outside/queue_next.sh","9000000","queue_next","OTHER",a.PR]):
+    fails(lambda:a.exclusive(b,auth,True))
+with patch.object(a,"proc_args",lambda _:["/bin/bash","/outside/queue_next.sh","9000000","queue_next","VCP",a.PR]), patch.object(a,"digest",lambda p:"0"*64):
+    fails(lambda:a.exclusive(b,auth,True))
+with patch.object(a,"proc_args",lambda _:["/bin/bash","extra","/outside/queue_next.sh","9000000","queue_next","VCP",a.PR]):
+    fails(lambda:a.exclusive(b,auth,True))
+for other in ("VLR", "VLR1", "VHD", "VHD1", "VCP"):
+    with patch.object(Path, "glob", lambda p, k: [Path("/proc/9000000")] if p == Path("/proc") else []), \
+         patch.object(a,"proc_args",lambda _: ["/bin/bash","/outside/queue_next.sh","9000000","queue_next",other,a.PR]):
+        fails(lambda:a.exclusive(b,auth,False),rc=3)
+a.ARENA=b/"fake-abi"
+for f in ("encoding/_lc0_ext","mcts/_mcts_tree"):
+    p=a.ARENA/"chess_anti_engine"/(f+".synthetic.so")
+    p.parent.mkdir(parents=True)
+    p.touch()
+(b/"run_anchor/bin").mkdir(parents=True)
+(b/"run_anchor/PIN").write_text(r.LADDER_PIN)
+(b/a.ENGINE).write_text("SYNTHETIC ONLY")
+real_engine_sha = r.SF_SHA
+def fake_verify(p,h):
+    if p==b/a.ENGINE:
+        assert h==real_engine_sha and p.read_text()=="SYNTHETIC ONLY"
+        return p
+    return orig_verify(p,h)
+orig_verify=a.verify
+a.verify=fake_verify
+idle_polls, completed, accepted, waits, inside, clock, rc8 = 0, [], 0, [], 0, [a.CUT-18000], [8,0]
+def idle_time(s):
+    assert s==20
+    waits.append(s)
+    clock[0]+=s
+def external(cmd,pin=None):
+    global idle_polls
+    if cmd[:2]==["git","rev-parse"]:return r.LADDER_PIN
+    if cmd[:2]==["git","status"]:return ""
+    if cmd[:3]==["gh","pr","view"]:
+        assert cmd[3]==a.PR
+        return "MERGED main"
+    if cmd[:2]==[a.PYTHON,"-c"] and "memory_ceiling" in cmd[-1]:return "450"
+    if cmd[0]=="nvidia-smi":
+        idle_polls+=1
+        return "200, 9"
+    raise AssertionError("unexpected external call")
+def make_cell(old, dest, model, pct=38, legacy=False):
+    label=dest.name
+    d=old
+    rung,net,s,c=label.split("_")
+    st=a.obj(d/f"settings_{d.name}.json")
+    st["label"]=label
+    st["ours"].update(sha256=model[1],checkpoint=str(model[0]))
+    nodes,opts=r.ar.rung_options(rung,a.TB)
+    st["lc0"].update(name="SF_"+rung,go=f"go nodes {nodes}",options=opts)
+    write(dest/f"settings_{label}.json",st)
+    w=0
+    with (dest/f"games_{label}.jsonl").open("x") as f:
+        for line in (d/f"games_{d.name}.jsonl").read_text().splitlines():
+            g=json.loads(line)
+            score=int(g["pair_id"]%100<pct)
+            w+=score
+            g.update(label=label,our_score=score,result="1-0" if score!=g["half"] else "0-1",
+                     lc0_nodes=nodes,lc0_reported_nodes=[nodes])
+            print(json.dumps(g),file=f)
+    summary=a.obj(d/f"summary_{d.name}.json")
+    summary.update(W=w,L=200-w,score=w/200,label=label,checkpoint_sha256=model[1])
+    write(dest/f"summary_{label}.json",summary)
+    if legacy:(dest/"DONE").touch()
+def simulate(args,**kw):
+    global inside
+    assert args[:6]==["nice","-n","5",str(a.PYTHON),"-u","scripts/bt4_node_odds_match.py"]
+    assert kw["cwd"]==a.ARENA and kw["env"]["PYTHONPATH"]=="." and "CAE_ALLOW_BUSY_GPU" not in kw["env"]
+    assert "--allow-busy-gpu" not in args
+    body=args[6:]
+    def value(k):
+        assert body.count("--"+k)==1
+        return body[body.index("--"+k)+1]
+    d=Path(value("out-dir"))
+    assert d.parent==out/"cells" and d.name==value("label")
+    rung,net,s,c=d.name.split("_")
+    assert net=="VH187" and s in ("s100","s256")
+    chunk=int(c[1:])
+    nodes=int(rung[1:])
+    expected={"checkpoint":root/"model_avg.pt","checkpoint-sha256":a.BASE_SHA,"openings":b/r.OPENINGS,
+        "openings-sha256":r.vi.L3_SHA,"pair-offset":chunk*100,"pairs":100,"sims":int(s[1:]),"lc0-nodes":nodes,
+        "seed":2026120814,"draw-rule":"threefold","max-plies":600,"device":"cuda","lc0-cmd":b/a.ENGINE,
+        "lc0-procs":8,"opponent-name":"SF_"+rung,"pgn-event":"scratch-vcp",
+        "gumbel":"c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold",
+        "syzygy":a.TB,"eval-max-batch":4096,"torch-threads":2,"label":d.name,"out-dir":d}
+    for k,v in expected.items():assert value(k)==str(v),k
+    assert [body[i+1] for i,k in enumerate(body) if k=="--engine-option"]==[
+        "Threads=1","Hash=16","SyzygyPath="+a.TB,"UCI_LimitStrength=false"]
+    assert len(body)==2*(len(expected)+4)
+    inside+=1
+    rc=rc8.pop(0) if rc8 else 0
+    clock[0]+=60
+    if not rc:
+        base=b/"run_VHDnext/cells"/f"{rung}_M{244+chunk%8//2}_{s}_{c}"
+        make_cell(base,d,(root/"model_avg.pt",a.BASE_SHA))
+        p=d/f"settings_{d.name}.json"
+        stamp=datetime.datetime.fromtimestamp(clock[0]-1,datetime.timezone.utc)
+        write(p,dict(a.obj(p),started=stamp.strftime("%Y-%m-%dT%H:%M:%S%z")))
+        completed.append(d.name)
+    return SimpleNamespace(returncode=rc)
+def approved(*args):
+    assert args[0]==b and args[1]==auth
+def launch(mode):
+    return a.driver(mode,b,r,scratch)
+a.sysconfig.get_config_var=lambda k:".synthetic.so"
+a.command=external
+a.exclusive=approved
+a.wall=lambda:clock[0]
+tick=[0]
+def aligned():
+    tick[0]=max(tick[0]+1,clock[0]*10**9)
+    return tick[0]
+a.tick_ns=aligned
+a.time.sleep=idle_time
+a.subprocess.run=simulate
+r.resources=lambda bank:0
+os.environ.pop("CUDA_VISIBLE_DEVICES")
+# Execute both verified parent rules before the first attempt, again on resume and at readout.
+with a.immutable_parent():
+    fails(lambda:(scratch / "never").write_text("must refuse"))
+assert not (scratch/"never").exists()
+print("Synthetic full run",flush=True)
+def unavailable(guard):
+    guard()
+    clock[0]+=80
+    raise a.Stop("temporary outer refusal",8)
+with patch.object(a,"idle",unavailable):
+    fails(lambda:launch("run"),rc=8)
+assert not inside and not (out/"attempts.jsonl").exists()
+assert a.timeline(out,a.obj(out/"start.json")["plan"])[2][0]["producer"] is False
+result=launch("run")
+assert len(completed)==32 and inside==33 and idle_polls==99 and len(waits)==66
+assert set(completed)==set(result["cells"]) and result==a.obj(out/"rule.json")
+assert len(result["attempts"])==33 and result["attempts"][0]["rc"]==8
+assert all(x["duration_ns"]==60*10**9 for x in result["attempts"])
+assert result["producer_attempt_hours"]==.55
+assert math.isclose(result["new_job_hours"],3380/3600,abs_tol=1e-10)
+assert math.isclose(result["failed_job_hours"],180/3600,abs_tol=1e-10)
+assert math.isclose(result["guard_and_check_hours"],1400/3600,abs_tol=1e-10)
+assert len(result["jobs"])==34 and [j["producer"] for j in result["jobs"]]==[False]+[True]*33
+assert result["journals"]=={f:sha(out/f) for f in ("jobs.jsonl","attempts.jsonl")}
+print("PASS 34 jobs incl outer-only refusal, 3380 s inclusive, 1980 s producer, 1400 s guard and check, 180 s failed")
+assert result["word"]=="CONTINUED IMPROVEMENT" and result["descriptive_L_minus_M"]=="different rungs"
+assert a.obj(out/"start.json")["plan"]["vhd_winner"]=="T245"
+expected=400*math.log10((.46/.54)/(.38/.62))
+for k in ("100","256"):
+    gap=result["primary_M_minus_VH187"][k]["full"]
+    assert abs(gap["diff"]-expected)<1e-10
+    x=[((i<46)-.46)/(.46*.54)-((i<38)-.38)/(.38*.62) for i in range(100)]*4
+    independent=400/math.log(10)*math.sqrt(sum(v*v for v in x)/399)/40
+    assert abs(gap["se"]-independent)<1e-10
+print("PASS 32 missing, 33 checked argv, 99 polls, T selected, M fixed, both parents rederived on attempt, resume and final",flush=True)
+si=a.obj(b/r.OUT/"start.json")
+plan=a.obj(out/"start.json")["plan"]
+todo=[x for x in plan["roster"] if x["source"]=="VCP"]
+assert a.reserve(todo,plan["budgets"],True)==190*60
+assert a.reserve(todo[1::2],plan["budgets"],True)==126*60
+assert a.reserve(todo[::2][:12],plan["budgets"],True)==78*60
+for parent in ("VH","H","Q"):
+    for n in (16,24):
+        for chosen,old,missing in [
+            (("e2200","e2500"),("e2200","e2500"),0),
+            (("e2050","e2350"),("e2050","e2350"),0),
+            (("e2200","e2500"),("e2200","e2650"),12),
+            (("e2200","n512"),("e2200","e2650"),16),
+            (("e2200","e2500"),("e2350","e2650"),24),
+            (("e2200","n512"),("e2350","e2650"),28),
+            (("n512","n1024"),("e2650","e2950"),32)]:
+            make=lambda v:dict(zip(("100","256"),v))
+            jobs=a.roster(r,dict(si,line=parent,n_gens=n),make(chosen),make(old))
+            assert sum(x["source"]=="VCP" for x in jobs)==missing
+            assert not any(x["chunk"]>=16 or "pilot" in x["label"] for x in jobs)
+            for x in jobs:
+                if x["role"]=="M":assert x["net"]=="M"+str(220+n+x["block"])
+                if x["role"]=="L":assert missing==0 and x["net"]==parent+str(220+x["block"])
+print("PASS 42 roster combinations across all choices, horizons and missing-cell counts")
+assert r.vi.main_word({s:dict(lo=0,hi=20) for s in a.SIMS})=="NOT RESOLVED"
+assert r.vi.main_word({s:dict(lo=1e-5,hi=19) for s in a.SIMS})=="CONTINUED IMPROVEMENT"
+assert r.vi.main_word({s:dict(lo=-1,hi=19.99) for s in a.SIMS})=="PLATEAU"
+assert r.vi.main_word({100:dict(lo=1,hi=20)})=="UNREAD"
+def clocks():
+    old=clock[0]
+    for entry in (True,False):
+        bound=a.CUT-a.reserve(todo,plan["budgets"],entry)
+        for dt in [-1,0,1]:
+            clock[0]=bound+dt
+            if dt<0:
+                assert a.guard(b,r,todo,plan["budgets"],entry)==clock[0]
+            else:fails(lambda:a.guard(b,r,todo,plan["budgets"],entry),rc=14)
+    clock[0]=a.CUT-a.reserve(todo,plan["budgets"],False)-35
+    fails(lambda:a.idle(lambda:a.guard(b,r,todo,plan["budgets"])),rc=14)
+    clock[0]=old
+    for code in (3,9):
+        with patch.object(r,"resources",lambda _:code):
+            fails(lambda:a.guard(b,r,todo,plan["budgets"]),rc=code)
+    with patch.object(a.shutil,"disk_usage",lambda _:SimpleNamespace(free=12*2**30-1)):
+        fails(lambda:a.guard(b,r,todo,plan["budgets"],True),rc=9)
+    (b/"STOP_ALL").touch()
+    try:fails(lambda:a.guard(b,r,todo,plan["budgets"]),rc=10)
+    finally:(b/"STOP_ALL").unlink()
+clocks()
+for override in ("CAE_ALLOW_BUSY_GPU","XF_DRY","CAE_GPU_GATE_PASSED","CAE_GPU_GATE_TEST","CHECK_SOURCE_ONLY"):
+    with patch.dict(os.environ,{override:"1"}):
+        fails(lambda:a.ready(b,r,auth,True),rc=9)
+with patch.object(a,"command",lambda cmd:"dirty" if "status" in cmd else external(cmd)):
+    fails(lambda:a.ready(b,r,auth,True),rc=9)
+fails(lambda:a.audit(b,"VHD","0"*64))
+fails(lambda:a.budgets([],plan["roster"]))
+fails(lambda:a.budgets([("time","recovered completed cell")],plan["roster"]))
+# Only for additional mutation probes, use the already verified exact synthetic parents.
+records={k:a.audit(b,k,auth["audits"][k]) for k in a.AUDITS}
+logs=[line.split(" VHD: ",1) for line in (b/"arms.log").read_text().splitlines() if " VHD: " in line]
+hd=a.obj(b/r.OUT/"rule.json")
+# Preserve each previous-completion gap while moving starts 900 seconds past their own ends.
+def shifted(stamp,seconds):
+    return (datetime.datetime.fromisoformat(stamp)+datetime.timedelta(seconds=seconds)).isoformat()
+inverted=list(logs)
+for i,(t,line) in enumerate(logs):
+    if line.startswith("cell ") and "_M" in line and " done" in line:
+        assert " start " in logs[i-1][1]
+        inverted[i-1]=(shifted(t,900),logs[i-1][1])
+fails(lambda:a.budgets(inverted,plan["roster"]))
+for delta in (-1,0):
+    seq=list(logs)
+    idx=next(i for i,(_,line) in enumerate(seq) if " done" in line and "_M" in line and "pilot_" not in line)
+    seq[idx]=(shifted(seq[idx-1][0],delta),seq[idx][1])
+    fails(lambda:a.budgets(seq,plan["roster"]))
+seq=list(logs)
+seq[1]=(shifted(seq[0][0],-1),seq[1][1])
+fails(lambda:a.budgets(seq,plan["roster"]))
+print("PASS inherited chronology, +900 s start mutant, negative and zero intervals, non-cell clock reversal")
+bundle=(records,logs,si,hd)
+a.parents=lambda *args:bundle
+before=inside
+assert launch("rule")==result
+fails(lambda:launch("reuse"),rc=9)
+def edit(p, transform, fn, exc=a.Stop):
+    saved=p.read_bytes()
+    try:
+        p.write_bytes(transform(saved))
+        fails(fn,exc)
+    finally:p.write_bytes(saved)
+edit(out/"attempts.jsonl",lambda v:b"".join(v.splitlines(True)[:-1]),lambda:a.timeline(out,plan))
+edit(out/"attempts.jsonl",lambda v:v.replace(b'"event": "start"',b'"event": "exit"',1),lambda:a.timeline(out,plan))
+last=a.cell_path(b,todo[-1])
+edit(last/"DONE",lambda v:b"{}",lambda:launch("rule"),r.Refusal)
+edit(last/f"games_{last.name}.jsonl",lambda v:v+b"\n",lambda:launch("rule"),(ValueError,r.Refusal,SystemExit))
+# A frozen terminal result is read-only, even if a shorter prefix looks resumable.
+journal=out/"attempts.jsonl"
+outer=out/"jobs.jsonl"
+terminal=out/"rule.json"
+previous=a.cell_path(b,todo[-2])
+def warp(body,mutate):
+    events=[json.loads(x) for x in body.splitlines()]
+    mutate(events)
+    return b"".join(json.dumps(x).encode()+b"\n" for x in events)
+def nanosecond(events):
+    for i in range(1,len(events),2):
+        events[i]["tick"]=events[i-1]["tick"]+1
+def drift(events):
+    events[-1]["tick"]=events[-2]["tick"]+(events[-1]["wall"]-events[-2]["wall"]+2)*10**9
+def same(events):
+    events[-1]["tick"]=events[-2]["tick"]
+def floating(events):
+    events[-1]["tick"]=float(events[-1]["tick"])
+def nonint(events):
+    events[-1]["wall"]=float(events[-1]["wall"])
+for mutant in (nanosecond,drift,same,floating,nonint):
+    for path in (journal,outer):
+        edit(path,lambda v:warp(v,mutant),lambda:a.timeline(out,plan))
+def unpair(events):
+    events[-1]["producer"]=False
+def overlap(events):
+    events[-1]["tick"]-=1
+def wrong_rc(events):
+    events[3]["rc"]=1
+for mutant in (unpair,overlap,wrong_rc):
+    edit(outer,lambda v:warp(v,mutant),lambda:a.timeline(out,plan))
+edit(outer,lambda v:b"".join(v.splitlines(True)[:-1]),lambda:a.timeline(out,plan))
+edit(outer,lambda v:b"".join(v.splitlines(True)[2:]),lambda:launch("rule"))
+print("PASS nested interval, unmatched producer, lost failure and clock mutations")
+def trimmed(n):
+    return lambda v:b"".join(v.splitlines(True)[:-2*n])
+@contextlib.contextmanager
+def shortened(n):
+    saved={p:p.read_bytes() for p in (outer,journal)}
+    try:
+        for p,v in saved.items():p.write_bytes(trimmed(n)(v))
+        yield
+    finally:
+        for p,v in saved.items():p.write_bytes(v)
+def truncated(n,mode):
+    with shortened(n):
+        fails(lambda:launch(mode))
+@contextlib.contextmanager
+def hide(path):
+    dest=scratch/(path.name+".saved")
+    assert not dest.exists()
+    path.rename(dest)
+    try:yield
+    finally:
+        assert not path.exists()
+        dest.rename(path)
+with patch.object(a,"ready",side_effect=AssertionError("terminal attempted readiness")):
+    assert launch("run")==result
+    edit(terminal,lambda v:b"{}",lambda:launch("run"))
+    with hide(last):
+        truncated(1,"run")
+    with hide(last/"DONE"):
+        fails(lambda:launch("run"))
+        fails(lambda:launch("rule"))
+        with hide(previous):
+            truncated(2,"run")
+    with hide(out/"cells"),hide(journal),hide(out/"start.json"):
+        fails(lambda:launch("run"))
+with hide(terminal):
+    with hide(last/"DONE"):
+        truncated(1,"run")
+        with hide(previous):
+            truncated(2,"run")
+            truncated(2,"plan")
+            with hide(last):
+                last.mkdir()
+                try:truncated(2,"run")
+                finally:last.rmdir()
+        with hide(last):
+            saved=journal.read_bytes()
+            prev=outer.read_bytes()
+            try:
+                journal.write_bytes(trimmed(1)(saved))
+                outer.write_bytes(trimmed(1)(prev))
+                last.mkdir()
+                assert not a.resume_state(b,plan,todo[-1:])
+                (last/"match.log").touch()
+                assert not a.resume_state(b,plan,todo[-1:])
+                (last/"match.log").write_text("unknown attempt")
+                fails(lambda:a.resume_state(b,plan,todo[-1:]))
+            finally:
+                journal.write_bytes(saved)
+                outer.write_bytes(prev)
+                (last/"match.log").unlink()
+                last.rmdir()
+# Before any terminal seal, a successful exit with a full summary can restore DONE.
+sealed=terminal.read_bytes()
+terminal.rename(scratch/"finished.saved")
+(last/"DONE").unlink()
+fails(lambda:launch("rule"))
+assert launch("run")==result and inside==before
+assert sealed==terminal.read_bytes() and (last/"DONE").is_file()
+print("PASS read-only terminal, no truncated replay, no future unmarked cells, exact summary recovery")
+print("PASS integer clocks, 33 aligned 60-second attempts, 1 ns and exact 2-second skew rejected")
+extra=out/"cells"/"pilot_bad"
+extra.mkdir()
+try:fails(lambda:launch("rule"))
+finally:extra.rmdir()
+# Make an exact-rung fixture for the zero-new-cell path, independent of parent selection.
+# Save and restore synthetic originals to keep repeated rehearsals deterministic.
+with tempfile.TemporaryDirectory(dir=b) as temp:
+    tmp=Path(temp)
+    shadow=tmp/"shadow"
+    shadow.mkdir()
+    additions=[]
+    saved=[]
+    out.rename(tmp/"previous")
+    try:
+        chosen={"100":"e2500","256":"e2500"}
+        rows=a.roster(r,si,chosen,chosen)
+        for x in rows:
+            d=a.cell_path(b,x)
+            if x["role"]=="B" and x["source"]=="VGR":
+                prior=a.cell_path(b,dict(x,source="VLR"))
+                if prior.exists():
+                    folder=shadow/prior.name
+                    prior.rename(folder)
+                    saved.append((folder,prior))
+            if d.exists():
+                folder=shadow/(d.name+"_replaced")
+                d.rename(folder)
+                saved.append((folder,d))
+            d.mkdir(parents=True)
+            additions.append(d)
+            model=(r.net_file(b/r.OUT,b,x["net"]) if x["role"]=="M" else r.vlr.net_file(b/r.vlr.OUT,b,x["net"]))
+            base=b/r.OUT/"cells"/r.vn.cell(plan["chosen"][str(x["sims"])],"M"+str(244+x["block"]),x["sims"],x["chunk"])
+            make_cell(base,d,model,{"M":48,"L":52,"B":46}[x["role"]],legacy=x["role"]!="M")
+            hashes={p.name:sha(p) for p in d.iterdir() if p.name!="DONE"}
+            if x["role"]=="M":write(d/"DONE",hashes)
+            for k,h in hashes.items():
+                records[x["source"]][str((d/k).relative_to(b))]=h
+        hd["rungs"]={s:dict(rung="e2500") for s in ("100","256")}
+        zero=launch("reuse")
+        assert inside==before and not zero["cells"] and zero["new_job_hours"]==0
+        assert not zero["journals"] and not zero["jobs"] and zero["producer_attempt_hours"]==0
+        assert zero["descriptive_L_minus_M"]["256"]["full"]["diff"]>0
+        assert launch("rule")==zero
+        assert sum(x["source"]=="VGR" for x in rows)==4
+        fails(lambda:launch("run"),rc=9)
+        first=next(x for x in rows if x["source"]=="VGR")
+        d=a.cell_path(b,first)
+        shadow_cell=a.cell_path(b,dict(first,source="VLR"))
+        shadow_cell.mkdir()
+        try:fails(lambda:launch("rule"))
+        finally:shadow_cell.rmdir()
+        old=d/"DONE"
+        old.unlink()
+        try:fails(lambda:launch("rule"))
+        finally:old.touch()
+        edit(old,lambda _:b"{}",lambda:launch("rule"))
+        edit(d/f"summary_{d.name}.json",lambda v:v+b" ",lambda:launch("rule"))
+        cfg=d/f"settings_{d.name}.json"
+        saved_cfg=cfg.read_bytes()
+        k=str(cfg.relative_to(b))
+        try:
+            write(cfg,dict(a.obj(cfg),torch="different"))
+            records["VGR"][k]=sha(cfg)
+            fails(lambda:launch("rule"))
+        finally:
+            cfg.write_bytes(saved_cfg)
+            records["VGR"][k]=sha(cfg)
+        print("PASS exact-rung panel, 96 cells, 4 VGR + 28 VLR baseline, descriptive sign, no new jobs",flush=True)
+    finally:
+        if out.exists():out.rename(tmp/"zero")
+        (tmp/"previous").rename(out)
+        for n,d in enumerate(additions):d.rename(tmp/str(n))
+        for source,p in saved:source.rename(p)
+assert inside==before
+# Exact boundary and insufficient panel probes use the same aggregation as the driver.
+clusters={(s,k):{i: int(i%2==0) for i in range(1600)} for s in a.SIMS for k in ("M","B","L")}
+count={k:{} for k in clusters}
+for i in range(1600):
+    clusters[100,"B"][i]=int(i%4==0)
+assert not a.assessment(r,rows,clusters,count,False)
+clusters[100,"B"][0]=0
+assert a.assessment(r,rows,clusters,count,False)
+unread=a.assessment(r,rows,clusters,count,True)
+assert unread["word"]=="UNREAD" and not unread["primary_M_minus_VH187"] and isinstance(unread["descriptive_L_minus_M"],dict)
+del clusters[100,"B"][1]
+fails(lambda:a.assessment(r,rows,clusters,count,True))
+for i in range(1600):
+    clusters[100,"B"][i]=int(i%2==0)
+for i in r.vi.chunk_pairs(r.BLOCK[0]):clusters[100,"B"][i]=int(i%10==0)
+assert not a.assessment(r,rows,clusters,count,False)
+clusters[100,"B"][0]=0
+assert a.assessment(r,rows,clusters,count,False)
+print("PASS exact score and saturation boundaries, invalid primary never removes eligible diagnostic")
+print("PASS",rejects,"refusals including clock, mode, authority, provenance, settings, timing, seal, marker and partial panel")

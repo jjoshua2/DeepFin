@@ -1,0 +1,13 @@
+"""Confirm actual dry entry names against the loop gate classifier, importing CPU-only packages."""
+from pathlib import Path
+import importlib.util,sys,os
+import torch
+assert torch.version.cuda is None and __debug__
+assert os.getpriority(os.PRIO_PROCESS,0)==19 and len(os.sched_getaffinity(0))<=2
+from chess_anti_engine.utils.gpu_gate import argv_entry_point
+names=["evidence.py","mutations.py","seal_probe.py","argv_check.py","head_probe.py","boundaries.py","panel.py","checks.py","opponent.py","sample.py","second_pass.py","fill.py","dry.py","neutral.py",
+       "va_vhd_rule.py","deq_rule.py","run_panel.sh","scenario.sh","launch_scratch_VHD.sh","prepare_run_VHD.sh","check_VHD_ready.sh"]
+for name in names:
+    argv=["bash",name] if name.endswith(".sh") else [sys.executable,"-IB",name]
+    assert argv_entry_point(argv) is None,(argv,argv_entry_point(argv))
+print("PASS",len(names),"neutral dry-run names at the loop pin")

@@ -1,0 +1,151 @@
+"""No training or model imports. Verify integrity and recalculate the routing readout from arrays."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import sys
+
+for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS"):
+    os.environ[key] = "1"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import numpy as np  # noqa: E402
+import custody as c  # noqa: E402
+import records as rec  # noqa: E402
+import statistics_cpu as st  # noqa: E402
+
+
+def raw_loss(panel, p, w):
+    # Separate sum over legal coordinates. Never form a dense masked softmax here.
+    legal = panel["legal_mask"]
+    row, col = np.nonzero(legal)
+    target = panel["policy_target"][row, col].astype(float)
+    logits = p[row, col].astype(float)
+    boundaries = np.cumsum(legal.sum(1, dtype=np.int64)) - legal.sum(1, dtype=np.int64)
+    logz = np.logaddexp.reduceat(logits, boundaries)
+    cross_entropy = logz - np.add.reduceat(target * logits, boundaries) / np.add.reduceat(target, boundaries)
+    y = panel["wdl_target"].astype(int)
+    result_cost = np.logaddexp.reduce(w.astype(float), axis=1) - w[np.arange(len(y)), y]
+    return cross_entropy + result_cost / 4
+
+
+def check_bootstrap(openings, decisions, d, repeats=10000):
+    # Reproduce independently by indexing repeated clusters directly and averaging random minus routed losses.
+    ids, ix = np.unique(openings, return_inverse=True)
+    rng = np.random.default_rng(20261216)
+    per_gen = []
+    for index, mask, delta in zip(ix.reshape(openings.shape), decisions, d, strict=True):
+        rec.require(len(set(index)) == len(index), "duplicate opening inside cohort")
+        table = np.zeros((4, len(ids)))
+        table[:, index] = np.stack([np.ones(len(mask)), mask, delta, delta * mask])
+        per_gen.append(table)
+    draws = []
+    for i in range(0, repeats, 16):
+        selected = rng.integers(len(ids), size=(min(16, repeats - i), len(ids)))
+        gains = []
+        for table in per_gen:
+            n, k, total, applied = [row[selected].sum(axis=1) for row in table]
+            gains.append(applied / n - (k / n) * (total / n))
+        draws.extend(np.mean(gains, axis=0))
+    return np.percentile(draws, [2.5, 97.5])
+
+
+def independent(out, report):
+    for arm, key in (("tied", "tied"), ("untied", "untied_descriptive")):
+        result = report[key]
+        gains, openings, choices, deltas = [], [], [], []
+        for g, item in zip(rec.TEST, result["per_generation"], strict=True):
+            entries = rec.read(out / f"selection{g}.json")["records"]
+            with (
+                np.load(out / f"panel{g}.npz", allow_pickle=False) as panel,
+                np.load(out / f"{arm}{g}.npz", allow_pickle=False) as z,
+            ):
+                a, b = raw_loss(panel, z["p"], z["w"]), raw_loss(panel, z["lp"], z["lw"])
+                r = z["routed"]
+            q = np.count_nonzero(r) / len(r)
+            gain = (1 - q) * a.mean() + q * b.mean() - (a[~r].sum() + b[r].sum()) / len(r)
+            rec.require(
+                r.dtype == bool and g == item["generation"] and abs(gain - item["gain"]) < 1e-10,
+                "independent per-generation comparison",
+            )
+            gains.append(gain)
+            openings.append([v["opening"] for v in entries])
+            choices.append(r)
+            deltas.append(a - b)
+        rec.require(abs(np.mean(gains) - result["gain"]) < 1e-10, "independent matched comparison")
+        ci = check_bootstrap(np.array(openings), choices, deltas)
+        rec.require(np.all(np.abs(ci - result["ci95"]) < 1e-10), "independent cluster interval")
+
+
+def check_arrays(out, g):
+    rows = rec.read(out / f"selection{g}.json")["records"]
+    with np.load(out / f"panel{g}.npz", allow_pickle=False) as z:
+        x = z["x"]
+        has = z["has_root_log_prior"]
+        one = rec.check_labels(z["policy_target"], z["legal_mask"], z["wdl_target"], has)
+    for row, board, root, hot in zip(rows, x, has, one, strict=True):
+        b = np.ascontiguousarray(board).tobytes()
+        hx = int.from_bytes(hashlib.blake2b(b, digest_size=8).digest(), "little")
+        rec.require(
+            row["x_hash"] == str(hx)
+            and row["sha256"] == rec.sha(b)
+            and bool(root) == row["has_root"]
+            and bool(hot) == row["one_hot"],
+            "selection record drift",
+        )
+
+
+def validate(out, digest):
+    rec.require(not (out / c.SEAL).is_symlink() and rec.file_sha(out / c.SEAL) == digest, "wrong external seal")
+    files = c.check_seal(out, c.expected_files())
+    c.validate_locks(out, files)
+    rec.require(rec.fingerprint(rec.read(out / "history.json")) == rec.META, "history inventory")
+    source = rec.read(out / "sources.json")
+    rec.require(set(source) == {str(g) for g in range(rec.BASE, rec.TEST[-1] + 1)}, "source inventory")
+    for (g, k), sha in rec.PINS.items():
+        rec.require(source[str(g)][k] == sha, "source pin")
+    for g in rec.QUOTA:
+        check_arrays(out, g)
+        rec.require(source[str(g)]["actor"] == source[str(g - 1)]["files"]["model_avg"], "actor chain")
+    rec.require(
+        np.array_equal(
+            np.load(out / "order.npy", allow_pickle=False),
+            np.random.default_rng(rec.SEED).permutation(rec.QUOTA[188]),
+        ),
+        "input order",
+    )
+    samples = rec.read(out / "subset.json")
+    for arm in c.PAIR:
+        steps = rec.read(out / f"{arm}.json")
+        rec.require(
+            len(steps["steps"]) == rec.QUOTA[188] // 32
+            and steps["effective"]
+            == sum(abs(s["before"]) >= 0.001 and s["branch_grad"] > 0 for s in steps["steps"]),
+            "effective updates",
+        )
+        for g in rec.TEST:
+            with np.load(out / f"{arm}{g}.npz", allow_pickle=False) as z:
+                k = z["routed"][:32].sum()
+            for name, m in (("pointwise", k), ("empty", 0), ("full", 32), ("singleton", 1), ("mixed", 16)):
+                v = samples[f"{arm}{g}"][name]
+                rec.require(
+                    v["live"] == 32
+                    and v["extra"] == m
+                    and v["block_rows"] == 256 + 4 * m
+                    and 0 <= v["max_abs_logit_error"] <= 1e-4,
+                    "subset audit",
+                )
+    report = st.report(out)
+    rec.require(rec.fingerprint(report) == rec.fingerprint(rec.read(out / "report.json")), "readout drift")
+    independent(out, report)
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--seal", required=True)
+    args = parser.parse_args()
+    result = validate(args.out, args.seal)
+    print("Reproduced", result["primary"], result["tied"]["gain"], result["tied"]["ci95"])

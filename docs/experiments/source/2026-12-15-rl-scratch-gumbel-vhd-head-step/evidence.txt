@@ -1,0 +1,274 @@
+VHD verification. All VHD scores, timing intervals and outcomes here are synthetic.
+Six installer inputs
+4514a2e0d447d9ab2d5f0793fafc8801d38723491f43eabc09b63364695e079e  ladder4_rule.py
+a0ad3e4f3a4c69284a58f680561471cddfec903429ff44c76b4e7462316c4d72  launch_scratch_VHD.sh
+329a95c42be4c3e48b8da82f7a07e65d6a53f34d73d8f37039adb28e912a85c7  prepare_run_VHD.sh
+9a9d6e5b30f87971e76b1327fd1b5f5a559c98e52bde0c6045acf5b7b53da843  va_vhd_rule.py
+133e630ffcc67058d23d7c91df96c36e9f3ec8921a02564c97ffddc36f751111  check_VHD_ready.sh
+764130fc1b2e031c9d7bfb72dc4c6b5b79e774f5a691767a071be1a1a580d5ba  run_VHD.sh
+PASS 21 neutral dry-run names at the loop pin
+
+VGR and VLR initializer
+VGR 22ca9b9c4157d3d406b717112606aa1b3ebe9d0aff7ebd62ed02f9fae024cc2c VLR start VH187 verified
+Python 3.10.12 VGR exact replay differences 0 max absolute 0
+Comparison with the CPU parser environment
+VGR 22ca9b9c4157d3d406b717112606aa1b3ebe9d0aff7ebd62ed02f9fae024cc2c VLR start VH187 verified
+Python 3.13.15 VGR exact replay differences 30 max absolute 2.842170943040401e-14
+
+Frozen references and ladder probes
+opening SHA 88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+VH 184 [] updates 257, window [183, 184] rows 131303, value-head ratio 0.2500000011076907, lr [0.0005, 0.0005], reapplied False, average ema points 257 from carried_state; games 3840, rows 68827, full-ply share 0.2495; resigned 2448 (0.637), triggered 2727, played out 279 (0.102), wrong 3
+VH 185 [] updates 256, window [184, 185] rows 130675, value-head ratio 0.24999999964451577, lr [0.0005, 0.0005], reapplied False, average ema points 256 from carried_state; games 3840, rows 68933, full-ply share 0.2487; resigned 2436 (0.634), triggered 2698, played out 262 (0.097), wrong 4
+VH 186 [] updates 259, window [185, 186] rows 132317, value-head ratio 0.2500000017044206, lr [0.0005, 0.0005], reapplied False, average ema points 259 from carried_state; games 3840, rows 69762, full-ply share 0.2490; resigned 2385 (0.621), triggered 2665, played out 280 (0.105), wrong 2
+VH 187 [] updates 259, window [186, 187] rows 132287, value-head ratio 0.2499999994555445, lr [0.0005, 0.0005], reapplied False, average ema points 259 from carried_state; games 3840, rows 69009, full-ply share 0.2469; resigned 2425 (0.632), triggered 2712, played out 287 (0.106), wrong 4
+VH 187 replay {'starts': '8076087621d596e3f3b1b62296b5c182c61a5df77ec068179d62438fe0243909', 'games': '1949446578ad9c93e6aff375fe23ac1348fe659e86e41679fa3ad8e45a14a00f', 'shards': '6a01cbd2dc8722bc97bdd417c1480eb37017930d868528e1b8f8e7caf6637ce6'}
+G 28 [] updates 258, window [27, 28] rows 131883, value-head ratio 0.2500000019916959, lr [0.0005, 0.0005], reapplied False, average ema points 258 from carried_state; games 3840, rows 70032, full-ply share 0.2489; resigned 2465 (0.642), triggered 2716, played out 251 (0.092), wrong 2
+G 29 [] updates 259, window [28, 29] rows 132240, value-head ratio 0.25000000010409823, lr [0.0005, 0.0005], reapplied False, average ema points 259 from carried_state; games 3840, rows 70279, full-ply share 0.2473; resigned 2395 (0.624), triggered 2678, played out 283 (0.106), wrong 3
+G 30 [] updates 260, window [29, 30] rows 132811, value-head ratio 0.250000000199669, lr [0.0005, 0.0005], reapplied False, average ema points 260 from carried_state; games 3840, rows 70150, full-ply share 0.2482; resigned 2423 (0.631), triggered 2695, played out 272 (0.101), wrong 2
+G 31 [] updates 261, window [30, 31] rows 133146, value-head ratio 0.25000000083143764, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_state; games 3840, rows 69973, full-ply share 0.2477; resigned 2458 (0.640), triggered 2711, played out 253 (0.093), wrong 0
+G 31 replay {'starts': 'd0c028a6b7e66f9c4119470fdeafe6feca22d52811cc82b8ac40c4f2d671ded9', 'games': '258e195067f1e1b522d089747877581da7c8cefdf8e9793f2f1bc21b23f4316d', 'shards': 'ba29d6e4ec85704bde907211e1e0e52f7af08ac48291de9123244f21df385db0'}
+PASS anchor_rule's own rungs are unchanged after importing va_vlr_rule and ladder4_rule
+PASS n512: go nodes 512, unhandicapped options
+PASS n768: go nodes 768, unhandicapped options
+PASS n1024: go nodes 1024, unhandicapped options
+PASS n1536: go nodes 1536, unhandicapped options
+PASS n2048: go nodes 2048, unhandicapped options
+PASS n3072: go nodes 3072, unhandicapped options
+PASS n4096: go nodes 4096, unhandicapped options
+PASS LADDER4_ORDER has no repeat and every rung is defined
+PASS ladder rows follow LADDER4_ORDER
+PASS upper names are n<nodes> (cannot collide with e<UCI_Elo>)
+PASS a cell played against n512 validates as n512
+PASS a cell played against n768 validates as n768
+PASS a cell played against n1024 validates as n1024
+PASS a cell played against n1536 validates as n1536
+PASS a cell played against n2048 validates as n2048
+PASS a cell played against n3072 validates as n3072
+PASS a cell played against n4096 validates as n4096
+PASS mutant 'go nodes off by one' of n4096 is refused
+PASS mutant 'limiter left on' of n4096 is refused
+PASS mutant 'Hash 32' of n4096 is refused
+PASS mutant 'Threads 2' of n4096 is refused
+PASS mutant 'no UCI_LimitStrength option' of n4096 is refused
+PASS a cell played against n512 is refused as n768
+PASS a cell played against n768 is refused as n1024
+PASS a cell played against n1024 is refused as n1536
+PASS a cell played against n1536 is refused as n2048
+PASS a cell played against n2048 is refused as n3072
+PASS a cell played against n3072 is refused as n4096
+PASS the real cell is valid as e2200
+PASS the real e2200 cell is refused as n512
+PASS the real e2200 cell is refused as n768
+PASS the real e2200 cell is refused as n1024
+PASS the real e2200 cell is refused as n1536
+PASS the real e2200 cell is refused as n2048
+PASS the real e2200 cell is refused as n3072
+PASS the real e2200 cell is refused as n4096
+e2200_G28_s100_c0 {'settings_e2200_G28_s100_c0.json': '11ee758bf1e515ad01679e1a1331814a30b9e6047e1214130c8e3a866aaa58a8', 'summary_e2200_G28_s100_c0.json': 'b0d02ea91f8c2857234662796beb812a9457f1cdfacb2f22562340ebbe82f0cd', 'games_e2200_G28_s100_c0.jsonl': 'c0f5e64a38f0496868f1ec4315dc36548949924d5b10c099800b89b725be0f7c'}
+pilot_e2050_G31_s100_c18 {'settings_pilot_e2050_G31_s100_c18.json': '075b4de8cbad3ac2e92f05cdeec1624bd71d4ffbae5036615741953d870df22e', 'summary_pilot_e2050_G31_s100_c18.json': 'a69ba62e911c5589ea788b5a49a7db2d3c83f99f3e61c2df1ed723805b88734a', 'games_pilot_e2050_G31_s100_c18.jsonl': 'eea16b1f17d9a197969a2e0803987f4117f1e9960840947e8e10f5754c1ad9c6'}
+
+Calibration and guard mutations
+Fit SHA256 68bea02a7a4ff7f36cf220576b4c9dde698c90751f40ade73959dbe815d5340e
+PASS seven upper rungs in order and all eight calibration triples
+PASS changed calibration
+PASS altered ladder file rejected at dependency check
+PASS omitted final preparation reserve exposed at 1799 seconds
+PASS omitted final preparation stop check exposed
+PASS incompatible interpreter refused by second pass and parent rule
+PASS n512 CLI options and complete neutral cell, altered go, missing limiter and doubled median rejected
+PASS n768 CLI options and complete neutral cell, altered go, missing limiter and doubled median rejected
+PASS n1024 CLI options and complete neutral cell, altered go, missing limiter and doubled median rejected
+PASS n1536 CLI options and complete neutral cell, altered go, missing limiter and doubled median rejected
+PASS n2048 CLI options and complete neutral cell, altered go, missing limiter and doubled median rejected
+PASS n3072 CLI options and complete neutral cell, altered go, missing limiter and doubled median rejected
+PASS n4096 CLI options and complete neutral cell, altered go, missing limiter and doubled median rejected
+
+Restored optimizer with synthetic gradients
+PROBE VH 187 0.0005 0.25 0.2500000018851634 1 [0.000125, 0.000125]
+PROBE VH 187 0.0005 0.5 0.4999999950366487 1 [0.00025, 0.00025]
+PROBE VH 187 0.001 0.25 0.24999999561525904 1 [0.00025, 0.00025]
+PROBE VH 187 0.001 0.5 0.49999999352609725 1 [0.0005, 0.0005]
+PROBE VH 187 0.00025 0.25 0.250000078345367 1 [6.25e-05, 6.25e-05]
+PROBE VH 187 0.00025 0.5 0.5000000249601702 1 [0.000125, 0.000125]
+PROBE VGR 31 0.0005 0.25 0.24999999551000088 1 [0.000125, 0.000125]
+PROBE VGR 31 0.0005 0.5 0.49999999539138784 1 [0.00025, 0.00025]
+PROBE VGR 31 0.001 0.25 0.2499999929205909 1 [0.00025, 0.00025]
+PROBE VGR 31 0.001 0.5 0.49999999837084125 1 [0.0005, 0.0005]
+PROBE VGR 31 0.00025 0.25 0.2500000580734599 1 [6.25e-05, 6.25e-05]
+PROBE VGR 31 0.00025 0.5 0.5000000242272452 1 [0.000125, 0.000125]
+
+Synthetic G from Q55 with 16 M and 16 T, through K=16, 6720s vs 6881s
+33 attempts, 24 pilots, 64 deciding cells, 32 mechanism rows
+verified driver dependency chain 17 files
+Q55 run_VLRQ s256x12 0.00025 validated VLR parent
+PASS 33 unaltered attempts (scratch prefix normalized), parent Q55
+PASS original flag mutant --lr
+PASS original flag mutant --warmup-steps
+PASS original flag mutant --init-optimizer-state
+PASS original flag mutant --init-checkpoint
+PASS 18 additional parser, train_settings and check_run_config combinations
+M valid through 71 (updates 261, window [70, 71] rows 133328, value-head ratio 0.25, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 69973, full-ply share 0.2477; resigned 2458 (0.640), triggered 2711, played out 253 (0.093), wrong 0)
+T valid through 71 (updates 261, window [70, 71] rows 133328, value-head ratio 0.5, lr [0.00025, 0.00025], reapplied False, average ema points 261 from carried_state; games 3840, rows 69973, full-ply share 0.2477; resigned 2458 (0.640), triggered 2711, played out 253 (0.093), wrong 0)
+  100 sims vs n512 (late): T 0.560 over 1600 pairs, M 0.460 over 1600 pairs
+    T - M: +69.7 [+59.4, +80.1] (SE 5.3); per block +69.7, +69.7, +69.7, +69.7; between-block SD 0.0; heterogeneity across the 4 generation blocks: Cochran Q 0.00 on 3 df, p 1.000
+  256 sims vs n1024 (late): T 0.560 over 1600 pairs, M 0.460 over 1600 pairs
+    T - M: +69.7 [+59.4, +80.1] (SE 5.3); per block +69.7, +69.7, +69.7, +69.7; between-block SD 0.0; heterogeneity across the 4 generation blocks: Cochran Q 0.00 on 3 df, p 1.000
+paired mean across depths +69.7 [+59.4, +80.1] (SE 5.3)
+T - M: HELPS. Continue T71 in run_VHDT, head x0.5
+Second rule invocation agreed with sealed rule.json
+
+Synthetic VH from H223 with 24 M and 23 T, through K=22, 10080s vs 9856s
+47 attempts, 24 pilots, 64 deciding cells, 47 mechanism rows
+verified driver dependency chain 17 files
+H223 run_VLRH s256x8 0.001 validated VLR parent
+PASS 47 unaltered attempts (scratch prefix normalized), parent H223
+PASS original flag mutant --lr
+PASS original flag mutant --warmup-steps
+PASS original flag mutant --init-optimizer-state
+PASS original flag mutant --model-config
+PASS 18 additional parser, train_settings and check_run_config combinations
+M valid through 247 (updates 256, window [246, 247] rows 130994, value-head ratio 0.25, lr [0.001, 0.001], reapplied False, average ema points 256 from carried_state; games 3840, rows 69009, full-ply share 0.2469; resigned 2425 (0.632), triggered 2712, played out 287 (0.106), wrong 4)
+T valid through 246 (updates 256, window [245, 246] rows 130994, value-head ratio 0.5, lr [0.001, 0.001], reapplied False, average ema points 256 from carried_state; games 3840, rows 69009, full-ply share 0.2469; resigned 2425 (0.632), triggered 2712, played out 287 (0.106), wrong 4)
+  100 sims vs n512 (late): T 0.560 over 1600 pairs, M 0.460 over 1600 pairs
+    T - M: +69.7 [+59.4, +80.1] (SE 5.3); per block +69.7, +69.7, +69.7, +69.7; between-block SD 0.0; heterogeneity across the 4 generation blocks: Cochran Q 0.00 on 3 df, p 1.000
+  256 sims vs n1024 (late): T 0.560 over 1600 pairs, M 0.460 over 1600 pairs
+    T - M: +69.7 [+59.4, +80.1] (SE 5.3); per block +69.7, +69.7, +69.7, +69.7; between-block SD 0.0; heterogeneity across the 4 generation blocks: Cochran Q 0.00 on 3 df, p 1.000
+paired mean across depths +69.7 [+59.4, +80.1] (SE 5.3)
+T - M: HELPS. Continue T245 in run_VHDT, head x0.5
+Second rule invocation agreed with sealed rule.json
+
+Both panels passed these controls and mutants. The gen_0056 input in G is gen_0224 in VH.
+PASS s256x8 exactly 14.5h
+PASS s256x8 shorter branch
+PASS s256x8 exactly 12.0h
+PASS s256x8 insufficient time
+PASS s256x8 20h cap
+PASS s256x12 exactly 15.5h
+PASS s256x12 shorter branch
+PASS s256x12 exactly 13.0h
+PASS s256x12 insufficient time
+PASS s256x12 20h cap
+PASS word (1, 8) (3, 6)
+PASS word (0, 8) (3, 6)
+PASS word (-1, 1) (3, 6)
+PASS word (1, 8) (-6, -0.0001)
+PASS word (1, 8) (-6, 0)
+PASS word None (1, 5)
+PASS exact
+PASS overshoot
+PASS tie earlier
+PASS mismatch threshold
+PASS mismatch beyond
+PASS fewer than four
+PASS T cap
+PASS T wrong
+PASS pilot cap
+PASS pilot bracket
+PASS 64 cell plan
+PASS no pilot deciding overlap
+PASS tenable timings
+PASS correct next
+PASS cannot read parent
+PASS cannot read VS10
+PASS cannot read a non-final checkpoint
+PASS wrong VLR start_model_sha256
+PASS wrong VLR start_model_avg_sha256
+PASS second pass uses frozen start even after expiry
+PASS stale VHD parent on second pass
+PASS retrospective late interval
+PASS historical prefixes, metadata, EMA and full fork replay
+PASS strict saturation thresholds
+PASS refuse incompatible seal interpreter
+PASS calibration coverage
+PASS pilot starts e1600 -> e1600
+PASS pilot starts e1750 -> e1750
+PASS pilot starts e1900 -> e1900
+PASS pilot starts e2050 -> e2050
+PASS pilot starts e2200 -> e2200
+PASS pilot starts e2350 -> e2350
+PASS pilot starts e2500 -> e2500
+PASS pilot starts e2650 -> e2500
+PASS pilot starts e2800 -> e2500
+PASS pilot starts e2950 -> e2500
+PASS pilot starts e3100 -> e2500
+PASS new upper rung cannot be a VLR predecessor
+PASS changed ladder handoff
+PASS 100 raw cells pooled gap and SE
+PASS 256 raw cells pooled gap and SE
+PASS positive T controls
+PASS reject config.settings.value_head_lr_mult
+PASS reject summary.value_head_lr.mult
+PASS reject summary.value_head_lr.realised_step_ratio
+PASS reject summary.value_head_lr.applied_step_norm
+PASS reject summary.value_head_lr.computed_step_norm
+PASS reject summary.value_head_lr.steps_scaled
+PASS reject summary.value_head_lr.peak_effective_lr
+PASS reject summary.value_head_lr.final_effective_lr
+PASS reject summary.value_head_lr.scaled_tensors
+PASS reject summary.value_head_lr.head_numel
+PASS reject summary.realised_w_wdl
+PASS reject summary.realised_lr_param_groups
+PASS reject summary.optimizer_continue_check.reapplied
+PASS reject summary.optimizer_continue_check.group_differed
+PASS reject summary.optimizer_continued
+PASS reject summary.end_step
+PASS reject summary.weight_average.total_updates
+PASS reject summary.window_rows
+PASS reject inputs.gen_0001
+PASS reject inputs.init_checkpoint.sha256
+PASS reject inputs.prev_trainer_checkpoint.sha256
+PASS reject inputs.weight_average_carried.sha256
+PASS reject inputs.gen_0056.sha256
+PASS reject git.dirty
+PASS extra config change
+PASS changed K seal
+PASS unmatched timing
+PASS changed timing line
+PASS replayed timing
+PASS late timestamp rejected before opening interval
+PASS monotonic clock round trip
+PASS Wilson stop
+PASS wrong-count mismatch
+PASS positive cell
+PASS wrong we_are_white
+PASS wrong sims
+PASS wrong lc0_nodes
+PASS wrong opening_id
+PASS wrong result
+PASS 199 missing node lists
+PASS unknown termination with matching summary
+PASS 40 turn-count controls incl zero opponent turns, both roots and colours
+PASS 600-ply cap
+PASS too long
+PASS early cap
+PASS odd reports
+PASS zero nodes
+PASS non-int nodes
+PASS bad length
+PASS invalid root
+PASS unfinished summary
+PASS opponent derives Gumbel settings from argv
+PASS changed Gumbel
+PASS linked file in full generation refused before prepare
+PASS sealed latest collection
+PASS changed starts.txt
+PASS missing starts.txt
+PASS linked starts.txt
+PASS changed games.jsonl
+PASS missing games.jsonl
+PASS linked games.jsonl
+PASS changed shards/shard_00000.meta.npz
+PASS missing shards/shard_00000.meta.npz
+PASS linked shards/shard_00000.meta.npz
+PASS changed shards/shard_00001.zarr/rows
+PASS missing shards/shard_00001.zarr/rows
+PASS linked shards/shard_00001.zarr/rows
+PASS missing output starts
+PASS missing output games
+PASS missing output shards
+PASS restored collection
+checks 129
+PASS 8 resource boundaries and unreadable inputs
+PASS 6 reserve boundaries
+PASS 6 post-readiness preparation guards at 1799/1800/1802 s, disk, RAM and STOP_ALL
+PASS 16 post-wait guard refusals at first attempt and rc=8 retry, preserving distinct exits

@@ -1,0 +1,3 @@
+bank_VE115: torch 2.10.0+cpu; fp32 max raw 8.58e-05 / avg 1.21e-04; fp64 eps0 max 3.4e-14; tensor rtol 8.05e-08; moments at step 34520 / 34520; 230 entries; zclip True; raw c4bf2ea0 avg 9a8186ad
+bank_VE96: torch 2.10.0+cpu; fp32 max raw 1.13e-04 / avg 9.73e-05; fp64 eps0 max 3.2e-14; tensor rtol 8.05e-08; moments at step 29518 / 29518; 230 entries; zclip True; raw faa16812 avg 080ab6a9
+round-1 (torch 2.14) grown_VE96: torch 2.14.0+cpu; fp32 max raw 1.13e-04 / avg 9.73e-05; fp64 eps0 max 3.2e-14; tensor rtol 8.05e-08; moments at step 29518 / 29518; 230 entries; zclip True; raw b336f548 avg 080ab6a9

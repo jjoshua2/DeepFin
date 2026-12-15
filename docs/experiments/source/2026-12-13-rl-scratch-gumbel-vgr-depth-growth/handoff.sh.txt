@@ -1,0 +1,27 @@
+#!/bin/bash
+# handoff.sh NAME INIT_CKPT WARMUP INIT_OPT LR [extra...]: the REAL loop at the loop pin (4acb64300, a CPU worktree of it),
+# generations 1-2, production flags at toy scale (games, sims, plies, batch, snapshot): the G hand-off from a real grown
+# start net, or an M-type control from the real s256x8 start net.
+set -u -o pipefail
+S=<SCRATCH>
+PY=<CPU_PY>
+PIN_P=<HOME>/projects/chess-worktrees/vgr-cpu-pin-4acb643
+OPENINGS=<HOME>/chess-artifacts/operations/rl-run1-pilot/openings
+TB=<LIVE_CHECKOUT>/data/syzygy_3-4-5:<LIVE_CHECKOUT>/data/syzygy_6
+SF=<HOME>/local_stockfish_linux_latest/stockfish/stockfish-ubuntu-x86-64-bmi2
+N=$1 INIT=$2 WARMUP=$3 IOPT=$4 LR=$5; shift 5
+case $N in M_*) echo "$N skipped (the controls were replaced by the real start nets' own train settings)"; exit 0;; esac
+COLLECT="--openings-dir $OPENINGS --device cpu --threads 2 --sims 8 --topk 4 --c-visit 50 --c-scale 1.0 \
+ --full-prob 0.25 --fast-sims 2 --policy-temp 1.0 --repetition-draw in_tree_twofold --draw-rule threefold --root-noise 1.0 \
+ --root-noise-after 1.0 --temp-start 0 --temp-floor 0 --no-tree-reuse \
+ --syzygy $TB --sf-path $SF --sf-nodes 1 --eval-chunk-rows 512 --seed 2026120601"
+RESIGN="--resign-threshold -0.9 --resign-consecutive 1 --resign-min-ply 0 --resign-playthrough 0.1 --resign-false-max 0.05"
+TRAIN="--presentations 2 --batch-size 16 --optimizer nadamw --lr $LR --lr-schedule flat \
+ --warmup-steps $WARMUP --warmup-start 0 --optimizer-state continue --init-optimizer-state $IOPT --grad-clip zclip \
+ --mirror-prob 0.5 --mirror-rule no_castling_rights --w-policy 1 --w-wdl 0.25 --value-outcome-weight 1 \
+ --value-search-weight 0 --train-target-temp 1.0 --kl-policy 0 --kl-wdl 0 --sl-mix-frac 0 --holdout-frac 0.05 --snapshot-updates 1 \
+ --value-head-lr-mult 0.25 --weight-average ema --weight-average-decay 0.996"
+cd "$PIN_P" && CUDA_VISIBLE_DEVICES= PYTHONPATH=. nice -n 19 taskset -c 28,29 "$PY" -u scripts/simple_rl_loop.py run \
+  --run-dir "$S/handoff/$N/loop" --generations "${GENS:-2}" --no-eval --init-checkpoint "$INIT" --games 4 --collect-procs 1 --concurrency 4 \
+  --max-plies 40 $COLLECT $RESIGN $TRAIN "$@" > "$S/handoff/$N.log" 2>&1
+echo "$N rc=$?"

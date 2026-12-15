@@ -1,0 +1,4 @@
+#!/bin/bash
+# stub readiness: NOT READY while $XF_BANK/.notready exists
+[ -e "$XF_BANK/.notready" ] && { echo "stub: NOT READY"; exit 1; }
+echo "stub: READY"; exit 0

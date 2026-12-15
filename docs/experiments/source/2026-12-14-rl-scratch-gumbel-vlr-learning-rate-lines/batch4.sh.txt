@@ -1,0 +1,10 @@
+#!/bin/bash
+# gate-neutral check first; the real-artefact check (its ladder-rows expectation fixed: rows in anchor_rule.LADDER order); the
+# resume_early group (its first pass named a chunk no net plays)
+cd /tmp
+bash <SCRATCH>/stubtools/gate_neutral_check.sh > <SCRATCH>/gate_neutral_check.out 2>&1 || { echo "GATE CHECK FAILED"; exit 1; }
+tail -1 <SCRATCH>/gate_neutral_check.out
+cp <SCRATCH>/app/va_vlr_rule.py <SCRATCH>/ref/va_vlr_rule.py
+rm -rf <SCRATCH>/radir; mkdir -p <SCRATCH>/radir
+nice -n 19 ionice -c3 taskset -c 30,31 <CPU_PY> -I <SCRATCH>/stubtools/real_artifacts_check.py <BANK> <SCRATCH>/ref <SCRATCH>/radir <SCRATCH>/app/prepare_run_VLR.sh <SCRATCH>/sf_uci.out > <SCRATCH>/real_artifacts.out 2>&1; echo "real_artifacts rc $?"
+SCEN='resume_early' nice -n 19 taskset -c 30,31 bash <SCRATCH>/stubtools/scenarios.sh > <SCRATCH>/scenarios_part3.out 2>&1; echo "scenarios rc $?"

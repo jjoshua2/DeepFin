@@ -1,0 +1,23 @@
+== stub out_f_ve as VFE2's driver made it (no averaged_numel in its records)
+PROVEN   VL2 finished; VFE2's start.json (M VE, start VE115) is VL2's main_line_next (VE115) and pins VL2's rule.json by sha256 (VFE2's first start re-derived it)
+PROVEN   run_VE's real run_config.json holds exactly the changes VGR's M-shaped M requires (5)
+FAILED   VGR's M-shaped M clauses (VFE2's + averaged_numel) on the real run_VE generations 116-151 against run_VE 115: 0/36 ok; 116: ['the average covers 16,001,237 parameters (weight_average.averaged_numel; unique storage)']; 117: ['the average covers 16,001,
+PROVEN   run_VFE2's real run_config.json holds exactly the changes VGR's F-shaped M requires (6)
+FAILED   VGR's F-shaped M clauses (VFE2's + averaged_numel) on the real run_VFE2 generations 117-142 against run_VFE2 116: 0/26 ok; 117: ['the average covers 16,001,237 parameters (weight_average.averaged_numel; unique storage)']; 118: ['the average covers 16,
+INFO     the bank's filesystem now: 78.9 GiB free; VGR's first start needs 64.4 GiB (VE / VH) or 65.9 (F adopted), after VFE2 has written the rest of its own run
+second pass: 2 FAILED, 0 UNPROVEN
+rc=1
+== stub out_f_ve with averaged_numel added (the PROVEN path)
+PROVEN   VL2 finished; VFE2's start.json (M VE, start VE115) is VL2's main_line_next (VE115) and pins VL2's rule.json by sha256 (VFE2's first start re-derived it)
+PROVEN   run_VE's real run_config.json holds exactly the changes VGR's M-shaped M requires (5)
+PROVEN   VGR's M-shaped M clauses (VFE2's + averaged_numel) on the real run_VE generations 116-151 against run_VE 115: 36/36 ok
+PROVEN   run_VFE2's real run_config.json holds exactly the changes VGR's F-shaped M requires (6)
+PROVEN   VGR's F-shaped M clauses (VFE2's + averaged_numel) on the real run_VFE2 generations 117-142 against run_VFE2 116: 26/26 ok
+INFO     the bank's filesystem now: 78.3 GiB free; VGR's first start needs 64.4 GiB (VE / VH) or 65.9 (F adopted), after VFE2 has written the rest of its own run
+second pass: 0 FAILED, 0 UNPROVEN
+rc=0
+== the real bank now
+FAILED   VL2's sealed decision re-derived by va_vfe2_rule.vl2_decision (VFE2 has not started): VL2 has not finished (no 'VL2: finished:' line in arms.log)
+UNPROVEN VFE2 has not started (no run_VFE2next/start.json): nothing of VFE2 to check yet
+second pass: 1 FAILED, 1 UNPROVEN
+rc=1

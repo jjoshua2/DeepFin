@@ -1,0 +1,44 @@
+#!/bin/bash
+# The second follow-up review changed only launch_scratch_VL.sh (stage 0's sampler) and, through its sha, the readiness
+# check's LVL_SHA and the driver's CHECK_SHA; the rule is byte-unchanged. This re-runs, on the final files, the happy path
+# and every stage-0 scenario of scenarios.sh / scenarios2.sh (same lines, same wants), then the five-file byte check of
+# the banks it ran. Format as scenarios.sh.
+S=<SCRATCH>
+P=<CPU_PY>
+T=$S/stubtools/dry.sh
+A=${APP:-$S/app}
+res() { local n=$1 want=$2 got=$3; printf '%-30s want %-3s got %-3s %s | %s\n' "$n" "$want" "$got" "$([ "$want" = "$got" ] && echo PASS || echo FAIL)" "$(grep 'VL: ' "$S/dry/$n/driver.out" | tail -1 | cut -c27-300)"; }
+run() { local n=$1 o=$2 want=$3; shift 3; rm -rf "$S/dry/$n"; $T "$n" "$o" "$@" > /dev/null 2>&1; res "$n" "$want" $?; }
+again() { local n=$1 o=$2 want=$3; shift 3; cp "$S/dry/$n/driver.out" "$S/dry/$n/driver.out.$(date +%s%N)"; $T "$n" "$o" "$@" > /dev/null 2>&1; res "$n" "$want" $?; }
+cnt() { grep -c "$2" "$S/dry/$1/driver.out"; }
+echo "== the happy path (VI -> VA79)"
+run happy_va va 0
+echo "== stage 0 (scenarios.sh)"
+run rate_low va 1 XF_RATE_M=30000
+echo "   rate_low: parts moved aside $(ls $S/dry/rate_low/run_VLnext/bench | grep -c belowfloor); bench.json sealed: $([ -f $S/dry/rate_low/run_VLnext/bench.json ] && echo yes || echo no) (want 8 / no)"
+again rate_low va 0
+echo "   rate_low rerun: stage 0 parts started $(cnt rate_low 'stage 0 [A-Z]_[a-z]*: start') (want 4)"
+run mem_high va 13 XF_PEAK_L=31000
+x=bench
+rm -rf $S/dry/seal_$x $S/dry/happy_va.keep; mv $S/dry/happy_va $S/dry/happy_va.keep; cp -al $S/dry/happy_va.keep $S/dry/happy_va
+for f in arms.log driver.out; do cp $S/dry/happy_va.keep/$f $S/dry/happy_va/$f.c; rm $S/dry/happy_va/$f; mv $S/dry/happy_va/$f.c $S/dry/happy_va/$f; done
+f=$S/dry/happy_va/run_VLnext/$x.json
+$P -I -c "
+import json,sys,os
+p=sys.argv[1]; d=json.load(open(p)); os.unlink(p); d['rho']=0.5; json.dump(d, open(p,'w'))" $f
+$T happy_va va > /dev/null 2>&1; rc=$?
+mv $S/dry/happy_va $S/dry/seal_$x; mv $S/dry/happy_va.keep $S/dry/happy_va
+res seal_$x 12 $rc
+echo "== stage 0 (scenarios2.sh)"
+run rate_high va 13 XF_RATE_M=45000 XF_FAULT=replayVL:0:order
+echo "   rate_high: $(grep -c "above 40,000 simulations / s: reported only" $S/dry/rate_high/driver.out) report line (want 1); bench.json sealed: $([ -f $S/dry/rate_high/run_VLnext/bench.json ] && echo yes || echo no) (want yes); rate_above_report $($P -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["rate_above_report"])' $S/dry/rate_high/run_VLnext/bench.json 2>/dev/null) (want True); bring-up VL started $(grep -c 'bring-up VL: start' $S/dry/rate_high/driver.out) (want 1)"
+run bench_settings va 13 XF_FAULT=bench:0:settings
+echo "   bench_settings: $(grep -o 'L_train FAILS: [^>]*' $S/dry/bench_settings/driver.out | head -1 | cut -c1-120) ; bring-up started $(grep -c 'bring-up VL: start' $S/dry/bench_settings/driver.out) (want 0); bench.json $([ -e $S/dry/bench_settings/run_VLnext/bench.json ] && echo sealed || echo absent) (want absent)"
+run bench_pin va 13 XF_FAULT=bench:0:pin
+echo "   bench_pin: $(grep -o 'M_train FAILS: [^>]*' $S/dry/bench_pin/driver.out | head -1 | cut -c1-120)"
+echo "== the five registered files in every bank this re-run ran"
+for b in happy_va rate_low mem_high seal_bench rate_high bench_settings bench_pin; do
+  d=""; for f in run_VL.sh check_VL_ready.sh va_vl_rule.py launch_scratch_VL.sh prepare_run_VL.sh; do cmp -s $S/dry/$b/$f $A/$f || d="$d $f"; done
+  echo "   $b: $([ -z "$d" ] && echo "byte-identical" || echo "DIFFERS:$d")"
+done
+echo STAGE0 RERUN DONE

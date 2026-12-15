@@ -1,0 +1,55 @@
+== VGR's walk past K (G<K+1> sealed: M's first generation; G<K+2>: refused)
+g_overshoot                    want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net G55
+   g_overshoot (VGR's walk trained G32 past K 31): and VGR's walk's G32 beyond it (M's first generation); first M phase VLR: M to generation 33: start; start G31 s256x12 N 24 | rungs {'100': 'e2050', '256': 'e2650'} | H NOT RESOLVED / NOT SEPARATED | Q NOT RESOLVED / NOT SEPARATED | main CONTINUED IMPROVEMENT | next G55
+g_overshoot2                   want 9   got 9   PASS | LR: REFUSED: run_VGR already holds ['gen_0033'] beyond the start net G31 (VGR trained past its decision, or another run used it): this run continues the main line from the start net; the coordinator decides (not retryable: the coordinator decides)
+== resume at every stage (first run exits 1 / 10 / 12, rerun exits 0)
+resume_loop                    want 1   got 1   PASS | LR: Q stopped short at generation 195 (rc=1): driver stops for the coordinator
+resume_loop                    want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net VH223
+   resume_loop: prepares started 0 (this driver.out: the rerun; want 0); first phase of the rerun VLR: Q to generation 195: start
+pause                          want 10  got 10  PASS | LR: PAUSED: run_VLRH/loop/PAUSE marker present; H191 is unsealed; remove the marker and rerun (not retryable)
+pause                          want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net VH223
+   pause rerun: first phase VLR: H to generation 191: start
+   (happy_vh: the first H pilot cell pilot_e2050_H223_s100_c19, the 100-sim rung e2050)
+resume_pilot                   want 12  got 12  PASS | LR: INVALID cell pilot_e2050_H223_s100_c19: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != f387f670f4ef535ecb910b3e08952f5bd2595379b2acb875492b72534e1f0786;
+resume_pilot                   want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net VH223
+   resume_pilot: cells started in the rerun 236; generations started 0 (want 0)
+resume_early                   want 12  got 0   FAIL | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net VH223
+resume_early                   want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net VH223
+   resume_early (an early-pool cell): cells started in the rerun 0; start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H NOT RESOLVED / NOT SEPARATED | Q NOT RESOLVED / NOT SEPARATED | main CONTINUED IMPROVEMENT | next VH223
+happy_vh                       want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net VH223
+   happy_vh rerun after completion: generations started 0, cells started 0, prepares 0 (want 0 / 0 / 0)
+== sealed files tampered (exit 12)
+seal_rungs                     want 12  got 12  PASS | LR: INVALID: the rung cannot be derived from the pilot or disagrees with rungs.json
+== refusals and stops
+launcher_refuse9               want 9   got 9   PASS | LR: REFUSED: launch_scratch_VLR.sh refused H189 (rc=9: settings, pin, run or change count; see launch_VLR.out); driver stops (not retryable)
+launcher_refuse2               want 9   got 9   PASS | LR: REFUSED: launch_scratch_VLR.sh refused M190 (rc=2: settings, pin, run or change count; see launch_VLR.out); driver stops (not retryable)
+notready                       want 3   got 3   PASS | LR: not ready (start): see launch_VLR.out; driver stops
+memory                         want 3   got 3   PASS | LR: not ready: memory: 10 GiB available before prepare run_VLRH (needs 20); driver stops (retryable)
+stopall                        want 0   got 0   PASS | LR: STOP_ALL present before H to generation 190
+   stopall: STOP_ALL present before H to generation 190
+disk_midrun                    want 9   got 9   PASS | LR: REFUSED: disk: 5 GiB free after Q191 failed (below the 10.0 GiB floor; the disk may have run out mid-stage); coordinator decides (not retryable)
+disk_midrun                    want 9   got 9   PASS | LR: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 66.3 GiB (coordinator decides)
+   disk_midrun rerun: LR: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 66.3 GiB (coordinator decides)
+== a line's last generation invalid, then a rerun (exit 13 both times; no cell, no rule.json)
+lastgen_invalid                want 13  got 13  PASS | LR: STOPPED: line Q generation 223 INVALID (a generation did not collect / train / average / sample the registered thing): Q223: INVALID: window_rows == sum over the window of (stored rows - held-out rows) (updates 262, window [222, 223] rows 133835, value-head ratio 0.250
+lastgen_invalid                want 13  got 13  PASS | LR: STOPPED: a line is INVALID through its last sealed generation (re-validated before the schedule); not retryable
+   lastgen rerun: before the schedule: Q validity through generation 223: INVALID; generations started in the rerun 0; cells started 0; rule.json no
+== net guard (va_vlr_rule.py net on happy_vh: VH187 start, N 36)
+   VH187: allowed (1eed895523afd6bc441c9
+   VH223: allowed (bed50002b18c5ee4d249d
+   H188: allowed (e54dc6067a128857285c10
+   H223: allowed (f387f670f4ef535ecb910b
+   Q188: allowed (90e7d058910180431b07c8
+   Q223: allowed (84413f8414aa1a9d531426
+   VH186: REFUSED
+   VH224: REFUSED
+   H187: REFUSED
+   H224: REFUSED
+   Q187: REFUSED
+   G31: REFUSED
+   G188: REFUSED
+   F188: REFUSED
+   VH0188: REFUSED
+   h188: REFUSED
+   VA79: REFUSED
+   H１８８: REFUSED

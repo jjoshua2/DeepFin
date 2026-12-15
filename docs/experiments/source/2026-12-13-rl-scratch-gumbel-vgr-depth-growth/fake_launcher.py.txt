@@ -1,0 +1,323 @@
+"""Stub of launch_scratch_VGR.sh for the VGR driver dry runs (CPU, a stub bank only). VFE2's fake_launcher.py for the
+loop (M: the REAL generation-81 records of run_VE, or for the F shape VFE2's hybrid F records; settings from the stub
+bank's start net, which VFE2's OWN driver and stub launcher wrote), plus G (the same records with the hand-off: G1 from
+the grown raw net with the optimizer from the checkpoint, warmup 0, start step 0, a zero-started average, a one-collect
+window, the summary fields the REAL CPU hand-off at the loop pin wrote; models/s256x12.json), the four stage-0 parts
+(VL2's REAL stage-0 outputs as templates; G_train's architecture set to s256x12) and the play check (a REAL loop-pin
+arena record as template). Every write goes through a temp file + rename (the stub banks are hard-link copies).
+Env: XF_BANK, XF_TPL (templates dir), XF_G_SCALE (G's collect seconds x this; default 1.25), XF_G_STATS_SCALE (G's rows
+and plies x this: its registered cost; default 1)
+XF_FAULT="WHERE:G:kind[,...]" with WHERE = M / G; XF_BENCH="key=value,..." (rate_M, rate_G, ups_M, ups_G, mem_G_collect,
+mem_G_train, nomem_<part>, fail_<part>, arch_G, played_M); XF_PLAY="score=<s>[,fail][,wrongcand]"."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+import os
+import random
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+LOOP_PIN = "4acb64300261f975c75b44ca8926d9194c442d0e"
+bank, tpl = Path(os.environ["XF_BANK"]), Path(os.environ["XF_TPL"])
+OUT = bank / "run_VGRnext"
+faults: dict[tuple[str, int], set[str]] = {}
+for f in filter(None, os.environ.get("XF_FAULT", "").split(",")):
+    w, g, kind = f.split(":")
+    faults.setdefault((w, int(g)), set()).add(kind)
+env = os.environ.get
+BENCH = dict(kv.split("=", 1) if "=" in kv else (kv, "1") for kv in filter(None, env("XF_BENCH", "").split(",")))
+PLAY = dict(kv.split("=", 1) if "=" in kv else (kv, "1") for kv in filter(None, env("XF_PLAY", "").split(",")))
+
+
+def jr(p: Path) -> dict:
+    return json.loads(p.read_text())
+
+
+def jw(p: Path, d: object) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(d, indent=1))
+    os.replace(tmp, p)
+
+
+def blob(p: Path, seed: str) -> str:
+    data = hashlib.sha256(seed.encode()).digest() * 64
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, p)
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def tl(path: Path, msg: str, when: datetime | None = None) -> None:
+    old = path.read_text() if path.is_file() else ""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(old + f"{(when or datetime.now()).isoformat(timespec='seconds')}-05:00 {msg}\n")
+    os.replace(tmp, path)
+
+
+SI = jr(OUT / "start.json")
+MLINE, MRUN, BASE, SHAPE = SI["line"], SI["run"], int(SI["base"]), SI["shape"]
+LR = 0.0005 if SI["recipe"] == "VH" else 0.001
+
+
+def man(loop: Path, g: int, s: str) -> dict:
+    return jr(loop / f"gen_{g:04d}" / s / "manifest.json")
+
+
+def loop_stage() -> int:
+    arm, max_gen = env("ARM"), int(env("MAX_GEN"))
+    run = {"M": bank / MRUN, "G": bank / "run_VGR"}[arm]
+    loop = run / "loop"
+    base_loop = bank / MRUN / "loop"
+    ref_c, ref_t = man(base_loop, BASE, "collect"), man(base_loop, BASE, "train")
+    first = BASE + 1 if arm == "M" else 1
+    grown = jr(bank / "run_VGR" / f"prepared_from_{MLINE}{BASE}.json") if arm == "G" else {}
+    if arm == "G" and not (loop / "run_config.json").is_file():
+        jw(loop / "run_config.json", {"settings": {"stub": True}, "changes": []})
+        g0 = loop / "gen_0000"
+        jw(g0 / "manifest.json", {"stage": "init", "config": {"kind": "checkpoint"},
+                                  "inputs": {"init_checkpoint": {"path": "x", "sha256": grown["grown_model_sha256"]}},
+                                  "outputs": {"model": {"path": "x", "sha256": grown["grown_model_sha256"]}}})
+    rc = jr(loop / "run_config.json")
+    for g in range(first, max_gen + 1):
+        d = loop / f"gen_{g:04d}"
+        if (d / "train" / "manifest.json").is_file():
+            continue
+        fl = faults.get((arm, g), set())
+        if "refuse9" in fl or "refuse2" in fl:
+            print(f"fake launcher: REFUSED {arm}{g} (fault)")
+            return 9 if "refuse9" in fl else 2
+        if "pause" in fl and not (loop / "PAUSE.done").exists():
+            (loop / "PAUSE").touch()
+            (loop / "PAUSE.done").touch()
+            tl(run / "timeline.txt", "loop stopped by a marker (STOP drain / PAUSE); rerun to resume")
+            return 0
+        if "diskfull" in fl:
+            Path(os.environ["XF_FREE_GIB"]).write_text("5")
+            tl(run / "timeline.txt", f"gen {g} collect+train end rc=1 (no space left on device)")
+            return 1
+        if "snapshort" in fl:   # the loop's own refusal at the pin (learn.check_snapshot_plan) for a short one-collect window
+            with open(run / "loop.log", "a") as f:
+                f.write(f"SystemExit: snapshot_updates [125] reach past the phase's 124 planned updates\n")
+            tl(run / "timeline.txt", f"gen {g} collect+train end rc=1")
+            return 1
+        if "fail" in fl and not (loop / f"FAIL{g}.done").exists():
+            (loop / f"FAIL{g}.done").touch()
+            tl(run / "timeline.txt", f"gen {g} collect+train end rc=1")
+            return 1
+        if "runconfig" in fl:
+            rc["changes"].append({"diff": {"lr": {"was": 0.001, "now": 0.002}}, "argv": ["fake"]})
+        jw(loop / "run_config.json", rc)
+        rnd = random.Random(f"{arm}{g}")
+        g1 = arm == "G" and g == 1
+        prev_t = None if g1 else man(loop, g - 1, "train")
+        t_start = datetime.now()   # the end line is stamped start + the stub's collect seconds + its train wall
+        tl(run / "timeline.txt", f"gen {g} collect+train start ({arm}, line {MLINE}'s recipe + resign)", t_start)
+        # ---- collect
+        c = copy.deepcopy(jr(tpl / "ve81_collect_manifest.json"))
+        c["generation"] = g
+        cs = copy.deepcopy(ref_c["config"]["settings"])
+        fp, games = (0.125, 7680) if SHAPE == "F" else (0.25, 3840)
+        if "fullprob" in fl:
+            fp = 0.25 if SHAPE == "F" else 0.125
+        cs.update(full_prob=fp, games=games)
+        if "noresign" in fl:
+            cs["resign_threshold"] = None
+        if "collectleak" in fl:
+            cs["c_scale"] = 0.5
+        c["config"]["settings"] = cs
+        c["config"]["dataclasses"]["search"]["playout_cap_fraction"] = fp
+        spec = jr(bank / "models" / ("s256x12.json" if arm == "G" else "s256x8.json"))
+        c["config"]["arch"] = {**(c["config"].get("arch") or {}), **spec}
+        if g1:
+            psha = grown["grown_model_sha256"] if "playavg" not in fl else grown["grown_model_avg_sha256"]
+        else:
+            psha = prev_t["outputs"]["model_avg"]["sha256"]   # type: ignore[index]
+            if "playraw" in fl:
+                psha = prev_t["outputs"]["model"]["sha256"]   # type: ignore[index]
+        c["inputs"]["checkpoint"] = {"path": "x", "sha256": psha}
+        c["git"] = {"sha": LOOP_PIN, "dirty": "pin" in fl}
+        st = copy.deepcopy(jr(tpl / ("f_collect_stats.json" if SHAPE == "F" else "ve81_collect_stats.json")))
+        if arm == "G":
+            sc = float(env("XF_G_SCALE", "1.25"))
+            gs = float(env("XF_G_STATS_SCALE", "1"))   # G's games x this many plies and rows (the share unchanged): its cost
+            st["rows"] = st["policy_rows"] = int(st["rows"] * gs)
+            st["rows_by_search_budget"] = {"100": st["rows"]}
+            st["mean_plies_after_book"] *= gs
+            st["active_seconds"] = rnd.uniform(270, 300) * sc
+        else:
+            st["active_seconds"] = rnd.uniform(270, 300)
+        if "falseresign" in fl:
+            st["resign"]["played_out_wrong"] = st["resign"]["played_out"] // 2
+        if "games" in fl:
+            st["games"] = 3000
+        if "share" in fl:
+            st["mean_plies_after_book"] *= 1.25
+        (d / "collect").mkdir(parents=True, exist_ok=True)
+        jw(d / "collect" / "stats.json", st)
+        gp = d / "collect" / "games.jsonl"
+        src = tpl / ("f_collect_games.jsonl" if SHAPE == "F" else "ve81_collect_games.jsonl")
+        if "resignwrongcount" in fl:
+            lines = src.read_text().splitlines()
+            gp.write_text("\n".join(lines[:-50]) + "\n")
+        else:
+            os.link(src, gp)
+        jw(d / "collect" / "manifest.json", c)
+        # ---- train
+        t = copy.deepcopy(jr(tpl / "ve81_train_manifest.json"))
+        t["generation"] = g
+        s = copy.deepcopy(ref_t["config"]["settings"])
+        if arm == "G":
+            s.update(warmup_steps=0, init_optimizer_state="checkpoint")
+        if "settingsleak" in fl:
+            s["w_policy"] = 2
+        if "warmup" in fl:
+            s["warmup_steps"] = 10**7
+        t["config"]["settings"] = s
+        t["config"]["arch"] = {**t["config"]["arch"], **spec}
+        if "arch" in fl:
+            t["config"]["arch"]["num_layers"] = 8 if arm == "G" else 12
+        numel_off = 1 if "numel" in fl else 0
+        hold = int(rnd.gauss(3400, 200))
+        win = [g] if g1 else [g - 1, g]
+        if "window" in fl:
+            win = [g - 1, g] if g1 else win[-1:]
+
+        def trainable(k: int) -> int:
+            if k == g:
+                return st["rows"] - hold
+            if not (loop / f"gen_{k:04d}/collect/stats.json").is_file():
+                return 0
+            return jr(loop / f"gen_{k:04d}/collect/stats.json")["rows"] - man(loop, k, "train")["summary"]["holdout_rows"]
+        wrows = sum(trainable(k) for k in win) + (1000 if "rows" in fl else 0)
+        upd = math.ceil(wrows / 512)
+        lr = LR * (2 if "lr" in fl else 1)
+        tag = f"{arm}{MLINE}{BASE}{g}"
+        out = {"model": {"path": str(d / "train/model.pt"), "sha256": blob(d / "train/model.pt", f"raw{tag}")},
+               "model_avg": {"path": str(d / "train/model_avg.pt"), "sha256": blob(d / "train/model_avg.pt", f"avg{tag}")},
+               "presented": t["outputs"]["presented"], "snapshot_125_model": {"path": "x", "sha256": "0" * 64},
+               "weight_average_state": {"path": str(d / "train/weight_average_state.pt"),
+                                        "sha256": blob(d / "train/weight_average_state.pt", f"state{tag}")}}
+        sm = t["summary"]
+        if g1:
+            raw = grown["grown_model_sha256"] if "rawinit" not in fl else grown["grown_model_avg_sha256"]
+            inputs = {"init_checkpoint": {"path": "x", "sha256": raw}}
+            if "prevckpt" in fl:
+                inputs["prev_trainer_checkpoint"] = {"path": "x", "sha256": raw}
+            start_step = 0 if "startstep" not in fl else 50
+            sm["optimizer_from_init_checkpoint"] = {"state_entries": 230, "state_step_min": grown["source_optimizer_step"],
+                                                    "state_step_max": grown["source_optimizer_step"] + (3 if "optstep" in fl else 0),
+                                                    "zclip_state_restored": "nozclip" not in fl, "group_resolution": None}
+        else:
+            raw = prev_t["outputs"]["model"]["sha256"]   # type: ignore[index]
+            if "rawinit" in fl:
+                raw = prev_t["outputs"]["model_avg"]["sha256"]   # type: ignore[index]
+            inputs = {"init_checkpoint": {"path": "x", "sha256": raw}, "prev_trainer_checkpoint": {"path": "x", "sha256": raw}}
+            start_step = int(prev_t["summary"].get("end_step") or (prev_t["summary"].get("start_step", 0) + prev_t["summary"]["updates"]))   # type: ignore[index]
+            sm.pop("optimizer_from_init_checkpoint", None)
+        inputs.update({f"gen_{k:04d}": {"path": "x", "sha256": "1" * 64} for k in win})
+        inputs["probe"] = {"path": "x", "sha256": "2" * 64}
+        pst = None if g1 else prev_t["outputs"].get("weight_average_state")   # type: ignore[index]
+        ptot = 0 if g1 else ((prev_t["summary"].get("weight_average") or {}).get("total_updates") or 0)   # type: ignore[index]
+        carried = (pst is not None and "nocarry" not in fl) or (g1 and "carry1" in fl)
+        csha = pst["sha256"] if pst is not None else "9" * 64
+        wa = {"averaged_numel": (22106869 if arm == "G" else 16001237) + numel_off, "mode": "ema", "decay": 0.996, "start_share": 0.0, "points": upd, "first_update": 1, "last_update": upd,
+              "sha256": out["model_avg"]["sha256"], "steps_seen": upd,
+              "initialised_from": "carried_state" if carried else "zero_bias_corrected",
+              "carried_from": {"sha256": csha, "total_updates": ptot, "decay": 0.996} if carried else None,
+              "total_updates": (ptot if carried else 0) + upd + (1 if "tot" in fl else 0)}
+        if carried:
+            inputs["weight_average_carried"] = {"path": "x", "sha256": csha}
+        sm.update(updates=upd, window_generations=win, window_rows=wrows, holdout_rows=hold, drawn_rows=wrows,
+                  sampling="scheduled_exact_once", realised_w_wdl=0.25, weight_average=wa, snapshot_updates=[125],
+                  start_step=start_step, end_step=start_step + upd, realised_lr_param_groups=[lr, lr],
+                  optimizer_continued=(not g1) != ("optcont" in fl))   # the real CPU hand-off: G1 false, G >= 2 true
+        sm["presentation_histograms"] = ({str(g): {"histogram": {"1": st["rows"] - hold}}} if g1 else
+                                         {str(g - 1): {"histogram": {"2": trainable(g - 1)}}, str(g): {"histogram": {"1": st["rows"] - hold}}})
+        sm["value_head_lr"] = {**sm["value_head_lr"], "steps_scaled": upd, "realised_step_ratio": 0.25000000012, "applied": True,
+                               "mult": 0.25, "final_effective_lr": [lr / 4, lr / 4], "peak_effective_lr": [lr / 4, lr / 4]}
+        t["outputs"], t["inputs"], t["summary"] = out, inputs, sm
+        t["git"] = {"sha": LOOP_PIN, "dirty": False}
+        jw(d / "train" / "manifest.json", t)
+        tl(run / "timeline.txt", f"gen {g} collect+train end rc=0", t_start + timedelta(seconds=st["active_seconds"] + 71 + 0.15 * upd))
+        tl(run / "timeline.txt", f"gen {g} done: collect+train sealed (record VGR: no loop matches)")
+        if "stopall" in fl:
+            (bank / "STOP_ALL").touch()
+    tl(run / "timeline.txt", f"MAX_GEN {max_gen} reached")
+    return 0
+
+
+def bench_stage() -> int:
+    part = env("PART", "")
+    d = OUT / "bench" / part
+    tlp = OUT / "bench" / "timeline.txt"
+    if d.exists():
+        d.rename(d.with_name(d.name + f".partial_{datetime.now().strftime('%H%M%S%f')}"))
+    if f"fail_{part}" in BENCH and not (OUT / "bench" / f"FAIL_{part}.done").exists():
+        (OUT / "bench" / f"FAIL_{part}.done").touch()
+        tl(tlp, f"stage 0 {part} end rc=1")
+        return 1
+    net = part.split("_")[0]
+    if part.endswith("_collect"):
+        cd = d / "gen_0001" / "collect"
+        cm = copy.deepcopy(jr(tpl / "bench_collect_manifest.json"))
+        st = copy.deepcopy(jr(tpl / "bench_collect_stats.json"))
+        rate = float(BENCH.get(f"rate_{net}", 34759 if net == "M" else 28500))
+        st["active_seconds"] = st["games"] * st["mean_plies_after_book"] * 37 / rate
+        if net == "M":
+            want = SI["start_model_avg_sha256"] if "played_M" not in BENCH else SI["start_model_sha256"]
+        else:
+            want = jr(bank / "run_VGR" / f"prepared_from_{MLINE}{BASE}.json")["grown_model_sha256"]
+        cm["inputs"]["checkpoint"] = {"path": "x", "sha256": want}
+        cm["git"] = {"sha": LOOP_PIN, "dirty": False}
+        spec = jr(bank / "models" / ("s256x12.json" if net == "G" and "arch_G" not in BENCH else "s256x8.json"))
+        cm["config"]["arch"] = {**(cm["config"].get("arch") or {}), **spec}
+        jw(cd / "stats.json", st)
+        jw(cd / "manifest.json", cm)
+    else:
+        rm = copy.deepcopy(jr(tpl / ("bench_mtrain_replay_manifest.json" if net == "M" else "bench_ltrain_replay_manifest.json")))
+        if net == "G":
+            rm["arch"] = {**rm["arch"], **jr(bank / "models" / "s256x12.json")}
+        ups = float(BENCH.get(f"ups_{net}", 5.415 if net == "M" else 4.62))
+        rm["windows"][0]["trainer_wall_seconds"] = rm["windows"][0]["updates"] / ups
+        jw(d / "replay_manifest.json", rm)
+    mem = BENCH.get(f"mem_{part}", {"M_collect": "9329", "G_collect": "10950", "M_train": "6365", "G_train": "8100"}[part])
+    if f"nomem_{part}" not in BENCH:
+        (OUT / "bench" / f"{part}.mem_mib").write_text(mem + "\n")
+    tl(tlp, f"stage 0 {part} end rc=0 (memory.used {mem} MiB, one read)")
+    return 0
+
+
+def play_stage() -> int:
+    d = OUT / "play"
+    if (d / "DONE").exists():
+        return 0
+    if "fail" in PLAY and not (OUT / "PLAYFAIL.done").exists():
+        (OUT / "PLAYFAIL.done").touch()
+        tl(OUT / "play_timeline.txt", "play check end rc=1")
+        return 1
+    r = json.loads((tpl / "play_results.jsonl").read_text().splitlines()[0])
+    gs = jr(bank / "run_VGR" / f"prepared_from_{MLINE}{BASE}.json")
+    r.update(candidate_sha256=gs["grown_model_sha256"] if "wrongcand" not in PLAY else gs["grown_model_avg_sha256"],
+             reference_sha256=SI["start_model_sha256"], git_sha=LOOP_PIN, score=float(PLAY.get("score", "0.4975")),
+             score_se=0.0241, label="scratch_vgr_play_check")
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "results.jsonl").write_text(json.dumps(r) + "\n")
+    (d / "DONE").touch()
+    tl(OUT / "play_timeline.txt", "play check end rc=0")
+    return 0
+
+
+if __name__ == "__main__":
+    st0 = sys.argv[1] if len(sys.argv) > 1 else ""
+    sys.exit({"loop": loop_stage, "bench": bench_stage, "play": play_stage}[st0]())

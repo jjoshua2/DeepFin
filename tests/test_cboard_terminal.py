@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import chess
 import numpy as np
+import pytest
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
 
@@ -31,6 +32,35 @@ class TestInsufficientMaterial:
     def test_kbkb_diff_color_not_draw(self):
         cb = CBoard.from_board(chess.Board("8/8/8/3bk3/8/8/3B4/4K3 w - - 0 1"))
         assert not cb.is_game_over()
+
+    @pytest.mark.parametrize(("fen", "dead"), [
+        ("4k3/8/8/8/8/2B5/1B6/B3K3 w - - 0 1", True),
+        ("2b1k3/8/8/8/8/8/8/1B1BK3 w - - 0 1", True),
+        ("4k3/8/8/8/8/3B4/1B6/B3K3 w - - 0 1", False),
+        ("4k3/8/8/8/8/2n5/1B6/B3K3 w - - 0 1", False),
+    ])
+    def test_promoted_bishops(self, fen: str, dead: bool) -> None:
+        board = chess.Board(fen)
+        assert board.is_valid()
+        assert board.is_insufficient_material() is dead
+        cb = CBoard.from_board(board)
+        assert cb.is_game_over() is dead
+        if dead:
+            assert cb.result() == "1/2-1/2"
+
+    def test_underpromotion_to_a_third_same_color_bishop(self) -> None:
+        from chess_anti_engine.moves.encode import move_to_index
+
+        board = chess.Board("4k3/1P6/8/8/8/2B5/8/B3K3 w - - 0 1")
+        cb = CBoard.from_board(board)
+        bishop = move_to_index(board.parse_uci("b7b8b"), board)
+        queen = move_to_index(board.parse_uci("b7b8q"), board)
+        _, draws = cb.root_terminal_actions(cb.legal_move_indices(), True)
+        assert bishop in draws
+        assert queen not in draws
+        cb.push_index(bishop)
+        assert cb.is_game_over()
+        assert cb.terminal_value() == 0.0
 
     def test_krk_not_draw(self):
         cb = CBoard.from_board(chess.Board("8/8/8/4k3/8/8/3R4/4K3 w - - 0 1"))

@@ -1,0 +1,30 @@
+"""Assemble the reviewed sources into a new external directory. No installation."""
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+src = Path(__file__).resolve().parent
+def read(file):
+    p = src / file
+    return (p if p.is_file() else src / (file + ".txt")).read_text()
+pr, dst = sys.argv[1:]
+assert __debug__ and re.fullmatch(r"[1-9][0-9]{0,6}", pr)
+out = Path(dst).resolve()
+assert not out.is_relative_to(Path.home() / "chess-artifacts")
+out.mkdir()
+locations = {"@BANK@": "chess-artifacts/operations/rl-scratch-gumbel-20261206",
+             "@ARENA@": "projects/chess-worktrees/scratch-anchor-pin-e1ee5c606",
+             "@PROD@": "projects/chess/.venv/bin/python"}
+rows = []
+for name in ["va_vcp_rule.py", "run_VCP.sh"]:
+    source = read(name + ".in").replace("@PR@", pr).replace("@RULE@", rows[0][:64] if rows else "")
+    for key, value in locations.items():
+        source = source.replace(key, value)
+    assert not re.search(r"@[A-Z]+@", source)
+    (out / name).write_text(source)
+    (out / name).chmod(0o555 if name.endswith(".sh") else 0o444)
+    rows.append(hashlib.sha256(source.encode()).hexdigest() + "  " + name + "\n")
+(out / "VCP.sha256").write_text("".join(rows))
+print("".join(rows), end="")
+print(hashlib.sha256((out / "VCP.sha256").read_bytes()).hexdigest(), " VCP.sha256")

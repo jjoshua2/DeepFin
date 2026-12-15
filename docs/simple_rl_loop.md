@@ -251,7 +251,10 @@ which can differ from the loop's own collection flags. Use repeated
 `--arena-arg` flags for search tuning, e.g. `--arena-arg=--cand-gumbel=topk=8`
 and `--arena-arg=--ref-gumbel=topk=8`. The loop refuses overrides of its
 checkpoints, openings, budgets, match settings or output paths before pinning
-the run. Relative paths use the directory where the loop was started.
+the run. To substitute or recalibrate either seat’s value head, run
+`arena_standard.py` separately. Simulation counts, concurrency and ply limits
+must be positive and the evaluation seed must be nonnegative. Relative paths
+use the directory where the loop was started.
 With `--syzygy` the arena is strict by default. A single game still unresolved at
 `--eval-max-plies` invalidates the match unless `--arena-arg=--on-max-plies=draw` is set.
 A weak or random net at low sims can hit that; pass `--eval-no-syzygy` or a higher
@@ -262,8 +265,8 @@ when an armed threshold is crossed or its measurement is missing or nonfinite.
 On resume, the driver checks the latest trained generation in the requested
 range before advancing. An interrupted generation gets its own check after its
 remaining stages finish. A standalone `evaluate` checks the selected generation,
-including when its results are already sealed. With no threshold flag the check
-exits 2.
+including when its results are already sealed. With `--tripwire`, missing or
+nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 
 ## Defaults and why
 
@@ -1025,6 +1028,22 @@ phase that used these inputs before their hashes were included must also restart
 from its first update. Phases without these inputs keep their existing keys.
 The trainer rechecks these inputs before sealing a snapshotted phase.
 
+New snapshots record the SHA-256 of both temporary files in `snapshot.json`
+(`resume_format` and `resume_sha256`). A checksum of the record itself
+(`record_sha256`) binds the attempt key and update to those hashes. A changed
+file or incomplete receipt stops recovery before loading the pair or clearing
+stale snapshots. Preserve the snapshot directory for inspection. Move it aside
+to restart the phase. Older snapshots without these fields keep their original
+loading and validation rules. These checks detect changes after saving. They
+cannot diagnose incorrect state emitted by a writer or authenticate a replacement
+record and files.
+
+If a kill interrupts pruning after the train manifest was sealed, `train --redo`
+moves the sealed stage with its leftover resume files to `superseded/` and
+starts fresh. A missing file from the active pair of an unfinished phase still
+stops recovery. An earlier step whose pruning was interrupted can be skipped
+once a newer snapshot is complete.
+
 ## Training arms on one collection
 
 Several training arms can train on ONE collection. Each arm is its own run dir
@@ -1058,15 +1077,20 @@ The reference is created only when all of these hold:
   `--seed` is NOT exempt: it also draws the train phase's batch plan, so an arm
   must use the source's seed (refused before pinning otherwise).
 
-The cheap checks run before pinning. The reference manifest records, as `source_*`
-inputs, the SHA-256 of:
+Before pinning, the driver checks the source stage and the recorded outputs for
+`shards/`, `games.jsonl` and `starts.txt`. When a redo would unseal existing work,
+it also verifies the source data and checkpoints before rewinding the arm.
+The reference manifest records the following SHA-256 digests as `source_*` inputs.
 
 - the source manifest;
 - every shard file (`.zarr` and `.meta.npz`);
 - `games.jsonl` and `starts.txt`;
 - the source's gen-0 model.
 
-`lineage.verify_stage` re-hashes these like in-run inputs whenever the arm reuses
+The driver reads each shard file once per verification to compute both the
+whole collection digest and individual shard digests. A referenced store cannot
+contain directory symlinks, which the collection digest would skip.
+`lineage.verify_stage` checks both sets of digests whenever the arm reuses
 the stage, and `train` re-verifies a referenced collect before loading it. A
 source that is redone, unsealed or edited later therefore refuses the arm's next
 stage. The arm can then re-reference with `collect --redo --redo-downstream`,
@@ -1120,6 +1144,10 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   hold, `--sample-with-replacement`, `--w-sibling`, `--optimizer-state fresh`,
   `--init-optimizer-state checkpoint`, and every flag the train settings do not
   carry. No resume: an existing non-empty `--out-dir` is refused.
+- After planning, replay rechecks the source manifest, holdout fraction, shards
+  and recorded game and opening files before sealing each reference. If a source
+  changed, replay stops before training. A failed attempt can leave an incomplete
+  output directory. Use a new `--out-dir` for the retry.
 - `OUT/run` carries `OFF_POLICY_REPLAY.json`: every normal-loop stage refuses that
   run dir, and its reference collects are refused as `--collect-from` / `union` /
   `retarget` sources. The loop continues only through `--init-checkpoint OUT/model.pt
@@ -1145,6 +1173,77 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   shows), weight decay, the value-head step ratio, rows per optimizer step, running
   train losses, held-out and trained-row policy CE / value NLL for the raw and
   averaged weights (with the sampled trained rows' game ids), wall time and peak RSS.
+
+## Depth growth (`scripts/grow_checkpoint.py`)
+
+A deeper net can start from a trained one at the same function instead of from
+random weights (`chess_anti_engine/model/grow.py`, CPU only):
+
+```bash
+PYTHONPATH=. python scripts/grow_checkpoint.py --source-checkpoint SRC/gen_G/train/model.pt \
+    --source-average SRC/gen_G/train/model_avg.pt --source-spec s256x8.json \
+    --target-spec s256x12.json --insert-after 1,3,5,7 --seed S \
+    --rows SRC/gen_G/collect/shards/shard_00000.zarr --out-dir OUT
+python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.pt \
+    --init-optimizer-state checkpoint --warmup-steps 0 ...   # continue in the normal loop
+```
+
+- **What it guarantees.** One new block after each listed OLD block. Its residual
+  branches (`out_proj`, `ffn.2`) are zero. The preceding block's `ln2` gamma/beta
+  move to the new block's `ln2`; that block's `ln2` and the new `ln1` become the
+  identity. Deepnorm's branch scale depends on the layer count, so every old
+  `out_proj` / `ffn.2` is multiplied by `k = s_old / s_new` ((12/8)^0.25 for
+  8 -> 12). The grown net then computes the source's function up to LayerNorm
+  `eps`, and exactly with `eps = 0`. Every check runs on the files read back
+  from disk (the manifest hashes are of those files), and any failure removes
+  the output. Two function checks, on every output head over the given rows
+  (CPU), for the raw net against the source and the average against the source
+  average: (a) the grow redone on fp64 copies with every LayerNorm `eps` at 0
+  agrees to 1e-9 (VE79: about 3e-14); this is the correctness check, since a
+  defect in the construction shows at 1e-3 or more. (b) The written net as the
+  loop runs it (fp32, real `eps`) agrees to 5e-4. Every written tensor must also
+  equal its fp64 re-derivation to a relative 1e-6. A NaN or infinity anywhere
+  (source weights, moments, outputs) is refused. The `eps` residual is
+  per-token: it re-normalises an already-normalised residual. On the scratch
+  line's VE79 grown 8 -> 12, over 4,096 collect rows, it measured 6.5e-5 (raw)
+  and 1.13e-4 (average) on the policy logits, and at most 6.3e-6 on any
+  legal-move probability. The new blocks train from the first
+  update: the zeroed projections get gradient at once, everything behind them
+  after one step.
+- **Optimizer state.** Old parameters keep their moments under their new names.
+  For the `k`-scaled tensors, `exp_avg /= k` and `exp_avg_sq /= k**2`. The moved
+  `ln2` moments go with their values. New parameters, and the preceding block's
+  now-identity `ln2`, have no state, so NAdam starts them at step 0. Per-layer
+  rows (`smolgen_layer_head_scale`) are re-indexed, with zero moments in the new
+  rows. zclip's state is carried, and the param-group hyperparameters are copied
+  verbatim. The tool re-derives every written slot from the source on its own,
+  and runs the loop's own `init_optimizer_from_checkpoint` on the file (adopting
+  its groups, so a source with a non-default weight decay is accepted).
+  `manifest.json` lists every slot as mapped, rescaled, moved or fresh, and any
+  source checkpoint key it does not carry (also printed on stderr).
+- **A stated property, not a defect.** The gradient of a `k`-scaled tensor is
+  `g / k`, so with the moments rescaled the next NAdam update is the same step in
+  parameter space as the source would have taken. Relative to the branch's
+  function, that step is `1 / k` (about 0.904 for 8 -> 12) of the source's, as
+  for any 12-layer deepnorm net. Decoupled weight decay is proportional and is
+  unaffected. Do not read a small early change in effective LR as an effect of
+  depth.
+- **What it refuses.** An existing `--out-dir`; a source checkpoint whose `arch`
+  is not `--source-spec`; a target spec that differs from the source in
+  anything but `num_layers` (or whose depth is not the source's plus the
+  insertions); a position before block 0 or past the last block; per-layer
+  width or FFN schedules; any block that is not the post-norm `TransformerBlock`;
+  unknown or missing state keys; a broken `gen_weight` tie; an optimizer other
+  than NAdamW / AdamW, or one whose slot layout its Trainer does not reproduce;
+  an average of another architecture; `--max-rows` below 1.
+- **Three hand-off confounds of the `--init-checkpoint` route.** A grown arm
+  started this way differs from its parent line in more than depth:
+  1. generation 1 collects with the RAW grown weights, not a weight average;
+  2. generation 1's train window holds only its own collect, about half a normal
+     phase of updates;
+  3. the weight average restarts (the EMA is zero-initialised at generation 1;
+     `model_avg.pt` is for arenas and is not read by the loop).
+  The scheduler and trainer step are not adopted either; pass `--warmup-steps 0`.
 
 ## Collect gates
 

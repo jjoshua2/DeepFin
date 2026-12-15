@@ -1,0 +1,77 @@
+"""VL's synth_run_m.py (sha in VL's record) extended to 0-115 for prepare_run_VFE2.sh dry runs: a synthetic main-line run
+whose manifests seal sha256_tree digests the way the loop's do. Recorded-path prefixes: run_K (0-12c), run_V (12t-17c),
+run_VA (17t-67), run_VE (68-79; VI's fork), and the run itself (80-115; LINE VH: run_VE's paths up to 79, its own from
+80, as VL2's prepare copied them). Pins: arm VA's 5bc99931f at 17t / 18c-79, the loop pin 4acb64300 at 80-115.
+run_config: VI's VE changes + VL2's one for LINE (VE: resign; VH: lr / reapply / resign). Generations below LEAN_BELOW are
+made lean (no weights / row stores, omitted_outputs.json), as VI (run_VE 0-66) and VL2 (run_VH 0-78) left them.
+usage: synth_run_m.py ROOT V_SRC K_SRC VA_SRC VE_SRC LINE LEAN_BELOW"""
+import hashlib, json, shutil, sys
+from pathlib import Path
+root, vsrc, ksrc, vasrc, vesrc, line, lean_below = (Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]),
+                                                    Path(sys.argv[5]), sys.argv[6], int(sys.argv[7]))
+PIN, LPIN = "5bc99931fbc702118717370b4ff37294cd7db05e", "4acb64300261f975c75b44ca8926d9194c442d0e"
+loop = root / "loop"
+def sha_file(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+def sha_tree(p):
+    if p.is_file():
+        return sha_file(p)
+    h = hashlib.sha256()
+    for c in sorted(x for x in p.rglob("*") if x.is_file()):
+        h.update(str(c.relative_to(p)).encode()); h.update(b"\0"); h.update(sha_file(c).encode()); h.update(b"\n")
+    return h.hexdigest()
+def w(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(data if isinstance(data, bytes) else data.encode())
+def rec(stage_dir, g, stage):
+    pre = (ksrc if (g < 12 or (g == 12 and stage == "collect")) else vsrc if (g < 17 or (g == 17 and stage == "collect"))
+           else vasrc if g <= 67 else vesrc if (g <= 79 and line == "VH") else root)
+    return lambda name: str(pre / "loop" / stage_dir.relative_to(loop) / name)
+def pin(g, stage):
+    return LPIN if g >= 80 else PIN if (g >= 17 if stage == "train" else g >= 18) else "old"
+w(loop / "gen_0000/model.pt", b"m0")
+(loop / "gen_0000/manifest.json").write_text(json.dumps({"outputs": {"model": {"path": str(ksrc / "loop/gen_0000/model.pt"), "sha256": sha_file(loop / "gen_0000/model.pt")}}}))
+for g in range(1, 116):
+    c = loop / f"gen_{g:04d}/collect"
+    w(c / "shards/shard_00000.zarr/x/0", f"rows{g}".encode() * 100); w(c / "shards/shard_00000.zarr/.zarray", b"{}")
+    w(c / "shards/shard_00000.meta.npz", f"meta{g}".encode())
+    w(c / "games.jsonl", f'{{"g": {g}}}\n'); w(c / "stats.json", json.dumps({"rows": 1000 + g})); w(c / "starts.txt", "x")
+    r = rec(c, g, "collect")
+    (c / "manifest.json").write_text(json.dumps({"outputs": {"shards": {"path": r("shards"), "sha256": sha_tree(c / "shards")},
+                                                             "games": {"path": r("games.jsonl"), "sha256": sha_file(c / "games.jsonl")}},
+                                                 "git": {"sha": pin(g, "collect"), "dirty": False}}))
+    t = loop / f"gen_{g:04d}/train"
+    w(t / "model.pt", f"raw{g}".encode()); w(t / "presented.npz", f"pres{g}".encode()); w(t / "metrics.json", "{}")
+    w(t / "snapshots/step_125/model.pt", f"snap{g}".encode())
+    r = rec(t, g, "train")
+    out = {"model": {"path": r("model.pt"), "sha256": sha_file(t / "model.pt")},
+           "presented": {"path": r("presented.npz"), "sha256": sha_file(t / "presented.npz")},
+           "snapshot_125_model": {"path": r("snapshots/step_125/model.pt"), "sha256": sha_file(t / "snapshots/step_125/model.pt")}}
+    if g >= 17:
+        w(t / "model_avg.pt", f"avg{g}".encode())
+        out["model_avg"] = {"path": r("model_avg.pt"), "sha256": sha_file(t / "model_avg.pt")}
+    if g >= 68:
+        w(t / "weight_average_state.pt", f"ema{g}".encode())
+        out["weight_average_state"] = {"path": r("weight_average_state.pt"), "sha256": sha_file(t / "weight_average_state.pt")}
+    (t / "manifest.json").write_text(json.dumps({"outputs": out, "git": {"sha": pin(g, "train"), "dirty": False}}))
+w(loop / "probe.npz", b"probe")
+(loop / "run_config.json").write_text(json.dumps({"settings": {"sims": 100, "fast_sims": 16, "full_prob": 0.25, "collect_procs": 6, "concurrency": 128, "games": 3840},
+    "changes": [{"diff": {"snapshot_updates": {"was": None, "now": "125"}}},
+                {"diff": {"value_head_lr_mult": {"was": 1.0, "now": 0.25}, "w_wdl": {"was": 1.0, "now": 0.25}}},
+                {"diff": {"weight_average": {"was": "off", "now": "tail"}}},
+                {"diff": {"weight_average": {"was": "tail", "now": "ema"}, "weight_average_decay": {"was": 0.99, "now": 0.996}}}]
+    + {"VE": [{"diff": {"resign_threshold": {"was": None, "now": -0.9}}}],
+       "VH": [{"diff": {"lr": {"was": 0.001, "now": 0.0005}, "reapply_optimizer_hparams": {"was": False, "now": True},
+                        "resign_threshold": {"was": None, "now": -0.9}}}]}[line]}))
+om = []
+for g in range(0, lean_below):
+    d = loop / f"gen_{g:04d}"
+    for p in sorted(d.rglob("*")):
+        rr = str(p.relative_to(loop))
+        if p.is_file() and (rr.endswith(("/model.pt", "/model_avg.pt")) or "/snapshots/" in rr):
+            om.append({"output": rr, "sha256": "x"}); p.unlink()
+    z = d / "collect" / "shards" / "shard_00000.zarr"
+    if z.exists():
+        shutil.rmtree(z); om.append({"output": f"gen_{g:04d}/collect/shards (row stores; meta files copied)", "sha256": "x"})
+if om:
+    (root / "omitted_outputs.json").write_text(json.dumps(om))
+print(f"synthetic run_{line} built (0-115, lean below {lean_below})")

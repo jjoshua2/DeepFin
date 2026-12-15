@@ -1,6 +1,7 @@
 """Shared fixtures for the simple_rl tests: a tiny net and a quiet fake engine."""
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -105,3 +106,10 @@ def scripted_stockfish(_settings: Any) -> QuietStockfish:
             time.sleep(1.0)
 
     return _ScriptedStockfish(hook)
+
+
+def legacy_snapshot_record(snap: Path) -> None:
+    """Keep the old snapshot.json fields so semantic tests actually reach deserialization."""
+    path = snap / "snapshot.json"
+    record = json.loads(path.read_text())
+    path.write_text(json.dumps({k: record[k] for k in ("update", "resume_key", "files")}))

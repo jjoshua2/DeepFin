@@ -543,3 +543,93 @@ def test_should_use_aot_forward_matches_process_batch_intent() -> None:
     # ON + capacity-guard unbucketed total -> eager fallback (never crash).
     assert should_use_aot_forward(models, 300) is False
     assert should_use_aot_forward(models, 1190) is False
+
+
+def test_broker_checks_compiled_shapes_before_binding_any_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine import inference as inf
+
+    package = MagicMock()
+    package.get_constant_fqns.return_value = ["weight"]
+    package.get_metadata.return_value = {"DEEPFIN_CONSTANT_SHAPES_V1": '{"weight": [2, 3]}'}
+    monkeypatch.setattr(inf, "load_aot_packages", lambda *args, **kwargs: {128: package})
+
+    class Net(torch.nn.Linear):
+        input_history_encoding = "lc0_root_legacy_meta"
+        input_extra_features = "v1"
+
+    monkeypatch.setattr(inf, "build_model", lambda _cfg: Net(2, 3, bias=False))
+    broker = _make_broker(tmp_path, aot_dir="fake", max_batch_per_slot=128)
+    try:
+        torch.save({"weight": torch.zeros(3, 2)}, broker.publish_dir / "latest_model.pt")
+        monkeypatch.setattr(broker, "_load_manifest_if_changed", lambda: {"model": {"sha256": "new"}})
+        with pytest.raises(ValueError, match=r"shape.*weight"):
+            broker._ensure_model()
+        package.load_constants.assert_not_called()
+        assert broker._model_sha is None
+    finally:
+        broker.shutdown()
+
+
+def test_legacy_evaluator_rejects_shape_drift_before_next_rebind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine import inference as inf
+
+    package = MagicMock()
+    package.get_constant_fqns.return_value = ["weight"]
+    package.get_metadata.return_value = {}
+    monkeypatch.setattr(inf, "load_aot_packages", lambda *args, **kwargs: {128: package})
+    evaluator = AOTEvaluator(tmp_path, device="cpu", max_batch=128)
+    evaluator.load_weights({"weight": torch.ones(2, 3)})
+    with pytest.raises(ValueError, match=r"shape.*weight"):
+        evaluator.load_weights({"weight": torch.ones(3, 2)})
+    package.load_constants.assert_called_once()
+    evaluator.load_weights({"weight": torch.zeros(2, 3)})
+    assert package.load_constants.call_count == 2
+
+
+@pytest.mark.parametrize("bad_shapes", ['{}', '{"weight": [-1]}', '{"weight": [2, 3]}'])
+def test_evaluator_rejects_inconsistent_bucket_shapes_before_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_shapes: str,
+) -> None:
+    from chess_anti_engine import inference as inf
+
+    first, second = MagicMock(), MagicMock()
+    for package in (first, second):
+        package.get_constant_fqns.return_value = ["weight"]
+    first.get_metadata.return_value = {inf.AOT_SHAPES_KEY: '{"weight": [3, 2]}'}
+    second.get_metadata.return_value = {inf.AOT_SHAPES_KEY: bad_shapes}
+    monkeypatch.setattr(inf, "load_aot_packages", lambda *args, **kwargs: {128: first, 256: second})
+    with pytest.raises(ValueError, match=r"bucket 256.*shape.*weight"):
+        AOTEvaluator(tmp_path, device="cpu", max_batch=256)
+    first.load_constants.assert_not_called()
+    second.load_constants.assert_not_called()
+
+
+def test_package_build_retains_nonpersistent_shapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine import inference as inf
+    from scripts.build_aot_packages import compile_bucket_package
+
+    model = torch.nn.Sequential(torch.nn.Linear(8, 4, bias=False))
+    model.register_buffer("lookup", torch.arange(4), persistent=False)
+    package = MagicMock()
+    package.get_constant_fqns.return_value = ["0.weight", "lookup"]
+
+    def compile_stub(_export: Any, *, package_path: str, inductor_configs: dict[str, Any]) -> None:
+        package.get_metadata.return_value = inductor_configs["aot_inductor.metadata"]
+        Path(package_path).touch()
+
+    monkeypatch.setattr(torch.export, "export", lambda *_args: model)
+    monkeypatch.setattr(torch._inductor, "aoti_compile_and_package", compile_stub)
+    monkeypatch.setattr(torch._inductor, "aoti_load_package", lambda _path: package)
+    compile_bucket_package(
+        model, bucket=1, input_planes=1, out_path=tmp_path / "chess_b1.pt2",
+        inductor_configs={}, state_dict=model.state_dict(),
+    )
+    assert inf.aot_constant_shapes({1: package}, package.get_constant_fqns()) == {
+        "0.weight": (4, 8), "lookup": (4,),
+    }

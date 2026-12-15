@@ -1,0 +1,8 @@
+#!/bin/bash
+# the gate-neutral check first, then a mutant pass on the FINAL rule (MUTANTS_ONLY from the environment: the targeted
+# pass before the push; empty: the one full pass after it). Output: $1
+cd /tmp
+bash <SCRATCH>/stubtools/gate_neutral_check.sh > <SCRATCH>/gate_neutral_check.out 2>&1 || { echo "GATE CHECK FAILED"; exit 1; }
+tail -1 <SCRATCH>/gate_neutral_check.out
+cp <SCRATCH>/final/va_vlr_rule.py <SCRATCH>/ref/va_vlr_rule.py
+CPU_PY=<CPU_PY> nice -n 19 taskset -c 30,31 <CPU_PY> -I <SCRATCH>/stubtools/mutants.py <SCRATCH>/final/va_vlr_rule.py <SCRATCH> > "$1" 2>&1; echo "mutants rc $?"

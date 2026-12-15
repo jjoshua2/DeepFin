@@ -35,6 +35,7 @@ import dataclasses
 import inspect
 import re
 import sys
+from pathlib import Path
 from typing import Any
 
 import chess
@@ -368,6 +369,24 @@ def test_the_shape_flag_has_no_default() -> None:
 
     assert p.parse_args([]).search_shape is None
     assert set(SEARCH_SHAPES) == {"play", "training"}
+
+
+@pytest.mark.parametrize(("field", "flag"), [
+    ("max_plies", "--max-plies"), ("max_concurrent_games", "--max-concurrent-games"),
+    ("sims_candidate", "--sims-candidate"), ("sims_reference", "--sims-reference"),
+    ("opening_plies", "--opening-plies"), ("seed", "--seed"),
+])
+def test_bad_arena_budget_fails_before_reading_the_book(field: str, flag: str) -> None:
+    settings: dict[str, Any] = {
+        "candidate": "c.pt", "reference": "r.pt", "games": 2, "openings_path": Path("missing.pgn"),
+        "opening_plies": 16, "mode": "matched_sims", "sims_candidate": 2, "sims_reference": 2,
+        "ms_per_move": 0, "max_plies": 2, "temperature": 0.0, "gumbel_add_noise": False,
+        "device": "cpu", "seed": 0, "out_path": None,
+        "search_candidate": resolve_search_shape("play"), "search_reference": resolve_search_shape("play"),
+    }
+    settings[field] = -1 if field == "seed" else 0
+    with pytest.raises(SystemExit, match=flag):
+        run_arena(**settings)
 
 
 def test_matched_sims_refuses_to_run_without_an_explicit_shape() -> None:

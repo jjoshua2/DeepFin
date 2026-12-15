@@ -8,6 +8,7 @@ import platform
 import subprocess
 import sys
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,28 @@ def _raise(exc: OSError) -> None:
     raise exc
 
 
+def _tree_files(root: Path, *, reject_dir_links: bool = False) -> Iterator[tuple[Path, str]]:
+    files = []
+    for directory, dirs, names in os.walk(root, onerror=_raise):
+        if reject_dir_links:
+            for name in dirs:
+                if (Path(directory) / name).is_symlink():
+                    raise ValueError(f"unhashed directory link in shards: {Path(directory) / name}")
+        files.extend(p for name in names if (p := Path(directory) / name).is_file())
+    for child in sorted(files):
+        yield child.relative_to(root), sha256_file(child)
+
+
+def _tree_digest(entries: Iterable[tuple[Path, str]]) -> str:
+    h = hashlib.sha256()
+    for relative, digest in entries:
+        h.update(str(relative).encode())
+        h.update(b"\0")
+        h.update(digest.encode())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
 def sha256_tree(path: Path) -> str:
     """Digest of every regular file under ``path`` (relative names + bytes). A directory that cannot be read
     raises (``os.walk`` with errors reported; ``Path.rglob`` silently skipped it, shortening the digest).
@@ -79,16 +102,41 @@ def sha256_tree(path: Path) -> str:
     root = Path(path)
     if root.is_file():
         return sha256_file(root)
-    h = hashlib.sha256()
-    if not root.exists():
-        return h.hexdigest()
-    files = [p for d, _, names in os.walk(root, onerror=_raise) for n in names if (p := Path(d) / n).is_file()]
-    for child in sorted(files):
-        h.update(str(child.relative_to(root)).encode())
-        h.update(b"\0")
-        h.update(sha256_file(child).encode())
-        h.update(b"\n")
-    return h.hexdigest()
+    return _tree_digest(_tree_files(root) if root.exists() else ())
+
+
+def verified_shard_refs(store: Path, manifest: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Derive the collect digest and per-shard reference hashes from the same bytes."""
+    root = store / "shards"
+    expected = manifest.get("outputs", {}).get("shards", {}).get("sha256")
+    if not expected or not root.is_dir():
+        raise ValueError(f"{store}: missing shards or sealed shards digest")
+    hashes: dict[Path, str] = {}
+
+    def entries() -> Iterator[tuple[Path, str]]:
+        # Sorted Path order groups all the files of each Zarr store
+        # together. Retain only one store's file digests at a time.
+        for path in sorted(root.iterdir()):
+            child = Path(path.name)
+            if path.is_file():
+                hashes[child] = sha256_file(path)
+                yield child, hashes[child]
+            elif path.is_symlink():
+                raise ValueError(f"unhashed directory link in shards: {path}")
+            elif path.is_dir():
+                files = list(_tree_files(path, reject_dir_links=True))
+                if not files:
+                    raise ValueError(f"empty shard directory: {path}")
+                hashes[child] = _tree_digest(files)
+                for relative, digest in files:
+                    yield child / relative, digest
+
+    if _tree_digest(entries()) != expected or not hashes:
+        raise ValueError(f"{root} no longer matches the sha256 its manifest sealed")
+    if {root / child for child in hashes} != set(root.iterdir()):
+        raise ValueError(f"{root}: missing or unrecorded shard entries")
+    return {f"source_shard_{child}": {"path": str(root / child), "sha256": digest}
+            for child, digest in hashes.items()}
 
 
 # Digests input_ref computed for regular files in this process, keyed by
@@ -179,6 +227,15 @@ def _json_default(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
     raise TypeError(f"not JSON serialisable: {type(value).__name__}")
+
+
+def read_source_manifest(store: Path) -> tuple[dict[str, Any], str]:
+    """Parse and fingerprint exactly the same source manifest bytes."""
+    path = store / MANIFEST
+    if not path.is_file():
+        raise ValueError(f"{store} is not sealed (no manifest.json)")
+    data = path.read_bytes()
+    return json.loads(data), hashlib.sha256(data).hexdigest()
 
 
 def read_manifest(stage_dir: Path) -> dict[str, Any] | None:

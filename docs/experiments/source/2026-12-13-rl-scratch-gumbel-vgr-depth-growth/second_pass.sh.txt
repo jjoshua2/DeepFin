@@ -1,0 +1,25 @@
+#!/bin/bash
+# VGR's second pass before install (#1967 review MINOR-5), for the coordinator: run it once VL2 has finished and VFE2
+# has sealed its first generations of BOTH lines, BEFORE installing VGR's apparatus. Exit 0 = every check PROVEN.
+#   second_pass.sh SCRATCH   (SCRATCH: an empty directory OUTSIDE the bank; this script and its .txt files are run from
+#                             this PR's source directory or a copy of it, never from the bank)
+# It copies VGR's registered rule (va_vgr_rule.py.txt) and models/s256x12.json out of this directory, and the seven bank
+# rule files the rule imports out of the bank, each checked against the sha256 check_VGR_ready.sh pins; then runs
+# second_pass_check.py under the production interpreter (-I, stdlib only: no torch, no GPU). The bank is only read.
+set -u -o pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+PY=$HOME/projects/chess/.venv/bin/python
+X=${1:?usage: second_pass.sh SCRATCH (an empty directory outside the bank)}
+[ -e "$X" ] && [ -n "$(ls -A "$X" 2>/dev/null)" ] && { echo "REFUSED: $X is not empty"; exit 2; }
+case "$(readlink -f "$X")/" in "$(readlink -f "$BANK")"/*) echo "REFUSED: $X is inside the bank"; exit 2;; esac
+mkdir -p "$X/rule/models" "$X/view"
+cp "$HERE/va_vgr_rule.py.txt" "$X/rule/va_vgr_rule.py"; cp "$HERE/s256x12.json.txt" "$X/rule/models/s256x12.json"
+pin() { grep -F "# $1 (" "$HERE/check_VGR_ready.sh.txt" | grep -oE '[0-9a-f]{64}' | head -1; }
+for f in va_vfe2_rule.py va_vl2_rule.py va_vi_rule.py va_next_rule.py deq_rule.py ladder2_rule.py anchor_rule.py; do
+  cp "$BANK/$f" "$X/rule/$f" || { echo "FAILED: cannot copy $f out of the bank"; exit 1; }
+  want=$(pin "$f"); got=$(sha256sum < "$X/rule/$f" | cut -d' ' -f1)
+  [ -n "$want" ] && [ "$got" = "$want" ] || { echo "FAILED: the bank's $f ($got) is not the file check_VGR_ready.sh pins ($want)"; exit 1; }
+done
+echo "rule files: VGR's from this PR, the bank's seven at their pinned sha256"
+cd "$X" && "$PY" -I "$HERE/second_pass_check.py.txt" "$BANK" "$X/rule" "$X/view"

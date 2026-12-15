@@ -1,0 +1,374 @@
+"""Offline single-block width experiment. Requires a fresh validated restoration of the earlier archive."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import resource
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+for key in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+):
+    os.environ[key] = "1"
+sys.path.insert(0, str(HERE))
+
+
+def verify_archive(source):
+    shared = ("checks", "custody", "exits", "records", "replay", "statistics_cpu", "study")
+    lines = "".join(
+        f"{hashlib.sha256((source / f'{name}.py').read_bytes()).hexdigest()}  {name}.py.txt\n" for name in shared
+    )
+    if (
+        hashlib.sha256(lines.encode()).hexdigest()
+        != "c32df36c1951ce70826ad8bc4d6a77901afdd2233f8f029795ec6c2d31f340c2"
+    ):
+        raise ValueError("wrong shared modules")
+
+
+verify_archive(HERE)
+import numpy as np  # noqa: E402
+import custody as c  # noqa: E402
+import records as r  # noqa: E402
+import statistics_cpu as stats  # noqa: E402
+import replay  # noqa: E402
+import study  # noqa: E402
+
+ACTOR = "c5530714b048f8f1b50e63010ccc8182c08cb49659a09c9eb12ca2ea89ca1197"
+HISTORY = "6c290d6bfde5593766ae76bcada39bcf431750264272ca70b0a94b2b10f8f38a"
+OLD_SEAL = "232f018921f2dcfeebeb14de81e8381e70397d0f333ac5fad4509233f00e854d"
+OLD_IDS = "ab213531158d387b59670724d1ef9d53ed22c68bf51e13249e938a10dd2859a6"
+ADAPT = (198, 199, 200)
+FIT = (201, 202)
+CAL = 203
+TEST = tuple(range(204, 210))
+GROUPS = (*ADAPT, *FIT, CAL, *TEST)
+LOCKS = {
+    "inputs": [
+        "actor.pt",
+        "sources.json",
+        "provenance.json",
+        "history.json",
+        "exclude.json",
+        *(name for g in GROUPS for name in (f"selection{g}.json", f"panel{g}.npz")),
+    ],
+    "weights": ["branch.pt", "steps.json", "order.npy"],
+    "fit": ["fit.json", *(f"pred{g}.npz" for g in FIT)],
+    "cut": ["cut.json", f"pred{CAL}.npz"],
+    "test": ["audit.json", *(f"pred{g}.npz" for g in TEST)],
+}
+# Configure the original pure functions in this isolated interpreter. Keep hash domains and numerical rules unchanged.
+r.BASE, r.META = 197, HISTORY
+r.PINS.update(
+    {
+        (197, "train"): "843ec9de84c6087d9787313ad9c201e135d094a6c795b547b4ab8a9c58e02c88",
+        (198, "train"): "d214d8aa97955c59c6265a39a981795422a503c7496cc757bc34e19e8e8c3b7d",
+        (198, "collect"): "8bbdd9c865a67a8f0eb9235ddad13fe03a88c6d81a95fa187ee94ca80f45d35a",
+        (197, "collect"): "1cebd92da290efbcc983faa3f57fc18e03ca8252d7114cd38dad78eedd887675",
+    }
+)
+r.QUOTA = dict.fromkeys(GROUPS, 3072)
+r.TEST = stats.TEST = TEST
+
+
+def exclusions(old):
+    # The only fields consumed from prior panels are opening IDs.
+    path = old / c.SEAL
+    r.require(r.file_sha(path) == OLD_SEAL, "old seal")
+    book = {name: digest for digest, name in (line.split() for line in path.read_text().splitlines())}
+    ids = []
+    for g in range(188, 197):
+        path = old / f"selection{g}.json"
+        data = path.read_bytes()
+        r.require(r.sha(data) == book[path.name], "old selection")
+        ids.extend(row["opening"] for row in json.loads(data)["records"])
+    r.require(len(set(ids)) == len(ids) == 26112 and r.fingerprint(sorted(ids)) == OLD_IDS, "old openings")
+    return sorted(ids)
+
+
+def rows(out, g):
+    return r.read(out / f"selection{g}.json")["records"]
+
+
+def partitions(out):
+    stats.verify_partitions(out)
+    seen = set(r.read(out / "exclude.json"))
+    r.require(r.fingerprint(sorted(seen)) == OLD_IDS, "opening inventory")
+    for g in GROUPS:
+        ops = {x["opening"] for x in rows(out, g)}
+        r.require(not ops & seen, "opening reuse")
+        seen.update(ops)
+
+
+def freeze(out, key):
+    record = out / f"lock-{key}.json"
+    r.save(record, {f: r.file_sha(out / f) for f in LOCKS[key]})
+    print(key, r.file_sha(record), flush=True)
+
+
+def check_inventory(out, seal=None):
+    names = {
+        "report.json",
+        "cost.json",
+        *(name for section in LOCKS.values() for name in section),
+        *(f"lock-{key}.json" for key in LOCKS),
+    }
+    if seal is None:
+        files = c.inventory(out)
+        r.require(set(files) == names, "incomplete run")
+    else:
+        r.require(r.file_sha(out / c.SEAL) == seal, "wrong result seal")
+        files = c.check_seal(out, names)
+    for k, group in LOCKS.items():
+        r.require(r.read(out / f"lock-{k}.json") == {f: files[f] for f in group}, "stage drift")
+    r.require(r.read(out / "provenance.json")["study"] == c.study_sources(), "code drift")
+    r.require(files["actor.pt"] == ACTOR, "actor digest")
+    return files
+
+
+def paired(out, g):
+    targets = stats.targets(out, g)
+    with np.load(out / f"pred{g}.npz", allow_pickle=False) as z:
+        a, b = stats.metrics(targets, z["p"], z["w"]), stats.metrics(targets, z["lp"], z["lw"])
+        return a, b, z["features"]
+
+
+def fit(out):
+    pairs = [paired(out, g) for g in FIT]
+    return stats.fit(
+        np.concatenate([x for a, b, x in pairs]), np.concatenate([a["loss"] - b["loss"] for a, b, x in pairs])
+    )
+
+
+def calibration(out, fitted):
+    with np.load(out / f"pred{CAL}.npz", allow_pickle=False) as z:
+        v = stats.score(z["features"], fitted)
+    records = rows(out, CAL)
+    cut = stats.cutoff(v, records)
+    r.require(stats.route(v, records, cut).sum() == len(records) // 4, "cut ties")
+    return cut
+
+
+def summary(out):
+    partitions(out)
+    fitted = fit(out)
+    cut = calibration(out, fitted)
+    r.require(fitted == r.read(out / "fit.json") and cut == r.read(out / "cut.json"), "frozen rule drift")
+    n = sum(r.QUOTA[g] for g in ADAPT)
+    order = np.load(out / "order.npy", allow_pickle=False)
+    r.require(np.array_equal(order, np.random.default_rng(r.SEED).permutation(n)), "adaptation order")
+    steps = r.read(out / "steps.json")
+    r.require(len(steps) == n // 32 and steps[0]["hidden_step"] == 0, "update count or initialization")
+    effective = sum(s["hidden_step"] > 0 and s["out_step"] > 0 for s in steps)
+    entries, generation, parts, opens = [], [], [], []
+    for g in TEST:
+        a, b, x = paired(out, g)
+        data = rows(out, g)
+        score = stats.score(x, fitted)
+        selected = stats.route(score, data, cut)
+        with np.load(out / f"pred{g}.npz", allow_pickle=False) as z:
+            r.require(z["routed"].dtype == bool and np.array_equal(selected, z["routed"]), "router drift")
+        generation.extend([g] * len(data))
+        entries.extend(data)
+        opens.append([row["opening"] for row in data])
+        parts.append((a, b, score, selected))
+
+    def merged(i):
+        return {k: np.concatenate([v[i][k] for v in parts]) for k in parts[0][i]}
+
+    a = merged(0)
+    # Both short comparators in the previous rule coincide exactly with the original actor here.
+    result = stats.summarize(
+        np.array(generation),
+        entries,
+        a,
+        merged(1),
+        np.concatenate([p[2] for p in parts]),
+        np.concatenate([p[3] for p in parts]),
+        a["loss"],
+        a["loss"],
+        effective,
+    )
+    for label in ("original", "plain"):
+        del result["losses"][label]
+    result["optional_macs_per_input"] = float(result["coverage"] * 12582912)
+    result["optional_boards"] = int(sum(p[3].sum() for p in parts))
+    if effective < 192:
+        result["status"] = "WEAK_INTERVENTION"
+    deltas, choices, effects = [], [], []
+    for g, item in zip(TEST, result["per_generation"], strict=True):
+        with (
+            np.load(out / f"panel{g}.npz", allow_pickle=False) as t,
+            np.load(out / f"pred{g}.npz", allow_pickle=False) as z,
+        ):
+            left, right = replay.raw_loss(t, z["p"], z["w"]), replay.raw_loss(t, z["lp"], z["lw"])
+            take = z["routed"]
+        gain = (1 - take.mean()) * left.mean() + take.mean() * right.mean() - np.where(take, right, left).mean()
+        r.require(item["generation"] == g and abs(gain - item["gain"]) < 1e-10, "independent matched gain")
+        effects.append(gain)
+        deltas.append(left - right)
+        choices.append(take)
+    r.require(
+        abs(result["gain"] - np.mean(effects)) < 1e-10
+        and np.all(np.abs(replay.check_bootstrap(np.asarray(opens), choices, deltas) - result["ci95"]) < 1e-10),
+        "independent interval",
+    )
+    audit = r.read(out / "audit.json")
+    for g, mask in zip(TEST, choices, strict=True):
+        for i, (sub, actual) in enumerate(zip(mask.reshape(-1, 32), audit[str(g)], strict=True)):
+
+            def valid(a, k):
+                r.require(
+                    a["n"] == 32 and a["k"] == k and 0 <= a["logits"] <= 1e-4 and 0 <= a["tokens"] <= 1e-4,
+                    "audit discrepancy",
+                )
+
+            valid(actual, sub.sum())
+            if i == 0:
+                ctrl = actual["controls"]
+                r.require(0 <= ctrl["concat"] <= 1e-4 and 0 <= ctrl["concat_tokens"] <= 1e-4, "concat discrepancy")
+                for tag, k in (("empty", 0), ("full", 32), ("single", 1), ("mixed", 16)):
+                    valid(ctrl[tag], k)
+    return result
+
+
+def replay_result(out, seal):
+    check_inventory(out, seal)
+    sources = r.read(out / "sources.json")
+    r.require(set(sources) == {str(g) for g in (197, *GROUPS)}, "source roles")
+    r.require(
+        r.fingerprint(r.read(out / "history.json")) == HISTORY and sources["197"]["files"]["model_avg"] == ACTOR,
+        "history or actor",
+    )
+    for g in (197, 198):
+        for kind in ("train", "collect"):
+            r.require(sources[str(g)][kind] == r.PINS[g, kind], "stage pin")
+    for g in GROUPS:
+        replay.check_arrays(out, g)
+        r.require(sources[str(g)]["actor"] == sources[str(g - 1)]["files"]["model_avg"], "source chain")
+    result = summary(out)
+    r.require(r.fingerprint(result) == r.fingerprint(r.read(out / "report.json")), "result drift")
+    return result
+
+
+def run(root, old, out, info, start):
+    from branch import execute
+
+    def budget():
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+        size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
+        sec = time.monotonic() - start
+        r.require(sec <= 14400 and max(size, rss) < 6 * (1 << 30), "budget exceeded")
+        return {"elapsed_seconds": sec, "peak_rss": rss, "output_bytes": size}
+
+    r.manifest(root, TEST[-1], "train")
+    out.mkdir(mode=0o700)
+    refs = r.lineage(root, TEST[-1])
+    actor = out / "actor.pt"
+    payload = (r.stage(root, 197, "train") / "model_avg.pt").read_bytes()
+    r.require(r.sha(payload) == ACTOR, "actor pin")
+    with actor.open("xb") as f:
+        f.write(payload)
+    del payload
+    prior, history = r.history(root)
+    ids = exclusions(old)
+    for name, value in (("provenance", info), ("history", history), ("sources", refs), ("exclude", ids)):
+        r.save(out / f"{name}.json", value)
+    used, seen = set(), set(ids)
+    for g in GROUPS:
+        budget()
+        seen.update(r.panel(root, g, prior, used, seen, out))
+    del prior
+    partitions(out)
+    r.require(
+        r.lineage(root, TEST[-1]) == refs and r.history(root)[1] == history and r.file_sha(actor) == ACTOR,
+        "source drift",
+    )
+    freeze(out, "inputs")
+    costs = {"before_model": budget()}
+    execute(actor, out, budget, costs)
+    costs["before_analysis"] = budget()
+    result = summary(out)
+    r.save(out / "report.json", result)
+    r.save(out / "cost.json", {**costs, "before_seal": budget()})
+    seal_output(out, budget, result)
+
+
+def seal_output(out, budget, result):
+    files = check_inventory(out)
+    tmp = out / ".pending"
+    with tmp.open("x") as f:
+        f.writelines(f"{digest}  {name}\n" for name, digest in files.items())
+    budget()
+    (out / c.SEAL).hardlink_to(tmp)
+    tmp.unlink()
+    print("Width seal", r.file_sha(out / c.SEAL), result["status"])
+
+
+def main():
+    start = time.monotonic()
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    for mode, flags in {
+        "check": ("archive",),
+        "metadata": ("archive", "loop", "old"),
+        "run": ("archive", "loop", "old", "out"),
+        "verify": ("out", "seal"),
+    }.items():
+        arg = modes.add_parser(mode)
+        for flag in flags:
+            arg.add_argument("--" + flag, required=True, type=str if flag == "seal" else Path)
+    args = parser.parse_args()
+    if args.mode == "verify":
+        result = replay_result(args.out, args.seal)
+        print(result["status"], result["gain"], result["ci95"])
+        return
+    archive = args.archive.resolve(strict=True)
+    info = study.runtime(archive)
+    if args.mode == "check":
+        from fixtures import check
+
+        check()
+        print("Synthetic width checks passed")
+        return
+    root = args.loop.resolve(strict=True)
+    old = args.old.resolve(strict=True)
+    if args.mode == "metadata":
+        refs = r.lineage(root, 198)
+        hist, files = r.history(root)
+        r.require(refs["197"]["files"]["model_avg"] == ACTOR, "actor")
+        excluded = set(exclusions(old))
+        ids = set()
+        for path in (r.stage(root, 198, "collect") / "shards").glob("*.meta.npz"):
+            with np.load(path, allow_pickle=False) as z:
+                ids.update(z["opening_id"].tolist())
+        r.require(len(ids - excluded) >= r.QUOTA[198], "insufficient distinct openings")
+        print(
+            "Actor, historical shards, rows, excluded openings, available VH198",
+            ACTOR,
+            len(files),
+            len(hist),
+            len(excluded),
+            len(ids - excluded),
+        )
+        return
+    out = args.out.resolve()
+    r.require(
+        len(root.parents) >= 2
+        and not args.out.is_symlink()
+        and not any(out.is_relative_to(p) for p in (archive, root.parent.parent, HERE, old)),
+        "use a fresh, independent output",
+    )
+    run(root, old, out, info, start)
+
+
+if __name__ == "__main__":
+    sys.modules["width"] = sys.modules[__name__]
+    main()

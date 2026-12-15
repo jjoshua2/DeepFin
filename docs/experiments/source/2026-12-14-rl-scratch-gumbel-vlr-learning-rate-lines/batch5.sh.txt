@@ -1,0 +1,9 @@
+#!/bin/bash
+# the decision change (2026-12-14): gate-neutral check first; the new rule on every finished bank; the words group
+# (the decision scenarios, with three new ones in VI's ADOPT region)
+cd /tmp
+bash <SCRATCH>/stubtools/gate_neutral_check.sh > <SCRATCH>/gate_neutral_check.out 2>&1 || { echo "GATE CHECK FAILED"; exit 1; }
+tail -1 <SCRATCH>/gate_neutral_check.out
+cp <SCRATCH>/app/va_vlr_rule.py <SCRATCH>/ref/va_vlr_rule.py
+nice -n 19 taskset -c 30,31 bash <SCRATCH>/stubtools/rule_recheck.sh > <SCRATCH>/rule_recheck.out 2>&1; echo "rule_recheck rc $?"
+SCEN='words' nice -n 19 taskset -c 30,31 bash <SCRATCH>/stubtools/scenarios.sh > <SCRATCH>/scenarios_part4.out 2>&1; echo "scenarios rc $?"

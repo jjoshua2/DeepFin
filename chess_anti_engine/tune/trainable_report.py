@@ -19,6 +19,7 @@ from typing import Any
 
 from chess_anti_engine.eval.era_probe import probe_metric_defaults
 from chess_anti_engine.tune._utils import (
+    SIDECAR_HOLDOUT_ROWS,
     SIDECAR_PID_STATE,
     SIDECAR_RNG_STATE,
     SIDECAR_TRIAL_META,
@@ -35,6 +36,7 @@ from chess_anti_engine.tune.trial_config import (
     TrainingResult,
     TrialConfig,
 )
+from chess_anti_engine.utils import sha256_file
 from chess_anti_engine.utils.atomic import atomic_write_text
 import contextlib
 
@@ -304,6 +306,13 @@ def _save_trial_checkpoint(
     trainer.save(ckpt_dir / "trainer.pt")
     _write_rng_state_sidecar(ckpt_dir=ckpt_dir, rng=rng)
     holdout_rows_saved = save_holdout_rows(ckpt_dir=ckpt_dir, holdout_buf=holdout_buf)
+    holdout_digest = None
+    if holdout_rows_saved:
+        try:
+            holdout_digest = sha256_file(ckpt_dir / SIDECAR_HOLDOUT_ROWS)
+        except OSError as exc:
+            log.warning("[trial] cannot fingerprint holdout.npz, recording zero rows: %s", exc)
+            holdout_rows_saved = 0
     # The replay window's identity (after the flush above, so every row the
     # buffer holds is in a shard); checked by a strict resume (#1627).
     replay_record = replay_identity(buf)
@@ -326,6 +335,7 @@ def _save_trial_checkpoint(
             "current_window": int(current_window),
             "holdout_frozen": bool(holdout_frozen),
             "holdout_rows_saved": int(holdout_rows_saved),
+            **({"holdout_sha256": holdout_digest} if holdout_digest else {}),
             "holdout_generation": int(holdout_generation),
             "holdout_ruler": str(holdout_ruler),
             "opp_strength_ema": float(opp_strength_ema),
@@ -782,7 +792,7 @@ def _pid_step_diag_dict(prefix: str, diag: Any | None) -> dict:
         f"{prefix}_crash_ease_applied": (1 if bool(getattr(diag, "crash_ease_applied", False)) else 0),
     }
     # Always emit predicted_value/fit_slope so active-step rows share a stable
-    # schema; NaN marks the steps where no fit ran (airbag/degenerate). The
+    # schema. NaN marks steps without a fit, including fixed airbag steps. The
     # TensorBoard scalars stay guarded against None separately, since NaN
     # pollutes those plots.
     predicted_value = getattr(diag, "predicted_value", None)

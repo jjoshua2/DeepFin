@@ -1,0 +1,156 @@
+== VL2's outcomes, end to end (VL2's own driver made each base bank)
+   base ve115: VL2 says VE115 (VL BRING-UP SHORT, VH NOT RESOLVED)
+   base vh115: VL2 says VH115 (VL BRING-UP SHORT, VH HELPS)
+   base vl: VL2 says VL12 (VL HELPS, VH ADOPT)
+happy_ve                       want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F ADOPT; main line CONTINUED IMPROVEMENT; next main-line net F142
+   happy_ve: M VE | K 27 | F ADOPT | main CONTINUED IMPROVEMENT | next F142
+happy_vh                       want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F HARM; main line CONTINUED IMPROVEMENT; next main-line net VH151
+   happy_vh: M VH | K 27 | F HARM | main CONTINUED IMPROVEMENT | next VH151
+vl_adopted                     want 9   got 9   PASS | FE2: REFUSED: VL2 has no usable sealed decision: VL2's main_line_next is VL12: this run continues an s256x8 line (VE115 or VH115) only; the coordinator decides (not retryable: the coordinator decides)
+== the equal-cost schedule (every phase start re-checked against the costs it printed; ties M, F)
+   happy_ve: 63 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, F's walk decides)
+   happy_ve: F's K = 27 (last F generation 142; F's K re-derived 27 (target 240.5 min) vs sealed 27: agrees
+   happy_vh: 63 phase starts, 0 not the least-cost choice (printed to 0.001 min; after M's 36th, F's walk decides)
+   happy_vh: F's K = 27 (last F generation 142; F's K re-derived 27 (target 240.5 min) vs sealed 27: agrees
+   first phase (both lines at 0.000 min: the tie goes to M): VFE2: M to generation 116: start
+   walk probes: [0,9] [9] 20 -> TRAIN (want TRAIN); [0,9,18] [9,9] 20 -> K 2 (want K 2); [0,9,18,27] [9,9,9] 20 -> K 2 (want K 2); [0,10,20] [10,10] 15 -> K 1 (want K 1, tie to the earlier); [0] [] 5 -> TRAIN (want TRAIN)
+== F UNREAD (K < 4: F's generations cost about 12x)
+f_unread                       want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F UNREAD; main line CONTINUED IMPROVEMENT; next main-line net VE151
+   f_unread: M VE | K 3 | F UNREAD | main CONTINUED IMPROVEMENT | next VE151
+== a line out of band (F about +600 over M: F scores above 0.75 at the chosen rung -> F UNREAD)
+band                           want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F UNREAD; main line UNREAD; next main-line net VE151
+   band: M VE | K 27 | F UNREAD | main UNREAD | next VE151; F 0.861 over 1600 pairs, M 0.178 over 1600 pairs -> UNREAD F 0.943 over 1600 pairs, M 0.339 over 1600 pairs -> UNREAD 
+== F's false-resign stop (F STOPPED; M continues)
+f_falsestop                    want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F STOPPED (false resign); main line CONTINUED IMPROVEMENT; next main-line net VE151
+   f_falsestop: M VE | K None | F STOPPED (false resign) | main CONTINUED IMPROVEMENT | next VE151; F generations 7 (incl. the copied 112-115)
+== VL2 has no usable decision (exit 9 each)
+vl2_unfinished                 want 9   got 9   PASS | FE2: REFUSED: VL2 has no usable sealed decision: VL2 has not finished (no 'VL2: finished:' line in arms.log) (not retryable: the coordinator decides)
+vl2_stopped                    want 9   got 9   PASS | FE2: REFUSED: VL2 has no usable sealed decision: VL2 has not finished (no 'VL2: finished:' line in arms.log) (not retryable: the coordinator decides)
+vl2_norule                     want 9   got 9   PASS | FE2: REFUSED: VL2 has no usable sealed decision: VL2's run_VL2next/rule.json or start.json is missing or unreadable ([Errno 2] No such file or directory: '<SCRATCH>/dry/vl2_norule/run_VL2
+vl2_edited                     want 9   got 9   PASS | FE2: REFUSED: VL2 has no usable sealed decision: VL2's main_line_next 'VH115' does not follow from its words (VL2's consequence gives VE115) (not retryable: the coordinator decides)
+vl2_words                      want 9   got 9   PASS | FE2: REFUSED: VL2 has no usable sealed decision: VL2's rule.json differs from its re-derivation from VL2's sealed cells and generations (not retryable: the coordinator decides)
+vl2_cell                       want 9   got 9   PASS | FE2: REFUSED: VL2 has no usable sealed decision: VL2's rule.json differs from its re-derivation from VL2's sealed cells and generations (not retryable: the coordinator decides)
+vl2_gen                        want 9   got 9   PASS | FE2: REFUSED: VL2 has no usable sealed decision: VL2's rule cannot be re-derived from its sealed cells and generations (the rule refuses: a line it reads is not valid through its last sealed generation: VE100: INVALID: realised param-group lr [0.001, 0.001] and value-head 
+   (vl2_gen: a VL2 generation edited after VL2's rule: VL2's own rule refuses to re-derive -> not valid through its last sealed generation)
+== first-start refusals (exit 9)
+m_beyond                       want 9   got 9   PASS | FE2: REFUSED: run_VE already holds ['gen_0116'] (this run trains the main line from VE115; the coordinator decides) (not retryable: the coordinator decides)
+f_exists                       want 9   got 9   PASS | FE2: REFUSED: run_VFE2 exists before this run's first start (the coordinator decides) (not retryable: the coordinator decides)
+disk_start                     want 9   got 9   PASS | FE2: REFUSED: 40 GiB free on the bank's filesystem, the rest of the run needs about 56.9 GiB (coordinator decides)
+   disk_start: the rest of the run needs about 56.9 GiB
+== validity faults (each -> 13, naming the line, generation and check)
+v_M_116_noresign               want 13  got 13  PASS | FE2: STOPPED: line M generation 116 INVALID (a generation did not collect / train / average / sample the registered thing): VE116: INVALID: collect settings: every resign key at its registered value; train settings identical to VE115's; collect settings differ from VE115's
+      INVALID: collect settings: every resign key at its registered value
+v_M_116_pin                    want 13  got 13  PASS | FE2: STOPPED: line M generation 116 INVALID (a generation did not collect / train / average / sample the registered thing): VE116: INVALID: train and collect at the loop pin 4acb64300, clean (updates 258, window [115, 116] rows 131869, value-head ratio 0.25000000012, lr [0
+      INVALID: train and collect at the loop pin 4acb64300, clean (updates 258, window [115, 116] rows 131869, value-head ratio 0.25000000012, lr [0.001, 0.
+v_M_117_rawinit                want 13  got 13  PASS | FE2: STOPPED: line M generation 117 INVALID (a generation did not collect / train / average / sample the registered thing): VE117: INVALID: train restored generation g-1's RAW model.pt (updates 260, window [116, 117] rows 132878, value-head ratio 0.25000000012, lr [0.001, 
+      INVALID: train restored generation g-1's RAW model.pt (updates 260, window [116, 117] rows 132878, value-head ratio 0.25000000012, lr [0.001, 0.001], 
+v_M_117_playraw                want 13  got 13  PASS | FE2: STOPPED: line M generation 117 INVALID (a generation did not collect / train / average / sample the registered thing): VE117: INVALID: collect played generation g-1's PLAYING weights (its average) (updates 260, window [116, 117] rows 132878, value-head ratio 0.2500000
+      INVALID: collect played generation g-1's PLAYING weights (its average) (updates 260, window [116, 117] rows 132878, value-head ratio 0.25000000012, lr
+v_M_118_settingsleak           want 13  got 13  PASS | FE2: STOPPED: line M generation 118 INVALID (a generation did not collect / train / average / sample the registered thing): VE118: INVALID: train settings identical to VE115's; collect settings differ from VE115's in nothing only; resign registered, Stockfish off, all pres
+      INVALID: train settings identical to VE115's
+v_M_118_collectleak            want 13  got 13  PASS | FE2: STOPPED: line M generation 118 INVALID (a generation did not collect / train / average / sample the registered thing): VE118: INVALID: train settings identical to VE115's; collect settings differ from VE115's in nothing only; resign registered, Stockfish off, all pres
+      INVALID: train settings identical to VE115's
+v_M_119_runconfig              want 13  got 13  PASS | FE2: STOPPED: line M generation 119 INVALID (a generation did not collect / train / average / sample the registered thing): VE116: INVALID: run_config.json changes: VL2's for run_VE (none added) (updates 258, window [115, 116] rows 131869, value-head ratio 0.25000000012, l
+      INVALID: run_config.json changes: VL2's for run_VE (none added) (updates 262, window [118, 119] rows 133796, value-head ratio 0.25000000012, lr [0.001
+v_M_119_games                  want 13  got 13  PASS | FE2: STOPPED: line M generation 119 INVALID (a generation did not collect / train / average / sample the registered thing): VE119: INVALID: the collect played 3840 games (stats.json games); realised full-ply share rows / (games x mean plies after book) in [0.235, 0.265] (u
+      INVALID: the collect played 3840 games (stats.json games)
+v_M_120_fullprob               want 13  got 13  PASS | FE2: STOPPED: line M generation 120 INVALID (a generation did not collect / train / average / sample the registered thing): VE120: INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_value_rows off; SearchConfig simulations 1
+      INVALID: collect settings sims 100, fast_sims 16, full_prob 0.25, collect_procs 6, games 3840, fast_value_rows off
+v_M_120_window                 want 13  got 13  PASS | FE2: STOPPED: line M generation 120 INVALID (a generation did not collect / train / average / sample the registered thing): VE120: INVALID: the phase read generations [119, 120] (window_generations, and each as a sealed collect input); window_rows == sum over the window of
+      INVALID: the phase read generations [119, 120] (window_generations, and each as a sealed collect input)
+v_M_121_rows                   want 13  got 13  PASS | FE2: STOPPED: line M generation 121 INVALID (a generation did not collect / train / average / sample the registered thing): VE121: INVALID: window_rows == sum over the window of (stored rows - held-out rows) (updates 263, window [120, 121] rows 134536, value-head ratio 0.2
+      INVALID: window_rows == sum over the window of (stored rows - held-out rows) (updates 263, window [120, 121] rows 134536, value-head ratio 0.250000000
+v_M_121_lr                     want 13  got 13  PASS | FE2: STOPPED: line M generation 121 INVALID (a generation did not collect / train / average / sample the registered thing): VE121: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [120, 121] rows 133536, value-head r
+      INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [120, 121] rows 133536, value-head ratio 0.2
+v_M_122_warmup                 want 13  got 13  PASS | FE2: STOPPED: line M generation 122 INVALID (a generation did not collect / train / average / sample the registered thing): VE122: INVALID: no warmup ramp inside the phase (start step >= warmup steps); train settings identical to VE115's; collect settings differ from VE115
+      INVALID: no warmup ramp inside the phase (start step >= warmup steps)
+v_M_122_nocarry                want 13  got 13  PASS | FE2: STOPPED: line M generation 122 INVALID (a generation did not collect / train / average / sample the registered thing): VE122: INVALID: carried from generation 121's sealed state (input and record sha), total_updates == its + updates (updates 261, window [121, 122] row
+      INVALID: carried from generation 121's sealed state (input and record sha), total_updates == its + updates (updates 261, window [121, 122] rows 133243
+v_M_123_resignwrongcount       want 13  got 13  PASS | FE2: STOPPED: line M generation 123 INVALID (a generation did not collect / train / average / sample the registered thing): VE123: INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 261, window [122, 123] rows 133511, value-hea
+      INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 261, window [122, 123] rows 133511, value-head ratio 
+v_M_123_arch                   want 13  got 13  PASS | FE2: STOPPED: line M generation 123 INVALID (a generation did not collect / train / average / sample the registered thing): VE123: INVALID: architecture = models/s256x8.json (updates 261, window [122, 123] rows 133511, value-head ratio 0.25000000012, lr [0.001, 0.001], ave
+      INVALID: architecture = models/s256x8.json (updates 261, window [122, 123] rows 133511, value-head ratio 0.25000000012, lr [0.001, 0.001], average ema
+v_M_117_falseresign            want 13  got 13  PASS | FE2: STOPPED: the main line's false-resign stop fired at generation 117; not retryable
+      STOPPED: the main line's false-resign stop fired at generation 117
+v_F_116_nochange               want 13  got 13  PASS | FE2: STOPPED: line F generation 116 INVALID (a generation did not collect / train / average / sample the registered thing): F116: INVALID: run_config.json changes: VL2's for run_VE + F's one (full_prob 0.25 -> 0.125, games 3840 -> 7680) (updates 257, window [115, 116] rows
+      INVALID: run_config.json changes: VL2's for run_VE + F's one (full_prob 0.25 -> 0.125, games 3840 -> 7680) (updates 257, window [115, 116] rows 131495
+v_F_116_pin                    want 13  got 13  PASS | FE2: STOPPED: line F generation 116 INVALID (a generation did not collect / train / average / sample the registered thing): F116: INVALID: train and collect at the loop pin 4acb64300, clean (updates 257, window [115, 116] rows 131495, value-head ratio 0.25000000012, lr [0.
+      INVALID: train and collect at the loop pin 4acb64300, clean (updates 257, window [115, 116] rows 131495, value-head ratio 0.25000000012, lr [0.001, 0.
+v_F_117_games                  want 13  got 13  PASS | FE2: STOPPED: line F generation 117 INVALID (a generation did not collect / train / average / sample the registered thing): F117: INVALID: the collect played 7680 games (stats.json games); realised full-ply share rows / (games x mean plies after book) in [0.11, 0.135] (upd
+      INVALID: the collect played 7680 games (stats.json games)
+v_F_117_fullprob               want 13  got 13  PASS | FE2: STOPPED: line F generation 117 INVALID (a generation did not collect / train / average / sample the registered thing): F117: INVALID: collect settings sims 100, fast_sims 16, full_prob 0.125, collect_procs 6, games 7680, fast_value_rows off; SearchConfig simulations 1
+      INVALID: collect settings sims 100, fast_sims 16, full_prob 0.125, collect_procs 6, games 7680, fast_value_rows off
+v_F_118_share                  want 13  got 13  PASS | FE2: STOPPED: line F generation 118 INVALID (a generation did not collect / train / average / sample the registered thing): F118: INVALID: realised full-ply share rows / (games x mean plies after book) in [0.11, 0.135] (updates 260, window [117, 118] rows 132769, value-hea
+      INVALID: realised full-ply share rows / (games x mean plies after book) in [0.11, 0.135] (updates 260, window [117, 118] rows 132769, value-head ratio
+v_F_118_noresign               want 13  got 13  PASS | FE2: STOPPED: line F generation 118 INVALID (a generation did not collect / train / average / sample the registered thing): F118: INVALID: collect settings: every resign key at its registered value; train settings identical to VE115's; collect settings differ from VE115's 
+      INVALID: collect settings: every resign key at its registered value
+v_F_119_settingsleak           want 13  got 13  PASS | FE2: STOPPED: line F generation 119 INVALID (a generation did not collect / train / average / sample the registered thing): F119: INVALID: train settings identical to VE115's; collect settings differ from VE115's in ['full_prob', 'games'] only (0.125, 7680); resign registe
+      INVALID: train settings identical to VE115's
+v_F_119_collectleak            want 13  got 13  PASS | FE2: STOPPED: line F generation 119 INVALID (a generation did not collect / train / average / sample the registered thing): F119: INVALID: train settings identical to VE115's; collect settings differ from VE115's in ['full_prob', 'games'] only (0.125, 7680); resign registe
+      INVALID: train settings identical to VE115's
+v_F_120_lr                     want 13  got 13  PASS | FE2: STOPPED: line F generation 120 INVALID (a generation did not collect / train / average / sample the registered thing): F120: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [119, 120] rows 133604, value-head ra
+      INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [119, 120] rows 133604, value-head ratio 0.2
+v_F_120_playraw                want 13  got 13  PASS | FE2: STOPPED: line F generation 120 INVALID (a generation did not collect / train / average / sample the registered thing): F120: INVALID: collect played generation g-1's PLAYING weights (its average) (updates 261, window [119, 120] rows 133604, value-head ratio 0.25000000
+      INVALID: collect played generation g-1's PLAYING weights (its average) (updates 261, window [119, 120] rows 133604, value-head ratio 0.25000000012, lr
+v_F_121_rawinit                want 13  got 13  PASS | FE2: STOPPED: line F generation 121 INVALID (a generation did not collect / train / average / sample the registered thing): F121: INVALID: train restored generation g-1's RAW model.pt (updates 261, window [120, 121] rows 133146, value-head ratio 0.25000000012, lr [0.001, 0
+      INVALID: train restored generation g-1's RAW model.pt (updates 261, window [120, 121] rows 133146, value-head ratio 0.25000000012, lr [0.001, 0.001], 
+v_F_121_nocarry                want 13  got 13  PASS | FE2: STOPPED: line F generation 121 INVALID (a generation did not collect / train / average / sample the registered thing): F121: INVALID: carried from generation 120's sealed state (input and record sha), total_updates == its + updates (updates 261, window [120, 121] rows
+      INVALID: carried from generation 120's sealed state (input and record sha), total_updates == its + updates (updates 261, window [120, 121] rows 133146
+v_F_122_runconfig              want 13  got 13  PASS | FE2: STOPPED: line F generation 122 INVALID (a generation did not collect / train / average / sample the registered thing): F116: INVALID: run_config.json changes: VL2's for run_VE + F's one (full_prob 0.25 -> 0.125, games 3840 -> 7680) (updates 257, window [115, 116] rows
+      INVALID: run_config.json changes: VL2's for run_VE + F's one (full_prob 0.25 -> 0.125, games 3840 -> 7680) (updates 261, window [121, 122] rows 133306
+v_F_122_resignwrongcount       want 13  got 13  PASS | FE2: STOPPED: line F generation 122 INVALID (a generation did not collect / train / average / sample the registered thing): F122: INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 261, window [121, 122] rows 133306, value-head
+      INVALID: games.jsonl resigned / triggered / played-out counts equal the resign record's (updates 261, window [121, 122] rows 133306, value-head ratio 
+v_VH_F_lr                      want 13  got 13  PASS | FE2: STOPPED: line F generation 117 INVALID (a generation did not collect / train / average / sample the registered thing): F117: INVALID: realised param-group lr [0.0005, 0.0005] and value-head lr [0.000125, 0.000125] (updates 259, window [116, 117] rows 132542, value-hea
+== resume at every stage (first run exits 1 / 10 / 12, rerun exits 0)
+resume_loop                    want 1   got 1   PASS | FE2: M stopped short at generation 120 (rc=1): driver stops for the coordinator
+resume_loop                    want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F HARM; main line CONTINUED IMPROVEMENT; next main-line net VE151
+   resume_loop: prepares started 0 (this driver.out: the rerun; want 0); first phase of the rerun VFE2: M to generation 120: start
+pause                          want 10  got 10  PASS | FE2: PAUSED: run_VFE2/loop/PAUSE marker present; F118 is unsealed; remove the marker and rerun (not retryable)
+pause                          want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F HARM; main line CONTINUED IMPROVEMENT; next main-line net VE151
+   pause rerun: first phase VFE2: F to generation 118: start
+resume_pilot                   want 12  got 12  PASS | FE2: INVALID cell pilot_e1900_F142_s100_c19: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != dc373e0ff135b41e78dc3999e967e665079fe67380a4d6d57559a8c1cb3b784d;
+resume_pilot                   want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F ADOPT; main line CONTINUED IMPROVEMENT; next main-line net F142
+   resume_pilot: cells started in the rerun 101; generations started 0 (want 0)
+resume_cells                   want 12  got 12  PASS | FE2: INVALID cell e1900_VE150_s100_c5: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != 272c9cfb138e0a9993fdabdd4280c17d46e070ad14245acdcba0e09843ee0035;
+resume_cells                   want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F ADOPT; main line CONTINUED IMPROVEMENT; next main-line net F142
+   resume_cells: cells started in the rerun 34; M VE | K 27 | F ADOPT | main CONTINUED IMPROVEMENT | next F142
+happy_ve                       want 0   got 0   PASS | FE2: finished: VFE2 rule (mechanical): F ADOPT; main line CONTINUED IMPROVEMENT; next main-line net F142
+   happy_ve rerun after completion: generations started 0, cells started 0 (want 0 / 0)
+== sealed files tampered (exit 12 each)
+seal_k                         want 12  got 12  PASS | FE2: INVALID: F's K re-derived 27 (target 240.5 min) vs sealed 26: DISAGREES: INVALID
+seal_rungs                     want 12  got 12  PASS | FE2: INVALID: the rung cannot be derived from the pilot or disagrees with rungs.json
+== refusals and stops
+launcher_refuse9               want 9   got 9   PASS | FE2: REFUSED: launch_scratch_VFE2.sh refused F117 (rc=9: settings, pin, run or change count; see launch_VFE2.out); driver stops (not retryable)
+launcher_refuse2               want 9   got 9   PASS | FE2: REFUSED: launch_scratch_VFE2.sh refused M117 (rc=2: settings, pin, run or change count; see launch_VFE2.out); driver stops (not retryable)
+prepfail                       want 9   got 9   PASS | FE2: REFUSED: prepare_run_VFE2.sh failed rc=1 (see launch_VFE2.out; run_VFE2.partial left for inspection: remove it by its literal path before rerunning); driver stops (not retryable)
+prepfail                       want 9   got 9   PASS | FE2: REFUSED: run_VFE2.partial exists (a failed prepare left it for inspection): remove it by its literal path, then rerun; driver stops (not retryable)
+   prepfail rerun: REFUSED: run_VFE2.partial exists
+notready                       want 3   got 3   PASS | FE2: not ready (start): see launch_VFE2.out; driver stops
+memory                         want 3   got 3   PASS | FE2: not ready: memory: 10 GiB available before prepare run_VFE2 (needs 20); driver stops (retryable)
+stopall                        want 0   got 0   PASS | FE2: STOP_ALL present before F to generation 118
+   stopall: STOP_ALL present before F to generation 118
+disk_midrun                    want 9   got 9   PASS | FE2: REFUSED: disk: 5 GiB free after M119 failed (below the 10.0 GiB floor; the disk may have run out mid-stage); coordinator decides (not retryable)
+disk_midrun                    want 9   got 9   PASS | FE2: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 45.3 GiB (coordinator decides)
+   disk_midrun rerun: FE2: REFUSED: 5 GiB free on the bank's filesystem, the rest of the run needs about 45.3 GiB (coordinator decides)
+== a line's last generation invalid, then a rerun (exit 13 both times; no cell, no rule.json)
+lastgen_invalid                want 13  got 13  PASS | FE2: STOPPED: line M generation 151 INVALID (a generation did not collect / train / average / sample the registered thing): VE151: INVALID: realised param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (updates 261, window [150, 151] rows 133464, value-head r
+lastgen_invalid                want 13  got 13  PASS | FE2: STOPPED: a line is INVALID through its last sealed generation (re-validated after the schedule); not retryable
+   lastgen rerun: schedule end: VE validity through generation 151: INVALID; cells started 0; rule.json no
+== net guard (va_vfe2_rule.py net on happy_ve; M = VE)
+   VE115: allowed (4f1fd83af1455fd8a0b59
+   VE151: allowed (a81018e8d36a0b54cec7b
+   F116: allowed (7053eb22eadb7788d35252
+   F142: allowed (dc373e0ff135b41e78dc39
+   VE114: REFUSED
+   VE152: REFUSED
+   F115: REFUSED
+   F152: REFUSED
+   VH120: REFUSED
+   VE0116: REFUSED
+   F0120: REFUSED
+   ve120: REFUSED
+   VE１２０: REFUSED
+   VL12: REFUSED
+   FL0: REFUSED
+   VA79: REFUSED
+DONE

@@ -1,0 +1,241 @@
+"""Stub of launch_scratch_VLR.sh for the VLR driver dry runs (CPU, a stub bank only). VGR's fake_launcher.py loop stage
+for three lines: M continues the main line in its own run dir (run_VH from VH187, or run_VGR from G<K>; the records of
+VGR's OWN stub launcher as the base), H and Q in run_VLRH / run_VLRQ (the stub prepare's copy of generation B). Each
+generation's records: the start net's settings with the line's lr, the realised param-group lr, the value head's
+effective lr, the realised scheduler (base_lrs, peak_lr, lr_floor, eta_min, param_group_lr) and the
+optimizer_continue_check the REAL loop pin wrote (VH80: the fork generation re-applied peak_lr and lr_floor; later
+generations nothing differed). H's / Q's first launch appends the one lr change to run_config.json, as the real loop does
+under --allow-config-change. Every write goes through a temp file + rename (the stub banks are hard-link copies).
+Env: XF_BANK, XF_TPL (templates dir). XF_FAULT="LINE:G:kind[,...]" with LINE = M / H / Q; VLR's kinds: lrignored (the
+settings say the line's lr, every realised lr stays 5e-4), noreapply (the fork generation's optimizer_continue_check
+records nothing re-applied), sched (eta_min stays 5e-4), vhlr (the value head's effective lr at the main line's), differed
+(an extra hyper-parameter differed), changewrong (the fork's change records the wrong lr), nochange (no change recorded),
+forkman (the fork's generation-B train manifest differs from the source's), plus VGR's: refuse9 refuse2 pause diskfull
+fail runconfig noresign collectleak games share falseresign resignwrongcount settingsleak warmup arch numel window rows
+rawinit playraw nocarry tot optcont pin stopall."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+import os
+import random
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+LOOP_PIN = "4acb64300261f975c75b44ca8926d9194c442d0e"
+bank, tpl = Path(os.environ["XF_BANK"]), Path(os.environ["XF_TPL"])
+OUT = bank / "run_VLRnext"
+faults: dict[tuple[str, int], set[str]] = {}
+for f in filter(None, os.environ.get("XF_FAULT", "").split(",")):
+    w, g, kind = f.split(":")
+    faults.setdefault((w, int(g)), set()).add(kind)
+env = os.environ.get
+LR = {"M": 5e-4, "H": 1e-3, "Q": 2.5e-4}
+
+
+def jr(p: Path) -> dict:
+    return json.loads(p.read_text())
+
+
+def jw(p: Path, d: object) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(d, indent=1))
+    os.replace(tmp, p)
+
+
+def blob(p: Path, seed: str) -> str:
+    data = hashlib.sha256(seed.encode()).digest() * 64
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, p)
+    return hashlib.sha256(data).hexdigest()
+
+
+def tl(path: Path, msg: str, when: datetime | None = None) -> None:
+    old = path.read_text() if path.is_file() else ""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(old + f"{(when or datetime.now()).isoformat(timespec='seconds')}-05:00 {msg}\n")
+    os.replace(tmp, path)
+
+
+SI = jr(OUT / "start.json")
+MLINE, MRUN, BASE, N, ARCH = SI["line"], SI["run"], int(SI["base"]), int(SI["n_gens"]), SI["arch"]
+M_NCH = 5 if MLINE == "VH" else 0
+
+
+def man(loop: Path, g: int, s: str) -> dict:
+    return jr(loop / f"gen_{g:04d}" / s / "manifest.json")
+
+
+def loop_stage() -> int:
+    arm, max_gen = env("ARM"), int(env("MAX_GEN"))
+    run = bank / (MRUN if arm == "M" else f"run_VLR{arm}")
+    loop = run / "loop"
+    base_loop = bank / MRUN / "loop"
+    ref_c, ref_t = man(base_loop, BASE, "collect"), man(base_loop, BASE, "train")
+    rc = jr(loop / "run_config.json")
+    allow = arm != "M" and len(rc["changes"]) == M_NCH
+    lr_line = LR[arm]
+    for g in range(BASE + 1, max_gen + 1):
+        d = loop / f"gen_{g:04d}"
+        if (d / "train" / "manifest.json").is_file():
+            continue
+        fl = faults.get((arm, g), set())
+        if "refuse9" in fl or "refuse2" in fl:
+            print(f"fake launcher: REFUSED {arm}{g} (fault)")
+            return 9 if "refuse9" in fl else 2
+        if "pause" in fl and not (loop / "PAUSE.done").exists():
+            (loop / "PAUSE").touch()
+            (loop / "PAUSE.done").touch()
+            tl(run / "timeline.txt", "loop stopped by a marker (STOP drain / PAUSE); rerun to resume")
+            return 0
+        if "diskfull" in fl:
+            Path(os.environ["XF_FREE_GIB"]).write_text("5")
+            tl(run / "timeline.txt", f"gen {g} collect+train end rc=1 (no space left on device)")
+            return 1
+        if "fail" in fl and not (loop / f"FAIL{g}.done").exists():
+            (loop / f"FAIL{g}.done").touch()
+            tl(run / "timeline.txt", f"gen {g} collect+train end rc=1")
+            return 1
+        if allow:
+            if "nochange" not in fl:
+                rc["changes"].append({"diff": {"lr": {"was": 0.0005, "now": lr_line * (2 if "changewrong" in fl else 1)}}, "argv": ["fake"]})
+            allow = False
+        if "runconfig" in fl:
+            rc["changes"].append({"diff": {"w_policy": {"was": 1.0, "now": 2.0}}, "argv": ["fake"]})
+        jw(loop / "run_config.json", rc)
+        rnd = random.Random(f"{arm}{MLINE}{g}")
+        prev_t = man(loop, g - 1, "train")
+        first_fork = arm != "M" and g == BASE + 1
+        t_start = datetime.now()
+        tl(run / "timeline.txt", f"gen {g} collect+train start ({arm}, line {MLINE}'s recipe (VH) + resign, lr {lr_line:g})", t_start)
+        # ---- collect
+        c = copy.deepcopy(ref_c)
+        c["generation"] = g
+        cs = copy.deepcopy(ref_c["config"]["settings"])
+        if "noresign" in fl:
+            cs["resign_threshold"] = None
+        if "collectleak" in fl:
+            cs["c_scale"] = 0.5
+        c["config"]["settings"] = cs
+        psha = prev_t["outputs"]["model_avg"]["sha256"]
+        if "playraw" in fl:
+            psha = prev_t["outputs"]["model"]["sha256"]
+        c["inputs"]["checkpoint"] = {"path": "x", "sha256": psha}
+        c["git"] = {"sha": LOOP_PIN, "dirty": "pin" in fl}
+        st = copy.deepcopy(jr(base_loop / f"gen_{BASE:04d}" / "collect" / "stats.json"))
+        st["active_seconds"] = rnd.uniform(270, 300) * (1.25 if ARCH == "s256x12" else 1.0)
+        if "falseresign" in fl:
+            st["resign"]["played_out_wrong"] = st["resign"]["played_out"] // 2
+        if "games" in fl:
+            st["games"] = 3000
+        if "share" in fl:
+            st["mean_plies_after_book"] *= 1.25
+        (d / "collect").mkdir(parents=True, exist_ok=True)
+        jw(d / "collect" / "stats.json", st)
+        gp = d / "collect" / "games.jsonl"
+        src = base_loop / f"gen_{BASE:04d}" / "collect" / "games.jsonl"
+        if "resignwrongcount" in fl:
+            gp.write_text("\n".join(src.read_text().splitlines()[:-50]) + "\n")
+        else:
+            os.link(src, gp)
+        jw(d / "collect" / "manifest.json", c)
+        # ---- train
+        t = copy.deepcopy(ref_t)
+        t["generation"] = g
+        s = copy.deepcopy(ref_t["config"]["settings"])
+        s["lr"] = lr_line
+        if "settingsleak" in fl:
+            s["w_policy"] = 2
+        if "warmup" in fl:
+            s["warmup_steps"] = 10**7
+        t["config"]["settings"] = s
+        if "arch" in fl:
+            t["config"]["arch"] = {**t["config"]["arch"], "num_layers": 10}
+        numel_off = 1 if "numel" in fl else 0
+        hold = int(rnd.gauss(3400, 200))
+        win = [g - 1, g]
+        if "window" in fl:
+            win = [g]
+
+        def trainable(k: int) -> int:
+            if k == g:
+                return st["rows"] - hold
+            return jr(loop / f"gen_{k:04d}/collect/stats.json")["rows"] - man(loop, k, "train")["summary"]["holdout_rows"]
+        wrows = sum(trainable(k) for k in win) + (1000 if "rows" in fl else 0)
+        upd = math.ceil(wrows / 512)
+        real = 5e-4 if "lrignored" in fl else lr_line
+        tag = f"{arm}{MLINE}{BASE}{g}"
+        out = {"model": {"path": str(d / "train/model.pt"), "sha256": blob(d / "train/model.pt", f"raw{tag}")},
+               "model_avg": {"path": str(d / "train/model_avg.pt"), "sha256": blob(d / "train/model_avg.pt", f"avg{tag}")},
+               "presented": t["outputs"]["presented"], "snapshot_125_model": {"path": "x", "sha256": "0" * 64},
+               "weight_average_state": {"path": str(d / "train/weight_average_state.pt"),
+                                        "sha256": blob(d / "train/weight_average_state.pt", f"state{tag}")}}
+        sm = copy.deepcopy(t["summary"])
+        raw = prev_t["outputs"]["model"]["sha256"]
+        if "rawinit" in fl:
+            raw = prev_t["outputs"]["model_avg"]["sha256"]
+        inputs = {"init_checkpoint": {"path": "x", "sha256": raw}, "prev_trainer_checkpoint": {"path": "x", "sha256": raw}}
+        start_step = int(prev_t["summary"].get("end_step") or (prev_t["summary"].get("start_step", 0) + prev_t["summary"]["updates"]))
+        sm.pop("optimizer_from_init_checkpoint", None)
+        inputs.update({f"gen_{k:04d}": {"path": "x", "sha256": "1" * 64} for k in win})
+        inputs["probe"] = {"path": "x", "sha256": "2" * 64}
+        pst = prev_t["outputs"].get("weight_average_state")
+        ptot = (prev_t["summary"].get("weight_average") or {}).get("total_updates") or 0
+        carried = pst is not None and "nocarry" not in fl
+        csha = pst["sha256"] if pst is not None else "9" * 64
+        wa = {"averaged_numel": (22106869 if ARCH == "s256x12" else 16001237) + numel_off, "mode": "ema", "decay": 0.996,
+              "start_share": 0.0, "points": upd, "first_update": 1, "last_update": upd, "sha256": out["model_avg"]["sha256"],
+              "steps_seen": upd, "initialised_from": "carried_state" if carried else "zero_bias_corrected",
+              "carried_from": {"sha256": csha, "total_updates": ptot, "decay": 0.996} if carried else None,
+              "total_updates": (ptot if carried else 0) + upd + (1 if "tot" in fl else 0)}
+        if carried:
+            inputs["weight_average_carried"] = {"path": "x", "sha256": csha}
+        grp = {"betas": [0.9, 0.98], "capturable": False, "decoupled_weight_decay": True, "differentiable": False, "eps": 1e-07,
+               "foreach": None, "maximize": False, "momentum_decay": 0.004}
+        differed = ({"lr_floor": {"checkpoint": 0.0005, "requested": lr_line}, "peak_lr": {"checkpoint": 0.0005, "requested": lr_line}}
+                    if first_fork and "noreapply" not in fl else {})
+        if "differed" in fl:
+            differed = {**differed, "eps": {"checkpoint": 1e-7, "requested": 1e-8}}
+        occ = {"differed": differed, "group_differed": [], "group_hparams_realised": [{**grp, "weight_decay": 0.0001}, {**grp, "weight_decay": 0.0}],
+               "group_resolution": None, "reapplied": bool(differed) and "noreapply" not in fl}
+        sm.update(updates=upd, window_generations=win, window_rows=wrows, holdout_rows=hold, drawn_rows=wrows,
+                  sampling="scheduled_exact_once", realised_w_wdl=0.25, weight_average=wa, snapshot_updates=[125],
+                  start_step=start_step, end_step=start_step + upd, realised_lr_param_groups=[real, real],
+                  optimizer_continued="optcont" not in fl, optimizer_from_init_checkpoint=None, optimizer_continue_check=occ)
+        sm["presentation_histograms"] = {str(g - 1): {"histogram": {"2": trainable(g - 1)}}, str(g): {"histogram": {"1": st["rows"] - hold}}}
+        vh = real / 4 * (2 if "vhlr" in fl else 1)
+        sm["value_head_lr"] = {**(sm.get("value_head_lr") or {}), "steps_scaled": upd, "realised_step_ratio": 0.25000000012,
+                               "applied": True, "mult": 0.25, "final_effective_lr": [vh, vh], "peak_effective_lr": [vh, vh]}
+        eta = 5e-4 if "sched" in fl or "lrignored" in fl else real
+        realised = copy.deepcopy(t["config"].get("realised") or {})
+        realised["optimizer"] = {**(realised.get("optimizer") or {}), "base_lrs": [real, real], "peak_lr": real, "lr_floor": eta,
+                                 "lr_schedule": {**((realised.get("optimizer") or {}).get("lr_schedule") or {}), "eta_min": eta,
+                                                 "class": "CosineAnnealingWarmRestarts", "T_0": 1000000000},
+                                 "param_group_lr": [real, real], "optimizer_class": "NAdam"}
+        t["config"]["realised"] = realised
+        t["outputs"], t["inputs"], t["summary"] = out, inputs, sm
+        t["git"] = {"sha": LOOP_PIN, "dirty": False}
+        jw(d / "train" / "manifest.json", t)
+        tl(run / "timeline.txt", f"gen {g} collect+train end rc=0", t_start + timedelta(seconds=st["active_seconds"] + 71 + 0.15 * upd))
+        tl(run / "timeline.txt", f"gen {g} done: collect+train sealed (record VLR: no loop matches)")
+        if "forkman" in fl and arm != "M":
+            p = loop / f"gen_{BASE:04d}" / "train" / "manifest.json"
+            m = jr(p)
+            m["summary"]["updates"] = m["summary"].get("updates", 0) + 1
+            jw(p, m)
+        if "stopall" in fl:
+            (bank / "STOP_ALL").touch()
+    tl(run / "timeline.txt", f"MAX_GEN {max_gen} reached")
+    return 0
+
+
+if __name__ == "__main__":
+    st0 = sys.argv[1] if len(sys.argv) > 1 else ""
+    sys.exit({"loop": loop_stage}[st0]())

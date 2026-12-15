@@ -1,0 +1,34 @@
+"""Build the six frozen installer inputs in a NEW directory. No installation, process control or launch."""
+from pathlib import Path
+import hashlib
+import re
+import sys
+
+pr, ladder, source, out = sys.argv[1:]
+source, out = Path(source), Path(out)
+if not re.fullmatch("[1-9][0-9]*|__PR__", pr):
+    raise SystemExit("need the final record PR number or __PR__ for an unlaunchable preview")
+if out.resolve().is_relative_to(Path.home() / "chess-artifacts"):
+    raise SystemExit("stage in scratch only")
+out.mkdir()
+def source_text(file):
+    p = source / file
+    return (p if p.exists() else source / (file + ".txt")).read_text()
+def output(file, text):
+    with (out / file).open("xb") as f:
+        f.write(text.encode())
+    (out / file).chmod(0o755 if file.endswith(".sh") else 0o644)
+    sha = hashlib.sha256((out / file).read_bytes()).hexdigest()
+    print(sha, " " + file)
+    return sha
+def pin(text, key, value):
+    edited, n = re.subn("^" + key + r"=[^ \n]+ ", key + "=" + value + " ", text, flags=re.MULTILINE)
+    if n != 1:
+        raise SystemExit(f"expected one {key}, got {n}")
+    return edited
+ready = pin(source_text("check_VHD_ready.sh"), "REC_PR", pr)
+for key, name in (("L4_SHA", "ladder4_rule.py"), ("LVL_SHA", "launch_scratch_VHD.sh"),
+                  ("P_SHA", "prepare_run_VHD.sh"), ("R_SHA", "va_vhd_rule.py")):
+    ready = pin(ready, key, output(name, Path(ladder).read_text() if key == "L4_SHA" else source_text(name)))
+check = output("check_VHD_ready.sh", ready)
+output("run_VHD.sh", pin(source_text("run_VHD.sh"), "CHECK_SHA", check))

@@ -1,0 +1,220 @@
+#!/bin/bash
+# Lean T fork at the sealed VLR main-line decision B. No symlinks to inherited model or replay files.
+# Full generation B, historical manifests, games, metadata and carried EMA states. Verify then publish.
+# Usage: prepare_run_VHD.sh T. CHECK_SOURCE_ONLY=1 verifies the source without copying.
+set -u -o pipefail
+BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+PY=$HOME/projects/chess/.venv/bin/python
+FL=${1:-}
+[ "$FL" = T ] || exit 1
+START=$BANK/run_VHDnext/start.json
+jget() { "$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$@"; }
+LINE=$(jget "$START" line 2>/dev/null) && MRUN=$(jget "$START" run) && FORK=$(jget "$START" base) \
+  || { echo "REFUSED: no readable $START"; exit 1; }
+case "$LINE:$MRUN" in VH:run_VH|G:run_VGR|H:run_VLRH|Q:run_VLRQ) ;; *) echo "REFUSED: wrong VLR line"; exit 1;; esac
+[[ $FORK =~ ^[0-9]+$ ]] && [ "$FORK" -ge 1 ] || { echo "REFUSED: $START base '$FORK'"; exit 1; }
+WHOLE_COLLECTS=""
+SRC=$BANK/$MRUN
+DST=$BANK/run_VHD$FL
+VE_SRC=$BANK/run_VE                              # the paths run_VH's copied generations 0-79 recorded
+VA_SRC=$BANK/run_VA                              # the paths run_VE's copied generations 0-67 recorded
+V_SRC=$BANK/run_V                                # the paths run_VA's copied generations 12-17c recorded
+K_SRC=$BANK/run_K                                # the paths run_VA's copied generations 0-12c recorded
+VA_PIN=5bc99931fbc702118717370b4ff37294cd7db05e  # arm VA's pin: trains 17-79 and collects 18-79 of run_VH ran there
+LOOP_PIN=4acb64300261f975c75b44ca8926d9194c442d0e  # VL2's / VFE2's / VGR's generations ran there
+TMP=$DST.partial
+say() { echo "$(date -Is) prepare_run_VHD (run_VHD$FL from $MRUN at $LINE$FORK): $*"; }
+die() { say "REFUSED: $*"; exit 1; }
+gd() { printf 'gen_%04d' "$1"; }
+
+"$PY" -I - "$SRC" "$FORK" <<'PYEOF' || die "symlink in source"
+import sys
+from pathlib import Path
+src, fork = Path(sys.argv[1]), int(sys.argv[2])
+loop = src / "loop"
+if src.is_symlink() or loop.is_symlink():
+    raise SystemExit("linked source")
+for file in (loop / "probe.npz", loop / "run_config.json", *(loop / f"gen_{g:04d}" for g in range(fork + 1))):
+    if file.is_symlink():
+        raise SystemExit(f"unexpected symlink: {file.name}")
+if any(p.is_symlink() for p in (loop / f"gen_{fork:04d}").rglob("*")):
+    raise SystemExit("link within full generation")
+PYEOF
+[ -f "$SRC/loop/gen_0000/manifest.json" ] || die "$SRC generation 0 is not sealed"
+for g in $(seq 1 "$FORK"); do
+  for s in collect train; do [ -f "$SRC/loop/$(gd "$g")/$s/manifest.json" ] || die "$SRC $(gd "$g")/$s is not sealed"; done
+done
+for f in probe.npz run_config.json; do [ -f "$SRC/loop/$f" ] || die "$SRC/loop/$f missing"; done
+NEXT=$((FORK + 1))
+[ -e "$SRC/loop/$(gd "$NEXT")" ] && die "$SRC already holds generation $NEXT ($FL must fork $LINE$FORK before the main line trains on)"
+
+verify() {  # verify ROOT: every check against ROOT (the copy, or the source itself with CHECK_SOURCE_ONLY=1)
+  "$PY" -I - "$SRC" "$1" "$FORK" "$VA_PIN" "$V_SRC" "$K_SRC" "$WHOLE_COLLECTS" "$VA_SRC" "$LINE" "$VE_SRC" "$LOOP_PIN" "$START" <<'PYEOF'
+import hashlib, json, sys
+from pathlib import Path
+
+src, root, fork, va_pin, v_src, k_src = (Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4],
+                                         Path(sys.argv[5]), Path(sys.argv[6]))
+whole_collects = {int(x) for x in sys.argv[7].split()}
+va_src, line, ve_src, loop_pin = Path(sys.argv[8]), sys.argv[9], Path(sys.argv[10]), sys.argv[11]   # VFE2: + run_VE, the loop pin
+start = json.loads(Path(sys.argv[12]).read_text())
+origin = start["origin"]
+origin_run = src.parent / {"VH": "run_VH", "G": "run_VGR"}[origin]
+ancestors = (src, origin_run, ve_src, va_src, v_src, k_src) if origin == "VH" else (src, origin_run)
+prefixes, loop = tuple(str(r / "loop") + "/" for r in ancestors), root / "loop"
+bad = []
+
+def sha_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+def sha_tree(p):  # chess_anti_engine.simple_rl.common.sha256_tree: relative names + per-file digests
+    p = Path(p)
+    if p.is_file():
+        return sha_file(p)
+    h = hashlib.sha256()
+    for c in sorted(x for x in p.rglob("*") if x.is_file()):
+        h.update(str(c.relative_to(p)).encode()); h.update(b"\0"); h.update(sha_file(c).encode()); h.update(b"\n")
+    return h.hexdigest()
+
+def mapped(recorded):  # a path a run_VA manifest recorded (run_VA's own, run_V's or run_K's for copied stages) -> ROOT
+    for pre in prefixes:
+        if recorded.startswith(pre):
+            rel = Path(recorded[len(pre):])
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError("unsafe manifest path")
+            return loop / rel
+    bad.append(f"recorded path outside {prefixes}: {recorded}")
+    return None
+
+stages = [loop / "gen_0000"] + [loop / f"gen_{g:04d}" / s for g in range(1, fork + 1) for s in ("collect", "train")]
+if (loop / f"gen_{fork:04d}").is_symlink() or any(p.is_symlink() for p in (loop / f"gen_{fork:04d}").rglob("*")):
+    raise SystemExit("unexpected symlink in whole copy")
+lean = root.resolve() != src.resolve()   # the copy is lean below the fork; run_VA itself (CHECK_SOURCE_ONLY) is whole
+n, omitted = 0, []
+so = src / "omitted_outputs.json"
+src_omitted = {o["output"].split(" (")[0] for o in json.loads(so.read_text())} if so.is_file() else set()
+for d in stages:
+    g = 0 if d.name == "gen_0000" else int(d.parent.name.split("_")[1])
+    whole_stage = g == fork or (d.name == "collect" and g in whole_collects)
+    m = json.loads((d / "manifest.json").read_text())
+    for name, ref in m["outputs"].items():
+        p = mapped(ref["path"])
+        if p is None:
+            continue
+        rel = str(p.relative_to(loop))
+        weights = rel.endswith(("/model.pt", "/model_avg.pt")) or "/snapshots/" in rel
+        if lean and not whole_stage and weights:
+            if p.exists():
+                bad.append(f"{rel}: an omitted weight file was copied")
+            omitted.append({"output": rel, "sha256": ref["sha256"]})
+            continue
+        if lean and not whole_stage and name == "shards":   # partly copied: every meta file, byte for byte, no row store
+            sp = src / "loop" / rel
+            want = sorted(x.name for x in sp.glob("shard_*.meta.npz"))
+            got_ = sorted(x.name for x in p.iterdir()) if p.is_dir() else []
+            if not want or got_ != want or any(sha_file(p / x) != sha_file(sp / x) for x in want):
+                bad.append(f"{rel}: the copied meta files are not run_VA's ({len(got_)} vs {len(want)})")
+            omitted.append({"output": rel + " (row stores; meta files copied)", "sha256": ref["sha256"]})
+            n += 1
+            continue
+        if not lean and rel in src_omitted:   # CHECK_SOURCE_ONLY on a run built lean (run_VE 0-66 by VI; run_VH 0-78 by VL2)
+            continue
+        got = sha_tree(p) if p.exists() else None
+        n += 1
+        if got != ref["sha256"]:
+            bad.append(f"{p}: sha256 {got and got[:12]} != sealed {ref['sha256'][:12]}")
+if lean:
+    (root / "omitted_outputs.json").write_text(json.dumps(omitted, indent=1))
+t = json.loads((loop / f"gen_{fork:04d}/train/manifest.json").read_text())
+if "model_avg" not in t["outputs"]:
+    bad.append(f"generation {fork}'s train seals no model_avg ({line}{fork}'s playing weights)")
+lo_t, lo_c = (17, 18) if origin == "VH" else (1, 1)   # VLR: run_VGR's every generation at the loop pin
+for g, s in [(g, "train") for g in range(lo_t, fork + 1)] + [(g, "collect") for g in range(lo_c, fork + 1)]:
+    gm = json.loads((loop / f"gen_{g:04d}/{s}/manifest.json").read_text())["git"]
+    want_pin = va_pin if origin == "VH" and g <= 79 else loop_pin   # VLR: run_VH's 80-187, run_VGR's 1-K at the loop pin
+    if gm != {"sha": want_pin, "dirty": False}:
+        bad.append(f"generation {g}'s {s} ran at {gm}, not {want_pin}")
+rc = json.loads((loop / "run_config.json").read_text())
+want_changes = start["changes"]
+if sha_file(loop / "run_config.json") != start["config_sha256"]:
+    bad.append("parent config changed")
+for stage, sha in start["parent_manifests"].items():
+    if sha_file(loop / f"gen_{fork:04d}" / stage / "manifest.json") != sha:
+        bad.append("parent manifest changed")
+if [ch["diff"] for ch in rc["changes"]] != want_changes:
+    bad.append(f"run_config.json changes {[ch['diff'] for ch in rc['changes']]} != those VLR left for line {line} {want_changes} "
+               "(a later settings change would be carried into the fork: refuse, the coordinator decides)")
+s = rc["settings"]
+if (s.get("sims"), s.get("fast_sims"), s.get("full_prob"), s.get("collect_procs"), s.get("concurrency"), s.get("games")) != (100, 16, 0.25, 6, 128, 3840):
+    bad.append(f"run_config.json collect shape is not arm VA's (sims {s.get('sims')}, fast_sims {s.get('fast_sims')}, "
+               f"full_prob {s.get('full_prob')}, collect_procs {s.get('collect_procs')}, concurrency {s.get('concurrency')}, games {s.get('games')})")
+if (root / "loop" / f"gen_{fork + 1:04d}").exists():
+    bad.append(f"generation {fork + 1} exists in {root}: the copy must end at {line}{fork}")
+for b in bad:
+    print("BAD", b)
+print(f"checked {n} sealed outputs of {len(stages)} stages: {'OK' if not bad else 'FAILED'}")
+sys.exit(1 if bad else 0)
+PYEOF
+}
+
+if [ "${CHECK_SOURCE_ONLY:-0}" = 1 ]; then
+  say "checking $SRC in place (read-only)"; verify "$SRC" || die "checks failed on $SRC"; say "source OK"; exit 0
+fi
+
+{ [ -e "$DST" ] || [ -L "$DST" ]; } && die "$DST exists"
+{ [ -e "$TMP" ] || [ -L "$TMP" ]; } && die "$TMP exists (an earlier attempt: inspect it, preserve under a new name before retrying)"
+say "building $TMP from $SRC (generations 0-$FORK; whole collects: ${WHOLE_COLLECTS:-none})"
+mkdir -p "$TMP/loop" || die "mkdir $TMP"
+cp -a "$SRC/loop/$(gd "$FORK")" "$TMP/loop/" || die "copy $(gd "$FORK")"
+"$PY" -I - "$SRC/loop" "$TMP/loop" "$FORK" "$WHOLE_COLLECTS" <<'PYEOF' || die "lean copy of generations 0-$((FORK - 1))"
+import shutil, sys
+from pathlib import Path
+src, dst, fork = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+whole_collects = {int(x) for x in sys.argv[4].split()}
+n = size = 0
+for g in range(fork):
+    for p in sorted((src / f"gen_{g:04d}").rglob("*")):
+        rel = p.relative_to(src)
+        r = str(rel)
+        if p.is_symlink():
+            raise SystemExit(f"unexpected symlink {r}")
+        if p.is_dir():
+            continue
+        whole = g in whole_collects and r.startswith(f"gen_{g:04d}/collect/")
+        skip = not whole and (r.endswith(("/model.pt", "/model_avg.pt")) or "/snapshots/" in r or ".zarr/" in r)
+        if skip:
+            continue
+        (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, dst / rel)
+        n += 1
+        size += p.stat().st_size
+print(f"lean copy: {n} files, {size / 2**30:.2f} GiB from generations 0-{fork - 1}")
+PYEOF
+for f in probe.npz run_config.json; do cp -a "$SRC/loop/$f" "$TMP/loop/" || die "copy $f"; done
+verify "$TMP" || die "checks failed on the copy; $TMP kept for inspection"
+"$PY" -I - "$TMP/prepared_from_$LINE$FORK.json" "$SRC" "$FORK" "$LINE" "$WHOLE_COLLECTS" "$FL" <<'PYEOF' || die "cannot write prepared_from_$LINE$FORK.json"
+import json, sys, time
+from pathlib import Path
+out, src, fork, line, whole, fl = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]
+loop = out.parent / "loop"
+t = json.loads((loop / f"gen_{fork:04d}/train/manifest.json").read_text())["outputs"]
+json.dump({"record": "docs/experiments/2026-12-15-rl-scratch-gumbel-vhd-head-step.md", "line": fl, "main_line": line,
+           "source_run": str(src), "fork_generation": fork,
+           "copied": [f"loop/gen_{fork:04d} (whole)"] + [f"loop/gen_{int(g):04d}/collect (whole)" for g in whole.split()]
+           + [f"loop/gen_0000-{fork - 1:04d} (lean; see header)", "loop/probe.npz", "loop/run_config.json"],
+           "not_copied": {"loop/dup_sketch, loop/openings_seen": f"rebuilt from sealed collects 1-{fork} by generation {fork + 1}'s collect",
+                          "loop/presentation_ledger.json": "derived; rewritten by every train",
+                          "loop/lineage_sha_cache.json": "stamp-keyed cache of the source's paths",
+                          "arenas": "the VHD launcher plays no loop match",
+                          "run_VGR/grown": "G's pinned launch argument stays the main line's own file",
+                          f"generations 0-{fork - 1} weights and row stores": "listed with sealed digests in omitted_outputs.json"},
+           f"gen_{fork}_model_sha256": t["model"]["sha256"], f"gen_{fork}_model_avg_sha256": t["model_avg"]["sha256"],
+           "prepared_unix": time.time()}, open(out, "w"), indent=1)
+PYEOF
+echo "$(date -Is) run_VHD$FL prepared by prepare_run_VHD.sh from $MRUN: generations 0-$FORK ($LINE$FORK)" > "$TMP/timeline.txt"
+mv -nT "$TMP" "$DST" && [ ! -e "$TMP" ] || die "rename $TMP -> $DST"
+say "done: $DST (first loop stage = generation $((FORK + 1)) COLLECT by $LINE$FORK's average)"

@@ -139,6 +139,43 @@ def test_kill_after_a_snapshot_resumes_without_rewriting_or_skipping(
     assert not any(train.rglob("resume_*.pt"))
 
 
+@pytest.mark.parametrize("sealed", [False, True], ids=["superseded_step", "sealed_phase"])
+def test_interrupted_pruning_resumes_newer_step_or_redoes_sealed_phase(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sealed: bool) -> None:
+    openings, model_config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "interrupted"
+    train = _train(run)
+    argv = _argv(run, openings, model_config, "--snapshot-updates", "1,3")
+    step = learn_mod.snapshot_dir(train, 3 if sealed else 1)
+    target = step / learn_mod.RESUME_TRAINER
+    unlink = Path.unlink
+
+    def interrupt(path: Path, missing_ok: bool = False) -> None:
+        unlink(path, missing_ok=missing_ok)
+        if path == target:
+            raise Killed
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "unlink", interrupt)
+        with pytest.raises(Killed):
+            simple_rl_loop.main(argv)
+    manifest = train / "manifest.json"
+    assert manifest.is_file() == sealed
+    assert not target.exists()
+    state = (step / learn_mod.RESUME_STATE).read_bytes()
+    if sealed:
+        original = manifest.read_bytes()
+        assert simple_rl_loop.main(_stage(argv, "train", "--redo")) == 0
+        archived, = (run / "superseded").glob("*/gen_0001/train")
+        assert (archived / "manifest.json").read_bytes() == original
+        assert (archived / step.relative_to(train) / learn_mod.RESUME_STATE).read_bytes() == state
+    else:
+        assert simple_rl_loop.main(argv) == 0
+    summary = json.loads(manifest.read_text())["summary"]
+    assert summary["resumed_from_snapshot"] == (None if sealed else 3)
+    assert not list(train.rglob("resume_*.pt"))
+
+
 def test_stale_snapshots_of_another_plan_are_not_resumed(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, straight: tuple[Path, Path, Path, int]) -> None:
     """A killed attempt's snapshot whose resume key no longer matches (here a
@@ -329,6 +366,26 @@ def test_arms_on_one_collect_see_identical_batches(
     assert sha256_tree(src / "gen_0001") == src_digest
 
 
+@pytest.mark.parametrize("change", ["missing", "redirected", "wrong_stage", "games", "starts"])
+def test_arm_requires_a_seal_for_the_shards_it_will_actually_load(
+        tmp_path: Path, source: tuple[Path, Path, Path], change: str) -> None:
+    store = source[2] / "gen_0001" / "collect"
+    path = store / "manifest.json"
+    manifest = json.loads(path.read_text())
+    if change == "missing":
+        del manifest["outputs"]["shards"]
+    elif change in ("games", "starts"):
+        del manifest["outputs"][change]
+    elif change == "redirected":
+        manifest["outputs"]["shards"] = manifest["outputs"]["games"]
+    else:
+        manifest["stage"] = "train"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match=r"--collect-from: .*(shards|stage|games|starts)"):
+        simple_rl_loop.main(_arm(tmp_path, "arm", source))
+    assert not (tmp_path / "arm").exists()
+
+
 def test_a_changed_source_refuses_the_arm(tmp_path: Path, source: tuple[Path, Path, Path]) -> None:
     src = source[2]
     argv = _arm(tmp_path, "a", source)
@@ -338,9 +395,23 @@ def test_a_changed_source_refuses_the_arm(tmp_path: Path, source: tuple[Path, Pa
     with pytest.raises(SystemExit, match="source collect this arm references changed"):
         simple_rl_loop.main(argv)  # train on the reference
     assert not (_train(tmp_path / "a") / "manifest.json").exists()
-    # ...and re-referencing re-checks the source against ITS OWN seal.
+    # Refusal must preserve the previous reference, even with --redo.
+    seal = tmp_path / "a" / "gen_0001" / "collect" / "manifest.json"
+    before = seal.read_bytes()
     with pytest.raises(SystemExit, match="no longer matches the sha256 its manifest sealed"):
         simple_rl_loop.main(_stage(argv, "collect", "--redo"))
+    assert seal.read_bytes() == before
+
+
+def test_collect_redo_cannot_unseal_its_own_source(tmp_path: Path, source: tuple[Path, Path, Path]) -> None:
+    openings, model_config, src = source
+    alias = tmp_path / "alias"
+    alias.symlink_to(src, target_is_directory=True)
+    before = sha256_tree(src)
+    argv = _argv(src, openings, model_config, "--collect-from", str(alias))
+    with pytest.raises(SystemExit, match="the source is this run"):
+        simple_rl_loop.main(_stage(argv, "collect", "--redo", "--allow-config-change"))
+    assert sha256_tree(src) == before
 
 
 def test_arm_refusals(tmp_path: Path, source: tuple[Path, Path, Path]) -> None:
