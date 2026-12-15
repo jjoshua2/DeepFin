@@ -1,0 +1,765 @@
+"""Stockfish-vs-Stockfish spacing of candidate ladder rungs above e2500 (CPU only, no torch, no GPU).
+
+Measurement record: docs/experiments/2026-12-14-stockfish-ladder-spacing-above-e2500.md (DeepFin main).
+
+Every engine is the ladder's pinned Stockfish binary, driven exactly as the ladder's cells drive their opponent
+(scripts/bt4_node_odds_match.py at e1ee5c606: Threads 1, Hash 16, SyzygyPath = the production pair, one COLD search per
+move: ``ucinewgame`` + ``isready`` + ``position fen <opening root> moves <...>`` + ``go nodes N``). Games start from
+rows of the ladder's opening file (openings_ladder3/ladder3_2400.jsonl), a pair = the same opening with colours
+swapped. Game end = the cells' rule, re-implemented with python-chess (the repo helpers need the compiled extension):
+``outcome(claim_draw=False)`` (mate, stalemate, insufficient material, 75-move, fivefold), then a GENUINE threefold
+(``is_repetition(3)``), then clock >= 100; then the rule50-aware Syzygy adjudication at <= 6 men without castling
+rights (WDL 0 or +-1 = draw; +-2 decisive only at clock 0, otherwise play on); 600 post-opening plies -> '*' (scored
+as a draw, as the ladder scores it). Checked for both sides every ply, before the side to move searches.
+
+  rung_spacing.py play OUT PAIRING[,PAIRING...] OFFSET PAIRS [--workers 4]
+        PAIRING = A:B (rung names). Appends one JSON row per game to OUT/games/A__B.jsonl; resumable (a finished
+        (pair_id, half) is skipped); writes OUT/settings/A__B.json once.
+  rung_spacing.py determinism OUT RUNG[,RUNG...] NPOS
+        Same position + same options -> same move? NPOS positions sampled from banked games; per rung: 3 searches in
+        one process (ucinewgame between) + 1 in a fresh process. Writes OUT/determinism.jsonl.
+  rung_spacing.py fit OUT [--boot 2000] [--anchor e2500]
+        One Elo scale over every banked game (logistic, draws = half points), bootstrap by opening pair; consistency
+        triangles; per-move cost. Writes OUT/fit.json + OUT/fit.txt.
+  rung_spacing.py dups OUT
+        Per pairing: distinct games, transposition merges between games of different openings, identical tails.
+        Writes OUT/dups.txt + OUT/dups.json.
+  rung_spacing.py cost OUT RUNG[,RUNG...] NPOS
+        One engine on one core, the cells' per-move protocol: reset ms, search ms, Stockfish CPU ms per move.
+        Writes OUT/cost.json.
+"""
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import math
+import os
+import queue
+import random
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
+import chess
+import chess.syzygy
+
+HERE = Path(__file__).resolve().parent
+SF_BINARY = Path(os.environ.get("RUNG_SF_BINARY", str(HERE / "bin" / "stockfish")))
+SF_SHA256 = "2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e"   # the ladder cells' binary_sha256
+OPENINGS = Path(os.environ.get("RUNG_OPENINGS", str(HERE / "bankcopy" / "ladder3_2400.jsonl")))
+OPENINGS_SHA256 = "88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf"
+SYZYGY = os.environ.get("RUNG_SYZYGY", "")   # the production pair (colon-separated); required
+DRAW_RULE, MAX_PLIES, TB_MAX = "threefold", 600, 6
+
+E_RUNGS = {f"e{e}": e for e in (2200, 2350, 2500, 2650, 2800, 2950, 3100)}
+
+
+def rung(name: str) -> tuple[int, list[tuple[str, str]]]:
+    """(go nodes, UCI options) of a rung, options in the ladder's order (anchor_rule.base_options + extra)."""
+    base = [("Threads", "1"), ("Hash", "16"), ("SyzygyPath", SYZYGY)]
+    if name in E_RUNGS:
+        return 4096, base + [("UCI_LimitStrength", "true"), ("UCI_Elo", str(E_RUNGS[name]))]
+    if name.startswith("n") and name[1:].isdigit() and 1 <= int(name[1:]) <= 1 << 20 and str(int(name[1:])) == name[1:]:
+        return int(name[1:]), base + [("UCI_LimitStrength", "false")]   # anchor_rule's n-rung definition
+    raise SystemExit(f"unknown rung {name!r}")
+
+
+def sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+# ---- engine ----------------------------------------------------------------------------------------------------------
+class Engine:
+    """One Stockfish process; every search is a cold one (ucinewgame + isready first), as the cells do."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.nodes, self.options = rung(name)
+        self.proc = subprocess.Popen([str(SF_BINARY)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+        self.lines: list[str] = []
+        self._q: queue.Queue[str | None] = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        self.send("uci")
+        self.wait("uciok", 60)
+        specs = {}
+        for ln in self.lines:
+            if ln.startswith("option name "):
+                rest = ln[len("option name "):]
+                nm = rest.split(" type ")[0]
+                specs[nm.lower()] = ln
+        for nm, val in self.options:
+            if nm.lower() not in specs:
+                raise RuntimeError(f"{name}: engine does not advertise {nm}")
+            sp = specs[nm.lower()].split()
+            if " type spin " in specs[nm.lower()]:
+                lo, hi = int(sp[sp.index("min") + 1]), int(sp[sp.index("max") + 1])
+                if not lo <= int(val) <= hi:
+                    raise RuntimeError(f"{name}: {nm}={val} outside [{lo}, {hi}]")
+        for nm, val in self.options:
+            self.send(f"setoption name {nm} value {val}")
+        self.send("isready")
+        self.wait("readyok", 300)
+        self.search("position startpos")   # throwaway warm-up (TB load); not recorded
+
+    def _read(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            self._q.put(line.rstrip("\n"))
+        self._q.put(None)
+
+    def _next(self, timeout: float) -> str:
+        line = self._q.get(timeout=timeout)
+        if line is None:
+            self._q.put(None)
+            raise RuntimeError(f"stockfish exited (pid {self.proc.pid}, rc {self.proc.poll()})")
+        return line
+
+    def send(self, line: str) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+
+    def wait(self, token: str, timeout: float) -> str:
+        t0 = time.time()
+        while True:
+            line = self._next(max(0.1, timeout - (time.time() - t0)))
+            self.lines.append(line)
+            if line.startswith(token):
+                return line
+
+    def search(self, position: str) -> tuple[str, int | None, float, float]:
+        """(bestmove, reported nodes, reset ms, search ms)."""
+        t0 = time.perf_counter()
+        self.send("ucinewgame")
+        self.send("isready")
+        self._drain_until("readyok")
+        t1 = time.perf_counter()
+        self.send(position)
+        self.send(f"go nodes {self.nodes}")
+        last = None
+        while True:
+            line = self._next(600)
+            if line.startswith("info") and " nodes " in line:
+                last = line
+            if line.startswith("bestmove"):
+                t2 = time.perf_counter()
+                nodes = None
+                if last:
+                    tok = last.split()
+                    nodes = int(tok[tok.index("nodes") + 1])
+                return line.split()[1], nodes, (t1 - t0) * 1e3, (t2 - t1) * 1e3
+
+    def _drain_until(self, token: str) -> None:
+        while True:
+            line = self._next(120)
+            if line.startswith(token):
+                return
+
+    def close(self) -> None:
+        try:
+            self.send("quit")
+            self.proc.wait(timeout=5)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(self.proc.pid, 9)
+            except OSError:
+                pass
+
+
+# ---- game rules (the cells', see the module docstring) ---------------------------------------------------------------
+def outcome_threefold(board: chess.Board) -> str | None:
+    natural = board.outcome(claim_draw=False)
+    if natural is not None:
+        return natural.result()
+    if board.is_repetition(3):
+        return "1/2-1/2"
+    if board.halfmove_clock >= 100:
+        return "1/2-1/2"
+    return None
+
+
+def tb_result(board: chess.Board, tb: chess.syzygy.Tablebase) -> str | None:
+    if chess.popcount(board.occupied) > TB_MAX or board.castling_rights:
+        return None
+    wdl = int(tb.probe_wdl(board))
+    dtz = int(tb.probe_dtz(board))
+    if wdl == 0:
+        if dtz != 0:
+            raise RuntimeError(f"WDL/DTZ mismatch {board.fen()}")
+        return "1/2-1/2"
+    if (wdl > 0) != (dtz > 0):
+        raise RuntimeError(f"WDL/DTZ sign mismatch {board.fen()}")
+    if abs(wdl) == 1:
+        return "1/2-1/2"
+    if board.halfmove_clock != 0:
+        return None
+    stm_wins = wdl > 0
+    white_wins = stm_wins == (board.turn == chess.WHITE)
+    return "1-0" if white_wins else "0-1"
+
+
+def open_tb() -> chess.syzygy.Tablebase:
+    parts = SYZYGY.split(":")
+    if not SYZYGY or len(parts) != 2:
+        raise SystemExit("RUNG_SYZYGY must name the production pair")
+    tb = chess.syzygy.Tablebase()
+    for p in parts:
+        if tb.add_directory(p) == 0:
+            raise SystemExit(f"no tables in {p}")
+    return tb
+
+
+def load_openings() -> list[dict]:
+    if sha256_file(OPENINGS) != OPENINGS_SHA256:
+        raise SystemExit(f"{OPENINGS}: sha256 differs from the ladder's openings file")
+    return [json.loads(x) for x in OPENINGS.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+# ---- worker -----------------------------------------------------------------------------------------------------------
+_ENGINES: dict[str, Engine] = {}
+_TB: chess.syzygy.Tablebase | None = None
+
+
+def _engine(name: str, keep: set[str]) -> Engine:
+    for nm in list(_ENGINES):
+        if nm not in keep:
+            _ENGINES.pop(nm).close()
+    if name not in _ENGINES:
+        _ENGINES[name] = Engine(name)
+    return _ENGINES[name]
+
+
+def play_game(task: dict) -> dict:
+    global _TB
+    if _TB is None:
+        _TB = open_tb()
+    white, black = task["white"], task["black"]
+    fen, moves = (x.strip() for x in task["line"].split("|"))
+    board = chess.Board(fen)
+    for u in moves.split():
+        board.push_uci(u)
+    start = len(board.move_stack)
+    per_move: list[list] = []
+    res, why = "*", "max_plies"
+    t0 = time.time()
+    for ply in range(MAX_PLIES + 1):
+        r = outcome_threefold(board)
+        if r is not None:
+            res, why = r, "rules"
+            break
+        r = tb_result(board, _TB)
+        if r is not None:
+            res, why = r, "syzygy"
+            break
+        if ply == MAX_PLIES:
+            break
+        mover = white if board.turn == chess.WHITE else black
+        eng = _engine(mover, {white, black})
+        played = board.move_stack[start:]
+        pos = f"position fen {fen} moves " + " ".join(moves.split() + [m.uci() for m in played])
+        best, nodes, reset_ms, search_ms = eng.search(pos)
+        mv = chess.Move.from_uci(best)
+        if mv not in board.legal_moves:
+            raise RuntimeError(f"{mover} illegal bestmove {best} at {board.fen()}")
+        board.push(mv)
+        per_move.append([best, nodes, round(reset_ms, 3), round(search_ms, 3)])
+    return {**{k: task[k] for k in ("pairing", "a", "b", "pair_id", "half", "opening_id", "white", "black")},
+            "opening_line": task["line"], "moves": [m[0] for m in per_move], "plies": len(per_move), "result": res,
+            "termination": why, "score_a": (None if res == "*" else
+                                            {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}[res] if task["white"] == task["a"]
+                                            else {"1-0": 0.0, "0-1": 1.0, "1/2-1/2": 0.5}[res]),
+            "nodes": [m[1] for m in per_move], "reset_ms": [m[2] for m in per_move],
+            "search_ms": [m[3] for m in per_move], "wall_s": round(time.time() - t0, 3),
+            "end_fen": board.fen(), "pid": os.getpid()}
+
+
+def engine_identity(name: str) -> dict:
+    e = Engine(name)
+    try:
+        return {"go": f"go nodes {e.nodes}", "options": e.options,
+                "id": [x for x in e.lines if x.startswith("id ")],
+                "tb_lines": sorted({x for x in e.lines if "yzygy" in x or "ablebase" in x})}
+    finally:
+        e.close()
+
+
+def cmd_play(out: Path, pairings: list[tuple[str, str]], offset: int, pairs: int, workers: int) -> None:
+    if sha256_file(SF_BINARY) != SF_SHA256:
+        raise SystemExit("stockfish binary sha256 differs from the ladder's")
+    rows = load_openings()[offset:offset + pairs]
+    if len(rows) != pairs:
+        raise SystemExit("not enough opening rows")
+    (out / "games").mkdir(parents=True, exist_ok=True)
+    (out / "settings").mkdir(parents=True, exist_ok=True)
+    tasks = []
+    for a, b in pairings:
+        label = f"{a}__{b}"
+        gp = out / "games" / f"{label}.jsonl"
+        sp = out / "settings" / f"{label}.json"
+        if not sp.exists():
+            st = {"pairing": label, "a": a, "b": b, "binary_sha256": SF_SHA256, "binary": "stockfish (ladder pin)",
+                  "engines": {a: engine_identity(a), b: engine_identity(b)},
+                  "per_move": "ucinewgame + isready + position fen <root> moves <...> + go nodes N",
+                  "openings_sha256": OPENINGS_SHA256, "draw_rule": DRAW_RULE, "max_plies": MAX_PLIES,
+                  "adjudication": "outcome(claim_draw=False), is_repetition(3), clock>=100; then rule50-aware "
+                                  "Syzygy <= 6 men, no castling (python-chess re-implementation of the cells' rule)",
+                  "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+            sp.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        done = set()
+        if gp.exists():
+            for ln in gp.read_text(encoding="utf-8").splitlines():
+                if ln.strip():
+                    r = json.loads(ln)
+                    done.add((r["pair_id"], r["half"]))
+        for k, row in enumerate(rows):
+            pid = offset + k
+            for half in (0, 1):
+                if (pid, half) in done:
+                    continue
+                white, black = (a, b) if half == 0 else (b, a)
+                tasks.append({"pairing": label, "a": a, "b": b, "pair_id": pid, "half": half,
+                              "opening_id": row["id"], "line": row["line"], "white": white, "black": black})
+    print(f"{len(tasks)} games to play", flush=True)
+    t0 = time.time()
+    n = 0
+    fhs: dict[str, object] = {}
+    with ProcessPoolExecutor(workers) as ex:
+        futs = [ex.submit(play_game, t) for t in tasks]
+        for f in as_completed(futs):
+            r = f.result()
+            fh = fhs.get(r["pairing"])
+            if fh is None:
+                fh = fhs[r["pairing"]] = open(out / "games" / f"{r['pairing']}.jsonl", "a", encoding="utf-8")  # noqa: SIM115
+            fh.write(json.dumps(r) + "\n")  # type: ignore[attr-defined]
+            fh.flush()  # type: ignore[attr-defined]
+            n += 1
+            if n % 200 == 0:
+                print(f"{n}/{len(tasks)} games, {time.time() - t0:.0f}s", flush=True)
+    for fh in fhs.values():
+        fh.close()  # type: ignore[attr-defined]
+    print(f"done {n} games in {time.time() - t0:.0f}s", flush=True)
+
+
+# ---- determinism ------------------------------------------------------------------------------------------------------
+def _det_positions(out: Path, npos: int) -> list[str]:
+    rng = random.Random(20261214)
+    games = []
+    for p in sorted((out / "games").glob("*.jsonl")):
+        games += [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+    rng.shuffle(games)
+    pos = []
+    for g in games[:npos]:
+        fen, moves = (x.strip() for x in g["opening_line"].split("|"))
+        k = rng.randrange(0, max(1, g["plies"]))
+        pos.append(f"position fen {fen} moves " + " ".join(moves.split() + g["moves"][:k]))
+    return pos
+
+
+def _det_one(args: tuple[str, list[str]]) -> list[dict]:
+    name, positions = args
+    e = Engine(name)
+    rows = []
+    try:
+        reps = [[e.search(p)[:2] for p in positions] for _ in range(3)]
+    finally:
+        e.close()
+    e2 = Engine(name)
+    try:
+        fresh = [e2.search(p)[:2] for p in positions]
+    finally:
+        e2.close()
+    for i, p in enumerate(positions):
+        got = [r[i] for r in reps] + [fresh[i]]
+        rows.append({"rung": name, "position": p, "moves": [g[0] for g in got], "nodes": [g[1] for g in got],
+                     "same_move": len({g[0] for g in got}) == 1, "same_nodes": len({g[1] for g in got}) == 1})
+    return rows
+
+
+def cmd_determinism(out: Path, rungs: list[str], npos: int) -> None:
+    positions = _det_positions(out, npos)
+    with ProcessPoolExecutor(4) as ex, open(out / "determinism.jsonl", "w", encoding="utf-8") as fh:
+        for rows in ex.map(_det_one, [(r, positions) for r in rungs]):
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+            sm = sum(r["same_move"] for r in rows)
+            sn = sum(r["same_nodes"] for r in rows)
+            print(f"{rows[0]['rung']}: same move in {sm}/{len(rows)}, same nodes in {sn}/{len(rows)}", flush=True)
+
+
+# ---- fit --------------------------------------------------------------------------------------------------------------
+def read_all(out: Path) -> list[dict]:
+    games = []
+    for p in sorted((out / "games").glob("*.jsonl")):
+        seen = set()
+        for x in p.read_text(encoding="utf-8").splitlines():
+            if x.strip():
+                g = json.loads(x)
+                key = (g["pairing"], g["pair_id"], g["half"])
+                if key in seen:
+                    raise SystemExit(f"duplicate game row {key}")
+                seen.add(key)
+                games.append(g)
+    return games
+
+
+def pts_a(g: dict) -> float:
+    return 0.5 if g["score_a"] is None else float(g["score_a"])
+
+
+def fit_elo(stats: dict[tuple[str, str], tuple[float, float]], players: list[str], anchor: str,
+            iters: int = 200) -> dict[str, float]:
+    """Max-likelihood logistic Elo (draw = half point; Ordo/BayesElo-free 'quasi-binomial'), anchor = 0.
+    stats: (a, b) -> (points of a, games)."""
+    r = dict.fromkeys(players, 0.0)
+    k = math.log(10) / 400
+    for _ in range(iters):
+        grad = dict.fromkeys(players, 0.0)
+        hess = dict.fromkeys(players, 0.0)
+        for (a, b), (s, n) in stats.items():
+            p = 1 / (1 + math.exp(-k * (r[a] - r[b])))
+            grad[a] += k * (s - n * p)
+            grad[b] -= k * (s - n * p)
+            h = k * k * n * p * (1 - p)
+            hess[a] += h
+            hess[b] += h
+        mx = 0.0
+        for pl in players:
+            if pl == anchor or hess[pl] <= 0:
+                continue
+            step = grad[pl] / hess[pl]
+            step = max(-200.0, min(200.0, step))
+            r[pl] += step
+            mx = max(mx, abs(step))
+        shift = r[anchor]
+        for pl in players:
+            r[pl] -= shift
+        if mx < 1e-7:
+            break
+    return r
+
+
+def elo_of(score: float) -> float | None:
+    if not 0 < score < 1:
+        return None
+    return -400 * math.log10(1 / score - 1)
+
+
+def pct(v: list[float], q: float) -> float:
+    s = sorted(v)
+    i = q * (len(s) - 1)
+    lo = int(math.floor(i))
+    hi = min(lo + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (i - lo)
+
+
+def cmd_fit(out: Path, boot: int, anchor: str) -> dict:
+    games = read_all(out)
+    pairings = sorted({(g["a"], g["b"]) for g in games})
+    players = sorted({p for ab in pairings for p in ab})
+    # per opening pair: (a,b) -> pair_id -> points of a over its 2 games
+    by_pair: dict[int, dict[tuple[str, str], tuple[float, int]]] = {}
+    for g in games:
+        d = by_pair.setdefault(g["pair_id"], {})
+        s, n = d.get((g["a"], g["b"]), (0.0, 0))
+        d[(g["a"], g["b"])] = (s + pts_a(g), n + 1)
+    pair_ids = sorted(by_pair)
+
+    def stats_of(ids: list[int]) -> dict[tuple[str, str], tuple[float, float]]:
+        st: dict[tuple[str, str], list[float]] = {}
+        for i in ids:
+            for ab, (s, n) in by_pair[i].items():
+                x = st.setdefault(ab, [0.0, 0.0])
+                x[0] += s
+                x[1] += n
+        return {ab: (v[0], v[1]) for ab, v in st.items()}
+
+    base = stats_of(pair_ids)
+    connected = {anchor}
+    changed = True
+    while changed:
+        changed = False
+        for a, b in base:
+            if (a in connected) != (b in connected):
+                connected |= {a, b}
+                changed = True
+    if set(players) - connected:
+        raise SystemExit(f"players not connected to {anchor}: {set(players) - connected}")
+    point = fit_elo(base, players, anchor)
+    rng = random.Random(2026121401)
+    boots: dict[str, list[float]] = {p: [] for p in players}
+    direct_boot: dict[tuple[str, str], list[float]] = {ab: [] for ab in pairings}
+    adj_boot: dict[tuple[str, str], list[float]] = {}
+    order = sorted(players, key=lambda p: point[p])
+    adjacent = list(zip(order, order[1:]))
+    for ab in adjacent:
+        adj_boot[ab] = []
+    for _ in range(boot):
+        ids = [pair_ids[rng.randrange(len(pair_ids))] for _ in pair_ids]
+        st = stats_of(ids)
+        if set(st) != set(base):
+            continue
+        rb = fit_elo(st, players, anchor, iters=60)
+        for p in players:
+            boots[p].append(rb[p])
+        for ab in adjacent:
+            adj_boot[ab].append(rb[ab[1]] - rb[ab[0]])
+        for ab, (s, n) in st.items():
+            e = elo_of(min(max(s / n, 0.5 / n), 1 - 0.5 / n))
+            direct_boot[ab].append(e if e is not None else float("nan"))
+    lines = [f"games {len(games)} over {len(pairings)} pairings, {len(pair_ids)} opening pairs; bootstrap {boot} "
+             f"resamples of opening pairs (all pairings jointly); anchor {anchor} = 0", "",
+             "fitted ratings (Elo vs anchor, 95 % percentile interval):"]
+    cost = per_move_cost(games)
+    ratings = {}
+    for p in order:
+        lo, hi = pct(boots[p], 0.025), pct(boots[p], 0.975)
+        ratings[p] = {"elo": point[p], "lo": lo, "hi": hi, **cost.get(p, {})}
+        c = cost.get(p, {})
+        lines.append(f"  {p:>6}: {point[p]:+7.1f} [{lo:+7.1f}, {hi:+7.1f}]   search {c.get('search_ms_mean', 0):6.2f} ms "
+                     f"(median {c.get('search_ms_median', 0):6.2f}), reset {c.get('reset_ms_mean', 0):5.2f} ms, "
+                     f"nodes/move {c.get('nodes_mean', 0):7.0f}, moves {c.get('moves', 0)}")
+    lines += ["", "adjacent gaps on the fitted scale (upper - lower):"]
+    gaps = {}
+    for a, b in adjacent:
+        v = adj_boot[(a, b)]
+        gaps[f"{b}-{a}"] = {"diff": point[b] - point[a], "lo": pct(v, 0.025), "hi": pct(v, 0.975)}
+        lines.append(f"  {b:>6} - {a:<6}: {point[b] - point[a]:+7.1f} [{pct(v, 0.025):+7.1f}, {pct(v, 0.975):+7.1f}]")
+    lines += ["", "direct pairings (score of A, direct Elo A-B, fitted A-B, residual):"]
+    direct = {}
+    for a, b in pairings:
+        s, n = base[(a, b)]
+        sc = s / n
+        e = elo_of(sc)
+        v = [x for x in direct_boot[(a, b)] if not math.isnan(x)]
+        fitted = point[a] - point[b]
+        direct[f"{a}:{b}"] = {"games": n, "score": sc, "elo": e, "lo": pct(v, 0.025) if v else None,
+                              "hi": pct(v, 0.975) if v else None, "fitted": fitted,
+                              "wdl": wdl_of([g for g in games if (g["a"], g["b"]) == (a, b)])}
+        et = "sat" if e is None else f"{e:+7.1f} [{pct(v, 0.025):+7.1f}, {pct(v, 0.975):+7.1f}]"
+        lines.append(f"  {a:>6} : {b:<6} n={int(n):4d} score {sc:.3f} W/D/L {direct[f'{a}:{b}']['wdl']}  direct {et}  "
+                      f"fitted {fitted:+7.1f}" + ("" if e is None else f"  resid {e - fitted:+6.1f}"))
+    # triangles: X-Y direct vs X-Z + Z-Y, from direct pairings, bootstrap by opening pair
+    lines += ["", "consistency triangles (direct A-C vs direct A-B + direct B-C), paired bootstrap:"]
+    dset = {(a, b) for a, b in pairings}
+
+    def d_of(st: dict, a: str, b: str) -> float | None:
+        if (a, b) in st:
+            s, n = st[(a, b)]
+            return elo_of(min(max(s / n, 0.5 / n), 1 - 0.5 / n))
+        if (b, a) in st:
+            s, n = st[(b, a)]
+            e = elo_of(min(max(s / n, 0.5 / n), 1 - 0.5 / n))
+            return None if e is None else -e
+        return None
+
+    def has(a: str, b: str) -> bool:
+        return (a, b) in dset or (b, a) in dset
+
+    tri = {}
+    for a in players:
+        for b in players:
+            for c in players:
+                if len({a, b, c}) < 3 or not (has(a, b) and has(b, c) and has(a, c)):
+                    continue
+                if not (point[a] > point[b] > point[c]):
+                    continue
+                key = f"{a}>{b}>{c}"
+                obs = []
+                rng2 = random.Random(hash(key) & 0xFFFF)
+                for _ in range(min(boot, 1000)):
+                    ids = [pair_ids[rng2.randrange(len(pair_ids))] for _ in pair_ids]
+                    st = stats_of(ids)
+                    x, y, z = d_of(st, a, c), d_of(st, a, b), d_of(st, b, c)
+                    if None not in (x, y, z):
+                        obs.append(x - (y + z))  # type: ignore[operator]
+                x, y, z = d_of(base, a, c), d_of(base, a, b), d_of(base, b, c)
+                if None in (x, y, z) or not obs:
+                    continue
+                res = x - (y + z)  # type: ignore[operator]
+                tri[key] = {"direct_ac": x, "sum": y + z, "resid": res,  # type: ignore[operator]
+                            "lo": pct(obs, 0.025), "hi": pct(obs, 0.975)}
+                lines.append(f"  {key}: direct {x:+7.1f} vs {y:+7.1f} {z:+7.1f} = {y + z:+7.1f}; "  # type: ignore[operator]
+                             f"resid {res:+6.1f} [{pct(obs, 0.025):+6.1f}, {pct(obs, 0.975):+6.1f}]")
+    js = {"anchor": anchor, "games": len(games), "pairings": len(pairings), "opening_pairs": len(pair_ids),
+          "bootstrap": boot, "ratings": ratings, "adjacent": gaps, "direct": direct, "triangles": tri}
+    (out / "fit.json").write_text(json.dumps(js, indent=1), encoding="utf-8")
+    txt = "\n".join(lines) + "\n"
+    (out / "fit.txt").write_text(txt, encoding="utf-8")
+    sys.stdout.write(txt)
+    return js
+
+
+def wdl_of(gs: list[dict]) -> str:
+    w = sum(pts_a(g) == 1.0 for g in gs)
+    d = sum(pts_a(g) == 0.5 for g in gs)
+    l_ = sum(pts_a(g) == 0.0 for g in gs)
+    return f"{w}/{d}/{l_}"
+
+
+def per_move_cost(games: list[dict]) -> dict[str, dict]:
+    acc: dict[str, dict[str, list[float]]] = {}
+    for g in games:
+        for i, (nd, rs, se) in enumerate(zip(g["nodes"], g["reset_ms"], g["search_ms"])):
+            mover = g["white"] if i % 2 == (0 if _white_first(g) else 1) else g["black"]
+            a = acc.setdefault(mover, {"n": [], "r": [], "s": []})
+            if nd is not None:
+                a["n"].append(nd)
+            a["r"].append(rs)
+            a["s"].append(se)
+    out = {}
+    for p, a in acc.items():
+        s = sorted(a["s"])
+        out[p] = {"moves": len(s), "search_ms_mean": sum(s) / len(s), "search_ms_median": s[len(s) // 2],
+                  "reset_ms_mean": sum(a["r"]) / len(a["r"]), "nodes_mean": sum(a["n"]) / max(1, len(a["n"]))}
+    return out
+
+
+def _white_first(g: dict) -> bool:
+    return _white_first_line(g["opening_line"])
+
+
+@functools.lru_cache(maxsize=None)
+def _white_first_line(line: str) -> bool:
+    fen, moves = (x.strip() for x in line.split("|"))
+    b = chess.Board(fen)
+    for u in moves.split():
+        b.push_uci(u)
+    return b.turn == chess.WHITE
+
+
+# ---- duplication ------------------------------------------------------------------------------------------------------
+def _positions(g: dict) -> list[str]:
+    fen, moves = (x.strip() for x in g["opening_line"].split("|"))
+    b = chess.Board(fen)
+    for u in moves.split():
+        b.push_uci(u)
+    out = [b.epd()]
+    for u in g["moves"]:
+        b.push_uci(u)
+        out.append(b.epd())
+    return out
+
+
+def cmd_dups(out: Path) -> dict:
+    """Within each pairing: identical games, and games from DIFFERENT openings that reach a common position (a
+    transposition merge) and how much of the rest is then identical (a duplicated tail)."""
+    games = read_all(out)
+    by: dict[str, list[dict]] = {}
+    for g in games:
+        by.setdefault(g["pairing"], []).append(g)
+    res = {}
+    lines = ["pairing | games | distinct move sequences | games merging with another opening's game (same position, "
+             "same mover) | of those: identical tail after the merge | mean merge ply (post-opening)"]
+    for pairing, gs in sorted(by.items()):
+        seqs = {(g["opening_line"], tuple(g["moves"]), g["white"]) for g in gs}
+        first_seen: dict[tuple[str, str], tuple[int, int]] = {}   # (epd, white engine) -> (game idx, ply)
+        pos = [_positions(g) for g in gs]
+        merged, tails, plies = 0, 0, []
+        for gi, (g, ps) in enumerate(zip(gs, pos)):
+            hit = None
+            for k, e in enumerate(ps[1:], start=1):          # post-opening positions only
+                key = (e, g["white"])
+                if key in first_seen and gs[first_seen[key][0]]["pair_id"] != g["pair_id"]:
+                    hit = (first_seen[key], k)
+                    break
+            if hit is not None:
+                merged += 1
+                (gj, kj), k = hit
+                plies.append(k)
+                if gs[gj]["moves"][kj:] == g["moves"][k:]:
+                    tails += 1
+            for k, e in enumerate(ps[1:], start=1):
+                first_seen.setdefault((e, g["white"]), (gi, k))
+        res[pairing] = {"games": len(gs), "distinct": len(seqs), "merged": merged, "identical_tail": tails,
+                        "mean_merge_ply": (sum(plies) / len(plies)) if plies else None}
+        lines.append(f"{pairing} | {len(gs)} | {len(seqs)} | {merged} ({merged / len(gs):.1%}) | {tails} | "
+                     + (f"{sum(plies) / len(plies):.1f}" if plies else "-"))
+    rows = load_openings()
+    lines.append("")
+    for lo, hi in ((0, 400), (0, 2400)):
+        e = {}
+        for k in range(lo, hi):
+            fen, moves = (x.strip() for x in rows[k]["line"].split("|"))
+            b = chess.Board(fen)
+            for u in moves.split():
+                b.push_uci(u)
+            e.setdefault(b.epd(), []).append(k)
+        lines.append(f"opening rows [{lo}, {hi}): {hi - lo} rows, {len(e)} distinct start positions")
+    txt = "\n".join(lines) + "\n"
+    (out / "dups.txt").write_text(txt, encoding="utf-8")
+    (out / "dups.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+    sys.stdout.write(txt)
+    return res
+
+
+# ---- cost -------------------------------------------------------------------------------------------------------------
+def _cpu_s(pid: int) -> float:
+    f = Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()
+    return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def cmd_cost(out: Path, rungs: list[str], npos: int) -> None:
+    """Per move, one engine on one core, the cells' protocol: wall ms of the reset (ucinewgame + isready) and of the
+    search, and the Stockfish process's CPU ms per move (utime + stime). Positions sampled from banked games."""
+    positions = _det_positions(out, npos)
+    rows = []
+    for name in rungs:
+        e = Engine(name)
+        try:
+            c0, t0 = _cpu_s(e.proc.pid), time.perf_counter()
+            rs, ss = [], []
+            for p in positions:
+                _b, _n, r, s = e.search(p)
+                rs.append(r)
+                ss.append(s)
+            wall = (time.perf_counter() - t0) * 1e3 / len(positions)
+            cpu = (_cpu_s(e.proc.pid) - c0) * 1e3 / len(positions)
+        finally:
+            e.close()
+        ss.sort()
+        row = {"rung": name, "positions": len(positions), "reset_ms": sum(rs) / len(rs), "search_ms": sum(ss) / len(ss),
+               "search_ms_median": ss[len(ss) // 2], "search_ms_p95": ss[int(0.95 * (len(ss) - 1))],
+               "wall_ms_per_move": wall, "sf_cpu_ms_per_move": cpu}
+        rows.append(row)
+        print(json.dumps(row), flush=True)
+    (out / "cost.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        raise SystemExit(__doc__)
+    cmd, rest = argv[0], argv[1:]
+    workers = 4
+    if "--workers" in rest:
+        i = rest.index("--workers")
+        workers = int(rest[i + 1])
+        del rest[i:i + 2]
+    if cmd == "play":
+        pairings = [tuple(x.split(":")) for x in rest[1].split(",")]
+        cmd_play(Path(rest[0]), pairings, int(rest[2]), int(rest[3]), workers)  # type: ignore[arg-type]
+    elif cmd == "determinism":
+        cmd_determinism(Path(rest[0]), rest[1].split(","), int(rest[2]))
+    elif cmd == "fit":
+        boot = int(rest[rest.index("--boot") + 1]) if "--boot" in rest else 2000
+        anchor = rest[rest.index("--anchor") + 1] if "--anchor" in rest else "e2500"
+        cmd_fit(Path(rest[0]), boot, anchor)
+    elif cmd == "dups":
+        cmd_dups(Path(rest[0]))
+    elif cmd == "cost":
+        cmd_cost(Path(rest[0]), rest[1].split(","), int(rest[2]))
+    else:
+        raise SystemExit(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

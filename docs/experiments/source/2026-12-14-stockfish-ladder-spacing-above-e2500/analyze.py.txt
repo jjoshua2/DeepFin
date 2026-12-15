@@ -1,0 +1,247 @@
+"""CPU-only calibration readout. Final mode requires the complete prespecified game grid."""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import math
+from pathlib import Path
+import sys
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from validate import HERE, INPUT, PLAN, admit, dump, need, sha
+
+SEED = 2026121401
+SCALE = 400 / math.log(10)
+
+
+def solve(design, points, counts):
+    """Anchored logistic Bradley-Terry fit. Full Newton steps, every sample must converge."""
+    ratings = np.zeros((len(points), design.shape[1]))
+    for it in range(40):
+        p = 1 / (1 + np.exp(-(ratings @ design.T)))
+        g = (points - counts * p) @ design
+        h = design.T @ ((counts * p * (1 - p))[:, :, None] * design)
+        step = np.linalg.solve(h, g[..., None])[..., 0]
+        size = np.max(np.abs(step))
+        need(np.isfinite(size), "nonfinite fit")
+        if size * SCALE < 1e-7:
+            return ratings * SCALE, it, size * SCALE
+        ratings += step / np.maximum(1.0, np.max(np.abs(step), axis=1))[:, None]
+    raise ValueError("did not converge")
+
+
+def describe(x):
+    return dict(elo=float(x[0]), lo=float(np.quantile(x[1:], 0.025)), hi=float(np.quantile(x[1:], 0.975)))
+
+
+def fit(obs, reps):
+    edges = sorted(obs)
+    labels = [tuple(k.split("__")) for k in edges]
+    players = sorted({r for edge in labels for r in edge} - {"e2500"})
+    d = np.array([[int(k == a) - int(k == b) for k in players] for a, b in labels], dtype=float)
+    need(np.linalg.matrix_rank(d) == len(players), "disconnected")
+    r = np.random.default_rng(SEED)
+    w = np.vstack([np.ones((1, 400)), r.multinomial(400, np.full(400, 1 / 400), size=reps)])
+    y = np.zeros((400, len(edges)))
+    n = np.zeros_like(y)
+    for j, key in enumerate(edges):
+        m = len(obs[key])
+        y[:m, j] = obs[key]
+        n[:m, j] = 2
+    points, counts = w @ y, w @ n
+    need(np.all(counts > 0), "missing bootstrap edge")
+    values, iterations, bound = solve(d, points, counts)
+    rating = {k: values[:, i] for i, k in enumerate(players)}
+    rating["e2500"] = np.zeros(reps + 1)
+    order = sorted(rating, key=lambda k: rating[k][0])
+    gaps = {b + "-" + a: describe(rating[b] - rating[a]) for a, b in itertools.combinations(order, 2)}
+    direct = {}
+    logit = {}
+    for i, (a, b) in enumerate(labels):
+        p = points[:, i] / counts[:, i]
+        sat = int(np.count_nonzero((p <= 0) | (p >= 1)))
+        e = {}
+        if not sat:
+            x = SCALE * np.log(p / (1 - p))
+            logit[a, b], logit[b, a] = x, -x
+            e = describe(x)
+        direct[edges[i]] = dict(
+            score=float(p[0]),
+            score_lo=float(np.quantile(p[1:], 0.025)),
+            score_hi=float(np.quantile(p[1:], 0.975)),
+            games=int(counts[0, i]),
+            fitted=float(rating[a][0] - rating[b][0]),
+            saturated=sat,
+            **e,
+        )
+    tri = {}
+    for a, b, c in itertools.combinations(reversed(order), 3):
+        keys = [(a, c), (a, b), (b, c)]
+        if all(x in logit for x in keys):
+            tri[a + ">" + b + ">" + c] = describe(logit[a, c] - logit[a, b] - logit[b, c])
+    return dict(
+        ratings={k: describe(v) for k, v in rating.items()},
+        order=order,
+        gaps=gaps,
+        direct=direct,
+        triangles=tri,
+        seed=SEED,
+        boot=reps,
+        iterations=iterations,
+        max_final_step_elo=bound,
+    )
+
+
+def recommend(result):
+    """Choose 4–7 rising node budgets with supported gains and top coverage."""
+    ratings = result["ratings"]
+    pool = sorted((k for k in ratings if k.startswith("n") and ratings[k]["lo"] > 0), key=lambda k: int(k[1:]))
+    choices = []
+    for count in range(4, 8):
+        for selected in itertools.combinations(pool, count):
+            prev = "e2500"
+            sizes = []
+            for k in selected:
+                gap = result["gaps"].get(k + "-" + prev)
+                if not gap or gap["lo"] <= 0:
+                    break
+                sizes.append(gap["elo"])
+                prev = k
+            else:
+                choices.append(
+                    (
+                        (
+                            -ratings[prev]["elo"],
+                            max(sizes),
+                            -count,
+                            sum((s - sum(sizes) / count) ** 2 for s in sizes),
+                            selected,
+                        ),
+                        sizes,
+                    )
+                )
+    if not choices:
+        return None
+    key, sizes = min(choices)
+    return dict(selected=list(key[-1]), steps=sizes, feasible=len(choices))
+
+
+def rule(result, choice, out):
+    src = (INPUT / "rules/ladder4_rule.py").read_text()
+    start = src.index("UPPER = ")
+    end = src.index("NEW_RUNGS = ", start)
+    upper = [(k, int(k[1:])) for k in choice["selected"]]
+    src = src[:start] + "UPPER = " + repr(upper) + "\n" + src[end:]
+    src = src.replace(
+        "and against the net they were reported bunched",
+        "and the earlier deep-move agreement proxy suggested compression",
+    )
+    src = src.replace(
+        "SF-vs-SF they sit inside the n-rung span, and the earlier deep-move agreement proxy suggested compression",
+        "the earlier deep-move agreement proxy suggested compression",
+    )
+    tab = [
+        "    " + repr(k) + ": " + repr(tuple(round(result["ratings"][k][v], 4) for v in ("elo", "lo", "hi"))) + ","
+        for k in ["e2500"] + choice["selected"]
+    ]
+    src = src.replace("float, float, float]] = {}", "float, float, float]] = {\n" + "\n".join(tab) + "\n}")
+    src += """
+
+def start_rung(previous: str) -> str:
+    if previous not in vlr.LADDER_ORDER:
+        raise ValueError("unknown VLR rung")
+    return previous if previous in LADDER4_ORDER else "e2500"
+"""
+    (out / "ladder4_rule.py").write_text(src)
+
+
+def render(data, result, out):
+    is_full = data["mode"] == "FULL"
+    choice = recommend(result) if is_full else None
+    fmt = lambda x: f"{x['elo']:+.1f} [{x['lo']:+.1f}, {x['hi']:+.1f}]"
+    a = ["# Stockfish ladder spacing above e2500", "", "CPU calibration only. No network strength claim.", ""]
+    if not is_full:
+        a += ["**SMOKE ONLY. The game grid and replay are incomplete.**", ""]
+    elif choice:
+        rule(result, choice, out)
+        a += [
+            "Proposed upper order from e2500 is " + " → ".join(choice["selected"]) + ".",
+            "",
+            "The fitted adjacent gaps in Elo are " + ", ".join(f"{v:.1f}" for v in choice["steps"]) + ".",
+            "",
+        ]
+    else:
+        a += ["**HOLD. Fewer than four supported upper steps.**", ""]
+    stats = data["stats"]
+    a += [
+        f"{sum(s['games'] for s in stats.values()):,} games across {len(stats)} pairings, "
+        f"{sum(s['replayed'] for s in stats.values()):,} legal replays through first adjudication.",
+        f"The first 100, first 400 and full 2,400 openings have "
+        + ", ".join(str(data["distinct_positions"][str(i)]) for i in [100, 400, 2400])
+        + " distinct starting positions respectively.",
+        "",
+        "## Fitted spacing",
+        "",
+        "| Rung | Elo vs e2500 [95%] | Moves | Mean reported nodes | Mean cold reset + search ms |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for k in result["order"]:
+        rows = [s["moves"][k] for s in stats.values() if k in s["moves"]]
+        n = sum(x["moves"] for x in rows)
+        a.append(
+            f"| {k} | {fmt(result['ratings'][k])} | {n:,} | {sum(x['nodes_sum'] for x in rows) / n:.1f} | "
+            f"{sum(x['reset_ms'] + x['search_ms'] for x in rows) / n:.2f} |"
+        )
+    a += [
+        "",
+        "## Direct checks",
+        "",
+        "| A / B | W/D/L | Score A [95%] | Fitted A−B | Replayed games sharing a position / nonempty tail |",
+        "|---|---|---|---:|---:|",
+    ]
+    for k, x in result["direct"].items():
+        s = stats[k]
+        a.append(
+            f"| {k.replace('__', ' / ')} | {'/'.join(map(str, s['wdl']))} | "
+            f"{x['score']:.4f} [{x['score_lo']:.4f}, {x['score_hi']:.4f}] | {x['fitted']:+.1f} | "
+            f"{s['shared_games']} / {s['repeated_tail_games']} |"
+        )
+    a += [
+        "",
+        "## Triangle residuals",
+        "",
+        "Direct A−C minus the sum of A−B and B−C in Elo. A triangle is omitted if any sample saturates. "
+        "The four smaller top comparisons use only the first 100 opening pairs.",
+        "",
+    ]
+    for k, x in result["triangles"].items():
+        a.append("- " + k + "  " + fmt(x))
+    a += [
+        "",
+        f"Opening bootstrap with {result['boot']:,} draws and seed {SEED}. "
+        f"The largest remaining Newton step was {result['max_final_step_elo']:.2g} Elo.",
+        "",
+    ]
+    (out / "evidence.md").write_text("\n".join(a))
+    dump(out / "fit.json", {**result, "recommendation": choice, "mode": data["mode"]})
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("bank", type=Path)
+    p.add_argument("out", type=Path)
+    p.add_argument("--smoke", action="store_true")
+    args = p.parse_args()
+    args.out.mkdir()
+    data = admit(args.bank, args.out, args.smoke)
+    result = fit(data["pairs"], 64 if args.smoke else 2000)
+    render(data, result, args.out)
+    print((args.out / "evidence.md").read_text(), flush=True)
+
+
+if __name__ == "__main__":
+    main()

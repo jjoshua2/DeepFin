@@ -1,0 +1,52 @@
+PASS reject duplicate
+PASS reject opening
+PASS reject colors
+PASS reject score
+PASS reject array length
+PASS reject range
+PASS reject nodes
+PASS reject n256 protocol
+PASS reject n256 protocol
+PASS reject n256 identity or tables
+PASS reject no PLAY_DONE
+PASS reject file set
+PASS reject FAILED present
+PASS repeat fit and subset hold
+# Stockfish ladder spacing above e2500
+
+CPU calibration only. No network strength claim.
+
+**SMOKE ONLY. The game grid and replay are incomplete.**
+
+3,200 games across 4 pairings, 32 legal replays through first adjudication.
+The first 100, first 400 and full 2,400 openings have 100, 400, 2400 distinct starting positions respectively.
+
+## Fitted spacing
+
+| Rung | Elo vs e2500 [95%] | Moves | Mean reported nodes | Mean cold reset + search ms |
+|---|---|---:|---:|---:|
+| e2350 | -105.6 [-123.9, -87.8] | 44,864 | 4051.2 | 36.48 |
+| n256 | -85.5 [-106.0, -64.8] | 43,142 | 257.5 | 32.43 |
+| n384 | -33.1 [-58.0, -6.1] | 43,202 | 384.4 | 36.67 |
+| e2500 | +0.0 [+0.0, +0.0] | 176,401 | 4077.2 | 39.26 |
+| n512 | +47.2 [+25.5, +69.8] | 44,907 | 511.8 | 33.04 |
+
+## Direct checks
+
+| A / B | W/D/L | Score A [95%] | Fitted A−B | Replayed games sharing a position / nonempty tail |
+|---|---|---|---:|---:|
+| e2350 / e2500 | 241/82/477 | 0.3525 [0.3288, 0.3762] | -105.6 | 0 / 0 |
+| n256 / e2500 | 273/61/466 | 0.3794 [0.3520, 0.4078] | -85.5 | 0 / 0 |
+| n384 / e2500 | 333/58/409 | 0.4525 [0.4172, 0.4912] | -33.1 | 0 / 0 |
+| n512 / e2500 | 426/56/318 | 0.5675 [0.5366, 0.5991] | +47.2 | 0 / 0 |
+
+## Triangle residuals
+
+Direct A−C minus the sum of A−B and B−C in Elo. A triangle is omitted if any sample saturates. The four smaller top comparisons use only the first 100 opening pairs.
+
+
+Opening bootstrap with 64 draws and seed 2026121401. The largest remaining Newton step was 1.1e-13 Elo.
+
+PASS reject unknown VLR rung
+PASS synthetic 24-edge grid, ratings and fallback, 37 rule probes
+PASS saturated edge has no direct Elo

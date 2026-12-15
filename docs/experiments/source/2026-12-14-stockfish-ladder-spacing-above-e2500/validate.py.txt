@@ -1,0 +1,235 @@
+"""Validate the frozen ladder-spacing observations. Imports no producer code."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+import hashlib
+import json
+import math
+from pathlib import Path
+from statistics import median
+
+import chess
+import chess.syzygy
+
+HERE = Path(__file__).resolve().parent
+INPUT = HERE / "input"
+MAIN = """e2350:e2500 n256:e2500 n384:e2500 n512:e2500 n768:e2500 n1024:e2500
+e2650:e2500 e2800:e2500 e2950:e2500 e3100:e2500 n256:n384 n384:n512 n512:n768
+n768:n1024 n1024:n1536 n1536:n2048 n2048:n3072 n3072:n4096 e2650:n512 e3100:n1024""".split()
+SAT = "n1536:e2500 n2048:e2500 n3072:e2500 n4096:e2500".split()
+PLAN = {key.replace(":", "__"): 400 if key in MAIN else 100 for key in MAIN + SAT}
+BINARY = "2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e"
+BOOK = "88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf"
+ENGINE = "id name Stockfish dev-20260420-ed651aab"
+TB_LINE = "info string Found 510 WDL and 510 DTZ tablebase files (up to 6-man)."
+ADJ = (
+    "outcome(claim_draw=False), is_repetition(3), clock>=100; then rule50-aware "
+    "Syzygy <= 6 men, no castling (python-chess re-implementation of the cells' rule)"
+)
+
+
+def need(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def sha(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def dump(path, data):
+    with path.open("x") as f:
+        json.dump(data, f, indent=2, sort_keys=True, allow_nan=False)
+        f.write("\n")
+
+
+def settings(s, key, options):
+    a, b = key.split("__")
+    need((s["pairing"], s["a"], s["b"]) == (key, a, b), "settings pairing")
+    need(s["binary_sha256"] == BINARY and s["openings_sha256"] == BOOK, "source hashes")
+    need(s["draw_rule"] == "threefold" and s["max_plies"] == 600 and s["adjudication"] == ADJ, "rules")
+    need(s["per_move"] == "ucinewgame + isready + position fen <root> moves <...> + go nodes N", "protocol")
+    need(set(s["engines"]) == {a, b}, "engine names")
+    for k, e in s["engines"].items():
+        n = k[1:] if k.startswith("n") else "4096"
+        tail = (
+            [["UCI_LimitStrength", "false"]]
+            if k.startswith("n")
+            else [["UCI_LimitStrength", "true"], ["UCI_Elo", k[1:]]]
+        )
+        need(e["options"] == options + tail and e["go"] == "go nodes " + n, k + " protocol")
+        need(ENGINE in e["id"] and TB_LINE in e["tb_lines"], k + " identity or tables")
+
+
+def row(g, key, opening, seen, pairs):
+    a, b = key.split("__")
+    i, h = g["pair_id"], g["half"]
+    need(type(i) is int and 0 <= i < pairs and type(h) is int and h in (0, 1), "range")
+    need((i, h) not in seen, "duplicate")
+    seen.add((i, h))
+    need((g["pairing"], g["a"], g["b"]) == (key, a, b), "game pairing")
+    need((g["white"], g["black"]) == ((b, a) if h else (a, b)), "colors")
+    need(g["opening_id"] == opening["id"] and g["opening_line"] == opening["line"], "opening")
+    p = g["plies"]
+    need(type(p) is int and 0 <= p <= 600, "plies")
+    need(all(len(g[x]) == p for x in ["nodes", "moves", "search_ms", "reset_ms"]), "array length")
+    need(all(type(v) is int and v > 0 for v in g["nodes"]), "nodes")
+    need(all(math.isfinite(t) and t >= 0 for t in g["reset_ms"] + g["search_ms"] + [g["wall_s"]]), "times")
+    raw = {"*": None, "1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}[g["result"]]
+    need(g["score_a"] == (raw if raw is None or not h else 1 - raw), "score")
+    need(
+        (raw is None and p == 600 and g["termination"] == "max_plies")
+        or (raw is not None and g["termination"] in ("rules", "syzygy")),
+        "termination",
+    )
+    return 0.5 if raw is None else g["score_a"]
+
+
+def resolve(board, tb):
+    natural = board.outcome(claim_draw=False)
+    if natural is not None:
+        return natural.result(), "rules"
+    if board.halfmove_clock >= 100 or board.is_repetition(3):
+        return "1/2-1/2", "rules"
+    if board.castling_rights or board.occupied.bit_count() > 6:
+        return None
+    w, d = tb.probe_wdl(board), tb.probe_dtz(board)
+    need(
+        (w == 0 and d == 0) or (w * d > 0 and ((abs(w) == 1 and abs(d) > 100) or (abs(w) == 2 and abs(d) <= 100))),
+        "WDL/DTZ",
+    )
+    if abs(w) < 2:
+        return "1/2-1/2", "syzygy"
+    if board.halfmove_clock == 0:
+        return ("1-0" if board.turn == (w > 0) else "0-1"), "syzygy"
+    return None
+
+
+def replay(g, start, tb, overlap):
+    b = start.copy()
+    for k, move in enumerate(g["moves"]):
+        need(resolve(b, tb) is None, "past adjudication")
+        if k:
+            overlap.add(b, g, k)
+        b.push_uci(move)
+    need(b.fen() == g["end_fen"], "end FEN")
+    result = resolve(b, tb)
+    if result is None and g["plies"] == 600:
+        result = ("*", "max_plies")
+    need(result == (g["result"], g["termination"]), "result or reason")
+
+
+class Overlap:
+    """Count both games, omit terminal positions and empty suffixes."""
+
+    def __init__(self):
+        self.first = defaultdict(list)
+        self.shared = set()
+        self.tails = set()
+
+    def add(self, b, g, k):
+        ident = g["pair_id"], g["half"]
+        matches = self.first[(b.epd(), g["white"])]
+        for other, moves, ply in matches:
+            if other[0] != ident[0]:
+                self.shared.update([ident, other])
+                if moves[ply:] == g["moves"][k:]:
+                    self.tails.update([ident, other])
+        matches.append((ident, g["moves"], k))
+
+
+def admit(src, out, test=False):
+    plan = dict(list(PLAN.items())[:4]) if test else PLAN
+    checksums = {}
+
+    def checked(p):
+        checksums[str(p.relative_to(src))] = sha(p)
+        return p
+
+    if not test:
+        need(not (src / "FAILED").exists(), "FAILED present")
+        need((src / "PLAY_DONE").is_file() and checked(src / "PLAY_DONE").read_text().strip(), "no PLAY_DONE")
+        for folder, suffix in [("games", ".jsonl"), ("settings", ".json")]:
+            need({p.name for p in (src / folder).iterdir()} == {k + suffix for k in plan}, "file set")
+    ref = json.loads(next((INPUT / "cellcopy").glob("settings_*.json")).read_text())
+    opt = ref["lc0"]["options"][:3]
+    book = INPUT / "bankcopy/ladder3_2400.jsonl"
+    need(sha(book) == ref["openings"]["sha256"] == BOOK, "book digest")
+    need(sha(INPUT / "stockfish") == ref["lc0"]["binary_sha256"] == BINARY, "engine digest")
+    need(opt == [["Threads", "1"], ["Hash", "16"], ["SyzygyPath", ref["ours"]["syzygy"]]], "reference options")
+    openings = [json.loads(x) for x in book.read_text().splitlines()]
+    starts = []
+    for op in openings:
+        fen, moves = op["line"].split("|")
+        b = chess.Board(fen.strip())
+        for m in moves.split():
+            b.push_uci(m)
+        starts.append(b)
+    need(len(openings) == len(set(op["id"] for op in openings)) == 2400, "book IDs")
+    tb = chess.syzygy.Tablebase()
+    for path in opt[-1][1].split(":"):
+        need(tb.add_directory(path) > 0, "missing tables")
+    need(len(set(map(id, tb.wdl.values()))) == len(set(map(id, tb.dtz.values()))) == 510, "table count")
+    stats, totals = {}, {}
+    for key, n in plan.items():
+        s = json.loads(checked(src / "settings" / (key + ".json")).read_text())
+        settings(s, key, opt)
+        path = checked(src / "games" / (key + ".jsonl"))
+        seen, wdl, term, overlap = set(), Counter(), Counter(), Overlap()
+        search = defaultdict(list)
+        pairs = [0.0] * n
+        replayed = 0
+        for line in path.open():
+            g = json.loads(line)
+            i = g["pair_id"]
+            value = row(g, key, openings[i], seen, n)
+            pairs[i] += value
+            wdl[value] += 1
+            term[g["termination"]] += 1
+            if not test or i < 4:
+                replay(g, starts[i], tb, overlap)
+                replayed += 1
+            sides = [g["white"], g["black"]][:: 1 if starts[i].turn else -1]
+            for k, vals in enumerate(zip(g["nodes"], g["reset_ms"], g["search_ms"], strict=True)):
+                search[sides[k % 2]].append(vals)
+        need(len(seen) == n * 2, "incomplete halves")
+        moves = {}
+        for rung, values in search.items():
+            nodes, resets, searches = zip(*values)
+            budget = int(rung[1:]) if rung.startswith("n") else 4096
+            need(0.9 <= median(nodes) / budget <= 1.1, "implausible median nodes")
+            moves[rung] = dict(
+                moves=len(nodes),
+                nodes_median=median(nodes),
+                nodes_min=min(nodes),
+                nodes_max=max(nodes),
+                nodes_sum=sum(nodes),
+                reset_ms=sum(resets),
+                search_ms=sum(searches),
+            )
+        stats[key] = dict(
+            games=len(seen),
+            replayed=replayed,
+            wdl=[wdl[1], wdl[0.5], wdl[0]],
+            endings=dict(term),
+            moves=moves,
+            shared_games=len(overlap.shared),
+            repeated_tail_games=len(overlap.tails),
+        )
+        totals[key] = pairs
+        print(key, stats[key]["wdl"], replayed, "replayed", flush=True)
+    tb.close()
+    for name, digest in checksums.items():
+        need(sha(src / name) == digest, "source changed during read")
+    need(test or sum(x["games"] for x in stats.values()) == 16800, "total")
+    data = dict(
+        mode="SMOKE" if test else "FULL",
+        pairs=totals,
+        stats=stats,
+        sha256=checksums,
+        distinct_positions={str(k): len({b.epd() for b in starts[:k]}) for k in [100, 400, 2400]},
+    )
+    dump(out / "validated.json", data)
+    return data
