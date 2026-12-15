@@ -113,29 +113,35 @@ python3 scripts/predeploy_check.py --config <the yaml the restart will read> \
 
 It stops, restarts and edits nothing. It reads the yaml through a temporary copy, and
 it runs the strict resume on a temporary folder of copied sidecars and symlinked weights.
-Its child processes hide the GPU and run at `nice -n 19` on one thread. It exits 1 if
-any line reads FAIL.
+Its child processes hide the GPU and run at `nice -n 19` on one thread. Every git
+command it runs passes `--no-optional-locks`. With `--live-dir` it reads the live
+HEAD and imports live code in a child process whose working directory and run
+`--work-dir` are temporary; it builds, checks out and writes nothing there. It exits 1
+if any line reads FAIL.
 
 | Check | What it proves | Source |
 | --- | --- | --- |
-| `checkout` | The deploy checkout is not the live one or an `ops/live-*` branch, and is `origin/main`. With `--live-dir`, it also counts the PRs and production files the deploy adds. | branch lifecycle |
+| `checkout` | The deploy checkout is not the live one or an `ops/live-*` branch (FAIL). It WARNs when HEAD is not the local `origin/main` or tracked files are modified. | branch lifecycle |
+| `live-revision`, `live-only-commits` (`--live-dir`) | The PRs and production files the deploy adds. A WARN lists commits on live that this checkout lacks, which the deploy would drop. | branch lifecycle |
 | `import-path` | `chess_anti_engine` imports from the deploy checkout, not through an editable install that points at live. | deploy readiness 12-03 |
-| `extensions` | The `train.sh` extension gate passes here: built in this checkout, current, with build records. | #1947, #1952 |
-| `config-launch`, `config-trial`, `config-dead-keys` | `run.main()` accepts the yaml up to `run_tune` (captured, nothing starts). `TrialConfig.from_dict` accepts it, and no dead key holds a live value. These are failure classes (a), (b) and (d). | CLAUDE.md |
-| `config-diff` (`--live-dir`) | Which flattened values the same yaml realizes differently on live code, and whether live code refuses the yaml (a rollback hazard). | deploy readiness 12-03 |
-| `aot-packages` | AOT packages carry #1949's shape metadata. Skipped when AOT is off, as in production. | #1949 |
-| `shm-attach` | On this interpreter, a broker-slot client attach reads the slot, and its close leaves the broker's segment in place. Python 3.10 takes the new POSIX path. | #1949 |
-| `checkpoint-files`, `holdout`, `pid-state` | The resume's required files are present. The holdout verifies, or for a pre-#1950 checkpoint at least loads, so the restart does not silently start a new ruler. The PID state passes the strict-resume validation. | #1950, #1955 |
-| `strict-resume` | `scripts/strict_resume.py` restores the checkpoint on CPU, and with `--replay-dir` checks the replay record. `--skip-strict-resume` leaves it out; it needs about twice `trainer.pt` in memory. | #1859 |
+| `extensions` | The `train.sh` extension gate passes here: built in this checkout, current, with build records. | `train.sh` |
+| `config-launch`, `config-trial`, `config-dead-keys` | `run.main()` accepts the yaml as `train.sh`'s restart runs it (`--mode tune --resume`) up to `run_tune`, which is replaced by a capture that raises, so nothing starts. `TrialConfig.from_dict` accepts it, and no dead key holds a live value. These are failure classes (a), (b) and (d). A C-core gate exit is reported as an extension problem, not a config refusal. | CLAUDE.md |
+| `config-diff` (`--live-dir`) | The same launch runs on live code. It diffs three layers: the captured base config, the `TrialConfig` fields and `trainer_kwargs_from_config`. Defaults of keys the yaml never sets are included. Changed values and keys only one side realizes are WARN; run-specific keys (`work_dir`, `_yaml_config_path`, `device`) are left out. If live code refuses the yaml, a rollback needs the original yaml. | deploy readiness 12-03 |
+| `aot-packages` | AOT packages carry #1949's shape metadata. Skipped when AOT is off, as in production, and when the launch check did not complete. | #1949 |
+| `shm-attach` | On this interpreter, a broker-slot client attach reads the slot without calling the resource tracker, and its close leaves the broker's segment in place. Python before 3.13 takes the POSIX path. | #1949 |
+| `checkpoint-files`, `holdout`, `pid-state` | The resume's required files: `trainer.pt`, `trial_meta.json` with its required keys, `rng_state.json`, and `replay_identity.json` when a replay fingerprint is recorded. With `--trainer-pt` or `--holdout-npz` the file must also be back in the checkpoint folder, because the restart reads it there. The holdout verifies against the checkpoint's own encoding, or for a pre-#1950 checkpoint at least loads. The PID state passes the resume's own `_init_pid(..., require_complete=True)`. | #1950, #1955 |
+| `strict-resume` | `scripts/strict_resume.py` restores the checkpoint on CPU, and with `--replay-dir` checks the replay record. Any WARNING line makes it WARN. `--skip-strict-resume` leaves it out; it needs about twice `trainer.pt` in memory. | #1653 |
 | `checkpoint-bank` (`--bank-dir`) | The rolling checkpoint bank's newest copy is recent (`loop_health`'s rule, default 400 min), so a rollback copy exists. | `loop_health` |
 | `processes` | Information only: which training, worker, watchdog and ratchet processes run, and from which directory. | |
 
-It then prints what can only be watched after the restart. That covers the selfplay
-clients' polling back-off (#1949: compare the workers' `dispatcher live stats` lines
-and the iteration time with the last iterations before the deploy), the restart order
-of the two loops, the `holdout init` line, the mapped `.so` files and the new replay
-report column (#1951). It also gives the Confounds notes for #1947 and #1948 and the
-UCI-only prewarm change (#1954), which is not part of the training loop.
+It then prints what can only be watched after the restart: selfplay throughput when the
+broker is on, the restart order of the two loops, the `holdout init` line and the mapped
+`.so` files. Items tied to one PR are printed only when the deploy adds that PR, judged
+from merge commits against the live HEAD. Without `--live-dir` they are labelled "if this
+deploy includes #NNNN". These items cover the #1949 polling back-off, the #1951 replay
+report column, and the UCI-only prewarm change (#1954). They also give Confounds notes for
+#1947, where positions with only kings and bishops, all on squares of one colour, are now
+dead draws for any number of bishops (after underpromotions), and for #1948.
 
 ## Driving training
 

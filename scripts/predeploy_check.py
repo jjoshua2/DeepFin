@@ -23,6 +23,11 @@ Run it from the deploy checkout, with the interpreter train.sh uses:
         [--replay-dir <trial replay dir>] [--live-dir <live checkout>] \\
         [--bank-dir <bank_rolling_checkpoints.sh's BANK_DIR>]
 
+With --live-dir, the live checkout's HEAD is read with read-only git commands
+and its code is imported in a child process (working directory and work_dir
+both temporary) to realize the same config there; nothing in it is built,
+checked out or written.
+
 Exit status: 0 when nothing failed, 1 when a check failed, 2 for bad arguments.
 
 The heavy checks run in child processes with the GPU hidden
@@ -74,6 +79,52 @@ PRODUCTION_PATHS = (
 )
 
 AOT_SHAPES_KEY = b"DEEPFIN_CONSTANT_SHAPES_V1"  # inference.AOT_SHAPES_KEY (#1949)
+C_CORE_REFUSAL_EXIT_CODE = 78  # ext_check.C_CORE_REFUSAL_EXIT_CODE
+
+# The three layers of the realized config that the config diff compares: what
+# run.py hands run_tune, the trial's typed view of it, and the Trainer's
+# constructor arguments.
+REALIZED_LAYERS = (
+    ("base_config", "base config"),
+    ("trial_config", "TrialConfig"),
+    ("trainer_kwargs", "Trainer kwargs"),
+)
+# Keys whose value names this check's temporary files or this machine, not
+# the run. Both checkouts realize the config with the same temporary paths, so
+# these are excluded only to keep the listing to what a restart changes.
+RUN_SPECIFIC_KEYS = frozenset(
+    {"_yaml_config_path", "work_dir", "device", "config", "log_dir"}
+)
+
+# After-restart watch items tied to one PR: printed only when the deploy adds
+# that PR (or, without --live-dir, labelled as conditional on it).
+PR_WATCH_ITEMS: dict[int, str] = {
+    1949: (
+        "Selfplay polling back-off (#1949): workers waiting on the inference broker poll 1,000 times, "
+        "then sleep 50 us for 100 polls, then 1 ms per poll, instead of spinning. Lower worker CPU is "
+        "expected; a clear drop in leaf_per_s or longer iterations points at the back-off."
+    ),
+    1951: (
+        "Replay report (#1951): status.csv gains replay_rows_by_syzygy_outcome_mode. Shards that predate "
+        "the outcome-mode field count as legacy_none; new rows should carry the configured mode."
+    ),
+    1947: (
+        "Run record Confounds line (#1947): self-play and search end as dead draws the positions with "
+        "only kings and bishops where every bishop stands on squares of one colour, whatever the number "
+        "of bishops (after underpromotions). Before, only one bishop a side counted. A small "
+        "data-affecting change."
+    ),
+    1948: (
+        "Run record Confounds line (#1948): emergency easing changes only for PID settings unlike "
+        "pbt2_small's (its PR shows no difference on pbt2_small's settings)."
+    ),
+    1954: (
+        "UCI engine only (#1954), not the training loop: scripts/uci_prewarm.py now fails when the engine "
+        "hangs on quit (30 s), stops early, exits with an error, reports degraded or fallback mode or "
+        "returns no move. A prewarm failure is now a real engine problem to read, not noise. Run it only "
+        "on an idle GPU."
+    ),
+}
 
 
 @dataclass
@@ -187,14 +238,17 @@ def classify_holdout(
 
 def classify_strict_resume(returncode: int, output: str) -> Result:
     """Map ``scripts/strict_resume.py``'s documented exit statuses."""
-    tail = [line for line in output.strip().splitlines() if line.strip()][-12:]
+    lines = [line for line in output.strip().splitlines() if line.strip()]
+    tail = lines[-12:]
     if returncode == 0:
-        warn = [line for line in tail if line.startswith("WARNING")]
+        # A WARNING can come before the last lines (log records, replay notes).
+        warn = [line for line in lines if "WARNING" in line]
         status = WARN if warn else PASS
         summary = "the checkpoint restores on this checkout" + (
-            " (with warnings)" if warn else ""
+            f" ({len(warn)} warning line(s))" if warn else ""
         )
-        return Result(status, "strict-resume", summary, tail)
+        details = [line for line in warn if line not in tail][:20] + tail
+        return Result(status, "strict-resume", summary, details)
     if returncode == 3:
         return Result(FAIL, "strict-resume", "the resume refuses this checkpoint", tail)
     if returncode == 4:
@@ -212,19 +266,64 @@ def classify_strict_resume(returncode: int, output: str) -> Result:
     )
 
 
+def _canon(value: Any) -> str:
+    """One comparable spelling of a JSON value (NaN equals NaN here)."""
+    return json.dumps(value, sort_keys=True, default=repr)
+
+
+def _short(value: Any, width: int = 100) -> str:
+    text = _canon(value)
+    return text if len(text) <= width else text[: width - 3] + "..."
+
+
 def diff_realized(
     live: dict[str, Any], deploy: dict[str, Any], *, limit: int = 25
 ) -> list[str]:
-    """Keys of the flattened config whose value differs between live code and
-    the deploy checkout for the same YAML."""
-    changed = sorted(k for k in set(live) & set(deploy) if live[k] != deploy[k])
-    lines = [f"{k}: live={live[k]!r} -> deploy={deploy[k]!r}" for k in changed[:limit]]
-    if len(changed) > limit:
-        lines.append(f"... and {len(changed) - limit} more")
-    only_live = sorted(set(live) - set(deploy))
-    if only_live:
-        lines.append(f"only live code realizes: {', '.join(only_live[:limit])}")
+    """One layer of the realized config, live code against the deploy
+    checkout, for the same YAML. Lists changed values, then keys only one side
+    realizes, each with its value; run-specific keys are left out."""
+    keys_live = set(live) - RUN_SPECIFIC_KEYS
+    keys_deploy = set(deploy) - RUN_SPECIFIC_KEYS
+    changed = sorted(
+        k for k in keys_live & keys_deploy if _canon(live[k]) != _canon(deploy[k])
+    )
+    entries = [
+        f"{k}: live={_short(live[k])} -> deploy={_short(deploy[k])}" for k in changed
+    ]
+    entries += [
+        f"{k}: only the deploy realizes it (={_short(deploy[k])})"
+        for k in sorted(keys_deploy - keys_live)
+    ]
+    entries += [
+        f"{k}: only live code realizes it (={_short(live[k])})"
+        for k in sorted(keys_live - keys_deploy)
+    ]
+    lines = entries[:limit]
+    if len(entries) > limit:
+        lines.append(f"... and {len(entries) - limit} more")
     return lines
+
+
+def diff_realized_layers(
+    live: dict[str, Any], deploy: dict[str, Any], *, limit: int = 25
+) -> tuple[list[str], list[str]]:
+    """Diff every layer in :data:`REALIZED_LAYERS`. Returns (differences,
+    problems): a layer one side could not realize is a problem, not a diff."""
+    lines: list[str] = []
+    problems: list[str] = []
+    for key, label in REALIZED_LAYERS:
+        a, b = live.get(key), deploy.get(key)
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            for side, layer, errors in (
+                ("live code", a, live),
+                ("the deploy", b, deploy),
+            ):
+                if not isinstance(layer, dict):
+                    why = errors.get("errors", {}).get(key, "not realized")
+                    problems.append(f"{label}: {side} could not realize it ({why})")
+            continue
+        lines += [f"[{label}] {line}" for line in diff_realized(a, b, limit=limit)]
+    return lines, problems
 
 
 def scan_aot_package(path: Path) -> bool | None:
@@ -246,7 +345,13 @@ def scan_aot_package(path: Path) -> bool | None:
     return False
 
 
-def check_aot_dir(aot_dir: str, deploy_dir: Path) -> Result:
+def check_aot_dir(aot_dir: str | None, deploy_dir: Path) -> Result:
+    if aot_dir is None:
+        return Result(
+            SKIP,
+            "aot-packages",
+            "not known: the launch check did not complete, so the config's AOT setting was not read",
+        )
     if not aot_dir:
         return Result(
             SKIP,
@@ -369,19 +474,130 @@ def probe_import_path(args: argparse.Namespace) -> None:
     )
 
 
-def probe_flatten(args: argparse.Namespace) -> None:
-    """The flattened config this checkout realizes for the YAML (category (a))."""
-    from chess_anti_engine.utils.config_yaml import (
-        flatten_run_config_defaults,
-        load_yaml_file,
-    )
+def _jsonable(value: Any) -> Any:
+    """A JSON-safe copy of a realized config value (repr for anything else)."""
+    import dataclasses
+    import enum
+
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {
+            f.name: _jsonable(getattr(value, f.name)) for f in dataclasses.fields(value)
+        }
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_jsonable(v) for v in value), key=repr)
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    if isinstance(value, enum.Enum):
+        return _jsonable(value.value)
+    return repr(value)
+
+
+class _LaunchCaptured(BaseException):
+    """Raised by the stand-in for run_tune. A BaseException, so no ``except
+    Exception`` in run.main can swallow it and carry on past run_tune."""
+
+
+def launch_argv(yaml_copy: str, work_dir: str) -> list[str]:
+    """run.py's arguments for a restart: train.sh passes ``--config <yaml>
+    --mode tune`` and adds ``--resume`` when tune state exists. The work dir
+    is a temporary one, so nothing run.py derives from it lands in the run."""
+    return [
+        "chess_anti_engine.run",
+        "--config",
+        yaml_copy,
+        "--mode",
+        "tune",
+        "--resume",
+        "--work-dir",
+        work_dir,
+    ]
+
+
+def _capture_launch(
+    yaml_copy: str, work_dir: str | None
+) -> tuple[dict | None, str | None]:
+    """:func:`_capture_launch_in` with a temporary work dir when none is given:
+    run.py must never be pointed at the YAML's own (live) work_dir here."""
+    if work_dir:
+        return _capture_launch_in(yaml_copy, work_dir)
+    with tempfile.TemporaryDirectory(prefix="predeploy_work_") as tmp:
+        return _capture_launch_in(yaml_copy, str(Path(tmp) / "work"))
+
+
+def _capture_launch_in(yaml_copy: str, work_dir: str) -> tuple[dict | None, str | None]:
+    """run.main() up to run_tune. Returns (base_config, None) or (None, why).
+
+    run_tune is replaced (in the harness and, if run.py holds its own
+    reference, there too) by a capture that raises, so no server, broker,
+    worker, Ray session or trial starts and nothing after run_tune runs.
+    """
+    import chess_anti_engine.tune.harness as harness
+    from chess_anti_engine import run as run_mod
 
     try:
-        flat = flatten_run_config_defaults(load_yaml_file(args.yaml_copy))
-    except Exception as exc:  # the loader's refusal is the answer
-        _emit({"error": f"{type(exc).__name__}: {exc}"})
-        return
-    _emit({"flat": {k: v for k, v in flat.items() if not k.startswith("_")}})
+        from chess_anti_engine.ext_check import C_CORE_REFUSAL_EXIT_CODE as c_core_exit
+    except ImportError:  # older code: the value it has always had
+        c_core_exit = C_CORE_REFUSAL_EXIT_CODE
+    captured: dict[str, Any] = {}
+
+    def _capture(*, base_config: dict, **_kw: Any) -> None:
+        captured.update(base_config)
+        raise _LaunchCaptured
+
+    targets = [m for m in (harness, run_mod) if hasattr(m, "run_tune")]
+    saved = [(m, m.run_tune) for m in targets]
+    for m in targets:
+        m.run_tune = _capture  # type: ignore[attr-defined]
+    argv = sys.argv
+    sys.argv = launch_argv(yaml_copy, work_dir)
+    why: str | None = None
+    try:
+        run_mod.main()
+    except _LaunchCaptured:
+        pass
+    except SystemExit as exc:
+        if exc.code == c_core_exit:
+            why = (
+                f"the C-core gate refuses (exit {exc.code}): the native extensions this code "
+                "imports are missing, stale or partial; the config was not the reason"
+            )
+        else:
+            why = f"the launch refuses this config: {exc.code}"
+    except Exception as exc:
+        why = f"the launch refuses this config: {type(exc).__name__}: {exc}"
+    finally:
+        sys.argv = argv
+        for m, fn in saved:
+            m.run_tune = fn  # type: ignore[attr-defined]
+    if not captured:
+        return None, why or "run.main() returned without reaching run_tune"
+    return captured, None
+
+
+def _realize(base: dict) -> dict[str, Any]:
+    """The three layers of :data:`REALIZED_LAYERS`, JSON-safe, with the error
+    of any layer this code cannot build."""
+    out: dict[str, Any] = {"base_config": _jsonable(base), "errors": {}}
+    try:
+        from chess_anti_engine.tune.trial_config import TrialConfig
+
+        # Every field, as dataclasses.asdict gives it, without asdict's deepcopy.
+        out["trial_config"] = _jsonable(TrialConfig.from_dict(base))
+    except Exception as exc:
+        out["errors"]["trial_config"] = f"{type(exc).__name__}: {exc}"
+    try:
+        from chess_anti_engine.train.trainer import trainer_kwargs_from_config
+
+        out["trainer_kwargs"] = _jsonable(trainer_kwargs_from_config(base))
+    except Exception as exc:
+        out["errors"]["trainer_kwargs"] = f"{type(exc).__name__}: {exc}"
+    return out
 
 
 def probe_launch(args: argparse.Namespace) -> None:
@@ -389,82 +605,47 @@ def probe_launch(args: argparse.Namespace) -> None:
 
     Covers the loader (category (a)), run.py's validate_config and transport
     checks, the C-core gate, TrialConfig.from_dict (category (b)) and the
-    dead-key refusal (category (d)). run_tune is replaced by a capture, so no
-    server, broker, worker or trial starts.
+    dead-key refusal (category (d)). Also returns the realized config at three
+    layers for the live/deploy diff.
     """
     results: list[Result] = []
-    import chess_anti_engine.tune.harness as harness
-    from chess_anti_engine import run as run_mod
-
-    captured: dict[str, Any] = {}
-
-    def _capture(*, base_config: dict, **_kw: Any) -> None:
-        captured.update(base_config)
-
-    real_run_tune = harness.run_tune
-    harness.run_tune = _capture  # type: ignore[assignment]
-    argv = sys.argv
-    sys.argv = ["chess_anti_engine.run", "--config", args.yaml_copy, "--mode", "tune"]
-    try:
-        run_mod.main()
-    except SystemExit as exc:
-        if exc.code not in (0, None):
-            results.append(
-                Result(
-                    FAIL, "config-launch", f"the launch refuses this config: {exc.code}"
-                )
-            )
-    except Exception as exc:
-        results.append(
-            Result(
-                FAIL,
-                "config-launch",
-                f"the launch refuses this config: {type(exc).__name__}: {exc}",
-            )
-        )
-    finally:
-        sys.argv = argv
-        harness.run_tune = real_run_tune  # type: ignore[assignment]
-    if not captured:
-        if not results:
-            results.append(
-                Result(
-                    FAIL,
-                    "config-launch",
-                    "run.main() returned without reaching run_tune",
-                )
-            )
-        _emit(results)
+    base, why = _capture_launch(args.yaml_copy, args.work_dir)
+    if base is None:
+        _emit([Result(FAIL, "config-launch", str(why))])
         return
     results.append(
         Result(
             PASS,
             "config-launch",
-            "the YAML passes the loader, run.py's validation and the C-core gate",
+            "the YAML passes the loader, run.py's validation and the C-core gate (as a --resume launch)",
         )
     )
-
-    from chess_anti_engine.tune.trainable_config_ops import dead_config_key_violations
-    from chess_anti_engine.tune.trial_config import TrialConfig
-
-    try:
-        TrialConfig.from_dict(captured)
-        results.append(
-            Result(
-                PASS,
-                "config-trial",
-                "TrialConfig.from_dict accepts the realized config",
-            )
+    realized = _realize(base)
+    trial_error = realized["errors"].get("trial_config")
+    results.append(
+        Result(
+            FAIL if trial_error else PASS,
+            "config-trial",
+            f"the trial would die at start: {trial_error}"
+            if trial_error
+            else "TrialConfig.from_dict accepts the realized config",
         )
+    )
+    try:
+        from chess_anti_engine.tune.trainable_config_ops import (
+            dead_config_key_violations,
+        )
+
+        bad = list(dead_config_key_violations(base))
     except Exception as exc:
+        bad = None
         results.append(
             Result(
                 FAIL,
-                "config-trial",
-                f"the trial would die at start: {type(exc).__name__}: {exc}",
+                "config-dead-keys",
+                f"the dead-key check could not run: {type(exc).__name__}: {exc}",
             )
         )
-    bad = list(dead_config_key_violations(captured))
     if bad:
         results.append(
             Result(
@@ -474,30 +655,97 @@ def probe_launch(args: argparse.Namespace) -> None:
                 [f"{k}={v!r} (inert: {inert!r})" for k, v, inert in bad],
             )
         )
-    else:
+    elif bad is not None:
         results.append(
             Result(PASS, "config-dead-keys", "no dead key carries a live value")
         )
-    broker = bool(captured.get("distributed_inference_broker_enabled", False))
     _emit(
         {
             "results": [r.as_dict() for r in results],
-            "aot_dir": str(captured.get("distributed_inference_aot_dir") or ""),
-            "broker_enabled": broker,
-            "sf_pid_enabled": bool(captured.get("sf_pid_enabled", True)),
+            "aot_dir": str(base.get("distributed_inference_aot_dir") or ""),
+            "broker_enabled": bool(
+                base.get("distributed_inference_broker_enabled", False)
+            ),
+            "realized": realized,
         }
     )
 
 
+def _peek_arch(trainer_pt: Path) -> dict | None:
+    """trainable_init.peek_checkpoint_arch on *trainer_pt*, through a
+    temporary folder that links to it (the function takes a Ray checkpoint)."""
+    from types import SimpleNamespace
+
+    from chess_anti_engine.tune.trainable_init import peek_checkpoint_arch
+
+    if not trainer_pt.is_file():
+        return None
+    with tempfile.TemporaryDirectory(prefix="predeploy_arch_") as tmp:
+        (Path(tmp) / "trainer.pt").symlink_to(trainer_pt.resolve())
+        return peek_checkpoint_arch(SimpleNamespace(to_directory=lambda: tmp))
+
+
+def _checkpoint_file_problems(
+    ckpt: Path, trainer_pt: Path, args: argparse.Namespace
+) -> list[str]:
+    """The required-file refusals of ``trainable_init._restore_from_ray_checkpoint``
+    for a same-trial resume, plus the files an override stood in for."""
+    from chess_anti_engine.tune._utils import load_optional_json
+    from chess_anti_engine.tune.trainable_init import RESUME_REQUIRED_META_KEYS
+
+    problems: list[str] = []
+    for flag, name, given in (
+        ("--trainer-pt", "trainer.pt", args.trainer_pt),
+        ("--holdout-npz", "holdout.npz", args.holdout_npz),
+    ):
+        if given and not (ckpt / name).is_file():
+            problems.append(
+                f"{ckpt / name} is not a file. The restart reads that path, not {flag} "
+                f"{given}: put the file back there before restarting"
+            )
+    if not trainer_pt.is_file():
+        problems.append(
+            f"{trainer_pt} (model, optimizer, scheduler, step, ZClip) is missing"
+        )
+    meta_path = ckpt / "trial_meta.json"
+    meta = load_optional_json(meta_path) if meta_path.exists() else None
+    if not meta_path.exists():
+        problems.append("trial_meta.json is missing")
+    elif meta is None:
+        problems.append("trial_meta.json exists but is unreadable")
+    else:
+        absent = [k for k in RESUME_REQUIRED_META_KEYS if k not in meta]
+        if absent:
+            problems.append(f"trial_meta.json lacks {absent}")
+        if "replay_fingerprint" in meta:
+            ident_path = ckpt / "replay_identity.json"
+            ident = load_optional_json(ident_path) if ident_path.exists() else None
+            if not ident_path.exists():
+                problems.append(
+                    "replay_identity.json is missing, but trial_meta.json records a replay_fingerprint"
+                )
+            elif ident is None:
+                problems.append("replay_identity.json exists but is unreadable")
+            elif ident.get("fingerprint") != meta["replay_fingerprint"]:
+                problems.append(
+                    "replay_identity.json does not match the replay fingerprint trial_meta.json recorded"
+                )
+    rng_path = ckpt / "rng_state.json"
+    if not rng_path.exists():
+        problems.append("rng_state.json is missing")
+    elif load_optional_json(rng_path) is None:
+        problems.append("rng_state.json exists but is unreadable")
+    return problems
+
+
 def probe_checkpoint(args: argparse.Namespace) -> None:
-    """Sidecars, holdout (#1950) and PID state (#1955) of the checkpoint."""
+    """Sidecars, holdout (#1950) and PID state (#1955) of the checkpoint,
+    judged against the config the launch realizes."""
     from chess_anti_engine.encoding.encode import input_plane_count
     from chess_anti_engine.moves.encode import policy_size_for_encoding
+    from chess_anti_engine.tune._utils import load_optional_json
     from chess_anti_engine.tune.holdout_state import read_holdout_arrays
-    from chess_anti_engine.tune.trainable import (
-        PID_RESUME_REQUIRED_KEYS,
-        _insane_pid_values,
-    )
+    from chess_anti_engine.tune.trainable import _init_pid
     from chess_anti_engine.tune.trial_config import TrialConfig
     from chess_anti_engine.utils.config_yaml import (
         flatten_run_config_defaults,
@@ -505,23 +753,19 @@ def probe_checkpoint(args: argparse.Namespace) -> None:
     )
 
     ckpt = Path(args.checkpoint_dir)
-    config = flatten_run_config_defaults(load_yaml_file(args.yaml_copy))
-    tc = TrialConfig.from_dict(config)
     results: list[Result] = []
+    config, _ = _capture_launch(args.yaml_copy, args.work_dir)
+    if config is None:
+        # Reported by config-launch; judge the checkpoint by the YAML alone.
+        config = flatten_run_config_defaults(load_yaml_file(args.yaml_copy))
+    tc = TrialConfig.from_dict(config)
 
     trainer_pt = Path(args.trainer_pt) if args.trainer_pt else ckpt / "trainer.pt"
-    missing = [
-        str(p)
-        for p in (trainer_pt, ckpt / "trial_meta.json", ckpt / "rng_state.json")
-        if not p.is_file()
-    ]
-    if missing:
+    problems = _checkpoint_file_problems(ckpt, trainer_pt, args)
+    if problems:
         results.append(
             Result(
-                FAIL,
-                "checkpoint-files",
-                "the resume refuses: required files are missing",
-                missing,
+                FAIL, "checkpoint-files", "the resume refuses this checkpoint", problems
             )
         )
     else:
@@ -529,27 +773,30 @@ def probe_checkpoint(args: argparse.Namespace) -> None:
             Result(
                 PASS,
                 "checkpoint-files",
-                f"trainer.pt ({trainer_pt.stat().st_size:,} B) and sidecars present",
+                f"trainer.pt ({trainer_pt.stat().st_size:,} B) and the required sidecars are present",
             )
         )
 
-    meta: dict[str, Any] | None = None
-    try:
-        loaded = json.loads((ckpt / "trial_meta.json").read_text(encoding="utf-8"))
-        meta = loaded if isinstance(loaded, dict) else None
-    except (OSError, ValueError):
-        meta = None
+    meta = load_optional_json(ckpt / "trial_meta.json")
     holdout = Path(args.holdout_npz) if args.holdout_npz else ckpt / "holdout.npz"
     rows, problem = None, None
     if holdout.is_file():
         try:
             arrs = read_holdout_arrays(holdout, meta or {})
             rows = int(arrs["x"].shape[0])
+            # As the resume does: planes against the checkpoint's own encoding
+            # (a deliberate migration changes the config's), policy width
+            # against the run's.
+            arch = _peek_arch(trainer_pt)
+            encoding = (arch or {}).get("input_extra_features", tc.input_extra_features)
             planes, width = int(arrs["x"].shape[1]), int(arrs["policy_target"].shape[1])
-            want_planes = input_plane_count(tc.input_extra_features)
+            want_planes = input_plane_count(encoding)
             want_width = policy_size_for_encoding(tc.policy_encoding)
             if planes != want_planes or width != want_width:
-                problem = f"{planes} planes / policy {width}, but the config needs {want_planes} / {want_width}"
+                problem = (
+                    f"{planes} planes / policy {width}, but the checkpoint's encoding needs "
+                    f"{want_planes} planes and the run policy {want_width}"
+                )
         except Exception as exc:
             problem = f"{type(exc).__name__}: {exc}"
     results.append(
@@ -559,72 +806,88 @@ def probe_checkpoint(args: argparse.Namespace) -> None:
     )
 
     pid_path = ckpt / "pid_state.json"
-    if not bool(config.get("sf_pid_enabled", True)):
+    if not tc.sf_pid_enabled:
         results.append(Result(SKIP, "pid-state", "the PID is off in this config"))
-    elif not pid_path.is_file():
-        results.append(
-            Result(FAIL, "pid-state", "the resume refuses: pid_state.json is missing")
-        )
     else:
+        state = load_optional_json(pid_path) if pid_path.exists() else None
         try:
-            state = json.loads(pid_path.read_text(encoding="utf-8"))
-            if not isinstance(state, dict):
-                raise ValueError("not a JSON object")
-            problems = [
-                f"missing {k}" for k in PID_RESUME_REQUIRED_KEYS if k not in state
-            ]
-            problems += _insane_pid_values(state)
-        except (OSError, ValueError) as exc:
-            problems = [f"unreadable: {exc}"]
-            state = {}
-        if problems:
+            # The resume's own PID restore, with no Stockfish to sync.
+            pid = _init_pid(tc, config, state, None, require_complete=True)
+        except Exception as exc:
+            where = "missing" if not pid_path.exists() else "present"
             results.append(
-                Result(FAIL, "pid-state", "the resume refuses this PID state", problems)
+                Result(
+                    FAIL,
+                    "pid-state",
+                    f"the resume refuses this PID state (pid_state.json {where})",
+                    [f"{type(exc).__name__}: {exc}"],
+                )
             )
         else:
             results.append(
                 Result(
                     PASS,
                     "pid-state",
-                    f"PID state passes the strict resume checks (nodes={state.get('nodes')} "
-                    f"wdl_regret={state.get('wdl_regret')} ema_winrate={state.get('ema_winrate')})",
+                    "the resume's PID restore (_init_pid, require_complete) accepts it: "
+                    f"nodes={getattr(pid, 'nodes', '?')} wdl_regret={(state or {}).get('wdl_regret')} "
+                    f"ema_winrate={(state or {}).get('ema_winrate')}",
                 )
             )
     _emit(results)
 
 
 def probe_shm(_args: argparse.Namespace) -> None:
-    """The #1949 broker-slot attach on this interpreter: a client's close must
-    leave the broker's segment in place."""
+    """The #1949 broker-slot attach on this interpreter: a client's attach and
+    close must not touch the resource tracker (it keeps a set, so a client's
+    unregister drops the broker's entry) and must leave the segment in place."""
+    from multiprocessing import resource_tracker
     from multiprocessing.shared_memory import SharedMemory
 
     from chess_anti_engine.inference import _attach_slot
 
     name = f"deepfin_predeploy_{os.getpid()}"
     owner = SharedMemory(name=name, create=True, size=4096)
+    calls: list[str] = []
     try:
         owner.buf[0] = 42
-        client = _attach_slot(name=name)
-        seen = client.buf[0]
-        client.close()
+        real = resource_tracker.register, resource_tracker.unregister
+        resource_tracker.register = lambda *a: calls.append(f"register{a}")  # type: ignore[assignment]
+        resource_tracker.unregister = lambda *a: calls.append(f"unregister{a}")  # type: ignore[assignment]
+        try:
+            client = _attach_slot(name=name)
+            seen = client.buf[0]
+            client.close()
+        finally:
+            resource_tracker.register, resource_tracker.unregister = real
         again = SharedMemory(name=name, create=False)
         survived = again.buf[0] == 42
         again.close()
         path = (
             "track=False" if sys.version_info >= (3, 13) else "untracked POSIX mapping"
         )
-        ok = seen == 42 and survived
+        problems = []
+        if seen != 42:
+            problems.append("the client did not read the slot")
+        if calls:
+            problems.append(
+                "the client's attach or close called the resource tracker (the old tracked attach): "
+                + "; ".join(calls[:4])
+            )
+        if not survived:
+            problems.append("the segment did not survive the client's close")
         _emit(
             [
                 Result(
-                    PASS if ok else FAIL,
+                    FAIL if problems else PASS,
                     "shm-attach",
-                    f"Python {platform.python_version()}: a client attach ({path}) reads the slot and its close "
+                    f"Python {platform.python_version()}: a client attach ({path}) "
                     + (
+                        "reads the slot, leaves the resource tracker alone, and its close "
                         "leaves the segment in place"
-                        if ok
+                        if not problems
                         else "does not behave as the broker needs"
                     ),
+                    problems,
                 )
             ]
         )
@@ -665,7 +928,6 @@ def probe_bank(args: argparse.Namespace) -> None:
 PROBES: dict[str, Callable[[argparse.Namespace], None]] = {
     "bank": probe_bank,
     "import-path": probe_import_path,
-    "flatten": probe_flatten,
     "launch": probe_launch,
     "checkpoint": probe_checkpoint,
     "shm": probe_shm,
@@ -702,11 +964,16 @@ class Runner:
         return [*prefix, self.python, *argv]
 
     def run(
-        self, argv: Sequence[str], *, code_root: Path, timeout: float
+        self,
+        argv: Sequence[str],
+        *,
+        code_root: Path,
+        timeout: float,
+        cwd: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             self.cmd(argv),
-            cwd=code_root,
+            cwd=cwd or code_root,
             env=self.env(code_root),
             text=True,
             stdout=subprocess.PIPE,
@@ -722,13 +989,16 @@ class Runner:
         *,
         code_root: Path | None = None,
         timeout: float = 900,
+        cwd: Path | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
         root = code_root or self.deploy_dir
         argv = [str(THIS_FILE), "--probe", name, "--code-root", str(root), *extra]
         try:
-            proc = self.run(argv, code_root=root, timeout=timeout)
+            proc = self.run(argv, code_root=root, timeout=timeout, cwd=cwd)
         except subprocess.TimeoutExpired:
             return None, f"timed out after {timeout:.0f} s"
+        except OSError as exc:
+            return None, f"could not start: {exc}"
         for line in reversed(proc.stdout.splitlines()):
             if line.startswith(RESULT_MARKER):
                 return json.loads(line[len(RESULT_MARKER) :]), proc.stdout
@@ -749,10 +1019,12 @@ def _probe_results(
     return [Result.from_dict(d) for d in payload["results"]]
 
 
-def _git(repo: Path, *args: str) -> str | None:
+def _git_run(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """One git command. ``--no-optional-locks`` keeps even ``status`` from
+    refreshing the index, so a read never writes into a checkout."""
     try:
-        out = subprocess.run(
-            ["git", "-C", str(repo), *args],
+        return subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(repo), *args],
             text=True,
             capture_output=True,
             check=False,
@@ -760,7 +1032,54 @@ def _git(repo: Path, *args: str) -> str | None:
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def _git(repo: Path, *args: str) -> str | None:
+    out = _git_run(repo, *args)
+    return out.stdout.strip() if out is not None and out.returncode == 0 else None
+
+
+def _git_is_ancestor(repo: Path, commit: str, of: str) -> bool | None:
+    out = _git_run(repo, "merge-base", "--is-ancestor", commit, of)
+    if out is None or out.returncode not in (0, 1):
+        return None
+    return out.returncode == 0
+
+
+def pr_inclusion(deploy: Path, live_head: str | None) -> dict[int, bool | None]:
+    """For each PR in :data:`PR_WATCH_ITEMS`: True when this checkout's HEAD has
+    its merge commit and the live revision does not, False when the deploy
+    does not add it, None when that cannot be told (no live revision here)."""
+    out: dict[int, bool | None] = {}
+    for pr in PR_WATCH_ITEMS:
+        if live_head is None:
+            out[pr] = None
+            continue
+        merge = _git(
+            deploy,
+            "log",
+            "-1",
+            "--format=%H",
+            "--fixed-strings",
+            f"--grep=Merge pull request #{pr} from",
+            "HEAD",
+        )
+        if not merge:
+            out[pr] = False  # not on this checkout at all
+            continue
+        on_live = _git_is_ancestor(deploy, merge, live_head)
+        out[pr] = None if on_live is None else not on_live
+    return out
+
+
+def live_head_in(deploy: Path, live: Path | None) -> str | None:
+    """The live checkout's HEAD when this checkout has that commit, else None."""
+    if live is None:
+        return None
+    head = _git(live, "rev-parse", "HEAD")  # read-only; no index refresh there
+    if head is None or _git(deploy, "cat-file", "-e", f"{head}^{{commit}}") is None:
+        return None
+    return head
 
 
 def check_checkout(deploy: Path, live: Path | None) -> list[Result]:
@@ -792,68 +1111,75 @@ def check_checkout(deploy: Path, live: Path | None) -> list[Result]:
             details,
         )
     )
-    if live is not None:
-        live_head = _git(
-            live, "rev-parse", "HEAD"
-        )  # read-only; no status/index refresh in the live tree
-        if live_head is None:
-            results.append(
-                Result(
-                    WARN,
-                    "live-revision",
-                    f"cannot read the live checkout's HEAD at {live}",
-                )
+    if live is None:
+        return results
+    live_head = _git(live, "rev-parse", "HEAD")
+    if live_head is None:
+        results.append(
+            Result(
+                WARN,
+                "live-revision",
+                f"cannot read the live checkout's HEAD at {live}",
             )
-        elif _git(deploy, "cat-file", "-e", f"{live_head}^{{commit}}") is None:
-            results.append(
-                Result(
-                    INFO,
-                    "live-revision",
-                    f"live runs {live_head[:12]}, which this checkout does not have; cannot list the changes",
-                )
+        )
+        return results
+    if live_head_in(deploy, live) is None:
+        results.append(
+            Result(
+                WARN,
+                "live-revision",
+                f"live runs {live_head[:12]}, which this checkout does not have: cannot list what "
+                "the deploy adds or drops (fetch the live branch into this checkout)",
             )
-        else:
-            prs = (
-                _git(
-                    deploy, "log", "--first-parent", "--format=%s", f"{live_head}..HEAD"
-                )
-                or ""
+        )
+        return results
+    prs = (
+        _git(deploy, "log", "--first-parent", "--format=%s", f"{live_head}..HEAD") or ""
+    )
+    merged = sum(1 for s in prs.splitlines() if s.startswith("Merge pull request"))
+    files = (
+        _git(deploy, "diff", "--name-only", live_head, "HEAD", "--", *PRODUCTION_PATHS)
+        or ""
+    )
+    changed = files.splitlines()
+    results.append(
+        Result(
+            INFO,
+            "live-revision",
+            f"live runs {live_head[:12]}; deploying adds {merged} merged PR(s) and changes "
+            f"{len(changed)} production file(s)",
+            changed[:30],
+        )
+    )
+    dropped = (
+        _git(deploy, "log", "--format=%h %s", f"HEAD..{live_head}") or ""
+    ).splitlines()
+    if dropped:
+        results.append(
+            Result(
+                WARN,
+                "live-only-commits",
+                f"live has {len(dropped)} commit(s) this checkout lacks; the deploy would drop them "
+                "(merge them to main first, or confirm they are not needed)",
+                dropped[:30]
+                + ([f"... and {len(dropped) - 30} more"] if len(dropped) > 30 else []),
             )
-            merged = sum(
-                1 for s in prs.splitlines() if s.startswith("Merge pull request")
-            )
-            files = (
-                _git(
-                    deploy,
-                    "diff",
-                    "--name-only",
-                    live_head,
-                    "HEAD",
-                    "--",
-                    *PRODUCTION_PATHS,
-                )
-                or ""
-            )
-            changed = files.splitlines()
-            results.append(
-                Result(
-                    INFO,
-                    "live-revision",
-                    f"live runs {live_head[:12]}; deploying adds {merged} merged PR(s) and changes "
-                    f"{len(changed)} production file(s)",
-                    changed[:30],
-                )
-            )
+        )
     return results
 
 
 def check_extensions(runner: Runner) -> Result:
     script = runner.deploy_dir / "scripts" / "check_c_extensions_fresh.py"
-    proc = runner.run(
-        [str(script), "--root", str(runner.deploy_dir), *EXTENSION_GATE_FLAGS],
-        code_root=runner.deploy_dir,
-        timeout=600,
-    )
+    try:
+        proc = runner.run(
+            [str(script), "--root", str(runner.deploy_dir), *EXTENSION_GATE_FLAGS],
+            code_root=runner.deploy_dir,
+            timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        return Result(FAIL, "extensions", "the extension gate timed out after 600 s")
+    except OSError as exc:
+        return Result(FAIL, "extensions", f"the extension gate could not start: {exc}")
     if proc.returncode == 0:
         return Result(
             PASS,
@@ -863,8 +1189,8 @@ def check_extensions(runner: Runner) -> Result:
     return Result(
         FAIL,
         "extensions",
-        "train.sh would refuse to start (#1947 and #1952 changed C code). Build in THIS checkout: "
-        "python3 scripts/build_production_extensions.py",
+        "train.sh would refuse to start: the native extensions here are missing, stale or fail "
+        "its gate. Build in THIS checkout: python3 scripts/build_production_extensions.py",
         _tail(proc.stdout, 12),
     )
 
@@ -914,46 +1240,41 @@ def check_processes() -> Result:
     )
 
 
-def manual_checklist(broker_enabled: bool | None) -> list[str]:
-    back_off = (
-        "Selfplay polling back-off (#1949): workers waiting on the inference broker now poll 1,000 times, "
-        "then sleep 50 us for 100 polls, then 1 ms per poll, instead of spinning. Over the first few "
-        "iterations compare the workers' 'dispatcher live stats' lines (leaf_per_s, complete_pos_s, "
-        "avg_wait_ms) and the iteration wall time with the last iterations before the deploy. Lower "
-        "worker CPU is expected; a clear drop in leaf_per_s or longer iterations points at the back-off."
-    )
-    if broker_enabled is False:
-        back_off += " (This config has the broker off, so the change does not apply.)"
-    return [
-        back_off,
+def manual_checklist(
+    broker_enabled: bool | None, included: dict[int, bool | None] | None = None
+) -> list[str]:
+    """What can only be watched after the restart. PR-specific items appear
+    only when the deploy adds that PR, or, when that is not known, labelled as
+    conditional on it."""
+    items: list[str] = []
+    if broker_enabled is not False:
+        items.append(
+            "Selfplay throughput (inference broker on): over the first few iterations compare the "
+            "workers' 'dispatcher live stats' lines (leaf_per_s, complete_pos_s, avg_wait_ms) and the "
+            "iteration wall time with the last iterations before the deploy."
+        )
+    items += [
         (
             "Restart order (docs/operations.md): restart watchdog_loop.sh before ratchet_loop.sh, between "
             "ratchet polls, and prove each from its own log line, not its pid."
         ),
         (
-            "Holdout (#1950): the trial log's '[trial] holdout init: restored_rows=N ... generation=G' line "
+            "Holdout: the trial log's '[trial] holdout init: restored_rows=N ... generation=G' line "
             "should show the rows and generation this check reported."
         ),
         (
             "Extensions: after launch, every training pid's /proc/<pid>/maps should name this checkout's "
             "_mcts_tree .so, not the live checkout's."
         ),
-        (
-            "Replay report (#1951): status.csv gains replay_rows_by_syzygy_outcome_mode. Shards that predate "
-            "the outcome-mode field count as legacy_none; new rows should carry the configured mode."
-        ),
-        (
-            "Run record Confounds line: #1947 ends bishop-only dead draws earlier in self-play and search, a small "
-            "data-affecting change. #1948 changes emergency easing only for PID settings unlike pbt2_small's "
-            "(its PR shows no difference on pbt2_small's settings)."
-        ),
-        (
-            "UCI engine only (#1954), not the training loop: scripts/uci_prewarm.py now fails when the engine "
-            "hangs on quit (30 s), stops early, exits with an error, reports degraded or fallback mode or "
-            "returns no move. A prewarm failure is now a real engine problem to read, not noise. Run it only "
-            "on an idle GPU."
-        ),
     ]
+    for pr, text in PR_WATCH_ITEMS.items():
+        state = (included or {}).get(pr)
+        if state is False:
+            continue
+        if pr == 1949 and broker_enabled is False:
+            text += " (This config has the broker off, so the change does not apply.)"
+        items.append(text if state else f"If this deploy includes #{pr}: {text}")
+    return items
 
 
 def _report(results: Sequence[Result], checklist: Sequence[str]) -> int:
@@ -1048,6 +1369,7 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--probe", choices=sorted(PROBES), help=argparse.SUPPRESS)
     p.add_argument("--code-root", help=argparse.SUPPRESS)
     p.add_argument("--yaml-copy", help=argparse.SUPPRESS)
+    p.add_argument("--work-dir", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     if args.probe is None:
         if args.config is None:
@@ -1074,6 +1396,50 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     return args
 
 
+def _config_diff(
+    live: dict[str, Any] | None, live_out: str, deploy: dict[str, Any]
+) -> Result:
+    """Compare the realized config of live code and the deploy checkout."""
+    if "realized" not in deploy:
+        return Result(
+            SKIP,
+            "config-diff",
+            "not compared: the launch check did not complete on this checkout",
+        )
+    if live is None or "results" not in live:
+        return Result(
+            SKIP,
+            "config-diff",
+            "could not run the launch on live code (output below)",
+            _tail(live_out, 4),
+        )
+    if "realized" not in live:
+        why = [
+            str(d.get("summary")) for d in live["results"] if d.get("status") == FAIL
+        ]
+        return Result(
+            WARN,
+            "config-diff",
+            "live code refuses this YAML, so a rollback onto live code needs the original YAML",
+            why,
+        )
+    lines, problems = diff_realized_layers(live["realized"], deploy["realized"])
+    if problems or lines:
+        return Result(
+            WARN,
+            "config-diff",
+            "the restart changes these realized values (base config, TrialConfig, Trainer kwargs; "
+            "run-specific keys excluded). Read each: a changed default is a change too",
+            problems + lines,
+        )
+    return Result(
+        PASS,
+        "config-diff",
+        "the YAML realizes the same base config, TrialConfig and Trainer kwargs on live code and "
+        "on this checkout, defaults included (run-specific keys excluded)",
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse(argv)
     if args.probe:
@@ -1088,12 +1454,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     results = check_checkout(deploy, args.live_dir)
     if results[0].status == FAIL:
         return _report(results, [])
+    live_head = live_head_in(deploy, args.live_dir)
 
     with tempfile.TemporaryDirectory(prefix="predeploy_") as tmp_s:
         tmp = Path(tmp_s)
         yaml_copy = tmp / "config.yaml"
         shutil.copyfile(args.config, yaml_copy)
-        yarg = ["--yaml-copy", str(yaml_copy)]
+        # Both checkouts realize the config with the same yaml path and the
+        # same (temporary, never created) work dir, so derived paths agree.
+        yarg = ["--yaml-copy", str(yaml_copy), "--work-dir", str(tmp / "work")]
 
         payload, out = runner.probe("import-path", [])
         results += _probe_results(payload, out, "import-path")
@@ -1104,46 +1473,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         launch = payload or {}
 
         if args.live_dir is not None:
-            live_flat, live_out = runner.probe(
-                "flatten", yarg, code_root=args.live_dir.resolve(), timeout=300
+            # Live code runs with its working directory in the temporary
+            # folder, so nothing it might write lands in the live checkout.
+            live_payload, live_out = runner.probe(
+                "launch", yarg, code_root=args.live_dir.resolve(), cwd=tmp, timeout=600
             )
-            deploy_flat, deploy_out = runner.probe("flatten", yarg, timeout=300)
-            if (
-                live_flat is None
-                or deploy_flat is None
-                or "error" in (deploy_flat or {})
-            ):
-                results.append(
-                    Result(
-                        SKIP,
-                        "config-diff",
-                        "could not flatten the config on both checkouts",
-                        _tail(live_out if live_flat is None else deploy_out, 4),
-                    )
-                )
-            elif "error" in live_flat:
-                results.append(
-                    Result(
-                        WARN,
-                        "config-diff",
-                        "live code refuses this YAML, so a rollback onto live code needs the original YAML",
-                        [live_flat["error"]],
-                    )
-                )
-            else:
-                diff = diff_realized(live_flat["flat"], deploy_flat["flat"])
-                results.append(
-                    Result(
-                        WARN if diff else PASS,
-                        "config-diff",
-                        "the restart changes these realized values"
-                        if diff
-                        else "the YAML realizes the same values on live code and on this checkout",
-                        diff,
-                    )
-                )
+            results.append(_config_diff(live_payload, live_out, launch))
 
-        results.append(check_aot_dir(str(launch.get("aot_dir", "")), deploy))
+        results.append(check_aot_dir(launch.get("aot_dir"), deploy))
 
         payload, out = runner.probe("shm", [])
         results += _probe_results(payload, out, "shm-attach")
@@ -1181,6 +1518,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     r = classify_strict_resume(proc.returncode, proc.stdout)
                 except subprocess.TimeoutExpired:
                     r = Result(FAIL, "strict-resume", "timed out after 3600 s")
+                except OSError as exc:
+                    r = Result(FAIL, "strict-resume", f"could not start: {exc}")
                 r.details = notes + r.details
                 results.append(r)
         else:
@@ -1214,7 +1553,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
     results.append(check_processes())
-    return _report(results, manual_checklist(launch.get("broker_enabled")))
+    return _report(
+        results,
+        manual_checklist(launch.get("broker_enabled"), pr_inclusion(deploy, live_head)),
+    )
 
 
 if __name__ == "__main__":

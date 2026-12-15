@@ -2,8 +2,8 @@
 what a restart onto the deploy checkout would do.
 
 The decision helpers are tested without torch. The probes that import the
-package (holdout, PID state, shared-memory attach, bank freshness) run in the
-same process here, against synthetic checkpoints in tmp_path.
+package (launch, holdout, PID state, shared-memory attach, bank freshness) run
+in the same process here, against synthetic checkpoints in tmp_path.
 """
 
 from __future__ import annotations
@@ -76,20 +76,50 @@ def test_legacy_unusable_holdout_says_the_launch_would_not_refuse():
         (4, "replay refused\n", pc.FAIL),
         (1, "Traceback\n", pc.FAIL),
         (2, "usage\n", pc.FAIL),
+        # A warning far above the last lines still counts.
+        (
+            0,
+            "WARNING:chess_anti_engine.x:old checkpoint\n" + "line\n" * 30,
+            pc.WARN,
+        ),
     ],
 )
 def test_classify_strict_resume(code, out, status):
     assert pc.classify_strict_resume(code, out).status == status
 
 
+def test_strict_resume_keeps_an_early_warning_in_the_details():
+    r = pc.classify_strict_resume(0, "WARNING: early\n" + "ok\n" * 30)
+    assert r.details[0] == "WARNING: early"
+
+
 # --- realized-config diff -----------------------------------------------------
 
 
-def test_diff_realized_lists_changed_and_dropped_keys():
+def test_diff_realized_lists_changed_and_one_sided_keys_with_values():
     lines = pc.diff_realized({"a": 1, "b": 2, "c": 3}, {"a": 1, "b": 5, "d": 4})
-    assert lines[0] == "b: live=2 -> deploy=5"
-    assert any("only live code realizes: c" in line for line in lines)
+    assert lines == [
+        "b: live=2 -> deploy=5",
+        "d: only the deploy realizes it (=4)",
+        "c: only live code realizes it (=3)",
+    ]
     assert pc.diff_realized({"a": 1}, {"a": 1}) == []
+
+
+def test_diff_realized_leaves_out_run_specific_keys_and_matches_nan():
+    live = {
+        "work_dir": "/a",
+        "_yaml_config_path": "/a.yaml",
+        "device": "cpu",
+        "x": float("nan"),
+    }
+    deploy = {
+        "work_dir": "/b",
+        "_yaml_config_path": "/b.yaml",
+        "device": "cuda",
+        "x": float("nan"),
+    }
+    assert pc.diff_realized(live, deploy) == []
 
 
 def test_diff_realized_caps_its_listing():
@@ -98,6 +128,98 @@ def test_diff_realized_caps_its_listing():
     lines = pc.diff_realized(live, deploy, limit=5)
     assert len(lines) == 6
     assert lines[-1] == "... and 35 more"
+
+
+def test_layer_diff_shows_a_changed_default_the_yaml_never_sets():
+    # The 12-03 audit's case: the yaml does not set syzygy_outcome_mode, so it
+    # is absent from the flattened yaml on both sides, but the TrialConfig
+    # default changed, and a deploy-only key appears in the base config.
+    live = {
+        "base_config": {"lr": 3e-4},
+        "trial_config": {"lr": 3e-4, "syzygy_outcome_mode": "theoretical_wdl"},
+        "trainer_kwargs": {"lr": 3e-4},
+        "errors": {},
+    }
+    deploy = {
+        "base_config": {"lr": 3e-4, "syzygy_outcome_mode": "rule50_v1"},
+        "trial_config": {"lr": 3e-4, "syzygy_outcome_mode": "rule50_v1"},
+        "trainer_kwargs": {"lr": 3e-4},
+        "errors": {},
+    }
+    lines, problems = pc.diff_realized_layers(live, deploy)
+    assert problems == []
+    assert lines == [
+        '[base config] syzygy_outcome_mode: only the deploy realizes it (="rule50_v1")',
+        '[TrialConfig] syzygy_outcome_mode: live="theoretical_wdl" -> deploy="rule50_v1"',
+    ]
+    r = pc._config_diff({"results": [], "realized": live}, "", {"realized": deploy})
+    assert r.status == pc.WARN
+    assert r.details == lines
+
+
+def test_layer_diff_reports_a_layer_one_side_cannot_build():
+    live = {
+        "base_config": {},
+        "trainer_kwargs": {},
+        "errors": {"trial_config": "ValueError: x"},
+    }
+    deploy = {"base_config": {}, "trial_config": {}, "trainer_kwargs": {}, "errors": {}}
+    lines, problems = pc.diff_realized_layers(live, deploy)
+    assert lines == []
+    assert problems == ["TrialConfig: live code could not realize it (ValueError: x)"]
+
+
+def test_config_diff_outcomes():
+    same = {
+        "base_config": {"a": 1},
+        "trial_config": {},
+        "trainer_kwargs": {},
+        "errors": {},
+    }
+    assert (
+        pc._config_diff(
+            {"results": [], "realized": same}, "", {"realized": same}
+        ).status
+        == pc.PASS
+    )
+    refused = {
+        "results": [{"status": pc.FAIL, "name": "config-launch", "summary": "no"}]
+    }
+    r = pc._config_diff(refused, "", {"realized": same})
+    assert r.status == pc.WARN
+    assert "rollback" in r.summary
+    assert r.details == ["no"]
+    assert pc._config_diff(None, "boom", {"realized": same}).status == pc.SKIP
+    assert pc._config_diff(refused, "", {"results": []}).status == pc.SKIP
+
+
+def test_realized_values_travel_as_json():
+    from dataclasses import dataclass
+
+    @dataclass
+    class Params:
+        a: tuple = (1, 2)
+
+    value = {"p": Params(), "s": {3, 1}, "path": Path("/x"), "o": object}
+    got = pc._jsonable(value)
+    assert got["p"] == {"a": [1, 2]}
+    assert got["s"] == [1, 3]
+    assert got["path"] == "/x"
+    assert isinstance(got["o"], str)
+    json.dumps(got)
+
+
+def test_launch_argv_resumes_into_a_temporary_work_dir():
+    argv = pc.launch_argv("/tmp/c.yaml", "/tmp/w")
+    assert argv[1:] == [
+        "--config",
+        "/tmp/c.yaml",
+        "--mode",
+        "tune",
+        "--resume",
+        "--work-dir",
+        "/tmp/w",
+    ]
 
 
 # --- AOT package metadata (#1949) --------------------------------------------
@@ -127,6 +249,9 @@ def test_aot_scan_finds_a_key_across_a_read_boundary(tmp_path):
 
 def test_check_aot_dir(tmp_path):
     assert pc.check_aot_dir("", tmp_path).status == pc.SKIP
+    unknown = pc.check_aot_dir(None, tmp_path)
+    assert unknown.status == pc.SKIP
+    assert "not known" in unknown.summary
     (tmp_path / "aot").mkdir()
     assert pc.check_aot_dir("aot", tmp_path).status == pc.FAIL  # on, but no packages
     _pt2(tmp_path / "aot" / "b1.pt2", pc.AOT_SHAPES_KEY)
@@ -237,27 +362,202 @@ def test_report_exit_status(capsys):
     assert "1. watch" in out
 
 
-def test_manual_checklist_names_the_back_off_and_prewarm():
+def test_manual_checklist_keeps_generic_items_and_gates_pr_items():
+    generic = ("Restart order", "holdout init", "/proc/<pid>/maps")
+    # Unknown deploy contents: every PR item, labelled as conditional.
     items = pc.manual_checklist(True)
-    assert any("#1949" in i and "leaf_per_s" in i for i in items)
-    assert any("#1954" in i for i in items)
-    assert "does not apply" in pc.manual_checklist(False)[0]
+    assert any("leaf_per_s" in i and "#" not in i for i in items)
+    assert all(any(g in i for i in items) for g in generic)
+    for pr in pc.PR_WATCH_ITEMS:
+        assert any(i.startswith(f"If this deploy includes #{pr}:") for i in items)
+    # Known: only the PRs the deploy adds, without the label.
+    included = {pr: pr == 1954 for pr in pc.PR_WATCH_ITEMS}
+    items = pc.manual_checklist(True, included)
+    assert [i for i in items if "#" in i] == [pc.PR_WATCH_ITEMS[1954]]
+    assert all(any(g in i for i in items) for g in generic)
+    # Broker off: no throughput watch, and the back-off item says it does not apply.
+    items = pc.manual_checklist(False, {1949: True})
+    assert not any("dispatcher live stats" in i for i in items)
+    assert any("#1949" in i and "does not apply" in i for i in items)
+
+
+def test_pr_inclusion_without_a_live_revision_is_unknown(tmp_path):
+    assert set(pc.pr_inclusion(tmp_path, None).values()) == {None}
+
+
+def test_pr_inclusion_reads_merge_commits(tmp_path):
+    import shutil
+    import subprocess
+
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+
+    def git(*args):
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(tmp_path),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "Merge pull request #1947 from a/b")
+    live = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "Merge pull request #1954 from a/c")
+    got = pc.pr_inclusion(tmp_path, live)
+    assert got[1947] is False  # live already has it
+    assert got[1954] is True  # the deploy adds it
+    assert got[1951] is False  # not on this checkout at all
+
+
+def test_live_only_commits_warn(tmp_path):
+    import shutil
+    import subprocess
+
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    deploy, live = tmp_path / "deploy", tmp_path / "live"
+
+    def git(repo, *args):
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    deploy.mkdir()
+    git(deploy, "init", "-q")
+    git(deploy, "commit", "-q", "--allow-empty", "-m", "base")
+    git(deploy, "checkout", "-q", "-b", "hotfix")
+    git(deploy, "commit", "-q", "--allow-empty", "-m", "urgent live fix")
+    git(deploy, "checkout", "-q", "-")
+    git(deploy, "commit", "-q", "--allow-empty", "-m", "main work")
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", "-b", "hotfix", str(deploy), str(live)],
+        check=True,
+        capture_output=True,
+    )
+    got = {r.name: r for r in pc.check_checkout(deploy, live)}
+    assert got["live-only-commits"].status == pc.WARN
+    assert any("urgent live fix" in d for d in got["live-only-commits"].details)
+
+
+def test_git_reads_take_no_optional_locks(monkeypatch, tmp_path):
+    seen = []
+
+    def fake_run(cmd, **_kw):
+        seen.append(cmd)
+        raise OSError("no git")
+
+    monkeypatch.setattr(pc.subprocess, "run", fake_run)
+    assert pc._git(tmp_path, "status") is None
+    assert seen[0][:2] == ["git", "--no-optional-locks"]
+
+
+def test_extension_gate_that_cannot_run_is_a_failure(monkeypatch):
+    runner = pc.Runner("python3", REPO)
+
+    def timeout(*_a, **_kw):
+        raise pc.subprocess.TimeoutExpired("x", 600)
+
+    monkeypatch.setattr(runner, "run", timeout)
+    assert pc.check_extensions(runner).status == pc.FAIL
+
+    def missing(*_a, **_kw):
+        raise OSError("no interpreter")
+
+    monkeypatch.setattr(runner, "run", missing)
+    r = pc.check_extensions(runner)
+    assert r.status == pc.FAIL
+    assert "could not start" in r.summary
 
 
 # --- probes that import the package -------------------------------------------
 
 
-def _probe(capsys, name: str, *argv: str) -> list[pc.Result]:
+def _payload(capsys, name: str, *argv: str) -> dict:
     pc.main(["--probe", name, "--code-root", str(REPO), *argv])
     line = next(
         l
         for l in capsys.readouterr().out.splitlines()
         if l.startswith(pc.RESULT_MARKER)
     )
+    return json.loads(line[len(pc.RESULT_MARKER) :])
+
+
+def _probe(capsys, name: str, *argv: str) -> list[pc.Result]:
+    return [pc.Result.from_dict(d) for d in _payload(capsys, name, *argv)["results"]]
+
+
+@pytest.fixture
+def launch_env(monkeypatch):
+    """run.main() changes process-wide torch flags and one environment
+    variable; restore them after an in-process launch probe."""
+    torch = pytest.importorskip("torch")
+    monkeypatch.setenv("PYTORCH_NVML_BASED_CUDA_CHECK", "1")
+    monkeypatch.setattr(
+        torch.backends.cuda.matmul,
+        "allow_tf32",
+        torch.backends.cuda.matmul.allow_tf32,
+    )
+    monkeypatch.setattr(
+        torch.backends.cudnn, "allow_tf32", torch.backends.cudnn.allow_tf32
+    )
+
+
+def _checkpoint_args(tmp_path: Path, ckpt: Path, *extra: str) -> list[str]:
     return [
-        pc.Result.from_dict(d)
-        for d in json.loads(line[len(pc.RESULT_MARKER) :])["results"]
+        "--yaml-copy",
+        str(REPO / "configs" / "pbt2_small.yaml"),
+        "--work-dir",
+        str(tmp_path / "work"),
+        "--checkpoint-dir",
+        str(ckpt),
+        *extra,
     ]
+
+
+@pytest.mark.usefixtures("launch_env")
+def test_launch_probe_accepts_the_production_template(tmp_path, capsys):
+    import chess_anti_engine.tune.harness as harness
+
+    real = harness.run_tune
+    payload = _payload(
+        capsys,
+        "launch",
+        "--yaml-copy",
+        str(REPO / "configs" / "pbt2_small.yaml"),
+        "--work-dir",
+        str(tmp_path / "work"),
+    )
+    got = _by_name([pc.Result.from_dict(d) for d in payload["results"]])
+    assert got["config-launch"].status == pc.PASS, got["config-launch"].summary
+    realized = payload["realized"]
+    assert realized["errors"] == {}
+    assert set(realized) >= {"base_config", "trial_config", "trainer_kwargs"}
+    # The capture used the temporary work dir, never the yaml's own.
+    assert realized["base_config"]["work_dir"] == str(tmp_path / "work" / "tune")
+    assert harness.run_tune is real
+    assert not (tmp_path / "work").exists()
 
 
 def _write_checkpoint(
@@ -269,16 +569,13 @@ def _write_checkpoint(
     from chess_anti_engine.replay.buffer import ArrayReplayBuffer
     from chess_anti_engine.tune.holdout_state import save_holdout_rows
     from chess_anti_engine.tune.trial_config import TrialConfig
-    from chess_anti_engine.utils.config_yaml import (
-        flatten_run_config_defaults,
-        load_yaml_file,
-    )
 
-    tc = TrialConfig.from_dict(
-        flatten_run_config_defaults(
-            load_yaml_file(REPO / "configs" / "pbt2_small.yaml")
-        )
+    # The same realized config the probe judges the checkpoint against.
+    base, why = pc._capture_launch(
+        str(REPO / "configs" / "pbt2_small.yaml"), str(ckpt.parent / "fixture_work")
     )
+    assert base is not None, why
+    tc = TrialConfig.from_dict(base)
     planes, width = (
         input_plane_count(tc.input_extra_features),
         policy_size_for_encoding(tc.policy_encoding),
@@ -299,6 +596,8 @@ def _write_checkpoint(
     assert save_holdout_rows(ckpt_dir=ckpt, holdout_buf=buf) == rows
     meta: dict = {
         "owner_trial_id": "t",
+        "global_iter": 7,
+        "current_window": 1000,
         "holdout_frozen": True,
         "holdout_generation": 2,
     }
@@ -309,7 +608,8 @@ def _write_checkpoint(
         ).hexdigest()
     (ckpt / "trial_meta.json").write_text(json.dumps(meta))
     (ckpt / "rng_state.json").write_text("{}")
-    (ckpt / "trainer.pt").write_bytes(b"not loaded by this probe")
+    # Not a torch file: the arch peek finds no arch and the config's encoding applies.
+    (ckpt / "trainer.pt").write_bytes(b"not a torch checkpoint")
     state = (
         pid
         if pid is not None
@@ -329,21 +629,12 @@ def _by_name(results: list[pc.Result]) -> dict[str, pc.Result]:
     return {r.name: r for r in results}
 
 
+@pytest.mark.usefixtures("launch_env")
 def test_checkpoint_probe_verifies_a_marked_holdout_and_pid(tmp_path, capsys):
-    pytest.importorskip("torch")
     ckpt = tmp_path / "checkpoint_000001"
     _write_checkpoint(ckpt, rows=4, marked=True)
     before = _tree_state(ckpt)
-    got = _by_name(
-        _probe(
-            capsys,
-            "checkpoint",
-            "--yaml-copy",
-            str(REPO / "configs" / "pbt2_small.yaml"),
-            "--checkpoint-dir",
-            str(ckpt),
-        )
-    )
+    got = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))
     assert got["checkpoint-files"].status == pc.PASS
     assert got["holdout"].status == pc.PASS
     assert "4 rows verified" in got["holdout"].summary
@@ -351,8 +642,8 @@ def test_checkpoint_probe_verifies_a_marked_holdout_and_pid(tmp_path, capsys):
     assert _tree_state(ckpt) == before
 
 
+@pytest.mark.usefixtures("launch_env")
 def test_checkpoint_probe_fails_a_tampered_holdout_and_a_bad_pid(tmp_path, capsys):
-    pytest.importorskip("torch")
     ckpt = tmp_path / "checkpoint_000001"
     _write_checkpoint(
         ckpt,
@@ -373,39 +664,80 @@ def test_checkpoint_probe_fails_a_tampered_holdout_and_a_bad_pid(tmp_path, capsy
     meta = json.loads((ckpt / "trial_meta.json").read_text())
     meta["holdout_sha256"] = "0" * 64
     (ckpt / "trial_meta.json").write_text(json.dumps(meta))
-    got = _by_name(
-        _probe(
-            capsys,
-            "checkpoint",
-            "--yaml-copy",
-            str(REPO / "configs" / "pbt2_small.yaml"),
-            "--checkpoint-dir",
-            str(ckpt),
-        )
-    )
+    got = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))
     assert got["holdout"].status == pc.FAIL
     assert "SHA-256" in got["holdout"].summary
     assert got["pid-state"].status == pc.FAIL
     assert any("exceed games_since_adjust" in d for d in got["pid-state"].details)
 
 
+@pytest.mark.usefixtures("launch_env")
 def test_checkpoint_probe_fails_an_unreadable_legacy_holdout(tmp_path, capsys):
-    pytest.importorskip("torch")
     ckpt = tmp_path / "checkpoint_000001"
     _write_checkpoint(ckpt, rows=4, marked=False)
     (ckpt / "holdout.npz").write_bytes(b"truncated")
-    got = _by_name(
-        _probe(
-            capsys,
-            "checkpoint",
-            "--yaml-copy",
-            str(REPO / "configs" / "pbt2_small.yaml"),
-            "--checkpoint-dir",
-            str(ckpt),
-        )
-    )
+    got = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))
     assert got["holdout"].status == pc.FAIL
     assert "would NOT refuse" in got["holdout"].summary
+
+
+@pytest.mark.usefixtures("launch_env")
+def test_checkpoint_probe_refuses_missing_meta_keys_and_replay_identity(
+    tmp_path, capsys
+):
+    ckpt = tmp_path / "checkpoint_000001"
+    _write_checkpoint(ckpt, rows=4, marked=True)
+    meta = json.loads((ckpt / "trial_meta.json").read_text())
+    del meta["global_iter"]
+    meta["replay_fingerprint"] = "abc"
+    (ckpt / "trial_meta.json").write_text(json.dumps(meta))
+    got = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))
+    files = got["checkpoint-files"]
+    assert files.status == pc.FAIL
+    assert any("global_iter" in d for d in files.details)
+    assert any("replay_identity.json is missing" in d for d in files.details)
+    (ckpt / "replay_identity.json").write_text(json.dumps({"fingerprint": "abc"}))
+    meta["global_iter"] = 7
+    (ckpt / "trial_meta.json").write_text(json.dumps(meta))
+    got = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))
+    assert got["checkpoint-files"].status == pc.PASS, got["checkpoint-files"].details
+
+
+@pytest.mark.usefixtures("launch_env")
+def test_checkpoint_probe_refuses_a_missing_pid_state(tmp_path, capsys):
+    ckpt = tmp_path / "checkpoint_000001"
+    _write_checkpoint(ckpt, rows=4, marked=True)
+    (ckpt / "pid_state.json").unlink()
+    got = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))
+    assert got["pid-state"].status == pc.FAIL
+    assert "missing" in got["pid-state"].summary
+
+
+@pytest.mark.usefixtures("launch_env")
+def test_overrides_fail_when_the_checkpoint_path_is_empty(tmp_path, capsys):
+    ckpt = tmp_path / "checkpoint_000001"
+    _write_checkpoint(ckpt, rows=4, marked=True)
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    for name in ("trainer.pt", "holdout.npz"):
+        (ckpt / name).rename(archive / name)
+    args = _checkpoint_args(
+        tmp_path,
+        ckpt,
+        "--trainer-pt",
+        str(archive / "trainer.pt"),
+        "--holdout-npz",
+        str(archive / "holdout.npz"),
+    )
+    got = _by_name(_probe(capsys, "checkpoint", *args))
+    files = got["checkpoint-files"]
+    assert files.status == pc.FAIL
+    assert any(
+        "trainer.pt is not a file" in d and "put the file back" in d
+        for d in files.details
+    )
+    assert any("holdout.npz is not a file" in d for d in files.details)
+    assert got["holdout"].status == pc.PASS  # the override's rows verify
 
 
 def test_shm_probe_leaves_the_broker_segment(capsys):
@@ -414,6 +746,24 @@ def test_shm_probe_leaves_the_broker_segment(capsys):
         pytest.skip("needs POSIX shared memory")
     (r,) = _probe(capsys, "shm")
     assert r.status == pc.PASS, r.summary
+
+
+def test_shm_probe_fails_the_old_tracked_attach(capsys, monkeypatch):
+    pytest.importorskip("torch")
+    if not Path("/dev/shm").is_dir():
+        pytest.skip("needs POSIX shared memory")
+    from multiprocessing.shared_memory import SharedMemory
+
+    import chess_anti_engine.inference as inf
+
+    # The pre-#1949 attach: a plain SharedMemory, which registers with the
+    # resource tracker on every Python version this repository supports.
+    monkeypatch.setattr(
+        inf, "_attach_slot", lambda *, name: SharedMemory(name=name, create=False)
+    )
+    (r,) = _probe(capsys, "shm")
+    assert r.status == pc.FAIL
+    assert any("resource tracker" in d for d in r.details)
 
 
 def test_bank_probe(tmp_path, capsys):
