@@ -1,5 +1,7 @@
 # 2026-12-15 · VHD · Increasing the WDL head step at equal elapsed collection and training time
 
+[Scheduling amendment](2026-12-15-rl-scratch-handoff-spacing.md) for clean handoffs after the coordinator's boundary stop. Decisions and producer pins stay unchanged.
+
 **Registration #1982. Awaiting VLR.** Bank `rl-scratch-gumbel-20261206`, new evidence directory `run_VHDnext`. The record, the calibrated Stockfish ladder and the exact apparatus must be merged on main before launch. [Source and CPU checks](source/2026-12-15-rl-scratch-gumbel-vhd-head-step/README.md).
 
 ## Question
