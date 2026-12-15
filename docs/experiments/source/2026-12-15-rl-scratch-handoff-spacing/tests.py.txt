@@ -165,6 +165,8 @@ def probe(root):
                 patch.object(module.subprocess, "call", return_value=12) as child, \
                 patch.object(module, "require_gpu_idle") as guard:
             assert module.admit(["unknown"]) == 9
+            for option in (module.FLAG, module.FLAG + "=test", module.FLAG[:-1] + "=test"):
+                assert module.admit([*args, option]) == 9
             for key in (module.ENV_ALLOW, module.ENV_PASSED, module.ENV_TEST):
                 with patch.dict(os.environ, {key: "stale"}):
                     assert module.admit(args) == 9

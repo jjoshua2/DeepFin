@@ -47,7 +47,7 @@ MAIN = """
 def admit(argv):
     if any(n in os.environ for n in (ENV_ALLOW, ENV_PASSED, ENV_TEST, "CHECK_SOURCE_ONLY")):
         return 9
-    if not argv or any(x.split("=")[0] == FLAG for x in argv):
+    if not argv or any(x.startswith("--") and FLAG.startswith(x.partition("=")[0]) for x in argv):
         return 9
     if argv[:2] == ["scripts/simple_rl_loop.py", "run"]:
         authenticated(argv[0], "5a0ed51a91466666e8522fb9905b38e9a7ab6075a0c96fab86b5a6a3d2688c90")
