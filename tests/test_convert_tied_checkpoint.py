@@ -211,6 +211,7 @@ def test_reject_corrupt_or_incompatible_payloads() -> None:
         ("clock", altered(step=torch.tensor(0.0)), a, e, 2),
         ("scheduler", dict(r, scheduler=dict(r["scheduler"], T_cur=0)), a, e, 2),
         ("RNG", dict(r, torch_rng={}), a, e, 2),
+        ("CPU RNG", dict(r, torch_rng={"torch_cpu": torch.zeros_like(torch.get_rng_state())}), a, e, 2),
         ("CUDA RNG", dict(r, torch_rng=dict(r["torch_rng"], torch_cuda=[torch.zeros(1)])), a, e, 2),
         ("ZClip", dict(r, zclip=None), a, e, 2),
         ("EMA carry", r, a, dict(e, total_updates=0), 2),

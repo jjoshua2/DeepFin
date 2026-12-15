@@ -149,6 +149,11 @@ def _validate_resume(raw: dict, trainer: Any, storage: dict[int, str]) -> None:
         "invalid RNG record",
     )
     _tensor(rng["torch_cpu"], torch.get_rng_state(), "CPU RNG", storage)
+    # Validate the bytes without disturbing the caller's generator.
+    try:
+        torch.Generator(device="cpu").set_state(rng["torch_cpu"])
+    except RuntimeError as exc:
+        raise ValueError("unrestorable CPU RNG record") from exc
     # CUDA generator records are opaque on CPU. Never install them here.
     for i, state in enumerate(rng.get("torch_cuda", [])):
         _tensor(state, torch.empty(16, dtype=torch.uint8), f"CUDA RNG {i}", storage)
