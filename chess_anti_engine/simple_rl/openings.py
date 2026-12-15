@@ -214,7 +214,14 @@ def write_jsonl(path: Path, lines: list[BookLine]) -> None:
 
 
 def load_lines(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(row) for row in Path(path).read_text().splitlines() if row.strip()]
+    rows = []
+    for index, line in enumerate(Path(path).read_text().splitlines(), 1):
+        if line.strip():
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError(f"{path}: opening {index} must be a JSON object")
+            rows.append(row)
+    return rows
 
 
 SPLIT_FILES = ("train.jsonl", "eval.jsonl", "eval.pgn", "summary.json")
@@ -268,6 +275,8 @@ def split_openings(*, books: list[tuple[Path, int]], out_dir: Path, eval_lines: 
         read_stats[str(number)] = stats
         lines.extend(parsed)
     train, eval_set, counts = split_lines(lines, eval_lines=eval_lines, salt=salt)
+    if not train:
+        raise ValueError("no TRAIN lines remain after excluding EVAL openings and overlapping positions")
     counts["read_by_book"] = read_stats
     max_eval_plies = max(len(line.moves) for line in eval_set)
     summary = {"eval_max_plies": max_eval_plies,

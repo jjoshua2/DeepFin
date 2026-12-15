@@ -145,8 +145,9 @@ is refused. Outputs `train.jsonl`, `eval.jsonl`, `eval.pgn` (for the arena's
 
 Repeating `split-openings` checks the source books and all four outputs against
 the manifest before reusing the split. Use a new output directory or `--force`
-to rebuild. A run checks the recorded files needed for collection or evaluation
-before pinning its settings. It can consume a completed split without the original
+to rebuild. If the overlap filter leaves no TRAIN lines, even a forced rebuild
+stops before replacing any split files. A run checks the recorded files needed
+for collection or evaluation before pinning its settings. It can consume a completed split without the original
 books. For older splits, the manifest counts supply the expected summary.
 
 **collect.** `--games` games from TRAIN lines, 95% / 5% by book as production
@@ -158,10 +159,19 @@ continues, so no TRAIN line is reused until its book is used up; an exhausted
 book starts its next pass (a new permutation, logged). Passes are independent
 permutations, so a line played near the end of one pass can recur early in the
 next. A redo of a killed collect restarts from the previous generation's sealed
-cursor, so it picks the same lines. The lines are drawn once per generation and
-split across the collect processes (Collect processes).
+cursor, so it picks the same lines. Each book's cursor records the seed of
+its current pass in `pass_seeds`. After a deliberate `--seed` change, a
+partially consumed book finishes its original permutation. Each new pass uses
+the current seed, including the first pass of an untouched book. Older cursors
+use the preceding collection's recorded base seed. The generation's opening
+list is split across the collect processes (Collect processes).
 `--opening-sampling independent` (the non-default alternative) redraws every
-generation, without replacement only within it.
+generation, without replacement only within it. Both modes require finite,
+nonnegative book weights with a positive finite sum and at least one available
+TRAIN book with positive weight. The driver checks the first pending draw
+before saving configuration changes or rewinding a collection. In a manual
+`train.jsonl`, use the collector's canonical `FEN | move1 move2` format for
+each line, including the trailing ` |` for a position without moves.
 
 `stats.json`: games, rows, W/D/L, decisive and draw rate, mean length, mate count,
 TB-adjudicated share, unresolved (ply-cap) games, the book pass per book
