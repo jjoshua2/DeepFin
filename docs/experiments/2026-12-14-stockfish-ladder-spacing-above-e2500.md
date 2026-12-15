@@ -53,7 +53,7 @@ For the next registration, use the successor's own order and rule for both ladde
 
 Of 64 supported sequences the selected order spans the full tested upper range. Every adjacent direct
 score interval favors the higher rung. n384 fell below e2500. The e2800 and e2950 estimates differ by
-only 7.6 Elo, and e3100 scored 49.13% against n1024. The selected node steps offer more range with a
+only 7.5 Elo [−24.7, +39.4], and e3100 scored 49.13% against n1024. The selected node steps offer more range with a
 minimum fitted step of 60.1 Elo.
 
 The producer stopped after 3,152 main games. Before resuming with the same binary, book and settings,
