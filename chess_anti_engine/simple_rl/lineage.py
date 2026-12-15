@@ -73,10 +73,12 @@ def later_sealed(run_dir: Path, generation: int, stage: str) -> list[tuple[int, 
     return [gs for gs in sealed_stages(run_dir) if stage_key(*gs) > k]
 
 
-class _ShaCache:
+class LineageCache:
     """sha256 of a file keyed by (size, mtime_ns, inode), persisted in the run
     dir so a resume does not re-read every model of every generation. A
-    directory is always hashed in full."""
+    directory is always hashed in full. Share an instance only across
+    read-only verification. Save and discard it before any stage can
+    seed the on-disk cache with new outputs."""
 
     stamp = staticmethod(stat_stamp)
 
@@ -134,13 +136,13 @@ def _inside(p: Path, root: Path) -> bool:
     return True
 
 
-def verify_stage(run_dir: Path, generation: int, stage: str, *, cache: _ShaCache | None = None) -> None:
+def verify_stage(run_dir: Path, generation: int, stage: str, *, cache: LineageCache | None = None) -> None:
     """Refuse (SystemExit) when a sealed stage's lineage inputs changed."""
     run_dir = Path(run_dir)
     manifest = read_manifest(stage_dir(run_dir, generation, stage))
     if manifest is None:
         return
-    own = cache or _ShaCache(run_dir)
+    own = cache or LineageCache(run_dir)
     bad = []
     for name, ref in sorted(manifest.get("inputs", {}).items()):
         if not isinstance(ref, dict) or "sha256" not in ref:
@@ -218,7 +220,7 @@ def weight_role_errors(run_dir: Path, generation: int, stage: str, manifest: dic
 
 def verify_before(run_dir: Path, generation: int, stage: str, *, inclusive: bool) -> None:
     """Verify every sealed stage before (and, if inclusive, at) (generation, stage)."""
-    cache = _ShaCache(run_dir)
+    cache = LineageCache(run_dir)
     k = stage_key(generation, stage)
     try:
         for g, s in sealed_stages(run_dir):
