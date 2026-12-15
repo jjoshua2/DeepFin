@@ -1,0 +1,130 @@
+"""Independent scratch regressions. Arguments: filled preview, G rehearsal bank, CPU calibration fit.json."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+assert __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode and sys.version_info[:2]==(3,10)
+assert os.getpriority(os.PRIO_PROCESS,0)==19 and os.sched_getaffinity(0)=={24,25}
+assert not os.environ.get("CUDA_VISIBLE_DEVICES")
+app,src,fit=map(lambda s:Path(s).resolve(),sys.argv[1:])
+assert (src/".scratch-only").is_file() and (src/"fixture_epoch").is_file()
+for p in app,src:
+    assert p.is_relative_to(Path.cwd()) and not p.is_relative_to(Path.home()/"chess-artifacts")
+sys.path.insert(0,str(src))
+sys.path.insert(0,str(app))
+import va_vhd_rule as r
+
+
+def check_fit(data):
+    selected=data["recommendation"]["selected"]
+    assert [name for name,nodes in r.l4.UPPER]==selected
+    for name in ["e2500",*selected]:
+        expected=tuple(round(data["ratings"][name][k],4) for k in ("elo","lo","hi"))
+        assert r.l4.FITTED[name]==expected
+    assert set(r.l4.FITTED)=={"e2500",*selected}
+
+
+print("Fit SHA256",hashlib.sha256(fit.read_bytes()).hexdigest())
+data=json.loads(fit.read_text())
+check_fit(data)
+print("PASS seven upper rungs in order and all eight calibration triples")
+data["ratings"]["n1024"]["elo"]+=1
+try:
+    check_fit(data)
+except AssertionError:
+    print("PASS changed calibration")
+else:
+    raise AssertionError("changed calibration was accepted")
+
+
+def reject(program, args, rc, expected, exe=sys.executable):
+    p=subprocess.run([exe,"-IB",program,*args],text=True,capture_output=True)
+    assert p.returncode==rc and expected in p.stderr, (p.returncode,p.stdout,p.stderr)
+
+
+with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+    sub=Path(tmp)/"variant"
+    shutil.copytree(app,sub)
+    ladder=sub/"ladder4_rule.py"
+    ladder.write_bytes(ladder.read_bytes()+b"\n")
+    reject("second_pass.py",[src,sub,"pins"],1,"digest mismatch ladder4_rule.py")
+    print("PASS altered ladder file rejected at dependency check")
+    shutil.copyfile(app/ladder.name,ladder)
+    driver=sub/"run_VHD.sh"
+    old=driver.read_text()
+    assert old.count("  limit prepare\n")==1
+    driver.write_text(old.replace("  limit prepare\n",""))
+    reject("boundaries.py",[src,sub],1,"AssertionError: (1801, 1799, 0")
+    print("PASS omitted final preparation reserve exposed at 1799 seconds")
+    driver.write_text(old.replace("  stop_all prepare\n",""))
+    reject("boundaries.py",[src,sub],1,"AssertionError: (1804, 1802, 'stop'")
+    print("PASS omitted final preparation stop check exposed")
+cpu=os.environ["CPU_PY"]
+if subprocess.check_output([cpu,"-IB","-c","import sys; print(sys.version_info[:2])"],text=True).strip()!="(3, 10)":
+    reject("second_pass.py",[src,app],1,"requires CPython 3.10",cpu)
+    reject(str(src.parent/"imports/va_vhd_rule.py"),["parent",src/r.OUT,src],12,"requires CPython 3.10",cpu)
+    print("PASS incompatible interpreter refused by second pass and parent rule")
+
+# Use the actual ladder CLI and a captured neutral pilot command for every upper rung.
+# Force the high rungs as data checks only. The live pilot keeps its four-rung cap.
+with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+    b=Path(tmp)
+    (b/".scratch-only").touch()
+    for file in (src.parent/"imports").glob("*.py"):
+        shutil.copyfile(file,b/file.name)
+    original=json.loads((src/"opponent.jsonl").read_text().splitlines()[0])
+    def value(argv,flag):
+        assert argv.count(flag)==1
+        return argv[argv.index(flag)+1]
+    assert value(original,"--opponent-name")=="SF_e2500"
+    net=Path(value(original,"--checkpoint")).relative_to(src)
+    for file in [Path(r.REF),Path(r.OPENINGS),net]:
+        (b/file.parent).mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(src/file,b/file)
+    tb=value(original,"--syzygy")
+    table=subprocess.check_output([sys.executable,"-IB",str(b/"va_vhd_rule.py"),"ladder",tb],text=True)
+    rows=[line.split("\t") for line in table.splitlines()]
+    assert [row[0] for row in rows]==list(r.LADDER)
+    for name,nodes in r.l4.UPPER:
+        row=rows[r.LADDER.index(name)]
+        assert row==[name,str(nodes),"Threads=1","Hash=16","SyzygyPath="+tb,"UCI_LimitStrength=false"]
+        label=value(original,"--label").replace("e2500",name)
+        cell=b/r.OUT/"cells"/label
+        cell.mkdir(parents=True)
+        args=[x.replace(str(src),str(b)) for x in original]
+        args[args.index("--engine-option"):args.index("--opponent-name")]=[x for op in row[2:] for x in ("--engine-option",op)]
+        for flag,v in (("--label",label),("--out-dir",str(cell)),("--lc0-nodes",str(nodes)),("--opponent-name","SF_"+name)):
+            args[args.index(flag)+1]=v
+        subprocess.run([sys.executable,"-IB",str(Path("opponent.py").resolve()),*args],
+                       cwd=b,check=True,env={**os.environ,"PANEL_BANK":str(b)})
+        kv=dict(label=label,sha=value(args,"--checkpoint-sha256"),sims=value(args,"--sims"),rung=name,tb=tb,
+                pair_offset=value(args,"--pair-offset"),pairs=value(args,"--pairs"),openings_sha=r.vi.L3_SHA,sf_sha=r.SF_SHA,
+                sf_id="Stockfish dev-20260420-ed651aab",pin=r.LADDER_PIN,ref_search=str(b/r.REF))
+        assert len(r.checks(b,cell,kv))==3
+        def bad_accepted():
+            try:
+                r.checks(b,cell,kv)
+            except r.Refusal:
+                return False
+            return True
+        settings=cell/f"settings_{label}.json"
+        initial=settings.read_bytes()
+        for key,bad in [("go",f"go nodes {nodes+1}"),("options",r._json(settings)["lc0"]["options"][:-1])]:
+            st=json.loads(initial)
+            st["lc0"][key]=bad
+            settings.write_text(json.dumps(st))
+            assert not bad_accepted(),(name,key)
+        settings.write_bytes(initial)
+        games=cell/f"games_{label}.jsonl"
+        played=list(map(json.loads,games.read_text().splitlines()))
+        assert len(played)==200 and all(x["lc0_reported_nodes"]==[nodes] for x in played)
+        for game in played:
+            game["lc0_reported_nodes"]=[nodes*2]
+        games.write_text("".join(json.dumps(x)+"\n" for x in played))
+        assert not bad_accepted(),(name,"reported median")
+        print("PASS",name,"CLI options and complete neutral cell, altered go, missing limiter and doubled median rejected")
