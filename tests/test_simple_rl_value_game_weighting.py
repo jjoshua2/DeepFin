@@ -1,0 +1,319 @@
+"""simple_rl ``--value-game-weighting``: per-game weights on the WDL term, through the real train phase, the driver
+and the replay (``--init-checkpoint``), and the offline screen script. The numpy core is pinned in
+tests/test_value_game_weighting_core.py.
+
+Pinned here: the loss receives each value row's n ** -alpha weight with mean 1 over the phase (n = the game's value
+rows in its whole collect); the default ("position") attaches no weight and writes no new record key; a game table
+that does not match games.jsonl is refused before any update; the flag is pinned and an old run resumes as
+"position"; a replay starts every arm from one checkpoint (and its optimizer state); and the screen script reads the
+same held-out games for every model.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import torch
+
+from chess_anti_engine.simple_rl import game_weighting as gw
+from chess_anti_engine.simple_rl.learn import TrainSettings, recorded_settings, train_generation
+from tests.simple_rl_helpers import save_tiny_checkpoint
+from tests.test_simple_rl_learn import _write_generation
+
+LENGTHS = [2, 2, 2, 2, 8, 8, 8, 8]  # 40 rows: four short games, four long
+
+
+def _settings(**kw: Any) -> TrainSettings:
+    base: dict[str, Any] = {"device": "cpu", "batch_size": 10, "holdout_frac": 0.0, "seed": 7, "lr": 1e-3,
+                            "mirror_prob": 0.0}
+    return TrainSettings(**{**base, **kw})
+
+
+def _relabel(collect: Path, game_ids: np.ndarray, *, jsonl_rows: dict[int, int] | None = None) -> None:
+    meta_path = collect / "shards" / "shard_00000.meta.npz"
+    with np.load(meta_path) as z:
+        meta = {k: z[k] for k in z.files}
+    meta["game_id"] = game_ids.astype(np.int64)
+    meta["ply_index"] = np.concatenate([np.arange(int((game_ids == g).sum())) for g in np.unique(game_ids)]
+                                       ).astype(np.int32)
+    np.savez(meta_path, **meta)
+    ids, counts = np.unique(game_ids, return_counts=True)
+    rows = dict(zip(ids.tolist(), counts.tolist(), strict=True)) if jsonl_rows is None else jsonl_rows
+    (collect / "games.jsonl").write_text("".join(json.dumps({"game_id": int(g), "rows": int(r), "result": "1-0"})
+                                                 + "\n" for g, r in rows.items()))
+
+
+def _run(tmp_path: Path, **kw: Any) -> Path:
+    run = tmp_path / "run"
+    (run / "gen_0000").mkdir(parents=True)
+    save_tiny_checkpoint(run / "gen_0000" / "model.pt")
+    _write_generation(run, 1, sum(LENGTHS))
+    _relabel(run / "gen_0001" / "collect", 5000 + np.repeat(np.arange(len(LENGTHS)), LENGTHS), **kw)
+    return run
+
+
+def _spy(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    from chess_anti_engine.train import trainer as trainer_mod
+
+    seen: list[dict[str, Any]] = []
+    real = trainer_mod.compute_loss
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        batch = kwargs["batch"] if "batch" in kwargs else next(a for a in args if isinstance(a, dict) and "wdl_t" in a)
+        seen.append(dict(batch))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(trainer_mod, "compute_loss", spy)
+    return seen
+
+
+@pytest.mark.parametrize(("scheme", "short", "long"), [("game", 2.5, 0.625), ("sqrt", 5 / 3, 5 / 6)])
+def test_the_loss_receives_each_rows_per_game_weight_with_mean_one(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scheme: str, short: float, long: float) -> None:
+    seen = _spy(monkeypatch)
+    run = _run(tmp_path)
+    summary = train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                               prev_trainer_checkpoint=None, settings=_settings(value_game_weighting=scheme))
+    w = torch.cat([b["value_row_weight"].detach().cpu() for b in seen[:4]])  # the phase's 4 batches of 10
+    assert w.numel() == 40
+    # game: each game's total weight is 40 / 8 = 5 (2.5 per short row, 0.625 per long row);
+    # sqrt: a row weighs c / sqrt(n), c = 40 / (8 / sqrt 2 + 32 / sqrt 8) = 40 / (12 sqrt 2): 5/3 short, 5/6 long
+    assert int(torch.isclose(w, torch.tensor(short), rtol=1e-5).sum()) == 8
+    assert int(torch.isclose(w, torch.tensor(long), rtol=1e-5).sum()) == 32
+    assert float(w.double().mean()) == pytest.approx(1.0, rel=1e-5)
+    rec = summary["value_game_weighting"]
+    assert rec["scheme"] == scheme
+    assert rec["games"] == 8
+    assert rec["value_rows"] == 40
+    assert rec["value_rows_per_game"] == {"min": 2, "median": 5.0, "max": 8}
+    assert rec["verification"]["1"]["games_jsonl"] == "rows match"
+    assert rec["report"]["by"]["length"]["1-40"]["weight_share"]["game"] == pytest.approx(1.0)
+    manifest = json.loads((run / "gen_0001" / "train" / "manifest.json").read_text())
+    assert manifest["config"]["settings"]["value_game_weighting"] == scheme
+
+
+def test_the_default_attaches_no_weight_and_records_nothing_new(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _spy(monkeypatch)
+    run = _run(tmp_path)
+    summary = train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                               prev_trainer_checkpoint=None, settings=_settings())
+    assert all("value_row_weight" not in b for b in seen)
+    assert "value_game_weighting" not in summary
+    assert "value_game_weighting" not in recorded_settings(_settings())
+    manifest = json.loads((run / "gen_0001" / "train" / "manifest.json").read_text())
+    assert "value_game_weighting" not in manifest["config"]["settings"]
+
+
+def test_a_game_table_that_disagrees_with_games_jsonl_is_refused_before_any_update(tmp_path: Path) -> None:
+    run = _run(tmp_path, jsonl_rows={5000 + i: n for i, n in enumerate(LENGTHS)} | {5000: 3})
+    with pytest.raises(gw.GameTableRefused, match="disagree"):
+        train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                         prev_trainer_checkpoint=None, settings=_settings(value_game_weighting="game"))
+    assert not (run / "gen_0001" / "train" / "manifest.json").exists()
+
+
+def test_settings_refuse_what_the_weighting_cannot_honour() -> None:
+    with pytest.raises(ValueError, match="must be one of"):
+        _settings(value_game_weighting="linear").validate()
+    with pytest.raises(ValueError, match="value_rows_per_game"):
+        _settings(value_game_weighting="game", value_rows_per_game=2).validate()
+    with pytest.raises(ValueError, match="sl_mix_frac"):
+        _settings(value_game_weighting="sqrt", sl_mix_frac=0.1, sl_mix_dir="x").validate()
+    with pytest.raises(ValueError, match="w_wdl 0"):
+        _settings(value_game_weighting="game", w_wdl=0.0).validate()
+    _settings(value_game_weighting="game").validate()
+
+
+def test_driver_flag_is_pinned_and_an_old_run_resumes_as_position(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_resume import _setup
+    from tests.test_simple_rl_snapshots_arms import _argv
+
+    openings, model_config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "vg"
+    argv = _argv(run, openings, model_config, "--value-game-weighting", "sqrt")
+    assert simple_rl_loop.main(argv) == 0
+    assert json.loads((run / "run_config.json").read_text())["settings"]["value_game_weighting"] == "sqrt"
+    summary = json.loads((run / "gen_0001" / "train" / "manifest.json").read_text())["summary"]
+    rec = summary["value_game_weighting"]  # read off the phase that ran, on the loop's own collect
+    assert rec["scheme"] == "sqrt"
+    assert rec["verification"]["1"]["games_jsonl"] == "rows match"
+    more = list(argv)
+    more[more.index("--generations") + 1] = "2"
+    more[more.index("--value-game-weighting") + 1] = "game"
+    with pytest.raises(SystemExit, match="value_game_weighting"):
+        simple_rl_loop.main(more)
+    old = tmp_path / "old"
+    old_argv = _argv(old, openings, model_config)
+    assert simple_rl_loop.main(old_argv) == 0
+    cfg_path = old / "run_config.json"
+    cfg = json.loads(cfg_path.read_text())
+    assert "value_game_weighting" in cfg["settings"]
+    del cfg["settings"]["value_game_weighting"]  # a run pinned before the flag
+    cfg_path.write_text(json.dumps(cfg))
+    assert simple_rl_loop.main(old_argv) == 0  # the default reads as position
+
+
+def test_train_flags_rebuild_a_runs_pinned_train_recipe_without_the_arm_flags(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import argparse
+
+    from scripts import simple_rl_loop
+    from scripts import value_game_weighting_screen as screen
+    from tests.test_simple_rl_resume import _setup
+    from tests.test_simple_rl_snapshots_arms import _argv
+
+    openings, model_config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "src"
+    assert simple_rl_loop.main(_argv(run, openings, model_config, "--value-game-weighting", "sqrt",
+                                     "--value-head-lr-mult", "0.25")) == 0
+    cfg = json.loads((run / "run_config.json").read_text())
+    out = tmp_path / "flags.txt"
+    assert screen.main(["train-flags", "--run-config", str(run / "run_config.json"), "--out", str(out)]) == 0
+    flags = out.read_text().splitlines()
+    for own in ("--value-game-weighting", "--init-optimizer-state", "--warmup-steps"):
+        assert own not in flags
+    assert flags[flags.index("--value-head-lr-mult") + 1] == "0.25"
+    # An execution-only train flag is not in run_config.json (so not in ADDED_SINCE_PINNING either): left out.
+    assert "pack_window_rows" not in cfg["settings"]
+    assert "pack_window_rows" in simple_rl_loop.RUN_CONFIG_EXEMPT
+    assert "--pack-window-rows" not in flags
+    p = argparse.ArgumentParser()
+    simple_rl_loop._train_args(p)
+    back = vars(p.parse_args(flags))
+    pinned = {**simple_rl_loop.ADDED_SINCE_PINNING, **cfg["settings"]}
+    skip = set(screen.ARM_SET_TRAIN_FLAGS) | set(simple_rl_loop.RUN_CONFIG_EXEMPT)
+    assert {d: v for d, v in back.items() if d not in skip} == {d: pinned[d] for d in back if d not in skip}
+    changed = tmp_path / "changed.json"
+    changed.write_text(json.dumps({**cfg, "changes": [{"diff": {"lr": {"was": 1e-3, "now": 5e-4}}, "argv": []}]}))
+    with pytest.raises(SystemExit, match="touch train flag"):
+        screen.main(["train-flags", "--run-config", str(changed), "--out", str(out)])
+    assert screen.main(["train-flags", "--run-config", str(changed), "--accept-changes", "--out", str(out)]) == 0
+
+
+# --- replay from one checkpoint, and the screen script --------------------------------------------------------------
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@pytest.fixture(scope="module")
+def arms(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    """Two replay arms (position, game) from ONE starting checkpoint over ONE 3-source replay."""
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_replay import VA_TRAIN, _source_run, _sources_file
+
+    root = tmp_path_factory.mktemp("vgw")
+    src = _source_run(root, 3)
+    for g in (1, 2, 3):  # whole games of 2..8 rows, games.jsonl counts to match
+        n = int(np.load(src / f"gen_{g:04d}" / "collect" / "shards" / "shard_00000.meta.npz")["game_id"].size)
+        lengths = np.resize(np.array([2, 8, 4, 6]), n)
+        ids = np.repeat(np.arange(n), lengths)[:n]
+        _relabel(src / f"gen_{g:04d}" / "collect", 1000 * g + ids)
+        manifest_path = src / f"gen_{g:04d}" / "collect" / "manifest.json"
+        m = json.loads(manifest_path.read_text())
+        from chess_anti_engine.simple_rl.common import sha256_tree
+
+        m["outputs"]["shards"]["sha256"] = sha256_tree(src / f"gen_{g:04d}" / "collect" / "shards")
+        m["outputs"]["games"]["sha256"] = sha256_tree(src / f"gen_{g:04d}" / "collect" / "games.jsonl")
+        m["counts"]["games"] = int(np.unique(ids).size)
+        manifest_path.write_text(json.dumps(m))
+    sources = _sources_file(root, src, [1, 2, 3])
+    start = root / "start.pt"
+    save_tiny_checkpoint(start)
+    out = {}
+    for scheme in ("position", "game"):
+        o = root / f"out_{scheme}"
+        argv = ["replay", "--out-dir", str(o), "--sources-file", str(sources), "--init-checkpoint", str(start),
+                "--seed", "5", "--device", "cpu", *VA_TRAIN, "--value-game-weighting", scheme]
+        assert simple_rl_loop.main(argv) == 0
+        out[scheme] = o
+    return {"root": root, "src": src, "sources": sources, "start": start, "out": out}
+
+
+def test_replay_arms_start_from_one_checkpoint_and_differ_only_in_the_value_weight(arms: dict[str, Any]) -> None:
+    from chess_anti_engine.simple_rl import replay as rp
+
+    m = {s: json.loads((o / rp.REPLAY_MANIFEST).read_text()) for s, o in arms["out"].items()}
+    for s in m:
+        assert m[s]["init_model_sha256"] == _sha(arms["start"])
+        assert m[s]["flags"]["init_checkpoint"]["realised"]["sha256"] == _sha(arms["start"])
+        assert m[s]["flags"]["model_config"]["realised"] is None
+        assert "--init-checkpoint" in m[s]["weights"]["trains_from"]
+    assert m["game"]["flags"]["value_game_weighting"]["requested"] == "game"
+    a, b = (dict(m[s]["settings_requested"]) for s in ("position", "game"))
+    assert b.pop("value_game_weighting") == "game"
+    assert a == b  # every other train setting matched
+    assert [w["updates"] for w in m["position"]["windows"]] == [w["updates"] for w in m["game"]["windows"]]
+    run = arms["out"]["game"] / rp.REPLAY_RUN
+    rec = json.loads((run / "gen_0002" / "train" / "manifest.json").read_text())["summary"]["value_game_weighting"]
+    assert set(rec["verification"]) == {"1", "2"}  # the window's two sources, each verified
+    assert _sha(arms["out"]["position"] / "model.pt") != _sha(arms["out"]["game"] / "model.pt")
+
+
+def test_replay_from_a_checkpoint_can_start_from_its_optimizer_state(arms: dict[str, Any], tmp_path: Path) -> None:
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_replay import VA_TRAIN
+
+    va = list(VA_TRAIN)
+    va[va.index("--init-optimizer-state") + 1] = "checkpoint"
+    o = tmp_path / "out_opt"
+    argv = ["replay", "--out-dir", str(o), "--sources-file", str(arms["sources"]), "--init-checkpoint",
+            str(arms["out"]["position"] / "model.pt"), "--seed", "5", "--device", "cpu", *va]
+    assert simple_rl_loop.main(argv) == 0
+    first = json.loads((o / "run" / "gen_0001" / "train" / "manifest.json").read_text())["summary"]
+    assert first["optimizer_from_init_checkpoint"]["state_entries"] > 0
+
+
+def test_replay_needs_exactly_one_of_model_config_and_init_checkpoint(arms: dict[str, Any], tmp_path: Path) -> None:
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_replay import VA_TRAIN, _model_config
+
+    base = ["replay", "--sources-file", str(arms["sources"]), "--seed", "5", "--device", "cpu", *VA_TRAIN]
+    with pytest.raises(SystemExit, match="exactly one of --model-config"):
+        simple_rl_loop.main([*base, "--out-dir", str(tmp_path / "a")])
+    with pytest.raises(SystemExit, match="exactly one of --model-config"):
+        simple_rl_loop.main([*base, "--out-dir", str(tmp_path / "b"), "--init-checkpoint", str(arms["start"]),
+                             "--model-config", str(_model_config(tmp_path))])
+    assert not (tmp_path / "a").exists()
+    assert not (tmp_path / "b").exists()
+
+
+def test_the_screen_script_reports_weights_and_compares_arms_on_the_same_held_out_games(
+        arms: dict[str, Any], tmp_path: Path) -> None:
+    from scripts import value_game_weighting_screen as screen
+
+    w = tmp_path / "weights.json"
+    assert screen.main(["weights", "--sources-file", str(arms["sources"]), "--value-rows-per-game", "3",
+                        "--out", str(w)]) == 0
+    rep = json.loads(w.read_text())
+    assert rep["report"]["schemes"] == ["position", "sqrt", "game", "cap3"]
+    cap = rep["value_rows_per_game_cap"]
+    assert 0 < cap["chosen_value_rows"] < cap["value_rows"]  # games of 4-8 rows keep 3
+    assert len(rep["sources"]) == 3
+    assert all(s["verification"]["games_jsonl"] == "rows match" for s in rep["sources"])
+    assert rep["normalisers"]["position"] == pytest.approx(1.0)
+    for groups in rep["report"]["by"].values():
+        for scheme in ("game", "cap3"):
+            assert sum(g["weight_share"][scheme] for g in groups.values()) == pytest.approx(1.0)
+    e = tmp_path / "eval.json"
+    assert screen.main(["eval", "--sources-file", str(arms["sources"]), "--control", "position",
+                        "--model", f"position={arms['out']['position'] / 'model.pt'}",
+                        "--model", f"game={arms['out']['game'] / 'model.pt'}",
+                        "--model", f"twin={arms['out']['position'] / 'model.pt'}",
+                        "--bootstrap", "50", "--out", str(e)]) == 0
+    ev = json.loads(e.read_text())
+    assert ev["heldout_games"] > 0
+    assert ev["metrics"]["all"]["game"]["row"]["rows"] == ev["heldout_value_rows"]
+    twin = ev["paired_vs_control"]["twin"]["all"]["nll"]
+    assert twin["row_weighted"] == {"diff": 0.0, "ci95": [0.0, 0.0]}
+    assert ev["screen_verdict"]["twin"] == "NEUTRAL"
+    assert ev["screen_verdict"]["game"] in ("PROMISING", "NEUTRAL", "HARMFUL")
+    assert any(k.startswith("short") for k in ev["metrics"])
+    assert any(k.startswith("long") for k in ev["metrics"])
