@@ -770,7 +770,16 @@ def check_snapshot_plan(snapshots: tuple[int, ...] | list[int], updates: int) ->
 
 
 def holdout_mask(meta: dict[str, np.ndarray], frac: float) -> np.ndarray:
-    return np.asarray([is_holdout_game(int(gid), frac) for gid in meta["game_id"]], dtype=bool)
+    # A game usually occupies many adjacent rows. Hash each contiguous run just once
+    # and expand in row order. Reappearing IDs and shard boundaries need no special case.
+    ids = meta["game_id"]
+    # Subclasses such as MaskedArray may hide invalid IDs in comparisons.
+    if type(ids) is np.ndarray and ids.ndim == 1 and ids.dtype.kind in "iu" and ids.size:
+        cuts = np.flatnonzero(ids[1:] != ids[:-1]) + 1
+        edges = np.concatenate(([0], cuts, [ids.size]))
+        held = np.asarray([is_holdout_game(int(gid), frac) for gid in ids[edges[:-1]]], dtype=bool)
+        return np.repeat(held, np.diff(edges))
+    return np.asarray([is_holdout_game(int(gid), frac) for gid in ids], dtype=bool)
 
 
 PRESENTED = "presented.npz"
@@ -827,9 +836,8 @@ def presentation_histograms(run_dir: Path, counts: dict[int, np.ndarray], *, hol
                             through_generation: int, presentations: int) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for g in range(1, int(through_generation) + 1):
-        n = len(_generation_meta(run_dir, g)["game_id"])
-        c = counts.get(g, np.zeros(n, dtype=np.int64))
         held = holdout_mask(_generation_meta(run_dir, g), holdout_frac)
+        c = counts[g] if g in counts else np.zeros(len(held), dtype=np.int64)
         values, freq = np.unique(c[~held], return_counts=True)
         out[str(g)] = {
             "trainable_rows": int((~held).sum()), "holdout_rows": int(held.sum()),
