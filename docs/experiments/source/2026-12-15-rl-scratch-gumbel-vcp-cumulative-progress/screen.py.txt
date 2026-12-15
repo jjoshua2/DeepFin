@@ -65,6 +65,10 @@ with patch.object(a,"proc_args",lambda _:["/bin/bash","/outside/queue_next.sh","
     fails(lambda:a.exclusive(b,auth,True))
 with patch.object(a,"proc_args",lambda _:["/bin/bash","extra","/outside/queue_next.sh","9000000","queue_next","VCP",a.PR]):
     fails(lambda:a.exclusive(b,auth,True))
+for other in ("VLR", "VLR1", "VHD", "VHD1", "VCP"):
+    with patch.object(Path, "glob", lambda p, k: [Path("/proc/9000000")] if p == Path("/proc") else []), \
+         patch.object(a,"proc_args",lambda _: ["/bin/bash","/outside/queue_next.sh","9000000","queue_next",other,a.PR]):
+        fails(lambda:a.exclusive(b,auth,False),rc=3)
 a.ARENA=b/"fake-abi"
 for f in ("encoding/_lc0_ext","mcts/_mcts_tree"):
     p=a.ARENA/"chess_anti_engine"/(f+".synthetic.so")
@@ -165,22 +169,40 @@ a.sysconfig.get_config_var=lambda k:".synthetic.so"
 a.command=external
 a.exclusive=approved
 a.wall=lambda:clock[0]
-a.tick_ns=lambda:clock[0]*10**9
+tick=[0]
+def aligned():
+    tick[0]=max(tick[0]+1,clock[0]*10**9)
+    return tick[0]
+a.tick_ns=aligned
 a.time.sleep=idle_time
 a.subprocess.run=simulate
 r.resources=lambda bank:0
 os.environ.pop("CUDA_VISIBLE_DEVICES")
-# Parent decisions are executed in full twice through the unmodified verified rule modules.
+# Execute both verified parent rules before the first attempt, again on resume and at readout.
 with a.immutable_parent():
     fails(lambda:(scratch / "never").write_text("must refuse"))
 assert not (scratch/"never").exists()
 print("Synthetic full run",flush=True)
+def unavailable(guard):
+    guard()
+    clock[0]+=80
+    raise a.Stop("temporary outer refusal",8)
+with patch.object(a,"idle",unavailable):
+    fails(lambda:launch("run"),rc=8)
+assert not inside and not (out/"attempts.jsonl").exists()
+assert a.timeline(out,a.obj(out/"start.json")["plan"])[2][0]["producer"] is False
 result=launch("run")
 assert len(completed)==32 and inside==33 and idle_polls==99 and len(waits)==66
 assert set(completed)==set(result["cells"]) and result==a.obj(out/"rule.json")
 assert len(result["attempts"])==33 and result["attempts"][0]["rc"]==8
 assert all(x["duration_ns"]==60*10**9 for x in result["attempts"])
-assert result["new_job_hours"]==.55
+assert result["producer_attempt_hours"]==.55
+assert math.isclose(result["new_job_hours"],3380/3600,abs_tol=1e-10)
+assert math.isclose(result["failed_job_hours"],180/3600,abs_tol=1e-10)
+assert math.isclose(result["guard_and_check_hours"],1400/3600,abs_tol=1e-10)
+assert len(result["jobs"])==34 and [j["producer"] for j in result["jobs"]]==[False]+[True]*33
+assert result["journals"]=={f:sha(out/f) for f in ("jobs.jsonl","attempts.jsonl")}
+print("PASS 34 jobs incl outer-only refusal, 3380 s inclusive, 1980 s producer, 1400 s guard and check, 180 s failed")
 assert result["word"]=="CONTINUED IMPROVEMENT" and result["descriptive_L_minus_M"]=="different rungs"
 assert a.obj(out/"start.json")["plan"]["vhd_winner"]=="T245"
 expected=400*math.log10((.46/.54)/(.38/.62))
@@ -190,7 +212,7 @@ for k in ("100","256"):
     x=[((i<46)-.46)/(.46*.54)-((i<38)-.38)/(.38*.62) for i in range(100)]*4
     independent=400/math.log(10)*math.sqrt(sum(v*v for v in x)/399)/40
     assert abs(gap["se"]-independent)<1e-10
-print("PASS 32 missing, 33 checked argv, 99 polls, T selected, M fixed, both parents rederived twice",flush=True)
+print("PASS 32 missing, 33 checked argv, 99 polls, T selected, M fixed, both parents rederived on attempt, resume and final",flush=True)
 si=a.obj(b/r.OUT/"start.json")
 plan=a.obj(out/"start.json")["plan"]
 todo=[x for x in plan["roster"] if x["source"]=="VCP"]
@@ -252,6 +274,24 @@ fails(lambda:a.budgets([("time","recovered completed cell")],plan["roster"]))
 records={k:a.audit(b,k,auth["audits"][k]) for k in a.AUDITS}
 logs=[line.split(" VHD: ",1) for line in (b/"arms.log").read_text().splitlines() if " VHD: " in line]
 hd=a.obj(b/r.OUT/"rule.json")
+# Preserve each previous-completion gap while moving starts 900 seconds past their own ends.
+def shifted(stamp,seconds):
+    return (datetime.datetime.fromisoformat(stamp)+datetime.timedelta(seconds=seconds)).isoformat()
+inverted=list(logs)
+for i,(t,line) in enumerate(logs):
+    if line.startswith("cell ") and "_M" in line and " done" in line:
+        assert " start " in logs[i-1][1]
+        inverted[i-1]=(shifted(t,900),logs[i-1][1])
+fails(lambda:a.budgets(inverted,plan["roster"]))
+for delta in (-1,0):
+    seq=list(logs)
+    idx=next(i for i,(_,line) in enumerate(seq) if " done" in line and "_M" in line and "pilot_" not in line)
+    seq[idx]=(shifted(seq[idx-1][0],delta),seq[idx][1])
+    fails(lambda:a.budgets(seq,plan["roster"]))
+seq=list(logs)
+seq[1]=(shifted(seq[0][0],-1),seq[1][1])
+fails(lambda:a.budgets(seq,plan["roster"]))
+print("PASS inherited chronology, +900 s start mutant, negative and zero intervals, non-cell clock reversal")
 bundle=(records,logs,si,hd)
 a.parents=lambda *args:bundle
 before=inside
@@ -270,6 +310,7 @@ edit(last/"DONE",lambda v:b"{}",lambda:launch("rule"),r.Refusal)
 edit(last/f"games_{last.name}.jsonl",lambda v:v+b"\n",lambda:launch("rule"),(ValueError,r.Refusal,SystemExit))
 # A frozen terminal result is read-only, even if a shorter prefix looks resumable.
 journal=out/"attempts.jsonl"
+outer=out/"jobs.jsonl"
 terminal=out/"rule.json"
 previous=a.cell_path(b,todo[-2])
 def warp(body,mutate):
@@ -280,7 +321,7 @@ def nanosecond(events):
     for i in range(1,len(events),2):
         events[i]["tick"]=events[i-1]["tick"]+1
 def drift(events):
-    events[-1]["tick"]+=2*10**9
+    events[-1]["tick"]=events[-2]["tick"]+(events[-1]["wall"]-events[-2]["wall"]+2)*10**9
 def same(events):
     events[-1]["tick"]=events[-2]["tick"]
 def floating(events):
@@ -288,9 +329,32 @@ def floating(events):
 def nonint(events):
     events[-1]["wall"]=float(events[-1]["wall"])
 for mutant in (nanosecond,drift,same,floating,nonint):
-    edit(journal,lambda v:warp(v,mutant),lambda:a.timeline(out,plan))
+    for path in (journal,outer):
+        edit(path,lambda v:warp(v,mutant),lambda:a.timeline(out,plan))
+def unpair(events):
+    events[-1]["producer"]=False
+def overlap(events):
+    events[-1]["tick"]-=1
+def wrong_rc(events):
+    events[3]["rc"]=1
+for mutant in (unpair,overlap,wrong_rc):
+    edit(outer,lambda v:warp(v,mutant),lambda:a.timeline(out,plan))
+edit(outer,lambda v:b"".join(v.splitlines(True)[:-1]),lambda:a.timeline(out,plan))
+edit(outer,lambda v:b"".join(v.splitlines(True)[2:]),lambda:launch("rule"))
+print("PASS nested interval, unmatched producer, lost failure and clock mutations")
 def trimmed(n):
     return lambda v:b"".join(v.splitlines(True)[:-2*n])
+@contextlib.contextmanager
+def shortened(n):
+    saved={p:p.read_bytes() for p in (outer,journal)}
+    try:
+        for p,v in saved.items():p.write_bytes(trimmed(n)(v))
+        yield
+    finally:
+        for p,v in saved.items():p.write_bytes(v)
+def truncated(n,mode):
+    with shortened(n):
+        fails(lambda:launch(mode))
 @contextlib.contextmanager
 def hide(path):
     dest=scratch/(path.name+".saved")
@@ -304,28 +368,30 @@ with patch.object(a,"ready",side_effect=AssertionError("terminal attempted readi
     assert launch("run")==result
     edit(terminal,lambda v:b"{}",lambda:launch("run"))
     with hide(last):
-        edit(journal,trimmed(1),lambda:launch("run"))
+        truncated(1,"run")
     with hide(last/"DONE"):
         fails(lambda:launch("run"))
         fails(lambda:launch("rule"))
         with hide(previous):
-            edit(journal,trimmed(2),lambda:launch("run"))
+            truncated(2,"run")
     with hide(out/"cells"),hide(journal),hide(out/"start.json"):
         fails(lambda:launch("run"))
 with hide(terminal):
     with hide(last/"DONE"):
-        edit(journal,trimmed(1),lambda:launch("run"))
+        truncated(1,"run")
         with hide(previous):
-            edit(journal,trimmed(2),lambda:launch("run"))
-            edit(journal,trimmed(2),lambda:launch("plan"))
+            truncated(2,"run")
+            truncated(2,"plan")
             with hide(last):
                 last.mkdir()
-                try:edit(journal,trimmed(2),lambda:launch("run"))
+                try:truncated(2,"run")
                 finally:last.rmdir()
         with hide(last):
             saved=journal.read_bytes()
+            prev=outer.read_bytes()
             try:
                 journal.write_bytes(trimmed(1)(saved))
+                outer.write_bytes(trimmed(1)(prev))
                 last.mkdir()
                 assert not a.resume_state(b,plan,todo[-1:])
                 (last/"match.log").touch()
@@ -334,6 +400,7 @@ with hide(terminal):
                 fails(lambda:a.resume_state(b,plan,todo[-1:]))
             finally:
                 journal.write_bytes(saved)
+                outer.write_bytes(prev)
                 (last/"match.log").unlink()
                 last.rmdir()
 # Before any terminal seal, a successful exit with a full summary can restore DONE.
@@ -385,6 +452,7 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
         hd["rungs"]={s:dict(rung="e2500") for s in ("100","256")}
         zero=launch("reuse")
         assert inside==before and not zero["cells"] and zero["new_job_hours"]==0
+        assert not zero["journals"] and not zero["jobs"] and zero["producer_attempt_hours"]==0
         assert zero["descriptive_L_minus_M"]["256"]["full"]["diff"]>0
         assert launch("rule")==zero
         assert sum(x["source"]=="VGR" for x in rows)==4

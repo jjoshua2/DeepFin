@@ -1,21 +1,26 @@
-CPU-only verification of registration #1987, revision b.
+CPU-only verification of registration #1987, revision c.
 CPython 3.10 isolated, nice 19, two pinned cores. No GPU, training, active strengths or queue.
 Real closed VGR checks used the archived independent inventory and VH187 train and EMA digests.
 All transitive parent rule digests verified before isolated imports.
 PASS 8 VH187 legacy cells, 1600 game rows, exact VGR inventory, verified parent modules and VHD checks
-PASS 32 missing, 33 checked argv, 99 polls, T selected, M fixed, both parents rederived twice
+PASS 34 jobs incl outer-only refusal, 3380 s inclusive, 1980 s producer, 1400 s guard and check, 180 s failed
+PASS 32 missing, 33 checked argv, 99 polls, T selected, M fixed, both parents rederived on attempt, resume and final
 PASS 42 roster combinations across all choices, horizons and missing-cell counts
+PASS inherited chronology, +900 s start mutant, negative and zero intervals, non-cell clock reversal
+PASS nested interval, unmatched producer, lost failure and clock mutations
 PASS read-only terminal, no truncated replay, no future unmarked cells, exact summary recovery
 PASS integer clocks, 33 aligned 60-second attempts, 1 ns and exact 2-second skew rejected
 PASS exact-rung panel, 96 cells, 4 VGR + 28 VLR baseline, descriptive sign, no new jobs
 PASS exact score and saturation boundaries, invalid primary never removes eligible diagnostic
-PASS 53 refusals including clock, mode, authority, provenance, settings, timing, seal, marker and partial panel
+PASS 73 refusals including clock, mode, authority, provenance, settings, timing, seal, marker and partial panel
+Competing waiter checks refused VLR, VLR1, VHD, VHD1 and VCP under process doubles.
 The clean synthetic H-selected VHD fixture had T win. The VCP endpoint stayed M.
-One gate retry and 32 successful jobs totaled 0.55 synthetic hours at 60 seconds per attempt.
+One 80-second simulated readiness refusal and one producer gate retry preceded 32 successes.
+Total simulated job time was 0.938889 hours. Producer attempts were 0.55 hours.
+Guard and check time was 0.388889 hours. The failed subset of job time was 0.05 hours.
 No jobs on exact reuse. That exercise injected matched parent metadata after full parent replay.
 Damaged terminal and future unmarked outputs refused without starting a job.
 Recovery without a prior terminal seal reproduced the identical rule with no replay.
 Duplicate detached authorization creation failed without changing the 0444 file.
-An independent CPU retest reproduced the timing, recovery, waiter and terminal controls.
-The producer, gates and remote calls were simulated. No live feasibility claim.
-The staged manifest digest is 88f355a0df41a211f2bfe6f0baceaac39b371ab48d9fe8c4b63dc2314e939592.
+The producer, gates, clocks and remote calls were simulated. No live feasibility claim.
+The staged manifest digest is 17108103e1dece28a6387bbcac15bfe41a40e97d36a5a5e8aeb3c7ea5031dc61.

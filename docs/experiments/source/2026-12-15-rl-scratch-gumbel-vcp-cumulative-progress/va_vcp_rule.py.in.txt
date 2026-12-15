@@ -224,20 +224,25 @@ def roster(r, si, chosen, old):
 def budgets(logs, rows):
     required = {x["label"]: x["sims"] for x in rows if x["role"] == "M"}
     samples = {str(s): [] for s in SIMS}
-    previous, active, seen = None, None, set()
+    previous, active, seen, last = None, None, set(), None
     for stamp, line in logs:
+        try:
+            t = datetime.datetime.fromisoformat(stamp)
+        except ValueError as exc:
+            raise Stop("invalid VHD timestamp") from exc
+        need(t.utcoffset() is not None and (last is None or t >= last), "VHD clock reversal")
+        last = t
         m = re.fullmatch(r"cell (\w+) (start .*|done)", line)
         if m:
-            t = datetime.datetime.fromisoformat(stamp)
-            need(t.utcoffset() is not None, "time zone")
             name = m[1]
             if m[2] != "done":
                 need(active is None and name not in seen, "ambiguous cell start")
-                active = name
+                active = name, t
             else:
-                need(active == name, "ambiguous timing")
+                need(active and active[0] == name and t > active[1], "ambiguous or nonpositive VHD interval")
                 active = None
                 if name in required:
+                    need(previous is not None, "no preceding VHD cell")
                     delta = (t - previous).total_seconds()
                     need(delta > 0, "invalid M time")
                     samples[str(required[name])].append(math.ceil(delta))
@@ -462,8 +467,7 @@ def exclusive(bank, auth, queue):
             for arg in args[:4]:
                 if arg.endswith((".sh", ".py")):
                     need(not (proc / "cwd" / arg).resolve().is_relative_to(bank), "another bank script", 3)
-            need(not (any(Path(t).name == "queue_next.sh" for t in args[:3])
-                      and ("VHD" in args or "VCP" in args)), "another waiter", 3)
+            need(not any(Path(t).name == "queue_next.sh" for t in args[:3]), "another waiter", 3)
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
 
@@ -535,44 +539,65 @@ def append(path, event):
         os.fsync(file.fileno())
 
 
-def timeline(out, plan):
-    path = out / "attempts.jsonl"
-    attempts, successful, active = [], [], None
+def intervals(out, plan, name, current=None):
+    """Replay a single clock. Only the current in-memory start may still be open during preflight."""
+    path = out / name
+    events = [json.loads(x) for x in regular(path).read_text().splitlines()] if os.path.lexists(path) else []
+    if current is not None:
+        need(events and events.pop() == current, "wrong live start")
     jobs = [x for x in plan["roster"] if x["source"] == "VCP"]
+    completed, active, records = [], None, []
     stamp = obj(out / "start.json")["admitted"]
     need(type(stamp) is int, "noninteger admission")
     tick = 0
-    if os.path.lexists(path):
-        for line in regular(path).read_text().splitlines():
-            e = json.loads(line)
-            need(type(e["wall"]) is type(e["tick"]) is int and stamp <= e["wall"] and tick < e["tick"],
-                 "noninteger or non-monotone clock")
-            tick, stamp = e["tick"], e["wall"]
-            todo = jobs[len(successful):]
-            need(todo and todo[0]["label"] == e["label"], "wrong cell order")
-            if e["event"] == "start":
-                need(not active and stamp + reserve(todo, plan["budgets"], False) < CUT, "overlap or late start")
-                active = e
-            else:
-                need(active and e["event"] == "exit" and type(e["rc"]) is int, "missing attempt interval")
-                elapsed_ns = tick - active["tick"]
-                need(abs(elapsed_ns - (stamp - active["wall"]) * 10**9) < 2 * 10**9, "attempt clocks disagree")
-                attempts.append(dict(label=e["label"], rc=e["rc"], duration_ns=elapsed_ns, end=stamp))
-                if e["rc"] == 0:
-                    cfg = obj(out / "cells" / e["label"] / ("settings_" + e["label"] + ".json"))
-                    started = datetime.datetime.strptime(cfg["started"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
-                    need(int(active["wall"]) <= started <= stamp, "cell outside attempt")
-                    successful.append(e["label"])
-                active = None
+    for e in events:
+        need(type(e["wall"]) is type(e["tick"]) is int and stamp <= e["wall"] and tick < e["tick"],
+             "noninteger or non-monotone clock")
+        tick, stamp = e["tick"], e["wall"]
+        todo = jobs[len(completed):]
+        need(todo and todo[0]["label"] == e["label"], "wrong cell order")
+        if e["event"] == "start":
+            need(not active and stamp + reserve(todo, plan["budgets"], False) < CUT, "overlap or late start")
+            active = e
+            continue
+        need(active and e["event"] == "exit" and type(e["rc"]) is int, "missing attempt interval")
+        elapsed_ns = tick - active["tick"]
+        need(abs(elapsed_ns - (stamp - active["wall"]) * 10**9) < 2 * 10**9, "attempt clocks disagree")
+        entry = dict(label=e["label"], rc=e["rc"], duration_ns=elapsed_ns, end=stamp)
+        if name == "jobs.jsonl":
+            need(type(e["producer"]) is bool and (e["producer"] or e["rc"] != 0), "bad job outcome")
+            entry["producer"] = e["producer"]
+        elif e["rc"] == 0:
+            cfg = obj(out / "cells" / e["label"] / ("settings_" + e["label"] + ".json"))
+            started = datetime.datetime.strptime(cfg["started"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+            need(active["wall"] <= started <= stamp, "cell outside attempt")
+        records.append((entry, active, e))
+        if e["rc"] == 0:
+            completed.append(e["label"])
+        active = None
     need(active is None, "interrupted attempt lacks exit, preserve for inspection")
-    return attempts, successful
+    if current is not None:
+        need(stamp <= current["wall"] and tick < current["tick"], "overlap at live start")
+    return records, completed
 
 
-def resume_state(bank, plan, remaining):
+def timeline(out, plan, current=None):
+    outer, completed = intervals(out, plan, "jobs.jsonl", current)
+    inner, good = intervals(out, plan, "attempts.jsonl")
+    started = [(row, a, b) for row, a, b in outer if row["producer"]]
+    need(good == completed and len(inner) == len(started), "unmatched job and producer")
+    for (job, a, b), (attempt, c, d) in zip(started, inner):
+        need((job["label"], job["rc"]) == (attempt["label"], attempt["rc"]) and
+             a["tick"] < c["tick"] < d["tick"] < b["tick"] and
+             a["wall"] <= c["wall"] <= d["wall"] <= b["wall"], "producer outside job")
+    return [r[0] for r in inner], completed, [r[0] for r in outer]
+
+
+def resume_state(bank, plan, remaining, current=None):
     """Only the immediate next job may have an unmarked directory. Any data requires a recorded attempt."""
     out = bank / OUT
     need(not os.path.lexists(out / "rule.json"), "terminal rule exists")
-    attempts, completed = timeline(out, plan)
+    attempts, completed, _ = timeline(out, plan, current)
     jobs = [x for x in plan["roster"] if x["source"] == "VCP"]
     sealed = len(jobs) - len(remaining)
     need(sealed <= len(completed) <= sealed + 1, "journal and markers disagree")
@@ -610,40 +635,52 @@ def run_cell(bank, r, scratch, auth, remaining, plan, signatures, model):
     args = producer(bank, r, x, model)
     def again():
         return guard(bank, r, remaining, plan["budgets"])
+    def stamp(name, event, **info):
+        now = again() if event == "start" and name == "attempts" else wall()
+        row = dict(label=label, event=event, wall=now, tick=tick_ns(), **info)
+        append(out / (name + ".jsonl"), row)
+        return row
     for retry in range(21):
         again()
-        ready(bank, r, auth, True)
-        again()
-        idle(again)
-        again()
-        verify(*model)
         need(not resume_state(bank, plan, remaining), "pending successful cell")
-        if os.path.lexists(d):
-            need(d.resolve() == d and d.is_dir() and not os.path.lexists(d / "DONE")
-                 and not os.path.lexists(d / f"summary_{label}.json"), "prior completion")
-            partial = out / "partial"
-            partial.mkdir(exist_ok=True)
-            need(partial.resolve() == partial, "linked partial")
-            d.rename(partial / f"{label}.{time.monotonic_ns()}")
-        d.mkdir()
-        def stamp(event, **info):
-            append(out / "attempts.jsonl", dict(label=label, event=event, wall=again() if event == "start" else wall(),
-                                                 tick=tick_ns(), **info))
-        with (d / "match.log").open("xb") as log:
-            print("VCP cell", label, "attempt", retry + 1, flush=True)
-            stamp("start")
-            try:
-                again()
-            except Stop as exc:
-                stamp("exit", rc=exc.rc)
-                raise
-            rc = subprocess.run(args, cwd=ARENA, env={**os.environ, "PYTHONPATH": "."},
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
-            stamp("exit", rc=rc)
-        need(resume_state(bank, plan, remaining) == (rc == 0), "unexpected cell exit")
+        current = stamp("jobs", "start")
+        launched = False
+        try:
+            ready(bank, r, auth, True)
+            again()
+            idle(again)
+            again()
+            verify(*model)
+            need(not resume_state(bank, plan, remaining, current), "pending successful cell")
+            if os.path.lexists(d):
+                need(d.resolve() == d and d.is_dir() and not os.path.lexists(d / "DONE")
+                     and not os.path.lexists(d / f"summary_{label}.json"), "prior completion")
+                partial = out / "partial"
+                partial.mkdir(exist_ok=True)
+                need(partial.resolve() == partial, "linked partial")
+                d.rename(partial / f"{label}.{time.monotonic_ns()}")
+            d.mkdir()
+            with (d / "match.log").open("xb") as log:
+                print("VCP cell", label, "attempt", retry + 1, flush=True)
+                stamp("attempts", "start")
+                launched = True
+                try:
+                    again()
+                except Stop as exc:
+                    stamp("attempts", "exit", rc=exc.rc)
+                    raise
+                rc = subprocess.run(args, cwd=ARENA, env={**os.environ, "PYTHONPATH": "."},
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
+                stamp("attempts", "exit", rc=rc)
+        except Stop as exc:
+            stamp("jobs", "exit", rc=exc.rc, producer=launched)
+            raise
         if not rc:
             cfg, sums, _ = cell_check(bank, r, x, model, {}, scratch, pending=True)
             need(cfg == signatures[x["sims"], x["chunk"]], "runtime mismatch")
+        stamp("jobs", "exit", rc=rc, producer=True)
+        need(resume_state(bank, plan, remaining) == (rc == 0), "unexpected cell exit")
+        if not rc:
             r.seal(d / "DONE", sums)
             return
         need(not os.path.lexists(d / f"summary_{label}.json"), "failed job with completed summary")
@@ -660,11 +697,18 @@ def finish(bank, r, scratch, auth):
     jobs = [x for x in plan["roster"] if x["source"] == "VCP"]
     need(start["plan"] == plan and 1797200000 <= start["admitted"] < CUT - (reserve(jobs, plan["budgets"], True) if jobs else 600),
          "plan or admission changed")
-    attempts, completed = timeline(out, plan)
-    need(completed == list(fresh), "job or timing gap")
+    journals = {name: digest(out / name) for name in ("attempts.jsonl", "jobs.jsonl") if os.path.lexists(out / name)}
+    attempts, completed, jobs = timeline(out, plan)
+    need(completed == list(fresh) and len(journals) == (2 if fresh else 0), "job or timing gap")
+    for name, h in journals.items():
+        verify(out / name, h)
+    whole = sum(e["duration_ns"] for e in jobs)
+    inside = sum(e["duration_ns"] for e in attempts)
+    failed = sum(e["duration_ns"] for e in jobs if e["rc"])
     return normal(dict(**result, start=digest(out / "start.json"), cells=fresh, attempts=attempts,
-                       new_job_hours=sum(e["duration_ns"] for e in attempts) / 3.6e12,
-                       overrun_s=max(0, attempts[-1]["end"] - CUT) if attempts else 0))
+                       jobs=jobs, journals=journals, new_job_hours=whole / 3.6e12, producer_attempt_hours=inside / 3.6e12,
+                       guard_and_check_hours=(whole - inside) / 3.6e12, failed_job_hours=failed / 3.6e12,
+                       overrun_s=max(0, jobs[-1]["end"] - CUT) if jobs else 0))
 
 
 def driver(mode, bank, r, scratch):
