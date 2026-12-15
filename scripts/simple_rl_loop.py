@@ -63,7 +63,7 @@ from chess_anti_engine.simple_rl.learn import (
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
     preflight_train_redo, trainer_kwargs,
 )
-from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
+from chess_anti_engine.simple_rl.lineage import LineageCache, later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings, verify_split
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
 from chess_anti_engine.simple_rl.replay import refuse_replay_run_dir
@@ -753,12 +753,20 @@ def cmd_run(a: argparse.Namespace) -> int:
     stages = [("collect", do_collect), ("train", do_train)]
     if not a.no_eval:
         stages.append(("eval", do_evaluate))
-    verify_stage(run_dir, 0, "init")
+    # Share the parsed digest map across the sealed prefix. Each lookup
+    # still stats the file, and verify_stage checks every manifest.
+    cache: LineageCache | None = LineageCache(run_dir)
+    verify_stage(run_dir, 0, "init", cache=cache)
     for g in range(1, int(a.generations) + 1):
         for name, fn in stages:
             if stage_done(gen_dir(run_dir, g) / name):
-                verify_stage(run_dir, g, name)  # a sealed stage is reused only if its upstream is unchanged
+                verify_stage(run_dir, g, name, cache=cache)
                 continue
+            if cache is not None:
+                # write_manifest seeds new entries. Never flush a stale
+                # snapshot over them, even if more sealed stages follow.
+                cache.save()
+                cache = None
             blocked = blocking_markers(run_dir, markers)
             if blocked:
                 print(f"stopping before gen {g} {name}: " + "; ".join(blocked), file=sys.stderr)
@@ -769,6 +777,9 @@ def cmd_run(a: argparse.Namespace) -> int:
         # metrics precisely because this invocation needs to finish that stage.
         if g < a.generations and stage_done(gen_dir(run_dir, g + 1) / "train"):
             continue
+        if cache is not None:
+            cache.save()
+            cache = None
         code = tripwire_exit(a, run_dir, g)
         if code:
             return code
