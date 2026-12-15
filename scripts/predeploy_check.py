@@ -537,12 +537,13 @@ def check_aot_dir(
             f"AOT inference is off in this config ({key} is empty)",
         )
     root = Path(aot_dir) if Path(aot_dir).is_absolute() else deploy_dir / aot_dir
-    pkgs = sorted(root.glob("*.pt2")) if root.is_dir() else []
+    # inference.load_aot_packages loads only chess_b{N}.pt2 (aot_package_filename).
+    pkgs = sorted(root.glob("chess_b*.pt2")) if root.is_dir() else []
     if not pkgs:
         return Result(
             FAIL,
             "aot-packages",
-            f"{key} is set but {root} holds no .pt2 packages ({who} would refuse to start)",
+            f"{key} is set but {root} holds no chess_b*.pt2 packages ({who} would refuse to start)",
         )
     legacy, unreadable = [], []
     for p in pkgs:
@@ -581,7 +582,9 @@ def check_aot_dirs(
 ) -> list[Result]:
     """:func:`check_aot_dir` for each AOT route the config turns on. A worker
     AOT dir is ignored when the workers run threaded (distributed_runtime
-    drops it with a warning), so it is not checked then. The broker's dir is
+    drops it with a warning), and unused when the broker is on (a worker with
+    a broker client builds no local evaluator), so it is not checked then. The
+    broker's dir is
     read only by ``distributed_runtime._launch_inference_broker``, so it is
     not checked when the broker is known to be off (``broker_enabled`` False;
     None, unknown, checks it)."""
@@ -621,29 +624,48 @@ def check_aot_dirs(
                 )
             )
             continue
+        if key == "distributed_worker_aot_dir" and broker_enabled is True:
+            results.append(
+                Result(
+                    SKIP,
+                    "aot-packages",
+                    f"{key} is set but unused: distributed_inference_broker_enabled is on, so "
+                    "the workers infer through broker slots and build no local evaluator",
+                )
+            )
+            continue
         results.append(check_aot_dir(configured[key], deploy_dir, key=key, who=who))
     return results
 
 
+class LiveCheckHelperError(RuntimeError):
+    """scripts/check_c_extensions_fresh.py is missing or does not load."""
+
+
 def is_live_checkout(root: Path, live_dir: Path | None) -> bool:
-    """check_c_extensions_fresh.is_live_checkout, plus the --live-dir given here."""
+    """check_c_extensions_fresh.is_live_checkout, plus the --live-dir given here.
+    Raises LiveCheckHelperError when that script is missing or does not load."""
     if live_dir is not None:
         try:
             if root.resolve() == live_dir.resolve():
                 return True
         except OSError:
             pass
-    spec = importlib.util.spec_from_file_location(
-        "_predeploy_ext_fresh", THIS_FILE.parent / "check_c_extensions_fresh.py"
-    )
-    if spec is None or spec.loader is None:
-        return False
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = (
-        mod  # its dataclasses resolve annotations through sys.modules
-    )
-    spec.loader.exec_module(mod)
-    return bool(mod.is_live_checkout(root, live_dir))
+    helper = THIS_FILE.parent / "check_c_extensions_fresh.py"
+    name = "_predeploy_ext_fresh"
+    try:
+        spec = importlib.util.spec_from_file_location(name, helper)
+        if spec is None or spec.loader is None:
+            raise ImportError("no module loader for it")
+        mod = importlib.util.module_from_spec(spec)
+        # Its dataclasses resolve annotations through sys.modules.
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        helper_fn = mod.is_live_checkout
+    except Exception as exc:
+        sys.modules.pop(name, None)
+        raise LiveCheckHelperError(f"{helper}: {type(exc).__name__}: {exc}") from exc
+    return bool(helper_fn(root, live_dir))
 
 
 def build_scratch_checkpoint(
@@ -917,13 +939,19 @@ def _probe_launch(args: argparse.Namespace) -> None:
             Result(
                 FAIL,
                 "config-dead-keys",
-                "dead keys with non-inert values refuse at restart",
+                "dead keys with non-inert values refuse at restart. Set each to its inert value "
+                "in the YAML: removing the key leaves the saved value in experiment_state, and "
+                "the resumed trial still refuses",
                 [f"{k}={v!r} (inert: {inert!r})" for k, v, inert in bad],
             )
         )
     elif bad is not None:
         results.append(
-            Result(PASS, "config-dead-keys", "no dead key carries a live value")
+            Result(
+                PASS,
+                "config-dead-keys",
+                "no dead key carries a live value in the config the YAML realizes",
+            )
         )
     _emit(
         {
@@ -1395,7 +1423,20 @@ def live_head_in(deploy: Path, live: Path | None) -> str | None:
 
 def check_checkout(deploy: Path, live: Path | None) -> list[Result]:
     results: list[Result] = []
-    if is_live_checkout(deploy, live):
+    try:
+        live_here = is_live_checkout(deploy, live)
+    except LiveCheckHelperError as exc:
+        return [
+            Result(
+                FAIL,
+                "checkout",
+                "cannot tell whether this is the live checkout: the live-checkout test in "
+                "scripts/check_c_extensions_fresh.py is missing or does not load, so this is "
+                "not a usable main checkout",
+                [str(exc)],
+            )
+        ]
+    if live_here:
         return [
             Result(
                 FAIL,

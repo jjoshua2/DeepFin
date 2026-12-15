@@ -461,12 +461,15 @@ def test_check_aot_dir(tmp_path):
     assert "not known" in unknown.summary
     (tmp_path / "aot").mkdir()
     assert pc.check_aot_dir("aot", tmp_path).status == pc.FAIL  # on, but no packages
-    _pt2(tmp_path / "aot" / "b1.pt2", pc.AOT_SHAPES_KEY)
+    # A .pt2 that load_aot_packages would not load does not count.
+    _pt2(tmp_path / "aot" / "other.pt2", pc.AOT_SHAPES_KEY)
+    assert pc.check_aot_dir("aot", tmp_path).status == pc.FAIL
+    _pt2(tmp_path / "aot" / "chess_b1.pt2", pc.AOT_SHAPES_KEY)
     assert pc.check_aot_dir("aot", tmp_path).status == pc.PASS
-    _pt2(tmp_path / "aot" / "b2.pt2", b"legacy")
+    _pt2(tmp_path / "aot" / "chess_b2.pt2", b"legacy")
     r = pc.check_aot_dir(str(tmp_path / "aot"), Path("/nonexistent"))
     assert r.status == pc.WARN
-    assert r.details == ["b2.pt2"]
+    assert r.details == ["chess_b2.pt2"]
 
 
 @pytest.mark.parametrize(
@@ -488,7 +491,7 @@ def test_aot_scan_treats_an_undecodable_member_as_unreadable(
     monkeypatch.setattr(zipfile.ZipFile, "open", boom)
     assert pc.scan_aot_package(path) is None
     (tmp_path / "aot").mkdir()
-    shutil.copy(path, tmp_path / "aot" / "b1.pt2")
+    shutil.copy(path, tmp_path / "aot" / "chess_b1.pt2")
     assert pc.check_aot_dir("aot", tmp_path).status == pc.FAIL
 
 
@@ -558,13 +561,23 @@ def test_check_aot_dirs_covers_the_worker_route(tmp_path):
     )
     assert r.status == pc.SKIP
     # Both routes on: one line each.
-    _pt2(tmp_path / "waot" / "b1.pt2", pc.AOT_SHAPES_KEY)
+    _pt2(tmp_path / "waot" / "chess_b1.pt2", pc.AOT_SHAPES_KEY)
     (tmp_path / "aot").mkdir()
-    _pt2(tmp_path / "aot" / "b1.pt2", b"legacy")
+    _pt2(tmp_path / "aot" / "chess_b1.pt2", b"legacy")
     got = pc.check_aot_dirs(
         {inference: "aot", worker: "waot"}, tmp_path, worker_threaded=False
     )
     assert [r.status for r in got] == [pc.WARN, pc.PASS]
+    # With the broker on, workers infer through broker slots and build no
+    # local evaluator, so their AOT folder is not read.
+    got = pc.check_aot_dirs(
+        {inference: "aot", worker: "waot"},
+        tmp_path,
+        worker_threaded=False,
+        broker_enabled=True,
+    )
+    assert [r.status for r in got] == [pc.WARN, pc.SKIP]
+    assert "distributed_inference_broker_enabled is on" in got[1].summary
 
 
 def test_processes_lists_one_whose_cwd_cannot_be_read(tmp_path):
@@ -684,6 +697,25 @@ def test_ops_live_branch_counts_as_live(tmp_path):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/ops/live-20260725\n")
     assert pc.is_live_checkout(tmp_path, None) is True
+
+
+def test_checkout_fails_when_the_live_test_helper_is_missing_or_broken(
+    tmp_path, monkeypatch
+):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    monkeypatch.setattr(pc, "THIS_FILE", scripts / "predeploy_check.py")
+    (r,) = pc.check_checkout(tmp_path, None)  # no check_c_extensions_fresh.py
+    assert r.status == pc.FAIL
+    assert "not a usable main checkout" in r.summary
+    assert "check_c_extensions_fresh.py" in r.details[0]
+    (scripts / "check_c_extensions_fresh.py").write_text(
+        "raise ImportError('broken')\n"
+    )
+    (r,) = pc.check_checkout(tmp_path, None)
+    assert r.status == pc.FAIL
+    assert "broken" in r.details[0]
+    assert "_predeploy_ext_fresh" not in sys.modules
 
 
 def test_arguments_are_checked(tmp_path):
@@ -1017,6 +1049,8 @@ def test_launch_probe_accepts_the_production_template(tmp_path, capsys):
     )
     got = _by_name([pc.Result.from_dict(d) for d in payload["results"]])
     assert got["config-launch"].status == pc.PASS, got["config-launch"].summary
+    assert got["config-dead-keys"].status == pc.PASS
+    assert "in the config the YAML realizes" in got["config-dead-keys"].summary
     realized = payload["realized"]
     assert realized["errors"] == {}
     assert set(realized) >= {"base_config", "trial_config", "trainer_kwargs"}
@@ -1026,6 +1060,30 @@ def test_launch_probe_accepts_the_production_template(tmp_path, capsys):
     assert not (tmp_path / "work").exists()
     # Ray was blocked during the probe and the block is lifted afterwards.
     assert sys.modules.get("ray", "absent") is not None
+
+
+@pytest.mark.usefixtures("launch_env")
+def test_launch_probe_says_to_set_a_dead_key_inert(tmp_path, capsys, monkeypatch):
+    import chess_anti_engine.tune.trainable_config_ops as ops
+
+    monkeypatch.setattr(
+        ops, "dead_config_key_violations", lambda _cfg: [("some_dead_key", 1, 0)]
+    )
+    payload = _payload(
+        capsys,
+        "launch",
+        "--yaml-copy",
+        str(REPO / "configs" / "pbt2_small.yaml"),
+        "--work-dir",
+        str(tmp_path / "work"),
+    )
+    got = _by_name([pc.Result.from_dict(d) for d in payload["results"]])
+    r = got["config-dead-keys"]
+    assert r.status == pc.FAIL
+    # Deleting the key from the yaml leaves the saved value in experiment_state.
+    assert "inert value in the YAML" in r.summary
+    assert "experiment_state" in r.summary
+    assert r.details == ["some_dead_key=1 (inert: 0)"]
 
 
 def _write_checkpoint(
