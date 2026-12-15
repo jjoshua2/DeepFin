@@ -1,0 +1,6 @@
+#!/bin/bash
+T=<SCRATCH>/stubtools/vgr_dry.sh
+rm -rf "<SCRATCH>/vgrrun/vgr_vh" "<SCRATCH>/vgrrun/vgr_g"
+date; $T vgr_vh out_vh151 XF_ELO='{"M@100": 212, "G@100": 212, "M@256": 372, "G@256": 372}'; echo rc=$?
+date; $T vgr_g out_vh151 XF_ELO='{"M@100": 212, "G@100": 272, "M@256": 372, "G@256": 432}'; echo rc=$?
+date

@@ -1,0 +1,16 @@
+"""Write the final files' sha256 into the record's apparatus table (placeholder or an earlier sha). Usage: record_shas.py FINAL RECORD"""
+from __future__ import annotations
+
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+F, R = Path(sys.argv[1]), Path(sys.argv[2])
+t = R.read_text()
+for f in ("run_VLR.sh", "check_VLR_ready.sh", "va_vlr_rule.py", "launch_scratch_VLR.sh", "prepare_run_VLR.sh"):
+    h = hashlib.sha256((F / f).read_bytes()).hexdigest()
+    t, n = re.subn(r"(\| `" + re.escape(f) + r"` \| `)(__SHA_" + re.escape(f) + r"__|[0-9a-f]{64})(`)", lambda m: m.group(1) + h + m.group(3), t)
+    assert n == 1, (f, n)
+    print(h, f)
+R.write_text(t)

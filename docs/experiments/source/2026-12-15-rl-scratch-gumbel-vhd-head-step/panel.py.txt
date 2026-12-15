@@ -1,0 +1,242 @@
+"""Build or advance a synthetic bank outside the registered bank. Uses real settings and tiny dummy weights."""
+from pathlib import Path
+from copy import deepcopy
+import json
+import math
+import os
+import sys
+
+b = Path(os.environ["PANEL_BANK"]).resolve()
+assert (b / ".scratch-only").is_file() and not b.is_relative_to(Path.home() / "chess-artifacts")
+sys.path.insert(0, str(b))
+import va_vhd_rule as r
+v = r.vlr
+
+
+def read(p):
+    return json.loads(p.read_text())
+
+
+def write(p, obj):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(obj, separators=(",", ":")))
+
+
+def output(p, value):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(value)
+    return {"path": str(p), "sha256": r.sha_file(p)}
+
+
+def shards(cdir, seed):
+    """Tiny stores. The historical copy must retain both metadata files and omit both stores."""
+    d = cdir / "shards"
+    for i in range(2):
+        output(d/f"shard_{i:05d}.zarr/rows", seed+str(i))
+        output(d/f"shard_{i:05d}.meta.npz", "meta"+seed+str(i))
+    return dict(path=str(d), sha256=r.shard_digest(d))
+
+
+def previous(run, origin, g):
+    pin = "5bc99931fbc702118717370b4ff37294cd7db05e" if origin=="VH" and g<=79 else v.LOOP_PIN
+    dest=files(run,g)
+    for stage in (("collect","train") if g else ("",)):
+        src = ("run_VGR" if origin=="G" else "run_K" if g <= (12 if stage=="collect" else 11)
+               else "run_V" if g <= (17 if stage=="collect" else 16) else "run_VA" if g<=67
+               else "run_VE" if g<=79 else "run_VH")
+        sd=dest/stage
+        seed=f"{src} {g}"
+        if stage=="collect":
+            refs=dict(games=output(sd/"games.jsonl",seed), starts=output(sd/"starts.txt",seed), shards=shards(sd,seed))
+        else:
+            refs={"model":output(sd/"model.pt",seed)}
+            if g:
+                refs.update(model_avg=output(sd/"model_avg.pt",seed+" avg"),
+                            weight_average_state=output(sd/"weight_average_state.pt",seed+" ema"))
+        for ref in refs.values():
+            ref["path"]=str(files(src,g)/stage/Path(ref["path"]).name)
+        write(sd/"manifest.json",dict(outputs=refs,git=dict(sha=pin,dirty=False)))
+
+
+def generation(rd, g, lr, mult, first_lr_change=False, fault=False):
+    loop = b / rd / "loop"
+    gen = loop / f"gen_{g:04d}"
+    t, c = read(b / "train.json"), read(b / "collect.json")
+    prev = read(loop / f"gen_{g-1:04d}/train/manifest.json") if g > 1 else t
+    prev = deepcopy(prev)
+    if fault:
+        games = (b / "wrong.jsonl").read_text()
+        c["stats"]["resign"]["played_out_wrong"] = c["stats"]["resign"]["played_out"]
+    else:
+        games = (b / "reference.jsonl").read_text()
+    c["generation"] = g
+    c["inputs"]["checkpoint"] = prev["outputs"]["model_avg"]
+    c["outputs"] = {"games": output(gen / "collect/games.jsonl", games),
+                    "starts": output(gen / "collect/starts.txt", f"starts {rd} {g}"),
+                    "shards": shards(gen / "collect", f"{rd} {g}")}
+    write(gen / "collect/stats.json", c["stats"])
+    write(gen / "collect/manifest.json", c)
+    t["generation"] = g
+    cfg = t["config"]
+    cfg["settings"].update(lr=lr, value_head_lr_mult=mult)
+    sm = t["summary"]
+    o = cfg["realised"]["optimizer"]
+    o.update(base_lrs=[lr,lr], param_group_lr=[lr,lr], peak_lr=lr, lr_floor=lr)
+    o["lr_schedule"]["eta_min"] = lr
+    for group in o["param_group_table"]:
+        group["lr"] = lr
+    sm["realised_optimizer"] = o
+    sm["realised_lr_param_groups"] = [lr, lr]
+    sm["optimizer_continue_check"].update(reapplied=first_lr_change,
+        differed={k:dict(checkpoint=.0005,requested=lr) for k in ("lr_floor","peak_lr")} if first_lr_change else {})
+    t["inputs"] = dict(init_checkpoint=prev["outputs"]["model"], prev_trainer_checkpoint=prev["outputs"]["model"],
+                       weight_average_carried=prev["outputs"]["weight_average_state"])
+    for k in (g-1, g):
+        path = loop / f"gen_{k:04d}/collect/manifest.json"
+        t["inputs"][f"gen_{k:04d}"] = dict(path=str(path), sha256=r.sha_file(path) if path.is_file() else "-")
+    rows = (c["stats"]["rows"] - sm["holdout_rows"]) * 2
+    updates, first = math.ceil(rows/512), prev["summary"]["end_step"]
+    sm.update(window_generations=[g-1,g], window_rows=rows, drawn_rows=rows, updates=updates, start_step=first, end_step=first+updates)
+    t["outputs"] = {key: output(gen / "train" / file, f"{rd} {g} {file}")
+                    for key,file in [("model","model.pt"), ("model_avg","model_avg.pt"), ("weight_average_state","weight_average_state.pt")]}
+    sm["weight_average"].update(points=updates, last_update=updates,
+        total_updates=prev["summary"]["weight_average"]["total_updates"]+updates, sha256=t["outputs"]["model_avg"]["sha256"],
+        carried_from=t["inputs"]["weight_average_carried"])
+    vrec = sm["value_head_lr"]
+    vrec.update(mult=mult, applied_step_norm=vrec["computed_step_norm"]*mult, realised_step_ratio=mult,
+                steps_scaled=updates, final_effective_lr=[lr*mult]*2, peak_effective_lr=[lr*mult]*2)
+    write(gen / "train/manifest.json", t)
+
+
+def files(rd, g):
+    return b / rd / "loop" / f"gen_{g:04d}"
+
+
+def prior(origin, winner):
+    # Full VLR decision, pilot, early and late cells, no VGR compute. Earlier ancestry is synthetic.
+    ga, gb = b/v.OUT, b/v.vgr.OUT
+    gb.mkdir()
+    write(gb/"start.json", v.VGR_START)
+    write(gb/"rule.json", dict(arms=dict(G=dict(word="HELPS" if origin=="G" else "HARM")), K_G=31,
+                               main_line_next="G31" if origin=="G" else "VH187"))
+    write(gb/"rungs.json", {str(s):dict(rung="e2500") for s in v.SIMS})
+    (b/"arms.log").write_text("stamp VGR: finished: synthetic\n")
+    base, rd = (31, "run_VGR") if origin=="G" else (187,"run_VH")
+    # Tiny historical manifests make the real lean-copy code traverse every ancestry prefix.
+    rc = read(b/"config.json")
+    assert [x["diff"] for x in rc["changes"]] == v.START_CHANGES[origin]
+    for ln in v.LINES:
+        run = rd if ln=="M" else v.FORK_RUN[ln]
+        loop = b/run/"loop"
+        loop.mkdir(parents=True)
+        (loop.parent/"timeline.txt").touch()
+        (loop/"probe.npz").write_text("fixed")
+        conf = deepcopy(rc)
+        conf["settings"]["lr"] = v.LR_OF[ln]
+        if ln!="M":
+            conf["changes"].append(dict(diff=v.LR_CHANGE[ln]))
+        write(loop/"run_config.json",conf)
+        for g in range(base):
+            previous(run, origin, g)
+        parent = files(run,base)
+        if ln=="M":
+            # Materialize enough previous state for the parent. Historical path belongs to the original run.
+            starter = read(b/"train.json")
+            starter["outputs"] = {k:output(files(run,base-1)/"train"/f, k) for k,f in
+                                  [("model","model.pt"),("model_avg","model_avg.pt"),("weight_average_state","weight_average_state.pt")]}
+            write(files(run,base-1)/"train/manifest.json",starter)
+            generation(run,base,.0005,.25)
+            decision, _ = v.vgr_decision(b,rederive=False)
+            assert decision
+            out=read(files(rd,base)/"train/manifest.json")["outputs"]
+            write(ga/"start.json", {**decision,"VGR_rule_sha256":r.sha_bytes(gb/"rule.json"),
+                                    "start_model_sha256":out["model"]["sha256"],
+                                    "start_model_avg_sha256":out["model_avg"]["sha256"]})
+        else:
+            import shutil
+            shutil.copytree(files(rd,base),parent)
+            shutil.copytree(files(rd,base-1),files(run,base-1),dirs_exist_ok=True)
+        for step in range(1,v.n_of(decision)+1):
+            generation(run,base+step,v.LR_OF[ln],.25,ln!="M" and step==1)
+    def games(rows):
+        for label,net,s,rung,off,n,role in rows:
+            d = ga/"cells"/label
+            score = 1 if net.startswith(winner) and role!="pilot" else 0
+            # 65% for the chosen LR arm, 50% elsewhere. Pilot averages exactly 50%.
+            points = (0.65 if score else .5)
+            lines=[dict(pair_id=off+i//2, half=i%2, our_score=int(i<round(2*n*points))) for i in range(2*n)]
+            output(d/f"games_{label}.jsonl", "".join(json.dumps(x)+"\n" for x in lines))
+            (d/"DONE").touch()
+    games(v.plan_pilot(ga,b))
+    assert v.rung_select(ga,b)[0]==0
+    games(v.plan(ga,b))
+    result,_=v.decide(ga,b)
+    assert (result["adopted_arm"] or "M")==winner, result
+    write(ga/"rule.json",result)
+    with (b/"arms.log").open("a") as f:
+        print("stamp VLR: finished: synthetic",file=f)
+
+
+def reference(origin, source):
+    import shutil
+    for f in [r.OPENINGS, r.REF, "run_ladder2/ladder2_800.jsonl","models/s256x8.json","models/s256x12.json"]:
+        (b/f).parent.mkdir(exist_ok=True,parents=True)
+        shutil.copyfile(source/f,b/f)
+    rd,g=("run_VH",187) if origin=="VH" else ("run_VGR",31)
+    loop=source/rd/"loop"
+    conf=read(loop/"run_config.json")
+    write(b/"config.json",conf)
+    for stage in ("train","collect"):
+        write(b/(stage+".json"),read(loop/f"gen_{g:04d}"/stage/"manifest.json"))
+    rows=[]
+    for i,row in enumerate((loop/f"gen_{g:04d}/collect/games.jsonl").read_text().splitlines()):
+        x=json.loads(row)
+        rows.append({k:x[k] for k in ("resign","game_id","resolution","result")})
+    for broken,f in [(False,"reference.jsonl"),(True,"wrong.jsonl")]:
+        if broken:
+            for row in rows:
+                if row["resign"] and row["resign"]["played_out"]:
+                    row["resign"]["wrong"]=True
+                    row["result"]="1/2-1/2"
+        output(b/f, "".join(json.dumps(x,separators=(",",":"))+"\n" for x in rows))
+    (b/"run_VGR/grown").mkdir(parents=True)
+    (b/"run_VGR/grown/model.pt").touch()
+
+
+def advance(args):
+    line=os.environ["ARM"]
+    si=r.start_info(b/r.OUT)
+    rd=r.run_of(line,si)
+    loop=b/rd/"loop"
+    assert args[0]=="run" and "--pause-marker" not in args
+    def get(key):
+        assert args.count(key)==1,key
+        return args[args.index(key)+1]
+    assert Path(get("--run-dir"))==loop and "--no-eval" in args
+    assert float(get("--value-head-lr-mult"))==r.MULT[line]
+    assert float(get("--lr"))==si["lr"] and get("--w-wdl")=="0.25"
+    assert get("--optimizer")=="nadamw" and get("--optimizer-state")=="continue"
+    assert ("--init-checkpoint" in args)==(si["origin"]=="G")
+    g=int(get("--generations"))
+    cfg=read(loop/"run_config.json")
+    changed=line=="T" and cfg["settings"]["value_head_lr_mult"]==.25
+    assert ("--allow-config-change" in args)==changed
+    if changed:
+        cfg["changes"].append(dict(diff=r.CHANGE))
+        cfg["settings"]["value_head_lr_mult"]=.5
+        write(loop/"run_config.json",cfg)
+    with (b/"phase.jsonl").open("a") as f:
+        print(json.dumps(args),file=f)
+    if changed and os.environ.get("PANEL_RETRY"):
+        return 8
+    generation(rd,g,si["lr"],r.MULT[line],fault=line==os.environ.get("PANEL_FAIL"))
+    if os.environ.get("PANEL_STOP")==line and g==si["base"]+1:
+        (b/"STOP_ALL").touch()
+    return 0
+
+if __name__=="__main__":
+    if sys.argv[1]=="prior":
+        reference(sys.argv[2],Path(sys.argv[4]))
+        prior(sys.argv[2],sys.argv[3])
+    else:
+        sys.exit(advance(sys.argv[1:]))

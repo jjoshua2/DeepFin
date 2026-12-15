@@ -1,0 +1,2 @@
+NEW fill.sh: first fill consistent; second fill over filled files with a changed readiness file: consistent (want consistent) PASS
+OLD fill.sh: first fill consistent; second fill over filled files with a changed readiness file: CHECK_SHA stale (want CHECK_SHA stale) PASS

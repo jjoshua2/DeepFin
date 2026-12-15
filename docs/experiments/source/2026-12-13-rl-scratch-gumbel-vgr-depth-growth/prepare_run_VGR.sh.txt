@@ -1,0 +1,61 @@
+#!/bin/bash
+# Record 2026-12-13-rl-scratch-gumbel-vgr-depth-growth ("VGR"): build run_VGR/grown, the start net grown s256x8 -> s256x12
+# by the shipped tool (scripts/grow_checkpoint.py, PR #1963) run from its own pinned worktree (TOOL_PIN, the merge commit
+# of #1963 on main), CPU only. run_VGR.sh calls it once, before stage 0; it never touches the GPU, the main line's run dir
+# or any other bank file.
+#   source   the start net run_VGRnext/start.json names (VE151 / VH151 in run_VE / run_VH, or F<115+K> in run_VFE2):
+#            its sealed gen_<B>/train/model.pt (raw + optimizer) and model_avg.pt, both checked against its train
+#            manifest's seals before the tool runs; models/s256x8.json
+#   target   models/s256x12.json; new blocks after old blocks 1, 3, 5, 7; seed 20261213; the tool's function / tensor /
+#            optimizer gates on the start net's own first collect shard (gen_<B>/collect/shards/shard_00000.zarr,
+#            4,096 rows)
+#   output   run_VGR/grown/{model.pt, model_avg.pt, manifest.json} and run_VGR/prepared_from_<net>.json (the seal:
+#            va_vgr_rule.py grown-check's record of the checked output, the tool pin and its cleanliness); built under
+#            run_VGR.partial and renamed only after every check passed; a failure leaves run_VGR.partial for inspection
+# Exit 0 done; 1 refused or failed (the driver stops with exit 9: not retryable).
+set -u -o pipefail
+REAL_BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+B=${XF_BANK:-$REAL_BANK}
+PY=$HOME/projects/chess/.venv/bin/python            # the production venv (CPU only here: CUDA_VISIBLE_DEVICES is empty)
+TOOL_PIN=b89d4007efa14d8111b788bdc35cd77f3d304230   # main with PR #1963 merged
+TOOLW=${XF_TOOLW:-$HOME/projects/chess-worktrees/vgr-grow-tool-b89d4007}
+if [ "$(readlink -f "$B")" = "$(readlink -f "$REAL_BANK")" ]; then
+  for v in XF_TOOLW XF_PY; do [ -n "${!v+x}" ] && { echo "REFUSED: dry-run override $v is set while the bank is the registered bank"; exit 1; }; done
+fi
+PY=${XF_PY:-$PY}
+OUT=$B/run_VGRnext; D=$B/run_VGR; P=$D.partial
+say() { echo "$(date -Is) prepare_run_VGR: $*"; }
+die() { say "REFUSED: $*"; exit 1; }
+jget() { "$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$@"; }
+[ -e "$D" ] && die "$D exists"
+[ -e "$P" ] && die "$P exists (a failed earlier attempt: inspect, then remove it by its literal path)"
+NET=$(jget "$OUT/start.json" net) && MRUN=$(jget "$OUT/start.json" run) && BASE=$(jget "$OUT/start.json" base) \
+  || die "no readable $OUT/start.json"
+[[ $BASE =~ ^[0-9]+$ ]] || die "start.json base '$BASE'"
+G=$B/$MRUN/loop/$(printf 'gen_%04d' "$BASE")
+for f in "$G/train/model.pt" "$G/train/model_avg.pt" "$G/train/manifest.json" "$G/collect/shards/shard_00000.zarr" \
+         "$B/models/s256x8.json" "$B/models/s256x12.json"; do [ -e "$f" ] || die "$f missing"; done
+for k in model model_avg; do
+  want=$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["outputs"][sys.argv[2]]["sha256"])' "$G/train/manifest.json" "$k") \
+    || die "$NET's train manifest has no $k seal"
+  [ "$(sha256sum < "$G/train/$k.pt" | cut -d' ' -f1)" = "$want" ] || die "$NET's $k.pt differs from its seal"
+done
+HEAD=$(git -C "$TOOLW" rev-parse HEAD 2>/dev/null) || die "$TOOLW is not a git worktree"
+[ -n "${XF_TOOLW:-}" ] || [ "$HEAD" = "$TOOL_PIN" ] || die "$TOOLW is at $HEAD, not $TOOL_PIN"
+[ -z "$(git -C "$TOOLW" status --porcelain --untracked-files=no)" ] || die "$TOOLW has tracked edits"
+CLEAN=1
+[ -n "${XF_TOOLW:-}" ] && HEAD=$TOOL_PIN   # dry run: any clean checkout stands in for the pin
+mkdir -p "$P"
+say "growing $NET ($MRUN generation $BASE) s256x8 -> s256x12 with $TOOLW (${HEAD:0:9})"
+( cd "$TOOLW" && CUDA_VISIBLE_DEVICES= PYTHONPATH=. nice -n 10 "$PY" -u scripts/grow_checkpoint.py \
+    --source-checkpoint "$G/train/model.pt" --source-average "$G/train/model_avg.pt" \
+    --source-spec "$B/models/s256x8.json" --target-spec "$B/models/s256x12.json" --insert-after 1,3,5,7 --seed 20261213 \
+    --rows "$G/collect/shards/shard_00000.zarr" --out-dir "$P/grown" ) > "$P/grow.log" 2>&1
+rc=$?
+[ $rc -eq 0 ] || { say "the grow tool refused or failed (rc=$rc; its gates; see $P/grow.log); $P left for inspection"; exit 1; }
+"$PY" -I "$B/va_vgr_rule.py" grown-check "$P/grown" "$OUT" "$B" "$HEAD" "$CLEAN" > "$P/seal.tmp" 2> "$P/grown_check.err" \
+  || { say "grown-check FAILED: $(tr '\n' ' ' < "$P/seal.tmp" | cut -c1-400); $P left for inspection"; exit 1; }
+mv "$P/seal.tmp" "$P/prepared_from_$NET.json"
+echo "$(date -Is) prepared: $NET grown s256x8 -> s256x12 (tool ${HEAD:0:9})" > "$P/timeline.txt"
+mv -T "$P" "$D" || die "rename $P -> $D failed"
+say "done: $D/grown sealed in prepared_from_$NET.json"

@@ -1,0 +1,67 @@
+#!/bin/bash
+# Amendment 1: every check of the amended rule that reads a real artefact, run against the real artefacts that exist
+# now. CPU only, read only: REALVIEW is a scratch directory of symlinks to the bank's entries (the stopped run_VL2next
+# excluded) plus a real directory run_VL2next holding a COPY of the stopped attempt's stage-0 outputs (manifests,
+# stats, logs, polls, peaks; no weights, shards or games). The rule writes only into run_VL2next (start.json,
+# bench.json), i.e. into the scratch copy. Usage: real_artifacts_check.sh RULE_DIR REALVIEW
+RD=$1 RV=$2
+P=${XF_PY:-python3}
+R() { (cd /tmp && "$P" -I "$RD/va_vl2_rule.py" "$@"); }
+OUT=$RV/run_VL2next
+step() { echo "== $1"; shift; "$@" 2>&1 | sed "s|$RV|<REALVIEW>|g"; echo "   rc ${PIPESTATUS[0]}"; }
+step "vi-decision (VI's sealed decision, re-derived from VI's sealed cells)" R vi-decision "$RV"
+step "start (first start: VI's decision, M79 and VA79 sealed, nothing beyond 79, no run_VH / run_VL / bring-up)" R start "$OUT" "$RV"
+# vi-decision / start compare VI's rule.json with its re-derivation EXACTLY; under this CPU python (not the production
+# venv the driver uses) the floats differ in their last digits, so start cannot pass here. The checks below read
+# start.json: the stopped attempt's own (written by the real driver under the production venv at its first start, from
+# the same VI decision and the same sealed VE79 / VA79) is copied in for them.
+[ -f "$OUT/start.json" ] || { cp "$RV/../fixture_real/run_VLnext/start.json" "$OUT/start.json" && echo "   (start.json: the stopped attempt's, copied)"; }
+step "need-gib (the disk need for M's line)" R need-gib "$OUT" "$RV"
+step "bench-seal on the stopped attempt's REAL stage-0 outputs (amended check)" R bench-seal "$OUT" "$RV"
+echo "   bench.json: $(cat "$OUT/bench.json" 2>/dev/null | tr -d '\n ' | cut -c1-600)"
+step "bench-seal again (re-derived and compared with the sealed bench.json)" R bench-seal "$OUT" "$RV"
+step "the real one-source manifests: the bring-up form of the settings check (realised_differs == [], kept) fails on exactly that clause; the stage-0 form passes; the source is VA79's collect, sha as sealed now; the outputs hash to the bank's files" \
+  "$P" -I -c "import sys, json, hashlib; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import va_vl2_rule as r
+run, bank = Path(sys.argv[2]), Path(sys.argv[3])
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''): h.update(b)
+    return h.hexdigest()
+for part, spec in (('M_train', 's256x8'), ('L_train', 's384x10')):
+    m = json.loads((run / 'bench' / part / 'replay_manifest.json').read_text())
+    full = [k for k, ok in r.replay_settings_checks(m, bank, spec, 79, 1).items() if not ok]
+    one = [k for k, ok in r.replay_settings_checks(m, bank, spec, 79, 1, one_source=True).items() if not ok]
+    s = m['sources'][0]; src = bank / 'run_VA' / 'loop' / 'gen_0079' / 'collect'
+    print(part, '| bring-up form fails:', full, '| stage-0 form fails:', one, '| realised_differs:', m['realised_differs'])
+    print('   source: generation', s['source_generation'], 'label', s['label'], 'planned', s['planned_presentations'], 'histogram', s['presentations_histogram'],
+          '| manifest sha256 as sealed now:', s['manifest_sha256'] == sha(src / 'manifest.json'))
+    stopped = bank.resolve().parent / bank.resolve().name if False else None
+    outs = {k: v['sha256'] == sha(Path(v['path'])) for k, v in m['outputs'].items() if k in ('model', 'model_avg')}
+    print('   outputs (the stopped attempt\'s files in the bank, hashed read-only) match their seals:', outs)" "$RD" "$OUT" "$RV"
+for n in VA79 VE79 VW79 VA48 VA78; do step "net $n (the guard, the seal, the file hashed)" R net "$n" "$OUT" "$RV"; done
+step "plan-gate (the gate's cells; VA79's are VI's sealed cells, reused)" R plan-gate "$OUT" "$RV"
+step "reads (the sealed cells the gate will re-check before it reads them)" R reads "$OUT" "$RV"
+echo "== the gate's re-check of VI's sealed VA79 cells (anchor_rule.check through va_next_rule.py, the driver's check_cell arguments)"
+TB=$HOME/projects/chess/data/syzygy_3-4-5:$HOME/projects/chess/data/syzygy_6
+NSHA=$(R net VA79 "$OUT" "$RV" | cut -f2)
+while IFS=$'\t' read -r d c nt s r o pp osha; do
+  [ -n "$d" ] || continue
+  res=$(cd /tmp && "$P" -I "$RD/va_next_rule.py" check "$d" label="$c" sha="$NSHA" sims="$s" rung="$r" tb="$TB" pair_offset="$o" pairs="$pp" \
+        openings_sha="$osha" sf_sha=2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e sf_id="Stockfish dev-20260420-ed651aab" \
+        pin=e1ee5c606cdf0953c6f98df6bacffb73f88f768f ref_search="$RV/run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/results.jsonl" 2>&1); rc=$?
+  echo "   $c: rc $rc $(echo "$res" | tail -1 | cut -c1-140 | sed "s|$RV|<REALVIEW>|g")"
+done < <(R reads "$OUT" "$RV")
+step "the bring-ups' 32 sources as replay-valid will read them: run_VA generations 48-79 collect manifests present (their sha256 is what each bring-up manifest must carry), and 49-79's train summaries carry the realised updates the windows must equal; VA79's train settings (the requested-settings reference) present" \
+  "$P" -I -c "import sys, json; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import va_vl2_rule as r
+bank = Path(sys.argv[2]); miss, upd = [], []
+for g in r.REPLAY_SOURCES:
+    if not (bank / 'run_VA' / 'loop' / f'gen_{g:04d}' / 'collect' / 'manifest.json').is_file(): miss.append(f'collect {g}')
+    if g > r.REPLAY_SOURCES[0]:
+        t = r._man(bank, 'run_VA', g, 'train')
+        u = (t or {}).get('summary', {}).get('updates')
+        if not isinstance(u, int): miss.append(f'train updates {g}')
+        else: upd.append(u)
+va = r._man(bank, 'run_VA', r.REPLAY_SOURCES[-1], 'train')
+print('missing:', miss or 'none', '| windows 2-32 updates', min(upd), '-', max(upd), 'sum', sum(upd), '| VA79 train settings present:', bool(va and va['config']['settings']))" "$RD" "$RV"
+echo REAL CHECKS DONE

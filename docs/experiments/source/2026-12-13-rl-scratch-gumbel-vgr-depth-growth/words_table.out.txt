@@ -1,0 +1,15 @@
+| 100 sims [LB, UB] | 256 sims [LB, UB] | mean of depths (midpoints) | G word | main-line word |
+|---|---|---|---|---|
+| [3, 37] | [2, 36] | +19.50 | HELPS | CONTINUED IMPROVEMENT |
+| [-5, 29] | [1, 35] | +15.00 | ADOPT | NOT RESOLVED |
+| [-0.5, 33] | [-0.5, 34] | +16.50 | ADOPT | NOT RESOLVED |
+| [-12, 22] | [-10, 24] | +6.00 | ADOPT | NOT RESOLVED |
+| [-14, 20] | [-17, 18] | +1.75 | NOT RESOLVED | NOT RESOLVED |
+| [-20, 14] | [3, 37] | +8.50 | ADOPT | NOT RESOLVED |
+| [-30, 4] | [-12, 22] | -4.00 | NOT RESOLVED | NOT RESOLVED |
+| [-40, -6] | [-5, 29] | -5.50 | HARM | NOT RESOLVED |
+| [-12, 24] | [-17, 18] | +3.25 | NOT RESOLVED | NOT RESOLVED |
+| [5, 39] | [-20, 14] | +9.50 | ADOPT | NOT RESOLVED |
+| [20, 54] | [-36, -2] | +9.00 | HARM | NOT RESOLVED |
+| [-15, 19.99] | [-15, 19.99] | +2.49 | NOT RESOLVED | PLATEAU |
+| [-17, 27] | [-17, 27] | +5.00 | NOT RESOLVED | NOT RESOLVED |

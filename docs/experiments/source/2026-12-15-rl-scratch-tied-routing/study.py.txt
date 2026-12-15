@@ -1,0 +1,231 @@
+"""Single preregistered CPU screen. Requires an isolated CPU-only environment."""
+
+import argparse
+import os
+from pathlib import Path
+import resource
+import sys
+import time
+
+for key in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+):
+    os.environ[key] = "1"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import numpy as np  # noqa: E402
+import custody as c  # noqa: E402
+import records as rec  # noqa: E402
+import statistics_cpu as st  # noqa: E402
+
+
+def runtime(archive):
+    import torch
+    import zarr
+    import numcodecs
+    from numcodecs import blosc
+
+    rec.require(
+        __debug__ and sys.flags.isolated and torch.version.cuda is None and torch.version.hip is None,
+        "use python -IB and CPU-only torch",
+    )
+    numcodecs.blosc.set_nthreads(1)
+    torch.set_num_threads(1)
+    torch.set_num_interop_threads(1)
+    torch.use_deterministic_algorithms(True)
+    torch.manual_seed(rec.SEED)
+    source = rec.archive_id(archive)
+    native = {p.relative_to(archive).as_posix(): rec.file_sha(p) for p in sorted(archive.rglob("*.so"))}
+    rec.require(any("_mcts_tree." in name for name in native), "missing native target reconstruction")
+    sys.path.insert(1, str(archive))
+    versions = {
+        "python": sys.version.split()[0],
+        "torch": str(torch.__version__),
+        "numpy": np.__version__,
+        "zarr": zarr.__version__,
+        "numcodecs": numcodecs.__version__,
+        "blosc_threads": blosc.get_nthreads(),
+    }
+    rec.require(versions["blosc_threads"] == 1, "parallel decompression")
+    return {
+        "study": c.study_sources(),
+        "archive": rec.ARCHIVE,
+        "archive_py": source,
+        "native": native,
+        "versions": versions,
+    }
+
+
+def audit(model, x, rows, fitted, cut, r, budget):
+    import torch
+    from exits import check_subset
+
+    expected = torch.from_numpy(r)
+
+    def rule(features):
+        return torch.from_numpy(st.route(st.score(features.numpy(), fitted), rows, cut))
+
+    result = {"pointwise": check_subset(model, x, rule, expected)}
+    for name, mask in (
+        ("empty", torch.zeros_like(expected)),
+        ("full", torch.ones_like(expected)),
+        ("singleton", torch.arange(len(x)) == len(x) // 2),
+        ("mixed", torch.arange(len(x)) % 2 == 0),
+    ):
+        budget()
+        result[name] = check_subset(model, x, lambda _h, mask=mask: mask, mask)
+    return result
+
+
+def evaluate(out, source, budget):
+    import torch
+    import exits
+
+    def predict(arm, g, fitted=None, cut=None):
+        budget()
+        model = exits.build(source, arm)
+        if arm != "original":
+            model.load_state_dict(
+                torch.load(out / f"{arm}.pt", map_location="cpu", weights_only=True), strict=True
+            )
+        with np.load(out / f"panel{g}.npz", allow_pickle=False) as z:
+            inputs = z["x"]
+        if g == rec.CAL:
+            model.eval()
+            with torch.no_grad():
+                features = []
+                for pos in range(0, len(inputs), exits.BATCH):
+                    budget()
+                    batch = torch.from_numpy(inputs[pos : pos + exits.BATCH]).float()
+                    features.append(model.middle(batch).mean(1))
+            data = {"features": torch.cat(features).numpy()}
+        else:
+            data = exits.predict(model, inputs, budget)
+        audit_row = None
+        if fitted is not None:
+            rows = rec.read(out / f"selection{g}.json")["records"]
+            r = st.route(st.score(data["features"], fitted), rows, cut)
+            data["routed"] = r
+            n = exits.BATCH
+            audit_row = audit(model, torch.from_numpy(inputs[:n]).float(), rows[:n], fitted, cut, r[:n], budget)
+
+        np.savez_compressed(out / f"{arm}{g}.npz", **data)
+        return audit_row
+
+    fits, cuts = {}, {}
+    for arm in c.PAIR:
+        predict(arm, rec.FIT)
+        fits[arm] = st.fit_from_disk(out, arm)
+        rec.save(out / f"{arm}-fit.json", fits[arm])
+    c.freeze(out, "regression")
+    for arm in c.PAIR:
+        predict(arm, rec.CAL)
+        cuts[arm] = st.calibrate(out, arm, fits[arm])
+        rec.save(out / f"{arm}-cut.json", cuts[arm])
+    c.freeze(out, "calibration")
+    samples = {}
+    for g in rec.TEST:
+        for arm in c.PAIR:
+            samples[f"{arm}{g}"] = predict(arm, g, fits[arm], cuts[arm])
+        predict("plain", g)
+        predict("original", g)
+    rec.save(out / "subset.json", samples)
+    c.freeze(out, "testing")
+
+
+def run(root, out, info, started):
+    import exits
+    from scripts.convert_tied_checkpoint import convert_sealed
+    from replay import independent
+
+    def budget():
+        sec = time.monotonic() - started
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+        size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
+        rec.require(sec <= 14400 and max(rss, size) <= 6 * (1 << 30), "over budget, incomplete")
+        return {"elapsed_seconds": sec, "peak_rss_bytes": rss, "output_bytes": size}
+
+    rec.require(
+        root.is_dir()
+        and len(root.parents) >= 2
+        and not out.is_relative_to(root.parent.parent)
+        and not out.is_relative_to(c.CODE),
+        "use a separate scratch output outside source data",
+    )
+    rec.manifest(root, rec.TEST[-1], "train")
+    out.mkdir(mode=0o700)
+    rec.save(out / "provenance.json", info)
+    refs = rec.lineage(root, rec.TEST[-1])
+    rec.save(out / "sources.json", refs)
+    prior, history = rec.history(root)
+    rec.save(out / "history.json", history)
+    budget()
+    bundle = out / "bundle"
+    convert_sealed(rec.stage(root, rec.BASE, "train"), bundle, manifest_sha256=rec.PARENT, passes=2)
+    c.check_seal(bundle, c.BUNDLE)
+    source = bundle / "model_avg.pt"
+    used, excluded = set(), set()
+    for g in rec.QUOTA:
+        budget()
+        ops = rec.panel(root, g, prior, used, excluded, out)
+        if g < rec.TEST[0]:
+            excluded.update(ops)
+    del prior
+    st.verify_partitions(out)
+    rec.require(rec.lineage(root, rec.TEST[-1]) == refs and rec.history(root)[1] == history, "source drift")
+    c.freeze(out, "inputs")
+    prepared = budget()
+    with np.load(out / "panel188.npz", allow_pickle=False) as z:
+        exits.fit_models(source, dict(z), out, budget)
+    c.freeze(out, "models")
+    adapted = budget()
+    evaluate(out, source, budget)
+    evaluated = budget()
+    report = st.report(out)
+    independent(out, report)
+    rec.save(out / "report.json", report)
+    rec.save(
+        out / "cost.json",
+        {"prepared": prepared, "adapted": adapted, "evaluated": evaluated, "before_seal": budget()},
+    )
+    digest = c.publish(out, budget)
+    print(f"Study SHA256SUMS {digest}\nTied screen {report['primary']}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    for key in ("check", "metadata", "run"):
+        p = modes.add_parser(key)
+        p.add_argument("--archive", type=Path, required=True)
+        if key != "check":
+            p.add_argument("--loop", type=Path, required=True)
+        if key == "run":
+            p.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    started = time.monotonic()
+    archive = args.archive.resolve(strict=True)
+    info = runtime(archive)
+    if args.mode == "check":
+        from checks import synthetic
+
+        synthetic()
+        print("Synthetic checks passed", info["versions"])
+        return
+    root = args.loop.resolve(strict=True)
+    if args.mode == "metadata":
+        rec.lineage(root, 188)
+        rec.history(root)
+        print("Source through VH188 and VH1–187 metadata verified")
+        return
+    out = args.out.resolve()
+    rec.require(not out.is_relative_to(archive) and not args.out.is_symlink(), "choose new independent output")
+    run(root, out, info, started)
+
+
+if __name__ == "__main__":
+    main()

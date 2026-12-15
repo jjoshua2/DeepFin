@@ -1,0 +1,81 @@
+== vi-decision (VI's sealed decision, re-derived from VI's sealed cells)
+NONE: VI's rule.json differs from its re-derivation from VI's sealed cells
+   rc 1
+== start (first start: VI's decision, M79 and VA79 sealed, nothing beyond 79, no run_VH / run_VL / bring-up)
+VI has no sealed decision: VI's rule.json differs from its re-derivation from VI's sealed cells
+   rc 1
+   (start.json: the stopped attempt's, copied)
+== need-gib (the disk need for M's line)
+99.5
+   rc 0
+== bench-seal on the stopped attempt's REAL stage-0 outputs (amended check)
+stage 0: collect M 33292 / L 20911 simulations / s (rho 0.628; M's floor 24000), train M 5.70 / L 4.98 updates / s -> R_L 22298 / s, m_L 0.1628 s / update; peak GPU memory M_collect 9296 MiB, L_collect 11538 MiB, M_train 6375 MiB, L_train 10034 MiB (s384x10 ceiling 30500); replay settings ok in M_train and L_train -> OK (sealed in bench.json)
+   rc 0
+   bench.json: {"R":{"M":35500.0,"VH":35500.0,"VL":22297.875171122618},"peak_mib":{"L_collect":11538,"L_train":10034,"M_collect":9296,"M_train":6375},"rate_above_report":false,"rates":{"L":20910.69682574582,"M":33291.50116847672},"rho":0.6281091597499329,"s_per_update":{"M":0.1421,"VH":0.1421,"VL":0.16284764210299832},"updates_per_s":{"L":4.975555676149707,"M":5.702023293547989},"verdict":"OK"}
+== bench-seal again (re-derived and compared with the sealed bench.json)
+stage 0: collect M 33292 / L 20911 simulations / s (rho 0.628; M's floor 24000), train M 5.70 / L 4.98 updates / s -> R_L 22298 / s, m_L 0.1628 s / update; peak GPU memory M_collect 9296 MiB, L_collect 11538 MiB, M_train 6375 MiB, L_train 10034 MiB (s384x10 ceiling 30500); replay settings ok in M_train and L_train -> OK (agrees with the sealed bench.json)
+   rc 0
+== the real one-source manifests: the bring-up form of the settings check (realised_differs == [], kept) fails on exactly that clause; the stage-0 form passes; the source is VA79's collect, sha as sealed now; the outputs hash to the bank's files
+M_train | bring-up form fails: ['realised_differs empty'] | stage-0 form fails: [] | realised_differs: [{'flag': 'presentations', 'realised': 1, 'requested': 2}]
+   source: generation 79 label loop/gen_0079/collect planned 1 histogram {'1': 84837} | manifest sha256 as sealed now: True
+   outputs (the stopped attempt's files in the bank, hashed read-only) match their seals: {'model': True, 'model_avg': True}
+L_train | bring-up form fails: ['realised_differs empty'] | stage-0 form fails: [] | realised_differs: [{'flag': 'presentations', 'realised': 1, 'requested': 2}]
+   source: generation 79 label loop/gen_0079/collect planned 1 histogram {'1': 84837} | manifest sha256 as sealed now: True
+   outputs (the stopped attempt's files in the bank, hashed read-only) match their seals: {'model': True, 'model_avg': True}
+   rc 0
+== net VA79 (the guard, the seal, the file hashed)
+<REALVIEW>/run_VA/loop/gen_0079/train/model_avg.pt	2aca20ceb89f558b68ff00262c4ef498354b44bba2d59b1b9f17c22840b1a458
+   rc 0
+== net VE79 (the guard, the seal, the file hashed)
+<REALVIEW>/run_VE/loop/gen_0079/train/model_avg.pt	ba466c27e963121809809a3076a61ada89926cdb8d896661fd8dd03c106a4c83
+   rc 0
+== net VW79 (the guard, the seal, the file hashed)
+REFUSED: net 'VW79' is not VA79, VE79-VE115, VH80-VH115, VL0-VL60 or FL0 (rows 800-2399 of ladder3 are arm VS10's Stockfish-share openings and must never read a VS10-line net)
+   rc 1
+== net VA48 (the guard, the seal, the file hashed)
+REFUSED: net 'VA48' is not VA79, VE79-VE115, VH80-VH115, VL0-VL60 or FL0 (rows 800-2399 of ladder3 are arm VS10's Stockfish-share openings and must never read a VS10-line net)
+   rc 1
+== net VA78 (the guard, the seal, the file hashed)
+REFUSED: net 'VA78' is not VA79, VE79-VE115, VH80-VH115, VL0-VL60 or FL0 (rows 800-2399 of ladder3 are arm VS10's Stockfish-share openings and must never read a VS10-line net)
+   rc 1
+== plan-gate (the gate's cells; VA79's are VI's sealed cells, reused)
+e1750_VL0_s100_c6	VL0	100	e1750	600	100	gate
+e1750_FL0_s100_c6	FL0	100	e1750	600	100	gate
+e2200_VL0_s256_c6	VL0	256	e2200	600	100	gate
+e2200_FL0_s256_c6	FL0	256	e2200	600	100	gate
+e1750_VL0_s100_c7	VL0	100	e1750	700	100	gate
+e1750_FL0_s100_c7	FL0	100	e1750	700	100	gate
+e2200_VL0_s256_c7	VL0	256	e2200	700	100	gate
+e2200_FL0_s256_c7	FL0	256	e2200	700	100	gate
+e1750_VL0_s100_c14	VL0	100	e1750	1400	100	gate
+e1750_FL0_s100_c14	FL0	100	e1750	1400	100	gate
+e2200_VL0_s256_c14	VL0	256	e2200	1400	100	gate
+e2200_FL0_s256_c14	FL0	256	e2200	1400	100	gate
+e1750_VL0_s100_c15	VL0	100	e1750	1500	100	gate
+e1750_FL0_s100_c15	FL0	100	e1750	1500	100	gate
+e2200_VL0_s256_c15	VL0	256	e2200	1500	100	gate
+e2200_FL0_s256_c15	FL0	256	e2200	1500	100	gate
+   rc 0
+== reads (the sealed cells the gate will re-check before it reads them)
+<REALVIEW>/run_VInext/cells/e1750_VA79_s100_c6	e1750_VA79_s100_c6	VA79	100	e1750	600	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+<REALVIEW>/run_VInext/cells/e2200_VA79_s256_c6	e2200_VA79_s256_c6	VA79	256	e2200	600	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+<REALVIEW>/run_VInext/cells/e1750_VA79_s100_c7	e1750_VA79_s100_c7	VA79	100	e1750	700	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+<REALVIEW>/run_VInext/cells/e2200_VA79_s256_c7	e2200_VA79_s256_c7	VA79	256	e2200	700	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+<REALVIEW>/run_VInext/cells/e1750_VA79_s100_c14	e1750_VA79_s100_c14	VA79	100	e1750	1400	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+<REALVIEW>/run_VInext/cells/e2200_VA79_s256_c14	e2200_VA79_s256_c14	VA79	256	e2200	1400	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+<REALVIEW>/run_VInext/cells/e1750_VA79_s100_c15	e1750_VA79_s100_c15	VA79	100	e1750	1500	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+<REALVIEW>/run_VInext/cells/e2200_VA79_s256_c15	e2200_VA79_s256_c15	VA79	256	e2200	1500	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+   rc 0
+== the gate's re-check of VI's sealed VA79 cells (anchor_rule.check through va_next_rule.py, the driver's check_cell arguments)
+   e1750_VA79_s100_c6: rc 0 cell valid
+   e2200_VA79_s256_c6: rc 0 cell valid
+   e1750_VA79_s100_c7: rc 0 cell valid
+   e2200_VA79_s256_c7: rc 0 cell valid
+   e1750_VA79_s100_c14: rc 0 cell valid
+   e2200_VA79_s256_c14: rc 0 cell valid
+   e1750_VA79_s100_c15: rc 0 cell valid
+   e2200_VA79_s256_c15: rc 0 cell valid
+== the bring-ups' 32 sources as replay-valid will read them: run_VA generations 48-79 collect manifests present (their sha256 is what each bring-up manifest must carry), and 49-79's train summaries carry the realised updates the windows must equal; VA79's train settings (the requested-settings reference) present
+missing: none | windows 2-32 updates 318 - 338 sum 10144 | VA79 train settings present: True
+   rc 0
+REAL CHECKS DONE

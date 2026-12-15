@@ -1,0 +1,137 @@
+351 probes (the original run twice: identical); original exit codes: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 13 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 13 13 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 13 0 0 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 0 1 1 1 1 1 0 0 0 0 0 0 0 0 13 0 0 0 0 0 0 0 13 2 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0; original run 975 s of probe time
+  fresh probe h188 realised 5e-4: rc 1 | H188: INVALID: REALISED param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (the lr is not accepted and ignored) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.0005, 0.0
+  fresh probe h188 realised one group: rc 1 | H188: INVALID: REALISED param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (the lr is not accepted and ignored) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001], rea
+  fresh probe h188 realised 1e-3 + 1e-12: rc 0 | H188: ok (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001000000001, 0.001], reapplied True, average ema points 261 from carried_state; games 3840, rows 70048, full-ply share 0.2493; 
+  fresh probe h188 realised 1e-3 + 1e-11: rc 1 | H188: INVALID: REALISED param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (the lr is not accepted and ignored) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001000000
+  fresh probe h188 settings lr 5e-4: rc 1 | H188: INVALID: the configured lr 0.001 (train settings lr); train settings differ from VH187's in ['lr'] only; collect settings identical to VH187's (updates 261, window [187, 188] rows 133408, value-head ratio 0.2500000
+  fresh probe h188 value head 5e-4/4: rc 1 | H188: INVALID: REALISED param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (the lr is not accepted and ignored) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.00
+  fresh probe h188 value head one: rc 1 | H188: INVALID: REALISED param-group lr [0.001, 0.001] and value-head lr [0.00025, 0.00025] (the lr is not accepted and ignored) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.00
+  fresh probe h188 not reapplied: rc 1 | H188: INVALID: the restored optimizer was re-applied from 5e-4 to 0.001: optimizer_continue_check reapplied, differed exactly peak_lr and lr_floor (VH80's real fork record) (updates 261, window [187, 188] rows 133408, va
+  fresh probe h188 differed empty: rc 1 | H188: INVALID: the restored optimizer was re-applied from 5e-4 to 0.001: optimizer_continue_check reapplied, differed exactly peak_lr and lr_floor (VH80's real fork record) (updates 261, window [187, 188] rows 133408, va
+  fresh probe h188 differed peak only: rc 1 | H188: INVALID: the restored optimizer was re-applied from 5e-4 to 0.001: optimizer_continue_check reapplied, differed exactly peak_lr and lr_floor (VH80's real fork record) (updates 261, window [187, 188] rows 133408, va
+  fresh probe h188 differed from 1e-3: rc 1 | H188: INVALID: the restored optimizer was re-applied from 5e-4 to 0.001: optimizer_continue_check reapplied, differed exactly peak_lr and lr_floor (VH80's real fork record) (updates 261, window [187, 188] rows 133408, va
+  fresh probe h188 differed to 2e-3: rc 1 | H188: INVALID: the restored optimizer was re-applied from 5e-4 to 0.001: optimizer_continue_check reapplied, differed exactly peak_lr and lr_floor (VH80's real fork record) (updates 261, window [187, 188] rows 133408, va
+  fresh probe h188 differed + eps: rc 1 | H188: INVALID: the restored optimizer was re-applied from 5e-4 to 0.001: optimizer_continue_check reapplied, differed exactly peak_lr and lr_floor (VH80's real fork record) (updates 261, window [187, 188] rows 133408, va
+  fresh probe h188 occ absent: rc 1 | H188: INVALID: the restored optimizer was re-applied from 5e-4 to 0.001: optimizer_continue_check reapplied, differed exactly peak_lr and lr_floor (VH80's real fork record) (updates 261, window [187, 188] rows 133408, va
+  fresh probe h189 reapplied: rc 1 | H189: INVALID: the restored optimizer's hyper-parameters already equal the settings (optimizer_continue_check: nothing differed) (updates 262, window [188, 189] rows 133711, value-head ratio 0.25000000012, lr [0.001, 0.0
+  fresh probe h189 differed: rc 1 | H189: INVALID: the restored optimizer's hyper-parameters already equal the settings (optimizer_continue_check: nothing differed) (updates 262, window [188, 189] rows 133711, value-head ratio 0.25000000012, lr [0.001, 0.0
+  fresh probe m188 reapplied: rc 1 | VH188: INVALID: the restored optimizer's hyper-parameters already equal the settings (optimizer_continue_check: nothing differed) (updates 261, window [187, 188] rows 133306, value-head ratio 0.25000000012, lr [0.0005, 0
+  fresh probe m188 differed: rc 1 | VH188: INVALID: the restored optimizer's hyper-parameters already equal the settings (optimizer_continue_check: nothing differed) (updates 261, window [187, 188] rows 133306, value-head ratio 0.25000000012, lr [0.0005, 0
+  fresh probe h188 eta_min 5e-4: rc 1 | H188: INVALID: the realised scheduler: base_lrs [0.001, 0.001], peak_lr = lr_floor = eta_min = 0.001 (flat; it cannot drift back) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.
+  fresh probe h188 base_lrs: rc 1 | H188: INVALID: the realised scheduler: base_lrs [0.001, 0.001], peak_lr = lr_floor = eta_min = 0.001 (flat; it cannot drift back) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.
+  fresh probe h188 peak_lr: rc 1 | H188: INVALID: the realised scheduler: base_lrs [0.001, 0.001], peak_lr = lr_floor = eta_min = 0.001 (flat; it cannot drift back) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.
+  fresh probe h188 lr_floor: rc 1 | H188: INVALID: the realised scheduler: base_lrs [0.001, 0.001], peak_lr = lr_floor = eta_min = 0.001 (flat; it cannot drift back) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.
+  fresh probe h188 param_group_lr: rc 1 | H188: INVALID: the realised scheduler: base_lrs [0.001, 0.001], peak_lr = lr_floor = eta_min = 0.001 (flat; it cannot drift back) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.
+  fresh probe h188 realised absent: rc 1 | H188: INVALID: the realised scheduler: base_lrs [0.001, 0.001], peak_lr = lr_floor = eta_min = 0.001 (flat; it cannot drift back) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.
+  fresh probe q188 realised 1e-3: rc 1 | Q188: INVALID: REALISED param-group lr [0.00025, 0.00025] and value-head lr [6.25e-05, 6.25e-05] (the lr is not accepted and ignored) (updates 260, window [187, 188] rows 132768, value-head ratio 0.25000000012, lr [0.001
+  fresh probe q190 value head: rc 1 | Q190: INVALID: REALISED param-group lr [0.00025, 0.00025] and value-head lr [6.25e-05, 6.25e-05] (the lr is not accepted and ignored) (updates 261, window [189, 190] rows 133282, value-head ratio 0.25000000012, lr [0.000
+  fresh probe m200 realised 1e-3: rc 1 | VH200: INVALID: REALISED param-group lr [0.0005, 0.0005] and value-head lr [0.000125, 0.000125] (the lr is not accepted and ignored) (updates 261, window [199, 200] rows 133569, value-head ratio 0.25000000012, lr [0.001,
+  fresh probe m200 not continued: rc 1 | VH200: INVALID: the optimizer continued from generation g-1's trainer state (not re-adopted from the init checkpoint) (updates 261, window [199, 200] rows 133569, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reap
+  fresh probe h200 re-adopted: rc 1 | H200: INVALID: the optimizer continued from generation g-1's trainer state (not re-adopted from the init checkpoint) (updates 260, window [199, 200] rows 132999, value-head ratio 0.25000000012, lr [0.001, 0.001], reappli
+  fresh probe h fork manifest: rc 1 | H188: INVALID: the fork's generation 187 is the start net's (train and collect manifests byte-identical to run_VH's) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.001], reappli
+  fresh probe q fork collect manifest: rc 1 | Q188: INVALID: the fork's generation 187 is the start net's (train and collect manifests byte-identical to run_VH's) (updates 260, window [187, 188] rows 132768, value-head ratio 0.25000000012, lr [0.00025, 0.00025], rea
+  fresh probe h fork manifest missing: rc 1 | H188: INVALID: the fork's generation 187 is the start net's (train and collect manifests byte-identical to run_VH's) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.001], reappli
+  fresh probe h run_config change 2e-3: rc 1 | H188: INVALID: run_config.json changes: the 5 VGR left in run_VH, then H's one: {'lr': {'was': 0.0005, 'now': 0.001}} (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.001], reappl
+  fresh probe h run_config two changes: rc 1 | H188: INVALID: run_config.json changes: the 5 VGR left in run_VH, then H's one: {'lr': {'was': 0.0005, 'now': 0.001}} (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.001], reappl
+  fresh probe m run_config a change: rc 1 | VH188: INVALID: run_config.json changes: the 5 VGR left in run_VH (updates 261, window [187, 188] rows 133306, value-head ratio 0.25000000012, lr [0.0005, 0.0005], reapplied False, average ema points 261 from carried_sta
+  fresh probe h188 train settings w_policy: rc 1 | H188: INVALID: train settings differ from VH187's in ['lr'] only; collect settings identical to VH187's (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied True, aver
+  fresh probe m188 train settings lr 1e-3: rc 1 | VH188: INVALID: the configured lr 0.0005 (train settings lr); train settings differ from VH187's in nothing only; collect settings identical to VH187's (updates 261, window [187, 188] rows 133306, value-head ratio 0.2500
+  fresh probe h188 collect settings: rc 1 | H188: INVALID: train settings differ from VH187's in ['lr'] only; collect settings identical to VH187's (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied True, aver
+  fresh probe h188 numel: rc 1 | H188: INVALID: the average covers 16,001,237 parameters (weight_average.averaged_numel; unique storage) (updates 261, window [187, 188] rows 133408, value-head ratio 0.25000000012, lr [0.001, 0.001], reapplied True, aver
+  fresh probe first ok: rc 0 | first start: VGR's sealed decision: the main line continues from VH187 (G NOT RESOLVED, main line CONTINUED IMPROVEMENT); VH187 (s256x8) sealed (model_avg 1eed895523af) in run_VH, nothing beyond it; 36 generations per li
+  fresh probe first beyond: rc 1 | run_VH already holds ['gen_0188'] beyond the start net VH187 (VGR trained past its decision, or another run used it): this run continues the main line from the start net; the coordinator decides
+  fresh probe first h exists: rc 1 | run_VLRH exists before this run's first start (the coordinator decides)
+  fresh probe first q partial: rc 1 | run_VLRQ.partial exists before this run's first start (the coordinator decides)
+  fresh probe first h partial: rc 1 | run_VLRH.partial exists before this run's first start (the coordinator decides)
+  fresh probe first rc: rc 1 | VGR has no usable sealed decision: VGR's rule cannot be re-derived from its sealed cells and generations (the rule refuses: a line it reads is not valid through its last sealed generation: VH152: INVALID: run_config.json
+  fresh probe first unsealed avg: rc 1 | VGR has no usable sealed decision: VH187 is not sealed in run_VH
+  fresh probe first no stage0: rc 0 | first start: VGR's sealed decision: the main line continues from VH187 (G NOT RESOLVED, main line CONTINUED IMPROVEMENT); VH187 (s256x8) sealed (model_avg 1eed895523af) in run_VH, nothing beyond it; 36 generations per li
+  fresh probe resume rule: rc 1 | resume: VGR_rule_sha256 changed since this run started (start.json pins them): INVALID
+  fresh probe resume seal raw: rc 1 | resume: start_model_sha256 changed since this run started (start.json pins them): INVALID
+  fresh probe resume seal avg: rc 1 | resume: start_model_avg_sha256 changed since this run started (start.json pins them): INVALID
+  fresh probe resume rc: rc 1 | resume: run_VH/loop/run_config.json changes changed since this run started (start.json pins them): INVALID
+  fresh probe resume no vgr rule: rc 1 | resume: VGR_rule_sha256 changed since this run started (start.json pins them): INVALID
+  fresh probe mid 0 0 0: rc 0 | M 188	VH: 0 generation(s); H: 0 generation(s); Q: 0 generation(s)
+  fresh probe mid 1 0 0: rc 0 | H 188	VH: 1 generation(s); H: 0 generation(s); Q: 0 generation(s)
+  fresh probe mid 1 1 0: rc 0 | Q 188	VH: 1 generation(s); H: 1 generation(s); Q: 0 generation(s)
+  fresh probe mid 1 1 1: rc 0 | M 189	VH: 1 generation(s); H: 1 generation(s); Q: 1 generation(s)
+  fresh probe mid 10 9 9: rc 0 | H 197	VH: 10 generation(s); H: 9 generation(s); Q: 9 generation(s)
+  fresh probe mid 36 36 35: rc 0 | Q 223	VH: 36 generation(s); H: 36 generation(s); Q: 35 generation(s)
+  fresh probe mid 36 35 36: rc 0 | H 223	VH: 36 generation(s); H: 35 generation(s); Q: 36 generation(s)
+  fresh probe mid 35 36 36: rc 0 | M 223	VH: 35 generation(s); H: 36 generation(s); Q: 36 generation(s)
+  fresh probe rule M short: rc 13 | the rule refuses: M is not complete (NOT DONE)
+  fresh probe need 0 0 0: rc 0 | 72.6
+  fresh probe need 10 9 9: rc 0 | 56.4
+  fresh probe need no forks: rc 0 | 108.6
+  fresh probe need no H: rc 0 | 90.6
+  fresh probe stop h: rc 0 | DONE	VH: 36 generation(s); H: 36 generation(s); H false resign pooled over 36 generations: 307/9504 played-out games wrong = 0.0323, Wilson 95 % [0.0289, 0.0361]; stop if LB > 0.025: STOPPED; Q: 36 generation(s)
+  fresh probe stop m: rc 0 | MSTOP	VH: 36 generation(s); M false resign pooled over 36 generations: 307/9504 played-out games wrong = 0.0323, Wilson 95 % [0.0289, 0.0361]; stop if LB > 0.025: STOPPED; H: 36 generation(s); Q: 36 generation(s)
+  fresh probe stop q rule: rc 0 | {"adopted_arm": null, "arch": "s256x8", "arms": {"H": {"diffs": {"100": {"between_sd": 19.314683436824307, "between_se": 9.657341718412153, "diff": -2.7762287698219894, "hi": 13.25139979739341, "how": "mean of 4 paired b
+  fresh probe stop edge 3.3%: rc 13 | H false resign pooled over 36 generations: 288/9504 played-out games wrong = 0.0303, Wilson 95 % [0.0270, 0.0339]; stop if LB > 0.025: STOPPED
+  fresh probe rungs edited: rc 2 | rung: 100 sims: pilot means e2050 0.486, e1900 0.672 -> e2050; 256 sims: pilot means e2500 0.559, e2650 0.326 -> e2500; DISAGREES with the sealed rungs.json: INVALID
+  fresh probe rungs bracketed flag: rc 2 | rung: 100 sims: pilot means e2050 0.486, e1900 0.672 -> e2050; 256 sims: pilot means e2500 0.559, e2650 0.326 -> e2500; DISAGREES with the sealed rungs.json: INVALID
+  fresh probe rungs fresh: rc 0 | rung: 100 sims: pilot means e2050 0.486, e1900 0.672 -> e2050; 256 sims: pilot means e2500 0.559, e2650 0.326 -> e2500 (sealed in rungs.json)
+  fresh probe vgr rungs e2650: rc 0 | 
+  fresh probe vgr rungs e3100: rc 0 | pilot_e3100_Q223_s256_c19	Q223	256	e3100	1900	100	pilot
+  fresh probe pick: none: rc 0 | None
+  fresh probe pick: H ADOPT: rc 0 | None
+  fresh probe pick: Q HELPS: rc 0 | Q
+  fresh probe pick: HELPS over ADOPT: rc 0 | Q
+  fresh probe pick: both HELPS, larger: rc 0 | Q
+  fresh probe pick: both ADOPT, larger H: rc 0 | None
+  fresh probe pick: exact tie: rc 0 | None
+  fresh probe lr_word regions: rc 0 | UNREAD
+  fresh probe pick: tie within 1e-9: rc 0 | None
+  fresh probe pick: UNREAD: rc 0 | None
+  fresh probe snapshot var: rc 0 | None
+  fresh probe diff_of: rc 0 | None
+  fresh probe near: rc 0 | [True, False, False, False, False]
+  fresh probe step snapshot: rc 0 | {'H': 'NOT SEPARATED', 'Q': 'NOT SEPARATED'}
+  fresh probe step word unread: rc 0 | ['UNREAD', 'UNREAD', 'UNREAD']
+  fresh probe ladder ext: rc 0 | ['e1320', 'e1600', 'e1900', 'n1', 'n64', 'n256', 'n1024', 'n4096', 'n16384', 'n65536', 'e1750', 'e2050', 'e2200', 'e2350', 'e2500', 'e2650', 'e2800', 'e2950', 'e3100']
+  fresh probe constants: rc 0 | {'M': 0.0005, 'H': 0.001, 'Q': 0.00025} {'s256x8': 36, 's256x12': 24} (9, 12) {'H': 'run_VLRH', 'Q': 'run_VLRQ'} ('M', 'H', 'Q') {'s256x8': 0.58, 's256x12': 0.76} {'run_VH': 18.0, 'run_VGR': 8.0} 10.0 10.0 {'line': 'VH',
+  fresh probe start g overshoot: rc 0 | (0, "resume: start net G31 (run_VGR, s256x12); VGR's rule.json, the start net's seals and M's run_config agree with start.json")
+  fresh probe start stub vh ok: rc 0 | [('R', 35500.0), ('VGR_rule_sha256', 'f8b8b3dd4d83a19281290f8010b198bde404bded84621d4b900f3a74be0929b8'), ('arch', 's256x8'), ('base', 223), ('line', 'VH'), ('n_gens', 36), ('net', 'VH223'), ('recipe', 'VH'), ('run', 'ru
+  fresh probe start stub vh run_config: rc 0 | no start.json
+  fresh probe start stub vh no model_avg: rc 0 | no start.json
+  fresh probe start stub vh fork partial: rc 0 | no start.json
+  fresh probe start stub g ok: rc 0 | [('R', 29107.569262637015), ('VGR_rule_sha256', '468e6fd7d9ee5b6c6c2ada44510f860a00685ba61efca3f47f6a3125c1614281'), ('arch', 's256x12'), ('base', 31), ('line', 'G'), ('n_gens', 24), ('net', 'G31'), ('recipe', 'VH'), ('r
+  fresh probe start stub g unsealed G32: rc 0 | no start.json
+  fresh probe start stub g G32 + G33: rc 0 | no start.json
+  fresh probe start stub as vh line on run_VGR: rc 0 | no start.json
+  fresh probe walk tie: rc 0 | (None, {'e2650': 0.6, 'e2800': 0.4}, 'e2800')
+  fresh probe walk top: rc 0 | (None, {'e2950': 0.8, 'e3100': 0.7}, 'e3100')
+  fresh probe walk exact half: rc 0 | (None, {'e2800': 0.5}, 'e2800')
+  fresh probe cost basis: rc 0 | (35500.0, 0.1421) (29107.569262637015, 0.16655227272727272)
+  fresh probe line_net: rc 0 | ['VH220', 'VH196', 'VH221', 'VH197', 'VH222', 'VH198', 'VH223', 'VH199', 'H220', 'H196', 'H221', 'H197', 'H222', 'H198', 'H223', 'H199', 'Q220', 'Q196', 'Q221', 'Q197', 'Q222', 'Q198', 'Q223', 'Q199', 'VH187', 'VH187', '
+  fresh probe early bound: rc 0 | True (9, 12)
+CAUGHT   vgr: finished line not required  (first differing probe: vgr-decision vgr_unfinished)
+CAUGHT   vgr: start not compared  (first differing probe: vgr-decision vgr_start)
+CAUGHT   vgr: start base not compared  (first differing probe: vgr-decision vgr_edited)
+CAUGHT   vgr: HELPS not adopted  (first differing probe: vgr-decision vgr_nok)
+CAUGHT   vgr: ADOPT not adopted  (first differing probe: vgr-decision vgr_words)
+CAUGHT   vgr: NOT RESOLVED adopted  (first differing probe: vgr-decision vgr_edited)
+CAUGHT   vgr: K_G not checked  (first differing probe: vgr-decision vgr_nok)
+CAUGHT   vgr: K_G min 1  (first differing probe: vgr-decision vgr_nok)
+CAUGHT   vgr: G one generation late  (first differing probe: vgr-decision vgr_words)
+CAUGHT   vgr: VH186  (first differing probe: vgr-decision vgr_edited)
+CAUGHT   vgr: main_line_next not compared  (first differing probe: vgr-decision vgr_edited)
+CAUGHT   vgr: start net not required sealed  (first differing probe: FRESH first unsealed avg)
+CAUGHT   vgr: not re-derived  (first differing probe: vgr-decision vgr_gen)
+CAUGHT   vgr: re-derivation not compared  (first differing probe: FRESH h fork manifest missing)
+Traceback (most recent call last):
+  File "<SCRATCH>/stubtools/mutants.py", line 593, in <module>
+    ref = [r0[k] for k in range(len(PROBES))]
+             ^^^^^^
+  File "<SCRATCH>/stubtools/mutants.py", line 587, in main
+    print(f"BAD MUTANT ({SRC.count(sel[k][0])} matches): {k}")
+    ^^^^^^^^^^^^^^^^^
+  File "<HOME>/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/shutil.py", line 763, in rmtree
+    _rmtree_safe_fd(stack, onexc)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "<HOME>/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/shutil.py", line 704, in _rmtree_safe_fd
+    onexc(func, path, err)
+    ~~~~~^^^^^^^^^^^^^^^^^
+  File "<HOME>/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/lib/python3.13/shutil.py", line 665, in _rmtree_safe_fd
+    orig_st = os.lstat(name, dir_fd=dirfd)
+FileNotFoundError: [Errno 2] No such file or directory: PosixPath('<SCRATCH>/mut/m013')

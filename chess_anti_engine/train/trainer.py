@@ -67,7 +67,7 @@ from chess_anti_engine.encoding.lc0 import (
     uses_lc0_root_legacy_meta,
 )
 from chess_anti_engine.config_keys import TRAINER_WEIGHT_KEYS
-from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig
+from chess_anti_engine.model import ModelConfig, checkpoint_arch
 from chess_anti_engine.train.eval_ruler import call_closure, eval_ruler_id
 from chess_anti_engine.train.target_builder import (
     DEFAULT_CATEGORICAL_BINS,
@@ -6039,7 +6039,7 @@ class Trainer:
 
         if self._frozen_policy_anchor_identity is not None or self._model_config is None:
             raise ValueError("frozen policy anchor requires one complete explicit setup")
-        arch = {"_schema_version": ARCH_SCHEMA_VERSION, **dataclasses.asdict(self._model_config)}
+        arch = checkpoint_arch(self._model_config)
         identity = validate_spec(specification, arch)
         if identity["coefficient"] == 0:
             self._frozen_policy_anchor_identity = identity
@@ -6797,10 +6797,7 @@ class Trainer:
         if opt_param_names is not None:
             state["opt_param_names"] = opt_param_names
         if self._model_config is not None:
-            state["arch"] = {
-                "_schema_version": ARCH_SCHEMA_VERSION,
-                **dataclasses.asdict(self._model_config),
-            }
+            state["arch"] = checkpoint_arch(self._model_config)
         if self._swa_model is not None:
             state["swa_model"] = strip_compile_prefix(self._swa_model.state_dict())
   # Atomic write so workers polling for new checkpoints never see a partial
@@ -7389,6 +7386,7 @@ class Trainer:
 
     def load(self, path: Path, *, exact_resume: bool = False) -> None:
         from chess_anti_engine.model import (
+            check_loop_arch,
             load_state_dict_tolerant,
             migrate_optimizer_input_plane_state,
             reset_mismatched_optimizer_state,
@@ -7399,6 +7397,7 @@ class Trainer:
         self.last_load_report = None
         self._checkpoint_torch_rng = None
         ckpt = torch.load(str(path), map_location=self.device, weights_only=False)
+        check_loop_arch(ckpt.get("arch"), self.model)
         if exact_resume and ckpt.get("grad_clip_mode", "zclip") != self.grad_clip_mode:
             raise ValueError("exact resume requires identical grad_clip_mode")
         self.fresh_rl_donor_provenance = ckpt.get("fresh_rl_donor_provenance")
@@ -7871,10 +7870,7 @@ class Trainer:
         state_dict = strip_compile_prefix(raw_state)
         export: dict[str, Any] = {"model": state_dict}
         if self._model_config is not None:
-            export["arch"] = {
-                "_schema_version": ARCH_SCHEMA_VERSION,
-                **dataclasses.asdict(self._model_config),
-            }
+            export["arch"] = checkpoint_arch(self._model_config)
         atomic_write(path, lambda tmp: torch.save(export, str(tmp)))
   # ⚑ print(), NOT logging.info(). The trial actor installs NO logging handler:
   # `tune/trainable.py::_set_log_level` sets a LEVEL on the `chess_anti_engine`

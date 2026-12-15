@@ -1,0 +1,36 @@
+"""The launcher test's stub part body (never touches a GPU).
+
+Started by the stub python wrapper as `python -I <this file> <argv file>`: the real argv (simple_rl_loop.py's /
+arena_standard.py's) is read from a NUL-separated file, never carried in this process's own argv. The shared GPU
+gate classifies a same-uid process as GPU work by its ARGV (chess_anti_engine/utils/gpu_gate.py argv_entry_point:
+the first script argument after the interpreter's options, matched by basename against gpu_entry_points), so a
+long-lived stub whose argv read `python -I - -u scripts/simple_rl_loop.py collect ...` refused the live run's gate
+for as long as it slept (2026-12-13, 15:39). This file's own name is not an entry point.
+"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+argf = Path(sys.argv[1])
+a = [s for s in argf.read_bytes().decode().split("\0") if s]
+argf.unlink()
+if "scripts/arena_standard.py" in a:
+    Path(a[a.index("--out") + 1]).write_text("{}\n")
+    sys.exit(0)
+sub = a[a.index("scripts/simple_rl_loop.py") + 1]
+alloc = Path(os.environ["HOME"]) / "alloc_mib"
+if sub == "run":
+    run = Path(a[a.index("--run-dir") + 1]); g = int(a[a.index("--generations") + 1])
+    p = run / "run_config.json"
+    rc = json.loads(p.read_text()) if p.is_file() else {"changes": []}
+    if "--allow-config-change" in a:
+        rc["changes"].append({"diff": {"stub": {"was": 0, "now": 1}}, "argv": a})
+    p.write_text(json.dumps(rc))
+    d = run / f"gen_{g:04d}" / "train"; d.mkdir(parents=True, exist_ok=True); (d / "manifest.json").write_text("{}")
+elif sub == "collect":   # VL2's real collect polls: the plateau by start + 14 s
+    time.sleep(14); alloc.write_text("9300\n"); time.sleep(26); alloc.unlink()
+else:   # replay, as VL2's real train polls: the gate line at start + 6 s, CUDA init at gate + 20 s, the end at gate + 68 s
+    time.sleep(6); print("gpu_gate: simple_rl_loop: OK", flush=True)
+    time.sleep(20); alloc.write_text("6365\n"); time.sleep(48); alloc.unlink()

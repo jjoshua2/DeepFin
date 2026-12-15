@@ -1,0 +1,21 @@
+rule files: VLR's from this PR, the bank's eight at their pinned sha256; the Stockfish copy at its pinned sha256
+INFO    run_VH: real generations copied 151-173 (manifests, stats.json, games.jsonl; no weights / rows)
+PROVEN  valid_gen M, every clause, on VGR's real M generations VH152-VH173 against start VH151 (lr 5e-4; realised param-group lr, value-head lr, scheduler, optimizer_continue_check empty): 22 / 22 ok
+PROVEN  valid_gen M on the G line's real generations G2-G19 against start G1 (s256x12, run_VGR, no run_config change; the s256x12 start's M clauses): 18 / 18 ok
+INFO    fork view: LR_OF M 1e-3 / H 5e-4, H's run run_VH, base VE79; VH's recorded change {'lr': {'now': 0.0005, 'was': 0.001}, 'reapply_optimizer_hparams': {'now': True, 'was': False}, 'resign_threshold': {'now': -0.9, 'was': None}}
+PROVEN  valid_gen H80 (the first generation after a real lr fork, 1e-3 -> 5e-4 by --reapply-optimizer-hparams): every clause holds (reapplied, differed exactly peak_lr / lr_floor; realised lr, value-head lr and scheduler at 5e-4; the fork's generation-79 manifests byte-identical to run_VE's) except the start-net cross-check, which sees VH's two extra keys: ["train settings differ from VE79's in ['lr'] only; collect settings identical to VE79's"]
+PROVEN  valid_gen H81 (the second generation after a real lr fork, 1e-3 -> 5e-4 by --reapply-optimizer-hparams): every clause holds (nothing differed; realised lr, value-head lr and scheduler at 5e-4; the fork's generation-79 manifests byte-identical to run_VE's) except the start-net cross-check, which sees VH's two extra keys: ["train settings differ from VE79's in ['lr'] only; collect settings identical to VE79's"]
+PROVEN  negative control: VH80 read as an lr-1e-3 fork fails the configured, realised, re-applied and scheduler clauses (5 failed)
+PROVEN  negative control: VH152 (lr 5e-4) read as H152 fails the lr, re-applied, scheduler and run_config clauses (6 failed)
+PROVEN  vgr_decision on the real bank now: refused (VGR has not finished (no 'VGR: finished:' line in arms.log))
+PROVEN  cost_basis s256x12 from VGR's real stage0.json: R 29302.11, s/update 0.1774
+PROVEN  gen_cost on VH152-VH173 (R 35,500, m 0.1421): 6.58-6.86 min registered; timeline collect + train 6.92-8.32 min
+PROVEN  resign_pool / resign_stopped on VH152-VH173: M false resign pooled over 22 generations: 60/5881 played-out games wrong = 0.0102, Wilson 95 % [0.0079, 0.0131]; stop if LB > 0.025: continue
+PROVEN  prepare_run_VLR.sh's verify on the real run_VH at fork 81 (path mapping incl. run_VE / run_VA / run_V / run_K, every sealed output's sha256, the pins, the run_config changes, the collect shape): checked 272 sealed outputs of 163 stages: FAILED; the only finding is the expected 'generation 82 exists' (the source is live)
+        BAD generation 82 exists in <BANK>/run_VH: the copy must end at VH81
+PROVEN  prepare_run_VLR.sh's verify on the real run_VGR at fork 1 (path mapping incl. run_VE / run_VA / run_V / run_K, every sealed output's sha256, the pins, the run_config changes, the collect shape): checked 10 sealed outputs of 3 stages: FAILED; the only finding is the expected 'generation 2 exists' (the source is live)
+        BAD generation 2 exists in <BANK>/run_VGR: the copy must end at G1
+PROVEN  the pinned Stockfish (dev-20260420-ed651aab, sha256 2764e7ef…) accepts UCI_Elo 1320-3190: the new rungs [2650, 2800, 2950, 3100] lie inside
+PROVEN  ladder rows: ['e1600', 'e1900', 'e1750', 'e2050', 'e2200', 'e2350', 'e2500', 'e2650', 'e2800', 'e2950', 'e3100']; rung order ['e1600', 'e1750', 'e1900', 'e2050', 'e2200', 'e2350', 'e2500', 'e2650', 'e2800', 'e2950', 'e3100'] (150 apart); each new rung = e2500's nodes and options with only UCI_Elo changed
+PROVEN  anchor_rule.check through VLR's extended ladder on VFE2's real cell e2500_VH151_s256_c14: valid (as through va_next_rule); the same cell claimed as e2650 fails on the opponent options (1 finding(s))
+ALL PROVEN

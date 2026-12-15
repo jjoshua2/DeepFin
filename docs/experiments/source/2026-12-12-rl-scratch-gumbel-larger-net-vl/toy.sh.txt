@@ -1,0 +1,35 @@
+#!/bin/bash
+# toy.sh SUB RUN_OR_OUT G KIND [extra flags...]: the scratch loop at toy scale on CPU (2 cores, nice 19).
+#   SUB run (pin P = 4acb64300) | replay (pin R = fbf5a64db; RUN_OR_OUT = out dir, G = sources file)
+#   KIND va | ve | vw (train flags: arm VA's strings at toy scale, or VI's arm VE / VW change)
+#   INIT env: generation-0 flags (default --random-init --model-config tiny.json)
+set -u -o pipefail
+S=<SCRATCH>
+PY=<CPU_PY>
+PIN_P=<WORKTREES>/next-run-vl-pin-4acb643
+PIN_R=<WORKTREES>/next-run-vl-pin-fbf5a64
+OPENINGS=<ARTIFACTS>/operations/rl-run1-pilot/openings
+TB=<LIVE_CHECKOUT>/data/syzygy_3-4-5:<LIVE_CHECKOUT>/data/syzygy_6
+SF=<SF_DIR>/stockfish/stockfish-ubuntu-x86-64-bmi2
+SUB=$1 RUN=$2 G=$3 KIND=$4; shift 4
+COLLECT="--openings-dir $OPENINGS --device cpu --threads 2 --sims 4 --topk 4 --c-visit 50 --c-scale 1.0 \
+ --full-prob 0.5 --fast-sims 2 --policy-temp 1.0 --repetition-draw in_tree_twofold --draw-rule threefold --root-noise 1.0 \
+ --root-noise-after 1.0 --temp-start 0 --temp-floor 0 --no-tree-reuse \
+ --syzygy $TB --sf-path $SF --sf-nodes 1 --eval-chunk-rows 512 --seed 2026120601"
+TRAIN_BASE="--presentations 2 --batch-size 32 --optimizer nadamw --lr 1e-3 --lr-schedule flat \
+ --warmup-steps 60 --warmup-start 0 --optimizer-state continue --init-optimizer-state fresh --grad-clip zclip \
+ --mirror-prob 0.5 --mirror-rule no_castling_rights --w-policy 1 --w-wdl 0.25 --value-outcome-weight 1 \
+ --value-search-weight 0 --train-target-temp 1.0 --kl-policy 0 --kl-wdl 0 --sl-mix-frac 0 --holdout-frac 0.05 --value-head-lr-mult 0.25"
+case "$KIND" in
+  va) T="$TRAIN_BASE --snapshot-updates 5 --weight-average tail --weight-average-tail-start 0";;
+  ve) T="$TRAIN_BASE --snapshot-updates 5 --weight-average ema --weight-average-decay 0.996";;
+  vw) T="$TRAIN_BASE --weight-average tail --weight-average-tail-start 0 --sample-with-replacement --window 4 --updates 40";;
+esac
+INIT=${INIT:---random-init --model-config $S/cpustub/tiny.json}
+if [ "$SUB" = replay ]; then
+  cd "$PIN_R" && CUDA_VISIBLE_DEVICES= PYTHONPATH=. nice -n 19 taskset -c 28,29 "$PY" -u scripts/simple_rl_loop.py replay \
+    --out-dir "$RUN" --sources-file "$G" --device cpu --threads 2 --seed 2026120601 $T "$@"
+else
+  cd "$PIN_P" && CUDA_VISIBLE_DEVICES= PYTHONPATH=. nice -n 19 taskset -c 28,29 "$PY" -u scripts/simple_rl_loop.py run --run-dir "$RUN" \
+    --generations "$G" --no-eval $INIT --games 16 --collect-procs 1 --concurrency 16 --max-plies ${MAXP:-300} $COLLECT $T "$@"
+fi

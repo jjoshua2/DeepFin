@@ -1,0 +1,42 @@
+p = "app/prepare_run_VFE2.sh"
+s = open(p).read()
+head_old = s[:s.index("set -u -o pipefail")]
+head_new = open("prepare_header.txt").read()
+s = head_new + s[len(head_old):]
+rep = [
+ ('START=${START:-$BANK/run_VLnext/start.json}       # VL: the main line, as run_VL.sh read it from VI\'s sealed decision\n',
+  'START=${START:-$BANK/run_VFE2next/start.json}     # VFE2: the main line, as run_VFE2.sh read it from VL2\'s sealed decision\n'),
+ ('case "$LINE" in VA|VE) WHOLE_COLLECTS="";; VW) WHOLE_COLLECTS="77 78";; *) echo "REFUSED: $START names no main line (\'$LINE\')"; exit 1;; esac\n',
+  'case "$LINE" in VE|VH) WHOLE_COLLECTS="";; *) echo "REFUSED: $START names no main line (\'$LINE\')"; exit 1;; esac   # VFE2\n'),
+ ('DST=${DST:-$BANK/run_VH}\n', 'DST=${DST:-$BANK/run_VFE2}\nVE_SRC=${VE_SRC:-$BANK/run_VE}                   # VFE2: the paths run_VH\'s copied generations 0-79 recorded\n'),
+ ('VA_SRC=${VA_SRC:-$BANK/run_VA}                   # VL: the paths run_VE / run_VW\'s copied generations 0-67 recorded\n',
+  'VA_SRC=${VA_SRC:-$BANK/run_VA}                   # the paths run_VE\'s copied generations 0-67 recorded\n'),
+ ('FORK=79\n', 'LOOP_PIN=4acb64300261f975c75b44ca8926d9194c442d0e  # VFE2: VL2\'s generations 80-115 ran there\nFORK=115\n'),
+ ('say() { echo "$(date -Is) prepare_run_VL (run_VH from run_$LINE): $*"; }', 'say() { echo "$(date -Is) prepare_run_VFE2 (run_VFE2 from run_$LINE): $*"; }'),
+ ('(VH must fork $LINE$FORK before the main line trains on)', '(F must fork $LINE$FORK before the main line trains on)'),
+ ('"$WHOLE_COLLECTS" "$VA_SRC" "$LINE" <<\'PYEOF\'\n', '"$WHOLE_COLLECTS" "$VA_SRC" "$LINE" "$VE_SRC" "$LOOP_PIN" <<\'PYEOF\'\n'),
+ ('va_src, line = Path(sys.argv[8]), sys.argv[9]\nprefixes, loop = tuple(str(r / "loop") + "/" for r in (src, va_src, v_src, k_src)), root / "loop"\n',
+  'va_src, line, ve_src, loop_pin = Path(sys.argv[8]), sys.argv[9], Path(sys.argv[10]), sys.argv[11]   # VFE2: + run_VE, the loop pin\nprefixes, loop = tuple(str(r / "loop") + "/" for r in (src, ve_src, va_src, v_src, k_src)), root / "loop"\n'),
+ ('# VL: CHECK_SOURCE_ONLY on a run VI itself built lean (run_VE / run_VW 0-66)\n',
+  '# CHECK_SOURCE_ONLY on a run built lean (run_VE 0-66 by VI; run_VH 0-78 by VL2)\n'),
+ ('    if gm != {"sha": va_pin, "dirty": False}:\n        bad.append(f"generation {g}\'s {s} ran at {gm}, not arm VA\'s pin {va_pin}")\n',
+  '    want_pin = va_pin if g <= 79 else loop_pin   # VFE2: VL2\'s 80-115 at the loop pin\n    if gm != {"sha": want_pin, "dirty": False}:\n        bad.append(f"generation {g}\'s {s} ran at {gm}, not {want_pin}")\n'),
+ ('want_changes += {"VA": [], "VE": [{"weight_average": {"was": "tail", "now": "ema"}, "weight_average_decay": {"was": 0.99, "now": 0.996}}],\n                 "VW": [{"sample_with_replacement": {"was": False, "now": True}, "window": {"was": None, "now": 4},\n                         "updates": {"was": 0, "now": 329}, "snapshot_updates": {"was": "125", "now": None}}]}[line]\n',
+  'want_changes += [{"weight_average": {"was": "tail", "now": "ema"}, "weight_average_decay": {"was": 0.99, "now": 0.996}}]   # VI\'s VE\nwant_changes += {"VE": [{"resign_threshold": {"was": None, "now": -0.9}}],   # VFE2: VL2\'s one change for the run\n                 "VH": [{"lr": {"was": 0.001, "now": 0.0005}, "reapply_optimizer_hparams": {"was": False, "now": True},\n                         "resign_threshold": {"was": None, "now": -0.9}}]}[line]\n'),
+ ('!= VI\'s for line {line} {want_changes} "\n               "(a later settings change would be carried into VH: refuse, the coordinator decides)")\n',
+  '!= VL2\'s for run_{line} {want_changes} "\n               "(a later settings change would be carried into F: refuse, the coordinator decides)")\n'),
+ ('the copy must end at VA{fork}")\n', 'the copy must end at {line}{fork}")\n'),
+ ('"$TMP/prepared_from_M79.json" "$SRC" "$FORK" "$LINE" "$WHOLE_COLLECTS" <<\'PYEOF\' || die "cannot write prepared_from_M79.json"\n',
+  '"$TMP/prepared_from_M115.json" "$SRC" "$FORK" "$LINE" "$WHOLE_COLLECTS" <<\'PYEOF\' || die "cannot write prepared_from_M115.json"\n'),
+ ('json.dump({"record": "docs/experiments/2026-12-12-rl-scratch-gumbel-larger-net-vl.md", "line": "VH", "main_line": line,\n',
+  'json.dump({"record": "docs/experiments/2026-12-13-rl-scratch-gumbel-vfe2-fast-moves-equal-cost.md", "line": "F", "main_line": line,\n'),
+ ('"arenas": "the VL launcher plays no loop match",\n', '"arenas": "the VFE2 launcher plays no loop match",\n'),
+ ('echo "$(date -Is) run_VH prepared by prepare_run_VL.sh from $SRC: generations 0-$FORK" > "$TMP/timeline.txt"\n',
+  'echo "$(date -Is) run_VFE2 prepared by prepare_run_VFE2.sh from $SRC: generations 0-$FORK" > "$TMP/timeline.txt"\n'),
+ ('(VA{fork}\'s playing weights)', '({line}{fork}\'s playing weights)'),
+]
+for a, b in rep:
+    assert s.count(a) == 1, a[:90]
+    s = s.replace(a, b)
+open(p, "w").write(s)
+print("ok")

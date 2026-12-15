@@ -21,7 +21,7 @@ import os
 import shlex
 import shutil
 import sys
-from dataclasses import asdict, fields
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +56,7 @@ from chess_anti_engine.simple_rl.evaluate import (
     format_table,
     tripwire_table,
     validate_arena_options,
+    validate_tripwires,
 )
 from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
@@ -63,7 +64,7 @@ from chess_anti_engine.simple_rl.learn import (
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
     preflight_train_redo, scheduled_sl_rows, trainer_kwargs,
 )
-from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
+from chess_anti_engine.simple_rl.lineage import LineageCache, later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings, verify_split
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
 from chess_anti_engine.simple_rl.replay import refuse_replay_run_dir
@@ -127,18 +128,21 @@ def random_init_arch(*, model_config: str | None, arch_from: str | None) -> tupl
     --model-config JSON overrides, strictly parsed (an unknown key is refused)."""
     import torch
 
-    from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig
+    from chess_anti_engine.model import ModelConfig, arch_version, checkpoint_arch, model_config_type
     from chess_anti_engine.uci.model_loader import model_config_from_arch
 
     if arch_from:
         base = dict(torch.load(arch_from, map_location="cpu", weights_only=True)["arch"])
+        if "_schema_version" in base:
+            model_config_from_arch(base)  # reject newer schemas before changing the version
     else:
-        base = {"_schema_version": ARCH_SCHEMA_VERSION, **asdict(ModelConfig())}
+        base = checkpoint_arch(ModelConfig())
     overrides = json.loads(Path(model_config).read_text()) if model_config else {}
-    unknown = set(overrides) - {f.name for f in fields(ModelConfig)}
+    config_type = model_config_type({**base, **overrides})
+    unknown = set(overrides) - {f.name for f in fields(config_type)}
     if unknown:
         raise SystemExit(f"--model-config has unknown ModelConfig keys {sorted(unknown)}")
-    arch = {**base, **overrides, "_schema_version": ARCH_SCHEMA_VERSION}
+    arch = {**base, **overrides, "_schema_version": arch_version(config_type)}
     return arch, model_config_from_arch(arch)
 
 
@@ -370,20 +374,24 @@ def collect_redo_command(argv: list[str] | None, g: int, cwd: str | None = None)
     return f"cd {shlex.quote(cwd)} && {command}" if cwd else command
 
 
+def _reference_collect(a: argparse.Namespace, run_dir: Path, g: int, *, check_only: bool) -> dict[str, Any]:
+    return reference_collect(collect_dir=gen_dir(run_dir, g) / "collect", generation=g,
+                             source_run_dir=Path(a.collect_from), actor_checkpoint=playing_model(run_dir, g - 1),
+                             gen0_model=sealed_model(run_dir, 0), train_jsonl=Path(a.openings_dir) / "train.jsonl",
+                             settings=collect_settings(a), check_only=check_only)
+
+
 def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
-    ckpt = playing_model(run_dir, g - 1)
     if a.collect_from:
         try:
-            stats = reference_collect(collect_dir=gen_dir(run_dir, g) / "collect", generation=g,
-                                      source_run_dir=Path(a.collect_from), actor_checkpoint=ckpt,
-                                      gen0_model=sealed_model(run_dir, 0),
-                                      train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a))
-        except ValueError as exc:
+            stats = _reference_collect(a, run_dir, g, check_only=False)
+        except (OSError, ValueError) as exc:
             raise SystemExit(str(exc)) from exc
         print(json.dumps({"stage": "collect", "generation": g, "reference_to": str(Path(a.collect_from).resolve()),
                           **{k: stats.get(k) for k in ("games", "rows", "decisive_rate", "draw_rate")}},
                          default=str), flush=True)
         return
+    ckpt = playing_model(run_dir, g - 1)
     try:
         stats = collect_generation(gen_dir=gen_dir(run_dir, g) / "collect", generation=g, checkpoint=ckpt,
                                    train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a),
@@ -585,7 +593,9 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     """
     # These options are pinned even when the split is not available yet.
     try:
-        validate_arena_options(a.eval_games, tuple(a.arena_arg or ()))
+        validate_arena_options(a.eval_games, tuple(a.arena_arg or ()), sims=a.eval_sims, seed=a.eval_seed,
+                               max_plies=a.eval_max_plies, max_concurrent_games=a.eval_concurrency,
+                               opening_plies=a.eval_opening_plies)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     settings = train_settings(a, run_dir)
@@ -657,8 +667,14 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
                 g for g in gens if not stage_done(gen_dir(run_dir, g) / "collect")]
             try:
                 for g in to_collect:
-                    precheck_source(Path(a.collect_from), g, collect_settings(a))
-            except ValueError as exc:
+                    target = gen_dir(run_dir, g) / "collect"
+                    if (gen_dir(Path(a.collect_from), g) / "collect").resolve() == target.resolve():
+                        raise ValueError("--collect-from: the source is this run")
+                    if a.command == "collect" and a.redo and (stage_done(target) or later_sealed(run_dir, g, "collect")):
+                        _reference_collect(a, run_dir, g, check_only=True)
+                    else:
+                        precheck_source(Path(a.collect_from), g, cs)
+            except (OSError, ValueError) as exc:
                 raise SystemExit(str(exc)) from exc
 
 
@@ -750,12 +766,20 @@ def cmd_run(a: argparse.Namespace) -> int:
     stages = [("collect", do_collect), ("train", do_train)]
     if not a.no_eval:
         stages.append(("eval", do_evaluate))
-    verify_stage(run_dir, 0, "init")
+    # Share the parsed digest map across the sealed prefix. Each lookup
+    # still stats the file, and verify_stage checks every manifest.
+    cache: LineageCache | None = LineageCache(run_dir)
+    verify_stage(run_dir, 0, "init", cache=cache)
     for g in range(1, int(a.generations) + 1):
         for name, fn in stages:
             if stage_done(gen_dir(run_dir, g) / name):
-                verify_stage(run_dir, g, name)  # a sealed stage is reused only if its upstream is unchanged
+                verify_stage(run_dir, g, name, cache=cache)
                 continue
+            if cache is not None:
+                # write_manifest seeds new entries. Never flush a stale
+                # snapshot over them, even if more sealed stages follow.
+                cache.save()
+                cache = None
             blocked = blocking_markers(run_dir, markers)
             if blocked:
                 print(f"stopping before gen {g} {name}: " + "; ".join(blocked), file=sys.stderr)
@@ -766,6 +790,9 @@ def cmd_run(a: argparse.Namespace) -> int:
         # metrics precisely because this invocation needs to finish that stage.
         if g < a.generations and stage_done(gen_dir(run_dir, g + 1) / "train"):
             continue
+        if cache is not None:
+            cache.save()
+            cache = None
         code = tripwire_exit(a, run_dir, g)
         if code:
             return code
@@ -1515,7 +1542,10 @@ def cmd_replay(a: argparse.Namespace) -> int:
         raise RuntimeError("replay: the sealed init's arch is not the --model-config parsed for the plan")
     flags["model_config"]["realised"] = init["config"]["arch"]  # read back from the sealed init
     for k, (store, record) in enumerate(zip(stores, records, strict=True), start=1):
-        rp.write_replay_reference(run_dir=run_dir, index=k, store=store, record=record)
+        try:
+            rp.write_replay_reference(run_dir=run_dir, index=k, store=store, record=record)
+        except (rp.ReplayRefused, OSError) as exc:
+            raise SystemExit(f"replay: {exc}") from exc
     for p in plan:
         realised = planned_phase_updates(run_dir, p["window"], settings)
         if realised != p["updates"]:
@@ -1664,6 +1694,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_union(a)
     if a.command == "replay":
         return cmd_replay(a)
+    if a.command in ("run", "evaluate") and a.tripwire:
+        try:
+            validate_tripwires(thresholds(a))
+        except ValueError as exc:
+            print(f"tripwire: {exc}", file=sys.stderr)
+            return 2
     if a.command == "run":
         return cmd_run(a)
     return cmd_stage(a)

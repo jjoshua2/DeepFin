@@ -1,0 +1,12 @@
+run_VLR.sh               cmd exits [8 8 0], gate ok     -> rc 0, retries 2 (want 0 2) PASS
+run_VLR.sh               cmd exits [8 8 8 8 8 8 8 8 8 8 ...], gate ok     -> rc 8, retries 20 (want 8 20) PASS
+run_VLR.sh               cmd exits [1], gate ok     -> rc 1, retries 0 (want 1 0) PASS
+run_VLR.sh               cmd exits [0], gate ok     -> rc 0, retries 0 (want 0 0) PASS
+run_VLR.sh               cmd exits [8 0], gate refuse -> rc 8, retries 1 (want 8 1) PASS
+run_VLR.sh               cmd exits [8 9], gate ok     -> rc 9, retries 1 (want 9 1) PASS
+launch_scratch_VLR.sh    cmd exits [8 8 0], gate ok     -> rc 0, retries 2 (want 0 2) PASS
+launch_scratch_VLR.sh    cmd exits [8 8 8 8 8 8 8 8 8 8 ...], gate ok     -> rc 8, retries 20 (want 8 20) PASS
+launch_scratch_VLR.sh    cmd exits [1], gate ok     -> rc 1, retries 0 (want 1 0) PASS
+launch_scratch_VLR.sh    cmd exits [0], gate ok     -> rc 0, retries 0 (want 0 0) PASS
+launch_scratch_VLR.sh    cmd exits [8 0], gate refuse -> rc 8, retries 1 (want 8 1) PASS
+launch_scratch_VLR.sh    cmd exits [8 9], gate ok     -> rc 9, retries 1 (want 9 1) PASS

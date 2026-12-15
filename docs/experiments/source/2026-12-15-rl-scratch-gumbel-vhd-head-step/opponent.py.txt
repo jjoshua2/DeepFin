@@ -1,0 +1,56 @@
+"""Neutral process name. Write a deterministic cell for a synthetic opposing engine."""
+import json
+import os
+import sys
+from collections import Counter
+from pathlib import Path
+
+b=Path(os.environ["PANEL_BANK"]).resolve()
+assert (b/".scratch-only").is_file() and not b.is_relative_to(Path.home()/"chess-artifacts")
+sys.path.insert(0,str(b))
+import va_vhd_rule as r
+a=sys.argv[1:]
+def get(k):
+    assert a.count("--"+k)==1
+    return a[a.index("--"+k)+1]
+d=Path(get("out-dir"))
+assert d.parent==b/r.OUT/"cells" and d.name==get("label")
+with (b/"opponent.jsonl").open("a") as f: print(json.dumps(a),file=f)
+our=Path(get("checkpoint"))
+assert our.is_relative_to(b) and r.sha_file(our)==get("checkpoint-sha256")
+rung=get("opponent-name").removeprefix("SF_")
+lo,n,sims,nodes,seed=map(lambda k:int(get(k)),("pair-offset","pairs","sims","lc0-nodes","seed"))
+ops=[a[i+1].split("=",1) for i,val in enumerate(a) if val=="--engine-option"]
+book=[json.loads(x) for x in Path(get("openings")).read_text().splitlines()[lo:lo+n]]
+spec=get("gumbel")
+search=json.loads((b/r.REF).read_text().splitlines()[0])["search_candidate"]
+search["source"]=search["source"].split("CLI(")[0]+"CLI("+spec+")"
+for field in spec.split(","):
+    key, value=field.split("=")
+    search["gumbel"][key]=type(search["gumbel"][key])(value)
+st=dict(label=d.name,draw_rule=get("draw-rule"),git_head=r.LADDER_PIN,max_plies=int(get("max-plies")),
+    ours=dict(sha256=get("checkpoint-sha256"),sims=sims,temperature=.1,gumbel_add_noise=False,syzygy=get("syzygy"),
+        search=search,gumbel_spec=spec,device=get("device"),seed=seed,
+        rng=f"default_rng([{seed}, {lo}])",eval_max_batch=int(get("eval-max-batch")),cuda_graphs=True,tb_max_pieces=6),
+    lc0=dict(name=get("opponent-name"),go=f"go nodes {nodes}",options=ops,options_source="--engine-option",
+        binary_sha256=r.SF_SHA,id=["id name Stockfish dev-20260420-ed651aab"],tb_lines=["Found 1 tablebase"],
+        procs=int(get("lc0-procs")),per_move="ucinewgame + position fen <root> moves <...>"),
+    openings=dict(sha256=get("openings-sha256"),pair_offset=lo,pairs=n,ids=[x["id"] for x in book]))
+(d/f"settings_{d.name}.json").write_text(json.dumps(st))
+# Four tested rungs at 256, two at 100. T ahead by 10 percentage points on deciding cells.
+step=r.LADDER.index(rung)-r.LADDER.index("e2500")
+pct=({0:56,1:47}.get(step,40) if sims==100 else 68-5*step) if lo>=1800 else (56 if r.FORK in our.parts else 46)
+scores=[]
+with (d/f"games_{d.name}.jsonl").open("x") as f:
+    for i,op in enumerate(book):
+        root,moves=op["line"].split("|")
+        for h in [0,1]:
+            sc=int(i<pct)
+            scores.append(sc)
+            row=dict(label=d.name,pair_id=lo+i,half=h,opening_id=op["id"],we_are_white=h==0,opening_root_fen=root.strip(),
+                     opening_uci=moves.split(),result="1-0" if sc!=h else "0-1",plies=2,moves=["a","b"],our_score=sc,
+                     sims=sims,lc0_nodes=nodes,draw_rule="threefold",lc0_reported_nodes=[nodes],termination="rules")
+            print(json.dumps(row),file=f)
+summary=dict(label=d.name,finished=2*n,games=2*n,unresolved_max_plies=0,W=sum(scores),D=0,L=2*n-sum(scores),
+             score=sum(scores)/(2*n),terminations={"rules":2*n},pair_offset=lo,pairs=n,checkpoint_sha256=get("checkpoint-sha256"))
+(d/f"summary_{d.name}.json").write_text(json.dumps(summary))

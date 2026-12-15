@@ -1,0 +1,207 @@
+"""Probe-only banks for the VFE2 mutation check, made from the finished dry banks by hard-link copies (a file that is
+changed is unlinked and rewritten; nothing in the source banks changes). Usage: probe_banks.py SCRATCH
+  edits       happy_ve with ONE validity clause broken per generation (M124-141, F125-130): `valid M 151` / `valid F 142`
+              print which clause failed where
+  pilot_tie   happy_ve with its 100-sim pilot games rewritten: means 0.600 at e1900 and 0.400 at e2050 (an exact tie);
+              rungs.json re-sealed by the registered rule
+  mid1 / tie0 / mdone_f15 / fdone   happy_ve cut back to schedule states (M 116-120 + F 116-119; nothing; M done + F
+              116-130; M done + F 116-142 without k.json)
+  k_overrun   happy_ve with two more F generations (fake launcher) past its sealed K
+  start_changed   happy_ve with start.json's M115 seal altered
+  stopped_with_k  happy_ve with F142's resign record showing every played-out game wrong (F's pooled stop fires) while
+              k.json stays sealed: a state the driver never reaches (F's stop closes F before K), probing the rule's own
+              guard
+  sf_both     happy_ve with the Stockfish-opponent key sf_opponent_one_in set to 4 in BOTH VE115's and VE116's collect
+              settings (they agree, so only the cross-check's every-new-key-at-its-value clause sees it)
+  vl2_va      VL2's ve115 outcome bank with run_VL2next/start.json naming VA as VL2's main line
+Usage: probe_banks.py SCRATCH [NAME ...]  (no NAME: all)"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+S = Path(sys.argv[1])
+D = S / "dry"
+P = D / "probe"
+
+
+def clone(name: str) -> Path:
+    dst = P / name
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cp", "-al", str(D / "happy_ve"), str(dst)], check=True)
+    return dst
+
+
+def rewrite(p: Path, fn) -> None:
+    txt = p.read_text()
+    new = fn(txt)
+    os.unlink(p)
+    p.write_text(new)
+
+
+def jedit(p: Path, fn) -> None:
+    def f(t: str) -> str:
+        d = json.loads(t)
+        fn(d)
+        return json.dumps(d, indent=1)
+    rewrite(p, f)
+
+
+def gen(b: Path, run: str, g: int) -> Path:
+    return b / run / "loop" / f"gen_{g:04d}"
+
+
+def edits() -> None:
+    b = clone("edits")
+    M, F = "run_VE", "run_VFE2"
+    def tm(g, fn, run=M):
+        jedit(gen(b, run, g) / "train" / "manifest.json", fn)
+    def cm(g, fn, run=M):
+        jedit(gen(b, run, g) / "collect" / "manifest.json", fn)
+    def st(g, fn, run=M):
+        jedit(gen(b, run, g) / "collect" / "stats.json", fn)
+    tm(124, lambda d: d["summary"]["value_head_lr"].update(realised_step_ratio=0.3))
+    tm(125, lambda d: d["summary"].update(realised_w_wdl=1.0))
+    tm(126, lambda d: d["summary"]["weight_average"].update(sha256="0" * 64))
+    st(127, lambda d: d.update(rows_by_search_budget={"100": d["rows"] - 10, "16": 10}))
+    tm(128, lambda d: d["summary"].update(sampling="with_replacement"))
+    tm(129, lambda d: d["config"]["settings"].update(weight_average_decay=0.99))
+    st(130, lambda d: d["resign"].update(games=3000))
+
+    def flip_one(t: str) -> str:   # one resigned game scored a win for the side that triggered
+        out, done = [], False
+        for ln in t.splitlines():
+            x = json.loads(ln)
+            if not done and x.get("resolution") == "resign":
+                x["result"] = {"0-1": "1-0", "1-0": "0-1"}[x["result"]]
+                done = True
+            out.append(json.dumps(x))
+        return "\n".join(out) + "\n"
+    rewrite(gen(b, M, 131) / "collect" / "games.jsonl", flip_one)
+
+    def unresign(t: str) -> tuple[str, int]:
+        out, n = [], 0
+        for ln in t.splitlines():
+            x = json.loads(ln)
+            if x.get("resolution") == "resign" and n < 2000:
+                x["resolution"] = "adjudicated"
+                n += 1
+            out.append(json.dumps(x))
+        return "\n".join(out) + "\n", n
+    p = gen(b, M, 132) / "collect" / "games.jsonl"
+    txt, n = unresign(p.read_text())
+    os.unlink(p)
+    p.write_text(txt)
+    st(132, lambda d: d["resign"].update(resigned=d["resign"]["resigned"] - n))
+
+    def unplay(t: str) -> tuple[str, int]:
+        out, n = [], 0
+        for ln in t.splitlines():
+            x = json.loads(ln)
+            if (x.get("resign") or {}).get("played_out") and n < 200:
+                x["resign"]["played_out"] = False
+                n += 1
+            out.append(json.dumps(x))
+        return "\n".join(out) + "\n", n
+    p = gen(b, M, 133) / "collect" / "games.jsonl"
+    txt, n = unplay(p.read_text())
+    os.unlink(p)
+    p.write_text(txt)
+    st(133, lambda d: d["resign"].update(played_out=d["resign"]["played_out"] - n))
+    tm(134, lambda d: d["summary"]["value_head_lr"].update(applied=False))
+    tm(135, lambda d: d["config"]["settings"].update(snapshot_updates=[]))
+    tm(136, lambda d: d["summary"].update(drawn_rows=d["summary"]["window_rows"] - 1))
+    tm(137, lambda d: d["summary"]["weight_average"].update(mode="tail"))
+    tm(138, lambda d: d["inputs"]["weight_average_carried"].update(sha256="0" * 64))
+    cm(139, lambda d: d["config"]["dataclasses"]["search"].update(simulations=50))
+    tm(140, lambda d: d.update(git={"sha": "5bc99931fbc702118717370b4ff37294cd7db05e", "dirty": False}))
+    tm(141, lambda d: d["summary"].update(start_step=10))
+    st(125, lambda d: d.update(mean_plies_after_book=d["mean_plies_after_book"] * 0.85), run=F)   # share 0.146 > 0.135
+    cm(126, lambda d: d["config"]["settings"].update(games=3840), run=F)
+    st(127, lambda d: d["resign"].update(games=3840), run=F)
+    cm(128, lambda d: d["config"]["dataclasses"]["search"].update(playout_cap_fraction=0.25), run=F)
+    cm(129, lambda d: d["config"]["settings"].update(full_prob=0.25), run=F)
+    st(130, lambda d: d.update(mean_plies_after_book=d["mean_plies_after_book"] * 1.15), run=F)   # share 0.108 < 0.110
+    tm(131, lambda d: d["summary"].update(realised_lr_param_groups=[0.0005, 0.0005]), run=F)
+
+
+def pilot_tie() -> None:
+    b = clone("pilot_tie")
+    os.unlink(b / "run_VFE2next" / "rungs.json")
+    for c in (b / "run_VFE2next" / "cells").iterdir():
+        if not c.name.startswith("pilot_") or "_s100_" not in c.name:
+            continue
+        target = {"e1900": 0.6, "e2050": 0.4}.get(c.name.split("_")[1])
+        if target is None:
+            continue
+        p = next(c.glob("games_*.jsonl"))
+        rows = [json.loads(x) for x in p.read_text().splitlines() if x]
+        k = round(target * len(rows))
+        for i, r in enumerate(rows):
+            r["our_score"] = 1.0 if i < k else 0.0
+        os.unlink(p)
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    # seal rungs.json now with the registered rule (so every later rung-select probe on this bank is read-only)
+    r = subprocess.run([sys.executable, "-I", str(b / "va_vfe2_rule.py"), "rung-select", str(b / "run_VFE2next"), str(b)],
+                       capture_output=True, text=True, cwd="/tmp")
+    print("pilot_tie:", r.stdout.strip(), r.stderr.strip()[-200:])
+
+
+def cut(name: str, m_keep: int, f_keep: int, drop_k: bool) -> None:
+    b = clone(name)
+    for run, keep in (("run_VE", m_keep), ("run_VFE2", f_keep)):
+        for d in (b / run / "loop").glob("gen_*"):
+            if int(d.name[4:]) > keep:
+                shutil.rmtree(d)
+    for f in (["k.json"] if drop_k else []) + ["rungs.json", "rule.json"]:
+        p = b / "run_VFE2next" / f
+        if p.exists():
+            os.unlink(p)
+
+
+def k_overrun() -> None:
+    b = clone("k_overrun")
+    env = {**os.environ, "XF_BANK": str(b), "XF_TPL": str(S / "templates"), "ARM": "F", "MAX_GEN": "144"}
+    subprocess.run([str(S / "stubtools" / "fake_launcher.sh"), "loop"], env=env, check=True, stdout=subprocess.DEVNULL)
+
+
+def start_changed() -> None:
+    b = clone("start_changed")
+    jedit(b / "run_VFE2next" / "start.json", lambda d: d.update(M115_model_avg_sha256="0" * 64))
+
+
+def stopped_with_k() -> None:
+    b = clone("stopped_with_k")
+    st = gen(b, "run_VFE2", 142) / "collect" / "stats.json"
+    jedit(st, lambda d: d["resign"].update(played_out_wrong=d["resign"]["played_out"]))
+
+
+def sf_both() -> None:
+    b = clone("sf_both")
+    for g in (115, 116):
+        jedit(gen(b, "run_VE", g) / "collect" / "manifest.json", lambda d: d["config"]["settings"].update(sf_opponent_one_in=4))
+
+
+def vl2_va() -> None:
+    dst = P / "vl2_va"
+    if dst.exists():
+        shutil.rmtree(dst)
+    subprocess.run(["cp", "-al", str(S / "vl2out" / "ve115"), str(dst)], check=True)
+    jedit(dst / "run_VL2next" / "start.json", lambda d: d.update(M="VA"))
+
+
+ALL = {"edits": edits, "pilot_tie": pilot_tie, "mid1": lambda: cut("mid1", 120, 119, True),
+       "tie0": lambda: cut("tie0", 115, 115, True), "mdone_f15": lambda: cut("mdone_f15", 151, 130, True),
+       "fdone": lambda: cut("fdone", 151, 142, True), "k_overrun": k_overrun, "start_changed": start_changed,
+       "stopped_with_k": stopped_with_k, "sf_both": sf_both, "vl2_va": vl2_va}
+
+if __name__ == "__main__":
+    for name in sys.argv[2:] or list(ALL):
+        ALL[name]()
+    print("probe banks:", sorted(x.name for x in P.iterdir()))

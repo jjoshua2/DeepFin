@@ -1,0 +1,12 @@
+#!/bin/bash
+# The VFE2 outcome banks for VGR's dry runs: VFE2's OWN registered driver / rule / launcher (byte-identical to the
+# installed bank files) with VFE2's stub tools on VL2's outcome banks (made by VL2's own driver).
+S=$(dirname "$(readlink -f "$0")")
+T=$S/stubtools/dry.sh
+$T out_ve151 ve115; echo "out_ve151 rc=$?"
+$T out_vh151 vh115 XF_ELO='{"M@100": 176, "F@100": 166, "M@256": 318, "F@256": 308}'; echo "out_vh151 rc=$?"
+$T out_f_ve ve115 XF_ELO='{"M@100": 146, "F@100": 176, "M@256": 288, "F@256": 318}'; echo "out_f_ve rc=$?"
+$T out_f_vh vh115 XF_ELO='{"M@100": 176, "F@100": 206, "M@256": 318, "F@256": 348}'; echo "out_f_vh rc=$?"
+for n in out_ve151 out_vh151 out_f_ve out_f_vh; do
+  <CPU_PY> -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[2], "M", d["M"], "| K", d["K_F"], "| F", d["arms"]["F"]["word"], "| main", d["main_line"]["word"], "| next", d["main_line_next"])' $S/dry/$n/run_VFE2next/rule.json $n
+done

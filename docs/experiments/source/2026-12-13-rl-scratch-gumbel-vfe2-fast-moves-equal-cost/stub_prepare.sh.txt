@@ -1,0 +1,15 @@
+#!/bin/bash
+# stub prepare (driver dry runs): run_VFE2 = hard links of the main line's generations 112-115 + run_config +
+# prepared_from_M115.json (the real prepare_run_VFE2.sh is dry-run separately on synthetic 0-115 trees: prepare_dry.sh)
+set -eu
+B=$XF_BANK; D=$B/run_VFE2
+M=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["M"])' "$B/run_VFE2next/start.json")
+[ -e "$D" ] && { echo "exists"; exit 1; }
+[ -e "$D.partial" ] && { echo "partial exists"; exit 1; }
+mkdir -p "$D.partial/loop"
+[ -n "${XF_PREPARE_FAIL:-}" ] && { echo "stub prepare: REFUSED (fault); $D.partial left for inspection"; exit 1; }
+cp -al "$B"/run_$M/loop/gen_011[2-5] "$D.partial/loop/"
+cp "$B/run_$M/loop/run_config.json" "$D.partial/loop/"
+echo '{"line": "F", "main_line": "'"$M"'", "stub": true}' > "$D.partial/prepared_from_M115.json"
+echo "$(date -Is) stub prepared" > "$D.partial/timeline.txt"
+mv -T "$D.partial" "$D"

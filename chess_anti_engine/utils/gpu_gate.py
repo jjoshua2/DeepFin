@@ -272,14 +272,57 @@ def argv_entry_point(argv: Sequence[str]) -> str | None:
     return None
 
 
-def _is_zombie(pdir: Path) -> bool:
-    """A zombie has released every fd (and its /proc fd dir reads EACCES), so it cannot hold the GPU."""
+_DEAD_STATES = frozenset({"Z", "X", "x"})  # zombie / dead: every fd has been released
+# An exiting task drops its mm before it closes its fds and becomes a zombie; from that moment its cmdline
+# reads empty and /proc/<pid>/fd is root-owned (EACCES for its own user). Poll this long for it to finish.
+_EXIT_POLLS = 5
+_EXIT_POLL_S = 0.02
+
+
+def _proc_state(pdir: Path) -> str | None:
+    """The one-letter scheduler state, or None if unreadable. In /proc/<pid>/stat it is the first field after
+    the LAST ')' (comm may contain spaces and parentheses); /proc/<pid>/status `State:` is the fallback."""
+    try:
+        _, sep, tail = (pdir / "stat").read_text().rpartition(")")
+        fields = tail.split()
+        if sep and fields:
+            return fields[0]
+    except OSError:
+        pass
     try:
         for line in (pdir / "status").read_text().splitlines():
             if line.startswith("State:"):
-                return line.split()[1] == "Z"
+                return line.split()[1]
     except (OSError, IndexError):
+        return None
+    return None
+
+
+def _is_zombie(pdir: Path) -> bool:
+    """A zombie/dead process has released every fd (and its /proc fd dir reads EACCES), so it cannot hold the GPU.
+
+    The leader's state alone is not enough: a thread-group leader that exited via pthread_exit / SYS_exit shows Z
+    (empty cmdline, EACCES fd dir) while its other threads still hold the fd table. Dead only if EVERY task under
+    /proc/<pid>/task is dead; an unreadable task dir fails closed."""
+    if _proc_state(pdir) not in _DEAD_STATES:
         return False
+    try:
+        tasks = list((pdir / "task").iterdir())
+    except FileNotFoundError:
+        return True  # reaped since the state read
+    except OSError:
+        return False  # fail closed
+    return all(_proc_state(t) in _DEAD_STATES for t in tasks)
+
+
+def _exited_holding_nothing(pdir: Path, sleep: Callable[[float], None]) -> bool:
+    """After EACCES on a pid's fds: True only if the pid is (or within ~0.1 s becomes) a zombie/dead task, or
+    vanished. A live process whose fds are unreadable (non-dumpable, another user) stays False: fail closed."""
+    for i in range(_EXIT_POLLS):
+        if not pdir.exists() or _is_zombie(pdir):
+            return True
+        if i + 1 < _EXIT_POLLS:
+            sleep(_EXIT_POLL_S)
     return False
 
 
@@ -395,9 +438,12 @@ def probe_processes(seams: Seams, self_pid: int, uid: int) -> tuple[str | None, 
         fd_dir = pdir / "fd"
         try:
             fds = sorted(fd_dir.iterdir())
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             continue  # exited mid-scan
         except OSError as exc:
+            if isinstance(exc, PermissionError) and _exited_holding_nothing(pdir, seams.sleep):
+                notes.append(f"pid {p} ({shown[:120]}) exited during the scan (zombie/dead); it holds no fds")
+                continue
             if exe in FD_UNREADABLE_ALLOW:
                 notes.append(f"pid {p} ({exe}) is allowlisted; its fds were not read")
                 continue
@@ -406,9 +452,12 @@ def probe_processes(seams: Seams, self_pid: int, uid: int) -> tuple[str | None, 
         for fd in fds:
             try:
                 st = seams.fd_stat(fd)
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 continue  # fd closed mid-scan
             except OSError as exc:
+                if isinstance(exc, PermissionError) and _exited_holding_nothing(pdir, seams.sleep):
+                    notes.append(f"pid {p} ({shown[:120]}) exited during the scan (zombie/dead); it holds no fds")
+                    break
                 if exe in FD_UNREADABLE_ALLOW:
                     notes.append(f"pid {p} ({exe}) is allowlisted; its fds were not read")
                     break

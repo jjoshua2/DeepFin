@@ -1,0 +1,22 @@
+{
+ "adapted": {
+  "elapsed_seconds": 540.3123502850067,
+  "output_bytes": 599243248,
+  "peak_rss_bytes": 1517363200
+ },
+ "before_seal": {
+  "elapsed_seconds": 2390.6133109349757,
+  "output_bytes": 1484944967,
+  "peak_rss_bytes": 1517363200
+ },
+ "evaluated": {
+  "elapsed_seconds": 2358.9381531630643,
+  "output_bytes": 1484928438,
+  "peak_rss_bytes": 1517363200
+ },
+ "prepared": {
+  "elapsed_seconds": 95.40978198405355,
+  "output_bytes": 399473366,
+  "peak_rss_bytes": 996749312
+ }
+}

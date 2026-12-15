@@ -1,0 +1,4 @@
+== resume at an early-pool cell (e2050_Q197_s100_c10: first run exits 12, rerun exits 0)
+resume_early                   want 12  got 12  PASS | LR: INVALID cell e2050_Q197_s100_c10: INVALID: ours.sha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != 6e76ad6fd7fe87e330874a4bcfc3b1c2fb9d294c48ae57792fe3d9c2a0fdc036;
+resume_early                   want 0   got 0   PASS | LR: finished: VLR rule (mechanical): H NOT RESOLVED; Q NOT RESOLVED; main line CONTINUED IMPROVEMENT; step vs slope: H NOT SEPARATED; Q NOT SEPARATED; next main-line net VH223
+   resume_early: cells started in the first run 115, in both runs 126; start VH187 s256x8 N 36 | rungs {'100': 'e2050', '256': 'e2500'} | H NOT RESOLVED / NOT SEPARATED | Q NOT RESOLVED / NOT SEPARATED | main CONTINUED IMPROVEMENT | next VH223

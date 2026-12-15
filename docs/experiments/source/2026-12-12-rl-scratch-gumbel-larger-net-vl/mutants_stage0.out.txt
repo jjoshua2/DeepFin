@@ -1,0 +1,11 @@
+142 probes; original exit codes: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 0 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 13 13 0 13 0 0 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 13 13 13 12 0 13 13
+CAUGHT   s384x10 collect rate = s256x8's (rho ignored)  (first differing probe: bench-seal run_VLnext mem_high)
+CAUGHT   s384x10 train rate = s256x8's  (first differing probe: bench-seal run_VLnext mem_high)
+CAUGHT   fixed part = #1919's whole c0 (train counted twice)  (first differing probe: k-check run_VLnext happy_va)
+CAUGHT   control rate floor 32k -> 36k  (first differing probe: bench-seal run_VLnext mem_high)
+CAUGHT   control rate above 40k fatal again (not report-only)  (first differing probe: bench-seal run_VLnext rate_high)
+CAUGHT   control rate above 40k not reported  (first differing probe: bench-seal run_VLnext rate_high)
+CAUGHT   memory ceiling 30,500 -> 32,000 MiB  (first differing probe: bench-seal run_VLnext mem_high)
+CAUGHT   minor 1: stage 0's replay settings not checked  (first differing probe: bench-seal run_VLnext bench_settings)
+CAUGHT   minor 1: stage 0's settings checks read VL's architecture for M_train  (first differing probe: bench-seal run_VLnext mem_high)
+9 / 9 mutants caught (MUTANTS_ONLY='rate =|control rate|memory ceiling|minor 1|fixed part', of 85)

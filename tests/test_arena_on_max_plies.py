@@ -92,6 +92,30 @@ def _play(rolling: bool, on_max_plies: str, games: list[dict[str, Any]],
 
 
 @pytest.mark.usefixtures("never_resolved")
+def test_rolling_backfill_adjudicates_openings_before_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The first pair mates on ply four while the second keeps playing. The
+    # replacements are already decided, first by Syzygy, then by chess rules.
+    won = chess.Board("7k/8/8/8/8/8/8/KQ6 w - - 0 1")
+    drawn = chess.Board("7k/8/8/8/8/8/8/K7 w - - 0 1")
+
+    def probe(board: chess.Board, *_a: Any, **_kw: Any) -> str | None:
+        return "1-0" if board.fen() == won.fen() else None
+
+    monkeypatch.setattr(tb_mod, "rule50_match_result", probe)
+    games: list[dict[str, Any]] = []
+    scores = _play(True, "draw", games, [], openings=[chess.Board(), chess.Board(_FEN), won, drawn, chess.Board()])
+    assert scores == [1.0] * 5
+    assert len(games) == 10
+    for pair, (plies, result, reason) in enumerate([
+        (4, "0-1", "rules"), (_CAP, "1/2-1/2", "max_plies"),
+        (0, "1-0", "syzygy"), (0, "1/2-1/2", "rules"), (4, "0-1", "rules"),
+    ]):
+        rows = [g for g in games if g["pair_id"] == pair]
+        assert sorted(g["half"] for g in rows) == [0, 1]
+        assert {(g["plies"], g["result"], g["termination"]) for g in rows} == {(plies, result, reason)}
+
+
+@pytest.mark.usefixtures("never_resolved")
 @pytest.mark.parametrize("rolling", [True, False])
 def test_abort_banks_the_unresolved_game_before_raising(rolling: bool) -> None:
     games: list[dict[str, Any]] = []
@@ -144,9 +168,10 @@ def strict_tb_stubbed(monkeypatch: pytest.MonkeyPatch, never_resolved: None) -> 
     monkeypatch.setattr(tb_mod, "SyzygyProbe", lambda *_a, **_k: _FakeProbe())
 
 
-def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True, **extra: Any) -> dict:
+def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True,
+         opening: str = _FEN, **extra: Any) -> dict:
     fen = tmp_path / "openings.fen"
-    fen.write_text(_FEN + "\n")
+    fen.write_text(opening + "\n")
     side = arena.resolve_search_shape("training")
     return arena.run_arena(
         candidate=str(_save(tmp_path / "a.pt", 0)), reference=str(_save(tmp_path / "b.pt", 1)),
@@ -177,6 +202,23 @@ def test_the_strict_search_probe_is_built_with_the_arenas_draw_rule(
     rec = _run(tmp_path, f"probe_{rule}", "draw", draw_rule=rule)
     assert rec["draw_rule"] == rule
     assert [(kw["rule50_aware"], kw["draw_rule"]) for kw in seen] == [(True, rule)]
+
+
+@pytest.mark.usefixtures("strict_tb_stubbed")
+@pytest.mark.parametrize("rolling", [True, False])
+def test_only_affected_schedules_change_resume_fingerprint(tmp_path: Path, rolling: bool) -> None:
+    for name, opening, syzygy, affected in [
+        ("ordinary", _FEN, True, False),
+        ("plain", "7k/8/8/8/8/8/8/KQ6 w - - 0 1", False, False),
+        ("eligible", "7k/8/8/8/8/8/8/KQ6 w - - 0 1", True, True),
+    ]:
+        folder = tmp_path / name
+        folder.mkdir()
+        _run(folder, name, "draw" if syzygy else "abort", syzygy=syzygy, opening=opening, rolling=rolling)
+        header = read_game_log(folder / f"{name}.games.jsonl").header
+        settings = dict(header["settings"])
+        assert settings.pop("adjudicate_before_first_move", False) is affected
+        assert (arena.settings_fingerprint(settings) != header["fingerprint"]) is affected
 
 
 @pytest.mark.usefixtures("strict_tb_stubbed")

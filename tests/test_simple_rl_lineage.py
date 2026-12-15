@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -24,6 +25,66 @@ def _seal(run_dir: Path, g: int, stage: str, inputs: dict[str, Path] | None = No
     refs = {k: {"path": str(p), "sha256": sha256_tree(p)} for k, p in (inputs or {}).items()}
     (d / MANIFEST).write_text(json.dumps({"stage": stage, "inputs": refs, "outputs": {}}))
     return d
+
+
+def test_resume_reads_one_cache_for_all_sealed_stages(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import simple_rl_loop as loop
+
+    run = tmp_path / "run"
+    src = _seal(run, 0, "init") / "payload.bin"
+    for g in range(1, 7):
+        for stage in ("collect", "train"):
+            src = _seal(run, g, stage, {"upstream": src}) / "payload.bin"
+    cache_path = run / lineage.SHA_CACHE
+    cache_path.write_text("{}")
+    real = Path.read_text
+    reads: list[Path] = []
+
+    def track(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == cache_path:
+            reads.append(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", track)
+    monkeypatch.setattr(loop, "tripwire_exit", lambda *_args: 0)
+    args = ["run", "--run-dir", str(run), "--openings-dir", str(tmp_path), "--generations", "6", "--no-eval"]
+    assert loop.main(args) == 0
+    assert reads == [cache_path]
+    assert len(json.loads(real(cache_path))) == 12
+    # A changed intermediate input must still fail before the tail.
+    (run / "gen_0003" / "train" / "payload.bin").write_bytes(b"changed")
+    with pytest.raises(SystemExit, match="gen 4 collect: sealed inputs"):
+        loop.main(args)
+
+
+def test_resume_flushes_before_the_first_new_stage_and_preserves_its_cache_entries(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import simple_rl_loop as loop
+
+    run = tmp_path / "run"
+    init = _seal(run, 0, "init") / "payload.bin"
+    _seal(run, 1, "collect", {"upstream": init})
+    cache_path = run / lineage.SHA_CACHE
+    stage = run / "gen_0001" / "train"
+    model = stage / "model.pt"
+
+    def train(_args: object, root: Path, g: int) -> None:
+        assert root == run
+        assert g == 1
+        assert str(init.resolve()) in json.loads(cache_path.read_text())
+        stage.mkdir()
+        model.write_bytes(b"new model")
+        write_manifest(stage, stage="train", config={}, inputs={},
+                       outputs={"model": input_ref(model)}, counts={}, seeds={})
+
+    monkeypatch.setattr(loop, "do_train", train)
+    monkeypatch.setattr(loop, "tripwire_exit", lambda *_args: 0)
+    assert loop.main(["run", "--run-dir", str(run), "--openings-dir", str(tmp_path),
+                      "--generations", "1", "--no-eval"]) == 0
+    data = json.loads(cache_path.read_text())
+    assert data[str(model.resolve())]["sha256"] == sha256_tree(model)
+    assert data[str(init.resolve())]["sha256"] == sha256_tree(init)
 
 
 def test_two_redos_in_the_same_utc_second_get_distinct_superseded_dirs(
@@ -49,7 +110,7 @@ def test_sha_cache_rehashes_a_file_rewritten_in_place_with_the_same_size(tmp_pat
     run.mkdir()
     f = run / "model.pt"
     f.write_bytes(b"aaaa")
-    cache = lineage._ShaCache(run)
+    cache = lineage.LineageCache(run)
     first = cache.sha(f)
     ino = f.stat().st_ino
     with f.open("r+b") as fh:  # same inode, same size, new bytes
@@ -114,7 +175,7 @@ def test_manifest_write_seeds_the_sha_cache_and_a_later_change_is_rehashed(tmp_p
 
     lineage.sha256_tree = counting  # type: ignore[assignment]
     try:
-        warm = lineage._ShaCache(run)
+        warm = lineage.LineageCache(run)
         assert warm.sha(model) == cache[key]["sha256"]
         assert calls == []  # served from the seeded entry: no re-read
         model.write_bytes(b"weights-v2!")  # size and mtime move

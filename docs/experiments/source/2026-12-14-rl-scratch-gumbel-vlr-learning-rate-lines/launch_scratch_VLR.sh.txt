@@ -1,0 +1,165 @@
+#!/bin/bash
+# Record 2026-12-14-rl-scratch-gumbel-vlr-learning-rate-lines (docs/experiments/ on main): the GPU launcher of run "VLR".
+# run_VLR.sh calls it for every training phase; it never plays a match. launch_scratch_VGR.sh's loop stage, unchanged
+# except where marked VLR (its bench and play stages are dropped):
+#   loop   ARM=M|H|Q MAX_GEN=<g>   one loop generation of a line at the LOOP PIN (4acb64300):
+#            M   the main line from the start net VGR's sealed decision names (run_VLRnext/start.json: line VH in run_VH,
+#                or G in run_VGR; base generation B; N generations), generations B+1..B+N: exactly the flags
+#                launch_scratch_VGR.sh gave that line (VH: VI's VE recipe + resign + --lr 5e-4 --reapply-optimizer-hparams;
+#                G: the same plus the pinned hand-off --init-checkpoint run_VGR/grown/model.pt --init-optimizer-state
+#                checkpoint --warmup-steps 0); never a config change
+#            H   run_VLRH (prepare_run_VLR.sh H: a lean copy of M's run at B), generations B+1..B+N: M's flags with ONE
+#                change, --lr 1e-3; ALLOW_CHANGE only at its first launch (M's count -> allowed once; one more -> never again)
+#            Q   run_VLRQ, likewise with --lr 2.5e-4
+#          The restored NAdamW state (moments, step, scheduler) is B's; --reapply-optimizer-hparams (already in M's flags)
+#          rescales its learning rate to the new value at H's / Q's first generation.
+# The loop strings are launch_scratch_VGR.sh's (sha256 4cb321b1...); the GPU gate, retry8, pincheck, lockrun and jget are
+# byte-identical to it (the PIN's memory_ceiling, utilisation < 10 %, three idle samples; 20 retries on the loop's own
+# gate refusal, rc 8, which also absorbs the exiting-process race #1969 fixed on main after the pin).
+# Stop  = touch <BANK>/<run>/loop/STOP; Pause = touch <BANK>/<run>/loop/PAUSE.
+# Exit codes: 0 done / STOP / PAUSE boundary; 2 usage or refused settings; 3 already running; 8 GPU not idle after
+#   GATE_WAIT_S; 9 pin or run refused; anything else = the failing step's own exit code.
+set -u -o pipefail
+
+BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+PY=$HOME/projects/chess/.venv/bin/python             # shared production venv; never modified
+OPENINGS=$HOME/chess-artifacts/operations/rl-run1-pilot/openings   # read-only TRAIN/EVAL split (simple_rl split-openings)
+TB=$HOME/projects/chess/data/syzygy_3-4-5:$HOME/projects/chess/data/syzygy_6
+SF=$HOME/local_stockfish_linux_latest/stockfish/stockfish-ubuntu-x86-64-bmi2   # play_batch needs a handle; 1 node, no target uses it
+LOOP_PIN=4acb64300261f975c75b44ca8926d9194c442d0e     # arm VG's pin (VS10's: main after #1908): resign, every VI recipe
+LOOP_PINW=$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+OUT=$BANK/run_VLRnext
+
+# ---- the registered settings (VI's VA block; nothing here is varied between lines except where marked) -----------------
+GAMES=3840; COLLECT_PROCS=6; CONCURRENCY=128; SIMS=100; TOPK=16; C_VISIT=50; C_SCALE=1.0; POLICY_TEMP=1.0
+FULL_PROB=0.25; FAST_SIMS=16; ROOT_NOISE=1.0; ROOT_NOISE_AFTER=1.0; TEMP_START=0; TEMP_FLOOR=0; REP=in_tree_twofold
+DRAW=threefold; MAX_PLIES=450; PRESENTATIONS=2; BATCH=512; OPT=nadamw; W_WDL=0.25; VHEAD_MULT=0.25; GRAD_CLIP=zclip
+SEED=2026120601; GATE_POLL_S=20; GATE_WAIT_S=600; GATE_RETRIES=20
+LR=5e-4; WARMUP=500; INIT_OPT=fresh; LR_FLAGS=--reapply-optimizer-hparams    # recipe VH (VGR started from VH151)
+RESIGN_FLAGS="--resign-threshold -0.9 --resign-consecutive 1 --resign-min-ply 0 --resign-playthrough 0.1 --resign-false-max 0.05"
+# ======================================================================================================================
+
+tl() { echo "$(date -Is) $*" >> "$TL"; echo "$(date -Is) $*"; }
+gate() {   # as launch_scratch_VI.sh: used memory <= the PIN's memory_ceiling(Path.home())[0], utilisation < 10 %, 3 samples
+  local ceil line used util good=0 waited=0
+  ceil=$(cd "$PINW" && PYTHONPATH=. "$PY" -c \
+    'from pathlib import Path; from chess_anti_engine.utils.gpu_gate import memory_ceiling; print(memory_ceiling(Path.home())[0])') \
+    || { tl "GATE: memory_ceiling failed"; return 1; }
+  [[ $ceil =~ ^[0-9]+$ ]] || { tl "GATE: ceiling unreadable ('$ceil')"; return 1; }
+  while :; do
+    line=$(nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits | head -1 | tr -d ' ')
+    used=${line%,*} util=${line#*,}
+    if [[ $used =~ ^[0-9]+$ && $util =~ ^[0-9]+$ ]] && (( used <= ceil && util < 10 )); then
+      good=$((good + 1)); [ "$good" -ge 3 ] && return 0
+    else good=0; fi
+    if [ "$waited" -ge "$GATE_WAIT_S" ]; then
+      tl "GATE: not idle before $1 within ${GATE_WAIT_S}s; last smi '$line' (memory.used,util%), ceiling ${ceil} MiB"; return 1
+    fi
+    sleep "$GATE_POLL_S"; waited=$((waited + GATE_POLL_S))
+  done
+}
+retry8() {
+  local label=$1 n=0 rc; shift
+  while :; do
+    "$@"; rc=$?
+    { [ $rc -eq 8 ] && [ $n -lt "$GATE_RETRIES" ]; } || return $rc
+    n=$((n + 1)); echo "$(date -Is) $label: the PIN's GPU gate refused (rc 8); retry $n/$GATE_RETRIES" >> "$TL"
+    gate "$label" || return 8
+  done
+}
+pincheck() {
+  [ "$(git -C "$PINW" rev-parse HEAD 2>/dev/null)" = "$PIN" ] || { tl "REFUSED: $PINW is not at $PIN"; exit 9; }
+  [ -n "$(git -C "$PINW" status --porcelain --untracked-files=no)" ] && { tl "REFUSED: $PINW has tracked edits"; exit 9; }
+  return 0
+}
+lockrun() {   # lockrun DIR: one launcher per run dir
+  PIDFILE=$1/launcher.pid
+  if [ -f "$PIDFILE" ] && [ -d "/proc/$(cat "$PIDFILE")" ]; then echo "already running: pid $(cat "$PIDFILE")"; exit 3; fi
+  echo $$ > "$PIDFILE"; trap 'rm -f "$PIDFILE"' EXIT
+}
+jget() { "$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2:]: d=d[k] if not isinstance(d,list) else d[int(k)]
+print(d if not isinstance(d,(dict,list)) else len(d))' "$@"; }
+
+SI=$OUT/start.json
+MLINE=$(jget "$SI" line 2>/dev/null) || { echo "REFUSED: no $SI (run_VLR.sh writes it at its first start)"; exit 9; }
+RECIPE=$(jget "$SI" recipe) && MRUN=$(jget "$SI" run) && BASE=$(jget "$SI" base) && N=$(jget "$SI" n_gens) && ARCH=$(jget "$SI" arch) \
+  || { echo "REFUSED: $SI unreadable"; exit 9; }
+[ "$RECIPE" = VH ] || { echo "REFUSED: start.json names recipe '$RECIPE' (VGR started from VH151: recipe VH)"; exit 9; }
+GROWN=$BANK/run_VGR/grown
+case "$MLINE:$MRUN:$ARCH:$N" in
+  VH:run_VH:s256x8:36) M_NCH=5; INIT="--random-init --model-config $BANK/models/s256x8.json"
+     [ "$BASE" = 187 ] || { echo "REFUSED: start.json base '$BASE' (VH: 151 + 36)"; exit 9; };;
+  G:run_VGR:s256x12:24) M_NCH=0; WARMUP=0; INIT_OPT=checkpoint; INIT="--init-checkpoint $GROWN/model.pt"   # VGR's G flags, pinned at G1
+     [[ $BASE =~ ^[0-9]+$ ]] && [ "$BASE" -ge 4 ] && [ "$BASE" -le 40 ] || { echo "REFUSED: start.json base '$BASE' (G: 4-40)"; exit 9; };;
+  *) echo "REFUSED: start.json names line '$MLINE' in '$MRUN' ($ARCH, $N generations)"; exit 9;;
+esac
+# M's recipe: VI's VE training strings (launch_scratch_VI.sh), unchanged
+SNAPSHOT_UPDATES=125; WAVG_FLAGS="--weight-average ema --weight-average-decay 0.996"; SAMPLER_FLAGS=
+STAGE=${1:-}
+ARM=${ARM:-}
+case "$STAGE" in
+  loop)
+    case "$ARM" in
+      M)  RUN=$BANK/$MRUN;;
+      H)  RUN=$BANK/run_VLRH; LR=1e-3;;     # VLR: H's one change
+      Q)  RUN=$BANK/run_VLRQ; LR=2.5e-4;;   # VLR: Q's one change
+      *) echo "ARM must be M, H or Q"; exit 2;;
+    esac;;
+  *) echo "usage: ARM=M|H|Q MAX_GEN=<g> $0 loop"; exit 2;;
+esac
+REUSE_FLAG=--no-tree-reuse
+COLLECT="--openings-dir $OPENINGS --device cuda --sims $SIMS --topk $TOPK --c-visit $C_VISIT --c-scale $C_SCALE \
+ --full-prob $FULL_PROB --fast-sims $FAST_SIMS --policy-temp $POLICY_TEMP --repetition-draw $REP --draw-rule $DRAW --root-noise $ROOT_NOISE \
+ --root-noise-after $ROOT_NOISE_AFTER --temp-start $TEMP_START --temp-floor $TEMP_FLOOR $REUSE_FLAG \
+ --syzygy $TB --sf-path $SF --sf-nodes 1 --eval-chunk-rows 512 --seed $SEED"
+train_flags() {   # train_flags LR WARMUP INIT_OPT SNAPSHOT WAVG SAMPLER EXTRA
+  echo "--presentations $PRESENTATIONS --batch-size $BATCH --optimizer $OPT --lr $1 --lr-schedule flat \
+ --warmup-steps $2 --warmup-start 0 --optimizer-state continue --init-optimizer-state $3 --grad-clip $GRAD_CLIP \
+ --mirror-prob 0.5 --mirror-rule no_castling_rights --w-policy 1 --w-wdl $W_WDL --value-outcome-weight 1 \
+ --value-search-weight 0 --train-target-temp 1.0 --kl-policy 0 --kl-wdl 0 --sl-mix-frac 0 --holdout-frac 0.05${4:+ --snapshot-updates $4} --value-head-lr-mult $VHEAD_MULT${5:+ $5}${6:+ $6}${7:+ $7}"
+}
+TRAIN=$(train_flags "$LR" "$WARMUP" "$INIT_OPT" "$SNAPSHOT_UPDATES" "$WAVG_FLAGS" "$SAMPLER_FLAGS" "$LR_FLAGS")
+
+case "$STAGE" in
+# ======================================================================================================================
+loop)
+  PIN=$LOOP_PIN; PINW=$LOOP_PINW; LOOP=$RUN/loop; TL=$RUN/timeline.txt; STOP_FILE=$LOOP/STOP
+  FIRST=$((BASE + 1)); LAST=$((BASE + N))
+  MAX_GEN=${MAX_GEN:-}
+  [[ $MAX_GEN =~ ^[0-9]+$ ]] && [ "$MAX_GEN" -ge "$FIRST" ] && [ "$MAX_GEN" -le "$LAST" ] \
+    || { echo "MAX_GEN must be $FIRST-$LAST for $ARM (got '$MAX_GEN')"; exit 2; }
+  case "$ARM" in
+    M)  { [ -f "$LOOP/$(printf 'gen_%04d' "$BASE")/train/manifest.json" ] && [ -f "$LOOP/run_config.json" ]; } \
+          || { echo "REFUSED: $LOOP has no sealed generation $BASE"; exit 9; };;
+    *)  { [ -f "$RUN/prepared_from_$MLINE$BASE.json" ] && [ -f "$LOOP/run_config.json" ]; } \
+          || { echo "REFUSED: $RUN was not built by prepare_run_VLR.sh (no prepared_from_$MLINE$BASE.json)"; exit 9; };;
+  esac
+  [ "$MLINE" = G ] && { [ -f "$GROWN/model.pt" ] || { echo "REFUSED: $GROWN/model.pt missing (G's pinned init argument)"; exit 9; }; }
+  mkdir -p "$LOOP"
+  lockrun "$RUN"
+  pincheck
+  [ -e "$STOP_FILE" ] && { tl "STOP file present ($STOP_FILE): not starting"; exit 0; }
+  ALLOW_CHANGE=0
+  NCH=$(jget "$LOOP/run_config.json" changes) || { tl "REFUSED: cannot read $LOOP/run_config.json"; exit 9; }
+  if [ "$ARM" != M ] && [ "$NCH" = "$M_NCH" ]; then ALLOW_CHANGE=1; elif [ "$NCH" = $((M_NCH + $([ "$ARM" != M ] && echo 1 || echo 0))) ]; then ALLOW_CHANGE=0
+  else tl "REFUSED: $LOOP/run_config.json holds $NCH changes (VGR left $M_NCH in $MRUN, then H's / Q's 1)"; exit 9; fi
+  for g in $(seq "$FIRST" "$MAX_GEN"); do
+    [ -f "$LOOP/$(printf 'gen_%04d' "$g")/train/manifest.json" ] && continue
+    [ -e "$STOP_FILE" ] && { tl "STOP before gen $g"; exit 0; }
+    CHANGE_FLAG=; [ "$ALLOW_CHANGE" = 1 ] && CHANGE_FLAG=--allow-config-change
+    gate "gen $g collect+train" || exit 8
+    tl "gen $g collect+train start ($ARM, line $MLINE's recipe ($RECIPE) + resign, lr $LR)"
+    # shellcheck disable=SC2086
+    retry8 "gen $g collect+train" bash -c 'cd "$1" && shift && PYTHONPATH=. exec "$@"' _ "$PINW" "$PY" -u scripts/simple_rl_loop.py run \
+      --run-dir "$LOOP" --generations "$g" --no-eval $INIT --games "$GAMES" --collect-procs "$COLLECT_PROCS" \
+      --concurrency "$CONCURRENCY" --max-plies "$MAX_PLIES" $COLLECT $RESIGN_FLAGS $TRAIN $CHANGE_FLAG >> "$RUN/loop.log" 2>&1
+    rc=$?
+    tl "gen $g collect+train end rc=$rc"
+    [ $rc -eq 4 ] && { tl "loop stopped by a marker (STOP drain / PAUSE); rerun to resume"; exit 0; }
+    [ $rc -eq 0 ] || exit $rc
+    ALLOW_CHANGE=0
+    tl "gen $g done: collect+train sealed (record VLR: no loop matches)"
+  done
+  tl "MAX_GEN $MAX_GEN reached";;
+esac

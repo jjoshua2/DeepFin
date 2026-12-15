@@ -1,0 +1,220 @@
+"""VLR: every rule check that reads an artefact, run against REAL artefacts of the same kind (CPU only, stdlib only; the
+bank is read-only: the needed manifests / stats / games / timelines / run_config / cell files are copied to VIEW first,
+nothing is run from the bank; the prepare's verify is run with the bank's run dirs as read-only inputs).
+Usage: real_artifacts_check.py BANK RULEDIR VIEW PREPARE SF_UCI
+  RULEDIR holds va_vlr_rule.py and copies of the bank's va_vgr_rule.py / va_vfe2_rule.py / va_vl2_rule.py /
+  va_vi_rule.py / va_next_rule.py / deq_rule.py / ladder2_rule.py / anchor_rule.py. VIEW: an empty scratch dir.
+  PREPARE: prepare_run_VLR.sh (its verify python is extracted byte for byte). SF_UCI: the pinned binary's `uci` output.
+Prints one line per check: PROVEN / FAILED (and INFO lines)."""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+BANK, RULEDIR, VIEW, PREPARE, SF_UCI = (Path(a) for a in sys.argv[1:6])
+sys.path.insert(0, str(RULEDIR.resolve()))
+import va_vlr_rule as r  # noqa: E402
+
+nfail = 0
+
+
+def say(ok: bool, what: str) -> None:
+    global nfail
+    nfail += 0 if ok else 1
+    print(("PROVEN  " if ok else "FAILED  ") + what)
+
+
+def cp(src: Path, dst: Path) -> bool:
+    if not src.is_file():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    return True
+
+
+def copy_gen(src_loop: Path, dst_loop: Path, g: int) -> bool:
+    s = src_loop / f"gen_{g:04d}"
+    if not (s / "train" / "manifest.json").is_file():
+        return False
+    for rel in ("collect/manifest.json", "collect/stats.json", "collect/games.jsonl", "train/manifest.json"):
+        cp(s / rel, dst_loop / f"gen_{g:04d}" / rel)
+    return True
+
+
+def start_json(view: Path, si: dict) -> Path:
+    run = view / "run_VLRnext"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "start.json").write_text(json.dumps(si, indent=1))
+    return run
+
+
+def models(view: Path) -> None:
+    for f in ("s256x8.json", "s256x12.json"):
+        cp(BANK / "models" / f, view / "models" / f)
+
+
+def main() -> int:
+    # ---- 1. M's validity on the main line's real generations: VGR's M (VH152+, from VH151) and G (G2+, from G1) ------
+    v1 = VIEW / "m"
+    models(v1)
+    gens = [g for g in range(151, 188) if copy_gen(BANK / "run_VH" / "loop", v1 / "run_VH" / "loop", g)]
+    for f in ("loop/run_config.json", "timeline.txt"):
+        cp(BANK / "run_VH" / f, v1 / "run_VH" / f)
+    print(f"INFO    run_VH: real generations copied {gens[0]}-{gens[-1]} (manifests, stats.json, games.jsonl; no weights / rows)")
+    t151 = json.loads((v1 / "run_VH/loop/gen_0151/train/manifest.json").read_text())["outputs"]
+    run = start_json(v1, {"line": "VH", "recipe": "VH", "arch": "s256x8", "net": "VH151", "base": 151, "run": "run_VH", "n_gens": 36,
+                          "R": r.R_BASE, "s_per_update": r.M_S_PER_UPDATE,
+                          "start_model_sha256": t151["model"]["sha256"], "start_model_avg_sha256": t151["model_avg"]["sha256"]})
+    ok, out = r.valid(run, v1, "M", gens[-1])
+    bad = [x for x in out if "INVALID" in x]
+    say(ok and len(out) == len(gens) - 1, f"valid_gen M, every clause, on VGR's real M generations VH152-VH{gens[-1]} against start VH151 "
+        f"(lr 5e-4; realised param-group lr, value-head lr, scheduler, optimizer_continue_check empty): {len(out) - len(bad)} / {len(out)} ok")
+    for x in bad[:3]:
+        print("        " + x[:400])
+    gg = [g for g in range(1, 41) if copy_gen(BANK / "run_VGR" / "loop", v1 / "run_VGR" / "loop", g)]
+    cp(BANK / "run_VGR" / "loop" / "run_config.json", v1 / "run_VGR" / "loop" / "run_config.json")
+    if len(gg) >= 2:
+        t1 = json.loads((v1 / "run_VGR/loop/gen_0001/train/manifest.json").read_text())["outputs"]
+        rung = start_json(v1 / "g", {"line": "G", "recipe": "VH", "arch": "s256x12", "net": "G1", "base": 1, "run": "run_VGR", "n_gens": 24,
+                                     "start_model_sha256": t1["model"]["sha256"], "start_model_avg_sha256": t1["model_avg"]["sha256"]})
+        (v1 / "g").mkdir(exist_ok=True)
+        okg, outg = r.valid(rung, v1, "M", gg[-1])
+        badg = [x for x in outg if "INVALID" in x]
+        say(okg, f"valid_gen M on the G line's real generations G2-G{gg[-1]} against start G1 (s256x12, run_VGR, no run_config change; "
+            f"the s256x12 start's M clauses): {len(outg) - len(badg)} / {len(outg)} ok")
+        for x in badg[:3]:
+            print("        " + x[:400])
+    else:
+        print("INFO    run_VGR holds only G1: the G-line M clauses are pending (second_pass.sh)")
+    # ---- 2. the fork clauses on the one real fork with a learning-rate change: VH80 / VH81 from VE79 (1e-3 -> 5e-4) ----
+    v2 = VIEW / "fork"
+    models(v2)
+    for rd, gs in (("run_VE", (79,)), ("run_VH", (79, 80, 81))):
+        for g in gs:
+            copy_gen(BANK / rd / "loop", v2 / rd / "loop", g)
+            for s in ("train", "collect"):   # the fork clause compares the manifests byte for byte
+                cp(BANK / rd / "loop" / f"gen_{g:04d}" / s / "manifest.json", v2 / rd / "loop" / f"gen_{g:04d}" / s / "manifest.json")
+        cp(BANK / rd / "loop" / "run_config.json", v2 / rd / "loop" / "run_config.json")
+    t79 = json.loads((v2 / "run_VE/loop/gen_0079/train/manifest.json").read_text())["outputs"]
+    runf = start_json(v2, {"line": "VE", "recipe": "VE", "arch": "s256x8", "net": "VE79", "base": 79, "run": "run_VE", "n_gens": 36,
+                           "start_model_sha256": t79["model"]["sha256"], "start_model_avg_sha256": t79["model_avg"]["sha256"]})
+    rcvh = json.loads((v2 / "run_VH/loop/run_config.json").read_text())["changes"]
+    save = (dict(r.LR_OF), dict(r.FORK_RUN), dict(r.START_CHANGES), dict(r.LR_CHANGE))
+    r.LR_OF.update(M=1e-3, H=5e-4)
+    r.FORK_RUN["H"] = "run_VH"
+    r.START_CHANGES["VE"] = [x["diff"] for x in rcvh[:4]]        # VI's VE four: run_VE's changes when VL2 forked VH at 79
+    r.LR_CHANGE["H"] = rcvh[4]["diff"]                           # VH's one recorded change (lr + reapply + resign)
+    print(f"INFO    fork view: LR_OF M 1e-3 / H 5e-4, H's run run_VH, base VE79; VH's recorded change {rcvh[4]['diff']}")
+    for g in (80, 81):
+        bad_, info = r.valid_gen(runf, v2, "H", g)
+        expect = [b for b in bad_ if b.startswith("train settings differ")]
+        say(bad_ == expect and len(expect) == 1,
+            f"valid_gen H{g} (the {'first' if g == 80 else 'second'} generation after a real lr fork, 1e-3 -> 5e-4 by --reapply-optimizer-hparams): "
+            f"every clause holds ({'reapplied, differed exactly peak_lr / lr_floor' if g == 80 else 'nothing differed'}; realised lr, value-head lr "
+            f"and scheduler at 5e-4; the fork's generation-79 manifests byte-identical to run_VE's) except the start-net cross-check, which sees "
+            f"VH's two extra keys: {[b[:200] for b in bad_]}")
+    # negative controls on the same real generations: the clauses are not vacuous
+    r.LR_OF.update(H=1e-3)
+    bad_, _ = r.valid_gen(runf, v2, "H", 80)
+    names = ["configured lr", "REALISED param-group lr", "re-applied from", "realised scheduler"]
+    say(all(any(n in b for b in bad_) for n in names),
+        f"negative control: VH80 read as an lr-1e-3 fork fails the configured, realised, re-applied and scheduler clauses ({len(bad_)} failed)")
+    r.LR_OF.clear(); r.LR_OF.update(save[0]); r.FORK_RUN.clear(); r.FORK_RUN.update(save[1])
+    r.START_CHANGES.clear(); r.START_CHANGES.update(save[2]); r.LR_CHANGE.clear(); r.LR_CHANGE.update(save[3])
+    # an M generation read as H (lr 1e-3, a fork): must fail on the lr clauses and the fork's change / manifests
+    r.FORK_RUN["H"] = "run_VH"
+    bad_, _ = r.valid_gen(run, v1, "H", 152)
+    r.FORK_RUN.clear(); r.FORK_RUN.update(save[1])
+    say(all(any(n in b for b in bad_) for n in names + ["run_config.json changes"]),
+        f"negative control: VH152 (lr 5e-4) read as H152 fails the lr, re-applied, scheduler and run_config clauses ({len(bad_)} failed)")
+    # ---- 3. VGR's decision on the real bank, the cost basis, the costs, the false-resign pool --------------------------
+    fin = any(" VGR: finished: " in x for x in (BANK / "arms.log").read_text().splitlines())
+    if not fin:
+        dec, why = r.vgr_decision(BANK, rederive=False)
+        say(dec is None and "has not finished" in why, f"vgr_decision on the real bank now: refused ({why})")
+    else:   # the second pass after VGR: the real decision, re-derived through va_vgr_rule.decide, and the disk it implies
+        dec, why = r.vgr_decision(BANK, rederive=True)
+        say(dec is not None, f"vgr_decision on VGR's real sealed decision, re-derived: {dec and dec['net']} ({why})")
+        if dec is not None:
+            arch, rd, b0 = dec["arch"], dec["run"], dec["base"]
+            beyond = sorted(x.name for x in (BANK / rd / "loop").glob("gen_*") if x.name > f"gen_{b0:04d}")
+            need = 3 * r.N_GENS[arch] * r.GIB[arch] + 2 * r.COPY_GIB[rd] + r.FLOOR_GIB
+            st = shutil.disk_usage(BANK)
+            say(beyond in ([], [f"gen_{b0 + 1:04d}"] if dec["line"] == "G" else []) and st.free / 2 ** 30 > need,
+                f"start {dec['net']} ({arch}, N {r.N_GENS[arch]}): beyond it in {rd} {beyond}; disk need {need:.1f} GiB, free {st.free / 2 ** 30:.1f} GiB")
+    try:
+        R, m = r.cost_basis(BANK, "s256x12")
+        say(abs(R - 29302.11) < 0.01 and abs(m - 0.1774) < 1e-4, f"cost_basis s256x12 from VGR's real stage0.json: R {R:.2f}, s/update {m:.4f}")
+    except (KeyError, TypeError, ValueError) as e:
+        say(False, f"cost_basis s256x12: {e}")
+    cs = [r.gen_cost(run, v1, "M", g) for g in gens[1:]]
+    mins = r.vfe2.gen_minutes(v1, "run_VH")
+    say(all(c is not None for c in cs), f"gen_cost on VH152-VH{gens[-1]} (R 35,500, m 0.1421): {min(cs):.2f}-{max(cs):.2f} min registered; "   # type: ignore[type-var]
+        f"timeline collect + train {min(mins[g] for g in gens[1:] if g in mins):.2f}-{max(mins[g] for g in gens[1:] if g in mins):.2f} min")
+    w, n, k = r.resign_pool(run, v1, "M")
+    stop, line = r.resign_stopped(run, v1, "M")
+    say(n > 0 and k == len(gens) - 1 and not stop, f"resign_pool / resign_stopped on VH152-VH{gens[-1]}: {line}")
+    # ---- 4. the prepare's verify on the real sources (root = source: CHECK_SOURCE_ONLY's mode; fork below the newest) --
+    txt = PREPARE.read_text()
+    py = txt[txt.index("<<'PYEOF'\n", txt.index("verify() {")) + len("<<'PYEOF'\n"):txt.index("\nPYEOF\n}")] + "\n"
+    va_pin, loop_pin = "5bc99931fbc702118717370b4ff37294cd7db05e", "4acb64300261f975c75b44ca8926d9194c442d0e"
+    for line_, rd, fork in (("VH", "run_VH", 81), ("G", "run_VGR", 1)):
+        src = BANK / rd
+        args = [str(src), str(src), str(fork), va_pin, str(BANK / "run_V"), str(BANK / "run_K"), "", str(BANK / "run_VA"), line_,
+                str(BANK / "run_VE"), loop_pin]
+        p = subprocess.run(["nice", "-n", "19", sys.executable, "-I", "-", *args], input=py, capture_output=True, text=True, cwd="/tmp")
+        lines = p.stdout.strip().splitlines()
+        bads = [x for x in lines if x.startswith("BAD")]
+        only_next = bads == [f"BAD generation {fork + 1} exists in {src}: the copy must end at {line_}{fork}"]
+        say(only_next and p.returncode == 1, f"prepare_run_VLR.sh's verify on the real {rd} at fork {fork} (path mapping incl. run_VE / "
+            f"run_VA / run_V / run_K, every sealed output's sha256, the pins, the run_config changes, the collect shape): {lines[-1] if lines else p.stderr[-200:]}; "
+            f"the only finding is the expected 'generation {fork + 1} exists' (the source is live)")
+        for x in bads[:4]:
+            print("        " + x[:300])
+    # ---- 5. the ladder: the pinned binary's range, the extended rows, a real cell re-checked through VLR's own command --
+    uci = SF_UCI.read_text()
+    mm = re.search(r"option name UCI_Elo type spin default \d+ min (\d+) max (\d+)", uci)
+    lo, hi = (int(mm.group(1)), int(mm.group(2))) if mm else (0, 0)
+    ext = [int(x[0][1:]) for x in r.EXT_RUNGS]
+    say(mm is not None and all(lo <= e <= hi for e in ext) and "Stockfish dev-20260420-ed651aab" in uci,
+        f"the pinned Stockfish (dev-20260420-ed651aab, sha256 2764e7ef…) accepts UCI_Elo {lo}-{hi}: the new rungs {ext} lie inside")
+    tb = "/x:/y"
+    rows = {x[0]: x for x in r.ladder_rows(tb)}
+    old = [x for x in r.ar.LADDER if x[0] == "e2500"][0]
+    same = all(rows[f"e{e}"][1] == old[1] and rows[f"e{e}"][2:] == rows["e2500"][2:-1] + (f"UCI_Elo={e}",) for e in ext)
+    # the rows come in anchor_rule.LADDER's own order (as VGR's `ladder`; the match looks rungs up by name); the set is the
+    # rung order's, which is sorted 150 apart
+    order_ok = sorted(rows) == sorted(r.LADDER_ORDER) and [int(x[1:]) for x in r.LADDER_ORDER] == list(range(1600, 3101, 150))
+    say(same and order_ok and list(rows) == [x[0] for x in r.ar.LADDER if x[0] in rows],
+        f"ladder rows: {list(rows)}; rung order {list(r.LADDER_ORDER)} (150 apart); each new rung = e2500's nodes and options with only UCI_Elo changed")
+    import importlib
+    vn_mod = importlib.import_module("va_next_rule")
+    cdir = sorted(x for x in (BANK / "run_VFE2next" / "cells").glob("e2500_VH151_s256_c*") if (x / "DONE").exists())[0]
+    lab = cdir.name
+    vc = VIEW / "cell" / lab
+    for f in cdir.iterdir():
+        if f.is_file() and not f.name.endswith(".pgn"):
+            cp(f, vc / f.name)
+    t = json.loads((BANK / "run_VH/loop/gen_0151/train/manifest.json").read_text())["outputs"]["model_avg"]["sha256"]
+    c = int(lab.rsplit("_c", 1)[1])
+    kv = {"label": lab, "sha": t, "sims": "256", "rung": "e2500", "tb": f"{Path.home()}/projects/chess/data/syzygy_3-4-5:{Path.home()}/projects/chess/data/syzygy_6",
+          "pair_offset": str(c * 100), "pairs": "100", "openings_sha": r.vi.L3_SHA, "sf_sha": "2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e",
+          "sf_id": "Stockfish dev-20260420-ed651aab", "pin": "e1ee5c606cdf0953c6f98df6bacffb73f88f768f",
+          "ref_search": str(BANK / "run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/results.jsonl")}
+    b1 = r.ar.check(str(vc), kv)
+    b2 = vn_mod.ar.check(str(vc), kv) if hasattr(vn_mod, "ar") else b1
+    kv2 = {**kv, "rung": "e2650"}
+    b3 = r.ar.check(str(vc), kv2)
+    say(b1 == [] and b2 == [] and any("opponent options" in x for x in b3),
+        f"anchor_rule.check through VLR's extended ladder on VFE2's real cell {lab}: valid (as through va_next_rule); the same cell "
+        f"claimed as e2650 fails on the opponent options ({len(b3)} finding(s))")
+    print(f"{'ALL PROVEN' if nfail == 0 else f'{nfail} FAILED'}")
+    return 1 if nfail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

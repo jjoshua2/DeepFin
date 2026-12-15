@@ -1,0 +1,2 @@
+#!/bin/bash
+exec <CPU_PY> -I <SCRATCH>/stubtools/fake_launcher.py "$@"

@@ -1,0 +1,73 @@
+"""Exercise the driver only in a new synthetic tree. Preserve schedules, preparation, launcher flags and cell checks."""
+import hashlib, os, shutil, subprocess, sys
+from pathlib import Path
+
+bank, filled, imports, mode = sys.argv[1:]
+root=Path(bank).resolve()
+assert (root/".scratch-only").is_file() and root.is_relative_to(Path.cwd()) and not root.is_relative_to(Path.home()/"chess-artifacts")
+assert sys.flags.isolated and sys.flags.dont_write_bytecode
+assert not os.environ.get("CUDA_VISIBLE_DEVICES")
+assert os.getpriority(os.PRIO_PROCESS,0)==19 and os.sched_getaffinity(0)=={24,25}
+app=Path(filled)
+def read(k):
+    p=app/k
+    return p.read_text().replace("$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206",str(root)).replace("$HOME/projects/chess/.venv/bin/python",sys.executable)
+def write(k,text):
+    p=root/k
+    p.write_text(text)
+    p.chmod(0o755)
+def section(s,left,right,replacement):
+    a=s.index(left);z=s.index(right,a)
+    return s[:a]+replacement+s[z:]
+for p in Path(imports).glob("*.py"):
+    if not (root/p.name).exists(): shutil.copyfile(p,root/p.name)
+if (root/"ladder4_rule.py").exists(): assert (root/"ladder4_rule.py").read_bytes()==(app/"ladder4_rule.py").read_bytes()
+else: shutil.copyfile(app/"ladder4_rule.py",root/"ladder4_rule.py")
+for k in ("panel.py","opponent.py"):
+    shutil.copyfile(k,root/k)
+rule=read("va_vhd_rule.py")
+if mode!="clock":
+    raise ValueError("fixture supports deterministic timeline only")
+# The absolute epoch and monotonic counter survive retries. An injected wait advances both.
+epoch=root/"fixture_epoch"
+if not epoch.exists():
+    epoch.write_text(os.environ["PANEL_HOURS"])
+rule=rule.replace("    return time.time()",
+    """    elapsed = bank / "fixture_clock"
+    return CUTOFF - 3600 * int((bank / "fixture_epoch").read_text()) + (int(elapsed.read_text()) if elapsed.exists() else 0)""")
+rule=rule.replace("    wall, tick = wall_now(bank), time.monotonic_ns()",
+    """    clock = bank / "fixture_clock"
+    current = int(clock.read_text()) if clock.exists() else 0
+    dt = 1 if event != "rc=0" else (420 if line == "M" else int(os.environ["PANEL_T_SEC"]))
+    current += dt
+    clock.write_text(str(current))
+    wall, tick = wall_now(bank), current * 10**9""")
+assert "return time.time()" not in rule and "current * 10**9" in rule
+write("va_vhd_rule.py",rule)
+s=read("launch_scratch_VHD.sh")
+s=section(s,'gate() {','retry8() {','gate() { return 0; }\n')
+s=section(s,'pincheck() {','lockrun() {','pincheck() { return 0; }\n')
+s=s.replace('PINW=$LOOP_PINW','PINW=$BANK').replace('scripts/simple_rl_loop.py','panel.py').replace('PYTHONPATH=. exec "$PY" -u','exec "$PY" -IB')
+write("launch_scratch_VHD.sh",s)
+write("prepare_run_VHD.sh",read("prepare_run_VHD.sh"))
+write("check_VHD_ready.sh",'#!/bin/bash\nexit 0\n')
+driver=read("run_VHD.sh")
+# Use the registered cutoff to exercise the real entry refusal independently of the current date.
+from datetime import datetime
+cutoff=int(datetime.fromisoformat("2026-12-16T22:00:00-05:00").timestamp())
+assert "WINDOW_END="+str(cutoff)+"\n" in driver
+assert driver.count("now=$(date +%s)")==1
+guard=driver[:driver.index("\nB=")]
+assert guard.endswith("\n") or guard.endswith("}")
+for fake,exit_code in [(str(cutoff-1),0),(str(cutoff),14),(str(cutoff+1),14),("bad",14)]:
+    code=guard.replace("now=$(date +%s)", "now="+fake)
+    assert subprocess.run(["bash","-c",code],capture_output=True).returncode==exit_code
+driver=driver.replace("now=$(date +%s)", "now="+str(cutoff-1))
+driver=section(driver,'CHECK_SHA=', 'PY=',"CHECK_SHA="+hashlib.sha256((root/"check_VHD_ready.sh").read_bytes()).hexdigest()+"\n")
+driver=section(driver,'  [ "$(cat "$RA/PIN"', 'OK3=', 'PINW=$B\n')
+driver=section(driver,'gate() {','retry8() {','gate() { return 0; }\n')
+driver=driver.replace('PYTHONPATH=. nice -n 5 "$MPY" -u scripts/bt4_node_odds_match.py', '"$MPY" -IB opponent.py')
+assert not any(x in driver+s for x in ['scripts/', 'git -C', 'nvidia-smi', '.venv/bin/python'])
+write("scenario.sh",driver)
+env={**os.environ,"PANEL_BANK":str(root)}
+subprocess.run(["bash",str(root/"scenario.sh")],env=env,check=True)

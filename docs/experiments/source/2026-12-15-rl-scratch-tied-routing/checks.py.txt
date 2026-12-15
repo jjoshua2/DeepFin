@@ -1,0 +1,432 @@
+"""Synthetic only. No source stream, real model, or study output directory required."""
+
+import copy
+import hashlib
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+from chess_anti_engine.model import build_model, TiedPassModelConfig, checkpoint_arch
+import custody as c
+import exits
+import records as rec
+import replay
+import statistics_cpu as st
+from study import evaluate
+
+
+def reject(reason, fn, *args):
+    try:
+        fn(*args)
+    except ValueError as exc:
+        if reason not in str(exc):
+            raise
+        return
+    raise AssertionError(f"mutant escaped {reason}")
+
+
+def selectors():
+    games = [{"opening_id": k, "game_id": i} for i, k in enumerate("abbcd")]
+    options = {i: [(0, i, i)] for i in range(5)}
+    a, ops = rec.pick(188, games, options, {4}, {"a"}, 2)
+    assert ops == {"b", "c"}
+    assert a == rec.pick(188, games, options, {4}, {"a"}, 2)[0]
+    reject("insufficient", rec.pick, 188, games, options, {4}, {"a"}, 3)
+    reject("ambiguous", rec.pick, 188, [*games, games[0]], options, set(), set(), 1)
+    tb = np.array([0, 0, 1])
+    assert rec.eligible(np.ones(3, bool), np.array([False, True, False]), np.zeros(3, bool), tb).tolist() == [
+        True,
+        False,
+        False,
+    ]
+    reject("eligibility", rec.eligible, np.ones(3, bool), np.zeros(3, bool), np.zeros(3, bool), tb * 2)
+    p = np.array([[1.0, 0.0, 0.0], [0.4, 0.6, 0.0]])
+    m = np.array([[1, 1, 0], [1, 1, 0]])
+    y, root = np.array([0, 2]), np.array([0, 1])
+    assert rec.check_labels(p, m, y, root).tolist() == [True, False]
+    reject("without root", rec.check_labels, p, m, y, np.zeros_like(root))
+    reject("invalid stored", rec.check_labels, p[:, ::-1], m, y, root)
+    reject("invalid stored", rec.check_labels, np.full_like(p, np.nan), m, y, root)
+    reject("legal mask", rec.check_labels, p, m * 0, y, root)
+    reject("bad WDL", rec.check_labels, p, m, y + 1, root)
+    data = {"policy_target": p, "legal_mask": m, "wdl_target": y, "has_root_log_prior": root}
+    a = st.metrics(data, np.array([[0.0, 0.0, 1e6], [0.0, 0.0, 1e6]]), np.zeros((2, 3)))
+    assert np.allclose(a["loss"], np.log(2) + 0.25 * np.log(3))
+    assert np.allclose(a["loss"], replay.raw_loss(data, np.zeros_like(p), np.zeros((2, 3))))
+
+
+def training_record():
+    opt = {"param_group_lr": [0.0005, 0.0005]}
+    h = {"trainable_rows": 4, "holdout_presented": 0, "lifetime_complete": True, "histogram": {"2": 4}}
+    summary = {
+        "optimizer_continued": True,
+        "trained_on_capped_rows": False,
+        "sampling": "scheduled_exact_once",
+        "window_generations": [187, 188],
+        "realised_optimizer": copy.deepcopy(opt),
+        "realised_lr_param_groups": [0.0005, 0.0005],
+        "start_step": 50,
+        "end_step": 52,
+        "updates": 2,
+        "window_rows": 8,
+        "drawn_rows": 8,
+        "presentation_histograms": {"187": h, "188": {**h, "histogram": {"1": 4}, "lifetime_complete": False}},
+    }
+    tm = {
+        "summary": summary,
+        "inputs": {"gen_0187": {}, "gen_0188": {}},
+        "counts": {"window_rows": 8, "updates": 2},
+        "config": {"realised": {"optimizer": opt}},
+    }
+    rec.verify_training(tm, 188)
+    for target, change, reason in (
+        (tm["inputs"], {"gen_0186": {}}, "realized train recipe"),
+        (summary, {"realised_optimizer": {}}, "realized train recipe"),
+        (summary, {"realised_lr_param_groups": [0.001, 0.001]}, "realized train recipe"),
+        (summary, {"drawn_rows": 7}, "training counts"),
+        (summary, {"end_step": 53}, "training counts"),
+        (tm["counts"], {"updates": 3}, "training counts"),
+        (h, {"holdout_presented": 1}, "presentation history"),
+        (h, {"lifetime_complete": False}, "presentation history"),
+        (h, {"histogram": {"1": 1, "2": 3}}, "presentation history"),
+        (h, {"histogram": {"2": 5}, "trainable_rows": 5}, "window coverage"),
+    ):
+        with patch.dict(target, change):
+            reject(reason, rec.verify_training, tm, 188)
+
+
+def arithmetic():
+    rows = [
+        {
+            "x_hash": str(i),
+            "opening": str(i),
+            "resolution": "play",
+            "has_root": True,
+            "one_hot": False,
+            "stable": True,
+        }
+        for i in range(32)
+    ]
+    ties = np.ones(len(rows))
+    cut = st.cutoff(ties, rows)
+    r = st.route(ties, rows, cut)
+    assert r.sum() == 8
+    assert np.array_equal(st.route(ties, rows[::-1], cut), r[::-1])
+    assert np.array_equal(st.ranks(np.array([8, 1, 1, 4])), [3.5, 1, 1, 2.5])
+    assert st.comparison(np.array([1.0, 2.0, 3.0, 4.0]), np.array([False, False, False, True])) == 0.375
+    assert st.comparison(ties, r) == 0
+    reject("constant features", st.fit, np.ones((32, 4)), ties)
+    x = np.array([[-1, 2], [1, 2]])
+    z = st.fit(x, np.array([0.0, 2.0]))
+    assert np.allclose(st.score(x, z), [0.5, 1.5])
+    assert z["rank"] == 1
+    assert z["df"] == 0.5
+    g = np.repeat(rec.TEST, 32)
+    r = np.tile(np.arange(32) % 4 == 0, 6)
+    panel = rows * 6
+    one = np.ones(len(r))
+    fake = {"loss": one, "ce": one, "nll": one, "pc": r, "wc": r, "pmiss": r, "wmiss": r, "large": r}
+
+    def summary(d, steps=64, route=r):
+        return st.summarize(
+            g, panel, fake, dict(fake, loss=one - d, ce=one - d), d, route, one, one, steps, repeats=128
+        )
+
+    assert summary(0.1 * r + 0.01)["status"] == "NOMINATE_TIMING_ONLY"
+    assert summary(0.1 * r + 0.01, 63)["status"] == "WEAK_INTERVENTION"
+    assert summary(0.1 * r)["status"] == "WEAK_INTERVENTION"
+    assert summary(0.1 * one)["status"] == "BELOW_SCREEN_SIZE"
+    assert summary(0.1 * one, 64, ~r)["status"] == "COVERAGE_MISS"
+    assert summary(0.1 * r - 0.2)["status"] == "INCONCLUSIVE"
+
+
+def synthetic_model(file):
+    cfg = TiedPassModelConfig(
+        num_layers=8,
+        embed_dim=16,
+        num_heads=2,
+        smolgen_mode="per_layer",
+        smolgen_hidden_channels=4,
+        smolgen_hidden_sz=16,
+        smolgen_gen_sz=16,
+        smolgen_bias_scale="layer_head",
+        use_deepnorm=True,
+        loop_start=2,
+        loop_length=4,
+        loop_passes=2,
+        input_pos_encoding="arc_adapter",
+        policy_embedding_mode="linear",
+        categorical_head_coupled=True,
+        policy_encoding="lc0_1858",
+    )
+    torch.save({"arch": checkpoint_arch(cfg), "model": build_model(cfg).state_dict()}, file)
+
+
+@torch.no_grad()
+def execution(source):
+    model = exits.build(source, "tied").eval()
+    x = torch.randn(6, 175, 8, 8)
+    exits.parity(model, x, True)
+    model.net.loop_gates.fill_(0.15)
+    exits.parity(model, x, False)
+    short, long, _, _ = model.pair(x)
+    assert not torch.equal(short[0], long[0])
+    mask = torch.arange(6) % 2 == 0
+
+    def rule(_):
+        return mask
+
+    assert exits.check_subset(model, x, rule, mask)["block_rows"] == 60
+    reject("selection vector", model.subset, x, lambda _: mask.float())
+    reject("selection vector", model.subset, x, lambda _: mask[:, None])
+    reject("router disagrees", exits.check_subset, model, x, rule, ~mask)
+
+    p, w = short
+    # The policy error is exactly zero. Neither a NaN WDL error nor a broadcast may hide behind it.
+    for exact in (False, True):
+        reject("logit mismatch wdl", exits.agreement, (p, torch.full_like(w, torch.nan)), short, exact)
+        reject("logit mismatch policy", exits.agreement, short, (torch.full_like(p, torch.inf), w), exact)
+        reject("logit shape wdl", exits.agreement, (p, w[None]), short, exact)
+        reject("logit shape policy", exits.agreement, short, (p[None], w), exact)
+    reject("logit shape", exits.check_heads, (p, w[:1]), len(x))
+    reject("nonfinite logits", exits.check_heads, (p, torch.full_like(w, torch.nan)), len(x))
+    original = model.subset
+
+    def nan_wdl(inputs, fn):
+        (policy, wdl), route = original(inputs, fn)
+        return (policy, torch.full_like(wdl, torch.nan)), route
+
+    def broadcast_wdl(inputs, fn):
+        (policy, wdl), route = original(inputs, fn)
+        return (policy, wdl[None]), route
+
+    with patch.object(model, "subset", nan_wdl):
+        reject("logit mismatch wdl", exits.check_subset, model, x, rule, mask)
+    with patch.object(model, "subset", broadcast_wdl):
+        reject("logit shape wdl", exits.check_subset, model, x, rule, mask)
+
+    def scrambled(inputs, fn):
+        heads, route = original(inputs, fn)
+        return tuple(y.flip(0) for y in heads), route
+
+    def disguised_dense(inputs, fn):
+        a, b, h, _ = model.pair(inputs)
+        route = fn(h.mean(1))
+        return tuple(torch.where(route[:, None], j, i) for i, j in zip(a, b, strict=True)), route
+
+    with patch.object(model, "subset", scrambled):
+        reject("logit mismatch", exits.check_subset, model, x, rule, mask)
+    with patch.object(model, "subset", disguised_dense):
+        reject("physical schedule", exits.check_subset, model, x, rule, mask)
+    untied = exits.build(source, "untied").eval()
+    untied.net.loop_gates.fill_(0.15)
+    span = untied.span
+
+    def ignore_copy(h, start, end, repeat=False):
+        return span(h, start, end, repeat=repeat and start != 2)
+
+    # Initially identical weights give identical logits. Only the physical hook IDs expose this substitution.
+    with patch.object(untied, "span", ignore_copy):
+        reject("physical schedule", exits.check_subset, untied, x, rule, mask)
+    alias = exits.build(source, "original").net
+    with patch.object(copy, "deepcopy", lambda value: value):
+        reject("storage shared", exits.Paths, alias, "untied")
+
+
+def fixtures(out):
+    rng = np.random.default_rng(rec.SEED)
+    for g, n in rec.QUOTA.items():
+        inputs = rng.standard_normal((n, 175, 8, 8)).astype(np.float16)
+        legal = np.zeros((n, 1858), dtype=np.uint8)
+        legal[:, :3] = 1
+        p = np.zeros_like(legal, dtype=np.float16)
+        p[:, :3] = rng.dirichlet([1, 2, 3], size=n)
+        p[0, :3] = [0, 0, 1]
+        root = np.arange(n) > 0
+        np.savez_compressed(
+            out / f"panel{g}.npz",
+            x=inputs,
+            legal_mask=legal,
+            policy_target=p,
+            wdl_target=rng.integers(3, size=n),
+            has_root_log_prior=root,
+        )
+        entries = [
+            {
+                "opening": str(i + min(g, 191) * 100),
+                "generation": g,
+                "game_id": i,
+                "x_hash": str(
+                    int.from_bytes(hashlib.blake2b(inputs[i].tobytes(), digest_size=8).digest(), "little")
+                ),
+                "sha256": rec.sha(inputs[i].tobytes()),
+                "has_root": i != 0,
+                "stable": i != 0,
+                "one_hot": i == 0,
+                "resolution": "resign" if i % 2 else "finished",
+            }
+            for i in range(n)
+        ]
+        rec.save(out / f"selection{g}.json", {"records": entries})
+
+
+def artifacts(out):
+    bundle = out / "bundle"
+    bundle.mkdir()
+    src = bundle / "model_avg.pt"
+    synthetic_model(src)
+    for name in c.BUNDLE - {src.name}:
+        (bundle / name).write_bytes(b"fixture")
+    (bundle / c.SEAL).write_text("".join(f"{v}  {k}\n" for k, v in c.inventory(bundle).items()))
+    rec.save(out / "provenance.json", {"study": c.study_sources()})
+    rec.save(out / "history.json", {})
+    source = {str(g): {"actor": "fake", "files": {"model_avg": "fake"}} for g in range(rec.BASE, rec.TEST[-1] + 1)}
+    for (g, k), sha in rec.PINS.items():
+        source[str(g)][k] = sha
+    rec.save(out / "sources.json", source)
+    execution(src)
+    fixtures(out)
+    c.freeze(out, "inputs")
+
+    def budget():
+        pass
+
+    with np.load(out / "panel188.npz", allow_pickle=False) as z:
+        exits.fit_models(src, dict(z), out, budget)
+    c.freeze(out, "models")
+    for name in c.PAIR:
+        steps = rec.read(out / f"{name}.json")
+        assert len(steps["steps"]) == 2
+        assert steps["effective"] == 1
+    u = exits.build(src, "untied")
+    old = next(u.extra.parameters()).detach().clone()
+    u.load_state_dict(torch.load(out / "untied.pt", map_location="cpu", weights_only=True))
+    assert not torch.equal(next(u.extra.parameters()), old)
+    assert not torch.equal(next(u.extra.parameters()), next(u.net.blocks[2].parameters()))
+    evaluate(out, src, budget)
+    report = st.report(out)
+    replay.independent(out, report)
+    rec.save(out / "report.json", report)
+    assert rec.read(out / "report.json") == report
+    rec.save(out / "cost.json", {})
+    seal = c.publish(out, budget)
+    with patch.object(rec, "META", rec.fingerprint({})):
+        assert replay.validate(out, seal) == report
+    report["tied"]["ci95"][0] -= 0.1
+    reject("independent cluster", replay.independent, out, report)
+    rows = rec.read(out / "selection191.json")
+    row = rows["records"][0]
+    prev = rec.read(out / "selection189.json")["records"][0]
+    for k, msg in (("opening", "opening leakage"), ("x_hash", "repeated input")):
+        original = row[k]
+        row[k] = prev[k]
+        (out / "selection191.json").unlink()
+        rec.save(out / "selection191.json", rows)
+        reject(msg, st.verify_partitions, out)
+        row[k] = original
+    reject("unexpected files", replay.validate, out, seal)
+    reject("drift after", c.validate_locks, out, c.inventory(out))
+
+
+def seals(root):
+    for name in c.BUNDLE:
+        (root / name).write_bytes(b"fixture")
+    f = root / c.SEAL
+    try:
+        c.check_seal(root, c.BUNDLE)
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("missing seal accepted")
+    lines = "".join(f"{v}  {k}\n" for k, v in c.inventory(root).items())
+    f.write_text(lines)
+    c.check_seal(root, c.BUNDLE)
+    reject("wrong external", replay.validate, root, "1" * 64)
+    f.write_text(lines + lines)
+    reject("unexpected files", c.check_seal, root, c.BUNDLE)
+    f.write_text(lines)
+    (root / "model.pt").write_bytes(b"drift")
+    reject("unexpected files", c.check_seal, root, c.BUNDLE)
+    (root / "model.pt").unlink()
+    reject("unexpected files", c.check_seal, root, c.BUNDLE)
+
+
+def mock_collection(root):
+    # Six compact fake shards, 3,840 games, mostly implicit zero-valued feature planes.
+    import json
+    import zarr
+
+    g = 188
+    folder = rec.stage(root, g, "collect")
+    shards = folder / "shards"
+    shards.mkdir(parents=True)
+    games = []
+    for shard in range(6):
+        ids = np.arange(640) + 640 * shard
+        openings = np.array([f"opening{i}" for i in ids])
+        games.extend(
+            {"game_id": int(i), "opening_id": str(op), "rows": 1, "resolution": "play", "result": "1-0"}
+            for i, op in zip(ids, openings, strict=True)
+        )
+        path = shards / f"s{shard}.zarr"
+        z = zarr.open_group(str(path), mode="w")
+
+        def field(key, dtype, width=None, fill=0, z=z):
+            return z.full(key, shape=(640, width) if width else (640,), dtype=dtype, fill_value=fill)
+
+        z.array("game_id", ids)
+        field("ply_index", "i4")
+        x = z.zeros("x", shape=(640, 175, 8, 8), dtype="f2", chunks=(32, 175, 8, 8))
+        x[:, 0, 0, 0] = ids % 640
+        x[:, 0, 0, 1] = shard
+        hashes = np.array(
+            [int.from_bytes(hashlib.blake2b(row.tobytes(), digest_size=8).digest(), "little") for row in x[:]],
+            dtype=np.uint64,
+        )
+        field("legal_mask", "u1", 1858)[:, :2] = 1
+        field("wdl_target", "i4")
+        field("policy_target", "f2", 1858)[:, 0] = 1
+        field("has_root_log_prior", "u1")
+        field("root_net_value", "f2")
+        field("root_log_prior", "f2", 1858)
+        field("root_child_q", "f2", 1858)
+        field("root_child_visits", "i4", 1858)
+        for key in ("has_policy", "has_legal_mask", "has_search_budget"):
+            field(key, "u1", fill=1)
+        field("search_budget", "i4", fill=100)
+        np.savez(
+            path.with_suffix(".meta.npz"),
+            x_hash=hashes,
+            opening_id=openings,
+            game_id=ids,
+            ply_index=np.zeros(len(ids)),
+            tb_policy_override=ids % 640 == 0,
+        )
+    (folder / "games.jsonl").write_text("".join(json.dumps(row) + "\n" for row in games))
+    mock = {"config": {"dataclasses": {"search": {}}}, "counts": {"shards": 6, "rows": 3840}}
+    with patch.object(rec, "manifest", return_value=(mock, None)), patch.dict(rec.QUOTA, {g: 8}):
+        rec.panel(root, g, np.zeros(1, np.uint64), set(), set(), root)
+    selected = rec.read(root / "selection188.json")
+    assert selected["counts"]["tb"] == 6
+    assert len(selected["records"]) == 8
+    assert all(row["game_id"] % 640 and row["one_hot"] and not row["has_root"] for row in selected["records"])
+    rec.save(folder / "manifest.json", mock)
+    reject("pin mismatch", rec.manifest, root, g, "collect")
+
+
+def synthetic():
+    selectors()
+    training_record()
+    arithmetic()
+    with tempfile.TemporaryDirectory() as tmp:
+        mock_collection(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        seals(Path(tmp))
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        patch.dict(rec.QUOTA, {g: 64 if g == 188 else 32 for g in rec.QUOTA}),
+    ):
+        artifacts(Path(tmp))

@@ -1,0 +1,10 @@
+4 probes (the original run twice: identical); original exit codes: 0 0 0 0; original run 1 s of probe time
+  fresh probe R6 vgr_decision n_gens: rc 0 | ({'line': 'G', 'recipe': 'VH', 'arch': 's256x12', 'net': 'G31', 'base': 31, 'run': 'run_VGR', 'n_gens': 24}, "VGR's sealed decision: the main line continues from G31 (G HELPS, main line CONTINUED IMPROVEMENT)")
+  fresh probe R9 K range: rc 0 | 41 (None, "VGR's G word HELPS with K_G 41: not a readable G")
+  fresh probe R11 band of both lines: rc 0 | ('OUT', 'IN') {100: False, 256: False}
+  fresh probe R14 ends of the ladder at 0.5: rc 0 | e2350 0.6 0 True
+CAUGHT   R6 n_gens fixed at 36  (first differing probe: PYI R6 vgr_decision n_gens)
+CAUGHT   R9 K_G cap widened  (first differing probe: PYI R9 K range)
+CAUGHT   R11 band of the arm's line only  (first differing probe: PYI R11 band of both lines)
+CAUGHT   R14 top unbracketed at exactly 0.5  (first differing probe: PYI R14 ends of the ladder at 0.5)
+4 / 4 mutants caught (MUTANTS_ONLY='^R(6|9|11|14) ', of 143)

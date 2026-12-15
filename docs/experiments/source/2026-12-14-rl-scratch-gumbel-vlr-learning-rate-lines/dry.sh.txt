@@ -1,0 +1,33 @@
+#!/bin/bash
+# dry.sh NAME OUTCOME [ENV=VAL ...]: hard-link the VGR outcome bank OUTCOME (vgr_vh / vgr_g, made by VGR's OWN registered
+# driver and rule on VFE2's outcome bank) to NAME (unless it exists, for a resume), install the VLR apparatus, run the
+# real run_VLR.sh on it (CPU only, cores 30-31) with the stub launcher / prepare / match / readiness.
+V=<SCRATCH>
+P=<CPU_PY>
+N=$1 O=$2; shift 2
+D=$V/dry/$N
+A=${APP:-$V/app}
+if [ ! -e "$D" ]; then
+  mkdir -p "$V/dry"; cp -al "$V/vgrrun/$O" "$D"
+  rm -f "$D/driver.out" "$D/launch_VGR.out"
+fi
+for f in driver.out launch_VLR.out arms.log run_VLRnext/rule.json; do   # files a rerun rewrites or appends: private copies
+  [ -f "$D/$f" ] && cp "$D/$f" "$D/$f.priv" && mv "$D/$f.priv" "$D/$f"
+done
+for f in va_vlr_rule.py run_VLR.sh check_VLR_ready.sh launch_scratch_VLR.sh prepare_run_VLR.sh; do rm -f "$D/$f"; cp "$A/$f" "$D/$f"; done
+[ -n "${RULE_SRC:-}" ] && { rm -f "$D/va_vlr_rule.py"; cp "$RULE_SRC" "$D/va_vlr_rule.py"; }
+[ -n "${DRIVER_SRC:-}" ] && { rm -f "$D/run_VLR.sh"; cp "$DRIVER_SRC" "$D/run_VLR.sh"; }
+NXT=$($P -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["main_line_next"])' "$V/vgrrun/$O/run_VGRnext/rule.json")
+case "$NXT" in
+  G*) K=${NXT#G}; E="{\"B@100\": $((272 + K)), \"B@256\": $((432 + 3 * K / 2))}";;
+  *) E='{"B@100": 248, "B@256": 426}';;
+esac
+export XF_BANK=$D XF_PY=$P XF_L=$V/stubtools/fake_launcher.sh XF_TPL=$V/templates \
+  XF_PREPARE=${XF_PREPARE:-$V/stubtools/fake_prepare.sh} XF_READY=$V/stubtools/stub_ready.sh XF_FAKE_MATCH=$V/stubtools/fake_match.sh XF_DRY=1 \
+  XF_TEMPLATE=$V/templates/settings_e1750_VA67_s100_c0.json XF_ELO=${XF_ELO:-$E} \
+  XF_SLOPE=${XF_SLOPE:-'{"M100": 1, "M256": 1.5, "H100": 1, "H256": 1.5, "Q100": 1, "Q256": 1.5}'} XF_FREE_GIB=${XF_FREE_GIB:-200} XF_MEM_GIB=${XF_MEM_GIB:-80}
+for kv in "$@"; do export "${kv?}"; done
+cd /tmp && nice -n 19 taskset -c 30,31 bash "$D/run_VLR.sh" > "$D/driver.out" 2>&1
+rc=$?
+echo "scenario $N: rc=$rc"
+exit $rc

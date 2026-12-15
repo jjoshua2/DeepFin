@@ -1,0 +1,83 @@
+#!/bin/bash
+# VHD launch preconditions. Run between stages. No dry-run exemptions in installed files.
+set -u -o pipefail
+B=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+REC_PR=1982   # filled before final review
+LVL_SHA=a0ad3e4f3a4c69284a58f680561471cddfec903429ff44c76b4e7462316c4d72   # launch_scratch_VHD.sh
+P_SHA=329a95c42be4c3e48b8da82f7a07e65d6a53f34d73d8f37039adb28e912a85c7   # prepare_run_VHD.sh
+R_SHA=9a9d6e5b30f87971e76b1327fd1b5f5a559c98e52bde0c6045acf5b7b53da843   # va_vhd_rule.py
+L4_SHA=4514a2e0d447d9ab2d5f0793fafc8801d38723491f43eabc09b63364695e079e   # ladder4_rule.py
+VLR_SHA=0fbe3cc21e186ac16440ef2209e75b607d7dd2f50b016f0049ea029138f57a84   # va_vlr_rule.py
+REF_SHA=c8a2b1cbfce0ae866be817e6858d137e0452638f49ac1d3d39ed5978193d48b1
+VGR_SHA=555f906f090b4a6322b67d5664f441ca78038e84faeee667e79d95513d98e2b2   # va_vgr_rule.py (imported, unchanged)
+VFE2_SHA=4f4b18146d2e5014c0045b6436f6f746714904a3efa701bb2d5b50351aeafbb1   # va_vfe2_rule.py (imported, unchanged)
+VL2_SHA=4f8109186d78ca3b89469c60534b140acf2a0e1520d03db4f0c120c73163a62f     # va_vl2_rule.py (imported, unchanged)
+VI_SHA=d2c70d11a9daf7891af2b51f66109d19bf3f89e638312368cfaadc5155c6ff6f   # va_vi_rule.py (imported, unchanged)
+RN_SHA=d9f4ac07e30acfa54e26a107c3b7851a4de276580797965ed8d364f7dd7bcbb4   # va_next_rule.py (imported, unchanged)
+L2_SHA=50f62394bddaf0b2b08cc6f44446b428a9109d5ce2d19685a667d2f9c071dd08   # ladder2_rule.py (unchanged)
+AR_SHA=e0eb86a78bb0979f1cb17d86ee5b896dbed183c9e17cfeafccd40ba7bc4bd7ac   # anchor_rule.py (unchanged)
+DQ_SHA=901268c3110c5dee6fc5e44706524c4f4e3333e6bde9bd6b0267aa4b24003cb1   # deq_rule.py (imported, unchanged)
+L3_SHA=88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf   # openings_ladder3/ladder3_2400.jsonl
+S256_SHA=7027c360acb6bc64ed051630fb8d8c7815521606551315d1590b30e7b8902d8e # models/s256x8.json
+S12_SHA=c4da0e94b2407e8599ebd6c63e5da27a0b698bec14f0e6ed9e904f5b259305c4  # models/s256x12.json (VGR's)
+LOOP_PIN=4acb64300261f975c75b44ca8926d9194c442d0e
+LADDER_PIN=e1ee5c606cdf0953c6f98df6bacffb73f88f768f
+LOOP_PINW=$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+LADDER_PINW=$HOME/projects/chess-worktrees/scratch-anchor-pin-e1ee5c606
+ok=1
+say() { echo "$(date -Is) check_VHD_ready: $*"; }
+bad() { say "NOT READY: $*"; ok=0; }
+shaf() { sha256sum < "$1" 2>/dev/null | cut -d' ' -f1; }
+
+for f in launch_scratch_VHD.sh:$LVL_SHA prepare_run_VHD.sh:$P_SHA va_vhd_rule.py:$R_SHA ladder4_rule.py:$L4_SHA va_vlr_rule.py:$VLR_SHA run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/results.jsonl:$REF_SHA va_vgr_rule.py:$VGR_SHA va_vfe2_rule.py:$VFE2_SHA \
+         va_vl2_rule.py:$VL2_SHA va_vi_rule.py:$VI_SHA va_next_rule.py:$RN_SHA deq_rule.py:$DQ_SHA ladder2_rule.py:$L2_SHA \
+         anchor_rule.py:$AR_SHA openings_ladder3/ladder3_2400.jsonl:$L3_SHA models/s256x8.json:$S256_SHA models/s256x12.json:$S12_SHA; do
+  n=${f%%:*} s=${f#*:}
+  [ "$(shaf "$B/$n")" = "$s" ] && say "$n is the registered file" || bad "$n differs from the registered file (${s:0:12})"
+done
+# the extension suffix of the python every stage runs (stdlib only; imports nothing of the project): the loop and the
+# match import _lc0_ext and _mcts_tree; checked in both worktrees
+PROD_PY=$HOME/projects/chess/.venv/bin/python
+SUF=$("$PROD_PY" -I -S -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))' 2>/dev/null)
+[ -n "$SUF" ] || bad "cannot read the extension suffix of $PROD_PY"
+for w in "$LOOP_PINW:$LOOP_PIN" "$LADDER_PINW:$LADDER_PIN"; do
+  d=${w%:*} p=${w##*:}
+  if [ "$(git -C "$d" rev-parse HEAD 2>/dev/null)" != "$p" ]; then bad "$d is not at $p"
+  elif ! edits=$(git -C "$d" status --porcelain --untracked-files=no) || [ -n "$edits" ]; then bad "$d has tracked edits"
+  elif [ -z "$SUF" ] || [ ! -f "$d/chess_anti_engine/encoding/_lc0_ext$SUF" ] || [ ! -f "$d/chess_anti_engine/mcts/_mcts_tree$SUF" ]; then
+    bad "$d holds no _lc0_ext / _mcts_tree built for $PROD_PY ($SUF; scripts/build_production_extensions.py with that python)"
+  else say "worktree $d at ${p:0:9}, clean, extensions built for $SUF"; fi
+done
+
+w=$("$PROD_PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["main_line_next"])' "$B/run_VLRnext/rule.json" 2>/dev/null)
+[ -n "$w" ] && say "run_VLRnext/rule.json parses (VLR's decision: $w; the driver reads it mechanically)" || bad "run_VLRnext/rule.json is missing or unreadable (VLR has not decided)"
+
+if [[ ! $REC_PR =~ ^[0-9]+$ ]]; then bad "PR number not filled in ('$REC_PR')"
+else
+  state=$(cd "$LOOP_PINW" && gh pr view "$REC_PR" --json state,baseRefName --jq '.state + " " + .baseRefName' 2>/dev/null)
+  [ "$state" = "MERGED main" ] && say "PR $REC_PR merged on main" || bad "PR $REC_PR not merged on main ($state)"
+fi
+
+[ -e "$B/STOP_ALL" ] && bad "STOP_ALL present in the bank" || say "no STOP_ALL"
+
+for f in "$B"/run_*/launcher.pid "$B"/arms_*.pid; do
+  [ -f "$f" ] || continue
+  case "$f" in "$B/arms_VHD.pid") continue;; esac
+  p=$(cat "$f" 2>/dev/null)
+  if [ -n "$p" ] && [ -d "/proc/$p" ]; then bad "$f: pid $p is running ($(tr '\0' ' ' < "/proc/$p/cmdline" | cut -c1-120))"; fi
+done
+anc=" $$ "; p=$$
+while [ "$p" -gt 1 ] 2>/dev/null; do p=$(awk '/^PPid:/ {print $2}' "/proc/$p/status" 2>/dev/null) || break; [ -n "$p" ] || break; anc="$anc$p "; done
+for d in /proc/[0-9]*; do
+  q=${d#/proc/}
+  case "$anc" in *" $q "*) continue;; esac
+  { mapfile -d '' -t argv < "$d/cmdline"; } 2>/dev/null || continue
+  [ "${#argv[@]}" -gt 0 ] || continue
+  for a in "${argv[@]:0:4}"; do
+    case "$a" in *.sh|*.py) ;; *) continue;; esac
+    [ "${a:0:1}" = / ] || a=$(readlink -f -- "$d/cwd/$a") || continue
+    case "$a" in "$B/"*) bad "pid $q runs a bank script: $({ tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null | cut -c1-160)"; break;; esac
+  done
+done
+[ $ok = 1 ] && say "READY" && exit 0
+exit 1

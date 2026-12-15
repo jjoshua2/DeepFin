@@ -1,0 +1,140 @@
+"""VFE2: every rule check that reads a loop artefact, run against REAL artefacts of the same kind (CPU only; the bank is
+read-only: a scratch copy of the needed manifests / stats / games / timelines / run_config is made first, nothing is
+run from the bank). Usage: real_artifacts_check.py BANK RULEDIR VIEW
+  RULEDIR holds va_vfe2_rule.py and (copies of) the bank's va_vl2_rule.py / va_vi_rule.py / va_next_rule.py / deq_rule.py /
+  ladder2_rule.py / anchor_rule.py. VIEW: an empty scratch dir.
+The rule's generation constants are moved to the real generations (the module is imported; its functions are the
+registered ones, only M_FIRST / BASE_GEN / F_RUN / LR / START_CHANGES / pin are pointed at the real runs, as stated per
+check). Prints one line per check: PROVEN / EXPECTED-FAIL / FAILED."""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+BANK, RULEDIR, VIEW = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+sys.path.insert(0, str(RULEDIR.resolve()))
+import va_vfe2_rule as r  # noqa: E402
+
+VA_PIN = "5bc99931fbc702118717370b4ff37294cd7db05e"
+nfail = 0
+
+
+def say(ok: bool, what: str) -> None:
+    global nfail
+    nfail += 0 if ok else 1
+    print(("PROVEN  " if ok else "FAILED  ") + what)
+
+
+def copy_gen(run: str, g: int) -> bool:
+    src = BANK / run / "loop" / f"gen_{g:04d}"
+    if not (src / "train" / "manifest.json").is_file():
+        return False
+    for rel in ("collect/manifest.json", "collect/stats.json", "collect/games.jsonl", "train/manifest.json"):
+        if (src / rel).is_file():
+            (VIEW / run / "loop" / f"gen_{g:04d}" / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src / rel, VIEW / run / "loop" / f"gen_{g:04d}" / rel)
+    return True
+
+
+def view() -> dict[str, list[int]]:
+    have: dict[str, list[int]] = {}
+    (VIEW / "models").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(BANK / "models" / "s256x8.json", VIEW / "models" / "s256x8.json")
+    for run, lo, hi in (("run_VE", 79, 200), ("run_VH", 79, 200), ("run_VFE", 50, 60), ("run_VA", 50, 50)):
+        have[run] = [g for g in range(lo, hi + 1) if copy_gen(run, g)]
+        for f in ("loop/run_config.json", "timeline.txt"):
+            if (BANK / run / f).is_file():
+                (VIEW / run / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(BANK / run / f, VIEW / run / f)
+    (VIEW / "arms.log").write_text((BANK / "arms.log").read_text())
+    return have
+
+
+def start(run: Path, m: str) -> None:
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "start.json").write_text(json.dumps({"M": m}))
+
+
+def main() -> int:
+    have = view()
+    print("real generations copied (manifests, stats.json, games.jsonl; no weights / rows):",
+          {k: f"{v[0]}-{v[-1]}" if v else "none" for k, v in have.items()})
+    run = VIEW / "run_VFE2next"
+    # ---- 1. M's validity, every clause, on the live main line's real generations (base = the first one copied) -----
+    for m, rd in (("VE", "run_VE"), ("VH", "run_VH")):
+        gens = [g for g in have[rd] if g >= 80]
+        if len(gens) < 2:
+            print(f"SKIPPED {m}: fewer than two real generations past 79")
+            continue
+        r.BASE_GEN, r.M_FIRST = gens[0], gens[0] + 1   # the cross-check base = the first real resign generation
+        start(run, m)
+        for g in gens[1:]:
+            bad, info = r.valid_gen(run, VIEW, "M", g)
+            say(not bad, f"M = {m}: valid_gen(M, {g}) against base {m}{gens[0]} -> {'ok' if not bad else bad} ({info})")
+        # negative control: F's checks on the same real M-shaped generation must fail on the F-specific clauses
+        r.F_RUN = rd
+        bad, _ = r.valid_gen(run, VIEW, "F", gens[1])
+        want = {"collect settings", "SearchConfig", "the collect played 7680", "realised full-ply share", "stats.json resign record",
+                "run_config.json changes", "train settings identical"}
+        hit = {w for w in want if any(b.startswith(w) for b in bad)}
+        say(hit == want and len(bad) == len(want), f"negative control: F's checks on real {m}{gens[1]} (a 3,840-game, share-0.25 "
+            f"collect) fail exactly on {sorted(hit)} ({len(bad)} failing)")
+        r.F_RUN = "run_VFE2"
+    # ---- 2. F's shape checks on arm VFE's real 7,680-game / 0.125 generations (no resign, VA's tail recipe, VA's pin) --
+    r.BASE_GEN, r.M_FIRST = 50, 51
+    r.F_RUN = "run_VFE"
+    r.LR["VA"] = 1e-3
+    r.START_CHANGES["VA"] = r.START_CHANGES["VE"][:3]      # VA's three changes; F's own is then run_VFE's fourth
+    start(run, "VA")
+    expected = {"average: ema", "carried from generation", "collect settings: every resign key", "stats.json resign record",
+                "games.jsonl resigned", "resign took effect", "played-out share", "train settings identical"}
+    for g in have["run_VFE"][1:]:
+        bad, info = r.valid_gen(run, VIEW, "F", g, pin=VA_PIN)
+        unexpected = [b for b in bad if not any(b.startswith(e) for e in expected)]
+        say(not unexpected, f"F's shape checks on real VFE{g}: every F-specific clause passes (games 7680, full_prob 0.125, "
+            f"SearchConfig, every row a 100-sim row, share in [0.110, 0.135], window, rows, run_config's change = run_VFE's own "
+            f"record); failing only the expected non-F clauses ({len(bad)}: EMA recipe, resign, resign keys absent at VA's pin)"
+            + (f"; UNEXPECTED {unexpected}" if unexpected else "") + f" ({info})")
+    # negative control: M's checks on a real VFE generation fail on the shape clauses
+    st = r._stats(VIEW, "run_VFE", 55) or {}
+    sh = st["rows"] / (st["games"] * st["mean_plies_after_book"])
+    say(not (r.SHAPE["M"][2][0] <= sh <= r.SHAPE["M"][2][1]) and r.SHAPE["F"][2][0] <= sh <= r.SHAPE["F"][2][1],
+        f"VFE55's real share {sh:.4f}: inside F's band {r.SHAPE['F'][2]}, outside M's {r.SHAPE['M'][2]}")
+    rc = json.loads((VIEW / "run_VFE" / "loop" / "run_config.json").read_text())
+    say(rc["changes"][-1]["diff"] == r.F_CHANGE, f"F_CHANGE equals run_VFE's real recorded change {rc['changes'][-1]['diff']}")
+    # ---- 3. the cost model on real generations, against VL2's own printed schedule ------------------------------------
+    r.F_RUN = "run_VFE2"
+    for rd in ("run_VE", "run_VH"):
+        cs = [round(r.gen_cost(VIEW, rd, g) or -1, 3) for g in have[rd] if g >= 80]
+        print(f"INFO    registered cost of real {rd} 80+: {cs} (VL2's arms.log printed VE80 6.778, VE80+81 13.454, VH80 6.778)")
+    c80, c81 = r.gen_cost(VIEW, "run_VE", 80), r.gen_cost(VIEW, "run_VE", 81)
+    say(c80 is not None and c81 is not None and abs(c80 - 6.778) < 5e-4 and abs(c80 + c81 - 13.454) < 5e-4,
+        f"gen_cost on real VE80 / VE81 = {c80:.3f} / {c80 + c81:.3f} cumulative, as VL2's schedule printed (6.778 / 13.454)")
+    fc = [r.gen_cost(VIEW, "run_VFE", g) for g in have["run_VFE"][1:]]
+    print(f"INFO    registered cost of real VFE51-60 (no resign) by this formula: {min(fc):.3f}-{max(fc):.3f} min (VFE record: 10.67-10.84 "
+          "with c0 1.95 instead of fixed 1.19 + its own updates)")
+    # ---- 4. the false-resign pool, against VL2's printed line ----------------------------------------------------------
+    gens = [g for g in have["run_VE"] if g >= 80]
+    r.BASE_GEN, r.M_FIRST = 79, 80
+    start(run, "VE")
+    r.M_LAST = 81
+    w, n, k = r.resign_pool(run, VIEW, "M")
+    stop, line = r.resign_stopped(run, VIEW, "M")
+    say((w, n, k) == (8, 552, 2) and not stop, f"resign pool on real VE80-81: {line} (VL2 printed 8/552, Wilson [0.0074, 0.0283], continue)")
+    # ---- 5. the mechanism readings on real generations (timeline minutes, histograms, held-out) -----------------------
+    mins = r.gen_minutes(VIEW, "run_VE")
+    say(all(g in mins for g in gens), f"gen_minutes on the real run_VE timeline: {{{', '.join(f'{g}: {mins.get(g, 0):.2f}' for g in gens)}}} min")
+    r.M_LAST = gens[-1]
+    for ln in r.mechanism(run, VIEW)[:20]:
+        print("INFO   " + ln)
+    # ---- 6. VL2's decision on the REAL bank (read-only): VL2 is still running -------------------------------------------
+    dec, why = r.vl2_decision(BANK)
+    say(dec is None and "has not finished" in why, f"vl2_decision on the real bank now: {why}")
+    print(f"{nfail} FAILED")
+    return 1 if nfail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

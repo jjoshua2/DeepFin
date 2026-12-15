@@ -1,0 +1,29 @@
+#!/bin/bash
+# dry.sh NAME OUTCOME [ENV=VAL ...]: hard-link the VL2 outcome bank OUTCOME (ve115 / vh115 / vl) to NAME (unless it
+# exists, for a resume), copy the VFE2 apparatus in, run the real run_VFE2.sh on it (CPU only)
+S=<SCRATCH>
+P=<CPU_PY>
+N=$1 O=$2; shift 2
+D=$S/dry/$N
+A=${APP:-$S/app}
+if [ ! -e "$D" ]; then
+  mkdir -p "$S/dry"; cp -al "$S/vl2out/$O" "$D"
+  rm -f "$D/driver.out"
+fi
+for f in driver.out launch_VFE2.out arms.log run_VFE2next/rule.json; do   # files a rerun rewrites or appends: private copies
+  [ -f "$D/$f" ] && cp "$D/$f" "$D/$f.priv" && mv "$D/$f.priv" "$D/$f"
+done
+for f in va_vfe2_rule.py run_VFE2.sh check_VFE2_ready.sh launch_scratch_VFE2.sh prepare_run_VFE2.sh; do rm -f "$D/$f"; cp "$A/$f" "$D/$f"; done
+[ -n "${RULE_SRC:-}" ] && { rm -f "$D/va_vfe2_rule.py"; cp "$RULE_SRC" "$D/va_vfe2_rule.py"; }
+[ -n "${DRIVER_SRC:-}" ] && { rm -f "$D/run_VFE2.sh"; cp "$DRIVER_SRC" "$D/run_VFE2.sh"; }
+V=<VL_SCRATCH>
+export XF_BANK=$D XF_PY=$P XF_L=$S/stubtools/fake_launcher.sh XF_TPL=$S/templates \
+  XF_PREPARE=$S/stubtools/stub_prepare.sh XF_READY=$S/stubtools/stub_ready.sh XF_FAKE_MATCH=$S/stubtools/fake_match.sh XF_DRY=1 \
+  XF_TEMPLATE=$V/dry/base_va/run_DEQ/cells/e1750_VA67_s100_c0/settings_e1750_VA67_s100_c0.json \
+  XF_ELO=${XF_ELO:-'{"M@100": 146, "F@100": 146, "M@256": 288, "F@256": 288}'} \
+  XF_SLOPE=${XF_SLOPE:-'{"100": 1, "256": 1.5}'} XF_FREE_GIB=${XF_FREE_GIB:-200} XF_MEM_GIB=${XF_MEM_GIB:-80}
+for kv in "$@"; do export "${kv?}"; done
+cd /tmp && nice -n 19 taskset -c 30,31 bash "$D/run_VFE2.sh" > "$D/driver.out" 2>&1
+rc=$?
+echo "scenario $N: rc=$rc"
+exit $rc

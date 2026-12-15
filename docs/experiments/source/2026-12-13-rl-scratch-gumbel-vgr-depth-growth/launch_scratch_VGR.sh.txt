@@ -1,0 +1,280 @@
+#!/bin/bash
+# Record 2026-12-13-rl-scratch-gumbel-vgr-depth-growth (docs/experiments/ on main): the GPU launcher of run "VGR".
+# run_VGR.sh calls it for every GPU step except the cells. launch_scratch_VFE2.sh's loop stage, unchanged except where
+# marked VGR, plus VL2's bench stage without its memory sampler, plus one arena (VG's command) for the play check:
+#   loop   ARM=M|G MAX_GEN=<g>   one loop generation of a line at the LOOP PIN (4acb64300):
+#            M   the main line from the start net VFE2's sealed decision names (run_VGRnext/start.json: line VE / VH / F,
+#                its run dir run_VE / run_VH / run_VFE2, base generation B), generations B+1..B+36: exactly the flags
+#                launch_scratch_VFE2.sh gave that line (VE: VI's VE recipe + resign; VH: + --lr 5e-4
+#                --reapply-optimizer-hparams; F: + --full-prob 0.125 --games 7680); never a config change
+#            G   run_VGR (prepare_run_VGR.sh: run_VGR/grown = the start net grown to s256x12), generations 1-40: M's flags
+#                with the documented hand-off in place of M's init (--init-checkpoint run_VGR/grown/model.pt
+#                --init-optimizer-state checkpoint --warmup-steps 0); pinned at G1, never a config change
+#   bench  PART=M_collect|G_collect|M_train|G_train   stage 0 into run_VGRnext/bench/<PART>: VL2's parts (collects at the
+#            LOOP PIN: 1,536 games, 6 x 128, 100 / 16 sims at full share 0.25, plies capped at 64 after the book, no
+#            resign; M = the start net's average, G = the grown raw net; trains at the REPLAY PIN: one replay window over
+#            VA79's rows with arm VA's flags, s256x8 / s256x12). NO memory sampler: ONE nvidia-smi memory.used query per
+#            part, while its python runs (collect: 30 s after the start; train: 35 s after the python's own gate line),
+#            written to run_VGRnext/bench/<PART>.mem_mib; a read below 4,608 MiB (the idle GPU) is not written (rc 1).
+#            A partial part is moved aside first.
+#   play   the play check into run_VGRnext/play: arena_standard.py (VG's arena command at the LOOP PIN) of the grown RAW
+#            net against the start net's RAW net, 400 games = 200 opening pairs, 100 sims a side; a partial one moved aside
+# The loop strings are launch_scratch_VFE2.sh's (sha256 bef6d19c...); the GPU gate, retry8, pincheck, lockrun and jget are
+# byte-identical to it (the PIN's memory_ceiling, utilisation < 10 %, three idle samples).
+# Stop  = touch <BANK>/<run>/loop/STOP; Pause = touch <BANK>/<run>/loop/PAUSE (loop stage).
+# Exit codes: 0 done / STOP / PAUSE boundary; 2 usage or refused settings; 3 already running; 8 GPU not idle after
+#   GATE_WAIT_S; 9 pin or run refused; anything else = the failing step's own exit code.
+set -u -o pipefail
+
+BANK=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
+PY=$HOME/projects/chess/.venv/bin/python             # shared production venv; never modified
+OPENINGS=$HOME/chess-artifacts/operations/rl-run1-pilot/openings   # read-only TRAIN/EVAL split (simple_rl split-openings)
+TB=$HOME/projects/chess/data/syzygy_3-4-5:$HOME/projects/chess/data/syzygy_6
+SF=$HOME/local_stockfish_linux_latest/stockfish/stockfish-ubuntu-x86-64-bmi2   # play_batch needs a handle; 1 node, no target uses it
+LOOP_PIN=4acb64300261f975c75b44ca8926d9194c442d0e     # arm VG's pin (VS10's: main after #1908): resign, every VI recipe
+LOOP_PINW=$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-vs10
+REPLAY_PIN=fbf5a64db3cd7b92564f4dba24616e82155802c6   # VGR: VL2's stage-0 train pin (the replay subcommand)
+REPLAY_PINW=$HOME/projects/chess-worktrees/rl-scratch-gumbel-pin-replay-fbf5a64
+OUT=$BANK/run_VGRnext
+
+# ---- the registered settings (VI's VA block; nothing here is varied between lines except where marked) -----------------
+GAMES=3840; COLLECT_PROCS=6; CONCURRENCY=128; SIMS=100; TOPK=16; C_VISIT=50; C_SCALE=1.0; POLICY_TEMP=1.0
+FULL_PROB=0.25; FAST_SIMS=16; ROOT_NOISE=1.0; ROOT_NOISE_AFTER=1.0; TEMP_START=0; TEMP_FLOOR=0; REP=in_tree_twofold
+DRAW=threefold; MAX_PLIES=450; PRESENTATIONS=2; BATCH=512; OPT=nadamw; W_WDL=0.25; VHEAD_MULT=0.25; GRAD_CLIP=zclip
+SEED=2026120601; GATE_POLL_S=20; GATE_WAIT_S=600; GATE_RETRIES=20
+LR=1e-3; WARMUP=500; INIT_OPT=fresh; LR_FLAGS=                          # recipe VH: LR 5e-4 + reapply (VGR: from start.json)
+RESIGN_FLAGS="--resign-threshold -0.9 --resign-consecutive 1 --resign-min-ply 0 --resign-playthrough 0.1 --resign-false-max 0.05"
+BENCH_GAMES=1536; BENCH_MAX_PLIES=64; REPLAY_LAST=79                      # VGR: VL2's stage-0 parts
+MEM_COLLECT_AT_S=30; MEM_TRAIN_AFTER_GATE_S=35                            # VGR: the one memory.used read per part (VL2's real polls: collect plateau by start + 14 s; train: the gate line at start + 6-7 s, CUDA init at gate + 20-25 s, plateau by gate + 27 s, the trainer ends at gate + 68-72 s)
+MEM_IDLE_MAX_MIB=4608                                                     # VGR: a read below it measured the idle GPU (= the gate's idle pass level, 4,096 + 512; VL2's polls: idle 1,360 MiB; the smallest part plateau 6,365): never sealed, rc 1
+EVAL_GAMES=400; EVAL_SIMS=100; EVAL_SEED=2026120602; ARENA_TEMP=0.1; EVAL_MAX_PLIES=600; EVAL_CONC=128; EVAL_MAX_BATCH=4096   # VG's arenas
+# ======================================================================================================================
+
+tl() { echo "$(date -Is) $*" >> "$TL"; echo "$(date -Is) $*"; }
+gate() {   # as launch_scratch_VI.sh: used memory <= the PIN's memory_ceiling(Path.home())[0], utilisation < 10 %, 3 samples
+  local ceil line used util good=0 waited=0
+  ceil=$(cd "$PINW" && PYTHONPATH=. "$PY" -c \
+    'from pathlib import Path; from chess_anti_engine.utils.gpu_gate import memory_ceiling; print(memory_ceiling(Path.home())[0])') \
+    || { tl "GATE: memory_ceiling failed"; return 1; }
+  [[ $ceil =~ ^[0-9]+$ ]] || { tl "GATE: ceiling unreadable ('$ceil')"; return 1; }
+  while :; do
+    line=$(nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits | head -1 | tr -d ' ')
+    used=${line%,*} util=${line#*,}
+    if [[ $used =~ ^[0-9]+$ && $util =~ ^[0-9]+$ ]] && (( used <= ceil && util < 10 )); then
+      good=$((good + 1)); [ "$good" -ge 3 ] && return 0
+    else good=0; fi
+    if [ "$waited" -ge "$GATE_WAIT_S" ]; then
+      tl "GATE: not idle before $1 within ${GATE_WAIT_S}s; last smi '$line' (memory.used,util%), ceiling ${ceil} MiB"; return 1
+    fi
+    sleep "$GATE_POLL_S"; waited=$((waited + GATE_POLL_S))
+  done
+}
+retry8() {
+  local label=$1 n=0 rc; shift
+  while :; do
+    "$@"; rc=$?
+    { [ $rc -eq 8 ] && [ $n -lt "$GATE_RETRIES" ]; } || return $rc
+    n=$((n + 1)); echo "$(date -Is) $label: the PIN's GPU gate refused (rc 8); retry $n/$GATE_RETRIES" >> "$TL"
+    gate "$label" || return 8
+  done
+}
+pincheck() {
+  [ "$(git -C "$PINW" rev-parse HEAD 2>/dev/null)" = "$PIN" ] || { tl "REFUSED: $PINW is not at $PIN"; exit 9; }
+  [ -n "$(git -C "$PINW" status --porcelain --untracked-files=no)" ] && { tl "REFUSED: $PINW has tracked edits"; exit 9; }
+  return 0
+}
+lockrun() {   # lockrun DIR: one launcher per run dir
+  PIDFILE=$1/launcher.pid
+  if [ -f "$PIDFILE" ] && [ -d "/proc/$(cat "$PIDFILE")" ]; then echo "already running: pid $(cat "$PIDFILE")"; exit 3; fi
+  echo $$ > "$PIDFILE"; trap 'rm -f "$PIDFILE"' EXIT
+}
+jget() { "$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2:]: d=d[k] if not isinstance(d,list) else d[int(k)]
+print(d if not isinstance(d,(dict,list)) else len(d))' "$@"; }
+# VGR: the one memory read. memread_run TRIGGER LOG OUTFILE CMD...: runs CMD with its output appended to LOG; once, while
+# the python is alive, one nvidia-smi memory.used query -> OUTFILE. TRIGGER "start": MEM_COLLECT_AT_S after the start
+# (a collect does not gate in-process; the shell gate ran before it); "gate": MEM_TRAIN_AFTER_GATE_S after the python's
+# own gate line (gpu_gate: simple_rl_loop: OK) appears in LOG. No query ever runs before that line, none after the
+# python ends, and there is never more than one per part (no sampler process, no loop of queries).
+memread_run() {
+  local trig=$1 log=$2 outf=$3 pid n0 t0 tg= done_=0 rc; shift 3
+  case "$trig" in gate|start) ;; *) tl "memread_run: unknown trigger '$trig'"; return 2;; esac
+  n0=$(grep -c '^gpu_gate: simple_rl_loop: OK' "$log" 2>/dev/null); n0=${n0:-0}
+  rm -f "$outf.tmp"
+  "$@" >> "$log" 2>&1 & pid=$!
+  t0=$(date +%s)
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$done_" = 0 ]; then
+      if [ "$trig" = start ]; then
+        [ $(( $(date +%s) - t0 )) -ge "$MEM_COLLECT_AT_S" ] && done_=1
+      else
+        [ -z "$tg" ] && [ "$(grep -c '^gpu_gate: simple_rl_loop: OK' "$log" 2>/dev/null)" -gt "$n0" ] && tg=$(date +%s)
+        [ -n "$tg" ] && [ $(( $(date +%s) - tg )) -ge "$MEM_TRAIN_AFTER_GATE_S" ] && done_=1
+      fi
+      if [ "$done_" = 1 ] && kill -0 "$pid" 2>/dev/null; then
+        nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1 | tr -d ' ' > "$outf.tmp"
+      fi
+    fi
+    sleep 1
+  done
+  wait "$pid"; rc=$?
+  return $rc
+}
+
+SI=$OUT/start.json
+MLINE=$(jget "$SI" line 2>/dev/null) || { echo "REFUSED: no $SI (run_VGR.sh writes it at its first start)"; exit 9; }
+RECIPE=$(jget "$SI" recipe) && MRUN=$(jget "$SI" run) && BASE=$(jget "$SI" base) || { echo "REFUSED: $SI unreadable"; exit 9; }
+case "$RECIPE" in VE) ;; VH) LR=5e-4; LR_FLAGS=--reapply-optimizer-hparams;; *) echo "REFUSED: start.json names recipe '$RECIPE'"; exit 9;; esac
+case "$MLINE:$MRUN" in VE:run_VE|VH:run_VH) M_NCH=5;; F:run_VFE2) M_NCH=6; FULL_PROB=0.125; GAMES=7680;;   # VGR: F adopted -> F's setting on both lines
+  *) echo "REFUSED: start.json names line '$MLINE' in '$MRUN'"; exit 9;; esac
+[[ $BASE =~ ^[0-9]+$ ]] && [ "$BASE" -ge 116 ] && [ "$BASE" -le 151 ] || { echo "REFUSED: start.json base '$BASE'"; exit 9; }
+# M's recipe: VI's VE training strings (launch_scratch_VI.sh), unchanged
+SNAPSHOT_UPDATES=125; WAVG_FLAGS="--weight-average ema --weight-average-decay 0.996"; SAMPLER_FLAGS=
+STAGE=${1:-}
+ARM=${ARM:-}
+case "$STAGE" in
+  loop)
+    case "$ARM" in
+      M)  RUN=$BANK/$MRUN;;
+      G)  RUN=$BANK/run_VGR; WARMUP=0; INIT_OPT=checkpoint;;   # VGR: the documented hand-off (#1963)
+      *) echo "ARM must be M or G"; exit 2;;
+    esac;;
+  bench|play) ARM=;;
+  *) echo "usage: ARM=M|G MAX_GEN=<g> $0 loop | PART=M_collect|G_collect|M_train|G_train $0 bench | $0 play"; exit 2;;
+esac
+REUSE_FLAG=--no-tree-reuse
+COLLECT="--openings-dir $OPENINGS --device cuda --sims $SIMS --topk $TOPK --c-visit $C_VISIT --c-scale $C_SCALE \
+ --full-prob $FULL_PROB --fast-sims $FAST_SIMS --policy-temp $POLICY_TEMP --repetition-draw $REP --draw-rule $DRAW --root-noise $ROOT_NOISE \
+ --root-noise-after $ROOT_NOISE_AFTER --temp-start $TEMP_START --temp-floor $TEMP_FLOOR $REUSE_FLAG \
+ --syzygy $TB --sf-path $SF --sf-nodes 1 --eval-chunk-rows 512 --seed $SEED"
+train_flags() {   # train_flags LR WARMUP INIT_OPT SNAPSHOT WAVG SAMPLER EXTRA
+  echo "--presentations $PRESENTATIONS --batch-size $BATCH --optimizer $OPT --lr $1 --lr-schedule flat \
+ --warmup-steps $2 --warmup-start 0 --optimizer-state continue --init-optimizer-state $3 --grad-clip $GRAD_CLIP \
+ --mirror-prob 0.5 --mirror-rule no_castling_rights --w-policy 1 --w-wdl $W_WDL --value-outcome-weight 1 \
+ --value-search-weight 0 --train-target-temp 1.0 --kl-policy 0 --kl-wdl 0 --sl-mix-frac 0 --holdout-frac 0.05${4:+ --snapshot-updates $4} --value-head-lr-mult $VHEAD_MULT${5:+ $5}${6:+ $6}${7:+ $7}"
+}
+TRAIN=$(train_flags "$LR" "$WARMUP" "$INIT_OPT" "$SNAPSHOT_UPDATES" "$WAVG_FLAGS" "$SAMPLER_FLAGS" "$LR_FLAGS")
+GROWN=$BANK/run_VGR/grown
+
+case "$STAGE" in
+# ======================================================================================================================
+loop)
+  PIN=$LOOP_PIN; PINW=$LOOP_PINW; LOOP=$RUN/loop; TL=$RUN/timeline.txt; STOP_FILE=$LOOP/STOP
+  if [ "$ARM" = M ]; then FIRST=$((BASE + 1)); LAST=$((BASE + 36)); else FIRST=1; LAST=40; fi
+  MAX_GEN=${MAX_GEN:-}
+  [[ $MAX_GEN =~ ^[0-9]+$ ]] && [ "$MAX_GEN" -ge "$FIRST" ] && [ "$MAX_GEN" -le "$LAST" ] \
+    || { echo "MAX_GEN must be $FIRST-$LAST for $ARM (got '$MAX_GEN')"; exit 2; }
+  case "$ARM" in
+    M)  { [ -f "$LOOP/$(printf 'gen_%04d' "$BASE")/train/manifest.json" ] && [ -f "$LOOP/run_config.json" ]; } \
+          || { echo "REFUSED: $LOOP has no sealed generation $BASE"; exit 9; };;
+    G)  { [ -f "$RUN/prepared_from_$MLINE$BASE.json" ] && [ -f "$GROWN/model.pt" ]; } \
+          || { echo "REFUSED: $RUN was not built by prepare_run_VGR.sh (no prepared_from_$MLINE$BASE.json or grown/model.pt)"; exit 9; };;
+  esac
+  mkdir -p "$LOOP"
+  lockrun "$RUN"
+  pincheck
+  [ -e "$STOP_FILE" ] && { tl "STOP file present ($STOP_FILE): not starting"; exit 0; }
+  if [ "$ARM" = M ]; then
+    NCH=$(jget "$LOOP/run_config.json" changes) || { tl "REFUSED: cannot read $LOOP/run_config.json"; exit 9; }
+    [ "$NCH" = "$M_NCH" ] || { tl "REFUSED: $LOOP/run_config.json holds $NCH changes (VFE2 left $M_NCH in $MRUN)"; exit 9; }
+    INIT="--random-init --model-config $BANK/models/s256x8.json"
+  else
+    if [ -f "$LOOP/run_config.json" ]; then
+      NCH=$(jget "$LOOP/run_config.json" changes) || { tl "REFUSED: cannot read $LOOP/run_config.json"; exit 9; }
+      [ "$NCH" = 0 ] || { tl "REFUSED: $LOOP/run_config.json holds $NCH changes (G is pinned at G1, never changed)"; exit 9; }
+    fi
+    INIT="--init-checkpoint $GROWN/model.pt"   # VGR: generation 0 = a copy of the grown raw net (pinned; same argv every G generation)
+  fi
+  for g in $(seq "$FIRST" "$MAX_GEN"); do
+    [ -f "$LOOP/$(printf 'gen_%04d' "$g")/train/manifest.json" ] && continue
+    [ -e "$STOP_FILE" ] && { tl "STOP before gen $g"; exit 0; }
+    gate "gen $g collect+train" || exit 8
+    tl "gen $g collect+train start ($ARM, line $MLINE's recipe ($RECIPE) + resign)"
+    # shellcheck disable=SC2086
+    retry8 "gen $g collect+train" bash -c 'cd "$1" && shift && PYTHONPATH=. exec "$@"' _ "$PINW" "$PY" -u scripts/simple_rl_loop.py run \
+      --run-dir "$LOOP" --generations "$g" --no-eval $INIT --games "$GAMES" --collect-procs "$COLLECT_PROCS" \
+      --concurrency "$CONCURRENCY" --max-plies "$MAX_PLIES" $COLLECT $RESIGN_FLAGS $TRAIN >> "$RUN/loop.log" 2>&1
+    rc=$?
+    tl "gen $g collect+train end rc=$rc"
+    [ $rc -eq 4 ] && { tl "loop stopped by a marker (STOP drain / PAUSE); rerun to resume"; exit 0; }
+    [ $rc -eq 0 ] || exit $rc
+    tl "gen $g done: collect+train sealed (record VGR: no loop matches)"
+  done
+  tl "MAX_GEN $MAX_GEN reached";;
+# ======================================================================================================================
+bench)
+  PART=${PART:-}; D=$OUT/bench/$PART; TL=$OUT/bench/timeline.txt
+  case "$PART" in M_collect|G_collect) PIN=$LOOP_PIN; PINW=$LOOP_PINW;; M_train|G_train) PIN=$REPLAY_PIN; PINW=$REPLAY_PINW;;
+    *) echo "PART must be M_collect, G_collect, M_train or G_train"; exit 2;; esac
+  mkdir -p "$OUT/bench"
+  lockrun "$OUT/bench"
+  pincheck
+  if [ -e "$D" ] || [ -e "$D.mem_mib" ]; then
+    ts=$(date -u +%Y%m%dT%H%M%SZ)
+    for x in "$D" "$D.mem_mib"; do [ -e "$x" ] && mv "$x" "$x.partial_$ts"; done
+    tl "stage 0 $PART: an earlier attempt moved aside"
+  fi
+  BCOLLECT=${COLLECT/--full-prob $FULL_PROB /--full-prob 0.25 }   # the benchmark collect at VL2's share whatever the recipe
+  TRAIN_VA=$(train_flags 1e-3 500 fresh 125 "--weight-average tail --weight-average-tail-start 0" "" "")   # arm VA's (VL2's bench)
+  case "$PART" in
+    M_collect) CMD=(simple_rl_loop.py collect --run-dir "$D" --generation 1 --init-checkpoint "$BANK/$MRUN/loop/$(printf 'gen_%04d' "$BASE")/train/model_avg.pt");;
+    G_collect) CMD=(simple_rl_loop.py collect --run-dir "$D" --generation 1 --init-checkpoint "$GROWN/model.pt");;
+    M_train|G_train) SPEC=s256x8; [ "$PART" = G_train ] && SPEC=s256x12
+      printf '%s/run_VA/loop/gen_%04d/collect\n' "$BANK" "$REPLAY_LAST" > "$OUT/bench/sources_1.txt"
+      CMD=(simple_rl_loop.py replay --out-dir "$D" --sources-file "$OUT/bench/sources_1.txt" --model-config "$BANK/models/$SPEC.json"
+           --device cuda --seed "$SEED");;
+  esac
+  gate "stage 0 $PART" || exit 8
+  tl "stage 0 $PART start"
+  case "$PART" in
+    # shellcheck disable=SC2086
+    *_collect) retry8 "stage 0 $PART" memread_run start "$OUT/bench/$PART.log" "$D.mem_mib" \
+                 bash -c 'cd "$1" && shift && PYTHONPATH=. exec "$@"' _ "$PINW" "$PY" -u "scripts/${CMD[0]}" "${CMD[@]:1}" \
+                 --games "$BENCH_GAMES" --collect-procs "$COLLECT_PROCS" --concurrency "$CONCURRENCY" --max-plies "$BENCH_MAX_PLIES" \
+                 $BCOLLECT $TRAIN;;
+    # shellcheck disable=SC2086
+    *_train) retry8 "stage 0 $PART" memread_run gate "$OUT/bench/$PART.log" "$D.mem_mib" \
+               bash -c 'cd "$1" && shift && PYTHONPATH=. exec "$@"' _ "$PINW" "$PY" -u "scripts/${CMD[0]}" "${CMD[@]:1}" \
+               $TRAIN_VA;;
+  esac
+  rc=$?
+  if [ $rc -eq 0 ] && [ -s "$D.mem_mib.tmp" ] && grep -qE '^[0-9]+$' "$D.mem_mib.tmp"; then
+    if [ "$(cat "$D.mem_mib.tmp")" -lt "$MEM_IDLE_MAX_MIB" ]; then
+      tl "stage 0 $PART: the one memory read, $(cat "$D.mem_mib.tmp") MiB, is below the idle level $MEM_IDLE_MAX_MIB MiB: it measured nothing (the part's CUDA init had not happened); not sealed"
+      rc=1
+    else mv "$D.mem_mib.tmp" "$D.mem_mib"; fi
+  fi
+  rm -f "$D.mem_mib.tmp"
+  [ $rc -eq 0 ] && [ ! -s "$D.mem_mib" ] && { tl "stage 0 $PART: no memory read was taken (the python ended before its read time, or the query failed)"; rc=1; }
+  tl "stage 0 $PART end rc=$rc (memory.used $(cat "$D.mem_mib" 2>/dev/null || echo '?') MiB, one read)"
+  exit $rc;;
+# ======================================================================================================================
+play)
+  PIN=$LOOP_PIN; PINW=$LOOP_PINW; D=$OUT/play; TL=$OUT/play_timeline.txt
+  mkdir -p "$OUT/bench"
+  lockrun "$OUT/bench"   # one stage-0 launcher at a time
+  pincheck
+  [ -e "$D/DONE" ] && { tl "play check already done"; exit 0; }
+  CAND=$GROWN/model.pt; REF=$BANK/$MRUN/loop/$(printf 'gen_%04d' "$BASE")/train/model.pt
+  { [ -f "$CAND" ] && [ -f "$REF" ]; } || { tl "REFUSED: $CAND or $REF missing"; exit 9; }
+  OPENING_PLIES=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["eval_max_plies"])' "$OPENINGS/summary.json") \
+    || { tl "REFUSED: cannot read $OPENINGS/summary.json"; exit 9; }
+  gate "play check" || exit 8
+  [ -e "$D" ] && mv "$D" "$D.partial_$(date -u +%Y%m%dT%H%M%SZ)"   # an unfinished arena is kept aside, never deleted
+  mkdir -p "$D"
+  tl "play check start (grown raw vs $MLINE$BASE raw, ${EVAL_SIMS} sims, $EVAL_GAMES games)"
+  GA="c_scale=$C_SCALE,c_visit=$C_VISIT,topk=$TOPK,policy_temp=$POLICY_TEMP,repetition_draw=$REP"
+  run_arena() { (cd "$PINW" && PYTHONPATH=. "$PY" -u scripts/arena_standard.py --mode matched_sims --search-shape training \
+    --sims "$EVAL_SIMS" --games "$EVAL_GAMES" --openings "$OPENINGS/eval.pgn" --opening-plies "$OPENING_PLIES" \
+    --max-plies "$EVAL_MAX_PLIES" --on-max-plies draw --draw-rule "$DRAW" --temperature "$ARENA_TEMP" \
+    --cand-gumbel "$GA" --ref-gumbel "$GA" --no-gumbel-noise --compile off --syzygy "$TB" \
+    --max-concurrent-games "$EVAL_CONC" --eval-max-batch "$EVAL_MAX_BATCH" --device cuda --seed "$EVAL_SEED" \
+    --candidate "$CAND" --reference "$REF" --pgn-candidate-name "cand_grown_$MLINE$BASE" \
+    --pgn-reference-name "ref_$MLINE$BASE" --label "scratch_vgr_play_check" --pause-marker "$OUT/PAUSE" \
+    --out "$D/results.jsonl" --pgn-out "$D/games.pgn" --games-out "$D/games.jsonl") >> "$D/arena.log" 2>&1; }
+  retry8 "play check" run_arena
+  rc=$?
+  tl "play check end rc=$rc"
+  [ $rc -eq 0 ] || exit $rc
+  touch "$D/DONE";;
+esac

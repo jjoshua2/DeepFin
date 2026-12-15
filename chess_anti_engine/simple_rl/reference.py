@@ -31,9 +31,8 @@ from typing import Any
 
 from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 from chess_anti_engine.simple_rl.common import (
-    COLLECT_REFERENCE, COLLECT_SETTINGS_ADDED_SINCE, UNION, input_ref, read_manifest, sha256_file, sha256_tree,
-    refuse_legacy_stockfish_mix,
-    write_manifest,
+    COLLECT_REFERENCE, COLLECT_SETTINGS_ADDED_SINCE, UNION, input_ref, read_manifest, read_source_manifest,
+    refuse_legacy_stockfish_mix, sha256_file, verified_shard_refs, write_manifest,
 )
 
 # Collect settings that say how/where the source ran, not which rows it made
@@ -76,12 +75,21 @@ def precheck_source(source_run_dir: Path, generation: int, settings: Any) -> dic
     """Cheap refusals (no shard hashing), also run by the driver before pinning."""
     src = source_collect_dir(source_run_dir, generation)
     manifest = read_manifest(src)
+    return _check_manifest(src, manifest, settings)
+
+
+def _check_manifest(src: Path, manifest: dict[str, Any] | None, settings: Any) -> dict[str, Any]:
     if manifest is None:
         raise ValueError(f"--collect-from: {src} is not sealed (no manifest.json); an arm references only a "
                          "sealed collect")
     if COLLECT_REFERENCE in manifest:
         raise ValueError(f"--collect-from: {src} is itself a reference collect; point the arm at the run "
                          f"that holds the rows ({manifest[COLLECT_REFERENCE]['source_run_dir']})")
+    _require(manifest.get("stage") == "collect", f"{src}: expected a collect stage")
+    for key, name in (("shards", "shards"), ("games", "games.jsonl"), ("starts", "starts.txt")):
+        ref = manifest.get("outputs", {}).get(key) or {}
+        _require(bool(ref.get("sha256")) and Path(ref.get("path", "")).name == name,
+                 f"{src}: missing or misdirected {key} output")
     diff = settings_diff(manifest, settings)
     if diff:
         raise ValueError(f"--collect-from: this arm's collect settings differ from the source collect's {diff}; "
@@ -95,45 +103,54 @@ def _require(cond: bool, msg: str) -> None:
 
 
 def reference_collect(*, collect_dir: Path, generation: int, source_run_dir: Path, actor_checkpoint: Path,
-                      gen0_model: Path, train_jsonl: Path, settings: Any) -> dict[str, Any]:
+                      gen0_model: Path, train_jsonl: Path, settings: Any, check_only: bool = False) -> dict[str, Any]:
     """Seal ``collect_dir`` as a verified reference to the source run's
-    generation-``generation`` collect. Returns the source's stats."""
+    generation-``generation`` collect. A redo checks the source before
+    unsealing any existing stages with ``check_only=True``."""
     src_run = Path(source_run_dir).resolve()
     src = source_collect_dir(src_run, generation)
     collect_dir = Path(collect_dir)
     _require(src.resolve() != collect_dir.resolve(), "the source is this run")
-    manifest = precheck_source(src_run, generation, settings)
-    for name, ref in sorted(manifest.get("outputs", {}).items()):
-        p = src / Path(ref["path"]).name  # recorded as given (maybe relative); the file is the source's own
-        _require(p.exists() and sha256_tree(p) == ref["sha256"],
+    manifest, digest = read_source_manifest(src)
+    _check_manifest(src, manifest, settings)
+    source_manifest = {"path": str(src / "manifest.json"), "sha256": digest}
+    shards = verified_shard_refs(src, manifest)
+    outputs = manifest["outputs"]
+    checked = {}
+    for name, ref in sorted(outputs.items()):
+        if name == "shards":
+            continue
+        p = src / Path(ref["path"]).name
+        actual = input_ref(p)
+        _require(p.is_file() and actual["sha256"] == ref["sha256"],
                  f"the source collect's {name} ({p}) no longer matches the sha256 its manifest sealed")
+        checked[name] = actual
     src_gen0 = src_run / "gen_0000" / "model.pt"
     gen0_manifest = read_manifest(src_run / "gen_0000")
+    gen0_ref = input_ref(src_gen0)
+    src_gen0_sha = gen0_ref["sha256"]
     _require(gen0_manifest is not None and src_gen0.is_file()
-             and sha256_file(src_gen0) == gen0_manifest["outputs"]["model"]["sha256"],
+             and src_gen0_sha == gen0_manifest["outputs"]["model"]["sha256"],
              f"the source's generation-0 model {src_gen0} is not sealed or no longer matches its manifest")
-    src_gen0_sha = sha256_file(src_gen0)
     _require(sha256_file(gen0_model) == src_gen0_sha,
              f"this arm's generation-0 model is not the source's ({src_gen0_sha[:12]}); start the arm from the "
              "same --init-checkpoint")
-    actor_sha = sha256_file(actor_checkpoint)
-    _require(manifest["inputs"]["checkpoint"]["sha256"] == actor_sha,
+    _require(actor_checkpoint.is_file() and train_jsonl.is_file(), "missing actor checkpoint or TRAIN openings")
+    actor = input_ref(actor_checkpoint)
+    _require(manifest["inputs"]["checkpoint"]["sha256"] == actor["sha256"],
              f"the source collect was played by {manifest['inputs']['checkpoint']['sha256'][:12]}, not this arm's "
-             f"generation {generation - 1} model ({actor_sha[:12]}): its rows would be off-policy for this arm")
-    _require(manifest["inputs"]["train_openings"]["sha256"] == sha256_file(train_jsonl),
+             f"generation {generation - 1} model ({actor['sha256'][:12]}): its rows would be off-policy for this arm")
+    openings = input_ref(train_jsonl)
+    _require(manifest["inputs"]["train_openings"]["sha256"] == openings["sha256"],
              f"the source collect used other TRAIN openings than {train_jsonl}")
+    if check_only:
+        return dict(manifest.get("stats", {}))
     if collect_dir.exists():
         shutil.rmtree(collect_dir)  # an unsealed attempt; never the source (checked above)
     collect_dir.mkdir(parents=True)
-    inputs: dict[str, Any] = {"checkpoint": input_ref(actor_checkpoint), "train_openings": input_ref(train_jsonl),
-                              "source_collect_manifest": input_ref(src / "manifest.json"),
-                              "source_gen0_model": input_ref(src_gen0),
-                              "source_games": input_ref(src / "games.jsonl"),
-                              "source_starts": input_ref(src / "starts.txt")}
-    shards = sorted((src / "shards").iterdir())
-    _require(bool(shards), f"{src}/shards is empty")
-    for p in shards:
-        inputs[f"source_shard_{p.name}"] = input_ref(p)
+    inputs = {"checkpoint": actor, "train_openings": openings, "source_collect_manifest": source_manifest,
+              "source_gen0_model": gen0_ref, "source_games": checked["games"], "source_starts": checked["starts"],
+              **shards}
     ref = {"source_run_dir": str(src_run), "source_collect_dir": str(src),
            "source_manifest_sha256": inputs["source_collect_manifest"]["sha256"],
            "source_gen0_model_sha256": src_gen0_sha, "source_shard_files": len(shards)}
