@@ -788,6 +788,21 @@ class TransformerConfig:
     phase_piece_thresholds: tuple[int, int] | list[int] | str | None = (
         DEFAULT_PHASE_PIECE_THRESHOLDS
     )
+    # [loop_start, loop_start + loop_length) in physical blocks, zero-based.
+    loop_start: int = 0
+    loop_length: int = 0
+    loop_passes: int = 1
+
+
+def validate_loop(start: int, length: int, passes: int, num_layers: int) -> None:
+    if any(type(v) is not int for v in (start, length, passes)):
+        raise ValueError("loop_start, loop_length and loop_passes must be integers")
+    if (start, length, passes) == (0, 0, 1):
+        return
+    if passes not in (2, 3):
+        raise ValueError("loop_passes must be 2 or 3 for a tied segment")
+    if start < 0 or length < 1 or start + length > num_layers:
+        raise ValueError("loop segment must be nonempty and within the trunk")
 
 
 def _resolve_ffn_mults(
@@ -950,6 +965,18 @@ class ChessNet(nn.Module):
         )
         input_embed_dim = self.embed_dim_by_layer[0]
         output_embed_dim = self.embed_dim_by_layer[-1]
+        validate_loop(cfg.loop_start, cfg.loop_length, cfg.loop_passes, cfg.num_layers)
+        self.loop_start = cfg.loop_start
+        self.loop_stop = cfg.loop_start + cfg.loop_length
+        self.loop_passes = cfg.loop_passes
+        self.loop_gates: nn.Parameter | None = None
+        if cfg.loop_passes > 1:
+            widths = self.embed_dim_by_layer[self.loop_start:self.loop_stop]
+            if len(set(widths)) != 1:
+                raise ValueError("loop segment requires equal block widths")
+            if cfg.use_smolgen and self.smolgen_mode == "shared" and widths[0] != input_embed_dim:
+                raise ValueError("shared Smolgen requires the loop width to equal the input width")
+            self.loop_gates = nn.Parameter(torch.zeros(cfg.loop_passes - 1))
         self.ffn_mult_by_layer = _resolve_ffn_mults(
             scalar=float(cfg.ffn_mult),
             by_layer=cfg.ffn_mult_by_layer,
@@ -1281,9 +1308,41 @@ class ChessNet(nn.Module):
             rel = rel.to(dtype=dtype)
         return rel
 
+    def _run_block(
+        self, idx: int, blk: nn.Module, t: torch.Tensor, phase_idx: torch.Tensor | None,
+        shared_smolgen_bias: torch.Tensor | None, relations_f: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Recompute all token-dependent bias on every visit to this block."""
+        smolgen_bias = shared_smolgen_bias
+        if self.layer_smolgens is not None:
+            smolgen_bias = self.layer_smolgens[idx](t, phase_idx)
+        smolgen_bias = self._attention_bias_for_layer(
+            idx,
+            smolgen_bias,
+            dtype=t.dtype,
+            device=t.device,
+        )
+        if self.dynamic_relation_weight is not None and relations_f is not None:
+            dyn = torch.einsum(
+                "hk,bkft->bhft",
+                self.dynamic_relation_weight[idx].to(dtype=t.dtype),
+                relations_f,
+            )
+            smolgen_bias = dyn if smolgen_bias is None else smolgen_bias + dyn
+        if self._use_grad_ckpt and self.training:
+            t = cast(torch.Tensor, grad_checkpoint(blk, t, smolgen_bias, use_reentrant=False))
+        else:
+            t = cast(torch.Tensor, blk(t, smolgen_bias))
+        return t
+
     def _encode_tokens(
-        self, x: torch.Tensor, relations: torch.Tensor | None = None,
+        self, x: torch.Tensor, relations: torch.Tensor | None = None, *, eval_passes: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        passes = self.loop_passes
+        if eval_passes is not None:
+            if self.training or type(eval_passes) is not int or not 1 <= eval_passes <= passes:
+                raise ValueError("eval_passes is evaluation-only and must be an integer from 1 to loop_passes")
+            passes = eval_passes
         b, c, h, w = x.shape
         assert (h, w) == (8, 8)
         phase_idx = self._phase_indices_from_input(x)
@@ -1328,28 +1387,23 @@ class ChessNet(nn.Module):
         shared_smolgen_bias = self.smolgen(t, phase_idx) if self.smolgen is not None else None
         balance_terms: list[torch.Tensor] = []
         balance_weight = float(getattr(self, "resid_channel_balance_weight", 0.0) or 0.0)
+        if self.training and self.loop_gates is not None and (
+            self.resid_channel_dropout or balance_weight
+        ):
+            raise ValueError("tied passes do not support residual channel dropout or balance loss")
         for idx, blk in enumerate(self.blocks):
-            smolgen_bias = shared_smolgen_bias
-            if self.layer_smolgens is not None:
-                smolgen_bias = self.layer_smolgens[idx](t, phase_idx)
-            smolgen_bias = self._attention_bias_for_layer(
-                idx,
-                smolgen_bias,
-                dtype=t.dtype,
-                device=t.device,
-            )
-            if self.dynamic_relation_weight is not None and relations_f is not None:
-                dyn = torch.einsum(
-                    "hk,bkft->bhft",
-                    self.dynamic_relation_weight[idx].to(dtype=t.dtype),
-                    relations_f,
-                )
-                smolgen_bias = dyn if smolgen_bias is None else smolgen_bias + dyn
             t_in = t
-            if self._use_grad_ckpt and self.training:
-                t = cast(torch.Tensor, grad_checkpoint(blk, t_in, smolgen_bias, use_reentrant=False))
-            else:
-                t = cast(torch.Tensor, blk(t_in, smolgen_bias))
+            t = self._run_block(idx, blk, t, phase_idx, shared_smolgen_bias, relations_f)
+            if self.loop_gates is not None and idx + 1 == self.loop_stop:
+                # Repeat before the exit width adapter. Internal adapters are
+                # identities by construction. Keep the graph at gate zero so
+                # that the gate can learn on the first update.
+                for repeat in range(passes - 1):
+                    previous = t
+                    bias = self.smolgen(t, phase_idx) if self.smolgen is not None else None
+                    for j in range(self.loop_start, self.loop_stop):
+                        t = self._run_block(j, self.blocks[j], t, phase_idx, bias, relations_f)
+                    t = previous + self.loop_gates[repeat] * (t - previous)
             if self.training and balance_weight > 0.0:
                 delta = (t - t_in).float()
                 energy = delta.square().mean(dim=(0, 1)).clamp_min(1e-12)
@@ -1396,8 +1450,9 @@ class ChessNet(nn.Module):
         legal_flat: torch.Tensor,
         legal_counts: torch.Tensor,
         relations: torch.Tensor | None = None,
+        *, eval_passes: int | None = None,
     ) -> dict[str, torch.Tensor]:
-        t, relations_f = self._encode_tokens(x, relations)
+        t, relations_f = self._encode_tokens(x, relations, eval_passes=eval_passes)
         pol_ft_bias: torch.Tensor | None = None
         if self.policy_relation_weight is not None and relations_f is not None:
             pol_ft_bias = torch.einsum(
@@ -1418,8 +1473,9 @@ class ChessNet(nn.Module):
         legal_flat: torch.Tensor,
         legal_rows: torch.Tensor,
         relations: torch.Tensor | None = None,
+        *, eval_passes: int | None = None,
     ) -> dict[str, torch.Tensor]:
-        t, relations_f = self._encode_tokens(x, relations)
+        t, relations_f = self._encode_tokens(x, relations, eval_passes=eval_passes)
         pol_ft_bias: torch.Tensor | None = None
         if self.policy_relation_weight is not None and relations_f is not None:
             pol_ft_bias = torch.einsum(
@@ -1441,17 +1497,20 @@ class ChessNet(nn.Module):
         legal_counts: torch.Tensor | None = None,
         legal_rows: torch.Tensor | None = None,
         relations: torch.Tensor | None = None,
+        *, eval_passes: int | None = None,
     ) -> dict[str, torch.Tensor]:
         if legal_flat is not None or legal_counts is not None or legal_rows is not None:
             if legal_flat is None:
                 raise ValueError("legal_flat must be provided for legal policy forward")
             if legal_rows is not None:
-                return self.forward_legal_policy_rows(x, legal_flat, legal_rows, relations=relations)
+                return self.forward_legal_policy_rows(x, legal_flat, legal_rows, relations=relations,
+                                                      eval_passes=eval_passes)
             if legal_counts is None:
                 raise ValueError("legal_counts must be provided with legal_flat")
-            return self.forward_legal_policy(x, legal_flat, legal_counts, relations=relations)
+            return self.forward_legal_policy(x, legal_flat, legal_counts, relations=relations,
+                                             eval_passes=eval_passes)
 
-        t, relations_f = self._encode_tokens(x, relations)
+        t, relations_f = self._encode_tokens(x, relations, eval_passes=eval_passes)
         pol_ft_bias: torch.Tensor | None = None
         if self.policy_relation_weight is not None and relations_f is not None:
             pol_ft_bias = torch.einsum(

@@ -24,7 +24,7 @@ from chess_anti_engine.utils.architecture import (
 )
 
 from .tiny import TinyNet
-from .transformer import ChessNet, TransformerConfig
+from .transformer import ChessNet, TransformerConfig, validate_loop
 
 # Bump this when ModelConfig gains a field that a defaulted value would
 # misrepresent. Trainer embeds this version when saving; the UCI loader
@@ -63,7 +63,8 @@ from .transformer import ChessNet, TransformerConfig
 # `dataclasses.asdict(ModelConfig)`, which emits the key even when it is None.
 # An arena / audit / UCI run driven from a pre-merge worktree will hard-fail on
 # a fresh checkpoint -- loudly, which is the point, but plan the merge for it.
-ARCH_SCHEMA_VERSION = 20
+ARCH_SCHEMA_VERSION = 20  # ordinary checkpoints, readable by deployed v20 workers
+TIED_PASS_SCHEMA_VERSION = 21  # explicit extension, requires all three loop fields
 
 
 @dataclass
@@ -127,6 +128,53 @@ class ModelConfig:
     phase_piece_thresholds: tuple[int, int] = DEFAULT_PHASE_PIECE_THRESHOLDS
 
 
+@dataclass(kw_only=True)
+class TiedPassModelConfig(ModelConfig):
+    """An explicit topology extension. Ordinary v20 checkpoint and manifest
+    payloads stay byte-compatible. Tied checkpoints write v21 so older
+    strict loaders refuse them before loading a single weight.
+    """
+
+    loop_start: int
+    loop_length: int
+    loop_passes: int
+
+    def __post_init__(self) -> None:
+        if self.kind != "transformer":
+            raise ValueError("tied passes require a transformer")
+        validate_loop(self.loop_start, self.loop_length, self.loop_passes, self.num_layers)
+        if self.loop_passes == 1:
+            raise ValueError("omit loop fields for a single pass")
+
+
+_LOOP_KEYS = ("loop_start", "loop_length", "loop_passes")
+
+
+def model_config_type(payload: dict) -> type[ModelConfig]:
+    """Recognize only complete loop specs, including on resume."""
+    present = set(payload).intersection(_LOOP_KEYS)
+    if not present:
+        return ModelConfig
+    if len(present) != len(_LOOP_KEYS):
+        raise ValueError("loop_start, loop_length and loop_passes must be supplied together")
+    return TiedPassModelConfig
+
+
+def arch_version(config_type: type[ModelConfig]) -> int:
+    return TIED_PASS_SCHEMA_VERSION if issubclass(config_type, TiedPassModelConfig) else ARCH_SCHEMA_VERSION
+
+
+def checkpoint_arch(cfg: ModelConfig) -> dict:
+    """The exact architecture payload shared by training and export."""
+    return {"_schema_version": arch_version(type(cfg)), **dataclasses.asdict(cfg)}
+
+
+def _loop_fields(cfg: ModelConfig) -> dict[str, int]:
+    if isinstance(cfg, TiedPassModelConfig):
+        return {k: getattr(cfg, k) for k in _LOOP_KEYS}
+    return {}
+
+
 def model_config_from_manifest_dict(mc: dict) -> ModelConfig:
     """Build a ModelConfig from the ``model_config`` block of a publish manifest.
 
@@ -138,7 +186,8 @@ def model_config_from_manifest_dict(mc: dict) -> ModelConfig:
     silently rebuild with checkpointing OFF on resume and large runs could OOM.
     """
     num_layers = int(mc.get("num_layers", 6))
-    return ModelConfig(
+    return model_config_type(mc)(
+        **{k: mc[k] for k in _LOOP_KEYS if k in mc},
         kind=str(mc.get("kind", "transformer")),
         embed_dim=int(mc.get("embed_dim", 256)),
         num_layers=num_layers,
@@ -314,12 +363,16 @@ def _reject_incompatible_arch_schema(arch: dict) -> None:
     silent topology/optimizer-state mismatch this path prevents.
     """
     version = arch.get("_schema_version")
-    if isinstance(version, int) and version > ARCH_SCHEMA_VERSION:
+    config_type = model_config_type(arch)
+    supported = arch_version(config_type)
+    if config_type is TiedPassModelConfig and (type(version) is not int or version < supported):
+        raise ValueError(f"tied passes require checkpoint arch schema v{supported}")
+    if isinstance(version, int) and version > supported:
         raise ValueError(
             f"checkpoint arch schema v{version} is newer than this build "
-            f"(v{ARCH_SCHEMA_VERSION}); upgrade chess_anti_engine before resuming"
+            f"(v{supported}); upgrade chess_anti_engine before resuming"
         )
-    valid = {f.name for f in dataclasses.fields(ModelConfig)}
+    valid = {f.name for f in dataclasses.fields(config_type)}
     unknown = {k for k in arch if k != "_schema_version"} - valid
     if unknown:
         raise ValueError(
@@ -348,7 +401,8 @@ def model_config_from_flat_config(
     smaller fallback models when those keys were absent.
     """
     num_layers = int(cfg.get("num_layers", num_layers_default))
-    return ModelConfig(
+    return model_config_type(cfg)(
+        **{k: cfg[k] for k in _LOOP_KEYS if k in cfg},
         kind=str(cfg.get("model", "transformer")),
         embed_dim=int(cfg.get("embed_dim", embed_dim_default)),
         num_layers=num_layers,
@@ -423,6 +477,7 @@ def model_config_to_manifest_dict(cfg: ModelConfig) -> dict:
         num_layers=int(cfg.num_layers),
     )
     return {
+        **_loop_fields(cfg),
         "kind": str(cfg.kind),
         "embed_dim": int(cfg.embed_dim),
         "num_layers": int(cfg.num_layers),
@@ -538,6 +593,7 @@ def build_model(cfg: ModelConfig) -> torch.nn.Module:
         return _attach_runtime_model_metadata(TinyNet(in_planes=in_planes), cfg)
     if cfg.kind == "transformer":
         tcfg = TransformerConfig(
+            **_loop_fields(cfg),
             in_planes=in_planes,
             embed_dim=int(cfg.embed_dim),
             num_layers=int(cfg.num_layers),

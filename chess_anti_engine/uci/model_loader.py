@@ -18,10 +18,13 @@ import torch
 
 from chess_anti_engine.encoding.lc0 import LC0_HISTORY_LEGACY, normalize_lc0_history_encoding
 from chess_anti_engine.model import (
-    ARCH_SCHEMA_VERSION,
+    ARCH_SCHEMA_VERSION as ARCH_SCHEMA_VERSION,
     ModelConfig,
+    TiedPassModelConfig,
+    arch_version,
     build_model,
     load_state_dict_tolerant,
+    model_config_type,
     normalize_embed_dim_by_layer,
     normalize_ffn_mult_by_layer,
 )
@@ -91,14 +94,15 @@ def _model_config_from_params(params: dict) -> ModelConfig:
     overlap with ``ModelConfig`` is small and well-defined.
     """
     kind = str(params.get("model", "transformer"))
-    valid = {f.name for f in fields(ModelConfig)}
+    config_type = model_config_type(params)
+    valid = {f.name for f in fields(config_type)}
     filtered = {k: v for k, v in params.items() if k in valid}
     filtered.setdefault("kind", kind)
   # 'use_smolgen' is stored as the negation 'no_smolgen' in some trials.
     if "no_smolgen" in params and "use_smolgen" not in filtered:
         filtered["use_smolgen"] = not bool(params["no_smolgen"])
     _normalize_config_fields(filtered)
-    return ModelConfig(**filtered)
+    return config_type(**filtered)
 
 
 def model_config_from_arch(arch: dict) -> ModelConfig:
@@ -115,12 +119,16 @@ def model_config_from_arch(arch: dict) -> ModelConfig:
     if not isinstance(arch.get("_schema_version"), int):
         raise ValueError("embedded arch is missing an integer _schema_version")
     version = int(arch["_schema_version"])
-    if version > ARCH_SCHEMA_VERSION:
+    config_type = model_config_type(arch)
+    supported = arch_version(config_type)
+    if config_type is TiedPassModelConfig and version < supported:
+        raise ValueError(f"tied passes require checkpoint arch schema v{supported}")
+    if version > supported:
         raise ValueError(
             f"checkpoint arch schema v{version} is newer than this loader "
-            f"(v{ARCH_SCHEMA_VERSION}); upgrade chess_anti_engine"
+            f"(v{supported}); upgrade chess_anti_engine"
         )
-    valid = {f.name for f in fields(ModelConfig)}
+    valid = {f.name for f in fields(config_type)}
     payload = {k: v for k, v in arch.items() if k != "_schema_version"}
     unknown = set(payload) - valid
     if unknown:
@@ -130,7 +138,7 @@ def model_config_from_arch(arch: dict) -> ModelConfig:
             "Upgrade the package or re-save the checkpoint."
         )
     _normalize_config_fields(payload)
-    return ModelConfig(**payload)
+    return config_type(**payload)
 
 
 def _history_encoding_from_mapping(mapping: dict | None) -> str | None:

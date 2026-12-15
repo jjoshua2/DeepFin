@@ -21,7 +21,7 @@ import os
 import shlex
 import shutil
 import sys
-from dataclasses import asdict, fields
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -127,18 +127,21 @@ def random_init_arch(*, model_config: str | None, arch_from: str | None) -> tupl
     --model-config JSON overrides, strictly parsed (an unknown key is refused)."""
     import torch
 
-    from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig
+    from chess_anti_engine.model import ModelConfig, arch_version, checkpoint_arch, model_config_type
     from chess_anti_engine.uci.model_loader import model_config_from_arch
 
     if arch_from:
         base = dict(torch.load(arch_from, map_location="cpu", weights_only=True)["arch"])
+        if "_schema_version" in base:
+            model_config_from_arch(base)  # reject newer schemas before changing the version
     else:
-        base = {"_schema_version": ARCH_SCHEMA_VERSION, **asdict(ModelConfig())}
+        base = checkpoint_arch(ModelConfig())
     overrides = json.loads(Path(model_config).read_text()) if model_config else {}
-    unknown = set(overrides) - {f.name for f in fields(ModelConfig)}
+    config_type = model_config_type({**base, **overrides})
+    unknown = set(overrides) - {f.name for f in fields(config_type)}
     if unknown:
         raise SystemExit(f"--model-config has unknown ModelConfig keys {sorted(unknown)}")
-    arch = {**base, **overrides, "_schema_version": ARCH_SCHEMA_VERSION}
+    arch = {**base, **overrides, "_schema_version": arch_version(config_type)}
     return arch, model_config_from_arch(arch)
 
 
