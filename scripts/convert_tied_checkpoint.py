@@ -223,8 +223,15 @@ def _expand_weights(
     return expanded(raw), expanded(avg), dict(carry, tensors=ema)
 
 
+def _require_cpu_build() -> None:
+    # The source manifest may describe CUDA training. Conversion never uses
+    # its device, even to validate the saved CUDA RNG bytes.
+    _require(torch.version.cuda is None and torch.version.hip is None, "conversion requires a CPU build of torch")
+
+
 def convert_payloads(raw: dict, average: dict, carry: dict, *, passes: int) -> dict:
     """Convert a verified triple offline. Inherited tensors share storage with the inputs."""
+    _require_cpu_build()
     _require(type(passes) is int and passes in (2, 3), "expected two or three passes")
     _require(average.keys() == {"arch", "model"}, "unexpected averaged payload")
     arch = raw["arch"]
@@ -308,6 +315,7 @@ def _read_parent(train_dir: Path, manifest_sha256: str) -> tuple[dict, dict, dic
 
 def convert_sealed(train_dir: Path, output_dir: Path, *, manifest_sha256: str, passes: int) -> dict:
     """Create a new offline bundle. Only SHA256SUMS marks completion."""
+    _require_cpu_build()
     if output_dir.exists() or output_dir.is_symlink():
         raise FileExistsError(output_dir)
     _require(not output_dir.resolve().is_relative_to(train_dir.resolve()), "output inside parent train directory")

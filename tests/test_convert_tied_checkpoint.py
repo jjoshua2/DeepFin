@@ -256,3 +256,15 @@ def test_refuse_corrupt_seals_and_overwrite(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         convert_sealed(src, dst, manifest_sha256=sha, passes=2)
     assert (dst / "model.pt").read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_refuse_accelerator_build_before_opening_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str,
+) -> None:
+    monkeypatch.setattr(torch.version, backend, "test")
+    with pytest.raises(ValueError, match="CPU build"):
+        convert_sealed(tmp_path / "missing", tmp_path / "out", manifest_sha256="0" * 64, passes=2)
+    with pytest.raises(ValueError, match="CPU build"):
+        convert_payloads({}, {}, {}, passes=2)
+    assert not (tmp_path / "out").exists()
