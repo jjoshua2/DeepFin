@@ -1,0 +1,91 @@
+"""Content inventory and stage locks. All paths in reports are relative."""
+
+from pathlib import Path
+
+from records import CAL, FIT, QUOTA, TEST, file_sha, read, require, save
+
+CODE = Path(__file__).resolve().parent
+PAIR = ("tied", "untied")
+ARMS = (*PAIR, "plain")
+BUNDLE = {"model.pt", "model_avg.pt", "weight_average_state.pt", "conversion.json"}
+SEAL = "SHA256SUMS"
+
+
+def study_sources():
+    return {p.name: file_sha(p) for p in sorted(CODE.glob("*.py"))}
+
+
+def inventory(root, exclude=()):
+    paths = sorted(root.rglob("*"))
+    require(not any(p.is_symlink() for p in paths), "symlink in output")
+    return {
+        p.relative_to(root).as_posix(): file_sha(p)
+        for p in paths
+        if p.is_file() and p.relative_to(root).as_posix() not in exclude
+    }
+
+
+def check_seal(root, expected):
+    lines = (root / SEAL).read_text(encoding="ascii").splitlines()
+    files = inventory(root, {SEAL})
+    require(
+        set(files) == set(expected) and sorted(lines) == sorted(f"{v}  {k}" for k, v in files.items()),
+        "missing, changed, or unexpected files",
+    )
+    return files
+
+
+def stage_files():
+    locks = {
+        "inputs": [
+            "provenance.json",
+            "history.json",
+            "sources.json",
+            "bundle/SHA256SUMS",
+            *(f"bundle/{name}" for name in sorted(BUNDLE)),
+            *(name for g in QUOTA for name in (f"panel{g}.npz", f"selection{g}.json")),
+        ],
+        "models": ["order.npy", *(f"{a}.{ext}" for a in ARMS for ext in ("pt", "json"))],
+        "regression": [name for a in PAIR for name in (f"{a}{FIT}.npz", f"{a}-fit.json")],
+        "calibration": [name for a in PAIR for name in (f"{a}{CAL}.npz", f"{a}-cut.json")],
+        "testing": ["subset.json", *(f"{a}{g}.npz" for g in TEST for a in (*ARMS, "original"))],
+    }
+    return locks
+
+
+def expected_files():
+    locks = stage_files()
+    return {
+        "report.json",
+        "cost.json",
+        *(f"lock-{k}.json" for k in locks),
+        *(f for files in locks.values() for f in files),
+    }
+
+
+def freeze(root, key):
+    files = {name: file_sha(root / name) for name in stage_files()[key]}
+    lock = root / f"lock-{key}.json"
+    save(lock, files)
+    print(f"Frozen {key} {file_sha(lock)}", flush=True)
+
+
+def validate_locks(root, files):
+    for key, names in stage_files().items():
+        require(read(root / f"lock-{key}.json") == {n: files[n] for n in names}, f"drift after {key} lock")
+    require(read(root / "provenance.json")["study"] == study_sources(), "study source drift")
+    check_seal(root / "bundle", BUNDLE)
+
+
+def publish(root, budget):
+    files = inventory(root)
+    require(set(files) == expected_files(), "incomplete study")
+    validate_locks(root, files)
+    contents = "".join(f"{v}  {k}\n" for k, v in files.items())
+    pending = root / ".pending"
+    with pending.open("x", encoding="ascii") as f:
+        f.write(contents)
+    budget()
+    (root / SEAL).hardlink_to(pending)
+    pending.unlink()
+    return file_sha(root / SEAL)

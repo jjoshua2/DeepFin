@@ -1,0 +1,340 @@
+"""Paired postprocessing from saved arrays, independent of the chess model and torch."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from records import CAL, FIT, TEST, check_labels, hash_key, read, require
+
+
+def logs(z):
+    shifted = z - np.max(z, axis=1, keepdims=True)
+    return shifted - np.log(np.exp(shifted).sum(1, keepdims=True))
+
+
+def metrics(data, policy, wdl):
+    p = data["policy_target"].astype(np.float64)
+    legal, y = data["legal_mask"].astype(bool), data["wdl_target"].astype(np.int64)
+    check_labels(p, data["legal_mask"], data["wdl_target"], data["has_root_log_prior"])
+    require(
+        p.shape == policy.shape
+        and wdl.shape == (len(y), 3)
+        and np.isfinite(policy).all()
+        and np.isfinite(wdl).all(),
+        "invalid logits",
+    )
+    p /= p.sum(1, keepdims=True)
+    lp = logs(np.where(legal, policy.astype(float), -np.inf))
+    lw = logs(wdl.astype(float))
+    ce = -(p * np.where(legal, lp, 0)).sum(1)
+    ix = np.arange(len(y))
+    nll = -lw[ix, y]
+    return {
+        "loss": ce + 0.25 * nll,
+        "ce": ce,
+        "nll": nll,
+        "pmiss": p[ix, lp.argmax(1)] < p.max(1),
+        "wmiss": lw.argmax(1) != y,
+        "pc": lp.max(1) >= np.log(0.8),
+        "wc": lw.max(1) >= np.log(0.8),
+        "large": np.abs(np.exp(lw[:, 0]) - np.exp(lw[:, 2]) - (1 - y)) >= 1,
+    }
+
+
+def fit(features, d):
+    x = features.astype(float)
+    require(np.isfinite(x).all() and np.isfinite(d).all() and len(d) == len(x), "invalid fit input")
+    scale, mu = x.std(0), x.mean(0)
+    keep = scale >= 1e-6
+    require(keep.any(), "constant features")
+    z = (x[:, keep] - mu[keep]) / scale[keep]
+    covariance = z.T @ z / len(x)
+    coeff = np.zeros_like(mu)
+    coeff[keep] = np.linalg.solve(covariance + np.eye(keep.sum()), z.T @ (d - d.mean()) / len(x)) / scale[keep]
+    eigen = np.linalg.eigvalsh(covariance)
+    return {
+        "beta": coeff.tolist(),
+        "offset": float(d.mean() - mu @ coeff),
+        "rank": int(np.linalg.matrix_rank(z)),
+        "channels": int(keep.sum()),
+        "df": float(np.sum(eigen / (1 + eigen))),
+    }
+
+
+def score(features, fitted):
+    # Use the same reduction for a single board and for a batch.
+    result = (features.astype(float) * np.asarray(fitted["beta"])).sum(1) + fitted["offset"]
+    require(np.isfinite(result).all(), "nonfinite score")
+    return result
+
+
+def ties(rows, domain):
+    return np.array([hash_key(domain, r["x_hash"]) for r in rows])
+
+
+def cutoff(values, rows):
+    require(len(values) == len(rows) and len(rows) % 4 == 0, "calibration shape")
+    t = ties(rows, "tie")
+    i = np.lexsort((t, values))[-len(values) // 4]
+    return {
+        "threshold": float(values[i]),
+        "tie": str(t[i]),
+        "equal": int((values == values[i]).sum()),
+        "sd": float(values.std()),
+    }
+
+
+def route(values, rows, cut):
+    high = values > cut["threshold"]
+    equal = values == cut["threshold"]
+    return high | (equal & (ties(rows, "tie") >= cut["tie"]))
+
+
+def targets(root, g):
+    with np.load(root / f"panel{g}.npz", allow_pickle=False) as z:
+        return {k: z[k] for k in ("legal_mask", "policy_target", "wdl_target", "has_root_log_prior")}
+
+
+def fit_from_disk(root, arm):
+    data = targets(root, FIT)
+    with np.load(root / f"{arm}{FIT}.npz", allow_pickle=False) as z:
+        a, b = metrics(data, z["p"], z["w"]), metrics(data, z["lp"], z["lw"])
+        return fit(z["features"], a["loss"] - b["loss"])
+
+
+def calibrate(root, arm, fitted):
+    with np.load(root / f"{arm}{CAL}.npz", allow_pickle=False) as z:
+        features = z["features"]
+    rows = read(root / f"selection{CAL}.json")["records"]
+    values = score(features, fitted)
+    cut = cutoff(values, rows)
+    require(route(values, rows, cut).sum() == len(rows) // 4, "ambiguous calibration ties")
+    return cut
+
+
+def ranks(a):
+    _, inv, counts = np.unique(a, return_inverse=True, return_counts=True)
+    return (np.cumsum(counts) - 0.5 * counts)[inv]
+
+
+def comparison(d, r):
+    """Mean gain over uniform sampling without replacement of exactly sum(r) boards."""
+    return float(np.mean((r - np.mean(r)) * d))
+
+
+def bootstrap(g, op, d, r, repeats=10000):
+    """Resample whole opening clusters, including all their generation appearances."""
+    codes, inv = np.unique(op, return_inverse=True)
+    n = len(codes)
+    require(n >= 2, "bootstrap needs independent clusters")
+    gs = np.unique(g)
+    rng = np.random.default_rng(20261216)
+    estimates = []
+    # Each cluster contributes four sufficient statistics to each generation.
+    groups = []
+    for item in gs:
+        idx = g == item
+        groups.append(
+            np.column_stack(
+                [np.bincount(inv[idx], weights=a[idx], minlength=n) for a in (np.ones(len(d)), d, r, d * r)]
+            )
+        )
+    table = np.column_stack(groups)
+    for start in range(0, repeats, 32):
+        k = min(repeats - start, 32)
+        samples = rng.integers(n, size=(k, n))
+        weights = np.stack([np.bincount(row, minlength=n) for row in samples]).astype(float)
+        sums = (weights @ table).reshape(k, len(gs), 4)
+        count, total, chosen, product = np.moveaxis(sums, 2, 0)
+        require(np.all(count > 0), "empty generation in bootstrap")
+        estimates.extend(((product - total * chosen / count) / count).mean(1))
+    return np.quantile(estimates, [0.025, 0.975]).tolist()
+
+
+def diagnostic(group, d, r, q, gain):
+    idx = group.astype(bool)
+    return {
+        "n": int(idx.sum()),
+        "routed": int((r & idx).sum()),
+        "missed": int((~r & idx).sum()),
+        "random_expected": float(q[idx].sum()),
+        "positive_nats_missed": float(np.maximum(0, d[~r & idx]).sum()),
+        "routed_nats": float(d[r & idx].sum()),
+        "advantage": float(gain[idx].sum()),
+    }
+
+
+def summarize(g, rows, a, b, values, r, plain, original, effective, repeats=10000):
+    d = a["loss"] - b["loss"]
+    opening = np.array([e["opening"] for e in rows])
+    unique, counts = np.unique(opening, return_counts=True)
+    require(len(r) == len(rows) == len(g) == len(d) and r.dtype == bool and np.isfinite(d).all(), "rows")
+    gs = np.unique(g)
+    groups = [g == gen for gen in gs]
+    require(len({int(v.sum()) for v in groups}) == 1, "unequal generation weight")
+    q = np.zeros(len(r))
+    oracle, hashed = np.zeros_like(r), np.zeros_like(r)
+    salts = ties(rows, "random")
+    per = []
+    for generation, sel in zip(gs, groups, strict=True):
+        ix = np.flatnonzero(sel)
+        k = int(r[sel].sum())
+        q[sel] = k / len(ix)
+        oracle[ix[np.argsort(-d[sel], kind="stable")[:k]]] = True
+        hashed[ix[np.argsort(salts[sel])[:k]]] = True
+        x, y = ranks(values[sel]), ranks(d[sel])
+        corr = None if x.std() == 0 or y.std() == 0 else float(np.corrcoef(x, y)[0, 1])
+        bins = np.array_split(ix[np.argsort(values[sel], kind="stable")], 10)
+        per.append(
+            {
+                "generation": int(generation),
+                "coverage": k / len(ix),
+                "gain": comparison(d[sel], r[sel]),
+                "rank": corr,
+                "benefit_by_decile": [float(d[v].mean()) for v in bins],
+            }
+        )
+    gain = (r - q) * d
+    G = float(gain.mean())
+    upper = float(((oracle - q) * d).mean())
+    require(upper + 1e-10 >= G and upper >= -1e-10, "oracle arithmetic")
+    ci = bootstrap(g, opening, d, r, repeats)
+    loss = {
+        "short": float(a["loss"].mean()),
+        "full": float(b["loss"].mean()),
+        "route": float(np.where(r, b["loss"], a["loss"]).mean()),
+        "random": float((a["loss"] - q * d).mean()),
+        "plain": float(plain.mean()),
+        "original": float(original.mean()),
+    }
+    require(abs(G - (loss["random"] - loss["route"])) < 1e-10, "paired estimator disagreement")
+    events = {
+        "one_hot": np.array([e["one_hot"] for e in rows]),
+        "missing_root": np.array([not e["has_root"] for e in rows]),
+        "confident_policy": a["pc"] & a["pmiss"],
+        "confident_wdl": a["wc"] & a["wmiss"],
+        "policy_confident_correct": a["pc"] & ~a["pmiss"],
+        "wdl_confident_correct": a["wc"] & ~a["wmiss"],
+        "policy_conflict": a["pmiss"],
+        "wdl_conflict": a["wmiss"],
+        "large_error": a["large"],
+        "improvement": d > 0,
+        "worse": d < 0,
+    }
+    for key in ("p", "w"):
+        bad, now = a[key + "miss"], b[key + "miss"]
+        events[key + "_fix"] = bad & ~now
+        events[key + "_break"] = ~bad & now
+        events[key + "_confident_fix"] = bad & a[key + "c"] & ~now
+        events[key + "_confident_break"] = ~bad & a[key + "c"] & now
+    sensitivity = {
+        "nonresign": [row["resolution"] != "resign" for row in rows],
+        "stable_rebuild": [row["stable"] for row in rows],
+        "has_root": [row["has_root"] for row in rows],
+        "exclude_one_hot": [not row["one_hot"] for row in rows],
+    }
+
+    def subset(mask):
+        idx = np.array(mask, dtype=bool)
+        cells = [sel & idx for sel in groups]
+        return {
+            "n": int(idx.sum()),
+            "gain": float(np.mean([comparison(d[c], r[c]) for c in cells]))
+            if all(c.any() for c in cells)
+            else None,
+        }
+
+    good = effective >= 64 and float(np.median(np.abs(d))) >= 0.001
+    coverage = 0.20 <= r.mean() <= 0.30 and all(0.15 <= p["coverage"] <= 0.35 for p in per)
+    signal = G >= 0.002 and ci[0] > 0 and sum(p["gain"] > 0 for p in per) >= 4
+    benefit = loss["route"] < min(loss["short"], loss["plain"])
+    if not good:
+        status = "WEAK_INTERVENTION"
+    elif not coverage:
+        status = "COVERAGE_MISS"
+    elif signal and benefit:
+        status = "NOMINATE_TIMING_ONLY"
+    elif ci[1] < 0.002:
+        status = "BELOW_SCREEN_SIZE"
+    else:
+        status = "INCONCLUSIVE"
+    return {
+        "status": status,
+        "gain": G,
+        "ci95": ci,
+        "per_generation": per,
+        "coverage": float(r.mean()),
+        "n": len(r),
+        "median_abs_change": float(np.median(np.abs(d))),
+        "effective_updates": effective,
+        "clusters": len(unique),
+        "effective_clusters": float(len(r) ** 2 / (counts.astype(float) ** 2).sum()),
+        "gain_policy": float(((r - q) * (a["ce"] - b["ce"])).mean()),
+        "gain_weighted_wdl": float(0.25 * ((r - q) * (a["nll"] - b["nll"])).mean()),
+        "hash_gain": float(((hashed - q) * d).mean()),
+        "oracle": upper,
+        "oracle_fraction": G / upper if upper > 1e-10 else None,
+        "losses": loss,
+        "events": {k: diagnostic(v, d, r, q, gain) for k, v in events.items()},
+        "sensitivity": {k: subset(v) for k, v in sensitivity.items()},
+    }
+
+
+def verify_partitions(root):
+    from records import QUOTA
+
+    seen, blocked = set(), set()
+    for g, n in QUOTA.items():
+        rows = read(root / f"selection{g}.json")["records"]
+        require(len(rows) == n and all(r["generation"] == g for r in rows), "quota")
+        ops = {r["opening"] for r in rows}
+        require(len(ops) == n and not ops & blocked and len({r["game_id"] for r in rows}) == n, "opening leakage")
+        hx = {r["x_hash"] for r in rows}
+        require(len(hx) == n and not hx & seen, "repeated input")
+        seen.update(hx)
+        if g < TEST[0]:
+            blocked.update(ops)
+
+
+def report(root):
+    verify_partitions(root)
+    records, plain, original, groups = [], [], [], []
+    for g in TEST:
+        rows = read(root / f"selection{g}.json")["records"]
+        groups.extend([g] * len(rows))
+        records.extend(rows)
+        data = targets(root, g)
+        for name, dest in (("plain", plain), ("original", original)):
+            with np.load(root / f"{name}{g}.npz", allow_pickle=False) as z:
+                dest.append(metrics(data, z["p"], z["w"])["loss"])
+    results = {}
+    for arm in ("tied", "untied"):
+        fitted = fit_from_disk(root, arm)
+        cut = calibrate(root, arm, fitted)
+        require(fitted == read(root / f"{arm}-fit.json") and cut == read(root / f"{arm}-cut.json"), "score drift")
+        parts = []
+        for g in TEST:
+            data = targets(root, g)
+            rows = read(root / f"selection{g}.json")["records"]
+            with np.load(root / f"{arm}{g}.npz", allow_pickle=False) as z:
+                a, b = metrics(data, z["p"], z["w"]), metrics(data, z["lp"], z["lw"])
+                v = score(z["features"], fitted)
+                r = route(v, rows, cut)
+                require(np.array_equal(r, z["routed"]), "route drift")
+                parts.append((a, b, v, r))
+
+        def merge(group, parts=parts):
+            return {k: np.concatenate([p[group][k] for p in parts]) for k in parts[0][group]}
+
+        results[arm] = summarize(
+            np.array(groups),
+            records,
+            merge(0),
+            merge(1),
+            np.concatenate([p[2] for p in parts]),
+            np.concatenate([p[3] for p in parts]),
+            np.concatenate(plain),
+            np.concatenate(original),
+            read(root / f"{arm}.json")["effective"],
+        )
+    return {"primary": results["tied"]["status"], "tied": results["tied"], "untied_descriptive": results["untied"]}

@@ -1,0 +1,305 @@
+"""Frozen prefix and suffix, identical exits, real subset execution. Scratch CPU experiment only."""
+
+from __future__ import annotations
+
+import copy
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from records import SEED, require, save
+
+BATCH = 32
+ARMS = ("tied", "untied", "plain")
+ALL = (*ARMS, "original")
+PAIR = ARMS[:2]
+
+
+class Paths(nn.Module):
+    """Only for VH187's fixed width, arc adapter, per-layer Smolgen architecture."""
+
+    def __init__(self, net, arm):
+        super().__init__()
+        self.arm = arm
+        require(
+            arm in ALL
+            and len(net.blocks) == 8
+            and net.input_pos_encoding == "arc_adapter"
+            and net.pos_adapter is not None
+            and net.smolgen is None
+            and net.layer_smolgens is not None
+            and net.global_board_adapter is None
+            and net.global_board_preprocess is None
+            and net.square_embed_gate_mul_raw is None
+            and net.square_embed_gate_add is None
+            and net.dynamic_relation_weight is None
+            and net.policy_relation_weight is None
+            and not net.phase_smolgen_enabled
+            and net.phase_output_adapter is None
+            and not net.resid_channel_dropout
+            and not net._use_grad_ckpt
+            and all(isinstance(a, nn.Identity) for a in net.width_adapters),
+            "unsupported topology",
+        )
+        require(
+            (net.loop_start, net.loop_stop, net.loop_passes) == (2, 6, 2)
+            and torch.equal(net.loop_gates, torch.zeros(1)),
+            "expected one zero gate",
+        )
+        self.net = net.requires_grad_(False)
+        net._inference_only = True
+        if arm != "original":
+            net.blocks[2:6].requires_grad_(True)
+        if arm in PAIR:
+            net.loop_gates.requires_grad_(True)
+        self.extra = copy.deepcopy(net.blocks[2:6]) if arm == "untied" else None
+        if self.extra is not None:
+            a = {t.data_ptr() for t in net.parameters()}
+            require(not any(t.data_ptr() in a for t in self.extra.parameters()), "clone storage shared")
+            for t, u in zip(net.blocks[2:6].parameters(), self.extra.parameters(), strict=True):
+                require(torch.equal(t, u) and u.requires_grad, "bad clone")
+
+    def span(self, h, start, end, repeat=False):
+        for i in range(start, end):
+            block = self.extra[i - 2] if repeat and self.extra is not None else self.net.blocks[i]
+            h = self.net._run_block(i, block, h, None, None, None)
+        return h
+
+    def middle(self, x):
+        net = self.net
+        t = x.reshape(len(x), x.shape[1], 64).permute(0, 2, 1).contiguous()
+        t = F.mish(net.embed(t)) * F.softplus(net._embed_gate_mul_raw) + net.embed_gate_add
+        pos = net.arc_pos_encoding.to(dtype=t.dtype).expand(len(x), -1, -1)
+        return self.span(t + net.pos_adapter(pos), 0, 6)
+
+    def heads(self, h):
+        t = self.span(h, 6, 8)
+        return self.net.policy_own(self.net._policy_tokens(t), ft_bias=None), self.net.value_wdl(t)
+
+    def pair(self, x):
+        h = self.middle(x)
+        repeated = self.span(h, 2, 6, repeat=True)
+        full = h + self.net.loop_gates[0] * (repeated - h)
+        return self.heads(h), self.heads(full), h, repeated
+
+    def subset(self, x, rule):
+        h = self.middle(x)
+        mask = rule(h.mean(1))
+        require(mask.dtype == torch.bool and mask.shape == (len(x),), "selection vector")
+        idx = mask.nonzero().flatten()
+        if idx.numel():
+            live = h.index_select(0, idx)
+            changed = live + self.net.loop_gates[0] * (self.span(live, 2, 6, repeat=True) - live)
+            h = h.index_copy(0, idx, changed)
+        return self.heads(h), mask
+
+
+def reference(net, x, passes):
+    pred = net(x, eval_passes=passes)
+    return pred["policy_own"], pred["wdl"]
+
+
+def check_heads(heads, n):
+    policy, wdl = heads
+    require(policy.shape == (n, 1858) and wdl.shape == (n, 3), "logit shape")
+    require(bool(torch.isfinite(policy).all()) and bool(torch.isfinite(wdl).all()), "nonfinite logits")
+
+
+def agreement(output, expected, exact=False):
+    require(len(output) == len(expected) == 2, "missing head")
+    errors = []
+    for name, u, v in zip(("policy", "wdl"), output, expected, strict=True):
+        require(u.shape == v.shape and u.numel() > 0, f"logit shape {name}")
+        error = float((u - v).abs().max())
+        require(np.isfinite(error) and error <= (0 if exact else 1e-4), f"logit mismatch {name} {error}")
+        errors.append(error)
+    return max(errors)
+
+
+@torch.no_grad()
+def parity(model, x, initial):
+    model.eval()
+    short, long, _, _ = model.pair(x)
+    check_heads(short, len(x))
+    check_heads(long, len(x))
+    agreement(short, reference(model.net, x, 1), exact=True)
+    if initial or model.arm == "tied":
+        agreement(long, reference(model.net, x, 2), exact=True)
+    if initial:
+        agreement(short, long, exact=True)
+
+
+@torch.no_grad()
+def check_subset(model, x, rule, expected_mask):
+    """Count actual block and bias calls. Catch dense masking even if the logits match."""
+    model.eval()
+    short, long, _, _ = model.pair(x)
+    check_heads(short, len(x))
+    check_heads(long, len(x))
+    if model.arm == "tied":
+        agreement(short, reference(model.net, x, 1), exact=True)
+        agreement(long, reference(model.net, x, 2), exact=True)
+    hooks, calls, biases = [], [], []
+
+    def hook(what, i):
+        def log(_module, inputs, _result):
+            what.append((i, len(inputs[0])))
+
+        return log
+
+    try:
+        for i, block in enumerate(model.net.blocks):
+            hooks.append(block.register_forward_hook(hook(calls, i)))
+            hooks.append(model.net.layer_smolgens[i].register_forward_hook(hook(biases, i)))
+        if model.extra is not None:
+            for i, block in enumerate(model.extra):
+                hooks.append(block.register_forward_hook(hook(calls, i + 10)))
+        actual, mask = model.subset(x, rule)
+    finally:
+        for handle in hooks:
+            handle.remove()
+    require(torch.equal(mask, expected_mask), "router disagrees")
+    n, k = len(x), int(mask.sum())
+    prefix = [(i, n) for i in range(6)]
+    suffix = [(6, n), (7, n)]
+    repeat = [(i, k) for i in range(2, 6)] if k else []
+    # Untied copies have their own module IDs, but reuse the original bias generators.
+    physical = [(i + 8, size) for i, size in repeat] if model.arm == "untied" else repeat
+    require(
+        calls == [*prefix, *physical, *suffix] and biases == [*prefix, *repeat, *suffix],
+        "incorrect physical schedule",
+    )
+    expected = tuple(torch.where(mask[:, None], b, a) for a, b in zip(short, long, strict=True))
+    err = agreement(actual, expected)
+    return {"live": n, "extra": k, "block_rows": sum(size for _, size in calls), "max_abs_logit_error": err}
+
+
+def loss(pred, batch):
+    check_heads(pred, len(batch["policy_target"]))
+    policy, wdl = pred
+    target = torch.from_numpy(batch["policy_target"].astype(np.float64))
+    target = (target / target.sum(-1, keepdim=True)).float()
+    legal = torch.from_numpy(batch["legal_mask"].astype(bool))
+    lp = policy.masked_fill(~legal, -torch.inf).log_softmax(-1).masked_fill(~legal, 0)
+    y = torch.from_numpy(batch["wdl_target"].astype(np.int64))
+    return -(target * lp).sum(1).mean() + 0.25 * F.cross_entropy(wdl, y)
+
+
+def adapt(model, panel, budget):
+    n = len(panel["x"])
+    require(n % BATCH == 0 and model.arm in ARMS, "adaptation size or arm")
+    order = np.random.default_rng(SEED).permutation(n)
+    params = list(model.net.blocks[2:6].parameters())
+    if model.extra is not None:
+        params.extend(model.extra.parameters())
+    groups = [{"params": params, "lr": 5e-5}]
+    dual = model.arm in PAIR
+    if dual:
+        groups.append({"params": [model.net.loop_gates], "lr": 0.01})
+    opt = torch.optim.AdamW(groups, betas=(0.9, 0.98), eps=1e-7, weight_decay=0, foreach=False)
+    require(
+        {id(t) for group in groups for t in group["params"]}
+        == {id(t) for t in model.parameters() if t.requires_grad},
+        "trainable set mismatch",
+    )
+    stats = []
+    for start in range(0, n, BATCH):
+        budget()
+        batch = {k: v[order[start : start + BATCH]] for k, v in panel.items()}
+        x = torch.from_numpy(batch["x"]).float()
+        if start == 0 and dual:
+            parity(model, x, True)
+        model.train()
+        opt.zero_grad(set_to_none=True)
+        row = {"index": start // BATCH}
+        if dual:
+            short, long, h, repeated = model.pair(x)
+            repeated.retain_grad()
+            z = (loss(short, batch) + loss(long, batch)) * 0.5
+        else:
+            z = loss(model.heads(model.middle(x)), batch)
+        require(bool(torch.isfinite(z)), "nonfinite adaptation objective")
+        z.backward()
+        require(all(parameter.grad is not None for parameter in params), "missing block gradient")
+        if dual:
+            gate = model.net.loop_gates
+            a, grad = gate.detach().item(), gate.grad.item()
+            branch = repeated.grad.norm().item()
+            residual = (repeated.detach() - h.detach()).norm().item() / max(h.detach().norm().item(), 1e-20)
+            require(np.isfinite([a, grad, branch, residual]).all(), "nonfinite gate or branch")
+            if start == 0:
+                require(a == 0 and branch == 0, "active branch at gate zero")
+            row.update(
+                before=a,
+                gate_grad=grad,
+                branch_grad=branch,
+                residual_ratio=residual,
+                effective=abs(a) >= 0.001 and branch > 0,
+            )
+        row["preclip_norm"] = float(nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True))
+        initial = [p.detach().clone() for p in params]
+        opt.step()
+        with torch.no_grad():
+            moved = [(p - v).norm().item() ** 2 for p, v in zip(params, initial, strict=True)]
+            k = len(moved) // 2 if model.extra is not None else len(moved)
+            row["block_step"] = sum(moved[:k]) ** 0.5
+            if model.extra is not None:
+                row["clone_step"] = sum(moved[k:]) ** 0.5
+                if start == 0:
+                    require(row["clone_step"] == 0, "zero gate updated clone")
+        if dual:
+            with torch.no_grad():
+                gate.clamp_(-0.25, 0.25)
+                row.update(after=gate.item(), clamped=abs(gate.item()) == 0.25)
+        row["objective"] = float(z.detach())
+        stats.append(row)
+    model.eval()
+    if dual:
+        parity(model, torch.from_numpy(panel["x"][order[:BATCH]]).float(), False)
+    require(all(bool(torch.isfinite(t).all()) for t in model.parameters()), "nonfinite adapted model")
+    return {
+        "steps": stats,
+        "effective": sum(r.get("effective", False) for r in stats),
+        "trainable": sum(t.numel() for t in model.parameters() if t.requires_grad),
+        "total": sum(t.numel() for t in model.parameters()),
+    }
+
+
+def build(source, arm):
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    return Paths(load_model_from_checkpoint(source, device="cpu", require_complete=True), arm)
+
+
+def fit_models(source, panel, out, budget):
+    order = np.random.default_rng(SEED).permutation(len(panel["x"]))
+    np.save(out / "order.npy", order, allow_pickle=False)
+    for arm in ARMS:
+        model = build(source, arm)
+        report = adapt(model, panel, budget)
+        torch.save(model.state_dict(), out / f"{arm}.pt")
+        save(out / f"{arm}.json", report)
+        del model
+        print(f"Finished {arm} adaptation", flush=True)
+
+
+@torch.no_grad()
+def predict(model, inputs, budget):
+    """Return paired dense outputs and pre-suffix features on every board."""
+    model.eval()
+    batches = []
+    for start in range(0, len(inputs), BATCH):
+        budget()
+        x = torch.from_numpy(inputs[start : start + BATCH]).float()
+        if model.arm in PAIR:
+            (p, w), (lp, lw), h, _ = model.pair(x)
+            check_heads((p, w), len(x))
+            check_heads((lp, lw), len(x))
+            batches.append({"p": p, "w": w, "lp": lp, "lw": lw, "features": h.mean(1)})
+        else:
+            pred = reference(model.net, x, 1)
+            check_heads(pred, len(x))
+            batches.append(dict(zip(("p", "w"), pred, strict=True)))
+    return {k: torch.cat([b[k] for b in batches]).numpy() for k in batches[0]}
