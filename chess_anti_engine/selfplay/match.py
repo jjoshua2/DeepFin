@@ -4,7 +4,7 @@ import dataclasses
 
 
 from dataclasses import dataclass
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import chess
@@ -96,11 +96,15 @@ def pick_moves_for_boards(
     gumbel_target_batch: int = 0,
     evaluator: BatchEvaluator | None = None,
     tb_probe: SyzygyProbe | None = None,
+    per_game_rng: Sequence[np.random.Generator] | None = None,
 ) -> list[int]:
     """Run the Gumbel search for one model on a list of boards.
 
     ``mcts_type`` must be ``"gumbel"``; ``"puct"`` was retired for arena use on
     2026-11-14 and is refused (``utils.search_type.require_gumbel_search``).
+
+    Optional per-board streams keep temperature draws independent of dispatch
+    order. This requires the C path and never changes the legacy shared stream.
 
     Non-zero ``volatility_q_scale``/``volatility_fpu`` switch on
     volatility-aware Gumbel search, which forces the Python search path
@@ -184,6 +188,8 @@ def pick_moves_for_boards(
         # NOT c_puct/fpu_reduction/cpuct_*: inert in a Gumbel search, and
         # arena_standard now refuses them (mcts.gumbel.INERT_GUMBEL_KNOBS).
         gumbel_cfg = dataclasses.replace(gumbel_cfg, **gumbel_overrides)
+    if per_game_rng is not None and (not _HAS_GUMBEL_C or volatility_search_enabled(gumbel_cfg)):
+        raise ValueError("Per-game RNGs require compiled Gumbel search")
     if tb_probe is not None and (not _HAS_GUMBEL_C or volatility_search_enabled(gumbel_cfg)):
         raise ValueError("Tablebase guidance is unsupported on the Python Gumbel path")
     if volatility_search_enabled(gumbel_cfg):
@@ -196,6 +202,7 @@ def pick_moves_for_boards(
             allow_terminal_root_shortcuts=True,
             vloss_weight=int(gumbel_vloss_weight),
             target_batch=int(gumbel_target_batch),
+            per_game_rng=per_game_rng,
         )
     else:
         if int(gumbel_vloss_weight) or int(gumbel_target_batch):

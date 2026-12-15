@@ -24,6 +24,11 @@ launcher moves the whole chunk aside and replays it from the first game).
 Our move-sampling RNG is ``np.random.default_rng([seed, pair_offset])``: two legs that play the same chunk
 consume the same seed stream.
 
+**Opt-in pipeline.** --scheduler pipeline replaces the loop above with per-game
+dispatch, bounded root batches and dedicated engine lanes. It uses a different
+RNG protocol. Never mix its chunks with an existing trial or resume one as the
+other. The default remains the original lockstep runner.
+
 **Our search knobs.** ``--gumbel k=v,...`` layers per-knob overrides on the training shape with the arena's own
 ``apply_search_overrides`` (the parser behind ``arena_standard.py --cand-gumbel``), so a loop whose arenas pass
 ``--cand-gumbel c_scale=1.0,...`` is played with the same realised search here. The realised side
@@ -373,6 +378,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                          "arena_standard.py --cand-gumbel (e.g. c_scale=1.0,c_visit=50,topk=16)")
     ap.add_argument("--syzygy", required=True, help="Syzygy path(s), colon-separated (the production pair)")
     ap.add_argument("--eval-max-batch", type=int, default=4096)
+    ap.add_argument("--scheduler", choices=("barrier", "pipeline"), default="barrier")
+    ap.add_argument("--coalesce-ms", type=float, default=None, help="pipeline only: bound root collection delay")
     ap.add_argument("--no-cuda-graphs", action="store_true")
     ap.add_argument("--torch-threads", type=int, default=0)
     ap.add_argument("--out-dir", type=Path, required=True)
@@ -383,6 +390,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    coalesce_ms = 1.0 if args.coalesce_ms is None else float(args.coalesce_ms)
+    if args.scheduler == "pipeline":
+        if (min(args.lc0_procs, args.eval_max_batch, args.lc0_nodes, args.sims, args.pairs) <= 0
+                or min(args.max_plies, args.pair_offset, args.seed) < 0 or not 0 <= coalesce_ms <= 100):
+            raise SystemExit("invalid pipeline budget")
+    elif args.coalesce_ms is not None:
+        raise SystemExit("--coalesce-ms requires --scheduler pipeline")
     from chess_anti_engine.utils.gpu_gate import require_gpu_idle
 
     # --device is only our model: lc0 on a GPU backend needs the card too, so the CPU short-cut applies only
@@ -495,6 +509,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    check=False).stdout.strip(),
         "python": sys.executable, "torch": torch.__version__, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
+    if args.scheduler == "pipeline":
+        settings["scheduler"] = {"name": "pipeline-v1", "coalesce_ms": coalesce_ms,
+                                 "root_batch_cap": args.eval_max_batch}
+        settings["ours"]["rng"] = "default_rng([seed, absolute_pair_id, half])"
     with open(p_set, "x", encoding="utf-8") as fh:
         json.dump(settings, fh, indent=1)
 
@@ -532,52 +550,89 @@ def main(argv: Sequence[str] | None = None) -> int:
         }) + "\n")
         fg.flush()
 
-    lc0_ex = ThreadPoolExecutor(args.lc0_procs)
-    for ply in range(args.max_plies + 1):
-        for i in range(g):
-            if done[i]:
-                continue
-            if is_game_over_for_rule(boards[i], args.draw_rule):
-                finish(i, result_for_rule(boards[i], args.draw_rule), "rules")
-                continue
-            tb_res = rule50_match_result(boards[i], syz_tb, max_pieces=TB_MAX, draw_rule=args.draw_rule)
-            if tb_res is not None:
-                finish(i, tb_res, "syzygy")
-        active = [i for i in range(g) if not done[i]]
-        if not active:
-            break
-        if ply == args.max_plies:
-            for i in active:
-                finish(i, "*", "max_plies")
-            break
-        ours = [i for i in active if (boards[i].turn == chess.WHITE) == we_white[i]]
-        theirs = [i for i in active if (boards[i].turn == chess.WHITE) != we_white[i]]
-        ta = time.time()
-        futures = {i: lc0_ex.submit(lc0_move, boards[i]) for i in theirs}
-        actions: list[int] = []
-        if ours:
-            tb = time.time()
-            actions = pick_moves_for_boards(
-                model, [boards[i] for i in ours], device=args.device, rng=rng, mcts_type="gumbel",
-                mcts_simulations=args.sims, temperature=TEMPERATURE, gumbel_add_noise=False,
-                gumbel_overrides=overrides, gumbel_vloss_weight=side.vloss_weight,
+    pipeline_stats = None
+    if args.scheduler == "pipeline":
+        from scripts.arena_pipeline import pipeline
+
+        def adjudicate(board: chess.Board) -> tuple[str, str] | None:
+            if is_game_over_for_rule(board, args.draw_rule):
+                return result_for_rule(board, args.draw_rule), "rules"
+            tb = rule50_match_result(board, syz_tb, max_pieces=TB_MAX, draw_rule=args.draw_rule)
+            return None if tb is None else (tb, "syzygy")
+
+        def search_and_apply(ids: list[int], streams: list[np.random.Generator]) -> None:
+            before = time.monotonic()
+            moves = pick_moves_for_boards(
+                model, [boards[i] for i in ids], device=args.device, rng=rng, per_game_rng=streams,
+                mcts_type="gumbel", mcts_simulations=args.sims, temperature=TEMPERATURE,
+                gumbel_add_noise=False, gumbel_overrides=overrides, gumbel_vloss_weight=side.vloss_weight,
                 gumbel_target_batch=side.target_batch, evaluator=evaluator, tb_probe=tb_probe,
             )
-            timers["ours"] += time.time() - tb
-        replies = {i: f.result() for i, f in futures.items()}
-        timers["lc0"] += time.time() - ta
-        if ours:
-            apply_actions_to_boards(boards, ours, actions, strict=True)
-        for i, (move, nodes) in replies.items():
-            boards[i].push(move)
-            lc0_nodes[i].append(nodes)
-        if ply % 20 == 0:
-            print(f"ply {ply}: {g - len(active)}/{g} finished, {time.time() - t0:.0f}s "
-                  f"(ours {timers['ours']:.0f}s, lc0+overlap {timers['lc0']:.0f}s)", flush=True)
-    fg.close()
-    lc0_ex.shutdown()
-    _reap_children()
-    syz_tb.close()
+            timers["ours"] += time.monotonic() - before
+            apply_actions_to_boards(boards, ids, moves, strict=True)
+
+        try:
+            pipeline_stats = pipeline(
+                boards=boards, we_white=we_white, pairs=pair_of, seed=args.seed, engines=engines,
+                nodes=args.lc0_nodes, max_plies=args.max_plies, batch_cap=args.eval_max_batch,
+                coalesce_ms=coalesce_ms, adjudicate=adjudicate, finish=finish,
+                search_and_apply=search_and_apply, abort_engines=_reap_children,
+                report_nodes=lambda i, info: lc0_nodes[i].append(reported_nodes(info)),
+            )
+            timers["lc0"] = pipeline_stats["opponent_any_busy_s"]
+            if not all(done):
+                raise RuntimeError("incomplete pipeline chunk")
+        finally:
+            fg.close()
+            _reap_children()
+            syz_tb.close()
+    else:
+        lc0_ex = ThreadPoolExecutor(args.lc0_procs)
+        for ply in range(args.max_plies + 1):
+            for i in range(g):
+                if done[i]:
+                    continue
+                if is_game_over_for_rule(boards[i], args.draw_rule):
+                    finish(i, result_for_rule(boards[i], args.draw_rule), "rules")
+                    continue
+                tb_res = rule50_match_result(boards[i], syz_tb, max_pieces=TB_MAX, draw_rule=args.draw_rule)
+                if tb_res is not None:
+                    finish(i, tb_res, "syzygy")
+            active = [i for i in range(g) if not done[i]]
+            if not active:
+                break
+            if ply == args.max_plies:
+                for i in active:
+                    finish(i, "*", "max_plies")
+                break
+            ours = [i for i in active if (boards[i].turn == chess.WHITE) == we_white[i]]
+            theirs = [i for i in active if (boards[i].turn == chess.WHITE) != we_white[i]]
+            ta = time.time()
+            futures = {i: lc0_ex.submit(lc0_move, boards[i]) for i in theirs}
+            actions: list[int] = []
+            if ours:
+                tb = time.time()
+                actions = pick_moves_for_boards(
+                    model, [boards[i] for i in ours], device=args.device, rng=rng, mcts_type="gumbel",
+                    mcts_simulations=args.sims, temperature=TEMPERATURE, gumbel_add_noise=False,
+                    gumbel_overrides=overrides, gumbel_vloss_weight=side.vloss_weight,
+                    gumbel_target_batch=side.target_batch, evaluator=evaluator, tb_probe=tb_probe,
+                )
+                timers["ours"] += time.time() - tb
+            replies = {i: f.result() for i, f in futures.items()}
+            timers["lc0"] += time.time() - ta
+            if ours:
+                apply_actions_to_boards(boards, ours, actions, strict=True)
+            for i, (move, nodes) in replies.items():
+                boards[i].push(move)
+                lc0_nodes[i].append(nodes)
+            if ply % 20 == 0:
+                print(f"ply {ply}: {g - len(active)}/{g} finished, {time.time() - t0:.0f}s "
+                      f"(ours {timers['ours']:.0f}s, lc0+overlap {timers['lc0']:.0f}s)", flush=True)
+        fg.close()
+        lc0_ex.shutdown()
+        _reap_children()
+        syz_tb.close()
 
     with open(p_pgn, "x", encoding="utf-8") as fp:
         for i in range(g):
@@ -606,8 +661,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         "wall_s": round(time.time() - t0, 1), "ours_search_s": round(timers["ours"], 1),
         "lc0_wall_s": round(timers["lc0"], 1),
     }
-    with open(p_sum, "x", encoding="utf-8") as fh:  # LAST: its presence marks the chunk complete
-        json.dump(summary, fh, indent=1)
+    if pipeline_stats is not None:
+        summary["pipeline"] = pipeline_stats
+        # A reader must never see a truncated completion marker. Hard-link
+        # publishes a fully closed file atomically and cannot replace a race.
+        temp = p_sum.with_suffix(".json.pending")
+        with open(temp, "x", encoding="utf-8") as fh:
+            json.dump(summary, fh, indent=1)
+        os.link(temp, p_sum)
+        temp.unlink()
+    else:
+        with open(p_sum, "x", encoding="utf-8") as fh:  # LAST: its presence marks the chunk complete
+            json.dump(summary, fh, indent=1)
     print(json.dumps(summary), flush=True)
     return 0
 
