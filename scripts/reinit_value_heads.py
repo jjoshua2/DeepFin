@@ -18,7 +18,6 @@ not be edited in place, even when an older seeds/slot_000 still exists.
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import shutil
 import sys
@@ -29,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import torch
 from torch import nn
 
-from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig, build_model, load_state_dict_tolerant
+from chess_anti_engine.model import ModelConfig, build_model, checkpoint_arch, load_state_dict_tolerant
 from chess_anti_engine.uci.model_loader import (
     _find_params_json,
     model_config_from_arch,
@@ -141,10 +140,7 @@ def main() -> None:
                     nn.init.zeros_(p)
 
     ck["model"] = model.state_dict()
-    ck["arch"] = {
-        "_schema_version": ARCH_SCHEMA_VERSION,
-        **dataclasses.asdict(mcfg),
-    }
+    ck["arch"] = checkpoint_arch(mcfg)
     ck.pop("opt", None)  # force Adam to rebuild momentum; positional indices unsafe across arch changes
   # ⚑ The manifest MUST go with the state it describes. Popping `opt` alone left
   # `opt_param_names` behind, describing an optimizer state that is no longer in

@@ -134,6 +134,8 @@ def plan_growth(old_layers: int, insert_after: list[int] | tuple[int, ...]) -> G
 def check_configs(source_cfg: Any, target_cfg: Any, plan: GrowPlan) -> None:
     """Refuse unless target == source with ONLY ``num_layers`` = source + len(positions)."""
     src, tgt = dataclasses.asdict(source_cfg), dataclasses.asdict(target_cfg)
+    if "loop_passes" in src or "loop_passes" in tgt:
+        raise GrowError("growth cannot remap a tied loop segment")
     if src.get("kind") != "transformer":
         raise GrowError(f"only a transformer ChessNet can grow, not kind={src.get('kind')!r}")
     if int(src["num_layers"]) != plan.old_layers:
@@ -163,6 +165,8 @@ def check_structure(model: nn.Module) -> None:
 
     if not isinstance(model, ChessNet):
         raise GrowError(f"only ChessNet can grow, not {type(model).__name__}")
+    if model.loop_gates is not None:
+        raise GrowError("growth cannot remap a tied loop segment")
     adapters: Any = getattr(model, "width_adapters", ())
     if any(not isinstance(a, nn.Identity) for a in adapters):
         raise GrowError("the trunk has width adapters: growth needs one uniform width")

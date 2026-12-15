@@ -11,7 +11,7 @@ import struct
 import threading
 import time
 import zlib
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields as dataclass_fields, replace as dataclass_replace
 from multiprocessing import resource_tracker
 from multiprocessing.shared_memory import SharedMemory
@@ -37,7 +37,10 @@ from chess_anti_engine.broker_hang import (
 from chess_anti_engine.encoding import input_plane_count, model_input_plane_count
 from chess_anti_engine.model import (
     ModelConfig,
+    TiedPassModelConfig,
     build_model,
+    check_loop_arch,
+    declares_tied_arch,
     load_state_dict_tolerant,
     model_config_from_manifest_dict,
 )
@@ -2114,6 +2117,16 @@ def should_use_aot_forward(
     return bool(aot_models) and int(forward_total) in aot_models
 
 
+def reject_tied_aot(
+    keys: Iterable[str] = (), *, config: ModelConfig | None = None, arch: object = None,
+) -> None:
+    """An existing AOT graph has a fixed visit schedule, independent of its weights."""
+    if declares_tied_arch(arch) or isinstance(config, TiedPassModelConfig) or any(
+        k.rsplit(".", 1)[-1] == "loop_gates" for k in keys
+    ):
+        raise ValueError("AOT packages do not support tied passes")
+
+
 def model_constant_source(model: torch.nn.Module) -> dict[str, torch.Tensor]:
     """Complete constant source for AOT ``load_constants``.
 
@@ -2154,6 +2167,8 @@ def build_aot_constants(
     any expected FQN is missing — a partial rebind must not silently leave
     packages on stale/random constants.
     """
+    reject_tied_aot(state_dict)
+    reject_tied_aot(constant_fqns)
     missing = [fqn for fqn in constant_fqns if fqn not in state_dict]
     if missing:
         preview = ", ".join(missing[:5])
@@ -2211,6 +2226,7 @@ def assert_uniform_constant_fqns(models: Mapping[int, Any]) -> list[str]:
     items = sorted(models.items())
     ref_bucket, ref_model = items[0]
     ref_fqns = list(ref_model.get_constant_fqns())
+    reject_tied_aot(ref_fqns)
     ref_set = set(ref_fqns)
     for bucket, model in items[1:]:
         fqns = set(model.get_constant_fqns())
@@ -3222,6 +3238,9 @@ class SlotBroker:
         model_path = self.publish_dir / "latest_model.pt"
         ckpt = torch.load(str(model_path), map_location="cpu")
         sd = ckpt.get("model", ckpt)
+        if self._aot_models:
+            reject_tied_aot(sd, config=model_cfg, arch=ckpt.get("arch"))
+        check_loop_arch(ckpt.get("arch"), model_cfg)
         raw_model = build_model(model_cfg)
         require_model_planes(
             raw_model, self._layout.channels, where="SlotBroker slot layout",
@@ -5184,6 +5203,7 @@ class SharedSlotBroker:
         except (OSError, RuntimeError, EOFError):
             return False  # checkpoint missing, mid-write, or torch load failed
 
+        check_loop_arch(ckpt.get("arch"), model_cfg)
         if trial_id not in self._trial_models:
             self._build_trial_model(
                 trial_id, model_cfg=model_cfg, sd=sd, model_sha=model_sha,

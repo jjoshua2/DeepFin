@@ -9,6 +9,7 @@ import torch
 
 from chess_anti_engine.model import (
     build_model,
+    check_loop_arch,
     load_state_dict_tolerant,
     model_config_from_manifest_dict,
     DEFAULT_PHASE_PIECE_THRESHOLDS,
@@ -21,9 +22,10 @@ from chess_anti_engine.selfplay.match import play_match_batch
 from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE, DRAW_RULES
 
 
-def _load_state_dict(path: Path) -> dict:
+def _load_state_dict(path: Path, model: torch.nn.Module) -> dict:
     ckpt = torch.load(str(path), map_location="cpu")
   # We sometimes save {"model": state_dict}.
+    check_loop_arch(ckpt.get("arch"), model)
     sd = ckpt.get("model", ckpt)
     if not isinstance(sd, dict):
         raise ValueError(f"Unexpected checkpoint format in {path}")
@@ -190,12 +192,12 @@ def main() -> None:
     model_cfg = model_config_from_manifest_dict(mc)
 
     latest = build_model(model_cfg)
-    load_state_dict_tolerant(latest, _load_state_dict(latest_path), label="arena-latest")
+    load_state_dict_tolerant(latest, _load_state_dict(latest_path, latest), label="arena-latest")
     latest.to(device)
     latest.eval()
 
     best = build_model(model_cfg)
-    load_state_dict_tolerant(best, _load_state_dict(best_path), label="arena-best")
+    load_state_dict_tolerant(best, _load_state_dict(best_path, best), label="arena-best")
     best.to(device)
     best.eval()
 
