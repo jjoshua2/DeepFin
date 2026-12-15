@@ -39,6 +39,7 @@ needs roughly twice its size in memory; ``--skip-strict-resume`` leaves it out.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -48,7 +49,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -106,7 +107,8 @@ PR_WATCH_ITEMS: dict[int, str] = {
     1949: (
         "Selfplay polling back-off (#1949): workers waiting on the inference broker poll 1,000 times, "
         "then sleep 50 us for 100 polls, then 1 ms per poll, instead of spinning. Lower worker CPU is "
-        "expected; a clear drop in leaf_per_s or longer iterations points at the back-off."
+        "expected. In the workers' 'broker client stats' lines, a clear drop in pos_s or "
+        "complete_pos_s, a rise in roundtrip_ms, or longer iterations points at the back-off."
     ),
     1951: (
         "Replay report (#1951): status.csv gains replay_rows_by_syzygy_outcome_mode. Shards that predate "
@@ -161,30 +163,62 @@ class Result:
 # --------------------------------------------------------------------------
 
 
+def _holdout_after(*, restored: int, frozen: bool, gen: int, freeze_off: bool) -> str:
+    """The ``[trial] holdout init`` values a restart logs
+    (``holdout_state.restored_holdout_scalars`` and the unfreeze rule of
+    ``trainable_init._restore_holdout_buffer``)."""
+    if restored > 0:
+        return f"restored_rows={restored} frozen={bool(frozen) and not freeze_off} generation={gen}"
+    return f"restored_rows=0 frozen=False generation={gen + 1}"
+
+
 def classify_holdout(
     *,
     meta: dict[str, Any] | None,
     file_exists: bool,
     rows: int | None,
     problem: str | None,
+    discard: str | None = None,
+    freeze_off: bool = False,
 ) -> Result:
     """What a restart onto this checkout does with the checkpoint's holdout.
 
-    Mirrors ``trainable_init._restore_from_ray_checkpoint`` and
-    ``holdout_state._read_optional_holdout`` (#1950). ``problem`` is why the
-    file could not be read or does not match the run (None when it read and
-    matched). ``holdout_sha256`` was added by #1950; ``holdout_rows_saved`` is
-    older, so a checkpoint can record the row count without a digest, and then
-    only the count and shape are verified. A checkpoint with neither (an older
-    one still) never refuses on resume: a file it cannot use silently becomes an
-    empty holdout, and a resume that restores no rows advances the generation
-    (``restored_holdout_scalars``), so best-model selection moves to a new
-    ruler. That case is a FAIL here even though the launch would succeed.
+    Mirrors ``trainable_init._restore_from_ray_checkpoint``,
+    ``trainable_init._restore_holdout_buffer`` and ``holdout_state`` (#1950).
+    ``problem`` is why the file could not be read or does not match the run
+    (None when it read and matched). ``discard`` is set when the rows verify
+    but the refill (``load_holdout_rows``) drops them because the run's input
+    encoding differs from the one they were written with (a deliberate
+    encoding migration): the resume succeeds with an empty holdout.
+    ``freeze_off``: the config's ``freeze_holdout_at`` is 0 or less, so a
+    restored frozen holdout is unfrozen.
+
+    ``holdout_sha256`` was added by #1950; ``holdout_rows_saved`` is older, so
+    a checkpoint can record the row count without a digest, and then only the
+    count and shape are verified. A checkpoint with neither (an older one
+    still) never refuses on resume: a file it cannot use silently becomes an
+    empty holdout. Whenever a resume restores no rows, it unfreezes the
+    holdout and advances the generation (``restored_holdout_scalars``), so
+    best-model selection moves to a new ruler. The unusable-file case is a
+    FAIL here even though the launch would succeed. Each summary ends with the
+    values the restart's ``holdout init`` line should show.
     """
     meta = meta or {}
-    frozen = meta.get("holdout_frozen", False)
-    gen = meta.get("holdout_generation", 0)
-    state = f"frozen={frozen} generation={gen}"
+    frozen = bool(meta.get("holdout_frozen", False))
+    gen_raw = meta.get("holdout_generation", 0)
+    gen = gen_raw if type(gen_raw) is int else 0
+    state = f"checkpoint: frozen={frozen} generation={gen_raw}"
+
+    def after(restored: int) -> str:
+        return (
+            f"({state}; the restart should log "
+            f"{_holdout_after(restored=restored, frozen=frozen, gen=gen, freeze_off=freeze_off)})"
+        )
+
+    lost = (
+        "the restart starts an empty holdout and advances the generation, so best-model "
+        "comparisons restart on a new ruler"
+    )
     if "holdout_rows_saved" in meta:
         saved = meta["holdout_rows_saved"]
         if (
@@ -201,8 +235,8 @@ def classify_holdout(
             return Result(
                 PASS,
                 "holdout",
-                "the checkpoint recorded an empty holdout; it refills after the restart, and the "
-                f"resume advances the generation ({state})",
+                "the checkpoint recorded an empty holdout, so no rows are lost; it refills after "
+                f"the restart, which advances the generation as for any resume with no rows {after(0)}",
             )
         if not file_exists:
             return Result(
@@ -216,34 +250,75 @@ def classify_holdout(
                 "holdout",
                 f"the resume refuses: holdout.npz does not verify ({problem})",
             )
+        if discard:
+            return Result(
+                WARN,
+                "holdout",
+                f"{rows} rows verify, but this run's encoding differs ({discard}): the refill "
+                f"discards them and {lost} {after(0)}",
+            )
         verified = (
             "against the recorded SHA-256 and row count"
             if "holdout_sha256" in meta
             else "against the recorded row count and the run's shapes; no SHA-256 "
             "recorded (written before #1950)"
         )
-        return Result(PASS, "holdout", f"{rows} rows verified {verified} ({state})")
+        return Result(
+            PASS, "holdout", f"{rows} rows verified {verified} {after(rows or 0)}"
+        )
     # An older checkpoint with no holdout marker: the tolerant path.
     if not file_exists:
         return Result(
             WARN,
             "holdout",
-            "no holdout.npz: the restart starts an empty holdout, and a resume that restores "
-            "no rows advances the generation (best-model comparisons restart on a new ruler)",
+            f"no holdout.npz (an older checkpoint with no holdout marker): {lost} {after(0)}",
         )
     if problem:
         return Result(
             FAIL,
             "holdout",
-            f"holdout.npz cannot be used ({problem}). The launch would NOT refuse: it would "
-            "silently start an empty holdout and advance the generation",
+            f"holdout.npz cannot be used ({problem}). The launch would NOT refuse: {lost} "
+            f"{after(0)}",
+        )
+    if discard:
+        return Result(
+            WARN,
+            "holdout",
+            f"{rows} rows load, but this run's encoding differs ({discard}): the refill "
+            f"discards them and {lost} {after(0)}",
         )
     return Result(
         PASS,
         "holdout",
         f"{rows} rows load (an older checkpoint with no holdout marker, so no row count "
-        f"or digest to verify; the next checkpoint records both) ({state})",
+        f"or digest to verify; the next checkpoint records both) {after(rows or 0)}",
     )
+
+
+def override_mismatch(restart_path: Path, override: Path) -> str | None:
+    """Why the file the restart reads (*restart_path*) is not the *override*
+    the checks read, or None when they are the same file or the same bytes.
+    Compares identity, then size, then SHA-256 with bounded reads."""
+    import hashlib
+
+    try:
+        if os.path.samefile(restart_path, override):
+            return None
+        a, b = restart_path.stat().st_size, override.stat().st_size
+        if a != b:
+            return f"{restart_path} ({a:,} B) differs in size from {override} ({b:,} B)"
+        digests = []
+        for path in (restart_path, override):
+            h = hashlib.sha256()
+            with path.open("rb") as fh:
+                while chunk := fh.read(1 << 20):
+                    h.update(chunk)
+            digests.append(h.hexdigest())
+    except OSError as exc:
+        return f"cannot compare {restart_path} with {override}: {exc}"
+    if digests[0] != digests[1]:
+        return f"{restart_path} and {override} have the same size but different SHA-256"
+    return None
 
 
 def classify_strict_resume(returncode: int, output: str) -> Result:
@@ -355,7 +430,21 @@ def scan_aot_package(path: Path) -> bool | None:
     return False
 
 
-def check_aot_dir(aot_dir: str | None, deploy_dir: Path) -> Result:
+# The two AOT routes (distributed_runtime._AOT_DIR_KEYS): the broker's and the
+# workers' own (``worker --aot-dir``), with who refuses when packages are missing.
+AOT_DIR_KEYS = (
+    ("distributed_inference_aot_dir", "the broker"),
+    ("distributed_worker_aot_dir", "the workers"),
+)
+
+
+def check_aot_dir(
+    aot_dir: str | None,
+    deploy_dir: Path,
+    *,
+    key: str = "distributed_inference_aot_dir",
+    who: str = "the broker",
+) -> Result:
     if aot_dir is None:
         return Result(
             SKIP,
@@ -366,7 +455,7 @@ def check_aot_dir(aot_dir: str | None, deploy_dir: Path) -> Result:
         return Result(
             SKIP,
             "aot-packages",
-            "AOT inference is off in this config (distributed_inference_aot_dir is empty)",
+            f"AOT inference is off in this config ({key} is empty)",
         )
     root = Path(aot_dir) if Path(aot_dir).is_absolute() else deploy_dir / aot_dir
     pkgs = sorted(root.glob("*.pt2")) if root.is_dir() else []
@@ -374,7 +463,7 @@ def check_aot_dir(aot_dir: str | None, deploy_dir: Path) -> Result:
         return Result(
             FAIL,
             "aot-packages",
-            f"AOT is on but {root} holds no .pt2 packages (the broker would refuse to start)",
+            f"{key} is set but {root} holds no .pt2 packages ({who} would refuse to start)",
         )
     legacy, unreadable = [], []
     for p in pkgs:
@@ -387,21 +476,57 @@ def check_aot_dir(aot_dir: str | None, deploy_dir: Path) -> Result:
         return Result(
             FAIL,
             "aot-packages",
-            f"cannot read {len(unreadable)} package(s) as zip files",
+            f"{key}: cannot read {len(unreadable)} package(s) as zip files",
             unreadable[:10],
         )
     if legacy:
         return Result(
             WARN,
             "aot-packages",
-            f"{len(legacy)} of {len(pkgs)} packages predate #1949 (no shape metadata). They still load, "
-            "with a 'lack compiled shapes' warning; rebuild with scripts/build_aot_packages.py "
-            "to check shapes on the first bind",
+            f"{key}: {len(legacy)} of {len(pkgs)} packages predate #1949 (no shape metadata). They "
+            "still load, with a 'lack compiled shapes' warning; rebuild with "
+            "scripts/build_aot_packages.py to check shapes on the first bind",
             legacy[:10],
         )
     return Result(
-        PASS, "aot-packages", f"all {len(pkgs)} packages carry shape metadata"
+        PASS, "aot-packages", f"{key}: all {len(pkgs)} packages carry shape metadata"
     )
+
+
+def check_aot_dirs(
+    aot_dirs: Mapping[str, str] | None, deploy_dir: Path, *, worker_threaded: bool
+) -> list[Result]:
+    """:func:`check_aot_dir` for each AOT route the config turns on. A worker
+    AOT dir is ignored when the workers run threaded (distributed_runtime
+    drops it with a warning), so it is not checked then."""
+    if aot_dirs is None:
+        return [check_aot_dir(None, deploy_dir)]
+    configured = {k: str(aot_dirs.get(k) or "").strip() for k, _ in AOT_DIR_KEYS}
+    if not any(configured.values()):
+        return [
+            Result(
+                SKIP,
+                "aot-packages",
+                "AOT inference is off in this config ("
+                + " and ".join(k for k, _ in AOT_DIR_KEYS)
+                + " are empty)",
+            )
+        ]
+    results = []
+    for key, who in AOT_DIR_KEYS:
+        if not configured[key]:
+            continue
+        if key == "distributed_worker_aot_dir" and worker_threaded:
+            results.append(
+                Result(
+                    SKIP,
+                    "aot-packages",
+                    f"{key} is set but ignored: distributed_worker_threaded is on",
+                )
+            )
+            continue
+        results.append(check_aot_dir(configured[key], deploy_dir, key=key, who=who))
+    return results
 
 
 def is_live_checkout(root: Path, live_dir: Path | None) -> bool:
@@ -529,15 +654,35 @@ def launch_argv(yaml_copy: str, work_dir: str) -> list[str]:
     ]
 
 
+@contextlib.contextmanager
+def _ray_blocked() -> Generator[None]:
+    """Make ``import ray`` fail for the duration, unless Ray is already
+    imported. Nothing on run.main()'s path to run_tune imports Ray (harness
+    imports it inside functions), so this only matters if a later revision adds
+    such an import: no Ray session can then start here. The block is lifted
+    afterwards for an in-process caller (the tests). Nests safely."""
+    modules: dict[str, Any] = sys.modules  # None is import's own "blocked" mark
+    blocked = "ray" not in modules
+    if blocked:
+        modules["ray"] = None
+    try:
+        yield
+    finally:
+        if blocked and "ray" in modules and modules["ray"] is None:
+            del modules["ray"]
+
+
 def _capture_launch(
     yaml_copy: str, work_dir: str | None
 ) -> tuple[dict | None, str | None]:
-    """:func:`_capture_launch_in` with a temporary work dir when none is given:
-    run.py must never be pointed at the YAML's own (live) work_dir here."""
-    if work_dir:
-        return _capture_launch_in(yaml_copy, work_dir)
-    with tempfile.TemporaryDirectory(prefix="predeploy_work_") as tmp:
-        return _capture_launch_in(yaml_copy, str(Path(tmp) / "work"))
+    """:func:`_capture_launch_in` with Ray blocked, and with a temporary work
+    dir when none is given: run.py must never be pointed at the YAML's own
+    (live) work_dir here."""
+    with _ray_blocked():
+        if work_dir:
+            return _capture_launch_in(yaml_copy, work_dir)
+        with tempfile.TemporaryDirectory(prefix="predeploy_work_") as tmp:
+            return _capture_launch_in(yaml_copy, str(Path(tmp) / "work"))
 
 
 def _capture_launch_in(yaml_copy: str, work_dir: str) -> tuple[dict | None, str | None]:
@@ -626,19 +771,10 @@ def probe_launch(args: argparse.Namespace) -> None:
     dead-key refusal (category (d)). Also returns the realized config at three
     layers for the live/deploy diff.
     """
-    # Nothing on run.main()'s path to run_tune imports Ray (harness imports it
-    # inside functions), so block it: no Ray session can start here even if a
-    # later revision adds an import before the capture. Restored afterwards
-    # for an in-process caller (the tests).
-    modules: dict[str, Any] = sys.modules  # None is import's own "blocked" mark
-    blocked = "ray" not in modules
-    if blocked:
-        modules["ray"] = None
-    try:
+    # _capture_launch blocks Ray itself; the block here also covers the
+    # config checks that follow it.
+    with _ray_blocked():
         _probe_launch(args)
-    finally:
-        if blocked and "ray" in modules and modules["ray"] is None:
-            del modules["ray"]
 
 
 def _probe_launch(args: argparse.Namespace) -> None:
@@ -696,7 +832,8 @@ def _probe_launch(args: argparse.Namespace) -> None:
     _emit(
         {
             "results": [r.as_dict() for r in results],
-            "aot_dir": str(base.get("distributed_inference_aot_dir") or ""),
+            "aot_dirs": {k: str(base.get(k) or "") for k, _ in AOT_DIR_KEYS},
+            "worker_threaded": bool(base.get("distributed_worker_threaded", False)),
             "broker_enabled": bool(
                 base.get("distributed_inference_broker_enabled", False)
             ),
@@ -732,10 +869,17 @@ def _checkpoint_file_problems(
         ("--trainer-pt", "trainer.pt", args.trainer_pt),
         ("--holdout-npz", "holdout.npz", args.holdout_npz),
     ):
-        if given and not (ckpt / name).is_file():
+        if not given:
+            continue
+        if not (ckpt / name).is_file():
             problems.append(
                 f"{ckpt / name} is not a file. The restart reads that path, not {flag} "
                 f"{given}: put the file back there before restarting"
+            )
+        elif why := override_mismatch(ckpt / name, Path(given)):
+            problems.append(
+                f"the restart reads {ckpt / name}, which is not the {flag} file these checks "
+                f"read: {why}"
             )
     if not trainer_pt.is_file():
         problems.append(
@@ -813,29 +957,45 @@ def probe_checkpoint(args: argparse.Namespace) -> None:
 
     meta = load_optional_json(ckpt / "trial_meta.json")
     holdout = Path(args.holdout_npz) if args.holdout_npz else ckpt / "holdout.npz"
-    rows, problem = None, None
+    rows, problem, discard = None, None, None
     if holdout.is_file():
         try:
             arrs = read_holdout_arrays(holdout, meta or {})
             rows = int(arrs["x"].shape[0])
-            # As the resume does: planes against the checkpoint's own encoding
-            # (a deliberate migration changes the config's), policy width
-            # against the run's.
+            # A marked checkpoint's resume verifies planes against the
+            # checkpoint's own encoding (a deliberate migration changes the
+            # config's) and the policy width against the run's. The refill
+            # (load_holdout_rows) then compares both with the RUN's encoding
+            # and drops rows that differ. An unmarked one only has the refill.
             arch = _peek_arch(trainer_pt)
             encoding = (arch or {}).get("input_extra_features", tc.input_extra_features)
             planes, width = int(arrs["x"].shape[1]), int(arrs["policy_target"].shape[1])
-            want_planes = input_plane_count(encoding)
+            ckpt_planes = input_plane_count(encoding)
+            run_planes = input_plane_count(tc.input_extra_features)
             want_width = policy_size_for_encoding(tc.policy_encoding)
-            if planes != want_planes or width != want_width:
+            marked = "holdout_rows_saved" in (meta or {})
+            if width != want_width or (
+                planes != ckpt_planes and (marked or planes != run_planes)
+            ):
                 problem = (
                     f"{planes} planes / policy {width}, but the checkpoint's encoding needs "
-                    f"{want_planes} planes and the run policy {want_width}"
+                    f"{ckpt_planes} planes, the run's {run_planes}, and the run policy {want_width}"
+                )
+            elif planes != run_planes:
+                discard = (
+                    f"the rows have the checkpoint's {planes} input planes, this run uses "
+                    f"{run_planes}"
                 )
         except Exception as exc:
             problem = f"{type(exc).__name__}: {exc}"
     results.append(
         classify_holdout(
-            meta=meta, file_exists=holdout.is_file(), rows=rows, problem=problem
+            meta=meta,
+            file_exists=holdout.is_file(),
+            rows=rows,
+            problem=problem,
+            discard=discard,
+            freeze_off=tc.freeze_holdout_at <= 0,
         )
     )
 
@@ -1295,26 +1455,44 @@ def check_processes() -> Result:
 
 
 def manual_checklist(
-    broker_enabled: bool | None, included: Mapping[int, bool | None] | None = None
+    broker_enabled: bool | None,
+    included: Mapping[int, bool | None] | None = None,
+    *,
+    worker_threaded: bool | None = None,
 ) -> list[str]:
     """What can only be watched after the restart. PR-specific items appear
     only when the deploy adds that PR, or, when that is not known, labelled as
     conditional on it."""
     items: list[str] = []
-    if broker_enabled is not False:
-        items.append(
-            "Selfplay throughput (inference broker on): over the first few iterations compare the "
-            "workers' 'dispatcher live stats' lines (leaf_per_s, complete_pos_s, avg_wait_ms) and the "
-            "iteration wall time with the last iterations before the deploy."
-        )
+    # worker.py logs one line a minute per worker: 'broker client stats' when
+    # it is a broker client, 'dispatcher live stats' only when it runs its own
+    # ThreadedDispatcher (threaded self-play with the broker off).
+    broker_line = "the workers' 'broker client stats' lines (pos_s, complete_pos_s, wait_ms, roundtrip_ms)"
+    dispatcher_line = (
+        "the workers' 'dispatcher live stats' lines (leaf_per_s, complete_pos_s, avg_wait_ms; "
+        "logged only by threaded self-play)"
+    )
+    if broker_enabled is True:
+        where = broker_line
+    elif broker_enabled is False and worker_threaded is False:
+        where = "the trial's positions per iteration (no worker logs a per-minute stats line here)"
+    elif broker_enabled is False:
+        where = dispatcher_line
+    else:
+        where = f"with the broker on, {broker_line}; with it off, {dispatcher_line}"
+    items.append(
+        f"Selfplay throughput: over the first few iterations compare {where}, and the iteration "
+        "wall time, with the last iterations before the deploy."
+    )
     items += [
         (
             "Restart order (docs/operations.md): restart watchdog_loop.sh before ratchet_loop.sh, between "
             "ratchet polls, and prove each from its own log line, not its pid."
         ),
         (
-            "Holdout: the trial log's '[trial] holdout init: restored_rows=N ... generation=G' line "
-            "should show the rows and generation this check reported."
+            "Holdout: the trial log's '[trial] holdout init: restored_rows=N ... frozen=F "
+            "generation=G' line should show the values the holdout check above predicted (a restart "
+            "that restores no rows advances the generation by one)."
         ),
         (
             "Extensions: after launch, every training pid's /proc/<pid>/maps should name this checkout's "
@@ -1372,17 +1550,18 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--checkpoint-dir",
         type=Path,
-        help="the checkpoint folder the restart resumes from",
+        help="the checkpoint folder the restart resumes from: the trial's newest (Ray resumes "
+        "from it); re-run after stopping the run if it writes a newer one",
     )
     p.add_argument(
         "--trainer-pt",
         type=Path,
-        help="trainer.pt when it lives outside the checkpoint folder",
+        help="read trainer.pt from here; the checkpoint folder's own must be the same file",
     )
     p.add_argument(
         "--holdout-npz",
         type=Path,
-        help="holdout.npz when it lives outside the checkpoint folder",
+        help="read holdout.npz from here; the checkpoint folder's own must be the same file",
     )
     p.add_argument(
         "--replay-dir",
@@ -1484,8 +1663,9 @@ def _config_diff(
         return Result(
             WARN,
             "config-diff",
-            "live code refuses this YAML, so a rollback onto live code needs the original YAML",
-            why,
+            "not compared: live code could not realize this YAML (cause below). If that is a "
+            "config refusal, a rollback onto live code needs the YAML it ran with",
+            why or ["no reason was reported"],
         )
     lines, problems = diff_realized_layers(live["realized"], deploy["realized"])
     if problems or lines:
@@ -1579,7 +1759,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             results.append(_config_diff(live_payload, live_out, launch))
 
-        results.append(check_aot_dir(launch.get("aot_dir"), deploy))
+        results += check_aot_dirs(
+            launch.get("aot_dirs"),
+            deploy,
+            worker_threaded=bool(launch.get("worker_threaded", False)),
+        )
 
         payload, out = runner.probe("shm", [])
         results += _probe_results(payload, out, "shm-attach")
@@ -1634,7 +1818,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     results.append(check_processes())
     return _report(
         results,
-        manual_checklist(launch.get("broker_enabled"), pr_inclusion(deploy, live_head)),
+        manual_checklist(
+            launch.get("broker_enabled"),
+            pr_inclusion(deploy, live_head),
+            worker_threaded=launch.get("worker_threaded"),
+        ),
     )
 
 

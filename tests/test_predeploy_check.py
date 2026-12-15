@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from scripts import predeploy_check as pc
+from tests._child_env import gpu_free_env
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -79,6 +80,95 @@ def test_holdout_pass_names_a_sha256_only_when_one_was_recorded():
 def test_legacy_unusable_holdout_says_the_launch_would_not_refuse():
     r = pc.classify_holdout(meta={}, file_exists=True, rows=None, problem="x")
     assert "would NOT refuse" in r.summary
+
+
+@pytest.mark.parametrize("meta", [{"holdout_rows_saved": 5, "holdout_sha256": "x"}, {}])
+def test_rows_the_refill_discards_are_a_warning_with_the_generation_advance(meta):
+    """The resume verifies a marked holdout against the checkpoint's encoding,
+    but load_holdout_rows compares it with the run's and drops it: the restart
+    succeeds with an empty holdout and the next generation."""
+    meta = {**meta, "holdout_frozen": True, "holdout_generation": 3}
+    r = pc.classify_holdout(
+        meta=meta, file_exists=True, rows=5, problem=None, discard="146 vs 175 planes"
+    )
+    assert r.status == pc.WARN
+    assert "discards" in r.summary
+    assert "restored_rows=0 frozen=False generation=4" in r.summary
+
+
+@pytest.mark.parametrize(
+    ("meta", "exists", "rows", "freeze_off", "logged"),
+    [
+        # Rows come back: frozen and generation are kept (unfrozen when the config is off).
+        (
+            {"holdout_rows_saved": 5, "holdout_frozen": True, "holdout_generation": 2},
+            True,
+            5,
+            False,
+            "restored_rows=5 frozen=True generation=2",
+        ),
+        (
+            {"holdout_rows_saved": 5, "holdout_frozen": True, "holdout_generation": 2},
+            True,
+            5,
+            True,
+            "restored_rows=5 frozen=False generation=2",
+        ),
+        (
+            {"holdout_frozen": True, "holdout_generation": 2},
+            True,
+            5,
+            False,
+            "restored_rows=5 frozen=True generation=2",
+        ),
+        # No rows come back: both the recorded-empty and the missing older file
+        # advance the generation the same way.
+        (
+            {"holdout_rows_saved": 0, "holdout_generation": 2},
+            False,
+            None,
+            False,
+            "restored_rows=0 frozen=False generation=3",
+        ),
+        (
+            {"holdout_generation": 2},
+            False,
+            None,
+            False,
+            "restored_rows=0 frozen=False generation=3",
+        ),
+    ],
+)
+def test_holdout_predicts_the_restart_log_line(meta, exists, rows, freeze_off, logged):
+    r = pc.classify_holdout(
+        meta=meta, file_exists=exists, rows=rows, problem=None, freeze_off=freeze_off
+    )
+    assert logged in r.summary, r.summary
+
+
+# --- overrides must be the file the restart reads ---------------------------
+
+
+def test_override_must_be_the_file_the_restart_reads(tmp_path):
+    a = tmp_path / "ckpt_trainer.pt"
+    a.write_bytes(b"weights-a")
+    assert pc.override_mismatch(a, a) is None
+    link = tmp_path / "link.pt"
+    link.symlink_to(a)
+    assert pc.override_mismatch(a, link) is None
+    copy = tmp_path / "copy.pt"
+    copy.write_bytes(b"weights-a")
+    assert pc.override_mismatch(a, copy) is None  # same bytes
+    other = tmp_path / "other.pt"
+    other.write_bytes(b"weights-b")
+    why = pc.override_mismatch(a, other)
+    assert why is not None
+    assert "SHA-256" in why
+    longer = tmp_path / "longer.pt"
+    longer.write_bytes(b"weights-a2")
+    why = pc.override_mismatch(a, longer)
+    assert why is not None
+    assert "size" in why
 
 
 # --- strict resume exit statuses ---------------------------------------------
@@ -208,7 +298,7 @@ def test_config_diff_outcomes():
     }
     r = pc._config_diff(refused, "", {"realized": same})
     assert r.status == pc.WARN
-    assert "rollback" in r.summary
+    assert "could not realize" in r.summary
     assert r.details == ["no"]
     assert pc._config_diff(None, "boom", {"realized": same}).status == pc.SKIP
     assert pc._config_diff(refused, "", {"results": []}).status == pc.SKIP
@@ -283,6 +373,38 @@ def test_check_aot_dir(tmp_path):
     assert r.details == ["b2.pt2"]
 
 
+def test_check_aot_dirs_covers_the_worker_route(tmp_path):
+    inference, worker = (k for k, _ in pc.AOT_DIR_KEYS)
+    (off,) = pc.check_aot_dirs(
+        {inference: "", worker: ""}, tmp_path, worker_threaded=False
+    )
+    assert off.status == pc.SKIP
+    assert worker in off.summary
+    (unknown,) = pc.check_aot_dirs(None, tmp_path, worker_threaded=False)
+    assert "not known" in unknown.summary
+    # Only the worker route on, and its folder is empty: the workers refuse.
+    (tmp_path / "waot").mkdir()
+    (r,) = pc.check_aot_dirs(
+        {inference: "", worker: "waot"}, tmp_path, worker_threaded=False
+    )
+    assert r.status == pc.FAIL
+    assert worker in r.summary
+    assert "workers" in r.summary
+    # Threaded workers ignore it (distributed_runtime drops it).
+    (r,) = pc.check_aot_dirs(
+        {inference: "", worker: "waot"}, tmp_path, worker_threaded=True
+    )
+    assert r.status == pc.SKIP
+    # Both routes on: one line each.
+    _pt2(tmp_path / "waot" / "b1.pt2", pc.AOT_SHAPES_KEY)
+    (tmp_path / "aot").mkdir()
+    _pt2(tmp_path / "aot" / "b1.pt2", b"legacy")
+    got = pc.check_aot_dirs(
+        {inference: "aot", worker: "waot"}, tmp_path, worker_threaded=False
+    )
+    assert [r.status for r in got] == [pc.WARN, pc.PASS]
+
+
 # --- read-only plumbing ---------------------------------------------------------
 
 
@@ -350,7 +472,11 @@ def test_live_refusal_writes_no_bytecode_into_the_checkout(tmp_path):
     (live / ".git" / "HEAD").write_text("ref: refs/heads/ops/live-20260725\n")
     yaml = tmp_path / "c.yaml"
     yaml.write_text("{}")
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+    # Without PYTHONDONTWRITEBYTECODE, so only the script's own setting keeps
+    # bytecode out of the checkout.
+    env = gpu_free_env(
+        {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+    )
     proc = subprocess.run(
         [
             sys.executable,
@@ -482,7 +608,6 @@ def test_manual_checklist_keeps_generic_items_and_gates_pr_items():
     generic = ("Restart order", "holdout init", "/proc/<pid>/maps")
     # Unknown deploy contents: every PR item, labelled as conditional.
     items = pc.manual_checklist(True)
-    assert any("leaf_per_s" in i and "#" not in i for i in items)
     assert all(any(g in i for i in items) for g in generic)
     for pr in pc.PR_WATCH_ITEMS:
         assert any(i.startswith(f"If this deploy includes #{pr}:") for i in items)
@@ -491,10 +616,52 @@ def test_manual_checklist_keeps_generic_items_and_gates_pr_items():
     items = pc.manual_checklist(True, included)
     assert [i for i in items if "#" in i] == [pc.PR_WATCH_ITEMS[1954]]
     assert all(any(g in i for i in items) for g in generic)
-    # Broker off: no throughput watch, and the back-off item says it does not apply.
+    # Broker off: the back-off item says it does not apply.
     items = pc.manual_checklist(False, {1949: True})
-    assert not any("dispatcher live stats" in i for i in items)
     assert any("#1949" in i and "does not apply" in i for i in items)
+
+
+def test_throughput_item_names_the_line_the_workers_log():
+    """worker.py logs 'broker client stats' as a broker client and
+    'dispatcher live stats' only from its own ThreadedDispatcher."""
+
+    def throughput(*args, **kw):
+        (item,) = [i for i in pc.manual_checklist(*args, **kw) if "throughput" in i]
+        return item
+
+    on = throughput(True, {})
+    assert "broker client stats" in on
+    assert "pos_s" in on
+    assert "roundtrip_ms" in on
+    assert "dispatcher live stats" not in on
+    off = throughput(False, {}, worker_threaded=True)
+    assert "dispatcher live stats" in off
+    assert "leaf_per_s" in off
+    assert "broker client stats" not in off
+    neither = throughput(False, {}, worker_threaded=False)
+    assert "stats'" not in neither
+    assert "positions per iteration" in neither
+    unknown = throughput(None, {})
+    assert "broker client stats" in unknown
+    assert "dispatcher live stats" in unknown
+    # The #1949 item reads the broker client's fields, which a broker client logs.
+    assert "broker client stats" in pc.PR_WATCH_ITEMS[1949]
+    assert "leaf_per_s" not in pc.PR_WATCH_ITEMS[1949]
+
+
+def test_watch_items_name_fields_the_worker_logs():
+    source = (REPO / "chess_anti_engine" / "worker.py").read_text(encoding="utf-8")
+    for line, fields in (
+        (
+            "broker client stats:",
+            ("pos_s=", "complete_pos_s=", "wait_ms=", "roundtrip_ms="),
+        ),
+        ("dispatcher live stats:", ("leaf_per_s=", "complete_pos_s=", "avg_wait_ms=")),
+    ):
+        at = source.index(line)
+        fmt = source[at : at + 1200]  # the format string that starts there
+        for f in fields:
+            assert f in fmt, (line, f)
 
 
 def test_pr_inclusion_without_a_live_revision_is_unknown(tmp_path):
@@ -679,7 +846,12 @@ def test_launch_probe_accepts_the_production_template(tmp_path, capsys):
 
 
 def _write_checkpoint(
-    ckpt: Path, *, rows: int, marked: bool, pid: dict | None = None
+    ckpt: Path,
+    *,
+    rows: int,
+    marked: bool,
+    pid: dict | None = None,
+    encoding: str | None = None,
 ) -> None:
     np = pytest.importorskip("numpy")
     from chess_anti_engine.encoding.encode import input_plane_count
@@ -695,7 +867,7 @@ def _write_checkpoint(
     assert base is not None, why
     tc = TrialConfig.from_dict(base)
     planes, width = (
-        input_plane_count(tc.input_extra_features),
+        input_plane_count(encoding or tc.input_extra_features),
         policy_size_for_encoding(tc.policy_encoding),
     )
     ckpt.mkdir()
@@ -856,6 +1028,39 @@ def test_overrides_fail_when_the_checkpoint_path_is_empty(tmp_path, capsys):
     )
     assert any("holdout.npz is not a file" in d for d in files.details)
     assert got["holdout"].status == pc.PASS  # the override's rows verify
+
+
+@pytest.mark.usefixtures("launch_env")
+def test_an_override_that_is_not_the_checkpoint_file_fails(tmp_path, capsys):
+    ckpt = tmp_path / "checkpoint_000001"
+    _write_checkpoint(ckpt, rows=4, marked=True)
+    elsewhere = tmp_path / "elsewhere.pt"
+    elsewhere.write_bytes(b"a different trainer")
+    same = tmp_path / "same_holdout.npz"
+    shutil.copy2(ckpt / "holdout.npz", same)
+    args = _checkpoint_args(
+        tmp_path, ckpt, "--trainer-pt", str(elsewhere), "--holdout-npz", str(same)
+    )
+    files = _by_name(_probe(capsys, "checkpoint", *args))["checkpoint-files"]
+    assert files.status == pc.FAIL
+    assert any("--trainer-pt" in d and "differs in size" in d for d in files.details)
+    assert not any("--holdout-npz" in d for d in files.details)  # same bytes
+
+
+@pytest.mark.usefixtures("launch_env")
+def test_holdout_of_another_encoding_is_reported_as_discarded(
+    tmp_path, capsys, monkeypatch
+):
+    """A checkpoint whose network used v1 (146 planes) resumed by a v2_threats
+    run: the resume verifies the rows against the checkpoint's encoding, then
+    load_holdout_rows compares them with the run's and drops them."""
+    ckpt = tmp_path / "checkpoint_000001"
+    _write_checkpoint(ckpt, rows=4, marked=True, encoding="v1")
+    monkeypatch.setattr(pc, "_peek_arch", lambda _p: {"input_extra_features": "v1"})
+    got = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))
+    assert got["holdout"].status == pc.WARN, got["holdout"].summary
+    assert "discards" in got["holdout"].summary
+    assert "restored_rows=0 frozen=False generation=3" in got["holdout"].summary
 
 
 def test_shm_probe_leaves_the_broker_segment(capsys):
