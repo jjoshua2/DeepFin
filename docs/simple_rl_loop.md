@@ -1190,6 +1190,13 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   train losses, held-out and trained-row policy CE / value NLL for the raw and
   averaged weights (with the sampled trained rows' game ids), wall time and peak RSS.
 
+  Window and run totals count all rows in `rows_presented`, broken down into
+  `source_rows_presented` and `sl_rows_presented`. Older manifests without this
+  breakdown counted only source rows. The source presentation limit and
+  `--snapshot-rows` milestones still count source rows only.
+  The report compares tail start only in tail mode and decay only in EMA mode.
+  An unscaled value head reports a multiplier of 1 with no measured step ratio.
+
 ## Depth growth (`scripts/grow_checkpoint.py`)
 
 A deeper net can start from a trained one at the same function instead of from
@@ -1978,3 +1985,6 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
   The train manifest records a SHA-256 digest for
   each corpus shard read and for `probe.npz`. A selected row without a legal
   mask or a required `search_wdl` label causes the phase to fail.
+  Under the exact-once schedule the phase's `rows_per_optimizer_step` (in
+  `metrics.json`) counts these SL rows together with the run's own rows; records
+  written before this change counted the run's own rows only.
