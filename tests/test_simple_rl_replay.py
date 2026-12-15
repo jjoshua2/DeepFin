@@ -200,6 +200,45 @@ def test_each_windows_first_and_last_update_lr_is_measured_and_warmup_runs_once(
     assert w1["lr_first_update"][0] < w1["lr_last_update"][0] < w2["lr_first_update"][0]
 
 
+@pytest.mark.parametrize("change", ["rows", "sidecar", "games", "split", "manifest"])
+def test_replay_cannot_reseal_a_source_changed_after_planning(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    from scripts import simple_rl_loop
+
+    src = _source_run(tmp_path, 2)
+    store = src / "gen_0001" / "collect"
+    real_plan = simple_rl_loop.replay_plan
+
+    def plan_then_change(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        plan = real_plan(*args, **kwargs)
+        if change == "rows":
+            # An intact Zarr shard of the same size, different training data.
+            shard = store / "shards" / "shard_00000.zarr"
+            shutil.rmtree(shard)
+            shutil.copytree(src / "gen_0002" / "collect" / "shards" / shard.name, shard)
+        elif change == "sidecar":
+            meta = store / "shards" / "shard_00000.meta.npz"
+            with np.load(meta) as z:
+                arrays = dict(z)
+            arrays["game_id"] = arrays["game_id"][::-1]
+            np.savez(meta, **arrays)
+        elif change == "games":
+            (store / "games.jsonl").write_text("{}\n")
+        elif change == "split":
+            (src / "run_config.json").write_text(json.dumps({"settings": {"holdout_frac": 0.5}}))
+        else:
+            (store / "manifest.json").unlink()
+        return plan
+
+    monkeypatch.setattr(simple_rl_loop, "replay_plan", plan_then_change)
+    monkeypatch.setattr(simple_rl_loop, "do_train", lambda *_: pytest.fail("reached training"))
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match=r"replay: .*gen_0001"):
+        simple_rl_loop.main(_argv(out, _sources_file(tmp_path, src, [1, 2]), _model_config(tmp_path)))
+    assert not (out / rp.REPLAY_RUN / "gen_0001" / "collect" / "manifest.json").exists()
+    assert not (out / rp.REPLAY_MANIFEST).exists()
+
+
 def test_a_source_changed_between_windows_is_refused_before_the_next_window_trains(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each window re-hashes its sources' shards (lineage.verify_stage on the reference): a shard file of source 3
@@ -304,7 +343,7 @@ def test_a_row_past_two_presentations_is_refused_before_anything_is_written(tmp_
 
 
 @pytest.mark.parametrize("damage", ["unsealed", "short", "edited", "holdout", "encoding", "reference", "shard_count",
-                                    "union"])
+                                    "union", "link"])
 def test_an_unsealed_short_or_mismatched_source_is_refused(tmp_path: Path, damage: str) -> None:
     from scripts import simple_rl_loop
 
@@ -313,9 +352,12 @@ def test_an_unsealed_short_or_mismatched_source_is_refused(tmp_path: Path, damag
     manifest = json.loads((collect / "manifest.json").read_text())
     match = {"unsealed": "is not sealed", "short": "manifest recorded", "edited": "no longer matches",
              "holdout": "holdout_frac 0.1", "encoding": "encoded for another", "reference": "reference collect",
-             "shard_count": "1 shards on disk, its manifest recorded 2", "union": "is a union of other collects"}[damage]
+             "shard_count": "1 shards on disk, its manifest recorded 2", "union": "is a union of other collects",
+             "link": "directory link"}[damage]
     if damage == "unsealed":
         (collect / "manifest.json").unlink()
+    elif damage == "link":
+        (collect / "shards" / "extra").symlink_to(collect / "shards" / "shard_00000.zarr", target_is_directory=True)
     elif damage == "short":
         manifest["counts"]["rows"] = ROWS + 1
     elif damage == "edited":

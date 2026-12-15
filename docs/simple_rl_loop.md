@@ -251,7 +251,10 @@ which can differ from the loop's own collection flags. Use repeated
 `--arena-arg` flags for search tuning, e.g. `--arena-arg=--cand-gumbel=topk=8`
 and `--arena-arg=--ref-gumbel=topk=8`. The loop refuses overrides of its
 checkpoints, openings, budgets, match settings or output paths before pinning
-the run. Relative paths use the directory where the loop was started.
+the run. To substitute or recalibrate either seat’s value head, run
+`arena_standard.py` separately. Simulation counts, concurrency and ply limits
+must be positive and the evaluation seed must be nonnegative. Relative paths
+use the directory where the loop was started.
 With `--syzygy` the arena is strict by default. A single game still unresolved at
 `--eval-max-plies` invalidates the match unless `--arena-arg=--on-max-plies=draw` is set.
 A weak or random net at low sims can hit that; pass `--eval-no-syzygy` or a higher
@@ -262,8 +265,8 @@ when an armed threshold is crossed or its measurement is missing or nonfinite.
 On resume, the driver checks the latest trained generation in the requested
 range before advancing. An interrupted generation gets its own check after its
 remaining stages finish. A standalone `evaluate` checks the selected generation,
-including when its results are already sealed. With no threshold flag the check
-exits 2.
+including when its results are already sealed. With `--tripwire`, missing or
+nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 
 ## Defaults and why
 
@@ -1074,15 +1077,20 @@ The reference is created only when all of these hold:
   `--seed` is NOT exempt: it also draws the train phase's batch plan, so an arm
   must use the source's seed (refused before pinning otherwise).
 
-The cheap checks run before pinning. The reference manifest records, as `source_*`
-inputs, the SHA-256 of:
+Before pinning, the driver checks the source stage and the recorded outputs for
+`shards/`, `games.jsonl` and `starts.txt`. When a redo would unseal existing work,
+it also verifies the source data and checkpoints before rewinding the arm.
+The reference manifest records the following SHA-256 digests as `source_*` inputs.
 
 - the source manifest;
 - every shard file (`.zarr` and `.meta.npz`);
 - `games.jsonl` and `starts.txt`;
 - the source's gen-0 model.
 
-`lineage.verify_stage` re-hashes these like in-run inputs whenever the arm reuses
+The driver reads each shard file once per verification to compute both the
+whole collection digest and individual shard digests. A referenced store cannot
+contain directory symlinks, which the collection digest would skip.
+`lineage.verify_stage` checks both sets of digests whenever the arm reuses
 the stage, and `train` re-verifies a referenced collect before loading it. A
 source that is redone, unsealed or edited later therefore refuses the arm's next
 stage. The arm can then re-reference with `collect --redo --redo-downstream`,
@@ -1141,6 +1149,10 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   hold, `--sample-with-replacement`, `--w-sibling`, `--optimizer-state fresh`,
   `--init-optimizer-state checkpoint` without `--init-checkpoint`, and every flag
   the train settings do not carry. No resume: an existing non-empty `--out-dir` is refused.
+- After planning, replay rechecks the source manifest, holdout fraction, shards
+  and recorded game and opening files before sealing each reference. If a source
+  changed, replay stops before training. A failed attempt can leave an incomplete
+  output directory. Use a new `--out-dir` for the retry.
 - `OUT/run` carries `OFF_POLICY_REPLAY.json`: every normal-loop stage refuses that
   run dir, and its reference collects are refused as `--collect-from` / `union` /
   `retarget` sources. The loop continues only through `--init-checkpoint OUT/model.pt

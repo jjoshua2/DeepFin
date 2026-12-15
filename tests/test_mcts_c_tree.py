@@ -456,8 +456,7 @@ def test_start_gumbel_sims_refusals_release_every_input_reference(case: str) -> 
             _start(enc_buf, rel_buf)
     after = [sys.getrefcount(a) for a in arrays]
     assert after == before, f"refcount drift (root_ids, budget, root_qs, enc_buf): {before} -> {after}"
-    # The refusal also frees the simulation state (#1580): asking for the
-    # candidates of a refused search raises instead of returning unsearched ones.
+    # A refused first search must not publish unsearched candidates (#1580).
     with pytest.raises(RuntimeError, match="No gumbel simulation state"):
         tree.get_gumbel_remaining()
 
@@ -468,6 +467,55 @@ def test_start_gumbel_sims_refusals_release_every_input_reference(case: str) -> 
             np.zeros((n, 4672), dtype=np.float32), np.zeros((n, 3), dtype=np.float32),
         )
     assert len(tree.get_gumbel_remaining()[0]) >= 1
+
+
+@pytest.mark.parametrize("case", ["candidate", "nonlist", "prior", "gumbel", "relations", "empty"])
+def test_refused_gumbel_restart_preserves_pending_search_and_priors(case: str) -> None:
+    cb = _require_cboard().from_board(chess.Board())
+    legal = cb.legal_move_indices().astype(np.int32, copy=False)
+    tree = MCTSTree()
+    rid = tree.add_root(1, 0.0, cb)
+    pri = np.zeros(4672)
+    pri[legal] = 1.0 / legal.size
+    tree.expand(rid, legal, pri[legal])
+    candidates = legal[:2].tolist()
+    enc = np.empty((8, 146, 8, 8), np.float32)
+    gum = np.zeros_like(pri)
+    n = tree.start_gumbel_sims(
+        [cb], np.array([rid], np.int32), [candidates], [gum], [pri],
+        np.array([8], np.int32), np.zeros(1), 0.1, 50.0, 2.5, 1.2, True, enc, 1,
+    )
+    assert n is not None
+    assert n > 0
+    before = tree.get_children_priors(rid)[1]
+    pending = tree.get_pending_legal_indices()
+    penalties = [tree.get_virtual_loss(i) for i in range(tree.node_count())]
+    assert sum(penalties) > 0
+
+    # The first board is valid and brings different priors. The refusal
+    # occurs on the second board or when validating a shared output buffer.
+    changed = np.zeros_like(pri)
+    changed[legal[-1]] = 1.0
+    second = {"candidate": [-1], "nonlist": (1,)}.get(case, candidates)
+    with pytest.raises(TypeError if case == "nonlist" else ValueError):
+        tree.start_gumbel_sims(
+            [cb, cb], np.array([rid, rid], np.int32),
+            [candidates, second],
+            [gum, gum[:1] if case == "gumbel" else gum],
+            [changed, pri[:1] if case == "prior" else changed],
+            np.array([8, 8], np.int32), np.zeros(2), 0.1, 50.0, 2.5, 1.2, True,
+            enc[:0] if case == "empty" else enc, 1, 0, 0,
+            np.empty((8, 5, 64, 63), np.uint8) if case == "relations" else None,
+        )
+    np.testing.assert_array_equal(tree.get_children_priors(rid)[1], before)
+    assert tree.get_gumbel_remaining() == [candidates]
+    assert [tree.get_virtual_loss(i) for i in range(tree.node_count())] == penalties
+    for actual, expected in zip(tree.get_pending_legal_indices(), pending, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+    while n is not None:
+        n = tree.continue_gumbel_sims(np.zeros((n, 4672), np.float32), np.zeros((n, 3), np.float32))
+    assert not any(tree.get_virtual_loss(i) for i in range(tree.node_count()))
+    assert tree.get_children_visits(rid)[1].sum() == 8
 
 
 def test_compact_gumbel_state_keeps_scores_aligned_during_halving() -> None:

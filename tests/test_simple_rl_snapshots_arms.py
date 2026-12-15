@@ -366,6 +366,26 @@ def test_arms_on_one_collect_see_identical_batches(
     assert sha256_tree(src / "gen_0001") == src_digest
 
 
+@pytest.mark.parametrize("change", ["missing", "redirected", "wrong_stage", "games", "starts"])
+def test_arm_requires_a_seal_for_the_shards_it_will_actually_load(
+        tmp_path: Path, source: tuple[Path, Path, Path], change: str) -> None:
+    store = source[2] / "gen_0001" / "collect"
+    path = store / "manifest.json"
+    manifest = json.loads(path.read_text())
+    if change == "missing":
+        del manifest["outputs"]["shards"]
+    elif change in ("games", "starts"):
+        del manifest["outputs"][change]
+    elif change == "redirected":
+        manifest["outputs"]["shards"] = manifest["outputs"]["games"]
+    else:
+        manifest["stage"] = "train"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match=r"--collect-from: .*(shards|stage|games|starts)"):
+        simple_rl_loop.main(_arm(tmp_path, "arm", source))
+    assert not (tmp_path / "arm").exists()
+
+
 def test_a_changed_source_refuses_the_arm(tmp_path: Path, source: tuple[Path, Path, Path]) -> None:
     src = source[2]
     argv = _arm(tmp_path, "a", source)
@@ -375,9 +395,23 @@ def test_a_changed_source_refuses_the_arm(tmp_path: Path, source: tuple[Path, Pa
     with pytest.raises(SystemExit, match="source collect this arm references changed"):
         simple_rl_loop.main(argv)  # train on the reference
     assert not (_train(tmp_path / "a") / "manifest.json").exists()
-    # ...and re-referencing re-checks the source against ITS OWN seal.
+    # Refusal must preserve the previous reference, even with --redo.
+    seal = tmp_path / "a" / "gen_0001" / "collect" / "manifest.json"
+    before = seal.read_bytes()
     with pytest.raises(SystemExit, match="no longer matches the sha256 its manifest sealed"):
         simple_rl_loop.main(_stage(argv, "collect", "--redo"))
+    assert seal.read_bytes() == before
+
+
+def test_collect_redo_cannot_unseal_its_own_source(tmp_path: Path, source: tuple[Path, Path, Path]) -> None:
+    openings, model_config, src = source
+    alias = tmp_path / "alias"
+    alias.symlink_to(src, target_is_directory=True)
+    before = sha256_tree(src)
+    argv = _argv(src, openings, model_config, "--collect-from", str(alias))
+    with pytest.raises(SystemExit, match="the source is this run"):
+        simple_rl_loop.main(_stage(argv, "collect", "--redo", "--allow-config-change"))
+    assert sha256_tree(src) == before
 
 
 def test_arm_refusals(tmp_path: Path, source: tuple[Path, Path, Path]) -> None:
