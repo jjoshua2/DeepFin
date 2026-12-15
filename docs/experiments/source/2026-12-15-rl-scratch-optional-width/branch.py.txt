@@ -1,0 +1,299 @@
+"""One optional FFN at the output of the original block 5 FFN, before residual scaling."""
+
+import hashlib
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+from exits import BATCH, agreement, check_heads, loss
+import width as w
+from records import require
+
+
+DIM = 256
+
+
+def token_error(a, b):
+    require(a.shape == b.shape, "token shape")
+    err = (a - b).abs().max().item()
+    require(np.isfinite(err) and err <= 1e-4, "token mismatch")
+    return err
+
+
+def digest(net):
+    h = hashlib.sha256()
+    for k, p in net.state_dict().items():
+        h.update(k.encode() + p.detach().contiguous().numpy().tobytes())
+    return h.hexdigest()
+
+
+class Optional:
+    def __init__(self, actor):
+        self.net = (
+            load_model_from_checkpoint(actor, device="cpu", require_complete=True).eval().requires_grad_(False)
+        )
+        self.net._inference_only = True
+        self.block = self.net.blocks[5]
+        a, b, c = self.block.ffn
+        d = a.in_features
+        require(
+            len(self.net.blocks) == 8
+            and self.block.residual_branch_scale == 0.5
+            and isinstance(b, nn.Mish)
+            and a.out_features == c.in_features == d * 3 // 2
+            and c.out_features == d,
+            "topology",
+        )
+        torch.manual_seed(w.r.SEED)
+        self.extra = nn.Sequential(nn.Linear(d, 384), nn.Mish(), nn.Linear(384, d))
+        nn.init.zeros_(self.extra[2].weight)
+        nn.init.zeros_(self.extra[2].bias)
+
+    def actor(self, x):
+        output = self.net(x)
+        pair = output["policy_own"], output["wdl"]
+        check_heads(pair, len(x))
+        return pair
+
+    def wider(self, h):
+        a, _, b = self.block.ffn
+        c, _, d = self.extra
+        z = F.linear(h, torch.cat([a.weight, c.weight]), torch.cat([a.bias, c.bias]))
+        return F.linear(F.mish(z), torch.cat([b.weight, d.weight], dim=1), b.bias + d.bias)
+
+    def sparse(self, h, base, mask):
+        idx = mask.nonzero().flatten()
+        if not len(idx):
+            return base
+        delta = self.extra(h.index_select(0, idx))
+        return base.index_copy(0, idx, base.index_select(0, idx) + delta)
+
+    def forward(self, x, mode, rule=None):
+        """Use the original block's residual, normalization and suffix, tracing actual executions."""
+        n = len(x)
+        trace, blocks, extra, norm = {}, [], [], []
+
+        def record(what, index):
+            def seen(_m, inputs, _out):
+                what.append((index, len(inputs[0])))
+
+            return seen
+
+        def replace(_module, inputs, base):
+            h = inputs[0]
+            require(h.shape == (n, 64, self.extra[0].in_features), "pre-FFN dimensions")
+            trace["features"] = h.mean(1)
+            if mode == "wide":
+                raw = base + self.extra(h)
+            elif mode == "concat":
+                raw = self.wider(h)
+            elif mode == "route":
+                mask = rule(trace["features"])
+                require(mask.dtype == torch.bool and mask.shape == (n,), "routing mask")
+                trace["mask"] = mask
+                raw = self.sparse(h, base, mask)
+            else:
+                require(mode == "short", "exit")
+                raw = base
+            trace["residual"] = h + raw * 0.5
+            return raw
+
+        def layer(module, inputs, output):
+            norm.append(len(output))
+            residual = trace.pop("residual")
+            reference = F.layer_norm(residual, module.normalized_shape, module.weight, module.bias, module.eps)
+            require(
+                torch.equal(inputs[0], residual) and torch.equal(output, reference), "residual or normalization"
+            )
+            trace["tokens"] = output
+
+        handles = [self.block.ffn.register_forward_hook(replace), self.block.ln2.register_forward_hook(layer)]
+        try:
+            for i, module in enumerate(self.net.blocks):
+                handles.append(module.register_forward_hook(record(blocks, i)))
+            for i, module in enumerate(self.extra):
+                handles.append(module.register_forward_hook(record(extra, i)))
+            heads = self.actor(x)
+        finally:
+            for hook in handles:
+                hook.remove()
+        k = n if mode == "wide" else int(trace["mask"].sum()) if mode == "route" else 0
+        require(
+            blocks == [(i, n) for i in range(8)]
+            and norm == [n]
+            and extra == ([(i, k) for i in range(3)] if k else []),
+            "physical schedule",
+        )
+        return heads, trace
+
+    @torch.no_grad()
+    def features(self, x):
+        # Calibration ends as soon as the base FFN input is available.
+        class Found(Exception):
+            pass
+
+        def capture(_module, inputs):
+            raise Found(inputs[0].mean(1))
+
+        hook = self.block.ffn.register_forward_pre_hook(capture)
+        try:
+            self.actor(x)
+        except Found as found:
+            return found.args[0]
+        finally:
+            hook.remove()
+        raise ValueError("missing calibration signal")
+
+
+@torch.no_grad()
+def audit(model, x, short, wide, short_trace, wide_trace, mask, rule):
+    heads, trace = model.forward(x, "route", rule)
+    require(torch.equal(trace["mask"], mask), "routed set")
+    chosen = tuple(torch.where(mask[:, None], b, a) for a, b in zip(short, wide, strict=True))
+    tokens = torch.where(mask[:, None, None], wide_trace["tokens"], short_trace["tokens"])
+    return {
+        "n": len(x),
+        "k": int(mask.sum()),
+        "logits": agreement(heads, chosen),
+        "tokens": token_error(trace["tokens"], tokens),
+    }
+
+
+@torch.no_grad()
+def controls(model, x, short, wide, left, right, initial=False):
+    agreement(short, model.actor(x), exact=True)
+    if initial:
+        agreement(wide, short, exact=True)
+    combined, trace = model.forward(x, "concat")
+    result = {"concat": agreement(combined, wide), "concat_tokens": token_error(trace["tokens"], right["tokens"])}
+    for key, mask in (
+        ("empty", torch.zeros(len(x), dtype=torch.bool)),
+        ("full", torch.ones(len(x), dtype=torch.bool)),
+        ("single", torch.arange(len(x)) == 2),
+        ("mixed", torch.arange(len(x)) % 2 == 0),
+    ):
+        result[key] = audit(model, x, short, wide, left, right, mask, lambda _features, mask=mask: mask)
+    return result
+
+
+@torch.no_grad()
+def compare(model, x, initial):
+    short, left = model.forward(x, "short")
+    wide, right = model.forward(x, "wide")
+    return controls(model, x, short, wide, left, right, initial)
+
+
+def adapt(model, out, budget):
+    batches = []
+    for g in w.ADAPT:
+        with np.load(out / f"panel{g}.npz", allow_pickle=False) as z:
+            batches.append(dict(z))
+    data = {k: np.concatenate([v[k] for v in batches]) for k in batches[0]}
+    del batches
+    order = np.random.default_rng(w.r.SEED).permutation(len(data["x"]))
+    np.save(out / "order.npy", order, allow_pickle=False)
+    opt = torch.optim.AdamW(
+        model.extra.parameters(), lr=0.0005, betas=(0.9, 0.98), eps=1e-7, weight_decay=0, foreach=False
+    )
+    probe = torch.from_numpy(data["x"][order[:BATCH]]).float()
+    compare(model, probe, True)
+    steps = []
+    for i in range(0, len(order), BATCH):
+        budget()
+        batch = {k: v[order[i : i + BATCH]] for k, v in data.items()}
+        opt.zero_grad(set_to_none=True)
+        heads, _ = model.forward(torch.from_numpy(batch["x"]).float(), "wide")
+        objective = loss(heads, batch)
+        require(bool(torch.isfinite(objective)), "adaptation loss")
+        objective.backward()
+        require(
+            all(p.grad is None for p in model.net.parameters())
+            and all(p.grad is not None for p in model.extra.parameters()),
+            "unexpected gradients",
+        )
+        norm = nn.utils.clip_grad_norm_(model.extra.parameters(), 1.0, error_if_nonfinite=True)
+        before = [model.extra[j].weight.detach().clone() for j in (0, 2)]
+        opt.step()
+        first, last = (
+            (model.extra[j].weight.detach() - v).norm().item() for j, v in zip((0, 2), before, strict=True)
+        )
+        require(i or first == 0, "nonzero first hidden step")
+        steps.append(
+            {"objective": objective.item(), "preclip": norm.item(), "hidden_step": first, "out_step": last}
+        )
+    compare(model, probe, False)
+    w.r.save(out / "steps.json", steps)
+    torch.save(model.extra.state_dict(), out / "branch.pt")
+
+
+@torch.no_grad()
+def predict(model, out, g, budget, fitted=None, cut=None):
+    with np.load(out / f"panel{g}.npz", allow_pickle=False) as z:
+        inputs = z["x"]
+    records = w.rows(out, g) if fitted else None
+    batches = []
+    checks = []
+    for start in range(0, len(inputs), BATCH):
+        budget()
+        ix = slice(start, start + BATCH)
+        x = torch.from_numpy(inputs[ix]).float()
+        if g == w.CAL:
+            batches.append({"features": model.features(x).numpy()})
+            continue
+        short, left = model.forward(x, "short")
+        wide, right = model.forward(x, "wide")
+        require(torch.equal(left["features"], right["features"]), "feature drift")
+        batch = {
+            "p": short[0].numpy(),
+            "w": short[1].numpy(),
+            "lp": wide[0].numpy(),
+            "lw": wide[1].numpy(),
+            "features": left["features"].numpy(),
+        }
+        if fitted:
+
+            def rule(features, rows=records[ix]):
+                return torch.from_numpy(w.stats.route(w.stats.score(features.numpy(), fitted), rows, cut))
+
+            mask = rule(left["features"])
+            batch["routed"] = mask.numpy()
+            checked = audit(model, x, short, wide, left, right, mask, rule)
+            if start == 0:
+                checked["controls"] = controls(model, x, short, wide, left, right)
+            checks.append(checked)
+        batches.append(batch)
+    np.savez_compressed(
+        out / f"pred{g}.npz", **{key: np.concatenate([b[key] for b in batches]) for key in batches[0]}
+    )
+    return checks
+
+
+def execute(actor, out, budget, costs):
+    model = Optional(actor)
+    require(
+        model.extra[0].in_features == DIM
+        and sum(p.numel() for p in model.extra.parameters()) == 2 * 384 * DIM + 384 + DIM,
+        "capacity",
+    )
+    frozen = digest(model.net)
+    adapt(model, out, budget)
+    require(digest(model.net) == frozen, "actor drift")
+    w.freeze(out, "weights")
+    costs["adapted"] = budget()
+    model = Optional(actor)
+    model.extra.load_state_dict(torch.load(out / "branch.pt", map_location="cpu", weights_only=True), strict=True)
+    for g in w.FIT:
+        predict(model, out, g, budget)
+    fitted = w.fit(out)
+    w.r.save(out / "fit.json", fitted)
+    w.freeze(out, "fit")
+    predict(model, out, w.CAL, budget)
+    cut = w.calibration(out, fitted)
+    w.r.save(out / "cut.json", cut)
+    w.freeze(out, "cut")
+    checks = {str(g): predict(model, out, g, budget, fitted, cut) for g in w.TEST}
+    require(digest(model.net) == frozen and w.r.file_sha(actor) == w.ACTOR, "actor drift")
+    w.r.save(out / "audit.json", checks)
+    w.freeze(out, "test")
