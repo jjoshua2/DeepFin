@@ -55,9 +55,11 @@ def test_real_zero_length_creation_gap_is_retried(
         except BaseException as exc:
             failures.append(exc)
 
-    def attach(**kwargs: Any) -> SharedMemory:
+    real_shared_memory = inf._attach_slot
+
+    def attach(**kwargs: Any) -> SharedMemory | inf._PosixSlotAttachment:
         try:
-            return SharedMemory(**kwargs)
+            return real_shared_memory(**kwargs)
         except ValueError as exc:
             attachment_errors.append(str(exc))
             finish_sizing.set()
@@ -65,9 +67,7 @@ def test_real_zero_length_creation_gap_is_retried(
 
     creator = threading.Thread(target=create_slot, name="test-slot-creator", daemon=True)
     monkeypatch.setattr(os, "ftruncate", delay_sizing)
-    monkeypatch.setattr(inf, "SharedMemory", attach)
-    # Both creator and client live in this test process, sharing one tracker.
-    monkeypatch.setattr(inf, "_detach_attached_shm_from_resource_tracker", lambda _shm: None)
+    monkeypatch.setattr(inf, "_attach_slot", attach)
     client = _client(name)
     creator.start()
     try:
@@ -98,16 +98,16 @@ def test_repeated_empty_maps_retry_until_ready(
     shm = SharedMemory(create=True, size=layout.total_bytes)
     inf._InferenceSlot(shm, layout, owns=False).write_protocol_header()
     attempts = 0
+    real_shared_memory = inf._attach_slot
 
-    def attach(**kwargs: Any) -> SharedMemory:
+    def attach(**kwargs: Any) -> SharedMemory | inf._PosixSlotAttachment:
         nonlocal attempts
         attempts += 1
         if attempts <= empty_attempts:
             raise ValueError("cannot mmap an empty file")
-        return SharedMemory(**kwargs)
+        return real_shared_memory(**kwargs)
 
-    monkeypatch.setattr(inf, "SharedMemory", attach)
-    monkeypatch.setattr(inf, "_detach_attached_shm_from_resource_tracker", lambda _shm: None)
+    monkeypatch.setattr(inf, "_attach_slot", attach)
     client = _client(shm.name)
     try:
         slot = client._connect(deadline=time.monotonic() + 2.0)
@@ -150,9 +150,9 @@ def test_permanently_empty_map_obeys_existing_deadline(
     """A real zero-length segment past the deadline names the stuck creator."""
     name = f"cae-test-empty-{uuid.uuid4().hex}"
     attempts = 0
-    real_shared_memory = inf.SharedMemory
+    real_shared_memory = inf._attach_slot
 
-    def attach(**kwargs: Any) -> SharedMemory:
+    def attach(**kwargs: Any) -> SharedMemory | inf._PosixSlotAttachment:
         nonlocal attempts
         attempts += 1
         if attempts > _ATTEMPT_CAP:
@@ -161,7 +161,7 @@ def test_permanently_empty_map_obeys_existing_deadline(
 
     _zero_length_segment(name)
     try:
-        monkeypatch.setattr(inf, "SharedMemory", attach)
+        monkeypatch.setattr(inf, "_attach_slot", attach)
         _advancing_clock(monkeypatch)
         client = _client(name)
         with pytest.raises(TimeoutError, match="still zero-length") as raised:
@@ -181,16 +181,16 @@ def test_missing_slot_timeout_says_it_never_appeared(
 ) -> None:
     name = f"cae-test-missing-{uuid.uuid4().hex}"
     attempts = 0
-    real_shared_memory = inf.SharedMemory
+    real_shared_memory = inf._attach_slot
 
-    def attach(**kwargs: Any) -> SharedMemory:
+    def attach(**kwargs: Any) -> SharedMemory | inf._PosixSlotAttachment:
         nonlocal attempts
         attempts += 1
         if attempts > _ATTEMPT_CAP:
             raise AssertionError("connect kept retrying past its deadline")
         return real_shared_memory(**kwargs)
 
-    monkeypatch.setattr(inf, "SharedMemory", attach)
+    monkeypatch.setattr(inf, "_attach_slot", attach)
     _advancing_clock(monkeypatch)
     client = _client(name)
     with pytest.raises(TimeoutError, match="never appeared") as raised:
@@ -207,9 +207,9 @@ def test_empty_segment_is_retried_whatever_the_error_wording(
     """Settling is judged by the segment's size, not CPython's message text."""
     name = f"cae-test-wording-{uuid.uuid4().hex}"
     attempts = 0
-    real_shared_memory = inf.SharedMemory
+    real_shared_memory = inf._attach_slot
 
-    def attach(**kwargs: Any) -> SharedMemory:
+    def attach(**kwargs: Any) -> SharedMemory | inf._PosixSlotAttachment:
         nonlocal attempts
         attempts += 1
         if attempts > _ATTEMPT_CAP:
@@ -221,7 +221,7 @@ def test_empty_segment_is_retried_whatever_the_error_wording(
 
     _zero_length_segment(name)
     try:
-        monkeypatch.setattr(inf, "SharedMemory", attach)
+        monkeypatch.setattr(inf, "_attach_slot", attach)
         _advancing_clock(monkeypatch)
         client = _client(name)
         with pytest.raises(TimeoutError, match="still zero-length"):
@@ -244,7 +244,7 @@ def test_value_error_on_a_sized_segment_is_not_retried(
         attempts += 1
         raise error
 
-    monkeypatch.setattr(inf, "SharedMemory", attach)
+    monkeypatch.setattr(inf, "_attach_slot", attach)
     client = _client(shm.name)
     try:
         with pytest.raises(ValueError, match="mmap length is greater") as raised:
@@ -330,7 +330,7 @@ def test_other_attachment_failures_are_not_retried(
         attempts += 1
         raise error
 
-    monkeypatch.setattr(inf, "SharedMemory", attach)
+    monkeypatch.setattr(inf, "_attach_slot", attach)
     client = _client("synthetic-error")
     with pytest.raises(type(error)) as raised:
         client._connect(deadline=time.monotonic() + 10.0)
@@ -338,3 +338,76 @@ def test_other_attachment_failures_are_not_retried(
     assert attempts == 1
     assert client._slot is None
     assert client._shm is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_client_does_not_touch_the_creators_tracker_entry(
+    monkeypatch: pytest.MonkeyPatch, legacy: bool,
+) -> None:
+    from multiprocessing import resource_tracker
+
+    if legacy:
+        monkeypatch.setattr(inf, "_attach_slot", inf._PosixSlotAttachment)
+
+    layout = inf._SlotLayout.compute(2, 8)
+    owner = SharedMemory(create=True, size=layout.total_bytes)
+    client = _client(owner.name)
+    try:
+        inf._InferenceSlot(owner, layout).write_protocol_header()
+        # The tracker stores a set, so an attach + unregister loses the
+        # creator's entry when the two share a tracker (including fork).
+        calls = []
+        with monkeypatch.context() as patch:
+            patch.setattr(resource_tracker, "register", lambda *args: calls.append(args))
+            patch.setattr(resource_tracker, "unregister", lambda *args: calls.append(args))
+            for _ in range(2):
+                client._connect(deadline=time.monotonic() + 1.0)
+                client.close()
+        assert calls == []
+        assert inf._posix_shm_segment_size(owner.name) == layout.total_bytes
+    finally:
+        client.close()
+        owner.close()
+        owner.unlink()
+
+
+def test_stalled_request_blocks_after_initial_spin(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Count polls with a clock advanced only by sleeps. A recurring 1000-spin
+    # loop needs 100,000 polls at the old 100us yield interval over 10ms.
+    layout = inf._SlotLayout.compute(2, 8)
+    owner = SharedMemory(create=True, size=layout.total_bytes)
+    client = inf.SlotInferenceClient(
+        slot_name=owner.name, max_batch=2, input_planes=8, request_timeout_s=0.01,
+    )
+    now = 0.0
+    polls = 0
+    sleeps = []
+
+    def clock() -> float:
+        nonlocal polls
+        polls += 1
+        assert polls < 5000, "busy-wait resumed after the initial spin"
+        return now
+
+    def sleep(delay: float) -> None:
+        nonlocal now
+        sleeps.append(delay)
+        now += delay
+
+    try:
+        inf._InferenceSlot(owner, layout).write_protocol_header()
+        with monkeypatch.context() as patch:
+            patch.setattr(inf.time, "monotonic", clock)
+            patch.setattr(inf.time, "sleep", sleep)
+            with pytest.raises(TimeoutError, match="timed out"):
+                client._submit_and_wait_locked(
+                    lambda slot, _tag: setattr(slot, "state", inf._STATE_REQUEST),
+                    lambda slot: pytest.fail("unexpected response"),
+                )
+        assert now == pytest.approx(0.01)
+        assert sleeps
+        assert max(sleeps) <= 0.001
+    finally:
+        client.close()
+        owner.close()
+        owner.unlink()
