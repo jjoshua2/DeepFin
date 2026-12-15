@@ -38,6 +38,7 @@ from chess_anti_engine.inference import (
     aot_check_full_update_enabled,
     build_aot_constants,
     model_constant_source,
+    reject_tied_aot,
 )
 from chess_anti_engine.model import (
     ModelConfig,
@@ -438,7 +439,9 @@ def load_checkpoint_state_dict(checkpoint: Path | str) -> dict[str, torch.Tensor
         state = ckpt
     else:
         raise ValueError(f"unsupported checkpoint type {type(ckpt)!r} at {path}")
-    return {str(k): v for k, v in state.items()}
+    result = {str(k): v for k, v in state.items()}
+    reject_tied_aot(result, arch=ckpt.get("arch"))
+    return result
 
 
 def build_reference_model(
@@ -448,6 +451,7 @@ def build_reference_model(
     device: str = "cuda",
 ) -> torch.nn.Module:
     """Build eval/bf16/cuda model matching AOTEvaluator's load path."""
+    reject_tied_aot(state_dict, config=model_cfg)
     model = build_model(model_cfg)
     load_state_dict_tolerant(model, dict(state_dict), label="aot-build")
     if hasattr(model, "_inference_only"):
@@ -481,6 +485,8 @@ def compile_bucket_package(
     state_dict: Mapping[str, torch.Tensor],
 ) -> None:
     """Export + AOTInductor-compile one fixed batch-size package."""
+    reject_tied_aot(state_dict)
+    reject_tied_aot(model.state_dict())
     device = next(model.parameters()).device
     example = torch.randn(
         int(bucket),
@@ -1646,6 +1652,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         model_cfg = load_model_config(args.config)
+        reject_tied_aot(config=model_cfg)
         state_dict = load_checkpoint_state_dict(args.checkpoint)
         input_planes = int(input_plane_count(model_cfg.input_extra_features))
 

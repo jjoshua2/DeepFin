@@ -29,6 +29,7 @@ from chess_anti_engine.eval.era_probe import (
     load_probe_set,
 )
 from chess_anti_engine.model import (
+    check_loop_arch,
     load_state_dict_tolerant,
     reinit_volatility_head_parameters_,
     zero_policy_head_parameters_,
@@ -89,6 +90,7 @@ def _load_model_only(maybe: Path, trainer, *, device: str, label: str) -> None:
     moments on the GPU just to ``del`` them.
     """
     ckpt = torch.load(str(maybe), map_location=device, mmap=True)
+    check_loop_arch(ckpt.get("arch"), trainer.model)
     load_state_dict_tolerant(trainer.model, ckpt["model"], label=label)
     trainer.reset_optimizer_reference_weights()
     del ckpt
@@ -1036,6 +1038,7 @@ def _maybe_load_bootstrap(
     print(f"[trial] Loading pre-trained bootstrap model weights: {bp}")
     ckpt_data = torch.load(str(bp), map_location=device)
     model_sd = ckpt_data.get("model") or ckpt_data.get("model_state_dict") or ckpt_data
+    check_loop_arch(ckpt_data.get("arch"), trainer.model)
     load_state_dict_tolerant(trainer.model, model_sd, label="bootstrap")
     if tc.bootstrap_zero_policy_heads:
         zeroed = zero_policy_head_parameters_(trainer.model)

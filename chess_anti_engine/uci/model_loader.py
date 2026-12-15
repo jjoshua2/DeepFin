@@ -23,6 +23,7 @@ from chess_anti_engine.model import (
     TiedPassModelConfig,
     arch_version,
     build_model,
+    check_loop_arch,
     load_state_dict_tolerant,
     model_config_type,
     normalize_embed_dim_by_layer,
@@ -232,6 +233,8 @@ def load_model_from_checkpoint(
     )
     model_config = replace(model_config, input_history_encoding=input_history_encoding)
 
+    if isinstance(ckpt, dict):
+        check_loop_arch(ckpt.get("arch"), model_config)
     model = build_model(model_config)
     state = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
     report = load_state_dict_tolerant(

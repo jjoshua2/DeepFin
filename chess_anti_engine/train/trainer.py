@@ -7386,6 +7386,7 @@ class Trainer:
 
     def load(self, path: Path, *, exact_resume: bool = False) -> None:
         from chess_anti_engine.model import (
+            check_loop_arch,
             load_state_dict_tolerant,
             migrate_optimizer_input_plane_state,
             reset_mismatched_optimizer_state,
@@ -7396,6 +7397,7 @@ class Trainer:
         self.last_load_report = None
         self._checkpoint_torch_rng = None
         ckpt = torch.load(str(path), map_location=self.device, weights_only=False)
+        check_loop_arch(ckpt.get("arch"), self.model)
         if exact_resume and ckpt.get("grad_clip_mode", "zclip") != self.grad_clip_mode:
             raise ValueError("exact resume requires identical grad_clip_mode")
         self.fresh_rl_donor_provenance = ckpt.get("fresh_rl_donor_provenance")

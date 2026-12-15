@@ -24,7 +24,7 @@ from chess_anti_engine.utils.architecture import (
 )
 
 from .tiny import TinyNet
-from .transformer import ChessNet, TransformerConfig, validate_loop
+from .transformer import ChessNet, TiedPassTransformerConfig, TransformerConfig, validate_loop
 
 # Bump this when ModelConfig gains a field that a defaulted value would
 # misrepresent. Trainer embeds this version when saving; the UCI loader
@@ -143,8 +143,6 @@ class TiedPassModelConfig(ModelConfig):
         if self.kind != "transformer":
             raise ValueError("tied passes require a transformer")
         validate_loop(self.loop_start, self.loop_length, self.loop_passes, self.num_layers)
-        if self.loop_passes == 1:
-            raise ValueError("omit loop fields for a single pass")
 
 
 _LOOP_KEYS = ("loop_start", "loop_length", "loop_passes")
@@ -592,7 +590,8 @@ def build_model(cfg: ModelConfig) -> torch.nn.Module:
     if cfg.kind == "tiny":
         return _attach_runtime_model_metadata(TinyNet(in_planes=in_planes), cfg)
     if cfg.kind == "transformer":
-        tcfg = TransformerConfig(
+        config_type = TiedPassTransformerConfig if isinstance(cfg, TiedPassModelConfig) else TransformerConfig
+        tcfg = config_type(
             **_loop_fields(cfg),
             in_planes=in_planes,
             embed_dim=int(cfg.embed_dim),
@@ -942,6 +941,36 @@ class TolerantLoadReport:
     compile_prefix_normalized: bool
 
 
+def declares_tied_arch(arch: object) -> bool:
+    """Detect tied metadata, including a damaged or incomplete spec."""
+    return isinstance(arch, dict) and (
+        arch.get("_schema_version") == TIED_PASS_SCHEMA_VERSION or any(k in arch for k in _LOOP_KEYS)
+    )
+
+
+def check_loop_arch(arch: object, target: ModelConfig | torch.nn.Module) -> None:
+    """Gate shapes identify the number of visits, but not which blocks are revisited."""
+    if not isinstance(arch, dict):
+        return  # no embedded architecture, e.g. a bare state dict
+    cfg = getattr(target, "cfg", None) if isinstance(target, torch.nn.Module) else target
+    tied = isinstance(cfg, (TiedPassModelConfig, TiedPassTransformerConfig))
+    if not tied and not declares_tied_arch(arch):
+        return
+    if not tied or arch.get("_schema_version") != TIED_PASS_SCHEMA_VERSION or any(
+        type(arch.get(k)) is not int or arch[k] != getattr(cfg, k) for k in _LOOP_KEYS
+    ):
+        raise ValueError("tied segment mismatch between checkpoint architecture and model")
+
+
+def check_loop_gates(source: dict, target: dict) -> None:
+    """Refuse silent changes in effective depth before copying any weights."""
+    def gates(state: dict) -> dict:
+        return {k: v.shape for k, v in state.items() if k.rsplit(".", 1)[-1] == "loop_gates"}
+
+    if gates(source) != gates(target):
+        raise ValueError("loop_gates mismatch: a tied segment requires matching model and checkpoint topology")
+
+
 def load_state_dict_tolerant(
     model: torch.nn.Module,
     ckpt_state: dict,
@@ -951,7 +980,8 @@ def load_state_dict_tolerant(
 ) -> TolerantLoadReport:
     """Load checkpoint into *model*, tolerating shape and key mismatches.
 
-    Any key whose shape differs between checkpoint and model is silently
+    A tied segment requires matching loop_gates keys and shapes before
+    any copy. Any other key whose shape differs between checkpoint and model is
     dropped (model keeps its freshly-initialised weights for that layer).
     Missing and unexpected keys are logged but not fatal, allowing
     architecture changes (new layers, renamed modules) to load gracefully.
@@ -966,6 +996,7 @@ def load_state_dict_tolerant(
     raw_keys = set(ckpt_state)
     ckpt_state = _normalize_orig_mod_prefix(ckpt_state, model_state=model_state)
     prefix_normalized = set(ckpt_state) != raw_keys
+    check_loop_gates(ckpt_state, model_state)
     ckpt_state = _migrate_qkv_keys(ckpt_state, model_state=model_state, label=label)
     ckpt_state = _migrate_input_plane_columns(ckpt_state, model_state=model_state, label=label)
     filtered, skipped = _filter_shape_mismatches(ckpt_state, model_state)

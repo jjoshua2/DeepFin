@@ -788,17 +788,19 @@ class TransformerConfig:
     phase_piece_thresholds: tuple[int, int] | list[int] | str | None = (
         DEFAULT_PHASE_PIECE_THRESHOLDS
     )
-    # [loop_start, loop_start + loop_length) in physical blocks, zero-based.
-    loop_start: int = 0
-    loop_length: int = 0
-    loop_passes: int = 1
+
+
+@dataclass(kw_only=True)
+class TiedPassTransformerConfig(TransformerConfig):
+    """Run a zero-based contiguous segment with shared weights."""
+    loop_start: int
+    loop_length: int
+    loop_passes: int
 
 
 def validate_loop(start: int, length: int, passes: int, num_layers: int) -> None:
     if any(type(v) is not int for v in (start, length, passes)):
         raise ValueError("loop_start, loop_length and loop_passes must be integers")
-    if (start, length, passes) == (0, 0, 1):
-        return
     if passes not in (2, 3):
         raise ValueError("loop_passes must be 2 or 3 for a tied segment")
     if start < 0 or length < 1 or start + length > num_layers:
@@ -965,12 +967,14 @@ class ChessNet(nn.Module):
         )
         input_embed_dim = self.embed_dim_by_layer[0]
         output_embed_dim = self.embed_dim_by_layer[-1]
-        validate_loop(cfg.loop_start, cfg.loop_length, cfg.loop_passes, cfg.num_layers)
-        self.loop_start = cfg.loop_start
-        self.loop_stop = cfg.loop_start + cfg.loop_length
-        self.loop_passes = cfg.loop_passes
+        self.loop_start = self.loop_stop = 0
+        self.loop_passes = 1
         self.loop_gates: nn.Parameter | None = None
-        if cfg.loop_passes > 1:
+        if isinstance(cfg, TiedPassTransformerConfig):
+            validate_loop(cfg.loop_start, cfg.loop_length, cfg.loop_passes, cfg.num_layers)
+            self.loop_start = cfg.loop_start
+            self.loop_stop = cfg.loop_start + cfg.loop_length
+            self.loop_passes = cfg.loop_passes
             widths = self.embed_dim_by_layer[self.loop_start:self.loop_stop]
             if len(set(widths)) != 1:
                 raise ValueError("loop segment requires equal block widths")

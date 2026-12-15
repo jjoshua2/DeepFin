@@ -2079,9 +2079,11 @@ def load_arch_config(checkpoint: Path) -> tuple[dict[str, Any], Any]:
 def load_weights(trainer: Any, checkpoint: Path) -> None:
     import torch
 
+    from chess_anti_engine.model import check_loop_arch
     from chess_anti_engine.train.trainer import align_compile_prefix
 
     payload = torch.load(str(checkpoint), map_location=trainer.device, weights_only=True)
+    check_loop_arch(payload.get("arch"), trainer.model)
     trainer.model.load_state_dict(align_compile_prefix(payload["model"], reference=trainer.model.state_dict()),
                                   strict=True)
 

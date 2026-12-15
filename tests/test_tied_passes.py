@@ -234,3 +234,167 @@ def test_invalid_specs_and_incompatible_topologies_are_rejected() -> None:
     model.resid_channel_dropout = 0.1
     with pytest.raises(ValueError, match="dropout"):
         model(_inputs())
+
+
+def test_ordinary_runtime_config_stays_compatible_with_both_union_proofs(tmp_path: Path) -> None:
+    from scripts import core_selfplay_union_stored_row_once_proof as plain
+    from scripts import core_selfplay_union_policy_anchor_stored_row_once_proof as anchored
+
+    trainer = build_trainer(_base(), TrainSettings(device="cpu"), log_dir=tmp_path)
+    try:
+        arch = checkpoint_arch(_base())
+        facts = plain.model_facts(trainer, torch, arch)
+        anchor = anchored.actual_model_facts(trainer.model, torch, arch)
+        runtime = facts["actual_model_configuration"]
+        assert runtime == anchor["actual_model_configuration"]
+        assert not any(k.startswith("loop_") for k in runtime)
+        tied = cast(ChessNet, build_model(_tied()))
+        assert asdict(tied.cfg)["loop_passes"] == 3
+        assert model_config_identity_key(trainer.model.cfg) != model_config_identity_key(tied.cfg)
+    finally:
+        trainer.writer.close()
+
+
+def test_checkpoint_rewriters_keep_tied_version_and_trained_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from scripts import reinit_value_heads, shrink_ffn_checkpoint
+
+    cfg = _tied()
+    state = build_model(cfg).state_dict()
+    state["loop_gates"].copy_(torch.tensor([0.25, 0.75]))
+    path = tmp_path / "seeds" / "slot_000" / "trainer.pt"
+    path.parent.mkdir(parents=True)
+    torch.save({"model": state, "arch": checkpoint_arch(cfg)}, path)
+    monkeypatch.setattr(sys, "argv", ["reinit_value_heads", str(tmp_path)])
+    reinit_value_heads.main()
+    reinitialized = torch.load(path, map_location="cpu", weights_only=True)
+    assert model_config_from_arch(reinitialized["arch"]) == cfg
+    assert torch.equal(load_model_from_checkpoint(path).state_dict()["loop_gates"], state["loop_gates"])
+    assert not torch.equal(reinitialized["model"]["value_wdl.net.2.weight"], state["value_wdl.net.2.weight"])
+    shrunk, target, _ = shrink_ffn_checkpoint.shrink_checkpoint(
+        reinitialized, ckpt_path=path, target_schedule=(1.0,) * cfg.num_layers,
+    )
+    assert target.ffn_mult == 1.0
+    assert shrunk["arch"]["_schema_version"] == 21
+    assert model_config_from_arch(shrunk["arch"]) == target
+    torch.save(shrunk, path)
+    assert torch.equal(load_model_from_checkpoint(path).state_dict()["loop_gates"], state["loop_gates"])
+
+
+def test_tolerant_load_refuses_gate_drift_before_copy() -> None:
+    from chess_anti_engine.model import load_state_dict_tolerant
+
+    plain = build_model(_base())
+    tied = build_model(_tied())
+    for target, source in ((plain, tied), (tied, plain), (tied, build_model(_tied(2)))):
+        before = target.state_dict()["embed.weight"].clone()
+        with pytest.raises(ValueError, match="loop_gates mismatch"):
+            load_state_dict_tolerant(target, {"_orig_mod." + k: v for k, v in source.state_dict().items()})
+        assert torch.equal(target.state_dict()["embed.weight"], before)
+
+
+def test_aot_build_and_rebind_refuse_tied_models_before_export_or_device_access(tmp_path: Path) -> None:
+    from chess_anti_engine.inference import build_aot_constants
+    from scripts import build_aot_packages as aot
+
+    tied = build_model(_tied())
+    state = tied.state_dict()
+    plain = build_model(_base()).state_dict()
+    path = tmp_path / "source.pt"
+    for payload in (state, {"model": plain, "arch": checkpoint_arch(_tied())},
+                    {"model": {"_orig_mod.loop_gates": state["loop_gates"]}}):
+        torch.save(payload, path)
+        with pytest.raises(ValueError, match=r"AOT.*tied"):
+            aot.load_checkpoint_state_dict(path)
+    for cfg, source in ((_base(), state), (_tied(), plain)):
+        with pytest.raises(ValueError, match=r"AOT.*tied"):
+            aot.build_reference_model(cfg, source, device="cpu")
+    out = tmp_path / "package.pt2"
+    with pytest.raises(ValueError, match=r"AOT.*tied"):
+        aot.compile_bucket_package(tied, bucket=1, input_planes=175, out_path=out,
+                                   inductor_configs={}, state_dict=plain)
+    assert not out.exists()
+    for weights, keys in ((state, ["embed.weight"]), (plain, ["loop_gates"]),
+                          ({"module._orig_mod.loop_gates": state["loop_gates"]}, [])):
+        with pytest.raises(ValueError, match=r"AOT.*tied"):
+            build_aot_constants(weights, keys, device="cpu")
+
+
+@pytest.mark.parametrize("aot", [False, True])
+def test_serving_rejects_tied_drift_before_constructing_model(tmp_path: Path, aot: bool) -> None:
+    from types import SimpleNamespace
+
+    from chess_anti_engine.inference import SlotBroker, _SlotLayout
+    from chess_anti_engine.worker import WorkerSession
+
+    path = tmp_path / "latest_model.pt"
+    broker = object.__new__(SlotBroker)
+    broker._aot_models = {1: object()} if aot else {}
+    broker._model = None
+    broker._layout = _SlotLayout.compute(1, infer_input_planes(_base().input_extra_features))
+    broker.publish_dir = tmp_path
+    worker = object.__new__(WorkerSession)
+    worker.args = SimpleNamespace(aot_dir="packages" if aot else None)
+    pairs = ((_base(), _tied()), (_tied(), _base())) if aot else ((_tied(), replace(_tied(), loop_start=0)),)
+    expected = r"AOT.*tied" if aot else "tied segment mismatch"
+    for cfg, embedded in pairs:
+        broker._manifest_cache = None
+        manifest = {"model": {"sha256": "a"}, "model_config": model_config_to_manifest_dict(cfg)}
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+        model = build_model(_base() if aot else embedded)
+        torch.save({"model": model.state_dict(), "arch": checkpoint_arch(embedded)}, path)
+        with pytest.raises(ValueError, match=expected):
+            broker._ensure_model()
+        with pytest.raises(ValueError, match=expected):
+            worker._load_and_compile_model(path, cfg, label="test", sha_short="a")
+
+
+def test_shared_broker_rejects_same_shape_tied_drift(tmp_path: Path) -> None:
+    from chess_anti_engine.inference import SharedSlotBroker
+
+    broker = object.__new__(SharedSlotBroker)
+    broker.server_root = tmp_path
+    broker._trial_manifest_sigs = {}
+    broker._trial_shas = {}
+    broker._model_config_key = None
+    publish = tmp_path / "trials" / "test" / "publish"
+    publish.mkdir(parents=True)
+    manifest = {"model": {"sha256": "a"}, "model_config": model_config_to_manifest_dict(_tied())}
+    (publish / "manifest.json").write_text(json.dumps(manifest))
+    cfg = replace(_tied(), loop_length=1)
+    torch.save({"model": build_model(cfg).state_dict(), "arch": checkpoint_arch(cfg)}, publish / "latest_model.pt")
+    with pytest.raises(ValueError, match="tied segment mismatch"):
+        broker._load_trial_weights("test")
+    assert not broker._trial_shas
+
+
+@pytest.mark.parametrize("field", ["loop_start", "loop_length"])
+def test_same_shape_state_cannot_redirect_tied_segment(tmp_path: Path, field: str) -> None:
+    from chess_anti_engine import arena
+    from chess_anti_engine.simple_rl.learn import load_weights
+    from chess_anti_engine.tune.trainable_init import _load_model_only
+
+    path = tmp_path / "trainer.pt"
+    cfg = _tied()
+    state = build_model(cfg).state_dict()
+    torch.save({"model": state, "arch": checkpoint_arch(cfg)}, path)
+    other = replace(cfg, loop_start=0) if field == "loop_start" else replace(cfg, loop_length=1)
+    with pytest.raises(ValueError, match="tied segment mismatch"):
+        load_model_from_checkpoint(path, model_config=other, require_complete=False)
+    trainer = build_trainer(other, TrainSettings(device="cpu"), log_dir=tmp_path)
+    try:
+        before = trainer.model.state_dict()["embed.weight"].clone()
+        for exact in (False, True):
+            with pytest.raises(ValueError, match="tied segment mismatch"):
+                trainer.load(path, exact_resume=exact)
+        with pytest.raises(ValueError, match="tied segment mismatch"):
+            load_weights(trainer, path)
+        with pytest.raises(ValueError, match="tied segment mismatch"):
+            _load_model_only(path, trainer, device="cpu", label="test")
+        with pytest.raises(ValueError, match="tied segment mismatch"):
+            arena._load_state_dict(path, trainer.model)
+        assert torch.equal(before, trainer.model.state_dict()["embed.weight"])
+    finally:
+        trainer.writer.close()
