@@ -150,6 +150,22 @@ def test_invalid_cursor_cannot_replay_or_skip_lines(tmp_path: Path, damage: str)
         cycle_openings(path, games=2, book_mix=(1.,), base_seed=77, generation=2, start=cursor)
 
 
+def test_a_cursor_saved_without_line_counts_resumes(tmp_path: Path) -> None:
+    path = _book(tmp_path, {1: 6, 2: 5})
+    _, cursor, _ = cycle_openings(path, games=4, book_mix=(.5, .5), base_seed=77, generation=1, start=None)
+    expected, expected_after, _ = cycle_openings(path, games=5, book_mix=(.5, .5), base_seed=77, generation=2,
+                                                 start=cursor)
+    old = json.loads(json.dumps(cursor))
+    for state in old["books"].values():
+        del state["lines"]
+    picked, after, _ = cycle_openings(path, games=5, book_mix=(.5, .5), base_seed=77, generation=2, start=old)
+    assert [row["id"] for row in picked] == [row["id"] for row in expected]
+    assert after == expected_after
+    old["books"]["1"]["lines"] = 7
+    with pytest.raises(ValueError, match="cursor"):
+        cycle_openings(path, games=5, book_mix=(.5, .5), base_seed=77, generation=2, start=old)
+
+
 @pytest.mark.parametrize("mix", [(0.,), (-1.,), (0., 1.), (1., float("nan"))])
 def test_independent_sampling_refuses_invalid_or_unavailable_weights(tmp_path: Path, mix: tuple[float, ...]) -> None:
     path = _book(tmp_path, {1: 6})

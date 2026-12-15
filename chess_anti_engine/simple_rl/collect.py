@@ -381,6 +381,9 @@ def cycle_openings(train_jsonl: Path, *, games: int, book_mix: tuple[float, ...]
         for b in books:
             state = saved[str(b)]
             seed = previous_seeds[str(b)]
+            if isinstance(state, dict):
+                # Older cursors carry no line count; the sha check above pins the book.
+                state = {"lines": len(by_book[b]), **state}
             if (not isinstance(state, dict) or type(seed) is not int
                     or type(state.get("lines")) is not int or state["lines"] != len(by_book[b])
                     or type(state.get("pass")) is not int or state["pass"] < 1
