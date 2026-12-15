@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 from typing import ClassVar
@@ -8,7 +9,7 @@ import numpy as np
 import pytest
 
 from chess_anti_engine.tune.trainable_phases import _finalize_iteration
-from chess_anti_engine.tune.trainable_report import _write_rng_state_sidecar
+from chess_anti_engine.tune.trainable_report import _init_status_csv, _write_rng_state_sidecar
 from chess_anti_engine.tune.trial_config import (
     DifficultyState,
     DriftMetrics,
@@ -73,9 +74,12 @@ def test_finalize_updates_checkpoint_rng_after_puzzle_eval(
     )
 
     reported_state = {}
+    mix = {"none": 5, "rule50_v1": 3}
+    status_path = _init_status_csv(tmp_path)
 
     def _report(_report_dict, checkpoint=None):
         _ = checkpoint
+        assert _report_dict["replay_rows_by_syzygy_outcome_mode"] == mix
         reported_state.update(
             json.loads((ckpt_dir / "rng_state.json").read_text(encoding="utf-8"))
         )
@@ -103,7 +107,8 @@ def test_finalize_updates_checkpoint_rng_after_puzzle_eval(
         restore=RestoreResult(),
         holdout_frozen=False,
         holdout_generation=0,
-        buf_size=0,
+        buf_size=8,
+        replay_rows_by_syzygy_outcome_mode=mix,
         holdout_buf_size=0,
         iter_t0=0.0,
         iteration_idx=1,
@@ -115,9 +120,11 @@ def test_finalize_updates_checkpoint_rng_after_puzzle_eval(
     )
 
     assert reported_state == rng.bit_generator.state
-    status_cols = (tmp_path / "status.csv").read_text(encoding="utf-8").strip().split(",")
-    assert status_cols[0] == "1"
-    assert status_cols[1] == "1"
+    with status_path.open(newline="") as stream:
+        row, = csv.DictReader(stream)
+    assert row["iter"] == "1"
+    assert row["global_iter"] == "1"
+    assert json.loads(row["replay_rows_by_syzygy_outcome_mode"]) == mix
 
 
 def test_failed_pid_state_write_prevents_reporting_checkpoint(tmp_path: Path, monkeypatch) -> None:
@@ -162,6 +169,7 @@ def test_failed_pid_state_write_prevents_reporting_checkpoint(tmp_path: Path, mo
             holdout_frozen=False,
             holdout_generation=0,
             buf_size=0,
+            replay_rows_by_syzygy_outcome_mode={},
             holdout_buf_size=0,
             iter_t0=0.0,
             iteration_idx=1,

@@ -811,6 +811,13 @@ class ShardMeta:
     outcome_stats: dict[str, int] | None = None
 
 
+@dataclass(frozen=True)
+class ReplayShardMeta(ShardMeta):
+    """Local replay only. The upload/compaction schema stays single-mode."""
+
+    replay_syzygy_outcome_runs: list[tuple[str, int]] | None = None
+
+
 def _u8(x: np.ndarray) -> np.ndarray:
     return x.astype(np.uint8, copy=False)
 
@@ -826,6 +833,8 @@ def _meta_dict(meta: ShardMeta | dict[str, Any] | None, *, positions: int) -> di
         return asdict(ShardMeta(positions=int(positions)))
     if isinstance(meta, ShardMeta):
         return asdict(meta)
+    if "replay_syzygy_outcome_runs" in meta:
+        return asdict(ReplayShardMeta(**meta))
     return asdict(ShardMeta(**meta))
 
 

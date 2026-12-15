@@ -12,9 +12,11 @@ from chess_anti_engine.moves.encode import POLICY_SIZE
 from chess_anti_engine.replay.shard import (
     LOCAL_SHARD_SUFFIX,
     load_shard_arrays,
+    local_shard_path,
     save_local_shard_arrays,
 )
 from chess_anti_engine.tune import distributed_runtime as runtime
+from chess_anti_engine.tune import replay_exchange
 from chess_anti_engine.tune import trainable_phases as phases
 from chess_anti_engine.tune import trainable_report as report
 from chess_anti_engine.tune.trainable_metrics import _compute_train_step_budget
@@ -195,6 +197,7 @@ def test_ingest_count_reaches_window_training_and_report(
     ):
         _save(tmp_path, name, _arrays(offset), {
             "model_sha256": sha, "games": 1, "positions": positions,
+            "syzygy_outcome_mode": "rule50_v1" if sha == "stale" else "theoretical_wdl",
             "wins": 1, "draws": 0, "losses": 0,
             "outcome_stats": {"checkmate": 1},
         })
@@ -250,8 +253,97 @@ def test_ingest_count_reaches_window_training_and_report(
         pause_metrics={"paused_seconds": 0.0, "paused_fraction": 0.0, "paused_percent": 0.0},
         restore=RestoreResult(), best_loss=1.0, iter_t0=0.0,
         iteration_idx=1, buf_size=len(buf), holdout_buf_size=len(holdout),
+        replay_rows_by_syzygy_outcome_mode=buf.rows_by_syzygy_outcome_mode(),
         holdout_frozen=False, holdout_generation=0,
     )
     assert row["replay_positions_ingested"] == expected
+    mix = row["replay_rows_by_syzygy_outcome_mode"]
+    assert mix["rule50_v1"] == (0 if all_holdout else 8)
+    assert mix["theoretical_wdl"] == (0 if all_holdout else 7)
+    assert mix["legacy_none"] == (10 if old_replay else 0)
+    assert sum(mix.values()) == row["replay"]
     assert row["train_views_actual"] == pytest.approx(0 if all_holdout else 38 / 15)
     assert row["replay_window_growth_positions"] == (0 if all_holdout else 8)
+
+
+@pytest.mark.parametrize("rules", [
+    ("rule50_match_v1", "none", None),
+    ("rule50_v1+rule_aware", "theoretical_wdl+rule_aware", "none+rule_aware"),
+    ("rule50_match_v1+rule_aware", "rule50_match_v1", None),
+])
+def test_mixed_rules_survive_reblocking_export_partial_share_and_eviction(
+    tmp_path: Path, rules: tuple[str, str, str | None],
+) -> None:
+    # 10 rows per input, 7 per local shard. Both the middle shards and
+    # the sibling export must describe more than one outcome rule.
+    def open_replay() -> DiskReplayBuffer:
+        return DiskReplayBuffer(
+            100, shard_dir=tmp_path / "replay", rng=np.random.default_rng(5),
+            read_only=False, shuffle_cap=8, shard_size=7, refresh_interval=0,
+        )
+
+    buf = open_replay()
+    holdout = ArrayReplayBuffer(32, rng=np.random.default_rng(1))
+    for i, mode in enumerate(rules):
+        path = _save(tmp_path, str(i), _arrays(i * 10), {"syzygy_outcome_mode": mode})
+        runtime._process_shard(
+            path, inbox_dir=tmp_path / "inbox", processed_dir=tmp_path / "processed",
+            buf=buf, holdout_buf=holdout, holdout_frac=0.0, holdout_frozen=True,
+            accepted_model_shas=set(), rng=np.random.default_rng(0),
+            summary=runtime._empty_ingest_summary(), preloaded=load_shard_arrays(path),
+        )
+    before = buf.rows_by_syzygy_outcome_mode()
+    assert len(buf) == sum(before.values()) == 30
+    labels = [rule or "legacy_none" for rule in rules]
+    assert all(before[label] == 10 for label in labels)
+    buf.flush()
+    assert buf.rows_by_syzygy_outcome_mode() == before
+    assert [n for _, n in buf.shard_inventory()] == [7, 7, 7, 7, 2]
+    buf.close()
+    buf = open_replay()
+    assert buf.rows_by_syzygy_outcome_mode() == before
+
+    exports = tmp_path / "siblings"
+    phases._export_selfplay_shards_for_siblings(
+        new_selfplay_shards=buf._snapshot_shards(), selfplay_shards_dir=exports,
+        iteration_idx=3, keep_iters=1,
+    )
+    recipient = _buffer(tmp_path / "recipient")
+    assert replay_exchange._ingest_one_shard(
+        local_shard_path(exports, 3), buf=recipient, share_fraction=0.5,
+        summary={"source_shards_loaded": 0, "source_samples_ingested": 0},
+    )
+    recipient.flush()
+    ids = np.concatenate([
+        load_shard_arrays(shard)[0]["x"][:, 0, 0, 0] for shard in recipient._snapshot_shards()
+    ])
+    mixed = recipient.rows_by_syzygy_outcome_mode()
+    assert sum(mixed.values()) == len(ids) == 15
+    for group, label in enumerate(labels):
+        assert mixed[label] == int(np.count_nonzero(ids // 10 == group))
+    recipient.close()
+
+    buf.capacity = 16
+    buf.enforce_window()
+    retained = buf.rows_by_syzygy_outcome_mode()
+    assert retained[labels[0]] == 0
+    assert retained[labels[1]] == 6
+    assert retained[labels[2]] == 10
+    assert len(buf) == sum(retained.values()) == 16
+    buf.clear()
+    assert sum(buf.rows_by_syzygy_outcome_mode().values()) == 0
+    buf.close()
+
+
+def test_inconsistent_rule_runs_count_as_unknown_after_restart(tmp_path: Path) -> None:
+    from chess_anti_engine.replay.shard import ReplayShardMeta
+
+    save_local_shard_arrays(
+        local_shard_path(tmp_path / "replay", 1), arrs=_arrays(),
+        # A valid prefix is insufficient evidence for the remaining rows.
+        meta=ReplayShardMeta(positions=10, replay_syzygy_outcome_runs=[("rule50_v1", 9)]),
+    )
+    buf = _buffer(tmp_path)
+    mix = buf.rows_by_syzygy_outcome_mode()
+    assert mix["unknown"] == sum(mix.values()) == len(buf) == 10
+    buf.close()

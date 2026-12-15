@@ -1457,6 +1457,9 @@ def train_trial(config: dict):
                 holdout_frozen=holdout_frozen,
                 holdout_generation=holdout_generation,
                 buf_size=len(buf),
+                # Read after the checkpoint flush, including sibling imports
+                # and any evictions triggered by writing the partial tail.
+                replay_rows_by_syzygy_outcome_mode=buf.rows_by_syzygy_outcome_mode(),
                 holdout_buf_size=len(holdout_buf),
                 iter_t0=iter_t0,
                 iteration_idx=iteration_idx,

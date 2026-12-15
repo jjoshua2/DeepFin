@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import copy
 import fcntl
+import json
 import logging
 import os
 import stat
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from chess_anti_engine.train.targets import DEFAULT_CATEGORICAL_BINS
 
 from .buffer import ReplaySample
 from chess_anti_engine.replay.sampling import priority_probabilities, sample_pool_indices, wdl_batch_counts
+from .outcome_modes import MODES, ROW_MODES, mode_counts, replay_meta, restored_counts
 from .shard import (
     HISTORY_REP_FIX_ARRAY_KEY,
     INPUT_HISTORY_ENCODING_ARRAY_KEY,
@@ -650,6 +652,7 @@ class DiskReplayBuffer:
   # Disk shard tracking (ordered oldest-first).
         self._shard_paths: deque[Path] = deque()
         self._shard_sizes: deque[int] = deque()
+        self._shard_modes: dict[Path, dict[str, int]] = {}
         self._total_positions = 0
         self._shard_index = 0
 
@@ -716,6 +719,34 @@ class DiskReplayBuffer:
         with self._prefetch_lock:
             return [(p.name, int(n)) for p, n in zip(self._shard_paths, self._shard_sizes)]
 
+    def rows_by_syzygy_outcome_mode(self) -> dict[str, int]:
+        """Count the same retained rows as len(self), including pending writes.
+
+        Called by the writer between iterations. Only restored shards need
+        an attrs read, once each. No tensor loads or shuffle sampling.
+        """
+        counts: Counter[str] = Counter()
+        with self._prefetch_lock:
+            shards = list(zip(self._shard_paths, self._shard_sizes, strict=True))
+        for path, n in shards:
+            if not n:
+                continue
+            if path not in self._shard_modes:
+                try:
+                    meta = json.loads((path / ".zattrs").read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    meta = {}
+                except (OSError, ValueError):
+                    meta = None
+                self._shard_modes[path] = (
+                    restored_counts(meta, n) if isinstance(meta, dict) else {"unknown": n}
+                )
+            counts.update(self._shard_modes[path])
+        for chunk in self._write_buf:
+            counts.update(mode_counts(chunk[ROW_MODES]))
+        # Fixed keys keep Ray's flattened progress.csv schema stable.
+        return {name: counts[name] for name in MODES}
+
     def _append_shard_record(self, path: Path, n: int) -> None:
         with self._prefetch_lock:
             self._shard_paths.append(path)
@@ -727,6 +758,7 @@ class DiskReplayBuffer:
             if not self._shard_paths:
                 return None
             oldest = self._shard_paths.popleft()
+            self._shard_modes.pop(oldest, None)
             n = int(self._shard_sizes.popleft())
             self._total_positions -= n
             return oldest, n
@@ -735,6 +767,7 @@ class DiskReplayBuffer:
         with self._prefetch_lock:
             out = list(self._shard_paths)
             self._shard_paths = deque()
+            self._shard_modes.clear()
             self._shard_sizes = deque()
             self._total_positions = 0
             return out
@@ -1160,7 +1193,10 @@ class DiskReplayBuffer:
         n, _, _ = _batch_dims(arrs)
         if n <= 0:
             return
-        self._write_buf.append(dict(arrs))
+        chunk = dict(arrs)
+        if ROW_MODES not in chunk:
+            chunk[ROW_MODES] = np.zeros(n, dtype=np.uint8)
+        self._write_buf.append(chunk)
         self._write_buf_sizes.append(n)
         self._write_buf_rows += n
 
@@ -1190,7 +1226,9 @@ class DiskReplayBuffer:
             remaining = 0
         if len(gathered) == 1:
             return gathered[0]
-        return _concat_sparse_batches(gathered)
+        merged = _concat_sparse_batches(gathered)
+        merged[ROW_MODES] = np.concatenate([chunk[ROW_MODES] for chunk in gathered])
+        return merged
 
     def _scan_existing_shards(self) -> None:
         """Discover shards already on disk (e.g. after trial restart)."""
@@ -1842,11 +1880,16 @@ class DiskReplayBuffer:
         n = int(sparse["x"].shape[0])
         if n <= 0:
             return
+        codes = arrs.get(ROW_MODES)
+        if codes is not None and (codes.shape != (n,) or codes.dtype != np.uint8 or codes.max() >= len(MODES)):
+            raise ValueError("invalid replay Syzygy outcome codes")
         self._claim_writer()
 
         self._append_shuffle_arrays(sparse)
         self._trim_shuffle_buf()
 
+        if codes is not None:
+            sparse = {**sparse, ROW_MODES: codes}
         self._append_write_arrays(sparse)
         while self._write_buf_rows >= self._shard_size:
             self._flush_shard_arrays(self._take_write_prefix(self._shard_size))
@@ -1974,8 +2017,10 @@ class DiskReplayBuffer:
         self._reject_if_read_only("_flush_shard_arrays")
         self._claim_writer()
         path = self._next_free_shard_path()
-        saved_path = save_local_shard_arrays(path, arrs=arrs)
         n = int(arrs["x"].shape[0])
+        codes = arrs[ROW_MODES]
+        saved_path = save_local_shard_arrays(path, arrs=arrs, meta=replay_meta(codes))
+        self._shard_modes[saved_path] = mode_counts(codes)
         self._append_shard_record(saved_path, n)
         self._shard_index += 1
 
