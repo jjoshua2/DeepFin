@@ -7865,3 +7865,4 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
 
     return m;
 }
+/* CI bisect: comment-only so the full suite runs (not for merge). */
