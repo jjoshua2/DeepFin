@@ -246,6 +246,11 @@ class TrainSettings:
     # same in any row order, on a resume and in every arm. See value_row_weights
     # for the loss normalisation.
     value_rows_per_game: int = 0
+    # Per-game weighting of the WDL term (simple_rl/game_weighting.py). "position" (the default, the historical
+    # behaviour: no weight is attached) weights every value row 1; "sqrt" weights a game's rows by n ** -1/2 and
+    # "game" by 1/n, n = the game's usable value rows (network-turn rows of its whole collect), normalised to mean 1
+    # over the phase's value rows. Rows, the policy term, sampling and the optimizer are untouched.
+    value_game_weighting: str = "position"
     # Sibling-ordering value term (simple_rl/sibling.py; 0 = off, the default
     # path is unchanged). w * mean over pairs of (min(v_A, v_B)/64) *
     # Huber_0.2(dv - dq) on child pairs materialised by
@@ -399,6 +404,7 @@ class TrainSettings:
             raise ValueError("value_rows_per_game > 0 with accum_steps > 1 is refused: micro-batches hold unequal "
                              "value-row counts, so the accumulated value gradient is not the effective batch's; "
                              "use accum_steps 1")
+        self._validate_value_game_weighting()
         self._validate_sibling()
         m = self.value_head_lr_mult
         if isinstance(m, bool) or not math.isfinite(float(m)) or not 0.0 < float(m) <= 1.0:
@@ -427,6 +433,9 @@ class TrainSettings:
                                  "sample_with_replacement")
             if snaps[0] < 1 or any(b <= a for a, b in itertools.pairwise(snaps)):
                 raise ValueError(f"snapshot_updates must be strictly increasing positive update counts, got {snaps}")
+
+    def _validate_value_game_weighting(self) -> None:
+        _value_game_weighting_refusals(self)
 
     def _validate_sibling(self) -> None:
         w = float(self.w_sibling)
@@ -935,6 +944,27 @@ def step_row_counts(n_own: int, *, batch_size: int, accum_steps: int = 1) -> lis
         tail = counts.pop()
         counts[-1] += tail
     return counts
+
+
+def _value_game_weighting_refusals(settings: TrainSettings) -> None:
+    from chess_anti_engine.simple_rl import game_weighting
+
+    scheme = settings.value_game_weighting
+    game_weighting.exponent(scheme)  # unknown scheme -> ValueError
+    if scheme == game_weighting.DEFAULT_VALUE_GAME_WEIGHTING:
+        return
+    if int(settings.value_rows_per_game) > 0:
+        raise ValueError(f"value_game_weighting {scheme!r} with value_rows_per_game > 0 is refused: both set the "
+                         "per-row value weight; run one at a time")
+    if float(settings.sl_mix_frac) > 0:
+        raise ValueError(f"value_game_weighting {scheme!r} with sl_mix_frac > 0 is refused: SL rows have no game ids "
+                         "to weight by")
+    if float(settings.w_wdl) <= 0:
+        raise ValueError(f"value_game_weighting {scheme!r} with w_wdl 0 would be ignored: there is no value term to "
+                         "weight")
+    # accum_steps > 1 needs no refusal of its own: compute_loss divides the weighted term by the batch's network-turn
+    # row count, not by its weight sum, and refuse_masked_heads_under_accumulation already requires every row of an
+    # accumulated phase to be a network-turn row, so a micro-batch's term is the effective batch's share.
 
 
 def refuse_masked_heads_under_accumulation(rows: dict[str, np.ndarray], settings: TrainSettings) -> None:
@@ -1456,6 +1486,8 @@ def recorded_settings(settings: TrainSettings) -> dict[str, Any]:
     """``asdict(settings)`` as the train manifest records it: the weight-average fields only with averaging on
     (validate() refuses a non-default knob when it is off), so the default path's manifest is unchanged."""
     d = asdict(settings)
+    if settings.value_game_weighting == "position":
+        del d["value_game_weighting"]
     if settings.weight_average == "off":
         for k in wavg.OFF_SETTINGS:
             del d[k]
@@ -2528,6 +2560,12 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         train_rows["value_row_weight"], value_rows_info = value_row_weights(
             run_dir, row_ids, np.asarray(train_rows.get("is_network_turn", np.ones(n_rows))),
             int(settings.value_rows_per_game))
+    value_game_info: dict[str, Any] | None = None
+    if settings.value_game_weighting != "position":
+        # Off ("position"): no weight is attached, so the default path's batches and loss are unchanged.
+        from chess_anti_engine.simple_rl.game_weighting import train_game_weights
+        train_rows["value_row_weight"], value_game_info = train_game_weights(
+            run_dir, row_ids, train_rows, settings.value_game_weighting)
     refuse_masked_heads_under_accumulation(train_rows, settings)
     holdout = {k: v for k, v in holdout.items() if k not in TARGET_SOURCE_KEYS}
     if settings.optimizer_state not in ("fresh", "continue"):
@@ -2855,6 +2893,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                        "metrics_sha256": r["files"]["metrics.json"]["sha256"]} for r in snapshot_records],
         # Only with averaging on, so the default path's record is unchanged.
         **({} if average_record is None else {"weight_average": average_record}),
+        # Only with game weighting on, so the default path's record is unchanged.
+        **({} if value_game_info is None else {"value_game_weighting": value_game_info}),
     }
     write_json_atomic(out_dir / "metrics.json", {"summary": summary, "trainer_metrics": m})
     inputs = {"init_checkpoint": input_ref(init_checkpoint),
@@ -2972,7 +3012,8 @@ def _rows_per_step(sampler: Any, accum_steps: int) -> dict[str, Any] | None:
 # phase begun on older code resumes only under an explicit "all" and is refused under the new default.
 KEY_NEUTRAL_DEFAULTS: dict[str, Any] = {"sibling_loss": "diff", "sibling_order_margin": None,
                                         "sibling_order_min_dq": None, "sibling_unit": "pairs", "mirror_rule": "all",
-                                        "value_head_lr_mult": 1.0, **wavg.OFF_SETTINGS}
+                                        "value_head_lr_mult": 1.0, "value_game_weighting": "position",
+                                        **wavg.OFF_SETTINGS}
 # Settings that never enter the key: they change memory, not the update (gradient-equivalent up to float summation
 # order), so a phase may resume under another value -- the natural out-of-memory recovery. The term records each
 # value per segment in its own state and summary.

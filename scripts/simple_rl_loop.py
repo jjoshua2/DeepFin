@@ -261,6 +261,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         lr_schedule=a.lr_schedule,
         accum_steps=a.accum_steps, snapshot_rows=parse_snapshot_updates(a.snapshot_rows, flag="--snapshot-rows"),
         value_rows_per_game=a.value_rows_per_game, value_head_lr_mult=a.value_head_lr_mult,
+        value_game_weighting=a.value_game_weighting,
         weight_average=a.weight_average, weight_average_tail_start=a.weight_average_tail_start,
         weight_average_decay=a.weight_average_decay,
         w_sibling=a.w_sibling, sibling_rows=a.sibling_rows, sibling_chunk_pairs=a.sibling_chunk_pairs,
@@ -491,6 +492,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "eval_chunk_rows": None,
                        # Every run before --value-rows-per-game trained the value on every row.
                        "value_rows_per_game": 0,
+                       # Every run before --value-game-weighting weighted every value row 1.
+                       "value_game_weighting": "position",
                        # Every run before --root-full-width searched the plain topk root.
                        "root_full_width": False,
                        # Every run before --repetition-draw searched with the legacy twofold rule.
@@ -1124,6 +1127,15 @@ def _train_args(p: argparse.ArgumentParser) -> None:
                         "row's weight is 1 / its share of network-turn rows), so --w-wdl keeps its meaning. "
                         "Pinned in run_config.json. Refused with --accum-steps > 1, --sl-mix-frac > 0 or "
                         "--w-wdl 0. Default 0 = every row (unchanged)")
+    t.add_argument("--value-game-weighting", choices=("position", "sqrt", "game"), default="position",
+                   help="per-game weight of the WDL term (chess_anti_engine/simple_rl/game_weighting.py): each value "
+                        "row of a game with n usable value rows (network-turn rows of its whole collect) is weighted "
+                        "n ** -a, a = 0 (position), 1/2 (sqrt) or 1 (game: every game the same total weight), "
+                        "normalised to mean 1 over the phase's value rows so --w-wdl keeps its meaning. Rows, the "
+                        "policy term, sampling and the optimizer are untouched. Verifies game ids and row counts "
+                        "against the shards and games.jsonl first; the train summary's value_game_weighting records "
+                        "the weights by game length, outcome and opponent. Pinned in run_config.json. Refused with "
+                        "--value-rows-per-game, --sl-mix-frac > 0 or --w-wdl 0. Default position = unchanged")
     t.add_argument("--w-sibling", type=float, default=0.0,
                    help="sibling-ordering value term: w * mean over child pairs of (min visits / 64) * "
                         "Huber_0.2(v(A) - v(B) - (q_A - q_B)), children through the same net in the same step "
@@ -1252,18 +1264,25 @@ def parser() -> argparse.ArgumentParser:
     un.add_argument("--accept-collect-rules", required=True, metavar="REP+DRAW[,REP+DRAW...]",
                     help="EXACTLY the draw-rule sets the sources were collected under, e.g. "
                          "any_twofold+claimable,in_tree_twofold+threefold (recorded; anything else is refused)")
-    rp = sub.add_parser("replay", help="OFF-POLICY bring-up: train a NEW net from random weights on an ordered list "
-                                       "of another run's sealed collects, on the loop's own train schedule, in one "
-                                       "process (chess_anti_engine/simple_rl/replay.py). The only door to off-policy "
-                                       "rows; the loop continues from its output with --init-checkpoint")
+    rp = sub.add_parser("replay", help="OFF-POLICY bring-up: train a net from random weights (--model-config) or from "
+                                       "a checkpoint (--init-checkpoint) on an ordered list of another run's sealed "
+                                       "collects, on the loop's own train schedule, in one process "
+                                       "(chess_anti_engine/simple_rl/replay.py). The only door to off-policy rows; "
+                                       "the loop continues from its output with --init-checkpoint")
     rp.add_argument("--out-dir", required=True,
                     help="output dir: must not exist (or be empty). Never resumed or appended to: a partial output "
                          "is refused, start again in a new dir")
     rp.add_argument("--sources-file", required=True,
                     help="the ORDERED sources: one sealed collect dir (<run>/gen_NNNN/collect) per line; window k "
                          "trains on sources k-P+1..k (P = --presentations)")
-    rp.add_argument("--model-config", required=True,
-                    help="JSON of ModelConfig overrides for the new net's random init (strict, as the loop's)")
+    rp.add_argument("--model-config", default=None,
+                    help="JSON of ModelConfig overrides for the new net's random init (strict, as the loop's). "
+                         "Exactly one of --model-config / --init-checkpoint")
+    rp.add_argument("--init-checkpoint", default=None,
+                    help="start window 1 from this self-describing Trainer checkpoint (its arch is the net's) instead "
+                         "of random weights; with --init-optimizer-state checkpoint window 1 also starts from its "
+                         "optimizer state (as the loop's generation 1). The way to train several arms from ONE "
+                         "starting checkpoint on ONE saved replay. Exactly one of --model-config / --init-checkpoint")
     rp.add_argument("--seed", type=int, required=True,
                     help="init weights, and each window's batch plan / mirror draws (as the loop's per-generation seeds)")
     rp.add_argument("--device", default="cpu")
@@ -1312,7 +1331,7 @@ def cmd_union(a: argparse.Namespace) -> int:
 # Replay's own flags, each with how its realised value is read; every other replay flag is a train flag: its
 # "requested" value is the TrainSettings field of the same name (or the alias below) the windows run with, and its
 # "realised" value, where the trainer exposes one, is read off the windows' own records (_flag_readings).
-REPLAY_OWN_FLAGS = ("out_dir", "sources_file", "model_config", "threads", "allow_busy_gpu")
+REPLAY_OWN_FLAGS = ("out_dir", "sources_file", "model_config", "init_checkpoint", "threads", "allow_busy_gpu")
 REPLAY_FLAG_ALIASES = {"train_target_temp": "policy_target_temp", "pack_window_rows": "pack_window"}
 # argparse bookkeeping set by main(), not flags.
 _NOT_FLAGS = ("command", "argv", "cwd")
@@ -1408,7 +1427,7 @@ def _realised_differs(flags: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _refuse_replay_settings(settings: TrainSettings) -> None:
+def _refuse_replay_settings(settings: TrainSettings, init_checkpoint: str | None = None) -> None:
     """The train settings replay cannot honour, refused before anything is written."""
     if settings.sample_with_replacement:
         raise SystemExit("replay: --sample-with-replacement has no per-row presentation bound; replay presents every "
@@ -1418,9 +1437,33 @@ def _refuse_replay_settings(settings: TrainSettings) -> None:
     if settings.optimizer_state != "continue":
         raise SystemExit("replay: pass --optimizer-state continue: the optimizer state carries from window to window "
                          "(as the loop's continue); 'fresh' would restart it every window")
-    if settings.init_optimizer_state != "fresh":
+    if settings.init_optimizer_state != "fresh" and not init_checkpoint:
         raise SystemExit("replay: the replayed net starts from random weights, which have no optimizer state; use "
-                         "--init-optimizer-state fresh")
+                         "--init-optimizer-state fresh (or start from --init-checkpoint)")
+    if settings.init_optimizer_state == "checkpoint" and init_checkpoint:
+        try:
+            preflight_init_optimizer(Path(init_checkpoint), settings)
+        except ValueError as exc:
+            raise SystemExit(f"replay: {exc}") from exc
+
+
+def replay_init_arch(a: argparse.Namespace) -> dict[str, Any]:
+    """The replayed net's arch: --model-config's random init, or --init-checkpoint's own (exactly one)."""
+    import torch
+
+    from chess_anti_engine.uci.model_loader import model_config_from_arch
+
+    if bool(a.model_config) == bool(getattr(a, "init_checkpoint", None)):
+        raise SystemExit("replay: exactly one of --model-config (random init) / --init-checkpoint is required")
+    if a.model_config:
+        return random_init_arch(model_config=a.model_config, arch_from=None)[0]
+    payload = torch.load(str(a.init_checkpoint), map_location="cpu", weights_only=True)
+    if not isinstance(payload, dict) or "model" not in payload or "arch" not in payload:
+        raise SystemExit(f"replay: {a.init_checkpoint} is not a self-describing Trainer checkpoint (needs 'model' and "
+                         "'arch')")
+    arch = dict(payload["arch"])
+    model_config_from_arch(arch)  # strict schema check
+    return arch
 
 
 def _peak_rss_bytes() -> int:
@@ -1435,7 +1478,7 @@ def replay_plan(a: argparse.Namespace, settings: TrainSettings) -> dict[str, Any
     from chess_anti_engine.simple_rl import replay as rp
     from chess_anti_engine.simple_rl.learn import phase_generations, snapshot_updates_for_phase_rows, updates_for_rows
 
-    arch, _ = random_init_arch(model_config=a.model_config, arch_from=None)
+    arch = replay_init_arch(a)
     try:
         stores = rp.read_sources_file(Path(a.sources_file))
         checked = [rp.check_source(s, arch=arch, holdout_frac=float(settings.holdout_frac)) for s in stores]
@@ -1480,24 +1523,34 @@ def cmd_replay(a: argparse.Namespace) -> int:
         settings = train_settings(a, run_dir)
     except ValueError as exc:
         raise SystemExit(f"replay: {exc}") from exc
-    _refuse_replay_settings(settings)
+    init_ckpt = getattr(a, "init_checkpoint", None)
+    _refuse_replay_settings(settings, init_ckpt)
     gate = require_gpu_idle("simple_rl_loop", allow_reason=a.allow_busy_gpu, device=a.device)
     planning = replay_plan(a, settings)
     arch, stores, records = planning["arch"], planning["stores"], planning["records"]
     planned, plan, n = planning["planned"], planning["plan"], len(planning["records"])
-    own = {"out_dir": str(out), "sources_file": [r["path"] for r in records], "model_config": arch,
+    own = {"out_dir": str(out), "sources_file": [r["path"] for r in records],
+           "model_config": None if init_ckpt else arch,
+           "init_checkpoint": input_ref(Path(init_ckpt)) if init_ckpt else None,
            "threads": int(torch.get_num_threads()), "allow_busy_gpu": gate.status}
     flags = replay_flag_record(a, settings, own)
 
     run_dir.mkdir(parents=True)
     rp.write_marker(run_dir, {"off_policy_replay": True, "out_dir": str(out), "sources": records, "flags": flags})
-    init_run(run_dir, init_checkpoint=None, random_init=True, model_config=a.model_config, arch_from=None,
-             seed=a.seed)
+    init_run(run_dir, init_checkpoint=init_ckpt, random_init=not init_ckpt, model_config=a.model_config,
+             arch_from=None, seed=a.seed)
     init = read_manifest(gen_dir(run_dir, 0))
     assert init is not None
-    if init["config"]["arch"] != json.loads(json.dumps(arch)):  # as JSON: tuples come back as lists
-        raise RuntimeError("replay: the sealed init's arch is not the --model-config parsed for the plan")
-    flags["model_config"]["realised"] = init["config"]["arch"]  # read back from the sealed init
+    if init_ckpt:
+        sealed_arch = dict(torch.load(str(gen_dir(run_dir, 0) / MODEL_FILE), map_location="cpu",
+                                      weights_only=True)["arch"])
+        if init["outputs"]["model"]["sha256"] != flags["init_checkpoint"]["realised"]["sha256"]:
+            raise RuntimeError("replay: the sealed init is not a copy of --init-checkpoint")
+    else:
+        sealed_arch = init["config"]["arch"]
+        flags["model_config"]["realised"] = sealed_arch  # read back from the sealed init
+    if json.loads(json.dumps(sealed_arch)) != json.loads(json.dumps(arch)):  # as JSON: tuples come back as lists
+        raise RuntimeError("replay: the sealed init's arch is not the arch the plan checked the sources against")
     for k, (store, record) in enumerate(zip(stores, records, strict=True), start=1):
         rp.write_replay_reference(run_dir=run_dir, index=k, store=store, record=record)
     for p in plan:
@@ -1609,7 +1662,10 @@ def cmd_replay(a: argparse.Namespace) -> int:
                    "wall_seconds": time.perf_counter() - t_start, "peak_rss_bytes": _peak_rss_bytes()},
         "weights": {
             "trains_from": "each window restores the previous window's RAW model.pt and its optimizer state (the "
-                           "loop's do_train); window 1 starts from the random init with a fresh optimizer",
+                           "loop's do_train); window 1 starts from " + (
+                               "the random init with a fresh optimizer" if not init_ckpt else
+                               f"--init-checkpoint with {'its' if settings.init_optimizer_state == 'checkpoint' else 'a fresh'}"
+                               " optimizer state"),
             "average": settings.weight_average,
             "plays": AVERAGE_MODEL_FILE if "model_avg" in outputs else MODEL_FILE,
             "rng": "reseeded per window from (--seed, 'train', window), as the loop reseeds per generation"},

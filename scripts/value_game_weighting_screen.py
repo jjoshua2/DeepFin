@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Offline screen for per-game value weighting (``--value-game-weighting``; docs/experiments/
+2026-12-15-rl-scratch-value-game-length-weighting.md).
+
+``train-flags`` (CPU, reads only): the train flags a run pinned in its run_config.json, one argument per line, so
+every replay arm trains with exactly the recipe that produced the replayed collects. The flags an arm sets itself
+(``--value-game-weighting``, ``--init-optimizer-state``, ``--warmup-steps``) are left out. Refused when the run's
+recorded changes touch a train flag (``--accept-changes`` takes the settings as they stand now) or when a value
+cannot be written as a flag; the written flags are parsed back and must reproduce every pinned value.
+
+``weights`` (CPU, reads only): verify the game ids and row counts of every source collect in a replay sources file
+against their shards and games.jsonl, and report how ``position`` / ``sqrt`` / ``game`` move the value term's weight
+by game length, row outcome, game result and opponent, over the sources' TRAIN rows (the held-out games excluded, as
+the replay trains them). Each phase also records its own window's report in its train metrics.json.
+
+``eval``: value loss and calibration of each model on the SAME held-out whole games of the sources (never presented
+by any replay arm), against the game outcome, row-weighted and game-weighted, by short / long game (split at the
+median value rows per game), length bin, row outcome, game result and opponent; and each arm minus the control on
+the same rows, with a game-cluster bootstrap, plus the registered screen verdict. Needs torch; one GPU-light pass.
+
+    python scripts/value_game_weighting_screen.py train-flags --run-config RUN/run_config.json --out flags.txt
+    python scripts/value_game_weighting_screen.py weights --sources-file SOURCES --out weights.json
+    python scripts/value_game_weighting_screen.py eval --sources-file SOURCES --control position \\
+        --model position=OUT_POS/model.pt --model sqrt=OUT_SQRT/model.pt --model game=OUT_GAME/model.pt \\
+        --device cuda --out eval.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from chess_anti_engine.simple_rl import game_weighting as gw
+
+VALUE_KEYS = ("wdl_target", "is_network_turn", "is_selfplay", "has_is_selfplay")
+
+
+def _source_tables(sources: list[Path]) -> list[dict[str, Any]]:
+    """Per source: its verified game table and its games' holdout mask (the source run's own split)."""
+    from chess_anti_engine.simple_rl import replay as rp
+    from chess_anti_engine.simple_rl.collect import generation_shards
+    from chess_anti_engine.simple_rl.common import is_holdout_game
+
+    out = []
+    for i, store in enumerate(sources):
+        table = gw.collect_games(store)
+        frac, frac_from = rp.source_holdout_frac(store)
+        ids = np.unique(table.game_id)
+        held_ids = {int(g) for g in ids if is_holdout_game(int(g), float(frac))}
+        held = np.fromiter((int(g) in held_ids for g in table.game_id), dtype=bool, count=table.game_id.size)
+        out.append({"index": i, "store": store, "label": rp.source_label(store), "table": table,
+                    "shards": generation_shards(store), "holdout_frac": float(frac), "holdout_frac_from": frac_from,
+                    "held": held})
+    return out
+
+
+def _load(src: dict[str, Any], *, held: bool, keys: tuple[str, ...]) -> dict[str, np.ndarray]:
+    from chess_anti_engine.simple_rl.collect import gather_rows
+
+    mask = src["held"] if held else ~src["held"]
+    sizes = np.bincount(src["table"].shard, minlength=len(src["shards"]))
+    group, start = [], 0
+    for shard, n in zip(src["shards"], sizes, strict=True):
+        group.append((shard, mask[start:start + int(n)]))
+        start += int(n)
+    if start != mask.size:
+        raise gw.GameTableRefused(f"{src['label']}: shard row counts do not add up to the game table")
+    (rows,) = gather_rows([group], keys=keys)
+    rows["_game_id"] = src["table"].game_id[mask]
+    rows["_games_jsonl"] = src["table"].games_jsonl
+    return rows
+
+
+def _combine(srcs: list[dict[str, Any]], parts: list[dict[str, np.ndarray]]) -> dict[str, Any]:
+    source = np.concatenate([np.full(p["_game_id"].size, s["index"], np.int64) for s, p in zip(srcs, parts,
+                                                                                                 strict=True)])
+    gid = np.concatenate([p["_game_id"] for p in parts])
+    game, game_src, game_ids = gw.dense_game_index(source, gid)
+    gw.refuse_cross_source_games(game_src, game_ids, labels=[s["label"] for s in srcs])
+    value = np.concatenate([np.asarray(p["is_network_turn"], dtype=bool) for p in parts])
+    target = np.concatenate([np.asarray(p["wdl_target"]).astype(np.int64) for p in parts])
+    has_sp = np.concatenate([np.asarray(p.get("has_is_selfplay", np.zeros(p["_game_id"].size)), dtype=bool)
+                             for p in parts])
+    selfplay = (np.concatenate([np.asarray(p["is_selfplay"], dtype=bool) for p in parts]) if has_sp.all() else None)
+    n_games = int(game_ids.size)
+    n = gw.value_rows_per_game(game, value, n_games)
+    lines = [None if parts[int(s)]["_games_jsonl"] is None else parts[int(s)]["_games_jsonl"].get(int(g))
+             for s, g in zip(game_src, game_ids, strict=True)]
+    opponent, result = gw.game_result_classes(game, n_games, is_value_row=value, wdl_target=target,
+                                              is_selfplay=selfplay, games_jsonl_rows=lines)
+    return {"game": game, "value": value, "target": target, "n": n, "opponent": opponent, "result": result,
+            "game_source": game_src, "game_ids": game_ids}
+
+
+def cmd_weights(a: argparse.Namespace) -> int:
+    from chess_anti_engine.simple_rl import replay as rp
+
+    srcs = _source_tables(rp.read_sources_file(Path(a.sources_file)))
+    parts = [_load(s, held=False, keys=VALUE_KEYS) for s in srcs]
+    c = _combine(srcs, parts)
+    report = gw.weight_report(c["game"], is_value_row=c["value"], wdl_target=c["target"], n_per_game=c["n"],
+                              opponent=c["opponent"], result=c["result"])
+    n = c["n"][c["n"] > 0]
+    out = {"schema": "VALUE_GAME_WEIGHTING_WEIGHTS_V1", "sources_file": str(a.sources_file),
+           "sources": [{"label": s["label"], "path": str(s["store"]), "holdout_frac": s["holdout_frac"],
+                        "holdout_frac_from": s["holdout_frac_from"], "verification": s["table"].record,
+                        "train_rows": int((~s["held"]).sum()), "holdout_rows": int(s["held"].sum())} for s in srcs],
+           "train_games": int(n.size), "value_rows_per_game": {
+               "min": int(n.min()), "median": float(np.median(n)), "mean": float(n.mean()), "max": int(n.max())},
+           "normalisers": {s: gw.scheme_weights(c["game"], c["value"], c["n"], s)[1] for s in gw.VALUE_GAME_WEIGHTINGS},
+           "report": report,
+           "note": "over every source's train rows at once; each replay window normalises over its own rows and "
+                   "records its own report (train metrics.json summary.value_game_weighting)"}
+    Path(a.out).write_text(json.dumps(out, indent=2, sort_keys=True, default=str) + "\n")
+    _print_weights(out)
+    return 0
+
+
+def _print_weights(out: dict[str, Any]) -> None:
+    rep = out["report"]
+    print(f"{out['train_games']} train games, {rep['value_rows']} value rows; value rows per game "
+          f"{out['value_rows_per_game']}")
+    for dim in ("length", "row_outcome", "opponent", "game_result"):
+        print(f"\nweight share by {dim}:")
+        print(f"  {'group':<22}{'games':>7}{'rows':>9}" + "".join(f"{s:>10}" for s in rep["schemes"]))
+        for key, g in rep["by"][dim].items():
+            print(f"  {key:<22}{g['games']:>7}{g['value_rows']:>9}"
+                  + "".join(f"{g['weight_share'][s]:>10.3f}" for s in rep["schemes"]))
+    print("\nmean outcome target (win - loss, side to move):")
+    for key, v in rep["mean_outcome_target"].items():
+        print(f"  {key:<22}" + "".join(f"{s}={'-' if x is None else f'{x:+.3f}'}  " for s, x in v.items()))
+    print("Kish effective rows:", {s: round(x) for s, x in rep["kish_effective_rows"]["all"].items()})
+
+
+def _length_split(n: np.ndarray, game: np.ndarray, value: np.ndarray) -> dict[str, np.ndarray]:
+    med = float(np.median(n[n > 0]))
+    labels = gw.length_bin_labels()
+    bins = gw.length_bin(np.maximum(n[game], 1))
+    out = {f"short (value rows <= {med:g})": value & (n[game] <= med),
+           f"long (value rows > {med:g})": value & (n[game] > med)}
+    out.update({f"length {labels[i]}": value & (bins == i) for i in range(len(labels))})
+    return out
+
+
+def cmd_eval(a: argparse.Namespace) -> int:
+    from chess_anti_engine.simple_rl import replay as rp
+    from chess_anti_engine.simple_rl.learn import _forward
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    models = dict(m.split("=", 1) for m in a.model)
+    if a.control not in models:
+        raise SystemExit(f"--control {a.control!r} is not one of the --model names {sorted(models)}")
+    # GPU launch gate (docs/operations.md): never beside a running GPU job; "cpu" passes.
+    require_gpu_idle("value_game_weighting_screen", allow_reason=a.allow_busy_gpu, device=a.device)
+    srcs = _source_tables(rp.read_sources_file(Path(a.sources_file)))
+    loaded = {name: load_model_from_checkpoint(Path(p), device=a.device) for name, p in models.items()}
+    parts, logits = [], {name: [] for name in models}
+    for s in srcs:
+        rows = _load(s, held=True, keys=("x", *VALUE_KEYS))
+        for name, model in loaded.items():
+            logits[name].append(_forward(model, rows["x"], a.device, batch=int(a.batch))[1] if rows["x"].shape[0]
+                                else np.zeros((0, 3), np.float32))
+        del rows["x"]
+        parts.append(rows)
+    c = _combine(srcs, parts)
+    metrics = {name: gw.row_value_metrics(np.concatenate(v), c["target"]) for name, v in logits.items()}
+    game, value = c["game"], c["value"]
+    groups: dict[str, np.ndarray] = {"all": value}
+    groups.update(_length_split(c["n"], game, value))
+    for i, o in enumerate(gw.ROW_OUTCOMES):
+        groups[f"row outcome {o}"] = value & (c["target"] == i)
+    for key in sorted({str(x) for x in c["opponent"]}):
+        groups[f"opponent {key}"] = value & (c["opponent"][game] == key)
+    for key in sorted({f"{o}/{r}" for o, r in zip(c["opponent"], c["result"], strict=True)}):
+        groups[f"result {key}"] = value & (np.asarray(c["opponent"] + "/" + c["result"], dtype=object)[game] == key)
+    table = {g: {name: {how: gw.calibration_summary(game, m, metrics[name], how) for how in ("row", "game")}
+                 for name in models} for g, m in groups.items()}
+    paired = {name: {g: gw.paired_bootstrap(game, m, metrics[name], metrics[a.control], replicates=int(a.bootstrap),
+                                            seed=int(a.seed)) for g, m in groups.items()}
+              for name in models if name != a.control}
+    verdicts = {name: gw.screen_verdict(p["all"]) for name, p in paired.items()}
+    out = {"schema": "VALUE_GAME_WEIGHTING_EVAL_V1", "sources_file": str(a.sources_file),
+           "models": {name: str(Path(p).resolve()) for name, p in models.items()}, "control": a.control,
+           "sources": [{"label": s["label"], "holdout_frac": s["holdout_frac"], "holdout_rows": int(s["held"].sum()),
+                        "verification": s["table"].record} for s in srcs],
+           "heldout_games": int((c["n"] > 0).sum()), "heldout_value_rows": int(value.sum()),
+           "target": "game outcome (wdl_target), network-turn rows; not the blended training target",
+           "metrics": table, "paired_vs_control": paired, "screen_verdict": verdicts,
+           "screen_rule": {"promising": "game-weighted dNLL upper 95% < 0 and row-weighted dNLL upper 95% < "
+                                        f"{gw.SCREEN_ROW_NLL_TOLERANCE}",
+                           "harmful": f"row-weighted dNLL lower 95% > {gw.SCREEN_ROW_NLL_TOLERANCE}",
+                           "otherwise": "NEUTRAL"}}
+    Path(a.out).write_text(json.dumps(out, indent=2, sort_keys=True, default=str) + "\n")
+    for name, p in paired.items():
+        print(f"{name} - {a.control}: {verdicts[name]}")
+        for g in groups:
+            q = p[g]
+            if "nll" not in q:
+                continue
+            r, gg = q["nll"]["row_weighted"], q["nll"]["game_weighted"]
+            print(f"  {g:<34} dNLL row {r['diff']:+.4f} [{r['ci95'][0]:+.4f}, {r['ci95'][1]:+.4f}]  "
+                  f"game {gg['diff']:+.4f} [{gg['ci95'][0]:+.4f}, {gg['ci95'][1]:+.4f}]")
+    return 0
+
+
+ARM_SET_TRAIN_FLAGS = ("value_game_weighting", "init_optimizer_state", "warmup_steps")
+
+
+def _loop_module() -> Any:
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "simple_rl_loop.py"
+    spec = importlib.util.spec_from_file_location("simple_rl_loop", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def train_flags(run_config: dict[str, Any], *, accept_changes: bool = False) -> list[str]:
+    """The pinned train flags of a run_config.json as an argument list (see ``train-flags``)."""
+    loop = _loop_module()
+    p = argparse.ArgumentParser(add_help=False)
+    loop._train_args(p)
+    actions = [a for a in p._actions if a.option_strings and a.dest not in ARM_SET_TRAIN_FLAGS]
+    dests = {a.dest for a in actions}
+    touched = sorted({k for c in run_config.get("changes", []) for k in c.get("diff", {}) if k in dests})
+    if touched and not accept_changes:
+        raise SystemExit(f"train-flags: the run's recorded changes touch train flag(s) {touched}; read its "
+                         "run_config.json 'changes' and pass --accept-changes to take the settings as they stand now")
+    pinned = {**loop.ADDED_SINCE_PINNING, **run_config["settings"]}
+    argv: list[str] = []
+    for act in actions:
+        flag = next(o for o in act.option_strings if o.startswith("--"))
+        if act.dest not in pinned:
+            raise SystemExit(f"train-flags: {act.dest} is in neither the run_config nor ADDED_SINCE_PINNING")
+        v = pinned[act.dest]
+        if isinstance(act, argparse._StoreTrueAction):
+            if v:
+                argv.append(flag)
+        elif v is None:
+            if act.default is not None:
+                raise SystemExit(f"train-flags: {act.dest} is None but {flag} defaults to {act.default!r}")
+        elif isinstance(v, (list, dict)):
+            raise SystemExit(f"train-flags: {act.dest} = {v!r} cannot be written as {flag}")
+        else:
+            argv += [flag, str(v)]
+    back = vars(p.parse_args(argv))
+    wrong = {d: (pinned[d], back[d]) for d in dests if back[d] != pinned[d]}
+    if wrong:
+        raise SystemExit(f"train-flags: the written flags do not reproduce the pinned values: {wrong}")
+    return argv
+
+
+def cmd_train_flags(a: argparse.Namespace) -> int:
+    argv = train_flags(json.loads(Path(a.run_config).read_text()), accept_changes=a.accept_changes)
+    Path(a.out).write_text("".join(x + "\n" for x in argv))
+    print(" ".join(argv))
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    t = sub.add_parser("train-flags", help="a run's pinned train flags, one argument per line (CPU)")
+    t.add_argument("--run-config", required=True, help="the run's run_config.json")
+    t.add_argument("--accept-changes", action="store_true",
+                   help="take the settings as they stand now although a recorded change touched a train flag")
+    t.add_argument("--out", required=True, help="one argument per line (bash: mapfile -t FLAGS < OUT)")
+    w = sub.add_parser("weights", help="verify game ids / counts and report the three schemes' weights (CPU)")
+    w.add_argument("--sources-file", required=True, help="the replay's ordered sources file")
+    w.add_argument("--out", required=True)
+    e = sub.add_parser("eval", help="held-out whole-game value loss and calibration, arms vs the control")
+    e.add_argument("--sources-file", required=True, help="the replay's ordered sources file (held-out games)")
+    e.add_argument("--model", action="append", required=True, metavar="NAME=CHECKPOINT")
+    e.add_argument("--control", required=True, help="the NAME of the unchanged (position) arm")
+    e.add_argument("--device", default="cpu")
+    e.add_argument("--batch", type=int, default=1024)
+    e.add_argument("--bootstrap", type=int, default=2000, help="game-cluster bootstrap replicates")
+    e.add_argument("--seed", type=int, default=0)
+    e.add_argument("--out", required=True)
+    from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument
+    add_allow_busy_gpu_argument(e)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parser().parse_args(argv)
+    return {"train-flags": cmd_train_flags, "weights": cmd_weights, "eval": cmd_eval}[a.command](a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

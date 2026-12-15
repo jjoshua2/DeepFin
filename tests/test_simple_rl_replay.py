@@ -423,7 +423,8 @@ def test_a_flag_that_reaches_no_setting_or_is_realised_differently_is_refused(tm
 
     a = simple_rl_loop.parser().parse_args(_argv(tmp_path / "o", tmp_path / "s", tmp_path / "m"))
     settings = simple_rl_loop.train_settings(a, tmp_path / "o" / "run")
-    own = {"out_dir": "o", "sources_file": [], "model_config": {}, "threads": 1, "allow_busy_gpu": "OK"}
+    own = {"out_dir": "o", "sources_file": [], "model_config": {}, "init_checkpoint": None, "threads": 1,
+           "allow_busy_gpu": "OK"}
     assert set(simple_rl_loop.replay_flag_record(a, settings, own)) == _replay_dests()
     # a value the settings dropped (here: the value-head multiplier back at its default)
     with pytest.raises(SystemExit, match=r"--value-head-lr-mult 0\.25 reached the train settings as 1\.0"):

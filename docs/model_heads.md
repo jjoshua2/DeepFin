@@ -30,8 +30,9 @@ non-zero (`if w == 0.0: continue`), so a zero-weighted head receives no gradient
 at all, not a `0 * loss` one. Every term is a masked mean over its own rows
 (`masked_mean`, denominator clamped to 1; exact-epoch replay,
 `report_exact_masked_sums`, renormalizes each term corpus-wide instead). Under simple-RL
-`value_rows_per_game > 0` the `wdl` term's per-row loss is multiplied by the
-batch's `value_row_weight` before that mean.
+`value_rows_per_game > 0` or `value_game_weighting` other than `position` the
+`wdl` term's per-row loss is multiplied by the batch's `value_row_weight` before
+that mean (the denominator stays the network-turn row count).
 
 ⚑ **`policy_target_temp` — the MAIN policy target's optional loss-time reshape,
 and it touches TWO heads.** Default `1.0` is an exact identity (the function

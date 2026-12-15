@@ -1107,9 +1107,14 @@ and write byte-identical `presented.npz`.
 
 `--collect-from`, `union` and `retarget` refuse rows the arm's own previous
 generation did not play. `replay` is the one command that trains on such rows: it
-brings up a NEW net (any `--model-config`) from random weights on an ORDERED list
-of another run's sealed collects, on the loop's own train schedule, in one process
-(`simple_rl/replay.py`, driver `cmd_replay`).
+trains a net on an ORDERED list of another run's sealed collects, on the loop's own
+train schedule, in one process (`simple_rl/replay.py`, driver `cmd_replay`). The
+net starts from random weights (`--model-config`, a NEW net of any shape) or from a
+self-describing checkpoint (`--init-checkpoint`, its own arch); exactly one of the
+two is given. With `--init-checkpoint`, `--init-optimizer-state checkpoint` also
+starts window 1 from the checkpoint's optimizer state (checked as the loop's
+generation 1 checks it), which is how several arms train from ONE checkpoint on ONE
+saved replay. The sealed start must be a byte copy of the given checkpoint.
 
 ```bash
 ls -d SRC/gen_00{48..67}/collect > sources.txt          # one sealed collect per line, in training order
@@ -1134,8 +1139,8 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   layout, a source split with another `--holdout-frac` (its held-out games stay
   held out), any game that would be presented more than twice or that two sources
   hold, `--sample-with-replacement`, `--w-sibling`, `--optimizer-state fresh`,
-  `--init-optimizer-state checkpoint`, and every flag the train settings do not
-  carry. No resume: an existing non-empty `--out-dir` is refused.
+  `--init-optimizer-state checkpoint` without `--init-checkpoint`, and every flag
+  the train settings do not carry. No resume: an existing non-empty `--out-dir` is refused.
 - `OUT/run` carries `OFF_POLICY_REPLAY.json`: every normal-loop stage refuses that
   run dir, and its reference collects are refused as `--collect-from` / `union` /
   `retarget` sources. The loop continues only through `--init-checkpoint OUT/model.pt
@@ -1389,6 +1394,34 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
   - Pinned in `run_config.json`. A run pinned before the flag resumes at 0. The
     train summary records `value_rows` (R, chosen rows, network-turn rows, games,
     share). Held-out metrics still score every row.
+- **`--value-game-weighting {position,sqrt,game}`** (default `position` = every
+  value row weight 1, today's loss) weights the WDL term per game: each value row of
+  a game with n value rows carries n^-1/2 (`sqrt`) or n^-1 (`game`, equal total
+  weight per game). The policy term and every other head are untouched.
+  - n counts the whole game's value rows (network-turn rows with a value target),
+    read from the phase's train rows, which hold whole games (held-out games are
+    whole games too). Never a minibatch count.
+  - Normalisation: per phase, to mean 1.0 over the phase's value rows, through the
+    batch's `value_row_weight`. The WDL term stays the masked mean over network-turn
+    rows, so the phase mean of the term and `--w-wdl` keep their meaning.
+  - Before the first update the phase verifies its game table, against each window
+    generation's shards and `games.jsonl`: no game in two shards, no repeated
+    (game, ply), every game's shard rows equal `games.jsonl`'s `rows`, no game id in
+    two window generations, and only whole games among the train rows. Any failure
+    refuses the phase before an update.
+  - Refused at settings validation with `--value-rows-per-game > 0` (both set the
+    per-row value weight), `--sl-mix-frac > 0` (SL rows have no game ids) and
+    `--w-wdl 0`. `--accum-steps` needs no refusal: masked heads already require every
+    row to be a network turn under accumulation.
+  - Pinned in `run_config.json`; a run pinned before the flag resumes as `position`,
+    which attaches no weight and records nothing new. Otherwise the train summary's
+    `value_game_weighting` records the scheme, the normaliser, value rows per game,
+    the realised mean weight, the per-generation verification and the effective
+    weight by game length, row outcome, game result and opponent.
+  - `scripts/value_game_weighting_screen.py` reports those weights over a whole
+    replay (`weights`) and compares arms' value loss and calibration on the same
+    held-out whole games (`eval`); see
+    [the experiment record](experiments/2026-12-15-rl-scratch-value-game-length-weighting.md).
 
 - **`--w-sibling W`** (default 0 = off) adds a sibling-ordering value term. For two
   explored children A and B of a searched root, it trains the value head's
