@@ -98,6 +98,45 @@ check placement and the next update against a same-device uninterrupted control;
 they do not establish a measured speedup or CPU/CUDA bitwise equivalence. Adoption
 still requires a separately selected runtime; a merge does not alter a live process.
 
+## Pre-deploy check
+
+`scripts/predeploy_check.py` gathers the checks above into one read-only run. Use it
+from the deploy checkout, with the interpreter `train.sh` uses, before restarting a
+live run onto main:
+
+```bash
+cd ~/projects/chess-worktrees/deploy-main
+python3 scripts/predeploy_check.py --config <the yaml the restart will read> \
+    --checkpoint-dir <trial>/checkpoint_NNNNNN [--trainer-pt <file>] [--holdout-npz <file>] \
+    [--replay-dir <trial replay dir>] [--live-dir <live checkout>] [--bank-dir <BANK_DIR>]
+```
+
+It stops, restarts and edits nothing. It reads the yaml through a temporary copy, and
+it runs the strict resume on a temporary folder of copied sidecars and symlinked weights.
+Its child processes hide the GPU and run at `nice -n 19` on one thread. It exits 1 if
+any line reads FAIL.
+
+| Check | What it proves | Source |
+| --- | --- | --- |
+| `checkout` | The deploy checkout is not the live one or an `ops/live-*` branch, and is `origin/main`. With `--live-dir`, it also counts the PRs and production files the deploy adds. | branch lifecycle |
+| `import-path` | `chess_anti_engine` imports from the deploy checkout, not through an editable install that points at live. | deploy readiness 12-03 |
+| `extensions` | The `train.sh` extension gate passes here: built in this checkout, current, with build records. | #1947, #1952 |
+| `config-launch`, `config-trial`, `config-dead-keys` | `run.main()` accepts the yaml up to `run_tune` (captured, nothing starts). `TrialConfig.from_dict` accepts it, and no dead key holds a live value. These are failure classes (a), (b) and (d). | CLAUDE.md |
+| `config-diff` (`--live-dir`) | Which flattened values the same yaml realizes differently on live code, and whether live code refuses the yaml (a rollback hazard). | deploy readiness 12-03 |
+| `aot-packages` | AOT packages carry #1949's shape metadata. Skipped when AOT is off, as in production. | #1949 |
+| `shm-attach` | On this interpreter, a broker-slot client attach reads the slot, and its close leaves the broker's segment in place. Python 3.10 takes the new POSIX path. | #1949 |
+| `checkpoint-files`, `holdout`, `pid-state` | The resume's required files are present. The holdout verifies, or for a pre-#1950 checkpoint at least loads, so the restart does not silently start a new ruler. The PID state passes the strict-resume validation. | #1950, #1955 |
+| `strict-resume` | `scripts/strict_resume.py` restores the checkpoint on CPU, and with `--replay-dir` checks the replay record. `--skip-strict-resume` leaves it out; it needs about twice `trainer.pt` in memory. | #1859 |
+| `checkpoint-bank` (`--bank-dir`) | The rolling checkpoint bank's newest copy is recent (`loop_health`'s rule, default 400 min), so a rollback copy exists. | `loop_health` |
+| `processes` | Information only: which training, worker, watchdog and ratchet processes run, and from which directory. | |
+
+It then prints what can only be watched after the restart. That covers the selfplay
+clients' polling back-off (#1949: compare the workers' `dispatcher live stats` lines
+and the iteration time with the last iterations before the deploy), the restart order
+of the two loops, the `holdout init` line, the mapped `.so` files and the new replay
+report column (#1951). It also gives the Confounds notes for #1947 and #1948 and the
+UCI-only prewarm change (#1954), which is not part of the training loop.
+
 ## Driving training
 
 Gradient clipping defaults to `train.grad_clip_mode: zclip`: adaptive ZClip plus
