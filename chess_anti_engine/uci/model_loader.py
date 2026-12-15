@@ -148,6 +148,21 @@ def _history_encoding_from_mapping(mapping: dict | None) -> str | None:
     return normalize_lc0_history_encoding(mapping.get("input_history_encoding"))
 
 
+def enable_search_heads_only(model: torch.nn.Module, *, volatility: bool) -> None:
+    """Limit a dedicated search model to policy_own and wdl before building its evaluator.
+
+    Volatility search substitutes zero when its head is missing. Never silently change
+    that search. Training and models shared with other consumers must keep all heads.
+    """
+    if volatility:
+        raise ValueError("--search-heads-only cannot serve a volatility search")
+    if model.training or not hasattr(model, "_inference_only"):
+        raise ValueError("--search-heads-only requires an eval-mode model supporting _inference_only")
+    setattr(model, "_inference_only", True)
+    if getattr(model, "_inference_only") is not True:
+        raise ValueError("model did not enable --search-heads-only")
+
+
 def load_model_from_checkpoint(
     path: str | Path,
     *,

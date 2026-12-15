@@ -145,8 +145,9 @@ is refused. Outputs `train.jsonl`, `eval.jsonl`, `eval.pgn` (for the arena's
 
 Repeating `split-openings` checks the source books and all four outputs against
 the manifest before reusing the split. Use a new output directory or `--force`
-to rebuild. A run checks the recorded files needed for collection or evaluation
-before pinning its settings. It can consume a completed split without the original
+to rebuild. If the overlap filter leaves no TRAIN lines, even a forced rebuild
+stops before replacing any split files. A run checks the recorded files needed
+for collection or evaluation before pinning its settings. It can consume a completed split without the original
 books. For older splits, the manifest counts supply the expected summary.
 
 **collect.** `--games` games from TRAIN lines, 95% / 5% by book as production
@@ -158,10 +159,19 @@ continues, so no TRAIN line is reused until its book is used up; an exhausted
 book starts its next pass (a new permutation, logged). Passes are independent
 permutations, so a line played near the end of one pass can recur early in the
 next. A redo of a killed collect restarts from the previous generation's sealed
-cursor, so it picks the same lines. The lines are drawn once per generation and
-split across the collect processes (Collect processes).
+cursor, so it picks the same lines. Each book's cursor records the seed of
+its current pass in `pass_seeds`. After a deliberate `--seed` change, a
+partially consumed book finishes its original permutation. Each new pass uses
+the current seed, including the first pass of an untouched book. Older cursors
+use the preceding collection's recorded base seed. The generation's opening
+list is split across the collect processes (Collect processes).
 `--opening-sampling independent` (the non-default alternative) redraws every
-generation, without replacement only within it.
+generation, without replacement only within it. Both modes require finite,
+nonnegative book weights with a positive finite sum and at least one available
+TRAIN book with positive weight. The driver checks the first pending draw
+before saving configuration changes or rewinding a collection. In a manual
+`train.jsonl`, use the collector's canonical `FEN | move1 move2` format for
+each line, including the trailing ` |` for a position without moves.
 
 `stats.json`: games, rows, W/D/L, decisive and draw rate, mean length, mate count,
 TB-adjudicated share, unresolved (ply-cap) games, the book pass per book
@@ -889,6 +899,22 @@ Stockfish labels (6%) and encoding (3%) are each small. The GPU is the
 bottleneck there, so moving any one CPU cost into C buys single-digit percent at
 most.
 
+## Search outputs in finite collection
+
+`--search-heads-only` opts the finite collector into the existing two-output
+forward before evaluator construction. Search still reads `policy_own` and
+`wdl`. The training forward and separate evaluation stage are unchanged.
+The same flag on `bt4_node_odds_match.py` applies to our side of that match.
+A volatility search needs an additional output and refuses this combination.
+
+The default keeps the full forward and adds no settings or report keys.
+A collect opt-in is pinned in the run settings, process plan and manifest.
+Older records imply full heads. Check `search_heads_only_realised` in each
+process and the combined stats, or in `ours` in the match settings.
+An interrupted collect cannot mix modes. For a GPU comparison check content
+digests and games at identical seeds, shapes and search settings first.
+CPU parity alone cannot establish CUDA graph parity or throughput.
+
 ## Forward chunking (`--eval-chunk-rows`)
 
 Peak GPU memory follows the rows of the largest network forward, about
@@ -1178,6 +1204,13 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   shows), weight decay, the value-head step ratio, rows per optimizer step, running
   train losses, held-out and trained-row policy CE / value NLL for the raw and
   averaged weights (with the sampled trained rows' game ids), wall time and peak RSS.
+
+  Window and run totals count all rows in `rows_presented`, broken down into
+  `source_rows_presented` and `sl_rows_presented`. Older manifests without this
+  breakdown counted only source rows. The source presentation limit and
+  `--snapshot-rows` milestones still count source rows only.
+  The report compares tail start only in tail mode and decay only in EMA mode.
+  An unscaled value head reports a multiplier of 1 with no measured step ratio.
 
 ## Depth growth (`scripts/grow_checkpoint.py`)
 
@@ -1996,3 +2029,6 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
   The train manifest records a SHA-256 digest for
   each corpus shard read and for `probe.npz`. A selected row without a legal
   mask or a required `search_wdl` label causes the phase to fail.
+  Under the exact-once schedule the phase's `rows_per_optimizer_step` (in
+  `metrics.json`) counts these SL rows together with the run's own rows; records
+  written before this change counted the run's own rows only.

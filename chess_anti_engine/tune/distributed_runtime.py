@@ -31,6 +31,7 @@ from chess_anti_engine.moves import policy_size_for_encoding
 from chess_anti_engine.replay import ArrayReplayBuffer, DiskReplayBuffer
 from chess_anti_engine.stockfish.wdl import SEARCH_WDL_DRAW_NET_RAW
 from chess_anti_engine.train.target_builder import SfTargetParams
+from chess_anti_engine.replay.outcome_modes import ROW_MODES, row_modes
 from chess_anti_engine.replay.shard import (
     IN_FLIGHT_DIR_NAME,
     LEGACY_SHARD_SUFFIX,
@@ -1965,6 +1966,7 @@ def _ingest_train_arrays(
     shard_arrs: dict,
     shard_n: int,
     *,
+    meta: dict,
     buf: DiskReplayBuffer,
     holdout_buf: ArrayReplayBuffer,
     holdout_frac: float,
@@ -1986,7 +1988,9 @@ def _ingest_train_arrays(
     if not np.any(train_mask):
         return
     _record_replay_array_metrics(shard_arrs, train_mask, summary)
-    buf.add_many_arrays(slice_array_batch(shard_arrs, np.flatnonzero(train_mask)))
+    train = slice_array_batch(shard_arrs, np.flatnonzero(train_mask))
+    train[ROW_MODES] = row_modes(meta, shard_n)[train_mask]
+    buf.add_many_arrays(train)
     # Count submitted training rows, excluding holdout and independent of eviction.
     summary["positions_replay_added"] += int(np.count_nonzero(train_mask))
   # Per-sample is_selfplay tag count, training rows only. Shards written
@@ -2050,7 +2054,7 @@ def _process_shard(
     m = _extract_shard_metrics(meta, shard_n)
 
     _ingest_train_arrays(
-        shard_arrs, shard_n,
+        shard_arrs, shard_n, meta=meta,
         buf=buf, holdout_buf=holdout_buf,
         holdout_frac=holdout_frac, holdout_frozen=holdout_frozen,
         rng=rng, summary=summary,

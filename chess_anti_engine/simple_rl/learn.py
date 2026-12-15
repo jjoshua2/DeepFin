@@ -1080,6 +1080,14 @@ def snapshot_updates_for_rows(rows: tuple[int, ...] | list[int], step_rows: list
     return tuple(out)
 
 
+def scheduled_sl_rows(n_own: int, *, batch_size: int, sl_frac: float) -> int:
+    """SL rows in a window, with the final partial batch rounded independently."""
+    n_sl = _sl_rows_per_batch(batch_size, sl_frac)
+    own_per = batch_size - n_sl
+    full, tail = divmod(n_own, own_per)
+    return full * n_sl + round(tail * n_sl / own_per)
+
+
 def plan_batches(n_own: int, *, batch_size: int, sl_frac: float, sl_available: int,
                  rng: np.random.Generator, sl_start: int = 0,
                  accum_steps: int = 1) -> tuple[list[tuple[np.ndarray, np.ndarray]], int]:
@@ -1113,7 +1121,7 @@ def plan_batches(n_own: int, *, batch_size: int, sl_frac: float, sl_available: i
     sl_pos = int(sl_start)
     for i in range(0, order.size, own_per):
         own = order[i:i + own_per]
-        k = n_sl if own.size == own_per else round(own.size * n_sl / own_per)
+        k = n_sl if own.size == own_per else scheduled_sl_rows(int(own.size), batch_size=batch_size, sl_frac=sl_frac)
         if k and sl_pos + k > int(sl_available):
             raise ValueError(f"SL corpus exhausted: need rows {sl_pos}..{sl_pos + k}, have {sl_available} "
                              "(each SL row is used at most once; size --sl-mix-max-rows before the run)")
@@ -3009,7 +3017,7 @@ def _rows_per_step(sampler: Any, accum_steps: int) -> dict[str, Any] | None:
     """Exact-once: rows each optimizer step presented (min / max / steps), from the plan served."""
     if not isinstance(sampler, ScheduledSampler) or not sampler.served:
         return None
-    sizes = [int(a.size) for a in sampler.served]
+    sizes = [int(own.size + sl.size) for own, sl in zip(sampler.served, sampler.served_sl, strict=True)]
     per = [sum(sizes[i:i + accum_steps]) for i in range(0, len(sizes), accum_steps)]
     return {"steps": len(per), "min": min(per), "max": max(per), "rows": sum(per)}
 

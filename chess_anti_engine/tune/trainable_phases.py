@@ -33,6 +33,7 @@ from chess_anti_engine.eval.era_probe import (
     probe_metrics,
     score_probe_set,
 )
+from chess_anti_engine.replay.outcome_modes import replay_meta, row_modes
 from chess_anti_engine.replay.shard import (
     iter_shard_paths,
     load_shard_arrays,
@@ -977,16 +978,22 @@ def _export_selfplay_shards_for_siblings(
     export_path = local_shard_path(selfplay_shards_dir, iteration_idx)
     if new_selfplay_shards:
         export_batches: list[dict[str, np.ndarray]] = []
+        export_modes: list[np.ndarray] = []
         for sp_path in new_selfplay_shards:
             try:
-                arrs, _ = load_shard_arrays(sp_path, lazy=True)
-                if int(np.asarray(arrs["x"]).shape[0]) > 0:
+                arrs, meta = load_shard_arrays(sp_path, lazy=True)
+                n = int(np.asarray(arrs["x"]).shape[0])
+                if n > 0:
+                    export_modes.append(row_modes(meta, n))
                     export_batches.append(arrs)
             except Exception:
                 pass
         if export_batches:
             try:
-                save_local_shard_arrays(export_path, arrs=_concat_array_batches(export_batches))
+                save_local_shard_arrays(
+                    export_path, arrs=_concat_array_batches(export_batches),
+                    meta=replay_meta(np.concatenate(export_modes)),
+                )
             except ValueError as exc:
                 log.warning("Skipping sibling selfplay shard export for mixed/incompatible replay metadata: %s", exc)
 
@@ -1484,6 +1491,7 @@ def _finalize_iteration(
     holdout_frozen: bool,
     holdout_generation: int,
     buf_size: int,
+    replay_rows_by_syzygy_outcome_mode: dict[str, int],
     holdout_buf_size: int,
     iter_t0: float,
     iteration_idx: int,
@@ -1583,6 +1591,7 @@ def _finalize_iteration(
         iter_t0=iter_t0,
         iteration_idx=iteration_idx,
         buf_size=buf_size,
+        replay_rows_by_syzygy_outcome_mode=replay_rows_by_syzygy_outcome_mode,
         holdout_buf_size=holdout_buf_size,
         holdout_frozen=holdout_frozen,
         holdout_generation=holdout_generation,
@@ -1622,6 +1631,7 @@ def _finalize_iteration(
         total_iter_ms=report_dict["total_iter_ms"],
         steps=tr.steps,
         replay_size=buf_size,
+        replay_rows_by_syzygy_outcome_mode=report_dict["replay_rows_by_syzygy_outcome_mode"],
         positions_ingested=sp.replay_positions_ingested,
         stale_games=sp.distributed_stale_games,
         train_loss=float(tr.metrics.loss) if tr.metrics is not None else None,

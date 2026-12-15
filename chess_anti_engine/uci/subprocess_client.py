@@ -33,7 +33,9 @@ class LineReader:
             self._q.put(line.rstrip("\n"))
         self._q.put(None)
 
-    def read_until(self, needle: str, *, timeout_s: float = 60.0) -> list[str]:
+    def read_until(
+        self, needle: str, *, timeout_s: float = 60.0, error_markers: tuple[str, ...] = (),
+    ) -> list[str]:
         lines: list[str] = []
         deadline = time.monotonic() + timeout_s
         while True:
@@ -50,6 +52,8 @@ class LineReader:
                 raise RuntimeError(
                     f"engine exited before {needle!r}; got:\n" + "\n".join(lines[-20:])
                 )
+            if error_markers and any(marker in line for marker in error_markers):
+                raise RuntimeError(line.strip())
             lines.append(line)
             if _response_matches(line, needle):
                 return lines

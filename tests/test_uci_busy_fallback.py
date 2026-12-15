@@ -11,8 +11,10 @@
 """
 from __future__ import annotations
 
+import gc
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -528,6 +530,28 @@ def _overrunning_engine(leftover_s: float) -> tuple[Engine, Any, threading.Event
     return Engine(worker, options=EngineOptions()), worker, entered
 
 
+@pytest.fixture
+def no_full_gc_pause() -> Iterator[None]:
+    """Keep a full collection off the first `go movetime 100`'s clock.
+
+    That go's deadline is 70 ms (100 less the default `MoveOverheadMs` 30),
+    and `_handle_go`'s queued-go gate answers it "clock exhausted" -- without
+    calling `run`, so `entered` never fires -- once it has waited at least
+    1 ms and less than the 20 ms minimum search is left: a stall of about
+    50 ms in the handler. A generation-2 collection in a long one-process
+    pytest run (the validator's serial phase, which keeps every earlier
+    test's leftovers) can take that long. As the engine itself does after
+    start-up (`gc_policy.settle_after_startup`), collect once and freeze what
+    is left, so a collection during the test walks only its own objects."""
+    gc.collect()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+
+
+@pytest.mark.usefixtures("no_full_gc_pause")
 @pytest.mark.parametrize("gap_s", [0.0, 0.1])
 def test_a_go_right_after_an_overrun_waits_for_the_leftover_batch(out: _Out, gap_s: float) -> None:
     """Review C on #1763: after a go answered by the watchdog, the NEXT go was
@@ -541,7 +565,7 @@ def test_a_go_right_after_an_overrun_waits_for_the_leftover_batch(out: _Out, gap
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         engine.dispatch(parse_command("go movetime 100"))
-        assert entered.wait(5)
+        assert entered.wait(5), out.text()
         assert len(out.wait_bestmoves(1)) == 1  # the watchdog answered move 1
         time.sleep(gap_s)
         engine.dispatch(parse_command("position startpos moves e2e4 e7e5 g1f3"))
@@ -555,6 +579,7 @@ def test_a_go_right_after_an_overrun_waits_for_the_leftover_batch(out: _Out, gap
         engine.close()
 
 
+@pytest.mark.usefixtures("no_full_gc_pause")
 def test_a_batch_longer_than_the_next_deadline_still_gets_a_busy_answer_in_time(
     out: _Out,
 ) -> None:
@@ -565,7 +590,7 @@ def test_a_batch_longer_than_the_next_deadline_still_gets_a_busy_answer_in_time(
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         engine.dispatch(parse_command("go movetime 100"))
-        assert entered.wait(5)
+        assert entered.wait(5), out.text()
         assert len(out.wait_bestmoves(1)) == 1
         engine.dispatch(parse_command("position startpos moves e2e4 e7e5 g1f3"))
         start = time.monotonic()

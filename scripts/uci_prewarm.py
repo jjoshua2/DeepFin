@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Tournament prewarm: populate torch.compile disk cache + search-path graphs.
 
-TCEC-style ops budget:
-  * Offline prewarm (once per host/checkpoint/flag set): up to ~5–10 minutes.
-  * Per-game process launch: isready should return within ~30 s after the
-    disk cache is warm.
+Budget for the actual host, checkpoint and engine flags. In #1721 an RTX
+5090 took 103–131 s per cold shape under max-autotune. The estimated total
+was 25–35 minutes. Warm launches took 63–66 s on one device and 135 s for
+a two-device pool. Use --repeat 2 to measure the local warm launch.
 
 This script drives the real UCI path (same factories, same multi-GPU pool)
 so the cache matches what cutechess will load.
@@ -28,6 +28,7 @@ engine flags you will register.
 from __future__ import annotations
 
 import argparse
+import math
 import subprocess
 import sys
 import time
@@ -84,7 +85,11 @@ def _run_once(
     nodes: int,
     ready_timeout_s: float,
     search_timeout_s: float,
-) -> tuple[float, float, str]:
+) -> tuple[float, float, float, str]:
+    from chess_anti_engine.uci.selfcheck import FIRST_SEEN_SHAPE_MARKER, UCI_FAILURE_MARKERS
+    from chess_anti_engine.uci.subprocess_client import LineReader, send_line
+
+    launched = time.perf_counter()
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -93,14 +98,7 @@ def _run_once(
         text=True,
         bufsize=1,
     )
-    assert proc.stdin is not None
-    assert proc.stdout is not None
-    stdin = proc.stdin  # local binding keeps the narrowed type inside closures
-
-    def send(line: str) -> None:
-        stdin.write(line + "\n")
-        stdin.flush()
-
+    reader = LineReader(proc)
     stderr_tail: list[str] = []
 
     def drain_stderr() -> None:
@@ -113,62 +111,47 @@ def _run_once(
     import threading
     threading.Thread(target=drain_stderr, daemon=True).start()
 
-    try:
-        send("uci")
-        t_uci = time.perf_counter()
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                raise RuntimeError("EOF before uciok")
-            if "uciok" in line:
-                break
-            if time.perf_counter() - t_uci > ready_timeout_s:
-                raise TimeoutError("timed out waiting for uciok")
-
-        t0 = time.perf_counter()
-        send("isready")
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                raise RuntimeError("EOF before readyok — engine load failed?")
-            if "engine load failed" in line:
-                raise RuntimeError(line.strip())
-            if "readyok" in line:
-                break
-            if time.perf_counter() - t0 > ready_timeout_s:
-                raise TimeoutError(
-                    f"timed out waiting for readyok after {ready_timeout_s:.0f}s; "
-                    f"last stderr:\n" + "\n".join(stderr_tail[-30:])
-                )
-        ready_s = time.perf_counter() - t0
-
-        send("position startpos")
-        t1 = time.perf_counter()
-        send(f"go nodes {nodes}")
-        best = ""
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            if line.startswith("bestmove"):
-                best = line.strip()
-                break
-            if "search error" in line:
-                raise RuntimeError(line.strip())
-            if time.perf_counter() - t1 > search_timeout_s:
-                raise TimeoutError("timed out waiting for bestmove")
-        search_s = time.perf_counter() - t1
-        send("quit")
+    def expect(token: str, timeout_s: float) -> str:
         try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        return ready_s, search_s, best
-    except BaseException:
+            return reader.read_until(
+                token, timeout_s=timeout_s,
+                error_markers=(*UCI_FAILURE_MARKERS, FIRST_SEEN_SHAPE_MARKER, "engine load failed"),
+            )[-1].strip()
+        except (RuntimeError, TimeoutError) as exc:
+            tail = "\n".join(stderr_tail[-30:])
+            raise type(exc)(f"{exc}\nLast engine stderr lines\n{tail}") from exc
+
+    try:
+        send_line(proc, "uci")
+        expect("uciok", ready_timeout_s)
+        t0 = time.perf_counter()
+        send_line(proc, "isready")
+        expect("readyok", ready_timeout_s)
+        ready = time.perf_counter()
+
+        send_line(proc, "position startpos")
+        t1 = time.perf_counter()
+        send_line(proc, f"go nodes {nodes}")
+        best = expect("bestmove", search_timeout_s)
+        search_s = time.perf_counter() - t1
+        if len(best.split()) < 2 or best.split()[1] in {"0000", "(none)"}:
+            raise RuntimeError(f"no move from startpos in {best!r}")
+        send_line(proc, "quit")
+        code = proc.wait(timeout=30)
+        if code:
+            raise RuntimeError(f"prewarm engine exited with code {code}")
+        return ready - launched, ready - t0, search_s, best
+    finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=10)
-        raise
+
+
+def _timeout(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("expected positive finite seconds")
+    return seconds
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -198,8 +181,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="fixed-node search after isready to exercise the pool")
     p.add_argument("--repeat", type=int, default=1,
                    help="repeat full process launches (2+ measures warm-cache isready)")
-    p.add_argument("--ready-timeout-s", type=float, default=900.0)
-    p.add_argument("--search-timeout-s", type=float, default=120.0)
+    p.add_argument("--ready-timeout-s", type=_timeout, default=3600.0,
+                   help="seconds per handshake, including cold compilation (default 3600)")
+    p.add_argument("--search-timeout-s", type=_timeout, default=120.0)
     return p
 
 
@@ -221,7 +205,7 @@ def main() -> int:
     )
     for i in range(max(1, int(args.repeat))):
         print(f"\n## launch {i + 1}/{args.repeat}", flush=True)
-        ready_s, search_s, best = _run_once(
+        launch_s, ready_s, search_s, best = _run_once(
             cmd=_engine_cmd(
                 checkpoint=args.checkpoint,
                 device=args.device,
@@ -241,21 +225,9 @@ def main() -> int:
             search_timeout_s=float(args.search_timeout_s),
         )
         print(
-            f"  isready={ready_s:.1f}s  go_nodes={args.nodes} wall={search_s:.2f}s  {best}",
+            f"  launch_to_ready={launch_s:.1f}s  isready={ready_s:.1f}s  go_nodes={args.nodes} wall={search_s:.2f}s  {best}",
             flush=True,
         )
-        if i == 0 and ready_s > 600:
-            print(
-                "  note: cold compile exceeded 10 min — check DEEPFIN_COMPILE_CACHE "
-                "disk and free GPU memory; warm launches should still be fast",
-                flush=True,
-            )
-        if i > 0 and ready_s > 45:
-            print(
-                "  WARNING: warm isready >45s — above the ~30s tournament target; "
-                "inspect compile cache reuse and Hash/model load cost",
-                flush=True,
-            )
     print("\n# done — disk cache lives under DEEPFIN_COMPILE_CACHE "
           "(default ~/.cache/deepfin/worker_cache)", flush=True)
     return 0

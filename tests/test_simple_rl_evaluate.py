@@ -234,6 +234,10 @@ def test_resume_checks_policy_entropy_after_the_interrupted_generation_trains(
     assert simple_rl_loop.main(argv) == simple_rl_loop.EXIT_TRIPWIRE
     assert trained == [2]
     assert "gen 2: policy_entropy=0.2500" in capsys.readouterr().err
+    # Extension preflights the next draw before rechecking the tripwire.
+    from tests.test_simple_rl_resume import _LINES
+
+    (tmp_path / "train.jsonl").write_text(json.dumps({"id": "o0", "book": 1, "line": _LINES[0]}))
     # Rechecking a finished run must still catch the breach before extending it.
     assert simple_rl_loop.main([*argv, "--generations", "3"]) == simple_rl_loop.EXIT_TRIPWIRE
     assert trained == [2]

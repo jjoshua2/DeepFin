@@ -137,3 +137,14 @@ def test_referenced_collect_also_needs_the_recorded_training_openings(
                                      "--generation", "1", "--random-init", "--collect-from", str(tmp_path / "src")])
     with pytest.raises(SystemExit, match=r"train\.jsonl"):
         loop.validate_before_pinning(args, run, {"collect"})
+
+
+def test_overlap_filter_cannot_publish_an_empty_training_book(
+        split: tuple[Path, Path, list[str]]) -> None:
+    book, out, argv = split
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    # One line is a prefix of the other, so either choice of EVAL excludes the other line.
+    book.write_text('[Event "a"]\n\n1. e4 e5 *\n\n[Event "b"]\n\n1. e4 e5 2. Nf3 *\n')
+    with pytest.raises(SystemExit, match="no TRAIN"):
+        loop.main([*argv, "--force"])
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before

@@ -36,6 +36,7 @@ from chess_anti_engine.simple_rl.collect import (
     CollectUnreplayable,
     collect_generation,
     default_collect_shape,
+    draw_openings,
     validate_settings,
 )
 from chess_anti_engine.simple_rl.common import (
@@ -62,7 +63,7 @@ from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
     check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
-    preflight_train_redo, trainer_kwargs,
+    preflight_train_redo, scheduled_sl_rows, trainer_kwargs,
 )
 from chess_anti_engine.simple_rl.lineage import LineageCache, later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings, verify_split
@@ -193,6 +194,10 @@ def init_run(run_dir: Path, *, init_checkpoint: str | None, random_init: bool,
 # ---------------------------------------------------------------------------
 
 def collect_settings(a: argparse.Namespace) -> CollectSettings:
+    try:
+        book_mix = tuple(float(x) for x in a.book_mix.split(","))
+    except ValueError as exc:
+        raise SystemExit("--book-mix needs comma-separated numeric weights") from exc
     return CollectSettings(
         games=a.games, concurrency=resolve_collect_shape(a)[1], sims=a.sims, full_prob=a.full_prob, fast_sims=a.fast_sims,
         fast_value_rows=a.fast_value_rows, tree_reuse=not a.no_tree_reuse, topk=a.topk, c_scale=a.c_scale,
@@ -218,10 +223,11 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         sf_opponent_pid_max_step=a.sf_opponent_pid_max_step, sf_opponent_pid_ema_alpha=a.sf_opponent_pid_ema_alpha,
         sf_opponent_pid_emergency_ease_step=a.sf_opponent_pid_emergency_ease_step,
         sf_opponent_pid_nodes=a.sf_opponent_pid_nodes, sf_opponent_block_games=a.sf_opponent_block_games,
-        book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
+        book_mix=book_mix, rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
+        search_heads_only=a.search_heads_only,
         collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
     )
 
@@ -494,7 +500,7 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every collect before --collect-procs ran as one process.
                        "collect_procs": 1, "accum_steps": 1, "snapshot_rows": None,
                        # Every run before --eval-chunk-rows ran without the flag (execution-only: a forward-size bound).
-                       "eval_chunk_rows": None,
+                       "eval_chunk_rows": None, "search_heads_only": False,
                        # Every run before --value-rows-per-game trained the value on every row.
                        "value_rows_per_game": 0,
                        # Every run before --value-game-weighting weighted every value row 1.
@@ -577,6 +583,23 @@ def resolve_collect_shape(a: argparse.Namespace) -> tuple[int, int]:
 
 def resolve_collect_procs(a: argparse.Namespace) -> int:
     return resolve_collect_shape(a)[0]
+
+
+def _check_opening_draw(run_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings) -> None:
+    from chess_anti_engine.selfplay.opening import _fen_reject_reason, seed_board_from_line
+    from chess_anti_engine.simple_rl.openings import BookLine
+
+    drawn, _, _, _ = draw_openings(gen_dir(run_dir, generation) / "collect", generation, train_jsonl, settings)
+    if stage_done(train_jsonl.parent):  # split-openings already checked and formatted its lines
+        return
+    # Manual books must round-trip through the collector's game provenance.
+    for line, book in {row["line"]: int(row["book"]) for row in drawn}.items():
+        if reason := _fen_reject_reason(line):
+            raise ValueError(f"{train_jsonl}: {reason} in {line!r}")
+        board = seed_board_from_line(line)
+        canonical = BookLine(book, board.root().fen(), tuple(m.uci() for m in board.move_stack)).line
+        if line != canonical:
+            raise ValueError(f"{train_jsonl}: use canonical opening {canonical!r} instead of {line!r}")
 
 
 def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[str]) -> None:
@@ -665,6 +688,17 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     if "collect" in stages:
         if not stage_done(gen_dir(run_dir, 0)) and bool(a.init_checkpoint) == bool(a.random_init):
             raise SystemExit("exactly one of --init-checkpoint / --random-init is required to create generation 0")
+        if "collect" in pending and not a.collect_from:
+            # Only the first pending draw has a known predecessor. Check before
+            # pinning settings or rewinding stages, including for a manual book.
+            redo = a.command == "collect" and a.redo
+            first = next((g for g in gens if redo or not stage_done(gen_dir(run_dir, g) / "collect")), None)
+            if first is not None:
+                train_jsonl = Path(a.openings_dir) / "train.jsonl"
+                try:
+                    _check_opening_draw(run_dir, first, train_jsonl, cs)
+                except (OSError, ValueError) as exc:
+                    raise SystemExit(f"opening draw refused: {exc}") from exc
         if a.collect_from:
             to_collect = gens if getattr(a, "generation", None) is not None else [
                 g for g in gens if not stage_done(gen_dir(run_dir, g) / "collect")]
@@ -712,9 +746,13 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current = {k: v for k, v in sorted(vars(a).items()) if k not in RUN_CONFIG_EXEMPT}
     # The rule the arena plays, not the flag's raw value (None = follow --draw-rule).
     current["eval_draw_rule"] = eval_draw_rule(a)
+    # Omit the default on disk, but always compare it to a previous explicit opt-in.
+    recorded = dict(current)
+    if not recorded.get("search_heads_only"):
+        recorded.pop("search_heads_only", None)
     path = run_dir / RUN_CONFIG
     if not path.exists():
-        write_json_atomic(path, {"settings": current, "changes": []})
+        write_json_atomic(path, {"settings": recorded, "changes": []})
         return
     stored = json.loads(path.read_text())
     # Only CURRENT flags are compared, so a key a later version removed (e.g.
@@ -743,7 +781,7 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
         raise SystemExit(f"run settings differ from {path}: {json.dumps(diff, default=str)}; "
                          "pass --allow-config-change to adopt them from the next stage on")
     stored["changes"].append({"diff": diff, "argv": sys.argv})
-    stored["settings"] = current
+    stored["settings"] = recorded
     write_json_atomic(path, stored)
 
 
@@ -1009,6 +1047,9 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--eval-max-batch", type=int, default=None,
                    help="CUDA evaluator batch cap (default: the search's leaf-buffer size at this "
                         "--concurrency / --topk; a smaller value is refused -- it would drop leaf evaluations)")
+    c.add_argument("--search-heads-only", action="store_true",
+                   help="collect with just the policy_own and wdl outputs. Pinned, off by default. "
+                        "Leaves training and the separate eval stage unchanged.")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "
@@ -1405,8 +1446,8 @@ def _one(values: list[Any]) -> Any:
 # recorded in the manifest's realised_differs (the run is already spent, so it is reported, not refused).
 _COMPARED_READINGS = ("batch_size", "accum_steps", "mirror_rule", "mirror_prob", "grad_clip", "w_wdl",
                       "train_target_temp", "warmup_steps", "presentations", "weight_average",
-                      "weight_average_tail_start", "seed", "value_head_lr_mult", "value_game_weighting",
-                      "value_rows_per_game")
+                      "weight_average_tail_start", "weight_average_decay", "seed", "value_head_lr_mult",
+                      "value_game_weighting", "value_rows_per_game")
 
 
 def _flag_readings(windows: list[dict[str, Any]], sources: list[dict[str, Any]],
@@ -1414,6 +1455,15 @@ def _flag_readings(windows: list[dict[str, Any]], sources: list[dict[str, Any]],
     """Each train flag's value as the trainer realised it, read off the windows' records (themselves read off the
     live trainer, optimizer, sampler and ledger), never off the settings."""
     r = [w["realised"] for w in windows]
+
+    def value_multiplier(reading: dict[str, Any]) -> float | None:
+        # An unscaled head has no hook to measure a step ratio. A hook with
+        # zero movement is different: its ratio remains unknown.
+        if not reading["value_head_lr"]["applied"]:
+            return 1.0
+        ratio = reading["value_head_step_ratio"]
+        return None if ratio is None else round(ratio, 6)
+
     return {
         "lr": peak_lr,  # per optimizer class: each group's highest lr at any update
         "batch_size": max(x["rows_per_optimizer_step"]["max"] for x in r) // max(x["accum_steps"] for x in r),
@@ -1427,12 +1477,12 @@ def _flag_readings(windows: list[dict[str, Any]], sources: list[dict[str, Any]],
         "warmup_steps": _one([x["warmup_steps"] for x in r]),
         "optimizer": _one([x["optimizer_class"] for x in r]),
         "device": _one([x["device"] for x in r]),
-        "value_head_lr_mult": _one([None if x["value_head_step_ratio"] is None else round(x["value_head_step_ratio"], 6)
-                                    for x in r]),
+        "value_head_lr_mult": _one([value_multiplier(x) for x in r]),
         "optimizer_state": "continue" if all(x["optimizer_continued"] for x in r[1:]) else "fresh",
         "presentations": max((int(c) for s in sources for c in s["presentations_histogram"]), default=0),
         "weight_average": _one([(x["weight_average"] or {}).get("mode", "off") for x in r]),
         "weight_average_tail_start": _one([(x["weight_average"] or {}).get("tail_start") for x in r]),
+        "weight_average_decay": _one([(x["weight_average"] or {}).get("decay") for x in r]),
         "snapshot_updates": _one([x["snapshot_updates"] for x in r]),
         "seed": _one([x["seed_base"] for x in r]),
         "value_game_weighting": _one([x["value_game_weighting"] for x in r]),
@@ -1442,13 +1492,23 @@ def _flag_readings(windows: list[dict[str, Any]], sources: list[dict[str, Any]],
 
 def _realised_differs(flags: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
+    mode = flags["weight_average"]["requested"]
     for key in _COMPARED_READINGS:
         rec = flags[key]
         want, got = rec["requested"], rec.get("realised")
-        if want is None or (key == "grad_clip" and want == "none" and got == "none"):
+        if want is None:
             continue
-        same = (math.isclose(float(got), float(want), rel_tol=1e-3) if isinstance(want, float)
-                and isinstance(got, (int, float)) else got == want)
+        # The CLI carries both defaults even when neither averaging mode runs.
+        if ((key == "weight_average_tail_start" and mode != "tail")
+                or (key == "weight_average_decay" and mode != "ema")):
+            continue
+        if isinstance(want, float) and key != "weight_average_decay":
+            # _one returns the individual readings when windows differ, even by rounding alone.
+            values = got if isinstance(got, list) else [got]
+            same = bool(values) and all(isinstance(v, (int, float)) and math.isclose(v, want, rel_tol=1e-3)
+                                        for v in values)
+        else:
+            same = got == want
         if not same:
             out.append({"flag": key, "requested": want, "realised": got})
     return out
@@ -1588,8 +1648,12 @@ def cmd_replay(a: argparse.Namespace) -> int:
         if realised != p["updates"]:
             raise RuntimeError(f"replay window {p['window']}: planned {p['updates']} updates, the loop's own plan "
                                f"over the sealed references says {realised}")
+    source_rows = sum(p["train_rows"] for p in plan)
+    sl_rows = sum(scheduled_sl_rows(p["train_rows"], batch_size=settings.batch_size, sl_frac=settings.sl_mix_frac)
+                  for p in plan)
     print(json.dumps({"stage": "replay_plan", "sources": n, "updates": sum(p["updates"] for p in plan),
-                      "train_rows_presented": sum(p["train_rows"] for p in plan)}), flush=True)
+                      "train_rows_presented": source_rows + sl_rows, "source_rows_presented": source_rows,
+                      "sl_rows_presented": sl_rows}), flush=True)
 
     window_records = []
     lr_steps = rp.OptimizerStepLr()  # each update's lr, read off the optimizer as it steps
@@ -1617,7 +1681,8 @@ def cmd_replay(a: argparse.Namespace) -> int:
                 "window": k, "sources": [records[g - 1]["label"] for g in summary["window_generations"]],
                 "source_indices": summary["window_generations"], "updates": summary["updates"],
                 "planned_updates": p["updates"], "start_step": summary["start_step"], "end_step": summary["end_step"],
-                "rows_presented": summary["window_rows"], "holdout_rows": summary["holdout_rows"],
+                "rows_presented": summary["drawn_rows"], "source_rows_presented": summary["window_rows"],
+                "sl_rows_presented": summary["sl_rows_drawn"], "holdout_rows": summary["holdout_rows"],
                 "train_losses_running": summary["losses"],
                 "heldout_newest_raw": summary["heldout_after"], "heldout_newest_before": summary["heldout_before"],
                 "heldout_newest_average": None if average is None else average.get("heldout_average"),
@@ -1644,8 +1709,8 @@ def cmd_replay(a: argparse.Namespace) -> int:
                     "value_game_weighting": (summary.get("value_game_weighting") or {}).get("scheme", "position"),
                     "value_rows_per_game": int((summary.get("value_rows") or {}).get("value_rows_per_game", 0)),
                     "weight_average": None if average is None else {
-                        k2: average.get(k2) for k2 in ("mode", "tail_start", "points", "first_update", "last_update",
-                                                       "sha256", "l2_raw_to_average")},
+                        k2: average.get(k2) for k2 in ("mode", "tail_start", "decay", "points", "first_update",
+                                                       "last_update", "sha256", "l2_raw_to_average")},
                 },
                 "model_sha256": manifest["outputs"]["model"]["sha256"],
                 "wall_seconds": (wall := time.perf_counter() - t0), "train_stage_wall_seconds": train_wall,
@@ -1692,6 +1757,8 @@ def cmd_replay(a: argparse.Namespace) -> int:
         "sources": sources_out, "windows": window_records,
         "totals": {"windows": n, "updates": sum(w["updates"] for w in window_records),
                    "rows_presented": sum(w["rows_presented"] for w in window_records),
+                   "source_rows_presented": sum(w["source_rows_presented"] for w in window_records),
+                   "sl_rows_presented": sum(w["sl_rows_presented"] for w in window_records),
                    "wall_seconds": time.perf_counter() - t_start, "peak_rss_bytes": _peak_rss_bytes()},
         "weights": {
             "trains_from": "each window restores the previous window's RAW model.pt and its optimizer state (the "

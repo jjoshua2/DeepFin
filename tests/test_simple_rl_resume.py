@@ -427,3 +427,77 @@ def test_a_refused_standalone_stage_on_a_new_run_writes_nothing(tmp_path: Path,
     with pytest.raises(SystemExit, match="leaf rows one search call"):
         simple_rl_loop.main(argv)
     assert not run_dir.exists() or _tree_snapshot(run_dir) == {}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_adopted_seed_change_preserves_the_unfinished_opening_pass(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool) -> None:
+    openings, config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "run"
+    argv = _argv(run, openings, config)
+    argv[argv.index("--generations") + 1] = "1"
+    # Write the old format before the trainer hashes the collect.
+    write = collect_mod.write_manifest
+
+    def legacy_write(*args: Any, **kwargs: Any) -> Any:
+        kwargs["extra"]["opening_cursor"].pop("pass_seeds", None)
+        return write(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if legacy:
+            patch.setattr(collect_mod, "write_manifest", legacy_write)
+        assert simple_rl_loop.main(argv) == 0
+    second = _stage_argv(argv, "collect", 2, "--allow-config-change")
+    second[second.index("--seed") + 1] = "78"
+    assert simple_rl_loop.main(second) == 0
+    starts = [line for g in (1, 2) for line in
+              (run / f"gen_{g:04d}" / "collect" / "starts.txt").read_text().splitlines()]
+    assert sorted(starts[:6]) == sorted(_LINES)
+    gen2 = json.loads((run / "gen_0002" / "collect" / "manifest.json").read_text())
+    assert gen2["seeds"]["base"] == gen2["opening_cursor"]["pass_seeds"]["1"] == 78
+
+
+def test_impossible_opening_redo_keeps_pinned_settings_and_downstream_work(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    openings, config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "run"
+    argv = _argv(run, openings, config)
+    argv[argv.index("--generations") + 1] = "1"
+    assert simple_rl_loop.main(argv) == 0
+    files = [run / "run_config.json", *(run / "gen_0001").glob("*/manifest.json")]
+    assert len(files) == 3
+    before = [p.read_bytes() for p in files]
+    redo = _stage_argv(argv, "collect", 1, "--allow-config-change", "--redo", "--redo-downstream")
+    with pytest.raises(SystemExit, match="book-mix"):
+        simple_rl_loop.main([*redo, "--book-mix", "0,1"])
+    assert [p.read_bytes() for p in files] == before
+    for row in ([], {"book": 1}, {"book": 1, "id": "a"}, {"book": None, "id": "a", "line": _LINES[0]},
+                {"book": 1, "id": "a", "line": "bad FEN"},
+                {"book": 1, "id": "a", "line": _LINES[0].partition(" | ")[0]},
+                {"book": 1, "id": "a", "line": _LINES[0] + " "},
+                {"book": 1, "id": "a", "line": _LINES[0].replace(" | ", "|")}):
+        (openings / "train.jsonl").write_text(json.dumps(row))
+        with pytest.raises(SystemExit, match="opening draw refused"):
+            simple_rl_loop.main(redo)
+        assert [p.read_bytes() for p in files] == before
+    assert not (run / "superseded").exists()
+
+
+@pytest.mark.parametrize("mix", ["0", "0,1", "1,-1", "nan", "inf", "1e308,1e308", "0.8,,0.2"])
+def test_invalid_book_mix_is_refused_before_pinning(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mix: str) -> None:
+    openings, config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "run"
+    monkeypatch.setattr(simple_rl_loop, "init_run", lambda *_a, **_k: pytest.fail("reached init"))
+    with pytest.raises(SystemExit, match="book-mix"):
+        simple_rl_loop.main([*_argv(run, openings, config), "--book-mix", mix])
+    assert not run.exists()
+
+
+def test_missing_manual_book_is_refused_before_pinning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    openings, config = _setup(tmp_path, monkeypatch)
+    (openings / "train.jsonl").unlink()
+    run = tmp_path / "run"
+    with pytest.raises(SystemExit, match=r"train\.jsonl"):
+        simple_rl_loop.main(_argv(run, openings, config))
+    assert not run.exists()
