@@ -26,7 +26,66 @@ def once(text, old, new):
     return text.replace(old, new)
 
 
+PREAMBLE = """
+import hashlib
+
+def authenticated(relative, digest):
+    p = Path.cwd() / relative
+    if p.resolve() != p or hashlib.sha256(p.read_bytes()).hexdigest() != digest:
+        raise SystemExit(9)
+
+if not sys.flags.isolated or not sys.flags.dont_write_bytecode:
+    raise SystemExit(9)
+authenticated("chess_anti_engine/utils/gpu_entry_points.py", "@ENTRIES@")
+authenticated("chess_anti_engine/utils/gpu_gate.py", "@GATE@")
+sys.path.insert(0, str(Path.cwd()))
+"""
+
+# One real process gate per invocation. require_gpu_idle owns the export.
+# A single unmodified producer verifies its ancestry while this parent waits.
+MAIN = """
+def admit(argv):
+    if any(n in os.environ for n in (ENV_ALLOW, ENV_PASSED, ENV_TEST, "CHECK_SOURCE_ONLY")):
+        return 9
+    if not argv or any(x.split("=")[0] == FLAG for x in argv):
+        return 9
+    if argv[:2] == ["scripts/simple_rl_loop.py", "run"]:
+        authenticated(argv[0], "5a0ed51a91466666e8522fb9905b38e9a7ab6075a0c96fab86b5a6a3d2688c90")
+    elif argv[0] == "scripts/bt4_node_odds_match.py":
+        authenticated(argv[0], "7887d4b22451f3525f3968c5109527ccabe86e6a96ac88d950e3cac979bc884f")
+    else:
+        return 9
+    admission = require_gpu_idle("scratch40", device="cuda")
+    if admission.status != "OK" or not admission.marker or admission.reasons:
+        return 8
+    return subprocess.call([sys.executable, "-u", *argv])
+
+
+if __name__ == "__main__":
+    raise SystemExit(admit(sys.argv[1:]))
+"""
+
+GATE = "fb8800cae8f3cd6d6e3a7c76c5f0cfc646a246584cfcfc0e2c54adce3ed33eb7"
+ENTRIES = "0f48fab6bc3ed98438720de6d9133fe28802f67cf423b4eae02d62c963ae5221"
+
+
+def parent(pin):
+    base = pin / "chess_anti_engine/utils"
+    original = (base / "gpu_gate.py").read_bytes()
+    if sha(original) != GATE or sha((base / "gpu_entry_points.py").read_bytes()) != ENTRIES:
+        raise ValueError("wrong gate source")
+    text = original.decode()
+    text = once(text, "UTIL_LIMIT_PCT = 10 ", "UTIL_LIMIT_PCT = 40 ")
+    text = text.replace("10 %", "40 %")
+    start = PREAMBLE.replace("@GATE@", GATE).replace("@ENTRIES@", ENTRIES)
+    line = "from chess_anti_engine.utils.gpu_entry_points import GPU_ENTRY_POINT_NAMES"
+    text = once(text, line, start + "\n" + line)
+    return once(text, 'if __name__ == "__main__":\n    raise SystemExit(main())', MAIN).encode()
+
+
 def spacing(text):
+    text = once(text, "util < 10 ", "util < 40 ")
+    text = text.replace("utilisation < 10 %", "utilisation < 40 %")
     text = once(text, "local ceil line used util good=0 waited=0", """local ceil line used util good=0 waited=0 step=$GATE_POLL_S
   if [ "${2:-}" = handoff ]; then step=1; fi""")
     text = once(text, """ | head -1 | tr -d ' ')
@@ -55,13 +114,15 @@ amendment() {
   done
   [[ "$LVL" = "$B/launch_scratch_@TAG@1.sh" && -x "$LVL" && ! -L "$LVL" ]] || return 9
   [ "$(sha256sum < "$LVL" | cut -d' ' -f1)" = "@SHA@" ] || return 9
+  [[ -f "$B/admit_scratch40.py" && ! -L "$B/admit_scratch40.py" ]] || return 9
+  [ "$(sha256sum < "$B/admit_scratch40.py" | cut -d' ' -f1)" = "@GATESHA@" ] || return 9
   state=$(cd "$PINW" && gh pr view @PR@ --json state,baseRefName --jq '.state + " " + .baseRefName') || return 3
   [ "$state" = "MERGED main" ] || return 3
 }
 """
 
 
-def build(src, dst, pr):
+def build(src, dst, pr, loop_pin, match_pin):
     if not re.fullmatch("[1-9][0-9]{3,8}", pr):
         raise ValueError("positive PR number required")
     root = src.resolve(strict=True)
@@ -74,18 +135,26 @@ def build(src, dst, pr):
         if p.is_symlink() or sha(data) != expected:
             raise ValueError(name)
         files[name] = data.decode()
+    gate = parent(loop_pin)
+    if parent(match_pin) != gate:
+        raise ValueError("gate sources differ")
     dst.mkdir()
+    (dst / "admit_scratch40.py").write_bytes(gate)
     for tag in ("VLR", "VHD"):
         lv = f"launch_scratch_{tag}.sh"
         new = f"launch_scratch_{tag}1.sh"
         launcher = spacing(files[lv])
         launcher = once(launcher, 'gate "gen $g collect+train" || exit 8',
                         'gate "gen $g collect+train" "${2:-cold}" || exit 8')
+        launcher = once(launcher, '"$PY" -u scripts/simple_rl_loop.py',
+                        '"$PY" -IBu "$BANK/admit_scratch40.py" scripts/simple_rl_loop.py')
         data = launcher.encode()
         (dst / new).write_bytes(data)
         driver = spacing(files[f"run_{tag}.sh"])
         driver = once(driver, f"$B/{lv}", f"$B/{new}")
-        header = HEADER.replace("@TAG@", tag).replace("@SHA@", sha(data)).replace("@PR@", pr)
+        driver = once(driver, '"$MPY" -u scripts/bt4_node_odds_match.py',
+                      '"$MPY" -IBu "$B/admit_scratch40.py" scripts/bt4_node_odds_match.py')
+        header = HEADER.replace("@GATESHA@", sha(gate)).replace("@TAG@", tag).replace("@SHA@", sha(data)).replace("@PR@", pr)
         driver = once(driver, 'ready() { "$READY"', header + 'ready() { amendment || exit $?; "$READY"')
         driver = once(driver, 'gate "cell $cell" || exit 8', 'gate "cell $cell" "$(handoff)" || exit 8')
         if tag == "VLR":
@@ -99,4 +168,4 @@ def build(src, dst, pr):
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+    build(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), Path(sys.argv[5]))

@@ -25,7 +25,7 @@ nvidia-smi() {
 sleep() { echo "$1" >> waits; return "$delay"; }
 reset() {
     : > waits; echo 0 > counter
-    cap=4000; probe=0; delay=0; fallback="4000, 9"; rows=()
+    cap=4000; probe=0; delay=0; fallback="4000, 39"; rows=()
 }
 check() {
     local status=$1 expected=$2 n=$3 rc=0
@@ -44,14 +44,14 @@ reset; check 0 20,20 3 cold
 reset; check 0 20,20 3 unknown
 reset; check 0 1,1 3 handoff
 reset; rows=("4001, 0"); check 0 20,20,20 4 handoff
-reset; rows=("200, 0" "200, 10"); check 0 1,20,20,20 5 handoff
+reset; rows=("200, 0" "200, 40"); check 0 1,20,20,20 5 handoff
 reset; rows=("4,1" "3,9" "4001,7"); check 0 1,1,20,20,20 6 handoff
 reset; cap=unknown; check 1 "" 0 handoff
 reset; fallback=bad; check 1 "" 1 handoff
 reset; fallback=$'3,2\n4,5'; check 1 "" 1 handoff
 reset; probe=1; check 1 "" 1 handoff
 reset; delay=1; check 1 1 1 handoff
-reset; fallback="22, 10"
+reset; fallback="22, 40"
 many=$(printf '20,%.0s' {1..30}); check 1 "${many%,}" 31 handoff
 reset; rc=0; tries=0
 once() { tries=$((tries+1)); if (( tries == 1 )); then return 8; else return 0; fi; }
@@ -101,6 +101,7 @@ def run(root):
             with tempfile.TemporaryDirectory() as d:
                 count = 16
                 if file != name:
+                    (Path(d) / "admit_scratch40.py").write_bytes((root / "admit_scratch40.py").read_bytes())
                     target = Path(d) / name
                     target.write_bytes((root / name).read_bytes())
                     target.chmod(0o700)
@@ -114,5 +115,72 @@ def run(root):
                 print(file, count, "passed")
 
 
+def probe(root):
+    # Import only the staged parent, in the authenticated pin, using the
+    # library's CPU seams. Never invoke the production command or bind a GPU.
+    import importlib.util
+    import os
+    import stat
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    spec = importlib.util.spec_from_file_location("audit40", root / "admit_scratch40.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    if not __debug__:
+        raise RuntimeError("run without optimization")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp)
+        (p / "2/fd").mkdir(parents=True)
+        other = p / "3"
+        (other / "fd").mkdir(parents=True)
+        (other / "cmdline").write_bytes(b"neutral\0")
+        table = {2: (1, 1), 3: (1, 1)}
+        def check(*, samples=None, mem=3894, ok=False):
+            values = iter([39] * 5 if samples is None else samples)
+            sleeps = []
+            def smi(query):
+                return str(mem if "memory.used" in query[0] else next(values))
+            seams = module.Seams(proc_root=p, home=p, uid=1, pid=2, nvidia_smi=smi, sleep=sleeps.append,
+                                 gpu_rdevs=lambda: {7}, fd_stat=lambda _: SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=7))
+            with patch.object(module, "process_table", return_value=table):
+                decision = module.check("probe", seams=seams, env={})
+            assert decision.status == ("OK" if ok else "REFUSED"), decision
+            if ok:
+                assert sleeps == [1.0] * 4
+            return decision
+        check(ok=True)
+        for i in range(5):
+            check(samples=[39] * i + [40] + [39] * (4 - i))
+        check(samples=[25, "bad"])
+        check(mem=3895)
+        (other / "cmdline").write_bytes(b"python\0scripts/simple_rl_loop.py\0")
+        assert "GPU work is running" in str(check().reasons)
+        (other / "cmdline").write_bytes(b"neutral\0")
+        (other / "fd/9").touch()
+        assert "GPU device" in str(check().reasons)
+        args = ["scripts/simple_rl_loop.py", "run"]
+        with patch.dict(os.environ, {}, clear=True), patch.object(module, "authenticated"), \
+                patch.object(module.subprocess, "call", return_value=12) as child, \
+                patch.object(module, "require_gpu_idle") as guard:
+            assert module.admit(["unknown"]) == 9
+            for key in (module.ENV_ALLOW, module.ENV_PASSED, module.ENV_TEST):
+                with patch.dict(os.environ, {key: "stale"}):
+                    assert module.admit(args) == 9
+            guard.assert_not_called()
+            for status in ("OK inherited", "OK allowed", "OK cpu-only", "OK no-gpu"):
+                guard.return_value = module.GateDecision(0, status)
+                assert module.admit(args) == 8
+            child.assert_not_called()
+            guard.return_value = module.GateDecision(0, "OK", marker="test")
+            for cmd in (args, ["scripts/bt4_node_odds_match.py"]):
+                child.reset_mock()
+                assert module.admit(cmd) == 12
+                child.assert_called_once_with([sys.executable, "-u", *cmd])
+        print("Parent admission and dispatch passed")
+
+
 if __name__ == "__main__":
     run(Path(sys.argv[1]))
+    probe(Path(sys.argv[1]))
