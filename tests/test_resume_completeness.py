@@ -10,6 +10,7 @@ the real writer's file set and the real ``Trainer.save``.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -19,7 +20,9 @@ import numpy as np
 import pytest
 import torch
 
+from chess_anti_engine.replay import ArrayReplayBuffer
 from chess_anti_engine.train.trainer import CheckpointLoadReport, Trainer
+from chess_anti_engine.tune.holdout_state import save_holdout_rows
 from chess_anti_engine.tune.trainable import _init_pid
 from chess_anti_engine.tune.trainable_report import _save_trial_checkpoint
 from chess_anti_engine.tune.trainable_init import (
@@ -30,8 +33,9 @@ from chess_anti_engine.tune.trainable_init import (
     _check_resume_load_report,
     derive_resume_migration,
     _restore_checkpoint_or_salvage,
+    _restore_holdout_buffer,
 )
-from chess_anti_engine.tune.trial_config import TrialConfig
+from chess_anti_engine.tune.trial_config import RestoreResult, TrialConfig
 
 _TRIAL = "trial-a"
 _SAVED_STEP = 3
@@ -234,6 +238,104 @@ def test_pid_state_is_optional_when_the_pid_is_disabled(tmp_path: Path) -> None:
     (ckpt_dir / "pid_state.json").unlink()
     restore, _, _ = _resume(tmp_path, ckpt_dir, config={"sf_pid_enabled": False})
     assert restore.startup_source == "checkpoint"
+
+
+def _holdout(*, n: int = 3, marker: int = 4, planes: int = 175, width: int = 1858) -> ArrayReplayBuffer:
+    buf = ArrayReplayBuffer(8, rng=np.random.default_rng(0))
+    x = np.zeros((n, planes, 8, 8), dtype=np.float16)
+    x[:, 0, 0, 0] = marker
+    policy = np.zeros((n, width), dtype=np.float16)
+    policy[:, 0] = 1
+    buf.add_many_arrays({
+        "x": x, "policy_target": policy, "wdl_target": np.zeros(n, dtype=np.int8),
+        "has_policy": np.ones(n, dtype=np.uint8), "priority": np.ones(n, dtype=np.float32),
+    })
+    return buf
+
+
+def _checkpoint_with_holdout(tmp_path: Path) -> Path:
+    ckpt_dir, trainer = _complete_checkpoint(tmp_path)
+    _save_trial_checkpoint(
+        trainer=trainer, buf=SimpleNamespace(flush=lambda: None), ckpt_dir=ckpt_dir,
+        rng=np.random.default_rng(41), trial_id=_TRIAL, trial_dir=tmp_path,
+        config={"optimizer": "aurora"}, base_seed=7, restore=RestoreResult(active_seed=7),
+        iteration_idx=7, current_window=4, holdout_buf=_holdout(), holdout_frozen=True,
+        holdout_generation=2, holdout_ruler="", opp_strength_ema=0.0, yaml_keys=[],
+        Checkpoint=SimpleNamespace(from_directory=lambda d: d),
+    )
+    return ckpt_dir
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_strict_resume_installs_the_checked_holdout_even_if_file_changes(tmp_path: Path, legacy: bool) -> None:
+    ckpt_dir = _checkpoint_with_holdout(tmp_path)
+    meta_path = ckpt_dir / "trial_meta.json"
+    meta = json.loads(meta_path.read_text())
+    assert meta["holdout_sha256"] == hashlib.sha256((ckpt_dir / "holdout.npz").read_bytes()).hexdigest()
+    if legacy:
+        del meta["holdout_sha256"]
+        meta_path.write_text(json.dumps(meta))
+
+    restore, rng, _ = _resume(tmp_path, ckpt_dir)
+    save_holdout_rows(ckpt_dir=ckpt_dir, holdout_buf=_holdout(marker=7))
+    buf = ArrayReplayBuffer(8, rng=rng)
+    _restore_holdout_buffer(tc=TrialConfig(freeze_holdout_at=3), restore=restore, holdout_buf=buf)
+    assert len(buf) == 3
+    assert (restore.holdout_frozen, restore.holdout_generation) == (True, 2)
+    np.testing.assert_array_equal(buf.export_arrays()["x"][:, 0, 0, 0], [4, 4, 4])
+
+
+@pytest.mark.parametrize("damage", ["replaced", "truncated", "count", "planes", "policy", "bad_marker", "bad_digest"])
+def test_strict_resume_refuses_bad_holdout_before_loading_weights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str,
+) -> None:
+    ckpt_dir = _checkpoint_with_holdout(tmp_path)
+    meta_path = ckpt_dir / "trial_meta.json"
+    meta = json.loads(meta_path.read_text())
+    if damage in {"truncated", "count", "planes", "policy"}:
+        # Legacy checkpoints lack a digest but still promise a particular row set.
+        meta.pop("holdout_sha256", None)
+    if damage == "replaced":
+        save_holdout_rows(ckpt_dir=ckpt_dir, holdout_buf=_holdout(marker=9))
+    elif damage == "truncated":
+        (ckpt_dir / "holdout.npz").write_bytes(b"broken")
+    elif damage == "count":
+        meta["holdout_rows_saved"] = 4
+    elif damage == "planes":
+        save_holdout_rows(ckpt_dir=ckpt_dir, holdout_buf=_holdout(planes=146))
+    elif damage == "policy":
+        save_holdout_rows(ckpt_dir=ckpt_dir, holdout_buf=_holdout(width=4672))
+    elif damage == "bad_marker":
+        meta["holdout_rows_saved"] = True
+    else:
+        meta["holdout_sha256"] = None
+    meta_path.write_text(json.dumps(meta))
+    monkeypatch.setattr(Trainer, "load", lambda *_: pytest.fail("weights changed before holdout refusal"))
+    _assert_refused(tmp_path, ckpt_dir, "holdout.npz")
+
+
+@pytest.mark.parametrize("field", ["has_policy", "priority"])
+def test_count_only_holdout_checks_auxiliary_row_dimensions(tmp_path: Path, field: str) -> None:
+    ckpt_dir = _checkpoint_with_holdout(tmp_path)
+    meta_path = ckpt_dir / "trial_meta.json"
+    meta = json.loads(meta_path.read_text())
+    del meta["holdout_sha256"]
+    meta_path.write_text(json.dumps(meta))
+    path = ckpt_dir / "holdout.npz"
+    with np.load(path, allow_pickle=False) as archive:
+        arrs = dict(archive)
+    arrs[field] = arrs[field][:-1]
+    np.savez(path, **arrs)
+    _assert_refused(tmp_path, ckpt_dir, field)
+
+
+def test_strict_holdout_validates_before_applying_a_reduced_capacity(tmp_path: Path) -> None:
+    ckpt_dir = _checkpoint_with_holdout(tmp_path)
+    restore, rng, _ = _resume(tmp_path, ckpt_dir, config={"holdout_capacity": 2})
+    buf = ArrayReplayBuffer(2, rng=rng)
+    _restore_holdout_buffer(tc=TrialConfig(holdout_capacity=2), restore=restore, holdout_buf=buf)
+    assert len(buf) == 2
+    assert restore.verified_holdout is None
 
 
 def test_an_exploit_clone_needs_no_rng_sidecar(tmp_path: Path) -> None:

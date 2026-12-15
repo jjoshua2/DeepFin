@@ -622,6 +622,31 @@ def test_interrupted_checkpoint_never_reuses_old_holdout_authority(
     assert (tmp_path / "trainer.pt").read_text() == ("weights-1" if old_weights else "weights-2")
 
 
+def test_holdout_digest_failure_does_not_authorize_unchecked_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.tune import trainable_report
+
+    def _fail(_path):
+        raise OSError("digest read failed")
+
+    _write_holdout_checkpoint(tmp_path, first_row=10, iteration=1)
+    monkeypatch.setattr(trainable_report, "sha256_file", _fail)
+    _write_holdout_checkpoint(tmp_path, first_row=50, iteration=2)
+    meta = json.loads((tmp_path / SIDECAR_TRIAL_META).read_text())
+    assert "holdout_sha256" not in meta
+    assert meta["holdout_rows_saved"] == 0
+    assert _loaded_holdout_ids(tmp_path) == []
+
+
+def test_tolerant_restore_discards_swapped_rows_and_refreshes_generation(tmp_path: Path) -> None:
+    _write_holdout_checkpoint(tmp_path, first_row=10, iteration=1)
+    save_holdout_rows(ckpt_dir=tmp_path, holdout_buf=_buffer(4, rows=2, first_row=20))
+    restored, rr = _restore_into(tmp_path, frozen=True, generation=2)
+    assert len(restored) == 0
+    assert (rr.holdout_frozen, rr.holdout_generation) == (False, 3)
+
+
 def test_successful_save_recovers_after_failed_save_in_same_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
