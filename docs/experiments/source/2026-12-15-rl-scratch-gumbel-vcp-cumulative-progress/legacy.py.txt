@@ -1,0 +1,33 @@
+"""Read only VGR closed cells and reviewed inert source data, with isolated copies for imports."""
+from pathlib import Path
+import importlib
+import os
+import sys
+import tempfile
+import shutil
+
+def verify(bank, source):
+    assert __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode
+    assert sys.version_info[:2] == (3, 10) and os.getpriority(os.PRIO_PROCESS, 0) == 19
+    assert os.sched_getaffinity(0) == {26, 27} and os.environ.get("CUDA_VISIBLE_DEVICES") == ""
+    assert not Path.cwd().is_relative_to(bank) and not source.is_relative_to(bank)
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+        scratch = Path(tmp)
+        shutil.copyfile(source / "va_vcp_rule.py", scratch / "vcp_local.py")
+        sys.path.insert(0, str(scratch))
+        app = importlib.import_module("vcp_local")
+        r = app.load_rules(bank, scratch)
+        historical = app.audit(bank, "VGR", app.AUDIT_SHA)
+        model = bank / "run_VH/loop/gen_0187/train/model_avg.pt"
+        app.verify(model, app.BASE_SHA)
+        app.verify(model.parent / "manifest.json", app.TRAIN_SHA)
+        for sims, rung in [(100, "e2200"), (256, "e2500")]:
+            for c in [6, 7, 14, 15]:
+                label = r.vn.cell(rung, "VH187", sims, c)
+                row = dict(source="VGR", label=label, sims=sims, rung=rung, chunk=c)
+                _, hashes, data = app.cell_check(bank, r, row, (model, app.BASE_SHA), {"VGR": historical}, scratch)
+                assert len(hashes) == 3 and len(data["pair_x"]) == 100
+        print("PASS 8 VH187 legacy cells, 1600 game rows, exact VGR inventory, verified parent modules and VHD checks")
+
+if __name__ == "__main__":
+    verify(*(Path(x).resolve() for x in sys.argv[1:]))
