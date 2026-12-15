@@ -88,6 +88,8 @@ def build(src, dst, pr):
         header = HEADER.replace("@TAG@", tag).replace("@SHA@", sha(data)).replace("@PR@", pr)
         driver = once(driver, 'ready() { "$READY"', header + 'ready() { amendment || exit $?; "$READY"')
         driver = once(driver, 'gate "cell $cell" || exit 8', 'gate "cell $cell" "$(handoff)" || exit 8')
+        if tag == "VLR":
+            driver = once(driver, 'touch "$d/DONE"', 'touch "$d/DONE" && [ -f "$d/DONE" ] || exit 12')
         driver = once(driver, 'log "cell $cell done"', 'log "cell $cell done"\n  LAST_OK=$SECONDS')
         driver = once(driver, '"$LVL" loop >>', '"$LVL" loop "$(handoff)" >>')
         driver = once(driver, 'launcher_rc "$A$G" $rc', 'launcher_rc "$A$G" $rc\n    if [ "$rc" = 0 ]; then LAST_OK=$SECONDS; fi')
