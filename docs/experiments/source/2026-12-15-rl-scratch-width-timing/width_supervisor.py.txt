@@ -1,0 +1,142 @@
+"""CPU-only monitor for one private, reviewed width timing attempt. Restore as width_supervisor.py."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+PIN = "99065c272caf0302ce3d005fbd71e33c3a9913e2"
+SOURCES = (
+    "chess_anti_engine/inference.py",
+    "chess_anti_engine/model/transformer.py",
+    "chess_anti_engine/uci/model_loader.py",
+    "chess_anti_engine/simple_rl/collect.py",
+    "chess_anti_engine/utils/amp.py",
+    "scripts/arena_standard.py",
+    "scripts/bt4_node_odds_match.py",
+)
+NS = 10**9
+
+
+def save(path, data):
+    with path.open("x") as f:
+        json.dump(data, f, sort_keys=True, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def check_source(root, revision):
+    if (
+        root.resolve(strict=True) != root
+        or not re.fullmatch("[0-9a-f]{40}", revision)
+        or any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"))
+    ):
+        raise ValueError("invalid source pin")
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", "-C", str(root), *args], timeout=10, text=True
+        ).strip()
+
+    if (
+        git("rev-parse", "--show-toplevel") != str(root)
+        or git("rev-parse", "HEAD") != revision
+        or git("status", "--porcelain", "--untracked-files=all")
+        or git("diff", "--no-ext-diff", "--name-only", PIN, revision, "--", *SOURCES)
+    ):
+        raise ValueError("wrong source, changed consumer or dirty tree")
+    for name in ("scripts/width_panel.py", "scripts/bench_optional_width.py", "scripts/__init__.py"):
+        path = root / name
+        if path.resolve(strict=True) != path or git("hash-object", str(path)) != git(
+            "rev-parse", f"{revision}:{name}"
+        ):
+            raise ValueError("unverified implementation")
+
+
+def remaining(claim, now, mono, end):
+    wall, elapsed = now - claim["start_ns"], mono - claim["mono_ns"]
+    if min(wall, elapsed) < 0 or abs(wall - elapsed) > 2 * NS:
+        raise ValueError("clock discontinuity")
+    return min(claim["start_ns"] // NS + 1200, end) - max(now, claim["start_ns"] + elapsed) / NS
+
+
+def main():
+    start_ns, mono_ns = time.time_ns(), time.monotonic_ns()
+    if len(sys.argv) != 5 or sys.argv[1::2] != ["--permit", "--sha256"]:
+        raise SystemExit("expected --permit FILE --sha256 DIGEST")
+    permit, sha = Path(sys.argv[2]), sys.argv[4]
+    raw = permit.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != sha:
+        raise ValueError("wrong external authorization")
+    data = json.loads(raw)
+    root = Path(data["root"])
+    check_source(root, data["revision"])
+    sys.path.insert(0, str(root))
+    from scripts import width_panel as p
+
+    if p.PIN != PIN or start_ns + p.TOTAL * NS >= p.END * NS:
+        raise ValueError("wrong panel pin or too little time")
+    a = p.authorization(permit, sha, Path(__file__))
+    out = Path(a["out"])
+    until = start_ns // NS + p.SOFT
+    cmd = p.child_argv(a, permit, until)
+    claim = {"pid": os.getpid(), "permit_sha256": sha, "start_ns": start_ns, "mono_ns": mono_ns, "argv": cmd}
+
+    def sibling(suffix):
+        return out.with_name(out.name + suffix)
+
+    def budget(reserve):
+        p.check_flags(Path(a["stop_all"]), Path(a["pause"]))
+        if remaining(claim, time.time_ns(), time.monotonic_ns(), p.END) <= reserve:
+            raise TimeoutError("width panel deadline")
+
+    budget(120)
+    finish = sibling(".exit.json")
+    if os.path.lexists(finish):
+        raise ValueError("attempt already exists")
+    save(sibling(".claim.json"), claim)
+    proc = None
+    status = {"child_rc": None, "accepted": False, "claim_sha256": p.file_sha(sibling(".claim.json"))}
+    try:
+        with sibling(".log").open("xb") as f:
+            budget(120)
+            proc = subprocess.Popen(
+                cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT
+            )
+            status["child_pid"] = proc.pid
+            while proc.poll() is None:
+                budget(15)
+                time.sleep(0.25)
+        if proc.returncode:
+            return proc.returncode
+        budget(10)
+        if p.file_sha(permit) != sha or not out.is_dir() or out.is_symlink():
+            raise ValueError("changed approval or missing output")
+        status["child_seal"] = p.file_sha(out / "SHA256SUMS")
+        status["log_sha256"] = p.file_sha(sibling(".log"))
+        budget(5)
+        status["accepted"] = True
+        return 0
+    finally:
+        if proc is not None:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=4)
+            status["child_rc"] = proc.returncode
+        status.update(end_ns=time.time_ns(), end_mono_ns=time.monotonic_ns())
+        save(finish, status)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

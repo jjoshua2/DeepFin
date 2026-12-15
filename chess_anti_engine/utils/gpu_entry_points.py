@@ -31,6 +31,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "bench_arena_identity.py",
     "bench_batch_wait.sh",
     "bench_multi_worker.py",
+    "bench_optional_width.py",
     "bench_pipeline.py",
     "bench_production_sf_workers.py",
     "bench_selfplay_identity.py",
@@ -216,4 +217,5 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "value_regret_recal.py",
     "watchdog_loop.sh",
     "watchdog_pbt.sh",
+    "width_supervisor.py",
 })

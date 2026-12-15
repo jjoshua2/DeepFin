@@ -40,6 +40,7 @@ GATED_PY = {
     "scripts/profile_worker_inference.py": True,
     "scripts/profile_distributed.py": True,
     "scripts/factorial_prepare_and_train.py": True,  # research launcher: startup + before training A
+    "scripts/bench_optional_width.py": False,
     "scripts/bench_pipeline.py": False,  # no argparse: the override is CAE_ALLOW_BUSY_GPU only
     # Second review round (HIGH agent tools that were ungated with no reason):
     "scripts/build_aot_packages.py": True,

@@ -1,0 +1,302 @@
+"""Offline reconstruction of one registered width panel. Only panel.calc decides.
+
+Use the approved source checkout. The supervisor's exit digest, approval digest,
+inventory digest and revision must come from custody independent of these files.
+No GPU modules, checkpoint loading or output writes.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import numpy as np
+
+NS = 10**9
+SCRIPTS = ("bench_optional_width.py", "optional_width.py", "width_panel.py", "width_numerics.py")
+WRAPPER = "docs/experiments/source/2026-12-15-rl-scratch-width-timing/width_supervisor.py.txt"
+PLAN = "a635074e586dbca4f004d9ec6be89b4831c0249ce4d027720213e14d180f253b"
+
+
+def need(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def equal(a, b, why):
+    # JSON comparisons must distinguish false/0, 1/true and 1/1.0.
+    need(json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False), why)
+
+
+def read(data):
+    obj = json.loads(data, object_pairs_hook=panel._unique)
+    json.dumps(obj, allow_nan=False)
+    return obj
+
+
+def load(path):
+    return read(path.read_bytes())
+
+
+def ints(*values):
+    need(all(type(v) is int and v > 0 for v in values), "invalid integer")
+
+
+def raw(*arrays):
+    h = hashlib.sha256()
+    for a in arrays:
+        h.update(np.ascontiguousarray(a).view(np.uint8))
+    return h.hexdigest()
+
+
+def jobs(path):
+    for wave in panel.waves(path):
+        for req in wave:
+            start = req["start"]
+            for n in req["chunks"]:
+                yield req, start, n
+                start += n
+
+
+def inventory(a):
+    out = a.out
+    names = {"captures.json", "child.json", "indices.npy", "inputs.json", "intervals.json",
+             "numerics.npz", "post.json", "pre.json", "slots.json"}
+    names.update(f"chunk_{p}_{b}_{start}.npz" for p in panel.PATHS for b in range(12) for _, start, _ in jobs(p))
+    need({f.name for f in out.iterdir()} == names | {"SHA256SUMS"}, "panel membership")
+    manifest = panel._read(out / "SHA256SUMS", a.inventory_sha256)
+    need(manifest == "".join(f"{panel.file_sha(out / name)}  {name}\n" for name in sorted(names)).encode(),
+         "wrong inventory or changed file")
+
+
+def custody(a):
+    def sibling(suffix):
+        return a.out.with_name(a.out.name + suffix)
+
+    for p in (a.root, a.study, a.out, a.permit, a.supervisor):
+        need(p.resolve(strict=True) == p, "noncanonical input")
+    auth = read(panel._read(a.permit, a.permit_sha256))
+    for k in ("root", "study", "out", "revision"):
+        need(auth[k] == str(getattr(a, k)), "permit mismatch")
+    need(auth["approved"] is True and auth["waiters_exited"] is True and auth["study_sha256"] == panel.SEAL
+         and auth["plan_sha"] == panel.digest() == PLAN and a.supervisor.name == panel.SUPERVISOR
+         and panel.file_sha(a.supervisor) == auth["supervisor_sha256"] == panel.file_sha(a.root / WRAPPER),
+         "invalid authority")
+    stop = Path(auth["stop_all"])
+    need(Path(auth["python"]).is_absolute() and Path(auth["python"]).name.startswith("python"), "interpreter")
+    need(stop.is_absolute() and stop.name == "STOP_ALL" and Path(auth["pause"]) == stop.parent / "run_VH/loop/PAUSE"
+         and not any(a.out.is_relative_to(p) for p in (a.root, a.study, stop.parent)), "control paths")
+    allowed = {"VLR": {"AUDITED"}, "VHD": {"AUDITED"}, "VCP": {"AUDITED", "INADMISSIBLE"},
+               "width": {"NOMINATE_TIMING_ONLY"}}
+    need(set(auth["evidence"]) == set(allowed), "prerequisites")
+    for name, proof in auth["evidence"].items():
+        path = Path(proof["path"])
+        need(proof["status"] in allowed[name] and path.resolve(strict=True) == path
+             and panel.file_sha(path) == proof["sha256"], "prerequisite evidence")
+    end = read(panel._read(sibling(".exit.json"), a.exit_sha256))
+    claim = read(panel._read(sibling(".claim.json"), end["claim_sha256"]))
+    log = panel._read(sibling(".log"), end["log_sha256"])
+    need(end["accepted"] is True and end["child_seal"] == a.inventory_sha256
+         and claim["permit_sha256"] == a.permit_sha256 and end["child_pid"] != claim["pid"]
+         and log.splitlines().count(f"complete {a.inventory_sha256}".encode()) == 1, "supervisor receipt")
+    equal(end["child_rc"], 0, "child status")
+    t0, m0 = claim["start_ns"], claim["mono_ns"]
+    ints(t0, m0, claim["pid"], end["child_pid"], end["end_ns"], end["end_mono_ns"])
+    equal(claim["argv"], panel.child_argv(auth, a.permit, t0 // NS + panel.SOFT), "launch arguments")
+    return t0, m0, end["end_ns"], end["end_mono_ns"]
+
+
+def timing(a, child, clocks):
+    t0, m0, t1, m1 = clocks
+    need(t0 + panel.TOTAL * NS < panel.END * NS and max(t1, t0 + m1 - m0) < (t0 // NS + panel.TOTAL) * NS
+         and abs(t1 - t0 - (m1 - m0)) <= 2 * NS, "hard budget or clock drift")
+    need(child["revision"] == a.revision and child["gate"] == "OK" and isinstance(child["notes"], list)
+         and child["notes"] and all(isinstance(k, str) for k in child["notes"])
+         and all(isinstance(child[k], str) and child[k] for k in ("gpu", "cuda", "python", "torch", "numpy")),
+         "gate or hardware record")
+    equal(child["threads"], 1, "thread count")
+    free, total = child["memory_start"]
+    major, minor = child["capability"]
+    ints(free, total, major)
+    need(free <= total and type(minor) is int and minor >= 0, "device record")
+    equal(child["sources"], {k: panel.file_sha(a.root / "scripts" / k) for k in SCRIPTS}, "code identity")
+    equal(child["models"], {k: panel.file_sha(a.study / k) for k in ("actor.pt", "branch.pt")}, "model identity")
+    labels = ("admitted", "reference", "capture", "validated", "timed", "rechecked", "complete")
+    wall, mono, used, reserved = t0, m0, 0, 0
+    phases = {}
+    for label, (name, t, m, *peak) in zip(labels, child["phases"], strict=True):
+        ints(t, m, *peak)
+        need(label == name and wall < t < t1 and mono < m < m1 and abs(t - t0 - (m - m0)) <= 2 * NS
+             and max(t, t0 + m - m0) < (t0 // NS + panel.SOFT) * NS, "phase clock or soft budget")
+        if label == "admitted":
+            need(not peak, "unexpected peak")
+        else:
+            alloc, res = peak
+            need(used <= alloc <= res <= total and reserved <= res, "memory peaks")
+            used, reserved = peak
+        phases[label] = m - mono
+        wall, mono = t, m
+    return phases
+
+
+def unpack(z, mode, idx, n, digest):
+    p, w = z[mode + "_policy"], z[mode + "_wdl"]
+    need(p.dtype == np.float32 and p.shape == (n, 1858), "compact output")
+    for sentinel in (-998_244_352, -1_000_000_000):
+        full = np.full((n, 4672), sentinel, np.float32)
+        full[:, idx] = p
+        if raw(full, w) == digest:
+            return full, w
+    raise ValueError("dense output disagreement")
+
+
+def reconstruct(a):
+    inputs, fit, cut = panel.load_inputs(a.study)
+    equal(load(a.out / "inputs.json"), {"plan": panel.plan(), "plan_sha": PLAN,
+          "blocks": [raw(x, mask) for x, mask in inputs]}, "block assignment")
+    idx = np.load(a.out / "indices.npy", allow_pickle=False)
+    need(idx.dtype == np.int64, "map type")
+    auditor = Auditor(fit, cut, idx)
+    pre = load(a.out / "pre.json")
+    equal(pre, load(a.out / "post.json"), "post audit drift")
+    fields = ["fp32", "bf16", *(m + "_" + h for m in panel.MODES for h in ("policy", "wdl")), "score", "selected"]
+    proof = {}
+    for path in panel.PATHS:
+        for b, (x, legal) in enumerate(inputs):
+            key = f"{path}_{b}"
+            rows, parts = [], {}
+            tail = {m: {} for m in panel.MODES}
+            for req, start, n in jobs(path):
+                sl = slice(start, start + n)
+                with np.load(a.out / f"chunk_{key}_{start}.npz", allow_pickle=False) as archive:
+                    need(archive.files == fields, "chunk keys")
+                    z = {k: archive[k] for k in fields}
+                full = pre["blocks"][key]["chunks"][len(rows)]["full_outputs"]
+                outputs = {m: unpack(z, m, idx, n, full[m]) for m in panel.MODES}
+                auditor.observe(path, b, legal[sl], z["fp32"], z["bf16"], z["score"], z["selected"], outputs)
+                rows.append({"start": start, "n": n, "capacity": panel.capacity(n), "selected": int(z["selected"].sum()),
+                             "inputs": raw(x[sl], legal[sl]), "evidence": raw(*z.values()),
+                             "full_outputs": {m: full[m] for m in outputs}})
+                if start == req["start"]:
+                    parts = {m: [] for m in panel.MODES}
+                for m, pair in outputs.items():
+                    parts[m].append(pair)
+                    if start + n == req["start"] + req["n"]:
+                        tail[m][str(req["slot"])] = raw(*(np.concatenate(head) for head in zip(*parts[m], strict=True)))
+            proof[key] = {"chunks": rows, "tail": tail,
+                          "expected": [sum(r[k] for r in rows) for k in ("selected", "capacity", "n")]}
+    equal(pre, {"blocks": proof, "numerics": auditor.finish()}, "chunk evidence or numerical summary")
+    arrays = auditor.arrays()
+    with np.load(a.out / "numerics.npz", allow_pickle=False) as z:
+        need(sorted(z.files) == sorted(arrays), "numerics keys")
+        for k, expected in arrays.items():
+            v = z[k]
+            need(v.dtype == expected.dtype and v.shape == expected.shape and raw(v) == raw(expected), "numerics bytes")
+    return proof
+
+
+def stats(path, calls, isolated):
+    # One service pass plus one per-chunk validation pass in each block of an audit.
+    replays, split, shapes = (4, 1, 3) if path == "collect" else (7, 2, 5)
+    return {"replays": (calls + isolated) * replays, "chunked_forwards": calls * split,
+            "forward_chunks": 2 * calls * split, "captures": shapes, "graphs": shapes, "max_rows": 512,
+            "recaptures": 0, "eager_over_max_rows": 0, "eager_over_max_graphs": 0, "eager_relations": 0}
+
+
+def plus(x, y, times):
+    return [a + times * b for a, b in zip(x, y, strict=True)]
+
+
+def slots(a, child, proof):
+    caps = load(a.out / "captures.json")
+    calls, counts, audit_counts = {}, {}, {}
+    for path in panel.PATHS:
+        first = proof[f"{path}_0"]
+        unique = {}
+        for row in first["chunks"]:
+            unique.setdefault(row["n"], row)
+        for mode in panel.MODES:
+            key = path + "_" + mode
+            layers = {}
+            for name, width in (("base", 768 if mode == "concat" else 384), ("extra", 384)):
+                if name == "extra" and mode not in ("route", "split"):
+                    continue
+                rows = [panel.capacity(n) if name == "extra" and mode == "route" else n for n in unique]
+                layers[name + "_in"] = [[n, 64, 256, width] for n in rows]
+                layers[name + "_out"] = [[n, 64, width, 256] for n in rows]
+            initial, increment = [], []
+            if mode == "route":
+                # Each new shape is warmed eagerly once. Recording a CUDA graph enqueues no replay.
+                warm = [sum(r[k] for r in unique.values()) for k in ("selected", "capacity", "n")]
+                initial = plus(warm, first["expected"], 2)
+                increment = [2 * sum(proof[f"{path}_{b}"]["expected"][i] for b in range(12)) for i in range(3)]
+            equal(caps[key], {"layers": layers, "shapes": sorted(unique), "stats": stats(path, 2, 0),
+                              "counts": initial}, "capture proof")
+            calls[key], counts[key], audit_counts[key] = 14, plus(initial, increment, 1), increment
+    need(set(caps) == set(calls), "capture membership")
+    intervals = load(a.out / "intervals.json")
+    stamps = load(a.out / "slots.json")
+    start, end = (child["phases"][j][2] for j in (3, 4))
+    durations = {k: [0] * 12 for k in calls}
+    for spec, stamp, interval in zip(panel.plan()["slots"], stamps, intervals["slots"], strict=True):
+        mode, path, b, reps = (spec[k] for k in ("mode", "path", "block", "repeats"))
+        key = path + "_" + mode
+        block = proof[f"{path}_{b}"]
+        old = counts[key]
+        counts[key] = plus(old, block["expected"] if mode == "route" else [], reps)
+        equal(stamp, {"id": spec["id"], "before": stats(path, calls[key], 12),
+                      "after": stats(path, calls[key] + reps, 12), "counts": [old, counts[key]],
+                      "tail": block["tail"][mode]}, "timed slot receipt")
+        calls[key] += reps
+        need(start <= interval["start_ns"] < interval["end_ns"] <= end, "slot outside timing phase")
+        durations[key][b] += interval["end_ns"] - interval["start_ns"]
+    equal(child["final"], {k: {"stats": stats(k.split("_")[0], calls[k] + 12, 24),
+                                "counts": plus(counts[k], audit_counts[k], 1)} for k in calls}, "final counters")
+    return intervals, durations
+
+
+def verify(a):
+    clocks = custody(a)
+    inventory(a)
+    child = load(a.out / "child.json")
+    phases = timing(a, child, clocks)
+    proof = reconstruct(a)
+    intervals, times = slots(a, child, proof)
+    inventory(a)
+    equal(custody(a), clocks, "changed supervisor")
+    panel.check_study(a.study)
+    result = panel.calc(intervals)
+    ratios = {}
+    for path in panel.PATHS:
+        for control in ("split", "concat"):
+            values = [r / c for r, c in zip(times[path + "_route"], times[path + "_" + control], strict=True)]
+            ratios[f"{path}_route_over_{control}"] = {"by_block": values, "range": [min(values), max(values)]}
+    return {"decision": result, "ratios": ratios, "paired_ns": times, "phase_ns": phases, "total_ns": clocks[3] - clocks[1],
+            "inventory_sha256": a.inventory_sha256, "revision": a.revision}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for opt in ("root", "study", "out", "permit", "supervisor"):
+        parser.add_argument("--" + opt, required=True, type=Path)
+    for opt in ("revision", "permit-sha256", "exit-sha256", "inventory-sha256"):
+        parser.add_argument("--" + opt, required=True)
+    args = parser.parse_args()
+    try:
+        need(re.fullmatch("[0-9a-f]{40}", args.revision) and args.root.resolve(strict=True) == args.root,
+             "expected pinned source")
+        for name in (WRAPPER, *(f"scripts/{k}" for k in (*SCRIPTS, "__init__.py"))):
+            blob = subprocess.check_output(["git", "--no-optional-locks", "-C", str(args.root),
+                                            "cat-file", "blob", f"{args.revision}:{name}"])
+            need((args.root / name).is_file(), "missing source")
+            need((args.root / name).resolve() == args.root / name and (args.root / name).read_bytes() == blob,
+                 "source drift")
+        sys.path.insert(0, str(args.root))
+        from scripts import width_panel as panel
+        from scripts.width_numerics import Auditor
+
+        print(json.dumps(verify(args), allow_nan=False, sort_keys=True))
+    except Exception as exc:
+        raise SystemExit(f"UNREAD: {exc}") from exc
