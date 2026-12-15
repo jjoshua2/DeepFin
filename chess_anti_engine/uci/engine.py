@@ -1967,7 +1967,7 @@ class Engine:
         limits = self._effective_go_limits(cmd.args, search_root.cboard())
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
-        gate_ms, price_ms = self._queued_gate_ms()
+        gate_ms, price_ms = self._queued_gate_ms(cmd.args)
 
         def gate_debug(gate: str) -> str | None:
             if join_stats is None:
@@ -2029,7 +2029,7 @@ class Engine:
                 optimum_fraction=self._options.optimum_fraction,
                 moves_horizon=self._options.moves_horizon,
                 pieces=tb_root.men(self._position),
-                min_chunk_ms=self._measured_min_chunk_ms(),
+                min_chunk_ms=self._measured_min_chunk_ms(real_args),
             ))
         else:
             self._pending_real_limits = None
@@ -2076,13 +2076,17 @@ class Engine:
         # (``_wait_for_search``): a reused tid then costs nothing.
         note_started(self._search_thread)
 
-    def _queued_gate_ms(self) -> tuple[float, float | None]:
+    def _queued_gate_ms(self, args: GoArgs) -> tuple[float, float | None]:
         """``(threshold_ms, price_ms)`` of the queued-go gate: a minimal
         search's measured price plus `_QUEUED_GATE_FINISH_MS`, at most the
         fixed `_MIN_DEADLINE_MS`; that fixed minimum while there is no price
         (none timed yet, or a worker without one). A price can only lower the
         threshold, so a stale-high one (timed under contention) is today's
         20 ms, never a latch."""
+        if args.searchmoves and self._worker.realized_search_path() != "gumbel":
+            # No classic sample for this go yet. A pool's price cannot lower
+            # the threshold for a search that won't run on the pool.
+            return float(_MIN_DEADLINE_MS), None
         get = getattr(self._worker, "fastest_min_chunk_ms", None)
         try:
             price = get() if callable(get) else None
@@ -2578,9 +2582,11 @@ class Engine:
                    f"{args.mate} is proven" if limits.mate_moves is not None else "")
             )
 
-    def _measured_min_chunk_ms(self) -> float | None:
+    def _measured_min_chunk_ms(self, args: GoArgs | None = None) -> float | None:
         """The worker's predicted wall time of its smallest chunk, or None (not
         yet measured, or a worker double without one)."""
+        if args is not None and args.searchmoves and self._worker.realized_search_path() != "gumbel":
+            return None
         get = getattr(self._worker, "measured_min_chunk_ms", None)
         try:
             ms = get() if callable(get) else None
@@ -2713,7 +2719,7 @@ class Engine:
             optimum_fraction=self._options.optimum_fraction,
             moves_horizon=self._options.moves_horizon,
             pieces=tb_root.men(root),
-            min_chunk_ms=self._measured_min_chunk_ms(),
+            min_chunk_ms=self._measured_min_chunk_ms(args),
         ))
 
     def _worker_owner_answered(self) -> bool:
