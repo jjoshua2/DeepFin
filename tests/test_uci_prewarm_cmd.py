@@ -76,3 +76,88 @@ def test_the_engine_inherits_the_environment() -> None:
               and isinstance(n.func, ast.Attribute) and n.func.attr == "Popen"]
     assert popens
     assert all(kw.arg != "env" for call in popens for kw in call.keywords)
+
+
+def test_cold_prewarm_allows_more_than_the_estimated_35_minutes() -> None:
+    args = _prewarm().build_parser().parse_args(["--checkpoint", "net.pt"])
+    assert args.ready_timeout_s > 35 * 60
+
+
+def _fake_launch(body: str, **timeouts: float) -> tuple[float, float, float, str]:
+    import sys
+
+    opts = {"ready_timeout_s": 5.0, "search_timeout_s": 5.0, **timeouts}
+    return _prewarm()._run_once(
+        cmd=[sys.executable, "-u", "-c", "import time, sys\n" + body],
+        nodes=16, **opts,
+    )
+
+
+def test_silent_prewarm_cannot_outlive_the_handshake_timeout() -> None:
+    import pytest
+
+    # The finite sleep also bounds this regression on the old blocking reader.
+    with pytest.raises(TimeoutError, match="uciok"):
+        _fake_launch("input(); time.sleep(1.5); print('uciok')", ready_timeout_s=0.1)
+
+
+def test_prewarm_waits_for_real_readyok_and_reaps_silent_search() -> None:
+    import pytest
+
+    fake = """assert input() == 'uci'
+print('uciok')
+assert input() == 'isready'
+print('info string waiting for readyok')
+print('readyok')
+assert input() == 'position startpos'
+assert input() == 'go nodes 16'
+"""
+    with pytest.raises(TimeoutError, match="bestmove"):
+        _fake_launch(fake + "time.sleep(1.5); print('bestmove e2e4')", search_timeout_s=0.1)
+    with pytest.raises(RuntimeError, match="bestmove"):
+        _fake_launch(fake + "sys.stdout.close()")
+    with pytest.raises(RuntimeError, match="fallback"):
+        _fake_launch(fake + "print('info string bestmove_fallback_used=1'); print('bestmove e2e4'); input()")
+    with pytest.raises(RuntimeError, match="exit"):
+        _fake_launch(fake + "print('bestmove e2e4'); input(); sys.exit(9)")
+    launch_s, ready_s, _, best = _fake_launch(fake + "print('bestmove e2e4'); assert input() == 'quit'")
+    assert best == "bestmove e2e4"
+    assert launch_s >= ready_s > 0
+
+
+def test_prewarm_rejects_invalid_timeouts() -> None:
+    import pytest
+
+    parser = _prewarm().build_parser()
+    for option in ("--ready-timeout-s", "--search-timeout-s"):
+        for value in ("inf", "nan", "-1", "0"):
+            with pytest.raises(SystemExit):
+                parser.parse_args(["--checkpoint", "net.pt", option, value])
+
+
+def test_prewarm_does_not_treat_diagnostics_as_ready() -> None:
+    import pytest
+
+    with pytest.raises(TimeoutError, match="readyok"):
+        _fake_launch(
+            "input(); print('uciok'); input(); print('info string waiting for readyok'); time.sleep(2)",
+            ready_timeout_s=0.5,
+        )
+
+
+def test_prewarm_refuses_degraded_engines_even_with_a_move() -> None:
+    import pytest
+
+    for diagnostic in (
+        "WARNING multi-GPU DEGRADED: device cuda:1 left out",
+        "engine startup failed: evaluator warmup",
+        "WARNING search stalled: bestmove_fallback_used=1",
+        "search incomplete reason=deadline",
+        "WARNING first-seen batch shape after warmup: device=cuda:0 entry=x batch=48",
+    ):
+        with pytest.raises(RuntimeError, match="info string"):
+            _fake_launch(
+                "input(); print('uciok'); input(); "
+                f"print('info string {diagnostic}'); print('readyok'); "
+                "input(); input(); print('bestmove e2e4'); input()"
+            )

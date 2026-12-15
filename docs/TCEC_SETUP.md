@@ -168,7 +168,14 @@ to the single-device search.
 **Compile warm-up.** The first start after install compiles the network
 (minutes under `max-autotune`); the cache makes later starts faster.
 `scripts/uci_prewarm.py --checkpoint /path/to/trainer.pt` drives the real UCI path
-once to fill it **(GPU, not run)**. Give it exactly the engine flags you will
+once to fill it **(GPU, not run)**. On the RTX 5090 in #1721 the first four cold shapes took
+103–131 seconds each. The estimated 25–35 minutes for a complete cold
+start is an extrapolation. The prewarm tool allows 3,600 seconds per
+handshake by default. Set `--ready-timeout-s` to override it. Warm starts
+took 63–66 seconds on one device and 135 seconds on two. Measure your own
+warm launch with `--repeat 2` before configuring the GUI timeout.
+
+Give it exactly the engine flags you will
 register (`--device` or `--devices`, `--multi-gpu-pucv`, `--search-parallel`,
 `--compile-mode`, `--compile-cache-dir`, `--max-batch`, `--chunk-sims`,
 `--vl-gather`, `--walkers`): a flag you leave out is left out of the engine command
