@@ -1,0 +1,32 @@
+#!/bin/bash
+# fill.sh is idempotent: fill once from the placeholder sources, change the readiness file (one comment line), fill
+# AGAIN from the already-filled files -> every pin in the chain matches the files' real sha256. Negative control: the
+# #1975 fill.sh (placeholder-only substitution) on the same second fill leaves a stale CHECK_SHA. Usage: fill_test.sh FILL_NEW FILL_OLD SRC
+NEW=$1; OLD=$2; SRC=$3
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+sh() { sha256sum < "$1" | cut -d' ' -f1; }
+chain() {  # chain DIR -> "consistent" or the first mismatch
+  local d=$1
+  [ "$(grep -o '^CHECK_SHA=[0-9a-f]\{64\}' "$d/run_VLR.sh" | cut -d= -f2)" = "$(sh "$d/check_VLR_ready.sh")" ] || { echo "CHECK_SHA stale"; return 1; }
+  [ "$(grep -o '^LVL_SHA=[0-9a-f]\{64\}' "$d/check_VLR_ready.sh" | cut -d= -f2)" = "$(sh "$d/launch_scratch_VLR.sh")" ] || { echo "LVL_SHA stale"; return 1; }
+  [ "$(grep -o '^P_SHA=[0-9a-f]\{64\}' "$d/check_VLR_ready.sh" | cut -d= -f2)" = "$(sh "$d/prepare_run_VLR.sh")" ] || { echo "P_SHA stale"; return 1; }
+  [ "$(grep -o '^R_SHA=[0-9a-f]\{64\}' "$d/check_VLR_ready.sh" | cut -d= -f2)" = "$(sh "$d/va_vlr_rule.py")" ] || { echo "R_SHA stale"; return 1; }
+  echo consistent
+}
+fail=0
+for which in NEW OLD; do
+  tool=$NEW; [ $which = OLD ] && tool=$OLD
+  if [ $which = NEW ]; then bash "$tool" 1975 "$SRC" "$T/one" > /dev/null; else
+    # the old tool takes no SRC / OUT: run a copy with its paths pointed at the test dirs
+    sed -e "s#^F=\$V/final; rm -rf \$F; mkdir -p \$F#F=$T/one#" -e "s#cp \$V/app/\$f \$F/#cp $SRC/\$f \$F/#" "$tool" > "$T/old.sh"; mkdir -p "$T/one"; bash "$T/old.sh" 1975 > /dev/null; fi
+  r1=$(chain "$T/one")
+  cp -r "$T/one" "$T/src2"; echo "# a changed comment line" >> "$T/src2/check_VLR_ready.sh"
+  if [ $which = NEW ]; then bash "$tool" 1975 "$T/src2" "$T/two" > /dev/null; else
+    sed -e "s#^F=\$V/final; rm -rf \$F; mkdir -p \$F#F=$T/two; mkdir -p \$F#" -e "s#cp \$V/app/\$f \$F/#cp $T/src2/\$f \$F/#" "$tool" > "$T/old.sh"; bash "$T/old.sh" 1975 > /dev/null; fi
+  r2=$(chain "$T/two")
+  want2=consistent; [ $which = OLD ] && want2="CHECK_SHA stale"
+  ok=$([ "$r1" = consistent ] && [ "$r2" = "$want2" ] && echo PASS || echo FAIL); [ $ok = PASS ] || fail=1
+  echo "$which fill.sh: first fill $r1; second fill over filled files with a changed readiness file: $r2 (want $want2) $ok"
+  rm -rf "$T/one" "$T/two" "$T/src2"
+done
+exit $fail

@@ -1,0 +1,5 @@
+1 probes (the original run twice: identical); original exit codes: 0; original run 4 s of probe time
+  fresh probe planted VGR cell: rc 0 | <FRESH>/bank/run_VLRnext/cells/e2500_Q199_s256_c15	e2500_Q199_s256_c15	Q199	256	e2500	1500	100	88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf
+CAUGHT   dirs: VGR's cells not reused  (first differing probe: FRESH planted VGR cell)
+CAUGHT   dirs: VGR's cells for every net  (first differing probe: FRESH planted VGR cell)
+2 / 2 mutants caught (MUTANTS_ONLY='^dirs: ', of 143)

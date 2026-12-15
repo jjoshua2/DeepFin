@@ -440,6 +440,15 @@ with a `.txt` suffix. Install each without the suffix; the sha256 is the same.
 `fill.sh <PR>` fills `REC_PR`, `LVL_SHA`, `P_SHA` and `R_SHA` in `check_VLR_ready.sh` and then `CHECK_SHA` in
 `run_VLR.sh`. The source directory holds exactly these bytes (`cmp` in `ship.sh`).
 
+`fill.sh` is idempotent after #1975 (Codex on #1975, thread 4918799765). It rewrites every pinned assignment whatever
+its current value, so a second run over already-filled files cannot leave a stale `CHECK_SHA`. The #1975 version
+substituted placeholders only, so a second run would have left the old value there and the driver would exit 9.
+
+- `fill_test.sh` / `fill_test.out` test it: fill, change the readiness file, then fill again from the filled files. The
+  chain stays consistent; the #1975 version, as the negative control, leaves `CHECK_SHA` stale.
+- The new `fill.sh` reproduces the five registered files byte for byte.
+- The committed and installed chains were already consistent: the coordinator checked them on #1975.
+
 The readiness check also pins these unchanged bank files: `va_vgr_rule.py` (`555f906f…`), `va_vfe2_rule.py`
 (`4f4b1814…`), `va_vl2_rule.py` (`4f810918…`), `va_vi_rule.py` (`d2c70d11…`), `va_next_rule.py` (`d9f4ac07…`),
 `deq_rule.py` (`901268c3…`), `ladder2_rule.py` (`50f62394…`), `anchor_rule.py` (`e0eb86a7…`),
@@ -682,14 +691,25 @@ banks that later probes read. The original was run twice with identical outputs.
     Exactly 0.5 at either end is bracketed.
 
   The `vgr-decision` command's output is unchanged: printing `n_gens` there would have changed an apparatus file.
-- **The one full pass on the final files** (`mutants.out`): **running** at this push.
+- **The one full pass on the final files** (`mutants.out`): **142 / 143 CAUGHT, 1 SURVIVED**. It ran on the final
+  `va_vlr_rule.py` (0fbe3cc2…), the file installed from #1975. The tool had 143 mutants and 355 probes, the
+  review's four included. It finished at 19:59.
   - **A first start crashed, my error** (`mutants_crashed.out`: 14 / 14 CAUGHT before it died). It was started at
-    16:58 on the final `va_vlr_rule.py` (0fbe3cc2…). At 17:29 I ran an anchor-only check of the tool beside it, and
-    that check removed the shared working directory before returning.
-  - **The harness is fixed.** The anchor check now touches no file, and a scoped pass can take its own `MUT_DIR`.
-  - **Restarted at 17:37** on the same rule with the current tool: 143 mutants and 355 probes, the review's four
-    included.
-  - Its result is added to this record when it ends.
+    16:58 on the same rule. At 17:29 I ran an anchor-only check of the tool beside it, and that check removed the
+    shared working directory before returning. The harness is fixed: the anchor check now touches no file, and a
+    scoped pass can take its own `MUT_DIR`. The pass was restarted at 17:37 and is the one reported here.
+  - **The survivor: `dirs: VGR's cells for every net`.** It widens `dirs_for` so every net, not only the start net,
+    looks for its cells in VGR's cells directory first.
+    - It is **equivalent on every reachable bank**, so it is a missing probe and not a rule defect.
+    - A cell is found by its exact name (`<rung>_<net>_s<sims>_c<chunk>`). VGR's cells name only VH152–VH187 and G up
+      to K. Apart from the start net, VLR reads no net that has a cell there: VH188+, H*, Q*, and G<K+1>…, which
+      VGR's walk plays no cells for.
+    - Disposition, agreed with the coordinator: **no apparatus change**. The installed rule is unchanged.
+    - A FRESH probe now plants a DONE cell named for a VLR net (`e2050_VH220_s100_c0`) in VGR's cells directory, and
+      `reads` must keep listing this run's own cell. Scoped run (`mutants_dirs.out`): **2 / 2 CAUGHT**, this survivor
+      and its sibling `dirs: VGR's cells not reused`.
+  - **No survivor remains.** All 143 mutants are now caught: 142 in the full pass, plus the survivor in
+    `mutants_dirs.out`.
 
 **Power** (`power_sim.py`, `power_sim.out`) and **cost** (`va_vlr_rule.py cost`, `cost.out`): the tables above.
 
