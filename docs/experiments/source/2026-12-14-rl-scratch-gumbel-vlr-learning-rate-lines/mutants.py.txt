@@ -148,6 +148,10 @@ FRESH = {
     "mid 1 1 1": (trunc(1, 1, 1), ["next"]), "mid 10 9 9": (trunc(10, 9, 9), ["next"]), "mid 36 36 35": (trunc(36, 36, 35), ["next"]),
     "mid 36 35 36": (trunc(36, 35, 36), ["next"]), "mid 35 36 36": (trunc(35, 36, 36), ["next"]),
     "rule M short": (trunc(35, 36, 36), ["rule-dry"]),
+    # full-pass survivor "dirs: VGR's cells for every net": a DONE cell named for a VLR net (VH220) planted in VGR's
+    # cells dir; only the start net may be read from there, so `reads` must keep listing this run's own VH220 cell
+    "planted VGR cell": (lambda b: shutil.copytree(b / "run_VLRnext/cells/e2050_VH220_s100_c0", b / "run_VGRnext/cells/e2050_VH220_s100_c0",
+                                                   copy_function=shutil.copy2), ["reads"]),
     "need 0 0 0": (trunc(0, 0, 0), ["need-gib"]), "need 10 9 9": (trunc(10, 9, 9), ["need-gib"]),
     "need no forks": (lambda b: (trunc(0, 0, 0)(b), rm(b / "run_VLRH"), rm(b / "run_VLRQ")), ["need-gib"]),
     "need no H": (lambda b: (trunc(0, 0, 0)(b), rm(b / "run_VLRH")), ["need-gib"]),
