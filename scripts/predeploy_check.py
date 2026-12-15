@@ -49,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -180,6 +181,7 @@ def classify_holdout(
     problem: str | None,
     discard: str | None = None,
     freeze_off: bool = False,
+    holdout_capacity: int | None = None,
 ) -> Result:
     """What a restart onto this checkout does with the checkpoint's holdout.
 
@@ -191,7 +193,9 @@ def classify_holdout(
     encoding differs from the one they were written with (a deliberate
     encoding migration): the resume succeeds with an empty holdout.
     ``freeze_off``: the config's ``freeze_holdout_at`` is 0 or less, so a
-    restored frozen holdout is unfrozen.
+    restored frozen holdout is unfrozen. ``holdout_capacity``: the run's
+    ``TrialConfig.holdout_capacity``; the refill's ``add_many_arrays`` keeps
+    only the newest that many rows, so that is the most it can restore.
 
     ``holdout_sha256`` was added by #1950; ``holdout_rows_saved`` is older, so
     a checkpoint can record the row count without a digest, and then only the
@@ -202,16 +206,67 @@ def classify_holdout(
     best-model selection moves to a new ruler. The unusable-file case is a
     FAIL here even though the launch would succeed. Each summary ends with the
     values the restart's ``holdout init`` line should show.
+
+    ``holdout_generation`` goes through ``int()``, as
+    ``_apply_restored_holdout_scalars`` does; a value it rejects crashes the
+    resume after the refusal checks, so it is a FAIL unless one of those
+    refuses first.
     """
     meta = meta or {}
+    result = _classify_holdout(
+        meta=meta,
+        file_exists=file_exists,
+        rows=rows,
+        problem=problem,
+        discard=discard,
+        freeze_off=freeze_off,
+        holdout_capacity=holdout_capacity,
+    )
+    if result.status != FAIL and _holdout_generation(meta) is None:
+        return Result(
+            FAIL,
+            "holdout",
+            "the resume crashes: holdout_generation="
+            f"{meta.get('holdout_generation')!r} in trial_meta.json is not an integer "
+            "(_apply_restored_holdout_scalars calls int() on it)",
+        )
+    return result
+
+
+def _holdout_generation(meta: dict[str, Any]) -> int | None:
+    """``int(meta.get("holdout_generation", 0))`` as the resume computes it,
+    or None where that raises."""
+    try:
+        return int(meta.get("holdout_generation", 0))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _classify_holdout(
+    *,
+    meta: dict[str, Any],
+    file_exists: bool,
+    rows: int | None,
+    problem: str | None,
+    discard: str | None,
+    freeze_off: bool,
+    holdout_capacity: int | None,
+) -> Result:
     frozen = bool(meta.get("holdout_frozen", False))
     gen_raw = meta.get("holdout_generation", 0)
-    gen = gen_raw if type(gen_raw) is int else 0
-    state = f"checkpoint: frozen={frozen} generation={gen_raw}"
+    gen = _holdout_generation(meta) or 0
+    state = f"checkpoint: frozen={frozen} generation={gen_raw!r}"
 
     def after(restored: int) -> str:
+        note = ""
+        if holdout_capacity is not None and restored > max(holdout_capacity, 0):
+            note = (
+                f"; holdout_capacity={holdout_capacity} keeps the newest "
+                f"{max(holdout_capacity, 0)} of the {restored} rows"
+            )
+            restored = max(holdout_capacity, 0)
         return (
-            f"({state}; the restart should log "
+            f"({state}{note}; the restart should log "
             f"{_holdout_after(restored=restored, frozen=frozen, gen=gen, freeze_off=freeze_off)})"
         )
 
@@ -265,6 +320,15 @@ def classify_holdout(
         )
         return Result(
             PASS, "holdout", f"{rows} rows verified {verified} {after(rows or 0)}"
+        )
+    if "holdout_sha256" in meta:
+        # trainable_init reads a missing count as 0, and a digest with 0 rows
+        # is invalid metadata.
+        return Result(
+            FAIL,
+            "holdout",
+            "the resume refuses: trial_meta.json records holdout_sha256 but no "
+            "holdout_rows_saved",
         )
     # An older checkpoint with no holdout marker: the tolerant path.
     if not file_exists:
@@ -321,16 +385,24 @@ def override_mismatch(restart_path: Path, override: Path) -> str | None:
     return None
 
 
+# trainable_init._check_resume_load_report's line for a CPU resume of a
+# checkpoint written on CUDA. strict_resume.py always restores on CPU, so a
+# GPU run's checkpoint always prints it; the GPU restart restores those states.
+CPU_RESUME_CUDA_SKIPPED = "the recorded CUDA generator states were skipped"
+
+
 def classify_strict_resume(returncode: int, output: str) -> Result:
     """Map ``scripts/strict_resume.py``'s documented exit statuses."""
     lines = [line for line in output.strip().splitlines() if line.strip()]
     tail = lines[-12:]
     if returncode == 0:
         # A WARNING can come before the last lines (log records, replay notes).
+        # The CPU-resume note is expected here, so it is kept but does not warn.
         warn = [line for line in lines if "WARNING" in line]
-        status = WARN if warn else PASS
+        real = [line for line in warn if CPU_RESUME_CUDA_SKIPPED not in line]
+        status = WARN if real else PASS
         summary = "the checkpoint restores on this checkout" + (
-            f" ({len(warn)} warning line(s))" if warn else ""
+            f" ({len(real)} warning line(s))" if real else ""
         )
         details = [line for line in warn if line not in tail][:20] + tail
         return Result(status, "strict-resume", summary, details)
@@ -413,7 +485,8 @@ def diff_realized_layers(
 
 def scan_aot_package(path: Path) -> bool | None:
     """True when a .pt2 package carries the #1949 shape metadata, False when it
-    does not, None when it cannot be read as a zip."""
+    does not, None when it cannot be read as a zip (a corrupt member, an
+    unsupported compression method or an encrypted member included)."""
     try:
         with zipfile.ZipFile(path) as zf:
             for info in zf.infolist():
@@ -425,7 +498,13 @@ def scan_aot_package(path: Path) -> bool | None:
                         if AOT_SHAPES_KEY in tail + chunk:
                             return True
                         tail = chunk[-len(AOT_SHAPES_KEY) :]
-    except (OSError, zipfile.BadZipFile):
+    except (
+        OSError,
+        zipfile.BadZipFile,
+        zlib.error,
+        NotImplementedError,
+        RuntimeError,
+    ):
         return None
     return False
 
@@ -494,11 +573,18 @@ def check_aot_dir(
 
 
 def check_aot_dirs(
-    aot_dirs: Mapping[str, str] | None, deploy_dir: Path, *, worker_threaded: bool
+    aot_dirs: Mapping[str, str] | None,
+    deploy_dir: Path,
+    *,
+    worker_threaded: bool,
+    broker_enabled: bool | None = None,
 ) -> list[Result]:
     """:func:`check_aot_dir` for each AOT route the config turns on. A worker
     AOT dir is ignored when the workers run threaded (distributed_runtime
-    drops it with a warning), so it is not checked then."""
+    drops it with a warning), so it is not checked then. The broker's dir is
+    read only by ``distributed_runtime._launch_inference_broker``, so it is
+    not checked when the broker is known to be off (``broker_enabled`` False;
+    None, unknown, checks it)."""
     if aot_dirs is None:
         return [check_aot_dir(None, deploy_dir)]
     configured = {k: str(aot_dirs.get(k) or "").strip() for k, _ in AOT_DIR_KEYS}
@@ -515,6 +601,16 @@ def check_aot_dirs(
     results = []
     for key, who in AOT_DIR_KEYS:
         if not configured[key]:
+            continue
+        if key == "distributed_inference_aot_dir" and broker_enabled is False:
+            results.append(
+                Result(
+                    SKIP,
+                    "aot-packages",
+                    f"{key} is set but unused: distributed_inference_broker_enabled is off, "
+                    "and only the broker reads it",
+                )
+            )
             continue
         if key == "distributed_worker_aot_dir" and worker_threaded:
             results.append(
@@ -996,6 +1092,7 @@ def probe_checkpoint(args: argparse.Namespace) -> None:
             problem=problem,
             discard=discard,
             freeze_off=tc.freeze_holdout_at <= 0,
+            holdout_capacity=tc.holdout_capacity,
         )
     )
 
@@ -1409,9 +1506,11 @@ def check_extensions(runner: Runner) -> Result:
     )
 
 
-def check_processes() -> Result:
-    """Which checkout each training-related process runs from (read-only /proc scan)."""
-    proc = Path("/proc")
+def check_processes(proc: Path = Path("/proc")) -> Result:
+    """Which checkout each training-related process runs from (read-only /proc
+    scan). A process whose cwd cannot be read (another user's, or one that
+    exits mid-scan) is listed with ``cwd=?``; one whose command line cannot be
+    read is dropped, because it cannot be matched."""
     if not proc.is_dir():
         return Result(SKIP, "processes", "no /proc on this system")
     patterns = (
@@ -1435,11 +1534,15 @@ def check_processes() -> Result:
             )
             if "predeploy_check" in cmdline:
                 continue
-            hit = next((p for p in patterns if p in cmdline), None)
-            if hit:
-                found.append(f"pid {d.name} {hit} cwd={os.readlink(d / 'cwd')}")
         except OSError:
             continue
+        hit = next((p for p in patterns if p in cmdline), None)
+        if hit:
+            try:
+                cwd = os.readlink(d / "cwd")
+            except OSError:
+                cwd = "?"
+            found.append(f"pid {d.name} {hit} cwd={cwd}")
     if not found:
         return Result(
             INFO,
@@ -1639,6 +1742,18 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     return args
 
 
+# Why a base-config default difference may not reach a resumed trial
+# (harness._patch_experiment_state_for_resume keeps a saved key unless it is a
+# topology or RESUME_FOLLOW_LAUNCH_KEYS key; the YAML reload overlays only the
+# keys the YAML sets).
+RESUME_DEFAULTS_CAVEAT = (
+    "On --resume the trial keeps its saved experiment_state value for a key the YAML does not "
+    "set (topology and follow-the-launch keys excepted), so a changed run.py default for such "
+    "a key does not reach it; keys the saved config lacks, and TrialConfig and Trainer "
+    "defaults for them, do"
+)
+
+
 def _config_diff(
     live: dict[str, Any] | None, live_out: str, deploy: dict[str, Any]
 ) -> Result:
@@ -1672,9 +1787,9 @@ def _config_diff(
         return Result(
             WARN,
             "config-diff",
-            "the restart changes these realized values (base config, TrialConfig, Trainer kwargs; "
-            "run-specific keys excluded). Read each: a changed default is a change too",
-            problems + lines,
+            "the YAML realizes these values differently on live code and on this checkout "
+            "(base config, TrialConfig, Trainer kwargs; run-specific keys excluded). Read each",
+            problems + lines + [RESUME_DEFAULTS_CAVEAT],
         )
     return Result(
         PASS,
@@ -1763,6 +1878,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             launch.get("aot_dirs"),
             deploy,
             worker_threaded=bool(launch.get("worker_threaded", False)),
+            broker_enabled=launch.get("broker_enabled"),
         )
 
         payload, out = runner.probe("shm", [])

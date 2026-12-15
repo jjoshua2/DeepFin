@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,9 @@ REPO = Path(__file__).resolve().parent.parent
         ({"holdout_rows_saved": 0, "holdout_sha256": "x"}, True, None, None, pc.FAIL),
         ({"holdout_rows_saved": "5"}, True, 5, None, pc.FAIL),
         ({"holdout_rows_saved": -1}, True, 5, None, pc.FAIL),
+        # A digest with no row count: the resume reads the count as 0 and refuses.
+        ({"holdout_sha256": "x"}, True, 5, None, pc.FAIL),
+        ({"holdout_sha256": "x"}, False, None, None, pc.FAIL),
         # Written before #1950: the launch would not refuse, so an unusable
         # file is reported as a FAIL here, a missing one as a WARN.
         ({}, True, 7, None, pc.PASS),
@@ -146,6 +150,75 @@ def test_holdout_predicts_the_restart_log_line(meta, exists, rows, freeze_off, l
     assert logged in r.summary, r.summary
 
 
+def test_holdout_digest_without_row_count_names_the_refusal():
+    r = pc.classify_holdout(
+        meta={"holdout_sha256": "x"}, file_exists=True, rows=5, problem=None
+    )
+    assert "no holdout_rows_saved" in r.summary
+
+
+@pytest.mark.parametrize(
+    ("capacity", "logged"),
+    [
+        (3, "restored_rows=3 frozen=True generation=2"),
+        (5, "restored_rows=5 frozen=True generation=2"),
+        (50_000, "restored_rows=5 frozen=True generation=2"),
+        # Nothing fits: no rows come back, so it unfreezes and advances.
+        (0, "restored_rows=0 frozen=False generation=3"),
+    ],
+)
+def test_holdout_prediction_is_capped_at_the_capacity(capacity, logged):
+    """add_many_arrays keeps only the newest holdout_capacity rows."""
+    r = pc.classify_holdout(
+        meta={"holdout_rows_saved": 5, "holdout_frozen": True, "holdout_generation": 2},
+        file_exists=True,
+        rows=5,
+        problem=None,
+        holdout_capacity=capacity,
+    )
+    assert r.status == pc.PASS
+    assert logged in r.summary, r.summary
+    assert ("keeps the newest" in r.summary) == (capacity < 5)
+
+
+@pytest.mark.parametrize(
+    ("raw", "logged"),
+    [
+        ("2", "restored_rows=5 frozen=False generation=2"),
+        (2.9, "restored_rows=5 frozen=False generation=2"),
+        (True, "restored_rows=5 frozen=False generation=1"),
+    ],
+)
+def test_holdout_generation_goes_through_int_as_the_resume_does(raw, logged):
+    r = pc.classify_holdout(
+        meta={"holdout_rows_saved": 5, "holdout_generation": raw},
+        file_exists=True,
+        rows=5,
+        problem=None,
+    )
+    assert r.status == pc.PASS
+    assert logged in r.summary, r.summary
+
+
+@pytest.mark.parametrize("raw", ["x", None, [1], float("nan"), float("inf")])
+def test_holdout_generation_int_rejects_is_a_crash(raw):
+    for meta, exists, rows in (
+        ({"holdout_rows_saved": 5, "holdout_generation": raw}, True, 5),
+        ({"holdout_generation": raw}, False, None),
+    ):
+        r = pc.classify_holdout(meta=meta, file_exists=exists, rows=rows, problem=None)
+        assert r.status == pc.FAIL
+        assert "crashes" in r.summary
+    # A refusal that comes first keeps its own reason.
+    r = pc.classify_holdout(
+        meta={"holdout_rows_saved": 5, "holdout_generation": raw},
+        file_exists=False,
+        rows=None,
+        problem=None,
+    )
+    assert "holdout.npz is missing" in r.summary
+
+
 # --- overrides must be the file the restart reads ---------------------------
 
 
@@ -197,6 +270,26 @@ def test_override_must_be_the_file_the_restart_reads(tmp_path):
 )
 def test_classify_strict_resume(code, out, status):
     assert pc.classify_strict_resume(code, out).status == status
+
+
+def test_strict_resume_cpu_resume_note_is_kept_but_does_not_warn():
+    note = (
+        "[trial] WARNING: resume from /c: CPU resume -- torch's CPU generator was "
+        "restored; the recorded CUDA generator states were skipped (no CUDA here; "
+        "they drive nothing on CPU)"
+    )
+    out = note + "\nWARNING:chess_anti_engine.tune.trainable_init:" + note + "\n"
+    r = pc.classify_strict_resume(0, out + "line\n" * 30)
+    assert r.status == pc.PASS
+    assert "warning" not in r.summary
+    assert r.details[:2] == [
+        note,
+        "WARNING:chess_anti_engine.tune.trainable_init:" + note,
+    ]
+    # Any other warning beside it still warns, and is the one counted.
+    r = pc.classify_strict_resume(0, out + "WARNING: other\n" + "line\n" * 30)
+    assert r.status == pc.WARN
+    assert "(1 warning line(s))" in r.summary
 
 
 def test_strict_resume_keeps_an_early_warning_in_the_details():
@@ -265,7 +358,10 @@ def test_layer_diff_shows_a_changed_default_the_yaml_never_sets():
     ]
     r = pc._config_diff({"results": [], "realized": live}, "", {"realized": deploy})
     assert r.status == pc.WARN
-    assert r.details == lines
+    assert "differently on live code and on this checkout" in r.summary
+    # The --resume caveat: a saved key the YAML does not set keeps its value.
+    assert r.details == [*lines, pc.RESUME_DEFAULTS_CAVEAT]
+    assert "--resume" in r.details[-1]
 
 
 def test_layer_diff_reports_a_layer_one_side_cannot_build():
@@ -373,6 +469,72 @@ def test_check_aot_dir(tmp_path):
     assert r.details == ["b2.pt2"]
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        zlib.error("invalid stored block lengths"),
+        NotImplementedError("That compression method is not supported"),
+        RuntimeError("File is encrypted, password required for extraction"),
+    ],
+)
+def test_aot_scan_treats_an_undecodable_member_as_unreadable(
+    tmp_path, monkeypatch, exc
+):
+    path = _pt2(tmp_path / "pkg.pt2", b"other")
+
+    def boom(*_a, **_k):
+        raise exc
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", boom)
+    assert pc.scan_aot_package(path) is None
+    (tmp_path / "aot").mkdir()
+    shutil.copy(path, tmp_path / "aot" / "b1.pt2")
+    assert pc.check_aot_dir("aot", tmp_path).status == pc.FAIL
+
+
+def test_aot_scan_reads_a_corrupt_deflate_stream_as_unreadable(tmp_path):
+    path = tmp_path / "pkg.pt2"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("m.so", os.urandom(4000) * 4)
+    data = bytearray(path.read_bytes())
+    start = 30 + len("m.so")  # the first local header, then the deflate stream
+    data[start : start + 64] = b"\xff" * 64
+    path.write_bytes(bytes(data))
+    assert pc.scan_aot_package(path) is None
+
+
+def test_broker_aot_dir_is_skipped_when_the_broker_is_off(tmp_path):
+    inference, worker = (k for k, _ in pc.AOT_DIR_KEYS)
+    # An empty broker dir would FAIL with the broker on or unknown ...
+    (tmp_path / "aot").mkdir()
+    for enabled in (True, None):
+        (r,) = pc.check_aot_dirs(
+            {inference: "aot", worker: ""},
+            tmp_path,
+            worker_threaded=False,
+            broker_enabled=enabled,
+        )
+        assert r.status == pc.FAIL
+    # ... but only the broker reads it, so with the broker off it is unused.
+    (r,) = pc.check_aot_dirs(
+        {inference: "aot", worker: ""},
+        tmp_path,
+        worker_threaded=False,
+        broker_enabled=False,
+    )
+    assert r.status == pc.SKIP
+    assert "distributed_inference_broker_enabled is off" in r.summary
+    # The worker route is still checked.
+    (tmp_path / "waot").mkdir()
+    got = pc.check_aot_dirs(
+        {inference: "aot", worker: "waot"},
+        tmp_path,
+        worker_threaded=False,
+        broker_enabled=False,
+    )
+    assert [r.status for r in got] == [pc.SKIP, pc.FAIL]
+
+
 def test_check_aot_dirs_covers_the_worker_route(tmp_path):
     inference, worker = (k for k, _ in pc.AOT_DIR_KEYS)
     (off,) = pc.check_aot_dirs(
@@ -403,6 +565,27 @@ def test_check_aot_dirs_covers_the_worker_route(tmp_path):
         {inference: "aot", worker: "waot"}, tmp_path, worker_threaded=False
     )
     assert [r.status for r in got] == [pc.WARN, pc.PASS]
+
+
+def test_processes_lists_one_whose_cwd_cannot_be_read(tmp_path):
+    def fake(pid: str, cmd: bytes, cwd: Path | None) -> None:
+        d = tmp_path / pid
+        d.mkdir()
+        (d / "cmdline").write_bytes(cmd)
+        if cwd is not None:
+            (d / "cwd").symlink_to(cwd)
+
+    fake("101", b"python\0-m\0chess_anti_engine.run\0", Path("/srv/live"))
+    fake("102", b"python\0-m\0chess_anti_engine.worker\0", None)  # cwd unreadable
+    fake("103", b"bash\0other.sh\0", Path("/x"))
+    (tmp_path / "self").mkdir()
+    r = pc.check_processes(tmp_path)
+    assert r.status == pc.INFO
+    assert r.details == [
+        "pid 101 chess_anti_engine.run cwd=/srv/live",
+        "pid 102 chess_anti_engine.worker cwd=?",
+    ]
+    assert pc.check_processes(tmp_path / "none").status == pc.SKIP
 
 
 # --- read-only plumbing ---------------------------------------------------------
