@@ -63,7 +63,7 @@ Budget one CPU thread, roughly one hour plus I/O, at most four wall hours, under
 
 **NOMINATE_TIMING_ONLY.** The selector used the extra 384 units on 4,910 of 18,432 held-out boards (26.64%). Compared with random routing at the same per-generation count, it reduced loss by **0.006367 nat per input** [0.005052, 0.007675]. All six generations improved. The next question is whether computing the selection and dispatching a smaller batch costs less than running the wide layer on every board. This screen establishes no GPU speedup or playing-strength result.
 
-| VH generation | Extra branch calls in 3,072 boards | Coverage | Gain over random | Rank correlation |
+| VH generation | Boards routed out of 3,072 | Coverage | Gain over random | Rank correlation |
 |---|---:|---:|---:|---:|
 | 204 | 785 | 25.55% | +0.007745 | +0.0464 |
 | 205 | 795 | 25.88% | +0.008281 | +0.0470 |
