@@ -1025,6 +1025,22 @@ phase that used these inputs before their hashes were included must also restart
 from its first update. Phases without these inputs keep their existing keys.
 The trainer rechecks these inputs before sealing a snapshotted phase.
 
+New snapshots record the SHA-256 of both temporary files in `snapshot.json`
+(`resume_format` and `resume_sha256`). A checksum of the record itself
+(`record_sha256`) binds the attempt key and update to those hashes. A changed
+file or incomplete receipt stops recovery before loading the pair or clearing
+stale snapshots. Preserve the snapshot directory for inspection. Move it aside
+to restart the phase. Older snapshots without these fields keep their original
+loading and validation rules. These checks detect changes after saving. They
+cannot diagnose incorrect state emitted by a writer or authenticate a replacement
+record and files.
+
+If a kill interrupts pruning after the train manifest was sealed, `train --redo`
+moves the sealed stage with its leftover resume files to `superseded/` and
+starts fresh. A missing file from the active pair of an unfinished phase still
+stops recovery. An earlier step whose pruning was interrupted can be skipped
+once a newer snapshot is complete.
+
 ## Training arms on one collection
 
 Several training arms can train on ONE collection. Each arm is its own run dir
