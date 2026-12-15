@@ -97,3 +97,50 @@ def test_reference_rejects_an_unrecorded_source_even_if_every_recorded_file_matc
         path.write_text(json.dumps(manifest))
     with pytest.raises(SystemExit, match="source collect this arm references changed"):
         load_window(arm, 1, TrainSettings())
+
+
+def test_old_reference_cannot_override_the_original_collect_digest(tmp_path: Path) -> None:
+    from chess_anti_engine.simple_rl import replay
+    from tests.test_simple_rl_replay import HOLDOUT, _arch, _source_run
+
+    store = _source_run(tmp_path, 1) / "gen_0001" / "collect"
+    arm = tmp_path / "arm"
+    record, _ = replay.check_source(store, arch=_arch(), holdout_frac=HOLDOUT)
+    replay.write_replay_reference(run_dir=arm, index=1, store=store, record=record)
+    # Simulate a pre-fix reference that saw a different sidecar on its
+    # second pass. Every individual input now matches the bytes on disk.
+    meta = store / "shards" / "shard_00000.meta.npz"
+    with np.load(meta) as z:
+        arrays = dict(z)
+    arrays["game_id"] = arrays["game_id"][::-1]
+    np.savez(meta, **arrays)
+    seal = arm / "gen_0001" / "collect" / "manifest.json"
+    manifest = json.loads(seal.read_text())
+    manifest["inputs"][f"source_shard_{meta.name}"] = input_ref(meta)
+    seal.write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="source_shards"):
+        load_window(arm, 1, TrainSettings(holdout_frac=HOLDOUT))
+
+
+def test_reference_hashes_match_independent_digests_with_one_read_per_file(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl import common
+
+    shards = _seal_rows(tmp_path, 1)
+    _duplicate_shard(shards)
+    expected = {f"source_shard_{p.name}": input_ref(p) for p in shards.iterdir()}
+    manifest = {"outputs": {"shards": input_ref(shards)}}
+    reads: list[Path] = []
+    original = common.sha256_file
+
+    def counting(path: Path) -> str:
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(common, "sha256_file", counting)
+    assert common.verified_shard_refs(shards.parent, manifest) == expected
+    assert sorted(reads) == sorted(p for p in shards.rglob("*") if p.is_file())
+    # A linked store is visible to the loader but absent from os.walk's digest.
+    (shards / "shard_99998.zarr").symlink_to(shards / "shard_00000.zarr", target_is_directory=True)
+    with pytest.raises(ValueError, match="directory link"):
+        common.verified_shard_refs(shards.parent, manifest)
