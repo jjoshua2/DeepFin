@@ -372,6 +372,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                     help="our side's GumbelConfig overrides on the training shape, parsed exactly as "
                          "arena_standard.py --cand-gumbel (e.g. c_scale=1.0,c_visit=50,topk=16)")
     ap.add_argument("--syzygy", required=True, help="Syzygy path(s), colon-separated (the production pair)")
+    ap.add_argument("--search-heads-only", action="store_true",
+                    help="compute only policy_own and wdl for our search (incompatible with volatility)")
     ap.add_argument("--eval-max-batch", type=int, default=4096)
     ap.add_argument("--no-cuda-graphs", action="store_true")
     ap.add_argument("--torch-threads", type=int, default=0)
@@ -390,11 +392,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     lc0_opts, opponent_gpu = opponent_options(args)
     gate_device = "cuda" if opponent_gpu else args.device
     require_gpu_idle("bt4_node_odds_match", allow_reason=args.allow_busy_gpu, device=gate_device)
-    from scripts.arena_standard import apply_search_overrides, resolve_search_shape
+    from scripts.arena_standard import (
+        _searches_on_python_path,
+        apply_search_overrides,
+        overrides_with_volatility,
+        resolve_search_shape,
+    )
 
     # Before any output file or model load, so a bad --gumbel costs nothing. The arena's own parser.
     refuse_match_owned_gumbel_keys(args.gumbel)
     side = apply_search_overrides(resolve_search_shape("training"), spec=args.gumbel)
+    overrides = overrides_with_volatility(side, {})
+    volatility = _searches_on_python_path(overrides)
+    if args.search_heads_only and volatility:
+        raise SystemExit("--search-heads-only cannot serve a volatility search")
 
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -420,7 +431,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     from scripts.arena_standard import (
         _opening_history,
         build_arena_evaluator,
-        overrides_with_volatility,
     )
 
     atexit.register(_reap_children)
@@ -449,11 +459,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return move, reported_nodes(info)
 
     model = load_model_from_checkpoint(str(args.checkpoint), device=args.device)
+    if args.search_heads_only:
+        from chess_anti_engine.uci.model_loader import enable_search_heads_only
+
+        enable_search_heads_only(model, volatility=volatility)
     evaluator = build_arena_evaluator(
         model, device=args.device, max_batch=args.eval_max_batch,
         cuda_graphs=args.device.startswith("cuda") and not args.no_cuda_graphs,
     )
-    overrides = overrides_with_volatility(side, {})
+    if args.search_heads_only and getattr(evaluator.model, "_inference_only", False) is not True:
+        raise ValueError("match evaluator did not enable --search-heads-only")
     syz_tb = open_strict_match_tablebase(args.syzygy, max_pieces=TB_MAX)
     tb_probe = SyzygyProbe(args.syzygy, max_pieces=TB_MAX, rule50_aware=True, tablebase=syz_tb,
                            draw_rule=args.draw_rule)
@@ -469,6 +484,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ours": {
             "checkpoint": str(args.checkpoint), "sha256": args.checkpoint_sha256, "sims": args.sims,
             "mode": "arena matched_sims side", "search_shape": "training", "gumbel": overrides,
+            **({"search_heads_only_realised": True} if args.search_heads_only else {}),
             "gumbel_spec": args.gumbel, "search": side.as_record(),
             "vloss_weight": side.vloss_weight, "target_batch": side.target_batch, "tree_reuse": side.tree_reuse,
             "temperature": TEMPERATURE, "gumbel_add_noise": False, "seed": args.seed,

@@ -43,6 +43,7 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "sf_opponent_pid_nodes": False, "sf_opponent_block_games": 120,
     **SF_OPPONENT_PID_TUNING_DEFAULTS,
     "eval_chunk_rows": None,
+    "search_heads_only": False,
     "root_full_width": False,
     # #1581: before the key every collect searched under the any-twofold rule.
     "repetition_draw": "any_twofold",

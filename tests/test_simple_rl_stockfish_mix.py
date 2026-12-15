@@ -1222,3 +1222,39 @@ def test_mixed_resign_uses_only_deepfin_full_plies_and_records_playthrough(
             assert trigger["wrong"] is None
             assert g["result"] == ("0-1" if g["deepfin_color"] == "white" else "1-0")
     assert stats["resign"]["false_resign_rate"] == (1.0 if playthrough else None)
+
+
+def test_block_replays_wrong_head_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl import collect
+
+    settings, checkpoint, train = _collect_fixture(tmp_path, monkeypatch, search_heads_only=True)
+    gen = tmp_path / "run" / "gen_0001" / "collect"
+
+    def run() -> dict[str, Any]:
+        return collect.collect_generation(gen_dir=gen, generation=1, checkpoint=checkpoint,
+                                          train_jsonl=train, settings=settings)
+
+    blocks = []
+
+    def play(specs: list[collect.ProcSpec]) -> list[dict[str, Any]]:
+        blocks.append(specs[0].block)
+        return [collect._play_proc(s) for s in specs]
+
+    def interrupt(specs: list[collect.ProcSpec]) -> list[dict[str, Any]]:
+        if specs[0].block != 1:
+            return play(specs)
+        play(specs)
+        path = specs[0].proc_dir / collect.PROC_DONE
+        record = json.loads(path.read_text())
+        del record["search_heads_only_realised"]
+        path.write_text(json.dumps(record))
+        raise InterruptedError
+
+    monkeypatch.setattr(collect, "_run_procs", interrupt)
+    with pytest.raises(InterruptedError):
+        run()
+    assert blocks == [0, 1]
+    blocks.clear()
+    monkeypatch.setattr(collect, "_run_procs", play)
+    assert run()["search_heads_only_realised"] is True
+    assert blocks == [1]  # eight games, two Stockfish games per four-game block. Block zero was kept.

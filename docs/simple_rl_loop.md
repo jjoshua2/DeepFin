@@ -889,6 +889,22 @@ Stockfish labels (6%) and encoding (3%) are each small. The GPU is the
 bottleneck there, so moving any one CPU cost into C buys single-digit percent at
 most.
 
+## Search outputs in finite collection
+
+`--search-heads-only` opts the finite collector into the existing two-output
+forward before evaluator construction. Search still reads `policy_own` and
+`wdl`. The training forward and separate evaluation stage are unchanged.
+The same flag on `bt4_node_odds_match.py` applies to our side of that match.
+A volatility search needs an additional output and refuses this combination.
+
+The default keeps the full forward and adds no settings or report keys.
+A collect opt-in is pinned in the run settings, process plan and manifest.
+Older records imply full heads. Check `search_heads_only_realised` in each
+process and the combined stats, or in `ours` in the match settings.
+An interrupted collect cannot mix modes. For a GPU comparison check content
+digests and games at identical seeds, shapes and search settings first.
+CPU parity alone cannot establish CUDA graph parity or throughput.
+
 ## Forward chunking (`--eval-chunk-rows`)
 
 Peak GPU memory follows the rows of the largest network forward, about

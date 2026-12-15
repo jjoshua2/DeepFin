@@ -189,6 +189,14 @@ class CollectSettings:
     # game on any device up to the floating point of that device's forward.
     collect_devices: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
+    search_heads_only: bool = False
+
+    def recorded_settings(self) -> dict[str, Any]:
+        """Keep default collect plans and manifest settings compatible with older readers."""
+        out = asdict(self)
+        if not self.search_heads_only:
+            del out["search_heads_only"]
+        return out
 
 
 def _arch(checkpoint: Path) -> dict[str, Any]:
@@ -1172,7 +1180,7 @@ def _plan(settings: CollectSettings, generation: int, checkpoint: Path, openings
     another device list keeps every finished game and runs the rest on the new
     assignment (each process records where it ran)."""
     k = int(settings.collect_procs)
-    identity = {key: v for key, v in asdict(settings).items() if key not in PLAN_EXEMPT_SETTINGS}
+    identity = {key: v for key, v in settings.recorded_settings().items() if key not in PLAN_EXEMPT_SETTINGS}
     return {"generation": int(generation), "collect_procs": k, "checkpoint_sha256": sha256_file(checkpoint),
             "code": code_identity(),
             "settings": json.loads(json.dumps(identity, default=str)),
@@ -1198,7 +1206,17 @@ def refuse_draw_rule_change(old_plan: dict[str, Any], settings: CollectSettings)
 
 def _proc_done(spec: ProcSpec) -> dict[str, Any] | None:
     """The finished record of a process whose output is all on disk and verified (``_proc_state``)."""
-    return _proc_state(spec.proc_dir)[1]
+    return _spec_state(spec)[1]
+
+
+def _spec_state(spec: ProcSpec, cached: tuple[str, dict[str, Any] | None, str | None] | None = None,
+                ) -> tuple[str, dict[str, Any] | None, str | None]:
+    """Check a verified record against its worker assignment before deciding to keep it."""
+    state = _proc_state(spec.proc_dir) if cached is None else cached
+    _, done, _ = state
+    if done is not None and done.get("search_heads_only_realised", False) is not spec.settings.search_heads_only:
+        return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --search-heads-only"
+    return state
 
 
 def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]:
@@ -1894,6 +1912,11 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     torch.manual_seed(seed & 0xFFFFFFFF)
     model = load_model_from_checkpoint(checkpoint, device=settings.device).eval()
     model_device = check_model_device(settings.device, next(model.parameters()).device)
+    if settings.search_heads_only:
+        from chess_anti_engine.uci.model_loader import enable_search_heads_only
+
+        search = cfg["search"]
+        enable_search_heads_only(model, volatility=bool(search.volatility_q_scale or search.volatility_fpu))
     evaluator = _evaluator(model, settings)
 
     pending: dict[int, list[Any]] = {}
@@ -2089,6 +2112,11 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     if not (proc_dir / GAMES).exists():
         (proc_dir / GAMES).write_text("")
     active = max(wall - gate.paused_seconds, 1e-9)
+    # Read back the actual evaluator model (CPU play_batch receives model directly).
+    evaluated = model if evaluator is None else evaluator.model
+    heads_only = getattr(evaluated, "_inference_only", False)
+    if heads_only is not settings.search_heads_only:
+        raise ValueError("collect model disagrees with --search-heads-only")
     done = {"proc": spec.proc, "seed": spec.seed, "games": games_done, "rows": rows_done, "shards": shard_index,
             "play_batch_games": played_games + games_kept, "wall_seconds": wall,
             "started_at": started_at, "paused_seconds": gate.paused_seconds, "pause_intervals": gate.intervals,
@@ -2107,6 +2135,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "repetition_reuse": _counter_delta(rep_before, repetition_reuse_counts()),
             "tt_stats": _counter_delta(tt_before, _tt_counters()),
             "leaf_rows_required": required_leaf_rows(settings), **evaluator_graph_record(evaluator),
+            **({"search_heads_only_realised": True} if heads_only else {}),
             # Where it played: the device it was assigned (proc_device) and the one its
             # model's weights were observed on (torch reports any CPU device as "cpu").
             "device": str(settings.device), "model_device": model_device}
@@ -2282,7 +2311,9 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
             "evaluator_mode": records[0].get("evaluator_mode") if len(modes) == 1 else "mixed",
             "cuda_graph_stats": _sum_graph_stats(records),
             "eval_max_batch_realised": common("eval_max_batch_realised"),
-            "eval_chunk_rows_realised": common("eval_chunk_rows_realised")}
+            "eval_chunk_rows_realised": common("eval_chunk_rows_realised"),
+            **({"search_heads_only_realised": common("search_heads_only_realised")}
+               if any("search_heads_only_realised" in r for r in records) else {})}
 
 
 def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, Any]:
@@ -2401,7 +2432,7 @@ def _play_stockfish_blocks(
                             game_indices=tuple(idx for _, idx, _ in assigned), game_rng_offset=assigned[0][0],
                             settings=replace(spec.settings, sf_opponent_nodes=nodes, sf_opponent_regret=regret))
             block_specs.append(child)
-            state, record, why = _proc_state(child.proc_dir)
+            state, record, why = _spec_state(child)
             if state == "finished":
                 assert record is not None
                 if record["seed"] != child.seed:
@@ -2550,7 +2581,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
              for p in range(k_procs)]
     done: dict[int, dict[str, Any]] = {}
     for s in specs:
-        state, record, damage = states[s.proc_dir] if s.proc_dir in states else _proc_state(s.proc_dir)
+        state, record, damage = _spec_state(s, states.get(s.proc_dir))
         if state == "finished":
             assert record is not None
             done[s.proc] = record
@@ -2580,6 +2611,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             "dole index (the collect is not sealed)")
     wall = time.perf_counter() - t0
     records = [done[p] for p in sorted(done)]
+    # Include finished processes kept on resume. A missing legacy field means full heads.
+    if any(r.get("search_heads_only_realised", False) is not settings.search_heads_only for r in records):
+        raise ValueError("collect process disagrees with --search-heads-only, redo the collect")
     shard_count = _merge_procs(gen_dir, proc_dirs)
     tally = _records_tally(records, fresh)
     games_done = tally["games"]
@@ -2674,7 +2708,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             f"collect generation {generation}: {why}. stats.json records the count; the generation is not sealed "
             f"and its process output was moved to {refused_to}. Raise the evaluator cap or lower --concurrency "
             "and redo it")
-    config_record = {"settings": asdict(settings),
+    config_record = {"settings": settings.recorded_settings(),
                      "dataclasses": {k: asdict(v) for k, v in cfg.items()}, "arch": arch}
     recorded = _earlier_moves(gen_dir, REFUSED_AT_SEAL)  # tolerant: damage must not fail the seal after all play
     moved_aside = [*recorded, *_unrecorded_asides(gen_dir, recorded)] or None
