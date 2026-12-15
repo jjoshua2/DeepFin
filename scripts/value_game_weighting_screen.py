@@ -60,7 +60,7 @@ def _source_tables(sources: list[Path]) -> list[dict[str, Any]]:
     return out
 
 
-def _load(src: dict[str, Any], *, held: bool, keys: tuple[str, ...]) -> dict[str, np.ndarray]:
+def _load(src: dict[str, Any], *, held: bool, keys: tuple[str, ...]) -> dict[str, Any]:
     from chess_anti_engine.simple_rl.collect import gather_rows
 
     mask = src["held"] if held else ~src["held"]
@@ -71,13 +71,14 @@ def _load(src: dict[str, Any], *, held: bool, keys: tuple[str, ...]) -> dict[str
         start += int(n)
     if start != mask.size:
         raise gw.GameTableRefused(f"{src['label']}: shard row counts do not add up to the game table")
-    (rows,) = gather_rows([group], keys=keys)
+    (gathered,) = gather_rows([group], keys=keys)
+    rows: dict[str, Any] = dict(gathered)
     rows["_game_id"] = src["table"].game_id[mask]
     rows["_games_jsonl"] = src["table"].games_jsonl
     return rows
 
 
-def _combine(srcs: list[dict[str, Any]], parts: list[dict[str, np.ndarray]]) -> dict[str, Any]:
+def _combine(srcs: list[dict[str, Any]], parts: list[dict[str, Any]]) -> dict[str, Any]:
     source = np.concatenate([np.full(p["_game_id"].size, s["index"], np.int64) for s, p in zip(srcs, parts,
                                                                                                  strict=True)])
     gid = np.concatenate([p["_game_id"] for p in parts])
@@ -90,8 +91,10 @@ def _combine(srcs: list[dict[str, Any]], parts: list[dict[str, np.ndarray]]) -> 
     selfplay = (np.concatenate([np.asarray(p["is_selfplay"], dtype=bool) for p in parts]) if has_sp.all() else None)
     n_games = int(game_ids.size)
     n = gw.value_rows_per_game(game, value, n_games)
-    lines = [None if parts[int(s)]["_games_jsonl"] is None else parts[int(s)]["_games_jsonl"].get(int(g))
-             for s, g in zip(game_src, game_ids, strict=True)]
+    lines: list[dict[str, Any] | None] = []
+    for s, g in zip(game_src, game_ids, strict=True):
+        table: dict[int, dict[str, Any]] | None = parts[int(s)]["_games_jsonl"]
+        lines.append(None if table is None else table.get(int(g)))
     opponent, result = gw.game_result_classes(game, n_games, is_value_row=value, wdl_target=target,
                                               is_selfplay=selfplay, games_jsonl_rows=lines)
     return {"game": game, "value": value, "target": target, "n": n, "opponent": opponent, "result": result,

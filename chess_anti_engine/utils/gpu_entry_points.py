@@ -209,6 +209,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "validate.py",
     "validate_cells.py",
     "validate_time_mgmt.py",
+    "value_game_weighting_screen.py",
     "value_loss_scorer.py",
     "value_optimism.py",
     "value_regret.py",

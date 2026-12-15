@@ -334,8 +334,10 @@ def train_game_weights(run_dir: Path, row_ids: np.ndarray, train_rows: dict[str,
     n_games = int(game_ids.size)
     n = value_rows_per_game(game, value, n_games)
     weight, c = scheme_weights(game, value, n, scheme)
-    jsonl_rows = [None if lines_by_gen[int(gg)] is None else lines_by_gen[int(gg)].get(int(gi))
-                  for gg, gi in zip(game_gen, game_ids, strict=True)]
+    jsonl_rows: list[dict[str, Any] | None] = []
+    for gg, gi in zip(game_gen, game_ids, strict=True):
+        lines = lines_by_gen[int(gg)]
+        jsonl_rows.append(None if lines is None else lines.get(int(gi)))
     target = np.asarray(train_rows["wdl_target"])
     selfplay = None
     if "is_selfplay" in train_rows and bool(np.asarray(train_rows.get("has_is_selfplay", np.ones(n_rows))).all()):
@@ -345,17 +347,18 @@ def train_game_weights(run_dir: Path, row_ids: np.ndarray, train_rows: dict[str,
     report = weight_report(game, is_value_row=value, wdl_target=target, n_per_game=n, opponent=opponent,
                            result=result)
     w32 = weight.astype(np.float32)
-    record = {
+    realised_mean = float(w32[value].astype(np.float64).mean())
+    record: dict[str, Any] = {
         "scheme": scheme, "exponent": exponent(scheme), "normaliser": c,
         "value_rows": int(value.sum()), "games": int((n > 0).sum()),
         "value_rows_per_game": {"min": int(n[n > 0].min()), "median": float(np.median(n[n > 0])),
                                 "max": int(n.max())},
-        "realised_mean_weight": float(w32[value].astype(np.float64).mean()),
+        "realised_mean_weight": realised_mean,
         "realised_weight_range": [float(w32[value].min()), float(w32[value].max())],
         "verification": verification, "report": report,
     }
-    if not math.isclose(record["realised_mean_weight"], 1.0, rel_tol=1e-4):
-        raise RuntimeError(f"value game weighting: realised mean weight {record['realised_mean_weight']}, not 1")
+    if not math.isclose(realised_mean, 1.0, rel_tol=1e-4):
+        raise RuntimeError(f"value game weighting: realised mean weight {realised_mean}, not 1")
     return w32, record
 
 
