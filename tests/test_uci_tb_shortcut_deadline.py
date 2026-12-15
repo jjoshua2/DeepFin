@@ -142,7 +142,7 @@ def _fixed_limit(monkeypatch: pytest.MonkeyPatch, worker: SearchWorker, ms: floa
     monkeypatch.setattr(worker, "_tb_shortcut_limit_ms", limit)
 
 
-def _late_lines_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+def _late_lines_kept(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """The late stderr writer waits for its line (30 s) instead of dropping
     it after 50 ms: on a starved runner its writer thread may not run within
     50 ms, and the line was then dropped -- the bound is the writer's
@@ -150,6 +150,11 @@ def _late_lines_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     content's."""
     import chess_anti_engine.uci.search as search_module
 
+    # An earlier test's released helper may still be writing its own late
+    # line: let it finish, and drop it, before this one's is read.
+    assert _wait_for(lambda: not [t for t in threading.enumerate()
+                                  if t.name in (SHORTCUT_THREAD_NAME, "uci-late-stderr")], 30.0)
+    capsys.readouterr()
     monkeypatch.setattr(search_module, "_LATE_WRITE_LIMIT_S", 30.0)
 
 
@@ -186,14 +191,9 @@ def test_a_probe_given_up_on_reports_its_numbers_late_on_stderr(capture, held, c
     `outcome=timeout` with zeros, and once the abandoned helper's probe
     returns it writes `outcome=late_return` with the real C look-ups (KRvK:
     239/239 on the fixture) to stderr, `late=1`, never to stdout."""
-    # An earlier test's released helper may still be writing its own late
-    # line: let it finish, and drop it, before this one's is read.
-    assert _wait_for(lambda: not [t for t in threading.enumerate()
-                                  if t.name in (SHORTCUT_THREAD_NAME, "uci-late-stderr")], 30.0)
-    capsys.readouterr()
+    _late_lines_kept(monkeypatch, capsys)
     engine, worker = _engine(move_overhead_ms=0)
     _fixed_limit(monkeypatch, worker, 20.0)
-    _late_lines_kept(monkeypatch)
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
@@ -689,9 +689,10 @@ def _give_up_by_stop(engine: Engine, worker: SearchWorker, capture: _Out, held: 
     return record
 
 
-def test_a_probe_returning_after_the_bestmove_is_not_adopted(capture, held, capsys) -> None:
+def test_a_probe_returning_after_the_bestmove_is_not_adopted(capture, held, capsys, monkeypatch) -> None:
     """B-3, narrowed: an answer that lands after the bestmove is never used
     for that go -- it only writes its `late_return` line."""
+    _late_lines_kept(monkeypatch, capsys)
     engine, worker = _engine(move_overhead_ms=0)
     try:
         n0 = len(capture.text().splitlines())
@@ -1413,27 +1414,50 @@ def test_the_screen_answers_through_the_real_go_with_history(capture, held, monk
     assert [ln for ln in lines if ln.startswith("info string debug: tb_screen root=1 ")], lines
 
 
-def test_a_screen_look_up_never_queues_behind_a_root_probe_in_c() -> None:
-    """Coordinator (1) on #1795: the screen's look-ups take only the C
-    extension's shared table lock. A root probe paused INSIDE C, holding the
-    root mutex and the table lock as a cold read does (`_pause_next_root_probe`),
-    does not delay the screen: it finishes while the probe is still in C.
+def test_a_screen_look_up_never_queues_behind_a_root_probe_in_c(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The screen completes while the native probe holds the root mutex.
 
-    Ordering, not milliseconds: the screen is done while the probe is still
-    pending. Queued behind the probe, it could finish only after the pause,
-    when the probe no longer is. The C pause cannot be cut short, so its
-    length is the one margin left here: 10 s (a 4 s pause lost to the
-    screen once in 100 runs on one starved core; 1.5 s, once in 5)."""
+    The C timer measures a contiguous interval inside the mutex, including
+    the injected pause. For a call bracketed by [before, after] with measured
+    duration d, the lock must be held throughout [after - d, before + d].
+    The Python reservation alone extends past the native unlock.
+    """
     engine, worker = _engine()
+    entered = threading.Event()
+    real_probe = real_tb_ext.probe_root_fen
+    start_screen = worker._start_tb_screen
+    times: dict[str, int] = {}
+
+    def timed_probe(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        times["before"] = time.monotonic_ns()
+        result = real_probe(*args, **kwargs)
+        times["after"] = time.monotonic_ns()
+        times["held"] = real_tb_ext.last_root_probe_stats()[1]  # thread-local
+        return result
+
+    def during_pause(*args: Any, **kwargs: Any) -> None:
+        assert entered.wait(30)
+        # Aim inside the 10 s pause, allowing for scheduling around C entry
+        # and return. The measured bounds below check that we got there.
+        time.sleep(2)
+        times["screen_start"] = time.monotonic_ns()
+        start_screen(*args, **kwargs)
+
+    monkeypatch.setattr(real_tb_ext, "probe_root_fen", timed_probe)
+    monkeypatch.setattr(worker, "_start_tb_screen", during_pause)
     try:
         real_tb_ext._pause_next_root_probe(10_000_000)
         screen = _give_up(worker, _HANG, wait=False)
-        assert _wait_for(lambda: screen.done.is_set() or not engine._tb_probe_pending(), 30)
-        assert screen.done.is_set()
-        assert engine._tb_probe_pending()  # the root probe is still paused in C
+        assert screen.done.wait(30)
+        screen_end = time.monotonic_ns()
         assert screen.root_status == 1
         assert screen.refuted >= _HANGS
         assert _wait_for(lambda: not engine._tb_probe_pending(), 30)
+        duration = times["held"]
+        assert duration >= 10_000_000_000, times
+        assert times["after"] - duration < times["screen_start"], times
+        assert screen_end < times["before"] + duration, (times, screen_end)
     finally:
         real_tb_ext._pause_next_root_probe(0)
         engine.close()
