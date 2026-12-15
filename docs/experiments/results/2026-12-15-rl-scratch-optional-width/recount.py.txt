@@ -1,0 +1,83 @@
+"""Recount already sealed width predictions by the original routing decision."""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+
+def read(p):
+    return json.loads(p.read_bytes())
+
+
+def digest(p):
+    with p.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def check(value):
+    if not value:
+        raise ValueError("width evidence mismatch")
+
+
+def losses(p, w, mask, target, result):
+    # Compute in log space over legal coordinates only.
+    policy = np.where(mask, p.astype(float), -np.inf)
+    norm = np.logaddexp.reduce(policy, axis=1)
+    ce = norm - (target * p.astype(float)).sum(1)
+    value = w.astype(float)
+    nll = np.logaddexp.reduce(value, axis=1) - value[np.arange(len(w)), result]
+    return ce, nll
+
+
+def recount(d):
+    seal = "2c59a787483d6892ce2a96f0c731c73846f37de33a69abe726f25319c63362a3"
+    check(digest(d / "SHA256SUMS") == seal)
+    for line in (d / "SHA256SUMS").read_text().splitlines():
+        expected, name = line.split("  ")
+        check(digest(d / name) == expected)
+    report = read(d / "report.json")
+    parts = []
+    for g in range(204, 210):
+        with np.load(d / f"panel{g}.npz") as t, np.load(d / f"pred{g}.npz") as z:
+            p = t["policy_target"].astype(float)
+            p /= p.sum(1, keepdims=True)
+            y = t["wdl_target"].astype(int)
+            mask = t["legal_mask"].astype(bool)
+            a, b = losses(z["p"], z["w"], mask, p, y)
+            c, e = losses(z["lp"], z["lw"], mask, p, y)
+            route = z["routed"]
+            check(route.dtype == bool and route.shape == (3072,))
+            loss_change = a - c + 0.25 * (b - e)
+            gain = np.mean((route - route.mean()) * loss_change)
+            check(abs(gain - report["per_generation"][g - 204]["gain"]) < 1e-10)
+            parts.append((route, a, b, c, e, mask.sum(1)))
+    r, a, b, c, e, legal = (np.concatenate(v) for v in zip(*parts, strict=True))
+    check(int(r.sum()) == report["optional_boards"])
+    delta = a - c + 0.25 * (b - e)
+    for name, loss in (
+        ("short", a + 0.25 * b),
+        ("full", c + 0.25 * e),
+        ("route", a + 0.25 * b - r * delta),
+    ):
+        check(abs(loss.mean() - report["losses"][name]) < 1e-10)
+    groups = {}
+    for label, use in (("selected", r), ("skipped", ~r)):
+        groups[label] = {
+            "n": int(use.sum()),
+            "mean_legal_moves": float(legal[use].mean()),
+            "short_policy_ce": float(a[use].mean()),
+            "short_wdl_nll": float(b[use].mean()),
+            "mean_policy_reduction": float((a - c)[use].mean()),
+            "mean_weighted_wdl_reduction": float(0.25 * (b - e)[use].mean()),
+            "mean_total_reduction": float(delta[use].mean()),
+            "median_total_reduction": float(np.median(delta[use])),
+            "benefited": int((delta[use] > 0).sum()),
+        }
+    return {"selection": "original fixed binary decision", "groups": groups, "study_seal": seal}
+
+
+if __name__ == "__main__":
+    print(json.dumps(recount(Path(sys.argv[1])), sort_keys=True, indent=2, allow_nan=False))

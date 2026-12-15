@@ -1,0 +1,28 @@
+{
+  "groups": {
+    "selected": {
+      "benefited": 2145,
+      "mean_legal_moves": 34.716496945010185,
+      "mean_policy_reduction": 0.03039857182674317,
+      "mean_total_reduction": 0.031462628507562776,
+      "mean_weighted_wdl_reduction": 0.0010640566808196095,
+      "median_total_reduction": -0.011711944841833799,
+      "n": 4910,
+      "short_policy_ce": 1.5949785468199182,
+      "short_wdl_nll": 0.8014127490029844
+    },
+    "skipped": {
+      "benefited": 5379,
+      "mean_legal_moves": 29.168096435438546,
+      "mean_policy_reduction": -0.00023778705601185582,
+      "mean_total_reduction": -0.001110645031258272,
+      "mean_weighted_wdl_reduction": -0.0008728579752464161,
+      "median_total_reduction": -0.017797840153253863,
+      "n": 13522,
+      "short_policy_ce": 1.3266867559786268,
+      "short_wdl_nll": 0.6531934689044975
+    }
+  },
+  "selection": "original fixed binary decision",
+  "study_seal": "2c59a787483d6892ce2a96f0c731c73846f37de33a69abe726f25319c63362a3"
+}
