@@ -1,0 +1,118 @@
+"""Offline tests on isolated function bodies. Never execute a driver or producer."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+SETUP = r"""
+set -u -o pipefail
+GATE_POLL_S=20; GATE_WAIT_S=600; GATE_RETRIES=20
+DRY=0
+PINW=$PWD
+MPY=ceiling; PY=ceiling
+ceiling() { echo "$cap"; }
+log() { :; }
+tl() { :; }
+TL=timeline
+nvidia-smi() {
+    local i
+    i=$(cat counter)
+    echo $((i+1)) > counter
+    printf '%s\n' "${rows[i]:-$fallback}"
+    return "$probe"
+}
+sleep() { echo "$1" >> waits; return "$delay"; }
+reset() {
+    : > waits; echo 0 > counter
+    cap=4000; probe=0; delay=0; fallback="4000, 9"; rows=()
+}
+check() {
+    local status=$1 expected=$2 n=$3 rc=0
+    shift 3
+    gate test "$@" || rc=$?
+    if [[ $rc != "$status" || $(paste -sd, waits) != "$expected" || $(cat counter) != "$n" ]]; then
+        echo "unexpected gate decision rc=$rc, waits $(paste -sd, waits), samples $(cat counter)" >&2
+        exit 1
+    fi
+}
+"""
+
+TESTS = r"""
+reset; check 0 20,20 3
+reset; check 0 20,20 3 cold
+reset; check 0 20,20 3 unknown
+reset; check 0 1,1 3 handoff
+reset; rows=("4001, 0"); check 0 20,20,20 4 handoff
+reset; rows=("200, 0" "200, 10"); check 0 1,20,20,20 5 handoff
+reset; rows=("4,1" "3,9" "4001,7"); check 0 1,1,20,20,20 6 handoff
+reset; cap=unknown; check 1 "" 0 handoff
+reset; fallback=bad; check 1 "" 1 handoff
+reset; fallback=$'3,2\n4,5'; check 1 "" 1 handoff
+reset; probe=1; check 1 "" 1 handoff
+reset; delay=1; check 1 1 1 handoff
+reset; fallback="22, 10"
+many=$(printf '20,%.0s' {1..30}); check 1 "${many%,}" 31 handoff
+reset; rc=0; tries=0
+once() { tries=$((tries+1)); if (( tries == 1 )); then return 8; else return 0; fi; }
+retry8 test once || rc=$?
+[[ $rc = 0 && $tries = 2 && $(paste -sd, waits) = 20,20 ]] || exit 2
+reset; rc=0; tries=0
+refuse() { tries=$((tries+1)); return 8; }
+retry8 test refuse || rc=$?
+[[ $rc = 8 && $tries = 21 && $(wc -l < waits) = 40 && $(cat counter) = 60 ]] || exit 3
+reset; rc=0; tries=0
+fail() { tries=$((tries+1)); return 12; }
+retry8 test fail || rc=$?
+[[ $rc = 12 && $tries = 1 && ! -s waits ]] || exit 4
+"""
+
+DRIVER = r"""
+[[ $(handoff) = cold ]] || exit 5
+LAST_OK=$SECONDS
+[[ $(handoff) = handoff ]] || exit 6
+LAST_OK=$((SECONDS-31))
+[[ $(handoff) = cold ]] || exit 7
+LAST_OK=$((SECONDS+10))
+[[ $(handoff) = cold ]] || exit 8
+gh() { echo "$answer"; }
+answer="MERGED main"
+amendment || exit 9
+answer="OPEN main"
+rc=0; amendment || rc=$?; [[ $rc = 3 ]] || exit 10
+answer="MERGED main"
+printf 'different\n' >> "$LVL"
+rc=0; amendment || rc=$?; [[ $rc = 9 ]] || exit 11
+"""
+
+
+def body(s, name):
+    return re.search(r"^" + name + r"\(\) \{.*?^\}", s, re.S | re.M)[0]
+
+
+def run(root):
+    for tag in ("VLR1", "VHD1"):
+        name = f"launch_scratch_{tag}.sh"
+        for file in (name, f"run_{tag}.sh"):
+            path = root / file
+            subprocess.run(["bash", "-n", path], check=True)
+            s = path.read_text()
+            pieces = [SETUP, body(s, "gate"), body(s, "retry8"), TESTS]
+            with tempfile.TemporaryDirectory() as d:
+                count = 16
+                if file != name:
+                    target = Path(d) / name
+                    target.write_bytes((root / name).read_bytes())
+                    target.chmod(0o700)
+                    pieces += [
+                        f"LAST_OK=-100; B=$PWD; LVL=$B/{name}",
+                        body(s, "handoff"), body(s, "amendment"), DRIVER
+                    ]
+                    count += 7
+                subprocess.run(["bash", "--noprofile", "--norc"], cwd=d, input="\n".join(pieces),
+                               text=True, check=True, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+                print(file, count, "passed")
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]))

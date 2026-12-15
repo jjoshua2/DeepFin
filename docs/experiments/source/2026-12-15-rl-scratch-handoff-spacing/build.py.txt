@@ -1,0 +1,100 @@
+"""Build new handoff launchers in an empty external directory. No imports from the source."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import re
+import sys
+
+PINS = {
+    "run_VLR.sh": "e821acffe27461b0914ebfb16cf9a1ba6f828605ff3f76e9af4d39d9847d6a61",
+    "launch_scratch_VLR.sh": "34b66da2ca27002c1ce5b8f11274037bb1f12032d93dd9a0bd9b17717877afde",
+    "check_VLR_ready.sh": "05e520194c41b4678b78c6da6f4e38ad769a946ed2343d75c72f95ef20e82f0f",
+    "run_VHD.sh": "764130fc1b2e031c9d7bfb72dc4c6b5b79e774f5a691767a071be1a1a580d5ba",
+    "launch_scratch_VHD.sh": "a0ad3e4f3a4c69284a58f680561471cddfec903429ff44c76b4e7462316c4d72",
+    "check_VHD_ready.sh": "133e630ffcc67058d23d7c91df96c36e9f3ec8921a02564c97ffddc36f751111",
+}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def once(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError(old)
+    return text.replace(old, new)
+
+
+def spacing(text):
+    text = once(text, "local ceil line used util good=0 waited=0", """local ceil line used util good=0 waited=0 step=$GATE_POLL_S
+  if [ "${2:-}" = handoff ]; then step=1; fi""")
+    text = once(text, """ | head -1 | tr -d ' ')
+    used=${line%,*} util=${line#*,}""",
+                """) || return 1
+    [[ $line =~ ^([0-9]{1,7}),[[:blank:]]*([0-9]{1,3})$ ]] || return 1
+    used=$((10#${BASH_REMATCH[1]})) util=$((10#${BASH_REMATCH[2]}))""")
+    text = once(text, "else good=0; fi", "else good=0; step=$GATE_POLL_S; fi")
+    return once(text, 'sleep "$GATE_POLL_S"; waited=$((waited + GATE_POLL_S))',
+                """(( waited + step <= GATE_WAIT_S )) || return 1
+    sleep "$step" || return 1
+    waited=$((waited + step))""")
+
+
+# The original ready() is still called before every stage. Also check the
+# amendment PR, the extra generation launcher's identity and the absence of GPU overrides.
+HEADER = """LAST_OK=-100
+handoff() {
+  local age=$((SECONDS - LAST_OK))
+  if (( age >= 0 && age <= 30 )); then echo handoff; else echo cold; fi
+}
+amendment() {
+  local name state
+  for name in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHECK_SOURCE_ONLY; do
+    [ -z "${!name+x}" ] || return 9
+  done
+  [[ "$LVL" = "$B/launch_scratch_@TAG@1.sh" && -x "$LVL" && ! -L "$LVL" ]] || return 9
+  [ "$(sha256sum < "$LVL" | cut -d' ' -f1)" = "@SHA@" ] || return 9
+  state=$(cd "$PINW" && gh pr view @PR@ --json state,baseRefName --jq '.state + " " + .baseRefName') || return 3
+  [ "$state" = "MERGED main" ] || return 3
+}
+"""
+
+
+def build(src, dst, pr):
+    if not re.fullmatch("[1-9][0-9]{3,8}", pr):
+        raise ValueError("positive PR number required")
+    root = src.resolve(strict=True)
+    if dst.resolve().is_relative_to(root) or Path.cwd().is_relative_to(root):
+        raise ValueError("use external scratch")
+    files = {}
+    for name, expected in PINS.items():
+        p = root / name
+        data = p.read_bytes()
+        if p.is_symlink() or sha(data) != expected:
+            raise ValueError(name)
+        files[name] = data.decode()
+    dst.mkdir()
+    for tag in ("VLR", "VHD"):
+        lv = f"launch_scratch_{tag}.sh"
+        new = f"launch_scratch_{tag}1.sh"
+        launcher = spacing(files[lv])
+        launcher = once(launcher, 'gate "gen $g collect+train" || exit 8',
+                        'gate "gen $g collect+train" "${2:-cold}" || exit 8')
+        data = launcher.encode()
+        (dst / new).write_bytes(data)
+        driver = spacing(files[f"run_{tag}.sh"])
+        driver = once(driver, f"$B/{lv}", f"$B/{new}")
+        header = HEADER.replace("@TAG@", tag).replace("@SHA@", sha(data)).replace("@PR@", pr)
+        driver = once(driver, 'ready() { "$READY"', header + 'ready() { amendment || exit $?; "$READY"')
+        driver = once(driver, 'gate "cell $cell" || exit 8', 'gate "cell $cell" "$(handoff)" || exit 8')
+        driver = once(driver, 'log "cell $cell done"', 'log "cell $cell done"\n  LAST_OK=$SECONDS')
+        driver = once(driver, '"$LVL" loop >>', '"$LVL" loop "$(handoff)" >>')
+        driver = once(driver, 'launcher_rc "$A$G" $rc', 'launcher_rc "$A$G" $rc\n    if [ "$rc" = 0 ]; then LAST_OK=$SECONDS; fi')
+        (dst / f"run_{tag}1.sh").write_bytes(driver.encode())
+    for path in sorted(dst.iterdir()):
+        print(sha(path.read_bytes()), path.name, sep="  ")
+
+
+if __name__ == "__main__":
+    build(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

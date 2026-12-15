@@ -1,5 +1,7 @@
 # 2026-12-14: RL — run VLR: three learning-rate lines (5e-4 / 1e-3 / 2.5e-4) from the main line's newest net after VGR, with a step-vs-slope reading (registered; not launched)
 
+[Scheduling amendment](2026-12-15-rl-scratch-handoff-spacing.md) for clean handoffs after the coordinator's boundary stop. Decisions and producer pins stay unchanged.
+
 Bank: `rl-scratch-gumbel-20261206`. This record launches nothing. The coordinator installs the apparatus and queues the
 driver behind run VGR ([record](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md)). The driver refuses to start until
 VGR has finished with a sealed decision, and while any other bank stage or driver is running.
