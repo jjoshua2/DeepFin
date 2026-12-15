@@ -1,6 +1,6 @@
 # 2026-12-15 · Can a wider feed-forward layer help selected boards?
 
-**CPU mechanism screen · preregistration · no width study result yet.** The [previous screen](2026-12-15-rl-scratch-tied-routing.md) found a gain below the chosen screen size for routing an extra pass through four blocks. This study asks a separate question on fresh games. Can a cheap signal at a single layer predict the benefit of another 384 Mish units there? Success would justify a routing cost measurement. It carries no playing-strength or deployment decision.
+**[NOMINATE_TIMING_ONLY](#verdict-on-2026-12-15)** on 18,432 held-out positions. The [previous screen](2026-12-15-rl-scratch-tied-routing.md) found a gain below the chosen screen size for routing an extra pass through four blocks. This study asks a separate question on fresh games. Can a cheap signal at a single layer predict the benefit of another 384 Mish units there? Success would justify a routing cost measurement. It carries no playing-strength or deployment decision.
 
 ## One intervention
 
@@ -58,3 +58,62 @@ nice -n 19 taskset -c "$CORES" "$CPU_PY" -IB "$SRC/width.py" run --archive "$ARC
 ```
 
 Budget one CPU thread, roughly one hour plus I/O, at most four wall hours, under 6 GiB peak RSS and under 6 GiB output. Limits are checked between batches and stages and before sealing. A single operation can overshoot. A failed check, missing seal, nonfinite result or budget breach means **INCOMPLETE**. Preserve the attempt. Retry an infrastructure failure only from identical inputs and code in a new directory within the remaining budget, without looking at partial gains. Record corrections before reruns and reuse sealed observations for estimator fixes. Require independent replay and non-author review before interpreting the result.
+
+## Verdict on 2026-12-15
+
+**NOMINATE_TIMING_ONLY.** The selector used the extra 384 units on 4,910 of 18,432 held-out boards (26.64%). Compared with random routing at the same per-generation count, it reduced loss by **0.006367 nat per input** [0.005052, 0.007675]. All six generations improved. The next question is whether computing the selection and dispatching a smaller batch costs less than running the wide layer on every board. This screen establishes no GPU speedup or playing-strength result.
+
+| VH generation | Extra branch calls in 3,072 boards | Coverage | Gain over random | Rank correlation |
+|---|---:|---:|---:|---:|
+| 204 | 785 | 25.55% | +0.007745 | +0.0464 |
+| 205 | 795 | 25.88% | +0.008281 | +0.0470 |
+| 206 | 822 | 26.76% | +0.004623 | −0.0028 |
+| 207 | 812 | 26.43% | +0.004761 | +0.0153 |
+| 208 | 859 | 27.96% | +0.006119 | +0.0288 |
+| 209 | 837 | 27.25% | +0.006673 | +0.0396 |
+
+Both matrices changed on 287 of 288 updates. Only the first hidden update stayed zero, as expected from initialization. Median absolute loss change was 0.074001. This clears the intervention floors of 192 steps and 0.001 nat. All coverage checks passed. Gain exceeded 0.002, the resampled lower bound exceeded zero, six generations exceeded the required four positive readings, and routed loss was below always-short.
+
+| Allocation | Mean loss in nats |
+|---|---:|
+| Always short | 1.571325 |
+| Random at the observed counts, in expectation | 1.569311 |
+| Always wide | 1.563758 |
+| Frozen selector | 1.562944 |
+
+The 0.000815 difference from always-wide is descriptive. Only the comparison with count-matched random routing has the registered interval. These are full-search self-play positions with stored targets. Search leaves, including fast moves and padded batches, can have a different distribution.
+
+### Where width helped
+
+Policy contributed +0.005986 nat (94.0%) and weighted WDL +0.000381. Within each generation, grouping by increasing selector score gave the following mean benefit of extra width, averaged equally across generations. Most of the separation came from the top two deciles.
+
+| Score decile | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Short minus wide | −.00368 | −.00486 | −.00298 | +.00206 | −.00247 | +.00218 | −.00150 | +.00768 | +.02396 | +.05536 |
+
+A descriptive recount split the saved predictions by the original decision. Selected positions averaged 34.7 legal moves and 1.595 nats of short policy loss, compared with 29.2 and 1.327 on skipped positions. Widening reduced combined loss by 0.03146 on average on selected boards and increased it by 0.00111 on skipped boards. Only 2,145 of 4,910 selected boards improved. Larger gains on a minority of boards outweighed the losses. The selector identified where extra capacity paid on average, with weak rank correlations across individual boards.
+
+The count-matched hash control yielded −0.000629. Choosing the best boards in hindsight at the same counts would give +0.057646. The selector captured 11.0% of that bound. Recomputing coverage within each retained group gave +0.007262 excluding one-hot targets (14,669 boards), +0.006490 with root priors (18,237), +0.006531 with stable reconstructions (18,151) and +0.005329 excluding resignations (7,034).
+
+### Did it fix confident mistakes?
+
+Confidence means a short prediction of at least 0.8. A policy conflict means its chosen move lies outside all maxima of the stored policy. WDL uses the recorded result. These groups overlap.
+
+| Short prediction | Routed | Skipped | Expected routed at random |
+|---|---:|---:|---:|
+| Policy conflict | 2,435 | 5,929 | 2,228.0 |
+| Confident policy conflict | 194 | 346 | 143.8 |
+| WDL mismatch | 2,069 | 3,865 | 1,580.9 |
+| Confident WDL mismatch | 15 | 247 | 69.7 |
+| Absolute expected-score error ≥ 1 | 1,758 | 2,598 | 1,160.5 |
+
+Routing fixed 84 top policy choices and broke 81. For WDL it fixed 105 and broke 100. Always widening fixed 303 and broke 335 for policy, and fixed 338 and broke 400 for WDL. Neither allocation flipped a confident prediction between correct and incorrect. Most of the gain is in probability assignments. In particular, the selector missed 247 of 262 confident WDL errors.
+
+### Execution and evidence
+
+The actor stayed frozen. All 576 routed batches matched the corresponding dense paths exactly on normalized tokens and logits. Maximum logit difference for the concatenated wide check was 0.00000763. At the observed coverage the extra layer used 3,351,893 multiply-accumulates per input on average. The arithmetic model above leaves only 3.49% of the always-wide total to save before scheduling costs. The single registered CPU run took 28 minutes 38 seconds, peaked at 1.20 GiB resident memory and used zero GPU hours. No new games were played.
+
+- The [numerical report](results/2026-12-15-rl-scratch-optional-width/report.json) contains the cohort deciles, overlapping event counts and sensitivity cuts. The [descriptive split](results/2026-12-15-rl-scratch-optional-width/subsets.json) and [recount](results/2026-12-15-rl-scratch-optional-width/recount.py.txt) use only sealed outputs and the unchanged decision. The [resource record](results/2026-12-15-rl-scratch-optional-width/cost.json) covers the original study.
+- Registration merge `c7274a397ac6f52dd98fb618bfa67f99340d6d73`. Private evidence set `analysis_width_screen_20261215` preserves the frozen inputs, actor, optional layer, observations, fit, calibration, locks, run logs and independent checks. Study inventory SHA-256 `2c59a787483d6892ce2a96f0c731c73846f37de33a69abe726f25319c63362a3`.
+- The registered replay matched. A non-author reconstruction checked every selected row and opening against 838,062 raw rows and the prior exclusions, refit the predictor by singular value decomposition and repeated all 10,000 opening resamples. The largest discrepancy across 434 floating-point fields was below 8 × 10⁻¹³.
+- Across all cohorts the reviewer replayed 36,864 games, checked 1,131,093 legal-move entries and confirmed all 7,078 natural results. Resignations and adjudications were used as recorded. Physical replay matched 27,648 feature vectors, 24,576 predictions per exit and all 576 sparse batches. The reviewer used the saved optional weights without independently repeating the optimizer steps.
