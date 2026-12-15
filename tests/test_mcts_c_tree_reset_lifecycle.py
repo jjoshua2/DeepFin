@@ -27,15 +27,36 @@ def _expanded_start(
 
 def _start(
     tree: MCTSTree, cb: CBoard, root: int, actions: NDArray[np.int32],
-    priors: NDArray[np.float64], enc: NDArray[np.float32],
+    priors: NDArray[np.float64], enc: NDArray[np.float32], *, vloss_weight: int = 1,
 ) -> int | None:
     return tree.start_gumbel_sims(
         [cb], np.array([root], dtype=np.int32),
         [[int(actions[0]), int(actions[1])]],
         [np.zeros(4672, dtype=np.float64)], [priors],
         np.array([2], dtype=np.int32), np.array([0.25], dtype=np.float64),
-        0.1, 50.0, 2.5, 1.2, True, enc, 1, 1, 0,
+        0.1, 50.0, 2.5, 1.2, True, enc, vloss_weight, 1, 0,
     )
+
+
+@pytest.mark.parametrize("reset_method", [None, "reset", "reset_compact"])
+def test_replacing_pending_gumbel_search_releases_only_its_virtual_loss(reset_method: str | None) -> None:
+    tree = MCTSTree()
+    cb, root, actions, priors = _expanded_start(tree)
+    enc = np.empty((4, 146, 8, 8), dtype=np.float32)
+    assert _start(tree, cb, root, actions, priors, enc) == 2
+    assert sum(tree.get_virtual_loss(i) for i in range(tree.node_count())) == 2
+    if reset_method is not None:
+        getattr(tree, reset_method)()
+        cb, root, actions, priors = _expanded_start(tree)
+
+    # Another walker holds its own penalty, possibly on a reused node id.
+    path = np.array([root, tree.find_child(root, int(actions[0]))], dtype=np.int32)
+    tree.apply_vloss_path(path)
+    assert _start(tree, cb, root, actions, priors, enc, vloss_weight=0) == 2
+    assert tree.get_virtual_loss(int(path[1])) == 1
+    tree.remove_vloss_path(path)
+    assert all(tree.get_virtual_loss(i) == 0 for i in range(tree.node_count()))
+    assert tree.get_children_visits(root)[1].sum() == 0
 
 
 @pytest.mark.parametrize("reset_method", ["reset", "reset_compact"])
