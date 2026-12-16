@@ -194,7 +194,55 @@ def test_train_flags_rebuild_a_runs_pinned_train_recipe_without_the_arm_flags(
     changed.write_text(json.dumps({**cfg, "changes": [{"diff": {"lr": {"was": 1e-3, "now": 5e-4}}, "argv": []}]}))
     with pytest.raises(SystemExit, match="touch train flag"):
         screen.main(["train-flags", "--run-config", str(changed), "--out", str(out)])
-    assert screen.main(["train-flags", "--run-config", str(changed), "--accept-changes", "--out", str(out)]) == 0
+    with pytest.raises(SystemExit, match="--registered-sources"):
+        screen.main(["train-flags", "--run-config", str(changed), "--accept-changes", "--out", str(out)])
+
+
+def test_train_recipe_checks_each_source_and_the_initial_optimizer(tmp_path: Path) -> None:
+    from scripts import value_game_weighting_screen as screen
+
+    stores = [tmp_path / f"gen_{g:04d}" / "collect" for g in range(51, 61)]
+    expected = {"snapshot_updates": [125], "weight_average": "tail", "value_head_lr_mult": 0.25, "w_wdl": 0.25}
+    for g, d in enumerate(stores, 51):
+        p = d.parent / "train" / "manifest.json"
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"generation": g, "stage": "train", "config": {"settings": expected},
+                                 "inputs": {k: {"sha256": "start"} for k in ("init_checkpoint", "prev_trainer_checkpoint")}}))
+    screen._check_train_seals(stores, expected, "start")
+    with pytest.raises(SystemExit, match="51 through 60"):
+        screen._check_train_seals(stores[:-1], expected, "start")
+    for i in (0, 4, 9):
+        p = stores[i].parent / "train" / "manifest.json"
+        saved = p.read_text()
+        obj = json.loads(saved)
+        obj["config"]["settings"]["w_wdl"] = 1.0
+        p.write_text(json.dumps(obj))
+        with pytest.raises(SystemExit, match="train settings disagree"):
+            screen._check_train_seals(stores, expected, "start")
+        p.write_text(saved)
+    p = stores[0].parent / "train" / "manifest.json"
+    obj = json.loads(p.read_text())
+    obj["inputs"]["prev_trainer_checkpoint"]["sha256"] = "other"
+    p.write_text(json.dumps(obj))
+    with pytest.raises(SystemExit, match="VA50"):
+        screen._check_train_seals(stores, expected, "start")
+
+
+def test_registered_eval_refuses_missing_or_duplicate_arms_before_loading(tmp_path: Path) -> None:
+    from scripts import value_game_weighting_screen as screen
+
+    args = ["eval", "--sources-file", "absent", "--control", "position", "--registered", "average",
+            "--model", "position=a", "--model", "sqrt=b", "--out", str(tmp_path / "eval")]
+    with pytest.raises(SystemExit, match="registered screen"):
+        screen.main(args)
+    with pytest.raises(SystemExit, match="unique"):
+        screen.main([*args, "--model", "sqrt=c"])
+    with pytest.raises(SystemExit, match="registered screen"):
+        screen.main([*args, "--model", "game=c", "--model", "cap3=d"])
+    with pytest.raises(SystemExit, match="0 or 8"):
+        screen.main(["weights", "--registered", "--value-rows-per-game", "3", "--sources-file", "absent",
+                     "--out", str(tmp_path / "eval")])
+    assert not (tmp_path / "eval").exists()
 
 
 # --- replay from one checkpoint, and the screen script --------------------------------------------------------------
@@ -313,7 +361,85 @@ def test_the_screen_script_reports_weights_and_compares_arms_on_the_same_held_ou
     assert ev["metrics"]["all"]["game"]["row"]["rows"] == ev["heldout_value_rows"]
     twin = ev["paired_vs_control"]["twin"]["all"]["nll"]
     assert twin["row_weighted"] == {"diff": 0.0, "ci95": [0.0, 0.0]}
-    assert ev["screen_verdict"]["twin"] == "NEUTRAL"
-    assert ev["screen_verdict"]["game"] in ("PROMISING", "NEUTRAL", "HARMFUL")
+    assert "screen_verdict" not in ev
+    assert "custody" not in ev
+    assert ev["exploratory_verdict"]["twin"] == "NEUTRAL"
+    assert ev["exploratory_verdict"]["game"] in ("PROMISING", "NEUTRAL", "HARMFUL")
     assert any(k.startswith("short") for k in ev["metrics"])
     assert any(k.startswith("long") for k in ev["metrics"])
+
+
+def test_registered_eval_checks_the_recipe_before_loading_a_model(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl import weighting_custody
+    from chess_anti_engine.uci import model_loader
+    from scripts import value_game_weighting_screen as screen
+
+    sources = tmp_path / "sources"
+    sources.write_text("example\n")
+    report = tmp_path / "result.json"
+    args = ["eval", "--sources-file", str(sources), "--registered", "average", "--control", "position",
+            "--model", "position=a", "--model", "sqrt=b", "--model", "game=c", "--out", str(report)]
+    monkeypatch.setattr(screen, "_source_tables", lambda _: [])
+    monkeypatch.setattr(screen, "_registered_recipe", lambda *_: ([], {"w_wdl": 0.25}))
+    monkeypatch.setattr(model_loader, "load_model_from_checkpoint", lambda *_a, **_kw: pytest.fail("premature load"))
+
+    def verify(srcs: list, models: dict, *, control: str, role: str) -> dict:
+        assert srcs == []
+        assert models == {"position": "a", "sqrt": "b", "game": "c"}
+        assert control == "position"
+        assert role == "average"
+        return {"settings": {"w_wdl": 1.0}}
+
+    monkeypatch.setattr(weighting_custody, "verify_replays", verify)
+    with pytest.raises(SystemExit, match="settings differ"):
+        screen.main(args)
+    assert not report.exists()
+
+
+def test_registered_evaluator_matches_clean_producer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl import common
+    from scripts import value_game_weighting_screen as screen
+
+    args = screen.parser().parse_args(["eval", "--model", "position=a", "--control", "position",
+                                       "--sources-file", "s", "--out", "o", "--device", "cuda"])
+    pin = {"sha": "a" * 40, "dirty": False}
+    monkeypatch.setattr(common, "git_identity", lambda: dict(pin))
+    assert screen._registered_evaluator(args, pin) == {
+        "git": pin, "device": "cuda", "batch": 1024, "seed": 0, "bootstrap": 2000}
+    with pytest.raises(SystemExit, match="revision"):
+        screen._registered_evaluator(args, {**pin, "sha": "b" * 40})
+    for key, value in [("device", "cpu"), ("batch", 16), ("allow_busy_gpu", "override")]:
+        with monkeypatch.context() as patch:
+            patch.setattr(args, key, value)
+            with pytest.raises(SystemExit, match="registered screen"):
+                screen._registered_evaluator(args, pin)
+    pin["dirty"] = True
+    with pytest.raises(SystemExit, match="revision"):
+        screen._registered_evaluator(args, pin)
+
+
+
+def test_registered_logits_retain_source_order_masks_and_plies(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from scripts import value_game_weighting_screen as screen
+
+    srcs = [{"table": SimpleNamespace(ply=np.array([5, 8, 17])), "held": np.array([True, False, True])},
+            {"table": SimpleNamespace(ply=np.array([21])), "held": np.array([True])}]
+    combined = {"game": np.array([1, 1, 0]), "game_source": np.array([1, 0]), "game_ids": np.array([17, 31]),
+                "value": np.array([True, False, True]), "target": np.array([1, 0, 2])}
+    logits = {name: np.arange(9, dtype=np.float32).reshape(3, 3) + i
+              for i, name in enumerate(("position", "sqrt", "game"))}
+    path = tmp_path / "eval_avg.npz"
+    assert screen._save_logits(path, srcs, combined, logits) == _sha(path)
+    with np.load(path, allow_pickle=False) as arrays:
+        assert arrays["source"].tolist() == [0, 0, 1]
+        assert arrays["game_id"].tolist() == [31, 31, 17]
+        assert arrays["ply"].tolist() == [5, 17, 21]
+        for name in ("value", "target"):
+            np.testing.assert_array_equal(arrays[name], combined[name])
+        for name in logits:
+            np.testing.assert_array_equal(arrays[name], logits[name])
+    with pytest.raises(FileExistsError):
+        screen._save_logits(path, srcs, combined, logits)

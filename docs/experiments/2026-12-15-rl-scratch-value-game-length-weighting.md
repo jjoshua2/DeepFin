@@ -1,8 +1,13 @@
 # 2026-12-15 · Does weighting the value loss by game help the value head?
 
-**Status: registered, nothing run.** Stage 1 (three offline replays and a held-out screen) is ready to run on an idle
-GPU. Stage 2 (a strength match) runs only if the screen reads PROMISING for some arm. Nothing here touches a running
-job, a live config or a default: the flag is opt-in and `position` (the default) leaves training bit-identical.
+**Registration amended on 2026-12-16, before training.** After merge and Stage 0 verification, Stage 1 runs three offline
+replays and a held-out screen on an idle GPU. Stage 2 (a strength match) runs only if the screen reads PROMISING for an arm.
+The flag is opt-in and `position` keeps the existing training behavior.
+
+The original Stage 0 command refused four recorded changes on the actual VS3 configuration. This amendment
+verifies all ten train manifests before accepting them and pins the raw VA50 initializer through VS51's train
+inputs. It also requires complete replay evidence and saves the held-out logits. The arms, seeds, data,
+thresholds, tie order and strength rule remain unchanged.
 
 ## Question
 
@@ -17,9 +22,8 @@ differ only in the per-row weight on the WDL value term (`--value-game-weighting
 
 n is the number of value rows the whole game contributes to training after every filter (network-turn rows with a
 value target, as the trainer counts them), never the count inside a minibatch. The weights are scaled so their mean
-over each phase's value rows is exactly 1.0, so on average over a phase the value term's scale and its share against
-the policy loss are unchanged. Rows, the policy loss, sampling, optimizer, number of updates and seeds are identical
-across arms; only the value term's per-row weight moves.
+over each phase's value rows is 1.0. The weighted loss and gradient can still change. All arms use the same
+rows, policy-loss formula, sampling, optimizer, update count and seeds.
 
 ### The existing cap (`--value-rows-per-game`), an optional fourth arm
 
@@ -68,18 +72,20 @@ either, and why only a strength match can nominate a change.
 ## Departures from, and additions to, the owner's brief
 
 1. **Normalisation is per phase, not over the whole replay.** Each replay window (a training phase) normalises its
-   own value rows to mean 1.0. The mean over every presentation in the replay is then also 1.0, and on average over
-   a phase the value-loss scale equals the control's. A single batch can sit above or below 1 (under `game`, a batch
-   heavy in long-game rows sits below). A single replay-wide constant would let the scale drift between windows with
-   their mix of game lengths. The `weights` report gives the replay-wide view. Each window's train-loss columns are
-   the weighted loss, so they are not comparable across arms; held-out metrics are.
-2. **The replay starts from a checkpoint with its optimizer state.** `simple_rl_loop.py replay` gains
-   `--init-checkpoint` (exactly one of it and `--model-config`), so all three arms start from VA50's raw net and
-   NAdamW state and replay arm VS10's own collects 51–60. The control `position` arm is therefore close to a re-run of
-   VS 51–60's training (not identical: a different seed, and window 1 is generation 51 alone).
-3. **The recipe is copied mechanically.** `value_game_weighting_screen.py train-flags` writes the train flags `run_VS3`
-   pinned in its `run_config.json`, parses them back and refuses unless every pinned value is reproduced. The three
-   flags an arm sets itself are left out.
+   own value rows to mean 1.0. The mean over every presentation in the replay is then also 1.0. A single batch can sit
+   above or below 1 (under `game`, a batch heavy in long-game rows sits below). A single replay-wide constant
+   would let the scale drift between windows with their mix of game lengths. The `weights` report gives the
+   replay-wide view. Each window reports its weighted training loss. Use the held-out metrics to compare arms.
+2. **Start from VA50's raw model and NAdamW state.** The VS3 loop inherited generation 50. Its run configuration
+   has `init_checkpoint: null` because it records the original initialization. The generation 51 train manifest
+   binds *both* `init_checkpoint` and `prev_trainer_checkpoint` to the SHA256 of VA50's raw model,
+   `9872245ec476ff8c87c1b2dd2e0432ce002e3de75027271aa668340d65da77b1`.
+   The replay uses a different seed. Its first window contains only generation 51.
+3. **Reconstruct the train recipe from the VS3 seals.** The pinned run has four changes to training flags,
+   `snapshot_updates=125`, `value_head_lr_mult=0.25`, `w_wdl=0.25` and `weight_average=tail`.
+   `--accept-changes` requires a matching run configuration and the same normalized settings in every train
+   manifest from generations 51–60. The replay sets its own weighting, optimizer initialization and warmup.
+   Row packing is an unpinned execution option and stays at its default.
 4. **Game ids and counts are verified, and a mismatch is a refusal, not a warning.** For every source collect and
    every phase: no game id in more than one shard, no repeated (game, ply), shard row counts equal to `games.jsonl`'s
    `rows` for every game, no game id in two window generations, and each phase's train rows hold whole games.
@@ -94,7 +100,9 @@ either, and why only a strength match can nominate a change.
 
 ## Stage 0 · CPU: verify the replay and report the weights
 
-Reads only. Refusal of any check stops the experiment before any GPU time.
+Use a CPU-only interpreter. Check source order and hashes, the generation 51 initializer, normalized train
+settings and the replay source and snapshot schedule. Validate every game count and record the training
+weights. Any failed command stops the sequence before the GPU stage.
 
 ## Stage 1 · GPU: three replays and the held-out screen
 
@@ -113,65 +121,93 @@ Reads only. Refusal of any check stops the experiment before any GPU time.
 
 ### Commands
 
-Run on the training host, only when the GPU is idle (`replay` and `eval` both refuse beside a GPU job; nothing here
-pauses or interrupts one). `$PY` is the production venv's python. Every output goes to a new directory in the bank.
+Use a clean, detached worktree at the exact merged commit containing this amendment. Build all six native
+extensions for both CPython 3.13 (CPU) and 3.10 (GPU) in that same worktree and verify both sets before
+launch, as in the [tied-panel registration](2026-12-16-rl-scratch-tied-panel.md).
+Set `W` to that worktree, `PIN` to the full commit, `CPU` to the CPU-only interpreter and `PY` to the production
+interpreter. Set `B` to the archival root and `O` to a new absolute output directory. Use a fresh output name
+for a new attempt. Keep the bank idle throughout. Neither the run nor these commands pause other jobs.
+Run the complete block as a Bash script. A failed check, gate, replay or evaluation exits immediately.
 
 ```bash
-B=$HOME/chess-artifacts/operations/rl-scratch-gumbel-20261206
-W=$HOME/projects/chess-worktrees/vgw-20261215
-O=$B/vgw_20261215
-PIN=<sha of main including this PR>
-
-git -C <main checkout> worktree add --detach "$W" "$PIN"
-(cd "$W" && "$PY" scripts/build_production_extensions.py)
-
-set -euo pipefail   # any failed step or check below stops the script before GPU time
-mkdir -p "$O"
-for g in $(seq 51 60); do printf '%s\n' "$B/run_VS3/loop/gen_$(printf %04d "$g")/collect"; done > "$O/sources.txt"
-test -f "$B/run_VA/loop/gen_0050/train/model.pt"
-test -f "$B/run_VS3/loop/run_config.json"
-xargs -n1 test -d < "$O/sources.txt"
-echo paths ok
-
+set -euo pipefail
+[[ ! -v CAE_ALLOW_BUSY_GPU && ! -v CAE_GPU_GATE_PASSED && ! -v CAE_GPU_GATE_TEST ]]
+: "${W:?}" "${PIN:?}" "${B:?}" "${O:?}" "${CPU:?}" "${PY:?}"
+[[ "$W" == /* && "$B" == /* && "$O" == /* ]]
 cd "$W"
-# Stage 0 (CPU)
-"$PY" scripts/value_game_weighting_screen.py train-flags --run-config "$B/run_VS3/loop/run_config.json" --out "$O/flags.txt"
-"$PY" scripts/value_game_weighting_screen.py weights --sources-file "$O/sources.txt" --out "$O/weights.json"
-mapfile -t FLAGS < "$O/flags.txt"
-i=$(printf '%s\n' "${FLAGS[@]}" | grep -nx -- '--value-rows-per-game' | cut -d: -f1 || true)
-if [ -n "$i" ] && [ "${FLAGS[$i]}" = 0 ]; then echo "no cap pinned"
-else echo "STOP: run_VS3 pinned a value-row cap (amend the record before any arm)"; exit 1; fi
+head=$(git rev-parse HEAD)
+changes=$(git status --porcelain)
+[[ "$head" == "$PIN" && -z "$changes" ]]
+[[ ! -e "$B/STOP_ALL" ]]
+mkdir "$O"
+arms=(position sqrt game)
+cap=0
+case "${VGW_CAP8:-0}" in
+  0) ;;
+  1) arms+=(cap8); cap=8 ;;
+  *) exit 2 ;;
+esac
+CFG="$B/run_VS3/loop/run_config.json"
+INIT="$B/run_VA/loop/gen_0050/train/model.pt"
+[[ -s "$CFG" && -s "$INIT" ]]
+for g in {51..60}; do
+  printf -v store '%s/run_VS3/loop/gen_%04d/collect' "$B" "$g"
+  [[ -s "$store/manifest.json" && -s "$store/../train/manifest.json" ]]
+  printf '%s\n' "$store"
+done > "$O/sources.txt"
 
-# Stage 1 (GPU): one arm at a time
-for arm in position sqrt game; do
+# Stage 0. The registered mode checks the full plan without training or inference.
+"$CPU" scripts/value_game_weighting_screen.py train-flags --run-config "$CFG" \
+  --accept-changes --registered-sources "$O/sources.txt" --out "$O/flags.txt"
+"$CPU" scripts/value_game_weighting_screen.py weights --registered \
+  --sources-file "$O/sources.txt" --value-rows-per-game "$cap" --out "$O/weights.json"
+[[ -s "$O/flags.txt" && -s "$O/weights.json" ]]
+mapfile -t FLAGS < "$O/flags.txt"
+
+# Stage 1. Never evaluate a partial replay.
+for arm in "${arms[@]}"; do
+  options=(--value-game-weighting "$arm")
+  if [[ "$arm" == cap8 ]]; then options=(--value-rows-per-game 8); fi
+  [[ ! -e "$B/STOP_ALL" ]]
   "$PY" scripts/simple_rl_loop.py replay --out-dir "$O/arm_$arm" --sources-file "$O/sources.txt" \
-    --init-checkpoint "$B/run_VA/loop/gen_0050/train/model.pt" --seed 2026121501 --device cuda \
-    "${FLAGS[@]}" --init-optimizer-state checkpoint --warmup-steps 0 --value-game-weighting "$arm"
+    --init-checkpoint "$INIT" --seed 2026121501 --device cuda "${FLAGS[@]}" \
+    --init-optimizer-state checkpoint --warmup-steps 0 "${options[@]}"
+  [[ -s "$O/arm_$arm/replay_manifest.json" && -s "$O/arm_$arm/model.pt" && -s "$O/arm_$arm/model_avg.pt" ]]
 done
 
-# The screen: playing nets (deciding), then raw nets (reported)
-"$PY" scripts/value_game_weighting_screen.py eval --sources-file "$O/sources.txt" --device cuda --control position \
-  --model position="$O/arm_position/model_avg.pt" --model sqrt="$O/arm_sqrt/model_avg.pt" \
-  --model game="$O/arm_game/model_avg.pt" --out "$O/eval_avg.json"
-"$PY" scripts/value_game_weighting_screen.py eval --sources-file "$O/sources.txt" --device cuda --control position \
-  --model position="$O/arm_position/model.pt" --model sqrt="$O/arm_sqrt/model.pt" \
-  --model game="$O/arm_game/model.pt" --out "$O/eval_raw.json"
+for role in average raw; do
+  [[ ! -e "$B/STOP_ALL" ]]
+  case "$role" in
+    average) model=model_avg.pt; report=eval_avg.json ;;
+    raw) model=model.pt; report=eval_raw.json ;;
+  esac
+  models=()
+  for arm in "${arms[@]}"; do models+=(--model "$arm=$O/arm_$arm/$model"); done
+  "$PY" scripts/value_game_weighting_screen.py eval --registered "$role" \
+    --sources-file "$O/sources.txt" --device cuda --control position \
+    "${models[@]}" --out "$O/$report"
+  [[ -s "$O/$report" && -s "$O/${report%.json}.npz" ]]
+done
 ```
 
-**Optional fourth arm, `cap8`** (not run by default): add `--value-rows-per-game 8` to the `weights` command (its
-weights are then reported beside the schemes), train it with the same loop body and
-`--value-rows-per-game 8` in place of `--value-game-weighting "$arm"`, into `$O/arm_cap8`, and add
-`--model cap8="$O/arm_cap8/model_avg.pt"` (or `model.pt`) to each `eval`. It is read by the same rule as the other
-arms.
+**Optional fourth arm.** Set `VGW_CAP8=1` before Stage 0 to include `cap8` in the weight report, training,
+both evaluations and the same Stage 2 selection rule. The default is three arms. Freeze this choice before
+training and keep it unchanged through recovery.
 
 **Duplicate game ids.** Game ids are content hashes, so two identical games share one id (each collect counts them
 in `stats.duplicate_game_ids`). The weighting cannot split such rows by game, so `weights` refuses a repeated id
 inside a collect (and the replay already refuses one across collects). If stage 0 stops on it, the experiment stops:
 the fix is an amendment that names the games, never a silent merge of their rows.
 
-If `run_VS3`'s collects or VA50's checkpoint sit elsewhere than these paths, stop and correct the paths in an
-amendment: the sources must be VS 51–60 and the start must be the net `run_VS3` started from (its `run_config.json`
-`init_checkpoint`). If the GPU gate refuses, wait; never pass `--allow-busy-gpu`.
+If any path differs, stop and amend this record. A gate refusal requires a later idle opportunity.
+The two registered evaluations check the same ordered sources, holdout masks, replay lineage and output
+hashes before loading contenders. Unregistered comparisons emit only `exploratory_verdict`.
+
+Each registered report records `logits_sha256` for the adjacent `eval_avg.npz` or `eval_raw.npz`.
+Keep these files for independent replay of every metric and interval. They contain all held-out plies in
+source and shard order, with zero-based `source`, original `game_id` and `ply`, the network-turn mask
+`value`, outcome `target` and a three-column WDL logit array per arm. The deciding rows use `value`.
+Check the source identities and reproduce the screen from the retained logits before proceeding to Stage 2.
 
 ### Validity (checked before any verdict; a failure makes the stage INVALID, not a negative result)
 
@@ -208,8 +244,8 @@ differences (short / long, length bins, outcome, opponent); the weight report.
 
 ## Stage 2 · gated: a strength match at equal cost
 
-Only if stage 1 names a PROMISING arm X. Arm X and the control trained the same rows with the same number of updates
-on the same net, so their training cost is equal; the match plays both at the same simulation count.
+Only if stage 1 names a PROMISING arm X. The replay arms use the same architecture, rows and update count.
+Record elapsed costs separately. The match plays both at the same simulation count.
 
 - **Primary:** X's playing net against the control's at 256 simulations, `matched_sims` with the training search
   shape, 1,600 games = 800 opening pairs from the loop's unseen evaluation openings (`eval.pgn` in `run_VS3`'s
@@ -220,33 +256,99 @@ on the same net, so their training cost is equal; the match plays both at the sa
   arm); it does not adopt the setting. Direct matches have disagreed with the Stockfish ruler before (arm VF), so the
   match is a gate, not a strength claim.
 
-```bash
-OPEN=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["openings_dir"])' "$B/run_VS3/loop/run_config.json")
-RULE=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["draw_rule"])' "$B/run_VS3/loop/run_config.json")
-TB=$("$PY" -m chess_anti_engine.utils.syzygy)   # the production pair; check it lists both dirs
-X=sqrt   # or game (or cap8): the arm stage 1 named
-for sims_games in 256:1600 100:800; do
-  sims=${sims_games%:*}; games=${sims_games#*:}
-  "$PY" scripts/arena_standard.py --candidate "$O/arm_$X/model_avg.pt" --reference "$O/arm_position/model_avg.pt" \
-    --mode matched_sims --search-shape training --sims "$sims" --games "$games" \
-    --openings "$OPEN/eval.pgn" --opening-plies 16 --draw-rule "$RULE" --syzygy "$TB" \
-    --device cuda --seed 2026121502 --label "vgw-$X-vs-position-$sims" \
-    --out "$O/match_$sims.jsonl" --games-out "$O/match_${sims}_games.jsonl" || break
-done
-```
+Use the same environment and worktree after the validity checks. VS3 records the threefold rule and an
+absolute openings directory. Its split summary gives a 16-ply cap and 4,000 evaluation lines. Use the
+recorded tablebase pair. No default challenger is assumed.
 
-Check `openings_dir` and `draw_rule` against `run_VS3`'s config before the run. A relative `openings_dir` is relative
-to the main checkout.
+```bash
+set -euo pipefail
+[[ ! -v CAE_ALLOW_BUSY_GPU && ! -v CAE_GPU_GATE_PASSED && ! -v CAE_GPU_GATE_TEST ]]
+: "${W:?}" "${PIN:?}" "${B:?}" "${O:?}" "${CPU:?}" "${PY:?}"
+cd "$W"
+head=$(git rev-parse HEAD)
+changes=$(git status --porcelain)
+[[ "$head" == "$PIN" && -z "$changes" && ! -e "$B/STOP_ALL" ]]
+CFG="$B/run_VS3/loop/run_config.json"
+X=$("$CPU" - "$O" "$PIN" "$CFG" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+from chess_anti_engine.simple_rl.openings import verify_split
+from chess_anti_engine.simple_rl.game_weighting import screen_verdict
+from chess_anti_engine.utils.syzygy import require_tablebases
+out, pin, cfg = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+def require(ok):
+    if not ok:
+        raise SystemExit("invalid evidence for Stage 2")
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+require(digest(cfg) == "05cb5c2d910b29a95f26476b3ca71fd8a76c1c586c26756412b5d78dc4255c48")
+settings = json.loads(cfg.read_text())["settings"]
+openings = Path(settings["openings_dir"])
+require(openings.is_absolute() and settings["draw_rule"] == "threefold")
+require((openings / "manifest.json").is_file())
+verify_split(openings, files=("eval.pgn", "summary.json"))
+require(json.loads((openings / "summary.json").read_text())["eval_max_plies"] == 16)
+require_tablebases(settings["syzygy"])
+avg, raw = [json.loads((out / f"eval_{key}.json").read_text()) for key in ("avg", "raw")]
+require(avg["registered_role"] == "average" and raw["registered_role"] == "raw")
+for key in ("heldout_games", "heldout_value_rows"):
+    require(avg[key] == raw[key] > 0)
+require(avg["custody"]["split_sha256"] == raw["custody"]["split_sha256"])
+require(avg["custody"]["presentations"] == raw["custody"]["presentations"])
+cap = json.loads((out / "weights.json").read_text())["value_rows_per_game_cap"]
+require(cap is None or cap["r"] == 8)
+challengers = ["sqrt", "game"] + (["cap8"] if cap else [])
+for report, role in ((avg, "avg"), (raw, "raw")):
+    require(report["logits_sha256"] == digest(out / f"eval_{role}.npz"))
+    require(report["custody"]["evaluator"] == {
+        "git": {"sha": pin, "dirty": False}, "device": "cuda", "gate": "OK", "batch": 1024, "seed": 0, "bootstrap": 2000})
+    require(set(report["custody"]["arms"]) == {"position", *challengers})
+    require(set(report["paired_vs_control"]) == set(challengers))
+    require(report["screen_verdict"] == {
+        x: screen_verdict(report["paired_vs_control"][x]["all"]) for x in challengers})
+for label in ["position", *challengers]:
+    arm = out / f"arm_{label}"
+    for report, filename in ((avg, "model_avg.pt"), (raw, "model.pt")):
+        require(report["custody"]["git"]["sha"] == pin)
+        info = report["custody"]["arms"][label]
+        require(info["replay_sha256"] == digest(arm / "replay_manifest.json"))
+        require(info["model_sha256"] == digest(arm / filename))
+choices = [x for x in challengers if avg["screen_verdict"][x] == "PROMISING"]
+if choices:
+    print(min(choices, key=lambda x: avg["paired_vs_control"][x]["all"]["nll"]["row_weighted"]["diff"]))
+PY
+)
+if [[ -n "$X" ]]; then
+  OPEN=$("$CPU" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["openings_dir"])' "$CFG")
+  RULE=$("$CPU" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["draw_rule"])' "$CFG")
+  TB=$("$CPU" -c 'import json,sys; print(json.load(open(sys.argv[1]))["settings"]["syzygy"])' "$CFG")
+  [[ -s "$OPEN/eval.pgn" && "$RULE" == threefold && -n "$TB" ]]
+  for sims_games in 256:1600 100:800; do
+    sims=${sims_games%:*}
+    games=${sims_games#*:}
+    [[ ! -e "$B/STOP_ALL" && ! -e "$O/match_$sims.jsonl" && ! -e "$O/match_${sims}_games.jsonl" ]]
+    PYTHONPATH="$W" "$PY" scripts/arena_standard.py --candidate "$O/arm_$X/model_avg.pt" --reference "$O/arm_position/model_avg.pt" \
+      --mode matched_sims --search-shape training --sims "$sims" --games "$games" \
+      --openings "$OPEN/eval.pgn" --opening-plies 16 --draw-rule "$RULE" --syzygy "$TB" \
+      --device cuda --seed 2026121502 --label "vgw-$X-vs-position-$sims" \
+      --out "$O/match_$sims.jsonl" --games-out "$O/match_${sims}_games.jsonl"
+  done
+fi
+```
 
 ## Budget, horizon and recovery
 
 - **Compute (estimates, not measured):** stage 0 a few CPU minutes; stage 1 about 0.3–0.7 GPU-hours per arm (ten
   windows of VS-sized phases) and a few minutes for each screen pass; stage 2, if it runs, about 1–3 GPU-hours.
-- **Disk:** three replay output dirs of checkpoints, a few GB in all.
+- **Disk:** three replay output directories by default, four with the cap. Allow about 10 GiB
+  or 14 GiB respectively before scratch files and any failed attempts, using the
+  [297 MiB per generation measurement](2026-12-12-rl-scratch-gumbel-larger-net-vl.md)
+  and an allowance for initial and final copies.
 - **Horizon:** one replay of ten generations. A NEUTRAL or HARMFUL screen is conditional on this net, this data and
   this horizon.
-- **Recovery:** nothing live is read for writing. A failed or partial replay leaves a dir without
-  `replay_manifest.json`; rerun that arm into a new `--out-dir` (the replay refuses an existing one).
+- **Recovery.** Keep all failed artifacts. A partial replay has no `replay_manifest.json`. Restart only the
+  missing arm in a fresh directory after rechecking the same pins. Supply its actual output directory to both
+  registered evaluations and the match checks. Never append to a partial match or reuse an invalid report.
 
 ## Readout
 

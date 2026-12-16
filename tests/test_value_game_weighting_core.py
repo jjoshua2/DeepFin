@@ -242,3 +242,47 @@ def test_the_report_puts_another_per_row_weight_beside_the_schemes() -> None:
     with pytest.raises(ValueError, match="shadows"):
         gw.weight_report(r["game"], is_value_row=r["value"], wdl_target=r["target"], n_per_game=n,
                          opponent=opponent, result=result, extra={"game": cap})
+    for invalid in (cap * np.nan, -cap, cap[:1], np.zeros_like(cap)):
+        with pytest.raises(ValueError, match="invalid extra weight"):
+            gw.weight_report(r["game"], is_value_row=r["value"], wdl_target=r["target"], n_per_game=n,
+                             opponent=opponent, result=result, extra={"cap8": invalid})
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_nonfinite_data_cannot_receive_a_screen_verdict(bad: float) -> None:
+    game, mask = np.arange(2), np.ones(2, bool)
+    with pytest.raises(ValueError, match="finite"):
+        gw.row_value_metrics(np.array([[bad, 0, 1]]), np.array([0]))
+    with pytest.raises(ValueError, match="finite"):
+        gw.row_value_metrics(np.zeros((2, 3)), np.array([bad, 1]))
+    broken, ok = _metrics(np.array([bad, 1.0])), _metrics(np.ones(2))
+    with pytest.raises(ValueError, match="finite"):
+        gw.calibration_summary(game, mask, broken, "row")
+    with pytest.raises(ValueError, match="finite"):
+        gw.paired_bootstrap(game, mask, ok, broken, replicates=10, seed=2)
+    with pytest.raises(ValueError, match="finite"):
+        gw.paired_bootstrap(game, np.array([1.0, bad]), ok, ok, replicates=10, seed=2)
+    for side in ("game_weighted", "row_weighted"):
+        for field in ("diff", "lo", "hi"):
+            record = gw.paired_bootstrap(game, mask, ok, ok, replicates=10, seed=2)
+            entry = record["nll"][side]
+            if field == "diff":
+                entry["diff"] = bad
+            else:
+                entry["ci95"][int(field == "hi")] = bad
+            with pytest.raises(ValueError, match="finite"):
+                gw.screen_verdict(record)
+
+
+def test_screen_refuses_invalid_shapes_classes_intervals_and_overflow() -> None:
+    for logits, target in [(np.zeros((2, 2)), [0, 1]), (np.zeros((2, 3)), [0]), (np.zeros((1, 3)), [-1]),
+                           (np.zeros((1, 3)), [0.2]), (np.array([[1e308, 0, -1e308]]), [0])]:
+        with pytest.raises(ValueError, match="finite"):
+            gw.row_value_metrics(logits, np.array(target))
+    ok = _metrics(np.ones(2))
+    with pytest.raises(ValueError, match="positive"):
+        gw.paired_bootstrap(np.arange(2), np.ones(2, bool), ok, ok, replicates=0, seed=2)
+    result = gw.paired_bootstrap(np.arange(2), np.ones(2, bool), ok, ok, replicates=5, seed=2)
+    result["nll"]["game_weighted"]["ci95"] = [0.1, -0.1]
+    with pytest.raises(ValueError, match="ordered"):
+        gw.screen_verdict(result)

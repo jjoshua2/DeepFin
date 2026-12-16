@@ -1448,7 +1448,7 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
     whole games too). Never a minibatch count.
   - Normalisation: per phase, to mean 1.0 over the phase's value rows, through the
     batch's `value_row_weight`. The WDL term stays the masked mean over network-turn
-    rows, so the phase mean of the term and `--w-wdl` keep their meaning.
+    rows. Individual batch means and effective value gradients can vary.
   - Before the first update the phase verifies its game table, against each window
     generation's shards and `games.jsonl`: no game in two shards, no repeated
     (game, ply), every game's shard rows equal `games.jsonl`'s `rows`, no game id in
