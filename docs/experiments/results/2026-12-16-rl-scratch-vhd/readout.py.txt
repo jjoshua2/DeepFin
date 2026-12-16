@@ -911,8 +911,7 @@ def cell(a, rd, net, g, s, rung, chunk, pilot=False, origin=None):
     ours, sf = cfg["ours"], cfg["lc0"]
     digest = model(a, rd, g)
     tb = ours["syzygy"]
-    data = Path.home() / "projects/chess/data"
-    require(tb == f"{data}/syzygy_3-4-5:{data}/syzygy_6", "tablebase pair")
+    require(sha(tb.encode()) == "6aad1182d75bb222578076f5acc0c656a77df466f5871b0f2ccd5aa4094011a7", "tablebase pair")
     subset(cfg, dict(draw_rule="threefold", max_plies=600, git_head=MATCH, label=label), label)
     subset(
         cfg["openings"],

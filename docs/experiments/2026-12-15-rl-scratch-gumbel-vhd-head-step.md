@@ -95,7 +95,7 @@ The initial self-play game files matched byte for byte. Both trainers resumed at
 | T 224–226 | 786 | 401,258 | 42,386 | 1.00781 / 0.50391 | 0.77123 → 0.76876 | 1.35431 → 1.35108 | 74.11 |
 | T 244–247 | 1,047 | 534,631 | 47,889 | 1.00793 / 0.50396 | 0.76861 → 0.76612 | 1.33570 → 1.32820 | 74.12 |
 
-These are unweighted means across generations for losses, norms and game length. The counts are sums except the ending EMA count. Replay windows overlap. WDL loss rose within the late M phases and fell within the late T phases. The positions held out change with each line's self-play, so these changes cannot identify a causal strength mechanism.
+These are unweighted means across generations for losses, norms and game length. The counts are sums except the ending EMA count. Replay windows overlap. Across the last four phases, mean WDL loss rose on M and fell on T. The positions held out change with each line's self-play, so these changes cannot identify a causal strength mechanism.
 
 | Line | Games | Stored rows | Updates | Replay draws | Triggered / resigned | Wrong / played out | Wilson 95% limits |
 |---|---:|---:|---:|---:|---|---|---|
@@ -110,9 +110,9 @@ A separate implementation reproduced the time match, pilot, paired contrasts, sa
 
 - The bank contains `run_VHDnext` and `analysis_vhd_verdict_20261216`. The original rule SHA256 is `7de9023030147ecf6912377e63b73254a53698f60218ac39bc63a087d68d0d58`. The independent SHA256SUMS digest is `2e70cf33968b8b36990033ef15c74691024d92ab0c4faf08ab73e748b542ad88`.
 - The separate admission audit `analysis_vhd_admission_20261216` has SHA256SUMS digest `02fabe4bcc4e424fbf4c6c60e90f20f945a8417ab49e3a9701b498d4fb8fa4bc`. The non-author recount `proof-vhd` has digest `56f446ef3a9d8db99f37c0c5d0342a4f76e75e3af8df0495b96b6ed3c37d6b0c`.
-- [Decision and continuation identities](results/2026-12-16-rl-scratch-vhd/Result.json), [generations](results/2026-12-16-rl-scratch-vhd/Generations.json), [cells](results/2026-12-16-rl-scratch-vhd/Cells.json) and [independent reader](results/2026-12-16-rl-scratch-vhd/readout.py.txt) reproduce the compact evidence. Restore the reader outside the bank. Supply the six-file staged manifest with SHA256 `e8a8ee3339f933889b2598c97084723f1c1dec3dde8d3b3442a27d0dfcee1c2c` and use isolated CPython 3.10.
+- [Decision and continuation identities](results/2026-12-16-rl-scratch-vhd/Result.json), [generations](results/2026-12-16-rl-scratch-vhd/Generations.json), [cells](results/2026-12-16-rl-scratch-vhd/Cells.json) and [independent reader](results/2026-12-16-rl-scratch-vhd/readout.py.txt) reproduce the compact evidence. Restore the reader outside the bank. Supply the six-file staged manifest with SHA256 `e8a8ee3339f933889b2598c97084723f1c1dec3dde8d3b3442a27d0dfcee1c2c` and use isolated CPython 3.10. Set `CPU_PAIR` to two available core numbers separated by a comma. The portable reader checks the frozen tablebase pair by digest. Its script bytes differ from the archived reader. Compare the three linked JSON files byte for byte.
 
 ```sh
-"$SEAL_PY" -IB readout.py "$BANK" "$NEW_OUT" --manifest "$REGISTERED_SHA256"
+nice -n 19 taskset -c "$CPU_PAIR" "$SEAL_PY" -IB readout.py "$BANK" "$NEW_OUT" --manifest "$REGISTERED_SHA256"
 (cd "$NEW_OUT" && sha256sum -c SHA256SUMS)
 ```
