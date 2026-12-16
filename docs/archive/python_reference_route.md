@@ -18,9 +18,10 @@ had no such check left were dropped.
 
 **Restore commit:** `1eb529ca7b66b33b9836263439d34e90c144082b` (`origin/main`
 just before the first removal). Everything below is readable there, except
-the test-only oracle `tests/_python_gumbel_reference.py`, which existed only
-between the two removals; read it at
-`3724bcf9c0b710fc25a990fb45826f0b6266b4b3`. For example:
+the interim test-only oracle `tests/_python_gumbel_reference.py`. That file
+was the restore commit's `chess_anti_engine/mcts/gumbel.py` and `puct.py`
+search code moved into tests without the volatility arm, so read those two
+files at the restore commit instead. For example:
 
 ```bash
 git show 1eb529ca:chess_anti_engine/mcts/gumbel.py

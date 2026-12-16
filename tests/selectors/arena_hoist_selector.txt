@@ -10,14 +10,7 @@
 # arena, the match helpers, the Gumbel/MCTS search (gumbel_c.py is shared with
 # production selfplay), and the end-to-end smoke.
 #
-# ⚑ Known pre-existing, NOT caused by this branch:
-#   tests/test_mcts_uci_parity_gates.py::test_gumbel_cross_impl_residual_above_64_sims[96]
-#   tests/test_mcts_uci_parity_gates.py::test_gumbel_cross_impl_residual_above_64_sims[128]
-# are strict-xfail cases over an all-ties fixture (zero logits, so ranking falls
-# to iteration order) and flip between XFAIL and XPASS across environments. They
-# read as XPASS-failures here and as XFAIL-passes in the reviewer's environment,
-# identically on the branch point and on HEAD. Compare the two sides in ONE
-# environment; never compare a count across two.
+# Compare the two sides in ONE environment; never compare a count across two.
 tests/test_arena.py
 tests/test_arena_fen_openings.py
 tests/test_arena_match_smoke.py

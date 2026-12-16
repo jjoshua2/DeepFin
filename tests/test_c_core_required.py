@@ -213,7 +213,7 @@ def test_every_guarded_c_symbol_is_required_or_allow_listed() -> None:
     # The scan is live: it sees the known sites (a scan that finds nothing
     # would pass the assertion above vacuously).
     names = {n for _, _, n in probes}
-    for known in ("batch_process_ply", "classify_games", "encode_full", "encode_full_batch",
+    for known in ("classify_games", "encode_full", "encode_full_batch",
                   "root_terminal_actions", "set_history_rep_fix", "batch_encode_146_bf16",
                   "legal_move_policy_indices", "encode_piece_planes", "compute_extra_features",
                   "continue_gumbel_sims_legal_bf16", "reset_compact", "batch_descend_puct_tb",

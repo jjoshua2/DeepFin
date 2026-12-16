@@ -24,8 +24,8 @@ declared clean:
 
 * `session_scratch` -- the agent scratchpad root `/tmp/claude-<uid>/-home-<user>-...`.
   The home path is FLATTENED into a single directory name, so there is no `/home/`
-  substring anywhere in it. 7 tracked instances (6 in `docs/experiment_ledger.md`,
-  1 in `docs/lc0_adapter_probe_run.md`).
+  substring anywhere in it. 7 tracked instances when found (6 in `docs/experiment_ledger.md`,
+  1 in a probe-run doc since deleted).
 * `worker_username` -- `distributed_worker_username: <name>` in 3 configs, and
   in SEVEN places in `tests/test_worker_secret_sources.py`. Not a path at all, so
   no path pattern will ever see it.

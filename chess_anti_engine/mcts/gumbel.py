@@ -906,9 +906,9 @@ def target_log_prior(log_prior: np.ndarray, *, cfg: GumbelConfig) -> np.ndarray:
 
     ── why multiplying by T *is* the raw-logit derivation, not an approximation
 
-    Both call sites build the prior as a softmax over the search's legal set of
-    the ALREADY-TEMPERED logits (the inline root softmax in ``gumbel_c``;
-    ``_masked_priors`` in the removed Python search, restore commit 1eb529ca), and ``apply_policy_temp`` is literally
+    The call site builds the prior as a softmax over the search's legal set of
+    the ALREADY-TEMPERED logits (the inline root softmax in ``gumbel_c``; the
+    removed Python search did the same, restore commit 1eb529ca), and ``apply_policy_temp`` is literally
     ``logits / T``. So for every legal action ``a``::
 
         log pri[a] = raw[a]/T - logsumexp(raw[legal]/T)
