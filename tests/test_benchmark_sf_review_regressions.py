@@ -1,6 +1,6 @@
 """Synthetic regression coverage for the generation benchmark's review findings.
 
-These checks run the real validator, controller and value-worker summary with
+These checks run the real validator and controller with
 fake processes/UCI responses. They do not generate positions or run Stockfish.
 """
 from __future__ import annotations
