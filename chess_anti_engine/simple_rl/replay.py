@@ -33,6 +33,7 @@ from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE, UNION, input_ref, is_holdout_game, read_manifest, read_source_manifest, sha256_tree,
     verified_shard_refs, write_json_atomic, write_manifest,
 )
+from chess_anti_engine.simple_rl.replay_sample import TRAIN_SAMPLE_ROWS, TrainedRows, trained_group
 
 REPLAY_MARKER = "OFF_POLICY_REPLAY.json"
 REPLAY_MANIFEST = "replay_manifest.json"
@@ -45,8 +46,6 @@ MAX_PRESENTATIONS = 2
 # must read rows the way the actor that wrote them did.
 ROW_ENCODING_KEYS = ("policy_encoding", "input_history_encoding", "input_extra_features", "history_rep_fix")
 ROW_ENCODING_DEFAULTS: dict[str, Any] = {"policy_encoding": "lc0_1858", "history_rep_fix": False}
-# Trained rows measured after each phase, per window generation (the eval-mode reading set beside the held-out rows).
-TRAIN_SAMPLE_ROWS = 4096
 
 
 class ReplayRefused(ValueError):
@@ -254,30 +253,31 @@ def write_marker(run_dir: Path, record: dict[str, Any]) -> None:
 
 def trained_row_metrics(*, run_dir: Path, generation: int, gens: list[int], holdout_frac: float,
                         models: dict[str, Any], device: str, seed: int,
-                        max_rows: int = TRAIN_SAMPLE_ROWS) -> dict[str, Any]:
+                        max_rows: int = TRAIN_SAMPLE_ROWS, samples: TrainedRows | None = None) -> dict[str, Any]:
     """The held-out metric (``learn.heldout_metrics``: policy CE / entropy, value NLL) on a fixed sample of each
     window generation's TRAINED rows, per model: the eval-mode reading to set beside the held-out rows' (the gap is
     the memorisation reading). The sample is seeded by (seed, generation, window generation)."""
     from chess_anti_engine.simple_rl.collect import gather_rows, generation_shards, shard_row_meta
-    from chess_anti_engine.simple_rl.common import seed_for
     from chess_anti_engine.simple_rl.learn import TRAIN_KEYS, heldout_metrics
+    from chess_anti_engine.simple_rl.lineage import verify_stage
 
     out: dict[str, Any] = {}
     for g in gens:
+        if samples is not None:
+            # Recheck the sealed reference and every source file after training. The unmodified rows
+            # already passed eager validation in the same gather that supplied the trainer.
+            verify_stage(run_dir, g, "collect")
         shards = generation_shards(Path(run_dir) / f"gen_{g:04d}" / "collect")
-        held = [np.fromiter((is_holdout_game(int(x), holdout_frac) for x in shard_row_meta(s)["game_id"]),
-                            dtype=bool) for s in shards]
-        trainable = np.flatnonzero(~np.concatenate(held))
-        rng = np.random.default_rng(seed_for(seed, "replay-trained-rows", generation, g))
-        pick = np.sort(rng.choice(trainable, size=min(int(max_rows), trainable.size), replace=False))
-        chosen = np.zeros(sum(h.size for h in held), dtype=bool)
-        chosen[pick] = True
-        group, start = [], 0
-        for s, h in zip(shards, held, strict=True):
-            group.append((s, chosen[start:start + h.size]))
-            start += h.size
-        rows = gather_rows([group], keys=TRAIN_KEYS, pack=[False])[0]
-        game_ids = np.concatenate([shard_row_meta(s)["game_id"] for s in shards]).astype(np.int64)[pick]
+        ids = [shard_row_meta(s)["game_id"] for s in shards]
+        held = [np.fromiter((is_holdout_game(int(x), holdout_frac) for x in game), dtype=bool) for game in ids]
+        group, pick = trained_group(shards, held, generation=generation, source=g, seed=seed, max_rows=max_rows)
+        if samples is None:
+            rows = gather_rows([group], keys=TRAIN_KEYS, pack=[False])[0]
+        else:
+            captured, rows = samples[g]
+            if not np.array_equal(captured, pick):
+                raise ValueError(f"replay sample changed for generation {g}")
+        game_ids = np.concatenate(ids).astype(np.int64)[pick]
         out[str(g)] = {"presentations_so_far": int(generation) - int(g) + 1, "rows": int(pick.size),
                        # the sampled rows' games, so a reader can check none is held out
                        "game_ids": sorted({int(x) for x in game_ids}),

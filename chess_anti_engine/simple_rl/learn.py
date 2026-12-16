@@ -44,6 +44,7 @@ from chess_anti_engine.replay.augment import (
 from chess_anti_engine.simple_rl.collect import concat_arrays, gather_rows, generation_shards, shard_row_meta
 from chess_anti_engine.simple_rl import weight_average as wavg
 from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
+from chess_anti_engine.simple_rl.replay_sample import TrainedRows, trained_group
 from chess_anti_engine.simple_rl.common import (
     input_ref, is_holdout_game, read_manifest, resolve_collect_dir, seed_for, sha256_file, write_json_atomic,
     write_manifest,
@@ -681,7 +682,8 @@ def verify_window_shards(run_dir: Path, generation: int, settings: TrainSettings
             raise ValueError(f"{shards} does not match the sealed collect; restore the shards or redo the collect")
 
 
-def load_window(run_dir: Path, generation: int, settings: TrainSettings) -> tuple[
+def load_window(run_dir: Path, generation: int, settings: TrainSettings, *,
+                replay_samples: TrainedRows | None = None) -> tuple[
         dict[str, np.ndarray], dict[str, np.ndarray], list[int], np.ndarray]:
     """(train rows, held-out rows of the newest generation, gens, row ids).
 
@@ -693,6 +695,8 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings) -> tupl
     train_group: list[tuple[Path, np.ndarray | None]] = []
     holdout_group: list[tuple[Path, np.ndarray | None]] = []
     ids: list[np.ndarray] = []
+    sample_groups = []
+    sample_indices: list[np.ndarray] = []
     for g in gens:
         shards = generation_shards(Path(run_dir) / f"gen_{g:04d}" / "collect")
         held = [holdout_mask(shard_row_meta(s), settings.holdout_frac) for s in shards]
@@ -701,11 +705,21 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings) -> tupl
         ids.append(np.stack([np.full(rows.size, g, dtype=np.int64), rows.astype(np.int64)], axis=1))
         if g == generation:
             holdout_group = [(s, h) for s, h in zip(shards, held, strict=True)]
+        if replay_samples is not None:
+            group, pick = trained_group(shards, held, generation=generation, source=g, seed=settings.seed)
+            sample_groups.append(group)
+            sample_indices.append(pick)
     # Only the keys the loss and THIS target configuration read are loaded, into
     # preallocated arrays (collect.gather_rows): the train rows and the held-out
     # rows are filled from each shard in one pass, never via a full extra copy.
-    train, holdout = gather_rows([train_group, holdout_group], keys=(*TRAIN_KEYS, *target_source_keys(settings)),
-                                 pack=[bool(settings.pack_window), False])
+    # Replay alone also takes independent copies of the sampled source rows, before any target
+    # transformation. Separate groups preserve per-source dtypes and missing-field defaults.
+    groups = [train_group, holdout_group, *sample_groups]
+    train, holdout, *samples = gather_rows(groups, keys=(*TRAIN_KEYS, *target_source_keys(settings)),
+                                           pack=[bool(settings.pack_window)] + [False] * (len(groups) - 1))
+    if replay_samples is not None:
+        for g, pick, arrays in zip(gens, sample_indices, samples, strict=True):
+            replay_samples[g] = (pick, {k: v for k, v in arrays.items() if k not in TARGET_SOURCE_KEYS})
     return train, holdout, gens, np.concatenate(ids, axis=0)
 
 
@@ -2525,7 +2539,8 @@ def _reference_inputs(name: str, path: Path) -> dict[str, dict[str, Any]]:
 
 
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
-                     prev_trainer_checkpoint: Path | None, settings: TrainSettings) -> dict[str, Any]:
+                     prev_trainer_checkpoint: Path | None, settings: TrainSettings,
+                     replay_samples: TrainedRows | None = None) -> dict[str, Any]:
     import torch
 
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
@@ -2552,7 +2567,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     inherited_taint = bool(lineage_capped) or bool(prev_train.is_file() and json.loads(
         prev_train.read_text())["summary"].get("trained_on_capped_rows", False))
     refuse_capped_collects(lineage_capped, settings)  # direct OR inherited: the same refusal
-    train_rows, holdout, gens, row_ids = load_window(run_dir, generation, settings)
+    train_rows, holdout, gens, row_ids = load_window(run_dir, generation, settings, replay_samples=replay_samples)
     # Capture optional inputs before reading them. A path alone cannot identify
     # a replacement checkpoint or the contents and order of the SL shards.
     external_inputs: dict[str, dict[str, Any]] = {}

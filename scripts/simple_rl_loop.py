@@ -69,6 +69,7 @@ from chess_anti_engine.simple_rl.lineage import LineageCache, later_sealed, unse
 from chess_anti_engine.simple_rl.openings import split_openings, verify_split
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
 from chess_anti_engine.simple_rl.replay import refuse_replay_run_dir
+from chess_anti_engine.simple_rl.replay_sample import TrainedRows
 from chess_anti_engine.simple_rl.weight_average import MODES as WEIGHT_AVERAGE_MODES
 from chess_anti_engine.simple_rl.weight_average import playing_output, raw_output
 from chess_anti_engine.utils.claimable_outcome import (
@@ -419,10 +420,14 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
                      default=str), flush=True)
 
 
-def do_train(a: argparse.Namespace, run_dir: Path, g: int) -> None:
+def do_train(a: argparse.Namespace, run_dir: Path, g: int) -> TrainedRows | None:
     prev_trainer = sealed_model(run_dir, g - 1) if g > 1 else None
-    summary = train_generation(run_dir=run_dir, generation=g, init_checkpoint=sealed_model(run_dir, g - 1),
-                               prev_trainer_checkpoint=prev_trainer, settings=train_settings(a, run_dir))
+    init = sealed_model(run_dir, g - 1)
+    settings = train_settings(a, run_dir)
+    # Keep the low-memory packed path on the original post-training diagnostic read.
+    samples: TrainedRows | None = {} if a.command == "replay" and not settings.pack_window else None
+    summary = train_generation(run_dir=run_dir, generation=g, init_checkpoint=init,
+                               prev_trainer_checkpoint=prev_trainer, settings=settings, replay_samples=samples)
     average = summary.get("weight_average")
     print(json.dumps({"stage": "train", "generation": g, "updates": summary["updates"],
                       "heldout_after": summary["heldout_after"], "probe": summary["probe_vs_previous"],
@@ -434,6 +439,7 @@ def do_train(a: argparse.Namespace, run_dir: Path, g: int) -> None:
                               "mode", "points", "first_update", "last_update", "sha256", "heldout_average",
                               "l2_raw_to_average")}})},
                      default=str), flush=True)
+    return samples
 
 
 def do_evaluate(a: argparse.Namespace, run_dir: Path, g: int) -> None:
@@ -1661,7 +1667,7 @@ def cmd_replay(a: argparse.Namespace) -> int:
         for p in plan:
             k = p["window"]
             t0 = time.perf_counter()
-            do_train(a, run_dir, k)  # the loop's own train stage: restores window k-1's RAW model.pt + optimizer
+            samples = do_train(a, run_dir, k)
             manifest = read_manifest(gen_dir(run_dir, k) / "train")
             assert manifest is not None
             summary = manifest["summary"]
@@ -1674,8 +1680,8 @@ def cmd_replay(a: argparse.Namespace) -> int:
                 models["average"] = load_model_from_checkpoint(play, device=settings.device)
             trained = rp.trained_row_metrics(run_dir=run_dir, generation=k, gens=list(summary["window_generations"]),
                                              holdout_frac=float(settings.holdout_frac), models=models,
-                                             device=settings.device, seed=int(settings.seed))
-            del models
+                                             device=settings.device, seed=int(settings.seed), samples=samples)
+            del models, samples
             average = summary.get("weight_average")
             rec = {
                 "window": k, "sources": [records[g - 1]["label"] for g in summary["window_generations"]],
