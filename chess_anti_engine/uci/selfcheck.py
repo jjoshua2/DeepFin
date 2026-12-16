@@ -345,6 +345,11 @@ def uci_extension_problems() -> list[str]:
     """Problems with the extensions only the engine needs (``UCI_EXTRA_SYMBOLS``)."""
     problems: list[str] = []
     for name, symbols in UCI_EXTRA_SYMBOLS.items():
+        if name in REQUIRED_EXTENSIONS:
+            try:
+                importlib.import_module(name)
+            except ImportError:
+                continue  # the shared check already reports the module
         missing = _ext_check.missing_symbols(name, symbols)
         if missing:
             problems.append(

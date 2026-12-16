@@ -1,10 +1,12 @@
 # 2026-12-16 · Selfplay tablebase labels on the native Fathom prober
 
-**IDENTICAL.** Every selfplay tablebase label and adjudication result read
-through the C prober (`tb/label_tables.py`) equals the python-chess result on
-11,500 positions and 1,500 games: 109,500 comparisons, 0 differences. The
-label calls run about 10x faster. The switch changes no label, so it needs no
-training readout.
+**IDENTICAL on a complete 3-4-man set.** Every selfplay tablebase label and
+adjudication result read through the C prober (`tb/label_tables.py`) equals
+the python-chess result on 11,500 positions and 1,500 games: 109,500
+comparisons, 0 differences. Single label calls run about 10x faster. The
+production 3-6-man pair has not been run through the label functions yet; run
+the command under Limits on it before deploying. Where the switch changes no
+label it needs no training readout.
 
 ## Question and rule
 
@@ -27,7 +29,8 @@ moves no data distribution and spends no GPU time.
 - `chess_anti_engine/tb/label_tables.py` (new): `get_label_tablebase(path)`
   returns a handle that reads Fathom only when the answers can be exact (a
   complete, closed table set; Fathom's table counts match the file stems;
-  every header validates). Positions with more men than the loaded tables go
+  every header validates; and every material up to the largest table
+  present). Positions with more men than the loaded tables go
   through a line-for-line port of python-chess's capture search that asks C at
   each node it can answer, because python-chess answers those positions and C
   alone does not. Otherwise (incomplete set, a second label path in one
@@ -69,6 +72,13 @@ and compares every output.
   threefold draw rules.
 - Platform: Linux x86_64, Python 3.13.18, python-chess 1.11.2, repository
   base `41885eed4`.
+- After the full run, review found that a closed set missing a material
+  (for example a 3-4-man set without KPvKP) let Fathom answer a root
+  en-passant capture that python-chess refuses
+  (`8/8/8/3pP3/8/8/k7/4K3 w - d6 0 1`: `outcome_result` "1-0" against None).
+  The gate now also requires every material up to the largest table; such a
+  set keeps python-chess. A complete set passes the gate as before, so the run
+  above is unaffected.
 - After the full run, the python-chess opener became an argument of
   `label_tables.get_label_tablebase` (to break an import cycle); no probe
   logic changed. A 1,725-position, 200-game rerun on the final code also had
@@ -93,6 +103,10 @@ Speed on the same tables, one thread, warm pages:
 | `outcome_result` (`rule50_v1`), per call | 0.452 ms | 0.048 ms |
 | `probe_best_move`, per call | 5.35 ms | 0.42 ms |
 | whole positions pass | 60.8 s | 7.6 s |
+| whole games pass (rescoring) | 14.1 s | 5.8 s |
+
+python-chess always ran first, so it may have paid some cold-cache cost; the
+per-call figures come from a separate timing pass after both runs.
 
 Share of selfplay time (estimate, not measured on the live run): with
 `rule50_v1` a game reaches these calls about twice (adjudication on table
@@ -142,4 +156,8 @@ Both are reproducible from the seed and the table set.
 ## Deployment
 
 Nothing changes on the live run until main is deployed and the workers
-restart. Workers and training then require `_tb_ext` to be built.
+restart. Workers and training then require `_tb_ext` to be built on every
+host. On the first label call a worker validates every table header, which
+maps the whole set (about 150 GB of address space for 3-6 men, shared page
+cache); a worker under an address-space limit (`ulimit -v`) would fail there,
+as the UCI engine already would.

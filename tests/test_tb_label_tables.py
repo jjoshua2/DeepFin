@@ -35,6 +35,10 @@ ABOVE_CLASSES = ("KQvKR", "KRvKP", "KPvKP", "KQvKQ", "KRBvKN", "KQPvKRP", "KPPvK
 @pytest.fixture(autouse=True)
 def _fresh_label_tables() -> Iterator[None]:
     label_tables.reset_for_tests()
+    # A C set an earlier engine test left loaded would make every handle here
+    # fall back ("held by another loader"); start each test with none.
+    if _tb_ext.path() is not None:
+        _tb_ext.free()
     yield
     label_tables.reset_for_tests()
 
@@ -170,6 +174,45 @@ def test_an_incomplete_set_keeps_python_chess(tmp_path: Path) -> None:
     assert _tb_ext.path() is None  # the C prober was not loaded for it
     board = chess.Board("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1")
     assert handle.probe_wdl(board) == chess.syzygy.open_tablebase(str(tmp_path)).probe_wdl(board)
+
+
+def test_a_closed_set_missing_a_material_keeps_python_chess(tmp_path: Path) -> None:
+    # KNvK is reached by no other 3-man table, so the set stays closed, but a
+    # set that lacks a material Fathom can still answer around (a root
+    # en-passant capture into a present table) is not one the port is exact on.
+    for stem in ("KBvK", "KPvK", "KQvK", "KRvK"):
+        for ext in ("rtbw", "rtbz"):
+            shutil.copy(Path(SMOKE, f"{stem}.{ext}"), tmp_path)
+    handle = tbmod.get_label_tablebase(str(tmp_path))
+    assert handle is not None
+    assert handle.backend == "python-chess"
+    assert "KNvK" in (handle.fallback_reason or "")
+    assert _tb_ext.path() is None
+
+
+def test_the_material_check_matches_the_standard_set() -> None:
+    md5 = Path(label_tables.__file__).with_name("syzygy_standard_3-4-5-6.md5")
+    stems = {line.split()[-1].split(".")[0] for line in md5.read_text().splitlines()
+             if line.strip() and not line.startswith("#")}
+    assert len(stems) == 510
+    assert label_tables._missing_materials(stems, 6) == []
+    assert len(label_tables._missing_materials(set(), 6)) == 510
+    assert label_tables._missing_materials(stems - {"KRPvKP"}, 5) == ["KRPvKP"]
+
+
+def test_a_c_answer_that_cannot_be_exact_drops_to_python_chess(monkeypatch) -> None:
+    handle = tbmod.get_label_tablebase(SMOKE)
+    assert handle is not None
+    assert handle.backend == "fathom"
+
+    def refuse(*_args):
+        raise label_tables._CNotExact("stand-in")
+
+    monkeypatch.setattr(label_tables.FathomLabelTablebase, "probe_dtz", refuse)
+    board = chess.Board("7k/8/8/8/8/8/8/KQ6 w - - 0 1")
+    assert handle.probe_dtz(board) == chess.syzygy.open_tablebase(SMOKE).probe_dtz(board)
+    assert handle.backend == "python-chess"
+    assert handle.fallback_reason == "stand-in"
 
 
 def test_no_tables_means_no_handle(tmp_path: Path) -> None:

@@ -229,8 +229,18 @@ def test_every_c_symbol_the_package_uses_is_required() -> None:
     Otherwise a build lacking it passes every startup gate and fails later, at
     import or mid-session.
     """
+    from chess_anti_engine.uci import selfcheck as sc
+
     refs = _all_ext_references()
-    unlisted = sorted({(f, ln, n) for f, ln, n in refs if n not in _accepted_names()})
+    # The engine's own startup gate requires its further symbols of a shared
+    # extension (the C Syzygy prober's root and leaf probes), so code under
+    # uci/ may use those.
+    engine_only = {n for names in sc.UCI_EXTRA_SYMBOLS.values() for n in names}
+    unlisted = sorted({
+        (f, ln, n) for f, ln, n in refs
+        if n not in _accepted_names()
+        and not (f.startswith("chess_anti_engine/uci/") and n in engine_only)
+    })
     assert not unlisted, (
         f"package code uses these C extension symbols but the startup check does not "
         f"require them: {unlisted}. Add each one to chess_anti_engine/ext_check.py "

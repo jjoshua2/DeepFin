@@ -38,6 +38,7 @@ probes through python-chess, with one warning.
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import threading
@@ -73,8 +74,16 @@ class LabelTableMiss(KeyError):
     one), so this is raised exactly where python-chess raises either."""
 
 
-class _StaleCTables(RuntimeError):
+class _CNotExact(RuntimeError):
+    """The C prober cannot give python-chess's answer here: the handle drops
+    to python-chess for good and that probe is answered by python-chess."""
+
+
+class _StaleCTables(_CNotExact):
     """The C table set changed under this handle (another loader re-initialised it)."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"the C table set was re-initialised by another loader (label path {path!r})")
 
 
 def _dtz_before_zeroing(wdl: int) -> int:
@@ -222,7 +231,7 @@ class FathomLabelTablebase:
             # On a complete set every WDL table has its DTZ table, so a C WDL
             # with no C DTZ cannot happen; python-chess would read the DTZ
             # table here, which this port cannot.
-            raise RuntimeError(f"C prober answered WDL but not DTZ: {board.fen()}")
+            raise _CNotExact(f"the C prober answered WDL but not DTZ for {board.fen()}")
         wdl, success = self._probe_ab(board, -2, 2, top=True)
         if wdl == 0:
             return 0
@@ -315,8 +324,8 @@ class LabelTablebase:
         if fathom is not None:
             try:
                 return fathom.probe_wdl(board)
-            except _StaleCTables:
-                self._demote("the C table set was re-initialised by another loader")
+            except _CNotExact as exc:
+                self._demote(str(exc))
         return int(self._python_handle().probe_wdl(board))
 
     def probe_dtz(self, board: chess.Board) -> int:
@@ -324,8 +333,8 @@ class LabelTablebase:
         if fathom is not None:
             try:
                 return fathom.probe_dtz(board)
-            except _StaleCTables:
-                self._demote("the C table set was re-initialised by another loader")
+            except _CNotExact as exc:
+                self._demote(str(exc))
         return int(self._python_handle().probe_dtz(board))
 
 
@@ -356,19 +365,55 @@ def _after_fork_locked() -> bool:
     return inherited
 
 
+_PIECES = "QRBNP"
+
+
+def _side_key(side: str) -> str:
+    return "".join(sorted(side.lstrip("K"), key=_PIECES.index))
+
+
+def _missing_materials(stems: set[str], up_to: int) -> list[str]:
+    """Materials with 3..``up_to`` men that no table of ``stems`` covers, as
+    ``KXvKY`` names (a stem counts for either side order)."""
+    have = {tuple(sorted((_side_key(w), _side_key(b)))) for w, b in
+            (stem.split("v", 1) for stem in stems if "v" in stem)}
+    wanted: set[tuple[str, ...]] = set()
+    for men in range(3, up_to + 1):
+        for n in range(men - 1):
+            for w in itertools.combinations_with_replacement(_PIECES, n):
+                for b in itertools.combinations_with_replacement(_PIECES, men - 2 - n):
+                    wanted.add(tuple(sorted(("".join(w), "".join(b)))))
+    def name(pair: tuple[str, ...]) -> str:
+        strong, weak = sorted(pair, key=lambda side: (-len(side), [_PIECES.index(c) for c in side]))
+        return f"K{strong}vK{weak}"
+
+    return sorted(name(pair) for pair in wanted - have)
+
+
 def _why_not_fathom(path: str) -> str | None:
     """None when ``path`` is a set the port is exact on, else why not.
 
     Complete and closed (``utils.syzygy.require_complete_table_set``): every
     table has both files and every table a capture or promotion reaches is
-    present. The C-load half (Fathom registered every table, each header
-    parses) is checked after ``init`` in :func:`_load_locked`."""
-    from chess_anti_engine.utils.syzygy import require_complete_table_set
+    present. Also FULL up to its largest table: every material with that many
+    men or fewer has a table. Without that, Fathom answers some positions
+    python-chess refuses (a root en-passant capture into a present table from a
+    material whose own table is absent: Fathom's root search counts it,
+    python-chess's ``probe_ab`` skips it and then misses the table). The
+    C-load half (Fathom registered every table, each header parses) is checked
+    after ``init`` in :func:`_load_locked`."""
+    from chess_anti_engine.utils.syzygy import _table_stems, require_complete_table_set
 
     try:
         require_complete_table_set(path, what="syzygy_path")
     except ValueError as exc:
         return f"not a complete, closed table set ({exc})"
+    wdl, _dtz = _table_stems(path)
+    largest = max((len(stem) - 1 for stem in wdl), default=0)  # stem minus the 'v'
+    missing = _missing_materials(wdl, largest)
+    if missing:
+        shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+        return f"not every material up to {largest} men has a table ({len(missing)} missing: {shown})"
     return None
 
 

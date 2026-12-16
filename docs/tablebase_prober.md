@@ -639,8 +639,11 @@ reads (`probe_wdl`, `rule50_adjudicate_result`, `tb_adjudicate_result`,
 `rescore_game_rule_aware`). It reads the C prober when, and only when, its
 answers can be exact:
 
-- The path is a **complete, closed table set** (`require_complete_table_set`),
-  Fathom's table counts match the file stems, and every header validates.
+- The path is a **complete, closed table set** (`require_complete_table_set`)
+  holding every material up to its largest table, Fathom's table counts match
+  the file stems, and every header validates. A closed set missing a material
+  is not enough: Fathom's root search counts an en-passant capture into a
+  present table where python-chess skips it and then misses the absent table.
 - Positions with more men than the loaded tables are answered by a
   line-for-line port of python-chess's capture search (`probe_ab`,
   `probe_wdl`, `probe_dtz_no_ep`, `probe_dtz`) that asks C at each node it can
