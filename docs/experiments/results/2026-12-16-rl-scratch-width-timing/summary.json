@@ -1,0 +1,1754 @@
+{
+  "capture_shapes": {
+    "collect_concat": [
+      128,
+      384,
+      512
+    ],
+    "collect_route": [
+      128,
+      384,
+      512
+    ],
+    "collect_short": [
+      128,
+      384,
+      512
+    ],
+    "collect_split": [
+      128,
+      384,
+      512
+    ],
+    "odds_concat": [
+      12,
+      64,
+      100,
+      168,
+      512
+    ],
+    "odds_route": [
+      12,
+      64,
+      100,
+      168,
+      512
+    ],
+    "odds_short": [
+      12,
+      64,
+      100,
+      168,
+      512
+    ],
+    "odds_split": [
+      12,
+      64,
+      100,
+      168,
+      512
+    ]
+  },
+  "cross_path_decision_disagreements": [
+    386,
+    2154,
+    2869,
+    4875,
+    6081,
+    6254,
+    7993,
+    8043,
+    8129,
+    11224,
+    12170,
+    13587
+  ],
+  "decision": {
+    "conditional": "NO_SCREEN_PASS",
+    "score": 1.0210408112602598,
+    "score_fraction": "227724424/223031657",
+    "worst_by_block": [
+      1.0164637788239073,
+      1.0126304259967454,
+      1.0118066836509034,
+      1.0210408112602598,
+      1.0304742243463334,
+      1.0160359792430274,
+      1.0214411009063382,
+      1.0021924509196531,
+      0.9950179454185979,
+      1.0030124014159536,
+      1.011661427321174,
+      1.0185284011060376
+    ]
+  },
+  "device": {
+    "capability": [
+      12,
+      0
+    ],
+    "cuda": "12.8",
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "numpy": "2.2.6",
+    "python": "3.10.12",
+    "threads": 1,
+    "torch": "2.10.0+cu128"
+  },
+  "final": {
+    "collect_concat": {
+      "counts": [],
+      "stats": {
+        "captures": 3,
+        "chunked_forwards": 98,
+        "eager_over_max_graphs": 0,
+        "eager_over_max_rows": 0,
+        "eager_relations": 0,
+        "forward_chunks": 196,
+        "graphs": 3,
+        "max_rows": 512,
+        "recaptures": 0,
+        "replays": 488
+      }
+    },
+    "collect_route": {
+      "counts": [
+        50079,
+        94208,
+        188416
+      ],
+      "stats": {
+        "captures": 3,
+        "chunked_forwards": 98,
+        "eager_over_max_graphs": 0,
+        "eager_over_max_rows": 0,
+        "eager_relations": 0,
+        "forward_chunks": 196,
+        "graphs": 3,
+        "max_rows": 512,
+        "recaptures": 0,
+        "replays": 488
+      }
+    },
+    "collect_short": {
+      "counts": [],
+      "stats": {
+        "captures": 3,
+        "chunked_forwards": 98,
+        "eager_over_max_graphs": 0,
+        "eager_over_max_rows": 0,
+        "eager_relations": 0,
+        "forward_chunks": 196,
+        "graphs": 3,
+        "max_rows": 512,
+        "recaptures": 0,
+        "replays": 488
+      }
+    },
+    "collect_split": {
+      "counts": [],
+      "stats": {
+        "captures": 3,
+        "chunked_forwards": 98,
+        "eager_over_max_graphs": 0,
+        "eager_over_max_rows": 0,
+        "eager_relations": 0,
+        "forward_chunks": 196,
+        "graphs": 3,
+        "max_rows": 512,
+        "recaptures": 0,
+        "replays": 488
+      }
+    },
+    "odds_concat": {
+      "counts": [],
+      "stats": {
+        "captures": 5,
+        "chunked_forwards": 196,
+        "eager_over_max_graphs": 0,
+        "eager_over_max_rows": 0,
+        "eager_relations": 0,
+        "forward_chunks": 392,
+        "graphs": 5,
+        "max_rows": 512,
+        "recaptures": 0,
+        "replays": 854
+      }
+    },
+    "odds_route": {
+      "counts": [
+        49978,
+        94862,
+        188248
+      ],
+      "stats": {
+        "captures": 5,
+        "chunked_forwards": 196,
+        "eager_over_max_graphs": 0,
+        "eager_over_max_rows": 0,
+        "eager_relations": 0,
+        "forward_chunks": 392,
+        "graphs": 5,
+        "max_rows": 512,
+        "recaptures": 0,
+        "replays": 854
+      }
+    },
+    "odds_short": {
+      "counts": [],
+      "stats": {
+        "captures": 5,
+        "chunked_forwards": 196,
+        "eager_over_max_graphs": 0,
+        "eager_over_max_rows": 0,
+        "eager_relations": 0,
+        "forward_chunks": 392,
+        "graphs": 5,
+        "max_rows": 512,
+        "recaptures": 0,
+        "replays": 854
+      }
+    },
+    "odds_split": {
+      "counts": [],
+      "stats": {
+        "captures": 5,
+        "chunked_forwards": 196,
+        "eager_over_max_graphs": 0,
+        "eager_over_max_rows": 0,
+        "eager_relations": 0,
+        "forward_chunks": 392,
+        "graphs": 5,
+        "max_rows": 512,
+        "recaptures": 0,
+        "replays": 854
+      }
+    }
+  },
+  "models": {
+    "actor.pt": "c5530714b048f8f1b50e63010ccc8182c08cb49659a09c9eb12ca2ea89ca1197",
+    "branch.pt": "d2e5a9699b87d242f5d5714e4078243be4c8d8747ec8f42bd8159c79cfe92025"
+  },
+  "numerics": {
+    "collect": {
+      "capacity": 9216,
+      "chunks": [
+        {
+          "block": 0,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 36
+        },
+        {
+          "block": 0,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 96
+        },
+        {
+          "block": 0,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 127
+        },
+        {
+          "block": 0,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 131
+        },
+        {
+          "block": 1,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 25
+        },
+        {
+          "block": 1,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 101
+        },
+        {
+          "block": 1,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 140
+        },
+        {
+          "block": 1,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 129
+        },
+        {
+          "block": 2,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 36
+        },
+        {
+          "block": 2,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 101
+        },
+        {
+          "block": 2,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 142
+        },
+        {
+          "block": 2,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 127
+        },
+        {
+          "block": 3,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 26
+        },
+        {
+          "block": 3,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 95
+        },
+        {
+          "block": 3,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 130
+        },
+        {
+          "block": 3,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 135
+        },
+        {
+          "block": 4,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 32
+        },
+        {
+          "block": 4,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 103
+        },
+        {
+          "block": 4,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 138
+        },
+        {
+          "block": 4,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 131
+        },
+        {
+          "block": 5,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 35
+        },
+        {
+          "block": 5,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 111
+        },
+        {
+          "block": 5,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 125
+        },
+        {
+          "block": 5,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 144
+        },
+        {
+          "block": 6,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 30
+        },
+        {
+          "block": 6,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 101
+        },
+        {
+          "block": 6,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 139
+        },
+        {
+          "block": 6,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 136
+        },
+        {
+          "block": 7,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 35
+        },
+        {
+          "block": 7,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 97
+        },
+        {
+          "block": 7,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 138
+        },
+        {
+          "block": 7,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 135
+        },
+        {
+          "block": 8,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 33
+        },
+        {
+          "block": 8,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 98
+        },
+        {
+          "block": 8,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 142
+        },
+        {
+          "block": 8,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 151
+        },
+        {
+          "block": 9,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 40
+        },
+        {
+          "block": 9,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 115
+        },
+        {
+          "block": 9,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 141
+        },
+        {
+          "block": 9,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 140
+        },
+        {
+          "block": 10,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 34
+        },
+        {
+          "block": 10,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 101
+        },
+        {
+          "block": 10,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 138
+        },
+        {
+          "block": 10,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 119
+        },
+        {
+          "block": 11,
+          "capacity": 64,
+          "chunk": 0,
+          "rows": 128,
+          "selected": 37
+        },
+        {
+          "block": 11,
+          "capacity": 192,
+          "chunk": 1,
+          "rows": 384,
+          "selected": 122
+        },
+        {
+          "block": 11,
+          "capacity": 256,
+          "chunk": 2,
+          "rows": 512,
+          "selected": 143
+        },
+        {
+          "block": 11,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 143
+        }
+      ],
+      "comparisons": {
+        "concat_policy": {
+          "max_abs_logit": 0.16605758666992188,
+          "max_tv": 0.017691766151650475,
+          "mean_tv": 0.0025397260639389114,
+          "p99_tv": 0.00842519998274092,
+          "rows": 18432,
+          "top1_changes": 73
+        },
+        "concat_wdl": {
+          "max_abs_logit": 0.125,
+          "max_tv": 0.004857945046302024,
+          "mean_tv": 0.000605331513480732,
+          "p99_tv": 0.002483241398798318,
+          "rows": 18432,
+          "top1_changes": 27
+        },
+        "route_policy": {
+          "max_abs_logit": 0.0,
+          "max_tv": 0.0,
+          "mean_tv": 0.0,
+          "p99_tv": 0.0,
+          "rows": 4904,
+          "top1_changes": 0
+        },
+        "route_wdl": {
+          "max_abs_logit": 0.0,
+          "max_tv": 0.0,
+          "mean_tv": 0.0,
+          "p99_tv": 0.0,
+          "rows": 4904,
+          "top1_changes": 0
+        }
+      },
+      "coverage": 0.2660590277777778,
+      "coverage_by_generation": [
+        0.2555338541666667,
+        0.2578125,
+        0.2666015625,
+        0.2639973958333333,
+        0.2799479166666667,
+        0.2724609375
+      ],
+      "disagreement_rows": [
+        386,
+        563,
+        2154,
+        2180,
+        2755,
+        2757,
+        2869,
+        2974,
+        3596,
+        4263,
+        4644,
+        4699,
+        4875,
+        5488,
+        5857,
+        6594,
+        8043,
+        8331,
+        9636,
+        9766,
+        10417,
+        10800,
+        11224,
+        11640,
+        12170,
+        13480,
+        15663,
+        15896,
+        15990,
+        16983,
+        17860,
+        18014
+      ],
+      "max_score_error": 4.163336342344337e-17,
+      "min_abs_margin": {
+        "bf16_margin": 5.135046492535378e-08,
+        "fp32_margin": 2.065472330475826e-06,
+        "gpu_margin": 5.135046492535378e-08
+      },
+      "rows": 18432,
+      "selected": 4904,
+      "selected_by_generation": [
+        785,
+        792,
+        819,
+        811,
+        860,
+        837
+      ],
+      "spare_by_generation": [
+        751,
+        744,
+        717,
+        725,
+        676,
+        699
+      ],
+      "timed_selected": [
+        4710,
+        4752,
+        4914,
+        4866,
+        5160,
+        5022
+      ],
+      "timed_spare": [
+        4506,
+        4464,
+        4302,
+        4350,
+        4056,
+        4194
+      ]
+    },
+    "odds": {
+      "capacity": 9288,
+      "chunks": [
+        {
+          "block": 0,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 32
+        },
+        {
+          "block": 0,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 126
+        },
+        {
+          "block": 0,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 41
+        },
+        {
+          "block": 0,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 128
+        },
+        {
+          "block": 0,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 41
+        },
+        {
+          "block": 0,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 4
+        },
+        {
+          "block": 0,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 17
+        },
+        {
+          "block": 1,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 21
+        },
+        {
+          "block": 1,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 136
+        },
+        {
+          "block": 1,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 45
+        },
+        {
+          "block": 1,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 132
+        },
+        {
+          "block": 1,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 45
+        },
+        {
+          "block": 1,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 2
+        },
+        {
+          "block": 1,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 14
+        },
+        {
+          "block": 2,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 29
+        },
+        {
+          "block": 2,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 142
+        },
+        {
+          "block": 2,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 44
+        },
+        {
+          "block": 2,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 128
+        },
+        {
+          "block": 2,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 44
+        },
+        {
+          "block": 2,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 0
+        },
+        {
+          "block": 2,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 19
+        },
+        {
+          "block": 3,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 23
+        },
+        {
+          "block": 3,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 120
+        },
+        {
+          "block": 3,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 38
+        },
+        {
+          "block": 3,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 135
+        },
+        {
+          "block": 3,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 46
+        },
+        {
+          "block": 3,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 5
+        },
+        {
+          "block": 3,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 17
+        },
+        {
+          "block": 4,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 22
+        },
+        {
+          "block": 4,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 136
+        },
+        {
+          "block": 4,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 53
+        },
+        {
+          "block": 4,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 138
+        },
+        {
+          "block": 4,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 43
+        },
+        {
+          "block": 4,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 2
+        },
+        {
+          "block": 4,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 11
+        },
+        {
+          "block": 5,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 29
+        },
+        {
+          "block": 5,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 140
+        },
+        {
+          "block": 5,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 39
+        },
+        {
+          "block": 5,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 143
+        },
+        {
+          "block": 5,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 40
+        },
+        {
+          "block": 5,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 5
+        },
+        {
+          "block": 5,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 18
+        },
+        {
+          "block": 6,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 24
+        },
+        {
+          "block": 6,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 133
+        },
+        {
+          "block": 6,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 41
+        },
+        {
+          "block": 6,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 141
+        },
+        {
+          "block": 6,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 45
+        },
+        {
+          "block": 6,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 4
+        },
+        {
+          "block": 6,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 18
+        },
+        {
+          "block": 7,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 26
+        },
+        {
+          "block": 7,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 125
+        },
+        {
+          "block": 7,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 46
+        },
+        {
+          "block": 7,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 144
+        },
+        {
+          "block": 7,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 45
+        },
+        {
+          "block": 7,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 1
+        },
+        {
+          "block": 7,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 16
+        },
+        {
+          "block": 8,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 26
+        },
+        {
+          "block": 8,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 131
+        },
+        {
+          "block": 8,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 47
+        },
+        {
+          "block": 8,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 152
+        },
+        {
+          "block": 8,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 49
+        },
+        {
+          "block": 8,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 3
+        },
+        {
+          "block": 8,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 15
+        },
+        {
+          "block": 9,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 33
+        },
+        {
+          "block": 9,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 151
+        },
+        {
+          "block": 9,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 51
+        },
+        {
+          "block": 9,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 122
+        },
+        {
+          "block": 9,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 61
+        },
+        {
+          "block": 9,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 2
+        },
+        {
+          "block": 9,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 16
+        },
+        {
+          "block": 10,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 28
+        },
+        {
+          "block": 10,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 136
+        },
+        {
+          "block": 10,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 39
+        },
+        {
+          "block": 10,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 132
+        },
+        {
+          "block": 10,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 40
+        },
+        {
+          "block": 10,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 2
+        },
+        {
+          "block": 10,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 15
+        },
+        {
+          "block": 11,
+          "capacity": 50,
+          "chunk": 0,
+          "rows": 100,
+          "selected": 26
+        },
+        {
+          "block": 11,
+          "capacity": 256,
+          "chunk": 1,
+          "rows": 512,
+          "selected": 163
+        },
+        {
+          "block": 11,
+          "capacity": 84,
+          "chunk": 2,
+          "rows": 168,
+          "selected": 42
+        },
+        {
+          "block": 11,
+          "capacity": 256,
+          "chunk": 3,
+          "rows": 512,
+          "selected": 148
+        },
+        {
+          "block": 11,
+          "capacity": 84,
+          "chunk": 4,
+          "rows": 168,
+          "selected": 44
+        },
+        {
+          "block": 11,
+          "capacity": 12,
+          "chunk": 5,
+          "rows": 12,
+          "selected": 4
+        },
+        {
+          "block": 11,
+          "capacity": 32,
+          "chunk": 6,
+          "rows": 64,
+          "selected": 18
+        }
+      ],
+      "comparisons": {
+        "concat_policy": {
+          "max_abs_logit": 0.16605758666992188,
+          "max_tv": 0.017691766151650475,
+          "mean_tv": 0.0025486014327646273,
+          "p99_tv": 0.008491896197534753,
+          "rows": 18432,
+          "top1_changes": 69
+        },
+        "concat_wdl": {
+          "max_abs_logit": 0.125,
+          "max_tv": 0.007470227220925297,
+          "mean_tv": 0.0005681480243568381,
+          "p99_tv": 0.0024127952398166203,
+          "rows": 18432,
+          "top1_changes": 28
+        },
+        "route_policy": {
+          "max_abs_logit": 0.0,
+          "max_tv": 0.0,
+          "mean_tv": 0.0,
+          "p99_tv": 0.0,
+          "rows": 4898,
+          "top1_changes": 0
+        },
+        "route_wdl": {
+          "max_abs_logit": 0.0,
+          "max_tv": 0.0,
+          "mean_tv": 0.0,
+          "p99_tv": 0.0,
+          "rows": 4898,
+          "top1_changes": 0
+        }
+      },
+      "coverage": 0.2657335069444444,
+      "coverage_by_generation": [
+        0.2552083333333333,
+        0.2571614583333333,
+        0.2666015625,
+        0.2633463541666667,
+        0.2796223958333333,
+        0.2724609375
+      ],
+      "disagreement_rows": [
+        563,
+        2180,
+        2755,
+        2757,
+        2974,
+        3596,
+        4263,
+        4644,
+        4699,
+        5488,
+        5857,
+        6081,
+        6254,
+        6594,
+        7993,
+        8129,
+        8331,
+        9636,
+        9766,
+        10417,
+        10800,
+        11640,
+        13480,
+        13587,
+        15663,
+        15896,
+        15990,
+        16983,
+        17860,
+        18014
+      ],
+      "max_score_error": 3.469446951953614e-17,
+      "min_abs_margin": {
+        "bf16_margin": 5.135046492535378e-08,
+        "fp32_margin": 2.065472330475826e-06,
+        "gpu_margin": 5.135046492535378e-08
+      },
+      "rows": 18432,
+      "selected": 4898,
+      "selected_by_generation": [
+        784,
+        790,
+        819,
+        809,
+        859,
+        837
+      ],
+      "spare_by_generation": [
+        764,
+        758,
+        729,
+        739,
+        689,
+        711
+      ],
+      "timed_selected": [
+        4704,
+        4740,
+        4914,
+        4854,
+        5154,
+        5022
+      ],
+      "timed_spare": [
+        4584,
+        4548,
+        4374,
+        4434,
+        4134,
+        4266
+      ]
+    }
+  },
+  "paired_ns": {
+    "collect_concat": [
+      231138460,
+      223659083,
+      228632004,
+      223031657,
+      224725380,
+      226277548,
+      223650581,
+      225121117,
+      227630065,
+      230126172,
+      222564522,
+      223870047
+    ],
+    "collect_route": [
+      222128108,
+      226044684,
+      226585921,
+      227724424,
+      225677530,
+      224388898,
+      225438802,
+      225614684,
+      222440951,
+      228314070,
+      224981858,
+      226805269
+    ],
+    "collect_short": [
+      224793222,
+      224065645,
+      225309694,
+      223136116,
+      223933615,
+      225006481,
+      222368723,
+      224165079,
+      226969658,
+      224936492,
+      224392782,
+      219557239
+    ],
+    "collect_split": [
+      225189218,
+      225935947,
+      229714865,
+      225291738,
+      226800684,
+      226438887,
+      223158474,
+      229914025,
+      224230918,
+      227628362,
+      228735599,
+      228074736
+    ],
+    "odds_concat": [
+      224532839,
+      226477951,
+      227857812,
+      229385084,
+      225279893,
+      225065769,
+      226011016,
+      229095324,
+      233586563,
+      231786942,
+      226207644,
+      228295844
+    ],
+    "odds_route": [
+      228229498,
+      229338464,
+      229479054,
+      226202941,
+      232145123,
+      228674919,
+      230856941,
+      228326741,
+      228905345,
+      226686449,
+      228845548,
+      230359003
+    ],
+    "odds_short": [
+      226977871,
+      221491678,
+      231886735,
+      225237909,
+      230643047,
+      224815079,
+      232886684,
+      224329892,
+      225289461,
+      227510171,
+      224437872,
+      231946575
+    ],
+    "odds_split": [
+      233138820,
+      227716438,
+      226801283,
+      225761866,
+      235486709,
+      229283290,
+      229603582,
+      230058494,
+      230051474,
+      227314074,
+      229038756,
+      226168463
+    ]
+  },
+  "passed_blocks": 0,
+  "plan_sha256": "a635074e586dbca4f004d9ec6be89b4831c0249ce4d027720213e14d180f253b",
+  "ranges": {
+    "collect_route_over_concat": [
+      "55532027/57784615",
+      "227724424/223031657"
+    ],
+    "collect_route_over_short": [
+      "222440951/226969658",
+      "226805269/219557239"
+    ],
+    "collect_route_over_split": [
+      "225614684/229914025",
+      "113862212/112645869"
+    ],
+    "odds_route_over_concat": [
+      "13334497/13634526",
+      "232145123/225279893"
+    ],
+    "odds_route_over_short": [
+      "229479054/231886735",
+      "114669232/110745839"
+    ],
+    "odds_route_over_split": [
+      "114114749/116569410",
+      "230359003/226168463"
+    ]
+  },
+  "ratios": {
+    "collect_route_over_concat": [
+      "55532027/57784615",
+      "226044684/223659083",
+      "226585921/228632004",
+      "227724424/223031657",
+      "22567753/22472538",
+      "112194449/113138774",
+      "225438802/223650581",
+      "225614684/225121117",
+      "222440951/227630065",
+      "38052345/38354362",
+      "112490929/111282261",
+      "226805269/223870047"
+    ],
+    "collect_route_over_short": [
+      "111064054/112396611",
+      "226044684/224065645",
+      "226585921/225309694",
+      "56931106/55784029",
+      "45135506/44786723",
+      "224388898/225006481",
+      "225438802/222368723",
+      "225614684/224165079",
+      "222440951/226969658",
+      "114157035/112468246",
+      "112490929/112196391",
+      "226805269/219557239"
+    ],
+    "collect_route_over_split": [
+      "111064054/112594609",
+      "226044684/225935947",
+      "226585921/229714865",
+      "113862212/112645869",
+      "2752165/2765862",
+      "224388898/226438887",
+      "112719401/111579237",
+      "225614684/229914025",
+      "222440951/224230918",
+      "114157035/113814181",
+      "224981858/228735599",
+      "226805269/228074736"
+    ],
+    "odds_route_over_concat": [
+      "228229498/224532839",
+      "229338464/226477951",
+      "5463787/5425186",
+      "226202941/229385084",
+      "232145123/225279893",
+      "76224973/75021923",
+      "32979563/32287288",
+      "228326741/229095324",
+      "228905345/233586563",
+      "13334497/13634526",
+      "57211387/56551911",
+      "32908429/32613692"
+    ],
+    "odds_route_over_short": [
+      "228229498/226977871",
+      "114669232/110745839",
+      "229479054/231886735",
+      "226202941/225237909",
+      "232145123/230643047",
+      "228674919/224815079",
+      "230856941/232886684",
+      "228326741/224329892",
+      "228905345/225289461",
+      "226686449/227510171",
+      "57211387/56109468",
+      "32908429/33135225"
+    ],
+    "odds_route_over_split": [
+      "114114749/116569410",
+      "114669232/113858219",
+      "229479054/226801283",
+      "226202941/225761866",
+      "232145123/235486709",
+      "228674919/229283290",
+      "230856941/229603582",
+      "228326741/230058494",
+      "228905345/230051474",
+      "226686449/227314074",
+      "57211387/57259689",
+      "230359003/226168463"
+    ]
+  },
+  "resources": {
+    "allocated": 1545317376,
+    "gate": {
+      "ceiling": 4608,
+      "memory": 3184,
+      "peak": 0,
+      "processes": 75
+    },
+    "memory_start": [
+      32432455680,
+      34162343936
+    ],
+    "monotonic": 134274327487,
+    "phase_ns": {
+      "admitted": 5286418430,
+      "capture": 10266907685,
+      "complete": 323550391,
+      "rechecked": 41277274261,
+      "reference": 10151510770,
+      "release": 2955208032,
+      "timed": 23623816028,
+      "validated": 40389641890
+    },
+    "reserved": 5767168000,
+    "wall": 134274327967
+  },
+  "revision": "2eeb74c64305eb5129c1c658ab268a0566294f8a",
+  "service_ns": 21785828964,
+  "sha256": {
+    "SHA256SUMS": "0516bb03da7e8d93be2a961ea20a782c1b0f1c12b2413602898d7740b038a20f",
+    "authorization.json": "cdc0afc6a0767eec7e1c3678bac054dad1d8ca60937b097b4666f1f9d8ad59c9",
+    "child.json": "a2f0d2f7a9e23b60bae6cefc745ebdbe38f98ad64a3d7930c183d5f692863bab",
+    "intervals.json": "f30b8541900a86497dd6326c199903cde1efe4be3b4cc5b0094b4a8b34dcc084",
+    "judge.json": "00e88a93a349394df2382673898b7ecd0e7e36bc92a9c70dfdc595daa480669c",
+    "numerics.npz": "230ed8f665a7d931303446afdc128e8c50ec7f939e8310b4c4115952c3621387",
+    "panel.exit.json": "7c75a5e64fe90d5674c627bbb7ea4c98b6d7af0edfd906675ef10d054ed60d88",
+    "post.json": "36fd14904a83890c6babaceb56e3d88a5be59be522963d4ae5b54e623e8392fc",
+    "pre.json": "36fd14904a83890c6babaceb56e3d88a5be59be522963d4ae5b54e623e8392fc",
+    "replay.log": "fe0dd76caabc573bcf2216c30cf95b4d34b9783320411cc84f2792dd82cf9a14",
+    "score.json": "1f1613d711421dab1fd5cdfc531d1adf6da37fa49c88039328585d81fda53267"
+  },
+  "sources": {
+    "bench_optional_width.py": "e67280025a5925da2e9d0034890357e04a18d701e747e490a0d296a2b6b11b6b",
+    "optional_width.py": "7efe4418fbf2b9c4baa4462a777f3ea64c7ceca2c35281eea16c984efa9fbc58",
+    "width_numerics.py": "b37ebcaf245736a3354b3022366e958a87bdbe2679f2538cad7235eed3a67133",
+    "width_panel.py": "49957e09d42eb1cf9dfebbe93a49f3ad26cc32cf855f978ca91e7e03d7e47824"
+  },
+  "work": {
+    "collect_concat": {
+      "calls": 216,
+      "replays": 288,
+      "route_counts": [],
+      "rows": 110592,
+      "slots": 24
+    },
+    "collect_route": {
+      "calls": 216,
+      "replays": 288,
+      "route_counts": [
+        29424,
+        55296,
+        110592
+      ],
+      "rows": 110592,
+      "slots": 24
+    },
+    "collect_short": {
+      "calls": 216,
+      "replays": 288,
+      "route_counts": [],
+      "rows": 110592,
+      "slots": 24
+    },
+    "collect_split": {
+      "calls": 216,
+      "replays": 288,
+      "route_counts": [],
+      "rows": 110592,
+      "slots": 24
+    },
+    "odds_concat": {
+      "calls": 360,
+      "replays": 504,
+      "route_counts": [],
+      "rows": 110592,
+      "slots": 24
+    },
+    "odds_route": {
+      "calls": 360,
+      "replays": 504,
+      "route_counts": [
+        29388,
+        55728,
+        110592
+      ],
+      "rows": 110592,
+      "slots": 24
+    },
+    "odds_short": {
+      "calls": 360,
+      "replays": 504,
+      "route_counts": [],
+      "rows": 110592,
+      "slots": 24
+    },
+    "odds_split": {
+      "calls": 360,
+      "replays": 504,
+      "route_counts": [],
+      "rows": 110592,
+      "slots": 24
+    }
+  },
+  "worst_by_block": [
+    "228229498/224532839",
+    "229338464/226477951",
+    "229479054/226801283",
+    "227724424/223031657",
+    "232145123/225279893",
+    "76224973/75021923",
+    "32979563/32287288",
+    "225614684/225121117",
+    "228905345/230051474",
+    "114157035/113814181",
+    "57211387/56551911",
+    "230359003/226168463"
+  ]
+}
