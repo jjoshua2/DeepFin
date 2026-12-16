@@ -23,12 +23,14 @@ record of what the map saw. The C `walker_descend_puct[_tb]` /
 `walker_integrate_leaf` entry points still exist, with no production caller.
 
 **2026-12-16: the pure-Python route was removed** (restore commit `1eb529ca`,
-[archive note](archive/python_reference_route.md)): driver #2 now lives only as
-the test oracle `tests/_python_gumbel_reference.py`, volatility search is gone
-(its keys are refused), #9 and the research scripts that needed them are
-deleted, and the E3/E4 stand-ins for a missing extension refuse even under the
-opt-in. Rows and columns below that describe #2 are kept as the record of what
-the map saw.
+[archive note](archive/python_reference_route.md)): driver #2 is gone (a
+test-only copy, `tests/_python_gumbel_reference.py`, was deleted in a same-day
+follow-up with the Python per-ply recorder and the reference opt-in),
+volatility search is gone (its keys are refused), #9 and the research scripts
+that needed them are deleted, and the E3/E4 stand-ins for a missing extension
+refuse. There are no in-tree Python oracles: tests check the C path against
+python-chess, Syzygy, production label functions or invariants. Rows and
+columns below that describe #2 are kept as the record of what the map saw.
 
 ---
 
@@ -62,9 +64,9 @@ with PR #1305 (the PUCT retirement); re-check them before relying on them.
 | # | Driver | Language | Primitive | Callers |
 |---|---|---|---|---|
 | 1 | `mcts/gumbel_c.py:829 run_gumbel_root_many_c` | Python over C | A | **Production selfplay** (`selfplay/network_turn.py:1186`); arena matched_sims (`selfplay/match.py:183`, used by `scripts/arena_standard.py`, `scripts/match_vs_handicapped_sf.py`, `arena.py`, `scripts/match_checkpoints.py`, the worker arena task); UCI classic mode (`uci/search.py:3163`); `eval/puzzles.py:454` (the default puzzle search, and the training puzzle eval, which runs the compiled search selfplay runs, `tune/trainable_phases.py:228`); `scripts/audit_targets.py`; `scripts/search_gain_probe.py`; `scripts/diagnose_gumbel_roots.py`; benches; 35 test files |
-| 2 | ~~`mcts/gumbel.py:1726 run_gumbel_root_many`~~ | Pure Python, python-chess boards, own `Node` tree | — | **Removed from the package 2026-12-16**; test-only oracle `tests/_python_gumbel_reference.py`. Before that: selfplay (`network_turn.py:1235`) and arena (`match.py:217`) only when volatility search is configured (refused for selfplay at yaml load, `utils/config_yaml.py`) or inside the explicit `ext_check.python_reference_paths` opt-in; a stale build that cannot import the C runner is **refused** (section 8). Research: `scripts/audit_targets.py`, `scripts/lc0_adapter_probe.py`, `scripts/gumbel_scale_probe.py`, `bench/play_batch_timing.py`; 17 test files incl. the parity test `tests/test_mcts_uci_parity_gates.py` |
+| 2 | ~~`mcts/gumbel.py:1726 run_gumbel_root_many`~~ | Pure Python, python-chess boards, own `Node` tree | — | **Removed from the package 2026-12-16**; its test-only copy `tests/_python_gumbel_reference.py` was deleted the same day. Before that: selfplay (`network_turn.py:1235`) and arena (`match.py:217`) only when volatility search is configured (refused for selfplay at yaml load, `utils/config_yaml.py`) or inside the explicit `ext_check.python_reference_paths` opt-in; a stale build that cannot import the C runner is **refused** (section 8). Research: `scripts/audit_targets.py`, `scripts/lc0_adapter_probe.py`, `scripts/gumbel_scale_probe.py`, `bench/play_batch_timing.py`; 17 test files incl. the parity test `tests/test_mcts_uci_parity_gates.py` |
 | 3 | ~~`mcts/puct_c.py run_mcts_many_c`~~ | — | B | **Deleted 2026-11-14** (step 4). It was the selfplay PUCT branch (only under an explicit `mcts: puct` above `max(64, fast_simulations)` sims), `match.py` under an explicit `mcts_type="puct"`, and `eval/puzzles.py` `search="puct"`. `puct` is now refused at every one of those boundaries (`utils/search_type.require_gumbel_search`). Present on `main` up to the merge of #1305 (any `main` commit before that merge, e.g. the merge commit's first parent); also in tag `pre-slim-20261113`. The UCI PUCT engines (#5-#8) never used it |
-| 4 | ~~`mcts/puct.py run_mcts_many`~~ | — | — | **Deleted 2026-11-14** with #3, together with `MCTSConfig`/`run_mcts`. `mcts/puct.py` kept the tree primitives #2 is built on (`Node`, `_expand_sparse`, `_backprop`, `_terminal_value`; moved to the test oracle 2026-12-16) and keeps `_value_scalar_from_wdl_logits`, which the UCI engine reads |
+| 4 | ~~`mcts/puct.py run_mcts_many`~~ | — | — | **Deleted 2026-11-14** with #3, together with `MCTSConfig`/`run_mcts`. `mcts/puct.py` kept the tree primitives #2 is built on (`Node`, `_expand_sparse`, `_backprop`, `_terminal_value`; moved to the test oracle 2026-12-16, then deleted with it) and keeps `_value_scalar_from_wdl_logits`, which the UCI engine reads |
 | 5 | `uci/walker_pool.py WalkerPool` *(deleted, #1786)* | Python threads over C | C | deleted in #1786 (`--walkers` / `SearchWalkers` above 1 run as 1 walker); it was the default launch at `863f12aa9` |
 | 6 | `mcts/puct_vl.py:74 PucvChunker` | Python 2-slot async pipeline over C | D | UCI `UseVL=true` at 1 thread (`uci/search.py:879`); also the per-candidate engine inside #8 |
 | 7 | `uci/multi_gpu_pucv_pool.py MultiGpuPucvPool` | One Python thread per GPU over C | D | UCI with `--devices` listing >= 2 devices; switched on automatically (`__main__.py:866`, `search.py:610`) |
@@ -209,11 +211,10 @@ except RPG drops policy_temp entirely.
   `_features_ext.compute_extra_features`. Repetition planes are computed in
   Python with full look-back (`encoding/lc0.py:583 _check_repetitions`), so
   **E3 always encodes the `history_rep_fix=on` regime regardless of the global
-  flag.** Used by the Python Gumbel search (#2; test oracle only since
-  2026-12-16), `eval/puzzles.py`, the `deepfin --selfcheck` oracle
-  (`uci/selfcheck.py _python_reference_planes`), research scripts, and the
-  side row of the Python per-ply reference recorder (`network_turn.py:924`;
-  never the production recorder, which uses E2). `build_model` no longer
+  flag.** Used by `eval/puzzles.py` (via `encode_position_for_model`),
+  research scripts and tests.
+  Before 2026-12-16 the Python Gumbel search (#2) and the Python per-ply
+  recorder (never the production recorder, which uses E2) used it too. `build_model` no longer
   encodes a position to count planes (it uses `input_plane_count`), and the
   worker broker warmup probe uses E2; both were shown bit-identical
   (`tests/test_c_core_required.py`).
@@ -223,9 +224,9 @@ except RPG drops policy_temp entirely.
   (`plane_decode.recompute_extra_planes`) **refuse** instead of using it; since
   2026-12-16 the opt-in no longer unlocks it either (the stand-in arms are gone,
   as is E3's pure-Python piece-plane stand-in). The old all-zero
-  feature-plane branch of `encode_cboard` is deleted: a board without
-  `encode_full` is refused, and under the opt-in a missing features extension
-  is still an error.
+  feature-plane branch of `encode_cboard` is deleted, and since the follow-up
+  so is its per-board composition: a board without `encode_full` (or a build
+  without `encode_full_batch`) is refused.
 - **History handling.** `CBoard.from_board` reads python-chess's private
   `board._stack` (`_lc0_ext.c:415`). `cboard_from_board_fast`
   (`cboard_encode.py:29`) builds a board with no history; it was `puct_c`'s
@@ -476,18 +477,15 @@ it.
 | `worker_pool.py --respawn` | a child that exited 78 | not respawned (logged once); the pool exits 78 when every child has refused; other exit codes respawn as before |
 | `scripts/train.sh` | `check_c_extensions_fresh.py --check-symbols` (presence, mtime, gcc, LTO recipe, plus symbols + ABI in a child interpreter); `scripts/graceful_restart.py` preflight passes the same flags | refuses to start (bypass `TRAIN_SKIP_C_EXT_CHECK=1`) |
 | `play_batch` (any caller: worker, `tune/trainable_phases.py` eval games, scripts) | `_require_compiled_search` (gumbel_c imported) and `SelfplayState.create` → `_probe_c_extensions` (tree, per-ply, encoders incl. bf16, `classify_games`, `temperature_resample`) | `CCoreIncompleteError` |
-| point of use | network turn (missing `gumbel_c`; Python per-ply recorder), arena move selection (`match.py`), `run_gumbel_root_many_c` (bf16 encoders; a compact-legal bf16 evaluator on a tree without the legal-bf16 methods; `GSS_HALVING_REV`; `tt_stats`), the selfplay tree reset (`reset_compact`), `encode.py`, `plane_decode.py`, `cboard_encode.py`, `moves/encode.py`, `root_tactics.py` | `CCoreIncompleteError` via `ext_check.refuse_fallback`; the refusal for an unimportable `gumbel_c` carries the original ImportError text |
+| point of use | network turn (missing `gumbel_c`), arena move selection (`match.py`), `run_gumbel_root_many_c` (bf16 encoders; a compact-legal bf16 evaluator on a tree without the legal-bf16 methods; `GSS_HALVING_REV`; `tt_stats`), the selfplay tree reset (`reset_compact`), `encode.py`, `plane_decode.py`, `cboard_encode.py`, `moves/encode.py`, `root_tactics.py` | `CCoreIncompleteError` via `ext_check.refuse_fallback`; the refusal for an unimportable `gumbel_c` carries the original ImportError text |
 | `rep_fix.apply` | both setters present before either is called | `RepFixUnavailableError` |
 
-The remaining Python reference implementations stay importable as parity
-oracles. Running one **in place of** a missing C symbol requires
-`ext_check.python_reference_paths(reason)`, a context manager no production
-module enters (tests use the `python_reference_paths` fixture in
-`tests/conftest.py`). Since 2026-12-16 the Python Gumbel search and the
-feature/piece-plane stand-ins are gone, so a missing `gumbel_c`, `_features_ext`
-or `encode_piece_planes` is refused even under the opt-in, and volatility
-search no longer exists (its knobs are refused). The Python slot classifier
-remains the normal path for SF-refute plies (`state.py`).
+There is no opt-in: `refuse_fallback` always raises. The reference opt-in
+(`ext_check.python_reference_paths`), the Python per-ply recorder and the
+remaining Python fallbacks behind these sites were removed 2026-12-16 (restore
+commit `1eb529ca`), and volatility search no longer exists (its knobs are
+refused). The Python slot classifier remains the normal path for SF-refute
+plies (`state.py`).
 
 ---
 
@@ -516,9 +514,9 @@ MultiPV and info lines, `advance_root` reuse, the root DTZ shortcut, a
 python-chess-free protocol layer, and multi-GPU as RPG running its
 per-candidate work on primitive A rather than `PucvChunker`.
 
-**Keep only as test references — done 2026-12-16:** `run_gumbel_root_many` and
-the tree primitives it used now live in `tests/_python_gumbel_reference.py`;
-volatility search was removed with it.
+**Delete — done 2026-12-16:** `run_gumbel_root_many` and the tree primitives
+it used (briefly kept as the test oracle `tests/_python_gumbel_reference.py`,
+deleted the same day); volatility search was removed with it.
 **Delete — done 2026-11-14:** `puct_c.run_mcts_many_c`, the pure-Python PUCT
 search and the selfplay PUCT branch.
 **Retire or mark experimental:** the single-GPU walker pool (*deleted, #1786*)
