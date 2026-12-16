@@ -545,6 +545,13 @@ def run_training(
     return tm
 
 
+# Replay-buffer knobs this screen reads straight off its flat config, set with
+# --override. Retired from the training yaml (config_keys.RETIRED_CONFIG_KEYS),
+# so the loader drops them and TrialConfig has no field for them; the consumer
+# is the DiskReplayBuffer call in main().
+_OFFLINE_BUFFER_KEYS: frozenset[str] = frozenset({"replay_sf_gap_priority_signed"})
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--checkpoint", required=True)
@@ -573,7 +580,7 @@ def main() -> None:
     for ov in args.override:
         k, v = ov.split("=", 1)
         k, v = k.strip(), v.strip()
-        if k not in cfg:
+        if k not in cfg and k not in _OFFLINE_BUFFER_KEYS:
             raise SystemExit(f"override key {k!r} not in flat config -- refusing a silently-ignored knob")
         low = v.lower()
         cfg[k] = True if low == "true" else False if low == "false" else float(v)
@@ -610,7 +617,9 @@ def main() -> None:
         shard_recency_exponent=tc.replay_shard_recency_exponent,
         draw_cap_frac=tc.shuffle_draw_cap_frac, wl_max_ratio=tc.shuffle_wl_max_ratio,
         sf_gap_priority_weight=tc.replay_sf_gap_priority_weight,
-        sf_gap_priority_signed=tc.replay_sf_gap_priority_signed,
+        sf_gap_priority_signed=str(
+            cfg.get("replay_sf_gap_priority_signed", False),
+        ).strip().lower() in ("1", "true", "yes", "on"),
         fast_low_surprise_priority=tc.replay_fast_low_surprise_priority,
         diff_focus_pol_scale=tc.diff_focus_pol_scale, diff_focus_q_weight=tc.diff_focus_q_weight,
     )

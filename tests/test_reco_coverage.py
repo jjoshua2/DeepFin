@@ -187,9 +187,9 @@ def test_intersection_of_the_same_inputs_is_silent() -> None:
 
 def test_union_diff_accepts_a_key_parked_on_the_worker_default() -> None:
     reco: dict[str, object] = {}
-    flat: dict[str, object] = {"fpu_reduction": 1.2}
+    flat: dict[str, object] = {"temperature_after": 0.0}
 
-    _report, findings = diff_reco_coverage(reco, flat, selfplay_keys=("fpu_reduction",))
+    _report, findings = diff_reco_coverage(reco, flat, selfplay_keys=("temperature_after",))
 
     assert findings == []
 
@@ -201,13 +201,13 @@ def test_union_diff_flags_a_worker_default_key_moved_off_its_default() -> None:
     equal to the default" is a request the loop will never honour.
     """
     reco: dict[str, object] = {}
-    flat: dict[str, object] = {"fpu_reduction": 0.7}
+    flat: dict[str, object] = {"temperature_after": 0.7}
 
-    _report, findings = diff_reco_coverage(reco, flat, selfplay_keys=("fpu_reduction",))
+    _report, findings = diff_reco_coverage(reco, flat, selfplay_keys=("temperature_after",))
 
     assert len(findings) == 1
-    assert "fpu_reduction" in findings[0]
-    assert "1.2" in findings[0]
+    assert "temperature_after" in findings[0]
+    assert "uses 0.0" in findings[0]
 
 
 def test_union_diff_reports_a_shared_key_whose_values_disagree() -> None:
@@ -243,15 +243,10 @@ def test_reco_worker_defaults_match_the_real_dataclasses() -> None:
 
     Without this, a change to (say) ``TemperatureConfig.after`` would leave
     the audit comparing the yaml against a value nothing uses, and the check
-    would pass while the config lied. ``fpu_reduction`` / ``fpu_at_root`` have
-    no dataclass field since the selfplay PUCT retirement; they are pinned to
-    their dead-key inert values instead.
+    would pass while the config lied. (``fpu_reduction`` / ``fpu_at_root``
+    left this table when they were retired from the training yaml:
+    config_keys.RETIRED_CONFIG_KEYS.)
     """
-    from chess_anti_engine.tune.trainable_config_ops import dead_config_key_inert_values
-
-    dead_inert = dead_config_key_inert_values()
-    for dead_key in ("fpu_reduction", "fpu_at_root"):
-        assert _RECO_WORKER_DEFAULT[dead_key] == dead_inert[dead_key], dead_key
     yaml_to_field: dict[str, tuple[type, str]] = {
         "temperature_drop_plies": (TemperatureConfig, "drop_plies"),
         "temperature_after": (TemperatureConfig, "after"),
@@ -263,7 +258,7 @@ def test_reco_worker_defaults_match_the_real_dataclasses() -> None:
         "diff_focus_slope": (DiffFocusConfig, "slope"),
         "diff_focus_min": (DiffFocusConfig, "min_keep"),
     }
-    assert set(yaml_to_field) | {"fpu_reduction", "fpu_at_root"} == set(_RECO_WORKER_DEFAULT)
+    assert set(yaml_to_field) == set(_RECO_WORKER_DEFAULT)
 
     for yaml_key, (cls, field_name) in yaml_to_field.items():
         actual = getattr(cls(), field_name)

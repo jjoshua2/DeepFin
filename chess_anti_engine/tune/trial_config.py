@@ -498,7 +498,6 @@ class TrialConfig:
     # demotion priority for fast value-only rows whose 32-sim search read
     # agreed (within a full point) with the game outcome. 0.0 / 1.0 = off.
     replay_sf_gap_priority_weight: float = 0.0
-    replay_sf_gap_priority_signed: bool = False
     replay_fast_low_surprise_priority: float = 1.0
   # Target blend: on rows with has_sf_p0, policy_target <- (1-a)*t0 + a*q where
   # q is the stored same-position SF soft teacher (sf_p0_policy_target). 0.0 =
@@ -522,14 +521,11 @@ class TrialConfig:
     eval_max_plies: int = 0  # 0 means fallback to max_plies
 
   # --- Gate ---
-  # gate_games / gate_threshold / gate_mcts_sims are DEAD KEYS kept only so a
-  # live yaml carrying them still validates. The 1-sim vs-Stockfish gate they
-  # configured is gone; ``gate_games`` at anything but 0 now raises at startup
-  # rather than silently doing nothing (chess_anti_engine/tune/promotion_gate).
+  # ``gate_games`` is the one key left of the removed 1-sim vs-Stockfish gate:
+  # at anything but 0 it raises at startup rather than silently doing nothing
+  # (chess_anti_engine/tune/promotion_gate). Its siblings gate_threshold /
+  # gate_interval / gate_mcts_sims are retired (config_keys.RETIRED_CONFIG_KEYS).
     gate_games: int = 0
-    gate_interval: int = 1
-    gate_threshold: float = 0.50
-    gate_mcts_sims: int = 1
   # The anchored promotion gate's knobs (gate_mode, gate_window_iters,
   # gate_min_iters, gate_min_games_per_side, gate_demote_delta_elo, gate_alpha,
   # gate_max_hold_iters) are DELIBERATELY ABSENT from this dataclass. They are
@@ -1031,12 +1027,6 @@ class TrialConfig:
                 config.get("replay_sf_gap_priority_weight", 0.0)),
             sf_p0_blend_alpha=_unit_fraction(
                 config.get("sf_p0_blend_alpha", 0.0), name="sf_p0_blend_alpha"),
-            # str().lower() coercion so a stringy "off"/"no"/"false" (which
-            # bool() would read as True) disables signed mode, while a native
-            # YAML bool still works.
-            replay_sf_gap_priority_signed=str(
-                config.get("replay_sf_gap_priority_signed", False),
-            ).strip().lower() in ("1", "true", "yes", "on"),
             replay_fast_low_surprise_priority=float(
                 config.get("replay_fast_low_surprise_priority", 1.0)),
             shared_shards_dir=_get("shared_shards_dir", None),
@@ -1056,9 +1046,6 @@ class TrialConfig:
 
   # --- Gate ---
             gate_games=int(config.get("gate_games", 0)),
-            gate_interval=int(config.get("gate_interval", 1)),
-            gate_threshold=float(config.get("gate_threshold", 0.50)),
-            gate_mcts_sims=int(config.get("gate_mcts_sims", 1)),
 
   # --- Puzzle ---
             puzzle_epd=_get("puzzle_epd", None),

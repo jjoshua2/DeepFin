@@ -343,11 +343,9 @@ def test_nonzero_gate_games_is_refused() -> None:
     with pytest.raises(ValueError, match="no longer implemented"):
         gate_config_from_dict({"gate_games": 100, "gate_mode": MODE_SHADOW})
 
-    # Inert leftovers in a live yaml must still validate: deleting a key from a
-    # live yaml is itself a reload risk.
-    cfg = gate_config_from_dict(
-        {"gate_games": 0, "gate_threshold": 0.5, "gate_mcts_sims": 1},
-    )
+    # `gate_games: 0` is the one leftover that still validates here; its
+    # siblings are retired and dropped by the loader (test_retired_config_keys).
+    cfg = gate_config_from_dict({"gate_games": 0})
     assert cfg.mode == MODE_OFF
 
 
@@ -416,9 +414,7 @@ def test_gate_mode_default_is_off() -> None:
     # nothing reads is the one that rots (it held the pre-review 40 / -50.0
     # long after both were corrected everywhere else).
     assert not [f for f in dataclasses.fields(TrialConfig)
-                if f.name.startswith("gate_") and f.name not in {
-                    "gate_games", "gate_threshold", "gate_interval",
-                    "gate_mcts_sims"}]
+                if f.name.startswith("gate_") and f.name != "gate_games"]
 
 
 # --------------------------------------------------------------------------

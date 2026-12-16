@@ -2,7 +2,7 @@
 # Daily strength ratchet — the promotion gate the in-loop one never was.
 #
 # WHY THIS EXISTS AND NOT `gate_games`. The in-loop gate
-# (configs/pbt2_small.yaml gate_games/gate_threshold/gate_mcts_sims) is broken
+# (gate_games/gate_threshold/gate_mcts_sims, since removed from the yaml) was broken
 # three independent ways: it runs at gate_mcts_sims=1 against 256-sim selfplay,
 # it scores against STOCKFISH rather than the previous net, and it decides on a
 # noisy 0.50 bar. Switching it on would report a verdict that cannot detect the

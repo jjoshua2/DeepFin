@@ -118,7 +118,7 @@ def main() -> None:
     cfg_defaults: dict[str, object] = {}
     if pre_args.config:
         cfg = load_yaml_file(pre_args.config)
-        cfg_defaults = flatten_run_config_defaults(cfg)
+        cfg_defaults = flatten_run_config_defaults(cfg, source=pre_args.config)
     ap = argparse.ArgumentParser(parents=[pre])
 
   # Harness: train (one trial, distributed, no PBT) is the default.
@@ -433,9 +433,6 @@ def main() -> None:
     ap.add_argument("--bootstrap-max-positions", type=int, default=0, help="Max bootstrap positions to load (0=unlimited)")
     ap.add_argument("--bootstrap-train-steps", type=int, default=0, help="Pre-training steps on bootstrap data (0=disabled)")
     ap.add_argument("--gate-games", type=int, default=0, help="Net gating: games to play after training (0=disabled)")
-    ap.add_argument("--gate-threshold", type=float, default=0.50, help="Net gating: reject if winrate below this")
-    ap.add_argument("--gate-interval", type=int, default=1, help="Net gating: check every N iterations")
-    ap.add_argument("--gate-mcts-sims", type=int, default=1, help="MCTS sims for gate games (1=raw policy)")
     ap.add_argument("--shuffle-buffer-size", type=int, default=20_000, help="Disk replay: in-memory shuffle buffer size")
     ap.add_argument(
         "--shuffle-draw-cap-frac",
@@ -599,8 +596,6 @@ def main() -> None:
     ap.add_argument("--train-steps", type=int, default=200)
     ap.add_argument("--playout-cap-fraction", type=float, default=0.25)
     ap.add_argument("--fast-simulations", type=int, default=8)
-    ap.add_argument("--fpu-reduction", type=float, default=1.2, help="FPU reduction for non-root MCTS nodes (LC0 default: 1.2)")
-    ap.add_argument("--fpu-at-root", type=float, default=1.0, help="FPU reduction for root node (LC0 default: 1.0)")
     ap.add_argument("--gumbel-topk", type=int, default=16, help="Number of root candidates used by Gumbel sequential halving")
     ap.add_argument("--gumbel-scale", type=float, default=1.0, help="Scale for root Gumbel noise in Gumbel MCTS selfplay (0 disables; mctx default 1.0)")
     ap.add_argument("--gumbel-scale-after", type=float, default=0.0, help="Final root Gumbel noise scale after the decay schedule")

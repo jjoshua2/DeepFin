@@ -52,7 +52,6 @@ import pytest
 from chess_anti_engine.tune.trainable_config_ops import (
     _STARTUP_ONLY_TRIAL_KEYS,
     construction_only_config_keys,
-    dead_config_keys,
     restart_required_config_keys,
 )
 from chess_anti_engine.utils.config_yaml import _FLAT_ALLOWLIST
@@ -398,7 +397,7 @@ def test_every_derived_startup_only_key_is_classified_or_named() -> None:
     not. Adding a startup-only key to the schema and forgetting to classify it
     fails here."""
     derived = derive_startup_only_keys()
-    classified = restart_required_config_keys() | dead_config_keys()
+    classified = restart_required_config_keys()
     named = frozenset().union(*(keys for _reason, keys in _UNCLASSIFIED_STARTUP_ONLY))
     unaccounted = derived - classified - named
     assert not unaccounted, (
@@ -442,7 +441,6 @@ def test_a_startup_only_key_can_no_longer_be_called_a_running_value() -> None:
         realized={"sf_pid_enabled": False},
         restart_keys=restart_required_config_keys(),
         construction_only_keys=construction_only_config_keys(),
-        dead_keys={},
     )
     joined = "\n".join(report)
     assert "PENDING-RESTART sf_pid_enabled" in joined, joined
@@ -471,7 +469,6 @@ def test_optimizer_group_value_knobs_are_pending_restart(key: str) -> None:
         realized={key: 1.0},
         restart_keys=restart_required_config_keys(),
         construction_only_keys=construction_only_config_keys(),
-        dead_keys={},
     )
     joined = "\n".join(report)
     assert f"PENDING-RESTART {key}" in joined, joined

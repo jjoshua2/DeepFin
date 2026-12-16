@@ -265,6 +265,22 @@ def _assert_draws_unchanged(
     )
 
 
+# Replay-buffer knobs that are NOT training-config keys -- retired from the
+# training yaml (`config_keys.RETIRED_CONFIG_KEYS`), so the loader drops them
+# from `base_config` and `TrialConfig` has no field for them -- but that THIS
+# RIG still reads off the per-variant config in `build_rig_replay_buffer`. Set
+# them per arm with `--variant name:replay_sf_gap_priority_signed=true`. Listed
+# so the reachability guard below accepts them: their consumer is that one
+# constructor call, which a test pins.
+_RIG_BUFFER_KEYS: frozenset[str] = frozenset({"replay_sf_gap_priority_signed"})
+
+
+def _rig_flag(value: object) -> bool:
+    """str().lower() coercion: a stringy "off"/"no"/"false" (which bool() would
+    read as True) stays off, while a native bool or "true"/"1" turns it on."""
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 def _override_key_reaches_the_trainer(key: str, base_config: dict) -> bool:
     """Does ``key`` actually change what an arm trains with?
 
@@ -291,7 +307,7 @@ def _override_key_reaches_the_trainer(key: str, base_config: dict) -> bool:
     Anything else cannot reach the Trainer or the buffer, so an arm carrying it
     is the control wearing another name.
     """
-    if key in base_config:
+    if key in base_config or key in _RIG_BUFFER_KEYS:
         return True
     if hasattr(TrialConfig.from_dict({}), key):
         return True
@@ -1380,9 +1396,10 @@ def build_rig_replay_buffer(
         # bought back many times over by not having to re-run a sweep whose
         # arms turn out not to have shared their rows.
         deterministic_refresh=True,
-        # Offline-experiment knob (no TrialConfig field yet): read straight
-        # from the flat config until it graduates to production.
-        sf_gap_priority_signed=tc.replay_sf_gap_priority_signed,
+        # Offline-only knob (`_RIG_BUFFER_KEYS`): not a TrialConfig field, so
+        # read straight off the per-variant flat config.
+        sf_gap_priority_signed=_rig_flag(
+            config.get("replay_sf_gap_priority_signed", False)),
         fast_low_surprise_priority=tc.replay_fast_low_surprise_priority,
         diff_focus_pol_scale=tc.diff_focus_pol_scale,
         diff_focus_q_weight=tc.diff_focus_q_weight,

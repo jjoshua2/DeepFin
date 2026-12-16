@@ -65,7 +65,8 @@ Validate a copy first and verify the realized value after adoption. Some keys ar
 restart-only, and removing an override may leave the old value in memory. The live
 run Skill and operations document cover the mechanics.
 
-A bad live value fails in one of four ways, which code comments cite by letter:
+A bad live value fails in one of three ways, (a)-(c), which code comments cite by
+letter; (d) is a former fourth that now only warns:
 
 - **(a) Rejected by the loader**: a key not in the schema (`utils/config_yaml.py`), or
   a value failing a check in `flatten_run_config_defaults` (strict booleans,
@@ -82,9 +83,10 @@ A bad live value fails in one of four ways, which code comments cite by letter:
   at launch or mid-run: the LR comes from the bounds, and from `experiment_state` on
   resume, so change those. Without `pb2_bounds_lr`, YAML `lr` is applied raw (LR
   above 0.003 has destroyed the model).
-- **(d) A dead key** (`dead_config_keys()` in `tune/trainable_config_ops.py`: parsed,
-  read by no production path): a non-inert value is declined mid-run for that key
-  only, then the trial refuses to start at the next restart.
+- **(d) A retired key** (`RETIRED_CONFIG_KEYS` in `config_keys.py`: out of the schema,
+  read by no production path): not a failure. The loader drops it with a warning at
+  launch and on each live reload (other edits in the save apply), and the trial drops
+  it from a config restored on resume. Delete the line; nothing refuses it.
 
 Respect intentional-stop and pause markers. Before a change whose effects survive a
 config revert, preserve enough state to recover: weights, optimizer, PID and replay,
