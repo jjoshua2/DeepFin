@@ -1,0 +1,1040 @@
+{
+  "git_head": "f6ebb61e6c9a1e80f885a9e7e0a56b4c96c8007b",
+  "torch": "2.14.0+cpu",
+  "torch_threads": 2,
+  "checkpoint_sha256": "9c80d734a432756e25d70f6bdc2baf1eb5ce445296eab9e7ea78795b01bc41fb",
+  "parameters": 16001237,
+  "seed": 1924,
+  "gss_max_candidates": 64,
+  "gss_halving_rev": 3,
+  "search": "classic Gumbel UCI, CPU eager, default eval cache off",
+  "cases": [
+    {
+      "position": "Kiwipete",
+      "source": "docs/perft.md",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "history": [],
+      "legal_moves": [
+        "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "c3d1", "d2c1", "d2e3",
+        "d2f4", "d2g5", "d2h6", "d5d6", "d5e6", "e1c1", "e1d1", "e1f1", "e1g1", "e2a6", "e2b5", "e2c4",
+        "e2d1", "e2d3", "e2f1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3",
+        "f3f4", "f3f5", "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+      ],
+      "topk": 32,
+      "chunk_sims": 2048,
+      "gumbel_scale": 0.0,
+      "requested_nodes": 32768,
+      "reported_nodes": 32768,
+      "root_forwards": 1,
+      "root_rows": 1,
+      "leaf_forwards": 81,
+      "leaf_rows": 38944,
+      "distinct_admitted": 32,
+      "distinct_visited": 32,
+      "never_visited": [
+        "c3d1", "d2c1", "d2e3", "d2f4", "d2g5", "d2h6", "e1c1", "e1f1", "e1g1", "e2a6", "e2b5", "e2c4",
+        "e2d1", "e2d3", "e2f1", "f3f4"
+      ],
+      "bestmove": "h1f1",
+      "chunks": [
+        {
+          "requested_sims": 2048,
+          "reused_root": false,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 0,
+          "visited_again": 0,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 194, "a1c1": 194, "a1d1": 402, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 90,
+            "a2a4": 38, "b2b3": 12, "g2g3": 402, "g2g4": 38, "g2h3": 12, "c3b1": 12, "c3a4": 90,
+            "c3b5": 12, "f3f5": 38, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 38, "f3d3": 38, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 38, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 90
+          },
+          "visits": 2048,
+          "leaf_forwards": 6,
+          "leaf_rows": 2464,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 194, "a1c1": 194, "a1d1": 402, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 90,
+            "a2a4": 38, "b2b3": 12, "g2g3": 402, "g2g4": 38, "g2h3": 12, "c3b1": 12, "c3a4": 90,
+            "c3b5": 12, "f3f5": 38, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 38, "f3d3": 38, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 38, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 90
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 194, "a1c1": 90, "a1d1": 402, "e1d1": 194, "h1g1": 38, "h1f1": 12, "a2a3": 90,
+            "a2a4": 38, "b2b3": 12, "g2g3": 402, "g2g4": 38, "g2h3": 12, "c3b1": 12, "c3a4": 90,
+            "c3b5": 12, "f3f5": 38, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 38, "f3d3": 38, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 38, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 90
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 194, "a1c1": 90, "a1d1": 402, "e1d1": 194, "h1g1": 38, "h1f1": 12, "a2a3": 90,
+            "a2a4": 38, "b2b3": 12, "g2g3": 402, "g2g4": 38, "g2h3": 12, "c3b1": 12, "c3a4": 90,
+            "c3b5": 12, "f3f5": 38, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 38, "f3d3": 38, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 38, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 90
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 194, "a1c1": 90, "a1d1": 90, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 38,
+            "a2a4": 38, "b2b3": 12, "g2g3": 194, "g2g4": 38, "g2h3": 12, "c3b1": 12, "c3a4": 38,
+            "c3b5": 12, "f3f5": 38, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 402, "f3d3": 402, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 38, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 90
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 194, "a1c1": 90, "a1d1": 90, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 38,
+            "a2a4": 38, "b2b3": 12, "g2g3": 194, "g2g4": 38, "g2h3": 12, "c3b1": 12, "c3a4": 38,
+            "c3b5": 12, "f3f5": 38, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 402, "f3d3": 402, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 38, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 90
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 194, "a1c1": 38, "a1d1": 90, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 38,
+            "a2a4": 38, "b2b3": 12, "g2g3": 90, "g2g4": 38, "g2h3": 12, "c3b1": 12, "c3a4": 38,
+            "c3b5": 12, "f3f5": 90, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 402, "f3d3": 402, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 38, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 194
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 90, "a1c1": 38, "a1d1": 90, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 38,
+            "a2a4": 12, "b2b3": 12, "g2g3": 90, "g2g4": 38, "g2h3": 12, "c3b1": 38, "c3a4": 38,
+            "c3b5": 38, "f3f5": 194, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 402, "f3d3": 402, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 194
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 90, "a1c1": 38, "a1d1": 90, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 90,
+            "a2a4": 12, "b2b3": 12, "g2g3": 38, "g2g4": 38, "g2h3": 12, "c3b1": 38, "c3a4": 38,
+            "c3b5": 38, "f3f5": 194, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 402, "f3d3": 402, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 194
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 90, "a1c1": 38, "a1d1": 38, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 90,
+            "a2a4": 12, "b2b3": 12, "g2g3": 38, "g2g4": 38, "g2h3": 12, "c3b1": 38, "c3a4": 38,
+            "c3b5": 90, "f3f5": 402, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 402, "f3d3": 194, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 194
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 90, "a1c1": 38, "a1d1": 38, "e1d1": 90, "h1g1": 38, "h1f1": 12, "a2a3": 38,
+            "a2a4": 12, "b2b3": 12, "g2g3": 38, "g2g4": 38, "g2h3": 12, "c3b1": 90, "c3a4": 38,
+            "c3b5": 402, "f3f5": 402, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 194, "f3d3": 90, "d5d6": 12, "d5e6": 12, "e5f7": 38, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 194
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 90, "a1c1": 38, "a1d1": 38, "e1d1": 90, "h1g1": 38, "h1f1": 38, "a2a3": 38,
+            "a2a4": 12, "b2b3": 12, "g2g3": 38, "g2g4": 38, "g2h3": 12, "c3b1": 90, "c3a4": 38,
+            "c3b5": 402, "f3f5": 402, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 194, "f3d3": 90, "d5d6": 12, "d5e6": 12, "e5f7": 12, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 194
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 38, "a1c1": 38, "a1d1": 38, "e1d1": 90, "h1g1": 38, "h1f1": 38, "a2a3": 90,
+            "a2a4": 12, "b2b3": 12, "g2g3": 38, "g2g4": 38, "g2h3": 12, "c3b1": 194, "c3a4": 38,
+            "c3b5": 402, "f3f5": 402, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 90, "f3d3": 90, "d5d6": 12, "d5e6": 12, "e5f7": 12, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 194
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 38, "a1c1": 38, "a1d1": 38, "e1d1": 90, "h1g1": 90, "h1f1": 38, "a2a3": 90,
+            "a2a4": 12, "b2b3": 12, "g2g3": 38, "g2g4": 38, "g2h3": 12, "c3b1": 402, "c3a4": 38,
+            "c3b5": 402, "f3f5": 194, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 90, "f3d3": 38, "d5d6": 12, "d5e6": 12, "e5f7": 12, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 194
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 38, "a1c1": 38, "a1d1": 38, "e1d1": 90, "h1g1": 90, "h1f1": 194, "a2a3": 90,
+            "a2a4": 12, "b2b3": 12, "g2g3": 38, "g2g4": 38, "g2h3": 12, "c3b1": 402, "c3a4": 38,
+            "c3b5": 402, "f3f5": 194, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 38, "f3d3": 38, "d5d6": 12, "d5e6": 12, "e5f7": 12, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 90
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d5d6", "d5e6",
+            "e1d1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3", "f3f5",
+            "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 38, "a1c1": 90, "a1d1": 38, "e1d1": 90, "h1g1": 194, "h1f1": 402, "a2a3": 90,
+            "a2a4": 12, "b2b3": 12, "g2g3": 38, "g2g4": 38, "g2h3": 12, "c3b1": 402, "c3a4": 38,
+            "c3b5": 194, "f3f5": 90, "f3f6": 12, "f3g4": 12, "f3h5": 12, "f3g3": 12, "f3h3": 12,
+            "f3e3": 38, "f3d3": 38, "d5d6": 12, "d5e6": 12, "e5f7": 12, "e5g6": 12, "e5g4": 12,
+            "e5d3": 12, "e5c4": 12, "e5c6": 12, "e5d7": 38
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        }
+      ]
+    },
+    {
+      "position": "Closed middlegame",
+      "source": "scripts/bench_uci_engine.py",
+      "fen": "r2q1rk1/pppnbppp/3pbn2/4p3/4P3/1NNPB3/PPPQBPPP/R4RK1 w - - 0 9",
+      "history": [],
+      "legal_moves": [
+        "a1b1", "a1c1", "a1d1", "a1e1", "a2a3", "a2a4", "b3a5", "b3c1", "b3c5", "b3d4", "c3a4", "c3b1",
+        "c3b5", "c3d1", "c3d5", "d2c1", "d2d1", "d2e1", "d3d4", "e2d1", "e2f3", "e2g4", "e2h5", "e3a7",
+        "e3b6", "e3c5", "e3d4", "e3f4", "e3g5", "e3h6", "f1b1", "f1c1", "f1d1", "f1e1", "f2f3", "f2f4",
+        "g1h1", "g2g3", "g2g4", "h2h3", "h2h4"
+      ],
+      "topk": 32,
+      "chunk_sims": 2048,
+      "gumbel_scale": 0.0,
+      "requested_nodes": 8192,
+      "reported_nodes": 8192,
+      "root_forwards": 1,
+      "root_rows": 1,
+      "leaf_forwards": 21,
+      "leaf_rows": 9760,
+      "distinct_admitted": 32,
+      "distinct_visited": 32,
+      "never_visited": [
+        "e2d1", "e2f3", "e2h5", "e3a7", "e3c5", "e3f4", "e3g5", "e3h6", "g2g3"
+      ],
+      "bestmove": "c3d5",
+      "chunks": [
+        {
+          "requested_sims": 2048,
+          "reused_root": false,
+          "expanded_edges": 41,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a1e1", "a2a3", "a2a4", "b3a5", "b3c1", "b3c5", "b3d4", "c3a4",
+            "c3b1", "c3b5", "c3d1", "c3d5", "d2c1", "d2d1", "d2e1", "d3d4", "e2g4", "e3b6", "e3d4",
+            "f1b1", "f1c1", "f1d1", "f1e1", "f2f3", "f2f4", "g1h1", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 0,
+          "visited_again": 0,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 12, "a1c1": 38, "a1d1": 12, "a1e1": 12, "f1e1": 38, "f1d1": 12, "f1c1": 38,
+            "f1b1": 12, "g1h1": 38, "a2a3": 402, "a2a4": 12, "d2e1": 12, "d2d1": 12, "d2c1": 12,
+            "e2g4": 12, "f2f3": 12, "f2f4": 12, "g2g4": 38, "h2h3": 12, "h2h4": 12, "b3c5": 38,
+            "b3d4": 194, "b3c1": 38, "b3a5": 90, "c3d5": 402, "c3d1": 38, "c3b1": 90, "c3a4": 194,
+            "c3b5": 90, "d3d4": 90, "e3d4": 12, "e3b6": 12
+          },
+          "visits": 2048,
+          "leaf_forwards": 6,
+          "leaf_rows": 2464,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 41,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a1e1", "a2a3", "a2a4", "b3a5", "b3c1", "b3c5", "b3d4", "c3a4",
+            "c3b1", "c3b5", "c3d1", "c3d5", "d2c1", "d2d1", "d2e1", "d3d4", "e2g4", "e3b6", "e3d4",
+            "f1b1", "f1c1", "f1d1", "f1e1", "f2f3", "f2f4", "g1h1", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 12, "a1c1": 38, "a1d1": 12, "a1e1": 12, "f1e1": 12, "f1d1": 12, "f1c1": 38,
+            "f1b1": 12, "g1h1": 38, "a2a3": 194, "a2a4": 12, "d2e1": 12, "d2d1": 38, "d2c1": 12,
+            "e2g4": 402, "f2f3": 12, "f2f4": 12, "g2g4": 38, "h2h3": 90, "h2h4": 12, "b3c5": 38,
+            "b3d4": 194, "b3c1": 12, "b3a5": 12, "c3d5": 402, "c3d1": 38, "c3b1": 90, "c3a4": 90,
+            "c3b5": 90, "d3d4": 38, "e3d4": 12, "e3b6": 12
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 41,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a1e1", "a2a3", "a2a4", "b3a5", "b3c1", "b3c5", "b3d4", "c3a4",
+            "c3b1", "c3b5", "c3d1", "c3d5", "d2c1", "d2d1", "d2e1", "d3d4", "e2g4", "e3b6", "e3d4",
+            "f1b1", "f1c1", "f1d1", "f1e1", "f2f3", "f2f4", "g1h1", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 12, "a1c1": 12, "a1d1": 12, "a1e1": 38, "f1e1": 12, "f1d1": 12, "f1c1": 12,
+            "f1b1": 12, "g1h1": 38, "a2a3": 194, "a2a4": 12, "d2e1": 12, "d2d1": 90, "d2c1": 12,
+            "e2g4": 402, "f2f3": 12, "f2f4": 12, "g2g4": 38, "h2h3": 194, "h2h4": 12, "b3c5": 38,
+            "b3d4": 90, "b3c1": 12, "b3a5": 38, "c3d5": 402, "c3d1": 38, "c3b1": 38, "c3a4": 90,
+            "c3b5": 90, "d3d4": 38, "e3d4": 12, "e3b6": 12
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 41,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a1e1", "a2a3", "a2a4", "b3a5", "b3c1", "b3c5", "b3d4", "c3a4",
+            "c3b1", "c3b5", "c3d1", "c3d5", "d2c1", "d2d1", "d2e1", "d3d4", "e2g4", "e3b6", "e3d4",
+            "f1b1", "f1c1", "f1d1", "f1e1", "f2f3", "f2f4", "g1h1", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 32,
+          "visited_again": 32,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 12, "a1c1": 38, "a1d1": 12, "a1e1": 12, "f1e1": 38, "f1d1": 12, "f1c1": 12,
+            "f1b1": 12, "g1h1": 12, "a2a3": 194, "a2a4": 38, "d2e1": 12, "d2d1": 90, "d2c1": 12,
+            "e2g4": 402, "f2f3": 12, "f2f4": 12, "g2g4": 38, "h2h3": 194, "h2h4": 12, "b3c5": 38,
+            "b3d4": 90, "b3c1": 12, "b3a5": 38, "c3d5": 402, "c3d1": 12, "c3b1": 38, "c3a4": 90,
+            "c3b5": 90, "d3d4": 38, "e3d4": 12, "e3b6": 12
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2432,
+          "max_leaf_batch": 512
+        }
+      ]
+    },
+    {
+      "position": "Archived Ruy Lopez",
+      "source": "docs/experiments/2026-11-15-a39-lc0-joint-timed-engineering.md",
+      "fen": "r1bq1rk1/2p1bppp/p1np1n2/1p2p3/4P3/1BP2N2/PP1P1PPP/RNBQR1K1 w - - 1 9",
+      "history": [
+        "e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6", "e1g1", "f8e7", "f1e1", "b7b5",
+        "a4b3", "d7d6", "c2c3", "e8g8"
+      ],
+      "legal_moves": [
+        "a2a3", "a2a4", "b1a3", "b3a4", "b3c2", "b3c4", "b3d5", "b3e6", "b3f7", "c3c4", "d1c2", "d1e2",
+        "d2d3", "d2d4", "e1e2", "e1e3", "e1f1", "f3d4", "f3e5", "f3g5", "f3h4", "g1f1", "g1h1", "g2g3",
+        "g2g4", "h2h3", "h2h4"
+      ],
+      "topk": 32,
+      "chunk_sims": 2048,
+      "gumbel_scale": 0.0,
+      "requested_nodes": 8192,
+      "reported_nodes": 8192,
+      "root_forwards": 1,
+      "root_rows": 1,
+      "leaf_forwards": 26,
+      "leaf_rows": 10292,
+      "distinct_admitted": 27,
+      "distinct_visited": 27,
+      "never_visited": [],
+      "bestmove": "g2g4",
+      "chunks": [
+        {
+          "requested_sims": 2048,
+          "reused_root": false,
+          "expanded_edges": 27,
+          "admitted": [
+            "a2a3", "a2a4", "b1a3", "b3a4", "b3c2", "b3c4", "b3d5", "b3e6", "b3f7", "c3c4", "d1c2",
+            "d1e2", "d2d3", "d2d4", "e1e2", "e1e3", "e1f1", "f3d4", "f3e5", "f3g5", "f3h4", "g1f1",
+            "g1h1", "g2g3", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 0,
+          "visited_again": 0,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "b1a3": 205, "d1e2": 44, "d1c2": 44, "e1e2": 102, "e1e3": 415, "e1f1": 15, "g1h1": 44,
+            "g1f1": 44, "a2a3": 205, "a2a4": 44, "d2d3": 15, "d2d4": 44, "g2g3": 102, "g2g4": 414,
+            "h2h3": 44, "h2h4": 15, "b3c4": 102, "b3d5": 15, "b3e6": 15, "b3f7": 15, "b3c2": 15,
+            "b3a4": 15, "c3c4": 15, "f3g5": 15, "f3h4": 15, "f3d4": 15, "f3e5": 15
+          },
+          "visits": 2048,
+          "leaf_forwards": 8,
+          "leaf_rows": 2564,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 27,
+          "admitted": [
+            "a2a3", "a2a4", "b1a3", "b3a4", "b3c2", "b3c4", "b3d5", "b3e6", "b3f7", "c3c4", "d1c2",
+            "d1e2", "d2d3", "d2d4", "e1e2", "e1e3", "e1f1", "f3d4", "f3e5", "f3g5", "f3h4", "g1f1",
+            "g1h1", "g2g3", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 27,
+          "visited_again": 27,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "b1a3": 102, "d1e2": 44, "d1c2": 15, "e1e2": 44, "e1e3": 415, "e1f1": 44, "g1h1": 44,
+            "g1f1": 44, "a2a3": 205, "a2a4": 15, "d2d3": 15, "d2d4": 15, "g2g3": 102, "g2g4": 414,
+            "h2h3": 205, "h2h4": 44, "b3c4": 15, "b3d5": 15, "b3e6": 15, "b3f7": 15, "b3c2": 15,
+            "b3a4": 15, "c3c4": 15, "f3g5": 15, "f3h4": 44, "f3d4": 102, "f3e5": 15
+          },
+          "visits": 2048,
+          "leaf_forwards": 6,
+          "leaf_rows": 2576,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 27,
+          "admitted": [
+            "a2a3", "a2a4", "b1a3", "b3a4", "b3c2", "b3c4", "b3d5", "b3e6", "b3f7", "c3c4", "d1c2",
+            "d1e2", "d2d3", "d2d4", "e1e2", "e1e3", "e1f1", "f3d4", "f3e5", "f3g5", "f3h4", "g1f1",
+            "g1h1", "g2g3", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 27,
+          "visited_again": 27,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "b1a3": 44, "d1e2": 44, "d1c2": 44, "e1e2": 44, "e1e3": 414, "e1f1": 15, "g1h1": 15,
+            "g1f1": 44, "a2a3": 205, "a2a4": 15, "d2d3": 15, "d2d4": 15, "g2g3": 102, "g2g4": 415,
+            "h2h3": 205, "h2h4": 15, "b3c4": 15, "b3d5": 15, "b3e6": 15, "b3f7": 15, "b3c2": 15,
+            "b3a4": 15, "c3c4": 44, "f3g5": 15, "f3h4": 44, "f3d4": 102, "f3e5": 102
+          },
+          "visits": 2048,
+          "leaf_forwards": 6,
+          "leaf_rows": 2576,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 27,
+          "admitted": [
+            "a2a3", "a2a4", "b1a3", "b3a4", "b3c2", "b3c4", "b3d5", "b3e6", "b3f7", "c3c4", "d1c2",
+            "d1e2", "d2d3", "d2d4", "e1e2", "e1e3", "e1f1", "f3d4", "f3e5", "f3g5", "f3h4", "g1f1",
+            "g1h1", "g2g3", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 27,
+          "visited_again": 27,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "b1a3": 44, "d1e2": 44, "d1c2": 44, "e1e2": 44, "e1e3": 414, "e1f1": 15, "g1h1": 44,
+            "g1f1": 44, "a2a3": 205, "a2a4": 15, "d2d3": 15, "d2d4": 15, "g2g3": 44, "g2g4": 415,
+            "h2h3": 205, "h2h4": 15, "b3c4": 15, "b3d5": 15, "b3e6": 15, "b3f7": 15, "b3c2": 15,
+            "b3a4": 15, "c3c4": 15, "f3g5": 15, "f3h4": 102, "f3d4": 102, "f3e5": 102
+          },
+          "visits": 2048,
+          "leaf_forwards": 6,
+          "leaf_rows": 2576,
+          "max_leaf_batch": 512
+        }
+      ]
+    },
+    {
+      "position": "Start position",
+      "source": "scripts/bench_uci_engine.py",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "history": [],
+      "legal_moves": [
+        "a2a3", "a2a4", "b1a3", "b1c3", "b2b3", "b2b4", "c2c3", "c2c4", "d2d3", "d2d4", "e2e3", "e2e4",
+        "f2f3", "f2f4", "g1f3", "g1h3", "g2g3", "g2g4", "h2h3", "h2h4"
+      ],
+      "topk": 32,
+      "chunk_sims": 2048,
+      "gumbel_scale": 0.0,
+      "requested_nodes": 8192,
+      "reported_nodes": 8192,
+      "root_forwards": 1,
+      "root_rows": 1,
+      "leaf_forwards": 21,
+      "leaf_rows": 10144,
+      "distinct_admitted": 20,
+      "distinct_visited": 20,
+      "never_visited": [],
+      "bestmove": "a2a3",
+      "chunks": [
+        {
+          "requested_sims": 2048,
+          "reused_root": false,
+          "expanded_edges": 20,
+          "admitted": [
+            "a2a3", "a2a4", "b1a3", "b1c3", "b2b3", "b2b4", "c2c3", "c2c4", "d2d3", "d2d4", "e2e3",
+            "e2e4", "f2f3", "f2f4", "g1f3", "g1h3", "g2g3", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 0,
+          "visited_again": 0,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "b1c3": 20, "b1a3": 61, "g1h3": 61, "g1f3": 488, "a2a3": 143, "a2a4": 61, "b2b3": 20,
+            "b2b4": 61, "c2c3": 20, "c2c4": 488, "d2d3": 20, "d2d4": 20, "e2e3": 20, "e2e4": 20,
+            "f2f3": 20, "f2f4": 61, "g2g3": 281, "g2g4": 20, "h2h3": 20, "h2h4": 143
+          },
+          "visits": 2048,
+          "leaf_forwards": 6,
+          "leaf_rows": 2464,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 20,
+          "admitted": [
+            "a2a3", "a2a4", "b1a3", "b1c3", "b2b3", "b2b4", "c2c3", "c2c4", "d2d3", "d2d4", "e2e3",
+            "e2e4", "f2f3", "f2f4", "g1f3", "g1h3", "g2g3", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 20,
+          "visited_again": 20,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "b1c3": 20, "b1a3": 61, "g1h3": 61, "g1f3": 488, "a2a3": 143, "a2a4": 61, "b2b3": 20,
+            "b2b4": 20, "c2c3": 20, "c2c4": 488, "d2d3": 20, "d2d4": 20, "e2e3": 20, "e2e4": 20,
+            "f2f3": 20, "f2f4": 20, "g2g3": 281, "g2g4": 61, "h2h3": 143, "h2h4": 61
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2560,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 20,
+          "admitted": [
+            "a2a3", "a2a4", "b1a3", "b1c3", "b2b3", "b2b4", "c2c3", "c2c4", "d2d3", "d2d4", "e2e3",
+            "e2e4", "f2f3", "f2f4", "g1f3", "g1h3", "g2g3", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 20,
+          "visited_again": 20,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "b1c3": 61, "b1a3": 61, "g1h3": 20, "g1f3": 281, "a2a3": 143, "a2a4": 20, "b2b3": 20,
+            "b2b4": 20, "c2c3": 488, "c2c4": 488, "d2d3": 20, "d2d4": 61, "e2e3": 20, "e2e4": 20,
+            "f2f3": 20, "f2f4": 20, "g2g3": 143, "g2g4": 61, "h2h3": 61, "h2h4": 20
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2560,
+          "max_leaf_batch": 512
+        },
+        {
+          "requested_sims": 2048,
+          "reused_root": true,
+          "expanded_edges": 20,
+          "admitted": [
+            "a2a3", "a2a4", "b1a3", "b1c3", "b2b3", "b2b4", "c2c3", "c2c4", "d2d3", "d2d4", "e2e3",
+            "e2e4", "f2f3", "f2f4", "g1f3", "g1h3", "g2g3", "g2g4", "h2h3", "h2h4"
+          ],
+          "admitted_again": 20,
+          "visited_again": 20,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "b1c3": 61, "b1a3": 61, "g1h3": 20, "g1f3": 281, "a2a3": 488, "a2a4": 20, "b2b3": 20,
+            "b2b4": 20, "c2c3": 143, "c2c4": 488, "d2d3": 20, "d2d4": 61, "e2e3": 20, "e2e4": 20,
+            "f2f3": 20, "f2f4": 20, "g2g3": 143, "g2g4": 61, "h2h3": 61, "h2h4": 20
+          },
+          "visits": 2048,
+          "leaf_forwards": 5,
+          "leaf_rows": 2560,
+          "max_leaf_batch": 512
+        }
+      ]
+    },
+    {
+      "position": "Kiwipete width control",
+      "source": "docs/perft.md",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "history": [],
+      "legal_moves": [
+        "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "c3d1", "d2c1", "d2e3",
+        "d2f4", "d2g5", "d2h6", "d5d6", "d5e6", "e1c1", "e1d1", "e1f1", "e1g1", "e2a6", "e2b5", "e2c4",
+        "e2d1", "e2d3", "e2f1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3",
+        "f3f4", "f3f5", "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+      ],
+      "topk": 64,
+      "chunk_sims": 256,
+      "gumbel_scale": 0.0,
+      "requested_nodes": 1024,
+      "reported_nodes": 1024,
+      "root_forwards": 1,
+      "root_rows": 1,
+      "leaf_forwards": 24,
+      "leaf_rows": 1408,
+      "distinct_admitted": 48,
+      "distinct_visited": 48,
+      "never_visited": [],
+      "bestmove": "e1c1",
+      "chunks": [
+        {
+          "requested_sims": 256,
+          "reused_root": false,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "c3d1", "d2c1",
+            "d2e3", "d2f4", "d2g5", "d2h6", "d5d6", "d5e6", "e1c1", "e1d1", "e1f1", "e1g1", "e2a6",
+            "e2b5", "e2c4", "e2d1", "e2d3", "e2f1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4",
+            "e5g6", "f3d3", "f3e3", "f3f4", "f3f5", "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3",
+            "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 0,
+          "visited_again": 0,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 55, "a1c1": 1, "a1d1": 1, "e1f1": 1, "e1g1": 1, "e1d1": 1, "e1c1": 55, "h1g1": 1,
+            "h1f1": 2, "a2a3": 1, "a2a4": 1, "b2b3": 1, "d2e3": 1, "d2f4": 2, "d2g5": 2, "d2h6": 2,
+            "d2c1": 1, "e2f1": 1, "e2d1": 2, "e2d3": 2, "e2c4": 2, "e2b5": 2, "e2a6": 1, "g2g3": 29,
+            "g2g4": 1, "g2h3": 1, "c3d1": 2, "c3b1": 5, "c3a4": 5, "c3b5": 2, "f3f4": 13, "f3f5": 5,
+            "f3f6": 5, "f3g4": 2, "f3h5": 5, "f3g3": 1, "f3h3": 1, "f3e3": 13, "f3d3": 5, "d5d6": 1,
+            "d5e6": 1, "e5f7": 1, "e5g6": 1, "e5g4": 1, "e5d3": 1, "e5c4": 1, "e5c6": 2, "e5d7": 13
+          },
+          "visits": 256,
+          "leaf_forwards": 6,
+          "leaf_rows": 352,
+          "max_leaf_batch": 64
+        },
+        {
+          "requested_sims": 256,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "c3d1", "d2c1",
+            "d2e3", "d2f4", "d2g5", "d2h6", "d5d6", "d5e6", "e1c1", "e1d1", "e1f1", "e1g1", "e2a6",
+            "e2b5", "e2c4", "e2d1", "e2d3", "e2f1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4",
+            "e5g6", "f3d3", "f3e3", "f3f4", "f3f5", "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3",
+            "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 48,
+          "visited_again": 48,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 55, "a1c1": 13, "a1d1": 5, "e1f1": 29, "e1g1": 13, "e1d1": 5, "e1c1": 55, "h1g1": 5,
+            "h1f1": 1, "a2a3": 2, "a2a4": 2, "b2b3": 1, "d2e3": 5, "d2f4": 1, "d2g5": 1, "d2h6": 2,
+            "d2c1": 2, "e2f1": 2, "e2d1": 1, "e2d3": 1, "e2c4": 1, "e2b5": 2, "e2a6": 2, "g2g3": 13,
+            "g2g4": 2, "g2h3": 1, "c3d1": 1, "c3b1": 1, "c3a4": 1, "c3b5": 2, "f3f4": 1, "f3f5": 1,
+            "f3f6": 1, "f3g4": 1, "f3h5": 1, "f3g3": 1, "f3h3": 1, "f3e3": 1, "f3d3": 1, "d5d6": 1,
+            "d5e6": 1, "e5f7": 2, "e5g6": 5, "e5g4": 1, "e5d3": 2, "e5c4": 2, "e5c6": 1, "e5d7": 5
+          },
+          "visits": 256,
+          "leaf_forwards": 6,
+          "leaf_rows": 352,
+          "max_leaf_batch": 64
+        },
+        {
+          "requested_sims": 256,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "c3d1", "d2c1",
+            "d2e3", "d2f4", "d2g5", "d2h6", "d5d6", "d5e6", "e1c1", "e1d1", "e1f1", "e1g1", "e2a6",
+            "e2b5", "e2c4", "e2d1", "e2d3", "e2f1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4",
+            "e5g6", "f3d3", "f3e3", "f3f4", "f3f5", "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3",
+            "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 48,
+          "visited_again": 48,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 55, "a1c1": 13, "a1d1": 5, "e1f1": 29, "e1g1": 13, "e1d1": 5, "e1c1": 55, "h1g1": 2,
+            "h1f1": 1, "a2a3": 2, "a2a4": 1, "b2b3": 1, "d2e3": 2, "d2f4": 1, "d2g5": 1, "d2h6": 1,
+            "d2c1": 2, "e2f1": 1, "e2d1": 1, "e2d3": 2, "e2c4": 1, "e2b5": 2, "e2a6": 2, "g2g3": 13,
+            "g2g4": 2, "g2h3": 2, "c3d1": 1, "c3b1": 1, "c3a4": 1, "c3b5": 1, "f3f4": 5, "f3f5": 2,
+            "f3f6": 1, "f3g4": 1, "f3h5": 1, "f3g3": 1, "f3h3": 1, "f3e3": 5, "f3d3": 2, "d5d6": 1,
+            "d5e6": 1, "e5f7": 2, "e5g6": 5, "e5g4": 1, "e5d3": 1, "e5c4": 1, "e5c6": 1, "e5d7": 5
+          },
+          "visits": 256,
+          "leaf_forwards": 6,
+          "leaf_rows": 352,
+          "max_leaf_batch": 64
+        },
+        {
+          "requested_sims": 256,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "c3d1", "d2c1",
+            "d2e3", "d2f4", "d2g5", "d2h6", "d5d6", "d5e6", "e1c1", "e1d1", "e1f1", "e1g1", "e2a6",
+            "e2b5", "e2c4", "e2d1", "e2d3", "e2f1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4",
+            "e5g6", "f3d3", "f3e3", "f3f4", "f3f5", "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3",
+            "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 48,
+          "visited_again": 48,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 55, "a1c1": 13, "a1d1": 5, "e1f1": 29, "e1g1": 13, "e1d1": 5, "e1c1": 55, "h1g1": 2,
+            "h1f1": 1, "a2a3": 2, "a2a4": 2, "b2b3": 1, "d2e3": 2, "d2f4": 1, "d2g5": 1, "d2h6": 1,
+            "d2c1": 2, "e2f1": 1, "e2d1": 1, "e2d3": 2, "e2c4": 1, "e2b5": 1, "e2a6": 2, "g2g3": 13,
+            "g2g4": 2, "g2h3": 1, "c3d1": 1, "c3b1": 1, "c3a4": 2, "c3b5": 1, "f3f4": 5, "f3f5": 2,
+            "f3f6": 1, "f3g4": 1, "f3h5": 1, "f3g3": 1, "f3h3": 1, "f3e3": 5, "f3d3": 2, "d5d6": 1,
+            "d5e6": 1, "e5f7": 5, "e5g6": 2, "e5g4": 1, "e5d3": 1, "e5c4": 1, "e5c6": 1, "e5d7": 5
+          },
+          "visits": 256,
+          "leaf_forwards": 6,
+          "leaf_rows": 352,
+          "max_leaf_batch": 64
+        }
+      ]
+    },
+    {
+      "position": "Kiwipete noise control",
+      "source": "docs/perft.md",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "history": [],
+      "legal_moves": [
+        "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "c3d1", "d2c1", "d2e3",
+        "d2f4", "d2g5", "d2h6", "d5d6", "d5e6", "e1c1", "e1d1", "e1f1", "e1g1", "e2a6", "e2b5", "e2c4",
+        "e2d1", "e2d3", "e2f1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3", "f3e3",
+        "f3f4", "f3f5", "f3f6", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+      ],
+      "topk": 32,
+      "chunk_sims": 256,
+      "gumbel_scale": 1.0,
+      "requested_nodes": 1024,
+      "reported_nodes": 1024,
+      "root_forwards": 1,
+      "root_rows": 1,
+      "leaf_forwards": 20,
+      "leaf_rows": 1152,
+      "distinct_admitted": 48,
+      "distinct_visited": 48,
+      "never_visited": [],
+      "bestmove": "c3a4",
+      "chunks": [
+        {
+          "requested_sims": 256,
+          "reused_root": false,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "d2c1", "d5e6",
+            "e1d1", "e2b5", "e2c4", "e2d1", "e2f1", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g6",
+            "f3d3", "f3e3", "f3f5", "f3f6", "f3g3", "f3g4", "f3h3", "g2g4", "g2h3", "h1g1"
+          ],
+          "admitted_again": 0,
+          "visited_again": 0,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 56, "a1c1": 1, "a1d1": 1, "e1d1": 1, "h1g1": 11, "a2a3": 1, "a2a4": 1, "b2b3": 1,
+            "d2c1": 1, "e2f1": 1, "e2d1": 4, "e2c4": 4, "e2b5": 4, "g2g4": 1, "g2h3": 1, "c3b1": 11,
+            "c3a4": 56, "c3b5": 4, "f3f5": 11, "f3f6": 4, "f3g4": 4, "f3g3": 1, "f3h3": 1, "f3e3": 26,
+            "f3d3": 26, "d5e6": 1, "e5f7": 1, "e5g6": 1, "e5d3": 1, "e5c4": 4, "e5c6": 4, "e5d7": 11
+          },
+          "visits": 256,
+          "leaf_forwards": 5,
+          "leaf_rows": 288,
+          "max_leaf_batch": 64
+        },
+        {
+          "requested_sims": 256,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1b1", "a1c1", "a1d1", "a2a3", "a2a4", "c3a4", "c3b1", "c3d1", "d2c1", "d2g5", "d2h6",
+            "d5d6", "e1c1", "e1f1", "e1g1", "e2a6", "e2c4", "e2d1", "e2d3", "e5c6", "e5d3", "e5d7",
+            "e5f7", "e5g6", "f3d3", "f3f4", "f3f5", "f3f6", "f3g3", "f3g4", "g2g3", "h1g1"
+          ],
+          "admitted_again": 21,
+          "visited_again": 21,
+          "visited_after_gap": [],
+          "visit_delta": {
+            "a1b1": 56, "a1c1": 26, "a1d1": 11, "e1f1": 1, "e1g1": 26, "e1c1": 11, "h1g1": 1, "a2a3": 1,
+            "a2a4": 1, "d2g5": 4, "d2h6": 4, "d2c1": 1, "e2d1": 1, "e2d3": 4, "e2c4": 1, "e2a6": 4,
+            "g2g3": 4, "c3d1": 4, "c3b1": 1, "c3a4": 56, "f3f4": 11, "f3f5": 1, "f3f6": 1, "f3g4": 1,
+            "f3g3": 1, "f3d3": 11, "d5d6": 4, "e5f7": 1, "e5g6": 4, "e5d3": 1, "e5c6": 1, "e5d7": 1
+          },
+          "visits": 256,
+          "leaf_forwards": 5,
+          "leaf_rows": 288,
+          "max_leaf_batch": 64
+        },
+        {
+          "requested_sims": 256,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1c1", "a1d1", "a2a3", "b2b3", "c3a4", "c3b5", "c3d1", "d2e3", "d2g5", "d5e6", "e1d1",
+            "e1g1", "e2c4", "e2d3", "e5c4", "e5c6", "e5d3", "e5d7", "e5f7", "e5g4", "e5g6", "f3d3",
+            "f3f5", "f3g3", "f3g4", "f3h3", "f3h5", "g2g3", "g2g4", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 28,
+          "visited_again": 28,
+          "visited_after_gap": [
+            "b2b3", "c3b5", "d5e6", "e1d1", "e5c4", "f3h3", "g2g4", "g2h3"
+          ],
+          "visit_delta": {
+            "a1c1": 56, "a1d1": 26, "e1g1": 26, "e1d1": 11, "h1g1": 1, "h1f1": 4, "a2a3": 4, "b2b3": 4,
+            "d2e3": 4, "d2g5": 1, "e2d3": 1, "e2c4": 1, "g2g3": 11, "g2g4": 4, "g2h3": 1, "c3d1": 1,
+            "c3a4": 56, "c3b5": 1, "f3f5": 1, "f3g4": 1, "f3h5": 4, "f3g3": 1, "f3h3": 1, "f3d3": 11,
+            "d5e6": 1, "e5f7": 11, "e5g6": 4, "e5g4": 4, "e5d3": 1, "e5c4": 1, "e5c6": 1, "e5d7": 1
+          },
+          "visits": 256,
+          "leaf_forwards": 5,
+          "leaf_rows": 288,
+          "max_leaf_batch": 64
+        },
+        {
+          "requested_sims": 256,
+          "reused_root": true,
+          "expanded_edges": 48,
+          "admitted": [
+            "a1d1", "a2a3", "a2a4", "b2b3", "c3a4", "c3b1", "c3b5", "c3d1", "d2c1", "d2f4", "d2h6",
+            "d5d6", "e1c1", "e1g1", "e2a6", "e2c4", "e2d1", "e2d3", "e5c4", "e5c6", "e5d3", "e5g4",
+            "e5g6", "f3d3", "f3f6", "f3g3", "f3g4", "f3h3", "g2g3", "g2h3", "h1f1", "h1g1"
+          ],
+          "admitted_again": 31,
+          "visited_again": 31,
+          "visited_after_gap": [
+            "a2a4", "c3b1", "d2c1", "d2h6", "d5d6", "e1c1", "e2a6", "e2d1", "f3f6"
+          ],
+          "visit_delta": {
+            "a1d1": 26, "e1g1": 56, "e1c1": 11, "h1g1": 4, "h1f1": 1, "a2a3": 4, "a2a4": 4, "b2b3": 1,
+            "d2f4": 4, "d2h6": 4, "d2c1": 4, "e2d1": 1, "e2d3": 1, "e2c4": 1, "e2a6": 4, "g2g3": 11,
+            "g2h3": 4, "c3d1": 1, "c3b1": 11, "c3a4": 56, "c3b5": 1, "f3f6": 1, "f3g4": 1, "f3g3": 1,
+            "f3h3": 1, "f3d3": 26, "d5d6": 1, "e5g6": 11, "e5g4": 1, "e5d3": 1, "e5c4": 1, "e5c6": 1
+          },
+          "visits": 256,
+          "leaf_forwards": 5,
+          "leaf_rows": 288,
+          "max_leaf_batch": 64
+        }
+      ]
+    }
+  ]
+}

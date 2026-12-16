@@ -1,0 +1,242 @@
+"""Instrument native classic Gumbel root visits and actual neural work on CPU.
+
+Run from the source checkout with PYTHONPATH=. and the CPU Torch build.
+Supply a seeded s256x8 checkpoint from scripts.simple_rl_loop.init_run.
+The short profile records live leaf rows as well as submitted rows.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import inspect
+import json
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+from chess_anti_engine.mcts import _mcts_tree, gumbel_c
+from chess_anti_engine.position import Position, from_fen, startpos
+from chess_anti_engine.uci import __main__ as uci
+from chess_anti_engine.uci import search as uci_search
+from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+from chess_anti_engine.uci.time_manager import Deadline
+
+KIWIPETE = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+CLOSED = "r2q1rk1/pppnbppp/3pbn2/4p3/4P3/1NNPB3/PPPQBPPP/R4RK1 w - - 0 9"
+CHEESE = "1r1qk2r/3nnppb/p2b3p/3p4/2Q5/2NP1N2/PP4PP/R1B1KB1R w KQk - 0 14"
+RUY = "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8"
+SEED = 1924
+
+
+def visits_by_action(tree, root_id: int | None) -> dict[int, int]:
+    if tree is None or root_id is None or root_id < 0:
+        return {}
+    actions, visits = tree.get_children_visits(root_id)
+    return {int(action): int(count) for action, count in zip(actions, visits, strict=True)}
+
+
+def run_case(
+    model, checkpoint: Path, label: str, root: Position, source: str,
+    nodes: int, *, chunk_sims: int, track_live_rows: bool = True,
+    topk: int = 32, noise: float = 0.0,
+) -> dict:
+    args = uci._build_parser().parse_args([
+        "--checkpoint", str(checkpoint), "--device", "cpu", "--no-compile",
+        "--chunk-sims", str(chunk_sims), "--topk", str(topk), "--gumbel-scale", str(noise),
+    ])
+    options = uci._startup_engine_options(args, search_parallel="pucv", restore_multi_gpu_pucv=False)
+    evaluator = uci._make_evaluator_factory([model], ["cpu"], compile_mode=None)(
+        options.max_batch, options.eval_cache_entries,
+    )
+    engine = uci._build_engine(
+        evaluator=evaluator, primary_device="cpu", **uci._engine_search_kwargs(args),
+        pucv_vloss_mode=0, max_batch=options.max_batch, vl_gather=options.vl_gather,
+        eval_cache_entries=options.eval_cache_entries, use_multi_gpu_pucv=False,
+        input_history_encoding=model.input_history_encoding, input_extra_features=model.input_extra_features,
+        policy_encoding=model.policy_encoding, compute_relations=model.use_dynamic_relations, options=options,
+    )
+    worker = engine._worker
+    worker._rng = np.random.default_rng(SEED)
+    chunks = []
+    root_batches: list[int] = []
+    active_batches: list[int] | None = None
+    seen_admitted: set[int] = set()
+    seen_visited: set[int] = set()
+    previous_visited: set[int] = set()
+
+    native = gumbel_c.run_gumbel_root_many_c
+    lines, first = inspect.getsourcelines(native)
+    [candidate_line] = [
+        first + offset
+        for offset, line in enumerate(lines)
+        if line.strip() == "candidates_per_board[i] = list(cands)"
+    ]
+
+    def count_forward(_model, inputs):
+        batches = root_batches if active_batches is None else active_batches
+        batches.append(int(inputs[0].shape[0]))
+
+    def trace_native(*pos_args, **kw):
+        nonlocal active_batches, previous_visited
+        before_tree, before_id = kw["tree"], kw["root_node_ids"]
+        before = visits_by_action(before_tree, None if before_id is None else int(before_id[0]))
+        assert kw["pre_pol_logits"] is not None and kw["pre_wdl_logits"] is not None
+        admitted: list[int] = []
+        live_rows = 0
+
+        def at_line(frame, event, _arg):
+            nonlocal live_rows
+            if event == "line" and frame.f_lineno == candidate_line:
+                admitted.extend(int(action) for action in frame.f_locals["cands"])
+            elif event == "return" and track_live_rows:
+                live_rows = int(frame.f_locals["_n_gpu_positions"])
+            return at_line
+
+        def at_call(frame, event, _arg):
+            if event == "call" and frame.f_code is native.__code__:
+                return at_line
+            return None
+
+        active_batches = []
+        previous_trace = sys.gettrace()
+        try:
+            sys.settrace(at_call)
+            result = native(*pos_args, **kw)
+        finally:
+            sys.settrace(previous_trace)
+            model_batches, active_batches = active_batches, None
+        tree, root_ids = result[4:6]
+        rid = int(root_ids[0])
+        after = visits_by_action(tree, rid)
+        reused = bool(before_id is not None and int(before_id[0]) == rid and before_tree is tree)
+        deltas = {move: value - (before.get(move, 0) if reused else 0) for move, value in after.items()}
+        assert all(delta >= 0 for delta in deltas.values())
+        searched = {move for move, count in deltas.items() if count}
+        chunks.append({
+            "requested_sims": kw["cfg"].simulations,
+            "reused_root": reused,
+            "expanded_edges": len(after),
+            "admitted": sorted(root.uci(move) for move in admitted),
+            "admitted_again": len(seen_admitted.intersection(admitted)),
+            "visited_again": len(seen_visited.intersection(searched)),
+            "visited_after_gap": sorted(root.uci(move) for move in searched & seen_visited - previous_visited),
+            "visit_delta": {root.uci(move): deltas[move] for move in sorted(searched)},
+            "visits": sum(deltas.values()),
+            "leaf_forwards": len(model_batches),
+            "live_leaf_rows": live_rows,
+            "leaf_rows": sum(model_batches),
+            "max_leaf_batch": max(model_batches, default=0),
+        })
+        seen_admitted.update(admitted)
+        seen_visited.update(searched)
+        previous_visited = searched
+        return result
+
+    handle = model.register_forward_pre_hook(count_forward)
+    try:
+        with patch.object(uci_search, "run_gumbel_root_many_c", trace_native):
+            result = worker.run(root, stop_event=threading.Event(), deadline=Deadline(None), max_nodes=nodes)
+        assert len(root_batches) == 1 and root_batches[0] == 1, root_batches
+        assert result.nodes == sum(chunk["visits"] for chunk in chunks), (result.nodes, chunks)
+        receipt = {
+            "position": label,
+            "source": source,
+            "fen": root.fen(),
+            "history": root.move_history(),
+            "legal_moves": sorted(root.uci(action) for action in root.legal_actions()),
+            "topk": topk,
+            "chunk_sims": chunk_sims,
+            "gumbel_scale": noise,
+            "requested_nodes": nodes,
+            "reported_nodes": result.nodes,
+            "root_forwards": len(root_batches),
+            "root_rows": sum(root_batches),
+            "leaf_forwards": sum(chunk["leaf_forwards"] for chunk in chunks),
+            "live_leaf_rows": sum(chunk["live_leaf_rows"] for chunk in chunks),
+            "leaf_rows": sum(chunk["leaf_rows"] for chunk in chunks),
+            "distinct_admitted": len(seen_admitted),
+            "distinct_visited": len(seen_visited),
+            "never_visited": sorted(root.uci(action) for action in set(root.legal_actions()) - seen_visited),
+            "bestmove": result.bestmove_uci,
+            "chunks": chunks,
+        }
+        if not track_live_rows:
+            receipt.pop("live_leaf_rows")
+            for chunk in chunks:
+                chunk.pop("live_leaf_rows")
+        row_count = (
+            f"{receipt['live_leaf_rows']} live / {receipt['leaf_rows']} submitted rows"
+            if track_live_rows else f"{receipt['leaf_rows']} submitted rows"
+        )
+        print(
+            f"{label} topk={topk} noise={noise}: {len(receipt['legal_moves'])} legal, "
+            f"{len(seen_admitted)}/{len(seen_visited)} admitted/visited, "
+            f"{result.nodes}/{nodes} visits, {row_count} "
+            f"in {receipt['leaf_forwards']} forwards, {len(chunks)} chunks",
+            flush=True,
+        )
+        return receipt
+    finally:
+        handle.remove()
+        engine.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--default-chunks", action="store_true", help="also probe 2,048-simulation chunks")
+    args = parser.parse_args()
+    if torch.version.cuda is not None:
+        raise SystemExit("Run this probe with the PyTorch CPU build")
+    torch.set_num_threads(2)
+    model = load_model_from_checkpoint(args.checkpoint, device="cpu", require_complete=True)
+    ruy = startpos()
+    for move in RUY.split():
+        ruy.push(move)
+    if args.default_chunks:
+        cases = [run_case(model, args.checkpoint, "Kiwipete", from_fen(KIWIPETE), "docs/perft.md",
+                          32768, chunk_sims=2048, track_live_rows=False)]
+        nodes, chunk_sims = 8192, 2048
+    else:
+        cases = [run_case(model, args.checkpoint, "Archived Cheese game", from_fen(CHEESE),
+                          "data/blindspot_panel_v2.jsonl:3", 1024, chunk_sims=256)]
+        nodes, chunk_sims = 1024, 256
+
+    cases.extend([
+        run_case(model, args.checkpoint, "Closed middlegame", from_fen(CLOSED),
+                 "scripts/bench_uci_engine.py", nodes, chunk_sims=chunk_sims, track_live_rows=not args.default_chunks),
+        run_case(model, args.checkpoint, "Archived Ruy Lopez", ruy,
+                 "docs/experiments/2026-11-15-a39-lc0-joint-timed-engineering.md", nodes,
+                 chunk_sims=chunk_sims, track_live_rows=not args.default_chunks),
+        run_case(model, args.checkpoint, "Start position", startpos(),
+                 "scripts/bench_uci_engine.py", nodes, chunk_sims=chunk_sims, track_live_rows=not args.default_chunks),
+        run_case(model, args.checkpoint, "Kiwipete width control", from_fen(KIWIPETE), "docs/perft.md",
+                 1024, chunk_sims=256, topk=64, track_live_rows=not args.default_chunks),
+        run_case(model, args.checkpoint, "Kiwipete noise control", from_fen(KIWIPETE), "docs/perft.md",
+                 1024, chunk_sims=256, noise=1.0, track_live_rows=not args.default_chunks),
+    ])
+    with args.checkpoint.open("rb") as stream:
+        checkpoint_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    result = {
+        "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "torch": torch.__version__,
+        "torch_threads": torch.get_num_threads(),
+        "checkpoint_sha256": checkpoint_sha,
+        "parameters": sum(p.numel() for p in model.parameters()),
+        "seed": SEED,
+        "gss_max_candidates": _mcts_tree.GSS_MAX_CANDS,
+        "gss_halving_rev": _mcts_tree.GSS_HALVING_REV,
+        "search": "classic Gumbel UCI, CPU eager, default eval cache off",
+        "cases": cases,
+    }
+    args.output.write_text(json.dumps(result, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

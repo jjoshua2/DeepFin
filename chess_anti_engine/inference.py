@@ -567,20 +567,66 @@ def _is_compiled_module(module: torch.nn.Module) -> bool:
     )
 
 
+def _fixed_pass_model(model: torch.nn.Module, middle_block_passes: int) -> ChessNet:
+    if (
+        not isinstance(model, ChessNet)
+        or model.training
+        or any(_is_compiled_module(module) for module in model.modules())
+    ):
+        raise ValueError("fixed middle-block passes require an eager ChessNet in eval mode")
+    model._validate_middle_block_passes(middle_block_passes)
+    if middle_block_passes == 2 and model._inference_only:
+        raise ValueError("two middle-block passes require the full eager ChessNet")
+    return model
+
+
+class FixedPassChessNet(torch.nn.Module):
+    """Bind the pass count once for an eager UCI evaluator and its caches."""
+
+    def __init__(self, model: torch.nn.Module, *, middle_block_passes: int) -> None:
+        super().__init__()
+        self._model = _fixed_pass_model(model, middle_block_passes)
+        self._middle_block_passes = middle_block_passes
+        for attr in (
+            "input_history_encoding", "input_extra_features", "policy_encoding",
+            "use_dynamic_relations", "history_rep_fix",
+        ):
+            if hasattr(model, attr):
+                setattr(self, attr, getattr(model, attr))
+        self.eval()
+
+    def forward(
+        self, x: torch.Tensor, legal_flat: torch.Tensor | None = None,
+        legal_counts: torch.Tensor | None = None, legal_rows: torch.Tensor | None = None,
+        relations: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        return self._model(
+            x, legal_flat=legal_flat, legal_counts=legal_counts, legal_rows=legal_rows,
+            relations=relations, middle_block_passes=self._middle_block_passes,
+        )
+
+    def forward_legal_policy(
+        self, x: torch.Tensor, legal_flat: torch.Tensor, legal_counts: torch.Tensor,
+        relations: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        return self._model.forward_legal_policy(
+            x, legal_flat, legal_counts, relations=relations, middle_block_passes=self._middle_block_passes,
+        )
+
+    def forward_legal_policy_rows(
+        self, x: torch.Tensor, legal_flat: torch.Tensor, legal_rows: torch.Tensor,
+        relations: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        return self._model.forward_legal_policy_rows(
+            x, legal_flat, legal_rows, relations=relations, middle_block_passes=self._middle_block_passes,
+        )
+
+
 class EagerRootEvaluator:
     """One raw ChessNet call for a search root, outside batch evaluator caches and graphs."""
 
     def __init__(self, model: torch.nn.Module, *, device: str, middle_block_passes: int) -> None:
-        if (
-            not isinstance(model, ChessNet)
-            or model.training
-            or any(_is_compiled_module(module) for module in model.modules())
-        ):
-            raise ValueError("root middle-block passes require an eager ChessNet in eval mode")
-        model._validate_middle_block_passes(middle_block_passes)
-        if middle_block_passes == 2 and model._inference_only:
-            raise ValueError("two root middle-block passes require the full eager ChessNet")
-        self._model = model
+        self._model = _fixed_pass_model(model, middle_block_passes)
         self._device = device
         self.middle_block_passes = middle_block_passes
 
@@ -872,6 +918,8 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         cuda_graph_max_rows: int = 512,
         forward_chunk_rows: int | None = None,
     ) -> None:
+        if isinstance(model, FixedPassChessNet) and (cuda_graphs or pad_to_compiled_buckets):
+            raise ValueError("fixed middle-block passes require eager evaluation without graph capture")
         super().__init__(model, device=device, use_amp=use_amp, amp_dtype=amp_dtype)
         self._max_batch = int(max_batch)
         if n_slots < 1:

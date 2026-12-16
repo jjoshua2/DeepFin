@@ -45,7 +45,7 @@ from chess_anti_engine.bounded_stderr import (
     route_stderr_loggers_to_root,
 )
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
-from chess_anti_engine.inference import DirectGPUEvaluator, EagerRootEvaluator
+from chess_anti_engine.inference import DirectGPUEvaluator, EagerRootEvaluator, FixedPassChessNet
 from chess_anti_engine.inference import DirectGPUEvaluator as _RealDirectGPUEvaluator
 from chess_anti_engine.inference_cache import EncodedEvalCache, PucvEvalCache
 from chess_anti_engine.inference_dispatcher import (
@@ -1610,9 +1610,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-compile", dest="compile", action="store_false",
                    help="disable torch.compile (eager mode; useful for debugging)")
     p.set_defaults(compile=True)
-    p.add_argument("--root-middle-block-passes", type=int, choices=(1, 2),
-                   help="opt in to the single-device eager Gumbel pilot with fresh trees after moves "
-                        "and one or two middle-block passes at the root (requires --no-compile)")
+    passes = p.add_mutually_exclusive_group()
+    passes.add_argument("--root-middle-block-passes", type=int, choices=(1, 2),
+                        help="opt in to the single-device eager Gumbel pilot with fresh trees after moves "
+                             "and one or two middle-block passes at the root (requires --no-compile)")
+    passes.add_argument("--middle-block-passes", type=int, choices=(1, 2),
+                        help="one or two middle-block passes on every model evaluation "
+                             "(requires a single device and --no-compile)")
   # 2026-04-28 sweep on 10-layer ckpt @ chunk=8192 mb=4096 walkers=1:
   # max-autotune = ~52k nps, reduce-overhead = ~44k nps. Cold compile is
   # ~2-3min slower under max-autotune but the FX graph + autotune cache
@@ -1954,8 +1958,13 @@ def main(*, exit_process: bool = False) -> int:
             "--checkpoint is required (or set DEEPFIN_CKPT in the environment). "
             "GUI launchers typically set DEEPFIN_CKPT in the shell profile."
         )
-    if args.root_middle_block_passes is not None and args.compile:
-        p.error("--root-middle-block-passes requires --no-compile")
+    passes_flag = None
+    if args.root_middle_block_passes is not None:
+        passes_flag = "--root-middle-block-passes"
+    elif args.middle_block_passes is not None:
+        passes_flag = "--middle-block-passes"
+    if passes_flag is not None and args.compile:
+        p.error(f"{passes_flag} requires --no-compile")
 
     _configure_logging(args.log_level)
 
@@ -1986,8 +1995,8 @@ def main(*, exit_process: bool = False) -> int:
         devices = [d.strip() for d in args.devices.split(",") if d.strip()]
     else:
         devices = [_pick_device(args.device)]
-    if args.root_middle_block_passes is not None and len(devices) != 1:
-        p.error("--root-middle-block-passes requires a single device")
+    if passes_flag is not None and len(devices) != 1:
+        p.error(f"{passes_flag} requires a single device")
   # gumbel mode requires >= 2 devices; with one device the new module is
   # never constructed and dispatch falls through to the classic paths.
     (
@@ -2042,6 +2051,8 @@ def main(*, exit_process: bool = False) -> int:
                 EagerRootEvaluator(models[0], device=devices[0], middle_block_passes=args.root_middle_block_passes)
                 if args.root_middle_block_passes is not None else None
             )
+            if args.middle_block_passes is not None:
+                models[0] = FixedPassChessNet(models[0], middle_block_passes=args.middle_block_passes)
             input_history_encoding = str(getattr(models[0], "input_history_encoding", "legacy"))
             input_extra_features = str(getattr(models[0], "input_extra_features", "v1"))
             policy_encoding = str(getattr(models[0], "policy_encoding", "lc0_1858"))

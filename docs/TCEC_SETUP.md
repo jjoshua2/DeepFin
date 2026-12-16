@@ -154,6 +154,8 @@ Every engine flag, with the default the argument parser really has:
 | `--pucv-pending-mode` | `legacy` | `legacy` or `virtual-mean` (UCI `PUCVPendingMode`). |
 | `--no-coalesce` | off | Accepted, no effect (said on stderr): coalescing served only the deleted walker pool (#1786). |
 | `--compile` / `--no-compile` | compile on | torch.compile the model. |
+| `--middle-block-passes` | unset | Research option. Fixed `1` or `2` for root and leaf model evaluations. Requires one device and `--no-compile`. |
+| `--root-middle-block-passes` | unset | Research option. Fixed `1` or `2` at the root with fresh trees after moves. Requires one device and `--no-compile`. Exclusive with `--middle-block-passes`. |
 | `--compile-mode` | `max-autotune` | torch.compile mode. |
 | `--compile-cache-dir` | `~/.cache/deepfin/worker_cache` | Compile cache root (env `DEEPFIN_COMPILE_CACHE`). |
 | `--device-startup-timeout` | 1800.0 | Seconds a device's evaluator build / warm-up may go without progress before it is dropped (section 8); 0 = no limit. |

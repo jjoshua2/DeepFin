@@ -1,0 +1,5 @@
+game,opening,ply,color,engine,move,elapsed_s,nodes,node_accounting,engine_time_s,score_cp_white,white_clock_before_s,black_clock_before_s,white_clock_after_s,black_clock_after_s
+1,1,1,W,one-pass,g2g4,1.050609,16,engine_reported,1.048000,3,10.000000,10.000000,9.249391,10.000000
+1,1,2,B,two-pass,c6d4,0.956920,16,engine_reported,0.954000,1,9.249391,10.000000,9.249391,9.343080
+2,1,1,W,two-pass,g2g4,1.083209,16,engine_reported,1.055000,3,10.000000,10.000000,9.216791,10.000000
+2,1,2,B,one-pass,c6d4,0.748737,16,engine_reported,0.747000,1,9.216791,10.000000,9.216791,9.551263

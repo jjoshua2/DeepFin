@@ -1,0 +1,52 @@
+{
+  "legacy_default_equals_current_default_equals_explicit_one": [
+    {
+      "position": "start",
+      "move": "a2a3",
+      "nodes": 64,
+      "depth": 4,
+      "score": "PovScore(Cp(+1), WHITE)",
+      "wdl": "None",
+      "pv": [
+        "a2a3",
+        "b7b6",
+        "h2h3",
+        "b6b5"
+      ]
+    },
+    {
+      "position": "wide",
+      "move": "c4d5",
+      "nodes": 64,
+      "depth": 3,
+      "score": "PovScore(Cp(-1), WHITE)",
+      "wdl": "None",
+      "pv": [
+        "c4d5",
+        "a6a5",
+        "a2a3"
+      ]
+    },
+    {
+      "position": "ordinary",
+      "move": "g2g4",
+      "nodes": 64,
+      "depth": 4,
+      "score": "PovScore(Cp(+2), WHITE)",
+      "wdl": "None",
+      "pv": [
+        "g2g4",
+        "a6a5",
+        "a2a4",
+        "b5b4"
+      ]
+    }
+  ],
+  "case_calls": {
+    "legacy_default": "f6ebb61e6c9a1e80f885a9e7e0a56b4c96c8007b",
+    "candidate_default": "this draft with the all-positions UCI change",
+    "candidate_explicit_one": "same candidate with --middle-block-passes 1"
+  },
+  "search_args": "--device cpu --no-compile --topk 8 --chunk-sims 32 --max-batch 64 --eval-cache-entries 32",
+  "checkpoint_sha256": "9c80d734a432756e25d70f6bdc2baf1eb5ce445296eab9e7ea78795b01bc41fb"
+}
