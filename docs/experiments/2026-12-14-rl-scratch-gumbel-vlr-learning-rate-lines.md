@@ -1,4 +1,6 @@
-# 2026-12-14: RL — run VLR: three learning-rate lines (5e-4 / 1e-3 / 2.5e-4) from the main line's newest net after VGR, with a step-vs-slope reading (registered; not launched)
+# 2026-12-14: RL — run VLR: three learning-rate lines (5e-4 / 1e-3 / 2.5e-4) from the main line's newest net after VGR, with a step-vs-slope reading (Q HELPS, H HARM)
+
+**[Verdict, December 16](#verdict-on-2026-12-16)** · Continue from Q223 at 0.00025. The registration follows.
 
 [Scheduling amendment](2026-12-15-rl-scratch-handoff-spacing.md) for clean handoffs after the coordinator's boundary stop. Decisions and producer pins stay unchanged.
 
@@ -761,3 +763,134 @@ banks that later probes read. The original was run twice with identical outputs.
 Author: an agent session (this PR). A non-author reviewer follows. Nothing was installed or launched. VGR was live in
 the bank throughout: nothing was run from a bank path, every bank read was read-only, stub banks lived in scratch, and
 every stub ran argv-neutral on two reserved cores, after the gate-neutral check.
+
+## Verdict on 2026-12-16
+
+**Q HELPS. Continue the scratch main line from Q223 at 0.00025.** Halving the learning rate beat the 0.0005 control by **+19.57 Elo at 100 simulations** and **+28.84 at 256**. Both 95% lower bounds cleared zero. Doubling to 0.001 gave **H HARM** at both depths. The control itself improved against VH187. All three lines passed their validity and false-resignation checks. [VHD](2026-12-15-rl-scratch-gumbel-vhd-head-step.md) inherited Q223 and its learning rate.
+
+### The two deciding comparisons
+
+All lines started from the same eight-block VH187 and ran 36 interleaved generations. Pool the final four averages per line, generations 220–223, using four equally weighted blocks of 400 opening pairs at each depth. The intervals below are the registered paired estimates conditional on these snapshots. They measure differences on the same Stockfish rung at each depth. The depth mean is descriptive.
+
+| Late contrast | 100 sims vs e2200 | 256 sims vs e2650 | Paired mean | Registered word |
+|---|---:|---:|---:|---|
+| Q − M | +19.57 [+3.35, +35.79] | +28.84 [+13.25, +44.44] | +24.21 [+12.76, +35.65] | HELPS |
+| H − M | −66.14 [−82.03, −50.24] | −63.90 [−80.12, −47.69] | −65.02 [−76.77, −53.27] | HARM |
+| M − VH187 | +24.90 [+8.95, +40.84] | +30.06 [+13.56, +46.56] | — | CONTINUED IMPROVEMENT |
+
+The 100-simulation result for Q was less consistent. The four blocks were +4.78, +32.18, −3.47 and +44.80 Elo. The first half of the openings gave +1.09 [−22.72, +24.89]. At 256 simulations all four blocks and both half estimates were positive. The registered pool decides. Neither split nor block variation changes the threshold.
+
+The separate pilot used generations VH223, H223 and Q223 on held-out opening pairs. At 100 simulations the pooled score was 0.665 against e2050 and 0.469 against e2200. At 256 it was 0.5875 against e2500, 0.501 against e2650 and 0.418 against e2800. Both walks bracketed 0.5. All comparison pools stayed inside [0.25, 0.75]. These engine settings serve as opponent labels. The [spacing study](2026-12-14-stockfish-ladder-spacing-above-e2500.md) explains why a difference in labels is a poor measure of strength.
+
+Each score below covers 3,200 games at that depth. The start row uses the same VH187 model throughout. Four of its cells were reused from VGR and rechecked. The pilot contributes no games to the comparisons.
+
+| Pool and net | 100 score | 256 score |
+| --- | ---: | ---: |
+| Start VH187 | 0.45172 | 0.45641 |
+| Early M | 0.45266 | 0.46937 |
+| Early H | 0.39062 | 0.40719 |
+| Early Q | 0.49031 | 0.50891 |
+| Late M | 0.48734 | 0.49953 |
+| Late H | 0.39391 | 0.40875 |
+| Late Q | 0.51547 | 0.54094 |
+
+### Did the gap grow?
+
+**STEP (Q ahead) and STEP (H behind).** The differences were already visible in generations 196–199, nine to twelve generations after the fork. The change in either gap from early to late was unresolved with the registered snapshot variance. This leaves the longer-run slopes open. Only the late pools above selected the continuation.
+
+| Gap against M | Early at 100 | Early at 256 | Late minus early at 100 | Late minus early at 256 |
+| --- | ---: | ---: | ---: | ---: |
+| Q | +26.27 [+10.10, +42.44] | +27.52 [+12.09, +42.94] | −6.70 [−29.60, +16.20] | +1.33 [−20.61, +23.26] |
+| H | −44.61 [−61.19, −28.04] | −44.03 [−59.70, −28.37] | −21.53 [−44.49, +1.44] | −19.87 [−42.42, +2.68] |
+
+| Mean across depths | Early | Change | Early with snapshot variance | Change with snapshot variance |
+| --- | ---: | ---: | ---: | ---: |
+| Q | +26.89 [+15.70, +38.08] | −2.69 [−18.69, +13.32] | +26.89 [+9.08, +44.71] | −2.69 [−27.99, +22.62] |
+| H | −44.32 [−55.88, −32.77] | −20.70 [−37.17, −4.22] | −44.32 [−62.37, −26.28] | −20.70 [−46.30, +4.91] |
+
+Adding 50 Elo² to the early gap variance and 100 Elo² to the change variance matters for H. Its change would exclude zero using just the opening sampling errors. The precommitted descriptive rule includes snapshot noise. The arm decisions use the original intervals.
+
+**Correction to the shared-openings caveat above.** The implementation pairs the two lines within each pool and also pairs depths in their mean. It adds early and late variances for the *change* in the gap. Early and late reuse opening indices. In an independent descriptive calculation, the corresponding opening contributions had correlations of −0.0082 for H and −0.0140 for Q. Retaining this covariance with the same snapshot terms gave change intervals [−46.35, +4.95] and [−28.06, +22.69] respectively. Here the independence assumption slightly narrowed the intervals. These checks do not enter the decision.
+
+### Opening halves
+
+Each half contains 800 pairs, 200 per block. Intervals use the same within-block pairing as the full contrasts.
+
+| Pool and contrast | Sims | Rows 0–799 | Rows 800–1599 |
+| --- | ---: | ---: | ---: |
+| late Q − M | 100 | +1.09 [−22.72, +24.89] | +38.12 [+16.08, +60.16] |
+| late Q − M | 256 | +25.07 [+3.57, +46.56] | +32.72 [+10.09, +55.35] |
+| late H − M | 100 | −69.20 [−92.26, −46.15] | −63.19 [−85.10, −41.29] |
+| late H − M | 256 | −63.95 [−86.80, −41.10] | −63.89 [−86.97, −40.81] |
+| late M − VH187 | 100 | +36.65 [+13.74, +59.56] | +13.17 [−9.09, +35.42] |
+| late M − VH187 | 256 | +44.76 [+21.91, +67.61] | +15.45 [−8.39, +39.28] |
+| early Q − M | 100 | +30.61 [+7.82, +53.40] | +22.05 [−0.93, +45.04] |
+| early Q − M | 256 | +20.67 [−0.94, +42.29] | +34.37 [+12.33, +56.42] |
+| early H − M | 100 | −40.94 [−64.24, −17.64] | −48.28 [−71.86, −24.69] |
+| early H − M | 256 | −39.22 [−61.60, −16.84] | −48.97 [−70.95, −26.98] |
+
+### What changed in training
+
+All three generation-188 collects used the same starting actor and produced the same 68,681 stored rows per line. All three used 255 updates on the same 130,347-row window spanning generations 187–188. The two forks carried optimizer moments and EMA state and reapplied the new rates. Subsequent data came from each line's own self-play. The registered intervention changes both the step on the value head and the effect of decoupled weight decay.
+
+The following measurements average generations 220–223. Each probe compares successive nets on the fixed 2,048 rows. The head column gives the norm of the applied value-head step from the trainer summary.
+
+| Line | Applied head norm | Policy KL, previous to new | Mean absolute change in Q | Top move retained | EMA policy CE | EMA value NLL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q | 0.25238 | 0.02796 | 0.03241 | 0.89441 | 1.33096 | 0.78153 |
+| M | 0.50006 | 0.05887 | 0.04989 | 0.85559 | 1.36591 | 0.79161 |
+| H | 0.97728 | 0.10463 | 0.07533 | 0.79309 | 1.37158 | 0.75753 |
+
+The lower rate roughly halved the applied head norm and policy movement relative to M. Q kept more previous top moves and changed value predictions less. H moved the most and lost strength despite the lowest late EMA value loss on its own holdout. The holdouts differ across lines. These observations are consistent with smaller steps preserving useful predictions, but they cannot isolate the contribution of the policy, value, optimizer or changing data. There was one trajectory per rate.
+
+### Realized settings, work and safety
+
+Each entry is the mean [minimum, maximum] over all 36 generations. CE and NLL use each generation's own held-out data after training, before averaging. Phase minutes are the successful launcher spans, including any wait inside those spans. Registered cost is the preregistered work estimate.
+
+| Per generation | M | H | Q |
+| --- | ---: | ---: | ---: |
+| Realized rate | 0.00050 [0.00050, 0.00050] | 0.00100 [0.00100, 0.00100] | 0.00025 [0.00025, 0.00025] |
+| Effective WDL rate | 0.0001250 [0.0001250, 0.0001250] | 0.0002500 [0.0002500, 0.0002500] | 0.0000625 [0.0000625, 0.0000625] |
+| Games | 3,840 [3,840, 3,840] | 3,840 [3,840, 3,840] | 3,840 [3,840, 3,840] |
+| Stored rows | 70,185.2 [68,521.0, 73,186.0] | 70,784.5 [68,681.0, 72,918.0] | 70,254.8 [67,834.0, 72,174.0] |
+| Plies after book | 73.57 [71.74, 76.40] | 74.10 [71.74, 76.61] | 73.64 [71.23, 75.42] |
+| Resigned share | 0.6256 [0.6062, 0.6513] | 0.6230 [0.5982, 0.6411] | 0.6270 [0.6146, 0.6477] |
+| Updates | 260.83 [255.00, 272.00] | 263.11 [255.00, 270.00] | 261.03 [252.00, 268.00] |
+| Window rows | 133,314.4 [130,347.0, 139,127.0] | 134,466.9 [130,347.0, 137,837.0] | 133,366.0 [128,662.0, 137,135.0] |
+| Policy CE | 1.3743 [1.3216, 1.4343] | 1.4475 [1.3915, 1.5188] | 1.3500 [1.3056, 1.4110] |
+| Value NLL | 0.7686 [0.6971, 0.8430] | 0.7745 [0.6597, 0.8467] | 0.7757 [0.7039, 0.8526] |
+| Phase minutes | 7.97 [6.50, 29.40] | 7.51 [6.60, 10.72] | 7.79 [6.60, 17.50] |
+| Registered minutes | 6.70 [6.57, 6.92] | 6.74 [6.57, 6.91] | 6.70 [6.52, 6.84] |
+
+| Line | Stored rows | Updates | Registered minutes | Wrong / played out | Wilson 95% | Highest prefix lower bound |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| M | 2,526,668 | 9,390 | 241.12 | 109 / 9,607 | [0.941%, 1.367%] | 1.078% |
+| H | 2,548,241 | 9,472 | 242.72 | 82 / 9,492 | [0.697%, 1.071%] | 0.728% |
+| Q | 2,529,173 | 9,397 | 241.30 | 98 / 9,759 | [0.825%, 1.222%] | 0.840% |
+
+The three lines played 414,720 self-play games. No cumulative lower Wilson bound crossed the 2.5% stop. For all 108 generations the realized WDL step ratio was 0.25 to numerical precision. The [numerical record](results/2026-12-16-rl-scratch-vlr/recount.json) includes every generation's measurements, every cell's score and time, the individual block estimates and standard errors, and the opening splits.
+
+### Elapsed and GPU job time
+
+From 01:26:53 EST on December 15 to 01:17:25 EST on December 16 the driver chain took **23.842 hours**. Successful GPU jobs accounted for **21.558 hours** on the established convention of launcher collect-and-train spans plus fresh match summary time. This includes CPU work. No kernel utilization measurement was made.
+
+| Stage | Wall hours | Successful GPU job hours |
+| --- | ---: | ---: |
+| Start and preparation | 0.0819 | 0.0000 |
+| Interleaved generations | 15.2181 | 13.9578 |
+| Pilot and validation | 1.0622 | 0.9518 |
+| Comparison cells and validation | 7.4647 | 6.6480 |
+| Decision and report | 0.0153 | 0.0000 |
+
+The training boundary is the schedule completion marker. M, H and Q took 4.780, 4.506 and 4.672 successful job hours. Inside those spans the collectors and trainers reported 10.174 hours in total. The other 3.784 hours include startup, checks, retries and teardown. The failed Q191 launch spent 905 seconds waiting for admission and is outside successful time. Including that attempt gives 21.809 hours of job spans and leaves 2.033 wall hours outside them. The original driver retried after Q191. A planned stop after H205 allowed the [handoff change](2026-12-15-rl-scratch-handoff-spacing.md) before Q205. The training pins and rule stayed fixed.
+
+Of 254 Stockfish cells, 30 were pilot, 96 early, 96 late and 32 baseline. Reuse of four baseline cells left 250 fresh cells, or 50,000 new games. The early, late and new baseline cells consumed 2.857, 2.918 and 0.872 job hours respectively. After the switch the independent gate audit found 55 training and 250 match admissions with zero parent refusals. The median interval from the driver request to the generation launcher log fell from 41 seconds to 3. Across 249 match handoffs the median from validated completion to the next start was 3 seconds, totaling 860 seconds. Admission and launch timestamps cannot establish device idle time.
+
+### Reproduction
+
+- The [standalone recount](results/2026-12-16-rl-scratch-vlr/recount.py.txt) reads the original raw bank as data. Run from outside the bank with an isolated CPU interpreter and a new output path. It reconstructs the comparison before checking the registered result. The sealed private directory `analysis_vlr_verdict_20261216` includes 1,861 input hashes, training timelines and the filtered driver log with every validity line. SHA-256 of its inventory is `9647cefc2379efc45a9badf277edb3df0e401d4ab60506552aea83357c8b446b`. The rule digest is `fac3ec386765a9a1fe3077c453e79f5a0ab154b261399843eefc77af77e1b773`.
+- An independent reconstruction verified both rungs, all paired contrasts, the step readings, timing and the continuation. Legal replay covered 50,800 games including reused cells. It confirmed the 31,529 rules results and checked material eligibility for the other 19,271 recorded tablebase results without reprobing them. The audit checks optimizer chunk summaries and manifest links. It does not independently train the networks or witness each individual optimizer update.
+
+```bash
+"$CPU_PY" -IB recount.py.txt "$BANK" "$NEW_OUTPUT"
+```

@@ -1,0 +1,923 @@
+"""Independent CPU audit for the VLR record. Python -I rederive_vlr.py BANK NEW_OUTPUT_DIR.
+Runs outside BANK, reads files as data only. A completed report requires PASS.txt.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from datetime import datetime
+from functools import cache
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import statistics as stats
+
+LR = {"M": 0.0005, "H": 0.001, "Q": 0.00025}
+SIMS = ("100", "256")
+LOOP = "4acb64300261f975c75b44ca8926d9194c442d0e"
+MATCH = "e1ee5c606cdf0953c6f98df6bacffb73f88f768f"
+SF = "2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e"
+BOOK = "88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf"
+RESIGN = dict(threshold=-0.9, consecutive=1, min_ply=0, playthrough=0.1, false_max=0.05)
+BLOCKS = [(2 * j, 2 * j + 1, 8 + 2 * j, 9 + 2 * j) for j in range(4)]
+START_CHANGES = [
+    {"snapshot_updates": {"now": "125", "was": None}},
+    {"value_head_lr_mult": {"now": 0.25, "was": 1.0}, "w_wdl": {"now": 0.25, "was": 1.0}},
+    {"weight_average": {"now": "tail", "was": "off"}},
+    {"weight_average": {"now": "ema", "was": "tail"}, "weight_average_decay": {"now": 0.996, "was": 0.99}},
+    {
+        "lr": {"now": 0.0005, "was": 0.001},
+        "reapply_optimizer_hparams": {"now": True, "was": False},
+        "resign_threshold": {"now": -0.9, "was": None},
+    },
+]
+
+
+def compare(a, b, name="", relative=1e-9):
+    if isinstance(b, dict):
+        assert a.keys() == b.keys(), (name, a.keys() ^ b.keys())
+        for k in b:
+            compare(a[k], b[k], f"{name}/{k}", relative)
+    elif isinstance(b, list):
+        assert len(a) == len(b), name
+        for k, (x, y) in enumerate(zip(a, b)):
+            compare(x, y, f"{name}/{k}", relative)
+    elif isinstance(b, float):
+        assert math.isclose(a, b, rel_tol=relative, abs_tol=1e-12), (name, a, b)
+    else:
+        assert a == b, (name, a, b)
+
+
+def subset(record, **want):
+    compare({k: record[k] for k in want}, want)
+
+
+def wilson(k, n):
+    if not n:
+        return [0.0, 1.0]
+    z = 1.96
+    mid = (k + z * z / 2) / (n + z * z)
+    radius = z * math.sqrt(k * (n - k) / n + z * z / 4) / (n + z * z)
+    return [max(0.0, mid - radius), min(1.0, mid + radius)]
+
+
+def interval(diff, se):
+    return dict(diff=diff, se=se, lo=diff - 1.96 * se, hi=diff + 1.96 * se)
+
+
+def estimate(terms):
+    """Combine Elo influences only after pairing by opening, including across depths."""
+    if any(x is None for _, x in terms):
+        return None
+    keys = set(terms[0][1])
+    assert all(set(pairs) == keys for _, pairs in terms)
+    z = dict.fromkeys(keys, 0.0)
+    diff = 0.0
+    for coeff, pairs in terms:
+        p = stats.fmean(pairs.values())
+        if not 0.10 <= p <= 0.90:
+            return None
+        diff += coeff * 400 * math.log10(p / (1 - p))
+        g = coeff * 400 / (math.log(10) * p * (1 - p))
+        for i in keys:
+            z[i] += g * (pairs[i] - p)
+    return interval(diff, stats.stdev(z.values()) / math.sqrt(len(keys)))
+
+
+def pooled(blocks):
+    if None in blocks:
+        return None
+    assert len(blocks) == 4
+    ds, ses = ([b[k] for b in blocks] for k in ("diff", "se"))
+    sd = stats.stdev(ds)
+    return dict(
+        **interval(stats.fmean(ds), math.hypot(*ses) / 4),
+        how="mean of 4 paired blocks",
+        per_gen=ds,
+        per_gen_se=ses,
+        between_sd=sd,
+        between_se=sd / 2,
+    )
+
+
+def delta(late, early):
+    if None in (late, early):
+        return None
+    return interval(late["diff"] - early["diff"], math.hypot(late["se"], early["se"]))
+
+
+def snapshot(d, variance):
+    if d is None:
+        return None
+    return {**d, **interval(d["diff"], math.sqrt(d["se"] ** 2 + variance)), "se_pair": d["se"]}
+
+
+def word(d, main=False):
+    if None in d.values():
+        return "UNREAD"
+    if min(x["lo"] for x in d.values()) > 0:
+        return "CONTINUED IMPROVEMENT" if main else "HELPS"
+    if main:
+        return "PLATEAU" if max(x["hi"] for x in d.values()) < 20 else "NOT RESOLVED"
+    return "HARM" if min(x["hi"] for x in d.values()) < 0 else "NOT RESOLVED"
+
+
+def describe(arm, early, change):
+    if None in (early, change):
+        return "UNREAD"
+    if change["lo"] > 0:
+        return f"SLOPE ({arm} gains on M)"
+    if change["hi"] < 0:
+        return f"SLOPE ({arm} loses ground to M)"
+    if early["lo"] > 0:
+        return f"STEP ({arm} ahead)"
+    if early["hi"] < 0:
+        return f"STEP ({arm} behind)"
+    return "NOT SEPARATED"
+
+
+def choice(arms):
+    ok = {a: round(v["mean_of_depths"]["diff"], 9) for a, v in arms.items() if v["word"] == "HELPS"}
+    if len(ok) == 1 or len(set(ok.values())) == 2:
+        return max(ok, key=ok.get)
+    return None
+
+
+def summarize(rows):
+    return {
+        k: dict(mean=stats.fmean(v), min=min(v), max=max(v), total=sum(v), n=len(v))
+        for k in rows[0]
+        for v in [[r[k] for r in rows]]
+    }
+
+
+class Audit:
+    def __init__(self, bank):
+        self.bank = bank
+        self.run = bank / "run_VLRnext"
+        self.vgr = bank / "run_VGRnext"
+        self.inputs, self.openings, self.cells, self.missing = {}, {}, {}, []
+        self.file = {}
+        self.readable = []
+        self.res, self.measure = {}, {}
+        self.groups = {}
+
+    def read(self, p):
+        b = p.read_bytes()
+        digest = hashlib.sha256(b).hexdigest()
+        assert self.inputs.setdefault(p, digest) == digest, p
+        return b
+
+    def sha(self, p):
+        if p not in self.inputs:
+            self.read(p)
+        return self.inputs[p]
+
+    def obj(self, p):
+        return json.loads(self.read(p))
+
+    def begin(self):
+        r = self.obj(self.vgr / "rule.json")
+        grown = r["arms"]["G"]["word"] in ("ADOPT", "HELPS")
+        self.prefix = "G" if grown else "VH"
+        self.b, self.n, self.arch = (r["K_G"], 24, "s256x12") if grown else (187, 36, "s256x8")
+        if grown:
+            assert 4 <= self.b <= 40
+        self.root = self.prefix + str(self.b)
+        assert self.root == r["main_line_next"]
+        self.dirs = {"M": "run_VGR" if grown else "run_VH", "H": "run_VLRH", "Q": "run_VLRQ"}
+        self.spec = self.obj(self.bank / "models" / (self.arch + ".json"))
+        s0 = self.obj(self.vgr / "stage0.json")
+        self.rate, self.unit = (s0["R"]["G"], s0["s_per_update"]["G"]) if grown else (35500.0, 0.1421)
+        self.initial = self.obj(self.run / "start.json")
+        d = self.gen("M", self.b)
+        t = self.obj(d / "train/manifest.json")
+        self.train_settings = t["config"]["settings"]
+        self.collect_settings = self.obj(d / "collect/manifest.json")["config"]["settings"]
+        assert self.train_settings["lr"] == LR["M"]
+        subset(
+            self.initial,
+            net=self.root,
+            base=self.b,
+            line=self.prefix,
+            recipe="VH",
+            n_gens=self.n,
+            run=self.dirs["M"],
+            arch=self.arch,
+            R=self.rate,
+            s_per_update=self.unit,
+            VGR_rule_sha256=self.sha(self.vgr / "rule.json"),
+            start_model_sha256=t["outputs"]["model"]["sha256"],
+            start_model_avg_sha256=t["outputs"]["model_avg"]["sha256"],
+        )
+        self.file[self.root] = d / "train/model_avg.pt"
+        assert self.sha(self.file[self.root]) == self.initial["start_model_avg_sha256"]
+        assert self.sha(d / "train/model.pt") == self.initial["start_model_sha256"]
+
+    def gen(self, line, g):
+        return self.bank / self.dirs[line] / "loop" / f"gen_{g:04d}"
+
+    def net(self, line, g):
+        return (self.prefix if line == "M" else line) + str(g)
+
+    def train_timeline(self, line):
+        # Bind the relevant subset so a later run can append timeline entries safely.
+        path = self.bank / self.dirs[line] / "timeline.txt"
+        periods, lines, errors = {}, [], []
+        for ln in path.read_text().splitlines():
+            m = re.match(r"(\S+) gen (\d+) collect\+train (start|end rc=(\d+))", ln)
+            if not m:
+                continue
+            g = int(m[2])
+            if not self.b < g <= self.b + self.n:
+                continue
+            lines.append(ln)
+            t = datetime.fromisoformat(m[1])
+            if m[3] == "start":
+                start = t
+            elif m[4] == "0":
+                assert g not in periods
+                periods[g] = (t - start).total_seconds() / 60
+            else:
+                errors.append(ln)
+        self.timeline[line] = lines
+        self.failed[line] = errors
+        return periods
+
+    def collect(self, d, c):
+        st = self.obj(d / "collect/stats.json")
+        assert c["stats"] == st
+        cs = c["config"]["settings"]
+        assert cs == self.collect_settings
+        subset(
+            cs,
+            sims=100,
+            fast_sims=16,
+            full_prob=0.25,
+            collect_procs=6,
+            games=3840,
+            fast_value_rows=False,
+            sf_opponent_one_in=None,
+            sf_opponent_pid=False,
+            **{"resign_" + k: v for k, v in RESIGN.items()},
+        )
+        subset(
+            c["config"]["dataclasses"]["search"], simulations=100, fast_simulations=16, playout_cap_fraction=0.25
+        )
+        path = d / "collect/games.jsonl"
+        games = [json.loads(x) for x in self.read(path).splitlines() if x.strip()]
+        assert self.sha(path) == c["outputs"]["games"]["sha256"]
+        n = len(games)
+        assert n == 3840 == len({g["game_id"] for g in games})
+        rows = sum(g["rows"] for g in games)
+        plies = sum(g["total_plies"] - g["start_ply"] for g in games)
+        share = rows / plies
+        assert 0.235 <= share <= 0.265
+        subset(
+            st,
+            games=n,
+            rows=rows,
+            policy_rows=rows,
+            rows_by_search_budget={"100": rows},
+            mean_plies_after_book=plies / n,
+        )
+        resigned = triggered = played = wrong = 0
+        for game in games:
+            rs = game["resign"]
+            if rs is None:
+                assert game["resolution"] != "resign"
+                continue
+            triggered += 1
+            assert rs["value"] <= -0.9 and rs["played_out"] == (game["resolution"] != "resign")
+            loss = game["result"] == {"white": "0-1", "black": "1-0"}[rs["side"]]
+            if rs["played_out"]:
+                played += 1
+                assert rs["wrong"] == (not loss), (rs, game["result"])
+                wrong += int(not loss)
+            else:
+                assert loss
+                resigned += 1
+        subset(
+            st["resign"],
+            **RESIGN,
+            counts_plies="full_search_only",
+            games=n,
+            resigned=resigned,
+            triggered=triggered,
+            played_out=played,
+            played_out_wrong=wrong,
+            resigned_share=resigned / n,
+        )
+        assert 0.15 <= resigned / n <= 0.90 and 0.06 <= played / triggered <= 0.14
+        return dict(
+            games=n,
+            rows=rows,
+            mean_plies_after_book=plies / n,
+            full_ply_share=share,
+            rows_per_game=rows / n,
+            resigned=resigned,
+            triggered=triggered,
+            played_out=played,
+            wrong=wrong,
+            resigned_share=resigned / n,
+            played_out_share=played / triggered,
+            draw_rate=st["draw_rate"],
+            collect_wall_s=st["wall_seconds"],
+            kl_target_prior=st["kl_target_prior"],
+            top1_agreement=st["top1_agreement"],
+            prior_entropy=st["prior_entropy"],
+            target_entropy=st["target_entropy"],
+            sims=rows * 100 + (plies - rows) * 16,
+        )
+
+    def generation(self, line, g):
+        d = self.gen(line, g)
+        prev = self.gen(line, g - 1)
+        lr = LR[line]
+        t, c, last = [self.obj(p / "manifest.json") for p in (d / "train", d / "collect", prev / "train")]
+        for m in (t, c):
+            assert m["git"] == dict(sha=LOOP, dirty=False) and m["generation"] == g
+            subset(m["config"]["arch"], **self.spec)
+        v = self.collect(d, c)
+        cfg, s, inputs, outputs = (t[k] for k in ("config", "summary", "inputs", "outputs"))
+        settings = cfg["settings"]
+        compare(settings, {**self.train_settings, "lr": lr})
+        subset(
+            settings,
+            sample_with_replacement=False,
+            presentations=2,
+            window=None,
+            updates=0,
+            snapshot_updates=[125],
+            weight_average="ema",
+            weight_average_tail_start=0.0,
+            weight_average_decay=0.996,
+        )
+        ro = cfg["realised"]["optimizer"]
+        subset(ro, base_lrs=[lr] * 2, param_group_lr=[lr] * 2, peak_lr=lr, lr_floor=lr)
+        subset(ro["lr_schedule"], eta_min=lr)
+        first = line != "M" and g == self.b + 1
+        expected = {k: dict(checkpoint=LR["M"], requested=lr) for k in ("peak_lr", "lr_floor")} if first else {}
+        subset(s["optimizer_continue_check"], reapplied=first, differed=expected)
+        upd = s["updates"]
+        count = (
+            self.obj(prev / "collect/stats.json")["rows"]
+            + v["rows"]
+            - last["summary"]["holdout_rows"]
+            - s["holdout_rows"]
+        )
+        assert upd == math.ceil(count / 512)
+        assert s["start_step"] == last["summary"]["end_step"] >= settings["warmup_steps"]
+        assert s["end_step"] == s["start_step"] + upd
+        subset(
+            s,
+            window_generations=[g - 1, g],
+            window_rows=count,
+            drawn_rows=count,
+            sampling="scheduled_exact_once",
+            realised_lr_param_groups=[lr] * 2,
+            realised_w_wdl=0.25,
+            optimizer_continued=True,
+            optimizer_from_init_checkpoint=None,
+        )
+        head = s["value_head_lr"]
+        subset(head, final_effective_lr=[lr / 4] * 2, applied=True, mult=0.25, steps_scaled=upd)
+        assert abs(head["realised_step_ratio"] - 0.25) < 0.0001
+        for k in (g - 1, g):
+            assert inputs[f"gen_{k:04d}"]["sha256"] == self.sha(self.gen(line, k) / "collect/manifest.json")
+        old = last["outputs"]
+        assert (
+            inputs["init_checkpoint"]["sha256"]
+            == inputs["prev_trainer_checkpoint"]["sha256"]
+            == old["model"]["sha256"]
+        )
+        assert c["inputs"]["checkpoint"]["sha256"] == old["model_avg"]["sha256"]
+        avg = s["weight_average"]
+        subset(
+            avg,
+            mode="ema",
+            decay=0.996,
+            start_share=0.0,
+            points=upd,
+            first_update=1,
+            last_update=upd,
+            averaged_numel=16001237 if self.arch == "s256x8" else 22106869,
+            initialised_from="carried_state",
+            total_updates=last["summary"]["weight_average"]["total_updates"] + upd,
+            sha256=outputs["model_avg"]["sha256"],
+        )
+        assert outputs["weight_average_state"]["sha256"]
+        assert (
+            inputs["weight_average_carried"]["sha256"]
+            == avg["carried_from"]["sha256"]
+            == old["weight_average_state"]["sha256"]
+        )
+        self.file[self.net(line, g)] = d / "train/model_avg.pt"
+        mt = self.obj(d / "train/metrics.json")
+        assert mt["summary"] == s
+        chunks = mt["trainer_metrics"]["chunks"]
+        ns = sum(x["grad_norm_samples"] for x in chunks)
+        for chunk in chunks:
+            subset(chunk, opt_lr_mean=lr, opt_lr_max=lr)
+        ho, ema = s["heldout_after"], avg["heldout_average"]
+        pr = s["probe_vs_previous"]
+        return dict(
+            **v,
+            lr=s["realised_lr_param_groups"][0],
+            value_lr=head["final_effective_lr"][0],
+            value_ratio=head["realised_step_ratio"],
+            updates=upd,
+            window_rows=count,
+            holdout=s["holdout_rows"],
+            heldout_ce=ho["policy_ce"],
+            heldout_nll=ho["value_nll"],
+            ema_ce=ema["policy_ce"],
+            ema_nll=ema["value_nll"],
+            probe_kl=pr["policy_kl_prev_to_new"],
+            probe_dq=pr["mean_abs_dq"],
+            probe_top1=pr["top1_agree_prev"],
+            grad_norm=sum(x["grad_norm_mean"] * x["grad_norm_samples"] for x in chunks) / ns,
+            head_step_norm=head["applied_step_norm"],
+            train_wall_s=s["wall_seconds"],
+            cost_min=1.19 + (v["sims"] / self.rate + upd * self.unit) / 60,
+        )
+
+    def lines(self):
+        self.timeline, self.failed = {}, {}
+        for a in LR:
+            base = self.gen(a, self.b)
+            for stage in ("train", "collect"):
+                assert self.sha(base / stage / "manifest.json") == self.sha(
+                    self.gen("M", self.b) / stage / "manifest.json"
+                )
+            changes = [x["diff"] for x in self.obj(base.parent / "run_config.json")["changes"]]
+            expected = START_CHANGES.copy() if self.prefix == "VH" else []
+            if a != "M":
+                fork = self.obj(base.parent.parent / f"prepared_from_{self.root}.json")
+                subset(fork, line=a, main_line=self.prefix, fork_generation=self.b)
+                assert fork["source_run"].endswith(self.dirs["M"])
+                for model in ("model", "model_avg"):
+                    assert (
+                        self.sha(base / "train" / (model + ".pt"))
+                        == fork[f"gen_{self.b}_{model}_sha256"]
+                        == self.initial[f"start_{model}_sha256"]
+                    )
+                expected.append({"lr": {"was": LR["M"], "now": LR[a]}})
+            compare(changes, expected)
+            durations = self.train_timeline(a)
+            rows, w, n, max_lb = {}, 0, 0, 0.0
+            for g in range(self.b + 1, self.b + self.n + 1):
+                if not (self.gen(a, g) / "train/manifest.json").exists():
+                    break
+                assert max_lb <= 0.025, (a, g, "continued after stop")
+                print(f"Auditing {a} {g}", flush=True)
+                row = self.generation(a, g)
+                row["ct_min"] = durations[g]
+                rows[g] = row
+                w += row["wrong"]
+                n += row["played_out"]
+                max_lb = max(max_lb, wilson(w, n)[0])
+            assert rows
+            state = "STOPPED (false resign)" if max_lb > 0.025 else "READ" if len(rows) == self.n else "UNREAD"
+            self.res[a] = dict(
+                state=state, wrong=w, played_out=n, rate=w / n, wilson=wilson(w, n), max_prefix_lb=max_lb
+            )
+            if state == "READ":
+                self.readable.append(a)
+            data = list(rows.values())
+            self.measure[a] = dict(
+                rows=rows,
+                full=summarize(data),
+                first3=summarize(data[:3]),
+                early=summarize(data[8:12]) if len(data) >= 12 else None,
+                last4=summarize(data[-4:]),
+            )
+        assert "M" in self.readable
+
+    @cache
+    def cell(self, net, s, rung, c, pilot=False):
+        label = ("pilot_" if pilot else "") + f"{rung}_{net}_s{s}_c{c}"
+        local = self.run / "cells" / label
+        old = self.vgr / "cells" / label
+        reused = net == self.root and not pilot and (old / "DONE").exists()
+        d = old if reused else local
+        if reused:
+            assert not (local / "DONE").exists(), ("duplicate", label)
+        if not (d / "DONE").exists():
+            self.missing.append(label)
+            return None
+        self.sha(d / "DONE")
+        cfg = self.obj(d / f"settings_{label}.json")
+        sm = self.obj(d / f"summary_{label}.json")
+        subset(cfg, label=label, draw_rule="threefold", max_plies=600, git_head=MATCH)
+        me, sf, op = cfg["ours"], cfg["lc0"], cfg["openings"]
+        model = self.file[net]
+        digest = self.sha(model)
+        assert digest == self.obj(model.parent / "manifest.json")["outputs"]["model_avg"]["sha256"]
+        assert me["checkpoint"].endswith(str(model.relative_to(self.bank)))
+        subset(
+            me,
+            sims=int(s),
+            seed=2026120814,
+            tb_max_pieces=6,
+            eval_max_batch=4096,
+            temperature=0.1,
+            gumbel_add_noise=False,
+            device="cuda",
+            sha256=digest,
+            gumbel_spec="c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold",
+        )
+        subset(sf, binary_sha256=SF, go="go nodes 4096")
+        opts = dict(sf["options"])
+        assert (
+            len(opts) == len(sf["options"])
+            and opts["SyzygyPath"] == me["syzygy"]
+            and len(me["syzygy"].split(":")) == 2
+        )
+        subset(opts, Threads="1", Hash="16", UCI_LimitStrength="true", UCI_Elo=rung[1:])
+        subset(op, sha256=BOOK, pairs=100, pair_offset=c * 100)
+        games, wins, draws, losses, unresolved = {}, 0, 0, 0, 0
+        for raw in self.read(d / f"games_{label}.jsonl").splitlines():
+            if not raw.strip():
+                continue
+            r = json.loads(raw)
+            i, h = r["pair_id"], r["half"]
+            assert i // 100 == c and h in (0, 1) and (i, h) not in games, (label, i, h)
+            subset(r, we_are_white=(h == 0), label=label, lc0_nodes=4096, sims=int(s), draw_rule="threefold")
+            identity = [r["opening_id"], r["opening_root_fen"], r["opening_uci"]]
+            assert self.openings.setdefault(i, identity) == identity and op["ids"][i % 100] == r["opening_id"]
+            white = {"1-0": 1.0, "1/2-1/2": 0.5, "0-1": 0.0, "*": 0.5}[r["result"]]
+            x = white if not h else 1 - white
+            games[i, h] = x
+            if r["result"] == "*":
+                unresolved += 1
+                assert r["our_score"] is None
+            else:
+                assert r["our_score"] == x
+                wins += x == 1
+                draws += x == 0.5
+                losses += x == 0
+        assert len(games) == 200
+        subset(
+            sm,
+            label=label,
+            games=200,
+            finished=200 - unresolved,
+            unresolved_max_plies=unresolved,
+            checkpoint_sha256=digest,
+            pair_offset=c * 100,
+            pairs=100,
+            W=wins,
+            D=draws,
+            L=losses,
+        )
+        if unresolved < 200:
+            compare(sm["score"], (wins + 0.5 * draws) / (200 - unresolved))
+        log = self.read(d / "match.log").decode().splitlines()
+        ok = [i for i, line_text in enumerate(log) if re.match(r"gpu_gate: \S+: OK$", line_text)]
+        deny = [i for i, line_text in enumerate(log) if re.match(r"gpu_gate: \S+: REFUSED", line_text)]
+        assert (
+            len(ok) == 1
+            and all(i < ok[0] for i in deny)
+            and not any(line_text.startswith("ply ") for line_text in log[: ok[0]])
+        )
+        category = (
+            "reused"
+            if reused
+            else "pilot"
+            if pilot
+            else "base"
+            if net == self.root
+            else "late"
+            if self.islate(net)
+            else "early"
+        )
+        self.cells[label] = dict(
+            source=d.parent.parent.name,
+            category=category,
+            W=wins,
+            D=draws,
+            L=losses,
+            unresolved=unresolved,
+            wall_s=sm["wall_s"],
+            search_s=sm["ours_search_s"],
+            score=sum(games.values()) / 200,
+            gate_refusals=len(deny),
+        )
+        return {i: (games[i, 0] + games[i, 1]) / 2 for i in range(100 * c, 100 * c + 100)}
+
+    def islate(self, net):
+        return int(re.search(r"\d+$", net)[0]) >= self.b + self.n - 3
+
+    def pilot(self):
+        old = self.obj(self.vgr / "rungs.json")
+        final = [self.net(a, self.b + self.n) for a in self.readable]
+        out = {}
+        self.pilot_scores = {}
+        for s in SIMS:
+            start = old[s]["rung"]
+            rung = start
+            scores = {}
+            while rung not in scores:
+                by_net = {}
+                for net in final:
+                    values = [x for i in (18, 19) for x in self.cell(net, s, rung, i, True).values()]
+                    by_net[net] = stats.fmean(values)
+                self.pilot_scores[s + "_" + rung] = by_net
+                score = sum(by_net.values()) / len(final)
+                scores[rung] = score
+                level = int(rung[1:]) + (150 if score > 0.5 else -150)
+                if score == 0.5 or not 1600 <= level <= 3100:
+                    break
+                rung = f"e{level}"
+            chosen = min(scores, key=lambda r: (round(abs(scores[r] - 0.5), 9), -int(r[1:])))
+            bounded = not (
+                (chosen == "e3100" and scores[chosen] > 0.5) or (chosen == "e1600" and scores[chosen] < 0.5)
+            )
+            out[s] = dict(
+                start=start,
+                rung=chosen,
+                nets=final,
+                bracketed=bounded,
+                pilot_mean={k: round(v, 9) for k, v in scores.items()},
+            )
+        compare(out, self.obj(self.run / "rungs.json"), "pilot")
+        self.rungs = {s: d["rung"] for s, d in out.items()}
+        return out
+
+    def load(self):
+        self.scores = {}
+        for s in SIMS:
+            for pool in ("early", "late"):
+                for a in self.readable + (["BASE"] if pool == "late" else []):
+                    blocks = []
+                    for j, chunks in enumerate(BLOCKS):
+                        g = self.b + j + (9 if pool == "early" else self.n - 3)
+                        net = self.root if a == "BASE" else self.net(a, g)
+                        sets = [self.cell(net, s, self.rungs[s], c) for c in chunks]
+                        blocks.append(None if None in sets else {i: x for p in sets for i, x in p.items()})
+                    self.groups[pool, a, s] = blocks
+                    self.scores[f"{pool}_{a}_{s}"] = (
+                        None if None in blocks else stats.fmean(x for p in blocks for x in p.values())
+                    )
+        extra = {p.parent.name for p in (self.run / "cells").glob("*/DONE")} - set(self.cells)
+        assert not extra, ("extra cells", extra)
+
+    def contrast(self, a, b, pool, depths, half=None):
+        blocks = []
+        for j in range(4):
+            terms = []
+            for s in depths:
+                for line, sign in ((a, 1), (b, -1)):
+                    pairs = self.groups[pool, line, s][j]
+                    if half is not None and pairs is not None:
+                        pairs = {i: x for i, x in pairs.items() if i // 800 == half}
+                    terms.append((sign / len(depths), pairs))
+            blocks.append(estimate(terms))
+        return pooled(blocks)
+
+    def summarize_gap(self, a, b, pool):
+        key = f"{pool}_{a}-{b}"
+        self.split[key] = {s: [self.contrast(a, b, pool, [s], h) for h in (0, 1)] for s in SIMS}
+        d = {}
+        for s in SIMS:
+            scores = [self.scores[f"{pool}_{line}_{s}"] for line in (a, b)]
+            ok = all(v is not None and 0.25 <= v <= 0.75 for v in scores)
+            d[s] = self.contrast(a, b, pool, [s]) if ok else None
+        return d, self.contrast(a, b, pool, SIMS) if None not in d.values() else None
+
+    def decide(self):
+        self.split = {}
+        arms, desc = {}, {}
+        for a in ("H", "Q"):
+            if a not in self.readable:
+                arms[a] = dict(word=self.res[a]["state"], diffs=None, mean_of_depths=None)
+                desc[a] = dict(word="UNREAD")
+                continue
+            late, lm = self.summarize_gap(a, "M", "late")
+            early, em = self.summarize_gap(a, "M", "early")
+            change = delta(lm, em)
+            noisy_e, noisy_d = snapshot(em, 50.0), snapshot(change, 100.0)
+            arms[a] = dict(word=word(late), diffs=late, mean_of_depths=lm)
+            desc[a] = dict(
+                word=describe(a, noisy_e, noisy_d),
+                early=early,
+                early_mean_of_depths=em,
+                delta={s: delta(late[s], early[s]) for s in SIMS},
+                delta_mean_of_depths=change,
+                early_mean_of_depths_with_snapshot=noisy_e,
+                delta_mean_of_depths_with_snapshot=noisy_d,
+            )
+        m, _ = self.summarize_gap("M", "BASE", "late")
+        a = choice(arms)
+        net = self.net(a or "M", self.b + self.n)
+        msg = (
+            f"the main line continues from {net} ({self.dirs[a]}) at lr {LR[a]:g}, the recipe otherwise unchanged"
+            if a
+            else f"the main line continues from {net} ({self.dirs['M']}) at lr 0.0005; no learning-rate change"
+        )
+        z = dict(
+            start_net=self.root,
+            arch=self.arch,
+            n_gens=self.n,
+            lr=LR,
+            rungs=self.rungs,
+            late=[self.b + self.n - 3, self.b + self.n],
+            early=[self.b + 9, self.b + 12],
+            arms=arms,
+            step_slope=desc,
+            main_line=dict(word=word(m, True), diffs=m),
+            main_line_next=net,
+            adopted_arm=a,
+            consequence=msg,
+        )
+        sealed = self.obj(self.run / "rule.json")
+        assert sealed.pop("estimator")
+        compare(z, sealed, "rule")
+        return z
+
+    def times(self, rule):
+        self.raw_log = [
+            line_text
+            for line_text in (self.bank / "arms.log").read_text().splitlines()
+            if re.match(r"\S+ VLR: ", line_text)
+        ]
+        lines = [
+            (datetime.fromisoformat(line_text.split()[0]), line_text.split(" VLR: ", 1)[1].strip())
+            for line_text in self.raw_log
+        ]
+        assert lines[-1][1].startswith("finished: VLR rule") and lines[-1][1].endswith(
+            "net " + rule["main_line_next"]
+        )
+        assert any(m.startswith("first start:") for _, m in lines)
+        assert all("dry=0" in m for _, m in lines if m.startswith("start:"))
+        start = lines[0][0]
+        stop = lines[-1][0]
+
+        def first(pre):
+            return next(t for t, m in lines if m.startswith(pre))
+
+        bounds = [
+            start,
+            first("before the schedule:"),
+            first("schedule: every line"),
+            first("rung:"),
+            first("before the rule:"),
+            stop,
+        ]
+        wall = {
+            k: (y - x).total_seconds() / 3600
+            for k, x, y in zip(
+                [
+                    "first_start_and_prep",
+                    "interleaved",
+                    "pilot_and_recheck",
+                    "matches_and_recheck",
+                    "decision_and_report",
+                ],
+                bounds,
+                bounds[1:],
+            )
+        }
+        per = defaultdict(Counter)
+        for label, v in self.cells.items():
+            row = per[v["category"]]
+            row.update({k: v[k] for k in ("wall_s", "search_s", "gate_refusals", "W", "D", "L", "unresolved")})
+            row["cells"] += 1
+        expected = [
+            (a, g) for g in range(self.b + 1, self.b + self.n + 1) for a in LR if g in self.measure[a]["rows"]
+        ]
+        phases, failures, claims = [], [], {}
+        for t, m in lines:
+            if k := re.match(r"([MHQ]) to generation (\d+): rc=(\d+)", m):
+                if int(k[3]):
+                    failures.append([t.isoformat(), m])
+                else:
+                    phases.append((k[1], int(k[2])))
+            if k := re.match(r"before the rule: (\d+) sealed cells", m):
+                assert int(k[1]) == len(self.cells)
+            if k := re.match(r"([MHQ]) false resign pooled over (\d+) generations: (\d+)/(\d+)", m):
+                claims[k[1]] = list(map(int, k.groups()[1:]))
+        assert phases == expected, ("check generation retries or pre-existing overshoot", phases)
+        for key, grouped in self.split.items():
+            pool, ab = key.split("_")
+            for s, halves in grouped.items():
+                for h, p in enumerate(halves):
+                    if p is None:
+                        continue
+                    pre = f"{ab.replace('-', ' - ')} ({pool}) @ {s} vs {self.rungs[s]}, rows {800 * h}-{800 * h + 799}: "
+                    obs = [m[len(pre) :] for _, m in lines if m.startswith(pre)]
+                    assert obs, pre
+                    nums = list(map(float, re.findall(r"[-+]?\d+\.\d+", obs[-1])))
+                    assert len(nums) == 4 and all(
+                        abs(num - p[field]) < 0.050001 for num, field in zip(nums, ("diff", "lo", "hi", "se"))
+                    ), (pre, obs, p)
+        for a in LR:
+            readings = self.measure[a]
+            r = self.res[a]
+            assert claims[a] == [len(readings["rows"]), r["wrong"], r["played_out"]]
+            for g in readings["rows"]:
+                assert any(m.startswith(self.net(a, g) + ": ok (") for _, m in lines), (a, g)
+            name = self.prefix if a == "M" else a
+            assert any(
+                m.startswith(
+                    f"registered cost {name}: {len(readings['rows'])} generations, {readings['full']['cost_min']['total']:.1f} min"
+                )
+                for _, m in lines
+            )
+        by_line = {a: self.measure[a]["full"]["ct_min"]["total"] / 60 for a in LR}
+        cells = sum(v["wall_s"] for k, v in per.items() if k != "reused") / 3600
+        hours = (stop - start).total_seconds() / 3600
+        bill = sum(by_line.values()) + cells
+        return dict(
+            start=start.isoformat(),
+            finish=stop.isoformat(),
+            wall_h=hours,
+            stage_wall_h=wall,
+            collect_train_h=by_line,
+            match_h=cells,
+            gpu_job_h=bill,
+            other_h=hours - bill,
+            match_groups=per,
+            generation_retries=failures,
+            unsuccessful_ct=self.failed,
+        )
+
+    def run_audit(self, out):
+        self.begin()
+        self.lines()
+        pilot = self.pilot()
+        self.load()
+        rule = self.decide()
+        costs = self.times(rule)
+        out.mkdir(exist_ok=False)
+        shutil.copyfile(__file__, out / "rederive_vlr.py")
+        result = dict(
+            start=self.initial,
+            rungs=pilot,
+            pilot_scores=self.pilot_scores,
+            scores=self.scores,
+            rule=rule,
+            split=self.split,
+            resign=self.res,
+            mechanism=self.measure,
+            costs=costs,
+            cells=self.cells,
+            missing=self.missing,
+        )
+        (out / "rederive_vlr.json").write_text(json.dumps(result, indent=1, allow_nan=False) + "\n")
+        (out / "vlr_arms_log_lines.txt").write_text("\n".join(self.raw_log) + "\n")
+        (out / "timelines.txt").write_text(
+            "\n".join(a + " " + line_text for a, ls in self.timeline.items() for line_text in ls) + "\n"
+        )
+        (out / "inputs_sha256.txt").write_text(
+            "".join(f"{d}  {p.relative_to(self.bank)}\n" for p, d in sorted(self.inputs.items()))
+        )
+        (out / "README.txt").write_text("""Reproduce with Python 3.10+ from outside the bank using a scratch copy.
+python -I rederive_vlr.py BANK NEW_OUTPUT_DIR
+VLR readout from games, timelines, settings, generation manifests, stats and metrics.
+The script neither imports nor executes bank code. It checks all quantitative fields
+and words against the seal, including the paired estimator and descriptive rule.
+Opening pairs are joined by ladder3 index and verified by ID, FEN and moves.
+Band checks apply to the 1600-pair pool. A saturated block voids that estimate.
+Only the late minus early SE assumes independent pools. The variance additions
+for STEP/SLOPE are 50 for the early gap and 100 for the change, in Elo squared.
+The Wilson stop uses z=1.96 as in the registered rule. Training hashes trace
+the manifest chain. Files hashed directly include the base model copies,
+each played average, and collect games. Other training weights and shards
+are linked by records only. The audit checks chunk learning rates and end
+state but cannot observe individual updates. inputs_sha256.txt covers fixed
+inputs relative to BANK. The append-only logs are copied in filtered form.
+Reported GPU job hours are successful collect+train spans and fresh match
+summary wall time, including their CPU components. These are not kernel
+timings. Retry and gate overhead outside these spans is in other_h.
+Stage boundaries are first start, pre-schedule revalidation, schedule
+complete, first rung seal, pre-rule recheck and completion.
+""")
+        summary = [
+            self.raw_log[-1],
+            f"{len(self.cells)} cells, {len(self.inputs)} hashed inputs, {len(self.missing)} missing",
+            f"Wall {costs['wall_h']:.4f} h, GPU jobs {costs['gpu_job_h']:.4f} h",
+            "PASS VLR sealed decision, pilot, validity and split estimates",
+        ]
+        (out / "PASS.txt").write_text("\n".join(summary) + "\n")
+        (out / "SHA256SUMS").write_text(
+            "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.iterdir()))
+        )
+        print("\n".join(summary))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions are required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bank", type=Path)
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args()
+    bank, target = args.bank.resolve(), args.out.resolve()
+    assert bank != target and bank not in target.parents and not target.exists()
+    Audit(bank).run_audit(target)
