@@ -86,6 +86,30 @@ def digest(data: dict) -> str:
     ).hexdigest()
 
 
+def native_inventory(root: Path) -> dict[str, str]:
+    """Verify both interpreter builds, including the one not loadable by this process."""
+    from chess_anti_engine.ext_build_record import check_record, record_path
+    from scripts.check_c_extensions_fresh import EXTENSION_SPECS, build_flag_problem
+
+    expected = {
+        root / (spec.module.replace(".", "/") + f".cpython-{abi}-x86_64-linux-gnu.so"): spec
+        for spec in EXTENSION_SPECS for abi in ("310", "313")
+    }
+    check(len(expected) == 12 and set((root / "chess_anti_engine").rglob("*.so")) == set(expected),
+          "native module roster")
+    inventory = {}
+    for binary, spec in expected.items():
+        record = record_path(binary)
+        digest = sha(binary)
+        info = read(record)
+        check(info["module"] == spec.module and info["artifact_sha256"] == digest
+              and not build_flag_problem(info["build_env"])
+              and check_record(binary, root=root, inputs=spec.dependencies).verdict == "ok", "native build")
+        inventory[str(binary.relative_to(root))] = digest
+        inventory[str(record.relative_to(root))] = sha(record)
+    return inventory
+
+
 def source(a: dict) -> None:
     def git(*args):
         return subprocess.check_output(
@@ -114,11 +138,8 @@ def source(a: dict) -> None:
         and not git("status", "--porcelain", "-uall"),
         "source pin",
     )
-    native = {
-        str(p.relative_to(ROOT)): sha(p)
-        for p in (ROOT / "chess_anti_engine").rglob("*.so")
-    }
-    check(len(native) == 6 and native == a["native"], "native modules")
+    check(sys.implementation.cache_tag == "cpython-313", "CPU interpreter")
+    check(native_inventory(ROOT) == a["native"], "native modules")
     check(
         Path(a["gpu_python"]).is_absolute() and os.access(a["gpu_python"], os.X_OK),
         "producer interpreter",
