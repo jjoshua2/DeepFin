@@ -278,8 +278,9 @@ def test_replay_is_byte_identical_to_the_loops_own_train_stages_over_the_same_ro
     for g in (1, 2, 3):
         shutil.copytree(replayed["src"] / f"gen_{g:04d}" / "collect", ctrl / f"gen_{g:04d}" / "collect")
     a = simple_rl_loop.parser().parse_args(replayed["argv"])
+    a.command = "train"  # the control must exercise the ordinary training path
     for g in (1, 2, 3):
-        simple_rl_loop.do_train(a, ctrl, g)
+        assert simple_rl_loop.do_train(a, ctrl, g) is None
         for name in ("model.pt", "model_avg.pt", "presented.npz"):
             assert _sha(ctrl / f"gen_{g:04d}" / "train" / name) == _sha(run / f"gen_{g:04d}" / "train" / name), \
                 (g, name)
@@ -595,3 +596,100 @@ def test_replay_checks_each_windows_step_ratio_within_tolerance(replayed: dict[s
     for last, differs in ((0.250001, False), (0.3, True), (None, True)):
         flags["value_head_lr_mult"] = {"requested": 0.25, "realised": [0.249999, last]}
         assert bool(simple_rl_loop._realised_differs(flags)) == differs
+
+
+def test_replay_gathers_diagnostic_rows_once_and_rechecks_the_seals(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.replay import shard
+    from chess_anti_engine.simple_rl import learn
+    from tests.simple_rl_helpers import tiny_model
+
+    src = _source_run(tmp_path, 2)
+    run = tmp_path / "run"
+    for g in (1, 2):
+        store = src / f"gen_{g:04d}/collect"
+        record, _ = rp.check_source(store, arch=_arch(), holdout_frac=HOLDOUT)
+        rp.write_replay_reference(run_dir=run, index=g, store=store, record=record)
+
+    settings = learn.TrainSettings(holdout_frac=HOLDOUT, seed=17, presentations=2)
+    model = tiny_model()
+
+    def diagnostic(samples: rp.TrainedRows | None) -> dict:
+        return rp.trained_row_metrics(run_dir=run, generation=2, gens=[1, 2], holdout_frac=HOLDOUT,
+                                      models={"raw": model}, device="cpu", seed=17, samples=samples)
+
+    expected = diagnostic(None)
+    loaded = []
+    original = shard.load_shard_arrays
+
+    def counted(path: Path, **kwargs: Any) -> Any:
+        assert kwargs["validate"]
+        assert not kwargs["lazy"]
+        loaded.append(path)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(shard, "load_shard_arrays", counted)
+    samples: rp.TrainedRows = {}
+    train, _, _, ids = learn.load_window(run, 2, settings, replay_samples=samples)
+    assert len(loaded) == 2
+    for g in (1, 2):
+        indices, sample = samples[g]
+        np.testing.assert_array_equal(indices, ids[ids[:, 0] == g, 1])
+        for key in ("x", "policy_target", "wdl_target", "legal_mask"):
+            assert not np.shares_memory(train[key], sample[key])
+    train["policy_target"][:] = 0  # the diagnostic must use original targets
+    assert diagnostic(samples) == expected
+    assert len(loaded) == 2
+    samples[1][0][0] += 1
+    with pytest.raises(ValueError, match="sample changed"):
+        diagnostic(samples)
+    samples[1][0][0] -= 1
+    sidecar = src / "gen_0002/collect/shards/shard_00000.meta.npz"
+    sidecar.write_bytes(sidecar.read_bytes() + b"changed")
+    with pytest.raises(SystemExit, match="after the reference was sealed"):
+        diagnostic(samples)
+
+
+def test_replay_sample_preserves_the_original_draw_across_shards() -> None:
+    from chess_anti_engine.simple_rl.common import seed_for
+
+    held = [np.arange(4000) % 13 == 0, np.arange(3000) % 7 == 0, np.ones(20, dtype=bool)]
+    paths = [Path(str(i)) for i in range(3)]
+    group, actual = rp.trained_group(paths, held, generation=2, source=1, seed=17)
+    rng = np.random.default_rng(seed_for(17, "replay-trained-rows", 2, 1))
+    expected = np.sort(rng.choice(np.flatnonzero(~np.concatenate(held)), size=4096, replace=False))
+    assert [s for s, _ in group] == paths
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(np.flatnonzero(np.concatenate([mask for _, mask in group])), expected)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_replay_forwards_the_sample_only_for_unpacked_windows(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packed: bool) -> None:
+    from scripts import simple_rl_loop
+
+    from tests.test_simple_rl_packed_rows_e2e import _argv as loop_args, _production
+
+    openings, config = _production(tmp_path, monkeypatch)
+    src = tmp_path / "source"
+    assert simple_rl_loop.main(loop_args(src, openings, config, 2)) == 0
+    sources = _sources_file(tmp_path, src, [1, 2])
+    original = rp.trained_row_metrics
+    observed = []
+
+    def inspect_sample(**kwargs: Any) -> dict:
+        sample = kwargs.pop("samples")
+        assert (sample is None) == packed
+        if sample is not None:
+            assert list(sample) == kwargs["gens"]
+        observed.append(kwargs["generation"])
+        result = original(**kwargs, samples=sample)
+        if not packed:
+            assert result == original(**kwargs)
+        return result
+
+    monkeypatch.setattr(rp, "trained_row_metrics", inspect_sample)
+    options = ["--pack-window-rows"] if packed else []
+    args = _argv(tmp_path / "out", sources, config, "--allow-capped-collect-rows", *options)
+    assert simple_rl_loop.main(args) == 0
+    assert observed == [1, 2]

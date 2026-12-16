@@ -1205,6 +1205,15 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
   train losses, held-out and trained-row policy CE / value NLL for the raw and
   averaged weights (with the sampled trained rows' game ids), wall time and peak RSS.
 
+  Offline replay selects up to 4,096 trained rows per source when loading
+  the window. It keeps independent copies with the original targets until
+  the post-training diagnostic has rechecked the source seals and row indices.
+  This saves a second decode of the shards. In a two-source VS3 window the
+  copies and indices added about 219 MiB of host data. With
+  `--pack-window-rows` the diagnostic still reads the sample after training
+  to preserve the lower memory footprint. Ordinary loop training keeps no
+  diagnostic copies.
+
   Window and run totals count all rows in `rows_presented`, broken down into
   `source_rows_presented` and `sl_rows_presented`. Older manifests without this
   breakdown counted only source rows. The source presentation limit and
