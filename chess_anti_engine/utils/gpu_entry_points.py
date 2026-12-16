@@ -218,5 +218,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "value_regret_recal.py",
     "watchdog_loop.sh",
     "watchdog_pbt.sh",
+    "rl_tied_phase.py",
+    "tied_control.py",
     "width_supervisor.py",
 })

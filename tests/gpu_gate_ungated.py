@@ -9,6 +9,8 @@ in neither list until it is gated: the coverage test fails until it is.
 from __future__ import annotations
 
 UNGATED: dict[str, str] = {
+    'scripts/tied_matches.py': 'CPU evidence and argument builder only, validates literal device strings',
+    'scripts/tied_control.py': 'CPU supervisor, launches only freshly gated rl_tied_phase and bt4_node_odds_match children',
     'scripts/convert_tied_checkpoint.py': 'offline CPU-only build required, CUDA identifies the saved RNG metadata only',
     'scripts/adapt_raw_bt4_sidecars.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
     'scripts/analyze_varying_budget_controller.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
