@@ -668,7 +668,11 @@ def test_replay_forwards_the_sample_only_for_unpacked_windows(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packed: bool) -> None:
     from scripts import simple_rl_loop
 
-    src = _source_run(tmp_path, 2)
+    from tests.test_simple_rl_packed_rows_e2e import _argv as loop_args, _production
+
+    openings, config = _production(tmp_path, monkeypatch)
+    src = tmp_path / "source"
+    assert simple_rl_loop.main(loop_args(src, openings, config, 2)) == 0
     sources = _sources_file(tmp_path, src, [1, 2])
     original = rp.trained_row_metrics
     observed = []
@@ -686,6 +690,6 @@ def test_replay_forwards_the_sample_only_for_unpacked_windows(
 
     monkeypatch.setattr(rp, "trained_row_metrics", inspect_sample)
     options = ["--pack-window-rows"] if packed else []
-    args = _argv(tmp_path / "out", sources, _model_config(tmp_path), *options)
+    args = _argv(tmp_path / "out", sources, config, "--allow-capped-collect-rows", *options)
     assert simple_rl_loop.main(args) == 0
     assert observed == [1, 2]
