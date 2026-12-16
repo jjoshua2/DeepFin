@@ -164,7 +164,7 @@ The selfplay `fpu_reduction` / `fpu_at_root` yaml keys are retired since then:
 | c_puct | – (inert) | – | – | – | Y (descent) | Y | Y | Y |
 | cpuct_factor / cpuct_base | – | – | – | – | Y | Y | Y | Y |
 | fpu_reduction | – | – | – | – | Y | Y | Y | Y |
-| fpu_at_root | – (dead yaml key) | – | – | – | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 |
+| fpu_at_root | – (retired yaml key) | – | – | – | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 |
 | tb_probe in leaves | Y | Y | Y | R | Y | Y | Y | Y |
 | compute_relations | Y | Y | Y | Y | Y | Y | Y | Y |
 | input_history_encoding / extra features | Y | Y | Y | Y | Y | Y | Y | Y |

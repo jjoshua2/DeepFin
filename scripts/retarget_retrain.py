@@ -119,6 +119,7 @@ from pathlib import Path
 
 import numpy as np
 
+from chess_anti_engine.config_keys import offline_flag
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.eval.audit import AUDIT_REGRET_CAP_CP
 from chess_anti_engine.eval.rvg_surgery import (
@@ -269,16 +270,12 @@ def _assert_draws_unchanged(
 # training yaml (`config_keys.RETIRED_CONFIG_KEYS`), so the loader drops them
 # from `base_config` and `TrialConfig` has no field for them -- but that THIS
 # RIG still reads off the per-variant config in `build_rig_replay_buffer`. Set
-# them per arm with `--variant name:replay_sf_gap_priority_signed=true`. Listed
+# them per arm with `--variant name:replay_sf_gap_priority_signed=true`; a yaml
+# line for one is dropped by the loader with a warning and does NOT reach the
+# rig. Listed
 # so the reachability guard below accepts them: their consumer is that one
 # constructor call, which a test pins.
 _RIG_BUFFER_KEYS: frozenset[str] = frozenset({"replay_sf_gap_priority_signed"})
-
-
-def _rig_flag(value: object) -> bool:
-    """str().lower() coercion: a stringy "off"/"no"/"false" (which bool() would
-    read as True) stays off, while a native bool or "true"/"1" turns it on."""
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _override_key_reaches_the_trainer(key: str, base_config: dict) -> bool:
@@ -1398,7 +1395,8 @@ def build_rig_replay_buffer(
         deterministic_refresh=True,
         # Offline-only knob (`_RIG_BUFFER_KEYS`): not a TrialConfig field, so
         # read straight off the per-variant flat config.
-        sf_gap_priority_signed=_rig_flag(
+        sf_gap_priority_signed=offline_flag(
+            "replay_sf_gap_priority_signed",
             config.get("replay_sf_gap_priority_signed", False)),
         fast_low_surprise_priority=tc.replay_fast_low_surprise_priority,
         diff_focus_pol_scale=tc.diff_focus_pol_scale,

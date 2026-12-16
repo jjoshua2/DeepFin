@@ -1177,8 +1177,8 @@ def _reload_yaml_into_config(config: dict, yaml_path: str | None, *, live_reload
     """
   # A retired key in the trial's OWN config -- restored from Ray's
   # experiment_state on resume, where an older launch saved it -- is dropped
-  # here, before anything reads `config`, with a warning (once per key per
-  # process). The yaml's copy is dropped by the loader below.
+  # here, before anything reads `config`, with a warning (once per source,
+  # key and value in this process). The yaml's copy is dropped by the loader below.
     drop_retired_config_keys(config, source="the trial's saved config")
     validate_declared(config)
     if not yaml_path:

@@ -139,3 +139,28 @@ def drop_retired_config_keys(config: MutableMapping[str, Any], *, source: str) -
             key, value, source, RETIRED_CONFIG_KEYS[key],
         )
     return dropped
+
+
+_FLAG_TRUE = frozenset({"1", "1.0", "true", "yes", "on"})
+_FLAG_FALSE = frozenset({"0", "0.0", "false", "no", "off"})
+
+
+def offline_flag(key: str, value: object) -> bool:
+    """Read an offline rig's boolean knob, refusing anything that is not one.
+
+    For knobs such as ``replay_sf_gap_priority_signed`` that the offline rigs
+    take on their command line. A native bool, 0/1 (int or float, as an
+    override parser may turn ``=1`` into ``1.0``) or a true/false word is read;
+    any other value raises ``SystemExit`` instead of quietly reading as off.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in _FLAG_TRUE:
+            return True
+        if low in _FLAG_FALSE:
+            return False
+    raise SystemExit(f"{key}={value!r} is not a boolean (use true/false or 1/0)")
