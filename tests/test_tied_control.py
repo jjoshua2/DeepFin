@@ -275,3 +275,44 @@ def test_interrupted_supervisor_stops_before_dispatch():
         c.interrupted(c.signal.SIGTERM, None)
         with pytest.raises(ValueError, match="supervisor interrupted"):
             c.ready({})
+
+
+def test_source_requires_both_native_builds(tmp_path):
+    from chess_anti_engine.ext_build_record import record_path, write_record
+    from scripts.check_c_extensions_fresh import EXTENSION_SPECS
+
+    for spec in EXTENSION_SPECS:
+        inputs = {}
+        for name in spec.dependencies:
+            source = tmp_path / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(name.encode())
+            inputs[name] = c.sha(source)
+        for abi in ("310", "313"):
+            binary = tmp_path / (spec.module.replace(".", "/") + f".cpython-{abi}-x86_64-linux-gnu.so")
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_bytes(abi.encode())
+            write_record(binary, module=spec.module, input_hashes=inputs)
+
+    inventory = c.native_inventory(tmp_path)
+    assert len(inventory) == 24
+    for name in inventory:
+        if name.endswith(".so"):
+            path = tmp_path / name
+            original = path.read_bytes()
+            path.unlink()
+            with pytest.raises(ValueError, match="native module roster"):
+                c.native_inventory(tmp_path)
+            path.write_bytes(original + b"bad")
+            with pytest.raises(ValueError, match="native build"):
+                c.native_inventory(tmp_path)
+            path.write_bytes(original)
+
+    (tmp_path / "setup.py").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="native build"):
+        c.native_inventory(tmp_path)
+    (tmp_path / "setup.py").write_bytes(b"setup.py")
+    record = record_path(tmp_path / next(k for k in inventory if k.endswith(".so")))
+    record.write_text(json.dumps({**c.read(record), "module": "wrong"}))
+    with pytest.raises(ValueError, match="native build"):
+        c.native_inventory(tmp_path)

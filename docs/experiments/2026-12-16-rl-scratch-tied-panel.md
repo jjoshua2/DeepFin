@@ -12,18 +12,22 @@ Use VHD's newest sealed main-line checkpoint B and its actual rate 0.00025. If V
 
 - **M** continues s256x8 in a private copy. **T** uses the same eight blocks, visits 0,1,2,3,4,5,2,3,4,5,6,7 in that order and adds one scalar. Let h be the output of block 5 on the first pass. Send h + g × (repeat(h) − h) into block 6. Initialize g at zero and execute both passes on every input. Use the repeated route in collection, training and evaluation. No exit policy.
 - [Preparation](../../scripts/tied_prepare.py) copies manifests, game logs, historical shard metadata and presentation history for both lines, the probe and complete boundary generation. Keep the T source trainer separately. Use the sealed [converter](../../scripts/convert_tied_checkpoint.py) from #1979 with two passes. Carry optimizer state by parameter identity and continue the uncorrected EMA with its update count. Initialize new state only for the gate. Keep the inherited ledger and mark the conversion explicitly.
-- Both arms use the same clean merged revision and six recorded native modules. Q223's sealed recipe fixes six processes, 3,840 games per generation, 100 simulations on stored plies, 16 on fast plies, the same seeds and opening cursor, Syzygy pair, two-generation replay, NAdamW and EMA decay 0.996. Keep the inherited holdout and once-per-window presentation rule. Use averaged weights to play, raw weights to train. Recreate both opening cursors and check the scheduled list and each worker’s game identities. Preserve the per-book pass seeds added by the new reader when it imports the original cursor. No per-generation arena. A common producer upgrade from VHD limits cross-study comparisons.
+- Both arms use the same clean merged revision and six native modules, each built for both interpreters. Q223's sealed recipe fixes six processes, 3,840 games per generation, 100 simulations on stored plies, 16 on fast plies, the same seeds and opening cursor, Syzygy pair, two-generation replay, NAdamW and EMA decay 0.996. Keep the inherited holdout and once-per-window presentation rule. Use averaged weights to play, raw weights to train. Recreate both opening cursors and check the scheduled list and each worker’s game identities. Preserve the per-book pass seeds added by the new reader when it imports the original cursor. No per-generation arena. A common producer upgrade from VHD limits cross-study comparisons.
+
+## Runtime amendment before entry
+
+A CPU rehearsal using a worktree built for CPython 3.10 alone stopped in the legacy repetition-plane check. The CPU converter and offline actor replay both construct the model. They need the 3.13 extensions even when the GPU work uses 3.10. Build all six modules for both versions in the same clean worktree. Verify the extension file set, record identities, build settings, compiled inputs and digests for both before issuing the permit. The launcher checks both sets again before dispatch. Use the merge that includes this correction. No attempt was claimed or started. The intervention, clocks, budget and decision rule stay fixed.
 
 ## Entry, scheduling and recovery
 
 The coordinator checks the merged head and non-author review, confirms no bank driver, GPU job or waiter remains, checks CPU and native build evidence, and records the exact permit digest outside the run. A verified VHD and supplemental admission audit are mandatory. Require a verified result or documented prior ineligibility for each earlier optional panel. A failed panel, unverified predecessor, open attempt or missing evidence blocks launch. The permit binds the coordinator's attestations and their files. The program does not query the remote or certify these external decisions.
 
-Use the [supervisor](../../scripts/tied_control.py) once. Set ROOT to a clean, detached worktree at the registered merge. Use absolute paths, a CPU-only PyTorch interpreter for CPU_PY and the dedicated training interpreter for GPU children. No inherited gate flags, allow flags or device masks. PERMIT is a private JSON file with these fields.
+Use the [supervisor](../../scripts/tied_control.py) once. Set ROOT to a clean, detached worktree at the registered merge. Use absolute paths, CPython 3.13 with CPU-only PyTorch for CPU_PY and the dedicated CPython 3.10 training interpreter for GPU children. No inherited gate flags, allow flags or device masks. PERMIT is a private JSON file with these fields.
 
 | Field | Content |
 |---|---|
 | run, bank | New directory named VTP-20261216 outside the original bank and source tree, and original bank root |
-| revision, native | Full merged revision and a map of the six repository-relative extension paths to SHA256 |
+| revision, native | Full merged revision and the map returned by scripts.tied_control.native_inventory(ROOT), containing SHA256 for twelve relative extension paths and their twelve build records |
 | gpu_python | Absolute producer interpreter path |
 | audit_sha256 | External SHA256 of analysis_vhd_verdict_20261216/SHA256SUMS in the bank |
 | prior | Keys VHD1, VCP and width. Each records state (verified or, for VCP and width only, ineligible), file (absolute evidence path) and sha256 |

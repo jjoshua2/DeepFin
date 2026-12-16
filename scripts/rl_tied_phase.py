@@ -90,6 +90,7 @@ def _produce(phase: Phase, bank: Path, start_sha: str) -> dict:
 
 
 def main() -> None:
+    require(sys.implementation.cache_tag == "cpython-310", "producer interpreter")
     from chess_anti_engine.simple_rl.common import git_identity
     from scripts.tied_prepare import verify
 
