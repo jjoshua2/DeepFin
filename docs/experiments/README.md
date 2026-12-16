@@ -1,5 +1,6 @@
 # Experiment records
 
+- [2026-12-16 · V1P · Does the trained repeat help when playing the same weights?](2026-12-16-rl-scratch-one-pass.md) — **Conditional registration.** Replay the last four selected tied averages with a single pass. Compare both match depths to their original two-pass results.
 - [2026-12-16 · VSH · Can search skip unused network outputs and finish the same games faster?](2026-12-16-rl-scratch-head-timing.md) — **Conditional registration.** Require identical games and training rows plus at least 1% job savings on both collection seeds and three of four pairs at each match depth.
 - [2026-12-16 · VTP · Does repeating four learned blocks earn back its cost in self-play?](2026-12-16-rl-scratch-tied-panel.md) — **Conditional registration.** Two middle passes versus one at equal elapsed collection and training time. Both external depths must improve.
 - [2026-12-16 · Value loss by game length](2026-12-15-rl-scratch-value-game-length-weighting.md#readout-on-2026-12-16) — **sqrt NEUTRAL, game HARMFUL.** The three-arm VS3 replay found lower loss on short games and higher loss on long games with both alternatives. Neither qualified for a strength match. Keep position weighting.
