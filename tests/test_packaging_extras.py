@@ -143,6 +143,7 @@ def test_engine_import_closure_excludes_non_match_packages() -> None:
         import json, sys
         import chess_anti_engine.uci.__main__
         import chess_anti_engine.uci.selfcheck
+        print(json.dumps(sorted(m for m in sys.modules if m.startswith("chess_anti_engine."))))
         print(json.dumps(sorted({m.split(".")[0] for m in sys.modules})))
         print(json.dumps("chess_anti_engine.worker" in sys.modules))
     """)
@@ -155,6 +156,41 @@ def test_engine_import_closure_excludes_non_match_packages() -> None:
     loaded = set(json.loads(lines[-2]))
     assert not (loaded & set(banned)), sorted(loaded & set(banned))
     assert json.loads(lines[-1]) is False, "engine import pulled in the selfplay worker"
+    own = json.loads(lines[-3])
+    crossed = [m for m in own if _is_training_side(m)]
+    assert not crossed, (
+        "the UCI engine imports selfplay/training code at module level; make the "
+        f"import lazy or move the shared piece out of the training side: {crossed}")
+
+
+# The engine shares search, encoding, model, tablebase and utils with selfplay and
+# training; it must not load the selfplay loop, the trainer, replay, the tune/PBT
+# loop, the server or the worker. One exception: `utils/__init__` imports
+# `utils.config_yaml`, which validates the fresh-RL donor block with the
+# stdlib-only `tune.fresh_rl_donor`.
+_TRAINING_SIDE = (
+    "chess_anti_engine.selfplay", "chess_anti_engine.train", "chess_anti_engine.simple_rl",
+    "chess_anti_engine.replay", "chess_anti_engine.tune", "chess_anti_engine.server",
+    "chess_anti_engine.run", "chess_anti_engine.worker",
+)
+_ENGINE_MAY_IMPORT = frozenset({"chess_anti_engine.tune", "chess_anti_engine.tune.fresh_rl_donor"})
+
+
+def _is_training_side(module: str) -> bool:
+    if module in _ENGINE_MAY_IMPORT:
+        return False
+    # `chess_anti_engine.worker` also prefixes worker_assets, worker_config, ...
+    return any(module == p or module.startswith((p + ".", p + "_"))
+               for p in _TRAINING_SIDE)
+
+
+def test_training_side_classifier() -> None:
+    assert _is_training_side("chess_anti_engine.selfplay.manager")
+    assert _is_training_side("chess_anti_engine.worker_config")
+    assert _is_training_side("chess_anti_engine.tune.trainable")
+    assert not _is_training_side("chess_anti_engine.tune.fresh_rl_donor")
+    assert not _is_training_side("chess_anti_engine.mcts.gumbel_c")
+    assert not _is_training_side("chess_anti_engine.training_free_name")
 
 
 def test_engine_compile_cache_does_not_import_the_worker(tmp_path: Path) -> None:
