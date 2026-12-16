@@ -456,7 +456,7 @@ def retemper_main_policy_target(pol_target: torch.Tensor, *, temp: float) -> tor
     tests/test_policy_target_reshape.py). Latent while ``soft_policy_min_tv`` is 0.0 --
     which in ``configs/pbt2_small.yaml`` means ABSENT rather than set: the key is not in
     the production yaml at all (grep exits 1 on the repo copy and on the live file), and
-    the 0.0 is this function's own default below. Only
+    the 0.0 is this function's own default below.
     No shipped config sets it. Note the asymmetry if both
     are ever on: the eval pin
     fixes the temperature but NOT ``soft_policy_min_tv``, so training and eval would

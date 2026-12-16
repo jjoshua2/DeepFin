@@ -26,7 +26,7 @@ declared clean:
   The home path is FLATTENED into a single directory name, so there is no `/home/`
   substring anywhere in it. 7 tracked instances (6 in `docs/experiment_ledger.md`,
   1 in `docs/lc0_adapter_probe_run.md`).
-* `worker_username` -- `distributed_worker_username: <name>` in 17 configs, and
+* `worker_username` -- `distributed_worker_username: <name>` in 3 configs, and
   in SEVEN places in `tests/test_worker_secret_sources.py`. Not a path at all, so
   no path pattern will ever see it.
 * `hostname` -- a machine NAME. `tests/test_server_telemetry_redaction.py` carried
@@ -472,7 +472,7 @@ _CONFIGS = (
 # coarse: it subtracted the whole detector before the file was scanned, so a
 # config could gain a SECOND, unrelated absolute path -- or a fleet login where
 # it previously had none -- and stay green for as long as one old exempt
-# occurrence survived. These 17 configs are the files most likely to acquire a
+# occurrence survived. These configs are the files most likely to acquire a
 # fresh machine-specific path, which made them the worst possible place to turn
 # the detector off. The number below is the number of hits that were there when
 # the exemption was written; hit N+1 is a finding, and hit N-1 fails the
@@ -961,7 +961,7 @@ def test_an_allowlisted_file_is_still_swept_for_other_shapes(tmp_path: Path) -> 
 def test_one_more_hit_in_an_allowlisted_file_is_still_a_finding(tmp_path: Path) -> None:
     """⚑ The Codex finding, pinned: the exemption is a BUDGET, not an off switch.
 
-    While `_ALLOWED` subtracted the whole detector, the 17 exempt configs — the
+    While `_ALLOWED` subtracted the whole detector, the exempt configs — the
     files most likely to acquire a fresh machine-specific path — could gain any
     number of NEW absolute paths and stay green for as long as one old exempt
     occurrence survived. `test_every_allowlist_entry_is_still_needed` could not
