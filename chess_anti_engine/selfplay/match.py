@@ -12,14 +12,9 @@ import numpy as np
 import torch
 
 from chess_anti_engine.encoding import rep_fix
-from chess_anti_engine.ext_check import refuse_fallback
+from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message
 from chess_anti_engine.mcts import GumbelConfig
-from chess_anti_engine.mcts.gumbel import (
-    PLAY_SEARCH_DEFAULTS,
-    run_gumbel_root_many,
-    volatility_search_enabled,
-    warn_volatility_python_path,
-)
+from chess_anti_engine.mcts.gumbel import PLAY_SEARCH_DEFAULTS
 from chess_anti_engine.utils.search_type import require_gumbel_search
 from chess_anti_engine.utils.claimable_outcome import (
     DEFAULT_DRAW_RULE,
@@ -102,10 +97,12 @@ def pick_moves_for_boards(
     ``mcts_type`` must be ``"gumbel"``; ``"puct"`` was retired for arena use on
     2026-11-14 and is refused (``utils.search_type.require_gumbel_search``).
 
-    Non-zero ``volatility_q_scale``/``volatility_fpu`` switch on
-    volatility-aware Gumbel search, which forces the Python search path
-    (logged once). ``volatility_anchor`` overrides the GumbelConfig default
-    dataset-mean anchor when given.
+    ``volatility_q_scale``/``volatility_fpu``/``volatility_anchor`` are kept so
+    existing callers still bind, but volatility-aware search was removed with
+    the pure-Python search route (restore commit 1eb529ca,
+    docs/archive/python_reference_route.md): a non-zero
+    ``volatility_q_scale``/``volatility_fpu`` is refused by the C runner
+    (``assert_c_path_can_run``), never dropped.
 
     ``gumbel_vloss_weight`` / ``gumbel_target_batch`` are the two C-path search
     controls that are NOT ``GumbelConfig`` fields, so ``gumbel_overrides``
@@ -118,16 +115,11 @@ def pick_moves_for_boards(
     caller changes behaviour; callers that must match production pass the
     values from the production ``SearchConfig``.
 
-    They apply to the C path only. The Python reference search
-    (``run_gumbel_root_many``, used when the extension is missing or volatility
-    search is on) has no equivalent, so a non-zero value there is a request the
-    search cannot honour and is rejected rather than dropped.
-
     ``evaluator`` is an optional LONG-LIVED batch evaluator to run the forwards
     through. ``None`` (the default) is today's behaviour and every other caller
     keeps it: each search entry point then builds a THROWAWAY
-    ``LocalModelEvaluator`` per call (``mcts/gumbel_c.run_gumbel_root_many_c``
-    and the Python Gumbel reference reached below for volatility arms). On CUDA that is a fresh, lazily
+    ``LocalModelEvaluator`` per call (``mcts/gumbel_c.run_gumbel_root_many_c``).
+    On CUDA that is a fresh, lazily
     created stream per side per ply; torch hands streams out of a fixed
     round-robin pool of 32 per device and the caching allocator partitions
     segments BY STREAM, so a two-model arena cycles the whole pool in 16 plies
@@ -138,8 +130,7 @@ def pick_moves_for_boards(
     ``LocalModelEvaluator`` has no such attribute, so the leaf batch grows with
     concurrency without bound.
 
-    It is forwarded to whichever search path this call takes — both entry
-    points accept ``evaluator`` — so it is never accepted here and quietly
+    It is forwarded to the C runner, so it is never accepted here and quietly
     dropped below. ⚑ A ``DirectGPUEvaluator`` RAISES when a submit exceeds its
     ``max_batch`` (``get_input_buffer`` / ``evaluate_encoded``) and the C gumbel
     ROOT submit is NOT bucketed against it, so size ``max_batch`` at or above
@@ -184,49 +175,20 @@ def pick_moves_for_boards(
         # NOT c_puct/fpu_reduction/cpuct_*: inert in a Gumbel search, and
         # arena_standard now refuses them (mcts.gumbel.INERT_GUMBEL_KNOBS).
         gumbel_cfg = dataclasses.replace(gumbel_cfg, **gumbel_overrides)
-    if tb_probe is not None and (not _HAS_GUMBEL_C or volatility_search_enabled(gumbel_cfg)):
-        raise ValueError("Tablebase guidance is unsupported on the Python Gumbel path")
-    if volatility_search_enabled(gumbel_cfg):
-        warn_volatility_python_path()
-    if _HAS_GUMBEL_C and not volatility_search_enabled(gumbel_cfg):
-        result = _run_gumbel_root_many_c(
-            model, sub_boards, device=device, rng=rng, cfg=gumbel_cfg,
-            evaluator=evaluator,
-            tb_probe=tb_probe,
-            allow_terminal_root_shortcuts=True,
-            vloss_weight=int(gumbel_vloss_weight),
-            target_batch=int(gumbel_target_batch),
-        )
-    else:
-        if int(gumbel_vloss_weight) or int(gumbel_target_batch):
-            # Fail loud instead of quietly searching without them: silently
-            # dropping these is the exact defect this plumbing fixes, and a
-            # dropped vloss_weight changes a quarter of the moves at 256 sims.
-            raise ValueError(
-                "gumbel_vloss_weight/gumbel_target_batch are C-path only "
-                "(run_gumbel_root_many has no equivalent); got "
-                f"vloss_weight={int(gumbel_vloss_weight)} "
-                f"target_batch={int(gumbel_target_batch)} on the Python path "
-                f"(_HAS_GUMBEL_C={_HAS_GUMBEL_C}, volatility="
-                f"{volatility_search_enabled(gumbel_cfg)}). Pass 0 for both, "
-                "or run the C path. In an arena, zero them on BOTH sides "
-                "(--cand-vloss-weight 0 AND --ref-vloss-weight 0): zeroing "
-                "only the candidate leaves the reference on the C path at "
-                "the shape's vloss_weight, so the volatility A/B is "
-                "confounded by virtual loss."
-            )
-        if not _HAS_GUMBEL_C:
-            # Volatility arms select the Python search by config; a missing
-            # compiled runner must not select it silently.
-            refuse_fallback(
-                "arena move selection",
-                f"mcts.gumbel_c ({_GUMBEL_C_IMPORT_ERROR or 'not imported'})",
-                "the pure-Python Gumbel search",
-            )
-        result = run_gumbel_root_many(
-            model, sub_boards, device=device, rng=rng, cfg=gumbel_cfg,
-            evaluator=evaluator,
-        )
+    if not _HAS_GUMBEL_C:
+        # A missing compiled runner is refused; there is no other search to run.
+        raise CCoreIncompleteError(incomplete_message(
+            "arena move selection",
+            [f"mcts.gumbel_c ({_GUMBEL_C_IMPORT_ERROR or 'not imported'})"],
+        ))
+    result = _run_gumbel_root_many_c(
+        model, sub_boards, device=device, rng=rng, cfg=gumbel_cfg,
+        evaluator=evaluator,
+        tb_probe=tb_probe,
+        allow_terminal_root_shortcuts=True,
+        vloss_weight=int(gumbel_vloss_weight),
+        target_batch=int(gumbel_target_batch),
+    )
     _probs, actions, _values, _masks = result[:4]
     return [int(a) for a in actions]
 

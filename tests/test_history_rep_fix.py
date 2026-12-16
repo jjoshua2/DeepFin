@@ -439,7 +439,6 @@ def test_match_path_passes_no_cboards_so_its_flip_exemption_holds(monkeypatch):
         return ([np.zeros(1)] * n, [0] * n, [0.0] * n, [np.zeros(1)] * n)
 
     monkeypatch.setattr(match_mod, "_run_gumbel_root_many_c", _record)
-    monkeypatch.setattr(match_mod, "run_gumbel_root_many", _record)
 
     model = cast("Any", type("M", (), {
         "input_history_encoding": "lc0_root_legacy_meta",

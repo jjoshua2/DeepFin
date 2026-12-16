@@ -379,11 +379,11 @@ def test_the_net_candidates_softmax_the_root_wdl_at_the_call_site(
 def test_the_runner_result_is_indexed_not_destructured(
     audit_targets: ModuleType,
 ) -> None:
-    """The C runner returns 6 elements, the Python volatility one 4.
+    """Index the runner result rather than destructure it.
 
-    A six-element destructure raises `ValueError: not enough values to unpack`
-    on the first position of any volatility run -- i.e. the audit-first gate
-    could not judge the one flag family the runner dispatch was added for.
+    The C runner returns 6 elements (7 with diagnostics); the removed Python
+    volatility runner returned 4, which is why this was indexed. Indexing the
+    two fields used keeps the call independent of the tuple's length.
     """
     import inspect
 

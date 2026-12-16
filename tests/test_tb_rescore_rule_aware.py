@@ -425,7 +425,7 @@ def test_a_stale_rescore_path_is_refused_as_written_but_inert_in_a_trial_config(
 
 
 def _finalize_state(game: Any, start: chess.Board) -> SimpleNamespace:
-    return SimpleNamespace(strict_tb=None, game=game, starting_boards=[start], has_c_ply=True)
+    return SimpleNamespace(strict_tb=None, game=game, starting_boards=[start])
 
 
 def _rescore(game: Any, fen: str, ucis: list[str], recorded: str):

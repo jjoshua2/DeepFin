@@ -230,7 +230,7 @@ def test_a_fractional_int_knob_is_refused(field: str, value: float) -> None:
     assert "int()" in str(exc.value)
 
 
-# --- the Python search path must HONOUR halving_div, not just accept it ------
+# --- the shared halving helpers (root-parallel UCI search) ------------------
 
 
 def test_the_shared_halving_arithmetic_is_bit_identical_at_the_default() -> None:
@@ -259,86 +259,6 @@ def test_a_bigger_divisor_really_changes_the_schedule() -> None:
     """NEGATIVE CONTROL for the test above: div=4 must not be div=2."""
     assert halving_keep_count(32, 4) != halving_keep_count(32, MIN_HALVING_DIV)
     assert halving_rounds_left(32, 4) != halving_rounds_left(32, MIN_HALVING_DIV)
-
-
-def test_the_python_reference_search_reads_halving_div() -> None:
-    """⚑ THE FIX FOR THE DEFECT THIS PR ALMOST SHIPPED.
-
-    ``run_gumbel_root_many`` hardcoded the div-2 schedule and never read
-    ``cfg.halving_div``. That path is reached whenever volatility search is on
-    (``selfplay.match.pick_moves_for_boards``) or the C extension is missing, so
-    ``--cand-gumbel halving_div=4 --volatility-q-scale 0.5`` validated, banked 4
-    and searched at 2 -- falsifying ``validate_gumbel_config``'s own promise
-    that it refuses "a value the search will not run".
-
-    Measured end to end on the real search: the divisor changes the played move.
-    """
-    import chess
-    import torch
-
-    from chess_anti_engine.mcts.gumbel import run_gumbel_root_many
-    from chess_anti_engine.model import ModelConfig, build_model
-
-    torch.manual_seed(0)
-    model = build_model(ModelConfig(
-        input_extra_features="v1", kind="tiny", embed_dim=64, num_layers=1,
-        num_heads=4, ffn_mult=2, use_smolgen=False, use_nla=False,
-    ))
-    model.eval()
-
-    def _search(div: int):
-        probs, actions, _values, _masks = run_gumbel_root_many(
-            model, [chess.Board()], device="cpu", rng=np.random.default_rng(0),
-            cfg=GumbelConfig(
-                input_extra_features="v1", simulations=64, topk=16,
-                temperature=0.0, add_noise=False, halving_div=div,
-            ),
-        )
-        return probs[0], actions[0]
-
-    probs_2, action_2 = _search(MIN_HALVING_DIV)
-    probs_4, action_4 = _search(4)
-    assert action_2 != action_4
-    assert not np.array_equal(probs_2, probs_4)
-
-
-@pytest.mark.parametrize("div", [2, 3, 4, 8])
-def test_the_python_halving_keeps_exactly_the_divisors_survivors(div: int) -> None:
-    """The SURVIVOR COUNT specifically, not just "the search came out different".
-
-    ⚑ MEASURED GAP: reverting only ``_halve_remaining_for_board``'s keep count to
-    the old hardcoded ``max(1, (n+1)//2)`` left the end-to-end test above GREEN,
-    because the visits-per-action half of the schedule still read
-    ``halving_div`` and that alone moved the played move. One knob, two consumers
-    -- a test that observes the search's OUTPUT cannot say which of them honoured
-    it, so this one observes the survivor list itself.
-    """
-    import chess
-
-    from chess_anti_engine.mcts.gumbel import (
-        _halve_remaining_for_board,
-        _init_board_search_state,
-    )
-    from chess_anti_engine.moves import POLICY_SIZE
-
-    cfg = GumbelConfig(
-        input_extra_features="v1", simulations=64, topk=16, temperature=0.0,
-        add_noise=False, halving_div=div,
-    )
-    logits = np.random.default_rng(0).standard_normal(POLICY_SIZE).astype(np.float32)
-    state = _init_board_search_state(
-        chess.Board(), pol_logits=logits, root_q=0.0, sim_budget=64, cfg=cfg,
-        rng=np.random.default_rng(1),
-    )
-    assert state.remaining is not None
-    before = len(state.remaining)
-    assert before == 16, "topk candidates expected, or the arithmetic below is moot"
-
-    _halve_remaining_for_board(state, root_q=0.0, cfg=cfg)
-    assert state.remaining is not None
-    assert len(state.remaining) == halving_keep_count(before, div)
-    if div != MIN_HALVING_DIV:
-        assert len(state.remaining) != halving_keep_count(before, MIN_HALVING_DIV)
 
 
 def test_the_validator_reports_every_offending_knob_not_just_the_first() -> None:
@@ -443,13 +363,13 @@ def test_what_the_record_would_have_said_without_the_refusal() -> None:
     )
 
 
-def test_the_arena_volatility_flags_are_validated_too() -> None:
-    """``--volatility-*`` are GumbelConfig fields that ride as kwargs.
+def test_the_arena_volatility_flags_are_refused() -> None:
+    """``--volatility-*`` are refused: the search that read them was removed
+    with the Python search route (docs/archive/python_reference_route.md).
 
-    They never enter ``SideSearch.gumbel``, so the constructor check cannot see
-    them -- and ``nan`` reads as ENABLED there (``nan != 0.0``), forcing the
-    Python path with a nan sigma, banked into the record as
-    ``volatility_candidate``.
+    All-off still resolves to None, so a default command line runs; any
+    non-zero scale, ``nan`` included (``nan != 0.0``), is a SystemExit rather
+    than a banked ``volatility_candidate`` for a search that never ran.
     """
     from scripts.arena_standard import _volatility_kwargs_from_args
 
@@ -462,11 +382,11 @@ def test_the_arena_volatility_flags_are_validated_too() -> None:
         return SimpleNamespace(**base)
 
     assert _volatility_kwargs_from_args(_args()) is None
-    ok = _volatility_kwargs_from_args(_args(volatility_q_scale=0.5))
-    assert ok is not None
-    assert ok["volatility_q_scale"] == pytest.approx(0.5)
-    with pytest.raises(SystemExit, match="volatility_q_scale"):
-        _volatility_kwargs_from_args(_args(volatility_q_scale=float("nan")))
+    assert _volatility_kwargs_from_args(_args(volatility_anchor=0.07)) is None
+    for kw in ({"volatility_q_scale": 0.5}, {"volatility_fpu": 0.1},
+               {"volatility_q_scale": float("nan")}):
+        with pytest.raises(SystemExit, match="volatility_q_scale"):
+            _volatility_kwargs_from_args(_args(**kw))
 
 
 # --- the other externally-built search configs -------------------------------
@@ -629,15 +549,10 @@ def test_the_refusal_runs_on_the_path_main_resolves_sides_through() -> None:
         resolve_sides_from_args(_arena_args(temperature=float("nan")))
 
 
-def test_volatility_flags_under_the_training_shape_are_refused() -> None:
-    """They are legal, in range, banked as ``volatility_candidate`` -- and
-    overwritten by the training shape's own zeros before the search sees them
-    (``match.py`` applies ``side.gumbel`` AFTER the volatility kwargs).
-
-    The PLAY shape carries no volatility keys, so there the flags survive: that
-    combination must stay legal, or the refusal has removed the experiment
-    instead of fixing the record.
-    """
+def test_volatility_flags_are_refused_under_every_shape() -> None:
+    """Volatility-aware search was removed with the Python search route, so
+    ``--volatility-*`` is refused whichever search shape the arena runs, rather
+    than banked as ``volatility_candidate`` for a search that never ran."""
     from scripts.arena_standard import (
         refuse_flags_the_arena_would_discard,
         resolve_search_shape,
@@ -645,14 +560,11 @@ def test_volatility_flags_under_the_training_shape_are_refused() -> None:
 
     play = resolve_search_shape("play")
     training = resolve_search_shape("training")
-    assert "volatility_q_scale" in training.gumbel
-    assert "volatility_q_scale" not in play.gumbel
-
-    args = _arena_args(volatility_q_scale=0.5)
-    refuse_flags_the_arena_would_discard(play, args)
+    refuse_flags_the_arena_would_discard(play, _arena_args())
     refuse_flags_the_arena_would_discard(training, _arena_args())
-    with pytest.raises(SystemExit, match="volatility"):
-        refuse_flags_the_arena_would_discard(training, args)
+    for shape in (play, training):
+        with pytest.raises(SystemExit, match="volatility"):
+            refuse_flags_the_arena_would_discard(shape, _arena_args(volatility_q_scale=0.5))
 
 
 def test_a_non_finite_move_temperature_is_refused() -> None:

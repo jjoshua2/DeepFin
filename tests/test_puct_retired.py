@@ -230,25 +230,6 @@ def test_arena_cli_refuses_puct(
     assert calls == []
 
 
-def test_play_batch_bench_refuses_puct(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    from chess_anti_engine.bench import play_batch_timing
-
-    monkeypatch.setattr(sys, "argv", ["play_batch_timing", "--mcts", "puct"])
-    with pytest.raises(SystemExit) as exc:
-        play_batch_timing.main()
-    assert exc.value.code == 2
-    assert PUCT_RETIRED_MESSAGE in capsys.readouterr().err
-
-    with pytest.raises(ValueError, match="retired") as vexc:
-        play_batch_timing._run_mcts_for_subset(
-            _DummyModel(), [chess.Board()], mcts_type="puct", simulations=2,
-            temperature=0.0, device="cpu", rng=np.random.default_rng(0),
-        )
-    _assert_retired(vexc)
-
-
 @pytest.mark.parametrize("module", ["scripts.bench_vs_sf", "scripts.match_checkpoints"])
 def test_script_clis_refuse_puct_at_parse_time(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], module: str,

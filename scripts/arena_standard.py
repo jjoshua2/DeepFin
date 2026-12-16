@@ -2350,10 +2350,10 @@ def play_paired_games_matched_sims(
     the UCI/play search instead of the training search.
 
     ``volatility_candidate`` (volatility_q_scale / volatility_fpu /
-    volatility_anchor) applies volatility-aware Gumbel search to the
-    CANDIDATE side only — the reference keeps today's search, which is the
-    A/B the experiment needs. Non-zero flags force the Python search path
-    (mcts/gumbel.py), so matched_sims is the honest mode.
+    volatility_anchor) is kept so callers still bind. Volatility-aware search
+    was removed with the pure-Python search route (restore commit 1eb529ca),
+    so the CLI refuses non-zero flags and a non-``None`` value here reaches
+    the C runner, which refuses it too.
 
     ``evaluator_candidate`` / ``evaluator_reference`` are the per-side
     long-lived evaluators (``build_arena_evaluator``). ``None`` on both is
@@ -4282,9 +4282,10 @@ def run_arena(
   # torch.compile -- the same point worker.py and SlotBroker set it -- because
   # after compile it is a guard change on an already-traced graph.
   #
-  # ⚑ NOT under --volatility-*. That search runs the PYTHON path and reads the
-  # `volatility` head through `evaluate_encoded_with_volatility`, which
-  # substitutes ZEROS when the key is absent rather than raising. Setting
+  # ⚑ NOT under --volatility-* (refused at the CLI since the Python search was
+  # removed, 2026-12-16; run_arena still takes the argument). That search read
+  # the `volatility` head through `evaluate_encoded_with_volatility` (removed),
+  # which substituted ZEROS when the key was absent rather than raising. Setting
   # `_inference_only` there would leave a volatility arena searching with vol=0
   # on every node and reporting it as a volatility result -- a value accepted
   # and then silently ignored, which is the defect class this change removes.
@@ -4973,28 +4974,15 @@ def refuse_flags_the_arena_would_discard(base: SideSearch, args) -> None:
     Both cases below are the PR's own defect one level out: the value is not
     out of band, it is perfectly legal, and the arena simply never applies it.
 
-    1. ``--volatility-*`` under ``--search-shape training``. ``match.py`` builds
-       the config with the volatility kwargs and THEN applies ``side.gumbel``
-       over it (``dataclasses.replace``, match.py:140-152). The training shape's
-       ``gumbel`` dict carries ``volatility_q_scale`` / ``volatility_fpu`` /
-       ``volatility_anchor`` read from production (0.0 / 0.0), so the replace
-       overwrites the CLI value with production's zero and the Python volatility
-       path never switches on -- while ``volatility_candidate`` is banked into
-       the result record naming the operator's number. The PLAY shape carries no
-       volatility keys, so there the flags survive; that combination stays legal.
+    1. ``--volatility-*`` (any shape): volatility-aware search was removed
+       with the Python search route, so ``_volatility_kwargs_from_args``
+       refuses any non-zero value rather than banking a search that never ran.
     2. A non-finite ``--temperature``. ``sample_action_with_temperature`` gates
        on ``temperature > 0``, which is False for ``nan``, so the arena plays
        pure argmax while the JSONL records ``temperature: nan``.
     """
-    if base.shape == "training" and _volatility_kwargs_from_args(args) is not None:
-        raise SystemExit(
-            "--volatility-* with --search-shape training: the training shape's "
-            "gumbel dict carries volatility_q_scale/volatility_fpu from "
-            "production (both 0.0) and match.py applies it AFTER the volatility "
-            "kwargs, so your value is overwritten before the search sees it -- "
-            "while the result record banks it as volatility_candidate. Use "
-            "--search-shape play for a volatility A/B, or drop the flags."
-        )
+    del base
+    _volatility_kwargs_from_args(args)
     temperature = float(args.temperature)
     if not math.isfinite(temperature):
         raise SystemExit(
@@ -5006,43 +4994,25 @@ def refuse_flags_the_arena_would_discard(base: SideSearch, args) -> None:
 
 
 def _volatility_kwargs_from_args(args) -> dict[str, float] | None:
-    """CANDIDATE-side volatility search kwargs, or None when all flags are off.
+    """None when every ``--volatility-*`` flag is off; otherwise SystemExit.
 
-    ⚑ The all-off early return happens BEFORE validation, deliberately: with
-    both scales at 0.0 there is no volatility search to configure, and
-    ``volatility_anchor`` alone cannot switch one on (this same predicate is
-    what ``volatility_search_enabled`` asks). Validating a dict that is never
-    built would refuse a run over a knob nothing reads.
+    Volatility-aware search existed only in the pure-Python Gumbel search,
+    which was removed with the Python search route on 2026-12-16 (restore
+    commit 1eb529ca, docs/archive/python_reference_route.md). The flags stay
+    so an old command line gets this refusal rather than an argparse error;
+    a non-zero value is refused, never dropped. ``volatility_anchor`` alone
+    switches nothing on (the predicate ``volatility_search_enabled`` asks), so
+    it is accepted and unread, as before.
     """
     if float(args.volatility_q_scale) == 0.0 and float(args.volatility_fpu) == 0.0:
         return None
-    if args.mode != "matched_sims":
-        raise SystemExit(
-            "--volatility-* flags require --mode matched_sims (the Python "
-            "search path is slower, so matched_time would under-credit it)"
-        )
-    out = {
-        "volatility_q_scale": float(args.volatility_q_scale),
-        "volatility_fpu": float(args.volatility_fpu),
-    }
-    if args.volatility_anchor is not None:
-        out["volatility_anchor"] = float(args.volatility_anchor)
-  # These are GumbelConfig fields that ride as kwargs instead of through
-  # `SideSearch.gumbel`, so `SideSearch.__post_init__` never sees them -- and
-  # they are banked into the result record (`volatility_candidate`) exactly as
-  # given. `--volatility-q-scale nan` reads as ENABLED (nan != 0.0), forces the
-  # Python path, and makes every sigma nan.
-    import dataclasses as _dc
-
-    from chess_anti_engine.mcts.gumbel import GumbelConfig, validate_gumbel_config
-
-    try:
-        validate_gumbel_config(
-            _dc.replace(GumbelConfig(), **out), where="--volatility-*",
-        )
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from None
-    return out
+    raise SystemExit(
+        f"--volatility-q-scale {args.volatility_q_scale!r} / --volatility-fpu "
+        f"{args.volatility_fpu!r}: volatility-aware search (volatility_q_scale, "
+        "volatility_fpu) was removed with the pure-Python Gumbel search route "
+        "(restore commit 1eb529ca, docs/archive/python_reference_route.md); "
+        "the compiled search has no code for it. Drop the flags."
+    )
 
 
 def main() -> None:
@@ -5170,12 +5140,13 @@ def main() -> None:
                         "openings instead of a PGN/Polyglot book — for blind-spot "
                         "seed-list play-outs; mutually exclusive with --openings")
     p.add_argument("--volatility-q-scale", type=float, default=0.0,
-                   help="CANDIDATE-side volatility-aware sigma(q) exponent "
-                        "(matched_sims only; forces the Python search path)")
+                   help="REMOVED with the Python search route: any non-zero "
+                        "value is refused")
     p.add_argument("--volatility-fpu", type=float, default=0.0,
-                   help="CANDIDATE-side pessimistic FPU coefficient (matched_sims only)")
+                   help="REMOVED with the Python search route: any non-zero "
+                        "value is refused")
     p.add_argument("--volatility-anchor", type=float, default=None,
-                   help="dataset-mean volatility anchor override")
+                   help="REMOVED with the Python search route (inert)")
     p.add_argument("--cand-gumbel", default=None,
                    help="candidate gumbel knob overrides as k=v,k=v "
                         "(c_scale,c_visit,c_visit_root,c_scale_root,topk,halving_div,"

@@ -74,9 +74,7 @@ from chess_anti_engine.mcts.gumbel import (
     _completed_q_transform,
     _gumbel,
     _policy_logits_to_full,
-    _softmax,
     policy_temp_active,
-    _wdl_to_q,
     assert_c_path_can_run,
     gumbel_policy_diagnostics,
     repetition_rule_code,
@@ -87,7 +85,9 @@ from chess_anti_engine.mcts.root_tactics import (
     immediate_terminal_cboard_policy_or_draws,
     one_hot_root_policy,
 )
+from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits as _wdl_to_q
 from chess_anti_engine.mcts.sampling import sample_action_with_temperature
+from chess_anti_engine.utils.numpy_helpers import softmax_1d as _softmax
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 from chess_anti_engine.moves import POLICY_SIZE
 
@@ -661,8 +661,6 @@ def _report_guard_health() -> None:
             "run_gumbel_root_many_c", "_mcts_tree.tt_stats",
             "skipping the transposition-guard health report",
         )
-        _tt_health_next_check = now + _TT_HEALTH_INTERVAL_S
-        return
     _tt_health_next_check = now + _TT_HEALTH_INTERVAL_S
     try:
         tt = tt_stats()
@@ -903,8 +901,8 @@ def _candidate_cap_refusal(board_index: int, width: int, cap: int) -> ValueError
         f"candidates, but the loaded _mcts_tree has GSS_MAX_CANDS={cap}. The C "
         "halving scorer would rank only the first compiled-cap candidates while "
         "the requested/recorded search stays wider. Lower topk or the "
-        "per-position simulation budget, route this search through "
-        "run_gumbel_root_many, or set allow_candidate_cap_truncation=True only "
+        "per-position simulation budget, or set "
+        "allow_candidate_cap_truncation=True only "
         "for an explicitly measured experiment."
     )
 
@@ -1246,8 +1244,8 @@ def run_gumbel_root_many_c(
     only the native boards (the UCI search, whose root is a `Position`, hands
     its ``cboard()``; #1831 slice 7).
 
-    Same API as ``run_gumbel_root_many`` -- drop-in replacement, plus C-path
-    controls the Python reference has no equivalent for:
+    Same API as the removed pure-Python ``run_gumbel_root_many`` (restore
+    commit 1eb529ca), plus C-path controls that search had no equivalent for:
 
     A solved root without a move witness receives at most 32 additional child
     terminal/tablebase checks outside the NN node budget. ``witness_stop_fn``
@@ -1304,8 +1302,8 @@ def run_gumbel_root_many_c(
         before any of them creates or reuses a root in the caller's ``tree``
         and before any of them draws from ``rng``. A caller that catches the
         ValueError therefore still holds the exact tree and RNG stream it
-        passed in, and can retry the same ply with a narrower ``topk`` or via
-        ``run_gumbel_root_many`` without an unrepeatable partial ply behind it.
+        passed in, and can retry the same ply with a narrower ``topk``
+        without an unrepeatable partial ply behind it.
 
     ``target_batch``
         Leaves to accumulate before handing a batch to the evaluator. 0 (the
@@ -2557,7 +2555,8 @@ def run_gumbel_root_many_c(
   # The C search returns the TREE; the improved policy on top of it is built
   # here, in Python. That is why the decoupled target sigma needs no .c change
   # and no extension rebuild -- both search paths converge on this arithmetic.
-  # Mirrors gumbel.py::_build_improved_policy_for_board exactly.
+  # Mirrored _build_improved_policy_for_board in the removed Python search
+  # (restore commit 1eb529ca) exactly.
         log_prior = np.log(np.maximum(pri[legal], 1e-12))
         q_play = _completed_q_transform(
             actions=legal,

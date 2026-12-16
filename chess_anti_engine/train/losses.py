@@ -58,11 +58,11 @@ from chess_anti_engine.train.constants import (
 # that field: it is now internally consistent, and this comment used to say the
 # opposite. `finalize.py:931` (`_build_replay_samples`) divides by an ABSOLUTE
 # game total — `total_plies_played=int(cb.ply)` at `finalize.py:1489`/`:1502` —
-# and BOTH play paths now supply an ABSOLUTE `ply_index`: the production C path
-# in `mcts/_mcts_tree.c:4870` (`ply_out[i] = (int32_t)cb->ply` inside
-# `py_batch_process_ply`), and the Python fallback in
-# `selfplay/network_turn.py:932` (`_append_records_via_python`, which reads
-# `state.cboards[idx].ply`). Until the resume-format v3 change the fallback set
+# and the per-ply recorder supplies an ABSOLUTE `ply_index`: the C path in
+# `mcts/_mcts_tree.c` (`ply_out[i] = (int32_t)cb->ply` inside
+# `py_batch_process_ply`). The Python fallback recorder (removed 2026-12-16,
+# restore commit 1eb529ca) also did once resume format v3 landed; before
+# that change the fallback set
 # `ply_index` RELATIVE to its own `chess.Board.move_stack`, which mixed a
 # relative numerator with an absolute total. PAYOFF: a FEN seed entering at
 # absolute ply 136 and playing 40 plies ends at `total_plies_played` 176, so

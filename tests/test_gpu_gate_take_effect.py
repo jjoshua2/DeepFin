@@ -40,7 +40,6 @@ TOOLS: dict[str, tuple[list[str], bool]] = {
     "bench_production_sf_workers.py": ([], False),
     "bench_selfplay_identity.py": (["--model", "x", "--sf-path", "s", "--syzygy", "s", "--configs", "c",
                                     "--starts", "st", "--out", "o"], True),
-    "profile_selfplay.py": ([], True),
     "profile_training.py": ([], True),
     "profile_worker_inference.py": (["--checkpoint", "x.pt"], True),
     "profile_distributed.py": ([], False),

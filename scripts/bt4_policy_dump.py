@@ -27,7 +27,8 @@ Two input sources, and they are NOT equivalent:
     frames rather than a plane, so a FEN-built input also cannot show BT4 the
     double-push behind an en-passant capture. This is the same convention every
     prior BT4 instrument here used (``scripts/foreign_net_audit.py``,
-    ``scripts/lc0_adapter_probe.py``, the banked ``bt4_audit_cache``), so those
+    ``scripts/lc0_adapter_probe.py``, archived at commit 1eb529ca, the banked
+    ``bt4_audit_cache``), so those
     numbers stay comparable.
 
 ``--input-source shards:<dir>[,<dir>]``

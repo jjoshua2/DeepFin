@@ -700,8 +700,8 @@ def _log_file_handlers(log: logging.Logger) -> list[logging.FileHandler]:
 def _require_c_core_or_exit(log: logging.Logger, *, note: str) -> None:
     """Refuse to run on a stale or partial C extension build.
 
-    The selfplay code would otherwise reach a Python fallback (or a
-    point-of-use refusal mid-session); this names every missing symbol before
+    The selfplay code would otherwise reach a point-of-use refusal
+    mid-session; this names every missing symbol before
     any selfplay work. Exits with ``ext_check.C_CORE_REFUSAL_EXIT_CODE`` so the
     trial supervisor stops relaunching this worker into the same refusal.
     """

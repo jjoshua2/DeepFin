@@ -1014,8 +1014,9 @@ def test_the_uci_surface_never_exposes_the_training_time_target_temperature() ->
 def test_the_c_path_refuses_a_python_only_knob() -> None:
     """The OTHER way a knob returns a flawless null.
 
-    `volatility_q_scale` is a real, implemented GumbelConfig field — on the
-    PYTHON search. `run_gumbel_root_many_c` has no code for it, so a caller
+    `volatility_q_scale` is a GumbelConfig field whose only implementation,
+    the pure-Python search, was removed (restore commit 1eb529ca).
+    `run_gumbel_root_many_c` has no code for it, so a caller
     that set it and landed on the C path would get a complete, reproducible,
     wrong measurement. The guard is on the dispatch boundary, so it covers
     every caller at once rather than one CLI.

@@ -218,12 +218,12 @@ def test_finalize_rescore_uses_the_game_mode(
 
     monkeypatch.setattr(tbmod, "get_tablebase", lambda _path: FakeTB(1, 101))
     start = _board()
-    b = start.copy()
+    b = start.copy(stack=False)
     b.push(chess.Move.from_uci("b1b2"))
     state = SimpleNamespace(
         game=SimpleNamespace(syzygy_path="fake", syzygy_outcome_mode=mode,
                              syzygy_rescore_policy=False),
-        starting_boards=[start], has_c_ply=False,
+        starting_boards=[start],
     )
     result, overrides = finalize._rescore_with_syzygy(cast(Any, state), 0, b, [], "*")
     assert (result, overrides) == (label, {})

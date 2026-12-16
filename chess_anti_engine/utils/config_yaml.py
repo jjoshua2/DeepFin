@@ -811,34 +811,22 @@ def _check_target_only_knobs_require_zero_temperature(flat: dict[str, Any]) -> N
     )
 
 
-# The evaluators a distributed selfplay worker can actually hold. None of them
-# implements ``evaluate_encoded_with_volatility``; the two that do
-# (``LocalModelEvaluator``, ``DirectGPUEvaluator``) only ever appear in-process
-# on the trainer side. Named here so the error message says WHICH capability is
-# missing and WHERE, rather than "unsupported".
-_VOLATILITY_INCAPABLE_EVALUATORS = (
-    "MultiSlotInferenceClient",
-    "ThreadedDispatcher",
-    "SlotInferenceClient",
-    "AOTEvaluator",
-)
-
-
 def _check_volatility_search_unsupported(flat: dict[str, Any]) -> None:
-    """Reject volatility-aware search: it CRASHES every distributed worker.
+    """Reject volatility-aware search: no search in the package implements it.
 
     ``volatility_q_scale``/``volatility_fpu`` are the two keys
     ``mcts.gumbel.volatility_search_enabled`` reads (``volatility_anchor`` alone
-    is inert). Any non-zero value makes ``selfplay/network_turn.py`` abandon the
-    C search for ``mcts.gumbel.run_gumbel_root_many``, which raises ``ValueError``
-    unless the evaluator exposes ``evaluate_encoded_with_volatility``. No
-    distributed-worker evaluator does, nothing catches the ValueError, and every
-    worker reads the same manifest — so the whole selfplay fleet exits together.
+    is inert). Only the pure-Python Gumbel search implemented them, and it was
+    removed with the rest of the Python search route on 2026-12-16 (restore
+    commit 1eb529ca, docs/archive/python_reference_route.md). Before that a
+    non-zero value moved selfplay off the C search onto a Python search that no
+    distributed-worker evaluator could serve, killing the whole fleet.
 
     This is deliberately a HARD error rather than a clamp to 0.0: clamping would
     re-create the accepted-and-silently-ignored defect this check exists to end.
-    The keys stay in the selfplay allowlist so that this message is what an
-    operator sees, instead of a generic "unknown key".
+    The keys stay in the selfplay allowlist so that an existing yaml carrying
+    their default still loads and a non-zero value gets this message instead
+    of a generic "unknown key".
     """
     offenders = sorted(
         k for k in ("volatility_q_scale", "volatility_fpu")
@@ -847,19 +835,11 @@ def _check_volatility_search_unsupported(flat: dict[str, Any]) -> None:
     if not offenders:
         return
     raise ValueError(
-        f"selfplay volatility-aware search is NOT runnable on the production "
-        f"path: {offenders} is non-zero. A non-zero value forces the Python "
-        f"Gumbel search (mcts/gumbel.py:run_gumbel_root_many), which requires "
-        f"an evaluator exposing 'evaluate_encoded_with_volatility'. Every "
-        f"distributed-worker evaluator lacks it "
-        f"({', '.join(_VOLATILITY_INCAPABLE_EVALUATORS)}), the resulting "
-        f"ValueError is caught nowhere, and all workers read the same manifest "
-        f"— so this kills the entire selfplay fleet, it does not merely slow it "
-        f"down. Set both to 0.0. To actually use this, first implement "
-        f"evaluate_encoded_with_volatility on the worker-side evaluators (only "
-        f"LocalModelEvaluator/DirectGPUEvaluator have it, and those are "
-        f"in-trainer only), then re-enable publication in "
-        f"tune/distributed_runtime.build_recommended_worker."
+        f"selfplay volatility-aware search is NOT runnable: {offenders} is "
+        f"non-zero. Only the pure-Python Gumbel search implemented these knobs, "
+        f"and it was removed with the Python search route (restore commit "
+        f"1eb529ca, docs/archive/python_reference_route.md); the compiled "
+        f"search has no code for them. Set both to 0.0."
     )
 
 

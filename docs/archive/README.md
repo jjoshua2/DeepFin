@@ -21,3 +21,4 @@ written.
 | `NATIVE_CODE_AUDIT.md` | native C line-by-line audit, 2026-08-26 | `docs/` |
 | `unused_code_audit_20261015.md` | unused-code audit at `32370b0`, 2026-10-15 | `docs/` |
 | `future_ideas.md` | earlier research proposals (historical design document), last edited 2026-11-14 | repository root |
+| `python_reference_route.md` | the pure-Python search/selfplay route removed 2026-12-16: restore commit `1eb529ca`, where each piece lived, which parity oracles moved to `tests/` | written at the removal |

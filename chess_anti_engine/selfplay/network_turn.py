@@ -28,14 +28,13 @@ import chess
 import numpy as np
 
 from chess_anti_engine.encoding import check_encode_buffer_planes, input_plane_count
-from chess_anti_engine.ext_check import refuse_fallback
+from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message
 from chess_anti_engine.mcts._mcts_tree import (
     SWDL_DRAW_NET_RAW,
     SWDL_DRAW_PARAMETRIC_Q,
     batch_compute_relations,
 )
 from chess_anti_engine.encoding.features import extra_feature_plane_count
-from chess_anti_engine.encoding import encode_position
 from chess_anti_engine.encoding.cboard_encode import encode_cboard, encode_cboard_batch
 from chess_anti_engine.encoding.lc0 import (
     LC0_HISTORY_ROOT,
@@ -45,11 +44,6 @@ from chess_anti_engine.encoding.lc0 import (
     uses_lc0_root_history,
 )
 from chess_anti_engine.mcts import GumbelConfig
-from chess_anti_engine.mcts.gumbel import (
-    run_gumbel_root_many,
-    volatility_search_enabled,
-    warn_volatility_python_path,
-)
 from chess_anti_engine.mcts.sampling import sample_action_with_temperature
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 
@@ -70,9 +64,6 @@ except ImportError as _exc:
     _GUMBEL_C_IMPORT_ERROR = f"{type(_exc).__name__}: {_exc}"
 
 from chess_anti_engine.moves import (
-    POLICY_SIZE,
-    index_to_move,
-    legal_move_mask,
     policy_batch_to_full_if_needed,
 )
 from chess_anti_engine.selfplay.state import (
@@ -89,7 +80,6 @@ from chess_anti_engine.stockfish.wdl import (
     SEARCH_WDL_DRAW_MODES,
     SEARCH_WDL_DRAW_NET_RAW,
     SEARCH_WDL_DRAW_PARAMETRIC_Q,
-    q_to_wdl_parametric,
 )
 
 
@@ -97,8 +87,8 @@ from chess_anti_engine.stockfish.wdl import (
 _ROOT_BUCKETS: tuple[int, ...] = (32, 64, 128, 256, 512)
 
 # The ONE place the config string is turned into the C extension's int. Both
-# ply paths route through it, so the Python fallback and the C fast path cannot
-# end up disagreeing about which mode a config selects.
+# ply path routes through it, so it cannot end up disagreeing with the config
+# about which mode a config selects.
 _SWDL_DRAW_MODE_TO_C: dict[str, int] = {
     SEARCH_WDL_DRAW_NET_RAW: SWDL_DRAW_NET_RAW,
     SEARCH_WDL_DRAW_PARAMETRIC_Q: SWDL_DRAW_PARAMETRIC_Q,
@@ -472,9 +462,9 @@ def _apply_forced_moves(state: SelfplayState, net_idxs: list[int]) -> list[int]:
 
     Forced-move (only one legal move) games skip both NN eval and MCTS — the
     policy target would collapse to one-hot regardless and the value head
-    can't compare alternatives. ``state.boards`` is only kept in sync with
-    ``state.cboards`` on the Python fallback path; the C-ply fast path
-    replays history from ``move_idx_history`` instead.
+    can't compare alternatives. ``state.boards`` stays at the opening
+    position; the current position is ``state.cboards`` (history replays
+    from ``move_idx_history``).
     """
     forced_idxs: list[int] = []
     forced_actions: list[int] = []
@@ -490,8 +480,6 @@ def _apply_forced_moves(state: SelfplayState, net_idxs: list[int]) -> list[int]:
         return play_idxs
     for idx, act in zip(forced_idxs, forced_actions, strict=True):
         state.cboards[idx].push_index(act)
-        if not state.has_c_ply:
-            state.boards[idx].push(index_to_move(act, state.boards[idx]))
         state.move_idx_history[idx].append(act)
         state.last_net_full[idx] = True
         if state.cboards[idx].is_game_over():
@@ -525,8 +513,7 @@ def _evaluate_root_batch(
     )
     padded_bsz = _root_submit_size(eval_impl, bsz, use_inplace=use_inplace)
     use_bf16_input = (
-        state.has_c_ply
-        and batch_enc_bf16 is not None
+        batch_enc_bf16 is not None
         and bool(getattr(eval_impl, "supports_input_bf16_bits", False))
     )
     if use_inplace:
@@ -651,10 +638,8 @@ def _prior_top1(logits_full: np.ndarray, mask: np.ndarray) -> tuple[int, float]:
     must apply the era's ``gumbel_policy_temp`` itself, and must first establish
     what it was for those rows.
 
-    ⚑ Called from BOTH ``_append_records_via_c`` and
-    ``_append_records_via_python`` on purpose. The two paths must store the same
-    value for the same inputs, and the only way to guarantee that is to have one
-    implementation -- the same rule the search-WDL target follows above.
+    Called from ``_append_records_via_c`` (the only per-ply recorder; the
+    Python one was removed 2026-12-16, restore commit 1eb529ca).
 
     Returns ``(-1, 0.0)`` when there is no usable prior (no legal moves, or
     non-finite / degenerate logits); callers store nothing for such a row rather
@@ -677,54 +662,6 @@ def _prior_top1(logits_full: np.ndarray, mask: np.ndarray) -> tuple[int, float]:
     if not math.isfinite(total) or total <= 0.0:
         return -1, 0.0
     return int(legal[k]), float(e[k] / total)
-
-
-def _policy_kl(
-    prior: np.ndarray, search_probs: np.ndarray, legal_mask: np.ndarray,
-) -> float:
-    """KL(policy prior || search visit target), restricted to the shared support.
-
-    ⚑ THIS MUST MATCH ``_mcts_tree.c``'s ``py_batch_process_ply`` EXACTLY.
-    Production runs the C path; this function only runs when the C extension is
-    unavailable, and a fallback that quietly computes a DIFFERENT training
-    signal is the defect, not the safety net.
-
-    The two implementations used to disagree. C iterated legal moves and SKIPPED
-    a term when either side underflowed; Python floored BOTH distributions at
-    1e-12 and summed over all 4672 entries. Measured on 2,400 real production
-    (prior, visit) pairs reconstructed from live shards, they differed on 51-60%
-    of rows: mean KL 0.6047 (C) vs 0.6642 (Python) post-bundle, with a worst
-    single row differing by 23.29 nats -- which at ``pol_scale=3.5`` is +81.5
-    difficulty, more than the entire observed dynamic range of the metric.
-
-    C's convention is the correct one to converge on, on three grounds:
-
-    1. Production runs it. Every calibrated diff-focus constant, every stored
-       ``priority`` in the ~1.5M-row window, and every ``diff_focus_*`` number
-       in the ledger is denominated in C's value. Moving C would silently
-       redefine a metric that is already in ``progress.csv``.
-    2. Python's extra mass is ``sum(p * (log p - log eps))`` over moves the
-       search never visited, which is dominated by ``-log(1e-12) = 27.63`` -- a
-       constant nobody chose on evidence. Changing eps to 1e-10 moves the metric
-       ~15%. A statistic whose magnitude is a free parameter of its own
-       implementation is not a measurement. The 1e-12 here is only an underflow
-       guard: moving it to 1e-15 changes nothing observable.
-    3. The true KL is +infinity whenever the search leaves prior mass unvisited,
-       which is the normal case (measured: 9-19% of legal moves get no visits).
-       Both are approximations; only the support-restricted one has a limit that
-       does not depend on the guard constant.
-
-    ``tests/test_diff_focus_norm.py::test_python_and_c_kl_agree_on_sparse_targets``
-    fails if they diverge again.
-    """
-    mask = np.asarray(legal_mask, dtype=bool)
-    p = np.asarray(prior, dtype=np.float64)[mask]
-    mp = np.asarray(search_probs, dtype=np.float64)[mask]
-    both = (p > 1e-12) & (mp > 1e-12)
-    if not both.any():
-        return 0.0
-    p = p[both]
-    return float(np.sum(p * (np.log(p) - np.log(mp[both]))))
 
 
 def _append_records_via_c(
@@ -880,8 +817,7 @@ def _append_records_via_c(
 def _raw_difficulty(q_delta: np.ndarray, kl: np.ndarray, diff_focus) -> np.ndarray:
     """The unnormalized ``difficulty``, matching ``_mcts_tree.c``'s formula.
 
-    Kept as one function so the C path's estimator input and the Python
-    fallback's own arithmetic cannot drift apart;
+    The estimator is fed this re-derivation from C's raw kl / q_delta columns;
     ``test_diff_focus_norm.py::test_python_reconstruction_matches_the_c_priority``
     pins it against the value C actually computed.
     """
@@ -891,212 +827,12 @@ def _raw_difficulty(q_delta: np.ndarray, kl: np.ndarray, diff_focus) -> np.ndarr
     )
 
 
-def _append_records_via_python(
-    state: SelfplayState, net_idxs: list[int],
-    *, xs_batch: np.ndarray | None,
-    pol_logits: np.ndarray, wdl_est: np.ndarray,
-    probs_list: list[np.ndarray | None], actions: list[int | None],
-    values_list: list[float | None],
-    gumbel_diags: list[dict[str, float] | None],
-    masks_list: list[np.ndarray | None],
-    is_full: np.ndarray, sample_weights: list[float],
-    diff_focus,
-    exact_draws: list[bool] | None = None,
-) -> None:
-    """Python reference per-ply loop (only runs when C ply path is unavailable).
-
-    Refuses outside ``ext_check.python_reference_paths``: it replays without
-    seed history and encodes its side row with a different encoder.
-    """
-    if net_idxs:
-        refuse_fallback(
-            "selfplay network turn", "batch_process_ply/batch_encode_146* (state.has_c_ply=False)",
-            "the Python per-ply recorder",
-        )
-    lg_buf = np.empty(POLICY_SIZE, dtype=np.float64)
-    swdl_buf = np.empty(3, dtype=np.float32)
-    df_enabled = bool(diff_focus.enabled)
-    df_q_w = float(diff_focus.q_weight)
-    df_p_s = float(diff_focus.pol_scale)
-    df_slope = float(diff_focus.slope)
-    df_min = float(diff_focus.min_keep)
-    df_norm_scale = (
-        float(state.diff_focus_norm.scale) if state.diff_focus_norm is not None else 0.0
-    )
-    df_norm_slope = float(diff_focus.norm_slope)
-    df_norm_clip = float(diff_focus.norm_clip)
-    want_prior_top1 = bool(state.game.record_prior_top1)
-    swdl_draw_mode = _search_wdl_draw_mode(state.game)
-    swdl_cp_slope = float(state.game.sf_wdl_cp_slope)
-    swdl_cp_draw_width = float(state.game.sf_wdl_cp_draw_width)
-    raw_difficulties: list[float] = []
-    pol_logits_full = _expand_policy_logits_for_ply(pol_logits)
-
-    # ``not state.has_c_ply`` ⇒ ``state.batch_enc_146 is None``
-    # (coupled import in SelfplayState.create) ⇒ ``_use_inplace is False``
-    # ⇒ ``xs_batch`` was set in the else-branch of _evaluate_root_batch.
-    assert xs_batch is not None
-
-    for j, (idx, probs, a, v) in enumerate(
-        zip(net_idxs, probs_list, actions, values_list, strict=True),
-    ):
-        assert probs is not None
-        assert a is not None
-        assert v is not None
-
-        board_before = state.boards[idx]
-        # Use the CBoard ply so FEN-created positions retain their absolute
-        # ply. On this Python-only path, state.boards is synchronized at net,
-        # forced, and curriculum/SF-refute moves, so the position, side, legal
-        # mask, and move decoding below match the CBoard too. The C-ply path
-        # does not enter this recorder; it replays move_idx_history.
-        ply_index = int(state.cboards[idx].ply)
-        pov_color = board_before.turn
-        # Read before the push below (mirrors the C path's snapshot).
-        pos_hash = int(state.cboards[idx].zobrist_hash)
-        x_lc0_root = (
-            encode_position(
-                board_before, add_features=True,
-                input_history_encoding=LC0_HISTORY_ROOT,
-                input_extra_features=state.game.input_extra_features,
-            )
-            if (
-                bool(state.game.record_lc0_root_input)
-                and not uses_lc0_root_history(state.game.input_history_encoding)
-            )
-            else None
-        )
-
-        mask = masks_list[j]
-        if mask is None:
-            mask = legal_move_mask(board_before)
-
-        np.copyto(lg_buf, pol_logits_full[j])
-        lg_buf[~mask] = -1e9
-        lg_buf -= float(np.max(lg_buf))
-        np.exp(lg_buf, out=lg_buf)
-        lg_buf[~mask] = 0.0
-        s = float(lg_buf.sum())
-        if s > 0:
-            raw = (lg_buf / s).astype(np.float32, copy=False)
-        else:
-            raw = mask.astype(np.float32) / float(mask.sum())
-
-        # Same eligibility rule as the C path: keep_prob is only CONSUMED for
-        # policy-bearing rows (finalize.py gates the drop on row_has_policy), so
-        # the quantile window must be estimated on exactly that population.
-        row_has_policy = bool(is_full[j]) and int(mask.sum()) > 1
-        kl = _policy_kl(raw, probs, mask)
-
-        orig_q = float(wdl_est[j][0] - wdl_est[j][2])
-        best_q = float(v)
-        q_delta = best_q - orig_q
-        q_surprise = abs(q_delta)
-
-        difficulty = q_surprise * df_q_w + kl * df_p_s
-        # Fed to the estimator BEFORE the non-finite substitution, so this path
-        # matches _append_records_via_c: there the estimator is re-derived from
-        # the raw kl/q_delta columns and `observe` drops the non-finite rows.
-        # Folding the substituted 1.0 in instead -- which the substitution below
-        # would do -- lets a numerical accident drag the reference quantile, the
-        # exact thing DiffFocusNormalizer.observe's docstring says it does not.
-        if row_has_policy:
-            raw_difficulties.append(difficulty)
-        if not math.isfinite(difficulty):
-            difficulty = 1.0
-        priority = difficulty
-        keep_prob = 1.0
-        # Mirrors _mcts_tree.c exactly, including the branch order: scale > 0
-        # takes the normalized path, everything else keeps the original
-        # arithmetic. See _append_records_via_c for why the estimator is fed the
-        # RAW difficulty.
-        if df_norm_scale > 0.0:
-            dn = difficulty / df_norm_scale
-            priority = dn if df_norm_clip <= 0.0 else min(dn, df_norm_clip)
-            if df_enabled:
-                keep_prob = max(df_min, min(1.0, dn * df_norm_slope))
-        elif df_enabled:
-            keep_prob = max(df_min, min(1.0, difficulty * df_slope))
-
-        move = index_to_move(int(a), board_before)
-        board_before.push(move)
-        state.cboards[idx].push_index(int(a))
-        state.move_idx_history[idx].append(int(a))
-
-        # ⚑ MUST MATCH ``_mcts_tree.c``'s ``py_batch_process_ply`` EXACTLY, on
-        # both branches — this is the stored training target, and a fallback
-        # that quietly builds a DIFFERENT one is the defect, not the safety net
-        # (same rule as ``_policy_kl`` above).
-        # ``tests/test_search_wdl_draw_mode.py::test_c_and_python_ply_paths_agree``
-        # fails if they diverge.
-        if swdl_draw_mode == SEARCH_WDL_DRAW_PARAMETRIC_Q:
-            swdl_buf[:] = q_to_wdl_parametric(
-                best_q, slope=swdl_cp_slope, draw_width_cp=swdl_cp_draw_width,
-            )
-        else:
-            d_raw = float(wdl_est[j][1])
-            rem = max(0.0, 1.0 - d_raw)
-            q = float(max(-rem, min(rem, best_q)))
-            w_search = 0.5 * (rem + q)
-            swdl_buf[0] = w_search
-            swdl_buf[1] = d_raw
-            swdl_buf[2] = rem - w_search
-        if exact_draws is not None and exact_draws[j]:
-            swdl_buf[:] = (0.0, 1.0, 0.0)  # a proven draw (#1777), as in C
-        search_wdl_est = swdl_buf.copy()
-        if not np.all(np.isfinite(search_wdl_est)):
-            search_wdl_est = np.array([0.0, 1.0, 0.0], dtype=np.float32)
-
-        state.last_net_full[idx] = bool(is_full[j])
-        # Same helper, same inputs as the C path -- see _prior_top1. Uses
-        # pol_logits_full/mask rather than the local `raw` so both paths are
-        # literally one implementation.
-        prior_idx, prior_p = (
-            _prior_top1(pol_logits_full[j], mask)
-            if want_prior_top1 else (-1, 0.0)
-        )
-        rec = _NetRecord(
-            x=xs_batch[j],
-            policy_probs=probs,
-            net_wdl_est=(
-                wdl_est[j] if np.all(np.isfinite(wdl_est[j]))
-                else np.array([0.0, 1.0, 0.0], dtype=np.float32)
-            ),
-            search_wdl_est=search_wdl_est,
-            pov_color=pov_color,
-            ply_index=ply_index,
-            has_policy=row_has_policy,
-            priority=float(priority),
-            sample_weight=float(sample_weights[j]),
-            keep_prob=float(keep_prob),
-            legal_mask=mask.view(np.uint8),
-            x_lc0_root=x_lc0_root,
-            priority_policy_kl=float(kl),
-            priority_q_delta=float(q_delta),
-            gumbel_policy_diag=gumbel_diags[j],
-            # Move already pushed above — see the C path's note.
-            move_offset=len(state.move_idx_history[idx]) - 1,
-            pos_hash=pos_hash,
-        )
-        if prior_idx >= 0:
-            rec.prior_top1_index = prior_idx
-            rec.prior_top1_prob = prior_p
-        state.samples_per_game[idx].append(rec)
-
-        if state.cboards[idx].is_game_over():
-            state.done_arr[idx] = 1
-
-    if state.diff_focus_norm is not None and raw_difficulties:
-        state.diff_focus_norm.observe(np.asarray(raw_difficulties, dtype=np.float64))
-
-
 def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
                      witness_stop_fn: Callable[[], bool] | None = None) -> None:
     """Run one network turn for the games in ``net_idxs``.
 
     Side effects:
-    * Advances ``state.cboards[idx]`` (and ``state.boards[idx]`` in the
-      Python fallback) with the chosen move.
+    * Advances ``state.cboards[idx]`` with the chosen move.
     * Appends an ``_NetRecord`` to ``state.samples_per_game[idx]``.
     * Appends the chosen policy index to ``state.move_idx_history[idx]``.
     * Updates ``state.consecutive_low_winrate``, ``state.last_net_full``,
@@ -1120,7 +856,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
     temp = state.temp
     diff_focus = state.diff_focus
 
-    xs_batch, pol_logits, wdl_logits_raw, wdl_est = _evaluate_root_batch(state, net_idxs)
+    _xs_batch, pol_logits, wdl_logits_raw, wdl_est = _evaluate_root_batch(state, net_idxs)
     _cb_encode_list = [state.cboards[_idx] for _idx in net_idxs]
 
     # Per-game streams (simple_rl collect): every draw for slot i comes from
@@ -1157,12 +893,11 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
     probs_list: list[np.ndarray | None] = [None] * len(net_idxs)
     actions: list[int | None] = [None] * len(net_idxs)
     values_list: list[float | None] = [None] * len(net_idxs)
-    masks_list: list[np.ndarray | None] = [None] * len(net_idxs)
     gumbel_diags: list[dict[str, float] | None] = [None] * len(net_idxs)
     record_root_stats = bool(getattr(state.game, "record_root_stats", False))
     root_stats_list: list[RootSearchStats | None] = [None] * len(net_idxs)
     # Rows whose search value is a PROVEN draw (#1777); the compiled search
-    # reports them (value_exact_draw_out), the Python search does not.
+    # reports them (value_exact_draw_out).
     exact_draw_list: list[bool] = [False] * len(net_idxs)
 
     # Per-game action temperature based on each game's own ply count.  Pure
@@ -1243,106 +978,75 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         search_shape = build_selfplay_search_shape(
             search=search, game=state.game, simulations=int(sim_count),
         )
-        gumbel_cfg = search_shape.cfg
-        if volatility_search_enabled(gumbel_cfg):
-            warn_volatility_python_path()
-        used_gumbel_c = _HAS_GUMBEL_C and not volatility_search_enabled(gumbel_cfg)
-        if record_root_stats and not used_gumbel_c:
-            raise ValueError(
-                "record_root_stats needs the compiled Gumbel search; the Python "
-                "search path does not export per-child statistics",
-            )
+        if not _HAS_GUMBEL_C:
+            # A missing compiled runner is refused; there is no other search to
+            # run. A non-zero volatility knob is refused by the runner itself
+            # (`assert_c_path_can_run`): the Python search that read it is gone.
+            raise CCoreIncompleteError(incomplete_message(
+                "selfplay network turn",
+                [f"mcts.gumbel_c ({_GUMBEL_C_IMPORT_ERROR or 'not imported'})"],
+            ))
         root_stats_sub: list[RootSearchStats | None] | None = (
             [] if record_root_stats else None
         )
         exact_sub: list[bool] = []
-        if used_gumbel_c:
-            # Map group indices to game-level root IDs for tree reuse.
-            # SearchConfig.gumbel_tree_reuse=False hands the runner no carried
-            # roots, so every ply searches a fresh root on its own budget.
-            sub_root_ids = (
-                [state.root_ids[net_idxs[j]] for j in group]
-                if state.mcts_tree is not None and bool(getattr(search, "gumbel_tree_reuse", True))
-                else None
-            )
-            gumbel_c_fn = cast(Any, _run_gumbel_root_many_c)
-            try:
-                _gumbel_result = gumbel_c_fn(
-                    state.model,
-                    sub_cboards,
-                    device=state.device,
-                    rng=rng,
-                    evaluator=eval_impl,
-                    pre_pol_logits=sub_pol,
-                    pre_wdl_logits=sub_wdl,
-                    per_game_simulations=sub_sims,
-                    per_game_add_noise=sub_noise,
-                    per_game_gumbel_scale=sub_scale,
-                    cboards=sub_cboards,
-                    tree=state.mcts_tree,
-                    root_node_ids=sub_root_ids,
-                    tb_probe=state.tb_probe if state.game.syzygy_in_search else None,
-                    allow_terminal_root_shortcuts=True,
-                    return_diagnostics=True,
-                    witness_stop_fn=witness_stop_fn,
-                    root_stats_out=root_stats_sub,
-                    value_exact_draw_out=exact_sub,
-                    per_game_rng=None if game_rngs is None else [game_rngs[j] for j in group],
-                    per_game_root_full_width=None if per_game_full is None else [per_game_full[j] for j in group],
-                    **search_shape.runner_kwargs(),
-                )
-            except SolvedRootWitnessUnavailable as exc:
-                _gumbel_result = exc.partial_result
-                for local_j, status in exc.outcomes.items():
-                    row = group[local_j]
-                    slot = net_idxs[row]
-                    if status == 2:
-                        result = "1/2-1/2"
-                    else:
-                        white_wins = (status == 1) == bool(state.cboards[slot].turn)
-                        result = "1-0" if white_wins else "0-1"
-                    # Emergency adjudication from an existing search proof,
-                    # independent of the ordinary TB play-through roll.
-                    state.tb_result_arr[slot] = result
-                    state.done_arr[slot] = 1
-                    adjudicated_rows.add(row)
-                    logging.getLogger(__name__).warning(
-                        "search witness exhausted: adjudicating slot %d result=%s child_checks=%d",
-                        slot, result, exc.child_checks.get(local_j, 0),
-                    )
-        else:
-            if not _HAS_GUMBEL_C:
-                # Volatility selects the Python search by config; a missing
-                # compiled Gumbel runner must not select it silently.
-                refuse_fallback(
-                    "selfplay network turn",
-                    f"mcts.gumbel_c ({_GUMBEL_C_IMPORT_ERROR or 'not imported'})",
-                    "the pure-Python Gumbel search",
-                )
-            if game_rngs is not None:
-                raise ValueError("per-game RNG streams need the compiled Gumbel search; the Python "
-                                 "search draws every game from one shared generator")
-            sub_boards = [state.replay_board(net_idxs[j]) for j in group]
-            _gumbel_result = run_gumbel_root_many(
+        # Map group indices to game-level root IDs for tree reuse.
+        # SearchConfig.gumbel_tree_reuse=False hands the runner no carried
+        # roots, so every ply searches a fresh root on its own budget.
+        sub_root_ids = (
+            [state.root_ids[net_idxs[j]] for j in group]
+            if state.mcts_tree is not None and bool(getattr(search, "gumbel_tree_reuse", True))
+            else None
+        )
+        gumbel_c_fn = cast(Any, _run_gumbel_root_many_c)
+        try:
+            _gumbel_result = gumbel_c_fn(
                 state.model,
-                sub_boards,
+                sub_cboards,
                 device=state.device,
                 rng=rng,
-                cfg=gumbel_cfg,
                 evaluator=eval_impl,
                 pre_pol_logits=sub_pol,
                 pre_wdl_logits=sub_wdl,
                 per_game_simulations=sub_sims,
                 per_game_add_noise=sub_noise,
                 per_game_gumbel_scale=sub_scale,
+                cboards=sub_cboards,
+                tree=state.mcts_tree,
+                root_node_ids=sub_root_ids,
+                tb_probe=state.tb_probe if state.game.syzygy_in_search else None,
+                allow_terminal_root_shortcuts=True,
                 return_diagnostics=True,
+                witness_stop_fn=witness_stop_fn,
+                root_stats_out=root_stats_sub,
+                value_exact_draw_out=exact_sub,
+                per_game_rng=None if game_rngs is None else [game_rngs[j] for j in group],
+                per_game_root_full_width=None if per_game_full is None else [per_game_full[j] for j in group],
+                **search_shape.runner_kwargs(),
             )
-        # C diagnostics return tree/root ids before diagnostics; Python diagnostics do not.
-        p_sub, a_sub, v_sub, m_sub = _gumbel_result[:4]
-        if used_gumbel_c and len(_gumbel_result) >= 7:
+        except SolvedRootWitnessUnavailable as exc:
+            _gumbel_result = exc.partial_result
+            for local_j, status in exc.outcomes.items():
+                row = group[local_j]
+                slot = net_idxs[row]
+                if status == 2:
+                    result = "1/2-1/2"
+                else:
+                    white_wins = (status == 1) == bool(state.cboards[slot].turn)
+                    result = "1-0" if white_wins else "0-1"
+                # Emergency adjudication from an existing search proof,
+                # independent of the ordinary TB play-through roll.
+                state.tb_result_arr[slot] = result
+                state.done_arr[slot] = 1
+                adjudicated_rows.add(row)
+                logging.getLogger(__name__).warning(
+                    "search witness exhausted: adjudicating slot %d result=%s child_checks=%d",
+                    slot, result, exc.child_checks.get(local_j, 0),
+                )
+        # The C runner returns tree/root ids before the diagnostics.
+        p_sub, a_sub, v_sub = _gumbel_result[:3]
+        if len(_gumbel_result) >= 7:
             diag_sub = cast(list[dict[str, float] | None], _gumbel_result[6])
-        elif (not used_gumbel_c) and len(_gumbel_result) >= 5:
-            diag_sub = cast(list[dict[str, float] | None], _gumbel_result[4])
         else:
             diag_sub = [None] * len(group)
         # Store returned root IDs for tree reuse
@@ -1375,13 +1079,12 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
                         raise ValueError(f"journaled move {move} at ply {entry['p']} is not legal in slot {slot}'s "
                                          "position: the journal does not belong to this game")
                     a_sub[j] = move
-        for local_j, (jj, p, a, v, m) in enumerate(zip(group, p_sub, a_sub, v_sub, m_sub, strict=True)):
+        for local_j, (jj, p, a, v) in enumerate(zip(group, p_sub, a_sub, v_sub, strict=True)):
             if jj in adjudicated_rows:
                 continue
             probs_list[jj] = p
             actions[jj] = a
             values_list[jj] = float(v)
-            masks_list[jj] = m
             gumbel_diags[jj] = _refresh_gumbel_action_diag(diag_sub[local_j], p, int(a))
             if root_stats_sub is not None:
                 root_stats_list[jj] = root_stats_sub[local_j]
@@ -1421,16 +1124,14 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
             return
         net_idxs = [net_idxs[j] for j in keep]
         _cb_encode_list = [_cb_encode_list[j] for j in keep]
-        pol_logits, wdl_logits_raw, wdl_est = pol_logits[keep], wdl_logits_raw[keep], wdl_est[keep]
-        xs_batch = xs_batch[keep] if xs_batch is not None else None
+        pol_logits, wdl_logits_raw = pol_logits[keep], wdl_logits_raw[keep]
         actions = [actions[j] for j in keep]
         values_list = [values_list[j] for j in keep]
         probs_list = [probs_list[j] for j in keep]
-        masks_list = [masks_list[j] for j in keep]
         gumbel_diags = [gumbel_diags[j] for j in keep]
         root_stats_list = [root_stats_list[j] for j in keep]
         exact_draw_list = [exact_draw_list[j] for j in keep]
-        is_full_py, is_full = [is_full_py[j] for j in keep], is_full[keep]
+        is_full_py = [is_full_py[j] for j in keep]
         sample_weights = [sample_weights[j] for j in keep]
 
     resign = getattr(state, "resign", None)  # absent from lightweight state doubles
@@ -1474,29 +1175,16 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         [len(state.samples_per_game[idx]) for idx in net_idxs]
         if record_root_stats else None
     )
-    if state.has_c_ply and len(net_idxs) > 0:
-        _append_records_via_c(
-            state, net_idxs,
-            cb_encode_list=_cb_encode_list,
-            pol_logits=pol_logits, wdl_logits_raw=wdl_logits_raw,
-            actions=actions, values_list=values_list, probs_list=probs_list,
-            gumbel_diags=gumbel_diags,
-            is_full_py=is_full_py, sample_weights=sample_weights,
-            diff_focus=diff_focus,
-            exact_draws=exact_draw_list,
-        )
-    else:
-        _append_records_via_python(
-            state, net_idxs,
-            xs_batch=xs_batch,
-            pol_logits=pol_logits, wdl_est=wdl_est,
-            probs_list=probs_list, actions=actions, values_list=values_list,
-            gumbel_diags=gumbel_diags,
-            masks_list=masks_list,
-            is_full=is_full, sample_weights=sample_weights,
-            diff_focus=diff_focus,
-            exact_draws=exact_draw_list,
-        )
+    _append_records_via_c(
+        state, net_idxs,
+        cb_encode_list=_cb_encode_list,
+        pol_logits=pol_logits, wdl_logits_raw=wdl_logits_raw,
+        actions=actions, values_list=values_list, probs_list=probs_list,
+        gumbel_diags=gumbel_diags,
+        is_full_py=is_full_py, sample_weights=sample_weights,
+        diff_focus=diff_focus,
+        exact_draws=exact_draw_list,
+    )
     if records_before is not None:
         budgets = [full_sims if bool(f) else fast_sims for f in is_full_py]
         _attach_root_stats(state, net_idxs, records_before, root_stats_list, actions, budgets)

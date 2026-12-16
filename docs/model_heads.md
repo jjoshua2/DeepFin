@@ -121,7 +121,7 @@ not a substitute for the `wdl` head used in search.
 **How the search component is CONSTRUCTED (`search_wdl_draw_mode`, default
 `net_raw` = the production construction).** The blend's third component is a
 `(W, D, L)` triple built per ply in `mcts/_mcts_tree.c`'s `batch_process_ply`
-(and its twin in `selfplay/network_turn.py`'s Python fallback), from the
+(the only implementation; the Python fallback twin was removed 2026-12-16), from the
 survivor child's searched `best_q`. Its W−L axis is genuinely search-updated;
 its D axis, in the default mode, is not:
 
@@ -141,20 +141,28 @@ its D axis, in the default mode, is not:
   `D(0) = tanh(w/2)` matches the SF label's draw mass at cp = 0 (0.34521 at
   production 0.006/120), `D(±1) = 0` exactly, and `0.5·(1 − D ± q) ≥ 0` holds
   everywhere on `q ∈ [−1, 1]`, so the triple is a simplex point by construction
-  and no confidence cap exists. Definition and derivation live in
-  `stockfish/wdl.py::parametric_draw_from_q`; the C twin mirrors it.
+  and no confidence cap exists. The only implementation is the C recorder
+  (`_mcts_tree.c`, `py_batch_process_ply`); the Python twin
+  `stockfish/wdl.py::parametric_draw_from_q` was removed 2026-12-16 (restore
+  commit 1eb529ca), and `tests/test_search_wdl_draw_mode.py` checks the C
+  output against the production `cp_to_wdl_array` curve directly.
+  Derivation (exact, not a fit): with `x = exp(slope·cp)` and `W = exp(w)`,
+  `cp_to_wdl` gives `q = W(x² − 1)/[W x² + (1 + W²)x + W]` and
+  `D = (W² − 1)x/[W x² + (1 + W²)x + W]`; dividing by `x` and eliminating
+  `x + 1/x` through `(x + 1/x)² − (x − 1/x)² = 4` leaves
+  `D² − 2 coth(w) D + (1 − q²) = 0`, whose root below 1 is the curve above.
   ⚑ "By construction" is a claim about the ALGEBRA. The triple is STORED in
   float32, and rounding `D` up across that cast can leave `1 − D < |q|` and
   drive `W` negative — measured at `w = 10`, margin 0 at `w ≈ 5`, production
-  `w = 0.72`. Both twins therefore clamp `W` to `[0, 1 − D]` **in float32**,
-  which also makes them agree BITWISE rather than to a tolerance.
+  `w = 0.72`. The C recorder therefore clamps `W` to `[0, 1 − D]` **in
+  float32**.
 
 **A proven draw stores (0, 1, 0) in either mode (#1777).** When the search's
 returned value is a proven draw -- the root is solved as a draw, the returned
 move's child is solved as a draw (a repetition, a genuine threefold, a
 tablebase draw, a stalemate) with its exact 0, or the pruned-draw fallback
 played an on-board draw -- the compiled search reports it
-(`run_gumbel_root_many_c(value_exact_draw_out=...)`) and both recorders store
+(`run_gumbel_root_many_c(value_exact_draw_out=...)`) and the recorder stores
 draw mass 1. Before, such a row stored the net's draw guess with the rest split
 W = L around q = 0 (e.g. `(0.50, 0.0004, 0.50)`). The stored (0, 1, 0) is the
 proof's only carrier in a row: the simple-RL learner's survivor-Q value source

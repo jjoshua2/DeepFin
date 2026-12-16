@@ -198,7 +198,6 @@ def test_selfplay_root_inplace_branch_rejects_a_narrow_slot() -> None:
     state = SimpleNamespace(
         evaluator=_NarrowSlotEvaluator(input_plane_count("v1")),
         cboards=[CBoard.from_board(chess.Board())],
-        has_c_ply=False,
         game=SimpleNamespace(
             input_history_encoding="lc0_root_legacy_meta",
             input_extra_features="v2_threats",

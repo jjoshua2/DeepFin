@@ -10,7 +10,7 @@ import pytest
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
-from chess_anti_engine.mcts.gumbel import GumbelConfig, PLAY_PUCT_DEFAULTS, run_gumbel_root_many
+from chess_anti_engine.mcts.gumbel import GumbelConfig, PLAY_PUCT_DEFAULTS
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits
 from chess_anti_engine.mcts.root_tactics import immediate_mate_move, immediate_terminal_draw_indices
@@ -39,10 +39,10 @@ class _ZeroPriorEvaluator:
         return np.zeros((len(x), 4672), np.float32), wdl
 
 
-@pytest.mark.parametrize(('native', 'restricted'), [(True, False), (True, True), (False, False)])
+@pytest.mark.parametrize('restricted', [False, True])
 @pytest.mark.parametrize(('gap', 'policy_temp'), [(50.0, 0.05), (1000.0, 1.0)])
 @pytest.mark.parametrize('temperature', [0.0, 1.0])
-def test_zero_prior_legal_actions_keep_searched_policy_and_value(native, restricted, gap, policy_temp, temperature):
+def test_zero_prior_legal_actions_keep_searched_policy_and_value(restricted, gap, policy_temp, temperature):
     board = chess.Board()
     bad = int(move_to_index(chess.Move.from_uci('e2e4'), board))
     good = int(move_to_index(chess.Move.from_uci('e2e3'), board))
@@ -53,20 +53,13 @@ def test_zero_prior_legal_actions_keep_searched_policy_and_value(native, restric
         add_noise=False, temperature=temperature, policy_temp=policy_temp,
         c_scale=1.0, input_history_encoding='lc0_root_legacy_meta',
     )
-    if native:
-        result = run_gumbel_root_many_c(
-            model=None, boards=[board], device='cpu', rng=np.random.default_rng(7),
-            cfg=cfg, evaluator=_ZeroPriorEvaluator(), pre_pol_logits=pol,
-            pre_wdl_logits=np.zeros((1, 3), np.float32),
-            allowed_root_indices_batch=[{bad, good}] if restricted else None,
-            target_batch=1, vloss_weight=1,
-        )
-    else:
-        result = run_gumbel_root_many(
-            model=None, boards=[board], device='cpu', rng=np.random.default_rng(7),
-            cfg=cfg, evaluator=_ZeroPriorEvaluator(), pre_pol_logits=pol,
-            pre_wdl_logits=np.zeros((1, 3), np.float32),
-        )
+    result = run_gumbel_root_many_c(
+        model=None, boards=[board], device='cpu', rng=np.random.default_rng(7),
+        cfg=cfg, evaluator=_ZeroPriorEvaluator(), pre_pol_logits=pol,
+        pre_wdl_logits=np.zeros((1, 3), np.float32),
+        allowed_root_indices_batch=[{bad, good}] if restricted else None,
+        target_batch=1, vloss_weight=1,
+    )
     probs, actions, values, masks = result[:4]
     action = int(actions[0])
     assert masks[0][action]
@@ -79,14 +72,12 @@ def test_zero_prior_legal_actions_keep_searched_policy_and_value(native, restric
         assert set(np.flatnonzero(probs[0])) <= {bad, good}
 
 
-@pytest.mark.parametrize('native', [False, True])
-def test_explicit_gumbel_support_keeps_terminal_draw_pruning(native):
+def test_explicit_gumbel_support_keeps_terminal_draw_pruning():
     board = chess.Board('7k/8/5K2/5Q2/8/8/8/8 w - - 0 1')
     draws = immediate_terminal_draw_indices(board)
     assert int(move_to_index(chess.Move.from_uci('f5g6'), board)) in draws
     cfg = GumbelConfig(simulations=8, topk=2, add_noise=False, temperature=0.0)
-    run_root = run_gumbel_root_many_c if native else run_gumbel_root_many
-    result = run_root(
+    result = run_gumbel_root_many_c(
         model=None, boards=[board], device='cpu', rng=np.random.default_rng(7),
         cfg=cfg, evaluator=_ZeroPriorEvaluator(),
         pre_pol_logits=np.zeros((1, 4672), np.float32),

@@ -303,29 +303,24 @@ _INTENTIONALLY_NOT_CONFIGURABLE: dict[str, str] = {
     # until the selfplay PUCT search was retired (2026-11-14); the fields are
     # gone from SearchConfig and the yaml keys are registered dead keys
     # (trainable_config_ops._DEAD_CONFIG_KEY_INERT_VALUES).
-    # NOT merely unread -- FATAL. A non-zero volatility_q_scale/volatility_fpu
-    # makes volatility_search_enabled() true, which drops network_turn.py off
-    # the C path onto mcts.gumbel.run_gumbel_root_many, which raises ValueError
-    # unless the evaluator exposes `evaluate_encoded_with_volatility`. Every
-    # evaluator a distributed worker can hold lacks it -- MultiSlotInferenceClient,
-    # ThreadedDispatcher, SlotInferenceClient, AOTEvaluator (only
-    # LocalModelEvaluator and DirectGPUEvaluator implement it, and both are
-    # in-trainer). Nothing catches the ValueError, so the worker process exits;
-    # all workers read the same manifest, so they exit together. Publishing
-    # these would convert an inert yaml key into a fleet crash switch, so the
-    # honest state is not "configurable" but "cannot work here at all", enforced
-    # by config_yaml._check_volatility_search_unsupported.
+    # NOT merely unread -- REFUSED. Volatility-aware search existed only in the
+    # pure-Python Gumbel search, removed with the Python search route on
+    # 2026-12-16 (docs/archive/python_reference_route.md). A non-zero
+    # volatility_q_scale/volatility_fpu is refused by the yaml loader
+    # (config_yaml._check_volatility_search_unsupported) and by the C runner
+    # (mcts.gumbel.assert_c_path_can_run), so the honest state is not
+    # "configurable" but "cannot work here at all".
     "volatility_q_scale": (
-        "no distributed-worker evaluator implements "
-        "evaluate_encoded_with_volatility; a non-zero value kills every worker"
+        "volatility-aware search was removed with the Python search route; "
+        "a non-zero value is refused"
     ),
     "volatility_fpu": (
-        "no distributed-worker evaluator implements "
-        "evaluate_encoded_with_volatility; a non-zero value kills every worker"
+        "volatility-aware search was removed with the Python search route; "
+        "a non-zero value is refused"
     ),
     "volatility_anchor": (
-        "inert without volatility_q_scale/volatility_fpu, which cannot run on "
-        "the distributed path at all"
+        "inert without volatility_q_scale/volatility_fpu, which no search "
+        "implements any more"
     ),
     # Direct finite-call research knobs (scripts/simple_rl_loop.py passes them
     # straight into SearchConfig). Not yaml keys and not published to workers:
@@ -716,12 +711,10 @@ def test_volatility_search_is_rejected_at_config_load() -> None:
             flatten_run_config_defaults({"selfplay": {key: 0.5}})
         msg = str(exc.value)
         assert key in msg
-        # The message must name the missing CAPABILITY and the classes lacking
-        # it, or the next operator just re-adds the publish line.
-        assert "evaluate_encoded_with_volatility" in msg
-        for cls in ("MultiSlotInferenceClient", "ThreadedDispatcher",
-                    "SlotInferenceClient", "AOTEvaluator"):
-            assert cls in msg
+        # The message must say the search is gone and how to get it back, or
+        # the next operator just re-adds the publish line.
+        assert "removed" in msg
+        assert "python_reference_route.md" in msg
 
 
 def test_the_production_config_still_loads() -> None:

@@ -830,24 +830,15 @@ def _extract_c_legal_args(board: chess.Board) -> tuple:
 
 
 def legal_move_mask(board: chess.Board) -> np.ndarray:
+    if not _HAS_LC0_C_EXT:
+        refuse_fallback(
+            "legal_move_mask", "_lc0_ext.legal_move_policy_indices",
+            "python-chess legal-move generation",
+        )
     mask = np.zeros((POLICY_SIZE,), dtype=np.bool_)
-    if _HAS_LC0_C_EXT:
-        idx = _c_legal_move_policy_indices(*_extract_c_legal_args(board))
-        if idx.size > 0:
-            mask[idx] = True
-        return mask
-    refuse_fallback(
-        "legal_move_mask", "_lc0_ext.legal_move_policy_indices",
-        "python-chess legal-move generation",
-    )
-    lut = _MOVE_INDEX_LUT[int(board.turn)]
-    for m in board.legal_moves:
-        if m.promotion is not None and m.promotion in UNDERPROMO_TO_IDX:
-            mask[move_to_index(m, board)] = True
-        else:
-            idx = int(lut[m.from_square, m.to_square])
-            if idx >= 0:
-                mask[idx] = True
+    idx = _c_legal_move_policy_indices(*_extract_c_legal_args(board))
+    if idx.size > 0:
+        mask[idx] = True
     return mask
 
 
@@ -856,29 +847,14 @@ def _legal_move_indices_c(board: chess.Board) -> np.ndarray:
     return _c_legal_move_policy_indices(*_extract_c_legal_args(board))
 
 
-def _legal_move_indices_py(board: chess.Board) -> np.ndarray:
-    """Python fallback for legal move index generation."""
-    lut = _MOVE_INDEX_LUT[int(board.turn)]
-    indices: list[int] = []
-    for m in board.legal_moves:
-        if m.promotion is not None and m.promotion in UNDERPROMO_TO_IDX:
-            indices.append(move_to_index(m, board))
-        else:
-            idx = int(lut[m.from_square, m.to_square])
-            if idx >= 0:
-                indices.append(idx)
-    return np.array(indices, dtype=np.int32)
-
-
 def legal_move_indices(board: chess.Board) -> np.ndarray:
     """Return sorted int32 array of legal policy indices."""
-    if _HAS_LC0_C_EXT:
-        return _legal_move_indices_c(board)
-    refuse_fallback(
-        "legal_move_indices", "_lc0_ext.legal_move_policy_indices",
-        "python-chess legal-move generation",
-    )
-    return _legal_move_indices_py(board)
+    if not _HAS_LC0_C_EXT:
+        refuse_fallback(
+            "legal_move_indices", "_lc0_ext.legal_move_policy_indices",
+            "python-chess legal-move generation",
+        )
+    return _legal_move_indices_c(board)
 
 
 @dataclass(frozen=True)

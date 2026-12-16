@@ -180,7 +180,6 @@ def test_full_history_keeps_opening_claim_boundary_separate_from_encoder_replay(
     opening = history(CYCLE + CYCLE[:2])
     final = history(CYCLE + CYCLE[:3])
     state = state_for(final, opening=opening)
-    state.has_c_ply = True
     state.boards = [opening.copy()]
     full = full_history_board(state, 0)
     encoded_replay = SelfplayState.replay_board(state, 0)
@@ -488,7 +487,8 @@ def test_the_strict_search_probe_is_built_with_the_games_draw_rule(monkeypatch, 
 
 @pytest.mark.parametrize("kwargs", [
     {"target_games": 0, "stop_fn": lambda: False}, {"on_suspend": lambda _state: None},
-    # A volatility arm (Python Gumbel, no TB consumer); `mcts_type="puct"` is now
+    # A volatility arm (its Python Gumbel search was removed with the Python
+    # route, 1eb529ca; still refused here first); `mcts_type="puct"` is now
     # refused by SearchConfig itself (retired 2026-11-14).
     {"on_game_provenance": None}, {"search": SearchConfig(volatility_q_scale=0.5)},
 ])
@@ -624,7 +624,6 @@ def test_legacy_mode_keeps_original_syzygy_rescore(monkeypatch):
     state = state_for(chess.Board(ROOT))
     state.strict_tb = None
     state.game = replace(state.game, syzygy_outcome_mode="theoretical_wdl", syzygy_rescore_policy=False)
-    state.has_c_ply = True
     monkeypatch.setattr(finalize_module, "rescore_game_samples", lambda *_a: "0-1")
     assert finalize_module._rescore_with_syzygy(state, 0, chess.Board(ROOT), [], "1-0") == ("0-1", {})
     assert sf_history_kwargs(state, 0) == {}

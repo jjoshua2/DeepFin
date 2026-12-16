@@ -7,8 +7,8 @@ the net's raw draw mass with the rest split around q = 0, e.g.
 
 Three layers, each observed, none read from source:
 * the compiled search reports the proven draw (``value_exact_draw_out``);
-* both per-ply recorders (C ``batch_process_ply`` and the Python twin) store
-  (0, 1, 0) on a flagged row and leave every other row unchanged;
+* the per-ply recorder (C ``batch_process_ply``) stores (0, 1, 0) on a
+  flagged row and leaves every other row unchanged;
 * ``network_turn`` hands the search's flags to the recorder, end to end;
 * the simple-RL learner's survivor-Q source keeps a proven draw's stored
   (0, 1, 0) instead of rebuilding a split from q = 0 -- and infers nothing
@@ -33,10 +33,7 @@ from chess_anti_engine.selfplay.config import (
     DiffFocusConfig,
     GameConfig,
 )
-from chess_anti_engine.selfplay.network_turn import (
-    _append_records_via_c,
-    _append_records_via_python,
-)
+from chess_anti_engine.selfplay.network_turn import _append_records_via_c
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.simple_rl.learn import TrainSettings, prepare_targets, proven_draw_rows
 from tests.test_repetition_draw_rule import (
@@ -205,25 +202,6 @@ def _via_c(game: GameConfig, exact: list[bool] | None) -> np.ndarray:
     return np.stack([np.asarray(state.samples_per_game[i][0].search_wdl_est) for i in range(_BATCH)])
 
 
-def _via_python(game: GameConfig, exact: list[bool] | None) -> np.ndarray:
-    from chess_anti_engine.encoding import input_plane_count
-
-    state = _session_state(game)
-    inp = _inputs(state)
-    logits = inp["wdl_logits"].astype(np.float64)
-    e = np.exp(logits - logits.max(axis=1, keepdims=True))
-    wdl_est = (e / e.sum(axis=1, keepdims=True)).astype(np.float32)
-    planes = input_plane_count(state.game.input_extra_features)
-    _append_records_via_python(
-        state, list(range(_BATCH)), xs_batch=np.zeros((_BATCH, planes, 8, 8), dtype=np.float32),
-        pol_logits=inp["pol_logits"], wdl_est=wdl_est, probs_list=inp["probs_list"],
-        actions=inp["actions"], values_list=inp["values_list"], gumbel_diags=[None] * _BATCH,
-        masks_list=[None] * _BATCH, is_full=np.ones(_BATCH, dtype=bool),
-        sample_weights=[1.0] * _BATCH, diff_focus=DiffFocusConfig(), exact_draws=exact,
-    )
-    return np.stack([np.asarray(state.samples_per_game[i][0].search_wdl_est) for i in range(_BATCH)])
-
-
 @requires_c
 @pytest.mark.parametrize("mode", SEARCH_WDL_DRAW_MODES)
 def test_the_c_recorder_stores_a_draw_on_flagged_rows_only(mode: str) -> None:
@@ -236,17 +214,6 @@ def test_the_c_recorder_stores_a_draw_on_flagged_rows_only(mode: str) -> None:
             assert before[j][0] == pytest.approx(before[j][2], abs=1e-7)  # ... a W/L split at q = 0
         else:
             np.testing.assert_array_equal(after[j], before[j])
-
-
-@requires_c
-@pytest.mark.usefixtures("python_reference_paths")
-@pytest.mark.parametrize("mode", SEARCH_WDL_DRAW_MODES)
-def test_the_python_recorder_matches_the_c_recorder_on_flagged_rows(mode: str) -> None:
-    py = _via_python(_game(mode), _EXACT)
-    for j, e in enumerate(_EXACT):
-        if e:
-            np.testing.assert_array_equal(py[j], [0.0, 1.0, 0.0])
-    np.testing.assert_allclose(py, _via_c(_game(mode), _EXACT), atol=1e-6)
 
 
 @requires_c

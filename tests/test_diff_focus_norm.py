@@ -33,7 +33,6 @@ from chess_anti_engine.selfplay.config import (
 from chess_anti_engine.selfplay.diff_focus_norm import DiffFocusNormalizer
 from chess_anti_engine.selfplay.network_turn import (
     _append_records_via_c,
-    _policy_kl,
     _raw_difficulty,
 )
 from chess_anti_engine.selfplay.opening import OpeningConfig
@@ -306,12 +305,26 @@ def test_negative_control_scaling_difficulty_leaves_the_normalized_regime_invari
         assert pr == pytest.approx(norm_prio[0], rel=1e-6), norm_prio
 
 
-# ── task #173: Python and C must compute the SAME KL ────────────────────────
+# ── task #173: the stored KL is the support-restricted KL ───────────────────
+
+def _support_restricted_kl(prior: np.ndarray, target: np.ndarray, mask: np.ndarray) -> float:
+    """KL(prior || search target) over legal moves where BOTH sides exceed
+    the 1e-12 underflow guard: the metric every calibrated diff-focus constant
+    and stored ``priority`` is denominated in (task #173). The true KL is
+    +inf whenever the search leaves prior mass unvisited, so this is the
+    definition, and the guard constant must not change it."""
+    p = prior.astype(np.float64)[mask]
+    q = target.astype(np.float64)[mask]
+    both = (p > 1e-12) & (q > 1e-12)
+    if not both.any():
+        return 0.0
+    return float(np.sum(p[both] * (np.log(p[both]) - np.log(q[both]))))
+
 
 @requires_c
-def test_python_and_c_kl_agree_on_sparse_targets() -> None:
-    """Production runs C. The Python fallback must not compute a different
-    training signal on the rows where a search target is sparse."""
+def test_c_kl_is_the_support_restricted_kl_on_sparse_targets() -> None:
+    """The C recorder stores the support-restricted KL on rows where the
+    search target is sparse, not a floored sum over every policy entry."""
     boards = _positions(32)
     bt = _batch(boards, sparse_visits=True)
     c = _run_c(bt)
@@ -323,7 +336,7 @@ def test_python_and_c_kl_agree_on_sparse_targets() -> None:
         e = np.exp(lg)
         e[~mask] = 0.0
         prior = e / e.sum()
-        assert _policy_kl(prior, bt["probs"][i], mask) == pytest.approx(
+        assert _support_restricted_kl(prior, bt["probs"][i], mask) == pytest.approx(
             float(c["kl"][i]), rel=2e-4, abs=1e-5,
         )
 
@@ -332,8 +345,9 @@ def test_python_and_c_kl_agree_on_sparse_targets() -> None:
 def test_the_old_floored_kl_really_did_diverge() -> None:
     """Guards the test above from being vacuous.
 
-    If the pre-fix formula also agreed with C, `test_python_and_c_kl_agree...`
-    would pass on a broken implementation too. Measured on 2,400 real
+    If the pre-fix formula also agreed with C,
+    `test_c_kl_is_the_support_restricted_kl...` would pass on a broken
+    implementation too. Measured on 2,400 real
     production rows the two disagreed on 51-60% of them, by up to 23.29 nats.
     """
     boards = _positions(32)
@@ -356,7 +370,7 @@ def test_the_old_floored_kl_really_did_diverge() -> None:
             diverged += 1
     assert diverged > len(boards) // 2, (
         f"only {diverged}/{len(boards)} rows diverged under the OLD formula; "
-        "the sparse fixture no longer reproduces the defect, so the parity "
+        "the sparse fixture no longer reproduces the defect, so the KL "
         "test above has stopped proving anything"
     )
 

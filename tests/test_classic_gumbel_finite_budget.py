@@ -6,7 +6,6 @@ import chess
 import numpy as np
 import pytest
 
-from chess_anti_engine.mcts import gumbel as python_gumbel
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.moves import POLICY_SIZE
@@ -145,30 +144,3 @@ def test_native_per_game_budgets_and_reused_roots(
     for i, budget in enumerate(budgets):
         _, visits = resumed[4].get_children_visits(resumed[5][i])
         assert int(visits.sum()) - before[i] == budget
-
-
-@pytest.mark.parametrize('halving_div', [2, 4])
-@pytest.mark.parametrize('temperature', [0.0, 0.7])
-def test_python_public_search_caps_each_game_budget(
-    monkeypatch: pytest.MonkeyPatch, halving_div: int, temperature: float,
-) -> None:
-    budgets = [1, 9, 18, 33]
-    visits: list[int] = []
-    original = python_gumbel._build_improved_policy_for_board
-
-    def observe(st: python_gumbel._BoardSearchState, *, root_q: float,
-                cfg: GumbelConfig, rng: np.random.Generator) -> tuple[np.ndarray, int, float]:
-        visits.append(sum(child.N for child in st.root.children.values()))
-        return original(st, root_q=root_q, cfg=cfg, rng=rng)
-
-    monkeypatch.setattr(python_gumbel, '_build_improved_policy_for_board', observe)
-    result = python_gumbel.run_gumbel_root_many(
-        None, [chess.Board() for _ in budgets], device='cpu', rng=np.random.default_rng(31),
-        cfg=GumbelConfig(topk=20, add_noise=False, temperature=temperature, halving_div=halving_div),
-        evaluator=NeutralEvaluator(), per_game_simulations=budgets,
-    )
-    assert visits == budgets
-    for probs, action, mask in zip(result[0], result[1], result[3], strict=True):
-        assert mask[action]
-        assert np.isfinite(probs).all()
-        assert float(probs.sum()) == pytest.approx(1.0)

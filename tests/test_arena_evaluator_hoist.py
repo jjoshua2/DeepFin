@@ -249,35 +249,6 @@ def test_omitting_it_lands_as_an_explicit_none_at_the_search(
         assert kwargs["evaluator"] is None
 
 
-def test_the_python_gumbel_fallback_is_handed_it_too(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The fallback must not be where a hoisted evaluator quietly disappears.
-
-    Volatility search forces the Python path. ``run_gumbel_root_many`` accepts
-    ``evaluator``, so dropping it there would be a silent per-call evaluator on
-    exactly the path the C search cannot serve.
-    """
-    seen: list[dict[str, Any]] = []
-
-    def fake(_model: Any, boards: list[chess.Board], **kwargs: Any):
-        seen.append(kwargs)
-        return _fake_search_result(boards)
-
-    monkeypatch.setattr(match_mod, "run_gumbel_root_many", fake)
-    stub = _StubEvaluator("py")
-    match_mod.pick_moves_for_boards(
-        _DummyModel().eval(), [chess.Board()],
-        device="cpu", rng=np.random.default_rng(0),
-        mcts_type="gumbel", mcts_simulations=2, temperature=0.0,
-        gumbel_add_noise=False,
-        volatility_q_scale=0.5,  # forces the Python path
-        evaluator=stub,
-    )
-    assert seen, "the Python gumbel search was never invoked"
-    assert seen[0]["evaluator"] is stub
-
-
 # ---------------------------------------------------------------------------
 # Both arena loops, and the right evaluator on the right side
 # ---------------------------------------------------------------------------
@@ -369,9 +340,6 @@ def test_the_built_evaluator_is_what_the_search_reads_off_it() -> None:
     # every arena already in the ledger. LocalModelEvaluator (today's throwaway)
     # has no evaluate_legal_bf16 at all, so today's arena runs dense.
     assert bool(getattr(ev, "supports_legal_bf16")) is False
-    # Volatility search reads this off the evaluator; losing it would make
-    # --volatility-* fail loudly instead of silently, but it must not be lost.
-    assert hasattr(ev, "evaluate_encoded_with_volatility")
 
 
 # ---------------------------------------------------------------------------
@@ -465,12 +433,12 @@ def test_inference_only_is_withheld_when_volatility_needs_the_head(
 ) -> None:
     """The guard, and it is not cosmetic.
 
-    Volatility-aware search reads the ``volatility`` head through
-    ``LocalModelEvaluator.evaluate_encoded_with_volatility``, which substitutes
-    ZEROS when the key is absent instead of raising. The two-head
-    ``_inference_only`` branch does not emit that key, so setting it here would
-    leave every ``--volatility-*`` arena searching with vol=0 on every node and
-    reporting the result as a volatility measurement.
+    Volatility-aware search read the ``volatility`` head through
+    ``LocalModelEvaluator.evaluate_encoded_with_volatility``, which substituted
+    ZEROS when the key was absent. That search and the method were removed on
+    2026-12-16 and ``--volatility-*`` is refused at the CLI, but ``run_arena``
+    still takes ``volatility_candidate``, so the guard that keeps the full
+    heads for it stays pinned.
     """
     built = _stub_model_loader(monkeypatch)
     _stub_play_loops(monkeypatch)
@@ -1934,7 +1902,6 @@ def test_the_eval_cuda_graphs_flag_is_gone(monkeypatch: pytest.MonkeyPatch, caps
     (["--device", "cuda", "--compile", "on"], True),               # explicit on still compiles
     (["--device", "cuda", "--eval-max-batch", "0"], True),         # no hoist: the work threshold decides
     (["--device", "cpu"], True),                                   # no graphs off CUDA: threshold decides
-    (["--device", "cuda", "--volatility-q-scale", "0.5"], True),   # volatility: no hoist, threshold decides
 ])
 def test_compile_auto_prefers_the_cuda_graphs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: list[str], compiled: bool,

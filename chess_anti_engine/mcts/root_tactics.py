@@ -191,23 +191,12 @@ def immediate_terminal_cboard_policy_or_draws(
         if isinstance(legal_idx, np.ndarray)
         else np.fromiter((int(action) for action in legal_idx), dtype=np.int32)
     )
-    if hasattr(root_cb, "root_terminal_actions"):
-        mate_action, draw_actions = root_cb.root_terminal_actions(legal_arr, detect_draws)
-        if int(mate_action) >= 0:
-            return one_hot_root_policy(int(mate_action)), set()
-        return None, set(np.asarray(draw_actions, dtype=np.int32).astype(int).tolist())
-
-    refuse_fallback(
-        "immediate_terminal_cboard_policy_or_draws", "CBoard.root_terminal_actions",
-        "the Python per-child terminal scan",
-    )
-    draws: set[int] = set()
-    for action in legal_arr:
-        child = root_cb.copy()
-        action_i = int(action)
-        child.push_index(action_i)
-        if child.is_checkmate():
-            return one_hot_root_policy(action_i), set()
-        if detect_draws and child.is_game_over():
-            draws.add(action_i)
-    return None, draws
+    if not hasattr(root_cb, "root_terminal_actions"):
+        refuse_fallback(
+            "immediate_terminal_cboard_policy_or_draws", "CBoard.root_terminal_actions",
+            "the Python per-child terminal scan",
+        )
+    mate_action, draw_actions = root_cb.root_terminal_actions(legal_arr, detect_draws)
+    if int(mate_action) >= 0:
+        return one_hot_root_policy(int(mate_action)), set()
+    return None, set(np.asarray(draw_actions, dtype=np.int32).astype(int).tolist())

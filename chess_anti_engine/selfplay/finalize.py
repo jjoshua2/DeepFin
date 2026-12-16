@@ -219,11 +219,9 @@ def _rescore_with_syzygy(
 
     starting = state.starting_boards[i]
     move_stack = list(b.move_stack)
-    # With ``state.has_c_ply``, ``b`` was rebuilt via ``copy(stack=False)``
-    # + replayed network moves, so ``b.move_stack`` contains only network
-    # moves. In the Python path ``b`` was pushed in-place, so its stack
-    # contains opening + network moves.
-    opening_len = 0 if state.has_c_ply else len(starting.move_stack)
+    # ``b`` was rebuilt via ``copy(stack=False)`` + replayed moves
+    # (``SelfplayState.replay_board``), so ``b.move_stack`` holds only the
+    # moves played since the opening.
 
     if rescore_path is not None:
         # Opt-in (#1596): keep a result the board ended by rule; otherwise the
@@ -233,7 +231,7 @@ def _rescore_with_syzygy(
         # was; GameConfig keeps it "threefold" off the strict route, and
         # rule_aware is refused on that route.
         decision = rescore_game_rule_aware(
-            starting, move_stack[opening_len:], result, rescore_path,
+            starting, move_stack, result, rescore_path,
             draw_rule=state.game.draw_rule,
         )
         if on_decision is not None:
@@ -244,7 +242,7 @@ def _rescore_with_syzygy(
     elif state.game.syzygy_path:  # always true here (guard above); narrows for the type checker
         replay_board = starting.copy()
         replay_boards: list[chess.Board] = []
-        for mv in move_stack[opening_len:]:
+        for mv in move_stack:
             replay_board.push(mv)
             replay_boards.append(replay_board.copy())
 
@@ -279,7 +277,7 @@ def _rescore_with_syzygy(
         record_at_ply.setdefault(int(rec.ply_index), t)
 
     replay_board = starting.copy()
-    for mv in move_stack[opening_len:]:
+    for mv in move_stack:
         cur_ply = int(replay_board.ply())
         t = record_at_ply.get(cur_ply)
         if t is not None and is_tb_eligible(replay_board):
@@ -1788,7 +1786,7 @@ def finalize_game(
             result=result, total_plies_played=int(cb.ply),
         )
         run_blindspot_harvest(
-            starting, b, records, has_c_ply=bool(state.has_c_ply),
+            starting, b, records,
             game_id=str(gid), out_path=str(harvest_path), cfg=HarvestConfig(),
             result=result,
             is_selfplay=bool(state.selfplay_arr[i]) if i < len(state.selfplay_arr) else False,

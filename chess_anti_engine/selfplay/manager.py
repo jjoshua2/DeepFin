@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from chess_anti_engine.encoding import rep_fix
-from chess_anti_engine.ext_check import refuse_fallback
+from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message, refuse_fallback
 from chess_anti_engine.inference import BatchEvaluator
 from chess_anti_engine.replay.buffer import ReplaySample
 from chess_anti_engine.selfplay.config import (
@@ -319,18 +319,15 @@ def _reset_search_tree(tree: Any) -> None:
     """Drop every node of the selfplay tree, compacting its arena.
 
     ``MCTSTree.reset_compact`` is required (``ext_check``); an old build
-    without it used to fall back to ``reset()`` silently, and is now refused
-    unless the caller opted in to the reference paths.
+    without it used to fall back to ``reset()`` silently, and is now refused.
     """
     reset_compact = getattr(tree, "reset_compact", None)
-    if reset_compact is not None:
-        reset_compact()
-        return
-    refuse_fallback(
-        "play_batch tree reset", "MCTSTree.reset_compact",
-        "MCTSTree.reset() without compaction",
-    )
-    tree.reset()
+    if reset_compact is None:
+        refuse_fallback(
+            "play_batch tree reset", "MCTSTree.reset_compact",
+            "MCTSTree.reset() without compaction",
+        )
+    reset_compact()
 
 
 def _require_compiled_search() -> None:
@@ -338,9 +335,10 @@ def _require_compiled_search() -> None:
 
     ``network_turn`` imports ``gumbel_c`` under ``try`` and used to
     run the pure-Python search when either failed (a stale or partial build),
-    with no warning. The missing per-ply / classify symbols are refused by
-    ``SelfplayState.create``. Volatility arms still select the Python Gumbel
-    search by config; that is not a fallback and is not refused here.
+    with no warning. That search was removed with the Python route (restore
+    commit 1eb529ca, docs/archive/python_reference_route.md), so there is
+    nothing to opt in to: a missing runner is always refused. The missing
+    per-ply / classify symbols are refused by ``SelfplayState.create``.
     """
     # Read at call time (not bound at import) so the flags a stale build set
     # at import are what is checked.
@@ -355,7 +353,7 @@ def _require_compiled_search() -> None:
         ) if not ok
     ]
     if missing:
-        refuse_fallback("play_batch", missing, "the pure-Python search")
+        raise CCoreIncompleteError(incomplete_message("play_batch", missing))
 
 
 def play_batch(
@@ -504,7 +502,7 @@ def play_batch(
         if (stop_fn is not None and int(target_games) <= 0) or on_suspend is not None:
             raise ValueError("rule50_match_v1 requires finite play_batch without suspend/resume")
         if search.volatility_q_scale or search.volatility_fpu:
-            raise ValueError("rule50_match_v1 requires the compiled Gumbel TB consumer")
+            raise ValueError("rule50_match_v1: volatility search knobs are not supported (the search that read them was removed)")
         from chess_anti_engine.selfplay.network_turn import _HAS_GUMBEL_C
         if not _HAS_GUMBEL_C:
             raise ValueError("rule50_match_v1 requires native Gumbel TB support")
