@@ -350,6 +350,51 @@ fi
   missing arm in a fresh directory after rechecking the same pins. Supply its actual output directory to both
   registered evaluations and the match checks. Never append to a partial match or reuse an invalid report.
 
-## Readout
+## Readout on 2026-12-16
 
-Not run.
+**Keep position weighting.** Square-root weighting was **NEUTRAL** and equal-game weighting was **HARMFUL** on this screen. Neither qualified for the direct match. Stage 2 therefore did not run. No playing-strength comparison follows from these loss measurements.
+
+### Deciding comparison
+
+All three replays started from the same VA50 model and optimizer state. The playing nets are tail averages. The held-out set contained 42,753 value rows from 1,920 games. Each entry below is the difference in WDL negative log likelihood from position weighting in nats, with the paired 95% interval from 2,000 whole-game resamples. Lower is better.
+
+| Arm | Per game | Per position | Decision |
+|---|---|---|---|
+| sqrt | −0.000326 [−0.001453, +0.000750] | +0.001336 [+0.000221, +0.002422] | NEUTRAL |
+| game | +0.000706 [−0.001541, +0.002894] | +0.004500 [+0.002242, +0.006891] | HARMFUL |
+
+The square-root estimate favored the challenger per game, but its upper limit crossed zero. Its per-position interval excluded zero in the unfavorable direction and straddled the +0.002 harm threshold. Both conditions for PROMISING failed. Equal-game weighting exceeded the harm threshold even at its lower limit. The raw checkpoints gave the same two classifications. Their per-position differences were +0.002448 and +0.008392.
+
+### Why the aggregate changed
+
+Both challengers performed better on short games and worse on long games. The short and long groups split at the held-out median of 22 usable value rows per game. The following per-position comparisons are descriptive. The last group is a subset of the preceding one.
+
+| Usable rows per game | Games | Positions | sqrt minus position | game minus position |
+|---|---:|---:|---:|---:|
+| Up to 22 | 1,005 | 15,655 | −0.002288 | −0.003580 |
+| Over 22 | 915 | 27,098 | +0.003429 | +0.009167 |
+| 41–80 | 63 | 2,981 | +0.012969 | +0.030833 |
+
+Across all ten training sources there were 797,369 usable rows in 36,467 games. The weighted mean outcome on Stockfish rows moved from −0.162 to −0.069 and +0.034. Even with that shift, held-out Stockfish per-position NLL changed by +0.001124 and +0.004410. Both intervals included zero. These estimates use only 203 opponent games. Outcome strata condition on the label. No causal claim about game length or individual moves follows.
+
+| Weight | Kish effective train rows | Game NLL | Position NLL | Position Brier | Score bias | Score ECE |
+|---|---:|---:|---:|---:|---:|---:|
+| position | 797,369 | 0.641566 | 0.661719 | 0.388691 | +0.009974 | 0.015495 |
+| sqrt | 761,626 | 0.641240 | 0.663054 | 0.389261 | +0.010680 | 0.016794 |
+| game | 615,390 | 0.642272 | 0.666218 | 0.390662 | +0.013185 | 0.022150 |
+
+Bias and ten-bin ECE use the per-position expected outcome score. The Kish counts describe weight concentration across the pooled training sources, without correcting for correlations within games. Actual weighting normalized each training phase separately.
+
+### Verification and cost
+
+The clean producer revision was `35cdeb620dfd9ec7160644845a917ddfb4a116f2`. The three arms shared ten ordered windows. Each arm made 1,513,751 presentations and 2,963 updates. No cap was pinned or tested. All source counts matched. The held-out split SHA256 was `b73b40077751ed1e9dfe55601149fe2188ac9e5d2a43a33bf7e6c7c7eb0c0a53`. The independent audit checked source trees, checkpoint hashes, every presentation ledger, augmentation metadata, optimizer continuity, phase weights and retained row identities. It reproduced the all-row and all-game metrics, bootstrap intervals and empty selection from both sets of saved logits. Individual mirror draws were not logged.
+
+| Replay | Whole GPU job (s) | Train stages (s) | Trainer clock (s) |
+|---|---:|---:|---:|
+| position | 1,353.28 | 1,085.41 | 535.06 |
+| sqrt | 1,419.69 | 1,142.72 | 545.41 |
+| game | 1,362.01 | 1,091.36 | 545.70 |
+
+These clocks are nested. The two evaluations took 122.78 and 123.72 seconds. The five fresh GPU admissions succeeded without retries. Total GPU job time was **1.2171 h**, including host work. The full sequence took 1.2449 h including CPU checks. Inter-job gaps after the first GPU launch were 0.02–0.03 seconds. No kernel occupancy measurement was made. One sequential run per arm cannot establish a throughput difference.
+
+[Independent result and timing](results/2026-12-16-rl-scratch-vgw/Result.json) and [complete group metrics and paired differences](results/2026-12-16-rl-scratch-vgw/Groups.json) accompany the sealed raw evidence. The private audit `analysis_vgw_verdict_20261216` includes the input list, three replay manifests, all five admission logs, both sets of logits and the independent reader. Its SHA256SUMS digest is `d7394e738523a6ca84f76284a4a80aab3c73433e773b21d64862f14ac51963da`. These conclusions apply to this checkpoint, data and ten-window horizon.
