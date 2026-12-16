@@ -120,7 +120,7 @@ def reset_retired_config_key_warnings() -> None:
 
 
 def drop_retired_config_keys(config: MutableMapping[str, Any], *, source: str) -> list[str]:
-    """Remove every retired key from *config* in place, warning once per key.
+    """Remove every retired key from *config* in place, warning once per source, key and value.
 
     Returns the keys removed, sorted. The warning names the key, its value and
     *source*, and says the setting has no effect and can be deleted. Never

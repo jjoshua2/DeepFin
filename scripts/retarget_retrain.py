@@ -411,6 +411,8 @@ def _parse_variant(spec: str) -> tuple[str, dict]:
                 overrides[k.strip()] = float(v)
             except ValueError:
                 overrides[k.strip()] = v.strip()
+        if k.strip() in _RIG_BUFFER_KEYS:
+            offline_flag(k.strip(), overrides[k.strip()])  # refuse a non-boolean here
     return name, overrides
 
 
@@ -1901,6 +1903,10 @@ def main() -> None:
   # one; and write what we have on the way out whatever happens. `bank the dump,
   # not just the number`.
     report.unlink(missing_ok=True)
+  # Parse every --variant before the first arm trains, so a malformed one costs
+  # seconds rather than the arms that would run ahead of it.
+    for spec in args.variant:
+        _parse_variant(spec)
 
     summaries: list[dict] = []
     aborted: str | None = None

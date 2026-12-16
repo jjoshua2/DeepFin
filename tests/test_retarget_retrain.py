@@ -179,7 +179,13 @@ def test_the_buffer_is_built_with_a_deterministic_refresh(monkeypatch, tmp_path)
     assert "deterministic_refresh=True" in (rr.__doc__ or "")
 
 
-@pytest.mark.parametrize(("override", "expected"), [({}, False), ({"replay_sf_gap_priority_signed": True}, True)])
+@pytest.mark.parametrize(("override", "expected"), [
+    ({}, False),
+    ({"replay_sf_gap_priority_signed": True}, True),
+    # `--variant arm:replay_sf_gap_priority_signed=1` parses to the float 1.0,
+    # which the old str() check read as off.
+    ({"replay_sf_gap_priority_signed": 1.0}, True),
+])
 def test_the_rig_threads_the_offline_signed_gap_knob_into_its_buffer(
     monkeypatch, tmp_path: Path, override: dict, expected: bool,
 ) -> None:
@@ -1151,3 +1157,18 @@ def test_a_CLEAN_sweep_still_writes_a_plain_list(monkeypatch, tmp_path) -> None:
     payload = json.loads((tmp_path / "out" / "retarget_report.json").read_text())
     assert isinstance(payload, list)
     assert [s["variant"] for s in payload] == ["ctrl", "arm"]
+
+
+@pytest.mark.parametrize(("spec", "expected"), [
+    ("arm:replay_sf_gap_priority_signed=1", 1.0),
+    ("arm:replay_sf_gap_priority_signed=on", "on"),
+])
+def test_a_boolean_signed_gap_variant_parses(spec: str, expected: object) -> None:
+    assert rr._parse_variant(spec) == ("arm", {"replay_sf_gap_priority_signed": expected})
+
+
+def test_a_non_boolean_signed_gap_variant_is_refused_at_parse_time() -> None:
+    """Refused when the variant is parsed, before any arm trains -- not when
+    that arm finally builds its buffer."""
+    with pytest.raises(SystemExit, match="not a boolean"):
+        rr._parse_variant("arm:replay_sf_gap_priority_signed=0.5")
