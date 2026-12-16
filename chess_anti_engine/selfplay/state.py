@@ -855,7 +855,7 @@ class SelfplayState:
     stockfish: StockfishUCI | StockfishPool
     evaluator: BatchEvaluator
     # Raw module reference kept alongside the evaluator because the MCTS
-    # entry points (``run_mcts_many`` / ``run_gumbel_root_many``) still take
+    # entry point (``run_gumbel_root_many_c``) still takes
     # ``model`` as a positional argument — the evaluator is passed via the
     # ``evaluator=`` kwarg.  ``None`` is only valid when a pre-built
     # evaluator is supplied and no non-evaluator MCTS path is triggered.

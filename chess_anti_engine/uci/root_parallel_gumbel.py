@@ -43,8 +43,9 @@ Scouted classic-Gumbel decisions this orchestrator reproduces exactly
 
   The root value fed to the mix is the FRESH network root value
   (``root_q_init``), matching the C path's ``root_qs``, mctx's
-  ``qtransform_completed_by_mix_value``, and ``gumbel.py``'s reference
-  ``_halve_remaining_for_board``. It is fixed for the whole root search; child
+  ``qtransform_completed_by_mix_value``, and the Python reference's
+  ``_halve_remaining_for_board`` (test-only since 2026-12-16,
+  ``tests/_python_gumbel_reference.py``). It is fixed for the whole root search; child
   visits change the prior-weighted ``weighted_q``, but they do not mutate the
   raw-value baseline that completes unvisited actions.
 

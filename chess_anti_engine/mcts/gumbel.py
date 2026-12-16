@@ -197,9 +197,10 @@ PY_ONLY_GUMBEL_KNOBS: frozenset[str] = frozenset(
 # knob is honoured by the path it names, so `assert_c_path_can_run` at the C
 # dispatch is the whole fix: reroute or zero it. A C-only knob at a non-default
 # value is honoured by the C and ignored by the Python, so it needs TWO guards:
-# `assert_python_path_can_run` on the Python dispatch, AND a refusal at the eval
-# boundaries (`validate_gumbel_config`), because those instruments BANK the
-# realized shape before anything has chosen a path.
+# `assert_python_path_can_run` on the Python dispatch (test-only since the
+# Python route was removed, 2026-12-16), AND a refusal at the eval boundaries
+# (`validate_gumbel_config`), because those instruments BANK the realized shape
+# before anything has chosen a path.
 C_ONLY_GUMBEL_KNOBS: frozenset[str] = frozenset({"full_tree"})
 
 # Per-knob tail appended to the generic refusal in `_c_only_knob_problems`.
@@ -778,8 +779,8 @@ def _c_only_knob_problems(cfg: GumbelConfig) -> list[str]:
     """Refusals for a C-path-only knob moved off its default.
 
     ⚑ This is a SECOND guard on a knob that already has one
-    (``assert_python_path_can_run``), which the docstring above says a knob does
-    not need. ``full_tree`` is the exception, and the reason is what makes it
+    (``assert_python_path_can_run``, test-only since 2026-12-16), which the
+    docstring above says a knob does not need. ``full_tree`` is the exception, and the reason is what makes it
     different from ``PY_ONLY_GUMBEL_KNOBS``:
 
     * A Python-only knob is HONOURED by the path it names. The C dispatch guard
