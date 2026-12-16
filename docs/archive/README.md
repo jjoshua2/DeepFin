@@ -15,3 +15,9 @@ written.
 | `AUDIT_2026-06.md` | search and training correctness audit, June 2026 | `docs/` |
 | `threaded_dispatcher_results.md` | ThreadedDispatcher A/B, 2026-04-28; superseded 2026-07-18 | `docs/` |
 | `cast425_handoff.md` | CAST / issue #425 MultiPV-6 tail handoff, 2026-08-16 | `docs/` |
+| `PERFORMANCE_AUDIT.md` | performance-pass coverage index, last updated 2026-07-15 | `docs/` |
+| `SIMPLIFY_PLAN.md` | post-bug-hunt simplification tracker, last edited 2026-08-10 | `docs/` |
+| `REVIEW_BUG_HUNT.md` | completed adversarial review tracker (findings F-series), last edited 2026-11-14 | `docs/` |
+| `NATIVE_CODE_AUDIT.md` | native C line-by-line audit, 2026-08-26 | `docs/` |
+| `unused_code_audit_20261015.md` | unused-code audit at `32370b0`, 2026-10-15 | `docs/` |
+| `future_ideas.md` | earlier research proposals (historical design document), last edited 2026-11-14 | repository root |

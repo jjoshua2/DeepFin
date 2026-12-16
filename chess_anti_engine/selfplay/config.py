@@ -269,7 +269,7 @@ class GameConfig:
     # teacher — that's the tradeoff to watch (audit teacher regret). Applies
     # ONLY to label-only queries: curriculum opponent moves keep the full
     # budget, and curriculum label reuse (free full-strength move futures) is
-    # untouched. See configs/exp_throughput_views.yaml.
+    # untouched.
     sf_label_nodes_cap: int = 0
   # Floor for LABEL-ONLY SF queries (default 0 = off), the cap's mirror: raise
   # label queries to at least this budget, decoupling label QUALITY upward
@@ -301,9 +301,8 @@ class GameConfig:
   # ORIGINAL label is preserved on the record (sf_wdl_original) so the
   # blind-spot harvester still sees the original gap — otherwise escalation
   # would hide exactly the positions it mines. Pool (async) label path only;
-  # the sync StockfishUCI fallback path ignores the flag. See
-  # configs/exp_label_escalation.yaml. Refused on a single engine
-  # (single_engine_sf_budget_violations) rather than silently ignored.
+  # the sync StockfishUCI fallback path ignores the flag. Refused on a single
+  # engine (single_engine_sf_budget_violations) rather than silently ignored.
     sf_label_escalate_q_gap: float = 0.0
   # Node budget for the escalated re-query. Never capped by
   # sf_label_nodes_cap and never touches the PID opponent budget.
@@ -401,8 +400,7 @@ class GameConfig:
     # Research bet (default 0.0 = off, byte-identical to the ternary target):
     # blend the categorical (HL-Gauss) value target toward SF's objective eval
     # expected score so the 32-bin distributional head trains on a continuous
-    # value instead of three {-1,0,+1} spikes. See
-    # configs/exp_categorical_continuous.yaml.
+    # value instead of three {-1,0,+1} spikes.
     categorical_blend_frac: float = 0.0
     # Optional 3rd blend source for the categorical target: the net's own search
     # WDL (mirrors the main value head's search_wdl_frac). 0.0 = SF-only blend.
@@ -455,7 +453,7 @@ class GameConfig:
   # extra SF cost — fast plies never get SF label queries). Policy heads stay
   # masked out via has_policy=0 (losses.py already handles it). Mind the batch
   # policy-density dilution (~1:4) and the positions-denominated replay window
-  # spanning ~4x fewer games. See configs/exp_throughput_views.yaml.
+  # spanning ~4x fewer games.
     record_fast_ply_value: bool = False
 
   # Inline blind-spot harvesting: if set, finished games append value-blind

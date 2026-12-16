@@ -4,7 +4,7 @@ This repository is PUBLIC. An absolute home path leaks the maintainer's
 username and local directory layout into every clone and every diff, and it is
 also a plain defect: a default that names one machine's filesystem either fails
 outright on any other checkout or -- worse -- silently resolves to something
-stale. `docs/REVIEW_BUG_HUNT.md` findings F035/F036/F037 are three separate
+stale. `docs/archive/REVIEW_BUG_HUNT.md` findings F035/F036/F037 are three separate
 rounds of exactly that, each fixed the same way (derive the repo root from the
 file's own location, allow an env override), and each time the paths grew back
 somewhere else because nothing failed when they did. This is the something.
@@ -459,20 +459,6 @@ _CONFIGS = (
     ("configs/pbt2_small.yaml", 11),
     ("configs/scratch_pc.yaml", 11),
     ("configs/bt4_aurora_asha.yaml", 9),
-    ("configs/exp_cat_search.yaml", 9),
-    ("configs/exp_categorical_continuous.yaml", 9),
-    ("configs/exp_dynamic_relations.yaml", 9),
-    ("configs/exp_label_escalation.yaml", 11),
-    ("configs/exp_repetition_fix.yaml", 9),
-    ("configs/exp_soft_policy_ablation.yaml", 9),
-    ("configs/exp_soft_policy_divergent_only.yaml", 9),
-    ("configs/exp_threat_planes.yaml", 9),
-    ("configs/exp_throughput_views.yaml", 9),
-    ("configs/exp_v3_checks.yaml", 9),
-    ("configs/exp_v3_passers.yaml", 9),
-    ("configs/exp_v3_see.yaml", 9),
-    ("configs/exp_v3_xray.yaml", 9),
-    ("configs/exp_volatility_search.yaml", 9),
 )
 
 # Paths that still leak, each for a stated reason, EXEMPT PER SHAPE AND PER COUNT.
