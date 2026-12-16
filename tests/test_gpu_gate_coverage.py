@@ -42,6 +42,7 @@ GATED_PY = {
     "scripts/factorial_prepare_and_train.py": True,  # research launcher: startup + before training A
     "scripts/bench_optional_width.py": False,
     "scripts/rl_tied_phase.py": False,
+    "scripts/head_timing.py": False,
     "scripts/bench_pipeline.py": False,  # no argparse: the override is CAE_ALLOW_BUSY_GPU only
     # Second review round (HIGH agent tools that were ungated with no reason):
     "scripts/build_aot_packages.py": True,
@@ -71,6 +72,8 @@ REVIEWED_NOT_GPU: frozenset[str] = frozenset({
     # The CUDA string checks the producer manifest. Both entry points require CPU torch.
     "convert_tied_checkpoint.py",
     "tied_matches.py",  # Verifies CUDA settings and returns argv. No execution.
+    "head_timing_games.py",  # Returns and checks match arguments. No execution.
+    "head_timing_collect.py",  # Plans and checks self-play. No execution.
 })
 GPU_SIGNAL = re.compile(
     r"""["']cuda(:\d*)?["']|torch\.cuda\.(is_available|set_device|synchronize)|CUDAExecutionProvider"""

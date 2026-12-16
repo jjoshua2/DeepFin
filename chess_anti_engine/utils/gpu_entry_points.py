@@ -220,5 +220,6 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "watchdog_pbt.sh",
     "rl_tied_phase.py",
     "tied_control.py",
+    "head_timing.py",
     "width_supervisor.py",
 })
