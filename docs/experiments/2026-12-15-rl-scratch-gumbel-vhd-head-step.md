@@ -2,7 +2,7 @@
 
 [Scheduling amendment](2026-12-15-rl-scratch-handoff-spacing.md) for clean handoffs after the coordinator's boundary stop. Decisions and producer pins stay unchanged.
 
-**Registration #1982. Awaiting VLR.** Bank `rl-scratch-gumbel-20261206`, new evidence directory `run_VHDnext`. The record, the calibrated Stockfish ladder and the exact apparatus must be merged on main before launch. [Source and CPU checks](source/2026-12-15-rl-scratch-gumbel-vhd-head-step/README.md).
+**Registration #1982. [Verdict on 2026-12-16](#verdict-on-2026-12-16) · NOT RESOLVED. Continue Q247.** Bank `rl-scratch-gumbel-20261206`, new evidence directory `run_VHDnext`. The record, the calibrated Stockfish ladder and the exact apparatus must be merged on main before launch. [Source and CPU checks](source/2026-12-15-rl-scratch-gumbel-vhd-head-step/README.md).
 
 ## Question
 
@@ -63,3 +63,56 @@ Eight authentic continuation generations, two replay collections and separate VG
 ### Sealed inputs
 
 Use the [installer digests](source/2026-12-15-rl-scratch-gumbel-vhd-head-step/staged.sha256.txt) to verify the five VHD files and the calibrated ladder from #1981. The [verification log](source/2026-12-15-rl-scratch-gumbel-vhd-head-step/evidence.txt) records the synthetic controls and frozen-data checks.
+
+## Verdict on 2026-12-16
+
+**NOT RESOLVED. Continue Q247 at 0.00025 with the WDL head multiplier at 0.25.** Doubling the head step produced small positive estimates at both depths. Both intervals include zero. The registered rule requires both lower bounds to be positive to change the recipe. Neither depth establishes harm.
+
+### Playing strength
+
+M denotes the continuation of Q223. T shares that parent and doubles only the WDL step multiplier. The pilot and decision used different openings. Both pilots bracketed 50%. The 100-simulation pilot visited e2200 (54.94%) and e2350 (49.56%). The 256-simulation pilot visited e2500 (63.44%), n512 (59.25%) and n768 (42.69%). The last two use full-strength Stockfish at the indicated node limits.
+
+| Simulations | Rung | M W/D/L | T W/D/L | M / T score | T − M Elo | Paired SE | 95% interval |
+|---|---|---|---|---|---:|---:|---|
+| 100 | e2350 | 1362/256/1582 | 1420/212/1568 | 46.56% / 47.69% | +7.85 | 8.25 | −8.32 to +24.02 |
+| 256 | n768 | 1221/271/1708 | 1281/252/1667 | 42.39% / 43.97% | +11.38 | 8.01 | −4.31 to +27.08 |
+
+The 12,800 deciding games covered generations 244–247 on both lines, 400 opening pairs per block and 1,600 pairs per line at each depth. The paired depth mean was +9.62 Elo (−1.54 to +20.77). Each block had its own pair set. At 256 simulations the first block favored M, while the next three favored T. The 100-simulation split also changed sign. These diagnostics illustrate the uncertainty in one training trajectory.
+
+| Simulations | T − M by successive block (Elo) | Between-block SD | First / second opening half (Elo) |
+|---|---|---:|---|
+| 100 | +7.41, 0.00, +17.46, +6.53 | 7.21 | +20.28 / −4.55 |
+| 256 | −29.82, +26.78, +11.46, +37.12 | 29.42 | +10.72 / +11.93 |
+
+### Mechanism and cost
+
+The initial self-play game files matched byte for byte. Both trainers resumed at step 62,687 with 41,600 EMA updates, the same learning rate in both groups and no optimizer hyperparameter reapplication. The applied-to-computed step ratios averaged 0.250000 and 0.500000. The effective WDL rates were 0.0000625 and 0.000125. Computed step norms were similar. The larger multiplier moved the intended tensors. The change in strength remains uncertain.
+
+| Line and generations | Updates | Replay rows | EMA count at end | Mean computed / applied norm | Held-out WDL NLL before → after | Policy CE before → after | Mean plies after book |
+|---|---:|---:|---:|---|---|---|---:|
+| M 224–226 | 783 | 399,926 | 42,383 | 1.00961 / 0.25240 | 0.77627 → 0.77996 | 1.36160 → 1.36533 | 74.00 |
+| M 244–247 | 1,027 | 525,245 | 47,861 | 1.00185 / 0.25046 | 0.75030 → 0.75299 | 1.32906 → 1.32350 | 72.49 |
+| T 224–226 | 786 | 401,258 | 42,386 | 1.00781 / 0.50391 | 0.77123 → 0.76876 | 1.35431 → 1.35108 | 74.11 |
+| T 244–247 | 1,047 | 534,631 | 47,889 | 1.00793 / 0.50396 | 0.76861 → 0.76612 | 1.33570 → 1.32820 | 74.12 |
+
+These are unweighted means across generations for losses, norms and game length. The counts are sums except the ending EMA count. Replay windows overlap. Across the last four phases, mean WDL loss rose on M and fell on T. The positions held out change with each line's self-play, so these changes cannot identify a causal strength mechanism.
+
+| Line | Games | Stored rows | Updates | Replay draws | Triggered / resigned | Wrong / played out | Wilson 95% limits |
+|---|---:|---:|---:|---:|---|---|---|
+| M | 92,160 | 1,683,814 | 6,261 | 3,200,152 | 64,672 / 58,072 | 72 / 6,600 | 0.867% to 1.372% |
+| T | 92,160 | 1,690,249 | 6,289 | 3,212,386 | 64,341 / 57,813 | 70 / 6,528 | 0.850% to 1.353% |
+
+No cumulative prefix hit the safety stop. N = K = 24 with no surplus. T took 82.80 seconds longer (+0.798%). The 48 successful generation jobs took 2.8806 h on M and 2.9036 h on T. The 20 pilot cells (4,000 games) took 0.6103 engine hours, the 64 deciding cells 1.8395. **8.2340 GPU job hours** by those clocks, including zero failed attempts. Counting full match dispatch intervals gives 8.4634 h. Driver wall time was 8.6961 h. The 48 training and 84 match admissions had no refusals. The 83 intervals between match completion and next dispatch totaled 266 seconds, median 3 seconds. These elapsed clocks include host work and do not measure kernel occupancy.
+
+### Evidence and verification
+
+A separate implementation reproduced the time match, pilot, paired contrasts, safety prefixes, head steps, EMA and continuation from the sealed inputs. Independent board replay checked all 16,800 games, 1,699,286 played plies and the starting histories. There were 850,132 positive Stockfish turn reports and no unresolved caps. Material qualified 6,194 endings for tablebase adjudication. The independent replay did not reprobe tablebase results.
+
+- The bank contains `run_VHDnext` and `analysis_vhd_verdict_20261216`. The original rule SHA256 is `7de9023030147ecf6912377e63b73254a53698f60218ac39bc63a087d68d0d58`. The independent SHA256SUMS digest is `2e70cf33968b8b36990033ef15c74691024d92ab0c4faf08ab73e748b542ad88`.
+- The separate admission audit `analysis_vhd_admission_20261216` has SHA256SUMS digest `02fabe4bcc4e424fbf4c6c60e90f20f945a8417ab49e3a9701b498d4fb8fa4bc`. The non-author recount `proof-vhd` has digest `56f446ef3a9d8db99f37c0c5d0342a4f76e75e3af8df0495b96b6ed3c37d6b0c`.
+- [Decision and continuation identities](results/2026-12-16-rl-scratch-vhd/Result.json), [generations](results/2026-12-16-rl-scratch-vhd/Generations.json), [cells](results/2026-12-16-rl-scratch-vhd/Cells.json) and [independent reader](results/2026-12-16-rl-scratch-vhd/readout.py.txt) reproduce the compact evidence. Restore the reader outside the bank. Supply the six-file staged manifest with SHA256 `e8a8ee3339f933889b2598c97084723f1c1dec3dde8d3b3442a27d0dfcee1c2c` and use isolated CPython 3.10. Set `CPU_PAIR` to two available core numbers separated by a comma. The portable reader checks the frozen tablebase pair by digest. Its script bytes differ from the archived reader. Compare the three linked JSON files byte for byte.
+
+```sh
+nice -n 19 taskset -c "$CPU_PAIR" "$SEAL_PY" -IB readout.py "$BANK" "$NEW_OUT" --manifest "$REGISTERED_SHA256"
+(cd "$NEW_OUT" && sha256sum -c SHA256SUMS)
+```

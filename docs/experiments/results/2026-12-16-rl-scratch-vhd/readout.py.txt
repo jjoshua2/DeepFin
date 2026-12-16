@@ -1,0 +1,1677 @@
+"""Independent VHD audit. Standard library only. Never imports or executes any bank file."""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import hashlib
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import re
+import statistics as st
+import sys
+
+BOOK = "openings_ladder3/ladder3_2400.jsonl"
+SEARCH = "run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/results.jsonl"
+ENGINE = "run_anchor/bin/stockfish"
+NET_SHA = {"s256x8": 16001237, "s256x12": 22106869}
+LOOP = "4acb64300261f975c75b44ca8926d9194c442d0e"
+MATCH = "e1ee5c606cdf0953c6f98df6bacffb73f88f768f"
+VHD, FORK = "run_VHDnext", "run_VHDT"
+PINS = {
+    BOOK: "88f57a51eab63e9b5ee4c8564c769f66e72458660a5cc32305accee265540dcf",
+    SEARCH: "c8a2b1cbfce0ae866be817e6858d137e0452638f49ac1d3d39ed5978193d48b1",
+    ENGINE: "2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e",
+    "models/s256x8.json": "7027c360acb6bc64ed051630fb8d8c7815521606551315d1590b30e7b8902d8e",
+    "models/s256x12.json": "c4da0e94b2407e8599ebd6c63e5da27a0b698bec14f0e6ed9e904f5b259305c4",
+    "va_vlr_rule.py": "0fbe3cc21e186ac16440ef2209e75b607d7dd2f50b016f0049ea029138f57a84",
+    "va_vgr_rule.py": "555f906f090b4a6322b67d5664f441ca78038e84faeee667e79d95513d98e2b2",
+    "va_vfe2_rule.py": "4f4b18146d2e5014c0045b6436f6f746714904a3efa701bb2d5b50351aeafbb1",
+    "va_vl2_rule.py": "4f8109186d78ca3b89469c60534b140acf2a0e1520d03db4f0c120c73163a62f",
+    "va_vi_rule.py": "d2c70d11a9daf7891af2b51f66109d19bf3f89e638312368cfaadc5155c6ff6f",
+    "va_next_rule.py": "d9f4ac07e30acfa54e26a107c3b7851a4de276580797965ed8d364f7dd7bcbb4",
+    "ladder2_rule.py": "50f62394bddaf0b2b08cc6f44446b428a9109d5ce2d19685a667d2f9c071dd08",
+    "anchor_rule.py": "e0eb86a78bb0979f1cb17d86ee5b896dbed183c9e17cfeafccd40ba7bc4bd7ac",
+    "deq_rule.py": "901268c3110c5dee6fc5e44706524c4f4e3333e6bde9bd6b0267aa4b24003cb1",
+}
+APP = {
+    "ladder4_rule.py",
+    "launch_scratch_VHD.sh",
+    "prepare_run_VHD.sh",
+    "va_vhd_rule.py",
+    "check_VHD_ready.sh",
+    "run_VHD.sh",
+}
+E = ["e" + str(n) for n in range(1600, 2501, 150)]
+ORDER = E + ["n" + str(n) for n in (512, 768, 1024, 1536, 2048, 3072, 4096)]
+OLD = E + ["e2650", "e2800", "e2950", "e3100"]
+DEPTHS = ("100", "256")
+CUTOFF = 1797476400  # 2026-12-17 03:00 UTC = 2026-12-16 22:00 EST
+LEGACY_STUB = "c3ded6df5b4e093574058a6746819cb3ecbbc8168dce9a20c74a7a2ebae94de4"
+NS = 10**9
+HEAD = {"M": 0.25, "T": 0.5}
+RATES = {"M": 0.0005, "H": 0.001, "Q": 0.00025}
+CHANGE = {"value_head_lr_mult": {"was": 0.25, "now": 0.5}}
+GUMBEL = "c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold"
+TENSORS = [f"value_wdl.{layer}.{kind}" for layer in ("token_proj", "net.0", "net.2") for kind in ("weight", "bias")]
+RESIGN = dict(consecutive=1, threshold=-0.9, false_max=0.05, min_ply=0, playthrough=0.1)
+
+
+class Invalid(Exception):
+    pass
+
+
+def require(test, message):
+    if not test:
+        raise Invalid(message)
+
+
+def same(got, expected, label):
+    """Exact for identities and counts. Allow roundoff in independently evaluated statistics only."""
+    if isinstance(expected, dict):
+        require(isinstance(got, dict) and got.keys() == expected.keys(), label + " fields")
+        for k, v in expected.items():
+            same(got[k], v, label + "." + k)
+    elif isinstance(expected, list):
+        require(isinstance(got, list) and len(got) == len(expected), label + " length")
+        for i, x in enumerate(expected):
+            same(got[i], x, label + "." + str(i))
+    elif type(expected) is float:
+        require(type(got) in (int, float) and abs(got - expected) <= 1e-10, label)
+    else:
+        require(type(got) == type(expected) and got == expected, label)
+
+
+def subset(obj, spec, label):
+    for k, v in spec.items():
+        require(k in obj and obj[k] == v, label + "." + k)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def dump(obj):
+    return json.dumps(obj, allow_nan=False, indent=2, sort_keys=True) + "\n"
+
+
+def file_sha(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+class Evidence:
+    def __init__(self, root, mode):
+        self.root = root
+        self.mode = mode
+        self.fixture = mode == "fixture"
+        self.cutoff = CUTOFF
+        self.cell_reserve = 600
+        self.inputs = {}
+        self.stamps = {}
+        self.notes = []
+        self.cells = {}
+        self.pairs = {}
+        self.rows = []
+        self.log = []
+        self.result = dict(status="NO DECISION", mode=mode, notes=self.notes)
+        self.run = "run_VGRnext" if mode == "vgr" else VHD
+
+    def path(self, name):
+        p = self.root / name
+        require(p.resolve() == p and p.is_relative_to(self.root), "noncanonical input path")
+        return p
+
+    def check_stable(self, name):
+        p = self.path(name)
+        require(p.is_file(), "missing " + name)
+        s = p.stat()
+        stat = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+        require(self.stamps.setdefault(name, stat) == stat, "input changed " + name)
+        return p
+
+    def read(self, name):
+        data = self.check_stable(name).read_bytes()
+        digest = sha(data)
+        require(self.inputs.setdefault(name, digest) == digest, "unstable " + name)
+        return data
+
+    def digest(self, name):
+        p = self.check_stable(name)
+        if name not in self.inputs:
+            self.inputs[name] = file_sha(p)
+        return self.inputs[name]
+
+    def projected(self, name, token):
+        # Do not bank or parse other experiments' log lines.
+        with self.path(name).open("rb") as f:
+            data = b"".join(line for line in f if token in line)
+        key = name + "#" + token.decode().strip()
+        require(self.inputs.setdefault(key, sha(data)) == sha(data), "live log changed")
+        return data.decode().splitlines()
+
+    def obj(self, name):
+        return json.loads(self.read(name))
+
+    def local(self, file):
+        return self.obj(self.run + "/" + file + ".json")
+
+    def clock_log(self):
+        tag = "VGR" if self.mode == "vgr" else "VHD"
+        self.log = []
+        for row in self.projected("arms.log", (" " + tag + ": ").encode()):
+            a, b = row.split(" " + tag + ": ", 1)
+            if " " not in a:
+                self.log.append((timestamp(a), b))
+        require(all(a[0] <= b[0] for a, b in zip(self.log, self.log[1:])), "arms clock reversal")
+
+    def pins(self, manifest):
+        for name, d in PINS.items():
+            if name == ENGINE and self.fixture:
+                continue
+            require(self.digest(name) == d, "dependency " + name)
+        if self.mode != "vgr":
+            require(manifest is not None, "reviewed six-file manifest required")
+            raw = manifest.read_bytes()
+            self.inputs["registration.sha256"] = sha(raw)
+            expected = {}
+            for row in raw.decode().splitlines():
+                m = re.fullmatch(r"([0-9a-f]{64})  ([\w.]+)", row)
+                require(m and m[2] in APP and m[2] not in expected, "bad registration manifest")
+                expected[m[2]] = m[1]
+            require(set(expected) == APP, "incomplete registration")
+            if self.fixture:
+                # Dry panels replace the gate, clock, preparation paths and process entry points.
+                app = manifest.with_suffix("")
+                for name, d in expected.items():
+                    require(file_sha(app / name) == d, "fixture preview " + name)
+                    self.inputs["preview/" + name] = d
+                require(self.digest("ladder4_rule.py") == expected["ladder4_rule.py"], "fixture ladder")
+                for name in ("scenario.sh", "launch_scratch_VHD.sh", "prepare_run_VHD.sh", "va_vhd_rule.py"):
+                    self.digest(name)
+                self.notes.append(
+                    "Synthetic driver with simulated clocks, weights, opponents and gates. No strength or GPU inference."
+                )
+            else:
+                for name, d in expected.items():
+                    require(self.digest(name) == d, "installed source " + name)
+                ready = self.read("check_VHD_ready.sh").decode()
+                require(re.search(r"^REC_PR=[1-9][0-9]* ", ready, re.M), "registration missing PR identity")
+                for key, f in [
+                    ("L4", "ladder4_rule.py"),
+                    ("R", "va_vhd_rule.py"),
+                    ("LVL", "launch_scratch_VHD.sh"),
+                    ("P", "prepare_run_VHD.sh"),
+                ]:
+                    require(f"{key}_SHA={expected[f]}" in ready, "readiness " + key)
+                require(
+                    "CHECK_SHA=" + expected["check_VHD_ready.sh"] in self.read("run_VHD.sh").decode(), "checker pin"
+                )
+            if expected["va_vhd_rule.py"] == LEGACY_STUB:
+                require(self.fixture, "obsolete VHD3 cutoff in production")
+                self.cutoff = CUTOFF + 3600
+                self.cell_reserve = 300
+                self.notes.append("Historical VHD3 CPU stub with 23:00 EST horizon and five-minute cell reserve.")
+            self.result["registration"] = expected
+            self.result["limits"] = dict(
+                cutoff=self.cutoff,
+                cell_reserve_s=self.cell_reserve,
+                generation_reserve_s=1200,
+                prepare_reserve_s=1800,
+            )
+        self.book = [json.loads(x) for x in self.read(BOOK).splitlines()]
+        require(len(self.book) == 2400, "opening count")
+        self.search = json.loads(self.read(SEARCH).splitlines()[0])["search_candidate"]
+        self.spec = {a: self.obj("models/" + a + ".json") for a in NET_SHA}
+
+
+def timestamp(s):
+    parsed = (
+        dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%S%z")
+        if re.search(r"[+-]\d{4}$", s)
+        else dt.datetime.fromisoformat(s)
+    )
+    require(parsed.tzinfo is not None, "timestamp without timezone")
+    return parsed.timestamp()
+
+
+def gen(rd, g):
+    return f"{rd}/loop/gen_{g:04d}"
+
+
+def manifest(a, rd, g, stage):
+    return a.obj(gen(rd, g) + "/" + stage + "/manifest.json")
+
+
+def model(a, rd, g):
+    f = gen(rd, g) + "/train/model_avg.pt"
+    d = a.digest(f)
+    require(manifest(a, rd, g, "train")["outputs"]["model_avg"]["sha256"] == d, "average " + f)
+    return d
+
+
+def checkpoint(a, rd, g, source=None):
+    """Continue only with complete raw, EMA and two-generation replay lineage."""
+    base = gen(rd, g)
+    t = manifest(a, rd, g, "train")["outputs"]
+    c = manifest(a, rd, g, "collect")["outputs"]
+    out = {}
+    for k in ("model", "model_avg", "weight_average_state"):
+        out[k] = a.digest(base + "/train/" + k + ".pt")
+        require(t[k]["sha256"] == out[k], "checkpoint " + k)
+    replay = {}
+    for k, f in [("games", "games.jsonl"), ("starts", "starts.txt"), ("shards", "shards")]:
+        name = base + "/collect/" + f
+        path = a.path(name)
+        recorded = path if source is None else a.path(gen(source, g) + "/collect/" + f)
+        require(c[k]["path"] == str(recorded), "continuation path " + k)
+        if k == "shards":
+            h = hashlib.sha256()
+            entries = sorted(path.rglob("*"))
+            stores = {p.name[:-5] for p in path.glob("*.zarr") if p.is_dir()}
+            metas = {p.name[:-9] for p in path.glob("*.meta.npz") if p.is_file()}
+            require(stores and stores == metas, "row shard completeness")
+            for p in entries:
+                require(not p.is_symlink() and (p.is_dir() or p.is_file()), "linked or unusual row store")
+                if p.is_file():
+                    digest = a.digest(str(p.relative_to(a.root)))
+                    h.update((str(p.relative_to(path)) + "\0" + digest + "\n").encode())
+            replay[k] = h.hexdigest()
+        else:
+            replay[k] = a.digest(name)
+        require(replay[k] == c[k]["sha256"], "collect " + k)
+    return out, replay
+
+
+def horizon(arch, start, cutoff=CUTOFF):
+    require(type(start) is int and arch in NET_SHA, "architecture or epoch")
+    end = min(cutoff, start + 72000)
+    hours = (end - start) / 3600
+    delta = int(arch == "s256x12")
+    require(hours >= 12 + delta, "too little time at first start")
+    return (24 if hours >= 14.5 + delta else 16), end
+
+
+def verdict(d):
+    if any(d.get(s) is None for s in DEPTHS):
+        return "UNREAD"
+    if min(d[s]["lo"] for s in DEPTHS) > 0:
+        return "HELPS"
+    if min(d[s]["hi"] for s in DEPTHS) < 0:
+        return "HARM"
+    return "NOT RESOLVED"
+
+
+def parent(a):
+    si = a.local("start")
+    prev = a.obj("run_VLRnext/start.json")
+    vr = a.obj("run_VLRnext/rule.json")
+    gr = a.obj("run_VGRnext/rule.json")
+    require(
+        si["vlr_files"] == {n + ".json": a.digest("run_VLRnext/" + n + ".json") for n in ("start", "rule", "rungs")},
+        "VLR seals",
+    )
+    require(prev["VGR_rule_sha256"] == a.digest("run_VGRnext/rule.json"), "VGR seal")
+    if not a.fixture:
+        require(
+            prev["VGR_rule_sha256"] == "22ca9b9c4157d3d406b717112606aa1b3ebe9d0aff7ebd62ed02f9fae024cc2c",
+            "VGR bank identity",
+        )
+    family = "G" if gr["arms"]["G"]["word"] in ("HELPS", "ADOPT") else "VH"
+    arch, run, base, n = ("s256x8", "run_VH", 187, 36) if family == "VH" else ("s256x12", "run_VGR", gr["K_G"], 24)
+    require(gr["main_line_next"] == family + str(base), "VGR successor")
+    subset(
+        prev, dict(line=family, arch=arch, net=gr["main_line_next"], run=run, base=base, n_gens=n), "VLR initializer"
+    )
+    start = manifest(a, run, base, "train")["outputs"]
+    for k in ("model", "model_avg"):
+        require(start[k]["sha256"] == prev["start_" + k + "_sha256"], "VLR start " + k)
+    candidates = {}
+    for key in ("H", "Q"):
+        arm = vr["arms"][key]
+        if arm["diffs"] is not None:
+            require(verdict(arm["diffs"]) == arm["word"], "VLR classification")
+        if arm["word"] == "HELPS":
+            require(arm["diffs"] and arm["mean_of_depths"], "incomplete VLR advantage")
+            candidates[key] = round(arm["mean_of_depths"]["diff"], 9)
+    best = [k for k, x in candidates.items() if x == max(candidates.values())]
+    pick = best[0] if len(best) == 1 else "M"
+    rd = run if pick == "M" else "run_VLR" + pick
+    line = family if pick == "M" else pick
+    b = base + n
+    plan, deadline = horizon(arch, si["started_unix"], a.cutoff)
+    rungs = {k: v["rung"] for k, v in a.obj("run_VLRnext/rungs.json").items()}
+    require(set(rungs) == set(DEPTHS) and all(x in OLD for x in rungs.values()), "predecessor ladder")
+    subset(
+        vr,
+        dict(
+            rungs=rungs,
+            main_line_next=line + str(b),
+            adopted_arm=None if pick == "M" else pick,
+            arch=arch,
+            start_net=prev["net"],
+            n_gens=n,
+        ),
+        "VLR consequence",
+    )
+    subset(
+        si,
+        dict(
+            arm=pick,
+            run=rd,
+            line=line,
+            net=vr["main_line_next"],
+            base=b,
+            n_gens=plan,
+            t_cap=5 * plan // 4,
+            origin=family,
+            arch=arch,
+            lr=RATES[pick],
+            deadline=deadline,
+            rungs=rungs,
+        ),
+        "VHD initializer",
+    )
+    cfg = rd + "/loop/run_config.json"
+    rc = a.obj(cfg)
+    require(
+        si["config_sha256"] == a.digest(cfg) and si["changes"] == [c["diff"] for c in rc["changes"]],
+        "parent configuration",
+    )
+    subset(
+        rc["settings"],
+        dict(value_head_lr_mult=0.25, lr=si["lr"], w_wdl=0.25, optimizer="nadamw", reapply_optimizer_hparams=True),
+        "parent recipe",
+    )
+    require(checkpoint(a, rd, b) == (si["parent_shas"], si["parent_replay"]), "parent continuation")
+    for stage in ("collect", "train"):
+        require(
+            si["parent_manifests"][stage] == a.digest(gen(rd, b) + "/" + stage + "/manifest.json"), "parent " + stage
+        )
+    expected_start = (
+        f"start: {si['net']} {arch} lr {si['lr']} in {rd}, {plan} control generations, T cap {5 * plan // 4}"
+    )
+    starts = [(tm, m) for tm, m in a.log if m.startswith("start: ")]
+    require(all(m == expected_start for tm, m in starts), "driver horizon changed")
+    if starts and not a.fixture:
+        require(starts[0][0] >= si["started_unix"], "start time precedes parent check")
+    a.result["start"] = si
+    a.notes.append("VLR lineage and successor checked against the predecessor seals. The VLR game audit is separate.")
+    if a.path(FORK).is_dir():
+        meta = a.obj(f"{FORK}/prepared_from_{si['net']}.json")
+        subset(meta, dict(main_line=line, fork_generation=b, line="T", source_run=str(a.path(rd))), "fork")
+        for stage in ("collect", "train"):
+            require(
+                si["parent_manifests"][stage] == a.digest(gen(FORK, b) + "/" + stage + "/manifest.json"),
+                "fork " + stage,
+            )
+        require(checkpoint(a, FORK, b, rd) == (si["parent_shas"], si["parent_replay"]), "fork checkpoint or replay")
+        tc = a.obj(FORK + "/loop/run_config.json")
+        if tc != rc or a.path(gen(FORK, b + 1) + "/train/manifest.json").is_file():
+            require(
+                tc["settings"] == dict(rc["settings"], value_head_lr_mult=0.5)
+                and tc["changes"][:-1] == rc["changes"]
+                and tc["changes"][-1]["diff"] == CHANGE,
+                "sole T change",
+            )
+    return si
+
+
+def wilson(wrong, n):
+    require(0 <= wrong <= n and n > 0, "false resignation counts")
+    z = 1.96
+    center = wrong + z * z / 2
+    shift = z * math.sqrt(wrong * (n - wrong) / n + z * z / 4)
+    return [max(0.0, (center - shift) / (n + z * z)), min(1.0, (center + shift) / (n + z * z))]
+
+
+def resign(a, cdir, stats):
+    seen = set()
+    totals = collections.Counter()
+    for raw in a.read(cdir + "/games.jsonl").splitlines():
+        x = json.loads(raw)
+        require(x["game_id"] not in seen, "duplicate self-play game")
+        seen.add(x["game_id"])
+        if not a.fixture:
+            totals["rows"] += x["rows"]
+            totals["plies"] += x["total_plies"] - x["start_ply"]
+        r = x["resign"]
+        if r is None:
+            require(x["resolution"] != "resign", "missing resignation")
+            continue
+        totals["triggered"] += 1
+        require(
+            -1.00001 <= r["value"] <= -0.9 and r["played_out"] is (x["resolution"] != "resign"), "resignation trigger"
+        )
+        lost = x["result"] == {"white": "0-1", "black": "1-0"}[r["side"]]
+        if r["played_out"]:
+            totals["played_out"] += 1
+            require(r["wrong"] is (not lost), "false resignation label")
+            totals["played_out_wrong"] += int(not lost)
+        else:
+            totals["resigned"] += 1
+            require(lost, "resigning side did not lose")
+    require(len(seen) == 3840, "self-play count")
+    if not a.fixture:
+        require(
+            totals["rows"] == stats["rows"] and totals["plies"] / 3840 == stats["mean_plies_after_book"],
+            "recorded self-play rows/plies",
+        )
+    fields = {k: totals[k] for k in ("triggered", "resigned", "played_out", "played_out_wrong")}
+    subset(stats["resign"], dict(RESIGN, **fields, games=3840, counts_plies="full_search_only"), "resign stats")
+    require(
+        0.15 <= fields["resigned"] / 3840 <= 0.90 and 0.06 <= fields["played_out"] / fields["triggered"] <= 0.14,
+        "resign shares",
+    )
+    fields["wrong"] = fields.pop("played_out_wrong")
+    return fields
+
+
+def generation(a, line, rd, g, offset, arch, lr, template, elapsed):
+    here = gen(rd, g)
+    c, t = (manifest(a, rd, g, k) for k in ("collect", "train"))
+    prev = manifest(a, rd, g - 1, "train")
+    stats = a.obj(here + "/collect/stats.json")
+    old = a.obj(gen(rd, g - 1) + "/collect/stats.json")
+    summary = t["summary"]
+    prior = prev["summary"]
+    scale = HEAD[line]
+    for key, v in (("collect", c), ("train", t)):
+        subset(v, dict(generation=g, stage=key, git=dict(sha=LOOP, dirty=False)), here)
+        subset(v["config"]["arch"], a.spec[arch], here + " architecture")
+        settings = template[key]
+        if key == "train":
+            settings = dict(settings, value_head_lr_mult=scale)
+        require(v["config"]["settings"] == settings, here + " unexpected " + key + " change")
+    raw = prev["outputs"]["model"]["sha256"]
+    ema = prev["outputs"]["weight_average_state"]["sha256"]
+    require(c["inputs"]["checkpoint"]["sha256"] == prev["outputs"]["model_avg"]["sha256"], here + " collect average")
+    require(
+        c["stats"] == stats and a.digest(here + "/collect/games.jsonl") == c["outputs"]["games"]["sha256"],
+        here + " collect seal",
+    )
+    base = c["config"]["settings"]
+    subset(
+        base,
+        dict(
+            sims=100,
+            fast_sims=16,
+            full_prob=0.25,
+            games=3840,
+            concurrency=128,
+            collect_procs=6,
+            fast_value_rows=False,
+            sf_opponent_one_in=None,
+            sf_opponent_regret=None,
+            sf_opponent_pid=False,
+            sf_opponent_value_rows=False,
+            sf_opponent_no_train_rows=False,
+            sf_opponent_multipv=4,
+            sf_opponent_workers=1,
+            sf_opponent_sha256=None,
+            sf_opponent_nodes=5000,
+            sf_opponent_pid_target=0.5,
+            sf_opponent_pid_nodes=False,
+            sf_opponent_block_games=120,
+            sf_opponent_pid_max_step=0.01,
+            sf_opponent_pid_ema_alpha=0.03,
+            sf_opponent_pid_emergency_ease_step=0.01,
+            **{"resign_" + k: v for k, v in RESIGN.items()},
+        ),
+        here + " collect settings",
+    )
+    subset(
+        c["config"]["dataclasses"]["search"],
+        dict(simulations=100, fast_simulations=16, playout_cap_fraction=0.25),
+        here + " search",
+    )
+    rows = stats["rows"]
+    subset(stats, dict(games=3840, rows_by_search_budget={"100": rows}, policy_rows=rows), here + " search rows")
+    plies = stats["mean_plies_after_book"]
+    require(0.235 <= rows / (3840 * plies) <= 0.265, here + " stored share")
+    rs = resign(a, here + "/collect", stats)
+    ts = t["config"]["settings"]
+    subset(
+        ts,
+        dict(
+            lr=lr,
+            w_wdl=0.25,
+            optimizer="nadamw",
+            optimizer_state="continue",
+            lr_schedule="flat",
+            reapply_optimizer_hparams=True,
+            snapshot_updates=[125],
+            batch_size=512,
+            presentations=2,
+            weight_average="ema",
+            weight_average_decay=0.996,
+            weight_average_tail_start=0.0,
+            sample_with_replacement=False,
+            updates=0,
+            window=None,
+            value_head_lr_mult=scale,
+        ),
+        here + " train settings",
+    )
+    inputs = t["inputs"]
+    require(
+        inputs["init_checkpoint"]["sha256"] == inputs["prev_trainer_checkpoint"]["sha256"] == raw
+        and inputs["weight_average_carried"]["sha256"] == ema,
+        here + " training ancestry",
+    )
+    window = old["rows"] + rows - prior["holdout_rows"] - summary["holdout_rows"]
+    refs = {k: v["sha256"] for k, v in inputs.items() if k.startswith("gen_")}
+    require(
+        refs == {f"gen_{j:04d}": a.digest(gen(rd, j) + "/collect/manifest.json") for j in (g - 1, g)},
+        here + " replay keys",
+    )
+    steps = (window + 511) // 512
+    require(prior["end_step"] >= ts["warmup_steps"] and steps > 0, here + " warmup")
+    subset(
+        summary,
+        dict(
+            updates=steps,
+            drawn_rows=window,
+            window_rows=window,
+            window_generations=[g - 1, g],
+            start_step=prior["end_step"],
+            end_step=prior["end_step"] + steps,
+            realised_w_wdl=0.25,
+            realised_lr_param_groups=[lr, lr],
+            sampling="scheduled_exact_once",
+            optimizer_continued=True,
+            optimizer_from_init_checkpoint=None,
+        ),
+        here + " update continuity",
+    )
+    opt = t["config"]["realised"]["optimizer"]
+    require(opt == summary["realised_optimizer"] and opt["lr_schedule"]["eta_min"] == lr, here + " scheduler")
+    subset(
+        opt,
+        dict(
+            optimizer_class="NAdam",
+            groups=prior["realised_optimizer"]["groups"],
+            peak_lr=lr,
+            lr_floor=lr,
+            base_lrs=[lr, lr],
+            param_group_lr=[lr, lr],
+        ),
+        here + " optimizer",
+    )
+    subset(
+        summary["optimizer_continue_check"],
+        dict(
+            reapplied=False,
+            differed={},
+            group_differed=[],
+            group_resolution=None,
+            group_hparams_realised=opt["groups"],
+        ),
+        here + " optimizer restore",
+    )
+    h = summary["value_head_lr"]
+    subset(
+        h,
+        dict(
+            applied=True,
+            mult=scale,
+            head_numel=1081987,
+            scaled_numel=1081987,
+            scaled_tensors=TENSORS,
+            steps_scaled=steps,
+            head_params=6,
+            param_groups=[0, 1],
+            peak_effective_lr=[lr * scale] * 2,
+            final_effective_lr=[lr * scale] * 2,
+        ),
+        here + " WDL scaling",
+    )
+    require(
+        h["computed_step_norm"] > 0
+        and abs(h["realised_step_ratio"] - scale) < 0.0001
+        and math.isclose(h["applied_step_norm"] / h["computed_step_norm"], h["realised_step_ratio"], rel_tol=1e-8),
+        here + " head norm",
+    )
+    wa = summary["weight_average"]
+    subset(
+        wa,
+        dict(
+            averaged_numel=NET_SHA[arch],
+            mode="ema",
+            decay=0.996,
+            start_share=0.0,
+            points=steps,
+            first_update=1,
+            last_update=steps,
+            initialised_from="carried_state",
+            total_updates=prior["weight_average"]["total_updates"] + steps,
+            sha256=t["outputs"]["model_avg"]["sha256"],
+        ),
+        here + " EMA",
+    )
+    require(
+        wa["carried_from"]["sha256"] == ema and bool(t["outputs"]["weight_average_state"]["sha256"]),
+        here + " EMA state",
+    )
+    mechanism = dict(
+        line=line,
+        generation=g,
+        after_fork=offset,
+        games=3840,
+        rows=rows,
+        post_book_plies=plies,
+        updates=steps,
+        window_rows=window,
+        ema_total_updates=wa["total_updates"],
+        lr=[lr, lr],
+        **rs,
+        minutes=elapsed / 60 / NS if elapsed is not None else None,
+        computed_norm=h["computed_step_norm"],
+        applied_norm=h["applied_step_norm"],
+        head_ratio=h["realised_step_ratio"],
+        heldout_before=summary["heldout_before"],
+        heldout_after=summary["heldout_after"],
+    )
+    extra = dict(
+        train_wall=summary["wall_seconds"],
+        collect_wall=stats["wall_seconds"],
+        paused=stats["paused_seconds"],
+        active=stats["active_seconds"],
+        ema_heldout=wa.get("heldout_average"),
+        snapshot_resume=bool(summary.get("resumed_from_snapshot")),
+        stored_fraction=rows / (3840 * plies),
+    )
+    for split in (mechanism["heldout_before"], mechanism["heldout_after"]):
+        require(
+            all(math.isfinite(split[f]) and split[f] >= 0 for f in ("value_nll", "policy_ce")),
+            here + " held-out logs",
+        )
+    return mechanism, extra
+
+
+def periods(records):
+    """Unweighted means across generations. Counts and resource columns retain their natural totals."""
+    totals = ("games", "rows", "window_rows", "updates", "wrong", "resigned", "triggered", "played_out")
+    means = ("applied_norm", "computed_norm", "head_ratio", "post_book_plies", "stored_fraction")
+    out = {k: sum(x[k] for x in records) for k in totals}
+    out.update({k: st.mean(x[k] for x in records) for k in means})
+    for phase in ("heldout_before", "heldout_after", "ema_heldout"):
+        if all(x.get(phase) for x in records):
+            out[phase] = {k: st.mean(x[phase][k] for x in records) for k in ("policy_ce", "value_nll")}
+    out.update(
+        first=records[0]["generation"],
+        last=records[-1]["generation"],
+        n=len(records),
+        lr=records[-1]["lr"],
+        ema_total_updates=records[-1]["ema_total_updates"],
+        collect_seconds=sum(x["collect_wall"] for x in records),
+        train_seconds=sum(x["train_wall"] for x in records),
+        pauses_seconds=sum(x["paused"] for x in records),
+        snapshot_resumes=sum(x["snapshot_resume"] for x in records),
+        false_resign_wilson95=wilson(out["wrong"], out["played_out"]),
+    )
+    return out
+
+
+def read_times(a, si):
+    intervals = []
+    for line, rd in [("M", si["run"]), ("T", FORK)]:
+        if not a.path(rd + "/timeline.txt").exists():
+            continue
+        pending = None
+        tick = 0
+        for row in a.projected(rd + "/timeline.txt", b" VHD "):
+            m = re.fullmatch(r"(\S+) VHD ([MT]) gen (\d+) collect\+train (start|rc=(\d+)) mono_ns=(\d+)", row)
+            require(m and m[2] == line and int(m[6]) > tick, "malformed or reversed timing " + line)
+            tick = int(m[6])
+            g = int(m[3])
+            wall = timestamp(m[1])
+            if m[4] == "start":
+                require(pending is None and wall + 1200 < si["deadline"], "nested or late generation start")
+                pending = (tick, g, wall)
+            else:
+                require(pending and pending[1] == g, "unpaired exit")
+                start, _, begin = pending
+                require(abs((tick - start) / NS - (wall - begin)) < 2, "monotonic and wall clocks disagree")
+                intervals.append([start, tick, line, g, int(m[5]), begin, wall])
+                pending = None
+        require(pending is None, "unclosed timing interval")
+    return sorted(intervals)
+
+
+def choose(costs, stopped, n):
+    m, t = costs["M"], costs["T"]
+    if stopped["M"] is not None:
+        return "MSTOP"
+    t_open = stopped["T"] is None and len(t) < 5 * n // 4
+    if len(m) == n:
+        return "T" if t_open and sum(t) < sum(m) else "DONE"
+    return "T" if t_open and sum(t) < sum(m) else "M"
+
+
+def match_time(m, t, stop):
+    target = sum(m)
+    prefix = list(itertools.accumulate(t))
+    k = None
+    if stop is not None:
+        state, reason = "STOPPED (false resign)", "T false resign"
+    elif not t or sum(t) < target:
+        state, reason = "UNREAD", "T did not reach control time before the cap"
+    else:
+        delta = [abs(x - target) for x in prefix]
+        k = delta.index(min(delta)) + 1
+        require(len(t) <= k + 1, "extra treatment generations")
+        if k < 4:
+            state, reason = "UNREAD", "fewer than four generations"
+        elif delta[k - 1] * 20 > target:
+            state, reason = "UNREAD", "time mismatch exceeds 5%"
+        else:
+            state, reason = "READ", "nearest elapsed time"
+    return dict(
+        n=len(m),
+        K=k,
+        state=state,
+        reason=reason,
+        actual_t=len(t),
+        k_ns=prefix[k - 1] if k else None,
+        target_ns=target,
+    )
+
+
+def chronology(a, si):
+    intervals = read_times(a, si)
+    require(not intervals or a.path(FORK).is_dir(), "attempts before T preparation")
+    records = {k: [] for k in HEAD}
+    costs = {k: [] for k in HEAD}
+    stopped = {k: None for k in HEAD}
+    counts = {k: [0, 0] for k in HEAD}
+    b = si["base"]
+    templates = {stage: manifest(a, si["run"], b, stage)["config"]["settings"] for stage in ("collect", "train")}
+    wall = si["started_unix"]
+    tick = 0
+    accrued = 0
+    for start, end, line, g, rc, begin, exit_wall in intervals:
+        require(start > tick and begin >= wall and exit_wall >= begin, "timing overlap or reversal")
+        tick, wall = end, exit_wall
+        i = len(costs[line]) + 1
+        require(line == choose(costs, stopped, si["n_gens"]) and g == b + i, "line order or retry drift")
+        accrued += end - start
+        if rc:
+            continue
+        rd = si["run"] if line == "M" else FORK
+        rec, extra = generation(a, line, rd, g, i, si["arch"], si["lr"], templates, accrued)
+        costs[line].append(accrued)
+        accrued = 0
+        records[line].append(rec)
+        a.rows.append({**rec, **extra})
+        counts[line][0] += rec["wrong"]
+        counts[line][1] += rec["played_out"]
+        if wilson(*counts[line])[0] > 0.025:
+            stopped[line] = i
+    for key in HEAD:
+        rd = si["run"] if key == "M" else FORK
+        observed = {
+            p.parent.parent.name
+            for p in a.path(rd + "/loop").glob("gen_*/train/manifest.json")
+            if p.parent.parent.name > f"gen_{b:04d}"
+        }
+        require(observed == {f"gen_{b + j:04d}" for j in range(1, len(records[key]) + 1)}, "timeline coverage " + key)
+        unsealed = {p.name for p in a.path(rd + "/loop").glob("gen_*") if p.name > f"gen_{b:04d}"} - observed
+        if unsealed:
+            require(
+                accrued and intervals[-1][2] == key and unsealed == {f"gen_{b + len(records[key]) + 1:04d}"},
+                "untracked generation",
+            )
+    status = choose(costs, stopped, si["n_gens"])
+    require(status in HEAD or accrued == 0, "failed work past finish")
+    pools = {
+        ln: dict(wrong=c[0], played_out=c[1], wilson=wilson(*c) if c[1] else None, stopped_at=stopped[ln])
+        for ln, c in counts.items()
+    }
+    a.result["timeline"] = dict(intervals=intervals, times_ns=costs, pools=pools, pending=status, unsealed_ns=accrued)
+    a.result["stages"].update(
+        attempt_hours={ln: sum(z[1] - z[0] for z in intervals if z[2] == ln) / (3600 * NS) for ln in HEAD},
+        failed_attempt_hours=sum(z[1] - z[0] for z in intervals if z[4]) / (3600 * NS),
+    )
+    if status != "DONE":
+        return None
+    k = match_time(costs["M"], costs["T"], stopped["T"])
+    full = {**k, "attempts": intervals, "times_ns": costs, "pools": pools}
+    a.result["time_match"] = k
+    if a.path(VHD + "/k.json").is_file():
+        same(a.local("k"), full, "time match seal")
+    else:
+        return None
+    if a.path(VHD + "/mechanism.json").is_file():
+        same(a.local("mechanism"), records["M"] + records["T"], "mechanism")
+    return full
+
+
+def parse_game(x, book, label, sims, budget):
+    i = x["pair_id"]
+    op = book[i]
+    root, moves = op["line"].split("|")
+    moves = moves.split()
+    white = x["half"] == 0
+    subset(
+        x,
+        dict(
+            opening_id=op["id"],
+            opening_root_fen=root.strip(),
+            opening_uci=moves,
+            label=label,
+            draw_rule="threefold",
+            sims=int(sims),
+            lc0_nodes=budget,
+        ),
+        label + " game",
+    )
+    require(x["we_are_white"] is white and x["half"] in (0, 1), "colour " + label)
+    plies = x["plies"]
+    end = x["termination"]
+    require(
+        type(plies) is int and 0 <= plies <= 600 and isinstance(x["moves"], list) and len(x["moves"]) == plies,
+        label + " ply count",
+    )
+    require(
+        end in ("syzygy", "rules", "max_plies")
+        and (end == "max_plies") == (x["result"] == "*")
+        and (end != "max_plies" or plies == 600),
+        label + " adjudication",
+    )
+    root_white = root.split()[1] == "w"
+    opponent_starts = (root_white == (len(moves) % 2 == 0)) != white
+    n = plies // 2 + int(plies % 2 == 1 and opponent_starts)
+    reports = x["lc0_reported_nodes"]
+    require(
+        isinstance(reports, list) and len(reports) == n and all(type(t) is int and t >= 1 for t in reports),
+        label + " nodes per turn",
+    )
+    result = {"1-0": 1, "1/2-1/2": 0.5, "0-1": 0, "*": None}[x["result"]]
+    points = result if white or result is None else 1 - result
+    require(x["our_score"] == points, label + " score inconsistent with result")
+    return points, reports
+
+
+def cell(a, rd, net, g, s, rung, chunk, pilot=False, origin=None):
+    """Recount each row before looking at a summary or cell digests."""
+    label = ("pilot_" if pilot else "") + f"{rung}_{net}{g}_s{s}_c{chunk}"
+    require(label not in a.cells, "duplicate cell " + label)
+    d = f"{origin or a.run}/cells/{label}/"
+    offset = chunk * 100
+    start = range(offset, offset + 100)
+    cfg = a.obj(d + f"settings_{label}.json")
+    ours, sf = cfg["ours"], cfg["lc0"]
+    digest = model(a, rd, g)
+    tb = ours["syzygy"]
+    require(sha(tb.encode()) == "6aad1182d75bb222578076f5acc0c656a77df466f5871b0f2ccd5aa4094011a7", "tablebase pair")
+    subset(cfg, dict(draw_rule="threefold", max_plies=600, git_head=MATCH, label=label), label)
+    subset(
+        cfg["openings"],
+        dict(ids=[a.book[i]["id"] for i in start], pair_offset=offset, pairs=100, sha256=PINS[BOOK]),
+        "opening slice",
+    )
+    subset(
+        ours,
+        dict(
+            sha256=digest,
+            sims=int(s),
+            seed=2026120814,
+            rng=f"default_rng([2026120814, {offset}])",
+            search=a.search,
+            gumbel_spec=GUMBEL,
+            gumbel_add_noise=False,
+            temperature=0.1,
+            device="cuda",
+            eval_max_batch=4096,
+            tb_max_pieces=6,
+            cuda_graphs=True,
+        ),
+        label + " evaluator",
+    )
+    handicap = rung.startswith("e")
+    options = [["Threads", "1"], ["Hash", "16"], ["SyzygyPath", tb], ["UCI_LimitStrength", str(handicap).lower()]]
+    if handicap:
+        options.append(["UCI_Elo", rung[1:]])
+    nodes = 4096 if handicap else int(rung[1:])
+    subset(
+        sf,
+        dict(
+            name="SF_" + rung,
+            go="go nodes " + str(nodes),
+            options=options,
+            options_source="--engine-option",
+            procs=8,
+            binary_sha256=PINS[ENGINE],
+            per_move="ucinewgame + position fen <root> moves <...>",
+        ),
+        label + " opponent",
+    )
+    require(
+        any("Stockfish dev-20260420-ed651aab" in x for x in sf["id"])
+        and any(re.search(r"Found [1-9]\d* .*tablebase", x) for x in sf["tb_lines"]),
+        label + " engine or tables",
+    )
+    results = {}
+    counts = collections.Counter()
+    reports = []
+    plies = 0
+    for raw in a.read(d + f"games_{label}.jsonl").splitlines():
+        x = json.loads(raw)
+        key = (x["pair_id"], x["half"])
+        require(key[0] in start and key not in results, label + " duplicate or off-book half")
+        points, seen = parse_game(x, a.book, label, s, nodes)
+        results[key] = points
+        reports.extend(seen)
+        counts[x["termination"]] += 1
+        plies += x["plies"]
+    require(
+        len(results) == 200 and reports and 0.9 * nodes <= st.median(reports) <= 1.1 * nodes,
+        label + " incomplete or off budget",
+    )
+    scored = [p for p in results.values() if p is not None]
+    summary = a.obj(d + f"summary_{label}.json")
+    tally = dict(W=scored.count(1), D=scored.count(0.5), L=scored.count(0), unresolved_max_plies=200 - len(scored))
+    subset(
+        summary,
+        dict(
+            tally,
+            label=label,
+            pair_offset=offset,
+            pairs=100,
+            games=200,
+            finished=len(scored),
+            score=st.mean(scored) if scored else None,
+            terminations=dict(counts),
+            checkpoint_sha256=digest,
+        ),
+        label + " summary",
+    )
+    done = a.read(d + "DONE")
+    if a.mode != "vgr":
+        files = [
+            f"{name}_{label}.{ext}" for name, ext in (("games", "jsonl"), ("summary", "json"), ("settings", "json"))
+        ]
+        require(json.loads(done) == {f: a.digest(d + f) for f in files}, label + " marker digest")
+    pairs = {i: sum(0.5 if results[i, h] is None else results[i, h] for h in (0, 1)) / 2 for i in start}
+    started = timestamp(cfg["started"]) if "started" in cfg else None
+    require(a.fixture or (started and summary["wall_s"] > 0), label + " missing cell timer")
+    a.cells[label] = dict(
+        source=origin or a.run,
+        **tally,
+        total_plies=plies,
+        reported_turns=len(reports),
+        median_nodes=st.median(reports),
+        pilot=pilot,
+        rung=rung,
+        net=net + str(g),
+        depth=int(s),
+        pair_offset=offset,
+        terminations=dict(counts),
+        score=st.mean(pairs.values()),
+        started=started,
+        wall_s=summary.get("wall_s"),
+        ours_search_s=summary.get("ours_search_s"),
+        sf_wall_s=summary.get("lc0_wall_s"),
+    )
+    a.pairs[label] = pairs
+    return pairs
+
+
+def pilot_walk(a, nets, initial):
+    order = E if a.mode == "vgr" else ORDER
+    out = {}
+    visits = {}
+    for s in DEPTHS:
+        first = initial[s]
+        require(first in OLD, "unknown VLR rung")
+        rung = first if first in E else "e2500"
+        scores = {}
+        visits[s] = []
+        while rung not in scores:
+            all_pairs = []
+            visit = []
+            for chunk in (18, 19):
+                for rd, net, g in nets:
+                    all_pairs.extend(cell(a, rd, net, g, s, rung, chunk, True).values())
+                    visit.append(f"pilot_{rung}_{net}{g}_s{s}_c{chunk}")
+            visits[s].append(visit)
+            scores[rung] = p = st.mean(all_pairs)
+            if p == 0.5 or (len(scores) == 4 and a.mode != "vgr"):
+                break
+            i = order.index(rung) + (1 if p > 0.5 else -1)
+            if i < 0 or i >= len(order):
+                break
+            rung = order[i]
+        chosen = min(scores, key=lambda r: (round(abs(scores[r] - 0.5), 9), -order.index(r)))
+        out[s] = dict(pilot_mean=scores, rung=chosen, bracketed=min(scores.values()) <= 0.5 <= max(scores.values()))
+    seal = a.local("rungs")
+    if a.mode == "vgr":
+        for s in DEPTHS:
+            subset(seal[s], dict(rung=out[s]["rung"], pilot_mean=out[s]["pilot_mean"]), "VGR pilot")
+    else:
+        same(seal, out, "pilot")
+    a.result["pilot"] = out
+    planned = [
+        name for round_ in itertools.zip_longest(*visits.values(), fillvalue=[]) for group in round_ for name in group
+    ]
+    return {s: result["rung"] for s, result in out.items()}, planned
+
+
+def paired(terms):
+    """Delta method with opening clusters shared across sides, lines and depths."""
+    keys = sorted(next(iter(terms))[1])
+    require(len(keys) >= 2 and all(sorted(p) == keys for w, p in terms), "unaligned pair IDs")
+    gap = 0.0
+    influence = [0.0] * len(keys)
+    for weight, sample in terms:
+        avg = st.mean(sample.values())
+        if not 0.10 <= avg <= 0.90:
+            return None
+        gap += weight * 400 * math.log10(avg / (1 - avg))
+        slope = weight * 400 / (math.log(10) * avg * (1 - avg))
+        for i, key in enumerate(keys):
+            influence[i] += slope * (sample[key] - avg)
+    return gap, st.stdev(influence) / math.sqrt(len(keys))
+
+
+def combine(blocks):
+    if any(b is None for b in blocks):
+        return None
+    require(len(blocks) == 4, "pool size")
+    effects, errors = map(list, zip(*blocks))
+    sd = st.stdev(effects)
+    gap = st.mean(effects)
+    se = math.hypot(*errors) / 4
+    return dict(
+        diff=gap,
+        se=se,
+        lo=gap - 1.96 * se,
+        hi=gap + 1.96 * se,
+        between_sd=sd,
+        between_se=sd / 2,
+        per_gen=effects,
+        per_gen_se=errors,
+        how="mean of 4 paired blocks",
+    )
+
+
+def matches(a, nets, rungs):
+    d = {s: [[], []] for s in DEPTHS}
+    planned = []
+    for block in range(4):
+        for s in DEPTHS:
+            for line in d[s]:
+                line.append({})
+            for chunk in (block * 2, block * 2 + 1, block * 2 + 8, block * 2 + 9):
+                for i, (rd, net, last) in enumerate(nets):
+                    g = last + block - 3
+                    p = cell(a, rd, net, g, s, rungs[s], chunk)
+                    d[s][i][block].update(p)
+                    planned.append(f"{rungs[s]}_{net}{g}_s{s}_c{chunk}")
+    diffs, halves, stats = {}, {}, {}
+    both = [[] for _ in range(4)]
+    for s, (m, t) in d.items():
+        ratings = [paired([(1, y), (-1, x)]) for x, y in zip(m, t)]
+        block = []
+        for i, (x, y) in enumerate(zip(m, t)):
+            both[i].extend([(0.5, y), (-0.5, x)])
+            block.append(
+                dict(pairs=len(x), control=st.mean(x.values()), treatment=st.mean(y.values()), gap_se=ratings[i])
+            )
+        halves[s] = []
+        for second in (False, True):
+
+            def cut(p):
+                return {i: v for i, v in p.items() if (i >= 800) == second}
+
+            halves[s].append(combine([paired([(1, cut(y)), (-1, cut(x))]) for x, y in zip(m, t)]))
+        scores = []
+        for group in (m, t):
+            flat = {k: x for p in group for k, x in p.items()}
+            require(set(flat) == set(range(1600)) and all(len(x) == 400 for x in group), "exact deciding pool")
+            scores.append(st.mean(flat.values()))
+        stats[s] = dict(blocks=block, control=scores[0], treatment=scores[1])
+        diffs[s] = combine(ratings) if all(0.25 <= x <= 0.75 for x in scores) else None
+    mean = combine([paired(clusters) for clusters in both]) if all(diffs.values()) else None
+    a.result["scores"] = stats
+    return dict(word=verdict(diffs), diffs=diffs, halves=halves, mean_of_depths=mean), planned
+
+
+def stages(a):
+    """Bracketed arms.log times, including gate stalls inside a bracket. All units are seconds."""
+    elapsed = collections.Counter()
+    open_events = {}
+    closed = []
+    issues = []
+    for tm, msg in a.log:
+        m = re.match(r"(stage 0 \S+|([GMT]) to generation \d+): (start|rc=\d+)", msg)
+        c = re.match(r"cell (\S+) (start|done)\b", msg)
+        recovered = re.fullmatch(r"recovered completed cell (\S+) without replay", msg)
+        if m:
+            key = m[1]
+            phase = "stage0" if m[2] is None else "generation_" + m[2]
+            start = m[3] == "start"
+        elif c or recovered:
+            key = (c or recovered)[1]
+            phase = "pilot" if key.startswith("pilot_") else "deciding"
+            start = c and c[2] == "start"
+        elif msg.startswith("preparing T from ") or msg == "T prepared":
+            key = phase = "prepare"
+            start = msg != "T prepared"
+        else:
+            continue
+        if start:
+            if key in open_events:
+                issues.append(dict(label=key, reason="earlier attempt lacks exit", begin=open_events[key]))
+            open_events[key] = tm
+        elif key in open_events:
+            t0 = open_events.pop(key)
+            elapsed[phase] += tm - t0
+            closed.append(dict(phase=phase, label=key, start=t0, end=tm, seconds=tm - t0, recovered=bool(recovered)))
+        else:
+            issues.append(dict(label=key, reason="exit lacks start", end=tm))
+    issues.extend(dict(label=k, begin=t, reason="no exit") for k, t in open_events.items())
+    if issues:
+        a.notes.append(
+            "Some attempts have no closed log interval. Driver phase subtotals omit them. The total elapsed span includes gaps."
+        )
+    if any(x["recovered"] for x in closed):
+        a.notes.append("Recovered cells may include downtime in their log intervals. See engine timers separately.")
+    span = a.log[-1][0] - a.log[0][0] if a.log else None
+    a.result["stages"] = dict(
+        arms_elapsed_s=span,
+        arms_hours={k: v / 3600 for k, v in elapsed.items()},
+        logged_intervals=closed,
+        unpaired=issues,
+        not_bracketed_s=None if span is None else span - sum(elapsed.values()),
+        gate_retry_messages=sum("rc 8" in msg and "retry" in msg for _, msg in a.log),
+    )
+
+
+def enough_for_cell(a, stamp, deadline):
+    return stamp + a.cell_reserve < deadline
+
+
+def validate_schedule(a, expected):
+    timing = a.result["stages"]
+    entries = timing["logged_intervals"]
+    completed = [item for item in entries if item["phase"] in ("pilot", "deciding")]
+    actual = [e["label"] for e in completed]
+    # A restart can advance one pilot depth before the other. Within each depth the walk is fixed.
+    n = sum(name.startswith("pilot_") for name in expected)
+    require(actual[n:] == expected[n:] and all(x.startswith("pilot_") for x in actual[:n]), "deciding chronology")
+    for depth in DEPTHS:
+        require(
+            [v for v in actual[:n] if "_s" + depth + "_" in v]
+            == [v for v in expected[:n] if "_s" + depth + "_" in v],
+            "pilot chronology " + depth,
+        )
+    require(
+        all(m[1] in expected for _, msg in a.log if (m := re.match(r"cell (\S+) start ", msg))), "unexpected attempt"
+    )
+    done = {x.parent.name for x in a.path(a.run + "/cells").glob("*/DONE")}
+    require(done == set(expected), "extra or missing cell marker")
+    if a.mode != "vgr":
+        si = a.result["start"]
+        intervals = a.result["timeline"]["intervals"]
+        require(any(m.startswith("start: ") for tm, m in a.log), "missing driver start")
+        if not a.fixture:
+            launched = [e for e in entries if e["phase"].startswith("generation_")]
+            for start, end, line, g, rc, ts, te in intervals:
+                require(
+                    any(
+                        e["label"] == f"{line} to generation {g}" and e["start"] <= ts and te < e["end"] + 1
+                        for e in launched
+                    ),
+                    "attempt outside launcher bracket",
+                )
+            require(
+                not any(e["start"] + 1800 >= si["deadline"] for e in entries if e["phase"] == "prepare"),
+                "late preparation",
+            )
+            if completed:
+                require(intervals[-1][-1] < completed[0]["start"] + 1, "evaluation before training end")
+                require(
+                    all(
+                        enough_for_cell(a, tm, si["deadline"])
+                        for tm, msg in a.log
+                        if re.match(r"cell \S+ start ", msg)
+                    ),
+                    "late cell",
+                )
+        if completed:
+            anchors = [t for t, m in a.log if m.startswith("VHD pilot ")]
+            require(
+                anchors
+                and max(x["end"] for x in completed if x["phase"] == "pilot")
+                <= anchors[0]
+                <= min(x["start"] for x in completed if x["phase"] == "deciding"),
+                "rung seal order",
+            )
+    for e in completed:
+        observed = a.cells[e["label"]]["started"]
+        if observed is not None:
+            require(e["start"] <= observed <= e["end"], "settings outside cell bracket")
+    for role in ("pilot", "deciding"):
+        data = [x for x in a.cells.values() if x["source"] == a.run and x["pilot"] == (role == "pilot")]
+        if data:
+            clocks = {
+                field: sum(c[field] for c in data) / 3600 if all(c[field] is not None for c in data) else None
+                for field in ("wall_s", "ours_search_s", "sf_wall_s")
+            }
+            timing[role + "_engine_hours"] = {k[:-2]: v for k, v in clocks.items()}
+
+
+def summarize(a):
+    blocks = {}
+    tm = a.result.get("time_match", {})
+    for ln in HEAD:
+        rows = [r for r in a.rows if r["line"] == ln]
+        if not rows:
+            continue
+        summary = {"trained": periods(rows)} if a.mode != "vgr" else {}
+        if len(rows) >= 3 and a.mode != "vgr":
+            summary["first_three"] = periods(rows[:3])
+        k = len(rows) if ln == "M" or a.mode == "vgr" else tm.get("K")
+        usable = a.mode == "vgr" or tm.get("state") == "READ"
+        if usable and k and k >= 4:
+            summary["last_four"] = periods(rows[k - 4 : k])
+            if k < len(rows):
+                summary["surplus"] = periods(rows[k:])
+        blocks[ln] = summary
+    a.result["mechanism"] = blocks
+    if a.mode != "vgr":
+        a.result["stages"]["training_inner_hours"] = {
+            line: {key: windows["trained"][key + "_seconds"] / 3600 for key in ("collect", "train", "pauses")}
+            for line, windows in blocks.items()
+        }
+
+
+def final_vhd(a, si, k):
+    state = k["state"]
+    nets = []
+    planned = []
+    if state == "READ":
+        nets = [(si["run"], "M", si["base"] + si["n_gens"]), (FORK, "T", si["base"] + k["K"])]
+        rungs, pilot = pilot_walk(a, nets, si["rungs"])
+        details, planned = matches(a, nets, rungs)
+        planned = pilot + planned
+        require(len(planned) == len(pilot) + 64, "deciding cells")
+    else:
+        a.result["pilot"] = {}
+        details = dict(word=state, diffs={}, mean_of_depths=None, halves={})
+        require(a.local("rungs") == {}, "unexpected rungs")
+    validate_schedule(a, planned)
+    treatment = details["word"] == "HELPS"
+    which = FORK if treatment else si["run"]
+    last = si["base"] + (k["K"] if treatment else si["n_gens"])
+    weights, replay = checkpoint(a, which, last)
+    net = ("T" if treatment else si["line"]) + str(last)
+    decision = dict(
+        start_net=si["net"],
+        arch=si["arch"],
+        lr=si["lr"],
+        n_gens=si["n_gens"],
+        K_T=k["K"],
+        actual_t=k["actual_t"],
+        durations_ns=dict(M=k["target_ns"], T=k["k_ns"]),
+        pools=k["pools"],
+        eligibility=k["reason"],
+        rungs=a.result["pilot"],
+        arms={"T": details},
+        main_line_next=net,
+        adopted_arm="T" if treatment else None,
+        next_run=which,
+        next_generation=last,
+        next_mult=0.5 if treatment else 0.25,
+        next_digests=weights,
+        next_replay=replay,
+        evidence={n: a.digest(VHD + "/" + n) for n in ("start.json", "k.json", "rungs.json")},
+    )
+    same(a.local("rule"), decision, "registered decision")
+    require(a.path(VHD + "/mechanism.json").is_file(), "missing mechanism")
+    require(
+        a.log[-1][1]
+        == f"finished: T - M: {details['word']}. Continue {net} in {which}, head x{decision['next_mult']}",
+        "terminal message",
+    )
+    a.result.update(status="VERIFIED", decision=decision)
+    if treatment and k["K"] < k["actual_t"]:
+        a.notes.append("Continue from the adopted prefix. A later T checkpoint is surplus and must stay separate.")
+
+
+def vgr(a):
+    """Historical cross-check restricted to the completed two-line comparison. Never reads VLR cells."""
+    require(a.log and a.log[-1][1].startswith("finished:"), "VGR unfinished")
+    net_pair = [("run_VH", "VH", 187), ("run_VGR", "G", 31)]
+    a.notes.append(
+        "Historical VGR late comparison and VH151 reference, including eight inherited VFE2 cells. M denotes VH, T denotes G. The VHD schedule and adoption rule do not apply."
+    )
+    for key, (rd, _, g) in zip(HEAD, net_pair):
+        # Both VGR lines use the same .25 multiplier.
+        template = {stage: manifest(a, rd, g - 4, stage)["config"]["settings"] for stage in ("collect", "train")}
+        for j in range(g - 3, g + 1):
+            row, extra = generation(
+                a, "M", rd, j, j - (g - 4), "s256x8" if key == "M" else "s256x12", 0.0005, template, None
+            )
+            a.rows.append({**row, "line": key, **extra})
+    rg, pl = pilot_walk(a, net_pair, {"100": "e2200", "256": "e2500"})
+    arm, plan = matches(a, net_pair, rg)
+    # VGR alternated depths per chunk and added VH151 as a third net.
+    # Its last block of VH151 cells was reused from VFE2, so charge it no new hours.
+    order = []
+    control = {s: [] for s in DEPTHS}
+    for j in range(4):
+        samples = {s: ({}, {}) for s in DEPTHS}
+        for chunk in (2 * j, 2 * j + 1, 2 * j + 8, 2 * j + 9):
+            for s in DEPTHS:
+                label = f"{rg[s]}_VH{184 + j}_s{s}_c{chunk}"
+                order.extend([label, f"{rg[s]}_G{28 + j}_s{s}_c{chunk}"])
+                samples[s][0].update(a.pairs[label])
+                samples[s][1].update(
+                    cell(a, "run_VH", "VH", 151, s, rg[s], chunk, origin="run_VFE2next" if j == 3 else None)
+                )
+                if j < 3:
+                    order.append(f"{rg[s]}_VH151_s{s}_c{chunk}")
+        for s, (new, old) in samples.items():
+            control[s].append(paired([(1, new), (-1, old)]))
+    validate_schedule(a, pl + order)
+    seal = a.local("rule")
+    main = {s: combine(control[s]) for s in DEPTHS}
+    same(seal["main_line"]["diffs"], main, "VGR main line vs VH151")
+    a.result["vs_VH151"] = main
+    require(seal["rungs"] == rg and seal["K_G"] == 31, "VGR horizon")
+    expected = {k: arm[k] for k in ("diffs", "mean_of_depths", "word")}
+    same(seal["arms"]["G"], expected, "VGR historical comparison")
+    a.result.update(status="VERIFIED VGR COMPARISON", comparison=arm)
+
+
+def derive(a, manifest_file):
+    a.clock_log()
+    stages(a)
+    if a.mode == "vgr":
+        a.pins(None)
+        vgr(a)
+        return
+    if not a.path(VHD + "/start.json").is_file():
+        require(not a.path(VHD + "/rule.json").exists(), "decision without initializer")
+        a.notes.append("No VHD start seal.")
+        return
+    a.pins(manifest_file)
+    si = parent(a)
+    if not a.fixture and a.log:
+        a.result["stages"]["start_check_to_last_log_hours"] = (a.log[-1][0] - si["started_unix"]) / 3600
+        a.result["stages"]["terminal_overrun_s"] = max(0, a.log[-1][0] - si["deadline"])
+    k = chronology(a, si)
+    finished = a.log and a.log[-1][1].startswith("finished:")
+    if finished:
+        require(k is not None, "terminal result without complete schedule")
+        final_vhd(a, si, k)
+    else:
+        a.notes.append("No final completion record. No partial strength contrast was read.")
+        a.result["pending_reason"] = (
+            "control false-resign stop" if a.result["timeline"]["pending"] == "MSTOP" else "no terminal seal"
+        )
+        a.result["checkpoint_status"] = {
+            k: a.path(VHD + "/" + k + ".json").is_file() for k in ("start", "k", "rungs", "rule", "mechanism")
+        }
+        a.result["completed_cell_count"] = sum(1 for _ in a.path(VHD + "/cells").glob("*/DONE"))
+
+
+USAGE = """# Independent audit
+
+Copy readout.py to new CPU scratch space outside the bank. The script uses only the Python standard library and reads every bank source as inert data. Use an isolated CPython 3.10 executable and two low-priority cores. Each invocation requires a new output name.
+
+```sh
+nice -n 19 taskset -c 24,25 "$SEAL_PY" -IB readout.py "$BANK" "$NEW_OUT" --manifest "$REGISTERED_SHA256"
+(cd "$NEW_OUT" && sha256sum -c SHA256SUMS)
+```
+
+Supply the reviewed six-file SHA256 manifest from the registered VHD installer build separately. Names must be bare filenames. Check its identity independently before trusting the run. A local hash alone cannot prove a PR was reviewed or merged. The audit verifies installed bytes and fixed dependencies. It does not query remote services or execute the official decision. Use the registered command for the official seal. Keep the analysis and data outside all source worktrees.
+
+The default mode inspects VHD. It will not evaluate incomplete games or show early strength. Without a start or terminal marker, expect NO DECISION. A safety stop on M also prevents a successor. Inconsistent data return INVALID with no reported strength. A fully sealed STOPPED T or time mismatch can still have a verified fallback to M. Exit codes are 0 for verified, 2 for no decision and 3 for invalid.
+
+The production cutoff is 2026-12-16 at 22:00 EST. Reserves are strictly more than 1,800 seconds for preparation, 1,200 for a generation and 600 for a match job. The generation log contains the paired monotonic start and end. The cell log is the outer job bracket. Internal retry guard checks and subsecond launch times cannot be recovered from these records. Synthetic fixture clocks cannot verify physical deadlines. Only the known VHD3 synthetic rule digest permits the older fixture cutoff and reserve.
+
+For historical validation use `--mode vgr` without a manifest. This recounts the frozen VGR pilots, growth comparison and VH151 reference, including the eight reused VFE2 cells, and checks the eight terminal generations. It does not access later experiments' cells. The historical schedule and choice thresholds belong to VGR. For the supplied CPU stubs use `--mode fixture` and point --manifest at staged.sha256 with its sibling staged directory. This checks the non-launchable preview, uses transformed fixture inputs, and never counts synthetic clocks as real GPU usage.
+
+Inputs.json contains bank-relative source digests. A # suffix identifies a projection hashed as the concatenation of original lines containing the suffix, spaces around the marker included. For arms.log the marker is a space, the experiment code, a colon and a space. For timelines it is a space, VHD and a space. Projection excludes unrelated appended work. The manifest and preview hashes are separate supplied inputs. Each result directory includes its own script and SHA256SUMS. Treat it as sealed only once all sums verify.
+
+The audit uses raw outcomes and paired opening influences to calculate statistics independently. Comparison with logged numerical summaries allows 1e-10 absolute rounding error. All registered cutoffs and decisions use unrounded recomputed results except the specified nine-place ties. The audit does not adjudicate move legality or re-execute checkpoint arithmetic. It rehashes raw, averaged and EMA files and the replay tree for the parent and selected continuation. Other ancestry and generation checks use each manifest and the raw self-play results, with individual playing weights verified for all compared nets. VLR successor checks use predecessor seals. The independent VLR game audit remains a separate input to the launch decision.
+"""
+
+
+def fmt(v):
+    return "unavailable" if v is None else f"{v:.4f}"
+
+
+def report(a):
+    r = a.result
+    text = [
+        "# Independent " + ("VGR cross-check" if a.mode == "vgr" else "VHD readout"),
+        "",
+        f"**{r['status']}**",
+        "",
+    ]
+
+    def write(line=""):
+        text.append(line)
+
+    if a.fixture:
+        write(
+            "Synthetic rehearsal only. The scores, optimizer records and clocks cannot establish strength or throughput."
+        )
+        write()
+    if r.get("error"):
+        write("Verification stopped at " + r["error"] + ". No promotion or strength conclusion.")
+    if r.get("pending_reason"):
+        write(r["pending_reason"] + ". No promotion or strength conclusion.")
+    if r.get("decision"):
+        d = r["decision"]
+        arm = d["arms"]["T"]
+        write(
+            f"From {d['start_net']}, T minus M is **{arm['word']}**. The sealed continuation is {d['main_line_next']} with multiplier {d['next_mult']}."
+        )
+        write(
+            f"The selected scalar learning rate was {d['lr']}. Both readable lower 95% bounds must be positive to change the multiplier."
+        )
+    elif a.mode == "vgr" and r.get("comparison"):
+        arm = r["comparison"]
+        write(f"VGR growth comparison **{arm['word']}**. M denotes VH, T denotes G. These are historical controls.")
+    else:
+        arm = {}
+    if "limits" in r:
+        limit = r["limits"]
+        cutoff = dt.datetime.fromtimestamp(limit["cutoff"], dt.timezone.utc).isoformat()
+        write(f"Registered cutoff {cutoff}, cell reserve {limit['cell_reserve_s']} seconds.")
+    if r.get("time_match"):
+        k = r["time_match"]
+        write()
+        write(
+            f"Control trained {k['n']} generations in {k['target_ns'] / NS / 3600:.4f} attempt hours. T trained {k['actual_t']}. Eligibility was {k['reason']}."
+        )
+        if k["K"] is not None:
+            write(
+                f"Through K = {k['K']}, T used {k['k_ns'] / NS / 3600:.4f} attempt hours, {100 * (k['k_ns'] / k['target_ns'] - 1):+.3f}% relative to control. Surplus generations = {k['actual_t'] - k['K']}."
+            )
+    if r.get("pilot"):
+        write()
+        write("| Sims | Rung | Bracketed | M score | T score | T minus M (Elo) | SE | 95% limits |")
+        write("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for s in DEPTHS:
+            x = r["pilot"][s]
+            p = r["scores"][s]
+            gap = arm["diffs"][s]
+            result = (
+                "UNREAD | — | —"
+                if not gap
+                else f"{gap['diff']:+.3f} | {gap['se']:.3f} | [{gap['lo']:+.3f}, {gap['hi']:+.3f}]"
+            )
+            write(f"| {s} | {x['rung']} | {x['bracketed']} | {p['control']:.5f} | {p['treatment']:.5f} | {result} |")
+        write()
+        for s in DEPTHS:
+            scores = ", ".join(f"{name} {value:.5f}" for name, value in r["pilot"][s]["pilot_mean"].items())
+            write(f"- Pilot at {s} simulations visited {scores}")
+        if arm["mean_of_depths"]:
+            x = arm["mean_of_depths"]
+            write()
+            write(f"Descriptive paired depth mean {x['diff']:+.3f} [{x['lo']:+.3f}, {x['hi']:+.3f}].")
+        write()
+        write(
+            "Each depth uses 1,600 paired openings in four equal blocks. Unresolved cap results contribute half a point. The intervals condition on one training path and the opponent selected by the separate pilot. The same openings across depths induce dependence. The paired depth mean, half-panel splits and between-block dispersion are descriptive."
+        )
+    if r.get("timeline"):
+        if r.get("start"):
+            write()
+            write(
+                f"Base LR {r['start']['lr']}, M effective head rate {r['start']['lr'] * 0.25}, T effective head rate {r['start']['lr'] * 0.5}."
+            )
+        write()
+        for line, p in r["timeline"]["pools"].items():
+            if p["played_out"]:
+                lo, hi = p["wilson"]
+                write(
+                    f"{line} had {p['wrong']} wrong out of {p['played_out']} played-out triggers, Wilson [{100 * lo:.3f}%, {100 * hi:.3f}%]. First stopped prefix = {p['stopped_at'] or 'none'}."
+                )
+    if r.get("mechanism"):
+        write()
+        write("## Mechanism")
+        write()
+        write(
+            "| Line | Generation range | Updates | Window rows | EMA total at end | Applied / computed norm means | Ratio mean | WDL NLL before → after | Policy CE before → after | Post-book plies |"
+        )
+        write("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        for line, windows in r["mechanism"].items():
+            for key, b in windows.items():
+                before = b["heldout_before"]
+                after = b["heldout_after"]
+                write(
+                    f"| {line} {key} | {b['first']}–{b['last']} | {b['updates']} | {b['window_rows']} | {b['ema_total_updates']} | "
+                    f"{b['applied_norm']:.5f} / {b['computed_norm']:.5f} | {b['head_ratio']:.6f} | "
+                    f"{before['value_nll']:.5f} → {after['value_nll']:.5f} | {before['policy_ce']:.5f} → {after['policy_ce']:.5f} | {b['post_book_plies']:.3f} |"
+                )
+        write()
+        write(
+            "| Line | Games | Stored rows | Stored share | Triggered | Resigned | Wrong / played out | Snapshot resumes |"
+        )
+        write("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for line, windows in r["mechanism"].items():
+            for key, b in windows.items():
+                write(
+                    f"| {line} {key} | {b['games']} | {b['rows']} | {100 * b['stored_fraction']:.3f}% | "
+                    f"{b['triggered']} | {b['resigned']} | {b['wrong']} / {b['played_out']} | {b['snapshot_resumes']} |"
+                )
+        write()
+        write(
+            "Game and resignation counts use the indicated generations. Stored share averages stored rows per post-book ply across generations. Each checked average carried the preceding EMA state. "
+            "Updates and window rows are sums. Successive windows share rows. Losses, norms, realized ratios and plies are unweighted means across generations. Held-out positions change with self-play, and lines can diverge in game length, resignation and update count. These measurements do not identify a causal strength mechanism."
+        )
+    if r.get("stages"):
+        timing = r["stages"]
+        write()
+        write("## Elapsed time")
+        write()
+        span = timing["arms_elapsed_s"]
+        if span is not None:
+            write(
+                f"First to last driver log record {span / 3600:.4f} h. Unbracketed elapsed time {timing['not_bracketed_s'] / 3600:.4f} h."
+            )
+        if "start_check_to_last_log_hours" in timing:
+            write(
+                f"Parent check to last record {timing['start_check_to_last_log_hours']:.4f} h, elapsed beyond deadline {timing['terminal_overrun_s']:.1f} s."
+            )
+        write()
+        for k, x in timing["arms_hours"].items():
+            write(f"- {k} driver brackets total {x:.4f} h")
+        if "attempt_hours" in timing:
+            write(
+                f"- Process attempts total {sum(timing['attempt_hours'].values()):.4f} h, including {timing['failed_attempt_hours']:.4f} h on failed attempts"
+            )
+        for ln, inner in timing.get("training_inner_hours", {}).items():
+            write(
+                f"- {ln} inner collect {inner['collect']:.4f} h and train {inner['train']:.4f} h, recorded pauses {inner['pauses']:.4f} h"
+            )
+        for phase in ("pilot", "deciding"):
+            clocks = timing.get(phase + "_engine_hours")
+            if clocks:
+                write(
+                    f"- {phase} engine wall {fmt(clocks['wall'])} h, network search {fmt(clocks['ours_search'])} h, opponent {fmt(clocks['sf_wall'])} h"
+                )
+        write()
+        write(
+            "Driver intervals use wall-clock logs rounded to seconds. They can include gate waits and verification. The equal-time comparison uses monotonic launch intervals, including failed process attempts and excluding between-attempt gaps. Inner collector and trainer times are in the generation table. Engine search and opponent clocks can overlap. These clocks measure overlapping scopes and cannot be summed to infer device utilization."
+        )
+    for note in a.notes:
+        if a.fixture and note.startswith("Synthetic driver"):
+            continue
+        write()
+        write(note)
+    return "\n".join(text) + "\n"
+
+
+def save(a, out):
+    out.mkdir()
+    files = {
+        "Inputs.json": dump(a.inputs),
+        "Result.json": dump(a.result),
+        "Generations.json": dump(a.rows),
+        "Cells.json": dump(a.cells),
+        "REPORT.md": report(a),
+        "USAGE.md": USAGE,
+    }
+    for name, data in files.items():
+        (out / name).write_text(data)
+    (out / "readout.py").write_bytes(Path(__file__).read_bytes())
+    manifest = "".join(file_sha(p) + "  " + p.name + "\n" for p in sorted(out.iterdir()))
+    (out / "SHA256SUMS").write_text(manifest)
+    return sha(manifest.encode())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bank", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--mode", choices=["vhd", "vgr", "fixture"], default="vhd")
+    args = parser.parse_args()
+    bank, out = args.bank.resolve(strict=True), args.out.resolve()
+    if not sys.flags.isolated or not sys.flags.dont_write_bytecode or sys.version_info[:2] != (3, 10):
+        parser.error("use isolated CPython 3.10 with -IB")
+    if os.getpriority(os.PRIO_PROCESS, 0) != 19 or len(os.sched_getaffinity(0)) > 2:
+        parser.error("use nice 19 and at most two cores")
+    if not bank.is_dir() or any(p.is_relative_to(bank) for p in (Path.cwd(), Path(__file__).resolve(), out)):
+        parser.error("work outside the bank")
+    if out.exists() or args.out.is_symlink() or not out.parent.is_dir():
+        parser.error("use a new directory in an existing output root")
+    if (bank / ".scratch-only").is_file() != (args.mode == "fixture"):
+        parser.error("fixture marker and mode disagree")
+    a = Evidence(bank, args.mode)
+    try:
+        derive(a, args.manifest)
+        summarize(a)
+        for name in a.stamps:
+            a.check_stable(name)
+        first = a.log
+        a.clock_log()
+        require(first == a.log, "driver active")
+    except (Invalid, ValueError, KeyError, TypeError, IndexError, OSError, ZeroDivisionError, OverflowError) as exc:
+        # Never return a recommendation, partial score table or private exception path after a failed check.
+        message = str(exc) if isinstance(exc, Invalid) else type(exc).__name__
+        a.result = dict(mode=args.mode, status="INVALID", error=message, notes=a.notes)
+        a.cells.clear()
+        a.rows.clear()
+    digest = save(a, out)
+    print(a.result["status"], a.result.get("error", ""), "SHA256SUMS", digest)
+    return {"NO DECISION": 2, "INVALID": 3}.get(a.result["status"], 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
