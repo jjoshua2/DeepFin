@@ -63,3 +63,53 @@ Require a complete replay of the schedule and seals. An error gives UNREAD. Scor
 **HELPS** requires both lower bounds strictly above zero. **HARM** requires either upper bound strictly below zero on a readable comparison. Otherwise **NOT RESOLVED**. Only HELPS warrants a longer confirmation. No automatic adoption even on HELPS. The intervals condition on these checkpoints and this repeated opening panel. They omit training-seed variance and do not imply fixed-clock match strength.
 
 Report both effects and intervals, halves, between-block dispersion and a paired depth mean as diagnostics. Report actual generation and match job hours, refusal time, wall time, games and rows per hour, policy drift, held-out losses, safety, gate trajectory and search seconds by depth. Distinguish observed CPU block visits from CUDA graph execution. Bank the raw artifacts and independently recheck decisions before publication.
+
+## Verdict on 2026-12-16
+
+**NOT RESOLVED.** Repeating the middle four blocks did not earn a longer training test. At the registered time budget the repeat produced **7,680 fewer self-play games**. It scored a little higher at 100 simulations and lower at 256. Both paired intervals include zero. Keep the eight-block recipe. This pilot makes no automatic checkpoint promotion.
+
+| Sims | Opponent | M W/D/L | T W/D/L | M score | T score | T − M, Elo [95% interval] |
+|---|---|---|---|---:|---:|---:|
+| 100 | e2350 | 1427/228/1545 | 1442/242/1516 | 48.16% | 48.84% | +4.78 [−11.55, +21.11] |
+| 256 | n768 | 1331/273/1596 | 1281/265/1654 | 45.86% | 44.17% | −11.84 [−27.68, +4.00] |
+
+M256–259 and T254–257 supplied four successive 400-pair blocks. No caps. The block differences were +3.92, −2.17, +12.60, +4.79 at 100 and −39.90, +13.19, −3.06, −17.59 at 256. Between-block SD was 6.06 and 22.54 Elo. The two opening halves gave +3.68 / +5.86 and −15.80 / −7.93. The paired depth mean was −3.53 [−14.91, +7.85]. That mean is descriptive. The interval at 256 still allows a substantial cost and little upside on this panel. Training-seed uncertainty remains outside these intervals.
+
+### Equal-time selection and cost
+
+Both lines continued Q247 with learning rate 0.00025 and value multiplier 0.25. M completed N = 12 in 4,836.25 s. T took 4,570.51 s through nine generations and 5,064.11 s through ten. K = 10 was closer, **4.71% over** M and inside the 5% tolerance. No surplus. The extra elapsed time favored T.
+
+| Quantity | M | T |
+|---|---:|---:|
+| Self-play games / stored rows | 46,080 / 839,125 | 38,400 / 701,013 |
+| Presented rows / updates | 1,592,494 / 3,117 | 1,332,026 / 2,606 |
+| Generation job hours | 1.3434 | 1.4067 |
+| Collection / trainer hours within those jobs | 0.9517 / 0.1426 | 1.0554 / 0.1419 |
+| Games / stored rows per generation job hour | 34,301 / 624,627 | 27,298 / 498,339 |
+| Games per collection hour | 48,419 | 36,386 |
+| Presented rows per training second | 3,102 | 2,607 |
+| Search seconds per game at 100 / 256 | 0.345 / 0.621 | 0.395 / 0.731 |
+
+Self-play dominated the cost. T gave up about one quarter of collection throughput, and about one fifth of end-to-end games per hour. The second pass executes even when its coefficient is near zero. Match search also took longer at both depths. Each depth used 3,200 games per line. These fixed-simulation scores do not price the extra search time.
+
+The 22 generation jobs used 2.7501 h and the 64 match jobs used 2.1672 h. **4.9173 elapsed GPU job hours**, zero refusals, 4.9536 h total wall including preparation and validation. The clocks include startup, admission and host work. No kernel occupancy was measured.
+
+### What changed inside the model
+
+The averaged repeat coefficient from T248 through T257 was 0.000209, 0.002424, 0.007095, 0.011343, 0.015451, 0.015875, 0.016566, 0.019093, 0.020444 and 0.023669. The last raw value was 0.028344 at gate update 2,606. All four selected averages cleared the activity floor. This scalar mixes hidden states. Its magnitude does not measure influence on the final move. CPU forward hooks verified eight versus twelve block visits, with no separate observation of the CUDA graph internals. The [one-pass comparison](2026-12-16-rl-scratch-one-pass.md) isolates the inference intervention on the same trained weights.
+
+| Last four generations, equal-weight means | M | T |
+|---|---:|---:|
+| Probe policy KL / top-choice agreement | 0.03214 / 87.46% | 0.03019 / 88.37% |
+| Held-out policy CE, average / raw | 1.30722 / 1.32818 | 1.32167 / 1.33983 |
+| Held-out WDL NLL, average / raw | 0.75167 / 0.75612 | 0.75148 / 0.75644 |
+
+Both averages had lower held-out losses than their raw endpoints. The two lines trained on their own games, so loss differences confound model and position distribution. The realized value step ratio remained 0.25. Stored plies ranged from 24.62% to 24.92%.
+
+M resigned 28,799 times and played out 3,311 of 32,110 triggers. T resigned 24,023 times and played out 2,778 of 26,801 triggers. Wrong calls were 40/3,311 and 23/2,778. The largest cumulative Wilson lower bounds were 1.32% and 0.55%, below the 2.5% stop. Individual upper-bound warnings did not change that rule.
+
+### Evidence
+
+Run pin `4ad7be5d11173524b835e45d04126fb2bbb8be34`. The supervisor exited zero with seal `64895dd3262eedf060b4a687854017e765fbc976c8c30b954571d9625149961f`. The first CPU read was interrupted to avoid blocking the next GPU admission. A fresh complete run of the registered verifier on the unchanged seal exited zero. An independent reader rebuilt the selection, training and match results from the raw files and agreed across 253,907 numerical comparisons. A separate legal replay covered 12,800 games, 1,303,822 played plies and 4,725 WDL and DTZ adjudications. The private bank retains the raw inventory, evidence and both readers under `analysis_vtp_verdict_20261216`.
+
+Archive index SHA256 `24cad015963007588580909e375884f90e9ee001f88d1eb97b6481937d868901`.
