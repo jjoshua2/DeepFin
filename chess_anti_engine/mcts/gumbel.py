@@ -127,7 +127,7 @@ MAX_Q_SPREAD_FLOOR = 2.0
 
 
 # Dataset-mean default for the volatility anchor; re-derive per experiment
-# (see configs/exp_volatility_search.yaml) — this is the single source the
+# — this is the single source the
 # SearchConfig/TrialConfig/worker plumbing defaults mirror.
 DEFAULT_VOLATILITY_ANCHOR = 0.05
 
@@ -648,7 +648,7 @@ class GumbelConfig:
     volatility_fpu: float = 0.0
   # Dataset-mean anchor for the volatility head's scalar summary (mean of
   # the 3 head components). Derive from a recent shard window before an
-  # experiment (see configs/exp_volatility_search.yaml) and pin it here —
+  # experiment and pin it here —
   # the normalization must stay frozen within an arena sweep.
     volatility_anchor: float = DEFAULT_VOLATILITY_ANCHOR
     volatility_factor_clip: float = 4.0

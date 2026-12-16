@@ -1,10 +1,10 @@
 > **Historical design document.** This preserves earlier proposals and their
 > original wording; it is not the current architecture, task list or operating
-> procedure. Use [project guidance](CLAUDE.md), current source/configuration and
-> [experiment records](docs/experiments/README.md) to establish what applies.
+> procedure. Use [project guidance](../../CLAUDE.md), current source/configuration and
+> [experiment records](../experiments/README.md) to establish what applies.
 
 Current bootstrap value-supervision research is tracked in the dated
-[SF-anchored value record](docs/experiments/2026-09-08-sf-anchored-value-bootstrap.md).
+[SF-anchored value record](../experiments/2026-09-08-sf-anchored-value-bootstrap.md).
 The proposals below retain their historical scope.
 
 # Future ideas

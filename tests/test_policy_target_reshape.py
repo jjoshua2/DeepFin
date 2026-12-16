@@ -687,8 +687,8 @@ def test_a_bad_yaml_temperature_fails_at_STARTUP_through_the_real_chain(
 # ⚑ REVIEW NOTE 3 (independent review #2). `compute_loss` reassigns `pol_target`
 # to the RETEMPERED target before the `soft_policy_min_tv` gate is computed from
 # it, so the temperature also decides which rows the `policy_soft` head trains
-# on. Latent in production (`soft_policy_min_tv: 0.0` in pbt2_small.yaml, and
-# the knob appears only in configs/exp_soft_policy_divergent_only.yaml), but
+# on. Latent in production (`soft_policy_min_tv` is absent from pbt2_small.yaml,
+# so its 0.0 default applies, and no shipped config sets the knob), but
 # real the day the two are on together -- and asymmetric, because
 # `_eval_loss_kwargs` pins the temperature and NOT `soft_policy_min_tv`, so
 # training and eval would mask different row sets for that head.

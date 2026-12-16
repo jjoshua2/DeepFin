@@ -112,9 +112,9 @@ def test_fix_on_matches_python_over_random_games():
                 assert np.array_equal(c, p), f"g{g} ply{ply} {mode}: fix-on diverged"
 
 
-def test_exp_config_passes_yaml_selfplay_allowlist():
-    """configs/exp_repetition_fix.yaml must flatten — history_rep_fix has to be
-    in the selfplay: key allowlist or the advertised gated config can't run."""
+def test_selfplay_history_rep_fix_passes_yaml_allowlist():
+    """selfplay.history_rep_fix must flatten: it has to be in the selfplay: key
+    allowlist or a config that turns the fix on can't run."""
     from pathlib import Path
 
     from chess_anti_engine.utils.config_yaml import (
@@ -122,8 +122,10 @@ def test_exp_config_passes_yaml_selfplay_allowlist():
         load_yaml_file,
     )
 
-    cfg_path = Path(__file__).resolve().parent.parent / "configs" / "exp_repetition_fix.yaml"
-    flat = flatten_run_config_defaults(load_yaml_file(str(cfg_path)))
+    cfg_path = Path(__file__).resolve().parent.parent / "configs" / "pbt2_small.yaml"
+    raw = load_yaml_file(str(cfg_path))
+    raw["selfplay"]["history_rep_fix"] = True
+    flat = flatten_run_config_defaults(raw)
     assert flat["history_rep_fix"] is True
 
 

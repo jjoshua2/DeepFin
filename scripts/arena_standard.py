@@ -1925,7 +1925,7 @@ def arena_uncapped_leaf_rows(
     63 boards, more than the pipelined path's 2048 at 64.
 
     ``relations[i]`` says whether side ``i``'s MODEL computes dynamic relations
-    (``use_dynamic_relations``, `configs/exp_dynamic_relations.yaml`, default
+    (``use_dynamic_relations``, default
     off). It is per side because the two sides are different checkpoints and
     only one of them may have it. Relations force ``_use_pipeline`` False at
     every board count, so the single-buffer path then runs at the REAL n rather
@@ -4231,7 +4231,7 @@ def run_arena(
   # RE-DERIVE the uncapped leaf size now that the checkpoints exist. The launch
   # check had to run before this point so a refusal beats a multi-minute
   # compile, and there it could only assume relations OFF -- a FLOOR. A model
-  # with `use_dynamic_relations` (configs/exp_dynamic_relations.yaml, default
+  # with `use_dynamic_relations` (default
   # off) forces `_use_pipeline` False at every board count, so the
   # single-buffer path runs at the real n and asks for 8192 rows at mcg 128 /
   # topk 32 where the floor said 4096. Without this, a cap in [4096, 8192) is
@@ -5175,7 +5175,7 @@ def main() -> None:
     p.add_argument("--volatility-fpu", type=float, default=0.0,
                    help="CANDIDATE-side pessimistic FPU coefficient (matched_sims only)")
     p.add_argument("--volatility-anchor", type=float, default=None,
-                   help="dataset-mean volatility anchor override (see exp_volatility_search.yaml)")
+                   help="dataset-mean volatility anchor override")
     p.add_argument("--cand-gumbel", default=None,
                    help="candidate gumbel knob overrides as k=v,k=v "
                         "(c_scale,c_visit,c_visit_root,c_scale_root,topk,halving_div,"

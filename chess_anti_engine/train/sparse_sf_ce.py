@@ -2,7 +2,7 @@
 
 Computes the ``policy_sf`` training loss directly from the stored sparse
 MultiPV rows (``sf_multipv_raw``) instead of a dense ``sf_policy_target``
-vector — the follow-up sketched in future_ideas.md after shard schema v2.
+vector — the follow-up sketched in docs/archive/future_ideas.md after shard schema v2.
 
 Equality with the dense path (exact, not approximate): the live dense target
 is built as

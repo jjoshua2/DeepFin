@@ -25,8 +25,8 @@ protocol and staged screening criteria):
   deep-SF regret per phase/source; WDL Brier/ECE)
 - `scripts/probe_policy_targets.py`, `scripts/retarget_retrain.py` — replay
   target diagnostics and offline SF-target retuning (sparse MultiPV labels)
-- flag-gated, default-off research bets with their own `configs/exp_*.yaml`:
-  dynamic board-relation attention bias,
+- flag-gated, default-off research bets (enable by overriding the flag in a
+  copy of the production config): dynamic board-relation attention bias,
   soft-policy ablation, sparse SF-policy CE, volatility-aware Gumbel search
 
 Production uses `v2_threats` input planes (175 planes). The server implements
@@ -35,7 +35,7 @@ before treating an old roadmap item as missing.
 
 See [development](docs/development.md) for setup and validation,
 [experiment navigation](docs/experiments/README.md) for prior results, and
-[project guidance](CLAUDE.md) for agent instructions. `future_ideas.md` preserves
+[project guidance](CLAUDE.md) for agent instructions. `docs/archive/future_ideas.md` preserves
 dated proposals rather than current deployment instructions.
 
 See [toolchain entry points](docs/toolchains.md) and [branch lifecycle](docs/branch_lifecycle.md) for development and production adoption.
