@@ -63,20 +63,20 @@ MAX_PYTHON_EXCLUSIVE: tuple[int, int] = (3, 14)
 # The extension/symbol/ABI tables and the rebuild instructions are shared with
 # selfplay, the worker and training: one definition in `chess_anti_engine.ext_check`.
 REQUIRED_EXTENSIONS: tuple[str, ...] = _ext_check.REQUIRED_EXTENSIONS
-# The engine alone also needs the C Syzygy prober: its root DTZ shortcut runs on
-# it (`uci/tb_root.py`). Selfplay and training do not import it, so it stays out
-# of the shared list (adding it there would gate the worker on it).
-TB_EXT = "chess_anti_engine.tb._tb_ext"
+# The C Syzygy prober is in the shared list (selfplay's tablebase labels read
+# it); the engine's root shortcut and leaf probe call further symbols of it.
+TB_EXT = _ext_check.TB_EXT
 UCI_EXTRA_SYMBOLS: dict[str, tuple[str, ...]] = {
     TB_EXT: ("init", "free", "path", "table_counts", "probe_root_fen", "probe_wdl_fen",
              "generation", "probe_wdl_batch", "probe_dtz", "last_root_probe_stats",
              "FATHOM_COMMIT"),
 }
 # CBoard methods only the engine calls: the leaf probe's positive-clock DTZ
-# rule (`uci/tb_leaf.py`). Kept out of the shared REQUIRED_CBOARD_METHODS for
-# the reason TB_EXT is: selfplay and training never call it.
+# rule (`uci/tb_leaf.py`). Kept out of the shared REQUIRED_CBOARD_METHODS:
+# selfplay and training never call it.
 UCI_EXTRA_CBOARD_METHODS: tuple[str, ...] = ("repetition_free_since_zeroing",)
-UCI_EXTENSIONS: tuple[str, ...] = REQUIRED_EXTENSIONS + tuple(UCI_EXTRA_SYMBOLS)
+UCI_EXTENSIONS: tuple[str, ...] = REQUIRED_EXTENSIONS + tuple(
+    name for name in UCI_EXTRA_SYMBOLS if name not in REQUIRED_EXTENSIONS)
 REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = _ext_check.REQUIRED_SYMBOLS
 REQUIRED_CBOARD_METHODS: tuple[str, ...] = _ext_check.REQUIRED_CBOARD_METHODS
 REQUIRED_MCTSTREE_METHODS: tuple[str, ...] = _ext_check.REQUIRED_MCTSTREE_METHODS

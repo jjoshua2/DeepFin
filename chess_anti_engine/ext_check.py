@@ -1,7 +1,8 @@
 """One definition of "the compiled C core is complete", for every entry point.
 
 Production selfplay, arena, training and the UCI engine run on the compiled
-extensions (``_lc0_ext``, ``_features_ext``, ``_mcts_tree``). Most Python call
+extensions (``_lc0_ext``, ``_features_ext``, ``_mcts_tree``; selfplay's
+tablebase labels and the UCI engine also read ``_tb_ext``). Most Python call
 sites used to probe them with ``try: import`` / ``hasattr`` and, when a symbol
 was missing (a stale or partial build), quietly switch to a pure-Python
 implementation or a different transport: a slower search, a per-ply recorder
@@ -40,11 +41,14 @@ from typing import NoReturn
 LC0_EXT = "chess_anti_engine.encoding._lc0_ext"
 FEATURES_EXT = "chess_anti_engine.encoding._features_ext"
 MCTS_TREE_EXT = "chess_anti_engine.mcts._mcts_tree"
+# The C Syzygy prober (vendored Fathom). Selfplay's tablebase labels and
+# adjudication read it (`tb/label_tables.py`), and so does the UCI engine.
+TB_EXT = "chess_anti_engine.tb._tb_ext"
 
 # The extensions selfplay, training, arena and the UCI engine need. setup.py
 # also builds `_perft_ext` (diagnostic) and `_nnue_ext` (NNUE research search);
 # no production entry point imports either, so neither is required.
-REQUIRED_EXTENSIONS: tuple[str, ...] = (LC0_EXT, FEATURES_EXT, MCTS_TREE_EXT)
+REQUIRED_EXTENSIONS: tuple[str, ...] = (LC0_EXT, FEATURES_EXT, MCTS_TREE_EXT, TB_EXT)
 
 # Symbols the Python side calls on each extension. Every symbol whose absence
 # used to select a different code path is listed (the coverage test enforces
@@ -87,6 +91,12 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         # imported or read unguarded by network_turn / gumbel_c
         "batch_compute_relations", "SWDL_DRAW_NET_RAW", "SWDL_DRAW_PARAMETRIC_Q",
         "GSS_MAX_CANDS", "tt_stats",
+    ),
+    # tb/label_tables.py: load, validate and probe the label table set. The
+    # engine's further symbols are `uci/selfcheck.UCI_EXTRA_SYMBOLS`.
+    TB_EXT: (
+        "init", "free", "path", "generation", "table_counts", "table_names",
+        "validate_table", "probe_wdl_fen", "probe_dtz_fen",
     ),
 }
 REQUIRED_CBOARD_METHODS: tuple[str, ...] = (

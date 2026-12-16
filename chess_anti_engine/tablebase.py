@@ -42,7 +42,7 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 
@@ -59,8 +59,20 @@ import contextlib
 if TYPE_CHECKING:
     import chess
     import chess.syzygy
+
+    from chess_anti_engine.tb.label_tables import LabelTablebase
 else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
     from chess_anti_engine.utils import lazy_chess as chess
+
+
+class WdlDtzTablebase(Protocol):
+    """What the label functions read from a table handle: python-chess's
+    ``Tablebase`` contract, also met by ``tb.label_tables.LabelTablebase``."""
+
+    def probe_wdl(self, board: chess.Board) -> int: ...
+
+    def probe_dtz(self, board: chess.Board) -> int: ...
+
 
 _log = logging.getLogger(__name__)
 
@@ -284,7 +296,7 @@ def _rule50_dtz_edge(dtz: int, halfmove_clock: int) -> int | None:
 
 def rule50_match_status(
     board: chess.Board,
-    tablebase: chess.syzygy.Tablebase,
+    tablebase: WdlDtzTablebase,
     *,
     max_pieces: int = 6,
     draw_rule: str = DRAW_RULE_CLAIMABLE,
@@ -307,7 +319,7 @@ def rule50_match_status(
 
 def rule50_match_status_given(
     board: chess.Board,
-    tablebase: chess.syzygy.Tablebase,
+    tablebase: WdlDtzTablebase,
     natural: chess.Outcome | None,
     *,
     max_pieces: int = 6,
@@ -321,7 +333,7 @@ def rule50_match_status_given(
 
 def rule50_match_status_and_dtz_draw(
     board: chess.Board,
-    tablebase: chess.syzygy.Tablebase,
+    tablebase: WdlDtzTablebase,
     natural: chess.Outcome | None,
     *,
     max_pieces: int = 6,
@@ -372,7 +384,7 @@ def rule50_match_status_and_dtz_draw(
 
 def rule50_match_result(
     board: chess.Board,
-    tablebase: chess.syzygy.Tablebase,
+    tablebase: WdlDtzTablebase,
     *,
     max_pieces: int = 6,
     draw_rule: str = DRAW_RULE_CLAIMABLE,
@@ -423,6 +435,20 @@ def get_tablebase(path: str) -> chess.syzygy.Tablebase | None:
         return tb
 
 
+def get_label_tablebase(path: str | None) -> LabelTablebase | None:
+    """The table handle every selfplay label and adjudication function reads:
+    the C prober (vendored Fathom) with python-chess's exact answers, or
+    python-chess's reader where that cannot be guaranteed
+    (``tb/label_tables.py``). None exactly where :func:`get_tablebase` is."""
+    from chess_anti_engine.tb.label_tables import get_label_tablebase as _get
+
+    def python_opener(p: str) -> chess.syzygy.Tablebase | None:
+        # get_tablebase looked up at call time, so a test that patches it reaches it
+        return get_tablebase(p)
+
+    return _get(path, python_opener)
+
+
 def probe_wdl(board: chess.Board, syzygy_path: str) -> int | None:
     """Training-label flavor: returns 0=loss, 1=draw, 2=win from STM's
     perspective, or None if not eligible / not found.
@@ -434,7 +460,7 @@ def probe_wdl(board: chess.Board, syzygy_path: str) -> int | None:
     """
     if not is_tb_eligible(board):
         return None
-    tb = get_tablebase(syzygy_path)
+    tb = get_label_tablebase(syzygy_path)
     if tb is None:
         return None
     try:
@@ -462,7 +488,7 @@ def _tb_probe_errors() -> tuple[type[Exception], ...]:
 
 
 def _dtz_of_played_move(
-    child: chess.Board, tablebase: chess.syzygy.Tablebase, *, rule50: bool = True,
+    child: chess.Board, tablebase: WdlDtzTablebase, *, rule50: bool = True,
 ) -> int:
     """DTZ of the move that produced ``child``, from the mover's perspective.
 
@@ -596,19 +622,24 @@ def _plain_dtz_key(dtz: int) -> tuple[int, int]:
 
 def _select_dtz_move(
     board: chess.Board, syzygy_path: str, *, rule50: bool = True,
+    opener: Callable[[str], WdlDtzTablebase | None] | None = None,
 ) -> tuple[chess.Move, int] | None:
     """Best legal move and its DTZ from the mover's perspective.
 
     ``rule50`` (default True, the selfplay / training convention): rank by the
     50-move-aware Stockfish buckets of :func:`_rule50_dtz_key`. False ranks by
-    plain DTZ (:func:`_plain_dtz_key`) for 50-move-free play."""
+    plain DTZ (:func:`_plain_dtz_key`) for 50-move-free play.
+
+    ``opener`` opens the table handle for ``syzygy_path``: python-chess's
+    :func:`get_tablebase` by default (the reference root logic), the label
+    handle for :func:`probe_best_move`."""
     if not is_tb_eligible(board):
         return None
     # Automatic draws have already ended the game. A claimable draw may
     # still be declined in favor of a zeroing move or immediate mate.
     if board.is_game_over(claim_draw=False):
         return None
-    tablebase = get_tablebase(syzygy_path)
+    tablebase = (get_tablebase if opener is None else opener)(syzygy_path)
     if tablebase is None:
         return None
     halfmove = board.halfmove_clock
@@ -649,14 +680,14 @@ def probe_best_move(board: chess.Board, syzygy_path: str) -> chess.Move | None:
     to a zeroing move that keeps the win. Returns ``None`` if the position
     is ineligible, already finished, or any legal child probe fails.
     """
-    picked = _select_dtz_move(board, syzygy_path)
+    picked = _select_dtz_move(board, syzygy_path, opener=get_label_tablebase)
     if picked is None:
         return None
     return picked[0]
 
 
 def rule50_result(
-    board: chess.Board, tablebase: chess.syzygy.Tablebase, *, max_pieces: int = 7,
+    board: chess.Board, tablebase: WdlDtzTablebase, *, max_pieces: int = 7,
 ) -> str | None:
     """``rule50_v1`` result string for ``board`` on a GIVEN table set, or None:
     not covered, unresolved (a positive-clock win/loss), or a probe the strict
@@ -677,7 +708,7 @@ def rule50_result(
 
 
 def earliest_rule50_decision(
-    boards: Iterable[chess.Board], tablebase: chess.syzygy.Tablebase, *, max_pieces: int = 7,
+    boards: Iterable[chess.Board], tablebase: WdlDtzTablebase, *, max_pieces: int = 7,
 ) -> tuple[int, str] | None:
     """(index, result) of the FIRST board at which :func:`rule50_result` gives a
     decided result, or None. For callers that adjudicate a game at its earliest
@@ -691,10 +722,10 @@ def earliest_rule50_decision(
 
 
 def rule50_adjudicate_result(board: chess.Board, syzygy_path: str) -> str | None:
-    """:func:`rule50_result` on the cached handle for ``syzygy_path``."""
+    """:func:`rule50_result` on the label handle for ``syzygy_path``."""
     if not is_tb_eligible(board):
         return None
-    tb = get_tablebase(syzygy_path)
+    tb = get_label_tablebase(syzygy_path)
     if tb is None:
         return None
     return rule50_result(board, tb)
@@ -883,7 +914,7 @@ def rescore_game_rule_aware(
     natural = outcome_for_rule(board, draw_rule)
     if natural is not None:
         return RuleAwareRescore(result=natural.result(), recorded_result=recorded_result, reason="rule_ended")
-    tablebase = get_tablebase(syzygy_path)
+    tablebase = get_label_tablebase(syzygy_path)
     if tablebase is None:
         return RuleAwareRescore(
             result=recorded_result, recorded_result=recorded_result, reason="no_tablebase",
