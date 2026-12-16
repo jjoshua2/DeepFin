@@ -16,9 +16,9 @@ from pathlib import Path
 PACKAGE = "chess_anti_engine"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Distributions a lite client install provides: core deps from
-# pyproject.toml (python-chess, numpy, torch, pyyaml, zarr — numcodecs is
-# a zarr dependency) plus requests from the [worker] extra.
+# Distributions a lite client install provides: the core deps (numpy, torch)
+# plus the [client] extra that [worker] aliases (python-chess, pyyaml, zarr,
+# numcodecs, requests).
 ALLOWED_THIRD_PARTY = {"chess", "numpy", "torch", "yaml", "zarr", "numcodecs", "requests"}
 
 
