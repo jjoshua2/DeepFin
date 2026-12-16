@@ -1,0 +1,270 @@
+"""VCP statistics from color-pair scores. Standard library only, no producer code."""
+
+import math
+import statistics as st
+from collections import Counter
+
+DEPTHS = (100, 256)
+HISTORICAL = {100: "e2200", 256: "e2500"}
+E = [f"e{x}" for x in range(1600, 2501, 150)]
+LR = [*E, "e2650", "e2800", "e2950", "e3100"]
+HD = E + [f"n{x}" for x in (512, 768, 1024, 1536, 2048, 3072, 4096)]
+RATES = {"H": 0.001, "Q": 0.00025, "M": 0.0005}
+
+
+class Invalid(Exception):
+    pass
+
+
+def require(ok, why):
+    if not ok:
+        raise Invalid(why)
+
+
+def same(a, b, where):
+    if isinstance(b, dict):
+        require(isinstance(a, dict) and a.keys() == b.keys(), "keys " + where)
+        for k, v in b.items():
+            same(a[k], v, where + "." + str(k))
+    elif isinstance(b, list):
+        require(isinstance(a, list) and len(a) == len(b), "length " + where)
+        for i, v in enumerate(b):
+            same(a[i], v, where + "." + str(i))
+    elif type(b) is float:
+        require(
+            type(a) in (int, float) and math.isfinite(a) and math.isfinite(b) and abs(a - b) <= 1e-10,
+            "number " + where,
+        )
+    else:
+        require(type(a) is type(b) and a == b, "value " + where)
+
+
+def fields(item, **expected):
+    for k, v in expected.items():
+        same(item[k], v, k)
+
+
+def arm(arms):
+    winners = {}
+    for name in ("H", "Q"):
+        rec = arms[name]
+        values = rec["diffs"]
+        if values is None:
+            require(rec["word"] != "HELPS" and rec["mean_of_depths"] is None, "invalid stopped arm")
+            continue
+        diffs = [values[str(s)] for s in DEPTHS]
+        label = (
+            "UNREAD"
+            if None in diffs
+            else "HELPS"
+            if all(v["lo"] > 0 for v in diffs)
+            else "HARM"
+            if any(v["hi"] < 0 for v in diffs)
+            else "NOT RESOLVED"
+        )
+        require(label == rec["word"], "learning-rate word")
+        if label == "HELPS":
+            delta = rec["mean_of_depths"]["diff"]
+            same(delta, st.fmean(x["diff"] for x in diffs), "learning-rate mean")
+            winners[name] = round(delta, 9)
+    best = [name for name in winners if winners[name] == max(winners.values())]
+    return best[0] if len(best) == 1 else "M"
+
+
+def roster(n, line, old, chosen):
+    require(n in (16, 24) and line in ("VH", "H", "Q"), "trajectory")
+    require(
+        set(old) == set(chosen) == {"100", "256"}
+        and all(x in LR for x in old.values())
+        and all(x in HD for x in chosen.values()),
+        "rung identity",
+    )
+    result = []
+    for block in range(4):
+        for c in (block * 2, block * 2 + 1, block * 2 + 8, block * 2 + 9):
+            for s in DEPTHS:
+                rung = chosen[str(s)]
+                parent = "VLR" if rung == old[str(s)] else "VCP"
+                if block == 3 and rung == HISTORICAL[s]:
+                    parent = "VGR"
+                for role, source, net in [
+                    ("M", "VHD", f"M{220 + n + block}"),
+                    ("B", parent, "VH187"),
+                    ("L", "VLR", f"{line}{220 + block}"),
+                ]:
+                    if role == "L" and chosen != old:
+                        continue
+                    result.append(
+                        {
+                            "block": block,
+                            "chunk": c,
+                            "rung": rung,
+                            "net": net,
+                            "role": role,
+                            "source": source,
+                            "sims": s,
+                            "label": f"{rung}_{net}_s{s}_c{c}",
+                        }
+                    )
+    require(len(result) == len({x["label"] for x in result}), "duplicate cell")
+    return result
+
+
+def elo(p):
+    return 400 * math.log10(p / (1 - p)) if 0 < p < 1 else None
+
+
+def slope(p):
+    return 400 / (math.log(10) * p * (1 - p))
+
+
+def pool(x):
+    counts = Counter(x)
+    n = len(x)
+    mu = st.fmean(x)
+    se = st.stdev(x) / math.sqrt(n) if len(counts) > 1 else None
+    return {
+        "pairs": n,
+        "games": 2 * n,
+        "score": mu,
+        "score_se": se,
+        "elo": elo(mu),
+        "lo": elo(mu - 1.96 * se) if se else None,
+        "hi": elo(mu + 1.96 * se) if se else None,
+        "se_elo": slope(mu) * se if se else None,
+        "pentanomial": [counts[k / 4] for k in range(4, -1, -1)],
+    }
+
+
+def valid(x):
+    return 0.10 <= x["score"] <= 0.90 and x["se_elo"] is not None
+
+
+def interval(d, se):
+    return {"diff": d, "se": se, "lo": d - 1.96 * se, "hi": d + 1.96 * se}
+
+
+def contrast(x, y):
+    require(len(x) == len(y) and len(x) > 1, "paired sample")
+    a, b = pool(x), pool(y)
+    if not valid(a) or not valid(b):
+        return None
+    sa, sb = slope(a["score"]), slope(b["score"])
+    infl = [sa * (u - a["score"]) - sb * (v - b["score"]) for u, v in zip(x, y)]
+    # Check the paired variance again using the covariance decomposition.
+    direct = st.variance(infl) / len(x)
+    cov = (sa * sa * st.variance(x) + sb * sb * st.variance(y) - 2 * sa * sb * st.covariance(x, y)) / len(x)
+    require(abs(cov - direct) < 1e-8, "paired covariance")
+    return interval(a["elo"] - b["elo"], math.sqrt(direct))
+
+
+def combine(parts):
+    require(len(parts) == 4, "four blocks")
+    if None in parts:
+        return None
+    gaps = [p["diff"] for p in parts]
+    ses = [p["se"] for p in parts]
+    spread = st.stdev(gaps)
+    return dict(
+        **interval(st.fmean(gaps), math.hypot(*ses) / 4),
+        how="mean of 4 paired blocks",
+        per_gen=gaps,
+        per_gen_se=ses,
+        between_sd=spread,
+        between_se=spread / 2,
+    )
+
+
+def word(values):
+    if not values or any(values.get(str(s)) is None for s in DEPTHS):
+        return "UNREAD"
+    if min(v["lo"] for v in values.values()) > 0:
+        return "CONTINUED IMPROVEMENT"
+    if max(v["hi"] for v in values.values()) < 20:
+        return "PLATEAU"
+    return "NOT RESOLVED"
+
+
+def analyze(samples, counts, diagnostic):
+    roles = ("B", "L", "M") if diagnostic else ("B", "M")
+    require(set(samples) == {(s, k) for s in DEPTHS for k in roles}, "panel roster")
+    scores, blocks, bad = {}, {}, []
+    for s in DEPTHS:
+        scores[str(s)] = {}
+        blocks[str(s)] = {}
+        for k in roles:
+            z = samples[s, k]
+            require(set(z) == set(range(1600)), "incomplete pairs")
+            p = pool(list(z.values()))
+            p["counts"] = counts[s, k]
+            scores[str(s)][k] = p
+            if not 0.25 <= p["score"] <= 0.75:
+                bad.append([k, s, "pool"])
+            for j in range(4):
+                v = pool([z[i] for i in range(1600) if i // 200 % 4 == j])
+                blocks[str(s)].setdefault(str(j), {})[k] = v
+                if not valid(v):
+                    bad.append([k, s, j])
+
+    def compare(a, b):
+        output = {}
+        for s in DEPTHS:
+            depth = {}
+            for name, ids in (("full", range(1600)), ("first", range(800)), ("second", range(800, 1600))):
+                parts = []
+                for j in range(4):
+                    xx, yy = ([samples[s, k][i] for i in ids if i // 200 % 4 == j] for k in (a, b))
+                    parts.append(contrast(xx, yy))
+                    blocks[str(s)][str(j)].setdefault(a + "-" + b, {})[name] = parts[-1]
+                depth[name] = combine(parts)
+            output[str(s)] = {"full": depth["full"], "halves": [depth["first"], depth["second"]]}
+        return output
+
+    primary = {} if any(k in ("B", "M") for k, s, t in bad) else compare("M", "B")
+    secondary = (
+        "different rungs"
+        if not diagnostic
+        else ("outside band or saturated" if any(k in ("L", "M") for k, s, t in bad) else compare("L", "M"))
+    )
+    label = word({k: v["full"] for k, v in primary.items()})
+    return {
+        "word": label,
+        "primary_M_minus_VH187": primary,
+        "descriptive_L_minus_M": secondary,
+        "invalid_bands": bad,
+        "scores": scores,
+    }, blocks
+
+
+if __name__ == "__main__":
+    import json
+    from pathlib import Path
+
+    def table(name):
+        return json.loads((Path(__file__).parent / name).read_bytes())
+
+    receipt = table("Result.json")
+    cells = table("Cells.json")
+    pairs = table("Pairs.json")
+    data, counts = {}, {}
+    for depth in DEPTHS:
+        for role in ("M", "B"):
+            key = depth, role
+            rows = [c for c in cells.values() if c["sims"] == depth and c["role"] == role]
+            require(sorted(c["chunk"] for c in rows) == list(range(16)), "chunk roster")
+            data[key] = dict(enumerate(pairs[f"{depth}_{role}"]))
+            for c in rows:
+                i = 100 * c["chunk"]
+                xs = [data[key][t] for t in range(i, i + 100)]
+                require(set(xs) <= {0, 0.25, 0.5, 0.75, 1}, "pair score")
+                require(c["W"] + c["D"] + c["L"] == 200 and c["unresolved_max_plies"] == 0, "outcomes")
+                same(st.fmean(xs), (c["W"] + c["D"] / 2) / 200, "cell score")
+            counts[key] = {k: sum(c[k] for c in rows) for k in "WDL"}
+            counts[key]["unresolved_as_draw"] = 0
+
+    result, _ = analyze(data, counts, False)
+    for k, v in result.items():
+        same(v, receipt[k], k)
+    print(result["word"])
+    for depth, panel in result["primary_M_minus_VH187"].items():
+        print(depth, panel["full"])
