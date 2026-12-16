@@ -1,6 +1,6 @@
 # Cumulative progress from VH187 through the VHD control (VCP)
 
-**Registration #1987. Awaiting the predecessor audits.** Measurement only. This comparison changes no model, training decision, recipe or successor.
+**Registration #1987. Completed on 2026-12-16.** Measurement only. This comparison changes no model, training decision, recipe or successor.
 
 ## Question
 
@@ -70,3 +70,34 @@ Record each admitted cell attempt in `jobs.jsonl` from before per-cell readiness
 Report **new_job_hours** as the sum of all enclosing monotonic job intervals. Report producer_attempt_hours as the nested total, guard_and_check_hours as the difference and failed_job_hours as the failed subset of the enclosing total. These measures overlap. Exclude one-time admission and parent checks, between-attempt gaps, waiter sleeps and the final re-audit from job hours. Report these separately from logs and elapsed stamps. All job counters are zero for full reuse. These intervals measure reserved job time, with no inference about active GPU cycles.
 
 A terminal rule is read-only. Re-derive all cells, chronology and the decision and require equality with the existing seal. In its absence, require every previously sealed cell in order. Only the next job can have an unsealed directory. Allow an interruption before the start stamp with just an empty directory or empty log. Preserve an incomplete attempt only after a recorded failed exit. Recover a complete summary only after its successful exit, without replay. A later unmarked directory blocks launching earlier jobs. An unclosed interval, mismatched digest, missing historical cell, unexpected order or stale output halts automatic recovery. Re-derive and seal all source identities, attempt timings and the full decision. Report new job hours including failed attempts, waits and any overrun separately from the inherited parent costs. Preserve game counts, split halves and block spread. Require a separate sealed raw recount and independent review before publication. Report any refusal or incomplete panel with its reason.
+
+## Verdict on 2026-12-16
+
+**CONTINUED IMPROVEMENT.** Q244–247 gained **57.05 Elo at 100 simulations** and **77.30 Elo at 256** over VH187. Both paired lower bounds exceed zero. The comparison leaves the main line at Q247. It measures the combined progress along this path and cannot apportion it between more training and the lower learning rate.
+
+### What changed
+
+VLR selected Q223 at 0.00025. VHD M continued this eight-block line for 24 generations with the original 0.25 WDL head multiplier. The last four averaged nets are 57–60 generations from VH187, mean 58.5. The endpoint is the prespecified control. The [VHD decision](2026-12-15-rl-scratch-gumbel-vhd-head-step.md#verdict-on-2026-12-16) independently retained that same line. [Parent checkpoint, average and averaging-state hashes](results/2026-12-16-rl-scratch-vcp/Result.json) bind the fork to Q223.
+
+Neither earlier baseline used these rungs. All 6,400 VH187 games were new. All 6,400 matching M games came from the VHD decision. At each depth 1,600 opening pairs per side contributed, with no unresolved games. Every block and pool passed the score checks. The optional VLR late versus VHD late comparison was ineligible because the rungs differed.
+
+| Sims | Opponent | VH187 W/D/L | M W/D/L | VH187 → M score | Paired SE | M − VH187 Elo and 95% interval |
+|---|---|---|---|---|---:|---|
+| 100 | e2350 | 1117/234/1849 | 1362/256/1582 | 38.56% → 46.56% | 8.58 | +57.05 [+40.24, +73.86] |
+| 256 | n768 | 914/222/2064 | 1221/271/1708 | 32.03% → 42.39% | 8.53 | +77.30 [+60.58, +94.02] |
+
+| Sims | G244, G245, G246, G247 gaps in Elo | Block SD | Opening indices 0–799 | Opening indices 800–1599 |
+|---|---|---:|---|---|
+| 100 | +74.51, +60.61, +40.49, +52.60 | 14.28 | +45.49 [+21.29, +69.69] | +68.62 [+45.24, +91.99] |
+| 256 | +107.72, +45.76, +93.46, +62.25 | 28.33 | +94.73 [+70.79, +118.68] | +60.58 [+37.15, +84.01] |
+
+Gains appeared with both colors. At 100 simulations the White score went from 44.88% to 50.50% and Black from 32.25% to 42.63%. At 256 they went from 38.00% to 48.06% and 26.06% to 36.72%. All n768 cells reported a median of 768 nodes. Block sizes, depths and opponents were fixed within each contrast. The variation across blocks includes different openings. The confidence intervals cover opening variation conditional on this trajectory. Prior rate selection, correlated averages, time-separated matches and a single starting net limit generalization.
+
+### Time and verification
+
+The new jobs took 1.390492 h, including 1.027527 h in producers and 0.362965 h in readiness, gates and other checks. All 32 succeeded on the first attempt. There were zero failed hours, retry sleeps or overruns. The launch loop took 5,086 s (1.413 h). Admission took 40 s, the jobs spanned 5,007 s including 2 whole seconds outside attempts, and final verification took 39 s. Another 305 s elapsed between VHD completion and loop start. No inherited cell time is charged again. The separate [VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md), [VLR](2026-12-14-rl-scratch-gumbel-vlr-learning-rate-lines.md) and VHD records cover their own clocks. These are elapsed intervals including host work. GPU kernel time is unknown.
+
+The registered command reproduced the unchanged rule seal `12bdfdc350b4b62cca86432105fca9e6910867ce03670a8277b0956944206ec3`. Two independent implementations agreed on the contrasts, controls, counts, limits and clocks. Separate board replay checked all new games, 638,545 played plies and 2,193 Syzygy endings with WDL and DTZ probes. It checked the recorded outcomes without rerunning the engines.
+
+- The raw audit `analysis_vcp_verdict_20261216` has SHA256SUMS digest `8eff354e06eff61c1099dea9d8b76e24f55136dc975506570e11a4976372e486`. The independent archive `analysis_vcp_independent_20261216` has digest `439bb4cec5ae716e36a2f922be1fb07e43b4c4fcebacb338825bbbcabb570ad0`.
+- To check the public arithmetic, save [cell totals](results/2026-12-16-rl-scratch-vcp/Cells.json), [paired scores](results/2026-12-16-rl-scratch-vcp/Pairs.json), [result](results/2026-12-16-rl-scratch-vcp/Result.json) and [reader](results/2026-12-16-rl-scratch-vcp/recount.py.txt) together. Run `python3.10 -IB recount.py.txt` in that directory. B denotes VH187 and M denotes the late controls. Each array is ordered by opening index. This check starts from recorded scores and totals. The complete audit additionally verifies raw games, predecessor seals and admission records.
