@@ -502,7 +502,7 @@ def play_batch(
         if (stop_fn is not None and int(target_games) <= 0) or on_suspend is not None:
             raise ValueError("rule50_match_v1 requires finite play_batch without suspend/resume")
         if search.volatility_q_scale or search.volatility_fpu:
-            raise ValueError("volatility search knobs are not supported (the search that read them was removed)")
+            raise ValueError("rule50_match_v1: volatility search knobs are not supported (the search that read them was removed)")
         from chess_anti_engine.selfplay.network_turn import _HAS_GUMBEL_C
         if not _HAS_GUMBEL_C:
             raise ValueError("rule50_match_v1 requires native Gumbel TB support")
