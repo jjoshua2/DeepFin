@@ -5,8 +5,7 @@ by ``mcts/gumbel_c.py``. The module name is historical. The pure-Python PUCT
 search that used to live here (``run_mcts_many``/``run_mcts``/``MCTSConfig``)
 was retired on 2026-11-14; the Python tree primitives (``Node``,
 ``_expand_sparse``, ``_backprop``, ``_terminal_value``) that the pure-Python
-Gumbel search was built on left the package with that search on 2026-12-16 and
-live on only in the test-only parity oracle ``tests/_python_gumbel_reference.py``
+Gumbel search was built on left the package with that search on 2026-12-16
 (restore commit ``1eb529ca``, ``docs/archive/python_reference_route.md``).
 """
 from __future__ import annotations

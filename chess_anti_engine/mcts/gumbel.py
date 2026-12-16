@@ -158,16 +158,14 @@ INERT_GUMBEL_KNOBS: frozenset[str] = frozenset(
 # loader refuses it (`utils/config_yaml._check_volatility_search_unsupported`)
 # and every search dispatch lands on `assert_c_path_can_run`, which refuses it
 # (`tests/test_uci_search_options.py::test_the_c_path_refuses_a_python_only_knob`).
-# The name is historical; the test-only reference search
-# (tests/_python_gumbel_reference.py) refuses them too.
+# The name is historical.
 PY_ONLY_GUMBEL_KNOBS: frozenset[str] = frozenset(
     {"volatility_q_scale", "volatility_fpu"}
 )
 
 # The MIRROR: GumbelConfig fields the PYTHON reference search
-# (`run_gumbel_root_many`, now the test-only parity oracle in
-# tests/_python_gumbel_reference.py) does not implement, while the C fast path
-# does.
+# (`run_gumbel_root_many`, removed 2026-12-16; restore commit 1eb529ca) did not
+# implement, while the C fast path does.
 # Same silent-null shape from the other side, and it had no guard at all until
 # 2026-08-24 (narrowed task #264 residual).
 #
@@ -184,8 +182,8 @@ PY_ONLY_GUMBEL_KNOBS: frozenset[str] = frozenset(
 #        (`_mcts_tree.c`, the `} else if (sel->full_tree) {` arm) to pick
 #        `tree_gumbel_select_child` when true and `tree_select_child` -- the
 #        PUCT descent -- when false.
-#     PY IGNORES IT: `_collect_forced_leaf` (tests/_python_gumbel_reference.py)
-#        descends through
+#     PY IGNORED IT: `_collect_forced_leaf` (removed; restore commit 1eb529ca)
+#        descended through
 #        `_select_full_gumbel_child` UNCONDITIONALLY. The PUCT arm that used to
 #        stand there was deleted as dead code (play-path audit 2026-08-03,
 #        F12), so the string `cfg.full_tree` does not occur anywhere in this
@@ -197,8 +195,8 @@ PY_ONLY_GUMBEL_KNOBS: frozenset[str] = frozenset(
 # knob is honoured by the path it names, so `assert_c_path_can_run` at the C
 # dispatch is the whole fix: reroute or zero it. A C-only knob at a non-default
 # value is honoured by the C and ignored by the Python, so it needs TWO guards:
-# `assert_python_path_can_run` on the Python dispatch (test-only since the
-# Python route was removed, 2026-12-16), AND a refusal at the eval boundaries
+# `assert_python_path_can_run` on the Python dispatch (removed with the
+# Python route, 2026-12-16), AND a refusal at the eval boundaries
 # (`validate_gumbel_config`), because those instruments BANK the realized shape
 # before anything has chosen a path.
 C_ONLY_GUMBEL_KNOBS: frozenset[str] = frozenset({"full_tree"})
@@ -445,8 +443,8 @@ class GumbelConfig:
     # (lc0: only an occurrence at or after the root; a carried subtree's stale
     # draw marks are reverted at the next search). BOTH paths read it: the C
     # through `MCTSTree.set_repetition_rule` before `start_gumbel_sims`, the
-    # Python reference search in `search_terminal_value` (test-only now,
-    # tests/_python_gumbel_reference.py).
+    # removed Python reference search read it in `search_terminal_value`
+    # (restore commit 1eb529ca).
     repetition_draw: str = REPETITION_DRAW_ANY_TWOFOLD
     # Floor on the completed-Q spread that the min-max rescale divides by
     # (`rescale` in `_completed_q_transform`; `fmax(max_q - min_q, F)` at both C
@@ -483,8 +481,8 @@ class GumbelConfig:
     c_scale_root: float = -1.0
     q_visit_exp_root: float = 99.0
   # ⚑ C-PATH ONLY -- see `C_ONLY_GUMBEL_KNOBS` above for which line reads it on
-  # which path, and `assert_python_path_can_run` (tests/_python_gumbel_reference.py)
-  # for the guard. True = the
+  # which path (the Python path and its `assert_python_path_can_run` guard
+  # were removed 2026-12-16; restore commit 1eb529ca). True = the
   # Gumbel descent below the root, which is what BOTH paths run and the only
   # thing the Python path can run.
     full_tree: bool = True
@@ -633,8 +631,8 @@ MIN_HALVING_DIV = 2
 
 # The candidate count the candidate-selection sites silently raise
 # anything smaller to: `m = max(2, ...)` in `gumbel_c._realized_candidate_width`
-# and in the test-only reference search
-# (`tests/_python_gumbel_reference._init_board_search_state`). ⚑ `topk` never
+# and in the removed Python reference search
+# (`_init_board_search_state`, restore commit 1eb529ca). ⚑ `topk` never
 # reaches the C at all (zero occurrences in `_mcts_tree.c`): the C is handed the already-chosen
 # candidate LIST, so "the C signature rejects it" -- which an earlier revision
 # of this file claimed as the reason topk needed no check -- was false, and
@@ -779,7 +777,7 @@ def _c_only_knob_problems(cfg: GumbelConfig) -> list[str]:
     """Refusals for a C-path-only knob moved off its default.
 
     ⚑ This is a SECOND guard on a knob that already has one
-    (``assert_python_path_can_run``, test-only since 2026-12-16), which the
+    (``assert_python_path_can_run``, removed with the Python search on 2026-12-16), which the
     docstring above says a knob does not need. ``full_tree`` is the exception, and the reason is what makes it
     different from ``PY_ONLY_GUMBEL_KNOBS``:
 
@@ -791,7 +789,7 @@ def _c_only_knob_problems(cfg: GumbelConfig) -> list[str]:
       instruments that call this validator BANK a realized shape
       (``arena_standard.SideSearch.realized_gumbel`` into the JSONL,
       ``audit_targets`` into its header) at config-assembly time. (The Python
-      search is now a test-only oracle, tests/_python_gumbel_reference.py; the
+      search was removed 2026-12-16, restore commit 1eb529ca; the
       refusal stays for the PUCT-descent reason below.)
 
     ⚑ That is true of MOST callers, not all, and the refusal is deliberately
@@ -910,7 +908,7 @@ def target_log_prior(log_prior: np.ndarray, *, cfg: GumbelConfig) -> np.ndarray:
 
     Both call sites build the prior as a softmax over the search's legal set of
     the ALREADY-TEMPERED logits (the inline root softmax in ``gumbel_c``;
-    ``_masked_priors`` in the test-only ``tests/_python_gumbel_reference``), and ``apply_policy_temp`` is literally
+    ``_masked_priors`` in the removed Python search, restore commit 1eb529ca), and ``apply_policy_temp`` is literally
     ``logits / T``. So for every legal action ``a``::
 
         log pri[a] = raw[a]/T - logsumexp(raw[legal]/T)
@@ -923,7 +921,7 @@ def target_log_prior(log_prior: np.ndarray, *, cfg: GumbelConfig) -> np.ndarray:
 
     ── why not plumb the raw logits down instead
 
-    They are not uniformly available. The test-only reference search's
+    They were not uniformly available. The removed Python search's
     ``_build_improved_policy_for_board`` sees only ``_BoardSearchState.priors``,
     and ``gumbel_c``'s compact-root arm never
     materialises full-width logits at all (it receives bf16 logits for the legal
@@ -1169,8 +1167,8 @@ def _select_top_m_with_gumbel(
 # ⚑ These lived in `uci/root_parallel_gumbel.py`, which meant the Python
 # reference search (`run_gumbel_root_many`) had its own hardcoded copy of the
 # div-2 schedule and never read `cfg.halving_div` at all. One implementation
-# now, imported by the root-parallel UCI search and by the test-only Python
-# reference search (tests/_python_gumbel_reference.py).
+# now, imported by the root-parallel UCI search (and, until its removal on
+# 2026-12-16, by the Python reference search).
 
 
 def halving_rounds_left(n_candidates: int, halving_div: int = 2) -> int:

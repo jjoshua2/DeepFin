@@ -222,7 +222,6 @@ def _forced_terminal_state() -> Any:
     return cast(Any, SimpleNamespace(
         cboards=[CBoard.from_board(board)],
         boards=[board],
-        has_c_ply=True,
         move_idx_history=[[]],
         last_net_full=[False],
         done_arr=np.zeros(1, dtype=np.int8),

@@ -340,9 +340,6 @@ def test_the_built_evaluator_is_what_the_search_reads_off_it() -> None:
     # every arena already in the ledger. LocalModelEvaluator (today's throwaway)
     # has no evaluate_legal_bf16 at all, so today's arena runs dense.
     assert bool(getattr(ev, "supports_legal_bf16")) is False
-    # Volatility search reads this off the evaluator; losing it would make
-    # --volatility-* fail loudly instead of silently, but it must not be lost.
-    assert hasattr(ev, "evaluate_encoded_with_volatility")
 
 
 # ---------------------------------------------------------------------------
@@ -436,12 +433,12 @@ def test_inference_only_is_withheld_when_volatility_needs_the_head(
 ) -> None:
     """The guard, and it is not cosmetic.
 
-    Volatility-aware search reads the ``volatility`` head through
-    ``LocalModelEvaluator.evaluate_encoded_with_volatility``, which substitutes
-    ZEROS when the key is absent instead of raising. The two-head
-    ``_inference_only`` branch does not emit that key, so setting it here would
-    leave every ``--volatility-*`` arena searching with vol=0 on every node and
-    reporting the result as a volatility measurement.
+    Volatility-aware search read the ``volatility`` head through
+    ``LocalModelEvaluator.evaluate_encoded_with_volatility``, which substituted
+    ZEROS when the key was absent. That search and the method were removed on
+    2026-12-16 and ``--volatility-*`` is refused at the CLI, but ``run_arena``
+    still takes ``volatility_candidate``, so the guard that keeps the full
+    heads for it stays pinned.
     """
     built = _stub_model_loader(monkeypatch)
     _stub_play_loops(monkeypatch)

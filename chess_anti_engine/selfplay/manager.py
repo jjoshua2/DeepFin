@@ -319,18 +319,15 @@ def _reset_search_tree(tree: Any) -> None:
     """Drop every node of the selfplay tree, compacting its arena.
 
     ``MCTSTree.reset_compact`` is required (``ext_check``); an old build
-    without it used to fall back to ``reset()`` silently, and is now refused
-    unless the caller opted in to the reference paths.
+    without it used to fall back to ``reset()`` silently, and is now refused.
     """
     reset_compact = getattr(tree, "reset_compact", None)
-    if reset_compact is not None:
-        reset_compact()
-        return
-    refuse_fallback(
-        "play_batch tree reset", "MCTSTree.reset_compact",
-        "MCTSTree.reset() without compaction",
-    )
-    tree.reset()
+    if reset_compact is None:
+        refuse_fallback(
+            "play_batch tree reset", "MCTSTree.reset_compact",
+            "MCTSTree.reset() without compaction",
+        )
+    reset_compact()
 
 
 def _require_compiled_search() -> None:

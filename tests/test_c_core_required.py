@@ -2,8 +2,8 @@
 
 Each test removes ONE symbol from the imported extension module object (or
 forces the import-time flag a missing symbol would have produced) and asserts
-the entry point refuses with a message naming it. The paired opt-in tests show
-the Python reference path still runs inside ``python_reference_paths``.
+the entry point refuses with a message naming it. There is no opt-in: the
+Python reference paths were removed 2026-12-16 (restore commit 1eb529ca).
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ import chess_anti_engine.mcts._mcts_tree as mcts_tree
 from chess_anti_engine import ext_check
 from chess_anti_engine.encoding import rep_fix
 from chess_anti_engine.encoding._lc0_ext import CBoard
-from chess_anti_engine.ext_check import CCoreIncompleteError, python_reference_paths
+from chess_anti_engine.ext_check import CCoreIncompleteError, refuse_fallback
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = REPO_ROOT / "chess_anti_engine"
@@ -391,33 +391,12 @@ def test_uci_gate_uses_the_shared_tables(monkeypatch: pytest.MonkeyPatch) -> Non
     assert any("batch_process_ply" in p for p in sc.startup_problems(check_freshness=False))
 
 
-def _raise_inside_opt_in(reason: str) -> None:
-    with python_reference_paths(reason):
-        raise RuntimeError(reason)
-
-
-def test_opt_in_is_released_when_the_body_raises() -> None:
-    assert not ext_check.python_reference_allowed()
-    with pytest.raises(RuntimeError, match="single"):
-        _raise_inside_opt_in("single")
-    assert not ext_check.python_reference_allowed()
-    with python_reference_paths("outer"):
-        with pytest.raises(RuntimeError, match="inner"):
-            _raise_inside_opt_in("inner")
-        assert ext_check.python_reference_allowed(), "outer opt-in lost after inner raise"
-    assert not ext_check.python_reference_allowed()
-
-
-def test_opt_in_needs_a_reason_and_is_scoped() -> None:
-    with pytest.raises(ValueError, match="non-empty reason"), python_reference_paths("  "):
-        pass
-    assert not ext_check.python_reference_allowed()
-    with python_reference_paths("unit test"):
-        assert ext_check.python_reference_allowed()
-        with python_reference_paths("nested"):
-            assert ext_check.python_reference_allowed()
-        assert ext_check.python_reference_allowed()
-    assert not ext_check.python_reference_allowed()
+def test_refuse_fallback_always_raises() -> None:
+    """No opt-in remains that could turn a refusal into a Python fallback."""
+    with pytest.raises(CCoreIncompleteError, match=r"^site: C fast path unavailable \(missing: a, b\)"):
+        refuse_fallback("site", ["a", "b"], "a Python stand-in")
+    assert not hasattr(ext_check, "python_reference_paths")
+    assert not hasattr(ext_check, "python_reference_allowed")
 
 
 # ── selfplay ───────────────────────────────────────────────────────────────
@@ -432,23 +411,6 @@ def test_selfplay_state_create_refuses_each_missing_symbol(
     monkeypatch.delattr(mcts_tree, symbol)
     with pytest.raises(CCoreIncompleteError, match=symbol):
         _probe_c_extensions()
-
-
-@pytest.mark.parametrize("symbol", SELFPLAY_TREE_SYMBOLS)
-def test_selfplay_probe_opt_in_takes_the_reference_path(
-    monkeypatch: pytest.MonkeyPatch, symbol: str,
-) -> None:
-    from chess_anti_engine.selfplay.state import _probe_c_extensions
-
-    monkeypatch.delattr(mcts_tree, symbol)
-    with python_reference_paths("test of the reference selfplay path"):
-        caps = _probe_c_extensions()
-    if symbol == "MCTSTree":
-        assert caps.mcts_tree is None
-    elif symbol in ("classify_games", "temperature_resample"):
-        assert not caps.has_classify_c
-    else:
-        assert not caps.has_c_ply
 
 
 def _play_batch_kwargs() -> dict[str, Any]:
@@ -491,10 +453,6 @@ def test_play_batch_refuses_when_a_compiled_runner_did_not_import(
     model = kwargs.pop("model")
     with pytest.raises(CCoreIncompleteError, match="run_gumbel_root_many_c"):
         play_batch(model, **kwargs)
-  # The pure-Python search is gone, so the reference opt-in unlocks nothing.
-    with python_reference_paths("no Python search left to opt in to"), \
-            pytest.raises(CCoreIncompleteError, match="run_gumbel_root_many_c"):
-        play_batch(model, **kwargs)
 
 
 @pytest.mark.parametrize(("flag", "mcts_type", "sims", "what"), [
@@ -530,18 +488,6 @@ def test_play_batch_runs_on_a_complete_build() -> None:
     assert len(samples) > 0
 
 
-def test_python_per_ply_recorder_refuses_without_opt_in() -> None:
-    from chess_anti_engine.selfplay.network_turn import _append_records_via_python
-
-    with pytest.raises(CCoreIncompleteError, match="Python per-ply recorder"):
-        _append_records_via_python(
-            cast(Any, None), [0], xs_batch=None, pol_logits=np.zeros((1, 1)), wdl_est=np.zeros((1, 3)),
-            probs_list=[None], actions=[None], values_list=[None], gumbel_diags=[None],
-            masks_list=[None], is_full=np.zeros(1, dtype=bool), sample_weights=[1.0],
-            diff_focus=None,
-        )
-
-
 # ── arena ──────────────────────────────────────────────────────────────────
 
 
@@ -568,17 +514,6 @@ def _arena(monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str) -> None:
 def test_arena_refuses_a_missing_compiled_runner(
     monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str,
 ) -> None:
-    with pytest.raises(CCoreIncompleteError, match="arena move selection"):
-        _arena(monkeypatch, flag, mcts_type)
-
-
-@pytest.mark.parametrize(("flag", "mcts_type"), [("_HAS_GUMBEL_C", "gumbel")])
-@pytest.mark.usefixtures("python_reference_paths")
-def test_the_reference_opt_in_no_longer_unlocks_an_arena_search(
-    monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str,
-) -> None:
-    """The arena's pure-Python search was removed (restore commit 1eb529ca):
-    with the opt-in active a missing runner is still refused."""
     with pytest.raises(CCoreIncompleteError, match="arena move selection"):
         _arena(monkeypatch, flag, mcts_type)
 
@@ -678,9 +613,6 @@ def test_tree_reset_refuses_without_reset_compact() -> None:
     with pytest.raises(CCoreIncompleteError, match="reset_compact"):
         _reset_search_tree(_OldTree())
     assert calls == []
-    with python_reference_paths("reference reset"):
-        _reset_search_tree(_OldTree())
-    assert calls == ["reset"]
 
 
 def test_refusals_carry_the_original_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1094,11 +1026,6 @@ def test_encode_position_refuses_without_the_features_extension(monkeypatch: pyt
     monkeypatch.setattr(enc, "_HAS_C_EXT", False)
     with pytest.raises(CCoreIncompleteError, match="compute_extra_features"):
         enc.encode_position(board, input_extra_features="v2_threats")
-  # The pure-Python stand-in was removed (restore commit 1eb529ca): the
-  # reference opt-in no longer unlocks it.
-    with python_reference_paths("no stand-in left"), \
-            pytest.raises(CCoreIncompleteError, match="compute_extra_features"):
-        enc.encode_position(board, input_extra_features="v2_threats")
 
 
 def test_encode_position_refuses_without_the_piece_plane_encoder(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1110,9 +1037,6 @@ def test_encode_position_refuses_without_the_piece_plane_encoder(monkeypatch: py
     monkeypatch.setattr(enc, "_HAS_LC0_C_EXT", False)
     with pytest.raises(CCoreIncompleteError, match="encode_piece_planes"):
         enc.encode_position(board, input_extra_features="v2_threats")
-    with python_reference_paths("no stand-in left"), \
-            pytest.raises(CCoreIncompleteError, match="encode_piece_planes"):
-        enc.encode_position(board, input_extra_features="v2_threats")
 
 
 def test_recompute_extra_planes_refuses_without_the_features_extension(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1123,9 +1047,6 @@ def test_recompute_extra_planes_refuses_without_the_features_extension(monkeypat
     plane_decode.recompute_extra_planes(rows, version="v2_threats")
     monkeypatch.setattr(plane_decode, "_HAS_C_EXT", False)
     with pytest.raises(CCoreIncompleteError, match="compute_extra_features"):
-        plane_decode.recompute_extra_planes(rows, version="v2_threats")
-    with python_reference_paths("no stand-in left"), \
-            pytest.raises(CCoreIncompleteError, match="compute_extra_features"):
         plane_decode.recompute_extra_planes(rows, version="v2_threats")
 
 
@@ -1142,21 +1063,13 @@ class _Without:
         return getattr(self._cb, name)
 
 
-def test_encode_cboard_refuses_missing_encode_full(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_encode_cboard_refuses_missing_encode_full() -> None:
     from chess_anti_engine.encoding import cboard_encode as ce
 
     cb = CBoard.from_board(chess.Board())
-    want = ce.encode_cboard(cb, input_extra_features="v2_threats")
     proxy = cast(Any, _Without(cb, "encode_full"))
     with pytest.raises(CCoreIncompleteError, match=r"CBoard\.encode_full"):
         ce.encode_cboard(proxy, input_extra_features="v2_threats")
-    with python_reference_paths("oracle parity"):
-        got = ce.encode_cboard(proxy, input_extra_features="v2_threats")
-        np.testing.assert_array_equal(got, want)
-        # Never all-zero feature planes, opt-in or not.
-        monkeypatch.setattr(ce, "_HAS_FEATURES_C", False)
-        with pytest.raises(CCoreIncompleteError, match="all-zero"):
-            ce.encode_cboard(proxy, input_extra_features="v2_threats")
 
 
 def test_encode_cboard_batch_refuses_missing_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1171,36 +1084,41 @@ def test_encode_cboard_batch_refuses_missing_symbol(monkeypatch: pytest.MonkeyPa
 def test_legal_moves_refuse_python_generation(monkeypatch: pytest.MonkeyPatch, fn_name: str) -> None:
     from chess_anti_engine.moves import encode as menc
 
+    # Kiwipete: castling both ways, en-passant-free but dense in captures.
     board = chess.Board("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
     fn = getattr(menc, fn_name)
-    want = fn(board)
+    got = fn(board)
+    # python-chess is the oracle for the legal move set (48 moves here).
+    oracle = sorted(menc.move_to_index(m, board) for m in board.legal_moves)
+    assert len(oracle) == 48
+    if fn_name == "legal_move_mask":
+        assert np.flatnonzero(got).tolist() == oracle
+    else:
+        assert sorted(got.tolist()) == oracle
     monkeypatch.setattr(menc, "_HAS_LC0_C_EXT", False)
     with pytest.raises(CCoreIncompleteError, match="legal_move_policy_indices"):
         fn(board)
-    with python_reference_paths("oracle parity"):
-        got = fn(board)
-    if fn_name == "legal_move_mask":
-        np.testing.assert_array_equal(got, want)
-    else:
-        assert sorted(got.tolist()) == sorted(want.tolist())
 
 
 def test_root_terminal_scan_refuses_missing_method() -> None:
     from chess_anti_engine.mcts import root_tactics
+    from chess_anti_engine.moves import move_to_index
 
     board = chess.Board("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1")  # Ra8#
     cb = CBoard.from_board(board)
     legal = cb.legal_move_indices()
-    want = root_tactics.immediate_terminal_cboard_policy_or_draws(cb, legal)
+    got = root_tactics.immediate_terminal_cboard_policy_or_draws(cb, legal)
+    # python-chess confirms the premise and names the mating move.
+    mate = chess.Move.from_uci("a1a8")
+    after = board.copy()
+    after.push(mate)
+    assert after.is_checkmate()
+    assert got[0] is not None
+    assert got[0][1] == move_to_index(mate, board)
+    assert got[1] == set()
     proxy = cast(Any, _Without(cb, "root_terminal_actions"))
     with pytest.raises(CCoreIncompleteError, match="root_terminal_actions"):
         root_tactics.immediate_terminal_cboard_policy_or_draws(proxy, legal)
-    with python_reference_paths("oracle parity"):
-        got = root_tactics.immediate_terminal_cboard_policy_or_draws(proxy, legal)
-    assert want[0] is not None
-    assert got[0] is not None
-    assert got[0][1] == want[0][1]
-    assert got[1] == want[1]
 
 
 # ── rep_fix ────────────────────────────────────────────────────────────────

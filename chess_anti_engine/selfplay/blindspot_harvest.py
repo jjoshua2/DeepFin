@@ -99,8 +99,9 @@ def pre_move_boards(
     ``record_ply_index`` equals the position's absolute ``Board.ply()``
     (network_turn.py), so walking the final move stack and matching that
     game-ply count aligns each record to the position just before its move.
-    ``opening_len`` skips the opening plies already present in
-    ``starting_board`` on the Python play path (0 on the C-ply path).
+    ``opening_len`` skips that many leading moves of ``final_move_stack``
+    (selfplay passes 0: its final board holds only the moves played since
+    the opening).
     "Mirrors" includes the TIE-BREAK: both build the ply→record map
     first-wins. The two drifted apart once (this one ``setdefault``, that one a
     last-wins dict comprehension); keep them identical or the claim is false.
@@ -353,7 +354,6 @@ def run_harvest(
     final_board: chess.Board,
     records: list,
     *,
-    has_c_ply: bool,
     game_id: str,
     out_path: str,
     cfg: HarvestConfig,
@@ -381,10 +381,9 @@ def run_harvest(
             return 0
         ply_indices = [int(rec.ply_index) for rec in records]
         wanted = {t for t, _nq, _sq in candidates}
-        opening_len = 0 if has_c_ply else len(starting_board.move_stack)
         boards, played = pre_move_boards(
             starting_board, list(final_board.move_stack), ply_indices,
-            opening_len=opening_len, wanted=wanted,
+            opening_len=0, wanted=wanted,
         )
         unaligned = sum(1 for t, _nq, _sq in candidates if boards[t] is None)
         if unaligned:

@@ -4,8 +4,8 @@ Python reference does.
 Three implementations of one decision live in this repo, and before this file
 existed only two of them agreed:
 
-* ``_halve_remaining_for_board`` (now the test-only
-  ``tests/_python_gumbel_reference.py``) — the reference. It passes
+* ``_halve_remaining_for_board`` (the Python search, removed 2026-12-16;
+  restore commit 1eb529ca) — the reference. It passed
   the FRESH network root value (``root_qs[i]``, fixed for the whole search)
   into ``_completed_q_transform`` as ``raw_value``, and builds the completed-Q
   vector over ALL LEGAL actions, so every unvisited legal action contributes
@@ -65,7 +65,7 @@ import pytest
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.encode import input_plane_count
 from chess_anti_engine.encoding.lc0 import c_input_history_mode
-from chess_anti_engine.ext_check import CCoreIncompleteError, python_reference_paths
+from chess_anti_engine.ext_check import CCoreIncompleteError
 from chess_anti_engine.mcts import _mcts_tree as _mcts_tree_ext
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.gumbel import (
@@ -585,19 +585,20 @@ def test_the_loaded_extension_announces_its_halving_revision(
     assert "gss_halving_rev=2" in rev2
     assert "carried root priors" in rev2
 
-    # A pre-fix .so has no such constant, and that IS revision 1 — not unknown.
-    # Production refuses that build (ext_check requires GSS_HALVING_REV); the
-    # legacy report is still what the opt-in reference path prints.
+    # Revision 1 eliminated against the running W[root]/N[root].
+    monkeypatch.setattr(_mcts_tree_ext, "GSS_HALVING_REV", 1)
+    monkeypatch.setattr(gumbel_c_mod, "_halving_rev_reported", False)
+    gumbel_c_mod._report_halving_rev()
+    rev1 = capsys.readouterr().err
+    assert "gss_halving_rev=1" in rev1
+    assert "W[root]/N[root]" in rev1
+
+    # A pre-fix .so has no such constant; production refuses that build
+    # (ext_check requires GSS_HALVING_REV) rather than assume revision 1.
     monkeypatch.delattr(_mcts_tree_ext, "GSS_HALVING_REV", raising=False)
     monkeypatch.setattr(gumbel_c_mod, "_halving_rev_reported", False)
     with pytest.raises(CCoreIncompleteError, match="GSS_HALVING_REV"):
         gumbel_c_mod._report_halving_rev()
-    monkeypatch.setattr(gumbel_c_mod, "_halving_rev_reported", False)
-    with python_reference_paths("legacy halving-rev report"):
-        gumbel_c_mod._report_halving_rev()
-    legacy = capsys.readouterr().err
-    assert "gss_halving_rev=1" in legacy
-    assert "W[root]/N[root]" in legacy
 
 
 @pytest.mark.parametrize("visited_non_candidate", [False, True])

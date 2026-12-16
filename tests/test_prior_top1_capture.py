@@ -11,11 +11,10 @@ The question these tests are written against is not "is the arithmetic right" bu
 **"does the value take effect on the production path, and what observation proves
 it did"**. So:
 
-  * capture runs through the REAL record-append functions (both the C fast path
-    and the Python fallback), never a re-derivation the loop does not execute;
+  * capture runs through the REAL record-append function (the C per-ply path,
+    the only one), never a re-derivation the loop does not execute;
   * correctness is checked against an INDEPENDENT numpy argmax computed in the
-    test, not against the other path -- two paths sharing one wrong rule agree
-    perfectly;
+    test;
   * the payoff assertion reads a shard **written to disk and read back** through
     the production zarr writer, not an in-memory object;
   * the gating flag is proven by the DIFFERENCE it makes to that written shard.
@@ -31,7 +30,6 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.moves import POLICY_SIZE, legal_move_mask
 from chess_anti_engine.moves.encode import compact_policy_index, full_policy_index
 from chess_anti_engine.replay.shard import load_shard_arrays, samples_to_arrays, save_local_shard_arrays
@@ -44,10 +42,7 @@ from chess_anti_engine.selfplay.config import (
 )
 from chess_anti_engine.selfplay.finalize import _build_replay_samples
 from chess_anti_engine.selfplay.opening import OpeningConfig
-from chess_anti_engine.selfplay.network_turn import (
-    _append_records_via_c,
-    _append_records_via_python,
-)
+from chess_anti_engine.selfplay.network_turn import _append_records_via_c
 from chess_anti_engine.selfplay.state import SelfplayState
 
 # Presence check without importing the extension for its side effects.
@@ -123,8 +118,7 @@ def _expected_prior(pol_logits: np.ndarray, board) -> tuple[int, float]:
     """Masked-softmax argmax computed independently of the production helper.
 
     Written with plain numpy on purpose: sharing ``_prior_top1`` would make this
-    a tautology, and a rule that is wrong in the C path and the Python path alike
-    is exactly what a parity check cannot see.
+    a tautology.
     """
     mask = np.asarray(legal_move_mask(board), dtype=bool)
     lg = np.asarray(pol_logits, dtype=np.float64).copy()
@@ -151,33 +145,12 @@ def _run_c(game: GameConfig) -> tuple[SelfplayState, dict[str, Any], list]:
     return state, inp, boards_before
 
 
-def _run_python(game: GameConfig) -> tuple[SelfplayState, dict[str, Any], list]:
-    state = _session_state(game)
-    boards_before = [state.boards[i].copy() for i in range(_BATCH)]
-    inp = _ply_inputs(state)
-    logits = inp["wdl_logits"].astype(np.float64)
-    e = np.exp(logits - logits.max(axis=1, keepdims=True))
-    wdl_est = (e / e.sum(axis=1, keepdims=True)).astype(np.float32)
-    planes = input_plane_count(state.game.input_extra_features)
-    _append_records_via_python(
-        state, list(range(_BATCH)),
-        xs_batch=np.zeros((_BATCH, planes, 8, 8), dtype=np.float32),
-        pol_logits=inp["pol_logits"], wdl_est=wdl_est,
-        probs_list=inp["probs_list"], actions=inp["actions"],
-        values_list=inp["values_list"],
-        gumbel_diags=[None] * _BATCH, masks_list=[None] * _BATCH,
-        is_full=np.ones(_BATCH, dtype=bool), sample_weights=[1.0] * _BATCH,
-        diff_focus=DiffFocusConfig(),
-    )
-    return state, inp, boards_before
-
-
 def _records(state: SelfplayState) -> list:
     return [state.samples_per_game[i][0] for i in range(_BATCH)]
 
 
 # ---------------------------------------------------------------------------
-# Capture: the value, on both real ply paths
+# Capture: the value, on the real ply path
 # ---------------------------------------------------------------------------
 
 
@@ -209,33 +182,9 @@ def test_c_path_captures_the_independently_computed_masked_argmax() -> None:
         assert rec.prior_top1_prob == pytest.approx(prob, abs=1e-9)
 
 
-@pytest.mark.usefixtures("python_reference_paths")
-def test_python_path_captures_the_independently_computed_masked_argmax() -> None:
-    state, inp, boards = _run_python(GameConfig())
-    for i, rec in enumerate(_records(state)):
-        idx, prob = _expected_prior(inp["pol_logits"][i], boards[i])
-        assert rec.prior_top1_index == idx
-        assert rec.prior_top1_prob == pytest.approx(prob, abs=1e-9)
-
-
-@pytest.mark.usefixtures("python_reference_paths")
 @requires_c
-def test_both_ply_paths_capture_identical_values() -> None:
-    """``_append_records_via_python`` only runs when the C extension is missing;
-    a fallback that stores a different value is the defect, not the safety net.
-    """
-    c_state, _, _ = _run_c(GameConfig())
-    py_state, _, _ = _run_python(GameConfig())
-    for c_rec, py_rec in zip(_records(c_state), _records(py_state), strict=True):
-        assert c_rec.prior_top1_index == py_rec.prior_top1_index
-        assert c_rec.prior_top1_prob == pytest.approx(py_rec.prior_top1_prob, abs=1e-12)
-
-
-@pytest.mark.usefixtures("python_reference_paths")
-@requires_c
-@pytest.mark.parametrize("runner", [_run_c, _run_python])
-def test_flag_off_captures_nothing_on_either_path(runner) -> None:
-    state, _, _ = runner(GameConfig(record_prior_top1=False))
+def test_flag_off_captures_nothing() -> None:
+    state, _, _ = _run_c(GameConfig(record_prior_top1=False))
     for rec in _records(state):
         assert rec.prior_top1_index is None
         assert rec.prior_top1_prob is None

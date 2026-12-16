@@ -4282,9 +4282,10 @@ def run_arena(
   # torch.compile -- the same point worker.py and SlotBroker set it -- because
   # after compile it is a guard change on an already-traced graph.
   #
-  # ⚑ NOT under --volatility-*. That search runs the PYTHON path and reads the
-  # `volatility` head through `evaluate_encoded_with_volatility`, which
-  # substitutes ZEROS when the key is absent rather than raising. Setting
+  # ⚑ NOT under --volatility-* (refused at the CLI since the Python search was
+  # removed, 2026-12-16; run_arena still takes the argument). That search read
+  # the `volatility` head through `evaluate_encoded_with_volatility` (removed),
+  # which substituted ZEROS when the key was absent rather than raising. Setting
   # `_inference_only` there would leave a volatility arena searching with vol=0
   # on every node and reporting it as a volatility result -- a value accepted
   # and then silently ignored, which is the defect class this change removes.

@@ -30,7 +30,7 @@ import numpy as np
 import chess
 
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
-from chess_anti_engine.moves import POLICY_SIZE, index_to_move
+from chess_anti_engine.moves import POLICY_SIZE
 from chess_anti_engine.moves.encode import uci_to_policy_index
 from chess_anti_engine.selfplay.state import SelfplayState, StockfishMoveObservation, _NetRecord
 from chess_anti_engine.selfplay.strict_tb import SfHistoryKwargs, sf_history_kwargs
@@ -1745,10 +1745,10 @@ def _push_curriculum_opponent_move(
     cand_idxs: list[int], cand_scores: list[float], regret_limit: float,
     bestmove_idx: int | None = None,
 ) -> int:
-    """Pick a curriculum move, advance the board(s), and update the tree root.
+    """Pick a curriculum move, advance the board, and update the tree root.
 
-    The Python fallback keeps state.boards in sync; the C-ply path replays
-    move_idx_history and intentionally leaves those boards at the opening.
+    Only ``state.cboards`` advances: the position is replayed from
+    move_idx_history, and ``state.boards`` intentionally stays at the opening.
     """
     mixed = bool(getattr(getattr(state, "game", None), "doled_stockfish_one_in", False))
     opp_move_idx = bestmove_idx if bestmove_idx is not None else _choose_curriculum_opponent_move(
@@ -1791,12 +1791,7 @@ def _push_curriculum_opponent_move(
         )
         row.is_sf_outcome_only = True
         state.samples_per_game[idx].append(row)
-    python_move: chess.Move | None = None
-    if not state.has_c_ply:
-        python_move = index_to_move(int(opp_move_idx), state.boards[idx])
     state.cboards[idx].push_index(opp_move_idx)
-    if python_move is not None:
-        state.boards[idx].push(python_move)
     state.move_idx_history[idx].append(opp_move_idx)
     if state.mcts_tree is not None and state.root_ids[idx] >= 0:
         state.root_ids[idx] = state.mcts_tree.find_child(

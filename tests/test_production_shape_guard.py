@@ -952,8 +952,8 @@ def test_arena_guard_fires_on_a_key_omitted_entirely(
     not the obvious one. The original mutant dropped the three VOLATILITY keys
     and survived — but that mutant is EQUIVALENT, not evidence of a gap:
     `config_yaml` hard-refuses a non-zero `volatility_q_scale`/`volatility_fpu`
-    on the production path (no distributed evaluator implements
-    `evaluate_encoded_with_volatility`), so production can only ever ship the
+    on the production path (no search implements the volatility arm since
+    2026-12-16), so production can only ever ship the
     values that equal GumbelConfig's defaults. There is no live config on which
     omitting them changes anything.
 

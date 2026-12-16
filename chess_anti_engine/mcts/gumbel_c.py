@@ -661,8 +661,6 @@ def _report_guard_health() -> None:
             "run_gumbel_root_many_c", "_mcts_tree.tt_stats",
             "skipping the transposition-guard health report",
         )
-        _tt_health_next_check = now + _TT_HEALTH_INTERVAL_S
-        return
     _tt_health_next_check = now + _TT_HEALTH_INTERVAL_S
     try:
         tt = tt_stats()
@@ -1246,9 +1244,8 @@ def run_gumbel_root_many_c(
     only the native boards (the UCI search, whose root is a `Position`, hands
     its ``cboard()``; #1831 slice 7).
 
-    Same API as the removed pure-Python ``run_gumbel_root_many`` (kept as the
-    test-only oracle ``tests/_python_gumbel_reference.py``), plus C-path
-    controls the Python reference has no equivalent for:
+    Same API as the removed pure-Python ``run_gumbel_root_many`` (restore
+    commit 1eb529ca), plus C-path controls that search had no equivalent for:
 
     A solved root without a move witness receives at most 32 additional child
     terminal/tablebase checks outside the NN node budget. ``witness_stop_fn``
@@ -2558,8 +2555,8 @@ def run_gumbel_root_many_c(
   # The C search returns the TREE; the improved policy on top of it is built
   # here, in Python. That is why the decoupled target sigma needs no .c change
   # and no extension rebuild -- both search paths converge on this arithmetic.
-  # Mirrors _build_improved_policy_for_board in the test-only reference
-  # (tests/_python_gumbel_reference.py) exactly.
+  # Mirrored _build_improved_policy_for_board in the removed Python search
+  # (restore commit 1eb529ca) exactly.
         log_prior = np.log(np.maximum(pri[legal], 1e-12))
         q_play = _completed_q_transform(
             actions=legal,

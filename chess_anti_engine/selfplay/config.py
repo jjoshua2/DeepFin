@@ -343,7 +343,8 @@ class GameConfig:
   #   same two knobs, the SF component of the blend uses. Zero net-WDL input,
   #   so the component's entire content is the search; and D -> 0 as |q| -> 1
   #   by construction, so no confidence cap exists to reintroduce.
-  #   stockfish/wdl.py::parametric_draw_from_q is the definition.
+  #   docs/model_heads.md holds the definition and derivation; the C recorder
+  #   (_mcts_tree.c) is the only implementation.
     search_wdl_draw_mode: str = SEARCH_WDL_DRAW_NET_RAW
     soft_policy_temp: float = 2.0
     timeout_adjudication_threshold: float = 0.90

@@ -299,7 +299,6 @@ def test_every_public_evaluate_entry_point_honours_the_bound() -> None:
     calls: dict[str, Any] = {
         "evaluate_encoded": lambda: ev.evaluate_encoded(x),
         "evaluate_encoded_async": lambda: ev.evaluate_encoded_async(x),
-        "evaluate_encoded_with_volatility": lambda: ev.evaluate_encoded_with_volatility(x),
         "evaluate_inplace": staged(lambda: ev.evaluate_inplace(rows)),
         "evaluate_inplace_async": staged(lambda: ev.evaluate_inplace_async(rows)),
         "evaluate_inplace_legal_bf16_async": staged(lambda: ev.evaluate_inplace_legal_bf16_async(rows, flat, counts)),
@@ -319,11 +318,6 @@ def test_every_public_evaluate_entry_point_honours_the_bound() -> None:
         assert max(seen) <= N, (name, seen)
         assert sum(seen) == rows, (name, seen)
         assert ev.forward_chunk_stats["chunked_forwards"] == before + 1, name
-    # the chunked volatility entry returns the same three outputs, in row order
-    plain = DirectGPUEvaluator(model, device="cpu", max_batch=rows, legal_bf16=False)
-    for got, want in zip(ev.evaluate_encoded_with_volatility(x), plain.evaluate_encoded_with_volatility(x)):
-        assert got.shape == want.shape
-        np.testing.assert_allclose(got, want, atol=1e-4)
 
 
 def test_chunks_slice_the_relations_input_with_their_rows() -> None:

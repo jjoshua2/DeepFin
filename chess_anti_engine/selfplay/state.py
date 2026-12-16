@@ -7,8 +7,9 @@ The C fast paths (``batch_process_ply``, ``batch_encode_146``,
 ``classify_games``, ``temperature_resample``) consume plain Python lists of
 ``CBoard`` objects and ``np.int8`` arrays — those layouts are preserved
 verbatim so extraction stays zero-cost. Capability handles are
-``Callable | None``; callers guard on the boolean ``has_c_ply`` /
-``has_classify_c`` flags.
+``Callable | None``; the per-ply handles are always set by
+``SelfplayState.create`` (it refuses a build without them), and the
+classifier is guarded by the boolean ``has_classify_c`` flag.
 
 ``_StatsAcc`` mirrors ``BatchStats``'s counter field names and exposes
 ``.to_batch_stats(...)`` to produce the immutable return value.
@@ -16,7 +17,6 @@ verbatim so extraction stays zero-cost. Capability handles are
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, overload
@@ -511,7 +511,6 @@ class _StatsAcc:
 class _CExtensionCaps:
     """C extension probes consumed by ``SelfplayState.create``."""
     mcts_tree: Any
-    has_c_ply: bool
     has_classify_c: bool
     c_process_ply: Callable[..., Any] | None
     batch_enc_146: Callable[..., Any] | None
@@ -636,13 +635,11 @@ def _init_tb_state(
 def _probe_c_extensions() -> _CExtensionCaps:
     """Probe C fast-path imports (tree, per-ply, classify/resample).
 
-    Each block is independent — partial availability is fine. ``batch_process_ply``
-    and the encoders are imported together so the ``None``-fallbacks can't drift
-    (drift would break the xs_batch invariant in the network turn).
-
-    A missing symbol used to select the Python search / per-ply recorder /
-    slot classifier silently; it now raises unless the caller is inside
-    ``ext_check.python_reference_paths`` (tests of the reference path).
+    Every symbol probed here is required: a build missing any of them is
+    refused before the imports below. A missing symbol used to select the
+    Python search / per-ply recorder / slot classifier silently; it now
+    raises. The Python search and per-ply recorder were removed 2026-12-16
+    (restore commit 1eb529ca).
     """
     from chess_anti_engine.ext_check import (
         MCTS_TREE_EXT,
@@ -679,50 +676,17 @@ def _probe_c_extensions() -> _CExtensionCaps:
     except ImportError:
         pass
 
-    c_process_ply: Callable[..., Any] | None = None
-    batch_enc_146: Callable[..., Any] | None = None
-    batch_enc_146_lc0_root: Callable[..., Any] | None = None
-    batch_enc_146_lc0_root_legacy_meta: Callable[..., Any] | None = None
-    batch_enc_146_bf16: Callable[..., Any] | None = None
-    batch_enc_146_lc0_root_bf16: Callable[..., Any] | None = None
-    batch_enc_146_lc0_root_legacy_meta_bf16: Callable[..., Any] | None = None
-    has_c_ply = False
-    try:
-        from chess_anti_engine.mcts._mcts_tree import (
-            batch_encode_146 as _batch_enc_146,
-        )
-        from chess_anti_engine.mcts._mcts_tree import (
-            batch_encode_146_lc0_root as _batch_enc_146_lc0_root,
-        )
-        from chess_anti_engine.mcts._mcts_tree import (
-            batch_encode_146_lc0_root_legacy_meta as _batch_enc_146_lc0_root_legacy_meta,
-        )
-        from chess_anti_engine.mcts._mcts_tree import (
-            batch_encode_146_bf16 as _batch_enc_146_bf16,
-        )
-        from chess_anti_engine.mcts._mcts_tree import (
-            batch_encode_146_lc0_root_bf16 as _batch_enc_146_lc0_root_bf16,
-        )
-        from chess_anti_engine.mcts._mcts_tree import (
-            batch_encode_146_lc0_root_legacy_meta_bf16 as _batch_enc_146_lc0_root_legacy_meta_bf16,
-        )
-        from chess_anti_engine.mcts._mcts_tree import (
-            batch_process_ply as _c_process_ply,
-        )
-        c_process_ply = _c_process_ply
-        batch_enc_146 = _batch_enc_146
-        batch_enc_146_lc0_root = _batch_enc_146_lc0_root
-        batch_enc_146_lc0_root_legacy_meta = _batch_enc_146_lc0_root_legacy_meta
-        batch_enc_146_bf16 = _batch_enc_146_bf16
-        batch_enc_146_lc0_root_bf16 = _batch_enc_146_lc0_root_bf16
-        batch_enc_146_lc0_root_legacy_meta_bf16 = _batch_enc_146_lc0_root_legacy_meta_bf16
-        has_c_ply = True
-    except ImportError:
-        logging.getLogger("chess_anti_engine.selfplay").warning(
-            "C per-ply fast path unavailable (batch_process_ply/batch_encode_146 "
-            "or batch_encode_146_bf16 not importable from _mcts_tree); falling "
-            "back to Python. Rebuild the C extension for production.",
-        )
+    # The per-ply recorder and its encoders: required, so a build without them
+    # was refused above and these imports cannot fail.
+    from chess_anti_engine.mcts._mcts_tree import (
+        batch_encode_146,
+        batch_encode_146_bf16,
+        batch_encode_146_lc0_root,
+        batch_encode_146_lc0_root_bf16,
+        batch_encode_146_lc0_root_legacy_meta,
+        batch_encode_146_lc0_root_legacy_meta_bf16,
+        batch_process_ply,
+    )
 
     c_classify: Callable[..., Any] | None = None
     c_temp_resample: Callable[..., Any] | None = None
@@ -740,15 +704,14 @@ def _probe_c_extensions() -> _CExtensionCaps:
 
     return _CExtensionCaps(
         mcts_tree=mcts_tree,
-        has_c_ply=has_c_ply,
         has_classify_c=has_classify_c,
-        c_process_ply=c_process_ply,
-        batch_enc_146=batch_enc_146,
-        batch_enc_146_lc0_root=batch_enc_146_lc0_root,
-        batch_enc_146_lc0_root_legacy_meta=batch_enc_146_lc0_root_legacy_meta,
-        batch_enc_146_bf16=batch_enc_146_bf16,
-        batch_enc_146_lc0_root_bf16=batch_enc_146_lc0_root_bf16,
-        batch_enc_146_lc0_root_legacy_meta_bf16=batch_enc_146_lc0_root_legacy_meta_bf16,
+        c_process_ply=batch_process_ply,
+        batch_enc_146=batch_encode_146,
+        batch_enc_146_lc0_root=batch_encode_146_lc0_root,
+        batch_enc_146_lc0_root_legacy_meta=batch_encode_146_lc0_root_legacy_meta,
+        batch_enc_146_bf16=batch_encode_146_bf16,
+        batch_enc_146_lc0_root_bf16=batch_encode_146_lc0_root_bf16,
+        batch_enc_146_lc0_root_legacy_meta_bf16=batch_encode_146_lc0_root_legacy_meta_bf16,
         c_classify=c_classify,
         c_temp_resample=c_temp_resample,
     )
@@ -944,7 +907,6 @@ class SelfplayState:
     mcts_tree: Any = None
 
     # ── C capability flags + handles ─────────────────────────────────────────
-    has_c_ply: bool = False
     has_classify_c: bool = False
     c_process_ply: Callable[..., Any] | None = None
     batch_enc_146: Callable[..., Any] | None = None
@@ -1208,7 +1170,6 @@ class SelfplayState:
                 sf_label_escalations=[0] * batch_size,
                 resumed_from_disk=[False] * batch_size,
                 mcts_tree=c_caps.mcts_tree,
-                has_c_ply=c_caps.has_c_ply,
                 has_classify_c=c_caps.has_classify_c,
                 c_process_ply=c_caps.c_process_ply,
                 batch_enc_146=c_caps.batch_enc_146,
@@ -1548,33 +1509,21 @@ class SelfplayState:
     def replay_board(self, i: int) -> chess.Board:
         """Return a ``chess.Board`` at the current position of slot ``i``.
 
-        When the C per-ply fast path is active ``self.boards[i]`` is kept at
-        the opening position and we replay ``self.move_idx_history[i]``.
-        In the Python fallback the board has already been mutated in place,
-        so it's returned as-is.
+        ``self.boards[i]`` is kept at the opening position; the current
+        position is replayed from ``self.move_idx_history[i]``.
 
         The replayed board's move stack starts at the opening position, so
         repetition claims spanning the opening boundary are not visible to
-        consumers (``outcome(claim_draw=True)``, search-root repetition
-        checks). This matches the C play path, which also tracks history
-        from the opening position; the position itself is always exact.
+        consumers (``outcome(claim_draw=True)``). This matches the C play
+        path, which also tracks repetition from the opening position; the
+        position itself is always exact. Encoding history is not read from
+        this board: the C path's cboards keep the opening's prior plies.
         """
         from chess_anti_engine.moves import index_to_move
 
-        if not self.has_c_ply:
-            return self.boards[i]
         b = self.boards[i].copy(stack=False)
         for mi in self.move_idx_history[i]:
             b.push(index_to_move(mi, b))
-        # KNOWN LIMITATION (Codex, PR feat/seed-history): copy(stack=False) drops
-        # the opening's preceding moves, so a Python-path (volatility / no-C)
-        # search encodes a seed's LC0 history repeat-filled rather than from its
-        # real prior plies. The production C path preserves it (cboards use
-        # _CBoard.from_board, which keeps opening history — see line ~681), so
-        # this only affects the default-off Python search. A correct fix must
-        # keep encoding-history (seed's prior plies) while tracking repetition
-        # from the opening as the C path does — a single move_stack can't do
-        # both, so it is a focused follow-up, not a one-liner here.
         return b
 
 

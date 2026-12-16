@@ -24,7 +24,7 @@ from tests.test_selfplay_label_binding import HeldPool, _assert_wdl, _choose
 FEN = "k7/7p/1K6/7P/8/8/2P1PP2/2R5 b - - 0 1"
 
 
-def _state(tmp_path, *, refute=False, c_ply=True, mode="move", opp_rows=False, full=True):
+def _state(tmp_path, *, refute=False, mode="move", opp_rows=False, full=True):
     seed = tmp_path / "curriculum-seed.fen"
     seed.write_text(FEN + "\n")
     pool = HeldPool()
@@ -48,7 +48,6 @@ def _state(tmp_path, *, refute=False, c_ply=True, mode="move", opp_rows=False, f
         ),
         fen_sf_refute_queue=[FEN] if refute else None,
     )
-    state.has_c_ply = c_ply
     assert state.cboards[0].fen() == FEN
     assert state.net_color_arr[0] == 0
     assert bool(state.selfplay_arr[0]) == refute
@@ -103,14 +102,12 @@ def _through_forced_turn(state, pool, monkeypatch):
     return rec, p1, correct
 
 
-@pytest.mark.usefixtures("python_reference_paths")
 @pytest.mark.parametrize("refute", [False, True])
-@pytest.mark.parametrize("c_ply", [False, True])
 @pytest.mark.parametrize("mode", ["move", "floor"])
 def test_delayed_curriculum_label_is_not_rebound_after_forced_net_turn(
-    tmp_path, monkeypatch, refute, c_ply, mode,
+    tmp_path, monkeypatch, refute, mode,
 ):
-    state, pool = _state(tmp_path, refute=refute, c_ply=c_ply, mode=mode)
+    state, pool = _state(tmp_path, refute=refute, mode=mode)
     rec, p1, correct = _through_forced_turn(state, pool, monkeypatch)
     assert correct
     assert all(p.query_fen == p1 for p in correct)
@@ -129,10 +126,8 @@ def test_delayed_curriculum_label_is_not_rebound_after_forced_net_turn(
     _assert_wdl(rec, [0.1, 0.0, 0.9])
 
 
-@pytest.mark.usefixtures("python_reference_paths")
-@pytest.mark.parametrize("c_ply", [False, True])
-def test_shared_move_future_keeps_correct_ordinary_label(tmp_path, monkeypatch, c_ply):
-    state, pool = _state(tmp_path, c_ply=c_ply, mode="reuse")
+def test_shared_move_future_keeps_correct_ordinary_label(tmp_path, monkeypatch):
+    state, pool = _state(tmp_path, mode="reuse")
     rec, _, correct = _through_forced_turn(state, pool, monkeypatch)
     assert len(correct) == 1
     _assert_wdl(rec, [0.1, 0.0, 0.9])

@@ -7,12 +7,12 @@ import pytest
 import torch
 
 from chess_anti_engine.mcts.gumbel import GumbelConfig, _select_top_m_with_gumbel
-from tests._python_gumbel_reference import run_gumbel_root_many
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.model import ModelConfig, build_model
 from chess_anti_engine.moves import (
     POLICY_ENCODING_LC0_1858,
     POLICY_SIZE,
+    index_to_move,
     legal_move_mask,
     move_to_index,
     policy_batch_to_encoding,
@@ -745,7 +745,10 @@ def test_gumbel_c_widens_compact_evaluator_logits():
 
 
 @pytest.mark.skipif(run_gumbel_root_many_c is None, reason="gumbel_c extension not available")
-def test_gumbel_c_matches_python_on_history_and_terminal_draws():
+def test_gumbel_c_on_history_and_terminal_draws_matches_python_chess():
+    """Roots with game history and a terminal draw: the legal masks are
+    python-chess's legal moves (empty for the game-over root), and the
+    game-over root returns action 0."""
     model = _tiny_model()
 
     repeated = chess.Board()
@@ -757,17 +760,11 @@ def test_gumbel_c_matches_python_on_history_and_terminal_draws():
         opening.push_san(san)
 
     bare_kings = chess.Board("8/8/8/8/8/8/4k3/4K3 w - - 0 1")
+    assert bare_kings.is_game_over()
     boards = [repeated, opening, bare_kings]
 
     cfg = GumbelConfig(input_extra_features="v1", simulations=16, temperature=0.0, add_noise=False)
     run_gumbel_root_many_c = _require_run_gumbel_root_many_c()
-    py = run_gumbel_root_many(
-        model,
-        boards,
-        device="cpu",
-        rng=np.random.default_rng(123),
-        cfg=cfg,
-    )
     c = run_gumbel_root_many_c(
         model,
         boards,
@@ -776,23 +773,24 @@ def test_gumbel_c_matches_python_on_history_and_terminal_draws():
         cfg=cfg,
     )
 
-    _probs_py, actions_py, _values_py, masks_py = py[:4]
     probs_c, actions_c, values_c, masks_c = c[:4]
 
-    # CBoard encodes history planes differently from python-chess, so
-    # actions/values can diverge with random untrained models.
-    # Check structural agreement only: shapes, masks, game-over handling.
     assert len(probs_c) == len(boards)
     assert len(actions_c) == len(boards)
     assert len(values_c) == len(boards)
 
-    # Game-over board (bare kings) must be detected by both paths
-    assert actions_py[2] == 0  # python path: game over
-    assert actions_c[2] == 0   # c path: game over
+    # The game-over root is detected.
+    assert actions_c[2] == 0
 
-    # Legal masks must agree (encoding doesn't affect legal moves)
-    for m_py, m_c in zip(masks_py, masks_c, strict=True):
-        assert np.array_equal(m_py, m_c)
+    # Legal masks are python-chess's legal moves.
+    for board, m_c in zip(boards, masks_c, strict=True):
+        expected = np.zeros((POLICY_SIZE,), dtype=np.bool_)
+        if not board.is_game_over():
+            for move in board.legal_moves:
+                expected[int(move_to_index(move, board))] = True
+        assert np.array_equal(m_c, expected)
+    for board, action in zip(boards[:2], actions_c[:2], strict=True):
+        assert index_to_move(int(action), board) in board.legal_moves
 
     # Probs must be valid distributions
     for p_c in probs_c:

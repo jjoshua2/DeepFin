@@ -50,7 +50,7 @@ class RecordingSync(FakeStockfish):
         return super().search(fen, **kwargs)
 
 
-def _state(stockfish, *, c_ply: bool = True, full: bool = True) -> SelfplayState:
+def _state(stockfish, *, full: bool = True) -> SelfplayState:
     state = SelfplayState.create(
         model=UniformPolicyValueModel().eval(), device="cpu",
         rng=np.random.default_rng(0), stockfish=stockfish, evaluator=None,
@@ -64,7 +64,6 @@ def _state(stockfish, *, c_ply: bool = True, full: bool = True) -> SelfplayState
     )
     state.boards[0] = chess.Board(FEN)
     state.cboards[0] = CBoard.from_board(chess.Board(FEN))
-    state.has_c_ply = c_ply
     return state
 
 
@@ -120,11 +119,9 @@ def test_forced_reply_fixture_is_legal_and_nonterminal(fen):
         assert len(board.piece_map()) == 7
 
 
-@pytest.mark.usefixtures("python_reference_paths")
-@pytest.mark.parametrize("c_ply", [True, False])
-def test_forced_turn_keeps_original_pending_record_and_position(monkeypatch, c_ply):
+def test_forced_turn_keeps_original_pending_record_and_position(monkeypatch):
     pool = HeldPool()
-    state = _state(pool, c_ply=c_ply)
+    state = _state(pool)
     _choose(monkeypatch, "c1a1", chess.WHITE)
     _step(state)
     rec = state.samples_per_game[0][-1]

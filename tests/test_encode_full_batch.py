@@ -134,30 +134,6 @@ def test_encode_full_batch_oversized_buffer() -> None:
     assert np.all(out[n:] == 0.5)
 
 
-@pytest.mark.usefixtures("python_reference_paths")
-@pytest.mark.parametrize("input_extra_features", _EXTRA_FEATURES)
-def test_encode_cboard_batch_fallback_matches(
-    monkeypatch: pytest.MonkeyPatch, input_extra_features: str,
-) -> None:
-    """Stale-extension fallback (no C symbol) must match the C batch path."""
-    import chess_anti_engine.encoding._lc0_ext as _ext
-    import chess_anti_engine.encoding.cboard_encode as ce
-
-    boards = _boards_with_history()
-    with_c = encode_cboard_batch(
-        boards, input_history_encoding=LC0_HISTORY_ROOT,
-        input_extra_features=input_extra_features,
-    )
-    monkeypatch.delattr(_ext, "encode_full_batch")
-    assert getattr(ce._lc0_ext, "encode_full_batch", None) is None
-    fallback = encode_cboard_batch(
-        boards, input_history_encoding=LC0_HISTORY_ROOT,
-        input_extra_features=input_extra_features,
-    )
-    assert fallback.dtype == np.float32
-    assert np.array_equal(fallback, with_c)
-
-
 def test_encode_full_batch_error_paths() -> None:
     cb = CBoard.from_board(chess.Board())
     good = np.empty((1, 146, 8, 8), dtype=np.float32)
@@ -202,14 +178,9 @@ def test_encode_full_batch_error_paths() -> None:
         encode_full_batch([cb], good, 0, 99)
 
 
-@pytest.mark.usefixtures("python_reference_paths")
 @pytest.mark.parametrize("history", ["old", "root_pov", "  ROOT_META  "])
-@pytest.mark.parametrize("batch_symbol", [True, False])
-def test_history_selection_matches_python_planes(
-    monkeypatch: pytest.MonkeyPatch, history: str, batch_symbol: bool,
-) -> None:
-    """Both native entry points must select the named layout, even on old builds."""
-    import chess_anti_engine.encoding.cboard_encode as ce
+def test_history_selection_matches_python_planes(history: str) -> None:
+    """Both native entry points must select the named layout."""
     from chess_anti_engine.encoding.lc0 import encode_lc0_full
 
     board = chess.Board("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 37 1")
@@ -221,8 +192,6 @@ def test_history_selection_matches_python_planes(
                for name in ("legacy", "lc0_root", "lc0_root_legacy_meta")]
     assert all(not np.array_equal(layouts[i], layouts[j])
                for i, j in ((0, 1), (0, 2), (1, 2)))
-    if not batch_symbol:
-        monkeypatch.delattr(ce._lc0_ext, "encode_full_batch")
     single = encode_cboard(cb, input_history_encoding=history)
     batch = encode_cboard_batch([cb], input_history_encoding=history)
     assert single.dtype == batch.dtype == np.float32

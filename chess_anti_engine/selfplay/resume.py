@@ -422,10 +422,11 @@ def _game_payload(state: SelfplayState, i: int) -> dict[str, Any]:
         # covers the tail after the last record, so a move list truncated or
         # extended at the end cannot pass.
         "final_pos_hash": int(state.cboards[i].zobrist_hash),
-        # Keep the producing execution path in the header as a conservative
-        # compatibility gate. As of v3 ply_index itself is absolute on BOTH
-        # paths; the flag no longer changes the meaning of that field.
-        "has_c_ply": bool(state.has_c_ply),
+        # The producing execution path, kept in the header as a compatibility
+        # gate. Every writer runs the C per-ply path since the Python recorder
+        # was removed (2026-12-16); a file marked False came from that removed
+        # path and is refused (`should_resume_game`).
+        "has_c_ply": True,
     }
 
     # Optional v3 extension: explicit empty means no work, so failed/cancelled
@@ -631,7 +632,7 @@ def should_resume_game(
     trial_id: str = "",
     now_s: float | None = None,
     max_age_s: float = DEFAULT_MAX_AGE_S,
-    has_c_ply: bool | None = None,
+    check_ply_path: bool = False,
 ) -> str | None:
     """THE resume-or-discard decision. Returns a discard reason, or None to resume.
 
@@ -650,17 +651,18 @@ def should_resume_game(
     and a game whose plies were produced under another trial's hyperparameters
     would be uploaded under this one's id. Model swaps within a trial are fine
     (games already span those); a different trial is not the same experiment.
+
+    ``check_ply_path`` (every real resume) also refuses a file whose producer
+    did not run the C per-ply path (``has_c_ply`` not true): it came from the
+    Python recorder, removed 2026-12-16, and no session can continue it.
+    Header-only callers leave it off.
     """
     version = meta.get("format_version")
     if version != RESUME_FORMAT_VERSION:
         return "version_mismatch"
     if str(meta.get("compat_fingerprint") or "") != str(compat_fingerprint):
         return "config_mismatch"
-    # The v3 ply convention is absolute on both paths, but keep execution-path
-    # identity pinned conservatively: C and Python paths still differ in how
-    # their live board/history objects are maintained. ``None`` skips the check
-    # for header-only callers that have no session.
-    if has_c_ply is not None and bool(meta.get("has_c_ply", False)) != bool(has_c_ply):
+    if check_ply_path and meta.get("has_c_ply") is not True:
         return "ply_convention_mismatch"
     # An EMPTY id must refuse, not match. `"" == ""` would make the trial guard
     # inert exactly when we cannot tell whose data this is, and "no evidence of
@@ -1112,7 +1114,7 @@ def decode_game(
         meta = _decode_meta(npz)
         reason = should_resume_game(
             meta, compat_fingerprint=compat_fingerprint, trial_id=trial_id,
-            now_s=now_s, max_age_s=max_age_s, has_c_ply=bool(state.has_c_ply),
+            now_s=now_s, max_age_s=max_age_s, check_ply_path=True,
         )
         if reason is not None:
             raise ResumeStateError(reason, f"file {path.name}")
@@ -1133,9 +1135,7 @@ def decode_game(
 def _restore_into_slot(state: SelfplayState, i: int, game: _DecodedGame) -> None:
     """Transplant a decoded game onto slot ``i``, replacing its fresh game."""
     meta = game.meta
-    state.boards[i] = (
-        game.opening_board.copy() if state.has_c_ply else game.board
-    )
+    state.boards[i] = game.opening_board.copy()
     state.cboards[i] = game.cboard
     if state.starting_boards is not None:
         state.starting_boards[i] = game.opening_board.copy()
@@ -1203,15 +1203,10 @@ def _resumable_slots(state: SelfplayState) -> list[int]:
 # files are put back instead. Expiry stays bounded: `stale` (counted) and the
 # sweep's 4x backstop remain the deleting paths.
 #
-# `ply_convention_mismatch` belongs here for the same reason and was missing
-# it: `should_resume_game` raises it when the FILE's `has_c_ply` differs from
-# THIS process's, and `has_c_ply` is a property of whether the local build
-# imported `_mcts_tree.batch_process_ply` — a fact about this session, not a
-# defect of the game. A worker whose extension failed to import (or a fleet
-# mid-rebuild) would otherwise DELETE every game a C-path worker suspended.
+# `ply_convention_mismatch` is NOT here: it marks a file written by the Python
+# per-ply recorder, removed 2026-12-16, which no later session can resume.
 _PRESERVE_FILE_REASONS = frozenset(
-    {"no_trial_id", "trial_mismatch", "config_mismatch",
-     "ply_convention_mismatch"},
+    {"no_trial_id", "trial_mismatch", "config_mismatch"},
 )
 
 

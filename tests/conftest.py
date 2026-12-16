@@ -856,23 +856,6 @@ def pytest_runtest_protocol() -> Iterator[None]:
         rep_fix._current = None
 
 
-@pytest.fixture
-def python_reference_paths() -> Iterator[None]:
-    """Opt this test in to the Python reference paths (``ext_check``).
-
-    Production refuses to substitute a Python search, per-ply recorder or
-    encoder for a missing C symbol. Tests that deliberately exercise those
-    reference implementations (by forcing ``has_c_ply=False``, patching
-    ``_HAS_GUMBEL_C``/``_HAS_C_TREE`` off, or deleting an extension symbol to
-    test the reference composition) request this fixture.
-    """
-    from chess_anti_engine.ext_check import python_reference_paths as _opt_in
-
-    with _opt_in("test exercises the Python reference path"):
-        yield
-
-
-
 # ── Test runs must not write into the checkout ───────────────────────────────
 #
 # Two production defaults are relative to the checkout and are right for

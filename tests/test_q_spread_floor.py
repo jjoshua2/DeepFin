@@ -23,7 +23,6 @@ from chess_anti_engine.mcts.gumbel import (
     _completed_q_transform,
     validate_gumbel_config,
 )
-from tests._python_gumbel_reference import run_gumbel_root_many
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.moves import move_to_index
 
@@ -137,8 +136,9 @@ def _c_halving_survivor(floor: float, child_q: tuple[float, float], cand_prior: 
     return survivor, max(score, key=lambda a: score[a])
 
 
-def test_the_c_root_halving_applies_the_floor_exactly_like_the_reference() -> None:
-    """The C/Python differential at the C root site (gss_score_and_halve).
+def test_the_c_root_halving_applies_the_floor_exactly_like_completed_q_transform() -> None:
+    """The C root site (gss_score_and_halve) against ``_completed_q_transform``,
+    the transform the C path's improved-policy targets are built with.
 
     The prior favours candidate 0 by log(0.45/0.02) = 3.1 logits; candidate 1
     is better by 0.001 in Q. At 1e-8 that 0.001 is stretched to the full
@@ -152,23 +152,6 @@ def test_the_c_root_halving_applies_the_floor_exactly_like_the_reference() -> No
     assert legacy[0] == legacy[1]
     assert floored[0] == floored[1]
     assert legacy[0] != floored[0]
-
-
-@pytest.mark.parametrize("floor", [DEFAULT_Q_SPREAD_FLOOR, 0.05])
-def test_full_search_c_and_python_reference_agree_under_the_floor(floor: float) -> None:
-    """Whole-search differential on a history-free root (with game history the
-    paths differ on the #1581 twofold rule, which the Python reference lacks on
-    main): the floor must not break the agreement."""
-    board = chess.Board("6nk/8/8/8/8/Q7/8/1R5K b - - 0 1")
-    c_probs, _a, c_vals = run_gumbel_root_many_c(
-        None, [board], device="cpu", rng=np.random.default_rng(0), cfg=_cfg(floor),
-        evaluator=SoftMaterialEval(), vloss_weight=0,
-    )[:3]
-    py_probs, _pa, py_vals, _ = run_gumbel_root_many(
-        None, [board], device="cpu", rng=np.random.default_rng(0), cfg=_cfg(floor), evaluator=SoftMaterialEval(),
-    )
-    np.testing.assert_allclose(c_probs[0], py_probs[0], atol=1e-5)
-    assert c_vals[0] == pytest.approx(py_vals[0], abs=1e-6)
 
 
 def test_the_transform_divides_by_the_floor_only_below_it() -> None:

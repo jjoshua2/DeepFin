@@ -15,16 +15,14 @@ on it:
   ``train.sh`` gate (``scripts/check_c_extensions_fresh.py --check-symbols``)
   all call it.
 * :func:`refuse_fallback` — the point-of-use refusal. Each former silent
-  fallback site calls it instead of switching paths. The Python reference
-  implementations stay importable (they are the parity oracles); running
-  them in place of a missing C symbol requires the explicit opt-in
-  :func:`python_reference_paths`, a context manager that no production module
-  enters. There is deliberately no environment-variable switch. The pure-Python
-  search, its volatility arm and the Python feature/piece-plane stand-ins were
-  removed on 2026-12-16 (restore commit 1eb529ca,
-  ``docs/archive/python_reference_route.md``): those sites now raise
-  unconditionally, and the Gumbel oracle lives in
-  ``tests/_python_gumbel_reference.py``.
+  fallback site calls it instead of switching paths, and it always raises:
+  there is no opt-in and no environment-variable switch. The Python reference
+  route (the pure-Python search and its volatility arm, the Python per-ply
+  recorder, the Python feature/piece-plane stand-ins) and the opt-in that used
+  to unlock it (``python_reference_paths``) were removed on 2026-12-16
+  (restore commit 1eb529ca, ``docs/archive/python_reference_route.md``). Tests
+  check the C path against python-chess, Syzygy and invariants, not against
+  in-tree Python reimplementations.
 
 ``tests/test_c_core_required.py`` scans the package for guarded imports and
 ``hasattr``/``getattr`` probes of extension symbols and fails when one is
@@ -35,10 +33,9 @@ reports a broken torch or extension as a FAIL line rather than dying on import).
 """
 from __future__ import annotations
 
-import contextlib
 import importlib
-import threading
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Sequence
+from typing import NoReturn
 
 LC0_EXT = "chess_anti_engine.encoding._lc0_ext"
 FEATURES_EXT = "chess_anti_engine.encoding._features_ext"
@@ -134,7 +131,7 @@ BASELINE_MCTSTREE_METHODS: dict[str, str] = dict.fromkeys((
     "reset",
 ), _PRE_ABI12_TREE)
 BASELINE_CBOARD_METHODS: dict[str, str] = dict.fromkeys((
-    "compute_relations", "encode_planes", "encode_planes_lc0_root", "from_board", "from_raw",
+    "compute_relations", "from_board", "from_raw",
     "is_threefold_repetition", "push_index", "terminal_value",
     # Also python-chess Board methods: the call-site scan cannot tell them apart.
     "copy", "fen", "has_legal_en_passant", "is_checkmate", "is_game_over", "is_repetition",
@@ -255,52 +252,17 @@ def require_c_core(
         raise CCoreIncompleteError(incomplete_message(context, problems))
 
 
-# ── explicit opt-in to the Python reference paths ────────────────────────
-
-_reference_lock = threading.Lock()
-_reference_depth = 0
-
-
-@contextlib.contextmanager
-def python_reference_paths(reason: str) -> Generator[None, None, None]:
-    """Allow the Python reference implementations to stand in for missing C symbols.
-
-    For tests and research tools that deliberately exercise the reference
-    path (the parity oracles). ``reason`` must say why; it is not optional so
-    the opt-in cannot be written by accident. Process-wide (worker threads see
-    it too) and re-entrant. No production module enters it.
-    """
-    global _reference_depth
-    if not str(reason).strip():
-        raise ValueError("python_reference_paths needs a non-empty reason")
-    with _reference_lock:
-        _reference_depth += 1
-    try:
-        yield
-    finally:
-        with _reference_lock:
-            _reference_depth -= 1
-
-
-def python_reference_allowed() -> bool:
-    return _reference_depth > 0
-
-
-def refuse_fallback(site: str, missing: str | Sequence[str], fallback: str) -> None:
-    """Raise unless inside :func:`python_reference_paths`.
+def refuse_fallback(site: str, missing: str | Sequence[str], fallback: str) -> NoReturn:
+    """Raise :class:`CCoreIncompleteError` for a missing C fast path.
 
     ``site`` names the call site, ``missing`` the C symbol(s) whose absence
-    selected the fallback, ``fallback`` what would have run instead.
+    used to select the fallback, ``fallback`` what would have run instead.
     """
-    if python_reference_allowed():
-        return
     names = [missing] if isinstance(missing, str) else list(missing)
     raise CCoreIncompleteError(
         f"{site}: C fast path unavailable (missing: {', '.join(names)}); "
         f"refusing to fall back to {fallback}. A stale or partial extension build "
-        f"is the usual cause. Rebuild: {REBUILD_HINT}. (Tests and research tools "
-        "that want the Python reference path must enter "
-        "chess_anti_engine.ext_check.python_reference_paths(reason).)"
+        f"is the usual cause. Rebuild: {REBUILD_HINT}."
     )
 
 

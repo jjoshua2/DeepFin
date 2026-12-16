@@ -11,12 +11,14 @@ cp-logistic family's own implied draw curve — no net-WDL input at all.
 The standing question here is not "is the arithmetic right" but "does the knob
 take effect on the PRODUCTION path, and what observation proves it did". So the
 parametric assertions go through the real C extension and the real record-append
-functions, never through a Python re-derivation that the loop does not run.
+function, and the curve is checked against the PRODUCTION cp-logistic
+(``cp_to_wdl``/``cp_to_wdl_array``, the function that builds the SF component),
+never against a Python copy of the C arithmetic.
 
 The four ways this deploy could silently not happen, one section each:
   * the curve itself (wrong family, wrong parameters, not actually a simplex),
   * the flag not being bit-identical when off,
-  * the two ply paths (C fast path / Python fallback) disagreeing,
+  * the record-append path not handing the mode and curve to the C call,
   * the config route (schema -> TrialConfig -> reco -> GameConfig -> the C call).
 """
 from __future__ import annotations
@@ -32,7 +34,6 @@ import numpy as np
 import pytest
 import yaml
 
-from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding.features import EXTRA_FEATURES_V1, extra_feature_plane_count
 from chess_anti_engine.model import ModelConfig
 from chess_anti_engine.moves import POLICY_SIZE, legal_move_mask
@@ -46,7 +47,6 @@ from chess_anti_engine.selfplay.config import (
 from chess_anti_engine.selfplay.network_turn import (
     _SWDL_DRAW_MODE_TO_C,
     _append_records_via_c,
-    _append_records_via_python,
     _search_wdl_draw_mode,
 )
 from chess_anti_engine.selfplay.opening import OpeningConfig
@@ -56,8 +56,7 @@ from chess_anti_engine.stockfish.wdl import (
     SEARCH_WDL_DRAW_NET_RAW,
     SEARCH_WDL_DRAW_PARAMETRIC_Q,
     cp_to_wdl,
-    parametric_draw_from_q,
-    q_to_wdl_parametric,
+    cp_to_wdl_array,
 )
 from chess_anti_engine.tune.distributed_runtime import build_recommended_worker
 from chess_anti_engine.tune.trial_config import TrialConfig
@@ -96,11 +95,48 @@ def _bpp_call():
     return _bpp
 
 
+# Wide enough that the cp-logistic's W - L reaches +-1 in float32 at every
+# curve below (slope * span >= 450).
+_CP_SPAN = 1.0e5
+
+
+def _cp_curve_triples(qs: np.ndarray, *, slope: float, width: float) -> np.ndarray:
+    """``(W, D, L)`` that the PRODUCTION cp-logistic assigns to the position
+    whose ``W - L`` is ``q``.
+
+    That is the definition of the ``parametric_q`` curve: the draw mass
+    ``cp_to_wdl`` implies at the cp where its own ``W - L`` equals the searched
+    q. Invert ``cp_to_wdl_array`` by bisection on cp rather than through a
+    closed form, so the oracle is the label function the SF component already
+    uses and not a second copy of the C arithmetic. ``cp_to_wdl_array`` stores
+    float32, so the inversion is good to a few float32 ulps of q; ``|dD/dq| <=
+    1`` on the whole curve, so that is also its error in D.
+    """
+    q = np.clip(np.asarray(qs, dtype=np.float64), -1.0, 1.0)
+    lo = np.full(q.shape, -_CP_SPAN)
+    hi = np.full(q.shape, _CP_SPAN)
+    for _ in range(100):
+        mid = 0.5 * (lo + hi)
+        t = cp_to_wdl_array(mid, slope=slope, draw_width_cp=width).astype(np.float64)
+        below = (t[..., 0] - t[..., 2]) < q
+        lo = np.where(below, mid, lo)
+        hi = np.where(below, hi, mid)
+    return cp_to_wdl_array(
+        0.5 * (lo + hi), slope=slope, draw_width_cp=width,
+    ).astype(np.float64)
+
+
+def _parametric(slope: float = PROD_SLOPE, width: float = PROD_WIDTH) -> tuple[Any, ...]:
+    """The positional tail that selects ``parametric_q`` at a given curve."""
+    return (0, _N_EXTRA_V1, 0, 0.0, 0.0, 0.0, SWDL_DRAW_PARAMETRIC_Q, slope, width)
+
+
 # ---------------------------------------------------------------------------
 # The curve: D(q) really is the cp-logistic family's own draw mass
 # ---------------------------------------------------------------------------
 
 
+@requires_c
 @pytest.mark.parametrize(
     ("slope", "width"),
     [(PROD_SLOPE, PROD_WIDTH), (0.010, 60.0), (0.0045, 145.0), (0.02, 30.0)],
@@ -108,88 +144,90 @@ def _bpp_call():
 def test_draw_curve_matches_the_cp_logistic_implied_curve(
     slope: float, width: float,
 ) -> None:
-    """The reason to trust the closed form: it is not a fit.
+    """The reason to trust the closed form in C: it is not a fit.
 
-    Push a cp grid through the PRODUCTION ``cp_to_wdl`` — the same function that
-    builds the SF component — read off the implied ``(q, D)`` pair, and check
-    ``parametric_draw_from_q(q)`` reproduces D. The residual is float32
-    quantisation in ``cp_to_wdl``'s own output (measured max 3.7e-8 at the
-    production parameters), not curve error, so the tolerance is tight enough
-    that a refit or a rearranged formula would have to be exact to pass.
+    Push a cp grid through the PRODUCTION ``cp_to_wdl_array`` (the function
+    that builds the SF component), read off the implied ``(q, D)`` pairs, hand
+    those q to the C recorder and check it stores the same triple. The residual
+    is float32 quantisation on both sides, not curve error, so the tolerance is
+    tight enough that a refit or a rearranged formula would have to be exact
+    to pass.
     """
     cps = np.concatenate([
-        np.linspace(-5000.0, 5000.0, 20001),
-        np.linspace(-40000.0, 40000.0, 4001),
+        np.linspace(-5000.0, 5000.0, 2001),
+        np.linspace(-40000.0, 40000.0, 401),
     ])
-    worst = 0.0
-    for cp in cps:
-        triple = cp_to_wdl(float(cp), None, slope=slope, draw_width_cp=width)
-        q = float(triple[0] - triple[2])
-        got = parametric_draw_from_q(q, slope=slope, draw_width_cp=width)
-        worst = max(worst, abs(got - float(triple[1])))
-    assert worst < 1e-6, f"max |D(q) - cp_logistic D| = {worst:.3e}"
+    expected = cp_to_wdl_array(cps, slope=slope, draw_width_cp=width).astype(np.float64)
+    q = expected[:, 0] - expected[:, 2]
+    out = _c_batch(
+        wdl_logits=np.zeros((len(q), 3), dtype=np.float32), values=q,
+        extra=_parametric(slope, width),
+    ).astype(np.float64)
+    worst = float(np.abs(out - expected).max())
+    assert worst < 1e-6, f"max |C triple - cp_logistic triple| = {worst:.3e}"
 
 
+@requires_c
 def test_draw_curve_endpoints() -> None:
     """``D(0)`` is the cp-logistic's draw mass at cp = 0, ``D(+-1)`` is 0.
 
-    Both exact, not approximate: ``D(0) = tanh(w/2)`` and ``csch^2 + 1 =
+    Both exact in the algebra: ``D(0) = tanh(w/2)`` and ``csch^2 + 1 =
     coth^2``. The cp = 0 pin is what "matches the production draw mass at
     cp = 0" means, and it is the value a constant-D mutant would have to
-    reproduce at every other q as well (it cannot — see the monotonicity test).
+    reproduce at every other q as well (it cannot; see the monotonicity test).
     """
     w = PROD_SLOPE * PROD_WIDTH
-    d0 = parametric_draw_from_q(0.0, slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH)
-    assert d0 == pytest.approx(math.tanh(w / 2.0), abs=1e-12)
-    assert d0 == pytest.approx(
+    out = _c_batch(
+        wdl_logits=np.zeros((3, 3), dtype=np.float32),
+        values=np.array([0.0, 1.0, -1.0]), extra=_parametric(),
+    )
+    assert float(out[0][1]) == pytest.approx(math.tanh(w / 2.0), abs=1e-7)
+    assert float(out[0][1]) == pytest.approx(
         float(cp_to_wdl(0.0, None, slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH)[1]),
         abs=1e-7,
     )
-    for q in (1.0, -1.0):
-        assert parametric_draw_from_q(
-            q, slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH,
-        ) == 0.0
+    assert float(out[1][1]) == 0.0
+    assert float(out[2][1]) == 0.0
 
 
+@requires_c
 def test_draw_curve_is_even_and_strictly_decreasing_in_abs_q() -> None:
     qs = np.linspace(0.0, 1.0, 401)
-    ds = [parametric_draw_from_q(float(q), slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH)
-          for q in qs]
+    pos = _c_batch(
+        wdl_logits=np.zeros((len(qs), 3), dtype=np.float32), values=qs,
+        extra=_parametric(),
+    )
+    neg = _c_batch(
+        wdl_logits=np.zeros((len(qs), 3), dtype=np.float32), values=-qs,
+        extra=_parametric(),
+    )
+    ds = [float(d) for d in pos[:, 1]]
     for a, b in itertools.pairwise(ds):
         assert b <= a
     # strict over any non-trivial step, so a constant curve fails
     assert ds[0] - ds[-1] > 0.3
-    for q, d in zip(qs, ds, strict=True):
-        mirrored = parametric_draw_from_q(
-            -float(q), slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH,
-        )
-        assert mirrored == pytest.approx(d, abs=1e-15)
+    # D depends on q only through q^2, so the mirror is exact; W and L swap
+    assert pos[:, 1].tobytes() == neg[:, 1].tobytes()
+    np.testing.assert_allclose(pos[:, 0], neg[:, 2], atol=1e-7)
+    np.testing.assert_allclose(pos[:, 2], neg[:, 0], atol=1e-7)
 
 
+@requires_c
 def test_triple_is_a_simplex_point_by_construction() -> None:
     """Non-negative and summing to 1 on the whole q range, with no clamp doing
-    the work — the property the ``d_raw`` clamp exists to enforce in the other
+    the work: the property the ``d_raw`` clamp exists to enforce in the other
     mode and that this construction gets for free."""
-    for q in np.linspace(-1.0, 1.0, 2001):
-        t = q_to_wdl_parametric(float(q), slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH)
-        assert t.shape == (3,)
-        assert float(t.min()) >= 0.0, (q, t)
-        assert float(t.sum()) == pytest.approx(1.0, abs=1e-6)
-        # W - L recovers q exactly: the searched value is preserved, which is
-        # the half of the target this arm is NOT trying to change.
-        assert float(t[0] - t[2]) == pytest.approx(float(q), abs=1e-6)
-
-
-def test_draw_curve_refuses_a_degenerate_zone() -> None:
-    """``cp_to_wdl`` accepts ``draw_width_cp = 0``; the implied curve is
-    singular there. Refuse rather than emit a silently different curve."""
-    for kwargs in (
-        {"slope": 0.0, "draw_width_cp": 120.0},
-        {"slope": 0.006, "draw_width_cp": 0.0},
-        {"slope": -0.006, "draw_width_cp": 120.0},
-    ):
-        with pytest.raises(ValueError, match="parametric_draw_from_q"):
-            parametric_draw_from_q(0.0, **cast(Any, kwargs))
+    qs = np.linspace(-1.0, 1.0, 2001)
+    out = _c_batch(
+        wdl_logits=np.zeros((len(qs), 3), dtype=np.float32), values=qs,
+        extra=_parametric(),
+    ).astype(np.float64)
+    assert out.shape == (len(qs), 3)
+    assert float(out.min()) >= 0.0
+    np.testing.assert_allclose(out.sum(axis=1), 1.0, atol=1e-6)
+    # W - L recovers q: the searched value is preserved, which is the half of
+    # the target this arm is NOT trying to change.
+    np.testing.assert_allclose(out[:, 0] - out[:, 2], qs, atol=1e-6)
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +318,7 @@ def test_net_raw_branch_is_bit_for_bit_the_original_formula() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The two ply paths
+# The record-append path
 # ---------------------------------------------------------------------------
 
 _BATCH = 6
@@ -310,7 +348,7 @@ def _session_state(game: GameConfig) -> SelfplayState:
 
 
 def _ply_inputs(state: SelfplayState) -> dict[str, Any]:
-    """One deterministic ply batch, shared by both append paths."""
+    """One deterministic ply batch."""
     n = _BATCH
     rng = np.random.default_rng(7)
     pol = (rng.standard_normal((n, POLICY_SIZE)) * 2.0).astype(np.float32)
@@ -336,7 +374,9 @@ def _ply_inputs(state: SelfplayState) -> dict[str, Any]:
     }
 
 
-def _via_c(game: GameConfig) -> np.ndarray:
+def _via_c(game: GameConfig) -> tuple[np.ndarray, dict[str, Any]]:
+    """Stored ``search_wdl`` rows from the real record-append path, and the
+    ply inputs that produced them."""
     state = _session_state(game)
     inp = _ply_inputs(state)
     _append_records_via_c(
@@ -348,33 +388,11 @@ def _via_c(game: GameConfig) -> np.ndarray:
         gumbel_diags=[None] * _BATCH, is_full_py=[True] * _BATCH,
         sample_weights=[1.0] * _BATCH, diff_focus=DiffFocusConfig(),
     )
-    return np.stack([
+    out = np.stack([
         np.asarray(state.samples_per_game[i][0].search_wdl_est)
         for i in range(_BATCH)
     ])
-
-
-def _via_python(game: GameConfig) -> np.ndarray:
-    state = _session_state(game)
-    inp = _ply_inputs(state)
-    logits = inp["wdl_logits"].astype(np.float64)
-    e = np.exp(logits - logits.max(axis=1, keepdims=True))
-    wdl_est = (e / e.sum(axis=1, keepdims=True)).astype(np.float32)
-    planes = input_plane_count(state.game.input_extra_features)
-    _append_records_via_python(
-        state, list(range(_BATCH)),
-        xs_batch=np.zeros((_BATCH, planes, 8, 8), dtype=np.float32),
-        pol_logits=inp["pol_logits"], wdl_est=wdl_est,
-        probs_list=inp["probs_list"], actions=inp["actions"],
-        values_list=inp["values_list"],
-        gumbel_diags=[None] * _BATCH, masks_list=[None] * _BATCH,
-        is_full=np.ones(_BATCH, dtype=bool), sample_weights=[1.0] * _BATCH,
-        diff_focus=DiffFocusConfig(),
-    )
-    return np.stack([
-        np.asarray(state.samples_per_game[i][0].search_wdl_est)
-        for i in range(_BATCH)
-    ])
+    return out, inp
 
 
 @requires_c
@@ -382,15 +400,16 @@ def _via_python(game: GameConfig) -> np.ndarray:
 @pytest.mark.parametrize(
     ("slope", "width"), [(PROD_SLOPE, PROD_WIDTH), (0.012, 45.0)],
 )
-@pytest.mark.usefixtures("python_reference_paths")
-def test_c_and_python_ply_paths_agree(mode: str, slope: float, width: float) -> None:
-    """Both REAL append paths, same inputs, both modes.
+def test_the_record_append_path_hands_the_mode_and_curve_to_c(
+    mode: str, slope: float, width: float,
+) -> None:
+    """The test that proves the mode and the curve knobs reach the C ARGUMENT
+    LIST: nothing else here drives ``_append_records_via_c``'s call assembly.
 
-    ``_append_records_via_python`` only runs when the C extension is missing, so
-    a fallback that quietly builds a different training target is the defect and
-    not the safety net — the same rule ``_policy_kl`` carries. This is also the
-    test that proves the mode reaches the C ARGUMENT LIST: nothing else here
-    drives ``_append_records_via_c``'s call assembly.
+    Each stored row is checked against what its mode defines: ``net_raw`` keeps
+    the net's softmax draw and clamps q to ``+-(1 - d_raw)``; ``parametric_q``
+    is the production cp-logistic's triple at the searched q, AT THE CURVE
+    PASSED IN (the non-production curve catches a hardcoded one).
     """
     game = GameConfig(
         search_wdl_draw_mode=mode,
@@ -398,34 +417,45 @@ def test_c_and_python_ply_paths_agree(mode: str, slope: float, width: float) -> 
         sf_wdl_cp_slope=slope,
         sf_wdl_cp_draw_width=width,
     )
-    np.testing.assert_allclose(_via_c(game), _via_python(game), atol=1e-6)
+    out, inp = _via_c(game)
+    values = np.asarray(inp["values_list"], dtype=np.float64)
+    if mode == SEARCH_WDL_DRAW_PARAMETRIC_Q:
+        np.testing.assert_allclose(
+            out, _cp_curve_triples(values, slope=slope, width=width), atol=1e-6,
+        )
+    else:
+        logits = inp["wdl_logits"].astype(np.float64)
+        e = np.exp(logits - logits.max(axis=1, keepdims=True))
+        d_raw = (e / e.sum(axis=1, keepdims=True))[:, 1]
+        rem = 1.0 - d_raw
+        np.testing.assert_allclose(out[:, 1], d_raw, atol=1e-6)
+        np.testing.assert_allclose(
+            out[:, 0] - out[:, 2], np.clip(values, -rem, rem), atol=1e-6,
+        )
 
 
 @requires_c
 def test_the_two_modes_produce_different_stored_targets() -> None:
-    """Both parity runs above would pass if the mode were ignored on BOTH
-    paths. It is not: end to end through the record-append path, the stored
-    ``search_wdl`` differs."""
+    """End to end through the record-append path, the two modes store
+    different ``search_wdl`` on the same inputs."""
     base = GameConfig(
         sf_wdl_use_cp_logistic=True,
         sf_wdl_cp_slope=PROD_SLOPE,
         sf_wdl_cp_draw_width=PROD_WIDTH,
     )
-    net_raw = _via_c(
+    net_raw, _ = _via_c(
         dataclasses.replace(base, search_wdl_draw_mode=SEARCH_WDL_DRAW_NET_RAW),
     )
-    par = _via_c(
+    par, _ = _via_c(
         dataclasses.replace(base, search_wdl_draw_mode=SEARCH_WDL_DRAW_PARAMETRIC_Q),
     )
     assert not np.allclose(net_raw, par, atol=1e-4)
-    # and the parametric rows are exactly the shared definition of the curve
-    for row in par:
-        q = float(row[0] - row[2])
-        np.testing.assert_allclose(
-            row,
-            q_to_wdl_parametric(q, slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH),
-            atol=1e-6,
-        )
+    # and the parametric rows are the cp-logistic's own triple at their q
+    np.testing.assert_allclose(
+        par,
+        _cp_curve_triples(par[:, 0] - par[:, 2], slope=PROD_SLOPE, width=PROD_WIDTH),
+        atol=1e-6,
+    )
 
 
 @requires_c
@@ -484,7 +514,7 @@ def test_the_c_path_reads_the_curve_knobs_it_is_handed() -> None:
     ``0.006 * 120.0`` passed all of them — the value accepted and then silently
     ignored, one level below the config plumbing this file spends its second
     half checking. Drive a curve that is NOT production and pin the output to
-    the shared definition AT THAT CURVE.
+    the cp-logistic's own triple AT THAT CURVE.
     """
     alt_slope, alt_width = 0.012, 45.0
     values = np.linspace(-0.95, 0.95, 8)
@@ -502,12 +532,9 @@ def test_the_c_path_reads_the_curve_knobs_it_is_handed() -> None:
     )
     # the two curves are genuinely distinguishable at this fixture
     assert not np.allclose(alt, prod, atol=1e-3)
-    for row, v in zip(alt, values, strict=True):
-        np.testing.assert_allclose(
-            row,
-            q_to_wdl_parametric(float(v), slope=alt_slope, draw_width_cp=alt_width),
-            atol=1e-6,
-        )
+    np.testing.assert_allclose(
+        alt, _cp_curve_triples(values, slope=alt_slope, width=alt_width), atol=1e-6,
+    )
 
 
 @requires_c
@@ -533,13 +560,10 @@ def test_the_c_path_emits_no_negative_mass_at_the_endpoints() -> None:
     assert float(out[0][1]) == 0.0
     assert float(out[1][1]) == 0.0
     np.testing.assert_allclose(out.sum(axis=1), 1.0, atol=1e-6)
-    # and the Python twin agrees on the same endpoints
-    for row, v in zip(out, values, strict=True):
-        np.testing.assert_allclose(
-            row,
-            q_to_wdl_parametric(float(v), slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH),
-            atol=1e-7,
-        )
+    # and the rows are the cp-logistic's own triples at the same q
+    np.testing.assert_allclose(
+        out, _cp_curve_triples(values, slope=PROD_SLOPE, width=PROD_WIDTH), atol=1e-6,
+    )
 
 
 @requires_c
@@ -556,21 +580,18 @@ def test_the_c_path_stays_non_negative_at_interior_q_in_a_wide_draw_zone(
     ``1 - D < |q|`` and stores a negative W. It fires at INTERIOR q with a wide
     draw zone, where the endpoint fixture never looks: measured on the built
     extension before the fix, 35 of these 8000 rows at ``w = 10`` stored
-    ``W = -7.45e-09`` while the Python twin stayed non-negative. The margin
+    ``W = -7.45e-09`` while the float64 curve stayed non-negative. The margin
     shrinks monotonically in ``w`` and hits 0 at ``w ~ 5``, so the wide curve
     here is the reachable-but-non-production case, and the production curve
     (``w = 0.72``) rides along to prove the fix costs it nothing.
 
-    Bitwise, not ``atol``: an ``atol=1e-6`` comparison cannot distinguish
-    ``-7.45e-09`` from ``+0.0``, which is exactly why the existing parity test
-    was blind to a genuine C/Python divergence. Both sides now do the same
-    float32 operations in the same order, so anything less than byte equality
-    is a real disagreement.
+    The sign check is the guard: an ``atol=1e-6`` comparison cannot
+    distinguish ``-7.45e-09`` from ``+0.0``, so the agreement with the
+    cp-logistic below only shows the clamp did not move the curve.
     """
     n = 8000
-    # float32-exact so `(double)best_q` in C and `float(v)` here are the same
-    # number; otherwise the two would differ legitimately in the last ulp and
-    # the byte comparison below would be measuring the fixture, not the code.
+    # float32-exact, so the q the C stores and the q handed to the oracle are
+    # the same number.
     values = np.linspace(-0.9999, 0.9999, n, dtype=np.float64).astype(
         np.float32,
     ).astype(np.float64)
@@ -581,36 +602,28 @@ def test_the_c_path_stays_non_negative_at_interior_q_in_a_wide_draw_zone(
                SWDL_DRAW_PARAMETRIC_Q, slope, width),
     )
     assert float(out.min()) >= 0.0, (slope, width, out[out.min(axis=1) < 0.0][:5])
-    expected = np.stack([
-        q_to_wdl_parametric(float(v), slope=slope, draw_width_cp=width)
-        for v in values
-    ])
-    assert out.tobytes() == expected.tobytes(), (
-        "the C and Python twins disagree bitwise on the parametric triple"
+    np.testing.assert_allclose(
+        out, _cp_curve_triples(values, slope=slope, width=width), atol=1e-6,
     )
 
 
-def test_the_python_twin_survives_out_of_contract_q() -> None:
+@requires_c
+def test_the_c_path_clamps_out_of_contract_q() -> None:
     """N3: the ``[-1, 1]`` clamp on ``q`` had no test.
 
-    ⚑ Honest scope. Once W is clamped to ``[0, rem]`` (S1), the q clamp became
-    REDUNDANT for every finite out-of-range q — mutating it away and feeding
-    1.5 or inf produces byte-identical output, so a test written that way would
-    be vacuous. What the clamp still buys is the invariant itself under a
-    non-finite q: without it, ``NaN`` propagates into W and L and the function
-    returns a non-simplex triple. Pin the invariant, not the clamp.
+    A finite q outside the contract stores exactly the endpoint triple, so the
+    stored row stays a simplex point. A non-finite q is outside what the C
+    clamp handles and is not pinned here.
     """
-    for q in (1.5, -1.5, 1e9, float("inf"), float("-inf"), float("nan")):
-        t = q_to_wdl_parametric(q, slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH)
-        assert float(t.min()) >= 0.0, (q, t)
-        assert float(t.sum()) == pytest.approx(1.0, abs=1e-6), (q, t)
-    # and the in-contract endpoints are what the saturating values collapse to
-    for over, edge in ((1.5, 1.0), (-1.5, -1.0)):
-        assert q_to_wdl_parametric(
-            over, slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH,
-        ).tobytes() == q_to_wdl_parametric(
-            edge, slope=PROD_SLOPE, draw_width_cp=PROD_WIDTH,
-        ).tobytes()
+    values = np.array([1.5, -1.5, 3.0, -3.0, 1.0, -1.0])
+    out = _c_batch(
+        wdl_logits=np.zeros((len(values), 3), dtype=np.float32), values=values,
+        extra=_parametric(),
+    )
+    assert float(out.min()) >= 0.0, out
+    np.testing.assert_allclose(out.sum(axis=1), 1.0, atol=1e-6)
+    for over, edge in ((0, 4), (1, 5), (2, 4), (3, 5)):
+        assert out[over].tobytes() == out[edge].tobytes()
 
 
 @requires_c

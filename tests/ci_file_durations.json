@@ -259,6 +259,7 @@
 "tests/test_worker_stockfish_executable_cache.py": 0.0
 },
 "xdist": {
+"tests/test_absolute_fen_ply_index.py": 0.0,
 "tests/test_adapt_raw_bt4_sidecars.py": 3.7,
 "tests/test_adapter_identity_scope.py": 0.2,
 "tests/test_adaptive_sf_value.py": 5.4,
@@ -595,7 +596,6 @@
 "tests/test_puzzle_eval.py": 0.0,
 "tests/test_puzzle_sequence_legality.py": 0.0,
 "tests/test_puzzle_value_stream.py": 0.3,
-"tests/test_python_fallback_ply_index.py": 0.0,
 "tests/test_qsearch_dag_parity.py": 4.5,
 "tests/test_quarantine_desync_shards.py": 11.0,
 "tests/test_quarantine_restore_containment.py": 7.3,

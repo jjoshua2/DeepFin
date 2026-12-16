@@ -215,7 +215,6 @@ def test_cache_hides_uncached_dense_entry_points(tiny_model: torch.nn.Module) ->
     # Gumbel's 2-group pipeline keys on this hasattr; forwarding it bypassed
     # the cache for every batch of >= 64 boards.
     assert not hasattr(cached, "evaluate_encoded_async")
-    assert not hasattr(cached, "evaluate_encoded_with_volatility")
     # PUCV searchers still need the forwarded slot API (they cache through
     # their own PucvEvalCache).
     assert hasattr(cached, "evaluate_inplace_async")
@@ -247,7 +246,7 @@ class _Encoding:
     use_dynamic_relations = False
 
 
-class _VolatilityInner:
+class _UncachedInner:
     """An inner with every uncached dense entry point the cache must not forward."""
 
     max_batch = 8
@@ -259,15 +258,11 @@ class _VolatilityInner:
         del x
         raise AssertionError("cache forwarded evaluate_encoded_async")
 
-    def evaluate_encoded_with_volatility(self, x: np.ndarray) -> object:
-        del x
-        raise AssertionError("cache forwarded evaluate_encoded_with_volatility")
 
-
-@pytest.mark.parametrize("name", ["evaluate_encoded_async", "evaluate_encoded_with_volatility"])
+@pytest.mark.parametrize("name", ["evaluate_encoded_async"])
 def test_uncached_entry_points_are_hidden_even_when_inner_has_them(name: str) -> None:
     cache = EncodedEvalCache(
-        cast(Any, _VolatilityInner()), max_entries=8, encoding_source=_Encoding(),
+        cast(Any, _UncachedInner()), max_entries=8, encoding_source=_Encoding(),
     )
     assert hasattr(cache._inner, name)
     assert not hasattr(cache, name)

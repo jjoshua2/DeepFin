@@ -502,31 +502,6 @@ class LocalModelEvaluator:
         wdl = out["wdl"].detach().to(dtype=torch.float32, device="cpu").numpy()
         return pol, wdl
 
-    def evaluate_encoded_with_volatility(
-        self, x: np.ndarray, relations: np.ndarray | None = None,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(pol, wdl, volatility) — volatility is a (B,) scalar summary.
-
-        The volatility head emits 3 non-negative components per position
-        (VolatilityHead in model/transformer.py); search consumes their mean.
-        Used only by volatility-aware Gumbel search (Python path) — the head
-        is computed by every forward anyway, so this just stops discarding
-        it; the default-off search path never calls this method.
-        """
-        ensure_usable(self)
-        out = self._forward_encoded(x, relations)
-        pol = _policy_output_full(out).detach().to(dtype=torch.float32, device="cpu").numpy()
-        wdl = out["wdl"].detach().to(dtype=torch.float32, device="cpu").numpy()
-        vol_out = out.get("volatility")
-        if vol_out is None:
-            vol = np.zeros((pol.shape[0],), dtype=np.float32)
-        else:
-            vol = (
-                vol_out.detach().to(dtype=torch.float32, device="cpu").numpy()
-                .reshape(pol.shape[0], -1).mean(axis=1)
-            )
-        return pol, wdl, vol
-
     def evaluate_encoded_async(
         self,
         x: np.ndarray,
@@ -1282,26 +1257,6 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         if copy_out:
             return pol_np.copy(), wdl_np.copy()
         return pol_np, wdl_np
-
-    def evaluate_encoded_with_volatility(
-        self, x: np.ndarray, relations: np.ndarray | None = None,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(pol, wdl, volatility), as the base class, under the forward bound: a call
-        above it runs the base forward once per chunk of at most N rows and
-        concatenates the three outputs in row order (Python volatility-aware Gumbel
-        search, roots and leaves). At most N rows: the base code unchanged."""
-        n = int(np.asarray(x).shape[0])
-        spans = self._chunk_spans(n)
-        if spans is None:
-            pol, wdl, vol = super().evaluate_encoded_with_volatility(x, relations)
-        else:
-            parts = [super(DirectGPUEvaluator, self).evaluate_encoded_with_volatility(
-                x[lo:hi], None if relations is None else relations[lo:hi]) for lo, hi in spans]
-            pol, wdl, vol = (np.concatenate([p[i] for p in parts]) for i in range(3))
-        # This path never bucket-pads, and chunks belong to one evaluator call.
-        if _FORWARD_SIZE_TRACE and n > 0:
-            _note_forward("dense", n, n, _forward_chunk_rows_of(self))
-        return pol, wdl, vol
 
     def _cpu_async(
         self, rows: int, *, slot: int, relations: np.ndarray | None,

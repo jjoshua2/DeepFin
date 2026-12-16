@@ -13,6 +13,7 @@ import pytest
 
 from chess_anti_engine import worker
 from chess_anti_engine.encoding._lc0_ext import CBoard
+from chess_anti_engine.mcts._mcts_tree import batch_process_ply
 from chess_anti_engine.moves import POLICY_SIZE, legal_move_mask
 from chess_anti_engine.selfplay import network_turn as nt
 from chess_anti_engine.selfplay.config import DiffFocusConfig, GameConfig, SearchConfig, TemperatureConfig
@@ -62,7 +63,7 @@ def network_budget_case(name, draws, mcts) -> dict[str, Any]:
         batch_enc_146=None, batch_enc_146_bf16=None,
         batch_enc_146_lc0_root=None, batch_enc_146_lc0_root_bf16=None,
         batch_enc_146_lc0_root_legacy_meta=None, batch_enc_146_lc0_root_legacy_meta_bf16=None,
-        has_c_ply=False, has_classify_c=False, c_temp_resample=None,
+        c_process_ply=batch_process_ply, has_classify_c=False, c_temp_resample=None,
         mcts_tree=None, root_ids=[-1, -1], tb_probe=None,
         selfplay_arr=np.ones(2, np.int8), done_arr=np.zeros(2, np.int8),
         force_full_next=[False, False], last_net_full=[True, True],
@@ -152,7 +153,6 @@ def worker_failure_case(failed_tid) -> dict[str, Any]:
             "selfplay_threads": 2, "control_driver_threads": 1}
 
 
-@pytest.mark.usefixtures("python_reference_paths")
 @pytest.mark.parametrize("draws", [[0.1, 0.9], [0.9, 0.1], [0.1, 0.1], [0.9, 0.9]])
 @pytest.mark.parametrize("mcts", [None, "gumbel"])
 def test_real_network_dispatch_honors_each_playout_budget(draws, mcts):

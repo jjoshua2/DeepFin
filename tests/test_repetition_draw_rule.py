@@ -24,7 +24,6 @@ from chess_anti_engine.mcts.gumbel import (
     repetition_rule_code,
     validate_gumbel_config,
 )
-from tests._python_gumbel_reference import run_gumbel_root_many, search_terminal_value
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.mcts.vloss import MAX_PATH
 from chess_anti_engine.moves import index_to_move, move_to_index
@@ -85,22 +84,23 @@ def _idx(board: chess.Board, uci: str) -> int:
 
 
 @pytest.mark.parametrize("rule", RULES)
-def test_c_and_python_reference_agree_on_a_pre_root_twofold(rule: str) -> None:
-    """The repro of #1581, through both search paths, under both rules.
+def test_a_pre_root_twofold_follows_the_rule(rule: str) -> None:
+    """The repro of #1581 under both rules.
 
     any_twofold: the losing side's 3...Nf6 repeats a pre-root position, scores
     an exact draw and takes the whole target. in_tree_twofold: the earlier
     occurrence is before the root, so Nf6 is searched like any other move and
-    loses its pull. C and the Python reference must agree in both.
+    loses its pull. python-chess confirms the premise: the child is a twofold
+    counted from the game start and not counted from the root.
     """
     board = _repro_board()
+    child = board.copy()
+    child.push_uci("g8f6")
+    assert child.is_repetition(2)
+    assert not child.is_repetition(3)
+    assert not is_repetition_since(child, len(board.move_stack))
     rep = _idx(board, "g8f6")
     c_probs, _c_act, c_vals = _c_search(board, _cfg(rule))[:3]
-    py_probs, _py_act, py_vals, _ = run_gumbel_root_many(
-        None, [board], device="cpu", rng=np.random.default_rng(0), cfg=_cfg(rule), evaluator=MaterialEval(),
-    )
-    np.testing.assert_allclose(c_probs[0], py_probs[0], atol=1e-5)
-    assert c_vals[0] == pytest.approx(py_vals[0], abs=1e-6)
     if rule == REPETITION_DRAW_ANY_TWOFOLD:
         assert c_probs[0][rep] > 0.9
         assert c_vals[0] == pytest.approx(0.0, abs=1e-9)
@@ -130,21 +130,15 @@ def test_a_genuine_threefold_is_a_draw_under_both_rules(rule: str) -> None:
     assert child.is_repetition(3)
     rep = _idx(board, "h5f6")
     c_probs, _a, c_vals = _c_search(board, _cfg(rule))[:3]
-    py_probs = run_gumbel_root_many(
-        None, [board], device="cpu", rng=np.random.default_rng(0), cfg=_cfg(rule), evaluator=MaterialEval(),
-    )[0]
     assert c_probs[0][rep] > 0.9
-    assert py_probs[0][rep] > 0.9
     assert c_vals[0] == pytest.approx(0.0, abs=1e-9)
 
 
-def test_python_terminal_helpers_follow_the_rule() -> None:
+def test_is_repetition_since_counts_from_the_given_ply() -> None:
     board = _repro_board()
     child = board.copy()
     child.push_uci("g8f6")
     root_len = len(board.move_stack)
-    assert search_terminal_value(child, rule=REPETITION_DRAW_ANY_TWOFOLD, root_stack_len=root_len) == 0.0
-    assert search_terminal_value(child, rule=REPETITION_DRAW_IN_TREE_TWOFOLD, root_stack_len=root_len) is None
     # Counted from the original start the occurrence is in-tree again.
     assert is_repetition_since(child, 0)
     assert not is_repetition_since(child, root_len)
@@ -297,8 +291,8 @@ def _chunk(tree: MCTSTree, rid: int, board: chess.Board, sims: int = 32) -> int:
 
 def test_an_unmoved_root_is_walked_once_not_on_every_chunk() -> None:
     """The first chunk on a moved root walks and reverts; the chunks after it
-    on the same root do not walk, and the Python reference agrees a walk would
-    have found nothing after each. A search that starts from a fresh root (one
+    on the same root do not walk, and a python-chess replay of the tree finds
+    nothing a walk would have reverted after each. A search that starts from a fresh root (one
     with history, so pre-root repeats exist) never needs a walk at all."""
     tree, rid, board = _advanced_in_tree_tree()
     walks = tree.repetition_walks()

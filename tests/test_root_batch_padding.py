@@ -108,7 +108,6 @@ def _state(evaluator: object, *, n_boards: int) -> SelfplayState:
             input_extra_features=_EXTRA_FEATURES,
             record_relations=False,
         ),
-        has_c_ply=True,
         batch_enc_146=_fill_zeros,
         batch_enc_146_bf16=None,
         batch_enc_146_lc0_root=_fill_zeros,

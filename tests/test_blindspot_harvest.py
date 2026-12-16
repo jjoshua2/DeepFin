@@ -150,7 +150,7 @@ def test_run_harvest_splits_severe_into_sibling_file(tmp_path) -> None:
         _Rec(6, True, _wdl(0.3), _wdl(-0.55), _probs_favoring(_board_after(6), _LINE[6])),  # broad
     ]
     out = tmp_path / "harvest.txt"
-    n = run_harvest(chess.Board(), final, records, has_c_ply=True, game_id="g1",
+    n = run_harvest(chess.Board(), final, records, game_id="g1",
                     out_path=str(out), cfg=_cfg())
     assert n == 2
     # Per-process files: <out>.pPID and <out>.severe.pPID.
@@ -177,7 +177,7 @@ def test_run_harvest_caps_severe_at_one_per_game(tmp_path) -> None:
         _Rec(6, True, _wdl(0.7), _wdl(-0.9), _probs_favoring(_board_after(6), _LINE[6])),  # gap 1.6 (max)
     ]
     out = tmp_path / "h.txt"
-    run_harvest(chess.Board(), final, records, has_c_ply=True, game_id="g1",
+    run_harvest(chess.Board(), final, records, game_id="g1",
                 out_path=str(out), cfg=_cfg())
     # broad file keeps both; auto-feed (severe) collapses to the max-gap row only.
     assert len(_load_fen_list(_worker_path(str(out)))) == 2
@@ -190,10 +190,10 @@ def test_run_harvest_off_and_fail_safe(tmp_path) -> None:
     from chess_anti_engine.selfplay.blindspot_harvest import run_harvest
 
     final = _board_after(4)
-    assert run_harvest(chess.Board(), final, [], has_c_ply=True, game_id="g",
+    assert run_harvest(chess.Board(), final, [], game_id="g",
                        out_path="", cfg=_cfg()) == 0
     bad = [_Rec("not-an-int", True, _wdl(0.6), _wdl(-0.6), None)]
-    assert run_harvest(chess.Board(), final, bad, has_c_ply=True, game_id="g",
+    assert run_harvest(chess.Board(), final, bad, game_id="g",
                        out_path=str(tmp_path / "h.txt"), cfg=_cfg()) == 0
 
 
@@ -220,7 +220,7 @@ def test_run_harvest_saves_full_game(tmp_path) -> None:
         _Rec(6, True, _wdl(0.3), _wdl(-0.55), _probs_favoring(_board_after(6), _LINE[6])),  # broad
     ]
     out = tmp_path / "harvest.txt"
-    run_harvest(chess.Board(), final, records, has_c_ply=True, game_id="g1",
+    run_harvest(chess.Board(), final, records, game_id="g1",
                 out_path=str(out), cfg=_cfg(), result="0-1", is_selfplay=False)
 
     games_file = _worker_path(games_path_for(str(out)))

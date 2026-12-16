@@ -189,13 +189,10 @@ class EncodedEvalCache:
     # Dense evaluation entry points this cache does not implement. Forwarding
     # them through ``__getattr__`` would let a search call the inner evaluator
     # directly and bypass the cache while stats() reported a clean 0/0: Gumbel
-    # takes its 2-group pipeline whenever ``evaluate_encoded_async`` exists, and
-    # the volatility search prefers ``evaluate_encoded_with_volatility``. Hiding
-    # them sends the search to ``evaluate_encoded``, which is cached (or, for
-    # volatility, fails loudly instead of running uncached).
+    # takes its 2-group pipeline whenever ``evaluate_encoded_async`` exists.
+    # Hiding it sends the search to ``evaluate_encoded``, which is cached.
     _UNCACHED_EVAL_ATTRS: frozenset[str] = frozenset({
         "evaluate_encoded_async",
-        "evaluate_encoded_with_volatility",
     })
 
     def __getattr__(self, name: str) -> object:

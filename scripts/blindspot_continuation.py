@@ -154,9 +154,9 @@ def load_game_rows_from_jsonl(
     continuation analysis survives the replay window aging out (Codex #125).
     Preferred over the shard join.
 
-    ⚑ ``ply`` is the record's ABSOLUTE game ply on EVERY play path — the C path
-    always recorded it that way, and the Python fallback does since the v3
-    absolute-ply change (``network_turn.py`` reads ``state.cboards[idx].ply``).
+    ⚑ ``ply`` is the record's ABSOLUTE game ply: the C per-ply recorder always
+    recorded it that way (the removed Python fallback recorder did too after
+    the v3 absolute-ply change).
     An absolute ply is even exactly when White is to move, so the side-to-move
     is ``ply % 2 == 0`` and nothing else; ``root_fen``'s own colour must NOT
     enter it.

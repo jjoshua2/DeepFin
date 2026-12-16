@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 
 from chess_anti_engine.mcts.gumbel import GumbelConfig
-from tests._python_gumbel_reference import run_gumbel_root_many
 from chess_anti_engine.moves import POLICY_ENCODING_LC0_1858, POLICY_SIZE, move_to_index
 from chess_anti_engine.position import Position, from_fen, startpos
 from chess_anti_engine.uci import search as uci_search
@@ -136,61 +135,52 @@ def _assert_uci_line_is_legal(board: chess.Board, line: tuple[str, ...]) -> None
         replay.push(move)
 
 
-def test_gumbel_cross_impl_root_outputs_match_edge_case_oracles() -> None:
+def _run_c(cfg: GumbelConfig, evaluator: Any, boards: list[chess.Board],
+           pre_pol: np.ndarray, pre_wdl: np.ndarray, **kwargs: Any) -> tuple[Any, ...]:
+    run_c = run_gumbel_root_many_c
+    assert run_c is not None
+    return tuple(run_c(
+        None, boards, device="cpu", rng=np.random.default_rng(11), cfg=cfg,
+        evaluator=evaluator, pre_pol_logits=pre_pol, pre_wdl_logits=pre_wdl, **kwargs,
+    )[:4])
+
+
+def _assert_root_outputs_are_sound(
+    boards: list[chess.Board], probs: Any, actions: Any, masks: Any,
+) -> None:
+    """Checks against python-chess, not against another search implementation:
+    the legal mask is python-chess's legal moves, the chosen action is one of
+    them, and the improved policy is a distribution on that mask."""
+    for board, prob, action, mask in zip(boards, probs, actions, masks, strict=True):
+        expected_mask = _expected_root_mask(board)
+        assert np.array_equal(mask, expected_mask)
+        assert np.count_nonzero(prob[~expected_mask]) == 0
+        assert np.all(prob >= 0.0)
+        if expected_mask.any():
+            assert expected_mask[int(action)]
+            assert float(np.sum(prob)) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_gumbel_root_outputs_match_python_chess_on_edge_cases() -> None:
+    """Legal mask, root value and policy support on edge-case roots (single
+    legal move, checkmate, bare kings), checked against python-chess."""
     boards = _edge_case_boards()
     pre_pol, pre_wdl = _root_logits(len(boards))
     cfg = GumbelConfig(simulations=1, topk=8, temperature=0.0, add_noise=False)
 
-    py_probs, py_actions, py_values, py_masks = run_gumbel_root_many(
-        None,
-        boards,
-        device="cpu",
-        rng=np.random.default_rng(11),
-        cfg=cfg,
-        evaluator=_ZeroEvaluator(),
-        pre_pol_logits=pre_pol,
-        pre_wdl_logits=pre_wdl,
-    )
-    run_c = run_gumbel_root_many_c
-    assert run_c is not None
-    c_probs, c_actions, c_values, c_masks = run_c(
-        None,
-        boards,
-        device="cpu",
-        rng=np.random.default_rng(11),
-        cfg=cfg,
-        evaluator=_ZeroEvaluator(),
-        pre_pol_logits=pre_pol,
-        pre_wdl_logits=pre_wdl,
-    )[:4]
+    c_probs, c_actions, c_values, c_masks = _run_c(cfg, _ZeroEvaluator(), boards, pre_pol, pre_wdl)
 
-    assert py_actions == c_actions
-    np.testing.assert_allclose(py_values, c_values, atol=0.0)
-    for board, py_prob, c_prob, py_value, c_value, py_mask, c_mask in zip(
-        boards, py_probs, c_probs, py_values, c_values, py_masks, c_masks, strict=True,
-    ):
-        expected_mask = _expected_root_mask(board)
-        expected_value = _expected_root_value(board)
-        assert py_value == expected_value
-        assert c_value == expected_value
-        assert np.array_equal(py_mask, expected_mask)
-        assert np.array_equal(c_mask, expected_mask)
-        assert np.array_equal(py_mask, c_mask)
-  # The PUCT sibling above compares the distributions themselves; this test
-  # asserted masks only, so it could not fail on a policy divergence at all.
-        np.testing.assert_allclose(py_prob, c_prob, atol=0.0)
-        assert np.count_nonzero(py_prob[~py_mask]) == 0
-        assert np.count_nonzero(c_prob[~c_mask]) == 0
+    _assert_root_outputs_are_sound(boards, c_probs, c_actions, c_masks)
+    for board, c_value in zip(boards, c_values, strict=True):
+        assert c_value == _expected_root_value(board)
 
 
 class _HashEvaluator:
     """Deterministic, position-dependent, non-degenerate.
 
     `_ZeroEvaluator` returns the same value for every position, which makes the
-    tree degenerate: every leaf is worth the same, so a search that revisits a
-    leaf reaches the same answer as one that does not. Parity measured against
-    it is therefore blind to anything the search does with *differences*
-    between positions -- which is all of the interesting behaviour.
+    tree degenerate: every leaf is worth the same. This one gives the search
+    real value differences to act on.
     """
 
     def evaluate_encoded(
@@ -210,169 +200,35 @@ class _HashEvaluator:
 
 
 @pytest.mark.skipif(run_gumbel_root_many_c is None, reason="gumbel_c extension not available")
-@pytest.mark.parametrize("simulations", [1, 16, 64])
-def test_gumbel_cross_impl_matches_under_a_real_evaluator(simulations: int) -> None:
-    """C and Python must agree on the policy, not just on the legal mask.
-
-    Two things make this a gate rather than a restatement of the test above:
-
-    * a **non-degenerate** evaluator, so the search has real value differences
-      to act on; and
-    * `target_batch=1`, which flushes leaves once per sequential-halving rep --
-      the semantics the Python reference implements.
-
-    At the production `target_batch` (0 -> `GSS_GPU_BATCH`) the C path
-    accumulates leaves across *several* reps before flushing, and because
-    `vloss_weight` is 0 a later rep re-walks an unchanged tree and lands on the
-    same leaf. That is a genuine algorithmic difference, not a formula bug, so
-    it is deliberately NOT asserted here -- see the C17 entry in
-    `docs/rl_loop_audit.md`. Measured with this evaluator, production batching
-    diverges enough to pick a *different move* (L1 up to 1.90 at 256 sims).
-
-    Capped at 64 simulations because a residual divergence appears from 96 up.
-    That residual is not papered over with a tolerance — it is pinned by
-    `test_gumbel_cross_impl_residual_above_64_sims` below and recorded as C27
-    in `docs/rl_loop_audit.md`.
-    """
-    boards = _edge_case_boards()
-    pre_pol, pre_wdl = _root_logits(len(boards))
-    cfg = GumbelConfig(
-        simulations=simulations, topk=8, temperature=0.0, add_noise=False,
-    )
-
-    py_probs, py_actions, py_values, py_masks = run_gumbel_root_many(
-        None,
-        boards,
-        device="cpu",
-        rng=np.random.default_rng(11),
-        cfg=cfg,
-        evaluator=_HashEvaluator(),
-        pre_pol_logits=pre_pol,
-        pre_wdl_logits=pre_wdl,
-    )
-    run_c = run_gumbel_root_many_c
-    assert run_c is not None
-    c_probs, c_actions, c_values, c_masks = run_c(
-        None,
-        boards,
-        device="cpu",
-        rng=np.random.default_rng(11),
-        cfg=cfg,
-        evaluator=_HashEvaluator(),
-        pre_pol_logits=pre_pol,
-        pre_wdl_logits=pre_wdl,
-        target_batch=1,
-    )[:4]
-
-    assert py_actions == c_actions
-    np.testing.assert_allclose(py_values, c_values, atol=0.0)
-    for py_prob, c_prob, py_mask, c_mask in zip(
-        py_probs, c_probs, py_masks, c_masks, strict=True,
-    ):
-        assert np.array_equal(py_mask, c_mask)
-        np.testing.assert_allclose(py_prob, c_prob, atol=0.0)
-
-
-@pytest.mark.skipif(run_gumbel_root_many_c is None, reason="gumbel_c extension not available")
-@pytest.mark.xfail(
-    strict=True,
-    reason="C27: C and Python break EXACT TIES in a different order, and this "
-           "fixture is all ties -- `_root_logits` is zeros (uniform root prior) "
-           "and add_noise=False (no Gumbel tie-break), so root ranking is decided "
-           "entirely by iteration order. Give the root any non-degenerate prior "
-           "and the residual is exactly 0 at every budget: see "
-           "test_gumbel_cross_impl_matches_with_a_non_degenerate_root_prior. "
-           "Kept as a strict xfail because the tie-break order genuinely differs "
-           "and this pins it -- see docs/rl_loop_audit.md C27.",
-)
-@pytest.mark.parametrize("simulations", [96, 128, 256])
-def test_gumbel_cross_impl_residual_above_64_sims(simulations: int) -> None:
-    """Pin the residual C-vs-Python divergence that survives matched batching.
-
-    Same setup as the gate above, only with a larger budget. Production runs
-    256 simulations, so this is the regime the training targets are actually
-    built in.
-
-    Measured on these six boards (1 of 6 diverges at every budget):
-
-        sims=64   L1 0        rel 0
-        sims=96   L1 0.00384  rel 0.0064
-        sims=128  L1 0.0575   rel 0.097
-        sims=192  L1 0.0974   rel 0.130
-        sims=256  L1 0.0317   rel 0.135
-
-    The selected MOVE agrees at every budget, so this is a distribution-shape
-    difference rather than a different decision — which is why it is recorded
-    and pinned rather than treated as a release blocker. It is NOT explained by
-    C16/C17: those are artifacts of cross-rep leaf accumulation, and this
-    persists with `target_batch=1`.
-    """
-    boards = _edge_case_boards()
-    pre_pol, pre_wdl = _root_logits(len(boards))
-    cfg = GumbelConfig(
-        simulations=simulations, topk=8, temperature=0.0, add_noise=False,
-    )
-    run_c = run_gumbel_root_many_c
-    assert run_c is not None
-
-    py_probs, _, _, _ = run_gumbel_root_many(
-        None, boards, device="cpu", rng=np.random.default_rng(11), cfg=cfg,
-        evaluator=_HashEvaluator(), pre_pol_logits=pre_pol, pre_wdl_logits=pre_wdl,
-    )
-    c_probs, _, _, _ = run_c(
-        None, boards, device="cpu", rng=np.random.default_rng(11), cfg=cfg,
-        evaluator=_HashEvaluator(), pre_pol_logits=pre_pol, pre_wdl_logits=pre_wdl,
-        target_batch=1,
-    )[:4]
-
-    for py_prob, c_prob in zip(py_probs, c_probs, strict=True):
-        np.testing.assert_allclose(py_prob, c_prob, atol=0.0)
-
-
-@pytest.mark.skipif(run_gumbel_root_many_c is None, reason="gumbel_c extension not available")
-@pytest.mark.parametrize("simulations", [96, 128, 256])
-def test_gumbel_cross_impl_matches_with_a_non_degenerate_root_prior(
-    simulations: int,
+@pytest.mark.parametrize("prior", ["uniform", "random"])
+@pytest.mark.parametrize("target_batch", [1, 0])
+@pytest.mark.parametrize("simulations", [16, 64, 256])
+def test_gumbel_search_is_sound_and_deterministic_under_a_real_evaluator(
+    simulations: int, target_batch: int, prior: str,
 ) -> None:
-    """The same budgets C27 pins, with the ties removed: parity is EXACT.
-
-    The xfail above runs on a uniform root prior (`_root_logits` is all zeros)
-    with `add_noise=False`, so every root candidate scores identically and the
-    ranking is pure iteration order. That is the entire residual: give the root
-    a real prior and C and Python agree bit-for-bit at 96, 128 and 256 sims --
-    the production budget included.
-
-    This matters for how C27 is read. Production roots come from a network, so
-    exact ties are measure-zero there, and the residual pinned above is a
-    property of the FIXTURE, not of the search. Localised 2026-07-27 by
-    disabling each C-only feature in turn (transposition table, forced-move
-    chain collapse, solved-state propagation, 2-fold/3-fold/50-move draw
-    claims): every one left the divergence bit-identical, and only removing the
-    ties removed it.
-    """
+    """Under a non-degenerate evaluator, at per-rep (`target_batch=1`) and
+    production (`0` -> `GSS_GPU_BATCH`) leaf batching, with an all-ties root
+    prior and a random one: the outputs are sound against python-chess, and
+    the same seed gives bit-identical outputs (the search has no hidden state
+    across calls)."""
     boards = _edge_case_boards()
-    rng = np.random.default_rng(7)
-    pre_pol = rng.standard_normal((len(boards), POLICY_SIZE)).astype(np.float32)
-    pre_wdl = rng.standard_normal((len(boards), 3)).astype(np.float32)
-    cfg = GumbelConfig(
-        simulations=simulations, topk=8, temperature=0.0, add_noise=False,
-    )
-    run_c = run_gumbel_root_many_c
-    assert run_c is not None
+    if prior == "uniform":
+        pre_pol, pre_wdl = _root_logits(len(boards))
+    else:
+        rng = np.random.default_rng(7)
+        pre_pol = rng.standard_normal((len(boards), POLICY_SIZE)).astype(np.float32)
+        pre_wdl = rng.standard_normal((len(boards), 3)).astype(np.float32)
+    cfg = GumbelConfig(simulations=simulations, topk=8, temperature=0.0, add_noise=False)
 
-    py_probs, py_actions, _, _ = run_gumbel_root_many(
-        None, boards, device="cpu", rng=np.random.default_rng(11), cfg=cfg,
-        evaluator=_HashEvaluator(), pre_pol_logits=pre_pol, pre_wdl_logits=pre_wdl,
-    )
-    c_probs, c_actions, _, _ = run_c(
-        None, boards, device="cpu", rng=np.random.default_rng(11), cfg=cfg,
-        evaluator=_HashEvaluator(), pre_pol_logits=pre_pol, pre_wdl_logits=pre_wdl,
-        target_batch=1,
-    )[:4]
+    first = _run_c(cfg, _HashEvaluator(), boards, pre_pol, pre_wdl, target_batch=target_batch)
+    second = _run_c(cfg, _HashEvaluator(), boards, pre_pol, pre_wdl, target_batch=target_batch)
 
-    assert py_actions == c_actions
-    for py_prob, c_prob in zip(py_probs, c_probs, strict=True):
-        np.testing.assert_allclose(py_prob, c_prob, atol=0.0)
+    probs, actions, values, masks = first
+    _assert_root_outputs_are_sound(boards, probs, actions, masks)
+    assert list(actions) == list(second[1])
+    np.testing.assert_array_equal(np.asarray(values), np.asarray(second[2]))
+    for a, b in zip(probs, second[0], strict=True):
+        np.testing.assert_array_equal(a, b)
 
 
 def test_uci_tb_solved_root_shortcuts_without_evaluating() -> None:
