@@ -87,7 +87,11 @@ def test_c_entry_rejects_volatility_flags(knob: str):
     from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 
     model = _tiny_model()
-    cfg = GumbelConfig(simulations=4, add_noise=False, **{knob: 0.5})
+    cfg = GumbelConfig(
+        simulations=4, add_noise=False,
+        volatility_q_scale=0.5 if knob == "volatility_q_scale" else 0.0,
+        volatility_fpu=0.5 if knob == "volatility_fpu" else 0.0,
+    )
     with pytest.raises(ValueError, match="Python-path only") as exc:
         run_gumbel_root_many_c(
             model, [chess.Board()], device="cpu",

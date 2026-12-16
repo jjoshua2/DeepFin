@@ -3,9 +3,8 @@ R1, 2026-11-19), and proof that it changes nothing else on the self-play path.
 
 `forced_draw_actions` / `forced_draw_actions_cboard` (mcts/root_tactics.py) now
 also count a move that leaves the fifty-move clock at 99 when every opponent
-reply ends the game drawn and none mates. They feed the C runner's and the
-Python reference's below-zero fallback, root-parallel Gumbel's root resolver
-and the UCI drawing escape. Pinned here:
+reply ends the game drawn and none mates. They feed the C runner's below-zero
+fallback, root-parallel Gumbel's root resolver and the UCI drawing escape. Pinned here:
 
 - a seeded, bounded port of the review's differential test against a
   python-chess oracle (cutechess/TCEC-style 100-ply adjudication, checkmate
@@ -15,8 +14,8 @@ and the UCI drawing escape. Pinned here:
   with the python-chess one;
 - on every root with no clock-99 reply-forced move the helpers return exactly
   what the pre-change helpers returned, and the C runner (board and CBoard
-  entries) and the Python reference produce bit-identical policy targets,
-  moves and values with the old and new helper;
+  entries) produces bit-identical policy targets, moves and values with the
+  old and new helper;
 - a positive control: on a reply-forced root the runners now play the draw.
 """
 from __future__ import annotations
@@ -29,7 +28,6 @@ import chess
 import numpy as np
 import pytest
 
-import chess_anti_engine.mcts.gumbel as gumbel_module
 import chess_anti_engine.mcts.gumbel_c as gumbel_c_module
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.mcts.root_tactics import forced_draw_actions, forced_draw_actions_cboard
@@ -41,7 +39,6 @@ from tests.test_root_draw_pruning import (
     SURVIVOR_WINS_FEN,
     _NeutralLeaves,
     _run_c,
-    _run_py,
     _SideToMoveWins,
 )
 
@@ -262,7 +259,6 @@ IDENTITY_ROOTS = [
 
 def _patch_old(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gumbel_c_module, "forced_draw_actions_cboard", _old_forced_draw_actions_cboard)
-    monkeypatch.setattr(gumbel_module, "forced_draw_actions", _old_forced_draw_actions)
 
 
 def _both(run: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
@@ -284,9 +280,6 @@ def test_runners_are_bit_identical_without_a_reply_forced_move(
         assert np.array_equal(new[0], old[0]), (fen, use_cboard)  # policy target
         assert new[1] == old[1]  # move
         assert new[2] == old[2]  # value
-    new, old = _both(lambda: _run_py(board, evaluator(), topk=16), monkeypatch)
-    assert np.array_equal(new[0], old[0]), fen
-    assert new[1:] == old[1:]
 
 
 def test_runners_play_a_reply_forced_draw_on_a_refuted_root(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,16 +292,3 @@ def test_runners_play_a_reply_forced_draw_on_a_refuted_root(monkeypatch: pytest.
         assert new[1] == draw
         assert new[2] == 0.0
         assert old[1] != draw
-    # The Python reference: its 64-sim search does not drive both pawn moves
-    # below 0 here, so the fallback does not fire; pin that its pruned-draw
-    # set (what the fallback would play) now holds the draw.
-    seen: list[list[int]] = []
-
-    def spy(b: chess.Board, actions: Iterable[int]) -> list[int]:
-        out = forced_draw_actions(b, actions)
-        seen.append(out)
-        return out
-
-    monkeypatch.setattr(gumbel_module, "forced_draw_actions", spy)
-    _run_py(board, _SideToMoveWins(), topk=16)
-    assert seen == [[draw]]
