@@ -10,6 +10,7 @@ from __future__ import annotations
 
 UNGATED: dict[str, str] = {
     'scripts/tied_matches.py': 'CPU evidence and argument builder only, validates literal device strings',
+    'scripts/one_pass.py': 'CPU supervisor only, launches the freshly gated bt4_node_odds_match child',
     'scripts/head_timing_games.py': 'CPU argument builder and PGN verifier only, no device or launcher',
     'scripts/head_timing_collect.py': 'CPU argument builder and shard verifier only, no device or launcher',
     'scripts/tied_control.py': 'CPU supervisor, launches only freshly gated rl_tied_phase and bt4_node_odds_match children',
