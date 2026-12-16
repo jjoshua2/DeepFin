@@ -32,7 +32,7 @@ bar. Four properties are:
    here so that gate cannot be re-derived from the wrong population.
 
 The fixture is spectra, not tensors, because the Polar Express iterate is
-orthogonally equivariant (`scripts/extract_aurora_momentum_spectra.py` states
+orthogonally equivariant (`scripts/extract_aurora_momentum_spectra.py`, archived (see scripts/README.md), states
 the derivation) -- so a matrix rebuilt from a banked spectrum reproduces the
 reference readings exactly, at 83 kB instead of 23 MB. Verified across three
 reconstruction seeds and both float32 and float64: all four decimals stable.
@@ -79,7 +79,7 @@ _B3_REFERENCE: dict[tuple[str, int], tuple[float, float]] = {
 _B3_TOLERANCE = 5e-4
 
 # Production's realized Aurora group at checkpoint_000478, read off
-# `trainer.pt`'s own param group by scripts/extract_aurora_momentum_spectra.py.
+# `trainer.pt`'s own param group by scripts/extract_aurora_momentum_spectra.py (archived).
 _PROD_POLAR_METHOD = "polar_express"
 _PROD_POLAR_SAFETY = 1.01
 _PROD_PP_ITERATIONS = 3

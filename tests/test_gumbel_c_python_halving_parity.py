@@ -18,7 +18,7 @@ existed only two of them agreed:
 
 ⚑ These tests do NOT read a survivor off a full production-shaped search and
 compare it with the Python path's. That comparison is GREEN on the unfixed
-code — measured over 4,320 board-runs, see ``scripts/gumbel_halving_baseline_sweep.py``.
+code — measured over 4,320 board-runs, see ``scripts/gumbel_halving_baseline_sweep.py`` (archived; see scripts/README.md).
 ``raw_value`` moves ``mixed_value`` by only ``Δroot / (ΣN + 1)``, and it reaches
 the ranking ONLY through what that does to ``min_q`` / ``max_q``. At
 production's first halving round ``ΣN`` is already 64 (topk 16 x 4 visits), so

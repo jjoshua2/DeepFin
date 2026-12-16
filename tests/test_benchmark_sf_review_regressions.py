@@ -1,15 +1,12 @@
-"""Synthetic regression coverage for the benchmark's five review findings.
+"""Synthetic regression coverage for the generation benchmark's review findings.
 
-These checks run the real validator, controller and value-worker summary with
+These checks run the real validator and controller with
 fake processes/UCI responses. They do not generate positions or run Stockfish.
 """
 from __future__ import annotations
 
-import builtins
-import hashlib
 import itertools
 import json
-import statistics
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +14,6 @@ from typing import Any
 import pytest
 
 from scripts import benchmark_sf_generation as generation
-from scripts import benchmark_sf_values as values
 
 
 def _plan(tmp_path: Path) -> dict[str, Any]:
@@ -152,106 +148,3 @@ def test_cpu_cutoff_keeps_only_previously_qualified_cells(tmp_path, monkeypatch,
     assert json.loads((out / "complete.json").read_text()) == report
     assert not (out / "failed.json").exists()
     assert not (out / f'{plan["cells"][cutoff_cell]["id"]}.result.json').exists()
-
-
-@pytest.mark.parametrize("sample_count", [64, 128])
-def test_value_worker_reports_even_sample_medians(tmp_path, monkeypatch, sample_count):
-    row = {
-        "fen": "fixture", "history_root_fen": "fixture", "history_uci": [],
-        "history_root_reason": "fixture", "game_id": 1, "ply": 0,
-    }
-    sample = {
-        "source": "fixture", "source_row_index": 0, "row": row,
-        "row_sha256": hashlib.sha256(
-            json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest(),
-    }
-    source = tmp_path / "samples.jsonl"
-    source.write_text((json.dumps(sample) + "\n") * sample_count)
-    out = tmp_path / "out"
-    out.mkdir()
-    closed = []
-    moves = [SimpleNamespace(uci=lambda: "a1a2"), SimpleNamespace(uci=lambda: "a1b1")]
-
-    class LegalMoves:
-        def __init__(self, items):
-            self.items = items
-
-        def __iter__(self):
-            return iter(self.items)
-
-        def count(self):
-            return len(self.items)
-
-    board = SimpleNamespace(is_valid=lambda: True, legal_moves=LegalMoves(moves))
-
-    class Engine:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def _send(self, _command):
-            pass
-
-        def close(self):
-            closed.append(self)
-
-    class Searcher:
-        def __init__(self, *, engine, **_kwargs):
-            self.engine = engine
-
-        def new_game(self):
-            self.engine._send("ucinewgame")
-
-        def stream(self, _history, *, depth, multipv):
-            self.engine._send("position fen fixture")
-            self.engine._send(f"go depth {depth}")
-            return [depth, multipv]
-
-    def parse(lines, *, expected_lines):
-        depth, width = lines
-        assert width == expected_lines
-        block = SimpleNamespace(
-            complete=True, depth=depth, nodes_at_depth=10,
-            lines=[SimpleNamespace(rank=i + 1, move=move.uci(), effective_cp=0, nodes=10)
-                   for i, move in enumerate(moves[:width])],
-        )
-        return SimpleNamespace(blocks=[block])
-
-    corpus = SimpleNamespace(
-        StaircaseSearcher=Searcher, parse_staircase=lambda _text: None,
-        RowHistory=SimpleNamespace,
-        position_command=lambda _history: "position fen fixture",
-        parse_depth_blocks=parse,
-        deepest_block_with_width=lambda blocks, **_kwargs: (blocks[0], True),
-    )
-    real_import = builtins.__import__
-
-    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "chess_anti_engine.stockfish.uci":
-            return SimpleNamespace(StockfishUCI=Engine)
-        if name == "scripts" and "gen_sf_rooted_corpus" in fromlist:
-            return SimpleNamespace(gen_sf_rooted_corpus=corpus)
-        if name == "scripts" and "derive_corpus_targets" in fromlist:
-            return SimpleNamespace(derive_corpus_targets=SimpleNamespace(board_from_row=lambda _r: board))
-        return real_import(name, globals, locals, fromlist, level)
-
-    ticks = iter(value for i in range(sample_count * 3)
-                 for value in (1000.0 * i, 1000.0 * i + i + 1))
-    monkeypatch.setattr(values, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    # Scope fake imports to this invocation; no native dependency or process runs.
-    with monkeypatch.context() as scope:
-        scope.setattr(builtins, "__import__", fake_import)
-        values.worker({
-            "sample": str(source), "out": str(out), "rows": sample_count,
-            "stockfish": "unused-fake", "syzygy_path": "",
-            "arms": [["root_d8", 8, 1], ["root_d10", 10, 1], ["all_d8", 8, "all"]],
-        })
-    records = [json.loads(line) for line in (out / "labels.jsonl").read_text().splitlines()]
-    summary = json.loads((out / "worker.complete.json").read_text())
-    assert len(closed) == 3
-    assert len(records) == sample_count * 3
-    for arm, result in summary["arms"].items():
-        durations = [record["elapsed_seconds"] for record in records if record["arm"] == arm]
-        assert result["median_seconds"] == statistics.median(durations)
-        assert result["median_seconds"] != sorted(durations)[len(durations) // 2]
-        assert result["search_and_reset_seconds"] == sum(durations)
