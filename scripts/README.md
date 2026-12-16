@@ -38,3 +38,14 @@ git show pre-slim-20261113:tests/test_<name>.py > tests/test_<name>.py   # if it
 ```
 
 Then check that it still runs against the current package before relying on it.
+
+A second batch was removed on 2026-12-16 under the same rule: one-off drivers whose
+experiments closed in September–October 2026 and that no code, current doc or record
+dated 2026-10-25 or later cites, with their dedicated tests and the package modules only
+they used (`chess_anti_engine/policy_tail.py`, `eval/iopt_operator.py`,
+`aot_benchmark_contexts.py`, `encoding/ceres_stored_feed.py`,
+`replay/mixed_source_pack_identity.py` and the Ceres saved-game chain under `source/`).
+They are in git history at commit `ef0b175abc879a440a91fb99838f65ed07941ecf`; restore
+one the same way with that commit in place of the tag. Their names stay in
+`chess_anti_engine/utils/gpu_entry_points.py`, so the GPU gate still counts an older
+checkout's copy as GPU work.

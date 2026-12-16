@@ -1789,9 +1789,6 @@ parents that start gated children:
 - `bt4_confirmation.py`, `bt4_direct_screen.py`, `bt4_one_epoch_screen.py`,
   `combined_corpus_train.py`. Checked: the parent imports no torch and runs one child at a time from
   its pinned runtime, so a gated child does not see a busy parent.
-- `run_host_overlap_pair.py` starts two trainings at once by design, so a gated second trainer
-  would refuse the first. Its own SHA-256 pins it. A plan that runs gated trainers must re-pin it so
-  that it exports `CAE_GPU_GATE_PASSED=$$:run_host_overlap_pair` first.
 
 `tests/test_gpu_gate_coverage.py` keeps this list, and the entry-point list, true to the code.
 

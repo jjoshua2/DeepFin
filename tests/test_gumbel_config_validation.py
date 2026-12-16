@@ -591,27 +591,6 @@ def test_search_gain_probe_shape_is_refused_before_the_checkpoint_load() -> None
         build_probe_gumbel_config(_dc.replace(base, topk=1), sims=64)
 
 
-def test_rare_sound_shape_is_refused_at_the_flag_boundary() -> None:
-    """``_build_shape`` is the one place the flags become a ``SimShape`` and
-    every subcommand goes through it, so the refusal lands before any load."""
-    import scripts.rare_sound_move_coverage as rs
-
-    def _args(**kw) -> argparse.Namespace:
-        base = {
-            "c_scale": 0.1, "policy_temp": 1.5, "topk": 32, "c_visit": 50.0,
-            "halving_div": 2, "vloss_weight": 1, "no_noise": True,
-            "gumbel_scale": 1.0, "sims": 32,
-        }
-        base.update(kw)
-        return argparse.Namespace(**base)
-
-    assert rs._build_shape(_args()).policy_temp == pytest.approx(1.5)
-    with pytest.raises(SystemExit, match="policy_temp"):
-        rs._build_shape(_args(policy_temp=0.0))
-    with pytest.raises(SystemExit, match="halving_div"):
-        rs._build_shape(_args(halving_div=1))
-
-
 # --- flags the arena would accept, bank, and then not use --------------------
 
 
