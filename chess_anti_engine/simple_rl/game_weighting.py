@@ -10,8 +10,7 @@ with ``n`` usable value rows by ``n ** -alpha``:
 
 ``n`` is the game's number of USABLE value rows in its whole collect: rows the WDL term reads (network-turn rows,
 the term's own mask) after every filter the loop applies. It is never a minibatch count. The weights are normalised
-to mean 1.0 over the phase's value rows, so ``w_wdl`` keeps its meaning and the value term's overall scale is the
-same in every arm; only the split of that weight between short and long games moves.
+to mean 1.0 over the phase's value rows. The mean weight in an individual batch can vary.
 
 A game is keyed by (generation, game id). Before any weight is built the game table is verified against the
 collect: every game lives in exactly one shard (shards hold whole games), every (game, ply) row is unique, a game id
@@ -191,6 +190,24 @@ def scheme_weights(game: np.ndarray, is_value_row: np.ndarray, n_per_game: np.nd
     return raw * c, c
 
 
+def game_line(lines: dict[int, dict[str, Any]] | None, game_id: int) -> dict[str, Any] | None:
+    return None if lines is None else lines.get(game_id)
+
+
+def wdl_targets(target: np.ndarray, rows: int) -> np.ndarray:
+    t = np.asarray(target)
+    if t.shape != (rows,) or t.dtype.kind not in "iuf" or not np.isin(t, (0, 1, 2)).all():
+        raise ValueError("expected one finite WDL target in {0,1,2} per row")
+    return t.astype(np.int64)
+
+
+def binary_mask(mask: np.ndarray, rows: int) -> np.ndarray:
+    m = np.asarray(mask)
+    if m.shape != (rows,) or m.dtype.kind not in "biuf" or not np.isin(m, (0, 1)).all():
+        raise ValueError("expected one finite binary mask entry per row")
+    return m.astype(bool)
+
+
 def game_result_classes(game: np.ndarray, n_games: int, *, is_value_row: np.ndarray, wdl_target: np.ndarray,
                         is_selfplay: np.ndarray | None, games_jsonl_rows: list[dict[str, Any] | None] | None = None,
                         ) -> tuple[np.ndarray, np.ndarray]:
@@ -202,7 +219,7 @@ def game_result_classes(game: np.ndarray, n_games: int, *, is_value_row: np.ndar
     ``mixed`` when the rows disagree with that reading."""
     game = np.asarray(game)
     value = np.asarray(is_value_row, dtype=bool)
-    t = np.asarray(wdl_target).astype(np.int64)
+    t = wdl_targets(wdl_target, game.size)
     counts = np.zeros((int(n_games), 3), dtype=np.int64)
     np.add.at(counts, (game[value], t[value]), 1)
     opponent = np.full(int(n_games), "unknown", dtype=object)
@@ -248,14 +265,18 @@ def weight_report(game: np.ndarray, *, is_value_row: np.ndarray, wdl_target: np.
     game = np.asarray(game)
     value = np.asarray(is_value_row, dtype=bool)
     g = game[value]
-    target = np.asarray(wdl_target).astype(np.int64)[value]
+    target = wdl_targets(wdl_target, game.size)[value]
     score = 1.0 - target.astype(np.float64)  # +1 win, 0 draw, -1 loss for the side to move
     n = np.asarray(n_per_game, dtype=np.int64)
     weights = {s: scheme_weights(game, is_value_row, n, s)[0][value] for s in schemes}
     for name, w in (extra or {}).items():  # other per-row value weights over the same rows, e.g. the row cap
         if name in weights:
             raise ValueError(f"extra weight {name!r} shadows a scheme")
-        weights[name] = np.asarray(w, dtype=np.float64)[value]
+        extra_weight = np.asarray(w, dtype=np.float64)
+        if (extra_weight.shape != game.shape or not np.isfinite(extra_weight).all() or (extra_weight < 0).any()
+                or extra_weight[~value].any() or not extra_weight[value].any()):
+            raise ValueError(f"invalid extra weight {name!r}: expected finite nonnegative weights on value rows")
+        weights[name] = extra_weight[value]
     labels = length_bin_labels()
     dims = {
         "length": np.asarray([labels[i] for i in length_bin(np.maximum(n[g], 1))], dtype=object),
@@ -280,11 +301,11 @@ def weight_report(game: np.ndarray, *, is_value_row: np.ndarray, wdl_target: np.
         out["by"][dim] = groups
 
     def target_mean(mask: np.ndarray) -> dict[str, Any]:
-        return {s: (float((w[mask] * score[mask]).sum() / w[mask].sum()) if mask.any() else None)
+        return {s: (float((w[mask] * score[mask]).sum() / w[mask].sum()) if w[mask].any() else None)
                 for s, w in weights.items()}
 
     def kish(mask: np.ndarray) -> dict[str, Any]:
-        return {s: (float(w[mask].sum() ** 2 / (w[mask] ** 2).sum()) if mask.any() else None)
+        return {s: (float(w[mask].sum() ** 2 / (w[mask] ** 2).sum()) if w[mask].any() else None)
                 for s, w in weights.items()}
 
     every = np.ones(g.size, dtype=bool)
@@ -304,9 +325,7 @@ def train_game_weights(run_dir: Path, row_ids: np.ndarray, train_rows: dict[str,
     exponent(scheme)
     row_ids = np.asarray(row_ids, dtype=np.int64)
     n_rows = int(row_ids.shape[0])
-    value = np.asarray(train_rows.get("is_network_turn", np.ones(n_rows)), dtype=bool)
-    if value.size != n_rows:
-        raise ValueError("value game weighting: is_network_turn does not match the row ids")
+    value = binary_mask(train_rows.get("is_network_turn", np.ones(n_rows)), n_rows)
     gens = [int(g) for g in np.unique(row_ids[:, 0])]
     gid = np.zeros(n_rows, dtype=np.int64)
     verification: dict[str, Any] = {}
@@ -373,17 +392,33 @@ PAIRED_METRICS = ("nll", "brier", "bias")
 def row_value_metrics(wdl_logits: np.ndarray, wdl_target: np.ndarray) -> dict[str, np.ndarray]:
     """Per row, against the game outcome (side to move): NLL, Brier (sum over W/D/L), the predicted expected score
     E = p_W - p_L, the outcome score s = +1 / 0 / -1 and the signed error E - s ("bias")."""
-    z = np.asarray(wdl_logits, dtype=np.float64)
-    z = z - z.max(axis=1, keepdims=True)
-    logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+    z = np.asarray(wdl_logits)
+    if z.ndim != 2 or z.shape[1] != 3 or z.dtype.kind not in "iuf" or not np.isfinite(z).all():
+        raise ValueError("expected a finite (rows, 3) array of WDL logits")
+    t = wdl_targets(wdl_target, len(z))
+    with np.errstate(over="ignore", invalid="ignore"):
+        z = z.astype(np.float64)
+        z = z - z.max(axis=1, keepdims=True)
+        logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+    if not np.isfinite(logp).all():
+        raise ValueError("nonfinite WDL log probabilities")
     p = np.exp(logp)
-    t = np.asarray(wdl_target).astype(np.int64)
     onehot = np.zeros_like(p)
     onehot[np.arange(t.size), t] = 1.0
     e = p[:, 0] - p[:, 2]
     s = 1.0 - t.astype(np.float64)
     return {"nll": -logp[np.arange(t.size), t], "brier": ((p - onehot) ** 2).sum(axis=1), "expected_score": e,
             "outcome_score": s, "bias": e - s}
+
+
+def _metric_mask(game: np.ndarray, mask: np.ndarray, *metrics: dict[str, np.ndarray]) -> np.ndarray:
+    if game.ndim != 1 or game.dtype.kind not in "iu" or (game < 0).any():
+        raise ValueError("expected nonnegative integer game indices")
+    for data in metrics:
+        for name, x in data.items():
+            if x.shape != game.shape or x.dtype.kind not in "iuf" or not np.isfinite(x).all():
+                raise ValueError(f"expected one finite {name} per row")
+    return binary_mask(mask, len(game))
 
 
 def _group_weights(game: np.ndarray, mask: np.ndarray, how: str) -> np.ndarray:
@@ -398,7 +433,7 @@ def _group_weights(game: np.ndarray, mask: np.ndarray, how: str) -> np.ndarray:
 def calibration_summary(game: np.ndarray, mask: np.ndarray, m: dict[str, np.ndarray], how: str) -> dict[str, Any]:
     """Weighted NLL, Brier, bias, |bias| and the expected-score ECE (10 equal bins of E over [-1, 1]) over ``mask``."""
     game = np.asarray(game)
-    mask = np.asarray(mask, dtype=bool)
+    mask = _metric_mask(game, mask, m)
     if not mask.any():
         return {"rows": 0, "games": 0}
     w = _group_weights(game, mask, how)
@@ -414,9 +449,12 @@ def calibration_summary(game: np.ndarray, mask: np.ndarray, m: dict[str, np.ndar
     sb = np.bincount(bins, weights=w * s, minlength=ECE_BINS)
     nz = wb > 0
     ece = float((np.abs(eb[nz] - sb[nz])).sum() / tot)
-    return {"rows": int(mask.sum()), "games": int(np.unique(game[mask]).size), "nll": wmean(m["nll"]),
-            "brier": wmean(m["brier"]), "bias": wmean(m["bias"]), "mean_expected_score": wmean(e),
-            "mean_outcome_score": wmean(s), "ece_expected_score": ece}
+    result = {"rows": int(mask.sum()), "games": int(np.unique(game[mask]).size), "nll": wmean(m["nll"]),
+              "brier": wmean(m["brier"]), "bias": wmean(m["bias"]), "mean_expected_score": wmean(e),
+              "mean_outcome_score": wmean(s), "ece_expected_score": ece}
+    if not all(math.isfinite(v) for v in result.values()):
+        raise ValueError("nonfinite calibration result")
+    return result
 
 
 def paired_bootstrap(game: np.ndarray, mask: np.ndarray, arm: dict[str, np.ndarray], control: dict[str, np.ndarray],
@@ -425,7 +463,9 @@ def paired_bootstrap(game: np.ndarray, mask: np.ndarray, arm: dict[str, np.ndarr
     a game moves together). For each metric: the point difference and a 95% percentile interval, row-weighted and
     game-weighted (each game's mean counted once)."""
     game = np.asarray(game)
-    mask = np.asarray(mask, dtype=bool)
+    mask = _metric_mask(game, mask, arm, control)
+    if replicates <= 0:
+        raise ValueError("bootstrap replicates must be positive")
     if not mask.any():
         return {"games": 0}
     local, _, _ = dense_game_index(np.zeros(int(mask.sum()), np.int64), game[mask])
@@ -447,13 +487,23 @@ def paired_bootstrap(game: np.ndarray, mask: np.ndarray, arm: dict[str, np.ndarr
         game_point = float((d_g / n_g).mean())
         row_boot = (k @ d_g) / (k @ n_g)
         game_boot = (k @ (d_g / n_g)) / k.sum(axis=1)
+        if not (np.isfinite(row_boot).all() and np.isfinite(game_boot).all()):
+            raise ValueError(f"nonfinite bootstrap draws for {name}")
         out[name] = {
             "row_weighted": {"diff": row_point, "ci95": [float(np.quantile(row_boot, 0.025)),
                                                          float(np.quantile(row_boot, 0.975))]},
             "game_weighted": {"diff": game_point, "ci95": [float(np.quantile(game_boot, 0.025)),
                                                            float(np.quantile(game_boot, 0.975))]},
         }
+        for estimate in out[name].values():
+            _validate_estimate(estimate)
     return out
+
+
+def _validate_estimate(estimate: dict[str, Any]) -> None:
+    lo, hi = estimate["ci95"]
+    if not all(type(v) in (int, float) and math.isfinite(v) for v in (lo, hi, estimate["diff"])) or lo > hi:
+        raise ValueError("expected a finite difference and ordered finite interval")
 
 
 # The registered screen rule (docs/experiments/2026-12-15-rl-scratch-value-game-length-weighting.md).
@@ -462,6 +512,10 @@ SCREEN_ROW_NLL_TOLERANCE = 0.002  # nats per row
 
 def screen_verdict(paired: dict[str, Any]) -> str:
     """PROMISING / HARMFUL / NEUTRAL for one arm against the control, from the overall paired NLL differences."""
+    for metric in PAIRED_METRICS:
+        if metric in paired:
+            for how in ("game_weighted", "row_weighted"):
+                _validate_estimate(paired[metric][how])
     nll = paired["nll"]
     game_hi = nll["game_weighted"]["ci95"][1]
     row_lo, row_hi = nll["row_weighted"]["ci95"]
