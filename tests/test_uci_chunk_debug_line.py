@@ -41,6 +41,8 @@ from tests.test_uci_time_forfeits import _mock_worker
 from tests.position_as_board import board_of
 
 PREFIX = "info string debug: chunks "
+# Worst gap that 0.1 ms rounding of start and length can open between back-to-back chunks.
+_PRINT_ROUNDING_MS = 0.15 + 1e-6
 
 
 @pytest.fixture
@@ -212,8 +214,15 @@ def test_every_chunk_is_recorded_with_its_real_sims() -> None:
     assert int(f["n"]) == len(chunks) >= 3
     assert sum(done for _, done, _, _, _ in chunks) == result.nodes == 200
     assert all(0 < req <= 64 for req, _, _, _, _ in chunks)
+    # Each chunk starts after the one before it ended. The line rounds start
+    # and length to 0.1 ms separately, so a printed end can sit up to 0.1 ms
+    # past the real end and the next printed start up to 0.05 ms before the
+    # real start: 0.15 ms of slack, with float noise on top. A 0.05 ms slack
+    # failed on back-to-back chunks (1.06 + 2.06 ends at 3.12, printed
+    # 1.1 + 2.1 = 3.2, next start printed 3.1).
     ends = [start + ms for _, _, start, ms, _ in chunks]
-    assert all(chunks[k + 1][2] >= ends[k] - 0.05 for k in range(len(chunks) - 1))
+    assert all(chunks[k + 1][2] >= ends[k] - _PRINT_ROUNDING_MS
+               for k in range(len(chunks) - 1))
     assert f["last"] == f["all"].split(";")[-1]
     assert f["reason"] == "max_nodes"
 
