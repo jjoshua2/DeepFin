@@ -145,6 +145,18 @@ def game_counts(path: Path, stats: dict) -> dict:
     }
 
 
+def check_openings(openings: list[dict], block: list[bytes], worker: int) -> None:
+    seen = set()
+    for raw in block:
+        game = json.loads(raw)
+        index = game["dole_index"]
+        require(type(index) is int and 0 <= index < 640 and index not in seen, "opening allocation")
+        seen.add(index)
+        opening = openings[6*index + worker]
+        expect(game, opening_id=opening["id"], book=opening["book"])
+    require(len(seen) == 640, "missing opening")
+
+
 class Phase:
     def __init__(self, run: Path, bank: Path, line: str, generation: int) -> None:
         self.start = s = read(run / "start.json")
@@ -256,14 +268,17 @@ class Phase:
         d = self.d / "collect"
         c = self.manifest("collect")
         st = read(d / "stats.json")
-        expect(
-            c,
-            stats=st,
-            collect_procs=6,
-            opening_cursor_before=read(self.prev / "collect/manifest.json")[
-                "opening_cursor"
-            ],
+        from chess_anti_engine.simple_rl.collect import CollectSettings, draw_openings
+
+        # The first draw upgrades the legacy cursor with the saved per-book seeds.
+        openings, before, after, _ = draw_openings(
+            d, self.g, Path(self.start["train_jsonl"]), CollectSettings(**self.collect)
         )
+        expect(c, stats=st, collect_procs=6, opening_cursor_before=before,
+               opening_cursor=after, game_resumes={})
+        require("moved_aside" not in c and len(openings) == 3840, "unplanned collect")
+        require((d / "starts.txt").read_bytes() == "".join(x["line"] + "\n" for x in openings).encode(),
+                "opening order")
         expect(c["config"], dataclasses=self.dataclasses)
         expect(
             c["inputs"],
@@ -297,14 +312,28 @@ class Phase:
             buffer_full_flushes=0,
             eval_chunk_rows_realised=512,
             eval_max_batch_realised=4096,
+            timing_independent=True,
+            procs_resumed=[],
+            procs_game_resumed={},
         )
+        games = (d / "games.jsonl").read_bytes().splitlines(keepends=True)
+        require(len(st["procs"]) == 6 and len(games) == 3840, "missing workers")
         for i, worker in enumerate(st["procs"]):
+            block = games[640*i:640*(i+1)]
+            check_openings(openings, block, i)
             expect(
                 worker,
                 proc=i,
                 games=640,
                 seed=seeds[i],
                 device=self.collect["device"],
+                model_device=self.collect["device"] + ":0",
+                games_sha256=hashlib.sha256(b"".join(block)).hexdigest(),
+                games_this_attempt=640,
+                resumes=[],
+                evaluator_mode="cuda_graphs",
+                eval_chunk_rows_realised=512,
+                eval_max_batch_realised=4096,
                 cuda_graphs=True,
                 buffer_full_flushes=0,
             )
@@ -312,7 +341,6 @@ class Phase:
                 not worker.get("search_heads_only_realised"),
                 "unexpected heads-only forward",
             )
-        require(len(st["procs"]) == 6, "missing workers")
         return game_counts(d / "games.jsonl", st)
 
     def train_check(self, games: dict) -> dict:
@@ -479,7 +507,7 @@ def check(run: Path, bank: Path, line: str, generation: int) -> dict:
     return dict(**result, gate=receipt["gate"])
 
 
-def _weights(folder: Path, arch: dict, generation: int, summary: dict) -> float | None:
+def _weights(folder: Path, arch: dict, generation: int, summary: dict, base: Path) -> float | None:
     """Round-trip the served actor on CPU and observe its default block visits."""
     import torch
 
@@ -512,8 +540,19 @@ def _weights(folder: Path, arch: dict, generation: int, summary: dict) -> float 
     require(visits == order, "unexpected default forward route")
     if not tied:
         return None
-    slot = raw["opt_param_names"].index("loop_gates")
-    state = raw["opt"]["state"][slot]
-    require(float(state["step"]) >= summary["updates"] and float(state["exp_avg_sq"].item()) > 0,
+    # Conversion supplies no optimizer slot for the new scalar. Its first
+    # gradient starts its own clock while the EMA keeps the original count.
+    inherited = read(base / "train/manifest.json")["summary"]["weight_average"]["total_updates"]
+    steps = carry["total_updates"] - inherited
+    names = raw["opt_param_names"]
+    require(names.count("loop_gates") == 1, "gate parameter order")
+    state = raw["opt"]["state"][names.index("loop_gates")]
+    raw_gate = float(raw["model"]["loop_gates"].item())
+    require(math.isfinite(raw_gate) and raw_gate != 0, "inactive raw gate")
+    moment = float(state["exp_avg_sq"].item())
+    require(steps >= summary["updates"] > 0 and float(state["step"].item()) == steps
+            and math.isfinite(moment) and moment > 0
+            and math.isfinite(float(state["exp_avg"].item()))
+            and 0 <= float(state["mu_product"].item()) <= 1,
             "missing gate updates")
     return float(avg["model"]["loop_gates"].item())

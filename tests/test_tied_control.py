@@ -268,3 +268,10 @@ def test_record_and_recount_full_schedule(tmp_path, monkeypatch):
     (run / "cells/more").mkdir()
     with pytest.raises(ValueError, match="cell roster"):
         c.recount(a, seal)
+
+
+def test_interrupted_supervisor_stops_before_dispatch():
+    with patch.object(c, "_interruptions", []):
+        c.interrupted(c.signal.SIGTERM, None)
+        with pytest.raises(ValueError, match="supervisor interrupted"):
+            c.ready({})

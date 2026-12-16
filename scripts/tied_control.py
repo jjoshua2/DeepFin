@@ -210,7 +210,17 @@ def boundary(si: dict, wall: int, mono: int, reserve: int = 0) -> None:
     check(max(si["wall"] + elapsed, wall) + reserve * NS < END * NS, "deadline")
 
 
+_interruptions: list[int] = []
+
+
+def interrupted(signum: int, _frame: object) -> None:
+    # Let the child monitor reach its own finally block even if interrupted
+    # between creating the process group and receiving its process handle.
+    _interruptions.append(signum)
+
+
 def ready(si: dict, reserve: int = 0) -> None:
+    check(not _interruptions, "supervisor interrupted")
     boundary(si, time.time_ns(), time.monotonic_ns(), reserve)
     run = Path(si["run"])
     loops = [Path(si["pause"]).parent, *(run / arm / "loop" for arm in LINES)]
@@ -288,7 +298,7 @@ def admission(log: str, phase: bool, code: int) -> None:
         )
 
 
-def verify_actor(dest: Path, generation: int, gate: float | None) -> None:
+def verify_actor(dest: Path, generation: int, gate: float | None, base: Path) -> None:
     import torch
 
     from scripts.tied_phase_checks import _weights
@@ -299,7 +309,7 @@ def verify_actor(dest: Path, generation: int, gate: float | None) -> None:
     )
     m = read(dest / "train/manifest.json")
     check(
-        _weights(dest / "train", m["config"]["arch"], generation, m["summary"]) == gate,
+        _weights(dest / "train", m["config"]["arch"], generation, m["summary"], base) == gate,
         "gate changed",
     )
 
@@ -438,7 +448,7 @@ class Schedule:
             elapsed = self.job(f"{line}{g}", argv, dest, True)
             row = tied_phase_checks.check(self.run, self.bank, line, g)
             if not self.live:
-                verify_actor(dest, g, row["gate"])
+                verify_actor(dest, g, row["gate"], dest.parent / f"gen_{self.si['base']:04d}")
             row.update(generation=g, ns=elapsed, seal=sha(dest / "phase.json"))
             results[line].append(row)
             row["wilson_lower"] = safety(results[line])
@@ -576,6 +586,8 @@ def main() -> None:
             ],
             "noncanonical invocation",
         )
+        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, interrupted)
         run_panel(a)
     else:
         check(bool(args.end_sha256), "missing end seal")

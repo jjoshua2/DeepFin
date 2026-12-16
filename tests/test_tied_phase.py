@@ -92,17 +92,36 @@ def test_tied_gate_and_true_ema(tmp_path: Path) -> None:
              "total_updates": 1, "tensors": {k: weights[k].double() * (1 - 0.996) for k in keys}}
     payload = {"arch": checkpoint_arch(cfg), "model": weights}
     torch.save(payload, tmp_path / "model_avg.pt")
-    slot = {"step": torch.tensor(1), "exp_avg_sq": torch.tensor([0.01])}
+    slot = {"step": torch.tensor(1), "exp_avg_sq": torch.tensor([0.01]),
+            "exp_avg": torch.tensor([0.001]), "mu_product": torch.tensor(0.3)}
     torch.save({**payload, "step": 123, "opt_param_names": ["loop_gates"], "opt": {"state": {0: slot}}},
                tmp_path / "model.pt")
     torch.save(carry, tmp_path / "weight_average_state.pt")
     arch = json.loads(json.dumps(payload["arch"]))
     summary = {"end_step": 123, "updates": 1, "weight_average": {"total_updates": 1}}
 
+    (tmp_path / "train").mkdir()
+    (tmp_path / "train/manifest.json").write_text(json.dumps({"summary": {"weight_average": {"total_updates": 0}}}))
+
     def observed() -> float | None:
-        return producer._weights(tmp_path, arch, 248, summary)
+        return producer._weights(tmp_path, arch, 248, summary, tmp_path)
 
     assert observed() == 0.25
+    raw_path = tmp_path / "model.pt"
+    good = raw_path.read_bytes()
+    for value in (0, float("nan"), float("inf")):
+        changed = torch.load(raw_path, map_location="cpu", weights_only=True)
+        changed["model"]["loop_gates"].fill_(value)
+        torch.save(changed, raw_path)
+        _reject(observed, "inactive raw gate")
+        raw_path.write_bytes(good)
+    for key, value in (("step", 2), ("step", float("inf")), ("exp_avg_sq", 0), ("exp_avg_sq", float("inf")),
+                       ("exp_avg", float("nan")), ("mu_product", -0.1)):
+        changed = torch.load(raw_path, map_location="cpu", weights_only=True)
+        changed["opt"]["state"][0][key] = torch.tensor(value)
+        torch.save(changed, raw_path)
+        _reject(observed, "missing gate updates")
+        raw_path.write_bytes(good)
     weights["loop_gates"].zero_()
     torch.save(payload, tmp_path / "model_avg.pt")
     _reject(observed, "bad EMA loop_gates")
@@ -120,3 +139,12 @@ def test_audit_refuses_mislabeled_playthroughs_and_duplicate_games(tmp_path: Pat
     _reject(lambda: audit.game_counts(path, {}), "duplicate game")
     for gate in (0.0, None, float("nan")):
         _reject(lambda value=gate: audit.Phase.receipt(Mock(line="T"), value), "unlearned")
+
+
+def test_opening_allocation_uses_worker_stride():
+    openings = [{"id": str(i), "book": i % 2 + 1} for i in range(3840)]
+    rows = [json.dumps({"dole_index": i, "opening_id": str(6*i+1), "book": 2}).encode() for i in reversed(range(640))]
+    audit.check_openings(openings, rows, 1)
+    _reject(lambda: audit.check_openings(openings, rows, 0), "opening_id")
+    _reject(lambda: audit.check_openings(openings, rows[1:], 1), "missing opening")
+    _reject(lambda: audit.check_openings(openings, [rows[1], *rows[1:]], 1), "opening allocation")

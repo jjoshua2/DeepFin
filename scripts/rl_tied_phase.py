@@ -80,7 +80,7 @@ def _produce(phase: Phase, bank: Path, start_sha: str) -> dict:
     summary = train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
                                prev_trainer_checkpoint=prev / "model.pt", settings=t)
     result = phase.train_check(games)
-    gate = _weights(phase.d / "train", phase.arch, phase.g, summary)
+    gate = _weights(phase.d / "train", phase.arch, phase.g, summary, phase.base)
     _controls(phase, bank, start_sha)
     with (phase.d / "phase.json").open("x") as f:
         json.dump(phase.receipt(gate), f, sort_keys=True, allow_nan=False)
