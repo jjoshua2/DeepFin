@@ -49,11 +49,8 @@ import chess
 import numpy as np
 import pytest
 
-from chess_anti_engine.mcts.gumbel import (
-    GumbelConfig,
-    _softmax,
-    target_log_prior,
-)
+from chess_anti_engine.mcts.gumbel import GumbelConfig, target_log_prior
+from chess_anti_engine.utils.numpy_helpers import softmax_1d as _softmax
 from tests.live_yaml_arming import PRODUCTION_CONFIG, production_bindings
 
 _T = 1.5  # production's gumbel_policy_temp
@@ -180,10 +177,12 @@ def _run(
     c_scale: float = 0.1,
 ) -> tuple[np.ndarray, int, np.ndarray]:
     """One search; returns (stored policy, played action, the ROOT raw logits)."""
-    from chess_anti_engine.mcts.gumbel import run_gumbel_root_many
     from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 
-    runner = run_gumbel_root_many if path == "python" else run_gumbel_root_many_c
+  # The pure-Python reference arm was dropped with the Python route (restore
+  # commit 1eb529ca); production runs the C path, which is what is pinned.
+    assert path == "c"
+    runner = run_gumbel_root_many_c
     ev = _Evaluator()
     cfg = GumbelConfig(
         simulations=32, topk=8, c_scale=c_scale, temperature=temperature,
@@ -200,7 +199,7 @@ def _run(
     return out[0][0], int(out[1][0]), ev.calls[0][0]
 
 
-@pytest.mark.parametrize("path", ["python", "c"])
+@pytest.mark.parametrize("path", ["c"])
 def test_off_is_bit_identical_and_on_moves_the_stored_target(path: str) -> None:
     """PRODUCTION selfplay runs the C path, so parity here is the real check."""
     base_probs, base_action, _ = _run(path, untempered=False)
@@ -235,7 +234,7 @@ def test_off_is_bit_identical_and_on_moves_the_stored_target(path: str) -> None:
     )
 
 
-@pytest.mark.parametrize("path", ["python", "c"])
+@pytest.mark.parametrize("path", ["c"])
 def test_the_played_move_is_unchanged_at_a_positive_search_temperature(path: str) -> None:
     """The isolation is structural INSIDE the search, not an artifact of T=0.
 
@@ -255,7 +254,7 @@ def test_the_played_move_is_unchanged_at_a_positive_search_temperature(path: str
     assert not np.array_equal(on_probs, off_probs)
 
 
-@pytest.mark.parametrize("path", ["python", "c"])
+@pytest.mark.parametrize("path", ["c"])
 def test_the_knob_is_inert_when_there_is_no_temperature_to_undo(path: str) -> None:
     """Negative control. At policy_temp 1.0 there is nothing to undo, so the
     stored row must be byte-identical -- otherwise the "change" measured above
@@ -265,7 +264,7 @@ def test_the_knob_is_inert_when_there_is_no_temperature_to_undo(path: str) -> No
     np.testing.assert_array_equal(on_probs, off_probs)
 
 
-@pytest.mark.parametrize("path", ["python", "c"])
+@pytest.mark.parametrize("path", ["c"])
 def test_with_no_search_information_the_target_is_the_head_itself(path: str) -> None:
     """THE mechanism test, in the one regime where it is unconditional.
 

@@ -10,8 +10,7 @@ draw at once. Two shapes used to lose a drawn position:
   (``8/q7/1P6/8/8/3Q4/8/K1k5 w``: everything but bxa7 is mated next move) --
   now the pruned on-board draw is played.
 
-Both run on the shared search (self-play, arena and UCI classic), the C runner
-and the Python reference alike.
+Both run on the shared search (self-play, arena and UCI classic): the C runner.
 """
 from __future__ import annotations
 
@@ -23,7 +22,7 @@ import pytest
 
 from chess_anti_engine.encoding.cboard_encode import cboard_from_board_fast
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
-from chess_anti_engine.mcts.gumbel import GumbelConfig, run_gumbel_root_many
+from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.mcts.root_tactics import forced_draw_actions, forced_draw_actions_cboard
 from chess_anti_engine.moves import POLICY_SIZE, legal_move_mask, move_to_index
@@ -264,39 +263,3 @@ def test_c_fallback_needs_every_searched_move_below_zero() -> None:
     )
     assert action != stalemate
     assert probs[stalemate] == 0.0
-
-
-# --- Python reference (self-play's volatility path) --------------------------
-
-def _run_py(board: chess.Board, evaluator: Any, *, topk: int) -> tuple[np.ndarray, int, float]:
-    probs, actions, values, _masks = run_gumbel_root_many(
-        None, [board], device="cpu", rng=np.random.default_rng(0),
-        cfg=GumbelConfig(input_extra_features="v1", simulations=64, topk=topk,
-                         temperature=0.0, add_noise=False),
-        evaluator=evaluator,
-        pre_pol_logits=np.zeros((1, POLICY_SIZE), np.float32),
-        pre_wdl_logits=_WINNING_ROOT,
-    )
-    return probs[0], int(actions[0]), float(values[0])
-
-
-@pytest.mark.parametrize(("fen", "moves"), _variants(KXD7_FEN, "e8d7", "e8f8"))
-def test_python_singleton_searches_both_moves(fen: str, moves: list[str]) -> None:
-    board = chess.Board(fen)
-    draw, loss = (_idx(board, u) for u in moves)
-    probs, action, _value = _run_py(board, _NeutralLeaves(), topk=2)
-    _assert_legal_distribution(probs, board)
-    assert probs[draw] > 0.0, "both moves were searched"
-    assert probs[loss] > 0.0, "both moves were searched"
-    assert action == draw
-
-
-@pytest.mark.parametrize(("fen", "moves"), _variants(BXA7_FEN, "b6a7"))
-def test_python_refuted_winning_root_plays_the_pruned_draw(fen: str, moves: list[str]) -> None:
-    board = chess.Board(fen)
-    draw = _idx(board, moves[0])
-    probs, action, value = _run_py(board, _SideToMoveWins(), topk=16)
-    assert action == draw
-    assert value == 0.0
-    assert probs[draw] == 1.0
-    assert np.count_nonzero(probs) == 1

@@ -1,15 +1,15 @@
-"""C-only search options must be refused wherever the Python path could run.
+"""C-only search options must be refused wherever they could be dropped.
 
-``full_tree=False`` changes the C descent to PUCT. The Python reference path
-cannot implement that option; bypassing its guard leaves policy and action
-unchanged. The controls pair those two behaviors at both top-k widths, while
-separate C cases cover changes to the training policy and the played action.
+``full_tree=False`` changes the C descent to PUCT. The pure-Python search that
+could not implement it was removed with the Python route (restore commit
+1eb529ca, docs/archive/python_reference_route.md); its guard and the
+measurement that showed it ignoring the knob went with it. What stays is the
+production side: the C really acts on the knob (policy and played action),
+and the eval boundaries that bank a realized shape refuse it.
 
 The selected simulation counts are empirical controls, not depth thresholds.
 C policy divergence is non-monotonic: sequential halving can produce the same
-root policy despite different descent below the root. Pairing each Python
-control with a C case that actually diverges avoids an inconclusive comparison
-where both paths happen to return unchanged results.
+root policy despite different descent below the root.
 """
 from __future__ import annotations
 
@@ -28,9 +28,7 @@ from chess_anti_engine.mcts.gumbel import (
     C_ONLY_GUMBEL_KNOBS,
     PY_ONLY_GUMBEL_KNOBS,
     GumbelConfig,
-    assert_python_path_can_run,
     c_only_knobs_set,
-    run_gumbel_root_many,
     validate_gumbel_config,
 )
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
@@ -130,9 +128,6 @@ _DIVERGING = [(1024, 4), (1152, 4), (896, 8), (1024, 8), (1152, 8), (1536, 8)]
 # Where the descent swap reaches the PLAYED MOVE, not just the stored target.
 _ACTION_CHANGING = [(3072, 4), (4096, 4)]
 
-# Pair each Python width with a point where the C policy demonstrably changes.
-# An unchanged Python result where the C also stays unchanged is inconclusive.
-_PY_CONTROL = [(1024, 4), (896, 8)]
 
 
 @pytest.mark.parametrize(("sims", "topk"), _DIVERGING)
@@ -169,100 +164,7 @@ def test_the_c_path_reads_it_all_the_way_to_the_played_move(
     assert on[1] != off[1]
 
 
-@pytest.mark.parametrize(("sims", "topk"), _PY_CONTROL)
-def test_the_python_path_really_does_not(
-    sims: int, topk: int, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """WHY the guard has to raise instead of warn: the search is bit-identical.
-
-    The guard is patched out for exactly this measurement -- otherwise the
-    ignoring cannot be observed, and a test that only sees the refusal cannot
-    tell a knob that is dropped from one that is honoured.
-    """
-    monkeypatch.setattr(
-        gumbel_mod, "assert_python_path_can_run", lambda cfg, *, where: None,
-    )
-    on = _search(run_gumbel_root_many, _cfg(simulations=sims, topk=topk))
-    off = _search(
-        run_gumbel_root_many, _cfg(simulations=sims, topk=topk, full_tree=False),
-    )
-    assert np.array_equal(on[0], off[0])
-    assert on[1] == off[1]
-
-
 # --- the dispatch guard ------------------------------------------------------
-
-
-def test_the_python_path_refuses_a_c_only_knob() -> None:
-    with pytest.raises(ValueError, match="full_tree") as exc:
-        _search(run_gumbel_root_many, _cfg(full_tree=False))
-    message = str(exc.value)
-    assert "run_gumbel_root_many" in message
-    assert "run_gumbel_root_many_c" in message
-
-
-def test_the_refusal_fires_before_the_empty_batch_shortcut() -> None:
-    """A caller must not be able to step around the guard with ``[]``."""
-    with pytest.raises(ValueError, match="full_tree"):
-        run_gumbel_root_many(
-            None, [], device="cpu", rng=np.random.default_rng(0),
-            cfg=_cfg(full_tree=False), evaluator=_HashEvaluator(),
-        )
-
-
-def test_the_volatility_reroute_hits_the_same_guard(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The route that fires on a machine where the C extension IS built.
-
-    ``pick_moves_for_boards`` sends a volatility-enabled config to the Python
-    path regardless of ``_HAS_GUMBEL_C``, so this is the dispatch that turns a
-    working C-path arm into a silently different search mid-experiment. Pinned
-    with ``_HAS_GUMBEL_C`` forced True so the test cannot pass merely because
-    the extension was absent.
-    """
-    import torch
-
-    from chess_anti_engine.encoding import rep_fix
-    from chess_anti_engine.selfplay import match as match_mod
-
-    class _Model(torch.nn.Module):
-        def forward(self, x):
-            bs = int(x.shape[0])
-            return {
-                "policy_own": torch.zeros((bs, POLICY_SIZE), dtype=torch.float32),
-                "wdl": torch.zeros((bs, 3), dtype=torch.float32),
-            }
-
-  # ⚑ `pick_moves_for_boards` calls `rep_fix.apply` on the way in, and that
-  # flag is PROCESS-GLOBAL in the compiled encoders -- it changes how every
-  # later board in this interpreter encodes its repetition planes. A test that
-  # leaves it flipped is a test that silently re-encodes the rest of the
-  # session, which is the same accept-then-affect-something-else shape this
-  # whole file is about. Snapshot and restore.
-    _rep_fix_before = rep_fix.current()
-    try:
-        monkeypatch.setattr(match_mod, "_HAS_GUMBEL_C", True)
-        with pytest.raises(ValueError, match="full_tree"):
-            match_mod.pick_moves_for_boards(
-                _Model().eval(), [chess.Board()], device="cpu",
-                rng=np.random.default_rng(0), mcts_type="gumbel",
-                mcts_simulations=4, temperature=0.0,
-                gumbel_add_noise=False,
-                volatility_q_scale=1.0,
-                gumbel_overrides={"full_tree": 0.0},
-            )
-    finally:
-        if rep_fix.current() != _rep_fix_before:
-            # `boards_discarded=True` holds: every board this test made is gone
-            # by here (the guard raised before any CBoard was built).
-            rep_fix.apply(bool(_rep_fix_before), boards_discarded=True)
-            if _rep_fix_before is None:
-              # `apply` cannot express "never set". The extensions are now on
-              # their documented default (off), which is the state a
-              # never-set flag leaves them in, so restoring the module's own
-              # sentinel restores the pair.
-                rep_fix._current = None
 
 
 def test_production_selfplay_has_no_route_to_the_knob_at_all() -> None:
@@ -370,7 +272,7 @@ def test_a_value_float_cannot_read_is_an_offender_on_both_knob_sets() -> None:
 
 
 @pytest.mark.parametrize("value", [True, 1, 1.0])
-def test_the_default_passes_both_paths(value: object) -> None:
+def test_the_default_passes_the_c_path(value: object) -> None:
     """NEGATIVE CONTROL, including the float the CLI parser produces.
 
     ``--cand-gumbel full_tree=1`` arrives as ``1.0``, not ``True``, and both
@@ -380,12 +282,10 @@ def test_the_default_passes_both_paths(value: object) -> None:
     """
     cfg = _cfg(full_tree=value)
     assert c_only_knobs_set(cfg) == ()
-    assert_python_path_can_run(cfg, where="test")
     validate_gumbel_config(cfg, where="test")
-    for fn in (run_gumbel_root_many, run_gumbel_root_many_c):
-        probs, action = _search(fn, cfg)
-        assert probs.shape == (POLICY_SIZE,)
-        assert 0 <= action < POLICY_SIZE
+    probs, action = _search(run_gumbel_root_many_c, cfg)
+    assert probs.shape == (POLICY_SIZE,)
+    assert 0 <= action < POLICY_SIZE
 
 
 # --- the eval boundaries that BANK a realized shape --------------------------
@@ -506,8 +406,8 @@ def test_the_inert_set_refusal_this_one_backs_up_is_still_there() -> None:
 # --- policy_encoding: a carried field, not a knob ----------------------------
 
 
-def test_neither_search_path_reads_policy_encoding() -> None:
-    """The declaration's comment, executed on both paths.
+def test_the_search_does_not_read_policy_encoding() -> None:
+    """The declaration's comment, executed on the search.
 
     ``GumbelConfig.policy_encoding`` is threaded from the checkpoint by
     ``pick_moves_for_boards`` and ``uci.__main__._build_engine`` and is read
@@ -519,11 +419,10 @@ def test_neither_search_path_reads_policy_encoding() -> None:
     Behavioural, not a grep: a grep would pass the day somebody reads it
     through ``getattr(cfg, "policy_encoding")``.
     """
-    for fn in (run_gumbel_root_many, run_gumbel_root_many_c):
-        default = _search(fn, _cfg())
-        other = _search(fn, _cfg(policy_encoding=POLICY_ENCODING_AZ_4672))
-        assert np.array_equal(default[0], other[0])
-        assert default[1] == other[1]
+    default = _search(run_gumbel_root_many_c, _cfg())
+    other = _search(run_gumbel_root_many_c, _cfg(policy_encoding=POLICY_ENCODING_AZ_4672))
+    assert np.array_equal(default[0], other[0])
+    assert default[1] == other[1]
 
 
 def test_the_only_production_reader_of_policy_encoding_is_still_the_one_named() -> None:

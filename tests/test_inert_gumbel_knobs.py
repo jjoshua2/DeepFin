@@ -82,22 +82,6 @@ def test_the_inert_fields_stay_on_gumbelconfig_for_the_puct_callers() -> None:
     assert fields >= INERT_GUMBEL_KNOBS
 
 
-def test_the_python_gumbel_descent_has_no_puct_arm_left() -> None:
-    """F12: `_collect_forced_leaf`'s PUCT else-arm was unreachable dead code."""
-    import inspect
-
-    from chess_anti_engine.mcts import gumbel as gumbel_mod
-
-    src = inspect.getsource(gumbel_mod._collect_forced_leaf)
-    code = "\n".join(
-        line for line in src.splitlines() if not line.strip().startswith("#")
-    )
-    assert "_select_child(" not in code
-    assert "cfg.c_puct" not in code
-    assert "cfg.fpu_reduction" not in code
-    assert "cfg.full_tree" not in code
-
-
 @pytest.mark.parametrize("shape", ["play", "training"])
 def test_realized_gumbel_never_reports_an_inert_knob(shape: str) -> None:
     """Fails on pre-fix `main`: realized_gumbel() iterated PLAY_SEARCH_DEFAULTS.

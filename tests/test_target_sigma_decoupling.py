@@ -157,7 +157,7 @@ class _Evaluator:
 _BOARD_FEN = "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"
 
 
-@pytest.mark.parametrize("path", ["python", "c"])
+@pytest.mark.parametrize("path", ["c"])
 def test_both_search_paths_honour_the_cap(path: str) -> None:
     """PRODUCTION selfplay runs the C path, so parity here is the real check.
 
@@ -167,10 +167,12 @@ def test_both_search_paths_honour_the_cap(path: str) -> None:
     Python arithmetic, the C side only supplies the tree -- but "happens to be"
     is not a guarantee, so pin it by running both.
     """
-    from chess_anti_engine.mcts.gumbel import run_gumbel_root_many
     from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 
-    runner = run_gumbel_root_many if path == "python" else run_gumbel_root_many_c
+  # The pure-Python reference arm was dropped with the Python route (restore
+  # commit 1eb529ca); production runs the C path, which is what is pinned.
+    assert path == "c"
+    runner = run_gumbel_root_many_c
 
     def _run(c: int):
         cfg = GumbelConfig(
@@ -517,7 +519,7 @@ def test_absolute_q_gives_authority_proportional_to_the_real_gap() -> None:
     assert span == pytest.approx(0.1 * (50.0 + _VISITS.max()) * 1.7)
 
 
-@pytest.mark.parametrize("path", ["python", "c"])
+@pytest.mark.parametrize("path", ["c"])
 def test_rescale_off_is_store_only_on_both_paths(path: str) -> None:
     """Same contract as the cap: the flag must change the STORED row and must
     not move the played move, on the path production actually runs.
@@ -526,10 +528,12 @@ def test_rescale_off_is_store_only_on_both_paths(path: str) -> None:
     cap alone is off, so this leg goes red if the reuse condition forgets
     `target_q_rescale` -- the accepted-then-ignored shape, killed by execution.
     """
-    from chess_anti_engine.mcts.gumbel import run_gumbel_root_many
     from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 
-    runner = run_gumbel_root_many if path == "python" else run_gumbel_root_many_c
+  # The pure-Python reference arm was dropped with the Python route (restore
+  # commit 1eb529ca); production runs the C path, which is what is pinned.
+    assert path == "c"
+    runner = run_gumbel_root_many_c
 
     def _run(rescale: bool):
         cfg = GumbelConfig(

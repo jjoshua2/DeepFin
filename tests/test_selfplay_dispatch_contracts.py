@@ -75,8 +75,8 @@ def network_budget_case(name, draws, mcts) -> dict[str, Any]:
                       "cfg_simulations": kwargs["cfg"].simulations,
                       "per_game_simulations": kwargs.get("per_game_simulations")})
         return (*search_output(sub_boards), [None] * len(sub_boards))
-    with patch.object(nt, "_HAS_GUMBEL_C", False), \
-            patch.object(nt, "run_gumbel_root_many", gumbel):
+    with patch.object(nt, "_HAS_GUMBEL_C", True), \
+            patch.object(nt, "_run_gumbel_root_many_c", gumbel):
         nt.run_network_turn(state, [0, 1])
     return {"name": name, "draws": draws, "mcts": mcts, "calls": calls,
             "record_has_policy": [records[-1].has_policy for records in state.samples_per_game],

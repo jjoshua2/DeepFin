@@ -489,14 +489,18 @@ def test_play_batch_refuses_when_a_compiled_runner_did_not_import(
     monkeypatch.setattr(nt, flag, False)
     kwargs = _play_batch_kwargs()
     model = kwargs.pop("model")
-    with pytest.raises(CCoreIncompleteError, match="pure-Python search"):
+    with pytest.raises(CCoreIncompleteError, match="run_gumbel_root_many_c"):
+        play_batch(model, **kwargs)
+  # The pure-Python search is gone, so the reference opt-in unlocks nothing.
+    with python_reference_paths("no Python search left to opt in to"), \
+            pytest.raises(CCoreIncompleteError, match="run_gumbel_root_many_c"):
         play_batch(model, **kwargs)
 
 
 @pytest.mark.parametrize(("flag", "mcts_type", "sims", "what"), [
-    ("_HAS_GUMBEL_C", "gumbel", 2, "pure-Python Gumbel search"),
+    ("_HAS_GUMBEL_C", "gumbel", 2, "selfplay network turn"),
     # Above the old max(64, fast) cutoff, where PUCT used to run: still Gumbel.
-    ("_HAS_GUMBEL_C", "gumbel", 80, "pure-Python Gumbel search"),
+    ("_HAS_GUMBEL_C", "gumbel", 80, "selfplay network turn"),
 ])
 def test_network_turn_refuses_the_python_search_at_point_of_use(
     monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str, sims: int, what: str,
@@ -570,10 +574,13 @@ def test_arena_refuses_a_missing_compiled_runner(
 
 @pytest.mark.parametrize(("flag", "mcts_type"), [("_HAS_GUMBEL_C", "gumbel")])
 @pytest.mark.usefixtures("python_reference_paths")
-def test_arena_reference_search_runs_with_opt_in(
+def test_the_reference_opt_in_no_longer_unlocks_an_arena_search(
     monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str,
 ) -> None:
-    _arena(monkeypatch, flag, mcts_type)
+    """The arena's pure-Python search was removed (restore commit 1eb529ca):
+    with the opt-in active a missing runner is still refused."""
+    with pytest.raises(CCoreIncompleteError, match="arena move selection"):
+        _arena(monkeypatch, flag, mcts_type)
 
 
 def test_gumbel_c_refuses_missing_bf16_encoders(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1078,44 +1085,48 @@ def test_train_sh_passes_check_symbols() -> None:
 # ── encode side ────────────────────────────────────────────────────────────
 
 
-def test_encode_position_refuses_python_features(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_encode_position_refuses_without_the_features_extension(monkeypatch: pytest.MonkeyPatch) -> None:
     from chess_anti_engine.encoding import encode as enc
 
     board = chess.Board()
     want = enc.encode_position(board, input_extra_features="v2_threats")
+    assert want.shape[0] == enc.input_plane_count("v2_threats")
     monkeypatch.setattr(enc, "_HAS_C_EXT", False)
     with pytest.raises(CCoreIncompleteError, match="compute_extra_features"):
         enc.encode_position(board, input_extra_features="v2_threats")
-    with python_reference_paths("oracle parity"):
-        got = enc.encode_position(board, input_extra_features="v2_threats")
-    np.testing.assert_allclose(got, want, atol=1e-6)
+  # The pure-Python stand-in was removed (restore commit 1eb529ca): the
+  # reference opt-in no longer unlocks it.
+    with python_reference_paths("no stand-in left"), \
+            pytest.raises(CCoreIncompleteError, match="compute_extra_features"):
+        enc.encode_position(board, input_extra_features="v2_threats")
 
 
-def test_encode_position_refuses_python_piece_planes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_encode_position_refuses_without_the_piece_plane_encoder(monkeypatch: pytest.MonkeyPatch) -> None:
     from chess_anti_engine.encoding import encode as enc
 
     board = chess.Board()
     want = enc.encode_position(board, input_extra_features="v2_threats")
+    assert want.shape[0] == enc.input_plane_count("v2_threats")
     monkeypatch.setattr(enc, "_HAS_LC0_C_EXT", False)
     with pytest.raises(CCoreIncompleteError, match="encode_piece_planes"):
         enc.encode_position(board, input_extra_features="v2_threats")
-    with python_reference_paths("oracle parity"):
-        got = enc.encode_position(board, input_extra_features="v2_threats")
-    np.testing.assert_array_equal(got, want)
+    with python_reference_paths("no stand-in left"), \
+            pytest.raises(CCoreIncompleteError, match="encode_piece_planes"):
+        enc.encode_position(board, input_extra_features="v2_threats")
 
 
-def test_recompute_extra_planes_refuses_python_features(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_recompute_extra_planes_refuses_without_the_features_extension(monkeypatch: pytest.MonkeyPatch) -> None:
     from chess_anti_engine.encoding import plane_decode
     from chess_anti_engine.encoding.encode import encode_position
 
     rows = np.stack([encode_position(chess.Board(), input_extra_features="v2_threats")])
-    want = plane_decode.recompute_extra_planes(rows, version="v2_threats")
+    plane_decode.recompute_extra_planes(rows, version="v2_threats")
     monkeypatch.setattr(plane_decode, "_HAS_C_EXT", False)
     with pytest.raises(CCoreIncompleteError, match="compute_extra_features"):
         plane_decode.recompute_extra_planes(rows, version="v2_threats")
-    with python_reference_paths("oracle parity"):
-        got = plane_decode.recompute_extra_planes(rows, version="v2_threats")
-    np.testing.assert_allclose(got, want, atol=1e-6)
+    with python_reference_paths("no stand-in left"), \
+            pytest.raises(CCoreIncompleteError, match="compute_extra_features"):
+        plane_decode.recompute_extra_planes(rows, version="v2_threats")
 
 
 class _Without:

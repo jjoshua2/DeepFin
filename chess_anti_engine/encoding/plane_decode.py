@@ -26,12 +26,11 @@ from typing import TYPE_CHECKING
 import chess
 import numpy as np
 
-from chess_anti_engine.ext_check import refuse_fallback
+from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message
 
 from .features import (
     _HAS_C_EXT,
     extra_feature_plane_count,
-    extra_feature_planes_fast,
 )
 from .lc0 import (
     LC0_HISTORY_LEGACY,
@@ -159,10 +158,9 @@ def recompute_extra_planes(
                 True, ep_square, n_extra,
             )
         else:
-            refuse_fallback(
-                "recompute_extra_planes", "_features_ext.compute_extra_features",
-                "the pure-Python feature planes",
-            )
-            board = _board_from_bitboards(pieces_us, pieces_them, ep_square)
-            out[i] = extra_feature_planes_fast(board, version=version)
+            # No stand-in: the pure-Python feature fallback was removed with
+            # the Python route (restore commit 1eb529ca).
+            raise CCoreIncompleteError(incomplete_message(
+                "recompute_extra_planes", ["_features_ext.compute_extra_features"],
+            ))
     return out

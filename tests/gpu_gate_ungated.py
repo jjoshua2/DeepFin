@@ -20,8 +20,6 @@ UNGATED: dict[str, str] = {
     'scripts/arena_openings_minus_screen.py': "reviewed: imports arena_standard only for its opening samplers; no CUDA call and no child process (the enumeration's 'child' was docstring text)",
     'scripts/arena_seat_balanced_pool.py': 'listed from gpu_scan.sh v4 / experiment banks; owner-run, not an agent tool',
     'scripts/audit_targets.py': 'MEDIUM agent tool; caps its own GPU memory fraction (limits the damage, does not detect a busy GPU); named, not gated in #1518',
-    'scripts/avi_successor_sidecar.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
-    'scripts/avi_value_rewrite.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
     'scripts/backtest_time_value.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
     'scripts/bench_vs_sf.py': 'MEDIUM agent tool (enumeration risk MEDIUM); named, not gated in #1518',
     'scripts/blindspot_feed_step.py': 'live-run infrastructure: the gate counts it as busy, and it must never gate itself',

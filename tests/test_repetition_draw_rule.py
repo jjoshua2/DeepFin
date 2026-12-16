@@ -22,10 +22,9 @@ from chess_anti_engine.mcts.gumbel import (
     GumbelConfig,
     is_repetition_since,
     repetition_rule_code,
-    run_gumbel_root_many,
-    search_terminal_value,
     validate_gumbel_config,
 )
+from tests._python_gumbel_reference import run_gumbel_root_many, search_terminal_value
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.mcts.vloss import MAX_PATH
 from chess_anti_engine.moves import index_to_move, move_to_index

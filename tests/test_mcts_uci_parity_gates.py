@@ -10,7 +10,8 @@ import chess
 import numpy as np
 import pytest
 
-from chess_anti_engine.mcts.gumbel import GumbelConfig, run_gumbel_root_many
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from tests._python_gumbel_reference import run_gumbel_root_many
 from chess_anti_engine.moves import POLICY_ENCODING_LC0_1858, POLICY_SIZE, move_to_index
 from chess_anti_engine.position import Position, from_fen, startpos
 from chess_anti_engine.uci import search as uci_search

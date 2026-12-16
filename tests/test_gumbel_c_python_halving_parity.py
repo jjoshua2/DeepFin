@@ -4,7 +4,8 @@ Python reference does.
 Three implementations of one decision live in this repo, and before this file
 existed only two of them agreed:
 
-* ``mcts/gumbel.py`` ``_halve_remaining_for_board`` — the reference. It passes
+* ``_halve_remaining_for_board`` (now the test-only
+  ``tests/_python_gumbel_reference.py``) — the reference. It passes
   the FRESH network root value (``root_qs[i]``, fixed for the whole search)
   into ``_completed_q_transform`` as ``raw_value``, and builds the completed-Q
   vector over ALL LEGAL actions, so every unvisited legal action contributes

@@ -66,7 +66,6 @@ def _record_match_routes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(match_mod, "_HAS_GUMBEL_C", True)
     monkeypatch.setattr(match_mod, "_run_gumbel_root_many_c", runner("gumbel_c"), raising=False)
-    monkeypatch.setattr(match_mod, "run_gumbel_root_many", runner("gumbel_python"))
     return calls
 
 

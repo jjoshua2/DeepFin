@@ -131,8 +131,9 @@ class SearchConfig:
     curriculum_gumbel_scale_after: float = 0.0
     curriculum_gumbel_scale_decay_start_move: int = 0
     curriculum_gumbel_scale_decay_moves: int = 0
-  # Volatility-aware Gumbel search (Python path only; see mcts/gumbel.py).
-  # Any non-zero value forces the Python search path with a logged warning.
+  # Volatility-aware Gumbel search: REMOVED with the pure-Python search route
+  # (restore commit 1eb529ca). Kept so existing configs load; any non-zero
+  # value is refused (yaml loader, and the C runner's assert_c_path_can_run).
     volatility_q_scale: float = 0.0
     volatility_fpu: float = 0.0
     volatility_anchor: float = DEFAULT_VOLATILITY_ANCHOR

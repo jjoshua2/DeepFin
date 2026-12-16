@@ -21,9 +21,9 @@ from chess_anti_engine.mcts.gumbel import (
     DEFAULT_Q_SPREAD_FLOOR,
     GumbelConfig,
     _completed_q_transform,
-    run_gumbel_root_many,
     validate_gumbel_config,
 )
+from tests._python_gumbel_reference import run_gumbel_root_many
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.moves import move_to_index
 

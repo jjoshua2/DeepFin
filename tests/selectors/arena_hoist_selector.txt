@@ -32,11 +32,9 @@ tests/test_batch_descend_puct.py
 tests/test_cpuct_scaling.py
 tests/test_dynamic_relations.py
 tests/test_e2e_smoke.py
-tests/test_gumbel_budget_usage.py
 tests/test_gumbel_c_audit_guards.py
 tests/test_gumbel_c_leaf_duplication.py
 tests/test_gumbel_dup_stats.py
-tests/test_gumbel_mcts_smoke.py
 tests/test_gumbel_root_many_edge_cases.py
 tests/test_history_rep_fix.py
 tests/test_inert_gumbel_knobs.py

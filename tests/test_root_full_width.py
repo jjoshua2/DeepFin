@@ -17,7 +17,7 @@ import pytest
 import torch
 
 from chess_anti_engine.mcts import gumbel_c as gumbel_c_mod
-from chess_anti_engine.mcts.gumbel import GumbelConfig, _completed_q_transform, run_gumbel_root_many
+from chess_anti_engine.mcts.gumbel import GumbelConfig, _completed_q_transform
 from chess_anti_engine.mcts.gumbel_c import MCTSTree, buffer_full_flushes, run_gumbel_root_many_c
 from chess_anti_engine.moves.encode import index_to_move_strict
 from tests.test_c_only_gumbel_knobs import _HashEvaluator
@@ -211,12 +211,6 @@ def test_a_masked_board_skips_round0() -> None:
         else:
             assert s.prelude_visits == 0
             assert int(s.visits.sum()) == 8
-
-
-def test_the_python_reference_search_refuses_it() -> None:
-    with pytest.raises(ValueError, match="root_full_width"):
-        run_gumbel_root_many(None, [chess.Board()], device="cpu", rng=np.random.default_rng(0),
-                             cfg=_cfg(root_full_width=True), evaluator=_HashEvaluator())
 
 
 def _integer_digest(cfg: GumbelConfig) -> str:

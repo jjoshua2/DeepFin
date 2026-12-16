@@ -1658,11 +1658,7 @@ def _net_candidates(
 
     from chess_anti_engine.encoding.cboard_encode import CBoard, encode_cboard
     from chess_anti_engine.inference import LocalModelEvaluator
-    from chess_anti_engine.mcts.gumbel import (
-        run_gumbel_root_many,
-        volatility_search_enabled,
-        warn_volatility_python_path,
-    )
+    from chess_anti_engine.mcts.gumbel import volatility_search_enabled
     from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 
     # `net` carries exactly one of a checkpoint or a foreign ONNX spec and
@@ -1716,11 +1712,6 @@ def _net_candidates(
     _assert_overrides_dispatched(
         cfgs, profiles, requested=requested_gumbel_overrides,
     )
-  # Volatility-aware search exists ONLY on the Python path; selfplay drops to
-  # it when either flag is set. Always calling the C path would silently score
-  # the baseline search and report it as the configured training target -- the
-  # audit-first gate would then be structurally unable to judge the one flag
-  # family it was asked about.
   # Production runs `syzygy_in_search: true`, and selfplay hands the probe to
   # the C search so TB-eligible roots and leaves get their WDL overridden
   # (`network_turn.py:762`). Without it the endgame bucket -- a third of the
@@ -1736,56 +1727,45 @@ def _net_candidates(
     tb_kwargs: dict[str, dict[str, object]] = {}
     for name, cfg in cfgs.items():
         if volatility_search_enabled(cfg):
-            warn_volatility_python_path()
-            print(
-                f"[audit] {_CANDIDATE_NAMES[name]}: volatility search on "
+            # Volatility-aware search existed only on the pure-Python search,
+            # removed with the Python search route on 2026-12-16
+            # (docs/archive/python_reference_route.md). Refuse rather than
+            # score the baseline search under the volatility profile's name.
+            raise SystemExit(
+                f"[audit] {_CANDIDATE_NAMES[name]}: volatility search "
                 f"(q_scale={cfg.volatility_q_scale}, fpu={cfg.volatility_fpu}) "
-                f"— using the Python search path, as selfplay does",
-                flush=True,
+                "was removed with the Python search route (restore commit "
+                "1eb529ca); set both to 0"
             )
-            if tb_probe is not None:
-              # The Python path takes no probe, so this profile is scored
-              # WITHOUT the TB overrides production applies. Say so rather
-              # than reporting it as the production target.
-                print(
-                    f"[audit] WARNING {_CANDIDATE_NAMES[name]}: the Python "
-                    "volatility path cannot take a syzygy probe — endgame "
-                    "numbers for this row are NOT the production target",
-                    flush=True,
-                )
-            runners[name] = run_gumbel_root_many
-            tb_kwargs[name] = {}
-        else:
-            runners[name] = run_gumbel_root_many_c
-            tb_kwargs[name] = {"tb_probe": tb_probe} if tb_probe is not None else {}
-            # C17 separating test: production accumulates leaves across halving
-            # reps to fill GSS_GPU_BATCH, and with vloss_weight=0 a later rep
-            # re-walks an UNCHANGED tree and re-evaluates the SAME leaf --
-            # 29-76% duplicates at 256 sims, -34% tree nodes. Those duplicate
-            # visits still increment N, which inflates max_visit, which sets the
-            # root q_scale that sharpens the improved-policy TRAINING TARGET.
-            # `--target-batch 1` flushes per rep, removing the duplication, so
-            # running this audit at 0 vs 1 separates "C17 wastes compute" from
-            # "C17 corrupts the target". The Python reference path takes no such
-            # argument, hence C-runner only.
-            #
-            # ⚑ READ OFF THE SHAPE, not off a CLI argument, and passed
-            # UNCONDITIONALLY — exactly as `network_turn.py` does, which is why
-            # `SelfplaySearchShape.runner_kwargs()` is the thing being unpacked
-            # on both sides. The shape is the object `assert_matches_production`
-            # checked, so the value the runner gets is the value the guard
-            # certified, and on the training rows it defaults to PRODUCTION's
-            # `gumbel_vloss_weight` / `gumbel_target_batch` rather than to the
-            # 0 the CLI used to supply. The other fix for the same defect, and
-            # the one that KEEPS the large cross-rep batches, is
-            # `--vloss-weight`: an in-flight leaf carries a visit penalty, so a
-            # later rep descends somewhere else instead of re-walking to it.
-            tb_kwargs[name]["target_batch"] = int(shapes[name].target_batch)
-            tb_kwargs[name]["vloss_weight"] = int(shapes[name].vloss_weight)
-            if int(shapes[name].vloss_weight) > 0:
-                # Mode only means anything when a weight is applied, so it
-                # rides along with it rather than being set independently.
-                tb_kwargs[name]["vloss_mode"] = int(vloss_mode)
+        runners[name] = run_gumbel_root_many_c
+        tb_kwargs[name] = {"tb_probe": tb_probe} if tb_probe is not None else {}
+        # C17 separating test: production accumulates leaves across halving
+        # reps to fill GSS_GPU_BATCH, and with vloss_weight=0 a later rep
+        # re-walks an UNCHANGED tree and re-evaluates the SAME leaf --
+        # 29-76% duplicates at 256 sims, -34% tree nodes. Those duplicate
+        # visits still increment N, which inflates max_visit, which sets the
+        # root q_scale that sharpens the improved-policy TRAINING TARGET.
+        # `--target-batch 1` flushes per rep, removing the duplication, so
+        # running this audit at 0 vs 1 separates "C17 wastes compute" from
+        # "C17 corrupts the target".
+        #
+        # ⚑ READ OFF THE SHAPE, not off a CLI argument, and passed
+        # UNCONDITIONALLY — exactly as `network_turn.py` does, which is why
+        # `SelfplaySearchShape.runner_kwargs()` is the thing being unpacked
+        # on both sides. The shape is the object `assert_matches_production`
+        # checked, so the value the runner gets is the value the guard
+        # certified, and on the training rows it defaults to PRODUCTION's
+        # `gumbel_vloss_weight` / `gumbel_target_batch` rather than to the
+        # 0 the CLI used to supply. The other fix for the same defect, and
+        # the one that KEEPS the large cross-rep batches, is
+        # `--vloss-weight`: an in-flight leaf carries a visit penalty, so a
+        # later rep descends somewhere else instead of re-walking to it.
+        tb_kwargs[name]["target_batch"] = int(shapes[name].target_batch)
+        tb_kwargs[name]["vloss_weight"] = int(shapes[name].vloss_weight)
+        if int(shapes[name].vloss_weight) > 0:
+            # Mode only means anything when a weight is applied, so it
+            # rides along with it rather than being set independently.
+            tb_kwargs[name]["vloss_mode"] = int(vloss_mode)
 
     raw_out: list[np.ndarray] = []
     search_out: dict[str, list[np.ndarray]] = {name: [] for name in profiles}

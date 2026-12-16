@@ -28,7 +28,7 @@ import chess
 import numpy as np
 
 from chess_anti_engine.encoding import check_encode_buffer_planes, input_plane_count
-from chess_anti_engine.ext_check import refuse_fallback
+from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message, refuse_fallback
 from chess_anti_engine.mcts._mcts_tree import (
     SWDL_DRAW_NET_RAW,
     SWDL_DRAW_PARAMETRIC_Q,
@@ -45,11 +45,6 @@ from chess_anti_engine.encoding.lc0 import (
     uses_lc0_root_history,
 )
 from chess_anti_engine.mcts import GumbelConfig
-from chess_anti_engine.mcts.gumbel import (
-    run_gumbel_root_many,
-    volatility_search_enabled,
-    warn_volatility_python_path,
-)
 from chess_anti_engine.mcts.sampling import sample_action_with_temperature
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 
@@ -1162,7 +1157,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
     record_root_stats = bool(getattr(state.game, "record_root_stats", False))
     root_stats_list: list[RootSearchStats | None] = [None] * len(net_idxs)
     # Rows whose search value is a PROVEN draw (#1777); the compiled search
-    # reports them (value_exact_draw_out), the Python search does not.
+    # reports them (value_exact_draw_out).
     exact_draw_list: list[bool] = [False] * len(net_idxs)
 
     # Per-game action temperature based on each game's own ply count.  Pure
@@ -1243,106 +1238,75 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         search_shape = build_selfplay_search_shape(
             search=search, game=state.game, simulations=int(sim_count),
         )
-        gumbel_cfg = search_shape.cfg
-        if volatility_search_enabled(gumbel_cfg):
-            warn_volatility_python_path()
-        used_gumbel_c = _HAS_GUMBEL_C and not volatility_search_enabled(gumbel_cfg)
-        if record_root_stats and not used_gumbel_c:
-            raise ValueError(
-                "record_root_stats needs the compiled Gumbel search; the Python "
-                "search path does not export per-child statistics",
-            )
+        if not _HAS_GUMBEL_C:
+            # A missing compiled runner is refused; there is no other search to
+            # run. A non-zero volatility knob is refused by the runner itself
+            # (`assert_c_path_can_run`): the Python search that read it is gone.
+            raise CCoreIncompleteError(incomplete_message(
+                "selfplay network turn",
+                [f"mcts.gumbel_c ({_GUMBEL_C_IMPORT_ERROR or 'not imported'})"],
+            ))
         root_stats_sub: list[RootSearchStats | None] | None = (
             [] if record_root_stats else None
         )
         exact_sub: list[bool] = []
-        if used_gumbel_c:
-            # Map group indices to game-level root IDs for tree reuse.
-            # SearchConfig.gumbel_tree_reuse=False hands the runner no carried
-            # roots, so every ply searches a fresh root on its own budget.
-            sub_root_ids = (
-                [state.root_ids[net_idxs[j]] for j in group]
-                if state.mcts_tree is not None and bool(getattr(search, "gumbel_tree_reuse", True))
-                else None
-            )
-            gumbel_c_fn = cast(Any, _run_gumbel_root_many_c)
-            try:
-                _gumbel_result = gumbel_c_fn(
-                    state.model,
-                    sub_cboards,
-                    device=state.device,
-                    rng=rng,
-                    evaluator=eval_impl,
-                    pre_pol_logits=sub_pol,
-                    pre_wdl_logits=sub_wdl,
-                    per_game_simulations=sub_sims,
-                    per_game_add_noise=sub_noise,
-                    per_game_gumbel_scale=sub_scale,
-                    cboards=sub_cboards,
-                    tree=state.mcts_tree,
-                    root_node_ids=sub_root_ids,
-                    tb_probe=state.tb_probe if state.game.syzygy_in_search else None,
-                    allow_terminal_root_shortcuts=True,
-                    return_diagnostics=True,
-                    witness_stop_fn=witness_stop_fn,
-                    root_stats_out=root_stats_sub,
-                    value_exact_draw_out=exact_sub,
-                    per_game_rng=None if game_rngs is None else [game_rngs[j] for j in group],
-                    per_game_root_full_width=None if per_game_full is None else [per_game_full[j] for j in group],
-                    **search_shape.runner_kwargs(),
-                )
-            except SolvedRootWitnessUnavailable as exc:
-                _gumbel_result = exc.partial_result
-                for local_j, status in exc.outcomes.items():
-                    row = group[local_j]
-                    slot = net_idxs[row]
-                    if status == 2:
-                        result = "1/2-1/2"
-                    else:
-                        white_wins = (status == 1) == bool(state.cboards[slot].turn)
-                        result = "1-0" if white_wins else "0-1"
-                    # Emergency adjudication from an existing search proof,
-                    # independent of the ordinary TB play-through roll.
-                    state.tb_result_arr[slot] = result
-                    state.done_arr[slot] = 1
-                    adjudicated_rows.add(row)
-                    logging.getLogger(__name__).warning(
-                        "search witness exhausted: adjudicating slot %d result=%s child_checks=%d",
-                        slot, result, exc.child_checks.get(local_j, 0),
-                    )
-        else:
-            if not _HAS_GUMBEL_C:
-                # Volatility selects the Python search by config; a missing
-                # compiled Gumbel runner must not select it silently.
-                refuse_fallback(
-                    "selfplay network turn",
-                    f"mcts.gumbel_c ({_GUMBEL_C_IMPORT_ERROR or 'not imported'})",
-                    "the pure-Python Gumbel search",
-                )
-            if game_rngs is not None:
-                raise ValueError("per-game RNG streams need the compiled Gumbel search; the Python "
-                                 "search draws every game from one shared generator")
-            sub_boards = [state.replay_board(net_idxs[j]) for j in group]
-            _gumbel_result = run_gumbel_root_many(
+        # Map group indices to game-level root IDs for tree reuse.
+        # SearchConfig.gumbel_tree_reuse=False hands the runner no carried
+        # roots, so every ply searches a fresh root on its own budget.
+        sub_root_ids = (
+            [state.root_ids[net_idxs[j]] for j in group]
+            if state.mcts_tree is not None and bool(getattr(search, "gumbel_tree_reuse", True))
+            else None
+        )
+        gumbel_c_fn = cast(Any, _run_gumbel_root_many_c)
+        try:
+            _gumbel_result = gumbel_c_fn(
                 state.model,
-                sub_boards,
+                sub_cboards,
                 device=state.device,
                 rng=rng,
-                cfg=gumbel_cfg,
                 evaluator=eval_impl,
                 pre_pol_logits=sub_pol,
                 pre_wdl_logits=sub_wdl,
                 per_game_simulations=sub_sims,
                 per_game_add_noise=sub_noise,
                 per_game_gumbel_scale=sub_scale,
+                cboards=sub_cboards,
+                tree=state.mcts_tree,
+                root_node_ids=sub_root_ids,
+                tb_probe=state.tb_probe if state.game.syzygy_in_search else None,
+                allow_terminal_root_shortcuts=True,
                 return_diagnostics=True,
+                witness_stop_fn=witness_stop_fn,
+                root_stats_out=root_stats_sub,
+                value_exact_draw_out=exact_sub,
+                per_game_rng=None if game_rngs is None else [game_rngs[j] for j in group],
+                per_game_root_full_width=None if per_game_full is None else [per_game_full[j] for j in group],
+                **search_shape.runner_kwargs(),
             )
-        # C diagnostics return tree/root ids before diagnostics; Python diagnostics do not.
+        except SolvedRootWitnessUnavailable as exc:
+            _gumbel_result = exc.partial_result
+            for local_j, status in exc.outcomes.items():
+                row = group[local_j]
+                slot = net_idxs[row]
+                if status == 2:
+                    result = "1/2-1/2"
+                else:
+                    white_wins = (status == 1) == bool(state.cboards[slot].turn)
+                    result = "1-0" if white_wins else "0-1"
+                # Emergency adjudication from an existing search proof,
+                # independent of the ordinary TB play-through roll.
+                state.tb_result_arr[slot] = result
+                state.done_arr[slot] = 1
+                adjudicated_rows.add(row)
+                logging.getLogger(__name__).warning(
+                    "search witness exhausted: adjudicating slot %d result=%s child_checks=%d",
+                    slot, result, exc.child_checks.get(local_j, 0),
+                )
+        # The C runner returns tree/root ids before the diagnostics.
         p_sub, a_sub, v_sub, m_sub = _gumbel_result[:4]
-        if used_gumbel_c and len(_gumbel_result) >= 7:
+        if len(_gumbel_result) >= 7:
             diag_sub = cast(list[dict[str, float] | None], _gumbel_result[6])
-        elif (not used_gumbel_c) and len(_gumbel_result) >= 5:
-            diag_sub = cast(list[dict[str, float] | None], _gumbel_result[4])
         else:
             diag_sub = [None] * len(group)
         # Store returned root IDs for tree reuse

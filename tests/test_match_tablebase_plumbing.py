@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 
+from chess_anti_engine.ext_check import CCoreIncompleteError
 from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.selfplay import match
 from chess_anti_engine.tablebase import SyzygyProbe
@@ -40,9 +41,18 @@ def test_probe_reaches_compiled_search(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize('route', ['python', 'volatility'])
-def test_unsupported_search_refuses_probe(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+def test_removed_search_routes_refuse_before_dropping_the_probe(
+    monkeypatch: pytest.MonkeyPatch, route: str,
+) -> None:
+    """The Python Gumbel route that could not take a probe is gone (restore
+    commit 1eb529ca): a missing runner and a volatility arm are both refused
+    outright, so a probe can never be silently dropped."""
     monkeypatch.setattr(match, '_HAS_GUMBEL_C', route != 'python')
-    with pytest.raises(ValueError, match=r'[Tt]ablebase'):
+    expected: tuple[type[Exception], str] = (
+        (CCoreIncompleteError, 'arena move selection') if route == 'python'
+        else (ValueError, 'Python-path only')
+    )
+    with pytest.raises(expected[0], match=expected[1]):
         match.pick_moves_for_boards(
             DummyModel(), [chess.Board()], device='cpu', rng=np.random.default_rng(1),
             mcts_type='gumbel', mcts_simulations=2,

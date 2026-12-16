@@ -337,29 +337,6 @@ def test_pick_moves_defaults_are_todays_behaviour_for_other_callers() -> None:
     assert params["gumbel_target_batch"].default == 0
 
 
-def test_the_python_search_refuses_to_silently_drop_them() -> None:
-    """The Python reference has no equivalent, so it must fail, not ignore.
-
-    Quietly running without a requested virtual loss is the whole defect; on
-    the fallback path (no C extension, or volatility search) the honest answer
-    is an error.
-    """
-    with pytest.raises(ValueError, match="C-path only"):
-        match_mod.pick_moves_for_boards(
-            _DummyModel().eval(), [chess.Board()],
-            device="cpu", rng=np.random.default_rng(0),
-            mcts_type="gumbel", mcts_simulations=2, temperature=0.0,
-            gumbel_add_noise=False,
-            volatility_q_scale=0.5,  # forces the Python path
-            gumbel_vloss_weight=1,
-        )
-
-
-# ---------------------------------------------------------------------------
-# Defect 2: the shape is explicit, and it is the shape it says it is
-# ---------------------------------------------------------------------------
-
-
 def test_the_shape_flag_has_no_default() -> None:
     """A default is how this became silent; ``None`` forces the choice."""
     import argparse
@@ -505,8 +482,8 @@ def test_the_training_shape_uses_the_linear_root_not_the_play_log_root() -> None
     only the separation it uniquely owns.
 
     On the old docstring's sims-ladder worry: ``topk`` is capped in
-    ``mcts/gumbel.py::_select_top_m_with_gumbel`` (called by
-    ``_init_board_search_state``) by ``m_cap = max(2, (sim_budget + 1) // 2)``,
+    ``mcts/gumbel_c.py::_realized_candidate_width`` by
+    ``m_cap = max(2, (sim_budget + 1) // 2)``,
     so the realized breadth is ``m = min(topk, m_cap, legal moves)``:
 
         ``topk`` BINDS iff ``sim_budget > 2 * topk``.

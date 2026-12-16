@@ -12,10 +12,7 @@ from chess_anti_engine.inference_threaded import ThreadedDispatcher
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.model import ModelConfig, build_model
 
-try:
-    from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c as _gumbel_fn
-except ImportError:
-    from chess_anti_engine.mcts.gumbel import run_gumbel_root_many as _gumbel_fn
+from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c as _gumbel_fn
 
 
 @pytest.fixture(scope="module")

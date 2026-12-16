@@ -6,16 +6,9 @@ import numpy as np
 import pytest
 import torch
 
-from chess_anti_engine.encoding import encode_positions_batch
-from chess_anti_engine.inference import _policy_output
-from chess_anti_engine.mcts.gumbel import (
-    GumbelConfig,
-    _completed_q,
-    _select_top_m_with_gumbel,
-    run_gumbel_root_many,
-)
+from chess_anti_engine.mcts.gumbel import GumbelConfig, _select_top_m_with_gumbel
+from tests._python_gumbel_reference import run_gumbel_root_many
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
-from chess_anti_engine.mcts.puct import Node
 from chess_anti_engine.model import ModelConfig, build_model
 from chess_anti_engine.moves import (
     POLICY_ENCODING_LC0_1858,
@@ -63,19 +56,6 @@ def test_gumbel_scale_zero_matches_noise_disabled() -> None:
     assert with_noise_zero == no_noise
     assert all(v == 0.0 for v in g_zero.values())
     assert all(v == 0.0 for v in g_off.values())
-
-
-def test_gumbel_root_many_empty_diagnostics_shape() -> None:
-    result = run_gumbel_root_many(
-        None,
-        [],
-        device="cpu",
-        rng=np.random.default_rng(0),
-        cfg=GumbelConfig(input_extra_features="v1", ),
-        return_diagnostics=True,
-    )
-
-    assert result == ([], [], [], [], [])
 
 
 def _tiny_model() -> torch.nn.Module:
@@ -383,28 +363,6 @@ def _mate_vs_stalemate_logits(board: chess.Board) -> tuple[np.ndarray, np.ndarra
     return pre_pol, pre_wdl, mate_idx, stalemate_idx
 
 
-def test_gumbel_python_takes_immediate_mate_over_high_prior_stalemate():
-    board = chess.Board(_MATE_VS_STALEMATE_FEN)
-    pre_pol, pre_wdl, mate_idx, stalemate_idx = _mate_vs_stalemate_logits(board)
-
-    probs, actions, values, masks = run_gumbel_root_many(
-        None,
-        [board],
-        device="cpu",
-        rng=np.random.default_rng(0),
-        cfg=GumbelConfig(input_extra_features="v1", simulations=1, topk=1, temperature=0.0, add_noise=False),
-        evaluator=cast(Any, object()),
-        pre_pol_logits=pre_pol,
-        pre_wdl_logits=pre_wdl,
-    )
-
-    assert actions == [mate_idx]
-    assert values == [1.0]
-    assert probs[0][mate_idx] == 1.0
-    assert probs[0][stalemate_idx] == 0.0
-    assert np.array_equal(masks[0], legal_move_mask(board))
-
-
 @pytest.mark.skipif(run_gumbel_root_many_c is None, reason="C tree extension not available")
 def test_gumbel_c_takes_immediate_mate_over_high_prior_stalemate():
     board = chess.Board(_MATE_VS_STALEMATE_FEN)
@@ -471,30 +429,6 @@ def _stalemate_only_logits(
     pre_pol = np.full((1, POLICY_SIZE), -100.0, dtype=np.float32)
     pre_pol[0, stalemate_idx] = 100.0
     return pre_pol, root_wdl_logits.astype(np.float32), stalemate_idx
-
-
-def test_gumbel_python_avoids_high_prior_stalemate_when_root_is_winning():
-    board = chess.Board(_STALEMATE_ONLY_FEN)
-    pre_pol, pre_wdl, stalemate_idx = _stalemate_only_logits(
-        board,
-        root_wdl_logits=np.array([[10.0, -10.0, -10.0]], dtype=np.float32),
-    )
-
-    probs, actions, values, masks = run_gumbel_root_many(
-        None,
-        [board],
-        device="cpu",
-        rng=np.random.default_rng(0),
-        cfg=GumbelConfig(input_extra_features="v1", simulations=1, topk=1, temperature=0.0, add_noise=False),
-        evaluator=_ZeroEvaluator(),
-        pre_pol_logits=pre_pol,
-        pre_wdl_logits=pre_wdl,
-    )
-
-    assert actions[0] != stalemate_idx
-    assert probs[0][stalemate_idx] == 0.0
-    assert np.isfinite(values[0])
-    assert np.array_equal(masks[0], legal_move_mask(board))
 
 
 @pytest.mark.skipif(run_gumbel_root_many_c is None, reason="C tree extension not available")
@@ -679,174 +613,6 @@ def test_gumbel_c_allows_high_prior_stalemate_when_root_is_losing():
     assert np.array_equal(masks[0], legal_move_mask(board))
 
 
-def test_gumbel_root_many_returns_values_for_edge_cases():
-    # Tiny CPU model is enough; we just want shape/length invariants.
-    m = build_model(
-        ModelConfig(input_extra_features="v1",
-            kind="tiny",
-            embed_dim=64,
-            num_layers=1,
-            num_heads=4,
-            ffn_mult=2,
-            use_smolgen=False,
-            use_nla=False,
-        )
-    )
-    m.eval()
-
-    # 0 legal moves: checkmate.
-    b0 = chess.Board("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1")
-    assert b0.is_checkmate()
-
-    # 1 legal move: king capture.
-    b1 = chess.Board("7k/6Q1/4K3/8/8/8/8/8 b - - 0 1")
-    assert len(list(b1.legal_moves)) == 1
-
-    rng = np.random.default_rng(0)
-    probs_list, actions, values, _masks = run_gumbel_root_many(
-        m,
-        [b0, b1, chess.Board()],
-        device="cpu",
-        rng=rng,
-        cfg=GumbelConfig(input_extra_features="v1", simulations=8, topk=8, temperature=1.0),
-    )
-
-    assert len(probs_list) == 3
-    assert len(actions) == 3
-    assert len(values) == 3
-
-    for probs in probs_list:
-        assert probs.shape[0] > 1000
-        assert float(probs.sum()) <= 1.01
-        assert float(probs.sum()) >= -1e-6
-
-    assert np.array_equal(_masks[2], legal_move_mask(chess.Board()))
-    assert np.count_nonzero(probs_list[2][~_masks[2]]) == 0
-
-
-def test_gumbel_root_many_empty_batch_returns_four_lists():
-    probs_list, actions, values, masks = run_gumbel_root_many(
-        None,
-        [],
-        device="cpu",
-        rng=np.random.default_rng(0),
-        cfg=GumbelConfig(input_extra_features="v1", simulations=8, topk=8, temperature=1.0),
-        evaluator=cast(Any, lambda x: (x, x)),
-    )
-
-    assert probs_list == []
-    assert actions == []
-    assert values == []
-    assert masks == []
-
-
-def test_gumbel_root_many_precomputed_logits_matches_direct_path():
-    model = _tiny_model()
-
-    boards = [chess.Board()]
-    b2 = chess.Board()
-    for san in ["d4", "Nf6", "c4", "e6", "Nc3"]:
-        b2.push_san(san)
-    boards.append(b2)
-
-    xs = encode_positions_batch(boards, add_features=True)
-    with torch.no_grad():
-        out = model(torch.from_numpy(xs))
-    policy_out = _policy_output(out)
-    pre_pol = policy_out.detach().float().cpu().numpy()
-    pre_wdl = out["wdl"].detach().float().cpu().numpy()
-
-    cfg = GumbelConfig(input_extra_features="v1",
-        simulations=8,
-        topk=8,
-        temperature=0.0,
-        add_noise=False,
-    )
-
-    direct = run_gumbel_root_many(
-        model,
-        boards,
-        device="cpu",
-        rng=np.random.default_rng(123),
-        cfg=cfg,
-    )
-    precomputed = run_gumbel_root_many(
-        model,
-        boards,
-        device="cpu",
-        rng=np.random.default_rng(123),
-        cfg=cfg,
-        pre_pol_logits=pre_pol,
-        pre_wdl_logits=pre_wdl,
-    )
-
-    probs_direct, actions_direct, values_direct, masks_direct = direct
-    probs_pre, actions_pre, values_pre, masks_pre = precomputed
-
-    assert actions_direct == actions_pre
-    np.testing.assert_allclose(values_direct, values_pre, atol=1e-7)
-    for p0, p1, m0, m1, board in zip(probs_direct, probs_pre, masks_direct, masks_pre, boards, strict=True):
-        np.testing.assert_allclose(p0, p1, atol=1e-7)
-        assert np.array_equal(m0, m1)
-        assert np.array_equal(m0, legal_move_mask(board))
-        assert np.count_nonzero(p0[~m0]) == 0
-
-
-def test_gumbel_root_many_accepts_compact_precomputed_logits():
-    board = chess.Board()
-    full_pol = np.zeros((1, POLICY_SIZE), dtype=np.float32)
-    compact_pol = policy_batch_to_encoding(full_pol, policy_encoding=POLICY_ENCODING_LC0_1858)
-    pre_wdl = np.zeros((1, 3), dtype=np.float32)
-
-    probs, actions, values, masks = run_gumbel_root_many(
-        None,
-        [board],
-        device="cpu",
-        rng=np.random.default_rng(123),
-        cfg=GumbelConfig(input_extra_features="v1",
-            simulations=1,
-            topk=8,
-            temperature=0.0,
-            add_noise=False,
-            policy_encoding=POLICY_ENCODING_LC0_1858,
-        ),
-        evaluator=cast(Any, _ZeroEvaluator()),
-        pre_pol_logits=compact_pol,
-        pre_wdl_logits=pre_wdl,
-    )
-
-    assert len(actions) == 1
-    assert len(values) == 1
-    assert probs[0].shape == (POLICY_SIZE,)
-    assert np.array_equal(masks[0], legal_move_mask(board))
-    assert np.count_nonzero(probs[0][~masks[0]]) == 0
-
-
-def test_gumbel_root_many_honors_per_game_simulation_budgets():
-    boards = [chess.Board(), chess.Board()]
-    pre_pol = np.zeros((2, POLICY_SIZE), dtype=np.float32)
-    pre_wdl = np.zeros((2, 3), dtype=np.float32)
-
-    result = run_gumbel_root_many(
-        None,
-        boards,
-        device="cpu",
-        rng=np.random.default_rng(123),
-        cfg=GumbelConfig(input_extra_features="v1", simulations=8, topk=8, temperature=0.0, add_noise=False),
-        evaluator=cast(Any, _ZeroEvaluator()),
-        pre_pol_logits=pre_pol,
-        pre_wdl_logits=pre_wdl,
-        per_game_simulations=[1, 8],
-        return_diagnostics=True,
-    )
-
-    _probs, _actions, _values, _masks, diagnostics = result
-    assert diagnostics[0] is not None
-    assert diagnostics[1] is not None
-    assert diagnostics[0]["candidate_count"] == 1.0
-    assert diagnostics[1]["candidate_count"] == 4.0
-
-
 class _FakeRootTbProbe:
     max_pieces = 32
 
@@ -952,30 +718,6 @@ def test_gumbel_c_accepts_compact_precomputed_logits():
     assert np.count_nonzero(probs[0][~masks[0]]) == 0
 
 
-def test_gumbel_python_widens_compact_evaluator_logits():
-    board = chess.Board()
-
-    probs, actions, values, masks = run_gumbel_root_many(
-        None,
-        [board],
-        device="cpu",
-        rng=np.random.default_rng(123),
-        cfg=GumbelConfig(input_extra_features="v1",
-            simulations=1,
-            topk=8,
-            temperature=0.0,
-            add_noise=False,
-            policy_encoding=POLICY_ENCODING_LC0_1858,
-        ),
-        evaluator=cast(Any, _CompactZeroEvaluator()),
-    )
-
-    assert len(actions) == 1
-    assert len(values) == 1
-    assert probs[0].shape == (POLICY_SIZE,)
-    assert np.array_equal(masks[0], legal_move_mask(board))
-
-
 @pytest.mark.skipif(run_gumbel_root_many_c is None, reason="C tree extension not available")
 def test_gumbel_c_widens_compact_evaluator_logits():
     board = chess.Board()
@@ -1000,40 +742,6 @@ def test_gumbel_c_widens_compact_evaluator_logits():
     assert len(values) == 1
     assert probs[0].shape == (POLICY_SIZE,)
     assert np.array_equal(masks[0], legal_move_mask(board))
-
-
-def test_completed_q_uses_parent_perspective_for_visited_child():
-    root = Node(chess.Board(), parent=None, prior=1.0)
-    child_board = root.board.copy(stack=False)
-    child_board.push(next(iter(child_board.legal_moves)))
-    child = Node(child_board, parent=root, prior=0.5)
-    child.N = 4
-    child.W = 2.0  # child.Q = +0.5 from child's side-to-move perspective
-    root.children[0] = child
-
-    q = _completed_q(root_q=0.1, root=root, action=0)
-    assert q == -0.5
-
-
-def test_gumbel_root_many_draw_terminal_root_returns_zero_policy():
-    model = _tiny_model()
-
-    bare_kings = chess.Board("8/8/8/8/8/8/4k3/4K3 w - - 0 1")
-    assert bare_kings.is_game_over()
-    assert bare_kings.result(claim_draw=True) == "1/2-1/2"
-
-    probs, actions, values, masks = run_gumbel_root_many(
-        model,
-        [bare_kings],
-        device="cpu",
-        rng=np.random.default_rng(0),
-        cfg=GumbelConfig(input_extra_features="v1", simulations=8, temperature=0.0, add_noise=False),
-    )
-
-    assert actions == [0]
-    assert values == [0.0]
-    assert float(probs[0].sum()) == 0.0
-    assert not masks[0].any()
 
 
 @pytest.mark.skipif(run_gumbel_root_many_c is None, reason="gumbel_c extension not available")

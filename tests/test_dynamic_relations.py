@@ -423,38 +423,6 @@ def test_optimizer_state_splices_fresh_relation_params(tmp_path):
     t2.opt.step()  # must not shape-crash
 
 
-def test_python_gumbel_fallback_transports_relations():
-    """The no-C gumbel fallback must pass relations to the evaluator."""
-    from chess_anti_engine.mcts.gumbel import GumbelConfig, run_gumbel_root_many
-
-    torch.manual_seed(6)
-    m = build_model(ModelConfig(
-        embed_dim=32, num_layers=1, num_heads=2, use_smolgen=False,
-        input_extra_features="v2_threats", use_dynamic_relations=True,
-    )).eval()
-    _fill_param(m, "dynamic_relation_weight", 0.05)
-    b = chess.Board()
-    cfg = GumbelConfig(
-        simulations=4, temperature=0.5, add_noise=False,
-        input_extra_features="v2_threats", compute_relations=True,
-    )
-    probs, actions, _values, _masks = run_gumbel_root_many(
-        m, [b], device="cpu", rng=np.random.default_rng(0), cfg=cfg,
-    )[:4]
-    del _values, _masks
-    assert len(actions) == 1
-
-    cfg_off = GumbelConfig(
-        simulations=4, temperature=0.5, add_noise=False,
-        input_extra_features="v2_threats", compute_relations=False,
-    )
-    probs_off, *_ = run_gumbel_root_many(
-        m, [b], device="cpu", rng=np.random.default_rng(0), cfg=cfg_off,
-    )
-    # nonzero bias + relations transported => different root policy
-    assert not np.allclose(probs[0], probs_off[0])
-
-
 def test_dynamic_relation_count_validated():
     with pytest.raises(ValueError, match="dynamic_relation_count"):
         build_model(ModelConfig(

@@ -1175,9 +1175,13 @@ def _fill_passer_planes(
 def extra_feature_planes_fast(
     board: chess.Board, *, version: str | None = None,
 ) -> np.ndarray:
-    """Optimized version: returns (n_extra, 8, 8) float32 directly.
+    """Pure-Python reference features: returns (n_extra, 8, 8) float32.
 
-    Collects all bitboard masks first, converts in a single batch operation,
+    An ORACLE only (``tests/test_threat_planes.py``,
+    ``scripts/make_selfcheck_golden.py``): no production path runs it, and a
+    missing ``_features_ext`` is refused rather than replaced by it (the
+    stand-in arms were removed with the Python route, restore commit
+    1eb529ca). Collects all bitboard masks first, converts in a single batch operation,
     then fills in the mobility planes (float values) separately. See the
     module docstring for the plane layout.
     """

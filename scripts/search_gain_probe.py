@@ -903,7 +903,7 @@ def _score_one(
         d = np.log(np.maximum(imp, 1e-300)) - np.log(np.maximum(prior, 1e-300))
     # A legal move can carry EXACTLY zero improved-policy mass: when the root Q
     # is winning, the search deliberately drops immediate-terminal-draw moves
-    # from its candidate set (gumbel.py `_init_board_search_state`). Those rows
+    # from its candidate set (`gumbel_c._realized_candidate_width`). Those rows
     # are not part of the softmax the span is a property of, and including them
     # turns the span into ~693 (log 1e-300) and poisons any mean over it.
     valid = np.isfinite(d) & (imp > 0.0) & (prior > 0.0)

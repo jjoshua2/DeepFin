@@ -249,35 +249,6 @@ def test_omitting_it_lands_as_an_explicit_none_at_the_search(
         assert kwargs["evaluator"] is None
 
 
-def test_the_python_gumbel_fallback_is_handed_it_too(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The fallback must not be where a hoisted evaluator quietly disappears.
-
-    Volatility search forces the Python path. ``run_gumbel_root_many`` accepts
-    ``evaluator``, so dropping it there would be a silent per-call evaluator on
-    exactly the path the C search cannot serve.
-    """
-    seen: list[dict[str, Any]] = []
-
-    def fake(_model: Any, boards: list[chess.Board], **kwargs: Any):
-        seen.append(kwargs)
-        return _fake_search_result(boards)
-
-    monkeypatch.setattr(match_mod, "run_gumbel_root_many", fake)
-    stub = _StubEvaluator("py")
-    match_mod.pick_moves_for_boards(
-        _DummyModel().eval(), [chess.Board()],
-        device="cpu", rng=np.random.default_rng(0),
-        mcts_type="gumbel", mcts_simulations=2, temperature=0.0,
-        gumbel_add_noise=False,
-        volatility_q_scale=0.5,  # forces the Python path
-        evaluator=stub,
-    )
-    assert seen, "the Python gumbel search was never invoked"
-    assert seen[0]["evaluator"] is stub
-
-
 # ---------------------------------------------------------------------------
 # Both arena loops, and the right evaluator on the right side
 # ---------------------------------------------------------------------------

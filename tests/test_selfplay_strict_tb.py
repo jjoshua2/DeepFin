@@ -488,7 +488,8 @@ def test_the_strict_search_probe_is_built_with_the_games_draw_rule(monkeypatch, 
 
 @pytest.mark.parametrize("kwargs", [
     {"target_games": 0, "stop_fn": lambda: False}, {"on_suspend": lambda _state: None},
-    # A volatility arm (Python Gumbel, no TB consumer); `mcts_type="puct"` is now
+    # A volatility arm (its Python Gumbel search was removed with the Python
+    # route, 1eb529ca; still refused here first); `mcts_type="puct"` is now
     # refused by SearchConfig itself (retired 2026-11-14).
     {"on_game_provenance": None}, {"search": SearchConfig(volatility_q_scale=0.5)},
 ])

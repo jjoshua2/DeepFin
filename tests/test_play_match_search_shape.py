@@ -12,7 +12,6 @@ from typing import Any
 
 import chess
 import numpy as np
-import pytest
 import torch
 
 from chess_anti_engine.mcts.gumbel import PLAY_SEARCH_DEFAULTS, GumbelConfig
@@ -46,8 +45,8 @@ def _capture_cfgs(monkeypatch: Any) -> list[GumbelConfig]:
             [np.ones(POLICY_SIZE, dtype=bool)] * n,
         )
 
-    monkeypatch.setattr(match_mod, "_HAS_GUMBEL_C", False)
-    monkeypatch.setattr(match_mod, "run_gumbel_root_many", fake_gumbel)
+    monkeypatch.setattr(match_mod, "_HAS_GUMBEL_C", True)
+    monkeypatch.setattr(match_mod, "_run_gumbel_root_many_c", fake_gumbel, raising=False)
     return seen
 
 
@@ -69,7 +68,6 @@ def _run(monkeypatch: Any, **kwargs: Any) -> list[GumbelConfig]:
     return seen
 
 
-@pytest.mark.usefixtures("python_reference_paths")
 def test_defaults_to_the_play_shape(monkeypatch: Any) -> None:
     cfg = _run(monkeypatch)[0]
     for key, want in PLAY_SEARCH_DEFAULTS.items():
@@ -79,21 +77,18 @@ def test_defaults_to_the_play_shape(monkeypatch: Any) -> None:
     assert cfg.topk != GumbelConfig().topk
 
 
-@pytest.mark.usefixtures("python_reference_paths")
 def test_caller_sim_budget_is_never_overridden(monkeypatch: Any) -> None:
     """PLAY_SEARCH_DEFAULTS carries no `simulations`; keep it that way."""
     assert "simulations" not in PLAY_SEARCH_DEFAULTS
     assert _run(monkeypatch)[0].simulations == 7
 
 
-@pytest.mark.usefixtures("python_reference_paths")
 def test_explicit_overrides_win(monkeypatch: Any) -> None:
     cfg = _run(monkeypatch, gumbel_overrides={"c_scale": 0.5, "topk": 4})[0]
     assert cfg.c_scale == 0.5
     assert cfg.topk == 4
 
 
-@pytest.mark.usefixtures("python_reference_paths")
 def test_empty_dict_forces_the_dataclass_defaults(monkeypatch: Any) -> None:
     """An explicit {} is the escape hatch back to bare GumbelConfig()."""
     cfg = _run(monkeypatch, gumbel_overrides={})[0]

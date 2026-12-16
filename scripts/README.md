@@ -49,3 +49,12 @@ They are in git history at commit `ef0b175abc879a440a91fb99838f65ed07941ecf`; re
 one the same way with that commit in place of the tag. Their names stay in
 `chess_anti_engine/utils/gpu_entry_points.py`, so the GPU gate still counts an older
 checkout's copy as GPU work.
+
+A third set went the same day with the pure-Python search route
+([archive note](../docs/archive/python_reference_route.md)): `gumbel_scale_probe.py`,
+`lc0_adapter_probe.py`, `profile_selfplay.py`, `avi_value_rewrite.py` and
+`avi_successor_sidecar.py`, which needed the Python Gumbel search or
+`mcts/one_ply.py`, and are cited only by records dated before 2026-10-25 or the frozen
+ledger; also `chess_anti_engine/bench/play_batch_timing.py`. They are at commit
+`1eb529ca7b66b33b9836263439d34e90c144082b`; restore one the same way with that
+commit. Those listed in `gpu_entry_points.py` stay listed there.

@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from chess_anti_engine.encoding import rep_fix
-from chess_anti_engine.ext_check import refuse_fallback
+from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message, refuse_fallback
 from chess_anti_engine.inference import BatchEvaluator
 from chess_anti_engine.replay.buffer import ReplaySample
 from chess_anti_engine.selfplay.config import (
@@ -338,9 +338,10 @@ def _require_compiled_search() -> None:
 
     ``network_turn`` imports ``gumbel_c`` under ``try`` and used to
     run the pure-Python search when either failed (a stale or partial build),
-    with no warning. The missing per-ply / classify symbols are refused by
-    ``SelfplayState.create``. Volatility arms still select the Python Gumbel
-    search by config; that is not a fallback and is not refused here.
+    with no warning. That search was removed with the Python route (restore
+    commit 1eb529ca, docs/archive/python_reference_route.md), so there is
+    nothing to opt in to: a missing runner is always refused. The missing
+    per-ply / classify symbols are refused by ``SelfplayState.create``.
     """
     # Read at call time (not bound at import) so the flags a stale build set
     # at import are what is checked.
@@ -355,7 +356,7 @@ def _require_compiled_search() -> None:
         ) if not ok
     ]
     if missing:
-        refuse_fallback("play_batch", missing, "the pure-Python search")
+        raise CCoreIncompleteError(incomplete_message("play_batch", missing))
 
 
 def play_batch(

@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 import torch
 
 from chess_anti_engine.moves import POLICY_ENCODING_LC0_1858, POLICY_SIZE
@@ -40,7 +39,6 @@ def test_play_match_batch_smoke():
     assert stats.a_as_black == 1
 
 
-@pytest.mark.usefixtures("python_reference_paths")
 def test_pick_moves_uses_model_input_history_encoding(monkeypatch):
     seen = {}
 
@@ -52,8 +50,8 @@ def test_pick_moves_uses_model_input_history_encoding(monkeypatch):
     model = DummyModel().eval()
     model.input_history_encoding = "lc0_root_legacy_meta"  # pyright: ignore[reportArgumentType]
     setattr(model, "policy_encoding", POLICY_ENCODING_LC0_1858)
-    monkeypatch.setattr(match_mod, "_HAS_GUMBEL_C", False)
-    monkeypatch.setattr(match_mod, "run_gumbel_root_many", fake_gumbel)
+    monkeypatch.setattr(match_mod, "_HAS_GUMBEL_C", True)
+    monkeypatch.setattr(match_mod, "_run_gumbel_root_many_c", fake_gumbel, raising=False)
 
     match_mod.pick_moves_for_boards(
         model,

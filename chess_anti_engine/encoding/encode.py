@@ -6,11 +6,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from chess_anti_engine.ext_check import refuse_fallback
+from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message
 
 from .lc0 import (
     _HAS_LC0_C_EXT,
-    encode_lc0_full,
     encode_lc0_reduced,
     normalize_lc0_history_encoding,
     uses_lc0_root_history,
@@ -27,7 +26,6 @@ from .features import (
     _HAS_C_EXT,
     EXTRA_FEATURE_VERSIONS,
     extra_feature_plane_count,
-    extra_feature_planes_fast,
     normalize_extra_features_encoding,
 )
 
@@ -50,11 +48,11 @@ def _encode_lc0_planes(
     if use_full_lc0:
         if _HAS_LC0_C_EXT:
             return encode_lc0_full_c(board, input_history_encoding=input_history_encoding)
-        refuse_fallback(
-            "encode_position", "_lc0_ext.encode_piece_planes",
-            "the pure-Python LC0 piece planes",
-        )
-        return encode_lc0_full(board, input_history_encoding=input_history_encoding)
+        # No stand-in: the pure-Python piece-plane fallback was removed with
+        # the Python route (restore commit 1eb529ca).
+        raise CCoreIncompleteError(incomplete_message(
+            "encode_position", ["_lc0_ext.encode_piece_planes"],
+        ))
     return encode_lc0_reduced(board)
 
 
@@ -115,11 +113,11 @@ def _extra_feature_planes(
 ) -> np.ndarray:
     if _HAS_C_EXT:
         return extra_feature_planes_c(board, version=input_extra_features)
-    refuse_fallback(
-        "encode_position", "_features_ext.compute_extra_features",
-        "the pure-Python feature planes",
-    )
-    return extra_feature_planes_fast(board, version=input_extra_features)
+    # No stand-in: ``features.extra_feature_planes_fast`` is a test/golden
+    # oracle only since the Python route was removed (restore commit 1eb529ca).
+    raise CCoreIncompleteError(incomplete_message(
+        "encode_position", ["_features_ext.compute_extra_features"],
+    ))
 
 
 def _apply_feature_dropout(

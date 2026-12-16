@@ -19,7 +19,12 @@ on it:
   implementations stay importable (they are the parity oracles); running
   them in place of a missing C symbol requires the explicit opt-in
   :func:`python_reference_paths`, a context manager that no production module
-  enters. There is deliberately no environment-variable switch.
+  enters. There is deliberately no environment-variable switch. The pure-Python
+  search, its volatility arm and the Python feature/piece-plane stand-ins were
+  removed on 2026-12-16 (restore commit 1eb529ca,
+  ``docs/archive/python_reference_route.md``): those sites now raise
+  unconditionally, and the Gumbel oracle lives in
+  ``tests/_python_gumbel_reference.py``.
 
 ``tests/test_c_core_required.py`` scans the package for guarded imports and
 ``hasattr``/``getattr`` probes of extension symbols and fails when one is
