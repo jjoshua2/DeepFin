@@ -1285,15 +1285,20 @@ class ChessNet(nn.Module):
             rel = rel.to(dtype=dtype)
         return rel
 
+    def _validate_middle_block_passes(self, middle_block_passes: int) -> None:
+        if type(middle_block_passes) is not int or middle_block_passes not in (1, 2):
+            raise ValueError("middle_block_passes must be the integer 1 or 2")
+        if middle_block_passes == 2 and (
+            len(self.blocks) != 8 or len(set(self.embed_dim_by_layer)) != 1 or self.layer_smolgens is None
+        ):
+            raise ValueError("two middle-block passes require eight uniform-width blocks with per-layer Smolgen")
+
     def _encode_tokens(
         self, x: torch.Tensor, relations: torch.Tensor | None = None, *, middle_block_passes: int = 1,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        if type(middle_block_passes) is not int or middle_block_passes not in (1, 2):
-            raise ValueError("middle_block_passes must be the integer 1 or 2")
+        self._validate_middle_block_passes(middle_block_passes)
         blocks: Iterator[tuple[int, nn.Module]] = enumerate(self.blocks)
         if middle_block_passes == 2:
-            if len(self.blocks) != 8 or len(set(self.embed_dim_by_layer)) != 1 or self.layer_smolgens is None:
-                raise ValueError("two middle-block passes require eight uniform-width blocks with per-layer Smolgen")
             is_compiling = getattr(getattr(torch, "compiler", None), "is_compiling", None)
             if is_compiling is None:  # Older Torch versions predate torch.compiler.is_compiling.
                 import torch._dynamo as dynamo

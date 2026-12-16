@@ -3223,6 +3223,9 @@ class Engine:
         if parsed is None:
             return
         enabled = parsed
+        if enabled and getattr(self._worker, "_eager_root_evaluator", None) is not None:
+            _println("info string UseVL refused because the root middle-block pilot uses classic Gumbel search")
+            return
         if enabled == self._options.use_vl:
             self._unchanged("UseVL", "on" if enabled else "off")
             return

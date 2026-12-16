@@ -41,7 +41,7 @@ from chess_anti_engine.model import (
     load_state_dict_tolerant,
     model_config_from_manifest_dict,
 )
-from chess_anti_engine.model.transformer import TransformerConfig
+from chess_anti_engine.model.transformer import ChessNet, TransformerConfig
 from chess_anti_engine.neural_work import WorkCounters
 from chess_anti_engine.moves import COMPACT_POLICY_SIZE, POLICY_SIZE
 from chess_anti_engine.moves.torch_maps import compact_to_full_index_for as _compact_to_full_index_for
@@ -565,6 +565,36 @@ def _is_compiled_module(module: torch.nn.Module) -> bool:
         or getattr(module, "_compiled_call_impl", None) is not None
         or hasattr(getattr(module, "forward", None), "_torchdynamo_orig_callable")
     )
+
+
+class EagerRootEvaluator:
+    """One raw ChessNet call for a search root, outside batch evaluator caches and graphs."""
+
+    def __init__(self, model: torch.nn.Module, *, device: str, middle_block_passes: int) -> None:
+        if (
+            not isinstance(model, ChessNet)
+            or model.training
+            or any(_is_compiled_module(module) for module in model.modules())
+        ):
+            raise ValueError("root middle-block passes require an eager ChessNet in eval mode")
+        model._validate_middle_block_passes(middle_block_passes)
+        if middle_block_passes == 2 and model._inference_only:
+            raise ValueError("two root middle-block passes require the full eager ChessNet")
+        self._model = model
+        self._device = device
+        self.middle_block_passes = middle_block_passes
+
+    def __call__(self, x: np.ndarray, relations: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+        x = _coerce_input_batch(x)
+        if x.shape[0] != 1:
+            raise ValueError("eager root evaluation requires exactly one position")
+        xt = torch.from_numpy(x).to(self._device)
+        relations_t = _relations_to_device(relations, device=self._device)
+        with torch.no_grad(), inference_autocast(device=self._device):
+            out = self._model(xt, relations=relations_t, middle_block_passes=self.middle_block_passes)
+        pol = _policy_output_full(out).detach().to(dtype=torch.float32, device="cpu").numpy()
+        wdl = out["wdl"].detach().to(dtype=torch.float32, device="cpu").numpy()
+        return pol, wdl
 
 
 def _eager_graph_refusal(

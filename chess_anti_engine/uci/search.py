@@ -24,7 +24,7 @@ from chess_anti_engine.async_safety import note_cleanup
 from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding.cboard_encode import CBoard, encode_cboard
-from chess_anti_engine.inference import BatchEvaluator
+from chess_anti_engine.inference import BatchEvaluator, EagerRootEvaluator
 from chess_anti_engine.mcts import _mcts_tree as _mcts_tree_ext
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.headroom import MAX_NODES_PER_SIM
@@ -838,6 +838,7 @@ class SearchWorker:
     _last_pv_info_note: str | None = None
     # bestmove of the last `run` when it is the proven-loss drawing escape.
     _drawing_escape_uci: str | None = None
+    _eager_root_evaluator: EagerRootEvaluator | None = None
 
     def __init__(
         self,
@@ -849,6 +850,7 @@ class SearchWorker:
         vloss_weight: int = PLAY_SEARCH_VLOSS_WEIGHT,
         pucv_vloss_mode: int = 0,
         eval_cache_entries: int = 0,
+        eager_root_evaluator: EagerRootEvaluator | None = None,
     ) -> None:
   # Fail fast on a stale compiled extension. Two ABI changes ship here that Python
   # relies on but can't detect by signature: `MCTSTree.node_capacity()` (used by
@@ -870,6 +872,7 @@ class SearchWorker:
                 "python3 scripts/build_production_extensions.py"
             )
         self._evaluator = evaluator
+        self._eager_root_evaluator = eager_root_evaluator
         self._device = device
         self._cfg = gumbel_cfg or GumbelConfig(
             simulations=chunk_sims,
@@ -955,10 +958,8 @@ class SearchWorker:
   # the ~1ms root GPU call.
         self._root_pol_logits: np.ndarray | None = None
         self._root_wdl_logits: np.ndarray | None = None
-  # FEN of the position `_root_pol_logits` was evaluated on. The bestmove
-  # fallback reads the cached prior; without the key a failure on a NEW
-  # position (before its root eval) picked a move from the PREVIOUS root.
-        self._root_pol_key: str | None = None
+        # Legacy roots use the FEN. Pilot roots also identify the history and pass count.
+        self._root_pol_key: str | tuple[str, tuple[str, ...], int] | None = None
   # Whether `_root_wdl_logits` carries the Syzygy root probe: the fresh-eval
   # fallback caches an unprobed one, which a kept cache (#1729) can hand on.
         self._root_wdl_tb_probed = False
@@ -1743,6 +1744,8 @@ class SearchWorker:
         but wasteful. Leave-multi-GPU reinstall builds the chunker then.
         """
         enabled = bool(enabled)
+        if enabled and self._eager_root_evaluator is not None:
+            raise ValueError("the root middle-block pilot requires classic Gumbel search")
         previous_gather = self._pucv_gather
         new_gather = previous_gather if gather is None else max(1, int(gather))
         if self._rpg_pool is not None or self._pucv_pool is not None:
@@ -2846,6 +2849,7 @@ class SearchWorker:
         the caller must then call ``reset_tree``. Root-parallel Gumbel keeps no
         tree across moves: False, except True for an identical position
         re-sent (no move), with the tree dropped and the root eval kept.
+        The eager root pilot also refuses to promote an existing leaf.
 
         Rerooting in place only repoints ``self._root_id`` — the discarded
         sibling subtrees stay in the arena, so the footprint climbs across a
@@ -2854,6 +2858,10 @@ class SearchWorker:
         any compaction to the move clock and bounds its cost (see
         ``_resolve_pending_compaction``).
         """
+        if self._eager_root_evaluator is not None and moves:
+            # Both pilot arms build a fresh root. A promoted leaf carries the
+            # priors, visits and value from its leaf evaluation.
+            return False
         if self._rpg_pool is not None:
   # Root-parallel Gumbel v1: no cross-move tree reuse — fresh per-candidate
   # arenas each move (design §2 "Tree reuse across moves", v1 scope).
@@ -2867,7 +2875,7 @@ class SearchWorker:
                 fen = self._tree_fen
                 self.reset_tree()
                 self._tree_fen = fen
-                if kept[2] == fen:
+                if kept[2] == self._root_eval_cache_key(root):
                     (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
                      self._root_wdl_tb_probed) = kept
                 return True
@@ -2920,7 +2928,7 @@ class SearchWorker:
         kept = (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
                 self._root_wdl_tb_probed)
         self._invalidate_root_caches()
-        if not moves and kept[2] == self._tree_fen:
+        if not moves and kept[2] == self._root_eval_cache_key(root):
             (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
              self._root_wdl_tb_probed) = kept
         return True
@@ -3318,7 +3326,7 @@ class SearchWorker:
         (the screen asks again later). Runs on the screen's helper, on its
         own copy of the root."""
         logits = self._root_pol_logits
-        if logits is None or self._root_pol_key != root.fen():
+        if logits is None or self._root_pol_key != self._root_eval_cache_key(root):
             return None
         # A row that cannot give an order raises ValueError (`ORDER_DATA_ERRORS`),
         # so the screen counts it instead of reading a silent generation order
@@ -3468,6 +3476,11 @@ class SearchWorker:
         python-chess move stack, without the walk)."""
         return root.cboard()
 
+    def _root_eval_cache_key(self, root: Position) -> str | tuple[str, tuple[str, ...], int]:
+        fen = root.fen()
+        eager = self._eager_root_evaluator
+        return fen if eager is None else (fen, tuple(root.move_history()), eager.middle_block_passes)
+
     def _ensure_root_eval_cached(self, root: Position, tb_probe) -> None:
         """Cache root NN eval once per search.
 
@@ -3475,7 +3488,8 @@ class SearchWorker:
         passing pre_pol_logits/pre_wdl_logits into each chunk skips a ~1ms GPU
         call per chunk and lets us share the encoding across chunks.
         """
-        if self._root_pol_logits is not None and self._root_wdl_logits is not None:
+        key = self._root_eval_cache_key(root)
+        if self._root_pol_key == key and self._root_pol_logits is not None and self._root_wdl_logits is not None:
             if tb_probe is not None and not self._root_wdl_tb_probed:
                 # Cached without the probe (the fresh-eval fallback's eval,
                 # kept across an identical position): probe it now, so the
@@ -3505,13 +3519,13 @@ class SearchWorker:
             tb_probe.apply([root_cb], wdl_np)
         self._root_pol_logits = pol_np
         self._root_wdl_logits = wdl_np
-        self._root_pol_key = root.fen()
+        self._root_pol_key = key
         self._root_wdl_tb_probed = tb_probe is not None
 
     def _root_eval(
         self, xs: np.ndarray, rels: np.ndarray | None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """One root evaluation: the primary, or a surviving pool device.
+        """One root evaluation. The eager pilot uses its dedicated evaluator.
 
         In multi-GPU PUCV mode the primary lives on ``devices[0]`` beside that
         device's pool worker. If it raises while the pool still has a live
@@ -3519,6 +3533,9 @@ class SearchWorker:
         so losing the first GPU does not cost every later move its search.
         Without a live pool the primary's error propagates unchanged.
         """
+        eager = self._eager_root_evaluator
+        if eager is not None:
+            return eager(xs, rels)
         source = self._rows_source()
         primary_failed = getattr(self, "_primary_failed", False)
         if not (primary_failed and source is not None):
@@ -3674,7 +3691,7 @@ class SearchWorker:
         ``searchmoves`` filter. Pure bookkeeping — no evaluator call, no tree.
         """
         logits = self._root_pol_logits
-        if logits is None or self._root_pol_key != root.fen():
+        if logits is None or self._root_pol_key != self._root_eval_cache_key(root):
             return None
   # The cached logits are the RAW head output (compact lc0_1858 on the
   # production net); the C path converts them exactly here before indexing by
@@ -3770,7 +3787,7 @@ class SearchWorker:
         if mate is not None:
             return int(mate[1])
         wdl = self._root_wdl_logits
-        if wdl is None or self._root_pol_key != root.fen():
+        if wdl is None or self._root_pol_key != self._root_eval_cache_key(root):
             return prior  # no value for this board: no value rule fires
         root_q = float(_value_scalar_from_wdl_logits(np.asarray(wdl).reshape(-1, 3)[0]))
         if (root_q <= _UNSEARCHED_LOST_DRAW_Q and draws
@@ -4231,7 +4248,7 @@ class SearchWorker:
                                  self._root_wdl_tb_probed)
         self.reset_tree()
         self._tree_fen = root.fen()
-        if key == root.fen():
+        if key == self._root_eval_cache_key(root):
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
             self._root_pol_key, self._root_wdl_tb_probed = key, probed
 
@@ -4385,7 +4402,7 @@ class SearchWorker:
         else:
             self.restore_classic_search_path()
         self._tree_fen = root.fen()
-        if key == root.fen():
+        if key == self._root_eval_cache_key(root):
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
             self._root_pol_key, self._root_wdl_tb_probed = key, probed
         self._flush_device_notes()
@@ -6211,6 +6228,9 @@ class SearchWorker:
         evaluator: Any,
         abandon_event: threading.Event | None = None,
     ) -> float:
+        # Native Gumbel uses the leaf evaluator if either root head is missing.
+        if getattr(self, "_eager_root_evaluator", None) is not None:
+            self._ensure_root_eval_cached(root, tb_probe)
         # Opt-in abandon (ponder / `go infinite` only, `_run_one_chunk`'s
         # ``abandon_on_stop``): polled between NN batches; True discards the
         # in-flight remainder of this chunk. The action returned for an
