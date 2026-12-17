@@ -38,7 +38,13 @@ about 8 Elo as not mattering.
 
 - **WINNER = W** (w_wdl 0.1) if the pooled estimate is **above 0**; otherwise **M** (0.25).
 - The output states the interval, and **"chosen, not resolved"** when it includes zero.
-- **UNREAD** (any 256 cell missing or invalid after its one allowed rerun) or a W false-resignation stop: **M**.
+- A W false-resignation stop (in the sealed run's `end.json` or `lines_stopped/W.json`): **M**, as the reader
+  prints.
+- With any 256 cell missing, refused or invalid, the reader names **no winner** (status UNREAD, winner null,
+  exit 1). GPU gate refusals alone are never a decision: they are retried (below), and the block stops if the gate
+  keeps refusing.
+- **Operator rule:** if the reader reads UNREAD after every 256 cell was attempted and any cell that died before its
+  result row has had its one completed whole rerun, M continues.
 - The match at 100 simulations (100 pairs per generation, run once after the 256 cells) and the value calibration
   are reported only.
 
@@ -84,12 +90,13 @@ same overrides on both seats, 600-ply cap scored as a draw, threefold, temperatu
 set -euo pipefail
 [[ ! -v CAE_ALLOW_BUSY_GPU && ! -v CAE_GPU_GATE_PASSED && ! -v CAE_GPU_GATE_TEST && ! -v CHESS_ANTI_ENGINE_LIVE_CONFIG ]]
 : "${W:?}" "${PY:?}" "${RUN:?}" "${OPEN:?}" "${TB:?}" "${O:?}"
-cd "$W"; [[ -z "$(git status --porcelain)" ]]
+cd "$W"; [[ -z "$(git status --porcelain)" && -s "$RUN/end.json" ]]
+[[ "$(git rev-parse HEAD)" == "$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["revision"])' "$RUN/start.json")" ]]
 mkdir "$O"
 echo "067675c264fb6b88251a2afdcdb298a720646a19b26aa1a90e7ca779eaf2a4de  $OPEN/eval.pgn" | sha256sum --strict -c
 G=c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold
-cell() {  # cell <g> <sims> <pairs> <seed> <dir>
-  local g=$1 sims=$2 pairs=$3 seed=$4 d=$5 rc=0
+cell() {  # cell <g> <sims> <pairs> <seed> <dir>; a gate refusal (rc 8, no game log) is retried, not an attempt
+  local g=$1 sims=$2 pairs=$3 seed=$4 d=$5 rc i
   mkdir -p "$d"
   for L in W M; do
     sha=$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1]))['outputs']['model_avg']['sha256'])" \
@@ -97,6 +104,8 @@ cell() {  # cell <g> <sims> <pairs> <seed> <dir>
     cp "$RUN/$L/loop/gen_$(printf %04d "$g")/train/model_avg.pt" "$d/$L$g.pt"
     echo "$sha  $d/$L$g.pt" | sha256sum --strict -c
   done
+  for i in $(seq 1 30); do
+  rc=0
   PYTHONPATH="$W" "$PY" -u scripts/arena_standard.py --mode matched_sims --search-shape training \
     --sims "$sims" --games $((2 * pairs)) --openings "$OPEN/eval.pgn" --opening-plies 16 \
     --max-plies 600 --on-max-plies draw --draw-rule threefold --temperature 0.1 \
@@ -106,13 +115,19 @@ cell() {  # cell <g> <sims> <pairs> <seed> <dir>
     --label "vlw-W$g-vs-M$g-$sims" --out "$d/match.jsonl" --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" \
     > "$d/match.log" 2>&1 || rc=$?
   echo "$rc" > "$d/match.rc"
+  if [[ $rc == 8 && ! -s "$d/match.jsonl" && ! -e "$d/games.jsonl" ]]; then
+    mv "$d/match.log" "$d/match.refused.$i.log"; sleep 20; continue   # refused before any game
+  fi
+  return 0
+  done
+  return 8   # the gate refused 30 times: stop the block, decide nothing
 }
 for sims in 256 100; do
   pairs=$([[ $sims == 256 ]] && echo 250 || echo 100); base=$([[ $sims == 256 ]] && echo 2026121800 || echo 2026121810)
   for g in 252 253 254 255; do
-    cell "$g" "$sims" "$pairs" $((base + g - 252)) "$O/g${g}_$sims"
+    cell "$g" "$sims" "$pairs" $((base + g - 252)) "$O/g${g}_$sims" || exit 8
     if [[ ! -s "$O/g${g}_$sims/match.jsonl" ]]; then   # died before its result row: one whole rerun, never resumed
-      cell "$g" "$sims" "$pairs" $((base + g - 252)) "$O/rerun/g${g}_$sims"
+      cell "$g" "$sims" "$pairs" $((base + g - 252)) "$O/rerun/g${g}_$sims" || exit 8
     fi
   done
 done
@@ -126,8 +141,11 @@ seat digests from the run's own train manifests on the right seats, the openings
 `resumed_pairs` 0, `game_log_agrees` true, the registered games, pairs, simulations and seed, threefold, temperature
 0.1, no noise, the five search values on both seats, a 600-ply cap with at most 1% of games unresolved; and its
 recount from the game log (pairs, pentanomial, score, Elo) and from the PGN (player names compared exactly with
-`W<g>` / `M<g>`) agrees with the row. A cell that dies before its result row is rerun whole once in `rerun/`;
-otherwise an invalid 256 cell makes the decision UNREAD (M continues).
+`W<g>` / `M<g>`) agrees with the row; a malformed row, game log or PGN makes the cell invalid. A GPU gate refusal
+(exit 8 before any game) is not an attempt: the block waits 20 s and retries the same cell, up to 30 times, keeping
+each refused log as `match.refused.<i>.log`, and stops with exit 8 if the gate still refuses. A cell that dies before
+its result row is rerun whole once in `rerun/`. The reader requires the sealed run (`end.json`) and exits 1 with no
+winner whenever a 256 cell is missing or invalid; the operator rule above then applies.
 
 ## Budget
 

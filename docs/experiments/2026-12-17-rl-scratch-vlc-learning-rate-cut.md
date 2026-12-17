@@ -67,7 +67,7 @@ constant 0.25 instead is caught by `tests/test_vlc.py`).
 ## Code and commands
 
 [Supervisor](../../scripts/vlc_control.py), [generation child](../../scripts/rl_vlc_phase.py),
-[generation checks and forks](../../scripts/vlc_checks.py), [cells](../../scripts/vlc_matches.py),
+[generation checks and forks](../../scripts/vlc_checks.py), [cells](https://github.com/jjoshua2/DeepFin/blob/676ae9942/scripts/vlc_matches.py) (removed later),
 [calibration](../../scripts/vlc_calibration.py). They reuse VTP's
 generation audit (`tied_phase_checks.Phase`), admission check, safety stop, fork inventory, match arguments and
 estimator; VTP's behaviour is unchanged.

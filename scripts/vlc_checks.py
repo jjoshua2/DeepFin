@@ -1,6 +1,6 @@
 """VLW forks of Q247 and the audit of one sealed generation. CPU only, no GPU child.
 
-The line set, N and the run-name prefix below drive the supervisor, the cells and the calibration.
+The line set, N and the run-name prefix below drive the supervisor and the calibration.
 Two lines continue Q247 (run_VLRQ generation 247) in a private copy: M (w_wdl 0.25) and W (w_wdl 0.1),
 both at lr 2.5e-4 with value-head multiplier 0.5, sqrt value game weighting and the heads-only collect
 forward. Everything else is Q247's sealed recipe. The checks reuse VTP's Phase
