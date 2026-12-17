@@ -217,3 +217,13 @@ def test_converter_removes_its_temporary_file_when_writing_fails(
         _convert(book, out)
     assert list(tmp_path.glob(".tmp-*")) == []
     assert not out.exists()
+
+
+def test_converter_removes_its_temporary_file_when_replacing_fails(
+    book: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "book.openings.txt"
+    out.mkdir()  # os.replace cannot put a file over a directory
+    with pytest.raises(IsADirectoryError):
+        _convert(book, out, "--force")
+    assert list(tmp_path.glob(".tmp-*")) == []

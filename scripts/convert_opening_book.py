@@ -155,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
     games, tmp = convert(args.source, args.out, cap=args.max_plies_cap)
     try:
         bad = verify(args.source, tmp, pairs)
+        if not bad:
+            os.replace(tmp, args.out)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -162,7 +164,6 @@ def main(argv: list[str] | None = None) -> int:
         tmp.unlink(missing_ok=True)
         print(f"refused: the converted book differs from the PGN loader at {', '.join(bad)}", file=sys.stderr)
         return 1
-    os.replace(tmp, args.out)
     print(f"wrote {args.out}: {games} games, cap {args.max_plies_cap} plies, "
           f"verified max_plies:max_games {', '.join(f'{p}:{g}' for p, g in pairs)} against the PGN loader")
     return 0
