@@ -76,8 +76,11 @@ and compares every output.
   (for example a 3-4-man set without KPvKP) let Fathom answer a root
   en-passant capture that python-chess refuses
   (`8/8/8/3pP3/8/8/k7/4K3 w - d6 0 1`: `outcome_result` "1-0" against None).
-  The gate now also requires every material up to the largest table; such a
-  set keeps python-chess. A complete set passes the gate as before, so the run
+  The gate now also requires every material up to the largest table (so a
+  path with the 7-man tables, which lack the bare-king materials, keeps
+  python-chess) and no table in two directories; such a set keeps
+  python-chess. A position Fathom refuses as illegal is now answered by
+  python-chess. A complete set passes the gate as before, so the run
   above is unaffected.
 - After the full run, the python-chess opener became an argument of
   `label_tables.get_label_tablebase` (to break an import cycle); no probe

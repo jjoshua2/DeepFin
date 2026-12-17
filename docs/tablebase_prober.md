@@ -644,6 +644,12 @@ answers can be exact:
   the file stems, and every header validates. A closed set missing a material
   is not enough: Fathom's root search counts an en-passant capture into a
   present table where python-chess skips it and then misses the absent table.
+  No table may sit in two directories of the path (Fathom reads the first
+  copy, python-chess the last). The published 7-man set has no tables with a
+  bare king, so a path with 7-man directories keeps python-chess (exact, but
+  without the speed-up); the production 3-6 pair passes.
+- A position Fathom refuses as illegal (no legal game reaches one) is answered
+  by python-chess for that probe; the handle stays on the C prober.
 - Positions with more men than the loaded tables are answered by a
   line-for-line port of python-chess's capture search (`probe_ab`,
   `probe_wdl`, `probe_dtz_no_ep`, `probe_dtz`) that asks C at each node it can
@@ -655,7 +661,9 @@ answers can be exact:
 Otherwise the handle keeps the python-chess reader and logs why once: an
 incomplete set, a second label path in one process (the C prober is a
 process-wide singleton), a C set already loaded by another reader (the UCI
-engine), or a C set re-initialised during the handle's life (the generation is
+engine; with two label paths, such as `syzygy_path` and a different
+`syzygy_rescore_path`, the first one called gets the C prober), or a C set
+re-initialised during the handle's life (the generation is
 checked before and after each C probe; on a change the handle drops to
 python-chess for good). A forked child re-initialises its own copy.
 

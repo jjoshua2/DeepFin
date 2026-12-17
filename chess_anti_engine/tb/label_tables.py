@@ -79,6 +79,11 @@ class _CNotExact(RuntimeError):
     to python-chess for good and that probe is answered by python-chess."""
 
 
+class _CRefusesPosition(Exception):
+    """Fathom refuses this position as illegal; python-chess answers this one
+    probe and the handle stays on the C prober."""
+
+
 class _StaleCTables(_CNotExact):
     """The C table set changed under this handle (another loader re-initialised it)."""
 
@@ -114,8 +119,9 @@ class FathomLabelTablebase:
             value = fn(board.fen())
         except ValueError:
             # Fathom's legality gate (docs/tablebase_prober.md, "Where the two
-            # probers answer differently", 1 and 2): no legal game reaches it.
-            value = None
+            # probers answer differently", 1 and 2): no legal game reaches it,
+            # but python-chess may answer, so python-chess answers this probe.
+            raise _CRefusesPosition(board.fen()) from None
         if _tb_ext.generation() != self._generation:
             raise _StaleCTables(self.path)
         return value
@@ -324,6 +330,8 @@ class LabelTablebase:
         if fathom is not None:
             try:
                 return fathom.probe_wdl(board)
+            except _CRefusesPosition:
+                pass
             except _CNotExact as exc:
                 self._demote(str(exc))
         return int(self._python_handle().probe_wdl(board))
@@ -333,6 +341,8 @@ class LabelTablebase:
         if fathom is not None:
             try:
                 return fathom.probe_dtz(board)
+            except _CRefusesPosition:
+                pass
             except _CNotExact as exc:
                 self._demote(str(exc))
         return int(self._python_handle().probe_dtz(board))
@@ -402,12 +412,25 @@ def _why_not_fathom(path: str) -> str | None:
     python-chess's ``probe_ab`` skips it and then misses the table). The
     C-load half (Fathom registered every table, each header parses) is checked
     after ``init`` in :func:`_load_locked`."""
-    from chess_anti_engine.utils.syzygy import _table_stems, require_complete_table_set
+    from chess_anti_engine.utils.syzygy import (
+        SEPARATOR,
+        _loadable_stems,
+        _table_stems,
+        require_complete_table_set,
+    )
 
     try:
         require_complete_table_set(path, what="syzygy_path")
     except ValueError as exc:
         return f"not a complete, closed table set ({exc})"
+    # Fathom opens a table's first copy along the path, python-chess its last.
+    seen: dict[tuple[str, str], str] = {}
+    for part in (p.strip() for p in path.split(SEPARATOR) if p.strip()):
+        for ext, stems in zip(("rtbw", "rtbz"), _loadable_stems(part)):
+            for stem in stems:
+                if (stem, ext) in seen:
+                    return f"{stem}.{ext} is in both {seen[stem, ext]!r} and {part!r}"
+                seen[stem, ext] = part
     wdl, _dtz = _table_stems(path)
     largest = max((len(stem) - 1 for stem in wdl), default=0)  # stem minus the 'v'
     missing = _missing_materials(wdl, largest)

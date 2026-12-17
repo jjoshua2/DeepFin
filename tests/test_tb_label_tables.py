@@ -215,6 +215,30 @@ def test_a_c_answer_that_cannot_be_exact_drops_to_python_chess(monkeypatch) -> N
     assert handle.fallback_reason == "stand-in"
 
 
+def test_a_table_in_two_directories_keeps_python_chess(tmp_path: Path) -> None:
+    # Fathom reads a table's first copy along the path, python-chess its last.
+    first, second = tmp_path / "a", tmp_path / "b"
+    shutil.copytree(SMOKE, first)
+    second.mkdir()
+    for ext in ("rtbw", "rtbz"):
+        shutil.copy(Path(SMOKE, f"KQvK.{ext}"), second)
+    handle = tbmod.get_label_tablebase(f"{first}:{second}")
+    assert handle is not None
+    assert handle.backend == "python-chess"
+    assert "KQvK.rtbw" in (handle.fallback_reason or "")
+
+
+def test_a_position_fathom_refuses_is_answered_by_python_chess() -> None:
+    handle = tbmod.get_label_tablebase(SMOKE)
+    assert handle is not None
+    # A pawn on the first rank: Fathom refuses it, python-chess reads the table.
+    board = chess.Board("k7/8/1K6/8/8/8/8/6P1 b - - 0 1")
+    reference = chess.syzygy.open_tablebase(SMOKE)
+    for name in ("probe_wdl", "probe_dtz"):
+        assert _probe(getattr(handle, name), board) == _probe(getattr(reference, name), board)
+    assert handle.backend == "fathom"  # one refused position does not demote
+
+
 def test_no_tables_means_no_handle(tmp_path: Path) -> None:
     assert tbmod.get_label_tablebase("") is None
     assert tbmod.get_label_tablebase(str(tmp_path / "missing")) is None
