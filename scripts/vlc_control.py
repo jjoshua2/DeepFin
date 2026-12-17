@@ -1,0 +1,704 @@
+"""CPU supervisor and deterministic recount for VLC: two Q247 lines at lr 2.5e-4 (M) and 1e-4 (L).
+
+Schedule, fixed at the claim: the identity collect I, then M248, L248, M249, L249, ... M271,
+L271, then 96 match cells. Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
+
+    run     --permit P --sha256 S                       single use: claims the run and starts it
+    resume  --permit P --sha256 S --start-sha256 T      after a host stop or a deliberate pause
+    verify  --permit P --sha256 S --end-sha256 E        offline; the only deciding command
+
+Exit 0 is the end seal, 75 a resumable stop (marker, signal, disk, clock), 13 a terminal stop
+(stopped.json: budget, failed child, invalid generation, false resignation, identity).
+A resume starts at the first unsealed job; partial work is moved aside, never deleted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import tied_control as tc
+from scripts import vlc_checks, vlc_matches
+from scripts.tied_prepare import check, read, regular, sha, write
+from scripts.vlc_checks import BASE, LINES, LR, MULT, N, SOURCE, WEIGHTINGS
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTROL = ROOT / "scripts/vlc_control.py"
+PHASE = ROOT / "scripts/rl_vlc_phase.py"
+MATCH = ROOT / "scripts/bt4_node_odds_match.py"
+NS = 10**9
+GIB = 2**30
+TOOL, TAG = "rl_vlc_phase", "VLC"
+ROSTER = {"run", "bank", "revision", "native", "gpu_python", "weighting", "weighting_evidence", "vsc"}
+
+# Wall-time budget from the claim. Estimate 8.9 h of GPU jobs (see the record).
+BUDGET_S = 15 * 3600
+RESERVE_S = {"identity": 900, "generation": 1200, "cell": 600}
+
+# Disk, from VTP-20261216's real sizes: a generation 590 MiB, 64 cells 34 MiB, VSC's collect
+# 232 MiB, one copy of Q247's retained lineage 3.8 GiB (L hard-links M's copy).
+JOB_BYTES = {"identity": 300 * 2**20, "generation": 640 * 2**20, "cell": 2 * 2**20}
+PREPARE_BYTES = 4 * GIB
+RUN_FLOOR = 10 * GIB  # must remain after every projected write, checked at each dispatch
+CHILD_FLOOR = 8 * GIB  # checked while a child runs
+MEMORY_KIB = 20 * 2**20
+
+# Pre-entry identity: VSC's first pair, heads-only mode, at the new pin.
+VSC_NAME = "VSC-20261216"
+VSC_REVISION = "99310635fb4ce6e73e19d3a880f5e58fa61095bf"
+VSC_END = "c1b5bbb1325c103eeeae4b1b53fd040b55a130a432fbfa3c683732c881213de9"
+IDENTITY_INDEX = 2
+IDENTITY_LABEL = "0_2_T"
+IDENTITY_FIELDS = (
+    "seed", "checkpoint_sha256", "openings_sha256", "openings_seed", "worker_seeds", "games", "rows", "plies",
+    "shards", "starts_sha256", "games_sha256", "content_sha256", "identity",
+)
+
+EXIT_PAUSED, EXIT_STOPPED = 75, 13
+RECORD = re.compile(r"^(?P<label>.+)_a(?P<k>\d{2})_(?P<i>\d)\.json$")
+
+
+class Interrupted(Exception):
+    """A resumable stop: marker, signal, disk or memory floor, clock discontinuity."""
+
+
+class Stopped(Exception):
+    """A terminal stop. The run has no verdict."""
+
+
+# ── Registration ───────────────────────────────────────────────────────────
+
+
+def plan() -> list[dict]:
+    jobs: list[dict] = [{"label": "I", "kind": "identity"}]
+    for g in range(BASE + 1, BASE + N + 1):
+        jobs.extend({"label": f"{line}{g}", "kind": "generation", "line": line, "generation": g} for line in LINES)
+    jobs.extend({"kind": "cell", **row} for row in vlc_matches.plan())
+    return jobs
+
+
+def projected_bytes(jobs: list[dict], prepared: bool) -> int:
+    return sum(JOB_BYTES[j["kind"]] for j in jobs) + (0 if prepared else PREPARE_BYTES)
+
+
+def identity_dest(run: Path) -> Path:
+    return run / "identity" / IDENTITY_LABEL
+
+
+def boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def canonical(action: str, permit: str, pin: str, start_sha: str | None = None) -> list[str]:
+    tail: list[str] = [] if start_sha is None else ["--start-sha256", start_sha]
+    return ["-IB", str(CONTROL), action, "--permit", permit, "--sha256", pin, *tail]
+
+
+def authorization(permit: Path, pin: str) -> dict:
+    check(permit.is_absolute() and sha(permit) == pin, "external permit digest")
+    a = read(permit)
+    check(set(a) == ROSTER, "permit fields")
+    tc.source(a)
+    bank, run, vsc = Path(a["bank"]), Path(a["run"]), Path(a["vsc"])
+    check(
+        bank.resolve(strict=True) == bank
+        and run.parent.resolve(strict=True) == run.parent
+        and not run.is_relative_to(bank)
+        and not run.is_relative_to(ROOT)
+        and re.fullmatch(r"VLC-\d{8}", run.name) is not None,
+        "private run path",
+    )
+    check(type(a["weighting"]) is str and a["weighting"] in WEIGHTINGS, "unregistered weighting")
+    ev = a["weighting_evidence"]
+    check(isinstance(ev, dict) and set(ev) == {"file", "sha256"}, "weighting evidence fields")
+    evidence = Path(str(ev["file"]))
+    check(evidence.is_absolute() and sha(evidence) == ev["sha256"], "weighting evidence")
+    check(
+        vsc.resolve(strict=True) == vsc
+        and vsc.name == VSC_NAME
+        and not vsc.is_relative_to(run)
+        and sha(vsc / "end.json") == VSC_END,
+        "VSC evidence",
+    )
+    c, _ = vlc_checks.q247(bank)
+    opening = c["inputs"]["train_openings"]
+    return dict(
+        **a,
+        permit=str(permit),
+        pin=pin,
+        base=BASE,
+        source=SOURCE,
+        N=N,
+        lr=dict(LR),
+        mult=MULT,
+        budget_s=BUDGET_S,
+        stop_all=str(bank / "STOP_ALL"),
+        pause=str(bank / SOURCE / "loop/PAUSE"),
+        train_jsonl=opening["path"],
+        train_sha256=opening["sha256"],
+        syzygy=c["config"]["settings"]["syzygy"],
+        rungs=dict(vlc_matches.RUNGS),
+    )
+
+
+def start(a: dict, pid: int, wall: int, mono: int, boot: str) -> dict:
+    return dict(**a, pid=pid, wall=wall, mono=mono, boot=boot, deadline=wall + BUDGET_S * NS)
+
+
+# ── Stop conditions ────────────────────────────────────────────────────────
+
+_signals: list[int] = []
+
+
+def interrupted(signum: int, _frame: object) -> None:
+    _signals.append(signum)
+
+
+def markers(si: dict) -> list[Path]:
+    run, bank = Path(si["run"]), Path(si["bank"])
+    loops = [run, *(run / line / "loop" for line in LINES), bank / SOURCE / "loop"]
+    return [Path(si["stop_all"]), Path(si["pause"]), *(p / m for p in loops for m in ("STOP", "PAUSE"))]
+
+
+def boundary(si: dict, att: dict, wall: int, mono: int, reserve: int = 0) -> str | None:
+    """Clock continuity within one attempt, then the budget from the claim."""
+    elapsed = mono - att["mono"]
+    if elapsed < 0 or abs(wall - att["wall"] - elapsed) > 3 * NS:
+        return "clock"
+    if max(att["wall"] + elapsed, wall) + reserve * NS >= si["deadline"]:
+        return "budget"
+    return None
+
+
+def stop_reason(si: dict, att: dict, reserve: int = 0, dispatch_bytes: int | None = None) -> str | None:
+    if _signals:
+        return "signal"
+    reason = boundary(si, att, time.time_ns(), time.monotonic_ns(), reserve)
+    if reason:
+        return reason
+    if any(os.path.lexists(p) for p in markers(si)):
+        return "marker"
+    free = shutil.disk_usage(si["run"]).free
+    if dispatch_bytes is None:
+        return "disk" if free <= CHILD_FLOOR else None
+    if free < dispatch_bytes + RUN_FLOOR:
+        return "disk"
+    mem = next(x for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable:"))
+    return "memory" if int(mem.split()[1]) < MEMORY_KIB else None
+
+
+def halt(reason: str) -> None:
+    if reason == "budget":
+        raise Stopped("budget")
+    raise Interrupted(reason)
+
+
+# ── Attempts ───────────────────────────────────────────────────────────────
+
+
+def attempts(run: Path) -> list[dict]:
+    folder = run / "attempts"
+    found = sorted(folder.iterdir())
+    out = []
+    for k, p in enumerate(found):
+        check(p.name == f"{k:02d}.json", "attempt roster")
+        out.append(read(regular(p)))
+    return out
+
+
+def current_attempt(run: Path) -> dict:
+    found = attempts(run)
+    check(bool(found), "no attempt")
+    return found[-1]
+
+
+def check_attempts(si: dict, found: list[dict], start_hash: str) -> None:
+    run = Path(si["run"])
+    check(bool(found), "no attempt")
+    for k, att in enumerate(found):
+        expected = canonical("run" if k == 0 else "resume", si["permit"], si["pin"], None if k == 0 else start_hash)
+        check(
+            att["k"] == k
+            and att["start"] == start_hash
+            and att["argv"] == expected
+            and type(att["pid"]) is int
+            and att["pid"] > 1,
+            "attempt record",
+        )
+        for item in att["aside"]:
+            check(os.path.lexists(run / "aside" / f"{k:02d}" / item), "aside item missing")
+        if k == 0:
+            check(
+                att["aside"] == []
+                and (att["pid"], att["wall"], att["mono"], att["boot"]) == (si["pid"], si["wall"], si["mono"], si["boot"]),
+                "claim attempt",
+            )
+        else:
+            check(att["wall"] > found[k - 1]["wall"], "attempt order")
+    aside = run / "aside"
+    check({p.name for p in aside.iterdir()} <= {f"{k:02d}" for k in range(len(found))}, "aside roster")
+
+
+def require_parent(run: Path, label: str) -> None:
+    """Called by every GPU child: started by this attempt's supervisor for this exact request."""
+    si = read(run / "start.json")
+    att = current_attempt(run)
+    parent = os.getppid()
+    check(att["pid"] == parent > 1 and run == Path(si["run"]), "wrong supervisor")
+    args = Path(f"/proc/{parent}/cmdline").read_bytes().rstrip(b"\0").decode().split("\0")
+    check(args[1:] == att["argv"] and sha(Path(si["permit"])) == si["pin"], "unapproved supervisor")
+    request = read(run / "active.json")
+    check(
+        request["argv"] == sys.orig_argv
+        and request["label"] == label
+        and request["attempt"] == att["k"]
+        and request["start"] == sha(run / "start.json")
+        and not os.path.lexists(run / "end.json")
+        and not os.path.lexists(run / "stopped.json"),
+        "not active job",
+    )
+    reason = stop_reason(si, att)
+    check(reason is None, f"stop: {reason}")
+
+
+# ── The schedule ───────────────────────────────────────────────────────────
+
+
+def identity_compare(si: dict) -> dict:
+    """VSC's pair-2 heads-only collect, repeated at this pin. Any difference stops entry."""
+    from scripts import head_timing_collect as h
+
+    bank = Path(si["bank"])
+    new = h.check(bank, identity_dest(Path(si["run"])), IDENTITY_INDEX, True, si["revision"])
+    old = h.check(bank, Path(si["vsc"]) / IDENTITY_LABEL, IDENTITY_INDEX, True, VSC_REVISION)
+    differences = [k for k in IDENTITY_FIELDS if new[k] != old[k]]
+    return {
+        "same": not differences,
+        "differences": differences,
+        "new": {k: new[k] for k in IDENTITY_FIELDS},
+        "vsc": {k: old[k] for k in IDENTITY_FIELDS},
+    }
+
+
+class Run:
+    """Record and replay the fixed schedule. Only live mode starts children or writes."""
+
+    def __init__(self, si: dict, live: bool) -> None:
+        self.si = si
+        self.run, self.bank = Path(si["run"]), Path(si["bank"])
+        self.live = live
+        self.start_hash = sha(self.run / "start.json")
+        self.jobs = self.run / "jobs"
+        self.attempts = attempts(self.run)
+        check_attempts(si, self.attempts, self.start_hash)
+        self.att = self.attempts[-1]
+        self.clock: dict[int, int] = {}
+        self.closed = -1
+        self.trace: list[dict] = []
+        self.plan = plan()
+
+    # requests
+    def argv(self, spec: dict) -> list[str]:
+        py, run = self.si["gpu_python"], str(self.run)
+        if spec["kind"] == "identity":
+            return [py, "-IBu", str(PHASE), "identity", "--run", run, "--start-sha", self.start_hash]
+        if spec["kind"] == "generation":
+            return [py, "-IBu", str(PHASE), "generation", "--run", run, "--start-sha", self.start_hash,
+                    "--line", spec["line"], "--generation", str(spec["generation"])]
+        row = {k: v for k, v in spec.items() if k != "kind"}
+        return [py, "-Bsu", str(MATCH), *vlc_matches.argv(self.run, self.bank, self.si, row)]
+
+    def dest(self, spec: dict) -> Path:
+        if spec["kind"] == "identity":
+            return identity_dest(self.run)
+        if spec["kind"] == "generation":
+            return self.run / spec["line"] / "loop" / f"gen_{spec['generation']:04d}"
+        return self.run / "cells" / spec["label"]
+
+    def request(self, spec: dict, k: int) -> dict:
+        prepared = None if spec["kind"] == "identity" else sha(self.run / "prepared.json")
+        return {"label": spec["label"], "argv": self.argv(spec), "start": self.start_hash, "attempt": k,
+                "prepared": prepared}
+
+    def records(self, label: str) -> list[tuple[Path, dict]]:
+        found = []
+        for p in self.jobs.glob(f"{glob_escape(label)}_a*_*.json"):
+            m = RECORD.match(p.name)
+            if m and m["label"] == label:
+                found.append(((int(m["k"]), int(m["i"])), p))
+        found.sort()
+        return [(p, read(regular(p))) for _, p in found]
+
+    # execution
+    def launch(self, request: dict, log: Path, kind: str, reserve: int, remaining: int) -> dict:
+        active = self.run / "active.json"
+        reason = stop_reason(self.si, self.att, reserve, remaining)
+        if reason:
+            halt(reason)
+        write(active, request)
+        env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+        stop = None
+        with log.open("xb") as f:
+            wall, begin = time.time_ns(), time.monotonic_ns()
+            child = subprocess.Popen(request["argv"], start_new_session=True, env=env,
+                                     cwd=self.run if kind != "cell" else ROOT, stdin=subprocess.DEVNULL,
+                                     stdout=f, stderr=subprocess.STDOUT)
+            try:
+                while child.poll() is None:
+                    stop = stop_reason(self.si, self.att, 20)
+                    if stop:
+                        break
+                    time.sleep(0.25)
+            finally:
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGTERM)
+                    try:
+                        child.wait(timeout=6)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        child.wait(timeout=5)
+            end, done = time.monotonic_ns(), time.time_ns()
+            code = child.returncode
+        if code == 0:
+            stop = None
+        elif code != 8 and stop is None:
+            stop = stop_reason(self.si, self.att)  # a signal or marker that arrived with the child's exit
+        check(read(active) == request, "active request changed")
+        active.unlink()
+        return {"request": request, "wall": wall, "begin": begin, "end": end, "done": done, "code": code,
+                "log": sha(log), "interrupted": stop, "attempt": request["attempt"]}
+
+    def job(self, index: int) -> int:
+        spec = self.plan[index]
+        label, kind = spec["label"], spec["kind"]
+        reserve = RESERVE_S[kind]
+        refusals: dict[int, int] = {}
+        for path, rec in self.records(label):
+            if self.accept(spec, path, rec, reserve, refusals):
+                return rec["end"] - rec["begin"]
+        if not self.live:
+            raise ValueError(f"unsealed job {label}")
+        k = self.att["k"]
+        check(k > self.closed, "attempt already interrupted")
+        dest = self.dest(spec)
+        remaining = projected_bytes(self.plan[index:], (self.run / "prepared.json").exists())
+        while refusals.get(k, 0) < 4:
+            check(not os.path.lexists(dest), "occupied output")
+            tc.source(self.si)
+            check(sha(self.run / "start.json") == self.start_hash, "changed claim")
+            name = f"{label}_a{k:02d}_{refusals.get(k, 0)}"
+            path, log = self.jobs / (name + ".json"), self.jobs / (name + ".log")
+            rec = self.launch(self.request(spec, k), log, kind, reserve, remaining)
+            write(path, rec)
+            if rec["interrupted"]:
+                halt(rec["interrupted"])
+            try:
+                if self.accept(spec, path, rec, reserve, refusals):
+                    return rec["end"] - rec["begin"]
+            except ValueError as exc:
+                raise Stopped(f"{label}: {exc}") from exc
+            time.sleep(20)
+        raise Stopped(f"{label}: exhausted gate retries")
+
+    def accept(self, spec: dict, path: Path, rec: dict, reserve: int, refusals: dict[int, int]) -> bool:
+        """Validate one record in order. True for the job's success, False for a refusal or interruption."""
+        k = rec["attempt"]
+        check(0 <= k < len(self.attempts) and k > self.closed, "record outside its attempt")
+        check(rec["request"] == self.request(spec, k), "unexpected launch")
+        log = path.with_suffix(".log")
+        check(rec["log"] == sha(log), "log changed")
+        retry = refusals.get(k, 0)
+        check(path.name == f"{spec['label']}_a{k:02d}_{retry}.json", "record order")
+        att = self.attempts[k]
+        last = self.clock[k] if k in self.clock else int(att["mono"])
+        check(last + (20 * NS if retry else 0) <= rec["begin"] < rec["end"], "job order")
+        check(k + 1 == len(self.attempts) or rec["done"] < self.attempts[k + 1]["wall"], "record after next attempt")
+        self.clock[k] = rec["end"]
+        entry = {"name": path.stem, "sha": sha(path), "code": rec["code"], "ns": rec["end"] - rec["begin"],
+                 "attempt": k, "interrupted": rec["interrupted"]}
+        if rec["interrupted"] is not None:
+            check(rec["interrupted"] in ("signal", "clock", "marker", "disk") and rec["code"] not in (0, 8),
+                  "interruption record")
+            self.closed = k
+            self.trace.append(entry)
+            return False
+        check(boundary(self.si, att, rec["wall"], rec["begin"], reserve) is None
+              and boundary(self.si, att, rec["done"], rec["end"]) is None, "clock or budget")
+        tc.admission(log.read_text(), spec["kind"] != "cell", rec["code"], TOOL, TAG)
+        self.trace.append(entry)
+        if rec["code"] == 0:
+            return True
+        refusals[k] = retry + 1
+        check(refusals[k] < 4, "exhausted gate retries")
+        return False
+
+    def prepared(self) -> dict:
+        if self.live and not (self.run / "prepared.json").exists():
+            reason = stop_reason(self.si, self.att, RESERVE_S["generation"], projected_bytes(self.plan[1:], False))
+            if reason:
+                halt(reason)
+
+            def ready() -> None:
+                stop = stop_reason(self.si, self.att, RESERVE_S["generation"])
+                if stop:
+                    halt(stop)
+
+            vlc_checks.prepare(self.run, self.bank, ready)
+        return vlc_checks.verify_prepared(self.run, self.bank)
+
+    def post(self, spec: dict, results: dict) -> dict:
+        """Validity after a sealed job. In live mode any failure is terminal."""
+        try:
+            if spec["kind"] == "identity":
+                out = identity_compare(self.si)
+                check(out["same"], "identity differs from VSC: " + ",".join(out["differences"]))
+                return out
+            if spec["kind"] == "generation":
+                line, g = spec["line"], spec["generation"]
+                row = vlc_checks.check_generation(self.run, self.bank, line, g)
+                if not self.live:
+                    tc.verify_actor(self.dest(spec), g, None, self.bank / SOURCE / f"loop/gen_{BASE:04d}")
+                row.update(generation=g, seal=sha(self.dest(spec) / "phase.json"))
+                results[line].append(row)
+                row["wilson_lower"] = tc.safety(results[line])
+                return row
+            row = {k: v for k, v in spec.items() if k != "kind"}
+            vlc_matches.check(self.run, self.bank, self.si, row)
+            return dict(row, seal=sha(self.dest(spec) / "DONE"))
+        except ValueError as exc:
+            if self.live:
+                raise Stopped(f"{spec['label']}: {exc}") from exc
+            raise
+
+    def finish(self) -> dict:
+        results: dict[str, list[dict]] = {line: [] for line in LINES}
+        identity: dict = {}
+        cells = []
+        prepared: dict = {}
+        for index, spec in enumerate(self.plan):
+            if spec["kind"] == "generation" and not prepared:
+                prepared = self.prepared()
+            ns = self.job(index)
+            out = self.post(spec, results)
+            out["ns"] = ns
+            if spec["kind"] == "identity":
+                identity = out
+            elif spec["kind"] == "cell":
+                cells.append(out)
+            if self.live:
+                print(f"validated {spec['label']} after {ns / NS:.2f}s", flush=True)
+        for line in LINES:
+            expected = {f"gen_{g:04d}" for g in range(BASE + N + 1)}
+            check({p.name for p in (self.run / line / "loop").glob("gen_*")} == expected, "generation roster")
+        check({p.name for p in (self.run / "cells").iterdir()} == {c["label"] for c in cells}, "cell roster")
+        check({p.name for p in (self.run / "identity").iterdir()} == {IDENTITY_LABEL}, "identity roster")
+        check({p.name for p in self.jobs.iterdir()} == {r["name"] + ext for r in self.trace for ext in (".json", ".log")},
+              "job roster")
+        check(not os.path.lexists(self.run / "active.json"), "open request")
+        return {
+            "start": self.start_hash,
+            "prepared": sha(self.run / "prepared.json"),
+            "attempts": [sha(self.run / "attempts" / f"{k:02d}.json") for k in range(len(self.attempts))],
+            "jobs": self.trace,
+            "identity": identity,
+            "generations": results,
+            "cells": cells,
+        }
+
+
+def glob_escape(text: str) -> str:
+    return re.sub(r"([*?\[])", r"[\1]", text)
+
+
+# ── Claim, resume and recount ──────────────────────────────────────────────
+
+
+def first_unsealed(run: Path) -> dict | None:
+    """The first planned job without a successful record (records only; the walk validates)."""
+    for spec in plan():
+        ok = False
+        for p in (run / "jobs").glob(f"{glob_escape(spec['label'])}_a*_*.json"):
+            m = RECORD.match(p.name)
+            if m and m["label"] == spec["label"] and read(regular(p))["code"] == 0:
+                ok = True
+        if not ok:
+            return spec
+    return None
+
+
+def move_aside(run: Path, k: int) -> list[str]:
+    """Move every trace of unfinished work under aside/<k>. Nothing is deleted."""
+    folder = run / "aside" / f"{k:02d}"
+    moved: list[str] = []
+
+    def move(p: Path) -> None:
+        if os.path.lexists(p):
+            rel = p.relative_to(run)
+            target = folder / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(p, target)
+            moved.append(str(rel))
+
+    move(run / "active.json")
+    for log in sorted((run / "jobs").glob("*.log")):
+        if not log.with_suffix(".json").exists():
+            move(log)
+    if not (run / "prepared.json").exists():
+        for name in ("prepared.pending", *LINES):
+            move(run / name)
+    spec = first_unsealed(run)
+    if spec is not None:
+        if spec["kind"] == "identity":
+            move(identity_dest(run))
+        elif spec["kind"] == "generation":
+            loop, g = run / spec["line"] / "loop", spec["generation"]
+            move(loop / f"gen_{g:04d}")
+            move(loop / "dup_sketch" / f"through_gen_{g:04d}.npz")
+            move(loop / "openings_seen" / f"through_gen_{g:04d}.npy")
+        else:
+            move(run / "cells" / spec["label"])
+    return moved
+
+
+def survivors(run: Path) -> list[int]:
+    """Processes other than this one that name the run directory: a child an earlier supervisor left."""
+    needle = str(run).encode()
+    found = []
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit() or int(p.name) == os.getpid():
+            continue
+        try:
+            if needle in (p / "cmdline").read_bytes():
+                found.append(int(p.name))
+        except OSError:
+            continue
+    return found
+
+
+def new_attempt(k: int, argv: list[str], start_hash: str, aside: list[str]) -> dict:
+    return {"k": k, "pid": os.getpid(), "wall": time.time_ns(), "mono": time.monotonic_ns(), "boot": boot_id(),
+            "argv": argv, "start": start_hash, "aside": aside}
+
+
+def execute(si: dict) -> int:
+    run = Path(si["run"])
+    try:
+        data = Run(si, True).finish()
+    except Interrupted as exc:
+        print(f"paused: {exc}; resume with the registered resume command", flush=True)
+        return EXIT_PAUSED
+    except Stopped as exc:
+        write(run / "stopped.json", {"reason": str(exc), "attempt": current_attempt(run)["k"], "wall": time.time_ns()})
+        print(f"stopped: {exc}", flush=True)
+        return EXIT_STOPPED
+    check(not _signals, "supervisor interrupted")
+    write(run / "end.json", dict(**data, wall=time.time_ns(), mono=time.monotonic_ns()))
+    print("end seal", sha(run / "end.json"), flush=True)
+    return 0
+
+
+def claim(a: dict, argv: list[str]) -> int:
+    run = Path(a["run"])
+    si = start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), boot_id())
+    need = projected_bytes(plan(), False) + RUN_FLOOR
+    check(shutil.disk_usage(run.parent).free >= need, f"claim needs {need / GIB:.1f} GiB free")
+    with Path(a["permit"]).with_suffix(".used").open("x"):
+        pass
+    run.mkdir(mode=0o700)
+    lock = (run / "supervisor.lock").open("x")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    write(run / "start.json", si)
+    for name in ("jobs", "cells", "identity", "attempts", "aside"):
+        (run / name).mkdir()
+    att = {"k": 0, "pid": si["pid"], "wall": si["wall"], "mono": si["mono"], "boot": si["boot"], "argv": argv,
+           "start": sha(run / "start.json"), "aside": []}
+    write(run / "attempts/00.json", att)
+    return execute(si)
+
+
+def resume(a: dict, start_sha: str, argv: list[str]) -> int:
+    run = Path(a["run"])
+    check(sha(run / "start.json") == start_sha, "external start seal")
+    si = read(run / "start.json")
+    check(si == start(a, si["pid"], si["wall"], si["mono"], si["boot"]), "start record")
+    check(Path(a["permit"]).with_suffix(".used").exists(), "unclaimed permit")
+    for name in ("end.json", "stopped.json"):
+        check(not os.path.lexists(run / name), f"finished run ({name})")
+    lock = (run / "supervisor.lock").open("r")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise ValueError("another supervisor holds the run") from exc
+    check(not survivors(run), "a process from an earlier attempt still names the run")
+    k = len(attempts(run))
+    check(time.time_ns() + RESERVE_S["generation"] * NS < si["deadline"], "budget exhausted")
+    aside = move_aside(run, k)
+    write(run / "attempts" / f"{k:02d}.json", new_attempt(k, argv, start_sha, aside))
+    return execute(si)
+
+
+def recount(a: dict, seal: str) -> dict:
+    run = Path(a["run"])
+    check(sha(run / "end.json") == seal, "external end seal")
+    end = read(run / "end.json")
+    si = read(run / "start.json")
+    check(si == start(a, si["pid"], si["wall"], si["mono"], si["boot"]), "start record")
+    check(not os.path.lexists(run / "stopped.json"), "stopped run")
+    schedule = Run(si, False)
+    data = schedule.finish()
+    check(tc.digest(dict(**data, wall=end["wall"], mono=end["mono"])) == tc.digest(end), "inconsistent execution")
+    check(end["wall"] <= si["deadline"], "budget")
+    result = vlc_matches.decide(run, Path(si["bank"]), si)
+    check(sha(run / "end.json") == seal, "seal changed")
+    jobs = end["jobs"]
+    return dict(
+        **result,
+        weighting=si["weighting"],
+        identity=end["identity"],
+        seal=seal,
+        attempts=len(end["attempts"]),
+        job_ns=sum(r["ns"] for r in jobs if r["code"] == 0),
+        refusal_ns=sum(r["ns"] for r in jobs if r["code"] == 8),
+        interrupted_ns=sum(r["ns"] for r in jobs if r["interrupted"]),
+        wall_ns=end["wall"] - si["wall"],
+    )
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(allow_abbrev=False)
+    p.add_argument("action", choices=("run", "resume", "verify"))
+    p.add_argument("--permit", required=True, type=Path)
+    p.add_argument("--sha256", required=True)
+    p.add_argument("--start-sha256")
+    p.add_argument("--end-sha256")
+    args = p.parse_args()
+    a = authorization(args.permit, args.sha256)
+    if args.action == "verify":
+        check(bool(args.end_sha256), "missing end seal")
+        print(json.dumps(recount(a, args.end_sha256), sort_keys=True, allow_nan=False))
+        return 0
+    argv = canonical(args.action, str(args.permit), args.sha256, args.start_sha256)
+    check(sys.orig_argv[1:] == argv and args.end_sha256 is None, "noncanonical invocation")
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, interrupted)
+    if args.action == "run":
+        check(args.start_sha256 is None, "noncanonical invocation")
+        return claim(a, argv)
+    check(bool(args.start_sha256), "missing start seal")
+    return resume(a, args.start_sha256, argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

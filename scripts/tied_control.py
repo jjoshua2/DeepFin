@@ -291,8 +291,9 @@ def require_parent(run: Path, line: str, generation: int) -> None:
     ready(si)
 
 
-def admission(log: str, phase: bool, code: int) -> None:
-    tool = "rl_tied_phase" if phase else "bt4_node_odds_match"
+def admission(log: str, phase: bool, code: int, tool: str = "rl_tied_phase", tag: str = "VTP") -> None:
+    """``tool`` and ``tag`` name a generation child's gate and markers; matches always use bt4_node_odds_match."""
+    tool = tool if phase else "bt4_node_odds_match"
     prefix = f"gpu_gate: {tool}: "
     lines = log.splitlines()
     status = [
@@ -306,15 +307,15 @@ def admission(log: str, phase: bool, code: int) -> None:
             len(status) >= 2
             and all(s.startswith("REFUSED: ") for s in status[:-1])
             and status[-1].startswith("refused to start GPU work")
-            and (not phase or "VTP_GATE_REFUSED" in lines)
-            and "VTP_ADMITTED" not in lines,
+            and (not phase or f"{tag}_GATE_REFUSED" in lines)
+            and f"{tag}_ADMITTED" not in lines,
             "not a clean gate refusal",
         )
     else:
         check(
             code == 0
             and status == ["OK"]
-            and (not phase or lines.count("VTP_ADMITTED") == 1),
+            and (not phase or lines.count(f"{tag}_ADMITTED") == 1),
             "failed child or no fresh admission",
         )
 

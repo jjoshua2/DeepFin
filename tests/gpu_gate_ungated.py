@@ -14,6 +14,8 @@ UNGATED: dict[str, str] = {
     'scripts/head_timing_games.py': 'CPU argument builder and PGN verifier only, no device or launcher',
     'scripts/head_timing_collect.py': 'CPU argument builder and shard verifier only, no device or launcher',
     'scripts/tied_control.py': 'CPU supervisor, launches only freshly gated rl_tied_phase and bt4_node_odds_match children',
+    'scripts/vlc_control.py': 'CPU supervisor, launches only freshly gated rl_vlc_phase and bt4_node_odds_match children',
+    'scripts/vlc_matches.py': 'CPU argument builder and match-file verifier only, no device or launcher',
     'scripts/convert_tied_checkpoint.py': 'offline CPU-only build required, CUDA identifies the saved RNG metadata only',
     'scripts/adapt_raw_bt4_sidecars.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
     'scripts/analyze_varying_budget_controller.py': 'owner-run research launcher under an experiment record with its own operator guard; not an agent tool',
