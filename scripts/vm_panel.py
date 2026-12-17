@@ -4,10 +4,12 @@ Builds match arguments, picks the rungs from a held-out pilot, and audits the pr
 the cells are played by the command block in docs/experiments/2026-12-17-rl-scratch-vm-main-line.md with
 ``scripts/bt4_node_odds_match.py`` (each cell gates itself). CPU only.
 
-    python scripts/vm_panel.py argv   --run R --bank B --out O --label L [--rungs '{"100": .., "256": ..}']
-    python scripts/vm_panel.py seal   --run R --bank B --out O --label L [--rungs ..]
-    python scripts/vm_panel.py pilot  --run R --bank B --out O       # the next pilot rung, or the chosen rungs
-    python scripts/vm_panel.py decide --run R --bank B --out O --rungs ..
+    python scripts/vm_panel.py argv   --run R --bank B --out O --end-sha256 E --label L [--rungs '{"100": ..}']
+    python scripts/vm_panel.py seal   --run R --bank B --out O --end-sha256 E --label L [--rungs ..]
+    python scripts/vm_panel.py pilot  --run R --bank B --out O --end-sha256 E  # the next pilot rung, or the choice
+    python scripts/vm_panel.py decide --run R --bank B --out O --end-sha256 E --rungs ..
+
+Every action requires the VM run's end seal (``E``, the digest ``vm_control.py verify`` was given).
 
 Panel (64 cells): blocks x depths (100, 256) x chunks x lines (V, Q); V<B+N-3+j> and Q<244+j> in block j, 100
 book openings (200 games) per cell, chunks 0-15. Verdict at 256 simulations, V minus Q pooled over the four
@@ -127,10 +129,11 @@ def _source(run: Path, bank: Path, start: dict, row: dict) -> tuple[Path, str, P
     return model, digest, manifest, torch
 
 
-def _start(run: Path, rungs: dict[str, str]) -> dict:
+def _start(run: Path, rungs: dict[str, str], end_sha: str) -> dict:
     start = tm._json(run / "start.json")
     tm._need(set(rungs) == {"100", "256"} and all(rungs[s] in LADDER[s] for s in rungs)
-             and (run / "end.json").is_file() and not (run / "stopped.json").exists(), "rungs or unsealed run")
+             and not (run / "stopped.json").exists(), "rungs or stopped run")
+    tm._need(tm._sha(run / "end.json") == end_sha, "end seal")
     tm._need(len(set(start["syzygy"].split(":"))) == 2, "tablebases")
     return dict(start, rungs=rungs)
 
@@ -180,18 +183,22 @@ def find(start: dict, label: str) -> dict:
     return found[0]
 
 
-def pilot(run: Path, bank: Path, out: Path) -> dict:
-    """Read every sealed pilot cell, then apply the pilot rule per depth."""
-    start = _start(run, dict(START_RUNG))
+def pilot(run: Path, bank: Path, out: Path, end_sha: str) -> dict:
+    """Read every sealed pilot cell, then apply the pilot rule per depth. A partly sealed rung is only allowed as the
+    walk's next rung (an interrupted pilot step): it is named "next" again and its sealed cells are skipped."""
+    start = _start(run, dict(START_RUNG), end_sha)
     result = {}
     for s in ("100", "256"):
         tried: dict[str, dict[str, float]] = {}
+        partial: set[str] = set()
         for rung in LADDER[s]:
             rows = pilot_rows(start, s, rung)
             sealed = [(cells_dir(out, r) / r["label"] / "DONE").exists() for r in rows]
             if not any(sealed):
                 continue
-            tm._need(all(sealed), f"incomplete pilot rung {rung}")
+            if not all(sealed):
+                partial.add(rung)
+                continue
             per: dict[str, list[float]] = {x: [] for x in PANEL}
             for r in rows:
                 scores, _ = _audit(run, bank, out, start, r, commit=False)
@@ -203,7 +210,7 @@ def pilot(run: Path, bank: Path, out: Path) -> dict:
         while "next" in step and step["next"] in tried:
             order[step["next"]] = tried[step["next"]]
             step = next_rung(s, order)
-        tm._need(set(order) == set(tried), "pilot rungs off the registered walk")
+        tm._need(set(order) == set(tried) and partial <= {step.get("next")}, "pilot rungs off the registered walk")
         result[s] = {**step, "scores": order}
     return result
 
@@ -219,10 +226,16 @@ def word(depth: dict) -> str:
     return "UNCLEAR"
 
 
-def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str]) -> dict:
+def verdict(panel: dict, rungs: dict[str, str]) -> dict:
+    """V minus Q over the sealed panel scores (``panel[sims, line]``: opening id -> pair score)."""
+    read = tm._readout(panel, rungs, PANEL)
+    return {"verdict": word(read["depths"]["256"]), "reported_100": word(read["depths"]["100"]), "readout": read}
+
+
+def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str) -> dict:
     """Require every registered seal (never create one) and the pilot's own choice of rungs."""
-    start = _start(run, rungs)
-    chosen = pilot(run, bank, out)
+    start = _start(run, rungs, end_sha)
+    chosen = pilot(run, bank, out, end_sha)
     tm._need(all("chosen" in chosen[s] and chosen[s]["chosen"] == rungs[s] for s in rungs), "rungs not the pilot's")
     rows = plan(start, rungs)
     seen = {p.parent.name for p in (out / "cells").glob("*/DONE")}
@@ -231,9 +244,7 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str]) -> dict:
     for row in rows:
         scores, _ = _audit(run, bank, out, start, row, commit=False)
         panel[row["sims"], row["line"]].update(scores)
-    read = tm._readout(panel, rungs, PANEL)
-    return {"verdict": word(read["depths"]["256"]), "reported_100": word(read["depths"]["100"]),
-            "pilot": chosen, "readout": read}
+    return {**verdict(panel, rungs), "pilot": chosen}
 
 
 def main() -> int:
@@ -242,16 +253,17 @@ def main() -> int:
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--bank", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--end-sha256", required=True)
     p.add_argument("--label")
     p.add_argument("--rungs", type=json.loads, default=dict(START_RUNG))
     a = p.parse_args()
     if a.action == "pilot":
-        print(json.dumps(pilot(a.run, a.bank, a.out), sort_keys=True))
+        print(json.dumps(pilot(a.run, a.bank, a.out, a.end_sha256), sort_keys=True))
         return 0
     if a.action == "decide":
-        print(json.dumps(decide(a.run, a.bank, a.out, a.rungs), indent=1, sort_keys=True))
+        print(json.dumps(decide(a.run, a.bank, a.out, a.rungs, a.end_sha256), indent=1, sort_keys=True))
         return 0
-    start = _start(a.run, a.rungs)
+    start = _start(a.run, a.rungs, a.end_sha256)
     row = find(start, a.label)
     if a.action == "argv":
         print("\n".join(argv(a.run, a.bank, a.out, start, row)))

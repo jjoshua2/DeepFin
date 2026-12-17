@@ -60,3 +60,28 @@ def test_pilot_must_start_at_vlcs_rung():
 ])
 def test_verdict_words(depth, word):
     assert vp.word(depth) == word
+
+
+def _panel(v: list[float], q: list[float]) -> dict:
+    """Every panel opening id, at both depths, with V's and Q's pair scores cycling through ``v`` and ``q``."""
+    return {(s, line): {i: cyc[i % len(cyc)] for i in range(1600)}
+            for s in vp.tm.DEPTHS for line, cyc in (("V", v), ("Q", q))}
+
+
+@pytest.mark.parametrize(("v", "q", "word"), [
+    ([0.5, 1.0, 0.5, 0.5], [0.5, 0.0, 0.5, 0.5], "PROGRESS"),  # V 0.625 against Q 0.375
+    ([0.5, 0.0, 0.5, 0.5], [0.5, 1.0, 0.5, 0.5], "REGRESSION"),
+])
+def test_verdict_sign_is_v_minus_q(v, q, word):
+    out = vp.verdict(_panel(v, q), RUNGS)
+    assert out["verdict"] == word
+    assert out["reported_100"] == word
+
+
+def test_end_seal_is_required(tmp_path):
+    tmp_path = tmp_path.resolve()
+    (tmp_path / "start.json").write_text('{"syzygy": "/a:/b"}')
+    (tmp_path / "end.json").write_text("{}")
+    with pytest.raises(ValueError, match="end seal"):
+        vp._start(tmp_path, RUNGS, "0" * 64)
+    assert vp._start(tmp_path, RUNGS, vp.tm._sha(tmp_path / "end.json"))["rungs"] == RUNGS

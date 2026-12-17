@@ -86,36 +86,62 @@ Implementation: `scripts/vm_panel.py` (tested in `tests/test_vm_panel.py`). Pilo
 1600–1799), V351 and Q247. A rung is chosen when both scores lie in 0.30–0.70. Otherwise step one rung: stronger
 Stockfish if a score is above 0.70, weaker if one is below 0.30. When neither move helps (both at once, the ladder
 ends, a repeat, or 4 rungs tried), the tried rung with mean nearest 0.5 is chosen. `decide` refuses rungs that are
-not the pilot's own choice. `W` is a clean worktree at the VM run's revision, `PY` the producer interpreter, `RUN`
-the sealed VM run, `BANK` the scratch bank, `O` a new directory outside the run and the bank:
+not the pilot's own choice.
+
+**Ordering.** The panel code (`scripts/vm_panel.py`) is merged before VM is claimed, so the VM run's revision
+contains it: the match settings must carry VM's revision (`git_head`), and the block runs the panel reader and the
+matches from one worktree at that revision.
+
+`W` is a clean worktree at the VM run's revision, `PY` the producer interpreter, `RUN` the sealed VM run, `END` its
+end seal (the digest given to `vm_control.py verify`), `BANK` the scratch bank, `O` a directory outside the run and
+the bank. The block is restartable: a sealed cell is skipped, a clean gate refusal (exit 8, no files written) is
+retried every 20 s up to 30 times with each refused log kept, and any other failure stops the block with the cell
+left unsealed. A cell is write-once: one that died after writing files is never resumed or overwritten, so the
+panel then has no verdict (`decide` refuses) unless the owner decides otherwise. An interrupted pilot step is
+continued: `P pilot` names a partly sealed rung as "next" again.
 
 ```bash
 set -euo pipefail
-: "${W:?}" "${PY:?}" "${RUN:?}" "${BANK:?}" "${O:?}"
+: "${W:?}" "${PY:?}" "${RUN:?}" "${END:?}" "${BANK:?}" "${O:?}"
 cd "$W"; [[ -z "$(git status --porcelain)" ]]; mkdir -p "$O"
-P() { PYTHONPATH="$W" "$PY" scripts/vm_panel.py "$@" --run "$RUN" --bank "$BANK" --out "$O"; }
-cell() {  # cell <label> [rungs-json]: play one cell once, then seal it
-  mapfile -t A < <(P argv --label "$1" ${2:+--rungs "$2"})
-  PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$O/$1.log" 2>&1
-  P seal --label "$1" ${2:+--rungs "$2"}
+P() { PYTHONPATH="$W" "$PY" scripts/vm_panel.py "$@" --run "$RUN" --bank "$BANK" --out "$O" --end-sha256 "$END"; }
+cell() {  # cell <label> [rungs-json]: skip if sealed; retry a clean gate refusal; stop on any other failure
+  local label=$1 rungs=${2:-} d args n rc
+  if [[ $label == pilot_* ]]; then d="$O/pilot/$label"; else d="$O/cells/$label"; fi
+  [[ -e "$d/DONE" ]] && return 0
+  args=$(P argv --label "$label" ${rungs:+--rungs "$rungs"})  # a plain assignment: set -e stops on failure
+  mapfile -t A <<< "$args"
+  for n in $(seq 1 30); do
+    rc=0
+    PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$O/$label.$n.log" 2>&1 || rc=$?
+    if (( rc == 0 )); then P seal --label "$label" ${rungs:+--rungs "$rungs"}; return 0; fi
+    if (( rc == 8 )) && ! compgen -G "$d/games_*" > /dev/null && ! compgen -G "$d/settings_*" > /dev/null; then
+      sleep 20; continue  # refused at the gate before any work: not an attempt
+    fi
+    echo "cell $label: exit $rc (log $O/$label.$n.log); left unsealed, stopping" >&2; exit 1
+  done
+  echo "cell $label: GPU gate refused 30 times; rerun the block later" >&2; exit 1
 }
+next() { P pilot | "$PY" -c "import json,sys;print(json.load(sys.stdin)['$1'].get('next',''))"; }
 # Pilot: play the four cells of each rung `P pilot` names as "next", until both depths say "chosen".
 for s in 100 256; do
-  rung=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin)['$s'];print(d.get('next',''))")
+  rung=$(next "$s")
   while [[ -n "$rung" ]]; do
-    for c in 16 17; do for l in "V351" "Q247"; do cell "pilot_${rung}_${l}_s${s}_c${c}"; done; done
-    rung=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin)['$s'];print(d.get('next',''))")
+    for c in 16 17; do for l in V351 Q247; do cell "pilot_${rung}_${l}_s${s}_c${c}"; done; done
+    rung=$(next "$s")
   done
 done
 RUNGS=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin);print(json.dumps({s:d[s]['chosen'] for s in d}))")
 # Panel: the 64 registered cells, then the verdict.
-for label in $(PYTHONPATH="$W" "$PY" -c "import json,sys;from scripts import vm_panel as v
-s=json.load(open('$RUN/start.json'));print(' '.join(r['label'] for r in v.plan(s, json.loads(sys.argv[1]))))" "$RUNGS"); do
-  cell "$label" "$RUNGS"
-done
+labels=$(PYTHONPATH="$W" "$PY" -c "import json,sys;from scripts import vm_panel as v
+s=json.load(open(sys.argv[1]));print(' '.join(r['label'] for r in v.plan(s, json.loads(sys.argv[2]))))" \
+  "$RUN/start.json" "$RUNGS")
+for label in $labels; do cell "$label" "$RUNGS"; done
 P decide --rungs "$RUNGS" > "$O/decision.json"
 ```
 
+`cell` and `next` are never called on the left of `||` or inside a condition, where bash turns `set -e` off for
+the whole function body; every command substitution is a plain assignment, so a failure inside it stops the block.
 The pilot's first step plays the start rung (`e2350` at 100, `n768` at 256): before any pilot cell `P pilot` names
 it as "next". Matches use VLC's rates: about 0.1 GPU h per depth for the pilot and 1–1.5 h for the panel.
 
