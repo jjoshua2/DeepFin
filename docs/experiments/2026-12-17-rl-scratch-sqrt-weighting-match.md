@@ -20,7 +20,7 @@ nat), both small, so the expected strength difference is near zero and its sign 
 ## Deciding rule (owner's, fixed before the match)
 
 The yardstick is the match at **256 simulations**: 800 opening pairs, 1,600 games, pentanomial Elo, candidate minus
-reference.
+reference. Openings are book lines of up to 16 plies; about 7% of the sampled lines have only 4.
 
 - **ADOPT** sqrt weighting in the next registered scratch recipe if the point estimate is **≥ 0 Elo**, whether or not
   its interval crosses zero.
@@ -29,7 +29,7 @@ reference.
 
 The match at 100 simulations (400 pairs, 800 games) is reported and decides nothing.
 
-This is a choice rule, not a strength claim. If the two nets were equal it would adopt about half the time. An ADOPT
+This is a choice rule, not a strength claim. If the two nets were equal it would adopt slightly more than half the time. An ADOPT
 whose interval crosses zero must be reported as "adopted, not resolved". It covers one replay of ten generations from
 VA50 at WDL rate multiplier 0.25; training-seed variance is outside the interval. Adoption changes no production
 setting and no running line.
@@ -63,7 +63,7 @@ c125d7b7a482aa61718aa98b1ec2e015a43d19c12aab1f7b4da16347f8fc0cd5  $O/position.pt
 EOF
 G=c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold
 for cell in 256:1600 100:800; do
-  sims=${cell%:*} games=${cell#*:}
+  sims=${cell%:*} games=${cell#*:} rc=0
   PYTHONPATH="$W" "$PY" -u scripts/arena_standard.py --mode matched_sims --search-shape training \
     --sims "$sims" --games "$games" --openings "$OPEN/eval.pgn" --opening-plies 16 \
     --max-plies 600 --on-max-plies draw --draw-rule threefold --temperature 0.1 \
@@ -71,18 +71,22 @@ for cell in 256:1600 100:800; do
     --max-concurrent-games 128 --eval-max-batch 4096 --device cuda --seed 2026121502 \
     --candidate "$O/sqrt.pt" --reference "$O/position.pt" --label "vgm-sqrt-vs-position-$sims" \
     --out "$O/match_$sims.jsonl" --games-out "$O/match_${sims}_games.jsonl" --pgn-out "$O/match_$sims.pgn" \
-    > "$O/match_$sims.log" 2>&1
+    > "$O/match_$sims.log" 2>&1 || rc=$?
+  echo "$rc" > "$O/match_$sims.rc"
+  [[ $rc == 0 ]]
 done
 ```
 
 ## Validity
 
-Each match is valid only if its process exited 0 and its one result row shows: the two SHA256 values above on the right
+Each match is valid only if `match_<sims>.rc` contains 0 (the arena process's own exit code) and its one result row shows: the two SHA256 values above on the right
 seats, the openings SHA256, `truncated` false, `resumed_pairs` 0, `game_log_agrees` true, the registered number of games
 and pairs, the simulations on both seats, seed 2026121502, `draw_rule` threefold, and for both seats `c_scale` 1.0,
-`c_visit` 50, `topk` 16, `policy_temp` 1.0 and `in_tree_twofold`. Games scored as draws at the 600-ply cap are
-counted and reported; more than 1% of games makes the match invalid. Before the verdict, a separate reader recomputes
-the pentanomial counts, score and Elo from the game log.
+`c_visit` 50, `topk` 16, `policy_temp` 1.0 and `in_tree_twofold`. Games scored as draws at the 600-ply cap
+(`max_plies_unresolved`) are reported; more than 16 at 256 simulations, or more than 8 at 100, makes that match invalid.
+
+The rule reads the `elo` field of the 256-simulation row. Before the verdict, a separate reader recomputes the
+pentanomial counts, score and Elo from the game log. Any disagreement makes the match invalid.
 
 ## Budget and recovery
 
