@@ -6,7 +6,11 @@ from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from typing import Any
 
-from chess_anti_engine.config_keys import TRAINER_WEIGHT_KEYS
+from chess_anti_engine.config_keys import (
+    RETIRED_CONFIG_KEYS,
+    TRAINER_WEIGHT_KEYS,
+    drop_retired_config_keys,
+)
 from chess_anti_engine.tune.fresh_rl_donor import validate_config as validate_fresh_rl_config
 from chess_anti_engine.utils.sequential_selfplay import validate_sequential_selfplay_config
 from chess_anti_engine.utils.self_register_cap import CAP_KEY as SELF_REGISTER_CAP_KEY
@@ -180,7 +184,7 @@ _SELFPLAY_KEYS = (
     "max_plies",
     "mcts", "mcts_simulations", "mcts_start_simulations", "mcts_ramp_steps", "mcts_ramp_exponent",
     "playout_cap_fraction", "full_ply_pair_fraction", "fast_simulations",
-    "fpu_reduction", "fpu_at_root", "gumbel_topk", "gumbel_policy_temp",
+    "gumbel_topk", "gumbel_policy_temp",
     "gumbel_target_batch", "gumbel_vloss_weight",
     "gumbel_target_max_visit_cap", "gumbel_target_untempered_prior", "gumbel_root_full_width",
     "gumbel_c_scale", "gumbel_scale", "gumbel_scale_after",
@@ -400,14 +404,14 @@ _TUNE_KEYS = (
     "gpbt_inertia_weight", "gpbt_winner_weight",
     "gpbt_quantile_fraction", "gpbt_resample_probability",
     "pb2_perturbation_interval", "min_replay_size",
-    "gate_games", "gate_threshold", "gate_interval", "gate_mcts_sims",
+    "gate_games",
     "gate_mode", "gate_window_iters", "gate_min_iters",
     "gate_min_games_per_side", "gate_demote_delta_elo", "gate_demote_step_elo",
     "gate_alpha", "gate_max_hold_iters",
     "shuffle_buffer_size", "shuffle_refresh_interval", "shuffle_refresh_shards",
     "replay_shard_recency_exponent",
     "shuffle_draw_cap_frac", "shuffle_wl_max_ratio",
-    "replay_sf_gap_priority_weight", "replay_sf_gap_priority_signed",
+    "replay_sf_gap_priority_weight",
     "replay_fast_low_surprise_priority",
     # ⚑ tune:, NOT train:. Filed here by consumer location (the replay-sampling
     # family above; the blend applies at buffer sample time). An operator will
@@ -629,7 +633,27 @@ def _apply_tune_section(out: dict[str, Any], section: dict[str, Any]) -> None:
     out.update({k: v for k, v in section.items() if k.startswith("pb2_bounds_")})
 
 
-def flatten_run_config_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
+def _without_retired_keys(cfg: dict[str, Any], *, source: str) -> dict[str, Any]:
+    """A copy of *cfg* with every retired key dropped, at the root and in sections.
+
+    Runs BEFORE the unknown-key checks, so a yaml that still carries a retired
+    line loads with a warning instead of being refused (``config_keys.
+    RETIRED_CONFIG_KEYS``). The caller's mapping is not mutated.
+    """
+    out = dict(cfg)
+    drop_retired_config_keys(out, source=source)
+    for name in _SECTION_NAMES:
+        section = out.get(name)
+        if isinstance(section, dict) and any(k in RETIRED_CONFIG_KEYS for k in section):
+            section = dict(section)
+            drop_retired_config_keys(section, source=f"{source} ({name}: section)")
+            out[name] = section
+    return out
+
+
+def flatten_run_config_defaults(
+    cfg: dict[str, Any], *, source: str | None = None,
+) -> dict[str, Any]:
     """Map a nested YAML config into run.py argparse defaults.
 
     Supports both:
@@ -637,9 +661,12 @@ def flatten_run_config_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
     - nested sections: stockfish/selfplay/train/model/tune
 
     Raises ValueError if a recognized section is not a mapping or contains unknown keys.
+    A retired key (``config_keys.RETIRED_CONFIG_KEYS``) is not an unknown key:
+    it is dropped with a warning naming *source* (the yaml path, when known).
     """
     out: dict[str, Any] = {}
     _check_section_mappings(cfg)
+    cfg = _without_retired_keys(cfg, source=source or "the yaml config")
     _flatten_root_keys(cfg, out)
 
   # Nested sections override matching flat keys.

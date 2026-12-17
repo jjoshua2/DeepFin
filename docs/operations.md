@@ -17,8 +17,10 @@ reject a whole mid-run reload while leaving the old config active; at launch the
 no old config to fall back to. A schema-known value can still fail validation and kill
 a trial, reach an unchecked consumer, or be skipped by live reload. A few keys are
 declined rather than fatal mid-run: the old value is kept, the other edits in the save
-still apply, and the same value refuses to start at launch. This covers dead keys
-(`dead_config_keys()`), the SF budget/topology combination, and `selfplay.mcts`. For
+still apply, and the same value refuses to start at launch. This covers the SF
+budget/topology combination and `selfplay.mcts`. A retired key
+(`config_keys.RETIRED_CONFIG_KEYS`) is neither: the loader and the trial drop it with
+a warning at launch, on live reload and on resume, and it can simply be deleted. For
 `selfplay.mcts`, anything but `gumbel` in any case is declined. That includes `puct`,
 retired for selfplay/arena on 2026-11-14, blank, and `off`, which YAML reads as
 `false`. The trial log then shows `[trial] ERROR YAML reload: mcts=... NOT applied`.
@@ -131,7 +133,7 @@ where a folder belongs. A failing probe's line carries the tail of its output.
 | `live-revision`, `live-only-commits` (`--live-dir`) | The PRs and production files the deploy adds. A WARN lists commits on live that this checkout lacks, which the deploy would drop. | branch lifecycle |
 | `import-path` | Under `train.sh`'s `PYTHONPATH=.` launch, `chess_anti_engine` imports from this checkout. It does not look for an editable install that points at live. | deploy readiness 12-03 |
 | `extensions` | The `train.sh` extension gate passes here: built in this checkout, current, with build records. | `train.sh` |
-| `config-launch`, `config-trial`, `config-dead-keys` | `run.main()` accepts the yaml as `train.sh`'s restart runs it (`--mode tune --resume`) up to `run_tune`, which is replaced by a capture that raises, so nothing starts. `TrialConfig.from_dict` accepts it, and no dead key holds a live value. These are failure classes (a), (b) and (d). A C-core gate exit is reported as an extension problem, not a config refusal. They judge the config the yaml realizes. On `--resume` the trial runs on its saved `experiment_state` config patched with the yaml, and `run_tune`'s own checks, its resume checks included, are not run here; `strict-resume` covers the checkpoint. So a saved dead-key value outlives its removal from the yaml, and a resumed trial still refuses it: set a dead key to its inert value in the yaml rather than deleting it. Ray is blocked from importing during the launch. | CLAUDE.md |
+| `config-launch`, `config-trial` | `run.main()` accepts the yaml as `train.sh`'s restart runs it (`--mode tune --resume`) up to `run_tune`, which is replaced by a capture that raises, so nothing starts, and `TrialConfig.from_dict` accepts it. These are failure classes (a) and (b); a retired key (class (d)) is dropped with a warning and does not fail. A C-core gate exit is reported as an extension problem, not a config refusal. They judge the config the yaml realizes. On `--resume` the trial runs on its saved `experiment_state` config patched with the yaml, and `run_tune`'s own checks, its resume checks included, are not run here; `strict-resume` covers the checkpoint. A retired key saved in `experiment_state` is dropped with a warning when the resumed trial starts. Ray is blocked from importing during the launch. | CLAUDE.md |
 | `config-diff` (`--live-dir`) | The same launch runs on live code. It diffs three layers: the captured base config, the `TrialConfig` fields and `trainer_kwargs_from_config`. Defaults of keys the yaml never sets are included. Changed values and keys only one side realizes are WARN; run-specific keys (`work_dir`, `_yaml_config_path`, `device`) are left out. These are what the YAML realizes on each side, not what the resumed trial runs with: on `--resume` the trial keeps its saved `experiment_state` value for any key the YAML does not set (topology and `RESUME_FOLLOW_LAUNCH_KEYS` keys excepted), so a changed `run.py` default for such a key does not reach it, while keys the saved config lacks, and the `TrialConfig` and `Trainer` defaults for them, do. If live code cannot realize the yaml, the line WARNs with the cause; when that cause is a config refusal, a rollback onto live code needs the yaml it ran with. | deploy readiness 12-03 |
 | `aot-packages` | The packages of each AOT route the config turns on carry #1949's shape metadata: `distributed_inference_aot_dir` (the broker; skipped when `distributed_inference_broker_enabled` is off, because only the broker reads it) and `distributed_worker_aot_dir` (the workers; skipped when `distributed_worker_threaded` is on, which ignores it, and when the broker is on, because workers with broker slots build no local evaluator). Only `chess_b*.pt2` files count, the names `load_aot_packages` loads. A folder with none is a FAIL, because that route refuses to start, and so is a package that cannot be read or decompressed. Skipped when AOT is off, as in production, and when the launch check did not complete. | #1949 |
 | `shm-attach` | On this interpreter, a broker-slot client attach reads the slot without calling the resource tracker, and its close leaves the broker's segment in place. Python before 3.13 takes the POSIX path. | #1949 |
@@ -654,8 +656,8 @@ current `sf_nodes`: later PID/live node updates can make those budgets diverge.
 Where the refusal happens:
 
 - **Launch.** A trial whose `distributed_worker_sf_workers <= 1` combines with any of
-  the four keys above 0 refuses to start (`reject_sf_budget_topology`, beside
-  `reject_dead_config_keys` and before any worker is launched).
+  the four keys above 0 refuses to start (`reject_sf_budget_topology`, before any
+  worker is launched).
 - **Live reload.** A yaml save that would create that combination, by changing either
   a budget key or `distributed_worker_sf_workers`, is declined for the keys of the
   combination that changed. The previous values are kept, a `YAML reload: ... NOT

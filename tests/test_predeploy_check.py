@@ -1049,8 +1049,7 @@ def test_launch_probe_accepts_the_production_template(tmp_path, capsys):
     )
     got = _by_name([pc.Result.from_dict(d) for d in payload["results"]])
     assert got["config-launch"].status == pc.PASS, got["config-launch"].summary
-    assert got["config-dead-keys"].status == pc.PASS
-    assert "in the config the YAML realizes" in got["config-dead-keys"].summary
+    assert "config-dead-keys" not in got  # retired keys warn in the loader, never fail
     realized = payload["realized"]
     assert realized["errors"] == {}
     assert set(realized) >= {"base_config", "trial_config", "trainer_kwargs"}
@@ -1060,30 +1059,6 @@ def test_launch_probe_accepts_the_production_template(tmp_path, capsys):
     assert not (tmp_path / "work").exists()
     # Ray was blocked during the probe and the block is lifted afterwards.
     assert sys.modules.get("ray", "absent") is not None
-
-
-@pytest.mark.usefixtures("launch_env")
-def test_launch_probe_says_to_set_a_dead_key_inert(tmp_path, capsys, monkeypatch):
-    import chess_anti_engine.tune.trainable_config_ops as ops
-
-    monkeypatch.setattr(
-        ops, "dead_config_key_violations", lambda _cfg: [("some_dead_key", 1, 0)]
-    )
-    payload = _payload(
-        capsys,
-        "launch",
-        "--yaml-copy",
-        str(REPO / "configs" / "pbt2_small.yaml"),
-        "--work-dir",
-        str(tmp_path / "work"),
-    )
-    got = _by_name([pc.Result.from_dict(d) for d in payload["results"]])
-    r = got["config-dead-keys"]
-    assert r.status == pc.FAIL
-    # Deleting the key from the yaml leaves the saved value in experiment_state.
-    assert "inert value in the YAML" in r.summary
-    assert "experiment_state" in r.summary
-    assert r.details == ["some_dead_key=1 (inert: 0)"]
 
 
 def _write_checkpoint(

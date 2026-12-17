@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import logging
+from collections.abc import MutableMapping
+from typing import Any
+
+_log = logging.getLogger(__name__)
+
 
 # Runtime-mutable trainer attributes sourced from config each iteration.
 # Shared by YAML allowlisting, live trainer sync, and salvage-donor overlay.
@@ -54,33 +60,107 @@ TRAINER_WEIGHT_KEYS: tuple[str, ...] = (
 )
 
 
-def is_inert_dead_config_value(value: object, inert: object) -> bool:
-    """Whether *value* is the ONE harmless value for a dead config key.
+# ---------------------------------------------------------------------------
+# Retired training-config keys.
+#
+# Keys that USED to be in the yaml schema and reached no production consumer at
+# any value. They are no longer settings: the yaml loader
+# (``utils.config_yaml.flatten_run_config_defaults``, at launch and on every
+# live reload) and the trial's own config gateway
+# (``tune.trainable_config_ops._reload_yaml_into_config``, which also sees a
+# config restored from Ray's ``experiment_state`` on resume) DROP them with a
+# WARNING naming the key and its value. They never refuse: an old yaml, a saved
+# trial config or a historical snapshot that still carries one keeps loading.
+#
+# This replaces the earlier "dead key" class (an inert value tolerated, any
+# other value refused at restart). A retired key cannot make anything happen,
+# so there is nothing left to refuse; what is left to do is tell the operator
+# the line can go.
+#
+# Scope: these are the TRAINING-YAML / trial-config keys only. The same words
+# are still live elsewhere under their own names: ``fpu_reduction`` /
+# ``fpu_at_root`` are UCI/match/arena search options (``mcts/``, ``uci/``,
+# ``selfplay/match.py``, the arena scripts), and
+# ``replay_sf_gap_priority_signed`` is an override the OFFLINE replay rigs
+# (``scripts/retarget_retrain.py``, ``scripts/holdout_policy_screen.py``) read
+# off their own flat config. Neither is touched by this table.
+#
+# Keys map to one line saying why the key has no effect.
+RETIRED_CONFIG_KEYS: dict[str, str] = {
+    "replay_sf_gap_priority_signed": (
+        "the training replay buffer never received it; only the offline replay "
+        "rigs read it, and the gap-priority family was killed by experiment #104"
+    ),
+    "gate_threshold": "win-rate line of the removed 1-sim vs-Stockfish gate",
+    "gate_interval": (
+        "interval of the removed 1-sim vs-Stockfish gate; the anchored gate "
+        "judges every iteration"
+    ),
+    "gate_mcts_sims": "search width of the removed 1-sim vs-Stockfish gate",
+    "fpu_reduction": (
+        "its only training reader was the selfplay/arena PUCT search, retired "
+        "2026-11-14; the UCI engine has its own --fpu-reduction option"
+    ),
+    "fpu_at_root": (
+        "its only training reader was the selfplay/arena PUCT search, retired "
+        "2026-11-14"
+    ),
+}
 
-    ⚑ THE SINGLE PREDICATE. ``trainable_config_ops.reject_dead_config_keys``
-    (which raises at startup) and ``scripts/audit_realized_config.py`` (which
-    reports) both go through this function rather than each re-deriving "is
-    this value live". Two implementations that agree today drift the moment a
-    dead key is added whose inert value is not falsey, and then the audit would
-    call safe a value the trial refuses to start on -- a guard disagreeing with
-    the criterion it guards.
+# (source, key, repr(value)) triples already warned about in this process. The
+# live reload runs every iteration and the trial's config gateway runs on every
+# reload, so without this a yaml that keeps a retired line would repeat the same
+# warning each iteration. A changed value, or another source, warns again.
+_WARNED_RETIRED: set[tuple[str, str, str]] = set()
 
-    IT LIVES HERE, in the dependency-free key module, rather than beside the
-    dead-key table: ``trainable_config_ops`` pulls in the selfplay package and
-    its C extension, and ``classify_config_provenance`` states that it stays
-    importable and testable without one. An import inside that function -- let
-    alone inside its per-key loop -- would make that contract false.
 
-    ``bool(...)`` FOR BOOLEAN KEYS ONLY: yaml spells the same intent ``true`` /
-    ``True`` / ``1`` / ``yes``, and a ``1 != False`` comparison would flag a
-    value the consumer treats as identical to the inert one. A NUMERIC dead key
-    is compared numerically, because ``bool()`` collapses every non-zero number
-    onto one class and would make ``gate_interval: 5`` indistinguishable from
-    the inert ``1`` -- a predicate that cannot see the value it exists to
-    refuse.
+def reset_retired_config_key_warnings() -> None:
+    """Forget which retired keys were reported (tests; a fresh process starts empty)."""
+    _WARNED_RETIRED.clear()
+
+
+def drop_retired_config_keys(config: MutableMapping[str, Any], *, source: str) -> list[str]:
+    """Remove every retired key from *config* in place, warning once per source, key and value.
+
+    Returns the keys removed, sorted. The warning names the key, its value and
+    *source*, and says the setting has no effect and can be deleted. Never
+    raises: a retired key is not an error.
     """
-    if isinstance(inert, bool):
-        return bool(value) == bool(inert)
-    if isinstance(inert, (int, float)) and isinstance(value, (int, float)):
-        return float(value) == float(inert)
-    return value == inert
+    dropped = sorted(k for k in config if k in RETIRED_CONFIG_KEYS)
+    for key in dropped:
+        value = config.pop(key)
+        marker = (source, key, repr(value))
+        if marker in _WARNED_RETIRED:
+            continue
+        _WARNED_RETIRED.add(marker)
+        _log.warning(
+            "retired config key %s=%r in %s has NO EFFECT and was ignored (%s). "
+            "Delete it from the yaml if it is still there.",
+            key, value, source, RETIRED_CONFIG_KEYS[key],
+        )
+    return dropped
+
+
+_FLAG_TRUE = frozenset({"1", "1.0", "true", "yes", "on"})
+_FLAG_FALSE = frozenset({"0", "0.0", "false", "no", "off"})
+
+
+def offline_flag(key: str, value: object) -> bool:
+    """Read an offline rig's boolean knob, refusing anything that is not one.
+
+    For knobs such as ``replay_sf_gap_priority_signed`` that the offline rigs
+    take on their command line. A native bool, 0/1 (int or float, as an
+    override parser may turn ``=1`` into ``1.0``) or a true/false word is read;
+    any other value raises ``SystemExit`` instead of quietly reading as off.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in _FLAG_TRUE:
+            return True
+        if low in _FLAG_FALSE:
+            return False
+    raise SystemExit(f"{key}={value!r} is not a boolean (use true/false or 1/0)")
