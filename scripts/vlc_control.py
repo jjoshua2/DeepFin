@@ -7,9 +7,11 @@ L271, then 96 match cells. Commands (absolute paths, CPython 3.13 with CPU-only 
     resume  --permit P --sha256 S --start-sha256 T      after a host stop or a deliberate pause
     verify  --permit P --sha256 S --end-sha256 E        offline; the only deciding command
 
-Exit 0 is the end seal, 75 a resumable stop (marker, signal, disk, clock), 13 a terminal stop
-(stopped.json: budget, failed child, invalid generation, false resignation, identity).
-A resume starts at the first unsealed job; partial work is moved aside, never deleted.
+Exit 0 is the end seal, 75 a resumable stop (marker, signal, disk, clock, or a child that failed after
+admission and left no complete output, at most MAX_JOB_FAILURES - 1 per job and MAX_RUN_FAILURES - 1 per
+run), 13 a terminal stop (stopped.json: budget, a failure cap or complete failed output, an invalid
+generation or cell, false resignation, identity). A resume starts at the first unsealed job; partial
+work is moved aside, never deleted.
 """
 
 from __future__ import annotations
@@ -67,11 +69,15 @@ IDENTITY_FIELDS = (
 )
 
 EXIT_PAUSED, EXIT_STOPPED = 75, 13
+# A child that fails after admission is a resumable stop. Reaching either count is terminal.
+MAX_JOB_FAILURES, MAX_RUN_FAILURES = 2, 4
+RESUMABLE = ("signal", "clock", "marker", "disk", "failed")
 RECORD = re.compile(r"^(?P<label>.+)_a(?P<k>\d{2})_(?P<i>\d)\.json$")
 
 
 class Interrupted(Exception):
-    """A resumable stop: marker, signal, disk or memory floor, clock discontinuity."""
+    """A resumable stop: marker, signal, disk or memory floor, clock discontinuity, or a child that failed after
+    admission (within the failure caps)."""
 
 
 class Stopped(Exception):
@@ -95,6 +101,24 @@ def projected_bytes(jobs: list[dict], prepared: bool) -> int:
 
 def identity_dest(run: Path) -> Path:
     return run / "identity" / IDENTITY_LABEL
+
+
+def completion_file(spec: dict) -> str:
+    """The file, relative to a job's output, that only a finished child writes."""
+    if spec["kind"] == "identity":
+        return "gen_0001/collect/manifest.json"
+    if spec["kind"] == "generation":
+        return "phase.json"
+    return f"summary_{spec['label']}.json"
+
+
+def admitted(log: str, phase: bool) -> bool:
+    """The child passed its own fresh gate (and, for a generation child, said so once)."""
+    try:
+        tc.admission(log, phase, 0, TOOL, TAG)
+    except ValueError:
+        return False
+    return True
 
 
 def boot_id() -> str:
@@ -307,6 +331,7 @@ class Run:
         self.clock: dict[int, int] = {}
         self.closed = -1
         self.trace: list[dict] = []
+        self.failures: list[str] = []  # labels of accepted failed-after-admission records, in order
         self.plan = plan()
 
     # requests
@@ -401,7 +426,12 @@ class Run:
             name = f"{label}_a{k:02d}_{refusals.get(k, 0)}"
             path, log = self.jobs / (name + ".json"), self.jobs / (name + ".log")
             rec = self.launch(self.request(spec, k), log, kind, reserve, remaining)
+            if rec["interrupted"] is None and rec["code"] not in (0, 8) and admitted(log.read_text(), kind != "cell"):
+                rec.update(interrupted="failed", output=os.path.lexists(dest),
+                           complete=os.path.lexists(dest / completion_file(spec)))
             write(path, rec)
+            if rec["interrupted"] == "failed":
+                self.failed(spec, rec)
             if rec["interrupted"]:
                 halt(rec["interrupted"])
             try:
@@ -411,6 +441,19 @@ class Run:
                 raise Stopped(f"{label}: {exc}") from exc
             time.sleep(20)
         raise Stopped(f"{label}: exhausted gate retries")
+
+    def failed(self, spec: dict, rec: dict) -> None:
+        """After a failed-after-admission record: terminal on a complete output or a reached cap, else resumable.
+
+        A failed job yields no accepted score, so replaying it is result-blind. A complete output would be a
+        second draw of the same job, so it is never replayed."""
+        label = spec["label"]
+        if rec["complete"]:
+            raise Stopped(f"{label}: failed child left a complete output; no replay")
+        failures = [*self.failures, label]
+        if failures.count(label) >= MAX_JOB_FAILURES or len(failures) >= MAX_RUN_FAILURES:
+            raise Stopped(f"{label}: failure cap ({failures.count(label)} for the job, {len(failures)} in the run)")
+        raise Interrupted(f"failed child in {label} (exit {rec['code']}); resume replays it from its start")
 
     def accept(self, spec: dict, path: Path, rec: dict, reserve: int, refusals: dict[int, int]) -> bool:
         """Validate one record in order. True for the job's success, False for a refusal or interruption."""
@@ -428,9 +471,10 @@ class Run:
         self.clock[k] = rec["end"]
         entry = {"name": path.stem, "sha": sha(path), "code": rec["code"], "ns": rec["end"] - rec["begin"],
                  "attempt": k, "interrupted": rec["interrupted"]}
+        if rec["interrupted"] == "failed":
+            self.check_failure(spec, rec, log, k)
         if rec["interrupted"] is not None:
-            check(rec["interrupted"] in ("signal", "clock", "marker", "disk") and rec["code"] not in (0, 8),
-                  "interruption record")
+            check(rec["interrupted"] in RESUMABLE and rec["code"] not in (0, 8), "interruption record")
             self.closed = k
             self.trace.append(entry)
             return False
@@ -443,6 +487,22 @@ class Run:
         refusals[k] = retry + 1
         check(refusals[k] < 4, "exhausted gate retries")
         return False
+
+    def check_failure(self, spec: dict, rec: dict, log: Path, k: int) -> None:
+        """A replayed failure: admitted, incomplete, within the caps, and its partial output moved aside."""
+        label = spec["label"]
+        check(admitted(log.read_text(), spec["kind"] != "cell"), "failure without a fresh admission")
+        check(rec["complete"] is False and type(rec["output"]) is bool, "failed child left a complete output")
+        self.failures.append(label)
+        check(self.failures.count(label) < MAX_JOB_FAILURES and len(self.failures) < MAX_RUN_FAILURES,
+              "failure cap")
+        if k + 1 < len(self.attempts):
+            rel = str(self.dest(spec).relative_to(self.run))
+            moved = self.attempts[k + 1]["aside"]
+            check(rec["output"] == (rel in moved), "failed output not moved aside")
+            aside = self.run / "aside" / f"{k + 1:02d}" / rel
+            check(not rec["output"] or not os.path.lexists(aside / completion_file(spec)),
+                  "replayed a complete output")
 
     def prepared(self) -> dict:
         if self.live and not (self.run / "prepared.json").exists():
@@ -671,7 +731,10 @@ def recount(a: dict, seal: str) -> dict:
         attempts=len(end["attempts"]),
         job_ns=sum(r["ns"] for r in jobs if r["code"] == 0),
         refusal_ns=sum(r["ns"] for r in jobs if r["code"] == 8),
-        interrupted_ns=sum(r["ns"] for r in jobs if r["interrupted"]),
+        interrupted_ns=sum(r["ns"] for r in jobs if r["interrupted"] and r["interrupted"] != "failed"),
+        failed_ns=sum(r["ns"] for r in jobs if r["interrupted"] == "failed"),
+        replays=len([r for r in jobs if r["interrupted"] == "failed"]),
+        replayed_jobs=[r["name"] for r in jobs if r["interrupted"] == "failed"],
         wall_ns=end["wall"] - si["wall"],
     )
 

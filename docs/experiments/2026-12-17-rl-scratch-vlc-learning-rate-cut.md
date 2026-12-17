@@ -129,10 +129,20 @@ dispatch needs the remaining projection plus 10 GiB; a child stops below 8 GiB. 
 
 Entry: a reviewed merge, VGM's verdict, no other GPU job, driver or waiter, no stop marker, and the disk above.
 Each GPU job passes its own fresh full gate; only a clean pre-execution exit 8 is retried, at most three times 20 s
-apart. A failed child after admission, an invalid generation or cell, the false-resignation stop, the identity
-check or the budget ends the run (`stopped.json`, exit 13, no verdict). A STOP or PAUSE marker (the run root, either
-line's loop, the bank's `STOP_ALL` or `run_VLRQ/loop`), a signal, a clock jump or a disk or memory floor ends the
-attempt with exit 75; the running child is terminated. A resume needs the start seal, the supervisor lock, no
+apart, within the same attempt. An invalid generation or cell (finished but failing its checks), the
+false-resignation stop, the identity check or the budget ends the run (`stopped.json`, exit 13, no verdict). A STOP
+or PAUSE marker (the run root, either line's loop, the bank's `STOP_ALL` or `run_VLRQ/loop`), a signal, a clock jump
+or a disk or memory floor ends the attempt with exit 75; the running child is terminated.
+
+**A child that fails after admission** (it passed its own gate, then exited non-zero) also ends the attempt with
+exit 75. Its record keeps the job, exit code, log digest and whether it left output. Only an explicit `resume`
+replays that job, from its start, after its partial output is moved aside. The replay is result-blind: a failed
+generation or cell yields no accepted score. If the failed child left a complete output (`phase.json` for a
+generation, the summary for a cell, the collect manifest for the identity job), the run stops terminally instead,
+since a replay would be a second draw. At most two such failures per job and four in the run: the second for one
+job or the fourth overall is terminal. `verify` rechecks every failure record (admission, incomplete output, caps,
+the output moved aside by the next attempt) and reports the number of replays, their jobs and their GPU time
+separately from successful job time. A resume needs the start seal, the supervisor lock, no
 process naming the run and no `stopped.json`; it records the attempt, moves the unfinished job's partial output,
 stray logs and the open request under `aside/<attempt>/`, and restarts that job from scratch. Nothing is deleted.
 After a host loss, check for surviving children before resuming.

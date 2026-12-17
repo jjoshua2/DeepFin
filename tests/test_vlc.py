@@ -452,3 +452,98 @@ def test_permit_roster_is_closed():
     roster = {"run", "bank", "revision", "native", "gpu_python", "weighting", "weighting_evidence", "vsc"}
     assert roster == vlc_control.ROSTER
     assert json.dumps(sorted(vlc_checks.WEIGHTINGS)) == '["position", "sqrt"]'
+
+
+# ── Failed-after-admission replays ─────────────────────────────────────────
+
+
+def _set_aside(run: Path, k: int, items: list[str]) -> None:
+    path = run / "attempts" / f"{k:02d}.json"
+    att = json.loads(path.read_text())
+    path.unlink()
+    write(path, dict(att, aside=items))
+
+
+def _failure(run: Path, s: vlc_control.Run, *, output: bool = True, complete: bool = False, log: str = OK_LOG,
+             label: str = "M248") -> None:
+    _record(run, s, label, 0, 0, 1, 1, log, "failed")
+    path = run / "jobs" / f"{label}_a00_0.json"
+    rec = json.loads(path.read_text())
+    path.unlink()
+    write(path, dict(rec, output=output, complete=complete))
+
+
+def test_failed_child_is_replayed_only_by_the_next_attempt(tmp_path):
+    run, si = _run_dir(tmp_path, attempts=2)
+    _set_aside(run, 1, ["M/loop/gen_0248"])
+    (run / "aside/01/M/loop/gen_0248/collect").mkdir(parents=True)
+    s = vlc_control.Run(si, False)
+    _failure(run, s)
+    _record(run, s, "M248", 1, 0, 1, 0, OK_LOG)
+    schedule, ns = _replay(si, "M248")
+    assert ns == 10 * vlc_control.NS
+    assert schedule.failures == ["M248"]
+    assert [r["interrupted"] for r in schedule.trace] == ["failed", None]
+
+
+@pytest.mark.parametrize("case", ["complete record", "complete aside", "not moved", "not admitted"])
+def test_replay_refuses_an_invalid_failure(tmp_path, case):
+    run, si = _run_dir(tmp_path, attempts=2)
+    moved = case != "not moved"
+    _set_aside(run, 1, ["M/loop/gen_0248"] if moved else [])
+    gen = run / "aside/01/M/loop/gen_0248"
+    gen.mkdir(parents=True)
+    if case == "complete aside":  # a complete output was set aside and the job drawn again
+        (gen / "phase.json").write_text("{}")
+    s = vlc_control.Run(si, False)
+    _failure(run, s, complete=case == "complete record", log=REFUSED_LOG if case == "not admitted" else OK_LOG)
+    _record(run, s, "M248", 1, 0, 1, 0, OK_LOG)
+    with pytest.raises(ValueError, match=r"complete output|moved aside|fresh admission"):
+        _replay(si, "M248")
+
+
+def test_failed_child_with_complete_output_is_terminal(tmp_path):
+    _, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, False)
+    spec = s.plan[1]
+    with pytest.raises(vlc_control.Stopped, match="complete output"):
+        s.failed(spec, {"complete": True, "code": 1})
+    with pytest.raises(vlc_control.Interrupted, match="failed child"):
+        s.failed(spec, {"complete": False, "code": 1})
+    assert vlc_control.completion_file(spec) == "phase.json"
+    assert vlc_control.completion_file(s.plan[0]) == "gen_0001/collect/manifest.json"
+    assert vlc_control.completion_file(s.plan[-1]) == f"summary_{s.plan[-1]['label']}.json"
+
+
+def test_failure_caps(tmp_path):
+    _, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, False)
+    spec = s.plan[1]  # M248
+    rec = {"complete": False, "code": 1}
+    s.failures = ["L248"]
+    with pytest.raises(vlc_control.Interrupted):
+        s.failed(spec, rec)
+    s.failures = ["M248"]  # the job's second failure
+    with pytest.raises(vlc_control.Stopped, match="failure cap"):
+        s.failed(spec, rec)
+    s.failures = ["I", "L248", "M249"]  # the run's fourth failure
+    with pytest.raises(vlc_control.Stopped, match="failure cap"):
+        s.failed(spec, rec)
+    # Replay applies the same caps to recorded failures.
+    s.failures = ["M248"]
+    with pytest.raises(ValueError, match="failure cap"):
+        s.check_failure(spec, {"complete": False, "output": False}, _log(tmp_path), 0)
+
+
+def _log(tmp_path: Path) -> Path:
+    path = tmp_path / "ok.log"
+    path.write_text(OK_LOG)
+    return path
+
+
+def test_admission_evidence_for_a_failure():
+    assert vlc_control.admitted(OK_LOG, True)
+    assert not vlc_control.admitted(REFUSED_LOG, True)
+    assert not vlc_control.admitted("", True)
+    assert not vlc_control.admitted(OK_LOG + "VLC_ADMITTED\n", True)
+    assert vlc_control.admitted("gpu_gate: bt4_node_odds_match: OK\n", False)
