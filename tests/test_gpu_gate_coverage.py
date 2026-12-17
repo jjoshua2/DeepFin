@@ -76,6 +76,7 @@ REVIEWED_NOT_GPU: frozenset[str] = frozenset({
     "vm_panel.py",  # VM's Stockfish panel: argv builder, pilot rule and audit. No execution.
     "head_timing_games.py",  # Returns and checks match arguments. No execution.
     "head_timing_collect.py",  # Plans and checks self-play. No execution.
+    "slp_checks.py",  # Returns the loop's argv (device cuda) and reads banked results. No execution, no torch.
 })
 GPU_SIGNAL = re.compile(
     r"""["']cuda(:\d*)?["']|torch\.cuda\.(is_available|set_device|synchronize)|CUDAExecutionProvider"""
