@@ -1,5 +1,6 @@
 # Experiment records
 
+- [2026-12-16 · VSC · Does skipping unused heads reliably speed up self-play?](2026-12-16-rl-scratch-collect-heads.md) — **Conditional registration.** Eight fresh paired seeds. Require identical training data, at least seven wins of 1% and median savings of at least 3%.
 - [2026-12-16 · V1P · Does the trained repeat help when playing the same weights?](2026-12-16-rl-scratch-one-pass.md) — **Conditional registration.** Replay the last four selected tied averages with a single pass. Compare both match depths to their original two-pass results.
 - [2026-12-16 · VSH · Can search skip unused network outputs and finish the same games faster?](2026-12-16-rl-scratch-head-timing.md) — **Conditional registration.** Require identical games and training rows plus at least 1% job savings on both collection seeds and three of four pairs at each match depth.
 - [2026-12-16 · VTP · Does repeating four learned blocks earn back its cost in self-play?](2026-12-16-rl-scratch-tied-panel.md#verdict-on-2026-12-16) — **NOT RESOLVED**. At equal time within 4.71%, the trained repeat gave +4.78 [−11.55, +21.11] at 100 simulations and −11.84 [−27.68, +4.00] at 256. It generated about 20% fewer games per job hour. Keep the eight-block recipe.

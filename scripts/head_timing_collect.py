@@ -19,7 +19,7 @@ SOURCE = "run_VLRQ/loop/gen_0247"
 COLLECT_SHA = "4fde8d2f13889b9d336b47fd87e6a955e3fdf5391929d8bc2721263bc458b89e"
 TRAIN_SHA = "b481b30f3ae4a3ca9c2c33d9a183a9da22f699b664da3e20d21a771dff3cd394"
 ACTOR_SHA = "591c7a755dad64011c6d8cefb66dd172dde899a9fe78d67a6400cec932c9f4a5"
-SEEDS = (2026120601, 2026120602)
+SEEDS = (2026120601, 2026120602, *range(2026121601, 2026121609))
 Json = dict[str, Any]
 
 
@@ -51,7 +51,7 @@ def _read(p: Path) -> Json:
 
 
 def _source(bank: Path, dest: Path, index: int, trimmed: bool) -> tuple[Path, Path, Json]:
-    _need(type(index) is int and index in (0, 1) and type(trimmed) is bool, "pair and mode")
+    _need(type(index) is int and index in range(len(SEEDS)) and type(trimmed) is bool, "pair and mode")
     _need(
         bank.is_dir()
         and bank.resolve() == bank

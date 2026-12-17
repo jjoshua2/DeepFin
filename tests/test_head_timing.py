@@ -110,12 +110,25 @@ def test_stops(tmp_path, monkeypatch):
         ht.clear(a, 15)
 
 
-def test_end_to_end_and_replay(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("fresh", [False, True])
+def test_end_to_end_and_replay(tmp_path, monkeypatch, capsys, fresh):
     root = tmp_path.resolve()
-    bank, run, permit, prior = (root / k for k in ("bank", "VSH-20261216", "permit", "prior"))
+    bank, run, permit, prior = (
+        root / k for k in ("bank", "VSC-20261216" if fresh else "VSH-20261216", "permit", "prior")
+    )
     bank.mkdir()
     rev = "a" * 40
-    ht.write(prior, {"experiment": "VTP", "reviewed": rev, "supervisor_exited": True, "gpu_released": True})
+    ht.write(
+        prior,
+        {
+            "experiment": "V1P" if fresh else "VTP",
+            "vsh_verified": True,
+            "vsh_seal": "82128a48c4e889525e5e270bfe2c00d208957291661af3489ef2c653b6894546",
+            "reviewed": rev,
+            "supervisor_exited": True,
+            "gpu_released": True,
+        },
+    )
     ht.write(
         permit,
         {
@@ -155,7 +168,7 @@ def test_end_to_end_and_replay(tmp_path, monkeypatch, capsys):
 
     def launch(_a, req, log):
         dest = run / req["label"]
-        refused = log.name == "0_0_M_0.log"
+        refused = log.name == ("0_2_M_0.log" if fresh else "0_0_M_0.log")
         if not refused:
             dest.mkdir()
         name = "head_timing" if req["collect"] else "bt4_node_odds_match"
@@ -186,7 +199,7 @@ def test_end_to_end_and_replay(tmp_path, monkeypatch, capsys):
     assert replay(digest) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["word"] == "NO SCREEN PASS"
-    assert len(report["trace"]) == 21
+    assert len(report["trace"]) == (17 if fresh else 21)
     with pytest.raises(ValueError, match=r"external seal"):
         replay("0" * 64)
     stray = Path(run / "unexpected")
@@ -199,6 +212,49 @@ def test_end_to_end_and_replay(tmp_path, monkeypatch, capsys):
     end.write_text(json.dumps(old))
     with pytest.raises(ValueError, match=r"output changed"):
         replay(ht.sha(end))
-    (run / "256_3_M_0.log").write_text("different")
+    (run / ("0_9_M_0.log" if fresh else "256_3_M_0.log")).write_text("different")
     with pytest.raises(ValueError, match=r"job identity"):
         replay(ht.sha(end))
+
+
+def test_fresh_collection_roster_and_boundaries():
+    assert ht.collection_only(Path("VSC-20261216"))
+    assert not ht.collection_only(Path("VSH-20261216"))
+    with pytest.raises(ValueError, match="run name"):
+        ht.collection_only(Path("other"))
+    rows: list[dict] = [dict(**entry, elapsed_ns=100, proof={"games": 3840, "identity": "e" * 64})
+                        for entry in ht.roster(True)]
+    assert [r["label"] for r in rows] == [
+        "0_2_M",
+        "0_2_T",
+        "0_3_T",
+        "0_3_M",
+        "0_4_T",
+        "0_4_M",
+        "0_5_M",
+        "0_5_T",
+        "0_6_T",
+        "0_6_M",
+        "0_7_M",
+        "0_7_T",
+        "0_8_M",
+        "0_8_T",
+        "0_9_T",
+        "0_9_M",
+    ]
+    new = [r for r in rows if r["trimmed"]]
+    assert [collect.SEEDS[r["index"]] for r in new] == list(range(2026121601, 2026121609))
+    for i, r in enumerate(new):
+        r["elapsed_ns"] = [90, 92, 93, 96, 98, 99, 99, 111][i]
+    assert ht.score(rows, True)["word"] == "FAST"
+    new[4]["elapsed_ns"] = 99
+    assert ht.score(rows, True)["word"] == "NO SCREEN PASS"
+    new[4]["elapsed_ns"] = 97
+    new[5]["elapsed_ns"] = 100
+    assert ht.score(rows, True)["word"] == "NO SCREEN PASS"
+    new[6]["proof"]["identity"] = "f" * 64
+    assert ht.score(rows, True)["word"] == "DIFFERENT"
+    with pytest.raises(ValueError, match="incomplete"):
+        ht.score(rows)
+    with pytest.raises(ValueError, match="order"):
+        ht.score(rows[::-1], True)

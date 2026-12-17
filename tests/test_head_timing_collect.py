@@ -225,7 +225,7 @@ def test_reject_mismatches() -> None:
         bank, dest = root / "bank", root / "job"
         with patch.multiple(ht, **source(bank)):
             fixture(bank, dest, 0, True)
-            for pair in (-1, 2):
+            for pair in (-1, 10):
                 with pytest.raises(ValueError, match="pair and mode"):
                     ht.argv(bank, dest, pair, True)
             with pytest.raises(ValueError, match="private physical"):
