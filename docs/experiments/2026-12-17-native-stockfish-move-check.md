@@ -59,6 +59,13 @@ variants of random games, and 60,000 character mutations of FENs comparing the p
 FEN. Every difference found is in the list below: 150 searchmoves tokens, all a back-rank pawn's double push (86) or a
 king capture (64), and the lowercase `k~` spelling of the first item.
 
+A third independent review of the final version found no difference outside the list either: about 820k searchmoves
+comparisons on random positions (en-passant squares on any square, anything behind them, 0 to 2 kings a side, odd
+castling fields), about 4.4M history comparisons on valid en-passant positions and en-passant-heavy games (cold and
+through the prefix cache), 78k castle tokens over the full castling grammar, 120k Unicode character mutations, and 8
+threads sharing the prefix cache. On 48k valid en-passant positions python-chess's legal en-passant captures always
+equalled the native generator's, so the native `push` that plays an accepted capture never meets one it refuses.
+
 What still differs, all pinned by tests in the same file:
 
 - A king marked promoted (`K~`, crazyhouse notation; python-chess then stopped treating that piece as the king): the

@@ -462,7 +462,11 @@ _UCI_MOVE_RE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?\Z")
 # without the king-safety rule); and on positions python-chess itself called
 # invalid -- a pawn on its own back rank, the side not to move in check -- the
 # moves its generator still allowed there (that pawn's double push, capturing
-# the king) are refused as illegal. A string is the only FEN type taken.
+# the king) are refused as illegal. Minor: a string is the only FEN type
+# taken (python-chess read ``None`` as an empty board); a same-square token
+# raises a plain ``ValueError`` with python-chess's text, not its
+# ``InvalidMoveError`` subclass; and with the interpreter's integer-digit limit
+# raised, a counter longer than 4,300 digits is refused here.
 
 _PYCHESS_CASTLING_RE = re.compile(r"(?:-|[KQA-H]{0,2}[kqa-h]{0,2})\Z")
 # File letter -> (right letter, rook corner square, king home square).
@@ -687,8 +691,8 @@ def _legal_uci(position: Position, token: str) -> str | None:
     token))`` accepted -- king-takes-own-rook castling (``e1h1``) as the
     castle, an en-passant capture as `_pychess_ep_captures` decides it -- or
     None when it is not legal here. ``token`` has passed ``_UCI_MOVE_RE``; one
-    naming the same square twice raises python-chess's ``Move.from_uci``
-    error, as it did."""
+    naming the same square twice raises ``ValueError`` with python-chess's
+    ``Move.from_uci`` text."""
     if token[0:2] == token[2:4]:
         raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
     ep = position.ep_square
