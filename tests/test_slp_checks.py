@@ -160,9 +160,11 @@ def test_match_result_checks_the_row(tmp_path):
 
     p.write_text(json.dumps(_row()) + "\n")
     assert read()["lo"] == -3.0
+    p.write_text(json.dumps(_row(max_plies_unresolved=8)) + "\n")  # 1 % of 800 games: scored draws, accepted
+    assert read()["elo"] == 12.5
     for bad in ({"candidate_sha256": "x"}, {"games": 798}, {"truncated": True}, {"sims_reference": 256},
                 {"search_reference": {"gumbel": {"c_scale": 1.0}}}, {"draw_rule": "claimable"},
-                {"elo_ci95": [None, None]}, {"elo": None}):
+                {"elo_ci95": [None, None]}, {"elo": None}, {"max_plies_unresolved": 9}, {"max_plies_unresolved": None}):
         p.write_text(json.dumps(_row(**bad)) + "\n")
         with pytest.raises(ValueError, match="not the registered match"):
             read()

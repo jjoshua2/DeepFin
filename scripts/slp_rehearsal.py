@@ -115,6 +115,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--w-wdl", default="0.25")
     p.add_argument("--threads", type=int, default=6)
     p.add_argument("--recheck", action="store_true", help="re-read an existing rehearsal's outputs; play nothing")
+    p.add_argument("--one-generation-per-call", action="store_true",
+                   help="run generation 1 and generation 2 in two loop calls, as the launcher does (compare the "
+                        "report's EMA digests with a one-call rehearsal's: equal digests show nothing is lost)")
     a = p.parse_args(argv)
     if os.environ.get("CUDA_VISIBLE_DEVICES", None) != "":
         raise SystemExit("run with CUDA_VISIBLE_DEVICES= (set and empty): this rehearsal is CPU only")
@@ -127,9 +130,14 @@ def main(argv: list[str] | None = None) -> int:
                        games=TINY["games"], max_plies=TINY["max_plies"], batch_size=TINY["batch_size"],
                        holdout_frac=TINY_HOLDOUT_FRAC)
     run_dir = a.out / "run"
-    run_argv = ["run", "--run-dir", str(run_dir), "--generations", "2", "--threads", str(a.threads), *flags]
-    rc = 0 if a.recheck else loop.main(run_argv)
-    report: dict[str, Any] = {"loop_rc": rc, "tiny": {**TINY, "holdout_frac": TINY_HOLDOUT_FRAC}, "argv": run_argv}
+    calls = ("1", "2") if a.one_generation_per_call else ("2",)
+    run_argv: list[str] = []
+    rc = 0
+    for gens in calls:
+        run_argv = ["run", "--run-dir", str(run_dir), "--generations", gens, "--threads", str(a.threads), *flags]
+        if not a.recheck and rc == 0:
+            rc = loop.main(run_argv)
+    report: dict[str, Any] = {"loop_rc": rc, "calls": list(calls), "tiny": {**TINY, "holdout_frac": TINY_HOLDOUT_FRAC}, "argv": run_argv}
     if rc == 0:
         report["collect_search"] = search_config(run_dir, run_argv)
         report.update(check(run_dir, float(a.w_wdl)))

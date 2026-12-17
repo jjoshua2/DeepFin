@@ -46,6 +46,7 @@ VALUE_RISE_ONE = 0.05  # nats: any one generation's held-out value NLL rise (raw
 VALUE_RISE_TWO = 0.02  # nats: in at least two of generations 1-3
 # Final rule (Elo of generation 8's EMA net vs the SL base, 256 sims).
 WORKS_POINT, DROP_UPPER = 20.0, 20.0
+MAX_PLIES_UNRESOLVED_SHARE = 0.01  # games at the 600-ply cap (scored draws) a match may hold, as the scratch records
 
 
 def loop_flags(*, sl_base: str, openings_dir: str, syzygy: str, sf_path: str, w_wdl: str, procs: int,
@@ -165,7 +166,9 @@ def match_result(results_jsonl: Path, *, games: int, candidate_sha: str, referen
         "sims": r.get("sims_candidate") == sims and r.get("sims_reference") == sims,
         "draw_rule": r.get("draw_rule") == "threefold",
         "max_plies": r.get("max_plies") == 600 and r.get("on_max_plies") == "draw",
-        "max_plies_unresolved": r.get("max_plies_unresolved") == 0,
+        # A game reaching 600 plies is scored a draw by the registered rule; more than 1 % of them is not this match.
+        "max_plies_unresolved": isinstance(r.get("max_plies_unresolved"), int)
+                                and 0 <= r["max_plies_unresolved"] <= MAX_PLIES_UNRESOLVED_SHARE * games,
         "c_scale": all((r.get(f"search_{s}") or {}).get("gumbel", {}).get("c_scale") == 0.1
                        for s in ("candidate", "reference")),
         "syzygy": bool(r.get("syzygy_path")),

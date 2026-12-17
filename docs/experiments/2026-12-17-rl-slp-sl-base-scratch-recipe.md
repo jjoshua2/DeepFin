@@ -37,7 +37,8 @@ a seeded random sample of the EVAL split (`eval.jsonl`, 4,000 lines grouped by f
 `scripts/slp_checks.py openings` permutes the lines with seed 2026121702 and writes `final.txt` (first 1,000),
 `report64.txt` (the first 400 of those) and `early.txt` (the next 400, disjoint). The interval is the arena's own
 pair-based (pentanomial) normal interval, `elo_ci95` in `results.jsonl`; `slp_checks.py final` checks that the row is
-this match (games, both digests, openings digest, sims, rule, cap, `c_scale` 0.1, Syzygy, not truncated) before reading it.
+this match (games, both digests, openings digest, sims, rule, cap, `c_scale` 0.1, Syzygy, not truncated, and at
+most 1 % of games at the 600-ply cap, which the rule scores as draws, as the scratch records allow) before reading it.
 
 - **WORKS:** point estimate ≥ +20 and lower 95 % bound > 0.
 - **DROP:** upper 95 % bound < +20.
@@ -49,8 +50,14 @@ computed (no cheap path for this net; the scratch line's calibration job is s256
 
 ## Recipe
 
-One line, generations 1–8, run directly by `scripts/simple_rl_loop.py run` (its own GPU gate, `STOP`/`PAUSE`
-markers and resume; no supervisor). The flags are `scripts/slp_checks.py loop_flags` — the single list the launcher
+One line, generations 1–8, run by `scripts/simple_rl_loop.py run` itself (its own GPU gate, `STOP`/`PAUSE`
+markers and resume; no supervisor), **one generation per call** (`--generations 1`, then 2, …, 8). The loop trains
+in its driver process and keeps that process's CUDA memory afterwards, so in a single call the collects of
+generations 2–8 would start beside the training reserve of a 61M-parameter net, which the bench cannot see. One
+call per generation starts every collect in a fresh driver, as the bench did. Nothing else changes: `generations` is
+exempt from the pinned `run_config.json`, and the optimizer (`model.pt`), the EMA state
+(`weight_average_state.pt`), the replay window and the opening cursor are all read from the previous generation's
+sealed files, never from the driver's memory (checked in the rehearsal below). The flags are `scripts/slp_checks.py loop_flags` — the single list the launcher
 and the CPU rehearsal both use.
 
 **Collect: the scratch line's** (`run_VLRQ/loop/run_config.json` settings plus the heads-only forward):
@@ -85,9 +92,12 @@ at the first launch and refuses a resume with the other value; `run_config.json`
 **Collect shape.** VRAM for this net at 100 simulations is unmeasured (20.2 GiB at 64 simulations with 3 × 128; about
 26 GiB usable beside the desktop). Before generation 1 the launcher runs one short collect per shape — 3 × 128,
 4 × 96, 4 × 128, each 2 × processes × concurrency games, after a fresh GPU gate — sampling card memory every 2 s.
+A shape that runs out of memory (torch's out-of-memory error, or the collect's own memory check refusing it) is a
+result and is not run again; a shape that fails for any other reason (a kill, a crash) stops the launcher with that
+code, and the next launch moves it aside and runs it again.
 **Rule (`slp_checks.choose_shape`):** among shapes that finished with a measured peak ≤ 29,000 MiB of card memory
 (desktop included; the card has 32,607), take the highest games/h; within 3 % of it, the fewest processes. If none
-fits, 2 × 128 is benched and taken if it fits; otherwise the launcher stops (exit 3). Bench rows are not trained on.
+fits, 2 × 128 is benched and taken if it fits; otherwise the launcher stops with **exit 78**. Bench rows are not trained on.
 
 ## Early stop after generation 3
 
@@ -156,14 +166,21 @@ setsid nohup bash scripts/slp_launch.sh > <run>.launch.log 2>&1 &
 ```
 
 The launcher refuses before writing anything if ROOT is not clean at the pin, the SL base digest differs, the native
-modules do not import, or `SLP_W_WDL` is not one of the two values. Every step is skipped when its output is
-complete, so **resume = run the same command again.** A GPU gate refusal exits 8 (relaunch when the card is free).
+modules do not import, `SLP_RUN` is not absolute, or `SLP_W_WDL` is not one of the two values. Every step is
+skipped when its output is complete, so **resume = run the same command again.** Every GPU step (each bench
+collect, each generation, each match) first passes a fresh GPU gate with the card visible
+(`scripts/gpu_gate.sh --tool slp_launch`), and its child inherits that pass; a refusal exits 8 before any GPU work
+(relaunch when the card is free). `slp_launch.sh` is a listed GPU entry point, so other gates see it while it runs.
+Card memory is sampled every 2 s into `<run>/mem/gen_NNNN.txt` during each generation.
 
 - **Stop:** `touch <run>/loop/STOP` (the loop stops at its next stage boundary; the launcher before its next step,
   exit 75). Remove it and relaunch to continue.
-- **Pause:** `touch <run>/loop/PAUSE` holds a collect or match in place; remove it to continue.
+- **Pause:** `touch <run>/loop/PAUSE`. A collect or match in progress holds in place with its memory held. Training
+  is not paused: at the next stage boundary the loop exits (code 4) and frees the card, and the launcher waits,
+  polling every 30 s, and continues by itself once the file is removed — no relaunch. STOP still stops while paused.
 - A match that did not finish is moved to `matches/aborted_<time>_<label>` and replayed from its first game.
-- Exit 3: a registered early stop (`early.json`) or no bench shape fits. Exit 0: `verdict.json` holds the verdict.
+- Exit 3: the registered early stop (`early.json`). Exit 78: no bench shape fits. Exit 4: the loop stopped on STOP.
+  Exit 0: `verdict.json` holds the verdict (written only when the readout succeeds).
 
 ## Budget, disk and recovery
 
@@ -186,6 +203,13 @@ complete, so **resume = run the same command again.** A GPU gate refusal exits 8
   temperature 0), value target (outcome only), resign, EMA play, the value-head multiplier, sqrt weighting, the rate
   and the heads-only forward all differ from every earlier SL-base run. A WORKS says the recipe transfers; it does
   not say which part did it, and a DROP does not say which part failed.
+- **Outcome-only value training has not helped this net before.** In the
+  [RL run 1 pilot](2026-11-21-rl-run1-pilot-results.md) training the value head on selfplay targets read −20.0
+  [−36.8, −3.3] (S) and −10.0 [−23.2, +3.2] (Zq) against the base, and in
+  [value follow-up step 2](2026-11-27-rl-value-followup-after-deep-fast.md) the outcome-only value target read
+  +0.74 [−3.78, +5.26] against its control at 64 simulations (not resolved). The scratch arms' "value head memorises
+  games" was found on a far smaller net. SLP's half-rate head, sqrt weighting and EMA were not part of those runs;
+  the early stop's held-out value rule is the guard.
 - **Near one-hot targets could erode a strong policy.** At 100 simulations and `c_scale` 1.0 the completed-Q target
   is much sharper than the SL base's prior; on a random-init net that is the point, on a strong net it may push the
   policy toward its own short-search choices. The 64-simulation report and the held-out NLL table bear on this; the
