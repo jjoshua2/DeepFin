@@ -72,7 +72,7 @@ ratio, updates, collect and train seconds, free disk.
   the existing state: each pass is a new seeded permutation, no check requires unseen openings, and the repeat share
   is logged per generation. An opening can repeat inside one generation only across a pass boundary.
 
-## Strength rule (registered now, before any match; implemented in a second PR)
+## Strength rule (registered in the training PR, before any match)
 
 After the end seal: VLC's Stockfish panel and estimator (`scripts/tied_matches.py`; template `vlc_matches.py` at
 676ae9942) on **64 cells**: V348–V351 against Q244–Q247, 16 chunks of 100 book openings per depth, **100 and 256
@@ -81,6 +81,43 @@ simulations**. **Rungs** come from a small held-out pilot (V351 and Q247 on 200 
 games never enter the panel. **Verdict at 256 simulations** (V − Q, pooled over the four block pairs, 95%):
 **PROGRESS** if the lower bound is above 0, **REGRESSION** if the upper bound is below 0, **UNCLEAR** otherwise;
 UNREAD if a cell is missing or a score leaves 0.25–0.75. The 100-sim reading is reported beside it.
+
+Implementation: `scripts/vm_panel.py` (tested in `tests/test_vm_panel.py`). Pilot rule: chunks 16–17 (openings
+1600–1799), V351 and Q247. A rung is chosen when both scores lie in 0.30–0.70. Otherwise step one rung: stronger
+Stockfish if a score is above 0.70, weaker if one is below 0.30. When neither move helps (both at once, the ladder
+ends, a repeat, or 4 rungs tried), the tried rung with mean nearest 0.5 is chosen. `decide` refuses rungs that are
+not the pilot's own choice. `W` is a clean worktree at the VM run's revision, `PY` the producer interpreter, `RUN`
+the sealed VM run, `BANK` the scratch bank, `O` a new directory outside the run and the bank:
+
+```bash
+set -euo pipefail
+: "${W:?}" "${PY:?}" "${RUN:?}" "${BANK:?}" "${O:?}"
+cd "$W"; [[ -z "$(git status --porcelain)" ]]; mkdir -p "$O"
+P() { PYTHONPATH="$W" "$PY" scripts/vm_panel.py "$@" --run "$RUN" --bank "$BANK" --out "$O"; }
+cell() {  # cell <label> [rungs-json]: play one cell once, then seal it
+  mapfile -t A < <(P argv --label "$1" ${2:+--rungs "$2"})
+  PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$O/$1.log" 2>&1
+  P seal --label "$1" ${2:+--rungs "$2"}
+}
+# Pilot: play the four cells of each rung `P pilot` names as "next", until both depths say "chosen".
+for s in 100 256; do
+  rung=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin)['$s'];print(d.get('next',''))")
+  while [[ -n "$rung" ]]; do
+    for c in 16 17; do for l in "V351" "Q247"; do cell "pilot_${rung}_${l}_s${s}_c${c}"; done; done
+    rung=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin)['$s'];print(d.get('next',''))")
+  done
+done
+RUNGS=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin);print(json.dumps({s:d[s]['chosen'] for s in d}))")
+# Panel: the 64 registered cells, then the verdict.
+for label in $(PYTHONPATH="$W" "$PY" -c "import json,sys;from scripts import vm_panel as v
+s=json.load(open('$RUN/start.json'));print(' '.join(r['label'] for r in v.plan(s, json.loads(sys.argv[1]))))" "$RUNGS"); do
+  cell "$label" "$RUNGS"
+done
+P decide --rungs "$RUNGS" > "$O/decision.json"
+```
+
+The pilot's first step plays the start rung (`e2350` at 100, `n768` at 256): before any pilot cell `P pilot` names
+it as "next". Matches use VLC's rates: about 0.1 GPU h per depth for the pilot and 1–1.5 h for the panel.
 
 ## Recovery
 
