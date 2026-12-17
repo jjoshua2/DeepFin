@@ -181,7 +181,7 @@ def test_read_all_requires_the_sealed_run(tmp_path):
         h.read_all(tmp_path / "out", run, OPEN)
 
 
-@pytest.mark.parametrize("damage", ["empty row", "row missing a field", "star result"])
+@pytest.mark.parametrize("damage", ["empty row", "row missing a field", "star result", "no game log", "no pgn"])
 def test_malformed_cell_is_invalid_not_a_crash(tmp_path, damage):
     d = tmp_path / "c"
     _cell(d, 252, 256, _points(250, 150))
@@ -191,6 +191,10 @@ def test_malformed_cell_is_invalid_not_a_crash(tmp_path, damage):
         row = json.loads((d / "match.jsonl").read_text())
         del row["seed"]
         (d / "match.jsonl").write_text(json.dumps(row) + "\n")
+    elif damage == "no game log":
+        (d / "games.jsonl").unlink()
+    elif damage == "no pgn":
+        (d / "match.pgn").unlink()
     else:
         games = (d / "games.jsonl").read_text().replace('"result": "1-0"', '"result": "*"', 1)
         (d / "games.jsonl").write_text(games)

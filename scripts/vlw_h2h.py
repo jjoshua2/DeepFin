@@ -60,7 +60,8 @@ def read_cell(d: Path, g: int, sims: int, seats: tuple[str, str], openings: str)
     game log or PGN makes the cell invalid; it never raises."""
     try:
         return _read_cell(d, g, sims, seats, openings)
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:  # JSONDecodeError is a ValueError
+    # JSONDecodeError is a ValueError; OSError covers a missing or unreadable games.jsonl, match.pgn or match.rc.
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OSError) as exc:
         return {"valid": False, "problems": [f"malformed: {type(exc).__name__}: {exc}"], "dir": str(d)}
 
 
