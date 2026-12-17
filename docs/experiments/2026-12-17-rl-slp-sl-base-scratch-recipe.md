@@ -9,7 +9,7 @@ Every earlier RL run from the SL base collected at `c_scale` 0.1 and gained litt
 G1 was +19.2 over the SL base at 64 simulations but +1.5 [−5.6, +8.6] at 256
 ([G1 at 256](2026-12-04-g1-depth-256.md)), and later generations did not stack. The scratch loop found a recipe that
 keeps improving a small net from random weights over hundreds of generations (`c_scale` 1.0, 100/16 simulations,
-outcome value target, EMA play, half-rate value head; [VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md) for its
+outcome value target, EMA play, half-rate value head; [VLW](2026-12-17-rl-scratch-vlw-value-loss-weight.md) for its
 current form). **Does that recipe, started from the SL base and run for 8 generations, make the SL base stronger at
 256 simulations?** It tests whether the recipe transfers, not which part of it matters.
 
@@ -45,7 +45,7 @@ this match (games, both digests, openings digest, sims, rule, cap, `c_scale` 0.1
 
 Reported, deciding nothing: the same match at 64 simulations on `report64.txt` (800 games), per-generation held-out
 WDL NLL (raw and EMA, from the train manifests), and the cumulative false-resign rate. A binned calibration is not
-computed (no cheap path for this net; VLC's calibration job is s256x8-specific).
+computed (no cheap path for this net; the scratch line's calibration job is s256x8-specific).
 
 ## Recipe
 
@@ -75,9 +75,11 @@ in_tree_twofold --draw-rule threefold --max-plies 450 --resign-threshold -0.9 --
 | `--presentations 2 --batch-size 512` | Each generation's rows are presented once in its own phase and once in the next (window g−1, g); about 250–300 updates per phase. |
 | outcome value target | `--value-outcome-weight 1 --value-search-weight 0`; policy target = the stored search target (`--train-target-temp 1.0`, no prior mix, no KL, no SL mix); mirror `no_castling_rights`; 5 % of games held out. |
 
-**`w_wdl` is one variable, decided before launch by the run that finishes first:** if VLC's registered W − M read
-(`w_wdl` 0.1 against 0.25 on the scratch main line, 256 simulations deciding) is **HELPS** when SLP is launched, SLP
-uses 0.1; any other word, or no read yet, means 0.25. The launcher requires `SLP_W_WDL` (0.25 or 0.1), records it
+**`w_wdl` is one variable, decided before launch by [VLW](2026-12-17-rl-scratch-vlw-value-loss-weight.md)** (`w_wdl`
+0.1 against 0.25 on the scratch main line; VLC, which this record first cited, was stopped without a verdict). SLP
+uses **0.1 only if VLW's decision, as `scripts/vlw_h2h.py` prints it, is winner `W` with status `resolved`**. In every
+other case — winner `M`, status `chosen, not resolved`, `UNREAD`, `W stopped`, or VLW not read yet at launch — SLP uses
+0.25. The launcher requires `SLP_W_WDL` (0.25 or 0.1), records it
 at the first launch and refuses a resume with the other value; `run_config.json` pins it as well.
 
 **Collect shape.** VRAM for this net at 100 simulations is unmeasured (20.2 GiB at 64 simulations with 3 × 128; about
@@ -172,8 +174,8 @@ complete, so **resume = run the same command again.** A GPU gate refusal exits 8
   64-simulation report about 12 min. **About 7 GPU hours, 10 h of wall time.** The bench's measured games/h replaces
   the collect estimate; at half the estimate the run takes about 12 GPU hours.
 - **Disk:** about 1.6 GB per generation (raw trainer checkpoint with Aurora state about 0.66 GB, EMA 0.25 GB, EMA
-  state 0.49 GB in float64, rows about 0.2 GB), so about 14 GB in all with generation 0's copy and the matches. The
-  launcher refuses any step with less than **30 GiB** free on the run's file system. Bench copies of the SL base are
+  state 0.49 GB in float64, rows about 0.2 GB), so about 14 GB in all with generation 0's copy and the matches. At 17:20 on 2026-12-17 the file system had
+  117 GB free; VLW projects 14.4 GiB of its own, so both fit with room to spare. The launcher refuses any step with less than **30 GiB** free on the run's file system. Bench copies of the SL base are
   removed after their digest is checked.
 - **Recovery:** nothing here touches the live run, the scratch bank or the SL base (read only). Every output is in
   `SLP_RUN`; deleting it undoes the run. Generation 0 is a copy of the SL base, sealed by its digest.
