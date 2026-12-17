@@ -39,6 +39,9 @@ from chess_anti_engine.position import (
     square_name,
     startpos,
 )
+from chess_anti_engine.position import (
+    castling_as_two_square_move as _castling_as_two_square_move,
+)
 from chess_anti_engine.mcts.search_options import (
     branch_note,
     OPTIONS_BY_NAME,
@@ -573,15 +576,6 @@ def _ep_square_is_real(position: Position) -> bool:
             and position.fen().split()[3] != "-")
 
 
-# King-takes-own-rook castling (`e1h1`), which python-chess accepted from a GUI
-# in standard chess: the move -> (the king's home square, the rook's corner,
-# the standard two-square move). `_castling_as_two_square_move` applies it.
-_KING_TAKES_ROOK = {
-    "e1h1": (4, 7, "e1g1"), "e1a1": (4, 0, "e1c1"),
-    "e8h8": (60, 63, "e8g8"), "e8a8": (60, 56, "e8c8"),
-}
-
-
 def _illegal_searchmoves(position: Position, searchmoves: tuple[str, ...]) -> list[str]:
     """The ``go searchmoves`` entries that are not a legal move of
     ``position``, in their order (#1831 slice 4: read on `Position`, as
@@ -590,25 +584,6 @@ def _illegal_searchmoves(position: Position, searchmoves: tuple[str, ...]) -> li
     legal = set(position.legal_moves())
     return [uci for uci in searchmoves
             if uci not in legal and _castling_as_two_square_move(position, uci) not in legal]
-
-
-def _castling_as_two_square_move(position: Position, uci: str) -> str:
-    """``uci`` as `Position` reads it: king-takes-own-rook castling (``e1h1``)
-    becomes the standard two-square move (``e1g1``) when the side to move's
-    king is on its home square and its own rook on that corner -- where the
-    king-takes-rook move could mean nothing else (Chess960 is not supported).
-    Whether the castle is LEGAL is still `Position.push`'s call; every other
-    string comes back unchanged."""
-    entry = _KING_TAKES_ROOK.get(uci)
-    if entry is None:
-        return uci
-    king_square, rook_square, standard = entry
-    king, rook = ("K", "R") if position.turn else ("k", "r")
-    if (king_square < 8) != position.turn:
-        return uci
-    if position.piece_at(king_square) == king and position.piece_at(rook_square) == rook:
-        return standard
-    return uci
 
 
 # The castling field, read by one rule (#1831 slice 3): each letter names one

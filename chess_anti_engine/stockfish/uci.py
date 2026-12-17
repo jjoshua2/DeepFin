@@ -17,9 +17,10 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import cast
 
-import chess
 import numpy as np
 
+from chess_anti_engine import position as _position
+from chess_anti_engine.position import Position, castling_as_two_square_move
 from chess_anti_engine.stockfish.wdl import mate_to_effective_cp
 
 
@@ -424,6 +425,294 @@ class _SearchInfoAccumulator:
 _UCI_MOVE_RE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?\Z")
 
 
+# ── The FEN and move reading these checks share ─────────────────────────────
+#
+# Both checks read the position with the engine's own `Position` (native move
+# generator, no python-chess). They used to read it with python-chess's
+# ``Board(fen)``, and `_pychess_fen` first rewrites the spellings python-chess
+# took that `Position.from_fen` refuses, so both checks accept, refuse and
+# print what they did before (tests/test_stockfish_uci_native_check.py keeps
+# the python-chess definitions as its oracle):
+#
+# * the castling field: python-chess took up to two White then up to two Black
+#   letters from ``KQA-H`` / ``kqa-h`` in any order and repeated (``QK``,
+#   ``KK``, Shredder ``HAha``). In standard chess only a corner rook's right
+#   ever counts, and a right whose king and corner rook are not both at home is
+#   printed nowhere and makes the position invalid (BAD_CASTLING_RIGHTS).
+#   K / Q / k / q keep `Position`'s reading, which is python-chess's; H / A /
+#   h / a are their corner's right when that rook and the king are home, else
+#   an invalid right; a B-G file letter is always an invalid right.
+# * the two counters: python-chess read them with ``int()``, so ``+1``, ``1_0``
+#   and non-ASCII digits count; they are written back as plain digits.
+# * the placement: the crazyhouse promoted-piece marker ``~`` after a piece
+#   other than a king (which changes nothing in standard chess) is dropped, and
+#   a non-ASCII letter python-chess read as a piece (U+212A KELVIN SIGN, a
+#   king) becomes that piece's letter.
+#
+# * en passant: python-chess generated a capture onto a FEN's empty
+#   en-passant square whatever stood behind it (no pawn, a piece, a king) and
+#   judged it with its own rules there; every en-passant capture is decided by
+#   `_pychess_ep_captures`, which repeats those rules, and both checks print
+#   the en-passant square as python-chess did (`_pychess_printed_fen`).
+#
+# What still differs: a king marked promoted (``K~``) is refused as an
+# unreadable FEN (python-chess then stopped treating that king as the king);
+# the searchmoves legality check is skipped, as for an unreadable FEN, when a
+# side does not have exactly one king (python-chess then checked the moves
+# without the king-safety rule); and on positions python-chess itself called
+# invalid -- a pawn on its own back rank, the side not to move in check -- the
+# moves its generator still allowed there (that pawn's double push, capturing
+# the king) are refused as illegal. Minor: a string is the only FEN type
+# taken (python-chess read ``None`` as an empty board); a same-square token
+# raises a plain ``ValueError`` with python-chess's text, not its
+# ``InvalidMoveError`` subclass; and with the interpreter's integer-digit limit
+# raised, a counter longer than 4,300 digits is refused here.
+
+_PYCHESS_CASTLING_RE = re.compile(r"(?:-|[KQA-H]{0,2}[kqa-h]{0,2})\Z")
+# File letter -> (right letter, rook corner square, king home square).
+_FILE_RIGHT = {"H": ("K", 7, 4), "A": ("Q", 0, 4), "h": ("k", 63, 60), "a": ("q", 56, 60)}
+
+
+def _pychess_counter(text: str) -> str:
+    """A clock field as python-chess's ``int()`` read it, in plain digits."""
+    value = int(text)  # ValueError: python-chess refused it too
+    if value < 0:
+        raise ValueError(f"negative counter {text!r}")
+    return str(value)
+
+
+def _pychess_placement(placement: str) -> str:
+    """The placement field with python-chess's ``~`` markers dropped and its
+    non-ASCII piece letters made ASCII (see the block above)."""
+    out: list[str] = []
+    after_piece = ""  # the piece letter just read, until anything else follows
+    for ch in placement:
+        if ch == "~":
+            if after_piece not in ("P", "N", "B", "R", "Q", "p", "n", "b", "r", "q"):
+                # After a king: python-chess's promoted king (unsupported
+                # here); after no piece: python-chess refused it too.
+                raise ValueError(f"unsupported '~' marker in placement {placement!r}")
+            after_piece = ""
+            continue
+        if not ch.isascii() and ch.lower() in ("p", "n", "b", "r", "q", "k"):
+            ch = ch.lower().upper() if ch.isupper() else ch.lower()
+        after_piece = ch if ch.lower() in ("p", "n", "b", "r", "q", "k") else ""
+        out.append(ch)
+    return "".join(out)
+
+
+def _pychess_fen(fen: str) -> tuple[Position, bool]:
+    """``fen`` read as python-chess's ``Board(fen)`` read it: the position, and
+    whether its castling field named a right python-chess stored as invalid
+    (see the block above). Raises ``ValueError`` where python-chess raised, and
+    on the one spelling python-chess took that this reader does not."""
+    fields = fen.split()
+    bad_right = False
+    if not fields:
+        raise ValueError("empty fen")
+    if len(fields) > 6:
+        raise ValueError(f"fen has more than six fields: {fen!r}")
+    fields[0] = _pychess_placement(fields[0])
+    for i in (4, 5):
+        if len(fields) > i:
+            fields[i] = _pychess_counter(fields[i])
+    if len(fields) > 2 and fields[2] != "-":
+        field = fields[2]
+        if _PYCHESS_CASTLING_RE.match(field) is None:
+            raise ValueError(f"invalid castling field in fen: {fen!r}")
+        placement = _position.from_fen(" ".join(fields[:2]))
+        rights: set[str] = set()
+        for letter in field:
+            if letter in "KQkq":
+                rights.add(letter)
+            elif letter in _FILE_RIGHT:
+                right, rook_square, king_square = _FILE_RIGHT[letter]
+                rook, king = ("R", "K") if letter.isupper() else ("r", "k")
+                if placement.piece_at(rook_square) == rook and placement.piece_at(king_square) == king:
+                    rights.add(right)
+                else:
+                    bad_right = True
+            else:  # B-G / b-g: an inner file, never a standard right
+                bad_right = True
+        fields[2] = "".join(r for r in "KQkq" if r in rights) or "-"
+    return _position.from_fen(" ".join(fields)), bad_right
+
+
+_SQUARE_INDEX = {f + r: (int(r) - 1) * 8 + "abcdefgh".index(f) for f in "abcdefgh" for r in "12345678"}
+_KNIGHT_STEPS = ((1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1))
+_KING_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+_ROOK_STEPS = _KING_STEPS[:4]
+_BISHOP_STEPS = _KING_STEPS[4:]
+
+
+def _on_board(file: int, rank: int) -> bool:
+    return 0 <= file < 8 and 0 <= rank < 8
+
+
+def _between(a: int, b: int) -> set[int]:
+    """The squares strictly between two squares on one line (python-chess's
+    ``between``); empty when they share no line."""
+    df, dr = b % 8 - a % 8, b // 8 - a // 8
+    if not (df == 0 or dr == 0 or abs(df) == abs(dr)):
+        return set()
+    step_f, step_r = (df > 0) - (df < 0), (dr > 0) - (dr < 0)
+    out: set[int] = set()
+    file, rank = a % 8 + step_f, a // 8 + step_r
+    while (file, rank) != (b % 8, b // 8):
+        out.add(rank * 8 + file)
+        file, rank = file + step_f, rank + step_r
+    return out
+
+
+def _pychess_checkers(position: Position, king: int, theirs: Callable[[str | None], bool]) -> list[int]:
+    """python-chess's ``attackers_mask(not turn, king)``: the opposing pieces
+    attacking ``king`` with the board's real occupancy."""
+    kf, kr = king % 8, king // 8
+    out: list[int] = []
+    for steps, kinds in ((_ROOK_STEPS, "rq"), (_BISHOP_STEPS, "bq")):
+        for df, dr in steps:
+            file, rank = kf + df, kr + dr
+            while _on_board(file, rank):
+                piece = position.piece_at(rank * 8 + file)
+                if piece is not None:
+                    if theirs(piece) and piece.lower() in kinds:
+                        out.append(rank * 8 + file)
+                    break
+                file, rank = file + df, rank + dr
+    pawn_dr = 1 if position.turn else -1  # an opposing pawn attacks from ahead
+    for steps, kind in ((_KNIGHT_STEPS, "n"), (_KING_STEPS, "k"), (((-1, pawn_dr), (1, pawn_dr)), "p")):
+        for df, dr in steps:
+            if _on_board(kf + df, kr + dr):
+                piece = position.piece_at((kr + dr) * 8 + kf + df)
+                if piece is not None and theirs(piece) and piece.lower() == kind:
+                    out.append((kr + dr) * 8 + kf + df)
+    return out
+
+
+def _pychess_ep_legal(position: Position, capturer: int) -> bool:
+    """python-chess's ``not board.is_into_check(move)`` for the en-passant
+    capture from ``capturer``, read from the native board's pieces.
+
+    python-chess decided this for an en-passant square with no pawn behind
+    it too, where the native generator has no capture to test, and its
+    reading there depends on whatever does stand behind it (an opposing
+    slider there still counts as giving check across the rank). So every
+    en-passant capture is decided here, the python-chess way:
+
+    * the king is the highest-numbered own king; with none the move is legal;
+    * in check from two pieces it is illegal; from one, legal only when the
+      en-passant square is between that piece and the king or the piece
+      stands behind the en-passant square (``_generate_evasions``);
+    * the capturer, when pinned on the first line it shares with the king,
+      must land on the pinning line (``pin_mask``);
+    * and with the captured square and the capturer emptied and the
+      en-passant square filled, no opposing rook or queen may see the king
+      along its rank, nor bishop or queen along a diagonal, counting one that
+      stands on the emptied square (``_ep_skewered``)."""
+    white = position.turn
+    own_king = "K" if white else "k"
+    kings = [sq for sq in range(64) if position.piece_at(sq) == own_king]
+    if not kings:
+        return True
+    king = max(kings)
+
+    def theirs(piece: str | None) -> bool:
+        return piece is not None and (piece.islower() if white else piece.isupper())
+
+    ep = cast("int", position.ep_square)
+    landing = ep - 8 if white else ep + 8
+    checkers = _pychess_checkers(position, king, theirs)
+    if len(checkers) > 1:
+        return False
+    if checkers and not (ep in _between(king, checkers[0]) or checkers[0] == landing):
+        return False
+    kf, kr, cf, cr = king % 8, king // 8, capturer % 8, capturer // 8
+    if (kf == cf or kr == cr or abs(kf - cf) == abs(kr - cr)) and all(
+        position.piece_at(sq) is None for sq in _between(king, capturer)
+    ):
+        # Pinned: the first piece past the capturer, on its line from the
+        # king, is an opposing slider moving along that line.
+        kinds = "rq" if kf == cf or kr == cr else "bq"
+        step_f, step_r = (cf > kf) - (cf < kf), (cr > kr) - (cr < kr)
+        file, rank = cf + step_f, cr + step_r
+        while _on_board(file, rank):
+            piece = position.piece_at(rank * 8 + file)
+            if piece is not None:
+                ef, er = ep % 8, ep // 8
+                off_line = (cf - kf) * (er - kr) != (cr - kr) * (ef - kf)
+                if theirs(piece) and piece.lower() in kinds and off_line:
+                    return False
+                break
+            file, rank = file + step_f, rank + step_r
+    for steps, kinds in ((_ROOK_STEPS[:2], "rq"), (_BISHOP_STEPS, "bq")):
+        for df, dr in steps:
+            file, rank = kf + df, kr + dr
+            while _on_board(file, rank):
+                square = rank * 8 + file
+                piece = position.piece_at(square)
+                if theirs(piece) and cast("str", piece).lower() in kinds:
+                    return False
+                if square == ep or (piece is not None and square not in (landing, capturer)):
+                    break
+                file, rank = file + df, rank + dr
+    return True
+
+
+def _pychess_ep_captures(position: Position) -> list[str]:
+    """The en-passant captures python-chess allowed (``generate_legal_ep``):
+    from each own pawn on the capturing rank beside a set, empty en-passant
+    square, whatever stands behind it, legal by `_pychess_ep_legal`."""
+    ep = position.ep_square
+    if not ep or position.piece_at(ep) is not None:
+        return []
+    white = position.turn
+    rank = ep // 8 - (1 if white else -1)
+    if rank != (4 if white else 3):
+        return []
+    pawn = "P" if white else "p"
+    target = _position.square_name(ep)
+    return [_position.square_name(rank * 8 + f) + target for f in (ep % 8 - 1, ep % 8 + 1)
+            if 0 <= f < 8 and position.piece_at(rank * 8 + f) == pawn
+            and _pychess_ep_legal(position, rank * 8 + f)]
+
+
+def _pychess_printed_fen(position: Position) -> str:
+    """``position`` as python-chess's ``Board.fen()`` printed it: the
+    en-passant square only when a capture onto it is legal there by
+    `_pychess_ep_captures`."""
+    fields = position.fen(en_passant="fen").split()
+    if fields[3] != "-" and not _pychess_ep_captures(position):
+        fields[3] = "-"
+    return " ".join(fields)
+
+
+def _legal_uci(position: Position, token: str) -> str | None:
+    """``token`` as the legal move python-chess's ``board.is_legal(Move.from_uci(
+    token))`` accepted -- king-takes-own-rook castling (``e1h1``) as the
+    castle, an en-passant capture as `_pychess_ep_captures` decides it -- or
+    None when it is not legal here. ``token`` has passed ``_UCI_MOVE_RE``; one
+    naming the same square twice raises ``ValueError`` with python-chess's
+    ``Move.from_uci`` text."""
+    if token[0:2] == token[2:4]:
+        raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
+    ep = position.ep_square
+    if ep and token[2:4] == _position.square_name(ep) and len(token) == 4:
+        captures = _pychess_ep_captures(position)
+        if token in captures:
+            return token
+        pawn = "P" if position.turn else "p"
+        diagonal = abs(ord(token[0]) - ord(token[2])) == 1
+        if diagonal and position.piece_at(ep) is None and position.piece_at(_SQUARE_INDEX[token[0:2]]) == pawn:
+            return None  # a pawn's diagonal step onto an empty square: only en passant
+    legal = position.legal_moves()
+    if token in legal:
+        return token
+    castle = castling_as_two_square_move(position, token)
+    if castle in legal:
+        return castle
+    return None
+
+
 def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
     """Return ``searchmoves`` as UCI tokens, or raise ``ValueError``.
 
@@ -441,24 +730,26 @@ def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
       error anywhere — the caller gets a full-width search and believes it got a
       restricted one. That is precisely the "accepted and then silently ignored"
       failure this driver must not have, and it is the same reason we refuse to
-      drop malformed tokens. The cost is one ``chess.Board`` plus a legality
+      drop malformed tokens. The cost is one `Position` plus a legality
       test per move, paid only on the restricted path; a search is orders of
       magnitude more expensive, and the default path pays nothing because this
       function is never called for it.
 
-    ⚑ The legality half is SKIPPED when python-chess cannot parse ``fen``.
+    ⚑ The legality half is SKIPPED when the FEN cannot be read (`_pychess_fen`).
     ``search`` passes the FEN to the engine verbatim and the ENGINE is its
-    authority: the two parsers genuinely disagree — python-chess raises on a
-    non-numeric move clock where Stockfish's stream extraction leaves it at 0
-    and searches the position anyway — and making those FENs newly unsearchable
-    the moment a caller restricts the root would invent a failure mode that has
-    nothing to do with move legality. Syntax still holds in that case, so the
-    ``go`` line is still well formed.
+    authority: the two parsers genuinely disagree — python-chess (whose reading
+    `_pychess_fen` keeps) raises on a non-numeric move clock where Stockfish's
+    stream extraction leaves it at 0 and searches the position anyway — and
+    making those FENs newly unsearchable the moment a caller restricts the root
+    would invent a failure mode that has nothing to do with move legality.
+    Syntax still holds in that case, so the ``go`` line is still well formed.
+    Legality is also skipped when a side does not have exactly one king, which
+    the move generator needs (python-chess checked those without king safety).
 
     ⚑ Standard chess only. Under ``UCI_Chess960`` a castling move is encoded
-    king-takes-rook (``e1h1``) and a standard-mode board calls it illegal. The
-    driver never sets that option, so no legitimate caller can hit it today; a
-    future one would need ``chess.Board(fen, chess960=True)`` here.
+    king-takes-rook (``e1h1``); here that string means the standard castle,
+    as it did to python-chess in standard mode. The driver never sets that
+    option, so no legitimate caller can hit it today.
     """
     tokens = [str(move) for move in searchmoves]
     for token in tokens:
@@ -468,11 +759,16 @@ def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
                 "(expected long algebraic, e.g. 'e2e4' or 'e7e8q')",
             )
     try:
-        board = chess.Board(fen)
+        position, _bad_right = _pychess_fen(fen)
     except ValueError:
         return tokens
+    if position.king_counts() != (1, 1):
+        for token in tokens:  # python-chess's `Move.from_uci` still ran
+            if token[0:2] == token[2:4]:
+                raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
+        return tokens
     for token in tokens:
-        if not board.is_legal(chess.Move.from_uci(token)):
+        if _legal_uci(position, token) is None:
             raise ValueError(
                 f"searchmoves contains a move that is not legal in this "
                 f"position: {token!r} (fen {fen!r})",
@@ -504,13 +800,16 @@ def _validated_position_history(
     # before; they only must not reach the cache key (a list is unhashable).
     cacheable = all(isinstance(token, str) for token in snapshot)
     try:
-        requested = chess.Board(fen)
+        requested, _requested_bad_right = _pychess_fen(fen)
         cached = _validated_prefix(root_fen, cast("tuple[str, ...]", snapshot)) if cacheable else None
-        board = chess.Board(root_fen) if cached is None else cached[1]
+        if cached is None:
+            board, root_bad_right = _pychess_fen(root_fen)
+        else:
+            board, root_bad_right = cached[1], False
     except ValueError as exc:
         raise ValueError("history requires valid root and requested FENs") from exc
     if cached is None:
-        if not board.is_valid():
+        if root_bad_right or not board.is_valid():
             raise ValueError("history root is not a valid standard-chess position")
         # Canonicalize the root so whitespace cannot inject protocol commands;
         # retain even a non-capturable EP square when the root explicitly has one.
@@ -521,16 +820,18 @@ def _validated_position_history(
     for token in snapshot[done:]:
         if not isinstance(token, str) or not _UCI_MOVE_RE.fullmatch(token):
             raise ValueError(f"history contains a malformed UCI move: {token!r}")
-        move = chess.Move.from_uci(token)
-        if not board.is_legal(move):
+        move = _legal_uci(board, token)
+        if move is None:
             raise ValueError(f"history contains an illegal move: {token!r}")
         board.push(move)
     validated = cast("tuple[str, ...]", snapshot)  # every token passed the loop
     _remember_validated_prefix(root_fen, validated, root, board)
     # Include both clocks, castling, turn and legal EP state. Match the same
-    # canonical FEN convention used by live Board.fen() callers; a phantom EP
-    # square omitted by that convention does not discard the supplied history.
-    if board.fen() != requested.fen():
+    # canonical FEN convention used by live Board.fen() callers; an EP square
+    # omitted by that convention does not discard the supplied history.
+    # Both sides as python-chess printed them: an en-passant square only when
+    # a capture onto it is legal by python-chess's rules (`_pychess_ep_captures`).
+    if _pychess_printed_fen(board) != _pychess_printed_fen(requested):
         raise ValueError("history does not reproduce the requested final FEN")
     return root, validated
 
@@ -539,24 +840,23 @@ def _validated_position_history(
 # The same game history is validated twice per Stockfish query (pool.submit on
 # the caller's thread, then StockfishUCI.search on the engine's thread), and
 # every later query of that game extends it by a ply or two; each validation
-# used to replay the whole game with python-chess legality checks. Only
+# used to replay the whole game with legality checks. Only
 # histories whose every move already passed the checks above are stored, and a
 # hit resumes those exact checks at the first move it does not cover, so the
 # accepted set and every error are unchanged. Bounded LRU, shared by threads.
-# Cached boards are copied WITHOUT their move stack: validation only needs the
+# Cached positions are copied WITHOUT their history: validation only needs the
 # current position (legality, push, and the final FEN with its clocks, castling,
 # turn and EP square, all position state), never pop() or repetition, and a
-# stack copy is O(game length) per label -- 2.7x of the per-label cost on
-# 160-ply games (878 -> 321 us, identical outputs; 2026-11-20).
+# history copy is O(game length) per label.
 _PREFIX_CACHE_MAX = 1024
 _PREFIX_LOOKBACK = 8
-_prefix_cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[str, chess.Board]] = OrderedDict()
+_prefix_cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[str, Position]] = OrderedDict()
 _prefix_lock = threading.Lock()
 
 
 def _validated_prefix(
     root_fen: str, moves: tuple[str, ...],
-) -> tuple[str, chess.Board, int] | None:
+) -> tuple[str, Position, int] | None:
     """Longest cached validated prefix of ``moves`` (within the look-back)."""
     with _prefix_lock:
         for n in range(len(moves), max(-1, len(moves) - _PREFIX_LOOKBACK - 1), -1):
@@ -565,16 +865,16 @@ def _validated_prefix(
             if hit is not None:
                 _prefix_cache.move_to_end(key)
                 root, board = hit
-                return root, board.copy(stack=False), n
+                return root, board.copy(history=False), n
     return None
 
 
 def _remember_validated_prefix(
-    root_fen: str, moves: tuple[str, ...], root: str, board: chess.Board,
+    root_fen: str, moves: tuple[str, ...], root: str, board: Position,
 ) -> None:
     key = (root_fen, moves)
     with _prefix_lock:
-        _prefix_cache[key] = (root, board.copy(stack=False))
+        _prefix_cache[key] = (root, board.copy(history=False))
         _prefix_cache.move_to_end(key)
         while len(_prefix_cache) > _PREFIX_CACHE_MAX:
             _prefix_cache.popitem(last=False)

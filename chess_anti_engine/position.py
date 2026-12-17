@@ -160,6 +160,7 @@ __all__ = [
     "Position",
     "PositionError",
     "Status",
+    "castling_as_two_square_move",
     "from_fen",
     "square_name",
     "startpos",
@@ -1011,6 +1012,35 @@ def _strictly_between(a: int, b: int, square: int) -> bool:
             return True
         f, r = f + step[0], r + step[1]
     return False
+
+
+# King-takes-own-rook castling (``e1h1``), which python-chess accepted from a
+# GUI in standard chess: the move -> (the king's home square, the rook's
+# corner, the standard two-square move).
+_KING_TAKES_ROOK = {
+    "e1h1": (4, 7, "e1g1"), "e1a1": (4, 0, "e1c1"),
+    "e8h8": (60, 63, "e8g8"), "e8a8": (60, 56, "e8c8"),
+}
+
+
+def castling_as_two_square_move(position: Position, uci: str) -> str:
+    """``uci`` as python-chess's standard-chess ``Move.from_uci`` + legality
+    read it: king-takes-own-rook castling (``e1h1``) becomes the standard
+    two-square move (``e1g1``) when the side to move's king is on its home
+    square and its own rook on that corner -- where the king-takes-rook move
+    could mean nothing else (Chess960 is not supported). Whether the castle is
+    LEGAL is still `Position.push`'s call; every other string comes back
+    unchanged."""
+    entry = _KING_TAKES_ROOK.get(uci)
+    if entry is None:
+        return uci
+    king_square, rook_square, standard = entry
+    king, rook = ("K", "R") if position.turn else ("k", "r")
+    if (king_square < 8) != position.turn:
+        return uci
+    if position.piece_at(king_square) == king and position.piece_at(rook_square) == rook:
+        return standard
+    return uci
 
 
 def startpos() -> Position:
