@@ -301,8 +301,8 @@ def _worker_reco_keys() -> dict[str, str | None]:
 _INTENTIONALLY_NOT_CONFIGURABLE: dict[str, str] = {
     # `fpu_reduction` / `fpu_at_root` were exempt here as "PUCT path only"
     # until the selfplay PUCT search was retired (2026-11-14); the fields are
-    # gone from SearchConfig and the yaml keys are registered dead keys
-    # (trainable_config_ops._DEAD_CONFIG_KEY_INERT_VALUES).
+    # gone from SearchConfig and the yaml keys are retired
+    # (config_keys.RETIRED_CONFIG_KEYS).
     # NOT merely unread -- REFUSED. Volatility-aware search existed only in the
     # pure-Python Gumbel search, removed with the Python search route on
     # 2026-12-16 (docs/archive/python_reference_route.md). A non-zero
@@ -365,7 +365,7 @@ _WORKER_NOT_A_RECO_KEY: dict[str, str] = {}
 _GATE_EVAL_NOT_SET: dict[str, str] = {
     "simulations": (
         "set per phase by the caller via dataclasses.replace "
-        "(gate_mcts_sims / eval_mcts_simulations), not from TrialConfig"
+        "(eval_mcts_simulations), not from TrialConfig"
     ),
     "gumbel_c_visit": (
         "not a TrialConfig/yaml knob; production selfplay leaves it at the "

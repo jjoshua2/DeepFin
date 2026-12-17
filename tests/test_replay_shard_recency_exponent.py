@@ -776,7 +776,8 @@ def test_the_production_construction_site_passes_the_key(tmp_path: Path) -> None
 
     The yaml→TrialConfig half and the TrialConfig→buffer half are asserted
     separately, because a key can parse perfectly and still reach no
-    constructor -- ``replay_sf_gap_priority_signed`` is the resident example.
+    constructor -- ``replay_sf_gap_priority_signed`` was the example, until it
+    was retired (``config_keys.RETIRED_CONFIG_KEYS``).
     The constructor half is a source assertion on the ONE production call site;
     building the real trainable would need a Ray trial.
     """

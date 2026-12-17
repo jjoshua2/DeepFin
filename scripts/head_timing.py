@@ -32,7 +32,19 @@ def need(ok: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def roster() -> list[dict]:
+def collection_only(run: Path) -> bool:
+    need(run.name in {"VSC-20261216", "VSH-20261216"}, "run name")
+    return run.name == "VSC-20261216"
+
+
+def roster(fresh: bool = False) -> list[dict]:
+    if fresh:
+        # Two counterbalanced sets of four, using only new collection seeds.
+        return [
+            {"index": i, "sims": 0, "trimmed": t, "label": f"0_{i}_{'T' if t else 'M'}"}
+            for i, first in enumerate((False, True, True, False, True, False, False, True), start=2)
+            for t in (first, not first)
+        ]
     result = []
     for index in range(4):
         depths = [100, 256] if index % 2 == 0 else [256, 100]
@@ -124,8 +136,7 @@ def authorization(path: Path, pin: str) -> dict:
     tied_control.source(a)
     run, bank = Path(a["run"]), Path(a["bank"])
     need(
-        run.name == "VSH-20261216"
-        and run.parent.resolve(strict=True) == run.parent
+        run.parent.resolve(strict=True) == run.parent
         and bank.resolve(strict=True) == bank
         and not any(run.is_relative_to(p) for p in (ROOT, bank)),
         "roots",
@@ -137,10 +148,13 @@ def authorization(path: Path, pin: str) -> dict:
     need(
         prior["supervisor_exited"] is True
         and prior["gpu_released"] is True
-        and prior["experiment"] == "VTP"
+        and prior["experiment"] == ("V1P" if collection_only(run) else "VTP")
         and prior["reviewed"] == a["revision"],
         "prior still active",
     )
+    if collection_only(run):
+        need(prior["vsh_verified"] is True and prior["vsh_seal"]
+             == "82128a48c4e889525e5e270bfe2c00d208957291661af3489ef2c653b6894546", "VSH evidence")
     return dict(**a, permit=str(path), pin=pin)
 
 
@@ -161,8 +175,9 @@ def child(run: Path, number: int) -> int:
         "supervisor or pin",
     )
     request = read(run / "active.json")
-    need(0 <= number < len(roster()), "job number")
-    entry = roster()[number]
+    jobs = roster(collection_only(run))
+    need(0 <= number < len(jobs), "job number")
+    entry = jobs[number]
     need(
         not entry["sims"]
         and request["label"] == entry["label"]
@@ -293,7 +308,7 @@ def measure(a: dict, live: bool) -> tuple[list[dict], list[dict]]:
     trace, results = [], []
     last = a["begin"]
     inventory = {"start.json", "end.json"}
-    for number, row in enumerate(roster()):
+    for number, row in enumerate(roster(collection_only(run))):
         dest = run / row["label"]
         req = request_for(a, number, row)
         elapsed = 0
@@ -352,10 +367,11 @@ def measure(a: dict, live: bool) -> tuple[list[dict], list[dict]]:
     return trace, results
 
 
-def score(results: list[dict]) -> dict:
-    need(len(results) == 20, "incomplete roster")
-    panels: dict[str, list] = {"0": [], "100": [], "256": []}
-    for expected, r in zip(roster(), results, strict=True):
+def score(results: list[dict], fresh: bool = False) -> dict:
+    jobs = roster(fresh)
+    need(len(results) == len(jobs), "incomplete roster")
+    panels: dict[str, list] = {"0": []} if fresh else {"0": [], "100": [], "256": []}
+    for expected, r in zip(jobs, results, strict=True):
         need(
             all(type(r[k]) is type(v) and r[k] == v for k, v in expected.items()),
             "order or role",
@@ -385,7 +401,11 @@ def score(results: list[dict]) -> dict:
             }
         )
     different = any(not j["same"] for p in panels.values() for j in p)
-    passed = all(sum(j["fast"] for j in p) >= (2 if k == "0" else 3) for k, p in panels.items())
+    if fresh:
+        ordered = sorted(Fraction(p["ratio"]) for p in panels["0"])
+        passed = sum(j["fast"] for j in panels["0"]) >= 7 and 50 * (ordered[3] + ordered[4]) <= 97
+    else:
+        passed = all(sum(j["fast"] for j in p) >= (2 if k == "0" else 3) for k, p in panels.items())
     return {
         "word": "DIFFERENT" if different else "FAST" if passed else "NO SCREEN PASS",
         "pairs": panels,
@@ -421,7 +441,7 @@ def main() -> int:
             signal.signal(sig, interrupted)
         start: dict = dict(**plan, pid=os.getpid(), begin=clock())
         need(
-            END * NS - start["begin"][0] >= WINDOW * NS and shutil.disk_usage(run.parent).free >= 14 * 2**30,
+            END * NS - start["begin"][0] >= WINDOW * NS and shutil.disk_usage(run.parent).free >= (20 if collection_only(run) else 14) * 2**30,
             "insufficient time or disk",
         )
         run.mkdir(mode=0o700)
@@ -462,7 +482,7 @@ def main() -> int:
         need(same(dict(r, proof=proof), old), "output changed")
     print(
         json.dumps(
-            dict(**score(results), trace=trace, results=results, total_ns=total),
+            dict(**score(results, collection_only(run)), trace=trace, results=results, total_ns=total),
             sort_keys=True,
             allow_nan=False,
         )

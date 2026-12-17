@@ -486,13 +486,6 @@ selfplay:
   curriculum_gumbel_scale_after: 0.0
   curriculum_gumbel_scale_decay_start_move: 12
   curriculum_gumbel_scale_decay_moves: 3
-  # DEAD keys since 2026-11-14: their only reader was the selfplay/arena PUCT
-  # search, which was retired (the Gumbel search never read them, and the
-  # worker never resolved them from the reco). The values below are their
-  # inert values in trainable_config_ops._DEAD_CONFIG_KEY_INERT_VALUES: a live
-  # edit to anything else is declined, and a restart with it is refused.
-  fpu_reduction: 1.2    # LC0/KataGo FPU for non-root nodes (PUCT only)
-  fpu_at_root: 1.0      # FPU for legacy PUCT root; current Gumbel path uses gumbel_scale root noise.
 
   sf_policy_temp: 0.012      # 2026-05-23: keep SF-policy sharpness after softening the underlying cp->WDL scores.
   sf_policy_label_smooth: 0.01  # 2026-05-27: multipv=40 covers most good moves; keep only light legal-tail smoothing.
@@ -1153,9 +1146,9 @@ tune:
   tune_metric: opponent_strength_ema
   tune_mode: max
 
-  # Net gating. The 1-sim vs-Stockfish gate these three keys configured is
+  # Net gating. The 1-sim vs-Stockfish gate gate_games configured is
   # REMOVED, not disabled: it scored raw policy against a PID-controlled
-  # opponent whose 0.50 setpoint equals gate_threshold (so the statistic was
+  # opponent whose 0.50 setpoint equalled its win-rate bar (so the statistic was
   # pinned to the bar by the controller, not by the model), and rejection
   # restored the weights while the optimizer kept stepping. That is what froze
   # the model at iter 2-3 in 2026-03. gate_games at anything but 0 now RAISES
@@ -1294,10 +1287,9 @@ tune:
   # reads NOT_RUN and releases. Measured: 55-66% of iterations held under a
   # sustained break, never 100%. That is fail-open, not unsafe, but it is not
   # what "hold the published model" sounds like.
-  gate_games: 0           # DEAD KEY: must stay 0
-  gate_threshold: 0.50    # DEAD KEY: inert
-  gate_interval: 1        # DEAD KEY: inert
-  gate_mcts_sims: 1       # DEAD KEY: inert
+  # gate_threshold / gate_interval / gate_mcts_sims are retired
+  # (config_keys.RETIRED_CONFIG_KEYS): the loader ignores them with a warning.
+  gate_games: 0           # must stay 0: any other value raises at startup
 
   # For eval: run fixed-strength eval games to get a cleaner metric than train_loss.
   # Disabled by default to keep the small-model run fast.

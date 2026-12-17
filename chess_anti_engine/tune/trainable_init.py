@@ -70,7 +70,6 @@ from chess_anti_engine.tune.replay_exchange import (
 from chess_anti_engine.tune.trainable_config_ops import (
     _TRAINER_WEIGHT_KEYS,
     _apply_lr_gamma_weights,
-    reject_dead_config_keys,
     reject_sf_budget_topology,
 )
 from chess_anti_engine.tune.trainable_metrics import _count_jsonl_rows
@@ -1335,13 +1334,9 @@ def _init_replay_buffers(
     Returns ``(buf, holdout_buf, current_window, replay_shard_dir,
     selfplay_shards_dir)``.
     """
-  # Refuse a yaml knob that this constructor would silently drop, BEFORE any
-  # shard seeding: the argument list below is exactly where
-  # `replay_sf_gap_priority_signed` goes missing, so the check belongs on this
-  # path and not in a startup banner that a resume could skip.
-    reject_dead_config_keys(config)
-  # Same startup path, same reason: the workers this trial launches (after this
-  # call, in train_trial) would refuse every session on this combination.
+  # Before any shard seeding or worker launch: the workers this trial launches
+  # (after this call, in train_trial) would refuse every session on this
+  # combination.
     reject_sf_budget_topology(config)
 
     current_window = tc.replay_window_start
