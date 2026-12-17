@@ -8,7 +8,9 @@ PGN (player names compared exactly), and pools the four generations: the equal m
 values, with each generation's pair-level standard error carried through the Elo transform (delta method).
 
 WINNER (owner's rule): W if the pooled 256-simulation estimate is above 0, otherwise M. "chosen, not resolved" when
-the 95% interval includes zero. UNREAD (any 256 cell missing or invalid after its one allowed rerun): M continues.
+the 95% interval includes zero. A W false-resignation stop (the sealed run's end.json or lines_stopped/W.json): M.
+With any 256 cell missing, refused or invalid the reader names no winner: status UNREAD, winner null, exit 1. What
+the operator then does is in the record (refusals alone are never a decision).
 
     python scripts/vlw_h2h.py --out <dir> --run <VLW run dir> --openings-sha256 <sha>
 """
@@ -54,7 +56,15 @@ def cell_dir(out: Path, g: int, sims: int) -> Path:
 
 
 def read_cell(d: Path, g: int, sims: int, seats: tuple[str, str], openings: str) -> dict[str, Any]:
-    """One arena cell: validity, the recounted pair scores, and the banked row it must agree with."""
+    """One arena cell: validity, the recounted pair scores, and the banked row it must agree with. A malformed row,
+    game log or PGN makes the cell invalid; it never raises."""
+    try:
+        return _read_cell(d, g, sims, seats, openings)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:  # JSONDecodeError is a ValueError
+        return {"valid": False, "problems": [f"malformed: {type(exc).__name__}: {exc}"], "dir": str(d)}
+
+
+def _read_cell(d: Path, g: int, sims: int, seats: tuple[str, str], openings: str) -> dict[str, Any]:
     bad: list[str] = []
 
     def need(name: str, ok: bool) -> None:
@@ -63,7 +73,8 @@ def read_cell(d: Path, g: int, sims: int, seats: tuple[str, str], openings: str)
 
     n_pairs = PAIRS[sims]
     if not (d / "match.jsonl").is_file():
-        return {"valid": False, "problems": ["missing result row"], "dir": str(d)}
+        return {"valid": False, "problems": ["missing result row"], "dir": str(d),
+                "gate_refusals": len(list(d.glob("match.refused.*.log")))}
     rows = [json.loads(x) for x in (d / "match.jsonl").read_text().splitlines() if x.strip()]
     r = rows[-1]
     need("rc", (d / "match.rc").is_file() and (d / "match.rc").read_text().strip() == "0")
@@ -136,7 +147,7 @@ def pool(cells: list[dict]) -> dict[str, Any]:
 
 def winner(p256: dict) -> dict[str, Any]:
     if not p256["readable"]:
-        return {"winner": "M", "status": "UNREAD: M continues"}
+        return {"winner": None, "status": "UNREAD"}
     lo, hi = p256["ci95"]
     return {"winner": "W" if p256["elo"] > 0 else "M", "elo": p256["elo"], "ci95": [lo, hi],
             "status": "chosen, not resolved" if lo <= 0 <= hi else "resolved"}
@@ -151,7 +162,15 @@ def seats_from_run(run: Path, g: int) -> tuple[str, str]:
     return out[0], out[1]
 
 
+def w_stopped(run: Path) -> bool:
+    """The sealed run's own record of a W false-resignation stop (the supervisor's eligible list is then M alone)."""
+    end = json.loads((run / "end.json").read_text())
+    return "W" in end["stopped"] or (run / "lines_stopped/W.json").exists()
+
+
 def read_all(out: Path, run: Path, openings: str) -> dict[str, Any]:
+    if w_stopped(run):
+        return {"cells": {}, "decision": {"winner": "M", "status": "W stopped"}}
     report: dict[str, Any] = {"cells": {}}
     pooled = {}
     for sims in (256, 100):
@@ -171,8 +190,9 @@ def main() -> int:
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--openings-sha256", required=True)
     a = p.parse_args()
-    print(json.dumps(read_all(a.out, a.run, a.openings_sha256), indent=1, sort_keys=True))
-    return 0
+    report = read_all(a.out, a.run, a.openings_sha256)
+    print(json.dumps(report, indent=1, sort_keys=True))
+    return 0 if report["decision"]["winner"] is not None else 1
 
 
 if __name__ == "__main__":

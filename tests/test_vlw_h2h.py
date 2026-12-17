@@ -107,7 +107,7 @@ def test_winner_rule():
         "winner": "W", "elo": 3.0, "ci95": [-10.0, 16.0], "status": "chosen, not resolved"}
     assert h.winner({"readable": True, "elo": 0.0, "ci95": [-13.0, 13.0]})["winner"] == "M"  # 0 or below: M
     assert h.winner({"readable": True, "elo": -20.0, "ci95": [-33.0, -7.0]})["status"] == "resolved"
-    assert h.winner({"readable": False})["winner"] == "M"
+    assert h.winner({"readable": False}) == {"winner": None, "status": "UNREAD"}
 
 
 def test_a_cell_without_a_result_row_reads_its_single_rerun(tmp_path):
@@ -120,3 +120,80 @@ def test_a_cell_without_a_result_row_reads_its_single_rerun(tmp_path):
 def test_seeds_are_distinct_per_generation_and_depth():
     seeds = [h.seed(s, g) for s in (256, 100) for g in h.GENERATIONS]
     assert len(set(seeds)) == 8
+
+
+def _run(tmp_path: Path, stopped: dict | None = None, marker: bool = False) -> Path:
+    """A sealed run with both lines' train manifests for 252..255."""
+    run = tmp_path / "VLW-20261217"
+    for line, sha in (("W", W_SHA), ("M", M_SHA)):
+        for g in h.GENERATIONS:
+            t = run / line / f"loop/gen_{g:04d}/train"
+            t.mkdir(parents=True)
+            (t / "manifest.json").write_text(json.dumps({"outputs": {"model_avg": {"sha256": sha}}}))
+    (run / "end.json").write_text(json.dumps({"stopped": stopped or {}}))
+    if marker:
+        (run / "lines_stopped").mkdir()
+        (run / "lines_stopped/W.json").write_text(json.dumps({"generation": 255}))
+    return run
+
+
+def _all_cells(out: Path, wins: int) -> None:
+    for g in h.GENERATIONS:
+        _cell(out / f"g{g}_256", g, 256, _points(250, wins))
+        _cell(out / f"g{g}_100", g, 100, _points(100, wins * 100 // 250))
+
+
+def test_read_all_names_w_when_ahead(tmp_path):
+    out = tmp_path / "out"
+    _all_cells(out, 200)
+    report = h.read_all(out, _run(tmp_path), OPEN)
+    assert report["decision"]["winner"] == "W"
+    assert report["decision"]["status"] == "resolved"
+
+
+def test_read_all_never_names_a_winner_from_refused_cells(tmp_path):
+    """Reviewer's probe 1: every cell and its rerun refused by the gate (rc 8, no row) -> no winner, exit 1."""
+    out = tmp_path / "out"
+    for sims in (256, 100):
+        for g in h.GENERATIONS:
+            for d in (out / f"g{g}_{sims}", out / f"rerun/g{g}_{sims}"):
+                d.mkdir(parents=True)
+                (d / "match.rc").write_text("8\n")
+                (d / "match.refused.1.log").write_text("gpu_gate: refused\n")
+    report = h.read_all(out, _run(tmp_path), OPEN)
+    assert report["decision"] == {"winner": None, "status": "UNREAD"}
+    assert report["cells"]["g252_256"]["gate_refusals"] == 1
+
+
+@pytest.mark.parametrize("how", ["end.json", "marker"])
+def test_read_all_gives_m_when_w_stopped_even_if_w_is_ahead(tmp_path, how):
+    """Reviewer's probe 2: W stopped at 255 while ahead in every cell -> M, as the supervisor's eligible list says."""
+    out = tmp_path / "out"
+    _all_cells(out, 200)
+    run = _run(tmp_path, stopped={"W": 255} if how == "end.json" else None, marker=how == "marker")
+    assert h.read_all(out, run, OPEN)["decision"] == {"winner": "M", "status": "W stopped"}
+
+
+def test_read_all_requires_the_sealed_run(tmp_path):
+    run = _run(tmp_path)
+    (run / "end.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        h.read_all(tmp_path / "out", run, OPEN)
+
+
+@pytest.mark.parametrize("damage", ["empty row", "row missing a field", "star result"])
+def test_malformed_cell_is_invalid_not_a_crash(tmp_path, damage):
+    d = tmp_path / "c"
+    _cell(d, 252, 256, _points(250, 150))
+    if damage == "empty row":
+        (d / "match.jsonl").write_text("  \n")
+    elif damage == "row missing a field":
+        row = json.loads((d / "match.jsonl").read_text())
+        del row["seed"]
+        (d / "match.jsonl").write_text(json.dumps(row) + "\n")
+    else:
+        games = (d / "games.jsonl").read_text().replace('"result": "1-0"', '"result": "*"', 1)
+        (d / "games.jsonl").write_text(games)
+    c = h.read_cell(d, 252, 256, (W_SHA, M_SHA), OPEN)
+    assert c["valid"] is False
+    assert c["problems"][0].startswith("malformed")
