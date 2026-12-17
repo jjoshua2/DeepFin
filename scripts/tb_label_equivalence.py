@@ -78,6 +78,8 @@ def above_classes(classes: list[str], rng: random.Random, n: int) -> list[str]:
     """``n`` classes 1..3 men larger than the largest loaded class, at most 7."""
     top = max(len(c) - 1 for c in classes)
     out: list[str] = []
+    if top >= 7:  # no class above the loaded tables is in reach
+        return out
     while len(out) < n:
         base = rng.choice(classes)
         add = rng.randint(1, max(1, min(3, 7 - top)))
@@ -252,14 +254,23 @@ def time_label_calls(syzygy_path: str, positions) -> dict[str, float]:
     return out
 
 
+def _md5(path: Path) -> str:
+    """Hash in chunks: a 6-man table file can be gigabytes."""
+    h = hashlib.md5()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _tables_manifest(syzygy_path: str) -> list[dict[str, Any]]:
     out = []
     for part in syzygy_path.split(SEPARATOR):
         for name in sorted(os.listdir(part)):
             if name.endswith((".rtbw", ".rtbz")):
-                data = Path(part, name).read_bytes()
-                out.append({"dir": part, "name": name, "bytes": len(data),
-                            "md5": hashlib.md5(data).hexdigest()})
+                path = Path(part, name)
+                out.append({"dir": part, "name": name, "bytes": path.stat().st_size,
+                            "md5": _md5(path)})
     return out
 
 
