@@ -1,5 +1,7 @@
 # 2026-12-17 · VGM · Does the square-root-weighted net play at least as well as the per-position net?
 
+**[Verdict on 2026-12-17](#verdict-on-2026-12-17): ADOPT by the owner's rule, not resolved.** The registration follows.
+
 **Registration, before any game.** One direct match between two saved nets. No training. It does not reopen the gated
 Stage 2 of the [weighting record](2026-12-15-rl-scratch-value-game-length-weighting.md), whose verdict (sqrt NEUTRAL,
 no match earned) stands. The owner asked for this match separately, with the adoption rule below.
@@ -93,3 +95,32 @@ pentanomial counts, score and Elo from the game log. Any disagreement makes the 
 About 0.7 GPU-hours (an earlier 400-game match at 256 simulations took 453 s), under 1 GiB of disk. The arena's own
 GPU gate must pass; no bypass. A gate refusal before the first game may be retried. A match that dies after its first
 game is kept and rerun whole in a new directory, never resumed or pooled. The result is read once, after both matches end.
+
+## Verdict on 2026-12-17
+
+**ADOPT square-root weighting in the next registered scratch recipe. Adopted, not resolved.** The point estimate at 256
+simulations is +9.77 Elo, so the owner's rule (0 or better) adopts it. Both intervals include zero, so this is not
+evidence that the sqrt net is stronger. No production setting and no running line changes.
+
+| Simulations | Pairs | W/D/L (sqrt) | Score | Elo, sqrt − position [95%] | WW / WD / DD+WL / LD / LL |
+|---|---:|---|---:|---:|---|
+| **256 (deciding)** | 800 | 727/191/682 | 51.41% | **+9.77** [−6.06, +25.65] | 159 / 93 / 327 / 76 / 145 |
+| 100 (reported) | 400 | 386/65/349 | 52.31% | +16.08 [−6.70, +39.00] | 90 / 33 / 175 / 28 / 74 |
+
+**What moved (descriptive).** Splitting the games into thirds by length, sqrt scored 55.3% / 48.4% / 50.5% (short /
+middle / long) at 256 simulations and 54.2% / 50.9% / 51.9% at 100. The edge sits in the short games at both depths. That
+agrees with the screen, where sqrt had lower value loss on short games and higher loss on long ones. Length is an outcome
+of play, so this split shows where the points came from, not why. The two halves of the opening pairs (alternate pairs)
+gave +14.8 / +4.8 and +27.9 / +4.3.
+
+**Validity.** Both matches met every registered condition. Exit codes were 0 and no game reached the ply cap. A separate
+reader recomputed the counts, score and Elo from the game log and agreed with the banked rows. It also compares the
+results in the PGN. Its first run reported a mismatch there because it looked for the wrong player name in the PGN tags.
+That was a fault in the reader, which had been written before the PGN existed. With the name corrected, all counts agree.
+No game was replayed.
+
+**Cost.** 0.49 h of play (1,495 s and 274 s). One attempt, no gate refusals.
+
+**Limits.** One training seed, ten replayed generations from VA50, and a WDL rate multiplier of 0.25. The next scratch run
+uses 0.5, a pairing that has not been tested. The private evidence is in the run directory `VGM-20261217`; its SHA256SUMS
+digest is `504328a1ae57076bb2e9bfb4608c3ff53ea21b390459f1e0d8ba15a6d76ef6e3`.
