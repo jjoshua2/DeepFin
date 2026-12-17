@@ -42,6 +42,7 @@ GATED_PY = {
     "scripts/bench_optional_width.py": False,
     "scripts/rl_tied_phase.py": False,
     "scripts/rl_vlc_phase.py": False,
+    "scripts/rl_vm_phase.py": False,
     "scripts/head_timing.py": False,
     "scripts/bench_pipeline.py": False,  # no argparse: the override is CAE_ALLOW_BUSY_GPU only
     # Second review round (HIGH agent tools that were ungated with no reason):
