@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from scripts import vm_panel as vp
@@ -85,3 +87,26 @@ def test_end_seal_is_required(tmp_path):
     with pytest.raises(ValueError, match="end seal"):
         vp._start(tmp_path, RUNGS, "0" * 64)
     assert vp._start(tmp_path, RUNGS, vp.tm._sha(tmp_path / "end.json"))["rungs"] == RUNGS
+
+
+def test_a_missing_cell_is_an_unread_decision_written_whole(tmp_path):
+    rows = vp.plan(START, RUNGS)
+    for r in rows[:-1]:
+        (tmp_path / "cells" / r["label"]).mkdir(parents=True)
+        (tmp_path / "cells" / r["label"] / "DONE").write_text("{}")
+    missing = vp.missing_cells(tmp_path, rows)
+    assert missing == [rows[-1]["label"]]
+    data = vp.unread(missing, {"256": {"chosen": "n768"}})
+    assert data["verdict"] == "UNREAD"
+    target = tmp_path / "decision.json"
+    vp.write_decision(target, data)
+    assert json.loads(target.read_text()) == data
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["cells", "decision.json"]  # no temporary file left
+    with pytest.raises(TypeError):  # a failure while writing leaves the old file and no temporary file
+        vp.write_decision(target, {"bad": object()})
+    assert json.loads(target.read_text()) == data
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["cells", "decision.json"]
+    (tmp_path / "cells" / "stray").mkdir()
+    (tmp_path / "cells" / "stray" / "DONE").write_text("{}")
+    with pytest.raises(ValueError, match="DONE outside the plan"):
+        vp.missing_cells(tmp_path, rows)

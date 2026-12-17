@@ -106,19 +106,20 @@ set -euo pipefail
 cd "$W"; [[ -z "$(git status --porcelain)" ]]; mkdir -p "$O"
 P() { PYTHONPATH="$W" "$PY" scripts/vm_panel.py "$@" --run "$RUN" --bank "$BANK" --out "$O" --end-sha256 "$END"; }
 cell() {  # cell <label> [rungs-json]: skip if sealed; retry a clean gate refusal; stop on any other failure
-  local label=$1 rungs=${2:-} d args n rc
+  local label=$1 rungs=${2:-} d args n k log rc
   if [[ $label == pilot_* ]]; then d="$O/pilot/$label"; else d="$O/cells/$label"; fi
   [[ -e "$d/DONE" ]] && return 0
   args=$(P argv --label "$label" ${rungs:+--rungs "$rungs"})  # a plain assignment: set -e stops on failure
   mapfile -t A <<< "$args"
   for n in $(seq 1 30); do
-    rc=0
-    PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$O/$label.$n.log" 2>&1 || rc=$?
+    k=0; while [[ -e "$O/$label.$k.log" ]]; do k=$((k + 1)); done  # never overwrite an earlier run's log
+    log="$O/$label.$k.log"; rc=0
+    PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$log" 2>&1 || rc=$?
     if (( rc == 0 )); then P seal --label "$label" ${rungs:+--rungs "$rungs"}; return 0; fi
     if (( rc == 8 )) && ! compgen -G "$d/games_*" > /dev/null && ! compgen -G "$d/settings_*" > /dev/null; then
       sleep 20; continue  # refused at the gate before any work: not an attempt
     fi
-    echo "cell $label: exit $rc (log $O/$label.$n.log); left unsealed, stopping" >&2; exit 1
+    echo "cell $label: exit $rc (log $log); left unsealed, stopping" >&2; exit 1
   done
   echo "cell $label: GPU gate refused 30 times; rerun the block later" >&2; exit 1
 }
@@ -137,8 +138,15 @@ labels=$(PYTHONPATH="$W" "$PY" -c "import json,sys;from scripts import vm_panel 
 s=json.load(open(sys.argv[1]));print(' '.join(r['label'] for r in v.plan(s, json.loads(sys.argv[2]))))" \
   "$RUN/start.json" "$RUNGS")
 for label in $labels; do cell "$label" "$RUNGS"; done
-P decide --rungs "$RUNGS" > "$O/decision.json"
+P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = UNREAD, still written
 ```
+
+`decide` writes `decision.json` whole or not at all. A planned cell without a seal (never played, refused 30
+times, or dead: an invalid cell is never sealed) gives an **UNREAD** decision, written, with exit 1; if the block
+stopped on a dead cell, run `P decide --rungs "$RUNGS" --decision-out "$O/decision.json"` alone to record it. A
+wrong end seal, rungs that are not the pilot's, a seal outside the plan or a sealed cell whose evidence changed
+raise and write nothing. Each cell attempt's log takes the next free number, so a rerun never overwrites a dead
+cell's log.
 
 `cell` and `next` are never called on the left of `||` or inside a condition, where bash turns `set -e` off for
 the whole function body; every command substitution is a plain assignment, so a failure inside it stops the block.

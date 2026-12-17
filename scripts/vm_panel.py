@@ -7,7 +7,7 @@ the cells are played by the command block in docs/experiments/2026-12-17-rl-scra
     python scripts/vm_panel.py argv   --run R --bank B --out O --end-sha256 E --label L [--rungs '{"100": ..}']
     python scripts/vm_panel.py seal   --run R --bank B --out O --end-sha256 E --label L [--rungs ..]
     python scripts/vm_panel.py pilot  --run R --bank B --out O --end-sha256 E  # the next pilot rung, or the choice
-    python scripts/vm_panel.py decide --run R --bank B --out O --end-sha256 E --rungs ..
+    python scripts/vm_panel.py decide --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
 
 Every action requires the VM run's end seal (``E``, the digest ``vm_control.py verify`` was given).
 
@@ -28,8 +28,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import statistics
 import sys
+import tempfile
 from pathlib import Path
 
 if __name__ == "__main__":
@@ -232,14 +234,44 @@ def verdict(panel: dict, rungs: dict[str, str]) -> dict:
     return {"verdict": word(read["depths"]["256"]), "reported_100": word(read["depths"]["100"]), "readout": read}
 
 
+def missing_cells(out: Path, rows: list[dict]) -> list[str]:
+    """Planned cells without a seal (never played, refused 30 times, or dead: an invalid cell is never sealed).
+    A DONE marker outside the plan is an integrity failure."""
+    seen = {p.parent.name for p in (out / "cells").glob("*/DONE")}
+    labels = [r["label"] for r in rows]
+    tm._need(seen <= set(labels), "DONE outside the plan")
+    return [x for x in labels if x not in seen]
+
+
+def unread(missing: list[str], chosen: dict) -> dict:
+    """The registered UNREAD decision: no verdict for a panel with missing or invalid cells."""
+    return {"verdict": "UNREAD", "reported_100": "UNREAD", "missing": missing, "pilot": chosen}
+
+
+def write_decision(path: Path, data: dict) -> None:
+    """Write the decision whole or not at all (no empty or partial file on any failure)."""
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.name}.", delete=False) as tmp:
+        try:
+            json.dump(data, tmp, indent=1, sort_keys=True)
+            tmp.write("\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        except BaseException:
+            os.unlink(tmp.name)
+            raise
+    os.replace(tmp.name, path)
+
+
 def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str) -> dict:
-    """Require every registered seal (never create one) and the pilot's own choice of rungs."""
+    """The verdict, or UNREAD when a planned cell has no seal. Integrity failures raise: a wrong end seal, rungs that
+    are not the pilot's own choice, a DONE outside the plan, or a sealed cell whose evidence changed."""
     start = _start(run, rungs, end_sha)
     chosen = pilot(run, bank, out, end_sha)
     tm._need(all("chosen" in chosen[s] and chosen[s]["chosen"] == rungs[s] for s in rungs), "rungs not the pilot's")
     rows = plan(start, rungs)
-    seen = {p.parent.name for p in (out / "cells").glob("*/DONE")}
-    tm._need(seen == {r["label"] for r in rows}, "missing or extra DONE")
+    missing = missing_cells(out, rows)
+    if missing:
+        return unread(missing, chosen)
     panel: dict = {(s, line): {} for s in tm.DEPTHS for line in PANEL}
     for row in rows:
         scores, _ = _audit(run, bank, out, start, row, commit=False)
@@ -256,13 +288,17 @@ def main() -> int:
     p.add_argument("--end-sha256", required=True)
     p.add_argument("--label")
     p.add_argument("--rungs", type=json.loads, default=dict(START_RUNG))
+    p.add_argument("--decision-out", type=Path, help="decide: write the decision here (exit 1 when UNREAD)")
     a = p.parse_args()
     if a.action == "pilot":
         print(json.dumps(pilot(a.run, a.bank, a.out, a.end_sha256), sort_keys=True))
         return 0
     if a.action == "decide":
-        print(json.dumps(decide(a.run, a.bank, a.out, a.rungs, a.end_sha256), indent=1, sort_keys=True))
-        return 0
+        tm._need(a.decision_out is not None, "decide needs --decision-out")
+        data = decide(a.run, a.bank, a.out, a.rungs, a.end_sha256)
+        write_decision(a.decision_out, data)
+        print(json.dumps(data, indent=1, sort_keys=True))
+        return 1 if data["verdict"] == "UNREAD" else 0
     start = _start(a.run, a.rungs, a.end_sha256)
     row = find(start, a.label)
     if a.action == "argv":
