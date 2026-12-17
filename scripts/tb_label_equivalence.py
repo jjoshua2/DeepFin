@@ -79,6 +79,8 @@ def above_classes(classes: list[str], rng: random.Random, n: int) -> list[str]:
     top = max(len(c) - 1 for c in classes)
     out: list[str] = []
     if top >= 7:  # no class above the loaded tables is in reach
+        if n > 0:
+            print("tables reach 7 men: no above-table classes to sample", file=sys.stderr)
         return out
     while len(out) < n:
         base = rng.choice(classes)
