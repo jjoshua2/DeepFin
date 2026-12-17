@@ -560,7 +560,7 @@ def main() -> None:
     ap.add_argument("--sf-policy-temp", type=float, default=0.25)
     ap.add_argument("--sf-policy-label-smooth", type=float, default=0.05)
 
-    ap.add_argument("--opening-book-path", type=str, default=None, help="Path to opening book (.bin polyglot, .pgn, or .pgn.zip)")
+    ap.add_argument("--opening-book-path", type=str, default=None, help="Path to opening book (.bin polyglot, .pgn, .pgn.zip, or .openings.txt[.gz] from scripts/convert_opening_book.py)")
     ap.add_argument("--opening-book-max-plies", type=int, default=4)
     ap.add_argument("--opening-book-max-games", type=int, default=200000)
     ap.add_argument("--opening-book-prob", type=float, default=1.0)
