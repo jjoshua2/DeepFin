@@ -223,6 +223,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "rl_vlc_phase.py",
     "vlc_control.py",
     "vlc_calibration.py",
+    "slp_launch.sh",
     "rl_vm_phase.py",
     "vm_control.py",
     "head_timing.py",
