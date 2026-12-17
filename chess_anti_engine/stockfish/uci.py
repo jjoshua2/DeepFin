@@ -17,9 +17,10 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import cast
 
-import chess
 import numpy as np
 
+from chess_anti_engine import position as _position
+from chess_anti_engine.position import Position, castling_as_two_square_move
 from chess_anti_engine.stockfish.wdl import mate_to_effective_cp
 
 
@@ -424,6 +425,121 @@ class _SearchInfoAccumulator:
 _UCI_MOVE_RE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?\Z")
 
 
+# ── The FEN and move reading these checks share ─────────────────────────────
+#
+# Both checks read the position with the engine's own `Position` (native move
+# generator, no python-chess). They used to read it with python-chess's
+# ``Board(fen)``, and `_pychess_fen` first rewrites the spellings python-chess
+# took that `Position.from_fen` refuses, so both checks accept, refuse and
+# print what they did before (tests/test_stockfish_uci_native_check.py keeps
+# the python-chess definitions as its oracle):
+#
+# * the castling field: python-chess took up to two White then up to two Black
+#   letters from ``KQA-H`` / ``kqa-h`` in any order and repeated (``QK``,
+#   ``KK``, Shredder ``HAha``). In standard chess only a corner rook's right
+#   ever counts, and a right whose king and corner rook are not both at home is
+#   printed nowhere and makes the position invalid (BAD_CASTLING_RIGHTS).
+#   K / Q / k / q keep `Position`'s reading, which is python-chess's; H / A /
+#   h / a are their corner's right when that rook and the king are home, else
+#   an invalid right; a B-G file letter is always an invalid right.
+# * the two counters: python-chess read them with ``int()``, so ``+1``, ``1_0``
+#   and non-ASCII digits count; they are written back as plain digits.
+# * the placement: the crazyhouse promoted-piece marker ``~`` after a piece
+#   other than a king (which changes nothing in standard chess) is dropped, and
+#   a non-ASCII letter python-chess read as a piece (U+212A KELVIN SIGN, a
+#   king) becomes that piece's letter.
+#
+# What still differs, on spellings no board prints: a king marked promoted
+# (``K~``) is refused as an unreadable FEN (python-chess then stopped treating
+# that king as the king), and the searchmoves legality check is skipped, as
+# for an unreadable FEN, when a side does not have exactly one king (python-
+# chess then checked the moves without the king-safety rule).
+
+_PYCHESS_CASTLING_RE = re.compile(r"(?:-|[KQA-H]{0,2}[kqa-h]{0,2})\Z")
+# File letter -> (right letter, rook corner square, king home square).
+_FILE_RIGHT = {"H": ("K", 7, 4), "A": ("Q", 0, 4), "h": ("k", 63, 60), "a": ("q", 56, 60)}
+
+
+def _pychess_counter(text: str) -> str:
+    """A clock field as python-chess's ``int()`` read it, in plain digits."""
+    value = int(text)  # ValueError: python-chess refused it too
+    if value < 0:
+        raise ValueError(f"negative counter {text!r}")
+    return str(value)
+
+
+def _pychess_placement(placement: str) -> str:
+    """The placement field with python-chess's ``~`` markers dropped and its
+    non-ASCII piece letters made ASCII (see the block above)."""
+    out: list[str] = []
+    after_piece = ""  # the piece letter just read, until anything else follows
+    for ch in placement:
+        if ch == "~":
+            if after_piece not in ("P", "N", "B", "R", "Q", "p", "n", "b", "r", "q"):
+                # After a king: python-chess's promoted king (unsupported
+                # here); after no piece: python-chess refused it too.
+                raise ValueError(f"unsupported '~' marker in placement {placement!r}")
+            after_piece = ""
+            continue
+        if not ch.isascii() and ch.lower() in ("p", "n", "b", "r", "q", "k"):
+            ch = ch.lower().upper() if ch.isupper() else ch.lower()
+        after_piece = ch if ch.lower() in ("p", "n", "b", "r", "q", "k") else ""
+        out.append(ch)
+    return "".join(out)
+
+
+def _pychess_fen(fen: str) -> tuple[Position, bool]:
+    """``fen`` read as python-chess's ``Board(fen)`` read it: the position, and
+    whether its castling field named a right python-chess stored as invalid
+    (see the block above). Raises ``ValueError`` where python-chess raised, and
+    on the one spelling python-chess took that this reader does not."""
+    fields = fen.split()
+    bad_right = False
+    if not fields:
+        raise ValueError("empty fen")
+    if len(fields) > 6:
+        raise ValueError(f"fen has more than six fields: {fen!r}")
+    fields[0] = _pychess_placement(fields[0])
+    for i in (4, 5):
+        if len(fields) > i:
+            fields[i] = _pychess_counter(fields[i])
+    if len(fields) > 2 and fields[2] != "-":
+        field = fields[2]
+        if _PYCHESS_CASTLING_RE.match(field) is None:
+            raise ValueError(f"invalid castling field in fen: {fen!r}")
+        placement = _position.from_fen(" ".join(fields[:2]))
+        rights: set[str] = set()
+        for letter in field:
+            if letter in "KQkq":
+                rights.add(letter)
+            elif letter in _FILE_RIGHT:
+                right, rook_square, king_square = _FILE_RIGHT[letter]
+                rook, king = ("R", "K") if letter.isupper() else ("r", "k")
+                if placement.piece_at(rook_square) == rook and placement.piece_at(king_square) == king:
+                    rights.add(right)
+                else:
+                    bad_right = True
+            else:  # B-G / b-g: an inner file, never a standard right
+                bad_right = True
+        fields[2] = "".join(r for r in "KQkq" if r in rights) or "-"
+    return _position.from_fen(" ".join(fields)), bad_right
+
+
+def _legal_uci(position: Position, token: str) -> str | None:
+    """``token`` as the legal move python-chess's ``board.is_legal(Move.from_uci(
+    token))`` accepted -- king-takes-own-rook castling (``e1h1``) as the
+    castle -- or None when it is not legal here. ``token`` has passed
+    ``_UCI_MOVE_RE``; one naming the same square twice raises python-chess's
+    ``Move.from_uci`` error, as it did."""
+    if token[0:2] == token[2:4]:
+        raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
+    legal = position.legal_moves()
+    if token in legal:
+        return token
+    castle = castling_as_two_square_move(position, token)
+    return castle if castle in legal else None
+
+
 def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
     """Return ``searchmoves`` as UCI tokens, or raise ``ValueError``.
 
@@ -441,24 +557,26 @@ def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
       error anywhere — the caller gets a full-width search and believes it got a
       restricted one. That is precisely the "accepted and then silently ignored"
       failure this driver must not have, and it is the same reason we refuse to
-      drop malformed tokens. The cost is one ``chess.Board`` plus a legality
+      drop malformed tokens. The cost is one `Position` plus a legality
       test per move, paid only on the restricted path; a search is orders of
       magnitude more expensive, and the default path pays nothing because this
       function is never called for it.
 
-    ⚑ The legality half is SKIPPED when python-chess cannot parse ``fen``.
+    ⚑ The legality half is SKIPPED when the FEN cannot be read (`_pychess_fen`).
     ``search`` passes the FEN to the engine verbatim and the ENGINE is its
-    authority: the two parsers genuinely disagree — python-chess raises on a
-    non-numeric move clock where Stockfish's stream extraction leaves it at 0
-    and searches the position anyway — and making those FENs newly unsearchable
-    the moment a caller restricts the root would invent a failure mode that has
-    nothing to do with move legality. Syntax still holds in that case, so the
-    ``go`` line is still well formed.
+    authority: the two parsers genuinely disagree — python-chess (whose reading
+    `_pychess_fen` keeps) raises on a non-numeric move clock where Stockfish's
+    stream extraction leaves it at 0 and searches the position anyway — and
+    making those FENs newly unsearchable the moment a caller restricts the root
+    would invent a failure mode that has nothing to do with move legality.
+    Syntax still holds in that case, so the ``go`` line is still well formed.
+    Legality is also skipped when a side does not have exactly one king, which
+    the move generator needs (python-chess checked those without king safety).
 
     ⚑ Standard chess only. Under ``UCI_Chess960`` a castling move is encoded
-    king-takes-rook (``e1h1``) and a standard-mode board calls it illegal. The
-    driver never sets that option, so no legitimate caller can hit it today; a
-    future one would need ``chess.Board(fen, chess960=True)`` here.
+    king-takes-rook (``e1h1``); here that string means the standard castle,
+    as it did to python-chess in standard mode. The driver never sets that
+    option, so no legitimate caller can hit it today.
     """
     tokens = [str(move) for move in searchmoves]
     for token in tokens:
@@ -468,11 +586,16 @@ def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
                 "(expected long algebraic, e.g. 'e2e4' or 'e7e8q')",
             )
     try:
-        board = chess.Board(fen)
+        position, _bad_right = _pychess_fen(fen)
     except ValueError:
         return tokens
+    if position.king_counts() != (1, 1):
+        for token in tokens:  # python-chess's `Move.from_uci` still ran
+            if token[0:2] == token[2:4]:
+                raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
+        return tokens
     for token in tokens:
-        if not board.is_legal(chess.Move.from_uci(token)):
+        if _legal_uci(position, token) is None:
             raise ValueError(
                 f"searchmoves contains a move that is not legal in this "
                 f"position: {token!r} (fen {fen!r})",
@@ -504,13 +627,16 @@ def _validated_position_history(
     # before; they only must not reach the cache key (a list is unhashable).
     cacheable = all(isinstance(token, str) for token in snapshot)
     try:
-        requested = chess.Board(fen)
+        requested, _requested_bad_right = _pychess_fen(fen)
         cached = _validated_prefix(root_fen, cast("tuple[str, ...]", snapshot)) if cacheable else None
-        board = chess.Board(root_fen) if cached is None else cached[1]
+        if cached is None:
+            board, root_bad_right = _pychess_fen(root_fen)
+        else:
+            board, root_bad_right = cached[1], False
     except ValueError as exc:
         raise ValueError("history requires valid root and requested FENs") from exc
     if cached is None:
-        if not board.is_valid():
+        if root_bad_right or not board.is_valid():
             raise ValueError("history root is not a valid standard-chess position")
         # Canonicalize the root so whitespace cannot inject protocol commands;
         # retain even a non-capturable EP square when the root explicitly has one.
@@ -521,8 +647,8 @@ def _validated_position_history(
     for token in snapshot[done:]:
         if not isinstance(token, str) or not _UCI_MOVE_RE.fullmatch(token):
             raise ValueError(f"history contains a malformed UCI move: {token!r}")
-        move = chess.Move.from_uci(token)
-        if not board.is_legal(move):
+        move = _legal_uci(board, token)
+        if move is None:
             raise ValueError(f"history contains an illegal move: {token!r}")
         board.push(move)
     validated = cast("tuple[str, ...]", snapshot)  # every token passed the loop
@@ -539,24 +665,23 @@ def _validated_position_history(
 # The same game history is validated twice per Stockfish query (pool.submit on
 # the caller's thread, then StockfishUCI.search on the engine's thread), and
 # every later query of that game extends it by a ply or two; each validation
-# used to replay the whole game with python-chess legality checks. Only
+# used to replay the whole game with legality checks. Only
 # histories whose every move already passed the checks above are stored, and a
 # hit resumes those exact checks at the first move it does not cover, so the
 # accepted set and every error are unchanged. Bounded LRU, shared by threads.
-# Cached boards are copied WITHOUT their move stack: validation only needs the
+# Cached positions are copied WITHOUT their history: validation only needs the
 # current position (legality, push, and the final FEN with its clocks, castling,
 # turn and EP square, all position state), never pop() or repetition, and a
-# stack copy is O(game length) per label -- 2.7x of the per-label cost on
-# 160-ply games (878 -> 321 us, identical outputs; 2026-11-20).
+# history copy is O(game length) per label.
 _PREFIX_CACHE_MAX = 1024
 _PREFIX_LOOKBACK = 8
-_prefix_cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[str, chess.Board]] = OrderedDict()
+_prefix_cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[str, Position]] = OrderedDict()
 _prefix_lock = threading.Lock()
 
 
 def _validated_prefix(
     root_fen: str, moves: tuple[str, ...],
-) -> tuple[str, chess.Board, int] | None:
+) -> tuple[str, Position, int] | None:
     """Longest cached validated prefix of ``moves`` (within the look-back)."""
     with _prefix_lock:
         for n in range(len(moves), max(-1, len(moves) - _PREFIX_LOOKBACK - 1), -1):
@@ -565,16 +690,16 @@ def _validated_prefix(
             if hit is not None:
                 _prefix_cache.move_to_end(key)
                 root, board = hit
-                return root, board.copy(stack=False), n
+                return root, board.copy(history=False), n
     return None
 
 
 def _remember_validated_prefix(
-    root_fen: str, moves: tuple[str, ...], root: str, board: chess.Board,
+    root_fen: str, moves: tuple[str, ...], root: str, board: Position,
 ) -> None:
     key = (root_fen, moves)
     with _prefix_lock:
-        _prefix_cache[key] = (root, board.copy(stack=False))
+        _prefix_cache[key] = (root, board.copy(history=False))
         _prefix_cache.move_to_end(key)
         while len(_prefix_cache) > _PREFIX_CACHE_MAX:
             _prefix_cache.popitem(last=False)

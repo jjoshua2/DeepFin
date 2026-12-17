@@ -815,6 +815,10 @@ _NO_CHESS_CHILD = textwrap.dedent("""
     start = P.startpos()
     called.update({"startpos", "square_name"})
     assert P.square_name(0) == "a1" and P.square_name(63) == "h8"
+    called.add("castling_as_two_square_move")
+    castles = P.from_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+    assert [P.castling_as_two_square_move(castles, u) for u in ("e1h1", "e1a1", "e8h8", "e2e4")] == [
+        "e1g1", "e1c1", "e8h8", "e2e4"]
     errors = {}
     for label, attempt in (
         ("fen", lambda: P.from_fen("8/8/8 w - - 0 1")),
