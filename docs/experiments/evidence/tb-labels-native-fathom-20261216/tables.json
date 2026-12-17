@@ -1,0 +1,422 @@
+[
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBBvK.rtbw",
+  "bytes": 58000,
+  "md5": "fe6032049d634cc7a11ca0a660b680d2"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBBvK.rtbz",
+  "bytes": 136272,
+  "md5": "32d0952579b85763948c1c83cecfc324"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBNvK.rtbw",
+  "bytes": 7632,
+  "md5": "539ce74a5178232af38c5babb0ba897f"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBNvK.rtbz",
+  "bytes": 461840,
+  "md5": "b7354d9a0a22a69d5b19e1545ef4e6b8"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBPvK.rtbw",
+  "bytes": 81424,
+  "md5": "91f36fbfe04a113f057bb62cff382532"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBPvK.rtbz",
+  "bytes": 75792,
+  "md5": "4afb53fc5e0edefd5f842b04431af77e"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBvK.rtbw",
+  "bytes": 80,
+  "md5": "99bf9b05295781611cdd7c5c3d51bf85"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBvK.rtbz",
+  "bytes": 80,
+  "md5": "88d5f823e67448b279bb045977a80a39"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBvKB.rtbw",
+  "bytes": 1232,
+  "md5": "2ebcb69aa6056b3aa6850ee361de6068"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBvKB.rtbz",
+  "bytes": 80,
+  "md5": "9ce5a78c4b4658d9ff491c36120f6132"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBvKN.rtbw",
+  "bytes": 2256,
+  "md5": "153e09e0c2368253105c0b38465b2f43"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBvKN.rtbz",
+  "bytes": 80,
+  "md5": "b5888d4b3048e2497de862dedbac2f64"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBvKP.rtbw",
+  "bytes": 107472,
+  "md5": "f1c9768b8c1c9246f435114afffabf52"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KBvKP.rtbz",
+  "bytes": 5968,
+  "md5": "d18e5006db3ec441b51e51851702b382"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNNvK.rtbw",
+  "bytes": 1360,
+  "md5": "cacb5b44e7caaf278cbfb8b8889e28f5"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNNvK.rtbz",
+  "bytes": 80,
+  "md5": "a6eda4e7f7a41380692ccee771ad1954"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNPvK.rtbw",
+  "bytes": 93200,
+  "md5": "f7cb347a6718ad8ce0301bcf9aa86d7f"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNPvK.rtbz",
+  "bytes": 111056,
+  "md5": "9eba34d537700260f6f5d127308ef074"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNvK.rtbw",
+  "bytes": 80,
+  "md5": "b6781a75ffe2ab41507f91151869a418"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNvK.rtbz",
+  "bytes": 80,
+  "md5": "42893523156bbc5d8c3c7207a7710ad7"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNvKN.rtbw",
+  "bytes": 1168,
+  "md5": "267d1315e295cebd435ecec0098a2a44"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNvKN.rtbz",
+  "bytes": 80,
+  "md5": "fec4e44f3033ac6b7ded59a3b74e29a5"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNvKP.rtbw",
+  "bytes": 148048,
+  "md5": "5f1246ee6463e850dbbeacc1cd5f50c2"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KNvKP.rtbz",
+  "bytes": 10640,
+  "md5": "0bdd9dc0737f0783803d782fe8325b3f"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KPPvK.rtbw",
+  "bytes": 25104,
+  "md5": "c5925dc7b607c33fb70d7b4fbca4e1e9"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KPPvK.rtbz",
+  "bytes": 8656,
+  "md5": "0f6d692f16facd5e5f6400588f6e0527"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KPvK.rtbw",
+  "bytes": 7824,
+  "md5": "46f6ef491bd26696d7b20281e7c5b721"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KPvK.rtbz",
+  "bytes": 4176,
+  "md5": "54460894c15f087cfd16670bf1513755"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KPvKP.rtbw",
+  "bytes": 245328,
+  "md5": "e9390be76079250caba06f353f758536"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KPvKP.rtbz",
+  "bytes": 54480,
+  "md5": "17cec6d51197c92b97b3ad9bc5559ee0"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQBvK.rtbw",
+  "bytes": 4944,
+  "md5": "857572f7b99c5e0be0fb96a57c9cbe6e"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQBvK.rtbz",
+  "bytes": 139088,
+  "md5": "0f45d19517393701b1b33f87039db415"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQNvK.rtbw",
+  "bytes": 3600,
+  "md5": "8ddf2322cdcc3fce831c87351c935196"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQNvK.rtbz",
+  "bytes": 156432,
+  "md5": "a3ad3665457dd33922d3a0cf8980684e"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQPvK.rtbw",
+  "bytes": 12496,
+  "md5": "60d8fa169b5c37b088f3191b70d66429"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQPvK.rtbz",
+  "bytes": 32208,
+  "md5": "05bf4c378944da51d1b6fa117c1deda3"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQQvK.rtbw",
+  "bytes": 7056,
+  "md5": "21070fc6c230cce12f6f6b615c9f1eb4"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQQvK.rtbz",
+  "bytes": 25936,
+  "md5": "fccaac715e6b2d5540db71ebe6284b49"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQRvK.rtbw",
+  "bytes": 4560,
+  "md5": "be9f868b7ce101e1c7532fa7e476d3ab"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQRvK.rtbz",
+  "bytes": 44112,
+  "md5": "87ddd18e9780ffc7a2ad3e99bd6be493"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvK.rtbw",
+  "bytes": 272,
+  "md5": "f06221548404795b6b33469e247b4560"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvK.rtbz",
+  "bytes": 5392,
+  "md5": "ac866466e16eb19a4f8c796f8e1abd2b"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKB.rtbw",
+  "bytes": 6672,
+  "md5": "b7118e15bcf741db15f2bd09a0c638c9"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKB.rtbz",
+  "bytes": 195216,
+  "md5": "4c4e0dbfc725ed89e99196c2a38b8260"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKN.rtbw",
+  "bytes": 10064,
+  "md5": "87ec78000e4413e1afeda4838402afbd"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKN.rtbz",
+  "bytes": 162640,
+  "md5": "d694bcf4e8c771ed3ab7140e9072ad4d"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKP.rtbw",
+  "bytes": 58064,
+  "md5": "063fc377284f3184bff26fa6a6f76cfe"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKP.rtbz",
+  "bytes": 205776,
+  "md5": "cf578ef24e623d2f4da087ce72741053"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKQ.rtbw",
+  "bytes": 16528,
+  "md5": "71f3830d337c0fc73517de3b8a0b7d70"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKQ.rtbz",
+  "bytes": 6736,
+  "md5": "0b33fada9adbf8fb8d64cfa0e9525942"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKR.rtbw",
+  "bytes": 20496,
+  "md5": "044b30304aec99aad41ced55994aa2d6"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KQvKR.rtbz",
+  "bytes": 309008,
+  "md5": "1a76e02ba0c13c440c33cb95124ad06a"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRBvK.rtbw",
+  "bytes": 2832,
+  "md5": "4221c8a8649cebb409b96abd866a8f4e"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRBvK.rtbz",
+  "bytes": 261776,
+  "md5": "880e485aa1b27fe205e765fdf4bee8d7"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRNvK.rtbw",
+  "bytes": 2320,
+  "md5": "33c74aca8b8b0d0b3204c246d6d72a16"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRNvK.rtbz",
+  "bytes": 295632,
+  "md5": "6ac53c8df77c996488e291ca9f7f5698"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRPvK.rtbw",
+  "bytes": 5136,
+  "md5": "38264a0e71c821357545cad9e1e34087"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRPvK.rtbz",
+  "bytes": 12944,
+  "md5": "fd6704cf9fbb78c0143a1a7eb2280e98"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRRvK.rtbw",
+  "bytes": 1936,
+  "md5": "635435e4e68af0ba562124c052d93089"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRRvK.rtbz",
+  "bytes": 53520,
+  "md5": "f471929cd43839b15b8f764e15a735ba"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvK.rtbw",
+  "bytes": 208,
+  "md5": "89a27823bfa03d0b0f25728c4f0fb571"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvK.rtbz",
+  "bytes": 7632,
+  "md5": "9cb0795fa43904a3e91bf749971964b8"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvKB.rtbw",
+  "bytes": 32912,
+  "md5": "c8add566d88bfbc4328db6de3be5cc4b"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvKB.rtbz",
+  "bytes": 9936,
+  "md5": "ced507ec717b6031f42ef53cd1df860b"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvKN.rtbw",
+  "bytes": 100048,
+  "md5": "5f2c91dd8fa2e6fdf2664560d4d02bc2"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvKN.rtbz",
+  "bytes": 93200,
+  "md5": "f8b6e95250e5f6657e0333a43dc43251"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvKP.rtbw",
+  "bytes": 179408,
+  "md5": "e2a2840c209739832061042a7496e5ae"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvKP.rtbz",
+  "bytes": 193424,
+  "md5": "83c8d5a129868fbcfd61ff46c5c10d5a"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvKR.rtbw",
+  "bytes": 12944,
+  "md5": "88cb37a24802cd708120e91569710667"
+ },
+ {
+  "dir": "<syzygy-3-4-man>",
+  "name": "KRvKR.rtbz",
+  "bytes": 3408,
+  "md5": "1f1e820be4700fcba83b900c231c1098"
+ }
+]
