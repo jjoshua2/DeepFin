@@ -54,8 +54,8 @@ ROSTER = {"run", "bank", "revision", "native", "gpu_python", "vsc", "parent"}
 SHARED_PAUSE = "run_VLRQ/loop/PAUSE"
 
 # Wall-time budget from the claim: 96 generations at about 7 min (11.2 h) plus the identity collect and the
-# copy, with 24 h of margin for pauses (owner games, GPU-gate refusals, host stops). Expiry is terminal.
-BUDGET_S = 36 * 3600
+# copy, with about 84 h of margin for pauses (owner games, GPU-gate refusals, host stops). Expiry is terminal.
+BUDGET_S = 96 * 3600
 RESERVE_S = {"identity": 900, "generation": 1200}
 
 # Disk, from VTP-20261216's real sizes: a generation 591 MiB on disk, VSC's identity collect 232 MiB, one
@@ -280,8 +280,12 @@ def stop_reason(si: dict, att: dict, reserve: int = 0, dispatch_bytes: int | Non
         return "disk" if free <= CHILD_FLOOR else None
     if free < dispatch_bytes + RUN_FLOOR:
         return "disk"
+    return "memory" if mem_available_kib() < MEMORY_KIB else None
+
+
+def mem_available_kib() -> int:
     mem = next(x for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable:"))
-    return "memory" if int(mem.split()[1]) < MEMORY_KIB else None
+    return int(mem.split()[1])
 
 
 def halt(reason: str) -> None:

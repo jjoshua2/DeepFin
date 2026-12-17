@@ -97,6 +97,21 @@ def _parent(tmp: Path, kind: str = "VLW", line: str = "M", base: int = 1, n: int
     return Parent(run, b, permit)
 
 
+class Usage(NamedTuple):
+    total: int
+    used: int
+    free: int
+
+
+@pytest.fixture(autouse=True)
+def host(monkeypatch):
+    """Free disk and memory are set here, never read from the host: CI runners differ."""
+    box = {"disk": 2**50, "mem_kib": 2**40}
+    monkeypatch.setattr(vm_checks.shutil, "disk_usage", lambda p: Usage(0, 0, box["disk"]))
+    monkeypatch.setattr(vm_control, "mem_available_kib", lambda: box["mem_kib"])
+    return box
+
+
 @pytest.fixture
 def winner(monkeypatch):
     """The VLW decision's recounted winner (the recount itself is vlw_h2h's, tested there)."""
@@ -202,7 +217,9 @@ def _vm_run(tmp: Path, p: Parent) -> Path:
     write(run / "start.json", {"run": str(run), "parent": boundary, "base": boundary["base"], "N": vm_checks.N,
                                "line": "V", "revision": OWN_REV, "lr": {"V": LR}, "mult": 0.5,
                                "w_wdl": {"V": boundary["w_wdl"]}, "weighting": "sqrt",
-                               "train_jsonl": boundary["train_jsonl"], "train_sha256": boundary["train_sha256"]})
+                               "train_jsonl": boundary["train_jsonl"], "train_sha256": boundary["train_sha256"],
+                               "pid": 10, "wall": 0, "mono": 0, "boot": "b", "permit": "/p.json", "pin": "ab",
+                               "bank": str(tmp), "gpu_python": "/py"})
     return run
 
 
@@ -285,15 +302,10 @@ def test_claim_disk_and_budget():
     # 96 x 640 MiB + identity 300 MiB + copy 5 GiB + 10 GiB floor
     assert need == 96 * 640 * 2**20 + 300 * 2**20 + 5 * 2**30 + 10 * 2**30
     assert 75 * 2**30 < need < 76 * 2**30
-    assert vm_control.BUDGET_S == 36 * 3600
+    assert vm_control.BUDGET_S == 96 * 3600
 
 
-def test_low_disk_pauses_against_the_next_job_only(monkeypatch, tmp_path):
-    class Usage(NamedTuple):
-        total: int
-        used: int
-        free: int
-
+def test_low_disk_pauses_against_the_next_job_only(monkeypatch, tmp_path, host):
     free = {"bytes": 11 * 2**30}
     monkeypatch.setattr(vm_control.shutil, "disk_usage", lambda p: Usage(0, 0, free["bytes"]))
     si = {"run": str(tmp_path), "bank": str(tmp_path), "stop_all": str(tmp_path / "STOP_ALL"),
@@ -309,6 +321,11 @@ def test_low_disk_pauses_against_the_next_job_only(monkeypatch, tmp_path):
         vm_control.halt("disk")
     free["bytes"] = vm_control.CHILD_FLOOR
     assert vm_control.stop_reason(si, att) == "disk"  # while a child runs
+    free["bytes"] = 2**50
+    host["mem_kib"] = vm_control.MEMORY_KIB - 1
+    assert vm_control.stop_reason(si, att, 0, gen) == "memory"  # also a resumable pause
+    with pytest.raises(vm_control.Interrupted):
+        vm_control.halt("memory")
 
 
 def test_health_line_carries_the_cheap_values():
@@ -379,3 +396,44 @@ def test_dispatch_needs_only_the_next_job():
     assert vm_control.dispatch_need(gen, True) == 640 * 2**20
     assert vm_control.dispatch_need(gen, False) == 640 * 2**20 + vm_control.PREPARE_BYTES
     assert vm_control.dispatch_need(ident, False) == 300 * 2**20
+
+
+@pytest.mark.usefixtures("winner")
+def test_carried_diagnostics_survive_the_runs_own_prune(tmp_path):
+    """Generation B+2's collect prunes the copied boundary diagnostics; the full verify and the resume walk still
+    pass, and V<B+1>'s pre-collect check binds the copies to the boundary manifest's digests."""
+    from chess_anti_engine.simple_rl.collect import OPENINGS_SEEN_DIR
+    from chess_anti_engine.simple_rl.dup_sketch import prune
+
+    p = _parent(tmp_path)  # boundary B = 3
+    run = _vm_run(tmp_path, p)
+    receipt = vm_checks.prepare(run)
+    loop = run / "V/loop"
+    assert set(receipt["diagnostics"]) == {"dup_sketch/through_gen_0003.npz", "openings_seen/through_gen_0003.npy"}
+    vm_checks.check_carried_diagnostics(run)  # what V4's child runs before its collect
+    # The collect's own pruning at generation B+2 = 5 (collect.generation_stats): keep generation 4 onward.
+    for g in (4, 5):
+        (loop / "dup_sketch" / f"through_gen_{g:04d}.npz").write_text(str(g))
+        (loop / OPENINGS_SEEN_DIR / f"through_gen_{g:04d}.npy").write_text(str(g))
+    prune(loop, keep_from=4)
+    for old in (loop / OPENINGS_SEEN_DIR).glob("through_gen_*.npy"):
+        if int(old.stem.rsplit("_", 1)[1]) < 4:
+            old.unlink()
+    assert not (loop / "dup_sketch/through_gen_0003.npz").exists()
+    assert vm_checks.verify_prepared(run) == receipt  # the full rehash, as every resume and verify runs it
+    si = json.loads((run / "start.json").read_text())
+    for name in ("jobs", "identity", "attempts", "aside"):
+        (run / name).mkdir()
+    write(run / "attempts/00.json", {"k": 0, "pid": 10, "wall": 0, "mono": 0, "boot": "b", "start": sha(run / "start.json"),
+                                     "argv": vm_control.canonical("run", "/p.json", "ab"), "aside": []})
+    assert vm_control.Run(si, False).prepared() == receipt  # the resume walk's fork check
+
+
+@pytest.mark.usefixtures("winner")
+def test_carried_diagnostics_must_match_the_boundary_manifest(tmp_path):
+    p = _parent(tmp_path)
+    run = _vm_run(tmp_path, p)
+    vm_checks.prepare(run)
+    (run / "V/loop/dup_sketch/through_gen_0003.npz").write_text("rebuilt elsewhere")
+    with pytest.raises(ValueError, match="carried diagnostics"):
+        vm_checks.check_carried_diagnostics(run)

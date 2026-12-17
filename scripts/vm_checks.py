@@ -198,13 +198,33 @@ def inventory(src: Path, b: int) -> dict[str, str]:
                 check(digest == out[key]["sha256"], f"seal differs {path}")
     last = src / f"gen_{b:04d}"
     add(last / "train/snapshots/step_125/snapshot.json")
-    for name, ref in read(last / "collect/manifest.json").get("diagnostics_files", {}).items():
-        path = Path(ref["path"])
-        check(path.parent == src / name and add(path) == ref["sha256"], f"diagnostics {name}")
     found = {str(q.relative_to(src)) for q in files(last)}
     check(found - {p for p in items if p.startswith(last.name + "/")} == {f"{last.name}/phase.json"},
           "extra parent files")
     return items
+
+
+def diagnostics(collect_manifest: dict) -> dict[str, str]:
+    """The boundary's dup sketch and openings-seen set, ``<dir>/<file>`` -> digest, as its collect manifest binds
+    them. They are not in the rehashed inventory: the collect two generations later prunes them by design
+    (dup_sketch.prune and the openings_seen unlink keep only generation g-1 onward)."""
+    out = {}
+    for name, ref in collect_manifest.get("diagnostics_files", {}).items():
+        path = Path(ref["path"])
+        check(path.parent.name == name, f"diagnostics {name}")
+        out[f"{name}/{path.name}"] = ref["sha256"]
+    return out
+
+
+def check_carried_diagnostics(run: Path) -> None:
+    """Before generation B+1's collect: the copied diagnostics are the ones the boundary's collect manifest names.
+    (The collect itself only reuses a file whose digest matches; otherwise it silently rebuilds.)"""
+    si = read(run / "start.json")
+    loop = run / LINE / "loop"
+    carried = read(run / "prepared.json")["diagnostics"]
+    for rel, digest in carried.items():
+        check(sha(loop / rel) == digest, f"carried diagnostics {rel}")
+    check(carried == diagnostics(read(loop / f"gen_{si['base']:04d}/collect/manifest.json")), "diagnostics roster")
 
 
 def record(run: Path) -> dict:
@@ -245,8 +265,12 @@ def prepare(run: Path, ready=lambda: None) -> dict:
         if name.endswith("/collect/manifest.json"):
             ready()
         copy_file(src / name, run / LINE / "loop" / name, digest)
+    carried = diagnostics(read(src / f"gen_{si['base']:04d}/collect/manifest.json"))
+    for rel, digest in carried.items():
+        copy_file(src / rel, run / LINE / "loop" / rel, digest)
     receipt = record(run)
     receipt["inventory_sha256"] = tree(items)
+    receipt["diagnostics"] = carried
     write(run / "prepared.pending", receipt)
     ready()
     (run / "prepared.json").hardlink_to(run / "prepared.pending")
@@ -259,12 +283,14 @@ def verify_prepared(run: Path, *, quick: bool = False) -> dict:
     run = run.absolute()
     si, src = _context(run)
     prepared = read(run / "prepared.json")
-    check(prepared == {**record(run), "inventory_sha256": prepared["inventory_sha256"]}, "changed identities")
+    loop = run / LINE / "loop"
+    check(prepared == {**record(run), "inventory_sha256": prepared["inventory_sha256"],
+                       "diagnostics": diagnostics(read(loop / f"gen_{si['base']:04d}/collect/manifest.json"))},
+          "changed identities")
     if quick:
         return prepared
     items = inventory(src, si["base"])
     check(tree(items) == prepared["inventory_sha256"], "parent inventory changed")
-    loop = run / LINE / "loop"
     expected = {loop / k: v for k, v in items.items()}
     for path, digest in expected.items():
         check(sha(path) == digest, f"changed input {path}")

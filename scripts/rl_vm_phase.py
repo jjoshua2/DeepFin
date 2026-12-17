@@ -25,7 +25,7 @@ from chess_anti_engine.utils.gpu_gate import (
 )
 from scripts.tied_phase_checks import expect, require, sha
 from scripts.vlc_checks import EXIT_INVALID, INVALID
-from scripts.vm_checks import LINE, VmPhase, verify_prepared
+from scripts.vm_checks import LINE, VmPhase, check_carried_diagnostics, verify_prepared
 
 
 def gate() -> None:
@@ -154,6 +154,8 @@ def main() -> int:
     phase = VmPhase(run, args.line, args.generation)
     require(not os.path.lexists(phase.d), "occupied generation")
     verify_prepared(run, quick=True)
+    if args.generation == start["base"] + 1:
+        check_carried_diagnostics(run)
     phase.check_parent()
     gate()
     _controls(run, label)
