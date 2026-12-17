@@ -1,5 +1,10 @@
 # 2026-12-17 · VLC · Does a lower learning rate, or a lower value-loss weight, help the scratch main line after Q247?
 
+**Stopped on 2026-12-17 by the owner's decision, before any match. No verdict; replaced by
+[VLW](2026-12-17-rl-scratch-vlw-value-loss-weight.md).** The owner postponed the learning-rate cut while the current
+settings still gain, and kept only the value-loss-weight question. The run launched at 16:12 (pin `676ae9942`),
+passed its identity check, and was stopped about 15 minutes in. L was never evaluated. The registration follows.
+
 **Registration, before any GPU work.** One private continuation of Q247 in three lines. Nothing is launched by this
 record. A coordinator who did not write it reviews, merges and starts it.
 
@@ -62,7 +67,7 @@ constant 0.25 instead is caught by `tests/test_vlc.py`).
 ## Code and commands
 
 [Supervisor](../../scripts/vlc_control.py), [generation child](../../scripts/rl_vlc_phase.py),
-[generation checks and forks](../../scripts/vlc_checks.py), [cells](../../scripts/vlc_matches.py),
+[generation checks and forks](../../scripts/vlc_checks.py), [cells](https://github.com/jjoshua2/DeepFin/blob/676ae9942/scripts/vlc_matches.py) (removed later),
 [calibration](../../scripts/vlc_calibration.py). They reuse VTP's
 generation audit (`tied_phase_checks.Phase`), admission check, safety stop, fork inventory, match arguments and
 estimator; VTP's behaviour is unchanged.

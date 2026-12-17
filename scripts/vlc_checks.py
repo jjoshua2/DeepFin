@@ -1,10 +1,11 @@
-"""VLC forks of Q247 and the audit of one sealed VLC generation. CPU only, no GPU child.
+"""VLW forks of Q247 and the audit of one sealed generation. CPU only, no GPU child.
 
-Three lines continue Q247 (run_VLRQ generation 247) in a private copy: M (lr 2.5e-4,
-w_wdl 0.25), L (lr 1e-4, w_wdl 0.25) and W (lr 2.5e-4, w_wdl 0.1). All use the value-head
-multiplier 0.5, the permit's value game weighting and the heads-only collect forward.
-Everything else is Q247's sealed recipe. The checks reuse VTP's Phase
-(scripts/tied_phase_checks.py) with VLC's expected values.
+The line set, N and the run-name prefix below drive the supervisor and the calibration.
+Two lines continue Q247 (run_VLRQ generation 247) in a private copy: M (w_wdl 0.25) and W (w_wdl 0.1),
+both at lr 2.5e-4 with value-head multiplier 0.5, sqrt value game weighting and the heads-only collect
+forward. Everything else is Q247's sealed recipe. The checks reuse VTP's Phase
+(scripts/tied_phase_checks.py) with these expected values. (Same scripts as VLC, 2026-12-17; VLC's
+L line was dropped by the owner.)
 """
 
 from __future__ import annotations
@@ -32,10 +33,11 @@ from scripts.tied_prepare import (
 
 BASE = 247
 SOURCE = "run_VLRQ"
-N = 24
-LINES = ("M", "L", "W")
-LR = {"M": 0.00025, "L": 0.0001, "W": 0.00025}
-W_WDL = {"M": 0.25, "L": 0.25, "W": 0.1}
+N = 8
+RUN_PREFIX = "VLW"
+LINES = ("M", "W")
+LR = {"M": 0.00025, "W": 0.00025}
+W_WDL = {"M": 0.25, "W": 0.1}
 Q_LR = 0.00025
 Q_W_WDL = 0.25
 MULT = 0.5
@@ -133,11 +135,8 @@ def realised_optimizer(t: dict, lr: float) -> dict:
 
 
 def continue_record(line: str, generation: int) -> dict:
-    """What the optimizer restore must report: L re-applies its rate at the fork, nothing else differs."""
-    lr = LR[line]
-    if generation == BASE + 1 and lr != Q_LR:
-        diff = {k: {"checkpoint": Q_LR, "requested": lr} for k in ("peak_lr", "lr_floor")}
-        return {"reapplied": True, "differed": diff, "group_differed": []}
+    """What the optimizer restore must report: both lines keep Q247's rate, so nothing is ever re-applied."""
+    require(line in LINES and LR[line] == Q_LR and BASE < generation <= BASE + N, "continue record")
     return {"reapplied": False, "differed": {}, "group_differed": []}
 
 
@@ -158,7 +157,7 @@ def _context(run: Path, bank: Path) -> dict:
 
 
 def link_file(src: Path, dest: Path, expected: str) -> None:
-    """L and W share M's inherited bytes. The trees are read-only inputs and every byte is rehashed."""
+    """Every line but M shares M's inherited bytes. The trees are read-only inputs and every byte is rehashed."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     os.link(regular(src), dest)
     check(sha(dest) == expected, f"link differs {dest}")
@@ -187,7 +186,7 @@ def record(run: Path, bank: Path) -> dict:
 
 
 def check_links(run: Path, src: Path, line: str, items: dict[str, str]) -> None:
-    """M holds private copies (new inodes); L's and W's inherited files are hard links to M's copies."""
+    """M holds private copies (new inodes); every other line's inherited files are hard links to M's copies."""
     for name in items:
         mine, m = os.stat(run / line / "loop" / name), os.stat(run / "M/loop" / name)
         bank = os.stat(src / name)
@@ -196,7 +195,7 @@ def check_links(run: Path, src: Path, line: str, items: dict[str, str]) -> None:
 
 
 def prepare(run: Path, bank: Path, ready=lambda: None) -> dict:
-    """Copy Q247's retained lineage once for M and hard-link it for L and W. Call under the supervisor lock."""
+    """Copy Q247's retained lineage once for M and hard-link it for the other lines. Call under the supervisor lock."""
     run, bank = run.absolute(), bank.absolute()
     _context(run, bank)
     for name in (*LINES, "prepared.json", "prepared.pending"):

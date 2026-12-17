@@ -7,7 +7,7 @@ four generations, pooled. The GPU child only banks the WDL logits with their row
 writes ``done.json``; the supervisor computes the report from that file on the CPU, and ``verify``
 recomputes it. Metrics come from ``simple_rl/game_weighting.py``: WDL NLL, Brier, expected-score bias
 and ten-bin expected-score ECE, per position (row-weighted) and per game (each game once), with
-whole-game bootstrap intervals for W minus M and L minus M.
+whole-game bootstrap intervals for each line minus M.
 """
 
 from __future__ import annotations
