@@ -137,6 +137,12 @@ manifests (each collect process reports whether the model it evaluated is heads-
 | heads-only collect | `search_heads_only_realised` true in both collects |
 | collect search | `GumbelConfig`: c_scale 1.0, c_visit 50, topk 16, 100 / 16 simulations, full share 0.25, tree reuse off, in_tree_twofold, root noise 1.0 / 1.0, temperature 0; resign −0.9, playthrough 0.1 |
 
+**One generation per call loses nothing.** The rehearsal was repeated with `--one-generation-per-call` (two loop
+calls, `--generations 1` then `--generations 2`, as the launcher drives it). Both generations' EMA nets are
+byte-identical to the one-call run's (sha256 `8bda46f6…` and `9a9fb971…`; generation 2 `carried_state`, 16 updates in
+all), so the collect, the optimizer continuation, the EMA carry and the replay window all come from the sealed files.
+The two calls ran in one process; the launcher's separate driver processes have even less shared state.
+
 The check was mutated against the rehearsal's own manifests: expecting `w_wdl` 0.1 flags both generations;
 setting the matrix rate to the aux rate, the realised head ratio to 1.0, the EMA decay to 0.99 and a collect's
 heads-only record to false flags exactly those four checks.
