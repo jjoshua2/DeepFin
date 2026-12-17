@@ -154,7 +154,12 @@ def _opponent(rung, tb):
 def argv(run: Path, bank: Path, row: dict) -> list[str]:
     """Arguments only for a fresh, normally admitted bt4_node_odds_match process."""
     start, (model, digest, _, _) = _inputs(run, bank, row)
-    label, rung, tb = row["label"], row["rung"], start["syzygy"]
+    return match_argv(bank, run / "cells", row, model, digest, start["syzygy"], "scratch-vtp")
+
+
+def match_argv(bank: Path, cells: Path, row: dict, model: Path, digest: str, tb: str, event: str) -> list[str]:
+    """One registered cell against the fixed book, opponent and search. Shared with VLC."""
+    label, rung = row["label"], row["rung"]
     nodes, opts = _opponent(rung, tb)
     return [
         "--checkpoint",
@@ -189,7 +194,7 @@ def argv(run: Path, bank: Path, row: dict) -> list[str]:
         "--opponent-name",
         f"SF_{rung}",
         "--pgn-event",
-        "scratch-vtp",
+        event,
         "--gumbel",
         GUMBEL,
         "--syzygy",
@@ -199,7 +204,7 @@ def argv(run: Path, bank: Path, row: dict) -> list[str]:
         "--torch-threads",
         "2",
         "--out-dir",
-        str(run / "cells" / label),
+        str(cells / label),
         "--label",
         label,
     ]
@@ -400,8 +405,8 @@ def _interval(diff, se):
     return {"diff": diff, "se": se, "lo": diff - 1.96 * se, "hi": diff + 1.96 * se}
 
 
-def _contrast(panel, depths, half=None) -> dict:
-    """Average differences of logits. Keep both colours and all depths paired."""
+def _contrast(panel, depths, half=None, pair=("T", "M")) -> dict:
+    """Average differences of logits, pair[0] minus pair[1]. Keep both colours and all depths paired."""
     blocks = []
     for block in BLOCKS:
         ids = [i for c in block if half is None or c // 8 == half for i in range(100 * c, 100 * (c + 1))]
@@ -409,7 +414,7 @@ def _contrast(panel, depths, half=None) -> dict:
         means, diff, readable = {}, 0.0, True
         for s in depths:
             means[str(s)] = {}
-            for line, sign in (("T", 1), ("M", -1)):
+            for line, sign in zip(pair, (1, -1), strict=True):
                 x = [panel[s, line][i] for i in ids]
                 p = statistics.mean(x)
                 means[str(s)][line] = p
@@ -441,17 +446,17 @@ def _word(depths):
     return "NOT RESOLVED"
 
 
-def _readout(panel, rungs) -> dict:
+def _readout(panel, rungs, pair=("T", "M")) -> dict:
     depths = {}
     for s in DEPTHS:
-        for line in LINES:
+        for line in pair:
             _need(set(panel[s, line]) == set(range(1600)), "incomplete depth")
-        scores = {line: statistics.mean(panel[s, line].values()) for line in LINES}
-        result = _contrast(panel, (s,))
+        scores = {line: statistics.mean(panel[s, line].values()) for line in pair}
+        result = _contrast(panel, (s,), pair=pair)
         result["readable"] &= all(0.25 <= p <= 0.75 for p in scores.values())
-        halves = [_contrast(panel, (s,), h) for h in (0, 1)]
+        halves = [_contrast(panel, (s,), h, pair) for h in (0, 1)]
         depths[str(s)] = dict(rung=rungs[str(s)], scores=scores, halves=halves, **result)
-    return {"word": _word(depths), "depths": depths, "mean_of_depths": _contrast(panel, DEPTHS)}
+    return {"word": _word(depths), "depths": depths, "mean_of_depths": _contrast(panel, DEPTHS, pair=pair)}
 
 
 def decide(run: Path, bank: Path) -> dict:

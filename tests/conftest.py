@@ -63,6 +63,11 @@ _CUDA_MASK_BEFORE = os.environ.get("CUDA_VISIBLE_DEVICES")
 if not _GPU_OPTED_IN:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
+# ⚑⚑ SECOND: no test may signal pid 0/1, a negative pid or this runner's group (tests/kill_guard.py).
+from tests.kill_guard import install as _install_kill_guard  # noqa: E402
+
+_install_kill_guard()
+
 
 def openmp_runtimes_in(maps_lines: Iterable[str]) -> list[str]:
     """Basenames of the OpenMP runtimes in ``/proc/<pid>/maps`` lines: any

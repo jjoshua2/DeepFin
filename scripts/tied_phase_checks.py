@@ -157,7 +157,25 @@ def check_openings(openings: list[dict], block: list[bytes], worker: int) -> Non
     require(len(seen) == 640, "missing opening")
 
 
+def heads_only_realised(worker: dict, expected: bool) -> None:
+    """A collect worker's own record of the forward it ran: heads-only or full."""
+    require(
+        bool(worker.get("search_heads_only_realised")) is expected,
+        "unexpected heads-only forward",
+    )
+
+
 class Phase:
+    """One VTP generation. Subclasses replace __init__ and may override the hooks below.
+
+    Everything the generation must realise is an attribute here: ``lr`` and ``optimizer`` (both
+    trainer groups, the scheduler record), ``heads_only`` (the collect forward), ``w_wdl`` (the
+    value-loss weight the trainer used), ``continued`` (the optimizer restore) and the receipt
+    ``SCHEMA``. VTP's values are fixed below.
+    """
+
+    SCHEMA = "VTP_PHASE_V1"
+
     def __init__(self, run: Path, bank: Path, line: str, generation: int) -> None:
         self.start = s = read(run / "start.json")
         self.run, self.line, self.g = run, line, generation
@@ -216,6 +234,8 @@ class Phase:
         expect(self.old, generation=generation - 1)
         expect(self.old["config"], arch=self.arch, settings=self.train)
         self.parents = {k: self.old["outputs"][k]["sha256"] for k in NETS}
+        self.lr, self.heads_only, self.w_wdl = LR, False, 0.25
+        self.continued = {"reapplied": False, "differed": {}, "group_differed": []}
 
     def check_parent(self) -> None:
         c = read(self.prev / "collect/manifest.json")
@@ -224,7 +244,7 @@ class Phase:
         if self.g > self.start["base"] + 1:
             expect(
                 read(self.prev / "phase.json"),
-                schema="VTP_PHASE_V1",
+                schema=self.SCHEMA,
                 line=self.line,
                 generation=self.g - 1,
                 start_sha=sha(self.run / "start.json"),
@@ -337,10 +357,7 @@ class Phase:
                 cuda_graphs=True,
                 buffer_full_flushes=0,
             )
-            require(
-                not worker.get("search_heads_only_realised"),
-                "unexpected heads-only forward",
-            )
+            heads_only_realised(worker, self.heads_only)
         return game_counts(d / "games.jsonl", st)
 
     def train_check(self, games: dict) -> dict:
@@ -349,7 +366,6 @@ class Phase:
         s, refs = t["summary"], t["inputs"]
         expect(
             t["config"]["realised"],
-            optimizer=self.optimizer,
             weight_average=s["weight_average"],
             value_head_lr=s["value_head_lr"],
             effective_batch=512,
@@ -409,26 +425,18 @@ class Phase:
             window_rows=count,
             drawn_rows=count,
             sampling="scheduled_exact_once",
-            realised_lr_param_groups=[LR, LR],
-            realised_w_wdl=0.25,
+            realised_w_wdl=self.w_wdl,
             optimizer_continued=True,
             optimizer_from_init_checkpoint=None,
             trained_on_capped_rows=False,
         )
-        expect(
-            s["optimizer_continue_check"],
-            reapplied=False,
-            differed={},
-            group_differed=[],
-        )
         head, mult = s["value_head_lr"], self.start["mult"]
+        self.check_rates(t, s, head, mult)
         expect(
             head,
             applied=True,
             steps_scaled=updates,
             mult=mult,
-            final_effective_lr=[LR * mult] * 2,
-            peak_effective_lr=[LR * mult] * 2,
             param_groups=[0, 1],
             scaled_numel=1081987,
         )
@@ -467,6 +475,7 @@ class Phase:
             total_updates=total,
             decay=0.996,
         )
+        self.check_train_extra(s)
         return dict(
             **games,
             updates=updates,
@@ -478,6 +487,21 @@ class Phase:
             value_ratio=head["realised_step_ratio"],
         )
 
+    def check_rates(self, t: dict, s: dict, head: dict, mult: float) -> None:
+        """Every realised learning rate: both trainer groups, the scheduler and the value head."""
+        expect(t["config"]["realised"], optimizer=self.optimizer)
+        expect(s, realised_lr_param_groups=[self.lr, self.lr])
+        expect(s["optimizer_continue_check"], **self.continued)
+        expect(
+            head,
+            final_effective_lr=[self.lr * mult] * 2,
+            peak_effective_lr=[self.lr * mult] * 2,
+        )
+
+    def check_train_extra(self, s: dict) -> None:
+        """Further train-summary checks of a subclass. VTP has none."""
+        del s
+
     def receipt(self, gate: float | None) -> dict:
         if self.line == "T":
             require(
@@ -487,7 +511,7 @@ class Phase:
         else:
             require(gate is None, "unexpected control gate")
         return {
-            "schema": "VTP_PHASE_V1",
+            "schema": self.SCHEMA,
             "line": self.line,
             "generation": self.g,
             "start_sha": sha(self.run / "start.json"),

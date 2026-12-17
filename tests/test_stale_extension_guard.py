@@ -244,7 +244,7 @@ def _session_tree(root: Path) -> Path:
     _tree(root)
     (root / "tests").mkdir()
     for rel in ("tests/__init__.py", "tests/conftest.py", "tests/serial_phase.py",
-                "tests/_thread_origin.py", "tests/_thread_owners.py"):
+                "tests/_thread_origin.py", "tests/_thread_owners.py", "tests/kill_guard.py"):
         shutil.copy2(_REPO / rel, root / rel)
     (root / "tests" / "test_probe.py").write_text(
         "from pathlib import Path\n\n\ndef test_probe():\n"
