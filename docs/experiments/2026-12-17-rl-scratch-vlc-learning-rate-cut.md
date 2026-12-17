@@ -1,5 +1,10 @@
 # 2026-12-17 · VLC · Does a lower learning rate, or a lower value-loss weight, help the scratch main line after Q247?
 
+**Stopped on 2026-12-17 by the owner's decision, before any match. No verdict; replaced by
+[VLW](2026-12-17-rl-scratch-vlw-value-loss-weight.md).** The owner postponed the learning-rate cut while the current
+settings still gain, and kept only the value-loss-weight question. The run launched at 16:12 (pin `676ae9942`),
+passed its identity check, and was stopped about 15 minutes in. L was never evaluated. The registration follows.
+
 **Registration, before any GPU work.** One private continuation of Q247 in three lines. Nothing is launched by this
 record. A coordinator who did not write it reviews, merges and starts it.
 
