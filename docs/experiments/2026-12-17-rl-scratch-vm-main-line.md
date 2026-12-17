@@ -60,8 +60,8 @@ ratio, updates, collect and train seconds, free disk.
 
 ## Budget, disk, openings
 
-- **GPU**: 96 × about 7 min = 11.2 h, plus 5 min identity and the CPU copy. **Wall budget 36 h** from the claim
-  (24 h of margin for pauses); expiry is terminal.
+- **GPU**: 96 × about 7 min = 11.2 h, plus 5 min identity and the CPU copy. **Wall budget 96 h** from the claim
+  (about 84 h of margin for pauses: owner games, gate refusals, host stops); expiry is terminal.
 - **Disk**: keep everything, nothing pruned while live. 96 × 640 MiB + identity 300 MiB + lineage copy 5 GiB =
   65.3 GiB projected; **the claim needs 75.3 GiB free** (10 GiB floor). Each dispatch needs only the next job plus
   the 10 GiB floor, and a running child 8 GiB: if other work takes the space, VM **pauses (exit 75)** and resumes
@@ -83,6 +83,14 @@ games never enter the panel. **Verdict at 256 simulations** (V − Q, pooled ove
 UNREAD if a cell is missing or a score leaves 0.25–0.75. The 100-sim reading is reported beside it.
 
 ## Recovery
+
+**The parent run (`VLW-…`) and its match directory (the decision's `O`) must stay in place, unchanged, until VM
+has ended and been verified.** Every `run`, `resume` and `verify` re-authenticates the parent and recounts the
+decision from its cells; archiving either blocks resume and verify (not terminal: restoring the files fixes it).
+
+The boundary's dup sketch and openings-seen set are copied but not in the rehashed inventory: the collect two
+generations later prunes them by design. They are bound by the digests in the boundary's collect manifest, checked
+at the copy and again by V256's child before its collect.
 
 A paused run resumes with the `resume` command. A terminal stop leaves VLW's generation-255 boundary untouched as
 the main line; nothing in the parent changes, so a corrected VM run forks from the same boundary.
