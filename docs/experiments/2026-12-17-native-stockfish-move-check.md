@@ -1,6 +1,6 @@
 # 2026-12-17 · Do the Stockfish driver's move checks give the same answers without python-chess?
 
-**Identity check, no training compute. Result: IDENTICAL on every valid position and every FEN spelling tested; four differences remain on inputs no game produces (a promoted-king marker, a side without exactly one king, and two kinds of position python-chess itself calls invalid), pinned by tests.**
+**Identity check, no training compute. Result: IDENTICAL on every valid position and every FEN spelling tested; three kinds of difference remain on inputs no game produces (a promoted-king marker, a side without exactly one king, and moves python-chess allowed on positions it itself calls invalid), pinned by tests.**
 
 ## Question
 
@@ -34,19 +34,30 @@ compares the outcome of each call, value or refusal text, on a fixed seeded set:
   the KELVIN SIGN king, bad placements, the empty string, a side not to move in check, en-passant squares with no pawn
   behind them). Every fifth ply of the random games also checks histories and captures for every en-passant square
   on the rank a double push skips.
+- En passant onto an empty square with something else behind it: the seven positions the reviews found (a rook,
+  bishop, knight or king where the captured pawn should be; histories whose requested FEN names such a square) and
+  600 seeded random placements around such a square, each with every capture python-chess generated and a history
+  check of the requested FEN.
 
 Mutation check: dropping the inner-file castling rule, the counter rewrite or either half of the en-passant handling fails the tests.
 
 ## Result
 
-Every comparison in the test set is identical (`2a86205` plus this change, 79 test cases). An independent review
-then fuzzed both versions: about 20k random FENs (castling setups, en-passant fields, back-rank pawns, file letters,
-random counters) with every pseudo-legal token, 12k requested-FEN variants of real game histories, 400k character
-mutations of FENs, and 8 threads sharing the prefix cache. It found en-passant squares with no pawn behind them
-(python-chess generated captures onto them, and printed such a square in a requested FEN, which the native board did
-not, so a history the old code refused was accepted). That is now matched (`_phantom_ep_probe`) and in the test set.
-A re-run of the same fuzz (4,000 random FENs with every pseudo-legal token, 36,000 history variants) finds no
-difference outside the list below; the 204 searchmoves differences it does find are all in the third item.
+Every comparison in the test set is identical (`2a86205` plus this change, 92 test cases). Two independent reviews
+fuzzed both versions: about 20k random FENs (castling setups, en-passant fields, back-rank pawns, file letters, random
+counters) with every pseudo-legal token, 12k requested-FEN variants of real game histories, 400k character mutations
+of FENs, and 8 threads sharing the prefix cache. Both found en-passant cases: python-chess generated a capture onto an
+empty en-passant square whatever stood behind it, and judged it with its own king-safety rules, under which a piece
+standing where the captured pawn should be still counts (a rook there gives check along the rank, can pin and can
+skewer). The native board has no such capture to test. Every en-passant capture is now decided by a repetition of
+python-chess's rules (`_pychess_ep_captures`, read from the native board's pieces), and the requested FEN's
+en-passant square is printed by them (`_pychess_printed_fen`).
+
+The reviews' fuzz, re-run on the final version (seeds other than the tests'): 18,000 targeted en-passant placements
+(22,012 captures, 12,221 requested-FEN histories), 4,000 random FENs with every pseudo-legal token, 18,000 history
+variants of random games, and 60,000 character mutations of FENs comparing the parsed position's validity and printed
+FEN. Every difference found is in the list below: 150 searchmoves tokens, all a back-rank pawn's double push (86) or a
+king capture (64), and the lowercase `k~` spelling of the first item.
 
 What still differs, all pinned by tests in the same file:
 
@@ -58,16 +69,13 @@ What still differs, all pinned by tests in the same file:
   search such a FEN either. The history check refuses it as an invalid root, as before.
 - Positions python-chess calls invalid because a pawn stands on its own back rank or the side not to move is in
   check: python-chess's generator still allowed that pawn's double push and capturing the king, and the searchmoves
-  check accepted them; now they are refused as illegal. The history check already refused such roots. Also on an
-  invalid position: when a king stands where the opponent's pawn would be behind an en-passant square, a capture onto
-  that square counts without the king-safety test (python-chess applied one); no case of this was seen in the fuzz.
+  check accepted them; now they are refused as illegal. The history check already refused such roots.
 - Minor: a non-string FEN raises `AttributeError` (the signature takes `str`; every caller passes one); with the
   interpreter's integer-digit limit raised above 4,300, a longer counter is refused here and was read there; a
   same-square token raises a plain `ValueError` with python-chess's text instead of its `InvalidMoveError` subclass.
 
-Timing on 30 random 160-ply games, each history validated twice per ply as the label path does: 116.4 → 56.0 µs per
-history call, 50.1 → 44.1 µs per searchmoves call (one CPU run in the cloud workspace, not the training host; the
-reviewer measured 129 → 60 and 55 → 40).
+Timing on 30 random 160-ply games, each history validated twice per ply as the label path does: about 123 → 58 µs per
+history call, 67 → 56 µs per searchmoves call (two CPU runs in the cloud workspace, not the training host).
 
 ## Not covered
 

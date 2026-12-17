@@ -7,7 +7,8 @@ This file keeps the python-chess definitions as the oracle and compares the two
 on a fixed, seeded set: random games from several roots (castling, en passant,
 promotion), king-takes-own-rook castling, illegal and malformed tokens, final
 FENs the history does not reach, and a grid of FEN spellings python-chess took
-(castling-field letters and order, counter spellings, placement markers).
+(castling-field letters and order, counter spellings, placement markers),
+and en-passant squares whatever stands behind them.
 
 What still differs is pinned at the end: a king marked promoted (``K~``); the
 searchmoves legality check on a FEN where a side does not have exactly one
@@ -276,6 +277,78 @@ def test_counter_spellings_match_python_chess(counters: str) -> None:
 ])
 def test_odd_fens_match_python_chess(fen: str) -> None:
     _fen_checks(fen)
+
+
+# ── en passant, whatever stands behind the square ──────────────────────────
+#
+# python-chess generated a capture onto an empty en-passant square whatever
+# stood behind it and judged it with its own king-safety rules; an opposing
+# piece standing there still counted (a rook there gave check across the rank,
+# and could pin or skewer). These are the cases a review found, and a seeded
+# scan of random placements around such a square.
+
+
+@pytest.mark.parametrize("fen", [
+    "4k3/8/8/2KPr3/8/8/8/8 w - e6 0 1",  # a rook behind the square, beside the king
+    "4k3/8/8/3Pr2K/8/8/8/8 w - e6 0 1",
+    "7K/8/8/3Pb3/8/8/8/4k3 w - e6 0 1",  # a bishop behind it, on the king's diagonal
+    "2b1k3/8/8/3Pn3/6K1/8/8/8 w - e6 0 1",  # a knight behind it, giving check
+    "8/8/8/8/2kpR3/8/8/4K3 b - e3 0 1",
+    "8/8/4K3/2Pk4/3n4/8/r7/8 w kq d6 48 71",  # a king behind it
+    "4k3/8/8/3PK3/8/8/8/8 w - e6 0 1",
+])
+def test_en_passant_onto_occupied_landing_matches_python_chess(fen: str) -> None:
+    _fen_checks(fen)
+
+
+@pytest.mark.parametrize(("fen", "root", "moves"), [
+    ("4k3/8/8/2KPr3/8/8/8/8 w - e6 1 2", "4k3/8/8/2KP4/8/8/8/4r3 b - - 0 1", ("e1e5",)),
+    ("2b1k3/8/8/3Pn3/6K1/8/8/8 w - e6 1 2", "2b1k3/3n4/8/3P4/6K1/8/8/8 b - - 0 1", ("d7e5",)),
+])
+def test_history_final_fen_with_occupied_landing_matches_python_chess(
+    fen: str, root: str, moves: tuple[str, ...],
+) -> None:
+    _check_history(fen, root, moves)
+
+
+def _random_en_passant_fen(rng: random.Random) -> str:
+    white = rng.random() < 0.5
+    file = rng.randrange(8)
+    ep = (40 if white else 16) + file
+    landing = ep - 8 if white else ep + 8
+    squares: list[str | None] = [None] * 64
+    for side in (file - 1, file + 1):
+        if 0 <= side < 8 and rng.random() < 0.7:
+            squares[landing // 8 * 8 + side] = "P" if white else "p"
+    squares[landing] = rng.choice([None, "N", "B", "R", "Q", "n", "b", "r", "q", "K", "k", "P", "p"])
+    for king in "Kk":
+        while king not in squares:
+            square = rng.choice([landing // 8 * 8 + rng.randrange(8), rng.randrange(64)])
+            if squares[square] is None and square != ep:
+                squares[square] = king
+    for _ in range(rng.randint(0, 6)):
+        square, piece = rng.randrange(64), rng.choice("PNBRQpnbrq")
+        if squares[square] is None and square != ep and not (piece in "Pp" and square // 8 in (0, 7)):
+            squares[square] = piece
+    board = chess.Board(None)
+    for square, piece in enumerate(squares):
+        if piece is not None:
+            board.set_piece_at(square, chess.Piece.from_symbol(piece))
+    return board.board_fen() + (" w - " if white else " b - ") + chess.square_name(ep) + " 0 1"
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_random_en_passant_placements_match_python_chess(seed: int) -> None:
+    rng = random.Random(seed)
+    for _ in range(150):
+        fen = _random_en_passant_fen(rng)
+        for move in chess.Board(fen).generate_pseudo_legal_ep():
+            _check_searchmoves(fen, [move.uci()])
+        fields = fen.split()
+        fields[3] = "-"
+        root = " ".join(fields)
+        if chess.Board(root).is_valid():
+            _check_history(fen, root, ())
 
 
 # ── what still differs ──────────────────────────────────────────────────────

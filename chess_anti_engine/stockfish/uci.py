@@ -449,9 +449,11 @@ _UCI_MOVE_RE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?\Z")
 #   a non-ASCII letter python-chess read as a piece (U+212A KELVIN SIGN, a
 #   king) becomes that piece's letter.
 #
-# * en passant: python-chess generated a capture onto a FEN's en-passant square
-#   with no pawn behind it; `_phantom_ep_probe` reads that capture, and a
-#   requested FEN python-chess printed such a square for still never matches.
+# * en passant: python-chess generated a capture onto a FEN's empty
+#   en-passant square whatever stood behind it (no pawn, a piece, a king) and
+#   judged it with its own rules there; every en-passant capture is decided by
+#   `_pychess_ep_captures`, which repeats those rules, and both checks print
+#   the en-passant square as python-chess did (`_pychess_printed_fen`).
 #
 # What still differs: a king marked promoted (``K~``) is refused as an
 # unreadable FEN (python-chess then stopped treating that king as the king);
@@ -460,9 +462,7 @@ _UCI_MOVE_RE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?\Z")
 # without the king-safety rule); and on positions python-chess itself called
 # invalid -- a pawn on its own back rank, the side not to move in check -- the
 # moves its generator still allowed there (that pawn's double push, capturing
-# the king) are refused as illegal, and a capture onto an en-passant square
-# with a king behind it skips python-chess's king-safety test. A string is the
-# only FEN type taken.
+# the king) are refused as illegal. A string is the only FEN type taken.
 
 _PYCHESS_CASTLING_RE = re.compile(r"(?:-|[KQA-H]{0,2}[kqa-h]{0,2})\Z")
 # File letter -> (right letter, rook corner square, king home square).
@@ -535,86 +535,177 @@ def _pychess_fen(fen: str) -> tuple[Position, bool]:
 
 
 _SQUARE_INDEX = {f + r: (int(r) - 1) * 8 + "abcdefgh".index(f) for f in "abcdefgh" for r in "12345678"}
+_KNIGHT_STEPS = ((1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1))
+_KING_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+_ROOK_STEPS = _KING_STEPS[:4]
+_BISHOP_STEPS = _KING_STEPS[4:]
 
 
-def _placement_with(position: Position, square: int, letter: str) -> str:
-    """``position``'s placement field with ``letter`` on ``square``."""
-    rows = []
-    for rank in range(7, -1, -1):
-        row, empty = "", 0
-        for file in range(8):
-            sq = rank * 8 + file
-            piece = letter if sq == square else position.piece_at(sq)
-            if piece is None:
-                empty += 1
-                continue
-            if empty:
-                row, empty = row + str(empty), 0
-            row += piece
-        rows.append(row + (str(empty) if empty else ""))
-    return "/".join(rows)
+def _on_board(file: int, rank: int) -> bool:
+    return 0 <= file < 8 and 0 <= rank < 8
 
 
-def _phantom_ep_probe(position: Position) -> Position | bool | None:
-    """python-chess generated an en-passant capture onto a FEN's en-passant
-    square without asking whether the opposing pawn stands behind it; the
-    native generator only does when it does. For such a square (on the rank a
-    double push skips, itself empty, no opposing pawn behind it) this is the
-    same position with that pawn put behind it, whose legal en-passant
-    captures are the ones python-chess allowed -- or, when a king stands
-    behind it (no pawn can be put there), True: every pseudo-legal capture
-    onto it counts, king safety unchecked. None when there is no such square.
-    Every such FEN is one python-chess itself called invalid."""
-    ep = position.ep_square
+def _between(a: int, b: int) -> set[int]:
+    """The squares strictly between two squares on one line (python-chess's
+    ``between``); empty when they share no line."""
+    df, dr = b % 8 - a % 8, b // 8 - a // 8
+    if not (df == 0 or dr == 0 or abs(df) == abs(dr)):
+        return set()
+    step_f, step_r = (df > 0) - (df < 0), (dr > 0) - (dr < 0)
+    out: set[int] = set()
+    file, rank = a % 8 + step_f, a // 8 + step_r
+    while (file, rank) != (b % 8, b // 8):
+        out.add(rank * 8 + file)
+        file, rank = file + step_f, rank + step_r
+    return out
+
+
+def _pychess_checkers(position: Position, king: int, theirs: Callable[[str | None], bool]) -> list[int]:
+    """python-chess's ``attackers_mask(not turn, king)``: the opposing pieces
+    attacking ``king`` with the board's real occupancy."""
+    kf, kr = king % 8, king // 8
+    out: list[int] = []
+    for steps, kinds in ((_ROOK_STEPS, "rq"), (_BISHOP_STEPS, "bq")):
+        for df, dr in steps:
+            file, rank = kf + df, kr + dr
+            while _on_board(file, rank):
+                piece = position.piece_at(rank * 8 + file)
+                if piece is not None:
+                    if theirs(piece) and piece.lower() in kinds:
+                        out.append(rank * 8 + file)
+                    break
+                file, rank = file + df, rank + dr
+    pawn_dr = 1 if position.turn else -1  # an opposing pawn attacks from ahead
+    for steps, kind in ((_KNIGHT_STEPS, "n"), (_KING_STEPS, "k"), (((-1, pawn_dr), (1, pawn_dr)), "p")):
+        for df, dr in steps:
+            if _on_board(kf + df, kr + dr):
+                piece = position.piece_at((kr + dr) * 8 + kf + df)
+                if piece is not None and theirs(piece) and piece.lower() == kind:
+                    out.append((kr + dr) * 8 + kf + df)
+    return out
+
+
+def _pychess_ep_legal(position: Position, capturer: int) -> bool:
+    """python-chess's ``not board.is_into_check(move)`` for the en-passant
+    capture from ``capturer``, read from the native board's pieces.
+
+    python-chess decided this for an en-passant square with no pawn behind
+    it too, where the native generator has no capture to test, and its
+    reading there depends on whatever does stand behind it (an opposing
+    slider there still counts as giving check across the rank). So every
+    en-passant capture is decided here, the python-chess way:
+
+    * the king is the highest-numbered own king; with none the move is legal;
+    * in check from two pieces it is illegal; from one, legal only when the
+      en-passant square is between that piece and the king or the piece
+      stands behind the en-passant square (``_generate_evasions``);
+    * the capturer, when pinned on the first line it shares with the king,
+      must land on the pinning line (``pin_mask``);
+    * and with the captured square and the capturer emptied and the
+      en-passant square filled, no opposing rook or queen may see the king
+      along its rank, nor bishop or queen along a diagonal, counting one that
+      stands on the emptied square (``_ep_skewered``)."""
     white = position.turn
-    if ep is None or ep // 8 != (5 if white else 2) or position.piece_at(ep) is not None:
-        return None
-    landing = ep - 8 if white else ep + 8
-    pawn = "p" if white else "P"
-    behind = position.piece_at(landing)
-    if behind == pawn:
-        return None
-    if behind in ("K", "k"):
+    own_king = "K" if white else "k"
+    kings = [sq for sq in range(64) if position.piece_at(sq) == own_king]
+    if not kings:
         return True
-    fields = position.fen(en_passant="fen").split()
-    fields[0] = _placement_with(position, landing, pawn)
-    probe = _position.from_fen(" ".join(fields))
-    return probe if probe.king_counts() == (1, 1) else None
+    king = max(kings)
 
+    def theirs(piece: str | None) -> bool:
+        return piece is not None and (piece.islower() if white else piece.isupper())
 
-def _phantom_ep_captures(position: Position, probe: Position | bool | None) -> list[str]:
-    """The en-passant captures python-chess allowed onto ``position``'s
-    phantom en-passant square (see `_phantom_ep_probe`)."""
-    if probe is None:
-        return []
     ep = cast("int", position.ep_square)
+    landing = ep - 8 if white else ep + 8
+    checkers = _pychess_checkers(position, king, theirs)
+    if len(checkers) > 1:
+        return False
+    if checkers and not (ep in _between(king, checkers[0]) or checkers[0] == landing):
+        return False
+    kf, kr, cf, cr = king % 8, king // 8, capturer % 8, capturer // 8
+    if (kf == cf or kr == cr or abs(kf - cf) == abs(kr - cr)) and all(
+        position.piece_at(sq) is None for sq in _between(king, capturer)
+    ):
+        # Pinned: the first piece past the capturer, on its line from the
+        # king, is an opposing slider moving along that line.
+        kinds = "rq" if kf == cf or kr == cr else "bq"
+        step_f, step_r = (cf > kf) - (cf < kf), (cr > kr) - (cr < kr)
+        file, rank = cf + step_f, cr + step_r
+        while _on_board(file, rank):
+            piece = position.piece_at(rank * 8 + file)
+            if piece is not None:
+                ef, er = ep % 8, ep // 8
+                off_line = (cf - kf) * (er - kr) != (cr - kr) * (ef - kf)
+                if theirs(piece) and piece.lower() in kinds and off_line:
+                    return False
+                break
+            file, rank = file + step_f, rank + step_r
+    for steps, kinds in ((_ROOK_STEPS[:2], "rq"), (_BISHOP_STEPS, "bq")):
+        for df, dr in steps:
+            file, rank = kf + df, kr + dr
+            while _on_board(file, rank):
+                square = rank * 8 + file
+                piece = position.piece_at(square)
+                if theirs(piece) and cast("str", piece).lower() in kinds:
+                    return False
+                if square == ep or (piece is not None and square not in (landing, capturer)):
+                    break
+                file, rank = file + df, rank + dr
+    return True
+
+
+def _pychess_ep_captures(position: Position) -> list[str]:
+    """The en-passant captures python-chess allowed (``generate_legal_ep``):
+    from each own pawn on the capturing rank beside a set, empty en-passant
+    square, whatever stands behind it, legal by `_pychess_ep_legal`."""
+    ep = position.ep_square
+    if not ep or position.piece_at(ep) is not None:
+        return []
+    white = position.turn
+    rank = ep // 8 - (1 if white else -1)
+    if rank != (4 if white else 3):
+        return []
+    pawn = "P" if white else "p"
     target = _position.square_name(ep)
-    if probe is not True:
-        return [m for m in cast("Position", probe).legal_moves() if m[2:4] == target and len(m) == 4
-                and position.piece_at(_SQUARE_INDEX[m[0:2]]) == ("P" if position.turn else "p")]
-    pawn = "P" if position.turn else "p"
-    origin_rank = ep // 8 - (1 if position.turn else -1)
-    return [_position.square_name(origin_rank * 8 + f) + target for f in (ep % 8 - 1, ep % 8 + 1)
-            if 0 <= f < 8 and position.piece_at(origin_rank * 8 + f) == pawn]
+    return [_position.square_name(rank * 8 + f) + target for f in (ep % 8 - 1, ep % 8 + 1)
+            if 0 <= f < 8 and position.piece_at(rank * 8 + f) == pawn
+            and _pychess_ep_legal(position, rank * 8 + f)]
 
 
-def _legal_uci(position: Position, token: str, probe: Position | bool | None = None) -> str | None:
+def _pychess_printed_fen(position: Position) -> str:
+    """``position`` as python-chess's ``Board.fen()`` printed it: the
+    en-passant square only when a capture onto it is legal there by
+    `_pychess_ep_captures`."""
+    fields = position.fen(en_passant="fen").split()
+    if fields[3] != "-" and not _pychess_ep_captures(position):
+        fields[3] = "-"
+    return " ".join(fields)
+
+
+def _legal_uci(position: Position, token: str) -> str | None:
     """``token`` as the legal move python-chess's ``board.is_legal(Move.from_uci(
     token))`` accepted -- king-takes-own-rook castling (``e1h1``) as the
-    castle, and an en-passant capture onto a square with no pawn behind it as
-    `_phantom_ep_probe`'s ``probe`` reads it -- or None when it is not legal
-    here. ``token`` has passed ``_UCI_MOVE_RE``; one naming the same square
-    twice raises python-chess's ``Move.from_uci`` error, as it did."""
+    castle, an en-passant capture as `_pychess_ep_captures` decides it -- or
+    None when it is not legal here. ``token`` has passed ``_UCI_MOVE_RE``; one
+    naming the same square twice raises python-chess's ``Move.from_uci``
+    error, as it did."""
     if token[0:2] == token[2:4]:
         raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
+    ep = position.ep_square
+    if ep and token[2:4] == _position.square_name(ep) and len(token) == 4:
+        captures = _pychess_ep_captures(position)
+        if token in captures:
+            return token
+        pawn = "P" if position.turn else "p"
+        diagonal = abs(ord(token[0]) - ord(token[2])) == 1
+        if diagonal and position.piece_at(ep) is None and position.piece_at(_SQUARE_INDEX[token[0:2]]) == pawn:
+            return None  # a pawn's diagonal step onto an empty square: only en passant
     legal = position.legal_moves()
     if token in legal:
         return token
     castle = castling_as_two_square_move(position, token)
     if castle in legal:
         return castle
-    if token in _phantom_ep_captures(position, probe):
-        return token
     return None
 
 
@@ -672,9 +763,8 @@ def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
             if token[0:2] == token[2:4]:
                 raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
         return tokens
-    probe = _phantom_ep_probe(position)
     for token in tokens:
-        if _legal_uci(position, token, probe) is None:
+        if _legal_uci(position, token) is None:
             raise ValueError(
                 f"searchmoves contains a move that is not legal in this "
                 f"position: {token!r} (fen {fen!r})",
@@ -733,13 +823,11 @@ def _validated_position_history(
     validated = cast("tuple[str, ...]", snapshot)  # every token passed the loop
     _remember_validated_prefix(root_fen, validated, root, board)
     # Include both clocks, castling, turn and legal EP state. Match the same
-    # canonical FEN convention used by live Board.fen() callers; a phantom EP
-    # square omitted by that convention does not discard the supplied history.
-    # A board reached through legal moves never has an en-passant square with
-    # no pawn behind it, so a requested FEN whose such square python-chess
-    # printed (a capture onto it looked legal there) never matched.
-    phantom_printed = bool(_phantom_ep_captures(requested, _phantom_ep_probe(requested)))
-    if phantom_printed or board.fen() != requested.fen():
+    # canonical FEN convention used by live Board.fen() callers; an EP square
+    # omitted by that convention does not discard the supplied history.
+    # Both sides as python-chess printed them: an en-passant square only when
+    # a capture onto it is legal by python-chess's rules (`_pychess_ep_captures`).
+    if _pychess_printed_fen(board) != _pychess_printed_fen(requested):
         raise ValueError("history does not reproduce the requested final FEN")
     return root, validated
 
