@@ -74,7 +74,6 @@ REVIEWED_NOT_GPU: frozenset[str] = frozenset({
     "tied_matches.py",  # Verifies CUDA settings and returns argv. No execution.
     "head_timing_games.py",  # Returns and checks match arguments. No execution.
     "head_timing_collect.py",  # Plans and checks self-play. No execution.
-    "vlc_matches.py",  # Builds and checks match arguments. No execution.
 })
 GPU_SIGNAL = re.compile(
     r"""["']cuda(:\d*)?["']|torch\.cuda\.(is_available|set_device|synchronize)|CUDAExecutionProvider"""
