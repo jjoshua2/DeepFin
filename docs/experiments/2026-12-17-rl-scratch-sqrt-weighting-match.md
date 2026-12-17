@@ -107,11 +107,12 @@ evidence that the sqrt net is stronger. No production setting and no running lin
 | **256 (deciding)** | 800 | 727/191/682 | 51.41% | **+9.77** [−6.06, +25.65] | 159 / 93 / 327 / 76 / 145 |
 | 100 (reported) | 400 | 386/65/349 | 52.31% | +16.08 [−6.70, +39.00] | 90 / 33 / 175 / 28 / 74 |
 
-**What moved (descriptive).** Splitting the games into thirds by length, sqrt scored 55.3% / 48.4% / 50.5% (short /
-middle / long) at 256 simulations and 54.2% / 50.9% / 51.9% at 100. The edge sits in the short games at both depths. That
+**What moved (descriptive).** Splitting the games into rough thirds by length, sqrt scored 55.3% / 48.4% / 50.5% (short /
+middle / long) at 256 simulations and 54.2% / 50.9% / 51.8% at 100. Short is under 83 plies (73 at 100 simulations) and
+long is 107 or more (94 at 100). The edge sits in the short games at both depths. That
 agrees with the screen, where sqrt had lower value loss on short games and higher loss on long ones. Length is an outcome
-of play, so this split shows where the points came from, not why. The two halves of the opening pairs (alternate pairs)
-gave +14.8 / +4.8 and +27.9 / +4.3.
+of play, so this split shows where the points came from, not why. The two halves of the opening pairs (even /
+odd `pair_id`) gave +3.0 / +16.5 at 256 and +15.6 / +16.5 at 100.
 
 **Validity.** Both matches met every registered condition. Exit codes were 0 and no game reached the ply cap. A separate
 reader recomputed the counts, score and Elo from the game log and agreed with the banked rows. It also compares the
