@@ -280,8 +280,12 @@ def stop_reason(si: dict, att: dict, reserve: int = 0, dispatch_bytes: int | Non
         return "disk" if free <= CHILD_FLOOR else None
     if free < dispatch_bytes + RUN_FLOOR:
         return "disk"
+    return "memory" if mem_available_kib() < MEMORY_KIB else None
+
+
+def mem_available_kib() -> int:
     mem = next(x for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable:"))
-    return "memory" if int(mem.split()[1]) < MEMORY_KIB else None
+    return int(mem.split()[1])
 
 
 def halt(reason: str) -> None:

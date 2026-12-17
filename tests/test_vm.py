@@ -97,6 +97,21 @@ def _parent(tmp: Path, kind: str = "VLW", line: str = "M", base: int = 1, n: int
     return Parent(run, b, permit)
 
 
+class Usage(NamedTuple):
+    total: int
+    used: int
+    free: int
+
+
+@pytest.fixture(autouse=True)
+def host(monkeypatch):
+    """Free disk and memory are set here, never read from the host: CI runners differ."""
+    box = {"disk": 2**50, "mem_kib": 2**40}
+    monkeypatch.setattr(vm_checks.shutil, "disk_usage", lambda p: Usage(0, 0, box["disk"]))
+    monkeypatch.setattr(vm_control, "mem_available_kib", lambda: box["mem_kib"])
+    return box
+
+
 @pytest.fixture
 def winner(monkeypatch):
     """The VLW decision's recounted winner (the recount itself is vlw_h2h's, tested there)."""
@@ -288,12 +303,7 @@ def test_claim_disk_and_budget():
     assert vm_control.BUDGET_S == 36 * 3600
 
 
-def test_low_disk_pauses_against_the_next_job_only(monkeypatch, tmp_path):
-    class Usage(NamedTuple):
-        total: int
-        used: int
-        free: int
-
+def test_low_disk_pauses_against_the_next_job_only(monkeypatch, tmp_path, host):
     free = {"bytes": 11 * 2**30}
     monkeypatch.setattr(vm_control.shutil, "disk_usage", lambda p: Usage(0, 0, free["bytes"]))
     si = {"run": str(tmp_path), "bank": str(tmp_path), "stop_all": str(tmp_path / "STOP_ALL"),
@@ -309,6 +319,11 @@ def test_low_disk_pauses_against_the_next_job_only(monkeypatch, tmp_path):
         vm_control.halt("disk")
     free["bytes"] = vm_control.CHILD_FLOOR
     assert vm_control.stop_reason(si, att) == "disk"  # while a child runs
+    free["bytes"] = 2**50
+    host["mem_kib"] = vm_control.MEMORY_KIB - 1
+    assert vm_control.stop_reason(si, att, 0, gen) == "memory"  # also a resumable pause
+    with pytest.raises(vm_control.Interrupted):
+        vm_control.halt("memory")
 
 
 def test_health_line_carries_the_cheap_values():
