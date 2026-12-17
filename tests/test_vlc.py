@@ -10,6 +10,7 @@ import copy
 import json
 import os
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -45,7 +46,7 @@ def _phase(line: str, generation: int = 248, weighting: str = "sqrt") -> vlc_che
     phase = object.__new__(vlc_checks.VlcPhase)
     t = _q247_train()
     phase.line, phase.g, phase.weighting = line, generation, weighting
-    phase.lr = vlc_checks.LR[line]
+    phase.lr, phase.w_wdl = vlc_checks.LR[line], vlc_checks.W_WDL[line]
     phase.train = vlc_checks.train_settings(t, line, weighting)
     phase.optimizer = vlc_checks.realised_optimizer(t, phase.lr)
     phase.continued = vlc_checks.continue_record(line, generation)
@@ -63,12 +64,12 @@ def _realised(line: str, generation: int = 248) -> tuple[dict, dict, dict]:
     return t, s, head
 
 
-@pytest.mark.parametrize("line", ["M", "L"])
+@pytest.mark.parametrize("line", ["M", "L", "W"])
 def test_rates_pass_only_when_realised(line):
     phase = _phase(line)
     phase.check_rates(*_realised(line), 0.5)
     t, s, head = _realised(line)
-    ignored = "L" if line == "M" else "M"  # the other line's rate: accepted and not applied
+    ignored = "M" if line == "L" else "L"  # another line's rate: accepted and not applied
     other = vlc_checks.LR[ignored]
     mutants = [
         ("groups", lambda t, s, h: s.update(realised_lr_param_groups=[other, other])),
@@ -81,7 +82,7 @@ def test_rates_pass_only_when_realised(line):
         ("restore", lambda t, s, h: s.update(optimizer_continue_check=vlc_checks.continue_record(ignored, 248))),
     ]
     for name, mutate in mutants:
-        if name == "restore" and line == "M":
+        if name == "restore" and line in ("M", "W"):
             # M at the fork and L after it share the "nothing differed" record; M's rate is Q247's.
             continue
         t, s, head = _realised(line)
@@ -109,14 +110,15 @@ def test_l_reapplies_only_at_the_fork():
 @pytest.mark.parametrize("weighting", ["sqrt", "position"])
 def test_settings_carry_every_change(weighting):
     t = _q247_train()
-    for line in ("M", "L"):
+    for line in ("M", "L", "W"):
         out = vlc_checks.train_settings(t, line, weighting)
         assert out["lr"] == vlc_checks.LR[line]
+        assert out["w_wdl"] == vlc_checks.W_WDL[line]
         assert out["value_head_lr_mult"] == 0.5
         assert ("value_game_weighting" in out) is (weighting == "sqrt")
         changed = {k for k in out if out[k] != t["config"]["settings"].get(k)}
-        assert changed == ({"lr"} if line == "L" else set()) | {"value_head_lr_mult"} | (
-            {"value_game_weighting"} if weighting == "sqrt" else set())
+        assert changed == ({"lr"} if line == "L" else set()) | ({"w_wdl"} if line == "W" else set()) | {
+            "value_head_lr_mult"} | ({"value_game_weighting"} if weighting == "sqrt" else set())
     with pytest.raises(ValueError, match="line or weighting"):
         vlc_checks.train_settings(t, "M", "game")
 
@@ -230,28 +232,31 @@ def test_tiny_trainer_ignored_rate_is_caught(tmp_path):
 def test_plan_alternates_equal_generations_then_cells():
     jobs = vlc_control.plan()
     assert jobs[0]["label"] == "I"
-    assert len(jobs) == 1 + 48 + 96
+    assert jobs[-1] == {"label": "C", "kind": "calibration"}
+    assert len(jobs) == 1 + 72 + 128 + 1
     gens = [j["label"] for j in jobs if j["kind"] == "generation"]
-    assert gens[:4] == ["M248", "L248", "M249", "L249"]
-    assert gens[-2:] == ["M271", "L271"]
+    assert gens[:6] == ["M248", "L248", "W248", "M249", "L249", "W249"]
+    assert gens[-3:] == ["M271", "L271", "W271"]
     cells = [j for j in jobs if j["kind"] == "cell"]
     assert {(c["line"], c["generation"]) for c in cells} == {
-        (line, g) for line in ("M", "L") for g in range(268, 272)} | {("Q", g) for g in range(244, 248)}
-    for line in ("M", "L", "Q"):
+        (line, g) for line in ("M", "L", "W") for g in range(268, 272)} | {("Q", g) for g in range(244, 248)}
+    for line in ("M", "L", "W", "Q"):
         for s in (100, 256):
             rows = [c for c in cells if c["line"] == line and c["sims"] == s]
             assert len(rows) == 16
             assert sorted(c["chunk"] for c in rows) == list(range(16))
             assert {c["rung"] for c in rows} == {vlc_matches.RUNGS[str(s)]}
     # Same chunk, same block: every line meets the same openings in the same position of the order.
-    assert [c["line"] for c in cells[:3]] == ["M", "L", "Q"]
-    assert len({c["label"] for c in cells}) == 96
+    assert [c["line"] for c in cells[:4]] == ["M", "L", "W", "Q"]
+    assert len({c["label"] for c in cells}) == 128
+    # A stopped line drops out of the cells and nothing else moves.
+    assert vlc_matches.plan(frozenset({"W"})) == [c for c in vlc_matches.plan() if c["line"] != "W"]
 
 
 def test_disk_projection_and_budget():
     jobs = vlc_control.plan()
     total = vlc_control.projected_bytes(jobs, False)
-    assert 33 * 2**30 < total < 36 * 2**30
+    assert 49 * 2**30 < total < 50 * 2**30  # + the 10 GiB floor: the claim needs about 59.6 GiB
     assert vlc_control.projected_bytes(jobs[1:], True) < total
     si = {"deadline": 10_000 * vlc_control.NS}
     att = {"wall": 0, "mono": 0}
@@ -493,12 +498,12 @@ def test_replay_refuses_an_invalid_failure(tmp_path, case):
     _set_aside(run, 1, ["M/loop/gen_0248"] if moved else [])
     gen = run / "aside/01/M/loop/gen_0248"
     gen.mkdir(parents=True)
+    s = vlc_control.Run(si, False)
     if case == "complete aside":  # a complete output was set aside and the job drawn again
         (gen / "phase.json").write_text("{}")
-    s = vlc_control.Run(si, False)
     _failure(run, s, complete=case == "complete record", log=REFUSED_LOG if case == "not admitted" else OK_LOG)
     _record(run, s, "M248", 1, 0, 1, 0, OK_LOG)
-    with pytest.raises(ValueError, match=r"complete output|moved aside|fresh admission"):
+    with pytest.raises(ValueError, match=r"complete output|moved aside|fresh admission|finished job"):
         _replay(si, "M248")
 
 
@@ -512,7 +517,8 @@ def test_failed_child_with_complete_output_is_terminal(tmp_path):
         s.failed(spec, {"complete": False, "code": 1})
     assert vlc_control.completion_file(spec) == "phase.json"
     assert vlc_control.completion_file(s.plan[0]) == "gen_0001/collect/manifest.json"
-    assert vlc_control.completion_file(s.plan[-1]) == f"summary_{s.plan[-1]['label']}.json"
+    assert vlc_control.completion_file(s.plan[-2]) == f"summary_{s.plan[-2]['label']}.json"
+    assert vlc_control.completion_file(s.plan[-1]) == "done.json"
 
 
 def test_failure_caps(tmp_path):
@@ -547,3 +553,414 @@ def test_admission_evidence_for_a_failure():
     assert not vlc_control.admitted("", True)
     assert not vlc_control.admitted(OK_LOG + "VLC_ADMITTED\n", True)
     assert vlc_control.admitted("gpu_gate: bt4_node_odds_match: OK\n", False)
+
+
+# ── Line W: the value-loss weight ──────────────────────────────────────────
+
+
+def test_w_differs_from_m_only_in_the_value_loss_weight():
+    t = _q247_train()
+    m, w = (vlc_checks.train_settings(t, line, "sqrt") for line in ("M", "W"))
+    assert {k for k in m if m[k] != w[k]} == {"w_wdl"}
+    assert (m["w_wdl"], w["w_wdl"]) == (0.25, 0.1)
+    phase = _phase("W")
+    phase.check_rates(*_realised("W"), 0.5)
+    phase.train = dict(phase.train, w_wdl=0.25)  # W configured with M's weight
+    with pytest.raises(ValueError, match="configured rates"):
+        phase.check_rates(*_realised("W"), 0.5)
+
+
+def test_w_wdl_reaches_the_trainers_loss():
+    """The producer's ``realised_w_wdl`` is read off the trainer's own loss kwargs."""
+    t = {"config": {"settings": dict(learn.recorded_settings(learn.TrainSettings(device="cpu")),
+                                     lr=Q, value_head_lr_mult=0.25, w_wdl=0.25, reapply_optimizer_hparams=True)}}
+    for line in ("M", "W"):
+        settings = learn.TrainSettings(**vlc_checks.train_settings(t, line, "position"))
+        trainer = learn.build_trainer(tiny_model_config(), settings, log_dir=None)
+        assert float(trainer._loss_kwargs["w_wdl"]) == vlc_checks.W_WDL[line]
+
+
+def test_train_check_requires_the_lines_realised_w_wdl():
+    """Phase.train_check compares the manifest's realised_w_wdl with the phase's own w_wdl, not a constant."""
+    from scripts import tied_phase_checks as tpc
+
+    seen = []
+
+    class Anything(dict):
+        def __getitem__(self, key):
+            return Anything()
+
+        def __add__(self, other):
+            return 0
+
+        __radd__ = __sub__ = __rsub__ = __add__
+
+    phase = _phase("W")
+    phase.train = dict(phase.train, device="cuda")
+    phase.d = phase.prev = phase.loop = Path("/nonexistent")
+    phase.parents = Anything()
+    phase.old = {"summary": {"holdout_rows": 0, "end_step": 0}}
+    phase.manifest = lambda stage: {"summary": Anything(), "inputs": Anything(), "config": Anything(),
+                                    "seeds": Anything(), "outputs": Anything()}
+    stop = RuntimeError("stop after the summary check")
+
+    def record(obj, **want):
+        del obj
+        seen.append(want)
+        if "realised_w_wdl" in want:
+            raise stop
+
+    with patch.object(tpc, "expect", record), patch.object(tpc, "read", lambda p: Anything()), \
+            patch.object(tpc, "sha", lambda p: "x"), patch.object(tpc, "require", lambda ok, why: None), \
+            pytest.raises(RuntimeError, match="stop after"):
+        phase.train_check({"rows": 0, "holdout": 0})
+    assert next(w for w in seen if "realised_w_wdl" in w)["realised_w_wdl"] == 0.1
+
+
+# ── Codex 2: a child-side validity rejection is terminal ───────────────────
+
+
+def _games_out_of_band(path: Path) -> None:
+    """3,840 games whose stored-row share is 0.30, outside [0.235, 0.265]."""
+    with path.open("w") as f:
+        for gid in range(3840):
+            f.write(json.dumps({"game_id": gid, "rows": 30, "total_plies": 100, "start_ply": 0, "resign": None,
+                                "resolution": "checkmate", "result": {}}) + "\n")
+
+
+def test_child_rejects_a_completed_collect_outside_the_row_band(tmp_path):
+    from scripts import rl_vlc_phase
+    from scripts.tied_phase_checks import game_counts
+
+    games = tmp_path / "games.jsonl"
+    _games_out_of_band(games)
+    with pytest.raises(ValueError, match="game or row count"):
+        game_counts(games, {})
+    phase = _phase("M")
+    phase.d, phase.prev, phase.loop, phase.run = tmp_path / "gen_0248", tmp_path / "gen_0247", tmp_path, tmp_path
+    phase.start = {"train_jsonl": str(games), "pause": str(tmp_path / "PAUSE")}
+    phase.arch = {}
+    phase.collect_check = lambda: game_counts(games, {})
+    phase.train_check = lambda games: pytest.fail("train after a rejected collect")
+    with patch.object(rl_vlc_phase, "settings", lambda p: (None, None)), \
+            patch.object(rl_vlc_phase, "_controls", lambda run, label: None), \
+            patch("chess_anti_engine.simple_rl.collect.collect_generation", lambda **kw: None), \
+            pytest.raises(SystemExit) as stop:
+        rl_vlc_phase.produce(phase, "M248")
+    assert stop.value.code == vlc_checks.EXIT_INVALID == 12
+    marker = json.loads((phase.d / vlc_checks.INVALID).read_text())
+    assert marker["stage"] == "collect"
+    assert "game or row count" in marker["reason"]
+    assert not (phase.d / "phase.json").exists()
+
+
+class _Child:
+    """A fake Popen for launch(); its pid never reaches a real signal (stop_child_group is replaced)."""
+
+    def __init__(self, codes: list[int | None]) -> None:
+        self.codes, self.returncode, self.pid = list(codes), None, 424242
+
+    def poll(self):
+        code = self.codes.pop(0) if self.codes else self.returncode
+        if code is not None:
+            self.returncode = code
+        return code
+
+
+def _launch(tmp_path: Path, codes: list[int | None], stops: list[str | None], log: str, label: str = "M248"):
+    run, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, True)
+    spec = next(j for j in s.plan if j["label"] == label)
+    request = s.request(spec, 0)
+    stopped = []
+    with patch.object(vlc_control.subprocess, "Popen", lambda *a, **kw: _Child(codes)), \
+            patch.object(vlc_control, "stop_child_group", stopped.append), \
+            patch.object(vlc_control, "stop_reason", lambda *a, **kw: stops.pop(0) if stops else None), \
+            patch.object(vlc_control.time, "sleep", lambda x: None):
+        logpath = run / "jobs" / f"{label}_a00_0.log"
+        rec = s.launch(request, logpath, spec["kind"], 0, 0)
+        logpath.write_text(log)
+        rec["log"] = sha(logpath)
+        s.classify(spec, rec, log)
+    assert len(stopped) == 1
+    return run, si, s, spec, rec
+
+
+def test_supervisor_marks_a_child_rejection_terminal(tmp_path):
+    run, _, s, spec, rec = _launch(tmp_path, [None, 12], [None, None, None], OK_LOG)
+    assert rec["invalid"] is True
+    assert rec["interrupted"] is None
+    # Also on a marker file alone (any exit code) and never as a resumable failure.
+    (s.dest(spec)).mkdir(parents=True)
+    (s.dest(spec) / vlc_checks.INVALID).write_text("{}")
+    rec2 = dict(rec, code=1)
+    rec2.pop("invalid")
+    s.classify(spec, rec2, OK_LOG)
+    assert rec2.get("invalid") is True
+    assert "complete" not in rec2
+    write(run / "jobs/M248_a00_0.json", rec)
+    with pytest.raises(ValueError, match="terminal record"):
+        s.accept(spec, run / "jobs/M248_a00_0.json", rec, 0, {})
+
+
+# ── Exit-8 race: a refusal in the same poll as a stop marker ───────────────
+
+
+def test_refusal_racing_a_marker_stays_a_refusal_and_replays(tmp_path):
+    # The poll loop sees the marker (stop) and the child's exit 8 together.
+    run, si, s, spec, rec = _launch(tmp_path, [8], [None, "marker", "marker"], REFUSED_LOG)
+    assert (rec["code"], rec["interrupted"]) == (8, None)
+    assert "invalid" not in rec
+    assert "complete" not in rec
+    ns = vlc_control.NS
+    rec.update(wall=1 * ns, begin=1 * ns, end=11 * ns, done=11 * ns)  # the fake child's times, on the test clock
+    write(run / "jobs/M248_a00_0.json", rec)
+    # The next dispatch sees the marker and halts before launching anything.
+    with patch.object(vlc_control, "stop_reason", lambda *a, **kw: "marker"), \
+            pytest.raises(vlc_control.Interrupted, match="marker"):
+        s.launch(s.request(spec, 0), run / "jobs/M248_a00_1.log", "generation", 0, 0)
+    # Resume: attempt 1 succeeds; verify's replay accepts refusal, then success.
+    path = run / "attempts/01.json"
+    write(path, {"k": 1, "pid": 11, "wall": rec["done"] + 1, "mono": 0, "boot": "b",
+                 "argv": vlc_control.canonical("resume", "/p.json", "ab", sha(run / "start.json")),
+                 "start": sha(run / "start.json"), "aside": []})
+    _record(run, vlc_control.Run(si, False), "M248", 1, 0, 1, 0, OK_LOG)
+    schedule, ns = _replay(si, "M248")
+    assert ns == 10 * vlc_control.NS
+    assert [(r["code"], r["interrupted"]) for r in schedule.trace] == [(8, None), (0, None)]
+
+
+# ── Codex 1: a finished child whose record was never written ───────────────
+
+
+def _finished_unrecorded(tmp_path: Path, *, phase_json: bool = True, active: bool = True, logs: int = 1):
+    """Attempt 0 launched M248; the child wrote phase.json; the supervisor died before the record."""
+    run, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, False)
+    _record(run, s, "I", 0, 0, 1, 0, OK_LOG)
+    gen = run / "M/loop/gen_0248"
+    gen.mkdir(parents=True)
+    (gen / "collect").mkdir()
+    if phase_json:
+        (gen / "phase.json").write_text("{}")
+    ns = vlc_control.NS
+    if active:
+        write(run / "active.json", s.request(next(j for j in s.plan if j["label"] == "M248"), 0))
+        os.utime(run / "active.json", ns=(400 * ns, 400 * ns))
+    for i in range(logs):
+        (run / f"jobs/M248_a00_{i}.log").write_text(OK_LOG)
+        os.utime(run / f"jobs/M248_a00_{i}.log", ns=(700 * ns, 700 * ns))
+    return run, si
+
+
+def _resume(run: Path) -> list[str]:
+    moved = vlc_control.move_aside(run, 1)
+    write(run / "attempts/01.json", {"k": 1, "pid": 11, "wall": 3000 * vlc_control.NS, "mono": 0, "boot": "b",
+                                     "argv": vlc_control.canonical("resume", "/p.json", "ab", sha(run / "start.json")),
+                                     "start": sha(run / "start.json"), "aside": moved})
+    return moved
+
+
+def test_resume_keeps_a_finished_job_and_seals_it_from_evidence(tmp_path):
+    run, si = _finished_unrecorded(tmp_path)
+    moved = _resume(run)
+    assert moved == ["active.json"]  # output, dup files and the launch log stay
+    assert (run / "M/loop/gen_0248/phase.json").exists()
+    live = vlc_control.Run(si, True)
+    index = next(i for i, j in enumerate(live.plan) if j["label"] == "M248")
+    ns = live.job(index)
+    rec = json.loads((run / "jobs/M248_a00_0.json").read_text())
+    assert rec["recovered"]["timing"] == "open request mtime to launch log mtime"
+    assert (rec["recovered"]["begin_wall"], rec["recovered"]["end_wall"]) == (400 * vlc_control.NS, 700 * vlc_control.NS)
+    assert rec["recovered"]["by_attempt"] == 1
+    assert ns == rec["recovered"]["end_wall"] - rec["recovered"]["begin_wall"]
+    assert live.trace[-1]["recovered"] == rec["recovered"]["timing"]
+    # verify replays the recovered record; the full generation checks (post) still run after it.
+    schedule, _ = _replay(si, "M248")
+    assert schedule.trace[-1]["recovered"] == rec["recovered"]["timing"]
+    assert schedule.closed == 0
+    assert _first(run) == "L248"
+    with patch.object(vlc_checks, "check_generation", side_effect=ValueError("bad generation")), \
+            pytest.raises(vlc_control.Stopped, match="bad generation"):
+        live.post(live.plan[index], {"M": [], "L": [], "W": []})
+
+
+def _first(run: Path) -> str:
+    spec = vlc_control.first_unsealed(run)
+    assert spec is not None
+    return spec["label"]
+
+
+@pytest.mark.parametrize("case", ["two logs", "no log", "foreign request"])
+def test_finished_job_without_clear_evidence_is_terminal(tmp_path, case):
+    run, si = _finished_unrecorded(tmp_path, logs={"two logs": 2, "no log": 0}.get(case, 1))
+    if case == "foreign request":
+        (run / "active.json").unlink()
+        write(run / "active.json", {"label": "L248"})
+    _resume(run)
+    live = vlc_control.Run(si, True)
+    index = next(i for i, j in enumerate(live.plan) if j["label"] == "M248")
+    with pytest.raises(vlc_control.Stopped, match=r"completed output|open request"):
+        live.job(index)
+    assert (run / "M/loop/gen_0248/phase.json").exists()
+
+
+def test_recovered_record_is_checked_on_replay(tmp_path):
+    run, si = _finished_unrecorded(tmp_path)
+    _resume(run)
+    live = vlc_control.Run(si, True)
+    live.job(next(i for i, j in enumerate(live.plan) if j["label"] == "M248"))
+    path = run / "jobs/M248_a00_0.json"
+    rec = json.loads(path.read_text())
+    for mutate in (lambda r: r["recovered"].update(end_wall=r["recovered"]["end_wall"] + 1),
+                   lambda r: r["recovered"].update(by_attempt=0),
+                   lambda r: r.update(wall=r["wall"] - 1)):
+        bad = copy.deepcopy(rec)
+        mutate(bad)
+        path.unlink()
+        write(path, bad)
+        with pytest.raises(ValueError, match=r"recovered|recovery"):
+            _replay(si, "M248")
+    path.unlink()
+    write(path, rec)
+    (run / "M/loop/gen_0248/phase.json").unlink()
+    with pytest.raises(ValueError, match="completion file"):
+        _replay(si, "M248")
+
+
+@pytest.mark.parametrize("name", ["phase.json", "invalid.json"])
+def test_verify_rejects_an_aside_copy_holding_a_finished_job(tmp_path, name):
+    run, si = _run_dir(tmp_path, attempts=2)
+    _set_aside(run, 1, ["M/loop/gen_0248"])
+    gen = run / "aside/01/M/loop/gen_0248"
+    (gen / "collect").mkdir(parents=True)
+    (gen / "collect/done.json").write_text("{}")  # a collect worker's own marker: not a finished job
+    vlc_control.Run(si, False)
+    (gen / name).write_text("{}")
+    with pytest.raises(ValueError, match="finished job"):
+        vlc_control.Run(si, False)
+
+
+def test_finished_files_cover_every_job_kind(tmp_path):
+    for rel, kind in (("phase.json", "generation"), ("summary_x.json", "cell"), ("done.json", "calibration"),
+                      ("gen_0001/collect/manifest.json", "identity"), ("loop/gen_0248/phase.json", "line")):
+        d = tmp_path / kind
+        (d / rel).parent.mkdir(parents=True, exist_ok=True)
+        (d / rel).write_text("{}")
+        assert vlc_control.finished_files(d) == [rel]
+    assert vlc_control.finished_files(tmp_path / "missing") == []
+
+
+def test_invalid_marker_stays_in_place_and_stops_the_resume(tmp_path):
+    run, si = _finished_unrecorded(tmp_path, phase_json=False)
+    (run / "M/loop/gen_0248" / vlc_checks.INVALID).write_text("{}")
+    moved = _resume(run)
+    assert "M/loop/gen_0248" not in moved
+    live = vlc_control.Run(si, True)
+    with pytest.raises(vlc_control.Stopped, match="rejected"):
+        live.job(next(i for i, j in enumerate(live.plan) if j["label"] == "M248"))
+
+
+def test_child_finished_before_the_stop_is_sealed_not_replayed(tmp_path):
+    """The stop reached a child after it wrote phase.json: its output is checked and kept."""
+    run, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, False)
+    _record(run, s, "I", 0, 0, 1, 0, OK_LOG)
+    _record(run, s, "M248", 0, 0, 20, -15, OK_LOG, "marker")
+    path = run / "jobs/M248_a00_0.json"
+    rec = json.loads(path.read_text())
+    path.unlink()
+    write(path, dict(rec, complete=True))
+    with pytest.raises(ValueError, match="finished-before-stop"):
+        _replay(si, "M248")  # no completion file: refused
+    (run / "M/loop/gen_0248").mkdir(parents=True)
+    (run / "M/loop/gen_0248/phase.json").write_text("{}")
+    schedule, _ = _replay(si, "M248")
+    assert schedule.trace[-1]["recovered"].startswith("child finished before the stop")
+    assert _first(run) == "L248"
+
+
+# ── Per-line false-resignation stop and the W rule ─────────────────────────
+
+
+def test_false_resignation_stops_only_that_line(tmp_path):
+    run, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, True)
+    bad = {"played_out": 10, "wrong": 5}
+    for line, g in (("W", 248), ("M", 248)):
+        spec = next(j for j in s.plan if j["label"] == f"{line}{g}")
+        with patch.object(vlc_checks, "check_generation", lambda *a: dict(bad)), \
+                patch.object(vlc_control, "sha", lambda p: "x"):
+            if line == "W":
+                row = s.post(spec, {"M": [], "L": [], "W": []})
+                assert row["stopped"] == "false resignation stop"
+            else:
+                with pytest.raises(vlc_control.Stopped, match="false resignation"):
+                    s.post(spec, {"M": [], "L": [], "W": []})
+    assert s.stopped == {"W": 248}
+    assert vlc_control.stopped_lines(run) == {"W": 248}
+    assert s.skipped(next(j for j in s.plan if j["label"] == "W249"))
+    assert not s.skipped(next(j for j in s.plan if j["label"] == "L249"))
+    assert all(s.skipped(c) for c in s.plan if c["kind"] == "cell" and c["line"] == "W")
+    assert s.argv({"kind": "calibration"})[-2:] == ["--lines", "M,L"]
+    assert _first(run) == "I"
+
+
+def test_w_rule_reads_256_only_and_both_helps_picks_the_larger():
+    up = {"readable": True, "lo": 1.0, "hi": 9.0, "diff": 5.0}
+    flat = {"readable": True, "lo": -4.0, "hi": 4.0, "diff": 0.0}
+    down = {"readable": True, "lo": -9.0, "hi": -1.0, "diff": -5.0}
+    assert vlc_matches.w_word({"100": down, "256": up}) == "HELPS"  # 100 sims is reported only
+    assert vlc_matches.w_word({"100": up, "256": flat}) == "NOT RESOLVED"
+    assert vlc_matches.w_word({"100": up, "256": down}) == "HARM"
+    assert vlc_matches.w_word({"100": up, "256": {"readable": False}}) == "UNREAD"
+    pick = vlc_matches.consequence
+    assert pick({"L": "HELPS", "W": "HELPS"}, {"L": 3.0, "W": 7.0})["main_line_next"] == "W271"
+    assert pick({"L": "HELPS", "W": "HELPS"}, {"L": 8.0, "W": 7.0})["main_line_next"] == "L271"
+    assert pick({"L": "HELPS", "W": "NOT RESOLVED"}, {"L": 1.0, "W": 9.0})["main_line_next"] == "L271"
+    assert pick({"L": "HARM", "W": "STOPPED"}, {})["main_line_next"] == "M271"
+
+
+# ── Calibration (reported, deciding nothing) ───────────────────────────────
+
+
+def test_calibration_report_from_banked_logits(tmp_path):
+    import numpy as np
+
+    from scripts import vlc_calibration
+
+    rng = np.random.default_rng(1)
+    finals = vlc_control.calibration_finals(["M", "L", "W"])
+    names = [f"{line}{g}" for line, gens in finals.items() for g in gens] + ["Q247"]
+    games = 60
+    game = np.repeat(np.arange(games), 5)
+    target = rng.integers(0, 3, game.size).astype(np.int8)
+    good = np.eye(3)[target] * 2.0
+    logits = {f"logits_{n}": (good * (0.5 if n.startswith("W") else 1.0) + rng.normal(0, 1, (game.size, 3)))
+              .astype(np.float32) for n in names}
+    sources = [str(p) for p in vlc_calibration.sources(tmp_path, finals)]
+    game_source = np.arange(games) % len(sources)
+    payload: dict[str, Any] = {"game": game, "game_source": game_source, "game_ids": np.arange(games),
+                               "ply": np.zeros(game.size), "value": np.ones(game.size, bool), "target": target,
+                               **logits}
+    with (tmp_path / vlc_calibration.LOGITS).open("xb") as f:
+        np.savez(f, **payload)
+    done = {"models": dict.fromkeys(names, "x"), "sources": sources,
+            "logits_sha256": sha(tmp_path / vlc_calibration.LOGITS)}
+    (tmp_path / vlc_calibration.DONE).write_text(json.dumps(done))
+    out = vlc_calibration.report(tmp_path, finals)
+    assert out["note"].startswith("calibration does not judge playing strength")
+    assert set(out["paired"]) == {"L-M", "W-M"}
+    w = out["paired"]["W-M"]
+    for metric in ("nll", "brier", "bias", "ece_expected_score"):
+        for how in ("row_weighted", "game_weighted"):
+            lo, hi = w[metric][how]["ci95"]
+            assert lo <= w[metric][how]["diff"] <= hi
+    assert w["nll"]["row_weighted"]["diff"] > 0  # W's logits are the flatter ones here
+    assert set(out["per_model"]) == set(names)
+    assert set(out["per_line"]["M"]) == {"row", "game"}
+    assert sum(out["value_rows_by_line"].values()) == game.size
+    # Tampered logits are refused.
+    (tmp_path / vlc_calibration.LOGITS).write_bytes((tmp_path / vlc_calibration.LOGITS).read_bytes() + b"x")
+    with pytest.raises(ValueError, match="logits changed"):
+        vlc_calibration.report(tmp_path, finals)

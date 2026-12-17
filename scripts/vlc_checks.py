@@ -1,9 +1,10 @@
 """VLC forks of Q247 and the audit of one sealed VLC generation. CPU only, no GPU child.
 
-Two lines, M (lr 2.5e-4) and L (lr 1e-4), continue Q247 (run_VLRQ generation 247) in a
-private copy. Both use the value-head multiplier 0.5, the permit's value game weighting W
-and the heads-only collect forward. Everything else is Q247's sealed recipe. The checks
-reuse VTP's Phase (scripts/tied_phase_checks.py) with VLC's expected values.
+Three lines continue Q247 (run_VLRQ generation 247) in a private copy: M (lr 2.5e-4,
+w_wdl 0.25), L (lr 1e-4, w_wdl 0.25) and W (lr 2.5e-4, w_wdl 0.1). All use the value-head
+multiplier 0.5, the permit's value game weighting and the heads-only collect forward.
+Everything else is Q247's sealed recipe. The checks reuse VTP's Phase
+(scripts/tied_phase_checks.py) with VLC's expected values.
 """
 
 from __future__ import annotations
@@ -33,12 +34,18 @@ from scripts.tied_prepare import (
 BASE = 247
 SOURCE = "run_VLRQ"
 N = 24
-LINES = ("M", "L")
-LR = {"M": 0.00025, "L": 0.0001}
+LINES = ("M", "L", "W")
+LR = {"M": 0.00025, "L": 0.0001, "W": 0.00025}
+W_WDL = {"M": 0.25, "L": 0.25, "W": 0.1}
 Q_LR = 0.00025
+Q_W_WDL = 0.25
 MULT = 0.5
 WEIGHTINGS = ("sqrt", "position")
 REL = 1e-9  # set_peak_lr rescales by a ratio; an ignored lr differs by 2.5x
+# A generation child whose own collect or train check rejects its output writes INVALID in the generation
+# directory and exits EXIT_INVALID: a terminal validity stop, never a resumable failure.
+EXIT_INVALID = 12
+INVALID = "invalid.json"
 
 
 def close(a: object, b: object) -> bool:
@@ -80,6 +87,7 @@ def q247(bank: Path) -> tuple[dict, dict]:
         and not any(k.startswith("loop_") for k in arch)
         and s["lr"] == Q_LR
         and s["value_head_lr_mult"] == 0.25
+        and s["w_wdl"] == Q_W_WDL
         and "value_game_weighting" not in s
         and "search_heads_only" not in c["config"]["settings"]
         and s["presentations"] == 2
@@ -96,7 +104,8 @@ def q247(bank: Path) -> tuple[dict, dict]:
 def train_settings(t: dict, line: str, weighting: str) -> dict:
     """The recorded train settings of every VLC generation of ``line``."""
     require(line in LINES and weighting in WEIGHTINGS, "line or weighting")
-    out: dict[str, Any] = {**t["config"]["settings"], "lr": LR[line], "value_head_lr_mult": MULT}
+    out: dict[str, Any] = {**t["config"]["settings"], "lr": LR[line], "value_head_lr_mult": MULT,
+                           "w_wdl": W_WDL[line]}
     if weighting != "position":  # learn.recorded_settings omits the default
         out["value_game_weighting"] = weighting
     return out
@@ -152,7 +161,7 @@ def _context(run: Path, bank: Path) -> dict:
 
 
 def link_file(src: Path, dest: Path, expected: str) -> None:
-    """L shares M's inherited bytes. Both trees are read-only inputs and every byte is rehashed."""
+    """L and W share M's inherited bytes. The trees are read-only inputs and every byte is rehashed."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     os.link(regular(src), dest)
     check(sha(dest) == expected, f"link differs {dest}")
@@ -181,7 +190,7 @@ def record(run: Path, bank: Path) -> dict:
 
 
 def prepare(run: Path, bank: Path, ready=lambda: None) -> dict:
-    """Copy Q247's retained lineage once for M and hard-link it for L. Call under the supervisor lock."""
+    """Copy Q247's retained lineage once for M and hard-link it for L and W. Call under the supervisor lock."""
     run, bank = run.absolute(), bank.absolute()
     _context(run, bank)
     for name in (*LINES, "prepared.json", "prepared.pending"):
@@ -234,7 +243,7 @@ def verify_prepared(run: Path, bank: Path, *, quick: bool = False) -> dict:
 
 
 class VlcPhase(Phase):
-    """VTP's generation audit with VLC's recipe: per-line lr, multiplier 0.5, W and heads-only collect."""
+    """VTP's generation audit with VLC's recipe: per-line lr and w_wdl, multiplier 0.5, weighting, heads-only."""
 
     SCHEMA = "VLC_PHASE_V1"
 
@@ -247,7 +256,8 @@ class VlcPhase(Phase):
             line in LINES and b == BASE and s["N"] == N and b < generation <= b + N,
             "outside registered generation range",
         )
-        require(s["source"] == SOURCE and s["mult"] == MULT and s["lr"] == LR, "unregistered rates")
+        require(s["source"] == SOURCE and s["mult"] == MULT and s["lr"] == LR and s["w_wdl"] == W_WDL,
+                "unregistered rates")
         weighting = s["weighting"]
         require(weighting in WEIGHTINGS, "unregistered weighting")
         self.loop = run / line / "loop"
@@ -270,7 +280,7 @@ class VlcPhase(Phase):
         self.dataclasses = c["config"]["dataclasses"]
         self.dataclasses["opening"]["opening_fen_list_path"] = str(self.d / "collect/starts.txt")
         self.arch = dict(t["config"]["arch"])
-        self.lr, self.heads_only = LR[line], True
+        self.lr, self.heads_only, self.w_wdl = LR[line], True, W_WDL[line]
         self.optimizer = realised_optimizer(t, self.lr)
         self.continued = continue_record(line, generation)
         self.old = read(self.prev / "train/manifest.json")
@@ -283,7 +293,8 @@ class VlcPhase(Phase):
         self.parents = {k: self.old["outputs"][k]["sha256"] for k in ROLES}
 
     def check_rates(self, t: dict, s: dict, head: dict, mult: float) -> None:
-        require(mult == MULT and self.train["lr"] == self.lr, "configured rates")
+        require(mult == MULT and self.train["lr"] == self.lr and self.train["w_wdl"] == self.w_wdl,
+                "configured rates")
         near(t["config"]["realised"], optimizer=self.optimizer)
         near(s, realised_lr_param_groups=[self.lr, self.lr])
         near(s["optimizer_continue_check"], **self.continued)

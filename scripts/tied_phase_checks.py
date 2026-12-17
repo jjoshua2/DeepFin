@@ -169,8 +169,9 @@ class Phase:
     """One VTP generation. Subclasses replace __init__ and may override the hooks below.
 
     Everything the generation must realise is an attribute here: ``lr`` and ``optimizer`` (both
-    trainer groups, the scheduler record), ``heads_only`` (the collect forward), ``continued``
-    (the optimizer restore) and the receipt ``SCHEMA``. VTP's values are fixed below.
+    trainer groups, the scheduler record), ``heads_only`` (the collect forward), ``w_wdl`` (the
+    value-loss weight the trainer used), ``continued`` (the optimizer restore) and the receipt
+    ``SCHEMA``. VTP's values are fixed below.
     """
 
     SCHEMA = "VTP_PHASE_V1"
@@ -233,7 +234,7 @@ class Phase:
         expect(self.old, generation=generation - 1)
         expect(self.old["config"], arch=self.arch, settings=self.train)
         self.parents = {k: self.old["outputs"][k]["sha256"] for k in NETS}
-        self.lr, self.heads_only = LR, False
+        self.lr, self.heads_only, self.w_wdl = LR, False, 0.25
         self.continued = {"reapplied": False, "differed": {}, "group_differed": []}
 
     def check_parent(self) -> None:
@@ -424,7 +425,7 @@ class Phase:
             window_rows=count,
             drawn_rows=count,
             sampling="scheduled_exact_once",
-            realised_w_wdl=0.25,
+            realised_w_wdl=self.w_wdl,
             optimizer_continued=True,
             optimizer_from_init_checkpoint=None,
             trained_on_capped_rows=False,

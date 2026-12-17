@@ -1,7 +1,8 @@
-"""One admitted, supervised VLC GPU job: the pre-entry identity collect or one generation.
+"""One admitted, supervised VLC GPU job: the pre-entry identity collect, one generation, or calibration.
 
 Started only by scripts/vlc_control.py. Each invocation passes a fresh full GPU gate before
-torch is imported. A partial job is never continued: the supervisor moves it aside.
+torch is imported. A partial job is never continued: the supervisor moves it aside. A generation
+whose own collect or train check rejects its output writes ``invalid.json`` and exits 12 (terminal).
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from chess_anti_engine.utils.gpu_gate import (
     require_gpu_idle,
 )
 from scripts.tied_phase_checks import expect, require, sha
-from scripts.vlc_checks import VlcPhase, verify_prepared
+from scripts.vlc_checks import EXIT_INVALID, INVALID, LINES, VlcPhase, verify_prepared
 
 
 def gate() -> None:
@@ -56,7 +57,7 @@ def settings(phase: VlcPhase) -> tuple[Any, Any]:
     t.validate()
     require(c.search_heads_only is True and asdict(c) == phase.collect and c.recorded_settings() == phase.collect,
             "collect settings")
-    require(t.lr == phase.lr and t.value_head_lr_mult == 0.5 and t.value_game_weighting == phase.weighting
+    require(t.lr == phase.lr and t.w_wdl == phase.w_wdl and t.value_head_lr_mult == 0.5 and t.value_game_weighting == phase.weighting
             and t.reapply_optimizer_hparams is True and t.optimizer_state == "continue"
             and asdict(t) == dict(phase.train, value_game_weighting=phase.weighting)
             and learn.recorded_settings(t) == phase.train, "train settings")
@@ -66,22 +67,44 @@ def settings(phase: VlcPhase) -> tuple[Any, Any]:
     return c, t
 
 
+def reject(phase: VlcPhase, stage: str, exc: ValueError) -> None:
+    """The child's own check rejected a completed stage: mark it and exit with the validity code."""
+    with (phase.d / INVALID).open("x") as f:
+        json.dump({"stage": stage, "generation": phase.g, "line": phase.line, "reason": str(exc)}, f, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    print(f"VLC_INVALID {stage}: {exc}", flush=True)
+    raise SystemExit(EXIT_INVALID)
+
+
 def produce(phase: VlcPhase, label: str) -> dict:
     from chess_anti_engine.simple_rl.collect import collect_generation
     from chess_anti_engine.simple_rl.learn import train_generation
 
-    c, t = settings(phase)
     prev = phase.prev / "train"
     phase.d.mkdir()
+    try:
+        c, t = settings(phase)
+    except ValueError as exc:
+        reject(phase, "settings", exc)
+        raise
     collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=prev / "model_avg.pt",
                        train_jsonl=Path(phase.start["train_jsonl"]), settings=c,
                        pause_markers=(Path(phase.start["pause"]),))
     _controls(phase.run, label)
-    games = phase.collect_check()
+    try:
+        games = phase.collect_check()
+    except ValueError as exc:
+        reject(phase, "collect", exc)
+        raise
     _controls(phase.run, label)
     train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
                      prev_trainer_checkpoint=prev / "model.pt", settings=t)
-    result = phase.train_check(games)
+    try:
+        result = phase.train_check(games)
+    except ValueError as exc:
+        reject(phase, "train", exc)
+        raise
     _controls(phase.run, label)
     with (phase.d / "phase.json").open("x") as f:
         json.dump(phase.receipt(None), f, sort_keys=True, allow_nan=False)
@@ -105,25 +128,45 @@ def identity(run: Path) -> int:
     return int(simple_rl_loop.main(args) or 0)
 
 
+def calibration(run: Path, lines: list[str]) -> int:
+    from scripts import vlc_calibration
+    from scripts.vlc_control import calibration_finals
+
+    s = json.loads((run / "start.json").read_bytes())
+    out = run / "calibration"
+    require(not os.path.lexists(out), "occupied calibration output")
+    finals = calibration_finals(lines)
+    gate()
+    _controls(run, "C")
+    vlc_calibration.evaluate(run, Path(s["bank"]), finals, out)
+    return 0
+
+
 def main() -> int:
     require(sys.implementation.cache_tag == "cpython-310", "producer interpreter")
     from chess_anti_engine.simple_rl.common import git_identity
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("job", choices=("identity", "generation"))
+    parser.add_argument("job", choices=("identity", "generation", "calibration"))
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--start-sha", required=True)
-    parser.add_argument("--line", choices=("M", "L"))
+    parser.add_argument("--line", choices=LINES)
     parser.add_argument("--generation", type=int)
+    parser.add_argument("--lines")
     args = parser.parse_args()
     run = args.run
     require(sha(run / "start.json") == args.start_sha, "unbound start")
     start = json.loads((run / "start.json").read_bytes())
     expect(git_identity(), sha=start["revision"], dirty=False)
     if args.job == "identity":
-        require(args.line is None and args.generation is None, "identity arguments")
+        require(args.line is None and args.generation is None and args.lines is None, "identity arguments")
         _controls(run, "I")
         return identity(run)
+    if args.job == "calibration":
+        require(args.line is None and args.generation is None and bool(args.lines), "calibration arguments")
+        _controls(run, "C")
+        return calibration(run, args.lines.split(","))
+    require(args.lines is None, "generation arguments")
     label = f"{args.line}{args.generation}"
     _controls(run, label)
     phase = VlcPhase(run, Path(start["bank"]), args.line, args.generation)

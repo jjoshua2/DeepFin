@@ -1,17 +1,22 @@
-"""CPU supervisor and deterministic recount for VLC: two Q247 lines at lr 2.5e-4 (M) and 1e-4 (L).
+"""CPU supervisor and deterministic recount for VLC: three Q247 lines M, L and W.
 
-Schedule, fixed at the claim: the identity collect I, then M248, L248, M249, L249, ... M271,
-L271, then 96 match cells. Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
+M is lr 2.5e-4 with w_wdl 0.25, L lr 1e-4, W w_wdl 0.1. Schedule, fixed at the claim: the identity
+collect I, then M248, L248, W248, ... M271, L271, W271, then 128 match cells (fewer if L or W hit
+their false-resignation stop), then the calibration job C. Commands (absolute paths, CPython 3.13
+with CPU-only PyTorch):
 
     run     --permit P --sha256 S                       single use: claims the run and starts it
     resume  --permit P --sha256 S --start-sha256 T      after a host stop or a deliberate pause
     verify  --permit P --sha256 S --end-sha256 E        offline; the only deciding command
 
-Exit 0 is the end seal, 75 a resumable stop (marker, signal, disk, clock, or a child that failed after
-admission and left no complete output, at most MAX_JOB_FAILURES - 1 per job and MAX_RUN_FAILURES - 1 per
-run), 13 a terminal stop (stopped.json: budget, a failure cap or complete failed output, an invalid
-generation or cell, false resignation, identity). A resume starts at the first unsealed job; partial
-work is moved aside, never deleted.
+Exit 0 is the end seal. Exit 75 is a resumable stop: marker, signal, disk or memory floor, clock jump, or
+a child that failed after admission and left no complete output (the second failure of one job and the
+fourth in the run are terminal). Exit 13 is a terminal stop (stopped.json): budget, a failure cap, a
+complete output left by a failed or interrupted child, a generation the child's own check rejected
+(exit 12 and invalid.json) or that fails the supervisor's checks, an invalid cell or calibration, M's
+false-resignation stop, the identity check. A resume seals a job whose child finished (completion file
+present) before its record was written, if its full checks pass, and otherwise moves the unfinished job
+aside and replays it. Nothing is deleted.
 """
 
 from __future__ import annotations
@@ -31,10 +36,12 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chess_anti_engine.utils.child_group import stop_child_group
 from scripts import tied_control as tc
-from scripts import vlc_checks, vlc_matches
+from scripts import vlc_calibration, vlc_checks, vlc_matches
+from scripts.head_timing_collect import ACTOR_SHA
 from scripts.tied_prepare import check, read, regular, sha, write
-from scripts.vlc_checks import BASE, LINES, LR, MULT, N, SOURCE, WEIGHTINGS
+from scripts.vlc_checks import BASE, EXIT_INVALID, INVALID, LINES, LR, MULT, N, SOURCE, W_WDL, WEIGHTINGS
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "scripts/vlc_control.py"
@@ -45,13 +52,13 @@ GIB = 2**30
 TOOL, TAG = "rl_vlc_phase", "VLC"
 ROSTER = {"run", "bank", "revision", "native", "gpu_python", "weighting", "weighting_evidence", "vsc"}
 
-# Wall-time budget from the claim. Estimate 8.9 h of GPU jobs (see the record).
-BUDGET_S = 15 * 3600
-RESERVE_S = {"identity": 900, "generation": 1200, "cell": 600}
+# Wall-time budget from the claim. Estimate about 12.5 h of GPU jobs (see the record).
+BUDGET_S = 21 * 3600
+RESERVE_S = {"identity": 900, "generation": 1200, "cell": 600, "calibration": 900}
 
 # Disk, from VTP-20261216's real sizes: a generation 590 MiB, 64 cells 34 MiB, VSC's collect
-# 232 MiB, one copy of Q247's retained lineage 3.8 GiB (L hard-links M's copy).
-JOB_BYTES = {"identity": 300 * 2**20, "generation": 640 * 2**20, "cell": 2 * 2**20}
+# 232 MiB, one copy of Q247's retained lineage 3.8 GiB (L and W hard-link M's copy).
+JOB_BYTES = {"identity": 300 * 2**20, "generation": 640 * 2**20, "cell": 2 * 2**20, "calibration": 64 * 2**20}
 PREPARE_BYTES = 4 * GIB
 RUN_FLOOR = 10 * GIB  # must remain after every projected write, checked at each dispatch
 CHILD_FLOOR = 8 * GIB  # checked while a child runs
@@ -72,7 +79,10 @@ EXIT_PAUSED, EXIT_STOPPED = 75, 13
 # A child that fails after admission is a resumable stop. Reaching either count is terminal.
 MAX_JOB_FAILURES, MAX_RUN_FAILURES = 2, 4
 RESUMABLE = ("signal", "clock", "marker", "disk", "failed")
-RECORD = re.compile(r"^(?P<label>.+)_a(?P<k>\d{2})_(?P<i>\d)\.json$")
+RECORD = re.compile(r"^(?P<label>.+)_a(?P<k>\d{2})_(?P<i>\d)\.(?P<ext>json|log)$")
+# Files only a finished (or self-rejected) child writes at the top of its output. Collect's per-process
+# done.json lives deeper, inside collect/, and is not one of them.
+FINISHED_NAMES = re.compile(r"^(phase\.json|done\.json|invalid\.json|summary_.+\.json)$")
 
 
 class Interrupted(Exception):
@@ -88,11 +98,18 @@ class Stopped(Exception):
 
 
 def plan() -> list[dict]:
+    """Every job in order, for no stopped line. The walk skips a stopped line's later generations and cells."""
     jobs: list[dict] = [{"label": "I", "kind": "identity"}]
     for g in range(BASE + 1, BASE + N + 1):
         jobs.extend({"label": f"{line}{g}", "kind": "generation", "line": line, "generation": g} for line in LINES)
     jobs.extend({"kind": "cell", **row} for row in vlc_matches.plan())
+    jobs.append({"label": "C", "kind": "calibration"})
     return jobs
+
+
+def calibration_finals(lines: list[str]) -> dict[str, list[int]]:
+    check(bool(lines) and lines[0] == "M" and lines == [x for x in LINES if x in lines], "calibration lines")
+    return {line: list(range(BASE + N - 3, BASE + N + 1)) for line in lines}
 
 
 def projected_bytes(jobs: list[dict], prepared: bool) -> int:
@@ -109,7 +126,61 @@ def completion_file(spec: dict) -> str:
         return "gen_0001/collect/manifest.json"
     if spec["kind"] == "generation":
         return "phase.json"
+    if spec["kind"] == "calibration":
+        return vlc_calibration.DONE
     return f"summary_{spec['label']}.json"
+
+
+def job_dest(run: Path, spec: dict) -> Path:
+    if spec["kind"] == "identity":
+        return identity_dest(run)
+    if spec["kind"] == "generation":
+        return run / spec["line"] / "loop" / f"gen_{spec['generation']:04d}"
+    if spec["kind"] == "calibration":
+        return run / "calibration"
+    return run / "cells" / spec["label"]
+
+
+def own_gate(spec: dict) -> bool:
+    """Children that gate themselves as rl_vlc_phase (VLC markers); cells gate as bt4_node_odds_match."""
+    return spec["kind"] != "cell"
+
+
+def finished_files(path: Path) -> list[str]:
+    """Completion or validity files in an aside item, whatever its recorded cause: an aside copy must never
+    hold a finished job. Checks the item's top level, an identity collect, and a line's own generations."""
+    if not path.is_dir() or path.is_symlink():
+        return [path.name] if FINISHED_NAMES.match(path.name) else []
+    found = [q.name for q in path.iterdir() if FINISHED_NAMES.match(q.name)]
+    found += [str(q.relative_to(path)) for q in path.glob("gen_0001/collect/manifest.json")]
+    found += [str(q.relative_to(path)) for q in path.glob("loop/gen_*/phase.json")]
+    return found
+
+
+def stopped_lines(run: Path) -> dict[str, int]:
+    """L or W lines ended by their false-resignation stop, as the live supervisor recorded them."""
+    folder = run / "lines_stopped"
+    out: dict[str, int] = {}
+    if folder.is_dir():
+        for p in sorted(folder.iterdir()):
+            check(p.suffix == ".json" and p.stem in ("L", "W"), "stopped-line roster")
+            out[p.stem] = int(read(regular(p))["generation"])
+    return out
+
+
+def finished_before_stop(rec: dict) -> bool:
+    """A child stopped by the supervisor after it had already written its completion file."""
+    return rec.get("complete") is True and rec["interrupted"] not in (None, "failed")
+
+
+def sealed(rec: dict) -> bool:
+    return rec["code"] == 0 or rec.get("recovered") is not None or finished_before_stop(rec)
+
+
+def finished_output(run: Path, spec: dict) -> bool:
+    """The child got as far as its completion file, or its own validity rejection."""
+    d = job_dest(run, spec)
+    return os.path.lexists(d / completion_file(spec)) or (spec["kind"] == "generation" and os.path.lexists(d / INVALID))
 
 
 def admitted(log: str, phase: bool) -> bool:
@@ -167,6 +238,7 @@ def authorization(permit: Path, pin: str) -> dict:
         N=N,
         lr=dict(LR),
         mult=MULT,
+        w_wdl=dict(W_WDL),
         budget_s=BUDGET_S,
         stop_all=str(bank / "STOP_ALL"),
         pause=str(bank / SOURCE / "loop/PAUSE"),
@@ -262,7 +334,9 @@ def check_attempts(si: dict, found: list[dict], start_hash: str) -> None:
             "attempt record",
         )
         for item in att["aside"]:
-            check(os.path.lexists(run / "aside" / f"{k:02d}" / item), "aside item missing")
+            held = run / "aside" / f"{k:02d}" / item
+            check(os.path.lexists(held), "aside item missing")
+            check(not finished_files(held), f"aside copy holds a finished job: {item}")
         if k == 0:
             check(
                 att["aside"] == []
@@ -332,9 +406,13 @@ class Run:
         self.closed = -1
         self.trace: list[dict] = []
         self.failures: list[str] = []  # labels of accepted failed-after-admission records, in order
+        self.stopped: dict[str, int] = {}  # L or W -> the generation whose false-resignation stop ended it
         self.plan = plan()
 
     # requests
+    def active_lines(self) -> list[str]:
+        return [x for x in LINES if x not in self.stopped]
+
     def argv(self, spec: dict) -> list[str]:
         py, run = self.si["gpu_python"], str(self.run)
         if spec["kind"] == "identity":
@@ -342,15 +420,14 @@ class Run:
         if spec["kind"] == "generation":
             return [py, "-IBu", str(PHASE), "generation", "--run", run, "--start-sha", self.start_hash,
                     "--line", spec["line"], "--generation", str(spec["generation"])]
+        if spec["kind"] == "calibration":
+            return [py, "-IBu", str(PHASE), "calibration", "--run", run, "--start-sha", self.start_hash,
+                    "--lines", ",".join(self.active_lines())]
         row = {k: v for k, v in spec.items() if k != "kind"}
         return [py, "-Bsu", str(MATCH), *vlc_matches.argv(self.run, self.bank, self.si, row)]
 
     def dest(self, spec: dict) -> Path:
-        if spec["kind"] == "identity":
-            return identity_dest(self.run)
-        if spec["kind"] == "generation":
-            return self.run / spec["line"] / "loop" / f"gen_{spec['generation']:04d}"
-        return self.run / "cells" / spec["label"]
+        return job_dest(self.run, spec)
 
     def request(self, spec: dict, k: int) -> dict:
         prepared = None if spec["kind"] == "identity" else sha(self.run / "prepared.json")
@@ -387,37 +464,59 @@ class Run:
                         break
                     time.sleep(0.25)
             finally:
-                if child.poll() is None:
-                    os.killpg(child.pid, signal.SIGTERM)
-                    try:
-                        child.wait(timeout=6)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(child.pid, signal.SIGKILL)
-                        child.wait(timeout=5)
+                stop_child_group(child)
             end, done = time.monotonic_ns(), time.time_ns()
             code = child.returncode
-        if code == 0:
+        if code in (0, 8):
+            # The child's own exit decides: a success stands, and a refusal stays a refusal even when a stop
+            # arrived in the same poll; the next dispatch sees that stop and halts before any launch.
             stop = None
-        elif code != 8 and stop is None:
+        elif stop is None:
             stop = stop_reason(self.si, self.att)  # a signal or marker that arrived with the child's exit
         check(read(active) == request, "active request changed")
         active.unlink()
         return {"request": request, "wall": wall, "begin": begin, "end": end, "done": done, "code": code,
                 "log": sha(log), "interrupted": stop, "attempt": request["attempt"]}
 
-    def job(self, index: int) -> int:
+    def classify(self, spec: dict, rec: dict, log_text: str) -> None:
+        """Mark a just-finished launch before its record is written. Validity rejections are terminal."""
+        dest = self.dest(spec)
+        if rec["code"] in (0, 8):
+            return
+        if rec["interrupted"] is not None:
+            if os.path.lexists(dest / completion_file(spec)):
+                rec["complete"] = True  # killed after finishing: never replayed, never sealed from a kill
+            return
+        if not admitted(log_text, own_gate(spec)):
+            return  # no fresh admission: accept() refuses it, a terminal failed child
+        if spec["kind"] == "generation" and (rec["code"] == EXIT_INVALID or os.path.lexists(dest / INVALID)):
+            rec["invalid"] = True
+            return
+        rec.update(interrupted="failed", output=os.path.lexists(dest),
+                   complete=os.path.lexists(dest / completion_file(spec)))
+
+    def job(self, index: int) -> int | None:
         spec = self.plan[index]
         label, kind = spec["label"], spec["kind"]
         reserve = RESERVE_S[kind]
         refusals: dict[int, int] = {}
         for path, rec in self.records(label):
             if self.accept(spec, path, rec, reserve, refusals):
-                return rec["end"] - rec["begin"]
+                return job_ns(rec)
         if not self.live:
             raise ValueError(f"unsealed job {label}")
         k = self.att["k"]
         check(k > self.closed, "attempt already interrupted")
         dest = self.dest(spec)
+        if spec["kind"] == "generation" and os.path.lexists(dest / INVALID):
+            raise Stopped(f"{label}: the child's own check rejected the generation (invalid.json)")
+        if os.path.lexists(dest / completion_file(spec)):
+            path, rec = self.recover(spec)
+            try:
+                check(self.accept(spec, path, rec, reserve, refusals), "recovered record")
+            except ValueError as exc:
+                raise Stopped(f"{label}: completed output cannot be sealed: {exc}") from exc
+            return job_ns(rec)
         remaining = projected_bytes(self.plan[index:], (self.run / "prepared.json").exists())
         while refusals.get(k, 0) < 4:
             check(not os.path.lexists(dest), "occupied output")
@@ -426,21 +525,52 @@ class Run:
             name = f"{label}_a{k:02d}_{refusals.get(k, 0)}"
             path, log = self.jobs / (name + ".json"), self.jobs / (name + ".log")
             rec = self.launch(self.request(spec, k), log, kind, reserve, remaining)
-            if rec["interrupted"] is None and rec["code"] not in (0, 8) and admitted(log.read_text(), kind != "cell"):
-                rec.update(interrupted="failed", output=os.path.lexists(dest),
-                           complete=os.path.lexists(dest / completion_file(spec)))
+            self.classify(spec, rec, log.read_text())
             write(path, rec)
+            if rec.get("invalid"):
+                raise Stopped(f"{label}: the child's own check rejected the generation (exit {rec['code']})")
             if rec["interrupted"] == "failed":
                 self.failed(spec, rec)
-            if rec["interrupted"]:
+            if rec["interrupted"] and not finished_before_stop(rec):
                 halt(rec["interrupted"])
             try:
                 if self.accept(spec, path, rec, reserve, refusals):
-                    return rec["end"] - rec["begin"]
+                    return job_ns(rec)
             except ValueError as exc:
                 raise Stopped(f"{label}: {exc}") from exc
             time.sleep(20)
         raise Stopped(f"{label}: exhausted gate retries")
+
+    def recover(self, spec: dict) -> tuple[Path, dict]:
+        """Seal-from-evidence of a job whose child finished but whose record was never written (host or
+        supervisor loss). The launch log is the evidence; elapsed time comes from file times and is marked."""
+        label, cur = spec["label"], self.att["k"]
+        logs = []
+        for p in self.jobs.glob(f"{glob_escape(label)}_a*_*.log"):
+            m = RECORD.match(p.name)
+            if m and m["label"] == label and not p.with_suffix(".json").exists():
+                logs.append((int(m["k"]), int(m["i"]), p))
+        if len(logs) != 1:
+            raise Stopped(f"{label}: completed output without exactly one unrecorded launch log ({len(logs)})")
+        k, i, log = logs[0]
+        if not k < cur:
+            raise Stopped(f"{label}: completed output from the current attempt")
+        request = self.request(spec, k)
+        held = self.run / "aside" / f"{cur:02d}" / "active.json"
+        begin = None
+        if "active.json" in self.att["aside"]:
+            if read(held) != request:
+                raise Stopped(f"{label}: the open request does not match the completed job")
+            begin = os.stat(held).st_mtime_ns
+        end = os.stat(log).st_mtime_ns
+        rec = {"request": request, "attempt": k, "code": None, "log": sha(log), "interrupted": None,
+               "wall": begin, "begin": None, "end": None, "done": end,
+               "recovered": {"by_attempt": cur, "begin_wall": begin, "end_wall": end,
+                             "timing": ("open request mtime to launch log mtime" if begin is not None
+                                        else "launch log mtime only; start unknown")}}
+        path = self.jobs / f"{label}_a{k:02d}_{i}.json"
+        write(path, rec)
+        return path, rec
 
     def failed(self, spec: dict, rec: dict) -> None:
         """After a failed-after-admission record: terminal on a complete output or a reached cap, else resumable.
@@ -464,13 +594,25 @@ class Run:
         check(rec["log"] == sha(log), "log changed")
         retry = refusals.get(k, 0)
         check(path.name == f"{spec['label']}_a{k:02d}_{retry}.json", "record order")
+        check(not rec.get("invalid"), "terminal record")
+        if rec.get("recovered") is not None:
+            return self.accept_recovered(spec, path, rec, log, k)
         att = self.attempts[k]
         last = self.clock[k] if k in self.clock else int(att["mono"])
         check(last + (20 * NS if retry else 0) <= rec["begin"] < rec["end"], "job order")
         check(k + 1 == len(self.attempts) or rec["done"] < self.attempts[k + 1]["wall"], "record after next attempt")
         self.clock[k] = rec["end"]
         entry = {"name": path.stem, "sha": sha(path), "code": rec["code"], "ns": rec["end"] - rec["begin"],
-                 "attempt": k, "interrupted": rec["interrupted"]}
+                 "attempt": k, "interrupted": rec["interrupted"], "recovered": None}
+        if finished_before_stop(rec):
+            # The stop reached a child that had already finished: its output is sealed after the same full
+            # checks as any other (post), never replayed. The stop itself halts the next dispatch.
+            check(rec["interrupted"] in RESUMABLE and rec["code"] not in (0, 8)
+                  and admitted(log.read_text(), own_gate(spec))
+                  and os.path.lexists(self.dest(spec) / completion_file(spec)), "finished-before-stop record")
+            entry["recovered"] = "child finished before the stop; sealed from its output"
+            self.trace.append(entry)
+            return True
         if rec["interrupted"] == "failed":
             self.check_failure(spec, rec, log, k)
         if rec["interrupted"] is not None:
@@ -480,7 +622,7 @@ class Run:
             return False
         check(boundary(self.si, att, rec["wall"], rec["begin"], reserve) is None
               and boundary(self.si, att, rec["done"], rec["end"]) is None, "clock or budget")
-        tc.admission(log.read_text(), spec["kind"] != "cell", rec["code"], TOOL, TAG)
+        tc.admission(log.read_text(), own_gate(spec), rec["code"], TOOL, TAG)
         self.trace.append(entry)
         if rec["code"] == 0:
             return True
@@ -488,10 +630,31 @@ class Run:
         check(refusals[k] < 4, "exhausted gate retries")
         return False
 
+    def accept_recovered(self, spec: dict, path: Path, rec: dict, log: Path, k: int) -> bool:
+        r = rec["recovered"]
+        by = r["by_attempt"]
+        check(type(by) is int and k < by < len(self.attempts), "recovery attempt")
+        check(admitted(log.read_text(), own_gate(spec)), "recovered job without a fresh admission")
+        check(os.path.lexists(self.dest(spec) / completion_file(spec)), "recovered job without its completion file")
+        end, begin = r["end_wall"], r["begin_wall"]
+        check(end == rec["done"] == os.stat(log).st_mtime_ns and end < self.attempts[by]["wall"]
+              and end <= self.si["deadline"], "recovered end time")
+        held = self.run / "aside" / f"{by:02d}" / "active.json"
+        if "active.json" in self.attempts[by]["aside"]:
+            check(read(held) == rec["request"] and begin == rec["wall"] == os.stat(held).st_mtime_ns
+                  and self.attempts[k]["wall"] <= begin <= end, "recovered start time")
+        else:
+            check(begin is None and rec["wall"] is None, "recovered start time")
+        self.closed = k
+        self.trace.append({"name": path.stem, "sha": sha(path), "code": None,
+                           "ns": None if begin is None else end - begin, "attempt": k, "interrupted": None,
+                           "recovered": r["timing"]})
+        return True
+
     def check_failure(self, spec: dict, rec: dict, log: Path, k: int) -> None:
         """A replayed failure: admitted, incomplete, within the caps, and its partial output moved aside."""
         label = spec["label"]
-        check(admitted(log.read_text(), spec["kind"] != "cell"), "failure without a fresh admission")
+        check(admitted(log.read_text(), own_gate(spec)), "failure without a fresh admission")
         check(rec["complete"] is False and type(rec["output"]) is bool, "failed child left a complete output")
         self.failures.append(label)
         check(self.failures.count(label) < MAX_JOB_FAILURES and len(self.failures) < MAX_RUN_FAILURES,
@@ -518,6 +681,19 @@ class Run:
             vlc_checks.prepare(self.run, self.bank, ready)
         return vlc_checks.verify_prepared(self.run, self.bank)
 
+    def calibration(self) -> dict:
+        finals = calibration_finals(self.active_lines())
+        folder = self.dest({"kind": "calibration"})
+        done = read(folder / vlc_calibration.DONE)
+        expected = {name: (ACTOR_SHA if name.startswith("Q") else
+                           read(path.parent / "manifest.json")["outputs"]["model_avg"]["sha256"])
+                    for name, path in vlc_calibration.models(self.run, self.bank, finals).items()}
+        check(done["models"] == expected and done["sources"] == [str(p) for p in vlc_calibration.sources(
+            self.run, finals)], "calibration inputs")
+        check({p.name for p in folder.iterdir()} == {vlc_calibration.DONE, vlc_calibration.LOGITS},
+              "calibration outputs")
+        return vlc_calibration.report(folder, finals)
+
     def post(self, spec: dict, results: dict) -> dict:
         """Validity after a sealed job. In live mode any failure is terminal."""
         try:
@@ -532,8 +708,21 @@ class Run:
                     tc.verify_actor(self.dest(spec), g, None, self.bank / SOURCE / f"loop/gen_{BASE:04d}")
                 row.update(generation=g, seal=sha(self.dest(spec) / "phase.json"))
                 results[line].append(row)
-                row["wilson_lower"] = tc.safety(results[line])
+                try:
+                    row["wilson_lower"] = tc.safety(results[line])
+                except ValueError as exc:
+                    if line == "M" or "false resignation stop" not in str(exc):
+                        raise
+                    row["stopped"] = "false resignation stop"
+                    self.stopped[line] = g
+                    if self.live:
+                        (self.run / "lines_stopped").mkdir(exist_ok=True)
+                        write(self.run / "lines_stopped" / f"{line}.json", {"generation": g})
                 return row
+            if spec["kind"] == "calibration":
+                report = self.calibration()
+                return {"lines": self.active_lines(), "report": report,
+                        "report_sha256": vlc_calibration.digest(report)}
             row = {k: v for k, v in spec.items() if k != "kind"}
             vlc_matches.check(self.run, self.bank, self.si, row)
             return dict(row, seal=sha(self.dest(spec) / "DONE"))
@@ -542,12 +731,18 @@ class Run:
                 raise Stopped(f"{spec['label']}: {exc}") from exc
             raise
 
+    def skipped(self, spec: dict) -> bool:
+        return spec["kind"] in ("generation", "cell") and spec["line"] in self.stopped
+
     def finish(self) -> dict:
         results: dict[str, list[dict]] = {line: [] for line in LINES}
         identity: dict = {}
+        calibration: dict = {}
         cells = []
         prepared: dict = {}
         for index, spec in enumerate(self.plan):
+            if self.skipped(spec):
+                continue
             if spec["kind"] == "generation" and not prepared:
                 prepared = self.prepared()
             ns = self.job(index)
@@ -557,16 +752,21 @@ class Run:
                 identity = out
             elif spec["kind"] == "cell":
                 cells.append(out)
+            elif spec["kind"] == "calibration":
+                calibration = out
             if self.live:
-                print(f"validated {spec['label']} after {ns / NS:.2f}s", flush=True)
+                print(f"validated {spec['label']}" + ("" if ns is None else f" after {ns / NS:.2f}s"), flush=True)
         for line in LINES:
-            expected = {f"gen_{g:04d}" for g in range(BASE + N + 1)}
+            last = self.stopped.get(line, BASE + N)
+            expected = {f"gen_{g:04d}" for g in range(last + 1)}
             check({p.name for p in (self.run / line / "loop").glob("gen_*")} == expected, "generation roster")
         check({p.name for p in (self.run / "cells").iterdir()} == {c["label"] for c in cells}, "cell roster")
+        check(len(cells) == len(vlc_matches.plan(frozenset(self.stopped))), "cell count")
         check({p.name for p in (self.run / "identity").iterdir()} == {IDENTITY_LABEL}, "identity roster")
         check({p.name for p in self.jobs.iterdir()} == {r["name"] + ext for r in self.trace for ext in (".json", ".log")},
               "job roster")
         check(not os.path.lexists(self.run / "active.json"), "open request")
+        check(stopped_lines(self.run) == self.stopped, "stopped-line records")
         return {
             "start": self.start_hash,
             "prepared": sha(self.run / "prepared.json"),
@@ -574,8 +774,17 @@ class Run:
             "jobs": self.trace,
             "identity": identity,
             "generations": results,
+            "stopped": self.stopped,
             "cells": cells,
+            "calibration": calibration,
         }
+
+
+def job_ns(rec: dict) -> int | None:
+    if rec.get("recovered") is not None:
+        r = rec["recovered"]
+        return None if r["begin_wall"] is None else r["end_wall"] - r["begin_wall"]
+    return rec["end"] - rec["begin"]
 
 
 def glob_escape(text: str) -> str:
@@ -586,12 +795,15 @@ def glob_escape(text: str) -> str:
 
 
 def first_unsealed(run: Path) -> dict | None:
-    """The first planned job without a successful record (records only; the walk validates)."""
+    """The first planned job without a sealed record (records only; the walk validates)."""
+    stopped = stopped_lines(run)
     for spec in plan():
+        if spec["kind"] in ("generation", "cell") and spec["line"] in stopped:
+            continue
         ok = False
         for p in (run / "jobs").glob(f"{glob_escape(spec['label'])}_a*_*.json"):
             m = RECORD.match(p.name)
-            if m and m["label"] == spec["label"] and read(regular(p))["code"] == 0:
+            if m and m["label"] == spec["label"] and sealed(read(regular(p))):
                 ok = True
         if not ok:
             return spec
@@ -599,7 +811,10 @@ def first_unsealed(run: Path) -> dict | None:
 
 
 def move_aside(run: Path, k: int) -> list[str]:
-    """Move every trace of unfinished work under aside/<k>. Nothing is deleted."""
+    """Move every trace of unfinished work under aside/<k>. Nothing is deleted.
+
+    A first unsealed job whose child finished (its completion file exists) is not unfinished: its output and
+    its unrecorded launch log stay in place for Run.recover to seal from that evidence, or to stop on."""
     folder = run / "aside" / f"{k:02d}"
     moved: list[str] = []
 
@@ -611,24 +826,23 @@ def move_aside(run: Path, k: int) -> list[str]:
             os.rename(p, target)
             moved.append(str(rel))
 
+    spec = first_unsealed(run)
+    finished = spec is not None and finished_output(run, spec)
     move(run / "active.json")
     for log in sorted((run / "jobs").glob("*.log")):
-        if not log.with_suffix(".json").exists():
+        m = RECORD.match(log.name)
+        keep = finished and spec is not None and m is not None and m["label"] == spec["label"]
+        if not log.with_suffix(".json").exists() and not keep:
             move(log)
     if not (run / "prepared.json").exists():
         for name in ("prepared.pending", *LINES):
             move(run / name)
-    spec = first_unsealed(run)
-    if spec is not None:
-        if spec["kind"] == "identity":
-            move(identity_dest(run))
-        elif spec["kind"] == "generation":
+    if spec is not None and not finished:
+        move(job_dest(run, spec))
+        if spec["kind"] == "generation":
             loop, g = run / spec["line"] / "loop", spec["generation"]
-            move(loop / f"gen_{g:04d}")
             move(loop / "dup_sketch" / f"through_gen_{g:04d}.npz")
             move(loop / "openings_seen" / f"through_gen_{g:04d}.npy")
-        else:
-            move(run / "cells" / spec["label"])
     return moved
 
 
@@ -720,7 +934,7 @@ def recount(a: dict, seal: str) -> dict:
     data = schedule.finish()
     check(tc.digest(dict(**data, wall=end["wall"], mono=end["mono"])) == tc.digest(end), "inconsistent execution")
     check(end["wall"] <= si["deadline"], "budget")
-    result = vlc_matches.decide(run, Path(si["bank"]), si)
+    result = vlc_matches.decide(run, Path(si["bank"]), si, frozenset(end["stopped"]))
     check(sha(run / "end.json") == seal, "seal changed")
     jobs = end["jobs"]
     return dict(
@@ -730,11 +944,16 @@ def recount(a: dict, seal: str) -> dict:
         seal=seal,
         attempts=len(end["attempts"]),
         job_ns=sum(r["ns"] for r in jobs if r["code"] == 0),
+        stopped_lines=end["stopped"],
         refusal_ns=sum(r["ns"] for r in jobs if r["code"] == 8),
-        interrupted_ns=sum(r["ns"] for r in jobs if r["interrupted"] and r["interrupted"] != "failed"),
+        interrupted_ns=sum(r["ns"] for r in jobs
+                           if r["interrupted"] and r["interrupted"] != "failed" and r["recovered"] is None),
         failed_ns=sum(r["ns"] for r in jobs if r["interrupted"] == "failed"),
         replays=len([r for r in jobs if r["interrupted"] == "failed"]),
         replayed_jobs=[r["name"] for r in jobs if r["interrupted"] == "failed"],
+        recovered_jobs={r["name"]: r["recovered"] for r in jobs if r["recovered"] is not None},
+        recovered_ns=sum(r["ns"] or 0 for r in jobs if r["recovered"] is not None),
+        calibration=end["calibration"],
         wall_ns=end["wall"] - si["wall"],
     )
 

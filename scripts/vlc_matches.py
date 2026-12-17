@@ -1,7 +1,9 @@
-"""VLC's fixed Stockfish panel: VTP's cells and estimator for L, M and the Q244-Q247 pool.
+"""VLC's fixed Stockfish panel: VTP's cells and estimator for M, L, W and the Q244-Q247 pool.
 
 Builds match arguments and audits the producer's files. No execution and no imports from the
-bank. Deciding contrast: L minus M on each line's last four averages. Reported pool: M minus Q.
+bank. Deciding contrasts on each line's last four averages: L minus M (both depths) and W minus M
+(256 simulations; 100 reported). Reported pool: M minus Q. A line stopped by its false-resignation
+stop plays no cells and reads STOPPED.
 """
 
 from __future__ import annotations
@@ -15,19 +17,19 @@ from scripts.tied_prepare import PARENT_PIN
 from scripts.vlc_checks import BASE, N, SOURCE
 
 RUNGS = {"100": "e2350", "256": "n768"}
-PANEL = ("M", "L", "Q")
+PANEL = ("M", "L", "W", "Q")
 EVENT = "scratch-vlc"
 
 
-def plan() -> list[dict]:
-    """All 96 cells in their fixed order: block, depth, chunk, then M, L, Q."""
-    last = {"M": BASE + N, "L": BASE + N, "Q": BASE}
+def plan(stopped: frozenset[str] = frozenset()) -> list[dict]:
+    """The cells in their fixed order: block, depth, chunk, then M, L, W, Q; 128 with no stopped line."""
+    last = {"M": BASE + N, "L": BASE + N, "W": BASE + N, "Q": BASE}
     rows = []
     for j, block in enumerate(tm.BLOCKS):
         for s in tm.DEPTHS:
             rung = RUNGS[str(s)]
             for chunk in block:
-                for line in PANEL:
+                for line in (x for x in PANEL if x not in stopped):
                     g = last[line] - 3 + j
                     rows.append({"label": f"{rung}_{line}{g}_s{s}_c{chunk}", "line": line, "generation": g,
                                  "sims": s, "rung": rung, "chunk": chunk})
@@ -135,9 +137,32 @@ def pool_word(depths: dict) -> str:
     ]
 
 
-def decide(run: Path, bank: Path, start: dict) -> dict:
+def w_word(depths: dict) -> str:
+    """W minus M: the owner's yardstick is 256 simulations alone; 100 is reported."""
+    d = depths["256"]
+    if not d["readable"]:
+        return "UNREAD"
+    if d["lo"] > 0:
+        return "HELPS"
+    if d["hi"] < 0:
+        return "HARM"
+    return "NOT RESOLVED"
+
+
+def consequence(words: dict[str, str], w256: dict[str, float]) -> dict:
+    """Registered next step. Both HELPS: the larger 256-sim estimate; the combination was not tested."""
+    helps = [x for x in ("L", "W") if words[x] == "HELPS"]
+    if len(helps) == 2:
+        pick = max(helps, key=lambda x: w256[x])
+        return {"main_line_next": f"{pick}{BASE + N}", "combination_tested": False}
+    if helps:
+        return {"main_line_next": f"{helps[0]}{BASE + N}", "combination_tested": False}
+    return {"main_line_next": f"M{BASE + N}", "combination_tested": False}
+
+
+def decide(run: Path, bank: Path, start: dict, stopped: frozenset[str] = frozenset()) -> dict:
     """Require every registered seal. Never create a missing marker."""
-    rows = plan()
+    rows = plan(stopped)
     seen = {p.parent.name for p in (run / "cells").glob("*/DONE")}
     tm._need(seen == {row["label"] for row in rows}, "missing or extra DONE")
     panel: dict = {(s, line): {} for s in tm.DEPTHS for line in PANEL}
@@ -148,7 +173,19 @@ def decide(run: Path, bank: Path, start: dict) -> dict:
         panel[s, line].update(scores)
         for k in ("wall_s", "ours_search_s", "lc0_wall_s", "unresolved_max_plies"):
             times[s][line][k] = times[s][line].get(k, 0) + sm[k]
-    primary = tm._readout(panel, RUNGS, ("L", "M"))
+    out: dict = {"totals": times, "stopped": sorted(stopped)}
+    words: dict[str, str] = {}
+    w256: dict[str, float] = {}
+    for line in ("L", "W"):
+        if line in stopped:
+            words[line] = "STOPPED"
+            continue
+        read = tm._readout(panel, RUNGS, (line, "M"))
+        words[line] = read["word"] if line == "L" else w_word(read["depths"])
+        read["word"] = words[line]
+        out[f"{line}-M"] = read
+        w256[line] = read["depths"]["256"].get("diff", float("-inf"))
     pool = tm._readout(panel, RUNGS, ("M", "Q"))
     pool["word"] = pool_word(pool["depths"])
-    return {"word": primary["word"], "primary": primary, "pool": pool, "totals": times}
+    out.update(words=words, pool=pool, consequence=consequence(words, w256))
+    return out
