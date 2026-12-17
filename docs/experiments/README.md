@@ -1,5 +1,6 @@
 # Experiment records
 
+- [2026-12-16 · Selfplay tablebase labels on the native Fathom prober](2026-12-16-tb-labels-native-fathom.md) — **IDENTICAL on a complete 3-4-man set.** Every selfplay tablebase label and adjudication result read through the C prober equals python-chess on 11,500 positions and 1,500 games (109,500 comparisons, 0 differences); single label calls about 10x faster. The production 3-6-man pair still needs the record's rerun command before deploying.
 - [2026-12-16 · VSC · Does skipping unused heads reliably speed up self-play?](2026-12-16-rl-scratch-collect-heads.md) — **Conditional registration.** Eight fresh paired seeds. Require identical training data, at least seven wins of 1% and median savings of at least 3%.
 - [2026-12-16 · V1P · Does the trained repeat help when playing the same weights?](2026-12-16-rl-scratch-one-pass.md#verdict-on-2026-12-16) — **NOT RESOLVED**. With the same trained weights, two passes minus one gave −3.48 [−19.55, +12.60] Elo at 100 simulations and −7.80 [−22.60, +6.99] at 256.
 - [2026-12-16 · VSH · Can search skip unused network outputs and finish the same games faster?](2026-12-16-rl-scratch-head-timing.md#verdict-on-2026-12-16) — **NO SCREEN PASS**. All paired data matched. Job savings reached 1% on both self-play seeds but on just two of four match pairs at each depth.

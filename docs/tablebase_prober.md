@@ -1,16 +1,20 @@
 # C Syzygy prober (`chess_anti_engine.tb._tb_ext`)
 
 Status: **built and proven equal to python-chess; its production callers are
-the UCI engine's tablebase probes**: the root DTZ shortcut
-(`chess_anti_engine/uci/tb_root.py`, "UCI root shortcut" below) and the
-search's leaf and root-eval WDL overrides (`chess_anti_engine/uci/tb_leaf.py`,
-"UCI leaf probe" below). With `SyzygyPath` set the engine opens this one table
-set and no python-chess tablebase. Every non-UCI call site (selfplay, arena,
-worker, training labels) still goes through `chess_anti_engine/tablebase.py`
-and `chess.syzygy`. This extension exists so those call sites can move off
-python-chess one at a time (the follow-up list is at the end). The UCI startup gate and `deepfin --selfcheck` require it
-(`uci/selfcheck.UCI_EXTRA_SYMBOLS`); the shared `REQUIRED_EXTENSIONS` that
-also gates the worker and training does not, because they do not import it.
+the UCI engine's tablebase probes and selfplay's tablebase labels.** In the
+UCI engine: the root DTZ shortcut (`chess_anti_engine/uci/tb_root.py`, "UCI
+root shortcut" below) and the search's leaf and root-eval WDL overrides
+(`chess_anti_engine/uci/tb_leaf.py`, "UCI leaf probe" below). With
+`SyzygyPath` set the engine opens this one table set and no python-chess
+tablebase. In selfplay (since 2026-12-16): the labels and adjudication in
+`chess_anti_engine/tablebase.py` (`probe_wdl`, `rule50_adjudicate_result`,
+`tb_adjudicate_result`, `probe_best_move`, `outcome_result`,
+`rescore_game_samples`, `rescore_game_rule_aware`) read
+`tb/label_tables.py` ("Selfplay labels" below). The search-leaf probe
+(`SyzygyProbe`), the strict-match and root-move paths and the arena still use
+`chess.syzygy` (follow-ups 1 and 3). The shared `REQUIRED_EXTENSIONS`
+(`ext_check.py`) now includes `_tb_ext`, so the worker, training and the UCI
+startup gate all require it.
 
 ## What was added
 
@@ -627,6 +631,49 @@ shortcut differential and a `SyzygyPath` engine subprocess):
   four; C 412,977 and 339,844 (57x and 50x). The raw `probe_wdl_batch` call
   is about 1.0 M leaves/s against 0.54 M for a `probe_wdl` loop.
 
+## Selfplay labels (`tb/label_tables.py`)
+
+`tablebase.get_label_tablebase(path)` returns the handle every label function
+reads (`probe_wdl`, `rule50_adjudicate_result`, `tb_adjudicate_result`,
+`probe_best_move`, `outcome_result`, `rescore_game_samples`,
+`rescore_game_rule_aware`). It reads the C prober when, and only when, its
+answers can be exact:
+
+- The path is a **complete, closed table set** (`require_complete_table_set`)
+  holding every material up to its largest table, Fathom's table counts match
+  the file stems, and every header validates. A closed set missing a material
+  is not enough: Fathom's root search counts an en-passant capture into a
+  present table where python-chess skips it and then misses the absent table.
+  No table may sit in two directories of the path (Fathom reads the first
+  copy, python-chess the last). The published 7-man set has no tables with a
+  bare king, so a path with 7-man directories keeps python-chess (exact, but
+  without the speed-up); the production 3-6 pair passes.
+- A position Fathom refuses as illegal (no legal game reaches one) is answered
+  by python-chess for that probe; the handle stays on the C prober.
+- Positions with more men than the loaded tables are answered by a
+  line-for-line port of python-chess's capture search (`probe_ab`,
+  `probe_wdl`, `probe_dtz_no_ep`, `probe_dtz`) that asks C at each node it can
+  answer. python-chess answers such positions; C alone returns nothing, so
+  without the port labels would change above the table set.
+- Positions whose castling rights python-chess refuses (raw rights, not just
+  legal ones) or a non-standard variant raise the same `KeyError` family.
+
+Otherwise the handle keeps the python-chess reader and logs why once: an
+incomplete set, a second label path in one process (the C prober is a
+process-wide singleton), a C set already loaded by another reader (the UCI
+engine; with two label paths, such as `syzygy_path` and a different
+`syzygy_rescore_path`, the first one called gets the C prober), or a C set
+re-initialised during the handle's life (the generation is
+checked before and after each C probe; on a change the handle drops to
+python-chess for good). A forked child re-initialises its own copy.
+
+Evidence: `scripts/tb_label_equivalence.py` runs every label function both
+ways on a seeded set of positions and games and fails on any difference; the
+2026-12-16 record has the run (0 differences in 109,500 comparisons) and the
+command to repeat it on the production pair. `tests/test_tb_label_tables.py`
+checks the same equality on the committed 3-man fixture, the fallbacks, and
+that no label call reaches `chess.syzygy` once the C prober is loaded.
+
 ## Follow-ups (not in this PR)
 
 Each switch is its own PR. Each one must prove bit-identical outputs on a
@@ -639,8 +686,8 @@ frozen input set, because a difference at a selfplay leaf is a target change.
    identical override rows on a frozen leaf set first.
 2. ~~**UCI root DTZ shortcut**~~: done (section above).
 3. **Strict match status** (`rule50_match_status`, `selfplay/strict_tb.py`).
-4. **Selfplay adjudication and rescoring** (`probe_wdl`,
-   `tb_adjudicate_result`, `rescore_game_samples`).
+4. ~~**Selfplay adjudication and rescoring**~~: done ("Selfplay labels"
+   above; `docs/experiments/2026-12-16-tb-labels-native-fathom.md`).
 5. **`puct_tb` leaf hooks** (the walker hook was deleted, #1786).
 
 **Do not unify or change the leaf eligibility rules while switching.**

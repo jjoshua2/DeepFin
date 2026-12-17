@@ -1224,3 +1224,18 @@ def _no_engine_thread_outlives_its_file() -> Iterator[None]:
             + _thread_owners.describe(leaked),
             pytrace=False,
         )
+
+
+@pytest.fixture(autouse=True)
+def _reset_tablebase_label_handles() -> Iterator[None]:
+    """Forget the selfplay label table handles after every test.
+
+    ``tb.label_tables`` caches one handle per path and loads its tables into
+    the process-global C prober. A cached handle would carry one test's
+    monkeypatched ``tablebase.get_tablebase`` stand-in, or a C set another test
+    re-initialised, into the next test. Only touched when a test imported it.
+    """
+    yield
+    module = sys.modules.get("chess_anti_engine.tb.label_tables")
+    if module is not None:
+        module.reset_for_tests()

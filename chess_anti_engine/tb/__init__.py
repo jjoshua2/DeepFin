@@ -1,9 +1,9 @@
 """C Syzygy tablebase prober (vendored Fathom) -- see docs/tablebase_prober.md.
 
-Production callers: the UCI engine only -- its root DTZ shortcut
+Production callers: the UCI engine -- its root DTZ shortcut
 (``chess_anti_engine.uci.tb_root``) and its search-leaf / root-eval WDL probe
-(``chess_anti_engine.uci.tb_leaf``). Every other caller (selfplay and arena
-leaves, adjudication, training labels) still uses
-``chess_anti_engine.tablebase`` (python-chess), which is also the test oracle
-for this one.
+(``chess_anti_engine.uci.tb_leaf``) -- and selfplay's tablebase labels and
+adjudication, through ``chess_anti_engine.tb.label_tables``. Selfplay and arena
+search leaves and the strict match route still use python-chess's reader
+(``chess_anti_engine.tablebase``), which is also the test oracle for this one.
 """
