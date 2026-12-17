@@ -120,8 +120,9 @@ def test_converted_book_samples_the_same_boards(book: Path, tmp_path: Path) -> N
 def test_warm_cache_loads_converted_books(book: Path, tmp_path: Path) -> None:
     out = tmp_path / "book.openings.txt"
     assert _convert(book, out) == 0
-    _load_pgn_opening_sequences.cache_clear()  # the converter's own check filled both
-    _load_text_opening_sequences.cache_clear()
+    # The converter's own check bypasses the caches.
+    assert _load_text_opening_sequences.cache_info().currsize == 0
+    assert _load_pgn_opening_sequences.cache_info().currsize == 0
     warm_opening_book_cache(OpeningConfig(opening_book_path=str(out), opening_book_max_plies=4))
     assert _load_text_opening_sequences.cache_info().currsize == 1
     assert _load_pgn_opening_sequences.cache_info().currsize == 0
@@ -177,3 +178,42 @@ def test_converter_refuses_to_overwrite_and_bad_names(book: Path, tmp_path: Path
         _convert(book, tmp_path / "book.txt")
     with pytest.raises(SystemExit):
         _convert(book, tmp_path / "other.openings.txt", "--verify", f"{_CAP + 1}:0")
+
+
+def test_converter_checks_again_when_run_twice_in_one_process(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # The same output name twice in one process gives the same temporary name;
+    # a cached loader would compare the second book with the first's results.
+    source = tmp_path / "book.pgn"
+    out = tmp_path / "book.openings.txt"
+    source.write_text(_pgn(_GAMES[:3]), encoding="utf-8")
+    assert _convert(source, out) == 0
+    _load_pgn_opening_sequences(str(source), max_plies=_CAP, max_games=0)  # a warm, now stale, entry
+    source.write_text(_pgn(_GAMES[2:6]), encoding="utf-8")
+    assert _convert(source, out, "--force") == 0
+    assert _load_text_opening_sequences.__wrapped__(
+        str(out), max_plies=_CAP, max_games=0
+    ) == _load_pgn_opening_sequences.__wrapped__(str(source), max_plies=_CAP, max_games=0)
+    real = convert_opening_book.game_line
+    monkeypatch.setattr(
+        convert_opening_book,
+        "game_line",
+        lambda game, cap: real(game, cap).replace("d2d4", "e2e4"),
+    )
+    assert _convert(source, out, "--force") == 1
+
+
+def test_converter_removes_its_temporary_file_when_writing_fails(
+    book: Path, tmp_path: Path, monkeypatch
+) -> None:
+    out = tmp_path / "book.openings.txt.gz"
+
+    def broken_write(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(gzip.GzipFile, "write", broken_write)
+    with pytest.raises(OSError, match="disk full"):
+        _convert(book, out)
+    assert list(tmp_path.glob(".tmp-*")) == []
+    assert not out.exists()

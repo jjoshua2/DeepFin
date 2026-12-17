@@ -95,22 +95,30 @@ def convert(source: Path, out: Path, *, cap: int) -> tuple[int, Path]:
     ]
     text = "\n".join(header + lines) + "\n"
     tmp = out.with_name(f".tmp-{os.getpid()}-{out.name}")  # keeps the suffix the loader reads
-    if out.name.lower().endswith(".gz"):
-        # No time or file name in the gzip header: the same book converts to
-        # the same bytes, so its SHA-256 identifies it.
-        with tmp.open("wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as f:
-            f.write(text.encode("utf-8"))
-    else:
-        tmp.write_text(text, encoding="utf-8", newline="\n")
+    try:
+        if out.name.lower().endswith(".gz"):
+            # No time or file name in the gzip header: the same book converts to
+            # the same bytes, so its SHA-256 identifies it.
+            with tmp.open("wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as f:
+                f.write(text.encode("utf-8"))
+        else:
+            tmp.write_text(text, encoding="utf-8", newline="\n")
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return len(lines), tmp
 
 
 def verify(source: Path, converted: Path, pairs: list[tuple[int, int]]) -> list[str]:
     """Pairs where the text loader and the PGN loader disagree."""
+    # The uncached loaders: the cached ones key on the path, so a second
+    # conversion in one process would compare against stale results.
+    load_pgn = _load_pgn_opening_sequences.__wrapped__
+    load_text = _load_text_opening_sequences.__wrapped__
     bad = []
     for max_plies, max_games in pairs:
-        want = _load_pgn_opening_sequences(str(source), max_plies=max_plies, max_games=max_games)
-        got = _load_text_opening_sequences(str(converted), max_plies=max_plies, max_games=max_games)
+        want = load_pgn(str(source), max_plies=max_plies, max_games=max_games)
+        got = load_text(str(converted), max_plies=max_plies, max_games=max_games)
         if got != want:
             bad.append(f"{max_plies}:{max_games}")
     return bad
