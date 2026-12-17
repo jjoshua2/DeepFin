@@ -120,6 +120,8 @@ def test_converted_book_samples_the_same_boards(book: Path, tmp_path: Path) -> N
 def test_warm_cache_loads_converted_books(book: Path, tmp_path: Path) -> None:
     out = tmp_path / "book.openings.txt"
     assert _convert(book, out) == 0
+    _load_pgn_opening_sequences.cache_clear()  # the converter's own check filled both
+    _load_text_opening_sequences.cache_clear()
     warm_opening_book_cache(OpeningConfig(opening_book_path=str(out), opening_book_max_plies=4))
     assert _load_text_opening_sequences.cache_info().currsize == 1
     assert _load_pgn_opening_sequences.cache_info().currsize == 0
@@ -151,6 +153,19 @@ def test_converter_refuses_an_unverified_difference(book: Path, tmp_path: Path, 
     assert _convert(book, out, "--verify", "4:0") == 1
     assert not out.exists()
     assert not list(tmp_path.glob(".tmp-*"))
+
+
+def test_converter_always_checks_the_full_cap_and_writes_the_same_gzip(book: Path, tmp_path: Path, monkeypatch) -> None:
+    first, second = tmp_path / "a.openings.txt.gz", tmp_path / "b.openings.txt.gz"
+    assert _convert(book, first) == 0
+    assert _convert(book, second) == 0
+    assert first.read_bytes() == second.read_bytes()
+    # With no --verify, a wrong conversion is still refused.
+    real = convert_opening_book.game_line
+    monkeypatch.setattr(convert_opening_book, "game_line",
+                        lambda game, cap: real(game, cap).replace("e2e4", "d2d4"))
+    assert _convert(book, tmp_path / "c.openings.txt.gz") == 1
+    assert not (tmp_path / "c.openings.txt.gz").exists()
 
 
 def test_converter_refuses_to_overwrite_and_bad_names(book: Path, tmp_path: Path) -> None:

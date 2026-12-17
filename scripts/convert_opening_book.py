@@ -6,8 +6,8 @@
 The output keeps every game of the book in the order the PGN loader reads them
 (format: `chess_anti_engine/selfplay/opening.py`, "Converted opening books"),
 with each mainline cut at ``--max-plies-cap``. It then loads the output with
-the text loader and the source with the PGN loader for every ``--verify``
-``max_plies:max_games`` pair and refuses (deleting nothing but its own
+the text loader and the source with the PGN loader at the cap over every game,
+and for every ``--verify`` ``max_plies:max_games`` pair, and refuses (deleting nothing but its own
 temporary file) unless both give the same prefixes, weights and order.
 
 Point a config's ``opening_book_path`` at the output only after checking that
@@ -38,19 +38,17 @@ from chess_anti_engine.selfplay.opening import (
     _iter_pgn_bytes_from_path,
     _load_pgn_opening_sequences,
     _load_text_opening_sequences,
+    pgn_prefix,
 )
 
 
 def game_line(game: chess.pgn.Game, cap: int) -> str:
-    """One game as a converted-book line (the same checks as `pgn_prefix`)."""
-    if game.errors:
+    """One game as a converted-book line. Whether the loader skips the game and
+    its root come from `pgn_prefix` itself; only the null-move cut is read here."""
+    prefix = pgn_prefix(game, 0)
+    if prefix is None:
         return "skip"
-    root = chess.STARTING_FEN
-    if "FEN" in game.headers or "Variant" in game.headers:
-        board = game.board()
-        if board.chess960 or board.uci_variant != "chess" or not board.is_valid():
-            return "skip"
-        root = board.fen()
+    root = prefix[0]
     moves: list[str] = []
     null = False
     for move in islice(game.mainline_moves(), cap):
@@ -98,8 +96,10 @@ def convert(source: Path, out: Path, *, cap: int) -> tuple[int, Path]:
     text = "\n".join(header + lines) + "\n"
     tmp = out.with_name(f".tmp-{os.getpid()}-{out.name}")  # keeps the suffix the loader reads
     if out.name.lower().endswith(".gz"):
-        with gzip.open(tmp, "wt", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        # No time or file name in the gzip header: the same book converts to
+        # the same bytes, so its SHA-256 identifies it.
+        with tmp.open("wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as f:
+            f.write(text.encode("utf-8"))
     else:
         tmp.write_text(text, encoding="utf-8", newline="\n")
     return len(lines), tmp
@@ -141,9 +141,12 @@ def main(argv: list[str] | None = None) -> int:
         if max_plies > args.max_plies_cap:
             ap.error(f"--verify max_plies {max_plies} is above the cap {args.max_plies_cap}")
 
+    # Every game at the full cap is always checked (it also checks the game
+    # count); --verify adds the settings the configs will use.
+    pairs = [(args.max_plies_cap, 0), *args.verify]
     games, tmp = convert(args.source, args.out, cap=args.max_plies_cap)
     try:
-        bad = verify(args.source, tmp, args.verify)
+        bad = verify(args.source, tmp, pairs)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -153,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     os.replace(tmp, args.out)
     print(f"wrote {args.out}: {games} games, cap {args.max_plies_cap} plies, "
-          f"verified {len(args.verify)} setting(s): {', '.join(f'{p}:{g}' for p, g in args.verify) or 'none'}")
+          f"verified max_plies:max_games {', '.join(f'{p}:{g}' for p, g in pairs)} against the PGN loader")
     return 0
 
 
