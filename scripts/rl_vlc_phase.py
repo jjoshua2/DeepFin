@@ -67,10 +67,11 @@ def settings(phase: VlcPhase) -> tuple[Any, Any]:
     return c, t
 
 
-def reject(phase: VlcPhase, stage: str, exc: ValueError) -> None:
+def reject(phase: VlcPhase, stage: str, exc: Exception) -> None:
     """The child's own check rejected a completed stage: mark it and exit with the validity code."""
     with (phase.d / INVALID).open("x") as f:
-        json.dump({"stage": stage, "generation": phase.g, "line": phase.line, "reason": str(exc)}, f, sort_keys=True)
+        json.dump({"stage": stage, "generation": phase.g, "line": phase.line, "reason": f"{type(exc).__name__}: {exc}"},
+                  f, sort_keys=True)
         f.flush()
         os.fsync(f.fileno())
     print(f"VLC_INVALID {stage}: {exc}", flush=True)
@@ -85,7 +86,7 @@ def produce(phase: VlcPhase, label: str) -> dict:
     phase.d.mkdir()
     try:
         c, t = settings(phase)
-    except ValueError as exc:
+    except Exception as exc:  # any failure of the check itself is a rejection, never a replay
         reject(phase, "settings", exc)
         raise
     collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=prev / "model_avg.pt",
@@ -94,7 +95,7 @@ def produce(phase: VlcPhase, label: str) -> dict:
     _controls(phase.run, label)
     try:
         games = phase.collect_check()
-    except ValueError as exc:
+    except Exception as exc:  # any failure of the check itself is a rejection, never a replay
         reject(phase, "collect", exc)
         raise
     _controls(phase.run, label)
@@ -102,7 +103,7 @@ def produce(phase: VlcPhase, label: str) -> dict:
                      prev_trainer_checkpoint=prev / "model.pt", settings=t)
     try:
         result = phase.train_check(games)
-    except ValueError as exc:
+    except Exception as exc:  # any failure of the check itself is a rejection, never a replay
         reject(phase, "train", exc)
         raise
     _controls(phase.run, label)

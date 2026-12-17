@@ -149,15 +149,18 @@ def w_word(depths: dict) -> str:
     return "NOT RESOLVED"
 
 
-def consequence(words: dict[str, str], w256: dict[str, float]) -> dict:
-    """Registered next step. Both HELPS: the larger 256-sim estimate; the combination was not tested."""
+def consequence(words: dict[str, str], w256: dict[str, float], pool: str) -> dict:
+    """Registered next step. A pool REGRESSION overrides everything: the next run starts from Q247 with the old
+    settings, whatever L and W read. Otherwise both HELPS: the larger 256-sim estimate (the combination was not
+    tested); one HELPS: that line; else M. An UNREAD pool is reported and overrides nothing."""
+    out: dict = {"pool": pool, "combination_tested": False, "overridden": {}}
+    if pool == "REGRESSION":
+        out.update(main_line_next=f"Q{BASE} with Q{BASE}'s settings", overridden=dict(words))
+        return out
     helps = [x for x in ("L", "W") if words[x] == "HELPS"]
-    if len(helps) == 2:
-        pick = max(helps, key=lambda x: w256[x])
-        return {"main_line_next": f"{pick}{BASE + N}", "combination_tested": False}
-    if helps:
-        return {"main_line_next": f"{helps[0]}{BASE + N}", "combination_tested": False}
-    return {"main_line_next": f"M{BASE + N}", "combination_tested": False}
+    pick = max(helps, key=lambda x: w256[x]) if helps else "M"
+    out["main_line_next"] = f"{pick}{BASE + N}"
+    return out
 
 
 def decide(run: Path, bank: Path, start: dict, stopped: frozenset[str] = frozenset()) -> dict:
@@ -187,5 +190,5 @@ def decide(run: Path, bank: Path, start: dict, stopped: frozenset[str] = frozens
         w256[line] = read["depths"]["256"].get("diff", float("-inf"))
     pool = tm._readout(panel, RUNGS, ("M", "Q"))
     pool["word"] = pool_word(pool["depths"])
-    out.update(words=words, pool=pool, consequence=consequence(words, w256))
+    out.update(words=words, pool=pool, consequence=consequence(words, w256, pool["word"]))
     return out

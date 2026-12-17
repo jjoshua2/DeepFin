@@ -9,10 +9,10 @@ with CPU-only PyTorch):
     resume  --permit P --sha256 S --start-sha256 T      after a host stop or a deliberate pause
     verify  --permit P --sha256 S --end-sha256 E        offline; the only deciding command
 
-Exit 0 is the end seal. Exit 75 is a resumable stop: marker, signal, disk or memory floor, clock jump, or
-a child that failed after admission and left no complete output (the second failure of one job and the
-fourth in the run are terminal). Exit 13 is a terminal stop (stopped.json): budget, a failure cap, a
-complete output left by a failed or interrupted child, a generation the child's own check rejected
+Exit 0 is the end seal. Exit 75 is a resumable stop: marker, signal, disk or memory floor, clock jump, GPU
+gate refusals for 30 minutes, or a child that failed after admission and left no complete output (the second
+failure of one job and the fourth in the run are terminal). Exit 13 is a terminal stop (stopped.json): budget,
+a failure cap, a complete output left by a failed child, a generation the child's own check rejected
 (exit 12 and invalid.json) or that fails the supervisor's checks, an invalid cell or calibration, M's
 false-resignation stop, the identity check. A resume seals a job whose child finished (completion file
 present) before its record was written, if its full checks pass, and otherwise moves the unfinished job
@@ -79,7 +79,11 @@ EXIT_PAUSED, EXIT_STOPPED = 75, 13
 # A child that fails after admission is a resumable stop. Reaching either count is terminal.
 MAX_JOB_FAILURES, MAX_RUN_FAILURES = 2, 4
 RESUMABLE = ("signal", "clock", "marker", "disk", "failed")
-RECORD = re.compile(r"^(?P<label>.+)_a(?P<k>\d{2})_(?P<i>\d)\.(?P<ext>json|log)$")
+RECORD = re.compile(r"^(?P<label>.+)_a(?P<k>\d{2})_(?P<i>\d+)\.(?P<ext>json|log)$")
+# A gate refusal (clean exit 8) does no GPU work. Retry 20 s apart three times, then every 60 s; after 30 min of
+# refusals in one attempt, stop resumably (exit 75). Any number of clean refusals replays.
+REFUSAL_WAIT_S = 1800
+REFUSAL_FAST = 3
 # Files only a finished (or self-rejected) child writes at the top of its output. Collect's per-process
 # done.json lives deeper, inside collect/, and is not one of them.
 FINISHED_NAMES = re.compile(r"^(phase\.json|done\.json|invalid\.json|summary_.+\.json)$")
@@ -518,7 +522,8 @@ class Run:
                 raise Stopped(f"{label}: completed output cannot be sealed: {exc}") from exc
             return job_ns(rec)
         remaining = projected_bytes(self.plan[index:], (self.run / "prepared.json").exists())
-        while refusals.get(k, 0) < 4:
+        first: int | None = None
+        while True:
             check(not os.path.lexists(dest), "occupied output")
             tc.source(self.si)
             check(sha(self.run / "start.json") == self.start_hash, "changed claim")
@@ -538,8 +543,12 @@ class Run:
                     return job_ns(rec)
             except ValueError as exc:
                 raise Stopped(f"{label}: {exc}") from exc
-            time.sleep(20)
-        raise Stopped(f"{label}: exhausted gate retries")
+            first = rec["begin"] if first is None else first
+            n = refusals[k]
+            pause = 20 if n <= REFUSAL_FAST else 60
+            if time.monotonic_ns() + pause * NS - first > REFUSAL_WAIT_S * NS:
+                raise Interrupted(f"{label}: GPU gate refused {n} times over 30 min; resume retries the job")
+            time.sleep(pause)
 
     def recover(self, spec: dict) -> tuple[Path, dict]:
         """Seal-from-evidence of a job whose child finished but whose record was never written (host or
@@ -603,7 +612,8 @@ class Run:
         check(k + 1 == len(self.attempts) or rec["done"] < self.attempts[k + 1]["wall"], "record after next attempt")
         self.clock[k] = rec["end"]
         entry = {"name": path.stem, "sha": sha(path), "code": rec["code"], "ns": rec["end"] - rec["begin"],
-                 "attempt": k, "interrupted": rec["interrupted"], "recovered": None}
+                 "attempt": k, "interrupted": rec["interrupted"], "recovered": None,
+                 "wait_ns": rec["begin"] - last if retry else 0}
         if finished_before_stop(rec):
             # The stop reached a child that had already finished: its output is sealed after the same full
             # checks as any other (post), never replayed. The stop itself halts the next dispatch.
@@ -627,7 +637,6 @@ class Run:
         if rec["code"] == 0:
             return True
         refusals[k] = retry + 1
-        check(refusals[k] < 4, "exhausted gate retries")
         return False
 
     def accept_recovered(self, spec: dict, path: Path, rec: dict, log: Path, k: int) -> bool:
@@ -648,7 +657,7 @@ class Run:
         self.closed = k
         self.trace.append({"name": path.stem, "sha": sha(path), "code": None,
                            "ns": None if begin is None else end - begin, "attempt": k, "interrupted": None,
-                           "recovered": r["timing"]})
+                           "recovered": r["timing"], "wait_ns": 0})
         return True
 
     def check_failure(self, spec: dict, rec: dict, log: Path, k: int) -> None:
@@ -715,9 +724,12 @@ class Run:
                         raise
                     row["stopped"] = "false resignation stop"
                     self.stopped[line] = g
-                    if self.live:
+                    marker = self.run / "lines_stopped" / f"{line}.json"
+                    if os.path.lexists(marker):  # written by an earlier attempt: reuse only if it matches
+                        check(read(regular(marker)) == {"generation": g}, f"stopped-line record for {line}")
+                    elif self.live:
                         (self.run / "lines_stopped").mkdir(exist_ok=True)
-                        write(self.run / "lines_stopped" / f"{line}.json", {"generation": g})
+                        write(marker, {"generation": g})
                 return row
             if spec["kind"] == "calibration":
                 report = self.calibration()
@@ -946,6 +958,8 @@ def recount(a: dict, seal: str) -> dict:
         job_ns=sum(r["ns"] for r in jobs if r["code"] == 0),
         stopped_lines=end["stopped"],
         refusal_ns=sum(r["ns"] for r in jobs if r["code"] == 8),
+        refusals=len([r for r in jobs if r["code"] == 8]),
+        refusal_wait_ns=sum(r["wait_ns"] for r in jobs),
         interrupted_ns=sum(r["ns"] for r in jobs
                            if r["interrupted"] and r["interrupted"] != "failed" and r["recovered"] is None),
         failed_ns=sum(r["ns"] for r in jobs if r["interrupted"] == "failed"),

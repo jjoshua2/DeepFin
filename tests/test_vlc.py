@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -107,23 +108,42 @@ def test_l_reapplies_only_at_the_fork():
         phase.check_rates(t, s, head, 0.5)
 
 
-@pytest.mark.parametrize("weighting", ["sqrt", "position"])
-def test_settings_carry_every_change(weighting):
+def test_settings_carry_every_change():
     t = _q247_train()
     for line in ("M", "L", "W"):
-        out = vlc_checks.train_settings(t, line, weighting)
+        out = vlc_checks.train_settings(t, line, "sqrt")
         assert out["lr"] == vlc_checks.LR[line]
         assert out["w_wdl"] == vlc_checks.W_WDL[line]
         assert out["value_head_lr_mult"] == 0.5
-        assert ("value_game_weighting" in out) is (weighting == "sqrt")
+        assert out["value_game_weighting"] == "sqrt"
         changed = {k for k in out if out[k] != t["config"]["settings"].get(k)}
         assert changed == ({"lr"} if line == "L" else set()) | ({"w_wdl"} if line == "W" else set()) | {
-            "value_head_lr_mult"} | ({"value_game_weighting"} if weighting == "sqrt" else set())
-    with pytest.raises(ValueError, match="line or weighting"):
-        vlc_checks.train_settings(t, "M", "game")
+            "value_head_lr_mult", "value_game_weighting"}
+    for other in ("position", "game"):  # VGM's verdict fixed sqrt (#2029)
+        with pytest.raises(ValueError, match="line or weighting"):
+            vlc_checks.train_settings(t, "M", other)
 
 
-@pytest.mark.parametrize("weighting", ["sqrt", "position"])
+def test_permit_accepts_only_sqrt(tmp_path):
+    """authorization refuses a permit naming any weighting but sqrt, before reading anything else."""
+    evidence = tmp_path / "evidence.json"
+    evidence.write_text("{}")
+    (tmp_path / "bank").mkdir()
+    (tmp_path / "VSC-20261216").mkdir()
+    (tmp_path / "VSC-20261216/end.json").write_text("{}")  # not VSC's seal: a sqrt permit gets this far
+    for weighting, ok in (("sqrt", True), ("position", False)):
+        permit = tmp_path / f"permit_{weighting}.json"
+        permit.write_text(json.dumps({"run": str(tmp_path / "VLC-20261217"), "bank": str(tmp_path / "bank"),
+                                      "revision": "r",
+                                      "native": {}, "gpu_python": "/py", "weighting": weighting,
+                                      "weighting_evidence": {"file": str(evidence), "sha256": sha(evidence)},
+                                      "vsc": str(tmp_path / "VSC-20261216")}))
+        with patch.object(vlc_control.tc, "source", lambda a: None), \
+                pytest.raises(ValueError, match="VSC evidence" if ok else "unregistered weighting"):
+            vlc_control.authorization(permit, sha(permit))
+
+
+@pytest.mark.parametrize("weighting", ["sqrt"])
 def test_settings_objects_record_what_they_run(weighting):
     """The recorded settings round-trip through TrainSettings: an omitted key would fall back to the default."""
     base = learn.recorded_settings(learn.TrainSettings(device="cpu"))
@@ -147,7 +167,6 @@ def _weighting(scheme: str = "sqrt", g: int = 248) -> dict:
 
 def test_weighting_must_be_realised():
     _phase("M").check_train_extra(_weighting())
-    _phase("M", weighting="position").check_train_extra({})
     mutants = [
         ("missing", {}),
         ("position scheme", _weighting("position")),
@@ -159,8 +178,6 @@ def test_weighting_must_be_realised():
     for _name, summary in mutants:
         with pytest.raises((ValueError, KeyError)):
             _phase("M").check_train_extra(summary)
-    with pytest.raises(ValueError, match="unexpected game weighting"):
-        _phase("M", weighting="position").check_train_extra(_weighting())
 
 
 def test_heads_only_must_be_realised():
@@ -456,7 +473,7 @@ def test_vtp_contrast_default_is_unchanged():
 def test_permit_roster_is_closed():
     roster = {"run", "bank", "revision", "native", "gpu_python", "weighting", "weighting_evidence", "vsc"}
     assert roster == vlc_control.ROSTER
-    assert json.dumps(sorted(vlc_checks.WEIGHTINGS)) == '["position", "sqrt"]'
+    assert vlc_checks.WEIGHTINGS == ("sqrt",)
 
 
 # ── Failed-after-admission replays ─────────────────────────────────────────
@@ -575,7 +592,7 @@ def test_w_wdl_reaches_the_trainers_loss():
     t = {"config": {"settings": dict(learn.recorded_settings(learn.TrainSettings(device="cpu")),
                                      lr=Q, value_head_lr_mult=0.25, w_wdl=0.25, reapply_optimizer_hparams=True)}}
     for line in ("M", "W"):
-        settings = learn.TrainSettings(**vlc_checks.train_settings(t, line, "position"))
+        settings = learn.TrainSettings(**vlc_checks.train_settings(t, line, "sqrt"))
         trainer = learn.build_trainer(tiny_model_config(), settings, log_dir=None)
         assert float(trainer._loss_kwargs["w_wdl"]) == vlc_checks.W_WDL[line]
 
@@ -915,10 +932,21 @@ def test_w_rule_reads_256_only_and_both_helps_picks_the_larger():
     assert vlc_matches.w_word({"100": up, "256": down}) == "HARM"
     assert vlc_matches.w_word({"100": up, "256": {"readable": False}}) == "UNREAD"
     pick = vlc_matches.consequence
-    assert pick({"L": "HELPS", "W": "HELPS"}, {"L": 3.0, "W": 7.0})["main_line_next"] == "W271"
-    assert pick({"L": "HELPS", "W": "HELPS"}, {"L": 8.0, "W": 7.0})["main_line_next"] == "L271"
-    assert pick({"L": "HELPS", "W": "NOT RESOLVED"}, {"L": 1.0, "W": 9.0})["main_line_next"] == "L271"
-    assert pick({"L": "HARM", "W": "STOPPED"}, {})["main_line_next"] == "M271"
+    for pool in ("PROGRESS", "UNCLEAR", "UNREAD"):  # an UNREAD pool is reported and overrides nothing
+        assert pick({"L": "HELPS", "W": "HELPS"}, {"L": 3.0, "W": 7.0}, pool)["main_line_next"] == "W271"
+        assert pick({"L": "HELPS", "W": "HELPS"}, {"L": 8.0, "W": 7.0}, pool)["main_line_next"] == "L271"
+        assert pick({"L": "HELPS", "W": "NOT RESOLVED"}, {"L": 1.0, "W": 9.0}, pool)["main_line_next"] == "L271"
+        out = pick({"L": "HARM", "W": "STOPPED"}, {}, pool)
+        assert (out["main_line_next"], out["pool"], out["overridden"]) == ("M271", pool, {})
+
+
+def test_pool_regression_overrides_every_line_word():
+    words = {"L": "HELPS", "W": "HELPS"}
+    out = vlc_matches.consequence(words, {"L": 3.0, "W": 7.0}, "REGRESSION")
+    assert out["main_line_next"] == "Q247 with Q247's settings"
+    assert out["overridden"] == words
+    out = vlc_matches.consequence({"L": "HARM", "W": "HARM"}, {}, "REGRESSION")  # Codex's example: not M271
+    assert out["main_line_next"].startswith("Q247")
 
 
 # ── Calibration (reported, deciding nothing) ───────────────────────────────
@@ -964,3 +992,268 @@ def test_calibration_report_from_banked_logits(tmp_path):
     (tmp_path / vlc_calibration.LOGITS).write_bytes((tmp_path / vlc_calibration.LOGITS).read_bytes() + b"x")
     with pytest.raises(ValueError, match="logits changed"):
         vlc_calibration.report(tmp_path, finals)
+
+
+# ── Review of a4a593b ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("exc", [KeyError("value_game_weighting"), TypeError("'NoneType' is not subscriptable")])
+@pytest.mark.parametrize("stage", ["settings", "collect", "train"])
+def test_any_check_exception_is_a_rejection(tmp_path, exc, stage):
+    from scripts import rl_vlc_phase
+
+    phase = _phase("M")
+    phase.d, phase.prev, phase.loop, phase.run = tmp_path / "gen_0248", tmp_path / "gen_0247", tmp_path, tmp_path
+    phase.start = {"train_jsonl": str(tmp_path / "t.jsonl"), "pause": str(tmp_path / "PAUSE")}
+
+    def boom(*_args):
+        raise exc
+
+    phase.collect_check = boom if stage == "collect" else (lambda: {"rows": 1})
+    phase.train_check = boom if stage == "train" else (lambda games: {})  # pyright: ignore[reportAttributeAccessIssue]
+    phase.receipt = lambda gate: {}
+    with patch.object(rl_vlc_phase, "settings", boom if stage == "settings" else (lambda p: (None, None))), \
+            patch.object(rl_vlc_phase, "_controls", lambda run, label: None), \
+            patch("chess_anti_engine.simple_rl.collect.collect_generation", lambda **kw: None), \
+            patch("chess_anti_engine.simple_rl.learn.train_generation", lambda **kw: None), \
+            pytest.raises(SystemExit) as stop:
+        rl_vlc_phase.produce(phase, "M248")
+    assert stop.value.code == 12
+    marker = json.loads((phase.d / vlc_checks.INVALID).read_text())
+    assert marker["stage"] == stage
+    assert marker["reason"].startswith(type(exc).__name__)
+    assert not (phase.d / "phase.json").exists()
+
+
+def test_a_crash_outside_the_checks_is_not_a_rejection(tmp_path):
+    """Only the check calls are rejections: a crash in collect itself stays a replayable failure."""
+    from scripts import rl_vlc_phase
+
+    phase = _phase("M")
+    phase.d, phase.prev, phase.loop, phase.run = tmp_path / "gen_0248", tmp_path / "gen_0247", tmp_path, tmp_path
+    phase.start = {"train_jsonl": str(tmp_path / "t.jsonl"), "pause": str(tmp_path / "PAUSE")}
+
+    def crash(**_kw):
+        raise KeyError("worker")
+
+    with patch.object(rl_vlc_phase, "settings", lambda p: (None, None)), \
+            patch.object(rl_vlc_phase, "_controls", lambda run, label: None), \
+            patch("chess_anti_engine.simple_rl.collect.collect_generation", crash), \
+            pytest.raises(KeyError):
+        rl_vlc_phase.produce(phase, "M248")
+    assert not (phase.d / vlc_checks.INVALID).exists()
+
+
+def test_refusals_wait_up_to_30_minutes_then_stop_resumably(tmp_path):
+    """Refusals never end the run: 20 s three times, then 60 s, and exit 75 after 30 minutes of refusals."""
+    run, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, True)
+    _record(run, s, "I", 0, 0, 1, 0, OK_LOG)
+    s = vlc_control.Run(si, True)
+    s.job(0)
+    index = next(i for i, j in enumerate(s.plan) if j["label"] == "M248")
+    clock = {"now": 100 * vlc_control.NS}
+    sleeps: list[float] = []
+
+    def launch(request, log, _kind, _reserve, _remaining):
+        log.write_text(REFUSED_LOG)
+        begin = clock["now"]
+        clock["now"] += 2 * vlc_control.NS
+        return {"request": request, "wall": begin, "begin": begin, "end": clock["now"], "done": clock["now"],
+                "code": 8, "log": sha(log), "interrupted": None, "attempt": request["attempt"]}
+
+    def sleep(x):
+        sleeps.append(x)
+        clock["now"] += int(x * vlc_control.NS)
+
+    with patch.object(s, "launch", launch), patch.object(vlc_control.tc, "source", lambda si: None), \
+            patch.object(vlc_control.time, "sleep", sleep), \
+            patch.object(vlc_control.time, "monotonic_ns", lambda: clock["now"]), \
+            pytest.raises(vlc_control.Interrupted, match="refused"):
+        s.job(index)
+    assert sleeps[:3] == [20, 20, 20]
+    assert set(sleeps[3:]) == {60}
+    assert 25 * 60 < sum(sleeps) <= 30 * 60
+    n = len(sleeps) + 1
+    assert n > 4  # the old rule stopped terminally at the 4th refusal
+    assert len(list((run / "jobs").glob("M248_a00_*.json"))) == n
+    # Replay accepts any number of clean refusals; their waiting time is recorded separately.
+    replay = vlc_control.Run(si, False)
+    replay.job(0)
+    with pytest.raises(ValueError, match="unsealed job M248"):
+        replay.job(index)
+    waits = [r["wait_ns"] for r in replay.trace if r["code"] == 8]
+    assert len(waits) == n
+    assert waits[0] == 0
+    assert sum(waits) == pytest.approx(sum(sleeps) * vlc_control.NS, rel=1e-9)
+
+
+def test_live_classify_marks_a_child_that_finished_before_the_stop(tmp_path):
+    """The live path: a marker stops a child after it wrote phase.json; classify marks it complete and the job is
+    sealed from its output (not a terminal 'completed output' and not a replay)."""
+    run, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, True)
+    spec = next(j for j in s.plan if j["label"] == "M248")
+    s.dest(spec).mkdir(parents=True)
+    (s.dest(spec) / "phase.json").write_text("{}")
+    child = _Child([None, None, None])
+    stopped = []
+
+    def stop(c):  # stands in for stop_child_group: records the call, signals nothing
+        stopped.append(c.pid)
+        c.returncode = -15
+
+    stops = [None, None, "marker"]
+    with patch.object(vlc_control.subprocess, "Popen", lambda *a, **kw: child), \
+            patch.object(vlc_control, "stop_child_group", stop), \
+            patch.object(vlc_control, "stop_reason", lambda *a, **kw: stops.pop(0) if stops else None), \
+            patch.object(vlc_control.time, "sleep", lambda x: None):
+        log = run / "jobs/M248_a00_0.log"
+        rec = s.launch(s.request(spec, 0), log, "generation", 0, 0)
+    log.write_text(OK_LOG)
+    rec["log"] = sha(log)
+    s.classify(spec, rec, OK_LOG)
+    assert stopped == [child.pid]
+    assert (rec["code"], rec["interrupted"], rec["complete"]) == (-15, "marker", True)
+    assert vlc_control.finished_before_stop(rec)
+    ns = vlc_control.NS
+    rec.update(wall=1 * ns, begin=1 * ns, end=11 * ns, done=11 * ns)
+    write(run / "jobs/M248_a00_0.json", rec)
+    assert s.accept(spec, run / "jobs/M248_a00_0.json", rec, 0, {}) is True
+
+
+def _fork_source(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    src = tmp_path / "bank/run_VLRQ/loop"
+    items = {}
+    for name in ("probe.npz", "gen_0247/train/model.pt", "gen_0247/collect/manifest.json"):
+        (src / name).parent.mkdir(parents=True, exist_ok=True)
+        (src / name).write_text(name)
+        items[name] = sha(src / name)
+    run = tmp_path / "VLC-20261217"
+    run.mkdir()
+    return run, src, items
+
+
+@pytest.mark.parametrize("mutant", [None, "link the bank", "copy for L", "M links the bank"])
+def test_l_and_w_link_ms_private_copy(tmp_path, mutant):
+    run, src, items = _fork_source(tmp_path)
+    patches: list[Any] = [patch.object(vlc_checks, "_context", lambda r, b: {}), patch.object(vlc_checks, "source_loop", lambda b: src),
+               patch.object(vlc_checks, "inventory", lambda s, b: items), patch.object(vlc_checks, "record", lambda r, b: {}),
+               patch.object(vlc_checks, "tree", lambda i: "t")]
+    if mutant == "link the bank":
+        patches.append(patch.object(vlc_checks, "link_file",
+                                    lambda s, d, e: (d.parent.mkdir(parents=True, exist_ok=True),
+                                                     os.link(src / s.relative_to(run / "M/loop"), d))))
+    elif mutant == "copy for L":
+        from scripts.tied_prepare import copy_file
+        patches.append(patch.object(vlc_checks, "link_file", copy_file))
+    elif mutant == "M links the bank":  # M's "copy" shares the bank's inode, and L and W follow it
+        patches.append(patch.object(vlc_checks, "copy_file",
+                                    lambda s, d, e: (d.parent.mkdir(parents=True, exist_ok=True), os.link(s, d))))
+    for p in patches:
+        p.start()
+    try:
+        if mutant is None:
+            vlc_checks.prepare(run, tmp_path / "bank")
+        else:
+            with pytest.raises(ValueError, match="fork link"):
+                vlc_checks.prepare(run, tmp_path / "bank")
+    finally:
+        for p in reversed(patches):
+            p.stop()
+    if mutant is None:
+        for name in items:
+            m = os.stat(run / "M/loop" / name)
+            assert m.st_ino != os.stat(src / name).st_ino
+            for line in ("L", "W"):
+                assert os.stat(run / line / "loop" / name).st_ino == m.st_ino
+
+
+def test_stopped_line_survives_interrupt_resume_and_verify(tmp_path):
+    """L stops on false resignations, a marker interrupts the run, resume re-derives L's stop (reusing its record),
+    the run seals and verify recounts it. Reduced schedule: BASE 1, N 2, no cells; launches are simulated (no
+    process starts, nothing is signalled); every supervisor check other than the generation audit runs."""
+    base, n = 1, 2
+    bank = tmp_path / "bank"
+    bank.mkdir()
+    run = tmp_path / "VLC-20261217"
+    permit = tmp_path / "permit.json"
+    permit.write_text("{}")
+    a = {"run": str(run), "bank": str(bank), "permit": str(permit), "pin": "ab", "gpu_python": "/py", "weighting": "sqrt"}
+    si = vlc_control.start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), vlc_control.boot_id())
+    run.mkdir()
+    for name in ("jobs", "cells", "identity", "attempts", "aside"):
+        (run / name).mkdir()
+    write(run / "start.json", si)
+    write(run / "prepared.json", {})
+    (run / "supervisor.lock").write_text("")
+    permit.with_suffix(".used").write_text("")
+    start_hash = sha(run / "start.json")
+    write(run / "attempts/00.json", {"k": 0, "pid": si["pid"], "wall": si["wall"], "mono": si["mono"],
+                                     "boot": si["boot"], "argv": vlc_control.canonical("run", str(permit), "ab"),
+                                     "start": start_hash, "aside": []})
+    for line in vlc_checks.LINES:
+        for g in range(base + 1):
+            (run / line / "loop" / f"gen_{g:04d}").mkdir(parents=True)
+    interrupt = {"M3": True}
+
+    def launch(self, request, log, _kind, _reserve, _remaining):
+        label = request["label"]
+        log.write_text(OK_LOG)
+        wall, begin = time.time_ns(), time.monotonic_ns()
+        spec = next(j for j in self.plan if j["label"] == label)
+        code, stop = 0, None
+        if interrupt.pop(label, False):
+            code, stop = -15, "marker"
+        else:
+            dest = self.dest(spec)
+            target = dest / vlc_control.completion_file(spec)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("{}")
+        time.sleep(0.001)
+        return {"request": request, "wall": wall, "begin": begin, "end": time.monotonic_ns(), "done": time.time_ns(),
+                "code": code, "log": sha(log), "interrupted": stop, "attempt": request["attempt"]}
+
+    resign = {"M": {"played_out": 100, "wrong": 0}, "L": {"played_out": 10, "wrong": 6},
+              "W": {"played_out": 100, "wrong": 0}}
+    patches = [
+        patch.object(vlc_control, "BASE", base), patch.object(vlc_control, "N", n),
+        patch.object(vlc_control.vlc_matches, "plan", lambda stopped=frozenset(): []),
+        patch.object(vlc_control.vlc_matches, "decide", lambda *a: {"words": "stub"}),
+        patch.object(vlc_control.Run, "launch", launch),
+        patch.object(vlc_control.Run, "prepared", lambda self: {}),
+        patch.object(vlc_control.Run, "calibration", lambda self: {"lines": self.active_lines()}),
+        patch.object(vlc_control.tc, "source", lambda si: None),
+        patch.object(vlc_control.tc, "verify_actor", lambda *a: None),
+        patch.object(vlc_control, "identity_compare", lambda si: {"same": True, "differences": []}),
+        patch.object(vlc_checks, "check_generation", lambda run, bank, line, g: dict(resign[line])),
+        patch.object(vlc_control, "markers", lambda si: []),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        assert vlc_control.execute(si) == vlc_control.EXIT_PAUSED  # L2 stopped, then M3 interrupted
+        assert vlc_control.stopped_lines(run) == {"L": 2}
+        resume_argv = vlc_control.canonical("resume", str(permit), "ab", start_hash)
+        assert vlc_control.resume(a, start_hash, resume_argv) == 0
+        assert not (run / "stopped.json").exists()
+        end = sha(run / "end.json")
+        out = vlc_control.recount(a, end)
+    finally:
+        for p in reversed(patches):
+            p.stop()
+    assert out["stopped_lines"] == {"L": 2}
+    assert out["calibration"]["lines"] == ["M", "W"]
+    assert not (run / "L/loop/gen_0003").exists()
+    assert (run / "W/loop/gen_0003/phase.json").exists()
+    # A record naming another generation is terminal on replay.
+    (run / "lines_stopped/L.json").unlink()
+    write(run / "lines_stopped/L.json", {"generation": 3})
+    for p in patches:
+        p.start()
+    try:
+        with pytest.raises(ValueError, match="stopped-line record"):
+            vlc_control.recount(a, end)
+    finally:
+        for p in reversed(patches):
+            p.stop()

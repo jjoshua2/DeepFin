@@ -46,8 +46,9 @@ All three lines fork Q247 (`run_VLRQ/loop/gen_0247`, playing average
 M is the matched control of both L and W. Common to all: Q247's sealed recipe (NAdamW flat, EMA 0.996, 3,840 games per generation, 100/16
 simulations, stored share 0.25, two-generation replay, resign on, six processes, threefold, same opening cursor and
 seeds), plus three owner-decided changes against Q247: value-head multiplier **0.5** (was 0.25), value game weighting
-**W** and the heads-only collect forward (`search_heads_only`, [VSC](2026-12-16-rl-scratch-collect-heads.md)). W is
-`sqrt` if VGM reads ADOPT, otherwise `position`. It is a permit field fixed at the claim.
+**`sqrt`** (VGM read ADOPT and the owner adopted it, #2029) and the heads-only collect forward (`search_heads_only`,
+[VSC](2026-12-16-rl-scratch-collect-heads.md)). The weighting is a permit field: only `sqrt` is accepted, bound to
+VGM's evidence file by digest.
 
 The fork carries the optimizer as VLR's did: the restore brings back NAdam's moments and the flat scheduler at 2.5e-4,
 then L's re-application rescales both groups, the scheduler's `base_lrs` and `_last_lr`, and sets the floor
@@ -76,7 +77,7 @@ ROOT is a clean detached worktree at this PR's merge commit with all six native 
 | bank | the bank root |
 | revision, native | the merge commit and `native_inventory(ROOT)` |
 | gpu_python | the CPython 3.10 interpreter VSC used (torch 2.10.0+cu128; the identity check compares the stack) |
-| weighting | `sqrt` or `position` from VGM's verdict |
+| weighting | `sqrt` (the only accepted value) |
 | weighting_evidence | `{"file": <VGM verdict evidence>, "sha256": <its digest>}` |
 | vsc | the `VSC-20261216` directory (its `end.json` must hash to VSC's end seal) |
 
@@ -131,14 +132,20 @@ order; block j uses Ladder 3 chunks 2j, 2j+1, 2j+8, 2j+9 at 100 then 256 simulat
 - **HARM** (256-sim upper bound < 0) or **NOT RESOLVED**: the weight stays 0.25.
 - **UNREAD** if the 256-sim depth is unreadable.
 
-If L and W both read HELPS, the next main line starts from the one with the larger 256-sim estimate (L271 or W271);
-the combination of 1e-4 and 0.1 is not assumed and would need its own test. Otherwise the HELPS line, else M271.
-`verify` prints both words and this consequence.
+Pool: **M minus Q** on the same cells, with Q244–Q247 played fresh. M changes two settings at once (multiplier,
+weighting) and the heads-only forward, with no control, so this cannot attribute a change to any one of them.
+**PROGRESS** if both lower bounds > 0; **REGRESSION** if either upper bound < 0; **UNREAD** if a depth is unreadable;
+otherwise **UNCLEAR**.
 
-Reported pool, deciding nothing about L: **M minus Q** on the same cells, with Q244–Q247 played fresh. M changes two
-settings at once (multiplier, weighting) and the heads-only forward, with no control, so this cannot attribute a
-change to any one of them. **PROGRESS** if both lower bounds > 0; **REGRESSION** if either upper bound < 0 (then the
-next run starts from Q247 with the old settings, an owner-visible result); otherwise **UNCLEAR**.
+**Next step** (`verify` prints it as `consequence`):
+
+1. Pool **REGRESSION** overrides everything: the next run starts from Q247 with Q247's settings, whatever L and W
+   read. The output lists the L and W words it overrode.
+2. Otherwise, if L and W both read HELPS, the next main line starts from the one with the larger 256-sim estimate
+   (L271 or W271). The combination of 1e-4 and 0.1 is not assumed; it would need its own test.
+3. Otherwise the single HELPS line, else M271.
+
+An UNREAD pool is reported as UNREAD and overrides nothing.
 
 ## Validity
 
@@ -147,13 +154,15 @@ games, seeds and openings, replay window, EMA, optimizer continuity, stored shar
 [15%, 90%] of games, playthrough in [6%, 14%] of triggers) with VLC's values. Rates as in the table, to 1e-9
 relative; L's restore reports `reapplied` with exactly `peak_lr` and `lr_floor` 2.5e-4 → 1e-4 at 248 and nothing
 after; M and W never re-apply. `realised_w_wdl` 0.25 for M and L, 0.1 for W. Head multiplier 0.5 with a realised step ratio within 1e-4. Every worker records the
-heads-only forward. Under `sqrt` the train summary records the scheme, exponent 0.5, mean weight 1 and a non-constant
-weight range over the window [g−1, g]; under `position` it records none. A cumulative Wilson lower bound above 2.5%
+heads-only forward. The train summary records the `sqrt` scheme, exponent 0.5, mean weight 1 and a non-constant
+weight range over the window [g−1, g]; a missing or malformed field is a rejection. A cumulative Wilson lower bound above 2.5%
 for wrong resignations stops that line (M: the run; see below). Cells: VTP's bands (each block score in [0.10, 0.90] with
 varying openings, each line's depth mean in [0.25, 0.75]); an unreadable depth makes that word UNREAD.
 
 **Per-line stop.** If W's or L's cumulative wrong-resignation bound passes 2.5%, that line stops at that generation:
-its later generations and cells are skipped, its word is STOPPED, and the other lines continue. M's stop ends the
+its later generations and cells are skipped, its word is STOPPED, and the other lines continue. The stop is recorded
+once in `lines_stopped/`; a resume re-derives it and reuses the record only if it names the same generation
+(otherwise terminal). M's stop ends the
 run (it is every contrast's control).
 
 ## Value calibration (reported, deciding nothing)
@@ -178,16 +187,19 @@ GPU job time, from VTP and VSC actuals: 72 generations × about 400 s (8.0 h), 1
 (generation), 600 s (cell) or 900 s (identity, calibration) of budget left; past the budget the run stops
 terminally (UNREAD).
 
-Disk, from VTP's real sizes (590 MiB per generation, 34 MiB per 64 cells, 3.8 GiB lineage copy; L and W hard-link
+Disk, from VTP's real sizes (590 MiB per generation, 34 MiB per 64 cells, 3.8 GiB lineage copy; L and W hard-link (prepare and `verify` check that every L and W file shares M's inode and that M's is not the bank's)
 M's inherited files): **49.6 GiB projected**. The claim needs projected use plus a 10 GiB floor, **59.6 GiB free**;
 each dispatch needs the remaining projection plus 10 GiB; a child stops below 8 GiB. Also 20 GiB available RAM at
 dispatch.
 
-Entry: a reviewed merge, VGM's verdict, no other GPU job, driver or waiter, no stop marker, and the disk above.
-Each GPU job passes its own fresh full gate; only a clean pre-execution exit 8 is retried, at most three times 20 s
-apart, within the same attempt; a refusal that arrives in the same poll as a stop marker stays a refusal, and the
+Entry: a reviewed merge, no other GPU job, driver or waiter, no stop marker, and the disk above.
+Each GPU job passes its own fresh full gate. A gate refusal (a clean pre-execution exit 8) does no GPU work and is
+retried 20 s apart three times, then every 60 s; after 30 minutes of refusals the attempt stops resumably (exit 75).
+Any number of clean refusals replays, and `verify` reports their count, their time and the waiting time between
+them separately. Other GPU work may therefore share the card between dispatches. A refusal that arrives in the same poll as a stop marker stays a refusal, and the
 next dispatch halts on the marker. An invalid generation, cell or calibration (finished but failing its checks), a
-generation whose child's own collect or train check rejects it (the child writes `invalid.json` and exits 12), M's
+generation whose child's own settings, collect or train check raises any exception (the child writes
+`invalid.json` and exits 12), M's
 false-resignation stop, the identity check or the budget ends the run (`stopped.json`, exit 13, no verdict). A STOP
 or PAUSE marker (the run root, any line's loop, the bank's `STOP_ALL` or `run_VLRQ/loop`), a signal, a clock jump
 or a disk or memory floor ends the attempt with exit 75; the running child is terminated.

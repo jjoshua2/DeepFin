@@ -13,7 +13,6 @@ import math
 import os
 import shutil
 from pathlib import Path
-from typing import Any
 
 from scripts.head_timing_collect import ACTOR_SHA, COLLECT_SHA, TRAIN_SHA
 from scripts.tied_phase_checks import Phase, expect, require
@@ -40,7 +39,8 @@ W_WDL = {"M": 0.25, "L": 0.25, "W": 0.1}
 Q_LR = 0.00025
 Q_W_WDL = 0.25
 MULT = 0.5
-WEIGHTINGS = ("sqrt", "position")
+# VGM read ADOPT and the owner adopted sqrt (#2029): the permit must name it, with VGM's evidence file.
+WEIGHTINGS = ("sqrt",)
 REL = 1e-9  # set_peak_lr rescales by a ratio; an ignored lr differs by 2.5x
 # A generation child whose own collect or train check rejects its output writes INVALID in the generation
 # directory and exits EXIT_INVALID: a terminal validity stop, never a resumable failure.
@@ -104,11 +104,8 @@ def q247(bank: Path) -> tuple[dict, dict]:
 def train_settings(t: dict, line: str, weighting: str) -> dict:
     """The recorded train settings of every VLC generation of ``line``."""
     require(line in LINES and weighting in WEIGHTINGS, "line or weighting")
-    out: dict[str, Any] = {**t["config"]["settings"], "lr": LR[line], "value_head_lr_mult": MULT,
-                           "w_wdl": W_WDL[line]}
-    if weighting != "position":  # learn.recorded_settings omits the default
-        out["value_game_weighting"] = weighting
-    return out
+    return {**t["config"]["settings"], "lr": LR[line], "value_head_lr_mult": MULT, "w_wdl": W_WDL[line],
+            "value_game_weighting": weighting}
 
 
 def collect_settings(c: dict) -> dict:
@@ -189,6 +186,15 @@ def record(run: Path, bank: Path) -> dict:
     return result
 
 
+def check_links(run: Path, src: Path, line: str, items: dict[str, str]) -> None:
+    """M holds private copies (new inodes); L's and W's inherited files are hard links to M's copies."""
+    for name in items:
+        mine, m = os.stat(run / line / "loop" / name), os.stat(run / "M/loop" / name)
+        bank = os.stat(src / name)
+        check((mine.st_dev, mine.st_ino) == (m.st_dev, m.st_ino) and (m.st_dev, m.st_ino) != (bank.st_dev, bank.st_ino),
+              f"fork link {line}/{name}")
+
+
 def prepare(run: Path, bank: Path, ready=lambda: None) -> dict:
     """Copy Q247's retained lineage once for M and hard-link it for L and W. Call under the supervisor lock."""
     run, bank = run.absolute(), bank.absolute()
@@ -209,6 +215,8 @@ def prepare(run: Path, bank: Path, ready=lambda: None) -> dict:
                 copy_file(src / name, run / "M/loop" / name, digest)
             else:
                 link_file(run / "M/loop" / name, run / line / "loop" / name, digest)
+    for line in LINES:
+        check_links(run, src, line, items)
     receipt = record(run, bank)
     receipt["inventory_sha256"] = tree(items)
     write(run / "prepared.pending", receipt)
@@ -228,11 +236,13 @@ def verify_prepared(run: Path, bank: Path, *, quick: bool = False) -> dict:
         return prepared
     items = inventory(source_loop(bank), BASE)
     check(tree(items) == prepared["inventory_sha256"], "source inventory changed")
+    src = source_loop(bank)
     for line in LINES:
         loop = run / line / "loop"
         expected = {loop / k: v for k, v in items.items()}
         for path, digest in expected.items():
             check(sha(path) == digest, f"changed input {path}")
+        check_links(run, src, line, items)
         for g in range(BASE + 1):
             for p in files(loop / f"gen_{g:04d}"):
                 check(p in expected, f"unexpected inherited file {p}")
@@ -305,9 +315,6 @@ class VlcPhase(Phase):
         )
 
     def check_train_extra(self, s: dict) -> None:
-        if self.weighting == "position":
-            require("value_game_weighting" not in s, "unexpected game weighting")
-            return
         w = s["value_game_weighting"]
         lo, hi = w["realised_weight_range"]
         expect(w, scheme=self.weighting, exponent=0.5)
