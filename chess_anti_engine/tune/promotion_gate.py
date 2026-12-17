@@ -19,8 +19,9 @@ It had four independent defects, only two of which the config comment named:
    to drive the net's score against handicapped SF to a setpoint. Any statistic
    measured against that opponent is therefore held at the setpoint no matter
    how the net changes, so it carries no information about the training step --
-   *whatever the setpoint is*. Where the threshold happens to EQUAL it (today:
-   ``sf_pid_target_winrate: 0.50`` and ``gate_threshold: 0.50``) the verdict
+   *whatever the setpoint is*. Where the threshold happens to EQUAL it (as
+   configured when the gate was removed: ``sf_pid_target_winrate: 0.50`` and
+   ``gate_threshold: 0.50``) the verdict
    degenerates to a coin flip on the controller's tracking error; where it does
    not, the gate degenerates to a rubber stamp or a permanent reject. Equality
    only picks which. **Historical note:** ``sf_pid_target_winrate`` did not
@@ -1634,9 +1635,9 @@ def gate_config_from_dict(config: dict) -> GateConfig:
     # mean "play N games vs Stockfish at gate_mcts_sims and roll the weights
     # back". Nothing implements that any more, so accepting the key silently
     # would be a knob that never reaches the code -- refuse loudly instead.
-    # ``gate_threshold`` and ``gate_mcts_sims`` stay tolerated at any value:
-    # they are inert scalars, and DELETING a key from a live yaml is itself a
-    # reload risk, so operators must be able to leave them in place.
+    # ``gate_threshold`` / ``gate_interval`` / ``gate_mcts_sims`` are retired
+    # (config_keys.RETIRED_CONFIG_KEYS): the loader drops them with a warning,
+    # so they never reach this dict.
     dead_games = config.get("gate_games")
     if dead_games is not None and int(dead_games) != 0:
         raise ValueError(

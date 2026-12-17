@@ -179,6 +179,40 @@ def test_the_buffer_is_built_with_a_deterministic_refresh(monkeypatch, tmp_path)
     assert "deterministic_refresh=True" in (rr.__doc__ or "")
 
 
+@pytest.mark.parametrize(("override", "expected"), [
+    ({}, False),
+    ({"replay_sf_gap_priority_signed": True}, True),
+    # `--variant arm:replay_sf_gap_priority_signed=1` parses to the float 1.0,
+    # which the old str() check read as off.
+    ({"replay_sf_gap_priority_signed": 1.0}, True),
+])
+def test_the_rig_threads_the_offline_signed_gap_knob_into_its_buffer(
+    monkeypatch, tmp_path: Path, override: dict, expected: bool,
+) -> None:
+    """``replay_sf_gap_priority_signed`` is retired from the TRAINING yaml
+    (config_keys.RETIRED_CONFIG_KEYS) and is no TrialConfig field, but this rig
+    still reads it per arm off the variant config. MUTATION: drop the
+    ``sf_gap_priority_signed=`` kwarg from ``build_rig_replay_buffer`` and the
+    True arm trains with the constructor default."""
+    seen: dict = {}
+
+    class _Reached(Exception):
+        pass
+
+    def _spy(*_args, **kwargs):
+        seen.update(kwargs)
+        raise _Reached
+
+    monkeypatch.setattr(rr, "DiskReplayBuffer", _spy)
+    with pytest.raises(_Reached):
+        rr.build_rig_replay_buffer(
+            config={"seed": 0, **override}, replay_dir=tmp_path,
+            target_planes=146, rng=np.random.default_rng(0),
+        )
+    assert seen["sf_gap_priority_signed"] is expected
+    assert "replay_sf_gap_priority_signed" in rr._RIG_BUFFER_KEYS
+
+
 def _shards(*names: str) -> list[Path]:
     return [Path("/pool") / n for n in names]
 
@@ -841,6 +875,7 @@ def test_the_reachability_probe_would_have_PASSED_the_shadowed_key() -> None:
         ("policy_target_temp", 1.5),           # read off the flat dict by the Trainer
         ("sf_policy_temp", 0.006),             # documented target knob
         ("replay_sf_gap_priority_weight", 30), # documented sampling knob
+        ("replay_sf_gap_priority_signed", True),  # rig-only buffer knob
         ("lr", 1e-4),                          # plain config key
         ("seed", 1),                           # the null-arm knob the ledger needs
     ],
@@ -1019,7 +1054,6 @@ class _FakeTC:
     shuffle_draw_cap_frac = 1.0
     shuffle_wl_max_ratio = 1.0
     replay_sf_gap_priority_weight = 0.0
-    replay_sf_gap_priority_signed = False
     replay_fast_low_surprise_priority = 0.0
     diff_focus_pol_scale = 0.0
     diff_focus_q_weight = 0.0
@@ -1123,3 +1157,18 @@ def test_a_CLEAN_sweep_still_writes_a_plain_list(monkeypatch, tmp_path) -> None:
     payload = json.loads((tmp_path / "out" / "retarget_report.json").read_text())
     assert isinstance(payload, list)
     assert [s["variant"] for s in payload] == ["ctrl", "arm"]
+
+
+@pytest.mark.parametrize(("spec", "expected"), [
+    ("arm:replay_sf_gap_priority_signed=1", 1.0),
+    ("arm:replay_sf_gap_priority_signed=on", "on"),
+])
+def test_a_boolean_signed_gap_variant_parses(spec: str, expected: object) -> None:
+    assert rr._parse_variant(spec) == ("arm", {"replay_sf_gap_priority_signed": expected})
+
+
+def test_a_non_boolean_signed_gap_variant_is_refused_at_parse_time() -> None:
+    """Refused when the variant is parsed, before any arm trains -- not when
+    that arm finally builds its buffer."""
+    with pytest.raises(SystemExit, match="not a boolean"):
+        rr._parse_variant("arm:replay_sf_gap_priority_signed=0.5")

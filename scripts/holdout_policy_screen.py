@@ -31,6 +31,7 @@ from typing import Any, cast
 import numpy as np
 import torch
 
+from chess_anti_engine.config_keys import offline_flag
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.model import build_model
 from chess_anti_engine.replay.buffer import ArrayReplayBuffer
@@ -545,6 +546,37 @@ def run_training(
     return tm
 
 
+# Replay-buffer knobs this screen reads straight off its flat config, set with
+# --override. Retired from the training yaml (config_keys.RETIRED_CONFIG_KEYS),
+# so the loader drops them (with a warning, so a yaml line for one does NOT
+# reach this screen) and TrialConfig has no field for them; the consumer is
+# the DiskReplayBuffer call in main(), via _sf_gap_priority_signed().
+_OFFLINE_BUFFER_KEYS: frozenset[str] = frozenset({"replay_sf_gap_priority_signed"})
+
+
+def apply_overrides(cfg: dict[str, Any], overrides: list[str]) -> None:
+    """Apply ``--override key=value`` pairs to the flat config in place.
+
+    A key must already be in the flat config or be an offline buffer knob;
+    anything else is refused rather than accepted and silently ignored.
+    """
+    for ov in overrides:
+        k, v = ov.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k not in cfg and k not in _OFFLINE_BUFFER_KEYS:
+            raise SystemExit(f"override key {k!r} not in flat config -- refusing a silently-ignored knob")
+        low = v.lower()
+        cfg[k] = True if low == "true" else False if low == "false" else float(v)
+        if k in _OFFLINE_BUFFER_KEYS:
+            offline_flag(k, cfg[k])  # refuse a non-boolean now, not after loading
+        print(f"[screen] OVERRIDE {k} -> {cfg[k]!r}", flush=True)
+
+
+def _sf_gap_priority_signed(cfg: dict[str, Any]) -> bool:
+    return offline_flag("replay_sf_gap_priority_signed",
+                        cfg.get("replay_sf_gap_priority_signed", False))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--checkpoint", required=True)
@@ -570,14 +602,7 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     cfg = flatten_run_config_defaults(load_yaml_file(args.config))
-    for ov in args.override:
-        k, v = ov.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if k not in cfg:
-            raise SystemExit(f"override key {k!r} not in flat config -- refusing a silently-ignored knob")
-        low = v.lower()
-        cfg[k] = True if low == "true" else False if low == "false" else float(v)
-        print(f"[screen] OVERRIDE {k} -> {cfg[k]!r}", flush=True)
+    apply_overrides(cfg, args.override)
 
     torch.manual_seed(int(args.seed))
     np.random.seed(int(args.seed))
@@ -610,7 +635,7 @@ def main() -> None:
         shard_recency_exponent=tc.replay_shard_recency_exponent,
         draw_cap_frac=tc.shuffle_draw_cap_frac, wl_max_ratio=tc.shuffle_wl_max_ratio,
         sf_gap_priority_weight=tc.replay_sf_gap_priority_weight,
-        sf_gap_priority_signed=tc.replay_sf_gap_priority_signed,
+        sf_gap_priority_signed=_sf_gap_priority_signed(cfg),
         fast_low_surprise_priority=tc.replay_fast_low_surprise_priority,
         diff_focus_pol_scale=tc.diff_focus_pol_scale, diff_focus_q_weight=tc.diff_focus_q_weight,
     )

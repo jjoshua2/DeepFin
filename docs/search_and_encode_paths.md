@@ -142,8 +142,8 @@ Columns: SC = selfplay C (#1), Ar = arena C (#1), UG = UCI Gumbel (#1),
 Py = Python Gumbel (#2), RPG = #8, W = walker (#5, *deleted, #1786*), V = pucv (#6),
 Pool = #7. Y = honoured, – = dropped/inert, R = refused loudly. (The PC
 column, `run_mcts_many_c` (#3), was dropped when #3 was deleted on 2026-11-14.
-The selfplay `fpu_reduction` / `fpu_at_root` yaml keys are dead keys since then:
-`trainable_config_ops._DEAD_CONFIG_KEY_INERT_VALUES`.)
+The selfplay `fpu_reduction` / `fpu_at_root` yaml keys are retired since then:
+`config_keys.RETIRED_CONFIG_KEYS`.)
 
 | Field | SC | Ar | UG | Py | RPG | W | V | Pool |
 |---|---|---|---|---|---|---|---|---|
@@ -164,7 +164,7 @@ The selfplay `fpu_reduction` / `fpu_at_root` yaml keys are dead keys since then:
 | c_puct | – (inert) | – | – | – | Y (descent) | Y | Y | Y |
 | cpuct_factor / cpuct_base | – | – | – | – | Y | Y | Y | Y |
 | fpu_reduction | – | – | – | – | Y | Y | Y | Y |
-| fpu_at_root | – (dead yaml key) | – | – | – | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 |
+| fpu_at_root | – (retired yaml key) | – | – | – | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 |
 | tb_probe in leaves | Y | Y | Y | R | Y | Y | Y | Y |
 | compute_relations | Y | Y | Y | Y | Y | Y | Y | Y |
 | input_history_encoding / extra features | Y | Y | Y | Y | Y | Y | Y | Y |

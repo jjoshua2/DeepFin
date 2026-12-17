@@ -662,3 +662,26 @@ def test_summarize_excludes_rows_the_base_mask_drops() -> None:
     assert s["ce"] == pytest.approx(1.5)
     assert s["excess"] == pytest.approx(1.0)
     assert s["agree"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("true", True), ("1", True), ("1.0", True), ("false", False), ("0", False),
+])
+def test_the_signed_gap_override_reaches_the_buffer_flag(value: str, expected: bool) -> None:
+    """``replay_sf_gap_priority_signed`` is retired from the training yaml, so
+    ``--override`` is this screen's only way in. MUTATION: ``=1`` parsed as the
+    float 1.0 used to read as off; dropping the key from ``_OFFLINE_BUFFER_KEYS``
+    refuses it; reading another key in ``_sf_gap_priority_signed`` loses it."""
+    cfg: dict[str, Any] = {}
+    _MOD.apply_overrides(cfg, [f"replay_sf_gap_priority_signed={value}"])
+    assert _MOD._sf_gap_priority_signed(cfg) is expected
+
+
+def test_a_non_boolean_signed_gap_override_is_refused() -> None:
+    with pytest.raises(SystemExit, match="not a boolean"):
+        _MOD.apply_overrides({}, ["replay_sf_gap_priority_signed=0.5"])
+
+
+def test_an_unknown_override_key_is_still_refused() -> None:
+    with pytest.raises(SystemExit, match="not in flat config"):
+        _MOD.apply_overrides({}, ["replay_sf_gap_priority_signd=true"])

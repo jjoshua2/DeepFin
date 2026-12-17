@@ -119,6 +119,7 @@ from pathlib import Path
 
 import numpy as np
 
+from chess_anti_engine.config_keys import offline_flag
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.eval.audit import AUDIT_REGRET_CAP_CP
 from chess_anti_engine.eval.rvg_surgery import (
@@ -265,6 +266,18 @@ def _assert_draws_unchanged(
     )
 
 
+# Replay-buffer knobs that are NOT training-config keys -- retired from the
+# training yaml (`config_keys.RETIRED_CONFIG_KEYS`), so the loader drops them
+# from `base_config` and `TrialConfig` has no field for them -- but that THIS
+# RIG still reads off the per-variant config in `build_rig_replay_buffer`. Set
+# them per arm with `--variant name:replay_sf_gap_priority_signed=true`; a yaml
+# line for one is dropped by the loader with a warning and does NOT reach the
+# rig. Listed
+# so the reachability guard below accepts them: their consumer is that one
+# constructor call, which a test pins.
+_RIG_BUFFER_KEYS: frozenset[str] = frozenset({"replay_sf_gap_priority_signed"})
+
+
 def _override_key_reaches_the_trainer(key: str, base_config: dict) -> bool:
     """Does ``key`` actually change what an arm trains with?
 
@@ -291,7 +304,7 @@ def _override_key_reaches_the_trainer(key: str, base_config: dict) -> bool:
     Anything else cannot reach the Trainer or the buffer, so an arm carrying it
     is the control wearing another name.
     """
-    if key in base_config:
+    if key in base_config or key in _RIG_BUFFER_KEYS:
         return True
     if hasattr(TrialConfig.from_dict({}), key):
         return True
@@ -398,6 +411,8 @@ def _parse_variant(spec: str) -> tuple[str, dict]:
                 overrides[k.strip()] = float(v)
             except ValueError:
                 overrides[k.strip()] = v.strip()
+        if k.strip() in _RIG_BUFFER_KEYS:
+            offline_flag(k.strip(), overrides[k.strip()])  # refuse a non-boolean here
     return name, overrides
 
 
@@ -1380,9 +1395,11 @@ def build_rig_replay_buffer(
         # bought back many times over by not having to re-run a sweep whose
         # arms turn out not to have shared their rows.
         deterministic_refresh=True,
-        # Offline-experiment knob (no TrialConfig field yet): read straight
-        # from the flat config until it graduates to production.
-        sf_gap_priority_signed=tc.replay_sf_gap_priority_signed,
+        # Offline-only knob (`_RIG_BUFFER_KEYS`): not a TrialConfig field, so
+        # read straight off the per-variant flat config.
+        sf_gap_priority_signed=offline_flag(
+            "replay_sf_gap_priority_signed",
+            config.get("replay_sf_gap_priority_signed", False)),
         fast_low_surprise_priority=tc.replay_fast_low_surprise_priority,
         diff_focus_pol_scale=tc.diff_focus_pol_scale,
         diff_focus_q_weight=tc.diff_focus_q_weight,
@@ -1886,6 +1903,10 @@ def main() -> None:
   # one; and write what we have on the way out whatever happens. `bank the dump,
   # not just the number`.
     report.unlink(missing_ok=True)
+  # Parse every --variant before the first arm trains, so a malformed one costs
+  # seconds rather than the arms that would run ahead of it.
+    for spec in args.variant:
+        _parse_variant(spec)
 
     summaries: list[dict] = []
     aborted: str | None = None

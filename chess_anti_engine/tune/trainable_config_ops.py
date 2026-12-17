@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
-from chess_anti_engine.config_keys import is_inert_dead_config_value, TRAINER_WEIGHT_KEYS
+from chess_anti_engine.config_keys import TRAINER_WEIGHT_KEYS, drop_retired_config_keys
 from chess_anti_engine.model import ModelConfig
 from chess_anti_engine.selfplay.budget import progressive_mcts_simulations
 from chess_anti_engine.selfplay.config import (
@@ -676,12 +676,10 @@ _STARTUP_ONLY_TRIAL_KEYS = frozenset({
 # Window shape is deliberately construction-time as well: changing
 # window_iters mid-window redefines what a half-filled window means.
 #
-# `gate_threshold` / `gate_interval` / `gate_mcts_sims` are NOT here any more
-# (audit G3-11): they are DEAD, not construction-only, and the two classes are
-# disjoint by design -- a restart applies a construction-only key and REFUSES a
-# dead one, so listing a dead key here would tell an operator to restart into a
-# hard error. `gate_games` stays: it is not in the dead set, because it raises
-# with its own message from `gate_config_from_dict`.
+# `gate_threshold` / `gate_interval` / `gate_mcts_sims` are not here: they are
+# RETIRED (`config_keys.RETIRED_CONFIG_KEYS`), dropped with a warning by the
+# loader rather than parsed. `gate_games` stays: it raises with its own message
+# from `gate_config_from_dict` on any non-zero value.
 _LIVE_RELOAD_SKIPPED_KEYS = frozenset({
     # Unsafe to change the outcome contract of a session in flight. This is a
     # restart contract, not a claim that no per-collection consumer exists.
@@ -701,155 +699,6 @@ _LIVE_RELOAD_SKIPPED_KEYS = frozenset({
     "gate_min_games_per_side", "gate_demote_delta_elo", "gate_demote_step_elo",
     "gate_alpha", "gate_max_hold_iters",
 }) | _CONSTRUCTION_ONLY_REPLAY_KEYS | _CONSTRUCTION_ONLY_PROBE_KEYS | _STARTUP_ONLY_TRIAL_KEYS
-
-
-# Yaml keys the validator still ACCEPTS and `TrialConfig` still parses, but
-# which no production code path consumes. This is not the construction-only
-# class: those reach a constructor and are merely frozen after it. These reach
-# NOTHING, so their value is read back correctly from the trial's own config
-# while the object that would use it never sees the number at all.
-#
-# `replay_sf_gap_priority_signed` (backlog #106): allow-listed at
-# `utils/config_yaml.py:277`, parsed at `trial_config.py:727`, supported by
-# `DiskReplayBuffer.sf_gap_priority_signed` — and never passed. The production
-# construction site (`trainable_init.py`, `DiskReplayBuffer(...)`) passes only
-# `sf_gap_priority_weight`, and the per-iteration live push
-# (`trainable.py`) pushes only the same four live knobs. Its real consumers are
-# both OFFLINE — `scripts/retarget_retrain.py` and
-# `scripts/holdout_policy_screen.py` — which is why the key is refused here
-# rather than deleted from `TrialConfig`.
-#
-# Each key maps to the ONE value that is inert, i.e. the value the production
-# object actually runs at. That value is tolerated: deleting a key from a live
-# yaml is itself a reload risk (the validator is all-or-nothing), so an
-# operator must be able to leave it in place. Any other value is refused
-# loudly, on the precedent of `promotion_gate.gate_config_from_dict`'s
-# `gate_games` check — silently accepting it is the failure this repo keeps
-# paying for.
-# `gate_threshold` / `gate_interval` / `gate_mcts_sims` (audit G3-11): the
-# corpses of the removed 1-sim-vs-Stockfish gate. `grep` finds each of them in
-# exactly three places -- the yaml allowlist, the live-reload skip set, and
-# `TrialConfig`, which parses them and never reads them. `gate_config_from_dict`
-# builds the anchored gate from the eight `gate_mode`-family keys and looks at
-# none of these. `gate_games` is the only one that refuses, and it refuses
-# because a non-zero value asks for BEHAVIOUR that was deleted; these three
-# were left "tolerated at any value" on the grounds that they are inert
-# scalars, which is true of the value and false of the operator's belief: a
-# `gate_interval: 5` starts a run, reads back correctly from the trial's own
-# config, and does nothing at all.
-#
-# Their inert values are the ones the production yaml ships (pbt2_small.yaml
-# :1077-1079), so this refusal cannot fire on the live config as it stands.
-#
-# `fpu_reduction` / `fpu_at_root` (2026-11-14): the selfplay/arena PUCT search
-# was their only reader, and it was retired. The production Gumbel search never
-# read either, and the distributed worker never resolved them from the reco.
-# Their inert values are the old `SearchConfig` defaults, which every
-# checked-in config that still carries the keys ships; production sets neither.
-_DEAD_CONFIG_KEY_INERT_VALUES: dict[str, object] = {
-    "replay_sf_gap_priority_signed": False,
-    "gate_threshold": 0.50,
-    "gate_interval": 1,
-    "gate_mcts_sims": 1,
-    "fpu_reduction": 1.2,
-    "fpu_at_root": 1.0,
-}
-
-# Why each dead key is dead, in the words the refusal needs. Keyed by the same
-# names, and ``test_every_dead_config_key_explains_itself`` requires one per
-# key so a key cannot be added to the set above without saying what happened
-# to it.
-_DEAD_CONFIG_KEY_REASONS: dict[str, str] = {
-    "replay_sf_gap_priority_signed": (
-        "the trial builds its DiskReplayBuffer without it (trainable_init.py) "
-        "and never pushes it on live reload (trainable.py). Its only consumers "
-        "are the offline scripts/retarget_retrain.py and "
-        "scripts/holdout_policy_screen.py, and the gap-priority family was "
-        "KILLED by experiment #104 (docs/experiment_ledger.md), so re-enabling "
-        "it needs a ledger entry and a deliberate wiring change, not a yaml line"
-    ),
-    "gate_threshold": (
-        "it was the win-rate line of the REMOVED 1-sim vs-Stockfish gate. "
-        "Nothing reads it: the anchored gate demotes on gate_demote_delta_elo "
-        "against the previous MODEL, never on a score against a PID-controlled "
-        "opponent whose setpoint equalled this number"
-    ),
-    "gate_interval": (
-        "it was how often the REMOVED 1-sim vs-Stockfish gate ran. The "
-        "anchored gate judges EVERY iteration -- there is no interval to set, "
-        "and TrialConfig.gate_interval is parsed and read by nothing"
-    ),
-    "gate_mcts_sims": (
-        "it was the search width of the REMOVED 1-sim vs-Stockfish gate, and 1 "
-        "simulation is raw policy argmax rather than the quantity production "
-        "plays. The anchored gate plays no games at all: it splits the games "
-        "the loop already played by publishing model"
-    ),
-    "fpu_reduction": (
-        "its only reader was the selfplay/arena PUCT search, retired on "
-        "2026-11-14 (selfplay, arena and puzzle eval run compiled Gumbel only). "
-        "The UCI engine's PUCT pools take FPU from their own --fpu-reduction "
-        "option, never from this key"
-    ),
-    "fpu_at_root": (
-        "its only reader was the selfplay/arena PUCT search, retired on "
-        "2026-11-14. Gumbel uses gumbel_scale root noise instead"
-    ),
-}
-
-
-def dead_config_key_inert_values() -> dict[str, object]:
-    """The dead keys with the ONE value each that is inert, for reporting tools.
-
-    ``dead_config_keys()`` answers "is this key dead"; this answers "is this
-    VALUE the harmless one", which a provenance report needs in order to stay
-    quiet on a yaml that merely leaves the key in place at its realized default.
-    """
-    return dict(_DEAD_CONFIG_KEY_INERT_VALUES)
-
-
-def dead_config_key_violations(
-    config: Mapping[str, object],
-) -> list[tuple[str, object, object]]:
-    """Dead keys in *config* set to something other than their inert value.
-
-    ⚑ THE SINGLE TABLE, walked with the SINGLE PREDICATE
-    (``config_keys.is_inert_dead_config_value``, which lives in the
-    dependency-free key module so the reporting script can import it at module
-    scope rather than inside its per-key loop). ``reject_dead_config_keys``
-    raises at startup on exactly this list; ``scripts/audit_realized_config.py``
-    reports on exactly this predicate. Two implementations that agree today
-    drift the moment a dead key is added whose inert value is not falsey, and
-    then the audit would call safe a value the trial refuses to start on — a
-    guard disagreeing with the criterion it guards.
-
-    Returns ``(key, value, inert)`` triples so a caller can name all three.
-    """
-    return [
-        (key, config[key], inert)
-        for key, inert in _DEAD_CONFIG_KEY_INERT_VALUES.items()
-        if key in config and not is_inert_dead_config_value(config[key], inert)
-    ]
-
-
-
-
-def reject_dead_config_keys(config: Mapping[str, object]) -> None:
-    """Raise on a yaml key that is parsed but reaches no production consumer.
-
-    Called from the production replay-buffer construction path, so the refusal
-    happens at STARTUP, before any training compute. The live-reload path
-    cannot reach here — it warns and declines to apply instead (see
-    ``_reload_yaml_into_config``), because crashing a running trial on a yaml
-    edit would crash-loop under ``train.sh``'s auto-resume.
-    """
-    for key, value, inert in dead_config_key_violations(config):
-        raise ValueError(
-            f"{key}={value!r} is parsed but reaches no production code path: "
-            f"{_DEAD_CONFIG_KEY_REASONS.get(key, 'nothing reads it')}. The "
-            f"only value this run can realize is {inert!r}. Refusing rather "
-            f"than accepting a knob that reads back correctly and does nothing."
-        )
 
 
 # The keys whose COMBINATION decides whether a driver-launched worker can honour
@@ -920,8 +769,7 @@ def sf_budget_topology_violations(config: Mapping[str, object]) -> list[str]:
 def reject_sf_budget_topology(config: Mapping[str, object]) -> None:
     """Refuse to START a trial whose workers would ignore an SF budget knob.
 
-    Same placement and contract as ``reject_dead_config_keys``: called on the
-    startup path before any worker is launched, so a bad combination is a
+    Called on the startup path before any worker is launched, so a bad combination is a
     launch refusal with an actionable message instead of a worker that refuses
     every session. The live-reload path cannot reach here; it declines the
     edit instead (``_reload_yaml_into_config``).
@@ -934,24 +782,6 @@ def reject_sf_budget_topology(config: Mapping[str, object]) -> None:
             f"{config.get('distributed_worker_sf_workers', 1)!r}). "
             + single_engine_sf_budget_message(problems)
         )
-
-
-def dead_config_keys() -> frozenset[str]:
-    """Yaml keys that reach NO production consumer at any value.
-
-    A FOURTH reload class, distinct from all three in
-    ``restart_required_config_keys()``. Those are declined live because
-    applying them would be unsafe or could not act until a restart; a dead key
-    is declined live and then REFUSED at the restart
-    (``reject_dead_config_keys``). So "not overlaid" is true of both, and
-    "a restart will apply it" is true only of the others.
-
-    Exported so a provenance tool can say which one it is looking at. Without
-    it, a set-but-declined dead key falls through every branch and is reported
-    as a healthy live-reloadable key whose yaml and realized values agree —
-    the exact verdict shape PR #303 removed for construction-only keys.
-    """
-    return frozenset(_DEAD_CONFIG_KEY_INERT_VALUES)
 
 
 def construction_only_config_keys() -> frozenset[str]:
@@ -1196,14 +1026,9 @@ def restart_required_config_keys() -> frozenset[str]:
     property of the trial's own ``pb2_bounds_*`` entries rather than of the key,
     so callers must exclude them separately.
 
-    "Not in here" means the reloader overlays the yaml value into ``config``
-    **unless the key is dead** — see ``dead_config_keys()``. A dead key is
-    declined on live reload like a restart-required one, but it is deliberately
-    NOT in this set, because a restart does not apply it either: it makes the
-    trial REFUSE to start. Reporting it as restart-required would tell an
-    operator to do the one thing that turns a silent no-op into a crash.
-    Callers that branch on this set must handle that class separately;
-    ``scripts/audit_realized_config.py`` takes it as its own injected argument.
+    "Not in here" means the reloader overlays the yaml value into ``config``.
+    A retired key (``config_keys.RETIRED_CONFIG_KEYS``) is in no class: the
+    loader drops it with a warning before the reloader sees it.
 
     Being overlaid still does not mean a running component re-read it — that is
     a per-key fact about consumers, and ``construction_only_config_keys()`` is
@@ -1350,12 +1175,17 @@ def _reload_yaml_into_config(config: dict, yaml_path: str | None, *, live_reload
     the baked-in bounds from trial creation), not from the YAML being loaded.
     This prevents YAML edits from accidentally overriding tuned hyperparams.
     """
+  # A retired key in the trial's OWN config -- restored from Ray's
+  # experiment_state on resume, where an older launch saved it -- is dropped
+  # here, before anything reads `config`, with a warning (once per source,
+  # key and value in this process). The yaml's copy is dropped by the loader below.
+    drop_retired_config_keys(config, source="the trial's saved config")
     validate_declared(config)
     if not yaml_path:
         return
     try:
         from chess_anti_engine.utils import flatten_run_config_defaults, load_yaml_file
-        fresh = flatten_run_config_defaults(load_yaml_file(yaml_path))
+        fresh = flatten_run_config_defaults(load_yaml_file(yaml_path), source=yaml_path)
         validate_saved_overlay(config, fresh)
   # Before the overlay, so `config` still holds the values this reload is
   # about to leave in place, and after the parse, so a rejected reload leaves
@@ -1374,35 +1204,6 @@ def _reload_yaml_into_config(config: dict, yaml_path: str | None, *, live_reload
         syzygy_path_before = config.get("syzygy_path", missing)
         for k, v in fresh.items():
             if k in searched or k.startswith("pb2_bounds_"):
-                continue
-            # A dead key gets its own message, NOT the "requires restart" one
-            # below: restarting does not make it work, it makes the trial
-            # refuse to start (``reject_dead_config_keys``). Telling an
-            # operator to restart into a hard error would be the same lie in a
-            # different place. Declining to apply also keeps the poison out of
-            # `config`, so the trial keeps running on the value it has actually
-            # been running on.
-            #
-            # FIRST, ahead of the skipped-keys branch, and it stays first even
-            # though this diff removed the three gate_* keys from
-            # `_LIVE_RELOAD_SKIPPED_KEYS`: the ordering is what makes
-            # `dead_config_keys() & restart_required_config_keys()` free to be
-            # empty. Were a future dead key also declared restart-required,
-            # this branch is the one that must win -- the other tells an
-            # operator to do the one thing that turns a silent no-op into a
-            # crash. `tests/test_dead_config_keys.py` pins both halves.
-            if (
-                live_reload
-                and k in _DEAD_CONFIG_KEY_INERT_VALUES
-                and not is_inert_dead_config_value(v, _DEAD_CONFIG_KEY_INERT_VALUES[k])
-            ):
-                log.warning(
-                    "YAML reload: %s=%r reaches no production code path and is "
-                    "NOT applied — a restart will REFUSE to start with this "
-                    "value, not honour it. Set it back to %r. See "
-                    "reject_dead_config_keys.",
-                    k, v, _DEAD_CONFIG_KEY_INERT_VALUES[k],
-                )
                 continue
             if (
                 live_reload
@@ -1621,10 +1422,9 @@ def _decline_sf_budget_topology_edit(
 ) -> None:
     """Undo a live edit that would make launched workers ignore an SF budget.
 
-    The dead-key pattern, applied to a combination: decline ONLY the keys of
-    ``_SF_BUDGET_TOPOLOGY_KEYS`` that this reload changed, keep their previous
-    values, and let every unrelated edit in the same save apply (a dead key is
-    likewise declined "for that key only"). Raising would kill the trial
+    Decline ONLY the keys of ``_SF_BUDGET_TOPOLOGY_KEYS`` that this reload
+    changed, keep their previous values, and let every unrelated edit in the
+    same save apply. Raising would kill the trial
     mid-iteration (class (b)); applying would publish a reco the workers
     refuse, idling the whole fleet. A restart with the same yaml refuses to
     start (``reject_sf_budget_topology``), so the message says so.

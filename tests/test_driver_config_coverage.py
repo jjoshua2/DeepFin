@@ -362,9 +362,8 @@ def test_the_auth_keys_are_first_provisioning_only() -> None:
     """C3. Both writes are gated on `not user_existed`, so against an existing
     server_root the yaml value reaches no consumer at any value.
 
-    Not `dead_config_keys()`: it IS consumed, exactly once, on first
-    provisioning — and that set makes the next restart REFUSE to start, which
-    would turn a documented no-op into a crash.
+    Not a retired key (`config_keys.RETIRED_CONFIG_KEYS`): it IS consumed,
+    exactly once, on first provisioning, so it stays a real setting.
     """
     harness = _HARNESS.read_text(encoding="utf-8")
     assert harness.count("if not user_existed") >= 1

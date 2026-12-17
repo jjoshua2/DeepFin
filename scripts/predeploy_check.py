@@ -885,9 +885,9 @@ def probe_launch(args: argparse.Namespace) -> None:
     """run.main() up to run_tune, then the trial's own config checks.
 
     Covers the loader (category (a)), run.py's validate_config and transport
-    checks, the C-core gate, TrialConfig.from_dict (category (b)) and the
-    dead-key refusal (category (d)). Also returns the realized config at three
-    layers for the live/deploy diff.
+    checks, the C-core gate and TrialConfig.from_dict (category (b)). A
+    retired key is not a failure: the loader drops it with a warning. Also
+    returns the realized config at three layers for the live/deploy diff.
     """
     # _capture_launch blocks Ray itself; the block here also covers the
     # config checks that follow it.
@@ -919,40 +919,6 @@ def _probe_launch(args: argparse.Namespace) -> None:
             else "TrialConfig.from_dict accepts the realized config",
         )
     )
-    try:
-        from chess_anti_engine.tune.trainable_config_ops import (
-            dead_config_key_violations,
-        )
-
-        bad = list(dead_config_key_violations(base))
-    except Exception as exc:
-        bad = None
-        results.append(
-            Result(
-                FAIL,
-                "config-dead-keys",
-                f"the dead-key check could not run: {type(exc).__name__}: {exc}",
-            )
-        )
-    if bad:
-        results.append(
-            Result(
-                FAIL,
-                "config-dead-keys",
-                "dead keys with non-inert values refuse at restart. Set each to its inert value "
-                "in the YAML: removing the key leaves the saved value in experiment_state, and "
-                "the resumed trial still refuses",
-                [f"{k}={v!r} (inert: {inert!r})" for k, v, inert in bad],
-            )
-        )
-    elif bad is not None:
-        results.append(
-            Result(
-                PASS,
-                "config-dead-keys",
-                "no dead key carries a live value in the config the YAML realizes",
-            )
-        )
     _emit(
         {
             "results": [r.as_dict() for r in results],
