@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import gzip
 import io
 import logging
 import re
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import islice
@@ -23,6 +24,8 @@ class OpeningConfig:
   # - .bin (Polyglot)
   # - .pgn
   # - .pgn.zip (a zip containing one or more .pgn files)
+  # - .openings.txt / .openings.txt.gz (a PGN book converted to plain text by
+  #   scripts/convert_opening_book.py; read without python-chess's PGN parser)
     opening_book_path: str | None = None
 
   # How many plies to apply from the book (max). For the stockfish 2-move book,
@@ -230,8 +233,106 @@ def _load_pgn_opening_sequences(
     return (seqs, weights)
 
 
+# ── Converted opening books ─────────────────────────────────────────────────
+#
+# A PGN book converted by scripts/convert_opening_book.py: one line per game of
+# the book, in the order the PGN loader reads them, so loading needs no PGN
+# parsing. A game line is ``<root>\t<uci moves>`` with the root ``start`` for
+# the standard start position, followed by ``\tnull`` when the mainline has a
+# null move right after the listed moves; a game the PGN loader skips is the
+# line ``skip``. The moves stop at the header's ``max_plies_cap``, so the book
+# serves any ``max_plies`` up to that cap and any ``max_games``, and gives the
+# same prefixes, weights and order as `_load_pgn_opening_sequences` on the
+# source book (tests/test_opening_book_text.py).
+
+TEXT_BOOK_SUFFIXES = (".openings.txt", ".openings.txt.gz")
+TEXT_BOOK_MAGIC = "# deepfin opening book v1"
+TEXT_BOOK_START = "start"
+
+
+def _iter_text_book_lines(path: Path) -> Iterator[str]:
+    opener = gzip.open if path.name.lower().endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8", newline="\n") as f:
+        for line in f:
+            yield line.rstrip("\n")
+
+
+def text_book_header(path: str | Path) -> dict[str, str]:
+    """The ``# key: value`` header of a converted opening book."""
+    lines = _iter_text_book_lines(Path(path))
+    if next(lines, None) != TEXT_BOOK_MAGIC:
+        raise ValueError(f"Not a converted opening book (missing {TEXT_BOOK_MAGIC!r} line): {path}")
+    header: dict[str, str] = {}
+    for line in lines:
+        if not line.startswith("# "):
+            break
+        key, sep, value = line[2:].partition(": ")
+        if sep:
+            header[key] = value
+    return header
+
+
+@lru_cache(maxsize=8)
+def _load_text_opening_sequences(
+    path_str: str, *, max_plies: int, max_games: int
+) -> tuple[list[PgnPrefix], list[int]]:
+    """`_load_pgn_opening_sequences` for a converted book (see the block above)."""
+    path = Path(path_str)
+    header = text_book_header(path)
+    try:
+        cap, games = int(header["max_plies_cap"]), int(header["games"])
+    except (KeyError, ValueError) as exc:
+        raise ValueError(f"Converted opening book header lacks max_plies_cap or games: {path}") from exc
+    plies = max(0, int(max_plies))
+    if plies > cap:
+        raise ValueError(
+            f"Converted opening book {path} holds {cap} plies per game; "
+            f"max_plies={max_plies} needs a book converted with a higher cap",
+        )
+    counts: dict[PgnPrefix, int] = {}
+    games_read = 0
+    for line in _iter_text_book_lines(path):
+        if not line or line.startswith("#"):
+            continue
+        if line == "skip":
+            key = None
+        else:
+            fields = line.split("\t")
+            if len(fields) not in (2, 3) or (len(fields) == 3 and fields[2] != "null"):
+                raise ValueError(f"Bad line {games_read + 1} in converted opening book {path}: {line!r}")
+            root = chess.STARTING_FEN if fields[0] == TEXT_BOOK_START else fields[0]
+            moves = fields[1].split()
+            # A null move inside the first `plies` moves: pgn_prefix refuses the game.
+            key = None if len(fields) == 3 and len(moves) < plies else (root, tuple(moves[:plies]))
+        if key is None:
+            _log.warning("Skipping malformed or unsupported PGN game %d in %s", games_read + 1, path)
+        elif key[1]:
+            counts[key] = counts.get(key, 0) + 1
+        games_read += 1
+        if int(max_games) > 0 and games_read >= int(max_games):
+            break
+    else:
+        if games_read != games:
+            raise ValueError(f"Converted opening book {path} has {games_read} games, header says {games}")
+
+    if not counts:
+        return ([], [])
+    seqs = list(counts.keys())
+    weights = [counts[s] for s in seqs]
+    return (seqs, weights)
+
+
+def _is_text_book(path: str | Path) -> bool:
+    return Path(path).name.lower().endswith(TEXT_BOOK_SUFFIXES)
+
+
+def _is_pgn_book(path: str | Path) -> bool:
+    return "".join(Path(path).suffixes).lower().endswith((".pgn", ".pgn.zip", ".zip"))
+
+
 def _sample_from_pgn(*, rng, path: str, max_plies: int, max_games: int) -> chess.Board:
-    seqs, weights = _load_pgn_opening_sequences(path, max_plies=int(max_plies), max_games=int(max_games))
+    load = _load_text_opening_sequences if _is_text_book(path) else _load_pgn_opening_sequences
+    seqs, weights = load(path, max_plies=int(max_plies), max_games=int(max_games))
     if not seqs:
         return chess.Board()
 
@@ -539,7 +640,7 @@ def _sample_book(*, rng, path: str, max_plies: int, max_games: int) -> chess.Boa
     suffixes = "".join(p.suffixes).lower()
     if suffixes.endswith(".bin"):
         board = _sample_from_polyglot(rng=rng, path=str(p), max_plies=max_plies)
-    elif suffixes.endswith((".pgn", ".pgn.zip", ".zip")):
+    elif _is_text_book(p) or _is_pgn_book(p):
         board = _sample_from_pgn(rng=rng, path=str(p), max_plies=max_plies, max_games=max_games)
     else:
         raise ValueError(f"Unknown opening book format: {p}")
@@ -550,7 +651,7 @@ def _sample_book(*, rng, path: str, max_plies: int, max_games: int) -> chess.Boa
 
 
 def warm_opening_book_cache(cfg: OpeningConfig) -> None:
-    """Preload PGN opening books before launching many selfplay threads."""
+    """Preload PGN and converted opening books before launching many selfplay threads."""
     if cfg.opening_fen_list_path:
         _load_fen_list(str(cfg.opening_fen_list_path))
     for path, max_plies, max_games in (
@@ -559,8 +660,13 @@ def warm_opening_book_cache(cfg: OpeningConfig) -> None:
     ):
         if not path:
             continue
-        suffixes = "".join(Path(str(path)).suffixes).lower()
-        if suffixes.endswith((".pgn", ".pgn.zip", ".zip")):
+        if _is_text_book(str(path)):
+            _load_text_opening_sequences(
+                str(path),
+                max_plies=int(max_plies),
+                max_games=int(max_games),
+            )
+        elif _is_pgn_book(str(path)):
             _load_pgn_opening_sequences(
                 str(path),
                 max_plies=int(max_plies),
