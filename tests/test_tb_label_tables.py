@@ -5,9 +5,8 @@ give python-chess's answers exactly, now that they read Fathom. These tests run
 in CI on the checked-in 3-man tables: in-table 3-man positions are answered by
 the C prober, and every 4- to 7-man position is above the tables, so its label
 is the port of python-chess's capture search. The full proof (3-4-man tables,
-games, every label function) is
-``docs/experiments/2026-12-16-tb-labels-native-fathom.md``
-(``scripts/tb_label_equivalence.py``).
+games, every label function) is the 2026-12-16 experiment record
+"tb-labels-native-fathom" (``scripts/tb_label_equivalence.py``).
 """
 from __future__ import annotations
 
