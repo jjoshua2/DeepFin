@@ -449,11 +449,20 @@ _UCI_MOVE_RE = re.compile(r"^[a-h][1-8][a-h][1-8][qrbn]?\Z")
 #   a non-ASCII letter python-chess read as a piece (U+212A KELVIN SIGN, a
 #   king) becomes that piece's letter.
 #
-# What still differs, on spellings no board prints: a king marked promoted
-# (``K~``) is refused as an unreadable FEN (python-chess then stopped treating
-# that king as the king), and the searchmoves legality check is skipped, as
-# for an unreadable FEN, when a side does not have exactly one king (python-
-# chess then checked the moves without the king-safety rule).
+# * en passant: python-chess generated a capture onto a FEN's en-passant square
+#   with no pawn behind it; `_phantom_ep_probe` reads that capture, and a
+#   requested FEN python-chess printed such a square for still never matches.
+#
+# What still differs: a king marked promoted (``K~``) is refused as an
+# unreadable FEN (python-chess then stopped treating that king as the king);
+# the searchmoves legality check is skipped, as for an unreadable FEN, when a
+# side does not have exactly one king (python-chess then checked the moves
+# without the king-safety rule); and on positions python-chess itself called
+# invalid -- a pawn on its own back rank, the side not to move in check -- the
+# moves its generator still allowed there (that pawn's double push, capturing
+# the king) are refused as illegal, and a capture onto an en-passant square
+# with a king behind it skips python-chess's king-safety test. A string is the
+# only FEN type taken.
 
 _PYCHESS_CASTLING_RE = re.compile(r"(?:-|[KQA-H]{0,2}[kqa-h]{0,2})\Z")
 # File letter -> (right letter, rook corner square, king home square).
@@ -525,19 +534,88 @@ def _pychess_fen(fen: str) -> tuple[Position, bool]:
     return _position.from_fen(" ".join(fields)), bad_right
 
 
-def _legal_uci(position: Position, token: str) -> str | None:
+_SQUARE_INDEX = {f + r: (int(r) - 1) * 8 + "abcdefgh".index(f) for f in "abcdefgh" for r in "12345678"}
+
+
+def _placement_with(position: Position, square: int, letter: str) -> str:
+    """``position``'s placement field with ``letter`` on ``square``."""
+    rows = []
+    for rank in range(7, -1, -1):
+        row, empty = "", 0
+        for file in range(8):
+            sq = rank * 8 + file
+            piece = letter if sq == square else position.piece_at(sq)
+            if piece is None:
+                empty += 1
+                continue
+            if empty:
+                row, empty = row + str(empty), 0
+            row += piece
+        rows.append(row + (str(empty) if empty else ""))
+    return "/".join(rows)
+
+
+def _phantom_ep_probe(position: Position) -> Position | bool | None:
+    """python-chess generated an en-passant capture onto a FEN's en-passant
+    square without asking whether the opposing pawn stands behind it; the
+    native generator only does when it does. For such a square (on the rank a
+    double push skips, itself empty, no opposing pawn behind it) this is the
+    same position with that pawn put behind it, whose legal en-passant
+    captures are the ones python-chess allowed -- or, when a king stands
+    behind it (no pawn can be put there), True: every pseudo-legal capture
+    onto it counts, king safety unchecked. None when there is no such square.
+    Every such FEN is one python-chess itself called invalid."""
+    ep = position.ep_square
+    white = position.turn
+    if ep is None or ep // 8 != (5 if white else 2) or position.piece_at(ep) is not None:
+        return None
+    landing = ep - 8 if white else ep + 8
+    pawn = "p" if white else "P"
+    behind = position.piece_at(landing)
+    if behind == pawn:
+        return None
+    if behind in ("K", "k"):
+        return True
+    fields = position.fen(en_passant="fen").split()
+    fields[0] = _placement_with(position, landing, pawn)
+    probe = _position.from_fen(" ".join(fields))
+    return probe if probe.king_counts() == (1, 1) else None
+
+
+def _phantom_ep_captures(position: Position, probe: Position | bool | None) -> list[str]:
+    """The en-passant captures python-chess allowed onto ``position``'s
+    phantom en-passant square (see `_phantom_ep_probe`)."""
+    if probe is None:
+        return []
+    ep = cast("int", position.ep_square)
+    target = _position.square_name(ep)
+    if probe is not True:
+        return [m for m in cast("Position", probe).legal_moves() if m[2:4] == target and len(m) == 4
+                and position.piece_at(_SQUARE_INDEX[m[0:2]]) == ("P" if position.turn else "p")]
+    pawn = "P" if position.turn else "p"
+    origin_rank = ep // 8 - (1 if position.turn else -1)
+    return [_position.square_name(origin_rank * 8 + f) + target for f in (ep % 8 - 1, ep % 8 + 1)
+            if 0 <= f < 8 and position.piece_at(origin_rank * 8 + f) == pawn]
+
+
+def _legal_uci(position: Position, token: str, probe: Position | bool | None = None) -> str | None:
     """``token`` as the legal move python-chess's ``board.is_legal(Move.from_uci(
     token))`` accepted -- king-takes-own-rook castling (``e1h1``) as the
-    castle -- or None when it is not legal here. ``token`` has passed
-    ``_UCI_MOVE_RE``; one naming the same square twice raises python-chess's
-    ``Move.from_uci`` error, as it did."""
+    castle, and an en-passant capture onto a square with no pawn behind it as
+    `_phantom_ep_probe`'s ``probe`` reads it -- or None when it is not legal
+    here. ``token`` has passed ``_UCI_MOVE_RE``; one naming the same square
+    twice raises python-chess's ``Move.from_uci`` error, as it did."""
     if token[0:2] == token[2:4]:
         raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
     legal = position.legal_moves()
     if token in legal:
         return token
     castle = castling_as_two_square_move(position, token)
-    return castle if castle in legal else None
+    if castle in legal:
+        return castle
+    if token in _phantom_ep_captures(position, probe):
+        return token
+    return None
 
 
 def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
@@ -594,8 +672,9 @@ def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
             if token[0:2] == token[2:4]:
                 raise ValueError(f"invalid uci (use 0000 for null moves): {token!r}")
         return tokens
+    probe = _phantom_ep_probe(position)
     for token in tokens:
-        if _legal_uci(position, token) is None:
+        if _legal_uci(position, token, probe) is None:
             raise ValueError(
                 f"searchmoves contains a move that is not legal in this "
                 f"position: {token!r} (fen {fen!r})",
@@ -656,7 +735,11 @@ def _validated_position_history(
     # Include both clocks, castling, turn and legal EP state. Match the same
     # canonical FEN convention used by live Board.fen() callers; a phantom EP
     # square omitted by that convention does not discard the supplied history.
-    if board.fen() != requested.fen():
+    # A board reached through legal moves never has an en-passant square with
+    # no pawn behind it, so a requested FEN whose such square python-chess
+    # printed (a capture onto it looked legal there) never matched.
+    phantom_printed = bool(_phantom_ep_captures(requested, _phantom_ep_probe(requested)))
+    if phantom_printed or board.fen() != requested.fen():
         raise ValueError("history does not reproduce the requested final FEN")
     return root, validated
 

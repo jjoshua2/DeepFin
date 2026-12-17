@@ -9,9 +9,11 @@ promotion), king-takes-own-rook castling, illegal and malformed tokens, final
 FENs the history does not reach, and a grid of FEN spellings python-chess took
 (castling-field letters and order, counter spellings, placement markers).
 
-Two spellings no board prints still differ, and are pinned at the end: a king
-marked promoted (``K~``), and the searchmoves legality check on a FEN where a
-side does not have exactly one king.
+What still differs is pinned at the end: a king marked promoted (``K~``); the
+searchmoves legality check on a FEN where a side does not have exactly one
+king; and, on positions python-chess itself calls invalid, moves its generator
+allowed and the native one does not (a back-rank pawn's double push, capturing
+the king).
 """
 from __future__ import annotations
 
@@ -141,12 +143,24 @@ def test_random_games_match_python_chess(seed: int, root: str) -> None:
                 if origin != target:
                     _check_searchmoves(fen, [origin + target])
                     _check_searchmoves(fen, [origin + target + "q"])
-        _check_searchmoves(fen, [legal[0], "e2e4x"]) if len(legal) > 0 else None
+        _check_searchmoves(fen, [legal[0], "e2e4x"])
         # Errors past a cached prefix, and final FENs the history misses.
         _check_history(fen, root, (*snap, "a1a1"))
         _check_history(fen, root, (*snap, "zz"))
         _check_history(chess.STARTING_FEN if fen != chess.STARTING_FEN else root, root, snap)
         _check_history(fen.rsplit(" ", 2)[0] + " 99 99", root, snap)
+        if _ply % 5 == 0:
+            # Requested FENs naming every square of the rank a double push
+            # skips: python-chess printed such a square, pawn behind it or not,
+            # whenever a capture onto it looked legal.
+            fields = fen.split()
+            for file in "abcdefgh":
+                fields[3] = file + ("6" if board.turn else "3")
+                _check_history(" ".join(fields), root, snap)
+                rank = "5" if board.turn else "4"
+                for side in (-1, 1):
+                    origin = "abcdefgh"[("abcdefgh".index(file) + side) % 8] + rank
+                    _check_searchmoves(" ".join(fields), [origin + fields[3]])
         move = rng.choice(legal)
         # Play the king-takes-own-rook spelling of a castle when it has one.
         spelled = {"e1g1": "e1h1", "e1c1": "e1a1", "e8g8": "e8h8", "e8c8": "e8a8"}
@@ -190,6 +204,7 @@ def _fen_checks(fen: str, *, castling_only: bool = False) -> None:
         tokens.append("a2a3")
         if board is not None:
             tokens += [m.uci() for m in board.legal_moves][:6]
+            tokens += [m.uci() for m in board.generate_pseudo_legal_ep()]
     for token in tokens:
         _check_searchmoves(fen, [token])
     _check_history(fen, fen, ())
@@ -235,7 +250,7 @@ def test_counter_spellings_match_python_chess(counters: str) -> None:
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1",
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 extra",
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR   w  KQkq  -  0  1",
-    "rnbq~kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",  # '~' after no piece-in-row-count
+    "rnbq~kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",  # '~' after a black queen
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNQ~QKBNR w KQkq - 0 1",
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQ~KBNR w KQkq - 0 1",
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQ~~KBNR w KQkq - 0 1",
@@ -252,6 +267,11 @@ def test_counter_spellings_match_python_chess(counters: str) -> None:
     "4k3/8/8/8/8/8/8/R3K3 w K - 0 1",
     "1n2k3/8/8/8/8/8/8/4K3 b - - 0 1",
     "4k3/4R3/8/8/8/8/8/4K3 w - - 0 1",  # side not to move in check
+    "4k3/8/8/3P4/8/8/8/4K3 w - e6 0 1",  # en-passant square with no pawn behind it
+    "4k3/8/8/3P1P2/8/8/8/4K3 w - e6 0 1",
+    "4k3/8/8/r2P3K/8/8/8/8 w - e6 0 1",  # ... where the capture would expose the king
+    "4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1",
+    "4k3/8/8/8/3p4/8/8/4K3 b - e3 0 1",
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
 ])
 def test_odd_fens_match_python_chess(fen: str) -> None:
@@ -288,3 +308,18 @@ def test_searchmoves_skip_legality_without_one_king_a_side(fen: str) -> None:
         _validated_position_history(fen, root_fen=fen, root_moves=())
     with pytest.raises(ValueError, match="history root is not a valid standard-chess position"):
         _oracle_history(fen, fen, ())
+
+
+@pytest.mark.parametrize(("fen", "token"), [
+    ("4k3/8/8/8/8/8/8/P3K3 w - - 0 1", "a1a3"),  # a pawn on its own back rank
+    ("8/8/2kK4/8/Q7/8/8/8 w - - 0 1", "a4c6"),  # capturing the king
+    ("8/8/8/8/8/8/4K3/4Qk2 w - - 0 1", "e1f1"),
+])
+def test_searchmoves_refuse_what_python_chess_allowed_on_invalid_positions(fen: str, token: str) -> None:
+    """python-chess calls these positions invalid (a pawn on its back rank, the
+    side not to move in check) and its generator still allowed these moves;
+    the native generator does not, and the token is refused."""
+    assert not chess.Board(fen).is_valid()
+    assert _oracle_searchmoves(fen, [token]) == [token]
+    with pytest.raises(ValueError, match="not legal in this position"):
+        _validated_searchmoves(fen, [token])

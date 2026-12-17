@@ -39,7 +39,9 @@ from chess_anti_engine.position import (
     square_name,
     startpos,
 )
-from chess_anti_engine.position import castling_as_two_square_move as _castling_as_two_square_move
+from chess_anti_engine.position import (
+    castling_as_two_square_move as _castling_as_two_square_move,
+)
 from chess_anti_engine.mcts.search_options import (
     branch_note,
     OPTIONS_BY_NAME,
