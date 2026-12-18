@@ -275,7 +275,8 @@ def test_supervisors_use_the_shared_helper():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    for name in ("scripts/tied_control.py", "scripts/vlc_control.py", "scripts/vm_control.py"):
+    for name in ("scripts/tied_control.py", "scripts/vlc_control.py", "scripts/vm_control.py",
+                 "scripts/vk_control.py"):
         text = (root / name).read_text()
         assert "stop_child_group(child)" in text
         assert "child.poll()" not in text  # poll() reaps: the group could no longer be signalled safely

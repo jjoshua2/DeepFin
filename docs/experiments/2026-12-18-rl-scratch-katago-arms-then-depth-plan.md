@@ -4,6 +4,14 @@
 arms, and the reading rules each registration must copy. No GPU work starts from this file: every run below gets
 its own record, merged before launch, with the exact commands of the code it pins.
 
+**Amendment, 2026-12-18 (before any launch).** Step 1's arms A8 and A1 (soft and future policy targets together,
+soft weight 8 or 1) are replaced by one lever per line: A (soft target alone, weight 1) and U (future target
+alone, weight 0.15), beside M and S. The owner decided this on the pre-launch gradient shares: at soft weight 8
+the soft term takes about three quarters of the trunk gradient and the value term's share falls about four-fold.
+The family of three arms, the bound and the false-positive statement are unchanged; if both A and U read CLEAR
+GAIN, wave 2 adds the pair. The registration is [VK](2026-12-18-rl-scratch-vk-katago-arms.md); the body below is
+left as written.
+
 **Owner direction (2026-12-18).** The project does not go the SL-only or outside-data route: no further SL-base
 experiments ([SLP](2026-12-17-rl-slp-sl-base-scratch-recipe.md) stays DROP). Stockfish-mix games stay parked
 ([VS10](2026-12-10-rl-scratch-gumbel-arm-vs10-stockfish-tenth.md): harm at one depth, not adopted). The gap to
