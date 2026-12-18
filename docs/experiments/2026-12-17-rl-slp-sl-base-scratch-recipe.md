@@ -1,7 +1,9 @@
 # 2026-12-17 · SLP · Does the scratch loop's recipe improve the SL base?
 
 **[Verdict on 2026-12-18](#verdict-on-2026-12-18): DROP.** Generation 8 against the SL base at 256 simulations:
-−30.30 [−40.86, −19.81] over 2,000 games. The registration follows unchanged.
+−30.30 [−40.86, −19.81] over 2,000 games. The registration follows unchanged. An
+[exploratory head swap](#exploratory-head-swap-2026-12-18-slh) is appended after the verdict; it changes nothing
+above it.
 
 **Registration, before any GPU work.** Nothing is launched by this record. A coordinator who did not write it reviews,
 merges and launches it.
@@ -357,3 +359,114 @@ part failed".
 Evidence: `operations/SLP-20261217/` (`timeline.txt`, `early.json`, `verdict.json`, `shape.json`, `bench/`, `mem/`,
 `loop/gen_0001`…`gen_0008` collect and train manifests, `matches/early64`, `matches/final256`, `matches/report64`
 with per-game rows and PGNs) and `operations/SLP-20261217-job/` (pin, launch command and log, exit code).
+
+## Exploratory head swap, 2026-12-18 (SLH)
+
+**Exploratory. Not preregistered on main; it adopts nothing and changes no verdict above.** The plan is a file in
+the run folder, `operations/SLH-20261218/PLAN.md` (sha256 `a73147af…`), last modified at 01:05:36 on 2026-12-18;
+the first cell's game log was opened at 01:06:06 and its first game row is stamped 01:09:07. The plan's question,
+cells and reading rule are reproduced here.
+
+**Question (the plan's).** SLP's generation-8 EMA net lost 30.3 Elo [−40.9, −19.8] to the SL base at 256
+simulations. Which head carries the loss?
+
+**Cells (the plan's).** Each cell is 1,000 games: the first 500 openings of SLP's `openings/final.txt`, each played
+with both colours, at 256 simulations, with every other flag as SLP's final match (matched simulations, training
+shape, no noise, compile off, 600-ply cap scored as a draw, threefold, the production Syzygy pair, 128 concurrent
+games, seed 2026121703). The reference seat is the SL base (`a39f900c…`). Pin: SLP's `87f3593fe`.
+
+- **P**: the candidate plays the generation-8 net's policy with the SL base's value (`--candidate-value-from` the
+  SL base).
+- **V**: the candidate plays the SL base's policy with the generation-8 net's value (`--candidate-value-from` the
+  generation-8 net, `9f29a6ba…`).
+
+**Reading rule (the plan's; no verdict, no adoption).** Each cell's Elo with its pair-based 95 % interval, beside
+the plain result on the same 500 openings recounted from SLP's final match. A cell "carries the loss" if its
+interval is wholly below zero. Both, neither or one may. The two cells need not add up to the plain result.
+
+### Results
+
+Candidate against the SL base, 256 simulations, the same 500 openings in every row. "Plain" is not a new match: it
+is the rows with `opening_index` 0–499 of SLP's deciding match above.
+
+| Row | Policy from | Value from | Games | W / D / L | Pairs | Pentanomial LL / LD / DD+WL / WD / WW | Score | Elo [95 %] |
+|---|---|---|---:|---|---:|---|---:|---:|
+| Plain (SLP final, openings 0–499) | generation 8 | generation 8 | 1,000 | 200 / 497 / 303 | 500 | 40 / 158 / 191 / 87 / 24 | 0.4485 | −35.91 [−51.08, −20.88] |
+| P | generation 8 | SL base | 1,000 | 238 / 478 / 284 | 500 | 26 / 147 / 201 / 99 / 27 | 0.4770 | −15.99 [−30.58, −1.46] |
+| V | SL base | generation 8 | 1,000 | 235 / 513 / 252 | 500 | 26 / 119 / 223 / 110 / 22 | 0.4915 | −5.91 [−19.90, +8.07] |
+
+The interval is the one the verdict above uses: a pair is the two colour-swapped games of one opening, the score is
+the mean over pairs, the variance is the sample variance of the pair scores (n − 1), and score ± 1.96 standard
+errors is mapped to Elo through the logistic.
+
+Differences by opening (the candidate's pair score in one row minus its pair score in the other on the same
+opening; mean over the 500 openings ± 1.96 standard errors, in score units):
+
+| Difference | Mean ± half-width | 95 % interval |
+|---|---:|---:|
+| P − plain | +0.0285 ± 0.0299 | [−0.0014, +0.0584] |
+| V − plain | +0.0430 ± 0.0292 | [+0.0138, +0.0722] |
+| V − P | +0.0145 ± 0.0297 | [−0.0152, +0.0442] |
+
+**Recount.** Every number in the two tables was rebuilt from the per-game rows, and games, W/D/L, score, Elo and
+interval again from the PGN tags (the candidate identified by player name); games, pairs, pentanomial, score, Elo
+and interval agree with each cell's `results.jsonl` in every digit. The opening position, the opening moves and
+the colour of each game agree row by row across the three game files for all 500 openings, and `openings500.txt`
+is byte-identical to the first 500 lines of `final.txt` (sha256 `08f24c7f…`, the digest in both cells' result
+rows). The three files hold different games: compared game by game (same opening, same colours), the move sequence
+is identical in 0 of 1,000 games for P and V, 1 of 1,000 for P and plain, and 0 of 1,000 for V and plain.
+
+**Settings, as the result rows and PGN tags record them.** Both seats in both cells: training shape with `c_scale`
+0.1, topk 16, `c_visit` 50, cold tree, `repetition_draw` `any_twofold`, temperature 0.1, no root noise; threefold;
+no game reached the 600-ply cap (longest 265 plies in P, 277 in V); Syzygy, 6 pieces; pin `87f3593fe`. The search
+settings equal the plain match's. P records candidate `9f29a6ba…` with its value from `a39f900c…`; V records
+candidate `a39f900c…` with its value from `9f29a6ba…`; the reference is `a39f900c…` in both. The run folder's copy
+of the generation-8 net has the digest of SLP's `loop/gen_0008/train/model_avg.pt`. Each cell: exit 0 on its
+first attempt, not truncated, no resumed pair, no paused second, game log agrees.
+
+### Reading by the plan's rule
+
+- **P's interval is wholly below zero** (−30.58 to −1.46), so by the rule P "carries the loss".
+- **V's interval holds zero** (−19.90 to +8.07), so by the rule V does not.
+
+What the data resolve, and what they do not:
+
+- Resolved: the generation-8 policy with the SL base's value scores below the SL base (P, upper bound −1.46 Elo).
+- Resolved: the SL base's policy with the generation-8 value scores above the plain generation-8 net on the same
+  openings (V − plain +0.0430 [+0.0138, +0.0722]).
+- Not resolved: V against the SL base. Its interval holds zero and also holds a loss of 19.90 Elo, so "the
+  generation-8 value costs nothing" is not shown.
+- Not resolved: P against plain (+0.0285 [−0.0014, +0.0584]).
+- Not resolved: V against P (+0.0145 [−0.0152, +0.0442]). The rule names P and not V, but the two cells are not
+  separated from each other; the data do not rank the two outputs.
+- Not resolved: whether the two cells add up. P and V sum to −21.90 Elo against −35.91 for plain; the same
+  contrast by opening (plain − P − V + 0.5, in score units) is −0.0200 [−0.0553, +0.0153].
+
+Every interval here is a single 95 % interval. Two cells and four contrasts were read, and none is corrected for
+that; P's upper bound is 1.46 Elo from zero.
+
+### Limits
+
+- **Each cell swaps a whole network's output, not a head on a shared trunk.** The two nets are separate
+  checkpoints, each with its own trunk. The hybrid seat runs both complete nets on the same input and takes the
+  policy from one and the WDL value from the other (`chess_anti_engine/eval/hybrid_value.py`). "Head" in the
+  question means that output; the trunk that produces it goes with it.
+- **500 openings, 1,000 games per cell.** The half-widths are 14 to 15 Elo per row and about 0.03 in score for a
+  difference between two rows (about 21 Elo near an even score).
+- **The plain match had been played, and its 2,000-game result read, before the plan was written**; only P and V
+  are new games. On the other 500 openings of that match the plain result is −24.71 [−39.44, −10.07].
+- **One seed.** All three rows use match seed 2026121703, and the generation-8 net is one training line;
+  training-seed variance is outside every interval.
+- **The hybrid seat runs two forwards per evaluation.** At matched simulations this costs time and not search:
+  1,000 games took 3,795 s (P) and 3,928 s (V), against 5,542 s for the plain match's 2,000. No cell played the
+  hybrid seat with both outputs taken from the same net, so the two-forward seat is not checked against a plain
+  seat by a game here.
+- **The matches use `c_scale` 0.1 in both seats; the pilot's self-play used 1.0** (and `in_tree_twofold` against
+  the matches' `any_twofold`). Both generation-8 outputs were trained under that search and are read here under
+  another, at 256 simulations only.
+
+Evidence: `operations/SLH-20261218/` (`PLAN.md`, `run.sh`, `run.log`, `openings500.txt`, `nets/`, and the cells
+`P/` and `V/`, each with `games.jsonl`, `games.pgn`, `results.jsonl`, `play.log`, `rc`). The plain rows are
+`operations/SLP-20261217/matches/final256/games.jsonl`, `opening_index` 0–499. The scratch main line (VM) was
+paused for these cells; see that record's
+[second launch deviation](2026-12-17-rl-scratch-vm-main-line.md#second-launch-deviation-2026-12-18).
