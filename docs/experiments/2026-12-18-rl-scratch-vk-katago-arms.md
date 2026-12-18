@@ -1,0 +1,361 @@
+# 2026-12-18 · VK · Do KataGo's auxiliary policy targets or policy-surprise weighting clearly help the scratch main line?
+
+**Registration, before any GPU work.** Nothing is launched by this record; a coordinator who did not write it
+reviews, merges and starts it. It implements step 1 (wave 1) of the
+[plan](2026-12-18-rl-scratch-katago-arms-then-depth-plan.md): the lines, the size, the yardstick and the verdict
+rule are the plan's. Mechanics (supervisor, child, identity check, recovery) are
+[VM](2026-12-17-rl-scratch-vm-main-line.md)'s for several interleaved lines, with
+[VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md)'s per-line stop. Where the code forced a difference from the
+plan it is listed under [Deviations from the plan](#deviations-from-the-plan).
+
+**Launch dependency.** VK forks from the newest sealed main-line run at launch time: VM (`VM-20261219`, final
+boundary generation 351), or VM's continuation if it ran (then generation 447). The parent is named in the permit
+with its end seal; the boundary B is read from the parent, not written here. VK needs a pin that contains the
+learn-step settings of #2043 and the supervisor fix of #2040.
+
+## Hypotheses
+
+Each arm is read against M, the main line continuing unchanged. The gap to close is hundreds of Elo, so the run is
+sized to show a clear gain, not to rank small ones.
+
+- **A8 (auxiliary policy targets, KataGo's weights).** Training the soft-policy head on the main target at
+  temperature 4 (weight 8) and the future-policy head (weight 0.15) gives the trunk more policy signal per row and
+  yields a clearly stronger net after 24 generations. KataGo reports a 1.30× training-speed factor for its
+  auxiliary policy targets and that the soft target "appears to greatly improve" policy learning; neither is a
+  measurement on chess or under Gumbel.
+- **A1 (the same, soft weight 1).** Weight 8 may dilute the value term's share of the trunk gradient on a line
+  whose value settings were tuned at the current shares; weight 1 is the only value this codebase has run.
+- **S (policy-surprise weighting).** Weighting each row's main policy term by `0.5 + 0.5 · KL_i / mean KL` puts the
+  policy gradient on the positions where search disagreed with the net, and yields a clearly stronger net.
+  KataGo's notes call it "one of the larger improvements" between two runs, without a number.
+
+## Lines
+
+Four lines fork the parent's final boundary B with its full state (raw net and optimizer, EMA, playing average,
+replay window, presentation history, opening cursor, dup sketch, openings-seen set) into a new private directory
+`VK-<YYYYMMDD>` outside every bank. Each line holds its own copy of the retained lineage (new inodes in every
+line; `verify` refuses a hard link to the parent or to another line). Nothing is written in the parent. Each line
+gets N = 24 generations, B+1 … B+24, in the fixed order `M-<B+1>`, `A8-<B+1>`, `A1-<B+1>`, `S-<B+1>`, `M-<B+2>`, …,
+`S-<B+24>`; 3,840 games a generation.
+
+| Line | Train settings against the parent's |
+|---|---|
+| **M** | none (control) |
+| **A8** | `w_soft` 8.0, `soft_policy_temp` 4.0, `w_future` 0.15 |
+| **A1** | `w_soft` 1.0, `soft_policy_temp` 4.0, `w_future` 0.15 |
+| **S** | `policy_surprise_mix` 0.5 |
+
+`w_moves_left` stays 0 in every line. Every line, M included, also runs the observation-only gradient probe
+(`trunk_grad_probe`), see the deviations. **Collection is identical in every line and identical to the parent's**:
+the parent's sealed collect settings, heads-only forward, same search (Gumbel, 100 searches on full moves, 16 on
+fast moves, full share 0.25, 16 candidates, `c_visit` 50, `c_scale` 1.0, resign on, tablebase adjudication). The
+lines differ in the learn step only; each line plays its own games with its own net. Everything else in the train
+settings is the parent's (lr 2.5e-4 flat with nothing re-applied, value-head multiplier 0.5, sqrt game weighting,
+the parent's `w_wdl`, EMA 0.996, two-generation replay), read from the parent's sealed generation-B manifests and
+checked against these values as VM does.
+
+The table lives once in the code: `LEVERS` in [`scripts/vk_checks.py`](../../scripts/vk_checks.py), with every
+other name taken from the learn step. `tests/test_vk.py` binds those names to the learn step's own tables.
+
+### Choices fixed before launch (the plan's)
+
+- **A is two levers on purpose.** Soft policy and future policy are switched on together, as KataGo runs them. A
+  reading on A8 or A1 is a reading on the pair.
+- **A, two soft weights**, one line each, for the reason in the hypotheses. The trunk-gradient share of every term
+  and the norms of the two auxiliary heads are recorded per generation (the heads have had no gradient for about
+  350 generations; at the fork they hold what weight decay left).
+- **A, soft target derived in the learn step** from the stored main target at temperature 4, so collection and
+  stored rows are the same as M's. Under Gumbel the main target already covers every legal move through completed
+  Q, so it is denser than the visit-count target KataGo's claim was made on.
+- **A, future policy as stored.** It is the mover's own move two plies on, taken from that ply's search whether
+  full or fast (about three in four are fast). KataGo's is the opponent's reply on the next move. Stated, not
+  changed.
+- **S, three stated differences from KataGo.** KataGo resamples whole rows by this weight, measures surprise
+  against the noised prior, and lets very surprising fast-search positions into the data. Here the weight
+  multiplies the main policy term only (the value term already carries the square-root game weight), the prior is
+  the stored root prior, and fast moves still store nothing. KL is KL(search target ‖ prior), recomputed from the
+  stored fields; the mean is over the policy rows of the row's own collected generation, so a row has the same
+  weight in both presentations. Weights are not capped; their distribution is recorded.
+- **Pin at the fork.** Generation B was sealed at the parent's revision, before the lever settings existed, so its
+  manifests carry none of them. That pin and those lever-free settings are accepted for the fork boundary only, in
+  every line (the learn step leaves a lever setting at its off value out of the record, so the parent's manifests
+  still equal what this revision records for the same settings). Every generation VK writes must carry VK's own
+  revision and the line's registered settings. A parent whose boundary already carries a lever setting is refused.
+
+## Code and commands
+
+[Supervisor](../../scripts/vk_control.py), [generation child](../../scripts/rl_vk_phase.py),
+[lines, fork and generation checks](../../scripts/vk_checks.py), [panel](../../scripts/vk_panel.py). They reuse
+VM's and VLC's reviewed pieces unchanged: the parent authentication and lineage inventory (`scripts/vm_checks.py`),
+the generation audit (`tied_phase_checks.Phase` through `VlcPhase`), the admission check, the safety stop, the
+identity collect, the group stop of #2040 (`chess_anti_engine/utils/child_group.py`), the match arguments and the
+estimator (`scripts/tied_matches.py`).
+
+ROOT is a clean detached worktree at the merge commit of this record's PR (after #2043), with all six native
+modules built for both CPython 3.10 (producer) and 3.13 (CPU), verified as VM's were
+(`scripts.tied_control.native_inventory(ROOT)`). CPU_PY is CPython 3.13 with CPU-only PyTorch. PERMIT is a private
+JSON file with exactly these fields:
+
+| Field | Content |
+|---|---|
+| run | absolute path of the new `VK-<YYYYMMDD>` directory, outside every bank, ROOT and the parent |
+| bank | the scratch bank root |
+| revision, native | the merge commit and `native_inventory(ROOT)` |
+| gpu_python | the CPython 3.10 interpreter VSC used (the identity check compares the stack) |
+| vsc | the `VSC-20261216` directory (its `end.json` must hash to VSC's end seal) |
+| parent | `{"run": "<sealed VM-kind run>", "end_sha256": "<its end seal>", "line": "V", "decision": null, "unread_continue_m": null}` |
+
+```sh
+"$CPU_PY" -IB "$ROOT/scripts/vk_control.py" run    --permit "$PERMIT" --sha256 "$PERMIT_SHA"
+"$CPU_PY" -IB "$ROOT/scripts/vk_control.py" resume --permit "$PERMIT" --sha256 "$PERMIT_SHA" --start-sha256 "$START_SHA"
+"$CPU_PY" -IB "$ROOT/scripts/vk_control.py" verify --permit "$PERMIT" --sha256 "$PERMIT_SHA" --end-sha256 "$END_SHA"
+```
+
+Keep START_SHA, the SHA-256 of `<run>/start.json`, outside the run. After exit 75 (a resumable stop) clear its
+cause and run `resume`: it continues at the first unsealed job, so with the line that was interrupted, never back
+at M. After exit 0 keep END_SHA, printed by the supervisor. `verify` recounts the run offline and prints, for every
+line that did not stop, its `continue_from` boundary (with the train settings it carries beyond the parent's) and,
+per line, the cumulative elapsed job seconds, the generations sealed and the seconds lost to interrupted or failed
+attempts.
+
+At the claim the supervisor also proves that every line's settings (the parent's plus the line's lever) build,
+validate and are recorded unchanged by this revision's settings class, and that the lever names are the learn
+step's own; a table the learn step would refuse or ignore refuses the claim, before any GPU work.
+
+## Pre-entry identity check
+
+The first job (I) is VM's and VLC's: VSC's first heads-only collect (seed 2026121601) repeated at the new pin after
+a fresh GPU gate, compared with `VSC-20261216/0_2_T` on the seed, actor, openings, worker seeds, games, rows,
+plies, shards, ordered starts, game bytes, decoded arrays and VSC's identity digest. **Any difference, or any
+failed check, stops entry** (terminal, `stopped.json`); no generation starts. It shows that the collect path at
+this pin still produces the same games from the same inputs. It does not cover the learn step, which is what this
+run changes; that is what the per-generation lever check below is for.
+
+## Every lever is proven live, every generation
+
+The repo's standing defect is a setting that is accepted and then ignored. So a line's lever is not taken from
+its settings: `vk_checks.lever_live` reads the generation's sealed train manifest (the summary the learn step
+wrote off its own objects) and rejects the generation unless it shows the lever acting. The child runs the check
+before it seals the generation, and the supervisor runs it again from the sealed files.
+
+| Line | Realised settings | Observation that the lever acted |
+|---|---|---|
+| A8, A1 | the manifest's recorded settings equal the line's; `aux_targets.realised_weights` (read off the arguments the loss was called with) are the line's `w_soft` and `w_future`, with `w_moves_left` 0; `soft_target.temperature` is 4.0 | soft and future targets on the rows of both window generations (soft rows = policy rows > 0, future rows > 0); `soft_policy_loss` and `future_policy_loss` positive; the `policy_soft` and `policy_future` heads' parameter norms differ between the start and the end of the phase; both terms have a positive gradient norm on the shared trunk in the probe, at the line's weights |
+| S | the manifest's recorded settings equal the line's; `policy_surprise.mix` is 0.5 | in both window generations: weighted rows > 0, not the all-one fallback, weight max > min, weight mean 1; the rows actually presented carry the weights |
+| M | the manifest's recorded settings equal the parent's plus the probe | **absence** of all three: no `aux_targets` record, no `policy_surprise` record, no auxiliary loss column, and only the policy and value terms in the gradient probe |
+
+An arm must also show no other arm's lever (A8 with a surprise record, or S with an auxiliary record, is
+rejected). A generation that fails is rejected like any other invalid generation: terminal for the run
+(`stopped.json`), nothing replayed. The child additionally refuses, before any collect, a settings object whose
+lever fields are not exactly the line's registered values. What was observed is stored in the generation's row of
+the end seal and printed in its `health` line.
+
+## Stops
+
+VM's and VLC's, nothing new. Terminal for the whole run (exit 13): a generation the child's or the supervisor's
+checks reject (the lever check is one of them), **M's** false-resignation stop (Wilson lower bound of the line's
+pooled wrong resignations above 2.5%), the identity check, the failure caps (the second failure of one job, the
+fourth in the run), the budget. **An arm's false-resignation stop ends that arm only** (VLC's rule for a line other
+than M): its later generations are skipped, the other lines continue to the end seal, and the arm reads UNREAD.
+Resumable (exit 75): markers (`VK-…/STOP|PAUSE`, any `<line>/loop/STOP|PAUSE`, the bank's `STOP_ALL` and
+`run_VLRQ/loop/PAUSE`), signals, 30 minutes of GPU-gate refusals, the disk and memory floors. Children are stopped
+only through the shared group helper of #2040, and a job's log is hashed only once its whole process group is
+gone, so a pause inside a generation is resumable. **No strength match runs during the run.** Each validated
+generation prints one `health` line: line, generation, games, rows, resignation counts, the Wilson bound, probe KL,
+held-out EMA value NLL and policy CE, value step ratio, updates, collect and learn seconds, the lever observation,
+free disk.
+
+## Budget, disk, openings
+
+- **GPU**: 96 generation jobs (4 lines × 24) at about 5.6 to 7 minutes = 9 to 11.2 hours, plus 5 minutes of
+  identity collect and four CPU copies. One interleaved round of four generations is about 23 to 28 minutes.
+  **Wall budget 96 h** from the claim, as VM's; expiry is terminal.
+- **Disk**: keep everything, nothing is pruned while live. The claim requires
+  `4 × L + 1 GiB + 96 × 640 MiB + 300 MiB + 10 GiB`, where L is the size of one copy of the parent's retained
+  lineage, measured from the parent at the claim (VM's copy was about 4 GiB at generation 255; it grows with every
+  generation). That is **71.3 GiB plus four lineage copies: about 87 to 95 GiB free** for L between 4 and 6 GiB.
+  The supervisor prints the exact figure and refuses the claim below it. Afterwards each dispatch needs only the
+  next job plus the 10 GiB floor, and a running child 8 GiB; a shortfall pauses (exit 75).
+- **Openings**: each line carries the parent's opening cursor and draws its own games from it, as VM's line did.
+
+## Deciding yardstick
+
+After the end seal, the Stockfish panel of VM generalised to four lines
+([`scripts/vk_panel.py`](../../scripts/vk_panel.py), tested in `tests/test_vk_panel.py`).
+
+- **Cells (128)**: for each line its last four playing averages. Block j (0–3) holds generation B+21+j of every
+  line on the opening chunks VM's block j uses (chunks 2j, 2j+1, 2j+8, 2j+9 of the Ladder 3 book), both colours,
+  at 100 and at 256 simulations: 32 cells and 1,600 opening pairs per depth for each line. Each cell is played by
+  `scripts/bt4_node_odds_match.py` with the arguments of a VM panel cell (same Stockfish binary, book, Syzygy pair,
+  threefold, training-shape Gumbel search, seed).
+- **Pilot (held out)**: the last generation of each of the four lines on chunks **20 and 21** (openings
+  2000–2199), at each depth starting from VM's start rungs (e2350 at 100, n768 at 256). The book has 2,400
+  openings, chunks 0–23; the panel uses 0–15, VM's pilot used 16–17 and VM's continuation is registered on 18–19,
+  so 20–21 is the next pair no pilot has used. A rung is chosen when all four scores lie in 0.30–0.70. Otherwise
+  step one rung: a stronger Stockfish when any score is above 0.70 and none is below 0.30, a weaker one when any is
+  below 0.30 and none is above 0.70. When neither helps (both at once, the ladder ends, a repeat, or 4 rungs
+  tried), the tried rung whose mean is nearest 0.5 is chosen. Pilot games never enter the panel; `decide` refuses
+  rungs that are not the pilot's own choice.
+- **Estimator**: for each arm, arm minus M at each depth, pooled over the four block pairs with
+  `scripts/tied_matches.py`'s estimator: a point and a standard error SE in Elo. The panel's interval does not hold
+  the difference between two snapshots of one line (about 10 Elo a net in VLR's estimate, 50 Elo² on a
+  difference), so the rule's bound is `1.96 · sqrt(SE² + 50)`, about ±21.
+
+**Verdict, per arm, at 256 simulations:**
+
+- **CLEAR GAIN**: point − bound > 0. The arm becomes the main line.
+- **HARM**: point + bound < 0. Dropped.
+- **NO CLEAR GAIN**: anything else. The lever stays off. This is deliberate: an arm that cannot show itself on
+  this panel is not what the plan is looking for.
+- **UNREAD**: a cell of the arm or of M is missing; a validity band is violated (a line's mean score at 256
+  outside 0.25–0.75, a block outside 0.10–0.90); the arm ended on its false-resignation stop; or the arm's
+  cumulative elapsed job time differs from M's by more than 5% (or is unknown). In the time case the equal-time
+  rule of [VHD](2026-12-15-rl-scratch-gumbel-vhd-head-step.md) applies; it is not implemented here and needs its
+  own registered amendment before that arm is read.
+
+The 100-simulation word and the plain ±1.96·SE intervals at both depths are reported beside it and decide
+nothing. If more than one arm reads CLEAR GAIN, `next_main_line` in the decision file names the one with the
+larger 256-simulation point estimate; with none it names M.
+
+**What a reading means.** Three arms share one control. With the wider bound the chance that at least one reads
+CLEAR GAIN with no true effect is about 7% (on the opening-sampling interval alone it would have been 15–20%).
+A gain counts as established only when it repeats: wave 2 keeps M running beside the adopted line, 24 more
+generations each, and the gain is established if the adopted line minus M reads CLEAR GAIN again on wave 2's own
+panel. That is a second reading of the same two lineages on new nets and new games, not an independent fork. Wave
+2 is registered separately.
+
+`W` is a clean worktree at the VK run's revision, `PY` the producer interpreter, `RUN` the sealed VK run, `END` its
+end seal (the digest given to `vk_control.py verify`), `BANK` the scratch bank, `O` a directory outside the run and
+the bank, `B` the run's base generation (`start.json`). The block is VM's: restartable, a sealed cell is skipped, a
+clean gate refusal (exit 8, no files written) is retried every 20 s up to 30 times with each refused log kept, any
+other failure stops the block with the cell left unsealed. A cell is write-once. An interrupted pilot step is
+continued: `P pilot` names a partly sealed rung as "next" again.
+
+```bash
+set -euo pipefail
+: "${W:?}" "${PY:?}" "${RUN:?}" "${END:?}" "${BANK:?}" "${O:?}"
+cd "$W"; [[ -z "$(git status --porcelain)" ]]; mkdir -p "$O"
+P() { PYTHONPATH="$W" "$PY" scripts/vk_panel.py "$@" --run "$RUN" --bank "$BANK" --out "$O" --end-sha256 "$END"; }
+cell() {  # cell <label> [rungs-json]: skip if sealed; retry a clean gate refusal; stop on any other failure
+  local label=$1 rungs=${2:-} d args n k log rc
+  if [[ $label == pilot_* ]]; then d="$O/pilot/$label"; else d="$O/cells/$label"; fi
+  [[ -e "$d/DONE" ]] && return 0
+  args=$(P argv --label "$label" ${rungs:+--rungs "$rungs"})  # a plain assignment: set -e stops on failure
+  mapfile -t A <<< "$args"
+  for n in $(seq 1 30); do
+    k=0; while [[ -e "$O/$label.$k.log" ]]; do k=$((k + 1)); done  # never overwrite an earlier run's log
+    log="$O/$label.$k.log"; rc=0
+    PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$log" 2>&1 || rc=$?
+    if (( rc == 0 )); then P seal --label "$label" ${rungs:+--rungs "$rungs"}; return 0; fi
+    if (( rc == 8 )) && ! compgen -G "$d/games_*" > /dev/null && ! compgen -G "$d/settings_*" > /dev/null; then
+      sleep 20; continue  # refused at the gate before any work: not an attempt
+    fi
+    echo "cell $label: exit $rc (log $log); left unsealed, stopping" >&2; exit 1
+  done
+  echo "cell $label: GPU gate refused 30 times; rerun the block later" >&2; exit 1
+}
+next() { P pilot | "$PY" -c "import json,sys;print(json.load(sys.stdin)['$1'].get('next',''))"; }
+plan() {  # plan pilot <depth> <rung> | plan panel <rungs-json>: the registered labels, in order
+  PYTHONPATH="$W" "$PY" -c "import json,sys;from scripts import vk_panel as v
+s=v._start(v.Path(sys.argv[1]), dict(v.START_RUNG), sys.argv[2])
+rows=v.pilot_rows(s, sys.argv[4], sys.argv[5]) if sys.argv[3]=='pilot' else v.plan(s, json.loads(sys.argv[4]))
+print(' '.join(r['label'] for r in rows))" "$RUN" "$END" "$@"
+}
+# Pilot: play the cells of each rung `P pilot` names as "next", until both depths say "chosen".
+for s in 100 256; do
+  rung=$(next "$s")
+  while [[ -n "$rung" ]]; do
+    labels=$(plan pilot "$s" "$rung")
+    for label in $labels; do cell "$label"; done
+    rung=$(next "$s")
+  done
+done
+RUNGS=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin);print(json.dumps({s:d[s]['chosen'] for s in d}))")
+# Panel: the 128 registered cells, then the decision.
+labels=$(plan panel "$RUNGS")
+for label in $labels; do cell "$label" "$RUNGS"; done
+P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm is UNREAD, still written
+```
+
+`decide` writes `decision.json` whole or not at all. A missing cell gives that arm (every arm, if the cell is M's)
+an UNREAD verdict in a written decision, with exit 1; if the block stopped on a dead cell, run the `P decide` line
+alone to record it. A wrong end seal, rungs that are not the pilot's, a seal outside the plan or a sealed cell
+whose evidence changed raise and write nothing. `P check --rungs "$RUNGS" --decision-out "$O/decision.json"`
+recounts a written decision from its cells; the comparison is structural with floats equal within 1e-9 relative,
+so it does not depend on the interpreter that wrote the file (VM's
+[first launch deviation](2026-12-17-rl-scratch-vm-main-line.md#launch-deviation-2026-12-18)). A line ended by its
+false-resignation stop has no cells; the plan then lists the remaining lines' cells only. Matches use VM's rates:
+about 0.2 GPU h per depth for the pilot and 2 to 3 h for the panel (the plan budgets about 4 h of matches).
+
+## Mechanism readings (reported in the verdict, deciding nothing)
+
+Available from the sealed generations, with no new measurement code (each generation's row in the end seal holds
+the lever observation; the rest is in its train manifest):
+
+- **Per-term loss values**: `losses` (total, main policy, value, and for A8/A1 `soft_policy_loss` and
+  `future_policy_loss`). For S the reported `policy_loss` is the weighted term; the held-out policy CE stays
+  unweighted.
+- **Trunk-gradient share of every term**, before and after each phase, on the phase's first planned batch
+  (`trunk_grad_probe`), in every line.
+- **Auxiliary head norms** at the fork and at the end: `head_param_l2_start` of generation B+1 and
+  `head_param_l2_end` of generation B+24, for the `policy_soft` and `policy_future` heads (A8/A1 only; the record
+  exists only where the head is trained).
+- **Surprise-weight distribution** (S): per collected generation the weight and KL distributions (mean, min, max,
+  p50, p99), zero-KL rows, rows without a stored prior, and the mean weight over the rows presented.
+- **Learn-step seconds, collect seconds, rows and updates** per generation (`health`), and elapsed job seconds per
+  line (`verify`).
+- Held-out EMA value NLL and policy CE and the probe KL per generation, as in VM.
+
+Not available without new code, so not reported: **policy entropy of the target and of the prior** (no generation
+records it), **value calibration as in the VLW record** (that was a separate calibration job, not run here), and
+auxiliary head norms on M and S (the heads are not trained there and no record is written).
+
+## Recovery
+
+**The parent run must stay in place, unchanged, until VK has ended and been verified.** Every `run`, `resume` and
+`verify` re-authenticates the parent and re-measures its lineage; archiving it blocks resume and verify (not
+terminal: restoring the files fixes it).
+
+A paused run resumes with the `resume` command. A terminal stop leaves the parent's boundary untouched as the main
+line; nothing in the parent changes, so a corrected VK run forks from the same boundary into a new `VK-<date>`
+directory. The boundary's dup sketch and openings-seen set are copied into every line but are not in the rehashed
+inventory (the collect two generations later prunes them by design); they are bound by the digests in the
+boundary's collect manifest, checked at the copy and again by each line's first child before its collect.
+
+## Confounds and limits
+
+- KataGo's reported gains are training-speed factors of 1.25× to 1.65× a technique, on Go. On a line that gains a
+  few tens of Elo over 24 generations, a factor of that size is a gain below the bound: an arm with a true +10
+  reads CLEAR GAIN about one time in seven. VK can find a technique that does clearly more than that here; it is
+  unlikely to detect, and cannot rank, techniques that do only what KataGo reports.
+- Lines differ in the learn step only, but each line plays its own games, so a difference is the lever plus its
+  effect on the data it then trains on. That is the quantity of interest. A8 and A1 carry two levers each.
+- The snapshot term in the bound is VLR's estimate, not re-measured; VHD's blocks at 256 spread more than their
+  own standard errors (between-block SD 29 against about 16).
+- The panel's Stockfish rungs and direct matches between scratch nets have disagreed before; the rule reads the
+  panel only. The 256-search ruler was near its top rung at generation 151; the pilot picks the rung again.
+- The lines are interleaved, so host load and pauses fall on all four about equally, and a pause's lost time is
+  counted apart from the elapsed job time the 5% rule reads.
+
+## Deviations from the plan
+
+- **The gradient probe is on in every line and every generation, M included.** The plan asks for the first
+  generation's trunk-gradient share of every term. The probe is a train setting (`trunk_grad_probe`), and a line's
+  settings are constant over its generations, so it is on throughout, and on in M so that the lines stay
+  comparable and M's shares are the reference. M's recorded train settings therefore differ from the parent's by
+  this one flag. It is observation only: it draws no random number, writes no gradient and steps no optimizer, and
+  #2043's test shows the trained weights bit-identical with it on. Its cost is two extra forward and backward
+  passes over one batch per generation.
+- **Policy entropy of target and prior, and value calibration, are not reported** (the plan lists them among the
+  mechanism readings): nothing in the sealed generations records them and this registration builds no new
+  measurement code.
+- **The equal-time reading is not implemented.** The plan reads an arm that is not within 5% of M's elapsed time by
+  VHD's equal-time rule; here such an arm reads UNREAD and that rule needs its own registered amendment.
+  "Elapsed time" is the sum of the supervisor's clocks over the jobs that produced the line's sealed generations
+  (the child's startup and gate included); interrupted or failed attempts and gate refusals are reported apart
+  and not counted, so an owner pause that happens to fall on one line does not make it unread.
+- **The pilot chunks are 20–21.** No pilot has used them. Strictly, no chunk of this book is unread by every
+  earlier run: arm [VG](2026-12-11-rl-scratch-gumbel-arm-vg-resign.md)'s panel (2026-12-11) played all 24 chunks
+  with far older nets. The pilot starts at VM's registered start rungs, not at a rung chosen by VM's own pilot.
+- **Every rejected generation is terminal for the run**, as in VM and VLC: a line whose lever is shown inert
+  stops all four lines, not only itself. Only an arm's false-resignation stop is per-line.
