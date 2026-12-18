@@ -268,6 +268,9 @@ def mirror_sample(s: ReplaySample, *, input_history_encoding: str | None = None)
     out.has_sf_volatility = getattr(s, "has_sf_volatility", None)
 
     out.search_wdl = None if getattr(s, "search_wdl", None) is None else np.asarray(s.search_wdl, dtype=np.float32)
+    # A value in the row's own point of view: mirror-invariant, copied.
+    short_value = getattr(s, "short_value_target", None)
+    out.short_value_target = None if short_value is None else np.asarray(short_value, dtype=np.float32).copy()
     out.future_sf_regret_sum = getattr(s, "future_sf_regret_sum", None)
     out.future_sf_regret_d95 = getattr(s, "future_sf_regret_d95", None)
     out.future_sf_regret_d98 = getattr(s, "future_sf_regret_d98", None)

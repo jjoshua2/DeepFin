@@ -59,6 +59,7 @@ from chess_anti_engine.simple_rl.stockfish_opponent import (
     stockfish_summary,
 )
 from chess_anti_engine.stockfish.pid import DifficultyPID
+from chess_anti_engine.utils.short_value import SHORT_VALUE_FLAG, parse_short_value_horizons
 from chess_anti_engine.utils.claimable_outcome import (
     DEFAULT_DRAW_RULE,
     DRAW_RULE_THREEFOLD,
@@ -191,13 +192,39 @@ class CollectSettings:
     collect_devices: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
     search_heads_only: bool = False
+    # Short-term value targets (utils/short_value.py). "" (default) = off: finalize builds nothing, the rows
+    # and every record are what they were. Otherwise registered horizons (mean plies; SHORT_VALUE_HORIZONS),
+    # increasing and comma-separated ("8", "4,8"; a string so the recorded value round-trips through JSON
+    # unchanged): each written row whose remaining plies all carry a search value stores, per horizon, the
+    # exponentially weighted average of the search root values (W, D, L) from its own ply on, filled with the
+    # game's outcome past the last ply (row field ``short_value_target``). The games are the same games: the
+    # setting changes what a row stores, never a search or a move. Trained only by learn's ``w_short_value``.
+    short_value_horizons: str = ""
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
         out = asdict(self)
         if not self.search_heads_only:
             del out["search_heads_only"]
+        if not self.short_value_horizons:
+            del out["short_value_horizons"]
         return out
+
+
+# CollectSettings fields added after collects were sealed that ``recorded_settings`` leaves out at their "off" value
+# (beside search_heads_only, which the older readers handle by name): ``asdict`` of a default-built settings object
+# equals a manifest's recorded settings plus these.
+COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": ""}
+
+
+def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """``{name: asdict(dataclass)}`` of ``build_configs``' result as the collect manifest records it: a GameConfig
+    field added since collects were sealed is left out at its "off" value (``short_value_horizons`` empty), so a
+    default collect's manifest is unchanged and a manifest sealed before the field existed still compares equal."""
+    out = {k: asdict(v) for k, v in cfg.items()}
+    if "game" in out and not out["game"].get("short_value_horizons"):
+        out["game"].pop("short_value_horizons", None)
+    return out
 
 
 def _arch(checkpoint: Path) -> dict[str, Any]:
@@ -255,6 +282,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         resign_consecutive=int(settings.resign_consecutive),
         resign_min_ply=int(settings.resign_min_ply),
         resign_playthrough=float(settings.resign_playthrough),
+        short_value_horizons=parse_short_value_horizons(settings.short_value_horizons),
     )
     search = SearchConfig(
         simulations=int(settings.sims),
@@ -629,6 +657,9 @@ def validate_settings(settings: CollectSettings) -> None:
     setting is never pinned (dropping it again would need --allow-config-change).
     """
     one_in = settings.sf_opponent_one_in
+    if parse_short_value_horizons(settings.short_value_horizons) and one_in == 1:
+        raise ValueError("short_value_horizons with --sf-opponent-one-in 1 is refused: every game has Stockfish "
+                         "plies, which carry no search value, so no row would get a short-term value target")
     if one_in is not None:
         if type(one_in) is not int or one_in < 1:
             raise ValueError("--sf-opponent-one-in must be an integer >= 1")
@@ -2764,7 +2795,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             f"and its process output was moved to {refused_to}. Raise the evaluator cap or lower --concurrency "
             "and redo it")
     config_record = {"settings": settings.recorded_settings(),
-                     "dataclasses": {k: asdict(v) for k, v in cfg.items()}, "arch": arch}
+                     "dataclasses": recorded_dataclasses(cfg), "arch": arch}
     recorded = _earlier_moves(gen_dir, REFUSED_AT_SEAL)  # tolerant: damage must not fail the seal after all play
     moved_aside = [*recorded, *_unrecorded_asides(gen_dir, recorded)] or None
     # The manifest is the generation's commit record: what it digests (the merged
@@ -3129,7 +3160,9 @@ def policy_stats(arrays: dict[str, np.ndarray], *, chunk_rows: int = STATS_CHUNK
 GENERATION_STATS_KEYS = ("policy_target", "wdl_target", "has_policy", "root_log_prior", "has_root_log_prior",
                          "root_child_visits", "has_root_child_visits", "root_net_value", "root_survivor_q",
                          "root_node_q", "root_start_visits", "search_budget", "has_search_budget",
-                         "root_prelude_visits", "has_root_prelude_visits")
+                         "root_prelude_visits", "has_root_prelude_visits",
+                         # present only in a collect with short_value_horizons (the flag alone is read)
+                         SHORT_VALUE_FLAG)
 
 
 def stream_generation_row_stats(collect_dir: Path, *, chunk_rows: int = STATS_CHUNK_ROWS,
@@ -3155,6 +3188,7 @@ def stream_generation_row_stats(collect_dir: Path, *, chunk_rows: int = STATS_CH
     budgets: dict[int, int] = {}
     metas: list[dict[str, np.ndarray]] = []
     n = 0
+    short_value_rows = 0
     for s in shards:
         meta = shard_row_meta(s)
         (arrays,) = gather_rows([[(s, None)]], keys=tuple(present))
@@ -3170,12 +3204,16 @@ def stream_generation_row_stats(collect_dir: Path, *, chunk_rows: int = STATS_CH
             b = np.asarray(arrays["search_budget"])[np.asarray(arrays["has_search_budget"], dtype=bool)]
             for v, c in zip(*np.unique(b, return_counts=True), strict=True):
                 budgets[int(v)] = budgets.get(int(v), 0) + int(c)
+        if SHORT_VALUE_FLAG in arrays:
+            short_value_rows += int(np.count_nonzero(np.asarray(arrays[SHORT_VALUE_FLAG])))
         metas.append(meta)
         n += rows
         del arrays
     out: dict[str, Any] = {"rows": n, "policy": acc.result()}
     if "search_budget" in present:
         out["rows_by_search_budget"] = {str(v): budgets[v] for v in sorted(budgets)}
+    if SHORT_VALUE_FLAG in present:
+        out["short_value_rows"] = short_value_rows
     return out, {k: np.concatenate([m[k] for m in metas]) for k in metas[0]}
 
 
@@ -3303,4 +3341,8 @@ def generation_stats(collect_dir: Path, *, previous: list[Path], generation: int
             false_max=float(settings.resign_false_max))
     if "rows_by_search_budget" in row_stats:
         stats["rows_by_search_budget"] = row_stats["rows_by_search_budget"]
+    if settings is not None and settings.short_value_horizons:
+        # Counted off the written rows' own flag (0 when no shard carries the field), never off the setting.
+        stats["short_value"] = {"horizons": list(parse_short_value_horizons(settings.short_value_horizons)),
+                                "rows": int(row_stats.get("short_value_rows", 0)), "of_rows": n}
     return stats

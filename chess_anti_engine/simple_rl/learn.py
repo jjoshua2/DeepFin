@@ -18,7 +18,10 @@ auxiliary head weight unless a lever below turns it on.
 
 Auxiliary targets, each off by default (weight 0: nothing is loaded or derived
 and the term is not in the loss): the soft-policy, future-policy and moves-left
-terms of ``compute_loss`` (``w_soft`` / ``w_future`` / ``w_moves_left``). The
+terms of ``compute_loss`` (``w_soft`` / ``w_future`` / ``w_moves_left``), and
+the short-term value target (``w_short_value``: the ``sf_eval`` head, unused in
+this loop otherwise, trained on one stored horizon of exponentially averaged
+future search values; ``select_short_value_target``). The
 soft target is derived here from the stored main target at
 ``soft_policy_temp`` (``derive_soft_targets``); the other two are the fields
 every collect stores. Policy-surprise weighting (``policy_surprise_mix``,
@@ -54,6 +57,10 @@ from chess_anti_engine.simple_rl.collect import concat_arrays, gather_rows, gene
 from chess_anti_engine.simple_rl import weight_average as wavg
 from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
 from chess_anti_engine.simple_rl.replay_sample import TrainedRows, trained_group
+from chess_anti_engine.utils.short_value import (
+    SHORT_VALUE_FIELD, SHORT_VALUE_FLAG, SHORT_VALUE_HORIZONS, SHORT_VALUE_SUM_TOLERANCE, horizon_decay,
+    horizon_slot_and_value, target_entropy,
+)
 from chess_anti_engine.simple_rl.common import (
     input_ref, is_holdout_game, read_manifest, resolve_collect_dir, seed_for, sha256_file, write_json_atomic,
     write_manifest,
@@ -80,14 +87,25 @@ AUX_TARGET_KEYS: dict[str, tuple[str, ...]] = {
     "w_soft": (),
     "w_future": ("future_policy_target", "has_future", "future_legal_mask", "has_future_legal_mask"),
     "w_moves_left": ("moves_left", "has_moves_left"),
+    # The stored (rows, registered horizons, 3) field; select_short_value_target replaces it by the ONE trained
+    # horizon's (rows, 3) target under SHORT_VALUE_BATCH_KEY before a row reaches the sampler.
+    "w_short_value": (SHORT_VALUE_FIELD, SHORT_VALUE_FLAG),
 }
 # The model attribute each auxiliary weight trains (compute_loss falls back to the MAIN policy logits when the
 # soft / future output is absent, which would silently train another head: refuse_missing_aux_heads).
+# w_short_value REUSES ChessNet.value_sf_eval: a 3-logit value head on the trunk output with its own body, built
+# for the Stockfish WDL label and trained by production's w_sf_eval. The scratch loop has no Stockfish label and
+# always passed w_sf_eval 0, so there the head has never had a gradient; no parameter is added.
 AUX_HEAD_MODULES: dict[str, str] = {"w_soft": "policy_soft", "w_future": "policy_future",
-                                    "w_moves_left": "moves_left"}
+                                    "w_moves_left": "moves_left", "w_short_value": "value_sf_eval"}
 # Their TrainMetrics columns, reported in the phase summary only when the weight is non-zero.
 AUX_LOSS_KEYS: dict[str, str] = {"w_soft": "soft_policy_loss", "w_future": "future_policy_loss",
-                                 "w_moves_left": "moves_left_loss"}
+                                 "w_moves_left": "moves_left_loss", "w_short_value": "sf_eval_loss"}
+# The compute_loss weight kwarg each auxiliary setting is passed as (trainer_kwargs).
+AUX_LOSS_KWARGS: dict[str, str] = {"w_soft": "w_soft", "w_future": "w_future", "w_moves_left": "w_moves_left",
+                                   "w_short_value": "w_sf_eval"}
+SHORT_VALUE_BATCH_KEY = "short_value_t"   # replay.dataset.collate_arrays / compute_loss
+DEFAULT_SHORT_VALUE_HORIZON = 8           # mean plies; one of utils.short_value.SHORT_VALUE_HORIZONS
 DEFAULT_SOFT_POLICY_TEMP = 2.0  # selfplay GameConfig.soft_policy_temp: the temperature of the stored soft target
 # Settings added with the auxiliary-target and policy-surprise levers, at the values that mean "off". A field at
 # its off value is left out of every record (manifest settings, resume key), each on its own, so the default
@@ -96,7 +114,8 @@ DEFAULT_SOFT_POLICY_TEMP = 2.0  # selfplay GameConfig.soft_policy_temp: the temp
 LEVER_OFF_SETTINGS: dict[str, Any] = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0,
                                       "soft_policy_temp": DEFAULT_SOFT_POLICY_TEMP,
                                       "policy_surprise_mix": 0.0, "policy_surprise_cap": 0.0,
-                                      "trunk_grad_probe": False}
+                                      "trunk_grad_probe": False,
+                                      "w_short_value": 0.0, "short_value_horizon": DEFAULT_SHORT_VALUE_HORIZON}
 # The root statistics policy_surprise_weights reads (dropped with the other TARGET_SOURCE_KEYS).
 SURPRISE_SOURCE_KEYS: tuple[str, ...] = ("has_root_log_prior", "root_log_prior", "root_child_visits")
 SURPRISE_ROW_WEIGHT = "policy_row_weight"
@@ -358,6 +377,21 @@ class TrainSettings:
     # eval mode through torch.autograd.grad, so it draws no random number and writes no .grad: the training is
     # bit-identical with it on (tests/test_simple_rl_aux_surprise.py). See trunk_gradient_shares.
     trunk_grad_probe: bool = False
+    # Short-term value target (0 = off: nothing is loaded and the term is not in the loss; the default path is
+    # unchanged). With w > 0: soft CE of the value_sf_eval head's 3 logits to the stored ``short_value_target`` of
+    # ONE horizon (short_value_horizon, mean plies: the exponentially weighted average of the game's search root
+    # values from the row's ply on, filled with the final outcome; utils/short_value.py), over network-turn rows
+    # that carry it, times w. The collect must have stored that horizon (--short-value-horizons); rows of the
+    # window without the target contribute nothing and are counted. What stays as it is: the main value term, its
+    # target and weight (w_wdl). Two choices, both recorded in the summary:
+    # - the per-row value weight (value_game_weighting / value_rows_per_game) multiplies this term's rows too: the
+    #   target is game-correlated the way the outcome is (every row of a game shares its tail);
+    # - value_head_lr_mult does NOT cover the head: the multiplier scales value_wdl's own tensors only
+    #   (value_head_parameters), so value_sf_eval steps at the optimizer's full learning rate. The search never
+    #   reads this head; it exists for the gradient it sends into the trunk.
+    w_short_value: float = 0.0
+    # Read only with w_short_value > 0 (refused otherwise unless at the default).
+    short_value_horizon: int = DEFAULT_SHORT_VALUE_HORIZON
 
     def effective_batch(self) -> int:
         return int(self.batch_size) * int(self.accum_steps)
@@ -511,8 +545,10 @@ class TrainSettings:
 
     def _validate_levers(self) -> None:
         aux = self.aux_weights()
-        on = sorted(aux) + (["policy_surprise_mix"] if not isinstance(self.policy_surprise_mix, bool)
-                            and float(self.policy_surprise_mix) > 0 else [])
+        # (not w_short_value: its target is a value, untouched by either policy-target rewrite)
+        on = sorted(k for k in aux if k != "w_short_value") + (
+            ["policy_surprise_mix"] if not isinstance(self.policy_surprise_mix, bool)
+            and float(self.policy_surprise_mix) > 0 else [])
         if on and (float(self.policy_prior_mix) < 1.0 or float(self.policy_target_temp) != 1.0):
             # The soft target and the surprise KL are taken from the STORED target; the main term would train on
             # the rewritten one (prior mix at load, temperature inside the loss), so the two would disagree.
@@ -553,6 +589,14 @@ class TrainSettings:
         if self.trunk_grad_probe and self.sample_with_replacement:
             raise ValueError("trunk_grad_probe reads the exact-once schedule's first planned batch; it is refused "
                              "with sample_with_replacement")
+        h = self.short_value_horizon
+        try:
+            horizon_slot_and_value(h)
+        except ValueError as exc:
+            raise ValueError(f"short_value_horizon: {exc}") from exc
+        if int(h) != DEFAULT_SHORT_VALUE_HORIZON and float(self.w_short_value) == 0:
+            raise ValueError(f"short_value_horizon {h} is read only with w_short_value > 0; with w_short_value 0 it "
+                             "would be ignored")
 
     def _validate_sibling(self) -> None:
         w = float(self.w_sibling)
@@ -963,8 +1007,103 @@ def check_aux_targets(rows: dict[str, np.ndarray], row_ids: np.ndarray, settings
                 raise ValueError(f"w_moves_left {aux['w_moves_left']} > 0, but "
                                  f"{rec['network_turn_rows'] - rec['moves_left_rows']} network-turn rows of generation "
                                  f"{int(g)} carry no moves-left target")
+        if "w_short_value" in aux:
+            # Counted, not required of every generation: the first phase of a line forked from a parent whose
+            # collects stored no target presents the parent's last generation beside its own (presentations 2).
+            # select_short_value_target refuses a phase whose NEWEST generation carries none.
+            rec["short_value_rows"] = int((net & sel & np.asarray(rows[SHORT_VALUE_FLAG], dtype=bool)).sum())
         out[str(int(g))] = rec
     return out
+
+
+def select_short_value_target(rows: dict[str, np.ndarray], row_ids: np.ndarray, horizon: int) -> dict[str, Any]:
+    """Replace the stored ``short_value_target`` (rows, registered horizons, 3) by the ONE trained horizon's
+    (rows, 3) target under ``SHORT_VALUE_BATCH_KEY``, and return the phase's record of it.
+
+    The stored field holds a slot per registered horizon; a slot the collect did not build is all zero. So the
+    rows themselves say whether they carry the asked horizon, whatever the collect's manifest says. Refused: a
+    flagged network-turn row whose slot for ``horizon`` is not a distribution (non-finite, negative, or a sum off 1
+    by more than float16 storage explains -- which is what a row collected without that horizon shows: sum 0), a
+    non-finite value anywhere in the field (``0 * nan`` would reach the loss through an unflagged row), and a phase
+    whose newest generation has no row with the target. Rows without the flag keep an all-zero target and flag 0:
+    compute_loss masks them out of the term (counted per generation as ``rows_without_target``).
+
+    Recorded per collected generation: the rows with and without the target, the mean target entropy (nats) and
+    the mean target, of the network-turn rows that carry it."""
+    slot, h = horizon_slot_and_value(horizon)
+    stored = np.asarray(rows[SHORT_VALUE_FIELD])
+    n = int(rows["x"].shape[0])
+    if stored.shape != (n, len(SHORT_VALUE_HORIZONS), 3):
+        raise ValueError(f"w_short_value: the stored {SHORT_VALUE_FIELD} has shape {stored.shape}, expected "
+                         f"{(n, len(SHORT_VALUE_HORIZONS), 3)} (one slot per registered horizon "
+                         f"{list(SHORT_VALUE_HORIZONS)})")
+    if not np.isfinite(stored).all():
+        raise ValueError(f"w_short_value: the stored {SHORT_VALUE_FIELD} has "
+                         f"{int((~np.isfinite(stored)).any(axis=(1, 2)).sum())} rows with a non-finite value")
+    net, _policy = _row_masks(rows)
+    flag = np.asarray(rows[SHORT_VALUE_FLAG], dtype=bool)
+    target = np.ascontiguousarray(stored[:, slot, :], dtype=np.float32)
+    used = net & flag
+    mass = target.astype(np.float64).sum(axis=1)
+    bad = used & ((target < 0).any(axis=1) | (np.abs(mass - 1.0) > SHORT_VALUE_SUM_TOLERANCE))
+    if bad.any():
+        empty = int((used & (mass == 0)).sum())
+        raise ValueError(f"w_short_value: {int(bad.sum())} rows flagged {SHORT_VALUE_FLAG} do not carry a "
+                         f"normalised target for horizon {h} ({empty} of them carry none at all: their collect did "
+                         f"not store this horizon). Collect with --short-value-horizons including {h}, or train a "
+                         "horizon the rows carry")
+    target[~flag] = 0.0
+    generations: dict[str, Any] = {}
+    newest = int(row_ids[:, 0].max()) if row_ids.size else None
+    for g in np.unique(row_ids[:, 0]):
+        sel = row_ids[:, 0] == g
+        with_target = used & sel
+        k = int(with_target.sum())
+        if k == 0 and int(g) == newest:
+            raise ValueError(f"w_short_value: no row of generation {int(g)}, the phase's newest, carries a "
+                             "short-term value target: the term would train nothing on the rows just collected")
+        t = target[with_target].astype(np.float64)
+        generations[str(int(g))] = {
+            "rows_with_target": k, "rows_without_target": int((net & sel).sum()) - k,
+            "mean_target_entropy": float(target_entropy(t).mean()) if k else None,
+            "mean_target": [float(v) for v in (t / t.sum(axis=1, keepdims=True)).mean(axis=0)] if k else None}
+    del rows[SHORT_VALUE_FIELD]
+    rows[SHORT_VALUE_BATCH_KEY] = target
+    rows[SHORT_VALUE_FLAG] = flag.astype(np.uint8)
+    return {"horizon": h, "decay": horizon_decay(h), "slot": slot, "registered_horizons": list(SHORT_VALUE_HORIZONS),
+            "head": AUX_HEAD_MODULES["w_short_value"],
+            "target": "exponentially weighted average of the game's search root values (W, D, L) from the row's "
+                      "ply on, row point of view, the final outcome past the last ply",
+            "generations": generations}
+
+
+def short_value_loss_on_rows(trainer: Any, rows: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, Any]:
+    """The short-term value term on rows ``idx`` as the model stands, exactly as ``compute_loss`` reduces it
+    (before the weight ``w``: the mean soft CE over the flagged rows, times the per-row value weight where one is
+    attached): one unmirrored eval-mode forward under ``no_grad`` through the trainer's own batch pipeline and
+    ``compute_loss`` with its own loss kwargs. Observation only: no gradient, no optimizer, no random draw; the
+    model's mode is restored. ``rows`` counts the flagged network-turn rows the mean is over."""
+    import torch
+
+    from chess_anti_engine.train.losses import compute_loss
+
+    arrs = {k: (v if str(k).startswith("_") else take(v, idx)) for k, v in rows.items()}
+    batch = trainer._host_batch_to_tensors(
+        trainer._prepare_host_arrays(arrs, rng=np.random.default_rng(0), mirror_prob=0.0))
+    if SHORT_VALUE_BATCH_KEY not in batch:
+        raise RuntimeError("w_short_value: the short-term value target did not reach the batch")
+    model = trainer.model
+    was_training = bool(model.training)
+    model.eval()
+    try:
+        with torch.no_grad(), trainer._amp_context():
+            losses = compute_loss(model(batch["x"]), batch, **trainer._loss_kwargs)
+    finally:
+        model.train(was_training)
+    flagged = batch[SHORT_VALUE_FLAG].double()
+    if "is_network_turn" in batch:
+        flagged = flagged * batch["is_network_turn"].double()
+    return {"loss": float(losses["sf_eval_ce"].detach().float()), "rows": int(flagged.sum())}
 
 
 def policy_target_prior_kl(rows: dict[str, np.ndarray], idx: np.ndarray) -> np.ndarray:
@@ -1111,7 +1250,9 @@ def aux_head_norms(model: Any, settings: TrainSettings) -> dict[str, dict[str, A
 PROBE_TERMS: dict[str, tuple[str, str]] = {
     "policy": ("policy_ce", "w_policy"), "soft_policy": ("soft_policy_ce", "w_soft"),
     "future_policy": ("future_policy_ce", "w_future"), "wdl": ("wdl_ce", "w_wdl"),
-    "moves_left": ("moves_left", "w_moves_left")}
+    "moves_left": ("moves_left", "w_moves_left"),
+    # the sf_eval term, which the simple loop trains only on the short-term value target (w_short_value)
+    "short_value": ("sf_eval_ce", "w_sf_eval")}
 
 
 def trunk_gradient_shares(trainer: Any, rows: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, Any]:
@@ -1448,6 +1589,8 @@ def refuse_masked_heads_under_accumulation(rows: dict[str, np.ndarray], settings
         masks["soft policy (is_network_turn * has_policy_soft)"] = net & np.asarray(rows["has_policy_soft"], dtype=bool)
     if float(settings.w_moves_left) > 0:
         masks["moves left (is_network_turn * has_moves_left)"] = net & np.asarray(rows["has_moves_left"], dtype=bool)
+    if float(settings.w_short_value) > 0:
+        masks["short value (is_network_turn * has_short_value)"] = net & np.asarray(rows[SHORT_VALUE_FLAG], dtype=bool)
     bad = {name: int((~m).sum()) for name, m in masks.items() if not m.all()}
     if bad:
         raise ValueError(f"accum_steps {settings.accum_steps} refused: phase rows without a trained head's target "
@@ -2078,7 +2221,10 @@ def trainer_kwargs(settings: TrainSettings, *, phase_updates: int | None = None)
         "w_policy": settings.w_policy, "w_wdl": settings.w_wdl,
         "w_soft": float(settings.w_soft), "w_future": float(settings.w_future),
         "w_sf_own": 0.0, "w_sf_own_regret": 0.0,
-        "w_sf_policy_floor": 0.0, "w_sf_shape": 0.0, "w_sf_move": 0.0, "w_sf_eval": 0.0,
+        "w_sf_policy_floor": 0.0, "w_sf_shape": 0.0, "w_sf_move": 0.0,
+        # The sf_eval term's weight is the short-term value target's: the scratch loop has no Stockfish value
+        # label, and with w_short_value > 0 the batch carries short_value_t, which compute_loss trains that head on.
+        "w_sf_eval": float(settings.w_short_value),
         "w_categorical": 0.0, "w_volatility": 0.0, "w_sf_volatility": 0.0,
         "w_moves_left": float(settings.w_moves_left),
         "policy_target_temp": settings.policy_target_temp, "soft_policy_min_tv": 0.0,
@@ -3041,6 +3187,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     soft_info = derive_soft_targets(train_rows, float(settings.soft_policy_temp)) if float(settings.w_soft) > 0 \
         else None
     aux_coverage = check_aux_targets(train_rows, row_ids, settings)
+    # After the coverage check (which requires the stored field): the stored per-horizon field leaves the rows and
+    # the one trained horizon's target takes its place. Off: the field was never loaded.
+    short_value_info = select_short_value_target(train_rows, row_ids, int(settings.short_value_horizon)) \
+        if float(settings.w_short_value) > 0 else None
     train_rows, target_info = prepare_targets(train_rows, settings, reference_prior)
     value_rows_info: dict[str, Any] | None = None
     if int(settings.value_rows_per_game) > 0:
@@ -3142,6 +3292,16 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         probe_rows_idx = np.sort(np.asarray(sampler.batches[0][0]))
         grad_probe = {"batch": "the phase's first planned batch, unmirrored",
                       "before": trunk_gradient_shares(trainer, train_rows, probe_rows_idx)}
+    short_value_rows_idx: np.ndarray | None = None
+    if short_value_info is not None:
+        # The term on one fixed batch before the first update and (below) after the last: the phase's first planned
+        # batch, or the window's first rows under sampling with replacement (which plans none).
+        short_value_rows_idx = (np.sort(np.asarray(sampler.batches[0][0])) if isinstance(sampler, ScheduledSampler)
+                                else np.arange(min(int(train_rows["x"].shape[0]), int(settings.batch_size))))
+        short_value_info["loss_on_first_batch"] = {
+            "batch": ("the phase's first planned batch" if isinstance(sampler, ScheduledSampler)
+                      else "the window's first rows") + ", unmirrored, eval mode",
+            "before": short_value_loss_on_rows(trainer, train_rows, short_value_rows_idx)}
 
     anchor = None
     if settings.kl_policy > 0 or settings.kl_wdl > 0:
@@ -3340,14 +3500,27 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     if settings.aux_weights():
         aux_record = {
             # read off the dict compute_loss is called with, not off the settings
-            "realised_weights": {name: float(trainer._loss_kwargs[name]) for name in AUX_TARGET_KEYS},
+            "realised_weights": {name: float(trainer._loss_kwargs[AUX_LOSS_KWARGS[name]]) for name in AUX_TARGET_KEYS},
             "losses": {AUX_LOSS_KEYS[name]: m.get(AUX_LOSS_KEYS[name]) for name in settings.aux_weights()},
             "masks": {"w_soft": "is_network_turn * has_policy_soft (= the main policy term's rows)",
                       "w_future": "is_network_turn * has_future, legal-masked by future_legal_mask where present",
-                      "w_moves_left": "is_network_turn * has_moves_left"},
-            "rows": aux_coverage, "soft_target": soft_info,
+                      "w_moves_left": "is_network_turn * has_moves_left",
+                      "w_short_value": "is_network_turn * has_short_value"},
+            "rows": aux_coverage, "soft_target": soft_info, "short_value": short_value_info,
             "head_param_l2_start": aux_norms_start,
             "head_param_l2_end": aux_head_norms(trainer.model, settings)}
+    if short_value_info is not None:
+        assert short_value_rows_idx is not None
+        if SHORT_VALUE_BATCH_KEY not in train_rows:
+            raise RuntimeError("w_short_value: the target was dropped before the sampler")
+        short_value_info["loss_on_first_batch"]["after"] = short_value_loss_on_rows(
+            trainer, train_rows, short_value_rows_idx)
+        # The two choices of the lever, read off the live objects rather than restated.
+        head_ids = {id(p) for p in getattr(getattr(trainer.model, "_orig_mod", trainer.model),
+                                           AUX_HEAD_MODULES["w_short_value"]).parameters()}
+        short_value_info["value_row_weight_applied"] = "value_row_weight" in train_rows
+        short_value_info["value_head_lr_mult_scales_head"] = bool(
+            value_head is not None and head_ids & {id(p) for p in value_head.params})
     if surprise_info is not None:
         if SURPRISE_ROW_WEIGHT not in train_rows:
             raise RuntimeError("policy_surprise_mix: the weights were dropped before the sampler")

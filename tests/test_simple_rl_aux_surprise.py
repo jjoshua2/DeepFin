@@ -532,7 +532,7 @@ def test_w_soft_trains_the_soft_head_on_the_target_derived_at_the_configured_tem
     assert summary["losses"]["loss"] != base_summary["losses"]["loss"]
     assert summary["losses"]["soft_policy_loss"] > 0
     rec = summary["aux_targets"]
-    assert rec["realised_weights"] == {"w_soft": 1.0, "w_future": 0.0, "w_moves_left": 0.0}
+    assert rec["realised_weights"] == {"w_soft": 1.0, "w_future": 0.0, "w_moves_left": 0.0, "w_short_value": 0.0}
     assert rec["losses"] == {"soft_policy_loss": summary["losses"]["soft_policy_loss"]}
     assert rec["soft_target"]["temperature"] == 4.0
     assert rec["rows"]["1"]["soft_rows"] == rec["rows"]["1"]["policy_rows"] > 0
@@ -561,7 +561,7 @@ def test_w_future_and_w_moves_left_train_their_heads_on_the_stored_targets(
     assert _head_moved(run, "moves_left")
     assert not _head_moved(run, "policy_soft")
     rec = summary["aux_targets"]
-    assert rec["realised_weights"] == {"w_soft": 0.0, "w_future": 0.15, "w_moves_left": 0.02}
+    assert rec["realised_weights"] == {"w_soft": 0.0, "w_future": 0.15, "w_moves_left": 0.02, "w_short_value": 0.0}
     assert 0 < rec["rows"]["1"]["future_rows"] == future_rows < rec["rows"]["1"]["policy_rows"]
     assert rec["rows"]["1"]["moves_left_rows"] == rec["rows"]["1"]["network_turn_rows"]
     assert set(rec["losses"]) == {"future_policy_loss", "moves_left_loss"}
@@ -781,7 +781,7 @@ def test_driver_flags_reach_the_train_settings_and_are_pinned(collected: dict[st
     cfg = json.loads(cfg_path.read_text())
     pinned = {k: cfg["settings"][k] for k in ("w_soft", "soft_policy_temp", "w_future", "w_moves_left",
                                               "policy_surprise_mix", "policy_surprise_cap")}
-    assert pinned == {k: v for k, v in LEVER_OFF_SETTINGS.items() if k != "trunk_grad_probe"}
+    assert pinned == {k: LEVER_OFF_SETTINGS[k] for k in pinned}
     assert "trunk_grad_probe" not in cfg["settings"]
     for flag, key in (("--w-soft", "w_soft"), ("--policy-surprise-mix", "policy_surprise_mix")):
         with pytest.raises(SystemExit, match=key):

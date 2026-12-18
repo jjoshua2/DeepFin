@@ -2932,6 +2932,32 @@ def compute_loss(
         soft_cross_entropy(sf_eval_logits, sf_wdl_probs)
         if sf_eval_logits is not None and sf_wdl_probs is not None else zero_loss
     )
+  # Simple-RL short-term value target (`w_short_value`, docs/simple_rl_loop.md).
+  # When the batch carries `short_value_t` -- a (B, 3) soft target the learn
+  # step attached, with its row flag `has_short_value` -- the `sf_eval` HEAD is
+  # trained on it instead of on `sf_wdl`: the same term of the objective, the
+  # same weight knob (`w_sf_eval`), another target and another row mask (set
+  # where the mask is built, below). The scratch loop has no Stockfish value
+  # label, so the head is otherwise untrained there. Absent (every other
+  # caller): the historical term, unchanged. Nothing here falls back: a batch
+  # that carries the target must be able to train it.
+    short_value_t = batch.get("short_value_t")
+    if short_value_t is not None:
+        if sf_eval_logits is None:
+            raise ValueError("the batch carries short_value_t but the model has no sf_eval output to train on it")
+        if "has_short_value" not in batch:
+            raise ValueError("the batch carries short_value_t without its row flag has_short_value")
+        if short_value_t.ndim != 2 or short_value_t.shape != sf_eval_logits.shape:
+            raise ValueError(
+                f"short_value_t must be (B, 3) like the sf_eval logits {tuple(sf_eval_logits.shape)}, got "
+                f"{tuple(short_value_t.shape)}: one horizon is selected before the batch is built",
+            )
+        if "sf_wdl" in batch:
+            raise ValueError("the batch carries both short_value_t and sf_wdl: the sf_eval head has one target")
+        if bool(report_exact_masked_sums):
+            raise ValueError("short_value_t is not supported with report_exact_masked_sums: the exact-epoch "
+                             "census counts the sf_eval term's Stockfish-label rows")
+        sf_eval_ce = soft_cross_entropy(sf_eval_logits, short_value_t)
 
     has_search_wdl = _get_mask(batch, "has_search_wdl")
     search_wdl_probs = _normalize_sf_wdl_probs(batch.get("search_wdl"))
@@ -3153,6 +3179,10 @@ def compute_loss(
         conf_power=max(0.0, float(sf_wdl_conf_power)),
         draw_scale=max(0.0, float(sf_wdl_draw_scale)),
     )
+    if short_value_t is not None:
+  # The short-term value target's own rows: network-turn rows flagged by the
+  # learn step. The Stockfish-label knobs above do not apply to it.
+        m_sf_eval_mask = net_mask * batch["has_short_value"].to(net_mask.dtype)
 
   # Precompute the per-sample base mask for each head so the downstream
     # split reductions don't recompute `net_mask * has_X` once per bucket.
@@ -3324,7 +3354,13 @@ def compute_loss(
     else:
         m_blended_wdl = masked_mean(blended_wdl_ce, net_mask)
     m_sf_move = masked_mean(sf_move_ce, sf_move_base)
-    m_sf_eval = masked_mean(sf_eval_ce, m_sf_eval_mask)
+    if short_value_t is not None and "value_row_weight" in batch:
+  # The short-term value target is game-correlated like the outcome (every row
+  # of a game shares its tail), so it takes the SAME per-row value weight as the
+  # main value term; the denominator stays its own flagged-row count.
+        m_sf_eval = masked_mean(sf_eval_ce * batch["value_row_weight"].to(sf_eval_ce.dtype), m_sf_eval_mask)
+    else:
+        m_sf_eval = masked_mean(sf_eval_ce, m_sf_eval_mask)
     m_cat = masked_mean(cat_ce, categorical_base)
     m_vol = masked_mean(vol_loss, volatility_base)
     m_sf_vol = masked_mean(sf_vol_loss, sf_volatility_base)

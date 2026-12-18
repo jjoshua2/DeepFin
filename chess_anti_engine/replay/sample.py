@@ -88,6 +88,10 @@ class ReplaySample:
     sf_multipv_raw: np.ndarray | None = None  # (SF_MULTIPV_RAW_MAX, 5) int16 raw MultiPV rows
     sf_label_meta: np.ndarray | None = None   # (6,) int32 record-level SF eval metadata
     search_wdl: np.ndarray | None = None  # (3,) float32 — MCTS-improved value head prediction
+  # Short-term value targets (utils/short_value.py): (len(SHORT_VALUE_HORIZONS), 3), one (W, D, L) triple per
+  # registered horizon from this row's side to move; an all-zero slot is a horizon the collect did not build.
+  # Written only by a collect with GameConfig.short_value_horizons set (default: none).
+    short_value_target: np.ndarray | None = None
     future_sf_regret_sum: float | None = None  # cumulative future SF reply regret in expected-score units
     future_sf_regret_d95: float | None = None
     future_sf_regret_d98: float | None = None

@@ -255,6 +255,11 @@ def collate_arrays(arrs: dict[str, np.ndarray], *, device: str) -> dict[str, tor
         # simple-RL `policy_surprise_mix`: the per-row weight of the MAIN policy
         # term that compute_loss reads; absent everywhere else.
         ("policy_row_weight", np.float32, torch.float32),
+        # simple-RL `w_short_value`: the ONE selected horizon's (B, 3) short-term value target and its row
+        # flag, attached by the learn step (learn.select_short_value_target); when present compute_loss trains
+        # the sf_eval head on it. Absent everywhere else. The stored (B, H, 3) shard field is never collated.
+        ("short_value_t", np.float32, torch.float32),
+        ("has_short_value", np.float32, torch.float32),
         ("is_selfplay", np.bool_, torch.bool),
         ("has_is_selfplay", np.float32, torch.float32),
         ("categorical_t", np.float32, torch.float32, "categorical_target"),

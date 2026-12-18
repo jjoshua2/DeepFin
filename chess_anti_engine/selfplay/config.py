@@ -17,6 +17,7 @@ from chess_anti_engine.stockfish.wdl import (
 )
 from chess_anti_engine.train.targets import DEFAULT_CATEGORICAL_BINS
 from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE, DRAW_RULE_THREEFOLD, validate_draw_rule
+from chess_anti_engine.utils.short_value import validate_short_value_horizons
 
 _LOG = logging.getLogger(__name__)
 
@@ -501,8 +502,23 @@ class GameConfig:
     resign_min_ply: int = 0
     resign_playthrough: float = 0.1
 
+  # Short-term value targets (utils/short_value.py; the simple_rl collect only).
+  # Direct finite-call research control, not a Worker/YAML setting. () (default)
+  # = off: finalize builds nothing and every row is what it was. Otherwise the
+  # registered horizons (mean plies, strictly increasing) whose exponentially
+  # averaged future search values finalize stores on each written row as
+  # ``short_value_target`` (rows whose remaining plies all carry a search value).
+    short_value_horizons: tuple[int, ...] = ()
+
     def __post_init__(self) -> None:
         validate_draw_rule(self.draw_rule)
+        # (a list or a string is refused too: the annotation is not enforced at run time)
+        if (
+            not isinstance(self.short_value_horizons, tuple)  # pyright: ignore[reportUnnecessaryIsInstance]
+            or self.short_value_horizons != validate_short_value_horizons(self.short_value_horizons)
+        ):
+            raise ValueError(f"short_value_horizons must be a tuple of registered horizons, got "
+                             f"{self.short_value_horizons!r}")
         validate_resign_options(threshold=self.resign_threshold, consecutive=self.resign_consecutive,
                                 min_ply=self.resign_min_ply, playthrough=self.resign_playthrough)
         if self.draw_rule != DRAW_RULE_THREEFOLD and self.syzygy_outcome_mode != "rule50_match_v1":
