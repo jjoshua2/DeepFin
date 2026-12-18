@@ -547,9 +547,9 @@ def test_compute_loss_refuses_a_target_it_cannot_train() -> None:
             del out["sf_eval"]
         compute_loss(out, batch, **LOSS_KW, w_sf_eval=0.5, **kw)
 
-    # Rows built in memory carry the stored field and a zero flag; neither reaches a batch without the target.
+    # Rows built in memory carry a zero flag for every optional field; it does not reach a batch without the target.
     assert SHORT_VALUE_FLAG in arrays
-    assert SHORT_VALUE_FIELD in arrays
+    assert not arrays[SHORT_VALUE_FLAG].any()
     assert not {SHORT_VALUE_FLAG, SHORT_VALUE_FIELD, SHORT_VALUE_BATCH_KEY} & set(collate_arrays(arrays, device="cpu"))
     good = {SHORT_VALUE_BATCH_KEY: target, SHORT_VALUE_FLAG: np.ones(6, np.float32)}
     assert {SHORT_VALUE_FLAG, SHORT_VALUE_BATCH_KEY} <= set(collate_arrays({**arrays, **good}, device="cpu"))
