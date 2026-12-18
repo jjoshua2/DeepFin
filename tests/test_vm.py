@@ -253,6 +253,29 @@ def test_decision_recount_refuses_every_other_difference(monkeypatch, tmp_path, 
             vm_checks.decision_winner(tmp_path, _recounted(monkeypatch, tmp_path, a, b))
 
 
+def test_zero_recounts_only_against_zero(monkeypatch, tmp_path):
+    """The float tolerance is relative only: no absolute tolerance lets a tiny nonzero value pass for zero."""
+    assert vm_checks.same_decision({"e": 0.0}, {"e": 0.0})
+    assert not vm_checks.same_decision({"e": 0.0}, {"e": 1e-300})
+    assert not vm_checks.same_decision({"e": 1e-300}, {"e": 0.0})
+    assert not vm_checks.same_decision({"e": 0.0}, {"e": 1e-13})
+    zero = _edit(_decision(), ("cells", "g252_256", "elo"), lambda v: 0.0)
+    tiny = _edit(zero, ("cells", "g252_256", "elo"), lambda v: 1e-300)
+    for stored, recount in ((zero, tiny), (tiny, zero)):
+        with pytest.raises(ValueError, match="decision does not recount"):
+            vm_checks.decision_winner(tmp_path, _recounted(monkeypatch, tmp_path, stored, recount))
+
+
+def test_recount_is_compared_after_the_same_json_round_trip(monkeypatch, tmp_path):
+    """The reader may hold a tuple where the stored file, read back from JSON, holds a list: the same value."""
+    stored = _decision()
+    recount = _decision()
+    recount["pooled"]["256"]["ci95"] = tuple(recount["pooled"]["256"]["ci95"])
+    recount["decision"]["ci95"] = tuple(recount["decision"]["ci95"])
+    assert not vm_checks.same_decision(recount, stored)  # compared raw, a tuple is not a list
+    assert vm_checks.decision_winner(tmp_path, _recounted(monkeypatch, tmp_path, stored, recount)) == "M"
+
+
 def test_nan_never_recounts_and_infinities_compare_exactly():
     assert not vm_checks.same_decision({"se": math.nan}, {"se": math.nan})
     assert vm_checks.same_decision({"se": math.inf}, {"se": math.inf})
