@@ -3164,7 +3164,16 @@ def compute_loss(
     volatility_base = net_mask * has_vol
     sf_volatility_base = net_mask * has_sf_vol
     moves_left_base = net_mask * has_moves_left
-    m_policy = masked_mean(pol_ce, pol_base)
+    # Per-row weight of the MAIN policy term only (simple-RL `policy_surprise_mix`:
+    # mean 1 over each collected generation's policy rows). The denominator stays
+    # the batch's policy-row count, as for `value_row_weight` below, so over a
+    # generation the term is the weighted mean. The soft / future terms and the
+    # per-phase `policy_loss_*` split diagnostics read the unweighted `pol_ce`.
+    # Absent (every other caller): the historical reduction, unchanged.
+    if "policy_row_weight" in batch:
+        m_policy = masked_mean(pol_ce * batch["policy_row_weight"].to(pol_ce.dtype), pol_base)
+    else:
+        m_policy = masked_mean(pol_ce, pol_base)
     m_soft = masked_mean(soft_ce, soft_base)
     m_future = masked_mean(future_ce, future_base)
   # A row only counts as eligible if the TARGET is actually in the batch, not

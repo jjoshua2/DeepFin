@@ -13,8 +13,17 @@ optimizer, LR warmup, AMP, mirror augmentation and ``compute_loss`` are used
 unchanged, configured with the policy loss on the stored target plus (when
 ``w_wdl`` > 0) the WDL loss on ``outcome_weight * game outcome +
 search_weight * stored search value`` (normalised to a mix, which is what the
-loss's ``search_wdl_frac`` is). Every auxiliary head weight and every SF
-target is 0.
+loss's ``search_wdl_frac`` is). Every SF target is 0, and so is every
+auxiliary head weight unless a lever below turns it on.
+
+Auxiliary targets, each off by default (weight 0: nothing is loaded or derived
+and the term is not in the loss): the soft-policy, future-policy and moves-left
+terms of ``compute_loss`` (``w_soft`` / ``w_future`` / ``w_moves_left``). The
+soft target is derived here from the stored main target at
+``soft_policy_temp`` (``derive_soft_targets``); the other two are the fields
+every collect stores. Policy-surprise weighting (``policy_surprise_mix``,
+0 = off) weights each row's MAIN policy term by
+``(1 - m) + m * KL_i / mean KL`` (``policy_surprise_weights``).
 
 Optional, each off by default: a KL anchor to a frozen reference net on the
 policy and/or WDL heads (attached through the Trainer's single penalty hook,
@@ -64,6 +73,34 @@ TARGET_SOURCE_KEYS: tuple[str, ...] = (
     "root_survivor_q", "has_root_survivor_q", "root_net_wdl", "has_root_net_wdl",
     "root_log_prior", "has_root_log_prior", "root_child_visits",
 )
+# Stored auxiliary targets by the TrainSettings weight that trains them: loaded only when that weight is non-zero
+# (aux_train_keys), so the default phase reads and serves exactly the fields it always did. The soft target has no
+# entry: it is derived from the stored main target (derive_soft_targets), never read from the shard.
+AUX_TARGET_KEYS: dict[str, tuple[str, ...]] = {
+    "w_soft": (),
+    "w_future": ("future_policy_target", "has_future", "future_legal_mask", "has_future_legal_mask"),
+    "w_moves_left": ("moves_left", "has_moves_left"),
+}
+# The model attribute each auxiliary weight trains (compute_loss falls back to the MAIN policy logits when the
+# soft / future output is absent, which would silently train another head: refuse_missing_aux_heads).
+AUX_HEAD_MODULES: dict[str, str] = {"w_soft": "policy_soft", "w_future": "policy_future",
+                                    "w_moves_left": "moves_left"}
+# Their TrainMetrics columns, reported in the phase summary only when the weight is non-zero.
+AUX_LOSS_KEYS: dict[str, str] = {"w_soft": "soft_policy_loss", "w_future": "future_policy_loss",
+                                 "w_moves_left": "moves_left_loss"}
+DEFAULT_SOFT_POLICY_TEMP = 2.0  # selfplay GameConfig.soft_policy_temp: the temperature of the stored soft target
+# Settings added with the auxiliary-target and policy-surprise levers, at the values that mean "off". A field at
+# its off value is left out of every record (manifest settings, resume key), each on its own, so the default
+# path's files are unchanged and a manifest sealed before the fields existed still round-trips
+# (recorded_settings; scripts/vm_checks.py settings_round_trip). A reader takes an absent key as its off value.
+LEVER_OFF_SETTINGS: dict[str, Any] = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0,
+                                      "soft_policy_temp": DEFAULT_SOFT_POLICY_TEMP,
+                                      "policy_surprise_mix": 0.0, "trunk_grad_probe": False}
+# The root statistics policy_surprise_weights reads (dropped with the other TARGET_SOURCE_KEYS).
+SURPRISE_SOURCE_KEYS: tuple[str, ...] = ("has_root_log_prior", "root_log_prior", "root_child_visits")
+SURPRISE_ROW_WEIGHT = "policy_row_weight"
+SURPRISE_DIRECTION = "KL(stored policy_target || stored root prior), over the searched root support"
+LEVER_CHUNK_ROWS = 8192
 VALUE_SOURCES = ("survivor_q", "stored_search_wdl")
 DRAW_SOURCES = ("net", "zero")
 PRIOR_MIX_SOURCES = ("reference", "actor")
@@ -292,6 +329,30 @@ class TrainSettings:
     weight_average: str = "off"
     weight_average_tail_start: float = 0.0
     weight_average_decay: float = 0.99
+    # Auxiliary targets (each 0 = off: nothing is loaded or derived and the term is not in the loss; the default
+    # path is unchanged). The production loss's own terms and masks (train/losses.py compute_loss):
+    # w_soft = CE of the policy_soft head to the main target at temperature soft_policy_temp (p ** (1/T),
+    # renormalised; derived at load from the stored main target, which is what collection's stored soft field is
+    # at T = 2 -- derive_soft_targets), over network-turn rows with has_policy_soft, set here to has_policy: the
+    # main policy term's rows; w_future = CE of the policy_future head to the stored improved policy two plies on,
+    # over rows with has_future (policy rows only, none within two plies of a game's end; check_aux_targets);
+    # w_moves_left = smooth L1 of the moves_left head on the stored target, over network-turn rows.
+    w_soft: float = 0.0
+    w_future: float = 0.0
+    w_moves_left: float = 0.0
+    # Read only with w_soft > 0 (refused otherwise unless at the default).
+    soft_policy_temp: float = DEFAULT_SOFT_POLICY_TEMP
+    # Policy-surprise weighting (0 = off: no weight is attached). With m in (0, 1] each policy row's MAIN policy term
+    # is multiplied by (1 - m) + m * KL_i / mean KL, KL_i = KL(stored target || stored root prior), the mean over the
+    # row's own collected generation's trainable policy rows, so the weights have mean 1 within each generation and
+    # a row has the same weight in every phase that presents it. The value term and the auxiliary terms are
+    # untouched. See policy_surprise_weights.
+    policy_surprise_mix: float = 0.0
+    # Observation only (off by default): before and after the phase, the gradient norm of each weighted loss term
+    # on the parameters every active term reaches (the shared trunk), on the phase's first planned batch. Runs in
+    # eval mode through torch.autograd.grad, so it draws no random number and writes no .grad: the training is
+    # bit-identical with it on (tests/test_simple_rl_aux_surprise.py). See trunk_gradient_shares.
+    trunk_grad_probe: bool = False
 
     def effective_batch(self) -> int:
         return int(self.batch_size) * int(self.accum_steps)
@@ -307,7 +368,7 @@ class TrainSettings:
     def validate_loss_weights(self) -> None:
         # A negative head weight reverses the gradient. A negative KL weight
         # can either disable the anchor or reverse one term of a joint anchor.
-        for name in ("w_policy", "w_wdl", "kl_policy", "kl_wdl"):
+        for name in ("w_policy", "w_wdl", "kl_policy", "kl_wdl", *AUX_TARGET_KEYS):
             _loss_weight(name, float(getattr(self, name)))
         self.search_wdl_frac()
 
@@ -407,6 +468,7 @@ class TrainSettings:
                              "use accum_steps 1")
         self._validate_value_game_weighting()
         self._validate_sibling()
+        self._validate_levers()
         m = self.value_head_lr_mult
         if isinstance(m, bool) or not math.isfinite(float(m)) or not 0.0 < float(m) <= 1.0:
             raise ValueError(f"value_head_lr_mult must be a finite number in (0, 1] (1 = off), got {m!r}")
@@ -437,6 +499,40 @@ class TrainSettings:
 
     def _validate_value_game_weighting(self) -> None:
         _value_game_weighting_refusals(self)
+
+    def aux_weights(self) -> dict[str, float]:
+        """The auxiliary-target weights that are on (non-zero), by setting name."""
+        return {k: float(getattr(self, k)) for k in AUX_TARGET_KEYS if float(getattr(self, k)) != 0.0}
+
+    def _validate_levers(self) -> None:
+        aux = self.aux_weights()
+        if aux and float(self.sl_mix_frac) > 0:
+            raise ValueError(f"{sorted(aux)} > 0 with sl_mix_frac > 0 is refused: SL rows are loaded without the "
+                             "auxiliary targets, so their share of every batch would train nothing on these terms")
+        if float(self.w_future) > 0 and int(self.accum_steps) > 1:
+            # Rows within two plies of a game's end have no future target, so micro-batches hold unequal counts
+            # (the reason refuse_masked_heads_under_accumulation exists); refused before any collect is spent.
+            raise ValueError("w_future > 0 with accum_steps > 1 is refused: rows near a game's end carry no future "
+                             "target, so the accumulated future-policy gradient is not the effective batch's; use "
+                             "accum_steps 1")
+        t = self.soft_policy_temp
+        if isinstance(t, bool) or not math.isfinite(float(t)) or not float(t) > 0:
+            raise ValueError(f"soft_policy_temp must be a finite number > 0, got {t!r}")
+        if float(t) != DEFAULT_SOFT_POLICY_TEMP and float(self.w_soft) == 0:
+            raise ValueError(f"soft_policy_temp {t} is read only with w_soft > 0; with w_soft 0 it would be ignored")
+        m = self.policy_surprise_mix
+        if isinstance(m, bool) or not math.isfinite(float(m)) or not 0.0 <= float(m) <= 1.0:
+            raise ValueError(f"policy_surprise_mix must be a finite number in [0, 1] (0 = off), got {m!r}")
+        if float(m) > 0:
+            if float(self.w_policy) <= 0:
+                raise ValueError(f"policy_surprise_mix {m} with w_policy 0 would be ignored: there is no main policy "
+                                 "term to weight")
+            if float(self.sl_mix_frac) > 0:
+                raise ValueError(f"policy_surprise_mix {m} with sl_mix_frac > 0 is refused: SL rows have no stored "
+                                 "root prior to weight by")
+        if self.trunk_grad_probe and self.sample_with_replacement:
+            raise ValueError("trunk_grad_probe reads the exact-once schedule's first planned batch; it is refused "
+                             "with sample_with_replacement")
 
     def _validate_sibling(self) -> None:
         w = float(self.w_sibling)
@@ -715,7 +811,8 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings, *,
     # Replay alone also takes independent copies of the sampled source rows, before any target
     # transformation. Separate groups preserve per-source dtypes and missing-field defaults.
     groups = [train_group, holdout_group, *sample_groups]
-    train, holdout, *samples = gather_rows(groups, keys=(*TRAIN_KEYS, *target_source_keys(settings)),
+    train, holdout, *samples = gather_rows(groups, keys=(*TRAIN_KEYS, *aux_train_keys(settings),
+                                                         *target_source_keys(settings)),
                                            pack=[bool(settings.pack_window)] + [False] * (len(groups) - 1))
     if replay_samples is not None:
         for g, pick, arrays in zip(gens, sample_indices, samples, strict=True):
@@ -731,10 +828,273 @@ def target_source_keys(settings: TrainSettings) -> tuple[str, ...]:
         keys += ["root_survivor_q", "has_root_survivor_q"]
         if settings.value_draw_source == "net":
             keys += ["root_net_wdl", "has_root_net_wdl"]
-    if float(settings.policy_prior_mix) < 1.0 and settings.prior_mix_source == "actor":
-        keys += ["has_root_log_prior", "root_log_prior", "root_child_visits"]
+    if (float(settings.policy_prior_mix) < 1.0 and settings.prior_mix_source == "actor") \
+            or float(settings.policy_surprise_mix) > 0:
+        keys += list(SURPRISE_SOURCE_KEYS)
     assert set(keys) <= set(TARGET_SOURCE_KEYS)
     return tuple(keys)
+
+
+def aux_train_keys(settings: TrainSettings) -> tuple[str, ...]:
+    """The stored auxiliary-target row fields the configured loss reads: those of each non-zero auxiliary weight,
+    none at the default (so the default phase loads, serves and moves to the device exactly what it always did)."""
+    return tuple(k for name in settings.aux_weights() for k in AUX_TARGET_KEYS[name])
+
+
+def _row_masks(rows: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """(network-turn rows, main-policy-term rows = network turn and has_policy), as compute_loss masks them."""
+    n = int(rows["x"].shape[0])
+    net = np.asarray(rows.get("is_network_turn", np.ones(n)), dtype=bool)
+    return net, net & np.asarray(rows.get("has_policy", np.ones(n)), dtype=bool)
+
+
+def soft_policy_target(target: np.ndarray, temperature: float) -> np.ndarray:
+    """Rows of ``target`` at temperature T: normalised, raised to 1/T and renormalised (float64).
+
+    The arithmetic of ``selfplay.temperature.apply_policy_temperature``, which finalize applies to the same
+    distribution it stores as ``policy_target`` to make the stored ``policy_soft_target``; zeros (illegal moves)
+    stay zero and an all-zero row stays all-zero."""
+    p = np.maximum(np.asarray(target, dtype=np.float64), 0.0)
+    p /= np.maximum(p.sum(axis=1, keepdims=True), 1e-300)
+    if float(temperature) != 1.0:
+        p = np.power(p, 1.0 / float(temperature))
+        p /= np.maximum(p.sum(axis=1, keepdims=True), 1e-300)
+    return p
+
+
+def derive_soft_targets(rows: dict[str, np.ndarray], temperature: float) -> dict[str, Any]:
+    """Attach ``policy_soft_target`` / ``has_policy_soft`` to ``rows``, derived from the STORED main target.
+
+    Collection stores a soft target at its own fixed temperature (2.0); the learn step derives its own instead, so
+    the temperature is a train setting, collection is identical with and without the lever, and rows sealed at any
+    revision work. The source is the stored float16 ``policy_target`` (collection tempers the float32 one before
+    storing both), so at T = 2 the derived row equals the stored soft field up to float16 rounding
+    (tests/test_simple_rl_aux_surprise.py). ``has_policy_soft`` is ``has_policy``: with the loss's network-turn
+    mask the soft term's rows are exactly the main policy term's. Must run before ``prepare_targets`` rewrites
+    ``policy_target`` (the prior mix)."""
+    n = int(rows["x"].shape[0])
+    has = np.asarray(rows.get("has_policy", np.ones(n)), dtype=bool)
+    width = int(rows["policy_target"].shape[1])
+    soft = np.zeros((n, width), dtype=np.float16)
+    idx = np.flatnonzero(has)
+    for start in range(0, idx.size, LEVER_CHUNK_ROWS):
+        i = idx[start:start + LEVER_CHUNK_ROWS]
+        soft[i] = soft_policy_target(np.asarray(rows["policy_target"][i]), temperature).astype(np.float16)
+    rows["policy_soft_target"], rows["has_policy_soft"] = soft, has.astype(np.uint8)
+    net, policy = _row_masks(rows)
+    return {"temperature": float(temperature), "source": "stored policy_target ** (1 / T), renormalised",
+            "rows": int((net & has).sum()), "main_policy_rows": int(policy.sum())}
+
+
+def check_aux_targets(rows: dict[str, np.ndarray], row_ids: np.ndarray, settings: TrainSettings) -> dict[str, Any] | None:
+    """Refuse a non-zero auxiliary weight whose target the phase's rows do not carry; the coverage record otherwise.
+
+    Per collected generation of the window (a generation of older shards beside a newer one must not train nothing
+    unnoticed). Soft: derived for every has_policy row, so its rows are the main policy term's by construction
+    (counted). Future: the stored fields must exist, at least one row of the generation must carry the target, and
+    every such row must be a main-policy row (collection writes it only there). Moves-left: the stored field must
+    exist on every network-turn row. None with every auxiliary weight 0."""
+    aux = settings.aux_weights()
+    if not aux:
+        return None
+    for name in aux:
+        missing = [k for k in AUX_TARGET_KEYS[name] if k not in rows]
+        if missing:
+            raise ValueError(f"{name} {aux[name]} > 0, but the phase's rows carry no {missing}: these shards were "
+                             "written without the target, so the term would train nothing. Use rows that store it, "
+                             f"or {name} 0")
+    net, policy = _row_masks(rows)
+    out: dict[str, Any] = {}
+    for g in np.unique(row_ids[:, 0]):
+        sel = row_ids[:, 0] == g
+        rec: dict[str, Any] = {"network_turn_rows": int((net & sel).sum()), "policy_rows": int((policy & sel).sum())}
+        if "w_soft" in aux:
+            rec["soft_rows"] = int((net & sel & np.asarray(rows["has_policy_soft"], dtype=bool)).sum())
+            if rec["soft_rows"] != rec["policy_rows"]:
+                raise RuntimeError(f"generation {int(g)}: {rec['soft_rows']} soft-target rows, {rec['policy_rows']} "
+                                   "main-policy rows; the derived soft target must cover exactly the policy rows")
+        if "w_future" in aux:
+            fut = net & sel & np.asarray(rows["has_future"], dtype=bool)
+            rec["future_rows"] = int(fut.sum())
+            rec["future_rows_with_legal_mask"] = int((fut & np.asarray(rows["has_future_legal_mask"], dtype=bool)).sum())
+            if not rec["future_rows"]:
+                raise ValueError(f"w_future {aux['w_future']} > 0, but no row of generation {int(g)} carries a "
+                                 "future-policy target: the term would train nothing on it")
+            if (fut & ~policy).any():
+                raise ValueError(f"generation {int(g)}: {int((fut & ~policy).sum())} rows carry a future-policy "
+                                 "target without a main policy target; refusing to train the term on them")
+        if "w_moves_left" in aux:
+            ml = net & sel & np.asarray(rows["has_moves_left"], dtype=bool)
+            rec["moves_left_rows"] = int(ml.sum())
+            if rec["moves_left_rows"] != rec["network_turn_rows"]:
+                raise ValueError(f"w_moves_left {aux['w_moves_left']} > 0, but "
+                                 f"{rec['network_turn_rows'] - rec['moves_left_rows']} network-turn rows of generation "
+                                 f"{int(g)} carry no moves-left target")
+        out[str(int(g))] = rec
+    return out
+
+
+def policy_target_prior_kl(rows: dict[str, np.ndarray], idx: np.ndarray) -> np.ndarray:
+    """KL(stored policy target || stored root prior) of rows ``idx``, in nats (float64).
+
+    The prior is the search's own root prior, ``root_log_prior`` renormalised over the searched support
+    (``root_child_visits >= 0``: the root's legal moves), i.e. the distribution the stored improved-policy target
+    was built from; the target is the stored ``policy_target``, renormalised (float16 storage). This is NOT the
+    stored ``priority_policy_kl``, which is the reverse direction, KL(raw net prior || target)
+    (mcts/_mcts_tree.c batch_process_ply). Refused: a row with an empty support, target mass on a move outside
+    it, or a non-finite result."""
+    out = np.zeros(int(idx.size), dtype=np.float64)
+    for start in range(0, int(idx.size), LEVER_CHUNK_ROWS):
+        i = idx[start:start + LEVER_CHUNK_ROWS]
+        support = np.asarray(rows["root_child_visits"][i]) >= 0
+        if not support.any(axis=1).all():
+            raise ValueError("policy_surprise_mix: a row flagged has_root_log_prior has no searched root support")
+        logp = np.where(support, np.asarray(rows["root_log_prior"][i], dtype=np.float64), -np.inf)
+        logp -= logp.max(axis=1, keepdims=True)
+        logp -= np.log(np.exp(logp).sum(axis=1, keepdims=True))
+        t = np.maximum(np.asarray(rows["policy_target"][i], dtype=np.float64), 0.0)
+        if ((t > 0) & ~support).any():
+            raise ValueError("policy_surprise_mix: a stored policy target has mass on a move outside the stored "
+                             "root support, so KL(target || prior) is undefined for it")
+        t /= np.maximum(t.sum(axis=1, keepdims=True), 1e-300)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            terms = np.where(t > 0, t * (np.log(np.where(t > 0, t, 1.0)) - np.where(t > 0, logp, 0.0)), 0.0)
+        out[start:start + int(i.size)] = np.maximum(terms.sum(axis=1), 0.0)  # >= 0 up to rounding
+    if not np.isfinite(out).all():
+        raise ValueError("policy_surprise_mix: KL(target || prior) is not finite on "
+                         f"{int((~np.isfinite(out)).sum())} rows (a target move with zero stored prior)")
+    return out
+
+
+def _distribution(values: np.ndarray) -> dict[str, float]:
+    v = np.asarray(values, dtype=np.float64)
+    return {"mean": float(v.mean()), "min": float(v.min()), "max": float(v.max()),
+            "p50": float(np.percentile(v, 50)), "p99": float(np.percentile(v, 99))}
+
+
+def policy_surprise_weights(rows: dict[str, np.ndarray], row_ids: np.ndarray, mix: float) -> tuple[
+        np.ndarray, dict[str, Any]]:
+    """(per-row weight of the MAIN policy term, the record) for the phase's train rows (row ids as load_window).
+
+    ``w_i = (1 - mix) + mix * KL_i / mean KL`` with ``KL_i`` from ``policy_target_prior_kl`` and the mean taken
+    over the trainable (not held-out) main-policy rows of row i's own COLLECTED generation that carry the stored
+    prior. So the weights of each generation have mean 1, and a row's weight is a pure function of its
+    generation's stored rows, the run's holdout split and ``mix``: the same in both of its presentations, in
+    whichever window it is read, in any batch order and on a resume (it is computed at load, before the batch
+    plan, never from a batch). compute_loss multiplies the row's main policy CE by it and still divides by the
+    batch's policy-row count, so over a generation the term is the weighted mean and w_policy keeps its meaning.
+
+    Weight exactly 1 (neutral, and outside the mean): rows without a main policy target, and policy rows whose
+    collect stored no root statistics (a solved root, a record resumed from a killed collect) -- counted as
+    ``policy_rows_without_prior``. A generation whose mean KL is 0 gets weight 1 on every row (``all_one``); a row
+    with KL 0 gets ``1 - mix``. Refused: rows without the stored fields at all, and a generation none of whose
+    policy rows carries the prior (shards written before root statistics were recorded)."""
+    missing = [k for k in (*SURPRISE_SOURCE_KEYS, "policy_target") if k not in rows]
+    if missing:
+        raise ValueError(f"policy_surprise_mix {mix} > 0, but the phase's rows carry no {missing}: these shards "
+                         "were written without root statistics, so there is no stored prior to weight by")
+    n = int(rows["x"].shape[0])
+    _net, policy = _row_masks(rows)
+    usable = policy & np.asarray(rows["has_root_log_prior"], dtype=bool)
+    idx = np.flatnonzero(usable)
+    kl = np.zeros(n, dtype=np.float64)
+    kl[idx] = policy_target_prior_kl(rows, idx)
+    weight = np.ones(n, dtype=np.float32)
+    record: dict[str, Any] = {"mix": float(mix), "direction": SURPRISE_DIRECTION,
+                              "mean_over": "trainable main-policy rows of the row's collected generation",
+                              "generations": {}}
+    for g in np.unique(row_ids[:, 0]):
+        in_g = row_ids[:, 0] == g
+        sel = usable & in_g
+        k = int(sel.sum())
+        if k == 0:
+            raise ValueError(f"policy_surprise_mix {mix} > 0, but no policy row of generation {int(g)} carries the "
+                             "stored root prior (has_root_log_prior): there is nothing to weight by")
+        mean = float(kl[sel].mean())
+        if mean > 0:
+            weight[sel] = ((1.0 - float(mix)) + float(mix) * kl[sel] / mean).astype(np.float32)
+        record["generations"][str(int(g))] = {
+            "policy_rows": int((policy & in_g).sum()), "weighted_rows": k,
+            "policy_rows_without_prior": int((policy & in_g & ~usable).sum()),
+            "mean_kl": mean, "kl": _distribution(kl[sel]), "zero_kl_rows": int((kl[sel] == 0).sum()),
+            "all_one": not mean > 0, "weight": _distribution(weight[sel]),
+            # over every main-policy row of the generation, the neutral ones included: what the term's mean sees
+            "weight_mean_policy_rows": float(weight[policy & in_g].astype(np.float64).mean())}
+    return weight, record
+
+
+def refuse_missing_aux_heads(model: Any, settings: TrainSettings) -> None:
+    """A non-zero auxiliary weight needs its own head: without a ``policy_soft`` / ``policy_future`` output
+    compute_loss applies that term to the MAIN policy logits, and without ``moves_left`` it trains nothing."""
+    base = getattr(model, "_orig_mod", model)
+    for name, w in settings.aux_weights().items():
+        if getattr(base, AUX_HEAD_MODULES[name], None) is None:
+            raise ValueError(f"{name} {w} > 0, but the model ({type(base).__name__}) has no {AUX_HEAD_MODULES[name]} "
+                             "head: the term would train another head or nothing")
+
+
+def aux_head_norms(model: Any, settings: TrainSettings) -> dict[str, dict[str, Any]]:
+    """L2 norm (and size) of each trained auxiliary head's own parameters, read off the live model."""
+    base = getattr(model, "_orig_mod", model)
+    out: dict[str, dict[str, Any]] = {}
+    for name in settings.aux_weights():
+        params = list(getattr(base, AUX_HEAD_MODULES[name]).parameters())
+        out[AUX_HEAD_MODULES[name]] = {
+            "l2": math.sqrt(sum(float(p.detach().double().square().sum()) for p in params)),
+            "tensors": len(params), "numel": int(sum(p.numel() for p in params))}
+    return out
+
+
+# The weighted terms the gradient probe reads: name -> (compute_loss key, loss-weight kwarg).
+PROBE_TERMS: dict[str, tuple[str, str]] = {
+    "policy": ("policy_ce", "w_policy"), "soft_policy": ("soft_policy_ce", "w_soft"),
+    "future_policy": ("future_policy_ce", "w_future"), "wdl": ("wdl_ce", "w_wdl"),
+    "moves_left": ("moves_left", "w_moves_left")}
+
+
+def trunk_gradient_shares(trainer: Any, rows: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, Any]:
+    """Each weighted loss term's gradient norm on the parameters EVERY active term reaches, on rows ``idx``.
+
+    One forward through the trainer's own batch pipeline (unmirrored) and ``compute_loss`` with the trainer's own
+    loss kwargs, then one ``torch.autograd.grad`` of ``weight * term`` per active term (weight non-zero and the
+    term attached to the graph). "Reached by every active term" is read off the graph (a parameter a term's
+    gradient is defined for), which for the policy / value / auxiliary terms is the shared trunk and input
+    embedding, never a head. ``share`` is a term's norm over the sum of the terms' norms. Observation only: eval
+    mode (no dropout draw), no optimizer, no ``.grad`` written; the model's mode is restored."""
+    import torch
+
+    from chess_anti_engine.train.losses import compute_loss
+
+    arrs = {k: (v if str(k).startswith("_") else take(v, idx)) for k, v in rows.items()}
+    batch = trainer._host_batch_to_tensors(
+        trainer._prepare_host_arrays(arrs, rng=np.random.default_rng(0), mirror_prob=0.0))
+    model = trainer.model
+    was_training = bool(model.training)
+    model.eval()
+    try:
+        with trainer._amp_context():
+            losses = compute_loss(model(batch["x"]), batch, **trainer._loss_kwargs)
+        named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+        params = [p for _, p in named]
+        grads: dict[str, Any] = {}
+        for name, (key, wkey) in PROBE_TERMS.items():
+            w = float(trainer._loss_kwargs[wkey])
+            if w == 0.0 or not losses[key].requires_grad:
+                continue
+            grads[name] = torch.autograd.grad(w * losses[key].float(), params, retain_graph=True, allow_unused=True)
+    finally:
+        model.train(was_training)
+    shared = [i for i in range(len(params)) if grads and all(g[i] is not None for g in grads.values())]
+    norms = {name: math.sqrt(sum(float(g[i].detach().double().square().sum()) for i in shared))
+             for name, g in grads.items()}
+    total = sum(norms.values())
+    summed = math.sqrt(sum(float(torch.stack([g[i].detach().double() for g in grads.values()]).sum(dim=0).square().sum())
+                           for i in shared)) if grads else 0.0
+    return {"rows": int(idx.size), "shared_tensors": len(shared),
+            "shared_numel": int(sum(params[i].numel() for i in shared)),
+            "terms": {name: {"weight": float(trainer._loss_kwargs[PROBE_TERMS[name][1]]), "grad_norm": v,
+                             "share": v / total if total > 0 else None} for name, v in norms.items()},
+            "sum_grad_norm": summed}
 
 
 def planned_phase_updates(run_dir: Path, generation: int, settings: TrainSettings) -> int | None:
@@ -1015,6 +1375,10 @@ def refuse_masked_heads_under_accumulation(rows: dict[str, np.ndarray], settings
         if int(settings.value_rows_per_game) > 0:
             masks[f"wdl (value_rows_per_game {settings.value_rows_per_game})"] = (
                 net & (np.asarray(rows["value_row_weight"]) > 0))
+    if float(settings.w_soft) > 0:
+        masks["soft policy (is_network_turn * has_policy_soft)"] = net & np.asarray(rows["has_policy_soft"], dtype=bool)
+    if float(settings.w_moves_left) > 0:
+        masks["moves left (is_network_turn * has_moves_left)"] = net & np.asarray(rows["has_moves_left"], dtype=bool)
     bad = {name: int((~m).sum()) for name, m in masks.items() if not m.all()}
     if bad:
         raise ValueError(f"accum_steps {settings.accum_steps} refused: phase rows without a trained head's target "
@@ -1514,10 +1878,15 @@ def attach_value_head_lr(trainer: Any, settings: TrainSettings) -> ValueHeadStep
 
 def recorded_settings(settings: TrainSettings) -> dict[str, Any]:
     """``asdict(settings)`` as the train manifest records it: the weight-average fields only with averaging on
-    (validate() refuses a non-default knob when it is off), so the default path's manifest is unchanged."""
+    (validate() refuses a non-default knob when it is off) and each LEVER_OFF_SETTINGS field only off its "off"
+    value, so the default path's manifest is unchanged."""
     d = asdict(settings)
     if settings.value_game_weighting == "position":
         del d["value_game_weighting"]
+    for k, off in LEVER_OFF_SETTINGS.items():
+        # Each on its own: a manifest sealed before these fields existed has none of them and still round-trips.
+        if d[k] == off:
+            del d[k]
     if settings.weight_average == "off":
         for k in wavg.OFF_SETTINGS:
             del d[k]
@@ -1638,9 +2007,11 @@ def trainer_kwargs(settings: TrainSettings, *, phase_updates: int | None = None)
         "resid_channel_balance_weight": 0.0, "rebuild_sf_targets": False, "sf_policy_sparse_ce": False,
         "rebuild_categorical_target": False, "swa_start": -1, "accum_steps": int(settings.accum_steps),
         "w_policy": settings.w_policy, "w_wdl": settings.w_wdl,
-        "w_soft": 0.0, "w_future": 0.0, "w_sf_own": 0.0, "w_sf_own_regret": 0.0,
+        "w_soft": float(settings.w_soft), "w_future": float(settings.w_future),
+        "w_sf_own": 0.0, "w_sf_own_regret": 0.0,
         "w_sf_policy_floor": 0.0, "w_sf_shape": 0.0, "w_sf_move": 0.0, "w_sf_eval": 0.0,
-        "w_categorical": 0.0, "w_volatility": 0.0, "w_sf_volatility": 0.0, "w_moves_left": 0.0,
+        "w_categorical": 0.0, "w_volatility": 0.0, "w_sf_volatility": 0.0,
+        "w_moves_left": float(settings.w_moves_left),
         "policy_target_temp": settings.policy_target_temp, "soft_policy_min_tv": 0.0,
         "sf_wdl_frac": 0.0, "search_wdl_frac": settings.search_wdl_frac(),
         "sf_wdl_conf_power": 0.0, "sf_wdl_draw_scale": 1.0, "sf_wdl_temperature": 1.0,
@@ -2473,13 +2844,21 @@ def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: S
     return list(state["chunks"])
 
 
-def merged_losses(chunks: list[dict[str, Any]]) -> dict[str, float]:
+LOSS_KEYS: tuple[str, ...] = ("loss", "policy_loss", "wdl_loss", "blended_wdl_loss")
+
+
+def reported_loss_keys(settings: TrainSettings) -> tuple[str, ...]:
+    """The loss columns a phase reports: the historical four, plus each auxiliary term trained (weight non-zero)."""
+    return (*LOSS_KEYS, *(AUX_LOSS_KEYS[name] for name in settings.aux_weights()))
+
+
+def merged_losses(chunks: list[dict[str, Any]], keys: tuple[str, ...] = LOSS_KEYS) -> dict[str, float]:
     """The phase's mean losses over its chunks, weighted by the rows each saw
     (the exact-once metrics are per-row means)."""
     rows = [float(c.get("train_samples_seen", 0) or 0) for c in chunks]
     total = sum(rows)
     out = {}
-    for k in ("loss", "policy_loss", "wdl_loss", "blended_wdl_loss"):
+    for k in keys:
         if all(k in c for c in chunks) and total > 0:
             out[k] = float(sum(float(c[k]) * r for c, r in zip(chunks, rows, strict=True)) / total)
     return out
@@ -2584,6 +2963,15 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
 
         reference_prior = _reference_prior
 
+    # Both read the STORED policy target (and the surprise weights the stored root prior), so they run before
+    # prepare_targets rewrites / drops them. Off: nothing is attached, so the default batches are unchanged.
+    surprise_info: dict[str, Any] | None = None
+    if float(settings.policy_surprise_mix) > 0:
+        train_rows[SURPRISE_ROW_WEIGHT], surprise_info = policy_surprise_weights(
+            train_rows, row_ids, float(settings.policy_surprise_mix))
+    soft_info = derive_soft_targets(train_rows, float(settings.soft_policy_temp)) if float(settings.w_soft) > 0 \
+        else None
+    aux_coverage = check_aux_targets(train_rows, row_ids, settings)
     train_rows, target_info = prepare_targets(train_rows, settings, reference_prior)
     value_rows_info: dict[str, Any] | None = None
     if int(settings.value_rows_per_game) > 0:
@@ -2622,6 +3010,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     # After every restore above (a restore loads state into the same optimizer object, so the hooks survive the
     # snapshot resume's trainer.load below too).
     value_head = attach_value_head_lr(trainer, settings)
+    refuse_missing_aux_heads(trainer.model, settings)
+    # The auxiliary heads as this phase found them (after the restore, before any update).
+    aux_norms_start = aux_head_norms(trainer.model, settings)
 
     counts_before, sl_cursor = presentation_counts(run_dir, before_generation=generation)
     sl_rows = None
@@ -2676,6 +3067,12 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         probe = {k: z[k] for k in ("x", "legal_mask")}
 
     before = heldout_metrics(trainer.model, holdout, settings.device)
+    grad_probe: dict[str, Any] | None = None
+    if settings.trunk_grad_probe:
+        assert isinstance(sampler, ScheduledSampler)  # validate(): exact-once only
+        probe_rows_idx = np.sort(np.asarray(sampler.batches[0][0]))
+        grad_probe = {"batch": "the phase's first planned batch, unmirrored",
+                      "before": trunk_gradient_shares(trainer, train_rows, probe_rows_idx)}
 
     anchor = None
     if settings.kl_policy > 0 or settings.kl_wdl > 0:
@@ -2788,7 +3185,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                     "probe_vs_previous": probe_drift(trainer.model, previous_model(), probe, settings.device),
                     "realised_lr_param_groups": [float(g["lr"]) for g in trainer.opt.param_groups],
                     "rows_presented": int(sum(int(a.size) for a in sampler.served)),
-                    "losses_so_far": merged_losses(chunks),
+                    "losses_so_far": merged_losses(chunks, reported_loss_keys(settings)),
                     "value_head_lr": value_head_lr_record(trainer, settings, value_head),
                     **({} if averager is None else {"weight_average": averager.record()})}
 
@@ -2869,7 +3266,34 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     value_head_record = value_head_lr_record(trainer, settings, value_head)
     # One train_steps call without snapshots (its metrics verbatim); one per
     # snapshot interval with them (rows-weighted mean losses, chunks kept).
-    m = chunks[0] if len(chunks) == 1 else {**merged_losses(chunks), "chunks": chunks}
+    m = chunks[0] if len(chunks) == 1 else {**merged_losses(chunks, reported_loss_keys(settings)), "chunks": chunks}
+    aux_record: dict[str, Any] | None = None
+    if settings.aux_weights():
+        aux_record = {
+            # read off the dict compute_loss is called with, not off the settings
+            "realised_weights": {name: float(trainer._loss_kwargs[name]) for name in AUX_TARGET_KEYS},
+            "losses": {AUX_LOSS_KEYS[name]: m.get(AUX_LOSS_KEYS[name]) for name in settings.aux_weights()},
+            "masks": {"w_soft": "is_network_turn * has_policy_soft (= the main policy term's rows)",
+                      "w_future": "is_network_turn * has_future, legal-masked by future_legal_mask where present",
+                      "w_moves_left": "is_network_turn * has_moves_left"},
+            "rows": aux_coverage, "soft_target": soft_info,
+            "head_param_l2_start": aux_norms_start,
+            "head_param_l2_end": aux_head_norms(trainer.model, settings)}
+    if surprise_info is not None:
+        if SURPRISE_ROW_WEIGHT not in train_rows:
+            raise RuntimeError("policy_surprise_mix: the weights were dropped before the sampler")
+        # What the phase PRESENTED (the sampler's own record of served rows), by collected generation.
+        w_all = np.asarray(train_rows[SURPRISE_ROW_WEIGHT], dtype=np.float64)
+        _net, policy_rows = _row_masks(train_rows)
+        surprise_info["presented"] = None if not served.size else {
+            str(int(g)): {"rows": int((presented_ids[:, 0] == g).sum()),
+                          "policy_rows": int(policy_rows[served][presented_ids[:, 0] == g].sum()),
+                          "weight_mean_policy_rows": float(
+                              w_all[served][(presented_ids[:, 0] == g) & policy_rows[served]].mean())}
+            for g in np.unique(presented_ids[:, 0])}
+    if grad_probe is not None:
+        assert isinstance(sampler, ScheduledSampler)
+        grad_probe["after"] = trunk_gradient_shares(trainer, train_rows, np.sort(np.asarray(sampler.batches[0][0])))
     counts_after = {g: c.copy() for g, c in counts_before.items()}
     for g in np.unique(presented_ids[:, 0]) if presented_ids.size else []:
         g = int(g)
@@ -2911,7 +3335,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         "realised_policy_target_temp": float(trainer._loss_kwargs["policy_target_temp"]),
         "targets": target_info,
         "value_rows": value_rows_info,
-        "losses": {k: m[k] for k in ("loss", "policy_loss", "wdl_loss", "blended_wdl_loss") if k in m},
+        "losses": {k: m[k] for k in reported_loss_keys(settings) if k in m},
         "heldout_before": before, "heldout_after": after, "probe_vs_previous": drift,
         "anchor": None if anchor is None else anchor.diagnostics(), "sibling": sibling_summary,
         "wall_seconds": wall,
@@ -2926,6 +3350,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         **({} if average_record is None else {"weight_average": average_record}),
         # Only with game weighting on, so the default path's record is unchanged.
         **({} if value_game_info is None else {"value_game_weighting": value_game_info}),
+        # Only with the lever on, so the default path's record is unchanged.
+        **({} if aux_record is None else {"aux_targets": aux_record}),
+        **({} if surprise_info is None else {"policy_surprise": surprise_info}),
+        **({} if grad_probe is None else {"trunk_grad_probe": grad_probe}),
     }
     write_json_atomic(out_dir / "metrics.json", {"summary": summary, "trainer_metrics": m})
     inputs = {"init_checkpoint": input_ref(init_checkpoint),
@@ -3044,11 +3472,13 @@ def _rows_per_step(sampler: Any, accum_steps: int) -> dict[str, Any] | None:
 KEY_NEUTRAL_DEFAULTS: dict[str, Any] = {"sibling_loss": "diff", "sibling_order_margin": None,
                                         "sibling_order_min_dq": None, "sibling_unit": "pairs", "mirror_rule": "all",
                                         "value_head_lr_mult": 1.0, "value_game_weighting": "position",
-                                        **wavg.OFF_SETTINGS}
+                                        **wavg.OFF_SETTINGS,
+                                        **{k: v for k, v in LEVER_OFF_SETTINGS.items() if k != "trunk_grad_probe"}}
 # Settings that never enter the key: they change memory, not the update (gradient-equivalent up to float summation
 # order), so a phase may resume under another value -- the natural out-of-memory recovery. The term records each
 # value per segment in its own state and summary.
-KEY_EXCLUDED: tuple[str, ...] = ("sibling_chunk_pairs", "pack_window")
+# trunk_grad_probe is observation only (no random draw, no .grad, no optimizer): the update is bit-identical.
+KEY_EXCLUDED: tuple[str, ...] = ("sibling_chunk_pairs", "pack_window", "trunk_grad_probe")
 
 
 def _order_form_version() -> int:

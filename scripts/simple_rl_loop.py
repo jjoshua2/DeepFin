@@ -275,6 +275,8 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         w_sibling=a.w_sibling, sibling_rows=a.sibling_rows, sibling_chunk_pairs=a.sibling_chunk_pairs,
         sibling_loss=a.sibling_loss, sibling_unit=a.sibling_unit, sibling_order_margin=a.sibling_order_margin,
         sibling_order_min_dq=a.sibling_order_min_dq, sibling_dir=a.sibling_dir,
+        w_soft=a.w_soft, w_future=a.w_future, w_moves_left=a.w_moves_left, soft_policy_temp=a.soft_policy_temp,
+        policy_surprise_mix=a.policy_surprise_mix, trunk_grad_probe=a.trunk_grad_probe,
     )
     settings.validate()
     if settings.optimizer_hparams_source != "trainer":
@@ -432,6 +434,18 @@ def do_train(a: argparse.Namespace, run_dir: Path, g: int) -> TrainedRows | None
     print(json.dumps({"stage": "train", "generation": g, "updates": summary["updates"],
                       "heldout_after": summary["heldout_after"], "probe": summary["probe_vs_previous"],
                       "anchor": summary["anchor"], "sl_frac_realised": summary["sl_frac_realised"],
+                      # Only with the lever on: the realised auxiliary weights and losses, the surprise weights'
+                      # distribution per collected generation, the per-term trunk gradient shares.
+                      **({} if "aux_targets" not in summary else {"aux_targets": {
+                          k: summary["aux_targets"][k] for k in (
+                              "realised_weights", "losses", "soft_target", "head_param_l2_start")}}),
+                      **({} if "policy_surprise" not in summary else {"policy_surprise": {
+                          "mix": summary["policy_surprise"]["mix"],
+                          "weight": {g: r["weight"] for g, r in summary["policy_surprise"]["generations"].items()},
+                          "mean_kl": {g: r["mean_kl"] for g, r in summary["policy_surprise"]["generations"].items()},
+                          "presented": summary["policy_surprise"]["presented"]}}),
+                      **({} if "trunk_grad_probe" not in summary else {
+                          "trunk_grad_probe": summary["trunk_grad_probe"]}),
                       # The weights this generation plays (the next collect, the arena): the path launchers read.
                       **({} if average is None else {
                           "playing_weights": str(playing_model(run_dir, g)),
@@ -484,6 +498,10 @@ RUN_CONFIG_EXEMPT = frozenset({
     # (tests/test_simple_rl_packed_rows_e2e.py), so it may be switched on mid-run -- the out-of-memory recovery.
     # Each phase records what it realised (summary `window_packed`, `window_train_bytes`).
     "pack_window_rows",
+    # `trunk_grad_probe` only measures (eval-mode gradients of the phase's first batch, no random draw, no update):
+    # the training is bit-identical with it on (tests/test_simple_rl_aux_surprise.py), so it may be switched per
+    # invocation. Each phase that ran it records it (summary `trunk_grad_probe`).
+    "trunk_grad_probe",
     # The invocation's own argv and working directory (set by main, not flags): they only name the redo
     # command in a collect refusal.
     "argv",
@@ -532,6 +550,10 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "value_head_lr_mult": 1.0,
                        # Every run before --weight-average played and trained the raw weights.
                        "weight_average": "off", "weight_average_tail_start": 0.0, "weight_average_decay": 0.99,
+                       # Every run before --w-soft / --w-future / --w-moves-left trained no auxiliary target, and
+                       # every run before --policy-surprise-mix weighted every policy row 1.
+                       "w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0,
+                       "policy_surprise_mix": 0.0,
                        # Every run before --resign-threshold played every game to its end.
                        "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0,
                        "resign_playthrough": 0.1, "resign_false_max": 0.05}
@@ -1246,6 +1268,35 @@ def _train_args(p: argparse.ArgumentParser) -> None:
                         "all = the legacy rule, every run before this flag (use it to reproduce or resume them)")
     t.add_argument("--w-policy", type=float, default=1.0)
     t.add_argument("--w-wdl", type=float, default=1.0, help="0 = policy only")
+    t.add_argument("--w-soft", type=float, default=0.0,
+                   help="weight of the soft-policy term: CE of the policy_soft head to the main policy target at "
+                        "--soft-policy-temp, on the main policy term's rows. The target is derived in the learn step "
+                        "from the stored main target, so collection is unchanged. Default 0 = off (nothing derived, "
+                        "the term is not in the loss). Refused with --sl-mix-frac > 0")
+    t.add_argument("--soft-policy-temp", type=float, default=2.0, metavar="T",
+                   help="with --w-soft: the soft target is the stored policy target ** (1 / T), renormalised. "
+                        "Default 2.0 (what collection's stored soft field is); > 0; refused off the default "
+                        "without --w-soft")
+    t.add_argument("--w-future", type=float, default=0.0,
+                   help="weight of the future-policy term: CE of the policy_future head to the stored improved "
+                        "policy of the mover's own move two plies on (rows that have one). Default 0 = off (the "
+                        "target is not loaded). Refused on rows that do not store it, with --accum-steps > 1 or "
+                        "--sl-mix-frac > 0")
+    t.add_argument("--w-moves-left", type=float, default=0.0,
+                   help="weight of the moves-left term (smooth L1 on the stored target). Default 0 = off. Refused "
+                        "on rows that do not store it or with --sl-mix-frac > 0")
+    t.add_argument("--policy-surprise-mix", type=float, default=0.0, metavar="M",
+                   help="policy-surprise weighting, M in [0, 1]: each policy row's MAIN policy term is weighted "
+                        "(1 - M) + M * KL / mean KL, KL = KL(stored policy target || stored root prior), the mean "
+                        "over the trainable policy rows of the row's own collected generation (weights have mean 1 "
+                        "per generation; the same in both presentations, in any batch order, on a resume). The "
+                        "value and auxiliary terms are untouched. The train summary's policy_surprise records the "
+                        "weight distribution. Default 0 = off (no weight attached). Refused on rows without root "
+                        "statistics, with --w-policy 0 or --sl-mix-frac > 0")
+    t.add_argument("--trunk-grad-probe", action="store_true",
+                   help="observation only: before and after each phase record every weighted loss term's gradient "
+                        "norm on the parameters all active terms share (the trunk), on the phase's first batch "
+                        "(train summary trunk_grad_probe). Not pinned: the training is bit-identical with it on")
     t.add_argument("--value-outcome-weight", type=float, default=1.0)
     t.add_argument("--value-search-weight", type=float, default=0.0)
     t.add_argument("--value-search-source", choices=("survivor_q", "stored_search_wdl"), default="survivor_q",

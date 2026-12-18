@@ -32,7 +32,17 @@ at all, not a `0 * loss` one. Every term is a masked mean over its own rows
 `report_exact_masked_sums`, renormalizes each term corpus-wide instead). Under simple-RL
 `value_rows_per_game > 0` or `value_game_weighting` other than `position` the
 `wdl` term's per-row loss is multiplied by the batch's `value_row_weight` before
-that mean (the denominator stays the network-turn row count).
+that mean (the denominator stays the network-turn row count). Under simple-RL
+`policy_surprise_mix > 0` the MAIN `policy` term's per-row loss is likewise
+multiplied by the batch's `policy_row_weight` (the denominator stays the policy-row
+count); no other term reads it.
+
+**Simple-RL (scratch loop) status.** By default the loop trains `policy_own` and
+`wdl` only. `policy_soft`, `policy_future` and `moves_left` are trained only with
+`--w-soft` / `--w-future` / `--w-moves-left` (default 0), and there `policy_soft_t`
+is derived in the learn step from the stored main target at `--soft-policy-temp`
+rather than read from the shard; every SF term is always 0. See
+[simple RL loop](simple_rl_loop.md#auxiliary-targets-and-policy-surprise-weighting).
 
 ⚑ **`policy_target_temp` — the MAIN policy target's optional loss-time reshape,
 and it touches TWO heads.** Default `1.0` is an exact identity (the function
