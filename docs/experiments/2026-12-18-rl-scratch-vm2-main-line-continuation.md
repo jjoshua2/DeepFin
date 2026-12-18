@@ -25,9 +25,12 @@ taken by VM's two launches, so VM2 uses the next free one.
 - **Settings carried unchanged** from the parent's sealed generation-351 manifests: `w_wdl` 0.25, lr 2.5e-4
   flat, value-head multiplier 0.5, sqrt game weighting, heads-only collection, EMA 0.996, two-generation replay,
   3,840 games.
-- **Pin**: a commit of main that contains the supervisor fix of #2040 and adds no field to the collect or train
-  settings classes since VM's pin (`dd7f6b3a9`). Generation 352's window holds generation 351, built at VM's pin;
-  that is accepted for the fork boundary only, as in VM.
+- **Pin**: a commit of main that contains the supervisor fix of #2040 and VM2's panel code (below), and adds no
+  field to the collect or train settings classes since VM's pin (`dd7f6b3a9`). The check, run before the claim:
+  `git diff --quiet dd7f6b3a9 <pin> -- chess_anti_engine/simple_rl` exits 0. The claim itself would not catch
+  every added field (one that is omitted from the recorded settings at its default passes the claim and is then
+  rejected by generation 352's child, a terminal stop). Generation 352's window holds generation 351, built at
+  VM's pin; that is accepted for the fork boundary only, as in VM.
 
 ## Permit and commands
 
@@ -43,31 +46,47 @@ authenticated from its own end seal and boundary; VM's parent (the VLW run) is n
 ## Stops, budget, disk
 
 VM's, unchanged: 96 × about 6 min of GPU (VM's generations took about 5.6 min), wall budget 96 h, the claim
-needs 75.3 GiB free and each dispatch the next job plus the 10 GiB floor. A resumable pause (exit 75) is resumed
-with the registered `resume` command; at this pin a pause no longer invalidates the interrupted generation's
-log (#2040).
+needs 75.3 GiB free and each dispatch the next job plus the 10 GiB floor. At registration the volume had 58 GiB
+free with VM still writing, so the claim would be refused (cleanly, before the permit is used); two cold
+finished folders that are inputs to nothing here (`VTP-20261216` and the bank's `run_VA`) are archived to the
+external drive, verified twice and removed first. A resumable pause (exit 75) is resumed with the registered
+`resume` command; at this pin a pause should no longer invalidate the interrupted generation's log (#2040; no
+real pause has exercised it yet).
 
 ## Strength rule (registered before any match)
 
 VM's rule with the reference moved up one run: **V444–V447 against V348–V351**, 64 cells, 16 chunks of 100 book
 openings per depth, 100 and 256 simulations, VM's estimator and validity bands.
 
-- **Pilot**: V447 and V351 on chunks 18–19 (openings 1800–1999; VM's pilot used 16–17, and pilot openings are
-  never reused), starting at the rungs VM's own pilot chose, stepping by VM's rule.
+- **Pilot**: V447 and V351 on chunks 18–19 (openings 1800–1999: never a deciding cell; they were pilot chunks
+  of earlier runs and have not been played by these nets; VM's pilot used 16–17), starting at the rungs VM's
+  own pilot chose, stepping by VM's rule. The start rungs are read from VM's panel decision file (its
+  `pilot[depth].chosen`), whose sha256 is named on the command line.
 - **Verdict at 256 simulations** (V444–447 minus V348–351, pooled over the four block pairs, 95%): **PROGRESS** if
   the lower bound is above 0, **REGRESSION** if the upper bound is below 0, **UNCLEAR** otherwise; UNREAD if a
   cell is missing or a score leaves 0.25–0.75. The 100-simulation reading is reported beside it.
-- **Implementation**: `scripts/vm_panel.py` reads its reference nets from the bank's Q line (a constant). The
-  reader is extended to take the reference from the parent run's last four generations when the parent is a VM
-  run, in a reviewed PR merged **before any VM2 match**. That PR may touch only the panel reader and its tests;
-  the matches then run from one clean worktree at the merge commit of that PR, and the record of the verdict
-  names both revisions (the run's pin and the panel's). No V348–V351 game from VM's own panel is reused.
+- **Ordering, as VM**: the panel code is merged before VM2 is claimed, so VM2's pin contains it and the match
+  settings carry the run's revision. `scripts/vm_panel.py` read its reference nets from the bank's Q line (a
+  constant); this PR extends it to take the reference from the parent run's last four generations when the
+  parent is a VM run: block j is V(444+j) against V(348+j), reference nets read from the parent run's directory,
+  sign new minus reference. No V348–V351 game from VM's own panel is reused.
+
+PANEL-BLOCK-PLACEHOLDER
 
 ## Recovery
 
-The parent run (VM's run directory) must stay in place, unchanged, until VM2 has ended and been verified, and
-beyond that for as long as a run of the plan forks from it. A terminal stop leaves VM's generation-351 boundary
-untouched as the main line.
+The parent run (VM's run directory), the VSC folder named in the permit, the bank and VM's panel output
+directory must stay in place, unchanged, until VM2's strength decision is written; the parent beyond that for
+as long as a run of the plan forks from it. (V348–V350's nets exist only in the parent: the child's copy holds
+model files for generation 351 only.) A terminal stop leaves VM's generation-351 boundary untouched as the main
+line.
+
+## What the verdict is for
+
+The plan's arms fork from VM2's final boundary (generation 447) as soon as their code is merged, without waiting
+for VM2's matches; those are played when the GPU is next free. VM2's verdict does not move the fork point. It
+answers whether the main line still improves at a flat learning rate: UNCLEAR or REGRESSION reopens the
+postponed learning-rate cut.
 
 ## Confounds
 
