@@ -4,8 +4,11 @@
 merges and starts it. Mechanics (supervisor, child, identity check, recovery) are
 [VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md)'s, as amended below.
 
-**Launched 2026-12-18 00:41; relaunched 03:19 from the same boundary as run folder `VM-20261219`; running, unread.**
-Two launch deviations are recorded at the end ([first](#launch-deviation-2026-12-18),
+**[Verdict on 2026-12-18](#verdict-on-2026-12-18): PROGRESS.** V348–351 − Q244–247 at 256 simulations
+**+59.92 Elo [+44.60, +75.23]**; at 100 simulations (reported) +49.76 [+33.46, +66.06]. The registration follows.
+
+**Launched 2026-12-18 00:41; relaunched 03:19 from the same boundary as run folder `VM-20261219`; finished 12:36,
+96 generations.** Two launch deviations are recorded below ([first](#launch-deviation-2026-12-18),
 [second](#second-launch-deviation-2026-12-18)); the registration is unchanged. The end-of-run matches and the
 verdict read `VM-20261219`.
 
@@ -262,3 +265,164 @@ Evidence: `operations/VM-20261218/` (`jobs/`, `attempts/`, `aside/`, `start.json
 (`start.json`, `attempts/00.json`), `operations/VM-job/` (`driver.paused1.log`, `driver.paused1.rc`,
 `driver.resumefail1.log`, `driver.resumefail1.rc`, `RELAUNCH-NOTE.txt`, `permit2.json`, `permit3.json`,
 `permit3.sha256`, `start3.sh`) and `operations/SLH-20261218/run.log` (the marker and resume times).
+
+## Verdict on 2026-12-18
+
+**PROGRESS.** At 256 simulations V348–351 − Q244–247 was **+59.92 Elo [+44.60, +75.23]** over 1,600 opening
+pairs a side against Stockfish at 768 nodes. The lower bound is above 0, so the registered rule reads PROGRESS. At
+100 simulations (reported beside it, deciding nothing) the difference was **+49.76 [+33.46, +66.06]** against
+Stockfish `UCI_Elo` 2350, which the same rule would also read as PROGRESS. Every cell is present and every pooled
+score lies inside 0.25–0.75, so the reading is not UNREAD.
+
+| Block | 256 sims vs n768: V / Q score | 256 sims: V − Q | 100 sims vs e2350: V / Q score | 100 sims: V − Q |
+|---|---|---:|---|---:|
+| V348 − Q244 | 0.5044 / 0.4738 | +21.30 [−8.75, +51.34] | 0.5475 / 0.4656 | +57.03 [+24.08, +89.98] |
+| V349 − Q245 | 0.5250 / 0.4000 | +87.82 [+56.95, +118.70] | 0.5488 / 0.4694 | +55.29 [+22.90, +87.68] |
+| V350 − Q246 | 0.5225 / 0.4313 | +63.72 [+32.58, +94.86] | 0.5594 / 0.5063 | +37.11 [+4.93, +69.29] |
+| V351 − Q247 | 0.4850 / 0.3906 | +66.82 [+36.36, +97.29] | 0.5431 / 0.4719 | +49.60 [+16.71, +82.50] |
+| **Pooled** | **0.5092 / 0.4239** | **+59.92 [+44.60, +75.23]** | **0.5497 / 0.4783** | **+49.76 [+33.46, +66.06]** |
+
+| | 256 sims | 100 sims |
+|---|---|---|
+| V348–351 W/D/L (3,200 games) | 1493/273/1434 | 1636/246/1318 |
+| Q244–247 W/D/L (3,200 games) | 1221/271/1708 | 1414/233/1553 |
+| Pooled standard error | 7.81 | 8.32 |
+| SD of the four block differences | 27.88 | 9.01 |
+| Openings 0–799 | +50.33 [+29.12, +71.54] | +65.51 [+43.17, +87.84] |
+| Openings 800–1599 | +69.55 [+47.40, +91.70] | +34.17 [+10.39, +57.94] |
+| Score as White, V / Q | 59.34% / 48.06% | 61.12% / 54.63% |
+| Score as Black, V / Q | 42.50% / 36.72% | 48.81% / 41.03% |
+
+The decision file's other fields: mean of the two depths +54.84 [+43.40, +66.27] (blocks +39.16, +71.56, +50.42,
++58.21; SD 13.62); `readable` is true for both depths, both opening halves at each depth and the mean of depths.
+The shared estimator's own word (`readout.word`, VLC's vocabulary: both lower bounds above 0) is HELPS; VM's
+registered words are `verdict` PROGRESS and `reported_100` PROGRESS.
+
+**Pilot.** Both depths were chosen at the first step, "in band" (both scores in 0.30–0.70 at the start rung), so no
+rung was stepped. On openings 1600–1799, 400 games a net: at 100 simulations against e2350, V351 0.56875 and Q247
+0.47625; at 256 against n768, V351 0.5025 and Q247 0.44625. No pilot game is in the panel.
+
+**How the interval is built.** Each opening pair (both colours) gives one score per net. Inside a block the
+difference of the two nets' log-odds is taken on the block's 400 openings, with a standard error from the
+per-opening influence values, V and Q paired on the same openings. The pooled estimate is the plain mean of the
+four block differences and its standard error is sqrt(sum of the four squared block errors) / 4; the interval is
+±1.96 of that. **It contains the opening and game sampling error only. The spread between snapshots is not in
+it**: `between_sd` is reported beside the interval and does not widen it. The interval therefore conditions on
+these four snapshot pairs, as in the earlier records that use this estimator.
+
+At 256 simulations that spread is large: the four blocks run from +21 to +88, SD 27.88 against block standard
+errors near 15.6, and the first block's own interval includes zero. At 100 simulations the SD is 9.01, below the
+block errors near 16.6. Not registered and deciding nothing: a t interval on the four block differences alone
+(3 degrees of freedom), which treats the snapshot pairs as the sample, is +59.9 [+15.5, +104.3] at 256 and
++49.8 [+35.4, +64.1] at 100.
+
+**Validity.**
+- **Run.** `VM-20261219` at pin `dd7f6b3a9`, claimed 03:19:32 with the third permit (sha256
+  `f22d395c…da79`, as the [second launch deviation](#second-launch-deviation-2026-12-18) records), end seal
+  written 12:36:29, driver exit 0. End seal sha256
+  `32179200b658d780b1c9cc9d693a41eabbe54bcbf44319765338198919e31b82`; start seal `be49fb75…48e2`.
+- **`verify`.** Its output names that seal and shows 1 attempt, 96 health rows (generations 256–351, 3,840 games
+  each), 0 gate refusals, 0 replays, no recovered job, no failed or interrupted time, and an identity collect with
+  no differences. Job time 9.20 h inside 9.28 h from claim to end seal. The output saved before the panel and the
+  output of the same command after it are byte-identical (sha256 `ceabcbfd…5c93` both). No exit-code file was kept
+  for the two `verify` commands; the coordinating session reports 0 for both.
+- **Stops.** Wrong resignations 289 of 26,226 played-out games (the `wrong` and `played_out` columns), over the
+  whole run. The largest Wilson
+  lower bound was 0.0099 (after generation 348), against the 0.025 stop; 0.0098 at the end.
+- **Block.** The operator's copy of the block is byte-identical to the one registered above (sha256
+  `7860d0e1…c7c4`). It ran once, 12:57–15:15 on 2026-12-18, from a worktree at the pin, and exited 0. The decision
+  file has sha256 `3091c9f37c3e50e83db074889e0285cba8cbb0de46fa5477e257eb2d0b55ea4a`.
+- **Cells.** All 64 panel cells and all 8 pilot cells carry a seal. Checked for this verdict without the reader:
+  each cell folder holds its seal, settings, games, summary and PGN; each has 200 game lines, 200 finished, none
+  at the 600-ply cap (7,465 games ended by the rules, 5,335 by tablebase); each summary equals the last line of the
+  cell's one completed log; each seal names the end seal above; each settings file carries the run's revision.
+  Every panel cell has exactly one log, so none was refused or rerun.
+- **Recount.** A separate recount written for this verdict, from the game files only (pair scores from
+  `our_score`, the estimator re-implemented), reproduces both pooled estimates, both intervals, the block
+  differences, the block SDs and the opening halves of the decision file to nine decimals.
+- **Match time.** Producer wall time 0.69 h (100 simulations) + 1.12 h (256) for the panel and 0.23 h for the
+  pilot; the block took 2.29 h by the clock.
+
+**Deviation: nine gate refusals of the first pilot cell.** The block's first cell
+(`pilot_e2350_V351_s100_c16`) was refused by the GPU gate nine times between 12:57:46 and 13:01:04 (logs
+`pilot_e2350_V351_s100_c16.0.log` to `.8.log`, 453 bytes each, identical in size). Each names the same process: a
+`vm_control.py verify` of this run. That was the coordinating session's second offline `verify`, still running
+when the block started; `verify` uses no GPU, but its command line matches the gate's scan. The coordinating
+session stopped that `verify` (by its report; the logs show only that the process was gone); the tenth attempt
+(`.9.log`) passed the gate, started its match at 13:01:33 and played the cell.
+`verify` was run again after the panel, which is the second output named above. The block handled this as
+registered: a clean refusal (exit 8, no files written) is retried every 20 s, up to 30 times, and is not an
+attempt. Checked from the files: no refused log contains a game line; the cell's folder holds one set of files,
+all written at 13:01 or later; no other cell has a refused log. No game was played in a refused attempt and
+nothing was replayed.
+
+**Training health** (from the 96 `health` rows, means over blocks of 16 generations; deciding nothing):
+
+| Generations | Held-out EMA policy CE | Held-out EMA value NLL | Probe KL | Rows / generation | Collect s | Train s | Wrong resignations |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 256–271 | 1.296 | 0.765 | 0.034 | 68,621 | 245.2 | 35.5 | 47 |
+| 272–287 | 1.302 | 0.774 | 0.033 | 69,438 | 249.9 | 35.9 | 44 |
+| 288–303 | 1.328 | 0.765 | 0.034 | 70,098 | 249.7 | 36.8 | 48 |
+| 304–319 | 1.301 | 0.770 | 0.033 | 69,808 | 250.1 | 36.4 | 51 |
+| 320–335 | 1.304 | 0.766 | 0.033 | 70,149 | 256.1 | 36.3 | 51 |
+| 336–351 | 1.304 | 0.762 | 0.035 | 69,996 | 259.2 | 37.2 | 48 |
+
+6,689,745 rows from 368,640 games; 249–265 updates a generation; the value step ratio stayed at 0.5. Single
+generations range 1.242–1.381 in policy CE and 0.682–0.899 in value NLL.
+
+**Mechanism.** The held-out losses did not track strength over this run: policy CE and value NLL are flat across
+the six blocks while the nets gained about 50–60 Elo against Stockfish. These losses are measured on 5% of each
+generation's own new games, so the data and the search targets move with the net; they are a health check, not a
+progress meter. Rows a generation rose 2% at a fixed 3,840 games and collection slowed 6%. The gain appears with
+both colours at both depths.
+
+**Pace.** Block j compares V(348+j) with Q(244+j), so the contrast spans **104 generations** of the main line:
+VLW's line M (248–255, 8 generations) and this run (256–351, 96). That is about **+0.58 Elo a generation at 256
+simulations and +0.48 at 100**. Earlier readings of the main line, from their records:
+
+| Stretch | Generations | 100 sims (rung) | 256 sims (rung) | Elo / generation |
+|---|---:|---|---|---|
+| [VFE2](2026-12-13-rl-scratch-gumbel-vfe2-fast-moves-equal-cost.md): VH115 → VH148–151, lr 5e-4 | 34.5 | +37.1 (e2200) | +38.0 (e2500) | +1.08 / +1.10 (the record's) |
+| [VLR](2026-12-14-rl-scratch-gumbel-vlr-learning-rate-lines.md): VH187 → M220–223, lr 5e-4 | 34.5 | +24.90 (e2200) | +30.06 (e2650) | +0.72 / +0.87 |
+| [VCP](2026-12-15-rl-scratch-gumbel-vcp-cumulative-progress.md): VH187 → Q244–247, lr halved at 188 | 58.5 | +57.05 (e2350) | +77.30 (n768) | +0.98 / +1.32 |
+| VM: Q244–247 → V348–351, lr 2.5e-4 | 104 | +49.76 (e2350) | +59.92 (n768) | +0.48 / +0.58 |
+
+The comparison is indicative only. Rungs and reference nets differ between the rows, Elo differences measured
+against different opponents are not on one scale, and none of the rates carries an interval here except VFE2's.
+VCP's gain includes the learning-rate halving, which VLR read as a step (+19.57 / +28.84), so its rate is not a
+slope. VCP and VM do share rungs, and VCP's end nets are VM's reference nets: at 256 simulations the Q244–247
+cells played for this panel reproduce VCP's count exactly (1221/271/1708); at 100 they do not (VCP 1362/256/1582,
+here 1414/233/1553), so the reference side is not reproducible game for game against the Elo-limited rung. On
+those two rows the pace per generation is lower in VM than in VCP. Whether the slope itself has fallen is not
+established: this run registered no intermediate reading.
+
+**What followed.** [VM2](2026-12-18-rl-scratch-vm2-main-line-continuation.md) was registered to be claimed on
+PROGRESS. It was not launched. The coordinating session instead started the arms run
+[VK](2026-12-18-rl-scratch-vk-katago-arms.md) from V351's boundary (seal `babbb532…d503`, the `continue_from`
+that `verify` prints) on 2026-12-18 at 15:23 by its report, because VK's code was ready when the panel ended and
+VK's control line M is the main line continuing unchanged for 24 generations. VM's run folder and panel output
+stay in place for as long as a run forks from them.
+
+**What this shows.** The scratch main line at its current settings (lr 2.5e-4 flat, `w_wdl` 0.25, value-head
+multiplier 0.5, sqrt weighting, 3,840 games a generation) was still gaining against Stockfish at both depths after
+104 more generations.
+
+**Limits.**
+- One run, one seed, no control line. The claim is progress of one recipe over generations, not a comparison
+  with any other setting.
+- The contrast is not "settings unchanged" from end to end. Q244–247 were trained with value-head multiplier 0.25
+  and per-position weighting and collected with all heads; the line changed to 0.5, sqrt weighting and heads-only
+  collection at generation 248 ([VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md) lists the three changes;
+  [VLW](2026-12-17-rl-scratch-vlw-value-loss-weight.md) carried them). The reading cannot apportion the gain
+  between those changes, VLW's 8 generations and this run's 96. The earlier direct matches on those settings were
+  not resolved ([FILL](2026-12-17-rl-scratch-fill-and-sl-gap.md), [VGM](2026-12-17-rl-scratch-sqrt-weighting-match.md)).
+- The two depths play different Stockfish settings (`UCI_Elo` 2350 at 100, 768 nodes at 256), so +49.76 and
+  +59.92 are not on one scale and their difference is not a depth effect.
+- The 256-simulation blocks spread widely (+21 to +88) and the registered interval does not contain that spread.
+  The opening halves also differ at 100 simulations (+65.5 / +34.2).
+- The snapshots are consecutive playing averages (EMA 0.996), so the four blocks are not independent nets.
+- Stockfish at these settings is the only opponent; no direct match between V and Q nets was played.
+
+Evidence: `operations/VM-20261219/` (`start.json`, `end.json`, `attempts/00.json`), `operations/VM-20261219-panel/`
+(`decision.json`, `cells/`, `pilot/`, one log per attempt) and `operations/VM-job/` (`driver.log`, `driver.rc`,
+`verify1.log`, `verify2.log`, `panel_block.sh`, `panel.log`, `panel.rc`).

@@ -1,5 +1,12 @@
 # 2026-12-18 · VM2 · Does the scratch main line keep improving over a second 96 generations?
 
+**Status 2026-12-18: registered, NOT launched; superseded for now by [VK](2026-12-18-rl-scratch-vk-katago-arms.md)'s
+line M.** VM's verdict read [PROGRESS](2026-12-17-rl-scratch-vm-main-line.md#verdict-on-2026-12-18), so the launch
+condition below was met, but VM2 was not claimed: the coordinating session started VK from VM's generation-351
+boundary on 2026-12-18 at 15:23 (its report), because VK's code was ready when VM's panel ended and VK's control
+line M is the main line continuing unchanged for 24 generations. This is not a verdict. If the main line is
+extended later, it gets a new claim under this record or a new record.
+
 **Registration, before any GPU work.** The short continuation record that
 [VM](2026-12-17-rl-scratch-vm-main-line.md#permit) provides for. Mechanics (supervisor, child, identity check,
 stops, recovery) are VM's, unchanged; only what differs is written here.
