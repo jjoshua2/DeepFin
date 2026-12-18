@@ -1,5 +1,8 @@
 # 2026-12-17 · VLW · Which value-loss weight should the scratch main line continue with, 0.25 or 0.1?
 
+**[Verdict on 2026-12-17](#verdict-on-2026-12-17): WINNER M (w_wdl 0.25), chosen, not resolved.** The registration
+follows.
+
 **Registration, before any GPU work.** One private continuation of Q247 in two lines, then one head-to-head match.
 The owner wants one winner to continue, not a proof. Nothing is launched by this record. A coordinator who did not
 write it reviews, merges and starts it. It replaces [VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md), which
@@ -159,3 +162,50 @@ Eight generations use far fewer openings from Q247's cursor than VLR's 36 did, s
 
 - M and W share the multiplier 0.5, sqrt weighting and heads-only collection; only `w_wdl` differs between them.
 - The producer pin moved from Q247's; the identity check bounds this on one collect.
+
+## Verdict on 2026-12-17
+
+**WINNER M: w_wdl stays 0.25. Chosen, not resolved.** At 256 simulations W − M was **−8.52 Elo [−22.55, +5.50]**
+over 2,000 games. The estimate is below 0, so the owner's rule picks M. The interval includes zero, so this does not
+show that 0.1 is worse. At 100 simulations (reported only) W − M was −19.15 [−42.29, +3.98] over 800 games.
+
+| Generation | 256 sims: W/D/L (W) | 256 sims: W − M | 100 sims: W/D/L (W) | 100 sims: W − M |
+|---|---|---:|---|---:|
+| 252 | 206/70/224 | −12.51 | 77/26/97 | −34.86 |
+| 253 | 219/76/205 | +9.73 | 89/22/89 | 0.00 |
+| 254 | 205/56/239 | −23.66 | 81/22/97 | −27.85 |
+| 255 | 208/73/219 | −7.64 | 89/14/97 | −13.90 |
+| **Pooled** | **838/275/887** | **−8.52 [−22.55, +5.50]** | **336/84/380** | **−19.15 [−42.29, +3.98]** |
+
+**Value calibration** (reported, decides nothing; calibration does not judge strength). Held-out set: 1,575 games,
+28,203 rows. W − M, row-weighted: NLL +0.0011 [−0.0019, +0.0041], Brier +0.0007 [−0.0011, +0.0026], ECE +0.0027
+[−0.0061, +0.0085]. Expected-score bias −0.0030 [−0.0043, −0.0019], meaning W's predictions sit slightly closer to the
+outcome on average. That is the only interval that excludes zero.
+
+**Validity.**
+- Run `VLW-20261217` at pin `5702e032a` started at 17:15 and sealed at 18:57. End seal `ea6ec662…7d11`, one attempt.
+- `verify` exited 0. It shows no pause, no retry, no gate refusal, no replay, no recovered job, no stopped line and no
+  false-resignation stop.
+- Supervised GPU time was 1.67 h: 16 generations, the identity check (passed) and calibration.
+- The match block ran once, at 18:59–19:38, exactly as registered (the operator's copy is byte-identical to the block
+  above). It exited 0, with no gate refusal and no rerun.
+- All eight cells met every registered condition. No game reached the 600-ply cap.
+- `scripts/vlw_h2h.py` produced the decision.
+- Two steps beyond the record, both disclosed here:
+  - Before the block, the operator checked all eight playing averages against their train manifests. This was the
+    review's remaining minor point.
+  - A separate recount, written for this verdict without calling the reader, rebuilt every 256-sim pair from the game
+    logs. It took W's points from the PGN tags by exact player name and recomputed the pooled estimate and interval.
+    Points, W/D/L and the pooled −8.52 [−22.55, +5.50] all agree.
+
+**Consequence.**
+- The main line keeps w_wdl 0.25.
+- [SLP](2026-12-17-rl-slp-sl-base-scratch-recipe.md) launched at 19:38 with 0.25 by its own rule.
+- The continuation [VM](2026-12-17-rl-scratch-vm-main-line.md) forks line M at generation 255 of this run.
+
+**Limits.**
+- Nets 252–255 are four to eight generations after the change. A slowly building effect of the lower weight could be
+  missed.
+- Direct matches between our own nets can differ from results against an outside opponent. The continuation is
+  therefore measured against Stockfish.
+- One training seed. The interval conditions on these snapshots.
