@@ -331,6 +331,8 @@ def _real_parent(tmp: Path, winner: str) -> dict:
             ts = learn.recorded_settings(learn.TrainSettings())
             assert not set(ts) & set(vk_checks.OFF)
             configs = collect.build_configs(cs, arch, gen / "collect/starts.txt")
+            for stage in ("collect", "train"):
+                (gen / stage).mkdir(parents=True)
             write(gen / "collect/manifest.json", {"config": {
                 "settings": cs.recorded_settings(),
                 "dataclasses": json.loads(json.dumps(collect.recorded_dataclasses(configs)))}})
@@ -367,10 +369,12 @@ def test_deep_collection_fits_four_processes_and_not_six():
     from chess_anti_engine.simple_rl import collect
 
     def need(**kw):
-        return collect.vram_need_gib(collect.CollectSettings(games=3840, full_prob=0.25, device="cuda", **kw))
+        return collect.vram_need_gib(collect.CollectSettings(games=3840, concurrency=128, full_prob=0.25,
+                                                             device="cuda", **kw))
 
-    assert need(**DEEP) < 26 < need(**{**DEEP, "collect_procs": 6})
-    assert need(**SHALLOW) < 26
+    usable = collect.VRAM_USABLE_FRACTION * 32  # of the 32 GiB card
+    assert need(**DEEP) < usable < need(**{**DEEP, "collect_procs": 6})
+    assert need(**SHALLOW) < usable
 
 
 class _Phase(NamedTuple):
@@ -1582,6 +1586,7 @@ def trained(tmp_path_factory) -> dict[str, dict]:
         shutil.copytree(root / "run", run)
         kw: dict[str, Any] = {"device": "cpu", "batch_size": 8, "holdout_frac": 0.5, "seed": 7, "lr": 1e-3,
                               "mirror_prob": 0.0, "weight_average": "ema", "trunk_grad_probe": True,
+                              "value_game_weighting": "sqrt",
                               **vn_checks.added_train(line, "M")}
         train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
                          prev_trainer_checkpoint=None, settings=TrainSettings(**kw))
@@ -1610,7 +1615,7 @@ def test_a_real_learn_phase_shows_ts_lever_live_and_fails_every_other_lines_chec
     record = a["short_value"]
     assert record["horizon"] == 8
     assert record["generations"]["1"]["rows_with_target"] == a["rows"]["1"]["short_value_rows"] > 0
-    assert record["value_row_weight_applied"] in (True, False)
+    assert record["value_row_weight_applied"] is True  # the sqrt game weight, as in the main line
     assert record["value_head_lr_mult_scales_head"] is False
     assert all(record["loss_on_first_batch"][w]["loss"] > 0 for w in ("before", "after"))
     for reading in (t["summary"]["heldout_before"], t["summary"]["heldout_after"],

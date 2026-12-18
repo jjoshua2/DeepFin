@@ -77,7 +77,6 @@ REVIEWED_NOT_GPU: frozenset[str] = frozenset({
     "tied_matches.py",  # Verifies CUDA settings and returns argv. No execution.
     "vm_panel.py",  # VM's Stockfish panel: argv builder, pilot rule and audit. No execution.
     "vk_panel.py",  # VK's Stockfish panel: argv builder, pilot rule, audit and decision. No execution.
-    "vn_panel.py",  # VN's Stockfish panel: the same, for VN's contrasts. No execution.
     "head_timing_games.py",  # Returns and checks match arguments. No execution.
     "head_timing_collect.py",  # Plans and checks self-play. No execution.
     "slp_checks.py",  # Returns the loop's argv (device cuda) and reads banked results. No execution, no torch.

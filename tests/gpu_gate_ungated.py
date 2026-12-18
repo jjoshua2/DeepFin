@@ -11,7 +11,6 @@ from __future__ import annotations
 UNGATED: dict[str, str] = {
     'scripts/vk_panel.py': 'CPU evidence and argument builder only (VK panel and pilot), validates literal device strings',
     'scripts/vk_control.py': 'CPU supervisor, launches only freshly gated rl_vk_phase children',
-    'scripts/vn_panel.py': 'CPU evidence and argument builder only (VN panel and pilot), validates literal device strings',
     'scripts/vn_control.py': 'CPU supervisor, launches only freshly gated rl_vn_phase children',
     'scripts/vm_panel.py': 'CPU evidence and argument builder only (VM panel and pilot), validates literal device strings',
     'scripts/tied_matches.py': 'CPU evidence and argument builder only, validates literal device strings',
