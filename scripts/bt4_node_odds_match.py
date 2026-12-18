@@ -59,7 +59,7 @@ import sys
 import threading
 import time
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
@@ -346,6 +346,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--openings-sha256", required=True)
     ap.add_argument("--pair-offset", type=int, required=True)
     ap.add_argument("--pairs", type=int, required=True)
+    ap.add_argument("--overlap-cohorts", type=int, default=1,
+                    help="Fixed pair-aligned cohorts that advance independently (experimental)")
+    ap.add_argument("--serial-cohorts", action="store_true",
+                    help="Use the same cohort partition and seeds without cohort overlap (control)")
     ap.add_argument("--sims", type=int, default=64)
     ap.add_argument("--lc0-nodes", type=int, default=1)
     ap.add_argument("--seed", type=int, required=True)
@@ -383,8 +387,31 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def drive_cohorts(cohorts):
+    """Advance each cohort at most once in a pass; wait only when none are ready."""
+    pending = dict.fromkeys(cohorts, ())
+    while pending:
+        advanced = False
+        for cohort, futures in list(pending.items()):
+            if not all(f.done() for f in futures):
+                continue
+            advanced = True
+            try:
+                pending[cohort] = next(cohort)
+            except StopIteration:
+                del pending[cohort]
+        if not advanced:
+            unfinished = {f for futures in pending.values() for f in futures if not f.done()}
+            if unfinished:
+                wait(unfinished, return_when=FIRST_COMPLETED)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.serial_cohorts and args.overlap_cohorts == 1:
+        raise SystemExit("--serial-cohorts requires multiple cohorts")
+    if not 1 <= args.overlap_cohorts <= args.pairs:
+        raise SystemExit("--overlap-cohorts must be between 1 and --pairs")
     from chess_anti_engine.utils.gpu_gate import require_gpu_idle
 
     # --device is only our model: lc0 on a GPU backend needs the card too, so the CPU short-cut applies only
@@ -511,6 +538,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    check=False).stdout.strip(),
         "python": sys.executable, "torch": torch.__version__, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
+    if args.overlap_cohorts > 1:
+        settings["overlap_cohorts"] = args.overlap_cohorts
+        settings["serial_cohorts"] = args.serial_cohorts
+        settings["ours"]["rng"] = "default_rng([seed, pair_offset, cohort_start_pair])"
+        settings["timing_note"] = "lc0_wall_s sums cohort intervals; concurrent intervals can overlap"
     with open(p_set, "x", encoding="utf-8") as fh:
         json.dump(settings, fh, indent=1)
 
@@ -549,47 +581,67 @@ def main(argv: Sequence[str] | None = None) -> int:
         fg.flush()
 
     lc0_ex = ThreadPoolExecutor(args.lc0_procs)
-    for ply in range(args.max_plies + 1):
-        for i in range(g):
-            if done[i]:
-                continue
-            if is_game_over_for_rule(boards[i], args.draw_rule):
-                finish(i, result_for_rule(boards[i], args.draw_rule), "rules")
-                continue
-            tb_res = rule50_match_result(boards[i], syz_tb, max_pieces=TB_MAX, draw_rule=args.draw_rule)
-            if tb_res is not None:
-                finish(i, tb_res, "syzygy")
-        active = [i for i in range(g) if not done[i]]
-        if not active:
-            break
-        if ply == args.max_plies:
-            for i in active:
-                finish(i, "*", "max_plies")
-            break
-        ours = [i for i in active if (boards[i].turn == chess.WHITE) == we_white[i]]
-        theirs = [i for i in active if (boards[i].turn == chess.WHITE) != we_white[i]]
-        ta = time.time()
-        futures = {i: lc0_ex.submit(lc0_move, boards[i]) for i in theirs}
-        actions: list[int] = []
-        if ours:
-            tb = time.time()
-            actions = pick_moves_for_boards(
-                model, [boards[i] for i in ours], device=args.device, rng=rng, mcts_type="gumbel",
-                mcts_simulations=args.sims, temperature=TEMPERATURE, gumbel_add_noise=False,
-                gumbel_overrides=overrides, gumbel_vloss_weight=side.vloss_weight,
-                gumbel_target_batch=side.target_batch, evaluator=evaluator, tb_probe=tb_probe,
-            )
-            timers["ours"] += time.time() - tb
-        replies = {i: f.result() for i, f in futures.items()}
-        timers["lc0"] += time.time() - ta
-        if ours:
-            apply_actions_to_boards(boards, ours, actions, strict=True)
-        for i, (move, nodes) in replies.items():
-            boards[i].push(move)
-            lc0_nodes[i].append(nodes)
-        if ply % 20 == 0:
-            print(f"ply {ply}: {g - len(active)}/{g} finished, {time.time() - t0:.0f}s "
-                  f"(ours {timers['ours']:.0f}s, lc0+overlap {timers['lc0']:.0f}s)", flush=True)
+    def play_cohort(indices: range, rng: np.random.Generator):
+        for ply in range(args.max_plies + 1):
+            for i in indices:
+                if done[i]:
+                    continue
+                if is_game_over_for_rule(boards[i], args.draw_rule):
+                    finish(i, result_for_rule(boards[i], args.draw_rule), "rules")
+                    continue
+                tb_res = rule50_match_result(boards[i], syz_tb, max_pieces=TB_MAX, draw_rule=args.draw_rule)
+                if tb_res is not None:
+                    finish(i, tb_res, "syzygy")
+            active = [i for i in indices if not done[i]]
+            if not active:
+                break
+            if ply == args.max_plies:
+                for i in active:
+                    finish(i, "*", "max_plies")
+                break
+            ours = [i for i in active if (boards[i].turn == chess.WHITE) == we_white[i]]
+            theirs = [i for i in active if (boards[i].turn == chess.WHITE) != we_white[i]]
+            ta = time.time()
+            futures = {i: lc0_ex.submit(lc0_move, boards[i]) for i in theirs}
+            actions: list[int] = []
+            if ours:
+                tb = time.time()
+                actions = pick_moves_for_boards(
+                    model, [boards[i] for i in ours], device=args.device, rng=rng, mcts_type="gumbel",
+                    mcts_simulations=args.sims, temperature=TEMPERATURE, gumbel_add_noise=False,
+                    gumbel_overrides=overrides, gumbel_vloss_weight=side.vloss_weight,
+                    gumbel_target_batch=side.target_batch, evaluator=evaluator, tb_probe=tb_probe,
+                )
+                timers["ours"] += time.time() - tb
+            yield tuple(futures.values())
+            replies = {i: f.result() for i, f in futures.items()}
+            timers["lc0"] += time.time() - ta
+            if ours:
+                apply_actions_to_boards(boards, ours, actions, strict=True)
+            for i, (move, nodes) in replies.items():
+                boards[i].push(move)
+                lc0_nodes[i].append(nodes)
+            if ply % 20 == 0:
+                print(f"ply {ply}: {len(indices) - len(active)}/{len(indices)} finished, {time.time() - t0:.0f}s "
+                      f"(ours {timers['ours']:.0f}s, lc0+overlap {timers['lc0']:.0f}s)", flush=True)
+
+    if args.overlap_cohorts == 1:
+        for _ in play_cohort(range(g), rng):
+            # Resuming immediately retains the legacy global barrier.
+            pass
+    else:
+        cohorts = []
+        for j in range(args.overlap_cohorts):
+            lo = args.pairs * j // args.overlap_cohorts
+            hi = args.pairs * (j + 1) // args.overlap_cohorts
+            cohort_rng = np.random.default_rng([args.seed, args.pair_offset, lo])
+            cohorts.append(play_cohort(range(2 * lo, 2 * hi), cohort_rng))
+        if args.serial_cohorts:
+            for cohort in cohorts:
+                for _ in cohort:
+                    pass
+        else:
+            drive_cohorts(cohorts)
     fg.close()
     lc0_ex.shutdown()
     _reap_children()
