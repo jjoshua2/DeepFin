@@ -1,6 +1,7 @@
 """CPU-only VM checks: the parent boundary and its permit, the pin accepted at the fork only, the copied lineage,
 the schedule, the disk pause and the health line. No GPU child and no supervisor process is started; every
-manifest is synthetic.
+manifest is synthetic. The launch tests at the end start real (tiny, CPU-only) children of their own and
+signal nothing themselves: only the supervisor's guarded group signal reaches the group it started.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import pytest
 
 from scripts import vm_checks, vm_control
 from scripts.tied_prepare import sha, tree, write
+from tests import late_writer
 
 PARENT_REV, OWN_REV = "a" * 40, "b" * 40
 ARCH = {"_schema_version": 20, "num_layers": 8, "embed_dim": 256}
@@ -567,3 +569,57 @@ def test_carried_diagnostics_must_match_the_boundary_manifest(tmp_path):
     (run / "V/loop/dup_sketch/through_gen_0003.npz").write_text("rebuilt elsewhere")
     with pytest.raises(ValueError, match="carried diagnostics"):
         vm_checks.check_carried_diagnostics(run)
+
+
+# ── The launch log is final when it is hashed ──────────────────────────────
+
+
+def _live_launch(tmp_path, monkeypatch, mode: str):
+    """Run.launch on a real child (tests/late_writer.py). The stop is a stand-in for the marker: it arrives once
+    the child is up."""
+    run = tmp_path / "VM-20261219"
+    for name in ("jobs", "identity", "attempts", "aside"):
+        (run / name).mkdir(parents=True)
+    si = {"run": str(run), "bank": str(tmp_path), "permit": "/p.json", "pin": "ab", "pid": 10, "wall": 0, "mono": 0,
+          "boot": "b", "deadline": 10**6 * vm_control.NS, "gpu_python": "/py", "base": 255}
+    write(run / "start.json", si)
+    write(run / "prepared.json", {})
+    write(run / "attempts/00.json", {"k": 0, "pid": 10, "wall": 0, "mono": 0, "boot": "b", "start": sha(run / "start.json"),
+                                     "argv": vm_control.canonical("run", "/p.json", "ab"), "aside": []})
+    argv = late_writer.argv(tmp_path, mode)
+    monkeypatch.setattr(vm_control.Run, "argv", lambda self, spec: argv)
+    stop = None if mode.startswith("exit") else "marker"
+    monkeypatch.setattr(vm_control, "stop_reason", lambda *a, **kw: stop if late_writer.up(tmp_path) else None)
+    s = vm_control.Run(si, True)
+    spec = s.plan[1]
+    path, log = run / "jobs/V256_a00_0.json", run / "jobs/V256_a00_0.log"
+    rec = s.launch(s.request(spec, 0), log, 0, 0)
+    write(path, rec)
+    return s, spec, path, rec, log
+
+
+def test_stopped_launch_records_the_final_log_and_replays(tmp_path, monkeypatch):
+    """The 2026-12-18 resume failure, ``ValueError: VTP fork: log changed``: a marker stopped the child, the log was
+    hashed at the leader's exit, and a group member that ignores SIGTERM wrote to the log afterwards."""
+    s, spec, path, rec, log = _live_launch(tmp_path, monkeypatch, "stop")
+    assert (rec["code"], rec["interrupted"]) == (-15, "marker")
+    assert late_writer.settled(log) == late_writer.FINAL_LOG
+    assert rec["log"] == sha(log)
+    assert s.accept(spec, path, rec, 0, {}) is False  # resumable: the replay accepts its own record
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_finished_launch_records_the_final_log(tmp_path, monkeypatch, code):
+    """The same late writer behind a child that exits by itself."""
+    _, _, _, rec, log = _live_launch(tmp_path, monkeypatch, f"exit{code}")
+    assert (rec["code"], rec["interrupted"]) == (code, None)
+    assert late_writer.settled(log) == late_writer.FINAL_LOG
+    assert rec["log"] == sha(log)
+
+
+def test_stopped_launch_kills_a_group_member_that_stays(tmp_path, monkeypatch):
+    """A member that neither obeys SIGTERM nor finishes is killed with its group before the log is hashed."""
+    _, _, _, rec, log = _live_launch(tmp_path, monkeypatch, "stay")
+    assert late_writer.helper_state(tmp_path) in ("Z", "X")
+    assert rec["log"] == sha(log)
+    assert log.read_text() == late_writer.FINAL_LOG

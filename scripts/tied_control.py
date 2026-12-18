@@ -19,7 +19,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from chess_anti_engine.utils.child_group import stop_child_group
+from chess_anti_engine.utils.child_group import child_running, stop_child_group
 from scripts import tied_matches, tied_phase_checks, tied_prepare
 from scripts.tied_prepare import check, read, regular, sha, write
 
@@ -372,14 +372,14 @@ class Schedule:
                 stderr=subprocess.STDOUT,
             )
             try:
-                while child.poll() is None:
+                while child_running(child):
                     ready(self.si, 0)
                     boundary(self.si, time.time_ns(), time.monotonic_ns(), 20)
                     time.sleep(0.25)
                 end, done = time.monotonic_ns(), time.time_ns()
-                code = child.returncode
             finally:
-                stop_child_group(child)
+                stop_child_group(child)  # returns once nothing can still write to the log; reaps the child
+            code = child.returncode
         check(read(active) == request, "active request changed")
         active.unlink()
         return {

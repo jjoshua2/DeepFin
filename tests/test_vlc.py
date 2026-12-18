@@ -20,6 +20,7 @@ from chess_anti_engine.simple_rl import learn
 from scripts import tied_matches, vlc_checks, vlc_control
 from scripts.tied_phase_checks import heads_only_realised
 from scripts.tied_prepare import sha, write
+from tests import late_writer
 from tests.simple_rl_helpers import tiny_model_config
 
 Q = vlc_checks.Q_LR
@@ -641,7 +642,8 @@ def test_child_rejects_a_completed_collect_outside_the_row_band(tmp_path):
 
 
 class _Child:
-    """A fake Popen for launch(); its pid never reaches a real signal (stop_child_group is replaced)."""
+    """A fake Popen for launch(); its pid never reaches a real signal or wait (stop_child_group and
+    child_running are replaced)."""
 
     def __init__(self, codes: list[int | None]) -> None:
         self.codes, self.returncode, self.pid = list(codes), None, 424242
@@ -661,6 +663,7 @@ def _launch(tmp_path: Path, codes: list[int | None], stops: list[str | None], lo
     stopped = []
     with patch.object(vlc_control.subprocess, "Popen", lambda *a, **kw: _Child(codes)), \
             patch.object(vlc_control, "stop_child_group", stopped.append), \
+            patch.object(vlc_control, "child_running", lambda c: c.poll() is None), \
             patch.object(vlc_control, "stop_reason", lambda *a, **kw: stops.pop(0) if stops else None), \
             patch.object(vlc_control.time, "sleep", lambda x: None):
         logpath = run / "jobs" / f"{label}_a00_0.log"
@@ -687,6 +690,24 @@ def test_supervisor_marks_a_child_rejection_terminal(tmp_path):
     write(run / "jobs/M248_a00_0.json", rec)
     with pytest.raises(ValueError, match="terminal record"):
         s.accept(spec, run / "jobs/M248_a00_0.json", rec, 0, {})
+
+
+# ── The launch log is final when it is hashed (real child, tests/late_writer.py) ──
+
+
+@pytest.mark.parametrize(("mode", "code", "stop"), [("stop", -15, "marker"), ("exit3", 3, None)])
+def test_live_launch_records_the_exit_code_and_the_final_log(tmp_path, monkeypatch, mode, code, stop):
+    run, si = _run_dir(tmp_path)
+    s = vlc_control.Run(si, True)
+    spec = next(j for j in s.plan if j["label"] == "M248")
+    argv = late_writer.argv(tmp_path, mode)
+    monkeypatch.setattr(vlc_control.Run, "argv", lambda self, spec: argv)
+    monkeypatch.setattr(vlc_control, "stop_reason", lambda *a, **kw: stop if late_writer.up(tmp_path) else None)
+    log = run / "jobs/M248_a00_0.log"
+    rec = s.launch(s.request(spec, 0), log, 0, 0)
+    assert (rec["code"], rec["interrupted"]) == (code, stop)
+    assert late_writer.settled(log) == late_writer.FINAL_LOG
+    assert rec["log"] == sha(log)
 
 
 # ── Exit-8 race: a refusal in the same poll as a stop marker ───────────────
@@ -1045,6 +1066,7 @@ def test_live_classify_marks_a_child_that_finished_before_the_stop(tmp_path):
     stops = [None, None, "marker"]
     with patch.object(vlc_control.subprocess, "Popen", lambda *a, **kw: child), \
             patch.object(vlc_control, "stop_child_group", stop), \
+            patch.object(vlc_control, "child_running", lambda c: c.poll() is None), \
             patch.object(vlc_control, "stop_reason", lambda *a, **kw: stops.pop(0) if stops else None), \
             patch.object(vlc_control.time, "sleep", lambda x: None):
         log = run / "jobs/M248_a00_0.log"

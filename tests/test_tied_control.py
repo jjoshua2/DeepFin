@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from scripts import tied_control as c
+from tests import late_writer
 
 
 def test_endpoints():
@@ -316,3 +317,39 @@ def test_source_requires_both_native_builds(tmp_path):
     record.write_text(json.dumps({**c.read(record), "module": "wrong"}))
     with pytest.raises(ValueError, match="native build"):
         c.native_inventory(tmp_path)
+
+
+# ── The launch log is final when it is hashed (real child, tests/late_writer.py) ──
+
+
+def _live_schedule(tmp_path, monkeypatch, stop: bool):
+    run = tmp_path / "run"
+    (run / "jobs").mkdir(parents=True)
+    c.write(run / "start.json", {})
+    c.write(run / "prepared.json", {})
+    si = {"wall": 0, "mono": 0, "run": str(run), "bank": str(tmp_path)}
+
+    def ready(_si, _reserve=0):  # stands in for the stop marker: it appears once the child is up
+        c.check(not (stop and late_writer.up(tmp_path)), "stop marker")
+
+    monkeypatch.setattr(c, "ready", ready)
+    monkeypatch.setattr(c, "boundary", lambda *a, **kw: None)
+    return c.Schedule(si, True), run / "jobs/M248_0.log"
+
+
+def test_finished_launch_records_the_exit_code_and_the_final_log(tmp_path, monkeypatch):
+    s, log = _live_schedule(tmp_path, monkeypatch, False)
+    request = {"label": "M248", "argv": late_writer.argv(tmp_path, "exit3")}
+    rec = s.launch(request, log, True, 0)
+    assert rec["code"] == 3
+    assert late_writer.settled(log) == late_writer.FINAL_LOG
+    assert rec["log"] == c.sha(log)
+    assert rec["begin"] < rec["end"]
+
+
+def test_stopped_launch_leaves_no_group_member_behind(tmp_path, monkeypatch):
+    s, log = _live_schedule(tmp_path, monkeypatch, True)
+    with pytest.raises(ValueError, match="stop marker"):
+        s.launch({"label": "M248", "argv": late_writer.argv(tmp_path, "stay")}, log, True, 0)
+    assert late_writer.helper_state(tmp_path) in ("Z", "X")
+    assert log.read_text() == late_writer.FINAL_LOG

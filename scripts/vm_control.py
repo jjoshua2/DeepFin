@@ -36,7 +36,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from chess_anti_engine.utils.child_group import stop_child_group
+from chess_anti_engine.utils.child_group import child_running, stop_child_group
 from scripts import tied_control as tc
 from scripts import vm_checks
 from scripts.tied_prepare import check, read, regular, sha, write
@@ -443,7 +443,7 @@ class Run:
                                      cwd=self.run, stdin=subprocess.DEVNULL,
                                      stdout=f, stderr=subprocess.STDOUT)
             try:
-                while child.poll() is None:
+                while child_running(child):
                     stop = stop_reason(self.si, self.att, 20)
                     if stop:
                         break
