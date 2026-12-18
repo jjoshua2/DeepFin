@@ -371,9 +371,11 @@ cells and reading rule are reproduced here.
 simulations. Which head carries the loss?
 
 **Cells (the plan's).** Each cell is 1,000 games: the first 500 openings of SLP's `openings/final.txt`, each played
-with both colours, at 256 simulations, with every other flag as SLP's final match (matched simulations, training
-shape, no noise, compile off, 600-ply cap scored as a draw, threefold, the production Syzygy pair, 128 concurrent
-games, seed 2026121703). The reference seat is the SL base (`a39f900c…`). Pin: SLP's `87f3593fe`.
+with both colours, at 256 simulations, with the search, rule and seed flags of SLP's final match (matched
+simulations, training shape, no noise, compile off, 600-ply cap scored as a draw, threefold, the production Syzygy
+pair, 128 concurrent games, seed 2026121703). The plan says "every other flag as SLP's final match"; the two
+flags that did differ are listed under Limits. The reference seat is the SL base (`a39f900c…`). Pin: SLP's
+`87f3593fe`.
 
 - **P**: the candidate plays the generation-8 net's policy with the SL base's value (`--candidate-value-from` the
   SL base).
@@ -398,6 +400,9 @@ is the rows with `opening_index` 0–499 of SLP's deciding match above.
 The interval is the one the verdict above uses: a pair is the two colour-swapped games of one opening, the score is
 the mean over pairs, the variance is the sample variance of the pair scores (n − 1), and score ± 1.96 standard
 errors is mapped to Elo through the logistic.
+
+These paired differences and the additivity contrast are not in the plan; they were added after the games were
+read.
 
 Differences by opening (the candidate's pair score in one row minus its pair score in the other on the same
 opening; mean over the 500 openings ± 1.96 standard errors, in score units):
@@ -429,9 +434,10 @@ first attempt, not truncated, no resumed pair, no paused second, game log agrees
 - **P's interval is wholly below zero** (−30.58 to −1.46), so by the rule P "carries the loss".
 - **V's interval holds zero** (−19.90 to +8.07), so by the rule V does not.
 
-What the data resolve, and what they do not:
+### Beyond the plan's rule (post hoc)
 
-- Resolved: the generation-8 policy with the SL base's value scores below the SL base (P, upper bound −1.46 Elo).
+- Resolved at a single uncorrected 95 % interval: the generation-8 policy with the SL base's value scores below
+  the SL base (P, upper bound −1.46 Elo; see the note on multiplicity below).
 - Resolved: the SL base's policy with the generation-8 value scores above the plain generation-8 net on the same
   openings (V − plain +0.0430 [+0.0138, +0.0722]).
 - Not resolved: V against the SL base. Its interval holds zero and also holds a loss of 19.90 Elo, so "the
@@ -442,8 +448,10 @@ What the data resolve, and what they do not:
 - Not resolved: whether the two cells add up. P and V sum to −21.90 Elo against −35.91 for plain; the same
   contrast by opening (plain − P − V + 0.5, in score units) is −0.0200 [−0.0553, +0.0153].
 
-Every interval here is a single 95 % interval. Two cells and four contrasts were read, and none is corrected for
-that; P's upper bound is 1.46 Elo from zero.
+**Multiplicity.** Every interval here is a single 95 % interval. Two cells and four contrasts were read, and none
+is corrected for that; P's upper bound is 1.46 Elo from zero. With a correction for six readings (two-sided
+critical z 2.64 in place of 1.96), V − plain (z = 2.88) would still be resolved and P against the SL base
+(z = 2.16) would not.
 
 ### Limits
 
@@ -457,6 +465,9 @@ that; P's upper bound is 1.46 Elo from zero.
   are new games. On the other 500 openings of that match the plain result is −24.71 [−39.44, −10.07].
 - **One seed.** All three rows use match seed 2026121703, and the generation-8 net is one training line;
   training-seed variance is outside every interval.
+- **Not every flag matched.** The plain match also carried a pause marker flag (unused) and scheduled 1,000
+  openings through the same 128 slots; the cells did not. (The plain match recorded no paused second; each cell
+  scheduled 500 openings and read both nets from copies with the same digests.)
 - **The hybrid seat runs two forwards per evaluation.** At matched simulations this costs time and not search:
   1,000 games took 3,795 s (P) and 3,928 s (V), against 5,542 s for the plain match's 2,000. No cell played the
   hybrid seat with both outputs taken from the same net, so the two-forward seat is not checked against a plain

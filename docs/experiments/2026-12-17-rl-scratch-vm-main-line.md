@@ -230,25 +230,30 @@ the same boundary in a new folder, `operations/VM-20261219`. Times are local, on
   the only folders created under `operations/` between the first launch and the relaunch are this run's and the
   head-swap cells', which use none of its nets. The relaunch was therefore decided without any strength result
   from the run.
-- **Relaunch, 03:19:32.** A fresh claim (`run`, not `resume`) with a third permit, `permit3.json`, sha256
+- **Relaunch, 03:19:32.** The coordinating session (not the author of this record) decided the relaunch and
+  started it, without a strength result in hand. A fresh claim (`run`, not `resume`) with a third permit,
+  `permit3.json`, sha256
   `f22d395c6a479327d1745a6d755acc712eae9ca9ac454f57413f22fe8639da79`. It differs from the second permit in one
   line, the run path (`VM-20261219` for `VM-20261218`): same parent boundary (VLW's M255), same decision file
   (`decision.py313.json`), same pin `dd7f6b3a9`, same settings. The two folders' `start.json` files differ only in
-  the run path, the permit's path and digest, the process id, and the claim time with the deadline derived from
-  it. The new start seal is sha256 `be49fb75…` (the first folder's was `e1c7ed81…`).
+  the run path, the permit's path and digest, the process id, and the claim time (wall and monotonic) with the
+  deadline derived from it. The new start seal is sha256 `be49fb75…` (the first folder's was `e1c7ed81…`).
 - **The folder name is a label.** The supervisor accepts only a run folder named `VM-<8 digits>` (`private_run`
   in `scripts/vm_control.py`), and `VM-20261218` is the stopped folder. `VM-20261219` started on 2026-12-18.
 - **Cost.** The identity collect and V256–V258 are played again: 272 + 335 + 331 + 337 s = 1,275 s, about 21
-  minutes, plus the 134 s of the interrupted V259. The 96 h wall budget counts from the new claim (03:19:32). At
-  03:31 the relaunched run had validated its identity collect and V256; V256's `health` line equals the first
-  folder's in every field except the wall times and the free disk (3,840 games, 67,877 rows, 2,467 resigned, 256
-  updates).
+  minutes, plus the 134 s of the interrupted V259. The 96 h wall budget counts from the new claim (03:19:32). By
+  03:46 the relaunched run had validated its identity collect and V256–V258 again. Each of the three `health`
+  lines equals the first folder's in every field except the wall times and the free disk: 3,840 games each;
+  67,877 / 67,768 / 68,977 rows; 2,467 / 2,451 / 2,423 resigned; 256 / 252 / 253 updates; held-out EMA value NLL
+  and probe KL equal to the last digit.
 - **Every `resume` and `verify` of the relaunched run must use the third permit** under the same CPU interpreter
   (Python 3.13). The second permit names the stopped folder and is dead for the run that continues.
 - **Do not pause the relaunched run while a generation is running.** The registration lists markers and signals as
-  resumable stops. At this pin the stop itself worked (exit 75), but when it interrupts a running child, a late
-  line in that child's log can make the resume fail as it did here. A separate fix to the supervisor is to follow;
-  this run keeps its pin and is not affected by it.
+  resumable stops. At this pin every marker, signal or disk-floor stop interrupts the running child at once (there
+  is no stop at a generation boundary; the memory floor is checked only before a launch), and a late line in that
+  child's log can make the resume fail as it did here; the cost would be another start from M255, losing every
+  generation trained. Treat any pause of this run as possibly terminal for its folder. The supervisor fix is
+  #2040; this run keeps its pin and is not affected by it.
 - **What the verdict reads.** The end seal, `verify`, the strength panel (`RUN` and `END` in the block above) and
   the verdict use `operations/VM-20261219` only. `operations/VM-20261218` stays in place as evidence of this
   deviation and is read by nothing. The registered rule, line, settings and strength rule are unchanged.
