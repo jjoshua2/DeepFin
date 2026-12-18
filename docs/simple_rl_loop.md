@@ -1461,8 +1461,14 @@ weight `W` in the objective.
   collection path does not compute it. Reusing it adds no parameter, changes no
   checkpoint key and no optimizer group. The second meaning is recorded in
   [model heads](model_heads.md). Its starting weights are whatever the checkpoint
-  holds (in a long-running line: the initialisation after many generations of
-  weight decay without a gradient); `head_param_l2_start` in the record shows it.
+  holds. In a line that never trained it that is the head's initial values,
+  unchanged: a zero-weighted term is left out of the objective, so the head's
+  gradient is `None`, and the optimizers here step, and decay, only parameters
+  that have a gradient (torch's NAdam collects `p.grad is not None` before its
+  decoupled decay; the Muon, Aurora and SODA paths skip a `None` gradient the
+  same way). The head also has no optimizer state, so a phase that continues the
+  optimizer creates that state at its first step. `head_param_l2_start` in the
+  record shows the starting norm.
 - **Rows.** Network-turn rows with `has_short_value`. A row without the flag
   contributes nothing to the term (and is counted, per generation). The main value
   term, its target, its weight and its rows are untouched: on the same weights and
@@ -1494,6 +1500,17 @@ weight `W` in the objective.
   `loss_on_first_batch`: the term on the phase's first planned batch before the
   first update and after the last (eval mode, unmirrored, no gradient), plus
   `value_row_weight_applied` and `value_head_lr_mult_scales_head`.
+- **Held-out reading.** With the weight on, every held-out reading of the phase
+  (`heldout_before`, `heldout_after`, each snapshot's `heldout`, and the averaged
+  weights' `heldout_average`) gains three keys, on the same held-out rows as the
+  policy and value metrics: `short_value_rows` (network-turn held-out rows that
+  carry the target), `short_value_ce` (mean soft-label cross-entropy of the head
+  to the stored target of horizon `H`, nats) and `short_value_target_entropy`
+  (mean entropy of that target on those rows). The entropy is the floor of the
+  cross-entropy, so their difference is the mean KL from target to head. The
+  training-row readings above cannot separate fitting from memorising a game's
+  tail; this one is on games the phase never trained on. With the weight off the
+  held-out readings have exactly the keys they always had.
 - **Resume and pinning.** Both train settings are in the snapshot resume key (a
   phase resumed under another weight or horizon restarts from its first update)
   and all three settings are pinned in `run_config.json`; a run pinned before

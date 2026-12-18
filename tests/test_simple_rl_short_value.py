@@ -897,6 +897,117 @@ def test_the_value_weighting_reaches_the_term_and_the_value_head_multiplier_does
     assert _head_moved(run, "value_sf_eval")
 
 
+HELDOUT_KEYS = {"rows", "policy_rows", "policy_ce", "policy_entropy", "value_nll"}
+HELDOUT_SHORT_VALUE_KEYS = {"short_value_rows", "short_value_ce", "short_value_target_entropy"}
+
+
+def _hand_ce_and_entropy(model: Any, x: np.ndarray, target: np.ndarray) -> tuple[float, float]:
+    """Mean soft-label CE of the model's sf_eval logits to ``target`` and the target's mean entropy, in float64."""
+    with torch.no_grad():
+        logits = model(torch.from_numpy(np.ascontiguousarray(x)).float())["sf_eval"].double()
+    logp = torch.log_softmax(logits, dim=-1).numpy()
+    t = target.astype(np.float64)
+    t = t / t.sum(axis=1, keepdims=True)
+    ce = -(t * logp).sum(axis=1)
+    ent = -np.where(t > 0, t * np.log(np.where(t > 0, t, 1.0)), 0.0).sum(axis=1)
+    return float(ce.mean()), float(ent.mean())
+
+
+def test_the_heldout_reading_is_the_heads_cross_entropy_on_flagged_network_rows_by_hand() -> None:
+    from chess_anti_engine.replay.shard import samples_to_arrays
+    from chess_anti_engine.simple_rl.learn import heldout_metrics, select_heldout_short_value_target
+    from tests.test_simple_rl_learn import _rows
+
+    plain = {k: v for k, v in samples_to_arrays(_rows(6, marker=0.0, seed=3)[0]).items()
+             if not k.startswith("_") and k not in (SHORT_VALUE_FLAG, SHORT_VALUE_FIELD)}
+    model = tiny_model(seed=1)
+    off = heldout_metrics(model, plain, "cpu")
+    assert set(off) == HELDOUT_KEYS                          # the lever off: the reading it always was
+
+    stored = _targets(6, seed=12).astype(np.float16)
+    flag = np.asarray([1, 1, 0, 1, 0, 1], np.uint8)
+    turn = np.asarray([1, 1, 1, 0, 1, 1], bool)              # row 3 carries a target but is not a network turn
+    used = [0, 1, 5]
+
+    def rows_for(horizon: int, field: np.ndarray = stored) -> dict[str, np.ndarray]:
+        rows = {**plain, "is_network_turn": turn.copy(), SHORT_VALUE_FIELD: field.copy(), SHORT_VALUE_FLAG: flag.copy()}
+        select_heldout_short_value_target(rows, horizon)
+        assert SHORT_VALUE_FIELD not in rows
+        return rows
+
+    for horizon, slot in ((8, 1), (4, 0)):
+        got = heldout_metrics(model, rows_for(horizon), "cpu")
+        assert set(got) == HELDOUT_KEYS | HELDOUT_SHORT_VALUE_KEYS
+        assert {k: got[k] for k in HELDOUT_KEYS} == off      # the policy / value reading is untouched, bit for bit
+        ce, ent = _hand_ce_and_entropy(model, plain["x"][used], stored[used, slot])
+        assert got["short_value_rows"] == 3
+        assert got["short_value_ce"] == pytest.approx(ce, rel=1e-6)
+        assert got["short_value_target_entropy"] == pytest.approx(ent, rel=1e-6)
+        assert got["short_value_ce"] > got["short_value_target_entropy"] > 0      # CE = entropy + KL
+    eight, four = heldout_metrics(model, rows_for(8), "cpu"), heldout_metrics(model, rows_for(4), "cpu")
+    assert eight["short_value_ce"] != four["short_value_ce"]
+    # Rows that do not count are never read: another value on them changes nothing; on a counted row it does.
+    other = stored.copy()
+    other[[2, 3, 4], 1] = [0.0, 0.0, 1.0]
+    assert heldout_metrics(model, rows_for(8, other), "cpu") == eight
+    other[5, 1] = [0.0, 0.0, 1.0]
+    assert heldout_metrics(model, rows_for(8, other), "cpu")["short_value_ce"] != eight["short_value_ce"]
+    # No held-out row with the target, and no held-out row at all: a count of 0, never a number.
+    none = {**plain, SHORT_VALUE_FIELD: stored.copy(), SHORT_VALUE_FLAG: np.zeros(6, np.uint8)}
+    select_heldout_short_value_target(none, 8)
+    got = heldout_metrics(model, none, "cpu")
+    assert (got["short_value_rows"], got["short_value_ce"], got["short_value_target_entropy"]) == (0, None, None)
+    empty = {k: v[:0] for k, v in plain.items()}
+    select_heldout_short_value_target(empty, 8)
+    assert heldout_metrics(model, empty, "cpu") == {"rows": 0, "short_value_rows": 0, "short_value_ce": None,
+                                                    "short_value_target_entropy": None}
+    # a flagged held-out row without the horizon is refused like a training row
+    with pytest.raises(ValueError, match="held-out rows flagged"):
+        rows_for(16)
+
+
+def test_the_phase_reads_the_term_on_the_heldout_rows_only_with_the_lever_on(
+        collected: dict[str, Any], tmp_path: Path) -> None:
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    kw: dict[str, Any] = {"holdout_frac": 0.5, "weight_average": "ema"}
+    plain = _arm(collected, tmp_path, "on", "plain")
+    plain_summary = _train(plain, **kw)
+    for reading in (plain_summary["heldout_before"], plain_summary["heldout_after"],
+                    plain_summary["weight_average"]["heldout_average"]):
+        assert set(reading) == HELDOUT_KEYS
+    run = _arm(collected, tmp_path)
+    summary = _train(run, w_short_value=0.5, **kw)
+    on = _settings(w_short_value=0.5, **kw)
+    train, holdout, _gens, _row_ids = load_window(run, 1, on)
+    n_held, n_train = int(holdout["x"].shape[0]), int(train["x"].shape[0])
+    assert n_held > 4
+    assert n_train > 4
+    assert n_held != n_train                                  # so a reading of the training rows shows in the count
+    assert summary["holdout_rows"] == n_held
+    before, after = summary["heldout_before"], summary["heldout_after"]
+    average = summary["weight_average"]["heldout_average"]
+    for reading in (before, after, average):
+        assert set(reading) == HELDOUT_KEYS | HELDOUT_SHORT_VALUE_KEYS
+        assert reading["short_value_rows"] == n_held          # every row of this collect carries the target
+        assert reading["short_value_ce"] > reading["short_value_target_entropy"] > 0
+    # the policy / value reading before any update is the default phase's, bit for bit
+    assert {k: before[k] for k in HELDOUT_KEYS} == plain_summary["heldout_before"]
+    # The reading before the first update, by hand: the initial weights on the HELD-OUT rows' stored targets.
+    stored = np.asarray(holdout[SHORT_VALUE_FIELD], dtype=np.float32)[:, 1]
+    initial = load_model_from_checkpoint(run / "gen_0000" / "model.pt", device="cpu")
+    ce, ent = _hand_ce_and_entropy(initial, np.asarray(holdout["x"], dtype=np.float32), stored)
+    assert before["short_value_ce"] == pytest.approx(ce, rel=1e-5)
+    assert before["short_value_target_entropy"] == pytest.approx(ent, rel=1e-6)
+    assert after["short_value_target_entropy"] == before["short_value_target_entropy"]   # the same rows
+    assert after["short_value_ce"] != before["short_value_ce"]                           # another model
+    # ... and it is not the same number on the training rows
+    train_ce, _ = _hand_ce_and_entropy(initial, np.asarray(train["x"], dtype=np.float32),
+                                       np.asarray(train[SHORT_VALUE_FIELD], dtype=np.float32)[:, 1])
+    assert abs(train_ce - ce) > 1e-6
+    assert _manifest(run)["summary"]["heldout_after"]["short_value_rows"] == n_held
+
+
 def test_the_gradient_probe_reports_the_new_term(collected: dict[str, Any], tmp_path: Path) -> None:
     run = _arm(collected, tmp_path)
     summary = _train(run, w_short_value=0.5, trunk_grad_probe=True)

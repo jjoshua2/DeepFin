@@ -1077,6 +1077,69 @@ def select_short_value_target(rows: dict[str, np.ndarray], row_ids: np.ndarray, 
             "generations": generations}
 
 
+def select_heldout_short_value_target(holdout: dict[str, np.ndarray], horizon: int) -> None:
+    """The held-out rows' counterpart of ``select_short_value_target``: the stored per-horizon field is replaced by
+    the ONE horizon's (rows, 3) target under ``SHORT_VALUE_BATCH_KEY``, which is what makes ``heldout_metrics``
+    read the term on them. The held-out rows are never trained on, so nothing is required of their coverage (no
+    held-out rows, or none with the target, is a count of 0); a flagged row whose slot is not a distribution is
+    refused as on the training rows."""
+    slot, h = horizon_slot_and_value(horizon)
+    n = int(holdout["x"].shape[0])
+    if n == 0 or SHORT_VALUE_FIELD not in holdout:
+        holdout.pop(SHORT_VALUE_FIELD, None)
+        holdout[SHORT_VALUE_BATCH_KEY] = np.zeros((n, 3), dtype=np.float32)
+        holdout[SHORT_VALUE_FLAG] = np.zeros(n, dtype=np.uint8)
+        return
+    stored = np.asarray(holdout[SHORT_VALUE_FIELD])
+    if stored.shape != (n, len(SHORT_VALUE_HORIZONS), 3) or not np.isfinite(stored).all():
+        raise ValueError(f"w_short_value: the held-out rows' stored {SHORT_VALUE_FIELD} has shape {stored.shape} "
+                         f"(expected {(n, len(SHORT_VALUE_HORIZONS), 3)}) or a non-finite value")
+    net, _policy = _row_masks(holdout)
+    flag = np.asarray(holdout[SHORT_VALUE_FLAG], dtype=bool)
+    target = np.ascontiguousarray(stored[:, slot, :], dtype=np.float32)
+    mass = target.astype(np.float64).sum(axis=1)
+    bad = net & flag & ((target < 0).any(axis=1) | (np.abs(mass - 1.0) > SHORT_VALUE_SUM_TOLERANCE))
+    if bad.any():
+        raise ValueError(f"w_short_value: {int(bad.sum())} held-out rows flagged {SHORT_VALUE_FLAG} do not carry a "
+                         f"normalised target for horizon {h}")
+    target[~flag] = 0.0
+    del holdout[SHORT_VALUE_FIELD]
+    holdout[SHORT_VALUE_BATCH_KEY] = target
+    holdout[SHORT_VALUE_FLAG] = flag.astype(np.uint8)
+
+
+def short_value_heldout(model: Any, rows: dict[str, np.ndarray], device: str, batch: int = 256) -> dict[str, Any]:
+    """The short-term value head on held-out rows: over the network-turn rows that carry the target
+    (``short_value_rows``), the mean soft-label cross-entropy of the ``sf_eval`` logits to the selected horizon's
+    target (``short_value_ce``, nats, the target renormalised to sum 1) and the mean entropy of that target
+    (``short_value_target_entropy``): the floor of the CE, so CE minus entropy is the mean KL(target || head).
+    ``None`` for both with no such row. Eval mode, no gradient; its own forward (the policy / value reading's
+    forward is untouched)."""
+    import torch
+
+    net, _policy = _row_masks(rows)
+    used = net & np.asarray(rows[SHORT_VALUE_FLAG], dtype=bool)
+    k = int(used.sum())
+    if k == 0:
+        return {"short_value_rows": 0, "short_value_ce": None, "short_value_target_entropy": None}
+    idx = np.flatnonzero(used)
+    logits = []
+    model.eval()
+    with torch.no_grad():
+        for i in range(0, k, batch):
+            out = model(torch.from_numpy(np.ascontiguousarray(take(rows["x"], idx[i:i + batch]))).float().to(device))
+            if "sf_eval" not in out:
+                raise ValueError("w_short_value: the model's forward has no sf_eval output to read on held-out rows")
+            logits.append(out["sf_eval"].float().cpu().numpy())
+    z = np.concatenate(logits).astype(np.float64)
+    z = z - z.max(axis=1, keepdims=True)
+    logp = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+    target = np.asarray(rows[SHORT_VALUE_BATCH_KEY], dtype=np.float64)[idx]
+    target = target / target.sum(axis=1, keepdims=True)
+    return {"short_value_rows": k, "short_value_ce": float(-(target * logp).sum(axis=1).mean()),
+            "short_value_target_entropy": float(target_entropy(target).mean())}
+
+
 def short_value_loss_on_rows(trainer: Any, rows: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, Any]:
     """The short-term value term on rows ``idx`` as the model stands, exactly as ``compute_loss`` reduces it
     (before the weight ``w``: the mean soft CE over the flagged rows, times the per-row value weight where one is
@@ -2759,10 +2822,21 @@ def _log_softmax_masked(logits: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return z - np.log(np.exp(z).sum(axis=1, keepdims=True))
 
 
-def heldout_metrics(model: Any, rows: dict[str, np.ndarray], device: str) -> dict[str, float]:
+def heldout_metrics(model: Any, rows: dict[str, np.ndarray], device: str) -> dict[str, Any]:
     """Policy CE to the stored target and policy entropy over rows that HAVE a
     policy target (``has_policy``: fast playout-cap rows are value-only);
-    value NLL to the outcome over every row."""
+    value NLL to the outcome over every row.
+
+    Only when the rows carry the selected short-term value target (``w_short_value`` on:
+    ``select_heldout_short_value_target``): also ``short_value_heldout``'s three keys. Otherwise the result is
+    exactly the keys above."""
+    out = _heldout_policy_value(model, rows, device)
+    if SHORT_VALUE_BATCH_KEY in rows:
+        out.update(short_value_heldout(model, rows, device))
+    return out
+
+
+def _heldout_policy_value(model: Any, rows: dict[str, np.ndarray], device: str) -> dict[str, Any]:
     n = int(rows["x"].shape[0])
     if n == 0:
         return {"rows": 0}
@@ -3191,6 +3265,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     # the one trained horizon's target takes its place. Off: the field was never loaded.
     short_value_info = select_short_value_target(train_rows, row_ids, int(settings.short_value_horizon)) \
         if float(settings.w_short_value) > 0 else None
+    if short_value_info is not None:
+        # The same horizon on the held-out rows, so every held-out reading of the phase (before, after, at each
+        # snapshot, and of the averaged weights) also reads the new term on rows it never trained on.
+        select_heldout_short_value_target(holdout, int(settings.short_value_horizon))
     train_rows, target_info = prepare_targets(train_rows, settings, reference_prior)
     value_rows_info: dict[str, Any] | None = None
     if int(settings.value_rows_per_game) > 0:
