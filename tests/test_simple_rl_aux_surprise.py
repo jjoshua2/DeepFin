@@ -258,7 +258,8 @@ def test_the_row_weight_multiplies_the_main_policy_term_only() -> None:
     from tests.test_simple_rl_learn import _rows
 
     arrays = samples_to_arrays(_rows(6, marker=0.0, seed=3)[0])
-    weight = np.asarray([0.25, 0.5, 1.0, 1.25, 1.5, 1.5], np.float32)
+    # batch mean 7/6, not 1: a loss that renormalised the weights within the batch would give other gradients
+    weight = np.asarray([0.25, 0.5, 1.0, 1.25, 1.5, 2.5], np.float32)
     model = tiny_model()
     kw: dict[str, Any] = {"w_policy": 1.0, "w_wdl": 1.0, "w_soft": 0.0, "w_future": 0.0, "w_sf_move": 0.0, "w_sf_eval": 0.0,
           "w_categorical": 0.0, "w_volatility": 0.0, "w_moves_left": 0.0}
