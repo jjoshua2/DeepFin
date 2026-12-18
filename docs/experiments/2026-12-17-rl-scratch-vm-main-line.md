@@ -72,7 +72,7 @@ ratio, updates, collect and train seconds, free disk.
   the existing state: each pass is a new seeded permutation, no check requires unseen openings, and the repeat share
   is logged per generation. An opening can repeat inside one generation only across a pass boundary.
 
-## Strength rule (registered now, before any match; implemented in a second PR)
+## Strength rule (registered in the training PR, before any match)
 
 After the end seal: VLC's Stockfish panel and estimator (`scripts/tied_matches.py`; template `vlc_matches.py` at
 676ae9942) on **64 cells**: V348–V351 against Q244–Q247, 16 chunks of 100 book openings per depth, **100 and 256
@@ -81,6 +81,77 @@ simulations**. **Rungs** come from a small held-out pilot (V351 and Q247 on 200 
 games never enter the panel. **Verdict at 256 simulations** (V − Q, pooled over the four block pairs, 95%):
 **PROGRESS** if the lower bound is above 0, **REGRESSION** if the upper bound is below 0, **UNCLEAR** otherwise;
 UNREAD if a cell is missing or a score leaves 0.25–0.75. The 100-sim reading is reported beside it.
+
+Implementation: `scripts/vm_panel.py` (tested in `tests/test_vm_panel.py`). Pilot rule: chunks 16–17 (openings
+1600–1799), V351 and Q247. A rung is chosen when both scores lie in 0.30–0.70. Otherwise step one rung: stronger
+Stockfish if a score is above 0.70, weaker if one is below 0.30. When neither move helps (both at once, the ladder
+ends, a repeat, or 4 rungs tried), the tried rung with mean nearest 0.5 is chosen. `decide` refuses rungs that are
+not the pilot's own choice.
+
+**Ordering.** The panel code (`scripts/vm_panel.py`) is merged before VM is claimed, so the VM run's revision
+contains it: the match settings must carry VM's revision (`git_head`), and the block runs the panel reader and the
+matches from one worktree at that revision.
+
+`W` is a clean worktree at the VM run's revision, `PY` the producer interpreter, `RUN` the sealed VM run, `END` its
+end seal (the digest given to `vm_control.py verify`), `BANK` the scratch bank, `O` a directory outside the run and
+the bank. The block is restartable: a sealed cell is skipped, a clean gate refusal (exit 8, no files written) is
+retried every 20 s up to 30 times with each refused log kept, and any other failure stops the block with the cell
+left unsealed. A cell is write-once: one that died after writing files is never resumed or overwritten, so the
+panel then has no verdict (`decide` refuses) unless the owner decides otherwise. An interrupted pilot step is
+continued: `P pilot` names a partly sealed rung as "next" again.
+
+```bash
+set -euo pipefail
+: "${W:?}" "${PY:?}" "${RUN:?}" "${END:?}" "${BANK:?}" "${O:?}"
+cd "$W"; [[ -z "$(git status --porcelain)" ]]; mkdir -p "$O"
+P() { PYTHONPATH="$W" "$PY" scripts/vm_panel.py "$@" --run "$RUN" --bank "$BANK" --out "$O" --end-sha256 "$END"; }
+cell() {  # cell <label> [rungs-json]: skip if sealed; retry a clean gate refusal; stop on any other failure
+  local label=$1 rungs=${2:-} d args n k log rc
+  if [[ $label == pilot_* ]]; then d="$O/pilot/$label"; else d="$O/cells/$label"; fi
+  [[ -e "$d/DONE" ]] && return 0
+  args=$(P argv --label "$label" ${rungs:+--rungs "$rungs"})  # a plain assignment: set -e stops on failure
+  mapfile -t A <<< "$args"
+  for n in $(seq 1 30); do
+    k=0; while [[ -e "$O/$label.$k.log" ]]; do k=$((k + 1)); done  # never overwrite an earlier run's log
+    log="$O/$label.$k.log"; rc=0
+    PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$log" 2>&1 || rc=$?
+    if (( rc == 0 )); then P seal --label "$label" ${rungs:+--rungs "$rungs"}; return 0; fi
+    if (( rc == 8 )) && ! compgen -G "$d/games_*" > /dev/null && ! compgen -G "$d/settings_*" > /dev/null; then
+      sleep 20; continue  # refused at the gate before any work: not an attempt
+    fi
+    echo "cell $label: exit $rc (log $log); left unsealed, stopping" >&2; exit 1
+  done
+  echo "cell $label: GPU gate refused 30 times; rerun the block later" >&2; exit 1
+}
+next() { P pilot | "$PY" -c "import json,sys;print(json.load(sys.stdin)['$1'].get('next',''))"; }
+# Pilot: play the four cells of each rung `P pilot` names as "next", until both depths say "chosen".
+for s in 100 256; do
+  rung=$(next "$s")
+  while [[ -n "$rung" ]]; do
+    for c in 16 17; do for l in V351 Q247; do cell "pilot_${rung}_${l}_s${s}_c${c}"; done; done
+    rung=$(next "$s")
+  done
+done
+RUNGS=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin);print(json.dumps({s:d[s]['chosen'] for s in d}))")
+# Panel: the 64 registered cells, then the verdict.
+labels=$(PYTHONPATH="$W" "$PY" -c "import json,sys;from scripts import vm_panel as v
+s=json.load(open(sys.argv[1]));print(' '.join(r['label'] for r in v.plan(s, json.loads(sys.argv[2]))))" \
+  "$RUN/start.json" "$RUNGS")
+for label in $labels; do cell "$label" "$RUNGS"; done
+P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = UNREAD, still written
+```
+
+`decide` writes `decision.json` whole or not at all. A planned cell without a seal (never played, refused 30
+times, or dead: an invalid cell is never sealed) gives an **UNREAD** decision, written, with exit 1; if the block
+stopped on a dead cell, run `P decide --rungs "$RUNGS" --decision-out "$O/decision.json"` alone to record it. A
+wrong end seal, rungs that are not the pilot's, a seal outside the plan or a sealed cell whose evidence changed
+raise and write nothing. Each cell attempt's log takes the next free number, so a rerun never overwrites a dead
+cell's log.
+
+`cell` and `next` are never called on the left of `||` or inside a condition, where bash turns `set -e` off for
+the whole function body; every command substitution is a plain assignment, so a failure inside it stops the block.
+The pilot's first step plays the start rung (`e2350` at 100, `n768` at 256): before any pilot cell `P pilot` names
+it as "next". Matches use VLC's rates: about 0.1 GPU h per depth for the pilot and 1–1.5 h for the panel.
 
 ## Recovery
 
