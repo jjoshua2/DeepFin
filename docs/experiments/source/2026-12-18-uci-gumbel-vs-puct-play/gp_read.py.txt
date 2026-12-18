@@ -40,7 +40,7 @@ def gate(paths):
 
 
 def coverage(paths):
-    """Whether the smoke showed the two things the node rule rests on and no record has yet observed."""
+    """Whether the smoke showed the three things the node rule rests on and no record has yet observed."""
     proven = mates = puct_full_proven = 0
     for path in paths:
         try:
@@ -52,11 +52,12 @@ def coverage(paths):
         if any(s["path"] == "pucv" for s in seats.values()):
             mates += r.get("checkmates", 0)
             puct_full_proven += sum(s.get("full_with_proven_score", 0) for s in seats.values() if s["path"] == "pucv")
-    seen = proven >= 1 and mates >= 1
+    seen = proven >= 1 and mates >= 1 and puct_full_proven >= 1
     print(json.dumps({"coverage": "SEEN" if seen else "NOT SEEN", "proven_gumbel_moves": proven,
                       "checkmates_in_cells_with_a_puct_seat": mates,
                       "puct_moves_at_full_n_with_a_proven_score": puct_full_proven,
-                      "rule": "at least one proven Gumbel move and one game ending in checkmate in a cell with a PUCT seat"}))
+                      "rule": "at least one of each: a proven Gumbel move, a game ending in checkmate in a cell with a PUCT "
+                              "seat, a PUCT move at full N with a proven score"}))
 
 
 def proven_score(score):
@@ -118,6 +119,11 @@ def main():
     need(gate_lines == ["gpu_gate: match_vs_uci: OK"], f"GPU gate lines {gate_lines}")
     need(not any("RESUMED" in l or "ABORTED" in l for l in log), "resumed or aborted")
     seen = [l.split("Unexpected engine output: ", 1)[1] for l in log if "Unexpected engine output: " in l]
+    # A search that raises plays a fallback move and may still bank a node count (one printed before the raise). The
+    # engine logs that raise at ERROR on its stderr, and python-chess copies every engine stderr line into this log.
+    relayed = [l.split(": stderr >> ", 1)[1] for l in log if ": stderr >> " in l]
+    faults = [x for x in relayed if re.search(r"\b(ERROR|CRITICAL)\b|^Traceback ", x)]
+    need(not faults, f"{len(faults)} error lines on an engine's stderr, the first: {faults[0][:160] if faults else ''}")
 
     def said(rx):
         return sum(bool(re.search(rx, x)) for x in seen)
@@ -231,14 +237,16 @@ def main():
            "seconds_per_game": round(statistics.fmean(g["duration_s"] for g in games), 2) if games else None,
            "seconds_per_ply": round(sum(g["duration_s"] for g in games) / plies, 4) if plies else None,
            "python_chess": chess.__version__,
-           "engine_stderr_lines": sum(": stderr >> " in l for l in log),
+           "engine_stderr_lines": len(relayed), "engine_stderr_first": relayed[:10],
            "other_engine_lines": sorted({x for x in seen if not re.search(r" set to |UseVL on|SyzygyPath loaded|Syzygy root prober", x)})[:40]}
     if pairs < 2:
         finish(out)
+    if len(games) != 2 * pairs or len(lines) != 2 * pairs:
+        # An incomplete cell has no estimate: it reads UNREAD with its reasons, and nothing below is computed.
+        need(False, f"{len(games)} of {2 * pairs} games are in the game log: no estimate")
+        finish(out)
     same = sum(lines.get(2 * k + 1) == lines.get(2 * k + 2) for k in range(pairs)) / pairs
     need(same <= 0.10, f"{same:.3f} of pairs are move-identical")
-    if len(games) != 2 * pairs:
-        finish(out)
     p = [(games[2 * k]["score_a"] + games[2 * k + 1]["score_a"]) / 2 for k in range(pairs)]
     mean = statistics.fmean(p)
     se = math.sqrt(statistics.variance(p) / pairs)
@@ -264,6 +272,12 @@ if __name__ == "__main__":
     elif len(sys.argv) >= 2 and sys.argv[1] == "coverage":
         coverage(sys.argv[2:])
     elif len(sys.argv) == 8:
-        main()
+        try:
+            main()
+        except Exception as exc:   # a cell the reader cannot read is UNREAD with the reason, never an empty reading
+            smoke = sys.argv[3] == "1"
+            print(json.dumps({"cell": sys.argv[1], "verdict": "SMOKE FAILED" if smoke else "UNREAD",
+                              "invalid": [f"the reader could not read the cell: {type(exc).__name__}: {exc}"]}, indent=1))
+            sys.exit(1)
     else:
         sys.exit(__doc__)

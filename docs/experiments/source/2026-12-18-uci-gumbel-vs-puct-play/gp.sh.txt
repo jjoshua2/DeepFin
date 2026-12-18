@@ -27,10 +27,11 @@ CELLS=("S256 scratch 256   256  500    puct pucv P                  gumbel gumbe
        "B256 slbase  256   256  300    puct pucv P                  gumbel gumbel GU"
        "B400 slbase  400   400  300    puct pucv P                  gumbel gumbel GU"
        "SC   scratch 256   sc   250    gumbel-loop gumbel GL        gumbel-uci gumbel GD")
-BUDGET_S=57600      # 16 hours of play in all; a cell whose projection does not fit is not started
+BUDGET_S=57600      # 16 hours of play in all; a cell whose projection does not fit in what is left is not started
 PLIES=160           # plies a game assumed by a projection: smoke seconds per ply x PLIES x games
 SMOKE_LIMIT_S=3600  # wall limit of one smoke cell (two games)
-# A counted cell's wall limit is twice its projection. A cell stopped at its limit is UNREAD and is not rerun.
+# A counted cell's wall limit is twice its projection, or what is left of the budget if that is less; it is
+# recomputed before every start, the one rerun included. A cell stopped at its limit is UNREAD and is not rerun.
 
 opts() {  # opts <a|b> <k=v,...>: the seat's options in order, SyzygyPath added, Threads last
   local list x; IFS=, read -ra list <<< "$2"
@@ -48,10 +49,17 @@ play() {  # play <dir> <limit s> <net> <nodes> <book> <offset> <pairs> <label-a>
     --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" > "$d/match.log" 2>&1 || rc=$?
   echo "$rc" > "$d/match.rc"
 }
-attempt() {  # attempt <dir> <play args...>. A gate refusal before any game (rc 8, no game log) is not an attempt:
-  local d=$1 i; shift   # its log is kept under $O/refused, outside the stage directory, and the cell is tried again.
+END=""  # run stage: the SECONDS value at which the total play budget is used up; empty in the smoke (no clamp)
+attempt() {  # attempt <dir> <limit s> <play args...>. A gate refusal before any game (rc 8, no game log) is not an attempt:
+  local d=$1 want=$2 i; shift 2   # its log is kept under $O/refused, outside the stage directory, and the cell is tried again.
+  STARTED=1
   for i in $(seq 1 30); do
-    play "$d" "$@"
+    LIMIT_USED=$want   # the wall limit is recomputed before every start: never more than what is left of the budget
+    if [[ -n $END ]]; then
+      if (( END - SECONDS < 1 )); then STARTED=0; return 0; fi   # nothing is left: nothing is played
+      if (( LIMIT_USED > END - SECONDS )); then LIMIT_USED=$((END - SECONDS)); fi
+    fi
+    play "$d" "$LIMIT_USED" "$@"
     [[ "$(cat "$d/match.rc")" == 8 && ! -e "$d/games.jsonl" ]] || return 0
     mkdir -p "$O/refused"; mv -T "$d" "$O/refused/$STAGE-$(basename "$d").$(date +%s).$i"; sleep 20
   done
@@ -75,7 +83,7 @@ if [[ $STAGE == setup ]]; then
   sha256sum --strict -c <<EOF || die "a net, the reader or the opening book does not match its registered sha256"
 $NET_S_SHA  $O/scratch.pt
 a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0  $O/slbase.pt
-05570ac3157312ed66047d482756184d2dfef0897efea93c9496d41785cd1be8  $O/gp_read.py
+b346dc209a98e3ffc4db7bd77faf8602349b6d870e4e02929594ba8e3656b8aa  $O/gp_read.py
 1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
 EOF
   "$PY" - "$OPEN/eval.jsonl" "$O" <<'PYEOF'
@@ -133,7 +141,7 @@ elif [[ $STAGE == run ]]; then
   [[ -s "$O/smoke/net.scratch" && -s "$O/smoke/net.slbase" ]] || die "the smoke has not finished: run STAGE=smoke first"
   grep -qx PASSED "$O/smoke/net.scratch" "$O/smoke/net.slbase" || die "no net passed its smoke: nothing to run"
   grep -q '"coverage": "SEEN"' "$O/smoke/coverage.json" 2>/dev/null \
-    || die "the smoke showed no proven Gumbel move or no checkmate in a cell with a PUCT seat: lengthen the smoke by a dated amendment before any counted game"
+    || die "the smoke did not show all three of: a proven Gumbel move, a checkmate in a cell with a PUCT seat, a PUCT move at full N with a proven score. Lengthen the smoke by a dated amendment before any counted game"
   mkdir -p "$O/readings"
   for c in "${CELLS[@]}"; do
     read -r name net nodes book pairs la pa oa lb pb ob <<< "$c"
@@ -144,19 +152,37 @@ elif [[ $STAGE == run ]]; then
     cost=$(project "$name" "$pairs")
     spent=0
     for f in "$O"/readings/*.wall_s; do if [[ -e $f ]]; then spent=$((spent + $(cat "$f"))); fi; done
-    if (( spent + cost > BUDGET_S )); then
+    left=$((BUDGET_S - spent))
+    if (( cost > left )); then
       echo "$name: spent=$spent projected=$cost budget=$BUDGET_S" >> "$O/not_started.txt"; echo "== $name: not started, over budget"; continue
     fi
     t=$SECONDS d="$O/cells/$name"
+    END=$((SECONDS + left))   # no attempt of this cell, the rerun included, may run past the total budget
     fresh "$d"
     attempt "$d" $((2 * cost)) "$net" "$nodes" "$book" 0 "$pairs" "$la" "${!oa}" "$lb" "${!ob}"
+    if (( STARTED == 0 )); then   # the budget ran out while the gate was refusing: nothing was played
+      echo $((SECONDS - t)) > "$O/readings/$name.wait.$(date +%s).wall_s"
+      echo "$name: the budget ran out before the cell could start" >> "$O/not_started.txt"; echo "== $name: not started, over budget"; continue
+    fi
+    echo "== $name: wall limit $LIMIT_USED s (twice its projection is $((2 * cost)) s, budget left at its start $left s)"
     rc=$(cat "$d/match.rc")
     if [[ $rc == 124 || $rc == 137 ]]; then
-      echo "== $name: stopped at its wall limit of $((2 * cost)) s; UNREAD, not rerun"; sleep 30
+      echo "== $name: stopped at its wall limit of $LIMIT_USED s; UNREAD, not rerun"; sleep 30
     elif [[ $rc != 0 ]]; then   # died: kept, and played whole once more in a new directory, never resumed
-      d="$O/rerun/$name"
-      fresh "$d"
-      attempt "$d" $((2 * cost)) "$net" "$nodes" "$book" 0 "$pairs" "$la" "${!oa}" "$lb" "${!ob}"
+      if (( cost > END - SECONDS )); then
+        echo "== $name: died, and its rerun does not fit the $((END - SECONDS)) s left of the budget; UNREAD"
+      else
+        fresh "$O/rerun/$name"
+        attempt "$O/rerun/$name" $((2 * cost)) "$net" "$nodes" "$book" 0 "$pairs" "$la" "${!oa}" "$lb" "${!ob}"
+        if (( STARTED == 0 )); then
+          echo "== $name: the budget ran out before its rerun could start; UNREAD"
+        else
+          d="$O/rerun/$name"
+          echo "== $name: rerun, wall limit $LIMIT_USED s"
+          rc=$(cat "$d/match.rc")
+          if [[ $rc == 124 || $rc == 137 ]]; then echo "== $name: rerun stopped at its wall limit of $LIMIT_USED s; UNREAD"; sleep 30; fi
+        fi
+      fi
     fi
     judge "$d" "$nodes" "$pairs" "$pa" "${!oa}" "$pb" "${!ob}" || true   # an invalid cell reads UNREAD; the next cell still runs
     echo $((SECONDS - t)) > "$O/readings/$name.wall_s"
