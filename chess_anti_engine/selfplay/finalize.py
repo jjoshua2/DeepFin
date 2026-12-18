@@ -40,7 +40,7 @@ from chess_anti_engine.selfplay.blindspot_harvest import (
 from chess_anti_engine.selfplay.game import _result_to_wdl
 from chess_anti_engine.selfplay.strict_tb import full_history_board
 from chess_anti_engine.utils.claimable_outcome import result_for_rule
-from chess_anti_engine.utils.short_value import short_value_targets
+from chess_anti_engine.utils.short_value import parse_short_value_horizons, short_value_targets
 from chess_anti_engine.selfplay.provenance import (
     GameProvenance,
     GameStartProvenance,
@@ -1010,7 +1010,7 @@ def _build_replay_samples(
     keep_fast_plies = bool(getattr(state.game, "record_fast_ply_value", False))
     short_value, has_short_value = _game_short_value_targets(
         records, result=result, total_plies_played=total_plies_played,
-        horizons=tuple(getattr(state.game, "short_value_horizons", ()) or ()),
+        horizons=parse_short_value_horizons(getattr(state.game, "short_value_horizons", "")),
     )
     for t, rec in enumerate(records):
         # SF-refute opp rows (SF-to-move position) take a dedicated minimal-target

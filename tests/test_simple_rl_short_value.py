@@ -169,7 +169,7 @@ FULL = [True, False, False, True, True, False, True]     # the plies searched at
 
 def test_finalize_stores_the_target_on_full_ply_rows_built_from_every_plys_search_value() -> None:
     records = [_record(p, v, full=f) for p, (v, f) in enumerate(zip(VALUES, FULL, strict=True))]
-    samples = _samples(records, result="1-0", total=7, short_value_horizons=(4, 8))
+    samples = _samples(records, result="1-0", total=7, short_value_horizons="4,8")
     assert [int(s.ply_index) for s in samples] == [0, 3, 4, 6]      # fast plies store no row
     for s in samples:
         t = int(s.ply_index)
@@ -192,8 +192,8 @@ def test_finalize_stores_the_target_on_full_ply_rows_built_from_every_plys_searc
 def test_finalize_default_builds_nothing_and_the_setting_changes_no_other_field() -> None:
     records = [_record(p, v, full=f) for p, (v, f) in enumerate(zip(VALUES, FULL, strict=True))]
     off = _samples(records, result="1-0", total=7)                               # a config without the field
-    empty = _samples(records, result="1-0", total=7, short_value_horizons=())
-    on = _samples(records, result="1-0", total=7, short_value_horizons=(8,))
+    empty = _samples(records, result="1-0", total=7, short_value_horizons="")
+    on = _samples(records, result="1-0", total=7, short_value_horizons="8")
     assert all(s.short_value_target is None for s in (*off, *empty))
     assert all(s.short_value_target is not None for s in on)
     for a, b in zip(off, on, strict=True):
@@ -212,7 +212,7 @@ def test_finalize_fills_with_the_result_the_value_target_uses(result: str, outco
     # A resigned, adjudicated or capped game reaches finalize as its final result string; the last row's tail
     # weight goes to that result in the row's own point of view ("*", a capped game, is the draw wdl_target uses).
     records = [_record(p, v) for p, v in enumerate(VALUES)]
-    samples = _samples(records, result=result, total=7, short_value_horizons=(8,))
+    samples = _samples(records, result=result, total=7, short_value_horizons="8")
     last = samples[-1]                                                           # ply 6, White to move
     want = 0.125 * np.asarray(VALUES[6])
     want[outcome_white] += 0.875
@@ -261,8 +261,8 @@ def test_collect_setting_reaches_the_game_config_and_the_default_records_nothing
     assert dataclasses.asdict(off) == {**COLLECT_OFF_SETTINGS, **off.recorded_settings(), "search_heads_only": False}
     assert CollectSettings(**off.recorded_settings()) == off
     cfg = build_configs(off, _arch(), tmp_path / "s.txt")
-    assert cfg["game"].short_value_horizons == ()
-    assert GameConfig().short_value_horizons == ()
+    assert cfg["game"].short_value_horizons == ""
+    assert GameConfig().short_value_horizons == ""
     record = recorded_dataclasses(cfg)
     assert "short_value_horizons" not in record["game"]
     full = {k: dataclasses.asdict(v) for k, v in cfg.items()}
@@ -274,22 +274,22 @@ def test_collect_setting_reaches_the_game_config_and_the_default_records_nothing
     assert on.recorded_settings()["short_value_horizons"] == "4,8"
     assert CollectSettings(**json.loads(json.dumps(on.recorded_settings()))).short_value_horizons == "4,8"
     cfg_on = build_configs(on, _arch(), tmp_path / "s.txt")
-    assert cfg_on["game"].short_value_horizons == (4, 8)
-    assert recorded_dataclasses(cfg_on)["game"]["short_value_horizons"] == (4, 8)
-    assert dataclasses.replace(cfg_on["game"], short_value_horizons=()) == cfg["game"]   # the only field it moves
+    assert cfg_on["game"].short_value_horizons == "4,8"
+    assert recorded_dataclasses(cfg_on)["game"]["short_value_horizons"] == "4,8"
+    assert dataclasses.replace(cfg_on["game"], short_value_horizons="") == cfg["game"]   # the only field it moves
 
     for bad in ("8,4", "5", "8 ", "eight"):
         with pytest.raises(ValueError, match=r"short_value_horizons|not registered"):
             validate_settings(CollectSettings(games=4, short_value_horizons=bad))
-    for bad_tuple in ((5,), (8, 4), "8", 8, {8}):
+    for bad_value in ((8,), [8], 8, None, "8,4", "5", " 8"):
         with pytest.raises(ValueError, match=r"short_value_horizons|not registered"):
-            GameConfig(short_value_horizons=cast(Any, bad_tuple))
-    # a config rebuilt from its JSON record (lists for tuples) is the same config
-    as_json = json.loads(json.dumps(dataclasses.asdict(cfg_on["game"])))
-    assert as_json["short_value_horizons"] == [4, 8]
-    rebuilt = GameConfig(**as_json)
-    assert rebuilt.short_value_horizons == (4, 8)
-    assert GameConfig(**json.loads(json.dumps(dataclasses.asdict(cfg["game"])))).short_value_horizons == ()
+            GameConfig(short_value_horizons=cast(Any, bad_value))
+    # A config rebuilt from its JSON record equals the record again: scripts/core_finite_collect.py rebuilds
+    # GameConfig from a saved dict and compares asdict with the saved copy (a tuple field would differ there).
+    for game in (cfg["game"], cfg_on["game"]):
+        saved = json.loads(json.dumps(dataclasses.asdict(game)))
+        assert dataclasses.asdict(GameConfig(**saved)) == saved
+        assert GameConfig(**saved).short_value_horizons == game.short_value_horizons
     with pytest.raises(ValueError, match="sf-opponent-one-in 1"):
         validate_settings(CollectSettings(games=4, short_value_horizons="8", sf_opponent_one_in=1))
 
@@ -547,7 +547,12 @@ def test_compute_loss_refuses_a_target_it_cannot_train() -> None:
             del out["sf_eval"]
         compute_loss(out, batch, **LOSS_KW, w_sf_eval=0.5, **kw)
 
+    # Rows built in memory carry the stored field and a zero flag; neither reaches a batch without the target.
+    assert SHORT_VALUE_FLAG in arrays
+    assert SHORT_VALUE_FIELD in arrays
+    assert not {SHORT_VALUE_FLAG, SHORT_VALUE_FIELD, SHORT_VALUE_BATCH_KEY} & set(collate_arrays(arrays, device="cpu"))
     good = {SHORT_VALUE_BATCH_KEY: target, SHORT_VALUE_FLAG: np.ones(6, np.float32)}
+    assert {SHORT_VALUE_FLAG, SHORT_VALUE_BATCH_KEY} <= set(collate_arrays({**arrays, **good}, device="cpu"))
     run(good)
     with pytest.raises(ValueError, match="without its row flag"):
         run(good, drop_flag=True)
@@ -636,7 +641,7 @@ def test_the_default_collect_writes_no_field_and_the_setting_changes_nothing_els
     assert "short_value_horizons" not in off_manifest["config"]["dataclasses"]["game"]
     assert "short_value" not in _collect_json(collected["off"], "stats.json")
     assert on_manifest["config"]["settings"]["short_value_horizons"] == "4,8"
-    assert on_manifest["config"]["dataclasses"]["game"]["short_value_horizons"] == [4, 8]
+    assert on_manifest["config"]["dataclasses"]["game"]["short_value_horizons"] == "4,8"
     # ... and nothing else in the recorded settings or the game config moved
     on_manifest["config"]["settings"].pop("short_value_horizons")
     on_manifest["config"]["dataclasses"]["game"].pop("short_value_horizons")
@@ -840,6 +845,37 @@ def test_rows_that_never_stored_the_target_or_the_horizon_are_refused(collected:
     run = _arm(collected, tmp_path)
     with pytest.raises(ValueError, match="do not carry a normalised target for horizon 16"):
         _train(run, w_short_value=0.5, short_value_horizon=16)
+
+
+def test_a_window_of_generations_with_and_without_the_target_skips_and_counts_the_old_rows(
+        collected: dict[str, Any]) -> None:
+    """The first phase of an arm forked from a line that stored no target: the window loader zero-fills the field
+    for the older generation's shards, and its rows are counted as untargeted instead of trained or refused."""
+    from chess_anti_engine.simple_rl.collect import gather_rows, generation_shards
+
+    off = generation_shards(collected["off"] / "gen_0001" / "collect")
+    on = generation_shards(collected["on"] / "gen_0001" / "collect")
+    n_off = sum(int(a["x"].shape[0]) for a, _ in _shards(collected["off"]))
+    n_on = sum(int(a["x"].shape[0]) for a, _ in _shards(collected["on"]))
+    keys = (*learn.TRAIN_KEYS, SHORT_VALUE_FIELD, SHORT_VALUE_FLAG)
+    settings = _settings(w_short_value=0.5)
+    rows = gather_rows([[(s, None) for s in (*off, *on)]], keys=keys)[0]
+    ids = _ids((1, n_off), (2, n_on))
+    assert rows[SHORT_VALUE_FIELD].shape == (n_off + n_on, H, 3)
+    cover = learn.check_aux_targets(rows, ids, settings)
+    assert cover is not None
+    assert (cover["1"]["short_value_rows"], cover["2"]["short_value_rows"]) == (0, n_on)
+    info = select_short_value_target(rows, ids, 8)
+    old, new = info["generations"]["1"], info["generations"]["2"]
+    assert (old["rows_with_target"], old["rows_without_target"], old["mean_target_entropy"]) == (0, n_off, None)
+    assert (new["rows_with_target"], new["rows_without_target"]) == (n_on, 0)
+    assert not rows[SHORT_VALUE_BATCH_KEY][:n_off].any()
+    assert not rows[SHORT_VALUE_FLAG][:n_off].any()
+    np.testing.assert_allclose(rows[SHORT_VALUE_BATCH_KEY][n_off:].sum(axis=1), 1.0, atol=5e-3)
+    # the other way round (the newest generation stores none): the term would train nothing new
+    rows = gather_rows([[(s, None) for s in (*on, *off)]], keys=keys)[0]
+    with pytest.raises(ValueError, match="no row of generation 2, the phase's newest"):
+        select_short_value_target(rows, _ids((1, n_on), (2, n_off)), 8)
 
 
 def test_the_value_weighting_reaches_the_term_and_the_value_head_multiplier_does_not_cover_the_head(

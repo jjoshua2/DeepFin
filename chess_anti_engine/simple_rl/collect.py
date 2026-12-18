@@ -282,7 +282,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         resign_consecutive=int(settings.resign_consecutive),
         resign_min_ply=int(settings.resign_min_ply),
         resign_playthrough=float(settings.resign_playthrough),
-        short_value_horizons=parse_short_value_horizons(settings.short_value_horizons),
+        short_value_horizons=settings.short_value_horizons,
     )
     search = SearchConfig(
         simulations=int(settings.sims),

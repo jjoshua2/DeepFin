@@ -92,8 +92,7 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          ("game", "resign_min_ply"): 0, ("game", "resign_playthrough"): 0.1,
                          # utils/short_value.py: no target stored before the field existed, and a collect with the
                          # setting off leaves the field out of its manifest (collect.recorded_dataclasses). The
-                         # value is the collect setting's "off" (the table rule above); a manifest that stores
-                         # the targets records the horizons as a list, so "off" never equals "on".
+                         # value is the field's own "off" (the empty string).
                          ("game", "short_value_horizons"): ""}
 # Dataclass fields that may differ: the two rule mirrors and the opening list's own path (each source's starts.txt).
 DATACLASS_MAY_DIFFER = frozenset({("search", "gumbel_repetition_draw"), ("game", "draw_rule"),
