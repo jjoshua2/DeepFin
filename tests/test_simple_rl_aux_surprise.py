@@ -178,6 +178,114 @@ def test_derived_soft_target_is_collections_temperature_arithmetic() -> None:
     assert not np.allclose(soft_policy_target(rows["policy_target"], 2.0), soft_policy_target(rows["policy_target"], 4.0))
 
 
+def test_small_temperatures_keep_a_normalised_soft_target_as_collection_does() -> None:
+    from chess_anti_engine.selfplay.temperature import apply_policy_temperature
+
+    rows = _stat_rows(5, seed=9)
+    rows["policy_target"][0] = 0.0
+    rows["policy_target"][0, :3] = (0.4, 0.35, 0.25)   # the review's example row
+    for temp in (0.001, 0.0005):                       # every plain power underflows to 0 at these
+        assert float(np.power(0.4, 1.0 / temp)) == 0.0
+        got = soft_policy_target(rows["policy_target"], temp)
+        want = np.stack([apply_policy_temperature(r, temp) for r in rows["policy_target"]])
+        np.testing.assert_allclose(got, want, atol=1e-6)
+        np.testing.assert_allclose(got.sum(axis=1), 1.0, atol=1e-9)
+        assert got[0, 0] == pytest.approx(1.0)         # the row's maximum keeps its mass
+        info = learn.derive_soft_targets(dict(rows), temp)
+        assert info["rows"] == 5
+
+
+def test_soft_rows_are_exactly_the_policy_rows_and_a_massless_derived_row_is_refused() -> None:
+    rows = _stat_rows(6, seed=10)
+    rows["has_policy"][2] = 0            # a value-only (fast playout-cap) row
+    rows["policy_target"][2] = 0.0
+    info = learn.derive_soft_targets(rows, 4.0)
+    np.testing.assert_array_equal(rows["has_policy_soft"], rows["has_policy"])
+    assert not rows["policy_soft_target"][2].any()
+    assert (rows["policy_soft_target"][[0, 1, 3, 4, 5]].astype(np.float64).sum(axis=1) > 0.99).all()
+    assert (info["rows"], info["main_policy_rows"]) == (5, 5)
+    cover = learn.check_aux_targets(rows, _ids((1, 6)), _settings(w_soft=1.0))
+    assert cover is not None
+    assert (cover["1"]["soft_rows"], cover["1"]["policy_rows"], cover["1"]["network_turn_rows"]) == (5, 5, 6)
+    # a soft flag on a row without a main policy target is caught by the coverage check
+    with pytest.raises(RuntimeError, match="must cover exactly the policy rows"):
+        learn.check_aux_targets(dict(rows, has_policy_soft=np.ones(6, np.uint8)), _ids((1, 6)), _settings(w_soft=1.0))
+    # a policy row whose stored target has no mass cannot train the term: refused, not counted as covered
+    empty = _stat_rows(6, seed=10)
+    empty["policy_target"][1] = 0.0
+    with pytest.raises(ValueError, match="sums to 0"):
+        learn.derive_soft_targets(empty, 4.0)
+
+
+def _future_rows(n: int, seed: int) -> dict[str, np.ndarray]:
+    rows = _stat_rows(n, seed)
+    rows["future_policy_target"] = rows["policy_target"].copy()
+    rows["has_future"] = np.ones(n, np.uint8)
+    rows["future_legal_mask"] = (rows["root_child_visits"] >= 0).astype(np.uint8)
+    rows["has_future_legal_mask"] = np.ones(n, np.uint8)
+    return rows
+
+
+def test_a_generation_without_a_future_target_is_refused() -> None:
+    rows, ids = _future_rows(8, seed=11), _ids((1, 4), (2, 4))
+    rows["has_future"][7] = 0
+    rows["has_future_legal_mask"][6] = 0
+    cover = learn.check_aux_targets(rows, ids, _settings(w_future=0.15))
+    assert cover is not None
+    assert (cover["1"]["future_rows"], cover["1"]["future_rows_with_legal_mask"]) == (4, 4)
+    assert (cover["2"]["future_rows"], cover["2"]["future_rows_with_legal_mask"]) == (3, 2)
+    rows["has_future"][4:] = 0           # generation 2 (older shards in the window) carries none
+    with pytest.raises(ValueError, match="no row of generation 2 carries a future-policy target"):
+        learn.check_aux_targets(rows, ids, _settings(w_future=0.15))
+    assert learn.check_aux_targets(rows, ids, _settings()) is None      # off: nothing checked
+
+
+def test_a_future_target_on_a_row_without_a_main_policy_target_is_refused() -> None:
+    rows, ids = _future_rows(8, seed=12), _ids((1, 8))
+    rows["has_policy"][3] = 0            # has_future stays 1 on it
+    with pytest.raises(ValueError, match="1 rows carry a future-policy target without a main policy target"):
+        learn.check_aux_targets(rows, ids, _settings(w_future=0.15))
+    rows["has_future"][3] = 0
+    cover = learn.check_aux_targets(rows, ids, _settings(w_future=0.15))
+    assert cover is not None
+    assert cover["1"]["future_rows"] == 7
+
+
+def test_one_hot_targets_are_counted_with_their_weights_and_the_cap_clips_without_renormalising() -> None:
+    rows = _stat_rows(40, seed=13)
+    s = np.flatnonzero(rows["root_child_visits"][0] >= 0)
+    rows["policy_target"][0] = 0.0
+    rows["policy_target"][0, s[0]] = 1.0     # a tablebase-corrected row: one-hot target, the search's prior kept
+    rows["root_log_prior"][0, s] = np.log(np.asarray([1e-6] + [(1 - 1e-6) / 9] * 9)).astype(np.float32)
+    w, rec = policy_surprise_weights(rows, _ids((1, 40)), 0.5)
+    kl = np.asarray([_kl(rows, i) for i in range(40)])
+    assert kl[0] == pytest.approx(-np.log(1e-6), rel=1e-4)      # KL of a one-hot target = -log prior(move)
+    gen = rec["generations"]["1"]
+    assert gen["one_hot"]["rows"] == 1
+    assert gen["one_hot"]["weight_mean"] == gen["one_hot"]["weight_max"] == pytest.approx(float(w[0]))
+    assert float(w[0]) == pytest.approx(0.5 + 0.5 * kl[0] / kl.mean(), rel=1e-5)
+    assert gen["weight_max"] == gen["weight"]["max"] == float(w.max()) == float(w[0])
+    assert "cap" not in rec
+    assert not {"capped_rows", "weight_uncapped_max"} & set(gen)
+    none = policy_surprise_weights(_stat_rows(10, seed=14), _ids((1, 10)), 0.5)[1]["generations"]["1"]["one_hot"]
+    assert none == {"rows": 0, "weight_mean": None, "weight_max": None}
+    # cap 0 is the uncapped path exactly; a cap clips and leaves every other weight alone
+    same, _ = policy_surprise_weights(rows, _ids((1, 40)), 0.5, 0.0)
+    np.testing.assert_array_equal(same, w)
+    capped, crec = policy_surprise_weights(rows, _ids((1, 40)), 0.5, 1.5)
+    over = w > 1.5
+    assert 0 < int(over.sum()) < 40
+    np.testing.assert_array_equal(capped[~over], w[~over])
+    assert (capped[over] == np.float32(1.5)).all()
+    cgen = crec["generations"]["1"]
+    assert crec["cap"] == 1.5
+    assert cgen["capped_rows"] == int(over.sum())
+    assert cgen["weight_uncapped_max"] == float(w.max())
+    assert cgen["weight_max"] == 1.5
+    assert cgen["weight_mean_policy_rows"] == pytest.approx(float(capped.astype(np.float64).mean()))
+    assert cgen["weight_mean_policy_rows"] < 1.0 - 1e-3
+
+
 # ---------------------------------------------------------------------------
 # settings: refusals, records, pins
 # ---------------------------------------------------------------------------
@@ -204,8 +312,18 @@ def test_settings_refuse_what_the_levers_cannot_honour() -> None:
         _settings(policy_surprise_mix=0.5, sl_mix_frac=0.25, sl_mix_dir="x").validate()
     with pytest.raises(ValueError, match="trunk_grad_probe"):
         _settings(trunk_grad_probe=True, sample_with_replacement=True).validate()
+    # The soft target and the surprise KL read the STORED target; these two settings rewrite the main term's.
+    for lever in ({"w_soft": 1.0}, {"w_future": 0.15}, {"w_moves_left": 0.02}, {"policy_surprise_mix": 0.5}):
+        for rewrite in ({"policy_prior_mix": 0.5}, {"policy_target_temp": 1.5}):
+            with pytest.raises(ValueError, match="derived from the stored policy target"):
+                _settings(**lever, **rewrite).validate()
+    for cap in (0.5, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="policy_surprise_cap"):
+            _settings(policy_surprise_mix=0.5, policy_surprise_cap=cap).validate()
+    with pytest.raises(ValueError, match="would be ignored"):
+        _settings(policy_surprise_cap=4.0).validate()
     _settings(w_soft=1.0, soft_policy_temp=4.0, w_future=0.15, w_moves_left=0.02, policy_surprise_mix=1.0,
-              trunk_grad_probe=True).validate()
+              policy_surprise_cap=4.0, trunk_grad_probe=True).validate()
 
 
 def test_off_values_are_left_out_of_every_record_so_older_manifests_round_trip() -> None:
@@ -498,6 +616,27 @@ def test_surprise_weights_reach_the_loss_normalised_per_generation_not_per_batch
     assert _manifest(run)["summary"]["policy_surprise"]["generations"]["1"]["weight"] == gen["weight"]
 
 
+def test_the_surprise_cap_reaches_the_loss_and_is_recorded(
+        collected: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows, _holdout, _gens, ids = load_window(collected["run"], 1, _settings(policy_surprise_mix=0.5))
+    uncapped, _ = policy_surprise_weights(rows, ids, 0.5)
+    cap = float(np.sort(uncapped)[-4]) if float(np.sort(uncapped)[-4]) >= 1.0 else 1.0   # clips the largest few
+    over = int((uncapped > cap).sum())
+    assert over > 0
+    seen = _spy(monkeypatch)
+    run = _arm(collected, tmp_path)
+    summary = _train(run, policy_surprise_mix=0.5, policy_surprise_cap=cap)
+    got = torch.cat([b["policy_row_weight"] for b, _ in seen]).numpy()
+    np.testing.assert_allclose(np.sort(got), np.sort(np.minimum(uncapped, np.float32(cap))), rtol=1e-6)
+    assert float(got.max()) == pytest.approx(cap)
+    rec = summary["policy_surprise"]
+    assert rec["cap"] == pytest.approx(cap)
+    assert rec["generations"]["1"]["capped_rows"] == over
+    assert rec["generations"]["1"]["weight_uncapped_max"] == pytest.approx(float(uncapped.max()))
+    assert rec["presented"]["1"]["weight_mean_policy_rows"] < 1.0
+    assert _manifest(run)["config"]["settings"]["policy_surprise_cap"] == pytest.approx(cap)
+
+
 def test_surprise_weighting_changes_the_update_and_touches_no_aux_head(
         collected: dict[str, Any], tmp_path: Path) -> None:
     base, run = _arm(collected, tmp_path, "base"), _arm(collected, tmp_path)
@@ -536,21 +675,89 @@ def test_a_resumed_phase_presents_the_same_weights_and_ends_on_the_same_model(
     assert summary["policy_surprise"]["generations"] == _manifest(whole)["summary"]["policy_surprise"]["generations"]
 
 
-def test_the_gradient_probe_reports_every_active_term_and_leaves_training_bit_identical(
+def test_a_resume_under_another_lever_value_restarts_the_phase(
         collected: dict[str, Any], tmp_path: Path) -> None:
+    kw: dict[str, Any] = {"policy_surprise_mix": 0.5, "w_soft": 1.0, "soft_policy_temp": 4.0, "snapshot_updates": (2,)}
+    killed = _arm(collected, tmp_path, "killed")
+    with pytest.MonkeyPatch.context() as mp:
+        _spy(mp, fail_at=3)  # killed in the update after the snapshot at 2
+        with pytest.raises(_Kill):
+            _train(killed, **kw)
+    assert not (killed / "gen_0001" / "train" / "manifest.json").exists()
+    changes: list[tuple[str, dict[str, Any], int | None]] = [
+        ("same", {}, 2),                                  # control: the snapshot IS resumable under the same settings
+        ("mix", {"policy_surprise_mix": 0.25}, None),
+        ("cap", {"policy_surprise_cap": 1.0}, None),
+        ("soft", {"w_soft": 0.5}, None),
+        ("temp", {"soft_policy_temp": 2.0}, None),
+        ("future", {"w_future": 0.15}, None),
+        ("moves", {"w_moves_left": 0.02}, None)]
+    updates = None
+    for name, change, want in changes:
+        run = tmp_path / name
+        shutil.copytree(killed, run)
+        with pytest.MonkeyPatch.context() as mp:
+            seen = _spy(mp)
+            summary = _train(run, **{**kw, **change})
+        assert summary["resumed_from_snapshot"] == want, name
+        if want is not None:
+            updates = len(seen) + want
+        else:   # every update of the phase ran again, from update 0
+            assert len(seen) == updates, name
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Deep bit-equality of two loaded checkpoints (tensors by ``torch.equal``, arrays, containers, scalars)."""
+    if isinstance(a, torch.Tensor) or isinstance(b, torch.Tensor):
+        return isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor) and a.dtype == b.dtype and torch.equal(a, b)
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and np.array_equal(a, b)
+    if isinstance(a, dict):
+        return isinstance(b, dict) and list(a) == list(b) and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return type(a) is type(b) and len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
+
+
+@pytest.mark.parametrize(("label", "kw", "terms"), [
+    ("plain", {}, {"policy", "wdl"}),
+    ("levers", {"w_soft": 1.0, "w_future": 0.15, "policy_surprise_mix": 0.5},
+     {"policy", "soft_policy", "future_policy", "wdl"})])
+def test_the_gradient_probe_reports_every_active_term_and_leaves_training_bit_identical(
+        collected: dict[str, Any], tmp_path: Path, label: str, kw: dict[str, Any], terms: set[str]) -> None:
+    from chess_anti_engine.simple_rl import weight_average as wavg
+
     plain, run = _arm(collected, tmp_path, "plain"), _arm(collected, tmp_path)
-    kw: dict[str, Any] = {"w_soft": 1.0, "w_future": 0.15}
-    _train(plain, **kw)
+    kw = {**kw, "weight_average": "ema"}
+    plain_summary = _train(plain, **kw)
     summary = _train(run, **kw, trunk_grad_probe=True)
-    a, b = _weights(plain / "gen_0001" / "train" / "model.pt"), _weights(run / "gen_0001" / "train" / "model.pt")
-    assert all(torch.equal(a[k], b[k]) for k in a)
+    # The WHOLE checkpoint: model, optimizer and scheduler state, step, clip state and torch's RNG state
+    # (model.pt), the averaged weights that play (model_avg.pt) and the carried average (weight_average_state.pt).
+    for name in ("model.pt", wavg.AVERAGE_MODEL_FILE, wavg.AVERAGE_STATE_FILE):
+        a = torch.load(plain / "gen_0001" / "train" / name, map_location="cpu", weights_only=False)
+        b = torch.load(run / "gen_0001" / "train" / name, map_location="cpu", weights_only=False)
+        assert _same(a, b), (label, name)
+        if name == "model.pt":
+            assert {"model", "opt", "scheduler", "step", "torch_rng"} <= set(a)
+            assert a["opt"], "the optimizer state compared is empty"
+    assert summary["losses"] == plain_summary["losses"]
+    assert summary["weight_average"]["sha256"] == plain_summary["weight_average"]["sha256"]
     for when in ("before", "after"):
         probe = summary["trunk_grad_probe"][when]
-        assert set(probe["terms"]) == {"policy", "soft_policy", "future_policy", "wdl"}
+        assert set(probe["terms"]) == terms
         assert probe["shared_tensors"] > 0
         assert all(t["grad_norm"] > 0 for t in probe["terms"].values())
         assert sum(t["share"] for t in probe["terms"].values()) == pytest.approx(1.0)
-        assert probe["terms"]["future_policy"]["weight"] == 0.15
+        if "future_policy" in terms:
+            assert probe["terms"]["future_policy"]["weight"] == 0.15
+        # the surprise weights as the loss's INPUT batch carried them: present exactly when the lever is on
+        if "policy_surprise_mix" in kw:
+            gen = summary["policy_surprise"]["generations"]["1"]["weight"]
+            seen_w = probe["policy_row_weight"]
+            assert set(seen_w) == {"min", "max"}
+            assert gen["min"] - 1e-6 <= seen_w["min"] < seen_w["max"] <= gen["max"] + 1e-6
+        else:
+            assert "policy_row_weight" not in probe
     assert _manifest(run)["config"]["settings"]["trunk_grad_probe"] is True   # recorded by the phase that ran it
     assert "trunk_grad_probe" not in _manifest(plain)["config"]["settings"]
     assert "trunk_grad_probe" not in _manifest(plain)["summary"]
@@ -562,18 +769,18 @@ def test_driver_flags_reach_the_train_settings_and_are_pinned(collected: dict[st
     run = _arm(collected, tmp_path)
     argv = [str(run) if a == str(collected["run"]) else a for a in collected["argv"]]
     flags = ["--w-soft", "1.0", "--soft-policy-temp", "4", "--w-future", "0.15", "--w-moves-left", "0.02",
-             "--policy-surprise-mix", "0.5", "--trunk-grad-probe"]
+             "--policy-surprise-mix", "0.5", "--policy-surprise-cap", "6", "--trunk-grad-probe"]
     a = simple_rl_loop.parser().parse_args([*argv, *flags])
     s = simple_rl_loop.train_settings(a, run)
-    assert (s.w_soft, s.soft_policy_temp, s.w_future, s.w_moves_left, s.policy_surprise_mix, s.trunk_grad_probe) == (
-        1.0, 4.0, 0.15, 0.02, 0.5, True)
+    assert (s.w_soft, s.soft_policy_temp, s.w_future, s.w_moves_left, s.policy_surprise_mix, s.policy_surprise_cap,
+            s.trunk_grad_probe) == (1.0, 4.0, 0.15, 0.02, 0.5, 6.0, True)
     d = simple_rl_loop.train_settings(simple_rl_loop.parser().parse_args(argv), run)
     assert {k: getattr(d, k) for k in LEVER_OFF_SETTINGS} == LEVER_OFF_SETTINGS
     # the run was pinned at the defaults; the observation-only probe is not pinned at all
     cfg_path = run / "run_config.json"
     cfg = json.loads(cfg_path.read_text())
     pinned = {k: cfg["settings"][k] for k in ("w_soft", "soft_policy_temp", "w_future", "w_moves_left",
-                                              "policy_surprise_mix")}
+                                              "policy_surprise_mix", "policy_surprise_cap")}
     assert pinned == {k: v for k, v in LEVER_OFF_SETTINGS.items() if k != "trunk_grad_probe"}
     assert "trunk_grad_probe" not in cfg["settings"]
     for flag, key in (("--w-soft", "w_soft"), ("--policy-surprise-mix", "policy_surprise_mix")):

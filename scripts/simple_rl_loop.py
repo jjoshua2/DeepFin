@@ -276,7 +276,8 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         sibling_loss=a.sibling_loss, sibling_unit=a.sibling_unit, sibling_order_margin=a.sibling_order_margin,
         sibling_order_min_dq=a.sibling_order_min_dq, sibling_dir=a.sibling_dir,
         w_soft=a.w_soft, w_future=a.w_future, w_moves_left=a.w_moves_left, soft_policy_temp=a.soft_policy_temp,
-        policy_surprise_mix=a.policy_surprise_mix, trunk_grad_probe=a.trunk_grad_probe,
+        policy_surprise_mix=a.policy_surprise_mix, policy_surprise_cap=a.policy_surprise_cap,
+        trunk_grad_probe=a.trunk_grad_probe,
     )
     settings.validate()
     if settings.optimizer_hparams_source != "trainer":
@@ -441,6 +442,8 @@ def do_train(a: argparse.Namespace, run_dir: Path, g: int) -> TrainedRows | None
                               "realised_weights", "losses", "soft_target", "head_param_l2_start")}}),
                       **({} if "policy_surprise" not in summary else {"policy_surprise": {
                           "mix": summary["policy_surprise"]["mix"],
+                          **({"cap": summary["policy_surprise"]["cap"]} if "cap" in summary["policy_surprise"] else {}),
+                          "one_hot": {g: r["one_hot"] for g, r in summary["policy_surprise"]["generations"].items()},
                           "weight": {g: r["weight"] for g, r in summary["policy_surprise"]["generations"].items()},
                           "mean_kl": {g: r["mean_kl"] for g, r in summary["policy_surprise"]["generations"].items()},
                           "presented": summary["policy_surprise"]["presented"]}}),
@@ -554,6 +557,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # every run before --policy-surprise-mix weighted every policy row 1.
                        "w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0,
                        "policy_surprise_mix": 0.0,
+                       # Every run before --policy-surprise-cap left the surprise weights uncapped.
+                       "policy_surprise_cap": 0.0,
                        # Every run before --resign-threshold played every game to its end.
                        "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0,
                        "resign_playthrough": 0.1, "resign_false_max": 0.05}
@@ -1292,7 +1297,13 @@ def _train_args(p: argparse.ArgumentParser) -> None:
                         "per generation; the same in both presentations, in any batch order, on a resume). The "
                         "value and auxiliary terms are untouched. The train summary's policy_surprise records the "
                         "weight distribution. Default 0 = off (no weight attached). Refused on rows without root "
-                        "statistics, with --w-policy 0 or --sl-mix-frac > 0")
+                        "statistics, with --w-policy 0 or --sl-mix-frac > 0, and (as the auxiliary weights) with "
+                        "a policy prior mix below 1 or a policy target temperature other than 1")
+    t.add_argument("--policy-surprise-cap", type=float, default=0.0, metavar="C",
+                   help="with --policy-surprise-mix: surprise weights above C are set to C and NOT renormalised (a "
+                        "capped generation's mean weight is below 1; policy_surprise records the cap, the capped "
+                        "rows and the largest uncapped weight). Default 0 = off (uncapped); otherwise >= 1; refused "
+                        "without --policy-surprise-mix")
     t.add_argument("--trunk-grad-probe", action="store_true",
                    help="observation only: before and after each phase record every weighted loss term's gradient "
                         "norm on the parameters all active terms share (the trunk), on the phase's first batch "

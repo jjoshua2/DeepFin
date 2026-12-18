@@ -1321,6 +1321,11 @@ Each flag is the weight of one term of the production loss (`train/losses.py`
   real collect wrote). Deriving it makes the temperature a train setting: a line
   with the lever and one without collect identical rows, and rows sealed at any
   revision work. `--soft-policy-temp` off its default without `--w-soft` is refused.
+  The arithmetic is collection's (`selfplay/temperature.py`
+  `apply_policy_temperature`) branch for branch: when a small `T` underflows every
+  power, the row is re-powered relative to its largest entry, so the target stays
+  normalised. A policy row whose derived target still has no mass (an all-zero
+  stored target) is refused instead of being counted as a soft row.
 - **Refused, before any update**: a negative weight; `--w-future` or
   `--w-moves-left` on rows that do not store the target (the field absent, no row
   of a window generation carrying a future target, a network-turn row without
@@ -1328,7 +1333,10 @@ Each flag is the weight of one term of the production loss (`train/losses.py`
   without the head (without a `policy_soft` / `policy_future` output the loss would
   apply the term to the main policy logits); any of them with `--sl-mix-frac > 0`;
   `--w-future` with `--accum-steps > 1` (rows near a game's end have no target, so
-  micro-batches hold unequal counts).
+  micro-batches hold unequal counts); any of them, or `--policy-surprise-mix`,
+  with `policy_prior_mix < 1` or `policy_target_temp != 1` (those rewrite the main
+  term's target, while the soft target and the surprise KL are taken from the
+  stored one).
 - **Record** (train summary and manifest `aux_targets`, also on the stage's stdout
   line; present only with a weight on): `realised_weights` (read off the dict
   `compute_loss` is called with), `losses` (the same values are added to
@@ -1368,14 +1376,29 @@ With `M` in (0, 1] each row's **main policy term** is multiplied by
   weighs every row 1 (`all_one`). Policy rows whose collect stored no root
   statistics (a solved root, a record resumed from a killed collect) weigh exactly
   1 and stay outside the mean; they are counted (`policy_rows_without_prior`).
-  Weights are not capped.
+- **One-hot (tablebase-corrected) targets.** Under the strict tablebase route
+  collection replaces a row's stored target with a one-hot on the tablebase move
+  and keeps the search's root statistics. On such a row
+  `KL_i = -log prior(target move)`, so its weight is
+  `(1 - M) + M * (-log prior(target move)) / mean KL`: the prior's surprise at the
+  tablebase move, not a search-target KL, and as large as about 27.6 nats over the
+  mean (the stored prior is floored at 1e-12). These rows are weighted like any
+  other and counted per generation (`one_hot`: `rows`, `weight_mean`,
+  `weight_max`).
+- **Cap (`--policy-surprise-cap C`, default 0 = off).** Weights are uncapped by
+  default. With `C >= 1`, weights above `C` are set to `C` and **not**
+  renormalised, so a capped generation's mean weight is below 1. The record then
+  carries `cap`, and per generation `capped_rows` and `weight_uncapped_max`.
+  Refused without `--policy-surprise-mix`, and for `0 < C < 1`.
 - **Refused**: rows without the root-statistics fields; a window generation none
   of whose policy rows carries the prior; target mass on a move outside the stored
   support or a non-finite KL; `--w-policy 0`; `--sl-mix-frac > 0`.
 - **Record** (`policy_surprise`): `mix`, `direction`, and per collected generation
   `mean_kl`, the KL and weight distributions (`mean`, `min`, `max`, `p50`, `p99`),
-  `zero_kl_rows`, `all_one`, the row counts, and `presented`: the mean weight over
-  the policy rows the sampler actually served, by generation.
+  `zero_kl_rows`, `all_one`, the row counts, `weight_max` (the generation's largest
+  weight), `one_hot` (count, mean and largest weight of single-move targets), and
+  `presented`: the mean weight over the policy rows the sampler actually served, by
+  generation.
 - **Cost.** Loading reads two more float32 policy-sized fields per row
   (`root_log_prior`, `root_child_visits`, about 15 KB a row) until the weights are
   computed; they are dropped before the sampler, as for `--prior-mix-source actor`.
@@ -1389,15 +1412,20 @@ eval mode, and records for every weighted term (`policy`, `soft_policy`,
 `weight × term`'s gradient on the parameters **every** active term reaches, read
 off the autograd graph: the shared trunk and input embedding, never a head.
 `share` is a term's norm over the sum of the norms; `sum_grad_norm` is the norm of
-the summed gradient. It draws no random number, writes no `.grad` and steps no
-optimizer, so training is bit-identical with it on (tested); it is therefore not
+the summed gradient. When the batch handed to the loss carries `policy_row_weight`
+(surprise weighting on), the probe also records its `min` and `max` over the
+batch's rows (`trunk_grad_probe.before.policy_row_weight`, likewise `after`): read
+off the tensor batch itself, so it shows the weights reached the loss's input; the
+key is absent otherwise. It draws no random number, writes no `.grad` and steps no
+optimizer, so training is bit-identical with it on (tested on the whole
+checkpoint: model, optimizer state, RNG state and the averaged weights); it is therefore not
 pinned in `run_config.json` and not part of the snapshot resume key. Exact-once
 schedule only.
 
 ### Settings records
 
-`w_soft`, `w_future`, `w_moves_left`, `soft_policy_temp`, `policy_surprise_mix`
-and `trunk_grad_probe` are each left out of the train manifest's
+`w_soft`, `w_future`, `w_moves_left`, `soft_policy_temp`, `policy_surprise_mix`,
+`policy_surprise_cap` and `trunk_grad_probe` are each left out of the train manifest's
 `config.settings` while at their off value (`learn.LEVER_OFF_SETTINGS`); a reader
 takes an absent key as off. A manifest sealed before the fields existed therefore
 still equals what this revision records for the same settings, which is what a

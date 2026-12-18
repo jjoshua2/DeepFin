@@ -95,7 +95,8 @@ DEFAULT_SOFT_POLICY_TEMP = 2.0  # selfplay GameConfig.soft_policy_temp: the temp
 # (recorded_settings; scripts/vm_checks.py settings_round_trip). A reader takes an absent key as its off value.
 LEVER_OFF_SETTINGS: dict[str, Any] = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0,
                                       "soft_policy_temp": DEFAULT_SOFT_POLICY_TEMP,
-                                      "policy_surprise_mix": 0.0, "trunk_grad_probe": False}
+                                      "policy_surprise_mix": 0.0, "policy_surprise_cap": 0.0,
+                                      "trunk_grad_probe": False}
 # The root statistics policy_surprise_weights reads (dropped with the other TARGET_SOURCE_KEYS).
 SURPRISE_SOURCE_KEYS: tuple[str, ...] = ("has_root_log_prior", "root_log_prior", "root_child_visits")
 SURPRISE_ROW_WEIGHT = "policy_row_weight"
@@ -349,6 +350,9 @@ class TrainSettings:
     # a row has the same weight in every phase that presents it. The value term and the auxiliary terms are
     # untouched. See policy_surprise_weights.
     policy_surprise_mix: float = 0.0
+    # Optional ceiling on the surprise weights (0 = off, else >= 1): weights above it are set to it and NOT
+    # renormalised, so a capped generation's mean weight is below 1 (recorded). Read only with the mix > 0.
+    policy_surprise_cap: float = 0.0
     # Observation only (off by default): before and after the phase, the gradient norm of each weighted loss term
     # on the parameters every active term reaches (the shared trunk), on the phase's first planned batch. Runs in
     # eval mode through torch.autograd.grad, so it draws no random number and writes no .grad: the training is
@@ -507,6 +511,15 @@ class TrainSettings:
 
     def _validate_levers(self) -> None:
         aux = self.aux_weights()
+        on = sorted(aux) + (["policy_surprise_mix"] if not isinstance(self.policy_surprise_mix, bool)
+                            and float(self.policy_surprise_mix) > 0 else [])
+        if on and (float(self.policy_prior_mix) < 1.0 or float(self.policy_target_temp) != 1.0):
+            # The soft target and the surprise KL are taken from the STORED target; the main term would train on
+            # the rewritten one (prior mix at load, temperature inside the loss), so the two would disagree.
+            raise ValueError(f"{on} with policy_prior_mix {self.policy_prior_mix} / policy_target_temp "
+                             f"{self.policy_target_temp} is refused: the soft target and the surprise weights are "
+                             "derived from the stored policy target, which these two settings rewrite for the main "
+                             "term only; use policy_prior_mix 1 and policy_target_temp 1")
         if aux and float(self.sl_mix_frac) > 0:
             raise ValueError(f"{sorted(aux)} > 0 with sl_mix_frac > 0 is refused: SL rows are loaded without the "
                              "auxiliary targets, so their share of every batch would train nothing on these terms")
@@ -531,6 +544,12 @@ class TrainSettings:
             if float(self.sl_mix_frac) > 0:
                 raise ValueError(f"policy_surprise_mix {m} with sl_mix_frac > 0 is refused: SL rows have no stored "
                                  "root prior to weight by")
+        c = self.policy_surprise_cap
+        if isinstance(c, bool) or not math.isfinite(float(c)) or not (float(c) == 0.0 or float(c) >= 1.0):
+            raise ValueError(f"policy_surprise_cap must be 0 (off) or a finite number >= 1, got {c!r}")
+        if float(c) != 0.0 and not float(m) > 0:
+            raise ValueError(f"policy_surprise_cap {c} is read only with policy_surprise_mix > 0; with the mix 0 it "
+                             "would be ignored")
         if self.trunk_grad_probe and self.sample_with_replacement:
             raise ValueError("trunk_grad_probe reads the exact-once schedule's first planned batch; it is refused "
                              "with sample_with_replacement")
@@ -853,13 +872,20 @@ def soft_policy_target(target: np.ndarray, temperature: float) -> np.ndarray:
     """Rows of ``target`` at temperature T: normalised, raised to 1/T and renormalised (float64).
 
     The arithmetic of ``selfplay.temperature.apply_policy_temperature``, which finalize applies to the same
-    distribution it stores as ``policy_target`` to make the stored ``policy_soft_target``; zeros (illegal moves)
-    stay zero and an all-zero row stays all-zero."""
+    distribution it stores as ``policy_target`` to make the stored ``policy_soft_target``, branch for branch: a row
+    whose powers underflow (a small positive T) is re-powered relative to its largest entry, so its maximum keeps
+    unit mass before the renormalisation instead of the whole row vanishing. Zeros (illegal moves) stay zero and an
+    all-zero row stays all-zero (``derive_soft_targets`` refuses one on a policy row)."""
     p = np.maximum(np.asarray(target, dtype=np.float64), 0.0)
     p /= np.maximum(p.sum(axis=1, keepdims=True), 1e-300)
     if float(temperature) != 1.0:
-        p = np.power(p, 1.0 / float(temperature))
-        p /= np.maximum(p.sum(axis=1, keepdims=True), 1e-300)
+        inv = 1.0 / float(temperature)
+        powered = np.power(p, inv)
+        under = powered.sum(axis=1) < np.finfo(np.float64).tiny
+        if under.any():
+            largest = p[under].max(axis=1, keepdims=True)
+            powered[under] = np.power(p[under] / np.where(largest > 0, largest, 1.0), inv)
+        p = powered / np.maximum(powered.sum(axis=1, keepdims=True), 1e-300)
     return p
 
 
@@ -872,7 +898,8 @@ def derive_soft_targets(rows: dict[str, np.ndarray], temperature: float) -> dict
     storing both), so at T = 2 the derived row equals the stored soft field up to float16 rounding
     (tests/test_simple_rl_aux_surprise.py). ``has_policy_soft`` is ``has_policy``: with the loss's network-turn
     mask the soft term's rows are exactly the main policy term's. Must run before ``prepare_targets`` rewrites
-    ``policy_target`` (the prior mix)."""
+    ``policy_target`` (the prior mix). Refused: a has_policy row whose derived target has no mass (an all-zero or
+    non-finite stored target) -- it would count as a soft row and train nothing."""
     n = int(rows["x"].shape[0])
     has = np.asarray(rows.get("has_policy", np.ones(n)), dtype=bool)
     width = int(rows["policy_target"].shape[1])
@@ -881,6 +908,11 @@ def derive_soft_targets(rows: dict[str, np.ndarray], temperature: float) -> dict
     for start in range(0, idx.size, LEVER_CHUNK_ROWS):
         i = idx[start:start + LEVER_CHUNK_ROWS]
         soft[i] = soft_policy_target(np.asarray(rows["policy_target"][i]), temperature).astype(np.float16)
+        mass = soft[i].astype(np.float64).sum(axis=1)
+        if not (np.isfinite(mass) & (mass > 0)).all():
+            raise ValueError(f"w_soft: the soft target derived at temperature {temperature} sums to 0 (or is not "
+                             f"finite) on {int((~(np.isfinite(mass) & (mass > 0))).sum())} rows that carry a main "
+                             "policy target; the term would train nothing on them")
     rows["policy_soft_target"], rows["has_policy_soft"] = soft, has.astype(np.uint8)
     net, policy = _row_masks(rows)
     return {"temperature": float(temperature), "source": "stored policy_target ** (1 / T), renormalised",
@@ -976,8 +1008,8 @@ def _distribution(values: np.ndarray) -> dict[str, float]:
             "p50": float(np.percentile(v, 50)), "p99": float(np.percentile(v, 99))}
 
 
-def policy_surprise_weights(rows: dict[str, np.ndarray], row_ids: np.ndarray, mix: float) -> tuple[
-        np.ndarray, dict[str, Any]]:
+def policy_surprise_weights(rows: dict[str, np.ndarray], row_ids: np.ndarray, mix: float,
+                            cap: float = 0.0) -> tuple[np.ndarray, dict[str, Any]]:
     """(per-row weight of the MAIN policy term, the record) for the phase's train rows (row ids as load_window).
 
     ``w_i = (1 - mix) + mix * KL_i / mean KL`` with ``KL_i`` from ``policy_target_prior_kl`` and the mean taken
@@ -992,7 +1024,16 @@ def policy_surprise_weights(rows: dict[str, np.ndarray], row_ids: np.ndarray, mi
     collect stored no root statistics (a solved root, a record resumed from a killed collect) -- counted as
     ``policy_rows_without_prior``. A generation whose mean KL is 0 gets weight 1 on every row (``all_one``); a row
     with KL 0 gets ``1 - mix``. Refused: rows without the stored fields at all, and a generation none of whose
-    policy rows carries the prior (shards written before root statistics were recorded)."""
+    policy rows carries the prior (shards written before root statistics were recorded).
+
+    One-hot targets: a row whose stored target is a single move (collection's strict tablebase route replaces the
+    search target by a one-hot on the tablebase move and keeps the search's root statistics) has
+    ``KL = -log prior(that move)``, so its weight is ``(1 - mix) + mix * -log prior(move) / mean KL``: the prior's
+    surprise at the tablebase move, not a search-target KL, and up to about 27.6 nats over the mean (the stored
+    prior's 1e-12 floor). They are weighted like any other row and counted (``one_hot``).
+
+    ``cap`` (0 = off): weights above it are set to it and NOT renormalised, so ``weight_mean_policy_rows`` of a
+    capped generation is below 1; ``weight_uncapped_max`` and ``capped_rows`` say what the cap removed."""
     missing = [k for k in (*SURPRISE_SOURCE_KEYS, "policy_target") if k not in rows]
     if missing:
         raise ValueError(f"policy_surprise_mix {mix} > 0, but the phase's rows carry no {missing}: these shards "
@@ -1003,9 +1044,14 @@ def policy_surprise_weights(rows: dict[str, np.ndarray], row_ids: np.ndarray, mi
     idx = np.flatnonzero(usable)
     kl = np.zeros(n, dtype=np.float64)
     kl[idx] = policy_target_prior_kl(rows, idx)
+    one_hot = np.zeros(n, dtype=bool)
+    for start in range(0, int(idx.size), LEVER_CHUNK_ROWS):
+        i = idx[start:start + LEVER_CHUNK_ROWS]
+        one_hot[i] = (np.asarray(rows["policy_target"][i]) > 0).sum(axis=1) == 1
     weight = np.ones(n, dtype=np.float32)
     record: dict[str, Any] = {"mix": float(mix), "direction": SURPRISE_DIRECTION,
                               "mean_over": "trainable main-policy rows of the row's collected generation",
+                              **({"cap": float(cap)} if float(cap) != 0.0 else {}),
                               "generations": {}}
     for g in np.unique(row_ids[:, 0]):
         in_g = row_ids[:, 0] == g
@@ -1017,11 +1063,23 @@ def policy_surprise_weights(rows: dict[str, np.ndarray], row_ids: np.ndarray, mi
         mean = float(kl[sel].mean())
         if mean > 0:
             weight[sel] = ((1.0 - float(mix)) + float(mix) * kl[sel] / mean).astype(np.float32)
+        capped: dict[str, Any] = {}
+        if float(cap) != 0.0:
+            capped = {"weight_uncapped_max": float(weight[sel].max()),
+                      "capped_rows": int((weight[sel] > float(cap)).sum())}
+            weight[sel] = np.minimum(weight[sel], np.float32(cap))
+        hot = sel & one_hot
         record["generations"][str(int(g))] = {
             "policy_rows": int((policy & in_g).sum()), "weighted_rows": k,
             "policy_rows_without_prior": int((policy & in_g & ~usable).sum()),
             "mean_kl": mean, "kl": _distribution(kl[sel]), "zero_kl_rows": int((kl[sel] == 0).sum()),
             "all_one": not mean > 0, "weight": _distribution(weight[sel]),
+            "weight_max": float(weight[sel].max()),
+            # single-move stored targets (tablebase-corrected rows): weight = (1 - mix) + mix * -log prior / mean KL
+            "one_hot": {"rows": int(hot.sum()),
+                        "weight_mean": float(weight[hot].astype(np.float64).mean()) if hot.any() else None,
+                        "weight_max": float(weight[hot].max()) if hot.any() else None},
+            **capped,
             # over every main-policy row of the generation, the neutral ones included: what the term's mean sees
             "weight_mean_policy_rows": float(weight[policy & in_g].astype(np.float64).mean())}
     return weight, record
@@ -1064,7 +1122,10 @@ def trunk_gradient_shares(trainer: Any, rows: dict[str, np.ndarray], idx: np.nda
     term attached to the graph). "Reached by every active term" is read off the graph (a parameter a term's
     gradient is defined for), which for the policy / value / auxiliary terms is the shared trunk and input
     embedding, never a head. ``share`` is a term's norm over the sum of the terms' norms. Observation only: eval
-    mode (no dropout draw), no optimizer, no ``.grad`` written; the model's mode is restored."""
+    mode (no dropout draw), no optimizer, no ``.grad`` written; the model's mode is restored.
+
+    ``policy_row_weight`` (``min`` / ``max`` over the batch's rows) is read off the TENSOR batch handed to
+    compute_loss, so it is present exactly when the surprise weights reached the loss's input (absent otherwise)."""
     import torch
 
     from chess_anti_engine.train.losses import compute_loss
@@ -1094,7 +1155,11 @@ def trunk_gradient_shares(trainer: Any, rows: dict[str, np.ndarray], idx: np.nda
     total = sum(norms.values())
     summed = math.sqrt(sum(float(torch.stack([g[i].detach().double() for g in grads.values()]).sum(dim=0).square().sum())
                            for i in shared)) if grads else 0.0
-    return {"rows": int(idx.size), "shared_tensors": len(shared),
+    row_weight: dict[str, Any] = {}
+    if SURPRISE_ROW_WEIGHT in batch:
+        w_t = batch[SURPRISE_ROW_WEIGHT].detach().double().reshape(-1)
+        row_weight = {SURPRISE_ROW_WEIGHT: {"min": float(w_t.min()), "max": float(w_t.max())}}
+    return {"rows": int(idx.size), "shared_tensors": len(shared), **row_weight,
             "shared_numel": int(sum(params[i].numel() for i in shared)),
             "terms": {name: {"weight": float(trainer._loss_kwargs[PROBE_TERMS[name][1]]), "grad_norm": v,
                              "share": v / total if total > 0 else None} for name, v in norms.items()},
@@ -2972,7 +3037,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     surprise_info: dict[str, Any] | None = None
     if float(settings.policy_surprise_mix) > 0:
         train_rows[SURPRISE_ROW_WEIGHT], surprise_info = policy_surprise_weights(
-            train_rows, row_ids, float(settings.policy_surprise_mix))
+            train_rows, row_ids, float(settings.policy_surprise_mix), float(settings.policy_surprise_cap))
     soft_info = derive_soft_targets(train_rows, float(settings.soft_policy_temp)) if float(settings.w_soft) > 0 \
         else None
     aux_coverage = check_aux_targets(train_rows, row_ids, settings)
