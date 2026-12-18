@@ -1,0 +1,196 @@
+# Run GP: same-net UCI matches, PUCT seat against Gumbel seat. Registered in
+# docs/experiments/2026-12-18-uci-gumbel-vs-puct-play.md. Run from a file: STAGE=setup, then smoke, then run.
+# smoke and run may be started again after a stop: a cell that has a reading is skipped, never replayed.
+set -euo pipefail
+die() { echo "gp: $*" >&2; exit "${RC:-2}"; }
+for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
+  [[ ! -v $v ]] || die "$v is set: this run takes no gate bypass and no live config"
+done
+for v in W PIN PY OPEN TB NET_S NET_S_SHA NET_B O STAGE; do
+  [[ -n "${!v:-}" ]] || die "$v is not set"
+done
+export PYTHONUTF8=1   # the engines' replies carry a dash that must reach the log as UTF-8
+cd "$W" || die "cannot enter the worktree $W"
+[[ -z "$(git status --porcelain)" ]] || die "the worktree $W is not clean"
+[[ "$(git rev-parse HEAD)" == "$PIN" ]] || die "the worktree is at $(git rev-parse HEAD), not at PIN $PIN"
+"$PY" -c 'import chess, sys; sys.exit(0 if chess.__version__ == "1.11.2" else 1)' \
+  || die "python-chess must be 1.11.2: the proof of search depends on how that version sends options and logs replies"
+READER="$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gp_read.py.txt"
+
+P="UseVL=true,VLGather=32,Threads=2"   # PUCT seat
+GU="Threads=3"                         # Gumbel seat, the engine's default play shape
+GL="Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,Threads=3"
+GD="Threads=4"                         # the default play shape as seat B of the shape control
+#       cell net     nodes book pairs  seat A: label path options   seat B: label path options
+CELLS=("S256 scratch 256   256  500    puct pucv P                  gumbel gumbel GL"
+       "S400 scratch 400   400  500    puct pucv P                  gumbel gumbel GL"
+       "B256 slbase  256   256  300    puct pucv P                  gumbel gumbel GU"
+       "B400 slbase  400   400  300    puct pucv P                  gumbel gumbel GU"
+       "SC   scratch 256   sc   250    gumbel-loop gumbel GL        gumbel-uci gumbel GD")
+BUDGET_S=57600      # 16 hours of play in all; a cell whose projection does not fit in what is left is not started
+PLIES=160           # plies a game assumed by a projection: smoke seconds per ply x PLIES x games
+SMOKE_LIMIT_S=3600  # wall limit of one smoke cell (two games)
+# A counted cell's wall limit is twice its projection, or what is left of the budget if that is less; it is
+# recomputed before every start, the one rerun included. A cell stopped at its limit is UNREAD and is not rerun.
+
+opts() {  # opts <a|b> <k=v,...>: the seat's options in order, SyzygyPath added, Threads last
+  local list x; IFS=, read -ra list <<< "$2"
+  for x in "${list[@]:0:${#list[@]}-1}" "SyzygyPath=$TB" "${list[-1]}"; do printf -- '--option-%s\0%s\0' "$1" "$x"; done
+}
+play() {  # play <dir> <limit s> <net> <nodes> <book> <offset> <pairs> <label-a> <opts-a> <label-b> <opts-b>; writes match.rc
+  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/$3.pt --device cuda --no-compile" rc=0
+  local -a a b
+  mapfile -d '' -t a < <(opts a "$9"); mapfile -d '' -t b < <(opts b "${11}")
+  mkdir -p "$d"
+  PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$2" "$PY" -u scripts/match_vs_uci.py \
+    --engine-a "$eng" --engine-b "$eng" --label-a "$8" --label-b "${10}" \
+    --nodes "$4" --games $((2 * $7)) --openings "$O/openings_$5.txt" --openings-offset "$6" --openings-limit "$7" \
+    --max-plies 600 --draw-rule threefold --syzygy-adjudicate-path "$TB" "${a[@]}" "${b[@]}" \
+    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" > "$d/match.log" 2>&1 || rc=$?
+  echo "$rc" > "$d/match.rc"
+}
+END=""  # run stage: the SECONDS value at which the total play budget is used up; empty in the smoke (no clamp)
+attempt() {  # attempt <dir> <limit s> <play args...>. A gate refusal before any game (rc 8, no game log) is not an attempt:
+  local d=$1 want=$2 i; shift 2   # its log is kept under $O/refused, outside the stage directory, and the cell is tried again.
+  STARTED=1
+  for i in $(seq 1 30); do
+    LIMIT_USED=$want   # the wall limit is recomputed before every start: never more than what is left of the budget
+    if [[ -n $END ]]; then
+      if (( END - SECONDS < 1 )); then STARTED=0; return 0; fi   # nothing is left: nothing is played
+      if (( LIMIT_USED > END - SECONDS )); then LIMIT_USED=$((END - SECONDS)); fi
+    fi
+    play "$d" "$LIMIT_USED" "$@"
+    [[ "$(cat "$d/match.rc")" == 8 && ! -e "$d/games.jsonl" ]] || return 0
+    mkdir -p "$O/refused"; mv -T "$d" "$O/refused/$STAGE-$(basename "$d").$(date +%s).$i"; sleep 20
+  done
+  rmdir "$(dirname "$d")" 2>/dev/null || true
+  RC=8 die "the GPU gate refused $(basename "$d") 30 times in ten minutes and nothing was played; free the GPU and start STAGE=$STAGE again"
+}
+judge() { "$PY" "$O/gp_read.py" "$@" > "$1/read.json"; }  # judge <dir> <nodes> <pairs> <path-a> <opts-a> <path-b> <opts-b>
+fresh() {  # fresh <dir>: the cell may start only in a directory that does not exist yet
+  [[ ! -e "$1" ]] || die "$1 exists without a reading: a cell is never resumed. Move it aside under a dated note in the record, then start again"
+}
+project() {  # project <cell> <pairs>: seconds the cell should take, from its smoke
+  "$PY" -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["seconds_per_ply"] * int(sys.argv[2]) * 2 * int(sys.argv[3])) + 1)' \
+    "$O/smoke/$1/read.json" "$PLIES" "$2"
+}
+
+if [[ $STAGE == setup ]]; then
+  [[ ! -e "$O" ]] || die "$O exists: setup needs a new directory"
+  mkdir "$O"; echo "$PIN" > "$O/revision.txt"
+  "$PY" -c 'import sys, chess; print(sys.version.split()[0], chess.__version__)' > "$O/interpreter.txt"
+  cp "$NET_S" "$O/scratch.pt"; cp "$NET_B" "$O/slbase.pt"; cp "$READER" "$O/gp_read.py"
+  sha256sum --strict -c <<EOF || die "a net, the reader or the opening book does not match its registered sha256"
+$NET_S_SHA  $O/scratch.pt
+a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0  $O/slbase.pt
+b346dc209a98e3ffc4db7bd77faf8602349b6d870e4e02929594ba8e3656b8aa  $O/gp_read.py
+1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
+EOF
+  "$PY" - "$OPEN/eval.jsonl" "$O" <<'PYEOF'
+import json, sys
+rows = [json.loads(l)["line"] for l in open(sys.argv[1], encoding="utf-8")]
+assert len(rows) == 4000 and len(set(rows)) == 4000
+for name, mod, rem in (("256", 8, 0), ("400", 8, 4), ("sc", 16, 6), ("smoke", 800, 2)):
+    pick = [r for i, r in enumerate(rows) if i % mod == rem]
+    open(f"{sys.argv[2]}/openings_{name}.txt", "w", encoding="utf-8").write("\n".join(pick) + "\n")
+PYEOF
+  sha256sum --strict -c <<EOF || die "a derived opening file does not match its registered sha256"
+bb8ef9f234638c225822742d377ced48b8efd31193067c8eb82db417a06562da  $O/openings_256.txt
+694af5e6a1c5de4cf6407bae388469d952f901f05cd09618f80d73c822550bc1  $O/openings_400.txt
+ba28cbe88b716da1ba3d982b28cd05094ab16e00e8e2d8ec3ad78c93dbf4025e  $O/openings_sc.txt
+ea205605f8f71f8567de4467fa069526b7e71ac54b18563d4fbb6271172eba49  $O/openings_smoke.txt
+EOF
+elif [[ $STAGE == smoke ]]; then   # one opening pair per cell, from openings no counted game uses
+  [[ -s "$O/revision.txt" ]] || die "$O has no revision.txt: run STAGE=setup first"
+  [[ "$(cat "$O/revision.txt")" == "$PIN" ]] || die "$O was set up at another revision"
+  [[ ! -e "$O/cells" ]] || die "$O/cells exists: the smoke comes before any counted cell"
+  k=0
+  for c in "${CELLS[@]}"; do
+    read -r name net nodes book pairs la pa oa lb pb ob <<< "$c"
+    d="$O/smoke/$name"
+    if [[ ! -e "$d/status" ]]; then
+      fresh "$d"
+      attempt "$d" "$SMOKE_LIMIT_S" "$net" "$nodes" smoke "$k" 1 "$la" "${!oa}" "$lb" "${!ob}"
+      if judge "$d" "$nodes" 1 "$pa" "${!oa}" "$pb" "${!ob}"; then echo PASSED > "$d/status"; else echo FAILED > "$d/status"; fi
+    fi
+    echo "== smoke $name: $(cat "$d/status")"; cat "$d/read.json"
+    k=$((k + 1))
+  done
+  rc=0
+  for net in scratch slbase; do   # a net passes only if every one of its cells passed; the other net is not held back
+    verdict=PASSED
+    for c in "${CELLS[@]}"; do
+      read -r name cnet _ <<< "$c"
+      [[ $cnet != "$net" || "$(cat "$O/smoke/$name/status")" == PASSED ]] || verdict=FAILED
+    done
+    echo "$verdict" > "$O/smoke/net.$net"; echo "== smoke net $net: $verdict"
+    [[ $verdict == PASSED ]] || rc=1
+  done
+  seen=()   # did the passing smoke cells show the two things the node rule rests on?
+  for c in "${CELLS[@]}"; do
+    read -r name _ <<< "$c"
+    if [[ "$(cat "$O/smoke/$name/status")" == PASSED ]]; then seen+=("$O/smoke/$name/read.json"); fi
+  done
+  "$PY" "$O/gp_read.py" coverage "${seen[@]}" > "$O/smoke/coverage.json"
+  echo "== smoke coverage: $(cat "$O/smoke/coverage.json")"
+  if ! grep -q '"coverage": "SEEN"' "$O/smoke/coverage.json"; then
+    echo "== smoke coverage NOT SEEN: run will refuse; lengthen the smoke by a dated amendment before any counted game"; rc=1
+  fi
+  exit "$rc"
+elif [[ $STAGE == run ]]; then
+  [[ -s "$O/smoke/net.scratch" && -s "$O/smoke/net.slbase" ]] || die "the smoke has not finished: run STAGE=smoke first"
+  grep -qx PASSED "$O/smoke/net.scratch" "$O/smoke/net.slbase" || die "no net passed its smoke: nothing to run"
+  grep -q '"coverage": "SEEN"' "$O/smoke/coverage.json" 2>/dev/null \
+    || die "the smoke did not show all three of: a proven Gumbel move, a checkmate in a cell with a PUCT seat, a PUCT move at full N with a proven score. Lengthen the smoke by a dated amendment before any counted game"
+  mkdir -p "$O/readings"
+  for c in "${CELLS[@]}"; do
+    read -r name net nodes book pairs la pa oa lb pb ob <<< "$c"
+    [[ ! -e "$O/readings/$name.json" ]] || { echo "== $name: already read, skipped"; continue; }
+    if [[ "$(cat "$O/smoke/net.$net")" != PASSED ]]; then
+      echo "$name: the smoke of net $net failed" >> "$O/not_started.txt"; echo "== $name: not started, smoke of $net failed"; continue
+    fi
+    cost=$(project "$name" "$pairs")
+    spent=0
+    for f in "$O"/readings/*.wall_s; do if [[ -e $f ]]; then spent=$((spent + $(cat "$f"))); fi; done
+    left=$((BUDGET_S - spent))
+    if (( cost > left )); then
+      echo "$name: spent=$spent projected=$cost budget=$BUDGET_S" >> "$O/not_started.txt"; echo "== $name: not started, over budget"; continue
+    fi
+    t=$SECONDS d="$O/cells/$name"
+    END=$((SECONDS + left))   # no attempt of this cell, the rerun included, may run past the total budget
+    fresh "$d"
+    attempt "$d" $((2 * cost)) "$net" "$nodes" "$book" 0 "$pairs" "$la" "${!oa}" "$lb" "${!ob}"
+    if (( STARTED == 0 )); then   # the budget ran out while the gate was refusing: nothing was played
+      echo $((SECONDS - t)) > "$O/readings/$name.wait.$(date +%s).wall_s"
+      echo "$name: the budget ran out before the cell could start" >> "$O/not_started.txt"; echo "== $name: not started, over budget"; continue
+    fi
+    echo "== $name: wall limit $LIMIT_USED s (twice its projection is $((2 * cost)) s, budget left at its start $left s)"
+    rc=$(cat "$d/match.rc")
+    if [[ $rc == 124 || $rc == 137 ]]; then
+      echo "== $name: stopped at its wall limit of $LIMIT_USED s; UNREAD, not rerun"; sleep 30
+    elif [[ $rc != 0 ]]; then   # died: kept, and played whole once more in a new directory, never resumed
+      if (( cost > END - SECONDS )); then
+        echo "== $name: died, and its rerun does not fit the $((END - SECONDS)) s left of the budget; UNREAD"
+      else
+        fresh "$O/rerun/$name"
+        attempt "$O/rerun/$name" $((2 * cost)) "$net" "$nodes" "$book" 0 "$pairs" "$la" "${!oa}" "$lb" "${!ob}"
+        if (( STARTED == 0 )); then
+          echo "== $name: the budget ran out before its rerun could start; UNREAD"
+        else
+          d="$O/rerun/$name"
+          echo "== $name: rerun, wall limit $LIMIT_USED s"
+          rc=$(cat "$d/match.rc")
+          if [[ $rc == 124 || $rc == 137 ]]; then echo "== $name: rerun stopped at its wall limit of $LIMIT_USED s; UNREAD"; sleep 30; fi
+        fi
+      fi
+    fi
+    judge "$d" "$nodes" "$pairs" "$pa" "${!oa}" "$pb" "${!ob}" || true   # an invalid cell reads UNREAD; the next cell still runs
+    echo $((SECONDS - t)) > "$O/readings/$name.wall_s"
+    cp "$d/read.json" "$O/readings/$name.json"
+    echo "== $name: $(grep -m1 '"verdict"' "$d/read.json" || echo 'no reading')"
+  done
+  "$PY" "$O/gp_read.py" gate "$O/readings/S256.json" "$O/readings/S400.json" > "$O/gate.json"
+  cat "$O/gate.json"
+else
+  die "STAGE must be setup, smoke or run"
+fi
