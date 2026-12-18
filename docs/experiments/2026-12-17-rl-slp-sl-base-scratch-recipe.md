@@ -320,13 +320,15 @@ establish strength.
 
 ### Reading (interpretation, not part of the verdict)
 
-The generation-8 net is level with the SL base at 64 simulations (+3.91 [−13.37, +21.21]) and resolved weaker at
+The generation-8 net is not resolved from the SL base at 64 simulations (+3.91 [−13.37, +21.21]; the interval
+holds both zero and the rule's +20) and resolved weaker at
 256 (−30.30 [−40.86, −19.81]); the two intervals do not overlap, on shared openings, though this difference is not
 a registered contrast. Lower at 256 than at 64 is also what the one-generation fast-volume run from the SL base
 showed: G1 read +19.22 [+14.84, +23.59] at 64 simulations
 ([G1 verdict](2026-12-03-rl-fast-volume-g1-verdict.md), 12,800 games) and +1.48 [−5.63, +8.58] at 256
 ([G1 at 256](2026-12-04-g1-depth-256.md), 4,000 games; that record notes its two reads also differ in draw rule and
-opening slice). The levels differ: G1 gained at 64 and was level at 256, SLP is level at 64 and loses at 256.
+opening slice). The levels differ: G1 gained at 64 and was
+not resolved at 256; SLP is not resolved at 64 and loses at 256.
 
 No cause is established. Candidate explanations, all **untested**:
 
