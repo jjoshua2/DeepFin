@@ -9,6 +9,8 @@ in neither list until it is gated: the coverage test fails until it is.
 from __future__ import annotations
 
 UNGATED: dict[str, str] = {
+    'scripts/vk_panel.py': 'CPU evidence and argument builder only (VK panel and pilot), validates literal device strings',
+    'scripts/vk_control.py': 'CPU supervisor, launches only freshly gated rl_vk_phase children',
     'scripts/vm_panel.py': 'CPU evidence and argument builder only (VM panel and pilot), validates literal device strings',
     'scripts/tied_matches.py': 'CPU evidence and argument builder only, validates literal device strings',
     'scripts/one_pass.py': 'CPU supervisor only, launches the freshly gated bt4_node_odds_match child',
