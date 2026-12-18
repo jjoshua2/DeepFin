@@ -81,11 +81,11 @@ def settings(phase: VkPhase) -> tuple[Any, Any]:
 
     c = collect.CollectSettings(**phase.collect)
     collect.validate_settings(c)
-    require(c.search_heads_only is True and asdict(c) == phase.collect and c.recorded_settings() == phase.collect,
-            "collect settings")
+    require(c.search_heads_only is True and asdict(c) == {**collect.COLLECT_OFF_SETTINGS, **phase.collect}
+            and c.recorded_settings() == phase.collect, "collect settings")
     t = train_settings(phase)
     configs = collect.build_configs(c, phase.arch, phase.d / "collect/starts.txt")
-    require(json.loads(json.dumps({k: asdict(v) for k, v in configs.items()})) == phase.dataclasses,
+    require(json.loads(json.dumps(collect.recorded_dataclasses(configs))) == phase.dataclasses,
             "runtime search defaults drifted")
     return c, t
 
