@@ -334,7 +334,7 @@ block errors near 16.6. Not registered and deciding nothing: a t interval on the
   file has sha256 `3091c9f37c3e50e83db074889e0285cba8cbb0de46fa5477e257eb2d0b55ea4a`.
 - **Cells.** All 64 panel cells and all 8 pilot cells carry a seal. Checked for this verdict without the reader:
   each cell folder holds its seal, settings, games, summary and PGN; each has 200 game lines, 200 finished, none
-  at the 600-ply cap (7,465 games ended by the rules, 5,335 by tablebase); each summary equals the last line of the
+  at the 600-ply cap (in the panel, 7,465 games ended by the rules and 5,335 by tablebase); each summary equals the last line of the
   cell's one completed log; each seal names the end seal above; each settings file carries the run's revision.
   Every panel cell has exactly one log, so none was refused or rerun.
 - **Recount.** A separate recount written for this verdict, from the game files only (pair scores from
