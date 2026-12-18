@@ -13,6 +13,8 @@ generation this run writes must carry this run's own revision.
 
 from __future__ import annotations
 
+import json
+import math
 import os
 import re
 import shutil
@@ -37,6 +39,9 @@ VLW_W_WDL = {"M": 0.25, "W": 0.1}
 VLW_OPENINGS_SHA = "067675c264fb6b88251a2afdcdb298a720646a19b26aa1a90e7ca779eaf2a4de"
 # ``unread_continue_m``: null, or the operator's reason string for continuing M after an UNREAD decision that
 # followed its one real rerun (the VLW rule lets M continue then). Only with a VLW parent and line M.
+# The stored decision's floats may differ from the recount's by this much, relative (see same_decision): the
+# interpreters differ by about 1e-15; any change in a game result moves a standard error by far more.
+DECISION_FLOAT_REL = 1e-9
 PARENT_FIELDS = {"run", "end_sha256", "line", "decision", "unread_continue_m"}
 CONTINUED = {"reapplied": False, "differed": {}, "group_differed": []}
 
@@ -48,13 +53,41 @@ def parent_kind(run: Path) -> str:
     return m[1]
 
 
+def same_decision(recount: object, stored: object) -> bool:
+    """Whether a recounted decision is the stored one, whichever interpreter wrote the file.
+
+    The standard errors are sums of floats, and the built-in ``sum`` adds floats differently from Python 3.12 on
+    (compensated summation), so a file written under 3.10 differs from a 3.13 recount in the last digit of some
+    floats and in nothing else. Only that is tolerated: two finite floats may differ by ``DECISION_FLOAT_REL``
+    relative. Everything else must be identical: the keys of every object, the length of every list, and every
+    other leaf with its exact type (winner, status, counts, strings, booleans, null). Types are never mixed:
+    ``True`` is not ``1`` and ``1`` is not ``1.0``, because JSON keeps them apart and a count that became a
+    float is a real difference. NaN equals nothing.
+    """
+    if type(recount) is not type(stored):
+        return False
+    if isinstance(recount, dict):
+        assert isinstance(stored, dict)
+        return set(recount) == set(stored) and all(same_decision(v, stored[k]) for k, v in recount.items())
+    if isinstance(recount, list):
+        assert isinstance(stored, list)
+        return len(recount) == len(stored) and all(same_decision(u, v) for u, v in zip(recount, stored))
+    if isinstance(recount, float):
+        assert isinstance(stored, float)
+        if math.isfinite(recount) and math.isfinite(stored):
+            return math.isclose(recount, stored, rel_tol=DECISION_FLOAT_REL, abs_tol=0.0)
+    return recount == stored
+
+
 def decision_winner(parent_run: Path, decision: Path) -> str | None:
     """The VLW head-to-head winner (None when UNREAD), recounted from the decision's own arena cells against the
     parent run."""
     from scripts import vlw_h2h
 
     d = read(decision)
-    check(vlw_h2h.read_all(decision.parent, parent_run, VLW_OPENINGS_SHA) == d, "decision does not recount")
+    # The recount goes through the same JSON round trip as the stored file, so both sides hold JSON types only.
+    recount = json.loads(json.dumps(vlw_h2h.read_all(decision.parent, parent_run, VLW_OPENINGS_SHA)))
+    check(same_decision(recount, d), "decision does not recount")
     return d["decision"]["winner"]
 
 
