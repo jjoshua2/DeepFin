@@ -1,12 +1,15 @@
 # 2026-12-16 · Selfplay tablebase labels on the native Fathom prober
 
-**IDENTICAL on a complete 3-4-man set.** Every selfplay tablebase label and
-adjudication result read through the C prober (`tb/label_tables.py`) equals
-the python-chess result on 11,500 positions and 1,500 games: 109,500
-comparisons, 0 differences. Single label calls run about 10x faster. The
-production 3-6-man pair has not been run through the label functions yet; run
-the command under Limits on it before deploying. Where the switch changes no
-label it needs no training readout.
+**IDENTICAL on a complete 3-4-man set and, on 2026-12-17, on the production
+3-6-man pair.** Every selfplay tablebase label and adjudication result read
+through the C prober (`tb/label_tables.py`) equals the python-chess result:
+109,500 comparisons on 11,500 positions and 1,500 games with 3-4-man tables,
+and 1,195,593 comparisons on 132,177 positions and 1,500 games with the
+production tables ([below](#production-tables-2026-12-17)), 0 differences in
+both. Single label calls run about 10x faster. The record's rule is met on
+the production pair. Production has not been deployed: this is a check of
+the code on main, not a statement about any running job. Where the switch
+changes no label it needs no training readout.
 
 ## Question and rule
 
@@ -120,18 +123,83 @@ live machine. The larger tablebase cost in selfplay is the search-leaf probe
 (`syzygy_in_search`), which this change does not touch; the C leaf probe was
 measured at 57x python-chess (`docs/tablebase_prober.md`).
 
+## Production tables, 2026-12-17
+
+**IDENTICAL: 0 differences in 1,195,593 comparisons.** The rule above (ship
+only if every compared output is identical) is met on the production pair.
+
+The same harness with its defaults (seed 20261216) and
+`--tables <3-4-5 dir>:<6 dir>`, the production 3-6-man pair. Exit code 0,
+`mismatches.json` empty.
+
+- Tables: 1,020 files (510 WDL, 510 DTZ; Fathom loaded 510 and 510, largest
+  6 men). All 1,020 md5s in the run's `tables.json` equal
+  `chess_anti_engine/tb/syzygy_standard_3-4-5-6.md5`.
+- Positions: 132,177, all distinct FENs. By men: 3: 1,140; 4: 7,300;
+  5: 27,602; 6: 93,025; 7: 3,110. By category: random 81,600; edge king
+  20,400; 50-move boundary 19,948; castling rights 5,120; en passant 1,440;
+  en passant where the capture decides 559; above the table set (7 men)
+  3,110, of which python-chess answered 872 through its capture search.
+- Cursed wins and blessed losses, absent from 3-4-man tables, are now
+  compared directly: 280 positions with raw WDL ±1 (48 with 5 men, 232 with
+  6).
+- Games: 1,500, 55,477 plies.
+
+| Output | Compared | Differences |
+| --- | ---: | ---: |
+| raw WDL, raw DTZ | 132,177 each | 0 |
+| `probe_wdl`, `tb_adjudicate_result`, `rule50_adjudicate_result` | 132,177 each | 0 |
+| `probe_best_move` | 132,177 | 0 |
+| `rule50_match_status` | 132,177 | 0 |
+| `outcome_result` (`rule50_v1`, `theoretical_wdl`) | 132,177 each | 0 |
+| `rescore_game_samples` (both modes) | 1,500 each | 0 |
+| `rescore_game_rule_aware` (claimable, threefold) | 1,500 each | 0 |
+| **Total** | **1,195,593** | **0** |
+
+The counts were recounted for this section from the run's per-position and
+per-game outputs by comparing the two stored answers field by field, without
+the harness: 1,189,593 position comparisons and 6,000 game comparisons, 0
+unequal.
+
+Speed on the production tables, one thread, python-chess first:
+
+| Call | python-chess | Fathom |
+| --- | ---: | ---: |
+| `outcome_result` (`rule50_v1`), per call | 0.527 ms | 0.063 ms |
+| `probe_best_move`, per call | 8.31 ms | 0.60 ms |
+| whole positions pass | 1,766.6 s | 125.1 s |
+| whole games pass (rescoring) | 19.5 s | 7.6 s |
+
+The positions pass is 14.1x faster (13.4 ms against 0.95 ms per position);
+the timed single calls are 8.4x and 13.9x. python-chess ran first and may
+have paid the cold page-cache cost for 6-man tables, so the pass ratio is an
+upper reading. Speed decides nothing here.
+
+Not established by this run: the summary does not record the repository
+revision that ran the harness (Python 3.13.15, python-chess 1.11.2), and no
+worker or training job has run on this code. See Deployment.
+
+Evidence:
+[`evidence/tb-labels-native-fathom-20261217-production/`](evidence/tb-labels-native-fathom-20261217-production/)
+holds `summary.json` and `mismatches.json`, with local paths and the platform
+string replaced by placeholders. The full outputs are outside the repository
+in `operations/tb-label-equivalence-20261217/run1/` under the artifacts root:
+
+- `positions.jsonl.gz` sha256 `b69327a508b98f6aca7f298f04543eb47a85f9b394cbd2d44459f9f1fd9d1550`
+- `games.jsonl.gz` sha256 `b2139edc9e37bbc8d2e915eb0ea32b98ba02df045b6758a22ee341c9c9ae224e`
+- `summary.json` sha256 `7762ec7bd85886cad801f6f5492ca5601d2250113eeb20d105f8d50b64da7bf3`
+- `tables.json` sha256 `d0be3340acdf19e11c6351b015c8bbee0ff1b9268a40c868f152458b7b1320ca`
+
 ## Limits
 
-- Tables: the cloud session could not download the 5- and 6-man tables, so
-  in-table equality is shown for 3-4 men; 5-7-man positions were compared
-  through the capture search above the loaded set. Raw WDL/DTZ equality on
-  the production pair was shown on 2026-12-01 (35,223 positions, 0
-  differences, `docs/tablebase_prober.md` "Evidence"), and the rule code on
-  top of the raw probes is unchanged. To repeat this record on the production
-  pair: `python scripts/tb_label_equivalence.py --tables <3-4-5 dir>:<6 dir>
+- Tables: the first run (Method and Result above) was made in a cloud session
+  that could not download the 5- and 6-man tables, so it shows in-table
+  equality for 3-4 men only. The production-table run above closes that gap.
+  To repeat it: `python scripts/tb_label_equivalence.py --tables <3-4-5 dir>:<6 dir>
   --out <new dir>`; it exits 1 on any difference.
-- Cursed wins and blessed losses do not exist in 3-4-man tables, so they are
-  covered only by the 2026-12-01 raw equality and the unchanged rule code.
+- Cursed wins and blessed losses do not exist in 3-4-man tables; they are
+  covered by the production-table run (280 positions) and by the 2026-12-01
+  raw equality (`docs/tablebase_prober.md` "Evidence").
 - Positions Fathom refuses as illegal are not reachable from legal games and
   were not generated.
 - The fallback paths run the python-chess reader exactly as before, so they
@@ -158,7 +226,11 @@ Both are reproducible from the seed and the table set.
 
 ## Deployment
 
-Nothing changes on the live run until main is deployed and the workers
+Not deployed as of 2026-12-17: the live checkout is far behind main and
+production training is stopped, so no production label has been produced
+through the C prober. The equivalence run clears the record's condition for
+deploying; it does not deploy. Nothing changes on the live run until main is
+deployed and the workers
 restart. Workers and training then require `_tb_ext` to be built on every
 host. On the first label call a worker validates every table header, which
 maps the whole set (about 150 GB of address space for 3-6 men, shared page
