@@ -9,7 +9,8 @@ rule are the plan's. Mechanics (supervisor, child, identity check, recovery) are
 plan it is listed under [Deviations from the plan](#deviations-from-the-plan).
 
 **Launch dependency.** VK forks from the newest sealed main-line run at launch time: VM (`VM-20261219`, final
-boundary generation 351), or VM's continuation if it ran (then generation 447). The parent is named in the permit
+boundary generation 351), or VM's continuation [VM2](2026-12-18-rl-scratch-vm2-main-line-continuation.md) if it
+ran (then generation 447, the likely case). The parent is named in the permit
 with its end seal; the boundary B is read from the parent, not written here. VK needs a pin that contains the
 learn-step settings of #2043 and the supervisor fix of #2040.
 
@@ -18,7 +19,8 @@ learn-step settings of #2043 and the supervisor fix of #2040.
 Each arm is read against M, the main line continuing unchanged. The gap to close is hundreds of Elo, so the run is
 sized to show a clear gain, not to rank small ones.
 
-- **A8 (auxiliary policy targets, KataGo's weights).** Training the soft-policy head on the main target at
+- **A8 (auxiliary policy targets, KataGo's weights; its measured cost is in the
+  [pre-launch observation](#pre-launch-observation-gpu-smoke-2026-12-18)).** Training the soft-policy head on the main target at
   temperature 4 (weight 8) and the future-policy head (weight 0.15) gives the trunk more policy signal per row and
   yields a clearly stronger net after 24 generations. KataGo reports a 1.30× training-speed factor for its
   auxiliary policy targets and that the soft target "appears to greatly improve" policy learning; neither is a
@@ -170,6 +172,41 @@ rejected). A generation that fails is rejected like any other invalid generation
 (`stopped.json`), nothing replayed. The child additionally refuses, before any collect, a settings object whose
 lever fields are not exactly the line's registered values. What was observed is stored in the generation's row of
 the end seal and printed in its `health` line.
+
+## Pre-launch observation (GPU smoke, 2026-12-18)
+
+Before launch the four settings were each run once as one full learn phase on the main line's last generation,
+with the production net and the production rows, on the GPU, at #2043's revision `7d4ebfe05` (before that PR's
+last follow-up commit, which added the optional cap and further records). All four phases completed with no
+refusal, the source tree was unchanged by the smoke, and the weights trained with the probe on were bit-identical
+to those trained with it off. These are single-phase
+observations at the fork, reported by the coordinator's smoke; they register nothing and decide nothing.
+
+- **Trunk-gradient shares before the first update.**
+
+  | Line | soft | policy | future | value |
+  |---|---|---|---|---|
+  | M | – | 0.927 | – | 0.073 |
+  | A8 | 0.738 | 0.227 | 0.017 | 0.018 |
+  | A1 | 0.261 | 0.640 | 0.049 | 0.050 |
+  | S | – | 0.955 | – | 0.045 |
+
+  **This is the known cost of A8 that A1 is there to bracket**: at weight 8 the soft term carries about three
+  quarters of the trunk gradient and the value term's share falls about four-fold (0.073 to 0.018). KataGo's
+  reason for weight 8, that the soft term's gradients are small, does not hold on this net: at weight 1 the soft
+  term's trunk-gradient norm is 0.80 against the main policy term's 1.96.
+- **Auxiliary heads at the fork.** Parameter norms: `policy_soft` 9.41, `policy_future` 13.21, so about 350
+  generations of weight decay without gradient have not decayed them away. Within the first phase the soft CE
+  fell from 3.29 to 1.77 (A8) and the future CE from 3.36 to 2.54.
+- **Surprise weights (S), no cap.** Per generation: mean 1, min 0.5, p50 0.85, p99 2.6, max 4.8; mean KL 1.14
+  nats; policy rows without a stored prior 486 of 66,474 and 596 of 67,808. With a largest weight of 4.8 the
+  weights stay uncapped: S keeps `policy_surprise_cap` at 0.
+- **Future targets.** Every future row carried a legal mask (62,654 of 62,654 in generation 350).
+- **Cost.** Learn updates took 35 to 42 s a phase in every setting (M 35.4, A8 41.8, A1 39.9, S 39.3), the window
+  load 18 to 25 s. Against a generation of about 335 to 355 s (in the main line about 36 s of training and 250
+  to 260 s of collection) the arms' extra learn time is under 2%, inside the 5% rule; collection time can still
+  drift as the nets diverge, which the operator step after round 1 reads. Peak GPU memory allocated 4.7 GiB, peak
+  host RSS 7.6 GiB.
 
 ## Stops
 
