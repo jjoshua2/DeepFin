@@ -1,0 +1,101 @@
+# Run GP: same-net UCI matches, PUCT seat against Gumbel seat. Registered in
+# docs/experiments/2026-12-18-uci-gumbel-vs-puct-play.md. Run from a file: STAGE=setup, then smoke, then run.
+set -euo pipefail
+[[ ! -v CAE_ALLOW_BUSY_GPU && ! -v CAE_GPU_GATE_PASSED && ! -v CAE_GPU_GATE_TEST && ! -v CHESS_ANTI_ENGINE_LIVE_CONFIG ]]
+: "${W:?}" "${PIN:?}" "${PY:?}" "${OPEN:?}" "${TB:?}" "${NET_S:?}" "${NET_S_SHA:?}" "${NET_B:?}" "${O:?}" "${STAGE:?}"
+cd "$W"; [[ -z "$(git status --porcelain)" && "$(git rev-parse HEAD)" == "$PIN" ]]
+READER="$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gp_read.py.txt"
+
+P="UseVL=true,VLGather=32,Threads=2"   # PUCT seat
+GU="Threads=3"                         # Gumbel seat, the engine's default play shape
+GL="Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,Threads=3"
+GD="Threads=4"                         # the default play shape as seat B of the shape control
+#       cell net     nodes book pairs  seat A: label path options   seat B: label path options
+CELLS=("S256 scratch 256   256  500    puct pucv P                  gumbel gumbel GL"
+       "S400 scratch 400   400  500    puct pucv P                  gumbel gumbel GL"
+       "B256 slbase  256   256  300    puct pucv P                  gumbel gumbel GU"
+       "B400 slbase  400   400  300    puct pucv P                  gumbel gumbel GU"
+       "SC   scratch 256   sc   250    gumbel-loop gumbel GL        gumbel-uci gumbel GD")
+BUDGET_S=57600   # 16 hours of play; a cell whose projection does not fit is not started
+
+opts() {  # opts <a|b> <k=v,...>: the seat's options in order, SyzygyPath added, Threads last
+  local list x; IFS=, read -ra list <<< "$2"
+  for x in "${list[@]:0:${#list[@]}-1}" "SyzygyPath=$TB" "${list[-1]}"; do printf -- '--option-%s\0%s\0' "$1" "$x"; done
+}
+play() {  # play <dir> <net> <nodes> <book> <offset> <pairs> <label-a> <opts-a> <label-b> <opts-b>; writes match.rc
+  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/$2.pt --device cuda --no-compile" rc=0
+  local -a a b
+  mapfile -d '' -t a < <(opts a "$8"); mapfile -d '' -t b < <(opts b "${10}")
+  mkdir -p "$d"
+  PYTHONPATH="$W" "$PY" -u scripts/match_vs_uci.py --engine-a "$eng" --engine-b "$eng" --label-a "$7" --label-b "$9" \
+    --nodes "$3" --games $((2 * $6)) --openings "$O/openings_$4.txt" --openings-offset "$5" --openings-limit "$6" \
+    --max-plies 600 --draw-rule threefold --syzygy-adjudicate-path "$TB" "${a[@]}" "${b[@]}" \
+    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" > "$d/match.log" 2>&1 || rc=$?
+  echo "$rc" > "$d/match.rc"
+}
+attempt() {  # attempt <dir> <play args...>: a gate refusal before any game (rc 8, no game log) is retried, not an attempt
+  local d=$1 i; shift
+  for i in $(seq 1 30); do
+    play "$d" "$@"
+    [[ "$(cat "$d/match.rc")" == 8 && ! -e "$d/games.jsonl" ]] || return 0
+    mv "$d" "$d.refused.$i"; sleep 20
+  done
+  return 8
+}
+judge() { "$PY" "$O/gp_read.py" "$@" > "$1/read.json"; }  # judge <dir> <nodes> <pairs> <path-a> <opts-a> <path-b> <opts-b>
+
+if [[ $STAGE == setup ]]; then
+  mkdir "$O"; echo "$PIN" > "$O/revision.txt"
+  "$PY" -c 'import sys, chess; print(sys.version.split()[0], chess.__version__)' > "$O/interpreter.txt"
+  cp "$NET_S" "$O/scratch.pt"; cp "$NET_B" "$O/slbase.pt"; cp "$READER" "$O/gp_read.py"
+  sha256sum --strict -c <<EOF
+$NET_S_SHA  $O/scratch.pt
+a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0  $O/slbase.pt
+ba38ff773f988507234f3d7d8abbd69084a249a7c10f3722b3edf5139543e537  $O/gp_read.py
+1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
+EOF
+  "$PY" - "$OPEN/eval.jsonl" "$O" <<'PYEOF'
+import json, sys
+rows = [json.loads(l)["line"] for l in open(sys.argv[1], encoding="utf-8")]
+assert len(rows) == 4000 and len(set(rows)) == 4000
+for name, mod, rem in (("256", 8, 0), ("400", 8, 4), ("sc", 16, 6), ("smoke", 800, 2)):
+    pick = [r for i, r in enumerate(rows) if i % mod == rem]
+    open(f"{sys.argv[2]}/openings_{name}.txt", "w", encoding="utf-8").write("\n".join(pick) + "\n")
+PYEOF
+  sha256sum --strict -c <<EOF
+bb8ef9f234638c225822742d377ced48b8efd31193067c8eb82db417a06562da  $O/openings_256.txt
+694af5e6a1c5de4cf6407bae388469d952f901f05cd09618f80d73c822550bc1  $O/openings_400.txt
+ba28cbe88b716da1ba3d982b28cd05094ab16e00e8e2d8ec3ad78c93dbf4025e  $O/openings_sc.txt
+ea205605f8f71f8567de4467fa069526b7e71ac54b18563d4fbb6271172eba49  $O/openings_smoke.txt
+EOF
+elif [[ $STAGE == smoke ]]; then   # one opening pair per cell, from openings no counted game uses
+  [[ -s "$O/revision.txt" && ! -e "$O/smoke" ]]
+  k=0
+  for c in "${CELLS[@]}"; do
+    read -r name net nodes book pairs la pa oa lb pb ob <<< "$c"
+    attempt "$O/smoke/$name" "$net" "$nodes" smoke "$k" 1 "$la" "${!oa}" "$lb" "${!ob}" || exit 8
+    judge "$O/smoke/$name" "$nodes" 1 "$pa" "${!oa}" "$pb" "${!ob}" || echo "$name" >> "$O/smoke/FAILED"
+    k=$((k + 1))
+  done
+  if [[ -e "$O/smoke/FAILED" ]]; then exit 1; fi
+  touch "$O/smoke/PASSED"
+elif [[ $STAGE == run ]]; then
+  [[ -e "$O/smoke/PASSED" && ! -e "$O/smoke/FAILED" && ! -e "$O/cells" ]]
+  spent=0
+  for c in "${CELLS[@]}"; do
+    read -r name net nodes book pairs la pa oa lb pb ob <<< "$c"
+    cost=$("$PY" -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["seconds_per_game"] * 2 * int(sys.argv[2])) + 1)' \
+      "$O/smoke/$name/read.json" "$pairs")
+    if (( spent + cost > BUDGET_S )); then echo "$name spent=$spent projected=$cost" >> "$O/not_started.txt"; continue; fi
+    t=$SECONDS d="$O/cells/$name"
+    attempt "$d" "$net" "$nodes" "$book" 0 "$pairs" "$la" "${!oa}" "$lb" "${!ob}" || exit 8
+    if [[ "$(cat "$d/match.rc")" != 0 ]]; then   # died: kept, and rerun whole once in a new directory, never resumed
+      d="$O/rerun/$name"
+      attempt "$d" "$net" "$nodes" "$book" 0 "$pairs" "$la" "${!oa}" "$lb" "${!ob}" || exit 8
+    fi
+    judge "$d" "$nodes" "$pairs" "$pa" "${!oa}" "$pb" "${!ob}" || true   # an invalid cell reads UNREAD; the next cell still runs
+    spent=$((spent + SECONDS - t))
+  done
+else
+  echo "STAGE must be setup, smoke or run" >&2; exit 2
+fi

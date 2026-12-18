@@ -1,0 +1,92 @@
+import collections, io, json, math, re, statistics, sys
+import chess.pgn
+d, nodes, pairs, path_a, opts_a, path_b, opts_b = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), *sys.argv[4:8]
+want = {"a": (path_a, dict(o.split("=", 1) for o in opts_a.split(","))), "b": (path_b, dict(o.split("=", 1) for o in opts_b.split(",")))}
+bad = []
+def need(ok, what):
+    if not ok:
+        bad.append(what)
+log = open(f"{d}/match.log", encoding="utf-8", errors="replace").read().splitlines()
+need(open(f"{d}/match.rc").read().strip() == "0", "exit code is not 0")
+gate = [l for l in log if l.startswith("gpu_gate:") and ": note: " not in l]
+need(gate == ["gpu_gate: match_vs_uci: OK"], f"GPU gate lines {gate}")
+need(not any("RESUMED" in l or "ABORTED" in l for l in log), "resumed or aborted")
+seen = [l.split("Unexpected engine output: ", 1)[1] for l in log if "Unexpected engine output: " in l]
+said = lambda rx: sum(bool(re.search(rx, x)) for x in seen)
+rows = [json.loads(l) for l in open(f"{d}/games.jsonl", encoding="utf-8")]
+head, games = rows[0], sorted(rows[1:], key=lambda r: r["game_index"])
+s = head["settings"]
+need(head["kind"] == "header" and s["engine_a"] == s["engine_b"] and "--no-compile" in s["engine_a"].split(), "engine commands differ or compile on")
+need((s["nodes_a"], s["nodes_b"], s["games"], s["max_plies"], s.get("draw_rule")) == (nodes, nodes, 2 * pairs, 600, "threefold"), "settings")
+need(not s["enforce_nodes_a"] and not s["enforce_nodes_b"] and s["syzygy_adjudication_rule"] == "rule50_match_v1", "node or tablebase mode")
+expect = collections.Counter()
+for seat, (path, opts) in want.items():
+    got = dict(s[f"options_{seat}"])
+    need(got.pop("SyzygyPath", None) == s["syzygy_adjudicate_path"] != "" and got == opts, f"seat {seat} options {got}")
+    need(list(s[f"options_{seat}"])[-1] == "Threads", f"seat {seat}: Threads is not the last option")
+    for k, v in opts.items():
+        if k == "Threads":
+            rx = rf"info string Threads set to {v} .*the search path is path={path} "
+        elif k == "UseVL":
+            rx = r"info string UseVL on \(gather=512; requires a 2-slot async evaluator\)'$"
+        elif k == "QVisitExpRoot":
+            rx = rf"info string QVisitExpRoot set to {float(v)!r} . reaches the live search; every value in \[90, 99\]"
+        elif k in ("CScale", "CScaleRoot", "CVisitRoot"):
+            rx = rf"info string {k} set to {re.escape(repr(float(v)))}'$"
+        else:
+            rx = rf"info string {k} set to {re.escape(v)}'$"
+        expect[rx] += 1
+    expect[r"info string SyzygyPath loaded from "] += 1
+for rx, count in expect.items():
+    need(said(rx) == count, f"{said(rx)} engine lines match {rx!r}, expected {count}")
+need(said(r"the search path is path=") == 2, "path lines are not exactly two")
+stop = (r"NO EFFECT on the live search|keeping |ignored|advertised m|fell back|unhealthy|failed|info string error|"
+        r"info string warning|WARNING|REFUSED|bestmove_fallback_used|search not started")
+need(not any(re.search(stop, x) for x in seen), "a refused, inert or fault line from an engine")
+need([g["game_index"] for g in games] == list(range(2 * pairs)), "game count")
+need(all(g["opening_index"] == g["game_index"] // 2 and g["a_is_white"] == (g["game_index"] % 2 == 0) for g in games), "schedule")
+need(len({g["opening_fen"] for g in games}) == pairs, "openings are not distinct")
+ends = collections.Counter(g["termination"] for g in games)
+need(ends["illegal_or_null"] == 0 and ends["time"] == 0 and ends["max_plies"] <= 0.01 * len(games), f"terminations {dict(ends)}")
+node_stats = {}
+for seat in "ab":
+    n = [x for g in games for x in g[f"nodes_{seat}"]]
+    need(bool(n) and None not in n, f"seat {seat}: a move without a node count")
+    n = [x or 0 for x in n]
+    searched = [x for x in n if x > 0]
+    exact = sum(x == nodes for x in searched) / max(1, len(searched))
+    need(bool(searched) and statistics.median(n) == nodes and max(n) <= nodes and exact >= 0.95,
+         f"seat {seat}: median {statistics.median(n) if n else None}, max {max(n, default=None)}, {exact:.3f} of searched moves at {nodes}")
+    node_stats[seat] = {"moves": len(n), "zero_share": round(1 - len(searched) / max(1, len(n)), 4), "exact_share": round(exact, 4)}
+out = {"cell": d, "a": s["label_a"], "b": s["label_b"], "nodes": nodes, "pairs": pairs, "terminations": dict(ends),
+       "nodes_by_seat": node_stats, "mean_plies": round(statistics.fmean(g["plies"] for g in games), 1) if games else None,
+       "seconds_per_game": round(statistics.fmean(g["duration_s"] for g in games), 2) if games else None,
+       "engine_stderr_lines": sum(": stderr >> " in l for l in log),
+       "other_engine_lines": sorted({x for x in seen if not re.search(r" set to |UseVL on|SyzygyPath loaded|Syzygy root prober", x)})}
+if pairs < 2:
+    out["verdict"] = "SMOKE FAILED" if bad else "SMOKE OK"
+else:
+    pgn, lines = io.StringIO(open(f"{d}/match.pgn", encoding="utf-8").read()), {}
+    while (g := chess.pgn.read_game(pgn)) is not None:
+        lines[int(g.headers["Round"])] = " ".join(m.uci() for m in g.mainline_moves())
+    need(sorted(lines) == list(range(1, 2 * pairs + 1)), "PGN game count")
+    same = sum(lines.get(2 * k + 1) == lines.get(2 * k + 2) for k in range(pairs)) / pairs
+    need(same <= 0.10, f"{same:.3f} of pairs are move-identical")
+    p = [(games[2 * k]["score_a"] + games[2 * k + 1]["score_a"]) / 2 for k in range(len(games) // 2)]
+    n, mean = len(p), statistics.fmean(p)
+    se = math.sqrt(statistics.variance(p) / n)
+    elo = lambda x: -400 * math.log10(1 / x - 1) if 0 < x < 1 else (math.inf if x >= 1 else -math.inf)
+    lo, hi = max(0.0, mean - 1.96 * se), min(1.0, mean + 1.96 * se)
+    printed = [l.split(":", 1)[1].strip() for l in log if "Score 95% CI:" in l]
+    need(printed == [f"[{lo:.3f}, {hi:.3f}]"], f"the harness printed {printed}, the reader has [{lo:.3f}, {hi:.3f}]")
+    wdl = collections.Counter(g["score_a"] for g in games)
+    out.update({"elo_a_minus_b": [round(elo(mean), 2), round(elo(lo), 2), round(elo(hi), 2)], "score_a": round(mean, 5),
+                "se": round(se, 5), "wdl_a": [wdl[1.0], wdl[0.5], wdl[0.0]],
+                "pair_points": {str(k): v for k, v in sorted(collections.Counter(2 * x for x in p).items())},
+                "identical_pair_share": round(same, 4)})
+    a = s["label_a"].upper()
+    out["verdict"] = ("UNREAD" if bad else f"{a} WEAKER" if elo(hi) < 0 else f"{a} STRONGER" if elo(lo) > 0
+                      else "CLOSE" if elo(lo) > -25 and elo(hi) < 25 else "NOT RESOLVED")
+out["invalid"] = bad
+print(json.dumps(out, indent=1, ensure_ascii=False))
+sys.exit(1 if bad else 0)
