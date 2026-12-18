@@ -4,8 +4,10 @@
 merges and starts it. Mechanics (supervisor, child, identity check, recovery) are
 [VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md)'s, as amended below.
 
-**Launched 2026-12-18 00:41; running, unread.** One [launch deviation](#launch-deviation-2026-12-18) is recorded at
-the end; the registration is unchanged.
+**Launched 2026-12-18 00:41; relaunched 03:19 from the same boundary as run folder `VM-20261219`; running, unread.**
+Two launch deviations are recorded at the end ([first](#launch-deviation-2026-12-18),
+[second](#second-launch-deviation-2026-12-18)); the registration is unchanged. The end-of-run matches and the
+verdict read `VM-20261219`.
 
 ## Hypothesis and line
 
@@ -199,3 +201,64 @@ Run folder `operations/VM-20261218`, pin `dd7f6b3a9`.
   A fix is in a follow-up PR (#2038): the recount is compared structurally, with floats equal within 1e-9
   relative, so it no longer depends on the interpreter. This run keeps its pin and is not affected by it.
   The registered rule, line, settings and strength rule are unchanged.
+
+## Second launch deviation, 2026-12-18
+
+The first run folder (`operations/VM-20261218`) could not be resumed after a pause. The run was started again from
+the same boundary in a new folder, `operations/VM-20261219`. Times are local, on 2026-12-18.
+
+- **Pause, 01:05:48.** The run's own `PAUSE` marker was set to free the GPU for the two head-swap cells recorded in
+  [SLP](2026-12-17-rl-slp-sl-base-scratch-recipe.md#exploratory-head-swap-2026-12-18-slh). By then the identity
+  collect and three generations had been validated (V256, V257, V258). Generation 259 was 134 s into its job; the
+  supervisor stopped its child (`"interrupted": "marker"`, child code −15) and exited 75 ("paused: marker; resume
+  with the registered resume command").
+- **Resume, 03:15:20: exit 1 at 03:16:00** with `ValueError: VTP fork: log changed`. The marker had been removed at
+  03:15:00 and the registered `resume` command was run with the second permit. The supervisor recorded the attempt
+  (`attempts/01.json`), moved the interrupted generation's folder aside (`aside/01/V/loop/gen_0259`), accepted the
+  records of the identity collect and V256–V258 again, and refused V259's record.
+- **Cause, verified from the files.** `jobs/V259_a00_0.json` (written 01:05:48.915) records the sha256 of the job's
+  log as `86af2070…`. The log, `jobs/V259_a00_0.log`, was last written at 01:05:49.327 and is 9,021 bytes with
+  sha256 `f844e985…`. Its first 8,800 bytes hash to the recorded value. The last 221 bytes are one Python warning
+  from the stopped child's `multiprocessing` resource tracker (6 leaked semaphore objects at shutdown), written
+  0.4 s after the supervisor had hashed the log. The supervisor hashes a job's log as soon as its child is stopped
+  and on resume requires the log to equal that hash (`accept` in `scripts/vm_control.py`).
+- **The first folder is left as it stopped.** After the pause, the only changes in it are the removal of the
+  marker and what the failed resume did itself: one new file, `attempts/01.json`, and the move into `aside/01/`
+  (by file times, no other file in the folder was written after 01:05:49). Nothing in it was edited by hand, and
+  the log was not cut back to make it resume. **No strength reading was taken from it**: the driver logs hold only
+  the supervisor's `validated` and `health` lines (counts and fit measures, which do not establish strength), and
+  the only folders created under `operations/` between the first launch and the relaunch are this run's and the
+  head-swap cells', which use none of its nets. The relaunch was therefore decided without any strength result
+  from the run.
+- **Relaunch, 03:19:32.** The coordinating session (not the author of this record) decided the relaunch and
+  started it, without a strength result in hand. A fresh claim (`run`, not `resume`) with a third permit,
+  `permit3.json`, sha256
+  `f22d395c6a479327d1745a6d755acc712eae9ca9ac454f57413f22fe8639da79`. It differs from the second permit in one
+  line, the run path (`VM-20261219` for `VM-20261218`): same parent boundary (VLW's M255), same decision file
+  (`decision.py313.json`), same pin `dd7f6b3a9`, same settings. The two folders' `start.json` files differ only in
+  the run path, the permit's path and digest, the process id, and the claim time (wall and monotonic) with the
+  deadline derived from it. The new start seal is sha256 `be49fb75…` (the first folder's was `e1c7ed81…`).
+- **The folder name is a label.** The supervisor accepts only a run folder named `VM-<8 digits>` (`private_run`
+  in `scripts/vm_control.py`), and `VM-20261218` is the stopped folder. `VM-20261219` started on 2026-12-18.
+- **Cost.** The identity collect and V256–V258 are played again: 272 + 335 + 331 + 337 s = 1,275 s, about 21
+  minutes, plus the 134 s of the interrupted V259. The 96 h wall budget counts from the new claim (03:19:32). By
+  03:46 the relaunched run had validated its identity collect and V256–V258 again. Each of the three `health`
+  lines equals the first folder's in every field except the wall times and the free disk: 3,840 games each;
+  67,877 / 67,768 / 68,977 rows; 2,467 / 2,451 / 2,423 resigned; 256 / 252 / 253 updates; held-out EMA value NLL
+  and probe KL equal to the last digit.
+- **Every `resume` and `verify` of the relaunched run must use the third permit** under the same CPU interpreter
+  (Python 3.13). The second permit names the stopped folder and is dead for the run that continues.
+- **Do not pause the relaunched run while a generation is running.** The registration lists markers and signals as
+  resumable stops. At this pin every marker, signal or disk-floor stop interrupts the running child at once (there
+  is no stop at a generation boundary; the memory floor is checked only before a launch), and a late line in that
+  child's log can make the resume fail as it did here; the cost would be another start from M255, losing every
+  generation trained. Treat any pause of this run as possibly terminal for its folder. The supervisor fix is
+  #2040; this run keeps its pin and is not affected by it.
+- **What the verdict reads.** The end seal, `verify`, the strength panel (`RUN` and `END` in the block above) and
+  the verdict use `operations/VM-20261219` only. `operations/VM-20261218` stays in place as evidence of this
+  deviation and is read by nothing. The registered rule, line, settings and strength rule are unchanged.
+
+Evidence: `operations/VM-20261218/` (`jobs/`, `attempts/`, `aside/`, `start.json`), `operations/VM-20261219/`
+(`start.json`, `attempts/00.json`), `operations/VM-job/` (`driver.paused1.log`, `driver.paused1.rc`,
+`driver.resumefail1.log`, `driver.resumefail1.rc`, `RELAUNCH-NOTE.txt`, `permit2.json`, `permit3.json`,
+`permit3.sha256`, `start3.sh`) and `operations/SLH-20261218/run.log` (the marker and resume times).
