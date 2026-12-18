@@ -160,8 +160,10 @@ before it seals the generation, and the supervisor runs it again from the sealed
 | Line | Realised settings | Observation that the lever acted |
 |---|---|---|
 | A8, A1 | the manifest's recorded settings equal the line's; `aux_targets.realised_weights` (read off the arguments the loss was called with) are the line's `w_soft` and `w_future`, with `w_moves_left` 0; `soft_target.temperature` is 4.0 | soft and future targets on the rows of both window generations (soft rows = policy rows > 0, future rows > 0); `soft_policy_loss` and `future_policy_loss` positive; the `policy_soft` and `policy_future` heads' parameter norms differ between the start and the end of the phase; both terms have a positive gradient norm on the shared trunk in the probe, at the line's weights |
-| S | the manifest's recorded settings equal the line's; `policy_surprise.mix` is 0.5 | in both window generations: weighted rows > 0, not the all-one fallback, weight max > min, weight mean 1; the rows actually presented carry the weights |
+| S | the manifest's recorded settings equal the line's; `policy_surprise.mix` is 0.5 and no cap is recorded | in both window generations: weighted rows > 0, not the all-one fallback, weight max > min, weight mean 1; the rows actually presented carry the weights; the batch the probe handed to the loss carries the per-row weight with max > min, before and after the phase |
 | M | the manifest's recorded settings equal the parent's plus the probe | **absence** of all three: no `aux_targets` record, no `policy_surprise` record, no auxiliary loss column, and only the policy and value terms in the gradient probe |
+
+In every line but S the batch the probe handed to the loss must carry no per-row weight.
 
 An arm must also show no other arm's lever (A8 with a surprise record, or S with an auxiliary record, is
 rejected). A generation that fails is rejected like any other invalid generation: terminal for the run
@@ -330,7 +332,8 @@ the lever observation; the rest is in its train manifest):
   `head_param_l2_end` of generation B+24, for the `policy_soft` and `policy_future` heads (A8/A1 only; the record
   exists only where the head is trained).
 - **Surprise-weight distribution** (S): per collected generation the weight and KL distributions (mean, min, max,
-  p50, p99), zero-KL rows, rows without a stored prior, and the mean weight over the rows presented.
+  p50, p99), the largest weight, the single-move-target rows (count, mean and largest weight), zero-KL rows, rows
+  without a stored prior, the mean weight over the rows presented, and the weight range in the probe's batch.
 - **Learn-step seconds, collect seconds, rows and updates** per generation (`health`), and elapsed job seconds per
   line (`verify`).
 - Held-out EMA value NLL and policy CE and the probe KL per generation, as in VM.
@@ -383,10 +386,17 @@ built and reviewed while VK runs, so the GPU does not wait for it. It is not in 
   clip statistics, formed on the lever-free loss, so A8's first updates are clipped against M's history until the
   running statistics adapt. The clip rate per line is not recorded in the sealed generations; only the mode and
   the end-of-phase state are.
-- The lever check for S reads the weights as computed at load and over the rows presented, both before the loss.
-  That the weights reach the loss inside the batch is tested in #2043 on CPU; no sealed record of a VK generation
-  is produced by the loss reading them. A probe-side observation (the weight's min and max in the batch the
-  trainer built) is to be added with #2043's change and required here in the same step.
+- S's weights are checked at three places: as computed at load (per collected generation), over the rows
+  presented, and in the tensor batch handed to the loss. The last is the gradient probe's reading, before and
+  after the phase, of the per-row weight in the batch it built through the trainer's own pipeline and passed to
+  the loss function: the key is present only when the batch carries the weight, and the check requires
+  max > min there for S and the key's absence for M, A8 and A1. It is one batch (the phase's first planned
+  batch) at two moments, not every batch of the phase; that the loss multiplies by the weight it is handed is
+  #2043's unit test, not a per-generation observation.
+- S's weights are not capped (`policy_surprise_cap` stays off, the plan's choice). Rows whose stored target is a
+  single move (tablebase-corrected rows) can carry very large weights; their count and largest weight, and the
+  largest weight of each generation, are in every `health` line. A cap would be a registered change to S's entry
+  in `LEVERS`, made before launch; the check then requires the recorded cap and no weight above it.
 
 ## Deviations from the plan
 

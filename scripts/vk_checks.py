@@ -41,8 +41,11 @@ PARENT_KIND = "VM"
 # The off value of every lever setting (learn.LEVER_OFF_SETTINGS): a field at its off value is left out of the
 # manifest, which is why the parent's manifests, sealed before the fields existed, carry none of them.
 OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0,
-       "trunk_grad_probe": False}
+       "policy_surprise_cap": 0.0, "trunk_grad_probe": False}
 # Each line's change against the parent's train settings. M changes nothing; w_moves_left stays 0 everywhere.
+# S's weights are not capped (policy_surprise_cap stays at its off value). A cap is registered by adding
+# "policy_surprise_cap": <value> to S's entry here and nowhere else: the settings, the child's check and
+# lever_live (the recorded cap, and no weight above it) all read this table.
 LEVERS: dict[str, dict[str, float]] = {
     "M": {},
     "A8": {"w_soft": 8.0, "soft_policy_temp": 4.0, "w_future": 0.15},
@@ -59,6 +62,10 @@ AUX = {"w_soft": ("soft_policy_loss", "policy_soft", "soft_policy"),
        "w_future": ("future_policy_loss", "policy_future", "future_policy"),
        "w_moves_left": ("moves_left_loss", "moves_left", "moves_left")}
 SOFT_WEIGHT, SOFT_TEMP, SURPRISE_MIX = "w_soft", "soft_policy_temp", "policy_surprise_mix"
+SURPRISE_CAP = "policy_surprise_cap"
+# The gradient probe's reading of the per-row policy weight in the tensor batch it handed to the loss: min and
+# max, present exactly when the batch carries the weight.
+ROW_WEIGHT = "policy_row_weight"
 BASE_PROBE_TERMS = ("policy", "wdl")  # the two terms every line trains
 # Stored row fields a lever's learn step reads off the window's rows (learn.AUX_TARGET_KEYS, SURPRISE_SOURCE_KEYS;
 # the soft target is derived from the main target and needs none), and the flag marking a row that carries them.
@@ -95,8 +102,10 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
     loss was called with, the soft target's temperature, a soft and a future target on the rows of both window
     generations, positive soft and future loss values, both heads' parameters moved, and both terms reaching the
     trunk in the gradient probe; for S: the mix, and in both window generations a weight on every prior-carrying
-    policy row with max > min, also over the rows actually presented; for M: none of those records, loss columns
-    or probe terms. Every line: the gradient probe ran, on exactly the terms the line trains."""
+    policy row with max > min, also over the rows actually presented, and the per-row weight with max > min in
+    the tensor batch the probe handed to the loss (the cap as registered: absent, or recorded with no weight
+    above it); for M: none of those records, loss columns or probe terms. Every line but S: no per-row weight in
+    the probe's batch. Every line: the gradient probe ran, on exactly the terms the line trains."""
     levers = LEVERS[line]
     window = {str(g) for g in generations}
     on = [k for k in AUX if levers.get(k, 0.0) != 0.0]
@@ -116,6 +125,19 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
         require(all(close(float(seen[AUX[k][2]]["weight"]), float(levers[k])) for k in on),
                 f"{line}: gradient probe weights {when} the phase")
         out["trunk_grad"][when] = {t: {"grad_norm": seen[t]["grad_norm"], "share": seen[t]["share"]} for t in seen}
+    mix = levers.get(SURPRISE_MIX, 0.0)
+    cap = levers.get(SURPRISE_CAP, 0.0)
+    if mix:
+        out["batch_weight"] = {}
+        for when in ("before", "after"):
+            b = probe[when].get(ROW_WEIGHT)
+            require(isinstance(b, dict) and _number(b.get("min")) and _number(b.get("max")) and b["max"] > b["min"] >= 0
+                    and (not cap or b["max"] <= cap * (1 + 1e-6)),
+                    f"{line}: the batch handed to the loss {when} the phase carries no varying {ROW_WEIGHT}")
+            out["batch_weight"][when] = b
+    else:
+        require(all(ROW_WEIGHT not in probe[when] for when in ("before", "after")),
+                f"{line}: unexpected {ROW_WEIGHT} in the batch handed to the loss")
 
     if on:
         a = s.get(AUX_RECORD)
@@ -142,15 +164,20 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
     else:
         require(AUX_RECORD not in s, f"{line}: unexpected auxiliary-target record")
 
-    mix = levers.get(SURPRISE_MIX, 0.0)
     if mix:
         p = s.get(SURPRISE_RECORD)
         require(isinstance(p, dict), f"{line}: no policy-surprise record")
         assert isinstance(p, dict)
         gens, presented = p["generations"], p["presented"]
         require(close(float(p["mix"]), float(mix)) and set(gens) == window, f"{line}: surprise mix or generations")
+        require(close(float(p["cap"]), float(cap)) if cap else "cap" not in p, f"{line}: surprise weight cap")
         for g in sorted(window):
             w = gens[g]["weight"]
+            hot = gens[g].get("one_hot")
+            require(_number(gens[g].get("weight_max")) and gens[g]["weight_max"] >= w["max"]
+                    and (not cap or gens[g]["weight_max"] <= cap * (1 + 1e-6))
+                    and isinstance(hot, dict) and isinstance(hot.get("rows"), int) and "weight_max" in hot,
+                    f"{line}: surprise weight maximum or one-hot record of generation {g}")
             require(gens[g]["weighted_rows"] > 0 and gens[g]["all_one"] is False and _number(w["min"])
                     and _number(w["max"]) and w["max"] > w["min"] >= 0 and abs(w["mean"] - 1.0) <= 1e-3,
                     f"{line}: surprise weights of generation {g} are inert")
@@ -158,6 +185,9 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
                 and all(r["policy_rows"] > 0 and _positive(r["weight_mean_policy_rows"]) for r in presented.values()),
                 f"{line}: surprise weights were not presented")
         out.update(mix=p["mix"], weights={g: gens[g]["weight"] for g in sorted(window)},
+                   weight_max={g: gens[g]["weight_max"] for g in sorted(window)},
+                   one_hot={g: {"rows": gens[g]["one_hot"]["rows"], "weight_max": gens[g]["one_hot"]["weight_max"]}
+                            for g in sorted(window)},
                    mean_kl={g: gens[g]["mean_kl"] for g in sorted(window)}, presented=presented)
     else:
         require(SURPRISE_RECORD not in s, f"{line}: unexpected policy-surprise record")
