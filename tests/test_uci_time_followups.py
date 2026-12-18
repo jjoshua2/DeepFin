@@ -15,7 +15,6 @@ import inspect
 import sys
 import threading
 import time
-import traceback
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,7 +23,11 @@ import pytest
 
 import chess_anti_engine.uci.__main__ as main_module
 import chess_anti_engine.uci.engine as engine_module
+import chess_anti_engine.uci.tb_probe_gate as tb_gate_module
 from chess_anti_engine.uci.engine import (
+    _AT_ONCE_MOVETIME_EVAL_S,
+    _CLOCK_EXHAUSTED_EVAL_FLOOR_S,
+    _CLOCK_EXHAUSTED_MIN_EVAL_S,
     _GO_WAIT_MAX_SHARE,
     _GO_WAIT_STOP_FLOOR_S,
     _MOVETIME_FINISH_SLACK_MS,
@@ -312,7 +315,14 @@ def test_a_movetime_just_long_enough_is_searched_to_its_fitted_deadline(out) -> 
         return SearchResult("e7e5", None, 16, ("e7e5",), 0)
 
     worker.run.side_effect = run
-    engine = Engine(worker, options=EngineOptions(move_overhead_ms=0))
+    # The engine's clock, held: the 32 ms deadline leaves 12 ms before the
+    # queued-go gate answers at once, and a host pause inside the handler
+    # took 256-289 ms of it on CI (the go "waited" there, unsearched). An
+    # hour ahead of the real clock, which the watchdog and the search's own
+    # deadline read: neither comes due while the host is slow.
+    clock = _FakeClock()
+    clock.advance(3600.0)
+    engine = Engine(worker, options=EngineOptions(move_overhead_ms=0), clock=clock)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         engine.dispatch(parse_command("go movetime 60"))
@@ -509,10 +519,15 @@ def test_a_go_whose_wait_left_no_time_to_search_is_answered_at_once(out) -> None
 def test_a_go_that_waited_less_than_its_budget_still_searches(out) -> None:
     worker = _mock_worker()
     worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
-    engine = Engine(worker, options=EngineOptions())
+    # The engine's clock, held: 300 ms waited, exactly, however long the
+    # host takes between the stamp and the handler (and an hour ahead of the
+    # real clock the watchdog reads, so that never comes due either).
+    clock = _FakeClock()
+    clock.advance(3600.0)
+    engine = Engine(worker, options=EngineOptions(), clock=clock)
     try:
         engine.dispatch(parse_command("position startpos"))
-        go = stamp_received(parse_command("go movetime 1000"), time.monotonic() - 0.3)
+        go = stamp_received(parse_command("go movetime 1000"), clock() - 0.3)
         engine.dispatch(go)
         assert len(out.wait_bestmoves(1)) == 1
         assert "behind earlier commands" not in out.text()
@@ -560,9 +575,8 @@ def timed_out(monkeypatch) -> _TimedOut:
 
 
 @pytest.mark.parametrize("age_ms", [900, 930, 945])
-@pytest.mark.parametrize("stop_lag_ms", [50, 80, 150])
 def test_an_aged_go_behind_a_late_stopping_search_answers_within_its_movetime(
-    timed_out, age_ms, stop_lag_ms,
+    timed_out, monkeypatch, age_ms,
 ) -> None:
     """A live `go infinite` whose search honours stop late, then a `go movetime
     1000` stamped 900-945 ms before its handler ran. The wait for the old
@@ -572,9 +586,15 @@ def test_an_aged_go_behind_a_late_stopping_search_answers_within_its_movetime(
     (silenced) and this `go` answered from the busy-worker fallback: never
     the watchdog, never the old search's move, no new search started. Before,
     the wait was sized from the full deadline (100 ms) and these answered at
-    0.997-1.046 s."""
+    0.997-1.046 s.
+
+    Read from the engine's own decisions, on its clock: the wait it asks for
+    and the bounded waits of the fallback behind it (the table probe; no
+    eval), each charged in full. The old search is held until the answer is
+    out, so every wait runs to its end whatever the host's speed (#1825 and
+    later: the wall-clock form answered at 1.0-1.14 s on a loaded CI host)."""
     worker = _mock_worker()
-    entered = threading.Event()
+    entered, release = threading.Event(), threading.Event()
     calls = [0]
 
     def run(_board, *, stop_event, **_kw):
@@ -582,48 +602,73 @@ def test_an_aged_go_behind_a_late_stopping_search_answers_within_its_movetime(
         if calls[0] == 1:
             entered.set()
             stop_event.wait(30)
-            time.sleep(stop_lag_ms / 1000.0)
+            release.wait(30)  # honours stop late: after the aged go's answer
             return SearchResult("e2e4", None, 16, ("e2e4",), 0)
         return SearchResult("e7e5", None, 16, ("e7e5",), 0)
 
     worker.run.side_effect = run
-    engine = Engine(worker, options=EngineOptions())
+    clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(), clock=clock)
     try:
         engine.dispatch(parse_command("position startpos"))
         engine.dispatch(parse_command("go infinite"))
         assert entered.wait(5)
         engine.dispatch(parse_command("position startpos moves e2e4"))
         n0 = len(timed_out.stamps)
-        origin = time.monotonic() - age_ms / 1000.0
-        # Where every thread is if no bestmove is out by 990 ms (#1825: the
-        # [50-930] case answered at 1.12-1.14 s on CI, never locally).
-        late_stacks: list[str] = []
-        snap = threading.Timer(max(0.0, origin + 0.99 - time.monotonic()), lambda: late_stacks.extend(
-            f"--- {th.name if th else tid}\n{''.join(traceback.format_stack(frame))}"
-            for tid, frame in sys._current_frames().items()
-            for th in [next((t for t in threading.enumerate() if t.ident == tid), None)]
-        ) if not any(ln.startswith("bestmove ") for _, ln in timed_out.stamps[n0:]) else None)
-        snap.daemon = True
-        snap.start()
+        age_s = age_ms / 1000.0
+        origin = clock() - age_s
+        waits = _charge_the_go_wait(engine, monkeypatch, clock)
+        joins = _spy_joins(monkeypatch)
+        event_waits = _spy_event_waits(monkeypatch)
+        real_unsearched = engine._unsearched_move
+        fallbacks: list[tuple[float | None, bool, float]] = []
+
+        def unsearched(root, searchmoves, *, tb_timeout_s, live_tree, fresh_eval):
+            fallbacks.append((tb_timeout_s, fresh_eval is not None, clock() - origin))
+            return real_unsearched(root, searchmoves, tb_timeout_s=tb_timeout_s,
+                                   live_tree=live_tree, fresh_eval=fresh_eval)
+
+        monkeypatch.setattr(engine, "_unsearched_move", unsearched)
         engine.dispatch(stamp_received(parse_command("go movetime 1000"), origin))
         hit = timed_out.wait_bestmove_after(n0)
-        snap.cancel()
-        snap.join(1.0)
         assert hit is not None
-        at, line = hit
-        if (at - origin) * 1000.0 > 1000.0:
-            pytest.fail(f"answered at {at - origin:.4f} s; threads at 990 ms:\n" + "\n".join(late_stacks),
-                        pytrace=False)
-        move = line.split()[1]
+        # The wait: none, or one that ends a minimum search before the deadline.
+        deadline_s = (_mt_limits(1000).deadline_ms or 0) / 1000.0
+        assert deadline_s == 0.970
+        assert len(waits) == 1
+        assert waits[0] >= 0.0
+        if waits[0] > 0.0:
+            assert age_s + waits[0] <= deadline_s - _MIN_DEADLINE_MS / 1000.0 + 1e-9
+        # ... and the join itself is given no more than that budget.
+        assert len(joins) == 1
+        assert joins[0] <= waits[0] + 1e-6
+        # The answer behind it: no eval (the worker is busy), a bounded table
+        # probe, and all of it inside the movetime.
+        assert len(fallbacks) == 1
+        tb_timeout_s, has_eval, started_s = fallbacks[0]
+        assert not has_eval
+        assert tb_timeout_s is not None
+        assert started_s == pytest.approx(age_s + waits[0], abs=1e-9)
+        assert started_s + tb_timeout_s < 1.0
+        # The probe's real wait is given exactly that bound (none at zero).
+        assert _waits_in(event_waits, "_bounded_tb_probe") == (
+            [pytest.approx(tb_timeout_s, abs=1e-9)] if tb_timeout_s > 0.0 else [])
+        assert _waits_in(event_waits, "_bounded_fresh_eval") == []
+        move = hit[1].split()[1]
         board = chess.Board()
         board.push_uci("e2e4")
         assert chess.Move.from_uci(move) in board.legal_moves
-        time.sleep(stop_lag_ms / 1000.0 + 0.05)  # the parked search returns
+        parked = list(engine._orphan_threads)
+        assert len(parked) == 1
+        release.set()  # the parked search returns
+        parked[0].join(10.0)
+        assert not parked[0].is_alive()
         text = timed_out.text()
         assert "deadline watchdog answers unsearched" not in text
         assert sum(ln.startswith("bestmove ") for _, ln in timed_out.stamps[n0:]) == 1
         assert calls[0] == 1  # no search started for the aged go
     finally:
+        release.set()
         engine.close()
 
 
@@ -712,6 +757,91 @@ class _FakeClock:
         self.now += seconds
 
 
+def _charge_the_go_wait(engine: Engine, monkeypatch, clock: _FakeClock) -> list[float]:
+    """Record the budget of each bounded `_wait_for_search` (a go's) and, when
+    the wait ran out (the search was parked), charge all of it to the engine's
+    clock -- as the join really took it, without reading the host's."""
+    real_wait = engine._wait_for_search
+    waits: list[float] = []
+
+    def wait(**kw):
+        timeout_s = kw.get("timeout_s")
+        if timeout_s is None:
+            return real_wait(**kw)
+        waits.append(float(timeout_s))
+        try:
+            return real_wait(**kw)
+        except engine_module.SearchNotQuiescent:
+            clock.advance(float(timeout_s))
+            raise
+
+    monkeypatch.setattr(engine, "_wait_for_search", wait)
+    return waits
+
+
+def _spy_joins(monkeypatch) -> list[float]:
+    """What each join of `_wait_for_search` is really given: the time from the
+    call to the end it was handed (`_join_until`, the blocking primitive). A
+    budget the engine decided on but did not pass down -- a floor, an end
+    moved later -- shows here. Read at the call, so a slow host can only make
+    a reading smaller, never larger."""
+    real_join = engine_module._join_until
+    given: list[float] = []
+
+    def join_until(thread, end, probe, stats=None):
+        given.append(end - time.monotonic())
+        return real_join(thread, end, probe, stats)
+
+    monkeypatch.setattr(engine_module, "_join_until", join_until)
+    return given
+
+
+def _spy_event_waits(monkeypatch) -> list[tuple[str, float | None]]:
+    """``(calling function, timeout)`` of every `Event.wait` on an event the
+    engine module creates from here on: the timeout the fresh eval's and the
+    bounded table probe's real waits are given (`_bounded_fresh_eval`,
+    `_bounded_tb_probe`), not the budget computed for them. Only the engine
+    module's view of `threading` is replaced (and the probe gate's, which
+    makes the table probe's event); every other name in it is the real one."""
+    seen: list[tuple[str, float | None]] = []
+
+    class RecordingEvent(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            seen.append((sys._getframe(1).f_code.co_name, timeout))
+            return super().wait(timeout)
+
+    names = {k: v for k, v in vars(threading).items() if not k.startswith("__")}
+    recording = SimpleNamespace(**{**names, "Event": RecordingEvent})
+    monkeypatch.setattr(engine_module, "threading", recording)
+    monkeypatch.setattr(tb_gate_module, "threading", recording)
+    return seen
+
+
+def _waits_in(seen: list[tuple[str, float | None]], function: str) -> list[float | None]:
+    return [timeout for name, timeout in list(seen) if name == function]
+
+
+def _net_on_the_engines_budget(engine: Engine, monkeypatch, takes_s: float = 0.0) -> list[float]:
+    """The one fresh root eval as the engine budgets it, with no helper thread
+    to schedule: a net whose eval takes ``takes_s`` answers (the worker's
+    `fresh_root_policy_bestmove`) when the budget the engine gave it covers
+    that, and is given up on (None, as after a time-out) when it does not.
+    Returns the budgets asked for. `_bounded_fresh_eval` itself -- the helper
+    thread and the time-out its real wait is given -- is exercised by the
+    tests that keep it (`_spy_event_waits`): the movetime floor and the
+    side-clock cap each have one."""
+    budgets: list[float] = []
+
+    def bounded(root, searchmoves, budget_s):
+        budgets.append(float(budget_s))
+        if budget_s < takes_s:
+            return None
+        return engine._worker.fresh_root_policy_bestmove(root.copy(), searchmoves=searchmoves)
+
+    monkeypatch.setattr(engine, "_bounded_fresh_eval", bounded)
+    return budgets
+
+
 @pytest.mark.parametrize(("waited_ms", "at_once"), [(0.0, False), (1.5, True)])
 def test_a_go_that_never_waited_is_not_tipped_by_its_own_setup(
     timed_out, monkeypatch, waited_ms: float, at_once: bool,
@@ -791,13 +921,20 @@ _GO_1726 = "go wtime 1864 btime 1843 winc 20 binc 20"  # #1726's go, MoveOverhea
 
 def _engine_behind_an_answered_search(
     timed_out, monkeypatch, *, exits_on_stop: bool,
-) -> tuple[Engine, Any, _FakeClock, threading.Event]:
+) -> tuple[Engine, Any, _FakeClock, threading.Event, list[float]]:
     """#1726: an engine whose first go (white, startpos) has printed its
     bestmove while its search thread is still alive -- held open after the
     print, as a loaded host can hold it. ``exits_on_stop``: the thread ends
     1 ms after the next go starts waiting for it (an exit, not a stop: well
     under any wait the go can afford, never a zero-time join); otherwise it
-    stays until the returned event is set."""
+    stays until the returned event is set.
+
+    The last value lists the budget of every bounded wait the engine asked
+    for. With ``exits_on_stop`` a wait the engine DID ask for (budget above
+    zero) is then given all the host time the exit needs: the budget is the
+    engine's decision and is read from that list, while whether a 1 ms exit
+    fits a 9 ms join is the host's scheduling (it does not, on a loaded one).
+    A zero budget stays zero -- the go parks the thread at once."""
     worker = _mock_worker()
     worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
     clock = _FakeClock()
@@ -806,6 +943,7 @@ def _engine_behind_an_answered_search(
     real_wait = engine._wait_for_search
     held_until = threading.Event()
     waiting = threading.Event()
+    waits: list[float] = []
 
     def emit_then_linger(result, **kw):
         real_emit(result, **kw)
@@ -816,6 +954,11 @@ def _engine_behind_an_answered_search(
             held_until.wait(10.0)
 
     def wait_for_search(**kw):
+        timeout_s = kw.get("timeout_s")
+        if timeout_s is not None:
+            waits.append(float(timeout_s))
+            if exits_on_stop and timeout_s > 0.0:
+                kw["timeout_s"] = 10.0
         waiting.set()
         return real_wait(**kw)
 
@@ -827,7 +970,8 @@ def _engine_behind_an_answered_search(
     thread = engine._search_thread
     assert thread is not None
     assert thread.is_alive()  # answered, not yet exited
-    return engine, worker, clock, held_until
+    del waits[:]  # the first go's own wait is not the one under test
+    return engine, worker, clock, held_until, waits
 
 
 def _aged_go_1726(engine: Engine, clock: _FakeClock, age_s: float = 0.008) -> None:
@@ -845,18 +989,26 @@ def test_an_aged_go_waits_for_a_search_that_already_answered(timed_out, monkeypa
     clock. A search that already answered has nothing to stop: the go waits
     for it to exit, then answers at once with the worker free -- here the
     net's move from a fresh root eval."""
-    engine, worker, clock, held = _engine_behind_an_answered_search(
+    engine, worker, clock, held, waits = _engine_behind_an_answered_search(
         timed_out, monkeypatch, exits_on_stop=True)
     board = chess.Board()
     board.push_uci("e2e4")
     board.push_uci("e7e5")
     assert next(iter(board.legal_moves)).uci() != "d2d4"
     worker.fresh_root_policy_bestmove.side_effect = lambda b, **_kw: "d2d4"
+    budgets = _net_on_the_engines_budget(engine, monkeypatch)
     try:
         n0 = len(timed_out.stamps)
         _aged_go_1726(engine, clock)
         best = timed_out.wait_bestmove_after(n0)
         assert best is not None
+        # The go waited for the answered search -- what is left of its 23 ms
+        # deadline after its 8 ms age, less the stop floor -- not zero.
+        deadline_s = _deadline_1726_s()
+        floor_s = min(_GO_WAIT_STOP_FLOOR_S, _GO_WAIT_MAX_SHARE * deadline_s)
+        assert waits == [pytest.approx(deadline_s - 0.008 - floor_s, abs=1e-9)]
+        assert waits[0] > 0.0
+        assert len(budgets) == 1
         text = "\n".join(ln for _, ln in timed_out.stamps[n0:])
         assert "command rejected" not in text
         assert "first_legal" not in text
@@ -873,15 +1025,23 @@ def test_the_wait_for_an_answered_search_never_outlasts_the_gos_deadline(
     bounded by what is left of the go's own deadline (23 ms here, 8 ms of it
     gone), then the thread is parked and the busy-worker fallback answers --
     well inside the clock, never a 1 s no-clock wait or a 30 s join."""
-    engine, _worker, clock, held = _engine_behind_an_answered_search(
+    engine, _worker, clock, held, waits = _engine_behind_an_answered_search(
         timed_out, monkeypatch, exits_on_stop=False)
+    joins = _spy_joins(monkeypatch)
     try:
         n0 = len(timed_out.stamps)
-        start = time.monotonic()
         _aged_go_1726(engine, clock)
         best = timed_out.wait_bestmove_after(n0)
         assert best is not None
-        assert best[0] - start < 0.5
+        # The bound is the engine's own: the one wait it asked for, read here
+        # instead of timing the answer on the host's clock.
+        deadline_s = _deadline_1726_s()
+        assert deadline_s == 0.023
+        assert len(waits) == 1
+        assert 0.0 < waits[0] <= deadline_s - 0.008 + 1e-9
+        # ... and what the join is really given: that budget, no floor on it.
+        assert joins
+        assert max(joins) <= waits[0] + 1e-6
         assert "command rejected" in timed_out.text()
     finally:
         held.set()
@@ -907,7 +1067,7 @@ def test_the_wait_for_an_answered_search_keeps_the_stop_floor_for_the_reply(
 ) -> None:
     """#1730 review W1: the wait behind an answered search ends one stop floor
     before the go's deadline -- the floor is the reply's -- not at it."""
-    engine, _worker, _clock, held = _engine_behind_an_answered_search(
+    engine, _worker, _clock, held, _waits = _engine_behind_an_answered_search(
         timed_out, monkeypatch, exits_on_stop=False)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
@@ -998,16 +1158,12 @@ _QUEEN_ATTACKED = "r5k1/8/8/8/8/8/8/Q6K w - - 0 1"  # first legal a1a2 (`Positio
 _NET_EVAL_S = 0.015  # a net slower than the clock share, inside the movetime floor
 
 
-def _slow_eval(move: str, delay_s: float = _NET_EVAL_S) -> Any:
-    def fresh(_board, **_kw):
-        time.sleep(delay_s)
-        return move
-    return fresh
-
-
-def _dispatch_at_once(engine: Engine, fen: str, go: str, age_s: float) -> None:
+def _dispatch_at_once(
+    engine: Engine, fen: str, go: str, age_s: float, clock: Any = time.monotonic,
+) -> None:
+    """``clock``: the engine's (`Engine(clock=...)`), so the go's age is exact."""
     engine.dispatch(parse_command(f"position fen {fen}"))
-    engine.dispatch(stamp_received(parse_command(go), time.monotonic() - age_s))
+    engine.dispatch(stamp_received(parse_command(go), clock() - age_s))
 
 
 @pytest.mark.parametrize(("fen", "net_move"), [
@@ -1016,20 +1172,26 @@ def _dispatch_at_once(engine: Engine, fen: str, go: str, age_s: float) -> None:
 @pytest.mark.parametrize(("go", "age_s"), [
     ("go movetime 1000", 0.99), ("go movetime 30", 0.0),
 ])
-def test_a_movetime_answered_at_once_plays_the_nets_move(timed_out, fen, net_move, go, age_s) -> None:
+def test_a_movetime_answered_at_once_plays_the_nets_move(
+    timed_out, monkeypatch, fen, net_move, go, age_s,
+) -> None:
     """A `go movetime` answered at once (queued until its movetime was gone,
     or too short to search) gets one fresh root eval even with no time left
     before its last moment: the net's move (mate, the queen saved), not the
     first legal move. The eval here takes 15 ms: more than the old share (2 ms
-    and 10 ms left), inside the 30 ms movetime floor."""
+    and 10 ms left), inside the 30 ms movetime floor -- the budget the engine
+    gives it, on its own clock."""
     worker = _mock_worker()
-    worker.fresh_root_policy_bestmove.side_effect = _slow_eval(net_move)
-    engine = Engine(worker, options=EngineOptions())
+    worker.fresh_root_policy_bestmove.return_value = net_move
+    clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(), clock=clock)
+    budgets = _net_on_the_engines_budget(engine, monkeypatch, takes_s=_NET_EVAL_S)
     try:
         n0 = len(timed_out.stamps)
-        _dispatch_at_once(engine, fen, go, age_s)
+        _dispatch_at_once(engine, fen, go, age_s, clock)
         hit = timed_out.wait_bestmove_after(n0)
         assert hit is not None
+        assert budgets == [pytest.approx(_AT_ONCE_MOVETIME_EVAL_S, abs=1e-9)]
         assert hit[1].split()[1] == net_move
         assert "source=fresh_root_eval" in timed_out.text()
         assert worker.run.call_count == 0
@@ -1037,40 +1199,68 @@ def test_a_movetime_answered_at_once_plays_the_nets_move(timed_out, fen, net_mov
         engine.close()
 
 
-@pytest.mark.parametrize("go", ["go wtime 30", "go movetime 30 wtime 60"])
-def test_a_clock_answered_at_once_keeps_its_eval_share(timed_out, go) -> None:
+@pytest.mark.parametrize(("go", "share_s"), [
+    ("go wtime 30", None),  # nothing left after MoveOverheadMs: no eval at all
+    ("go movetime 30 wtime 60", _CLOCK_EXHAUSTED_EVAL_FLOOR_S),
+])
+def test_a_clock_answered_at_once_keeps_its_eval_share(timed_out, monkeypatch, go, share_s) -> None:
     """When a side clock binds (alone, or at or below the movetime once
     MoveOverheadMs is taken off) an overrun loses on time: the eval keeps its
-    small share of the clock, and a 15 ms eval falls back to the first legal
-    move."""
+    small share of the clock (10 ms, or none), and a 15 ms eval falls back to
+    the first legal move."""
     worker = _mock_worker()
-    worker.fresh_root_policy_bestmove.side_effect = _slow_eval("a1a8")
-    engine = Engine(worker, options=EngineOptions())
+    worker.fresh_root_policy_bestmove.return_value = "a1a8"
+    clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(), clock=clock)
+    budgets = _net_on_the_engines_budget(engine, monkeypatch, takes_s=_NET_EVAL_S)
     try:
         n0 = len(timed_out.stamps)
-        _dispatch_at_once(engine, _QUEEN_ATTACKED, go, 0.0)
+        _dispatch_at_once(engine, _QUEEN_ATTACKED, go, 0.0, clock)
         hit = timed_out.wait_bestmove_after(n0)
         assert hit is not None
+        assert budgets == ([] if share_s is None else [pytest.approx(share_s, abs=1e-9)])
+        assert all(b < _NET_EVAL_S for b in budgets)
         assert hit[1].split()[1] == "a1a2"
         assert "source=first_legal" in timed_out.text()
     finally:
         engine.close()
 
 
-def test_a_movetime_eval_slower_than_its_floor_falls_back_to_first_legal(timed_out) -> None:
+def test_a_movetime_eval_slower_than_its_floor_falls_back_to_first_legal(
+    timed_out, monkeypatch,
+) -> None:
+    """The real helper thread and its time-out: the eval does not return until
+    the test lets it, after the answer, so only the 30 ms time-out can have
+    answered -- however slow the host."""
     worker = _mock_worker()
-    worker.fresh_root_policy_bestmove.side_effect = _slow_eval("a1a8", delay_s=0.3)
+    entered, release, answered = threading.Event(), threading.Event(), threading.Event()
+    returned_before_the_answer: list[bool] = []
+
+    def held_eval(_board, **_kw):
+        entered.set()
+        release.wait(30)
+        returned_before_the_answer.append(not answered.is_set())
+        return "a1a8"
+
+    worker.fresh_root_policy_bestmove.side_effect = held_eval
     engine = Engine(worker, options=EngineOptions())
+    event_waits = _spy_event_waits(monkeypatch)
     try:
         n0 = len(timed_out.stamps)
-        t0 = time.monotonic()
         _dispatch_at_once(engine, _QUEEN_ATTACKED, "go movetime 30", 0.0)
         hit = timed_out.wait_bestmove_after(n0)
         assert hit is not None
+        answered.set()
+        # The helper's real wait was given the 30 ms floor, and nothing more.
+        assert _waits_in(event_waits, "_bounded_fresh_eval") == [
+            pytest.approx(_AT_ONCE_MOVETIME_EVAL_S, abs=1e-9)]
         assert hit[1].split()[1] == "a1a2"
         assert "fresh root-eval fallback timed out after 30 ms" in timed_out.text()
-        assert hit[0] - t0 < 0.3
+        assert "source=first_legal" in timed_out.text()
+        assert entered.wait(10)  # the eval was started, and given up on
+        assert returned_before_the_answer == []
     finally:
+        release.set()
         engine.close()
 
 
@@ -1079,9 +1269,11 @@ def test_a_movetime_at_once_eval_honours_searchmoves(timed_out) -> None:
     never played."""
     worker = _mock_worker()
     seen: list[tuple[str, ...]] = []
+    asked = threading.Event()
 
     def fresh(_board, *, searchmoves=()):
         seen.append(tuple(searchmoves))
+        asked.set()
         return "a1a8"  # outside the set
 
     worker.fresh_root_policy_bestmove.side_effect = fresh
@@ -1091,6 +1283,9 @@ def test_a_movetime_at_once_eval_honours_searchmoves(timed_out) -> None:
         _dispatch_at_once(engine, _QUEEN_ATTACKED, "go movetime 30 searchmoves a1b2 h1g1", 0.0)
         hit = timed_out.wait_bestmove_after(n0)
         assert hit is not None
+        # In time or given up on, the eval's answer is outside the set and
+        # the move is the set's first; wait for the helper thread, not on it.
+        assert asked.wait(10)
         assert seen == [("a1b2", "h1g1")]
         assert hit[1].split()[1] == "a1b2"
     finally:
@@ -1129,26 +1324,80 @@ def test_a_bare_go_mates_wait_budget_ignores_its_age() -> None:
     "wtime 1100 btime 1100", "wtime 1100 btime 1100 winc 100 binc 100",
     "wtime 1100 btime 1100 movestogo 1",
 ])
-def test_the_movetime_eval_floor_never_runs_past_the_side_clock(timed_out, age_ms, clock) -> None:
+def test_the_movetime_eval_floor_never_runs_past_the_side_clock(
+    timed_out, monkeypatch, age_ms, clock,
+) -> None:
     """`go movetime 1000` with 1100 ms on the clock (MoveOverheadMs 30: the
     movetime binds) stamped 1040-1080 ms ago, and a 60 ms fresh eval: the
     30 ms movetime floor is capped at what is left of the side CLOCK (less
     overhead and the watchdog's 8 ms margin, so by 1062 ms), and the bestmove
     leaves before the 1100 ms flag. Uncapped it left at 1111 ms. The increment
-    is credited only after the move, and `movestogo 1` changes nothing here."""
+    is credited only after the move, and `movestogo 1` changes nothing here.
+
+    The eval is the only thing this answer waits for, so the bound is the
+    budget the engine gives it, on the engine's clock: 22 ms at 1040 ms, and
+    no eval at all at 1060 and 1080 ms (2 ms and nothing left, under the 5 ms
+    an eval is worth starting for). Timing the bestmove on the host's clock
+    instead failed on a loaded CI host at 1382 ms, with the engine right."""
     worker = _mock_worker()
-    worker.fresh_root_policy_bestmove.side_effect = _slow_eval("e2e4", delay_s=0.06)
-    engine = Engine(worker, options=EngineOptions())
+    worker.fresh_root_policy_bestmove.return_value = "e2e4"
+    engine_clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(), clock=engine_clock)
+    budgets = _net_on_the_engines_budget(engine, monkeypatch, takes_s=0.06)
     try:
         engine.dispatch(parse_command("position startpos"))
         n0 = len(timed_out.stamps)
-        origin = time.monotonic() - age_ms / 1000.0
+        origin = engine_clock() - age_ms / 1000.0
         engine.dispatch(stamp_received(parse_command(f"go movetime 1000 {clock}"), origin))
         hit = timed_out.wait_bestmove_after(n0)
         assert hit is not None
-        assert (hit[0] - origin) * 1000.0 < 1100.0, (hit[0] - origin)
+        last_moment_ms = 1100 - 30 - _WATCHDOG_LAST_MOMENT_MS  # 1062
+        left_ms = last_moment_ms - age_ms
+        assert budgets == ([pytest.approx(left_ms / 1000.0, abs=1e-9)]
+                           if left_ms >= _CLOCK_EXHAUSTED_MIN_EVAL_S * 1000.0 else [])
+        assert all(age_ms + b * 1000.0 <= last_moment_ms + 1e-6 for b in budgets)
+        assert "source=first_legal" in timed_out.text()  # the 60 ms eval never fits
         assert worker.run.call_count == 0
     finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("clock", [
+    "wtime 1100 btime 1100", "wtime 1100 btime 1100 winc 100 binc 100",
+    "wtime 1100 btime 1100 movestogo 1",
+])
+def test_the_side_clock_cap_bounds_the_real_eval_wait(timed_out, monkeypatch, clock) -> None:
+    """The same go at 1040 ms on the real `_bounded_fresh_eval`: the helper
+    thread's wait is GIVEN the capped 22 ms (not the 30 ms floor, and nothing
+    added to it), so 1040 + 22 = 1062 ms is the last the engine waits. The
+    eval is held until after the answer: only that time-out can answer. This
+    is the wait the CI failure was about; its timeout is read where it is
+    passed, so the host's speed is not in the reading."""
+    worker = _mock_worker()
+    release = threading.Event()
+
+    def held_eval(_board, **_kw):
+        release.wait(30)
+        return "e2e4"
+
+    worker.fresh_root_policy_bestmove.side_effect = held_eval
+    engine_clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(), clock=engine_clock)
+    event_waits = _spy_event_waits(monkeypatch)
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        n0 = len(timed_out.stamps)
+        origin = engine_clock() - 1.040
+        engine.dispatch(stamp_received(parse_command(f"go movetime 1000 {clock}"), origin))
+        hit = timed_out.wait_bestmove_after(n0)
+        assert hit is not None
+        left_s = (1100 - 30 - _WATCHDOG_LAST_MOMENT_MS - 1040) / 1000.0
+        assert _waits_in(event_waits, "_bounded_fresh_eval") == [pytest.approx(left_s, abs=1e-9)]
+        assert "fresh root-eval fallback timed out after 22 ms" in timed_out.text()
+        assert "source=first_legal" in timed_out.text()
+        assert worker.run.call_count == 0
+    finally:
+        release.set()
         engine.close()
 
 
@@ -1207,7 +1456,7 @@ def test_a_parked_search_prints_no_info_line_after_the_park(timed_out) -> None:
     """A search parked by an aged `go` (it honours stop late) is silenced: an
     info line it produces after the park never reaches stdout."""
     worker = _mock_worker()
-    entered, sent = threading.Event(), threading.Event()
+    entered, sent, release = threading.Event(), threading.Event(), threading.Event()
     calls = [0]
 
     def run(_board, *, stop_event, info_cb=None, **_kw):
@@ -1215,7 +1464,7 @@ def test_a_parked_search_prints_no_info_line_after_the_park(timed_out) -> None:
         if calls[0] == 1:
             entered.set()
             stop_event.wait(30)
-            time.sleep(0.1)  # honours stop late: parked before this line
+            release.wait(30)  # honours stop late: held until it is parked
             assert info_cb is not None
             info_cb(nodes=16, elapsed_ms=5, score_cp=0, pv=("e2e4",), tbhits=0,
                     score_mate=None, multipv=None, wdl=None, string="late-info-from-parked-search")
@@ -1229,9 +1478,13 @@ def test_a_parked_search_prints_no_info_line_after_the_park(timed_out) -> None:
         engine.dispatch(parse_command("go infinite"))
         assert entered.wait(5)
         engine.dispatch(parse_command("position startpos moves e2e4"))
+        search = engine._search_thread
         engine.dispatch(stamp_received(parse_command("go movetime 1000"), time.monotonic() - 0.945))
-        assert sent.wait(5), "the parked search never produced its line"
-        time.sleep(0.05)
+        assert search in engine._orphan_threads  # parked, by the time dispatch returns
+        release.set()
+        # The line is written (or dropped) inside `info_cb`, before `sent`.
+        assert sent.wait(10), "the parked search never produced its line"
         assert "late-info-from-parked-search" not in timed_out.text()
     finally:
+        release.set()
         engine.close()
