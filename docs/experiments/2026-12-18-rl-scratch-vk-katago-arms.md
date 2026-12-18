@@ -49,7 +49,13 @@ gets N = 24 generations, B+1 … B+24, in the fixed order `M-<B+1>`, `A8-<B+1>`,
 (`trunk_grad_probe`), see the deviations. **Collection is identical in every line and identical to the parent's**:
 the parent's sealed collect settings, heads-only forward, same search (Gumbel, 100 searches on full moves, 16 on
 fast moves, full share 0.25, 16 candidates, `c_visit` 50, `c_scale` 1.0, resign on, tablebase adjudication). The
-lines differ in the learn step only; each line plays its own games with its own net. Everything else in the train
+lines differ in the learn step only. **The four lines are paired on openings and seeds in every generation**: each
+carries the parent's opening cursor, and the collect and train seeds are functions of the base seed and the
+generation number alone, so generation g draws the same openings with the same worker seeds in every line. What
+differs is the net that plays. Generation B+1's collect is therefore the same job four times (same playing
+average, same openings, same seeds): three of the four are redundant GPU time, about 15 minutes, accepted in
+exchange for no new code, and their equality is read back (`verify`, below). From B+2 on the games differ through
+the nets only. Everything else in the train
 settings is the parent's (lr 2.5e-4 flat with nothing re-applied, value-head multiplier 0.5, sqrt game weighting,
 the parent's `w_wdl`, EMA 0.996, two-generation replay), read from the parent's sealed generation-B manifests and
 checked against these values as VM does.
@@ -116,11 +122,24 @@ cause and run `resume`: it continues at the first unsealed job, so with the line
 at M. After exit 0 keep END_SHA, printed by the supervisor. `verify` recounts the run offline and prints, for every
 line that did not stop, its `continue_from` boundary (with the train settings it carries beyond the parent's) and,
 per line, the cumulative elapsed job seconds, the generations sealed and the seconds lost to interrupted or failed
-attempts.
+attempts. It also prints `first_generation_games`: the digest of generation B+1's games file in each line and
+whether the four are equal. Equal digests show that the four forks started identical and that the collect is
+deterministic on the production path; a difference is reported, decides nothing by this record, and is to be
+explained in the verdict before any arm is read.
 
 At the claim the supervisor also proves that every line's settings (the parent's plus the line's lever) build,
 validate and are recorded unchanged by this revision's settings class, and that the lever names are the learn
 step's own; a table the learn step would refuse or ignore refuses the claim, before any GPU work.
+
+**The parent must be able to feed the levers** (`vk_checks.parent_feeds_levers`, at the claim, before the permit is
+used and before the run directory exists). The first shard of the parent's generation B must store the fields the
+arms read, with at least one row flagged: the future-policy target with its flag and its legal mask with its flag
+(A8, A1), and the root prior with its flag and the root child visits (S). The boundary's raw checkpoint must hold
+a parameter under the `policy_soft` and under the `policy_future` head; the parameter names are read from the
+checkpoint's pickle stream without torch and without unpickling. A missing field or head refuses the claim and
+leaves the permit unused. The supervisor prints what it found, with the parent's recorded gradient-clip mode.
+This is a presence check on one shard, not a coverage check: the learn step still refuses, per window generation,
+a generation none of whose rows carries a target.
 
 ## Pre-entry identity check
 
@@ -176,7 +195,9 @@ free disk.
   generation). That is **71.3 GiB plus four lineage copies: about 87 to 95 GiB free** for L between 4 and 6 GiB.
   The supervisor prints the exact figure and refuses the claim below it. Afterwards each dispatch needs only the
   next job plus the 10 GiB floor, and a running child 8 GiB; a shortfall pauses (exit 75).
-- **Openings**: each line carries the parent's opening cursor and draws its own games from it, as VM's line did.
+- **Openings**: each line carries the parent's opening cursor forward on its own, as VM's line did. The cursor
+  and the seeds advance identically in the four lines, so they play the same openings in the same generation (see
+  Lines); the games are each line's own from generation B+2 on.
 
 ## Deciding yardstick
 
@@ -212,6 +233,14 @@ After the end seal, the Stockfish panel of VM generalised to four lines
   cumulative elapsed job time differs from M's by more than 5% (or is unknown). In the time case the equal-time
   rule of [VHD](2026-12-15-rl-scratch-gumbel-vhd-head-step.md) applies; it is not implemented here and needs its
   own registered amendment before that arm is read.
+
+**Operator step after round 1 (the time rule is knowable then).** The arms do CPU work in the learn step that M
+does not (A8/A1 derive a soft target for every window row, S computes a KL for every policy row), and collect time
+drifts as the nets diverge. When the four generations of round 1 (B+1) have validated, read `collect_wall_s`,
+`train_wall_s` and `ns` from their four `health` lines and project each arm's elapsed time against M's
+(`ns` of the arm over `ns` of M). Repeat at round 4. If an arm projects more than 5% from M's, the equal-time
+amendment is written and registered on main **while the run continues and before the end seal**, so that the
+arm's reading rule exists before its panel cells do. The run is not paused or changed for it.
 
 The 100-simulation word and the plain ±1.96·SE intervals at both depths are reported beside it and decide
 nothing. If more than one arm reads CLEAR GAIN, `next_main_line` in the decision file names the one with the
@@ -322,6 +351,14 @@ directory. The boundary's dup sketch and openings-seen set are copied into every
 inventory (the collect two generations later prunes them by design); they are bound by the digests in the
 boundary's collect manifest, checked at the copy and again by each line's first child before its collect.
 
+**No existing supervisor can continue a VK line, M included.** `verify` prints a `continue_from` boundary for every
+line, but VM's supervisor accepts only a `VLW-` or `VM-` parent with the single line V, and VK's accepts only a
+VM-kind line V whose boundary carries no lever setting; every VK line carries `trunk_grad_probe`, and the arms
+their levers. So if no arm gains, the main line itself (M at B+24) cannot be continued by `vm_control.py` as it
+stands, and wave 2 (the adopted line beside M) needs supervisor code as well as a registration: acceptance of a
+VK run as parent (run name, a named line, the line's recorded settings, the per-line boundary seal). That is
+built and reviewed while VK runs, so the GPU does not wait for it. It is not in this PR.
+
 ## Confounds and limits
 
 - KataGo's reported gains are training-speed factors of 1.25× to 1.65× a technique, on Go. On a line that gains a
@@ -336,6 +373,20 @@ boundary's collect manifest, checked at the copy and again by each line's first 
   panel only. The 256-search ruler was near its top rung at generation 151; the pilot picks the rung again.
 - The lines are interleaved, so host load and pauses fall on all four about equally, and a pause's lost time is
   counted apart from the elapsed job time the 5% rule reads.
+- **Gradient clipping is active in the scratch recipe.** The loop has run with the trainer's adaptive clip
+  (zclip: a z-score clip against a running mean and variance of the total gradient norm) since its first
+  registration, with the clip state carried from generation to generation; every generation's realised optimizer
+  record names the mode, the generation audit requires it equal to the parent's in every line, and the claim
+  prints the parent's. Two consequences. The clip acts on the total gradient, so A8's larger total (soft weight
+  8) is partly normalised by it and by the optimizer, and the probe's gradient norms and shares are taken before
+  the clip: they describe the mix of the gradient, not the size of the step. And each arm inherits the parent's
+  clip statistics, formed on the lever-free loss, so A8's first updates are clipped against M's history until the
+  running statistics adapt. The clip rate per line is not recorded in the sealed generations; only the mode and
+  the end-of-phase state are.
+- The lever check for S reads the weights as computed at load and over the rows presented, both before the loss.
+  That the weights reach the loss inside the batch is tested in #2043 on CPU; no sealed record of a VK generation
+  is produced by the loss reading them. A probe-side observation (the weight's min and max in the batch the
+  trainer built) is to be added with #2043's change and required here in the same step.
 
 ## Deviations from the plan
 
@@ -344,8 +395,10 @@ boundary's collect manifest, checked at the copy and again by each line's first 
   settings are constant over its generations, so it is on throughout, and on in M so that the lines stay
   comparable and M's shares are the reference. M's recorded train settings therefore differ from the parent's by
   this one flag. It is observation only: it draws no random number, writes no gradient and steps no optimizer, and
-  #2043's test shows the trained weights bit-identical with it on. Its cost is two extra forward and backward
-  passes over one batch per generation.
+  #2043's test shows the trained weights bit-identical with it on. Its cost is two probes a generation, each one
+  forward pass and one backward pass per active term over one batch (two terms for M and S, four for A8 and A1):
+  well under a second in a generation of about six minutes, slightly unequal between lines and negligible
+  against the 5% rule.
 - **Policy entropy of target and prior, and value calibration, are not reported** (the plan lists them among the
   mechanism readings): nothing in the sealed generations records them and this registration builds no new
   measurement code.
@@ -359,3 +412,5 @@ boundary's collect manifest, checked at the copy and again by each line's first 
   with far older nets. The pilot starts at VM's registered start rungs, not at a rung chosen by VM's own pilot.
 - **Every rejected generation is terminal for the run**, as in VM and VLC: a line whose lever is shown inert
   stops all four lines, not only itself. Only an arm's false-resignation stop is per-line.
+- **No VK line can be continued by an existing supervisor** (see Recovery): continuing M, or wave 2, needs
+  VK-parent acceptance that this PR does not build.

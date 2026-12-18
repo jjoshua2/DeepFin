@@ -42,7 +42,7 @@ if __name__ == "__main__":
 from chess_anti_engine.utils.child_group import child_running, stop_child_group
 from scripts import tied_control as tc
 from scripts import vk_checks, vm_checks
-from scripts.tied_prepare import check, read, regular, sha, write
+from scripts.tied_prepare import COLLECT, check, read, regular, sha, write
 from scripts.vk_checks import COMMON, CONTROL as CONTROL_LINE, LEVERS, LINES, RUN_PREFIX, N, job_label
 from scripts.vlc_checks import EXIT_INVALID, INVALID
 from scripts.vm_control import (
@@ -764,6 +764,8 @@ def execute(si: dict) -> int:
 
 def claim(a: dict, argv: list[str]) -> int:
     run = Path(a["run"])
+    feeds = vk_checks.parent_feeds_levers(Path(a["parent"]["loop"]), a["base"])  # refuses before the permit is used
+    print("parent feeds the levers " + json.dumps(feeds, sort_keys=True), flush=True)
     si = start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), boot_id())
     need = claim_bytes(a["base"], a["lineage_bytes"])
     print(f"claim needs {need / GIB:.1f} GiB free: {len(LINES)} lineage copies of {a['lineage_bytes'] / GIB:.2f} GiB, "
@@ -816,6 +818,15 @@ def continue_from(run: Path, si: dict, line: str) -> dict:
             "playing_average": str(gen / "train/model_avg.pt"), "seal": sha(gen / "phase.json")}
 
 
+def first_generation_games(run: Path, si: dict) -> dict:
+    """Generation B+1's games file, per line. Every line starts from the same playing average, opening cursor and
+    seeds, so the four first collects are the same job: equal digests show the four forks started identical and
+    that the collect is deterministic on the production path. Reported, decides nothing."""
+    g = si["base"] + 1
+    digests = {line: sha(run / line / "loop" / f"gen_{g:04d}" / "collect" / COLLECT["games"]) for line in LINES}
+    return {"generation": g, "sha256": digests, "equal": len(set(digests.values())) == 1}
+
+
 def elapsed(end: dict) -> dict[str, dict]:
     """Per line: cumulative elapsed seconds of the jobs that produced its sealed generations, and of lost work."""
     out = {}
@@ -843,6 +854,7 @@ def recount(a: dict, seal: str) -> dict:
         "parent": si["parent"],
         "continue_from": {line: continue_from(run, si, line) for line in LINES if line not in end["stopped"]},
         "elapsed": elapsed(end),
+        "first_generation_games": first_generation_games(run, si),
         "stopped_lines": end["stopped"],
         "health": {line: [{k: r[k] for k in HEALTH} for r in rows] for line, rows in end["generations"].items()},
         "identity": end["identity"],
