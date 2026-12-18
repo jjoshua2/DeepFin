@@ -60,6 +60,11 @@ AUX = {"w_soft": ("soft_policy_loss", "policy_soft", "soft_policy"),
        "w_moves_left": ("moves_left_loss", "moves_left", "moves_left")}
 SOFT_WEIGHT, SOFT_TEMP, SURPRISE_MIX = "w_soft", "soft_policy_temp", "policy_surprise_mix"
 BASE_PROBE_TERMS = ("policy", "wdl")  # the two terms every line trains
+# Stored row fields a lever's learn step reads off the window's rows (learn.AUX_TARGET_KEYS, SURPRISE_SOURCE_KEYS;
+# the soft target is derived from the main target and needs none), and the flag marking a row that carries them.
+STORED = {"w_future": ("future_policy_target", "has_future", "future_legal_mask", "has_future_legal_mask"),
+          SURPRISE_MIX: ("has_root_log_prior", "root_log_prior", "root_child_visits")}
+STORED_FLAG = {"w_future": "has_future", SURPRISE_MIX: "has_root_log_prior"}
 
 
 def lever_values(line: str) -> dict:
@@ -190,6 +195,56 @@ def settings_round_trip(c: dict, t: dict) -> None:
         built.validate()
         check(learn.recorded_settings(built) == want
               and {k: asdict(built)[k] for k in OFF} == lever_values(line), f"settings of line {line} do not round-trip")
+
+
+def stored_fields(shard: Path) -> dict[str, int | None]:
+    """The array names one shard stores (declarations only), with the number of set rows for the flags in
+    ``STORED_FLAG``. A field the collect did not write is absent here, as it is for the learn step."""
+    import numpy as np
+
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    with open_shard_arrays(shard, lazy=True, validate=False) as (arrays, _meta):
+        flags = set(STORED_FLAG.values())
+        return {k: int(np.count_nonzero(np.asarray(arrays[k]))) if k in flags else None for k in arrays}
+
+
+def checkpoint_names(path: Path) -> set[str]:
+    """Every string constant in a zip checkpoint's pickle stream (parameter names among them), read without
+    torch and without unpickling anything."""
+    import pickletools
+    import zipfile
+
+    check(zipfile.is_zipfile(path), f"not a zip checkpoint {path}")
+    with zipfile.ZipFile(path) as z:
+        members = [n for n in z.namelist() if n.rsplit("/", 1)[-1] == "data.pkl"]
+        check(len(members) == 1, f"no single pickle stream in {path}")
+        data = z.read(members[0])
+    return {arg for _op, arg, _pos in pickletools.genops(data) if isinstance(arg, str)}
+
+
+def parent_feeds_levers(loop: Path, b: int) -> dict:
+    """At the claim, before the permit is used: the parent's boundary can feed every registered lever. One shard
+    of generation B stores the fields the levers' targets are read from, with at least one row flagged, and the
+    boundary's raw checkpoint has a parameter under every auxiliary head an arm trains. Without this the first
+    arm's learn step raises about 25 GPU minutes in, with the run directory spent. Reads only."""
+    gen = loop / f"gen_{b:04d}"
+    shards = sorted((gen / "collect" / COLLECT["shards"]).glob("shard_*.zarr"))
+    check(bool(shards), f"no shards in the parent's generation {b}")
+    fields = stored_fields(shards[0])
+    used = {k for lever in LEVERS.values() for k, v in lever.items() if v}
+    for k in sorted(used & set(STORED)):
+        missing = [name for name in STORED[k] if name not in fields]
+        check(not missing, f"the parent's generation {b} rows store no {missing}: {k} would have nothing to read")
+        check((fields[STORED_FLAG[k]] or 0) > 0, f"no row of the parent's {shards[0].name} carries {STORED_FLAG[k]}")
+    names = checkpoint_names(gen / "train" / ROLES["model"])
+    heads = sorted({AUX[k][1] for k in used & set(AUX)})
+    for head in heads:
+        check(any(re.search(rf"(^|\.){head}\.", name) for name in names),
+              f"the parent's checkpoint has no {head} head")
+    optimizer = read(gen / "train/manifest.json")["config"]["realised"]["optimizer"]
+    return {"shard": shards[0].name, "flagged_rows": {v: fields[v] for v in sorted(STORED_FLAG.values())},
+            "heads": heads, "grad_clip": optimizer.get("grad_clip")}
 
 
 def lineage_bytes(src: Path, b: int) -> int:

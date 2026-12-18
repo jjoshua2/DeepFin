@@ -111,6 +111,10 @@ def test_lever_names_are_the_learn_steps_own():
     assert {vk_checks.SOFT_WEIGHT, vk_checks.SOFT_TEMP, vk_checks.SURPRISE_MIX} <= set(learn.LEVER_OFF_SETTINGS)
     for lever in vk_checks.LEVERS.values():
         assert set(lever) <= set(learn.LEVER_OFF_SETTINGS)
+    assert {"w_future": learn.AUX_TARGET_KEYS["w_future"],
+            vk_checks.SURPRISE_MIX: learn.SURPRISE_SOURCE_KEYS} == vk_checks.STORED
+    assert learn.AUX_TARGET_KEYS["w_soft"] == ()  # the soft target is derived, so it needs no stored field
+    assert set(vk_checks.STORED_FLAG.values()) <= {x for v in vk_checks.STORED.values() for x in v}
 
 
 def test_every_lines_settings_validate_and_record_themselves():
@@ -216,6 +220,9 @@ def _summary(line: str, g: int = 5) -> dict:
     return json.loads(json.dumps(s))
 
 
+AUX_RECORD_OF_A8 = _summary("A8")["aux_targets"]
+
+
 def _edit(d: dict, path: tuple, value) -> dict:
     out = json.loads(json.dumps(d))
     at = out
@@ -275,6 +282,13 @@ def test_lever_check_accepts_each_lines_own_summary_and_reports_what_it_saw(line
     ("S", ("policy_surprise", "presented", "5", "policy_rows"), 0),
     ("M", ("trunk_grad_probe",), _edit),                                      # the probe did not run
     ("M", ("losses", "soft_policy_loss"), 2.5),                               # an auxiliary loss column on the control
+    # The control's probe reads the arguments the loss was called with: an auxiliary term there is a weight that
+    # reached the loss, whatever the settings object says.
+    ("M", ("trunk_grad_probe", "before", "terms", "soft_policy"), {"weight": 8.0, "grad_norm": 0.5, "share": 0.3}),
+    ("M", ("trunk_grad_probe", "after", "terms", "future_policy"), {"weight": 0.15, "grad_norm": 0.5, "share": 0.1}),
+    ("S", ("trunk_grad_probe", "before", "terms", "soft_policy"), {"weight": 8.0, "grad_norm": 0.5, "share": 0.3}),
+    ("M", ("aux_targets",), AUX_RECORD_OF_A8),                                # the record alone, nothing else changed
+    ("S", ("aux_targets",), AUX_RECORD_OF_A8),
     ("S", ("losses", "future_policy_loss"), 1.9),
     ("S", ("trunk_grad_probe", "after"), _edit),
 ])
@@ -335,7 +349,77 @@ def trained(tmp_path_factory) -> dict[str, dict]:
         train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
                          prev_trainer_checkpoint=None, settings=settings)
         out[line] = json.loads((run / "gen_0001/train/manifest.json").read_text())
+    out["root"] = {"path": str(root)}
     return out
+
+
+def test_the_claim_readers_see_what_a_real_collect_and_checkpoint_store(trained):
+    """The two torch-free readers of the claim check against real files: a shard the collect wrote stores every
+    field the levers read, with rows flagged, and a checkpoint the trainer wrote names both auxiliary heads."""
+    root = Path(trained["root"]["path"])
+    shard = sorted((root / "run").rglob("shard_*.zarr"))[0]
+    fields = vk_checks.stored_fields(shard)
+    for lever, names in vk_checks.STORED.items():
+        assert set(names) <= set(fields)
+        assert (fields[vk_checks.STORED_FLAG[lever]] or 0) > 0
+    names = vk_checks.checkpoint_names(Path(trained["A8"]["outputs"]["model"]["path"]))
+    assert any(".policy_soft." in f".{n}" for n in names)
+    assert any(".policy_future." in f".{n}" for n in names)
+
+
+def _boundary(tmp: Path, names: tuple[str, ...]) -> Path:
+    """A parent loop whose generation 3 has one shard directory and a zip checkpoint naming ``names``."""
+    import pickle
+    import zipfile
+
+    gen = tmp / "loop/gen_0003"
+    (gen / "collect/shards/shard_000000.zarr").mkdir(parents=True)
+    (gen / "train").mkdir()
+    with zipfile.ZipFile(gen / "train/model.pt", "w") as z:
+        z.writestr("archive/data.pkl", pickle.dumps({"model": dict.fromkeys(names, 0), "step": 7}))
+    write(gen / "train/manifest.json", {"config": {"realised": {"optimizer": {"grad_clip": {"mode": "zclip"}}}}})
+    return tmp / "loop"
+
+
+def test_claim_refuses_a_parent_that_cannot_feed_a_lever_before_the_permit_is_used(tmp_path, monkeypatch):
+    """A parent whose rows lack a stored field a lever reads, or whose checkpoint lacks an auxiliary head, is
+    refused at the claim: no used-permit file, no run directory."""
+    heads = ("policy_own.w", "_orig_mod.policy_soft.proj.weight", "policy_future.proj.bias")
+    full = {**{k: None for names in vk_checks.STORED.values() for k in names}, "x": None,
+            "has_future": 40, "has_root_log_prior": 90}
+    stored = dict(full)
+    monkeypatch.setattr(vk_checks, "stored_fields", lambda shard: dict(stored))
+    loop = _boundary(tmp_path, heads)
+    seen = vk_checks.parent_feeds_levers(loop, 3)
+    assert seen == {"shard": "shard_000000.zarr", "flagged_rows": {"has_future": 40, "has_root_log_prior": 90},
+                    "heads": ["policy_future", "policy_soft"], "grad_clip": {"mode": "zclip"}}
+
+    permit = tmp_path / "permit.json"
+    permit.write_text("{}")
+    a = {"run": str(tmp_path / "VK-20261219"), "permit": str(permit), "base": 3, "parent": {"loop": str(loop)}}
+    for drop, message in (("future_legal_mask", "future_legal_mask"), ("root_log_prior", "root_log_prior"),
+                          ("root_child_visits", "root_child_visits")):
+        stored.clear()
+        stored.update({k: v for k, v in full.items() if k != drop})
+        with pytest.raises(ValueError, match=message):
+            vk_control.claim(a, [])
+    for flag in ("has_future", "has_root_log_prior"):
+        stored.clear()
+        stored.update({**full, flag: 0})
+        with pytest.raises(ValueError, match=f"carries {flag}"):
+            vk_control.claim(a, [])
+    stored.clear()
+    stored.update(full)
+    for missing in ("policy_soft", "policy_future"):
+        other = tmp_path / missing
+        other.mkdir()
+        # a name that only contains the head's name (no such module) does not count
+        kept = (*(n for n in heads if missing not in n), f"not_{missing}.w", f"{missing}_scale")
+        a["parent"] = {"loop": str(_boundary(other, kept))}
+        with pytest.raises(ValueError, match=f"no {missing} head"):
+            vk_control.claim(a, [])
+    assert not permit.with_suffix(".used").exists()
+    assert not (tmp_path / "VK-20261219").exists()
 
 
 @pytest.mark.parametrize("line", ["M", "A8", "A1", "S"])
@@ -697,6 +781,7 @@ class _Walk:
     def __init__(self, tmp_path: Path, interrupt: set[str], wrong: dict[str, int]):
         self.launched: list[str] = []
         self.interrupt = set(interrupt)
+        self.games = lambda spec: f"games of generation {spec['generation']}\n"  # the same in every line
         bank = tmp_path / "bank"
         bank.mkdir()
         self.run = run = tmp_path / "VK-20261219"
@@ -737,6 +822,9 @@ class _Walk:
                 target = self.dest(spec) / vk_control.completion_file(spec)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("{}")
+                if spec["kind"] == "generation":
+                    (self.dest(spec) / "collect").mkdir()
+                    (self.dest(spec) / "collect/games.jsonl").write_text(walk.games(spec))
             time.sleep(0.001)
             return {"request": request, "wall": wall, "begin": begin, "end": time.monotonic_ns(),
                     "done": time.time_ns(), "code": code, "log": sha(log), "interrupted": stop,
@@ -804,6 +892,13 @@ def test_pause_then_resume_continues_with_the_right_next_line(tmp_path, capsys):
     assert out["elapsed"]["M"]["lost_s"] == 0
     assert out["stopped_lines"] == {}
     assert out["attempts"] == 2
+    first = out["first_generation_games"]
+    assert (first["generation"], first["equal"], set(first["sha256"])) == (2, True, set(vk_checks.LINES))
+    # A line whose first collect differs is reported, not hidden: the reading is per line.
+    (w.run / "S/loop/gen_0002/collect/games.jsonl").write_text("other games\n")
+    differs = vk_control.first_generation_games(w.run, w.si)
+    assert differs["equal"] is False
+    assert differs["sha256"]["S"] != differs["sha256"]["M"] == first["sha256"]["M"]
 
 
 def test_an_arms_false_resignation_stop_ends_that_arm_only(tmp_path):
