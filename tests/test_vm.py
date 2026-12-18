@@ -6,6 +6,7 @@ manifest is synthetic.
 from __future__ import annotations
 
 import json
+import math
 import os
 from typing import NamedTuple
 from pathlib import Path
@@ -150,6 +151,112 @@ def test_parent_refused_unless_the_decision_names_the_line(tmp_path, winner):
 ])
 def test_unread_decision_permits_only_m_with_a_reason(winner_, line, override, ok):
     assert vm_checks.permitted_line(winner_, line, override) is ok
+
+
+def _decision() -> dict:
+    """The shape of a VLW decision: counts, flags, strings, a null, and float standard errors and interval ends."""
+    cell = {"games": 500, "pairs": 250, "valid": True, "refused": None, "pentanomial": [20, 60, 90, 55, 25],
+            "score": 0.487, "score_se": 0.020057747954644538, "elo": -9.03, "elo_se": 13.955637315734565}
+    return {"cells": {"g252_256": cell, "g253_256": dict(cell, score_se=0.019919920001129653)},
+            "pooled": {"256": {"elo": -8.522325312304984, "se": 7.155724349314564,
+                               "ci95": [-22.54754503696153, 5.502894412351562]}},
+            "decision": {"winner": "M", "status": "chosen, not resolved", "elo": -8.522325312304984,
+                         "ci95": [-22.54754503696153, 5.502894412351562]},
+            "reported_only": "100 sims and calibration"}
+
+
+def _edit(d: dict, path: tuple, change) -> dict:
+    """A deep copy of d with the leaf at path replaced by change(leaf)."""
+    out = json.loads(json.dumps(d))
+    at = out
+    for k in path[:-1]:
+        at = at[k]
+    at[path[-1]] = change(at[path[-1]])
+    return out
+
+
+FLOAT_LEAVES = [("cells", "g252_256", "score_se"), ("cells", "g252_256", "elo_se"), ("pooled", "256", "se"),
+                ("pooled", "256", "ci95", 0), ("decision", "ci95", 1)]
+
+
+def _recounted(monkeypatch, tmp_path, stored: dict, recount: dict) -> Path:
+    """A stored decision file beside a reader that recounts `recount` (the reader itself is tested in test_vlw_h2h)."""
+    from scripts import vlw_h2h
+
+    monkeypatch.setattr(vlw_h2h, "read_all", lambda out, run, openings: recount)
+    path = tmp_path / "h2h/decision.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(stored, indent=1, sort_keys=True))
+    return path
+
+
+@pytest.mark.parametrize("leaf", FLOAT_LEAVES)
+def test_decision_recount_accepts_a_last_digit_float_difference(monkeypatch, tmp_path, leaf):
+    """The 2026-12-18 launch refusal: a file written under Python 3.10, recounted under 3.13, differs only in the
+    last digit of standard errors and interval ends (relative difference about 1e-15)."""
+    stored = _decision()
+    recount = _edit(stored, leaf, lambda v: v * (1 + 1e-15))
+    assert recount != stored  # the old exact comparison refused this
+    assert vm_checks.decision_winner(tmp_path, _recounted(monkeypatch, tmp_path, stored, recount)) == "M"
+
+
+def test_decision_recount_accepts_an_identical_recount_and_an_unread_one(monkeypatch, tmp_path):
+    stored = _decision()
+    assert vm_checks.decision_winner(tmp_path, _recounted(monkeypatch, tmp_path, stored, _decision())) == "M"
+    unread = _edit(stored, ("decision",), lambda v: {"winner": None, "status": "UNREAD"})
+    assert vm_checks.decision_winner(tmp_path, _recounted(monkeypatch, tmp_path, unread, unread)) is None
+
+
+@pytest.mark.parametrize("leaf", FLOAT_LEAVES)
+def test_decision_recount_refuses_a_real_float_difference(monkeypatch, tmp_path, leaf):
+    stored = _decision()
+    recount = _edit(stored, leaf, lambda v: v * (1 + 1e-6))
+    with pytest.raises(ValueError, match="decision does not recount"):
+        vm_checks.decision_winner(tmp_path, _recounted(monkeypatch, tmp_path, stored, recount))
+
+
+def _without(d: dict, key: str) -> dict:
+    return {k: v for k, v in d.items() if k != key}
+
+
+@pytest.mark.parametrize(("path", "change"), [
+    (("decision", "winner"), lambda v: "W"),                      # a differing winner
+    (("decision", "winner"), lambda v: None),
+    (("decision", "status"), lambda v: "resolved"),
+    (("cells", "g252_256", "games"), lambda v: v + 1),            # a differing count
+    (("cells", "g253_256", "pentanomial", 2), lambda v: v - 1),
+    (("cells", "g252_256", "valid"), lambda v: False),
+    (("cells", "g252_256", "refused"), lambda v: "seed"),
+    (("cells", "g252_256"), lambda v: _without(v, "elo_se")),     # a missing key
+    (("cells",), lambda v: _without(v, "g253_256")),
+    (("cells", "g252_256"), lambda v: dict(v, extra=1)),          # an extra key
+    (("decision",), lambda v: dict(v, note="x")),
+    (("pooled", "256", "ci95"), lambda v: [*v, 0.0]),             # a longer list
+    (("cells", "g252_256", "score"), lambda v: 0.0),              # zero is not close to anything but zero
+    (("cells", "g252_256", "elo"), lambda v: -v),
+    # Types are never mixed: JSON keeps int, float and bool apart, so a count that became a float is a difference.
+    (("cells", "g252_256", "games"), float),                     # 500 against 500.0
+    (("cells", "g252_256", "valid"), lambda v: 1),                # True against 1
+    (("cells", "g252_256", "pairs"), lambda v: True),
+    (("cells", "g252_256", "refused"), lambda v: False),          # null against False
+    (("cells", "g252_256", "score_se"), str),
+    (("pooled", "256", "se"), lambda v: math.nan),
+])
+def test_decision_recount_refuses_every_other_difference(monkeypatch, tmp_path, path, change):
+    """Each difference is refused whichever side holds it: in the recount, or in the stored file."""
+    stored = _decision()
+    changed = _edit(stored, path, change)
+    assert not vm_checks.same_decision(changed, stored)
+    assert not vm_checks.same_decision(stored, changed)
+    for a, b in ((stored, changed), (changed, stored)):
+        with pytest.raises(ValueError, match="decision does not recount"):
+            vm_checks.decision_winner(tmp_path, _recounted(monkeypatch, tmp_path, a, b))
+
+
+def test_nan_never_recounts_and_infinities_compare_exactly():
+    assert not vm_checks.same_decision({"se": math.nan}, {"se": math.nan})
+    assert vm_checks.same_decision({"se": math.inf}, {"se": math.inf})
+    assert not vm_checks.same_decision({"se": math.inf}, {"se": -math.inf})
 
 
 def test_vm_parent_has_one_line_and_no_decision(tmp_path):
