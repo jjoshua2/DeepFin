@@ -144,8 +144,11 @@ panel standard error `SE`, the bound is `1.96 · sqrt(SE² + 50)`, about ±21.
 
 Three arms share one control. With the wider bound the chance that at least one reads CLEAR GAIN with no true
 effect is about 7%; on the opening-sampling interval alone it would have been 15–20%. A gain still counts as
-established only when it repeats: wave 2 forks from the best adopted line, and its control carries the adopted
-lever. If A and S both read CLEAR GAIN, wave 2 adds a line with both.
+established only when it repeats, and that needs a line without the lever: **wave 2 keeps M running** beside
+the adopted line W, 24 more generations each, and the gain is established if W − M reads CLEAR GAIN again on
+wave 2's own panel. That is a second reading of the same two lineages on new nets and new games, not an
+independent fork; the registration says so. New levers in wave 2 (T, or A with S if both read CLEAR GAIN) are
+lines forked from W and are read against W.
 
 **Mechanism readings, deciding nothing**: per-term loss and trunk-gradient shares, auxiliary head norms, policy
 entropy of target and prior, surprise-weight distribution, value calibration as in the VLW record, rows per
@@ -213,7 +216,7 @@ So the check has two stages, and only the first is cheap.
 2. While the arm code is written and reviewed: the main line continues from VM's final boundary (the short
    continuation VM's record already provides for), and run GP (3a) when it is registered.
 3. Run VK wave 1 (M, A8, A1, S) from the newest sealed main-line generation.
-4. Wave 2: T, and the repeat of any gain.
+4. Wave 2: M and the adopted line continue (the repeat of any gain), with T forked from the adopted line.
 5. Run VH2. Then the 3b decision.
 
 Every run pins a commit that contains the supervisor fix of #2040.
