@@ -4,6 +4,9 @@
 merges and starts it. Mechanics (supervisor, child, identity check, recovery) are
 [VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md)'s, as amended below.
 
+**Launched 2026-12-18 00:41; running, unread.** One [launch deviation](#launch-deviation-2026-12-18) is recorded at
+the end; the registration is unchanged.
+
 ## Hypothesis and line
 
 [VLW](2026-12-17-rl-scratch-vlw-value-loss-weight.md)'s winning line keeps gaining over 96 more generations with
@@ -165,3 +168,34 @@ at the copy and again by V256's child before its collect.
 
 A paused run resumes with the `resume` command. A terminal stop leaves VLW's generation-255 boundary untouched as
 the main line; nothing in the parent changes, so a corrected VM run forks from the same boundary.
+
+## Launch deviation, 2026-12-18
+
+Run folder `operations/VM-20261218`, pin `dd7f6b3a9`.
+
+- **First start, 00:39: refused before the claim** with "decision does not recount" (exit 1; nothing was written,
+  the run folder did not exist yet). The permit named `decision.json` (sha256
+  `c2d2668565f0732b251da637b1a3f43d78ce61a8fb2f0d88e02435e03858a2e8`), which VLW's match block wrote under the GPU
+  interpreter (Python 3.10). The supervisor recounts under the CPU interpreter (Python 3.13) and compares for exact
+  equality. Float summation differs between the two in the last digit: the estimator's
+  `sum((v - m) ** 2 for v in x)` in `scripts/vlw_h2h.py` is added sequentially under 3.10, while Python 3.13's
+  built-in `sum` uses compensated summation. The independent review of this note verified the cause from the
+  files: sequential addition reproduces `decision.json`'s standard errors in 8 of 8 cells, and 3.13's `sum`
+  reproduces `decision.py313.json`'s in 8 of 8.
+- **The difference, measured on the two files:** 17 fields, all standard errors or interval ends (`score_se` and
+  `elo_se` in six cells, the pooled 256-sim `se` and `ci95`, the decision's `ci95`); largest relative difference
+  1.2e-15. Winner (`M`), status (`chosen, not resolved`), the Elo estimate, every count and every score are
+  identical.
+- **Started at 00:41** with a second permit that differs from the first only in the decision it names:
+  `decision.py313.json` (sha256 `2c6f195aced05f0360742423a80c04c77bba616649bd327ddb98415f8ec2eefa`), a recount of the
+  same cells written into the same folder at 00:41 with the supervisor's interpreter; the claim's exact-equality
+  recount under Python 3.13 accepted it. The original `decision.json` is kept beside it, unchanged.
+- **Every `resume` and `verify` of this run must use the second permit** (sha256
+  `2996b03006d222ae336d53bed0bc447687c4717ce4cc61c5b3da0293741ab520`) under the same CPU interpreter (Python 3.13).
+  The first permit (sha256 `26d18f755471e429239c788636e178e7f783a7b336a11926fa6497790c1d05a7`) is dead: it names
+  the file that does not recount.
+- **Limit.** The exact-equality recount check depends on the interpreter that wrote the decision. A later
+  continuation from VM's own boundary takes no decision file (`"decision": null`), so this does not recur there.
+  A fix is in a follow-up PR (#2038): the recount is compared structurally, with floats equal within 1e-9
+  relative, so it no longer depends on the interpreter. This run keeps its pin and is not affected by it.
+  The registered rule, line, settings and strength rule are unchanged.

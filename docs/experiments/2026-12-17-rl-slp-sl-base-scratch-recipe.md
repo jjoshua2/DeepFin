@@ -1,5 +1,8 @@
 # 2026-12-17 · SLP · Does the scratch loop's recipe improve the SL base?
 
+**[Verdict on 2026-12-18](#verdict-on-2026-12-18): DROP.** Generation 8 against the SL base at 256 simulations:
+−30.30 [−40.86, −19.81] over 2,000 games. The registration follows unchanged.
+
 **Registration, before any GPU work.** Nothing is launched by this record. A coordinator who did not write it reviews,
 merges and launches it.
 
@@ -225,3 +228,132 @@ Card memory is sampled every 2 s into `<run>/mem/gen_NNNN.txt` during each gener
 - The matches use the SL base's usual search (`c_scale` 0.1), not the one the net was trained with; the collect search
   and the match search differ by design, as in every SL-base read.
 - One line, one seed: training-seed variance is outside the interval.
+
+## Verdict on 2026-12-18
+
+**DROP.** Generation 8's EMA net against the SL base at 256 simulations read **−30.30 Elo [−40.86, −19.81]** over
+2,000 games. The rule is "DROP: upper 95 % bound < +20"; the upper bound is −19.81. The whole interval is also below
+zero: at 256 simulations the trained net is weaker than the SL base it started from. This is the pre-committed
+rule's verdict on this recipe, run and horizon, and nothing more.
+
+| Match (candidate vs SL base) | Sims | Games | W / D / L | Pentanomial LL / LD / DD+WL / WD / WW | Score | Elo [95 %] |
+|---|---:|---:|---|---|---:|---:|
+| Early check, generation 3 EMA (`early.txt`) | 64 | 800 | 246 / 302 / 252 | 29 / 94 / 165 / 78 / 34 | 0.4963 | −2.61 [−20.18, +14.95] |
+| **Final, generation 8 EMA (`final.txt`), deciding** | **256** | **2,000** | **410 / 1,006 / 584** | **78 / 294 / 396 / 188 / 44** | **0.4565** | **−30.30 [−40.86, −19.81]** |
+| Report, generation 8 EMA (`report64.txt`), decides nothing | 64 | 800 | 239 / 331 / 230 | 21 / 105 / 151 / 90 / 33 | 0.5056 | +3.91 [−13.37, +21.21] |
+
+- **Early check: CONTINUE**, no stop reason. Match upper bound +14.95 (stop below 0); played-out false resignations
+  over generations 1–3 were 14 of 796, Wilson 95 % 1.05 %–2.93 % (stop if the lower bound is above 2.5 %); the raw
+  net's held-out value NLL fell in each of generations 1–3 (stop on a clear rise).
+- **False resignations over the run:** 21 of 2,075 played-out games, Wilson 95 % 0.66 %–1.54 %.
+- **Recount.** Written for this verdict without the launcher's reader: every pair was rebuilt from the per-game rows
+  and again from the PGN tags (the candidate identified by player name), for all three matches. Games, pairs,
+  W/D/L, pentanomial, score, Elo and interval agree with `results.jsonl`, `early.json` and `verdict.json` in every
+  digit. Resignation counts were recounted from each generation's `games.jsonl` and agree with the collect
+  manifests.
+
+### Match settings, as the result rows and PGN tags record them
+
+Both seats in all three matches: training shape with `c_scale` **0.1**, topk 16, `c_visit` 50, cold tree,
+`repetition_draw` `any_twofold`, temperature 0.1, no root noise; threefold draw rule; 600-ply cap scored as a draw
+(no game reached it; the longest ran 367 plies); the production Syzygy pair, 6 pieces; seed 2026121703; pin
+`87f3593fe`. Every PGN game carries `c_scale=0.1` for White and for Black. Candidate digests equal the train
+manifests' `model_avg` digests (generation 3 `318d7506…`, generation 8 `9f29a6ba…`); the reference is the SL base
+(`a39f900c…`); each openings file's digest equals the row's. Not truncated, no resumed pair, game log agrees.
+`report64.txt` is the first 400 openings of `final.txt`, as registered, so the two generation-8 matches share
+openings; `early.txt` is disjoint.
+
+### Per-generation health
+
+Each generation: 3,840 games, no game at the 450-ply cap, launcher exit 0. Held-out sets are 5 % of that
+generation's own games (3,414–4,201 rows), so NLL levels are not comparable across generations; only before → after
+within a row is. "Before" is the previous raw net (the SL base at generation 1) on the same held-out rows.
+
+| Gen | Rows | Draw rate | Resigned | Played out / wrong | Updates | Held-out value NLL before → after (EMA) | Train policy loss | Held-out policy CE before → after | Wall min |
+|---:|---:|---:|---:|---:|---:|---|---:|---|---:|
+| 1 | 71,628 | 21.6 % | 2,286 | 281 / 4 | 133 | 0.866 → 0.678 (0.686) | 1.209 | 1.361 → 1.232 | 20.7 |
+| 2 | 72,762 | 19.7 % | 2,407 | 257 / 4 | 268 | 0.805 → 0.802 (0.802) | 1.111 | 1.115 → 1.092 | 21.6 |
+| 3 | 73,484 | 20.8 % | 2,343 | 258 / 6 | 272 | 0.693 → 0.691 (0.685) | 1.081 | 1.151 → 1.142 | 21.7 |
+| 4 | 74,440 | 20.1 % | 2,354 | 250 / 2 | 275 | 0.765 → 0.760 (0.759) | 1.090 | 1.144 → 1.140 | 21.9 |
+| 5 | 74,323 | 20.8 % | 2,337 | 249 / 2 | 276 | 0.736 → 0.738 (0.737) | 1.097 | 1.110 → 1.104 | 22.1 |
+| 6 | 73,475 | 19.6 % | 2,367 | 246 / 3 | 275 | 0.728 → 0.727 (0.725) | 1.093 | 1.136 → 1.130 | 21.6 |
+| 7 | 74,536 | 20.1 % | 2,346 | 276 / 0 | 275 | 0.714 → 0.715 (0.713) | 1.089 | 1.165 → 1.162 | 21.8 |
+| 8 | 74,204 | 21.6 % | 2,314 | 258 / 0 | 276 | 0.778 → 0.775 (0.774) | 1.088 | 1.121 → 1.115 | 22.1 |
+| All | 588,852 | | 18,754 | 2,075 / 21 | 2,050 | | | | 21.7 mean |
+
+Wall time is the launcher's gate pass to the generation's exit (collect 1,146–1,194 s, training 53–83 s). The
+collect's search statistics barely moved after generation 1: KL(target‖prior) 1.02, then 0.91–0.93; target entropy
+0.28, then 0.23–0.24; top-1 agreement of prior and target 0.59, then 0.61. These are fit measures and do not
+establish strength.
+
+### Realised settings (read from the collect and train manifests of all 8 generations)
+
+- **Collect:** `c_scale` 1.0, `c_visit` 50, topk 16, 100 / 16 simulations with full share 0.25 (only 100-simulation
+  rows are stored), no tree reuse, `in_tree_twofold`, root noise 1.0 / 1.0, temperature 0, resign −0.9 with
+  play-through 0.1, heads-only forward realised in all three processes of every generation, 3 × 128. Generation 1
+  played the SL base copy; generation g > 1 played generation g − 1's `model_avg.pt`.
+- **Training:** `AuroraWithAuxAdam`, split equal to the SL base's (48 / 0 / 142 / 289); group rates 1.8e-4 / 9e-6 /
+  9e-6 / 9e-6, flat; zclip; fresh optimizer state at generation 1, continued after. `realised_w_wdl` 0.25. Value-head
+  multiplier 0.5 on 6 tensors, realised step ratio 0.50000, effective head rate 4.5e-6. Sqrt game weighting, mean
+  weight 1.0000. Outcome-only value target (search share 0), policy target temperature 1.0, mirror rule
+  `no_castling_rights`. EMA 0.996, bias-corrected from zero at generation 1 and carried after. Window g − 1, g.
+- **`w_wdl` 0.25** by the record's rule: at launch the VLW decision read winner `M`, status `chosen, not resolved`.
+
+### Validity and deviations from the plan
+
+- Pin `87f3593fe` (clean in every manifest). Launched 2026-12-17 19:38; launcher exit 0 at 2026-12-18 00:39, one
+  launch, no resume. 14 GPU-gate passes (3 bench, 8 generations, 3 matches), no refusal; no `STOP` or `PAUSE`; no paused second in any collect or match.
+- **Bench:** all three shapes finished without running out of memory: 3 × 128 at 11,821 games/h (peak 9,782 MiB),
+  4 × 96 at 12,183 (11,701 MiB), 4 × 128 at 11,884 (12,400 MiB). The rule took 3 × 128: within 3 % of the fastest,
+  fewest processes.
+- **Faster than budgeted, not a change of plan:** collects ran at about 11,600–12,100 games/h against the 8,000
+  estimated, and the whole run took 5.0 h of wall time against about 10 h.
+- **Generation 1 trained 133 updates**, not the "about 250–300 per phase" of the recipe table: its window holds
+  only its own rows. Generations 2–8 trained 268–276. This is the registered two-presentation schedule, stated here
+  because the table's figure does not cover generation 1.
+- **Card memory peaked at 21,891–22,192 MiB in every generation** (desktop included), in the last samples, at the
+  training stage; the collect stage stayed at or below 9,563 MiB, as benched. The bench measured collects only, as
+  the record says; the peak stayed under the 29,000 MiB ceiling.
+- The match lines in `timeline.txt` quote early rolling lines of the match logs (for example "Elo: -116.6"), not
+  results. The results are the rows above.
+- Nothing else in the logs departs from the record.
+
+### Reading (interpretation, not part of the verdict)
+
+The generation-8 net is not resolved from the SL base at 64 simulations (+3.91 [−13.37, +21.21]; the interval
+holds both zero and the rule's +20) and resolved weaker at
+256 (−30.30 [−40.86, −19.81]); the two intervals do not overlap, on shared openings, though this difference is not
+a registered contrast. Lower at 256 than at 64 is also what the one-generation fast-volume run from the SL base
+showed: G1 read +19.22 [+14.84, +23.59] at 64 simulations
+([G1 verdict](2026-12-03-rl-fast-volume-g1-verdict.md), 12,800 games) and +1.48 [−5.63, +8.58] at 256
+([G1 at 256](2026-12-04-g1-depth-256.md), 4,000 games; that record notes its two reads also differ in draw rule and
+opening slice). The levels differ: G1 gained at 64 and was
+not resolved at 256; SLP is not resolved at 64 and loses at 256.
+
+No cause is established. Candidate explanations, all **untested**:
+
+- 100-simulation self-play targets may be a weaker teacher than the deep-Stockfish labels the SL base was trained
+  on.
+- The value head may be moving toward the outcomes of its own games: generation 1's held-out value NLL fell 0.189
+  in one generation (0.866 → 0.678), and later generations moved it by at most 0.0053.
+- Collection and evaluation search differ. Every match here used `c_scale` 0.1 in both seats, for both nets, as
+  registered; self-play used `c_scale` 1.0 (and `in_tree_twofold` against the matches' `any_twofold`). The net was
+  not evaluated under the search it was trained with.
+
+### Next step
+
+The record registers a next step only for UNCLEAR ("8 more generations of the same line (a new record)"). **It
+registers none for DROP**, and this verdict adds none. By the record's own Confounds, "a DROP does not say which
+part failed".
+
+### Limits
+
+- One line, one seed: training-seed variance is outside the interval.
+- 8 generations, 30,720 games, 2,050 updates. The verdict is conditional on this horizon and on the flat 9e-6 rate.
+- Evaluated only against the SL base, its own starting point, under the SL base's usual search. No outside engine.
+- Many settings changed at once by design; the result does not separate them.
+- Held-out sets are about 190 games each; held-out NLL and policy CE are fit measures.
+
+Evidence: `operations/SLP-20261217/` (`timeline.txt`, `early.json`, `verdict.json`, `shape.json`, `bench/`, `mem/`,
+`loop/gen_0001`…`gen_0008` collect and train manifests, `matches/early64`, `matches/final256`, `matches/report64`
+with per-game rows and PGNs) and `operations/SLP-20261217-job/` (pin, launch command and log, exit code).
