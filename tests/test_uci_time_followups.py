@@ -314,7 +314,14 @@ def test_a_movetime_just_long_enough_is_searched_to_its_fitted_deadline(out) -> 
         return SearchResult("e7e5", None, 16, ("e7e5",), 0)
 
     worker.run.side_effect = run
-    engine = Engine(worker, options=EngineOptions(move_overhead_ms=0))
+    # The engine's clock, held: the 32 ms deadline leaves 12 ms before the
+    # queued-go gate answers at once, and a host pause inside the handler
+    # took 256-289 ms of it on CI (the go "waited" there, unsearched). An
+    # hour ahead of the real clock, which the watchdog and the search's own
+    # deadline read: neither comes due while the host is slow.
+    clock = _FakeClock()
+    clock.advance(3600.0)
+    engine = Engine(worker, options=EngineOptions(move_overhead_ms=0), clock=clock)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         engine.dispatch(parse_command("go movetime 60"))
@@ -512,8 +519,10 @@ def test_a_go_that_waited_less_than_its_budget_still_searches(out) -> None:
     worker = _mock_worker()
     worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
     # The engine's clock, held: 300 ms waited, exactly, however long the
-    # host takes between the stamp and the handler.
+    # host takes between the stamp and the handler (and an hour ahead of the
+    # real clock the watchdog reads, so that never comes due either).
     clock = _FakeClock()
+    clock.advance(3600.0)
     engine = Engine(worker, options=EngineOptions(), clock=clock)
     try:
         engine.dispatch(parse_command("position startpos"))
