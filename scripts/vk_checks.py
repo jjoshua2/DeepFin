@@ -29,7 +29,7 @@ from scripts.vm_checks import CONTINUED, LR, VmPhase, diagnostics, inventory, re
 
 N = 24
 RUN_PREFIX = "VK"
-LINES: tuple[str, ...] = ("M", "A8", "A1", "S")
+LINES: tuple[str, ...] = ("M", "A", "U", "S")
 CONTROL = "M"
 PARENT_KIND = "VM"
 
@@ -48,8 +48,8 @@ OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 
 # lever_live (the recorded cap, and no weight above it) all read this table.
 LEVERS: dict[str, dict[str, float]] = {
     "M": {},
-    "A8": {"w_soft": 8.0, "soft_policy_temp": 4.0, "w_future": 0.15},
-    "A1": {"w_soft": 1.0, "soft_policy_temp": 4.0, "w_future": 0.15},
+    "A": {"w_soft": 1.0, "soft_policy_temp": 4.0},  # the soft policy target alone
+    "U": {"w_future": 0.15},  # the future policy target alone (the soft temperature stays at its off value)
     "S": {"policy_surprise_mix": 0.5},
 }
 # In every line, M included: the observation-only gradient probe (the plan's trunk-gradient share of every term).
@@ -62,6 +62,7 @@ AUX = {"w_soft": ("soft_policy_loss", "policy_soft", "soft_policy"),
        "w_future": ("future_policy_loss", "policy_future", "future_policy"),
        "w_moves_left": ("moves_left_loss", "moves_left", "moves_left")}
 SOFT_WEIGHT, SOFT_TEMP, SURPRISE_MIX = "w_soft", "soft_policy_temp", "policy_surprise_mix"
+FUTURE_WEIGHT = "w_future"
 SURPRISE_CAP = "policy_surprise_cap"
 # The gradient probe's reading of the per-row policy weight in the tensor batch it handed to the loss: min and
 # max, present exactly when the batch carries the weight.
@@ -98,10 +99,11 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
     """Prove from one sealed train summary that ``line``'s lever acted, and return what was observed.
     ``generations`` are the collected generations of the phase's window (g-1 and g in this run).
 
-    Raises ValueError (a rejected generation) unless the summary shows, for A8/A1: the soft and future weights the
-    loss was called with, the soft target's temperature, a soft and a future target on the rows of both window
-    generations, positive soft and future loss values, both heads' parameters moved, and both terms reaching the
-    trunk in the gradient probe; for S: the mix, and in both window generations a weight on every prior-carrying
+    Raises ValueError (a rejected generation) unless the summary shows, for A (soft target alone) and U (future
+    target alone): the auxiliary weights the loss was called with, the line's own target on the rows of both
+    window generations (A: at the registered temperature), a positive value of its own loss, its own head's
+    parameters moved and its own term reaching the trunk in the gradient probe, and nothing of the other term
+    (no loss column, probe term, target rows, loss value or head record); for S: the mix, and in both window generations a weight on every prior-carrying
     policy row with max > min, also over the rows actually presented, and the per-row weight with max > min in
     the tensor batch the probe handed to the loss (the cap as registered: absent, or recorded with no weight
     above it); for M: none of those records, loss columns or probe terms. Every line but S: no per-row weight in
@@ -146,12 +148,22 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
         realised = a["realised_weights"]
         require(set(realised) == set(AUX) and all(close(float(realised[k]), float(levers.get(k, 0.0))) for k in AUX),
                 f"{line}: realised auxiliary weights")
+        soft_on, future_on = SOFT_WEIGHT in on, FUTURE_WEIGHT in on
         soft = a["soft_target"]
-        require(isinstance(soft, dict) and close(float(soft["temperature"]), float(levers[SOFT_TEMP]))
-                and soft["rows"] == soft["main_policy_rows"] > 0, f"{line}: soft target temperature or rows")
+        if soft_on:
+            require(isinstance(soft, dict) and close(float(soft["temperature"]), float(levers[SOFT_TEMP]))
+                    and soft["rows"] == soft["main_policy_rows"] > 0, f"{line}: soft target temperature or rows")
+        else:
+            require(soft is None, f"{line}: unexpected soft target")
         rows = a["rows"]
-        require(set(rows) == window and all(r["soft_rows"] == r["policy_rows"] > 0 and r["future_rows"] > 0
-                                            for r in rows.values()), f"{line}: auxiliary target rows")
+        require(set(rows) == window, f"{line}: auxiliary target rows of the window")
+        for r in rows.values():
+            require(("soft_rows" in r) == soft_on and (not soft_on or r["soft_rows"] == r["policy_rows"] > 0)
+                    and ("future_rows" in r) == future_on and (not future_on or r["future_rows"] > 0),
+                    f"{line}: auxiliary target rows")
+        heads = {AUX[k][1] for k in on}
+        require(set(a["losses"]) == {AUX[k][0] for k in on} and set(a["head_param_l2_start"]) == heads
+                and set(a["head_param_l2_end"]) == heads, f"{line}: auxiliary losses or heads of another term")
         out["head_l2"] = {}
         for k in on:
             column, head, _ = AUX[k]
@@ -160,7 +172,7 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
             l2 = [a[f"head_param_l2_{when}"][head]["l2"] for when in ("start", "end")]
             require(all(_positive(v) for v in l2) and l2[0] != l2[1], f"{line}: the {head} head did not move")
             out["head_l2"][head] = l2
-        out.update(realised_weights=realised, soft_temperature=soft["temperature"], rows=rows)
+        out.update(realised_weights=realised, soft_temperature=soft["temperature"] if soft_on else None, rows=rows)
     else:
         require(AUX_RECORD not in s, f"{line}: unexpected auxiliary-target record")
 

@@ -25,8 +25,8 @@ OWN_REV = vmt.OWN_REV
 # The registration, written out a second time: a changed table in scripts/vk_checks.py fails here.
 REGISTERED = {
     "M": {},
-    "A8": {"w_soft": 8.0, "soft_policy_temp": 4.0, "w_future": 0.15},
-    "A1": {"w_soft": 1.0, "soft_policy_temp": 4.0, "w_future": 0.15},
+    "A": {"w_soft": 1.0, "soft_policy_temp": 4.0},
+    "U": {"w_future": 0.15},
     "S": {"policy_surprise_mix": 0.5},
 }
 ALL_OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0,
@@ -73,8 +73,9 @@ def _vk_run(tmp: Path, p: vmt.Parent) -> Path:
 
 
 def test_four_lines_twenty_four_generations_and_the_registered_levers():
-    """Mutants caught here: S given A8's settings, A1's soft weight zeroed, the surprise mix dropped."""
-    assert vk_checks.LINES == ("M", "A8", "A1", "S")
+    """Mutants caught here: A and U swapped, S given A's settings, A's soft weight zeroed, the surprise mix
+    dropped."""
+    assert vk_checks.LINES == ("M", "A", "U", "S")
     assert vk_checks.N == 24
     assert vk_checks.LEVERS == REGISTERED
     assert vk_checks.COMMON == {"trunk_grad_probe": True}
@@ -129,7 +130,7 @@ def test_every_lines_settings_validate_and_record_themselves():
     assert not set(ts) & set(vk_checks.OFF)  # a parent sealed without the new fields
     c = {"config": {"settings": collect.CollectSettings(games=3840).recorded_settings()}}
     vk_checks.settings_round_trip(c, {"config": {"settings": ts}})
-    zeroed = {**vk_checks.LEVERS, "A1": {**vk_checks.LEVERS["A1"], "w_soft": 0.0}}
+    zeroed = {**vk_checks.LEVERS, "A": {**vk_checks.LEVERS["A"], "w_soft": 0.0}}
     with patch.object(vk_checks, "LEVERS", zeroed), pytest.raises(ValueError, match="soft_policy_temp"):
         vk_checks.settings_round_trip(c, {"config": {"settings": ts}})
     unknown = {**vk_checks.LEVERS, "S": {"policy_surprise": 0.5}}
@@ -158,7 +159,7 @@ def _child_phase(line: str, lever: dict) -> _Phase:
     return _Phase(line, {**learn.recorded_settings(base), "trunk_grad_probe": True, **lever}, vmt.LR, 0.25, "sqrt")
 
 
-@pytest.mark.parametrize("line", ["M", "A8", "A1", "S"])
+@pytest.mark.parametrize("line", ["M", "A", "U", "S"])
 def test_each_lines_lever_reaches_the_childs_settings_object(line):
     from scripts import rl_vk_phase
 
@@ -168,13 +169,18 @@ def test_each_lines_lever_reaches_the_childs_settings_object(line):
 
 
 @pytest.mark.parametrize(("line", "lever"), [
-    ("S", REGISTERED["A8"]),                                  # S given A8's settings
-    ("A8", REGISTERED["A1"]),                                 # the other soft weight
-    ("A1", {"w_future": 0.15}),                               # A1's soft weight dropped (and with it the temperature)
+    ("S", REGISTERED["A"]),                                   # S given A's settings
+    ("A", REGISTERED["U"]),                                   # A and U swapped
+    ("U", REGISTERED["A"]),
+    ("A", {**REGISTERED["A"], **REGISTERED["U"]}),            # both auxiliary terms in one line (the dropped pair)
+    ("U", {**REGISTERED["A"], **REGISTERED["U"]}),
+    ("A", {"w_soft": 8.0, "soft_policy_temp": 4.0}),          # the dropped soft weight
+    ("A", {"w_soft": 1.0}),                                   # the temperature left at its default
+    ("U", {}),                                                # the future weight dropped
     ("S", {}),                                                # the surprise mix dropped
     ("M", REGISTERED["S"]),                                   # a lever on the control
-    ("A8", {**REGISTERED["A8"], "w_moves_left": 0.02}),       # moves-left stays 0 everywhere
-    ("A8", {**REGISTERED["A8"], "policy_surprise_mix": 0.5}),  # two arms' levers in one line
+    ("A", {**REGISTERED["A"], "w_moves_left": 0.02}),         # moves-left stays 0 everywhere
+    ("U", {**REGISTERED["U"], "policy_surprise_mix": 0.5}),   # two arms' levers in one line
 ])
 def test_a_swapped_or_dropped_lever_is_refused_by_the_child(line, lever):
     from scripts import rl_vk_phase
@@ -190,7 +196,9 @@ def _probe(line: str) -> dict:
     lever = REGISTERED[line]
     weights = {"policy": 1.0, "wdl": 0.25}
     if "w_soft" in lever:
-        weights.update(soft_policy=lever["w_soft"], future_policy=lever["w_future"])
+        weights.update(soft_policy=lever["w_soft"])
+    if "w_future" in lever:
+        weights.update(future_policy=lever["w_future"])
     terms = {t: {"weight": w, "grad_norm": 0.5, "share": 1 / len(weights)} for t, w in weights.items()}
     # read off the tensor batch handed to the loss: present only when that batch carries the weight
     batch = {"policy_row_weight": {"min": 0.5, "max": 3.9}} if "policy_surprise_mix" in lever else {}
@@ -203,17 +211,21 @@ def _summary(line: str, g: int = 5) -> dict:
     lever = REGISTERED[line]
     window = (str(g - 1), str(g))
     s: dict = {"losses": {"loss": 2.1, "policy_loss": 1.5, "wdl_loss": 0.6}, "trunk_grad_probe": _probe(line)}
-    if "w_soft" in lever:
-        s["losses"].update(soft_policy_loss=2.5, future_policy_loss=1.9)
+    soft, future = "w_soft" in lever, "w_future" in lever
+    if soft or future:  # the record names only the term the line trains (the other weight is realised as 0)
+        own = {"soft_policy_loss": 2.5} if soft else {"future_policy_loss": 1.9}
+        head = "policy_soft" if soft else "policy_future"
+        s["losses"].update(own)
         s["aux_targets"] = {
-            "realised_weights": {"w_soft": lever["w_soft"], "w_future": lever["w_future"], "w_moves_left": 0.0},
-            "losses": {"soft_policy_loss": 2.5, "future_policy_loss": 1.9},
-            "rows": {x: {"network_turn_rows": 100, "policy_rows": 100, "soft_rows": 100, "future_rows": 90,
-                         "future_rows_with_legal_mask": 90} for x in window},
+            "realised_weights": {"w_soft": lever.get("w_soft", 0.0), "w_future": lever.get("w_future", 0.0),
+                                 "w_moves_left": 0.0},
+            "losses": dict(own),
+            "rows": {x: {"network_turn_rows": 100, "policy_rows": 100,
+                         **({"soft_rows": 100} if soft else {"future_rows": 90, "future_rows_with_legal_mask": 90})}
+                     for x in window},
             "soft_target": {"temperature": lever["soft_policy_temp"], "source": "stored", "rows": 200,
-                            "main_policy_rows": 200},
-            "head_param_l2_start": {"policy_soft": {"l2": 3.0}, "policy_future": {"l2": 2.0}},
-            "head_param_l2_end": {"policy_soft": {"l2": 3.1}, "policy_future": {"l2": 2.2}}}
+                            "main_policy_rows": 200} if soft else None,
+            "head_param_l2_start": {head: {"l2": 3.0}}, "head_param_l2_end": {head: {"l2": 3.1}}}
     if "policy_surprise_mix" in lever:
         s["policy_surprise"] = {
             "mix": lever["policy_surprise_mix"],
@@ -226,7 +238,9 @@ def _summary(line: str, g: int = 5) -> dict:
     return json.loads(json.dumps(s))
 
 
-AUX_RECORD_OF_A8 = _summary("A8")["aux_targets"]
+AUX_RECORD_OF_A = _summary("A")["aux_targets"]
+AUX_RECORD_OF_U = _summary("U")["aux_targets"]
+TERM = {"weight": 1.0, "grad_norm": 0.5, "share": 0.2}
 
 
 def _edit(d: dict, path: tuple, value) -> dict:
@@ -241,16 +255,23 @@ def _edit(d: dict, path: tuple, value) -> dict:
     return out
 
 
-@pytest.mark.parametrize("line", ["M", "A8", "A1", "S"])
+@pytest.mark.parametrize("line", ["M", "A", "U", "S"])
 def test_lever_check_accepts_each_lines_own_summary_and_reports_what_it_saw(line):
     seen = vk_checks.lever_live(line, _summary(line), (4, 5))
     assert set(seen["trunk_grad"]) == {"before", "after"}
     assert seen["losses"]["policy_loss"] == 1.5
-    if line in ("A8", "A1"):
-        assert seen["realised_weights"]["w_soft"] == REGISTERED[line]["w_soft"]
+    if line == "A":
+        assert seen["realised_weights"] == {"w_soft": 1.0, "w_future": 0.0, "w_moves_left": 0.0}
         assert seen["soft_temperature"] == 4.0
-        assert seen["head_l2"] == {"policy_soft": [3.0, 3.1], "policy_future": [2.0, 2.2]}
-        assert set(seen["trunk_grad"]["before"]) == {"policy", "wdl", "soft_policy", "future_policy"}
+        assert seen["head_l2"] == {"policy_soft": [3.0, 3.1]}
+        assert set(seen["trunk_grad"]["before"]) == {"policy", "wdl", "soft_policy"}
+        assert "future_policy_loss" not in seen["losses"]
+    elif line == "U":
+        assert seen["realised_weights"] == {"w_soft": 0.0, "w_future": 0.15, "w_moves_left": 0.0}
+        assert seen["soft_temperature"] is None
+        assert seen["head_l2"] == {"policy_future": [3.0, 3.1]}
+        assert set(seen["trunk_grad"]["before"]) == {"policy", "wdl", "future_policy"}
+        assert "soft_policy_loss" not in seen["losses"]
     else:
         assert "realised_weights" not in seen
         assert set(seen["trunk_grad"]["before"]) == {"policy", "wdl"}
@@ -262,22 +283,39 @@ def test_lever_check_accepts_each_lines_own_summary_and_reports_what_it_saw(line
 
 
 @pytest.mark.parametrize(("line", "path", "value"), [
-    ("A8", ("aux_targets",), _edit),                                         # the record is absent
-    ("A8", ("aux_targets", "losses", "soft_policy_loss"), 0.0),               # a zero soft loss
-    ("A8", ("aux_targets", "losses", "future_policy_loss"), None),            # no future loss value
-    ("A8", ("losses", "future_policy_loss"), _edit),                          # the loss column is missing
-    ("A8", ("aux_targets", "realised_weights", "w_soft"), 1.0),               # A1's weight reached the loss
-    ("A1", ("aux_targets", "realised_weights", "w_soft"), 0.0),               # the weight was zeroed
-    ("A1", ("aux_targets", "realised_weights", "w_future"), 0.0),
-    ("A8", ("aux_targets", "realised_weights", "w_moves_left"), 0.02),        # moves-left must stay 0
-    ("A8", ("aux_targets", "soft_target", "temperature"), 2.0),               # the default temperature
-    ("A8", ("aux_targets", "rows", "4", "future_rows"), 0),                   # a window generation without targets
-    ("A8", ("aux_targets", "rows", "5"), _edit),
-    ("A8", ("aux_targets", "head_param_l2_end", "policy_soft", "l2"), 3.0),   # the soft head did not move
-    ("A1", ("aux_targets", "head_param_l2_end", "policy_future", "l2"), 2.0),
-    ("A8", ("trunk_grad_probe", "before", "terms", "soft_policy"), _edit),    # the term never reached the trunk
-    ("A8", ("trunk_grad_probe", "after", "terms", "future_policy", "grad_norm"), 0.0),
-    ("A8", ("trunk_grad_probe", "before", "terms", "soft_policy", "weight"), 1.0),
+    ("A", ("aux_targets",), _edit),                                          # the record is absent
+    ("U", ("aux_targets",), _edit),
+    ("A", ("aux_targets", "losses", "soft_policy_loss"), 0.0),                # a zero soft loss
+    ("U", ("aux_targets", "losses", "future_policy_loss"), None),             # no future loss value
+    ("A", ("losses", "soft_policy_loss"), _edit),                             # the loss column is missing
+    ("U", ("losses", "future_policy_loss"), _edit),
+    ("A", ("aux_targets", "realised_weights", "w_soft"), 8.0),                # the dropped weight reached the loss
+    ("A", ("aux_targets", "realised_weights", "w_soft"), 0.0),                # the weight was zeroed
+    ("U", ("aux_targets", "realised_weights", "w_future"), 0.0),
+    ("A", ("aux_targets", "realised_weights", "w_moves_left"), 0.02),         # moves-left must stay 0
+    ("A", ("aux_targets", "soft_target", "temperature"), 2.0),                # the default temperature
+    ("A", ("aux_targets", "rows", "4", "soft_rows"), 0),                      # a window generation without targets
+    ("U", ("aux_targets", "rows", "4", "future_rows"), 0),
+    ("A", ("aux_targets", "rows", "5"), _edit),
+    ("A", ("aux_targets", "head_param_l2_end", "policy_soft", "l2"), 3.0),    # the soft head did not move
+    ("U", ("aux_targets", "head_param_l2_end", "policy_future", "l2"), 3.0),  # the future head did not move
+    ("A", ("trunk_grad_probe", "before", "terms", "soft_policy"), _edit),     # the term never reached the trunk
+    ("U", ("trunk_grad_probe", "after", "terms", "future_policy", "grad_norm"), 0.0),
+    ("A", ("trunk_grad_probe", "before", "terms", "soft_policy", "weight"), 8.0),
+    # One lever a line: A shows nothing of the future term, U nothing of the soft term.
+    ("A", ("aux_targets", "realised_weights", "w_future"), 0.15),             # the future weight reached A's loss
+    ("U", ("aux_targets", "realised_weights", "w_soft"), 1.0),                # the soft weight reached U's loss
+    ("A", ("trunk_grad_probe", "after", "terms", "future_policy"), TERM),     # the other term in the probe
+    ("U", ("trunk_grad_probe", "before", "terms", "soft_policy"), TERM),
+    ("A", ("losses", "future_policy_loss"), 1.9),                             # the other term's loss column
+    ("U", ("losses", "soft_policy_loss"), 2.5),
+    ("A", ("aux_targets", "losses", "future_policy_loss"), 1.9),              # ... its loss value in the record
+    ("U", ("aux_targets", "losses", "soft_policy_loss"), 2.5),
+    ("A", ("aux_targets", "rows", "5", "future_rows"), 90),                   # ... its target rows
+    ("U", ("aux_targets", "rows", "4", "soft_rows"), 100),
+    ("A", ("aux_targets", "head_param_l2_end", "policy_future"), {"l2": 2.0}),  # ... its head
+    ("U", ("aux_targets", "head_param_l2_start", "policy_soft"), {"l2": 2.0}),
+    ("U", ("aux_targets", "soft_target"), AUX_RECORD_OF_A["soft_target"]),    # a soft target derived for U
     ("S", ("policy_surprise",), _edit),                                       # the record is absent
     ("S", ("policy_surprise", "mix"), 0.25),
     ("S", ("policy_surprise", "generations", "5", "weight", "max"), 0.5),     # max equals min: every weight alike
@@ -291,8 +329,8 @@ def test_lever_check_accepts_each_lines_own_summary_and_reports_what_it_saw(line
     ("S", ("trunk_grad_probe", "after", "policy_row_weight", "max"), 0.5),    # every row of the batch alike
     ("S", ("trunk_grad_probe", "before", "policy_row_weight"), {"min": 1.0, "max": 1.0}),
     ("M", ("trunk_grad_probe", "before", "policy_row_weight"), {"min": 0.5, "max": 3.9}),  # a weight on the control
-    ("A8", ("trunk_grad_probe", "after", "policy_row_weight"), {"min": 0.5, "max": 3.9}),
-    ("A1", ("trunk_grad_probe", "before", "policy_row_weight"), {"min": 1.0, "max": 1.0}),
+    ("A", ("trunk_grad_probe", "after", "policy_row_weight"), {"min": 0.5, "max": 3.9}),
+    ("U", ("trunk_grad_probe", "before", "policy_row_weight"), {"min": 1.0, "max": 1.0}),
     ("S", ("policy_surprise", "generations", "4", "weight_max"), _edit),      # the readings the operator sees
     ("S", ("policy_surprise", "generations", "5", "one_hot"), _edit),
     ("S", ("policy_surprise", "cap"), 4.5),                                   # a cap that is not registered
@@ -304,8 +342,10 @@ def test_lever_check_accepts_each_lines_own_summary_and_reports_what_it_saw(line
     ("M", ("trunk_grad_probe", "before", "terms", "soft_policy"), {"weight": 8.0, "grad_norm": 0.5, "share": 0.3}),
     ("M", ("trunk_grad_probe", "after", "terms", "future_policy"), {"weight": 0.15, "grad_norm": 0.5, "share": 0.1}),
     ("S", ("trunk_grad_probe", "before", "terms", "soft_policy"), {"weight": 8.0, "grad_norm": 0.5, "share": 0.3}),
-    ("M", ("aux_targets",), AUX_RECORD_OF_A8),                                # the record alone, nothing else changed
-    ("S", ("aux_targets",), AUX_RECORD_OF_A8),
+    ("M", ("aux_targets",), AUX_RECORD_OF_A),                                 # the record alone, nothing else changed
+    ("S", ("aux_targets",), AUX_RECORD_OF_A),
+    ("M", ("aux_targets",), AUX_RECORD_OF_U),
+    ("S", ("aux_targets",), AUX_RECORD_OF_U),
     ("S", ("losses", "future_policy_loss"), 1.9),
     ("S", ("trunk_grad_probe", "after"), _edit),
 ])
@@ -315,8 +355,7 @@ def test_lever_check_rejects_a_summary_that_shows_the_lever_inert(line, path, va
         vk_checks.lever_live(line, _edit(_summary(line), path, value), (4, 5))
 
 
-@pytest.mark.parametrize("line", ["A8", "A1"])
-@pytest.mark.parametrize("column", ["soft_policy_loss", "future_policy_loss"])
+@pytest.mark.parametrize(("line", "column"), [("A", "soft_policy_loss"), ("U", "future_policy_loss")])
 @pytest.mark.parametrize("value", [0.0, -1.0, None])
 def test_lever_check_needs_a_positive_auxiliary_loss(line, column, value):
     """The same non-positive value in the record and in the loss columns: a term that was in the loss at weight
@@ -327,7 +366,8 @@ def test_lever_check_needs_a_positive_auxiliary_loss(line, column, value):
 
 
 @pytest.mark.parametrize(("line", "other"), [
-    ("M", "A8"), ("M", "S"), ("S", "A8"), ("A8", "S"), ("A8", "A1"), ("A1", "A8"), ("S", "M"), ("A1", "M")])
+    ("M", "A"), ("M", "U"), ("M", "S"), ("S", "A"), ("S", "U"), ("A", "S"), ("U", "S"), ("A", "U"), ("U", "A"),
+    ("S", "M"), ("A", "M"), ("U", "M")])
 def test_lever_check_rejects_another_lines_summary(line, other):
     """M must show the absence of all three records; an arm must show its own lever and no other."""
     with pytest.raises(ValueError, match=line):
@@ -349,7 +389,7 @@ def test_surprise_readings_reach_the_health_line_and_a_cap_is_one_table_entry(mo
     monkeypatch.setitem(vk_checks.LEVERS, "S", {"policy_surprise_mix": 0.5, "policy_surprise_cap": 5.0})
     assert vk_checks.lever_values("S")["policy_surprise_cap"] == 5.0
     assert vk_checks.line_settings({"lr": 1e-3}, "S")["policy_surprise_cap"] == 5.0
-    assert vk_checks.lever_values("A8")["policy_surprise_cap"] == 0.0
+    assert vk_checks.lever_values("A")["policy_surprise_cap"] == 0.0
     with pytest.raises((ValueError, KeyError), match="cap"):
         vk_checks.lever_live("S", _summary("S"), (4, 5))  # the cap never reached the weights
     capped = _edit(_summary("S"), ("policy_surprise", "cap"), 5.0)
@@ -363,7 +403,7 @@ def test_surprise_readings_reach_the_health_line_and_a_cap_is_one_table_entry(mo
 
 def test_lever_check_reads_the_phases_own_window():
     with pytest.raises(ValueError, match="rows"):
-        vk_checks.lever_live("A8", _summary("A8", g=5), (5, 6))
+        vk_checks.lever_live("A", _summary("A", g=5), (5, 6))
     with pytest.raises(ValueError, match="generations"):
         vk_checks.lever_live("S", _summary("S", g=5), (5, 6))
 
@@ -406,7 +446,7 @@ def test_the_claim_readers_see_what_a_real_collect_and_checkpoint_store(trained)
     for lever, names in vk_checks.STORED.items():
         assert set(names) <= set(fields)
         assert (fields[vk_checks.STORED_FLAG[lever]] or 0) > 0
-    names = vk_checks.checkpoint_names(Path(trained["A8"]["outputs"]["model"]["path"]))
+    names = vk_checks.checkpoint_names(Path(trained["A"]["outputs"]["model"]["path"]))
     assert any(".policy_soft." in f".{n}" for n in names)
     assert any(".policy_future." in f".{n}" for n in names)
 
@@ -466,7 +506,7 @@ def test_claim_refuses_a_parent_that_cannot_feed_a_lever_before_the_permit_is_us
     assert not (tmp_path / "VK-20261219").exists()
 
 
-@pytest.mark.parametrize("line", ["M", "A8", "A1", "S"])
+@pytest.mark.parametrize("line", ["M", "A", "U", "S"])
 def test_a_real_learn_phase_shows_its_own_lever_live_and_no_other(trained, line):
     """The check against the records the learn step really writes (not a hand-built summary): each line's sealed
     manifest records its registered settings and passes its own lever check, and fails every other line's."""
@@ -584,7 +624,7 @@ def _own_generation(run: Path, line: str, g: int, rev: str, settings: dict) -> N
                      "outputs": outs, "config": {"arch": vmt.ARCH, "settings": settings}})
 
 
-@pytest.mark.parametrize("line", ["M", "A8", "A1", "S"])
+@pytest.mark.parametrize("line", ["M", "A", "U", "S"])
 def test_parent_boundary_without_the_new_fields_is_accepted_at_the_fork_only(tmp_path, line):
     """Generation B was sealed at the parent's revision without any lever field: accepted as the parent of
     generation B+1 in every line. Every later generation must carry VK's revision and the line's settings."""
@@ -601,7 +641,7 @@ def test_parent_boundary_without_the_new_fields_is_accepted_at_the_fork_only(tmp
     assert phase.collect == vmt.COLLECT_SETTINGS  # the parent's collection in every line
     assert (phase.lr, phase.w_wdl, phase.heads_only) == (vmt.LR, 0.1, True)
     own = phase.train
-    other = {**inherited, "trunk_grad_probe": True, **REGISTERED["A8" if line != "A8" else "S"]}
+    other = {**inherited, "trunk_grad_probe": True, **REGISTERED["A" if line != "A" else "S"]}
     _own_generation(run, line, 4, vmt.PARENT_REV, own)  # the parent's pin on a generation this run wrote
     with pytest.raises(ValueError, match="unexpected git"):
         vk_checks.VkPhase(run, line, 5)
@@ -622,7 +662,7 @@ def test_start_record_must_carry_the_registered_levers(tmp_path):
     run = _vk_run(tmp_path, p)
     vk_checks.prepare(run)
     si = json.loads((run / "start.json").read_text())
-    si["levers"]["S"] = si["levers"]["A8"]
+    si["levers"]["S"] = si["levers"]["A"]
     (run / "start.json").unlink()
     write(run / "start.json", si)
     with pytest.raises(ValueError, match="unregistered levers"):
@@ -635,7 +675,7 @@ def _weighting(g: int) -> dict:
         "realised_weight_range": [0.3, 2.1], "verification": {str(g - 1): {}, str(g): {}}}}
 
 
-@pytest.mark.parametrize("line", ["M", "A8", "A1", "S"])
+@pytest.mark.parametrize("line", ["M", "A", "U", "S"])
 def test_the_generation_check_rejects_an_inert_lever(tmp_path, line):
     """Through the phase's own train check hook, the one both the child and the supervisor run."""
     p = _parent(tmp_path)
@@ -659,7 +699,7 @@ def test_plan_is_identity_then_twenty_four_interleaved_rounds():
     jobs = vk_control.plan(351)
     assert len(jobs) == 1 + 4 * 24
     assert jobs[0] == {"label": "I", "kind": "identity"}
-    assert [j["label"] for j in jobs[1:10]] == ["M-352", "A8-352", "A1-352", "S-352", "M-353", "A8-353", "A1-353",
+    assert [j["label"] for j in jobs[1:10]] == ["M-352", "A-352", "U-352", "S-352", "M-353", "A-353", "U-353",
                                                 "S-353", "M-354"]
     assert jobs[-1] == {"label": "S-375", "kind": "generation", "line": "S", "generation": 375}
     for i, line in enumerate(vk_checks.LINES):
@@ -667,7 +707,7 @@ def test_plan_is_identity_then_twenty_four_interleaved_rounds():
         assert [j["generation"] for j in mine] == list(range(352, 376))
         assert all(jobs[1:].index(j) % 4 == i for j in mine)
     assert len({j["label"] for j in jobs}) == len(jobs)
-    assert [j["label"] for j in vk_control.plan(447)[1:5]] == ["M-448", "A8-448", "A1-448", "S-448"]
+    assert [j["label"] for j in vk_control.plan(447)[1:5]] == ["M-448", "A-448", "U-448", "S-448"]
 
 
 def test_claim_disk_is_four_copies_and_ninety_six_generation_jobs():
@@ -728,11 +768,11 @@ def test_canonical_commands_and_permit_roster_name_the_vk_supervisor(tmp_path):
 
 
 def test_health_line_names_the_line_and_carries_collect_and_learn_seconds():
-    row = {k: i for i, k in enumerate(vk_control.HEALTH)} | {"ns": 5, "other": 1, "line": "A8"}
+    row = {k: i for i, k in enumerate(vk_control.HEALTH)} | {"ns": 5, "other": 1, "line": "A"}
     out = vk_control.health(row, 3 * 2**30)
     assert set(out) == {*vk_control.HEALTH, "ns", "free_gib"}
     assert {"line", "collect_wall_s", "train_wall_s", "lever"} <= set(vk_control.HEALTH)
-    assert out["line"] == "A8"
+    assert out["line"] == "A"
     assert out["free_gib"] == 3.0
 
 
@@ -740,17 +780,17 @@ def test_elapsed_job_time_is_counted_per_line():
     def job(name, code, ns, recovered=None):
         return {"name": name, "code": code, "ns": ns, "recovered": recovered, "interrupted": None}
 
-    jobs = [job("I_a00_0", 0, 7), job("M-352_a00_0", 0, 100), job("A8-352_a00_0", 8, 3), job("A8-352_a00_1", 0, 110),
-            job("A1-352_a00_0", -15, 40), job("A1-352_a01_0", 0, 105), job("S-352_a01_0", None, 90, "mtime"),
+    jobs = [job("I_a00_0", 0, 7), job("M-352_a00_0", 0, 100), job("A-352_a00_0", 8, 3), job("A-352_a00_1", 0, 110),
+            job("U-352_a00_0", -15, 40), job("U-352_a01_0", 0, 105), job("S-352_a01_0", None, 90, "mtime"),
             job("M-353_a01_0", 0, 101), job("S-353_a01_0", -15, 99, "child finished before the stop")]
     out = vk_checks.elapsed_by_line(jobs)
     assert out["M"] == {"job_ns": 201, "generations": 2, "lost_ns": 0}
-    assert out["A8"] == {"job_ns": 110, "generations": 1, "lost_ns": 0}  # the refusal is not work
-    assert out["A1"] == {"job_ns": 105, "generations": 1, "lost_ns": 40}  # the interrupted attempt is lost time
+    assert out["A"] == {"job_ns": 110, "generations": 1, "lost_ns": 0}  # the refusal is not work
+    assert out["U"] == {"job_ns": 105, "generations": 1, "lost_ns": 40}  # the interrupted attempt is lost time
     assert out["S"] == {"job_ns": 189, "generations": 2, "lost_ns": 0}
-    unknown = vk_checks.elapsed_by_line([*jobs, job("A8-353_a01_0", None, None, "launch log mtime only")])
-    assert unknown["A8"]["job_ns"] is None
-    assert unknown["A8"]["generations"] == 2
+    unknown = vk_checks.elapsed_by_line([*jobs, job("A-353_a01_0", None, None, "launch log mtime only")])
+    assert unknown["A"]["job_ns"] is None
+    assert unknown["A"]["generations"] == 2
 
 
 # ── The interleaved walk: pause, resume with the right next line, per-line stop, recount ──
@@ -777,13 +817,13 @@ def test_replay_accepts_refusal_then_success_on_an_arms_job(tmp_path):
     run, si = _run_dir(tmp_path)
     s = vk_control.Run(si, False)
     spec = s.plan[2]
-    assert spec["label"] == "A8-352"
+    assert spec["label"] == "A-352"
     assert s.argv(spec)[2:4] == [str(vk_control.PHASE), "generation"]
-    assert s.argv(spec)[-4:] == ["--line", "A8", "--generation", "352"]
-    assert s.dest(spec) == run / "A8/loop/gen_0352"
+    assert s.argv(spec)[-4:] == ["--line", "A", "--generation", "352"]
+    assert s.dest(spec) == run / "A/loop/gen_0352"
     ns = vk_control.NS
     for i, (begin, code, log) in enumerate(((1, 8, REFUSED_LOG), (31, 0, OK_LOG))):
-        name = f"A8-352_a00_{i}"
+        name = f"A-352_a00_{i}"
         (run / "jobs" / f"{name}.log").write_text(log)
         write(run / "jobs" / f"{name}.json", {
             "request": s.request(spec, 0), "wall": begin * ns, "begin": begin * ns, "end": (begin + 10) * ns,
@@ -794,11 +834,11 @@ def test_replay_accepts_refusal_then_success_on_an_arms_job(tmp_path):
     assert [r["code"] for r in replay.trace] == [8, 0]
     assert vk_control.first_unsealed(run) == replay.plan[0]  # the identity job is still open
     # A log admitted under another tool's name is not this supervisor's child.
-    (run / "jobs/A8-352_a00_1.log").write_text("gpu_gate: rl_vm_phase: OK\nVM_ADMITTED\n")
-    rec = json.loads((run / "jobs/A8-352_a00_1.json").read_text())
-    rec["log"] = sha(run / "jobs/A8-352_a00_1.log")
-    (run / "jobs/A8-352_a00_1.json").unlink()
-    write(run / "jobs/A8-352_a00_1.json", rec)
+    (run / "jobs/A-352_a00_1.log").write_text("gpu_gate: rl_vm_phase: OK\nVM_ADMITTED\n")
+    rec = json.loads((run / "jobs/A-352_a00_1.json").read_text())
+    rec["log"] = sha(run / "jobs/A-352_a00_1.log")
+    (run / "jobs/A-352_a00_1.json").unlink()
+    write(run / "jobs/A-352_a00_1.json", rec)
     with pytest.raises(ValueError, match="no fresh admission"):
         vk_control.Run(si, False).job(2)
 
@@ -806,10 +846,10 @@ def test_replay_accepts_refusal_then_success_on_an_arms_job(tmp_path):
 def test_resume_without_prepared_moves_all_four_forks(tmp_path):
     run, _ = _run_dir(tmp_path)
     (run / "prepared.json").unlink()
-    for line in vk_checks.LINES[:3]:  # the copy was interrupted while writing A1
+    for line in vk_checks.LINES[:3]:  # the copy was interrupted while writing U
         (run / line / "loop").mkdir(parents=True)
     (run / "prepared.pending").write_text("{}")
-    assert set(vk_control.move_aside(run, 1)) == {"M", "A8", "A1", "prepared.pending"}
+    assert set(vk_control.move_aside(run, 1)) == {"M", "A", "U", "prepared.pending"}
 
 
 def _row(line: str, g: int, played_out: int = 100, wrong: int = 0) -> dict:
@@ -900,27 +940,27 @@ class _Walk:
 
 
 def test_pause_then_resume_continues_with_the_right_next_line(tmp_path, capsys):
-    """A marker stops the run inside A1's first generation. The resume replays that job and goes on with S, never
+    """A marker stops the run inside U's first generation. The resume replays that job and goes on with S, never
     back to M and never skipping a line; the run seals and verify recounts it."""
-    with _Walk(tmp_path, {"A1-2"}, {}) as w:
+    with _Walk(tmp_path, {"U-2"}, {}) as w:
         assert vk_control.execute(w.si) == vk_control.EXIT_PAUSED
-        assert w.launched == ["I", "M-2", "A8-2", "A1-2"]
+        assert w.launched == ["I", "M-2", "A-2", "U-2"]
         first = vk_control.first_unsealed(w.run)
         assert first is not None
-        assert first["label"] == "A1-2"
+        assert first["label"] == "U-2"
         assert w.resume() == 0
-        assert w.launched == ["I", "M-2", "A8-2", "A1-2", "A1-2", "S-2", "M-3", "A8-3", "A1-3", "S-3"]
+        assert w.launched == ["I", "M-2", "A-2", "U-2", "U-2", "S-2", "M-3", "A-3", "U-3", "S-3"]
         att = json.loads((w.run / "attempts/01.json").read_text())
-        assert att["aside"] == ["A1/loop/gen_0002"]  # only the interrupted job's partial output moved
-        assert (w.run / "aside/01/A1/loop/gen_0002/collect").is_dir()
-        assert (w.run / "A8/loop/gen_0002/phase.json").exists()
+        assert att["aside"] == ["U/loop/gen_0002"]  # only the interrupted job's partial output moved
+        assert (w.run / "aside/01/U/loop/gen_0002/collect").is_dir()
+        assert (w.run / "A/loop/gen_0002/phase.json").exists()
         end = sha(w.run / "end.json")
         out = vk_control.recount(w.a, end)
     health = [json.loads(x[7:]) for x in capsys.readouterr().out.splitlines() if x.startswith("health ")]
-    # The first attempt validated M and A8; the resume's walk validates them again, then goes on.
+    # The first attempt validated M and A; the resume's walk validates them again, then goes on.
     assert [(h["line"], h["generation"]) for h in health] == [
-        ("M", 2), ("A8", 2),
-        ("M", 2), ("A8", 2), ("A1", 2), ("S", 2), ("M", 3), ("A8", 3), ("A1", 3), ("S", 3)]
+        ("M", 2), ("A", 2),
+        ("M", 2), ("A", 2), ("U", 2), ("S", 2), ("M", 3), ("A", 3), ("U", 3), ("S", 3)]
     assert all(h["collect_wall_s"] == 250.0 and h["train_wall_s"] == 60.0 and h["lever"]["line"] == h["line"]
                for h in health)
     assert set(out["continue_from"]) == set(vk_checks.LINES)
@@ -932,7 +972,7 @@ def test_pause_then_resume_continues_with_the_right_next_line(tmp_path, capsys):
         assert out["elapsed"][line]["generations"] == 2
         assert out["elapsed"][line]["job_s"] > 0
         assert [r["generation"] for r in out["health"][line]] == [2, 3]
-    assert out["elapsed"]["A1"]["lost_s"] > 0  # the interrupted attempt, counted apart
+    assert out["elapsed"]["U"]["lost_s"] > 0  # the interrupted attempt, counted apart
     assert out["elapsed"]["M"]["lost_s"] == 0
     assert out["stopped_lines"] == {}
     assert out["attempts"] == 2
@@ -949,11 +989,11 @@ def test_an_arms_false_resignation_stop_ends_that_arm_only(tmp_path):
     """VLC's rule: an arm's stop skips its later generations and the other lines go on to the end seal."""
     with _Walk(tmp_path, set(), {"S": 60}) as w:
         assert vk_control.execute(w.si) == 0
-        assert w.launched == ["I", "M-2", "A8-2", "A1-2", "S-2", "M-3", "A8-3", "A1-3"]
+        assert w.launched == ["I", "M-2", "A-2", "U-2", "S-2", "M-3", "A-3", "U-3"]
         assert vk_control.stopped_lines(w.run) == {"S": 2}
         out = vk_control.recount(w.a, sha(w.run / "end.json"))
     assert out["stopped_lines"] == {"S": 2}
-    assert set(out["continue_from"]) == {"M", "A8", "A1"}
+    assert set(out["continue_from"]) == {"M", "A", "U"}
     assert out["elapsed"]["S"]["generations"] == 1
     assert not (w.run / "S/loop/gen_0003").exists()
 
@@ -969,13 +1009,13 @@ def test_the_controls_false_resignation_stop_is_terminal(tmp_path):
 def test_a_generation_that_fails_the_lever_check_stops_the_run(tmp_path):
     """Rejected like any other invalid generation: terminal, and no later line is dispatched."""
     def check(_run, line, g):
-        if line == "A8":
-            raise ValueError("A8: the policy_soft head did not move")
+        if line == "A":
+            raise ValueError("A: the policy_soft head did not move")
         return _row(line, g)
 
     with _Walk(tmp_path, set(), {}) as w, patch.object(vk_checks, "check_generation", check):
         assert vk_control.execute(w.si) == vk_control.EXIT_STOPPED
-        assert w.launched == ["I", "M-2", "A8-2"]
+        assert w.launched == ["I", "M-2", "A-2"]
         assert "did not move" in json.loads((w.run / "stopped.json").read_text())["reason"]
 
 

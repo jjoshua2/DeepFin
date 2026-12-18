@@ -17,7 +17,7 @@ from scripts import vm_panel as vp
 B = 351
 START = {"base": B, "stopped": {}}
 RUNGS = {"100": "e2350", "256": "n768"}
-LINES = ("M", "A8", "A1", "S")
+LINES = ("M", "A", "U", "S")
 EQUAL = {line: {"job_ns": 1000, "generations": 24, "lost_ns": 0} for line in LINES}
 
 
@@ -38,7 +38,7 @@ def test_panel_is_128_cells_of_the_last_four_generations_of_every_line():
         assert r["generation"] == B + 21 + j
         assert r["rung"] == RUNGS[str(r["sims"])]
     # Within a chunk and depth the four lines are adjacent, M first: the fixed play order.
-    assert [r["line"] for r in rows[:8]] == ["M", "A8", "A1", "S", "M", "A8", "A1", "S"]
+    assert [r["line"] for r in rows[:8]] == ["M", "A", "U", "S", "M", "A", "U", "S"]
     assert rows[0]["label"] == "e2350_M-372_s100_c0"
     # The same chunks at the same depths in the same blocks as VM's panel.
     vm_rows = vp.plan({"base": 255}, RUNGS)
@@ -65,7 +65,7 @@ def test_cells_are_vms_match_arguments(monkeypatch, tmp_path):
     assert (a["--pair-offset"], a["--sims"]) == (b["--pair-offset"], b["--sims"]) == (["100"], ["100"])
     differing = {k for k in a if a[k] != b[k]}
     assert differing == {"--out-dir", "--label", "--pgn-event"}
-    assert a["--label"] == ["e2350_A8-372_s100_c1"]
+    assert a["--label"] == ["e2350_A-372_s100_c1"]
     assert a["--pgn-event"] == ["scratch-vk"]
 
 
@@ -83,12 +83,12 @@ def test_a_stopped_arm_has_no_cells():
     start = {"base": B, "stopped": {"S": 360}}
     rows = kp.plan(start, RUNGS)
     assert len(rows) == 96
-    assert {r["line"] for r in rows} == {"M", "A8", "A1"}
-    assert {r["line"] for r in kp.pilot_rows(start, "100", "e2350")} == {"M", "A8", "A1"}
+    assert {r["line"] for r in rows} == {"M", "A", "U"}
+    assert {r["line"] for r in kp.pilot_rows(start, "100", "e2350")} == {"M", "A", "U"}
 
 
-def _scores(m: float, a8: float, a1: float, s: float) -> dict[str, float]:
-    return {"M": m, "A8": a8, "A1": a1, "S": s}
+def _scores(m: float, a: float, u: float, s: float) -> dict[str, float]:
+    return {"M": m, "A": a, "U": u, "S": s}
 
 
 @pytest.mark.parametrize(("tried", "expected"), [
@@ -161,7 +161,7 @@ def _panel(arms: dict[str, list[float]]) -> dict:
 
 @pytest.mark.parametrize(("cycle", "word"), [("gain", "CLEAR GAIN"), ("harm", "HARM"), ("same", "NO CLEAR GAIN")])
 def test_arm_verdict_is_arm_minus_m_at_256(cycle, word):
-    out = kp.arm_verdict("A8", _panel({"A8": CYCLES[cycle]}), RUNGS, EQUAL)
+    out = kp.arm_verdict("A", _panel({"A": CYCLES[cycle]}), RUNGS, EQUAL)
     assert out["verdict"] == word
     assert out["reported_100"] == word
     assert out["unread"] == []
@@ -188,35 +188,41 @@ def test_256_decides_and_100_is_only_reported():
 
 
 def test_two_clear_gains_name_the_larger_point_as_the_next_main_line():
-    panel = _panel({"A8": CYCLES["more"], "A1": CYCLES["gain"], "S": CYCLES["same"]})
+    panel = _panel({"A": CYCLES["more"], "U": CYCLES["gain"], "S": CYCLES["same"]})
     arms = {arm: kp.arm_verdict(arm, panel, RUNGS, EQUAL) for arm in kp.ARMS}
-    assert [arms[a]["verdict"] for a in ("A8", "A1", "S")] == ["CLEAR GAIN", "CLEAR GAIN", "NO CLEAR GAIN"]
-    assert arms["A1"]["256"]["point"] > arms["A8"]["256"]["point"] > 0
+    assert [arms[a]["verdict"] for a in ("A", "U", "S")] == ["CLEAR GAIN", "CLEAR GAIN", "NO CLEAR GAIN"]
+    assert arms["U"]["256"]["point"] > arms["A"]["256"]["point"] > 0
     data = kp.decision(arms, {}, EQUAL)
-    assert data["next_main_line"] == "A1"
+    assert data["next_main_line"] == "U"
     assert data["unread_arms"] == []
-    swapped = {"A8": arms["A1"], "A1": arms["A8"], "S": arms["S"]}
-    assert kp.next_main_line(swapped) == "A8"
+    # Both auxiliary targets gained, each on its own: the decision says wave 2 adds the pair.
+    assert (data["clear_gains"], data["wave_2_adds_pair"]) == (["A", "U"], True)
+    one = kp.decision({**arms, "U": arms["S"]}, {}, EQUAL)
+    assert (one["clear_gains"], one["wave_2_adds_pair"], one["next_main_line"]) == (["A"], False, "A")
+    other = kp.decision({"A": arms["S"], "U": arms["U"], "S": arms["A"]}, {}, EQUAL)  # U and S gain: not the pair
+    assert (other["clear_gains"], other["wave_2_adds_pair"]) == (["U", "S"], False)
+    swapped = {"A": arms["U"], "U": arms["A"], "S": arms["S"]}
+    assert kp.next_main_line(swapped) == "A"
     assert kp.next_main_line(dict.fromkeys(kp.ARMS, arms["S"])) == "M"  # no clear gain: the lever stays off
     harm = kp.arm_verdict("S", _panel({"S": CYCLES["harm"]}), RUNGS, EQUAL)
-    assert kp.next_main_line({"A8": arms["S"], "A1": arms["S"], "S": harm}) == "M"
+    assert kp.next_main_line({"A": arms["S"], "U": arms["S"], "S": harm}) == "M"
 
 
 # ── UNREAD ─────────────────────────────────────────────────────────────────
 
 
 def test_unread_when_a_validity_band_is_violated():
-    out = kp.arm_verdict("A8", _panel({"A8": CYCLES["big"]}), RUNGS, EQUAL)  # the arm's mean score is 0.875
+    out = kp.arm_verdict("A", _panel({"A": CYCLES["big"]}), RUNGS, EQUAL)  # the arm's mean score is 0.875
     assert out["verdict"] == "UNREAD"
     assert out["unread"] == ["validity band at 256 simulations"]
     assert out["256"] == {"readable": False}
     # The block band alone: one block scores 0.95 while the arm's mean over the panel stays inside 0.25-0.75.
-    panel = _panel({"A8": CYCLES["same"]})
+    panel = _panel({"A": CYCLES["same"]})
     for c in kp.tm.BLOCKS[0]:
         for i in range(100 * c, 100 * (c + 1)):
-            panel[256, "A8"][i] = 0.0 if i % 20 == 0 else 1.0
-    assert sum(panel[256, "A8"].values()) / 1600 == pytest.approx(0.6125)
-    out = kp.arm_verdict("A8", panel, RUNGS, EQUAL)
+            panel[256, "A"][i] = 0.0 if i % 20 == 0 else 1.0
+    assert sum(panel[256, "A"].values()) / 1600 == pytest.approx(0.6125)
+    out = kp.arm_verdict("A", panel, RUNGS, EQUAL)
     assert (out["verdict"], out["reported_100"]) == ("UNREAD", "NO CLEAR GAIN")
 
 
@@ -224,8 +230,8 @@ def test_unread_when_a_validity_band_is_violated():
     (1000, "CLEAR GAIN"), (1050, "CLEAR GAIN"), (950, "CLEAR GAIN"), (1051, "UNREAD"), (949, "UNREAD"),
     (None, "UNREAD")])
 def test_unread_when_elapsed_time_differs_from_ms_by_more_than_five_percent(arm_ns, verdict):
-    elapsed = {**EQUAL, "A1": {"job_ns": arm_ns, "generations": 24, "lost_ns": 0}}
-    out = kp.arm_verdict("A1", _panel({"A1": CYCLES["gain"]}), RUNGS, elapsed)
+    elapsed = {**EQUAL, "U": {"job_ns": arm_ns, "generations": 24, "lost_ns": 0}}
+    out = kp.arm_verdict("U", _panel({"U": CYCLES["gain"]}), RUNGS, elapsed)
     assert out["verdict"] == verdict
     if verdict == "UNREAD":
         assert len(out["unread"]) == 1
@@ -263,13 +269,13 @@ def _decide_on(monkeypatch, tmp_path: Path, arms: dict[str, list[float]], *, sto
     return kp.decide(tmp_path, tmp_path, tmp_path, RUNGS, "e" * 64)
 
 
-ALL = {"A8": CYCLES["gain"], "A1": CYCLES["same"], "S": CYCLES["harm"]}
+ALL = {"A": CYCLES["gain"], "U": CYCLES["same"], "S": CYCLES["harm"]}
 
 
 def test_decide_reads_every_arm_against_m(monkeypatch, tmp_path):
     data = _decide_on(monkeypatch, tmp_path, ALL)
-    assert {a: data["arms"][a]["verdict"] for a in kp.ARMS} == {"A8": "CLEAR GAIN", "A1": "NO CLEAR GAIN", "S": "HARM"}
-    assert data["next_main_line"] == "A8"
+    assert {a: data["arms"][a]["verdict"] for a in kp.ARMS} == {"A": "CLEAR GAIN", "U": "NO CLEAR GAIN", "S": "HARM"}
+    assert data["next_main_line"] == "A"
     assert data["unread_arms"] == []
     assert data["rule"]["snapshot_variance"] == 50.0
     assert json.loads(json.dumps(data)) == json.loads(json.dumps(data))  # JSON-serialisable
@@ -280,7 +286,7 @@ def test_a_missing_arm_cell_leaves_only_that_arm_unread(monkeypatch, tmp_path):
     data = _decide_on(monkeypatch, tmp_path, ALL, skip=(lost,))
     assert data["arms"]["S"]["verdict"] == "UNREAD"
     assert data["arms"]["S"]["missing"] == [lost]
-    assert data["arms"]["A8"]["verdict"] == "CLEAR GAIN"
+    assert data["arms"]["A"]["verdict"] == "CLEAR GAIN"
     assert data["unread_arms"] == ["S"]
 
 
@@ -293,10 +299,10 @@ def test_a_missing_control_cell_leaves_every_arm_unread(monkeypatch, tmp_path):
 
 
 def test_a_stopped_arm_is_unread_and_the_others_are_read(monkeypatch, tmp_path):
-    data = _decide_on(monkeypatch, tmp_path, {"A8": CYCLES["gain"], "A1": CYCLES["same"]}, stopped={"S": 360})
+    data = _decide_on(monkeypatch, tmp_path, {"A": CYCLES["gain"], "U": CYCLES["same"]}, stopped={"S": 360})
     assert data["arms"]["S"]["verdict"] == "UNREAD"
     assert "false-resignation" in data["arms"]["S"]["unread"][0]
-    assert data["arms"]["A8"]["verdict"] == "CLEAR GAIN"
+    assert data["arms"]["A"]["verdict"] == "CLEAR GAIN"
 
 
 def test_a_seal_outside_the_plan_and_foreign_rungs_raise(monkeypatch, tmp_path):
@@ -355,19 +361,19 @@ def test_decision_is_written_whole_and_recounts(monkeypatch, tmp_path, capsys):
     target = tmp_path / "decision.json"
     assert _main(monkeypatch, "decide", run, out, target) == 0
     data = json.loads(target.read_text())
-    assert data["next_main_line"] == "A8"
+    assert data["next_main_line"] == "A"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["decision.json", "out", "run"]  # no temporary file left
     assert _main(monkeypatch, "check", run, out, target) == 0
     # A file written by another interpreter differs in the last digit of a summed float: still the same decision.
-    se = data["arms"]["A8"]["256"]["se"]
-    data["arms"]["A8"]["256"]["se"] = se * (1 + 1e-15)
+    se = data["arms"]["A"]["256"]["se"]
+    data["arms"]["A"]["256"]["se"] = se * (1 + 1e-15)
     target.write_text(json.dumps(data))
     assert _main(monkeypatch, "check", run, out, target) == 0
-    data["arms"]["A8"]["256"]["se"] = se * (1 + 1e-6)
+    data["arms"]["A"]["256"]["se"] = se * (1 + 1e-6)
     target.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="decision does not recount"):
         _main(monkeypatch, "check", run, out, target)
-    data["arms"]["A8"]["256"]["se"] = se
+    data["arms"]["A"]["256"]["se"] = se
     data["next_main_line"] = "S"
     target.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="decision does not recount"):

@@ -1,4 +1,4 @@
-"""VK's Stockfish panel after the end seal: the last four averages of M, A8, A1 and S, each arm read against M.
+"""VK's Stockfish panel after the end seal: the last four averages of M, A, U and S, each arm read against M.
 
 VM's panel (scripts/vm_panel.py) for four lines of one run. Builds match arguments, picks the rungs from a
 held-out pilot, audits the producer's files and writes the decision. No execution; the cells are played by the
@@ -13,7 +13,7 @@ command block in docs/experiments/2026-12-18-rl-scratch-vk-katago-arms.md with
 
 Every action requires the VK run's end seal (``E``, the digest ``vk_control.py verify`` was given).
 
-Panel (128 cells): blocks x depths (100, 256) x chunks x lines (M, A8, A1, S); block j holds generation
+Panel (128 cells): blocks x depths (100, 256) x chunks x lines (M, A, U, S); block j holds generation
 B+N-3+j of every line on VM's block-j chunks, 100 book openings (200 games) per cell, chunks 0-15. A line ended
 by its false-resignation stop has no cells and reads UNREAD.
 
@@ -59,6 +59,7 @@ from scripts.vm_panel import (
 )
 
 ARMS = tuple(x for x in LINES if x != CONTROL)
+PAIR = ("A", "U")  # the two auxiliary policy targets, one lever a line
 PILOT_CHUNKS = (20, 21)
 EVENT = "scratch-vk"
 SNAPSHOT_VARIANCE = 50.0  # Elo^2 on a difference of two lines' snapshots (the plan; VLR's estimate)
@@ -71,7 +72,7 @@ def lines(start: dict) -> tuple[str, ...]:
 
 
 def plan(start: dict, rungs: dict[str, str]) -> list[dict]:
-    """The panel cells in their fixed order: block, depth, chunk, then M, A8, A1, S (128 when no line stopped)."""
+    """The panel cells in their fixed order: block, depth, chunk, then M, A, U, S (128 when no line stopped)."""
     rows = []
     for j, block in enumerate(tm.BLOCKS):
         g = start["base"] + N - 3 + j
@@ -284,7 +285,10 @@ def next_main_line(arms: dict[str, dict]) -> str:
 
 
 def decision(arms: dict[str, dict], chosen: dict, elapsed: dict[str, dict]) -> dict:
-    return {"arms": arms, "next_main_line": next_main_line(arms),
+    gains = [x for x in ARMS if arms[x]["verdict"] == "CLEAR GAIN"]
+    return {"arms": arms, "next_main_line": next_main_line(arms), "clear_gains": gains,
+            # Both auxiliary targets gained on their own: wave 2 adds a line with the pair (its own registration).
+            "wave_2_adds_pair": set(PAIR) <= set(gains),
             "unread_arms": [x for x in ARMS if arms[x]["verdict"] == "UNREAD"], "pilot": chosen,
             "elapsed": elapsed,
             "rule": {"decides": "256 simulations, arm minus M", "bound": "1.96 * sqrt(SE^2 + 50)",

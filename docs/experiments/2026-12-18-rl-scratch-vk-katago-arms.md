@@ -8,25 +8,31 @@ rule are the plan's. Mechanics (supervisor, child, identity check, recovery) are
 [VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md)'s per-line stop. Where the code forced a difference from the
 plan it is listed under [Deviations from the plan](#deviations-from-the-plan).
 
-**Launch dependency.** VK forks from the newest sealed main-line run at launch time: VM (`VM-20261219`, final
-boundary generation 351), or VM's continuation [VM2](2026-12-18-rl-scratch-vm2-main-line-continuation.md) if it
-ran (then generation 447, the likely case). The parent is named in the permit
-with its end seal; the boundary B is read from the parent, not written here. VK needs a pin that contains the
-learn-step settings of #2043 and the supervisor fix of #2040.
+**Launch dependency.** The parent is the main line's newest sealed run at launch. That is the 96-generation run
+ending at generation 351 ([VM](2026-12-17-rl-scratch-vm-main-line.md)), the likely case, unless its continuation
+([VM2](2026-12-18-rl-scratch-vm2-main-line-continuation.md), ending at generation 447) is run first. The parent is
+named in the permit with its end seal; the boundary B is read from the parent, not written here. VK needs a pin
+that contains the learn-step settings of #2043 and the supervisor fix of #2040.
+
+**Lines changed before launch (owner, 2026-12-18).** The plan registered two auxiliary arms that each switched on
+the soft and the future policy target together (soft weight 8 or 1). On the pre-launch gradient shares the owner
+dropped soft weight 8 and replaced the two arms with one lever per line: A (soft target alone) and U (future
+target alone). See [Deviations from the plan](#deviations-from-the-plan).
 
 ## Hypotheses
 
 Each arm is read against M, the main line continuing unchanged. The gap to close is hundreds of Elo, so the run is
 sized to show a clear gain, not to rank small ones.
 
-- **A8 (auxiliary policy targets, KataGo's weights; its measured cost is in the
-  [pre-launch observation](#pre-launch-observation-gpu-smoke-2026-12-18)).** Training the soft-policy head on the main target at
-  temperature 4 (weight 8) and the future-policy head (weight 0.15) gives the trunk more policy signal per row and
-  yields a clearly stronger net after 24 generations. KataGo reports a 1.30× training-speed factor for its
-  auxiliary policy targets and that the soft target "appears to greatly improve" policy learning; neither is a
-  measurement on chess or under Gumbel.
-- **A1 (the same, soft weight 1).** Weight 8 may dilute the value term's share of the trunk gradient on a line
-  whose value settings were tuned at the current shares; weight 1 is the only value this codebase has run.
+- **A (soft policy target alone).** Training the soft-policy head on the main target at temperature 4, weight 1,
+  gives the trunk more policy signal per row and yields a clearly stronger net after 24 generations. KataGo
+  reports that the soft target "appears to greatly improve" policy learning, at weight 8; that is not a
+  measurement on chess or under Gumbel, and weight 8 was dropped here on the
+  [pre-launch gradient shares](#pre-launch-observation-gpu-smoke-2026-12-18). Weight 1 is the only value this
+  codebase has run.
+- **U (future policy target alone).** Training the future-policy head (weight 0.15) on the mover's own move two
+  plies on makes the trunk represent where the game is going, and yields a clearly stronger net. KataGo reports a
+  1.30× training-speed factor for its auxiliary policy targets together; neither target has a separate figure.
 - **S (policy-surprise weighting).** Weighting each row's main policy term by `0.5 + 0.5 · KL_i / mean KL` puts the
   policy gradient on the positions where search disagreed with the net, and yields a clearly stronger net.
   KataGo's notes call it "one of the larger improvements" between two runs, without a number.
@@ -37,15 +43,15 @@ Four lines fork the parent's final boundary B with its full state (raw net and o
 replay window, presentation history, opening cursor, dup sketch, openings-seen set) into a new private directory
 `VK-<YYYYMMDD>` outside every bank. Each line holds its own copy of the retained lineage (new inodes in every
 line; `verify` refuses a hard link to the parent or to another line). Nothing is written in the parent. Each line
-gets N = 24 generations, B+1 … B+24, in the fixed order `M-<B+1>`, `A8-<B+1>`, `A1-<B+1>`, `S-<B+1>`, `M-<B+2>`, …,
+gets N = 24 generations, B+1 … B+24, in the fixed order `M-<B+1>`, `A-<B+1>`, `U-<B+1>`, `S-<B+1>`, `M-<B+2>`, …,
 `S-<B+24>`; 3,840 games a generation.
 
 | Line | Train settings against the parent's |
 |---|---|
 | **M** | none (control) |
-| **A8** | `w_soft` 8.0, `soft_policy_temp` 4.0, `w_future` 0.15 |
-| **A1** | `w_soft` 1.0, `soft_policy_temp` 4.0, `w_future` 0.15 |
-| **S** | `policy_surprise_mix` 0.5 |
+| **A** | `w_soft` 1.0, `soft_policy_temp` 4.0 (`w_future` stays 0) |
+| **U** | `w_future` 0.15 (`w_soft` stays 0, so `soft_policy_temp` stays at its default: the learn step refuses a non-default temperature without a soft weight) |
+| **S** | `policy_surprise_mix` 0.5 (`policy_surprise_cap` stays 0: no cap) |
 
 `w_moves_left` stays 0 in every line. Every line, M included, also runs the observation-only gradient probe
 (`trunk_grad_probe`), see the deviations. **Collection is identical in every line and identical to the parent's**:
@@ -65,17 +71,16 @@ checked against these values as VM does.
 The table lives once in the code: `LEVERS` in [`scripts/vk_checks.py`](../../scripts/vk_checks.py), with every
 other name taken from the learn step. `tests/test_vk.py` binds those names to the learn step's own tables.
 
-### Choices fixed before launch (the plan's)
+### Choices fixed before launch
 
-- **A is two levers on purpose.** Soft policy and future policy are switched on together, as KataGo runs them. A
-  reading on A8 or A1 is a reading on the pair.
-- **A, two soft weights**, one line each, for the reason in the hypotheses. The trunk-gradient share of every term
-  and the norms of the two auxiliary heads are recorded per generation (the heads have had no gradient for about
-  350 generations; at the fork they hold what weight decay left).
+- **One lever a line.** A trains the soft target only and U the future target only, so a reading on A or on U is
+  a reading on that target alone. The pair is not run in this wave: if both A and U read CLEAR GAIN, wave 2 adds a
+  line with the pair. The trunk-gradient share of every term and the norm of the line's own auxiliary head are
+  recorded per generation (the heads have had no gradient for about 350 generations).
 - **A, soft target derived in the learn step** from the stored main target at temperature 4, so collection and
   stored rows are the same as M's. Under Gumbel the main target already covers every legal move through completed
   Q, so it is denser than the visit-count target KataGo's claim was made on.
-- **A, future policy as stored.** It is the mover's own move two plies on, taken from that ply's search whether
+- **U, future policy as stored.** It is the mover's own move two plies on, taken from that ply's search whether
   full or fast (about three in four are fast). KataGo's is the opponent's reply on the next move. Stated, not
   changed.
 - **S, three stated differences from KataGo.** KataGo resamples whole rows by this weight, measures surprise
@@ -136,7 +141,8 @@ step's own; a table the learn step would refuse or ignore refuses the claim, bef
 **The parent must be able to feed the levers** (`vk_checks.parent_feeds_levers`, at the claim, before the permit is
 used and before the run directory exists). The first shard of the parent's generation B must store the fields the
 arms read, with at least one row flagged: the future-policy target with its flag and its legal mask with its flag
-(A8, A1), and the root prior with its flag and the root child visits (S). The boundary's raw checkpoint must hold
+(U), and the root prior with its flag and the root child visits (S); A's soft target is derived from the main
+target and needs no stored field. The boundary's raw checkpoint must hold
 a parameter under the `policy_soft` and under the `policy_future` head; the parameter names are read from the
 checkpoint's pickle stream without torch and without unpickling. A missing field or head refuses the claim and
 leaves the permit unused. The supervisor prints what it found, with the parent's recorded gradient-clip mode.
@@ -161,50 +167,58 @@ before it seals the generation, and the supervisor runs it again from the sealed
 
 | Line | Realised settings | Observation that the lever acted |
 |---|---|---|
-| A8, A1 | the manifest's recorded settings equal the line's; `aux_targets.realised_weights` (read off the arguments the loss was called with) are the line's `w_soft` and `w_future`, with `w_moves_left` 0; `soft_target.temperature` is 4.0 | soft and future targets on the rows of both window generations (soft rows = policy rows > 0, future rows > 0); `soft_policy_loss` and `future_policy_loss` positive; the `policy_soft` and `policy_future` heads' parameter norms differ between the start and the end of the phase; both terms have a positive gradient norm on the shared trunk in the probe, at the line's weights |
+| A | the manifest's recorded settings equal the line's; `aux_targets.realised_weights` (read off the arguments the loss was called with) are `w_soft` 1.0, `w_future` 0, `w_moves_left` 0; `soft_target.temperature` is 4.0 | a soft target on the rows of both window generations (soft rows = policy rows > 0); `soft_policy_loss` positive; the `policy_soft` head's parameter norm differs between the start and the end of the phase; the soft term has a positive gradient norm on the shared trunk in the probe, at weight 1. **No future term**: no future loss column or loss value, no future term in the probe, no future target rows, no `policy_future` head record |
+| U | the manifest's recorded settings equal the line's; the realised weights are `w_future` 0.15, `w_soft` 0, `w_moves_left` 0 | a future target on rows of both window generations (future rows > 0); `future_policy_loss` positive; the `policy_future` head's parameter norm differs between start and end; the future term has a positive gradient norm on the trunk in the probe, at weight 0.15. **No soft term**: no soft loss column or loss value, no soft term in the probe, no soft target and no soft rows, no `policy_soft` head record |
 | S | the manifest's recorded settings equal the line's; `policy_surprise.mix` is 0.5 and no cap is recorded | in both window generations: weighted rows > 0, not the all-one fallback, weight max > min, weight mean 1; the rows actually presented carry the weights; the batch the probe handed to the loss carries the per-row weight with max > min, before and after the phase |
 | M | the manifest's recorded settings equal the parent's plus the probe | **absence** of all three: no `aux_targets` record, no `policy_surprise` record, no auxiliary loss column, and only the policy and value terms in the gradient probe |
 
 In every line but S the batch the probe handed to the loss must carry no per-row weight.
 
-An arm must also show no other arm's lever (A8 with a surprise record, or S with an auxiliary record, is
-rejected). A generation that fails is rejected like any other invalid generation: terminal for the run
+An arm must also show no other arm's lever (A with a surprise record, U with a soft term, or S with an auxiliary record,
+is rejected). A generation that fails is rejected like any other invalid generation: terminal for the run
 (`stopped.json`), nothing replayed. The child additionally refuses, before any collect, a settings object whose
 lever fields are not exactly the line's registered values. What was observed is stored in the generation's row of
 the end seal and printed in its `health` line.
 
 ## Pre-launch observation (GPU smoke, 2026-12-18)
 
-Before launch the four settings were each run once as one full learn phase on the main line's last generation,
-with the production net and the production rows, on the GPU, at #2043's revision `7d4ebfe05` (before that PR's
-last follow-up commit, which added the optional cap and further records). All four phases completed with no
-refusal, the source tree was unchanged by the smoke, and the weights trained with the probe on were bit-identical
-to those trained with it off. These are single-phase
-observations at the fork, reported by the coordinator's smoke; they register nothing and decide nothing.
+Before launch four settings were each run once as one full learn phase on the main line's last generation, with
+the production net and the production rows, on the GPU, with the code at #2043's revision `7d4ebfe05` (before that
+PR's last follow-up commit, which added the optional cap and further records). The four settings were the lines
+as the plan registered them: the control, the surprise weighting, and **the two auxiliary terms together** at soft
+weight 8 and at soft weight 1. All four phases completed with no refusal, the sealed parent run was not modified by
+the smoke, and the weights trained with the probe on were bit-identical to those trained with it off. These are
+single-phase observations at the fork, reported by the coordinator's smoke; they register nothing and decide
+nothing. **A and U as now registered (each term alone) were not smoked separately**: each term was exercised only
+in the combined runs, so round 1 is the first observation of either line, and its lever check and health lines
+are read with that in mind.
 
-- **Trunk-gradient shares before the first update.**
+- **Trunk-gradient shares before the first update, and why soft weight 8 was dropped.**
 
-  | Line | soft | policy | future | value |
+  | Setting smoked | soft | policy | future | value |
   |---|---|---|---|---|
-  | M | – | 0.927 | – | 0.073 |
-  | A8 | 0.738 | 0.227 | 0.017 | 0.018 |
-  | A1 | 0.261 | 0.640 | 0.049 | 0.050 |
-  | S | – | 0.955 | – | 0.045 |
+  | control (M) | – | 0.927 | – | 0.073 |
+  | soft weight 8 with future 0.15 (dropped) | 0.738 | 0.227 | 0.017 | 0.018 |
+  | soft weight 1 with future 0.15 | 0.261 | 0.640 | 0.049 | 0.050 |
+  | surprise weighting (S) | – | 0.955 | – | 0.045 |
 
-  **This is the known cost of A8 that A1 is there to bracket**: at weight 8 the soft term carries about three
-  quarters of the trunk gradient and the value term's share falls about four-fold (0.073 to 0.018). KataGo's
-  reason for weight 8, that the soft term's gradients are small, does not hold on this net: at weight 1 the soft
-  term's trunk-gradient norm is 0.80 against the main policy term's 1.96.
+  At weight 8 the soft term carries about three quarters of the trunk gradient (0.74, against policy 0.23 and
+  value 0.018), and the value term's share falls about four-fold from the control's 0.073. At weight 1, with the
+  future term on in both, the shares are soft 0.26, policy 0.64, value 0.05. KataGo's reason for weight 8, that
+  the soft term's gradients are small, does not hold on this net: at weight 1 the soft term's trunk-gradient norm
+  is 0.80 against the main policy term's 1.96. The future term's share is small at 0.15 (0.02 to 0.05), so U is
+  expected to move the shares far less than A.
 - **Auxiliary heads at the fork.** Parameter norms: `policy_soft` 9.41, `policy_future` 13.21, so about 350
   generations of weight decay without gradient have not decayed them away. Within the first phase the soft CE
-  fell from 3.29 to 1.77 (A8) and the future CE from 3.36 to 2.54.
+  fell from 3.29 to 1.77 (in the weight-8 run) and the future CE from 3.36 to 2.54: both heads learn from the
+  stored targets.
 - **Surprise weights (S), no cap.** Per generation: mean 1, min 0.5, p50 0.85, p99 2.6, max 4.8; mean KL 1.14
   nats; policy rows without a stored prior 486 of 66,474 and 596 of 67,808. With a largest weight of 4.8 the
   weights stay uncapped: S keeps `policy_surprise_cap` at 0.
 - **Future targets.** Every future row carried a legal mask (62,654 of 62,654 in generation 350).
-- **Cost.** Learn updates took 35 to 42 s a phase in every setting (M 35.4, A8 41.8, A1 39.9, S 39.3), the window
+- **Cost.** Learn updates took 35 to 42 s a phase in every setting (control 35.4, both terms at soft weight 8 41.8, both terms at soft weight 1 39.9, S 39.3), the window
   load 18 to 25 s. Against a generation of about 335 to 355 s (in the main line about 36 s of training and 250
-  to 260 s of collection) the arms' extra learn time is under 2%, inside the 5% rule; collection time can still
+  to 260 s of collection) the extra learn time is under 2% with both terms on, inside the 5% rule, and A and U each carry one of the two; collection time can still
   drift as the nets diverge, which the operator step after round 1 reads. Peak GPU memory allocated 4.7 GiB, peak
   host RSS 7.6 GiB.
 
@@ -274,7 +288,7 @@ After the end seal, the Stockfish panel of VM generalised to four lines
   own registered amendment before that arm is read.
 
 **Operator step after round 1 (the time rule is knowable then).** The arms do CPU work in the learn step that M
-does not (A8/A1 derive a soft target for every window row, S computes a KL for every policy row), and collect time
+does not (A derives a soft target for every window row, U reads the stored future targets, S computes a KL for every policy row), and collect time
 drifts as the nets diverge. When the four generations of round 1 (B+1) have validated, read `collect_wall_s`,
 `train_wall_s` and `ns` from their four `health` lines and project each arm's elapsed time against M's
 (`ns` of the arm over `ns` of M). Repeat at round 4. If an arm projects more than 5% from M's, the equal-time
@@ -283,7 +297,9 @@ arm's reading rule exists before its panel cells do. The run is not paused or ch
 
 The 100-simulation word and the plain ±1.96·SE intervals at both depths are reported beside it and decide
 nothing. If more than one arm reads CLEAR GAIN, `next_main_line` in the decision file names the one with the
-larger 256-simulation point estimate; with none it names M.
+larger 256-simulation point estimate; with none it names M. The decision file also lists `clear_gains`, and sets
+`wave_2_adds_pair` when both A and U read CLEAR GAIN: wave 2 then adds a line that trains both targets (its own
+registration), beside the line `next_main_line` names and M.
 
 **What a reading means.** Three arms share one control. With the wider bound the chance that at least one reads
 CLEAR GAIN with no true effect is about 7% (on the opening-sampling interval alone it would have been 15–20%).
@@ -360,14 +376,14 @@ about 0.2 GPU h per depth for the pilot and 2 to 3 h for the panel (the plan bud
 Available from the sealed generations, with no new measurement code (each generation's row in the end seal holds
 the lever observation; the rest is in its train manifest):
 
-- **Per-term loss values**: `losses` (total, main policy, value, and for A8/A1 `soft_policy_loss` and
-  `future_policy_loss`). For S the reported `policy_loss` is the weighted term; the held-out policy CE stays
+- **Per-term loss values**: `losses` (total, main policy, value, and `soft_policy_loss` for A,
+  `future_policy_loss` for U). For S the reported `policy_loss` is the weighted term; the held-out policy CE stays
   unweighted.
 - **Trunk-gradient share of every term**, before and after each phase, on the phase's first planned batch
   (`trunk_grad_probe`), in every line.
 - **Auxiliary head norms** at the fork and at the end: `head_param_l2_start` of generation B+1 and
-  `head_param_l2_end` of generation B+24, for the `policy_soft` and `policy_future` heads (A8/A1 only; the record
-  exists only where the head is trained).
+  `head_param_l2_end` of generation B+24, for the `policy_soft` head on A and the `policy_future` head on U (the
+  record exists only where the head is trained).
 - **Surprise-weight distribution** (S): per collected generation the weight and KL distributions (mean, min, max,
   p50, p99), the largest weight, the single-move-target rows (count, mean and largest weight), zero-KL rows, rows
   without a stored prior, the mean weight over the rows presented, and the weight range in the probe's batch.
@@ -406,7 +422,7 @@ built and reviewed while VK runs, so the GPU does not wait for it. It is not in 
   reads CLEAR GAIN about one time in seven. VK can find a technique that does clearly more than that here; it is
   unlikely to detect, and cannot rank, techniques that do only what KataGo reports.
 - Lines differ in the learn step only, but each line plays its own games, so a difference is the lever plus its
-  effect on the data it then trains on. That is the quantity of interest. A8 and A1 carry two levers each.
+  effect on the data it then trains on. That is the quantity of interest.
 - The snapshot term in the bound is VLR's estimate, not re-measured; VHD's blocks at 256 spread more than their
   own standard errors (between-block SD 29 against about 16).
 - The panel's Stockfish rungs and direct matches between scratch nets have disagreed before; the rule reads the
@@ -417,17 +433,19 @@ built and reviewed while VK runs, so the GPU does not wait for it. It is not in 
   (zclip: a z-score clip against a running mean and variance of the total gradient norm) since its first
   registration, with the clip state carried from generation to generation; every generation's realised optimizer
   record names the mode, the generation audit requires it equal to the parent's in every line, and the claim
-  prints the parent's. Two consequences. The clip acts on the total gradient, so A8's larger total (soft weight
-  8) is partly normalised by it and by the optimizer, and the probe's gradient norms and shares are taken before
-  the clip: they describe the mix of the gradient, not the size of the step. And each arm inherits the parent's
-  clip statistics, formed on the lever-free loss, so A8's first updates are clipped against M's history until the
+  prints the parent's. Read from the parent's sealed generation-351 train manifest (by the coordinator): `grad_clip`
+  zclip with `zclip_max_norm` null, `accum_steps` 1, batch 512, two presentations. Two consequences. The clip acts
+  on the total gradient, so an arm's larger total (A adds a soft term about 0.4 times the policy term's norm) is
+  partly normalised by it and by the optimizer, and the probe's gradient norms and shares are taken before the
+  clip: they describe the mix of the gradient, not the size of the step. And each arm inherits the parent's clip
+  statistics, formed on the lever-free loss, so A's first updates are clipped against M's history until the
   running statistics adapt. The clip rate per line is not recorded in the sealed generations; only the mode and
   the end-of-phase state are.
 - S's weights are checked at three places: as computed at load (per collected generation), over the rows
   presented, and in the tensor batch handed to the loss. The last is the gradient probe's reading, before and
   after the phase, of the per-row weight in the batch it built through the trainer's own pipeline and passed to
   the loss function: the key is present only when the batch carries the weight, and the check requires
-  max > min there for S and the key's absence for M, A8 and A1. It is one batch (the phase's first planned
+  max > min there for S and the key's absence for M, A and U. It is one batch (the phase's first planned
   batch) at two moments, not every batch of the phase; that the loss multiplies by the weight it is handed is
   #2043's unit test, not a per-generation observation.
 - S's weights are not capped (`policy_surprise_cap` stays off, the plan's choice). Rows whose stored target is a
@@ -437,13 +455,20 @@ built and reviewed while VK runs, so the GPU does not wait for it. It is not in 
 
 ## Deviations from the plan
 
+- **One lever per line instead of the plan's two combined arms (owner, 2026-12-18).** The plan registered A8 and
+  A1: soft and future policy targets together, at soft weight 8 or 1. On the pre-launch gradient shares (soft
+  weight 8 takes about three quarters of the trunk gradient and cuts the value term's share about four-fold) the
+  owner dropped weight 8 and replaced the two arms with A (soft target alone, weight 1, temperature 4) and U
+  (future target alone, weight 0.15). The family of three arms against one control, the bound and the
+  false-positive statement are unchanged. If both A and U read CLEAR GAIN, wave 2 adds a line with the pair; the
+  decision file records this as `wave_2_adds_pair`. The plan record carries a dated amendment that points here.
 - **The gradient probe is on in every line and every generation, M included.** The plan asks for the first
   generation's trunk-gradient share of every term. The probe is a train setting (`trunk_grad_probe`), and a line's
   settings are constant over its generations, so it is on throughout, and on in M so that the lines stay
   comparable and M's shares are the reference. M's recorded train settings therefore differ from the parent's by
   this one flag. It is observation only: it draws no random number, writes no gradient and steps no optimizer, and
   #2043's test shows the trained weights bit-identical with it on. Its cost is two probes a generation, each one
-  forward pass and one backward pass per active term over one batch (two terms for M and S, four for A8 and A1):
+  forward pass and one backward pass per active term over one batch (two terms for M and S, three for A and U):
   well under a second in a generation of about six minutes, slightly unequal between lines and negligible
   against the 5% rule.
 - **Policy entropy of target and prior, and value calibration, are not reported** (the plan lists them among the

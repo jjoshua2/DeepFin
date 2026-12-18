@@ -1,8 +1,8 @@
-"""CPU supervisor and deterministic recount for VK: four lines (M, A8, A1, S) forked from one sealed parent boundary.
+"""CPU supervisor and deterministic recount for VK: four lines (M, A, U, S) forked from one sealed parent boundary.
 
 VM's supervisor (scripts/vm_control.py) for several interleaved lines, with VLC's per-line stop
 (scripts/vlc_control.py). The parent (a sealed VM-kind run, line V) is named in the permit; vk_checks binds it.
-Schedule, fixed at the claim: the identity collect I, then M-<B+1>, A8-<B+1>, A1-<B+1>, S-<B+1>, M-<B+2>, ...
+Schedule, fixed at the claim: the identity collect I, then M-<B+1>, A-<B+1>, U-<B+1>, S-<B+1>, M-<B+2>, ...
 S-<B+N> (a line other than M that hit its false-resignation stop skips its later generations). No match is played
 under this supervisor. Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
 
