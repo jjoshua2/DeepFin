@@ -77,7 +77,7 @@ The planned 100-simulation cell (400 pairs) **was not run**: a `HOLD` marker was
 ### What FILL does and does not establish
 
 - No comparison is resolved. Every per-cell, equal-mean and pooled interval includes zero.
-- A: on four snapshot pairs the larger head step shows no difference at either depth, to within about ±11 Elo at
+- A: on four snapshot pairs the larger head step resolves no difference at either depth, to within about ±11 Elo at
   256 simulations and ±16 at 100. This is a direct match between our own nets; VHD's registered yardstick was the
   paired difference through Stockfish, and its NOT RESOLVED verdict stands.
 - C: the weighting screen classed equal-game weighting HARMFUL on held-out value loss. The one match played does
@@ -85,6 +85,11 @@ The planned 100-simulation cell (400 pairs) **was not run**: a `HOLD` marker was
   depth only, so it supports no strength statement in either direction.
 - Limits shared by all three: one training seed per net, direct matches only, and cells B and C share the reference
   net, so they are not independent of each other or of VGM.
+- The two depths are not independent. Within each pair of cells the seed is the same, and the 100-simulation
+  openings are a subset of the 256-simulation openings (the same opening at every shared pair number, in all five
+  pairs of cells).
+- B's new seed is not a disjoint opening sample from VGM's: 146 of its 800 opening positions at 256 simulations,
+  and 35 of 400 at 100, also occur in VGM's sample. C uses VGM's seed and plays exactly VGM's 800 openings.
 
 ### Deviations from the plan file
 
@@ -124,14 +129,15 @@ Evidence: `operations/GAP-20261217/` under the artifacts root (`PLAN.md` SHA256 
 
 The plan reports a score outside 0.05–0.95 as saturated. For those three cells the Elo column is not a point
 estimate: one or two games move it by hundreds of Elo, and the normal approximation behind the interval is poor
-that close to zero. Read them as bounds: at 100 and at 256 simulations each, the SL base is more than about 650 Elo
-ahead under these settings.
+that close to zero. Read them as bounds. A Wilson 95% upper limit on the game-level score (points out of 400,
+ignoring the pairing) is 1.81% at 100:100 and 2.89% at 256:256 and at 100:10, which is −694 and −610 Elo. By that
+method the SL base is more than about 600 Elo ahead in each of the three cells under these settings.
 
 ### Interpretation (not a registered reading)
 
 - **Equal simulations do not close the gap; the gap is larger with search.** Q247 scores 7.75% at 1:1 and 0.5% and
-  1.25% at 100:100 and 256:256. The 1:1 interval's lower limit (−507) is above the upper limits of both searched
-  cells (−782, −653). The size of the widening is not measured, because the searched cells are saturated.
+  1.25% at 100:100 and 256:256. The 1:1 interval's lower limit (−507; −494 by the Wilson method above) is above
+  the upper limits of both searched cells (−782 and −653; −694 and −610 by Wilson). The size of the widening is not measured, because the searched cells are saturated.
 - **Q247 at 100 simulations is about level with the SL base at 1 simulation**: +37 [+2, +72] on 400 games. The
   lower limit is barely above zero and this is one cell. At 10 simulations the SL base already wins 392 of 400
   against Q247 at 100.
@@ -146,6 +152,10 @@ ahead under these settings.
   this record, which read the banked files on CPU without loading a checkpoint.
 - Whether 1 simulation equals the SL base's raw policy move was not checked in the search code for this record; the
   cell is described by its simulation count only.
+### Deviations from the plan file
+
+- `PLAN.md` says "seeded random openings". All five cells used book openings from `eval.pgn`, sampled by the seed
+  (each row's `openings_kind` is `book`), as in FILL and VGM.
 - No cell carries a per-cell exit-code file; `gap.log` records rc 0 for all five.
 
 Cost: 0.27 h of play.

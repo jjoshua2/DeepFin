@@ -8,7 +8,8 @@ and 1,195,593 comparisons on 132,177 positions and 1,500 games with the
 production tables ([below](#production-tables-2026-12-17)), 0 differences in
 both. Single label calls run about 10x faster. The record's rule is met on
 the production pair. Production has not been deployed: this is a check of
-the code on main, not a statement about any running job. Where the switch
+the harness as run on 2026-12-17 (revision not recorded), not a statement
+about any running job. Where the switch
 changes no label it needs no training readout.
 
 ## Question and rule
@@ -129,8 +130,10 @@ measured at 57x python-chess (`docs/tablebase_prober.md`).
 only if every compared output is identical) is met on the production pair.
 
 The same harness with its defaults (seed 20261216) and
-`--tables <3-4-5 dir>:<6 dir>`, the production 3-6-man pair. Exit code 0,
-`mismatches.json` empty.
+`--tables <3-4-5 dir>:<6 dir>`, the production 3-6-man pair. Exit 0 by the
+harness's rule (0 mismatches): `mismatches.json` is empty, and the operator's
+`run1.rc` beside the run folder holds 0. The harness itself writes no
+exit-code file.
 
 - Tables: 1,020 files (510 WDL, 510 DTZ; Fathom loaded 510 and 510, largest
   6 men). All 1,020 md5s in the run's `tables.json` equal
