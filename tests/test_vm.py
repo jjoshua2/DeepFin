@@ -9,8 +9,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import sys
-import time
 from typing import NamedTuple
 from pathlib import Path
 
@@ -18,6 +16,7 @@ import pytest
 
 from scripts import vm_checks, vm_control
 from scripts.tied_prepare import sha, tree, write
+from tests import late_writer
 
 PARENT_REV, OWN_REV = "a" * 40, "b" * 40
 ARCH = {"_schema_version": 20, "num_layers": 8, "embed_dim": 256}
@@ -574,42 +573,10 @@ def test_carried_diagnostics_must_match_the_boundary_manifest(tmp_path):
 
 # ── The launch log is final when it is hashed ──────────────────────────────
 
-# The child of the 2026-12-18 run in miniature. The leader starts a helper in its own process group that ignores
-# SIGTERM/SIGINT, shares the launch log and learns of the leader's end only from a closed pipe: the exit condition of
-# Python's multiprocessing resource tracker, which then wrote its "leaked semaphore objects" warning.
-LEADER = """
-import os, subprocess, sys, time
-mode, helper = sys.argv[1], sys.argv[2]
-r, w = os.pipe()
-subprocess.Popen([sys.executable, helper, mode, str(r)], pass_fds=[r])
-os.close(r)
-print("leader up", flush=True)
-while not os.path.exists("helper_ready"):
-    time.sleep(0.01)
-open("leader_ready", "w").close()
-if mode == "exit":
-    sys.exit(0)
-time.sleep(60)
-"""
-HELPER = """
-import os, signal, sys, time
-mode, r = sys.argv[1], int(sys.argv[2])
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-signal.signal(signal.SIGINT, signal.SIG_IGN)
-with open("helper_pid", "w") as f:
-    f.write(str(os.getpid()))
-open("helper_ready", "w").close()
-os.read(r, 1)  # returns at end of file: the leader is gone
-time.sleep(0.3)
-print("late line from the helper", flush=True)
-if mode == "stay":
-    time.sleep(4)  # holds the log open; bounded so that a failing run leaves nothing behind
-    print("second late line", flush=True)
-"""
-
 
 def _live_launch(tmp_path, monkeypatch, mode: str):
-    """Run.launch on a real child. The stop is a stand-in for the marker: it arrives once the child is up."""
+    """Run.launch on a real child (tests/late_writer.py). The stop is a stand-in for the marker: it arrives once
+    the child is up."""
     run = tmp_path / "VM-20261219"
     for name in ("jobs", "identity", "attempts", "aside"):
         (run / name).mkdir(parents=True)
@@ -619,13 +586,10 @@ def _live_launch(tmp_path, monkeypatch, mode: str):
     write(run / "prepared.json", {})
     write(run / "attempts/00.json", {"k": 0, "pid": 10, "wall": 0, "mono": 0, "boot": "b", "start": sha(run / "start.json"),
                                      "argv": vm_control.canonical("run", "/p.json", "ab"), "aside": []})
-    (tmp_path / "leader.py").write_text(LEADER)
-    (tmp_path / "helper.py").write_text(HELPER)
-    argv = [sys.executable, str(tmp_path / "leader.py"), mode, str(tmp_path / "helper.py")]
+    argv = late_writer.argv(tmp_path, mode)
     monkeypatch.setattr(vm_control.Run, "argv", lambda self, spec: argv)
-    stop = None if mode == "exit" else "marker"
-    monkeypatch.setattr(vm_control, "stop_reason",
-                        lambda *a, **kw: stop if (run / "leader_ready").exists() else None)
+    stop = None if mode.startswith("exit") else "marker"
+    monkeypatch.setattr(vm_control, "stop_reason", lambda *a, **kw: stop if late_writer.up(tmp_path) else None)
     s = vm_control.Run(si, True)
     spec = s.plan[1]
     path, log = run / "jobs/V256_a00_0.json", run / "jobs/V256_a00_0.log"
@@ -634,38 +598,28 @@ def _live_launch(tmp_path, monkeypatch, mode: str):
     return s, spec, path, rec, log
 
 
-def _settled(log: Path) -> str:
-    """The log once the helper's late line is in it (it is already there unless the hash was taken early)."""
-    limit = time.monotonic() + 10
-    while "late line" not in log.read_text() and time.monotonic() < limit:
-        time.sleep(0.05)
-    return log.read_text()
-
-
 def test_stopped_launch_records_the_final_log_and_replays(tmp_path, monkeypatch):
     """The 2026-12-18 resume failure, ``ValueError: VTP fork: log changed``: a marker stopped the child, the log was
     hashed at the leader's exit, and a group member that ignores SIGTERM wrote to the log afterwards."""
     s, spec, path, rec, log = _live_launch(tmp_path, monkeypatch, "stop")
     assert (rec["code"], rec["interrupted"]) == (-15, "marker")
-    assert _settled(log) == "leader up\nlate line from the helper\n"
+    assert late_writer.settled(log) == late_writer.FINAL_LOG
     assert rec["log"] == sha(log)
     assert s.accept(spec, path, rec, 0, {}) is False  # resumable: the replay accepts its own record
 
 
-def test_finished_launch_records_the_final_log(tmp_path, monkeypatch):
-    """The same late writer behind a child that exits 0 by itself."""
-    _, _, _, rec, log = _live_launch(tmp_path, monkeypatch, "exit")
-    assert (rec["code"], rec["interrupted"]) == (0, None)
-    assert _settled(log) == "leader up\nlate line from the helper\n"
+@pytest.mark.parametrize("code", [0, 3])
+def test_finished_launch_records_the_final_log(tmp_path, monkeypatch, code):
+    """The same late writer behind a child that exits by itself."""
+    _, _, _, rec, log = _live_launch(tmp_path, monkeypatch, f"exit{code}")
+    assert (rec["code"], rec["interrupted"]) == (code, None)
+    assert late_writer.settled(log) == late_writer.FINAL_LOG
     assert rec["log"] == sha(log)
 
 
 def test_stopped_launch_kills_a_group_member_that_stays(tmp_path, monkeypatch):
     """A member that neither obeys SIGTERM nor finishes is killed with its group before the log is hashed."""
     _, _, _, rec, log = _live_launch(tmp_path, monkeypatch, "stay")
-    helper = int((log.parent.parent / "helper_pid").read_text())
-    stat = Path(f"/proc/{helper}/stat")
-    state = stat.read_text().rpartition(")")[2].split()[0] if stat.exists() else "X"  # looked at, never signalled
-    assert state in ("Z", "X")
+    assert late_writer.helper_state(tmp_path) in ("Z", "X")
     assert rec["log"] == sha(log)
-    assert log.read_text() == "leader up\nlate line from the helper\n"
+    assert log.read_text() == late_writer.FINAL_LOG
