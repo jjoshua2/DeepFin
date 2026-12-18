@@ -15,6 +15,7 @@ in `moves/torch_maps.py`).
 | `policy_sf` | policy logits | `sf_policy_t` (soft) | Softmax over SF's MultiPV candidate WDL scores + label smoothing. SF labels are queried at **P1** (after the net's move), so this is the **opponent's reply distribution**, NOT a move-teacher for the sample's own position — the `sf_p0_*` fields (one-ply shift, selfplay rows) provide that. `sf_move_index` is the stored bestmove pointer, used only by the `sf_move_acc` metric. | CE (soft), masked by the P1 legal set `sf_legal_mask` on rows with `has_sf_legal_mask`; with `sf_policy_sparse_ce` on, rows carrying `sf_multipv_raw` use sparse CE (`train/sparse_sf_ce.py`) instead | `w_sf_move` |
 | `wdl` | 3 logits | three-way soft blend | `game_frac`·game outcome (one-hot) + `sf_wdl_frac`·SF eval + `search_wdl_frac`·own MCTS root WDL (fracs live-tunable). `sf_wdl` is a **cp-logistic** label (`sf_wdl_use_cp_logistic`, slope/draw-width in config), soft by construction, not SF's native near-one-hot WDL. See the blend note below. Within `wdl_terminal_outcome_plies` of the game's end part of the search share moves to the outcome (default 0 = off) | soft CE on the blend | `w_wdl` + the three `*_frac` knobs |
 | `sf_eval` | 3 logits | `sf_wdl` (soft) | SF's WDL eval only (auxiliary, **not** used in MCTS) | Soft CE | `w_sf_eval` |
+| `sf_eval` (second meaning: **short-term value**, simple RL loop only) | 3 logits | `short_value_t` (soft) | Exponentially weighted average of the game's own search root values from the row's ply on, one horizon, the final outcome past the last ply (`utils/short_value.py`). See the note below | Soft CE, rows with `has_short_value`, times `value_row_weight` where present | `w_sf_eval`, set by the loop's `w_short_value` |
 | `categorical` | 32 logits | `categorical_t` (HL-Gauss) | Game outcome as 32-bin Gaussian distribution (distributional value) | CE | `w_categorical` |
 | `volatility` | N scalars | `volatility_t` | Net-derived position volatility signal | Huber (δ=0.1) | `w_volatility` |
 | `sf_volatility` | N scalars | `sf_volatility_t` | SF-derived position volatility signal | Huber (δ=0.1) | `w_sf_volatility` |
@@ -73,6 +74,20 @@ Implementation details:
 - `wdl` is the ONLY value head used in MCTS search. `sf_eval` and `categorical`
   are auxiliary supervision signals that share the trunk but don't feed the
   search.
+- **`sf_eval` has two meanings; the batch says which.** The head
+  (`ChessNet.value_sf_eval`, its own token projection and MLP on the trunk output)
+  was built for the Stockfish WDL label. The simple RL loop has no Stockfish labels
+  and always passed `w_sf_eval` 0, so there the head never had a gradient. With the
+  loop's `w_short_value > 0` the same head is trained on the short-term value target
+  instead: when a batch carries `short_value_t` (with `has_short_value`),
+  `compute_loss` takes that as the `sf_eval` term's target and masks by
+  `is_network_turn * has_short_value`; without it the term is the Stockfish one,
+  unchanged. A batch carrying both `short_value_t` and `sf_wdl` is refused (one head
+  cannot train two targets), and so is `report_exact_masked_sums`. The reported
+  loss keeps its name (`sf_eval_ce` / `sf_eval_loss`). A checkpoint whose
+  `value_sf_eval` was trained this way is not a Stockfish-eval head: do not read
+  its output as one. Details: [simple RL loop](simple_rl_loop.md), "Short-term
+  value target".
 - Rows are recorded per net turn with `has_policy` ⇔ full-sim ply. Only the
   MAIN policy CE masks by `has_policy`; the aux policy heads mask by their own
   presence flags, so value-only rows must have those targets cleared at

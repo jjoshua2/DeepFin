@@ -55,14 +55,15 @@ def settings(phase: VlcPhase) -> tuple[Any, Any]:
     t = learn.TrainSettings(**phase.train)
     collect.validate_settings(c)
     t.validate()
-    require(c.search_heads_only is True and asdict(c) == phase.collect and c.recorded_settings() == phase.collect,
+    require(c.search_heads_only is True and asdict(c) == {**collect.COLLECT_OFF_SETTINGS, **phase.collect}
+            and c.recorded_settings() == phase.collect,
             "collect settings")
     require(t.lr == phase.lr and t.w_wdl == phase.w_wdl and t.value_head_lr_mult == 0.5 and t.value_game_weighting == phase.weighting
             and t.reapply_optimizer_hparams is True and t.optimizer_state == "continue"
             and asdict(t) == {**learn.LEVER_OFF_SETTINGS, **phase.train, "value_game_weighting": phase.weighting}
             and learn.recorded_settings(t) == phase.train, "train settings")
     configs = collect.build_configs(c, phase.arch, phase.d / "collect/starts.txt")
-    require(json.loads(json.dumps({k: asdict(v) for k, v in configs.items()})) == phase.dataclasses,
+    require(json.loads(json.dumps(collect.recorded_dataclasses(configs))) == phase.dataclasses,
             "runtime search defaults drifted")
     return c, t
 

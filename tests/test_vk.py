@@ -30,7 +30,7 @@ REGISTERED = {
     "S": {"policy_surprise_mix": 0.5},
 }
 ALL_OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0,
-           "policy_surprise_cap": 0.0}
+           "policy_surprise_cap": 0.0, "w_short_value": 0.0, "short_value_horizon": 8}
 
 
 class Usage(NamedTuple):
@@ -108,7 +108,8 @@ def test_lever_names_are_the_learn_steps_own():
     for weight, (column, head, term) in vk_checks.AUX.items():
         assert learn.AUX_LOSS_KEYS[weight] == column
         assert learn.AUX_HEAD_MODULES[weight] == head
-        assert learn.PROBE_TERMS[term][1] == weight
+        # the probe term's loss-weight kwarg is the one the setting is passed to compute_loss as
+        assert learn.PROBE_TERMS[term][1] == learn.AUX_LOSS_KWARGS[weight]
     assert set(vk_checks.BASE_PROBE_TERMS) <= set(learn.PROBE_TERMS)
     assert {vk_checks.SOFT_WEIGHT, vk_checks.SOFT_TEMP, vk_checks.SURPRISE_MIX,
             vk_checks.SURPRISE_CAP} <= set(learn.LEVER_OFF_SETTINGS)
@@ -218,7 +219,7 @@ def _summary(line: str, g: int = 5) -> dict:
         s["losses"].update(own)
         s["aux_targets"] = {
             "realised_weights": {"w_soft": lever.get("w_soft", 0.0), "w_future": lever.get("w_future", 0.0),
-                                 "w_moves_left": 0.0},
+                                 "w_moves_left": 0.0, "w_short_value": 0.0},
             "losses": dict(own),
             "rows": {x: {"network_turn_rows": 100, "policy_rows": 100,
                          **({"soft_rows": 100} if soft else {"future_rows": 90, "future_rows_with_legal_mask": 90})}
@@ -261,13 +262,13 @@ def test_lever_check_accepts_each_lines_own_summary_and_reports_what_it_saw(line
     assert set(seen["trunk_grad"]) == {"before", "after"}
     assert seen["losses"]["policy_loss"] == 1.5
     if line == "A":
-        assert seen["realised_weights"] == {"w_soft": 1.0, "w_future": 0.0, "w_moves_left": 0.0}
+        assert seen["realised_weights"] == {"w_soft": 1.0, "w_future": 0.0, "w_moves_left": 0.0, "w_short_value": 0.0}
         assert seen["soft_temperature"] == 4.0
         assert seen["head_l2"] == {"policy_soft": [3.0, 3.1]}
         assert set(seen["trunk_grad"]["before"]) == {"policy", "wdl", "soft_policy"}
         assert "future_policy_loss" not in seen["losses"]
     elif line == "U":
-        assert seen["realised_weights"] == {"w_soft": 0.0, "w_future": 0.15, "w_moves_left": 0.0}
+        assert seen["realised_weights"] == {"w_soft": 0.0, "w_future": 0.15, "w_moves_left": 0.0, "w_short_value": 0.0}
         assert seen["soft_temperature"] is None
         assert seen["head_l2"] == {"policy_future": [3.0, 3.1]}
         assert set(seen["trunk_grad"]["before"]) == {"policy", "wdl", "future_policy"}
@@ -293,6 +294,8 @@ def test_lever_check_accepts_each_lines_own_summary_and_reports_what_it_saw(line
     ("A", ("aux_targets", "realised_weights", "w_soft"), 0.0),                # the weight was zeroed
     ("U", ("aux_targets", "realised_weights", "w_future"), 0.0),
     ("A", ("aux_targets", "realised_weights", "w_moves_left"), 0.02),         # moves-left must stay 0
+    ("A", ("aux_targets", "realised_weights", "w_short_value"), 0.25),        # the short-term value weight must stay 0
+    ("U", ("losses", "sf_eval_loss"), 0.4),                                   # a loss column of a term no line trains
     ("A", ("aux_targets", "soft_target", "temperature"), 2.0),                # the default temperature
     ("A", ("aux_targets", "rows", "4", "soft_rows"), 0),                      # a window generation without targets
     ("U", ("aux_targets", "rows", "4", "future_rows"), 0),

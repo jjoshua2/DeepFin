@@ -294,6 +294,7 @@ nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 | Loss | policy on the stored target + WDL on the game outcome | `--w-wdl 0` for policy only, `--value-search-weight` to mix in the stored search value |
 | Auxiliary heads | off (`--w-soft`, `--w-future`, `--w-moves-left`, each 0) | see Auxiliary targets below; the default loop trains two outputs |
 | Policy-surprise weighting | off (`--policy-surprise-mix 0`) | see below |
+| Short-term value target | off (`--short-value-horizons ""`, `--w-short-value 0`) | see Short-term value target below; rows and training are unchanged at the defaults |
 | SF targets | off | nothing trains on Stockfish |
 | Resign | off (`--resign-threshold`) | see Resign below; any use is registered by an experiment record |
 
@@ -1403,12 +1404,124 @@ With `M` in (0, 1] each row's **main policy term** is multiplied by
   (`root_log_prior`, `root_child_visits`, about 15 KB a row) until the weights are
   computed; they are dropped before the sampler, as for `--prior-mix-source actor`.
 
+### Short-term value target (`--short-value-horizons`, `--w-short-value`, `--short-value-horizon`)
+
+KataGo's auxiliary value targets: besides the game outcome, a value head is
+trained on where the search's own evaluation goes over the next few plies. Two
+settings, both off by default: a collect setting that stores the target on the
+rows, and a train weight that uses it.
+
+**The target.** For a row at ply `t` and a horizon `h` (mean `h` plies,
+`λ = 1 − 1/h`):
+
+```
+target_h(t) = (1 − λ) · Σ_{k≥0} λ^k · v(t + k)
+```
+
+- `v(p)` is ply `p`'s search root value as (win, draw, loss), the per-ply record's
+  `search_wdl_est`: the value the search itself reports for the root (in the
+  default mode win − loss is the surviving move's searched value and the draw
+  share is the net's), written for **every** searched ply. A full ply's value
+  comes from the full budget, a fast ply's from the fast budget, so with a
+  playout cap most terms of the sum are fast-budget values.
+- Every `v` is put in the point of view of the side to move at ply `t`: win and
+  loss swap on alternate plies.
+- Plies after the game's last one take the final outcome as a one-hot triple, the
+  same result the main value target is built from (after resignation, tablebase
+  adjudication and the draw rules; a game stopped by the ply cap counts as a
+  draw). The tail of the sum is therefore `λ^n · outcome` with `n` plies left.
+- A row gets a target only when every ply from its own to the game's last has a
+  search value. A ply Stockfish played has none, so a row before such a ply
+  carries no target; `--short-value-horizons` with `--sf-opponent-one-in 1` (every
+  game has Stockfish plies) is refused.
+- Built in finalize when the game is complete (`selfplay/finalize.py`
+  `_game_short_value_targets`, arithmetic in `utils/short_value.py`, numpy only),
+  in float64, by the backward recursion `G(p) = (1 − λ)·v(p) + λ·G(p + 1)`.
+
+**Collect: `--short-value-horizons "8"` (or `"4,8"`, ...).** The registered
+horizons are 4, 8, 16 and 32 (`SHORT_VALUE_HORIZONS`); the value is a
+comma-separated increasing list of them, in that one spelling. Each written row
+then stores `short_value_target`, float16 of shape (4, 3), one slot per registered
+horizon in that order, with the flag `has_short_value`; the slot of a horizon not
+asked for is all zero, so the rows themselves say which horizons they carry. With
+`--fast-value-rows` the fast-ply rows store it too. The setting changes what a row
+stores and nothing else: the games, the moves and every other row field are the
+same (tested on two collects that differ only in this setting). Empty (default):
+finalize builds nothing, no shard has either field, and the collect manifest and
+`stats.json` carry no new key. With the setting on, `stats.json` records
+`short_value`: the horizons, and how many written rows carry the flag.
+
+**Train: `--w-short-value W`, `--short-value-horizon H` (default 8).** Soft
+cross-entropy of a 3-logit head to the stored target of the one horizon `H`,
+weight `W` in the objective.
+
+- **Head: the existing `value_sf_eval`** (output `sf_eval`). It is a value head
+  with its own body reading the trunk output, built for a Stockfish WDL label; the
+  loop never trained it (`w_sf_eval` was always 0 here), and the heads-only
+  collection path does not compute it. Reusing it adds no parameter, changes no
+  checkpoint key and no optimizer group. The second meaning is recorded in
+  [model heads](model_heads.md). Its starting weights are whatever the checkpoint
+  holds. In a line that never trained it that is the head's initial values,
+  unchanged: a zero-weighted term is left out of the objective, so the head's
+  gradient is `None`, and the optimizers here step, and decay, only parameters
+  that have a gradient (torch's NAdam collects `p.grad is not None` before its
+  decoupled decay; the Muon, Aurora and SODA paths skip a `None` gradient the
+  same way). The head also has no optimizer state, so a phase that continues the
+  optimizer creates that state at its first step. `head_param_l2_start` in the
+  record shows the starting norm.
+- **Rows.** Network-turn rows with `has_short_value`. A row without the flag
+  contributes nothing to the term (and is counted, per generation). The main value
+  term, its target, its weight and its rows are untouched: on the same weights and
+  batch the reported `wdl_loss` and `policy_loss` are bit-identical with the lever
+  on, and `loss` grows by exactly `W ×` the new term (tested).
+- **Per-row value weight: applied.** Under `--value-game-weighting sqrt` the same
+  per-row weight that scales the main value term scales this one (a long game
+  would otherwise dominate this value term exactly as it would the main one).
+  Under the default weighting there is no weight and the term is a plain mean.
+- **Value-head step multiplier: not applied.** `--value-head-lr-mult` scales the
+  step of the main value head's tensors (`value_wdl.*`) only. The reused head
+  steps at the full learning rate, like the other auxiliary heads. The record's
+  `value_head_lr_mult_scales_head` is read off the live objects and is `false`.
+- **Refused**: a negative weight; a horizon that is not registered; a non-default
+  `--short-value-horizon` with weight 0 (it would be ignored); at launch, a weight
+  with a horizon the run's own collect setting does not store; in the learn step,
+  rows without the stored field, flagged rows whose slot for `H` is not a
+  distribution (a collect that did not store `H` shows a zero slot), a non-finite
+  stored value, a phase whose **newest** generation has no row with the target,
+  and a model without the head; with `--sl-mix-frac > 0`; with `--accum-steps > 1`
+  when any network-turn row lacks the target. Older generations of the window may
+  lack the target (the first phase of an arm forked from a line that did not
+  store it): their rows are counted as `rows_without_target` and skipped.
+- **Record** (`aux_targets` in the train summary and manifest): `realised_weights`
+  and `losses.sf_eval_loss` as for the other auxiliary terms, `head_param_l2_start`
+  / `head_param_l2_end` for `value_sf_eval`, and `short_value`: the horizon, its
+  decay and slot, per collected generation `rows_with_target`,
+  `rows_without_target`, `mean_target_entropy` (nats) and `mean_target`, and
+  `loss_on_first_batch`: the term on the phase's first planned batch before the
+  first update and after the last (eval mode, unmirrored, no gradient), plus
+  `value_row_weight_applied` and `value_head_lr_mult_scales_head`.
+- **Held-out reading.** With the weight on, every held-out reading of the phase
+  (`heldout_before`, `heldout_after`, each snapshot's `heldout`, and the averaged
+  weights' `heldout_average`) gains three keys, on the same held-out rows as the
+  policy and value metrics: `short_value_rows` (network-turn held-out rows that
+  carry the target), `short_value_ce` (mean soft-label cross-entropy of the head
+  to the stored target of horizon `H`, nats) and `short_value_target_entropy`
+  (mean entropy of that target on those rows). The entropy is the floor of the
+  cross-entropy, so their difference is the mean KL from target to head. The
+  training-row readings above cannot separate fitting from memorising a game's
+  tail; this one is on games the phase never trained on. With the weight off the
+  held-out readings have exactly the keys they always had.
+- **Resume and pinning.** Both train settings are in the snapshot resume key (a
+  phase resumed under another weight or horizon restarts from its first update)
+  and all three settings are pinned in `run_config.json`; a run pinned before
+  they existed resumes at the defaults.
+
 ### Gradient probe (`--trunk-grad-probe`)
 
 Observation only. Before and after the phase it takes the phase's first planned
 batch (unmirrored), runs it through the trainer's own batch pipeline and loss in
 eval mode, and records for every weighted term (`policy`, `soft_policy`,
-`future_policy`, `wdl`, `moves_left`; those with a non-zero weight) the norm of
+`future_policy`, `wdl`, `moves_left`, `short_value`; those with a non-zero weight) the norm of
 `weight × term`'s gradient on the parameters **every** active term reaches, read
 off the autograd graph: the shared trunk and input embedding, never a head.
 `share` is a term's norm over the sum of the norms; `sum_grad_norm` is the norm of
@@ -1425,9 +1538,12 @@ schedule only.
 ### Settings records
 
 `w_soft`, `w_future`, `w_moves_left`, `soft_policy_temp`, `policy_surprise_mix`,
-`policy_surprise_cap` and `trunk_grad_probe` are each left out of the train manifest's
+`policy_surprise_cap`, `w_short_value`, `short_value_horizon` and `trunk_grad_probe`
+are each left out of the train manifest's
 `config.settings` while at their off value (`learn.LEVER_OFF_SETTINGS`); a reader
-takes an absent key as off. A manifest sealed before the fields existed therefore
+takes an absent key as off. The collect setting `short_value_horizons` is left out
+of the collect manifest's `config.settings` and of `config.dataclasses.game` the
+same way while empty (`collect.COLLECT_OFF_SETTINGS`, `collect.recorded_dataclasses`). A manifest sealed before the fields existed therefore
 still equals what this revision records for the same settings, which is what a
 supervisor's parent check compares (`scripts/vm_checks.py` `settings_round_trip`).
 

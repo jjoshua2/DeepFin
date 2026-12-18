@@ -41,7 +41,9 @@ PARENT_KIND = "VM"
 # The off value of every lever setting (learn.LEVER_OFF_SETTINGS): a field at its off value is left out of the
 # manifest, which is why the parent's manifests, sealed before the fields existed, carry none of them.
 OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0,
-       "policy_surprise_cap": 0.0, "trunk_grad_probe": False}
+       "policy_surprise_cap": 0.0, "trunk_grad_probe": False,
+       # the short-term value target, added after this run was registered: off in every line
+       "w_short_value": 0.0, "short_value_horizon": 8}
 # Each line's change against the parent's train settings. M changes nothing; w_moves_left stays 0 everywhere.
 # S's weights are not capped (policy_surprise_cap stays at its off value). A cap is registered by adding
 # "policy_surprise_cap": <value> to S's entry here and nowhere else: the settings, the child's check and
@@ -60,7 +62,9 @@ AUX_RECORD, SURPRISE_RECORD, PROBE_RECORD = "aux_targets", "policy_surprise", "t
 # Auxiliary weight -> its loss column, its head module, its gradient-probe term.
 AUX = {"w_soft": ("soft_policy_loss", "policy_soft", "soft_policy"),
        "w_future": ("future_policy_loss", "policy_future", "future_policy"),
-       "w_moves_left": ("moves_left_loss", "moves_left", "moves_left")}
+       "w_moves_left": ("moves_left_loss", "moves_left", "moves_left"),
+       # no line of this run sets it: lever_live then requires its weight 0 and no loss column, head or probe term
+       "w_short_value": ("sf_eval_loss", "value_sf_eval", "short_value")}
 SOFT_WEIGHT, SOFT_TEMP, SURPRISE_MIX = "w_soft", "soft_policy_temp", "policy_surprise_mix"
 FUTURE_WEIGHT = "w_future"
 SURPRISE_CAP = "policy_surprise_cap"

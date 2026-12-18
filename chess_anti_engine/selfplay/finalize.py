@@ -40,6 +40,7 @@ from chess_anti_engine.selfplay.blindspot_harvest import (
 from chess_anti_engine.selfplay.game import _result_to_wdl
 from chess_anti_engine.selfplay.strict_tb import full_history_board
 from chess_anti_engine.utils.claimable_outcome import result_for_rule
+from chess_anti_engine.utils.short_value import parse_short_value_horizons, short_value_targets
 from chess_anti_engine.selfplay.provenance import (
     GameProvenance,
     GameStartProvenance,
@@ -1007,6 +1008,10 @@ def _build_replay_samples(
         return result
 
     keep_fast_plies = bool(getattr(state.game, "record_fast_ply_value", False))
+    short_value, has_short_value = _game_short_value_targets(
+        records, result=result, total_plies_played=total_plies_played,
+        horizons=parse_short_value_horizons(getattr(state.game, "short_value_horizons", "")),
+    )
     for t, rec in enumerate(records):
         # SF-refute opp rows (SF-to-move position) take a dedicated minimal-target
         # build: refute policy + value, or the mixed seat’s outcome-only target.
@@ -1294,6 +1299,10 @@ def _build_replay_samples(
                 is_selfplay=is_selfplay_slot,
             ),
         )
+        if short_value is not None and bool(has_short_value[t]):
+            # Set after construction, so with the setting off (the default) the
+            # sample is built by exactly the call it always was.
+            out[-1].short_value_target = short_value[t].astype(np.float32)
         if bool(getattr(state.game, "record_root_stats", False)):
             budget = getattr(rec, "search_budget", None)
             if budget is not None:
@@ -1304,6 +1313,43 @@ def _build_replay_samples(
             _attach_root_stats_to_sample(out[-1], rec)
 
     return out
+
+
+def _game_short_value_targets(
+    records: list[_NetRecord], *, result: str, total_plies_played: int, horizons: tuple[int, ...],
+) -> tuple[np.ndarray | None, np.ndarray]:
+    """Short-term value targets of one finished game's records (``utils/short_value.py``).
+
+    ``(None, all-False)`` with no horizon configured (the default): nothing is
+    computed. Otherwise the per-ply value is each record's ``search_wdl_est``
+    -- the search's own root value as a (W, D, L) triple from that ply's side
+    to move, written by the compiled recorder for EVERY searched ply, full and
+    fast alike (a full ply's comes from the full budget, a fast ply's from the
+    fast one) -- and the fill past the last ply is ``result``, the outcome the
+    row's ``wdl_target`` is built from (after resignation, tablebase
+    adjudication, rescoring and the draw rules). A Stockfish-refute or
+    outcome-only record carries a neutral placeholder, not a search value, so
+    it is a gap: it and every earlier record of the game get no target.
+    """
+    n = len(records)
+    if not horizons:
+        return None, np.zeros(n, dtype=bool)
+    usable = [
+        not bool(getattr(rec, "is_sf_refute_opp", False) or getattr(rec, "is_sf_outcome_only", False))
+        and getattr(rec, "search_wdl_est", None) is not None
+        for rec in records
+    ]
+    values = np.zeros((n, 3), dtype=np.float64)
+    for j, rec in enumerate(records):
+        if usable[j]:
+            values[j] = np.asarray(rec.search_wdl_est, dtype=np.float64).reshape(3)
+    return short_value_targets(
+        ply_index=[int(rec.ply_index) for rec in records],
+        pov_white=[rec.pov_color == chess.WHITE for rec in records],
+        search_wdl=values, usable=usable,
+        outcome_white=_result_to_wdl(result, pov_white=True),
+        end_ply=int(total_plies_played), horizons=horizons,
+    )
 
 
 def _attach_root_stats_to_sample(sample: ReplaySample, rec: _NetRecord) -> None:

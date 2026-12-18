@@ -53,6 +53,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     # Before the keys no collect resigned (selfplay/resign.py).
     "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0, "resign_playthrough": 0.1,
     "resign_false_max": 0.05,
+    # Before the key no collect stored short-term value targets (utils/short_value.py).
+    "short_value_horizons": "",
 }
 
 

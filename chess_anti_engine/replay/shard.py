@@ -35,6 +35,7 @@ from chess_anti_engine.moves import (
 )
 from chess_anti_engine.train.targets import DEFAULT_CATEGORICAL_BINS
 from chess_anti_engine.utils.atomic import atomic_write
+from chess_anti_engine.utils.short_value import SHORT_VALUE_FIELD, SHORT_VALUE_FLAG, SHORT_VALUE_HORIZONS
 
 from .sample import ReplaySample
 
@@ -214,6 +215,10 @@ _OPTIONAL_FIELD_SPECS: tuple[_OptFieldSpec, ...] = (
     _OptFieldSpec("played_move_index",    "has_played_move",       (),            _I32_DT),
     _OptFieldSpec("search_budget",        "has_search_budget",     (),            _I32_DT),
     _OptFieldSpec("root_prelude_visits",  "has_root_prelude_visits", (),          _I32_DT),
+    # Short-term value targets (utils/short_value.py; simple-RL collect `short_value_horizons`, default off):
+    # one (W, D, L) triple per REGISTERED horizon, in SHORT_VALUE_HORIZONS order, row POV. The slot of a
+    # horizon the collect did not build is all zero. Mirror-invariant (a value, not a move).
+    _OptFieldSpec(SHORT_VALUE_FIELD,      SHORT_VALUE_FLAG,        (len(SHORT_VALUE_HORIZONS), 3), _F16),
 )
 
 _REQUIRED_STORAGE_FIELDS: tuple[str, ...] = (
@@ -235,6 +240,7 @@ _OPTIONAL_DISTRIBUTION_FIELDS = frozenset({
     "future_policy_target",
     "sf_p0_policy_target",
     "search_wdl",
+    SHORT_VALUE_FIELD,
 })
 
 _SHARD_FIELDS: tuple[str, ...] = (
@@ -1201,6 +1207,7 @@ _VECTOR_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("volatility_target",    "volatility_target",    "has_volatility"),
     ("sf_volatility_target", "sf_volatility_target", "has_sf_volatility"),
     ("search_wdl",           "search_wdl",           "has_search_wdl"),
+    (SHORT_VALUE_FIELD,      SHORT_VALUE_FIELD,      SHORT_VALUE_FLAG),
 )
 # Integer-valued vector fields keep their exact dtype (the generic
 # _VECTOR_FIELDS loop casts through float16, which corrupts ints > 2048).
@@ -1780,6 +1787,8 @@ def arrays_to_samples(arrs: dict[str, np.ndarray]) -> list[ReplaySample]:
             s.has_sf_volatility = True
         if opt["has_search_wdl"][i]:
             s.search_wdl = _copy_row(opt["search_wdl"], i)
+        if opt[SHORT_VALUE_FLAG][i]:
+            s.short_value_target = _copy_row(opt[SHORT_VALUE_FIELD], i)
         for mk, hk in zip(LEGAL_MASK_FIELDS, LEGAL_MASK_HAS_FIELDS, strict=True):
             if opt[hk][i]:
                 setattr(s, mk, _copy_row(opt[mk], i, dtype=np.uint8))

@@ -72,6 +72,7 @@ from chess_anti_engine.simple_rl.replay import refuse_replay_run_dir
 from chess_anti_engine.simple_rl.replay_sample import TrainedRows
 from chess_anti_engine.simple_rl.weight_average import MODES as WEIGHT_AVERAGE_MODES
 from chess_anti_engine.simple_rl.weight_average import playing_output, raw_output
+from chess_anti_engine.utils.short_value import parse_short_value_horizons
 from chess_anti_engine.utils.claimable_outcome import (
     DEFAULT_DRAW_RULE,
     DRAW_RULES,
@@ -228,7 +229,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
-        search_heads_only=a.search_heads_only,
+        search_heads_only=a.search_heads_only, short_value_horizons=a.short_value_horizons,
         collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
     )
 
@@ -278,6 +279,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         w_soft=a.w_soft, w_future=a.w_future, w_moves_left=a.w_moves_left, soft_policy_temp=a.soft_policy_temp,
         policy_surprise_mix=a.policy_surprise_mix, policy_surprise_cap=a.policy_surprise_cap,
         trunk_grad_probe=a.trunk_grad_probe,
+        w_short_value=a.w_short_value, short_value_horizon=a.short_value_horizon,
     )
     settings.validate()
     if settings.optimizer_hparams_source != "trainer":
@@ -439,7 +441,7 @@ def do_train(a: argparse.Namespace, run_dir: Path, g: int) -> TrainedRows | None
                       # distribution per collected generation, the per-term trunk gradient shares.
                       **({} if "aux_targets" not in summary else {"aux_targets": {
                           k: summary["aux_targets"][k] for k in (
-                              "realised_weights", "losses", "soft_target", "head_param_l2_start")}}),
+                              "realised_weights", "losses", "soft_target", "short_value", "head_param_l2_start")}}),
                       **({} if "policy_surprise" not in summary else {"policy_surprise": {
                           "mix": summary["policy_surprise"]["mix"],
                           **({"cap": summary["policy_surprise"]["cap"]} if "cap" in summary["policy_surprise"] else {}),
@@ -561,7 +563,10 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "policy_surprise_cap": 0.0,
                        # Every run before --resign-threshold played every game to its end.
                        "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0,
-                       "resign_playthrough": 0.1, "resign_false_max": 0.05}
+                       "resign_playthrough": 0.1, "resign_false_max": 0.05,
+                       # Every run before --short-value-horizons stored no short-term value target, and every run
+                       # before --w-short-value trained none.
+                       "short_value_horizons": "", "w_short_value": 0.0, "short_value_horizon": 8}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -674,6 +679,14 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
         raise SystemExit(f"--accum-steps {settings.accum_steps} refused with --full-prob {cs.full_prob} "
                          "--fast-value-rows: fast plies store value-only rows, which accumulation refuses; "
                          "use --accum-steps 1 or drop --fast-value-rows")
+    if float(settings.w_short_value) > 0 and not a.collect_from \
+            and int(settings.short_value_horizon) not in parse_short_value_horizons(cs.short_value_horizons):
+        # train_generation would refuse the rows anyway (their slot for the horizon is empty); refuse before the
+        # collect is pinned and spent. An arm that references another run's collect (--collect-from) is checked
+        # against that collect's own settings, which must equal this invocation's.
+        raise SystemExit(f"--w-short-value {settings.w_short_value} trains horizon {settings.short_value_horizon}, "
+                         f"but --short-value-horizons is {cs.short_value_horizons!r}: the rows this run collects "
+                         f"would not carry it. Add {settings.short_value_horizon} to --short-value-horizons")
     # Verify only the split files this invocation will read. Training on a
     # referenced collect and inspecting a completed run need no source books.
     pending = run_stages_left(a, run_dir) if a.command == "run" else stages
@@ -1083,6 +1096,13 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--search-heads-only", action="store_true",
                    help="collect with just the policy_own and wdl outputs. Pinned, off by default. "
                         "Leaves training and the separate eval stage unchanged.")
+    c.add_argument("--short-value-horizons", default="", metavar="H[,H...]",
+                   help="store short-term value targets on every written row: per horizon H (mean plies; registered: "
+                        "4, 8, 16, 32; increasing, comma-separated) the exponentially weighted average, decay "
+                        "1 - 1/H, of the game's search root values (W, D, L) from the row's ply on, in the row's "
+                        "point of view, with the final outcome past the last ply. Full and fast plies both enter "
+                        "the average; rows are still written for full plies only. The games played are unchanged. "
+                        "Default '' = off (rows as before). Trained by --w-short-value")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "
@@ -1304,6 +1324,18 @@ def _train_args(p: argparse.ArgumentParser) -> None:
                         "capped generation's mean weight is below 1; policy_surprise records the cap, the capped "
                         "rows and the largest uncapped weight). Default 0 = off (uncapped); otherwise >= 1; refused "
                         "without --policy-surprise-mix")
+    t.add_argument("--w-short-value", type=float, default=0.0,
+                   help="weight of the short-term value term: soft CE of the sf_eval value head (3 logits; unused by "
+                        "this loop otherwise, never read by search) to the stored short-term value target of "
+                        "--short-value-horizon, on rows that carry it. The main value term (--w-wdl) is untouched; "
+                        "the per-row value weight (--value-game-weighting) applies to this term too; "
+                        "--value-head-lr-mult does not cover the head. Default 0 = off (the target is not loaded). "
+                        "Refused on rows that do not store the horizon, with --accum-steps > 1 when a row lacks "
+                        "the target, or with --sl-mix-frac > 0")
+    t.add_argument("--short-value-horizon", type=int, default=8, metavar="H",
+                   help="with --w-short-value: the stored horizon trained (mean plies; one of 4, 8, 16, 32 and of "
+                        "the collect's --short-value-horizons). Default 8; refused off the default without "
+                        "--w-short-value")
     t.add_argument("--trunk-grad-probe", action="store_true",
                    help="observation only: before and after each phase record every weighted loss term's gradient "
                         "norm on the parameters all active terms share (the trunk), on the phase's first batch "
