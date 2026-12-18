@@ -75,7 +75,7 @@ if [[ $STAGE == setup ]]; then
   sha256sum --strict -c <<EOF || die "a net, the reader or the opening book does not match its registered sha256"
 $NET_S_SHA  $O/scratch.pt
 a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0  $O/slbase.pt
-a5ea2bb276fc84f10eb17d9885f6143817156ab82b25d50eeb9cb077149465f9  $O/gp_read.py
+05570ac3157312ed66047d482756184d2dfef0897efea93c9496d41785cd1be8  $O/gp_read.py
 1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
 EOF
   "$PY" - "$OPEN/eval.jsonl" "$O" <<'PYEOF'
@@ -118,10 +118,22 @@ elif [[ $STAGE == smoke ]]; then   # one opening pair per cell, from openings no
     echo "$verdict" > "$O/smoke/net.$net"; echo "== smoke net $net: $verdict"
     [[ $verdict == PASSED ]] || rc=1
   done
+  seen=()   # did the passing smoke cells show the two things the node rule rests on?
+  for c in "${CELLS[@]}"; do
+    read -r name _ <<< "$c"
+    if [[ "$(cat "$O/smoke/$name/status")" == PASSED ]]; then seen+=("$O/smoke/$name/read.json"); fi
+  done
+  "$PY" "$O/gp_read.py" coverage "${seen[@]}" > "$O/smoke/coverage.json"
+  echo "== smoke coverage: $(cat "$O/smoke/coverage.json")"
+  if ! grep -q '"coverage": "SEEN"' "$O/smoke/coverage.json"; then
+    echo "== smoke coverage NOT SEEN: run will refuse; lengthen the smoke by a dated amendment before any counted game"; rc=1
+  fi
   exit "$rc"
 elif [[ $STAGE == run ]]; then
   [[ -s "$O/smoke/net.scratch" && -s "$O/smoke/net.slbase" ]] || die "the smoke has not finished: run STAGE=smoke first"
   grep -qx PASSED "$O/smoke/net.scratch" "$O/smoke/net.slbase" || die "no net passed its smoke: nothing to run"
+  grep -q '"coverage": "SEEN"' "$O/smoke/coverage.json" 2>/dev/null \
+    || die "the smoke showed no proven Gumbel move or no checkmate in a cell with a PUCT seat: lengthen the smoke by a dated amendment before any counted game"
   mkdir -p "$O/readings"
   for c in "${CELLS[@]}"; do
     read -r name net nodes book pairs la pa oa lb pb ob <<< "$c"

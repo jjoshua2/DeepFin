@@ -153,12 +153,15 @@ A cell counts only if its log holds, once per seat that sets the option:
 
 ### Moves below N nodes
 
-The start-time proof says nothing about a search that fails inside a game. A search that raises inside `go`
-answers with a fallback move and reports 0 nodes and score 0 (`uci/engine.py`, the search-error branch of the
-search phase). Its `info string` lines are printed during the `go`, where python-chess parses them as search
+The start-time proof says nothing about a search that fails inside a game. What follows is from reading the code,
+not from an observed fault. A search that raises inside `go` answers with a fallback move and prints only
+`info string` lines. No `info … nodes` line follows: the line that reports the result's node count is printed
+inside the same `try`, and the line `_publish_bestmove` adds for a replaced answer carries neither a score nor a
+node count (`uci/engine.py`, the search-error branch of the search phase, and `_publish_bestmove`). The harness
+then banks an empty node field, and the reader fails the cell as a move without a node count. The same holds for a
+solved root for which the engine finds no witness move. python-chess parses the `info string` lines as search
 output and does not log them. After three such moves in a row the engine marks itself unhealthy and rebuilds at
-the next game boundary (`_UNHEALTHY_FALLBACK_STREAK`); what that writes to the log has not been observed. A single
-fault is visible only as a node count.
+the next game boundary (`_UNHEALTHY_FALLBACK_STREAK`); what that writes to the log has not been observed.
 
 So every move of every game is replayed by the reader (python-chess, no torch) from the PGN and the per-move CSV,
 and every move below N nodes must be one of these. The two seats differ:
@@ -168,15 +171,17 @@ and every move below N nodes must be one of these. The two seats differ:
 | Mate in one | 1 | both | a mating move is played before any search (`uci/search.py` `_try_immediate_checkmate`) | the move played is checkmate |
 | Tablebase root | 1 | both | the tables answer a root of at most six men (`_try_tb_root_bestmove`) | the position has at most six men and no castling rights |
 | Forced move | 0 | Gumbel | a sole legal move is returned without simulating (`mcts/gumbel_c.py`), and the node-bounded search stops with `no_progress` | the position has exactly one legal move |
-| Proven root | 0 to N − 1 | Gumbel | sequential halving stops as soon as the root is proven won, drawn or lost (`mcts/_mcts_tree.c` `gss_begin_round`); the kept tree can carry the proof into the next move | the banked score is a mate score or ±41890 (the engine's score for a proven win or loss); or it is exactly 0 with at least one node (a draw proven in this search); or it is exactly 0 with zero nodes and the same seat's previous move in the game also carried a proven score (a carried proof) |
+| Proven root | 0 to N − 1 | Gumbel | sequential halving stops as soon as the root is proven won, drawn or lost (`mcts/_mcts_tree.c` `gss_begin_round`); the kept tree can carry the proof into the next move | the banked score is a mate score or ±41890 (the engine's score for a proven win or loss); or it is exactly 0 with at least one node (a draw proven in this search); or it is exactly 0 with zero nodes and the same seat's previous move in the game carried a proof (a carried proof). The previous move carried a proof if it was itself below N and a proven root of any of these forms or an unverified zero, or if its score was a mate score or ±41890. A full-N move that merely scored 0 does not start a carried chain |
 
 - **PUCT seat.** PUCT simulates forced and proven roots to the full N. It has no legitimate zero-node move, and its
   only moves below N are the two 1-node kinds. Anything else on the PUCT seat fails the cell.
-- **Gumbel seat.** All four kinds. One case cannot be decided from the banked output: zero nodes, score exactly 0,
-  two or more legal moves, no proven score on the seat's previous move. It is either a draw proof reached through
-  the kept tree from an unproven root, or a search fault. The reader counts it as **unverified zero**, lists each
-  one with its position, and fails the cell above **one per 100 games** (10 in a 1,000-game cell, 6 in 600, 5 in
-  500, none in a smoke). Each such move can change at most one game.
+- **Gumbel seat.** All four kinds. One case cannot be confirmed from the banked output: zero nodes, score exactly 0,
+  two or more legal moves, no proof on the seat's previous move. By the code it is a draw proof reached through
+  the kept tree from an unproven root, and a fault does not look like this (it banks no node count). It has never
+  been observed, so the reader does not accept it freely. It counts it as **unverified zero**, lists each one with
+  its position, and fails the cell above **one per 100 games** (10 in a 1,000-game cell, 6 in 600, 5 in 500, none
+  in a smoke). Every carried chain that does not start from a proof costs one unverified zero, so the cap also
+  bounds chains. Each such move can change at most one game.
 - **Any other move below N, any move above N, and any move without a node count fails the cell (UNREAD).**
 - **At least half of each seat's moves must have run exactly N.**
 
@@ -189,8 +194,11 @@ The share of opening pairs whose two games are move-for-move identical is a furt
 same deterministic search with the same net would repeat each pair exactly.
 
 **What this does not prove.** The path line is taken at start; inside a game the proof is the node rule above, not
-a statement of the path. The realised gather is inferred from the bare `VLGather` line; no output states it. A
-fault on a move that is forced, on a six-man root, or straight after a proven score is not distinguishable.
+a statement of the path. The realised gather is inferred from the bare `VLGather` line; no output states it. By
+the code a faulted search banks no node count and so matches none of the accepted kinds, with one exception: a
+fault in a later chunk of a `go` whose first chunk already printed a proven score would bank that chunk's count
+and score and read as a proven root. None of this has been observed on a real fault, and the smoke will not show
+it unless a search faults.
 
 ## Commands
 
@@ -198,8 +206,8 @@ The launcher and the reader are banked beside this record and checked by hash:
 
 | File | SHA256 |
 |---|---|
-| [`gp.sh.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gp.sh.txt) | `cae6103dc007390ef928091afab77c086549683c76b81651c5b33e9c13aad3ca` |
-| [`gp_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gp_read.py.txt) | `a5ea2bb276fc84f10eb17d9885f6143817156ab82b25d50eeb9cb077149465f9` |
+| [`gp.sh.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gp.sh.txt) | `3e5b9ab07e747919b7ed01481d3c7aff977f2ebb390591c44eea24cbe685eb08` |
+| [`gp_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gp_read.py.txt) | `05570ac3157312ed66047d482756184d2dfef0897efea93c9496d41785cd1be8` |
 
 `W` is a clean detached worktree at `PIN`, the main commit that merges this record or a later one named in the launch
 note, with both native builds verified. `PY` is the CPython 3.10 interpreter the scratch matches use, with
@@ -209,10 +217,10 @@ the production Syzygy pair. `NET_S` and `NET_S_SHA` are the scratch net and its 
 `O` a new directory outside every bank and every checkout.
 
 ```bash
-cd "$W" && echo "cae6103dc007390ef928091afab77c086549683c76b81651c5b33e9c13aad3ca  docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gp.sh.txt" | sha256sum --strict -c
+cd "$W" && echo "3e5b9ab07e747919b7ed01481d3c7aff977f2ebb390591c44eea24cbe685eb08  docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gp.sh.txt" | sha256sum --strict -c
 cp docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gp.sh.txt "$O.gp.sh"
 STAGE=setup bash "$O.gp.sh"    # CPU: copies and checks the nets, the reader and the opening files
-STAGE=smoke bash "$O.gp.sh"    # GPU: two games per cell, then the reader; exit 0 only if both nets pass
+STAGE=smoke bash "$O.gp.sh"    # GPU: two games per cell, then the reader; exit 0 only if both nets pass and the coverage is seen
 STAGE=run   bash "$O.gp.sh"    # GPU: the cells of every net that passed, in table order, each read as it ends
 ```
 
@@ -227,6 +235,7 @@ PYTHONUTF8=1 PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$LIMIT" "$PY
   --option-a <…> --option-b <…> \
   --games-out "$D/games.jsonl" --pgn-out "$D/match.pgn" --move-log-out "$D/moves.csv" > "$D/match.log" 2>&1
 "$PY" "$O/gp_read.py" "$D" <N> <pairs> <path A> <options A> <path B> <options B> > "$D/read.json"
+"$PY" "$O/gp_read.py" coverage "$O"/smoke/<passing cells>/read.json > "$O/smoke/coverage.json"   # after the smoke
 "$PY" "$O/gp_read.py" gate "$O/readings/S256.json" "$O/readings/S400.json" > "$O/gate.json"   # after the last cell
 ```
 
@@ -247,6 +256,17 @@ seat's count and share of every kind of move, and seconds per ply. Its games are
 if every one of its cells passes (scratch: S256, S400, SC; SL base: B256, B400); `run` plays only the nets that
 passed. The coordinator copies each cell's smoke reading into the launch note before `run`. A threshold changes
 only by a dated amendment before any counted game.
+
+**Smoke coverage.** Ten games may not contain the two behaviours the node rule rests on. So before `run`, the
+smoke's per-kind counts must show both, counted over the cells that passed:
+
+- at least one **proven Gumbel move**: a move of kind `proven` on a Gumbel seat;
+- at least one **decisive ending on the PUCT seat**: a game that ended in checkmate in a cell with a PUCT seat. The
+  PUCT seat played through it as the mating or the mated side, at roots a Gumbel seat would have stopped on.
+
+The launcher prints `== smoke coverage:` with both counts, the number of PUCT moves that ran the full N with a
+proven score, and `SEEN` or `NOT SEEN`. If it is `NOT SEEN`, the smoke exits 1, `run` refuses, and the smoke is
+lengthened by a dated amendment before any counted game.
 
 ## Deciding yardstick
 
@@ -311,7 +331,9 @@ and per ply, each seat's count and share of every kind of move, and any other en
   amendment before `run` (fewer pairs, or parallel shards under one gate pass), not a change at launch.
 - **Hard stop.** A cell's wall limit is twice its projection. A cell that reaches it is stopped, is UNREAD and is
   not rerun; later cells still run. The limit is hit only by an average above 320 plies a game or a slowdown of
-  more than twice the smoke's rate.
+  more than twice the smoke's rate. The stop signals the harness; its two engines exit when their input closes,
+  unless one of them is what hung. An engine left behind shows as gate refusals on the next cell: after ten minutes
+  the launcher stops with its message and can be started again once the process is gone.
 - **Disk**: under 2 GiB.
 - **GPU**: the harness's own gate must pass with no bypass flag or variable; the launcher refuses to start with one
   set. Nothing else may use the GPU while it runs: not the live run, not a collect, not another match. A refusal
@@ -345,6 +367,11 @@ and per ply, each seat's count and share of every kind of move, and any other en
   the engine's tablebase probe.
 - **The gate reads two cells.** Each has its own ±20 or so; requiring both below −25 makes a false "clearly
   weaker" unlikely and a missed one likely for a true gap under about 45 Elo.
+- **Gate mode trusts the paths it is given.** The reader checks each reading's seat labels and node count, not its
+  net. That the two readings are the scratch cells rests on the fixed paths the launcher passes; run by hand on
+  other files it proves nothing.
+- **The smoke coverage is a floor.** One proven Gumbel move and one checkmate show that the kinds occur and are
+  read as registered; they do not show how often each occurs in a counted cell.
 
 ## Prior evidence
 
@@ -359,8 +386,9 @@ and per ply, each seat's count and share of every kind of move, and any other en
   refused at every boundary that took it; the UCI engine's PUCT paths are separate and unchanged.
 - **[Search paths](../search_and_encode_paths.md)**: classic Gumbel is the only strength-validated UCI path.
 - **Ledger, 2026-08-03**: the harness "configures no logging; engine stdout is consumed by python-chess's UCI
-  protocol and never persisted", and a fallback move shows in a match only as `nodes == 0`. The gap this record
-  works around was already known.
+  protocol and never persisted", and a fallback move shows in a match only as `nodes == 0`. That described the
+  engine of that date; at the read pin a faulted search banks no node count (see
+  [Moves below N nodes](#moves-below-n-nodes)). The gap this record works around was already known.
 
 ## The gap and the change that would close it
 

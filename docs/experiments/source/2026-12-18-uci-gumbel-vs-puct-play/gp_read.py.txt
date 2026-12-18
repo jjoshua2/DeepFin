@@ -2,6 +2,7 @@
 
     gp_read.py <cell dir> <nodes> <pairs> <path A> <options A> <path B> <options B>
     gp_read.py gate <S256 reading> <S400 reading>
+    gp_read.py coverage <smoke reading> ...
 
 Standard library and python-chess only. Exit 0: the cell is valid (or the smoke passed). Exit 1: it is not.
 """
@@ -14,6 +15,7 @@ MEN = 6                      # the registered tablebases answer roots of at most
 ZERO_CAP_PER_100_GAMES = 1   # Gumbel seat only: zero-node moves that the banked output cannot explain
 KINDS = ("full", "mate_in_one", "tablebase", "forced", "proven", "proven_draw", "proven_carried",
          "unverified_zero", "unexplained", "over", "no_count")
+PROOF_KINDS = ("proven", "proven_draw", "proven_carried", "unverified_zero")   # all are below N by construction
 
 
 def elo(x):
@@ -22,12 +24,14 @@ def elo(x):
 
 def gate(paths):
     cells, clearly = {}, True
-    for name, path in zip(("S256", "S400"), paths):
+    for (name, n), path in zip((("S256", 256), ("S400", 400)), paths):
         try:
             r = json.load(open(path, encoding="utf-8"))
         except (OSError, ValueError):
             r = {}
-        ok = r.get("verdict") not in (None, "UNREAD") and not r.get("invalid") and r.get("a") == "puct" and r.get("b") == "gumbel" and "elo_a_minus_b" in r
+        # The labels and the node count are checked; that the reading is the scratch net's rests on the path given.
+        ok = (r.get("verdict") not in (None, "UNREAD") and not r.get("invalid") and r.get("a") == "puct"
+              and r.get("b") == "gumbel" and r.get("nodes") == n and "elo_a_minus_b" in r)
         upper = r["elo_a_minus_b"][2] if ok else None
         cells[name] = {"verdict": r.get("verdict", "UNREAD"), "upper_bound": upper}
         clearly = clearly and upper is not None and upper < -25
@@ -35,8 +39,34 @@ def gate(paths):
                       "rule": "upper bound of PUCT - Gumbel below -25 Elo at both 256 and 400 nodes, scratch net"}, indent=1))
 
 
-def kind(path, nodes, n, board, move, score, prev_score):
-    """Why a move was answered with this node count. Read off the engine code at the registered pin."""
+def coverage(paths):
+    """Whether the smoke showed the two things the node rule rests on and no record has yet observed."""
+    proven = mates = puct_full_proven = 0
+    for path in paths:
+        try:
+            r = json.load(open(path, encoding="utf-8"))
+            seats = r["nodes_by_seat"]
+        except (OSError, ValueError, KeyError):
+            continue
+        proven += sum(s["count"].get("proven", 0) for s in seats.values() if s["path"] == "gumbel")
+        if any(s["path"] == "pucv" for s in seats.values()):
+            mates += r.get("checkmates", 0)
+            puct_full_proven += sum(s.get("full_with_proven_score", 0) for s in seats.values() if s["path"] == "pucv")
+    seen = proven >= 1 and mates >= 1
+    print(json.dumps({"coverage": "SEEN" if seen else "NOT SEEN", "proven_gumbel_moves": proven,
+                      "checkmates_in_cells_with_a_puct_seat": mates,
+                      "puct_moves_at_full_n_with_a_proven_score": puct_full_proven,
+                      "rule": "at least one proven Gumbel move and one game ending in checkmate in a cell with a PUCT seat"}))
+
+
+def proven_score(score):
+    return score is not None and abs(score) >= SATURATED
+
+
+def kind(path, nodes, n, board, move, score, prev_proven):
+    """Why a move was answered with this node count. Read off the engine code at the registered pin.
+
+    prev_proven: the same seat's previous move in this game carried a proof (see PROOF_KINDS in main)."""
     if nodes is None:
         return "no_count"
     if nodes == n:
@@ -53,13 +83,12 @@ def kind(path, nodes, n, board, move, score, prev_score):
         return "unexplained"        # PUCT simulates forced and proven roots: nothing else is below N
     if nodes == 0 and board.legal_moves.count() == 1:
         return "forced"             # Gumbel returns a sole legal move without simulating
-    if score is not None and abs(score) >= SATURATED:
+    if proven_score(score):
         return "proven"             # Gumbel stops once the root is proven won or lost
     if score == 0 and nodes > 0:
         return "proven_draw"        # ... or proven drawn during this search
-    if score == 0 and nodes == 0:
-        carried = prev_score is not None and (prev_score == 0 or abs(prev_score) >= SATURATED)
-        return "proven_carried" if carried else "unverified_zero"
+    if score == 0 and nodes == 0:   # a proof carried in the kept tree, if the move before carried one
+        return "proven_carried" if prev_proven else "unverified_zero"
     return "unexplained"
 
 
@@ -142,6 +171,8 @@ def main():
         banked[(int(r["game"]), int(r["ply"]))] = r
     pgn, lines = io.StringIO(open(f"{d}/match.pgn", encoding="utf-8").read()), {}
     counts = {seat: collections.Counter() for seat in "ab"}
+    full_proven = collections.Counter()   # moves at exactly N whose banked score is a proven one, per seat
+    checkmates = 0
     listed = {seat: [] for seat in "ab"}
     by_index = {g["game_index"]: g for g in games}
     while (game := chess.pgn.read_game(pgn)) is not None:
@@ -156,7 +187,9 @@ def main():
         board = game.board()
         for m in moves[:skip]:
             board.push(m)
-        seat_nodes, prev = {"a": [], "b": []}, {"a": None, "b": None}
+        # prev[seat]: the seat's previous move carried a proof. That is a move below N of one of PROOF_KINDS, or a
+        # move with a mate or saturated score. A full-N move that merely scored 0 does not start a carried chain.
+        seat_nodes, prev = {"a": [], "b": []}, {"a": False, "b": False}
         for ply, m in enumerate(moves[skip:], 1):
             seat = "a" if (board.turn == chess.WHITE) == row["a_is_white"] else "b"
             r = banked.get((number, ply))
@@ -169,9 +202,11 @@ def main():
             counts[seat][k] += 1
             if k in ("unverified_zero", "unexplained", "over", "no_count") and len(listed[seat]) < 20:
                 listed[seat].append({"game": number, "ply": ply, "kind": k, "nodes": n, "score_cp_white": score, "fen": board.fen()})
+            full_proven[seat] += k == "full" and proven_score(score)
             seat_nodes[seat].append(n)
-            prev[seat] = score
+            prev[seat] = k in PROOF_KINDS or proven_score(score)
             board.push(m)
+        checkmates += board.is_checkmate()
         need(len(moves) - skip == row["plies"] and seat_nodes["a"] == row["nodes_a"] and seat_nodes["b"] == row["nodes_b"],
              f"game {number}: the game log, the per-move CSV and the PGN disagree on moves or node counts")
     need(sorted(lines) == list(range(1, 2 * pairs + 1)), "PGN game count")
@@ -180,18 +215,18 @@ def main():
     zero_cap = len(games) * ZERO_CAP_PER_100_GAMES // 100
     for seat in "ab":
         c, total = counts[seat], sum(counts[seat].values())
-        need(total > 0 and 2 * c["full"] > total, f"seat {seat}: {c['full']} of {total} moves ran {nodes} nodes")
+        need(total > 0 and 2 * c["full"] >= total, f"seat {seat}: {c['full']} of {total} moves ran {nodes} nodes")
         for k in ("unexplained", "over", "no_count"):
             need(c[k] == 0, f"seat {seat}: {c[k]} moves of kind {k}")
         need(c["unverified_zero"] <= zero_cap, f"seat {seat}: {c['unverified_zero']} zero-node moves the banked output cannot explain, cap {zero_cap}")
         node_stats[seat] = {"path": want[seat][0], "moves": total,
                             "count": {k: c[k] for k in KINDS if c[k]},
                             "share": {k: round(c[k] / total, 4) for k in KINDS if c[k] and total},
-                            "listed": listed[seat]}
+                            "full_with_proven_score": full_proven[seat], "listed": listed[seat]}
 
     plies = sum(g["plies"] for g in games)
     out = {"cell": d, "a": s["label_a"], "b": s["label_b"], "nodes": nodes, "pairs": pairs, "terminations": dict(ends),
-           "nodes_by_seat": node_stats, "unverified_zero_cap": zero_cap,
+           "nodes_by_seat": node_stats, "unverified_zero_cap": zero_cap, "checkmates": checkmates,
            "mean_plies": round(plies / len(games), 1) if games else None,
            "seconds_per_game": round(statistics.fmean(g["duration_s"] for g in games), 2) if games else None,
            "seconds_per_ply": round(sum(g["duration_s"] for g in games) / plies, 4) if plies else None,
@@ -226,6 +261,8 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "gate":
         gate(sys.argv[2:4])
+    elif len(sys.argv) >= 2 and sys.argv[1] == "coverage":
+        coverage(sys.argv[2:])
     elif len(sys.argv) == 8:
         main()
     else:
