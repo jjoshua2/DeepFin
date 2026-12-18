@@ -100,6 +100,7 @@ LEVER_OFF_SETTINGS: dict[str, Any] = {"w_soft": 0.0, "w_future": 0.0, "w_moves_l
 SURPRISE_SOURCE_KEYS: tuple[str, ...] = ("has_root_log_prior", "root_log_prior", "root_child_visits")
 SURPRISE_ROW_WEIGHT = "policy_row_weight"
 SURPRISE_DIRECTION = "KL(stored policy_target || stored root prior), over the searched root support"
+SURPRISE_KL_FLOOR = 1e-7  # nats
 LEVER_CHUNK_ROWS = 8192
 VALUE_SOURCES = ("survivor_q", "stored_search_wdl")
 DRAW_SOURCES = ("net", "zero")
@@ -959,7 +960,10 @@ def policy_target_prior_kl(rows: dict[str, np.ndarray], idx: np.ndarray) -> np.n
         t /= np.maximum(t.sum(axis=1, keepdims=True), 1e-300)
         with np.errstate(divide="ignore", invalid="ignore"):
             terms = np.where(t > 0, t * (np.log(np.where(t > 0, t, 1.0)) - np.where(t > 0, logp, 0.0)), 0.0)
-        out[start:start + int(i.size)] = np.maximum(terms.sum(axis=1), 0.0)  # >= 0 up to rounding
+        out[start:start + int(i.size)] = terms.sum(axis=1)
+    # Below the floor a KL is rounding (float32 prior, float16 target), not surprise: exactly 0, so a generation
+    # whose targets equal their priors reads as mean KL 0 (every weight 1) instead of a ratio of rounding errors.
+    out[out < SURPRISE_KL_FLOOR] = 0.0
     if not np.isfinite(out).all():
         raise ValueError("policy_surprise_mix: KL(target || prior) is not finite on "
                          f"{int((~np.isfinite(out)).sum())} rows (a target move with zero stored prior)")

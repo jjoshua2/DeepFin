@@ -218,7 +218,6 @@ def test_off_values_are_left_out_of_every_record_so_older_manifests_round_trip()
     assert {k: rec[k] for k in ("w_soft", "soft_policy_temp", "w_future", "policy_surprise_mix")} == {
         "w_soft": 1.0, "soft_policy_temp": 4.0, "w_future": 0.15, "policy_surprise_mix": 0.5}
     assert "w_moves_left" not in rec
-    assert "trunk_grad_probe" not in rec
     assert TrainSettings(**rec) == on
     assert recorded_settings(TrainSettings(**rec)) == rec
     # The defaults ARE the off values, and the resume key drops exactly them.
@@ -551,7 +550,8 @@ def test_the_gradient_probe_reports_every_active_term_and_leaves_training_bit_id
         assert all(t["grad_norm"] > 0 for t in probe["terms"].values())
         assert sum(t["share"] for t in probe["terms"].values()) == pytest.approx(1.0)
         assert probe["terms"]["future_policy"]["weight"] == 0.15
-    assert "trunk_grad_probe" not in _manifest(run)["config"]["settings"]
+    assert _manifest(run)["config"]["settings"]["trunk_grad_probe"] is True   # recorded by the phase that ran it
+    assert "trunk_grad_probe" not in _manifest(plain)["config"]["settings"]
     assert "trunk_grad_probe" not in _manifest(plain)["summary"]
 
 

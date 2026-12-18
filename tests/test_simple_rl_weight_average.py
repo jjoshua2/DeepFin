@@ -22,7 +22,7 @@ import pytest
 import torch
 
 from chess_anti_engine.simple_rl import weight_average as wavg
-from chess_anti_engine.simple_rl.learn import TrainSettings, build_trainer, train_generation
+from chess_anti_engine.simple_rl.learn import LEVER_OFF_SETTINGS, TrainSettings, build_trainer, train_generation
 from tests.simple_rl_helpers import save_tiny_checkpoint, tiny_model_config
 
 
@@ -242,7 +242,9 @@ def test_off_is_unchanged_and_on_adds_only_the_average(tmp_path: Path) -> None:
         assert not _contains_key(rec, wavg.AVERAGE_OUTPUT)
     # (value_game_weighting is likewise dropped at its default, "position".)
     assert set(om["config"]["settings"]) == ({f.name for f in dataclasses.fields(TrainSettings)}
-                                             - set(wavg.OFF_SETTINGS) - {"value_game_weighting"})
+                                             - set(wavg.OFF_SETTINGS) - {"value_game_weighting"}
+                                             # each auxiliary / surprise lever is likewise dropped at its off value
+                                             - set(LEVER_OFF_SETTINGS))
     # On: removing the added keys gives the off records exactly (same losses, held-out readings, inputs, seeds).
     nm_settings = nm["config"]["settings"]
     assert {k: nm_settings.pop(k) for k in wavg.OFF_SETTINGS} == {**wavg.OFF_SETTINGS, "weight_average": "tail"}

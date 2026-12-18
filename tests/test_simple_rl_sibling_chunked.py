@@ -382,8 +382,12 @@ def test_the_new_sibling_settings_leave_the_resume_key_unchanged_at_their_defaul
     assert set(learn.KEY_NEUTRAL_DEFAULTS) == {"sibling_loss", "sibling_order_margin", "sibling_order_min_dq",
                                                "sibling_unit", "mirror_rule", "value_head_lr_mult",
                                                "weight_average", "weight_average_tail_start", "weight_average_decay",
-                                               "value_game_weighting"}
-    assert learn.KEY_EXCLUDED == ("sibling_chunk_pairs", "pack_window")
+                                               "value_game_weighting",
+                                               # the auxiliary-target / policy-surprise levers, off
+                                               "w_soft", "w_future", "w_moves_left", "soft_policy_temp",
+                                               "policy_surprise_mix"}
+    # trunk_grad_probe only measures (tests/test_simple_rl_aux_surprise.py: training is bit-identical with it on)
+    assert learn.KEY_EXCLUDED == ("sibling_chunk_pairs", "pack_window", "trunk_grad_probe")
     for k, v in learn.KEY_NEUTRAL_DEFAULTS.items():
         assert getattr(base, k) == v
     real_asdict = learn.asdict

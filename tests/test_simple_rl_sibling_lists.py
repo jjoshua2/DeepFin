@@ -487,6 +487,10 @@ def _key_1501(*, settings: TrainSettings, generation: int, init_checkpoint: Path
     assert keyed.pop("weight_average") == "off"   # nor weight averaging
     assert keyed.pop("weight_average_tail_start") == 0.0
     assert keyed.pop("weight_average_decay") == 0.99
+    from chess_anti_engine.simple_rl.learn import LEVER_OFF_SETTINGS
+
+    for k, off in LEVER_OFF_SETTINGS.items():   # nor the auxiliary-target / policy-surprise levers: all off
+        assert keyed.pop(k) == off
     for k, default in _NEUTRAL_1501.items():
         if keyed[k] == default:
             del keyed[k]
