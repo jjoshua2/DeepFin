@@ -71,7 +71,74 @@ openings per depth, 100 and 256 simulations, VM's estimator and validity bands.
   parent is a VM run: block j is V(444+j) against V(348+j), reference nets read from the parent run's directory,
   sign new minus reference. No V348–V351 game from VM's own panel is reused.
 
-PANEL-BLOCK-PLACEHOLDER
+Implementation: `scripts/vm_panel.py` (tested in `tests/test_vm_panel.py`). The reader takes the parent path
+when the run's `start.json` names a VM run as its parent. In cell labels, file names and the decision's scores
+the parent's nets are written `P348`–`P351` (the run's own are `V444`–`V447`), so a parent cell cannot be read
+as a cell of this run. Each reference net is read at the path its own train manifest records, inside the parent
+run's directory, and is bound to the parent's end seal (end record → that generation's seal → train manifest →
+playing-average digest); a missing or changed file refuses the cell. The decision file records the parent's end
+seal and the sha256 of the parent decision under `parent`.
+
+`W` is a clean worktree at VM2's revision, `PY` the producer interpreter, `RUN` the sealed VM2 run, `END` its end
+seal (the digest given to `vm_control.py verify`), `BANK` the scratch bank, `O` a new directory outside the run,
+the bank and VM's panel output directory, `PDEC` VM's panel decision file (the `decision.json` VM's block wrote)
+and `PDEC_SHA` its sha256, written into this record at the claim. Every action of the reader checks `PDEC`
+against `PDEC_SHA` and refuses a decision that is UNREAD or names no chosen rung at either depth. The block's
+properties are VM's: restartable (a sealed cell is skipped), a clean gate refusal (exit 8, no files written) is
+retried every 20 s up to 30 times with each refused log kept, any other failure stops the block with the cell
+left unsealed, a cell is write-once, and an interrupted pilot step is continued.
+
+```bash
+set -euo pipefail
+: "${W:?}" "${PY:?}" "${RUN:?}" "${END:?}" "${BANK:?}" "${O:?}" "${PDEC:?}" "${PDEC_SHA:?}"
+cd "$W"; [[ -z "$(git status --porcelain)" ]]; mkdir -p "$O"
+P() {
+  PYTHONPATH="$W" "$PY" scripts/vm_panel.py "$@" --run "$RUN" --bank "$BANK" --out "$O" --end-sha256 "$END" \
+    --parent-decision "$PDEC" --parent-decision-sha256 "$PDEC_SHA"
+}
+cell() {  # cell <label> [rungs-json]: skip if sealed; retry a clean gate refusal; stop on any other failure
+  local label=$1 rungs=${2:-} d args n k log rc
+  if [[ $label == pilot_* ]]; then d="$O/pilot/$label"; else d="$O/cells/$label"; fi
+  [[ -e "$d/DONE" ]] && return 0
+  args=$(P argv --label "$label" ${rungs:+--rungs "$rungs"})  # a plain assignment: set -e stops on failure
+  mapfile -t A <<< "$args"
+  for n in $(seq 1 30); do
+    k=0; while [[ -e "$O/$label.$k.log" ]]; do k=$((k + 1)); done  # never overwrite an earlier run's log
+    log="$O/$label.$k.log"; rc=0
+    PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$log" 2>&1 || rc=$?
+    if (( rc == 0 )); then P seal --label "$label" ${rungs:+--rungs "$rungs"}; return 0; fi
+    if (( rc == 8 )) && ! compgen -G "$d/games_*" > /dev/null && ! compgen -G "$d/settings_*" > /dev/null; then
+      sleep 20; continue  # refused at the gate before any work: not an attempt
+    fi
+    echo "cell $label: exit $rc (log $log); left unsealed, stopping" >&2; exit 1
+  done
+  echo "cell $label: GPU gate refused 30 times; rerun the block later" >&2; exit 1
+}
+next() { P pilot | "$PY" -c "import json,sys;print(json.load(sys.stdin)['$1'].get('next',''))"; }
+# Pilot: play the four cells of each rung `P pilot` names as "next", until both depths say "chosen".
+# The first rung at each depth is the one VM's own panel chose (read from PDEC), not a constant.
+for s in 100 256; do
+  rung=$(next "$s")
+  while [[ -n "$rung" ]]; do
+    for c in 18 19; do for l in V447 P351; do cell "pilot_${rung}_${l}_s${s}_c${c}"; done; done
+    rung=$(next "$s")
+  done
+done
+RUNGS=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin);print(json.dumps({s:d[s]['chosen'] for s in d}))")
+# Panel: the 64 registered cells (V444-V447 and P348-P351, chunks 0-15, both depths), then the verdict.
+labels=$(PYTHONPATH="$W" "$PY" -c "import json,sys;from scripts import vm_panel as v
+s=json.load(open(sys.argv[1]));print(' '.join(r['label'] for r in v.plan(s, json.loads(sys.argv[2]))))" \
+  "$RUN/start.json" "$RUNGS")
+for label in $labels; do cell "$label" "$RUNGS"; done
+P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = UNREAD, still written
+```
+
+`decide` writes `decision.json` whole or not at all. A planned cell without a seal gives an **UNREAD** decision,
+written, with exit 1; if the block stopped on a dead cell, run
+`P decide --rungs "$RUNGS" --decision-out "$O/decision.json"` alone to record it. A wrong end seal, a wrong
+`PDEC_SHA`, a changed parent end record, rungs that are not the pilot's, a seal outside the plan or a sealed cell
+whose evidence changed raise and write nothing. `cell` and `next` are never called on the left of `||` or inside
+a condition, and every command substitution is a plain assignment, as in VM's block.
 
 ## Recovery
 
