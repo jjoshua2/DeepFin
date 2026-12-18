@@ -292,7 +292,9 @@ nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 | Tablebases | strict rule50 route when `--syzygy` is given | as the F12 collection: TB in search, TB adjudication, TB-correct policy rows; ply-cap games keep no rows |
 | Presentations | 1 per row (2 = cap) | the owner's standing default: shuffled exact-once, at most two deliberate presentations of any row |
 | Loss | policy on the stored target + WDL on the game outcome | `--w-wdl 0` for policy only, `--value-search-weight` to mix in the stored search value |
-| Auxiliary heads, SF targets | off | nothing trains on Stockfish |
+| Auxiliary heads | off (`--w-soft`, `--w-future`, `--w-moves-left`, each 0) | see Auxiliary targets below; the default loop trains two outputs |
+| Policy-surprise weighting | off (`--policy-surprise-mix 0`) | see below |
+| SF targets | off | nothing trains on Stockfish |
 | Resign | off (`--resign-threshold`) | see Resign below; any use is registered by an experiment record |
 
 Stored target knobs (`--c-scale`, `--c-visit`, `--no-target-q-rescale`,
@@ -1292,6 +1294,143 @@ python scripts/simple_rl_loop.py run --run-dir NEXT --init-checkpoint OUT/model.
      `model_avg.pt` is for arenas and is not read by the loop).
   The scheduler and trainer step are not adopted either; pass `--warmup-steps 0`.
 
+## Auxiliary targets and policy-surprise weighting
+
+Two learn-step levers, both off by default. At the defaults the phase loads,
+serves and trains exactly what it did before they existed: no extra row field is
+read, no weight is attached to a batch, the auxiliary loss weights reach
+`compute_loss` as 0.0 (a zero-weighted term is not in `total` at all), and no key
+is added to the train manifest, the summary or the snapshot resume key.
+
+### Auxiliary targets (`--w-soft`, `--w-future`, `--w-moves-left`)
+
+Each flag is the weight of one term of the production loss (`train/losses.py`
+`compute_loss`, table in [model heads](model_heads.md)), with the production masks:
+
+| Flag | Head | Target | Rows (mask) |
+|---|---|---|---|
+| `--w-soft` | `policy_soft` | the main policy target at temperature `--soft-policy-temp` (default 2.0): `p ** (1/T)`, renormalised | network-turn rows with `has_policy_soft`, which the learn step sets to `has_policy`: exactly the main policy term's rows |
+| `--w-future` | `policy_future` | the stored improved policy of the mover's own move two plies on (from that ply's search, full or fast) | network-turn rows with `has_future`: policy rows only, none within two plies of a game's end; legal-masked by the stored `future_legal_mask` |
+| `--w-moves-left` | `moves_left` | stored plies remaining over the ply cap | network-turn rows with `has_moves_left` |
+
+- **The soft target is derived in the learn step**, from the stored main target
+  (`learn.derive_soft_targets`), not read from the shard. Collection also stores a
+  soft field, at its own fixed temperature 2.0, made by the same arithmetic from
+  the same distribution; at `--soft-policy-temp 2` the derived target equals it up
+  to float16 storage (`tests/test_simple_rl_aux_surprise.py` checks this on rows a
+  real collect wrote). Deriving it makes the temperature a train setting: a line
+  with the lever and one without collect identical rows, and rows sealed at any
+  revision work. `--soft-policy-temp` off its default without `--w-soft` is refused.
+  The arithmetic is collection's (`selfplay/temperature.py`
+  `apply_policy_temperature`) branch for branch: when a small `T` underflows every
+  power, the row is re-powered relative to its largest entry, so the target stays
+  normalised. A policy row whose derived target still has no mass (an all-zero
+  stored target) is refused instead of being counted as a soft row.
+- **Refused, before any update**: a negative weight; `--w-future` or
+  `--w-moves-left` on rows that do not store the target (the field absent, no row
+  of a window generation carrying a future target, a network-turn row without
+  moves-left); a future target on a row without a main policy target; a model
+  without the head (without a `policy_soft` / `policy_future` output the loss would
+  apply the term to the main policy logits); any of them with `--sl-mix-frac > 0`;
+  `--w-future` with `--accum-steps > 1` (rows near a game's end have no target, so
+  micro-batches hold unequal counts); any of them, or `--policy-surprise-mix`,
+  with `policy_prior_mix < 1` or `policy_target_temp != 1` (those rewrite the main
+  term's target, while the soft target and the surprise KL are taken from the
+  stored one).
+- **Record** (train summary and manifest `aux_targets`, also on the stage's stdout
+  line; present only with a weight on): `realised_weights` (read off the dict
+  `compute_loss` is called with), `losses` (the same values are added to
+  `losses`: `soft_policy_loss`, `future_policy_loss`, `moves_left_loss`), `rows`
+  per collected generation (policy rows, soft rows, future rows and how many
+  carry a legal mask, moves-left rows), `soft_target` (temperature and source),
+  and `head_param_l2_start` / `head_param_l2_end`: the L2 norm of each trained
+  head's own parameters when the phase began and ended. A head that had no
+  gradient for many generations shows at the start what weight decay left of it.
+
+### Policy-surprise weighting (`--policy-surprise-mix M`)
+
+With `M` in (0, 1] each row's **main policy term** is multiplied by
+
+    w_i = (1 - M) + M * KL_i / mean KL
+
+- `KL_i = KL(stored policy target || stored root prior)` in nats, over the
+  searched root support. The prior is `root_log_prior` renormalised over the moves
+  with `root_child_visits >= 0`: the search's own prior, the distribution the
+  stored target was built from. It is recomputed from those stored fields. The
+  shard's `priority_policy_kl` is **not** used: it is the reverse direction,
+  KL(raw net prior || target) (`mcts/_mcts_tree.c`, `batch_process_ply`).
+- **The mean is per collected generation**, over that generation's trainable (not
+  held-out) main-policy rows that carry the stored prior. So the weights of a
+  generation have mean 1, and a row's weight depends only on its own generation's
+  stored rows, the run's holdout split and `M`. It is the same in both
+  presentations of the row, whichever window it is read in, in any batch order and
+  on a resume: it is computed when the window is loaded, before the batch plan,
+  never from a batch.
+- **Only the main policy term.** The loss multiplies the row's main policy cross
+  entropy by the weight (`policy_row_weight` in the batch) and still divides by the
+  batch's policy-row count, so over a generation the term is the weighted mean and
+  `--w-policy` keeps its meaning. The value term (and its game weighting) and the
+  auxiliary terms do not read it. The reported `policy_loss` is the weighted term;
+  the held-out `policy_ce` stays unweighted.
+- **Edge cases.** A row with KL 0 weighs `1 - M`. A generation whose mean KL is 0
+  weighs every row 1 (`all_one`). Policy rows whose collect stored no root
+  statistics (a solved root, a record resumed from a killed collect) weigh exactly
+  1 and stay outside the mean; they are counted (`policy_rows_without_prior`).
+- **One-hot (tablebase-corrected) targets.** Under the strict tablebase route
+  collection replaces a row's stored target with a one-hot on the tablebase move
+  and keeps the search's root statistics. On such a row
+  `KL_i = -log prior(target move)`, so its weight is
+  `(1 - M) + M * (-log prior(target move)) / mean KL`: the prior's surprise at the
+  tablebase move, not a search-target KL, and as large as about 27.6 nats over the
+  mean (the stored prior is floored at 1e-12). These rows are weighted like any
+  other and counted per generation (`one_hot`: `rows`, `weight_mean`,
+  `weight_max`).
+- **Cap (`--policy-surprise-cap C`, default 0 = off).** Weights are uncapped by
+  default. With `C >= 1`, weights above `C` are set to `C` and **not**
+  renormalised, so a capped generation's mean weight is below 1. The record then
+  carries `cap`, and per generation `capped_rows` and `weight_uncapped_max`.
+  Refused without `--policy-surprise-mix`, and for `0 < C < 1`.
+- **Refused**: rows without the root-statistics fields; a window generation none
+  of whose policy rows carries the prior; target mass on a move outside the stored
+  support or a non-finite KL; `--w-policy 0`; `--sl-mix-frac > 0`.
+- **Record** (`policy_surprise`): `mix`, `direction`, and per collected generation
+  `mean_kl`, the KL and weight distributions (`mean`, `min`, `max`, `p50`, `p99`),
+  `zero_kl_rows`, `all_one`, the row counts, `weight_max` (the generation's largest
+  weight), `one_hot` (count, mean and largest weight of single-move targets), and
+  `presented`: the mean weight over the policy rows the sampler actually served, by
+  generation.
+- **Cost.** Loading reads two more float32 policy-sized fields per row
+  (`root_log_prior`, `root_child_visits`, about 15 KB a row) until the weights are
+  computed; they are dropped before the sampler, as for `--prior-mix-source actor`.
+
+### Gradient probe (`--trunk-grad-probe`)
+
+Observation only. Before and after the phase it takes the phase's first planned
+batch (unmirrored), runs it through the trainer's own batch pipeline and loss in
+eval mode, and records for every weighted term (`policy`, `soft_policy`,
+`future_policy`, `wdl`, `moves_left`; those with a non-zero weight) the norm of
+`weight × term`'s gradient on the parameters **every** active term reaches, read
+off the autograd graph: the shared trunk and input embedding, never a head.
+`share` is a term's norm over the sum of the norms; `sum_grad_norm` is the norm of
+the summed gradient. When the batch handed to the loss carries `policy_row_weight`
+(surprise weighting on), the probe also records its `min` and `max` over the
+batch's rows (`trunk_grad_probe.before.policy_row_weight`, likewise `after`): read
+off the tensor batch itself, so it shows the weights reached the loss's input; the
+key is absent otherwise. It draws no random number, writes no `.grad` and steps no
+optimizer, so training is bit-identical with it on (tested on the whole
+checkpoint: model, optimizer state, RNG state and the averaged weights); it is therefore not
+pinned in `run_config.json` and not part of the snapshot resume key. Exact-once
+schedule only.
+
+### Settings records
+
+`w_soft`, `w_future`, `w_moves_left`, `soft_policy_temp`, `policy_surprise_mix`,
+`policy_surprise_cap` and `trunk_grad_probe` are each left out of the train manifest's
+`config.settings` while at their off value (`learn.LEVER_OFF_SETTINGS`); a reader
+takes an absent key as off. A manifest sealed before the fields existed therefore
+still equals what this revision records for the same settings, which is what a
+supervisor's parent check compares (`scripts/vm_checks.py` `settings_round_trip`).
+
 ## Collect gates
 
 `scripts/simple_rl_collect_gates.py <run>/gen_NNNN/collect` prints JSON
@@ -1708,8 +1847,10 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
     flag (`tests/test_simple_rl_value_head_lr.py`).
   - **Which parameters.** The WDL head's own modules, `ChessNet.value_wdl`
     (`TinyNet.wdl`): six tensors, about 1.08 M elements at trunk width 256. The
-    simple loop trains two outputs with a non-zero weight: `wdl` (also read by the
-    sibling term and the KL-WDL anchor) and `policy_own`. Of the parameters those
+    simple loop trains two outputs with a non-zero weight by default: `wdl` (also
+    read by the sibling term and the KL-WDL anchor) and `policy_own`; with the
+    auxiliary weights on (see Auxiliary targets) also `policy_soft`, `policy_future`
+    and `moves_left`, none of which reads `value_wdl`. Of the parameters those
     outputs reach, these six are exactly the ones only `wdl` reaches. The tests
     check this by autograd from every output on the scratch `s256x8` net, the
     production config and the tiny test config.
