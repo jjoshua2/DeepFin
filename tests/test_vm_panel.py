@@ -310,6 +310,18 @@ def test_a_reference_manifest_outside_the_parents_seal_refuses(tmp_path):
         _p351(run, given)
 
 
+def test_a_reference_generation_resealed_below_the_end_record_refuses(tmp_path):
+    run, given, loop = _vm_child(tmp_path)
+    gen = loop / "gen_0351"
+    model, manifest = gen / "train/model_avg.pt", gen / "train/manifest.json"
+    model.write_bytes(b"another net")  # model, manifest and phase.json agree; only the end record's seal differs
+    manifest.write_text(manifest.read_text().replace(
+        hashlib.sha256(b"parent net 351").hexdigest(), vp.tm._sha(model)))
+    _write(gen / "phase.json", {"train_sha": vp.tm._sha(manifest)})
+    with pytest.raises(ValueError, match="parent generation seal"):
+        _p351(run, given)
+
+
 def test_a_changed_parent_end_record_refuses(tmp_path):
     run, given, _ = _vm_child(tmp_path)
     (run.parent / "VM-20000101" / "end.json").write_text('{"generations": {"V": []}}')

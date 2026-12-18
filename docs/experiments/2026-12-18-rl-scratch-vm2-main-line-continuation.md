@@ -91,6 +91,9 @@ left unsealed, a cell is write-once, and an interrupted pilot step is continued.
 ```bash
 set -euo pipefail
 : "${W:?}" "${PY:?}" "${RUN:?}" "${END:?}" "${BANK:?}" "${O:?}" "${PDEC:?}" "${PDEC_SHA:?}"
+if [[ "$(realpath -m "$(dirname "$PDEC")")" == "$(realpath -m "$O")" ]]; then
+  echo "O is the directory of PDEC (VM's panel output): choose a new directory" >&2; exit 1
+fi
 cd "$W"; [[ -z "$(git status --porcelain)" ]]; mkdir -p "$O"
 P() {
   PYTHONPATH="$W" "$PY" scripts/vm_panel.py "$@" --run "$RUN" --bank "$BANK" --out "$O" --end-sha256 "$END" \
@@ -142,8 +145,9 @@ a condition, and every command substitution is a plain assignment, as in VM's bl
 
 ## Recovery
 
-The parent run (VM's run directory), the VSC folder named in the permit, the bank and VM's panel output
-directory must stay in place, unchanged, until VM2's strength decision is written; the parent beyond that for
+The parent run (VM's run directory), the VSC folder named in the permit, the bank (apart from `run_VA`, which
+nothing here reads) and VM's panel output directory must stay in place, unchanged, until VM2's strength
+decision is written; the parent beyond that for
 as long as a run of the plan forks from it. (V348–V350's nets exist only in the parent: the child's copy holds
 model files for generation 351 only.) A terminal stop leaves VM's generation-351 boundary untouched as the main
 line.
