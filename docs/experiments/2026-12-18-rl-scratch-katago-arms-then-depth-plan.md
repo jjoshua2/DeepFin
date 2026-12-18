@@ -125,7 +125,8 @@ Choices that the registration must state as fixed before launch, with the reason
   (which sees every ply, fast ones included), new heads, and therefore a fork that adds parameters. KataGo's own
   claim for it is small; its second use is as the prerequisite for the uncertainty techniques in the table.
 
-**Size.** 24 generations a line. Wave 1 is about 9 GPU hours of generations and about 4 of matches.
+**Size.** 24 generations a line. Wave 1 is about 9 to 12 GPU hours of generations for the four lines, M included
+(VM's generations took about 5.6 minutes, VHD's lines about 2.9 hours each), and about 4 of matches.
 
 **Yardstick.** The Stockfish panel of [VM](2026-12-17-rl-scratch-vm-main-line.md) and
 [VLR](2026-12-14-rl-scratch-gumbel-vlr-learning-rate-lines.md): last four generations of each line, 400 opening
@@ -220,9 +221,10 @@ Every run pins a commit that contains the supervisor fix of #2040.
 ## Confounds and limits
 
 - KataGo's reported gains are training-speed factors of 1.25× to 1.65× a technique on Go. On a line that gains
-  a few tens of Elo over 24 generations, a factor of that size is a gain of the order of the bound. Step 1 can
-  find a technique that does clearly more than that here; it cannot rank techniques that do what KataGo
-  reports.
+  a few tens of Elo over 24 generations (an assumption until VM is read), a factor of that size is a gain below
+  the bound: an arm with a true +10 reads CLEAR GAIN about one time in seven. Step 1 can find a technique that
+  does clearly more than that here; it is unlikely to detect, and cannot rank, techniques that do only what
+  KataGo reports.
 - Lines in one wave differ in the learn step only, but each line plays its own games, so a difference is the
   lever plus its effect on the data it then trains on. That is the quantity of interest. A8 and A1 carry two
   levers each (above).
