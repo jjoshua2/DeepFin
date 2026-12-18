@@ -268,8 +268,9 @@ def test_horizon_settings_are_validated_and_have_one_spelling() -> None:
     assert validate_short_value_horizons(None) == ()
     assert validate_short_value_horizons([4, 8]) == (4, 8)
     assert validate_short_value_horizons((8,)) == (8,)
-    for bad in ((8, 4), (8, 8), (5,), (8, 64), ("8",), (True,)):
-        with pytest.raises(ValueError, match=r"not registered|strictly increasing"):
+    bad_sets: tuple[Any, ...] = ((8, 4), (8, 8), (5,), (8, 64), ("8",), (True,), "8", 8, 0, {8})
+    for bad in bad_sets:
+        with pytest.raises(ValueError, match=r"not registered|strictly increasing|tuple or list"):
             validate_short_value_horizons(bad)
     assert parse_short_value_horizons("") == ()
     assert parse_short_value_horizons("8") == (8,)

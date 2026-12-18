@@ -512,13 +512,9 @@ class GameConfig:
 
     def __post_init__(self) -> None:
         validate_draw_rule(self.draw_rule)
-        # (a list or a string is refused too: the annotation is not enforced at run time)
-        if (
-            not isinstance(self.short_value_horizons, tuple)  # pyright: ignore[reportUnnecessaryIsInstance]
-            or self.short_value_horizons != validate_short_value_horizons(self.short_value_horizons)
-        ):
-            raise ValueError(f"short_value_horizons must be a tuple of registered horizons, got "
-                             f"{self.short_value_horizons!r}")
+        # A config rebuilt from a JSON record (scripts/core_finite_collect.py) hands the field back as a list:
+        # it is stored as the tuple either way (a string or a non-sequence is refused by the validator).
+        object.__setattr__(self, "short_value_horizons", validate_short_value_horizons(self.short_value_horizons))
         validate_resign_options(threshold=self.resign_threshold, consecutive=self.resign_consecutive,
                                 min_ply=self.resign_min_ply, playthrough=self.resign_playthrough)
         if self.draw_rule != DRAW_RULE_THREEFOLD and self.syzygy_outcome_mode != "rule50_match_v1":

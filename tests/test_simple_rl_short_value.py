@@ -281,9 +281,15 @@ def test_collect_setting_reaches_the_game_config_and_the_default_records_nothing
     for bad in ("8,4", "5", "8 ", "eight"):
         with pytest.raises(ValueError, match=r"short_value_horizons|not registered"):
             validate_settings(CollectSettings(games=4, short_value_horizons=bad))
-    for bad_tuple in ((5,), (8, 4), [8], "8"):
+    for bad_tuple in ((5,), (8, 4), "8", 8, {8}):
         with pytest.raises(ValueError, match=r"short_value_horizons|not registered"):
             GameConfig(short_value_horizons=cast(Any, bad_tuple))
+    # a config rebuilt from its JSON record (lists for tuples) is the same config
+    as_json = json.loads(json.dumps(dataclasses.asdict(cfg_on["game"])))
+    assert as_json["short_value_horizons"] == [4, 8]
+    rebuilt = GameConfig(**as_json)
+    assert rebuilt.short_value_horizons == (4, 8)
+    assert GameConfig(**json.loads(json.dumps(dataclasses.asdict(cfg["game"])))).short_value_horizons == ()
     with pytest.raises(ValueError, match="sf-opponent-one-in 1"):
         validate_settings(CollectSettings(games=4, short_value_horizons="8", sf_opponent_one_in=1))
 
@@ -469,6 +475,7 @@ def _loss_run(extra: dict[str, np.ndarray], *, w: float,
     out["sf_eval"].retain_grad()
     losses = compute_loss(out, batch, **LOSS_KW, w_sf_eval=w)
     losses["total"].backward()
+    losses = {k: v.detach() for k, v in losses.items()}
     grad = out["sf_eval"].grad
     return losses, (torch.zeros_like(out["sf_eval"]) if grad is None else grad.detach().clone()), out["sf_eval"].detach()
 
@@ -531,8 +538,10 @@ def test_compute_loss_refuses_a_target_it_cannot_train() -> None:
     target = np.random.default_rng(4).dirichlet(np.ones(3), 6).astype(np.float32)
     model = tiny_model()
 
-    def run(extra: dict[str, np.ndarray], drop_head: bool = False, **kw: Any) -> None:
+    def run(extra: dict[str, np.ndarray], drop_head: bool = False, drop_flag: bool = False, **kw: Any) -> None:
         batch = collate_arrays({**arrays, **extra}, device="cpu")
+        if drop_flag:
+            del batch[SHORT_VALUE_FLAG]
         out = model(batch["x"])
         if drop_head:
             del out["sf_eval"]
@@ -541,7 +550,7 @@ def test_compute_loss_refuses_a_target_it_cannot_train() -> None:
     good = {SHORT_VALUE_BATCH_KEY: target, SHORT_VALUE_FLAG: np.ones(6, np.float32)}
     run(good)
     with pytest.raises(ValueError, match="without its row flag"):
-        run({SHORT_VALUE_BATCH_KEY: target})
+        run(good, drop_flag=True)
     with pytest.raises(ValueError, match="no sf_eval output"):
         run(good, drop_head=True)
     with pytest.raises(ValueError, match=r"must be \(B, 3\)"):       # the stored per-horizon field, unselected

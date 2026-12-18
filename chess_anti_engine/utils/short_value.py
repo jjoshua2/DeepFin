@@ -53,8 +53,14 @@ def horizon_slot_and_value(horizon: Any) -> tuple[int, int]:
 
 
 def validate_short_value_horizons(horizons: Iterable[Any] | None) -> tuple[int, ...]:
-    """The collect setting as a tuple: registered horizons, strictly increasing (so no duplicates); () = off."""
-    out = tuple(horizon_slot_and_value(h)[1] for h in (horizons or ()))
+    """The collect setting as a tuple: registered horizons, strictly increasing (so no duplicates); () = off.
+
+    A tuple or a list (what a JSON record hands back) or None; anything else, a string included, is refused."""
+    if horizons is None:
+        return ()
+    if not isinstance(horizons, (tuple, list)):
+        raise ValueError(f"short_value_horizons must be a tuple or list of registered horizons, got {horizons!r}")
+    out = tuple(horizon_slot_and_value(h)[1] for h in horizons)
     if any(b <= a for a, b in itertools.pairwise(out)):
         raise ValueError(f"short_value_horizons must be strictly increasing without repeats, got {list(out)}")
     return out
