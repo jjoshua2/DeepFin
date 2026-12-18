@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import signal
-import subprocess
+from collections.abc import Mapping
 from unittest.mock import patch
 
 import pytest
@@ -88,45 +88,109 @@ def test_refuses_everything_else_without_signalling(pid, groups):
     assert rec.calls == []
 
 
+NEVER = -1  # a group member no signal removes
+
+
 class FakeChild:
-    def __init__(self, pid: int, *, exits_on_term: bool, running: bool = True) -> None:
-        self.pid, self.exits_on_term, self.running = pid, exits_on_term, running
-        self.waits: list[float] = []
+    """A fake Popen. ``exits_on`` is the signal its leader dies of; ``others`` maps the group's other members to
+    the signal they die of (None: they finish by themselves when first looked at after the leader is gone)."""
+
+    def __init__(self, pid: int, *, exits_on: int | None = signal.SIGTERM, others: Mapping[int, int | None] | None = None,
+                 reaped: bool = False) -> None:
+        self.pid, self.exits_on = pid, exits_on
+        self.others: dict[int, int | None] = dict(others or {})
+        self.returncode = 0 if reaped else None
+        self.running, self.reaps = not reaped, 0
 
     def poll(self):
-        return None if self.running else 0
+        return self.returncode
 
-    def wait(self, timeout: float):
-        self.waits.append(timeout)
-        if not self.exits_on_term and len(self.waits) == 1:
-            raise subprocess.TimeoutExpired("child", timeout)
-        self.running = False
-        return 0
+    def wait(self):
+        assert not self.running
+        self.reaps += 1
+        self.returncode = -1
+        return self.returncode
 
 
-def test_stop_child_group_terms_then_kills_and_skips_a_finished_child():
-    for exits, expected in ((True, [signal.SIGTERM]), (False, [signal.SIGTERM, signal.SIGKILL])):
-        rec, stack = _patched({7001: 7001})
-        for p in stack:
-            p.start()
-        try:
-            child_group.stop_child_group(FakeChild(7001, exits_on_term=exits))
-        finally:
-            for p in reversed(stack):
-                p.stop()
-        assert [c[1] for c in rec.calls] == expected
-        assert {c[0] for c in rec.calls} == {7001}
-    rec, stack = _patched({7001: 7001})
+def _stop(child: FakeChild, groups: dict[int, int] | None = None, **waits) -> list[tuple]:
+    """stop_child_group against a fake child: every os and /proc access is replaced, and time does not pass."""
+    rec, stack = _patched({child.pid: child.pid} if groups is None else groups)
+    now = [0.0]
+
+    def killpg(pgid: int, sig: int) -> None:
+        rec(pgid, sig)
+        if sig in (child.exits_on, signal.SIGKILL):
+            child.running = False
+        child.others = {p: s for p, s in child.others.items() if s == NEVER or sig not in (s, signal.SIGKILL)}
+
+    def members(pgid: int) -> list[int]:
+        assert pgid == child.pid
+        if not child.running:
+            child.others = {p: s for p, s in child.others.items() if s is not None}
+        return list(child.others)
+
+    def running(c: FakeChild) -> bool:
+        assert c.returncode is None  # a reaped pid is never asked about again
+        return c.running
+
+    stack += [
+        patch.object(child_group.os, "killpg", killpg),
+        patch.object(child_group, "child_running", running),
+        patch.object(child_group, "group_members", members),
+        patch.object(child_group.time, "monotonic", lambda: now[0]),
+        patch.object(child_group.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)),
+    ]
     for p in stack:
         p.start()
     try:
-        child_group.stop_child_group(FakeChild(7001, exits_on_term=True, running=False))
-        with pytest.raises(child_group.ChildGroupRefused):
-            child_group.stop_child_group(FakeChild(1, exits_on_term=True))  # the reviewer's fake child
+        child_group.stop_child_group(child, **waits)
     finally:
         for p in reversed(stack):
             p.stop()
-    assert rec.calls == []
+    return rec.calls
+
+
+TERM, KILL = signal.SIGTERM, signal.SIGKILL
+
+
+@pytest.mark.parametrize(("child", "expected"), [
+    (lambda: FakeChild(7001), [TERM]),                                   # leader exits on SIGTERM, group empty
+    (lambda: FakeChild(7001, exits_on=KILL), [TERM, KILL]),              # leader ignores SIGTERM
+    (lambda: FakeChild(7001, others={7002: None}), [TERM]),              # a straggler finishes by itself: no kill
+    (lambda: FakeChild(7001, others={7002: KILL}), [TERM, KILL]),        # a straggler ignores SIGTERM and stays
+    (lambda: FakeChild(7001, exits_on=None, others={7002: KILL}), [TERM, KILL]),
+])
+def test_stop_child_group_returns_only_with_the_whole_group_gone(child, expected):
+    c = child()
+    calls = _stop(c)
+    assert [s for _, s in calls] == expected
+    assert {p for p, _ in calls} == {7001}
+    assert (c.running, c.others, c.reaps) == (False, {}, 1)  # reaped last, after the group emptied
+
+
+def test_stop_child_group_after_a_normal_exit_drains_or_kills_the_group():
+    """The leader already exited (unreaped): no SIGTERM; a straggler that stays is killed through the group."""
+    cases: list[tuple[dict[int, int | None], list[int]]] = [({}, []), ({7002: None}, []), ({7002: KILL}, [KILL])]
+    for others, expected in cases:
+        c = FakeChild(7001, others=others)
+        c.running = False
+        assert [s for _, s in _stop(c)] == expected
+        assert (c.others, c.reaps) == ({}, 1)
+
+
+def test_stop_child_group_fails_closed():
+    stuck = FakeChild(7001, others={7002: NEVER})  # survives SIGKILL (uninterruptible)
+    with patch.object(FakeChild, "wait", lambda self: pytest.fail("reaped with a live group")), \
+            pytest.raises(child_group.ChildGroupAlive):
+        _stop(stuck)
+    # A child the caller already reaped: nothing is signalled, and a live group is an error, not a silent return.
+    assert _stop(FakeChild(7001, reaped=True)) == []
+    with pytest.raises(child_group.ChildGroupAlive):
+        _stop(FakeChild(7001, reaped=True, others={7002: KILL}))
+    with pytest.raises(child_group.ChildGroupRefused):
+        _stop(FakeChild(1))  # the reviewer's fake child
+    with pytest.raises(child_group.ChildGroupRefused):
+        _stop(FakeChild(7001), groups={7001: 6000})  # not the leader of its group
 
 
 def test_supervisors_use_the_shared_helper():
@@ -134,9 +198,10 @@ def test_supervisors_use_the_shared_helper():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    for name in ("scripts/tied_control.py", "scripts/vlc_control.py"):
+    for name in ("scripts/tied_control.py", "scripts/vlc_control.py", "scripts/vm_control.py"):
         text = (root / name).read_text()
         assert "stop_child_group(child)" in text
+        assert "child.poll()" not in text  # poll() reaps: the group could no longer be signalled safely
         assert "os.killpg" not in text
         assert "os.kill(" not in text
 

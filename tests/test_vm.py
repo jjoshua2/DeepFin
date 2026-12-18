@@ -1,6 +1,7 @@
 """CPU-only VM checks: the parent boundary and its permit, the pin accepted at the fork only, the copied lineage,
 the schedule, the disk pause and the health line. No GPU child and no supervisor process is started; every
-manifest is synthetic.
+manifest is synthetic. The launch tests at the end start real (tiny, CPU-only) children of their own and
+signal nothing themselves: only the supervisor's guarded group signal reaches the group it started.
 """
 
 from __future__ import annotations
@@ -8,6 +9,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
+import time
 from typing import NamedTuple
 from pathlib import Path
 
@@ -567,3 +570,102 @@ def test_carried_diagnostics_must_match_the_boundary_manifest(tmp_path):
     (run / "V/loop/dup_sketch/through_gen_0003.npz").write_text("rebuilt elsewhere")
     with pytest.raises(ValueError, match="carried diagnostics"):
         vm_checks.check_carried_diagnostics(run)
+
+
+# ── The launch log is final when it is hashed ──────────────────────────────
+
+# The child of the 2026-12-18 run in miniature. The leader starts a helper in its own process group that ignores
+# SIGTERM/SIGINT, shares the launch log and learns of the leader's end only from a closed pipe: the exit condition of
+# Python's multiprocessing resource tracker, which then wrote its "leaked semaphore objects" warning.
+LEADER = """
+import os, subprocess, sys, time
+mode, helper = sys.argv[1], sys.argv[2]
+r, w = os.pipe()
+subprocess.Popen([sys.executable, helper, mode, str(r)], pass_fds=[r])
+os.close(r)
+print("leader up", flush=True)
+while not os.path.exists("helper_ready"):
+    time.sleep(0.01)
+open("leader_ready", "w").close()
+if mode == "exit":
+    sys.exit(0)
+time.sleep(60)
+"""
+HELPER = """
+import os, signal, sys, time
+mode, r = sys.argv[1], int(sys.argv[2])
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+with open("helper_pid", "w") as f:
+    f.write(str(os.getpid()))
+open("helper_ready", "w").close()
+os.read(r, 1)  # returns at end of file: the leader is gone
+time.sleep(0.3)
+print("late line from the helper", flush=True)
+if mode == "stay":
+    time.sleep(4)  # holds the log open; bounded so that a failing run leaves nothing behind
+    print("second late line", flush=True)
+"""
+
+
+def _live_launch(tmp_path, monkeypatch, mode: str):
+    """Run.launch on a real child. The stop is a stand-in for the marker: it arrives once the child is up."""
+    run = tmp_path / "VM-20261219"
+    for name in ("jobs", "identity", "attempts", "aside"):
+        (run / name).mkdir(parents=True)
+    si = {"run": str(run), "bank": str(tmp_path), "permit": "/p.json", "pin": "ab", "pid": 10, "wall": 0, "mono": 0,
+          "boot": "b", "deadline": 10**6 * vm_control.NS, "gpu_python": "/py", "base": 255}
+    write(run / "start.json", si)
+    write(run / "prepared.json", {})
+    write(run / "attempts/00.json", {"k": 0, "pid": 10, "wall": 0, "mono": 0, "boot": "b", "start": sha(run / "start.json"),
+                                     "argv": vm_control.canonical("run", "/p.json", "ab"), "aside": []})
+    (tmp_path / "leader.py").write_text(LEADER)
+    (tmp_path / "helper.py").write_text(HELPER)
+    argv = [sys.executable, str(tmp_path / "leader.py"), mode, str(tmp_path / "helper.py")]
+    monkeypatch.setattr(vm_control.Run, "argv", lambda self, spec: argv)
+    stop = None if mode == "exit" else "marker"
+    monkeypatch.setattr(vm_control, "stop_reason",
+                        lambda *a, **kw: stop if (run / "leader_ready").exists() else None)
+    s = vm_control.Run(si, True)
+    spec = s.plan[1]
+    path, log = run / "jobs/V256_a00_0.json", run / "jobs/V256_a00_0.log"
+    rec = s.launch(s.request(spec, 0), log, 0, 0)
+    write(path, rec)
+    return s, spec, path, rec, log
+
+
+def _settled(log: Path) -> str:
+    """The log once the helper's late line is in it (it is already there unless the hash was taken early)."""
+    limit = time.monotonic() + 10
+    while "late line" not in log.read_text() and time.monotonic() < limit:
+        time.sleep(0.05)
+    return log.read_text()
+
+
+def test_stopped_launch_records_the_final_log_and_replays(tmp_path, monkeypatch):
+    """The 2026-12-18 resume failure, ``ValueError: VTP fork: log changed``: a marker stopped the child, the log was
+    hashed at the leader's exit, and a group member that ignores SIGTERM wrote to the log afterwards."""
+    s, spec, path, rec, log = _live_launch(tmp_path, monkeypatch, "stop")
+    assert (rec["code"], rec["interrupted"]) == (-15, "marker")
+    assert _settled(log) == "leader up\nlate line from the helper\n"
+    assert rec["log"] == sha(log)
+    assert s.accept(spec, path, rec, 0, {}) is False  # resumable: the replay accepts its own record
+
+
+def test_finished_launch_records_the_final_log(tmp_path, monkeypatch):
+    """The same late writer behind a child that exits 0 by itself."""
+    _, _, _, rec, log = _live_launch(tmp_path, monkeypatch, "exit")
+    assert (rec["code"], rec["interrupted"]) == (0, None)
+    assert _settled(log) == "leader up\nlate line from the helper\n"
+    assert rec["log"] == sha(log)
+
+
+def test_stopped_launch_kills_a_group_member_that_stays(tmp_path, monkeypatch):
+    """A member that neither obeys SIGTERM nor finishes is killed with its group before the log is hashed."""
+    _, _, _, rec, log = _live_launch(tmp_path, monkeypatch, "stay")
+    helper = int((log.parent.parent / "helper_pid").read_text())
+    stat = Path(f"/proc/{helper}/stat")
+    state = stat.read_text().rpartition(")")[2].split()[0] if stat.exists() else "X"  # looked at, never signalled
+    assert state in ("Z", "X")
+    assert rec["log"] == sha(log)
+    assert log.read_text() == "leader up\nlate line from the helper\n"

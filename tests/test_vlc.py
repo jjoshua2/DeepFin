@@ -641,7 +641,8 @@ def test_child_rejects_a_completed_collect_outside_the_row_band(tmp_path):
 
 
 class _Child:
-    """A fake Popen for launch(); its pid never reaches a real signal (stop_child_group is replaced)."""
+    """A fake Popen for launch(); its pid never reaches a real signal or wait (stop_child_group and
+    child_running are replaced)."""
 
     def __init__(self, codes: list[int | None]) -> None:
         self.codes, self.returncode, self.pid = list(codes), None, 424242
@@ -661,6 +662,7 @@ def _launch(tmp_path: Path, codes: list[int | None], stops: list[str | None], lo
     stopped = []
     with patch.object(vlc_control.subprocess, "Popen", lambda *a, **kw: _Child(codes)), \
             patch.object(vlc_control, "stop_child_group", stopped.append), \
+            patch.object(vlc_control, "child_running", lambda c: c.poll() is None), \
             patch.object(vlc_control, "stop_reason", lambda *a, **kw: stops.pop(0) if stops else None), \
             patch.object(vlc_control.time, "sleep", lambda x: None):
         logpath = run / "jobs" / f"{label}_a00_0.log"
@@ -1045,6 +1047,7 @@ def test_live_classify_marks_a_child_that_finished_before_the_stop(tmp_path):
     stops = [None, None, "marker"]
     with patch.object(vlc_control.subprocess, "Popen", lambda *a, **kw: child), \
             patch.object(vlc_control, "stop_child_group", stop), \
+            patch.object(vlc_control, "child_running", lambda c: c.poll() is None), \
             patch.object(vlc_control, "stop_reason", lambda *a, **kw: stops.pop(0) if stops else None), \
             patch.object(vlc_control.time, "sleep", lambda x: None):
         log = run / "jobs/M248_a00_0.log"
