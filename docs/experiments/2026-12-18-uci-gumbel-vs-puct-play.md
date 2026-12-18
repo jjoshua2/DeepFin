@@ -214,11 +214,13 @@ same deterministic search with the same net would repeat each pair exactly.
 a statement of the path. The realised gather is inferred from the bare `VLGather` line; no output states it.
 
 The fault check rests on two things read from the code and never observed: that a search that raises logs at
-error level on stderr, and that python-chess copies stderr into the log. A healthy run writes nothing to stderr,
-so the smoke cannot show that the copy works; a smoke reading with a stderr line count above zero would. The
-engine's stderr handler drops a line when the pipe is full. If the copy failed, what remains is the node rule,
-and it passes the two cases named above: a raise after the closing line (exactly N, fallback move), and on the
-Gumbel seat a raise after an in-search line whose score was exactly 0 or a proven one.
+error level on stderr, and that python-chess copies stderr into the log. The engine also logs warnings on
+stderr, so a run without a fault may show stderr lines. Only a line at ERROR or CRITICAL level, or a traceback,
+fails a cell; warnings are reported and decide nothing. The smoke's stderr line count is the first observation of
+the copy: a count above zero shows it works, and a count of zero shows nothing either way. The engine's stderr
+handler drops a line when the pipe is full. If the copy failed, what remains is the node rule, and it passes the
+two cases named above: a raise after the closing line (exactly N, fallback move), and on the Gumbel seat a raise
+after an in-search line whose score was exactly 0 or a proven one.
 
 One answer is not a fault and stays invisible either way: a root the search proves solved without finding the
 move that proves it. The engine then plays one of the root's own candidates, or the fallback, and prints only an
