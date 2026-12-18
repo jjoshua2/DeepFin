@@ -29,7 +29,8 @@ REGISTERED = {
     "A1": {"w_soft": 1.0, "soft_policy_temp": 4.0, "w_future": 0.15},
     "S": {"policy_surprise_mix": 0.5},
 }
-ALL_OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0}
+ALL_OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0,
+           "policy_surprise_cap": 0.0}
 
 
 class Usage(NamedTuple):
@@ -108,7 +109,9 @@ def test_lever_names_are_the_learn_steps_own():
         assert learn.AUX_HEAD_MODULES[weight] == head
         assert learn.PROBE_TERMS[term][1] == weight
     assert set(vk_checks.BASE_PROBE_TERMS) <= set(learn.PROBE_TERMS)
-    assert {vk_checks.SOFT_WEIGHT, vk_checks.SOFT_TEMP, vk_checks.SURPRISE_MIX} <= set(learn.LEVER_OFF_SETTINGS)
+    assert {vk_checks.SOFT_WEIGHT, vk_checks.SOFT_TEMP, vk_checks.SURPRISE_MIX,
+            vk_checks.SURPRISE_CAP} <= set(learn.LEVER_OFF_SETTINGS)
+    assert learn.SURPRISE_ROW_WEIGHT == vk_checks.ROW_WEIGHT
     for lever in vk_checks.LEVERS.values():
         assert set(lever) <= set(learn.LEVER_OFF_SETTINGS)
     assert {"w_future": learn.AUX_TARGET_KEYS["w_future"],
@@ -189,8 +192,10 @@ def _probe(line: str) -> dict:
     if "w_soft" in lever:
         weights.update(soft_policy=lever["w_soft"], future_policy=lever["w_future"])
     terms = {t: {"weight": w, "grad_norm": 0.5, "share": 1 / len(weights)} for t, w in weights.items()}
-    return {"batch": "the phase's first planned batch, unmirrored", "before": {"terms": terms},
-            "after": {"terms": json.loads(json.dumps(terms))}}
+    # read off the tensor batch handed to the loss: present only when that batch carries the weight
+    batch = {"policy_row_weight": {"min": 0.5, "max": 3.9}} if "policy_surprise_mix" in lever else {}
+    return json.loads(json.dumps({"batch": "the phase's first planned batch, unmirrored",
+                                  "before": {"terms": terms, **batch}, "after": {"terms": terms, **batch}}))
 
 
 def _summary(line: str, g: int = 5) -> dict:
@@ -215,6 +220,7 @@ def _summary(line: str, g: int = 5) -> dict:
             "generations": {x: {"policy_rows": 100, "weighted_rows": 100, "policy_rows_without_prior": 0,
                                 "mean_kl": 0.3, "zero_kl_rows": 0, "all_one": False,
                                 "weight": {"mean": 1.0, "min": 0.5, "max": 4.2, "p50": 0.9, "p99": 3.0},
+                                "weight_max": 4.2, "one_hot": {"rows": 7, "weight_mean": 2.0, "weight_max": 3.5},
                                 "weight_mean_policy_rows": 1.0} for x in window},
             "presented": {x: {"rows": 100, "policy_rows": 100, "weight_mean_policy_rows": 1.0} for x in window}}
     return json.loads(json.dumps(s))
@@ -279,6 +285,17 @@ def test_lever_check_accepts_each_lines_own_summary_and_reports_what_it_saw(line
     ("S", ("policy_surprise", "generations", "4", "weighted_rows"), 0),
     ("S", ("policy_surprise", "generations", "4"), _edit),                    # one window generation unweighted
     ("S", ("policy_surprise", "presented"), None),                            # nothing was presented
+    # The weight must be in the tensor batch the loss was called with, and vary there.
+    ("S", ("trunk_grad_probe", "before", "policy_row_weight"), _edit),
+    ("S", ("trunk_grad_probe", "after", "policy_row_weight"), _edit),
+    ("S", ("trunk_grad_probe", "after", "policy_row_weight", "max"), 0.5),    # every row of the batch alike
+    ("S", ("trunk_grad_probe", "before", "policy_row_weight"), {"min": 1.0, "max": 1.0}),
+    ("M", ("trunk_grad_probe", "before", "policy_row_weight"), {"min": 0.5, "max": 3.9}),  # a weight on the control
+    ("A8", ("trunk_grad_probe", "after", "policy_row_weight"), {"min": 0.5, "max": 3.9}),
+    ("A1", ("trunk_grad_probe", "before", "policy_row_weight"), {"min": 1.0, "max": 1.0}),
+    ("S", ("policy_surprise", "generations", "4", "weight_max"), _edit),      # the readings the operator sees
+    ("S", ("policy_surprise", "generations", "5", "one_hot"), _edit),
+    ("S", ("policy_surprise", "cap"), 4.5),                                   # a cap that is not registered
     ("S", ("policy_surprise", "presented", "5", "policy_rows"), 0),
     ("M", ("trunk_grad_probe",), _edit),                                      # the probe did not run
     ("M", ("losses", "soft_policy_loss"), 2.5),                               # an auxiliary loss column on the control
@@ -315,6 +332,33 @@ def test_lever_check_rejects_another_lines_summary(line, other):
     """M must show the absence of all three records; an arm must show its own lever and no other."""
     with pytest.raises(ValueError, match=line):
         vk_checks.lever_live(line, _summary(other), (4, 5))
+
+
+def test_surprise_readings_reach_the_health_line_and_a_cap_is_one_table_entry(monkeypatch):
+    """What the operator sees every generation for S: the largest weight, the one-hot rows' count and largest
+    weight, and the weight range in the batch handed to the loss. And a cap added to S's table entry alone
+    reaches the settings and is then required of the record: recorded, and no weight above it."""
+    seen = vk_checks.lever_live("S", _summary("S"), (4, 5))
+    assert seen["weight_max"] == {"4": 4.2, "5": 4.2}
+    assert seen["one_hot"] == {g: {"rows": 7, "weight_max": 3.5} for g in ("4", "5")}
+    assert seen["batch_weight"] == {w: {"min": 0.5, "max": 3.9} for w in ("before", "after")}
+    row = {**_row("S", 5), "line": "S", "generation": 5, "wilson_lower": 0.0, "ns": 1, "lever": seen}
+    assert vk_control.health(row, 2**40)["lever"]["one_hot"]["5"] == {"rows": 7, "weight_max": 3.5}
+    assert "batch_weight" not in vk_checks.lever_live("M", _summary("M"), (4, 5))
+
+    monkeypatch.setitem(vk_checks.LEVERS, "S", {"policy_surprise_mix": 0.5, "policy_surprise_cap": 5.0})
+    assert vk_checks.lever_values("S")["policy_surprise_cap"] == 5.0
+    assert vk_checks.line_settings({"lr": 1e-3}, "S")["policy_surprise_cap"] == 5.0
+    assert vk_checks.lever_values("A8")["policy_surprise_cap"] == 0.0
+    with pytest.raises((ValueError, KeyError), match="cap"):
+        vk_checks.lever_live("S", _summary("S"), (4, 5))  # the cap never reached the weights
+    capped = _edit(_summary("S"), ("policy_surprise", "cap"), 5.0)
+    assert vk_checks.lever_live("S", capped, (4, 5))["mix"] == 0.5
+    with pytest.raises(ValueError, match="maximum"):
+        vk_checks.lever_live("S", _edit(capped, ("policy_surprise", "generations", "4", "weight_max"), 6.0), (4, 5))
+    with pytest.raises(ValueError, match="batch"):
+        vk_checks.lever_live("S", _edit(capped, ("trunk_grad_probe", "before", "policy_row_weight", "max"), 6.0),
+                             (4, 5))
 
 
 def test_lever_check_reads_the_phases_own_window():
