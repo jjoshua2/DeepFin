@@ -669,8 +669,10 @@ python-chess for good). A forked child re-initialises its own copy.
 
 Evidence: `scripts/tb_label_equivalence.py` runs every label function both
 ways on a seeded set of positions and games and fails on any difference; the
-2026-12-16 record has the run (0 differences in 109,500 comparisons) and the
-command to repeat it on the production pair. `tests/test_tb_label_tables.py`
+2026-12-16 record has the run (0 differences in 109,500 comparisons on 3-4-man
+tables) and, since 2026-12-17, the same harness on the production 3-6-man pair
+(0 differences in 1,195,593 comparisons;
+[record](experiments/2026-12-16-tb-labels-native-fathom.md#production-tables-2026-12-17)). `tests/test_tb_label_tables.py`
 checks the same equality on the committed 3-man fixture, the fallbacks, and
 that no label call reaches `chess.syzygy` once the C prober is loaded.
 
