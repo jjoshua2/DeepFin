@@ -100,7 +100,17 @@ def _positive(x: object) -> bool:
 
 
 def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
-    """Prove from one sealed train summary that ``line``'s lever acted, and return what was observed.
+    """``levers_live`` for a line of this run: its registered entry in ``LEVERS``."""
+    return levers_live(line, LEVERS[line], s, generations)
+
+
+def levers_live(line: str, levers: dict, s: dict, generations: tuple[int, ...],
+                weights: tuple[str, ...] = tuple(AUX)) -> dict:
+    """The check itself, for any set of lever settings (a later run's line may carry more than one; ``line`` only
+    names it in messages). ``weights``: the keys the summary's realised auxiliary weights must have, every
+    auxiliary weight at this revision; a summary sealed at an earlier pin has fewer.
+
+    Prove from one sealed train summary that ``line``'s lever acted, and return what was observed.
     ``generations`` are the collected generations of the phase's window (g-1 and g in this run).
 
     Raises ValueError (a rejected generation) unless the summary shows, for A (soft target alone) and U (future
@@ -112,7 +122,6 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
     the tensor batch the probe handed to the loss (the cap as registered: absent, or recorded with no weight
     above it); for M: none of those records, loss columns or probe terms. Every line but S: no per-row weight in
     the probe's batch. Every line: the gradient probe ran, on exactly the terms the line trains."""
-    levers = LEVERS[line]
     window = {str(g) for g in generations}
     on = [k for k in AUX if levers.get(k, 0.0) != 0.0]
     losses = s["losses"]
@@ -150,7 +159,8 @@ def lever_live(line: str, s: dict, generations: tuple[int, ...]) -> dict:
         require(isinstance(a, dict), f"{line}: no auxiliary-target record")
         assert isinstance(a, dict)
         realised = a["realised_weights"]
-        require(set(realised) == set(AUX) and all(close(float(realised[k]), float(levers.get(k, 0.0))) for k in AUX),
+        require(set(realised) == set(weights)
+                and all(close(float(realised[k]), float(levers.get(k, 0.0))) for k in weights),
                 f"{line}: realised auxiliary weights")
         soft_on, future_on = SOFT_WEIGHT in on, FUTURE_WEIGHT in on
         soft = a["soft_target"]
