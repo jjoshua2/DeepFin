@@ -8,6 +8,23 @@ rule are the plan's. Mechanics (supervisor, child, identity check, recovery) are
 [VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md)'s per-line stop. Where the code forced a difference from the
 plan it is listed under [Deviations from the plan](#deviations-from-the-plan).
 
+**Launched 2026-12-18 15:23 as run `VK-20261218`; running, unread. No result yet.** Launch facts as reported by
+the coordinating session, which started it (not re-read from the run for this note):
+
+- **Pin**: main commit `1d4aa127746ae46e7b565d0124270d4d0a860a95`, the merge of #2047.
+- **Parent**: run `VM-20261219`, line V, end seal
+  `32179200b658d780b1c9cc9d693a41eabbe54bcbf44319765338198919e31b82`
+  ([VM's verdict](2026-12-17-rl-scratch-vm-main-line.md#verdict-on-2026-12-18)). So B = 351 and the four lines run
+  generations 352–375.
+- **Permit** sha256 `c83286c6873b16f894b402858c7a7b5485847f3c7d153fddbb8b66c294a6ba4f`; **start seal** (sha256 of
+  the run's `start.json`) `352afa6d3afb805420de4ecf7d6ea0b1251e83f9bac2080ba768f57c285ed151`.
+- **Claim**: made after the parent's `verify` was rerun. It printed that the parent feeds the levers (first shard
+  of generation 351: 10,916 rows with a future target, 11,443 with a root prior; both auxiliary heads present;
+  parent gradient clip mode `zclip`) and required 91.5 GiB free (four lineage copies of 5.04 GiB).
+- **Identity collect**: validated after 276 s.
+
+The registration below is unchanged. This note is a launch status, not a reading of any line.
+
 **Launch dependency.** The parent is the main line's newest sealed run at launch. That is the 96-generation run
 ending at generation 351 ([VM](2026-12-17-rl-scratch-vm-main-line.md)), the likely case, unless its continuation
 ([VM2](2026-12-18-rl-scratch-vm2-main-line-continuation.md), ending at generation 447) is run first. The parent is
