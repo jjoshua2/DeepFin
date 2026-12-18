@@ -64,7 +64,7 @@ PANEL = (LINE, "Q")
 # A VM parent: its nets are the reference line, labelled P so that no cell label can be read as the run's own V.
 PARENT_LINE = "P"
 PARENT_PANEL = (LINE, PARENT_LINE)
-PARENT_PILOT_CHUNKS = (18, 19)
+PARENT_PILOT_CHUNKS = (16, 17)
 WORDS = ("PROGRESS", "REGRESSION", "UNCLEAR")
 
 
@@ -166,7 +166,7 @@ def _train_dir(run: Path, bank: Path, start: dict, row: dict) -> Path:
     if row["line"] == "Q":
         return bank / Q_SOURCE / f"loop/gen_{g:04d}/train"
     if row["line"] == PARENT_LINE:
-        return Path(start["parent"]["loop"]) / f"gen_{g:04d}/train"
+        return run / LINE / f"loop/gen_{g:04d}/train"
     return run / LINE / f"loop/gen_{g:04d}/train"
 
 
@@ -272,7 +272,7 @@ def pilot(run: Path, bank: Path, out: Path, end_sha: str,
     """Read every sealed pilot cell, then apply the pilot rule per depth. A partly sealed rung is only allowed as the
     walk's next rung (an interrupted pilot step): it is named "next" again and its sealed cells are skipped."""
     start = _start(run, dict(START_RUNG), end_sha, decision)
-    first, pair = start.get("start_rungs", START_RUNG), lines(start)
+    first, pair = START_RUNG, lines(start)
     result = {}
     for s in ("100", "256"):
         tried: dict[str, dict[str, float]] = {}
