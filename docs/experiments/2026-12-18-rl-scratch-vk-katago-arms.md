@@ -8,8 +8,13 @@ rule are the plan's. Mechanics (supervisor, child, identity check, recovery) are
 [VLC](2026-12-17-rl-scratch-vlc-learning-rate-cut.md)'s per-line stop. Where the code forced a difference from the
 plan it is listed under [Deviations from the plan](#deviations-from-the-plan).
 
-**Launched 2026-12-18 15:23 as run `VK-20261218`; running, unread. No result yet.** Launch facts as reported by
-the coordinating session, which started it (not re-read from the run for this note):
+**[Verdict on 2026-12-19](#verdict-on-2026-12-19): no arm reads CLEAR GAIN; no lever is adopted and the main line stays
+M.** At 256 simulations against M: A (soft policy target) **NO CLEAR GAIN**, −19.70 Elo [−40.68, +1.27]; U (future
+policy target) **NO CLEAR GAIN**, −4.80 [−25.71, +16.11]; S (policy-surprise weighting) **UNREAD**, its elapsed job
+time being 7.6% above M's against the 5% rule. The registration follows.
+
+**Launched 2026-12-18 15:23 as run `VK-20261218`; finished 2026-12-19 01:18, 96 generations; panel read 06:11.** Launch
+facts as reported by the coordinating session, which started it:
 
 - **Pin**: main commit `1d4aa127746ae46e7b565d0124270d4d0a860a95`, the merge of #2047.
 - **Parent**: run `VM-20261219`, line V, end seal
@@ -23,7 +28,7 @@ the coordinating session, which started it (not re-read from the run for this no
   parent gradient clip mode `zclip`) and required 91.5 GiB free (four lineage copies of 5.04 GiB).
 - **Identity collect**: validated after 276 s.
 
-The registration below is unchanged. This note is a launch status, not a reading of any line.
+The registration below is unchanged.
 
 **Launch dependency.** The parent is the main line's newest sealed run at launch. That is the 96-generation run
 ending at generation 351 ([VM](2026-12-17-rl-scratch-vm-main-line.md)), the likely case, unless its continuation
@@ -503,3 +508,189 @@ built and reviewed while VK runs, so the GPU does not wait for it. It is not in 
   stops all four lines, not only itself. Only an arm's false-resignation stop is per-line.
 - **No VK line can be continued by an existing supervisor** (see Recovery): continuing M, or wave 2, needs
   VK-parent acceptance that this PR does not build.
+
+## Verdict on 2026-12-19
+
+**No arm reads CLEAR GAIN; no lever is adopted; the main line stays M** (`next_main_line` M, `clear_gains` empty,
+`wave_2_adds_pair` false). Each arm minus M over 1,600 opening pairs a line, with the registered bound
+`1.96 · sqrt(SE² + 50)`:
+
+| Arm | Verdict | 256 simulations (deciding, vs 768 nodes) | 100 simulations (reported, vs `UCI_Elo` 2350) | Word at 100 | Elapsed time against M |
+|---|---|---:|---:|---|---:|
+| **A** (soft policy target) | **NO CLEAR GAIN** | −19.70 [−40.68, +1.27] | −22.72 [−43.77, −1.68] | HARM | +1.8% |
+| **U** (future policy target) | **NO CLEAR GAIN** | −4.80 [−25.71, +16.11] | +12.46 [−8.62, +33.54] | NO CLEAR GAIN | +2.2% |
+| **S** (policy-surprise weighting) | **UNREAD** | (−21.55 [−42.28, −0.82]) | (−17.71 [−38.59, +3.17]) | NO CLEAR GAIN | **+7.6%** |
+
+S is UNREAD because its cumulative elapsed job time differs from M's by more than 5%. Its numbers are in brackets
+because the rule gives them no word; they are discussed [below](#s-is-unread-what-the-extra-time-was). Every cell
+is present and every validity band holds, so time is the only cause.
+
+| Line | Generations 372 / 373 / 374 / 375 at 256 | Score at 256 | W/D/L at 256 | Generations 372 / 373 / 374 / 375 at 100 | Score at 100 | W/D/L at 100 |
+|---|---|---:|---|---|---:|---|
+| M | 0.5300 / 0.5438 / 0.5475 / 0.5169 | 0.5345 | 1587/247/1366 | 0.5663 / 0.5850 / 0.5606 / 0.5531 | 0.5663 | 1698/228/1274 |
+| A | 0.4994 / 0.5094 / 0.5075 / 0.5088 | 0.5063 | 1460/320/1420 | 0.5144 / 0.5406 / 0.5488 / 0.5319 | 0.5339 | 1587/243/1370 |
+| U | 0.5194 / 0.5400 / 0.5131 / 0.5381 | 0.5277 | 1545/287/1368 | 0.5619 / 0.5894 / 0.5844 / 0.5994 | 0.5838 | 1756/224/1220 |
+| S | 0.4944 / 0.5094 / 0.5069 / 0.5038 | 0.5036 | 1460/303/1437 | 0.5525 / 0.5419 / 0.5363 / 0.5338 | 0.5411 | 1612/239/1349 |
+
+| Arm − M | Block differences at 256 | SE | SD of blocks | Plain ±1.96·SE at 256 | Block differences at 100 | SE | SD of blocks | Plain ±1.96·SE at 100 |
+|---|---|---:|---:|---|---|---:|---:|---|
+| A | −21.3 / −24.0 / −27.9 / −5.6 | 8.03 | 9.75 | [−35.45, −3.96] | −36.3 / −31.4 / −8.4 / −14.9 | 8.08 | 13.26 | [−38.57, −6.88] |
+| U | −7.4 / −2.6 / −24.0 / +14.8 | 7.99 | 15.96 | [−20.46, +10.86] | −3.1 / +3.1 / +16.9 / +32.9 | 8.10 | 15.99 | [−3.42, +28.34] |
+| S | −24.8 / −24.0 / −28.3 / −9.1 | 7.87 | 8.50 | [−36.97, −6.13] | −9.7 / −30.5 / −17.1 / −13.6 | 7.97 | 9.03 | [−33.33, −2.09] |
+
+**Pilot.** Both start rungs were in band at the first step, so no rung was stepped. On openings 2000–2199 (400
+games a net, generation 375), M / A / U / S scored 0.5575 / 0.5338 / 0.5550 / 0.4913 at 256 against n768 and 0.5300
+/ 0.5488 / 0.5938 / 0.5713 at 100 against e2350. No pilot game is in the panel.
+
+### S is UNREAD: what the extra time was
+
+S used 9,159.9 s of job time against M's 8,510.5 s: 649.4 s more. Of that, 101 s is collection, 5 s the timed
+updates (`train_wall_s`), and 543 s the rest of the job. By the manifests' timestamps, nearly all of the 543 s lies
+between the collect manifest and the train manifest, outside the timed updates: the window load, S's KL and weight
+computation, and the writing of the checkpoints.
+
+**Part of it was caused by the coordinating session.** By its own report, on 2026-12-18 from 20:18 to 22:28 it
+copied two finished runs (two archives, 56.7 GB, hashed and checked) from the disk this run was writing to onto
+another drive. The archive files' own times agree (first hash list finished 20:22, last check 22:27). The part of
+the job outside collection and the timed updates grew in every line in that window, and most in S, which also
+reads every row's stored prior and child visits:
+
+| Seconds a generation outside collection and timed updates | M | A | U | S |
+|---|---:|---:|---:|---:|
+| Generations 352–357 (undisturbed) | 56.6 | 60.4 | 57.4 | 65.2 |
+| Generations 364–366 | 66.8 | 93.5 | 80.0 | 143.9 |
+| Generations 364–368 (the archive window) | 68.3 | 83.7 | 73.5 | 122.2 |
+| Generations 369–375 (after it) | 56.2 | 61.3 | 58.8 | 77.5 |
+
+| Generations counted | S's job time over M's |
+|---|---:|
+| all 24 (the registered reading) | +7.63% |
+| 364–368 only (289 of the 649 s) | +15.90% |
+| without 364–368 | +5.38% |
+| without 363–368 (S-363 also ran into the window) | +5.27% |
+| 352–357 only | +1.77% |
+| 369–375 only | +7.75% |
+
+Observation only; it changes no verdict. **The archive copy does not explain the whole gap**: without the
+generations it touched, S would still have been over 5%. Two other parts are visible and neither has a recorded
+cause. One collection of S (generation 358, 18:08) took 374 s against about 250 s; the other three lines'
+generation 359, in the half hour after it, was slow as well. And after the window M returned to its earlier pace
+while S did not.
+
+The operator step's two readings gave nothing to act on: S was +1.56% after round 1 and +2.34% after round 4. The cumulative gap
+stood above 5% once after round 7 and then from round 13 (generation 364) to the end. No equal-time amendment was
+registered before the end seal, and none is now.
+
+**What can be said about S without a new reading. This is an argument about direction, not a verdict; the
+registered word stays UNREAD.** S had more time than M, not less. The equal-time rule of
+[VHD](2026-12-15-rl-scratch-gumbel-vhd-head-step.md) picks the arm's generation nearest to M's total time. That is
+S-373 (cumulative 8,412.5 s, −1.15% of M's total; S-374 is at +3.24%), so it would compare S's generations 370–373
+with M's 372–375: earlier S nets, two of which (372 and 373) are already in this panel. The slow-down changes which
+generations would be compared, not the nets themselves. At equal generations S's point at 256 is −21.55 with the
+whole registered interval below zero. A CLEAR GAIN at equal time would need a point above about +21, so S's nets
+would have to be about 42 Elo stronger two generations earlier. By the coordinating session's decision no GPU is
+spent on an equal-time amendment for S, because no plausible equal-time reading of it could be a CLEAR GAIN. The
+lever stays off. Whether such a reading would say HARM or NO CLEAR GAIN is not known.
+
+### Validity
+
+- **Run.** `VK-20261218` at pin `1d4aa1277`, claimed 2026-12-18 15:23:47, end seal written 2026-12-19 01:18:06,
+  supervisor exit 0. 96 generations, 24 a line (352–375), 3,840 games each; 1 attempt, 0 gate refusals, 0 replays,
+  no interrupted, failed or recovered job, no stopped line. Job time 9.81 h inside 9.91 h. End seal sha256
+  `61003cbb502ce19d5591749d15c9ff8c3122d37bc1550936ee4f6fd83a7c34e6`.
+- **Identity and forks.** The identity collect has no differences. The four first-generation games files are
+  identical (`first_generation_games`: equal, sha256 `e8ce4d36…825d`), so the forks started the same.
+- **`verify`** ran before and after a GPU smoke for the next run that read line M's generation 375 (01:27–01:47).
+  Both exited 0 and their outputs are byte-identical (sha256 `866f9b3c…6d39`).
+- **Levers.** Every generation passed its lever check in the child and in the supervisor; the 96 `health` lines equal
+  the end seal's rows.
+- **Wrong resignations** (stop: Wilson lower bound above 2.5%), with the largest bound of each line at any
+  generation: M 69 of 6,514 (0.84%), A 52 of 6,517 (0.61%), U 92 of 6,485 (1.19%), S 84 of 6,615 (1.03%).
+- **Panel.** The operator's block is byte-identical to the registered one (sha256 `b93f2a7d…7f49`). It ran once,
+  01:54–06:11 on 2026-12-19, from a worktree at the pin. It exited 1, which is the registered exit when an arm is
+  UNREAD; the decision was written (sha256 `027de93a92d78e181adc9b23d846ab46e67f8721d31f80015dff394b7b05383e`).
+  All 128 panel cells and 16 pilot cells are sealed, each with one log, so none was refused or rerun; 25,600 panel
+  games, all finished (15,584 by the rules, 10,016 by tablebase). Producer time 1.31 h (100) + 2.15 h (256), and
+  0.44 h for the pilot.
+- **Recount.** A separate recount for this verdict, from the game files only with the estimator re-implemented,
+  reproduces every point, SE, bound, interval, block difference and block SD above to better than 1e-12 Elo.
+
+### Mechanism readings (deciding nothing)
+
+Trunk-gradient shares are one batch per reading and scatter widely (the value share's SD over generations is 0.05
+to 0.08), so the means carry more than any single generation.
+
+| Line | Loss values at 352 / 363 / 375 | Trunk share before the phase at 352 / 363 / 375 | Mean share over 24 generations, before / after the phase |
+|---|---|---|---|
+| M | policy 1.267 / 1.267 / 1.255; value 0.727 / 0.721 / 0.709 | policy 0.873 / 0.770 / 0.790; value 0.127 / 0.230 / 0.210 | policy 0.830 / 0.833; value 0.170 / 0.167 |
+| A | policy 1.282 / 1.271 / 1.277; soft 1.927 / 2.113 / 2.060; value 0.730 / 0.714 / 0.714 | policy 0.602 / 0.460 / 0.525; soft 0.310 / 0.383 / 0.410; value 0.087 / 0.157 / 0.065 | policy 0.524 / 0.525; soft 0.359 / 0.348; value 0.118 / 0.127 |
+| U | policy 1.268 / 1.255 / 1.237; future 2.637 / 2.400 / 2.356; value 0.727 / 0.729 / 0.736 | policy 0.808 / 0.744 / 0.806; future 0.075 / 0.087 / 0.107; value 0.117 / 0.169 / 0.087 | policy 0.736 / 0.742; future 0.088 / 0.088; value 0.176 / 0.169 |
+| S | policy (weighted) 1.736 / 1.687 / 1.696; value 0.729 / 0.714 / 0.734 | policy 0.945 / 0.905 / 0.857; value 0.055 / 0.095 / 0.143 | policy 0.846 / 0.865; value 0.154 / 0.135 |
+
+- **Value term's share of the trunk gradient.** Arm minus M, paired by generation (± one standard error): A −0.052
+  ± 0.018 before the phase and −0.040 ± 0.026 after; S −0.016 ± 0.016 and −0.032 ± 0.020; U +0.006 ± 0.024 and
+  +0.002 ± 0.017. So it fell on A, by dilution: the value term's own gradient norm was not lower there (0.39 against
+  M's 0.33). On S a fall is not resolved.
+- **Auxiliary heads**, parameter norm at the fork and at the end: `policy_soft` on A 9.41 → 11.29, `policy_future`
+  on U 13.21 → 18.68.
+- **S's weights**, over the 24 collected generations: min 0.5, p50 0.85–0.91, p99 2.27–2.60, largest 3.78–5.17, mean
+  1 over the rows presented; never the all-one fallback. Mean KL 1.14–1.19 nats, p50 0.80–0.97, p99 4.17–4.78,
+  largest 10.6. Single-move-target rows were 20–23% of the policy rows with mean weight 0.94–0.97 and largest 5.17;
+  464–590 rows a generation had no stored prior and 107–145 had zero KL. In the probe's batches the weights ran from
+  0.5 to 4.41.
+
+| Mean a generation | Held-out EMA policy CE, all 24 / last 8 | Held-out EMA value NLL, all 24 / last 8 | Probe KL | Rows | Updates | Collect s | Timed updates s | Whole job s |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| M | 1.301 / 1.304 | 0.758 / 0.748 | 0.037 | 69,666 | 259.5 | 258.6 | 36.0 | 354.6 |
+| A | 1.311 / 1.298 | 0.766 / 0.761 | 0.035 | 68,389 | 254.2 | 257.7 | 36.2 | 360.9 |
+| U | 1.290 / 1.286 | 0.766 / 0.758 | 0.035 | 70,149 | 261.0 | 261.8 | 38.2 | 362.3 |
+| S | 1.357 / 1.362 | 0.744 / 0.748 | 0.037 | 70,222 | 261.4 | 262.8 | 36.3 | 381.7 |
+
+These held-out losses are measured on each line's own new games, so they are not a comparison on common positions.
+The one held-out difference that stands clear of its scatter is S's policy CE, 0.057 ± 0.007 above M's and higher in
+23 of 24 generations. A stored 1.8% fewer rows a generation than M (−1,277 ± 209).
+
+### What this shows, and what it does not
+
+- At 24 generations this panel can show an effect of about ±21 Elo. Neither A nor U showed a gain of that size at
+  these settings, and S is unread.
+- **A**: the registered interval at 256 ends at +1.27, so a gain of useful size from the soft target (weight 1,
+  temperature 4, 24 generations from this net) lies outside it. The interval includes zero, so the deciding word is
+  NO CLEAR GAIN and not HARM; HARM is the word at 100, which decides nothing.
+- **U** is unresolved around zero: the two depths have opposite signs and both intervals include zero. A gain below
+  about +16 at 256 is not excluded.
+- **S** has no verdict. Its points are about the same size as A's, at both depths.
+- **One control for three arms.** The arm readings are not independent. From the per-opening scores, the sampling
+  errors of A − M and S − M correlate at 0.48 at 256 and 0.45 at 100, and any snapshot luck in M's four nets is
+  shared in full. It shows in the blocks at 256: all three arms read best in the block where M scored lowest
+  (generation 375). So the negative readings of A and S are not two separate pieces of evidence.
+  One check that does not use M, not registered and deciding nothing (± one standard error, panel sampling only):
+  A − U is −14.9 ± 7.7 and S − U −16.8 ± 8.1 at 256, −35.2 ± 8.1 and −30.2 ± 8.3 at 100. A lucky M alone would not
+  produce that, though a lucky U could.
+- **Why A reads low, and why S's points are low, is not established.** Hypotheses the readings allow: (a) on A the added term dilutes
+  the value term's share of the trunk gradient, on a line whose value weight was chosen at the old shares; for S
+  this is weak, since the fall is not resolved; (b) S fits the unweighted policy target worse (the CE above),
+  trading ordinary positions for surprising ones; (c) KataGo's settings were built for a visit-count target under
+  PUCT, and its surprise weighting resamples whole rows, while here the Gumbel target already covers every legal move
+  and only the policy term is weighted; (d) chance, including the shared M. Nothing here separates them.
+- **Pace of line M, observation only.** VM's panel played V348–351 on the same opening chunks, block by block, at the
+  same rungs; the settings files differ only in the net, the revision, the label and the start time. With the panel's
+  estimator, M 372–375 minus V348–351 is +17.6 [+2.1, +33.2] at 256 (0.5345 against 0.5092) and +11.7 [−4.4, +27.8]
+  at 100 on the plain interval; with the snapshot term (±21) both include zero. Over 24 generations that is about
+  +0.7 and +0.5 Elo a generation, against VM's +0.58 and +0.48, so M does not stand out as a lucky control. It
+  decides nothing: the contrast was not registered, it has no control line, and V348–351 are also the nets VM's
+  own pace was measured on.
+
+**Limits.** One run, one seed and one fork a line. The levers were tried at one setting each, on a net already 351
+generations old, and only in the learn step. Stockfish at these two settings is the only opponent, and no direct
+match between the lines was played. The snapshot term in the bound is an earlier run's estimate. The two depths
+use different opponents, so their Elo figures are not on one scale.
+
+**What follows.** The main line is M's generation-375 boundary. The next run is
+[VN](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md), registered and not launched. Since no arm was
+adopted its lines are M, T (short-term value target) and H (32 / 200 collection searches), all from VK's M; there is
+no W and no P line. This run and its panel directory must stay in place for as long as VN reads them.
+
+Evidence: `operations/VK-20261218/` (`start.json`, `end.json`, `jobs/`, each generation's manifests),
+`operations/VK-20261218-panel/` (`decision.json`, `cells/`, `pilot/`, one log per cell) and `operations/VK-job/`
+(`driver.log`, `driver.rc`, `verify1.log`, `verify2.log`, `chain3.log`, `panel_block.sh`, `panel.log`, `panel.rc`).
