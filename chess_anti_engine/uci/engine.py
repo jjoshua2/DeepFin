@@ -233,6 +233,10 @@ def emit_handshake(options: EngineOptions) -> None:
         f"{options.rpg_open_budget_frac}"
     )
     _println(f"option name VLGather type spin default {options.vl_gather} {_spin_range('VLGather')}")
+    _println(
+        "option name VLStopAtPending type check default "
+        f"{'true' if options.vl_stop_at_pending else 'false'}"
+    )
     _println(f"option name MaxBatch type spin default {options.max_batch} {_spin_range('MaxBatch')}")
     _println(
         f"option name EvalCacheEntries type spin default {options.eval_cache_entries} "
@@ -781,6 +785,10 @@ class EngineOptions:
   # Sims per pipeline submit when `UseVL=true`. Sweet spot 384-768 for
   # the 384-dim 10-layer model on RTX 5090. Set via UCI `VLGather`.
     vl_gather: int = 512
+  # `UseVL` on one device: keep one batch in flight and end it at the first
+  # leaf already waiting in it, instead of evaluating and counting that leaf
+  # again. Slower per node, near-sequential PUCT. Set via UCI `VLStopAtPending`.
+    vl_stop_at_pending: bool = False
   # Hardware-side max batch: the largest leaf-batch shape the evaluator
   # allocates buffers + CUDA-graph captures for. Changing it rebuilds
   # the evaluator + re-warmup (5-10s stall). Set via UCI `MaxBatch`.
@@ -3380,7 +3388,13 @@ class Engine:
         elif self._options.use_multi_gpu_pucv:
             # Pool config changed (vloss_mode); reinstall only — primary stays.
             self._install_multi_gpu_pucv_pool()
-        _println(f"info string PUCVPendingMode set to {normalized}")
+        _println(
+            f"info string PUCVPendingMode set to {normalized}"
+            + self._path_note(
+                ("pucv", "pucv_pool", "rpg"),
+                "by UseVL / UseMultiGpuPUCV / SearchParallel=gumbel",
+            )
+        )
 
     def _set_search_parallel(self, value: str) -> None:
         """Switch the multi-GPU search mode: ``gumbel`` installs the
@@ -3677,6 +3691,25 @@ class Engine:
                 ("pucv", "pucv_pool", "rpg"),
                 "by UseVL / UseMultiGpuPUCV / SearchParallel=gumbel",
             )
+        )
+
+    def _set_vl_stop_at_pending(self, value: str) -> None:
+        enabled = self._parse_check(value, "VLStopAtPending", self._options.vl_stop_at_pending)
+        if enabled is None:
+            return
+        shown = "true" if enabled else "false"
+        if enabled == self._options.vl_stop_at_pending:
+            self._unchanged("VLStopAtPending", shown)
+            return
+        if self._rebuild_refused_after_fault("VLStopAtPending"):
+            return
+        self._options.vl_stop_at_pending = enabled
+        self._worker.set_pucv_stop_at_pending(enabled)
+        # A new chunker with other batch shapes: re-warm it at the next isready.
+        self._warmup_dirty = True
+        _println(
+            f"info string VLStopAtPending set to {shown}"
+            + self._path_note(("pucv",), "by UseVL on one device")
         )
 
     def _set_multi_pv(self, value: str) -> None:
@@ -3998,6 +4031,7 @@ class Engine:
         "rpgminkeep": _set_rpg_min_keep,
         "rpgopenbudgetfrac": _set_rpg_open_budget_frac,
         "vlgather": _set_vl_gather,
+        "vlstopatpending": _set_vl_stop_at_pending,
         "multipv": _set_multi_pv,
         "uci_showwdl": _set_show_wdl,
         "moveoverheadms": _set_move_overhead_ms,
@@ -4225,6 +4259,7 @@ class Engine:
   # an orphan for good -- every later move a busy-worker fallback.
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         release = ponder_release if ponder_release is not None else self._ponder_release
+        faults_before = self._bestmove_fallback_used
         # The predicted reply this ponder search stopped one ply short of; read
         # now, before ponderhit's handoff clears it.
         popped_at_start = self._popped_ponder_move if limits.ponder else None
@@ -4358,6 +4393,14 @@ class Engine:
         # superseded one's is dropped with its answer), printed just before
         # the bestmove it explains.
         chunk_line = self._take_chunk_debug_line(gen) if uci_debug_enabled() else None
+        # What the PUCV batches of this search did (`VLStopAtPending` or debug).
+        # Withheld from an answer the search did not finish: a match harness
+        # keeps the last info string, which must then be the fault's own.
+        take_counts = getattr(self._worker, "take_pucv_counts_line", None)
+        counts_line = take_counts() if callable(take_counts) else None
+        if (self._bestmove_fallback_used != faults_before
+                or getattr(result, "search_incomplete", None) is not None):
+            counts_line = None
   # Gate the emit: if a newer `go` has started, our result is stale
   # and the new search owns bestmove. Silently drop.
         if not self._claim_answer(gen):
@@ -4376,6 +4419,8 @@ class Engine:
         with _answer_owner():
             if chunk_line is not None:
                 _println(chunk_line)
+            if isinstance(counts_line, str):
+                _println(counts_line)
             self._emit_bestmove(result, gen=gen)
 
     def _take_chunk_debug_line(self, gen: int) -> str | None:

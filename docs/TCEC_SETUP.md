@@ -220,6 +220,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `RPGMinKeep` | spin -1..64 | -1 | Same. | that pool |
 | `RPGOpenBudgetFrac` | string (0, 1] | 0.5 | Same. | that pool |
 | `VLGather` | spin 32..4096 | 512 | Leaf gather for `UseVL` / multi-GPU / `SearchParallel gumbel`. | those pools |
+| `VLStopAtPending` | check | false | `UseVL` on one GPU only. On: one batch in flight, ended by the first leaf that is already waiting in it, so no leaf is evaluated or counted twice; `VLGather` is then a cap that is rarely reached. For small node budgets: many small batches, so far fewer nodes per second (see below). | search helper |
 | `MaxBatch` | spin 64..8192 | 1024 | GPU evaluator batch. | evaluator |
 | `EvalCacheEntries` | spin 0..1048576 | 0 | Eval cache entries; 0 = off. Keep 0 on a GPU (section 9). | evaluator |
 | `MultiPV` | spin 1..256 | 1 | Number of `info` lines (PVs) reported. | no |
@@ -278,6 +279,21 @@ chunk of the search, `evals` being the rows actually sent to the network, while
 `nps`/`nodes` keep counting visits) and root-parallel Gumbel's per-phase lines
 (`info string rpg phase=...`). They are off by default and again after `debug off`.
 
+**`UseVL` at small node budgets.** The default `UseVL` search keeps two batches of
+`VLGather` leaves in flight, and a leaf selected again while it waits for its result
+is evaluated again and counted as another node. At 256 nodes that is a wide, shallow
+search and not PUCT. `VLStopAtPending true` with `PUCVPendingMode virtual-mean` and
+`VLossWeight 1` stays close to one-node-at-a-time PUCT; with `VLossWeight 0` it is
+exactly that, one evaluation per batch. With `VLStopAtPending` on (or under
+`debug on`) each `UseVL` search prints one line just before its `bestmove`:
+`info string pucv search nodes=... batches=... mean_batch=... forwards=... evals=... repeat=... cached=... terminal=... collisions=... stop_at_pending=... pending=... vloss=... gather=...`.
+`evals` are first evaluations of a leaf, `repeat` the further ones, `collisions` the
+descents that ended a batch early (not evaluated, not counted), and
+`nodes` = `evals` + `repeat` + `cached` + `terminal`. The settings are read off the
+running search. A move answered without a search prints no such line. `stop` is
+obeyed between chunks of `ChunkSims` nodes, which take longer with small batches:
+lower `ChunkSims` for timed play.
+
 Every value the engine cannot use is answered with an `info string`; what happens
 to the setting depends on the option:
 
@@ -287,7 +303,7 @@ to the setting depends on the option:
 | `ClockBatchMarginSigmas` | below 0 is clamped: `info string ClockBatchMarginSigmas -1.0 is below 0; using 0.0` | kept: `... is not a number; keeping ...` |
 | The search options: `PolicyTemperature`, `CScale`, `CVisit`, `CScaleRoot`, `CVisitRoot`, `QVisitExpRoot`, `HalvingDiv`, `Topk`, `QSpreadFloor`, `GumbelScale`, `RepetitionDraw`, `ChunkSims`, `VLossWeight`, `MinibatchSize`, `CPuct`, `CPuctFactor`, `CPuctBase`, `FpuReduction` | refused, the current value kept: `info string Topk: 1 is out of range [2, 256]; keeping 32` | kept: `info string Topk: 'abc' is not an integer; keeping 32` (spin), `info string PolicyTemperature: 'abc' is not a number; keeping 1.0` (string), `info string RepetitionDraw: 'bogus' is not one of any_twofold / in_tree_twofold; keeping any_twofold` (combo) |
 | `RPGOpenBudgetFrac` | refused, kept: `... is not a number in (0, 1]; keeping 0.5` | the same |
-| `UseVL`, `UseMultiGpuPUCV`, `UCI_ShowWDL`, `Syzygy50MoveRule`, `Ponder` | not applicable | kept: `... expected true/false, got 'maybe'; keeping false` |
+| `UseVL`, `UseMultiGpuPUCV`, `VLStopAtPending`, `UCI_ShowWDL`, `Syzygy50MoveRule`, `Ponder` | not applicable | kept: `... expected true/false, got 'maybe'; keeping false` |
 | `SearchParallel`, `PUCVPendingMode` | not applicable | refused, kept: `info string SearchParallel: 'bogus' is not one of pucv / gumbel; keeping pucv` |
 
 An unknown option (`info string setoption 'Foo': unknown option, ignored`) or a

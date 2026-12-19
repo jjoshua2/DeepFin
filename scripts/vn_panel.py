@@ -1,4 +1,4 @@
-"""VN's Stockfish panel after the end seal: the last four averages of every line, each arm read against its control.
+"""VN's Stockfish panel after the end seal: every arm read against its control at the same elapsed job time.
 
 VK's panel (scripts/vk_panel.py) for VN's lines and contrasts. Builds match arguments, picks the rungs from a
 held-out pilot, audits the producer's files and writes the decision. No execution; the cells are played by the
@@ -7,32 +7,35 @@ command block in docs/experiments/2026-12-19-rl-scratch-vn-short-value-and-deepe
 
     python scripts/vn_panel.py argv   --run R --bank B --out O --end-sha256 E --label L [--rungs '{"100": ..}']
     python scripts/vn_panel.py seal   --run R --bank B --out O --end-sha256 E --label L [--rungs ..]
+    python scripts/vn_panel.py times  --run R --bank B --out O --end-sha256 E  # the time match, before any game
     python scripts/vn_panel.py pilot  --run R --bank B --out O --end-sha256 E  # the next pilot rung, or the choice
     python scripts/vn_panel.py decide --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
     python scripts/vn_panel.py check  --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
 
 Every action requires the VN run's end seal (``E``, the digest ``vn_control.py verify`` was given).
 
-Panel: blocks x depths (100, 256) x chunks x lines; block j holds each line's generation ``last - 3 + j`` (its
-own last four: H ends at B + N_H, the others at B + 24) on VM's block-j chunks, 100 book openings (200 games) per
-cell, chunks 0-15: 32 cells a line. Beside them, cells of C (and of M when W runs) for H's two readings, each
-listed once: at the **time-matched** generations g* - 3 .. g* and at H's own generation numbers B + N_H - 3 ..
-B + N_H. A line ended by its false-resignation stop has no cells.
+Time match (every deciding contrast, the same rule for every arm): t* is the smaller of the two lines' total
+elapsed job times over their sealed generations. On each side g is the generation, among base + 4 .. the line's
+last, whose cumulative elapsed job time is nearest t* (a tie goes to the later generation). The line whose total
+is t* is read at its last four generations; the slower line is cut back to the same elapsed time. The arm's
+generations g - 3 .. g are read against the control's g - 3 .. g, block for block. The choice is a function of the
+sealed end record only; both totals, both g and the remaining gap are in the decision. UNREAD on time only when a
+sealed job's time is unknown, or when the two cumulative times still differ by more than MATCH_TOLERANCE of t*.
+``times`` prints it and exits 1 when a contrast is unread on time: that is known from the end seal, and an amendment
+for it must be registered before the pilot, while no score exists.
 
-Time match (H's deciding contrast): after the end seal, H's total elapsed job time over its sealed generations
-is compared with the control's cumulative elapsed job time after each of its generations B + 4 .. B + 24; g* is
-the generation whose cumulative time is nearest H's total (a tie goes to the later generation). H's last four
-are read against the control's generations g* - 3 .. g*, block for block. H is UNREAD on time only when its
-total exceeds the control's whole 24-generation total by more than 5% (no generation matches it) or a time is
-unknown. g*, both totals and the remaining gap are in the decision.
+Panel: a reading is four generations of a line, block j (0-3) holding generation g - 3 + j on VM's block-j chunks,
+100 book openings (200 games) per cell, chunks 0-15, at 100 and 256 simulations: 32 cells. The plan is the union
+of the cells every reading needs, each listed once: each contrast's two time-matched fours, and the
+equal-generation readings' (an arm's last four against its control's nets at the same generation numbers). A line
+ended by its false-resignation stop has no cells.
 
 Deciding contrasts, at 256 simulations, arm minus control pooled over the four blocks with standard error SE
-(Elo), bound = 1.96 * sqrt(SE^2 + 50): W - M (the repeat), T - C, H - C time-matched, P - W, where C is W when it
-runs and M otherwise. CLEAR GAIN (point - bound > 0), HARM (point + bound < 0), NO CLEAR GAIN otherwise; UNREAD
-when a cell of the arm or of its control is missing, a validity band is violated, either line ended on its stop,
-or (W, T, P) the arm's cumulative elapsed job time differs from its control's by more than 5%. Reported, deciding
-nothing: the 100-simulation words, the plain intervals, H against C at equal generations, and T, H, P against M
-when W runs (H time-matched against M).
+(Elo), bound = 1.96 * sqrt(SE^2 + 50): W - M (the repeat), T - C, H - C, P - W, where C is W when it runs and M
+otherwise. CLEAR GAIN (point - bound > 0), HARM (point + bound < 0), NO CLEAR GAIN otherwise; UNREAD when a cell
+of either side is missing, a validity band is violated, either line ended on its stop, or on time (above).
+Reported, deciding nothing: the 100-simulation words, the plain intervals, every arm against its control at equal
+generations, and T, H, P against M when W runs (time-matched too).
 
 ``next_main_line``: the gain of VK's line W is established when W - M reads CLEAR GAIN again (or no W runs). A
 candidate is T, H or P reading CLEAR GAIN against its control; when W is not established it must also read CLEAR
@@ -47,6 +50,7 @@ by VK's rule over every line's score.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import statistics
 import sys
@@ -57,16 +61,17 @@ if __name__ == "__main__":
 
 from scripts import tied_matches as tm
 from scripts import vk_panel, vn_checks
-from scripts.vk_panel import TIME_TOLERANCE, _numbers, next_rung, word
+from scripts.vk_panel import _numbers, next_rung, word
 from scripts.vm_checks import same_decision
 from scripts.vm_panel import LADDER, START_RUNG, cells_dir, missing_cells, write_decision
 from scripts.vn_checks import CONTROL, elapsed_by_line, generation_ns
 
 PILOT_CHUNKS = (22, 23)  # the last pair no pilot has used: 0-15 panel, 16-17 VM, 18-19 VM2, 20-21 VK
 EVENT = "scratch-vn"
-EQUAL = "C@equal-generations"  # the panel key of C's nets at H's generation numbers
-MATCHED = "@time-matched"  # appended to a control's name: the panel key of its nets at the time-matched generations
 CANDIDATES = ("T", "H", "P")  # the lines that can become the next main line, in tie order
+# The largest remaining time gap between the two sides of a contrast, as a share of t*. The gap that arises
+# normally is at most half of the slower line's generation at t*: about 4% for a 13-generation H, 2% for the others.
+MATCH_TOLERANCE = 0.10
 
 
 def lines(start: dict) -> tuple[str, ...]:
@@ -88,58 +93,69 @@ def _row(rung: str, line: str, g: int, s: int, chunk: int) -> dict:
             "chunk": chunk}
 
 
-def match_time(start: dict, control: str) -> dict:
-    """The generation g* of ``control`` whose cumulative elapsed job time is nearest H's total (see the module
-    text), from ``start["generation_ns"]``. ``g`` is None, with the cause, when no generation can be named."""
-    base, per = start["base"], start["generation_ns"]
-    h = [per["H"].get(g) for g in range(base + 1, last(start, "H") + 1)]
-    c = [per[control].get(g) for g in range(base + 1, last(start, control) + 1)]
-    if None in h or None in c:
-        return {"g": None, "cause": "elapsed job time unknown (a recovered job without a start time)"}
-    total = sum(h)
-    cum, running = {}, 0
-    for g, ns in zip(range(base + 1, last(start, control) + 1), c, strict=True):
-        running += ns
-        cum[g] = running
-    out = {"h_ns": total, "control_total_ns": running}
-    if total > running * (1 + TIME_TOLERANCE):
-        return {**out, "g": None, "gap_to_total": (total - running) / running,
-                "cause": f"H's elapsed job time exceeds {control}'s whole total by more than 5%: no generation of "
-                         f"{control} matches it; needs its own registered amendment before it is read"}
-    g = min(range(base + 4, last(start, control) + 1), key=lambda x: (abs(cum[x] - total), -x))
-    return {**out, "g": g, "control_ns": cum[g], "gap": (total - cum[g]) / cum[g]}
+def contrasts(start: dict) -> list[tuple[str, str]]:
+    """Every (arm, control) this roster reads: each arm against its own control, then, when W runs, the candidates
+    against M (reported; deciding only when W's gain did not repeat)."""
+    roster = list(start["lines"])
+    own = [(x, vn_checks.control_of(x, roster)) for x in roster if x != CONTROL]
+    return own + ([(x, CONTROL) for x in roster if x in CANDIDATES] if "W" in roster else [])
+
+
+def match_time(start: dict, arm: str, control: str) -> dict:
+    """The two generations at which ``arm`` and ``control`` had used the same elapsed job time (see the module
+    text), from ``start["generation_ns"]``. ``cause`` says why the contrast is unread on time, or is None."""
+    base = start["base"]
+    per = {x: [start["generation_ns"][x].get(g) for g in range(base + 1, last(start, x) + 1)] for x in (arm, control)}
+    total = {x: None if None in ns else sum(ns) for x, ns in per.items()}
+    out: dict = {"arm_total_ns": total[arm], "control_total_ns": total[control], "t_ns": None, "arm_g": None,
+                 "control_g": None, "arm_ns": None, "control_ns": None, "gap": None, "cause": None}
+    unknown = [x for x in (arm, control) if total[x] is None]
+    if unknown:
+        return {**out, "cause": f"elapsed job time of line {' and '.join(unknown)} unknown (a recovered job without a "
+                                "start time)"}
+    t = min(x for x in total.values() if x is not None)
+    for side, line in (("arm", arm), ("control", control)):
+        cum = dict(enumerate(itertools.accumulate(per[line]), base + 1))
+        g = min(range(base + 4, last(start, line) + 1), key=lambda x, cum=cum: (abs(cum[x] - t), -x))
+        out.update({f"{side}_g": g, f"{side}_ns": cum[g]})
+    difference = out["arm_ns"] - out["control_ns"]
+    out.update(t_ns=t, gap=difference / t)
+    if abs(difference) > MATCH_TOLERANCE * t:
+        out["cause"] = (f"no generations of {arm} and {control} end within {MATCH_TOLERANCE:.0%} of the same elapsed "
+                        f"job time (nearest: {out['gap']:+.1%}): needs its own registered amendment before it is read")
+    return out
 
 
 def with_matches(start: dict) -> dict:
-    """``start`` with H's time match against C, and against M when W runs (``matched``: control -> match)."""
+    """``start`` with the time match of every contrast between two lines the run did not stop (``matched``)."""
     live = lines(start)
-    controls = [x for x in dict.fromkeys((control_line(start), CONTROL)) if x in live] if "H" in live else []
-    return dict(start, matched={x: match_time(start, x) for x in controls})
+    return dict(start, matched={(a, c): match_time(start, a, c) for a, c in contrasts(start) if a in live and c in live})
+
+
+def needed(start: dict) -> list[tuple[str, int]]:
+    """Every four generations any reading needs, as (line, the last of the four), each once and in a fixed order:
+    the equal-generation readings (an arm's last four, and its control's nets at the same numbers), then the
+    time-matched ones. A contrast unread on time needs no time-matched cells."""
+    live, roster = lines(start), list(start["lines"])
+    if "H" in live:
+        tm._need(vn_checks.valid_n_h(start["n"]["H"]), "H's generation count")
+    out: list[tuple[str, int]] = []
+    for arm in (x for x in roster if x != CONTROL):
+        control = vn_checks.control_of(arm, roster)
+        if arm in live and control in live:
+            out += [(control, last(start, arm)), (arm, last(start, arm))]
+    for (arm, control), m in start["matched"].items():
+        if m["cause"] is None:
+            out += [(control, m["control_g"]), (arm, m["arm_g"])]
+    return list(dict.fromkeys(out))
 
 
 def plan(start: dict, rungs: dict[str, str]) -> list[dict]:
-    """The panel cells in their fixed order: block, depth, chunk, then every line's own last-four generation,
-    then C's generation at H's number (the equal-generation reading of H), then each time-matched control's
-    generation g* - 3 + j. A cell named more than once is listed once."""
-    rows, seen = [], set()
-    c = control_line(start)
-    live = lines(start)
-    if "H" in live:
-        tm._need(vn_checks.valid_n_h(start["n"]["H"]), "H's generation count")
-    for j, block in enumerate(tm.BLOCKS):
-        for s in tm.DEPTHS:
-            rung = rungs[str(s)]
-            for chunk in block:
-                wanted = [(line, last(start, line) - 3 + j) for line in live]
-                if "H" in live and c in live:
-                    wanted.append((c, last(start, "H") - 3 + j))
-                wanted.extend((x, m["g"] - 3 + j) for x, m in start["matched"].items() if m["g"] is not None)
-                for line, g in wanted:
-                    row = _row(rung, line, g, s, chunk)
-                    if row["label"] not in seen:
-                        seen.add(row["label"])
-                        rows.append(row)
-    return rows
+    """The panel cells in their fixed order: block, depth, chunk, then every needed four's generation of that
+    block. Two different fours of one line never share a cell: they hold different generations in each block."""
+    fours = needed(start)
+    return [_row(rungs[str(s)], line, g - 3 + j, s, chunk)
+            for j, block in enumerate(tm.BLOCKS) for s in tm.DEPTHS for chunk in block for line, g in fours]
 
 
 def pilot_rows(start: dict, s: str, rung: str) -> list[dict]:
@@ -150,8 +166,8 @@ def pilot_rows(start: dict, s: str, rung: str) -> list[dict]:
 
 
 def _start(run: Path, rungs: dict[str, str], end_sha: str) -> dict:
-    """The run's start record with the rungs and, from its sealed end record, the stopped lines and each line's
-    elapsed job time."""
+    """The run's start record with the rungs and, from its sealed end record, the stopped lines, each line's
+    elapsed job time and the time matches."""
     start = tm._json(run / "start.json")
     tm._need(set(rungs) == {"100", "256"} and all(rungs[s] in LADDER[s] for s in rungs)
              and not (run / "stopped.json").exists(), "rungs or stopped run")
@@ -212,29 +228,14 @@ def pilot(run: Path, bank: Path, out: Path, end_sha: str) -> dict:
 # ── The verdict ────────────────────────────────────────────────────────────
 
 
-def time_gap(elapsed: dict[str, dict], arm: str, control: str) -> float | None:
-    """The arm's cumulative elapsed job time over its control's, minus one; None when either is unknown."""
-    a, m = elapsed[arm]["job_ns"], elapsed[control]["job_ns"]
-    return None if a is None or m is None or m <= 0 else (a - m) / m
-
-
-def contrast(arm: str, control: str, panel: dict, rungs: dict[str, str], gap: float | None | bool) -> dict:
-    """One arm against one control over sealed panel scores (``panel[sims, key]``: opening id -> pair score).
-    ``gap``: the elapsed-time gap the 5% rule reads, or False for a reading the rule does not apply to."""
+def contrast(arm: str, control: str, panel: dict, rungs: dict[str, str]) -> dict:
+    """One arm against one control over sealed panel scores (``panel[sims, line]``: opening id -> pair score)."""
     read = tm._readout({k: v for k, v in panel.items() if k[1] in (arm, control)}, rungs, (arm, control))
     del read["word"]  # VTP's two-depth word; the verdict here is the 256-simulation word below
     d256, d100 = read["depths"]["256"], read["depths"]["100"]
-    causes = []
-    if not d256["readable"]:
-        causes.append("validity band at 256 simulations")
-    if gap is None:
-        causes.append("elapsed job time unknown (a recovered job without a start time)")
-    elif gap is not False and abs(gap) > TIME_TOLERANCE:
-        causes.append(f"elapsed job time differs from the control's by {gap:+.1%} (more than 5%): needs its own "
-                      "registered amendment before it is read")
+    causes = [] if d256["readable"] else ["validity band at 256 simulations"]
     return {"control": control, "verdict": "UNREAD" if causes else word(d256), "unread": causes,
-            "reported_100": word(d100), "256": _numbers(d256), "100": _numbers(d100),
-            "time_gap": None if gap is False else gap, "readout": read}
+            "reported_100": word(d100), "256": _numbers(d256), "100": _numbers(d100), "readout": read}
 
 
 def unread(control: str, cause: str, missing: list[str]) -> dict:
@@ -276,9 +277,9 @@ def decision(arms: dict[str, dict], reported: dict, roster: list[str], chosen: d
             "combine": ok if len(ok) > 1 else [],
             "unread_arms": [x for x in roster if x != CONTROL and arms[x]["verdict"] == "UNREAD"],
             "pilot": chosen, "elapsed": elapsed,
-            "rule": {"decides": "256 simulations, arm minus its control", "bound": "1.96 * sqrt(SE^2 + 50)",
-                     "h": "time-matched: against the control's generations g* - 3 .. g* (see arms.H.matched)",
-                     "snapshot_variance": vk_panel.SNAPSHOT_VARIANCE, "time_tolerance": TIME_TOLERANCE}}
+            "rule": {"decides": "256 simulations, arm minus its control, time-matched (see each arm's matched)",
+                     "bound": "1.96 * sqrt(SE^2 + 50)", "snapshot_variance": vk_panel.SNAPSHOT_VARIANCE,
+                     "match_tolerance": MATCH_TOLERANCE}}
 
 
 def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str) -> dict:
@@ -289,70 +290,64 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str
     tm._need(all("chosen" in chosen[s] and chosen[s]["chosen"] == rungs[s] for s in rungs), "rungs not the pilot's")
     rows = plan(start, rungs)
     missing = set(missing_cells(out, rows))
-    roster, c, stopped = list(start["lines"]), control_line(start), start["stopped"]
+    roster, stopped = list(start["lines"]), start["stopped"]
     scores: dict[str, dict] = {}
     for row in rows:
         if row["label"] not in missing:
             scores[row["label"]], _ = _audit(run, bank, out, start, row, commit=False)
 
-    def side(line: str, generations: list[int], key: str) -> tuple[dict, list[str]]:
-        """Panel scores of ``line`` under ``key``: generation ``generations[j]`` on block j's chunks (one net
-        can sit in two readings on different blocks); and the labels of its missing cells."""
+    def side(line: str, g: int) -> tuple[dict, list[str]]:
+        """Panel scores of ``line``'s generations g - 3 .. g, generation g - 3 + j on block j's chunks (one net can
+        sit in two readings on different blocks); and the labels of their missing cells."""
         mine = [r for r in rows if r["line"] == line
-                and any(r["generation"] == g and r["chunk"] in tm.BLOCKS[j] for j, g in enumerate(generations))]
-        part: dict = {(s, key): {} for s in tm.DEPTHS}
+                and any(r["generation"] == g - 3 + j and r["chunk"] in block for j, block in enumerate(tm.BLOCKS))]
+        part: dict = {(s, line): {} for s in tm.DEPTHS}
         for r in mine:
-            part[r["sims"], key].update(scores.get(r["label"], {}))
+            part[r["sims"], line].update(scores.get(r["label"], {}))
         return part, [r["label"] for r in mine if r["label"] in missing]
 
-    def four(line: str) -> list[int]:
-        return [last(start, line) - 3 + j for j in range(4)]
+    def read(arm: str, control: str, arm_g: int, control_g: int) -> dict:
+        """``arm``'s four generations ending at ``arm_g`` against ``control``'s four ending at ``control_g``."""
+        a, lost_a = side(arm, arm_g)
+        b, lost_b = side(control, control_g)
+        out_ = (unread(control, "missing cells (never played, refused, or dead)", lost_a + lost_b) if lost_a or lost_b
+                else contrast(arm, control, {**a, **b}, rungs))
+        return {**out_, "generations": {x: [g - 3 + j for j in range(4)] for x, g in ((arm, arm_g), (control, control_g))}}
 
-    def read(arm: str, control: str, control_generations: list[int], key: str, gap: float | None | bool) -> dict:
+    def stop_of(arm: str, control: str) -> dict | None:
         for line in (arm, control):
             if line in stopped:
                 return unread(control, f"line {line} ended by its false-resignation stop", [])
-        a, lost_a = side(arm, four(arm), arm)
-        b, lost_b = side(control, control_generations, key)
-        if lost_a or lost_b:
-            return unread(control, "missing cells (never played, refused, or dead)", lost_a + lost_b)
-        out_ = contrast(arm, key, {**a, **b}, rungs, gap)
-        out_["control"] = control
-        return out_
+        return None
 
-    def read_matched(control: str) -> dict:
-        """H's last four against ``control``'s time-matched generations g* - 3 .. g*."""
-        for line in ("H", control):
-            if line in stopped:
-                return unread(control, f"line {line} ended by its false-resignation stop", [])
-        m = start["matched"][control]
-        if m["g"] is None:
+    def read_matched(arm: str, control: str) -> dict:
+        """The contrast at equal elapsed job time: the rule of every deciding reading."""
+        dead = stop_of(arm, control)
+        if dead is not None:
+            return dead
+        m = start["matched"][arm, control]
+        if m["cause"] is not None:
             return {**unread(control, m["cause"], []), "matched": m}
-        out_ = read("H", control, [m["g"] - 3 + j for j in range(4)], control + MATCHED, False)
-        out_["matched"] = m
-        return out_
+        return {**read(arm, control, m["arm_g"], m["control_g"]), "matched": m}
 
-    arms, reported = {}, {}
-    for arm in roster:
-        if arm == CONTROL:
-            continue
+    def read_equal(arm: str, control: str) -> dict:
+        """The contrast at equal generations: the arm's last four against the control's nets of the same numbers."""
+        return stop_of(arm, control) or read(arm, control, last(start, arm), last(start, arm))
+
+    arms: dict[str, dict] = {}
+    equal: dict[str, dict] = {}
+    for arm in (x for x in roster if x != CONTROL):
         control = vn_checks.control_of(arm, roster)
-        if arm == "H":
-            arms[arm] = read_matched(control)
-        else:
-            arms[arm] = read(arm, control, four(control), control, time_gap(start["elapsed"], arm, control))
+        arms[arm], equal[arm] = read_matched(arm, control), read_equal(arm, control)
         if arm in CANDIDATES and "W" in roster:
             # Reported; deciding only when W's gain did not repeat (see next_main_line).
-            arms[arm]["vs_m"] = read_matched(CONTROL) if arm == "H" else read(
-                arm, CONTROL, four(CONTROL), CONTROL, time_gap(start["elapsed"], arm, CONTROL))
-    if "H" in roster:
-        reported["H_equal_generations"] = read("H", c, four("H"), EQUAL, False)
-    return decision(arms, reported, roster, chosen, start["elapsed"])
+            arms[arm]["vs_m"] = read_matched(arm, CONTROL)
+    return decision(arms, {"equal_generations": equal}, roster, chosen, start["elapsed"])
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("action", choices=("argv", "seal", "pilot", "decide", "check"))
+    p.add_argument("action", choices=("times", "argv", "seal", "pilot", "decide", "check"))
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--bank", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -361,6 +356,10 @@ def main() -> int:
     p.add_argument("--rungs", type=json.loads, default=dict(START_RUNG))
     p.add_argument("--decision-out", type=Path, help="decide: write the decision here (exit 1 when an arm is UNREAD)")
     a = p.parse_args()
+    if a.action == "times":
+        matched = _start(a.run, a.rungs, a.end_sha256)["matched"]
+        print(json.dumps({f"{arm}-{control}": m for (arm, control), m in matched.items()}, indent=1, sort_keys=True))
+        return 1 if any(m["cause"] is not None for m in matched.values()) else 0
     if a.action == "pilot":
         print(json.dumps(pilot(a.run, a.bank, a.out, a.end_sha256), sort_keys=True))
         return 0

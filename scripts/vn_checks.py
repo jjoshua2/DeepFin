@@ -41,12 +41,16 @@ LINES: tuple[str, ...] = ("M", "W", "T", "P", "H")  # every possible line, in th
 N = 24  # generations of M, W, T, P
 
 # ══ PRE-LAUNCH AMENDMENT BLOCK (1 of 3: this table) ════════════════════════
-# PROVISIONAL until the dated pre-launch amendment. Both values are fixed by the coordinator's pre-launch GPU
-# smoke; the amendment edits this block, the block of the same name in tests/test_vn.py and the block of the same
-# name in the record, and nothing else. The claim refuses while SMOKE_CONFIRMED is False.
+# T_WEIGHT and N_H are set from the GPU smoke of 2026-12-19 (numbers and arithmetic in the record's amendment
+# section). SMOKE_CONFIRMED is set by the commit that records a second smoke, with everything the record lists under
+# "What a smoke must show before the claim": COVERAGE_FLOOR against a real collect with #2052, T's generation B+2
+# with the target in both window generations, and this module's own checks run on that real output. The claim refuses
+# without it. An edit here is an edit of three blocks (this one, the block of the same name in tests/test_vn.py, the
+# record's) and, when the flag changes, of the texts tests/test_vn_record.py ties to it.
 T_WEIGHT = 0.25  # the short-term value term's weight in T's objective
 N_H = 13  # H's generations: floor(24 / r), r = whole-job seconds of one 32/200 generation over one 16/100 one
-SMOKE_CONFIRMED: bool = False
+COVERAGE_FLOOR = 0.99  # the least share of a T collect's stored rows that must carry the short-term value target
+SMOKE_CONFIRMED: bool = True
 # ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 
 # ── The lines table ────────────────────────────────────────────────────────
@@ -55,6 +59,10 @@ SMOKE_CONFIRMED: bool = False
 SHORT_WEIGHT, SHORT_HORIZON = "w_short_value", "short_value_horizon"
 SHORT_COLLECT = "short_value_horizons"  # the collect setting; also its key in the recorded GameConfig
 SHORT_RECORD = "short_value"  # in the train summary's aux_targets, and in the collect's stats.json
+# #2052's additions to the collect's record: required, so a pin without it is refused at T's first collect.
+SHORT_COVERAGE = ("rows_without_target", "single_reply_plies", "games_with_gap")
+# The causes games_with_gap counts by: utils.short_value.SHORT_VALUE_GAP_CAUSES, compared at the claim.
+SHORT_GAPS = ("stockfish_ply", "two_search_records", "no_search_record")
 SHORT_ROWS = "short_value_rows"  # in aux_targets.rows[generation], and in every held-out reading
 HELDOUT_KEYS = ("short_value_rows", "short_value_ce", "short_value_target_entropy")
 HELDOUT_READINGS = ("heldout_before", "heldout_after")
@@ -223,6 +231,27 @@ def lever_live(line: str, source: str, s: dict, generations: tuple[int, ...], ba
     return out
 
 
+def short_value_rows_trained(s: dict, g: int, collected: int, earlier: dict | None) -> None:
+    """T's phase of generation ``g`` used every row its two collects stored the target on. ``collected``: the count
+    in g's sealed collect statistics; ``earlier``: g-1's own train summary, None when g-1 is the fork boundary (whose
+    rows carry no target, required by short_value_live).
+
+    Both are equalities, because the learn step gives them by construction. It splits a collect's rows into training
+    and held-out ones by game id alone (``learn.holdout_mask``), so every row is in exactly one part, the same one in
+    g's phase and in g+1's; it counts the target on the rows as loaded, before the sampler, the per-game thinning and
+    the target preparation; nothing removes duplicates; and its one extra condition, a network-turn row, holds for
+    every row ``selfplay.finalize`` writes. The collect counts the same flag on the same shards."""
+    gens = s[vk_checks.AUX_RECORD][SHORT_RECORD]["generations"]
+    trained, held = gens[str(g)]["rows_with_target"], s["heldout_after"][SHORT_ROWS]
+    require(trained + held == collected, f"T: generation {g} trained {trained} rows with the short-term value target and "
+                                         f"held out {held}; its collect stored it on {collected}")
+    if earlier is not None:
+        before = earlier[vk_checks.AUX_RECORD][SHORT_RECORD]["generations"][str(g - 1)]["rows_with_target"]
+        again = gens[str(g - 1)]["rows_with_target"]
+        require(again == before, f"T: generation {g - 1} has {again} training rows with the target in the phase of {g}, "
+                                 f"{before} in its own")
+
+
 def parent_lever(source: str, s: dict, generation: int) -> dict:
     """The VK line's lever in its boundary summary, in the form VK's pin wrote: three realised auxiliary weights
     and no short-term value key anywhere. Raises unless the parent line's lever was live at the boundary."""
@@ -234,13 +263,25 @@ def parent_lever(source: str, s: dict, generation: int) -> dict:
 
 
 def collect_live(line: str, c: dict, st: dict) -> dict:
-    """The collect levers in one sealed collect of this run: T stores the short-term value target on rows; H
-    realises 32 / 200 searches with four processes; every other line shows neither. The process count, the search
-    budget of the stored rows and the recorded dataclasses are checked by the generation audit itself."""
+    """The collect levers in one sealed collect of this run: T stores the short-term value target on at least
+    COVERAGE_FLOOR of its rows (counted by the collect off the written rows, ``short_value`` in its sealed
+    stats.json, which must carry #2052's coverage counts; a further gap cause is accepted, since the floor judges the
+    coverage and the causes are for the operator); H realises 32 / 200 searches with four processes; every other line
+    shows neither. The process
+    count, the search budget of the stored rows and the recorded dataclasses are checked by the generation audit
+    itself."""
     stored = st.get(SHORT_RECORD)
     if line == "T":
         require(isinstance(stored, dict) and stored["horizons"] == [int(x) for x in HORIZONS.split(",")]
                 and 0 < stored["rows"] <= stored["of_rows"] == st["rows"], "T: short-term value targets stored")
+        assert isinstance(stored, dict)
+        gaps = stored.get("games_with_gap")
+        require(set(SHORT_COVERAGE) <= set(stored) and isinstance(gaps, dict) and set(SHORT_GAPS) <= set(gaps),
+                "T: the collect does not record the short-term value target's coverage (a revision without #2052)")
+        require(stored["rows_without_target"] == stored["of_rows"] - stored["rows"], "T: short-term value row counts")
+        require(stored["rows"] >= COVERAGE_FLOOR * stored["of_rows"],
+                f"T: {stored['rows']} of {stored['of_rows']} rows ({stored['rows'] / stored['of_rows']:.1%}) carry the "
+                f"short-term value target, below the floor of {COVERAGE_FLOOR:.0%}")
     else:
         require(stored is None and SHORT_ROWS not in st, f"{line}: unexpected short-term value target in the collect")
     want = DEEP if line == "H" else PARENT_COLLECT
@@ -251,7 +292,8 @@ def collect_live(line: str, c: dict, st: dict) -> dict:
     out = {"searches": [search["simulations"], search["fast_simulations"]], "collect_procs": c["collect_procs"],
            "gumbel_topk": search["gumbel_topk"]}
     if isinstance(stored, dict):
-        out[SHORT_RECORD] = {"rows": stored["rows"], "of_rows": stored["of_rows"]}
+        out[SHORT_RECORD] = {"rows": stored["rows"], "of_rows": stored["of_rows"],
+                             "share": stored["rows"] / stored["of_rows"], **{k: stored[k] for k in SHORT_COVERAGE}}
     return out
 
 
@@ -356,14 +398,19 @@ def settings_round_trip(parent: dict) -> None:
     """At the claim: this revision's settings classes record each source line's settings unchanged (VM's check),
     and every line's settings validate, record themselves unchanged and hold exactly the registered lever values;
     the collect settings likewise, and the dataclasses they build are the expected ones. A name this revision does
-    not know, or a table the learn step or the collect would refuse, refuses the claim here."""
+    not know, or a table the learn step or the collect would refuse, refuses the claim here; so does a collector
+    that counts the causes of a missing short-term value target under other names than ``collect_live`` asks for."""
     from dataclasses import asdict
 
     from chess_anti_engine.simple_rl import collect, learn
+    from chess_anti_engine.utils import short_value
 
     check(set(learn.LEVER_OFF_SETTINGS) == set(vk_checks.OFF) and dict(learn.LEVER_OFF_SETTINGS) == vk_checks.OFF,
           "the lever settings differ from this revision's")
     check(learn.LEVER_OFF_SETTINGS[SHORT_HORIZON] == HORIZON, "the default short-term value horizon")
+    check(set(short_value.SHORT_VALUE_GAP_CAUSES) == set(SHORT_GAPS),
+          f"the collector counts missing short-term value targets by {sorted(short_value.SHORT_VALUE_GAP_CAUSES)}, "
+          f"T's collect check asks for {sorted(SHORT_GAPS)}")
     for line, p in parent["lines"].items():
         gen = Path(p["loop"]) / f"gen_{p['base']:04d}"
         c, t = read(gen / "collect/manifest.json"), read(gen / "train/manifest.json")
@@ -607,6 +654,9 @@ class VnPhase(VmPhase):
     def check_train_extra(self, s: dict) -> None:
         super().check_train_extra(s)
         self.lever = lever_live(self.line, self.source, s, (self.g - 1, self.g), self.start["base"])
+        if self.line == "T":  # collect_check has run: without its record this raises
+            short_value_rows_trained(s, self.g, self.collected[SHORT_RECORD]["rows"],
+                                     self.old["summary"] if self.g - 1 > self.start["base"] else None)
 
     def train_check(self, games: dict) -> dict:
         row = super().train_check(games)

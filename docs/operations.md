@@ -1376,7 +1376,7 @@ it had run. Neuter the rebuild today and `searchconfig` says `CPuct = 2.5
 |---|---|---|
 | `gumbel` | `UseVL false`, one device (`SearchWalkers` is ignored: any value runs as 1, #1786) | classic single-thread Gumbel C |
 | `rpg` | `SearchParallel gumbel` + ≥2 devices | root-parallel Gumbel; Gumbel at the root, PUCT below it |
-| `pucv` | `UseVL true` (+ slot-API evaluator) | single-thread batched-VL PUCT |
+| `pucv` | `UseVL true` (+ slot-API evaluator) | single-thread batched-VL PUCT (at small node budgets read "`UseVL` at small node budgets" in `docs/TCEC_SETUP.md` first) |
 | `pucv_pool` | `UseMultiGpuPUCV true` + ≥2 devices | multi-GPU shared-tree PUCT |
 
 ### The options
