@@ -8,6 +8,7 @@ the batches the search ran. The search itself is tested in
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Iterator
 
 import pytest
@@ -39,11 +40,14 @@ class _CountingEval(_DetAsyncEval):
         super().__init__(175, max_batch=1024)
         self.batches: list[int] = []
         self.fail_after: int | None = None
+        self.ran_five = threading.Event()
 
     def evaluate_inplace_async(self, bsz: int, *, slot: int = 0):
         if self.fail_after is not None and len(self.batches) >= self.fail_after:
             raise RuntimeError("device lost")
         self.batches.append(bsz)
+        if len(self.batches) >= 5:
+            self.ran_five.set()
         return super().evaluate_inplace_async(bsz, slot=slot)
 
 
@@ -178,6 +182,27 @@ def test_a_search_that_failed_prints_its_fault_and_no_counts(rig, capsys) -> Non
     assert lines[-1].startswith("bestmove ")
     assert any(line.startswith("info string ") for line in lines)
     assert _counts(lines) is None
+
+
+def test_a_stop_leaves_no_visit_pending_and_counts_what_ran(rig, capsys) -> None:
+    engine, evaluator = rig
+    _configure(engine, {**SEAT, "ChunkSims": "64"})
+    evaluator.batches.clear()
+    evaluator.ran_five.clear()
+    capsys.readouterr()
+    _send(engine, "ucinewgame", f"position fen {FEN}", "go infinite")
+    assert evaluator.ran_five.wait(60)
+    _send(engine, "stop")
+    engine._wait_for_search()
+    counts = _counts(capsys.readouterr().out.splitlines())
+    assert counts is not None
+    assert engine.bestmove_fallback_used == 0
+    nodes = int(counts["nodes"])
+    assert nodes > 0
+    assert nodes == int(counts["evals"]) + int(counts["terminal"])
+    tree = engine._worker._tree
+    assert tree is not None
+    assert not any(tree.get_virtual_loss(i) for i in range(tree.node_count()))
 
 
 def test_a_resend_and_a_bad_value_rebuild_nothing(rig, capsys) -> None:
