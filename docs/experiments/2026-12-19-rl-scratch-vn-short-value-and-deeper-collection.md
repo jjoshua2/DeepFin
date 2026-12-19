@@ -9,24 +9,30 @@ from the plan it is listed under [Deviations from the plan](#deviations-from-the
 
 **The run cannot start yet.** The pre-launch amendment below (2026-12-19) sets the short-term value term's weight
 `T_WEIGHT` and the deeper-collection line's generation count `N_H` from a finished GPU smoke, reads every deciding
-contrast at equal elapsed time, and adds a floor on the share of rows that carry T's target. One value waits for a
-second smoke: the floor. Until it is confirmed, `SMOKE_CONFIRMED` in [`scripts/vn_checks.py`](../../scripts/vn_checks.py)
-is false and the claim refuses (`vn_control.claim`, before the permit is used and before the run directory exists).
+contrast at equal elapsed time, and adds a floor on the share of rows that carry T's target. A second smoke must
+confirm the floor and show what the first did not ([list](#what-a-smoke-must-show-before-the-claim)). Until that is
+recorded, `SMOKE_CONFIRMED` in [`scripts/vn_checks.py`](../../scripts/vn_checks.py) is false and the claim refuses
+(`vn_control.claim`, before the permit is used and before the run directory exists).
 
 ## Pre-launch amendment
 
 **Dated 2026-12-19, before any GPU work of this run.** Its values are in three marked blocks ("PRE-LAUNCH AMENDMENT
 BLOCK"): the table in `scripts/vn_checks.py`, its copy in `tests/test_vn.py`, and the table below.
-`tests/test_vn_record.py` recomputes every row of this table from the code and fails if any of the three disagree.
-No sentence outside this section states a value that depends on them.
+`tests/test_vn_record.py` recomputes every row of this table and the figures in this section's prose that follow from
+the constants, the tolerance and the smoke's times, and fails if any of them disagree. No sentence outside this
+section states a value that depends on `T_WEIGHT` or `N_H`.
 
-**Still open, and the only things that may change before launch:** `COVERAGE_FLOOR` (confirmed or changed after a
-second smoke on the fixed collect, see [below](#the-coverage-floor-and-why-it-exists)) and, with it,
-`SMOKE_CONFIRMED`.
+**Still open before launch:** `SMOKE_CONFIRMED`, set only when a second smoke has shown **all** of the open items of
+[the list below](#what-a-smoke-must-show-before-the-claim): the coverage floor on a real collect with #2052, T's
+generation B+2 with the target in both window generations, and VN's own checks run on that real output.
+`COVERAGE_FLOOR` is the only value that smoke may change. The commit that records it edits the three blocks **and**
+the text that is then out of date: "The run cannot start yet" above, this paragraph, the open items of the list, and
+the VN line of the [index](README.md). `tests/test_vn_record.py` fails while the flag and those texts disagree.
 
 **The roster.** [VK's verdict](2026-12-18-rl-scratch-vk-katago-arms.md#verdict-on-2026-12-19) adopts no arm
-(`next_main_line` M, `clear_gains` empty, S UNREAD), so this run's lines are **M, T and H, and the control C is M**. W and P do not run. The claim reads this
-from VK's decision file; the figures for the other rosters stay because the code still covers them.
+(`next_main_line` M, `clear_gains` empty, S UNREAD), so this run's lines are **M, T and H, and the control C is M**. W
+and P do not run. The claim reads this from VK's decision file; the figures for the other rosters stay because the
+code still covers them.
 
 <!-- PRE-LAUNCH AMENDMENT BLOCK (3 of 3: the record) -->
 
@@ -43,10 +49,10 @@ from VK's decision file; the figures for the other rosters stay because the code
 | GPU hours (same three rosters) | 6.7–8.4 / 8.9–11.2 / 11.2–14.0 |
 | Claim disk at 5.5 GiB a lineage copy, GiB (same three rosters) | 66 / 86 / 107 |
 | H's elapsed time over C's at r = 1.82 | 0.986 |
-| C's generations H is read against at r = 1.82 | B+21 … B+24 |
+| C's generations H is read against at r = 1.82 / 1.74 | B+21 … B+24 / B+20 … B+23 |
 | T's generations read at 4% / 8% more time a generation than C | B+20 … B+23 / B+19 … B+22 |
-| Panel cells, expected / worst case (M, T, H) | 160 / 192 |
-| Panel GPU hours, expected / worst case (M, T, H) | 4.3 / 5.1 |
+| Panel cells (M, T, H), to budget (worst case) / at r = 1.82 | 192 / 160 |
+| Panel GPU hours (M, T, H), to budget / at r = 1.82 | 5.1 / 4.3 |
 | Panel cells, worst case with W / with W and P | 320 / 416 |
 
 <!-- END OF THE PRE-LAUNCH AMENDMENT BLOCK -->
@@ -97,7 +103,7 @@ time, 354.6 s a generation: collect 258.6, train 36.0, the rest about 60. With o
 
 The floor gives 12 for r above 24/13 = 1.846 and 14 for r at or below 24/14 = 1.714; in the collect ratio (2.119
 measured) that is above 2.160 and at or below 1.979. Taken against line M's mean collect instead of generation 375's,
-the smoke's 521.5 s is a ratio of 2.017, r = 1.74, and the floor is 13 as well. The upper margin is 1.6% in r, and
+the smoke's 521.5 s is a ratio of 2.017, r = 1.74, and the floor is 13 as well. The upper margin is 1.7% in r, and
 nothing rests on it: the contrasts are time-matched, so a drift of r moves which generations are read and leaves none
 unread.
 
@@ -131,24 +137,32 @@ under M's total, against M's 372–375. The gap it leaves in normal running is a
 slower line: 3.8% of the matched time when that is H, 2.2% when it is T and 2.1% when it is C, against the 10% at
 which a contrast is unread.
 
-**Panel size for M, T, H.** Four sets of 32 cells are always played: the last four of M, T and H, and M's nets at H's
-generation numbers. Each of the two contrasts adds at most one more set (the slower side's cut). Expected: T is cut
-back by one or two generations (32 cells) and H, at 13 × 1.82 = 23.6 of C's 24 generations of time, is read at both
-sides' last four (none). H's contrast adds its set when r is below 1.81 or above 1.92. Hours are at 1.2 minutes a
-cell at 100 simulations and 2.0 at 256: VK's panel took 1.31 h and 2.15 h of match time for 64 cells each, 1.23 and
-2.02 minutes a cell (VM's: 1.29 and 2.10). By the clock VK's block, pilot included, took 10% longer than its matches
-(4.28 h against 3.90).
+**That is the gap between the last nets of the two fours.** H's four nets are further apart in time than C's, so on
+average over the four H has had less of it: at r = 1.816 the last ones differ by 1.7% of t* and the averages by 6.8%,
+1.6 of C's generations, about 0.9 Elo against H at the main line's +0.58 a generation. For T, at 4 to 8% more time a
+generation than C, the averages differ by at most 2.6%, under 0.4 Elo, in either direction.
+
+**Panel size for M, T, H: plan for 192 cells, 5.1 GPU hours.** Four sets of 32 cells are always played: the last four
+of M, T and H, and M's nets at H's generation numbers. Each of the two contrasts adds at most one more set (the slower
+side's cut). T is expected to be cut back by one or two generations (32 cells). H, at 13 × 1.816 = 23.6 of C's 24
+generations of time, is read at both sides' last four and adds none, which would make 160; but it adds its set when r
+is below 1.81 or above 1.92, and the two estimates of r, 1.82 and 1.74, lie on both sides of that edge. Hours are at
+1.2 minutes a cell at 100 simulations and 2.0 at 256: VK's panel took 1.31 h and 2.15 h of match time for 64 cells
+each, 1.23 and 2.02 minutes a cell (VM's: 1.29 and 2.10). By the clock VK's block, pilot included, took 10% longer
+than its matches (4.28 h against 3.90).
 
 ### What a smoke must show before the claim
 
-The three cases no test runs end to end, as registered:
+The three cases no test runs end to end, as registered, and what the first smoke left to a second:
 
-1. **T's generation B+1 on a real parent generation B** (the mixed first window). Shown, at the learn step: the
-   phases above. It is repeated on the fixed collect.
-2. **T's generation B+2**, both window generations with the target. **Not in this smoke's report; it belongs to the
-   second smoke.**
-3. **One H generation at 200 / 32 with four processes**, its game numbers inside the audit's bands. Shown above. The
-   report does not name the collector's `buffer_full_flushes`; the audit requires 0 of every collect.
+1. **T's generation B+1 on a real parent generation B** (the mixed first window). Shown, at the learn step: the phases
+   above. **Open: the same on a collect with #2052, at or above the coverage floor.**
+2. **T's generation B+2**, both window generations with the target. **Open: not in the first smoke.**
+3. **One H generation at 200 / 32 with four processes**, its game numbers inside the audit's bands. Shown above.
+   `buffer_full_flushes` is 0 in the sealed statistics of both smoke collects, and a collect refuses to seal above 0.
+4. **VN's own checks on real output.** **Open: run on the second smoke's files, not on fixtures**: `collect_live` on
+   T's sealed `stats.json` and collect manifest, and `lever_live` on T's train summaries of B+1 and B+2, with the row
+   counts `short_value_rows_trained` compares.
 
 **Launch dependency.** The parent is run `VK-20261218` once it has ended (exit 0), been verified, and been read on its
 own panel: VN needs VK's end seal and VK's written decision file. The pin must contain this amendment with
@@ -158,12 +172,12 @@ own panel: VN needs VK's end seal and VK's written decision file. The pin must c
 
 The gap to close is hundreds of Elo, so the run is sized to show a clear gain, not to rank small ones.
 
-- **T (short-term value target).** Training a value head on an exponentially weighted average of the game's own
-  search values over the next plies (horizon 8) gives the trunk a lower-variance value signal than the game result
-  alone and yields a clearly stronger net in the same elapsed time (about 24 generations). KataGo's own claim for short-term value targets is
-  modest: nets "train slightly faster", without a number, on Go, under PUCT. A slightly faster training is below
-  what this run can show (see [Confounds and limits](#confounds-and-limits)); the hypothesis is that the effect
-  here is clearly larger, and NO CLEAR GAIN is the expected reading if it is what KataGo reports.
+- **T (short-term value target).** Training a value head on an exponentially weighted average of the game's own search
+  values over the next plies (horizon 8) gives the trunk a lower-variance value signal than the game result alone and
+  yields a clearly stronger net in the same elapsed time (about 24 generations). KataGo's own claim for short-term
+  value targets is modest: nets "train slightly faster", without a number, on Go, under PUCT. A slightly faster
+  training is below what this run can show (see [Confounds and limits](#confounds-and-limits)); the hypothesis is that
+  the effect here is clearly larger, and NO CLEAR GAIN is the expected reading if it is what KataGo reports.
 - **H (doubled collection searches).** Collecting at 32 searches on fast moves and 200 on full moves, instead of
   16 and 100, yields a clearly stronger net **in the same elapsed time**, although it buys about half the
   generations. Doubling both budgets has never been run. Every earlier depth arm raised full moves to 256 and left
@@ -339,7 +353,7 @@ terminal for the run (`stopped.json`), as in VK.
 
 | Line | Must show | Must not show |
 |---|---|---|
-| **T** | realised `w_short_value` = `T_WEIGHT` among four realised weights; `short_value.horizon` 8; rows with the target in the newest window generation (and in the older one, except at B+1 where the parent's rows must have none); `aux_targets.rows` agreeing with it; the per-row value weight applied and the head multiplier not applied to the head; a positive `sf_eval_loss`; a positive loss on the first batch before and after the phase; the `value_sf_eval` head's parameter norm moved; a positive trunk-gradient norm of the `short_value` term at weight `T_WEIGHT` in the probe; a held-out reading with `short_value_rows` > 0 before the phase, after it and of the averaged weights. Collect: `short_value` in the collect statistics with horizons 4, 8, 16, 32 and the target stored on at least `COVERAGE_FLOOR` of the rows, with #2052's coverage counts; the stored horizons in the recorded settings and game configuration | H's searches or process count; any lever its source line does not carry |
+| **T** | realised `w_short_value` = `T_WEIGHT` among four realised weights; `short_value.horizon` 8; rows with the target in the newest window generation (and in the older one, except at B+1 where the parent's rows must have none); `aux_targets.rows` agreeing with it; the per-row value weight applied and the head multiplier not applied to the head; a positive `sf_eval_loss`; a positive loss on the first batch before and after the phase; the `value_sf_eval` head's parameter norm moved; a positive trunk-gradient norm of the `short_value` term at weight `T_WEIGHT` in the probe; a held-out reading with `short_value_rows` > 0 before the phase, after it and of the averaged weights; **every stored target used**: training plus held-out rows with it equal to the collect's `short_value.rows`, and the older generation's training rows with it equal to their count in that generation's own phase. Collect: `short_value` in the collect statistics with horizons 4, 8, 16, 32 and the target stored on at least `COVERAGE_FLOOR` of the rows, with #2052's coverage counts; the stored horizons in the recorded settings and game configuration | H's searches or process count; any lever its source line does not carry |
 | **H** | sealed collect manifest: `sims` 200, `fast_sims` 32, `collect_procs` 4 in the recorded settings, 200 and 32 in the recorded search configuration, four worker records with the four-process seeds and opening split, stored rows counted under the 200-search budget, simulation totals at 200 / 32. Recorded beside them: `gumbel_topk` 16 (the collect records no per-move count of candidates considered, so "16 candidates on fast moves" is the configuration, not an observation) | any short-term value record, loss column, probe term, held-out key, or stored field |
 | **W** | VK's check for its lever (A, U or S), in this revision's four-key form | another auxiliary term, a surprise record it should not have, any short-term value trace, H's collect shape |
 | **P** | both auxiliary terms: realised `w_soft` 1.0 and `w_future` 0.15, the soft target at temperature 4 and future rows on both window generations, both losses positive, both heads moved, both probe terms | a surprise record, any short-term value trace, H's collect shape |
@@ -390,6 +404,9 @@ The time match absorbs a drift; it cannot tell a slower lever from a disturbed d
 After the end seal, VK's Stockfish panel for this run's lines and contrasts
 ([`scripts/vn_panel.py`](../../scripts/vn_panel.py), tested in `tests/test_vn_panel.py`).
 
+**Why equal time.** The control gains strength just by running, so an arm that costs more per generation must be compared
+at equal GPU time; the reading at equal generations is reported beside it.
+
 - **A reading** is four consecutive generations of one line against four of its control: block j (0–3) holds the
   j-th of the four on the opening chunks VM's block j uses, both colours, at 100 and 256 simulations: 32 cells and
   1,600 opening pairs per depth a side, **400 pairs a block**.
@@ -402,11 +419,16 @@ After the end seal, VK's Stockfish panel for this run's lines and contrasts
 - **The sealed end record alone makes the choice**, before any game is played: the panel derives it from the end seal
   at every action, `check` recomputes it, and the decision file records both totals, t*, both g, both cumulative
   times and the remaining gap for every contrast.
-- **The remaining gap** is at most half a generation of the slower line when jobs run evenly, a few percent of t* and
-  under 1 Elo at the main line's rate. **UNREAD on time** only when it exceeds **10% of
-  t\*** (`MATCH_TOLERANCE`), or when the time of a sealed job is unknown (a job recovered without a start time). To
-  exceed 10%, the one generation that spans t* must have taken a fifth of t* by itself, or the faster line must have
-  ended well before the slower line's fourth generation. Such a contrast needs its own registered amendment.
+- **The remaining gap** is at most half a generation of the slower line when jobs run evenly, a few percent of t\* and
+  under 1 Elo at the main line's rate. **UNREAD on time** only when it exceeds **10% of t\*** (`MATCH_TOLERANCE`), or
+  when the time of a sealed job is unknown (a job recovered without a start time). To exceed 10%, the one generation
+  that spans t\* must have taken a fifth of t\* by itself, or the faster line must have ended well before the slower
+  line's fourth generation.
+- **A contrast unread on time is known from the end seal. Read it there, before the pilot** (`vn_panel.py times`, the
+  first step of the block below; it stops the block when a contrast is unread on time). Any amendment for it is
+  written and registered **before the pilot is played**: the arm's equal-generation cells are still played, so after
+  the panel its scores would be known to whoever chooses the generations. With no amendment by then the contrast stays
+  UNREAD.
 - **Cells played** are the union of what every reading needs, each (line, generation, depth, chunk) once: both sides
   of every time-matched contrast, and both sides of every equal-generation reading (below). The counts are in the
   amendment section. Each cell is played by `scripts/bt4_node_odds_match.py` with the arguments of a VK panel cell.
@@ -464,6 +486,12 @@ past 5% read +1.6% after round 1 and +2.3% after round 4, its two registered che
 reading goes on through the run. A single generation that took several times its line's usual job time is written down
 with its cause while it can still be found.
 
+**A `health` line with a null `ns`** is a generation whose job finished but whose start was lost with the supervisor;
+it is sealed and never replayed, so the line's total stays unknown. One null on T or H leaves that arm unread on time;
+**one on M leaves both unread**. Do not stop the run for it. Write down at once, from the run's own files, what bounds
+the job: it began after the previous job's `done` in `jobs/`, and it ended at its own record's `done`. Register before
+the pilot, and before the end seal if it can be, the amendment that says which time is used for that job.
+
 **What a reading means.** With the widened bound a contrast reads CLEAR GAIN with no true effect about 2.5% of the
 time, so the chance that at least one does is at most 2.5% times the number of deciding contrasts: **5% with M, T,
 H** (two), 7.5% with W and 10% with W and P. The time match does not change this. It picks the generations from job
@@ -507,6 +535,9 @@ s=v._start(Path(sys.argv[1]), dict(v.START_RUNG), sys.argv[2])
 rows=v.pilot_rows(s, sys.argv[4], sys.argv[5]) if sys.argv[3]=='pilot' else v.plan(s, json.loads(sys.argv[4]))
 print(' '.join(r['label'] for r in rows))" "$RUN" "$END" "$@"
 }
+# Before any game: the time match from the end seal. A contrast unread on time stops the block here (exit 1); rerun
+# with TIMES_READ=1 once its amendment, or the decision to leave it unread, is registered.
+[[ -n "${TIMES_READ:-}" ]] || P times
 # Pilot: play the cells of each rung `P pilot` names as "next", until both depths say "chosen".
 for s in 100 256; do
   rung=$(next "$s")
@@ -577,6 +608,9 @@ processes and 200 / 32), and the four-key summary form at the boundary. It is bu
 - **Elapsed time is this machine's.** A lever's cost in job time includes whatever else the machine did during that
   line's jobs; interleaving spreads that over the lines, and the ban on bulk disk work (see Stops) removes the one
   disturbance VK is known to have had.
+- **Equal time holds at the last of the four nets, not on average over the four**: H's nets are further apart in time
+  than C's, so on average they had less of it, which costs H just under 1 Elo at the main line's rate, and T less than
+  half of that in either direction (figures in the amendment section).
 - **H differs from C in process count as well as in searches** (four against six, forced by memory): other
   random streams, and a different batching of positions on the GPU. No line isolates the process count.
 - **T's first window** trains the new term on half a window (its own first generation) with the head starting

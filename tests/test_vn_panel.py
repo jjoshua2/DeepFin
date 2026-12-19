@@ -775,6 +775,23 @@ def test_start_record_checks(tmp_path):
         np_._start(tmp_path, RUNGS, sha(tmp_path / "end.json"))
 
 
+def test_times_prints_every_match_and_fails_before_any_game_when_one_is_unread(monkeypatch, tmp_path, capsys):
+    """The action the operator runs on the end seal before the pilot: it reads no cell and no rung."""
+    monkeypatch.setattr("sys.argv", ["vn_panel.py", "times", "--run", str(tmp_path), "--bank", str(tmp_path), "--out",
+                                     str(tmp_path / "no_panel_yet"), "--end-sha256", "e" * 64])
+    monkeypatch.setattr(np_, "pilot", lambda *a: pytest.fail("a pilot cell was read"))
+    for kw, code in (({"totals": {"T": 24 * 1378}}, 0), ({"unknown": ("H",)}, 1), ({"unknown": ("M",)}, 1),
+                     ({"per": {"T": [PER] * 18 + [12 * PER] + [PER] * 5}}, 1)):
+        start = _start(SMALL, **kw)  # pyright: ignore[reportArgumentType]
+        seen = []
+        monkeypatch.setattr(np_, "_start", lambda run, rungs, end_sha, s=start, seen=seen: seen.append(end_sha) or s)
+        assert np_.main() == code
+        assert seen == ["e" * 64]
+        out = json.loads(capsys.readouterr().out)
+        assert out == {"T-M": start["matched"][TM], "H-M": start["matched"][HM]}
+        assert code == int(any(m["cause"] is not None for m in out.values()))
+
+
 def test_the_time_choice_comes_from_the_sealed_trace_alone(tmp_path):
     """The start record the panel works on is rebuilt from the end seal's jobs: whole-job times of the jobs that
     produced each sealed generation, refusals and failed attempts left out."""

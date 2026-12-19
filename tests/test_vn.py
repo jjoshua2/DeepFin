@@ -84,6 +84,9 @@ HEADS = {"w_soft": ("soft_policy_loss", "policy_soft", "soft_policy"),
          "w_short_value": ("sf_eval_loss", "value_sf_eval", "short_value")}
 
 
+COLLECTED_T = {"short_value": {"rows": 140}}  # T's checked collect for _summary's 100 training and 40 held-out rows
+
+
 def _summary(lever: dict, g: int, base: int = B, form: str = "now") -> dict:
     """The lever part of a train summary as the learn step writes it for a line with ``lever`` (window g-1, g).
     ``form`` "vk": as VK's pin wrote it (three realised auxiliary weights, no short-term value key)."""
@@ -1031,7 +1034,7 @@ def test_prepare_gives_every_line_a_copy_of_its_own_source_boundary(tmp_path):
         vn_checks.verify_prepared(run)
 
 
-def _own_generation(run: Path, line: str, g: int, rev: str, settings: dict) -> None:
+def _own_generation(run: Path, line: str, g: int, rev: str, settings: dict, summary: dict | None = None) -> None:
     tr = run / line / "loop" / f"gen_{g:04d}/train"
     outs = {k: {"path": str(tr / f), "sha256": vmt._file(tr / f, f"{k}{g}{line}")}
             for k, f in (("model", "model.pt"), ("model_avg", "model_avg.pt"),
@@ -1040,7 +1043,8 @@ def _own_generation(run: Path, line: str, g: int, rev: str, settings: dict) -> N
     if manifest.exists():
         manifest.unlink()
     write(manifest, {"generation": g, "stage": "train", "git": {"sha": rev, "dirty": False},
-                     "outputs": outs, "config": {"arch": vmt.ARCH, "settings": settings}})
+                     "outputs": outs, "config": {"arch": vmt.ARCH, "settings": settings},
+                     **({} if summary is None else {"summary": summary})})
 
 
 @pytest.mark.parametrize(("winner", "pair", "line"), [c for c in CASES if c[:2] in (("M", False), ("A", True))])
@@ -1127,6 +1131,7 @@ def test_the_generation_check_runs_the_lever_checks_through_the_phases_hooks(tmp
     source, lever = _lever("A", True, line)
     phase = vn_checks.VnPhase(run, line, 4)
     good = {**_weighting(4), **_summary(lever, 4)}
+    phase.collected = dict(COLLECTED_T) if line == "T" else {}
     phase.check_train_extra(good)
     assert phase.lever == vn_checks.lever_live(line, source, good, (3, 4), B)
     wrong = {**VK["A"], **SHORT} if line != "T" else VK["A"]
@@ -1136,14 +1141,55 @@ def test_the_generation_check_runs_the_lever_checks_through_the_phases_hooks(tmp
         vn_checks.VnPhase(run, line, 4).check_train_extra(_summary(lever, 4))
     # The next generation: both window generations are this run's own, and the fork base is still B (for T the
     # older one must now carry the target, where at B+1 it had to carry none).
-    _own_generation(run, line, 4, OWN_REV, phase.train)
+    _own_generation(run, line, 4, OWN_REV, phase.train, good)
     later = vn_checks.VnPhase(run, line, 5)
     second = {**_weighting(5), **_summary(lever, 5)}
+    later.collected = dict(phase.collected)
     later.check_train_extra(second)
     assert later.lever == vn_checks.lever_live(line, source, second, (4, 5), B)
     if line == "T":
         assert later.lever["short_value"]["rows_with_target"] == {"4": 100, "5": 100}
         assert phase.lever["short_value"]["rows_with_target"] == {"3": 0, "4": 100}
+
+
+def test_ts_phase_must_use_every_row_its_collects_stored_the_target_on(tmp_path):
+    """Training plus held-out rows with the target are the collect's count, and the older generation's training rows
+    with it are the same as in that generation's own phase; one row off either way is refused, as is a phase whose
+    collect was never checked."""
+    run = _vn_run(tmp_path, _vk_parent(tmp_path, "M"))
+    vn_checks.prepare(run)
+    first = {**_weighting(4), **_summary(SHORT, 4)}
+
+    def check(g: int, s: dict, rows: int | None) -> None:
+        phase = vn_checks.VnPhase(run, "T", g)
+        if rows is not None:
+            phase.collected = {"short_value": {"rows": rows}}
+        phase.check_train_extra(s)
+
+    check(4, first, 140)
+    for rows in (139, 141, 100, 40, 68000):
+        with pytest.raises(ValueError, match="generation 4 trained 100 rows with the short-term value target and held out 40"):
+            check(4, first, rows)
+    with pytest.raises(KeyError):
+        check(4, first, None)
+
+    def trained_rows(s: dict, g: int, k: int) -> dict:
+        s = _edit(s, (*SV, "generations", str(g), "rows_with_target"), k)
+        return _edit(s, ("aux_targets", "rows", str(g), "short_value_rows"), k)
+
+    inert = trained_rows(first, 4, 1)  # live by every other reading, and training on one row
+    vn_checks.lever_live("T", "M", inert, (3, 4), B)
+    with pytest.raises(ValueError, match="trained 1 rows"):
+        check(4, inert, 140)
+    settings = vn_checks.VnPhase(run, "T", 4).train
+    second = {**_weighting(5), **_summary(SHORT, 5)}
+    _own_generation(run, "T", 4, OWN_REV, settings, first)
+    check(5, second, 140)
+    for k in (1, 99, 101):
+        with pytest.raises(ValueError, match=f"generation 4 has {k} training rows with the target in the phase of 5, 100"):
+            check(5, trained_rows(second, 4, k), 140)
+    with pytest.raises(ValueError, match="generation 5 trained 100"):
+        check(5, second, 141)
 
 
 # ── The collect audit itself, on a whole synthetic collect ─────────────────
@@ -1632,6 +1678,31 @@ def test_pause_then_resume_continues_at_the_first_unsealed_job(tmp_path, at):
     assert {k: set(v) for k, v in first["by_source"].items()} == {"M": {"M"}, "A": {"W", "T", "P"}}  # H in no group
 
 
+def test_the_games_digest_is_of_everything_a_game_records_but_ts_coverage_entry(tmp_path):
+    """Equal for the same games with and without #2052's entry (null on a capped game); different as soon as any
+    other field, the order of the games or their number differs."""
+    games: list[dict[str, Any]] = [
+        {"game_id": i, "opening_id": f"o{i}", "book": 1, "moves": ["e2e4", "e7e5", f"g1f{i}"], "start_ply": 2,
+         "total_plies": 80 + i, "rows": 20, "result": "1-0", "resolution": "mate", "final_fen": f"8/8/{i}",
+         "resign": {"side": "black", "played_out": True, "wrong": False, "value": -0.95}} for i in range(3)]
+
+    def digest(rows: list[dict]) -> str:
+        path = tmp_path / "games.jsonl"
+        path.write_text("".join(json.dumps(g) + "\n" for g in rows))
+        return vn_control.games_digest(path)
+
+    plain = digest(games)
+    entries = ({"gap_ply": None, "gap_cause": None, "single_reply_plies": 2}, None, {"gap_ply": 7, "gap_cause": "x"})
+    assert digest([{**g, "short_value": e} for g, e in zip(games, entries, strict=True)]) == plain
+    other = {"game_id": 9, "opening_id": "o9", "book": 2, "moves": ["d2d4"], "start_ply": 3, "total_plies": 7, "rows": 21,
+             "result": "0-1", "resolution": "resign", "final_fen": "8/9", "resign": None}
+    assert set(other) == set(games[0])
+    changed = [digest([games[0], {**games[1], k: v}, games[2]]) for k, v in other.items()]
+    deeper = {**games[1], "resign": {**games[1]["resign"], "value": -0.96}}
+    changed += [digest([games[0], deeper, games[2]]), digest([games[1], games[0], games[2]]), digest(games[:2])]
+    assert len({plain, *changed}) == len(changed) + 1
+
+
 def test_the_smallest_roster_walks_and_reports_a_differing_first_collect(tmp_path, capsys):
     with _Walk(tmp_path, set(), {}, winner="M", pair=False) as w:
         assert vn_control.execute(w.si) == 0
@@ -1796,6 +1867,12 @@ def test_a_real_learn_phase_shows_ts_lever_live_and_fails_every_other_lines_chec
         vn_checks.lever_live("T", "M", m["summary"], (1,), 0)
     with pytest.raises((ValueError, KeyError, TypeError)):
         vn_checks.short_value_live("T", True, m["summary"], (1,), 0)
+    # the real collect's count is the real phase's training plus held-out rows with the target
+    stored = trained["collect"]["stats"]["short_value"]["rows"]
+    vn_checks.short_value_rows_trained(t["summary"], 1, stored, None)
+    assert own["short_value"]["rows_with_target"]["1"] < stored
+    with pytest.raises(ValueError, match="generation 1 trained"):
+        vn_checks.short_value_rows_trained(t["summary"], 1, stored + 1, None)
 
 
 def test_a_real_collect_records_the_stored_target_where_the_collect_check_reads_it(trained):

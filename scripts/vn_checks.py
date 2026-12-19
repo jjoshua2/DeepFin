@@ -42,9 +42,11 @@ N = 24  # generations of M, W, T, P
 
 # ══ PRE-LAUNCH AMENDMENT BLOCK (1 of 3: this table) ════════════════════════
 # T_WEIGHT and N_H are set from the GPU smoke of 2026-12-19 (numbers and arithmetic in the record's amendment
-# section). COVERAGE_FLOOR waits for a second smoke, one real collect with #2052 (which lets a ply with one legal
-# move keep its game's targets), and SMOKE_CONFIRMED is set with its confirmation. The claim refuses until then. An
-# edit here is an edit of three blocks: this one, the block of the same name in tests/test_vn.py, and the record's.
+# section). SMOKE_CONFIRMED is set by the commit that records a second smoke, with everything the record lists under
+# "What a smoke must show before the claim": COVERAGE_FLOOR against a real collect with #2052, T's generation B+2
+# with the target in both window generations, and this module's own checks run on that real output. The claim refuses
+# until then. An edit here is an edit of three blocks (this one, the block of the same name in tests/test_vn.py, the
+# record's) and, when the flag is set, of the texts tests/test_vn_record.py names as out of date.
 T_WEIGHT = 0.25  # the short-term value term's weight in T's objective
 N_H = 13  # H's generations: floor(24 / r), r = whole-job seconds of one 32/200 generation over one 16/100 one
 COVERAGE_FLOOR = 0.99  # the least share of a T collect's stored rows that must carry the short-term value target
@@ -226,6 +228,27 @@ def lever_live(line: str, source: str, s: dict, generations: tuple[int, ...], ba
     out = vk_checks.levers_live(line, own, s, generations)
     out[SHORT_RECORD] = short_value_live(line, SHORT_WEIGHT in own, s, generations, base)
     return out
+
+
+def short_value_rows_trained(s: dict, g: int, collected: int, earlier: dict | None) -> None:
+    """T's phase of generation ``g`` used every row its two collects stored the target on. ``collected``: the count
+    in g's sealed collect statistics; ``earlier``: g-1's own train summary, None when g-1 is the fork boundary (whose
+    rows carry no target, required by short_value_live).
+
+    Both are equalities, because the learn step gives them by construction. It splits a collect's rows into training
+    and held-out ones by game id alone (``learn.holdout_mask``), so every row is in exactly one part, the same one in
+    g's phase and in g+1's; it counts the target on the rows as loaded, before the sampler, the per-game thinning and
+    the target preparation; nothing removes duplicates; and its one extra condition, a network-turn row, holds for
+    every row ``selfplay.finalize`` writes. The collect counts the same flag on the same shards."""
+    gens = s[vk_checks.AUX_RECORD][SHORT_RECORD]["generations"]
+    trained, held = gens[str(g)]["rows_with_target"], s["heldout_after"][SHORT_ROWS]
+    require(trained + held == collected, f"T: generation {g} trained {trained} rows with the short-term value target and "
+                                         f"held out {held}; its collect stored it on {collected}")
+    if earlier is not None:
+        before = earlier[vk_checks.AUX_RECORD][SHORT_RECORD]["generations"][str(g - 1)]["rows_with_target"]
+        again = gens[str(g - 1)]["rows_with_target"]
+        require(again == before, f"T: generation {g - 1} has {again} training rows with the target in the phase of {g}, "
+                                 f"{before} in its own")
 
 
 def parent_lever(source: str, s: dict, generation: int) -> dict:
@@ -623,6 +646,9 @@ class VnPhase(VmPhase):
     def check_train_extra(self, s: dict) -> None:
         super().check_train_extra(s)
         self.lever = lever_live(self.line, self.source, s, (self.g - 1, self.g), self.start["base"])
+        if self.line == "T":  # collect_check has run: without its record this raises
+            short_value_rows_trained(s, self.g, self.collected[SHORT_RECORD]["rows"],
+                                     self.old["summary"] if self.g - 1 > self.start["base"] else None)
 
     def train_check(self, games: dict) -> dict:
         row = super().train_check(games)

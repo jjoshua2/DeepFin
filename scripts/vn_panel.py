@@ -7,6 +7,7 @@ command block in docs/experiments/2026-12-19-rl-scratch-vn-short-value-and-deepe
 
     python scripts/vn_panel.py argv   --run R --bank B --out O --end-sha256 E --label L [--rungs '{"100": ..}']
     python scripts/vn_panel.py seal   --run R --bank B --out O --end-sha256 E --label L [--rungs ..]
+    python scripts/vn_panel.py times  --run R --bank B --out O --end-sha256 E  # the time match, before any game
     python scripts/vn_panel.py pilot  --run R --bank B --out O --end-sha256 E  # the next pilot rung, or the choice
     python scripts/vn_panel.py decide --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
     python scripts/vn_panel.py check  --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
@@ -20,6 +21,8 @@ is t* is read at its last four generations; the slower line is cut back to the s
 generations g - 3 .. g are read against the control's g - 3 .. g, block for block. The choice is a function of the
 sealed end record only; both totals, both g and the remaining gap are in the decision. UNREAD on time only when a
 sealed job's time is unknown, or when the two cumulative times still differ by more than MATCH_TOLERANCE of t*.
+``times`` prints it and exits 1 when a contrast is unread on time: that is known from the end seal, and an amendment
+for it must be registered before the pilot, while no score exists.
 
 Panel: a reading is four generations of a line, block j (0-3) holding generation g - 3 + j on VM's block-j chunks,
 100 book openings (200 games) per cell, chunks 0-15, at 100 and 256 simulations: 32 cells. The plan is the union
@@ -344,7 +347,7 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("action", choices=("argv", "seal", "pilot", "decide", "check"))
+    p.add_argument("action", choices=("times", "argv", "seal", "pilot", "decide", "check"))
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--bank", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -353,6 +356,10 @@ def main() -> int:
     p.add_argument("--rungs", type=json.loads, default=dict(START_RUNG))
     p.add_argument("--decision-out", type=Path, help="decide: write the decision here (exit 1 when an arm is UNREAD)")
     a = p.parse_args()
+    if a.action == "times":
+        matched = _start(a.run, a.rungs, a.end_sha256)["matched"]
+        print(json.dumps({f"{arm}-{control}": m for (arm, control), m in matched.items()}, indent=1, sort_keys=True))
+        return 1 if any(m["cause"] is not None for m in matched.values()) else 0
     if a.action == "pilot":
         print(json.dumps(pilot(a.run, a.bank, a.out, a.end_sha256), sort_keys=True))
         return 0
