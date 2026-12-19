@@ -14,9 +14,15 @@ of distributions, so it is a distribution.
 ``short_value_targets`` builds the targets of every record of ONE finished game with the backward recursion
 ``G(p) = (1 - lam) * v(p) + lam * G(p + 1)``, ``G(end) = outcome``, in float64 and in White's point of view,
 converting to the record's own point of view at the end. A record gets a target only when every ply from its own
-to the game's last one has a usable search value: the recursion stops at the first ply without one (a ply played
-by another engine, an outcome-only record), and every earlier record is left without a target instead of being
-given a value averaged over a gap.
+to the game's last one has a KNOWN value: the recursion stops at the first ply without one (a ply played by
+another engine, an outcome-only record), and every earlier record is left without a target instead of being given a
+value averaged over a gap.
+
+A ply with exactly one legal move is known without a search: its position is worth what the position after that
+move is worth, ``v(p) = v(p + 1)`` in one point of view, and ``v(end)`` is the outcome. Self-play never searches
+such a ply (``selfplay/network_turn.py`` ``_apply_forced_moves`` pushes the move and writes no record), so the
+caller names them (``single_reply_plies``); any other ply without a usable record is a gap. The identity holds for
+these plies only: a ply with a choice is not worth what the move played there led to.
 
 The stored row field (``replay/shard.py``) has one slot per REGISTERED horizon (``SHORT_VALUE_HORIZONS``), in that
 order, shape ``(len(SHORT_VALUE_HORIZONS), 3)``; the slot of a horizon the collect did not ask for is all zero,
@@ -25,7 +31,7 @@ which is how a reader tells "not collected" from a target (a target sums to 1).
 from __future__ import annotations
 
 import itertools
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -37,6 +43,11 @@ SHORT_VALUE_FIELD = "short_value_target"
 SHORT_VALUE_FLAG = "has_short_value"
 # |sum - 1| a stored (float16) target may show: three entries, each rounded to 11 significant bits.
 SHORT_VALUE_SUM_TOLERANCE = 5e-3
+# Why the recursion stopped in a game (``gap_cause`` of selfplay/finalize.py; counted in the collect's stats.json).
+GAP_STOCKFISH_PLY = "stockfish_ply"        # a ply the opponent engine played: no search value of this network
+GAP_TWO_RECORDS = "two_search_records"     # two searches recorded for one ply
+GAP_NO_RECORD = "no_search_record"         # a ply of this network with a choice of moves and no search value
+SHORT_VALUE_GAP_CAUSES: tuple[str, ...] = (GAP_STOCKFISH_PLY, GAP_TWO_RECORDS, GAP_NO_RECORD)
 
 
 def horizon_decay(horizon: int) -> float:
@@ -93,14 +104,17 @@ def _swap(wdl: np.ndarray) -> np.ndarray:
 
 def short_value_targets(*, ply_index: Sequence[int], pov_white: Sequence[bool], search_wdl: Any,
                         usable: Sequence[bool], outcome_white: int, end_ply: int,
-                        horizons: Iterable[Any]) -> tuple[np.ndarray, np.ndarray]:
+                        horizons: Iterable[Any],
+                        single_reply_plies: Collection[int] = ()) -> tuple[np.ndarray, np.ndarray]:
     """(targets ``(n, len(SHORT_VALUE_HORIZONS), 3)`` float64, has ``(n,)`` bool) for one finished game's records.
 
     ``ply_index[i]`` / ``pov_white[i]``: record i's absolute game ply and whether White is to move there.
     ``search_wdl[i]``: its search root value (W, D, L) from its own mover's point of view. ``usable[i]``: False for a
     record that carries no search value of its own (a ply another engine played, an outcome-only record).
     ``outcome_white``: the final outcome class from White's point of view (0 win, 1 draw, 2 loss). ``end_ply``: the
-    game's ply count when it ended, i.e. the ply index after the last move played.
+    game's ply count when it ended, i.e. the ply index after the last move played. ``single_reply_plies``: the plies
+    whose position had exactly one legal move; one without a usable record takes the value of the ply after it (the
+    outcome, after the last ply). A ply with a usable record always uses the record.
 
     Row i of ``targets`` is in record i's own point of view; the slot of a horizon not in ``horizons`` is zero, and
     so is every slot of a record with ``has[i]`` False. Refused: a usable search value that is not finite or has no
@@ -134,11 +148,16 @@ def short_value_targets(*, ply_index: Sequence[int], pov_white: Sequence[bool], 
     outcome[int(outcome_white)] = 1.0
     slots = [horizon_slot_and_value(h)[0] for h in wanted]
     lam = np.asarray([horizon_decay(h) for h in wanted], dtype=np.float64)[:, None]
+    single_reply = frozenset(int(p) for p in single_reply_plies)
     running = np.repeat(outcome[None, :], len(wanted), axis=0)  # G(end) in White's point of view, one row a horizon
+    value_white = outcome                                       # v(p + 1) in White's point of view; v(end) = outcome
     for p in range(int(end_ply) - 1, int(ply.min()) - 1, -1):
         i = by_ply.get(p)
-        if i is None or p in doubled:
+        if p in doubled or (i is None and p not in single_reply):
             break
+        if i is None:                                           # one legal move: v(p) = v(p + 1), value_white stays
+            running = (1.0 - lam) * value_white[None, :] + lam * running
+            continue
         value = v[i]
         if not np.isfinite(value).all():
             raise ValueError(f"short_value_targets: the search value at ply {p} is not finite ({value.tolist()})")

@@ -59,7 +59,11 @@ from chess_anti_engine.simple_rl.stockfish_opponent import (
     stockfish_summary,
 )
 from chess_anti_engine.stockfish.pid import DifficultyPID
-from chess_anti_engine.utils.short_value import SHORT_VALUE_FLAG, parse_short_value_horizons
+from chess_anti_engine.utils.short_value import (
+    SHORT_VALUE_FLAG,
+    SHORT_VALUE_GAP_CAUSES,
+    parse_short_value_horizons,
+)
 from chess_anti_engine.utils.claimable_outcome import (
     DEFAULT_DRAW_RULE,
     DRAW_RULE_THREEFOLD,
@@ -195,10 +199,11 @@ class CollectSettings:
     # Short-term value targets (utils/short_value.py). "" (default) = off: finalize builds nothing, the rows
     # and every record are what they were. Otherwise registered horizons (mean plies; SHORT_VALUE_HORIZONS),
     # increasing and comma-separated ("8", "4,8"; a string so the recorded value round-trips through JSON
-    # unchanged): each written row whose remaining plies all carry a search value stores, per horizon, the
-    # exponentially weighted average of the search root values (W, D, L) from its own ply on, filled with the
-    # game's outcome past the last ply (row field ``short_value_target``). The games are the same games: the
-    # setting changes what a row stores, never a search or a move. Trained only by learn's ``w_short_value``.
+    # unchanged): each written row whose remaining plies all have a known value (a search, or one legal move)
+    # stores, per horizon, the exponentially weighted average of the search root values (W, D, L) from its own
+    # ply on, filled with the game's outcome past the last ply (row field ``short_value_target``). The games are
+    # the same games: the setting changes what a row stores, never a search or a move. Trained only by learn's
+    # ``w_short_value``.
     short_value_horizons: str = ""
 
     def recorded_settings(self) -> dict[str, Any]:
@@ -2150,6 +2155,9 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 } if settings.sf_opponent_one_in else {}),
             # Only with resign on, so a collect without it writes the same bytes.
             **({"resign": _resign_record(trigger, str(audit.result))} if resign_on else {}),
+            # Likewise: how far the game's short-term value targets reach (finalize._short_value_coverage).
+            **({"short_value": state.short_value_coverage[int(audit.start.slot)]}
+               if settings.short_value_horizons else {}),
         })
         if trigger is not None:
             resign_seen["triggered"] += 1
@@ -2182,7 +2190,8 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 fen_dole_queue=queue, pause_fn=gate, game_rng_base=seed, doled_game_indices=rng_indices,
                 game_journal=None if settings.sf_opponent_one_in else journal.write, forced_prefixes=forced,
                 deal_fn=lambda: not stop_file.exists(), retain_samples=False,
-                on_state_ready=on_state_ready if resign_on or settings.sf_opponent_one_in else None, **cfg,
+                on_state_ready=(on_state_ready if resign_on or settings.sf_opponent_one_in
+                                or settings.short_value_horizons else None), **cfg,
             )
         played_games = int(batch_stats.games)
     flush()
@@ -3343,6 +3352,17 @@ def generation_stats(collect_dir: Path, *, previous: list[Path], generation: int
         stats["rows_by_search_budget"] = row_stats["rows_by_search_budget"]
     if settings is not None and settings.short_value_horizons:
         # Counted off the written rows' own flag (0 when no shard carries the field), never off the setting.
+        flagged = int(row_stats.get("short_value_rows", 0))
+        if any("short_value" not in g for g in games):
+            raise ValueError("short_value_horizons is on but a game records no short-term value coverage: part of "
+                             "this collect was played by an older revision; redo the collect")
+        # Per game, what finalize found (games.jsonl).
+        gaps = dict.fromkeys(SHORT_VALUE_GAP_CAUSES, 0)
+        for g in games:
+            if g["short_value"]["gap_cause"] is not None:
+                gaps[g["short_value"]["gap_cause"]] += 1
         stats["short_value"] = {"horizons": list(parse_short_value_horizons(settings.short_value_horizons)),
-                                "rows": int(row_stats.get("short_value_rows", 0)), "of_rows": n}
+                                "rows": flagged, "of_rows": n, "rows_without_target": n - flagged,
+                                "games_with_gap": gaps,
+                                "single_reply_plies": sum(g["short_value"]["single_reply_plies"] for g in games)}
     return stats

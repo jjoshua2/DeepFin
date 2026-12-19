@@ -29,13 +29,14 @@ WHITE_WIN, DRAW, WHITE_LOSS = 0, 1, 2
 
 def _game(values: Sequence[Sequence[float]], *, start_ply: int = 0, outcome: int, end_ply: int | None = None,
           horizons: tuple[int, ...] = SHORT_VALUE_HORIZONS, usable: list[bool] | None = None,
-          plies: list[int] | None = None) -> tuple[np.ndarray, np.ndarray]:
+          plies: list[int] | None = None, single_reply: tuple[int, ...] = ()) -> tuple[np.ndarray, np.ndarray]:
     """Targets of a self-play game: one record a ply from ``start_ply``, White to move on even plies."""
     ply = list(range(start_ply, start_ply + len(values))) if plies is None else plies
     return short_value_targets(
         ply_index=ply, pov_white=[p % 2 == 0 for p in ply], search_wdl=np.asarray(values, dtype=np.float64),
         usable=[True] * len(values) if usable is None else usable, outcome_white=outcome,
-        end_ply=(ply[-1] + 1 if ply else start_ply) if end_ply is None else end_ply, horizons=horizons)
+        end_ply=(ply[-1] + 1 if ply else start_ply) if end_ply is None else end_ply, horizons=horizons,
+        single_reply_plies=single_reply)
 
 
 def _reference(values: Sequence[Sequence[float]], t: int, h: int, outcome_white: int,
@@ -208,6 +209,45 @@ def test_a_gap_stops_the_chain_and_earlier_records_get_no_target() -> None:
     # two usable records of one ply: neither is "the" search of that ply
     _, has_double = _game(values[:5], plies=[0, 1, 2, 2, 3], outcome=DRAW, end_ply=4)
     assert has_double.tolist() == [False, False, False, False, True]
+
+
+def test_a_ply_with_one_legal_move_is_worth_the_position_its_move_leads_to() -> None:
+    # Plies 1, 2 and 5 had one legal move: never searched, no record. Their values by hand, each in ITS mover's
+    # point of view: ply 5 is the last, so it is the outcome (White won: a loss for Black); ply 2 is ply 3's value
+    # seen from White; ply 1 is ply 2's value seen from Black, i.e. ply 3's own triple again.
+    searched = {0: (0.5, 0.3, 0.2), 3: (0.1, 0.2, 0.7), 4: (0.6, 0.3, 0.1)}
+    by_hand = [searched[0], (0.1, 0.2, 0.7), (0.7, 0.2, 0.1), searched[3], searched[4], (0.0, 0.0, 1.0)]
+    for start in (0, 7):                                  # ply 1 is White's in the second game: the mirror image
+        outcome = WHITE_WIN if start == 0 else WHITE_LOSS
+        targets, has = _game(list(searched.values()), plies=[start + p for p in searched], outcome=outcome,
+                             end_ply=start + 6, single_reply=tuple(start + p for p in (1, 2, 5)))
+        assert has.all()
+        for i, t in enumerate(searched):
+            for slot, h in enumerate(SHORT_VALUE_HORIZONS):
+                np.testing.assert_allclose(targets[i, slot], _reference(by_hand, t, h, outcome, start), atol=1e-12)
+    # the same plies not named: each is a gap, and nothing is averaged across it
+    _, none = _game(list(searched.values()), plies=list(searched), outcome=WHITE_WIN, end_ply=6)
+    assert not none.any()
+    _, late = _game(list(searched.values()), plies=list(searched), outcome=WHITE_WIN, end_ply=6, single_reply=(5,))
+    assert late.tolist() == [False, True, True]
+
+
+def test_naming_a_single_reply_ply_bridges_no_other_gap() -> None:
+    values = [(0.3, 0.4, 0.3)] * 4
+    # ply 2 had one legal move, ply 3 was another engine's: ply 2's value is unknown too
+    _, has = _game(values, plies=[0, 1, 4, 5], outcome=DRAW, single_reply=(2,))
+    assert has.tolist() == [False, False, True, True]
+    # a placeholder record at a single-reply ply (the other engine's seat): the ply is known, the record is no row
+    targets, has = _game([(0.3, 0.4, 0.3), (0.0, 1.0, 0.0), (0.8, 0.1, 0.1)], usable=[True, False, True],
+                         outcome=WHITE_WIN, single_reply=(1,))
+    assert has.tolist() == [True, False, True]
+    np.testing.assert_allclose(
+        targets[0, 1], _reference([(0.3, 0.4, 0.3), (0.1, 0.1, 0.8), (0.8, 0.1, 0.1)], 0, 8, WHITE_WIN), atol=1e-12)
+    # a ply that WAS searched keeps its own value; two searches of one ply stay a gap
+    own = [(0.5, 0.3, 0.2), (0.6, 0.3, 0.1), (0.8, 0.1, 0.1)]
+    np.testing.assert_array_equal(_game(own, outcome=DRAW, single_reply=(1,))[0], _game(own, outcome=DRAW)[0])
+    _, has = _game(values, plies=[0, 1, 1, 2], outcome=DRAW, single_reply=(1,))
+    assert has.tolist() == [False, False, False, True]
 
 
 def test_default_and_unrequested_horizons_build_nothing() -> None:
