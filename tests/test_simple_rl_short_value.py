@@ -471,7 +471,7 @@ class _StrictQuiet(QuietStockfish):
 
 def _strict_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, horizons: str) -> Path:
     """A strict-route collect (synthetic tables) of three games: one drawn by the fifty-move rule after two plies,
-    two undecided at the ply cap. One slot plays them in turn. Returns the run directory."""
+    two undecided at the ply cap, played in this order by ONE slot (seed 1). Returns the run directory."""
     from chess_anti_engine.selfplay import state as state_module
     from chess_anti_engine.simple_rl import collect
     from tests.test_selfplay_strict_tb import session
@@ -486,7 +486,7 @@ def _strict_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, horizons: s
     collect.collect_generation(
         gen_dir=run / "gen_0001" / "collect", generation=1, checkpoint=save_tiny_checkpoint(tmp_path / "actor.pt"),
         train_jsonl=train, settings=collect.CollectSettings(
-            games=3, concurrency=1, max_plies=3, sims=8, book_mix=(1.0,), syzygy="synthetic-full-pair",
+            games=3, concurrency=1, max_plies=3, sims=8, book_mix=(1.0,), syzygy="synthetic-full-pair", seed=1,
             short_value_horizons=horizons))
     return run
 
@@ -495,7 +495,8 @@ def test_a_game_censored_at_the_ply_cap_has_no_coverage_and_does_not_stop_the_co
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     off, on = (_strict_collect(tmp_path, monkeypatch, h) for h in ("", "4,8"))
     games = _games(on)
-    assert sorted(g["resolution"] for g in games) == ["natural", "unresolved", "unresolved"]
+    # the drawn game first: a capped game must not inherit the record of the game its slot played before it
+    assert [g["resolution"] for g in games] == ["natural", "unresolved", "unresolved"]
     for g in games:
         capped = g["resolution"] == "unresolved"
         assert (g["rows"] == 0) is capped
