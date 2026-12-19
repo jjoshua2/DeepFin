@@ -279,6 +279,10 @@ def test_a_contrast_unread_on_time_plans_no_matched_cells_and_a_stopped_line_non
     # T's time unknown: the equal-generation cells and H's matched ones stay
     assert _planned(_start(SMALL, unknown=("T",), totals={"H": 18 * PER})) == set().union(
         _cells("M", 24), _cells("T", 24), _cells("M", 13), _cells("H", 13), _cells("M", 18))
+    # no generation of T near M's total: the generations the rule found are recorded, and none of their cells played
+    start = _start(SMALL, per={"T": [PER] * 18 + [12 * PER] + [PER] * 5})
+    assert (start["matched"][TM]["arm_g"], start["matched"][TM]["cause"] is None) == (B + 19, False)
+    assert _planned(start) == set().union(_cells("M", 24), _cells("T", 24), _cells("M", 13), _cells("H", 13))
     start = _start(WITH_W, stopped={"H": 380})
     assert _planned(start) == set().union(*(_cells(x, 24) for x in ("M", "W", "T")))
     assert {r["line"] for r in np_.pilot_rows(start, "100", "e2350")} == {"M", "W", "T"}

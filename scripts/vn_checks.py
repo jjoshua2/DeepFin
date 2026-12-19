@@ -42,12 +42,12 @@ N = 24  # generations of M, W, T, P
 
 # ══ PRE-LAUNCH AMENDMENT BLOCK (1 of 3: this table) ════════════════════════
 # T_WEIGHT and N_H are set from the GPU smoke of 2026-12-19 (numbers and arithmetic in the record's amendment
-# section). COVERAGE_FLOOR is provisional: it is confirmed or changed after a second smoke on a collect that stores
-# the target in naturally ended games too, and SMOKE_CONFIRMED is set with it. The claim refuses until then. An
+# section). COVERAGE_FLOOR waits for a second smoke, one real collect with #2052 (which lets a ply with one legal
+# move keep its game's targets), and SMOKE_CONFIRMED is set with its confirmation. The claim refuses until then. An
 # edit here is an edit of three blocks: this one, the block of the same name in tests/test_vn.py, and the record's.
 T_WEIGHT = 0.25  # the short-term value term's weight in T's objective
 N_H = 13  # H's generations: floor(24 / r), r = whole-job seconds of one 32/200 generation over one 16/100 one
-COVERAGE_FLOOR = 0.95  # the least share of a T collect's stored rows that must carry the short-term value target
+COVERAGE_FLOOR = 0.99  # the least share of a T collect's stored rows that must carry the short-term value target
 SMOKE_CONFIRMED: bool = False
 # ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 
@@ -57,6 +57,9 @@ SMOKE_CONFIRMED: bool = False
 SHORT_WEIGHT, SHORT_HORIZON = "w_short_value", "short_value_horizon"
 SHORT_COLLECT = "short_value_horizons"  # the collect setting; also its key in the recorded GameConfig
 SHORT_RECORD = "short_value"  # in the train summary's aux_targets, and in the collect's stats.json
+# #2052's additions to the collect's record: required, so a pin without it is refused at T's first collect.
+SHORT_COVERAGE = ("rows_without_target", "single_reply_plies", "games_with_gap")
+SHORT_GAPS = ("stockfish_ply", "two_search_records", "no_search_record")  # the causes games_with_gap counts by
 SHORT_ROWS = "short_value_rows"  # in aux_targets.rows[generation], and in every held-out reading
 HELDOUT_KEYS = ("short_value_rows", "short_value_ce", "short_value_target_entropy")
 HELDOUT_READINGS = ("heldout_before", "heldout_after")
@@ -238,7 +241,7 @@ def parent_lever(source: str, s: dict, generation: int) -> dict:
 def collect_live(line: str, c: dict, st: dict) -> dict:
     """The collect levers in one sealed collect of this run: T stores the short-term value target on at least
     COVERAGE_FLOOR of its rows (counted by the collect off the written rows, ``short_value`` in its sealed
-    stats.json); H realises 32 / 200 searches with four processes; every other line shows neither. The process
+    stats.json, which must carry #2052's coverage counts); H realises 32 / 200 searches with four processes; every other line shows neither. The process
     count, the search budget of the stored rows and the recorded dataclasses are checked by the generation audit
     itself."""
     stored = st.get(SHORT_RECORD)
@@ -246,6 +249,10 @@ def collect_live(line: str, c: dict, st: dict) -> dict:
         require(isinstance(stored, dict) and stored["horizons"] == [int(x) for x in HORIZONS.split(",")]
                 and 0 < stored["rows"] <= stored["of_rows"] == st["rows"], "T: short-term value targets stored")
         assert isinstance(stored, dict)
+        gaps = stored.get("games_with_gap")
+        require(set(SHORT_COVERAGE) <= set(stored) and isinstance(gaps, dict) and set(gaps) == set(SHORT_GAPS),
+                "T: the collect does not record the short-term value target's coverage (a revision without #2052)")
+        require(stored["rows_without_target"] == stored["of_rows"] - stored["rows"], "T: short-term value row counts")
         require(stored["rows"] >= COVERAGE_FLOOR * stored["of_rows"],
                 f"T: {stored['rows']} of {stored['of_rows']} rows ({stored['rows'] / stored['of_rows']:.1%}) carry the "
                 f"short-term value target, below the floor of {COVERAGE_FLOOR:.0%}")
@@ -260,7 +267,7 @@ def collect_live(line: str, c: dict, st: dict) -> dict:
            "gumbel_topk": search["gumbel_topk"]}
     if isinstance(stored, dict):
         out[SHORT_RECORD] = {"rows": stored["rows"], "of_rows": stored["of_rows"],
-                             "share": stored["rows"] / stored["of_rows"]}
+                             "share": stored["rows"] / stored["of_rows"], **{k: stored[k] for k in SHORT_COVERAGE}}
     return out
 
 

@@ -9,10 +9,10 @@ from pathlib import Path
 from scripts import vn_checks, vn_control, vn_panel
 
 RECORD = Path(__file__).resolve().parents[1] / "docs/experiments/2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md"
-# What the record takes from the pre-launch smoke and from VM's verdict, and the figures below rest on.
+# What the record takes from the pre-launch smoke and from VK's verdict, and the figures below rest on.
 R_JOB = 1.82  # whole-job seconds of one 32/200 generation over one 16/100 one
 T_SLOWER = (1.04, 1.08)  # T's job time over C's
-MINUTES = {100: 1.3, 256: 2.1}  # one panel cell
+MINUTES = {100: 1.2, 256: 2.0}  # one panel cell
 
 
 def _amendment_block() -> dict[str, str]:

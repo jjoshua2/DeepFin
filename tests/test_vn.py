@@ -29,7 +29,7 @@ B = 3  # the synthetic VK parent's final boundary (its base 1 plus its two gener
 # ══ PRE-LAUNCH AMENDMENT BLOCK (2 of 3: the test's copy of the table) ══════
 # An amendment edits this line, the block of the same name in scripts/vn_checks.py and the block of the same name in
 # the record. Everything else in the tests follows from these four names.
-T_WEIGHT, N_H, COVERAGE_FLOOR, SMOKE_CONFIRMED = 0.25, 13, 0.95, False
+T_WEIGHT, N_H, COVERAGE_FLOOR, SMOKE_CONFIRMED = 0.25, 13, 0.99, False
 # ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 HORIZONS = "4,8,16,32"
 VK = {"M": {}, "A": {"w_soft": 1.0, "soft_policy_temp": 4.0}, "U": {"w_future": 0.15}, "S": {"policy_surprise_mix": 0.5}}
@@ -606,6 +606,13 @@ def test_parent_lever_must_be_live_at_the_boundary():
 # ── The collect's levers ───────────────────────────────────────────────────
 
 
+def _short_stats(rows: int, of_rows: int) -> dict:
+    """The collect's ``short_value`` record in stats.json, with #2052's coverage counts."""
+    return {"horizons": [4, 8, 16, 32], "rows": rows, "of_rows": of_rows, "rows_without_target": of_rows - rows,
+            "single_reply_plies": 1788,
+            "games_with_gap": {"stockfish_ply": 0, "two_search_records": 0, "no_search_record": 0 if rows == of_rows else 3}}
+
+
 def _collect(line: str) -> tuple[dict, dict]:
     """(collect manifest, stats.json) as a collect of ``line`` records them."""
     deep = DEEP if line == "H" else SHALLOW
@@ -615,7 +622,7 @@ def _collect(line: str) -> tuple[dict, dict]:
     if line == "T":
         settings["short_value_horizons"] = HORIZONS
         game["short_value_horizons"] = HORIZONS
-        stats["short_value"] = {"horizons": [4, 8, 16, 32], "rows": 68000, "of_rows": 68000}
+        stats["short_value"] = _short_stats(68000, 68000)
     c = {"collect_procs": deep["collect_procs"], "config": {"settings": settings, "dataclasses": {
         "game": game, "search": {"simulations": deep["sims"], "fast_simulations": deep["fast_sims"], "gumbel_topk": 16}}}}
     return c, stats
@@ -630,7 +637,9 @@ def test_collect_check_accepts_each_lines_own_collect_and_no_other(line):
     assert seen["gumbel_topk"] == 16
     assert ("short_value" in seen) == (line == "T")
     if line == "T":
-        assert seen["short_value"] == {"rows": 68000, "of_rows": 68000, "share": 1.0}
+        assert seen["short_value"] == {
+            "rows": 68000, "of_rows": 68000, "share": 1.0, "rows_without_target": 0, "single_reply_plies": 1788,
+            "games_with_gap": {"stockfish_ply": 0, "two_search_records": 0, "no_search_record": 0}}
     kind = {"M": "plain", "W": "plain", "P": "plain", "T": "T", "H": "H"}
     for other in ("M", "T", "H"):
         if kind[other] != kind[line]:
@@ -643,6 +652,12 @@ def test_collect_check_accepts_each_lines_own_collect_and_no_other(line):
     ("T", "stats", ("short_value", "rows"), 0),
     ("T", "stats", ("short_value", "horizons"), [8]),
     ("T", "stats", ("short_value", "of_rows"), 67000),
+    ("T", "stats", ("short_value", "rows_without_target"), _edit),     # a revision without #2052
+    ("T", "stats", ("short_value", "single_reply_plies"), _edit),
+    ("T", "stats", ("short_value", "games_with_gap"), _edit),
+    ("T", "stats", ("short_value", "games_with_gap"), 0),
+    ("T", "stats", ("short_value", "games_with_gap", "no_search_record"), _edit),
+    ("T", "stats", ("short_value", "rows_without_target"), 1),         # does not add up with rows and of_rows
     ("H", "stats", ("rows_by_search_budget",), {"100": 17000}),
     ("H", "manifest", ("collect_procs",), 6),
     ("H", "manifest", ("config", "settings", "fast_sims"), 16),
@@ -667,14 +682,19 @@ def test_collect_check_rejects_an_inert_or_foreign_collect_lever(line, where, pa
 @pytest.mark.parametrize("floor", [COVERAGE_FLOOR, 0.5])
 def test_a_collect_that_stores_the_target_on_too_few_rows_is_rejected(monkeypatch, floor):
     """The share is the collect's own count of the written rows (stats.json), against the registered floor. 73.6% is
-    what the pre-launch smoke's collect stored: rows of games that end naturally went without the target."""
+    what the pre-launch smoke's collect stored before #2052. The counts behind a share reach the health line."""
     monkeypatch.setattr(vn_checks, "COVERAGE_FLOOR", floor)
     c, st = _collect("T")
+    st["short_value"].pop("games_with_gap")
+    with pytest.raises(ValueError, match="without #2052"):
+        vn_checks.collect_live("T", c, st)
     least = round(floor * 68000)
     for rows, ok in ((least, True), (least - 1, False), (round(0.736 * 68000), floor < 0.736), (68000, True)):
-        at = _edit(st, ("short_value", "rows"), rows)
+        at = {**st, "short_value": _short_stats(rows, 68000)}
         if ok:
-            assert vn_checks.collect_live("T", c, at)["short_value"]["share"] == rows / 68000
+            seen = vn_checks.collect_live("T", c, at)["short_value"]
+            assert (seen["share"], seen["rows_without_target"]) == (rows / 68000, 68000 - rows)
+            assert seen["games_with_gap"] == at["short_value"]["games_with_gap"]
         else:
             with pytest.raises(ValueError, match="carry the short-term value target, below the floor"):
                 vn_checks.collect_live("T", c, at)
@@ -1170,7 +1190,7 @@ def _sealed_collect(phase, procs: int, full: int, stored: int) -> list[dict]:
                    "games_sha256": hashlib.sha256(blocks[i]).hexdigest(), "games_this_attempt": per, "resumes": [],
                    "search_heads_only_realised": True} for i in range(procs)]}
     if stored:
-        stats["short_value"] = {"horizons": [4, 8, 16, 32], "rows": stored, "of_rows": 3840}
+        stats["short_value"] = _short_stats(stored, 3840)
     write(d / "stats.json", stats)
     write(d / "manifest.json", {
         "generation": phase.g, "stage": "collect", "schema": "SIMPLE_RL_STAGE_V1",
@@ -1528,7 +1548,10 @@ class _Walk:
                 target.write_text("{}")
                 if spec["kind"] == "generation":
                     (self.dest(spec) / "collect").mkdir()
-                    text = f"games of {'H' if spec['line'] == 'H' else self.si['source'][spec['line']]}\n"
+                    game: dict[str, Any] = {"game_id": 0, "of": "H" if spec["line"] == "H" else self.si["source"][spec["line"]]}
+                    if spec["line"] == "T":  # #2052: a collect that stores the target says so in every game's record
+                        game["short_value"] = {"gap_ply": None, "gap_cause": None, "single_reply_plies": 2}
+                    text = json.dumps(game) + "\n"
                     (self.dest(spec) / "collect/games.jsonl").write_text(text)
             time.sleep(0.001)
             return {"request": request, "wall": wall, "begin": begin, "end": time.monotonic_ns(),
@@ -1616,7 +1639,9 @@ def test_the_smallest_roster_walks_and_reports_a_differing_first_collect(tmp_pat
         assert w.launched[:6] == ["I", "M-2", "T-2", "M-3", "T-3", "H-2"]
         out = vn_control.recount(w.a, sha(w.run / "end.json"))
         assert out["first_generation_games"]["equal"] is True
-        (w.run / "T/loop/gen_0002/collect/games.jsonl").write_text("other games\n")
+        games = w.run / "T/loop/gen_0002/collect/games.jsonl"
+        assert sha(games) != sha(w.run / "M/loop/gen_0002/collect/games.jsonl")  # only T's own coverage entry differs
+        games.write_text(games.read_text().replace('"game_id": 0', '"game_id": 1'))
         assert vn_control.first_generation_games(w.run, w.si)["equal"] is False
     health = [json.loads(x[7:]) for x in capsys.readouterr().out.splitlines() if x.startswith("health ")]
     assert [(h["line"], h["generation"]) for h in health][:5] == [("M", 2), ("T", 2), ("M", 3), ("T", 3), ("H", 2)]
