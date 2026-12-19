@@ -27,9 +27,9 @@ PARENT_REV, OWN_REV = vmt.PARENT_REV, vmt.OWN_REV
 B = 3  # the synthetic VK parent's final boundary (its base 1 plus its two generations)
 # The registration, written out a second time: a changed table in scripts/vn_checks.py fails here.
 # ══ PRE-LAUNCH AMENDMENT BLOCK (2 of 3: the test's copy of the table) ══════
-# The dated pre-launch amendment edits this line, the block of the same name in scripts/vn_checks.py and the block
-# of the same name in the record. Everything else in the tests follows from these three names.
-T_WEIGHT, N_H, SMOKE_CONFIRMED = 0.25, 13, False
+# An amendment edits this line, the block of the same name in scripts/vn_checks.py and the block of the same name in
+# the record. Everything else in the tests follows from these four names.
+T_WEIGHT, N_H, COVERAGE_FLOOR, SMOKE_CONFIRMED = 0.25, 13, 0.95, False
 # ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 HORIZONS = "4,8,16,32"
 VK = {"M": {}, "A": {"w_soft": 1.0, "soft_policy_temp": 4.0}, "U": {"w_future": 0.15}, "S": {"policy_surprise_mix": 0.5}}
@@ -270,6 +270,7 @@ def _vn_run(tmp: Path, p: Parent) -> Path:
 
 def test_the_registered_table():
     assert (vn_checks.N, vn_checks.N_H, vn_checks.T_WEIGHT) == (24, N_H, T_WEIGHT)
+    assert vn_checks.COVERAGE_FLOOR == COVERAGE_FLOOR
     assert vn_checks.SMOKE_CONFIRMED is SMOKE_CONFIRMED
     assert vn_checks.valid_n_h(vn_checks.N_H)
     assert (vn_checks.HORIZON, vn_checks.HORIZONS) == (8, HORIZONS)
@@ -628,6 +629,8 @@ def test_collect_check_accepts_each_lines_own_collect_and_no_other(line):
     assert seen["collect_procs"] == (4 if line == "H" else 6)
     assert seen["gumbel_topk"] == 16
     assert ("short_value" in seen) == (line == "T")
+    if line == "T":
+        assert seen["short_value"] == {"rows": 68000, "of_rows": 68000, "share": 1.0}
     kind = {"M": "plain", "W": "plain", "P": "plain", "T": "T", "H": "H"}
     for other in ("M", "T", "H"):
         if kind[other] != kind[line]:
@@ -659,6 +662,22 @@ def test_collect_check_rejects_an_inert_or_foreign_collect_lever(line, where, pa
         c = _edit(c, path, value)
     with pytest.raises((ValueError, KeyError, TypeError)):
         vn_checks.collect_live(line, c, st)
+
+
+@pytest.mark.parametrize("floor", [COVERAGE_FLOOR, 0.5])
+def test_a_collect_that_stores_the_target_on_too_few_rows_is_rejected(monkeypatch, floor):
+    """The share is the collect's own count of the written rows (stats.json), against the registered floor. 73.6% is
+    what the pre-launch smoke's collect stored: rows of games that end naturally went without the target."""
+    monkeypatch.setattr(vn_checks, "COVERAGE_FLOOR", floor)
+    c, st = _collect("T")
+    least = round(floor * 68000)
+    for rows, ok in ((least, True), (least - 1, False), (round(0.736 * 68000), floor < 0.736), (68000, True)):
+        at = _edit(st, ("short_value", "rows"), rows)
+        if ok:
+            assert vn_checks.collect_live("T", c, at)["short_value"]["share"] == rows / 68000
+        else:
+            with pytest.raises(ValueError, match="carry the short-term value target, below the floor"):
+                vn_checks.collect_live("T", c, at)
 
 
 def _collect_phase(tmp: Path, line: str, collect_of: str | None = None):
@@ -1110,9 +1129,10 @@ def test_the_generation_check_runs_the_lever_checks_through_the_phases_hooks(tmp
 # ── The collect audit itself, on a whole synthetic collect ─────────────────
 
 
-def _sealed_collect(phase, procs: int, full: int, stored: bool) -> list[dict]:
+def _sealed_collect(phase, procs: int, full: int, stored: int) -> list[dict]:
     """Write a complete collect of ``phase``'s generation as a collect with ``procs`` processes at ``full``
-    searches would seal it (``stored``: with the short-term value target on its rows). Returns the openings."""
+    searches would seal it (``stored``: how many of its 3,840 rows carry the short-term value target; 0: a collect
+    that stores none). Returns the openings."""
     import hashlib
 
     from scripts.tied_phase_checks import _seed, shards
@@ -1150,7 +1170,7 @@ def _sealed_collect(phase, procs: int, full: int, stored: bool) -> list[dict]:
                    "games_sha256": hashlib.sha256(blocks[i]).hexdigest(), "games_this_attempt": per, "resumes": [],
                    "search_heads_only_realised": True} for i in range(procs)]}
     if stored:
-        stats["short_value"] = {"horizons": [4, 8, 16, 32], "rows": 3840, "of_rows": 3840}
+        stats["short_value"] = {"horizons": [4, 8, 16, 32], "rows": stored, "of_rows": 3840}
     write(d / "stats.json", stats)
     write(d / "manifest.json", {
         "generation": phase.g, "stage": "collect", "schema": "SIMPLE_RL_STAGE_V1",
@@ -1167,7 +1187,7 @@ def _sealed_collect(phase, procs: int, full: int, stored: bool) -> list[dict]:
     return openings
 
 
-def _collect_audit(tmp_path: Path, line: str, procs: int, full: int, stored: bool) -> dict:
+def _collect_audit(tmp_path: Path, line: str, procs: int, full: int, stored: int) -> dict:
     """The phase's own collect audit (the generation audit with this line's process count and searches, then the
     collect lever check) over a synthetic collect of the given shape."""
     from chess_anti_engine.simple_rl import collect
@@ -1184,7 +1204,7 @@ def _collect_audit(tmp_path: Path, line: str, procs: int, full: int, stored: boo
 
 @pytest.mark.parametrize(("line", "procs", "full", "fast"), [("M", 6, 100, 16), ("T", 6, 100, 16), ("H", 4, 200, 32)])
 def test_the_collect_audit_accepts_each_lines_own_collect_shape(tmp_path, line, procs, full, fast):
-    out = _collect_audit(tmp_path, line, procs, full, stored=line == "T")
+    out = _collect_audit(tmp_path, line, procs, full, stored=3840 if line == "T" else 0)
     assert out["games"]["sims"] == 3840 * full + (3840 * 4 - 3840) * fast  # full and fast moves at the line's budgets
     assert out["seen"]["searches"] == [full, fast]
     assert out["seen"]["collect_procs"] == procs
@@ -1192,14 +1212,15 @@ def test_the_collect_audit_accepts_each_lines_own_collect_shape(tmp_path, line, 
 
 
 @pytest.mark.parametrize(("line", "procs", "full", "stored", "message"), [
-    ("H", 6, 200, False, "collect_procs"),       # H collected with six processes
-    ("H", 4, 100, False, "rows_by_search_budget"),  # H's rows stored under the 100-search budget
-    ("M", 4, 100, False, "collect_procs"),       # another line with H's process count
-    ("M", 6, 200, False, "rows_by_search_budget"),
-    ("T", 4, 100, True, "collect_procs"),
-    ("T", 6, 100, False, "short-term value targets stored"),  # T's collect stored no target
-    ("M", 6, 100, True, "unexpected short-term value target"),
-    ("H", 4, 200, True, "unexpected short-term value target"),
+    ("H", 6, 200, 0, "collect_procs"),       # H collected with six processes
+    ("H", 4, 100, 0, "rows_by_search_budget"),  # H's rows stored under the 100-search budget
+    ("M", 4, 100, 0, "collect_procs"),       # another line with H's process count
+    ("M", 6, 200, 0, "rows_by_search_budget"),
+    ("T", 4, 100, 3840, "collect_procs"),
+    ("T", 6, 100, 0, "short-term value targets stored"),  # T's collect stored no target
+    ("T", 6, 100, 2826, "below the floor"),  # 73.6% of its rows
+    ("M", 6, 100, 3840, "unexpected short-term value target"),
+    ("H", 4, 200, 3840, "unexpected short-term value target"),
 ])
 def test_the_collect_audit_rejects_another_lines_collect_shape(tmp_path, line, procs, full, stored, message):
     with pytest.raises(ValueError, match=message):
@@ -1352,6 +1373,31 @@ def test_elapsed_job_time_is_counted_per_line():
     unknown = vn_checks.elapsed_by_line([*jobs, job("T-353_a01_0", None, None, "launch log mtime only")],
                                         ["M", "W", "T", "P", "H"])
     assert unknown["T"]["job_ns"] is None
+
+
+def test_a_generations_time_is_the_one_job_that_sealed_it():
+    """generation_ns on a trace with a gate refusal, a failed attempt, an interrupted one and a job that finished
+    before a stop reached it: each generation once, with its sealing job's time and no other."""
+    def job(name, code, ns, interrupted=None, recovered=None):
+        return {"name": name, "code": code, "ns": ns, "interrupted": interrupted, "recovered": recovered}
+
+    jobs = [job("I_a00_0", 0, 7),
+            job("T-352_a00_0", 8, 3), job("T-352_a00_1", 8, 4), job("T-352_a00_2", 0, 110),  # refused twice, then run
+            job("M-352_a00_0", 0, 100),
+            job("T-353_a00_0", 1, 60, "failed"), job("T-353_a01_0", 0, 111),                 # failed, then replayed
+            job("T-354_a01_0", -15, 50, "marker"), job("T-354_a02_0", 0, 112),               # paused, then replayed
+            job("T-355_a02_0", -15, 113, "marker", "child finished before the stop; sealed from its output"),
+            job("H-352_a03_0", 0, 205), job("T-356_a03_0", None, None, None, "launch log mtime only; start unknown")]
+    assert vn_checks.generation_ns(jobs, "T") == {352: 110, 353: 111, 354: 112, 355: 113, 356: None}
+    assert vn_checks.generation_ns(jobs, "M") == {352: 100}
+    assert vn_checks.generation_ns(jobs, "H") == {352: 205}
+    assert vn_checks.generation_ns(jobs, "W") == {}
+    # the per-line totals of the same trace count the same jobs, and the rest as lost or as nothing
+    known = [j for j in jobs if j["name"] != "T-356_a03_0"]
+    assert vn_checks.elapsed_by_line(known, ["M", "T", "H"])["T"] == {
+        "job_ns": sum(x for x in vn_checks.generation_ns(known, "T").values() if x), "generations": 4, "lost_ns": 110}
+    with pytest.raises(ValueError, match="two sealed jobs for one generation"):
+        vn_checks.generation_ns([*jobs, job("T-352_a03_0", 0, 1)], "T")
 
 
 # ── The interleaved walk: pause, resume at each kind of job, per-line stop, recount ──

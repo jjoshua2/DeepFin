@@ -41,11 +41,13 @@ LINES: tuple[str, ...] = ("M", "W", "T", "P", "H")  # every possible line, in th
 N = 24  # generations of M, W, T, P
 
 # ══ PRE-LAUNCH AMENDMENT BLOCK (1 of 3: this table) ════════════════════════
-# PROVISIONAL until the dated pre-launch amendment. Both values are fixed by the coordinator's pre-launch GPU
-# smoke; the amendment edits this block, the block of the same name in tests/test_vn.py and the block of the same
-# name in the record, and nothing else. The claim refuses while SMOKE_CONFIRMED is False.
+# T_WEIGHT and N_H are set from the GPU smoke of 2026-12-19 (numbers and arithmetic in the record's amendment
+# section). COVERAGE_FLOOR is provisional: it is confirmed or changed after a second smoke on a collect that stores
+# the target in naturally ended games too, and SMOKE_CONFIRMED is set with it. The claim refuses until then. An
+# edit here is an edit of three blocks: this one, the block of the same name in tests/test_vn.py, and the record's.
 T_WEIGHT = 0.25  # the short-term value term's weight in T's objective
 N_H = 13  # H's generations: floor(24 / r), r = whole-job seconds of one 32/200 generation over one 16/100 one
+COVERAGE_FLOOR = 0.95  # the least share of a T collect's stored rows that must carry the short-term value target
 SMOKE_CONFIRMED: bool = False
 # ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 
@@ -234,13 +236,19 @@ def parent_lever(source: str, s: dict, generation: int) -> dict:
 
 
 def collect_live(line: str, c: dict, st: dict) -> dict:
-    """The collect levers in one sealed collect of this run: T stores the short-term value target on rows; H
-    realises 32 / 200 searches with four processes; every other line shows neither. The process count, the search
-    budget of the stored rows and the recorded dataclasses are checked by the generation audit itself."""
+    """The collect levers in one sealed collect of this run: T stores the short-term value target on at least
+    COVERAGE_FLOOR of its rows (counted by the collect off the written rows, ``short_value`` in its sealed
+    stats.json); H realises 32 / 200 searches with four processes; every other line shows neither. The process
+    count, the search budget of the stored rows and the recorded dataclasses are checked by the generation audit
+    itself."""
     stored = st.get(SHORT_RECORD)
     if line == "T":
         require(isinstance(stored, dict) and stored["horizons"] == [int(x) for x in HORIZONS.split(",")]
                 and 0 < stored["rows"] <= stored["of_rows"] == st["rows"], "T: short-term value targets stored")
+        assert isinstance(stored, dict)
+        require(stored["rows"] >= COVERAGE_FLOOR * stored["of_rows"],
+                f"T: {stored['rows']} of {stored['of_rows']} rows ({stored['rows'] / stored['of_rows']:.1%}) carry the "
+                f"short-term value target, below the floor of {COVERAGE_FLOOR:.0%}")
     else:
         require(stored is None and SHORT_ROWS not in st, f"{line}: unexpected short-term value target in the collect")
     want = DEEP if line == "H" else PARENT_COLLECT
@@ -251,7 +259,8 @@ def collect_live(line: str, c: dict, st: dict) -> dict:
     out = {"searches": [search["simulations"], search["fast_simulations"]], "collect_procs": c["collect_procs"],
            "gumbel_topk": search["gumbel_topk"]}
     if isinstance(stored, dict):
-        out[SHORT_RECORD] = {"rows": stored["rows"], "of_rows": stored["of_rows"]}
+        out[SHORT_RECORD] = {"rows": stored["rows"], "of_rows": stored["of_rows"],
+                             "share": stored["rows"] / stored["of_rows"]}
     return out
 
 

@@ -774,7 +774,7 @@ def execute(si: dict) -> int:
 def claim(a: dict, argv: list[str]) -> int:
     run = Path(a["run"])
     check(vn_checks.SMOKE_CONFIRMED is True,
-          "T_WEIGHT and N_H are provisional: the claim waits for the dated pre-launch amendment (vn_checks.SMOKE_CONFIRMED)")
+          "the pre-launch amendment is provisional: the claim waits for its confirmation (vn_checks.SMOKE_CONFIRMED)")
     feeds = vn_checks.parent_feeds_levers(a["parent"])  # refuses before the permit is used
     print("parent feeds the levers " + json.dumps(feeds, sort_keys=True), flush=True)
     si = start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), boot_id())
