@@ -1,0 +1,434 @@
+"""Reader for run GPF (docs/experiments/2026-12-18-uci-gumbel-vs-puct-play.md, amendment of 2026-12-19).
+gp_read.py with the PUCT seat's per-move batch counts, seconds per move, cells stopped at their wall limit, and the checks.
+
+    gpf_read.py <cell dir> <nodes> <pairs> <floor> <path A> <options A> <path B> <options B>
+    gpf_read.py check <check reading> <smoke F256 reading> <smoke F400 reading>
+    gpf_read.py check2 <second check reading> <check reading> <smoke F256 reading> <smoke F400 reading>
+    gpf_read.py replay <rows.csv: game, ply, offline_move> <cell directory of check2, or of the stopped match to compare>
+    gpf_read.py plan <check.json or check2.json>
+    gpf_read.py gate <F256 reading> <F400 reading>
+
+Standard library and python-chess only. Exit 0: the cell is valid (or the smoke passed). Exit 1: it is not.
+The replay exits 0 only if it agrees.
+"""
+import collections, csv, hashlib, io, json, math, os, re, statistics, sys
+import chess
+import chess.pgn
+
+SATURATED = 41890            # the engine's score for a proven win or loss; a mate score is larger
+MEN = 6                      # the registered tablebases answer roots of at most six men
+ZERO_CAP_PER_100_GAMES = 1   # Gumbel seat only: zero-node moves that the banked output cannot explain
+KINDS = ("full", "mate_in_one", "tablebase", "forced", "proven", "proven_draw", "proven_carried",
+         "unverified_zero", "unexplained", "over", "no_count")
+COUNTS = "pucv search "       # the engine's last info string before a PUCT bestmove (VLStopAtPending)
+SEAT_FIELDS = {"stop_at_pending": "VLStopAtPending", "pending": "PUCVPendingMode", "vloss": "VLossWeight", "gather": "VLGather"}
+# Opening pairs of a counted cell, each with the longest projected play of both cells together (seconds) at which it is used.
+LADDER = ((300, 36000), (200, 50400), (120, math.inf))
+FLOOR = 100                  # complete pairs that a counted cell stopped at its wall limit needs
+CHECK_PAIRS, CHECK_FLOOR = 50, 40
+SLOW_S, SLOW_FLOOR = 36000, 30   # VLossWeight 0, a forward pass a node: the pairs that fit in ten hours, never fewer than 30
+LIMIT, LIMIT_S = 2.5, 126000     # a counted cell's wall limit over its projection; the most both limits add up to (35 hours)
+REPLAY_GAMES, REPLAY_SHARE = 10, 0.95   # the first games of a cell, and the share of equal moves that each seat needs
+STOPPED = "71c680e2adce9d76bd7a80fb0d531f5fbdfa01c3f8f81a69be7bf6c6b4fb297f"   # moves.csv of the first match's stopped cell
+LIMIT_RC = "124"             # what `timeout` returns for a cell it stopped at its wall limit
+PROOF_KINDS = ("proven", "proven_draw", "proven_carried", "unverified_zero")   # all are below N by construction
+
+
+def elo(x):
+    return -400 * math.log10(1 / x - 1) if 0 < x < 1 else (math.inf if x >= 1 else -math.inf)
+
+
+def load(path):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def valid(r, n):
+    """Whether this is a valid reading of PUCT against Gumbel at n nodes. Its net rests on the path given."""
+    return (r.get("verdict") not in (None, "UNREAD") and not r.get("invalid") and r.get("a") == "puct"
+            and r.get("b") == "gumbel" and r.get("nodes") == n and "elo_a_minus_b" in r)
+
+
+def gate(paths):
+    r = {name: load(path) for name, path in zip(("F256", "F400"), paths)}
+    ok = {"F256": valid(r["F256"], 256), "F400": valid(r["F400"], 400)}
+    bounds = {name: r[name]["elo_a_minus_b"][1:] if ok[name] else None for name in r}
+    if not all(ok.values()) or r["F256"]["options_a"] != r["F400"]["options_a"]:
+        word = "UNREAD"      # the gate needs a valid reading of both cells with one PUCT seat
+    else:
+        word = "PUCT CLEARLY WEAKER" if max(hi for _, hi in bounds.values()) < -25 else "NOT CLEARLY WEAKER"
+    print(json.dumps({"gate": word, "cells": {name: {"verdict": r[name].get("verdict", "UNREAD"), "pairs": r[name].get("pairs"),
+                                                     "interval_95": bounds[name]} for name in r},
+                      "puct_seat": r["F256"].get("options_a"),
+                      "rule": "upper bound of PUCT - Gumbel below -25 Elo at both 256 and 400 nodes, scratch net; "
+                              "UNREAD unless both cells have a valid reading"}, indent=1))
+    sys.exit(word == "UNREAD")
+
+
+def plan_cells(t256, t400, weight):
+    """The same number of pairs at both node counts, by the pace alone, and each cell's wall limit. Slowness never refuses."""
+    both = 2 * (t256 + t400)           # seconds for one opening pair at each node count
+    if weight:
+        pairs = next(n for n, most in LADDER if n * both <= most)
+    else:
+        pairs = min(LADDER[0][0], max(SLOW_FLOOR, int(SLOW_S / both)))
+    factor = min(LIMIT, LIMIT_S / (pairs * both))
+    return {"weight": weight, "floor": FLOOR if weight else SLOW_FLOOR,
+            "cells": {name: {"seconds_per_game": round(t, 1), "pairs": pairs, "projected_s": round(2 * pairs * t),
+                             "wall_limit_s": math.ceil(2 * pairs * t * factor)} for name, t in (("F256", t256), ("F400", t400))}}
+
+
+def check_reading(path, weight):
+    r = load(path)
+    if not valid(r, 256) or r["pairs_scheduled"] != CHECK_PAIRS or r["pairs"] < CHECK_FLOOR or f"VLossWeight={weight}," not in r["options_a"]:
+        print(json.dumps({"check" if weight else "check2": "UNREAD", "invalid": r.get("invalid")}, indent=1))
+        sys.exit(1)
+    return r
+
+
+def pace(r, s256, s400):
+    """Seconds a game at 256 nodes, as the check measured them, and at 400: that figure times the smokes' ratio per ply."""
+    return r["seconds_per_game"], r["seconds_per_game"] * load(s400)["seconds_per_ply"] / load(s256)["seconds_per_ply"]
+
+
+def check(paths):
+    r = check_reading(paths[0], 1)
+    score = r["score_a"]
+    word = "CONFIRMED" if score > 0.5 else "REFUTED" if score < 0.25 else "BETWEEN"
+    out = {"check": word, "score_puct": score, "pairs": r["pairs"],
+           "rule": "batching caused the first result: confirmed above 0.5, refuted below 0.25"}
+    if word == "REFUTED":
+        out["next"] = "STAGE=check2"
+    else:
+        out.update(next="STAGE=run", **plan_cells(*pace(r, *paths[1:]), 1))
+    print(json.dumps(out, indent=1))
+
+
+def check2(paths):
+    """After REFUTED: the same openings one node at a time. DIFFERENT: the counted cells use that seat. SAME: the replay first."""
+    r, first = check_reading(paths[0], 0), check_reading(paths[1], 1)
+    d = [float(x) - float(y) for x, y in zip(r["pair_scores"].split(), first["pair_scores"].split())]
+    mean, half = statistics.fmean(d), 1.96 * math.sqrt(statistics.variance(d) / len(d))
+    different = r["score_a"] >= 0.25 and mean - half > 0
+    if different:      # at weight 0 a move costs one forward pass a node, so 400 nodes take at most 400/256 as long
+        seat = {"next": "STAGE=run", **plan_cells(r["seconds_per_game"], r["seconds_per_game"] * 400 / 256, 0)}
+    else:
+        seat = {"next": "the offline replay; STAGE=run refuses until replay.json reads AGREES", **plan_cells(*pace(first, *paths[2:]), 1)}
+    print(json.dumps({"check2": "DIFFERENT" if different else "SAME", "score_puct": r["score_a"], "score_puct_first_check": first["score_a"],
+                      "difference": [round(x, 4) for x in (mean, mean - half, mean + half)], "pairs_compared": len(d),
+                      "rule": "DIFFERENT (counted cells at VLossWeight 0) if the score is at least 0.25 and the paired "
+                              "difference from the first check is above zero; else SAME (VLossWeight 1, and only after the "
+                              "offline replay agrees with the engine)", **seat}, indent=1))
+
+
+def file_sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def replay(rows, cell):
+    """After SAME: the offline searches against the engine on every move it searched in the first games of check2. The stopped
+    match's games can be compared the same way, but that never reads AGREES."""
+    sha, r = file_sha(f"{cell}/moves.csv"), load(f"{cell}/read.json")
+    decides = valid(r, 256) and "VLossWeight=0," in r["options_a"] and r.get("moves_sha256") == sha
+    with open(f"{cell}/moves.csv", newline="", encoding="utf-8") as f:
+        played = {(int(r["game"]), int(r["ply"])): (r["engine"], r["move"]) for r in csv.DictReader(f)
+                  if int(r["game"]) <= REPLAY_GAMES and r["nodes"] == "256"}
+    with open(rows, newline="", encoding="utf-8") as f:
+        offline = {(int(r["game"]), int(r["ply"])): r["offline_move"] for r in csv.DictReader(f)}
+    seats = {seat: [offline.get(k) == move for k, (engine, move) in sorted(played.items()) if engine == seat] for seat in ("puct", "gumbel")}
+    complete = (decides or sha == STOPPED) and set(offline) == set(played) and {g for g, _ in played} == set(range(1, REPLAY_GAMES + 1)) and all(seats.values())
+    share = {seat: sum(x) / len(x) if x else 0.0 for seat, x in seats.items()}
+    word = "UNREAD" if not complete else "COMPARED" if not decides else "AGREES" if min(share.values()) >= REPLAY_SHARE else "DISAGREES"
+    print(json.dumps({"replay": word, "bank": "check2" if decides else "stopped match" if sha == STOPPED else "unknown", "moves_sha256": sha,
+                      "by_seat": {seat: {"moves": len(x), "equal": sum(x), "share": round(share[seat], 4)} for seat, x in seats.items()},
+                      "rows": len(offline),
+                      "first_differences": [list(k) for k, (_, move) in sorted(played.items()) if offline.get(k) != move][:20],
+                      "rule": f"AGREES from {REPLAY_SHARE} of equal moves in each seat, games 1 to {REPLAY_GAMES} of check2, every move at 256 nodes"}, indent=1))
+    sys.exit(word != "AGREES")
+
+
+def plan(path):
+    p = load(path)
+    print(p["weight"], p["floor"], *(p["cells"][c][k] for c in ("F256", "F400") for k in ("pairs", "wall_limit_s")))
+
+
+def counts_ok(text, n, opts):
+    """The fields of one PUCT move's counts line, or None unless it shows N single evaluations under the seat's options."""
+    if not text.startswith(COUNTS):
+        return None
+    f = dict(x.split("=", 1) for x in text[len(COUNTS):].split())
+    c = {k: int(f[k]) for k in ("nodes", "batches", "forwards", "evals", "repeat", "cached", "terminal", "collisions")}
+    ok = (c["nodes"] == n == c["evals"] + c["terminal"] and c["repeat"] == c["cached"] == 0 and c["batches"] > 0
+          and all(f[k] == opts[o] for k, o in SEAT_FIELDS.items()))
+    if opts["VLossWeight"] == "0":      # one node at a time: never two evaluations in one forward pass
+        ok = ok and c["evals"] == c["forwards"]
+    return c if ok else None
+
+
+def proven_score(score):
+    return score is not None and abs(score) >= SATURATED
+
+
+def kind(path, nodes, n, board, move, score, prev_proven):
+    """Why a move was answered with this node count. Read off the engine code at the registered pin.
+
+    prev_proven: the same seat's previous move in this game carried a proof (see PROOF_KINDS in main)."""
+    if nodes is None:
+        return "no_count"
+    if nodes == n:
+        return "full"
+    if nodes > n:
+        return "over"
+    after = board.copy(stack=False)
+    after.push(move)
+    if nodes == 1 and after.is_checkmate():
+        return "mate_in_one"        # both searches: a mate in one is played before any search
+    if nodes == 1 and chess.popcount(board.occupied) <= MEN and not board.castling_rights:
+        return "tablebase"          # both searches: the tablebase root answer
+    if path != "gumbel":
+        return "unexplained"        # PUCT simulates forced and proven roots: nothing else is below N
+    if nodes == 0 and board.legal_moves.count() == 1:
+        return "forced"             # Gumbel returns a sole legal move without simulating
+    if proven_score(score):
+        return "proven"             # Gumbel stops once the root is proven won or lost
+    if score == 0 and nodes > 0:
+        return "proven_draw"        # ... or proven drawn during this search
+    if score == 0 and nodes == 0:   # a proof carried in the kept tree, if the move before carried one
+        return "proven_carried" if prev_proven else "unverified_zero"
+    return "unexplained"
+
+
+def main():
+    d, nodes, pairs, floor, path_a, opts_a, path_b, opts_b = sys.argv[1], *map(int, sys.argv[2:5]), *sys.argv[5:9]
+    scheduled = pairs
+    want = {"a": (path_a, dict(o.split("=", 1) for o in opts_a.split(","))),
+            "b": (path_b, dict(o.split("=", 1) for o in opts_b.split(",")))}
+    bad = []
+
+    def need(ok, what):
+        if not ok:
+            bad.append(what)
+
+    def finish(out, word=None):
+        out["verdict"] = word or ("SMOKE FAILED" if scheduled < 2 and bad else "SMOKE OK" if scheduled < 2 else "UNREAD")
+        out["invalid"] = bad
+        print(json.dumps(out, indent=1, ensure_ascii=False))
+        sys.exit(1 if bad else 0)
+
+    missing = [f for f in ("match.log", "match.rc", "games.jsonl", "match.pgn", "moves.csv", "info.jsonl") if not os.path.exists(f"{d}/{f}")]
+    if missing:
+        bad.append(f"missing {missing}")
+        finish({"cell": d})
+    log = open(f"{d}/match.log", encoding="utf-8", errors="replace").read().splitlines()
+    rc = open(f"{d}/match.rc").read().strip()
+    limited = rc == LIMIT_RC and scheduled > 1     # stopped by the clock: read on the complete pairs it finished
+    need(rc == "0" or limited, f"exit code {rc}")
+    gate_lines = [l for l in log if l.startswith("gpu_gate:") and ": note: " not in l]
+    need(gate_lines == ["gpu_gate: match_vs_uci: OK"], f"GPU gate lines {gate_lines}")
+    need(not any("RESUMED" in l or "ABORTED" in l for l in log), "resumed or aborted")
+    seen = [l.split("Unexpected engine output: ", 1)[1] for l in log if "Unexpected engine output: " in l]
+    # A search that raises plays a fallback move and may still bank a node count (one printed before the raise). The
+    # engine logs that raise at ERROR on its stderr, and python-chess copies every engine stderr line into this log.
+    relayed = [l.split(": stderr >> ", 1)[1] for l in log if ": stderr >> " in l]
+    faults = [x for x in relayed if re.search(r"\b(ERROR|CRITICAL)\b|^Traceback ", x)]
+    need(not faults, f"{len(faults)} error lines on an engine's stderr, the first: {faults[0][:160] if faults else ''}")
+
+    def said(rx):
+        return sum(bool(re.search(rx, x)) for x in seen)
+
+    rows = [json.loads(l) for l in open(f"{d}/games.jsonl", encoding="utf-8")]
+    if not rows or rows[0].get("kind") != "header":
+        bad.append("game log has no header")
+        finish({"cell": d})
+    head, games = rows[0], sorted(rows[1:], key=lambda r: r["game_index"])
+    s = head["settings"]
+    if limited:
+        pairs = len(games) // 2
+        need(pairs >= floor, f"stopped at its wall limit with {pairs} complete pairs, floor {floor}")
+        games = games[:2 * pairs]
+    need(s["engine_a"] == s["engine_b"] and "--no-compile" in s["engine_a"].split(), "engine commands differ or compile on")
+    need((s["nodes_a"], s["nodes_b"], s["games"], s["max_plies"], s.get("draw_rule")) == (nodes, nodes, 2 * scheduled, 600, "threefold"), "settings")
+    need(not s["enforce_nodes_a"] and not s["enforce_nodes_b"] and s["syzygy_adjudication_rule"] == "rule50_match_v1", "node or tablebase mode")
+
+    # Proof of search: each engine's own replies to its options, logged while python-chess waits for readyok.
+    # The dash in a reply may arrive as a character, an escape or a replacement, so no pattern names it.
+    expect = collections.Counter()
+    for seat, (path, opts) in want.items():
+        got = dict(s[f"options_{seat}"])
+        need(got.pop("SyzygyPath", None) == s["syzygy_adjudicate_path"] != "" and got == opts, f"seat {seat} options {got}")
+        need(list(s[f"options_{seat}"])[-1] == "Threads", f"seat {seat}: Threads is not the last option")
+        for k, v in opts.items():
+            if k == "Threads":
+                rx = rf"info string Threads set to {v} .{{1,8}} NO EFFECT on the search: the search path is path={path} "
+            elif k == "UseVL":
+                rx = r"info string UseVL on \(gather=512; requires a 2-slot async evaluator\)['\"]$"
+            elif k == "QVisitExpRoot":
+                rx = rf"info string QVisitExpRoot set to {re.escape(repr(float(v)))} .{{1,8}} reaches the live search; every value in \[90, 99\]"
+            elif k in ("CScale", "CScaleRoot", "CVisitRoot"):
+                rx = rf"info string {k} set to {re.escape(repr(float(v)))}['\"]$"
+            else:
+                rx = rf"info string {k} set to {re.escape(v)}['\"]$"
+            expect[rx] += 1
+        expect[r"info string SyzygyPath loaded from "] += 1
+    for rx, count in expect.items():
+        need(said(rx) == count, f"{said(rx)} engine lines match {rx!r}, expected {count}")
+    need(said(r"the search path is path=") == 2, "path lines are not exactly two")
+    stop = (r"NO EFFECT on the live search|keeping |ignored|advertised m|fell back|unhealthy|failed|info string error|"
+            r"info string warning|WARNING|REFUSED|bestmove_fallback_used|search not started|search error|search incomplete")
+    need(not any(re.search(stop, x) for x in seen), "a refused, inert or fault line from an engine")
+
+    need([g["game_index"] for g in games] == list(range(2 * pairs)), "game count")
+    need(all(g["opening_index"] == g["game_index"] // 2 and g["a_is_white"] == (g["game_index"] % 2 == 0) for g in games), "schedule")
+    need(len({g["opening_fen"] for g in games}) == pairs, "openings are not distinct")
+    ends = collections.Counter(g["termination"] for g in games)
+    need(ends["illegal_or_null"] == 0 and ends["time"] == 0 and ends["max_plies"] <= 0.01 * len(games), f"terminations {dict(ends)}")
+
+    # Every move, replayed: the position from the PGN, the node count and score from the per-move CSV.
+    banked = {}
+    for r in csv.DictReader(open(f"{d}/moves.csv", newline="", encoding="utf-8")):
+        banked[(int(r["game"]), int(r["ply"]))] = r
+    told = {}
+    for l in open(f"{d}/info.jsonl", encoding="utf-8"):
+        r = json.loads(l)
+        told[(r["game"], r["ply"])] = r["string"]
+    counted, wrong, stray = [], [], 0      # PUCT moves at N: their counts; those without valid counts; counts elsewhere
+    seconds = {seat: [] for seat in "ab"}  # wall time of each seat's moves at exactly N, as the harness timed them
+    pgn, lines = io.StringIO(open(f"{d}/match.pgn", encoding="utf-8").read()), {}
+    counts = {seat: collections.Counter() for seat in "ab"}
+    full_proven = collections.Counter()   # moves at exactly N whose banked score is a proven one, per seat
+    checkmates = 0
+    listed = {seat: [] for seat in "ab"}
+    by_index = {g["game_index"]: g for g in games}
+    while (game := chess.pgn.read_game(pgn)) is not None:
+        number = int(game.headers["Round"])
+        if limited and number > 2 * pairs:
+            continue        # the unfinished pair's first game
+        row = by_index.get(number - 1)
+        moves = list(game.mainline_moves())
+        skip = int(game.headers.get("OpeningPlyCount", 0))
+        lines[number] = " ".join(m.uci() for m in moves)
+        if row is None:
+            bad.append(f"PGN game {number} is not in the game log")
+            continue
+        board = game.board()
+        for m in moves[:skip]:
+            board.push(m)
+        # prev[seat]: the seat's previous move carried a proof. That is a move below N of one of PROOF_KINDS, or a
+        # move with a mate or saturated score. A full-N move that merely scored 0 does not start a carried chain.
+        seat_nodes, prev = {"a": [], "b": []}, {"a": False, "b": False}
+        for ply, m in enumerate(moves[skip:], 1):
+            seat = "a" if (board.turn == chess.WHITE) == row["a_is_white"] else "b"
+            r = banked.get((number, ply))
+            if r is None or r["move"] != m.uci() or r["color"] != ("W" if board.turn == chess.WHITE else "B"):
+                bad.append(f"game {number} ply {ply}: the per-move CSV and the PGN disagree")
+                break
+            n = int(r["nodes"]) if r["nodes"] != "" else None
+            score = int(r["score_cp_white"]) if r["score_cp_white"] != "" else None
+            k = kind(want[seat][0], n, nodes, board, m, score, prev[seat])
+            counts[seat][k] += 1
+            if k in ("unverified_zero", "unexplained", "over", "no_count") and len(listed[seat]) < 20:
+                listed[seat].append({"game": number, "ply": ply, "kind": k, "nodes": n, "score_cp_white": score, "fen": board.fen()})
+            full_proven[seat] += k == "full" and proven_score(score)
+            text = told.get((number, ply), "")
+            if k == "full":
+                seconds[seat].append(float(r["elapsed_s"]))
+            if k == "full" and want[seat][0] == "pucv":
+                c = counts_ok(text, nodes, want[seat][1])
+                if c is None:
+                    wrong.append({"game": number, "ply": ply, "string": text[:300]})
+                else:
+                    counted.append(c)
+            else:
+                stray += text.startswith(COUNTS)
+            seat_nodes[seat].append(n)
+            prev[seat] = k in PROOF_KINDS or proven_score(score)
+            board.push(m)
+        checkmates += board.is_checkmate()
+        need(len(moves) - skip == row["plies"] and seat_nodes["a"] == row["nodes_a"] and seat_nodes["b"] == row["nodes_b"],
+             f"game {number}: the game log, the per-move CSV and the PGN disagree on moves or node counts")
+    need(sorted(lines) == list(range(1, 2 * pairs + 1)), "PGN game count")
+
+    need(not wrong, f"{len(wrong)} PUCT moves at {nodes} nodes without the registered counts, the first: {wrong[:1]}")
+    need(stray == 0, f"{stray} batch counts on moves that ran no full PUCT search")
+    need(sum(c["collisions"] for c in counted) > 0, "no batch of the PUCT seat ended at a waiting leaf")
+    per_move = {k: round(statistics.fmean(c[k] for c in counted), 2) for k in counted[0]} if counted else {}
+    if counted:
+        per_move["mean_batch"] = round(sum(c["nodes"] for c in counted) / sum(c["batches"] for c in counted), 2)
+    node_stats = {}
+    zero_cap = len(games) * ZERO_CAP_PER_100_GAMES // 100
+    for seat in "ab":
+        c, total = counts[seat], sum(counts[seat].values())
+        need(total > 0 and 2 * c["full"] >= total, f"seat {seat}: {c['full']} of {total} moves ran {nodes} nodes")
+        for k in ("unexplained", "over", "no_count"):
+            need(c[k] == 0, f"seat {seat}: {c[k]} moves of kind {k}")
+        need(c["unverified_zero"] <= zero_cap, f"seat {seat}: {c['unverified_zero']} zero-node moves the banked output cannot explain, cap {zero_cap}")
+        node_stats[seat] = {"path": want[seat][0], "moves": total,
+                            "count": {k: c[k] for k in KINDS if c[k]},
+                            "share": {k: round(c[k] / total, 4) for k in KINDS if c[k] and total},
+                            "full_with_proven_score": full_proven[seat], "listed": listed[seat]}
+
+    plies = sum(g["plies"] for g in games)
+    out = {"cell": d, "moves_sha256": file_sha(f"{d}/moves.csv"), "a": s["label_a"], "b": s["label_b"], "nodes": nodes, "pairs": pairs, "pairs_scheduled": scheduled,
+           "stopped_at_wall_limit": limited, "options_a": opts_a, "options_b": opts_b, "terminations": dict(ends),
+           "nodes_by_seat": node_stats, "unverified_zero_cap": zero_cap, "checkmates": checkmates,
+           "mean_plies": round(plies / len(games), 1) if games else None,
+           "seconds_per_game": round(statistics.fmean(g["duration_s"] for g in games), 2) if games else None,
+           "seconds_per_ply": round(sum(g["duration_s"] for g in games) / plies, 4) if plies else None,
+           "seconds_per_full_move": {seat: {"path": want[seat][0], "mean": round(statistics.fmean(x), 4),
+                                            "median": round(statistics.median(x), 4)} for seat, x in seconds.items() if x},
+           "puct_per_full_move": {"moves": len(counted), **per_move},
+           "python_chess": chess.__version__,
+           "engine_stderr_lines": len(relayed), "engine_stderr_first": relayed[:10],
+           "other_engine_lines": sorted({x for x in seen if not re.search(r" set to |UseVL on|SyzygyPath loaded|Syzygy root prober", x)})[:40]}
+    if scheduled < 2:
+        finish(out)
+    if pairs < floor or len(games) != 2 * pairs or len(lines) != 2 * pairs:
+        # An incomplete cell has no estimate: it reads UNREAD with its reasons, and nothing below is computed.
+        need(False, f"{len(games)} of {2 * scheduled} games are in the game log: no estimate")
+        finish(out)
+    same = sum(lines.get(2 * k + 1) == lines.get(2 * k + 2) for k in range(pairs)) / pairs
+    need(same <= 0.10, f"{same:.3f} of pairs are move-identical")
+    p = [(games[2 * k]["score_a"] + games[2 * k + 1]["score_a"]) / 2 for k in range(pairs)]
+    mean = statistics.fmean(p)
+    se = math.sqrt(statistics.variance(p) / pairs)
+    lo, hi = max(0.0, mean - 1.96 * se), min(1.0, mean + 1.96 * se)
+    printed = [l.split(":", 1)[1].strip() for l in log if "Score 95% CI:" in l]
+    # The harness prints its interval after the last game, so a cell stopped by the clock has none to compare.
+    need(printed == [f"[{lo:.3f}, {hi:.3f}]"] or limited and not printed, f"the harness printed {printed}, the reader has [{lo:.3f}, {hi:.3f}]")
+    wdl = collections.Counter(g["score_a"] for g in games)
+    excludes_zero, inside = elo(hi) < 0 or elo(lo) > 0, elo(lo) > -25 and elo(hi) < 25
+    out.update({"elo_a_minus_b": [round(elo(mean), 2), round(elo(lo), 2), round(elo(hi), 2)], "score_a": round(mean, 5),
+                "se": round(se, 5), "pair_sd": round(statistics.stdev(p), 4), "pair_scores": " ".join(map(str, p)), "wdl_a": [wdl[1.0], wdl[0.5], wdl[0.0]],
+                "pair_points": {str(k): v for k, v in sorted(collections.Counter(2 * x for x in p).items())},
+                "identical_pair_share": round(same, 4), "interval_excludes_zero": excludes_zero, "interval_inside_25": inside})
+    a = s["label_a"].upper()
+    word = (f"{a} WEAKER" if elo(hi) < 0 else f"{a} STRONGER" if elo(lo) > 0 else "CLOSE" if inside else "NOT RESOLVED")
+    if excludes_zero and inside:
+        word += " AND INSIDE 25"
+    finish(out, None if bad else word)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "gate":
+        gate(sys.argv[2:4])
+    elif len(sys.argv) == 4 and sys.argv[1] == "replay":
+        replay(*sys.argv[2:4])
+    elif len(sys.argv) == 5 and sys.argv[1] == "check":
+        check(sys.argv[2:5])
+    elif len(sys.argv) == 6 and sys.argv[1] == "check2":
+        check2(sys.argv[2:6])
+    elif len(sys.argv) == 3 and sys.argv[1] == "plan":
+        plan(sys.argv[2])
+    elif len(sys.argv) == 9:
+        try:
+            main()
+        except Exception as exc:   # a cell the reader cannot read is UNREAD with the reason, never an empty reading
+            smoke = sys.argv[3] == "1"
+            print(json.dumps({"cell": sys.argv[1], "verdict": "SMOKE FAILED" if smoke else "UNREAD",
+                              "invalid": [f"the reader could not read the cell: {type(exc).__name__}: {exc}"]}, indent=1))
+            sys.exit(1)
+    else:
+        sys.exit(__doc__)
