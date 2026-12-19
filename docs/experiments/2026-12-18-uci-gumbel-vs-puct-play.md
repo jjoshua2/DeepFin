@@ -1,8 +1,10 @@
 # 2026-12-18 · GP · Does our PUCT play as well as our Gumbel at 256 and 400 nodes, with one net?
 
-**Status, 2026-12-19.** Launched on 2026-12-19 at 09:20. Its PUCT cells are not read, because they measured our batching
-and not PUCT. A fair test is registered in the [amendment](#amendment-of-2026-12-19-the-first-match-is-not-read-and-a-fair-one-is-registered)
-and is not launched. The text from here to the amendment, and after it, is the original registration.
+**Status, 2026-12-19.** Launched at 09:20 and stopped by the coordinator at about 11:50, inside the first cell (S256).
+The other four cells were never started. S256 is not read, because its PUCT seat measured our batching and not PUCT. A
+fair test is registered in the
+[amendment](#amendment-of-2026-12-19-the-first-match-is-not-read-and-a-fair-one-is-registered) and is not launched. The
+text from here to the amendment, and after it, is the original registration.
 
 **Registration, before any GPU work. Not launched.** A coordinator who did not write this record reviews it, merges
 it and starts it. This is step 3a of the
@@ -19,16 +21,24 @@ per-move proof is listed [below](#the-gap-and-the-change-that-would-close-it) an
 
 ## Amendment of 2026-12-19: the first match is not read, and a fair one is registered
 
-**The first match's PUCT cells (S256, S400, B256, B400) are not evidence about PUCT, and the plan's gate is not read
-from them.** At 256 nodes their PUCT seat measured our batching, not PUCT. The rest of this record, apart from this
-section, is the registration that was launched on 2026-12-19 at 09:20. It is kept as written, except for one corrected
-table entry (the root's first-play value) and a note in its last section, both dated. A `gate.json` from that run, if
-one is ever written, is void.
+**The first match is not evidence about PUCT, and the plan's gate is not read from it.** At 256 nodes its PUCT seat
+measured our batching, not PUCT. The other PUCT cells (S400, B256, B400) would have used the same batching. The rest of
+this record, apart from this section, is the registration that was launched on 2026-12-19 at 09:20. It is kept as
+written, except for one corrected table entry (the root's first-play value) and a note in its last section, both dated.
 
-**Who decided what, and after seeing what.** At 246 games of S256 PUCT had 7 wins, 13 draws and 226 losses (score
-0.055). The diagnosis below was made then, while the match was running. The coordinator decided to stop the match
-after seeing both the diagnosis and that score. So this is a change after an unwelcome result, and it is recorded as
-one. What carries it is the mechanism in the table, which can be checked without the score.
+**Who decided what, and after seeing what.**
+
+- The diagnosis below was made while S256 was running, at 246 games: 7 wins, 13 draws and 226 losses for PUCT (score
+  0.055).
+- The coordinator stopped S256 on 2026-12-19 at about 11:50, after about 470 of its 1,000 games. At game 468 PUCT had
+  12 wins, 28 draws and 428 losses (score 0.056). The decision was taken after the diagnosis and with the running score
+  visible.
+- S400, B256, B400 and SC were never started, so there is no reading of the gate and none of the SL base.
+- S256 is UNREAD by its own rule, which gives no estimate for a cell short of its schedule. Its directory is moved aside
+  and kept; the final counts are added here when the coordinator gives them.
+
+So this is a change after an unwelcome result, and it is recorded as one. What carries it is the mechanism in the table,
+which can be checked without the score.
 
 ### What was wrong
 
@@ -47,7 +57,7 @@ makes a search two moves deep over nearly every root move:
 
 Means over 84 positions of the first match's games (the last row over 120; paired difference 0.013 ± 0.010). The
 evaluations are a numpy copy of the scratch net driving the repo's own C tree, on the CPU. That copy played the first
-moves of the running match: 24 of 24 for the PUCT seat, 23 of 24 for the Gumbel seat. In the match itself the PUCT
+moves of the match: 24 of 24 for the PUCT seat, 23 of 24 for the Gumbel seat. In the match itself the PUCT
 seat played the raw policy's first move on 90.9% of 1,818 moves, the Gumbel seat on 59%.
 
 **A lead, not a result.** In offline games against the loop-shape Gumbel one-node-at-a-time PUCT scored 23 wins and 2
@@ -91,8 +101,8 @@ one-node-at-a-time PUCT, not strength: no game has been played with the new code
 - **Openings**: none from the first match, whose games were used for the diagnosis. Rows 3 mod 8 of `eval.jsonl` for
   F256, 7 mod 8 for F400, 1 mod 80 for the check, 2 mod 800 for the smoke. Each file is ordered by the SHA256 of the
   line, so any leading part of it covers the whole book.
-- **B256, B400 and SC are not repeated.** They gate nothing. SC has no PUCT seat, so the batching fault does not touch
-  it; if it was played, its reading stands as registered.
+- **B256, B400 and SC are not part of the fair test.** They gate nothing. So PUCT on the SL base, and the gap between
+  the scratch loop's Gumbel shape and the default play shape, stay unmeasured.
 
 **Gate, unchanged.** PUCT is **clearly weaker** if the upper bound of PUCT − Gumbel is below −25 Elo at both 256 and
 400 nodes. In every other outcome, an UNREAD cell included, the fair test does not close the plan's gate. The verdict
