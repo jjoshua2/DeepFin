@@ -883,6 +883,13 @@ def _await_bestmove(
                 ) from None
 
 
+def _take_last_string(analysis: Any, info: dict[str, Any]) -> None:
+    """Put the last ``info string`` of a finished analysis into ``info``."""
+    string = getattr(analysis, "info", {}).get("string")
+    if string is not None:
+        info["string"] = string
+
+
 def _play_node_limited_inner(
     eng: chess.engine.SimpleEngine,
     board: chess.Board,
@@ -930,6 +937,7 @@ def _play_node_limited_inner(
             illegal = _illegal_bestmove(exc)
             if illegal is None:
                 raise
+            _take_last_string(analysis, latest_info)
             return MoveResult(None, {**latest_info, "illegal_bestmove": illegal})
         # ⚑ The engine keeps searching between our ``stop`` and its
         # ``bestmove`` (a chunked neural search finishes its chunk; an
@@ -937,9 +945,11 @@ def _play_node_limited_inner(
         # the info lines it sends in that window never pass through the loop
         # above. ``analysis.info`` aggregates every line up to ``bestmove``,
         # so the recorded count is what the move actually searched, not the
-        # first report that crossed the budget.
+        # first report that crossed the budget; the same holds for the last
+        # ``info string``, which an engine may send just before ``bestmove``.
         with contextlib.suppress(TypeError, ValueError):
             nodes_seen = max(nodes_seen, int(getattr(analysis, "info", {}).get("nodes", 0)))
+        _take_last_string(analysis, latest_info)
     finally:
         with contextlib.suppress(chess.engine.EngineError):
             analysis.stop()

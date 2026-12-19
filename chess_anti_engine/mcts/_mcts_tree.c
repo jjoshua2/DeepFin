@@ -3297,7 +3297,11 @@ static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int wi
             npy_intp empty[1] = {0};
             PyObject *rows = PyArray_SimpleNew(1, empty, NPY_INT32);
             PyObject *boards = PyList_New(0);
-            PyObject *result = rows && boards ? PyTuple_Pack(2, rows, boards) : NULL;
+            PyObject *result = NULL;
+            if (rows && boards) {
+                result = stop_at_pending ? Py_BuildValue("(OOi)", rows, boards, 0)
+                                         : PyTuple_Pack(2, rows, boards);
+            }
             Py_XDECREF(rows); Py_XDECREF(boards);
             return result;
         }

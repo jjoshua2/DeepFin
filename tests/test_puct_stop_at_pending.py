@@ -7,7 +7,9 @@ engine's own option is covered in ``test_uci_stop_at_pending.py``.
 """
 from __future__ import annotations
 
+import math
 import zlib
+from collections import Counter
 
 import chess
 import numpy as np
@@ -214,6 +216,97 @@ def test_the_native_flag_refuses_a_value_it_does_not_have() -> None:
             bufs["leaf_ids"], bufs["path_buf"], bufs["path_lens"], bufs["legal_buf"],
             bufs["legal_lens"], bufs["term_qs"], bufs["is_term"], 1, None, None, 0, 2,
         )
+
+
+@pytest.mark.parametrize("n", [0, -1])
+@pytest.mark.parametrize("stop", [0, 1])
+def test_an_empty_batch_returns_the_shape_of_a_full_one(n: int, stop: int) -> None:
+    tree, root, cb = _root(FEN)
+    bufs = _alloc_buffers(1)
+    tail = (
+        C_PUCT, FPU_ROOT, FPU_REDUCTION, 1, np.empty((1, 146, 8, 8), np.float32),
+        bufs["leaf_ids"], bufs["path_buf"], bufs["path_lens"], bufs["legal_buf"],
+        bufs["legal_lens"], bufs["term_qs"], bufs["is_term"], 1, None, None, 0, stop,
+    )
+    assert tree.batch_descend_puct(root, cb, n, *tail) == 0
+    empty = tree.batch_descend_puct_tb(root, cb, n, 5, *tail)
+    assert (empty[0].tolist(), *empty[1:]) == (([], [], 0) if stop else ([], []))
+    assert len(tree.batch_descend_puct_tb(root, cb, 1, 5, *tail)) == len(empty)
+
+
+def _virtual_mean_paths(
+    tree: MCTSTree, root: int, root_visits: int, n: int, vloss: int,
+    *, unknown: float = 1.0, root_waits: bool = True,
+) -> list[list[int]]:
+    """The next ``n`` paths under the virtual-mean rule, written out from its text.
+
+    A waiting visit raises a node's visit count and leaves its mean alone; a child
+    with waiting visits and no result yet stands at its parent's mean. The root
+    holds no count of its own, so its waiting visits are its children's. The
+    first-play value uses the parent's finished visits. ``unknown=-1`` and
+    ``root_waits=False`` are the two ways to get this wrong.
+    """
+    waiting: Counter[int] = Counter()
+    paths: list[list[int]] = []
+    for _ in range(n):
+        node, finished, reduction, path = root, root_visits, FPU_ROOT, [root]
+        while tree.is_expanded(node):
+            actions, visits = tree.get_children_visits(node)
+            priors = tree.get_children_priors(node)[1].tolist()
+            children = [tree.find_child(node, action) for action in actions.tolist()]
+            held = sum(waiting[c] for c in children) if node != root or root_waits else 0
+            total = finished + vloss * held
+            mean = tree.node_q(node)
+            c_puct = C_PUCT + SCALING[0] * math.log((total + SCALING[1]) / SCALING[1])
+            explore = c_puct * math.sqrt(max(total, 1))
+            tried: list[tuple[float, int]] = []
+            untried: list[tuple[float, int]] = []
+            tried_prior = 0.0
+            for i, (child, done, prior) in enumerate(zip(children, visits.tolist(), priors, strict=True)):
+                count = done + vloss * waiting[child]
+                if count == 0:
+                    untried.append((prior, -i))
+                    continue
+                tried_prior += prior
+                value = -tree.node_q(child) if done else unknown * mean
+                tried.append((value + explore * prior / (1 + count), -i))
+            best = max(tried, default=None)
+            if untried:
+                prior, slot = max(untried)
+                first_play = mean - reduction * math.sqrt(tried_prior) + explore * prior
+                if best is None or first_play > best[0]:
+                    best = (first_play, slot)
+            assert best is not None
+            node, finished, reduction = children[-best[1]], int(visits[-best[1]]), FPU_REDUCTION
+            path.append(node)
+        waiting.update(path[1:])
+        paths.append(path)
+    return paths
+
+
+def test_waiting_visits_follow_the_virtual_mean_rule() -> None:
+    """Batches on searched trees, against the rule in Python; each of the two
+    wrong readings of it selects other leaves somewhere in the same batches."""
+    n = 64
+    native: list[list[int]] = []
+    rule: list[list[int]] = []
+    wrong_sign: list[list[int]] = []
+    root_ignores: list[list[int]] = []
+    for sims in (5, 30, 100, 256):
+        for vloss in (1, 3):
+            tree, root, _ = _search(HashEval(), sims, gather=8)
+            assert not any(tree.get_solved_status(i) for i in range(tree.node_count()))
+            tree.set_cpuct_scaling(*SCALING)
+            rule += _virtual_mean_paths(tree, root, sims, n, vloss)
+            wrong_sign += _virtual_mean_paths(tree, root, sims, n, vloss, unknown=-1.0)
+            root_ignores += _virtual_mean_paths(tree, root, sims, n, vloss, root_waits=False)
+            bufs, _ = _descend(tree, root, CBoard.from_board(chess.Board(FEN)), n, vloss, stop=False)
+            assert not bufs["is_term"].any()   # a finished game would be backed up inside the batch
+            rows = bufs["path_buf"].reshape(n, -1)
+            native += [rows[i, :bufs["path_lens"][i]].tolist() for i in range(n)]
+    assert native == rule
+    assert native != wrong_sign
+    assert native != root_ignores
 
 
 # --- the search ------------------------------------------------------------------

@@ -110,7 +110,6 @@ def main() -> None:
         score = "" if args.score_cp is None else f" score cp {args.score_cp}"
         send(f"info depth 1 nodes {nodes}{score} pv {move}" if move != "0000" else f"info nodes {nodes}")
         if args.info_string:
-            send("info string an earlier note")
             send(f"info string {args.info_string} {go_count}")
         send(f"bestmove {move}")
 
@@ -174,6 +173,8 @@ def main() -> None:
                 move = "0000"
             else:
                 move = choose()
+            if args.info_string:
+                send("info string an earlier note")
             if "infinite" in line.split() or line.split() == ["go"]:
                 stop_event.clear()
                 worker = threading.Thread(target=run_infinite, args=(choose(), move), daemon=True)

@@ -3705,6 +3705,8 @@ class Engine:
             return
         self._options.vl_stop_at_pending = enabled
         self._worker.set_pucv_stop_at_pending(enabled)
+        # A new chunker with other batch shapes: re-warm it at the next isready.
+        self._warmup_dirty = True
         _println(
             f"info string VLStopAtPending set to {shown}"
             + self._path_note(("pucv",), "by UseVL on one device")

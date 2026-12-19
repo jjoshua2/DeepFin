@@ -244,6 +244,80 @@ def test_a_failed_rebuild_keeps_the_running_search_and_its_setting(rig, monkeypa
     assert worker._pucv_stop_at_pending is False
 
 
+def test_a_switch_drops_the_tree_and_is_warmed_at_the_next_isready(rig, capsys) -> None:
+    engine, evaluator = rig
+    _configure(engine, {"UseVL": "true", "VLGather": "32"})
+    for value in ("true", "false"):
+        _go(engine, capsys)
+        assert engine._worker._tree is not None
+        assert engine._warmup_dirty is False
+        _send(engine, f"setoption name VLStopAtPending value {value}")
+        assert engine._worker._tree is None   # its visits were made under the other rule
+        assert engine._warmup_dirty is True
+        evaluator.batches.clear()
+        _send(engine, "isready")
+        assert evaluator.batches
+        assert engine._warmup_dirty is False
+        _send(engine, f"setoption name VLStopAtPending value {value}")
+        assert engine._warmup_dirty is False   # nothing was rebuilt
+
+
+def test_a_switch_that_fails_after_the_rebuild_is_rolled_back(rig, monkeypatch, capsys) -> None:
+    """The worker's own revert covers a failed build; here a later step fails."""
+    engine, _ = rig
+    _configure(engine, {"UseVL": "true", "VLGather": "32"})
+
+    def fail(*_args: object) -> str:
+        raise RuntimeError("injected after the rebuild")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_path_note", fail)
+        _send(engine, "setoption name VLStopAtPending value true")
+    assert "previous configuration kept: path=pucv" in capsys.readouterr().out
+    assert engine._options.vl_stop_at_pending is False
+    assert engine._worker._pucv_stop_at_pending is False
+    assert engine._worker._pucv is not None
+    assert engine._worker._pucv.stop_at_pending is False   # the live one, not just the field
+
+
+def test_a_move_left_unsearched_after_a_ponder_prints_no_counts(rig, monkeypatch, capsys) -> None:
+    """A stop right after ponderhit: the ponder ran batches, the move ran none,
+    and the fallback counter does not move. The answer's own line must stay last."""
+    engine, evaluator = rig
+    _configure(engine, {**SEAT, "ChunkSims": "64"})
+    run_phase = engine._run_one_phase
+    take_counts = engine._worker.take_pucv_counts_line
+    taken: list[str | None] = []
+
+    def stopped_before_the_move(limits, *, is_ponder: bool, **kwargs):
+        if not is_ponder:
+            engine._stop_event.set()
+        return run_phase(limits, is_ponder=is_ponder, **kwargs)
+
+    def recorded() -> str | None:
+        taken.append(take_counts())
+        return taken[-1]
+
+    monkeypatch.setattr(engine, "_run_one_phase", stopped_before_the_move)
+    monkeypatch.setattr(engine._worker, "take_pucv_counts_line", recorded)
+    evaluator.batches.clear()
+    evaluator.ran_five.clear()
+    capsys.readouterr()
+    _send(engine, "ucinewgame", f"position fen {FEN}", "go ponder movetime 60000")
+    assert evaluator.ran_five.wait(60)
+    _send(engine, "ponderhit")
+    _finish(engine)
+    lines = capsys.readouterr().out.splitlines()
+    assert engine.bestmove_fallback_used == 0
+    assert len(taken) == 1
+    assert taken[0] is not None
+    assert taken[0].startswith("info string pucv search ")   # there were counts to withhold
+    assert _counts(lines) is None
+    strings = [line for line in lines if line.startswith("info string ")]
+    assert strings[-1].startswith("info string search incomplete reason=ponder_transition_cancelled")
+    assert lines[-1].startswith("bestmove ")
+
+
 def test_the_handshake_offers_it_off(capsys) -> None:
     emit_handshake(EngineOptions())
     assert "option name VLStopAtPending type check default false\n" in capsys.readouterr().out
