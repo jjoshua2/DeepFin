@@ -18,7 +18,7 @@ refuses (`vn_control.claim`, before the permit is used and before the run direct
 
 **Not yet made.** The amendment is one commit, dated in this section, that edits exactly three marked blocks
 ("PRE-LAUNCH AMENDMENT BLOCK"): the table in `scripts/vn_checks.py`, its copy in `tests/test_vn.py`, and the table
-below, and adds the smoke's observations under it. `tests/test_vn.py` recomputes every row of this table from the
+below, and adds the smoke's observations under it. `tests/test_vn_record.py` recomputes every row of this table from the
 code's table and fails if any of the three disagree. No other sentence of this record states a value that depends
 on `T_WEIGHT` or `N_H`: the lines table, the interleave rule, the budget and the panel cells refer here.
 
