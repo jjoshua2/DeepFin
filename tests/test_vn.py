@@ -30,7 +30,7 @@ B = 3  # the synthetic VK parent's final boundary (its base 1 plus its two gener
 # ══ PRE-LAUNCH AMENDMENT BLOCK (2 of 3: the test's copy of the table) ══════
 # An amendment edits this line, the block of the same name in scripts/vn_checks.py and the block of the same name in
 # the record. Everything else in the tests follows from these four names.
-T_WEIGHT, N_H, COVERAGE_FLOOR, SMOKE_CONFIRMED = 0.25, 13, 0.99, False
+T_WEIGHT, N_H, COVERAGE_FLOOR, SMOKE_CONFIRMED = 0.25, 13, 0.99, True
 # ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 HORIZONS = "4,8,16,32"
 VK = {"M": {}, "A": {"w_soft": 1.0, "soft_policy_temp": 4.0}, "U": {"w_future": 0.15}, "S": {"policy_surprise_mix": 0.5}}
@@ -1210,6 +1210,24 @@ def test_ts_phase_must_use_every_row_its_collects_stored_the_target_on(tmp_path)
             check(5, trained_rows(second, 4, k), 140)
     with pytest.raises(ValueError, match="generation 5 trained 100"):
         check(5, second, 141)
+
+
+def test_ts_row_check_compares_the_stored_targets_not_the_stored_rows(tmp_path):
+    """Between the floor and full coverage a healthy T generation uses fewer rows with the target than it collected
+    rows: the collect's record passes through ``collect_live``, as in the run, and the phase is accepted."""
+    run = _vn_run(tmp_path, _vk_parent(tmp_path, "M"))
+    vn_checks.prepare(run)
+    first = _edit({**_weighting(4), **_summary(SHORT, 4)}, (*SV, "generations", "4", "rows_without_target"), 1)
+    c, st = _collect("T")
+    phase = vn_checks.VnPhase(run, "T", 4)
+    for stored, healthy in ((140, True), (141, False)):  # of 141 rows; the phase used 100 + 40 with the target
+        phase.collected = vn_checks.collect_live("T", c, {**st, "rows": 141, "short_value": _short_stats(stored, 141)})
+        assert (phase.collected["short_value"]["rows"], phase.collected["short_value"]["of_rows"]) == (stored, 141)
+        if healthy:
+            phase.check_train_extra(first)
+        else:
+            with pytest.raises(ValueError, match="its collect stored it on 141"):
+                phase.check_train_extra(first)
 
 
 # ── The collect audit itself, on a whole synthetic collect ─────────────────

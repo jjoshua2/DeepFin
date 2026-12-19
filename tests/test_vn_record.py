@@ -172,6 +172,20 @@ def test_the_index_line_carries_the_constants():
         assert figure in line, figure
 
 
+def test_the_registered_panel_block_reads_the_time_match_before_any_game():
+    """``P times`` exits 1 when a contrast is unread on time and ``set -e`` stops the block there. A cell played
+    first would show scores to whoever then writes that contrast's amendment."""
+    blocks = [x.split("\n```", 1)[0] for x in RECORD.read_text().split("\n```bash\n")[1:]]
+    (block,) = [x for x in blocks if "scripts/vn_panel.py" in x]
+    steps = [x.strip() for x in block.splitlines()]
+    assert steps[0] == "set -euo pipefail"
+    times = steps.index('[[ -n "${TIMES_READ:-}" ]] || P times')
+    pilot = steps.index('rung=$(next "$s")')
+    played = [i for i, x in enumerate(steps) if "; do cell " in x]
+    assert len(played) == 2  # the pilot's cells and the panel's
+    assert times < pilot < played[0] < played[1]
+
+
 def test_the_texts_that_say_the_run_cannot_start_stand_exactly_while_the_flag_is_false():
     """The commit that sets SMOKE_CONFIRMED must rewrite them; one that rewrites them must set it."""
     text = RECORD.read_text()
