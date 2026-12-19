@@ -897,6 +897,11 @@ class SelfplayState:
     strict_tb: StrictSelfplayTablebase | None = None
     strict_tb_witnesses: dict[int, TablebaseWitness] = field(default_factory=dict)
     strict_tb_policy_abstained: dict[int, list[int]] = field(default_factory=dict)
+    # GameConfig.short_value_horizons only (empty otherwise): how far the short-term value targets of the game just
+    # finalized in this slot reach (finalize._short_value_coverage). Written by every finalize that builds the
+    # game's samples, read by the provenance callback of the same finalize; a game censored on the strict route
+    # builds none and has no entry.
+    short_value_coverage: dict[int, dict[str, Any]] = field(default_factory=dict)
     # Per-slot incremental replay behind `strict_tb.full_history_board`. A
     # derived cache, never state: every entry is checked against the slot's
     # current starting board and move history before use and rebuilt on any
@@ -1481,6 +1486,7 @@ class SelfplayState:
         self.tb_result_arr[i] = None
         self.strict_tb_witnesses.pop(i, None)
         self.strict_tb_policy_abstained.pop(i, None)
+        self.short_value_coverage.pop(i, None)
         if self.tb_probe is not None and self.game.syzygy_adjudicate:
             self.tb_adj_roll_arr[i] = 1 if self.rng.random() < max(
                 0.0, min(1.0, float(self.game.syzygy_adjudicate_fraction)),

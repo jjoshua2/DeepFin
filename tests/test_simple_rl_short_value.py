@@ -38,7 +38,7 @@ from chess_anti_engine.utils.short_value import (
     short_value_targets,
     target_entropy,
 )
-from tests.simple_rl_helpers import tiny_model
+from tests.simple_rl_helpers import QuietStockfish, save_tiny_checkpoint, tiny_model
 from tests.test_short_value_targets import _reference
 
 H = len(SHORT_VALUE_HORIZONS)
@@ -146,7 +146,7 @@ def _record(ply: int, wdl: tuple[float, float, float], *, full: bool = True) -> 
 def _state(**game: Any) -> Any:
     return cast(Any, SimpleNamespace(
         selfplay_arr=[False], starting_boards=[chess.Board()], opening_source_arr=["unit"], move_idx_history=[[]],
-        rng=np.random.default_rng(1),
+        rng=np.random.default_rng(1), net_color_arr=[1], short_value_coverage={},
         game=SimpleNamespace(categorical_bins=32, hlgauss_sigma=0.04, max_plies=240, policy_encoding="az_4672",
                              soft_policy_temp=1.0, input_history_encoding="lc0_root_legacy_meta",
                              history_rep_fix=False, record_prior_top1=True, policy_row_retention="all_eligible",
@@ -238,6 +238,284 @@ def test_finalize_gives_no_target_across_a_ply_without_a_search_value() -> None:
     _, has_tail = _game_short_value_targets([_record(p, v) for p, v in enumerate(VALUES)], result="0-1",
                                             total_plies_played=9, horizons=(8,))
     assert not has_tail.any()
+
+
+def test_a_missing_ply_with_a_choice_of_moves_stays_a_gap_and_names_its_cause() -> None:
+    from chess_anti_engine.moves import move_to_index
+    from chess_anti_engine.selfplay.finalize import _build_replay_samples
+
+    def finalized(plies: list[int], *, selfplay: bool = True, net_white: bool = True, fen: str = chess.STARTING_FEN,
+                  ucis: str = "e2e4 e7e5 g1f3 b8c6 f1b5") -> tuple[list[bool], dict[str, Any]]:
+        start, board, history = chess.Board(fen), chess.Board(fen), []
+        for uci in ucis.split():
+            history.append(int(move_to_index(chess.Move.from_uci(uci), board)))
+            board.push_uci(uci)
+        records = [_record(p, VALUES[p - start.ply()]) for p in plies]
+        state = _state(short_value_horizons="8")
+        state.starting_boards, state.move_idx_history = [start], [history]
+        state.selfplay_arr, state.net_color_arr = [selfplay], [int(net_white)]
+        samples = _build_replay_samples(
+            state, 0, records, result="1-0", tb_policy_overrides={}, vol_targets=[None] * len(records),
+            sf_vol_targets=[None] * len(records), total_plies_played=board.ply(),
+            ply_to_index={p: i for i, p in enumerate(plies)})
+        return [s.short_value_target is not None for s in samples], state.short_value_coverage[0]
+
+    def gap(ply: int | None, cause: str | None) -> dict[str, Any]:
+        return {"gap_ply": ply, "gap_cause": cause, "single_reply_plies": 0}
+
+    assert finalized([0, 1, 2, 3, 4]) == ([True] * 5, gap(None, None))
+    assert finalized([0, 1, 3, 4]) == ([False, False, True, True], gap(2, "no_search_record"))
+    assert finalized([0, 1, 2, 3]) == ([False] * 4, gap(4, "no_search_record"))
+    assert finalized([0, 1, 2, 2, 3, 4]) == ([False] * 4 + [True, True], gap(2, "two_search_records"))
+    # ply 3 is Black's: the opponent engine's when the network is White, the network's own when it is Black
+    assert finalized([0, 2, 4], selfplay=False) == ([False, False, True], gap(3, "stockfish_ply"))
+    assert finalized([0, 1, 2, 4], selfplay=False, net_white=False) == (
+        [False, False, False, True], gap(3, "no_search_record"))
+    # Ply 61 had one legal move but DID record a search: it is no single-reply ply, and twice recorded it is a gap.
+    forced: dict[str, str] = {"fen": "6Q1/8/8/8/8/1b5k/8/1K6 w - - 0 30", "ucis": "b1b2 h3h4 g8g4 h4g4"}
+    assert finalized([58, 60, 61], **cast(Any, forced)) == ([False, True, True], gap(59, "no_search_record"))
+    assert finalized([58, 60, 61, 61], **cast(Any, forced)) == ([False] * 4, gap(61, "two_search_records"))
+
+
+# ---------------------------------------------------------------------------
+# real games (the production turn, the compiled recorder, finalize) with a ply the recorder skips
+# ---------------------------------------------------------------------------
+
+def _one_game(tmp_path: Path, line: str, *, index: int = 0, forced: dict[int, list[dict[str, Any]]] | None = None,
+              opponent: Any = None, max_plies: int = 30, **settings: Any) -> tuple[list[Any], Any]:
+    """Play one doled game on the tiny net; (its rows, the play_batch state with the game's records)."""
+    from chess_anti_engine.selfplay import play_batch
+    from chess_anti_engine.simple_rl.collect import CollectSettings, build_configs
+
+    starts = tmp_path / "starts.txt"
+    starts.write_text(line + "\n")
+    cfg = build_configs(CollectSettings(games=1, max_plies=max_plies, short_value_horizons="4,8", **settings),
+                        _arch(), starts)
+    states: list[Any] = []
+    rows, _ = play_batch(
+        tiny_model(), device="cpu", rng=np.random.default_rng(5), games=1, target_games=1, fen_dole_queue=[line],
+        stockfish=QuietStockfish([0.0, 1.0, 0.0]) if opponent is None else opponent, curriculum_stockfish=opponent,
+        game_rng_base=55, doled_game_indices=[index], forced_prefixes=forced, on_state_ready=states.append, **cfg)
+    return rows, states[0]
+
+
+def _legal_counts(state: Any) -> tuple[int, list[int], chess.Board]:
+    """(first ply, number of legal moves at every ply, final board) of slot 0's game, by python-chess."""
+    from chess_anti_engine.moves import index_to_move
+
+    board = state.starting_boards[0].copy()
+    first, counts = board.ply(), []
+    for action in state.move_idx_history[0]:
+        counts.append(board.legal_moves.count())
+        board.push(index_to_move(int(action), board))
+    return first, counts, board
+
+
+def _values_by_hand(state: Any, first: int, counts: list[int], outcome_white: int) -> list[Any]:
+    """Every ply's value in its own mover's point of view: the record's search value, or, at a ply without a record
+    and with one legal move, the value of the position that move leads to (the outcome after the last ply); None
+    where neither is known."""
+    search = {int(r.ply_index): np.asarray(r.search_wdl_est, dtype=np.float64) for r in state.samples_per_game[0]
+              if not r.is_sf_outcome_only}
+    values: list[Any] = [None] * (len(counts) + 1)
+    end = np.zeros(3)
+    end[outcome_white if (first + len(counts)) % 2 == 0 else 2 - outcome_white] = 1.0
+    values[-1] = end
+    for k in range(len(counts) - 1, -1, -1):
+        if first + k in search:
+            values[k] = search[first + k] / search[first + k].sum()
+        elif counts[k] == 1 and values[k + 1] is not None:
+            values[k] = values[k + 1][::-1]               # the other side's view of the same position
+    return values[:-1]
+
+
+@pytest.mark.parametrize(("fen", "ucis", "single", "fast", "outcome_white"), [
+    # Black's king is shut in; its pawn has one move at plies 41, 43 and 47, and White mates at ply 48.
+    ("k7/P6p/1K6/8/8/8/8/5Q2 w - - 0 20", "f1f2 h7h6 f2e2 h6h5 e2d2 h5h4 b6c7 h4h3 c7b6 h3h2 d2d8",
+     [41, 43, 47], [40, 45], 0),
+    # The game ENDS on a single-reply ply: Black must take the queen, which leaves a dead draw.
+    ("6Q1/8/8/8/8/1b5k/8/1K6 w - - 0 30", "b1b2 h3h4 g8g4 h4g4", [61], [], 1)])
+def test_every_row_of_a_game_with_single_reply_plies_gets_its_target(
+        tmp_path: Path, fen: str, ucis: str, single: list[int], fast: list[int], outcome_white: int) -> None:
+    from chess_anti_engine.moves import move_to_index
+
+    board, entries, first = chess.Board(fen), [], chess.Board(fen).ply()
+    stream = np.random.default_rng(3).bit_generator.state
+    for uci in ucis.split():                              # the move journal of this game; unsearched plies have none
+        move = chess.Move.from_uci(uci)
+        if board.ply() not in single:
+            entries.append({"i": 0, "p": board.ply(), "m": int(move_to_index(move, board)),
+                            "f": board.ply() not in fast, "s0": stream, "s1": stream})
+        board.push(move)
+    rows, state = _one_game(tmp_path, f"{fen} |", forced={0: entries}, sims=128, fast_sims=16, full_prob=0.5, topk=64)
+    start, counts, final = _legal_counts(state)
+    assert (start, final.fen()) == (first, board.fen())
+    assert [first + k for k, n in enumerate(counts) if n == 1] == single
+    plies = list(range(first, first + len(counts)))
+    assert [int(r.ply_index) for r in state.samples_per_game[0]] == [p for p in plies if p not in single]
+    assert [int(s.ply_index) for s in rows] == [p for p in plies if p not in single and p not in fast]
+    values = _values_by_hand(state, first, counts, outcome_white)
+    assert all(v is not None for v in values)
+    for s in rows:
+        assert s.short_value_target is not None, s.ply_index
+        for slot, h in ((0, 4), (1, 8)):
+            np.testing.assert_allclose(s.short_value_target[slot],
+                                       _reference(values, int(s.ply_index) - first, h, outcome_white, first), atol=1e-6)
+        assert int(s.wdl_target) == (outcome_white if int(s.ply_index) % 2 == 0 else 2 - outcome_white)
+    assert state.short_value_coverage[0] == {"gap_ply": None, "gap_cause": None, "single_reply_plies": len(single)}
+    if outcome_white == 0:                                # so a value taken from the wrong side would show
+        before_mate = values[single[-1] - first]
+        assert before_mate[2] - before_mate[0] > 0.5      # Black's only move at 47 walks into the mate
+
+
+def test_a_ply_the_other_engine_chose_stays_a_gap_and_its_single_replies_do_not(tmp_path: Path) -> None:
+    from tests.test_simple_rl_stockfish_mix import _CpuPool
+
+    # The network is White. Stockfish's first move is a choice (h7h6 or h7h5); after it, its pawn has one move.
+    rows, state = _one_game(tmp_path, "k7/Pp5p/1P6/8/8/8/3P4/4K3 w - - 0 1 |", index=2, opponent=_CpuPool(),
+                            max_plies=6, sims=8, sf_opponent_one_in=2, sf_opponent_nodes=8, sf_opponent_regret=0.03)
+    assert not state.selfplay_arr[0]
+    first, counts, final = _legal_counts(state)
+    assert counts[1] == 2
+    assert len(counts) >= 4
+    assert counts[3::2] == [1] * len(counts[3::2])
+    outcome = {"1-0": 0, "0-1": 2}.get(final.result(), 1)
+    values = _values_by_hand(state, first, counts, outcome)
+    assert [k for k, v in enumerate(values) if v is None] == [1]
+    by_ply = {int(s.ply_index) - first: s.short_value_target for s in rows}
+    assert sorted(by_ply) == list(range(0, len(counts), 2))
+    assert by_ply.pop(0) is None                          # the row before Stockfish's choice: no average across it
+    for k, target in by_ply.items():                      # the rows after it: every later value is known
+        assert target is not None
+        np.testing.assert_allclose(target[1], _reference(values, k, 8, outcome, first), atol=1e-6)
+    assert state.short_value_coverage[0] == {
+        "gap_ply": first + 1, "gap_cause": "stockfish_ply", "single_reply_plies": len(counts[3::2])}
+
+
+def test_a_collect_full_of_single_reply_plies_flags_every_row_and_records_its_coverage(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl import collect
+
+    # Every Black reply is the only legal move, so before it was valued no row of these games had a target.
+    monkeypatch.setattr(collect, "_open_stockfish", lambda _settings: QuietStockfish([0.0, 1.0, 0.0]))
+    train = tmp_path / "train.jsonl"
+    train.write_text("".join(
+        json.dumps({"id": f"o{i}", "book": 1, "line": f"k7/Pp5p/1P6/8/8/8/3P4/4K3 w - - 0 1 | {uci} h7h6"}) + "\n"
+        for i, uci in enumerate(("d2d3", "d2d4", "e1f1", "e1d1"))))
+    checkpoint = save_tiny_checkpoint(tmp_path / "actor.pt")
+    runs: dict[str, Path] = {}
+    for name in ("", "4,8"):
+        runs[name] = tmp_path / f"run_{name or 'off'}"
+        settings = collect.CollectSettings(games=4, concurrency=2, max_plies=6, sims=8, book_mix=(1.0,),
+                                           short_value_horizons=name)
+        collect.collect_generation(gen_dir=runs[name] / "gen_0001" / "collect", generation=1, checkpoint=checkpoint,
+                                   train_jsonl=train, settings=settings)
+    off, on = _shards(runs[""]), _shards(runs["4,8"])
+    assert len(off) == len(on) > 0
+    rows = 0
+    for (a, _), (b, _) in zip(off, on, strict=True):
+        assert set(b) - set(a) == {SHORT_VALUE_FIELD, SHORT_VALUE_FLAG}
+        for k, v in a.items():
+            np.testing.assert_array_equal(b[k], v, err_msg=k)
+        assert b[SHORT_VALUE_FLAG].astype(bool).all()
+        rows += int(a["x"].shape[0])
+    single = []
+    for g in _games(runs["4,8"]):
+        board = chess.Board("k7/Pp5p/1P6/8/8/8/3P4/4K3 w - - 0 1")
+        line = next(r["line"] for r in map(json.loads, train.read_text().splitlines()) if r["id"] == g["opening_id"])
+        for uci in line.split(" | ")[1].split():
+            board.push_uci(uci)
+        counts = []
+        for uci in g["uci"]:
+            counts.append(board.legal_moves.count())
+            board.push_uci(uci)
+        assert counts[1::2] == [1] * len(counts[1::2])
+        single.append(counts.count(1))
+        assert g["short_value"] == {"gap_ply": None, "gap_cause": None, "single_reply_plies": counts.count(1)}
+    assert min(single) >= 1
+    stats = {"horizons": [4, 8], "rows": rows, "of_rows": rows, "rows_without_target": 0, "games_with_gap": NO_GAPS,
+             "single_reply_plies": sum(single)}
+    assert _collect_json(runs["4,8"], "stats.json")["short_value"] == stats
+    # the default: no key anywhere, the same games
+    assert "short_value" not in _collect_json(runs[""], "stats.json")
+    assert _games(runs[""]) == [{k: v for k, v in g.items() if k != "short_value"} for g in _games(runs["4,8"])]
+    # The seal counts what each game recorded, by cause, and refuses a game that recorded nothing.
+    gen = runs["4,8"] / "gen_0001" / "collect"
+    games = _games(runs["4,8"])
+    for g, cause in zip(games, ("stockfish_ply", "no_search_record", "stockfish_ply"), strict=False):
+        g["short_value"].update(gap_ply=9, gap_cause=cause)
+    (gen / "games.jsonl").write_text("".join(json.dumps(g) + "\n" for g in games))
+    settings = collect.CollectSettings(games=4, short_value_horizons="4,8")
+    recounted = collect.generation_stats(gen, previous=[], generation=1, settings=settings)
+    assert recounted["short_value"] == {**stats, "games_with_gap": {**NO_GAPS, "stockfish_ply": 2, "no_search_record": 1}}
+    assert games[3]["rows"] > 0
+    games[3]["short_value"] = None                        # null is for a game without rows
+    for _ in range(2):
+        (gen / "games.jsonl").write_text("".join(json.dumps(g) + "\n" for g in games))
+        with pytest.raises(ValueError, match="records no short-term value coverage"):
+            collect.generation_stats(gen, previous=[], generation=1, settings=settings)
+        games[3].pop("short_value", None)                 # no key at all: refused too
+
+
+class _StrictQuiet(QuietStockfish):
+    """The quiet engine with the strict route's contract attributes; its queries carry the game's history."""
+
+    syzygy_path = "synthetic-full-pair"
+    syzygy_50_move_rule = True
+    syzygy_probe_limit = 6
+    syzygy_ready_after_requests = True
+
+    def search(self, fen: str, **kwargs: Any) -> Any:
+        return super().search(fen, nodes=kwargs.get("nodes"))
+
+
+def _strict_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, horizons: str) -> Path:
+    """A strict-route collect (synthetic tables) of three games: one drawn by the fifty-move rule after two plies,
+    two undecided at the ply cap, played in this order by ONE slot (seed 1). Returns the run directory."""
+    from chess_anti_engine.selfplay import state as state_module
+    from chess_anti_engine.simple_rl import collect
+    from tests.test_selfplay_strict_tb import session
+
+    monkeypatch.setattr(state_module, "StrictSelfplayTablebase", lambda _path: session())
+    monkeypatch.setattr(collect, "_open_stockfish", lambda _settings: _StrictQuiet([0.0, 1.0, 0.0]))
+    lines = ("k7/8/p1p1p1p1/P1P1P1P1/8/8/8/K7 w - - 98 60 |", f"{chess.STARTING_FEN} | e2e4 e7e5",
+             f"{chess.STARTING_FEN} | d2d4 d7d5")
+    train = tmp_path / "train.jsonl"
+    train.write_text("".join(json.dumps({"id": f"o{i}", "book": 1, "line": x}) + "\n" for i, x in enumerate(lines)))
+    run = tmp_path / f"strict_{horizons or 'off'}"
+    collect.collect_generation(
+        gen_dir=run / "gen_0001" / "collect", generation=1, checkpoint=save_tiny_checkpoint(tmp_path / "actor.pt"),
+        train_jsonl=train, settings=collect.CollectSettings(
+            games=3, concurrency=1, max_plies=3, sims=8, book_mix=(1.0,), syzygy="synthetic-full-pair", seed=1,
+            short_value_horizons=horizons))
+    return run
+
+
+def test_a_game_censored_at_the_ply_cap_has_no_coverage_and_does_not_stop_the_collect(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    off, on = (_strict_collect(tmp_path, monkeypatch, h) for h in ("", "4,8"))
+    games = _games(on)
+    # the drawn game first: a capped game must not inherit the record of the game its slot played before it
+    assert [g["resolution"] for g in games] == ["natural", "unresolved", "unresolved"]
+    for g in games:
+        capped = g["resolution"] == "unresolved"
+        assert (g["rows"] == 0) is capped
+        assert g["short_value"] == (None if capped else {"gap_ply": None, "gap_cause": None, "single_reply_plies": 0})
+    stats = _collect_json(on, "stats.json")
+    rows = sum(g["rows"] for g in games)
+    assert stats["unresolved_games"] == 2
+    assert stats["short_value"] == {"horizons": [4, 8], "rows": rows, "of_rows": rows, "rows_without_target": 0,
+                                    "games_with_gap": NO_GAPS, "single_reply_plies": 0}
+    assert _games(off) == [{k: v for k, v in g.items() if k != "short_value"} for g in games]
+
+
+def test_a_game_with_rows_and_no_coverage_record_stops_the_collect(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.selfplay import finalize as finalize_mod
+
+    monkeypatch.setattr(finalize_mod, "_short_value_coverage", lambda *_a, **_kw: None)
+    with pytest.raises(ValueError, match="rows but finalize recorded no short-term value coverage"):
+        _strict_collect(tmp_path, monkeypatch, "8")
 
 
 # ---------------------------------------------------------------------------
@@ -621,6 +899,13 @@ def _collect_json(run: Path, name: str) -> dict[str, Any]:
     return json.loads((run / "gen_0001" / "collect" / name).read_text())
 
 
+NO_GAPS = {"stockfish_ply": 0, "two_search_records": 0, "no_search_record": 0}
+
+
+def _games(run: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (run / "gen_0001" / "collect" / "games.jsonl").read_text().splitlines()]
+
+
 def test_the_default_collect_writes_no_field_and_the_setting_changes_nothing_else(collected: dict[str, Any]) -> None:
     off, on = _shards(collected["off"]), _shards(collected["on"])
     assert len(off) == len(on) > 0
@@ -648,7 +933,15 @@ def test_the_default_collect_writes_no_field_and_the_setting_changes_nothing_els
     assert on_manifest["config"]["settings"] == off_manifest["config"]["settings"]
     assert on_manifest["config"]["dataclasses"]["game"] == off_manifest["config"]["dataclasses"]["game"]
     assert on_manifest["config"]["arch"] == off_manifest["config"]["arch"]
-    assert _collect_json(collected["on"], "stats.json")["short_value"] == {"horizons": [4, 8], "rows": rows, "of_rows": rows}
+    assert _collect_json(collected["on"], "stats.json")["short_value"] == {
+        "horizons": [4, 8], "rows": rows, "of_rows": rows, "rows_without_target": 0, "games_with_gap": NO_GAPS,
+        "single_reply_plies": 0}
+    # games.jsonl: the same lines but for the game's coverage, which the default collect does not write
+    off_games, on_games = _games(collected["off"]), _games(collected["on"])
+    assert all("short_value" not in g for g in off_games)
+    assert [g.pop("short_value") for g in on_games] == [
+        {"gap_ply": None, "gap_cause": None, "single_reply_plies": 0}] * len(on_games)
+    assert on_games == off_games
 
 
 def test_the_collect_stores_what_finalize_built_from_every_searched_ply(collected: dict[str, Any]) -> None:

@@ -14,7 +14,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, cast
+from typing import Any, cast
 
 import chess
 import numpy as np
@@ -30,6 +30,7 @@ from chess_anti_engine.moves import (
     policy_vector_to_encoding,
 )
 from chess_anti_engine.encoding._lc0_ext import (
+    CBoard,
     prepare_sf_multipv as _prepare_sf_multipv_c,  # pyright: ignore[reportAttributeAccessIssue]
 )
 from chess_anti_engine.replay.buffer import ReplaySample
@@ -40,7 +41,13 @@ from chess_anti_engine.selfplay.blindspot_harvest import (
 from chess_anti_engine.selfplay.game import _result_to_wdl
 from chess_anti_engine.selfplay.strict_tb import full_history_board
 from chess_anti_engine.utils.claimable_outcome import result_for_rule
-from chess_anti_engine.utils.short_value import parse_short_value_horizons, short_value_targets
+from chess_anti_engine.utils.short_value import (
+    GAP_NO_RECORD,
+    GAP_STOCKFISH_PLY,
+    GAP_TWO_RECORDS,
+    parse_short_value_horizons,
+    short_value_targets,
+)
 from chess_anti_engine.selfplay.provenance import (
     GameProvenance,
     GameStartProvenance,
@@ -73,10 +80,6 @@ from chess_anti_engine.tablebase import (
 )
 from chess_anti_engine.train.constants import SF_OWN_REGRET_CAP_CP
 from chess_anti_engine.train.targets import categorical_target_value, hlgauss_target
-
-if TYPE_CHECKING:
-    from chess_anti_engine.encoding._lc0_ext import CBoard
-
 
 _LOG = logging.getLogger("chess_anti_engine.selfplay")
 
@@ -1008,10 +1011,18 @@ def _build_replay_samples(
         return result
 
     keep_fast_plies = bool(getattr(state.game, "record_fast_ply_value", False))
+    short_value_horizons = parse_short_value_horizons(getattr(state.game, "short_value_horizons", ""))
+    single_reply = (
+        _single_reply_plies(state, i, records, end_ply=total_plies_played) if short_value_horizons else frozenset()
+    )
     short_value, has_short_value = _game_short_value_targets(
         records, result=result, total_plies_played=total_plies_played,
-        horizons=parse_short_value_horizons(getattr(state.game, "short_value_horizons", "")),
+        horizons=short_value_horizons, single_reply_plies=single_reply,
     )
+    if short_value_horizons:
+        state.short_value_coverage[i] = _short_value_coverage(
+            state, i, records, has_short_value, single_reply, end_ply=total_plies_played,
+        )
     for t, rec in enumerate(records):
         # SF-refute opp rows (SF-to-move position) take a dedicated minimal-target
         # build: refute policy + value, or the mixed seat’s outcome-only target.
@@ -1315,8 +1326,74 @@ def _build_replay_samples(
     return out
 
 
+def _has_search_value(rec: _NetRecord) -> bool:
+    """True when ``rec`` carries this network's own search value of its ply (a Stockfish-refute or outcome-only
+    record carries a neutral placeholder instead)."""
+    return (
+        not bool(getattr(rec, "is_sf_refute_opp", False) or getattr(rec, "is_sf_outcome_only", False))
+        and getattr(rec, "search_wdl_est", None) is not None
+    )
+
+
+def _single_reply_plies(
+    state: SelfplayState, i: int, records: list[_NetRecord], *, end_ply: int,
+) -> frozenset[int]:
+    """Plies of slot ``i``'s finished game, from its first record on, that have no search value and exactly ONE
+    legal move.
+
+    ``network_turn._apply_forced_moves`` plays such a ply without a search and without a record. Read off the
+    game's own moves, with the board and the test that shortcut uses, rather than remembered per ply: nothing to
+    reset with the slot or to carry through a resume. A game whose every ply was searched is not replayed.
+    """
+    if not records:
+        return frozenset()
+    searched = {int(rec.ply_index) for rec in records if _has_search_value(rec)}
+    unsearched = set(range(min(int(rec.ply_index) for rec in records), int(end_ply))) - searched
+    if not unsearched:
+        return frozenset()
+    if state.starting_boards is None:
+        raise ValueError("short_value_horizons: a ply without a search value needs the game's starting board")
+    board = CBoard.from_board(state.starting_boards[i])
+    out: set[int] = set()
+    for action in state.move_idx_history[i]:
+        ply = int(board.ply)
+        if ply in unsearched and board.legal_move_indices().size == 1:
+            out.add(ply)
+        board.push_index(int(action))
+    return frozenset(out)
+
+
+def _short_value_coverage(
+    state: SelfplayState, i: int, records: list[_NetRecord], has: np.ndarray, single_reply: frozenset[int],
+    *, end_ply: int,
+) -> dict[str, Any]:
+    """What ended one game's short-term value recursion, for the collect's games.jsonl and stats.json.
+
+    ``gap_ply`` / ``gap_cause``: the last ply of the game, from its first record on, without a known value (no
+    earlier record has a target) and why (``short_value.SHORT_VALUE_GAP_CAUSES``); both None when every record has
+    its target. ``single_reply_plies``: the plies after it that took their value from the one legal move."""
+    flagged = {int(rec.ply_index) for rec, h in zip(records, has, strict=True) if h}
+    first = min((int(rec.ply_index) for rec in records), default=int(end_ply))
+    gap = next((p for p in range(int(end_ply) - 1, first - 1, -1) if p not in flagged and p not in single_reply), None)
+    cause: str | None = None
+    if gap is not None:
+        at_gap = [rec for rec in records if int(rec.ply_index) == gap]
+        stockfish = not bool(state.selfplay_arr[i]) and (gap % 2 == 0) != bool(state.net_color_arr[i])
+        if sum(_has_search_value(rec) for rec in at_gap) > 1:
+            cause = GAP_TWO_RECORDS
+        elif stockfish or any(rec.is_sf_refute_opp or rec.is_sf_outcome_only for rec in at_gap):
+            cause = GAP_STOCKFISH_PLY
+        else:
+            cause = GAP_NO_RECORD
+    return {
+        "gap_ply": gap, "gap_cause": cause,
+        "single_reply_plies": sum(gap is None or p > gap for p in single_reply),
+    }
+
+
 def _game_short_value_targets(
     records: list[_NetRecord], *, result: str, total_plies_played: int, horizons: tuple[int, ...],
+    single_reply_plies: frozenset[int] = frozenset(),
 ) -> tuple[np.ndarray | None, np.ndarray]:
     """Short-term value targets of one finished game's records (``utils/short_value.py``).
 
@@ -1327,18 +1404,17 @@ def _game_short_value_targets(
     fast alike (a full ply's comes from the full budget, a fast ply's from the
     fast one) -- and the fill past the last ply is ``result``, the outcome the
     row's ``wdl_target`` is built from (after resignation, tablebase
-    adjudication, rescoring and the draw rules). A Stockfish-refute or
-    outcome-only record carries a neutral placeholder, not a search value, so
-    it is a gap: it and every earlier record of the game get no target.
+    adjudication, rescoring and the draw rules). A ply with one legal move is
+    never searched and has no record: ``single_reply_plies``
+    (:func:`_single_reply_plies`) names it, and it is worth what the position
+    after its move is worth, the next ply's value or ``result``. Any other ply
+    without a search value is a gap (a Stockfish ply: no record, or one with a
+    neutral placeholder): no record at or before it gets a target.
     """
     n = len(records)
     if not horizons:
         return None, np.zeros(n, dtype=bool)
-    usable = [
-        not bool(getattr(rec, "is_sf_refute_opp", False) or getattr(rec, "is_sf_outcome_only", False))
-        and getattr(rec, "search_wdl_est", None) is not None
-        for rec in records
-    ]
+    usable = [_has_search_value(rec) for rec in records]
     values = np.zeros((n, 3), dtype=np.float64)
     for j, rec in enumerate(records):
         if usable[j]:
@@ -1348,7 +1424,7 @@ def _game_short_value_targets(
         pov_white=[rec.pov_color == chess.WHITE for rec in records],
         search_wdl=values, usable=usable,
         outcome_white=_result_to_wdl(result, pov_white=True),
-        end_ply=int(total_plies_played), horizons=horizons,
+        end_ply=int(total_plies_played), horizons=horizons, single_reply_plies=single_reply_plies,
     )
 
 

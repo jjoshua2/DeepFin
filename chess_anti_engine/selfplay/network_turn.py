@@ -462,7 +462,9 @@ def _apply_forced_moves(state: SelfplayState, net_idxs: list[int]) -> list[int]:
 
     Forced-move (only one legal move) games skip both NN eval and MCTS — the
     policy target would collapse to one-hot regardless and the value head
-    can't compare alternatives. ``state.boards`` stays at the opening
+    can't compare alternatives. No record is written for the ply; the
+    short-term value targets read its value off the position its move leads to
+    (``finalize._single_reply_plies``). ``state.boards`` stays at the opening
     position; the current position is ``state.cboards`` (history replays
     from ``move_idx_history``).
     """

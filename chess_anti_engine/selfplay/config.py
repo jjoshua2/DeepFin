@@ -507,11 +507,11 @@ class GameConfig:
   # = off: finalize builds nothing and every row is what it was. Otherwise the
   # registered horizons (mean plies, increasing, comma-separated: "8", "4,8")
   # whose exponentially averaged future search values finalize stores on each
-  # written row as ``short_value_target`` (rows whose remaining plies all carry
-  # a search value). A STRING, in one canonical spelling, so the value is the
-  # same object before and after a JSON record: scripts/core_finite_collect.py
-  # rebuilds this config from one and compares ``asdict`` with the saved copy
-  # (a tuple would come back as a list and differ).
+  # written row as ``short_value_target`` (rows whose remaining plies all have a
+  # known value: a search, or one legal move). A STRING, in one canonical
+  # spelling, so the value is the same object before and after a JSON record:
+  # scripts/core_finite_collect.py rebuilds this config from one and compares
+  # ``asdict`` with the saved copy (a tuple would come back as a list and differ).
     short_value_horizons: str = ""
 
     def __post_init__(self) -> None:
