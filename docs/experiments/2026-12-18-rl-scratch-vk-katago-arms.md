@@ -519,11 +519,11 @@ built and reviewed while VK runs, so the GPU does not wait for it. It is not in 
 |---|---|---:|---:|---|---:|
 | **A** (soft policy target) | **NO CLEAR GAIN** | −19.70 [−40.68, +1.27] | −22.72 [−43.77, −1.68] | HARM | +1.8% |
 | **U** (future policy target) | **NO CLEAR GAIN** | −4.80 [−25.71, +16.11] | +12.46 [−8.62, +33.54] | NO CLEAR GAIN | +2.2% |
-| **S** (policy-surprise weighting) | **UNREAD** | (−21.55 [−42.28, −0.82]) | (−17.71 [−38.59, +3.17]) | NO CLEAR GAIN | **+7.6%** |
+| **S** (policy-surprise weighting) | **UNREAD** | (−21.55 [−42.28, −0.82]) | (−17.71 [−38.59, +3.17]) | (NO CLEAR GAIN) | **+7.6%** |
 
 S is UNREAD because its cumulative elapsed job time differs from M's by more than 5%. Its numbers are in brackets
-because the rule gives them no word; they are discussed [below](#s-is-unread-what-the-extra-time-was). Every cell
-is present and every validity band holds, so time is the only cause.
+because the rule gives them no deciding word; they are discussed [below](#s-is-unread-what-the-extra-time-was). Every
+cell is present and every validity band holds, so time is the only cause.
 
 | Line | Generations 372 / 373 / 374 / 375 at 256 | Score at 256 | W/D/L at 256 | Generations 372 / 373 / 374 / 375 at 100 | Score at 100 | W/D/L at 100 |
 |---|---|---:|---|---|---:|---|
@@ -571,15 +571,17 @@ reads every row's stored prior and child visits:
 | 352–357 only | +1.77% |
 | 369–375 only | +7.75% |
 
-Observation only; it changes no verdict. **The archive copy does not explain the whole gap**: without the
-generations it touched, S would still have been over 5%. Two other parts are visible and neither has a recorded
-cause. One collection of S (generation 358, 18:08) took 374 s against about 250 s; the other three lines'
-generation 359, in the half hour after it, was slow as well. And after the window M returned to its earlier pace
-while S did not.
+Observation only; it changes no verdict. **Leaving those generations out, the gap is still 5.3 to 5.4%.** That is not
+the same as knowing what would have happened without the copy, and the margin over 5% depends on one job, S's slow
+collection of generation 358: with its excess of about 120 s set aside too, the gap is 3.3 to 3.6% (4.4 to 4.5% if M's
+slow collection of generation 359, 314 s, is set aside as well). Two parts of the gap outside the window are visible
+and neither has a recorded cause. One collection of S (generation 358, 18:08) took 374 s against about 250 s; the
+other three lines' generation 359, in the half hour after it, was slow as well. And after the window M returned to its
+earlier pace while S did not.
 
-The operator step's two readings gave nothing to act on: S was +1.56% after round 1 and +2.34% after round 4. The cumulative gap
-stood above 5% once after round 7 and then from round 13 (generation 364) to the end. No equal-time amendment was
-registered before the end seal, and none is now.
+The operator step's two readings gave nothing to act on: S was +1.56% after round 1 and +2.34% after round 4. The
+cumulative gap stood above 5% once after round 7 and then from round 13 (generation 364) to the end. No equal-time
+amendment was registered before the end seal, and none is now (see the [deviations](#deviations-during-the-run)).
 
 **What can be said about S without a new reading. This is an argument about direction, not a verdict; the
 registered word stays UNREAD.** S had more time than M, not less. The equal-time rule of
@@ -615,6 +617,20 @@ lever stays off. Whether such a reading would say HARM or NO CLEAR GAIN is not k
 - **Recount.** A separate recount for this verdict, from the game files only with the estimator re-implemented,
   reproduces every point, SE, bound, interval, block difference and block SD above to better than 1e-12 Elo.
 
+**What the independent review could check.** The reviewer of this text recounted the strength readings from the
+cells' game files and checked the digests, but could not read the run's per-generation records or logs. The
+time-window tables were therefore checked for consistency only (with each other and with the decision file's
+per-line totals), and the mechanism tables and resignation counts not at all.
+
+### Deviations during the run
+
+- **A bulk copy on the run's disk while the run was live** (2026-12-18, 20:18–22:28, by the coordinating session),
+  described [above](#s-is-unread-what-the-extra-time-was). It slowed the lines unequally, S the most.
+- **No equal-time amendment was registered for S, although its cumulative gap was above 5% from round 13 to the
+  end.** The operator step names only rounds 1 and 4, and both readings were under 5%, so no rule was broken. A
+  later check would have caught it: round 13 ended at about 20:49 on 2026-12-18, more than four hours before the end
+  seal.
+
 ### Mechanism readings (deciding nothing)
 
 Trunk-gradient shares are one batch per reading and scatter widely (the value share's SD over generations is 0.05
@@ -629,8 +645,8 @@ to 0.08), so the means carry more than any single generation.
 
 - **Value term's share of the trunk gradient.** Arm minus M, paired by generation (± one standard error): A −0.052
   ± 0.018 before the phase and −0.040 ± 0.026 after; S −0.016 ± 0.016 and −0.032 ± 0.020; U +0.006 ± 0.024 and
-  +0.002 ± 0.017. So it fell on A, by dilution: the value term's own gradient norm was not lower there (0.39 against
-  M's 0.33). On S a fall is not resolved.
+  +0.002 ± 0.017. So it fell on A, clearly before the phase and not resolved after it. That is dilution: the
+  value term's own gradient norm was not lower there (0.39 against M's 0.33). On S a fall is not resolved.
 - **Auxiliary heads**, parameter norm at the fork and at the end: `policy_soft` on A 9.41 → 11.29, `policy_future`
   on U 13.21 → 18.68.
 - **S's weights**, over the 24 collected generations: min 0.5, p50 0.85–0.91, p99 2.27–2.60, largest 3.78–5.17, mean
@@ -663,10 +679,12 @@ The one held-out difference that stands clear of its scatter is S's policy CE, 0
 - **One control for three arms.** The arm readings are not independent. From the per-opening scores, the sampling
   errors of A − M and S − M correlate at 0.48 at 256 and 0.45 at 100, and any snapshot luck in M's four nets is
   shared in full. It shows in the blocks at 256: all three arms read best in the block where M scored lowest
-  (generation 375). So the negative readings of A and S are not two separate pieces of evidence.
-  One check that does not use M, not registered and deciding nothing (± one standard error, panel sampling only):
-  A − U is −14.9 ± 7.7 and S − U −16.8 ± 8.1 at 256, −35.2 ± 8.1 and −30.2 ± 8.3 at 100. A lucky M alone would not
-  produce that, though a lucky U could.
+  (generation 375). So the negative readings of A and S are not two separate pieces of evidence. One check that does
+  not use M, not registered and deciding nothing (± one standard error, panel sampling only): A − U is −14.9 ± 7.7
+  and S − U −16.8 ± 8.1 at 256, −35.2 ± 8.1 and −30.2 ± 8.3 at 100. With the record's own bound, which adds the
+  snapshot term, they are [−35.4, +5.6] and [−37.9, +4.4] at 256, both including zero, and [−56.3, −14.1] and
+  [−51.6, −8.8] at 100, both excluding it. A lucky M alone would not produce such differences, though a lucky U
+  could.
 - **Why A reads low, and why S's points are low, is not established.** Hypotheses the readings allow: (a) on A the added term dilutes
   the value term's share of the trunk gradient, on a line whose value weight was chosen at the old shares; for S
   this is weak, since the fall is not resolved; (b) S fits the unweighted policy target worse (the CE above),
@@ -674,12 +692,12 @@ The one held-out difference that stands clear of its scatter is S's policy CE, 0
   PUCT, and its surprise weighting resamples whole rows, while here the Gumbel target already covers every legal move
   and only the policy term is weighted; (d) chance, including the shared M. Nothing here separates them.
 - **Pace of line M, observation only.** VM's panel played V348–351 on the same opening chunks, block by block, at the
-  same rungs; the settings files differ only in the net, the revision, the label and the start time. With the panel's
-  estimator, M 372–375 minus V348–351 is +17.6 [+2.1, +33.2] at 256 (0.5345 against 0.5092) and +11.7 [−4.4, +27.8]
-  at 100 on the plain interval; with the snapshot term (±21) both include zero. Over 24 generations that is about
-  +0.7 and +0.5 Elo a generation, against VM's +0.58 and +0.48, so M does not stand out as a lucky control. It
-  decides nothing: the contrast was not registered, it has no control line, and V348–351 are also the nets VM's
-  own pace was measured on.
+  same rungs; the settings files differ only in the net, the revision, the label and the start time. With the
+  panel's estimator, M 372–375 minus V348–351 is +17.6 [+2.1, +33.2] at 256 (0.5345 against 0.5092) and +11.7 [−4.4,
+  +27.8] at 100 on the plain interval; with the snapshot term they are [−3.2, +38.5] and [−9.6, +33.0], and both
+  include zero. Over 24 generations that is about +0.7 and +0.5 Elo a generation, against VM's +0.58 and +0.48. This
+  reading neither shows nor excludes a lucky M. It decides nothing: the contrast was not registered, it has no
+  control line, and V348–351 are also the nets VM's own pace was measured on.
 
 **Limits.** One run, one seed and one fork a line. The levers were tried at one setting each, on a net already 351
 generations old, and only in the learn step. Stockfish at these two settings is the only opponent, and no direct
