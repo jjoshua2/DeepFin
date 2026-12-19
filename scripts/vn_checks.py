@@ -45,12 +45,12 @@ N = 24  # generations of M, W, T, P
 # section). SMOKE_CONFIRMED is set by the commit that records a second smoke, with everything the record lists under
 # "What a smoke must show before the claim": COVERAGE_FLOOR against a real collect with #2052, T's generation B+2
 # with the target in both window generations, and this module's own checks run on that real output. The claim refuses
-# until then. An edit here is an edit of three blocks (this one, the block of the same name in tests/test_vn.py, the
-# record's) and, when the flag is set, of the texts tests/test_vn_record.py names as out of date.
+# without it. An edit here is an edit of three blocks (this one, the block of the same name in tests/test_vn.py, the
+# record's) and, when the flag changes, of the texts tests/test_vn_record.py ties to it.
 T_WEIGHT = 0.25  # the short-term value term's weight in T's objective
 N_H = 13  # H's generations: floor(24 / r), r = whole-job seconds of one 32/200 generation over one 16/100 one
 COVERAGE_FLOOR = 0.99  # the least share of a T collect's stored rows that must carry the short-term value target
-SMOKE_CONFIRMED: bool = False
+SMOKE_CONFIRMED: bool = True
 # ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 
 # ── The lines table ────────────────────────────────────────────────────────

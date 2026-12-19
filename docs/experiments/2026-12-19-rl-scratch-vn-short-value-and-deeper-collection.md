@@ -7,12 +7,12 @@ in one interleaved run, wave 2 of step 1 and step 2 of the
 missing: a supervisor that accepts a sealed VK run as parent. Mechanics are VK's; where this run differs from VK or
 from the plan it is listed under [Deviations from the plan](#deviations-from-the-plan).
 
-**The run cannot start yet.** The pre-launch amendment below (2026-12-19) sets the short-term value term's weight
-`T_WEIGHT` and the deeper-collection line's generation count `N_H` from a finished GPU smoke, reads every deciding
-contrast at equal elapsed time, and adds a floor on the share of rows that carry T's target. A second smoke must
-confirm the floor and show what the first did not ([list](#what-a-smoke-must-show-before-the-claim)). Until that is
-recorded, `SMOKE_CONFIRMED` in [`scripts/vn_checks.py`](../../scripts/vn_checks.py) is false and the claim refuses
-(`vn_control.claim`, before the permit is used and before the run directory exists).
+**The pre-launch conditions are met; nothing is launched.** The pre-launch amendment below (2026-12-19) sets the
+short-term value term's weight `T_WEIGHT` and the deeper-collection line's generation count `N_H` from a finished GPU
+smoke, reads every deciding contrast at equal elapsed time, and adds a floor on the share of rows that carry T's
+target. A [second smoke](#the-second-smoke-2026-12-19-at-main-f77d825ad) confirmed the floor and showed what the first
+did not, so `SMOKE_CONFIRMED` in [`scripts/vn_checks.py`](../../scripts/vn_checks.py) is true. The claim refuses
+without it (`vn_control.claim`, before the permit is used and before the run directory exists).
 
 ## Pre-launch amendment
 
@@ -22,12 +22,12 @@ BLOCK"): the table in `scripts/vn_checks.py`, its copy in `tests/test_vn.py`, an
 the constants, the tolerance and the smoke's times, and fails if any of them disagree. No sentence outside this
 section states a value that depends on `T_WEIGHT` or `N_H`.
 
-**Still open before launch:** `SMOKE_CONFIRMED`, set only when a second smoke has shown **all** of the open items of
-[the list below](#what-a-smoke-must-show-before-the-claim): the coverage floor on a real collect with #2052, T's
-generation B+2 with the target in both window generations, and VN's own checks run on that real output.
-`COVERAGE_FLOOR` is the only value that smoke may change. The commit that records it edits the three blocks **and**
-the text that is then out of date: "The run cannot start yet" above, this paragraph, the open items of the list, and
-the VN line of the [index](README.md). `tests/test_vn_record.py` fails while the flag and those texts disagree.
+**Confirmed before launch.** `SMOKE_CONFIRMED` is set by the commit that records the [second
+smoke](#the-second-smoke-2026-12-19-at-main-f77d825ad), which showed **all** of the items still open in [the list
+below](#what-a-smoke-must-show-before-the-claim): the coverage floor on a real collect with #2052, T's generation B+2
+with the target in both window generations, and VN's own checks run on that real output. `COVERAGE_FLOOR` was the only
+value it could change, and it stays. `tests/test_vn_record.py` fails if the flag is taken back without the texts that
+go with it.
 
 **The roster.** [VK's verdict](2026-12-18-rl-scratch-vk-katago-arms.md#verdict-on-2026-12-19) adopts no arm
 (`next_main_line` M, `clear_gains` empty, S UNREAD), so this run's lines are **M, T and H, and the control C is M**. W
@@ -41,7 +41,7 @@ code still covers them.
 | `T_WEIGHT` | 0.25 |
 | `N_H` | 13 |
 | `COVERAGE_FLOOR` | 0.99 |
-| `SMOKE_CONFIRMED` | False |
+| `SMOKE_CONFIRMED` | True |
 | H's generations follow rounds | 2, 4, 6, 8, 10, 12, 13, 15, 17, 19, 21, 23, 24 |
 | H's generations | B+1 … B+13 |
 | H's own last four | B+10 … B+13 |
@@ -124,7 +124,7 @@ the collect's sealed `stats.json` (`short_value`, counted off the written rows) 
 the child before it trains and again by the supervisor. The smoke's collect would be rejected on both. Like every
 rejected generation it is terminal for the whole run; T's first collect is the run's second generation job, so a
 broken pin shows within about a quarter of an hour of GPU time. The share and the counts are in every `health` line of
-T. The floor waits for the second smoke, one real collect with #2052, which should flag every row.
+T. The second smoke's two collects of T, with #2052, stored the target on every one of their rows, so the floor stays.
 
 ### Equal time for every arm
 
@@ -152,18 +152,50 @@ is below 1.81 or above 1.92, and the two estimates of r, 1.82 and 1.74, lie on b
 each, 1.23 and 2.02 minutes a cell (VM's: 1.29 and 2.10). By the clock VK's block, pilot included, took 10% longer
 than its matches (4.28 h against 3.90).
 
+### The second smoke (2026-12-19, at main f77d825ad)
+
+A pre-launch observation, not a result of this run: VN's lines M, T and H forked from the sealed run VK (B = 375) with
+VN's own code, as single jobs: T's generations B+1 and B+2, H's B+1 and M's B+1 (smoke script sha256
+`da62efc7fd1b0445…`). All 61 of VN's checks that it runs passed (exit 0), the offline ones also under CPython 3.13
+with a CPU-only torch, and the sealed run was unchanged before and after. M's and T's collects of B+1 played the same
+games (`first_generation_games`).
+
+| T | B+1 (376) | B+2 (377) |
+|---|---|---|
+| Rows with the target, of the collect's rows | 68,930 of 68,930 (100%) | 70,463 of 70,463 (100%) |
+| Games with a gap: Stockfish ply, two records, no record | 0, 0, 0 | 0, 0, 0 |
+| Plies with one legal move | 1,788 | 1,830 |
+| Rows with the target in the phase, newest generation: trained + held out | 65,723 + 3,207 | 66,879 + 3,584 |
+| The same, older generation: trained | 0 (the parent's rows) | 65,723 |
+| Short value's share of the trunk gradient after the phase | 0.058 | 0.126 |
+| Its gradient norm over the value term's | 0.17 | 1.73 |
+
+**An observation, and the reading to watch in the run:** the short value's share of the trunk gradient after the phase
+rises from the first, mixed window to the second, and its ratio to the value term from 0.17 to 1.73; in the second the
+value term's own share was low (0.073). The probe reads one batch a phase, so this is no trend. The first smoke's
+phase at the same weight read 0.147 and 0.43.
+
+**`N_H` stays 13.** Whole-job seconds, the gate check included: M 332.55, T 349.16 and 345.16, H 595.81. Over this
+smoke's own M, r is 1.792 and the floor 13; over line M's mean job in VK (354.6 s) it is 1.68, which would give 14.
+The ratio within one session is the one used: M's job here took 6.2% less than VK's mean, and T's two took 1.5% and
+2.7% less, so this session simply ran faster. Little rests on the choice: the time match uses whole generations of
+sealed job time either way, and 13 against 14 moves H's deciding generation by at most one and C's by at most two, to
+the same elapsed time. T's jobs took 5.0% and 3.8% longer than M's. At r = 1.792 C is read at B+20 … B+23, so the
+panel needs the budgeted 192 cells.
+
 ### What a smoke must show before the claim
 
-The three cases no test runs end to end, as registered, and what the first smoke left to a second:
+The three cases no test runs end to end, as registered, and what the first smoke left to a second. All are shown:
 
-1. **T's generation B+1 on a real parent generation B** (the mixed first window). Shown, at the learn step: the phases
-   above. **Open: the same on a collect with #2052, at or above the coverage floor.**
-2. **T's generation B+2**, both window generations with the target. **Open: not in the first smoke.**
+1. **T's generation B+1 on a real parent generation B** (the mixed first window). Shown by the first smoke at the
+   learn step, and by the second on a collect with #2052, above the coverage floor.
+2. **T's generation B+2**, both window generations with the target. Shown by the second smoke: the older generation's
+   training rows with the target are those of its own phase.
 3. **One H generation at 200 / 32 with four processes**, its game numbers inside the audit's bands. Shown above.
    `buffer_full_flushes` is 0 in the sealed statistics of both smoke collects, and a collect refuses to seal above 0.
-4. **VN's own checks on real output.** **Open: run on the second smoke's files, not on fixtures**: `collect_live` on
-   T's sealed `stats.json` and collect manifest, and `lever_live` on T's train summaries of B+1 and B+2, with the row
-   counts `short_value_rows_trained` compares.
+4. **VN's own checks on real output.** Shown by the second smoke, on its sealed files: `collect_live` on T's
+   `stats.json` and collect manifests, `lever_live` on T's train summaries of B+1 and B+2, and the row counts
+   `short_value_rows_trained` compares; H's and M's B+1 passed theirs.
 
 **Launch dependency.** The parent is run `VK-20261218` once it has ended (exit 0), been verified, and been read on its
 own panel: VN needs VK's end seal and VK's written decision file. The pin must contain this amendment with
@@ -430,8 +462,9 @@ at equal GPU time; the reading at equal generations is reported beside it.
 - **A contrast unread on time is known from the end seal. Read it there, before the pilot** (`vn_panel.py times`, the
   first step of the block below; it stops the block when a contrast is unread on time). Any amendment for it is
   written and registered **before the pilot is played**: the arm's equal-generation cells are still played, so after
-  the panel its scores would be known to whoever chooses the generations. With no amendment by then the contrast stays
-  UNREAD.
+  the panel its scores would be known to whoever chooses the generations. Such an amendment needs its own panel
+  script: the registered one plans no time-matched cells for that contrast and refuses cells outside its plan. With no
+  amendment by then the contrast stays UNREAD.
 - **Cells played** are the union of what every reading needs, each (line, generation, depth, chunk) once: both sides
   of every time-matched contrast, and both sides of every equal-generation reading (below). The counts are in the
   amendment section. Each cell is played by `scripts/bt4_node_odds_match.py` with the arguments of a VK panel cell.
