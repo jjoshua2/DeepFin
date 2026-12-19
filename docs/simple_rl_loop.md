@@ -1471,7 +1471,10 @@ value). A collect without Stockfish games should show 0 rows without a target an
 0 games with a gap; anything else is a recording fault and biases the trained
 rows toward the late part of some games. Each `games.jsonl` line carries its game's
 own `short_value` (`gap_ply`, `gap_cause`, `single_reply_plies`), so a loss can be
-traced to the ply.
+traced to the ply. A game left undecided at the ply cap on the strict tablebase
+route is censored: it has no result, so finalize builds no rows and no targets for
+it. Its `short_value` is `null`, and it enters none of the counts above (it is
+counted in `unresolved_games`). A game with rows and no record stops the collect.
 
 **Train: `--w-short-value W`, `--short-value-horizon H` (default 8).** Soft
 cross-entropy of a 3-logit head to the stored target of the one horizon `H`,

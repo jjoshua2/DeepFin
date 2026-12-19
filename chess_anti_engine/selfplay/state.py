@@ -898,8 +898,9 @@ class SelfplayState:
     strict_tb_witnesses: dict[int, TablebaseWitness] = field(default_factory=dict)
     strict_tb_policy_abstained: dict[int, list[int]] = field(default_factory=dict)
     # GameConfig.short_value_horizons only (empty otherwise): how far the short-term value targets of the game just
-    # finalized in this slot reach (finalize._short_value_coverage). Written by every finalize, read by the
-    # provenance callback of the same finalize.
+    # finalized in this slot reach (finalize._short_value_coverage). Written by every finalize that builds the
+    # game's samples, read by the provenance callback of the same finalize; a game censored on the strict route
+    # builds none and has no entry.
     short_value_coverage: dict[int, dict[str, Any]] = field(default_factory=dict)
     # Per-slot incremental replay behind `strict_tb.full_history_board`. A
     # derived cache, never state: every entry is checked against the slot's

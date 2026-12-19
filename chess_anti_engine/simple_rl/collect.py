@@ -2107,6 +2107,12 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         samples = pending.pop(int(audit.game_id), [])
         if len(samples) != int(audit.retained_samples):
             raise ValueError("sample callback and provenance disagree on retained rows")
+        # Finalize records the coverage whenever it builds a game's rows, so a game without a record built none (the
+        # strict route censors a game undecided at the ply cap). Rows without a record are a fault, never a null.
+        coverage = state.short_value_coverage.get(int(audit.start.slot)) if settings.short_value_horizons else None
+        if settings.short_value_horizons and samples and coverage is None:
+            raise ValueError(f"collect process {spec.proc}: game {int(audit.game_id)} has {len(samples)} rows but "
+                             "finalize recorded no short-term value coverage for it")
         line = audit.start.root_fen + " | " + " ".join(audit.start.opening_moves)
         ordinal = int(audit.start.start_ordinal)
         dole_index = doled[ordinal]  # every game of the call takes the next doled opening
@@ -2155,9 +2161,9 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 } if settings.sf_opponent_one_in else {}),
             # Only with resign on, so a collect without it writes the same bytes.
             **({"resign": _resign_record(trigger, str(audit.result))} if resign_on else {}),
-            # Likewise: how far the game's short-term value targets reach (finalize._short_value_coverage).
-            **({"short_value": state.short_value_coverage[int(audit.start.slot)]}
-               if settings.short_value_horizons else {}),
+            # Likewise: how far the game's short-term value targets reach (finalize._short_value_coverage); null for
+            # a game that built no rows.
+            **({"short_value": coverage} if settings.short_value_horizons else {}),
         })
         if trigger is not None:
             resign_seen["triggered"] += 1
@@ -3353,16 +3359,17 @@ def generation_stats(collect_dir: Path, *, previous: list[Path], generation: int
     if settings is not None and settings.short_value_horizons:
         # Counted off the written rows' own flag (0 when no shard carries the field), never off the setting.
         flagged = int(row_stats.get("short_value_rows", 0))
-        if any("short_value" not in g for g in games):
-            raise ValueError("short_value_horizons is on but a game records no short-term value coverage: part of "
-                             "this collect was played by an older revision; redo the collect")
-        # Per game, what finalize found (games.jsonl).
+        # Per game, what finalize found (games.jsonl). A null is a game that built no rows: counted in none of these.
+        if any("short_value" not in g or (g["short_value"] is None and g["rows"]) for g in games):
+            raise ValueError("short_value_horizons is on but a game records no short-term value coverage: redo the "
+                             "collect")
+        covered = [g["short_value"] for g in games if g["short_value"] is not None]
         gaps = dict.fromkeys(SHORT_VALUE_GAP_CAUSES, 0)
-        for g in games:
-            if g["short_value"]["gap_cause"] is not None:
-                gaps[g["short_value"]["gap_cause"]] += 1
+        for c in covered:
+            if c["gap_cause"] is not None:
+                gaps[c["gap_cause"]] += 1
         stats["short_value"] = {"horizons": list(parse_short_value_horizons(settings.short_value_horizons)),
                                 "rows": flagged, "of_rows": n, "rows_without_target": n - flagged,
                                 "games_with_gap": gaps,
-                                "single_reply_plies": sum(g["short_value"]["single_reply_plies"] for g in games)}
+                                "single_reply_plies": sum(c["single_reply_plies"] for c in covered)}
     return stats
