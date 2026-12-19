@@ -1,0 +1,114 @@
+# Run GPF: same-net UCI matches, near-sequential PUCT seat against Gumbel seat. Registered in
+# docs/experiments/2026-12-18-uci-gumbel-vs-puct-play.md (amendment of 2026-12-19). Run from a file:
+# STAGE=setup, then smoke, then check, then run. A stage may be started again: a cell with a reading is skipped, and a
+# cell directory without one stops the launcher, because a cell is never resumed.
+set -euo pipefail
+die() { echo "gpf: $*" >&2; exit "${RC:-2}"; }
+for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
+  [[ ! -v $v ]] || die "$v is set: this run takes no gate bypass and no live config"
+done
+for v in W PIN PY OPEN TB NET_S NET_S_SHA O STAGE; do
+  [[ -n "${!v:-}" ]] || die "$v is not set"
+done
+export PYTHONUTF8=1   # the engines' replies carry a dash that must reach the log as UTF-8
+cd "$W" || die "cannot enter the worktree $W"
+[[ -z "$(git status --porcelain)" ]] || die "the worktree $W is not clean"
+[[ "$(git rev-parse HEAD)" == "$PIN" ]] || die "the worktree is at $(git rev-parse HEAD), not at PIN $PIN"
+"$PY" -c 'import chess, sys; sys.exit(0 if chess.__version__ == "1.11.2" else 1)' \
+  || die "python-chess must be 1.11.2: the proof of search depends on how that version sends options and logs replies"
+READER="$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt"
+
+PF="UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2"   # PUCT seat
+GL="Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,Threads=3"
+SMOKE_LIMIT_S=3600   # wall limit of one smoke cell (two games)
+CHECK_LIMIT_S=14400  # wall limit of the 100-game check
+
+opts() {  # opts <a|b> <k=v,...>: the seat's options in order, SyzygyPath added, Threads last
+  local list x; IFS=, read -ra list <<< "$2"
+  for x in "${list[@]:0:${#list[@]}-1}" "SyzygyPath=$TB" "${list[-1]}"; do printf -- '--option-%s\0%s\0' "$1" "$x"; done
+}
+play() {  # play <dir> <limit s> <nodes> <book> <offset> <pairs>; writes match.rc
+  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/scratch.pt --device cuda --no-compile" rc=0
+  local -a a b
+  mapfile -d '' -t a < <(opts a "$PF"); mapfile -d '' -t b < <(opts b "$GL")
+  mkdir -p "$d"
+  PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$2" "$PY" -u scripts/match_vs_uci.py \
+    --engine-a "$eng" --engine-b "$eng" --label-a puct --label-b gumbel \
+    --nodes "$3" --games $((2 * $6)) --openings "$O/openings_$4.txt" --openings-offset "$5" --openings-limit "$6" \
+    --max-plies 600 --draw-rule threefold --syzygy-adjudicate-path "$TB" "${a[@]}" "${b[@]}" \
+    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" \
+    > "$d/match.log" 2>&1 || rc=$?
+  echo "$rc" > "$d/match.rc"
+}
+cell() {  # cell <dir> <limit s> <nodes> <book> <offset> <pairs>: play it once and read it; its exit code is the reader's
+  local d=$1 i
+  [[ ! -e "$d" ]] || die "$d exists without a reading: move it aside under a dated note in the record, then start again"
+  for i in $(seq 1 30); do   # a gate refusal before any game (rc 8, no game log) is not an attempt
+    play "$@"
+    if [[ "$(cat "$d/match.rc")" != 8 || -e "$d/games.jsonl" ]]; then
+      "$PY" "$O/gpf_read.py" "$d" "$3" "$6" pucv "$PF" gumbel "$GL" > "$d/read.json" && return 0 || return 1
+    fi
+    mkdir -p "$O/refused"; mv -T "$d" "$O/refused/$(basename "$d").$(date +%s).$i"; sleep 20
+  done
+  RC=8 die "the GPU gate refused $(basename "$d") 30 times in ten minutes and nothing was played; free the GPU and start STAGE=$STAGE again"
+}
+
+if [[ $STAGE == setup ]]; then
+  [[ ! -e "$O" ]] || die "$O exists: setup needs a new directory"
+  mkdir "$O"; echo "$PIN" > "$O/revision.txt"
+  "$PY" -c 'import sys, chess; print(sys.version.split()[0], chess.__version__)' > "$O/interpreter.txt"
+  cp "$NET_S" "$O/scratch.pt"; cp "$READER" "$O/gpf_read.py"
+  "$PY" - "$OPEN/eval.jsonl" "$O" <<'PYEOF'
+import hashlib, json, sys
+rows = [json.loads(l)["line"] for l in open(sys.argv[1], encoding="utf-8")]
+assert len(rows) == 4000 and len(set(rows)) == 4000
+for name, mod, rem in (("256", 8, 3), ("400", 8, 7), ("check", 80, 1), ("smoke", 800, 2)):
+    pick = sorted((r for i, r in enumerate(rows) if i % mod == rem), key=lambda r: hashlib.sha256(r.encode()).hexdigest())
+    open(f"{sys.argv[2]}/openings_{name}.txt", "w", encoding="utf-8").write("\n".join(pick) + "\n")
+PYEOF
+  sha256sum --strict -c <<EOF || die "the net, the reader or an opening file does not match its registered sha256"
+$NET_S_SHA  $O/scratch.pt
+df892d702ebbdaaf15312b1bd85e4ec2e37a18916d96b2998f607b3afebb2589  $O/gpf_read.py
+1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
+4f698441d4ac9178a8761e86b28201518bc6b80755ccdd26c654b2e95941ef04  $O/openings_256.txt
+f262b832eb537673d3d2d1a783b7afd6f4df6d749e28dce93f78e5dd55c11e5f  $O/openings_400.txt
+ca58437ed3bb25355133d6a3dd4848f0f7ae289870eccee1674f1711f4bc88c9  $O/openings_check.txt
+afa61f009910e6177a4e680d9beb6fd09585fea5aa148041194992fa72beb11f  $O/openings_smoke.txt
+EOF
+  exit 0
+fi
+[[ "$(cat "$O/revision.txt" 2>/dev/null)" == "$PIN" ]] || die "$O was not set up at this PIN: run STAGE=setup first"
+if [[ $STAGE == smoke ]]; then   # one opening pair per node count, on openings no counted game uses
+  rc=0; k=0
+  for n in 256 400; do
+    d="$O/smoke/F$n"
+    [[ -e "$d/read.json" ]] || cell "$d" "$SMOKE_LIMIT_S" "$n" smoke "$k" 1 || true
+    echo "== smoke F$n"; cat "$d/read.json"; k=$((k + 1))
+    grep -q '"verdict": "SMOKE OK"' "$d/read.json" || rc=1
+  done
+  exit "$rc"
+elif [[ $STAGE == check ]]; then   # 50 pairs at 256 nodes; it also measures the pace that sizes the counted cells
+  grep -q '"verdict": "SMOKE OK"' "$O/smoke/F256/read.json" && grep -q '"verdict": "SMOKE OK"' "$O/smoke/F400/read.json" \
+    || die "the smoke did not pass at both node counts"
+  [[ -e "$O/check/read.json" ]] || cell "$O/check" "$CHECK_LIMIT_S" 256 check 0 50 || true
+  cat "$O/check/read.json"
+  "$PY" "$O/gpf_read.py" check "$O/check/read.json" "$O/smoke/F256/read.json" "$O/smoke/F400/read.json" > "$O/check.json" || { cat "$O/check.json"; exit 1; }
+  cat "$O/check.json"
+elif [[ $STAGE == run ]]; then
+  grep -qE '"check": "(CONFIRMED|BETWEEN)"' "$O/check.json" 2>/dev/null \
+    || die "the check is missing, unread or REFUTED: no counted game is played"
+  mkdir -p "$O/readings"
+  for n in 256 400; do
+    [[ ! -e "$O/readings/F$n.json" ]] || { echo "== F$n: already read, skipped"; continue; }
+    read -r pairs limit < <("$PY" -c 'import json, sys; c = json.load(open(sys.argv[1]))["cells"][sys.argv[2]]; print(c["pairs"], c["wall_limit_s"])' "$O/check.json" "F$n")
+    if (( pairs == 0 )); then echo "== F$n: not started, too slow for 200 pairs; UNREAD"; continue; fi
+    echo "== F$n: $pairs pairs, wall limit $limit s"
+    cell "$O/cells/F$n" "$limit" "$n" "$n" 0 "$pairs" || true   # an invalid cell reads UNREAD; the next cell still runs
+    cp "$O/cells/F$n/read.json" "$O/readings/F$n.json"
+    echo "== F$n: $(grep -m1 '"verdict"' "$O/readings/F$n.json" || echo 'no reading')"
+  done
+  "$PY" "$O/gpf_read.py" gate "$O/readings/F256.json" "$O/readings/F400.json" > "$O/gate.json"
+  cat "$O/gate.json"
+else
+  die "STAGE must be setup, smoke, check or run"
+fi

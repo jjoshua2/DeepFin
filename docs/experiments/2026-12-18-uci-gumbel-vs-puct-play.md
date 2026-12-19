@@ -1,5 +1,9 @@
 # 2026-12-18 · GP · Does our PUCT play as well as our Gumbel at 256 and 400 nodes, with one net?
 
+**Status, 2026-12-19.** Launched on 2026-12-19 at 09:20. Its PUCT cells are not read, because they measured our batching
+and not PUCT. A fair test is registered in the [amendment](#amendment-of-2026-12-19-the-first-match-is-not-read-and-a-fair-one-is-registered)
+and is not launched. The text from here to the amendment, and after it, is the original registration.
+
 **Registration, before any GPU work. Not launched.** A coordinator who did not write this record reviews it, merges
 it and starts it. This is step 3a of the
 [plan](2026-12-18-rl-scratch-katago-arms-then-depth-plan.md#step-3--gumbel-vs-puct-at-256-and-400-searches)
@@ -12,6 +16,191 @@ therefore proves the search in two parts. At engine start it reads each engine's
 reach the match log through python-chess. Inside a game it accounts for every move that ran fewer than N nodes,
 from the banked games. It stops at the smoke if either part fails. The harness change that would give a direct
 per-move proof is listed [below](#the-gap-and-the-change-that-would-close-it) and is not made here.
+
+## Amendment of 2026-12-19: the first match is not read, and a fair one is registered
+
+**The first match's PUCT cells (S256, S400, B256, B400) are not evidence about PUCT, and the plan's gate is not read
+from them.** At 256 nodes their PUCT seat measured our batching, not PUCT. The rest of this record, apart from this
+section, is the registration that was launched on 2026-12-19 at 09:20. It is kept as written, except for one corrected
+table entry (the root's first-play value) and a note in its last section, both dated. A `gate.json` from that run, if
+one is ever written, is void.
+
+**Who decided what, and after seeing what.** At 246 games of S256 PUCT had 7 wins, 13 draws and 226 losses (score
+0.055). The diagnosis below was made then, while the match was running. The coordinator decided to stop the match
+after seeing both the diagnosis and that score. So this is a change after an unwelcome result, and it is recorded as
+one. What carries it is the mechanism in the table, which can be checked without the score.
+
+### What was wrong
+
+The PUCT seat kept two batches of 32 leaves in flight and counted each waiting visit as three losses. When a descent
+reached a leaf that was still waiting for its result, the leaf was evaluated and counted again. At 256 nodes that
+makes a search two moves deep over nearly every root move:
+
+| Offline, 256 nodes, fresh tree | The match's PUCT seat | PUCT, one node at a time |
+|---|---:|---:|
+| Distinct evaluations | 221 | 256 |
+| Root moves visited | 34 | 8 |
+| Visits on moves with prior below 1% | 80 | 2 |
+| Mean / deepest line, plies | 2.2 / 4 | 6.2 / 13 |
+| Plays the raw policy's first move | 94% | 68% |
+| Win probability lost per move, by Stockfish | 0.024 | 0.012 |
+
+Means over 84 positions of the first match's games (the last row over 120; paired difference 0.013 ± 0.010). The
+evaluations are a numpy copy of the scratch net driving the repo's own C tree, on the CPU. That copy played the first
+moves of the running match: 24 of 24 for the PUCT seat, 23 of 24 for the Gumbel seat. In the match itself the PUCT
+seat played the raw policy's first move on 90.9% of 1,818 moves, the Gumbel seat on 59%.
+
+**A lead, not a result.** In offline games against the loop-shape Gumbel one-node-at-a-time PUCT scored 23 wins and 2
+losses, and the match's PUCT setting 0 wins and 12 losses. Both arms were stopped early, with 25 of 60 and 12 of 24
+games finished, and the games that finish early are the short, decisive ones. The direction is a lead; the size is not a reading.
+
+### The fair PUCT seat
+
+`VLStopAtPending=true` (new, off by default) keeps one batch in flight and ends it at the first descent that reaches a
+waiting leaf. That descent leaves no trace in the tree; it is not evaluated and not counted. With `PUCVPendingMode=virtual-mean` and
+`VLossWeight=1` a waiting visit counts as a visit at the mean value instead of as three losses. `VLGather` stays 32,
+the smallest value the option takes: batches end at a collision long before 32, so a lower minimum was not needed.
+
+The new code, offline against one node at a time on the same 48 positions (256 nodes, fresh tree; not used for the
+table above):
+
+| PUCT seat | Root visits that differ | Same move | Batches a move | Leaves evaluated twice |
+|---|---:|---:|---:|---:|
+| **Fair seat, `VLGather` 32** | **1.3%** | **48 of 48** | **39** | **0** |
+| The same with a cap of 8 | 1.0% | 48 of 48 | 49 | 0 |
+| The same with a cap of 4 | 0.9% | 47 of 48 | 74 | 0 |
+| The first match's seat | 42% | 35 of 48 | 8 | 36 |
+
+"Root visits that differ" is the mean share of the 256 visits that would have to move to another root move. At 400
+nodes, on 24 positions, the fair seat differs by 2.9% (one position by 31%), plays the same move on 23 of 24 and needs
+55 batches; the first match's seat differs by 35% and plays the same move on 17 of 24. This shows closeness to
+one-node-at-a-time PUCT, not strength: no game has been played with the new code.
+
+### Fair test
+
+| Cell | Net | Nodes | Seat A | Seat B | Opening pairs | Role |
+|---|---|---:|---|---|---:|---|
+| check | scratch | 256 | PUCT, fair seat | Gumbel, the scratch loop's shape | 50 | decides whether the next two run; sets their size by pace |
+| F256 | scratch | 256 | PUCT, fair seat | Gumbel, the scratch loop's shape | 500, or fewer by pace | verdict, gate |
+| F400 | scratch | 400 | PUCT, fair seat | Gumbel, the scratch loop's shape | 500, or fewer by pace | verdict, gate |
+
+- **PUCT seat, in this order**: `UseVL=true`, `VLGather=32`, `VLStopAtPending=true`,
+  `PUCVPendingMode=virtual-mean`, `VLossWeight=1`, `SyzygyPath`, `Threads=2`. The Gumbel seat is unchanged from S256.
+- **Net**: the playing average of the newest sealed generation of the scratch main line when the smoke starts, its
+  SHA256 from that generation's train manifest, written in the launch note. Both cells use the one file.
+- **Openings**: none from the first match, whose games were used for the diagnosis. Rows 3 mod 8 of `eval.jsonl` for
+  F256, 7 mod 8 for F400, 1 mod 80 for the check, 2 mod 800 for the smoke. Each file is ordered by the SHA256 of the
+  line, so any leading part of it covers the whole book.
+- **B256, B400 and SC are not repeated.** They gate nothing. SC has no PUCT seat, so the batching fault does not touch
+  it; if it was played, its reading stands as registered.
+
+**Gate, unchanged.** PUCT is **clearly weaker** if the upper bound of PUCT − Gumbel is below −25 Elo at both 256 and
+400 nodes. In every other outcome, an UNREAD cell included, the fair test does not close the plan's gate. The verdict
+words and the estimator are the ones [registered above the first match](#deciding-yardstick).
+
+**The 100-game check comes first.** Its score for PUCT is read once:
+
+- **above 0.5**: confirms that the batching caused the first result;
+- **below 0.25**: refutes it. The launcher then plays no counted game, the plan's gate stays unread, and the search
+  for another fault goes on;
+- **in between**: neither. F256 and F400 run and decide.
+
+At 50 pairs the score is known to about ±0.09, so the check can separate these two readings and cannot replace the
+counted cells. Its games are never pooled with theirs.
+
+**GPU time is measured, not estimated.** No figure is registered here. The check measures seconds per game at 256
+nodes; the figure for 400 is that one times the ratio of the two smoke cells' seconds per ply. Each counted cell gets
+500 pairs, or as many as fit in eight hours at its pace if that is fewer. Below 200 pairs (about ±32 Elo) a cell is
+not started. The size follows from the pace alone, never from the score. `check.json` states the pace, the pairs, the
+projected seconds and the wall limit (twice the projection); the coordinator copies them into the launch note before
+`run`. Wall limits: one hour per smoke cell, four hours for the check.
+
+### What must be seen for a cell to count
+
+Everything under [Validity](#validity) holds as registered, plus the per-move proof the first match lacked. With
+`VLStopAtPending` on, the engine prints one line before each searched move, filled from the batches it ran, and
+`--info-log-out` (new) banks it per move in `info.jsonl`:
+
+```
+pucv search nodes=256 batches=39 mean_batch=6.56 forwards=39 evals=254 repeat=0 cached=0 terminal=2 collisions=38 stop_at_pending=true pending=virtual-mean vloss=1 gather=32
+```
+
+A cell is UNREAD unless
+
+- **every** PUCT move at the full node count has this line, with `nodes` equal to the cell's count, `repeat` and
+  `cached` 0, `evals` + `terminal` = `nodes`, and the four settings exactly as registered;
+- no other move has one (a Gumbel move, a mate in one, a tablebase answer);
+- at least one batch of the cell ended at a waiting leaf (`collisions` above 0).
+
+The line is withheld when the search failed and a fallback move was played, so such a move fails its cell. This also
+replaces the first match's smoke coverage rule, which rested on inference from node counts.
+
+### What a result above zero would mean
+
+It would be **a play result at equal nodes**: with this net, at this node count, our PUCT chooses better moves than
+the loop's Gumbel shape run in the UCI engine. It would not be
+
+- **evidence about training targets.** The PUCT seat here has no root noise, no move temperature and no policy
+  target. Whether PUCT self-play would train a better net is step 3b, which needs the plan's other conditions and the
+  owner's decision. Nothing here starts it;
+- **a result at equal time.** The fair seat makes many more forward passes: about 39 a move offline, against 8 for
+  the first match's seat and about four or five for Gumbel. So every reading reports seconds per move for both seats
+  (`seconds_per_full_move`) and the batches and forwards per PUCT move (`puct_per_full_move`), and an Elo figure from
+  this test is quoted with them.
+
+### Commands of the fair test
+
+| File | SHA256 |
+|---|---|
+| [`gpf.sh.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt) | `bc543acd11359a9400a713c206f526cec9560da15ad6cdd7797559b6eba8e85e` |
+| [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) | `df892d702ebbdaaf15312b1bd85e4ec2e37a18916d96b2998f607b3afebb2589` |
+
+`W`, `PIN`, `PY`, `OPEN`, `TB`, `NET_S`, `NET_S_SHA` and `O` are as [below](#commands), with a new `O`. `PIN` must
+contain the engine change (`VLStopAtPending`, `--info-log-out`, PR #2054) and this amendment, and `W` needs native
+extensions built at that pin. An older engine or harness fails the smoke: the harness refuses an option the engine
+does not advertise, and its own argument parser refuses the unknown flag.
+
+```bash
+cd "$W" && echo "bc543acd11359a9400a713c206f526cec9560da15ad6cdd7797559b6eba8e85e  docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt" | sha256sum --strict -c
+cp docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt "$O.gpf.sh"
+STAGE=setup bash "$O.gpf.sh"   # CPU: copies and checks the net, the reader and the opening files
+STAGE=smoke bash "$O.gpf.sh"   # GPU: one pair at 256 and one at 400; exit 0 only if both pass
+STAGE=check bash "$O.gpf.sh"   # GPU: 100 games at 256; writes $O/check.json
+STAGE=run   bash "$O.gpf.sh"   # GPU: F256, then F400, then the gate; refuses after REFUTED or an unread check
+```
+
+Each cell is one harness process:
+
+```bash
+ENG="$PY -m chess_anti_engine.uci --checkpoint $O/scratch.pt --device cuda --no-compile"
+PYTHONUTF8=1 PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$LIMIT" "$PY" -u scripts/match_vs_uci.py \
+  --engine-a "$ENG" --engine-b "$ENG" --label-a puct --label-b gumbel \
+  --nodes <N> --games <2 × pairs> --openings "$O/openings_<book>.txt" --openings-offset 0 --openings-limit <pairs> \
+  --max-plies 600 --draw-rule threefold --syzygy-adjudicate-path "$TB" \
+  --option-a UseVL=true --option-a VLGather=32 --option-a VLStopAtPending=true --option-a PUCVPendingMode=virtual-mean \
+  --option-a VLossWeight=1 --option-a SyzygyPath="$TB" --option-a Threads=2 \
+  --option-b Topk=16 --option-b CScale=1.0 --option-b CScaleRoot=-1 --option-b CVisitRoot=-1 --option-b QVisitExpRoot=99 \
+  --option-b VLossWeight=1 --option-b RepetitionDraw=in_tree_twofold --option-b SyzygyPath="$TB" --option-b Threads=3 \
+  --games-out "$D/games.jsonl" --pgn-out "$D/match.pgn" --move-log-out "$D/moves.csv" --info-log-out "$D/info.jsonl" \
+  > "$D/match.log" 2>&1
+"$PY" "$O/gpf_read.py" "$D" <N> <pairs> pucv <options A> gumbel <options B> > "$D/read.json"
+```
+
+The reader is the first match's reader with the per-move counts, seconds per move and the check added; the launcher
+is the first one cut to one net. A cell that dies is UNREAD and kept; it is played again only after its directory is
+moved aside under a dated note here, and never resumed. Before this registration the reader was run on 100 games of
+the first match with invented counts lines: it read them, and it returned UNREAD for each of 13 damaged copies. The
+launcher's stages were run with a stub in place of the harness. Neither has run with the real engine; the smoke is the
+first time.
+
+### What the fair test still does not cover
+
+- The confounds of the first match that are not about batching stand: tree reuse, untuned PUCT constants, the two
+  repetition rules, tablebase probing, one net snapshot, deterministic play
+  ([Confounds and limits](#confounds-and-limits)).
+- Closeness to one-node-at-a-time PUCT was measured on fresh trees. In games the tree is carried between moves.
+- The same batching fault exists at every node count of the default `UseVL` search. How much it costs at thousands of
+  nodes, where the batches are a small part of the tree, has not been measured.
 
 ## Question
 
@@ -52,7 +241,7 @@ the smoke decides.
 | Node limit | `go nodes N` sets only a node bound, no clock. Each move asks for one chunk of `min(ChunkSims 2048, N)` simulations. The reported node count is the simulations completed for that move, not the size of the tree. A move reports fewer than N only in the cases listed under [Moves below N nodes](#moves-below-n-nodes) | `uci/time_manager.py` `limits_from_go`; `uci/search.py` `run`, `_run_one_chunk` |
 | PUCT batches | `N` simulations in batches of `VLGather` (default 512, range 32–4096). The default makes 256 or 400 nodes **one batch**: every descent is chosen before any value returns. At 32 a move is 8 batches at 256 nodes and 13 at 400. Two batches are in flight at a time, so a batch is chosen without the previous batch's values | `mcts/puct_vl.py` `_run_pipelined` |
 | Gumbel batches | One sequential-halving schedule of `N` simulations. With `MinibatchSize` 0 (default) a batch holds up to a whole halving round, so about four or five batches a move at these counts, plus early flushes when two descents meet | `uci/search.py` `_run_gumbel_chunk_inner`; `mcts/_mcts_tree.c` `gss_step` |
-| PUCT constants | lc0 defaults: `CPuct` 1.75, `CPuctFactor` 3.89, `CPuctBase` 38739, `FpuReduction` 0.33, root first-play value 0, `VLossWeight` 3; plays the visit leader | `mcts/gumbel.py` `PLAY_PUCT_DEFAULTS`; `uci/search.py` `_build_pucv` |
+| PUCT constants | lc0 defaults: `CPuct` 1.75, `CPuctFactor` 3.89, `CPuctBase` 38739, `FpuReduction` 0.33, root first-play *reduction* 0, so an unvisited root move starts at its parent's value and not at 0 (corrected 2026-12-19; the entry said "root first-play value 0"), `VLossWeight` 3; plays the visit leader | `mcts/gumbel.py` `PLAY_PUCT_DEFAULTS`; `uci/search.py` `_build_pucv` |
 | Gumbel play shape | `c_scale` 0.025, `c_visit` 50, log root (`c_scale_root` 7, `q_visit_exp_root` −1, `c_visit_root` 900), 32 candidates, `VLossWeight` 3, no root noise, temperature 0; plays the halving survivor. Tuned on SL-era nets at about 8,000 nodes | `mcts/gumbel.py` `PLAY_SEARCH_DEFAULTS`; `mcts/search_options.py` |
 | Tree reuse | Both searches keep the subtree across moves of a game and drop it at `ucinewgame`. No option switches it off | `uci/engine.py` `_sync_tree_root`; `uci/search.py` `advance_root` |
 | The harness | One game at a time, two engine processes, no random numbers. Game `i` gives seat A White when `i` is even and uses opening `i // 2`. It sets options in command-line order, refuses an option the engine does not advertise, then waits for `readyok`. It sends `ucinewgame` before each game and `go nodes N` for each move. It has its own GPU gate; the engines are not gated | `scripts/match_vs_uci.py` `_game_schedule`, `_set_options`, `_open_warm_engine`, `main` |
@@ -439,6 +628,10 @@ and per ply, each seat's count and share of every kind of move, and any other en
   [Moves below N nodes](#moves-below-n-nodes)). The gap this record works around was already known.
 
 ## The gap and the change that would close it
+
+*2026-12-19: part of this exists since PR #2054. `--info-log-out` banks each move's last `info string`, and the fair
+PUCT seat prints its batch counts there ([amendment](#what-must-be-seen-for-a-cell-to-count)). The rest is still not
+made.*
 
 Not made here. In `scripts/match_vs_uci.py`: after the options and before the first game, and again after the last,
 send the engine's `searchconfig` command and write the returned lines per seat beside the game log, with
