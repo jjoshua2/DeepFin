@@ -12,6 +12,10 @@ The family of three arms, the bound and the false-positive statement are unchang
 GAIN, wave 2 adds the pair. The registration is [VK](2026-12-18-rl-scratch-vk-katago-arms.md); the body below is
 left as written.
 
+**2026-12-19:** step 1 wave 1 read: no arm adopted (A and U NO CLEAR GAIN, S UNREAD on elapsed time;
+[VK's verdict](2026-12-18-rl-scratch-vk-katago-arms.md#verdict-on-2026-12-19)); wave 2 runs as part of
+[VN](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md) (registered, not launched).
+
 **Owner direction (2026-12-18).** The project does not go the SL-only or outside-data route: no further SL-base
 experiments ([SLP](2026-12-17-rl-slp-sl-base-scratch-recipe.md) stays DROP). Stockfish-mix games stay parked
 ([VS10](2026-12-10-rl-scratch-gumbel-arm-vs10-stockfish-tenth.md): harm at one depth, not adopted). The gap to
