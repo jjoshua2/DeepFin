@@ -4,7 +4,8 @@
 # again: a cell with a valid reading is skipped, and a cell directory without one stops the launcher, because a cell is
 # never resumed. Exit codes: 0 go on (after check and check2: to run); 1 a smoke, a check or the gate is unread; 2 refused,
 # nothing played; 3 the check reads REFUTED, check2 is next; 4 check2 reads SAME, the offline replay is next; 8 the GPU gate
-# refused for ten minutes, so the same stage may be started again. After anything but 0 the next stage in the list must not start.
+# refused for ten minutes, so the same stage may be started again; 143 stopped by a signal, with nothing left running. After
+# anything but 0 the next stage in the list must not start.
 set -euo pipefail
 die() { echo "gpf: $*" >&2; exit "${RC:-2}"; }
 for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
@@ -19,6 +20,28 @@ cd "$W" || die "cannot enter the worktree $W"
 [[ "$(git rev-parse HEAD)" == "$PIN" ]] || die "the worktree is at $(git rev-parse HEAD), not at PIN $PIN"
 "$PY" -c 'import chess, sys; sys.exit(0 if chess.__version__ == "1.11.2" else 1)' \
   || die "python-chess must be 1.11.2: the proof of search depends on how that version sends options and logs replies"
+# One launcher at a time. The harness inherits the lock, so one that a killed launcher left behind still holds it.
+exec 9> "$O.lock"
+flock -n 9 || die "another launcher, or a harness that one left behind, still holds $O.lock"
+# TERM, INT or HUP: `timeout` leads a process group of its own, which a signal to the launcher or its group does not reach. The
+# only job this shell ever has is that `timeout`. It is signalled through bash's job table (%%), and only while bash has not
+# reaped it, so never by a stale number. The launcher leaves when the group is empty; 143 in match.rc keeps the cut cell UNREAD.
+stop() {
+  trap '' TERM INT HUP
+  local g i; g=$(jobs -pr)
+  if [[ -n $g ]]; then
+    kill -TERM %% 2>/dev/null || true
+    wait "$g" || true
+    for (( i = 1; ; i++ )); do
+      kill -0 -- "-$g" 2>/dev/null || break
+      if (( i == 100 )); then kill -KILL -- "-$g" 2>/dev/null || true; fi   # 20 s after `timeout` itself has ended
+      sleep 0.2
+    done
+    echo 143 > "$d/match.rc"   # play's cell
+  fi
+  exit 143
+}
+trap stop TERM INT HUP
 READER="$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt"
 
 seat() { echo "UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=$1,Threads=2"; }   # PUCT seat
@@ -41,7 +64,8 @@ play() {  # play <dir> <limit s> <nodes> <book> <offset> <pairs> <floor> <weight
     --nodes "$3" --games $((2 * $6)) --openings "$O/openings_$4.txt" --openings-offset "$5" --openings-limit "$6" \
     --max-plies 600 --draw-rule threefold --syzygy-adjudicate-path "$TB" "${a[@]}" "${b[@]}" \
     --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" \
-    > "$d/match.log" 2>&1 || rc=$?
+    > "$d/match.log" 2>&1 &
+  wait "$!" || rc=$?
   echo "$rc" > "$d/match.rc"
 }
 cell() {  # cell <dir> <limit s> <nodes> <book> <offset> <pairs> <floor> <weight>: play it once and read it; returns the reader's exit code
@@ -77,7 +101,7 @@ for name, mod, rem in (("256", 8, 3), ("400", 8, 7), ("check", 80, 1), ("smoke",
 PYEOF
   sha256sum --strict -c <<EOF || die "the net, the reader or an opening file does not match its registered sha256"
 945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c  $O/scratch.pt
-215f843c72ac5a1f4cc3a63ff7bae9a3f1e569d0c151244282f24fa30cee9765  $O/gpf_read.py
+6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2  $O/gpf_read.py
 1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
 4f698441d4ac9178a8761e86b28201518bc6b80755ccdd26c654b2e95941ef04  $O/openings_256.txt
 f262b832eb537673d3d2d1a783b7afd6f4df6d749e28dce93f78e5dd55c11e5f  $O/openings_400.txt

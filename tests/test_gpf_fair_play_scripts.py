@@ -14,8 +14,11 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +36,15 @@ out = os.path.dirname(sys.argv[sys.argv.index("--games-out") + 1])
 cell = "/".join(out.split("/")[-2:])
 with open(os.environ["STUB_PLAN"]) as f:
     plan = json.load(f).get(cell, {})
-if plan.get("refuse"):
-    print("gpu_gate: refused: the GPU is busy")
-    sys.exit(8)
+refused = os.environ["STUB_CALLS"] + ".refused"
+with open(refused, "a+") as f:
+    f.seek(0)
+    if f.read().split().count(cell) < plan.get("refuse", 0):
+        f.write(cell + "\n")
+        print("gpu_gate: refused: the GPU is busy")
+        sys.exit(8)
 
-import csv, math, random, statistics, time
+import csv, math, random, statistics, subprocess, time
 import chess, chess.pgn
 
 
@@ -129,8 +136,14 @@ with open(value("--move-log-out"), "w", newline="") as f:
     writer = csv.DictWriter(f, list(moves[0]))
     writer.writeheader()
     writer.writerows(moves)
-if 2 * finished < games:
+if 2 * finished < games:     # play on until somebody stops it, with one child that takes a second to end, as an engine may
     sys.stdout.flush()
+    child = subprocess.Popen([sys.executable, "-c", "import signal, sys, time\n"
+                              "signal.signal(signal.SIGTERM, lambda *_: (time.sleep(1), sys.exit()))\n"
+                              "print(flush=True)\ntime.sleep(600)"], stdout=subprocess.PIPE)
+    child.stdout.readline()
+    with open(os.environ["STUB_PIDS"], "w") as f:
+        f.write(f"{os.getpid()} {child.pid}\n")
     time.sleep(600)
 if finished > 1:
     points = [(results[2 * k + 1]["score_a"] + results[2 * k + 2]["score_a"]) / 2 for k in range(finished)]
@@ -142,10 +155,30 @@ sys.exit(plan.get("exit", 0))
 WEAK = [0, 0, 0, 0, 0, 0, 0, 1]   # scores 0.125
 EVEN = [1, 0, 0, 1]
 STRONG = [1, 1, 0, 1]
+PUCT = "UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2"
+GUMBEL = ("Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,"
+          "Threads=3")
 
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _block(text: str) -> str:
+    """The one shell block of the record that contains ``text``."""
+    record = (EXPERIMENTS / f"{NAME}.md").read_text(encoding="utf-8")
+    found = [block for block in re.findall(r"(?ms)^```bash\n(.*?)^```$", record) if text in block]
+    assert len(found) == 1
+    return found[0]
+
+
+def _gone(pid: int) -> bool:
+    assert pid > 1
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
 
 
 def _book() -> list[str]:
@@ -166,21 +199,19 @@ def _book() -> list[str]:
 
 
 class Rig:
-    """The launcher in a clean worktree of its own. Only the harness, the engine module, the pause after a gate
-    refusal and the hashes of the net and the book are replaced; the reader's registered hash stays."""
+    """The launcher in a clean worktree of its own. Only the harness, the engine module, the number of gate refusals it
+    takes and the pause between them, and the hashes of the net and the book are replaced; the reader's hash stays. In
+    the record's chain only the pause and the launcher's hash are."""
 
     def __init__(self, root: Path) -> None:
         self.out, self.said = root / "o", ""
-        self.plan_file, self.calls_file = root / "plan.json", root / "calls"
+        self.plan_file, self.calls_file, self.pids_file = root / "plan.json", root / "calls", root / "pids"
         tree, books, self.net = root / "w", root / "books", root / "net"
         (tree / "scripts").mkdir(parents=True)
         (tree / "scripts" / "stub.py").write_text(STUB)
         reader = tree / "docs" / "experiments" / "source" / NAME / READER.name
         reader.parent.mkdir(parents=True)
         reader.write_bytes(READER.read_bytes())
-        self._git(tree, "init", "-q")
-        self._git(tree, "add", "-A")
-        self._git(tree, "-c", "user.name=x", "-c", "user.email=x@example.org", "commit", "-qm", "x")
         books.mkdir()
         rows = _book()
         (books / "eval.jsonl").write_text("".join(json.dumps({"line": row}) + "\n" for row in rows))
@@ -192,18 +223,28 @@ class Rig:
             registered[f"$O/openings_{name}.txt"] = hashlib.sha256(("\n".join(pick) + "\n").encode()).hexdigest()
         text = LAUNCHER.read_text(encoding="utf-8")
         for old, new in (("scripts/match_vs_uci.py", "scripts/stub.py"), ("chess_anti_engine.uci", "stub.engine"),
-                         ("sleep 20", "sleep 0")):
+                         ("seq 1 30", "seq 1 2"), ("sleep 20", "sleep 0")):
             assert text.count(old) == 1
             text = text.replace(old, new)
         for path, digest in registered.items():
             text, n = re.subn(rf"(?m)^[0-9a-f]{{64}}(?=  {re.escape(path)}$)", digest, text)
             assert n == 1, path
-        self.launcher = root / "launch"
+        self.launcher = reader.parent / LAUNCHER.name
         self.launcher.write_text(text, encoding="utf-8")
+        chain = _block("stage() {")
+        for old, new in (("sleep 600", "sleep 1"), (_sha(LAUNCHER), _sha(self.launcher))):
+            assert chain.count(old) == 1
+            chain = chain.replace(old, new)
+        self.chain = root / "chain"
+        self.chain.write_text(chain, encoding="utf-8")
+        self._git(tree, "init", "-q")
+        self._git(tree, "add", "-A")
+        self._git(tree, "-c", "user.name=x", "-c", "user.email=x@example.org", "commit", "-qm", "x")
         self.env = {
             "PATH": os.environ["PATH"], "HOME": str(root), "PYTHONDONTWRITEBYTECODE": "1", "W": str(tree),
             "PIN": self._git(tree, "rev-parse", "HEAD"), "PY": sys.executable, "OPEN": str(books), "TB": "/tb/a:/tb/b",
             "NET_S": str(self.net), "O": str(self.out), "STUB_PLAN": str(self.plan_file), "STUB_CALLS": str(self.calls_file),
+            "STUB_PIDS": str(self.pids_file),
         }
         self.plan()
 
@@ -225,6 +266,30 @@ class Rig:
         self.said = done.stdout + done.stderr
         return done.returncode
 
+    def run_chain(self) -> int:
+        self.calls_file.write_text("")
+        return subprocess.run(["bash", str(self.chain)], env=self.env, capture_output=True, timeout=300, check=False).returncode
+
+    def start(self, script: Path, stage: str = "") -> subprocess.Popen[bytes]:
+        """Start a script in a session of its own and wait until the harness and its child are up."""
+        self.calls_file.write_text("")
+        process = subprocess.Popen(["bash", str(script)], env={**self.env, "STAGE": stage}, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        deadline = time.monotonic() + 120
+        while not self.pids():
+            assert process.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        return process
+
+    def pids(self) -> list[int]:
+        """The last harness that played on, and its child."""
+        text = self.pids_file.read_text() if self.pids_file.exists() else ""
+        return [int(pid) for pid in text.split()] if text.endswith("\n") else []
+
+    def refused(self) -> list[str]:
+        return Path(f"{self.calls_file}.refused").read_text().split()
+
     def played(self) -> list[str]:
         return self.calls_file.read_text().splitlines()
 
@@ -233,10 +298,18 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Rig:
+def new_rig(tmp_path: Path) -> Iterator[Rig]:
     rig = Rig(tmp_path)
-    assert rig.stage("setup") == 0, rig.said
-    return rig
+    yield rig
+    for pid in rig.pids():   # only after a failed test
+        if not _gone(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.fixture
+def rig(new_rig: Rig) -> Rig:
+    assert new_rig.stage("setup") == 0, new_rig.said
+    return new_rig
 
 
 def test_the_record_and_the_launcher_name_the_files_as_they_are() -> None:
@@ -246,8 +319,8 @@ def test_the_record_and_the_launcher_name_the_files_as_they_are() -> None:
     assert f"{_sha(READER)}  $O/gpf_read.py\n" in LAUNCHER.read_text(encoding="utf-8")
 
 
-def test_setup_refuses_another_net_and_a_second_run(tmp_path: Path) -> None:
-    rig = Rig(tmp_path)
+def test_setup_refuses_another_net_and_a_second_run(new_rig: Rig) -> None:
+    rig = new_rig
     rig.net.write_text("another net")
     assert rig.stage("setup") == 2
     assert "does not match its registered sha256" in rig.said
@@ -272,6 +345,7 @@ def test_a_check_that_is_not_refuted_leads_to_both_cells(rig: Rig) -> None:
     assert rig.played() == ["cells/F256 nodes=256 games=600 weight=1", "cells/F400 nodes=400 games=600 weight=1"]
     f256, f400 = rig.read("readings/F256.json"), rig.read("readings/F400.json")
     assert (f256["pairs"], f256["pairs_scheduled"], f256["stopped_at_wall_limit"]) == (100, 300, True)
+    assert all(map(_gone, rig.pids()))
     assert (f400["pairs"], f400["pairs_scheduled"], f400["stopped_at_wall_limit"]) == (300, 300, False)
     gate = rig.read("gate.json")
     assert gate["gate"] == "PUCT CLEARLY WEAKER"
@@ -305,10 +379,16 @@ def test_after_same_the_counted_cells_wait_for_a_replay_that_agrees(rig: Rig) ->
     assert rig.played() == ["smoke/W0 nodes=256 games=2 weight=0", "o/check2 nodes=256 games=100 weight=0"]
     assert rig.read("check2.json")["check2"] == "SAME"
     assert rig.stage("run") == 4
-    (rig.out / "replay.json").write_text(json.dumps({"replay": "DISAGREES"}, indent=1))
-    assert rig.stage("run") == 4
-    assert rig.played() == []
-    (rig.out / "replay.json").write_text(json.dumps({"replay": "AGREES"}, indent=1))
+    for word in ("DISAGREES", "COMPARED"):
+        (rig.out / "replay.json").write_text(json.dumps({"replay": word}, indent=1))
+        assert rig.stage("run") == 4
+        assert rig.played() == []
+    with (rig.out / "check2" / "moves.csv").open(newline="") as fh:
+        rows = [{"game": r["game"], "ply": r["ply"], "offline_move": r["move"]} for r in csv.DictReader(fh) if int(r["game"]) <= 10]
+    _write(rig.out / "rows.csv", rows)
+    code, replay = _read("replay", rig.out / "rows.csv", rig.out / "check2")
+    assert (code, replay["replay"], replay["bank"]) == (0, "AGREES", "check2")
+    (rig.out / "replay.json").write_text(json.dumps(replay, indent=1))
     assert rig.stage("run") == 0, rig.said
     assert rig.played() == ["cells/F256 nodes=256 games=240 weight=1", "cells/F400 nodes=400 games=240 weight=1"]
     assert rig.read("gate.json")["gate"] == "NOT CLEARLY WEAKER"
@@ -328,10 +408,9 @@ def test_after_different_the_counted_cells_use_weight_0(rig: Rig) -> None:
 
 
 def test_an_unread_check_stops_and_a_gate_refusal_may_be_tried_again(rig: Rig) -> None:
-    rig.plan(smoke_F256={"refuse": True}, check={"scores": EVEN, "exit": 1})
+    rig.plan(smoke_F256={"refuse": 2}, check={"scores": EVEN, "exit": 1})
     assert rig.stage("smoke") == 8
     assert rig.played() == []
-    rig.plan(check={"scores": EVEN, "exit": 1})
     assert rig.stage("smoke") == 0, rig.said
     assert rig.stage("check") == 1
     assert rig.read("check.json")["check"] == "UNREAD"
@@ -340,12 +419,82 @@ def test_an_unread_check_stops_and_a_gate_refusal_may_be_tried_again(rig: Rig) -
     assert rig.played() == []
 
 
+# --- stopping it, and the chain -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_stopped_launcher_leaves_no_process_and_an_unread_cell(rig: Rig, name: str) -> None:
+    """The cut check holds 45 complete pairs, enough for a reading if a wall limit had ended it."""
+    rig.plan(check={"scores": EVEN, "pairs": 45})
+    assert rig.stage("smoke") == 0
+    launcher = rig.start(rig.launcher, "check")
+    pids = rig.pids()
+    assert rig.stage("check") == 2
+    assert "another launcher" in rig.said
+    assert rig.played() == []
+    launcher.send_signal(getattr(signal, name))
+    assert launcher.wait(60) == 143
+    assert len(pids) == 2
+    assert all(map(_gone, pids))
+    code, reading = _read(rig.out / "check", 256, 50, 40, "pucv", PUCT, "gumbel", GUMBEL)
+    assert (code, reading["verdict"]) == (1, "UNREAD")
+    assert reading["invalid"][0] == "exit code 143"
+    (rig.out / "check" / "match.rc").write_text("124\n")   # the control: the same files under a wall limit
+    assert _read(rig.out / "check", 256, 50, 40, "pucv", PUCT, "gumbel", GUMBEL)[0] == 0
+    assert rig.stage("check") == 2
+    assert "exists without a valid reading" in rig.said
+
+
+def test_the_records_stop_command_ends_the_chain_the_launcher_and_the_harness(new_rig: Rig) -> None:
+    new_rig.plan(check={"scores": EVEN, "pairs": 45})
+    chain = new_rig.start(new_rig.chain)
+    pids = new_rig.pids()
+    assert int(Path(f"{new_rig.out}.chain.pid").read_text()) == chain.pid
+    subprocess.run(["bash", "-c", _block("flock")], env=new_rig.env, check=True, timeout=60)
+    assert len(pids) == 2
+    assert all(map(_gone, pids))
+    assert chain.wait(10) == -signal.SIGTERM
+    assert new_rig.played()[-1].startswith("o/check ")
+    assert not (new_rig.out / "cells").exists()
+
+
+def test_the_records_chain_plays_through_to_the_gate_and_waits_out_a_busy_gpu(new_rig: Rig) -> None:
+    """A refusal inside a stage, and more of them between the two counted cells than one launcher takes."""
+    new_rig.plan(smoke_F256={"refuse": 1}, check={"scores": EVEN, "seconds": 100.0}, F256={"scores": EVEN},
+                 F400={"scores": EVEN, "refuse": 3})
+    assert new_rig.run_chain() == 0
+    assert new_rig.refused() == ["smoke/F256", *["cells/F400"] * 3]
+    assert [line.split()[0] for line in new_rig.played()] == [
+        "smoke/F256", "smoke/F400", "o/check", "cells/F256", "cells/F400"]
+    assert new_rig.read("gate.json")["gate"] == "NOT CLEARLY WEAKER"
+
+
+def test_the_records_chain_gives_up_on_a_gpu_that_stays_busy(new_rig: Rig) -> None:
+    new_rig.plan(smoke_F256={"refuse": 1000})
+    assert new_rig.run_chain() == 8
+    assert new_rig.played() == []
+    assert len(new_rig.refused()) == 2 * (1 + 18)   # two a launcher here; the first start and 18 more
+
+
+def test_the_records_chain_stops_after_same(new_rig: Rig) -> None:
+    new_rig.plan(check={"scores": WEAK}, check2={"scores": WEAK})
+    assert new_rig.run_chain() == 4
+    assert new_rig.played()[-1].startswith("o/check2 ")
+
+
 # --- the reader alone -------------------------------------------------------------------------------
 
 
-def _read(*args: object) -> tuple[int, dict[str, Any]]:
-    done = subprocess.run([sys.executable, str(READER), *map(str, args)], capture_output=True, text=True, check=False)
+def _read(*args: object, reader: Path = READER) -> tuple[int, dict[str, Any]]:
+    done = subprocess.run([sys.executable, str(reader), *map(str, args)], capture_output=True, text=True, check=False)
     return done.returncode, json.loads(done.stdout)
+
+
+def _write(path: Path, rows: list[dict[str, Any]]) -> None:
+    with path.open("w", newline="") as fh:
+        writer = csv.DictWriter(fh, list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def _reading(path: Path, *, weight: int = 1, nodes: int = 256, seconds: float = 10.0, score: float = 0.4,
@@ -393,34 +542,51 @@ def test_the_gate_needs_both_upper_bounds_below_minus_25(tmp_path: Path, high: f
     assert (code, gate["gate"]) == (1, "UNREAD")
 
 
-def test_the_replay_counts_every_searched_move_of_ten_games(tmp_path: Path) -> None:
-    """200 moves at 256 nodes: 190 equal ones agree, 189 do not. Other node counts and later games are not asked for."""
-    played: list[dict[str, Any]] = [{"game": game, "ply": ply, "engine": "puct" if ply % 2 else "gumbel", "move": f"m{game}-{ply}",
-               "nodes": 256 if ply <= 20 else 1} for game in range(1, 12) for ply in range(1, 22)]
+def test_the_replay_asks_each_seat_for_95_percent_of_check2(tmp_path: Path) -> None:
+    """100 moves a seat at 256 nodes in ten games. Other node counts and later games are not asked for."""
+    played: list[dict[str, Any]] = [
+        {"game": game, "ply": ply, "engine": "puct" if ply % 2 else "gumbel", "move": f"m{game}-{ply}", "nodes": 256 if ply <= 20 else 1}
+        for game in range(1, 12) for ply in range(1, 22)]
+    moves, reading = tmp_path / "moves.csv", tmp_path / "read.json"
 
-    def write(path: Path, rows: list[dict[str, Any]]) -> None:
-        with path.open("w", newline="") as fh:
-            writer = csv.DictWriter(fh, list(rows[0]))
-            writer.writeheader()
-            writer.writerows(rows)
+    def bank(rows: list[dict[str, Any]], weight: int = 0) -> None:
+        _write(moves, rows)
+        _reading(reading, weight=weight)
+        reading.write_text(json.dumps(json.loads(reading.read_text()) | {"moves_sha256": _sha(moves)}))
 
-    write(tmp_path / "moves.csv", played)
-
-    def offline(wrong: int, missing: int = 0) -> tuple[int, str, dict[str, Any]]:
-        rows = [{"game": r["game"], "ply": r["ply"], "offline_move": "other" if i < wrong else r["move"]}
-                for i, r in enumerate(r for r in played if r["game"] <= 10 and r["nodes"] == 256)]
-        write(tmp_path / "rows.csv", rows[:len(rows) - missing])
-        code, out = _read("replay", tmp_path / "rows.csv", tmp_path)
+    def replay(puct: int = 0, gumbel: int = 0, missing: int = 0, reader: Path = READER) -> tuple[int, str, dict[str, Any]]:
+        """With so many moves of each seat that differ."""
+        wrong, rows = {"puct": puct, "gumbel": gumbel}, []
+        for r in played:
+            if r["game"] <= 10 and r["nodes"] == 256:
+                wrong[r["engine"]] -= 1
+                rows.append({"game": r["game"], "ply": r["ply"], "offline_move": r["move"] if wrong[r["engine"]] < 0 else "other"})
+        _write(tmp_path / "rows.csv", rows[missing:])
+        code, out = _read("replay", tmp_path / "rows.csv", tmp_path, reader=reader)
         return code, out["replay"], out
 
-    code, word, out = offline(10)
-    assert (code, word, out["moves"], out["equal_share"]) == (0, "AGREES", 200, 0.95)
-    assert out["by_seat"] == {"puct": {"moves": 100, "equal": 95}, "gumbel": {"moves": 100, "equal": 95}}
+    bank(played)
+    code, word, out = replay(puct=5, gumbel=5)
+    assert (code, word) == (0, "AGREES")
+    assert out["by_seat"] == {seat: {"moves": 100, "equal": 95, "share": 0.95} for seat in ("puct", "gumbel")}
     assert out["first_differences"][0] == [1, 1]
-    assert offline(11)[:2] == (1, "DISAGREES")
-    assert offline(0, missing=1)[:2] == (1, "UNREAD")
-    write(tmp_path / "moves.csv", [r for r in played if r["game"] != 4])
-    assert offline(0)[:2] == (1, "UNREAD")
+    assert replay(puct=6)[:2] == (1, "DISAGREES")   # 97% over both seats
+    assert replay(gumbel=6)[:2] == (1, "DISAGREES")
+    assert replay(missing=1)[:2] == (1, "UNREAD")
+    bank(played, weight=1)
+    assert replay()[:2] == (1, "UNREAD")   # not check2
+    bank([r for r in played if r["game"] != 4])
+    assert replay()[:2] == (1, "UNREAD")
+    bank(played)
+    _write(moves, played[:-1])   # not the file that was read, though the ten games are the same
+    code, word, out = replay()
+    assert (code, word, out["bank"]) == (1, "UNREAD", "unknown")
+    # The stopped match's cell is known by its hash, and never clears the engine.
+    text = READER.read_text(encoding="utf-8")
+    stopped = re.search(r'(?m)^STOPPED = "([0-9a-f]{64})"', text)
+    assert stopped is not None
+    (tmp_path / "reader.py").write_text(text.replace(stopped[1], _sha(moves)), encoding="utf-8")
+    assert replay(reader=tmp_path / "reader.py")[:2] == (1, "COMPARED")
 
 
 def test_the_registered_closing_points_follow_from_the_gate_rule() -> None:
