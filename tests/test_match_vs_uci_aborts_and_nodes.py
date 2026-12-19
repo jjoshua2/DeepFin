@@ -317,6 +317,48 @@ def test_realised_nodes_reach_the_game_log_the_csv_and_the_summary(tmp_path: Pat
     assert "ENFORCED externally" in proc.stdout
 
 
+@pytest.mark.parametrize("enforced", [False, True])
+def test_the_info_log_holds_each_moves_last_info_string(tmp_path: Path, enforced: bool) -> None:
+    """Only B sends info strings: one as its go starts, one just before its bestmove.
+
+    Under --enforce-nodes the second arrives after the harness's own ``stop``.
+    """
+    out = tmp_path / "m.info.jsonl"
+    out.write_text('{"stale": 1}\n')
+    proc = _run_main(tmp_path, "--nodes", "300", "--info-log-out", str(out),
+                     *(["--enforce-nodes-b"] if enforced else []),
+                     engine_b=("--info-string", "counts"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    with (tmp_path / "m.moves.csv").open(newline="") as fh:
+        moves = [m for m in csv.DictReader(fh) if m["engine"] == "B"]
+    assert moves
+    assert [(r["game"], r["ply"], r["engine"]) for r in rows] == [
+        (int(m["game"]), int(m["ply"]), "B") for m in moves]
+    assert [r["string"] for r in rows] == [f"counts {i + 1}" for i in range(len(moves))]
+
+
+def test_a_resume_keeps_the_info_log_of_the_games_already_played(tmp_path: Path) -> None:
+    """B never answers its 3rd go, once ever. The rows of the moves before it stay;
+    the replayed game adds its own, so a reader takes the last row of a game and ply."""
+    out = tmp_path / "m.info.jsonl"
+    args = ("--nodes", "10", "--move-timeout-s", "1", "--engine-start-timeout-s", "10",
+            "--info-log-out", str(out))
+    engine_b = ("--info-string", "counts", "--hang-at", "3",
+                "--hang-once-file", str(tmp_path / "hung_once"))
+    first = _run_main(tmp_path, *args, engine_b=engine_b)
+    assert first.returncode != 0
+    before = out.read_text().splitlines()
+    assert [json.loads(line)["string"] for line in before] == ["counts 1", "counts 2"]
+    resumed = _run_main(tmp_path, *args, "--resume", engine_b=engine_b)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    after = out.read_text().splitlines()
+    assert after[:2] == before
+    keys = [(json.loads(line)["game"], json.loads(line)["ply"]) for line in after]
+    assert keys[2:4] == keys[:2]   # the replayed plies
+    assert len(set(keys)) == len(keys) - 2
+
+
 def test_main_records_an_abort_event_and_scores_nothing(tmp_path: Path) -> None:
     """B crashes on its second go (game 1): no game row, an event row, exit != 0."""
     proc = _run_main(tmp_path, "--nodes", "10", engine_b=("--crash-at", "2"))

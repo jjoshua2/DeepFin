@@ -1413,7 +1413,8 @@ def _rebuild_probe_engine(monkeypatch) -> tuple[Engine, list[str]]:
                   "_reinstall_configured_search_path", "_sync_cpuct_to_worker",
                   "_rebuild_or_keep")),
         (engine._worker, ("set_use_pucv",
-                          "set_pucv_vloss_mode", "set_vloss_weight", "clear_multi_gpu_pucv",
+                          "set_pucv_vloss_mode", "set_pucv_stop_at_pending",
+                          "set_vloss_weight", "clear_multi_gpu_pucv",
                           "clear_root_parallel_gumbel")),
     ):
         for name in names:
@@ -1435,6 +1436,7 @@ def _resend_lines(engine: Engine) -> list[str]:
         f"setoption name UseVL value {on(o.use_vl)}",
         f"setoption name UseMultiGpuPUCV value {on(o.use_multi_gpu_pucv)}",
         f"setoption name PUCVPendingMode value {o.pucv_pending_mode}",
+        f"setoption name VLStopAtPending value {on(o.vl_stop_at_pending)}",
         f"setoption name SearchParallel value {o.search_parallel}",
         f"setoption name RPGOpenVPA value {o.rpg_open_vpa}",
         f"setoption name RPGMinVPA value {o.rpg_min_vpa}",

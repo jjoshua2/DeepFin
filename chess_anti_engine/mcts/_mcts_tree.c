@@ -3195,8 +3195,21 @@ static PyObject *MCTSTree_walker_integrate_leaf(MCTSTreeObject *self, PyObject *
  *                    vloss_weight,
  *                    enc_buf, leaf_ids, path_buf, path_lens,
  *                    legal_buf, legal_lens, term_qs, is_term,
- *                    vloss_mode=0, cache_keys=None)
- *   -> int (number of leaves descended; == n_leaves)
+ *                    vloss_mode=0, cache_keys=None, relations=None,
+ *                    input_history_mode=0, stop_at_pending=0)
+ *   -> int (number of leaves descended; == n_leaves unless stop_at_pending
+ *      ended the batch early)
+ *
+ * stop_at_pending=1 (PUCT_STOP_AT_PENDING_ARG): the batch ends at the first
+ * descent that reaches a leaf this call has already selected and that still
+ * waits for its evaluation. That descent leaves no trace: no virtual loss, no
+ * encoded row, not counted in the returned number (the Gumbel path's C17
+ * duplicate guard, `gss_step`, and lc0's collision rule). Without it the same
+ * leaf is evaluated again and each copy is counted as a visit. At least one row
+ * is always returned. The pending test reads this call's own rows, not the
+ * virtual-loss counters, so it holds at vloss_weight 0 too; it cannot see a
+ * leaf that waits in ANOTHER batch, so the caller must have none in flight.
+ * A terminal leaf is never pending (its visit is complete inside this call).
  *
  * Single-call batched descent with virtual loss. Mirrors walker_descend_puct
  * but processes N leaves in one C call with the GIL released — eliminates
@@ -3238,25 +3251,28 @@ static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int wi
     PyObject *rel_obj = Py_None;
     double c_puct, fpu_root, fpu_reduction;
     int input_history_mode = 0;
+    int stop_at_pending = 0;
     int tb_max_pieces = 0;
     if (with_tb) {
-        if (!PyArg_ParseTuple(args, "iOiidddiOOOOOOOO|iOOi",
+        if (!PyArg_ParseTuple(args, "iOiidddiOOOOOOOO|iOOii",
                               &root_id, &root_cb_obj, &n_leaves, &tb_max_pieces,
                               &c_puct, &fpu_root, &fpu_reduction, &vloss_weight,
                               &enc_obj, &leaf_ids_obj, &path_obj, &path_lens_obj,
                               &legal_obj, &legal_lens_obj, &term_qs_obj, &is_term_obj,
-                              &vloss_mode, &cache_keys_obj, &rel_obj, &input_history_mode))
+                              &vloss_mode, &cache_keys_obj, &rel_obj, &input_history_mode,
+                              &stop_at_pending))
             return NULL;
         if (tb_max_pieces < 1 || tb_max_pieces > 7) {
             PyErr_SetString(PyExc_ValueError, "tb_max_pieces must be between 1 and 7");
             return NULL;
         }
-    } else if (!PyArg_ParseTuple(args, "iOidddiOOOOOOOO|iOOi",
+    } else if (!PyArg_ParseTuple(args, "iOidddiOOOOOOOO|iOOii",
                           &root_id, &root_cb_obj, &n_leaves,
                           &c_puct, &fpu_root, &fpu_reduction, &vloss_weight,
                           &enc_obj, &leaf_ids_obj, &path_obj, &path_lens_obj,
                           &legal_obj, &legal_lens_obj, &term_qs_obj, &is_term_obj,
-                          &vloss_mode, &cache_keys_obj, &rel_obj, &input_history_mode))
+                          &vloss_mode, &cache_keys_obj, &rel_obj, &input_history_mode,
+                          &stop_at_pending))
         return NULL;
     if (input_history_mode < 0 || input_history_mode > 2) {
         PyErr_SetString(PyExc_ValueError, "input_history_mode must be 0, 1 or 2");
@@ -3264,6 +3280,10 @@ static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int wi
     }
     if (vloss_mode != VLOSS_MODE_LEGACY && vloss_mode != VLOSS_MODE_VIRTUAL_MEAN) {
         PyErr_SetString(PyExc_ValueError, "vloss_mode must be 0 (legacy) or 1 (virtual_mean)");
+        return NULL;
+    }
+    if (stop_at_pending != 0 && stop_at_pending != 1) {
+        PyErr_SetString(PyExc_ValueError, "stop_at_pending must be 0 or 1");
         return NULL;
     }
 
@@ -3277,7 +3297,11 @@ static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int wi
             npy_intp empty[1] = {0};
             PyObject *rows = PyArray_SimpleNew(1, empty, NPY_INT32);
             PyObject *boards = PyList_New(0);
-            PyObject *result = rows && boards ? PyTuple_Pack(2, rows, boards) : NULL;
+            PyObject *result = NULL;
+            if (rows && boards) {
+                result = stop_at_pending ? Py_BuildValue("(OOi)", rows, boards, 0)
+                                         : PyTuple_Pack(2, rows, boards);
+            }
             Py_XDECREF(rows); Py_XDECREF(boards);
             return result;
         }
@@ -3373,6 +3397,12 @@ static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int wi
             t, root_id, c_puct, fpu_root, fpu_reduction, vloss_weight, vloss_mode,
             path_i, MCTS_MAX_PATH);
         int32_t leaf_id = path_i[path_len - 1];
+        if (stop_at_pending) {
+            /* Newest rows first: a repeat is usually the previous leaf. */
+            int j = i - 1;
+            while (j >= 0 && (leaf_ids[j] != leaf_id || is_term[j])) j--;
+            if (j >= 0) break;   /* nothing of this descent was applied */
+        }
         leaf_ids[i] = leaf_id;
         path_lens[i] = path_len;
 
@@ -3470,12 +3500,14 @@ static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int wi
                 cp->board = tb_boards[i];
                 PyList_SET_ITEM(boards, i, (PyObject *)cp);
             }
-            if (good) result = PyTuple_Pack(2, rows, boards);
+            if (good && stop_at_pending) result = Py_BuildValue("(OOi)", rows, boards, completed);
+            else if (good) result = PyTuple_Pack(2, rows, boards);
         }
         Py_XDECREF(rows);
         Py_XDECREF(boards);
     } else {
-        result = PyLong_FromLong(n_leaves);
+        /* completed == n_leaves here unless stop_at_pending broke the loop. */
+        result = PyLong_FromLong(completed);
     }
     free(tb_boards);
     free(tb_rows);
@@ -6530,9 +6562,9 @@ static PyMethodDef MCTSTree_methods[] = {
     {"walker_integrate_leaf", (PyCFunction)MCTSTree_walker_integrate_leaf, METH_VARARGS,
      "walker_integrate_leaf(node_path, legal, pol_logits, wdl_logits, vloss_weight) -> None"},
     {"batch_descend_puct", (PyCFunction)MCTSTree_batch_descend_puct, METH_VARARGS,
-     "batch_descend_puct(root_id, root_cboard, n, c_puct, fpu_root, fpu_red, vloss, enc_buf, leaf_ids, path_buf, path_lens, legal_buf, legal_lens, term_qs, is_term, vloss_mode=0, cache_keys=None, rel_buf=None, input_history_mode=0) -> int. Single-call N-leaf descent with vloss; GIL released. Optional cache_keys is uint64[N,2] encoded-row fingerprint output."},
+     "batch_descend_puct(root_id, root_cboard, n, c_puct, fpu_root, fpu_red, vloss, enc_buf, leaf_ids, path_buf, path_lens, legal_buf, legal_lens, term_qs, is_term, vloss_mode=0, cache_keys=None, rel_buf=None, input_history_mode=0, stop_at_pending=0) -> int. Single-call N-leaf descent with vloss; GIL released. stop_at_pending=1 ends the batch before the first leaf already selected in it; the return value is the number of rows filled. Optional cache_keys is uint64[N,2] encoded-row fingerprint output."},
     {"batch_descend_puct_tb", (PyCFunction)MCTSTree_batch_descend_puct_tb, METH_VARARGS,
-     "batch_descend_puct_tb(root_id, root_cboard, n, tb_max_pieces, c_puct, fpu_root, fpu_red, vloss, enc_buf, leaf_ids, path_buf, path_lens, legal_buf, legal_lens, term_qs, is_term, vloss_mode=0, cache_keys=None, rel_buf=None, input_history_mode=0) -> (rows, boards). Sparse caller-owned reset-clock eligible POST-descent snapshots; old ABI unchanged."},
+     "batch_descend_puct_tb(root_id, root_cboard, n, tb_max_pieces, c_puct, fpu_root, fpu_red, vloss, enc_buf, leaf_ids, path_buf, path_lens, legal_buf, legal_lens, term_qs, is_term, vloss_mode=0, cache_keys=None, rel_buf=None, input_history_mode=0, stop_at_pending=0) -> (rows, boards), or (rows, boards, n_filled) with stop_at_pending=1. Sparse caller-owned reset-clock eligible POST-descent snapshots; old ABI unchanged."},
     {"batch_integrate_leaves", (PyCFunction)MCTSTree_batch_integrate_leaves, METH_VARARGS,
      "batch_integrate_leaves(n, path_buf, path_lens, legal_buf, legal_lens, is_term, pol, wdl, vloss) -> None. Companion to batch_descend_puct: integrates GPU results for non-terminal leaves; GIL released."},
     {NULL}
@@ -7845,6 +7877,12 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * The Python driver ALWAYS passes it (1e-8 by default), and
      * ext_check.REQUIRED_SYMBOLS refuses a build without this constant. */
     if (PyModule_AddIntConstant(m, "GSS_Q_SPREAD_FLOOR_ARG", 1) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
+    /* 1 = batch_descend_puct / batch_descend_puct_tb take the optional trailing
+     * stop_at_pending. ext_check.REQUIRED_SYMBOLS refuses a build without it. */
+    if (PyModule_AddIntConstant(m, "PUCT_STOP_AT_PENDING_ARG", 1) < 0) {
         Py_DECREF(m);
         return NULL;
     }
