@@ -88,6 +88,9 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         "GSS_HALVING_REV",
         # start_gumbel_sims takes the trailing q_spread_floor (#1582)
         "GSS_Q_SPREAD_FLOOR_ARG",
+        # batch_descend_puct[_tb] take the trailing stop_at_pending
+        # (mcts/puct_tb.py descend_until_pending)
+        "PUCT_STOP_AT_PENDING_ARG",
         # imported or read unguarded by network_turn / gumbel_c
         "batch_compute_relations", "SWDL_DRAW_NET_RAW", "SWDL_DRAW_PARAMETRIC_Q",
         "GSS_MAX_CANDS", "tt_stats",

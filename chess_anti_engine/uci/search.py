@@ -50,7 +50,7 @@ from chess_anti_engine.mcts.root_tactics import (
     immediate_terminal_cboard_policy_or_draws,
 )
 from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits
-from chess_anti_engine.mcts.puct_vl import PucvChunker
+from chess_anti_engine.mcts.puct_vl import PucvChunker, PucvCounts
 from .multi_gpu_pucv_pool import ALL_DEVICES_FAILED as MULTI_GPU_ALL_DEVICES_FAILED
 from .multi_gpu_pucv_pool import (
     MultiGpuPucvConfig,
@@ -775,6 +775,23 @@ def _single_pucv_cache_stats_string(
     )
 
 
+def _pucv_counts_string(pucv: PucvChunker) -> str | None:
+    """What the search's single-thread PUCV batches did, and the settings they
+    ran with, both read off the chunker; None if it did not count or ran none."""
+    c = pucv.counts
+    if c is None or c.batches == 0:
+        return None
+    return (
+        f"pucv search nodes={c.nodes} batches={c.batches} "
+        f"mean_batch={c.nodes / c.batches:.2f} forwards={c.forwards} evals={c.evals} "
+        f"repeat={c.repeat} cached={c.cached} terminal={c.terminal} "
+        f"collisions={c.collisions} "
+        f"stop_at_pending={'true' if pucv.stop_at_pending else 'false'} "
+        f"pending={'virtual-mean' if pucv.vloss_mode == 1 else 'legacy'} "
+        f"vloss={pucv.vloss_weight} gather={pucv.gather}"
+    )
+
+
 # Pool-side root-support guard, observable. `_drop_pool_root_if_support_differs`
 # rebuilds an expanded persistent root whose child set is not exactly the board's
 # legal support. Both counters are process-cumulative so a run can be asked "did
@@ -908,6 +925,7 @@ class SearchWorker:
   # with classic PUCT visit counts.
         self._use_pucv: bool = False
         self._pucv_gather: int = 512
+        self._pucv_stop_at_pending: bool = False
         self._pucv: PucvChunker | None = None
         self._pucv_cboard: CBoard | None = None
   # Multi-GPU pucv pool: one worker thread per GPU, each running its
@@ -1747,6 +1765,22 @@ class SearchWorker:
             self._rpg_pool.set_vloss_mode(mode)
         self.reset_tree()
 
+    def set_pucv_stop_at_pending(self, enabled: bool) -> None:
+        """Single-thread PUCV only (UCI ``VLStopAtPending``): one batch in
+        flight, ended by the first leaf already waiting in it. Resets the tree:
+        visits made by repeated leaves do not blend with these."""
+        enabled = bool(enabled)
+        previous = self._pucv_stop_at_pending
+        if enabled == previous:
+            return
+        self._pucv_stop_at_pending = enabled
+        try:
+            self._rebuild_classic_helpers()
+        except BaseException:
+            self._pucv_stop_at_pending = previous  # old chunker untouched and live
+            raise
+        self.reset_tree()
+
     def set_use_pucv(self, enabled: bool, *, gather: int | None = None) -> None:
         """Enable async-pipeline batched-VL PUCT (single-thread, 2-slot
         overlap). Requires an evaluator with
@@ -1809,7 +1843,26 @@ class SearchWorker:
             input_planes=input_plane_count(self._cfg.input_extra_features),
             compute_relations=bool(self._cfg.compute_relations),
             input_history_encoding=self._cfg.input_history_encoding,
+            stop_at_pending=self._pucv_stop_at_pending,
         )
+
+    def _start_pucv_counts(self) -> None:
+        """Count this search's batches when the operator can read them: with
+        ``VLStopAtPending`` on (the line is its proof of effect) or `debug on`."""
+        pucv = self._pucv
+        if pucv is not None:
+            wanted = self._pucv_stop_at_pending or uci_debug_enabled()
+            pucv.counts = PucvCounts() if wanted else None
+
+    def take_pucv_counts_line(self) -> str | None:
+        """The last search's single-thread PUCV batch counts, once, as a UCI
+        line; None when they were not asked for or no batch ran."""
+        pucv = getattr(self, "_pucv", None)
+        if pucv is None:
+            return None
+        line = _pucv_counts_string(pucv)
+        pucv.counts = None
+        return None if line is None else f"info string {line}"
 
   # ─── realized search configuration ─────────────────────────────────────────
   # The readback an operator uses to prove what the engine ran. Both methods
@@ -1840,7 +1893,7 @@ class SearchWorker:
     # re-measured by the next search -- restoring it could resurrect a rate
     # measured under a configuration the failed setoption half-changed.
     _SEARCH_STATE_FIELDS: tuple[str, ...] = (
-        "_use_pucv", "_pucv_gather",
+        "_use_pucv", "_pucv_gather", "_pucv_stop_at_pending",
         "_vloss_weight", "_eval_cache_entries", "_root_noise_scale",
         "_chunk_sims", "_pucv_vloss_mode", "_minibatch_size",
         "_batch_margin_sigmas", "_multi_pv", "_show_wdl", "_max_tree_bytes",
@@ -5561,6 +5614,7 @@ class SearchWorker:
         self._abort_stable_chunks = 0
   # Fresh chunk-duration stats for this move's batch-time clock margin.
         self._reset_batch_timing()
+        self._start_pucv_counts()
 
         tb_probe = self._tb_probe
         if tb_probe is not None:

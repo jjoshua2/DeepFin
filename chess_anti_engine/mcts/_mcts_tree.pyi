@@ -16,6 +16,8 @@ ABI_VERSION: int
 GSS_HALVING_REV: int
 # start_gumbel_sims takes the trailing q_spread_floor (#1582); required by ext_check.
 GSS_Q_SPREAD_FLOOR_ARG: int
+# batch_descend_puct / _tb take the trailing stop_at_pending; required by ext_check.
+PUCT_STOP_AT_PENDING_ARG: int
 
 # `batch_process_ply`'s swdl_draw_mode encoding (SWDL_DRAW_* in _mcts_tree.c).
 # Exported by the extension so the Python side never keeps a second copy of the
@@ -198,7 +200,9 @@ class MCTSTree:
         cache_keys: NDArray[np.uint64] | None = ...,
         rel_buf: NDArray[np.uint8] | None = ...,
         input_history_mode: int = ...,
+        stop_at_pending: int = ...,
     ) -> int: ...
+    # A 3-tuple (rows, boards, n_filled) with stop_at_pending=1, else (rows, boards).
     def batch_descend_puct_tb(
         self,
         root_id: int,
@@ -221,7 +225,8 @@ class MCTSTree:
         cache_keys: NDArray[np.uint64] | None = ...,
         rel_buf: NDArray[np.uint8] | None = ...,
         input_history_mode: int = ...,
-    ) -> tuple[NDArray[np.int32], list[CBoard]]: ...
+        stop_at_pending: int = ...,
+    ) -> tuple[NDArray[np.int32], list[CBoard]] | tuple[NDArray[np.int32], list[CBoard], int]: ...
     def batch_integrate_leaves(
         self,
         n_leaves: int,

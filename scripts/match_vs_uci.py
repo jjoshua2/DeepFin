@@ -277,6 +277,8 @@ class MoveRecord:
     black_clock_before_s: float | None
     white_clock_after_s: float | None
     black_clock_after_s: float | None
+    # The last ``info string`` the engine sent before this bestmove.
+    info_string: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1293,6 +1295,7 @@ def play_one_game(
                 black_clock_before_s=_black_before,
                 white_clock_after_s=white_after_s,
                 black_clock_after_s=black_after_s,
+                info_string=None if _info.get("string") is None else str(_info["string"]),
             )
             move_records.append(move_record)
             if move_callback is not None:
@@ -1863,6 +1866,13 @@ def main() -> None:
                         "hashes — replacing a binary or a weights file in place "
                         "between segments is undetectable here, so don't.")
     p.add_argument("--move-log-out", type=Path, default=None, help="write per-move timing/search stats to CSV")
+    p.add_argument("--info-log-out", type=Path, default=None,
+                   help=(
+                       "write, as one JSON line per move, the last `info string` the engine "
+                       "sent before its bestmove (python-chess keeps only the last one); "
+                       "moves without one are not written. DeepFin's VLStopAtPending "
+                       "prints its batch counts there"
+                   ))
     p.add_argument("--warmup-nodes", type=_positive_int, default=None, help="run an unrated warmup search for both engines")
     p.add_argument("--warmup-nodes-a", type=_positive_int, default=None, help="run an unrated warmup search for engine A")
     p.add_argument("--warmup-nodes-b", type=_positive_int, default=None, help="run an unrated warmup search for engine B")
@@ -2075,6 +2085,10 @@ def main() -> None:
         if args.move_log_out is not None:
             _refuse_mixed_move_log(args.move_log_out, resuming=resumed is not None)
             args.move_log_out.parent.mkdir(parents=True, exist_ok=True)
+        if args.info_log_out is not None:
+            args.info_log_out.parent.mkdir(parents=True, exist_ok=True)
+            if resumed is None:
+                args.info_log_out.write_text("", encoding="utf-8")
 
         print(f"[match] opening A: {args.engine_a}")
         eng_a = _open_warm_engine(
@@ -2188,12 +2202,23 @@ def main() -> None:
             a_is_white: bool,
             opening_index: int,
         ) -> Callable[[MoveRecord], None] | None:
-            if move_writer is None or move_fh is None:
-                return None
             writer = move_writer
             fh = move_fh
+            info_path = args.info_log_out
+            if info_path is None and (writer is None or fh is None):
+                return None
 
             def _write_live(move: MoveRecord) -> None:
+                if info_path is not None and move.info_string is not None:
+                    mover_is_a = (move.color == "W") == a_is_white
+                    with info_path.open("a", encoding="utf-8") as info_fh:
+                        info_fh.write(json.dumps({
+                            "game": game_index, "ply": move.ply,
+                            "engine": args.label_a if mover_is_a else args.label_b,
+                            "string": move.info_string,
+                        }) + "\n")
+                if writer is None or fh is None:
+                    return
                 _write_move_record(
                     writer,
                     game_index=game_index,

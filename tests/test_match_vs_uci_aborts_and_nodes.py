@@ -317,6 +317,22 @@ def test_realised_nodes_reach_the_game_log_the_csv_and_the_summary(tmp_path: Pat
     assert "ENFORCED externally" in proc.stdout
 
 
+def test_the_info_log_holds_each_moves_last_info_string(tmp_path: Path) -> None:
+    """Only B sends info strings. A move's row carries the one before its bestmove."""
+    out = tmp_path / "m.info.jsonl"
+    out.write_text('{"stale": 1}\n')
+    proc = _run_main(tmp_path, "--nodes", "10", "--info-log-out", str(out),
+                     engine_b=("--info-string", "counts go"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    with (tmp_path / "m.moves.csv").open(newline="") as fh:
+        moves = [m for m in csv.DictReader(fh) if m["engine"] == "B"]
+    assert moves
+    assert [(r["game"], r["ply"], r["engine"]) for r in rows] == [
+        (int(m["game"]), int(m["ply"]), "B") for m in moves]
+    assert [r["string"] for r in rows] == [f"counts go {i + 1}" for i in range(len(moves))]
+
+
 def test_main_records_an_abort_event_and_scores_nothing(tmp_path: Path) -> None:
     """B crashes on its second go (game 1): no game row, an event row, exit != 0."""
     proc = _run_main(tmp_path, "--nodes", "10", engine_b=("--crash-at", "2"))
