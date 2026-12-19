@@ -1,0 +1,458 @@
+# The offline scripts behind old_seat.csv, fair_seat.csv and games.csv, as they were run on the CPU, except that local paths
+# are shown as $O (the first run's directory), $W (a worktree with built extensions), $CELL (a copy of cell S256 after its
+# first 63 games) and $STOCKFISH. Quick scripts, banked so that the numbers can be traced, not as tools.
+
+#################### envn.py: the numpy forward pass of scratch.pt and the stand-ins that let the repo's drivers import without torch
+"""numpy forward of the scratch net + the repo's own C tree, no torch."""
+import os, sys, types, zipfile, pickle, io, collections, builtins
+sys.dont_write_bytecode = True
+import numpy as np
+W='$W'
+sys.path.insert(0,W)
+# --- stubs so the repo drivers import without torch -------------------------
+t=types.ModuleType('torch')
+class _NG:
+    def __call__(self,f=None): return f if f is not None else self
+    def __enter__(self): return self
+    def __exit__(self,*a): return False
+t.no_grad=lambda: (lambda f:f)
+t.nn=types.SimpleNamespace(Module=object); t.Tensor=np.ndarray
+sys.modules['torch']=t
+inf=types.ModuleType('chess_anti_engine.inference')
+for n in ('AsyncBatchEvaluator','BatchEvaluator','LocalModelEvaluator'): setattr(inf,n,type(n,(),{}))
+inf._COMPILED_BATCH_BUCKETS=(); inf.forward_live_rows_kwargs=lambda *a,**k:{}
+disp=types.ModuleType('chess_anti_engine.inference_dispatcher'); disp.supports_inplace_api=lambda ev:False
+import chess_anti_engine
+sys.modules['chess_anti_engine.inference']=inf; sys.modules['chess_anti_engine.inference_dispatcher']=disp
+chess_anti_engine.inference=inf; chess_anti_engine.inference_dispatcher=disp
+from chess_anti_engine.encoding import rep_fix
+rep_fix.apply(True, boards_discarded=True)
+from chess_anti_engine.encoding._lc0_ext import CBoard
+from chess_anti_engine.mcts._mcts_tree import MCTSTree
+from chess_anti_engine.moves import COMPACT_TO_FULL_POLICY, build_policy_gather_tables
+F=np.float32
+def load(p):
+    z=zipfile.ZipFile(p); names=z.namelist(); d=[n for n in names if n.endswith('/data.pkl')][0]; root=d[:-8]
+    class Stub:
+        def __init__(s,*a,**k): pass
+    class U(pickle.Unpickler):
+        def find_class(s,m,n):
+            if m=='collections': return getattr(collections,n)
+            if n=='_rebuild_tensor_v2': return lambda st,off,size,stride,*r:('T',st,off,size,stride)
+            if n.endswith('Storage'): return n
+            if m=='builtins': return getattr(builtins,n)
+            return Stub
+        def persistent_load(s,pid): return pid
+    o=U(io.BytesIO(z.read(d))).load(); out={}; cache={}
+    for k,v in o['model'].items():
+        _,st,off,size,stride=v; key=st[2]
+        if key not in cache: cache[key]=np.frombuffer(z.read(root+'data/'+key),dtype=F)
+        n=int(np.prod(size)) if size else 1
+        a=cache[key][off:]
+        out[k]=np.lib.stride_tricks.as_strided(a,shape=size,strides=[s*4 for s in stride]).copy()
+    return out,o['arch']
+def softplus(x): return np.logaddexp(0,x).astype(F)
+def mish(x):
+    e=np.exp(np.clip(x,-40,20)); a=e*(F(2)+e); a/=(a+F(2)); a*=x; return a
+def silu(x):
+    e=np.exp(-np.clip(x,-40,40)); e+=F(1); return x/e
+def ln(x,w,b):
+    x=x-x.mean(-1,keepdims=True); v=np.einsum('...i,...i->...',x,x)[...,None]/F(x.shape[-1])
+    x*=F(1)/np.sqrt(v+F(1e-5)); x*=w; x+=b; return x
+def arc():
+    pos=np.zeros((64,64),F); basis=np.zeros((5,64,64),F)
+    qd=((0,1),(0,-1),(1,0),(-1,0),(1,1),(1,-1),(-1,1),(-1,-1)); kd=((1,2),(2,1),(2,-1),(1,-2),(-1,-2),(-2,-1),(-2,1),(-1,2))
+    for r in range(8):
+        for f in range(8):
+            s=r*8+f; pos[s,s]=-1
+            for dr,df in qd:
+                a,b=r+dr,f+df
+                while 0<=a<8 and 0<=b<8: pos[s,a*8+b]=1; a+=dr; b+=df
+            for dr,df in kd:
+                a,b=r+dr,f+df
+                if 0<=a<8 and 0<=b<8: pos[s,a*8+b]=1
+            for a in range(8):
+                for b in range(8):
+                    d=a*8+b; dr,df=abs(a-r),abs(b-f)
+                    if d==s: basis[0,s,d]=1
+                    elif dr==0 or df==0: basis[1,s,d]=1
+                    elif dr==df: basis[2,s,d]=1
+                    elif (dr,df) in((1,2),(2,1)): basis[3,s,d]=1
+                    elif max(dr,df)==1: basis[4,s,d]=1
+    return pos,basis
+class Net:
+    def __init__(self,p):
+        self.p,self.arch=load(p); self.pos,self.basis=arc(); self.bf=self.basis.reshape(5,4096)
+        g=build_policy_gather_tables(); self.to_sq=np.asarray(g.to_sq); self.valid=np.asarray(g.valid)
+        self.c2f=np.asarray(COMPACT_TO_FULL_POLICY).astype(np.int64)
+        self.pf=(np.arange(64)//8)==6; self.calls=0; self.rows=0
+    def __call__(self,x):
+        p=self.p; B=x.shape[0]; self.calls+=1; self.rows+=B
+        
+        def L(n,v):
+            o=(v.reshape(-1,v.shape[-1])@p[n+'.weight'].T)
+            if n+'.bias' in p: o+=p[n+'.bias']
+            return o.reshape(*v.shape[:-1],-1)
+        t=np.ascontiguousarray(x.reshape(B,175,64).transpose(0,2,1)).astype(F)
+        t=mish(L('embed',t)); t=t*softplus(p['_embed_gate_mul_raw'])+p['embed_gate_add']
+        t=t+self.pos@p['pos_adapter.weight'].T
+        rs=F((2.0*8)**-0.25)
+        for i in range(8):
+            s=f'layer_smolgens.{i}.'
+            h=(t@p[s+'compress.weight'].T).reshape(B,-1)
+            h=ln(silu(L(s+'dense1',h)),p[s+'ln1.weight'],p[s+'ln1.bias'])
+            h=ln(silu(L(s+'dense2',h)),p[s+'ln2.weight'],p[s+'ln2.bias']).reshape(B,8,256)
+            h2=h.reshape(-1,256); b=h2@p[s+'gen_weight.weight'].T; b+=(h2@p[s+'relation_weight.weight'].T)@self.bf
+            b=b.reshape(B,8,64,64); m=b.mean(-1,keepdims=True); b-=m; v=np.einsum('...i,...i->...',b,b)[...,None]/F(64)
+            b*=p['smolgen_layer_head_scale'][i].reshape(1,8,1,1)/np.sqrt(v+F(1e-6))
+            k=f'blocks.{i}.'; sp=lambda a:a.reshape(B,64,8,32).transpose(0,2,1,3)
+            q,kk,vv=sp(L(k+'q_proj',t)),sp(L(k+'k_proj',t)),sp(L(k+'v_proj',t))
+            a=q@kk.transpose(0,1,3,2); a/=F(32**.5); a+=b; a-=a.max(-1,keepdims=True); a=np.exp(a); a/=a.sum(-1,keepdims=True)
+            o=L(k+'out_proj',(a@vv).transpose(0,2,1,3).reshape(B,64,256))
+            t=ln(t+o*rs,p[k+'ln1.weight'],p[k+'ln1.bias'])
+            t=ln(t+L(k+'ffn.2',mish(L(k+'ffn.0',t)))*rs,p[k+'ln2.weight'],p[k+'ln2.bias'])
+        h=mish(L('value_wdl.token_proj',t)).reshape(B,-1)
+        wdl=L('value_wdl.net.2',mish(L('value_wdl.net.0',h)))
+        pt=L('policy_embedding',t)
+        lg=(L('policy_own.q',pt)@L('policy_own.k',pt).transpose(0,2,1))*F(256**-.5)*np.exp(p['policy_own.log_temp'])
+        l64=np.take_along_axis(lg,np.broadcast_to(self.to_sq,(B,64,64)),-1); l64=np.where(self.valid,l64,F(-1e9))
+        up=np.where(self.pf[None,:,None],L('policy_own.underpromo',pt),F(-1e9))
+        full=np.concatenate([l64,up],-1).reshape(B,4672)
+        out=np.full((B,4672),-1e9,F); out[:,self.c2f]=full[:,self.c2f]
+        return out.astype(F),wdl.astype(F)
+class Ev:
+    n_slots=2
+    def __init__(self,net,max_batch=512): self.net=net; self.buf=[np.zeros((max_batch,175,8,8),F) for _ in range(2)]; self.dup=0
+    def get_input_buffer(self,n,slot=0): return self.buf[slot][:n]
+    def evaluate_encoded(self,x,relations=None): return self.net(x)
+    def evaluate_inplace_async(self,n,slot=0,relations=None):
+        a,b=self.net(self.buf[slot][:n]); return a,b,None
+
+#################### srchn.py: the two searches on the repo's native tree. The tables of the first run were made with an earlier copy (puct_srch) without the arguments stop and cache; new.py uses them
+from puct_envn import *
+import json,chess,csv,dataclasses,math
+from chess_anti_engine.encoding.cboard_encode import encode_cboard
+from chess_anti_engine.mcts.puct_vl import PucvChunker
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
+H='lc0_root_legacy_meta'; X='v2_threats'
+def q2cp(q): return round(295*math.tan(1.5637541897*max(-1,min(1,q))))
+class Puct:
+    """Same steps as SearchWorker._ensure_pucv_root_expanded + PucvChunker.run; carries the tree."""
+    def __init__(s,net,gather=32,vloss=3,mode=0,c=1.75,f=3.89,fpu=.33,fpu_root=0.0,seq=False,ptemp=None,stop=False,cache=0):
+        s.ev=Ev(net); s.net=net; s.seq=seq
+        s.ch=PucvChunker(s.ev,gather=gather,c_puct=c,fpu_at_root=fpu_root,fpu_reduction=fpu,vloss_weight=vloss,vloss_mode=mode,cpuct_factor=f,cpuct_base=38739.0,input_planes=175,input_history_encoding=H,stop_at_pending=stop,eval_cache_entries=cache)
+        if ptemp: s.ch.set_policy_temp(ptemp)
+        s.pt=ptemp; s.tree=None; s.root=None
+    def reset(s): s.tree=None; s.root=None
+    def advance(s,cb_before,acts):
+        if s.tree is None: return
+        r=s.root
+        for a in acts:
+            r=s.tree.find_child(r,int(a))
+            if r<0: s.reset(); return
+        if not s.tree.is_expanded(r) or s.tree.get_solved_status(r)==2: s.reset(); return
+        s.root=r
+    def go(s,cb,n):
+        x=np.asarray(encode_cboard(cb,input_history_encoding=H,input_extra_features=X))[None]; p,w=s.net(x)
+        if s.tree is None:
+            s.tree=MCTSTree(); e=np.exp(w[0]-w[0].max()); e/=e.sum(); s.root=int(s.tree.add_root(1,float(e[0]-e[2])))
+        if not s.tree.is_expanded(s.root):
+            pl=p[0] if not s.pt else p[0]/s.pt
+            s.tree.expand_from_logits(s.root,cb.legal_move_indices().astype(np.int32),pl)
+        if s.seq:
+            for _ in range(n): s.ch.run(s.tree,s.root,cb,1)
+        else: s.ch.run(s.tree,s.root,cb,n)
+        a,v,q=s.tree.get_children_q(s.root,0.0)
+        return a,v,q
+    def pick(s,a,v,q): 
+        return int(a[int(np.argmax(v))]),float(q[int(np.argmax(v))])
+class Gum:
+    def __init__(s,net,topk=16,c_scale=1.0,vloss=1,**kw):
+        s.ev=types.SimpleNamespace(evaluate_encoded=lambda x,relations=None:net(x)); s.net=net; s.vl=vloss
+        s.cfg=GumbelConfig(topk=topk,c_scale=c_scale,c_visit=50.0,c_scale_root=-1.0,c_visit_root=-1.0,q_visit_exp_root=99.0,repetition_draw='in_tree_twofold',add_noise=False,temperature=0.0,input_history_encoding=H,input_extra_features=X,**kw)
+        s.tree=None; s.root=None; s.rng=np.random.default_rng(0)
+    def reset(s): s.tree=None; s.root=None
+    advance=Puct.advance
+    def go(s,cb,n):
+        r=run_gumbel_root_many_c(model=None,boards=None,cboards=[cb],device='cpu',rng=s.rng,cfg=dataclasses.replace(s.cfg,simulations=n),evaluator=s.ev,tree=s.tree,root_node_ids=[s.root] if s.root is not None else None,target_batch=0,vloss_weight=s.vl)
+        _,acts,vals,_,tree,ids=r[:6]; s.tree=tree; s.root=int(ids[0]) if int(ids[0])>=0 else None; s.act=int(acts[0]); s.val=float(vals[0])
+        if s.root is None: s.tree=None; return None
+        return s.tree.get_children_q(s.root,0.0)
+    def pick(s,*r): 
+        q=s.val
+        return s.act,q
+def uci(cb_b,a):
+    for m in cb_b.legal_moves:
+        if act(cb_b,m)==a: return m.uci()
+    return '?'
+from chess_anti_engine.moves import move_to_index
+def act(b,m): return int(move_to_index(m,b))
+
+#################### sf.py: Stockfish score of every position of the copied games: 200,000 nodes
+"""SF (fixed nodes, 1 thread) score of every position of the logged games."""
+import sys,json,csv,collections,chess,chess.engine
+from multiprocessing import Pool
+D,OUT,NODES=sys.argv[1],sys.argv[2],int(sys.argv[3])
+SF='$STOCKFISH'
+games=[j for j in map(json.loads,open(D+'/games.jsonl')) if j['kind']!='header']
+mv=collections.defaultdict(list)
+for r in csv.DictReader(open(D+'/moves.csv')): mv[int(r['game'])].append(r)
+def work(j):
+    e=chess.engine.SimpleEngine.popen_uci(SF); e.configure({'Threads':1,'Hash':64})
+    b=chess.Board(j['opening_root_fen']); out=[]
+    for u in j['opening_uci']: b.push_uci(u)
+    rr=mv[j['game_number']]
+    for r in rr+[None]:
+        if b.is_game_over(): out.append(dict(g=j['game_number'],fen=b.fen(),over=b.result())); break
+        i=e.analyse(b,chess.engine.Limit(nodes=NODES)); s=i['score'].white()
+        out.append(dict(g=j['game_number'],ply=int(r['ply']) if r else None,fen=b.fen(),cp=s.score(mate_score=10000),best=i['pv'][0].uci() if i.get('pv') else None,
+            engine=r['engine'] if r else None,move=r['move'] if r else None,logcp=r['score_cp_white'] if r else None,men=chess.popcount(b.occupied)))
+        if r: b.push_uci(r['move'])
+    e.quit(); return out
+if __name__=='__main__':
+    with Pool(10) as p:
+        with open(OUT,'w') as f:
+            for o in p.imap_unordered(work,games):
+                for x in o: f.write(json.dumps(x)+'\n')
+
+#################### var.py: old_seat.csv, searches: 84 positions, then 36 more drawn the same way
+from puct_srch import *
+import sys,random,hashlib,os
+from multiprocessing import Pool
+D='$CELL/'
+N=int(sys.argv[1]); OUT=sys.argv[2]; NODES=int(sys.argv[3]) if len(sys.argv)>3 else 256
+NET=None
+def positions():
+    sf=collections.defaultdict(dict)
+    for l in open('puct_sf.jsonl'):
+        r=json.loads(l)
+        if r.get('ply'): sf[r['g']][r['ply']]=r
+    games={j['game_number']:j for j in map(json.loads,open(D+'games.jsonl')) if j['kind']!='header'}
+    mv=collections.defaultdict(list)
+    for r in csv.DictReader(open(D+'moves.csv')): mv[int(r['game'])].append(r)
+    out=[]
+    for g,j in games.items():
+        b=chess.Board(j['opening_root_fen'])
+        for u in j['opening_uci']: b.push_uci(u)
+        for r in mv[g]:
+            s=sf[g].get(int(r['ply']))
+            if s and abs(s['cp'])<400 and b.legal_moves.count()>4 and s['men']>8 and int(r['ply'])<=80: out.append((j['opening_root_fen'],[m.uci() for m in b.move_stack],g,int(r['ply']),r['engine'],r['move'],s['cp']))
+            b.push_uci(r['move'])
+    random.Random(1).shuffle(out); return out[:N]
+class CountNet:
+    def __init__(s,n): s.n=n; s.arch=n.arch; s.seen=set(); s.rows=0
+    def __call__(s,x):
+        s.rows+=len(x)
+        for r in x: s.seen.add(hashlib.md5(r.tobytes()).digest())
+        return s.n(x)
+V={
+ 'P32v3':lambda n:Puct(n,32,3),
+ 'seq':lambda n:Puct(n,1,3,seq=True),
+ 'P8v3':lambda n:Puct(n,8,3),
+ 'P32v1':lambda n:Puct(n,32,1),
+ 'P32mean1':lambda n:Puct(n,32,1,mode=1),
+ 'seq_fpur':lambda n:Puct(n,1,3,seq=True,fpu_root=.33),
+ 'seq_c0.9':lambda n:Puct(n,1,3,seq=True,c=0.9),
+ 'seq_c3':lambda n:Puct(n,1,3,seq=True,c=3.0),
+ 'gum':lambda n:Gum(n),
+}
+def init():
+    global NET; NET=Net('$O/scratch.pt')
+def depthstats(tree,root):
+    # mean depth of visits and expanded count by walking
+    st=[(root,0)]; exp=0; maxd=0; wd=0; tot=0
+    while st:
+        n,d=st.pop()
+        if not tree.is_expanded(n): continue
+        exp+=1; a,v=tree.get_children_visits(n)
+        for x,y in zip(a.tolist(),v.tolist()):
+            if y>0: st.append((tree.find_child(n,x),d+1)); maxd=max(maxd,d+1); tot+=y
+    return exp,maxd,tot  # tot/visits = mean leaf depth
+def work(p):
+    root,ms,g,ply,eng,mv,cp=p; b=chess.Board(root)
+    for u in ms: b.push_uci(u)
+    cb=CBoard.from_board(b); out=dict(g=g,ply=ply,fen=b.fen(),eng=eng,mv=mv,cp=cp,v={})
+    x=np.asarray(encode_cboard(cb,input_history_encoding=H,input_extra_features=X))[None]; pl,w=NET(x); lg=cb.legal_move_indices(); q=pl[0][lg]; q=np.exp(q-q.max()); q/=q.sum(); pri=dict(zip(lg.tolist(),q.tolist()))
+    out['top']=uci(b,int(lg[int(np.argmax(q))])); out['rootq']=float((lambda e:e[0]-e[2])(np.exp(w[0]-w[0].max())/np.exp(w[0]-w[0].max()).sum()))
+    for k,f in V.items():
+        cn=CountNet(NET); s=f(cn); r=s.go(cb,NODES)
+        if r is None: continue
+        a,v,qs=r; act_,qq=s.pick(a,v,qs); vv=np.sort(v)[::-1]
+        low=sum(int(n) for x_,n in zip(a.tolist(),v.tolist()) if pri.get(int(x_),0)<.01)
+        e,md,tot=depthstats(s.tree,s.root)
+        out['v'][k]=dict(m=uci(b,act_),q=qq,rq=float(s.tree.node_q(s.root)),rows=cn.rows,uniq=len(cn.seen),top=int(vv[0]),sumv=int(v.sum()),kids=int((v>0).sum()),low=low,exp=e,maxd=md,md=tot/max(1,int(v.sum())),pr=pri.get(act_,0),vis=vv[:12].tolist())
+    return out
+if __name__=='__main__':
+    P=positions(); print(len(P))
+    with Pool(12,initializer=init) as p, open(OUT,'w') as f:
+        for o in p.imap_unordered(work,P): f.write(json.dumps(o)+'\n'); f.flush()
+
+#################### an3.py: old_seat.csv, win probability lost: Stockfish at 400,000 nodes on each candidate move
+import json,math,collections,statistics as st,sys,chess,chess.engine
+from multiprocessing import Pool
+SF='$STOCKFISH'
+R=[json.loads(l) for l in open(sys.argv[1])]
+ws=lambda cp:1/(1+math.exp(-0.00368208*max(-2000,min(2000,cp))))
+def judge(r):
+    e=chess.engine.SimpleEngine.popen_uci(SF); e.configure({'Threads':1,'Hash':64}); b=chess.Board(r['fen']); s={}
+    i=e.analyse(b,chess.engine.Limit(nodes=400000)); best=i['pv'][0].uci()
+    for m in {best,r['top']}|{v['m'] for v in r['v'].values()}:
+        if m=='?': continue
+        b.push_uci(m)
+        s[m]=-(e.analyse(b,chess.engine.Limit(nodes=400000))['score'].relative.score(mate_score=10000)) if not b.is_game_over() else (10000 if b.is_checkmate() else 0)
+        b.pop()
+    e.quit(); r['sf']=s; return r
+if __name__=='__main__':
+    with Pool(5) as p: R=p.map(judge,R,chunksize=1)
+    json.dump(R,open(sys.argv[1]+'.judged','w'))
+    ks=list(R[0]['v'])
+    def reg(r,m): return max(ws(x) for x in r['sf'].values())-ws(r['sf'][m])
+    base=[reg(r,r['v']['gum']['m']) for r in R if all(k in r['v'] for k in ks)]; RR=[r for r in R if all(k in r['v'] for k in ks)]
+    print('n',len(RR),'raw policy top regret %.4f'%st.mean(reg(r,r['top']) for r in RR))
+    for k in ks:
+        x=[reg(r,r['v'][k]['m']) for r in RR]; d=[a-b for a,b in zip(x,base)]; M=lambda f:st.mean(r['v'][k][f] for r in RR)
+        print('%-9s regret %.4f  minus gum %+.4f+-%.4f agree_gum %.2f agree_top %.2f rows %.0f uniq %.0f exp %.0f | root: top share %.2f kids %.1f visits<1%%prior %.0f | leafdepth %.1f max %.1f q %.3f rootQ %.3f netQ %.3f SF %.3f'%(k,st.mean(x),st.mean(d),1.96*st.stdev(d)/len(d)**.5,
+          st.mean(r['v'][k]['m']==r['v']['gum']['m'] for r in RR),st.mean(r['v'][k]['m']==r['top'] for r in RR),M('rows'),M('uniq'),M('exp'),st.mean(r['v'][k]['top']/max(1,r['v'][k]['sumv']) for r in RR),M('kids'),M('low'),M('md'),M('maxd'),M('q'),M('rq'),st.mean(r['rootq'] for r in RR),st.mean((2*max(ws(x) for x in r['sf'].values())-1) for r in RR)))
+
+#################### new.py: fair_seat.csv, searches with the code of PR #2054. Its positions() is the one in var.py, entries 200 to 247 of the
+# shuffled list (the first 24 of them at 400 nodes)
+from puct_srchn import *
+import sys,random,time,re
+from multiprocessing import Pool
+from chess_anti_engine.mcts.puct_vl import PucvCounts
+D='$CELL/'
+src=open('puct_var2.py').read(); src=src[src.index('def positions'):src.index('class CountNet')].replace('out[96:96+N]','out[200:200+N]')
+NODES=int(sys.argv[1]); N=int(sys.argv[2]); OUT=sys.argv[3]; names=sys.argv[4].split(',')
+exec(src); NET=None
+def mk(name,net):
+    if name=='seq': return Puct(net,1,3)
+    if name=='P32v3': return Puct(net,32,3)
+    m=re.fullmatch(r'S(\d+)v(\d+)([ml])',name); return Puct(net,int(m[1]),int(m[2]),mode=int(m[3]=='m'),stop=True)
+def line(c):
+    d=vars(c) if hasattr(c,'__dict__') else {k:getattr(c,k) for k in c.__slots__}
+    return 'info string pucv search '+' '.join(f'{k}={v}' for k,v in d.items())
+def init():
+    global NET; NET=Net('$O/scratch.pt')
+def work(p):
+    b=chess.Board(p[0]); [b.push_uci(u) for u in p[1]]; cb=CBoard.from_board(b); out=dict(fen=b.fen(),v={})
+    for k in names:
+        s=mk(k,NET); s.ch.counts=PucvCounts(); r0=NET.rows; t=time.time(); a,v,q=s.go(cb,NODES); m,qq=s.pick(a,v,q)
+        vl=max(s.tree.get_virtual_loss(i) for i in range(s.tree.node_count()))
+        out['v'][k]=dict(m=uci(b,m),q=qq,vis={int(x):int(y) for x,y in zip(a,v) if y},line=line(s.ch.counts),rows=NET.rows-r0,t=round(time.time()-t,2),vl=int(vl),nc=s.tree.node_count())
+    return out
+if __name__=='__main__':
+    ps=positions(); print(len(ps),flush=True)
+    with Pool(2,init) as po, open(OUT,'w') as f:
+        for r in po.imap_unordered(work,ps): f.write(json.dumps(r)+'\n'); f.flush()
+
+#################### batch.py: games.csv: one forward pass for several games
+"""Lockstep batching: worker threads call net(x); one forward runs when every live worker is waiting."""
+import threading
+from puct_srch import *
+class BatchNet:
+    def __init__(s,net): s.net=net; s.arch=net.arch; s.cv=threading.Condition(); s.live=0; s.q=[]; s.evals=0
+    def start(s):
+        with s.cv: s.live+=1
+    def stop(s):
+        with s.cv: s.live-=1; s._maybe()
+    def _maybe(s):
+        if s.q and len(s.q)>=s.live:
+            q,s.q=s.q,[]
+            try:
+                X1=np.concatenate([i[0] for i in q]); ps=[];ws_=[]
+                for k in range(0,len(X1),48): p,w=s.net(X1[k:k+48]); ps.append(p); ws_.append(w)
+                p=np.concatenate(ps); w=np.concatenate(ws_); s.evals+=len(X1); o=0
+                for i in q: n=len(i[0]); i[1]=(p[o:o+n],w[o:o+n]); o+=n
+            except BaseException as e:
+                for i in q: i[1]=e
+            s.cv.notify_all()
+    def __call__(s,x):
+        it=[np.array(x),None]
+        with s.cv:
+            s.q.append(it); s._maybe()
+            while it[1] is None: s.cv.wait()
+        if isinstance(it[1],BaseException): raise it[1]
+        return it[1]
+def run(net,fn,items,nthreads,out):
+    bn=BatchNet(net); it=iter(items); lk=threading.Lock()
+    def loop():
+        while True:
+            with lk: x=next(it,None)
+            if x is None: bn.stop(); return
+            try: r=fn(bn,x)
+            except Exception as e: r=dict(err=repr(e))
+            with lk: out.write(json.dumps(r)+'\n'); out.flush()
+    for _ in range(nthreads): bn.start()
+    T=[threading.Thread(target=loop) for _ in range(nthreads)]; [t.start() for t in T]; [t.join() for t in T]
+
+#################### flush.py: games.csv: the fair seat emulated before the code of PR #2054 existed
+"""Emulated fix: one batch in flight, batch ends at the first leaf already pending; the colliding descent is undone and not counted."""
+from puct_srch import *
+from chess_anti_engine.mcts.puct_tb import descend_batch
+from chess_anti_engine.mcts.puct_vl import _alloc_buffers
+class Flush(Puct):
+    def __init__(s,net,gather=32,vloss=1,mode=1,c=1.75,f=3.89,fpu=.33,fpu_root=0.0):
+        s.net=net; s.g=gather; s.vl=vloss; s.mode=mode; s.c=c; s.f=f; s.fpu=fpu; s.fr=fpu_root; s.seq=False; s.pt=None; s.tree=None; s.root=None
+        s.b1=_alloc_buffers(1,175); s.nb=0; s.ch=types.SimpleNamespace(run=s._run)
+    def _run(s,tree,root,cb,n):
+        tree.set_cpuct_scaling(s.f,38739.0); done=0; b=s.b1
+        while done<n:
+            rows=[];paths=[];legs=[];seen=set(); 
+            while len(rows)<s.g and done<n:
+                enc=np.zeros((1,175,8,8),F)
+                tree.batch_descend_puct(root,cb,1,s.c,s.fr,s.fpu,s.vl,enc,b['leaf_ids'],b['path_buf'],b['path_lens'],b['legal_buf'],b['legal_lens'],b['term_qs'],b['is_term'],s.mode,None,None,2)
+                if b['is_term'][0]: done+=1; continue
+                lid=int(b['leaf_ids'][0]); pl=int(b['path_lens'][0]); path=b['path_buf'][:pl].copy()
+                if lid in seen: tree.remove_vloss_path(path); break
+                seen.add(lid); rows.append(enc[0]); paths.append(path); legs.append(b['legal_buf'][:int(b['legal_lens'][0])].copy()); done+=1
+            if not rows: continue
+            p,w=s.net(np.stack(rows)); m=len(rows); s.nb+=1
+            pb=np.zeros(m*512,np.int32); lb=np.zeros(m*256,np.int32); pls=np.zeros(m,np.int32); lls=np.zeros(m,np.int32)
+            for i in range(m): pb[i*512:i*512+len(paths[i])]=paths[i]; pls[i]=len(paths[i]); lb[i*256:i*256+len(legs[i])]=legs[i]; lls[i]=len(legs[i])
+            tree.batch_integrate_leaves(m,pb,pls,lb,lls,np.zeros(m,np.int8),p,w,s.vl)
+if __name__=='__main__':
+    net=Net('$O/scratch.pt')
+    for fen in ('r1bq1rk1/p1p3pp/1pn5/8/2PP4/1N2BP2/P3P1KP/R2Q1R2 w - - 0 17','r5k1/p2p1p1p/1p1n3r/2p2p1N/4q3/1P2P1P1/PB1P3P/3Q1RK1 w - - 6 24'):
+        bd=chess.Board(fen); cb=CBoard.from_board(bd)
+        for k,f in (('seq',lambda:Puct(net,1,3,seq=True)),('FL32mean',lambda:Flush(net,32,1,1)),('FL8mean',lambda:Flush(net,8,1,1)),('FL32leg1',lambda:Flush(net,32,1,0)),('FL32leg3',lambda:Flush(net,32,3,0)),('P32v3',lambda:Puct(net,32,3))):
+            s=f(); a,v,q=s.go(cb,256); m,qq=s.pick(a,v,q); print(k,uci(bd,m),round(qq,2),sorted(v.tolist())[::-1][:8],'forwards',getattr(s,'nb',None))
+
+#################### play3.py: games.csv: the games
+"""Offline head-to-head with the numpy net: PUCT variant (A) vs loop-shape Gumbel (B), carried trees, SF adjudication."""
+from puct_batch import *
+from puct_flush import Flush
+import sys,random,chess.engine
+from multiprocessing import Pool
+SF='$STOCKFISH'
+VAR=sys.argv[1]; NG=int(sys.argv[2]); OUT=sys.argv[3]; NODES=int(sys.argv[4]) if len(sys.argv)>4 else 256; NP=int(sys.argv[5]) if len(sys.argv)>5 else 12
+A={'FL32mean1':lambda n:Flush(n,32,1,1),'P32v3':lambda n:Puct(n,32,3),'seq':lambda n:Puct(n,1,3,seq=True),'seqpipe1':lambda n:Puct(n,1,1),
+ 'P8v1':lambda n:Puct(n,8,1),'P32mean1':lambda n:Puct(n,32,1,mode=1),'seq_c0.9':lambda n:Puct(n,1,3,seq=True,c=0.9),
+ 'seq_c0.5':lambda n:Puct(n,1,3,seq=True,c=0.5),'seq_fpur':lambda n:Puct(n,1,3,seq=True,fpu_root=.33),'gum':lambda n:Gum(n),'P8v1c0.9':lambda n:Puct(n,8,1,c=0.9)}
+OPEN=[l.strip() for l in open('$O/openings_256.txt') if l.strip()]
+def init():
+    global NET; NET=Net('$O/scratch.pt')
+def play(NET,i):
+    # spread the openings over the book; pair i//2, seat A white when i even
+    o=OPEN[(i//2)*(len(OPEN)//max(1,NG//2))%len(OPEN)]; fen,ms=o.split(' | '); b=chess.Board(fen)
+    for u in ms.split(): b.push_uci(u)
+    a,g=A[VAR](NET),Gum(NET); aw=i%2==0; sf=chess.engine.SimpleEngine.popen_uci(SF); res=None; k=0
+    while res is None:
+        if b.is_checkmate(): res=0 if (b.turn==chess.WHITE)==aw else 1; why='mate'; break
+        if b.is_stalemate() or b.is_insufficient_material() or b.is_repetition(3) or b.halfmove_clock>=100: res=.5; why='draw'; break
+        if k%6==0:
+            c=sf.analyse(b,chess.engine.Limit(nodes=60000))['score'].white().score(mate_score=10000)
+            if abs(c)>700: res=1 if (c>0)==aw else 0; why='sf%d'%c; break
+        if k>=200: res=.5; why='len'; break
+        S=a if (b.turn==chess.WHITE)==aw else g; cb=CBoard.from_board(b); mate=[m for m in b.legal_moves if (b.push(m),b.is_checkmate(),b.pop())[1]]
+        if mate: mv=mate[0]
+        elif b.legal_moves.count()==1: mv=next(iter(b.legal_moves))
+        else:
+            out=S.go(cb,NODES); ac=S.pick(*out)[0] if out is not None else S.act; mv=chess.Move.from_uci(uci(b,ac)) if uci(b,ac)!='?' else next(iter(b.legal_moves))
+        ac=act(b,mv); a.advance(None,[ac]); g.advance(None,[ac]); b.push(mv); k+=1
+    sf.quit(); return dict(i=i,var=VAR,res=res,why=why,plies=k,nodes=NODES)
+def proc(a):
+    k,np_=a; init()
+    with open(OUT,'a') as f: run(NET,play,[i for i in range(NG) if (i//2)%np_==k],6,f)
+if __name__=='__main__':
+    with Pool(NP) as p: p.map(proc,[(k,NP) for k in range(NP)])
