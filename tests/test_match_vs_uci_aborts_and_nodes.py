@@ -322,7 +322,7 @@ def test_the_info_log_holds_each_moves_last_info_string(tmp_path: Path) -> None:
     out = tmp_path / "m.info.jsonl"
     out.write_text('{"stale": 1}\n')
     proc = _run_main(tmp_path, "--nodes", "10", "--info-log-out", str(out),
-                     engine_b=("--info-string", "counts go"))
+                     engine_b=("--info-string", "counts"))
     assert proc.returncode == 0, proc.stdout + proc.stderr
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     with (tmp_path / "m.moves.csv").open(newline="") as fh:
@@ -330,7 +330,7 @@ def test_the_info_log_holds_each_moves_last_info_string(tmp_path: Path) -> None:
     assert moves
     assert [(r["game"], r["ply"], r["engine"]) for r in rows] == [
         (int(m["game"]), int(m["ply"]), "B") for m in moves]
-    assert [r["string"] for r in rows] == [f"counts go {i + 1}" for i in range(len(moves))]
+    assert [r["string"] for r in rows] == [f"counts {i + 1}" for i in range(len(moves))]
 
 
 def test_main_records_an_abort_event_and_scores_nothing(tmp_path: Path) -> None:

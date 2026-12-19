@@ -71,10 +71,20 @@ def _configure(engine: Engine, options: dict[str, str]) -> None:
     _send(engine, *(f"setoption name {k} value {v}" for k, v in options.items()), "isready")
 
 
+def _finish(engine: Engine) -> None:
+    """Let the search reach its own limit; `_wait_for_search` alone would stop it
+    after the chunk in flight."""
+    thread = engine._search_thread
+    if thread is not None:
+        thread.join(120)
+        assert not thread.is_alive()
+    engine._wait_for_search()
+
+
 def _go(engine: Engine, capsys, *, nodes: int = 256, fen: str = FEN) -> list[str]:
     capsys.readouterr()
     _send(engine, "ucinewgame", f"position fen {fen}", f"go nodes {nodes}")
-    engine._wait_for_search()
+    _finish(engine)
     assert engine.bestmove_fallback_used == 0
     return capsys.readouterr().out.splitlines()
 
@@ -176,7 +186,7 @@ def test_a_search_that_failed_prints_its_fault_and_no_counts(rig, capsys) -> Non
     evaluator.fail_after = 3
     capsys.readouterr()
     _send(engine, "ucinewgame", f"position fen {FEN}", "go nodes 256")
-    engine._wait_for_search()
+    _finish(engine)
     lines = capsys.readouterr().out.splitlines()
     assert engine.bestmove_fallback_used == 1
     assert lines[-1].startswith("bestmove ")

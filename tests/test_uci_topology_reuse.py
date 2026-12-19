@@ -281,6 +281,7 @@ def search_fixture(rpg=True):
         worker._root_pol_logits = worker._root_wdl_logits = None
     worker._invalidate_root_caches = invalidate
     worker._reset_batch_timing = lambda: None
+    worker._start_pucv_counts = lambda: None  # single-thread PUCT batch counts (not under test)
     worker._record_batch_ms = lambda *_args: None
     worker._note_chunk_time = lambda *_args: None  # chunk-time model (not under test)
     worker._snapshot_reply_book = lambda *_args, **_kwargs: None  # busy-worker fallback snapshot
