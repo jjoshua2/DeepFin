@@ -395,7 +395,7 @@ def test_the_gate_needs_both_upper_bounds_below_minus_25(tmp_path: Path, high: f
 
 def test_the_replay_counts_every_searched_move_of_ten_games(tmp_path: Path) -> None:
     """200 moves at 256 nodes: 190 equal ones agree, 189 do not. Other node counts and later games are not asked for."""
-    played = [{"game": game, "ply": ply, "engine": "puct" if ply % 2 else "gumbel", "move": f"m{game}-{ply}",
+    played: list[dict[str, Any]] = [{"game": game, "ply": ply, "engine": "puct" if ply % 2 else "gumbel", "move": f"m{game}-{ply}",
                "nodes": 256 if ply <= 20 else 1} for game in range(1, 12) for ply in range(1, 22)]
 
     def write(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -431,6 +431,6 @@ def test_the_registered_closing_points_follow_from_the_gate_rule() -> None:
         half = 1.96 * 0.33 / math.sqrt(pairs)
         even = round(-400 * math.log10(1 / (0.5 + half) - 1))
         closes = round(-400 * math.log10(1 / (edge - half) - 1))
-        row = next(line for line in record.splitlines() if line.startswith(f"| {pairs}") and "±" in line)
+        row = next(line for line in record.splitlines() if re.match(rf"\| {pairs}\b.*±", line))
         assert f"±{even} " in row
         assert f"| −{-closes} |" in row
