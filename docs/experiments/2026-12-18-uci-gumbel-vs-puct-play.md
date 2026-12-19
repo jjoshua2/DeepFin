@@ -72,16 +72,22 @@ between moves as in the engine:
 All three arms were stopped early, and a game ended as soon as Stockfish saw 7 pawns, so the finished games are the short
 and decisive ones. The direction is a lead; the sizes are not readings.
 
+**So two questions are open, at two levels:** whether batching caused the loss is untested in the engine, with a good lead
+from these offline games; how batching loses games, when its moves from a fresh tree are no worse than the Gumbel seat's,
+is not explained at all.
+
 **Where these numbers come from.** In this section ± is the half-width of a 95% interval (1.96 standard errors). The
-searches ran on the CPU with a numpy copy of the scratch net and the repo's own C tree. That copy played the match's
-first moves: 24 of 24 for the PUCT seat, 23 of 24 for the Gumbel seat. The per-position and per-game rows and the scripts
-are in [`offline/`](source/2026-12-18-uci-gumbel-vs-puct-play/offline):
+searches ran on the CPU with a numpy copy of the scratch net and the repo's own C tree. That copy agreed with the engine on
+each seat's first move in the match's first 24 games: 24 of 24 for the PUCT seat, 23 of 24 for the Gumbel seat. The rows and
+the scripts are in [`offline/`](source/2026-12-18-uci-gumbel-vs-puct-play/offline):
 
 | File | Rows | Made by (in `scripts.txt`) |
 |---|---|---|
 | `old_seat.csv` | the table above: 120 positions from the match's first 63 games, with Stockfish inside ±4 pawns | `var.py`, `an3.py` |
 | `fair_seat.csv` | the next section: 48 positions at 256 nodes, 24 of them at 400 | `new.py` |
 | `games.csv` | the offline games | `play3.py`, `flush.py` |
+| `played_moves.csv` | 0.033 against 0.017: the 1,433 PUCT and 1,371 Gumbel moves of those 63 games that were played inside ±5 pawns | `sf.py`, `an2.py` |
+| printed output only, kept under each script | 90.9% against 59%; the first-move agreement | `prior.py`, `first.py` |
 
 ### The fair PUCT seat
 
@@ -112,13 +118,14 @@ costs one forward pass a node.
 |---|---:|---|---:|---|
 | check | 256 | fair, `VLossWeight=1` | 50 | tests the diagnosis; measures the pace |
 | check2 | 256 | fair, `VLossWeight=0` | 50, the same openings | only after the check is refuted |
-| F256 | 256 | as the checks decide | 300, or fewer by pace | verdict, gate |
+| F256 | 256 | as the checks decide | 300, 200 or 120 by pace | verdict, gate |
 | F400 | 400 | as the checks decide | as many as F256 | verdict, gate |
 
 - **PUCT seat, in this order**: `UseVL=true`, `VLGather=32`, `VLStopAtPending=true`, `PUCVPendingMode=virtual-mean`,
   `VLossWeight`, `SyzygyPath`, `Threads=2`. The Gumbel seat is unchanged from S256, the scratch loop's shape.
-- **Net**: the scratch net, the playing average of the newest sealed generation of the scratch main line when the smoke
-  starts. Its SHA256 comes from that generation's train manifest and is written in the launch note. All cells use one file.
+- **Net**: the first match's scratch net, the playing average of VK line M at generation 375, SHA256
+  `945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c`. The checks and both counted cells use this one file,
+  and the launcher accepts no other. The pin and the openings differ from the first match's.
 - **Openings**: rows 3 mod 8 of `eval.jsonl` for F256, 7 mod 8 for F400, 1 mod 80 for the checks. None of these was used in
   a counted cell or a smoke of the first match. The smoke uses rows 2 mod 800, as the first match's smoke did; its games
   are never counted. Each file is ordered by the SHA256 of the line, so any leading part of it covers the whole book.
@@ -133,7 +140,8 @@ the ones [registered for the first match](#deciding-yardstick).
 ### The checks
 
 The check's score for PUCT is read once. At 50 pairs it is known to about ±0.09, so the check separates a large effect
-from none. Its games are never pooled with the counted cells.
+from none. Its games are never pooled with the counted cells. Net, node count and Gumbel seat are the first match's; besides
+the PUCT seat, the pin and the openings differ too.
 
 | The check's score | Reading | Next |
 |---|---|---|
@@ -141,60 +149,77 @@ from none. Its games are never pooled with the counted cells.
 | 0.25 to 0.5 | BETWEEN: neither | F256 and F400 with `VLossWeight=1` |
 | below 0.25 | REFUTED: PUCT still loses with that batching gone | `check2` |
 
-**A refuted check does not keep the gate open.** `check2` plays the same 50 openings with `VLossWeight=0`, where no
-batching is left. The two checks are compared pair by pair, and the counted cells are then played and read in either case:
+`check2` plays the same 50 openings with `VLossWeight=0`, where no batching is left. The two checks are compared pair by
+pair:
 
-| `check2` | Meaning | F256 and F400 |
+| `check2` | Meaning | Next |
 |---|---|---|
-| **SAME**: its score is below 0.25, or it is not resolved above the first check's (95% interval of the paired difference includes or is below 0) | Batching is excluded. PUCT, as our engine has it, loses by this much | `VLossWeight=1` |
-| **DIFFERENT**: its score is at least 0.25 and resolved above the first check's | The weight-1 seat does not stand in for PUCT | `VLossWeight=0` |
+| **DIFFERENT**: its score is at least 0.25 and resolved above the first check's (95% interval of the paired difference above 0) | The weight-1 seat does not stand in for PUCT | F256 and F400 with `VLossWeight=0` |
+| **SAME**: anything else | Either no effect of the remaining batching is resolved at 50 pairs (a difference in score below about 0.13 would not show), or PUCT stays below 0.25 without it. Both contradict the offline games, so a fault in the engine or on the GPU is the first suspect, before a weak PUCT | the replay; no counted game before it |
 
-So the gate can close for a PUCT that is weaker by any amount the cells resolve. Nobody chooses a seat after seeing a
-score: `check2.json` states it and `run` takes it from there.
+**The replay after SAME** runs on the CPU. The first ten games of the stopped match (games 1 to 10) are replayed with the
+offline searches of `scripts.txt`: both seats with the settings they had in that match (`P32v3` and `gum`), the tree carried
+from move to move along the moves that were played, a new tree for each game. At every move that the engine searched at 256
+nodes, the offline move is compared with the engine's; moves answered without a full search only advance the tree. The
+bank is that cell's `moves.csv`, SHA256 `71c680e2adce9d76bd7a80fb0d531f5fbdfa01c3f8f81a69be7bf6c6b4fb297f`. On first moves the
+agreement was 24 of 24 and 23 of 24.
+
+| Equal moves, both seats together | Reading | Next |
+|---|---|---|
+| at least 95% | AGREES: no engine fault in that match's play | F256 and F400 with `VLossWeight=1` |
+| below 95% | DISAGREES | the fault is found first; no counted game |
+
+The reader counts the moves and names the first differences by game and ply (`gpf_read.py replay`), and `run` refuses until
+`replay.json` reads AGREES. The replay covers the first match's seats. A fault that only `VLStopAtPending` brings in would not
+show in it. The script that writes the offline moves does not exist yet; it is banked here with its result.
+
+So the gate can close for a PUCT that is weaker by any amount the cells resolve, but not on an engine fault that nobody looked
+for. Nobody chooses a seat after seeing a score: `check.json` or `check2.json` states it and `run` takes it from there.
 
 ### Size, pace and GPU time
 
-**Size.** Both counted cells get the same number of pairs: 300, or as many as fit if their projected play together is held
-to 10 hours. The check measures seconds per game at 256 nodes; the figure for 400 is that one times the ratio of the two
-smoke cells' seconds per ply. The size follows from the pace alone, never from a score.
+**The pace alone sets the number of pairs**, the same for both counted cells, before the first counted game. A slow machine
+makes the cells smaller; it never refuses them.
 
-| Interval at even play | Pair spread 0.33, as in the first registration | Worst case, spread 0.5 |
-|---|---:|---:|
-| 300 pairs | ±26 Elo | ±39 Elo |
-| 200 pairs, the floor | ±32 Elo | ±48 Elo |
+| Pairs in each cell | Used if both cells together are projected at | Interval at even play, pair spread 0.33 (0.5) | Gate closes for readings below about, Elo |
+|---|---|---:|---:|
+| 300 | at most 10 h | ±26 (±39) Elo | −51 |
+| 200 | at most 14 h | ±32 (±48) Elo | −57 |
+| 120 | any longer time | ±41 (±63) Elo | −67 |
+| 30, the least after DIFFERENT | see below | ±84 (±130) Elo | −111 |
 
-The first match's own spread was 0.13, but only because PUCT lost almost every game. With 300 pairs at 0.33 the gate
-closes for readings below about −52 Elo at both node counts. A smaller difference does not matter for the plan.
+The closing points hold at both node counts and at the spread of 0.33 that the first registration used. The first match's own
+spread was 0.13, but only because PUCT lost almost every game. The check measures seconds per game at 256 nodes; the figure
+for 400 is that one times the ratio of the two smoke cells' seconds per ply.
 
-**If a counted cell cannot start, neither does.** Below 200 pairs a cell is not started. The gate needs both, so `run`
-then refuses before any counted game, `gate.json` reads UNREAD, and a dated amendment decides. If F256 ends without a
-valid reading, the run stops there and F400 is not played until F256 has been.
-
-**After DIFFERENT the floor is 30 pairs instead of 200**, because one forward pass a node makes a move several times
-slower and 200 pairs would not fit. At 30 pairs the interval is about ±84 Elo, so only a large deficit can close the gate.
-The pace then comes from `check2`, with 400 nodes taken as 400/256 times as long, the most it can be.
+**After DIFFERENT** one forward pass a node makes a move several times slower. Both cells then get the pairs that fit in 10
+hours together, at most 300 and never fewer than 30, and the pace comes from `check2`, with 400 nodes taken as 400/256 times
+as long, the most it can be. At 30 pairs the gate closes only for a reading below about −111 Elo. **"Not clearly weaker" at
+that size is no evidence that the two searches are close.**
 
 **A cell stopped at its wall limit is read on the complete pairs it finished**, in the registered order, if there are at
-least 200 (30 after DIFFERENT, 40 of the 50 in a check). An unfinished pair is dropped, whatever its first game's result.
+least 100 (30 after DIFFERENT, 40 of the 50 in a check). An unfinished pair is dropped, whatever its first game's result.
 This part is not chosen by score: the order was fixed by a hash before any game, the limit is computed before the first
 counted game, and the clock does not see results. Only the length of the games decides how many pairs it holds. All other
-rules apply to it, except that the harness prints no interval to compare.
+rules apply to it, except that the harness prints no interval to compare. If F256 ends without a valid reading, the run
+stops there, F400 is not played, and the gate reads UNREAD.
+
+The limit of a counted cell is 2.5 times its projection, because the stopped match's slowest stretch ran 1.8 times slower
+than its fastest. The two limits together are held to 35 hours. At the slowest pace that a readable check allows (135 s a
+game) that still is 1.5 times the projection.
 
 | Stage | Expected, roughly | Every wall limit reached |
 |---|---:|---:|
 | smoke, two cells | 5 min | 1 h |
 | check | 0.7 to 1.3 h | 3 h |
-| F256 and F400 | about 10 h | 25 h |
-| **Total, check not refuted** | **about 11 h** | **29 h** |
+| F256 and F400 | 7 to 14 h | 35 h |
+| **Total, check not refuted** | **8 to 15 h** | **39 h** |
 | check2 with its own smoke, only after REFUTED | 3 to 5 h | 8.5 h |
-| **Total, check refuted** | **about 15 h** | **37.5 h** |
+| **Total, check refuted** | **11 to 20 h** | **47.5 h** |
 
-The limit of a counted cell is 2.5 times its projection, because the stopped match's slowest stretch ran 1.8 times slower
-than its fastest. The expected hours are estimates from the first match's smoke (about 0.5 to 0.6 s a move for the fair
-seat at 256 nodes, 0.7 to 0.9 s at 400); they size nothing. At the stopped match's pace, 1.6 times slower than its smoke,
-the cells would land at or below the floor of 200 pairs, so a refusal is a real possibility. `check.json` states the
-measured pace, the pairs, the projection and the limits, and the coordinator copies them into the launch note before
-`run`.
+The expected hours are estimates from the first match (its smoke, and the stopped cell, which ran 1.6 times slower); they
+size nothing. At the stopped cell's pace 200 or 120 pairs are likelier than 300. `check.json` states the measured pace, the
+pairs, the projection and the limits, and the launch note quotes them.
 
 ### What must be seen for a cell to count
 
@@ -234,22 +259,41 @@ the loop's Gumbel shape run in the UCI engine. It would not be
 
 | File | SHA256 |
 |---|---|
-| [`gpf.sh.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt) | `828732c1863251a0f7ffd64b19cc0b1b921c58beb57310b06f05270186be10fc` |
-| [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) | `893839ad5abfe5987d3ee8408a1e1c6c52ab9a9a52b86ea5f9aee44c54ff5f1d` |
+| [`gpf.sh.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt) | `647e46c73d2f78dd8ee77418b4c5a0fa9ee7bb31ddb2100dd8ccf52e7ca6fc59` |
+| [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) | `215f843c72ac5a1f4cc3a63ff7bae9a3f1e569d0c151244282f24fa30cee9765` |
 
-`W`, `PIN`, `PY`, `OPEN`, `TB`, `NET_S`, `NET_S_SHA` and `O` are as [below](#commands), with a new `O`. `PIN` must
+`W`, `PIN`, `PY`, `OPEN`, `TB`, `NET_S` and `O` are as [below](#commands), exported, with a new `O`. `PIN` must
 contain the engine change (`VLStopAtPending`, `--info-log-out`, PR #2054) and this amendment, and `W` needs native
 extensions built at that pin. An older engine or harness fails the smoke: the harness refuses an option the engine
 does not advertise, and its own argument parser refuses the unknown flag.
 
 ```bash
-cd "$W" && echo "828732c1863251a0f7ffd64b19cc0b1b921c58beb57310b06f05270186be10fc  docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt" | sha256sum --strict -c
-cp docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt "$O.gpf.sh"
-STAGE=setup  bash "$O.gpf.sh"   # CPU: copies and checks the net, the reader and the opening files
-STAGE=smoke  bash "$O.gpf.sh"   # GPU: one pair at 256 and one at 400; exit 0 only if both pass
-STAGE=check  bash "$O.gpf.sh"   # GPU: 100 games at 256; writes $O/check.json
-STAGE=check2 bash "$O.gpf.sh"   # GPU: only after REFUTED: its own smoke, then 100 games; writes $O/check2.json
-STAGE=run    bash "$O.gpf.sh"   # GPU: F256, then F400, then $O/gate.json; refuses without a readable check
+cd "$W" && echo "647e46c73d2f78dd8ee77418b4c5a0fa9ee7bb31ddb2100dd8ccf52e7ca6fc59  docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt" | sha256sum --strict -c || exit 2
+cp docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf.sh.txt "$O.gpf.sh" || exit 2
+stage() { STAGE=$1 bash "$O.gpf.sh"; }
+stage setup || exit    # CPU: copies and checks the net, the reader and the opening files
+stage smoke || exit    # GPU: one pair at 256 and one at 400
+stage check; rc=$?     # GPU: 100 games at 256; writes $O/check.json
+if [ $rc = 3 ]; then stage check2; rc=$?; fi   # GPU: its own smoke, then 100 games; writes $O/check2.json
+[ $rc = 0 ] || exit $rc
+stage run              # GPU: F256, then F400, then $O/gate.json
+```
+
+| Exit code | Meaning | What may follow |
+|---|---|---|
+| 0 | the stage is done | setup → smoke → check; check or check2 → run |
+| 1 | the smoke, the check or the gate is unread | nothing |
+| 2 | refused before any game: a wrong input, a stage out of order, or a cell directory without a reading | nothing |
+| 3 | the check reads REFUTED | check2, not run |
+| 4 | check2 reads SAME, or `run` was started after SAME without a replay that agrees | the replay, not run |
+| 8 | the GPU gate refused for about ten minutes and that cell was not played | the same stage again |
+
+Any other code is a fault of the launcher itself, and nothing follows it. `run` checks the readings on its own, so a chain
+that ignores the codes still plays no counted game that this record does not allow. After SAME, with the offline moves in
+`rows.csv` (columns `game`, `ply`, `offline_move`) and the stopped cell in `$S256`:
+
+```bash
+"$PY" "$O/gpf_read.py" replay rows.csv "$S256" > "$O/replay.json" && STAGE=run bash "$O.gpf.sh"
 ```
 
 Each cell is one harness process:
@@ -273,11 +317,17 @@ The reader is the first match's reader with the per-move counts, seconds per mov
 added; the launcher is the first one cut to one net. A cell that dies is UNREAD and kept; it is played again only after
 its directory is moved aside under a dated note here, and never resumed.
 
-**Tested before this registration, without the real engine or a GPU.** The reader ran on copies of the stopped cell's games
-with invented counts lines. It read the healthy copies, gave a cell cut off at 230 of 300 pairs the same estimate as those
-230 pairs scheduled alone, and returned UNREAD for one cut off at 190 and for each of 22 damaged copies. The launcher's
-stages ran with a stub in place of the harness: both outcomes of `check2`, cells stopped by `timeout`, a cell that cannot
-start, an unread F256, a GPU-gate refusal and a wrong net. The smoke is the first time either meets the real engine.
+**Tested before this registration, without the real engine or a GPU.**
+
+- The reader's rules for a cell ran on copies of the stopped cell's games with invented counts lines. It read the healthy
+  copies, gave a cell cut off at 230 of 300 pairs the same estimate as those 230 pairs scheduled alone, and returned UNREAD
+  for each of 22 damaged copies.
+- `tests/test_gpf_fair_play_scripts.py` runs in CI on the files as they are registered here. A stub in place of the harness
+  takes the launcher through every stage and every exit code above: both outcomes of `check2`, a replay that disagrees and
+  one that agrees, a cell stopped by `timeout` at exactly 100 pairs (read) and at 99 (unread), and a GPU-gate refusal. It also
+  pins the pairs by pace, the 35 hours, the gate's bounds and the replay's count.
+
+The smoke is the first time either meets the real engine.
 
 ### What the fair test still does not cover
 

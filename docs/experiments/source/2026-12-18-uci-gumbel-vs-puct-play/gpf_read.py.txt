@@ -4,10 +4,12 @@ gp_read.py with the PUCT seat's per-move batch counts, seconds per move, cells s
     gpf_read.py <cell dir> <nodes> <pairs> <floor> <path A> <options A> <path B> <options B>
     gpf_read.py check <check reading> <smoke F256 reading> <smoke F400 reading>
     gpf_read.py check2 <second check reading> <check reading> <smoke F256 reading> <smoke F400 reading>
+    gpf_read.py replay <rows.csv: game, ply, offline_move> <cell directory of the stopped match>
     gpf_read.py plan <check.json or check2.json>
     gpf_read.py gate <F256 reading> <F400 reading>
 
 Standard library and python-chess only. Exit 0: the cell is valid (or the smoke passed). Exit 1: it is not.
+The replay exits 0 only if it agrees.
 """
 import collections, csv, io, json, math, os, re, statistics, sys
 import chess
@@ -20,10 +22,13 @@ KINDS = ("full", "mate_in_one", "tablebase", "forced", "proven", "proven_draw", 
          "unverified_zero", "unexplained", "over", "no_count")
 COUNTS = "pucv search "       # the engine's last info string before a PUCT bestmove (VLStopAtPending)
 SEAT_FIELDS = {"stop_at_pending": "VLStopAtPending", "pending": "PUCVPendingMode", "vloss": "VLossWeight", "gather": "VLGather"}
-PLAY_S = 36000               # ten hours: the most both counted cells together may take at the measured pace
-TARGET, FLOOR = 300, 200     # opening pairs of a counted cell
+# Opening pairs of a counted cell, each with the longest projected play of both cells together (seconds) at which it is used.
+LADDER = ((300, 36000), (200, 50400), (120, math.inf))
+FLOOR = 100                  # complete pairs that a counted cell stopped at its wall limit needs
 CHECK_PAIRS, CHECK_FLOOR = 50, 40
-SLOW_FLOOR = 30              # a counted cell's floor at VLossWeight 0, where every node is its own forward pass
+SLOW_S, SLOW_FLOOR = 36000, 30   # VLossWeight 0, a forward pass a node: the pairs that fit in ten hours, never fewer than 30
+LIMIT, LIMIT_S = 2.5, 126000     # a counted cell's wall limit over its projection; the most both limits add up to (35 hours)
+REPLAY_GAMES, REPLAY_SHARE = 10, 0.95   # the stopped match's first games, and the share of equal moves that clears the engine
 LIMIT_RC = "124"             # what `timeout` returns for a cell it stopped at its wall limit
 PROOF_KINDS = ("proven", "proven_draw", "proven_carried", "unverified_zero")   # all are below N by construction
 
@@ -48,25 +53,30 @@ def valid(r, n):
 def gate(paths):
     r = {name: load(path) for name, path in zip(("F256", "F400"), paths)}
     ok = {"F256": valid(r["F256"], 256), "F400": valid(r["F400"], 400)}
-    upper = {name: r[name]["elo_a_minus_b"][2] if ok[name] else None for name in r}
+    bounds = {name: r[name]["elo_a_minus_b"][1:] if ok[name] else None for name in r}
     if not all(ok.values()) or r["F256"]["options_a"] != r["F400"]["options_a"]:
         word = "UNREAD"      # the gate needs a valid reading of both cells with one PUCT seat
     else:
-        word = "PUCT CLEARLY WEAKER" if max(upper.values()) < -25 else "NOT CLEARLY WEAKER"
+        word = "PUCT CLEARLY WEAKER" if max(hi for _, hi in bounds.values()) < -25 else "NOT CLEARLY WEAKER"
     print(json.dumps({"gate": word, "cells": {name: {"verdict": r[name].get("verdict", "UNREAD"), "pairs": r[name].get("pairs"),
-                                                     "upper_bound": upper[name]} for name in r},
+                                                     "interval_95": bounds[name]} for name in r},
                       "puct_seat": r["F256"].get("options_a"),
                       "rule": "upper bound of PUCT - Gumbel below -25 Elo at both 256 and 400 nodes, scratch net; "
                               "UNREAD unless both cells have a valid reading"}, indent=1))
     sys.exit(word == "UNREAD")
 
 
-def plan_cells(t256, t400, floor):
-    """The same number of pairs at both node counts: TARGET, or what fits in PLAY_S; none below the floor."""
-    pairs = min(TARGET, int(PLAY_S / (2 * (t256 + t400))))
-    pairs = pairs if pairs >= floor else 0
-    return {name: {"seconds_per_game": round(t, 1), "pairs": pairs, "projected_s": round(2 * pairs * t),
-                   "wall_limit_s": math.ceil(5 * pairs * t)} for name, t in (("F256", t256), ("F400", t400))}
+def plan_cells(t256, t400, weight):
+    """The same number of pairs at both node counts, by the pace alone, and each cell's wall limit. Slowness never refuses."""
+    both = 2 * (t256 + t400)           # seconds for one opening pair at each node count
+    if weight:
+        pairs = next(n for n, most in LADDER if n * both <= most)
+    else:
+        pairs = min(LADDER[0][0], max(SLOW_FLOOR, int(SLOW_S / both)))
+    factor = min(LIMIT, LIMIT_S / (pairs * both))
+    return {"weight": weight, "floor": FLOOR if weight else SLOW_FLOOR,
+            "cells": {name: {"seconds_per_game": round(t, 1), "pairs": pairs, "projected_s": round(2 * pairs * t),
+                             "wall_limit_s": math.ceil(2 * pairs * t * factor)} for name, t in (("F256", t256), ("F400", t400))}}
 
 
 def check_reading(path, weight):
@@ -91,25 +101,43 @@ def check(paths):
     if word == "REFUTED":
         out["next"] = "STAGE=check2"
     else:
-        out.update(weight=1, floor=FLOOR, cells=plan_cells(*pace(r, *paths[1:]), FLOOR))
+        out.update(next="STAGE=run", **plan_cells(*pace(r, *paths[1:]), 1))
     print(json.dumps(out, indent=1))
 
 
 def check2(paths):
-    """After REFUTED: the same openings one node at a time. It decides which PUCT seat the counted cells use."""
+    """After REFUTED: the same openings one node at a time. DIFFERENT: the counted cells use that seat. SAME: the replay first."""
     r, first = check_reading(paths[0], 0), check_reading(paths[1], 1)
     d = [float(x) - float(y) for x, y in zip(r["pair_scores"].split(), first["pair_scores"].split())]
     mean, half = statistics.fmean(d), 1.96 * math.sqrt(statistics.variance(d) / len(d))
     different = r["score_a"] >= 0.25 and mean - half > 0
     if different:      # at weight 0 a move costs one forward pass a node, so 400 nodes take at most 400/256 as long
-        seat = {"weight": 0, "floor": SLOW_FLOOR,
-                "cells": plan_cells(r["seconds_per_game"], r["seconds_per_game"] * 400 / 256, SLOW_FLOOR)}
+        seat = {"next": "STAGE=run", **plan_cells(r["seconds_per_game"], r["seconds_per_game"] * 400 / 256, 0)}
     else:
-        seat = {"weight": 1, "floor": FLOOR, "cells": plan_cells(*pace(first, *paths[2:]), FLOOR)}
+        seat = {"next": "the offline replay; STAGE=run refuses until replay.json reads AGREES", **plan_cells(*pace(first, *paths[2:]), 1)}
     print(json.dumps({"check2": "DIFFERENT" if different else "SAME", "score_puct": r["score_a"], "score_puct_first_check": first["score_a"],
                       "difference": [round(x, 4) for x in (mean, mean - half, mean + half)], "pairs_compared": len(d),
                       "rule": "DIFFERENT (counted cells at VLossWeight 0) if the score is at least 0.25 and the paired "
-                              "difference from the first check is above zero; else SAME (VLossWeight 1)", **seat}, indent=1))
+                              "difference from the first check is above zero; else SAME (VLossWeight 1, and only after the "
+                              "offline replay agrees with the engine)", **seat}, indent=1))
+
+
+def replay(rows, cell):
+    """After SAME: the offline searches against the engine on every move the engine searched in the stopped match's first games."""
+    with open(f"{cell}/moves.csv", newline="", encoding="utf-8") as f:
+        played = {(int(r["game"]), int(r["ply"])): (r["engine"], r["move"]) for r in csv.DictReader(f)
+                  if int(r["game"]) <= REPLAY_GAMES and r["nodes"] == "256"}
+    with open(rows, newline="", encoding="utf-8") as f:
+        offline = {(int(r["game"]), int(r["ply"])): r["offline_move"] for r in csv.DictReader(f)}
+    seats = {seat: [offline.get(k) == move for k, (engine, move) in sorted(played.items()) if engine == seat] for seat in ("puct", "gumbel")}
+    complete = set(offline) == set(played) and {g for g, _ in played} == set(range(1, REPLAY_GAMES + 1)) and all(seats.values())
+    share = sum(map(sum, seats.values())) / len(played) if played else 0.0
+    word = "UNREAD" if not complete else "AGREES" if share >= REPLAY_SHARE else "DISAGREES"
+    print(json.dumps({"replay": word, "equal_share": round(share, 4), "moves": len(played), "rows": len(offline),
+                      "by_seat": {seat: {"moves": len(x), "equal": sum(x)} for seat, x in seats.items()},
+                      "first_differences": [list(k) for k, (_, move) in sorted(played.items()) if offline.get(k) != move][:20],
+                      "rule": f"AGREES from {REPLAY_SHARE} of equal moves over both seats, games 1 to {REPLAY_GAMES}, every move at 256 nodes"}, indent=1))
+    sys.exit(word != "AGREES")
 
 
 def plan(path):
@@ -376,6 +404,8 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "gate":
         gate(sys.argv[2:4])
+    elif len(sys.argv) == 4 and sys.argv[1] == "replay":
+        replay(*sys.argv[2:4])
     elif len(sys.argv) == 5 and sys.argv[1] == "check":
         check(sys.argv[2:5])
     elif len(sys.argv) == 6 and sys.argv[1] == "check2":

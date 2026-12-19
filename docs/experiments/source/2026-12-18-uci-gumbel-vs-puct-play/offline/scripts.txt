@@ -1,4 +1,4 @@
-# The offline scripts behind old_seat.csv, fair_seat.csv and games.csv, as they were run on the CPU, except that local paths
+# The offline scripts behind old_seat.csv, fair_seat.csv, games.csv and played_moves.csv, as they were run on the CPU, except that local paths
 # are shown as $O (the first run's directory), $W (a worktree with built extensions), $CELL (a copy of cell S256 after its
 # first 63 games) and $STOCKFISH. Quick scripts, banked so that the numbers can be traced, not as tools.
 
@@ -456,3 +456,82 @@ def proc(a):
     with open(OUT,'a') as f: run(NET,play,[i for i in range(NG) if (i//2)%np_==k],6,f)
 if __name__=='__main__':
     with Pool(NP) as p: p.map(proc,[(k,NP) for k in range(NP)])
+
+#################### an2.py: played_moves.csv: win probability lost by the moves that were played, from the rows of sf.py (positions inside ±5 pawns)
+import json,collections,math,statistics as st
+R=[json.loads(l) for l in open('puct_sf.jsonl')]
+G=collections.defaultdict(list)
+for r in R: G[r['g']].append(r)
+ws=lambda cp:1/(1+math.exp(-0.00368208*max(-2000,min(2000,cp)))) # lc0/lichess style
+agg={e:collections.Counter() for e in('puct','gumbel')}; loss={e:[] for e in agg}; phase={e:collections.defaultdict(list) for e in agg}
+bias={e:[] for e in agg}; first=[]; big=[]
+res=collections.Counter()
+for g,rr in G.items():
+    pc=[r for r in rr if r.get('engine')=='puct'][0]; 
+    for a,b in zip(rr,rr[1:]):
+        if not a.get('engine'): continue
+        s=1 if ' w ' in a['fen'] else -1
+        c0=a['cp']*s; c1=(b['cp']*s if 'cp' in b else (0 if b['over']=='1/2-1/2' else 10000))
+        l=max(0,ws(c0)-ws(c1)); e=a['engine']
+        if abs(c0)<500:
+            loss[e].append(l); 
+            for t in(.05,.1,.2,.3): agg[e][t]+=l>=t
+            phase[e][min(a['ply']//20,4)].append(l)
+        if a['logcp'] not in('',None) and abs(c0)<500: bias[e].append((math.atan(float(a['logcp'])*s/295)/1.5637541897, 2*ws(c0)-1, 2*ws(c1)-1))
+for e in agg:
+    n=len(loss[e]); print(e,'n',n,'mean WP loss %.4f'%st.mean(loss[e]),{t:round(agg[e][t]/n,3) for t in agg[e]},'bestmove', {k:(len(v),round(st.mean(v),4)) for k,v in sorted(phase[e].items())})
+    q=[b[0] for b in bias[e]]; sf=[b[1] for b in bias[e]]; sf1=[b[2] for b in bias[e]]
+    print('   reported q mean %.3f  SF before %.3f  SF after %.3f  bias %.3f'%(st.mean(q),st.mean(sf),st.mean(sf1),st.mean(q)-st.mean(sf1)))
+# first time PUCT's SF winning prob drops below 25% and how
+how=collections.Counter(); plies=[]; mx=[]
+for g,rr in G.items():
+    pcol=[(' w ' in r['fen']) for r in rr if r.get('engine')=='puct'][0]; s=1 if pcol else -1
+    ls=[]; cross=None
+    for a,b in zip(rr,rr[1:]):
+        if a.get('engine')=='puct' and 'cp' in b:
+            l=ws(a['cp']*s)-ws(b['cp']*s); ls.append((l,a['ply']))
+            if cross is None and ws(b['cp']*s)<.2: cross=a['ply']; tot=sum(max(0,x[0]) for x in ls); m=max(ls); how[(sum(x[0]>=.1 for x in ls))]+=1; mx.append(m[0]/max(tot,1e-9)); plies.append(cross)
+print('games crossing <20%:',len(plies),'of',len(G),'median ply',st.median(plies),'quartiles',st.quantiles(plies,n=4),'share of loss from the single worst move: median',round(st.median(mx),2)); print('number of >=10% moves by PUCT before that point',sorted(how.items()))
+# It printed:
+#   puct n 1433 mean WP loss 0.0328 ...
+#   gumbel n 1371 mean WP loss 0.0172 ...
+
+#################### prior.py: how often the played move is the raw policy's first move (moves at 256 nodes, the first 60 plies of each game)
+from puct_srch import *
+import statistics as st
+net=Net('$O/scratch.pt'); D='$CELL/'
+games=[j for j in map(json.loads,open(D+'games.jsonl')) if j['kind']!='header']; mv=collections.defaultdict(list)
+for r in csv.DictReader(open(D+'moves.csv')): mv[int(r['game'])].append(r)
+o={e:[] for e in('puct','gumbel')}
+for j in games:
+    b=chess.Board(j['opening_root_fen']); X1=[];M=[]
+    for u in j['opening_uci']: b.push_uci(u)
+    for r in mv[j['game_number']][:60]:
+        cb=CBoard.from_board(b); lg=cb.legal_move_indices(); m=chess.Move.from_uci(r['move'])
+        if len(lg)>1 and r['nodes']=='256': X1.append(np.asarray(encode_cboard(cb,input_history_encoding=H,input_extra_features=X))); M.append((r['engine'],lg,act(b,m)))
+        b.push(m)
+    p,_=net(np.stack(X1))
+    for k,(e,lg,a) in enumerate(M):
+        q=p[k][lg]; q=np.exp(q-q.max()); q/=q.sum(); i=lg.tolist().index(a); o[e].append((float(q[i]),int((q>q[i]).sum())+1))
+for e,v in o.items():
+    n=len(v); print(e,n,'plays raw-policy top move %.3f'%(sum(x[1]==1 for x in v)/n),'rank<=3 %.3f'%(sum(x[1]<=3 for x in v)/n),'prior<5%% %.3f'%(sum(x[0]<.05 for x in v)/n),'prior<1%% %.3f'%(sum(x[0]<.01 for x in v)/n),'rank>16 %.3f'%(sum(x[1]>16 for x in v)/n))
+# It printed:
+#   puct 1818 plays raw-policy top move 0.909 rank<=3 0.994 prior<5% 0.001 prior<1% 0.001 rank>16 0.000
+#   gumbel 1810 plays raw-policy top move 0.593 rank<=3 0.841 prior<5% 0.110 prior<1% 0.025 rank>16 0.000
+
+#################### first.py: the offline searches against the engine on the first move of each seat, first 24 games
+from puct_srch import *
+net=Net('$O/scratch.pt'); D='$CELL/'
+games=[j for j in map(json.loads,open(D+'games.jsonl')) if j['kind']!='header']; mv=collections.defaultdict(list)
+for r in csv.DictReader(open(D+'moves.csv')): mv[int(r['game'])].append(r)
+st={'puct':[0,0,[]],'gumbel':[0,0,[]]}
+for j in games[:24]:
+    b=chess.Board(j['opening_root_fen'])
+    for u in j['opening_uci']: b.push_uci(u)
+    for r in mv[j['game_number']][:2]:
+        s=Puct(net) if r['engine']=='puct' else Gum(net); cb=CBoard.from_board(b); out=s.go(cb,256); a,q=s.pick(*out); w=1 if b.turn else -1
+        x=st[r['engine']]; x[1]+=1; x[0]+=uci(b,a)==r['move']; x[2].append((q2cp(q)*w,int(r['score_cp_white']))); b.push_uci(r['move']); print(r['engine'],r['move'],uci_(b,a,s) if 0 else '',flush=True) if 0 else None
+for k,(h,n,c) in st.items(): print(k,'first move of game agrees',h,'/',n,'score pairs (offline, logged)',c[:14])
+# It printed:
+#   puct first move of game agrees 24 / 24
+#   gumbel first move of game agrees 23 / 24

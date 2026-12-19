@@ -2,13 +2,15 @@
 # docs/experiments/2026-12-18-uci-gumbel-vs-puct-play.md (amendment of 2026-12-19). Run from a file:
 # STAGE=setup, then smoke, then check, then check2 only if the check reads REFUTED, then run. A stage may be started
 # again: a cell with a valid reading is skipped, and a cell directory without one stops the launcher, because a cell is
-# never resumed.
+# never resumed. Exit codes: 0 go on (after check and check2: to run); 1 a smoke, a check or the gate is unread; 2 refused,
+# nothing played; 3 the check reads REFUTED, check2 is next; 4 check2 reads SAME, the offline replay is next; 8 the GPU gate
+# refused for ten minutes, so the same stage may be started again. After anything but 0 the next stage in the list must not start.
 set -euo pipefail
 die() { echo "gpf: $*" >&2; exit "${RC:-2}"; }
 for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
   [[ ! -v $v ]] || die "$v is set: this run takes no gate bypass and no live config"
 done
-for v in W PIN PY OPEN TB NET_S NET_S_SHA O STAGE; do
+for v in W PIN PY OPEN TB NET_S O STAGE; do
   [[ -n "${!v:-}" ]] || die "$v is not set"
 done
 export PYTHONUTF8=1   # the engines' replies carry a dash that must reach the log as UTF-8
@@ -74,8 +76,8 @@ for name, mod, rem in (("256", 8, 3), ("400", 8, 7), ("check", 80, 1), ("smoke",
     open(f"{sys.argv[2]}/openings_{name}.txt", "w", encoding="utf-8").write("\n".join(pick) + "\n")
 PYEOF
   sha256sum --strict -c <<EOF || die "the net, the reader or an opening file does not match its registered sha256"
-$NET_S_SHA  $O/scratch.pt
-893839ad5abfe5987d3ee8408a1e1c6c52ab9a9a52b86ea5f9aee44c54ff5f1d  $O/gpf_read.py
+945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c  $O/scratch.pt
+215f843c72ac5a1f4cc3a63ff7bae9a3f1e569d0c151244282f24fa30cee9765  $O/gpf_read.py
 1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
 4f698441d4ac9178a8761e86b28201518bc6b80755ccdd26c654b2e95941ef04  $O/openings_256.txt
 f262b832eb537673d3d2d1a783b7afd6f4df6d749e28dce93f78e5dd55c11e5f  $O/openings_400.txt
@@ -98,24 +100,24 @@ elif [[ $STAGE == check ]]; then    # 50 pairs at 256 nodes; it also measures th
   cat "$O/check/read.json"
   "$PY" "$O/gpf_read.py" check "${PACE[@]}" > "$O/check.json" || { cat "$O/check.json"; exit 1; }
   cat "$O/check.json"
+  if says check.json check REFUTED; then exit 3; fi
 elif [[ $STAGE == check2 ]]; then   # the same 50 openings with VLossWeight 0: exactly one node at a time
   says check.json check REFUTED || die "the second check is played only after the first one reads REFUTED"
-  smoke W0 256 2 0 || die "the smoke of the VLossWeight 0 seat did not pass"
+  smoke W0 256 2 0 || RC=1 die "the smoke of the VLossWeight 0 seat did not pass"
   [[ -e "$O/check2/read.json" ]] || cell "$O/check2" "$CHECK2_LIMIT_S" 256 check 0 50 40 0 || true
   cat "$O/check2/read.json"
   "$PY" "$O/gpf_read.py" check2 "$O/check2/read.json" "${PACE[@]}" > "$O/check2.json" || { cat "$O/check2.json"; exit 1; }
   cat "$O/check2.json"
+  if says check2.json check2 SAME; then exit 4; fi
 elif [[ $STAGE == run ]]; then
   if says check.json check CONFIRMED || says check.json check BETWEEN; then plan=check.json
   elif says check.json check REFUTED; then
     plan=check2.json
-    says check2.json check2 SAME || says check2.json check2 DIFFERENT || die "the check reads REFUTED: play STAGE=check2 first"
+    if says check2.json check2 SAME; then
+      says replay.json replay AGREES || RC=4 die "check2 reads SAME: the counted cells wait for an offline replay that reads AGREES (replay.json)"
+    elif ! says check2.json check2 DIFFERENT; then die "the check reads REFUTED: play STAGE=check2 first"; fi
   else die "the check is missing or unread: no counted game is played"; fi
   read -r weight floor p256 l256 p400 l400 < <("$PY" "$O/gpf_read.py" plan "$O/$plan")
-  if (( p256 == 0 || p400 == 0 )); then
-    "$PY" "$O/gpf_read.py" gate "$O/readings/F256.json" "$O/readings/F400.json" > "$O/gate.json" || true   # UNREAD
-    die "$plan gives F256 $p256 and F400 $p400 pairs: the gate needs both cells, so no counted game is played; a dated amendment decides"
-  fi
   mkdir -p "$O/readings"
   for n in 256 400; do
     [[ ! -e "$O/readings/F$n.json" ]] || { echo "== F$n: already read, skipped"; continue; }
