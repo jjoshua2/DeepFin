@@ -1430,10 +1430,20 @@ target_h(t) = (1 − λ) · Σ_{k≥0} λ^k · v(t + k)
   same result the main value target is built from (after resignation, tablebase
   adjudication and the draw rules; a game stopped by the ply cap counts as a
   draw). The tail of the sum is therefore `λ^n · outcome` with `n` plies left.
+- **Plies with one legal move are not searched.** Self-play pushes the move and
+  writes no record (`selfplay/network_turn.py` `_apply_forced_moves`). Such a
+  position is worth what the position after its only move is worth, so
+  `v(p) = v(p + 1)` with win and loss swapped, and the outcome when the game ended
+  there. The value is used, never a neighbour's value for any other ply: a ply
+  with a choice of moves is not worth what the played one led to. Finalize finds
+  these plies by replaying the game's own moves. Before this was in, they cut the
+  recursion: in a 3,840-game collect 0.6 % of the plies were such, and 26 % of the
+  rows (67 % in games that ended on the board) had no target.
 - A row gets a target only when every ply from its own to the game's last has a
-  search value. A ply Stockfish played has none, so a row before such a ply
-  carries no target; `--short-value-horizons` with `--sf-opponent-one-in 1` (every
-  game has Stockfish plies) is refused.
+  known value. In pure self-play that is every row. A ply Stockfish played with a
+  choice of moves has none (no search of this network), so a row before such a
+  ply carries no target; `--short-value-horizons` with `--sf-opponent-one-in 1`
+  (every game has Stockfish plies) is refused.
 - Built in finalize when the game is complete (`selfplay/finalize.py`
   `_game_short_value_targets`, arithmetic in `utils/short_value.py`, numpy only),
   in float64, by the backward recursion `G(p) = (1 − λ)·v(p) + λ·G(p + 1)`.
@@ -1448,8 +1458,23 @@ asked for is all zero, so the rows themselves say which horizons they carry. Wit
 stores and nothing else: the games, the moves and every other row field are the
 same (tested on two collects that differ only in this setting). Empty (default):
 finalize builds nothing, no shard has either field, and the collect manifest and
-`stats.json` carry no new key. With the setting on, `stats.json` records
-`short_value`: the horizons, and how many written rows carry the flag.
+`stats.json` carry no new key.
+
+**Coverage record.** With the setting on, `stats.json` has `short_value`: the
+`horizons`, the written rows that carry the flag (`rows`, counted in the shards)
+out of `of_rows`, `rows_without_target`, `single_reply_plies` (plies whose value
+came from the only legal move) and `games_with_gap`, the games in which some ply
+from the first searched one on had no known value, by the cause of the last such
+ply: `stockfish_ply`, `two_search_records` (two searches recorded for one ply) or
+`no_search_record` (a ply of this network with a choice of moves and no search
+value). A collect without Stockfish games should show 0 rows without a target and
+0 games with a gap; anything else is a recording fault and biases the trained
+rows toward the late part of some games. Each `games.jsonl` line carries its game's
+own `short_value` (`gap_ply`, `gap_cause`, `single_reply_plies`), so a loss can be
+traced to the ply. A game left undecided at the ply cap on the strict tablebase
+route is censored: it has no result, so finalize builds no rows and no targets for
+it. Its `short_value` is `null`, and it enters none of the counts above (it is
+counted in `unresolved_games`). A game with rows and no record stops the collect.
 
 **Train: `--w-short-value W`, `--short-value-horizon H` (default 8).** Soft
 cross-entropy of a 3-logit head to the stored target of the one horizon `H`,
