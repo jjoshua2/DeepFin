@@ -1,6 +1,6 @@
 # 2026-12-18 · GP · Does our PUCT play as well as our Gumbel at 256 and 400 nodes, with one net?
 
-**Status, 2026-12-19.** Launched at 09:20 and stopped by the coordinator at about 11:50, inside the first cell (S256).
+**Status, 2026-12-19.** Launched at 09:20 and stopped by the coordinator at 11:48, inside the first cell (S256).
 The other four cells were never started. S256 is not read, because its PUCT seat measured our batching and not PUCT. A
 fair test is registered in the
 [amendment](#amendment-of-2026-12-19-the-first-match-is-not-read-and-a-fair-one-is-registered) and is not launched. The
@@ -30,12 +30,12 @@ written, except for one corrected table entry (the root's first-play value) and 
 
 - The diagnosis below was made while S256 was running, at 246 games: 7 wins, 13 draws and 226 losses for PUCT (score
   0.055).
-- The coordinator stopped S256 on 2026-12-19 at about 11:50, after about 470 of its 1,000 games. At game 468 PUCT had
-  12 wins, 28 draws and 428 losses (score 0.056). The decision was taken after the diagnosis and with the running score
-  visible.
+- The coordinator stopped S256 on 2026-12-19 at 11:48, after the diagnosis and with the running score visible. Its game
+  log holds 470 finished games of 1,000 (235 opening pairs): 12 wins, 29 draws and 429 losses for PUCT (score 0.056), in
+  8,838 s of play.
 - S400, B256, B400 and SC were never started, so there is no reading of the gate and none of the SL base.
-- S256 is UNREAD by its own rule, which gives no estimate for a cell short of its schedule. Its directory is moved aside
-  and kept; the final counts are added here when the coordinator gives them.
+- S256 is UNREAD by its own rule, which gives no estimate for a cell short of its schedule. The reader was not run on it
+  and no reading file exists. Its files are kept under the first match's `$O`, in `stopped/S256-stopped-20261219`.
 
 So this is a change after an unwelcome result, and it is recorded as one. What carries it is the mechanism in the table,
 which can be checked without the score.
