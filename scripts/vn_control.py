@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -774,7 +775,7 @@ def execute(si: dict) -> int:
 def claim(a: dict, argv: list[str]) -> int:
     run = Path(a["run"])
     check(vn_checks.SMOKE_CONFIRMED is True,
-          "T_WEIGHT and N_H are provisional: the claim waits for the dated pre-launch amendment (vn_checks.SMOKE_CONFIRMED)")
+          "the pre-launch amendment is provisional: the claim waits for its confirmation (vn_checks.SMOKE_CONFIRMED)")
     feeds = vn_checks.parent_feeds_levers(a["parent"])  # refuses before the permit is used
     print("parent feeds the levers " + json.dumps(feeds, sort_keys=True), flush=True)
     si = start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), boot_id())
@@ -833,8 +834,19 @@ def continue_from(run: Path, si: dict, line: str) -> dict:
             "playing_average": str(gen / "train/model_avg.pt"), "seal": sha(gen / "phase.json")}
 
 
+def games_digest(path: Path) -> str:
+    """The games a collect played, as one digest: every game's record in file order, without the ``short_value``
+    entry that a collect storing the short-term value target adds to each (#2052)."""
+    h = hashlib.sha256()
+    for raw in path.read_text().splitlines():
+        game = json.loads(raw)
+        game.pop(vn_checks.SHORT_RECORD, None)
+        h.update((json.dumps(game, sort_keys=True) + "\n").encode())
+    return h.hexdigest()
+
+
 def first_generation_games(run: Path, si: dict) -> dict:
-    """Generation B+1's games file, per line, grouped by VK source line. Lines of one source start from the same
+    """Generation B+1's games (``games_digest``), per line, grouped by VK source line. Lines of one source start from the same
     playing average, opening cursor and seeds, and T's collect setting changes what a row stores, never a game: so
     within a group the first collects are the same job and their digests must be equal. H searches deeper and is
     in no group. Reported, decides nothing."""
@@ -842,7 +854,7 @@ def first_generation_games(run: Path, si: dict) -> dict:
     groups: dict[str, dict[str, str]] = {}
     for line in si["lines"]:
         if line != "H":
-            digest = sha(run / line / "loop" / f"gen_{g:04d}" / "collect" / COLLECT["games"])
+            digest = games_digest(run / line / "loop" / f"gen_{g:04d}" / "collect" / COLLECT["games"])
             groups.setdefault(si["source"][line], {})[line] = digest
     return {"generation": g, "by_source": groups, "equal": all(len(set(v.values())) == 1 for v in groups.values())}
 

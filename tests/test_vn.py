@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
+from chess_anti_engine.utils import short_value
 from scripts import vk_checks, vn_checks, vn_control
 from scripts.tied_prepare import files, sha, write
 from tests import late_writer
@@ -27,9 +28,9 @@ PARENT_REV, OWN_REV = vmt.PARENT_REV, vmt.OWN_REV
 B = 3  # the synthetic VK parent's final boundary (its base 1 plus its two generations)
 # The registration, written out a second time: a changed table in scripts/vn_checks.py fails here.
 # ══ PRE-LAUNCH AMENDMENT BLOCK (2 of 3: the test's copy of the table) ══════
-# The dated pre-launch amendment edits this line, the block of the same name in scripts/vn_checks.py and the block
-# of the same name in the record. Everything else in the tests follows from these three names.
-T_WEIGHT, N_H, SMOKE_CONFIRMED = 0.25, 13, False
+# An amendment edits this line, the block of the same name in scripts/vn_checks.py and the block of the same name in
+# the record. Everything else in the tests follows from these four names.
+T_WEIGHT, N_H, COVERAGE_FLOOR, SMOKE_CONFIRMED = 0.25, 13, 0.99, False
 # ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 HORIZONS = "4,8,16,32"
 VK = {"M": {}, "A": {"w_soft": 1.0, "soft_policy_temp": 4.0}, "U": {"w_future": 0.15}, "S": {"policy_surprise_mix": 0.5}}
@@ -82,6 +83,9 @@ def host(monkeypatch):
 HEADS = {"w_soft": ("soft_policy_loss", "policy_soft", "soft_policy"),
          "w_future": ("future_policy_loss", "policy_future", "future_policy"),
          "w_short_value": ("sf_eval_loss", "value_sf_eval", "short_value")}
+
+
+COLLECTED_T = {"short_value": {"rows": 140}}  # T's checked collect for _summary's 100 training and 40 held-out rows
 
 
 def _summary(lever: dict, g: int, base: int = B, form: str = "now") -> dict:
@@ -240,7 +244,7 @@ def _reseal(p: Parent, line: str, edit, stage: str = "train") -> dict:
     return dict(p.permit, end_sha256=sha(p.run / "end.json"))
 
 
-def _authorized(tmp: Path, p: Parent, permit: dict | None = None) -> dict:
+def _authorized(tmp: Path, p: Parent, permit: dict | None = None, round_trip: Any = lambda parent: None) -> dict:
     """The supervisor's own authorization of a permit naming ``p`` (the source pin, the VSC evidence, the recount
     and the settings classes replaced: each has its own test)."""
     tmp = tmp.resolve()
@@ -253,7 +257,7 @@ def _authorized(tmp: Path, p: Parent, permit: dict | None = None) -> dict:
     with patch.object(vn_control.tc, "source", lambda a: None), patch.object(vn_control, "VSC_NAME", "VSC"), \
             patch.object(vn_control, "VSC_END", sha(vsc / "end.json")), \
             patch.object(vn_control, "recount_decision", _stored), \
-            patch.object(vn_checks, "settings_round_trip", lambda parent: None):
+            patch.object(vn_checks, "settings_round_trip", round_trip):
         return vn_control.authorization(path, sha(path))
 
 
@@ -270,6 +274,7 @@ def _vn_run(tmp: Path, p: Parent) -> Path:
 
 def test_the_registered_table():
     assert (vn_checks.N, vn_checks.N_H, vn_checks.T_WEIGHT) == (24, N_H, T_WEIGHT)
+    assert vn_checks.COVERAGE_FLOOR == COVERAGE_FLOOR
     assert vn_checks.SMOKE_CONFIRMED is SMOKE_CONFIRMED
     assert vn_checks.valid_n_h(vn_checks.N_H)
     assert (vn_checks.HORIZON, vn_checks.HORIZONS) == (8, HORIZONS)
@@ -369,6 +374,23 @@ def test_every_lines_settings_validate_record_and_build_the_expected_dataclasses
     with patch.object(vn_checks, "DEEP_RECORDED", {("search", "simulations"): 200}), \
             pytest.raises(ValueError, match="recorded dataclasses of line H"):
         vn_checks.settings_round_trip(parent)
+
+
+def test_the_claim_refuses_a_collector_that_names_the_gap_causes_differently(tmp_path):
+    """T's collect check asks for the collector's own causes; a mismatch either way refuses in ``authorization``, so
+    the permit stays unused and no run directory exists, instead of ending the run at T's first collect."""
+    causes = short_value.SHORT_VALUE_GAP_CAUSES
+    assert causes == vn_checks.SHORT_GAPS
+    vn_checks.settings_round_trip({"lines": {}})  # the comparisons that need no parent line
+    real, p = vn_checks.settings_round_trip, _vk_parent(tmp_path, "M")
+    for other in (causes[:-1], (*causes, "a_new_cause"), (*causes[:-1], "no_record")):
+        with patch.object(short_value, "SHORT_VALUE_GAP_CAUSES", other):
+            with pytest.raises(ValueError, match="the collector counts missing short-term value targets by"):
+                real({"lines": {}})
+            with pytest.raises(ValueError, match="the collector counts missing short-term value targets by"):
+                _authorized(tmp_path, p, round_trip=real)
+    assert not (tmp_path / "permit.used").exists()
+    assert not (tmp_path / "VN-20261219").exists()
 
 
 def test_deep_collection_fits_four_processes_and_not_six():
@@ -605,6 +627,13 @@ def test_parent_lever_must_be_live_at_the_boundary():
 # ── The collect's levers ───────────────────────────────────────────────────
 
 
+def _short_stats(rows: int, of_rows: int) -> dict:
+    """The collect's ``short_value`` record in stats.json, with #2052's coverage counts."""
+    return {"horizons": [4, 8, 16, 32], "rows": rows, "of_rows": of_rows, "rows_without_target": of_rows - rows,
+            "single_reply_plies": 1788,
+            "games_with_gap": {"stockfish_ply": 0, "two_search_records": 0, "no_search_record": 0 if rows == of_rows else 3}}
+
+
 def _collect(line: str) -> tuple[dict, dict]:
     """(collect manifest, stats.json) as a collect of ``line`` records them."""
     deep = DEEP if line == "H" else SHALLOW
@@ -614,7 +643,7 @@ def _collect(line: str) -> tuple[dict, dict]:
     if line == "T":
         settings["short_value_horizons"] = HORIZONS
         game["short_value_horizons"] = HORIZONS
-        stats["short_value"] = {"horizons": [4, 8, 16, 32], "rows": 68000, "of_rows": 68000}
+        stats["short_value"] = _short_stats(68000, 68000)
     c = {"collect_procs": deep["collect_procs"], "config": {"settings": settings, "dataclasses": {
         "game": game, "search": {"simulations": deep["sims"], "fast_simulations": deep["fast_sims"], "gumbel_topk": 16}}}}
     return c, stats
@@ -628,6 +657,10 @@ def test_collect_check_accepts_each_lines_own_collect_and_no_other(line):
     assert seen["collect_procs"] == (4 if line == "H" else 6)
     assert seen["gumbel_topk"] == 16
     assert ("short_value" in seen) == (line == "T")
+    if line == "T":
+        assert seen["short_value"] == {
+            "rows": 68000, "of_rows": 68000, "share": 1.0, "rows_without_target": 0, "single_reply_plies": 1788,
+            "games_with_gap": {"stockfish_ply": 0, "two_search_records": 0, "no_search_record": 0}}
     kind = {"M": "plain", "W": "plain", "P": "plain", "T": "T", "H": "H"}
     for other in ("M", "T", "H"):
         if kind[other] != kind[line]:
@@ -640,6 +673,12 @@ def test_collect_check_accepts_each_lines_own_collect_and_no_other(line):
     ("T", "stats", ("short_value", "rows"), 0),
     ("T", "stats", ("short_value", "horizons"), [8]),
     ("T", "stats", ("short_value", "of_rows"), 67000),
+    ("T", "stats", ("short_value", "rows_without_target"), _edit),     # a revision without #2052
+    ("T", "stats", ("short_value", "single_reply_plies"), _edit),
+    ("T", "stats", ("short_value", "games_with_gap"), _edit),
+    ("T", "stats", ("short_value", "games_with_gap"), 0),
+    ("T", "stats", ("short_value", "games_with_gap", "no_search_record"), _edit),
+    ("T", "stats", ("short_value", "rows_without_target"), 1),         # does not add up with rows and of_rows
     ("H", "stats", ("rows_by_search_budget",), {"100": 17000}),
     ("H", "manifest", ("collect_procs",), 6),
     ("H", "manifest", ("config", "settings", "fast_sims"), 16),
@@ -659,6 +698,29 @@ def test_collect_check_rejects_an_inert_or_foreign_collect_lever(line, where, pa
         c = _edit(c, path, value)
     with pytest.raises((ValueError, KeyError, TypeError)):
         vn_checks.collect_live(line, c, st)
+
+
+@pytest.mark.parametrize("floor", [COVERAGE_FLOOR, 0.5])
+def test_a_collect_that_stores_the_target_on_too_few_rows_is_rejected(monkeypatch, floor):
+    """The share is the collect's own count of the written rows (stats.json), against the registered floor. 73.6% is
+    what the pre-launch smoke's collect stored before #2052. The counts behind a share reach the health line."""
+    monkeypatch.setattr(vn_checks, "COVERAGE_FLOOR", floor)
+    c, st = _collect("T")
+    st["short_value"].pop("games_with_gap")
+    with pytest.raises(ValueError, match="without #2052"):
+        vn_checks.collect_live("T", c, st)
+    further = _edit(_collect("T")[1], ("short_value", "games_with_gap", "a_new_cause"), 2)  # accepted, and reported
+    assert vn_checks.collect_live("T", c, further)["short_value"]["games_with_gap"]["a_new_cause"] == 2
+    least = round(floor * 68000)
+    for rows, ok in ((least, True), (least - 1, False), (round(0.736 * 68000), floor < 0.736), (68000, True)):
+        at = {**st, "short_value": _short_stats(rows, 68000)}
+        if ok:
+            seen = vn_checks.collect_live("T", c, at)["short_value"]
+            assert (seen["share"], seen["rows_without_target"]) == (rows / 68000, 68000 - rows)
+            assert seen["games_with_gap"] == at["short_value"]["games_with_gap"]
+        else:
+            with pytest.raises(ValueError, match="carry the short-term value target, below the floor"):
+                vn_checks.collect_live("T", c, at)
 
 
 def _collect_phase(tmp: Path, line: str, collect_of: str | None = None):
@@ -992,7 +1054,7 @@ def test_prepare_gives_every_line_a_copy_of_its_own_source_boundary(tmp_path):
         vn_checks.verify_prepared(run)
 
 
-def _own_generation(run: Path, line: str, g: int, rev: str, settings: dict) -> None:
+def _own_generation(run: Path, line: str, g: int, rev: str, settings: dict, summary: dict | None = None) -> None:
     tr = run / line / "loop" / f"gen_{g:04d}/train"
     outs = {k: {"path": str(tr / f), "sha256": vmt._file(tr / f, f"{k}{g}{line}")}
             for k, f in (("model", "model.pt"), ("model_avg", "model_avg.pt"),
@@ -1001,7 +1063,8 @@ def _own_generation(run: Path, line: str, g: int, rev: str, settings: dict) -> N
     if manifest.exists():
         manifest.unlink()
     write(manifest, {"generation": g, "stage": "train", "git": {"sha": rev, "dirty": False},
-                     "outputs": outs, "config": {"arch": vmt.ARCH, "settings": settings}})
+                     "outputs": outs, "config": {"arch": vmt.ARCH, "settings": settings},
+                     **({} if summary is None else {"summary": summary})})
 
 
 @pytest.mark.parametrize(("winner", "pair", "line"), [c for c in CASES if c[:2] in (("M", False), ("A", True))])
@@ -1088,6 +1151,7 @@ def test_the_generation_check_runs_the_lever_checks_through_the_phases_hooks(tmp
     source, lever = _lever("A", True, line)
     phase = vn_checks.VnPhase(run, line, 4)
     good = {**_weighting(4), **_summary(lever, 4)}
+    phase.collected = dict(COLLECTED_T) if line == "T" else {}
     phase.check_train_extra(good)
     assert phase.lever == vn_checks.lever_live(line, source, good, (3, 4), B)
     wrong = {**VK["A"], **SHORT} if line != "T" else VK["A"]
@@ -1097,9 +1161,10 @@ def test_the_generation_check_runs_the_lever_checks_through_the_phases_hooks(tmp
         vn_checks.VnPhase(run, line, 4).check_train_extra(_summary(lever, 4))
     # The next generation: both window generations are this run's own, and the fork base is still B (for T the
     # older one must now carry the target, where at B+1 it had to carry none).
-    _own_generation(run, line, 4, OWN_REV, phase.train)
+    _own_generation(run, line, 4, OWN_REV, phase.train, good)
     later = vn_checks.VnPhase(run, line, 5)
     second = {**_weighting(5), **_summary(lever, 5)}
+    later.collected = dict(phase.collected)
     later.check_train_extra(second)
     assert later.lever == vn_checks.lever_live(line, source, second, (4, 5), B)
     if line == "T":
@@ -1107,12 +1172,53 @@ def test_the_generation_check_runs_the_lever_checks_through_the_phases_hooks(tmp
         assert phase.lever["short_value"]["rows_with_target"] == {"3": 0, "4": 100}
 
 
+def test_ts_phase_must_use_every_row_its_collects_stored_the_target_on(tmp_path):
+    """Training plus held-out rows with the target are the collect's count, and the older generation's training rows
+    with it are the same as in that generation's own phase; one row off either way is refused, as is a phase whose
+    collect was never checked."""
+    run = _vn_run(tmp_path, _vk_parent(tmp_path, "M"))
+    vn_checks.prepare(run)
+    first = {**_weighting(4), **_summary(SHORT, 4)}
+
+    def check(g: int, s: dict, rows: int | None) -> None:
+        phase = vn_checks.VnPhase(run, "T", g)
+        if rows is not None:
+            phase.collected = {"short_value": {"rows": rows}}
+        phase.check_train_extra(s)
+
+    check(4, first, 140)
+    for rows in (139, 141, 100, 40, 68000):
+        with pytest.raises(ValueError, match="generation 4 trained 100 rows with the short-term value target and held out 40"):
+            check(4, first, rows)
+    with pytest.raises(KeyError):
+        check(4, first, None)
+
+    def trained_rows(s: dict, g: int, k: int) -> dict:
+        s = _edit(s, (*SV, "generations", str(g), "rows_with_target"), k)
+        return _edit(s, ("aux_targets", "rows", str(g), "short_value_rows"), k)
+
+    inert = trained_rows(first, 4, 1)  # live by every other reading, and training on one row
+    vn_checks.lever_live("T", "M", inert, (3, 4), B)
+    with pytest.raises(ValueError, match="trained 1 rows"):
+        check(4, inert, 140)
+    settings = vn_checks.VnPhase(run, "T", 4).train
+    second = {**_weighting(5), **_summary(SHORT, 5)}
+    _own_generation(run, "T", 4, OWN_REV, settings, first)
+    check(5, second, 140)
+    for k in (1, 99, 101):
+        with pytest.raises(ValueError, match=f"generation 4 has {k} training rows with the target in the phase of 5, 100"):
+            check(5, trained_rows(second, 4, k), 140)
+    with pytest.raises(ValueError, match="generation 5 trained 100"):
+        check(5, second, 141)
+
+
 # ── The collect audit itself, on a whole synthetic collect ─────────────────
 
 
-def _sealed_collect(phase, procs: int, full: int, stored: bool) -> list[dict]:
+def _sealed_collect(phase, procs: int, full: int, stored: int) -> list[dict]:
     """Write a complete collect of ``phase``'s generation as a collect with ``procs`` processes at ``full``
-    searches would seal it (``stored``: with the short-term value target on its rows). Returns the openings."""
+    searches would seal it (``stored``: how many of its 3,840 rows carry the short-term value target; 0: a collect
+    that stores none). Returns the openings."""
     import hashlib
 
     from scripts.tied_phase_checks import _seed, shards
@@ -1150,7 +1256,7 @@ def _sealed_collect(phase, procs: int, full: int, stored: bool) -> list[dict]:
                    "games_sha256": hashlib.sha256(blocks[i]).hexdigest(), "games_this_attempt": per, "resumes": [],
                    "search_heads_only_realised": True} for i in range(procs)]}
     if stored:
-        stats["short_value"] = {"horizons": [4, 8, 16, 32], "rows": 3840, "of_rows": 3840}
+        stats["short_value"] = _short_stats(stored, 3840)
     write(d / "stats.json", stats)
     write(d / "manifest.json", {
         "generation": phase.g, "stage": "collect", "schema": "SIMPLE_RL_STAGE_V1",
@@ -1167,7 +1273,7 @@ def _sealed_collect(phase, procs: int, full: int, stored: bool) -> list[dict]:
     return openings
 
 
-def _collect_audit(tmp_path: Path, line: str, procs: int, full: int, stored: bool) -> dict:
+def _collect_audit(tmp_path: Path, line: str, procs: int, full: int, stored: int) -> dict:
     """The phase's own collect audit (the generation audit with this line's process count and searches, then the
     collect lever check) over a synthetic collect of the given shape."""
     from chess_anti_engine.simple_rl import collect
@@ -1184,7 +1290,7 @@ def _collect_audit(tmp_path: Path, line: str, procs: int, full: int, stored: boo
 
 @pytest.mark.parametrize(("line", "procs", "full", "fast"), [("M", 6, 100, 16), ("T", 6, 100, 16), ("H", 4, 200, 32)])
 def test_the_collect_audit_accepts_each_lines_own_collect_shape(tmp_path, line, procs, full, fast):
-    out = _collect_audit(tmp_path, line, procs, full, stored=line == "T")
+    out = _collect_audit(tmp_path, line, procs, full, stored=3840 if line == "T" else 0)
     assert out["games"]["sims"] == 3840 * full + (3840 * 4 - 3840) * fast  # full and fast moves at the line's budgets
     assert out["seen"]["searches"] == [full, fast]
     assert out["seen"]["collect_procs"] == procs
@@ -1192,14 +1298,15 @@ def test_the_collect_audit_accepts_each_lines_own_collect_shape(tmp_path, line, 
 
 
 @pytest.mark.parametrize(("line", "procs", "full", "stored", "message"), [
-    ("H", 6, 200, False, "collect_procs"),       # H collected with six processes
-    ("H", 4, 100, False, "rows_by_search_budget"),  # H's rows stored under the 100-search budget
-    ("M", 4, 100, False, "collect_procs"),       # another line with H's process count
-    ("M", 6, 200, False, "rows_by_search_budget"),
-    ("T", 4, 100, True, "collect_procs"),
-    ("T", 6, 100, False, "short-term value targets stored"),  # T's collect stored no target
-    ("M", 6, 100, True, "unexpected short-term value target"),
-    ("H", 4, 200, True, "unexpected short-term value target"),
+    ("H", 6, 200, 0, "collect_procs"),       # H collected with six processes
+    ("H", 4, 100, 0, "rows_by_search_budget"),  # H's rows stored under the 100-search budget
+    ("M", 4, 100, 0, "collect_procs"),       # another line with H's process count
+    ("M", 6, 200, 0, "rows_by_search_budget"),
+    ("T", 4, 100, 3840, "collect_procs"),
+    ("T", 6, 100, 0, "short-term value targets stored"),  # T's collect stored no target
+    ("T", 6, 100, 2826, "below the floor"),  # 73.6% of its rows
+    ("M", 6, 100, 3840, "unexpected short-term value target"),
+    ("H", 4, 200, 3840, "unexpected short-term value target"),
 ])
 def test_the_collect_audit_rejects_another_lines_collect_shape(tmp_path, line, procs, full, stored, message):
     with pytest.raises(ValueError, match=message):
@@ -1354,6 +1461,31 @@ def test_elapsed_job_time_is_counted_per_line():
     assert unknown["T"]["job_ns"] is None
 
 
+def test_a_generations_time_is_the_one_job_that_sealed_it():
+    """generation_ns on a trace with a gate refusal, a failed attempt, an interrupted one and a job that finished
+    before a stop reached it: each generation once, with its sealing job's time and no other."""
+    def job(name, code, ns, interrupted=None, recovered=None):
+        return {"name": name, "code": code, "ns": ns, "interrupted": interrupted, "recovered": recovered}
+
+    jobs = [job("I_a00_0", 0, 7),
+            job("T-352_a00_0", 8, 3), job("T-352_a00_1", 8, 4), job("T-352_a00_2", 0, 110),  # refused twice, then run
+            job("M-352_a00_0", 0, 100),
+            job("T-353_a00_0", 1, 60, "failed"), job("T-353_a01_0", 0, 111),                 # failed, then replayed
+            job("T-354_a01_0", -15, 50, "marker"), job("T-354_a02_0", 0, 112),               # paused, then replayed
+            job("T-355_a02_0", -15, 113, "marker", "child finished before the stop; sealed from its output"),
+            job("H-352_a03_0", 0, 205), job("T-356_a03_0", None, None, None, "launch log mtime only; start unknown")]
+    assert vn_checks.generation_ns(jobs, "T") == {352: 110, 353: 111, 354: 112, 355: 113, 356: None}
+    assert vn_checks.generation_ns(jobs, "M") == {352: 100}
+    assert vn_checks.generation_ns(jobs, "H") == {352: 205}
+    assert vn_checks.generation_ns(jobs, "W") == {}
+    # the per-line totals of the same trace count the same jobs, and the rest as lost or as nothing
+    known = [j for j in jobs if j["name"] != "T-356_a03_0"]
+    assert vn_checks.elapsed_by_line(known, ["M", "T", "H"])["T"] == {
+        "job_ns": sum(x for x in vn_checks.generation_ns(known, "T").values() if x), "generations": 4, "lost_ns": 110}
+    with pytest.raises(ValueError, match="two sealed jobs for one generation"):
+        vn_checks.generation_ns([*jobs, job("T-352_a03_0", 0, 1)], "T")
+
+
 # ── The interleaved walk: pause, resume at each kind of job, per-line stop, recount ──
 
 OK_LOG = "gpu_gate: rl_vn_phase: OK\nVN_ADMITTED\n"
@@ -1482,7 +1614,10 @@ class _Walk:
                 target.write_text("{}")
                 if spec["kind"] == "generation":
                     (self.dest(spec) / "collect").mkdir()
-                    text = f"games of {'H' if spec['line'] == 'H' else self.si['source'][spec['line']]}\n"
+                    game: dict[str, Any] = {"game_id": 0, "of": "H" if spec["line"] == "H" else self.si["source"][spec["line"]]}
+                    if spec["line"] == "T":  # #2052: a collect that stores the target says so in every game's record
+                        game["short_value"] = {"gap_ply": None, "gap_cause": None, "single_reply_plies": 2}
+                    text = json.dumps(game) + "\n"
                     (self.dest(spec) / "collect/games.jsonl").write_text(text)
             time.sleep(0.001)
             return {"request": request, "wall": wall, "begin": begin, "end": time.monotonic_ns(),
@@ -1563,6 +1698,31 @@ def test_pause_then_resume_continues_at_the_first_unsealed_job(tmp_path, at):
     assert {k: set(v) for k, v in first["by_source"].items()} == {"M": {"M"}, "A": {"W", "T", "P"}}  # H in no group
 
 
+def test_the_games_digest_is_of_everything_a_game_records_but_ts_coverage_entry(tmp_path):
+    """Equal for the same games with and without #2052's entry (null on a capped game); different as soon as any
+    other field, the order of the games or their number differs."""
+    games: list[dict[str, Any]] = [
+        {"game_id": i, "opening_id": f"o{i}", "book": 1, "moves": ["e2e4", "e7e5", f"g1f{i}"], "start_ply": 2,
+         "total_plies": 80 + i, "rows": 20, "result": "1-0", "resolution": "mate", "final_fen": f"8/8/{i}",
+         "resign": {"side": "black", "played_out": True, "wrong": False, "value": -0.95}} for i in range(3)]
+
+    def digest(rows: list[dict]) -> str:
+        path = tmp_path / "games.jsonl"
+        path.write_text("".join(json.dumps(g) + "\n" for g in rows))
+        return vn_control.games_digest(path)
+
+    plain = digest(games)
+    entries = ({"gap_ply": None, "gap_cause": None, "single_reply_plies": 2}, None, {"gap_ply": 7, "gap_cause": "x"})
+    assert digest([{**g, "short_value": e} for g, e in zip(games, entries, strict=True)]) == plain
+    other = {"game_id": 9, "opening_id": "o9", "book": 2, "moves": ["d2d4"], "start_ply": 3, "total_plies": 7, "rows": 21,
+             "result": "0-1", "resolution": "resign", "final_fen": "8/9", "resign": None}
+    assert set(other) == set(games[0])
+    changed = [digest([games[0], {**games[1], k: v}, games[2]]) for k, v in other.items()]
+    deeper = {**games[1], "resign": {**games[1]["resign"], "value": -0.96}}
+    changed += [digest([games[0], deeper, games[2]]), digest([games[1], games[0], games[2]]), digest(games[:2])]
+    assert len({plain, *changed}) == len(changed) + 1
+
+
 def test_the_smallest_roster_walks_and_reports_a_differing_first_collect(tmp_path, capsys):
     with _Walk(tmp_path, set(), {}, winner="M", pair=False) as w:
         assert vn_control.execute(w.si) == 0
@@ -1570,7 +1730,9 @@ def test_the_smallest_roster_walks_and_reports_a_differing_first_collect(tmp_pat
         assert w.launched[:6] == ["I", "M-2", "T-2", "M-3", "T-3", "H-2"]
         out = vn_control.recount(w.a, sha(w.run / "end.json"))
         assert out["first_generation_games"]["equal"] is True
-        (w.run / "T/loop/gen_0002/collect/games.jsonl").write_text("other games\n")
+        games = w.run / "T/loop/gen_0002/collect/games.jsonl"
+        assert sha(games) != sha(w.run / "M/loop/gen_0002/collect/games.jsonl")  # only T's own coverage entry differs
+        games.write_text(games.read_text().replace('"game_id": 0', '"game_id": 1'))
         assert vn_control.first_generation_games(w.run, w.si)["equal"] is False
     health = [json.loads(x[7:]) for x in capsys.readouterr().out.splitlines() if x.startswith("health ")]
     assert [(h["line"], h["generation"]) for h in health][:5] == [("M", 2), ("T", 2), ("M", 3), ("T", 3), ("H", 2)]
@@ -1673,7 +1835,9 @@ def trained(tmp_path_factory) -> dict[str, dict]:
     root = tmp_path_factory.mktemp("vn_levers")
     with pytest.MonkeyPatch.context() as mp:
         openings, model_config = _setup(root, mp)
-        argv = [*_argv(root / "run", openings, model_config), "--short-value-horizons", vn_checks.HORIZONS]
+        # a playout cap as in every registered collect: without one the recorded fast searches are the full ones
+        argv = [*_argv(root / "run", openings, model_config), "--full-prob", "0.5", "--fast-sims", "4",
+                "--short-value-horizons", vn_checks.HORIZONS]
         assert simple_rl_loop.main(argv) == 0
     out: dict[str, dict] = {}
     for line in ("M", "T"):
@@ -1687,7 +1851,8 @@ def trained(tmp_path_factory) -> dict[str, dict]:
                          prev_trainer_checkpoint=None, settings=TrainSettings(**kw))
         out[line] = json.loads((run / "gen_0001/train/manifest.json").read_text())
     out["collect"] = {"stats": json.loads((root / "run/gen_0001/collect/stats.json").read_text()),
-                      "manifest": json.loads((root / "run/gen_0001/collect/manifest.json").read_text())}
+                      "manifest": json.loads((root / "run/gen_0001/collect/manifest.json").read_text()),
+                      "games": (root / "run/gen_0001/collect/games.jsonl").read_text()}
     return out
 
 
@@ -1725,11 +1890,34 @@ def test_a_real_learn_phase_shows_ts_lever_live_and_fails_every_other_lines_chec
         vn_checks.lever_live("T", "M", m["summary"], (1,), 0)
     with pytest.raises((ValueError, KeyError, TypeError)):
         vn_checks.short_value_live("T", True, m["summary"], (1,), 0)
+    # the real collect's count is the real phase's training plus held-out rows with the target
+    stored = trained["collect"]["stats"]["short_value"]["rows"]
+    vn_checks.short_value_rows_trained(t["summary"], 1, stored, None)
+    assert own["short_value"]["rows_with_target"]["1"] < stored
+    with pytest.raises(ValueError, match="generation 1 trained"):
+        vn_checks.short_value_rows_trained(t["summary"], 1, stored + 1, None)
 
 
 def test_a_real_collect_records_the_stored_target_where_the_collect_check_reads_it(trained):
+    """``collect_live`` on the records a real collect writes, with that collect's own small search settings in place
+    of the registered ones: the names it asks for are the collector's."""
     st, c = trained["collect"]["stats"], trained["collect"]["manifest"]
     stored = st["short_value"]
+    assert set(stored) == {"horizons", "rows", "of_rows", *vn_checks.SHORT_COVERAGE}
+    assert set(vn_checks.SHORT_COVERAGE) == {"rows_without_target", "single_reply_plies", "games_with_gap"}
+    assert set(stored["games_with_gap"]) == set(vn_checks.SHORT_GAPS) == set(short_value.SHORT_VALUE_GAP_CAUSES)
+    own = {k: c["config"]["settings"][k] for k in vn_checks.PARENT_COLLECT}
+    assert own == {"sims": 8, "fast_sims": 4, "collect_procs": 1}
+    with patch.object(vn_checks, "PARENT_COLLECT", own):
+        seen = vn_checks.collect_live("T", c, st)["short_value"]
+        with pytest.raises(ValueError, match="below the floor"):
+            vn_checks.collect_live("T", c, {**st, "short_value": {
+                **stored, "rows": stored["rows"] // 2, "rows_without_target": stored["of_rows"] - stored["rows"] // 2}})
+    assert seen == {**{k: stored[k] for k in ("rows", "of_rows", *vn_checks.SHORT_COVERAGE)},
+                    "share": stored["rows"] / stored["of_rows"]}
+    games = [json.loads(x) for x in trained["collect"]["games"].splitlines()]
+    assert games
+    assert all(vn_checks.SHORT_RECORD in g for g in games)  # the entry vn_control.games_digest leaves out
     assert stored["horizons"] == [4, 8, 16, 32]
     assert 0 < stored["rows"] <= stored["of_rows"] == st["rows"]
     assert c["config"]["settings"]["short_value_horizons"] == HORIZONS
