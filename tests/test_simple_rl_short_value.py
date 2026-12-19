@@ -469,9 +469,10 @@ class _StrictQuiet(QuietStockfish):
         return super().search(fen, nodes=kwargs.get("nodes"))
 
 
-def _strict_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, horizons: str) -> Path:
-    """A strict-route collect (synthetic tables) of three games: one drawn by the fifty-move rule after two plies,
-    two undecided at the ply cap, played in this order by ONE slot (seed 1). Returns the run directory."""
+def _strict_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, horizons: str, slots: int = 1) -> Path:
+    """A strict-route collect (synthetic tables) of one game a slot drawn by the fifty-move rule after two plies,
+    then two games undecided at the ply cap, played in this order (seed 1): with one slot it plays all three, with
+    two each plays a drawn game and then a capped one. Returns the run directory."""
     from chess_anti_engine.selfplay import state as state_module
     from chess_anti_engine.simple_rl import collect
     from tests.test_selfplay_strict_tb import session
@@ -479,24 +480,26 @@ def _strict_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, horizons: s
     monkeypatch.setattr(state_module, "StrictSelfplayTablebase", lambda _path: session())
     monkeypatch.setattr(collect, "_open_stockfish", lambda _settings: _StrictQuiet([0.0, 1.0, 0.0]))
     lines = ("k7/8/p1p1p1p1/P1P1P1P1/8/8/8/K7 w - - 98 60 |", f"{chess.STARTING_FEN} | e2e4 e7e5",
-             f"{chess.STARTING_FEN} | d2d4 d7d5")
+             f"{chess.STARTING_FEN} | d2d4 d7d5", "k7/8/p1p1p1p1/P1P1P1P1/8/8/8/1K6 w - - 98 60 |")[:slots + 2]
     train = tmp_path / "train.jsonl"
     train.write_text("".join(json.dumps({"id": f"o{i}", "book": 1, "line": x}) + "\n" for i, x in enumerate(lines)))
     run = tmp_path / f"strict_{horizons or 'off'}"
     collect.collect_generation(
         gen_dir=run / "gen_0001" / "collect", generation=1, checkpoint=save_tiny_checkpoint(tmp_path / "actor.pt"),
         train_jsonl=train, settings=collect.CollectSettings(
-            games=3, concurrency=1, max_plies=3, sims=8, book_mix=(1.0,), syzygy="synthetic-full-pair", seed=1,
+            games=len(lines), concurrency=slots, max_plies=3, sims=8, book_mix=(1.0,), syzygy="synthetic-full-pair", seed=1,
             short_value_horizons=horizons))
     return run
 
 
+@pytest.mark.parametrize("slots", [1, 2])
 def test_a_game_censored_at_the_ply_cap_has_no_coverage_and_does_not_stop_the_collect(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    off, on = (_strict_collect(tmp_path, monkeypatch, h) for h in ("", "4,8"))
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slots: int) -> None:
+    off, on = (_strict_collect(tmp_path, monkeypatch, h, slots) for h in ("", "4,8"))
     games = _games(on)
-    # the drawn game first: a capped game must not inherit the record of the game its slot played before it
-    assert [g["resolution"] for g in games] == ["natural", "unresolved", "unresolved"]
+    # the drawn games first: a capped game must not inherit the record of the game its slot played before it
+    assert [g["resolution"] for g in sorted(games, key=lambda g: g["dole_index"])] == [
+        *["natural"] * slots, "unresolved", "unresolved"]
     for g in games:
         capped = g["resolution"] == "unresolved"
         assert (g["rows"] == 0) is capped
@@ -507,6 +510,27 @@ def test_a_game_censored_at_the_ply_cap_has_no_coverage_and_does_not_stop_the_co
     assert stats["short_value"] == {"horizons": [4, 8], "rows": rows, "of_rows": rows, "rows_without_target": 0,
                                     "games_with_gap": NO_GAPS, "single_reply_plies": 0}
     assert _games(off) == [{k: v for k, v in g.items() if k != "short_value"} for g in games]
+
+
+def test_the_two_slot_collect_shows_a_record_kept_by_a_slot_other_than_the_first(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sensitivity of the two-slot case above: a refill that clears the record of slot 0 only leaves the capped
+    game of slot 1 with the drawn game's."""
+    from chess_anti_engine.selfplay.state import SelfplayState
+
+    refill = SelfplayState.recycle_slot
+
+    def first_slot_only(self: Any, i: int, *args: Any, **kwargs: Any) -> Any:
+        kept = self.short_value_coverage.get(i)
+        out = refill(self, i, *args, **kwargs)
+        if i != 0 and kept is not None:
+            self.short_value_coverage[i] = kept
+        return out
+
+    monkeypatch.setattr(SelfplayState, "recycle_slot", first_slot_only)
+    capped = [g for g in _games(_strict_collect(tmp_path, monkeypatch, "4,8", 2)) if g["resolution"] == "unresolved"]
+    assert [g["rows"] for g in capped] == [0, 0]
+    assert sorted(g["short_value"] is None for g in capped) == [False, True]
 
 
 def test_a_game_with_rows_and_no_coverage_record_stops_the_collect(

@@ -61,7 +61,8 @@ SHORT_COLLECT = "short_value_horizons"  # the collect setting; also its key in t
 SHORT_RECORD = "short_value"  # in the train summary's aux_targets, and in the collect's stats.json
 # #2052's additions to the collect's record: required, so a pin without it is refused at T's first collect.
 SHORT_COVERAGE = ("rows_without_target", "single_reply_plies", "games_with_gap")
-SHORT_GAPS = ("stockfish_ply", "two_search_records", "no_search_record")  # the causes games_with_gap counts by
+# The causes games_with_gap counts by: utils.short_value.SHORT_VALUE_GAP_CAUSES, compared at the claim.
+SHORT_GAPS = ("stockfish_ply", "two_search_records", "no_search_record")
 SHORT_ROWS = "short_value_rows"  # in aux_targets.rows[generation], and in every held-out reading
 HELDOUT_KEYS = ("short_value_rows", "short_value_ce", "short_value_target_entropy")
 HELDOUT_READINGS = ("heldout_before", "heldout_after")
@@ -264,7 +265,9 @@ def parent_lever(source: str, s: dict, generation: int) -> dict:
 def collect_live(line: str, c: dict, st: dict) -> dict:
     """The collect levers in one sealed collect of this run: T stores the short-term value target on at least
     COVERAGE_FLOOR of its rows (counted by the collect off the written rows, ``short_value`` in its sealed
-    stats.json, which must carry #2052's coverage counts); H realises 32 / 200 searches with four processes; every other line shows neither. The process
+    stats.json, which must carry #2052's coverage counts; a further gap cause is accepted, since the floor judges the
+    coverage and the causes are for the operator); H realises 32 / 200 searches with four processes; every other line
+    shows neither. The process
     count, the search budget of the stored rows and the recorded dataclasses are checked by the generation audit
     itself."""
     stored = st.get(SHORT_RECORD)
@@ -273,7 +276,7 @@ def collect_live(line: str, c: dict, st: dict) -> dict:
                 and 0 < stored["rows"] <= stored["of_rows"] == st["rows"], "T: short-term value targets stored")
         assert isinstance(stored, dict)
         gaps = stored.get("games_with_gap")
-        require(set(SHORT_COVERAGE) <= set(stored) and isinstance(gaps, dict) and set(gaps) == set(SHORT_GAPS),
+        require(set(SHORT_COVERAGE) <= set(stored) and isinstance(gaps, dict) and set(SHORT_GAPS) <= set(gaps),
                 "T: the collect does not record the short-term value target's coverage (a revision without #2052)")
         require(stored["rows_without_target"] == stored["of_rows"] - stored["rows"], "T: short-term value row counts")
         require(stored["rows"] >= COVERAGE_FLOOR * stored["of_rows"],
@@ -395,14 +398,19 @@ def settings_round_trip(parent: dict) -> None:
     """At the claim: this revision's settings classes record each source line's settings unchanged (VM's check),
     and every line's settings validate, record themselves unchanged and hold exactly the registered lever values;
     the collect settings likewise, and the dataclasses they build are the expected ones. A name this revision does
-    not know, or a table the learn step or the collect would refuse, refuses the claim here."""
+    not know, or a table the learn step or the collect would refuse, refuses the claim here; so does a collector
+    that counts the causes of a missing short-term value target under other names than ``collect_live`` asks for."""
     from dataclasses import asdict
 
     from chess_anti_engine.simple_rl import collect, learn
+    from chess_anti_engine.utils import short_value
 
     check(set(learn.LEVER_OFF_SETTINGS) == set(vk_checks.OFF) and dict(learn.LEVER_OFF_SETTINGS) == vk_checks.OFF,
           "the lever settings differ from this revision's")
     check(learn.LEVER_OFF_SETTINGS[SHORT_HORIZON] == HORIZON, "the default short-term value horizon")
+    check(set(short_value.SHORT_VALUE_GAP_CAUSES) == set(SHORT_GAPS),
+          f"the collector counts missing short-term value targets by {sorted(short_value.SHORT_VALUE_GAP_CAUSES)}, "
+          f"T's collect check asks for {sorted(SHORT_GAPS)}")
     for line, p in parent["lines"].items():
         gen = Path(p["loop"]) / f"gen_{p['base']:04d}"
         c, t = read(gen / "collect/manifest.json"), read(gen / "train/manifest.json")

@@ -118,12 +118,13 @@ games every one of the 68,930 rows is then flagged. **VN's pin must contain #205
 
 So that a pin without it, or any later loss of the target, cannot pass silently, every collect of T must carry the
 target on at least `COVERAGE_FLOOR` of its stored rows, and must record the coverage counts #2052 added
-(`rows_without_target`, `single_reply_plies`, and `games_with_gap` by cause). Both are read from the collect's sealed
-`stats.json` (`short_value`, counted off the written rows) by `vn_checks.collect_live`, run by the child before it
-trains and again by the supervisor. The smoke's collect would be rejected on both. Like every rejected generation it
-is terminal for the whole run; T's first collect is the run's second generation job, so a broken pin shows within
-about a quarter of an hour of GPU time. The share and the counts are in every `health` line of T. The floor waits for
-the second smoke, one real collect with #2052, which should flag every row.
+(`rows_without_target`, `single_reply_plies`, and `games_with_gap` by cause; a further cause is accepted, as the floor
+judges the coverage). A game censored at the ply cap writes no rows and is in none of these counts. Both are read from
+the collect's sealed `stats.json` (`short_value`, counted off the written rows) by `vn_checks.collect_live`, run by
+the child before it trains and again by the supervisor. The smoke's collect would be rejected on both. Like every
+rejected generation it is terminal for the whole run; T's first collect is the run's second generation job, so a
+broken pin shows within about a quarter of an hour of GPU time. The share and the counts are in every `health` line of
+T. The floor waits for the second smoke, one real collect with #2052, which should flag every row.
 
 ### Equal time for every arm
 
@@ -316,11 +317,13 @@ call before the permit is written.
 **At the claim**, before the permit is used and before the run directory exists:
 
 1. `SMOKE_CONFIRMED` is true (the amendment's values are in the table).
-2. Every line's train settings and collect settings (its source line's plus its own change) build, validate and
-   are recorded unchanged by this revision's settings classes; the settings object holds exactly the registered
-   lever values; and the dataclasses the collect would record are the parent's recorded ones with the line's own
-   edit (T: the stored horizons in the game configuration; H: 200 and 32 searches). A name this revision does not
-   know, or a table the learn step or the collect would refuse, refuses the claim.
+2. Every line's train settings and collect settings (its source line's plus its own change) build, validate and are
+   recorded unchanged by this revision's settings classes; the settings object holds exactly the registered lever
+   values; and the dataclasses the collect would record are the parent's recorded ones with the line's own edit (T:
+   the stored horizons in the game configuration; H: 200 and 32 searches). A name this revision does not know, or a
+   table the learn step or the collect would refuse, refuses the claim. So does a collector that counts the causes of
+   missing short-term value targets under other names than T's collect check asks for: the permit is then unused,
+   where the check itself would end the run at T's first collect.
 3. **The parent can feed every line's levers** (`vn_checks.parent_feeds_levers`). W, P and any line inheriting an
    auxiliary or surprise lever need what VK's claim demanded of that source line: the stored fields with a row
    flagged, and the head's parameters in the checkpoint. **T needs nothing stored in the parent** (see its first

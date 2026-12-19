@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
+from chess_anti_engine.utils import short_value
 from scripts import vk_checks, vn_checks, vn_control
 from scripts.tied_prepare import files, sha, write
 from tests import late_writer
@@ -243,7 +244,7 @@ def _reseal(p: Parent, line: str, edit, stage: str = "train") -> dict:
     return dict(p.permit, end_sha256=sha(p.run / "end.json"))
 
 
-def _authorized(tmp: Path, p: Parent, permit: dict | None = None) -> dict:
+def _authorized(tmp: Path, p: Parent, permit: dict | None = None, round_trip: Any = lambda parent: None) -> dict:
     """The supervisor's own authorization of a permit naming ``p`` (the source pin, the VSC evidence, the recount
     and the settings classes replaced: each has its own test)."""
     tmp = tmp.resolve()
@@ -256,7 +257,7 @@ def _authorized(tmp: Path, p: Parent, permit: dict | None = None) -> dict:
     with patch.object(vn_control.tc, "source", lambda a: None), patch.object(vn_control, "VSC_NAME", "VSC"), \
             patch.object(vn_control, "VSC_END", sha(vsc / "end.json")), \
             patch.object(vn_control, "recount_decision", _stored), \
-            patch.object(vn_checks, "settings_round_trip", lambda parent: None):
+            patch.object(vn_checks, "settings_round_trip", round_trip):
         return vn_control.authorization(path, sha(path))
 
 
@@ -373,6 +374,23 @@ def test_every_lines_settings_validate_record_and_build_the_expected_dataclasses
     with patch.object(vn_checks, "DEEP_RECORDED", {("search", "simulations"): 200}), \
             pytest.raises(ValueError, match="recorded dataclasses of line H"):
         vn_checks.settings_round_trip(parent)
+
+
+def test_the_claim_refuses_a_collector_that_names_the_gap_causes_differently(tmp_path):
+    """T's collect check asks for the collector's own causes; a mismatch either way refuses in ``authorization``, so
+    the permit stays unused and no run directory exists, instead of ending the run at T's first collect."""
+    causes = short_value.SHORT_VALUE_GAP_CAUSES
+    assert causes == vn_checks.SHORT_GAPS
+    vn_checks.settings_round_trip({"lines": {}})  # the comparisons that need no parent line
+    real, p = vn_checks.settings_round_trip, _vk_parent(tmp_path, "M")
+    for other in (causes[:-1], (*causes, "a_new_cause"), (*causes[:-1], "no_record")):
+        with patch.object(short_value, "SHORT_VALUE_GAP_CAUSES", other):
+            with pytest.raises(ValueError, match="the collector counts missing short-term value targets by"):
+                real({"lines": {}})
+            with pytest.raises(ValueError, match="the collector counts missing short-term value targets by"):
+                _authorized(tmp_path, p, round_trip=real)
+    assert not (tmp_path / "permit.used").exists()
+    assert not (tmp_path / "VN-20261219").exists()
 
 
 def test_deep_collection_fits_four_processes_and_not_six():
@@ -691,6 +709,8 @@ def test_a_collect_that_stores_the_target_on_too_few_rows_is_rejected(monkeypatc
     st["short_value"].pop("games_with_gap")
     with pytest.raises(ValueError, match="without #2052"):
         vn_checks.collect_live("T", c, st)
+    further = _edit(_collect("T")[1], ("short_value", "games_with_gap", "a_new_cause"), 2)  # accepted, and reported
+    assert vn_checks.collect_live("T", c, further)["short_value"]["games_with_gap"]["a_new_cause"] == 2
     least = round(floor * 68000)
     for rows, ok in ((least, True), (least - 1, False), (round(0.736 * 68000), floor < 0.736), (68000, True)):
         at = {**st, "short_value": _short_stats(rows, 68000)}
@@ -1829,7 +1849,8 @@ def trained(tmp_path_factory) -> dict[str, dict]:
                          prev_trainer_checkpoint=None, settings=TrainSettings(**kw))
         out[line] = json.loads((run / "gen_0001/train/manifest.json").read_text())
     out["collect"] = {"stats": json.loads((root / "run/gen_0001/collect/stats.json").read_text()),
-                      "manifest": json.loads((root / "run/gen_0001/collect/manifest.json").read_text())}
+                      "manifest": json.loads((root / "run/gen_0001/collect/manifest.json").read_text()),
+                      "games": (root / "run/gen_0001/collect/games.jsonl").read_text()}
     return out
 
 
@@ -1876,8 +1897,24 @@ def test_a_real_learn_phase_shows_ts_lever_live_and_fails_every_other_lines_chec
 
 
 def test_a_real_collect_records_the_stored_target_where_the_collect_check_reads_it(trained):
+    """``collect_live`` on the records a real collect writes, with that collect's own small search settings in place
+    of the registered ones: the names it asks for are the collector's."""
     st, c = trained["collect"]["stats"], trained["collect"]["manifest"]
     stored = st["short_value"]
+    assert set(stored) == {"horizons", "rows", "of_rows", *vn_checks.SHORT_COVERAGE}
+    assert set(vn_checks.SHORT_COVERAGE) == {"rows_without_target", "single_reply_plies", "games_with_gap"}
+    assert set(stored["games_with_gap"]) == set(vn_checks.SHORT_GAPS) == set(short_value.SHORT_VALUE_GAP_CAUSES)
+    own = {k: c["config"]["settings"][k] for k in vn_checks.PARENT_COLLECT}
+    with patch.object(vn_checks, "PARENT_COLLECT", own):
+        seen = vn_checks.collect_live("T", c, st)["short_value"]
+        with pytest.raises(ValueError, match="below the floor"):
+            vn_checks.collect_live("T", c, {**st, "short_value": {
+                **stored, "rows": stored["rows"] // 2, "rows_without_target": stored["of_rows"] - stored["rows"] // 2}})
+    assert seen == {**{k: stored[k] for k in ("rows", "of_rows", *vn_checks.SHORT_COVERAGE)},
+                    "share": stored["rows"] / stored["of_rows"]}
+    games = [json.loads(x) for x in trained["collect"]["games"].splitlines()]
+    assert games
+    assert all(vn_checks.SHORT_RECORD in g for g in games)  # the entry vn_control.games_digest leaves out
     assert stored["horizons"] == [4, 8, 16, 32]
     assert 0 < stored["rows"] <= stored["of_rows"] == st["rows"]
     assert c["config"]["settings"]["short_value_horizons"] == HORIZONS
