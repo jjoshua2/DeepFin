@@ -7,15 +7,58 @@ in one interleaved run, wave 2 of step 1 and step 2 of the
 missing: a supervisor that accepts a sealed VK run as parent. Mechanics are VK's; where this run differs from VK or
 from the plan it is listed under [Deviations from the plan](#deviations-from-the-plan).
 
-**Two constants are provisional and the run cannot start on them.** `T_WEIGHT` (the short-term value term's weight,
-provisionally 0.25) and `N_H` (the generations of the deeper-collection line, provisionally 13) are named constants
-in [`scripts/vn_checks.py`](../../scripts/vn_checks.py). The coordinator's pre-launch GPU smoke fixes both; a
-**dated amendment of this record, before launch,** states the smoke's observations and the two values, and the
-same commit writes them into the table and sets `SMOKE_CONFIRMED = True`. Until then the claim refuses
-(`vn_control.claim`, before the permit is used and before the run directory exists; `tests/test_vn.py` covers the
-refusal). The amendment commit therefore edits three places together: the table, the second copy of the table in
-`tests/test_vn.py`, and that test's assertion that the merged registration is not launchable. Every number below
-that depends on either constant is marked provisional.
+**Two constants are provisional and the run cannot start on them.** `T_WEIGHT` (the short-term value term's
+weight) and `N_H` (the generations of the deeper-collection line) are named constants in
+[`scripts/vn_checks.py`](../../scripts/vn_checks.py). The coordinator's pre-launch GPU smoke fixes both. Their
+provisional values, and every figure in this record that follows from them, are in one place: the
+[Pre-launch amendment](#pre-launch-amendment) block below. Until a dated amendment sets `SMOKE_CONFIRMED` the claim
+refuses (`vn_control.claim`, before the permit is used and before the run directory exists).
+
+## Pre-launch amendment
+
+**Not yet made.** The amendment is one commit, dated in this section, that edits exactly three marked blocks
+("PRE-LAUNCH AMENDMENT BLOCK"): the table in `scripts/vn_checks.py`, its copy in `tests/test_vn.py`, and the table
+below, and adds the smoke's observations under it. `tests/test_vn.py` recomputes every row of this table from the
+code's table and fails if any of the three disagree. No other sentence of this record states a value that depends
+on `T_WEIGHT` or `N_H`: the lines table, the interleave rule, the budget and the panel cells refer here.
+
+<!-- PRE-LAUNCH AMENDMENT BLOCK (3 of 3: the record) -->
+
+| Quantity | Value |
+|---|---|
+| `T_WEIGHT` | 0.25 |
+| `N_H` | 13 |
+| `SMOKE_CONFIRMED` | False |
+| H's generations follow rounds | 2, 4, 6, 8, 10, 12, 13, 15, 17, 19, 21, 23, 24 |
+| H's generations | B+1 … B+13 |
+| H's own last four (panel) | B+10 … B+13 |
+| Generation jobs (M, T, H / with W / with W and P) | 61 / 85 / 109 |
+| GPU hours (same three rosters) | 6.8–8.5 / 9.0–11.3 / 11.3–14.1 |
+| Claim disk at 5.5 GiB a lineage copy, GiB (same three rosters) | 66 / 86 / 107 |
+| H's elapsed time over C's at r = 1.9 | 1.029 |
+
+<!-- END OF THE PRE-LAUNCH AMENDMENT BLOCK -->
+
+**How `N_H` is chosen.** r is the whole-job seconds of one 32 / 200 generation over one 16 / 100 generation
+(the `ns` of the `health` line: the child's start-up, gate, collect and learn, not collect seconds alone), measured
+in the smoke. `N_H = floor(24 / r)`, so that H normally ends at or just under C's total elapsed time; it must lie
+in 4 … 24 (`vn_checks.valid_n_h`: the schedule, and so the claim, refuses any other value, and the panel plans
+exactly that set). At the plan's estimate of r = 1.9 the rule gives 12. H's deciding contrast is time-matched (see the yardstick), so a drift of r does not make H unread:
+it moves which generations of C it is read against.
+
+**What the smoke must show before the amendment** (the three cases no test in this PR runs end to end):
+
+1. T's generation B+1 on a real parent generation B: the mixed first window (rows without the target from the
+   parent beside rows with it), with a positive `short_value` probe term, first-batch loss, held-out rows and the
+   head's norm moved. No end-to-end test covers this window; the synthetic tests cover its records and #2048's
+   test covers the loader.
+2. T's generation B+2: both window generations with the target.
+3. One H generation at 32 / 200 with four processes: the collector's memory check passes, `buffer_full_flushes`
+   0, and **its game numbers lie inside the collect audit's bands**, which were set at 16 / 100: stored rows over
+   plies after the book 0.235–0.265 (the full-move share), resigned games 15–90% of all games, played-through
+   games 6–14% of the triggered ones. A generation outside them is terminal for the whole run (see Stops), so the
+   smoke's collect is read against them before the claim; if deeper search moves a share out of its band, the
+   band is a registered change in the amendment, not a surprise in round 2.
 
 **Launch dependency.** The parent is run `VK-20261218` once it has ended (exit 0), been verified, and been read on
 its own panel: VN needs VK's end seal and VK's written decision file. VN needs a pin that contains this record's PR
@@ -53,9 +96,9 @@ line, which is VK's M when no arm gained.
 |---|---|---|---|---|---|
 | **M** | always | M | none (control; the main line continuing) | 24 | – |
 | **W** | W is not M | W | none: VK's W line continuing with its lever | 24 | M (the repeat) |
-| **T** | always | C | collect: `short_value_horizons` `4,8,16,32`; train: `w_short_value` = `T_WEIGHT` (provisional 0.25) at `short_value_horizon` 8 | 24 | C |
+| **T** | always | C | collect: `short_value_horizons` `4,8,16,32`; train: `w_short_value` = `T_WEIGHT` at `short_value_horizon` 8 | 24 | C |
 | **P** | `wave_2_adds_pair` and W is A or U | W | the other auxiliary policy target, so both are on (`w_soft` 1.0 at `soft_policy_temp` 4.0, and `w_future` 0.15) | 24 | W |
-| **H** | always | C | collect: `sims` 200, `fast_sims` 32, `collect_procs` 4 | `N_H` (provisional 13) | C, at equal time |
+| **H** | always | C | collect: `sims` 200, `fast_sims` 32, `collect_procs` 4 | `N_H` | C, time-matched |
 
 Each line forks the named VK line's final boundary B (VK's base + 24; 375 for `VK-20261218`) with its full state
 (raw net and optimizer, EMA, playing average, replay window, presentation history, opening cursor, dup sketch,
@@ -69,9 +112,10 @@ tablebase adjudication, heads-only forward, and the gradient probe VK switched o
 **Interleave, fixed by the table alone.** After the identity collect, rounds r = 1 … 24 run generation B+r of M,
 then W, T, P (those that run), in that order. H's k-th generation (k = 1 … N_H, generation B+k of H) is placed
 directly after round **r = ceil(24·k / N_H)**: the round in which C has just completed that many generations.
-For N_H = 13 that is after rounds 2, 4, 6, 8, 10, 12, 13, 15, 17, 19, 21, 23, 24; a round never holds two
+The rounds for the registered N_H are in the amendment block; a round never holds two
 generations of H, and H's last generation follows the last round. So host load, pauses and time of day fall on H
-and on C about equally throughout. (`vn_checks.schedule`; tested for N_H 12, 13, 14, with and without W and P.)
+and on C about equally throughout. (`vn_checks.schedule`; tested for N_H 12, 13, 14, 24 and 4, with and without
+W and P.)
 
 The table lives once in the code: `roster`, `added_train`, `added_collect` and the constants in
 [`scripts/vn_checks.py`](../../scripts/vn_checks.py), with VK's levers taken from `scripts/vk_checks.py` and every
@@ -155,7 +199,9 @@ ROOT, CPU_PY and the permit are as VK's, with these fields:
 permitted one, it is not stopped, and its start record carries VK's registered lines, levers and 24 generations.
 The decision file has the permitted digest and **recounts**: VK's own `decide` is run again over the cells beside
 the file, with the pilot's chosen rungs and the parent's end seal, and must equal the stored decision (floats
-within 1e-9 relative). So VK's panel directory must stay in place. The line `next_main_line` names must read CLEAR
+within 1e-9 relative). The recount re-audits every sealed VK panel and pilot cell (it hashes the cell's files and
+the source net), about a minute of CPU at every `run`, `resume` and `verify`; the generation children do not do
+it. So VK's panel directory, and the bank's opponent, book and reference files, must stay in place. The line `next_main_line` names must read CLEAR
 GAIN (or be M). Then, for each VK line this run forks: its last generation's seal, producer pin, recipe and
 outputs as VM authenticates a parent; its recorded train settings equal VK's registered settings for that line; its
 collect ran 100 / 16 searches with six processes and stored no short-term value target; and its lever was live at
@@ -219,7 +265,10 @@ the generation's row of the end seal and printed in its `health` line (`lever`, 
 VK's, nothing new. Terminal for the whole run (exit 13): a generation the child's or the supervisor's checks
 reject, **M's** false-resignation stop, the identity check, the failure caps, the budget. **Another line's
 false-resignation stop ends that line only**: its later generations are skipped, the other lines continue, and it
-reads UNREAD, as does every contrast read against it (if W stops, T, H and P are unread against C). Resumable
+reads UNREAD, as does every contrast read against it (if W stops, T, H and P are unread against C). **The
+collect audit's bands were set at 16 / 100** (full-move share of plies, resigned share, play-through share; the
+numbers are in the amendment section) and apply to H's 32 / 200 collects unchanged: an H generation outside them
+is rejected, and a rejected generation is terminal for the whole run, the main line included. Resumable
 (exit 75): markers (`VN-…/STOP|PAUSE`, any `<line>/loop/STOP|PAUSE`, the bank's `STOP_ALL` and
 `run_VLRQ/loop/PAUSE`), signals, 30 minutes of GPU-gate refusals, the disk and memory floors. Children are stopped
 only through the shared group helper of #2040. **No strength match runs during the run.** Each validated
@@ -227,21 +276,15 @@ generation prints one `health` line.
 
 ## Budget, disk, openings
 
-- **GPU** (provisional on `N_H`): a 16 / 100 generation takes about 5.6 to 7 minutes; an H generation about 1.9
-  times that, with the same games and rows. Jobs: 24 for each of M, T and (when they run) W and P, plus N_H for H.
-
-  | Roster | Generation jobs | GPU time |
-  |---|---|---|
-  | M, T, H | 48 + 13 | about 7 to 8.5 h |
-  | M, W, T, H | 72 + 13 | about 9 to 11.5 h |
-  | M, W, T, P, H | 96 + 13 | about 11.5 to 14 h |
-
-  plus 5 minutes of identity collect and the CPU copies. **Wall budget 96 h** from the claim; expiry is terminal.
+- **GPU**: a 16 / 100 generation takes about 5.6 to 7 minutes; an H generation about 1.9 times that, with the
+  same games and rows. Jobs: 24 for each of M, T and (when they run) W and P, plus N_H for H. The job counts and
+  GPU hours per roster are in the amendment block; add 5 minutes of identity collect and the CPU copies. **Wall
+  budget 96 h** from the claim; expiry is terminal.
 - **Disk**: keep everything. The claim requires `ΣL + 1 GiB + J × 640 MiB + 300 MiB + 10 GiB`, where ΣL is the sum
   over the run's lines of one copy of its source line's retained lineage (measured from the parent at the claim;
-  VK's copies were 5.04 GiB at generation 351) and J the number of generation jobs. With L about 5.5 GiB a line:
-  about 66 GiB for M, T, H; about 86 GiB with W; about 107 GiB with W and P. The supervisor prints the exact
-  figure and refuses the claim below it. Afterwards each dispatch needs the next job plus the 10 GiB floor.
+  VK's copies were 5.04 GiB at generation 351) and J the number of generation jobs. The figures per roster at
+  5.5 GiB a copy are in the amendment block. The supervisor prints the exact figure and refuses the claim below
+  it. Afterwards each dispatch needs the next job plus the 10 GiB floor.
 - **Openings**: each line carries its source line's opening cursor forward on its own. M, W, T and P play the
   same openings with the same seeds in the same generation; H plays the openings of its own generation number
   with its own four-process seeds (see the choices above).
@@ -254,9 +297,18 @@ After the end seal, VK's Stockfish panel for this run's lines and contrasts
 - **Cells**: for each line its **own** last four playing averages: B+21 … B+24 for M, W, T, P and
   B+N_H−3 … B+N_H for H. Block j (0–3) holds the line's generation `last − 3 + j` on the opening chunks VM's block
   j uses, both colours, at 100 and 256 simulations: 32 cells and 1,600 opening pairs per depth for each line,
-  **400 pairs a block**. Beside them, **32 extra cells of C** at generations B+N_H−3 … B+N_H on the same chunks,
-  for the equal-generation reading of H. Totals: 128 cells for M, T, H; 160 with W; 192 with W and P. Each cell is
-  played by `scripts/bt4_node_odds_match.py` with the arguments of a VK panel cell.
+  **400 pairs a block**. Beside them, cells of C for H's two readings, block for block on the same chunks: its
+  **time-matched** generations g*−3 … g* (below) and its generations at H's own numbers B+N_H−3 … B+N_H (the
+  equal-generation reading); when W runs, also M's time-matched generations (H against M). Each cell is listed
+  once: time-matched cells that are C's own last four (g* = B+24) or its equal-generation cells (g* = B+N_H) add
+  nothing. So 32 cells a line plus 32 to 64 of C, plus up to 32 of M when W runs: 128 to 160 cells for M, T, H;
+  160 to 224 with W; 192 to 256 with W and P. Each cell is played by `scripts/bt4_node_odds_match.py` with the
+  arguments of a VK panel cell.
+- **Time match for H** (`vn_panel.match_time`, deterministic from the sealed run and recomputed by `check`):
+  take H's total elapsed job time (the sum of `ns` over the jobs that produced its sealed generations) and the
+  control's cumulative elapsed job time after each of its generations B+4 … B+24. **g\*** is the generation whose
+  cumulative time is nearest H's total (a tie goes to the later generation). H's last four generations are read
+  against the control's generations g*−3 … g*. The decision records g*, both totals and the remaining gap.
 - **Pilot (held out)**: the last generation of every line (H's own last) on chunks **22 and 23** (openings
   2200–2399), by VK's rule over every line's score, starting from VM's start rungs. The book has chunks 0–23: the
   panel uses 0–15, VM's pilot 16–17, 18–19 are registered for VM2 and unused, VK's pilot 20–21. **With 22–23 the
@@ -271,19 +323,22 @@ After the end seal, VK's Stockfish panel for this run's lines and contrasts
 |---|---|---|---|
 | **W − M** | W's last four | M's last four | whether VK's gain is **established** (CLEAR GAIN again) |
 | **T − C** | T's last four | C's last four | T |
-| **H − C at equal time** | H's last four (B+N_H−3 … B+N_H) | C's last four (B+21 … B+24) | H |
+| **H − C, time-matched** | H's last four (B+N_H−3 … B+N_H) | C's generations g*−3 … g* | H |
 | **P − W** | P's last four | W's last four | P |
 
 Words, as VK's: **CLEAR GAIN** (point − bound > 0), **HARM** (point + bound < 0), **NO CLEAR GAIN** otherwise.
 **UNREAD**: a cell of the arm or of its control is missing; a validity band is violated (a line's mean score at
 256 outside 0.25–0.75, a block outside 0.10–0.90); the arm or its control ended on its false-resignation stop; or
-the arm's cumulative elapsed job time differs from its control's by more than 5% or is unknown. **For H the 5%
-rule is against C: H's N_H generations against C's 24.** That is what makes "equal time" a checked property and
-not an assumption; outside 5%, H reads UNREAD pending its own registered amendment, as in VK.
+for W, T and P, the arm's cumulative elapsed job time differs from its control's by more than 5% or is unknown.
+**H is UNREAD on time only when its total exceeds C's whole 24-generation total by more than 5%** (no generation
+of C matches it; that needs its own registered amendment) or a job time is unknown. An H that ends under C's
+total, by one generation's step or by half the run, is matched to an earlier generation of C and read. That is
+what makes "equal time" a property of the reading and not a hope about N_H: H's elapsed time moves in steps of
+1/N_H (about 8% at the expected counts), which a 5% rule against C's last four could not hold.
 
 **Reported, deciding nothing:** the 100-simulation word and the plain ±1.96·SE intervals of every contrast;
-**H against C at equal generations** (H's last four against C's nets at the same generation numbers, the extra
-cells; no time rule applies); and, when W runs, T, H and P against M.
+**H against C at equal generations** (H's last four against C's nets at the same generation numbers; no time rule
+applies); and, when W runs, T, H and P against M (H time-matched against M).
 
 **The next main line** (`next_main_line` in the decision file), defined for every case:
 
@@ -299,11 +354,11 @@ cells; no time rule applies); and, when W runs, T, H and P against M.
 If more than one candidate qualifies, the decision file lists them under `combine`. **A line that carries two
 gaining levers together is a later registration**; this run adopts one line and does not assume the gains add.
 
-**Operator step after round 2 and round 4.** N_H is fixed in advance from the smoke's timing, but collect time
-drifts as nets diverge. When H's first and second generations have validated, read `ns` from the `health` lines
-and project `N_H × mean(ns of H)` against `24 × mean(ns of C)`. If the projection is more than 5% apart, the
-equal-time amendment for H is written and registered on main while the run continues and before the end seal. The
-run is not paused or changed for it. The same projection is made for T against C.
+**Operator step after round 2 and round 4.** When H's first and second generations have validated, read `ns`
+from the `health` lines and project `N_H × mean(ns of H)` against `24 × mean(ns of C)`. With the time match this
+is a report, not an emergency: H under C's total is matched to an earlier generation. Only a projection more than
+5% over C's total needs an amendment, written and registered on main while the run continues and before the end
+seal. The same projection is made for T against C, where the 5% rule on the last four applies as in VK.
 
 **What a reading means.** Up to four deciding contrasts share controls. With the widened bound a contrast reads
 CLEAR GAIN with no true effect about 2.5% of the time, so the chance that at least one does is at most about 5%
@@ -364,7 +419,7 @@ P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm i
 `decide` writes `decision.json` whole or not at all; `P check --rungs "$RUNGS" --decision-out "$O/decision.json"`
 recounts it. A missing cell leaves unread exactly the contrasts that read it (a missing equal-generation cell
 only the reported reading). Matches use VM's rates: about 0.2 GPU h per depth for the pilot and about 0.02 GPU h a
-cell, so 2.5 to 4 h for 128 to 192 cells.
+cell, so 2.5 to 5 h for 128 to 256 cells.
 
 ## Mechanism readings (reported in the verdict, deciding nothing)
 
@@ -439,7 +494,10 @@ processes and 200 / 32), and the four-key summary form at the boundary. It is bu
   T and the repeat lines and is read against the same C. The cost: more contrasts on one control (the family
   statement above), and H's elapsed time is interleaved with four other lines' instead of one.
 - **N_H is fixed in advance** from the smoke's timing, with the placement rule above, instead of "the number that
-  fits" discovered while running. If the realised times end more than 5% apart, H is UNREAD pending an amendment.
+  fits" discovered while running, and **H's deciding contrast is time-matched** after the end seal instead of
+  resting on N_H being right: H's last four against the four generations of C ending at the one whose cumulative
+  elapsed time is nearest H's total. The plan's "equal time" within VHD's 5% is kept only as the upper limit
+  (H more than 5% over C's whole total is UNREAD).
 - **T reuses an existing head**, so there is no parameter-adding fork. The plan's arm T ("needs new row fields,
   heads and a loss") became one new row field and a loss on the never-trained `sf_eval` head (#2048). One horizon
   is trained, not several.

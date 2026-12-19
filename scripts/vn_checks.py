@@ -40,12 +40,14 @@ CONTROL = "M"
 LINES: tuple[str, ...] = ("M", "W", "T", "P", "H")  # every possible line, in the order of a round (H is placed)
 N = 24  # generations of M, W, T, P
 
-# ── PROVISIONAL until the dated pre-launch amendment ───────────────────────
-# Both values are fixed by the coordinator's pre-launch GPU smoke and written here by a dated amendment of the
-# record. The claim refuses while SMOKE_CONFIRMED is False, so the run cannot start on a provisional value.
+# ══ PRE-LAUNCH AMENDMENT BLOCK (1 of 3: this table) ════════════════════════
+# PROVISIONAL until the dated pre-launch amendment. Both values are fixed by the coordinator's pre-launch GPU
+# smoke; the amendment edits this block, the block of the same name in tests/test_vn.py and the block of the same
+# name in the record, and nothing else. The claim refuses while SMOKE_CONFIRMED is False.
 T_WEIGHT = 0.25  # the short-term value term's weight in T's objective
-N_H = 13  # H's generations: 24 x (elapsed time of a 16/100 generation) / (elapsed time of a 32/200 one), rounded
+N_H = 13  # H's generations: floor(24 / r), r = whole-job seconds of one 32/200 generation over one 16/100 one
 SMOKE_CONFIRMED: bool = False
+# ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
 
 # ── The lines table ────────────────────────────────────────────────────────
 # Names taken from #2048 (learn step and collect) are in this block and nowhere else in the VN scripts; the
@@ -81,6 +83,12 @@ def roster(winner: str, pair: bool) -> dict[str, dict]:
         lines["P"] = {"source": winner, "n": N}
     lines["H"] = {"source": winner, "n": N_H}
     return lines
+
+
+def valid_n_h(n_h: object) -> bool:
+    """The generation counts H may be registered with: the schedule can place them (at most one a round) and the
+    panel can plan them (four generations of H's own). The one definition, used by the schedule and the panel."""
+    return type(n_h) is int and 4 <= n_h <= N
 
 
 def control_of(line: str, lines: tuple[str, ...] | list[str]) -> str:
@@ -140,7 +148,7 @@ def schedule(base: int, lines: dict[str, dict]) -> list[tuple[str, int]]:
     round in which the other lines have just completed that many generations. With n_H <= N a round holds at
     most one generation of H, and H's last generation follows the last round."""
     n_h = lines["H"]["n"]
-    require(0 < n_h <= N and all(v["n"] == N for k, v in lines.items() if k != "H"), "generation counts")
+    require(valid_n_h(n_h) and all(v["n"] == N for k, v in lines.items() if k != "H"), "generation counts")
     place = {math.ceil(k * N / n_h): k for k in range(1, n_h + 1)}
     require(len(place) == n_h, "two generations of H in one round")
     out: list[tuple[str, int]] = []
@@ -624,6 +632,20 @@ JOB = re.compile(r"^(?P<label>.+)_a\d{2}_\d+$")
 
 def job_label(line: str, generation: int) -> str:
     return f"{line}-{generation}"
+
+
+def generation_ns(jobs: list[dict], line: str) -> dict[int, int | None]:
+    """From an end seal's job trace: generation -> elapsed time of the job that produced ``line``'s sealed
+    generation (None when a recovered job's start is unknown). Failed and interrupted attempts and gate refusals
+    are not in it."""
+    out: dict[int, int | None] = {}
+    for r in jobs:
+        m = JOB.match(r["name"])
+        m = LABEL.match(m["label"]) if m else None
+        if m is not None and m["line"] == line and r["code"] != 8 and (r["code"] == 0 or r["recovered"] is not None):
+            require(int(m["g"]) not in out, "two sealed jobs for one generation")
+            out[int(m["g"])] = r["ns"]
+    return out
 
 
 def elapsed_by_line(jobs: list[dict], lines: list[str]) -> dict[str, dict]:

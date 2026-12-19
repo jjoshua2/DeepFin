@@ -21,10 +21,28 @@ N_H = 13
 RUNGS = {"100": "e2350", "256": "n768"}
 
 
-def _start(lines: tuple[str, ...], stopped: dict | None = None, elapsed: dict | None = None, n_h: int = N_H) -> dict:
+def _start(lines: tuple[str, ...], stopped: dict | None = None, elapsed: dict | None = None, n_h: int = N_H,
+           h_total: int | None = None, unknown: tuple[str, ...] = ()) -> dict:
+    """A sealed run's start record as the panel reads it. Every generation of M, W, T, P takes 100 x n_h time
+    units and, unless ``h_total`` says otherwise, H's generations take 2,400 each: H's total equals the others'
+    24-generation total, so the time match is the control's last generation. ``unknown``: lines with a
+    generation whose job time is unknown."""
     n = {x: (n_h if x == "H" else 24) for x in lines}
-    return {"base": B, "lines": list(lines), "n": n, "stopped": stopped or {}, "rungs": RUNGS,
-            "elapsed": elapsed or {x: {"job_ns": 1000, "generations": n[x], "lost_ns": 0} for x in lines}}
+    per: dict[str, dict] = {x: {B + k: 100 * n_h for k in range(1, 25)} for x in lines if x != "H"}
+    if "H" in lines:
+        total = 2400 * n_h if h_total is None else h_total
+        per["H"] = {B + k: total // n_h for k in range(1, n_h + 1)}
+        per["H"][B + 1] += total - sum(per["H"].values())
+    for x in unknown:
+        per[x][B + 2] = None
+    made = {x: {"job_ns": None if x in unknown else sum(per[x].values()), "generations": n[x], "lost_ns": 0}
+            for x in lines}
+    return np_.with_matches({"base": B, "lines": list(lines), "n": n, "stopped": stopped or {}, "rungs": RUNGS,
+                             "elapsed": {**made, **(elapsed or {})}, "generation_ns": per})
+
+
+C_TOTAL = 2400 * N_H  # the 24-generation total of every line but H in _start, and H's default total
+PER = 100 * N_H  # one generation of a line other than H
 
 
 SMALL, WITH_W, FULL = ("M", "T", "H"), ("M", "W", "T", "H"), ("M", "W", "T", "P", "H")
@@ -69,9 +87,100 @@ def test_equal_generation_cells_are_listed_once_when_h_runs_all_24():
     assert len(rows) == 96  # C's nets at H's generations are its own last four
     assert len(np_.plan(_start(SMALL, n_h=20), RUNGS)) == 128  # B+17..B+20 against B+21..B+24: no overlap
     assert len(np_.plan(_start(SMALL, n_h=4), RUNGS)) == 128
-    for n_h in (21, 22, 23):  # one net of C would sit on two blocks' chunks
-        with pytest.raises(ValueError, match="partly overlap"):
-            np_.plan(_start(SMALL, n_h=n_h), RUNGS)
+    # A partial overlap: C's B+21 and B+22 are read on their own blocks' chunks and, for the equal-generation
+    # reading, on the chunks of H's blocks. Other chunks, so other cells: nothing is dropped or shared.
+    rows = np_.plan(_start(SMALL, n_h=22), RUNGS)
+    assert len(rows) == 128
+    blocks = np_.tm.BLOCKS
+    assert {r["chunk"] for r in rows if (r["line"], r["generation"]) == ("M", B + 21)} == {*blocks[0], *blocks[2]}
+
+
+def test_the_panel_plans_exactly_the_generation_counts_the_schedule_accepts():
+    """One definition of the valid counts, used by the schedule (so by the claim) and by the panel."""
+    for n_h in range(-1, 27):
+        ok = 4 <= n_h <= 24
+        assert vn_checks.valid_n_h(n_h) is ok
+        lines = {**vn_checks.roster("M", False), "H": {"source": "M", "n": n_h}}
+        if ok:
+            assert len(vn_checks.schedule(B, lines)) == 48 + n_h
+            assert np_.plan(_start(SMALL, n_h=n_h), RUNGS)
+        else:
+            with pytest.raises(ValueError, match="generation counts"):
+                vn_checks.schedule(B, lines)
+            if n_h > 0:
+                with pytest.raises(ValueError, match="H's generation count"):
+                    np_.plan(_start(SMALL, n_h=n_h), RUNGS)
+    assert not vn_checks.valid_n_h(13.0)
+    assert not vn_checks.valid_n_h(True)
+
+
+# ── The time match: H's last four against the control generations of the same elapsed time ──
+
+
+@pytest.mark.parametrize(("h_total", "g", "gap"), [
+    (C_TOTAL, B + 24, 0.0),                           # H took exactly the control's whole time
+    (20 * PER, B + 20, 0.0),                          # exactly the control's time after 20 generations
+    (20 * PER + PER // 2 - 1, B + 20, None),          # nearer 20 than 21
+    (20 * PER + PER // 2 + 1, B + 21, None),          # nearer 21
+    (20 * PER + PER // 2, B + 21, None),              # a tie goes to the later generation
+    (4 * PER, B + 4, 0.0),                            # the lower end: the first generation with four behind it
+    (PER, B + 4, None),                               # far below: still the first matchable generation
+    (4 * PER + PER // 2, B + 5, None),                # a tie at the lower end
+    (C_TOTAL + PER // 2, B + 24, None),               # above the total but within 5%: the last generation
+    (int(C_TOTAL * 1.05), B + 24, None),              # exactly 5% over: still matched
+])
+def test_time_match_names_the_control_generation_nearest_hs_total(h_total, g, gap):
+    start = _start(SMALL, h_total=h_total)
+    m = start["matched"]["M"]
+    assert m["g"] == g
+    assert (m["h_ns"], m["control_total_ns"], m["control_ns"]) == (h_total, C_TOTAL, (g - B) * PER)
+    assert m["gap"] == pytest.approx((h_total - (g - B) * PER) / ((g - B) * PER))
+    if gap is not None:
+        assert m["gap"] == gap
+    assert set(start["matched"]) == {"M"}
+
+
+def test_time_match_is_unread_only_above_five_percent_over_the_whole_total_or_when_unknown():
+    over = _start(SMALL, h_total=int(C_TOTAL * 1.05) + 1)["matched"]["M"]
+    assert over["g"] is None
+    assert "exceeds M's whole total by more than 5%" in over["cause"]
+    assert "amendment" in over["cause"]
+    assert over["gap_to_total"] == pytest.approx(0.05, abs=1e-4)
+    for line in ("M", "H"):
+        unknown = _start(SMALL, unknown=(line,))["matched"]["M"]
+        assert unknown["g"] is None
+        assert "unknown" in unknown["cause"]
+    # H far below the control's total is matched, not unread: there is always an earlier generation
+    assert _start(SMALL, h_total=10)["matched"]["M"]["g"] == B + 4
+
+
+def test_time_match_is_against_c_and_also_against_m_when_w_runs():
+    start = _start(WITH_W, h_total=18 * PER)
+    assert {k: v["g"] for k, v in start["matched"].items()} == {"W": B + 18, "M": B + 18}
+    assert list(start["matched"]) == ["W", "M"]
+    start["generation_ns"]["W"] = {g: 2 * ns for g, ns in start["generation_ns"]["W"].items()}  # a slower C
+    again = np_.with_matches(start)["matched"]
+    assert (again["W"]["g"], again["M"]["g"]) == (B + 9, B + 18)
+    assert np_.with_matches(_start(WITH_W, stopped={"H": 380}))["matched"] == {}
+    assert set(_start(WITH_W, stopped={"W": 380})["matched"]) == {"M"}
+
+
+def test_time_matched_cells_are_planned_once_each():
+    base = len(np_.plan(_start(SMALL), RUNGS))
+    assert base == 128  # g* = B+24: the matched cells are C's own last four
+    assert len(np_.plan(_start(SMALL, h_total=13 * PER), RUNGS)) == 128  # g* = B+13: the equal-generation cells
+    rows = np_.plan(_start(SMALL, h_total=18 * PER), RUNGS)  # g* = B+18: 32 further cells of C
+    assert len(rows) == 160
+    assert len({r["label"] for r in rows}) == 160
+    extra = [r for r in rows if r["line"] == "M" and B + 14 < r["generation"] < B + 19]
+    assert {r["generation"] for r in extra} == {B + 15, B + 16, B + 17, B + 18}
+    for r in extra:  # generation g* - 3 + j on block j's chunks
+        assert r["chunk"] in np_.tm.BLOCKS[r["generation"] - (B + 15)]
+    # g* = B+22: B+21 and B+22 sit in C's own last four on other blocks' chunks; each cell is still listed once
+    rows = np_.plan(_start(SMALL, h_total=22 * PER), RUNGS)
+    assert len(rows) == len({r["label"] for r in rows}) == 160
+    assert len(np_.plan(_start(WITH_W, h_total=18 * PER), RUNGS)) == 160 + 32 + 32  # matched cells of W and of M
+    assert len(np_.plan(_start(SMALL, h_total=2 * C_TOTAL), RUNGS)) == 128  # no match: no matched cells
 
 
 def test_256_simulations_decide_and_100_is_reported():
@@ -192,16 +301,21 @@ def test_a_validity_band_leaves_the_contrast_unread():
 
 
 def _decide_on(monkeypatch, tmp_path: Path, lines: tuple[str, ...], cycles: dict[str, str], *, stopped=None,
-               elapsed=None, skip: tuple[str, ...] = (), equal: str = "base") -> dict:
+               elapsed=None, skip: tuple[str, ...] = (), equal: str = "base", matched: str = "base",
+               h_total: int | None = None, unknown: tuple[str, ...] = ()) -> dict:
     """decide over sealed markers on disk, with the cell audit replaced by synthetic pair scores. ``cycles``: a
-    line -> its score cycle over its own last four generations; ``equal``: C's cycle at H's generation numbers."""
-    start = _start(lines, stopped=stopped, elapsed=elapsed)
+    line -> its score cycle over its own last four generations; ``equal``: a control's cycle at H's generation
+    numbers; ``matched``: its cycle at any other generation (the time-matched ones, when they are neither)."""
+    start = _start(lines, stopped=stopped, elapsed=elapsed, h_total=h_total, unknown=unknown)
     monkeypatch.setattr(np_, "_start", lambda run, rungs, end_sha: start)
     monkeypatch.setattr(np_, "pilot", lambda run, bank, out, end_sha: {s: {"chosen": RUNGS[s]} for s in RUNGS})
 
     def audit(_run, _bank, _out, _start, row, **_commit):
-        own = row["generation"] > B + (N_H if row["line"] == "H" else 24) - 4
-        cyc = CYCLES[cycles.get(row["line"], "base") if own else equal]
+        g = row["generation"]
+        if g > B + (N_H if row["line"] == "H" else 24) - 4:
+            cyc = CYCLES[cycles.get(row["line"], "base")]
+        else:
+            cyc = CYCLES[equal if B + N_H - 4 < g <= B + N_H else matched]
         lo = 100 * row["chunk"]
         return {i: cyc[i % len(cyc)] for i in range(lo, lo + 100)}, {}
 
@@ -233,12 +347,13 @@ def test_decide_reads_each_arm_against_its_own_control(monkeypatch, tmp_path):
     assert json.loads(json.dumps(data)) == json.loads(json.dumps(data))  # JSON-serialisable
 
 
-def test_h_is_decided_at_equal_time_and_reported_at_equal_generations(monkeypatch, tmp_path):
-    """H's last four against C's last four decides. Against C's nets at H's own generation numbers it is only
-    reported: here H loses to the finished C and beats the C of its own generation count."""
+def test_h_at_the_controls_full_time_is_read_against_its_last_four(monkeypatch, tmp_path):
+    """H took the control's whole time: g* is the control's last generation. Against C's nets at H's own
+    generation numbers it is only reported: here H loses to the finished C and beats the C of its own count."""
     data = _decide_on(monkeypatch, tmp_path, SMALL, {"M": "gain", "H": "base"}, equal="harm")
     assert data["arms"]["H"]["verdict"] == "HARM"
     assert data["arms"]["H"]["control"] == "M"
+    assert data["arms"]["H"]["matched"]["g"] == B + 24
     equal = data["reported"]["H_equal_generations"]
     assert (equal["verdict"], equal["control"], equal["time_gap"]) == ("CLEAR GAIN", "M", None)
     assert data["next_main_line"] == "M"
@@ -250,27 +365,77 @@ def test_h_is_decided_at_equal_time_and_reported_at_equal_generations(monkeypatc
     assert data["next_main_line"] == "M"
 
 
-def test_hs_time_rule_is_against_c_and_does_not_touch_the_equal_generation_reading(monkeypatch, tmp_path):
-    elapsed = {x: {"job_ns": 1000, "generations": 24, "lost_ns": 0} for x in WITH_W}
-    elapsed["H"] = {"job_ns": 1080, "generations": 13, "lost_ns": 0}
-    data = _decide_on(monkeypatch, tmp_path, WITH_W, {"H": "gain", "T": "gain"}, elapsed=elapsed)
-    assert data["arms"]["H"]["verdict"] == "UNREAD"
-    assert "amendment" in data["arms"]["H"]["unread"][0]
-    assert data["arms"]["H"]["time_gap"] == pytest.approx(0.08)
+def test_h_is_read_against_the_time_matched_generations_not_the_last_four(monkeypatch, tmp_path):
+    """H's total is the control's time after 18 generations: H's last four are read against C's B+15 .. B+18.
+    Here C's last four are far ahead of H (HARM if they were the control), its time-matched nets are behind
+    (CLEAR GAIN), and its nets at H's generation numbers are level."""
+    data = _decide_on(monkeypatch, tmp_path, SMALL, {"M": "gain", "H": "base"}, matched="harm", equal="base",
+                      h_total=18 * PER)
+    h = data["arms"]["H"]
+    assert (h["verdict"], h["control"]) == ("CLEAR GAIN", "M")
+    assert h["matched"] == {"g": B + 18, "h_ns": 18 * PER, "control_ns": 18 * PER, "control_total_ns": C_TOTAL,
+                            "gap": 0.0}
+    assert h["time_gap"] is None  # the 5% rule on the last four does not apply to H
+    assert data["reported"]["H_equal_generations"]["verdict"] == "NO CLEAR GAIN"
+    assert (data["next_main_line"], data["clear_gains"]) == ("H", ["H"])
+    assert json.loads(json.dumps(data))["arms"]["H"]["matched"]["g"] == B + 18
+    # a missing time-matched cell leaves H unread and nothing else
+    lost = "n768_M-391_s256_c2"
+    data = _decide_on(monkeypatch, tmp_path / "b", SMALL, {"T": "gain", "H": "base"}, matched="harm",
+                      h_total=18 * PER, skip=(lost,))
+    assert (data["arms"]["H"]["verdict"], data["arms"]["H"]["missing"]) == ("UNREAD", [lost])
+    assert data["arms"]["T"]["verdict"] == "CLEAR GAIN"
+    assert data["reported"]["H_equal_generations"]["verdict"] == "NO CLEAR GAIN"
+
+
+def test_a_net_in_two_readings_is_read_on_each_readings_own_chunks(monkeypatch, tmp_path):
+    """g* = B+22: C's B+21 and B+22 are in its own last four (blocks 0, 1) and in the time-matched four (blocks
+    2, 3), on different chunks. A missing time-matched cell of B+21 leaves H unread and T - C read: T's reading
+    does not take that net's cells from the other reading's block."""
+    lost = "n768_M-396_s256_c4"  # C's B+21 on a block-2 chunk
+    data = _decide_on(monkeypatch, tmp_path, SMALL, {"T": "gain", "H": "gain"}, h_total=22 * PER, skip=(lost,))
+    assert data["arms"]["H"]["matched"]["g"] == B + 22
+    assert (data["arms"]["H"]["verdict"], data["arms"]["H"]["missing"]) == ("UNREAD", [lost])
+    assert data["arms"]["T"]["verdict"] == "CLEAR GAIN"
+    data = _decide_on(monkeypatch, tmp_path / "b", SMALL, {"T": "gain", "H": "gain"}, h_total=22 * PER)
+    assert _words(data) == {"T": "CLEAR GAIN", "H": "CLEAR GAIN"}
+
+
+def test_h_against_m_is_time_matched_too_when_w_runs(monkeypatch, tmp_path):
+    data = _decide_on(monkeypatch, tmp_path, WITH_W, {"H": "base", "W": "gain", "M": "gain"}, matched="harm",
+                      h_total=18 * PER)
+    h = data["arms"]["H"]
+    assert (h["verdict"], h["control"], h["matched"]["g"]) == ("CLEAR GAIN", "W", B + 18)
+    assert (h["vs_m"]["verdict"], h["vs_m"]["control"], h["vs_m"]["matched"]["g"]) == ("CLEAR GAIN", "M", B + 18)
+
+
+def test_h_is_unread_on_time_only_when_no_control_generation_matches(monkeypatch, tmp_path):
+    over = int(C_TOTAL * 1.08)
+    data = _decide_on(monkeypatch, tmp_path, WITH_W, {"H": "gain", "T": "gain"}, h_total=over)
+    h = data["arms"]["H"]
+    assert h["verdict"] == "UNREAD"
+    assert "amendment" in h["unread"][0]
+    assert h["matched"]["g"] is None
+    assert (h["matched"]["h_ns"], h["matched"]["control_total_ns"]) == (over, C_TOTAL)
+    assert h["vs_m"]["verdict"] == "UNREAD"
     assert data["reported"]["H_equal_generations"]["verdict"] == "CLEAR GAIN"  # no time rule on the reported reading
     assert data["arms"]["T"]["verdict"] == "CLEAR GAIN"  # another arm is not affected
     assert data["unread_arms"] == ["H"]
-    elapsed["W"] = {"job_ns": 1040, "generations": 24, "lost_ns": 0}  # within 5% of C (= W), though not of M
-    data = _decide_on(monkeypatch, tmp_path, WITH_W, {"H": "gain"}, elapsed=elapsed)
+    # 4% over: matched to the last generation, read, and the gap is in the decision
+    data = _decide_on(monkeypatch, tmp_path / "b", WITH_W, {"H": "gain"}, h_total=int(C_TOTAL * 1.04))
     assert data["arms"]["H"]["verdict"] == "CLEAR GAIN"
-    assert data["arms"]["H"]["vs_m"]["verdict"] == "UNREAD"
+    assert data["arms"]["H"]["matched"]["g"] == B + 24
+    assert data["arms"]["H"]["matched"]["gap"] == pytest.approx(0.04)
+    # far under (a 7.7% step short, or half the time): matched to an earlier generation, never unread
+    data = _decide_on(monkeypatch, tmp_path / "c", WITH_W, {"H": "gain"}, h_total=C_TOTAL // 2)
+    assert (data["arms"]["H"]["verdict"], data["arms"]["H"]["matched"]["g"]) == ("CLEAR GAIN", B + 12)
 
 
 def test_unknown_time_on_the_control_leaves_its_arms_unread(monkeypatch, tmp_path):
-    elapsed: dict[str, dict] = {x: {"job_ns": 1000, "generations": 24, "lost_ns": 0} for x in WITH_W}
-    elapsed["W"] = {"job_ns": None, "generations": 24, "lost_ns": 0}
-    data = _decide_on(monkeypatch, tmp_path, WITH_W, {"T": "gain"}, elapsed=elapsed)
+    data = _decide_on(monkeypatch, tmp_path, WITH_W, {"T": "gain"}, unknown=("W",))
     assert _words(data) == {"W": "UNREAD", "T": "UNREAD", "H": "UNREAD"}
+    assert "unknown" in data["arms"]["H"]["unread"][0]
+    assert data["arms"]["H"]["vs_m"]["verdict"] == "NO CLEAR GAIN"  # M's times are known
     assert data["next_main_line"] == "M"
 
 

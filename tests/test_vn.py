@@ -26,7 +26,13 @@ from tests import test_vm as vmt
 PARENT_REV, OWN_REV = vmt.PARENT_REV, vmt.OWN_REV
 B = 3  # the synthetic VK parent's final boundary (its base 1 plus its two generations)
 # The registration, written out a second time: a changed table in scripts/vn_checks.py fails here.
-T_WEIGHT, N_H, HORIZONS = 0.25, 13, "4,8,16,32"
+# ══ PRE-LAUNCH AMENDMENT BLOCK (2 of 3: the test's copy of the table) ══════
+# The dated pre-launch amendment edits this line, the block of the same name in scripts/vn_checks.py and the block
+# of the same name in the record. Everything else in the tests follows from these three names.
+T_WEIGHT, N_H, SMOKE_CONFIRMED = 0.25, 13, False
+# ══ END OF THE PRE-LAUNCH AMENDMENT BLOCK ══════════════════════════════════
+HORIZONS = "4,8,16,32"
+RECORD = Path(__file__).resolve().parents[1] / "docs/experiments/2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md"
 VK = {"M": {}, "A": {"w_soft": 1.0, "soft_policy_temp": 4.0}, "U": {"w_future": 0.15}, "S": {"policy_surprise_mix": 0.5}}
 ALL_OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0,
            "policy_surprise_cap": 0.0, "w_short_value": 0.0, "short_value_horizon": 8}
@@ -265,6 +271,8 @@ def _vn_run(tmp: Path, p: Parent) -> Path:
 
 def test_the_registered_table():
     assert (vn_checks.N, vn_checks.N_H, vn_checks.T_WEIGHT) == (24, N_H, T_WEIGHT)
+    assert vn_checks.SMOKE_CONFIRMED is SMOKE_CONFIRMED
+    assert vn_checks.valid_n_h(vn_checks.N_H)
     assert (vn_checks.HORIZON, vn_checks.HORIZONS) == (8, HORIZONS)
     assert vn_checks.DEEP == DEEP
     assert vn_checks.PARENT_COLLECT == SHALLOW
@@ -501,6 +509,23 @@ def test_the_fork_window_mixes_a_generation_without_the_target_and_one_with():
         vn_checks.lever_live("T", "M", _edit(good, (*SV, "generations", str(B + 1), "rows_with_target"), 0), (B, B + 1), B)
     with pytest.raises(ValueError, match="rows"):  # the phase's own window, not another generation's
         vn_checks.lever_live("T", "M", _summary(SHORT, B + 2), (B + 2, B + 3), B)
+
+
+def test_an_older_own_generation_without_the_target_and_an_extra_generation_are_rejected():
+    good = _summary(SHORT, B + 2)
+    # the older generation of the window is this run's own (past the fork): it must carry the target. Both records
+    # are edited together, so only that requirement can reject it.
+    none = _edit(good, (*SV, "generations", str(B + 1), "rows_with_target"), 0)
+    none = _edit(none, ("aux_targets", "rows", str(B + 1), "short_value_rows"), 0)
+    with pytest.raises(ValueError, match=f"generation {B + 1} has no row with the target"):
+        vn_checks.lever_live("T", "M", none, (B + 1, B + 2), B)
+    # a generation in the record that is not in the phase's window
+    extra = _edit(good, (*SV, "generations", str(B)), good["aux_targets"]["short_value"]["generations"][str(B + 1)])
+    with pytest.raises(ValueError, match="horizon or window"):
+        vn_checks.lever_live("T", "M", extra, (B + 1, B + 2), B)
+    missing = _edit(good, (*SV, "generations", str(B + 1)), _edit)
+    with pytest.raises(ValueError, match="horizon or window"):
+        vn_checks.lever_live("T", "M", missing, (B + 1, B + 2), B)
 
 
 @pytest.mark.parametrize(("winner", "pair", "line"), [c for c in CASES if c[2] != "T"])
@@ -844,16 +869,18 @@ def test_private_run_and_canonical_commands_name_the_vn_supervisor(tmp_path):
 
 
 def test_the_claim_refuses_while_the_constants_are_provisional(tmp_path, monkeypatch):
-    """T_WEIGHT and N_H are fixed by the dated pre-launch amendment. Until it sets SMOKE_CONFIRMED the claim
-    refuses before anything else in the claim: no feed check, no permit used, no run directory made."""
-    assert vn_checks.SMOKE_CONFIRMED is False  # the registration as merged is not launchable
+    """T_WEIGHT and N_H are fixed by the dated pre-launch amendment. While SMOKE_CONFIRMED is False the claim
+    refuses before anything else in the claim: no feed check, no permit used, no run directory made. The flag is
+    set here, so this test reads the same before and after the amendment."""
     permit = tmp_path / "permit.json"
     permit.write_text("{}")
     a = {"run": str(tmp_path / "VN-20261219"), "permit": str(permit), "parent": {"lines": {}}}
     reached = []
     monkeypatch.setattr(vn_checks, "parent_feeds_levers", lambda parent: reached.append(parent) or {})
-    with pytest.raises(ValueError, match="provisional"):
-        vn_control.claim(a, [])
+    for closed in (False, 1, "yes", None):  # only the literal True opens it
+        monkeypatch.setattr(vn_checks, "SMOKE_CONFIRMED", closed)
+        with pytest.raises(ValueError, match="provisional"):
+            vn_control.claim(a, [])
     assert not reached
     assert not permit.with_suffix(".used").exists()
     assert not (tmp_path / "VN-20261219").exists()
@@ -861,9 +888,45 @@ def test_the_claim_refuses_while_the_constants_are_provisional(tmp_path, monkeyp
     with pytest.raises(KeyError):  # past the gate: the claim goes on to the next step (this stub has no fields)
         vn_control.claim(a, [])
     assert reached == [{"lines": {}}]
-    monkeypatch.setattr(vn_checks, "SMOKE_CONFIRMED", 1)  # only the literal True opens it
-    with pytest.raises(ValueError, match="provisional"):
-        vn_control.claim(a, [])
+
+
+def _amendment_block() -> dict[str, str]:
+    """The record's "Pre-launch amendment" table: first cell (without backticks) -> second cell."""
+    text = RECORD.read_text()
+    section = text.split("<!-- PRE-LAUNCH AMENDMENT BLOCK (3 of 3: the record) -->", 1)[1]
+    section = section.split("<!-- END OF THE PRE-LAUNCH AMENDMENT BLOCK -->", 1)[0]
+    rows = [[c.strip() for c in line.strip("|").split("|")] for line in section.splitlines() if line.startswith("| ")]
+    assert rows[0] == ["Quantity", "Value"]
+    return {r[0].strip("`"): r[1] for r in rows[1:]}
+
+
+def test_the_records_amendment_block_is_the_table_and_what_follows_from_it():
+    """The record's third copy of the two constants, and every figure in the record that depends on them, computed
+    here from the table: an amendment that edits the table and not the record's block (or the reverse) fails."""
+    block = _amendment_block()
+    assert block["T_WEIGHT"] == str(vn_checks.T_WEIGHT)
+    assert block["N_H"] == str(vn_checks.N_H)
+    assert block["SMOKE_CONFIRMED"] == str(vn_checks.SMOKE_CONFIRMED)
+    n_h = vn_checks.N_H
+    rosters = [vn_checks.roster(w, p) for w, p in (("M", False), ("A", False), ("A", True))]
+    rounds, r = [], 0
+    for line, _ in vn_checks.schedule(0, rosters[0]):
+        r += line == "M"
+        if line == "H":
+            rounds.append(r)
+    assert block["H's generations follow rounds"] == ", ".join(map(str, rounds))
+    assert block["H's generations"] == f"B+1 … B+{n_h}"
+    assert block["H's own last four (panel)"] == f"B+{n_h - 3} … B+{n_h}"
+    jobs = [vn_control.plan(0, x) for x in rosters]
+    assert block["Generation jobs (M, T, H / with W / with W and P)"] == " / ".join(str(len(j) - 1) for j in jobs)
+    # a 16/100 generation takes 5.6 to 7 minutes and an H generation 1.9 times that (the record's Budget section)
+    hours = [[(m * (len(j) - 1 - n_h) + 1.9 * m * n_h) / 60 for m in (5.6, 7.0)] for j in jobs]
+    assert block["GPU hours (same three rosters)"] == " / ".join(f"{lo:.1f}–{hi:.1f}" for lo, hi in hours)
+    gib = 2**30
+    disk = [vn_control.claim_bytes(j, dict.fromkeys(x, int(5.5 * gib))) / gib for j, x in zip(jobs, rosters, strict=True)]
+    assert block["Claim disk at 5.5 GiB a lineage copy, GiB (same three rosters)"] == " / ".join(f"{d:.0f}" for d in disk)
+    assert block["H's elapsed time over C's at r = 1.9"] == f"{1.9 * n_h / 24:.3f}"
+    assert len(block) == 10  # every row is bound above
 
 
 # ── Claim-time: the parent can feed every line's levers ────────────────────
@@ -1072,6 +1135,16 @@ def test_the_generation_check_runs_the_lever_checks_through_the_phases_hooks(tmp
         vn_checks.VnPhase(run, line, 4).check_train_extra({**_weighting(4), **_summary(wrong, 4)})
     with pytest.raises((ValueError, KeyError)):  # VLC's own check still runs
         vn_checks.VnPhase(run, line, 4).check_train_extra(_summary(lever, 4))
+    # The next generation: both window generations are this run's own, and the fork base is still B (for T the
+    # older one must now carry the target, where at B+1 it had to carry none).
+    _own_generation(run, line, 4, OWN_REV, phase.train)
+    later = vn_checks.VnPhase(run, line, 5)
+    second = {**_weighting(5), **_summary(lever, 5)}
+    later.check_train_extra(second)
+    assert later.lever == vn_checks.lever_live(line, source, second, (4, 5), B)
+    if line == "T":
+        assert later.lever["short_value"]["rows_with_target"] == {"4": 100, "5": 100}
+        assert phase.lever["short_value"]["rows_with_target"] == {"3": 0, "4": 100}
 
 
 # ── The collect audit itself, on a whole synthetic collect ─────────────────
@@ -1183,8 +1256,8 @@ def _lines(winner: str = "M", pair: bool = False, n_h: int = N_H) -> dict:
 
 
 def test_h_follows_the_round_in_which_c_completed_its_share_n_h_13():
-    """The rule, exactly: H's k-th generation follows round ceil(24 k / N_H)."""
-    jobs = vn_checks.schedule(351, _lines())
+    """The rule, exactly: H's k-th generation follows round ceil(24 k / N_H). (For 13, whatever is registered.)"""
+    jobs = vn_checks.schedule(351, _lines(n_h=13))
     rounds = {}
     r = 0
     for line, g in jobs:
@@ -1200,7 +1273,7 @@ def test_h_follows_the_round_in_which_c_completed_its_share_n_h_13():
     assert len(jobs) == 24 * 2 + 13
 
 
-@pytest.mark.parametrize("n_h", [12, 13, 14, 24, 1])
+@pytest.mark.parametrize("n_h", [12, 13, 14, 24, 4])
 @pytest.mark.parametrize(("winner", "pair"), [("M", False), ("A", False), ("U", True)])
 def test_interleave_order(winner, pair, n_h):
     lines = _lines(winner, pair, n_h)
@@ -1232,8 +1305,11 @@ def test_interleave_order(winner, pair, n_h):
 def test_schedule_refuses_more_h_generations_than_rounds():
     with pytest.raises(ValueError, match="generation counts"):
         vn_checks.schedule(351, _lines(n_h=25))
+    for n_h in (0, 1, 3):  # fewer than four: the panel has no last four generations of H to read
+        with pytest.raises(ValueError, match="generation counts"):
+            vn_checks.schedule(351, _lines(n_h=n_h))
     with pytest.raises(ValueError, match="generation counts"):
-        vn_checks.schedule(351, _lines(n_h=0))
+        vn_control.plan(351, _lines(n_h=3))  # so the claim, which builds the plan before the permit is used
 
 
 def test_plan_is_identity_then_the_schedule():
@@ -1242,8 +1318,8 @@ def test_plan_is_identity_then_the_schedule():
     assert jobs[0] == {"label": "I", "kind": "identity"}
     assert [j["label"] for j in jobs[1:11]] == ["M-352", "W-352", "T-352", "P-352", "M-353", "W-353", "T-353",
                                                 "P-353", "H-352", "M-354"]
-    assert jobs[-1] == {"label": "H-364", "kind": "generation", "line": "H", "generation": 364}
-    assert len(jobs) == 1 + 4 * 24 + 13
+    assert jobs[-1] == {"label": f"H-{351 + N_H}", "kind": "generation", "line": "H", "generation": 351 + N_H}
+    assert len(jobs) == 1 + 4 * 24 + N_H
     assert len({j["label"] for j in jobs}) == len(jobs)
     si = {"base": 351, "lines": list(lines), "n": {k: v["n"] for k, v in lines.items()},
           "source": {k: v["source"] for k, v in lines.items()}}
@@ -1256,7 +1332,7 @@ def test_claim_disk_is_one_copy_per_line_and_every_generation_job():
     jobs = vn_control.plan(351, lines)
     lineage = {"M": 5 * gib, "W": 6 * gib, "T": 6 * gib, "H": 6 * gib}
     need = vn_control.claim_bytes(jobs, lineage)
-    assert need == 23 * gib + gib + (3 * 24 + 13) * 640 * mib + 300 * mib + 10 * gib
+    assert need == 23 * gib + gib + (3 * 24 + N_H) * 640 * mib + 300 * mib + 10 * gib
     gen, ident = jobs[1], jobs[0]
     assert vn_control.dispatch_need(gen, True, lineage) == 640 * mib
     assert vn_control.dispatch_need(gen, False, lineage) == 640 * mib + 23 * gib + gib
@@ -1394,9 +1470,9 @@ def _row(line: str, g: int, wrong: int = 0) -> dict:
 
 
 class _Walk:
-    """The whole schedule on a reduced size (B = 1, 4 rounds, 2 generations of H) with simulated launches: no
+    """The whole schedule on a reduced size (B = 1, 8 rounds, 4 generations of H) with simulated launches: no
     process starts, nothing is signalled; every supervisor check other than the generation audit and the fork
-    runs. With N = 4 and N_H = 2, H's generations follow rounds 2 and 4."""
+    runs. With N = 8 and N_H = 4, H's generations follow rounds 2, 4, 6 and 8."""
 
     def __init__(self, tmp_path: Path, interrupt: set[str], wrong: dict[str, int], winner: str = "A",
                  pair: bool = True):
@@ -1407,7 +1483,7 @@ class _Walk:
         self.run = run = tmp_path / "VN-20261219"
         self.permit = permit = tmp_path / "permit.json"
         permit.write_text("{}")
-        self.patches: list[Any] = [patch.object(vn_checks, "N", 4), patch.object(vn_checks, "N_H", 2)]
+        self.patches: list[Any] = [patch.object(vn_checks, "N", 8), patch.object(vn_checks, "N_H", 4)]
         for p in self.patches:
             p.start()
         self.a = {"run": str(run), "bank": str(bank), "permit": str(permit), "pin": "ab", "gpu_python": "/py",
@@ -1477,11 +1553,21 @@ class _Walk:
         return vn_control.resume(self.a, self.start_hash, argv)
 
 
-FULL_WALK = ["I", "M-2", "W-2", "T-2", "P-2", "M-3", "W-3", "T-3", "P-3", "H-2", "M-4", "W-4", "T-4", "P-4",
-             "M-5", "W-5", "T-5", "P-5", "H-3"]
+def _walk(lines: tuple[str, ...] = ("M", "W", "T", "P", "H"), without: dict[str, int] | None = None) -> list[str]:
+    """The reduced schedule's labels in order; ``without``: a line -> its last generation (it stopped there)."""
+    out = ["I"]
+    for r in range(1, 9):
+        out += [f"{x}-{1 + r}" for x in lines if x != "H"]
+        if r % 2 == 0 and "H" in lines:
+            out.append(f"H-{1 + r // 2}")
+    last = without or {}
+    return [x for x in out if x == "I" or int(x.split("-")[1]) <= last.get(x.split("-")[0], 99)]
 
 
-@pytest.mark.parametrize("at", ["I", "M-2", "W-3", "T-2", "P-3", "H-2", "M-4", "H-3"])
+FULL_WALK = _walk()
+
+
+@pytest.mark.parametrize("at", ["I", "M-2", "W-3", "T-2", "P-3", "H-2", "M-4", "H-5"])
 def test_pause_then_resume_continues_at_the_first_unsealed_job(tmp_path, at):
     """A marker stops the run inside one job of each kind (the identity collect, a generation of each line, H's
     placed generations). The resume replays that job and goes on in schedule order, never back and never skipping."""
@@ -1502,7 +1588,7 @@ def test_pause_then_resume_continues_at_the_first_unsealed_job(tmp_path, at):
     assert set(out["continue_from"]) == set(w.lines)
     for line in w.lines:
         entry = out["continue_from"][line]
-        n = 2 if line == "H" else 4
+        n = 4 if line == "H" else 8
         assert entry["generation"] == 1 + n
         assert entry["seal"] == sha(w.run / line / f"loop/gen_{1 + n:04d}/phase.json")
         assert entry["settings"] == {"trunk_grad_probe": True, **ROSTERS["A", True][line][1]}
@@ -1520,7 +1606,8 @@ def test_pause_then_resume_continues_at_the_first_unsealed_job(tmp_path, at):
 def test_the_smallest_roster_walks_and_reports_a_differing_first_collect(tmp_path, capsys):
     with _Walk(tmp_path, set(), {}, winner="M", pair=False) as w:
         assert vn_control.execute(w.si) == 0
-        assert w.launched == ["I", "M-2", "T-2", "M-3", "T-3", "H-2", "M-4", "T-4", "M-5", "T-5", "H-3"]
+        assert w.launched == _walk(("M", "T", "H"))
+        assert w.launched[:6] == ["I", "M-2", "T-2", "M-3", "T-3", "H-2"]
         out = vn_control.recount(w.a, sha(w.run / "end.json"))
         assert out["first_generation_games"]["equal"] is True
         (w.run / "T/loop/gen_0002/collect/games.jsonl").write_text("other games\n")
@@ -1533,12 +1620,60 @@ def test_the_smallest_roster_walks_and_reports_a_differing_first_collect(tmp_pat
 def test_an_arms_false_resignation_stop_ends_that_arm_only(tmp_path):
     with _Walk(tmp_path, set(), {"H": 60}) as w:
         assert vn_control.execute(w.si) == 0
-        assert w.launched == FULL_WALK[:-1]
+        assert w.launched == _walk(without={"H": 2})
         assert vn_control.stopped_lines(w.run) == {"H": 2}
         out = vn_control.recount(w.a, sha(w.run / "end.json"))
     assert out["stopped_lines"] == {"H": 2}
     assert set(out["continue_from"]) == {"M", "W", "T", "P"}
     assert not (w.run / "H/loop/gen_0003").exists()
+
+
+def test_pause_and_resume_after_an_arms_stop_skip_the_stopped_arm(tmp_path):
+    """W ends on its false-resignation stop in its first generation; later a marker interrupts T. The resume
+    starts at T's interrupted job: W's unsealed later generations are not the first unsealed job, and none runs."""
+    expected = _walk(without={"W": 2})
+    with _Walk(tmp_path, {"T-4"}, {"W": 60}) as w:
+        assert vn_control.execute(w.si) == vn_control.EXIT_PAUSED
+        k = expected.index("T-4")
+        assert w.launched == expected[:k + 1]
+        first = vn_control.first_unsealed(w.run)
+        assert first is not None
+        assert first["label"] == "T-4"
+        assert w.resume() == 0
+        assert w.launched == expected[:k + 1] + expected[k:]
+        assert [x for x in w.launched if x.startswith("W-")] == ["W-2"]
+        out = vn_control.recount(w.a, sha(w.run / "end.json"))
+    assert out["stopped_lines"] == {"W": 2}
+    assert set(out["continue_from"]) == {"M", "T", "P", "H"}
+
+
+def test_the_shared_audits_defaults_are_the_earlier_runs(tmp_path):
+    """The collect audit's process count, searches and tied-line name became class attributes for this run. Their
+    defaults are what VTP, VLC, VM and VK were audited with, in the base class and in every earlier subclass."""
+    import inspect
+
+    from scripts import tied_phase_checks as audit
+    from scripts import vlc_checks, vm_checks
+
+    for cls in (audit.Phase, vlc_checks.VlcPhase, vm_checks.VmPhase, vk_checks.VkPhase):
+        assert (cls.PROCS, cls.SEARCHES, cls.TIED_LINE) == (6, (100, 16), "T")
+    counts = inspect.signature(audit.game_counts).parameters
+    assert (counts["full"].default, counts["fast"].default) == (100, 16)
+    assert inspect.signature(audit.check_openings).parameters["procs"].default == 6
+    # The receipt of a real base-class phase: VTP's line T carries the learned gate, its line M none.
+    for name in ("start.json", "d/collect/manifest.json", "d/train/manifest.json"):
+        vmt._file(tmp_path / name, "{}")
+    phase = object.__new__(audit.Phase)
+    phase.run, phase.d, phase.g, phase.parents = tmp_path, tmp_path / "d", 7, {}
+    phase.line = "T"
+    assert phase.receipt(0.25)["gate"] == 0.25
+    for gate in (None, 0.0):
+        with pytest.raises(ValueError, match="unlearned tied gate"):
+            phase.receipt(gate)
+    phase.line = "M"
+    assert phase.receipt(None)["gate"] is None
+    with pytest.raises(ValueError, match="unexpected control gate"):
+        phase.receipt(0.25)
 
 
 def test_the_controls_false_resignation_stop_is_terminal(tmp_path):
