@@ -69,7 +69,9 @@ def _seed(*parts) -> int:
     return int.from_bytes(digest[:8], "little") & ((1 << 63) - 1)
 
 
-def game_counts(path: Path, stats: dict) -> dict:
+def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16) -> dict:
+    """Recount one collect's games. ``full`` / ``fast``: the searches of a full and of a fast move (100 / 16 in
+    every run before VN; a line that collects at another budget passes its own)."""
     seen = set()
     wrong = played = triggered = rows = held = plies = 0
     with path.open() as games:
@@ -109,7 +111,7 @@ def game_counts(path: Path, stats: dict) -> dict:
         games=3840,
         rows=rows,
         policy_rows=rows,
-        rows_by_search_budget={"100": rows},
+        rows_by_search_budget={str(full): rows},
         mean_plies_after_book=plies / 3840,
     )
     require(
@@ -140,21 +142,23 @@ def game_counts(path: Path, stats: dict) -> dict:
         "triggered": triggered,
         "resigned": triggered - played,
         "full_ply_share": rows / plies,
-        "sims": rows * 100 + (plies - rows) * 16,
+        "sims": rows * full + (plies - rows) * fast,
         "collect_wall_s": stats["wall_seconds"],
     }
 
 
-def check_openings(openings: list[dict], block: list[bytes], worker: int) -> None:
+def check_openings(openings: list[dict], block: list[bytes], worker: int, procs: int = 6) -> None:
+    """Process ``worker`` of ``procs`` plays the slice ``openings[worker::procs]`` (collect's rule)."""
+    per = 3840 // procs
     seen = set()
     for raw in block:
         game = json.loads(raw)
         index = game["dole_index"]
-        require(type(index) is int and 0 <= index < 640 and index not in seen, "opening allocation")
+        require(type(index) is int and 0 <= index < per and index not in seen, "opening allocation")
         seen.add(index)
-        opening = openings[6*index + worker]
+        opening = openings[procs*index + worker]
         expect(game, opening_id=opening["id"], book=opening["book"])
-    require(len(seen) == 640, "missing opening")
+    require(len(seen) == per, "missing opening")
 
 
 def heads_only_realised(worker: dict, expected: bool) -> None:
@@ -175,6 +179,13 @@ class Phase:
     """
 
     SCHEMA = "VTP_PHASE_V1"
+    # Collect shape: processes, and the searches of a full and of a fast move. Fixed in every run before VN;
+    # a subclass whose line collects differently sets them (per instance).
+    PROCS = 6
+    SEARCHES = (100, 16)
+    # VTP's line T carries the learned tied gate: one more averaged parameter, and a gate in the receipt. A later
+    # run whose own line is named T (VN's) sets this to None.
+    TIED_LINE: str | None = "T"
 
     def __init__(self, run: Path, bank: Path, line: str, generation: int) -> None:
         self.start = s = read(run / "start.json")
@@ -294,7 +305,8 @@ class Phase:
         openings, before, after, _ = draw_openings(
             d, self.g, Path(self.start["train_jsonl"]), CollectSettings(**self.collect)
         )
-        expect(c, stats=st, collect_procs=6, opening_cursor_before=before,
+        procs, per = self.PROCS, 3840 // self.PROCS
+        expect(c, stats=st, collect_procs=procs, opening_cursor_before=before,
                opening_cursor=after, game_resumes={})
         require("moved_aside" not in c and len(openings) == 3840, "unplanned collect")
         require((d / "starts.txt").read_bytes() == "".join(x["line"] + "\n" for x in openings).encode(),
@@ -322,11 +334,11 @@ class Phase:
                 path=str(p),
                 sha256=shards(p) if key == "shards" else sha(p),
             )
-        seeds = [_seed("collect", self.g, "proc", i, "of", 6) for i in range(6)]
+        seeds = [_seed("collect", self.g, "proc", i, "of", procs) for i in range(procs)]
         expect(c["seeds"], collect_procs=seeds, openings=_seed("openings", self.g))
         expect(
             st,
-            collect_procs=6,
+            collect_procs=procs,
             cuda_graphs=True,
             evaluator_mode="cuda_graphs",
             buffer_full_flushes=0,
@@ -337,19 +349,19 @@ class Phase:
             procs_game_resumed={},
         )
         games = (d / "games.jsonl").read_bytes().splitlines(keepends=True)
-        require(len(st["procs"]) == 6 and len(games) == 3840, "missing workers")
+        require(len(st["procs"]) == procs and len(games) == 3840, "missing workers")
         for i, worker in enumerate(st["procs"]):
-            block = games[640*i:640*(i+1)]
-            check_openings(openings, block, i)
+            block = games[per*i:per*(i+1)]
+            check_openings(openings, block, i, procs)
             expect(
                 worker,
                 proc=i,
-                games=640,
+                games=per,
                 seed=seeds[i],
                 device=self.collect["device"],
                 model_device=self.collect["device"] + ":0",
                 games_sha256=hashlib.sha256(b"".join(block)).hexdigest(),
-                games_this_attempt=640,
+                games_this_attempt=per,
                 resumes=[],
                 evaluator_mode="cuda_graphs",
                 eval_chunk_rows_realised=512,
@@ -358,7 +370,7 @@ class Phase:
                 buffer_full_flushes=0,
             )
             heads_only_realised(worker, self.heads_only)
-        return game_counts(d / "games.jsonl", st)
+        return game_counts(d / "games.jsonl", st, *self.SEARCHES)
 
     def train_check(self, games: dict) -> dict:
         d = self.d / "train"
@@ -461,9 +473,9 @@ class Phase:
             steps_seen=updates,
             first_update=1,
             last_update=updates,
-            averaged_numel=16001237 + int(self.line == "T"),
+            averaged_numel=16001237 + int(self.line == self.TIED_LINE),
             accumulator_dtype="float64",
-            averaged_tensors=271 + int(self.line == "T"),
+            averaged_tensors=271 + int(self.line == self.TIED_LINE),
             initialised_from="carried_state",
             total_updates=total + updates,
             restarted_from=None,
@@ -503,7 +515,7 @@ class Phase:
         del s
 
     def receipt(self, gate: float | None) -> dict:
-        if self.line == "T":
+        if self.line == self.TIED_LINE:
             require(
                 type(gate) is float and math.isfinite(gate) and gate != 0.0,
                 "unlearned tied gate",
