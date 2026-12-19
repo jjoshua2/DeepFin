@@ -1835,7 +1835,9 @@ def trained(tmp_path_factory) -> dict[str, dict]:
     root = tmp_path_factory.mktemp("vn_levers")
     with pytest.MonkeyPatch.context() as mp:
         openings, model_config = _setup(root, mp)
-        argv = [*_argv(root / "run", openings, model_config), "--short-value-horizons", vn_checks.HORIZONS]
+        # a playout cap as in every registered collect: without one the recorded fast searches are the full ones
+        argv = [*_argv(root / "run", openings, model_config), "--full-prob", "0.5", "--fast-sims", "4",
+                "--short-value-horizons", vn_checks.HORIZONS]
         assert simple_rl_loop.main(argv) == 0
     out: dict[str, dict] = {}
     for line in ("M", "T"):
@@ -1905,6 +1907,7 @@ def test_a_real_collect_records_the_stored_target_where_the_collect_check_reads_
     assert set(vn_checks.SHORT_COVERAGE) == {"rows_without_target", "single_reply_plies", "games_with_gap"}
     assert set(stored["games_with_gap"]) == set(vn_checks.SHORT_GAPS) == set(short_value.SHORT_VALUE_GAP_CAUSES)
     own = {k: c["config"]["settings"][k] for k in vn_checks.PARENT_COLLECT}
+    assert own == {"sims": 8, "fast_sims": 4, "collect_procs": 1}
     with patch.object(vn_checks, "PARENT_COLLECT", own):
         seen = vn_checks.collect_live("T", c, st)["short_value"]
         with pytest.raises(ValueError, match="below the floor"):
