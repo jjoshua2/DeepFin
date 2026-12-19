@@ -19,6 +19,7 @@ H_OVER_OWN = round(H_COLLECT_S / OWN_COLLECT_S, 3)
 R = 1 + (H_OVER_OWN - 1) * COLLECT_S / JOB_S  # whole-job time of one H generation over one of C's
 R_OTHER = 1 + (H_COLLECT_S / COLLECT_S - 1) * COLLECT_S / JOB_S  # the same against line M's mean collect
 R_JOB = 1.82  # R as the record rounds it
+M2_S, T2_S, H2_S = 332.55, (349.16, 345.16), 595.81  # the second smoke's whole jobs
 T_SLOWER = (1.04, 1.08)  # T's job time over C's
 MINUTES = {100: 1.2, 256: 2.0}  # one panel cell
 ELO_A_GENERATION = 0.58  # the main line's, VM's verdict
@@ -165,6 +166,22 @@ def test_the_amendment_sections_prose_states_the_computed_figures():
         "## Deciding yardstick", "## Mechanism readings (reported in the verdict, deciding nothing)")
 
 
+def test_the_second_smokes_job_times_give_the_figures_the_record_draws_from_them():
+    text = _prose("### The second smoke (2026-12-19, at main f77d825ad)", "### What a smoke must show before the claim")
+    same, other = H2_S / M2_S, H2_S / JOB_S  # r within the session, and over line M's mean in VK
+    assert int(24 / same) == vn_checks.N_H
+    matched, rows = _panel(vn_checks.roster("M", False), {"T": T2_S[0] / M2_S, "H": same})
+    for figure in (
+            f"**`N_H` stays {vn_checks.N_H}.**", f"M {M2_S}, T {T2_S[0]} and {T2_S[1]}, H {H2_S}.",
+            f"r is {same:.3f} and the floor {int(24 / same)}; over line M's mean job in VK ({JOB_S} s) it is {other:.2f}, "
+            f"which would give {int(24 / other)}",
+            f"M's job here took {1 - M2_S / JOB_S:.1%} less than VK's mean, and T's two took {1 - T2_S[0] / JOB_S:.1%} and "
+            f"{1 - T2_S[1] / JOB_S:.1%} less",
+            f"T's jobs took {T2_S[0] / M2_S - 1:.1%} and {T2_S[1] / M2_S - 1:.1%} longer than M's",
+            f"At r = {same:.3f} C is read at {_four(matched['H', 'M']['control_g'])}, so the panel needs the budgeted {len(rows)} cells"):
+        assert figure in text, figure
+
+
 def test_the_index_line_carries_the_constants():
     line = _index_line()
     for figure in (f"the short-term value weight ({vn_checks.T_WEIGHT})", f"H's generation count ({vn_checks.N_H})",
@@ -193,3 +210,4 @@ def test_the_texts_that_say_the_run_cannot_start_stand_exactly_while_the_flag_is
     for phrase in OPEN_TEXTS:
         assert (phrase in text) is waiting, phrase
     assert (OPEN_INDEX_TEXT in _index_line()) is waiting
+    assert "PENDING_" not in text + _index_line()  # a figure still to be filled in

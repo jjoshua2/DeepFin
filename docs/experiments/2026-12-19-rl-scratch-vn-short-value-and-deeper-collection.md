@@ -124,8 +124,7 @@ the collect's sealed `stats.json` (`short_value`, counted off the written rows) 
 the child before it trains and again by the supervisor. The smoke's collect would be rejected on both. Like every
 rejected generation it is terminal for the whole run; T's first collect is the run's second generation job, so a
 broken pin shows within about a quarter of an hour of GPU time. The share and the counts are in every `health` line of
-T. The second smoke's two collects of T, with #2052, stored the target on PENDING_T1_PCT and PENDING_T2_PCT of their
-rows, so the floor stays.
+T. The second smoke's two collects of T, with #2052, stored the target on every one of their rows, so the floor stays.
 
 ### Equal time for every arm
 
@@ -156,21 +155,33 @@ than its matches (4.28 h against 3.90).
 ### The second smoke (2026-12-19, at main f77d825ad)
 
 A pre-launch observation, not a result of this run: VN's lines M, T and H forked from the sealed run VK (B = 375) with
-VN's own code, as single jobs: T's generations B+1 and B+2, H's B+1 and M's B+1. PENDING_VERDICT_SENTENCE
+VN's own code, as single jobs: T's generations B+1 and B+2, H's B+1 and M's B+1 (smoke script sha256
+`da62efc7fd1b0445…`). All 61 of VN's checks that it runs passed (exit 0), the offline ones also under CPython 3.13
+with a CPU-only torch, and the sealed run was unchanged before and after. M's and T's collects of B+1 played the same
+games (`first_generation_games`).
 
 | T | B+1 (376) | B+2 (377) |
 |---|---|---|
-| Rows with the target, of the collect's rows | PENDING_T1_ROWS of PENDING_T1_OF (PENDING_T1_PCT) | PENDING_T2_ROWS of PENDING_T2_OF (PENDING_T2_PCT) |
-| Games with a gap: Stockfish ply, two records, no record | PENDING_T1_GAPS | PENDING_T2_GAPS |
-| Plies with one legal move | PENDING_T1_SINGLE | PENDING_T2_SINGLE |
-| Rows with the target in the phase, newest generation: trained + held out | PENDING_T1_TRAINED + PENDING_T1_HELD | PENDING_T2_TRAINED + PENDING_T2_HELD |
-| The same, older generation: trained | PENDING_T1_OLDER (the parent's rows) | PENDING_T2_OLDER |
-| Short value's share of the trunk gradient after the phase | PENDING_T1_GRAD | PENDING_T2_GRAD |
+| Rows with the target, of the collect's rows | 68,930 of 68,930 (100%) | 70,463 of 70,463 (100%) |
+| Games with a gap: Stockfish ply, two records, no record | 0, 0, 0 | 0, 0, 0 |
+| Plies with one legal move | 1,788 | 1,830 |
+| Rows with the target in the phase, newest generation: trained + held out | 65,723 + 3,207 | 66,879 + 3,584 |
+| The same, older generation: trained | 0 (the parent's rows) | 65,723 |
+| Short value's share of the trunk gradient after the phase | 0.058 | 0.126 |
+| Its gradient norm over the value term's | 0.17 | 1.73 |
 
-Whole-job seconds: M PENDING_M1_JOB, T PENDING_T1_JOB and PENDING_T2_JOB, H PENDING_H1_JOB. H's over M's is PENDING_R,
-a third estimate of r, for which floor(24 / r) is PENDING_FLOOR; T's over M's are PENDING_T1_SLOWER and
-PENDING_T2_SLOWER. One job each: `N_H` does not move with them, and the time match reads the run's own jobs.
-PENDING_GAMES_SENTENCE
+**An observation, and the reading to watch in the run:** the short value's share of the trunk gradient after the phase
+rises from the first, mixed window to the second, and its ratio to the value term from 0.17 to 1.73; in the second the
+value term's own share was low (0.073). The probe reads one batch a phase, so this is no trend. The first smoke's
+phase at the same weight read 0.147 and 0.43.
+
+**`N_H` stays 13.** Whole-job seconds, the gate check included: M 332.55, T 349.16 and 345.16, H 595.81. Over this
+smoke's own M, r is 1.792 and the floor 13; over line M's mean job in VK (354.6 s) it is 1.68, which would give 14.
+The ratio within one session is the one used: M's job here took 6.2% less than VK's mean, and T's two took 1.5% and
+2.7% less, so this session simply ran faster. Little rests on the choice: the time match uses whole generations of
+sealed job time either way, and 13 against 14 moves H's deciding generation by at most one and C's by at most two, to
+the same elapsed time. T's jobs took 5.0% and 3.8% longer than M's. At r = 1.792 C is read at B+20 … B+23, so the
+panel needs the budgeted 192 cells.
 
 ### What a smoke must show before the claim
 
