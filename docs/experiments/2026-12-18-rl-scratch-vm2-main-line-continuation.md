@@ -1,5 +1,11 @@
 # 2026-12-18 · VM2 · Does the scratch main line keep improving over a second 96 generations?
 
+**WITHDRAWN 2026-12-20, never launched; not a verdict.** VK and VN continued the main line as their line M from VM's
+generation-351 boundary to generation 399, so this run would replay generations that exist. The main line goes on from 399 in
+[VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md). No VM2 run directory was made and no game was played, so
+the pilot openings registered below (chunks 18–19) were not used by it; VO takes them. The text below is as registered,
+and no claim may be made under this record.
+
 **Status 2026-12-18: registered, NOT launched; superseded for now by [VK](2026-12-18-rl-scratch-vk-katago-arms.md)'s
 line M.** VM's verdict read [PROGRESS](2026-12-17-rl-scratch-vm-main-line.md#verdict-on-2026-12-18), so the launch
 condition below was met, but VM2 was not claimed: the coordinating session started VK from VM's generation-351

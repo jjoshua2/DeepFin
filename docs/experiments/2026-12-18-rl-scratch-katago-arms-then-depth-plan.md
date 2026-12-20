@@ -19,7 +19,9 @@ left as written.
 **2026-12-20:** wave 2 and step 2 read in VN: neither the short-term value target (arm T) nor the deeper collection (32
 / 200 searches) reads CLEAR GAIN at equal time, so neither is adopted, the main line stays M, and step 3b's first
 condition is not met ([VN's
-verdict](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md#verdict-on-2026-12-20)).
+verdict](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md#verdict-on-2026-12-20)). Step 2's question gets one
+second and last look, over three times the length, in [VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md)
+(registered, not launched).
 
 **Owner direction (2026-12-18).** The project does not go the SL-only or outside-data route: no further SL-base
 experiments ([SLP](2026-12-17-rl-slp-sl-base-scratch-recipe.md) stays DROP). Stockfish-mix games stay parked

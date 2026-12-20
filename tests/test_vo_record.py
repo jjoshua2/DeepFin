@@ -1,0 +1,150 @@
+"""The record of run VO against the code's table: every row of its registered-values block, the power table, the claim
+disk, the interleave, the panel's size and pilot, and the texts that stand exactly while the smoke is missing and line
+L is off. In the records suite, so a pull request that edits only the record still runs it. No torch."""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+
+from scripts import vm_panel, vn_checks, vn_control, vo_checks, vo_panel
+
+RECORDS = Path(__file__).resolve().parents[1] / "docs/experiments"
+RECORD = RECORDS / "2026-12-20-rl-scratch-vo-deeper-collection-second-look.md"
+# Measured on the sealed VN run, and what the record's figures rest on.
+LINEAGE_GIB = {"M": 5.631, "L": 5.631, "H": 5.490}
+VN_TOTAL_S = {"M": (24, 9237.3), "L": (24, 9237.3), "H": (13, 8507.7)}
+PACE_S = {"M": (357.4, 384.9), "L": (357.4, 384.9), "H": (603.4, 654.4)}  # after VN's restart, and its whole mean
+MINUTES = {100: 2.70 * 60 / 96, 256: 4.43 * 60 / 96}  # one cell of VN's panel
+SE = 8.0  # H's at 256 in VN
+OPEN_SMOKE = ("**Open before launch:**", "**Registration, before any GPU work. Not launched.**")
+OPEN_L = "**L is pending the owner.**"
+
+
+def _text() -> str:
+    return RECORD.read_text()
+
+
+def _block() -> dict[str, str]:
+    section = _text().split("<!-- REGISTERED VALUES (checked against the code by tests/test_vo_record.py) -->", 1)[1]
+    section = section.split("<!-- END OF THE REGISTERED VALUES -->", 1)[0]
+    rows = [[c.strip() for c in x.strip("|").split("|")] for x in section.splitlines() if x.startswith("| ")]
+    assert rows[0] == ["Quantity", "Value"]
+    return {r[0].strip("`"): r[1] for r in rows[1:]}
+
+
+def _table(with_l: bool) -> dict[str, dict]:
+    return {k: v for k, v in vo_checks.TABLE.items() if with_l or k not in vo_checks.OPTIONAL}
+
+
+BASES = {"M": 399, "L": 399, "H": 388}
+
+
+def _jobs(with_l: bool) -> list[tuple[str, int]]:
+    table = _table(with_l)
+    return vo_checks.schedule(table, {k: BASES[k] for k in table})
+
+
+def _cells(with_l: bool, pace: dict[str, float]) -> int:
+    """Panel cells when VN's lines kept their totals and this run's generations take ``pace`` seconds."""
+    table = _table(with_l)
+    ns = {}
+    for x, v in table.items():
+        n, total = VN_TOTAL_S[x]
+        own = range(BASES[x] + 1, BASES[x] + v["n"] + 1)
+        ns[x] = {**{375 + k: round(total * 1e9 / n) for k in range(1, n + 1)}, **{g: round(pace[x] * 1e9) for g in own}}
+    start = vo_panel.with_matches({
+        "origin": 375, "lines": list(table), "n": {k: v["n"] for k, v in table.items()}, "stopped": {}, "host_losses": [],
+        "bases": {k: BASES[k] for k in table}, "generation_ns": ns, "lost_ns": {k: {} for k in table},
+        "parent": {"lines": {k: {"history_unrecorded": [], "history_lost_ns": []} for k in table}}})
+    assert all(m["cause"] is None for m in start["matched"].values())
+    return len(vo_panel.plan(start, vm_panel.START_RUNG))
+
+
+def _span(lo: float, hi: float, digits: int) -> str:
+    a, b = (f"{x:.{digits}f}" for x in (lo, hi))
+    return a if a == b else f"{a}–{b}"
+
+
+def test_the_registered_values_are_the_codes():
+    block = _block()
+
+    def line(name: str) -> str:
+        v, b = vo_checks.TABLE[name], BASES[name]
+        return f"VN's {v['source']}, generations {b + 1}–{b + v['n']} ({v['n']}), learning rate {vo_checks.rate(v)}"
+
+    disk = {}
+    for with_l in (False, True):
+        table, jobs = _table(with_l), [{"kind": "identity"}, *({"kind": "generation"} for _ in _jobs(with_l))]
+        disk[with_l] = vn_control.claim_bytes(jobs, {k: round(LINEAGE_GIB[k] * 2**30) for k in table}) / 2**30
+    hours = {w: [sum(v["n"] * PACE_S[k][i] for k, v in _table(w).items()) / 3600 for i in (0, 1)] for w in (False, True)}
+    paces = [{"M": m, "L": m * extra, "H": h} for m in PACE_S["M"] for extra in (1.0, 1.05) for h in PACE_S["H"]]
+    cells = {w: sorted({_cells(w, pace) for pace in paces}) for w in (False, True)}
+    cell_h = sum(MINUTES.values()) / 2 / 60
+    assert block == {
+        "Lines that run": ", ".join(vo_checks.roster()),
+        "M": line("M"), "H": line("H"), "L (off)": line("L"),
+        "L_ON": str(vo_checks.L_ON), "SMOKE_CONFIRMED": str(vo_checks.SMOKE_CONFIRMED),
+        "Elapsed time counted from generation": "375",
+        "H's generations follow rounds": ", ".join(str(math.ceil(48 * k / 29)) for k in range(1, 30)),
+        "Generation jobs (M, H / with L)": f"{len(_jobs(False))} / {len(_jobs(True))}",
+        "Claim disk, GiB (M, H / with L)": f"{disk[False]:.1f} / {disk[True]:.1f}",
+        "GPU hours of generations (M, H / with L)": " / ".join(_span(hours[w][0], hours[w][1], 1) for w in (False, True)),
+        "Panel cells (M, H / with L)": f"{cells[False][0]} / {cells[True][0]}–{cells[True][-1]}",
+        "Panel GPU hours (M, H / with L)":
+            f"{cells[False][0] * cell_h:.1f} / {cells[True][0] * cell_h:.1f}–{cells[True][-1] * cell_h:.1f}",
+        "Pilot chunks": ", ".join(map(str, vo_panel.PILOT_CHUNKS)),
+    }
+    assert cells[False] == [64]
+    rounds, seen = [], 0
+    for name, _ in _jobs(False):
+        seen += name == "M"
+        if name == "H":
+            rounds.append(seen)
+    assert block["H's generations follow rounds"] == ", ".join(map(str, rounds))
+
+
+def test_the_power_table_is_the_rules():
+    sd = math.sqrt(SE**2 + 50)
+    bound = 1.96 * sd
+
+    def chance(true: float) -> float:
+        return 50 * (1 + math.erf((true - bound) / sd / math.sqrt(2)))
+
+    rows = dict(re.findall(r"^\| \+?(\d+) \| ([\d.]+)% \|$", _text(), re.M))
+    assert rows == {"0": "2.5", **{str(x): f"{chance(x):.0f}" for x in (10, 15, 20, 30)}}
+    assert f"(bound ±{bound:.1f})" in _text()
+    assert (f"{chance(0):.1f}", int(chance(39)), int(chance(49))) == ("2.5", 95, 99)
+    assert "at least 95% of cases" in _text()
+    assert (round(chance(25)), round(chance(31))) == (65, 83)
+    assert "about +25 to +31 and the chance 65 to 83%" in " ".join(_text().split())
+
+
+def test_the_open_texts_stand_exactly_while_the_constants_say_so():
+    text, (index,) = _text(), [x for x in (RECORDS / "README.md").read_text().splitlines() if "· VO ·" in x]
+    for x in OPEN_SMOKE:
+        assert (x in text) is (not vo_checks.SMOKE_CONFIRMED), x
+    assert ("the claim refuses until a smoke is recorded" in index) is (not vo_checks.SMOKE_CONFIRMED)
+    assert (OPEN_L in text) is (not vo_checks.L_ON)
+    assert ("off, pending the owner" in index) is (not vo_checks.L_ON)
+
+
+def test_vm2_is_withdrawn_so_its_pilot_openings_are_not_registered_twice():
+    assert vm_panel.PARENT_PILOT_CHUNKS == vo_panel.PILOT_CHUNKS
+    assert "**WITHDRAWN 2026-12-20, never launched" in (
+        RECORDS / "2026-12-18-rl-scratch-vm2-main-line-continuation.md").read_text()
+
+
+def test_the_registered_panel_block_reads_the_time_match_before_any_game():
+    block = _text().split("```bash\n", 1)[1].split("\n```", 1)[0]
+    vn = (RECORDS / "2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md").read_text()
+    other = vn.split("```bash\n", 1)[1].split("\n```", 1)[0].replace("vn_panel", "vo_panel")
+    drop = "# Panel: every registered cell"  # its comment differs: there are no equal-generation cells here
+    assert [x for x in block.splitlines() if not x.startswith(drop)] == [
+        x for x in other.splitlines() if not x.startswith(drop)]
+    assert block.index("P times") < block.index("plan pilot \"$s\"") < block.index("plan panel \"$RUNGS\"")
+
+
+def test_vns_own_registration_is_untouched():
+    assert (vn_checks.N_H, vn_checks.SMOKE_CONFIRMED) == (13, True)
