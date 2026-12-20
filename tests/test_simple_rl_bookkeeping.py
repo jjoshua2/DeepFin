@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
 import multiprocessing.connection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import chess
 import numpy as np
 import pytest
 
@@ -135,6 +137,8 @@ def test_the_learn_step_gets_the_same_inputs_and_reads_only_the_new_generation(
     learn.load_window(run, 4, SETTINGS, ahead=ahead)
     assert len(read) == 2
     assert all("gen_0004" in p for p in read)
+    ahead.presentation_counts()
+    assert "rows of generations [3], ledger used;" in ahead.report()
 
 
 def test_what_changed_after_it_was_read_is_read_again(run: Path) -> None:
@@ -145,6 +149,17 @@ def test_what_changed_after_it_was_read_is_read_again(run: Path) -> None:
     _present(run, 3, times=2)
     assert ahead.histograms({3, 4}) == {}
     _assert_same_inputs(run, ahead)
+    assert "rows of generations [] (read again: [3]), ledger read again;" in ahead.report()
+
+
+def test_a_shard_sidecar_rewritten_after_the_read_is_read_again(run: Path) -> None:
+    ahead = _read(run)
+    sidecar = sorted((run / "gen_0002" / "collect" / "shards").glob("shard_*.meta.npz"))[0]
+    sidecar.write_bytes(sidecar.read_bytes())
+    os.utime(sidecar, ns=(1, 1))  # the same bytes, another file: what a later write would leave
+    assert ahead.histograms(set()) == {}
+    assert ahead.presentation_counts()[1] == learn.presentation_counts(run, before_generation=4)[1]
+    assert "ledger read again" in ahead.report()
 
 
 def test_rows_that_do_not_match_their_seal_are_refused_by_the_learn_step(run: Path) -> None:
@@ -281,6 +296,29 @@ def test_statistics_of_other_bytes_or_none_are_not_used(tmp_path: Path) -> None:
         collect_mod.stream_generation_row_stats(gen, banked=banked[:3])
 
 
+def test_a_failure_to_save_the_statistics_does_not_fail_the_process(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from chess_anti_engine.simple_rl.collect import CollectSettings
+    from tests.simple_rl_helpers import quiet_stockfish, save_tiny_checkpoint
+
+    def full(*_a: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(collect_mod, "_bank_row_stats", full)
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    book = tmp_path / "train.jsonl"
+    book.write_text("".join(json.dumps({"id": f"o{i}", "book": 1, "line": f"{chess.STARTING_FEN} | {m}"}) + "\n"
+                            for i, m in enumerate(("e2e4 e7e5", "d2d4 d7d5"))))
+    gen = tmp_path / "run" / "gen_0001" / "collect"
+    stats = collect_mod.collect_generation(
+        gen_dir=gen, generation=1, checkpoint=save_tiny_checkpoint(tmp_path / "net.pt"), train_jsonl=book,
+        settings=CollectSettings(games=2, concurrency=2, sims=8, max_plies=8, book_mix=(1.0,), collect_procs=1))
+    out = capsys.readouterr()
+    assert "its shard statistics were not saved (OSError" in out.err
+    assert "the seal reads the statistics of" in out.out
+    assert stats["games"] == 2
+
+
 def test_the_driver_never_waits_for_no_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The last child ends between two looks at its exit code: the driver slept 5 s on an empty list."""
     waited: list[list[int]] = []
@@ -300,7 +338,7 @@ def test_the_driver_never_waits_for_no_one(tmp_path: Path, monkeypatch: pytest.M
             return next(self.codes)
 
     monkeypatch.setattr(multiprocessing, "get_context", lambda _m: SimpleNamespace(Process=lambda **_k: Child()))
-    monkeypatch.setattr(multiprocessing.connection, "wait", lambda s, timeout: waited.append(list(s)) or list(s))
+    monkeypatch.setattr(multiprocessing.connection, "wait", lambda s, **_k: waited.append(list(s)) or list(s))
     (tmp_path / collect_mod.PROC_DONE).write_text('{"proc": 0}')
     spec = SimpleNamespace(proc=0, proc_dir=tmp_path, settings=SimpleNamespace(collect_procs=2))
     assert collect_mod._run_procs([spec]) == [{"proc": 0}]  # pyright: ignore[reportArgumentType]

@@ -859,6 +859,7 @@ class OlderInputs(Protocol):
     def take_rows(self) -> dict[int, dict[Path, LoadedShard]]: ...
     def presentation_counts(self) -> tuple[dict[int, np.ndarray], int]: ...
     def histograms(self, presented: set[int]) -> dict[int, dict[str, Any]]: ...
+    def report(self) -> str: ...
 
 
 def window_keys(settings: TrainSettings) -> tuple[str, ...]:
@@ -3664,6 +3665,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         run_dir, counts_after, holdout_frac=settings.holdout_frac, through_generation=generation,
         presentations=int(settings.presentations),
         known=None if ahead is None else ahead.histograms({int(g) for g in np.unique(presented_ids[:, 0])}))
+    if ahead is not None:
+        print(ahead.report(), flush=True)  # the log only: metrics.json is the same with or without the reading
     if not settings.sample_with_replacement:
         for g, h in histograms.items():
             want = {str(int(settings.presentations)): h["trainable_rows"]} if h["trainable_rows"] else {}

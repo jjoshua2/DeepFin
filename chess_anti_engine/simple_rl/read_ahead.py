@@ -50,6 +50,10 @@ class ReadAhead:
     def __init__(self, run_dir: Path, generation: int, settings: learn.TrainSettings) -> None:
         self.run_dir, self.generation, self.settings = Path(run_dir), int(generation), settings
         self.seconds = 0.0  # what the thread read for, i.e. what the learn step did not have to wait for
+        # What the learn step took (``report``): generations whose rows it used and dropped, and the ledger.
+        self.rows_used: list[int] = []
+        self.rows_dropped: list[int] = []
+        self.ledger_used: bool | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._rows: dict[int, tuple[str, dict[Path, LoadedShard]]] = {}
@@ -138,13 +142,24 @@ class ReadAhead:
         """The generations read whole whose manifest still names the digest they were checked against. Given once."""
         self._wait()
         rows, self._rows = self._rows, {}
-        return {g: shards for g, (digest, shards) in rows.items() if self._sealed_digest(g) == digest}
+        taken = {g: shards for g, (digest, shards) in rows.items() if self._sealed_digest(g) == digest}
+        self.rows_used, self.rows_dropped = sorted(taken), sorted(set(rows) - set(taken))
+        return taken
 
     def _current_ledger(self) -> tuple[dict[int, np.ndarray], int, dict[int, dict[str, Any]]] | None:
         self._wait()
         if self._ledger is None or self._ledger_stamp() != self._ledger[0]:
+            self.ledger_used = False
             return None
+        self.ledger_used = self.ledger_used is not False  # once read again, the step's other reads are too
         return self._ledger[1:]
+
+    def report(self) -> str:
+        """One line for the learn step's log: what it took from the reading, which proves the reading acted."""
+        dropped = f" (read again: {self.rows_dropped})" if self.rows_dropped else ""
+        ledger = {True: "used", False: "read again", None: "not asked for"}[self.ledger_used]
+        return (f"[simple_rl] generation {self.generation}: read during the collect: rows of generations "
+                f"{self.rows_used}{dropped}, ledger {ledger}; {self.seconds:.1f} s on its thread")
 
     def presentation_counts(self) -> tuple[dict[int, np.ndarray], int]:
         ledger = self._current_ledger()
