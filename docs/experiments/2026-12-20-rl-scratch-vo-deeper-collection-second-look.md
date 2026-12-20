@@ -6,9 +6,9 @@ and continues two of VN's lines from where they ended: the main line M, and H, w
 It is also what VN's Recovery section says is missing, a supervisor that accepts a sealed VN run as parent. Mechanics
 are VN's; what differs is written here.
 
-**Open before launch:** the [smoke](#what-a-smoke-must-show-before-the-claim). `SMOKE_CONFIRMED` in
-[`scripts/vo_checks.py`](../../scripts/vo_checks.py) is False, and the claim refuses without it, before the permit is
-used and before the run directory exists.
+**No pre-launch smoke was run: it is [waived](#the-smoke-is-waived), not passed** (`SMOKE_WAIVED` in
+[`scripts/vo_checks.py`](../../scripts/vo_checks.py)). **Open before launch:** the claim's CPU checks on the sealed VN
+run, at the merged revision and with torch, [before the permit is written](#before-the-permit-is-written).
 
 **L is pending the owner.** A third line L, the main line at half its learning rate, is in the table and **off**. The
 owner postponed the next learning-rate cut on 2026-12-17 and has not approved L. See [line L](#line-l-off-pending-the-owner).
@@ -43,7 +43,7 @@ generations. M is the control and the main line; its progress is the larger part
 | H | VN's H, generations 389–417 (29), learning rate 0.00025 |
 | L (off) | VN's M, generations 400–447 (48), learning rate 0.000125 |
 | `L_ON` | False |
-| `SMOKE_CONFIRMED` | False |
+| `SMOKE_WAIVED` (no smoke was run) | True |
 | Elapsed time counted from generation | 375 |
 | H's generations follow rounds | 2, 4, 5, 7, 9, 10, 12, 14, 15, 17, 19, 20, 22, 24, 25, 27, 29, 30, 32, 34, 35, 37, 39, 40, 42, 44, 45, 47, 48 |
 | Generation jobs (M, H / with L) | 77 / 125 |
@@ -131,11 +131,26 @@ collect shape, levers absent or live and outputs at the last generation; and a k
   of VK's;
 - anything of VM or earlier.
 
-**Must stay on disk, unchanged and with their file times, until this run has ended, been verified and been read:** the
-VN run directory, whole (line T's nets too: VN's decision recount hashes them); VN's panel directory; `VSC-20261216`; in
-the scratch bank the panel's opponent, book and reference files; the training openings file; the Syzygy tables. **VK, VM,
-VM2's job folder and their panels are not read** (observed with an audit hook on file opens during a full parent check,
-2026-12-20).
+**Must stay on disk at their paths, unchanged and with their file times, until this run has ended, been verified and
+been read.** Each is read again at every `resume` and `verify`; a missing one blocks both, and at a resume a missing
+input of the identity check ends the run for good (`stopped.json`).
+
+| What | Read by |
+|---|---|
+| The VN run directory, whole (line T's nets too) | parent check, decision recount, recheck of the lineage copies |
+| VN's panel directory, whole | decision recount |
+| In the scratch bank: the `openings_ladder3` book, `run_anchor`'s Stockfish binary, the stored results in `run_x_V_V` | decision recount, and this run's panel |
+| In the scratch bank: **`run_VLRQ` generation 247**, both manifests and `train/model_avg.pt` | identity check |
+| `VSC-20261216`: `end.json` and the whole `0_2_T` collect | identity check |
+| The RL run 1 pilot's `openings/` directory | `train.jsonl` at every generation check; its summary and manifest at the identity collect |
+| The permit and its `.used` marker; the pinned worktree with the native modules of both interpreters; both interpreters; the Syzygy tables | every command and every child |
+
+**VK, VM, VM2's job folder and their panels are not read by VO.** Both statements were observed with an audit hook on file
+opens during a parent check, an identity check and the checks of H-388 and M-399 on the sealed VN run (2026-12-20); the
+last two rows also rest on the code. Two notes for archiving:
+
+- **Loss bounds are file times.** An archived copy of VN or VO must keep them to the nanosecond, or `verify` rejects it.
+- VN's own `verify` still needs VK at its original path, and VK's needs VM.
 
 ## Elapsed time
 
@@ -146,14 +161,19 @@ run's start record at the claim (M 9,237.3 s for 24 generations, H 8,507.7 s for
 supervisor loss ends leaves no record, so VN's counters read 0 for the restart during H's generation 383.
 This supervisor reports such jobs (`host_losses` in the end seal and in `verify`, and one line at the resume): the job,
 the attempt, and bounds read from the files that are left. The lower bound runs from the open request to the last file
-the child wrote; the upper one to the host's next boot, or to the next attempt if the host stayed up. On the sealed VN
+the child wrote; the upper one to the host's next boot, or to the next attempt if the host stayed up. A request that
+is missing or damaged leaves the start unknown: the bounds widen back to the last recorded job, and a loss that no file
+names counts towards every line's upper bound. The report never stops a run. On the sealed VN
 run it gives **506 to 689 s for H-383**, the figures of VN's verdict, and they are in this run's start record.
 
 Beside every match the panel prints, deciding nothing, which generations the same rule would have named with every lost
 attempt charged (`if_losses_charged`, at both bounds). At VN's paces VN's loss moves either side's four by at most two
 generations.
 
-VN's and VK's supervisors are unchanged in what they write and accept; their sealed runs keep their own counters.
+The supervisor now puts its records on the disk (fsync of the file and its directory) before it goes on, the open request
+before the child starts, so a host loss seconds later cannot leave an empty one.
+
+VN's and VK's sealed runs keep their own counters, and verify at their own pins as before.
 
 ## Code and commands
 
@@ -178,26 +198,66 @@ are VN's. **A rejected generation is terminal for the whole run**, the main line
 1 GiB, 640 MiB for every generation job, 300 MiB and the 10 GiB floor: the figures in the table. The supervisor measures
 again and refuses below it.
 
-## What a smoke must show before the claim
+## The smoke is waived
 
-Single GPU jobs on the real VN boundaries with this run's code, outside any bank, then a commit that records them here
-and sets `SMOKE_CONFIRMED`. No test covers these: the tests use synthetic parents.
+**No pre-launch smoke was run and none passed.** The coordinator waived it on 2026-12-20, on the advice of the independent
+review of #2058. Its GPU jobs would have been M-400, M-401 and H-389 on the real VN boundaries, and those are this
+run's first three generation jobs. A fault they can show is found after the same 25 minutes of GPU time either way.
 
-1. **The claim's CPU checks on the sealed VN run, at the merged revision, with torch** (`vo_control.authorization` and
-   `unused_draws`): the parent authenticates, its decision recounts, every line's settings round-trip through this revision's
-   classes, and no draw is reused. All but the settings round-trip were run on VN without torch on 2026-12-20.
-2. **M-400**, the first generation on a parent of another revision: opens at M-399's cursor, passes the child's and the
-   supervisor's checks at the parent's pin, rate carried and not re-applied.
-3. **M-401**, the first generation on a parent of this run.
-4. **H-389**, the first generation from H's own fork: opens at H-388's cursor (not M's), four processes, 200 / 32, `openings`
-   and seeds of 389, inside the collect audit's bands and the memory check.
-5. VN's run directory byte-identical before and after.
-6. **If L is turned on:** L-400 and L-401. 400 re-applies the rate once, from 2.5e-4 to 1.25e-4, the trunk groups realise
-   1.25e-4 and the value head 6.25e-5; 401 carries them and re-applies nothing; L-400's games equal M-400's.
+**What skipping risks:** a spent permit, about 11 GiB of lineage copies, and a new run name for the next try. It does not
+touch VN's results, and no later work is lost.
 
-About 25 GPU minutes without L, 40 with it. Items 2 to 4 are also the first three generation jobs of the run itself
-(M-400, M-401, H-389), so a failure they would show ends a run without a smoke after the same 25 minutes, at the cost of
-a new permit and new lineage copies.
+**Not shown by any test:** a real collect and learn step from VN's boundaries at this revision. The tests use synthetic
+parents.
+
+### Before the permit is written
+
+The claim's own CPU checks are run on the sealed VN run from the merged, pinned worktree. `run` makes the same checks
+again before it uses the permit; this finds a refusal before a permit exists.
+
+```sh
+"$CPU_PY" -IB "$ROOT/scripts/vo_operator.py" before-permit --run "$NEW_RUN" --bank "$BANK" --gpu-python "$PY" --vsc "$VSC" \
+  --parent "$VN" --end-sha256 "$VN_END" --decision "$VN_PANEL/decision.json" --decision-sha256 "$VN_DECISION" > "$CHECKED"
+```
+
+`CPU_PY` is the supervisor's interpreter, `NEW_RUN` the `VO-<YYYYMMDD>` directory to come, `CHECKED` a new file outside the run
+and the bank. It starts no job, makes no directory and takes no permit. It checks, in this order: the identity
+check's reference files; the source pin and native modules; VN and its recounted decision; every line's settings through
+this revision's classes; the draws. It also prints the disk the claim needs. Exit 0 means that all passed, and `permit` in
+its output is the content of the permit it checked: the permit is written from that and nothing else.
+
+It takes about a minute, nearly all of it before torch is loaded. It imports torch once, at the end, to build the
+settings objects. Every other part was run on the sealed VN run without torch on 2026-12-20 and passed. **The settings
+round trip has not been run on the real parent before this command.**
+
+### First generations, read as the smoke
+
+Read **M-400, M-401 and H-389** as soon as each is sealed (with L also L-400 and L-401):
+
+```sh
+"$CPU_PY" -IB "$ROOT/scripts/vo_operator.py" first --run "$RUN"
+```
+
+It reads sealed files only, without torch, and prints one line for each line's first two generations, with what is
+registered beside what the generation recorded. Exit 0 means that at least one is there and all are as registered.
+
+| | M-400 | M-401 | H-389 |
+|---|---|---|---|
+| `after`, and `opens_at` equal to that generation's end | VN's M-399 | M-400 | VN's H-388 |
+| `processes` | 6 | 6 | 4 |
+| `searches_set`, full / fast | 100 / 16 | 100 / 16 | 200 / 32 |
+| `stored_rows_by_searches` | all at 100 | all at 100 | all at 200 |
+| `rates`, trunk / value head | 2.5e-4 / 1.25e-4 | the same | the same |
+| `reapplied` | false | false | false |
+| `previous_revision` | VN's | this run's | VN's |
+| `network_chunks_a_ply` | about 0.078 | about 0.078 | about 0.169 |
+
+With L: L-400 shows 1.25e-4 / 6.25e-5 with `reapplied` true, L-401 the same rates with `reapplied` false.
+
+The child and the supervisor reject a generation that differs in any of these except the last row, and a rejection ends the
+run, so the reading confirms and does not gate. The last row is what the checks cannot see (see
+[Confounds](#confounds-and-limits)). A value there that has moved by more than 5% from the one before the fork is written
+down with its cause before the run is read.
 
 ## Deciding yardstick
 
@@ -335,6 +395,10 @@ new permit. `verify` prints a `continue_from` boundary for every line. No existi
   (`chess_anti_engine/simple_rl/`); the PUCT search, its UCI options and the C extension that the collect also uses did
   (#2054). The identity collect covers the default collect path. Nothing compares H's four-process path with VN's beyond
   the per-generation checks.
+- **The 32 searches on fast moves are set, not observed.** The audit computes its simulation total from the settings. Only
+  the 200 is observed, from the stored rows' budget. The nearest observation is the number of network chunks evaluated
+  a ply: 0.169 to 0.171 in VN's 13 generations of H against 0.077 to 0.078 in its 24 of M. By the configured totals a
+  fall to 16 would take about 16% off H's.
 - One run, one seed, one fork a line; Stockfish at two settings is the only opponent; the snapshot term in the bound is an
   earlier run's estimate.
 

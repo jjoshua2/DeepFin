@@ -19,11 +19,13 @@ checked against them at its claim is taken from VN's start record. CPU only.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from scripts import vk_checks, vm_checks, vn_checks
 from scripts.tied_phase_checks import _seed, expect, require
@@ -61,9 +63,9 @@ LINES: tuple[str, ...] = tuple(TABLE)
 # of the record, made before the claim.
 L_ON: bool = False
 OPTIONAL = ("L",)
-# Set by the commit that records the pre-launch smoke ("What a smoke must show" in the record). The claim refuses
-# without it.
-SMOKE_CONFIRMED: bool = False
+# No pre-launch smoke was run, and none has passed. The coordinator waived it, because its GPU jobs are this run's
+# first three ("The smoke is waived" in the record). The claim refuses when this is not True.
+SMOKE_WAIVED: bool = True
 
 
 def roster() -> dict[str, dict]:
@@ -183,7 +185,7 @@ def line_boundary(run: Path, pst: dict, end: dict, source: str) -> dict:
             "train_jsonl": opening["path"], "train_sha256": opening["sha256"], "syzygy": cs["syzygy"],
             "history_ns": [[g, ns[g]] for g in sorted(ns)],
             "history_lost_ns": sorted([g, v] for g, v in lost_ns(end["jobs"], source).items()),
-            "history_unrecorded": [x for x in unrecorded_losses(run) if x["line"] == source]}
+            "history_unrecorded": losses_of(source, unrecorded_losses(run))}
 
 
 def parent_boundary(p: dict, bank: Path, table: dict[str, dict], recount=recount_decision) -> dict:
@@ -304,6 +306,10 @@ def lineage_bytes(parent: dict) -> dict[str, int]:
 # ── Work lost without a job record ─────────────────────────────────────────
 
 
+UNKNOWN = "unknown"  # the label of a loss whose job nothing names
+MOVED = re.compile(r"^(?P<line>[A-Z])/loop/gen_(?P<g>\d+)/")
+
+
 def unrecorded_losses(run: Path) -> list[dict]:
     """Every job a host or supervisor loss ended before its record was written, from a VN-form run directory.
 
@@ -311,44 +317,64 @@ def unrecorded_losses(run: Path) -> list[dict]:
     the next attempt's ``aside`` folder: the open request (written just before the child started), the launch log
     and the partial output. From those and the attempt records, ``at_least_ns`` runs from the request to the last
     file the child wrote, and ``at_most_ns`` from the request to the host's next boot, or, when the host did not
-    restart, to the next attempt. Without an open request the start is bounded by the end of the last recorded job
+    restart, to the next attempt. Without a readable request the start is bounded by the end of the last recorded job
     of that attempt. Work that the resume sealed from its completed output is in the trace and is not a loss.
-    Nothing here enters the time match: the registered rule leaves lost attempts out."""
-    from scripts.vm_control import RECORD, attempts, glob_escape  # supervisor side only: not for collect's workers
+
+    Nothing here enters the time match (the registered rule leaves lost attempts out) and nothing here may stop a
+    run: whatever cannot be read widens the bounds, up to the whole attempt, and is said in ``start``."""
+    from scripts.vm_control import attempts  # supervisor side only: not for collect's workers
 
     found = attempts(run)
     out = []
-    for k in range(1, len(found)):
-        before, after = found[k - 1], found[k]
-        folder = run / "aside" / f"{k:02d}"
-        logs = [x for x in after["aside"] if x.startswith("jobs/") and x.endswith(".log")]
-        request = read(folder / "active.json") if "active.json" in after["aside"] else None
-        if request is None and not logs:
-            continue  # the attempt ended with its last job recorded: a pause, a failed child, a stop between jobs
-        check(len(logs) <= 1, "two unrecorded launches in one attempt")
-        name = None if request is not None else RECORD.match(Path(logs[0]).name)
-        label = str(request["label"]) if request is not None else name["label"] if name is not None else ""
-        kept = [q.with_suffix(".json") for q in sorted((run / "jobs").glob(f"{glob_escape(label)}_a*_*.log"))]
-        if any(not q.exists() or (read(q).get("recovered") or {}).get("by_attempt") == k for q in kept):
-            continue  # the child had finished: its launch log stayed in place and the resume seals the job from it
-        written = [os.stat(q).st_mtime_ns for item in after["aside"] if item != "active.json"
-                   for q in ([folder / item] if (folder / item).is_file() else files(folder / item))]
+    for k, (before, after) in enumerate(itertools.pairwise(found), 1):
         rebooted = after["boot"] != before["boot"]
         end = after["wall"] - after["mono"] if rebooted else after["wall"]
-        if request is not None:
-            begin = os.stat(folder / "active.json").st_mtime_ns
-            least = max(written, default=begin) - begin
-        else:
-            done = [r["done"] for r in map(read, sorted((run / "jobs").glob("*.json"))) if r["attempt"] == k - 1]
-            begin = max([before["wall"], *done])
-            least = max(written) - min(written)
-        line, _, g = label.partition("-")
-        out.append({"label": label, "line": line if g else None, "generation": int(g) if g else None,
-                    "attempt": k - 1, "found_by_attempt": k, "at_least_ns": max(0, least),
-                    "at_most_ns": max(0, least, end - begin),
-                    "start": "open request" if request is not None else "unknown, after the last recorded job",
-                    "end": "host boot" if rebooted else "next attempt"})
+        loss: dict[str, Any] | None
+        try:
+            loss = _loss(run, k, before["wall"], end)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            loss = {"label": UNKNOWN, "begin": before["wall"], "least": 0,
+                    "start": f"unknown, the attempt's files cannot be read ({type(exc).__name__})"}
+        if loss is not None:
+            m = LABEL.match(loss["label"])  # None for the identity collect and for an unknown job
+            out.append({"label": loss["label"], "line": m["line"] if m else None, "generation": int(m["g"]) if m else None,
+                        "attempt": k - 1, "found_by_attempt": k, "at_least_ns": max(0, loss["least"]),
+                        "at_most_ns": max(0, loss["least"], end - loss["begin"]), "start": loss["start"],
+                        "end": "host boot" if rebooted else "next attempt"})
     return out
+
+
+def _loss(run: Path, k: int, started: int, end: int) -> dict | None:
+    """What attempt ``k - 1`` (started at ``started``, over by ``end``) lost, from the files moved aside for attempt
+    ``k``; None when it ended with its last job recorded (a pause, a failed child, a stop between jobs)."""
+    from scripts.vm_control import RECORD
+    from scripts.vn_control import open_request
+
+    folder = run / "aside" / f"{k:02d}"
+    if not folder.is_dir():
+        return None
+    held = folder / "active.json"
+    logs = sorted((folder / "jobs").glob("*.log"))
+    if not os.path.lexists(held) and not logs:
+        return None
+    for log in (run / "jobs").glob("*.log"):  # the child had finished: its log stayed, and the resume seals the job
+        name, kept = RECORD.match(log.name), log.with_suffix(".json")
+        if name is not None and int(name["k"]) < k and (
+                not kept.exists() or ((read(kept).get("recovered") or {}).get("by_attempt") or 0) >= k):
+            return None
+    request = open_request(held)
+    written = {q: os.stat(q).st_mtime_ns for q in files(folder) if q != held}
+    if request is not None:
+        begin = os.stat(held).st_mtime_ns
+        return {"label": request["label"], "begin": begin, "least": max(written.values(), default=begin) - begin,
+                "start": "open request"}
+    named = {m["label"] for q in logs if (m := RECORD.match(q.name))} or {
+        f"{m['line']}-{int(m['g'])}" for q in written if (m := MOVED.match(q.relative_to(folder).as_posix()))}
+    done = [r["done"] for r in map(read, sorted((run / "jobs").glob("*.json")))
+            if r["attempt"] == k - 1 and r["done"] <= end]
+    return {"label": named.pop() if len(named) == 1 else UNKNOWN, "begin": max([started, *done]),
+            "least": max(written.values(), default=0) - min(written.values(), default=0),
+            "start": "unknown, after the last recorded job"}
 
 
 def lost_ns(jobs: list[dict], line: str) -> dict[int, int]:
@@ -361,6 +387,12 @@ def lost_ns(jobs: list[dict], line: str) -> dict[int, int]:
         if m is not None and m["line"] == line and r["code"] not in (0, 8) and r["recovered"] is None:
             out[int(m["g"])] = out.get(int(m["g"]), 0) + r["ns"]
     return out
+
+
+def losses_of(line: str, losses: list[dict]) -> list[dict]:
+    """The losses that were, or may have been, ``line``'s: one whose job is unknown widens every line's upper bound."""
+    return [x if x["line"] == line else {**x, "at_least_ns": 0} for x in losses
+            if x["line"] == line or x["label"] == UNKNOWN]
 
 
 def loss_bounds(losses: list[dict]) -> list[int]:
@@ -386,7 +418,7 @@ def elapsed(si: dict, jobs: list[dict], losses: list[dict]) -> dict[str, dict]:
     out = {}
     for line in si["lines"]:
         p, ns = si["parent"]["lines"][line], times[line]
-        mine = [x for x in losses if x["line"] == line]
+        mine = losses_of(line, losses)
         out[line] = {
             "this_run": {**own[line], "unrecorded_lost_ns": loss_bounds(mine)},
             "since_origin": {

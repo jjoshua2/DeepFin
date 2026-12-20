@@ -45,7 +45,8 @@ if __name__ == "__main__":
 from chess_anti_engine.utils.child_group import child_running, stop_child_group
 from scripts import tied_control as tc
 from scripts import vm_checks, vn_checks
-from scripts.tied_prepare import COLLECT, check, read, regular, sha, write
+from scripts.tied_prepare import COLLECT, check, read, regular, sha
+from scripts.tied_prepare import write as write_file
 from scripts.vn_checks import CONTROL as CONTROL_LINE, LINES, RUN_PREFIX, job_label
 from scripts.vlc_checks import EXIT_INVALID, INVALID
 from scripts.vm_control import (
@@ -104,6 +105,28 @@ RESERVE_S = {"identity": 900, "generation": 1800}  # a 32/200 generation takes a
 # claim (vn_checks.lineage_bytes) and recorded in start.json. Keep everything: nothing is pruned while live.
 JOB_BYTES = {"identity": 300 * 2**20, "generation": 640 * 2**20}
 COPY_SLACK = GIB  # directories and block rounding of the four copies
+
+
+def write(path: Path, data: dict) -> None:
+    """Write one of the supervisor's records, with its name, to the disk before going on: a host that goes down
+    seconds later must not leave an empty request or job record, which the next resume could not read."""
+    write_file(path, data)
+    for p in (path, path.parent):
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def open_request(path: Path) -> dict | None:
+    """A request that a resume moved aside, or None when the file is missing or damaged (empty, zero-filled, cut
+    short): then it says nothing, and what it would have said is unknown."""
+    try:
+        request: Any = read(path)
+    except (OSError, ValueError):
+        return None
+    return request if isinstance(request, dict) and isinstance(request.get("label"), str) else None
 
 
 # ── Registration ───────────────────────────────────────────────────────────
@@ -508,8 +531,9 @@ class Run:
         request = self.request(spec, k)
         held = self.run / "aside" / f"{cur:02d}" / "active.json"
         begin = None
-        if "active.json" in self.att["aside"]:
-            if read(held) != request:
+        found = open_request(held) if "active.json" in self.att["aside"] else None
+        if found is not None:  # a damaged request is as good as none: the start is unknown
+            if found != request:
                 raise Stopped(f"{label}: the open request does not match the completed job")
             begin = os.stat(held).st_mtime_ns
         end = os.stat(log).st_mtime_ns
@@ -590,8 +614,9 @@ class Run:
         check(end == rec["done"] == os.stat(log).st_mtime_ns and end < self.attempts[by]["wall"]
               and end <= self.si["deadline"], "recovered end time")
         held = self.run / "aside" / f"{by:02d}" / "active.json"
-        if "active.json" in self.attempts[by]["aside"]:
-            check(read(held) == rec["request"] and begin == rec["wall"] == os.stat(held).st_mtime_ns
+        found = open_request(held) if "active.json" in self.attempts[by]["aside"] else None
+        if found is not None:
+            check(found == rec["request"] and begin == rec["wall"] == os.stat(held).st_mtime_ns
                   and self.attempts[k]["wall"] <= begin <= end, "recovered start time")
         else:
             check(begin is None and rec["wall"] is None, "recovered start time")

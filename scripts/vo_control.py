@@ -58,7 +58,12 @@ def canonical(action: str, permit: str, pin: str, start_sha: str | None = None) 
 
 def authorization(permit: Path, pin: str) -> dict:
     check(permit.is_absolute() and sha(permit) == pin, "external permit digest")
-    a = read(permit)
+    return {**registered_start(read(permit)), "permit": str(permit), "pin": pin}
+
+
+def registered_start(a: dict) -> dict:
+    """The start record's fields that follow from a permit's, after every check the claim makes of them. Writes
+    nothing and makes no directory: scripts/vo_operator.py runs it before the permit is written."""
     check(set(a) == ROSTER, "permit fields")
     tc.source(a)
     bank, run, table = Path(a["bank"]), Path(a["run"]), vo_checks.roster()
@@ -69,8 +74,6 @@ def authorization(permit: Path, pin: str) -> dict:
     vo_checks.settings_round_trip(parent, table)
     return {
         **a,
-        "permit": str(permit),
-        "pin": pin,
         "parent": parent,
         "origin": parent["origin"],
         "table": table,
@@ -117,8 +120,8 @@ class Run(vn_control.Run):
 
 
 def claim(a: dict, argv: list[str]) -> int:
-    check(vo_checks.SMOKE_CONFIRMED is True,
-          "no pre-launch smoke is recorded: the claim waits for it (vo_checks.SMOKE_CONFIRMED)")
+    check(vo_checks.SMOKE_WAIVED is True, "no pre-launch smoke was run and no waiver is recorded (vo_checks.SMOKE_WAIVED)")
+    print("no pre-launch smoke was run: it is waived, and the first generations are read as one (see the record)", flush=True)
     draws = vo_checks.unused_draws(a["parent"], a["table"])  # refuses before the permit is used
     print("unused draws " + json.dumps(draws, sort_keys=True), flush=True)
     si = vn_control.start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), boot_id())

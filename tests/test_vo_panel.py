@@ -255,6 +255,12 @@ def test_with_l_the_larger_gain_is_next_and_both_are_named(monkeypatch, tmp_path
     assert data["arms"]["L"]["generations"]["M"] == [444, 445, 446, 447]
 
 
+def test_only_the_pilots_own_rungs_are_read(monkeypatch, tmp_path):
+    _decide(monkeypatch, tmp_path, {})
+    with pytest.raises(ValueError, match="rungs not the pilot's"):
+        op.decide(tmp_path, tmp_path, tmp_path, {**RUNGS, "256": "n1024"}, "e" * 64)
+
+
 def test_unread_causes(monkeypatch, tmp_path):
     lost = "n768_H-416_s256_c4"
     data = _decide(monkeypatch, tmp_path / "a", {"H": "gain"}, skip=(lost,))

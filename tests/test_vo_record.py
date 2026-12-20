@@ -1,14 +1,15 @@
 """The record of run VO against the code's table: every row of its registered-values block, the power table, the claim
-disk, the interleave, the panel's size and pilot, and the texts that stand exactly while the smoke is missing and line
-L is off. In the records suite, so a pull request that edits only the record still runs it. No torch."""
+disk, the interleave, the panel's size and pilot, the operator's commands, and the texts that stand exactly while the
+smoke is waived and line L is off. In the records suite, so a pull request that edits only the record still runs it. No torch."""
 
 from __future__ import annotations
 
 import math
 import re
+import shlex
 from pathlib import Path
 
-from scripts import vm_panel, vn_checks, vn_control, vo_checks, vo_panel
+from scripts import vm_panel, vn_checks, vn_control, vo_checks, vo_operator, vo_panel
 
 RECORDS = Path(__file__).resolve().parents[1] / "docs/experiments"
 RECORD = RECORDS / "2026-12-20-rl-scratch-vo-deeper-collection-second-look.md"
@@ -18,7 +19,8 @@ VN_TOTAL_S = {"M": (24, 9237.3), "L": (24, 9237.3), "H": (13, 8507.7)}
 PACE_S = {"M": (357.4, 384.9), "L": (357.4, 384.9), "H": (603.4, 654.4)}  # after VN's restart, and its whole mean
 MINUTES = {100: 2.70 * 60 / 96, 256: 4.43 * 60 / 96}  # one cell of VN's panel
 SE = 8.0  # H's at 256 in VN
-OPEN_SMOKE = "**Open before launch:**"
+WAIVED = ("**No pre-launch smoke was run: it is [waived](#the-smoke-is-waived), not passed**", "## The smoke is waived",
+          "**No pre-launch smoke was run and none passed.**")
 OPEN_L = "**L is pending the owner.**"
 
 
@@ -85,7 +87,7 @@ def test_the_registered_values_are_the_codes():
     assert block == {
         "Lines that run": ", ".join(vo_checks.roster()),
         "M": line("M"), "H": line("H"), f"L ({'on' if vo_checks.L_ON else 'off'})": line("L"),
-        "L_ON": str(vo_checks.L_ON), "SMOKE_CONFIRMED": str(vo_checks.SMOKE_CONFIRMED),
+        "L_ON": str(vo_checks.L_ON), "SMOKE_WAIVED` (no smoke was run)": str(vo_checks.SMOKE_WAIVED),
         "Elapsed time counted from generation": "375",
         "H's generations follow rounds": ", ".join(str(math.ceil(48 * k / 29)) for k in range(1, 30)),
         "Generation jobs (M, H / with L)": f"{len(_jobs(False))} / {len(_jobs(True))}",
@@ -123,8 +125,12 @@ def test_the_power_table_is_the_rules():
 
 def test_the_open_texts_stand_exactly_while_the_constants_say_so():
     text, (index,) = _text(), [x for x in (RECORDS / "README.md").read_text().splitlines() if "· VO ·" in x]
-    assert (OPEN_SMOKE in text) is (not vo_checks.SMOKE_CONFIRMED)
-    assert ("the claim refuses until a smoke is recorded" in index) is (not vo_checks.SMOKE_CONFIRMED)
+    for x in WAIVED:
+        assert (x in text) is vo_checks.SMOKE_WAIVED, x
+    assert ("No smoke was run: it is waived" in index) is vo_checks.SMOKE_WAIVED
+    # nothing of this run may be read as a passed smoke
+    assert not hasattr(vo_checks, "SMOKE_CONFIRMED")
+    assert "SMOKE_CONFIRMED" not in text + index
     assert (OPEN_L in text) is (not vo_checks.L_ON)
     assert ("off, pending the owner" in index) is (not vo_checks.L_ON)
 
@@ -143,6 +149,17 @@ def test_the_registered_panel_block_reads_the_time_match_before_any_game():
     assert [x for x in block.splitlines() if not x.startswith(drop)] == [
         x for x in other.splitlines() if not x.startswith(drop)]
     assert block.index("P times") < block.index("plan pilot \"$s\"") < block.index("plan panel \"$RUNGS\"")
+
+
+def test_the_records_operator_commands_are_the_scripts():
+    """Each command block parses with the script's own parser, its variables standing for themselves."""
+    blocks = [x.split("\n```", 1)[0] for x in _text().split("```sh\n")[1:]]
+    words = [shlex.split(x.replace("\\\n", " ")) for x in blocks if "vo_operator.py" in x]
+    assert [w[:4] for w in words] == [["$CPU_PY", "-IB", "$ROOT/scripts/vo_operator.py", x] for x in ("before-permit", "first")]
+    assert words[0][-2:] == [">", "$CHECKED"]
+    a = vo_operator.parser().parse_args(words[0][3:-2])
+    assert (str(a.run), str(a.parent), a.end_sha256, a.decision_sha256) == ("$NEW_RUN", "$VN", "$VN_END", "$VN_DECISION")
+    assert str(vo_operator.parser().parse_args(words[1][3:]).run) == "$RUN"
 
 
 def test_vns_own_registration_is_untouched():
