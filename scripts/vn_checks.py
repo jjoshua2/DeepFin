@@ -25,11 +25,13 @@ import math
 import os
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from scripts import vk_checks, vm_checks
 from scripts.tied_phase_checks import expect, require
-from scripts.tied_prepare import ROLES, check, copy_file, files, read, sha, tree, write
+from scripts.tied_prepare import ROLES, check, copy_file, files, read, sha, tree
+from scripts.tied_prepare import write as write_file
 from scripts.vlc_checks import close
 from scripts.vm_checks import CONTINUED, LR, VmPhase, diagnostics, inventory, recipe
 
@@ -472,13 +474,19 @@ def lineage_bytes(parent: dict) -> dict[str, int]:
 # ── Preparation: one private copy of its source line's retained lineage per line ─
 
 
+def fork(si: dict, line: str) -> int:
+    """The parent generation ``line`` continues: this run's one ``base``, or, in a run whose lines fork at different
+    generations (scripts/vo_checks.py), the line's own entry of ``bases``."""
+    return si["bases"][line] if "bases" in si else si["base"]
+
+
 def record(run: Path) -> dict:
     si = read(run / "start.json")
-    b = si["base"]
-    out: dict = {"base": b, "parent_end": si["parent"]["end_sha256"], "start": sha(run / "start.json"), "lines": {}}
+    out: dict = {**{k: si[k] for k in ("base", "bases") if k in si}, "parent_end": si["parent"]["end_sha256"],
+                 "start": sha(run / "start.json"), "lines": {}}
     for line in si["lines"]:
         p = si["parent"]["lines"][line]
-        gen = run / line / "loop" / f"gen_{b:04d}"
+        gen = run / line / "loop" / f"gen_{fork(si, line):04d}"
         o = read(gen / "train/manifest.json")["outputs"]
         row = {"raw": o["model"]["sha256"], "average": o["model_avg"]["sha256"],
                "carry": o["weight_average_state"]["sha256"],
@@ -500,25 +508,44 @@ def registered(si: dict) -> bool:
             and all(p["lines"][k]["source"] == v["source"] for k, v in lines.items()))
 
 
-def _context(run: Path) -> dict:
+def _context(run: Path, table: Callable[[dict], bool]) -> dict:
     check(run.resolve(strict=True) == run.absolute(), "linked work area")
     si = read(run / "start.json")
-    check(registered(si) and not run.absolute().is_relative_to(Path(si["parent"]["run"])), "start record")
+    check(table(si) and not run.absolute().is_relative_to(Path(si["parent"]["run"])), "start record")
     return si
 
 
-def prepare(run: Path, ready=lambda: None) -> dict:
-    """Copy each line's source lineage into its loop (new inodes, never links). Call under the supervisor lock."""
+def sync(*paths: Path) -> None:
+    """Put each file's bytes, or a directory's entries, on the disk."""
+    for p in paths:
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def write(path: Path, data: dict) -> None:
+    """Write one of the supervisor's records, with its name, to the disk before going on: a host that goes down
+    seconds later must not leave an empty request or job record, which the next resume could not read."""
+    write_file(path, data)
+    sync(path, path.parent)
+
+
+def prepare(run: Path, ready=lambda: None, table: Callable[[dict], bool] = registered) -> dict:
+    """Copy each line's source lineage into its loop (new inodes, never links). Call under the supervisor lock.
+    ``table``: whether a start record is the run's registered one."""
+    from chess_anti_engine.simple_rl.collect import _make_durable
+
     run = run.absolute()
-    si = _context(run)
+    si = _context(run, table)
     for name in (*si["lines"], "prepared.json", "prepared.pending"):
         check(not os.path.lexists(run / name), f"already exists {name}")
-    b = si["base"]
     need = sum(si["lineage_bytes"].values())
     check(shutil.disk_usage(run).free > need + 12 * 2**30, "insufficient preparation space")
     trees, carried_all = {}, {}
     for line in si["lines"]:
-        src = Path(si["parent"]["lines"][line]["loop"])
+        src, b = Path(si["parent"]["lines"][line]["loop"]), fork(si, line)
         items = inventory(src, b)
         carried = diagnostics(read(src / f"gen_{b:04d}/collect/manifest.json"))
         ready()
@@ -533,29 +560,30 @@ def prepare(run: Path, ready=lambda: None) -> dict:
     receipt = record(run)
     receipt["inventory_sha256"] = trees
     receipt["diagnostics"] = carried_all
+    _make_durable(run, [run / line for line in si["lines"]])  # the copies before the receipt that vouches for them
     write(run / "prepared.pending", receipt)
     ready()
     (run / "prepared.json").hardlink_to(run / "prepared.pending")
     (run / "prepared.pending").unlink()
+    sync(run)
     return receipt
 
 
-def verify_prepared(run: Path, *, quick: bool = False) -> dict:
+def verify_prepared(run: Path, *, quick: bool = False, table: Callable[[dict], bool] = registered) -> dict:
     """Recheck the forks. Rehash every inherited byte unless quick."""
     run = run.absolute()
-    si = _context(run)
+    si = _context(run, table)
     prepared = read(run / "prepared.json")
-    b = si["base"]
     for line in si["lines"]:
-        check(prepared["diagnostics"][line]
-              == diagnostics(read(run / line / f"loop/gen_{b:04d}/collect/manifest.json")), f"diagnostics roster of {line}")
+        check(prepared["diagnostics"][line] == diagnostics(
+            read(run / line / f"loop/gen_{fork(si, line):04d}/collect/manifest.json")), f"diagnostics roster of {line}")
     check(prepared == {**record(run), "inventory_sha256": prepared["inventory_sha256"],
                        "diagnostics": prepared["diagnostics"]}, "changed identities")
     if quick:
         return prepared
     seen: set[tuple[int, int]] = set()
     for line in si["lines"]:
-        src = Path(si["parent"]["lines"][line]["loop"])
+        src, b = Path(si["parent"]["lines"][line]["loop"]), fork(si, line)
         items = inventory(src, b)
         check(tree(items) == prepared["inventory_sha256"][line], f"parent inventory of {line} changed")
         loop = run / line / "loop"
@@ -581,7 +609,7 @@ def check_carried_diagnostics(run: Path, line: str) -> None:
     carried = read(run / "prepared.json")["diagnostics"][line]
     for rel, digest in carried.items():
         check(sha(loop / rel) == digest, f"carried diagnostics {line}/{rel}")
-    check(carried == diagnostics(read(loop / f"gen_{si['base']:04d}/collect/manifest.json")), "diagnostics roster")
+    check(carried == diagnostics(read(loop / f"gen_{fork(si, line):04d}/collect/manifest.json")), "diagnostics roster")
 
 
 # ── One generation ─────────────────────────────────────────────────────────
@@ -676,7 +704,7 @@ def check_generation(run: Path, line: str, generation: int) -> dict:
 
 # ── Elapsed job time per line ──────────────────────────────────────────────
 
-LABEL = re.compile(r"^(?P<line>" + "|".join(LINES) + r")-(?P<g>\d+)$")
+LABEL = re.compile(r"^(?P<line>[A-Z])-(?P<g>\d+)$")  # a generation job of any line; the identity collect is "I"
 JOB = re.compile(r"^(?P<label>.+)_a\d{2}_\d+$")
 
 

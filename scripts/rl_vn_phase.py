@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -25,18 +26,17 @@ from chess_anti_engine.utils.gpu_gate import (
     ENV_TEST,
     require_gpu_idle,
 )
+from scripts import vn_checks
 from scripts.tied_phase_checks import expect, require, sha
 from scripts.vn_checks import (
     DEEP,
     HORIZONS,
-    LINES,
     PARENT_COLLECT,
     SHORT_COLLECT,
     VnPhase,
     check_carried_diagnostics,
     job_label,
     lever_values,
-    verify_prepared,
 )
 from scripts.vlc_checks import EXIT_INVALID, INVALID
 
@@ -105,12 +105,12 @@ def reject(phase: VnPhase, stage: str, exc: Exception) -> None:
                   f, sort_keys=True)
         f.flush()
         os.fsync(f.fileno())
-    print(f"VN_INVALID {stage}: {exc}", flush=True)
+    print(f"{phase.SCHEMA.split('_')[0]}_INVALID {stage}: {exc}", flush=True)
     raise SystemExit(EXIT_INVALID)
 
 
 def produce(phase: VnPhase, label: str) -> dict:
-    from chess_anti_engine.simple_rl.collect import collect_generation
+    from chess_anti_engine.simple_rl.collect import _make_durable, collect_generation
     from chess_anti_engine.simple_rl.learn import train_generation
 
     prev = phase.prev / "train"
@@ -138,6 +138,9 @@ def produce(phase: VnPhase, label: str) -> dict:
         reject(phase, "train", exc)
         raise
     _controls(phase.run, label)
+    # The receipt is synced and a resume takes it for a finished job, so what it vouches for goes to the disk first: a
+    # host crash must not keep the receipt and lose the nets. (One sync of the filesystem: the launch log's too.)
+    _make_durable(phase.d, [phase.d])
     with (phase.d / "phase.json").open("x") as f:
         json.dump(phase.receipt(None), f, sort_keys=True, allow_nan=False)
         f.flush()
@@ -145,7 +148,7 @@ def produce(phase: VnPhase, label: str) -> dict:
     return result
 
 
-def identity(run: Path) -> int:
+def identity(run: Path, admit: Callable[[], None]) -> int:
     from scripts import head_timing_collect
     from scripts.vm_control import IDENTITY_INDEX, identity_dest
 
@@ -153,22 +156,25 @@ def identity(run: Path) -> int:
     dest = identity_dest(run)
     require(dest.parent.is_dir() and not os.path.lexists(dest), "occupied identity output")
     args = head_timing_collect.argv(Path(s["bank"]), dest, IDENTITY_INDEX, True)
-    gate()
+    admit()
     _controls(run, "I")
     from scripts import simple_rl_loop
 
     return int(simple_rl_loop.main(args) or 0)
 
 
-def main() -> int:
+def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Callable[[], None] = gate,
+         doc: str | None = __doc__) -> int:
+    """The child's command. A later run's child (scripts/rl_vo_phase.py) passes its own checks module, audit and
+    gate, and shares everything else."""
     require(sys.implementation.cache_tag == "cpython-310", "producer interpreter")
     from chess_anti_engine.simple_rl.common import git_identity
 
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=doc, allow_abbrev=False)
     parser.add_argument("job", choices=("identity", "generation"))
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--start-sha", required=True)
-    parser.add_argument("--line", choices=LINES)
+    parser.add_argument("--line", choices=checks.LINES)
     parser.add_argument("--generation", type=int)
     args = parser.parse_args()
     run = args.run
@@ -178,19 +184,19 @@ def main() -> int:
     if args.job == "identity":
         require(args.line is None and args.generation is None, "identity arguments")
         _controls(run, "I")
-        return identity(run)
+        return identity(run, admit)
     line, generation = args.line, args.generation
     if line is None or generation is None:
         raise ValueError("generation arguments")
     label = job_label(line, generation)
     _controls(run, label)
-    phase = VnPhase(run, line, generation)
+    phase = phase_type(run, line, generation)
     require(not os.path.lexists(phase.d), "occupied generation")
-    verify_prepared(run, quick=True)
-    if generation == start["base"] + 1:
+    checks.verify_prepared(run, quick=True)
+    if generation == vn_checks.fork(start, line) + 1:
         check_carried_diagnostics(run, line)
     phase.check_parent()
-    gate()
+    admit()
     _controls(run, label)
     print(json.dumps(produce(phase, label), sort_keys=True, allow_nan=False), flush=True)
     return 0

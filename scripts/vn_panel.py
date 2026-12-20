@@ -54,7 +54,9 @@ import itertools
 import json
 import statistics
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -132,6 +134,11 @@ def with_matches(start: dict) -> dict:
     return dict(start, matched={(a, c): match_time(start, a, c) for a, c in contrasts(start) if a in live and c in live})
 
 
+def times(start: dict) -> dict:
+    """The ``times`` action's output: every contrast's time match."""
+    return {f"{arm}-{control}": m for (arm, control), m in start["matched"].items()}
+
+
 def needed(start: dict) -> list[tuple[str, int]]:
     """Every four generations any reading needs, as (line, the last of the four), each once and in a fixed order:
     the equal-generation readings (an arm's last four, and its control's nets at the same numbers), then the
@@ -198,12 +205,19 @@ def find(start: dict, label: str) -> dict:
 def pilot(run: Path, bank: Path, out: Path, end_sha: str) -> dict:
     """VK's pilot walk over this run's lines: read every sealed pilot cell, then apply the pilot rule per depth."""
     start = _start(run, dict(START_RUNG), end_sha)
+    return pilot_walk(start, out, pilot_rows, lambda r: _audit(run, bank, out, start, r, commit=False)[0])
+
+
+def pilot_walk(start: dict, out: Path, rows_of: Callable[[dict, str, str], list[dict]],
+               scores_of: Callable[[dict], dict]) -> dict:
+    """The pilot rule over ``start``'s lines: ``rows_of(start, depth, rung)`` names one step's cells and
+    ``scores_of(row)`` reads one sealed cell."""
     result = {}
     for s in ("100", "256"):
         tried: dict[str, dict[str, float]] = {}
         partial: set[str] = set()
         for rung in LADDER[s]:
-            rows = pilot_rows(start, s, rung)
+            rows = rows_of(start, s, rung)
             sealed = [(cells_dir(out, r) / r["label"] / "DONE").exists() for r in rows]
             if not any(sealed):
                 continue
@@ -212,8 +226,7 @@ def pilot(run: Path, bank: Path, out: Path, end_sha: str) -> dict:
                 continue
             per: dict[str, list[float]] = {x: [] for x in lines(start)}
             for r in rows:
-                scores, _ = _audit(run, bank, out, start, r, commit=False)
-                per[r["line"]].extend(scores.values())
+                per[r["line"]].extend(scores_of(r).values())
             tried[rung] = {x: statistics.mean(v) for x, v in per.items()}
         order: dict[str, dict[str, float]] = {}
         step: dict = {"next": START_RUNG[s]}
@@ -282,19 +295,11 @@ def decision(arms: dict[str, dict], reported: dict, roster: list[str], chosen: d
                      "match_tolerance": MATCH_TOLERANCE}}
 
 
-def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str) -> dict:
-    """Every arm's verdict. Integrity failures raise and nothing is written: a wrong end seal, rungs that are not
-    the pilot's own choice, a DONE outside the plan, or a sealed cell whose evidence changed."""
-    start = _start(run, rungs, end_sha)
-    chosen = pilot(run, bank, out, end_sha)
-    tm._need(all("chosen" in chosen[s] and chosen[s]["chosen"] == rungs[s] for s in rungs), "rungs not the pilot's")
-    rows = plan(start, rungs)
+def reader(out: Path, rows: list[dict], rungs: dict[str, str],
+           scores_of: Callable[[dict], dict]) -> Callable[[str, str, int, int], dict]:
+    """Read every sealed cell of the plan ``rows`` and return the reading of one contrast over them."""
     missing = set(missing_cells(out, rows))
-    roster, stopped = list(start["lines"]), start["stopped"]
-    scores: dict[str, dict] = {}
-    for row in rows:
-        if row["label"] not in missing:
-            scores[row["label"]], _ = _audit(run, bank, out, start, row, commit=False)
+    scores = {r["label"]: scores_of(r) for r in rows if r["label"] not in missing}
 
     def side(line: str, g: int) -> tuple[dict, list[str]]:
         """Panel scores of ``line``'s generations g - 3 .. g, generation g - 3 + j on block j's chunks (one net can
@@ -313,6 +318,18 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str
         out_ = (unread(control, "missing cells (never played, refused, or dead)", lost_a + lost_b) if lost_a or lost_b
                 else contrast(arm, control, {**a, **b}, rungs))
         return {**out_, "generations": {x: [g - 3 + j for j in range(4)] for x, g in ((arm, arm_g), (control, control_g))}}
+
+    return read
+
+
+def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str) -> dict:
+    """Every arm's verdict. Integrity failures raise and nothing is written: a wrong end seal, rungs that are not
+    the pilot's own choice, a DONE outside the plan, or a sealed cell whose evidence changed."""
+    start = _start(run, rungs, end_sha)
+    chosen = pilot(run, bank, out, end_sha)
+    tm._need(all("chosen" in chosen[s] and chosen[s]["chosen"] == rungs[s] for s in rungs), "rungs not the pilot's")
+    roster, stopped = list(start["lines"]), start["stopped"]
+    read = reader(out, plan(start, rungs), rungs, lambda r: _audit(run, bank, out, start, r, commit=False)[0])
 
     def stop_of(arm: str, control: str) -> dict | None:
         for line in (arm, control):
@@ -345,8 +362,9 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str
     return decision(arms, {"equal_generations": equal}, roster, chosen, start["elapsed"])
 
 
-def main() -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def command(this: Any) -> int:
+    """Every action of this module's text, for the panel module ``this`` (VN's own, or scripts/vo_panel.py)."""
+    p = argparse.ArgumentParser(description=this.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", choices=("times", "argv", "seal", "pilot", "decide", "check"))
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--bank", type=Path, required=True)
@@ -357,16 +375,16 @@ def main() -> int:
     p.add_argument("--decision-out", type=Path, help="decide: write the decision here (exit 1 when an arm is UNREAD)")
     a = p.parse_args()
     if a.action == "times":
-        matched = _start(a.run, a.rungs, a.end_sha256)["matched"]
-        print(json.dumps({f"{arm}-{control}": m for (arm, control), m in matched.items()}, indent=1, sort_keys=True))
-        return 1 if any(m["cause"] is not None for m in matched.values()) else 0
+        start = this._start(a.run, a.rungs, a.end_sha256)
+        print(json.dumps(this.times(start), indent=1, sort_keys=True))
+        return 1 if any(m["cause"] is not None for m in start["matched"].values()) else 0
     if a.action == "pilot":
-        print(json.dumps(pilot(a.run, a.bank, a.out, a.end_sha256), sort_keys=True))
+        print(json.dumps(this.pilot(a.run, a.bank, a.out, a.end_sha256), sort_keys=True))
         return 0
     if a.action in ("decide", "check"):
         tm._need(a.decision_out is not None, f"{a.action} needs --decision-out")
         # Through the same JSON round trip as the stored file, so both sides hold JSON types only.
-        data = json.loads(json.dumps(decide(a.run, a.bank, a.out, a.rungs, a.end_sha256)))
+        data = json.loads(json.dumps(this.decide(a.run, a.bank, a.out, a.rungs, a.end_sha256)))
         if a.action == "check":
             tm._need(same_decision(data, json.loads(a.decision_out.read_text())), "decision does not recount")
             print("decision recounts")
@@ -374,13 +392,17 @@ def main() -> int:
         write_decision(a.decision_out, data)
         print(json.dumps(data, indent=1, sort_keys=True))
         return 1 if data["unread_arms"] else 0
-    start = _start(a.run, a.rungs, a.end_sha256)
-    row = find(start, a.label)
+    start = this._start(a.run, a.rungs, a.end_sha256)
+    row = this.find(start, a.label)
     if a.action == "argv":
-        print("\n".join(argv(a.run, a.bank, a.out, start, row)))
+        print("\n".join(this.argv(a.run, a.bank, a.out, start, row)))
         return 0
-    _audit(a.run, a.bank, a.out, start, row, commit=True)
+    this._audit(a.run, a.bank, a.out, start, row, commit=True)
     return 0
+
+
+def main() -> int:
+    return command(sys.modules[__name__])
 
 
 if __name__ == "__main__":

@@ -1233,10 +1233,12 @@ def test_ts_row_check_compares_the_stored_targets_not_the_stored_rows(tmp_path):
 # ── The collect audit itself, on a whole synthetic collect ─────────────────
 
 
-def _sealed_collect(phase, procs: int, full: int, stored: int) -> list[dict]:
+def _sealed_collect(phase, procs: int, full: int, stored: int, drawn: tuple[list, dict, dict] | None = None,
+                    seeded: int | None = None) -> list[dict]:
     """Write a complete collect of ``phase``'s generation as a collect with ``procs`` processes at ``full``
     searches would seal it (``stored``: how many of its 3,840 rows carry the short-term value target; 0: a collect
-    that stores none). Returns the openings."""
+    that stores none). ``drawn``: the openings it played with the cursors before and after them; ``seeded``: the
+    generation whose seeds it played. Returns the openings."""
     import hashlib
 
     from scripts.tied_phase_checks import _seed, shards
@@ -1244,12 +1246,15 @@ def _sealed_collect(phase, procs: int, full: int, stored: int) -> list[dict]:
     d = phase.d / "collect"
     per = 3840 // procs
     openings: list[dict[str, Any]] = [{"id": f"o{j}", "book": j % 2 + 1, "line": f"line {j}"} for j in range(3840)]
+    openings, before, after = drawn or (openings, {"at": 0}, {"at": 3840})
+    g = phase.g if seeded is None else seeded
     blocks = []
     for w in range(procs):
         lines = []
         for index in range(per):
             j = procs * index + w
-            game: dict[str, Any] = {"game_id": j, "dole_index": index, "opening_id": f"o{j}", "book": j % 2 + 1, "rows": 1,
+            game: dict[str, Any] = {"game_id": j, "dole_index": index, "opening_id": openings[j]["id"],
+                    "book": openings[j]["book"], "rows": 1,
                     "start_ply": 0, "total_plies": 4, "resign": None, "resolution": "mate", "result": "1-0"}
             if j < 1000:  # 900 resigned, 100 played through
                 game.update(resign={"side": "white", "played_out": j < 100, "wrong": False, "value": -0.95},
@@ -1260,7 +1265,7 @@ def _sealed_collect(phase, procs: int, full: int, stored: int) -> list[dict]:
     (d / "games.jsonl").write_bytes(b"".join(blocks))
     (d / "starts.txt").write_text("".join(x["line"] + "\n" for x in openings))
     vmt._file(d / "shards/shard_000000.zarr/data", "rows")
-    seeds = [_seed("collect", phase.g, "proc", i, "of", procs) for i in range(procs)]
+    seeds = [_seed("collect", g, "proc", i, "of", procs) for i in range(procs)]
     common = {"cuda_graphs": True, "evaluator_mode": "cuda_graphs", "buffer_full_flushes": 0,
               "eval_chunk_rows_realised": 512, "eval_max_batch_realised": 4096}
     stats: dict = {
@@ -1280,14 +1285,14 @@ def _sealed_collect(phase, procs: int, full: int, stored: int) -> list[dict]:
         "generation": phase.g, "stage": "collect", "schema": "SIMPLE_RL_STAGE_V1",
         "git": {"sha": OWN_REV, "dirty": False},
         "config": {"arch": phase.arch, "settings": phase.collect, "dataclasses": phase.dataclasses},
-        "stats": stats, "collect_procs": procs, "opening_cursor_before": {"at": 0}, "opening_cursor": {"at": 3840},
+        "stats": stats, "collect_procs": procs, "opening_cursor_before": before, "opening_cursor": after,
         "game_resumes": {},
         "inputs": {"checkpoint": {"path": str(phase.prev / "train/model_avg.pt"), "sha256": phase.parents["model_avg"]},
                    "train_openings": {"path": phase.start["train_jsonl"], "sha256": phase.start["train_sha256"]}},
         "outputs": {"games": {"path": str(d / "games.jsonl"), "sha256": sha(d / "games.jsonl")},
                     "starts": {"path": str(d / "starts.txt"), "sha256": sha(d / "starts.txt")},
                     "shards": {"path": str(d / "shards"), "sha256": shards(d / "shards")}},
-        "seeds": {"collect_procs": seeds, "openings": _seed("openings", phase.g)}})
+        "seeds": {"collect_procs": seeds, "openings": _seed("openings", g)}})
     return openings
 
 

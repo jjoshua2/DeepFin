@@ -89,6 +89,7 @@ RECORD_TESTS = (
     "tests/test_validation_runner.py",
     "tests/test_verify_evidence_stamps.py",
     "tests/test_vn_record.py",
+    "tests/test_vo_record.py",
 )
 # Slow test files that a pull request runs only when it touches them directly:
 # when it changes the file itself, or a source file the test imports or names, a package

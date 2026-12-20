@@ -282,6 +282,10 @@ def test_supervisors_use_the_shared_helper():
         assert "child.poll()" not in text  # poll() reaps: the group could no longer be signalled safely
         assert "os.killpg" not in text
         assert "os.kill(" not in text
+    # VO's supervisor has no launch of its own: it runs vn_control.Run's.
+    text = (root / "scripts/vo_control.py").read_text()
+    assert "class Run(vn_control.Run):" in text
+    assert not any(x in text for x in ("subprocess", "os.kill", "def launch", "child.poll()"))
 
 
 # ── The suite-wide guard ───────────────────────────────────────────────────
