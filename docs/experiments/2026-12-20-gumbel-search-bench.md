@@ -276,3 +276,73 @@ waits for the replay, and `readings_reread/decision.json` says that it is pendin
 
 **From then on, the second readings replace the run's readings everywhere in this record:** the decision, the finalist's
 report and the table of cells. The run's readings are kept beside them.
+
+## Amendment, 2026-12-20: the value of unvisited moves inside the tree
+
+**Registered before any game of these cells. Not launched.** It adds two cells, with a directory of their own, and changes
+nothing in the run above. It runs only after the run above has ended, its PUCT match included.
+
+**Changed twice before any game of these cells.** The first version, at 15:27, had four cells of 300 pairs: the option on
+against off with the floor, and the same on the stock scale. Then the run above read F as BETTER at both node counts, so the
+stock-scale cells could no longer change any decision; their time went to the two floor cells, at 500 pairs each. **Then FB was
+read**: BETTER by +96.2 [+70.2, +123.3] at 256 nodes and +214.8 [+185.5, +247.2] at 100, far above F. The next training line would collect
+with the floor and a batch target, subject to stage 3 of the run above and to the training run's own decision ([VO's
+amendment](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md#amendment-of-2026-12-20-line-f-in-place-of-h)). So the base
+was moved to FB, where the option would be used: both seats now have the batch target.
+
+**Question.** Does [`interior_raw_value`](https://github.com/jjoshua2/DeepFin/pull/2061) win games? Below the root, the search
+fills in a value for the moves it has not visited. `mctx` and the paper start from the network's own value of the node. We
+start from the running mean, which already holds the visited moves, so they count twice. The option uses the network's value.
+**Hypothesis:** with the floor at 2 and a target batch of 1, the same net plays clearly better with the option, at 256 or at
+100 nodes.
+
+| Cell, in playing order | Candidate | Reference | Opening pairs | Expected minutes |
+|---|---|---|---:|---:|
+| `FBI_256` | floor 2, target batch 1, option on | floor 2, target batch 1 (the seat FB) | 500 | 21 |
+| `FBI_100` | the same | the same | 500 | 8 |
+
+**GPU time: about 30 minutes**, 29 for the cells and less than one for the smoke. The run above played FB's cells, 300 pairs
+each, in 641.9 and 238.5 seconds, loading included. Scaled to 500 pairs that is 18 and 7 minutes. But there only one seat had the
+batch target. The FB seat searched for 0.0128 and 0.0051 seconds a move, the stock seat for 0.0089 and 0.0036, and search
+was nearly all of the time. Here both seats search at FB's rate, which gives 21 and 8 minutes.
+
+In each cell the option is the only difference between the seats. The net, the openings, the reader and its checks are the
+ones above. The openings are all 500 pairs of the books `a256` and `a100`: the 300 of FB's cells first, then 200 more. The
+deciding yardstick, once per cell:
+
+```sh
+"$PY" "$O/sb_read.py" read "$O" FBI_256
+```
+
+**Rule.** The option helps if it reads BETTER at one node count and not WORSE at the other.
+
+| Result | What follows |
+|---|---|
+| It helps | it is put forward as a collect setting together with the floor and the batch target, in a record of its own. The collector cannot set it yet |
+| It does not help, or a cell is UNREAD | it stays off |
+
+**What to expect.** On 80 positions with this net, searched on CPU one root and one leaf at a time, the option with the
+floor changed the chosen move on 8 at 100 nodes and on 13 at 256. On the stock scale it changed 23 and 25, so with the floor it
+has less to act on. Results that return after every leaf are nearer to FB than to F, but that was not FB's batching. A cell of
+500 pairs resolves about ±19 Elo, and a smaller effect will read NOT RESOLVED. That would not show that the option does
+nothing. If it has no effect at all, one of the two cells still reads BETTER about 5% of the time. Both seats get equal nodes. The option made the tree work about 5% slower at 256 nodes on CPU; the reading gives both seats' seconds.
+
+**A record without the option.** Builds from before the option write no `interior_raw_value`. The reader takes that as the
+option off, so the cells of the run above still read as they were banked, and an interior cell played on such a build is
+refused, because its candidate did not have the option on.
+
+**Commands.** PIN is a commit that has the option and this amendment, with the extensions rebuilt. O is a new directory, not the
+one of the run above, and SB_O is the directory of the run above. The other variables are the same.
+
+```sh
+export SB_O
+STAGE=setup bash "$LAUNCHER" && STAGE=interior bash "$LAUNCHER"
+```
+
+`STAGE=interior` refuses while the run above has no `decision.json`, and while it holds its lock, `$SB_O.lock`: its launcher or
+a match it left behind. A free lock alone would not do, because the launcher also lets go of it when it exits with 8 or crashes.
+The decision is written before the PUCT match, so during that match the lock is the only guard. Otherwise the stage takes that
+lock and holds it until it ends, so the run above cannot start again meanwhile. It plays one smoke of two pairs (the floor, the
+batch target and the option against stock), then the two cells. Recovery is as above: start it again at any time, and a cell
+with a reading is skipped. It exits with 0 when both cells are read, and with 1 when the smoke failed or a cell is UNREAD. The codes 2,
+8 and 143 mean what they mean above. It passes the GPU gate three times.
