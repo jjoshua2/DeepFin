@@ -511,6 +511,9 @@ class SideSearch:
         ):
             raise SystemExit(f"[shape] {self.source}: interior_puct={self.interior_puct!r} must be "
                              "(c_puct > 0, fpu_reduction >= 0)")
+        if self.interior_puct is not None and self.gumbel.get("interior_raw_value"):
+            raise SystemExit(f"[shape] {self.source}: interior_raw_value acts on the Gumbel descent, which "
+                             "interior_puct replaces; the side would record it as on and never read it")
 
     def search_overrides(self) -> dict[str, float | str]:
         """The ``GumbelConfig`` overrides this side searches with, the interior rule included."""

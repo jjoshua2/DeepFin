@@ -1170,6 +1170,8 @@ def _build_engine(
     repetition_draw: str = REPETITION_DRAW_ANY_TWOFOLD,
   # Completed-Q spread floor (UCI `QSpreadFloor`, #1582); 1e-8 = legacy.
     q_spread_floor: float = 1e-8,
+  # The descent's own-value rule (UCI `InteriorRawValue`); False = W/N.
+    interior_raw_value: bool = False,
     vloss_weight: int,
     pucv_vloss_mode: int,
     max_batch: int,
@@ -1208,6 +1210,7 @@ def _build_engine(
             halving_div=halving_div,
             repetition_draw=str(repetition_draw),
             q_spread_floor=float(q_spread_floor),
+            interior_raw_value=bool(interior_raw_value),
             add_noise=False,
             input_history_encoding=input_history_encoding,
             input_extra_features=input_extra_features,
@@ -1278,7 +1281,7 @@ def _build_engine(
       # Startup flags with no path-specific warning of their own: say NO EFFECT
       # when the realized path (pool installed above) cannot read them, or which
       # part of the search it does read them in.
-        engine.announce_inert_startup_options(("repetition_draw",))
+        engine.announce_inert_startup_options(("repetition_draw", "interior_raw_value"))
         return engine
     except BaseException:
         # The caller retains the primary until a complete Engine is returned.
@@ -1466,6 +1469,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Floor on the completed-Q spread the min-max rescale divides by "
              "(#1582). 1e-8 (default) is the legacy epsilon. Also UCI "
              "`QSpreadFloor`.",
+    )
+    p.add_argument(
+        "--interior-raw-value", action="store_true",
+        help="In the descent, complete unvisited moves from the node's raw "
+             "network value (Gumbel MuZero paper, mctx) instead of its running "
+             "mean W/N (default). Classic Gumbel only. Also UCI "
+             "`InteriorRawValue`.",
     )
     p.add_argument(
         "--halving-div", type=int, default=2,
@@ -1668,6 +1678,7 @@ _SEARCH_OPTION_ARG: Mapping[str, str | None] = {
     "fpu_reduction": "fpu_reduction",
     "repetition_draw": "repetition_draw",
     "q_spread_floor": "q_spread_floor",
+    "interior_raw_value": "interior_raw_value",
 }
 
 
@@ -1697,6 +1708,7 @@ class _EngineSearchKwargs(TypedDict):
     vloss_weight: int
     repetition_draw: str
     q_spread_floor: float
+    interior_raw_value: bool
 
 
 def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
@@ -1733,6 +1745,7 @@ def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
         "vloss_weight": int(args.vloss_weight),
         "repetition_draw": str(args.repetition_draw),
         "q_spread_floor": float(args.q_spread_floor),
+        "interior_raw_value": bool(args.interior_raw_value),
     }
 
 

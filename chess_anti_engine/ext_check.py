@@ -88,6 +88,8 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         "GSS_HALVING_REV",
         # start_gumbel_sims takes the trailing q_spread_floor (#1582)
         "GSS_Q_SPREAD_FLOOR_ARG",
+        # ... and the trailing interior_raw_value after it
+        "GSS_INTERIOR_RAW_VALUE_ARG",
         # batch_descend_puct[_tb] take the trailing stop_at_pending
         # (mcts/puct_tb.py descend_until_pending)
         "PUCT_STOP_AT_PENDING_ARG",

@@ -258,9 +258,9 @@ def test_the_remaining_class_rows_match_the_engine(run: _Run) -> None:
     assert _clamped(run, "ClockBatchMarginSigmas")
     assert rows[frozenset({"RPGOpenBudgetFrac"})][1].startswith("refused")
     assert _refused(run, "RPGOpenBudgetFrac")
-    checks = {n for n, f in run.options.items() if f["type"] == "check"}
-    # A combo that is a registry search option (RepetitionDraw) is listed on
-    # the search-options row, which refuses the same way.
+    # A check or combo that is a registry search option (InteriorRawValue,
+    # RepetitionDraw) is listed on the search-options row, which refuses the same way.
+    checks = {n for n, f in run.options.items() if f["type"] == "check"} - set(SEARCH)
     combos = {n for n, f in run.options.items() if f["type"] == "combo"} - set(SEARCH)
     assert rows[frozenset(checks)][2].startswith("kept")
     assert rows[frozenset(combos)][2].startswith("refused")
