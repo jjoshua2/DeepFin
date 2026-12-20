@@ -252,6 +252,7 @@ def test_every_opening_dealt_is_finished_once_or_still_carried(tmp_path: Path) -
     assert len(set(began)) == len(began) == 3 * SETTINGS.games
     two_nets = 0
     left_at: dict[int, dict[str, int]] = {}
+    plies_left: dict[int, dict[str, int]] = {}
     for n, gen in enumerate(gens, 1):
         manifest, games = _manifest(gen), _games(gen)
         assert len(games) == SETTINGS.games
@@ -260,6 +261,8 @@ def test_every_opening_dealt_is_finished_once_or_still_carried(tmp_path: Path) -
         assert (stats["games_in"], stats["games_dealt"], stats["games_left"]) == (
             boards if n > 1 else 0, len(drawn[n - 1]), boards)
         assert sum(stats["rows_by_net"].values()) == manifest["stats"]["rows"]
+        assert stats["first_after_empty_start"] is (n == 1)
+        assert stats["plies_in"] == sum(plies_left[n - 1].values()) if n > 1 else stats["plies_in"] == 0
         assert manifest["outputs"]["carried_games"] == input_ref(gen / "carried")
         if n > 1:
             assert manifest["inputs"]["carried_games"] == input_ref(gens[n - 2] / "carried")
@@ -273,8 +276,10 @@ def test_every_opening_dealt_is_finished_once_or_still_carried(tmp_path: Path) -
             two_nets += len(nets) > 1
             if g["began"]["generation"] < n and nets[-1] == n:  # the net changed where the parent's collect left it
                 assert plies[-1] == left_at[n - 1][g["opening_id"]]
-        left_at[n] = {gm["opening"]["id"]: gm["start_ply"] + len(gm["moves"])
-                      for p in sorted((gen / "carried").iterdir()) for gm in read_games(p)}
+        left = [gm for p in sorted((gen / "carried").iterdir()) for gm in read_games(p)]
+        left_at[n] = {gm["opening"]["id"]: gm["start_ply"] + len(gm["moves"]) for gm in left}
+        plies_left[n] = {gm["opening"]["id"]: len(gm["moves"]) for gm in left}
+        assert stats["plies_left"] == sum(plies_left[n].values())
     assert two_nets > 0
 
 
@@ -282,22 +287,31 @@ def test_a_collect_is_a_function_of_its_sealed_inputs(tmp_path: Path, monkeypatc
                                                       capsys: pytest.CaptureFixture[str]) -> None:
     """Played again from the same parent, or killed and started again, generation 2 is the same generation."""
     _collect(tmp_path / "a", 1)
-    shutil.copytree(tmp_path / "a", tmp_path / "b")  # a fork carries its own copy of the games
+    for fork in ("b", "c"):
+        shutil.copytree(tmp_path / "a", tmp_path / fork)  # a fork carries its own copy of the games
     a = _collect(tmp_path / "a", 2)
-    monkeypatch.setattr(collect_mod, "_merge_procs", lambda *_a: (_ for _ in ()).throw(KeyboardInterrupt))
-    with pytest.raises(KeyboardInterrupt):
-        _collect(tmp_path / "b", 2)
-    monkeypatch.undo()
-    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    killed = tmp_path / "b" / "gen_0002" / "collect" / "procs" / "01"
-    (killed / "done.json").unlink()  # process 1 was killed while it played, process 0 had finished
+    assert "carry_games under --repetition-draw any_twofold" in capsys.readouterr().out
+    for fork in ("b", "c"):
+        monkeypatch.setattr(collect_mod, "_merge_procs", lambda *_a: (_ for _ in ()).throw(KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            _collect(tmp_path / fork, 2)
+        monkeypatch.undo()
+        monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    procs = tmp_path / "b" / "gen_0002" / "collect" / "procs"
+    (procs / "01" / "done.json").unlink()  # process 1 was killed while it played, process 0 had finished
     b = _collect(tmp_path / "b", 2)
     assert "killed while carrying games, so it is played again whole" in capsys.readouterr().out
-    da, db = content_digest(a), content_digest(b)
-    assert (da["content_sha256"], da["games_sha256"]) == (db["content_sha256"], db["games_sha256"])
-    assert _manifest(a)["carried_games"] == _manifest(b)["carried_games"]
+    # A finished process whose saved games are gone is damaged too, and a --redo over the unchanged plan plays it.
+    (tmp_path / "c" / "gen_0002" / "collect" / "procs" / "00" / collect_mod.CARRIED_GAMES).unlink()
+    c = _collect(tmp_path / "c", 2, redo=True)
+    assert f"{collect_mod.CARRIED_GAMES}: missing" in capsys.readouterr().out
+    for other in (b, c):
+        da, do = content_digest(a), content_digest(other)
+        assert (da["content_sha256"], da["games_sha256"]) == (do["content_sha256"], do["games_sha256"])
+        assert _manifest(a)["carried_games"] == _manifest(other)["carried_games"]
+        assert list((other.parent).glob("collect.discarded_*"))  # moved aside, not deleted
     assert _manifest(b)["stats"]["procs_resumed"] == [0]
-    assert list((b.parent).glob("collect.discarded_*"))  # moved aside, not deleted
+    assert _manifest(c)["stats"]["procs_resumed"] == [1]
 
 
 def test_games_are_never_dropped_or_played_on_under_other_rules(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
@@ -308,6 +322,13 @@ def test_games_are_never_dropped_or_played_on_under_other_rules(tmp_path: Path, 
                         ({"collect_procs": 3}, "collect_procs changed")):
         with pytest.raises(ValueError, match=why):
             _collect(root, 2, settings=replace(SETTINGS, **change))
+    real_arch = collect_mod._arch
+    with pytest.MonkeyPatch.context() as mp:  # a net whose inputs are encoded otherwise
+        mp.setattr(collect_mod, "_arch", lambda ck: {**real_arch(ck), "history_rep_fix": True})
+        with pytest.raises(ValueError, match="arch history_rep_fix changed"):
+            _collect(root, 2)
+    with pytest.raises(ValueError, match="syzygy changed"):  # another tablebase route
+        collect_mod.games_carried_in(root / "gen_0002" / "collect", 2, replace(SETTINGS, syzygy="/tables"))
     assert not (root / "gen_0002").exists()
     file = gen / "carried" / "01.npz"
     sealed = file.read_bytes()
@@ -361,3 +382,13 @@ def test_a_run_trains_on_carried_games(tmp_path: Path, monkeypatch: pytest.Monke
     assert ledger["1"]["histogram"] == {"2": ledger["1"]["trainable_rows"]}
     with pytest.raises(SystemExit, match="carry_games"):
         simple_rl_loop.main([a for a in argv if a != "--carry-games"])
+    # A training arm can reference a collect that carried games (its carried/ directory verified like the shards).
+    gen0 = ["--init-checkpoint", str(run / "gen_0000" / "model.pt")]
+    i = argv.index("--random-init")
+    arm = ["collect", *argv[1:i], *gen0, *argv[i + 3:], "--generation", "1", "--collect-from", str(run)]
+    j = arm.index("--generations")
+    del arm[j:j + 2]
+    arm[arm.index(str(run))] = str(tmp_path / "arm")
+    assert simple_rl_loop.main(arm) == 0
+    reference = _manifest(tmp_path / "arm" / "gen_0001" / "collect")
+    assert reference["outputs"]["carried_games"] == _manifest(run / "gen_0001" / "collect")["outputs"]["carried_games"]

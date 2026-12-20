@@ -502,16 +502,23 @@ def previous_cursor(gen_dir: Path, generation: int) -> dict[str, Any] | None:
     return cursor
 
 
-# What a game carries into the next collect must be played on under the rules it was played under.
+# What a game carries into the next collect must be played on under the rules it was played under, and its stored
+# rows (inputs encoded by the previous net's arch) must mean what the next generation's rows mean. ``syzygy`` names the
+# tablebase route (strict or not) that ends and scores the game.
 CARRY_RULES = ("max_plies", "draw_rule", "resign_threshold", "resign_consecutive", "resign_min_ply",
-               "resign_playthrough", "collect_procs")
+               "resign_playthrough", "collect_procs", "syzygy")
+# The arch fields that decide how a position is encoded and a policy indexed, with the value an arch without one means.
+CARRY_ARCH = {"input_history_encoding": None, "input_extra_features": None, "history_rep_fix": False,
+              "policy_encoding": "lc0_1858"}
 
 
-def games_carried_in(gen_dir: Path, generation: int, settings: CollectSettings) -> list[dict[str, Any]]:
+def games_carried_in(gen_dir: Path, generation: int, settings: CollectSettings,
+                     arch: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """The unfinished games the previous generation's sealed collect left, per collect process: ``{"path", "sha256",
     "openings"}`` each, [] when it left none (a generation played without ``carry_games``, or the first one).
 
-    Refused: games that this collect would drop (``carry_games`` off) or could not play on as they were played."""
+    Refused: games that this collect would drop (``carry_games`` off) or could not play on as they were played
+    (with ``arch``, the net's: also a changed input encoding)."""
     from chess_anti_engine.simple_rl.common import read_manifest
 
     previous = Path(gen_dir).parent.parent / f"gen_{int(generation) - 1:04d}" / "collect"
@@ -526,6 +533,9 @@ def games_carried_in(gen_dir: Path, generation: int, settings: CollectSettings) 
         raise ValueError(f"{where}: without carry_games they would be dropped, which favours short games")
     played = {**COLLECT_SETTINGS_ADDED_SINCE, **manifest["config"]["settings"]}
     changed = [k for k in CARRY_RULES if played[k] != getattr(settings, k)]
+    if arch is not None:
+        before = manifest["config"].get("arch") or {}
+        changed += [f"arch {k}" for k, default in CARRY_ARCH.items() if before.get(k, default) != arch.get(k, default)]
     if changed:
         raise ValueError(f"{where} under other rules ({', '.join(changed)} changed): they cannot be played on")
     if max(len(c["openings"]) for c in carried) > int(settings.concurrency):
@@ -1400,8 +1410,13 @@ def _spec_state(spec: ProcSpec, cached: tuple[str, dict[str, Any] | None, str | 
     if spec.settings.carry_games:
         if state[0] == "ordinary":  # it keeps no journal: which games finish depends on every ply before
             return "damaged", None, f"{spec.proc_dir}: killed while carrying games, so it is played again whole"
-        if done is not None and sha256_file(spec.proc_dir / CARRIED_GAMES) != done["carried"]["left_sha256"]:
-            return "damaged", None, f"{spec.proc_dir / CARRIED_GAMES}: sha256 differs from done.json's"
+        if done is not None:
+            try:
+                same = sha256_file(spec.proc_dir / CARRIED_GAMES) == done["carried"]["left_sha256"]
+            except Exception as exc:  # missing: damage, played again whole; unreadable: refused (_read_damage)
+                return "damaged", None, _read_damage(exc, spec.proc_dir / CARRIED_GAMES)
+            if not same:
+                return "damaged", None, f"{spec.proc_dir / CARRIED_GAMES}: sha256 differs from done.json's"
     return state
 
 
@@ -2396,7 +2411,7 @@ def _leave_carried(spec: ProcSpec, carry: Any) -> dict[str, Any]:
     write_games(path, [{**g, "opening": spec.openings[g["index"]],
                         **_game_origin(spec, carry, g["index"], g["start_ply"])} for g in carry.left])
     _make_durable(spec.proc_dir, [path])
-    return {"taken": [g["opening"]["id"] for g in carry.taken],
+    return {"taken": [g["opening"]["id"] for g in carry.taken], "taken_plies": sum(len(g["moves"]) for g in carry.taken),
             "left": [spec.openings[g["index"]]["id"] for g in carry.left], "left_sha256": sha256_file(path),
             "left_plies": sum(len(g["moves"]) for g in carry.left), "save_seconds": time.perf_counter() - t0}
 
@@ -2794,7 +2809,13 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     for line in cycle_log:
         print(f"[simple_rl] {line}", flush=True)
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
-    carried_in = games_carried_in(gen_dir, generation, settings)
+    arch = _arch(checkpoint)
+    carried_in = games_carried_in(gen_dir, generation, settings, arch)
+    if settings.carry_games and settings.repetition_draw == "any_twofold":
+        print(f"[simple_rl] WARNING generation {generation}: carry_games under --repetition-draw any_twofold: a "
+              "search may reuse an equal position's value from the last plies' tree, which a generation boundary "
+              "empties, so a game played across it is not exactly the game one long collect would play "
+              "(in_tree_twofold: exact)", flush=True)
     if settings.carry_games:
         plan["carried_in"] = [c["sha256"] for c in carried_in]
     pid = build_stockfish_controller(settings)
@@ -2846,7 +2867,6 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     write_json_atomic(gen_dir / PLAN, plan)
     starts_path = gen_dir / "starts.txt"
     starts_path.write_text("".join(row["line"] + "\n" for row in openings))
-    arch = _arch(checkpoint)
     cfg = build_configs(settings, arch, starts_path)
 
     if settings.collect_devices:
@@ -2989,7 +3009,11 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             by_net.update(r["carried"]["rows_by_net"])
         stats["carried"] = {"games_in": sum(len(c["openings"]) for c in carried_in), "games_dealt": len(openings),
                             "games_left": sum(len(c["openings"]) for c in carried_out),
+                            # Plies played in this generation = the finished games' plies - plies_in + plies_left.
+                            "plies_in": sum(r["carried"]["taken_plies"] for r in records),
                             "plies_left": sum(r["carried"]["left_plies"] for r in records),
+                            # Its finished games are the shorter ones: leave it out of length, draw and resign readings.
+                            "first_after_empty_start": not carried_in,
                             "rows_by_net": dict(sorted(by_net.items(), key=lambda kv: int(kv[0])))}
     stats["gpu_memory_check"] = vram
     stats["duplicate_game_ids"] = int(sum(n - 1 for n in Counter(
