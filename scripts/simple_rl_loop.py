@@ -232,7 +232,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
         search_heads_only=a.search_heads_only, short_value_horizons=a.short_value_horizons,
-        collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
+        carry_games=a.carry_games, collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
     )
 
 
@@ -571,7 +571,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # before --w-short-value trained none.
                        "short_value_horizons": "", "w_short_value": 0.0, "short_value_horizon": 8,
                        # Every run before --gumbel-target-batch searched with the C default batch.
-                       "gumbel_target_batch": 0}
+                       "gumbel_target_batch": 0,
+                       # Every run before --carry-games played each generation's games to their end.
+                       "carry_games": False}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -1120,6 +1122,11 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "point of view, with the final outcome past the last ply. Full and fast plies both enter "
                         "the average; rows are still written for full plies only. The games played are unchanged. "
                         "Default '' = off (rows as before). Trained by --w-short-value")
+    c.add_argument("--carry-games", action="store_true",
+                   help="do not drain: keep every board occupied until --games games have finished, save the unfinished "
+                        "ones with the generation, and play them on in the next one with its net. No game is dropped. "
+                        "Needs --no-tree-reuse. Pinned, off by default: a run with unfinished games cannot switch it off. "
+                        "The first generation after an empty start finishes the shorter games (once)")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "

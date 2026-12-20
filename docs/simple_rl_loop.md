@@ -775,6 +775,38 @@ granularity from its verified shards:
   full validated load, which cannot see a chunk replaced by a different valid
   blosc frame; such a shard is kept until the seal's statistics read it.
 
+**Games that outlive a generation (`--carry-games`, off by default).** Without it
+a collect deals `--games` openings and plays all of them to their end, the last
+ones on emptying boards. With it every board stays occupied until each process
+has finished its share of the games. The games still being played are saved with
+the generation (`carried/<process>.npz`), and the next collect plays them on with
+its own net. No game is dropped, and more boards a process cost no longer tail.
+
+- A generation still holds exactly `--games` games: the ones that ENDED in it.
+  After the first one it also starts exactly that many. The first one deals
+  `--collect-procs` x `--concurrency` openings more and finishes the shorter games
+  (768 boards, 3,840 games, simulated: 70.3 plies a game against 73.3, draws
+  10.2% against 11.5%). This happens once a chain. Leave that generation out of
+  any reading of game length, draws or resignations.
+- Each line of `games.jsonl` names where the game `began` and its `nets`
+  (`[first ply, generation]`). `stats.json` `carried` counts the games that came
+  in, were dealt and were left, and the rows by the net that searched them. A
+  row's policy target comes from one net; the game's result labels all its rows.
+- The saved games are sealed like the shards (`outputs.carried_games`), and are an
+  input of the next collect. So a collect stays a function of sealed files: a
+  process killed while it played is moved aside and played again whole, with no
+  journal. `<run>/STOP` acts when the generation is finished.
+- A split changes nothing by itself: with the same net, calls split at
+  generation boundaries give the moves and rows of one long call, bit for bit
+  (`tests/test_simple_rl_carry.py`; also run once at 128, 192 and 256 boards).
+  This holds under `--repetition-draw in_tree_twofold`. Under `any_twofold` a
+  search may reuse the value of an equal position from the last few plies' tree,
+  which a split empties: 10 of 8,554 searches differed, and no move.
+- Refused: tree reuse, Stockfish opponents, switching it off while games are
+  unfinished, and changing the process count, ply cap, draw rule or resign rule
+  between two generations. `--concurrency` may grow.
+- A fork of a run must copy `carried/` with the parent's last collect.
+
 **Three ways to stop a collect:**
 
 | Stop | How | Unbiased? | Cost |

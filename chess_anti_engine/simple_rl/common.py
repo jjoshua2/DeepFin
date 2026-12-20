@@ -57,6 +57,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "short_value_horizons": "",
     # Before the key every collect searched with the C default batch (SearchConfig.gumbel_target_batch 0).
     "gumbel_target_batch": 0,
+    # Before the key every collect played its games to their end.
+    "carry_games": False,
 }
 
 
