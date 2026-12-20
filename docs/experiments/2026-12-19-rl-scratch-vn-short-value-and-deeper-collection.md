@@ -1,6 +1,18 @@
 # 2026-12-19 · VN · Do a short-term value target or doubled collection searches clearly help the scratch main line, and does VK's gain repeat?
 
-**Registration, before any GPU work. Not launched.** Nothing is launched by this record; a coordinator who did not
+**[Verdict on 2026-12-20](#verdict-on-2026-12-20): neither arm reads CLEAR GAIN; nothing is adopted and the main line
+stays M.** At 256 simulations against M at equal elapsed time, with the registered bound: H (collection at 32 / 200
+searches) **NO CLEAR GAIN**, +15.89 Elo [−5.08, +36.87]; T (short-term value target) **NO CLEAR GAIN**, +3.39 [−17.94,
++24.73]. That is not evidence of no effect. The machine restarted during the run and one generation of H was replayed
+([below](#the-restart-and-what-the-counters-leave-out)).
+
+**Launched 2026-12-19 12:37 as run `VN-20261219`; finished 20:58, 61 generations; panel read 2026-12-20 05:21.** Pin:
+main commit `842a63d732b4e17ccb409a8465e73eb12badb7fa`, the merge of #2056. Parent: run `VK-20261218`, end seal
+`61003cbb502ce19d5591749d15c9ff8c3122d37bc1550936ee4f6fd83a7c34e6`, so B = 375: M and T run generations 376–399 and H
+376–388. The registration below is unchanged apart from its "Not launched" status; where it says that nothing is
+launched, it speaks of the time before the launch.
+
+**Registration, before any GPU work.** Nothing is launched by this record; a coordinator who did not
 write it reviews, merges and starts it. It follows [VK](2026-12-18-rl-scratch-vk-katago-arms.md) and implements,
 in one interleaved run, wave 2 of step 1 and step 2 of the
 [plan](2026-12-18-rl-scratch-katago-arms-then-depth-plan.md). It is also what VK's Recovery section says is
@@ -693,3 +705,231 @@ processes and 200 / 32), and the four-key summary form at the boundary. It is bu
   chunks with far older nets.
 - **Every rejected generation is terminal for the run**, as in VK; only a false-resignation stop of a line other
   than M is per-line.
+
+## Verdict on 2026-12-20
+
+**No arm reads CLEAR GAIN; nothing is adopted; the main line stays M** (`next_main_line` M, `clear_gains`, `combine`
+and `unread_arms` empty). No W line ran, so there was no gain of VK to repeat. Each arm minus M over 1,600 opening
+pairs a side, with the registered bound `1.96 · sqrt(SE² + 50)`:
+
+| Arm | Verdict | 256 simulations (deciding, vs 768 nodes) | 100 simulations (reported, vs `UCI_Elo` 2350) | Word at 100 | Generations read: arm / M | Time gap, arm minus M |
+|---|---|---:|---:|---|---|---:|
+| **H** (32 / 200 collection searches) | **NO CLEAR GAIN** | +15.89 [−5.08, +36.87] | −3.29 [−24.92, +18.34] | NO CLEAR GAIN | 385–388 / 394–397 | +0.28% |
+| **T** (short-term value target) | **NO CLEAR GAIN** | +3.39 [−17.94, +24.73] | +13.12 [−8.03, +34.26] | NO CLEAR GAIN | 395–398 / 396–399 | −0.78% |
+
+At equal generations (reported, deciding nothing), the arm's last four against M's nets of the same numbers:
+
+| Arm | 256 simulations | 100 simulations | Words | Generations |
+|---|---:|---:|---|---|
+| H | +12.59 [−8.27, +33.45] | +4.06 [−17.77, +25.89] | NO CLEAR GAIN, both | 385–388 |
+| T | +3.97 [−17.17, +25.11] | +14.85 [−6.42, +36.13] | NO CLEAR GAIN, both | 396–399 |
+
+**The plain interval of H at 256, ±1.96·SE only, is [+0.15, +31.64] and just excludes zero. That is not the registered
+rule**: it leaves out the difference between two snapshots of one line, which the bound adds on purpose. The word is NO
+CLEAR GAIN.
+
+| Line, last generation | Scores of the four at 256 | Score at 256 | W/D/L at 256 | Scores of the four at 100 | Score at 100 | W/D/L at 100 |
+|---|---|---:|---|---|---:|---|
+| H, 388 | 0.5631 / 0.5487 / 0.5481 / 0.5713 | 0.5578 | 1641/288/1271 | 0.6081 / 0.5863 / 0.5675 / 0.5925 | 0.5886 | 1758/251/1191 |
+| M, 397 (H's control) | 0.5331 / 0.5238 / 0.5450 / 0.5387 | 0.5352 | 1561/303/1336 | 0.5631 / 0.5956 / 0.6338 / 0.5794 | 0.5930 | 1780/235/1185 |
+| T, 398 | 0.5581 / 0.5619 / 0.5531 / 0.5425 | 0.5539 | 1624/297/1279 | 0.6081 / 0.5931 / 0.6062 / 0.5913 | 0.5997 | 1803/232/1165 |
+| M, 399 (T's control) | 0.5312 / 0.5606 / 0.5525 / 0.5519 | 0.5491 | 1603/308/1289 | 0.6088 / 0.5906 / 0.5875 / 0.5381 | 0.5813 | 1744/232/1224 |
+| M, 388 (equal generations with H) | 0.5200 / 0.5625 / 0.5244 / 0.5525 | 0.5398 | 1580/295/1325 | 0.5831 / 0.5781 / 0.5975 / 0.5731 | 0.5830 | 1738/255/1207 |
+| T, 399 (equal generations with M) | 0.5719 / 0.5656 / 0.5387 / 0.5425 | 0.5547 | 1632/286/1282 | 0.6169 / 0.6119 / 0.5825 / 0.5969 | 0.6020 | 1813/227/1160 |
+
+| Arm − M, time-matched | Block differences at 256 | SE | SD of blocks | Plain ±1.96·SE at 256 | Block differences at 100 | SE | SD of blocks | Plain ±1.96·SE at 100 |
+|---|---|---:|---:|---|---|---:|---:|---|
+| H | +21.0 / +17.5 / +2.2 / +22.9 | 8.03 | 9.41 | [+0.15, +31.64] | +32.2 / −6.7 / −48.1 / +9.4 | 8.47 | 33.86 | [−19.89, +13.31] |
+| T | +18.8 / +0.9 / +0.4 / −6.6 | 8.27 | 10.84 | [−12.82, +19.61] | −0.5 / +1.8 / +13.5 / +37.6 | 8.15 | 17.43 | [−2.85, +29.08] |
+
+**Pilot.** Both start rungs were in band at the first step. On openings 2200–2399 (400 games a net, last generation of
+each line), M / T / H scored 0.5638 / 0.6188 / 0.5725 at 256 against n768 and 0.5763 / 0.5663 / 0.5650 at 100 against
+e2350. No pilot game is in the panel.
+
+### Elapsed time and the time match
+
+| Line | Generations | Elapsed job time | Over M's total | Mean a generation |
+|---|---:|---:|---:|---:|
+| M | 24 | 9,237.3 s | – | 384.9 s |
+| T | 24 | 9,538.1 s | +3.3% | 397.4 s |
+| H | 13 | 8,507.7 s | −7.9% | 654.4 s |
+
+One H generation cost 1.70 of M's, not the 1.82 that `N_H` was set from, so H ended earlier than planned (0.921 of M's
+time, planned 0.986) and is read against B+19 … B+22. At 1.70 the registered rule would have given 14 generations. The
+time match is what this case was written for. H's last net had 0.28% more time than M's; averaged over the four, H had
+3.9% of t\* less, 0.9 of an M generation.
+
+**Elapsed time a generation before and after the restart.** Other work, not part of this run, kept about 6 to 7 CPU
+cores busy beside it after the restart (the operator's log). The generations did not get slower; every line got faster:
+
+| Mean seconds a generation | M | T | H |
+|---|---:|---:|---:|
+| Before (M and T 376–390, H 376–382) | 401.4 (359–488) | 415.6 (366–587) | 698.2 (638–766) |
+| After (M and T 391–399, H 383–388) | 357.4 (337–389) | 367.1 (351–391) | 603.4 (581–628) |
+| Change | −10.9% | −11.7% | −13.6% |
+
+M had slowed from 363 s (376) to 453 and 488 s (389 and 390) before the restart. The files do not say why, nor what the
+CPU jobs cost; without them the later generations might have been faster still. The change fell on all three lines by
+similar amounts, as the interleave intends: T over M was +3.6% before and +2.7% after, and H's mean over M's 1.74 and
+1.69.
+
+### The restart, and what the counters leave out
+
+**The machine restarted at 17:43 on 2026-12-19, during H's generation 383.** That job had started at 17:32:12 and
+written 2,969 of its 3,840 games; its last file write was at 17:40:38. The run was resumed with the registered `resume`
+command at 18:01 (second attempt record 18:02:12). The resume moved the open request, the launch log and the partial
+generation to `aside/01`, and generation 383 was replayed whole (606.9 s). **The replay is the same job**: all 2,969
+games of the interrupted collect are in the sealed generation, record for record identical, so it was not a second
+draw.
+
+**`verify` prints two attempts, but no replay and no lost time**: `replays` 0, `replayed_jobs` [], `interrupted_ns` 0
+and `lost_s` 0 for H. Two causes, read from `scripts/vn_control.py`:
+
+- `replays` and `replayed_jobs` count only children that failed after admission. A job stopped by anything else is
+  outside them by design.
+- `interrupted_ns` and `lost_ns` are meant to hold the time of interrupted attempts, and here they do not. **This is a
+  reporting defect.** They are summed over the end seal's job records, and a job's record is written only after its
+  child has ended (`Run.job`). When the host goes down the supervisor dies with the child, no record exists, and
+  `move_aside` takes the log away. An interruption by a marker or signal does leave a record and is counted. After a
+  host loss the only traces are the second attempt, its `aside` list and the files there. VM's and VK's supervisors sum
+  the same way. No code is changed here.
+
+**It does not touch the verdict.** The registered time match uses the job that produced each generation; "failed and
+interrupted attempts and gate refusals are not in it". So H's 8,507.7 s is the registered figure and correctly leaves
+the lost work out. That work took at least 506 s (to the last file write) and at most 689 s (to the restart). Had it
+been charged to H:
+
+| Charged to H | H's total over M's | M's generations read | Time gap |
+|---|---:|---|---:|
+| nothing (registered) | 0.921 | 394–397 | +0.28% |
+| 506 s | 0.976 | 395–398 | +1.57% |
+| 689 s | 0.996 | 396–399 | −0.44% |
+
+The match stays far inside the 10% tolerance in each case, but it would have read later nets of M (the choice changes
+at 547 s). Against M's 396–399, which were played for T, H is +6.15 [−15.03, +27.33] at 256 and +5.16 [−16.13, +26.46]
+at 100: the same words, with a smaller point at 256. Not all cells for 395–398 were played, so that reading does not
+exist. Neither is registered and neither decides anything.
+
+### Validity
+
+- **Run.** `VN-20261219`, claimed 12:37:24, end seal written 20:58:11, supervisor exit 0. 61 generations of 3,840
+  games; two attempts; one gate refusal (before M-397, 6.3 s and a 20 s wait); no failed or recovered job and no
+  stopped line. Job time 7.66 h inside 8.35 h. Start seal sha256
+  `840c0315458885e75944b373664bdc25d339ee77aba538d34966cee8bb2b8a52`, end seal
+  `ae8011e86f9dd185801fb8125c9fb34b922babc7969721f7e2af7fdf2c129031`, permit `bd39de9f…87ea`.
+- **`verify`** exited 0 (output sha256 `76c01c2d…35ef`).
+- **Identity and forks.** The identity collect has no differences. **T's and M's first-generation games are equal**
+  (`first_generation_games`, both `3c92e78f…86f0`), so T changed what a row stores and not a game. H is in no group.
+- **T's coverage.** The target is on every stored row in all 24 generations (share 1.0; 68,592 to 71,789 rows), with no
+  gap of any cause; the floor was 0.99.
+- **Levers.** Every generation passed its check in the child and in the supervisor.
+- **Wrong resignations** among the games played through (stop: Wilson lower bound above 2.5%), with each line's largest
+  bound: M 89 of 6,612 (1.11%), T 85 of 6,545 (1.24%), H 28 of 3,564 (0.57%).
+- **Panel.** The operator's block is byte-identical to the registered one (sha256 `4b2073ee…6f8e`). It ran once,
+  21:07–05:21, exit 0; decision sha256 `35f7a3fdf839a3616ee1a2920196d8da5bdec0b5aa3add7662b720864a284988`. All 192
+  panel cells and 12 pilot cells are sealed. One pilot cell was refused twice at the GPU gate before any work; no cell
+  was replayed. 38,400 panel games, all finished (22,570 by the rules, 15,830 by tablebase). Match time 2.70 h (100)
+  and 4.43 h (256), 40% over the 5.1 h budgeted for the two, and 0.37 h for the pilot. Both players search a fixed
+  number of nodes, so a slower clock does not change their budgets.
+- **Recount.** A separate recount for this verdict, from the game files only with the estimator re-implemented, gives
+  every point, SE, bound, interval, block difference and block SD of the four contrasts in the decision file exactly.
+
+### Deviations during the run
+
+- **The restart and the replay**, above. The resume was started from outside the coordinating session, with the
+  registered command.
+- **Unrelated CPU work ran beside the run** after the restart, above. The operator's log records no bulk copy on the
+  run's disk during the run.
+- **Operator readings**: those after rounds 2, 4 and 12 are in the operator's log, for T as elapsed time over M's
+  (+0.2%, +2.0%, +2.6%) and for H only as the cost of one generation over M's (+75.5% at round 2, +84.2% at round 12,
+  when five were done). None is there for round 18; from the end seal T is at +3.3%. H's elapsed time over M's, from
+  the end seal after its 1st, 2nd, 6th and 9th generations, which follow rounds 2, 4, 12 and 17 (none follows round
+  18), is 0.866 / 0.949 / 0.905 / 0.904. No reading would have called for anything.
+- **The registration is wrong on one point: target entropy is recorded.** It says that no sealed generation holds it.
+  Every collect's `stats.json` has `target_entropy`, so the sharpening of H's target is reported below.
+
+### Mechanism readings (deciding nothing)
+
+**T. The term was trained every generation; a better main value head is not seen.**
+
+| Held-out rows of T's newest generation | 376 | 377 | 381 | 387 | 393 | 399 | Mean of 377–399 | Last 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Short-value CE before the phase | 1.099 | 0.756 | 0.771 | 0.793 | 0.771 | 0.772 | 0.773 | 0.771 |
+| CE after the phase | 0.752 | 0.753 | 0.774 | 0.801 | 0.759 | 0.767 | 0.772 | 0.770 |
+| CE of the averaged weights | 0.854 | 0.765 | 0.768 | 0.787 | 0.758 | 0.763 | 0.767 | 0.764 |
+| Target entropy (the floor of the CE) | 0.676 | 0.682 | 0.700 | 0.717 | 0.699 | 0.704 | 0.703 | 0.702 |
+| KL of target to head, averaged weights | 0.179 | 0.083 | 0.068 | 0.070 | 0.058 | 0.059 | 0.065 | 0.061 |
+
+- Most of the head's learning is in its first phase. After that the KL falls slowly. The head's parameter norm rose
+  from 9.25 to 21.89 and was still rising. The training loss of the term was 0.777 / 0.753 / 0.754 at 376 / 387 / 399;
+  on the phase's first batch it went from 1.061 to 0.733 in generation 376 and from 0.754 to 0.744 in 399.
+- The term's mean share of the trunk gradient was 0.127 before the phase and 0.113 after it (SD 0.07; policy 0.710 and
+  0.738, value 0.163 and 0.148). Its gradient norm over the value term's after the phase had median 0.64 and ran from
+  0.17 to 2.60, so the second smoke's 1.73 was inside the scatter and not a trend. The value term's share was lower
+  than on M, paired by generation: −0.022 ± 0.018 before and −0.040 ± 0.018 after (one standard error). A third term
+  lowers the other two shares by arithmetic alone; counted over policy and value only, T minus M is +0.005 ± 0.022 and
+  −0.019 ± 0.021, so no shift between those two is resolved.
+- The adaptive clip cut 6.8% of T's steps, 5.5% of M's and 5.9% of H's.
+- **Held-out value NLL of the `wdl` head, T minus M: −0.005 ± 0.011.** The mechanism the hypothesis names, a main value
+  head that improves faster, is not resolved. Policy CE: −0.012 ± 0.007.
+
+**H. The target is sharper, as expected.**
+
+| Mean over the line's collects | M | T | H |
+|---|---:|---:|---:|
+| Entropy of the policy target (full rows) | 0.186 | 0.188 | 0.136 |
+| KL of target to prior | 1.107 | 1.100 | 1.350 |
+| Entropy of the prior | 1.239 | 1.235 | 1.391 |
+| Target's top move is the prior's | 0.564 | 0.566 | 0.500 |
+| Simulations a generation, millions | 10.37 | 10.44 | 20.80 |
+| Rows / plies a game | 69,875 / 88.7 | 70,288 / 89.2 | 70,099 / 88.8 |
+
+H's prior became less sharp as it trained: entropy 1.238 in its first collect, 1.411 in its last.
+
+| Mean a generation | Held-out EMA policy CE, all / last 8 | Held-out EMA value NLL, all / last 8 | Probe KL | Updates | Collect s | Timed updates s | Whole job s |
+|---|---|---|---:|---:|---:|---:|---:|
+| M | 1.293 / 1.287 | 0.769 / 0.767 | 0.035 | 259.9 | 282.1 | 34.6 | 384.9 |
+| T | 1.281 / 1.298 | 0.764 / 0.768 | 0.033 | 261.5 | 291.0 | 35.8 | 397.4 |
+| H | 1.473 / 1.460 | 0.753 / 0.759 | 0.035 | 260.9 | 545.1 | 37.8 | 654.4 |
+
+H's policy CE is 0.177 ± 0.011 above M's at the same generation number, in 13 of 13, and its value NLL −0.018 ± 0.017.
+At the time-matched fours: CE 1.454 against 1.289, NLL 0.743 against 0.782. These losses are measured on each line's
+own new games, and H's policy loss against its own 200-search target, so none of this is a comparison on common
+positions or a sign that H's policy is worse.
+
+### What this shows, and what it does not
+
+- **The absence of a clear gain is not evidence of no effect.** The bound is about ±21 Elo, and the registration said
+  that a technique that trains slightly faster would read this way.
+- **H** is open. At 256 the interval allows anything from −5 to +37. If H's true gain were exactly its point, this
+  design would read CLEAR GAIN about one time in three. The point also depends on which of M's nets it is read against:
+  against M's 396–399, two generations later, it is +6.15 [−15.03, +27.33] (not registered; see [the
+  restart](#the-restart-and-what-the-counters-leave-out)). At 100 the point is −3.3 and its four blocks spread over 80
+  Elo (SD 34, against about 17 expected from the openings alone), so the two depths do not support each other. The
+  earlier depth arms also read positive at 256, on full moves only and without a verdict at equal cost (+9.0). That is
+  context and not a second reading of this arm.
+- **T** is unresolved around zero at 256. A gain above about +25 is outside the interval at 256, and above about +34 at
+  100.
+- **Deeper data is not shown better per generation either**: at equal generations H reads NO CLEAR GAIN as well.
+- **Pace of line M, observation only.** VK's panel played M's 372–375 on the same openings at the same rungs. M's
+  396–399 minus those is +10.2 [−10.9, +31.2] at 256 and +10.8 [−10.3, +31.8] at 100 with the registered bound, about
+  +0.4 Elo a generation; both include zero. Not registered, and it decides nothing.
+
+**Limits.** One run, one seed and one fork a line. T was tried at one weight and one horizon, on a reused head, for 24
+generations. H differs from M in the number of collect processes as well as in searches, and had 13 generations of
+updates. Both arms are read against line M, with different nets of it in each block. Stockfish at these two settings is
+the only opponent, no direct match between the lines was played, and the two depths use different opponents, so their
+Elo figures are not on one scale. The snapshot term in the bound is an earlier run's estimate.
+
+**What follows.** The main line is M's generation-399 boundary, with the recipe unchanged: 16 / 100 collection searches
+and no short-term value term. In the [plan](2026-12-18-rl-scratch-katago-arms-then-depth-plan.md), step 2 is read and
+did not adopt the deeper collection, which is the first of the two conditions for building a PUCT collector (step 3b).
+The run after this one needs its own registration, a supervisor that accepts a VN parent, and a stated source for its
+pilot openings (see [Recovery](#recovery) and the [yardstick](#deciding-yardstick)). The counter defect above should be
+fixed in the supervisor that run uses.
+
+Evidence: `operations/VN-20261219/` (`start.json`, `end.json`, `attempts/`, `aside/01/`, `jobs/`, each generation's
+manifests and statistics), `operations/VN-20261219-panel/` (`decision.json`, `cells/`, `pilot/`, the cell logs) and
+`operations/VN-job/` (`driver.log`, `resume1.log`, `verify1.log`, `chain2.log`, `panel_block.sh`, `panel.log`). The
+coordinating session's operator log, which is kept outside these directories and is not published, is the only source
+for the CPU work beside the run, the absence of a bulk copy, the operator readings and who started the resume.
