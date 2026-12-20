@@ -16,6 +16,11 @@ left as written.
 [VK's verdict](2026-12-18-rl-scratch-vk-katago-arms.md#verdict-on-2026-12-19)); wave 2 runs as part of
 [VN](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md) (registered, not launched).
 
+**2026-12-20:** wave 2 and step 2 read in VN: neither the short-term value target (arm T) nor the deeper collection (32
+/ 200 searches) reads CLEAR GAIN at equal time, so neither is adopted, the main line stays M, and step 3b's first
+condition is not met ([VN's
+verdict](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md#verdict-on-2026-12-20)).
+
 **Owner direction (2026-12-18).** The project does not go the SL-only or outside-data route: no further SL-base
 experiments ([SLP](2026-12-17-rl-slp-sl-base-scratch-recipe.md) stays DROP). Stockfish-mix games stay parked
 ([VS10](2026-12-10-rl-scratch-gumbel-arm-vs10-stockfish-tenth.md): harm at one depth, not adopted). The gap to
