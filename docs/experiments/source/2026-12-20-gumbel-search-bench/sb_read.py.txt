@@ -6,10 +6,12 @@
     sb_read.py prepare <O> <cell>       make the cell's directory and openings; print the match arguments, NUL separated
     sb_read.py read <O> <cell>          the cell's reading; exit 1 when it is not valid
     sb_read.py decide <O>               all readings and the registered rule
+    sb_read.py reread <O>               after the run: every counted cell read again into O/readings_reread/, with the plan
+                                        and the decision derived from those readings (amendment of 2026-12-20)
 
 O holds net.pt, book_*.txt, cells/ and readings/. A cell is one match, candidate seat against reference seat, with one net.
 """
-import collections, hashlib, json, math, os, statistics, sys
+import collections, contextlib, fcntl, hashlib, io, json, math, os, statistics, sys
 
 NET = "945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c"
 POOL, MAX_PLIES = 256, 600
@@ -52,15 +54,25 @@ def load(path):
         return None
 
 
+# Where the readings and the plan are, inside O. `reread` points both at a new folder; the run uses these two.
+READINGS, PLAN = "readings", "plan.json"
+REREAD = "readings_reread"
+
+
 def reading(o, name):
     """The cell's valid reading, or None."""
-    r = load(f"{o}/readings/{name}.json")
+    r = load(f"{o}/{READINGS}/{name}.json")
     return r if r and r.get("verdict") not in (None, "UNREAD") else None
 
 
 def unread(o, variant):
     """Whether a cell of the variant against stock was played and has no valid reading."""
-    return any(os.path.exists(f"{o}/readings/{variant}_{n}.json") and not reading(o, f"{variant}_{n}") for n in (256, 100))
+    return any(os.path.exists(f"{o}/{READINGS}/{variant}_{n}.json") and not reading(o, f"{variant}_{n}") for n in (256, 100))
+
+
+def same_score(mean, banked):
+    """Whether the mean pair score is the match's score: the match stores it rounded to five decimals."""
+    return abs(mean - banked) <= 5e-6 + 1e-12
 
 
 def sha(path):
@@ -105,10 +117,16 @@ def equal_time_nodes(o, variant):
     return max(32, min(2048, round(a + (want - t[a]) / slope))) if slope > 0 else None
 
 
+def choose(o, best):
+    """Stage 3's variant: the finalist if its mean score against F in stage 2 is above one half, else F."""
+    r = [reading(o, f"H_{n}") for n in (256, 100)] if best != "F" else []
+    return best if r and all(r) and statistics.fmean(x["score"] for x in r) > 0.5 else "F"
+
+
 def schedule(o):
     """All cells in playing order. Stage 2 and 3 depend on stage 1, so their plan is fixed in plan.json when they are reached."""
-    done = {n for n in CELLS if os.path.exists(f"{o}/readings/{n}.json")}
-    cells, plan = dict(CELLS), load(f"{o}/plan.json") or {}
+    done = {n for n in CELLS if os.path.exists(f"{o}/{READINGS}/{n}.json")}
+    cells, plan = dict(CELLS), load(f"{o}/{PLAN}") or {}
     if len(done) < len(CELLS):
         return cells
     if "finalist" not in plan:
@@ -116,17 +134,16 @@ def schedule(o):
         if best is None:        # not written down: F may still be played again
             return cells
         plan["finalist"] = best
-        save(f"{o}/plan.json", plan)
+        save(f"{o}/{PLAN}", plan)
     best = plan["finalist"]
     heads = {f"H_{n}": cell(best, n, HEAD_PAIRS, "head", ref="F") for n in (256, 100)} if best != "F" else {}
     cells.update(heads)
-    if any(not os.path.exists(f"{o}/readings/{n}.json") for n in heads):
+    if any(not os.path.exists(f"{o}/{READINGS}/{n}.json") for n in heads):
         return cells
     if "chosen" not in plan:
-        r = [reading(o, n) for n in heads]
-        plan["chosen"] = best if r and all(r) and statistics.fmean(x["score"] for x in r) > 0.5 else "F"
+        plan["chosen"] = choose(o, best)
         plan["equal_time_nodes"] = equal_time_nodes(o, plan["chosen"])
-        save(f"{o}/plan.json", plan)
+        save(f"{o}/{PLAN}", plan)
     if plan["equal_time_nodes"] not in (None, 256):
         cells["T_256"] = cell(plan["chosen"], 256, TIME_PAIRS, "time", ref_n=plan["equal_time_nodes"])
     return cells
@@ -173,17 +190,17 @@ def seat_faults(rec, variant):
     return bad
 
 
-def read(o, name):
+def read(o, name, c=None):
     """Print the cell's reading. A fault of the reader itself is a reading too: UNREAD, with its reason."""
     try:
-        check(o, name)
+        check(o, name, c)
     except Exception as exc:
         print(json.dumps({"cell": name, "invalid": [f"the reader failed: {type(exc).__name__}: {exc}"], "verdict": "UNREAD"}, indent=1))
         sys.exit(1)
 
 
-def check(o, name):
-    d, c, bad = f"{o}/cells/{name}", find(o, name), []
+def check(o, name, c=None):
+    d, c, bad = f"{o}/cells/{name}", c or find(o, name), []
     out = {"cell": name, **c, "invalid": bad}
 
     def need(ok, what):
@@ -244,7 +261,7 @@ def check(o, name):
     same = statistics.fmean(p[0]["played_uci_sha256"] == p[1]["played_uci_sha256"] for p in by_pair.values())
     mean, se = statistics.fmean(score), statistics.stdev(score) / math.sqrt(len(score))
     lo, hi = elo(max(0.0, mean - 1.96 * se)), elo(min(1.0, mean + 1.96 * se))
-    need(abs(mean - r["score"]) < 1e-9, f"score {mean} against the match's {r['score']}")
+    need(same_score(mean, r["score"]), f"score {mean} against the match's {r['score']}")
     need(same <= 0.5, f"{same:.3f} of the pairs are move-identical: the two seats hardly differ")
     wdl = collections.Counter(g["score_candidate"] for g in games)
     out.update(score=round(mean, 5), elo=[round(x, 1) for x in (elo(mean), lo, hi)], pair_sd=round(statistics.stdev(score), 4),
@@ -262,9 +279,12 @@ def decide(o):
         else:
             w = [x["verdict"] for x in r]
             words[v] = "HELPS" if "BETTER" in w and "WORSE" not in w else "MIXED" if "BETTER" in w else "DOES NOT HELP"
-    plan = load(f"{o}/plan.json") or {}
-    # FB costs more time a node. Where F helps as well, FB must also have held its own at equal time.
-    timed = plan.get("equal_time_nodes") == 256 or (reading(o, "T_256") or {}).get("verdict") in ("BETTER", "NOT RESOLVED")
+    plan = load(f"{o}/{PLAN}") or {}
+    # FB costs more time a node. Where F helps as well, FB must also have held its own at equal time, in the stage 3 cell
+    # of this plan: one played for another variant or at other nodes does not count.
+    t, nodes = reading(o, "T_256") or {}, plan.get("equal_time_nodes")
+    timed = nodes == 256 or ((t.get("candidate"), t.get("reference_nodes")) == (plan.get("chosen"), nodes)
+                             and t.get("verdict") in ("BETTER", "NOT RESOLVED"))
     if words["F"] == words["FB"] == "HELPS":
         line = "FB" if plan.get("chosen") == "FB" and timed else "F"
     else:
@@ -272,11 +292,75 @@ def decide(o):
     action = f"VO's line H is replaced by a line that collects with {line}" if line else "VO goes ahead as registered"
     if words["F"] == "DOES NOT HELP":
         action += "; the floor alone is refuted as the fix for play"
-    names = [n for n in (*CELLS, "H_256", "H_100", "T_256") if os.path.exists(f"{o}/readings/{n}.json")]
-    table = {n: {k: (load(f"{o}/readings/{n}.json") or {}).get(k) for k in
+    names = [n for n in (*CELLS, "H_256", "H_100", "T_256") if os.path.exists(f"{o}/{READINGS}/{n}.json")]
+    table = {n: {k: (load(f"{o}/{READINGS}/{n}.json") or {}).get(k) for k in
                  ("candidate", "nodes", "reference", "reference_nodes", "pairs", "verdict", "elo", "rows_ratio", "seconds_ratio", "match_seconds")} for n in names}
     print(json.dumps({"F": words["F"], "FB": words["FB"], "action": action, "plan": plan, "cells": table}, indent=1))
     sys.exit(line is None and "UNREAD" in words.values())
+
+
+def quietly(f, *args):
+    """What f prints. It may end with sys.exit, as read and decide do."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            f(*args)
+        except SystemExit:
+            pass
+    return out.getvalue()
+
+
+def reread(o):
+    """The amendment of 2026-12-20, once the run has ended. Every counted cell is read again from its banked files, as it was
+    played, into O/readings_reread/. The finalist, the chosen variant and the equal-time nodes are derived again from those
+    readings into its plan.json, and the rule into its decision.json. The run's readings/ and plan.json stay as they are."""
+    global READINGS, PLAN
+    with open(f"{o}.lock") as lock:      # held by the run's launcher and by every match it started
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.exit(f"{o}.lock is held: read again only after the run has ended")
+        # The lock is also free after a gate refusal, a crash or between stages: only STAGE=run's decision, written after
+        # the last cell of stages 1 to 3, shows that the run has ended.
+        if not os.path.exists(f"{o}/decision.json"):
+            sys.exit(f"{o}/decision.json is missing: read again only after the run has ended")
+        played = load(f"{o}/{PLAN}") or {}
+        cells = dict(CELLS)
+        if played.get("finalist") not in (None, "F"):
+            cells.update({f"H_{n}": cell(played["finalist"], n, HEAD_PAIRS, "head", ref="F") for n in (256, 100)})
+        if played.get("equal_time_nodes") not in (None, 256):
+            cells["T_256"] = cell(played["chosen"], 256, TIME_PAIRS, "time", ref_n=played["equal_time_nodes"])
+        cells = {n: c for n, c in cells.items() if os.path.isdir(f"{o}/cells/{n}")}
+        before = {n: (load(f"{o}/{READINGS}/{n}.json") or {}).get("verdict") for n in cells}
+        os.makedirs(f"{o}/{REREAD}")
+        READINGS, PLAN = REREAD, f"{REREAD}/plan.json"
+        try:
+            reread_into(o, cells, played, before)
+        finally:
+            READINGS, PLAN = "readings", "plan.json"
+
+
+def reread_into(o, cells, played, before):
+    """reread's work, with READINGS and PLAN pointing at the new folder."""
+    for name, c in cells.items():
+        open(f"{o}/{REREAD}/{name}.json", "w", encoding="utf-8").write(quietly(read, o, name, c))
+    best = finalist(o)
+    plan = {"finalist": best}
+    stage2 = best not in (None, "F") and best != played.get("finalist")      # stage 2 was played against another one
+    if best is not None and not stage2:
+        plan["chosen"] = choose(o, best)
+        plan["equal_time_nodes"] = equal_time_nodes(o, plan["chosen"])
+    stage3 = stage2 or (plan.get("equal_time_nodes") not in (None, 256)
+                        and (plan["chosen"], plan["equal_time_nodes"]) != (played.get("chosen"), played.get("equal_time_nodes")))
+    save(f"{o}/{PLAN}", plan)
+    replay = [s for s, x in (("stage 2", stage2), ("stage 3", stage3)) if x]
+    decision = json.loads(quietly(decide, o))
+    if replay and decision["F"] == decision["FB"] == "HELPS":      # only then does the rule use stages 2 and 3
+        decision["action"] = f"pending: F and FB both help, so the decision waits for the replay of {' and '.join(replay)}"
+    save(f"{o}/{REREAD}/decision.json", decision)
+    after = {n: (load(f"{o}/{REREAD}/{n}.json") or {}).get("verdict") for n in cells}
+    print(json.dumps({"changed": {n: [before[n], after[n]] for n in cells if before[n] != after[n]}, "plan as played": played,
+                      "plan": plan, "replay": replay, "action": decision["action"]}, indent=1))
 
 
 def main():
@@ -291,7 +375,7 @@ def main():
     elif what == "next":
         if unread(rest[0], "F") and unread(rest[0], "FB"):
             sys.exit("F and FB are both UNREAD, so the run stops here")
-        print(next((n for n in schedule(rest[0]) if not os.path.exists(f"{rest[0]}/readings/{n}.json")), ""))
+        print(next((n for n in schedule(rest[0]) if not os.path.exists(f"{rest[0]}/{READINGS}/{n}.json")), ""))
     elif what == "prepare":
         o, name = rest
         c = find(o, name)
@@ -304,6 +388,8 @@ def main():
         read(*rest)
     elif what == "decide":
         decide(rest[0])
+    elif what == "reread":
+        reread(rest[0])
     else:
         sys.exit(f"unknown command {what!r}")
 

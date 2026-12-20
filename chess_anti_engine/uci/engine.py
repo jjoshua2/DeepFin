@@ -874,6 +874,7 @@ class EngineOptions:
     fpu_reduction: float = _search_default("fpu_reduction")
     repetition_draw: str = _search_default_str("repetition_draw")
     q_spread_floor: float = _search_default("q_spread_floor")
+    interior_raw_value: bool = bool(_search_default("interior_raw_value"))
 
     def __post_init__(self) -> None:
         if int(self.search_walkers) != 1:

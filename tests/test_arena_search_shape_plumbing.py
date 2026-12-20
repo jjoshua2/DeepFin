@@ -753,6 +753,9 @@ _EXPECTED_CARRIED_FIELDS = {
     # The completed-Q spread floor (#1582): a search property owned by neither
     # arm by default; an arm overrides it with --*-gumbel q_spread_floor=F.
     "q_spread_floor",
+    # The value the descent completes unvisited moves from: the same kind of
+    # search property; one arm sets it with --*-gumbel interior_raw_value=1.
+    "interior_raw_value",
     "volatility_q_scale",
     "volatility_fpu",
     "volatility_anchor",

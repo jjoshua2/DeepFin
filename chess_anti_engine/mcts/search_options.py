@@ -262,6 +262,14 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "decides the move. A larger floor compresses spreads below it.",
     ),
     SearchOption(
+        "InteriorRawValue", "check", "interior_raw_value", False,
+        frozenset({"gumbel"}), None, None,
+        "What the descent uses as a node's own value when it fills in the Q of "
+        "unvisited moves. false (default) is the running mean W/N, which "
+        "already contains the visited moves' Q. true is the network's raw value "
+        "of the node, the rule of the Gumbel MuZero paper and mctx.",
+    ),
+    SearchOption(
         "GumbelScale", "string", "root_noise_scale", 0.0,
         _GUMBEL_PATHS, 0.0, 5.0,
         "Root Gumbel-noise scale for MATCH play. 0.0 (default) = deterministic "
