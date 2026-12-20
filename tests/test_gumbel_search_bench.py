@@ -257,6 +257,54 @@ def test_a_record_from_before_the_option_reads_as_it_was_banked(tmp_path: Path, 
     assert _read(tmp_path, "FBI_100", capsys)[1]["invalid"] == ["candidate: interior_raw_value=False, asked True"]
 
 
+def test_the_round2_cells_differ_from_fb_by_their_change_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """SB2: the interior cells as registered, and F8B and FPB against FB on a book no earlier cell used, 100 nodes first."""
+    assert list(sb.ROUND2) == ["FBI_100", "F8B_100", "FPB_100", "FBI_256", "F8B_256", "FPB_256"]
+    assert "for name in " + " ".join(sb.ROUND2) + "; do" in (SOURCE.parent / "sb.sh.txt").read_text()
+    assert {f"smoke_{v}" for v in ("FBI", "F8B", "FPB")} <= set(sb.SMOKES)
+    fb_knobs, fb_batch, fb_interior = sb.setup("FB")
+    change = {"FBI": ({"interior_raw_value": True}, None), "F8B": ({"topk": 8}, None), "FPB": ({}, sb.VARIANTS["FP"]["interior"])}
+    for name, c in sb.ROUND2.items():
+        assert (c["reference"], c["reference_nodes"]) == ("FB", c["nodes"])
+        knobs, batch, interior = sb.setup(c["candidate"])
+        assert ({k: v for k, v in knobs.items() if fb_knobs[k] != v}, interior) == change[c["candidate"]]
+        assert (batch, fb_batch, fb_interior) == (1, 1, None)
+        want = (sb.INTERIOR[name]["pairs"], sb.INTERIOR[name]["book"]) if c["candidate"] == "FBI" else (400, "b2")
+        assert (c["pairs"], c["book"]) == want
+    rows = range(4000)
+    b2 = {i for i in rows if sb.BOOKS["b2"](i)}
+    assert len(b2) == 500
+    assert not any(b2 & {i for i in rows if take(i)} for book, take in sb.BOOKS.items() if book != "b2")
+    assert not any(i % 8 in (3, 7) or i % 80 == 1 or i % 800 == 2 for i in b2)     # GPF's rows
+    _cell(tmp_path, "FPB_100", _scores(400, 30))
+    code, out = _read(tmp_path, "FPB_100", capsys)      # both seats recorded with the batch target, the candidate with PUCT below
+    assert (code, out["verdict"], out["invalid"]) == (0, "BETTER", [])
+
+
+@pytest.mark.parametrize(("rows", "winner", "flattered", "code"), [
+    ({}, None, False, 0),
+    ({"F8B": (("BETTER", 0.56), ("NOT RESOLVED", 0.52))}, "F8B", False, 0),
+    ({"F8B": (("BETTER", 0.56), ("WORSE", 0.46))}, None, False, 0),
+    ({"F8B": (("BETTER", 0.56), ("NOT RESOLVED", 0.52)), "FPB": (("BETTER", 0.55), ("BETTER", 0.55))}, "FPB", True, 0),
+    ({"FBI": (("UNREAD", None), ("BETTER", 0.6))}, None, False, 1),
+    ({"FBI": (("UNREAD", None), ("BETTER", 0.6)), "F8B": (("NOT RESOLVED", 0.51), ("BETTER", 0.54))}, "F8B", False, 0),
+])
+def test_the_round2_rule(
+    rows: dict[str, tuple[tuple[str, float | None], ...]], winner: str | None, flattered: bool, code: int,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "readings").mkdir()
+    for v in ("FBI", "F8B", "FPB"):
+        for n, (word, score) in zip((100, 256), rows.get(v, (("NOT RESOLVED", 0.5), ("NOT RESOLVED", 0.5)))):
+            (tmp_path / "readings" / f"{v}_{n}.json").write_text(json.dumps({"verdict": word, "score": score}))
+    with pytest.raises(SystemExit) as stop:
+        sb.decide_round2(str(tmp_path))
+    out = json.loads(capsys.readouterr().out)
+    assert (out["winner"], out["flattered"], int(stop.value.code or 0)) == (winner, flattered, code)
+    assert out["action"] == (f"{winner} beats FB" if winner else "FB stays")
+    assert list(out["cells"]) == list(sb.ROUND2)
+
+
 def test_equal_time_gives_the_stock_seat_the_variants_seconds(tmp_path: Path) -> None:
     (tmp_path / "readings").mkdir()
 

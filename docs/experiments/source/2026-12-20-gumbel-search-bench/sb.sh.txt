@@ -1,6 +1,7 @@
 # Run SB: Gumbel search variants against the loop's search, one net, batched games. Registered in
 # docs/experiments/2026-12-20-gumbel-search-bench.md. Run from a file: STAGE=setup, then smoke, then run. Its amendment on the
-# interior value is STAGE=setup, then interior, with another O, after run SB has ended (SB_O names its directory).
+# interior value is STAGE=setup, then interior, with another O, after run SB has ended (SB_O names its directory); since the
+# amendment SB2, STAGE=interior plays SB2's three smokes and six cells against FB and writes SB2's decision.
 # `run` plays the cells in the registered order (sb_read.py next), then the PUCT match if F wins at 256 nodes. It may be
 # started again at any time: a cell with a reading is skipped, valid or not; a cell that was cut off goes to aside/ and is
 # played from its beginning, and so is, once, a counted cell whose match failed. Exit codes: 0 finished; 1 a smoke failed, F
@@ -132,6 +133,7 @@ a71889b1850a9f24ac3be8cdeaad685f7726d29901a9b0e4cdce91edd8c3edde  $O/book_head.t
 e8477c456a07f9659119d981a296b3b1dc4fbea6f3cbc4af42bf2746de608216  $O/book_time.txt
 5374bdb4f8b17af01bfb627194dd060163e347786f7d878c4f1dbdbb344dd7cb  $O/book_puct.txt
 5aca9ac45e150f86df507dbf317f9c18ac4e373fd39c966b5f907e9989c97e97  $O/book_smoke.txt
+f07efdf8e7b3d8a18ae9a51178992f639ac52a7767ffe187cf4dc8f3a6cc1eda  $O/book_b2.txt
 EOF
   if cat "$GPF"/openings_*.txt | grep -Fxq -f - "$O"/book_*.txt; then die "a book shares an opening with run GPF"; fi
   "$PY" -c 'from chess_anti_engine.mcts.gumbel_c import forward_counts' || die "the C extensions of $W are not built"
@@ -169,12 +171,17 @@ elif [[ $STAGE == interior ]]; then  # the amendment on interior_raw_value, in a
   [[ -s "$SB_O/decision.json" ]] || die "run SB has no decision.json yet: this stage runs only after run SB has ended"
   exec 8< "$SB_O.lock"
   flock -n 8 || die "run SB's launcher, or a match it left behind, holds $SB_O.lock: this stage runs only after run SB has ended"
-  says smoke_FBI "SMOKE OK" || cell smoke_FBI || RC=1 die "smoke_FBI did not pass: $(cat "$O/readings/smoke_FBI.json")"
+  grep -q "def same_score" "$O/sb_read.py" || die "$O/sb_read.py has the score check from before the amendment on its tolerance"
+  for name in smoke_FBI smoke_F8B smoke_FPB; do     # SB2: two pairs each, against stock, so every new setting acts once first
+    says "$name" "SMOKE OK" || cell "$name" || RC=1 die "$name did not pass: $(cat "$O/readings/$name.json")"
+  done
   rc=0
-  for name in FBI_256 FBI_100; do
+  for name in FBI_100 F8B_100 FPB_100 FBI_256 F8B_256 FPB_256; do     # SB2's order, sb_read.py's ROUND2
     [[ -e "$O/readings/$name.json" ]] || cell "$name" || true
     ! says "$name" UNREAD || { rc=1; grep -A6 '"invalid"' "$O/readings/$name.json" || true; }
   done
+  "$PY" "$O/sb_read.py" round2 "$O" > "$O/decision.json" || rc=1             # 1: no variant beats FB and one is UNREAD
+  cat "$O/decision.json"
   exit "$rc"
 else
   die "STAGE must be setup, smoke, run or interior"
