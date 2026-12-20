@@ -34,7 +34,8 @@ on this run's games alone: no VN score is read.
 Also reported, in the deciding panel only: an arm's last four against M's nets of the same numbers (equal generations).
 
 ``next_main_line`` is the CLEAR GAIN arm with the largest 256-simulation point. With none, F is taken on its point
-estimate: when it reads NO CLEAR GAIN with a point above 0 at 256 and not HARM at 100. Otherwise M. ``basis`` says which.
+estimate: when it reads NO CLEAR GAIN with a point above 0 at 256. An arm that reads HARM at 100 is taken by neither
+(UNREAD at 100 is not HARM). Otherwise M. ``basis`` says which.
 
 Pilot (never in the panel): the last generation of each line on chunks 18 and 19 (openings 1800-1999), by VK's rule.
 No line of VM, VK or VN played them; earlier runs' pilots and one earlier panel did (the record's Pilot section).
@@ -205,12 +206,15 @@ def pilot(run: Path, bank: Path, out: Path, end_sha: str) -> dict:
 
 def next_main_line(arms: dict[str, dict]) -> tuple[str, str]:
     """The next main line by the registered rule (the module's text), and what it rests on."""
-    for basis, ok in (("clear gain", [x for x in arms if arms[x]["verdict"] == "CLEAR GAIN"]),
-                      ("point estimate", [x for x in arms if x in ON_POINT and arms[x]["verdict"] == "NO CLEAR GAIN"
-                                          and arms[x]["256"]["point"] > 0 and arms[x]["reported_100"] != "HARM"])):
+    harmed = False
+    for basis, ahead in (("clear gain", [x for x in arms if arms[x]["verdict"] == "CLEAR GAIN"]),
+                         ("point estimate", [x for x in arms if x in ON_POINT and arms[x]["verdict"] == "NO CLEAR GAIN"
+                                             and arms[x]["256"]["point"] > 0])):
+        ok = [x for x in ahead if arms[x]["reported_100"] != "HARM"]
         if ok:
             return max(ok, key=lambda x: arms[x]["256"]["point"]), basis
-    return CONTROL, "no arm ahead"
+        harmed = harmed or bool(ahead)
+    return CONTROL, "harm at 100 simulations" if harmed else "no arm ahead"
 
 
 def decision(arms: dict[str, dict], equal_generations: dict[str, dict], chosen: dict, start: dict, search: str) -> dict:

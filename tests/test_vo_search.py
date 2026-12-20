@@ -102,18 +102,26 @@ def test_calls_are_counted_once_however_many_forwards_they_ran_as():
     assert vo_search.calls_a_ply(_stats(38_000, eager_relations=400)) == pytest.approx(0.1)
 
 
-@pytest.mark.parametrize(("batch", "replays", "passes"), [
-    (0, 38_400, True), (0, 40_500, True), (0, 60_000, False), (0, 25_000, False),
-    (64, 120_000, True), (64, 56_000, True), (64, 38_400, False), (64, 41_000, False)])
-def test_the_batch_shows_in_the_calls_against_the_forks(batch, replays, passes):
-    """A line with a batch must call much oftener than its fork; one without must not have moved."""
+@pytest.mark.parametrize(("floor", "batch", "replays", "passes"), [
+    (LEGACY, 0, 38_400, True), (LEGACY, 0, 40_500, True), (LEGACY, 0, 50_000, False), (LEGACY, 0, 25_000, False),
+    # the fixed scale alone: up to 28% more calls, times what generations differ by
+    (FIXED, 0, 38_400, True), (FIXED, 0, 52_000, True), (FIXED, 0, 54_000, False), (FIXED, 0, 25_000, False),
+    (FIXED, 64, 100_000, True), (FIXED, 64, 56_000, True), (LEGACY, 64, 56_000, True), (FIXED, 64, 38_400, False),
+    (FIXED, 64, 52_000, False)])  # what the fixed scale can do alone is no sign of a batch
+def test_the_batch_shows_in_the_calls_against_the_forks(floor, batch, replays, passes):
+    """A line with a batch must call oftener than its fork by more than the fixed scale explains; one without must not
+    have moved, or on the fixed scale only by as much as that does."""
     fork = _stats(38_400)
     if passes:
-        out = vo_search.batch_shown("F", _stats(replays), fork, batch)
+        out = vo_search.batch_shown("F", _stats(replays), fork, batch, floor)
         assert (out["batch"], out["ratio"]) == (batch, pytest.approx(replays / 38_400))
     else:
         with pytest.raises(ValueError, match=f"do not show a target batch of {batch}"):
-            vo_search.batch_shown("F", _stats(replays), fork, batch)
+            vo_search.batch_shown("F", _stats(replays), fork, batch, floor)
+
+
+def test_no_ratio_passes_for_both_a_batch_and_none():
+    assert vo_search.CALLS_SAME[1] < vo_search.CALLS_SAME_FIXED[1] <= vo_search.CALLS_MORE
 
 
 def test_the_registered_change_is_one_the_proofs_can_tell():

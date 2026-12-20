@@ -124,7 +124,8 @@ def reading(run: Path, si: dict, line: str, g: int) -> dict:
                            "value_head_rate": lr * si["mult"]},
             # What the search settings left in the sealed rows and counters (the checks' own proof, read again).
             "search_shown": {"scale": vo_search.scale_shown(line, gen / "collect", want["q_spread_floor"]),
-                             "batch": vo_search.batch_shown(line, stats, parent_stats, want.get("gumbel_target_batch", 0))},
+                             "batch": vo_search.batch_shown(line, stats, parent_stats, want.get("gumbel_target_batch", 0),
+                                                            want["q_spread_floor"])},
             # The fast searches are set, never counted. A fall to 16 from 32 would take about 16% off this number;
             # the previous generation's stands beside it.
             "network_chunks_a_ply": _chunks_a_ply(stats), "network_chunks_a_ply_before": _chunks_a_ply(before["stats"])}

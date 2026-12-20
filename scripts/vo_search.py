@@ -9,10 +9,11 @@ row stores its root: log prior, child visits and Q, the net's value, the move th
   - the stored target: rebuilt from the stored root at the registered floor it must come out equal, and on many rows
     it must differ from the target of the other scale (the legacy 1e-8, or 2.0 for a line at 1e-8);
   - the halving in the C search: the kept move's score is never far below its last rival's under the rule the search
-    ran (only their Gumbel noise lies between, and a difference above 8 has a chance of 1 in 3,000). Scored by the
+    ran (only their Gumbel noise lies between; for two given moves a difference above 8 has a chance of 1 in 3,000). Scored by the
     legacy rule, a fixed-scale search keeps such a move often and a legacy search never.
 
-The batch (SearchConfig.gumbel_target_batch): evaluator calls per ply, against the same number at the line's fork.
+The batch (SearchConfig.gumbel_target_batch): evaluator calls per ply, against the same number at the line's fork. The
+fixed scale alone raises them too, so a smaller batch must show more than the scale can.
 """
 
 from __future__ import annotations
@@ -33,9 +34,11 @@ SAME, APART = 0.01, 0.05  # largest difference of one move's probability (target
 SAME_MIN, TELLING_MIN = 0.99, 0.10  # shares of the rows read
 BEHIND = 8.0  # logits
 BEHIND_OWN_MAX, BEHIND_LEGACY_MIN = 0.002, 0.004  # measured: the record's "live proof"
-# Calls per ply against the fork's. VN's generations lie within 0.97 to 1.06 of their line's last; at a batch of 256 or
-# less the simulated ratio is at least 1.7 (the record's table), and a larger batch is not registrable here.
-CALLS_SAME, CALLS_MORE, BATCH_MAX = (0.8, 1.25), 1.3, 256
+# Calls per ply against the fork's. VN's generations lie within 0.97 to 1.06 of their line's last. At the default batch the
+# fixed scale alone raised them by 10 to 28% (the review of #2060, real net), so a line on it has more room upwards, and a
+# line with a batch must show more than that: the two ranges do not overlap. At 256 or less at least 1.5 is expected (1.7
+# simulated with every board live); a larger batch is not registrable here.
+CALLS_SAME, CALLS_SAME_FIXED, CALLS_MORE, BATCH_MAX = (0.8, 1.25), (0.8, 1.4), 1.4, 256
 
 
 def tellable(changed: dict) -> bool:
@@ -116,12 +119,13 @@ def calls_a_ply(stats: dict) -> float:
     return calls / (stats["mean_plies_after_book"] * stats["games"])
 
 
-def batch_shown(line: str, stats: dict, fork_stats: dict, batch: int) -> dict:
-    """Prove from the evaluator's own counters that ``line`` was evaluated in batches of ``batch`` leaves (0: the
-    default, which the fork generation ran)."""
+def batch_shown(line: str, stats: dict, fork_stats: dict, batch: int, floor: float) -> dict:
+    """Prove from the evaluator's own counters that ``line`` was evaluated in batches smaller than the default (``batch``
+    0), which the fork generation ran, or that it was not. Which smaller batch it was, the counters do not tell apart."""
     now, fork = calls_a_ply(stats), calls_a_ply(fork_stats)
     ratio = now / fork
     out = {"batch": batch, "calls_a_ply": now, "at_the_fork": fork, "ratio": ratio}
-    require(ratio >= CALLS_MORE if batch else CALLS_SAME[0] <= ratio <= CALLS_SAME[1],
+    low, high = CALLS_SAME if floor == LEGACY_FLOOR else CALLS_SAME_FIXED
+    require(ratio > CALLS_MORE if batch else low <= ratio <= high,
             f"{line}: the evaluator's calls per ply do not show a target batch of {batch}: {out}")
     return out

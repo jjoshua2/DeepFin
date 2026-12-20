@@ -94,7 +94,7 @@ def search_proof(monkeypatch):
     seen: list = []
     monkeypatch.setattr(vo_checks.vo_search, "scale_shown", lambda line, d, floor: seen.append((line, d, floor)) or {"floor": floor})
     monkeypatch.setattr(vo_checks.vo_search, "batch_shown",
-                        lambda line, stats, fork, batch: seen.append((line, stats, fork, batch)) or {"batch": batch})
+                        lambda line, stats, fork, batch, floor: seen.append((line, stats, fork, batch, floor)) or {"batch": batch})
     return seen
 
 
@@ -777,8 +777,8 @@ def test_every_generation_is_held_to_the_proof_of_its_own_search(tmp_path, monke
         _sealed(phase, _drawn(tmp_path / "train.jsonl", 5))
         search_proof.clear()
         assert phase.collect_check()["sims"] == 3840 * 100 + 3 * 3840 * 16
-        (_, d, asked), (_, stats, fork, asked_batch) = search_proof
-        assert (d, asked, asked_batch) == (phase.d / "collect", floor, batch)
+        (_, d, asked), (_, stats, fork, asked_batch, beside) = search_proof
+        assert (d, asked, asked_batch, beside) == (phase.d / "collect", floor, batch, floor)
         assert (stats["wall_seconds"], fork) == (250.0, at_fork)
         assert stats != at_fork
         assert phase.collected["search"] == {"scale": {"floor": floor}, "batch": {"batch": batch}}

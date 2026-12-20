@@ -5,7 +5,8 @@ The parent is a sealed VN run, named in the permit with its end seal and its pan
 rows of ``TABLE``; each continues one VN line from that line's own last generation (``bases``):
 
   M  VN's M, unchanged (the control and main line): generations 400 to 447.
-  F  VN's M collecting on a fixed Q scale (``F_FLOOR``), evaluated in smaller batches (``F_BATCH``): 400 to 447.
+  F  VN's M collecting on a fixed Q scale (``F_FLOOR``) and, where ``F_BATCH`` is not 0, evaluated in smaller batches:
+     400 to 447.
   L  VN's M with the learning rate halved to 1.25e-4 at the fork (the value head keeps 0.5 of it): 400 to 447. Off.
   H  VN's H, unchanged (32 / 200 searches, four processes): generations 389 to 417. Off.
 
@@ -59,7 +60,7 @@ N = 48
 # ══ F's two values and its generation count: set in a commit before the claim, with the same rows of the record's
 # registered values (tests/test_vo_record.py ties them) ══
 F_FLOOR = 2.0  # q_spread_floor: the least Q spread the rescale divides by; 2.0 is a fixed scale, 1e-8 is M's min-max
-F_BATCH = 64  # gumbel_target_batch: leaves over all 128 boards gathered before evaluation; 0 is M's (1,024)
+F_BATCH = 64  # gumbel_target_batch: leaves over all 128 boards gathered before evaluation; 0 is M's own (1,024)
 F_N = N
 
 
@@ -82,8 +83,8 @@ LINES: tuple[str, ...] = tuple(TABLE)
 # The rows that run, fixed by the revision the permit pins. The owner declined L on 2026-12-20; H waits for a search
 # without the scale fault. Another roster is an amendment of the record, made before the claim.
 ON: tuple[str, ...] = ("M", "F")
-# No pre-launch smoke was run, and none has passed. The coordinator waived it, because its GPU jobs are this run's
-# first three ("The smoke is waived" in the record). The claim refuses when this is not True.
+# No pre-launch smoke was run, and none has passed. The coordinator waived it, for line F too, because its GPU jobs are this
+# run's first two ("The smoke is waived" in the record). The claim refuses when this is not True.
 SMOKE_WAIVED: bool = True
 
 
@@ -539,7 +540,8 @@ class VoPhase(VnPhase):
         stats, fork_stats = (read(x / "collect/stats.json") for x in (self.d, self.base))
         self.collected["search"] = {
             "scale": vo_search.scale_shown(self.line, self.d / "collect", self.collect["q_spread_floor"]),
-            "batch": vo_search.batch_shown(self.line, stats, fork_stats, self.collect.get("gumbel_target_batch", 0))}
+            "batch": vo_search.batch_shown(self.line, stats, fork_stats, self.collect.get("gumbel_target_batch", 0),
+                                           self.collect["q_spread_floor"])}
         return games
 
     def check_rates(self, t: dict, s: dict, head: dict, mult: float) -> None:

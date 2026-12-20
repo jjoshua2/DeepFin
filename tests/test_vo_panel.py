@@ -359,13 +359,17 @@ def test_f_is_read_at_equal_time_and_reported_at_equal_generations():
 @pytest.mark.usefixtures("f_on")
 @pytest.mark.parametrize(("cycle", "word", "at_100", "line", "basis"), [
     ("gain", "CLEAR GAIN", "CLEAR GAIN", "F", "clear gain"),
-    ({256: "gain", 100: "harm"}, "CLEAR GAIN", "HARM", "F", "clear gain"),
+    ({256: "gain", 100: "harm"}, "CLEAR GAIN", "HARM", "M", "harm at 100 simulations"),
+    ({256: "gain", 100: "out"}, "CLEAR GAIN", "UNREAD", "F", "clear gain"),
     ({256: "slight", 100: "base"}, "NO CLEAR GAIN", "NO CLEAR GAIN", "F", "point estimate"),
-    ({256: "slight", 100: "harm"}, "NO CLEAR GAIN", "HARM", "M", "no arm ahead"),
+    ({256: "slight", 100: "harm"}, "NO CLEAR GAIN", "HARM", "M", "harm at 100 simulations"),
+    ({256: "slight", 100: "out"}, "NO CLEAR GAIN", "UNREAD", "F", "point estimate"),
     ("same", "NO CLEAR GAIN", "NO CLEAR GAIN", "M", "no arm ahead"),
+    ({256: "same", 100: "harm"}, "NO CLEAR GAIN", "HARM", "M", "no arm ahead"),
     ("harm", "HARM", "HARM", "M", "no arm ahead")])
 def test_fs_consequence_is_the_registered_one(monkeypatch, tmp_path, cycle, word, at_100, line, basis):
     monkeypatch.setitem(CYCLES, "slight", _slight())
+    monkeypatch.setitem(CYCLES, "out", [1.0])  # outside the validity band
     start = _start(("M", "F"))
     data = _decide(monkeypatch, tmp_path, {"F": cycle}, start=start)
     f = data["arms"]["F"]
