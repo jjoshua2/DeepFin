@@ -458,6 +458,15 @@ class GumbelConfig:
     # passed; a build without it is refused by ext_check), the Python in
     # `_completed_q_transform`.
     q_spread_floor: float = DEFAULT_Q_SPREAD_FLOOR
+    # What the DESCENT uses as a node's own value v when it fills in the Q of
+    # unvisited moves: (v + T * weighted_q) / (T + 1), T = visits below the node.
+    # False (default, bit-identical) = the running mean W/N. That mean already
+    # contains the visited moves' Q, so they count twice and the network value
+    # weighs 1/(T+1)^2 instead of 1/(T+1). True = the network's raw value of the
+    # node, as in the Gumbel MuZero paper and mctx. The root halving and the
+    # returned policy use the raw root value under either setting.
+    # Classic Gumbel descent only: root-parallel and PUCT descend by PUCT.
+    interior_raw_value: bool = False
     # Root-halving c_visit override (value-transform floor at the root sequential-
     # halving site only; descent keeps c_visit). Root and descent want different
     # floors: a large root floor (~670) makes one c_scale fit every sim count's
@@ -767,6 +776,11 @@ def validate_gumbel_config(cfg: GumbelConfig, *, where: str) -> None:
             f"q_spread_floor={floor!r} is outside (0, {MAX_Q_SPREAD_FLOOR}]: the C "
             "search refuses <= 0, and a floor above the largest possible spread "
             "compresses every spread rather than flooring the small ones"
+        )
+    if cfg.interior_raw_value not in (False, True):
+        problems.append(
+            f"interior_raw_value={cfg.interior_raw_value!r} is not a bool; the "
+            "search would run it as True while the record names your value"
         )
     problems.extend(_c_only_knob_problems(cfg))
     if problems:

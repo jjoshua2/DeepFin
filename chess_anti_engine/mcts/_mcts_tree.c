@@ -291,8 +291,11 @@ typedef struct {
     int32_t *cb_slot;       /* [cb_slot_cap] pool index per node id, -1 = none */
     int32_t  cb_slot_cap;   /* allocated length of cb_slot (tracks node_cap) */
     CBoard  *cb_pool;       /* [cb_pool_cap] cached boards, insertion order */
-    int32_t  cb_pool_count; /* live entries in cb_pool */
-    int32_t  cb_pool_cap;   /* allocated length of cb_pool */
+    double  *cb_raw;        /* [cb_pool_cap] the network value of the node that owns
+                             * the slot, in its side-to-move frame; NAN until the
+                             * node is evaluated. Read by tree_raw_value. */
+    int32_t  cb_pool_count; /* live entries in cb_pool and cb_raw */
+    int32_t  cb_pool_cap;   /* allocated length of cb_pool and cb_raw */
 
     /* Upper bound on node slots ONE tree_grow_nodes call may add (0 = plain
      * doubling, the selfplay/training default). The UCI engine sets it so a
@@ -345,6 +348,41 @@ static inline const CBoard *tree_cb_lookup(const TreeData *t, int32_t nid) {
     if (nid < 0 || nid >= t->cb_slot_cap) return NULL;
     int32_t slot = t->cb_slot[nid];
     return slot >= 0 ? &t->cb_pool[slot] : NULL;
+}
+
+/* Record the network value of `nid`. A node without a cached board has no slot
+ * and is skipped: tree_raw_value then derives the value. */
+static inline void tree_set_raw_value(TreeData *t, int32_t nid, double value) {
+    if (nid >= 0 && nid < t->cb_slot_cap && t->cb_slot[nid] >= 0)
+        t->cb_raw[t->cb_slot[nid]] = value;
+}
+
+/* The network's own value of node `nid`, before any search below it.
+ *
+ * Every leaf the Gumbel search evaluates stored it. A node that has none
+ * (expanded by a PUCT walker, or its board did not fit the cache) gets the mean
+ * of what its OWN visits backed up: W[nid] is those visits minus everything that
+ * came up through the children, so adding the children's W back leaves them. That
+ * is the network value too, up to rounding. It is not for a transposition
+ * recipient, whose own visit backed up the donor's search average; the reuse site
+ * therefore stores the donor's raw value. */
+static double tree_raw_value(const TreeData *t, int32_t nid) {
+    if (nid < t->cb_slot_cap && t->cb_slot[nid] >= 0) {
+        double stored = t->cb_raw[t->cb_slot[nid]];
+        if (!isnan(stored)) return stored;
+    }
+    int32_t total_n = atomic_load_i32(&t->N[nid]);
+    double total_w = atomic_load_double(&t->W[nid]);
+    int32_t own_n = total_n;
+    double own_w = total_w;
+    const int32_t off = t->children_offset[nid];
+    for (int32_t i = 0; i < t->num_children[nid]; i++) {
+        int32_t cid = t->child_node[off + i];
+        own_n -= atomic_load_i32(&t->N[cid]);
+        own_w += atomic_load_double(&t->W[cid]);
+    }
+    if (own_n > 0) return own_w / (double)own_n;
+    return total_n > 0 ? total_w / (double)total_n : 0.0;
 }
 
 /* One parent-perspective Q contract for public queries and root halving.
@@ -430,6 +468,7 @@ static int tree_init(TreeData *t) {
     t->cb_slot = NULL;
     t->cb_slot_cap = 0;
     t->cb_pool = NULL;
+    t->cb_raw = NULL;
     t->cb_pool_count = 0;
     t->cb_pool_cap = 0;
     t->grow_step_max = 0;
@@ -493,6 +532,7 @@ static void tree_free(TreeData *t) {
     free(t->child_node);
     free(t->cb_slot);
     free(t->cb_pool);
+    free(t->cb_raw);
     free(t->node_hash);
     free(t->hash_table);
     memset(t, 0, sizeof(TreeData));
@@ -845,10 +885,14 @@ static int tree_cb_store(TreeData *t, int32_t nid, const CBoard *cb) {
             CBoard *np = (CBoard *)realloc(t->cb_pool, (size_t)new_cap * sizeof(CBoard));
             if (!np) return -1;
             t->cb_pool = np;
+            double *nr = (double *)realloc(t->cb_raw, (size_t)new_cap * sizeof(double));
+            if (!nr) return -1;
+            t->cb_raw = nr;
             t->cb_pool_cap = new_cap;
         }
         slot = t->cb_pool_count++;
         t->cb_slot[nid] = slot;
+        t->cb_raw[slot] = NAN;
     }
     t->cb_pool[slot] = *cb;
     return 0;
@@ -1446,6 +1490,12 @@ typedef struct {
      * gets the full value-transform authority (#1582). A larger floor F leaves
      * spreads below F proportionally compressed instead. */
     double q_spread_floor;
+    /* Which value the descent uses as the node's own when it completes the Q of
+     * unvisited children. 0 (default, bit-identical) = the running mean W/N,
+     * which already contains the visited children's Q. 1 = the network value of
+     * the node (tree_raw_value), as in mctx's qtransform_completed_by_mix_value.
+     * The root halving always uses the network value (gss_score_candidates). */
+    int interior_raw_value;
     int full_tree;
     /* Virtual-loss weight: when >0, in-flight walkers along a node's path
      * are treated as visits with a penalty (N += vl, W += vl per unit). Keeps
@@ -2102,6 +2152,7 @@ static int32_t gss_prepare_batch(
                     tree_backprop(t, path_buf, path_len, q);
                     tree_ht_insert(t, tt_key, leaf_id);
                     if (cache_ok) tree_cb_cache_put(t, leaf_id, &cb);
+                    tree_set_raw_value(t, leaf_id, tree_raw_value(t, existing));
                     continue;
                 }
             }
@@ -2225,6 +2276,7 @@ static void gss_finish_batch(
          * net effect of a pending leaf on its path is +1 visit, not +2. */
         if (vloss_weight > 0) tree_remove_vloss_path(t, path, path_len);
         tree_backprop(t, path, path_len, q);
+        tree_set_raw_value(t, nid, q);
         tree_ht_insert(t, s->hashes[li], nid);
     }
 }
@@ -2264,6 +2316,7 @@ static void gss_finish_batch_legal_bf16(
          * net effect of a pending leaf on its path is +1 visit, not +2. */
         if (vloss_weight > 0) tree_remove_vloss_path(t, path, path_len);
         tree_backprop(t, path, path_len, q);
+        tree_set_raw_value(t, nid, q);
         tree_ht_insert(t, s->hashes[li], nid);
     }
 }
@@ -3749,7 +3802,8 @@ static int32_t tree_gumbel_select_child(const TreeData *t, int32_t node_id,
                                          double c_scale, double c_visit,
                                          double q_visit_exp, int32_t global_max_visit,
                                          double q_visit_floor, int vloss_weight,
-                                         int vloss_mode, double q_spread_floor) {
+                                         int vloss_mode, double q_spread_floor,
+                                         int interior_raw_value) {
     int32_t n_ch = t->num_children[node_id];
     int32_t off = t->children_offset[node_id];
     if (n_ch <= 0) return 0;
@@ -3779,12 +3833,14 @@ static int32_t tree_gumbel_select_child(const TreeData *t, int32_t node_id,
         if (winning_slot >= 0) return winning_slot;
     }
 
-    /* Parent's effective N also includes its own in-flight visits so
-     * completed_Q for unvisited children reflects the penalized parent. */
+    /* The node's own value, which the unvisited children are completed from.
+     * Running-mean rule: the parent's effective N also includes its own in-flight
+     * visits so completed_Q for unvisited children reflects the penalized parent. */
     int32_t parent_vl = (vloss_weight > 0) ? t->virtual_loss[node_id] : 0;
     double parent_N = (double)(atomic_load_i32(&t->N[node_id]) + vloss_weight * parent_vl);
     double parent_W = atomic_load_double(&t->W[node_id]) + (double)(vloss_weight * parent_vl);
-    double parent_Q = (parent_N > 0) ? (parent_W / parent_N) : 0.0;
+    double parent_Q = interior_raw_value ? tree_raw_value(t, node_id)
+        : (parent_N > 0) ? (parent_W / parent_N) : 0.0;
 
     /* Two arrays — log_prior and completed_Q — precomputed in the same pass
      * that computes max_visit + total_visits. Avoids re-reading child arrays. */
@@ -4005,7 +4061,8 @@ static int32_t tree_gumbel_collect_leaf(const TreeData *t, int32_t root_id,
                                             sel->q_visit_exp,
                                             sel->q_global_scale ? root_max_visit : 0,
                                             sel->q_visit_floor, sel->vloss_weight,
-                                            sel->vloss_mode, sel->q_spread_floor);
+                                            sel->vloss_mode, sel->q_spread_floor,
+                                            sel->interior_raw_value);
         } else {
             slot = tree_select_child(t, node, sel->c_puct, sel->fpu_reduction,
                                      sel->vloss_weight, VLOSS_MODE_LEGACY);
@@ -4242,6 +4299,9 @@ static PyObject *MCTSTree_node_capacity(MCTSTreeObject *self, PyObject *Py_UNUSE
   + sizeof(int32_t) + sizeof(int32_t) + sizeof(int32_t) + sizeof(int32_t) \
   + sizeof(int32_t) + sizeof(int8_t) + sizeof(int8_t) + sizeof(uint64_t))
 
+/* Bytes per cached board: the CBoard and its node's network value (cb_raw). */
+#define TREE_CB_ENTRY_BYTES (sizeof(CBoard) + sizeof(double))
+
 /* memory_bytes() -> int — rough total bytes allocated for the tree's own
  * buffers. Sums the realloc'd node arrays (sized to node_cap), the children
  * pool (child_cap), the lazy CBoard cache (cb_cache_cap, a big per-entry
@@ -4257,7 +4317,7 @@ static PyObject *MCTSTree_memory_bytes(MCTSTreeObject *self, PyObject *Py_UNUSED
     /* CBoard cache (only if lazily allocated). */
     if (t->cb_slot) {
         bytes += (int64_t)t->cb_slot_cap * (int64_t)sizeof(int32_t);
-        bytes += (int64_t)t->cb_pool_cap * (int64_t)sizeof(CBoard);
+        bytes += (int64_t)t->cb_pool_cap * (int64_t)TREE_CB_ENTRY_BYTES;
     }
     /* Transposition hash table. */
     bytes += (int64_t)t->ht_cap * sizeof(int32_t);
@@ -4280,7 +4340,7 @@ static int64_t tree_footprint_bytes(const TreeData *t) {
     int64_t bytes = (int64_t)t->node_cap * (int64_t)TREE_NODE_BYTES;
     bytes += (int64_t)t->child_count * (int64_t)(sizeof(int32_t) + sizeof(int32_t));
     bytes += (int64_t)t->cb_slot_cap * (int64_t)sizeof(int32_t);
-    bytes += (int64_t)t->cb_pool_count * (int64_t)sizeof(CBoard);
+    bytes += (int64_t)t->cb_pool_count * (int64_t)TREE_CB_ENTRY_BYTES;
     bytes += (int64_t)t->ht_cap * (int64_t)sizeof(int32_t);
     return bytes;
 }
@@ -4309,7 +4369,7 @@ static PyObject *MCTSTree_memory_stats(MCTSTreeObject *self, PyObject *Py_UNUSED
         "node_bytes", (Py_ssize_t)TREE_NODE_BYTES,
         "child_bytes", (Py_ssize_t)(sizeof(int32_t) + sizeof(int32_t)),
         "cb_slot_bytes", (Py_ssize_t)sizeof(int32_t),
-        "cboard_bytes", (Py_ssize_t)sizeof(CBoard));
+        "cboard_bytes", (Py_ssize_t)TREE_CB_ENTRY_BYTES);
 }
 
 /* tt_entry_stats() -> (live_entries, max_node_id). Diagnostic scan of the
@@ -4549,6 +4609,15 @@ static PyObject *MCTSTree_set_growth_step(MCTSTreeObject *self, PyObject *args) 
     Py_RETURN_NONE;
 }
 
+/* node_raw_value(node_id) -> float: the node value the descent uses under
+ * interior_raw_value (see tree_raw_value). Diagnostic. */
+static PyObject *MCTSTree_node_raw_value(MCTSTreeObject *self, PyObject *args) {
+    int node_id;
+    if (!PyArg_ParseTuple(args, "i", &node_id)) return NULL;
+    if (!validate_node_id(&self->tree, node_id, "node_id")) return NULL;
+    return PyFloat_FromDouble(tree_raw_value(&self->tree, node_id));
+}
+
 /* Shrink one realloc'd array to `n` elements; keeps the old block on failure
  * (realloc leaves it valid), which only forgoes the memory return. */
 #define SHRINK_ARRAY(ptr, type, n) do { \
@@ -4636,7 +4705,7 @@ static PyObject *MCTSTree_compact_to_subtree(MCTSTreeObject *self, PyObject *arg
         int64_t projected = (int64_t)new_node_cap * (int64_t)TREE_NODE_BYTES
             + kept_children * (int64_t)(sizeof(int32_t) + sizeof(int32_t))
             + (t->cb_slot ? (int64_t)new_node_cap * (int64_t)sizeof(int32_t) : 0)
-            + kept_cb * (int64_t)sizeof(CBoard)
+            + kept_cb * (int64_t)TREE_CB_ENTRY_BYTES
             + (int64_t)t->ht_cap * (int64_t)sizeof(int32_t);
         if (projected > (int64_t)max_bytes) {
             memset(map, 0, (size_t)n * sizeof(int32_t));
@@ -4717,7 +4786,10 @@ static PyObject *MCTSTree_compact_to_subtree(MCTSTreeObject *self, PyObject *arg
         for (int32_t q = 0; q < pool_n; q++) {
             int32_t i = owner[q];
             if (i < rid || map[i] < 0) continue;
-            if (kc != q) t->cb_pool[kc] = t->cb_pool[q];
+            if (kc != q) {
+                t->cb_pool[kc] = t->cb_pool[q];
+                t->cb_raw[kc] = t->cb_raw[q];
+            }
             t->cb_slot[map[i]] = kc++;
         }
         t->cb_pool_count = kc;
@@ -4770,6 +4842,7 @@ static PyObject *MCTSTree_compact_to_subtree(MCTSTreeObject *self, PyObject *arg
         int32_t pc = t->cb_pool_count > 256 ? t->cb_pool_count : 256;
         CBoard *np = (CBoard *)realloc(t->cb_pool, (size_t)pc * sizeof(CBoard));
         if (np) { t->cb_pool = np; t->cb_pool_cap = pc; }
+        SHRINK_ARRAY(t->cb_raw, double, t->cb_pool_cap);
     }
     pthread_mutex_unlock(&t->tree_lock);
     return PyLong_FromLong(0);
@@ -5329,15 +5402,17 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     /* optional; floor on the completed-Q spread the min-max rescale divides by
      * (#1582). 1e-8 = the legacy epsilon, bit-identical. */
     double q_spread_floor = 1e-8;
+    /* optional; see GumbelSelectParams. 0 = the running mean, bit-identical. */
+    int interior_raw_value = 0;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOddddpO|iiiOdididddid",
+    if (!PyArg_ParseTuple(args, "OOOOOOOddddpO|iiiOdididddidp",
                           &root_cbs_list, &root_ids_obj, &remaining_list,
                           &gumbels_list, &priors_list, &budget_obj, &root_qs_obj,
                           &c_scale, &c_visit, &c_puct, &fpu_reduction, &full_tree,
                           &enc_buf_obj, &vloss_weight, &target_batch, &input_history_lc0_root,
                           &rel_buf_obj, &q_visit_exp, &q_global_scale, &q_visit_floor,
                           &halving_div, &c_visit_root, &c_scale_root, &q_visit_exp_root,
-                          &vloss_mode, &q_spread_floor))
+                          &vloss_mode, &q_spread_floor, &interior_raw_value))
         return NULL;
 
     if (!(q_spread_floor > 0.0) || !isfinite(q_spread_floor)) {
@@ -5508,6 +5583,7 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     g->sel.vloss_weight = (vloss_weight > 0) ? vloss_weight : 0;
     g->sel.vloss_mode = vloss_mode;
     g->sel.q_spread_floor = q_spread_floor;
+    g->sel.interior_raw_value = interior_raw_value;
     g->halving_div = (halving_div >= 2) ? halving_div : 2;
     g->allocated = 1;
 
@@ -6510,6 +6586,8 @@ static PyMethodDef MCTSTree_methods[] = {
      "PUCT walkers (select/integrate, pucv pool, walker_*) are NOT detected: no\n"
      "in-flight flag exists, so a concurrent PUCT descent is a documented limit.\n"
      "Reconstructed planes are not a log of actual BF16/relations input transport."},
+    {"node_raw_value", (PyCFunction)MCTSTree_node_raw_value, METH_VARARGS,
+     "node_raw_value(node_id) -> float. The network's own value of a node, before any search below it."},
     {"footprint_bytes", (PyCFunction)MCTSTree_footprint_bytes, METH_NOARGS,
      "footprint_bytes() -> int. Bytes the tree really holds resident (the UCI Hash measure)."},
     {"set_growth_step", (PyCFunction)MCTSTree_set_growth_step, METH_VARARGS,
@@ -7877,6 +7955,13 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * The Python driver ALWAYS passes it (1e-8 by default), and
      * ext_check.REQUIRED_SYMBOLS refuses a build without this constant. */
     if (PyModule_AddIntConstant(m, "GSS_Q_SPREAD_FLOOR_ARG", 1) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
+    /* 1 = start_gumbel_sims takes the optional trailing interior_raw_value, which
+     * the Python driver always passes. ext_check.REQUIRED_SYMBOLS refuses a build
+     * without it. */
+    if (PyModule_AddIntConstant(m, "GSS_INTERIOR_RAW_VALUE_ARG", 1) < 0) {
         Py_DECREF(m);
         return NULL;
     }

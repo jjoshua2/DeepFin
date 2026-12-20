@@ -252,11 +252,11 @@ _DELETED_Q_VISIT_FLOOR = -1.0
 #   vloss_weight, target_batch, input_history_mode, rel_buf,
 #   q_visit_exp, q_global_scale, q_visit_floor,
 #   halving_div, c_visit_root, c_scale_root, q_visit_exp_root, vloss_mode,
-#   q_spread_floor
+#   q_spread_floor, interior_raw_value
 _StartGumbelTrailingArgs = tuple[
     int, int, int, NDArray[np.uint8] | None,
     float, int, float,
-    int, float, float, float, int, float,
+    int, float, float, float, int, float, bool,
 ]
 
 
@@ -309,6 +309,9 @@ def _start_gumbel_trailing_args(
         # GSS_Q_SPREAD_FLOOR_ARG, which ext_check requires, so every entry
         # point refuses that build rather than running without the floor.
         float(cfg.q_spread_floor),
+        # Always passed, like the floor: ext_check requires
+        # GSS_INTERIOR_RAW_VALUE_ARG.
+        bool(cfg.interior_raw_value),
     )
 
 

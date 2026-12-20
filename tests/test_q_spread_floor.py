@@ -216,10 +216,10 @@ def test_in_a_decided_position_the_floor_makes_the_move_less_seed_dependent() ->
 def test_the_trailing_args_carry_the_floor_and_the_build_must_take_it() -> None:
     kw: dict[str, Any] = {"vloss_weight": 1, "target_batch": 0, "vloss_mode": 0, "rel_buf": None}
     base = gumbel_c._start_gumbel_trailing_args(cfg=GumbelConfig(), **kw)
-    assert len(base) == 13
-    assert base[-1] == DEFAULT_Q_SPREAD_FLOOR
+    assert len(base) == 14
+    assert base[-2] == DEFAULT_Q_SPREAD_FLOOR
     floored = gumbel_c._start_gumbel_trailing_args(cfg=_cfg(0.02), **kw)
-    assert floored == (*base[:-1], 0.02)
+    assert floored == (*base[:-2], 0.02, base[-1])
     assert "GSS_Q_SPREAD_FLOOR_ARG" in REQUIRED_SYMBOLS[MCTS_TREE_EXT]
 
 
