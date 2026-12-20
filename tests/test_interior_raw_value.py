@@ -91,6 +91,22 @@ class _Hashed:
         return pol, wdl
 
 
+class _HashedCompact(_Hashed):
+    """The same answers through the compact path: bf16 logits of the legal moves only."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.compact_rows = 0
+
+    def evaluate_legal_bf16(
+        self, x: Any, legal_flat: np.ndarray, legal_counts: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        pol, wdl = self.evaluate_encoded(x)
+        self.compact_rows += len(wdl)
+        legal = pol[np.repeat(np.arange(len(wdl)), legal_counts), legal_flat]
+        return (legal.view(np.uint32) >> 16).astype(np.uint16), wdl
+
+
 @dataclasses.dataclass
 class _Result:
     visits: dict[str, int]      # per line of play below the root
@@ -215,10 +231,11 @@ def _nodes_holding_their_network_value(tree: MCTSTree, root: int, board: chess.B
     return checked
 
 
-def test_the_value_survives_batching_compaction_and_a_carried_tree() -> None:
+@pytest.mark.parametrize("evaluator", [_Hashed, _HashedCompact])
+def test_the_value_survives_batching_compaction_and_a_carried_tree(evaluator: type[_Hashed]) -> None:
     """It is recorded with the option off too, so a carried tree has it when the
-    option is switched on."""
-    board, ev = chess.Board(_MCTX_FEN), _Hashed()
+    option is switched on. The dense and the compact leaf paths each record it."""
+    board, ev = chess.Board(_MCTX_FEN), evaluator()
     cfg = dataclasses.replace(_BASE, simulations=256, topk=8)
     first = _search(board, ev, cfg, target_batch=0, vloss_weight=3)
     assert _nodes_holding_their_network_value(first.tree, first.root, board, ev) > 150
@@ -229,6 +246,8 @@ def test_the_value_survives_batching_compaction_and_a_carried_tree() -> None:
     second = _search(board, ev, _on(cfg), tree=first.tree, root=0)
     assert second.root == 0
     assert _nodes_holding_their_network_value(first.tree, 0, board, ev) > 150
+    if isinstance(ev, _HashedCompact):
+        assert ev.compact_rows > 300   # the leaves really came in that way
 
 
 def test_a_transposition_gets_the_donors_network_value() -> None:
@@ -280,6 +299,20 @@ def test_a_value_that_is_not_a_bool_is_refused() -> None:
         validate_gumbel_config(dataclasses.replace(GumbelConfig(), interior_raw_value=bad), where="t")
 
 
+def test_a_puct_descent_refuses_it() -> None:
+    """The descent of a false full_tree never reads the option."""
+    from scripts.arena_standard import apply_search_overrides, resolve_search_shape
+
+    base = resolve_search_shape("play")
+    apply_search_overrides(base, spec="interior_raw_value=0", interior_puct="1.75,0.33")
+    with pytest.raises(SystemExit, match="interior_raw_value"):
+        apply_search_overrides(base, spec="interior_raw_value=1", interior_puct="1.75,0.33")
+    puct = dataclasses.replace(_BASE, simulations=8, full_tree=False)
+    _search(chess.Board(), _Hashed(), puct)
+    with pytest.raises(ValueError, match="interior_raw_value"):
+        _search(chess.Board(), _Hashed(), _on(puct))
+
+
 def test_one_seat_can_set_it_and_it_reaches_the_played_move() -> None:
     from chess_anti_engine.selfplay.match import pick_moves_for_boards
     from scripts.arena_standard import apply_search_overrides, resolve_search_shape
@@ -301,6 +334,22 @@ def test_one_seat_can_set_it_and_it_reaches_the_played_move() -> None:
         for s in (side, other)
     ]
     assert played[0] != played[1]
+
+
+def test_the_uci_engine_says_when_a_path_does_not_read_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tests.test_uci_search_options import _make_engine, _setoption
+
+    engine = _make_engine()
+    try:
+        monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "pucv")
+        _setoption(engine, "setoption name InteriorRawValue value true")
+        assert "NO EFFECT" in capsys.readouterr().out
+        engine.announce_inert_startup_options(("interior_raw_value",))
+        assert "InteriorRawValue is True at startup \u2014 NO EFFECT" in capsys.readouterr().out
+    finally:
+        engine._worker.close()
 
 
 def test_the_uci_option_reaches_the_live_search(

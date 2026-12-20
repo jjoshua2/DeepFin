@@ -274,13 +274,20 @@ def c_only_knobs_set(cfg: GumbelConfig) -> tuple[str, ...]:
 
 
 def assert_c_path_can_run(cfg: GumbelConfig, *, where: str) -> None:
-    """Refuse to enter the C Gumbel path with a removed volatility knob set.
+    """Refuse to enter the C Gumbel path with a knob set that it will not read:
+    a removed volatility knob, or ``interior_raw_value`` on a PUCT descent.
 
     Raising beats warning here. A warning on a knob that silently does nothing
     still produces a complete, reproducible, wrong measurement. The only search
     that read these knobs (the Python route's volatility arm) is gone, so the
     caller's one correct move is to zero them.
     """
+    if cfg.interior_raw_value and not cfg.full_tree:
+        raise ValueError(
+            f"{where}: interior_raw_value acts on the Gumbel descent only, and "
+            "a false full_tree descends by PUCT, which never reads it. Turn one "
+            "of the two off."
+        )
     offenders = python_only_knobs_set(cfg)
     if not offenders:
         return

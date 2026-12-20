@@ -1281,7 +1281,7 @@ def _build_engine(
       # Startup flags with no path-specific warning of their own: say NO EFFECT
       # when the realized path (pool installed above) cannot read them, or which
       # part of the search it does read them in.
-        engine.announce_inert_startup_options(("repetition_draw",))
+        engine.announce_inert_startup_options(("repetition_draw", "interior_raw_value"))
         return engine
     except BaseException:
         # The caller retains the primary until a complete Engine is returned.
