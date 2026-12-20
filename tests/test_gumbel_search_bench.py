@@ -1,4 +1,4 @@
-"""Run SB (docs/experiments/2026-12-20-gumbel-search-bench.md): every setting reaches one seat's search, and is read back.
+"""Run SB (record 2026-12-20-gumbel-search-bench.md): every setting reaches one seat's search, and is read back.
 
 * each variant's arguments, as the launcher passes them, reach the compiled search of the candidate seat and leave the
   reference seat's search at the stock values;
@@ -29,7 +29,10 @@ from chess_anti_engine.utils.seat_tt_stats import SeatTTStats
 from tests.test_arena_on_max_plies import _save
 from tests.test_arena_standard import _tiny_model
 
-SOURCE = Path(__file__).resolve().parents[1] / "docs/experiments/source/2026-12-20-gumbel-search-bench/sb_read.py.txt"
+# The run's program, not a record: a pull request that changes only .md records cannot break these tests, so they are not
+# among scripts/validate.py's RECORD_TESTS.
+SOURCE = (Path(__file__).resolve().parents[1] / "docs" / "experiments" / "source"
+          / "2026-12-20-gumbel-search-bench" / "sb_read.py.txt")
 
 
 def _reader() -> ModuleType:
