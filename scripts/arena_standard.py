@@ -445,6 +445,12 @@ class SideSearch:
   # answers for rows the field never covered is the `reco_diff misses absent
   # keys` failure mode, and it would keep answering after tree carry lands.
     tree_reuse: str = "cold"
+  # ``(c_puct, fpu_reduction)`` when this side descends by PUCT BELOW the root
+  # (``GumbelConfig.full_tree`` off); None = the Gumbel interior. The root stays
+  # Gumbel. A field of its own because ``gumbel`` refuses the three knobs one by
+  # one: either constant alone is inert, and the switch alone would run at the
+  # untuned dataclass constants. Set through ``--*-interior-puct`` only.
+    interior_puct: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         """Refuse a side carrying a knob value the search will not run.
@@ -499,6 +505,19 @@ class SideSearch:
                 "notice, and realized_gumbel() would bank it as this side's "
                 "realized search."
             ) from exc
+        if self.interior_puct is not None and not (
+            len(self.interior_puct) == 2 and all(math.isfinite(v) and v >= 0 for v in self.interior_puct)
+            and self.interior_puct[0] > 0
+        ):
+            raise SystemExit(f"[shape] {self.source}: interior_puct={self.interior_puct!r} must be "
+                             "(c_puct > 0, fpu_reduction >= 0)")
+
+    def search_overrides(self) -> dict[str, float | str]:
+        """The ``GumbelConfig`` overrides this side searches with, the interior rule included."""
+        if self.interior_puct is None:
+            return dict(self.gumbel)
+        c_puct, fpu = self.interior_puct
+        return {**self.gumbel, "full_tree": False, "c_puct": c_puct, "fpu_reduction": fpu}
 
     def realized_gumbel(self) -> dict[str, float | int | str]:
         """Every shape-defining knob's REALIZED value, overrides or not.
@@ -520,9 +539,10 @@ class SideSearch:
 
         base = GumbelConfig()
         out: dict[str, float | int | str] = {}
-        keys = (set(PLAY_SEARCH_DEFAULTS) | set(self.gumbel)) - INERT_GUMBEL_KNOBS
+        overrides = self.search_overrides()
+        keys = (set(PLAY_SEARCH_DEFAULTS) | set(overrides)) - INERT_GUMBEL_KNOBS
         for key in sorted(keys):
-            value = self.gumbel[key] if key in self.gumbel else getattr(base, key, None)
+            value = overrides[key] if key in overrides else getattr(base, key, None)
             if key in _GUMBEL_STR_CHOICES and isinstance(value, str):
                 out[key] = value
                 continue
@@ -547,6 +567,9 @@ class SideSearch:
             "vloss_weight": self.vloss_weight,
             "target_batch": self.target_batch,
             "tree_reuse": self.tree_reuse,
+            # Only when set, so every other side's record and log fingerprint is unchanged.
+            **({} if self.interior_puct is None else {
+                "interior_puct": {"c_puct": self.interior_puct[0], "fpu_reduction": self.interior_puct[1]}}),
         }
 
     def describe(self) -> str:
@@ -554,7 +577,8 @@ class SideSearch:
         return (
             f"shape={self.shape} vloss_weight={self.vloss_weight} "
             f"target_batch={self.target_batch} tree_reuse={self.tree_reuse} "
-            f"{knobs} [{self.source}]"
+            + ("" if self.interior_puct is None else "interior_puct=c_puct:{},fpu_reduction:{} ".format(*self.interior_puct))
+            + f"{knobs} [{self.source}]"
         )
 
 
@@ -923,7 +947,7 @@ def overrides_with_volatility(
     than passing the shape and the flags down separate parameters where only
     their arrival order decides the winner.
     """
-    return {**side.gumbel, **(vol or {})}
+    return {**side.search_overrides(), **(vol or {})}
 
 
 def apply_search_overrides(
@@ -932,6 +956,7 @@ def apply_search_overrides(
     spec: str | None = None,
     vloss_weight: int | None = None,
     target_batch: int | None = None,
+    interior_puct: str | None = None,
 ) -> SideSearch:
     """Layer per-side CLI overrides on top of a resolved shape."""
     import dataclasses
@@ -997,6 +1022,14 @@ def apply_search_overrides(
         extra.append(f"vloss_weight={int(vloss_weight)}")
     if target_batch is not None:
         extra.append(f"target_batch={int(target_batch)}")
+    interior = base.interior_puct
+    if interior_puct is not None:
+        try:
+            c_puct, fpu = (float(x) for x in interior_puct.split(","))
+        except ValueError:
+            raise SystemExit(f"--*-interior-puct: expected C_PUCT,FPU_REDUCTION, got {interior_puct!r}") from None
+        interior = (c_puct, fpu)
+        extra.append(f"interior_puct={interior_puct}")
     source = base.source if not extra else f"{base.source} + CLI({','.join(extra)})"
     return SideSearch(
         shape=base.shape,
@@ -1005,6 +1038,7 @@ def apply_search_overrides(
         vloss_weight=base.vloss_weight if vloss_weight is None else int(vloss_weight),
         target_batch=base.target_batch if target_batch is None else int(target_batch),
         tree_reuse=base.tree_reuse,
+        interior_puct=interior,
     )
 
 
@@ -4777,6 +4811,9 @@ def run_arena(
     # play. A resumed process banks only its own share. The field is null under
     # matched_time; a seat's counters are null on the Python search (--volatility-*).
     record["tt_stats_per_seat"] = None if tt_tally is None else tt_tally.as_record()
+    # Per seat, this process only: searched moves, wall seconds in its searches,
+    # evaluator calls and live rows. Equal node settings are not equal rows or time.
+    record["search_cost_per_seat"] = None if tt_tally is None else tt_tally.cost_record()
     record["eval_max_batch_realised"] = eval_max_batch_realised
     # Which BYTES were played (paths alone cannot say): sha256 computed once at
     # the start of this invocation; a resume refuses a log whose header records
@@ -4951,11 +4988,13 @@ def resolve_sides_from_args(args) -> tuple[SideSearch, SideSearch]:
         base, spec=args.cand_gumbel,
         vloss_weight=args.cand_vloss_weight,
         target_batch=args.cand_target_batch,
+        interior_puct=args.cand_interior_puct,
     )
     side_reference = apply_search_overrides(
         base, spec=args.ref_gumbel,
         vloss_weight=args.ref_vloss_weight,
         target_batch=args.ref_target_batch,
+        interior_puct=args.ref_interior_puct,
     )
     refuse_flags_the_arena_would_discard(base, args)
   # AFTER the overrides, and after the shape is final: the sides are what will
@@ -5169,6 +5208,11 @@ def main() -> None:
                         "defaults to the --search-shape value")
     p.add_argument("--ref-target-batch", type=int, default=None,
                    help="reference leaf-accumulation target override (see --cand-target-batch)")
+    p.add_argument("--cand-interior-puct", default=None, metavar="C_PUCT,FPU",
+                   help="candidate: PUCT descent below the root (GumbelConfig.full_tree off) at these "
+                        "constants, e.g. 1.75,0.33; the root stays Gumbel. Default: the Gumbel interior")
+    p.add_argument("--ref-interior-puct", default=None, metavar="C_PUCT,FPU",
+                   help="reference: PUCT descent below the root (see --cand-interior-puct)")
     # ⚑ Declared HERE and not in add_common_args, which scripts/elo_vs_sims.py
     # also calls: that script builds its own run_arena calls and would not pass
     # the flag on, so sharing it would produce a --sprt that parses, prints and
@@ -5369,6 +5413,8 @@ def main() -> None:
                 ("--ref-vloss-weight", args.ref_vloss_weight),
                 ("--cand-target-batch", args.cand_target_batch),
                 ("--ref-target-batch", args.ref_target_batch),
+                ("--cand-interior-puct", args.cand_interior_puct),
+                ("--ref-interior-puct", args.ref_interior_puct),
             ) if value is not None
         ]
         if inert:
