@@ -21,6 +21,7 @@ import os
 import shlex
 import shutil
 import sys
+from contextlib import ExitStack
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,7 @@ from chess_anti_engine.simple_rl.learn import (
 )
 from chess_anti_engine.simple_rl.lineage import LineageCache, later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings, verify_split
+from chess_anti_engine.simple_rl.read_ahead import ReadAhead
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
 from chess_anti_engine.simple_rl.replay import refuse_replay_run_dir
 from chess_anti_engine.simple_rl.replay_sample import TrainedRows
@@ -425,14 +427,15 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
                      default=str), flush=True)
 
 
-def do_train(a: argparse.Namespace, run_dir: Path, g: int) -> TrainedRows | None:
+def do_train(a: argparse.Namespace, run_dir: Path, g: int, ahead: ReadAhead | None = None) -> TrainedRows | None:
     prev_trainer = sealed_model(run_dir, g - 1) if g > 1 else None
     init = sealed_model(run_dir, g - 1)
     settings = train_settings(a, run_dir)
     # Keep the low-memory packed path on the original post-training diagnostic read.
     samples: TrainedRows | None = {} if a.command == "replay" and not settings.pack_window else None
     summary = train_generation(run_dir=run_dir, generation=g, init_checkpoint=init,
-                               prev_trainer_checkpoint=prev_trainer, settings=settings, replay_samples=samples)
+                               prev_trainer_checkpoint=prev_trainer, settings=settings, replay_samples=samples,
+                               ahead=ahead)
     average = summary.get("weight_average")
     print(json.dumps({"stage": "train", "generation": g, "updates": summary["updates"],
                       "heldout_after": summary["heldout_after"], "probe": summary["probe_vs_previous"],
@@ -860,20 +863,28 @@ def cmd_run(a: argparse.Namespace) -> int:
     cache: LineageCache | None = LineageCache(run_dir)
     verify_stage(run_dir, 0, "init", cache=cache)
     for g in range(1, int(a.generations) + 1):
-        for name, fn in stages:
-            if stage_done(gen_dir(run_dir, g) / name):
-                verify_stage(run_dir, g, name, cache=cache)
-                continue
-            if cache is not None:
-                # write_manifest seeds new entries. Never flush a stale
-                # snapshot over them, even if more sealed stages follow.
-                cache.save()
-                cache = None
-            blocked = blocking_markers(run_dir, markers)
-            if blocked:
-                print(f"stopping before gen {g} {name}: " + "; ".join(blocked), file=sys.stderr)
-                return EXIT_BLOCKED
-            fn(a, run_dir, g)
+        with ExitStack() as reading:
+            train_args: dict[str, Any] = {}
+            for name, fn in stages:
+                if stage_done(gen_dir(run_dir, g) / name):
+                    verify_stage(run_dir, g, name, cache=cache)
+                    continue
+                if cache is not None:
+                    # write_manifest seeds new entries. Never flush a stale
+                    # snapshot over them, even if more sealed stages follow.
+                    cache.save()
+                    cache = None
+                blocked = blocking_markers(run_dir, markers)
+                if blocked:
+                    print(f"stopping before gen {g} {name}: " + "; ".join(blocked), file=sys.stderr)
+                    return EXIT_BLOCKED
+                if name == "collect" and int(a.collect_procs) > 1 and not a.collect_from:
+                    # This process only waits for the collect processes: read the learn step's older inputs meanwhile.
+                    # (One collect process plays in this one, which a second thread would slow.)
+                    ahead = reading.enter_context(ReadAhead(run_dir, g, train_settings(a, run_dir)))
+                    ahead.start()
+                    train_args["ahead"] = ahead
+                fn(a, run_dir, g, **(train_args if name == "train" else {}))
         # On resume, recheck the latest trained generation before advancing.
         # Older rows are history, and a later collect may still lack its train
         # metrics precisely because this invocation needs to finish that stage.
