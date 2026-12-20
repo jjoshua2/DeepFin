@@ -169,7 +169,7 @@ def _scores(pairs: int, wins: int) -> list[tuple[float, float]]:
 def test_the_reader_refuses_a_seat_that_is_not_the_one_asked_for(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _cell(tmp_path, "FB_256", _scores(250, 50))
+    _cell(tmp_path, "FB_256", _scores(300, 50))
     code, out = _read(tmp_path, "FB_256", capsys)
     assert (code, out["verdict"], out["invalid"]) == (0, "BETTER", [])
     result = tmp_path / "cells" / "FB_256" / "result.jsonl"
@@ -191,7 +191,7 @@ def test_the_plan_and_the_rule_are_the_registered_ones(tmp_path: Path, capsys: p
     for name, c in sb.CELLS.items():
         assert next(n for n in sb.schedule(o) if not (tmp_path / "readings" / f"{n}.json").exists()) == name
         wins = {"F": 40, "FB": 50, "C": -1}.get(c["candidate"], 0)
-        score = _scores(c["pairs"], wins * c["pairs"] // 250) if wins >= 0 else [(0.0, 0.0)] * 60 + [(1.0, 0.0)] * 190
+        score = _scores(c["pairs"], wins * c["pairs"] // 250) if wins >= 0 else [(0.0, 0.0)] * 60 + [(1.0, 0.0)] * (c["pairs"] - 60)
         _cell(tmp_path, name, score)
         assert _read(tmp_path, name, capsys)[0] == 0
     assert sb.finalist(o) == "FB"

@@ -45,7 +45,7 @@ PUCT_PAIRS=100
 PUCT="UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2"   # F256's seat
 GUMBEL="Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,QSpreadFloor=2.0,Threads=3"
 
-aside() { mkdir -p "$O/aside"; mv -T "$1" "$O/aside/$(basename "$1").$2.$(date +%s)"; }
+aside() { mkdir -p "$O/aside"; mv -T "$1" "$O/aside/$(basename "$1").$2.$(date +%s%N)"; }
 launch() {  # launch <limit s> <command...>: run it with its log and exit code in $d
   local limit=$1 rc=0; shift
   PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$limit" "$@" > "$d/match.log" 2>&1 &
@@ -74,7 +74,7 @@ cell() {  # cell <name>: play it and bank its reading; returns 1 when the readin
   retry play "$1"
   "$PY" "$O/sb_read.py" read "$O" "$1" > "$d/read.json" || ok=1
   cp "$d/read.json" "$O/readings/$1.json.tmp"; mv "$O/readings/$1.json.tmp" "$O/readings/$1.json"
-  echo "== $1 $(date +%H:%M): $(grep -E '"(verdict|rows_ratio|seconds_ratio|match_seconds)"' "$d/read.json" | tr -d '\n ') $(grep -A3 '"elo"' "$d/read.json" | tr -d '\n ')"
+  echo "== $1 $(date +%H:%M): $(grep -E '"(verdict|rows_ratio|seconds_ratio|match_seconds)"' "$d/read.json" | tr -s '\n ' ' ')$(grep -A3 '"elo"' "$d/read.json" | tr -s '\n ' ' ')"
   return "$ok"
 }
 opts() {  # as in GPF: opts <a|b> <k=v,...>: the seat's options in order, SyzygyPath added, Threads last

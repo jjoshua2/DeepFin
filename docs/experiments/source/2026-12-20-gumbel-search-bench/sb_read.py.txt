@@ -23,7 +23,7 @@ VARIANTS = {"stock": {}, "F": F, "FB": {**F, "batch": 1}, "FP": {**F, "interior"
 BOOKS = {"a256": lambda i: i % 8 == 5, "a100": lambda i: i % 8 == 4, "head": lambda i: i % 8 == 6,
          "time": lambda i: i % 8 == 2 and i % 800 != 2, "puct": lambda i: i % 8 == 1 and i % 80 not in (1, 9), "smoke": lambda i: i % 80 == 9}
 ORDER = ("F", "FB", "FP", "C", "F05", "F2", "F8", "FW")
-F_PAIRS, SIDE_PAIRS, HEAD_PAIRS, TIME_PAIRS = 500, 250, 500, 400
+F_PAIRS, SIDE_PAIRS, HEAD_PAIRS, TIME_PAIRS = 500, 300, 500, 400
 SAME_TIME = 0.05    # search seconds a move within 5%: equal nodes is already equal time
 SMOKES = ("smoke_FB", "smoke_FP", "smoke_FW")
 

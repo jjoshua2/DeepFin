@@ -6,9 +6,10 @@ starts it. It trains nothing and changes no setting of any run.
 ## Why
 
 In [GP's fair test](2026-12-18-uci-gumbel-vs-puct-play.md) our PUCT beat our Gumbel search by +365 Elo [+323, +418] at
-256 nodes with one net. A diagnosis on 2026-12-20 points at one setting. The loop uses `c_scale` 1.0 **and** stretches the
-values of a node's children to the full range before it applies that scale. Tiny, noisy value differences then overrule
-the policy. `q_spread_floor` 2.0 replaces the stretch by a fixed scale.
+256 nodes with one net (cell F256, 200 opening pairs, read on 2026-12-20). A diagnosis of the same day points at one
+setting. The loop uses `c_scale` 1.0 **and** stretches the values of a node's children to the full range before it applies
+that scale. Tiny, noisy value differences then overrule the policy. `q_spread_floor` 2.0 replaces the stretch by a fixed
+scale.
 
 **What supports this so far is offline**: Stockfish regret on 200 positions (0.026 a move for the loop's search, 0.014
 with the floor, 0.017 for PUCT; ten variants were compared on the same positions), and a few dozen CPU games. An earlier
@@ -47,17 +48,18 @@ virtual loss 1, in-tree twofold, target batch 0, Gumbel rule at the root and bel
 
 | Stage | Cells | Opening pairs each | Expected minutes |
 |---|---|---:|---:|
-| 1 | F against stock at 256, then at 100 | 500 | 18, 11 |
-| 1 | FB, then FP: at 256, then at 100 | 250 | 13 and 7, 10 and 6 |
-| 1 | F at 256 against stock at **512** | 250 | 13 |
-| 1 | C, F05, F2, F8, FW: each at 256, then at 100 | 250 | 10, 6 |
-| 2 | the best variant against F, at 256 and at 100 | 500 | 18, 11 |
-| 3 | the chosen variant at 256 against stock at equal search time | 400 | 17 |
+| 1 | F against stock at 256, then at 100 | 500 | 17, 6 |
+| 1 | FB, then FP: each at 256, then at 100 | 300 | 13 and 5, 10 and 4 |
+| 1 | F at 256 against stock at **512** | 300 | 15 |
+| 1 | C, F05, F2, F8, FW: each at 256, then at 100 | 300 | 10, 4 |
+| 2 | the best variant against F, at 256 and at 100 | 500 | 17, 6 |
+| 3 | the chosen variant at 256 against stock at equal search time | 400 | 15 |
 | 4 | GP's PUCT seat against the Gumbel seat with the floor, 256 nodes | 100 | 100 |
 
-**GPU time: smoke 5 minutes, stage 1 about 2.6 hours, stage 2 0.5, stage 3 0.3, stage 4 1.7.** The figures come from VN's
-panel, where this net's line took 12.5 ms a move at 256 searches and 7 ms at 100, with 82 plies a game, plus a minute of
-start-up a cell. They are estimates; nothing is sized by the clock. Every cell can be read alone if the run stops early.
+**GPU time: smoke 5 minutes, stage 1 about 2.3 hours, stage 2 0.4, stage 3 0.3, stage 4 1.7.** In the matches of 2026-12-17
+this script played nets of this line at 0.98 seconds a game at 256 searches and 0.36 to 0.40 at 100, loading included. FB's
+figure assumes 30% more for its extra network calls, stage 4's is F256's pace. Nothing is sized by the clock, and every
+cell can be read alone if the run stops early.
 
 - **Stage 2: one finalist.** It is the stage 1 variant with the highest mean of its scores at 256 and 100 nodes, F included,
   among those with both cells read. If that is F, stage 2 is empty. **The finalist's stage 1 result is flattered**,
@@ -82,7 +84,7 @@ start-up a cell. They are estimates; nothing is sized by the clock. Every cell c
 
 The unit is the opening pair. A cell reads the mean pair score ± 1.96 standard errors, mapped to Elo. **No variance for
 differences between nets is added** (the scratch panel adds 50 Elo²): that term covers the scatter between two snapshots of
-a line, and here both seats are one file. Expect about ±20 Elo at 500 pairs and ±28 at 250.
+a line, and here both seats are one file. Expect about ±20 Elo at 500 pairs and ±26 at 300.
 
 - **BETTER**: the lower bound is above 0. **WORSE**: the upper bound is below 0. **NOT RESOLVED**: neither.
 - **UNREAD**: the cell is incomplete or failed a check; it has no estimate. The checks: both seats' recorded search
@@ -95,7 +97,7 @@ A variant **helps** if it reads BETTER at one node count and not WORSE at the ot
 |---|---|
 | F helps | VO's line H (doubled collection searches) is replaced by a line that collects with F |
 | F helps, FB helps, and FB is stage 3's chosen variant and not WORSE at equal time | the same with FB |
-| F reads BETTER at one count and WORSE at the other | FB if FB helps, else VO goes ahead as registered |
+| F reads BETTER at one count and WORSE at the other | a line with FB if FB helps and is not WORSE at equal time, else VO goes ahead as registered |
 | **F reads BETTER at neither** | **the scale explanation is refuted for play; VO goes ahead as registered**, whatever FB reads |
 | F is UNREAD at either count | VO goes ahead as registered |
 
@@ -136,7 +138,16 @@ Every setting of both seats is passed explicitly. [`tests/test_gumbel_search_ben
 runs each variant's real arguments and checks the configuration that reaches the compiled search: the candidate's has the
 change, the reference's does not.
 
-@OBS@
+**Seen with the real net** (CPU, 100 nodes, the first move from 24 of this run's openings, searched once by each seat). In
+every run the stock seat chose the same 24 moves with the same 2,424 evaluated rows in 6 network calls. Stock
+against stock differed on none. The candidate chose another move than stock on:
+
+| F | FB | FP | C | F05 | F2 | F8 | FW |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 11 | 11 | 11 | 12 | 10 | 10 | 12 |
+
+No two variants agreed on all 24. FB made as many evaluations in 28 calls. So each setting acts, and on one seat only. FW
+evaluated 109 rows a move against 101: these positions have 37 legal moves on average, whole games 29.
 
 ## Commands
 
@@ -158,5 +169,5 @@ STAGE=setup bash "$LAUNCHER" && STAGE=smoke bash "$LAUNCHER" && STAGE=run bash "
 - **Exit codes**: 0 finished, 1 smoke failed or two cells UNREAD, 2 refused, 8 the GPU gate refused for ten minutes, 143 stopped
   by a signal with nothing left running.
 
-**Not shown by any test:** GPU memory at 256 games at a time, the pace, and the CUDA path of the two additions. The smoke
-shows the last, the first cell the other two.
+**Not shown by any test:** GPU memory and pace at 256 games at a time (earlier matches of this script used 128), and the two
+additions on CUDA. The smoke shows the additions, the first cell the rest.
