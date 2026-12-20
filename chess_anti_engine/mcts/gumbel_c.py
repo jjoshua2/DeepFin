@@ -597,6 +597,25 @@ def buffer_full_flushes() -> int:
     return _BUFFER_FULL_FLUSHES
 
 
+# Network cost of every finished C Gumbel search in this process: evaluator calls
+# and the live rows in them, the root batch included and bucket padding excluded.
+# Only ever incremented, so a caller banks the delta around its own calls.
+_FORWARD_COUNTS = [0, 0]
+_FORWARD_COUNTS_LOCK = threading.Lock()
+
+
+def forward_counts() -> tuple[int, int]:
+    """``(evaluator calls, live rows)`` summed over every finished C Gumbel search."""
+    with _FORWARD_COUNTS_LOCK:
+        return _FORWARD_COUNTS[0], _FORWARD_COUNTS[1]
+
+
+def _bank_forwards(calls: int, rows: int) -> None:
+    with _FORWARD_COUNTS_LOCK:
+        _FORWARD_COUNTS[0] += int(calls)
+        _FORWARD_COUNTS[1] += int(rows)
+
+
 # In-tree twofold rule (#1581) on carried trees: one count per reused root the
 # rule asked to revert (``carried_roots``), the subtree walks that request ran
 # (``walks``: ``MCTSTree.repetition_walks()``; an unmoved root is skipped, not
@@ -2702,6 +2721,9 @@ def run_gumbel_root_many_c(
 
     _t_policy = _time.perf_counter() - _tp0
     _t_total = _time.perf_counter() - _t_func_start
+  # The root batch is a forward too, unless the caller handed its logits in.
+    _root_rows = 0 if pre_pol_logits is not None and pre_wdl_logits is not None else n_boards
+    _bank_forwards(_n_gpu_calls + (_root_rows > 0), _n_gpu_positions + _root_rows)
     _t_python_glue = _t_total - _t_init - _t_prepare - _t_gpu - _t_finish - _t_score - _t_policy
     if _log.isEnabledFor(_logging.DEBUG):
         _avg_batch = _n_gpu_positions / max(1, _n_gpu_calls)

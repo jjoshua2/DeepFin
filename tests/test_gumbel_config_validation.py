@@ -521,6 +521,7 @@ def _arena_args(**kw) -> SimpleNamespace:
         "search_shape": "play", "cand_gumbel": None, "ref_gumbel": None,
         "cand_vloss_weight": None, "ref_vloss_weight": None,
         "cand_target_batch": None, "ref_target_batch": None,
+        "cand_interior_puct": None, "ref_interior_puct": None,
         "no_gumbel_noise": True,
     }
     base.update(kw)
