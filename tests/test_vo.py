@@ -1156,7 +1156,11 @@ def test_the_walk_with_l_reports_its_first_collect_as_ms_own(tmp_path):
         out = w.recount()
         first = out["first_generation_games"]
         assert first["equal"] is True
-        assert {k: set(v) for k, v in first["by_source"].items()} == {"M": {"M", "L"}, "H": {"H"}}
+        own = {x: w.run / x / f"loop/gen_{g:04d}/collect/games.jsonl" for x, g in (("M", 5), ("L", 5), ("H", 4))}
+        (own["H"]).write_text('{"of": "H-4"}\n')
+        games = {x: vn_control.games_digest(path) for x, path in own.items()}
+        assert vo_control.first_generation_games(w.run, w.si)["by_source"] == {
+            "M": {"M": games["M"], "L": games["L"]}, "H": {"H": games["H"]}}
         (w.run / "L/loop/gen_0005/collect/games.jsonl").write_text('{"of": "x"}\n')
         assert vo_control.first_generation_games(w.run, w.si)["equal"] is False
     assert out["continue_from"]["L"]["settings"] == {"trunk_grad_probe": True, "lr": L_LR}

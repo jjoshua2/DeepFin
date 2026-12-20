@@ -238,10 +238,13 @@ def test_h_is_read_against_m_by_vns_estimator(monkeypatch, tmp_path, cycle, word
 
 
 @pytest.mark.usefixtures("l_on")
-def test_with_l_the_larger_gain_is_next_and_both_are_named(monkeypatch, tmp_path):
-    data = _decide(monkeypatch, tmp_path, {"L": "more", "H": "gain"}, start=_start(("M", "L", "H")))
+@pytest.mark.parametrize(("larger", "smaller"), [("L", "H"), ("H", "L")])
+def test_with_l_the_larger_gain_is_next_and_both_are_named(monkeypatch, tmp_path, larger, smaller):
+    data = _decide(monkeypatch, tmp_path, {larger: "gain", smaller: "more"}, start=_start(("M", "L", "H")))
+    points = {k: v["256"]["point"] for k, v in data["arms"].items()}
+    assert points[larger] > points[smaller]
     assert {k: v["verdict"] for k, v in data["arms"].items()} == {"L": "CLEAR GAIN", "H": "CLEAR GAIN"}
-    assert (data["next_main_line"], data["combine"]) == ("H", ["L", "H"])
+    assert (data["next_main_line"], data["combine"]) == (larger, ["L", "H"])
     assert data["arms"]["L"]["generations"]["M"] == [444, 445, 446, 447]
 
 
