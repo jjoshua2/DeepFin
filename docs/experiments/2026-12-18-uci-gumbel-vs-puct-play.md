@@ -1,10 +1,139 @@
 # 2026-12-18 · GP · Does our PUCT play as well as our Gumbel at 256 and 400 nodes, with one net?
 
-**Status, 2026-12-19.** Launched at 09:20 and stopped by the coordinator at 11:48, inside the first cell (S256), after a
-diagnosis and with the score visible (PUCT 12 wins, 29 draws, 429 losses). The other four cells were never started. S256
-is not read: its PUCT seat did not search as PUCT does, and whether that caused the score is untested. A fair test is
-registered in the [amendment](#amendment-of-2026-12-19-the-first-match-is-not-read-and-a-fair-one-is-registered) and is
-not launched. The text from here to the amendment, and after it, is the original registration.
+**[Verdict on 2026-12-20](#verdict-on-2026-12-20): PUCT STRONGER at both node counts, and the gate reads NOT CLEARLY
+WEAKER.** One net on both seats. PUCT minus Gumbel: +365 Elo [+323, +418] at 256 nodes and +372 [+329, +427] at 400, 200
+opening pairs a cell. This is play at equal nodes, not at equal time: PUCT took 4.3 and 6.1 times as long a searched move.
+The Gumbel seat ran the loop's scaling, which a later diagnosis suspects
+([SB](2026-12-20-gumbel-search-bench.md)). No PUCT collector is built on this result.
+
+**History.** The first match was launched on 2026-12-19 at 09:20 and stopped by the coordinator at 11:48, inside its first
+cell (S256), after a diagnosis and with the score visible (PUCT 12 wins, 29 draws, 429 losses). Its other four cells were
+never started, and S256 is not read: its PUCT seat did not search as PUCT does. The fair test of the
+[amendment](#amendment-of-2026-12-19-the-first-match-is-not-read-and-a-fair-one-is-registered) ran on 2026-12-20 as run
+`GPF-20261220`, from about 05:21 to 15:44, at pin `0ce30b147` (the merge of #2055), with the registered net
+(`945fcaa6…`), launcher and reader, each checked by hash at setup. Below the verdict, the text up to the amendment, and after it, is the original
+registration.
+
+## Verdict on 2026-12-20
+
+**By the registered rule the gate reads NOT CLEARLY WEAKER** (`gate.json`). Both cells have a valid reading, and neither
+upper bound is below −25 Elo. Both lower bounds are above zero, so each cell reads **PUCT STRONGER**.
+
+| Cell | Nodes | Verdict | PUCT − Gumbel, Elo [95%] | PUCT score [95%] | Pairs / games | PUCT wins, draws, losses | Validity failures |
+|---|---:|---|---:|---:|---:|---|---:|
+| F256 | 256 | **PUCT STRONGER** | +365.4 [+323.2, +417.6] | 0.891 [0.865, 0.917] | 200 / 400 | 335, 43, 22 | none |
+| F400 | 400 | **PUCT STRONGER** | +372.3 [+328.6, +426.8] | 0.895 [0.869, 0.921] | 200 / 400 | 343, 30, 27 | none |
+
+**What this licenses.** With this net, at 256 and at 400 nodes, our UCI PUCT (the fair seat, lc0's constants, trees kept
+between moves) chooses much better moves than the loop's Gumbel shape run in the same engine. The plan's gate does not
+close.
+
+**What it does not license.**
+
+- A claim at equal time, or about GPU hours in self-play ([below](#caveats)).
+- A claim about training targets, or that PUCT self-play would train a better net. That is step 3b.
+- A claim about Gumbel as such, about the engine's tuned play shape (SC was not played), or about the SL base (not played).
+- Starting step 3b. The gate not closing is one of three conditions ([consequence](#consequence)).
+
+### The check
+
+**CONFIRMED** (`check.json`): PUCT scored 0.825 over 50 pairs at 256 nodes (79 wins, 7 draws, 14 losses; +269 Elo
+[+204, +357]). By the registered reading, batching caused the first match's result. `check2` was not played. Both smoke
+cells read SMOKE OK.
+
+The check's pace was 30.8 s a game at 256 nodes, so 46.2 s at 400. Both cells at 200 pairs were projected at 8.6 hours (at
+300 pairs, 12.8 hours, over the 10), with wall limits of 30,840 s and 46,246 s. Neither cell reached its limit.
+
+### The counted cells
+
+| | F256 | F400 |
+|---|---:|---:|
+| Games ended by the rules: checkmate / draw | 247 / 13 | 274 / 11 |
+| Games ended by tablebase: decisive / draw | 110 / 30 | 96 / 19 |
+| Games at the ply limit | 0 | 0 |
+| Pair points for PUCT, 2 / 1.5 / 1 / 0.5 / 0 | 141 / 34 / 22 / 3 / 0 | 146 / 26 / 26 / 2 / 0 |
+| Identical pairs | 0 | 0 |
+| Mean plies | 82.6 | 81.1 |
+| Seconds a game | 28.9 | 56.4 |
+| Seconds a searched move, PUCT: mean / median | 0.576 / 0.522 | 1.214 / 1.024 |
+| Seconds a searched move, Gumbel: mean / median | 0.132 / 0.108 | 0.198 / 0.162 |
+| PUCT over Gumbel, mean seconds a searched move | 4.35 | 6.14 |
+| SHA256 of `moves.csv` | `b87b2c1c…a0735` | `8f05b668…762fb` |
+
+**Nodes realised.** Every move below the cell's node count is one of the registered kinds, and no cell has an unverified
+zero (cap 4).
+
+| Seat, cell | Moves | At exactly N | Mate in one (1 node) | Forced (0 nodes) | Proven root | Full moves with a proven score |
+|---|---:|---:|---:|---:|---:|---:|
+| PUCT, F256 | 16,579 | 16,342 (98.6%) | 237 | – | – | 880 |
+| PUCT, F400 | 16,294 | 16,032 (98.4%) | 262 | – | – | 965 |
+| Gumbel, F256 | 16,451 | 15,733 (95.6%) | 10 | 467 | 240, and 1 proven draw | 258 |
+| Gumbel, F400 | 16,150 | 15,371 (95.2%) | 12 | 454 | 313 | 275 |
+
+**Every full PUCT move has its counts line, as registered**: `nodes` equal to N, `repeat` and `cached` 0, evaluations plus
+terminal leaves equal to N, the four settings as registered. In a mean move:
+
+| PUCT, a mean full move | F256 | F400 |
+|---|---:|---:|
+| Forward passes (batches) | 28.4 (28.6) | 40.8 (41.2) |
+| Leaves a batch | 9.0 | 9.7 |
+| Network evaluations + terminal leaves | 243.0 + 13.0 | 376.9 + 23.1 |
+| Batches ended at a waiting leaf | 26.7 | 38.3 |
+
+W/D/L, terminations and the pair-score interval were also recounted from `games.jsonl` without the reader, and every PUCT
+counts line was rechecked from `info.jsonl`. Both agree with the readings. `info.jsonl` also holds 17 (F256) and 19
+(F400) Gumbel `info string` lines: notes on moves answered with 0 visits, and 4 in all (3 and 1) that read "every searched
+move is lost or below a draw; playing a move that draws". The registered reader looks only for counts lines on other
+moves, so they decide nothing.
+
+### Caveats
+
+- **Equal nodes is not equal time.** In single-game play PUCT took 4.3 times as long a searched move at 256 nodes and 6.1
+  times at 400 (ratios of the means; of the medians, 4.85 and 6.34). Its cost is the number of forward passes, 28 and 41 a move of about nine leaves each, while Gumbel waits
+  for a whole halving round (four or five batches a move by the code; not counted here). PUCT evaluated fewer positions
+  than its node count. In batched self-play hundreds of games share each forward pass, so the single-game ratio says
+  little about GPU hours per game there. That has not been measured. F400 ran at 56.4 s a game against the 46.2 projected;
+  the ratio compares both seats inside one cell, so a slowdown common to both cancels in it.
+- **Same net, play only.** No root noise, temperature 0, no policy target. It says nothing directly about the quality of
+  training targets. The only same-net target comparison on record ([prior evidence](#prior-evidence)) found PUCT's move
+  not worse (better on one of two nets, not resolved on the other) and its visit target worse.
+- **The Gumbel seat ran the loop's scaling, and a later diagnosis suspects it.** That diagnosis, made on 2026-12-20 after
+  F256 was read and outside this record, suggests from an offline per-move loss screen that the seat's `c_scale` 1.0, applied after a min-max stretch of the
+  completed Q values, lets tiny, noisy value differences overrule the policy. The
+  [search bench](2026-12-20-gumbel-search-bench.md) tests the fix, a fixed scale (`q_spread_floor` 2.0). Its stage 4
+  replays this PUCT seat against a Gumbel seat with that floor, and is played only if the floor reads BETTER at 256 nodes.
+  So part or most of the +365 may be a defect of our Gumbel scaling, not of Gumbel.
+- **The registered confounds stand** ([fair test](#what-the-fair-test-still-does-not-cover),
+  [confounds](#confounds-and-limits)): trees kept between moves, untuned PUCT constants, different repetition and
+  tablebase rules on the two seats, one net snapshot, deterministic play.
+
+### Consequence
+
+**This record registers only the gate reading, and NOT CLEARLY WEAKER does not close the gate.** The collector stays
+unbuilt for two other reasons. Step 3b's other two conditions are not met: step 2 has not adopted deeper collection (VN
+read H NO CLEAR GAIN, and VO turned H off), and the owner has not confirmed the build. And the
+[search bench](2026-12-20-gumbel-search-bench.md) registers its stage 4 reading as the one that says whether PUCT self-play
+is still worth building: how much of the gap a fixed Gumbel closes. Stage 4 is played only if the floor reads BETTER at
+256 nodes. **The decision belongs to the owner.**
+
+### Evidence
+
+- **In the repository**: [`run-GPF-20261220/`](source/2026-12-18-uci-gumbel-vs-puct-play/run-GPF-20261220) holds the
+  compact readings: `check.json`, `gate.json`, `readings/F256.json`, `readings/F400.json`, and the check's and both
+  smoke cells' `read.json`. The copies are path-scrubbed: absolute home paths are replaced by `<artifacts>/` and
+  `<worktrees>/`, and nothing else is changed. `SHA256SUMS` hashes the copies; `MANIFEST.txt` gives each copy's
+  original hash and the hashes of the bulk files.
+- **Bulk files**: `operations/GPF-20261220/` under the bulk-artifact root, with the launcher copy and the chain log
+  beside it (`operations/GPF-20261220.gpf.sh`, `operations/GPF-20261220.chain.log`). For each cell, the check and the
+  two smoke cells, it holds `games.jsonl`, `moves.csv`, `info.jsonl`, `match.pgn`, `match.log` and `match.rc`, plus the
+  net, the reader, the opening files and the pin.
+- **Identities**: net `scratch.pt` SHA256 `945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c`; `moves.csv` of
+  F256 `b87b2c1ca2f68a100fae0ca51b00ec2016c2eff89a347612947b633f5a6a0735`, of F400
+  `8f05b66879aa918370a39e54c3891130e57120acd51ac3fd805ede0b3d4762fb`, of the check
+  `149091b1be2e456a6ab19024a47433f5371898dbfa557d4f32490174d5028d17` (each the `moves_sha256` of its reading); `games.jsonl` of
+  F256 `2fc889b16f3c92aed37eb85b25e5cd9ec68fd80baf4a58b80b9cefb6e0672222`, of F400
+  `43ddfab04e32d8e5955b5b4f08e3b41a3c9dd4b7c66fa4212b81bc9f013393db`. The resampling unit is the opening pair
+  (`opening_index` in `games.jsonl`).
 
 **Registration, before any GPU work. Not launched.** A coordinator who did not write this record reviews it, merges
 it and starts it. This is step 3a of the

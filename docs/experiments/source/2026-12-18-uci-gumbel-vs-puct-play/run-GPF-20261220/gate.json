@@ -1,0 +1,23 @@
+{
+ "gate": "NOT CLEARLY WEAKER",
+ "cells": {
+  "F256": {
+   "verdict": "PUCT STRONGER",
+   "pairs": 200,
+   "interval_95": [
+    323.2,
+    417.65
+   ]
+  },
+  "F400": {
+   "verdict": "PUCT STRONGER",
+   "pairs": 200,
+   "interval_95": [
+    328.58,
+    426.84
+   ]
+  }
+ },
+ "puct_seat": "UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2",
+ "rule": "upper bound of PUCT - Gumbel below -25 Elo at both 256 and 400 nodes, scratch net; UNREAD unless both cells have a valid reading"
+}
