@@ -229,28 +229,87 @@ def test_equal_time_gives_the_stock_seat_the_variants_seconds(tmp_path: Path) ->
     assert sb.equal_time_nodes(str(tmp_path), "F") == 256
 
 
-@pytest.mark.parametrize(("f", "fb", "chosen", "equal_time", "ending"), [
-    (("BETTER", "NOT RESOLVED"), ("NOT RESOLVED", "NOT RESOLVED"), "F", None, "collects with F"),
-    (("BETTER", "BETTER"), ("BETTER", "BETTER"), "FB", "BETTER", "collects with FB"),
-    (("BETTER", "BETTER"), ("BETTER", "BETTER"), "FB", "WORSE", "collects with F"),     # its extra time is not worth it
-    (("BETTER", "BETTER"), ("BETTER", "BETTER"), "F", None, "collects with F"),
-    (("BETTER", "WORSE"), ("BETTER", "NOT RESOLVED"), "F", None, "collects with FB"),
-    (("BETTER", "WORSE"), ("WORSE", "BETTER"), "F", None, "harms at the other: VO goes ahead as registered"),
-    (("NOT RESOLVED", "WORSE"), ("BETTER", "BETTER"), "FB", None, "refuted for play: VO goes ahead as registered"),
-    (("BETTER", "UNREAD"), ("BETTER", "BETTER"), "FB", None, "unread: VO goes ahead as registered"),
+HELPS, HARMS_ONCE, NEITHER, UNREAD = ("BETTER", "NOT RESOLVED"), ("WORSE", "BETTER"), ("NOT RESOLVED", "WORSE"), ("BETTER", "UNREAD")
+REFUTED = "; the floor alone is refuted as the fix for play"
+
+
+@pytest.mark.parametrize(("f", "fb", "chosen", "equal_time", "line", "note", "code"), [
+    (HELPS, NEITHER, "F", None, "F", "", 0),
+    (HELPS, UNREAD, "F", None, "F", "", 0),
+    (HELPS, HELPS, "FB", "BETTER", "FB", "", 0),
+    (HELPS, HELPS, "FB", "NOT RESOLVED", "FB", "", 0),
+    (HELPS, HELPS, "FB", 256, "FB", "", 0),                 # equal nodes is equal time already
+    (HELPS, HELPS, "FB", "WORSE", "F", "", 0),              # the extra time is not worth it
+    (HELPS, HELPS, "FB", "UNREAD", "F", "", 0),
+    (HELPS, HELPS, "FB", None, "F", "", 0),
+    (HELPS, HELPS, "F", "BETTER", "F", "", 0),
+    (NEITHER, HELPS, "FB", "WORSE", "FB", REFUTED, 0),      # FB qualifies alone, and its time is charged in VO
+    (HARMS_ONCE, HELPS, "FB", "WORSE", "FB", "", 0),
+    (UNREAD, HELPS, None, None, "FB", "", 0),
+    (HARMS_ONCE, HARMS_ONCE, "F", None, None, "", 0),
+    (NEITHER, NEITHER, "F", None, None, REFUTED, 0),
+    (NEITHER, UNREAD, "F", None, None, REFUTED, 1),
+    (UNREAD, NEITHER, None, None, None, "", 1),
+    (UNREAD, UNREAD, None, None, None, "", 1),
 ])
 def test_the_registered_consequence(
-    f: tuple[str, str], fb: tuple[str, str], chosen: str, equal_time: str | None, ending: str,
+    f: tuple[str, str], fb: tuple[str, str], chosen: str | None, equal_time: str | int | None, line: str | None, note: str, code: int,
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    (tmp_path / "readings").mkdir()
-    words = {"F_256": f[0], "F_100": f[1], "FB_256": fb[0], "FB_100": fb[1], "T_256": equal_time}
-    for name, word in words.items():
-        if word is not None:
-            (tmp_path / "readings" / f"{name}.json").write_text(json.dumps({"verdict": word}))
-    (tmp_path / "plan.json").write_text(json.dumps({"finalist": chosen, "chosen": chosen}))
+    words = {"F_256": f[0], "F_100": f[1], "FB_256": fb[0], "FB_100": fb[1]}
+    if isinstance(equal_time, str):
+        words["T_256"] = equal_time
+    _bank(tmp_path, words)
+    if chosen is not None:
+        nodes = equal_time if isinstance(equal_time, int) else None if equal_time is None else 300
+        (tmp_path / "plan.json").write_text(json.dumps({"finalist": chosen, "chosen": chosen, "equal_time_nodes": nodes}))
     with pytest.raises(SystemExit) as stop:
         sb.decide(str(tmp_path))
     out = json.loads(capsys.readouterr().out)
-    assert out["action"].endswith(ending)
-    assert bool(stop.value.code) is (out["F"] == "UNREAD")
+    want = f"VO's line H is replaced by a line that collects with {line}" if line else "VO goes ahead as registered"
+    assert out["action"] == want + note
+    assert int(stop.value.code or 0) == code
+
+
+def _bank(o: Path, words: dict[str, str]) -> None:
+    (o / "readings").mkdir(exist_ok=True)
+    for name, word in words.items():
+        (o / "readings" / f"{name}.json").write_text(json.dumps({"verdict": word, "score": 0.6 if name.startswith("FB") else 0.55}))
+
+
+def _next(o: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> str:
+    monkeypatch.setattr(sys, "argv", ["sb_read.py", "next", str(o)])
+    sb.main()
+    return capsys.readouterr().out.strip()
+
+
+def test_an_unread_f_leaves_no_finalist_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _bank(tmp_path, {**dict.fromkeys(sb.CELLS, "BETTER"), "F_100": "UNREAD"})
+    assert _next(tmp_path, monkeypatch, capsys) == ""
+    assert not (tmp_path / "plan.json").exists()
+    _bank(tmp_path, {"F_100": "BETTER"})                    # played again after its reading was moved away
+    assert _next(tmp_path, monkeypatch, capsys) == "H_256"
+    assert json.loads((tmp_path / "plan.json").read_text()) == {"finalist": "FB"}
+
+
+def test_the_run_stops_only_when_f_and_fb_are_both_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _bank(tmp_path, {"F_256": "UNREAD", "F_100": "UNREAD"})
+    assert _next(tmp_path, monkeypatch, capsys) == "FB_256"
+    _bank(tmp_path, {"FB_256": "UNREAD"})
+    with pytest.raises(SystemExit, match="both UNREAD"):
+        _next(tmp_path, monkeypatch, capsys)
+
+
+def test_a_fault_of_the_reader_is_an_unread_cell_with_its_reason(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _cell(tmp_path, "F_256", _scores(500, 50))
+    result = tmp_path / "cells" / "F_256" / "result.jsonl"
+    row = json.loads(result.read_text())
+    del row["search_cost_per_seat"]
+    result.write_text(json.dumps(row) + "\n")
+    code, out = _read(tmp_path, "F_256", capsys)
+    assert (code, out["verdict"]) == (1, "UNREAD")
+    assert out["invalid"] == ["the reader failed: KeyError: 'search_cost_per_seat'"]

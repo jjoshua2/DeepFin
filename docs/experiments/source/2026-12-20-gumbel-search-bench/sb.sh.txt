@@ -2,8 +2,9 @@
 # docs/experiments/2026-12-20-gumbel-search-bench.md. Run from a file: STAGE=setup, then smoke, then run.
 # `run` plays the cells in the registered order (sb_read.py next), then the PUCT match if F wins at 256 nodes. It may be
 # started again at any time: a cell with a reading is skipped, valid or not; a cell that was cut off goes to aside/ and is
-# played from its beginning. Exit codes: 0 finished; 1 the smoke failed, or two cells in a row are UNREAD; 2 refused; 8 the
-# GPU gate refused for ten minutes, so start the stage again; 143 stopped by a signal, with nothing left running.
+# played from its beginning, and so is, once, a counted cell whose match failed. Exit codes: 0 finished; 1 a smoke failed, F
+# and FB are both UNREAD, or the decision or the PUCT match is UNREAD; 2 refused; 8 the GPU gate refused for ten minutes, so
+# start the stage again; 143 stopped by a signal, with nothing left running.
 set -euo pipefail
 die() { echo "sb: $*" >&2; exit "${RC:-2}"; }
 for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
@@ -61,6 +62,16 @@ retry() {  # retry <play function> <name>: play once; only a gate refusal, befor
   done
   RC=8 die "the GPU gate refused $2 30 times in ten minutes and nothing was played; start STAGE=$STAGE again"
 }
+played() {  # played <play function> <name> ...: a counted cell whose match failed by itself is played once more, whole
+  local rc
+  retry "$@"
+  rc=$(cat "$d/match.rc")
+  case $rc in 0|8|124|129|130|137|143) return 0 ;; esac      # fine, the gate, the wall limit, or stopped by a signal
+  if [[ $2 == smoke_* ]] || compgen -G "$O/aside/$2.failed.*" > /dev/null; then return 0; fi
+  echo "== $2 $(date +%H:%M): the match ended with exit code $rc, so it is played once more"
+  aside "$d" failed
+  retry "$@"
+}
 play() {
   local -a args
   d="$O/cells/$1"
@@ -71,9 +82,10 @@ play() {
 }
 cell() {  # cell <name>: play it and bank its reading; returns 1 when the reading is UNREAD
   local ok=0
-  retry play "$1"
+  played play "$1"
   "$PY" "$O/sb_read.py" read "$O" "$1" > "$d/read.json" || ok=1
-  cp "$d/read.json" "$O/readings/$1.json.tmp"; mv "$O/readings/$1.json.tmp" "$O/readings/$1.json"
+  [[ -s "$d/read.json" ]] || { ok=1; echo '{"verdict": "UNREAD", "invalid": ["the reader wrote nothing"]}' > "$d/read.json"; }
+  { cp "$d/read.json" "$O/readings/$1.json.tmp" && mv "$O/readings/$1.json.tmp" "$O/readings/$1.json"; } || die "cannot bank the reading of $1"
   echo "== $1 $(date +%H:%M): $(grep -E '"(verdict|rows_ratio|seconds_ratio|match_seconds)"' "$d/read.json" | tr -s '\n ' ' ')$(grep -A3 '"elo"' "$d/read.json" | tr -s '\n ' ' ')"
   return "$ok"
 }
@@ -95,8 +107,8 @@ puct_play() {  # puct_play <name> <book> <offset> <pairs> <limit s>: GPF's harne
 }
 puct() {  # puct <name> <book> <offset> <pairs> <limit s>
   local ok=0
-  [[ ! -e "$O/readings/$1.json" ]] || { echo "== $1: already read, skipped"; return 0; }
-  retry puct_play "$@"
+  [[ ! -e "$O/readings/$1.json" ]] || { echo "== $1: already read, skipped"; ! says "$1" UNREAD; return; }
+  played puct_play "$@"
   "$PY" "$O/gpf_read.py" "$d" 256 "$4" "$4" pucv "$PUCT" gumbel "$GUMBEL" > "$d/read.json" || ok=1
   cp "$d/read.json" "$O/readings/$1.json"
   echo "== $1: $(grep -m1 '"verdict"' "$d/read.json") $(grep -A3 '"elo_a_minus_b"' "$d/read.json" | tr -d '\n ')"
@@ -134,22 +146,19 @@ if [[ $STAGE == smoke ]]; then       # two pairs each, on openings no counted ga
   exit "$rc"
 elif [[ $STAGE == run ]]; then
   for name in smoke_FB smoke_FP smoke_FW; do says "$name" "SMOKE OK" || die "$name has not passed: run STAGE=smoke first"; done
-  unread=0
   while true; do
-    name=$("$PY" "$O/sb_read.py" next "$O") || die "cannot tell the next cell"
+    name=$("$PY" "$O/sb_read.py" next "$O") || RC=1 die "there is no next cell"
     [[ -n $name ]] || break
-    if cell "$name"; then unread=0
-    else
-      grep -A6 '"invalid"' "$O/readings/$name.json"
-      (( ++unread < 2 )) || RC=1 die "two cells in a row are UNREAD; the run stops here"
-    fi
+    cell "$name" || grep -A6 '"invalid"' "$O/readings/$name.json" || true      # an UNREAD cell does not stop the others
   done
-  "$PY" "$O/sb_read.py" decide "$O" > "$O/decision.json" || { cat "$O/decision.json"; exit 1; }
+  rc=0
+  "$PY" "$O/sb_read.py" decide "$O" > "$O/decision.json" || rc=1               # 1: no line qualifies and F or FB is UNREAD
   cat "$O/decision.json"
   if says F_256 BETTER; then         # stage 4: one opening pair as GPF's smoke, then the match
     puct smoke_P smoke 2 1 1800 && says smoke_P "SMOKE OK" || RC=1 die "the PUCT smoke did not pass"
     puct P_256 puct 0 "$PUCT_PAIRS" "$PUCT_LIMIT_S" || RC=1 die "the PUCT match is UNREAD"
   fi
+  exit "$rc"
 else
   die "STAGE must be setup, smoke or run"
 fi

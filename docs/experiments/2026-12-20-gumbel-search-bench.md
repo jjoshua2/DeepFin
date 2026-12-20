@@ -27,7 +27,7 @@ virtual loss 1, in-tree twofold, target batch 0, Gumbel rule at the root and bel
 | Variant | What it changes against stock | Question |
 |---|---|---|
 | **F** | floor 2 | does the scale explanation hold in games? |
-| **FB** | floor 2, target batch 1 (results return after every halving step) | does fresher information add to it? |
+| **FB** | floor 2, target batch 1 (results return after every single visit to each remaining root move) | does fresher information add to it? |
 | **FP** | floor 2, PUCT below the root (`c_puct` 1.75, first-play reduction 0.33, the PUCT seat's values) | is the interior rule at fault? |
 | **C** | `c_scale` 0.1, stock floor | is a smaller scale enough, without the floor? |
 | **F05, F2** | floor 2 with `c_scale` 0.5 and 2.0 | is the fixed scale near its best? |
@@ -42,7 +42,8 @@ virtual loss 1, in-tree twofold, target batch 0, Gumbel rule at the root and bel
   all moves, so FW gets 227 and 71 nodes: 29 is the mean number of legal moves in GP's F256 games. The evaluated rows a
   move are recorded for both seats, and FW is described by those, not by its setting.
 - Threefold, six-man Syzygy in search and adjudication, 600 plies at most (then a draw), 256 games at a time, so a
-  seat searches about 128 positions in one call, as the collector does.
+  seat searches about 128 positions in one call. The collector has as many but batches them differently, see
+  [below](#what-this-cannot-show).
 
 ## Cells, in playing order
 
@@ -62,12 +63,14 @@ figure assumes 30% more for its extra network calls, stage 4's is F256's pace. N
 cell can be read alone if the run stops early.
 
 - **Stage 2: one finalist.** It is the stage 1 variant with the highest mean of its scores at 256 and 100 nodes, F included,
-  among those with both cells read. If that is F, stage 2 is empty. **The finalist's stage 1 result is flattered**,
+  among those with both cells read. If that is F, stage 2 is empty. If F itself is UNREAD, stages 2 and 3 are not played. **The finalist's stage 1 result is flattered**,
   because it was picked for being high among eight. Stage 2 uses openings that no stage 1 game used.
 - **Stage 3: equal time.** The chosen variant is the finalist if its mean score against F in stage 2 is above one half,
   else F. Stock gets the nodes at which it spends the same search seconds a move: the ratio of the two seats' seconds in
   the variant's own cell, read off stock's measured seconds at 100, 256 and 512 nodes. Within 5% the cell is not played,
-  because equal nodes is then equal time.
+  because equal nodes is then equal time. **Stock's three points come from cells played at different times**, so a change
+  in the machine's load between them enters the curve, and with it the node count stock gets. For FW the seconds
+  themselves are not comparable (below).
 - **Stage 4 only if F reads BETTER at 256.** GP's harness, PUCT seat and reader, with `QSpreadFloor=2.0` added to the Gumbel
   seat and nothing else changed. It says how much of the +365 is left. That number came from other openings.
 - **Openings** are rows of GP's `eval.jsonl` that its fair test did not use: 5 mod 8 at 256 nodes, 4 mod 8 at 100, 6 mod 8 in
@@ -95,11 +98,17 @@ A variant **helps** if it reads BETTER at one node count and not WORSE at the ot
 
 | Result | What follows |
 |---|---|
-| F helps | VO's line H (doubled collection searches) is replaced by a line that collects with F |
-| F helps, FB helps, and FB is stage 3's chosen variant and not WORSE at equal time | the same with FB |
-| F reads BETTER at one count and WORSE at the other | a line with FB if FB helps and is not WORSE at equal time, else VO goes ahead as registered |
-| **F reads BETTER at neither** | **the scale explanation is refuted for play; VO goes ahead as registered**, whatever FB reads |
-| F is UNREAD at either count | VO goes ahead as registered |
+| F helps, FB does not help or is UNREAD | VO's line H (doubled collection searches) is replaced by a line that collects with F |
+| FB helps, F does not help or is UNREAD | H is replaced by a line that collects with F and a batch target. Stage 3 does not block this: VO compares its lines at equal elapsed time, so the extra network calls are charged there |
+| Both help | the line with the batch target if FB is stage 3's chosen variant and stage 3 read it as not WORSE (or found equal nodes to be equal time already); else the line with F |
+| Neither helps | VO goes ahead as registered |
+
+**F reading BETTER at neither count refutes the floor alone as the fix for play, whatever FB reads.** If FB then helps, the
+batch target is needed for the gain. SB has no cell with the batch target and the stock floor, so it cannot say whether the
+floor is needed too. An UNREAD stage 3 cell does not count as "not WORSE".
+
+VO's amendment fixes the size of the batch target. In this bench a target of 64 is practically the same search as 1 while a
+group has at least 32 positions searching, because one visit to each remaining root move already gives 64 rows.
 
 Replacing line H needs its own amendment of [VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md) and a review.
 F is a collect setting today; FB needs about ten lines of collector code.
@@ -123,12 +132,26 @@ The other cells decide nothing here, and each has one use:
 - **Equal nodes is not equal time.** Every reading gives evaluated rows, network calls and search seconds a move for both
   seats. The seconds are wall time of this process, tree work and tablebase probes included, at 256 games at a time; they are
   not the UCI engine's. FW cannot use the search's two-group pipeline, so its seconds are not comparable with the others.
-- **Batching is the collector's kind, not GP's.** Many positions share a batch here. A batch goes out at 1,024 leaves, and about
-  64 positions fill it, so a position's results return after about 16 leaves. GP's engines searched one position at a time and
-  waited for a whole halving round, about 64 leaves at 256 nodes. So stock may be a better search here than GP's Gumbel seat
-  was, FB changes less than it did offline, and no Elo figure here can be subtracted from the +365; stage 4 is for that.
-  F8 also gets half the leaf buffer, so its results return sooner.
-- **Many cells.** An F with no effect would read BETTER at one node count or the other about 5% of the time.
+- **Batching is neither GP's nor exactly the collector's.** What matters is how many leaves of one position are out when its
+  results return: the more, the older the information each is chosen on. Measured on CPU with the real net, 128 midgame
+  positions and stock settings, as a mean over leaves:
+
+  | Shape | Leaves in flight a position | Network calls |
+  |---|---:|---:|
+  | this bench, stock, 100 nodes, 128 positions | 17 | 17 |
+  | the collector, 32 positions at 100 nodes and 96 at 16 | 24, for those at 100 | 8 |
+  | this bench, FB, 100 nodes, 128 positions | 6 | 99 |
+
+  The bench splits its positions into two groups, each with its own batch, which goes out at 1,024 leaves. The collector always
+  hands the search its tree, also with tree reuse off, and that switches the two groups off: its 128 positions share one
+  batch, and three quarters of them are 16-search moves. **So stock gets fresher information here than in the loop, and SB may
+  understate what a batch target adds in the collector.**
+- **No Elo figure here can be subtracted from the +365.** GP's engines searched one position at a time and waited for a whole
+  halving round, about 64 leaves at 256 nodes. So stock may be a better search here than GP's Gumbel seat was, and FB
+  changes less than it did offline. Stage 4 is for that comparison.
+- **F8 and FW differ from F in more than their names say.** F8 gets half the leaf buffer, so its results return sooner. FW runs
+  without the two groups, and its results return after about 8 leaves in the later rounds.
+- **Many cells.** If neither F nor FB had any effect, one of their four cells would still read BETTER up to about 10% of the time.
 - One net, one set of openings, cold trees. The stock seat is the loop's search, not the tuned match settings.
 
 ## Code
@@ -169,10 +192,16 @@ STAGE=setup bash "$LAUNCHER" && STAGE=smoke bash "$LAUNCHER" && STAGE=run bash "
 - **Smoke**: FB, FP and FW, two opening pairs each on openings no counted game uses. Together they carry every new setting. It
   passes when the recorded settings are the ones asked for and both seats' rows a move are sane.
 - **Recovery.** `STAGE=run` may be started again at any time. A cell with a reading is skipped. A cell that was cut off is moved
-  aside and played from its beginning; no cell is resumed. An UNREAD cell is not played again unless its reading is
-  moved away under a dated note here. Two UNREAD cells in a row stop the run.
-- **Exit codes**: 0 finished, 1 smoke failed or two cells UNREAD, 2 refused, 8 the GPU gate refused for ten minutes, 143 stopped
-  by a signal with nothing left running.
+  aside and played from its beginning; no cell is resumed. **A counted cell whose match failed by itself is played once more,
+  whole**: its exit code was not 0, the gate's 8, the wall limit's 124 or that of a stop by a signal. After that the cell is
+  UNREAD, as it is after any failed check. An UNREAD cell does not stop the others, and it is not played again unless its
+  reading is moved away under a dated note here. **The run stops when F and FB are both UNREAD**, because then no
+  line can qualify.
+- **Exit codes**: 0 finished; 1 a smoke failed, F and FB are both UNREAD, no line qualifies while one of them is UNREAD, or the
+  PUCT match is UNREAD; 2 refused; 8 the GPU gate refused for ten minutes, so start the stage again; 143 stopped by a signal
+  with nothing left running.
+- **The GPU gate is passed about 25 times.** Any other job that holds the GPU for ten minutes ends the stage with exit 8, so it is
+  started under a wrapper that starts the stage again then, as GP's fair test was.
 
 **Not shown by any test:** GPU memory and pace at 256 games at a time (earlier matches of this script used 128), and the two
 additions on CUDA. The smoke shows the additions, the first cell the rest.
