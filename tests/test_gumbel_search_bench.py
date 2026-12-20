@@ -50,7 +50,7 @@ sb = _reader()
 CAND_SIMS, REF_SIMS = 24, 20
 
 
-@pytest.mark.parametrize("variant", sb.ORDER)
+@pytest.mark.parametrize("variant", [v for v in sb.VARIANTS if v != "stock"])
 def test_a_variant_acts_on_the_candidate_seat_only(
     variant: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -214,6 +214,47 @@ def test_the_plan_and_the_rule_are_the_registered_ones(tmp_path: Path, capsys: p
     assert (out["F"], out["FB"]) == ("HELPS", "HELPS")
     assert out["action"].endswith("collects with FB")
     assert out["cells"]["C_256"]["verdict"] == "WORSE"
+
+
+def test_the_interior_cells_differ_by_the_option_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert list(sb.INTERIOR) == ["FBI_256", "FBI_100"]
+    assert not set(sb.INTERIOR) & set(sb.schedule(str(tmp_path)))       # run SB's own plan is unchanged
+    for name, c in sb.INTERIOR.items():
+        (on, *rest), (off, *rest_off) = sb.setup(c["candidate"]), sb.setup(c["reference"])
+        assert (on.pop("interior_raw_value"), off.pop("interior_raw_value")) == (True, False)
+        assert (on, rest, c["nodes"], c["reference"]) == (off, rest_off, c["reference_nodes"], "FB")
+        assert rest[0] == 1                                              # both seats with the batch target
+        fb = sb.CELLS[f"FB_{c['nodes']}"]                                # FB's own cell: its openings come first
+        assert (c["book"], c["pairs"], fb["book"], fb["pairs"]) == (f"a{c['nodes']}", 500, f"a{c['nodes']}", 300)
+        _cell(tmp_path, name, _scores(500, 80))
+        assert _read(tmp_path, name, capsys)[1]["verdict"] == "BETTER"
+    result = tmp_path / "cells" / "FBI_256" / "result.jsonl"
+    row = json.loads(result.read_text())
+    row["search_reference"]["gumbel"]["interior_raw_value"] = True      # both seats with the option on
+    result.write_text(json.dumps(row) + "\n")
+    assert _read(tmp_path, "FBI_256", capsys)[1]["invalid"] == ["reference: interior_raw_value=True, asked False"]
+
+
+def _without_the_option(result: Path) -> None:
+    """The record a build from before interior_raw_value writes: no such key in either seat."""
+    row = json.loads(result.read_text())
+    for side in ("search_candidate", "search_reference"):
+        del row[side]["gumbel"]["interior_raw_value"]
+    result.write_text(json.dumps(row) + "\n")
+
+
+def test_a_record_from_before_the_option_reads_as_it_was_banked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Run SB plays at a pin without the option, so its records lack the key: that is the option off, and its own cells
+    still read as banked. An interior cell played on such a build is refused, because its candidate did not have it on."""
+    for name in ("F_256", "FP_100", "smoke_FW"):
+        _cell(tmp_path, name, _scores(2 if name.startswith("smoke") else sb.find(str(tmp_path), name)["pairs"], 1))
+        _without_the_option(tmp_path / "cells" / name / "result.jsonl")
+        code, out = _read(tmp_path, name, capsys)
+        assert (code, out["invalid"]) == (0, [])
+        assert out["verdict"] == ("SMOKE OK" if name.startswith("smoke") else "NOT RESOLVED")
+    _cell(tmp_path, "FBI_100", _scores(500, 80))
+    _without_the_option(tmp_path / "cells" / "FBI_100" / "result.jsonl")
+    assert _read(tmp_path, "FBI_100", capsys)[1]["invalid"] == ["candidate: interior_raw_value=False, asked True"]
 
 
 def test_equal_time_gives_the_stock_seat_the_variants_seconds(tmp_path: Path) -> None:

@@ -1,5 +1,6 @@
 # Run SB: Gumbel search variants against the loop's search, one net, batched games. Registered in
-# docs/experiments/2026-12-20-gumbel-search-bench.md. Run from a file: STAGE=setup, then smoke, then run.
+# docs/experiments/2026-12-20-gumbel-search-bench.md. Run from a file: STAGE=setup, then smoke, then run. Its amendment on the
+# interior value is STAGE=setup, then interior, with another O, after run SB has ended (SB_O names its directory).
 # `run` plays the cells in the registered order (sb_read.py next), then the PUCT match if F wins at 256 nodes. It may be
 # started again at any time: a cell with a reading is skipped, valid or not; a cell that was cut off goes to aside/ and is
 # played from its beginning, and so is, once, a counted cell whose match failed. Exit codes: 0 finished; 1 a smoke failed, F
@@ -159,6 +160,22 @@ elif [[ $STAGE == run ]]; then
     puct P_256 puct 0 "$PUCT_PAIRS" "$PUCT_LIMIT_S" || RC=1 die "the PUCT match is UNREAD"
   fi
   exit "$rc"
+elif [[ $STAGE == interior ]]; then  # the amendment on interior_raw_value, in an O of its own: its smoke, then its two cells
+  # Only after run SB has ended, its PUCT match included. Its lock is taken here and held to the end, inherited by every match
+  # as fd 9 is, so neither run can start beside the other.
+  [[ -n "${SB_O:-}" && "$SB_O" != "$O" && -f "$SB_O.lock" && -s "$SB_O/revision.txt" ]] \
+    || die "SB_O must name run SB's directory, with its lock beside it"
+  # A free lock alone does not show that run SB has ended: its launcher also lets go of it when it exits with 8 or crashes.
+  [[ -s "$SB_O/decision.json" ]] || die "run SB has no decision.json yet: this stage runs only after run SB has ended"
+  exec 8< "$SB_O.lock"
+  flock -n 8 || die "run SB's launcher, or a match it left behind, holds $SB_O.lock: this stage runs only after run SB has ended"
+  says smoke_FBI "SMOKE OK" || cell smoke_FBI || RC=1 die "smoke_FBI did not pass: $(cat "$O/readings/smoke_FBI.json")"
+  rc=0
+  for name in FBI_256 FBI_100; do
+    [[ -e "$O/readings/$name.json" ]] || cell "$name" || true
+    ! says "$name" UNREAD || { rc=1; grep -A6 '"invalid"' "$O/readings/$name.json" || true; }
+  done
+  exit "$rc"
 else
-  die "STAGE must be setup, smoke or run"
+  die "STAGE must be setup, smoke, run or interior"
 fi
