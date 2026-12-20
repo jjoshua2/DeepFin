@@ -790,8 +790,11 @@ its own net. No game is dropped, and more boards a process cost no longer tail.
   any reading of game length, draws or resignations.
 - Each line of `games.jsonl` names where the game `began` and its `nets`
   (`[first ply, generation]`). `stats.json` `carried` counts the games that came
-  in, were dealt and were left, and the rows by the net that searched them. A
-  row's policy target comes from one net; the game's result labels all its rows.
+  in, were dealt and were left, their plies (`plies_in`, `plies_left`: the plies
+  played in a generation are the finished games' plies − `plies_in` +
+  `plies_left`), the rows by the net that searched them, and
+  `first_after_empty_start`. A row's policy target comes from one net; the
+  game's result labels all its rows.
 - The saved games are sealed like the shards (`outputs.carried_games`), and are an
   input of the next collect. So a collect stays a function of sealed files: a
   process killed while it played is moved aside and played again whole, with no
@@ -803,9 +806,16 @@ its own net. No game is dropped, and more boards a process cost no longer tail.
   search may reuse the value of an equal position from the last few plies' tree,
   which a split empties: 10 of 8,554 searches differed, and no move.
 - Refused: tree reuse, Stockfish opponents, switching it off while games are
-  unfinished, and changing the process count, ply cap, draw rule or resign rule
-  between two generations. `--concurrency` may grow.
-- A fork of a run must copy `carried/` with the parent's last collect.
+  unfinished, and changing between two generations the process count, ply cap,
+  draw rule, resign rule, tablebase route (`--syzygy`) or the net's input
+  encoding (`input_history_encoding`, `input_extra_features`, `history_rep_fix`,
+  `policy_encoding`): a carried game's stored rows were encoded by the previous
+  net. `--concurrency` may grow. Under `any_twofold` the collect warns (above).
+- A process whose saved games are missing or changed is damaged and played
+  again whole.
+- A fork of a run must copy `carried/` with the parent's last collect. A
+  training arm may `--collect-from` such a collect (its `carried/` is verified
+  by digest like the shards).
 
 **Three ways to stop a collect:**
 
