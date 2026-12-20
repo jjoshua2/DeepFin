@@ -17,6 +17,12 @@ from chess_anti_engine.encoding import rep_fix
 from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message, refuse_fallback
 from chess_anti_engine.inference import BatchEvaluator
 from chess_anti_engine.replay.buffer import ReplaySample
+from chess_anti_engine.selfplay.carry import (
+    CarryOver,
+    require_carry_supported,
+    restore_game,
+    save_game,
+)
 from chess_anti_engine.selfplay.config import (
     DiffFocusConfig,
     GameConfig,
@@ -255,8 +261,11 @@ def _finalize_completed_slots(
     on_game_provenance: Callable[[GameProvenance], None] | None = None,
     game_starts: list[GameStartProvenance] | None = None,
     released_rows: list[int] | None = None,
+    stop_after: int | None = None,
 ) -> None:
     """Finalize done-but-not-yet-finalized games; recycle slots while target allows.
+
+    ``stop_after`` (carried games): finalize no game once this many have completed; the rest stay done in their slots.
 
     ``released_rows`` (finite mode with ``retain_samples=False``): after each
     game's callbacks have run, its rows are dropped from ``all_samples`` and
@@ -271,6 +280,8 @@ def _finalize_completed_slots(
     took seeds out of the queue the worker carries to its next session.
     """
     for i in range(batch_size):
+        if stop_after is not None and state.games_completed >= stop_after:
+            return
         if state.done_arr[i] and not state.finalized_arr[i]:
             if (
                 defer_pending_labels
@@ -391,6 +402,7 @@ def play_batch(
     deal_fn: Callable[[], bool] | None = None,
     retain_samples: bool = True,
     curriculum_stockfish: StockfishPool | None = None,
+    carry: CarryOver | None = None,
 ) -> tuple[list[ReplaySample], BatchStats]:
     """Play a batch of games.
 
@@ -469,6 +481,13 @@ def play_batch(
     slot is refilled; the in-flight games finish and the call returns with the
     games completed so far (fewer than ``target_games``).
 
+    ``carry`` (opt-in, finite mode, per-game streams; ``selfplay/carry.py``): the
+    call starts with the unfinished games in ``carry.taken`` on its first boards
+    and returns once ``target_games`` games have finished, with every board still
+    occupied: those games are in ``carry.left``, for a later call to play on. The
+    queue then holds ``target_games + games`` openings, the taken games' first, and
+    every one of them is dealt.
+
     ``diff_focus_norm`` (opt-in, ``diff_focus_norm_shared``) is an already-built
     difficulty-scale estimator to ADOPT rather than build. The worker uses it to
     hand one instance to all ``--selfplay-threads`` calls, so the quantile
@@ -514,6 +533,13 @@ def play_batch(
         raise ValueError("on_game_provenance requires finite play_batch mode")
     target = int(target_games) if int(target_games) > 0 else requested_batch
     batch_size = min(requested_batch, target)
+    deals = target  # the games this call puts on its boards
+    if carry is not None:
+        require_carry_supported(
+            carry, boards=requested_batch, game_rng_base=game_rng_base, finite=not continuous and stop_fn is None,
+            tree_reuse=bool(search.gumbel_tree_reuse), stockfish_games=bool(game.doled_stockfish_one_in),
+            resumable=game_journal is not None or bool(forced_prefixes) or deal_fn is not None)
+        batch_size, deals = requested_batch, target + requested_batch
     slot_factor = float(slot_oversubscribe)
     if not math.isfinite(slot_factor) or slot_factor < 1.0:
         raise ValueError(
@@ -539,7 +565,7 @@ def play_batch(
         evaluator=evaluator,
         batch_size=batch_size,
         continuous=continuous,
-        target=target,
+        target=deals,
         opponent=opponent,
         temp=temp,
         search=search,
@@ -562,7 +588,11 @@ def play_batch(
         game.syzygy_in_search, game.syzygy_adjudicate,
         game.syzygy_adjudicate_fraction, game.syzygy_rescore_policy,
     )
+    stop_after = None if carry is None else target
     try:
+        if carry is not None:
+            for i, saved in enumerate(carry.taken):
+                restore_game(state, i, saved)
         game_starts = (
             [capture_game_start(state, i, i) for i in range(batch_size)]
             if on_game_provenance is not None else None
@@ -583,12 +613,20 @@ def play_batch(
         # At worst only one slot can act per scheduling step. Charge a ply
         # (including SF submission) or finalization, with a separate wait path
         # so the engine's reply deadline governs SF waits.
-        max_steps = 2**62 if continuous else 1 + int(target) * (int(game.max_plies) + 1)
+        max_steps = 2**62 if continuous else 1 + int(deals) * (int(game.max_plies) + 1)
         steps = 0
         t_net = 0.0
         t_sf = 0.0
 
+        if carry is not None:  # the games the previous call saw end in the step it stopped at
+            _finalize_completed_slots(
+                state, all_samples=all_samples, on_game_complete=on_game_complete,
+                on_game_provenance=on_game_provenance, game_starts=game_starts, released_rows=released_rows,
+                batch_size=batch_size, continuous=False, target=deals, stop_after=stop_after)
+
         while steps < max_steps:
+            if stop_after is not None and state.games_completed >= stop_after:
+                break
             if on_step is not None:
                 t0 = time.perf_counter()
                 on_step()
@@ -749,8 +787,8 @@ def play_batch(
                     on_game_complete=on_game_complete,
                     on_game_provenance=on_game_provenance, game_starts=game_starts,
                     released_rows=released_rows,
-                    batch_size=batch_size, continuous=continuous, target=target,
-                    defer_pending_labels=continuous,
+                    batch_size=batch_size, continuous=continuous, target=deals,
+                    defer_pending_labels=continuous, stop_after=stop_after,
                 )
                 if on_timing is not None:
                     on_timing("finalize", time.perf_counter() - t0)
@@ -773,8 +811,8 @@ def play_batch(
                 on_game_complete=on_game_complete,
                 on_game_provenance=on_game_provenance, game_starts=game_starts,
                 released_rows=released_rows,
-                batch_size=batch_size, continuous=continuous, target=target,
-                defer_pending_labels=continuous,
+                batch_size=batch_size, continuous=continuous, target=deals,
+                defer_pending_labels=continuous, stop_after=stop_after,
             )
             if on_timing is not None:
                 on_timing("finalize", time.perf_counter() - t0)
@@ -796,6 +834,8 @@ def play_batch(
                 if on_timing is not None:
                     on_timing("tree_reset", time.perf_counter() - t0)
 
+        if carry is not None:
+            carry.left[:] = [save_game(state, i) for i in range(batch_size)]
         logging.getLogger("chess_anti_engine.worker").info(
             "play_batch timing: net=%.1fs sf=%.1fs (net %.0f%%, sf %.0f%%)",
             t_net, t_sf,

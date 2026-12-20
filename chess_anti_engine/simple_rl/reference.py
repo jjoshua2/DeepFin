@@ -122,7 +122,8 @@ def reference_collect(*, collect_dir: Path, generation: int, source_run_dir: Pat
             continue
         p = src / Path(ref["path"]).name
         actual = input_ref(p)
-        _require(p.is_file() and actual["sha256"] == ref["sha256"],
+        # carried_games (--carry-games) is a directory of per-process files, digested as a tree like the shards.
+        _require((p.is_dir() if name == "carried_games" else p.is_file()) and actual["sha256"] == ref["sha256"],
                  f"the source collect's {name} ({p}) no longer matches the sha256 its manifest sealed")
         checked[name] = actual
     src_gen0 = src_run / "gen_0000" / "model.pt"
