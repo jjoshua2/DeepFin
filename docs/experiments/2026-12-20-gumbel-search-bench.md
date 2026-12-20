@@ -63,8 +63,9 @@ figure assumes 30% more for its extra network calls, stage 4's is F256's pace. N
 cell can be read alone if the run stops early.
 
 - **Stage 2: one finalist.** It is the stage 1 variant with the highest mean of its scores at 256 and 100 nodes, F included,
-  among those with both cells read. If that is F, stage 2 is empty. If F itself is UNREAD, stages 2 and 3 are not played. **The finalist's stage 1 result is flattered**,
-  because it was picked for being high among eight. Stage 2 uses openings that no stage 1 game used.
+  among those with both cells read. If that is F, stage 2 is empty. If F itself is UNREAD, stages 2 and 3 are not played.
+  **The finalist's stage 1 result is flattered**, because it was picked for being high among eight. Stage 2 uses openings
+  that no stage 1 game used.
 - **Stage 3: equal time.** The chosen variant is the finalist if its mean score against F in stage 2 is above one half,
   else F. Stock gets the nodes at which it spends the same search seconds a move: the ratio of the two seats' seconds in
   the variant's own cell, read off stock's measured seconds at 100, 256 and 512 nodes. Within 5% the cell is not played,
@@ -108,7 +109,9 @@ batch target is needed for the gain. SB has no cell with the batch target and th
 floor is needed too. An UNREAD stage 3 cell does not count as "not WORSE".
 
 VO's amendment fixes the size of the batch target. In this bench a target of 64 is practically the same search as 1 while a
-group has at least 32 positions searching, because one visit to each remaining root move already gives 64 rows.
+group has more than 32 positions searching, because one visit to each remaining root move already gives 64 rows. Checked on
+CPU at 100 nodes with the stock floor: with 128 positions (64 a group) no move differed, in 57 network calls against 89; with
+64 positions (32 a group) 5 of 64 moves did.
 
 Replacing line H needs its own amendment of [VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md) and a review.
 F is a collect setting today; FB needs about ten lines of collector code.
