@@ -342,48 +342,58 @@ def test_a_stage_3_cell_of_another_plan_does_not_count(tmp_path: Path, capsys: p
         assert json.loads(capsys.readouterr().out)["action"].endswith(f"collects with {line}")
 
 
-@pytest.mark.parametrize(("fp_wins", "plan", "replay", "line"), [
-    (100, {"finalist": "FP"}, ["stage 2", "stage 3"], "F"),     # FP's 0.666667, banked as 0.66667, makes it the finalist
-    (0, {"finalist": "FB", "chosen": "FB", "equal_time_nodes": 256}, [], "FB"),
+LINE = "VO's line H is replaced by a line that collects with "
+
+
+@pytest.mark.parametrize(("fp_wins", "fb_wins", "finalist", "plan", "replay", "action"), [
+    # FP's 0.666667, banked as 0.66667, makes it the finalist. F and FB both help, so the decision waits for the replay.
+    (100, 52, "FB", {"finalist": "FP"}, ["stage 2", "stage 3"],
+     "pending: F and FB both help, so the decision waits for the replay of stage 2 and stage 3"),
+    (100, 0, "F", {"finalist": "FP"}, ["stage 2", "stage 3"], LINE + "F"),        # FB does not help: stages 2 and 3 cannot matter
+    (0, 52, "FB", {"finalist": "FB", "chosen": "FB", "equal_time_nodes": 256}, [], LINE + "FB"),
 ])
 def test_the_reread_derives_the_plan_again_and_keeps_the_runs_readings(
-    fp_wins: int, plan: dict[str, Any], replay: list[str], line: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    fp_wins: int, fb_wins: int, finalist: str, plan: dict[str, Any], replay: list[str], action: str,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     o = str(tmp_path)
-    wins = {"F": 40, "FB": 52, "FP": fp_wins}
+    wins = {"F": 40, "FB": fb_wins, "FP": fp_wins}
     for name, c in sb.CELLS.items():
         _cell(tmp_path, name, _scores(c["pairs"], wins.get(c["candidate"], 0)))
         assert _read(tmp_path, name, capsys)[0] == 0
     for name in ("FP_256", "FP_100"):           # as the run's reader read them
         (tmp_path / "readings" / f"{name}.json").write_text(json.dumps({"cell": name, "verdict": "UNREAD"}))
     heads = [n for n in sb.schedule(o) if n.startswith("H_")]
-    assert heads == ["H_256", "H_100"]           # against FB, the run's finalist
+    assert heads == ([] if finalist == "F" else ["H_256", "H_100"])     # against the run's finalist
     for name in heads:
         _cell(tmp_path, name, _scores(500, 60))
         assert _read(tmp_path, name, capsys)[0] == 0
     assert "T_256" not in sb.schedule(o)
     played = json.loads((tmp_path / "plan.json").read_text())
-    assert played == {"finalist": "FB", "chosen": "FB", "equal_time_nodes": 256}
-    runs = {p.name: p.read_bytes() for p in [*(tmp_path / "readings").iterdir(), tmp_path / "plan.json"]}
+    assert played == {"finalist": finalist, "chosen": finalist, "equal_time_nodes": 256}
 
     lock = Path(f"{o}.lock")
     lock.touch()
+    with pytest.raises(SystemExit, match=r"decision\.json is missing"):        # the lock is free, but the run has not ended
+        sb.reread(o)
+    (tmp_path / "decision.json").write_text(sb.quietly(sb.decide, o))
     with open(lock) as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         with pytest.raises(SystemExit, match="held"):
             sb.reread(o)
     assert not (tmp_path / sb.REREAD).exists()
+    runs = {p.name: p.read_bytes() for p in [*(tmp_path / "readings").iterdir(), tmp_path / "plan.json", tmp_path / "decision.json"]}
     sb.reread(o)
     out = json.loads(capsys.readouterr().out)
     word = "BETTER" if fp_wins else "NOT RESOLVED"
     assert out["changed"] == {"FP_256": ["UNREAD", word], "FP_100": ["UNREAD", word]}
     assert (out["plan as played"], out["plan"], out["replay"]) == (played, plan, replay)
-    assert out["action"] == f"VO's line H is replaced by a line that collects with {line}"
+    assert out["action"] == action
     new = tmp_path / sb.REREAD
     assert sorted(p.stem for p in new.iterdir()) == sorted([*sb.CELLS, *heads, "plan", "decision"])
     assert json.loads((new / "plan.json").read_text()) == plan
     assert json.loads((new / "decision.json").read_text())["action"] == out["action"]
-    assert {p.name: p.read_bytes() for p in [*(tmp_path / "readings").iterdir(), tmp_path / "plan.json"]} == runs
+    assert {p.name: p.read_bytes() for p in [*(tmp_path / "readings").iterdir(), tmp_path / "plan.json", tmp_path / "decision.json"]} == runs
     assert (sb.READINGS, sb.PLAN) == ("readings", "plan.json")
     with pytest.raises(FileExistsError):
         sb.reread(o)

@@ -320,6 +320,10 @@ def reread(o):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             sys.exit(f"{o}.lock is held: read again only after the run has ended")
+        # The lock is also free after a gate refusal, a crash or between stages: only STAGE=run's decision, written after
+        # the last cell of stages 1 to 3, shows that the run has ended.
+        if not os.path.exists(f"{o}/decision.json"):
+            sys.exit(f"{o}/decision.json is missing: read again only after the run has ended")
         played = load(f"{o}/{PLAN}") or {}
         cells = dict(CELLS)
         if played.get("finalist") not in (None, "F"):
@@ -349,12 +353,14 @@ def reread_into(o, cells, played, before):
     stage3 = stage2 or (plan.get("equal_time_nodes") not in (None, 256)
                         and (plan["chosen"], plan["equal_time_nodes"]) != (played.get("chosen"), played.get("equal_time_nodes")))
     save(f"{o}/{PLAN}", plan)
-    decision = quietly(decide, o)
-    open(f"{o}/{REREAD}/decision.json", "w", encoding="utf-8").write(decision)
+    replay = [s for s, x in (("stage 2", stage2), ("stage 3", stage3)) if x]
+    decision = json.loads(quietly(decide, o))
+    if replay and decision["F"] == decision["FB"] == "HELPS":      # only then does the rule use stages 2 and 3
+        decision["action"] = f"pending: F and FB both help, so the decision waits for the replay of {' and '.join(replay)}"
+    save(f"{o}/{REREAD}/decision.json", decision)
     after = {n: (load(f"{o}/{REREAD}/{n}.json") or {}).get("verdict") for n in cells}
     print(json.dumps({"changed": {n: [before[n], after[n]] for n in cells if before[n] != after[n]}, "plan as played": played,
-                      "plan": plan, "replay": [s for s, x in (("stage 2", stage2), ("stage 3", stage3)) if x],
-                      "action": json.loads(decision)["action"]}, indent=1))
+                      "plan": plan, "replay": replay, "action": decision["action"]}, indent=1))
 
 
 def main():

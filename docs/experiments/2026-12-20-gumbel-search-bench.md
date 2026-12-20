@@ -243,7 +243,9 @@ the standard library only and no GPU:
 "$PY" "$W/docs/experiments/source/2026-12-20-gumbel-search-bench/sb_read.py.txt" reread "$O"
 ```
 
-It refuses while the run's lock `$O.lock` is held, and holds the lock itself until it ends. It reads every counted cell
+It refuses while the run's lock `$O.lock` is held, and holds the lock itself until it ends. It also refuses until the run
+has written `$O/decision.json`. `STAGE=run` writes that file after the last cell of stages 1 to 3. The lock alone does not
+show that the run has ended: it is also free after a gate refusal, after a crash and between stages. It reads every counted cell
 again from its banked files (exit code, result row, game log, openings) with the corrected reader, each cell as it was
 played. The readings go into a new folder `readings_reread/` beside `readings/`. The run's `readings/` and `plan.json`
 stay as they are, and the command refuses if `readings_reread/` already exists. Then, from the new readings alone:
@@ -270,7 +272,7 @@ this held by construction, and after a second reading it may not.
 **Each replay is registered in a further dated amendment before any replay game.** That amendment fixes its cells and
 openings, which come from the stage's own book. The cells the run played stay banked and are reported, but they decide
 nothing. While a replay is outstanding, the corrected decision stands unless F and FB both help; in that case the decision
-waits for the replay.
+waits for the replay, and `readings_reread/decision.json` says that it is pending instead of naming a line.
 
 **From then on, the second readings replace the run's readings everywhere in this record:** the decision, the finalist's
 report and the table of cells. The run's readings are kept beside them.
