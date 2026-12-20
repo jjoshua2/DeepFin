@@ -287,6 +287,7 @@ nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 | Root noise | Gumbel scale 1.0, to 0.5 over moves 12-15 | production self-play; counted in FULL MOVES from the start position (the book plies included), unlike the temperature clock |
 | Sims / topk / c_scale / c_visit | 64 / 16 / 0.1 / 50 | the F12 instrument and the D1 search-gain reads |
 | Tree reuse | on (`--no-tree-reuse` to turn off) | production behaviour; see below |
+| Search batch | `--gumbel-target-batch 0` (1,024 leaves over all boards) | today's C default. A smaller value evaluates more often inside a halving round, so later visits see fresher results, for more and smaller network calls |
 | Playout cap randomisation | off (`--full-prob 1.0`) | see below |
 | Arena sims | 64 (`--eval-sims`) | independent of `--sims`, so changing the target budget does not move the yardstick |
 | Tablebases | strict rule50 route when `--syzygy` is given | as the F12 collection: TB in search, TB adjudication, TB-correct policy rows; ply-cap games keep no rows |

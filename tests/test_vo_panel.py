@@ -16,11 +16,12 @@ from scripts.tied_prepare import sha, write
 from tests.test_vn_panel import CYCLES
 
 ORIGIN, RUNGS = 375, {"100": "e2350", "256": "n768"}
-BASES, N = {"M": 399, "L": 399, "H": 388}, {"M": 48, "L": 48, "H": 29}
+REGISTERED = (op.SEARCHES, op.DECIDES, vo_checks.F_FLOOR)  # read at import, before any test changes them
+BASES, N = {"M": 399, "F": 399, "L": 399, "H": 388}, {"M": 48, "F": 48, "L": 48, "H": 29}
 S = 10**9
 # Seconds a generation: VN's own means in its part, and the pace after its restart in this run's.
-VN_PACE, PACE = {"M": 385, "L": 385, "H": 654}, {"M": 357, "L": 357, "H": 603}
-HM, LM = ("H", "M"), ("L", "M")
+VN_PACE, PACE = {"M": 385, "F": 385, "L": 385, "H": 654}, {"M": 357, "F": 380, "L": 357, "H": 603}
+HM, FM = ("H", "M"), ("F", "M")
 
 
 def _run_start(lines: tuple[str, ...] = ("M", "H"), vn_pace: dict | None = None) -> dict:
@@ -57,13 +58,34 @@ def _start(lines: tuple[str, ...] = ("M", "H"), pace: dict | None = None, *, sto
 @pytest.fixture(autouse=True)
 def l_off(monkeypatch):
     """These tests name the roster they need, so they hold whatever the pinned revision registers."""
-    monkeypatch.setattr(vo_checks, "L_ON", False)
+    monkeypatch.setattr(vo_checks, "ON", ("M", "H"))
 
 
 @pytest.fixture
 def l_on(l_off, monkeypatch):
     del l_off  # after it, not instead of it
-    monkeypatch.setattr(vo_checks, "L_ON", True)
+    monkeypatch.setattr(vo_checks, "ON", ("M", "L", "H"))
+
+
+@pytest.fixture
+def f_on(l_off, monkeypatch):
+    """This run's own roster."""
+    del l_off
+    monkeypatch.setattr(vo_checks, "ON", ("M", "F"))
+
+
+@pytest.fixture(autouse=True)
+def fixed_at_two(monkeypatch):
+    """F's floor is fixed shortly before the claim; these tests hold whatever it is."""
+    monkeypatch.setattr(op, "SEARCHES", {"fixed": {"q_spread_floor": 2.0}, "stock": {}})
+    monkeypatch.setattr(op, "DECIDES", "fixed")
+    monkeypatch.setitem(vo_checks.TABLE, "F", vo_checks.row("M", 48, **vo_checks.search_change(2.0, 64)))
+
+
+def test_the_deciding_panel_plays_with_fs_own_scale():
+    searches, decides, floor = REGISTERED
+    assert searches == {"fixed": {"q_spread_floor": floor}, "stock": {}}
+    assert decides == ("stock" if floor == 1e-8 else "fixed")  # at M's own floor the two panels would be one search
 
 
 # ── Time, counted from VN's fork ───────────────────────────────────────────
@@ -199,43 +221,94 @@ def test_the_pilot_is_off_the_panel_at_each_lines_last_generation():
 
 
 def test_each_cells_producer_is_its_own_lines_first_generation(monkeypatch, tmp_path):
-    """VK's cell audit reads the torch stack from the line's first own generation: 400 for M, 389 for H."""
-    seen = []
-    monkeypatch.setattr(vk_panel, "_audit", lambda run, bank, out, start, row, *, commit: seen.append(
-        (row["line"], start["base"] + 1, commit)) or ({}, {}))
+    """VK's cell audit reads the torch stack from the line's first own generation: 400 for M, 389 for H. The search both
+    the arguments and the audit hold is the one the output directory names."""
+    seen, searches = [], []
+    monkeypatch.setattr(vk_panel, "_audit", lambda run, bank, out, start, row, *, commit: searches.append(
+        row["gumbel"]) or seen.append((row["line"], start["base"] + 1, commit)) or ({}, {}))
     monkeypatch.setattr(vk_panel, "_inputs", lambda run, bank, start, row: seen.append(
         (row["line"], start["base"] + 1, None)) or (Path("/m.pt"), "d" * 64, Path("/x"), "t"))
     monkeypatch.setattr(op.tm, "match_argv", lambda *args: list(args))
     start = _start()
     for label, line, first in (("e2350_M-443_s100_c0", "M", 400), ("e2350_H-414_s100_c0", "H", 389)):
         row = op.find(start, label)
-        op._audit(tmp_path, tmp_path, tmp_path, start, row, commit=True)
-        argv = op.argv(tmp_path, tmp_path, tmp_path, start, row)
-        assert seen[-2:] == [(line, first, True), (line, first, None)]
-        assert argv[-2:] == ["/tb/a:/tb/b", "scratch-vo"]
+        for search, overrides in (("fixed", {"q_spread_floor": 2.0}), ("stock", {})):
+            op._audit(tmp_path, tmp_path, tmp_path / search, start, row, commit=True)
+            argv: Any = op.argv(tmp_path, tmp_path, tmp_path / search, start, row)
+            assert seen[-2:] == [(line, first, True), (line, first, None)]
+            assert argv[-2:] == ["/tb/a:/tb/b", f"scratch-vo-{search}"]
+            assert searches[-1] == argv[2]["gumbel"] == overrides
+        assert "gumbel" not in row
+        for act in (op.argv, lambda *a: op._audit(*a, commit=True)):
+            with pytest.raises(ValueError, match="must be named one of"):
+                act(tmp_path, tmp_path, tmp_path, start, row)
     assert "base" not in start
+
+
+def test_the_players_search_is_the_stock_one_with_the_panels_floor_and_nothing_else(tmp_path):
+    """The arguments and the audit of a cell, on the match script's own parser of the spec: a cell played with the other
+    panel's search, or with any further change, is refused."""
+    from scripts.arena_standard import SideSearch, apply_search_overrides
+
+    base = SideSearch(shape="training", source="yaml", gumbel={"volatility_q_scale": 0.0}, vloss_weight=1, target_batch=0)
+    stock = apply_search_overrides(base, spec=op.tm.GUMBEL)
+    ref = tmp_path / op.tm.REF
+    ref.parent.mkdir(parents=True)
+    ref.write_text(json.dumps({"search_candidate": stock.as_record()}) + "\n")
+    start = {"syzygy": "/tb/a:/tb/b", "revision": "d" * 40}
+
+    def refused(played: dict, required: dict) -> str:
+        """What the audit of a cell played with the overrides ``played`` says when its panel requires ``required``."""
+        row = {"label": "x", "rung": "n768", "chunk": 0, "sims": 256}
+        argv = op.tm.match_argv(tmp_path, tmp_path, {**row, "gumbel": played}, Path("/m.pt"), "e" * 64, "/tb/a:/tb/b", "ev")
+        spec = argv[argv.index("--gumbel") + 1]
+        side = apply_search_overrides(base, spec=spec)
+        st = {"label": "x", "git_head": "d" * 40, "torch": "t", "draw_rule": "threefold", "max_plies": 600,
+              "adjudication": "is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply",
+              "openings": {"file": str(tmp_path / op.tm.BOOK), "sha256": op.tm.BOOK_SHA, "pair_offset": 0, "pairs": 100, "ids": []},
+              "ours": {"checkpoint": "/m.pt", "sha256": "e" * 64, "sims": 256, "device": "cuda", "cuda_graphs": True,
+                       "syzygy": "/tb/a:/tb/b", "tb_max_pieces": 6, "eval_max_batch": 4096, "seed": op.tm.SEED,
+                       "rng": f"default_rng([{op.tm.SEED}, 0])", "temperature": 0.1, "gumbel_add_noise": False,
+                       "search": side.as_record(), "gumbel_spec": spec, "mode": "arena matched_sims side",
+                       "search_shape": "training", "vloss_weight": side.vloss_weight, "target_batch": side.target_batch,
+                       "tree_reuse": side.tree_reuse, "gumbel": side.realized_gumbel()},
+              "lc0": {}}
+        try:
+            op.tm._settings(tmp_path, {**row, "gumbel": required}, start, (Path("/m.pt"), "e" * 64, None, "t"), st, [])
+        except (ValueError, KeyError) as exc:
+            return str(exc)
+        return ""
+
+    fixed, stock_ = op.SEARCHES["fixed"], op.SEARCHES["stock"]
+    assert (fixed, stock_) == ({"q_spread_floor": 2.0}, {})
+    assert refused(stock_, stock_) == refused(fixed, fixed) == "'binary'"  # past the search, at the (absent) Stockfish record
+    for played, required in ((stock_, fixed), (fixed, stock_), ({"q_spread_floor": 1.0}, fixed), ({**fixed, "topk": 8}, fixed)):
+        assert refused(played, required) == "search"
 
 
 # ── The verdict ────────────────────────────────────────────────────────────
 
 
-def _decide(monkeypatch, tmp_path: Path, cycles: dict[str, str], *, skip: tuple[str, ...] = (), start: dict | None = None) -> dict:
+def _decide(monkeypatch, tmp_path: Path, cycles: dict[str, Any], *, skip: tuple[str, ...] = (), start: dict | None = None,
+            search: str = "fixed") -> dict:
     """decide over sealed markers on disk, with the cell audit replaced by synthetic pair scores per line."""
     start = start or _start()
     monkeypatch.setattr(op, "_start", lambda run, rungs, end_sha: start)
     monkeypatch.setattr(op, "pilot", lambda run, bank, out, end_sha: {s: {"chosen": RUNGS[s]} for s in RUNGS})
 
     def audit(_run, _bank, _out, _start, row, **_commit):
-        cyc = CYCLES[cycles.get(row["line"], "base")]
+        cycle = cycles.get(row["line"], "base")  # one for both depths, or one for each
+        cyc = CYCLES[cycle[row["sims"]] if isinstance(cycle, dict) else cycle]
         lo = 100 * row["chunk"]
         return {i: cyc[i % len(cyc)] for i in range(lo, lo + 100)}, {}
 
     monkeypatch.setattr(op, "_audit", audit)
-    for r in op.plan(start, RUNGS):
+    out = tmp_path / search
+    for r in op.plan(start, RUNGS, search):
         if r["label"] not in skip:
-            (tmp_path / "cells" / r["label"]).mkdir(parents=True, exist_ok=True)
-            (tmp_path / "cells" / r["label"] / "DONE").write_text("{}")
-    return op.decide(tmp_path, tmp_path, tmp_path, RUNGS, "e" * 64)
+            (out / "cells" / r["label"]).mkdir(parents=True, exist_ok=True)
+            (out / "cells" / r["label"] / "DONE").write_text("{}")
+    return op.decide(tmp_path, tmp_path, out, RUNGS, "e" * 64)
 
 
 @pytest.mark.parametrize(("cycle", "word", "line"), [
@@ -267,10 +340,75 @@ def test_with_l_the_larger_gain_is_next_and_both_are_named(monkeypatch, tmp_path
     assert data["arms"]["L"]["generations"]["M"] == [444, 445, 446, 447]
 
 
+@pytest.mark.usefixtures("f_on")
+def test_f_is_read_at_equal_time_and_reported_at_equal_generations():
+    """F 6% slower: its matched four end three generations before its last, M's are its last. The deciding panel also
+    holds F's last four; the reported one does not."""
+    start = _start(("M", "F"))
+    m = start["matched"][FM]
+    assert (m["arm_g"], m["control_g"], m["cause"]) == (444, 447, None)
+    assert op.needed(start, "fixed") == [("M", 447), ("F", 444), ("F", 447)]
+    assert op.needed(start, "stock") == [("M", 447), ("F", 444)]
+    assert (len(op.plan(start, RUNGS, "fixed")), len(op.plan(start, RUNGS, "stock"))) == (96, 64)
+    even = _start(("M", "F"), {"F": 357})  # as fast as M: the two readings are one
+    assert len(op.plan(even, RUNGS, "fixed")) == 64
+    h = _start()  # H forks elsewhere: M's nets of its numbers are VN's, and there is no such reading
+    assert op.equal(h, "H", "fixed") is None
+
+
+@pytest.mark.usefixtures("f_on")
+@pytest.mark.parametrize(("cycle", "word", "at_100", "line", "basis"), [
+    ("gain", "CLEAR GAIN", "CLEAR GAIN", "F", "clear gain"),
+    ({256: "gain", 100: "harm"}, "CLEAR GAIN", "HARM", "F", "clear gain"),
+    ({256: "slight", 100: "base"}, "NO CLEAR GAIN", "NO CLEAR GAIN", "F", "point estimate"),
+    ({256: "slight", 100: "harm"}, "NO CLEAR GAIN", "HARM", "M", "no arm ahead"),
+    ("same", "NO CLEAR GAIN", "NO CLEAR GAIN", "M", "no arm ahead"),
+    ("harm", "HARM", "HARM", "M", "no arm ahead")])
+def test_fs_consequence_is_the_registered_one(monkeypatch, tmp_path, cycle, word, at_100, line, basis):
+    monkeypatch.setitem(CYCLES, "slight", _slight())
+    start = _start(("M", "F"))
+    data = _decide(monkeypatch, tmp_path, {"F": cycle}, start=start)
+    f = data["arms"]["F"]
+    assert (f["verdict"], f["reported_100"], data["next_main_line"], data["basis"]) == (word, at_100, line, basis)
+    assert f["generations"] == {"F": [441, 442, 443, 444], "M": [444, 445, 446, 447]}
+    e = data["equal_generations"]["F"]
+    assert e["generations"] == {"F": [444, 445, 446, 447], "M": [444, 445, 446, 447]}
+    assert data["search"] == {"name": "fixed", "overrides": {"q_spread_floor": 2.0}}
+    reported = _decide(monkeypatch, tmp_path, {"F": cycle}, start=start, search="stock")
+    assert (reported["arms"]["F"]["verdict"], reported["next_main_line"]) == (word, None)  # it names no line
+    assert (reported["equal_generations"], reported["search"]["overrides"]) == ({}, {})
+
+
+@pytest.mark.usefixtures("f_on")
+def test_an_unread_f_changes_nothing_and_a_lost_equal_cell_costs_only_that_reading(monkeypatch, tmp_path):
+    start = _start(("M", "F"))
+    data = _decide(monkeypatch, tmp_path / "a", {"F": "gain"}, start=start, skip=("n768_F-441_s256_c0",))
+    assert (data["arms"]["F"]["verdict"], data["next_main_line"], data["unread_arms"]) == ("UNREAD", "M", ["F"])
+    data = _decide(monkeypatch, tmp_path / "b", {"F": "gain"}, start=start, skip=("n768_F-447_s256_c6",))
+    assert (data["arms"]["F"]["verdict"], data["equal_generations"]["F"]["verdict"]) == ("CLEAR GAIN", "UNREAD")
+    assert (data["next_main_line"], data["unread_arms"]) == ("F", [])
+
+
+def test_the_point_estimate_is_enough_for_f_alone(monkeypatch, tmp_path):
+    """H ahead inside the bound: the first registration's rule stands for it, and M stays."""
+    monkeypatch.setitem(CYCLES, "slight", _slight())
+    data = _decide(monkeypatch, tmp_path, {"H": {256: "slight", 100: "base"}})
+    assert data["arms"]["H"]["256"]["point"] > 0
+    assert (data["arms"]["H"]["verdict"], data["next_main_line"], data["basis"]) == ("NO CLEAR GAIN", "M", "no arm ahead")
+
+
+def _slight() -> list[float]:
+    """The control's pair scores with one in 32 raised: ahead, and inside the bound."""
+    base = list(CYCLES["base"])
+    long = base * (32 // len(base) + 1)
+    k = long.index(min(long))
+    return [*long[:k], long[k] + 0.25, *long[k + 1:]]
+
+
 def test_only_the_pilots_own_rungs_are_read(monkeypatch, tmp_path):
     _decide(monkeypatch, tmp_path, {})
     with pytest.raises(ValueError, match="rungs not the pilot's"):
-        op.decide(tmp_path, tmp_path, tmp_path, {**RUNGS, "256": "n1024"}, "e" * 64)
+        op.decide(tmp_path, tmp_path, tmp_path / "fixed", {**RUNGS, "256": "n1024"}, "e" * 64)
 
 
 def test_unread_causes(monkeypatch, tmp_path):
@@ -288,8 +426,8 @@ def test_unread_causes(monkeypatch, tmp_path):
     assert data["arms"]["H"]["verdict"] == "UNREAD"
     assert "amendment" in data["arms"]["H"]["unread"][0]
     assert data["arms"]["H"]["matched"]["arm_g"] < 392
-    (tmp_path / "d/cells/n768_H-388_s256_c0").mkdir(parents=True)  # a cell of VN's net
-    (tmp_path / "d/cells/n768_H-388_s256_c0/DONE").write_text("{}")
+    (tmp_path / "d/fixed/cells/n768_H-388_s256_c0").mkdir(parents=True)  # a cell of VN's net
+    (tmp_path / "d/fixed/cells/n768_H-388_s256_c0/DONE").write_text("{}")
     with pytest.raises(ValueError, match="DONE outside the plan"):
         _decide(monkeypatch, tmp_path / "d", {})
 
@@ -332,7 +470,7 @@ def test_the_commands_are_vns_over_this_module(monkeypatch, tmp_path, capsys):
     si = _run_start()
     end = {"stopped": {}, "jobs": _jobs(("M", "H")), "host_losses": [dict(VN_LOSS, generation=400, label="H-400")]}
     seal = _sealed(tmp_path, si, end)
-    base = ["--run", str(tmp_path), "--bank", str(tmp_path), "--out", str(tmp_path), "--end-sha256", seal]
+    base = ["--run", str(tmp_path), "--bank", str(tmp_path), "--out", str(tmp_path / "fixed"), "--end-sha256", seal]
 
     def run(*action: str) -> int:
         monkeypatch.setattr("sys.argv", ["vo_panel.py", action[0], *base, *action[1:]])

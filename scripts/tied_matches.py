@@ -157,6 +157,11 @@ def argv(run: Path, bank: Path, row: dict) -> list[str]:
     return match_argv(bank, run / "cells", row, model, digest, start["syzygy"], "scratch-vtp")
 
 
+def _spec(row: dict) -> str:
+    """The player's ``--gumbel`` spec: the stock search, with the overrides a row carries (``gumbel``; run VO's)."""
+    return ",".join([GUMBEL, *(f"{k}={v}" for k, v in row.get("gumbel", {}).items())])
+
+
 def match_argv(bank: Path, cells: Path, row: dict, model: Path, digest: str, tb: str, event: str) -> list[str]:
     """One registered cell against the fixed book, opponent and search. Shared with VLC."""
     label, rung = row["label"], row["rung"]
@@ -196,7 +201,7 @@ def match_argv(bank: Path, cells: Path, row: dict, model: Path, digest: str, tb:
         "--pgn-event",
         event,
         "--gumbel",
-        GUMBEL,
+        _spec(row),
         "--syzygy",
         tb,
         "--eval-max-batch",
@@ -214,6 +219,9 @@ def _settings(bank, row, start, source, st, book):
     model, digest, _, torch = source
     rung, tb, offset = row["rung"], start["syzygy"], row["chunk"] * 100
     ref = json.loads(_read(bank / REF).splitlines()[0])["search_candidate"]
+    spec = _spec(row)  # the realised search must be the reference's with exactly the row's overrides
+    if changed := row.get("gumbel"):
+        ref = {**ref, "source": ref["source"].replace(GUMBEL, spec), "gumbel": {**ref["gumbel"], **changed}}
     nodes, opts = _opponent(rung, tb)
     _need(
         st["label"] == row["label"]
@@ -254,7 +262,7 @@ def _settings(bank, row, start, source, st, book):
     )
     _need(
         ours["search"] == ref
-        and ours["gumbel_spec"] == GUMBEL
+        and ours["gumbel_spec"] == spec
         and ours["mode"] == "arena matched_sims side"
         and ours["search_shape"] == "training"
         and all(ours[k] == ref[k] for k in ("vloss_weight", "target_batch", "tree_reuse"))

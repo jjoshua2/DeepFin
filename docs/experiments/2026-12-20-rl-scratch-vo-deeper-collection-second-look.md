@@ -1,19 +1,235 @@
-# 2026-12-20 · VO · Does doubled collection search clearly help the scratch main line over three times VN's length?
+# 2026-12-20 · VO · Does a corrected Gumbel search in collection clearly help the scratch main line?
 
-**Registration, before any GPU work. Not launched.** Nothing is launched by this record; a coordinator who did not
-write it reviews, merges and starts it. It follows [VN](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md)
-and continues two of VN's lines from where they ended: the main line M, and H, which collects with twice the searches.
-It is also what VN's Recovery section says is missing, a supervisor that accepts a sealed VN run as parent. Mechanics
-are VN's; what differs is written here.
+**Registration, amended before any GPU work. Not launched.** Merged on 2026-12-20 as a comparison of doubled collection
+search (H) against the main line; [amended the same day](#amendment-of-2026-12-20-line-f-in-place-of-h), before any
+permit, claim or GPU job, to compare a corrected search (F) instead. Nothing is launched by this record; a coordinator
+who did not write it reviews, merges and starts it. It follows
+[VN](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md) and continues VN's main line M from where it ended.
+Mechanics are VN's; what differs is written here.
 
 **No pre-launch smoke was run: it is [waived](#the-smoke-is-waived), not passed** (`SMOKE_WAIVED` in
-[`scripts/vo_checks.py`](../../scripts/vo_checks.py)). **Open before launch:** the claim's CPU checks on the sealed VN
-run, at the merged revision and with torch, [before the permit is written](#before-the-permit-is-written).
+[`scripts/vo_checks.py`](../../scripts/vo_checks.py)). **Open before launch:** the two values of F, fixed by the
+coordinator after the GPU games of 2026-12-20; the confirmation that the waiver covers F; and the claim's CPU checks on
+the sealed VN run, at the merged revision and with torch, [before the permit is written](#before-the-permit-is-written).
 
-**L is pending the owner.** A third line L, the main line at half its learning rate, is in the table and **off**. The
-owner postponed the next learning-rate cut on 2026-12-17 and has not approved L. See [line L](#line-l-off-pending-the-owner).
+## Amendment of 2026-12-20: line F in place of H
 
-## This is H's second look, and the last
+### What changed, and why
+
+| | As first merged (#2058) | Now |
+|---|---|---|
+| Lines that run | M and H (32 / 200 searches) | **M and F** (M's searches on a fixed Q scale, in smaller batches) |
+| H | second and last look | **off, not taken** |
+| L (half the learning rate) | off, pending the owner | **off: the owner declined it on 2026-12-20** |
+| Deciding contrast | H − M | **F − M** |
+| Search that plays the panel | the loop's | **F's scale decides; the loop's is reported** |
+| Consequence | a new main line only on CLEAR GAIN | F also on the better point estimate, [rule below](#what-each-outcome-leads-to) |
+| Panels | 1 | 2, [one deciding and one reported](#reading-it) |
+
+- **Why.** At 256 equal nodes with one net, PUCT beat our Gumbel search by about 365 Elo (400 games). The offline diagnosis blames
+  the scale of Q: the search divides the children's Q by their own spread (min-max) *and* uses `c_scale` 1.0, so
+  a small, noisy difference in value is stretched to the full range and overrules the policy. Dividing by a fixed 2.0,
+  the whole range of Q, removed about 45% of the Stockfish loss per move offline (0.0259 to 0.0140 at 256 nodes, 200 positions).
+- **Why not H now.** H doubles the searches of a search with that fault, and by its own rule this would have been its
+  last look. Its verdict would have been about the old search. H is neither closed nor read; a later run of it is a new
+  registration and still counts as its second look.
+- **Why L is off.** The owner declined another learning-rate line (passed on by the coordinator, 2026-12-20) and asked for search
+  and target work first, because the compute should go to changes that could bring much larger gains.
+- **What stays in force as first written:** [the parent](#the-parent) with what must stay on disk, [openings and
+  seeds](#openings-and-seeds-across-unequal-forks), [elapsed time](#elapsed-time), [code and commands](#code-and-commands),
+  the stops, [recovery](#recovery), the estimator, the bound and the words. **What no longer applies** is kept
+  under [the first registration](#the-first-registration-m-and-h-superseded) and marked there.
+
+### Lines
+
+<!-- REGISTERED VALUES (checked against the code by tests/test_vo_record.py) -->
+
+| Quantity | Value |
+|---|---|
+| Lines that run | M, F |
+| M | VN's M, generations 400–447 (48), learning rate 0.00025 |
+| F | VN's M, generations 400–447 (48), learning rate 0.00025 |
+| `F_FLOOR` (F's `q_spread_floor`; M's is 1e-08) | 2.0 |
+| `F_BATCH` (F's `gumbel_target_batch`; M's is 0) | 64 |
+| `SMOKE_WAIVED` (no smoke was run) | True |
+| Elapsed time counted from generation | 375 |
+| Generation jobs | 96 |
+| Claim disk, GiB | 82.6 |
+| GPU hours of generations (F's pace is an estimate) | 10.1–10.8 |
+| Deciding panel, cells / GPU hours | 96 / 3.6 |
+| Reported panel, cells / GPU hours | 64 / 2.4 |
+| Pilot chunks | 18, 19 |
+
+<!-- END OF THE REGISTERED VALUES -->
+
+- **M**: unchanged. 3,840 games a generation at 16 / 100 searches, two-generation replay, learning rate 2.5e-4, value-head
+  rate ×0.5, playing average 0.996, resign on.
+- **F**: M's recipe with two collect settings changed. Both change the search that plays every self-play move, and through it
+  the stored policy target and the stored search value:
+  - **The scale.** `q_spread_floor` 2.0: the completed Q is divided by max(spread, 2.0), and the spread of Q in [−1, 1] is
+    never above 2, so the divisor is fixed. The same number goes to the root halving, the interior rule and the stored target.
+  - **The batch.** `gumbel_target_batch`, a collect setting new in this change. It counts leaves over **all 128 boards** of a
+    search call, not per game; it is not the engine's `MinibatchSize`. At 0 (1,024) a process evaluates several visits of a
+    halving round at once. Smaller, it evaluates after fewer, so later visits see fresher results.
+- **Why both at once.** Offline at 100 searches (768 positions) the fixed scale alone moved the target's expected
+  Stockfish loss by −0.0015 ± 0.0020, which is not resolved; with the smallest batch as well it was −0.0049 ± 0.0027
+  (0.0260 to 0.0211). A batch of 64 was not in that screen. F is therefore one intervention, "the corrected search", and no line separates its parts.
+- **The two values are the coordinator's to fix before launch**, from the GPU games of 2026-12-20: one commit that changes
+  `F_FLOOR` and `F_BATCH` in [`scripts/vo_checks.py`](../../scripts/vo_checks.py) and the rows above. A floor below 1.0
+  or a batch above 256 is refused, because the live proof could not tell it from M's. At M's own value a setting counts as
+  unchanged; both at M's is refused.
+
+**What the batch costs.** Simulated on positions of VN's M-399 games (128 boards, a quarter at 100 searches, a stub net), priced with the
+model fitted to VN (0.95 ms a forward, 23 µs a row). An estimate, not a timing:
+
+| `F_BATCH` | Evaluator calls a ply | Forwards a round of 128 moves | Collect GPU time against M | Seconds a generation |
+|---:|---:|---:|---:|---:|
+| 0 | 0.069 | 15.4 | – | – |
+| 256 | 0.120 | 18.3 | +4% | +12 |
+| 128 | 0.160 | 23.4 | +9% | +26 |
+| 64 | 0.218 | 30.9 | +14% | +40 |
+| 32 | 0.275 | 38.2 | +21% | +59 |
+| 16 | 0.308 | 42.4 | +24% | +67 |
+| 1 | 0.557 | 74.2 | +54% | +152 |
+
+With 32 full boards a round of the halving has at least 64 leaves a visit, so 64 already evaluates after nearly every visit.
+Below it, mostly small calls of boards with few moves are added. The fixed scale does not change these counts. Neither value changes the
+leaf buffer or the memory charge: both follow the largest single request, which is the same.
+
+**Schedule.** M and F alternate, one generation each, from generation 400 to 447 (`vo_checks.schedule`).
+
+### The live proof that F's search acted
+
+A setting in a manifest proves nothing about the search. Every generation of **both** lines is therefore checked by the child and
+the supervisor on what only the search can have left ([`scripts/vo_search.py`](../../scripts/vo_search.py)); a failure
+rejects the generation, which ends the run. The numbers go into the generation's row (`lever.collect.search`).
+
+1. **The stored targets.** From every shard, the full-search rows of one block of 512 are rebuilt from their stored
+   root (log prior, child visits and Q, the net's value), once with the line's registered floor and once with the other one.
+   At least 99% must equal the stored target (within 0.01 on every move) at the registered floor, and on at least 10%
+   the two must differ by more than 0.05.
+2. **The halving inside the C search.** A shared setting could reach the target and not the search. So the kept move is compared with
+   the most visited other move, scored by each rule. Only Gumbel noise can put the kept move behind under the rule the
+   search ran, and for two moves it exceeds 8 logits about once in 3,000. F's kept moves must often be that far behind *by M's rule* and almost never
+   by their own; M's almost never by M's.
+3. **The batch.** Evaluator calls a ply, from the evaluator's own counters, against the line's generation 399: at least 1.3
+   times for F, within 0.8 to 1.25 for M.
+
+Measured on the CPU before registration. M's column is VN's M, 24 sealed generations and 70,695 rows. The fixed columns are 556
+full-budget searches of the M-399 net on positions from its own games, through the collector's search call:
+
+| | M's rule | Fixed 2.0 | Fixed 1.0 | Required |
+|---|---:|---:|---:|---|
+| Targets equal at the line's own floor | 100% in every generation | 100% | 100% | at least 99% |
+| Rows on which the two floors differ by more than 0.05 | 46–51% | 47% | 28% | at least 10% |
+| Kept move more than 8 logits behind, by M's rule | 0.01%, worst generation 0.03% | 2.9% | 1.8% | M at most 0.2%, F at least 0.4% |
+| The same by the line's own rule | – | 0 of 556 | 0 of 556 | at most 0.2% |
+
+VN's M-399 read as if it had been F's is refused: 39% of its targets are equal at 2.0.
+
+A small real collect at F's values (2.0 and 64) from the M-399 net, through the whole collector on the CPU (10 games, at most 34 plies,
+317 rows, every move a full search), passes the checks of the scale: every target is equal at 2.0 and 37% at 1e-8, and the kept move is
+more than 8 logits behind by M's rule in 2.8% of rows. The CPU keeps no evaluator counters, so the batch was not read from it.
+
+Rows whose visited children's Q differ by less than 0.001 are left out (about 1%, decided positions): there the min-max
+target is rounding noise of the stored values and rebuilds under no rule.
+
+### What the common start gives
+
+M-400 and F-400 start from the same net, the same openings and the same seeds, and since both lines use the same generation
+numbers they also draw the same openings and seeds in every later generation.
+
+- **It gives** a comparison of the two first collects without a difference in net or openings: game length, resignations,
+  target entropy, the share of moves that differ from the prior's. It also means that no opening favours one line.
+- **It does not give** paired games. The two searches soon choose different moves, and from there the games have nothing in
+  common. So there is no check that the first collects are equal, as L's would have had to be. From generation 401 the
+  nets differ too. The panel's standard error is not smaller for it: each line is still one training lineage.
+- **F's first learn step is half old.** The replay holds two generations, so F-400 trains half on M-399's rows with M's
+  targets. From F-401 on, all rows are F's.
+
+### Reading it
+
+After the end seal, the same four-against-four panel as VN's (estimator, opponents, chunks 0–15, bound, pilot rule), played
+**twice, each time by both lines with one search**. Each panel has its own pilot, rungs, cells and decision file.
+
+| Panel | Search, for both lines | Role |
+|---|---|---|
+| `fixed` | the loop's player with `q_spread_floor` = `F_FLOOR` | **decides** |
+| `stock` | the loop's player, as in every earlier panel | reported |
+
+- **Deciding reading: F − M at 256 simulations in the `fixed` panel, at equal elapsed time** from generation 375 (VN's time
+  match and its 10% tolerance). F is slower per generation, so its four will be a few generations earlier than M's.
+- **Reported, deciding nothing:** 100 simulations (apart from the HARM clause below); the same contrast at **equal generations**,
+  444–447 of both, in the `fixed` panel; and the whole `stock` panel at equal time.
+- **Why F's scale decides.** It is the search we would play with if the scale is corrected, and the old one overrules the
+  policy, which is the thing F's targets are meant to improve. **This favours F**: its nets were trained on
+  that search's games, so `fixed` is F's home and `stock` is M's. Both are printed side by side, and a verdict that holds
+  only at home is written down as that.
+- **The batch is not part of either panel.** The panel's player keeps the default batch, the same for both lines.
+- `stock` costs 2.4 GPU hours and nothing waits for it. It is played after `fixed`, when the GPU is free.
+- If `F_FLOOR` is set to M's 1e-8, the two searches are one, and `stock` alone is played and decides.
+
+### What each outcome leads to
+
+Fixed now, from the `fixed` panel (`next_main_line` and `basis` in its decision file):
+
+| F − M at 256 | Next main line |
+|---|---|
+| **CLEAR GAIN** (point − bound > 0) | **F**, continued from its own last net. The fixed scale becomes the default of later collects and panels. If 100 says HARM, that is printed beside it and looked into before anything else is changed. |
+| **NO CLEAR GAIN**, point above 0, and 100 does not say HARM | **F, as a preference and not as a finding.** The record says "not resolved". |
+| **NO CLEAR GAIN**, point at or below 0, or 100 says HARM | **M.** The fixed scale may still be used for play, on the evidence of matches. |
+| **HARM** (point + bound < 0) | **M.** The corrected search is not used for collection at this strength. |
+| **UNREAD** | **M.** No reading was taken; anything further needs its own registration. |
+
+The second row is the rule the coordinator set for this amendment: without a clear difference take the better point estimate at
+256, unless the other node count shows clear harm. **What it costs:** with no true effect F is taken half the time. With the panel's standard deviation of
+10.7 Elo (the same for both lines):
+
+| True lead of F over M | CLEAR GAIN | F taken |
+|---:|---:|---:|
+| −20 | 0% | 3% |
+| −10 | 0% | 17% |
+| 0 | 2.5% | 50% |
+| +10 | 15% | 83% |
+| +20 | 47% | 97% |
+| +30 | 80% | 100% |
+
+So a wrong choice is likely only between nearly equal lines, where little is lost. An effect near 8 Elo will not be resolved,
+and need not be. The run is worth its time for an effect of +30 or more.
+
+### Do earlier results depend on this fault?
+
+Partly. Every collect and every panel of the scratch line until now used min-max with its `c_scale`, so each verdict compares nets that
+were trained and played under it. As comparisons under that search they stand; none says anything about a fixed scale. Two
+need care:
+
+- **"`c_scale` 1.0 beat 0.1 by +521 / +759 at generation 4"** ([2026-12-06](2026-12-06-rl-scratch-gumbel-loop.md)) was measured under
+  min-max only, at a very weak net. It is no evidence for 1.0 over 0.1 on a fixed scale, nor for min-max.
+- **Deeper collection** (VD, D and H) doubled the searches of a search that let small value differences overrule the policy.
+  What they read is about that search.
+
+### Confounds
+
+- **Two settings at once**, as said above. If F wins, the parts are not separated; that would be a later run.
+- **The resignation rule reads the kept move's value**, which the fixed scale overrates less. F may resign at another rate. Each
+  line's false-resignation rate is measured on its own played-through games, and the stop applies as in VN.
+- **F's collect takes longer.** That is inside the deciding reading, which is at equal time.
+
+### Not shown without a GPU
+
+- F's real calls a ply, pace and memory in six GPU processes. The counts above are simulated; the proof's bounds for them are
+  1.3 against an expected 1.7 or more.
+- A panel cell with the `fixed` search on the GPU. The player's options and the audit of its settings record are tested on the CPU.
+- A collect and a learn step from M-399 with F's settings at this revision.
+- The live proof under the producer's interpreter, in which the child runs it. It ran under the supervisor's; under the producer's it
+  was only compiled, because the test suite refuses a CUDA build of PyTorch on this host.
+
+## The first registration (M and H), superseded
+
+**Kept as merged in #2058.** Superseded by the amendment: this section down to *Not built here*, and below it *Deciding yardstick*
+(contrast and number of panels), *Power, honestly*, *Consequences* and the H parts of *First generations*. The other sections are in force for M and F.
+
+### This is H's second look, and the last (superseded)
 
 - **Why it is taken: because the first was positive.** [VN](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md#verdict-on-2026-12-20)
   read H − M at +15.89 Elo [−5.08, +36.87] at 256 searches and −3.29 [−24.92, +18.34] at 100: NO CLEAR GAIN. A
@@ -26,39 +242,23 @@ owner postponed the next learning-rate cut on 2026-12-17 and has not approved L.
 - **False positives.** With no true effect this reading says CLEAR GAIN about 2.5% of the time. Over the two looks
   together H's chance was at most 5%.
 
-## Hypothesis
+### Hypothesis (superseded)
 
 Collecting at 32 searches on fast moves and 200 on full moves, instead of 16 and 100, yields a clearly stronger net
 **in the same elapsed time**, counted from generation 375 where the two lines split, although it buys about half the
 generations. M is the control and the main line; its progress is the larger part of what the GPU time buys.
 
-## Lines
+### Lines as first registered (superseded)
 
-<!-- REGISTERED VALUES (checked against the code by tests/test_vo_record.py) -->
-
-| Quantity | Value |
-|---|---|
-| Lines that run | M, H |
-| M | VN's M, generations 400–447 (48), learning rate 0.00025 |
-| H | VN's H, generations 389–417 (29), learning rate 0.00025 |
-| L (off) | VN's M, generations 400–447 (48), learning rate 0.000125 |
-| `L_ON` | False |
-| `SMOKE_WAIVED` (no smoke was run) | True |
-| Elapsed time counted from generation | 375 |
-| H's generations follow rounds | 2, 4, 5, 7, 9, 10, 12, 14, 15, 17, 19, 20, 22, 24, 25, 27, 29, 30, 32, 34, 35, 37, 39, 40, 42, 44, 45, 47, 48 |
-| Generation jobs (M, H / with L) | 77 / 125 |
-| Claim disk, GiB (M, H / with L) | 70.5 / 106.2 |
-| GPU hours of generations (M, H / with L) | 9.6–10.4 / 14.4–15.5 |
-| Panel cells (M, H / with L) | 64 / 96–128 |
-| Panel GPU hours (M, H / with L) | 2.4 / 3.6–4.8 |
-| Pilot chunks | 18, 19 |
-
-<!-- END OF THE REGISTERED VALUES -->
+M as now. H: VN's H, generations 389–417 (29), learning rate 0.00025. L, off: VN's M, generations 400–447 (48), learning rate
+0.000125. H's generations followed rounds 2, 4, 5, 7, 9, 10, 12, 14, 15, 17, 19, 20, 22, 24, 25, 27, 29, 30, 32, 34, 35, 37, 39,
+40, 42, 44, 45, 47 and 48. With M and H: 77 generation jobs, 70.5 GiB at the claim, 9.6–10.4 GPU hours of generations, a panel of
+64 cells and 2.4 hours. With L: 125 jobs, 106.2 GiB, 14.4–15.5 hours, 96–128 cells and 3.6–4.8 hours.
 
 - **M**: unchanged. 3,840 games a generation at 16 / 100 searches, two-generation replay, learning rate 2.5e-4, value-head
   rate ×0.5, playing average 0.996, resign on, the gradient probe of VK.
 - **H**: unchanged. M's recipe with 32 / 200 searches and, forced by memory, four collect processes instead of six.
-- **The lines fork at different generations**: M from VN's M-399, H from VN's H-388, each with its full state (raw net
+- **The lines fork at different generations**: M (and now F) from VN's M-399, H from VN's H-388, each with its full state (raw net
   and optimizer, averages, replay window, presentation history, opening cursor, dup sketch, openings-seen set) into its
   own private copy under a new directory `VO-<YYYYMMDD>`. Copies are new inodes. Nothing is written in the parent.
 - **H has 29 generations** because, with VN's 13, its total elapsed time then ends near M's 72 at VN's paces (385 s a
@@ -68,7 +268,7 @@ generations. M is the control and the main line; its progress is the larger part
 
 The table lives once in the code: `TABLE` in [`scripts/vo_checks.py`](../../scripts/vo_checks.py). A row may change
 collect settings (with the recorded fields that show them) and lower the learning rate. Any other train setting is
-refused, because it would need code that proves it acted.
+refused, because it would need code that proves it acted. `ON`, beside it, names the rows that run.
 
 ### Openings and seeds across unequal forks
 
@@ -88,11 +288,10 @@ generation number and its own cursor, never M's:
 - **In every generation** the child and the supervisor check that the collect began at its line's previous cursor and used
   that generation's seeds, as in VN.
 
-### Line L (off, pending the owner)
+### Line L (off: declined by the owner on 2026-12-20)
 
-L is M with the learning rate halved to 1.25e-4 at the fork; the value head keeps ×0.5 of it, so 6.25e-5. It answers
-the owner's open question, not this record's, and **does not run unless the owner approves it**. Turning it on is a
-commit before the claim that sets `L_ON`, updates the table above and names the approval. Then:
+L is M with the learning rate halved to 1.25e-4 at the fork; the value head keeps ×0.5 of it, so 6.25e-5. **It does not run.**
+Its row and its checks stay in the code. As first written, had it been approved:
 
 - **Applied once.** The restored optimizer carries M's rate. Generation 400 replaces it, and its record must say exactly
   that (`reapplied`, with the old and the new rate and nothing else differing). Every later generation must carry the
@@ -105,9 +304,8 @@ commit before the claim that sets `L_ON`, updates the table above and names the 
 
 ### Not built here
 
-The design's third line R (a policy target stored without the min-max rescale) is not in this run. It needs its offline
-audit first and a live check that rebuilds targets from a shard. The table would admit it as a row with a collect
-change and its recorded fields (tested with a made-up row).
+The design's third line R (a policy target stored without the min-max rescale) is not in this run. F's fixed scale acts on
+the same fault, in the search as well as in the target.
 
 ## The parent
 
@@ -203,15 +401,18 @@ The identity collect before the first generation, the gate, the stops (exit 13 a
 is terminal, another line's ends that line only), the 96 h wall budget and the ban on bulk disk work on the run's disk
 are VN's. **A rejected generation is terminal for the whole run**, the main line included.
 
-**Disk.** The claim needs the sum of the lineage copies (5.63 GiB for M and for L, 5.49 for H, measured on VN),
-1 GiB, 640 MiB for every generation job, 300 MiB and the 10 GiB floor: the figures in the table. The supervisor measures
+**Disk.** The claim needs the sum of the lineage copies (5.63 GiB for M and as much for F, measured on VN),
+1 GiB, 640 MiB for every generation job, 300 MiB and the 10 GiB floor: the figure in the table. The supervisor measures
 again and refuses below it.
 
 ## The smoke is waived
 
 **No pre-launch smoke was run and none passed.** The coordinator waived it on 2026-12-20, on the advice of the independent
-review of #2058. Its GPU jobs would have been M-400, M-401 and H-389 on the real VN boundaries, and those are this
-run's first three generation jobs. A fault they can show is found after the same 25 minutes of GPU time either way.
+review of #2058. Its GPU jobs would have been M-400, F-400 and M-401 on the real VN boundaries, and those are this
+run's first three generation jobs. A fault they can show is found after the same 20 minutes of GPU time either way.
+
+**The waiver was given for M and H, before F existed.** Its reason holds for F: F's first generation is the run's second job.
+The coordinator confirms that it covers F, or withdraws it, in the commit that fixes F's two values.
 
 **What skipping risks:** a spent permit, about 11 GiB of lineage copies, and a new run name for the next try. It does not
 touch VN's results, and no later work is lost.
@@ -238,50 +439,55 @@ checked: the permit is written from that and nothing else.
 
 It takes about a minute: 52 s on 2026-12-20 without the part that needs torch, which comes near the end and only builds
 the settings objects. In that run, on the sealed VN run, the reference files, the parent, the draws and the disk figure
-passed. Left to this command: the source pin and native modules of the pinned worktree, and **the settings round trip,
-which has not been run on the real parent before.**
+passed. Left to this command: the source pin and native modules of the pinned worktree. *Amended:* the settings round trip passed
+on its own for M and F on VN's real M-399 manifests (2026-12-20, CPU, F at 2.0 and 64); this command runs it again.
 
 ### First generations, read as the smoke
 
-Read **M-400, M-401 and H-389** as soon as each is sealed (with L also L-400 and L-401):
+Read **M-400, F-400, M-401 and F-401** as soon as each is sealed:
 
 ```sh
 "$CPU_PY" -IB "$ROOT/scripts/vo_operator.py" first --run "$RUN"
 ```
 
-It reads sealed files only, without torch, and prints one line for each line's first two generations, with what is
+It reads sealed files only and prints one line for each line's first two generations, with what is
 registered beside what the generation recorded. Exit 0 means that at least one is there and all are as registered.
 
-| | M-400 | M-401 | H-389 |
+| | M-400 | F-400 | M-401, F-401 |
 |---|---|---|---|
-| `after`, and `opens_at` equal to that generation's end | VN's M-399 | M-400 | VN's H-388 |
-| `processes` | 6 | 6 | 4 |
-| `searches_set`, full / fast | 100 / 16 | 100 / 16 | 200 / 32 |
-| `stored_rows_by_searches` | all at 100 | all at 100 | all at 200 |
+| `after`, and `opens_at` equal to that generation's end | VN's M-399 | VN's M-399 | M-400, F-400 |
+| `processes` | 6 | 6 | 6 |
+| `searches_set`, full / fast | 100 / 16 | 100 / 16 | 100 / 16 |
+| `search_set`: `q_spread_floor`, `gumbel_target_batch` | 1e-8, 0 | F's two values | as the line's first |
+| `search_shown.scale`: `target_is_this_floors` | at least 0.99 | at least 0.99 | the same |
+| `search_shown.scale`: `kept_move_far_behind_by_legacy` | about 0 | about 0.03 at 2.0 | as the line's first |
+| `search_shown.batch`: `ratio` | about 1 | about 3 at 64 (simulated) | as the line's first |
+| `stored_rows_by_searches` | all at 100 | all at 100 | all at 100 |
 | `rates`, trunk / value head | 2.5e-4 / 1.25e-4 | the same | the same |
 | `reapplied` | false | false | false |
-| `previous_revision` | VN's | this run's | VN's |
-| `network_chunks_a_ply` | about 0.078 | about 0.078 | about 0.169 |
-
-With L: L-400 shows 1.25e-4 / 6.25e-5 with `reapplied` true, L-401 the same rates with `reapplied` false.
+| `previous_revision` | VN's | VN's | this run's |
+| `network_chunks_a_ply` | about 0.078 | not predicted | as the line's first |
 
 The child and the supervisor reject a generation that differs in any of these except the last row, and a rejection ends the
-run, so the reading confirms and does not gate. The last row is what the checks cannot see (see
-[Confounds](#confounds-and-limits)). A value there that has moved by more than 5% from the one before the fork is written
-down with its cause before the run is read.
+run, so the reading confirms and does not gate. A value in the last row that has moved by more than 5% from the one before
+the fork is written down with its cause before the run is read; for F a move is expected, because its calls are smaller.
+**Also compare F-400's elapsed time with M-400's** against the estimate of +40 s, and write both down.
 
 ## Deciding yardstick
+
+*Amended: the contrast is F − M, there are two panels, and F has an equal-generation reading ([Reading it](#reading-it)). The
+time match, the bound, the words, the pilot openings and the command block are in force for both panels.*
 
 After the end seal, VN's Stockfish panel ([`scripts/vo_panel.py`](../../scripts/vo_panel.py)): four consecutive nets of
 the arm against four of M, 1,600 opening pairs a side a depth, the same estimator, opponents, chunks 0–15 and bound.
 
-- **Deciding contrast: H − M at 256 searches.** (And L − M, if L runs.) No other contrast decides.
+- **Deciding contrast (superseded): H − M at 256 searches.** (And L − M, if L runs.) No other contrast decides.
 - **Time match: VN's rule** (`vn_panel.match_time`) on the totals from generation 375. t\* is the smaller total; on each side
   g is the generation whose cumulative time is nearest t\* (a tie goes to the later), and g−3 … g are read. UNREAD when
   the remaining gap exceeds 10% of t\*, when a job's time is unknown, or when the four are not all this run's own nets.
 - **Bound** `1.96 · sqrt(SE² + 50)`, about ±21 Elo. Words: **CLEAR GAIN** (point − bound > 0), **HARM** (point + bound <
   0), **NO CLEAR GAIN** otherwise, **UNREAD** as in VN (a missing cell, a validity band, a false-resignation stop, time).
-- **Reported, deciding nothing:** 100 searches and the plain ±1.96·SE intervals. There is **no equal-generation reading**: M's
+- **Reported, deciding nothing:** 100 searches and the plain ±1.96·SE intervals. There is **no equal-generation reading** of H: M's
   nets at H's generation numbers are VN's. M's pace against VN's M-396–399 can be taken from the two sealed panels when
   the rungs agree.
 - **Read `times` before the pilot.** It needs the end seal only. An amendment for a contrast unread on time is registered
@@ -296,7 +502,8 @@ and 22–23, and they are not in this panel. VM2, which had registered them, was
 cannot move the verdict beyond that choice.
 
 `W` is a clean worktree at the run's revision, `PY` the producer interpreter, `RUN` the sealed run, `END` its end seal,
-`BANK` the scratch bank, `O` a directory outside both.
+`BANK` the scratch bank, `O` a directory outside both. **`O` names the panel:** the block is run once with `O` ending in
+`/fixed`, which decides, and later once with `O` ending in `/stock`, which is reported. Any other name is refused.
 
 ```bash
 set -euo pipefail
@@ -325,8 +532,8 @@ next() { P pilot | "$PY" -c "import json,sys;print(json.load(sys.stdin)['$1'].ge
 plan() {  # plan pilot <depth> <rung> | plan panel <rungs-json>: the registered labels, in order
   PYTHONPATH="$W" "$PY" -c "import json,sys;from pathlib import Path;from scripts import vo_panel as v
 s=v._start(Path(sys.argv[1]), dict(v.START_RUNG), sys.argv[2])
-rows=v.pilot_rows(s, sys.argv[4], sys.argv[5]) if sys.argv[3]=='pilot' else v.plan(s, json.loads(sys.argv[4]))
-print(' '.join(r['label'] for r in rows))" "$RUN" "$END" "$@"
+rows=v.pilot_rows(s, sys.argv[4], sys.argv[5]) if sys.argv[3]=='pilot' else v.plan(s, json.loads(sys.argv[4]), v.search_of(Path(sys.argv[5])))
+print(' '.join(r['label'] for r in rows))" "$RUN" "$END" "$@" "$O"
 }
 # Before any game: the time match from the end seal. A contrast unread on time stops the block here (exit 1); rerun
 # with TIMES_READ=1 once its amendment, or the decision to leave it unread, is registered.
@@ -351,6 +558,8 @@ P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm i
 
 ## Power, honestly
 
+*Amended: written for H. The table is the bound's and holds for F; F's own odds are [above](#what-each-outcome-leads-to).*
+
 The chance that the deciding reading says CLEAR GAIN, with VN's standard error of 8 Elo (bound ±20.9):
 
 | True lead of H over M at the end | Chance of CLEAR GAIN |
@@ -371,6 +580,8 @@ The chance that the deciding reading says CLEAR GAIN, with VN's standard error o
 - **So NO CLEAR GAIN is likely even if H is somewhat better.** It closes the question by rule, not by evidence of no effect.
 
 ## Consequences
+
+*Superseded for this run by [What each outcome leads to](#what-each-outcome-leads-to), except the kill rule at the end.*
 
 Fixed now, from the 256-search word of H − M:
 
@@ -395,6 +606,9 @@ new permit. `verify` prints a `continue_from` boundary for every line. No existi
 
 ## Confounds and limits
 
+*Written for H. The points on the panel openings, this machine's time, the revision and the single seed hold for F; F's own
+are [above](#confounds).*
+
 - **The panel openings are VN's** (chunks 0–15). New nets and new games, but whatever these openings favour in H against M
   is partly the same in both looks, so this is not a fully independent repeat. M and H are also the same two lineages.
 - **H differs from M in process count as well as in searches** (four against six). No line isolates it.
@@ -404,7 +618,8 @@ new permit. `verify` prints a `continue_from` boundary for every line. No existi
   Interleaving spreads such changes over both lines.
 - **The revision changes at the fork.** Since VN's pin nothing changed in the collect or the learn step
   (`chess_anti_engine/simple_rl/`); the PUCT search, its UCI options and the C extension that the collect also uses did
-  (#2054). The identity collect covers the default collect path. Nothing compares H's four-process path with VN's beyond
+  (#2054). *Amended: the collect has gained the setting `gumbel_target_batch`, which at 0, M's value, hands the search the
+  same configuration as before.* The identity collect covers the default collect path. Nothing compares H's four-process path with VN's beyond
   the per-generation checks.
 - **The 32 searches on fast moves are set, not observed.** The audit computes its simulation total from the settings. Only
   the 200 is observed, from the stored rows' budget. The nearest observation is the number of network chunks evaluated
@@ -424,4 +639,6 @@ registration differs:
 - **Its direct-match screen of H (drop H below +10) is not registered.** It would read VN's nets, and so be a further look
   at the data that motivated this one. A coordinator who wants it registers it before playing it.
 - **R and its audit are not built**; L is in the table and off.
+- *Amended:* a later note of the same day (also not in the repository) proposed line F with the fixed scale alone. F also has the
+  smaller batch, because the offline gain in target quality was resolved only with both.
 - **A matched four that reaches into VN's nets is UNREAD**; the design does not say.

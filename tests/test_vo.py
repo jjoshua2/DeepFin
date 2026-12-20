@@ -30,20 +30,27 @@ from tests import test_vn as vnt
 VN_REV, OWN_REV = "c" * 40, "d" * 40
 LR, L_LR = 0.00025, 0.000125
 # The registration, written out a second time: a changed table in scripts/vo_checks.py fails here.
-TABLE = {"M": ("M", 48, {}), "L": ("M", 48, {"lr": L_LR}), "H": ("H", 29, {})}
+# F's two values and its length are fixed shortly before the claim: tests/test_vo_record.py ties them to the record.
+F_CHANGE = vo_checks.search_change(vo_checks.F_FLOOR, vo_checks.F_BATCH)
+TABLE: dict[str, tuple] = {"M": ("M", 48, {}, {}), "F": ("M", vo_checks.F_N, {}, F_CHANGE["collect"]),
+                           "L": ("M", 48, {"lr": L_LR}, {}), "H": ("H", 29, {}, {})}
 # The synthetic VN run: origin 1, M and T three generations, H two; so M ends at 4 and H at 3.
 ORIGIN, VN_N, VN_N_H = 1, 3, 2
 FORKS = {"M": 4, "L": 4, "H": 3}
+AT = {**FORKS, "F": 4}
+F_ROW = vo_checks.row("M", 6, **vo_checks.search_change(2.0, 64))
 SMALL = {"M": vo_checks.row("M", 6), "L": vo_checks.row("M", 6, train={"lr": L_LR}), "H": vo_checks.row("H", 4)}
 R_ROW = vo_checks.row("M", 6, collect={"target_q_rescale": False}, recorded={"search": {"gumbel_target_q_rescale": False}})
-CYCLE: dict[str, Any] = {"opening_sampling": "cycle", "book_mix": [0.95, 0.05], "seed": 2026120601, "target_q_rescale": True}
+CYCLE: dict[str, Any] = {"opening_sampling": "cycle", "book_mix": [0.95, 0.05], "seed": 2026120601, "target_q_rescale": True,
+                         "q_spread_floor": 1e-8}
 DATACLASSES = {"opening": {"opening_fen_list_path": "x"}, "game": {"max_plies": 512},
-               "search": {"simulations": 100, "fast_simulations": 16, "gumbel_topk": 16, "gumbel_target_q_rescale": True}}
+               "search": {"simulations": 100, "fast_simulations": 16, "gumbel_topk": 16, "gumbel_target_q_rescale": True,
+                          "gumbel_q_spread_floor": 1e-8, "gumbel_target_batch": 0}}
 OPTIMIZER: dict[str, Any] = {"base_lrs": [LR, LR], "param_group_lr": [LR, LR], "peak_lr": LR, "lr_floor": LR,
              "optimizer_class": "NAdam", "lr_schedule": {"class": "C", "T_0": 10**9, "eta_min": LR, "warmup_steps": 500},
              "param_group_table": [{"lr": LR, "params": 110}, {"lr": LR, "params": 161}]}
 BOOKS = {1: 9000, 2: 500}  # short books: the synthetic lineage passes the end of each more than once
-L_REGISTERED = vo_checks.L_ON
+ON_REGISTERED = vo_checks.ON
 
 
 @pytest.fixture(autouse=True)
@@ -61,14 +68,34 @@ def host(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def l_off(monkeypatch):
-    """These tests name the roster they need, so they hold whatever the pinned revision registers."""
-    monkeypatch.setattr(vo_checks, "L_ON", False)
+    """These tests name the roster they need, so they hold whatever the pinned revision registers. M and H, VO's first
+    registration, fork at different generations: the mechanism's harder case."""
+    monkeypatch.setattr(vo_checks, "ON", ("M", "H"))
 
 
 @pytest.fixture
 def l_on(l_off, monkeypatch):
     del l_off  # after it, not instead of it
-    monkeypatch.setattr(vo_checks, "L_ON", True)
+    monkeypatch.setattr(vo_checks, "ON", ("M", "L", "H"))
+
+
+@pytest.fixture
+def f_on(l_off, monkeypatch):
+    """This run's roster, on the small table."""
+    del l_off
+    monkeypatch.setitem(vo_checks.TABLE, "F", json.loads(json.dumps(F_ROW)))
+    monkeypatch.setattr(vo_checks, "ON", ("M", "F"))
+
+
+@pytest.fixture(autouse=True)
+def search_proof(monkeypatch):
+    """The synthetic collects have no readable rows or evaluator counters: the proof is replaced by a record of its calls, and
+    tests/test_vo_search.py runs it on real ones."""
+    seen: list = []
+    monkeypatch.setattr(vo_checks.vo_search, "scale_shown", lambda line, d, floor: seen.append((line, d, floor)) or {"floor": floor})
+    monkeypatch.setattr(vo_checks.vo_search, "batch_shown",
+                        lambda line, stats, fork, batch: seen.append((line, stats, fork, batch)) or {"batch": batch})
+    return seen
 
 
 # ── The synthetic VN run ───────────────────────────────────────────────────
@@ -244,10 +271,10 @@ def _vo_run(tmp: Path, p: Parent) -> Path:
 # ── The registration ───────────────────────────────────────────────────────
 
 
-def _registered_table(monkeypatch, l_on: bool) -> dict:
-    """The module's own table, as imported (the fixture above replaced it with the small one)."""
-    monkeypatch.setattr(vo_checks, "TABLE", {k: vo_checks.row(s, n, train=t) for k, (s, n, t) in TABLE.items()})
-    monkeypatch.setattr(vo_checks, "L_ON", l_on)
+def _registered_table(monkeypatch, on: tuple[str, ...]) -> dict:
+    """The module's own table, as imported (the fixture above replaced it with the small one), with the rows ``on``."""
+    monkeypatch.setattr(vo_checks, "TABLE", json.loads(json.dumps(REGISTERED)))
+    monkeypatch.setattr(vo_checks, "ON", on)
     return vo_checks.roster()
 
 
@@ -255,19 +282,40 @@ REGISTERED = json.loads(json.dumps(vo_checks.TABLE))  # read at import, before a
 
 
 def test_the_registered_table():
-    assert {k: (v["source"], v["n"], v["train"]) for k, v in REGISTERED.items()} == TABLE
-    assert all(v["collect"] == v["recorded"] == {} for v in REGISTERED.values())
-    assert list(REGISTERED) == ["M", "L", "H"] == list(vo_checks.LINES)
-    assert type(L_REGISTERED) is bool  # tests/test_vo_record.py binds it to what the record says of the owner
-    assert (vo_checks.CONTROL, vo_checks.OPTIONAL, vo_checks.RUN_PREFIX) == ("M", ("L",), "VO")
+    assert {k: (v["source"], v["n"], v["train"], v["collect"]) for k, v in REGISTERED.items()} == TABLE
+    assert {k: v["recorded"] for k, v in REGISTERED.items() if v["recorded"]} == {"F": F_CHANGE["recorded"]}
+    assert list(REGISTERED) == ["M", "F", "L", "H"] == list(vo_checks.LINES)
+    assert ON_REGISTERED == ("M", "F")  # the owner declined L; H waits for a search without the scale fault
+    assert (vo_checks.CONTROL, vo_checks.RUN_PREFIX) == ("M", "VO")
     assert vo_checks.admissible(REGISTERED)
     assert type(vo_checks.SMOKE_WAIVED) is bool
 
 
-@pytest.mark.parametrize("flag", [False, 1, "yes", None, True])
-def test_l_runs_only_on_the_literal_true(monkeypatch, flag):
-    lines = list(_registered_table(monkeypatch, flag))
-    assert lines == (["M", "L", "H"] if flag is True else ["M", "H"])
+@pytest.mark.parametrize(("on", "lines"), [
+    (("M", "F"), ["M", "F"]), (("F", "M"), ["M", "F"]), (("M", "L", "H"), ["M", "L", "H"]),
+    (("H", "F", "L", "M"), ["M", "F", "L", "H"]), (("M", "F", "Q"), None), (("M", "M"), None)])
+def test_the_lines_that_are_on_run_in_the_tables_order(monkeypatch, on, lines):
+    if lines is None:
+        with pytest.raises(ValueError, match="no row"):
+            _registered_table(monkeypatch, on)
+    else:
+        assert list(_registered_table(monkeypatch, on)) == lines
+
+
+@pytest.mark.parametrize(("floor", "batch", "fields"), [
+    (2.0, 64, {"q_spread_floor": 2.0, "gumbel_target_batch": 64}), (2.0, 0, {"q_spread_floor": 2.0}),
+    (1e-8, 1, {"gumbel_target_batch": 1}), (1e-8, 0, {})])
+def test_a_value_of_f_that_is_ms_own_is_no_change(monkeypatch, floor, batch, fields):
+    """The coordinator may set either of F's values to M's before launch: it then shows in neither record, and an F that
+    would be M unchanged cannot be registered."""
+    changed = vo_checks.search_change(floor, batch)
+    assert changed["collect"] == fields
+    assert changed["recorded"] == ({"search": {f"gumbel_{k.removeprefix('gumbel_')}": v for k, v in fields.items()}} if fields
+                                   else {})
+    table = _registered_table(monkeypatch, ("M", "F"))
+    table["F"] = vo_checks.row("M", 48, **changed)
+    assert vo_checks.admissible(table) is bool(fields)
+    vo_checks.expected_dataclasses(table["F"], DATACLASSES)  # every recorded change differs from the parent's value
 
 
 @pytest.mark.parametrize("edit", [
@@ -284,10 +332,16 @@ def test_l_runs_only_on_the_literal_true(monkeypatch, flag):
     lambda t: t["H"]["collect"].update(target_q_rescale=False),  # a collect change that shows nowhere
     lambda t: t["H"]["recorded"].update(search={"simulations": 1}),
     lambda t: t.update(LL=dict(t["L"])),
+    lambda t: t["F"]["collect"].update(q_spread_floor=0.1),    # too close to M's rule for the live proof
+    lambda t: t["F"]["collect"].update(q_spread_floor=3.0),
+    lambda t: t["F"]["collect"].update(q_spread_floor=2),
+    lambda t: t["F"]["collect"].update(gumbel_target_batch=512),  # its calls per ply are too close to M's
+    lambda t: t["F"]["collect"].update(gumbel_target_batch=0),
+    lambda t: t["F"].update(collect={}, recorded={}),          # a second M
     lambda t: t.pop("M"),
 ])
 def test_a_table_the_module_cannot_audit_is_refused(monkeypatch, edit):
-    table = _registered_table(monkeypatch, True)
+    table = _registered_table(monkeypatch, vo_checks.LINES)
     assert vo_checks.admissible(table)
     edit(table)
     assert not vo_checks.admissible(table)
@@ -295,12 +349,20 @@ def test_a_table_the_module_cannot_audit_is_refused(monkeypatch, edit):
 
 # ── Schedule ───────────────────────────────────────────────────────────────
 
-REAL_BASES = {"M": 399, "L": 399, "H": 388}
+REAL_BASES = {"M": 399, "F": 399, "L": 399, "H": 388}
+
+
+def test_the_registered_schedule_alternates_m_and_f(monkeypatch):
+    table = _registered_table(monkeypatch, ON_REGISTERED)
+    jobs = vo_checks.schedule(table, {"M": 399, "F": 399})
+    assert jobs[:4] == [("M", 400), ("F", 400), ("M", 401), ("F", 401)]
+    if vo_checks.F_N == 48:
+        assert jobs == [(line, g) for g in range(400, 448) for line in ("M", "F")]
 
 
 @pytest.mark.parametrize("on", [False, True])
-def test_the_registered_schedule_runs_each_line_from_its_own_fork(monkeypatch, on):
-    table = _registered_table(monkeypatch, on)
+def test_the_schedule_runs_each_line_from_its_own_fork(monkeypatch, on):
+    table = _registered_table(monkeypatch, ("M", "L", "H") if on else ("M", "H"))
     bases = {k: REAL_BASES[k] for k in table}
     jobs = vo_checks.schedule(table, bases)
     by_line = {x: [g for line, g in jobs if line == x] for x in table}
@@ -327,7 +389,7 @@ def test_the_registered_schedule_runs_each_line_from_its_own_fork(monkeypatch, o
 
 
 def test_the_schedule_refuses_forks_of_other_lines(monkeypatch):
-    table = _registered_table(monkeypatch, False)
+    table = _registered_table(monkeypatch, ("M", "H"))
     with pytest.raises(ValueError, match="lines table"):
         vo_checks.schedule(table, REAL_BASES)
 
@@ -336,6 +398,7 @@ def test_a_second_optional_line_fits_the_table_the_schedule_and_the_audit(tmp_pa
     """The design's unrescaled-target line, not registered here: a row with a collect change is scheduled, forked
     from M's boundary, and its collect must record the change in its settings and its dataclasses."""
     monkeypatch.setitem(vo_checks.TABLE, "R", R_ROW)
+    monkeypatch.setattr(vo_checks, "ON", ("M", "H", "R"))
     table = vo_checks.roster()
     assert list(table) == ["M", "H", "R"]
     p = _vn_parent(tmp_path)
@@ -691,10 +754,39 @@ def test_a_start_record_off_the_table_is_refused(tmp_path):
                        ("source", {**si["source"], "H": "M"}), ("lines", ["M", "H"]), ("origin", 2),
                        ("table", {k: v for k, v in si["table"].items() if k != "L"})):
         assert not vo_checks.registered({**si, key: value}), key
-    with patch.object(vo_checks, "L_ON", False):  # another revision's table
+    with patch.object(vo_checks, "ON", ("M", "H")):  # another revision's table
         assert not vo_checks.registered(si)
         with pytest.raises(ValueError, match="start record"):
             vo_checks.prepare(run)
+
+
+
+
+@pytest.mark.usefixtures("f_on")
+def test_every_generation_is_held_to_the_proof_of_its_own_search(tmp_path, monkeypatch, search_proof):
+    """The audit both the child and the supervisor run asks the sealed collect for the line's registered scale and batch,
+    against the line's fork, keeps the numbers in the generation's row, and is refused when the proof is."""
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    for line, floor, batch in (("M", 1e-8, 0), ("F", 2.0, 64)):
+        at_fork = json.loads((run / line / "loop/gen_0004/collect/stats.json").read_text())
+        phase = vo_checks.VoPhase(run, line, 5)
+        assert (phase.collect["q_spread_floor"], phase.collect.get("gumbel_target_batch", 0)) == (floor, batch)
+        assert ("gumbel_target_batch" in phase.collect) is (line == "F")  # M's settings are VN's, key for key
+        _sealed(phase, _drawn(tmp_path / "train.jsonl", 5))
+        search_proof.clear()
+        assert phase.collect_check()["sims"] == 3840 * 100 + 3 * 3840 * 16
+        (_, d, asked), (_, stats, fork, asked_batch) = search_proof
+        assert (d, asked, asked_batch) == (phase.d / "collect", floor, batch)
+        assert (stats["wall_seconds"], fork) == (250.0, at_fork)
+        assert stats != at_fork
+        assert phase.collected["search"] == {"scale": {"floor": floor}, "batch": {"batch": batch}}
+        for name in ("scale_shown", "batch_shown"):
+            with monkeypatch.context() as m:
+                m.setattr(vo_checks.vo_search, name, lambda *a, n=name: (_ for _ in ()).throw(ValueError(f"not {n}")))
+                with pytest.raises(ValueError, match=f"not {name}"):
+                    phase.collect_check()
 
 
 # ── One generation: the window, the settings, the learning rate ────────────
@@ -876,12 +968,16 @@ def _real_boundaries(tmp: Path) -> dict:
 def test_every_lines_settings_validate_record_and_build_the_expected_dataclasses(tmp_path, monkeypatch):
     """The claim's check on real settings objects, for this run's lines and for a row with a collect change."""
     monkeypatch.setitem(vo_checks.TABLE, "R", R_ROW)
+    monkeypatch.setitem(vo_checks.TABLE, "F", F_ROW)
+    monkeypatch.setattr(vo_checks, "ON", ("M", "L", "H", "R", "F"))
     table, parent = vo_checks.roster(), _real_boundaries(tmp_path)
-    assert set(table) == {"M", "L", "H", "R"}
+    assert set(table) == {"M", "L", "H", "R", "F"}
     vo_checks.settings_round_trip(parent, table)
     for line, edit in (("R", {"recorded": {"search": {"gumbel_topk": 8}}}),
                        ("L", {"train": {"w_short_value": 0.25}}), ("H", {"collect": {"simz": 1}}),
-                       ("H", {"collect": {"sims": 100}})):
+                       ("H", {"collect": {"sims": 100}}), ("F", {"recorded": {}}),
+                       ("F", {"collect": {"q_spread_floor": 2.0}}),  # the batch recorded and not set
+                       ("F", {"collect": {"q_spread_floor": 2.0, "gumbel_target_batch": 64.0}})):
         with pytest.raises((ValueError, TypeError)):
             vo_checks.settings_round_trip(parent, {**table, line: {**table[line], **edit}})
 
@@ -1082,7 +1178,7 @@ def test_authorization_writes_the_registered_start_record(tmp_path):
     assert a["common"] == {"trunk_grad_probe": True}
     assert a["lineage_bytes"]["M"] == a["lineage_bytes"]["L"] > a["lineage_bytes"]["H"] > 0
     assert vo_checks.registered(json.loads(json.dumps(vn_control.start(a, 10, 0, 0, "b"))))
-    with patch.object(vo_checks, "L_ON", False):
+    with patch.object(vo_checks, "ON", ("M", "H")):
         assert _authorized(tmp_path, p)["lines"] == ["M", "H"]
 
 
@@ -1242,12 +1338,13 @@ def test_before_permit_checks_what_the_claim_checks_and_leaves_nothing(tmp_path,
 def _shown(run: Path, line: str, g: int, edit=lambda c, t: None) -> None:
     """One sealed generation of ``line`` as the operator's ``first`` reads it."""
     si = json.loads((run / "start.json").read_text())
-    b, lr, procs = FORKS[line], si["lr"][line], 4 if line == "H" else 6
+    b, lr, procs = AT[line], si["lr"][line], 4 if line == "H" else 6
     full, fast = (200, 32) if line == "H" else (100, 16)
     _, before, after = _drawn(Path(si["train_jsonl"]), g)
-    rows, chunks = 400, {"M": 78, "L": 78, "H": 169}[line]
+    rows, chunks = 400, {"M": 78, "F": 78, "L": 78, "H": 169}[line]
     c = {"opening_cursor_before": before, "opening_cursor": after, "git": {"sha": OWN_REV},
-         "config": {"settings": {"sims": full, "fast_sims": fast, "collect_procs": procs}},
+         "config": {"settings": {"sims": full, "fast_sims": fast, "collect_procs": procs, "q_spread_floor": 1e-8,
+                                 **si["table"][line]["collect"]}},
          "seeds": {"openings": _seed("openings", g),
                    "collect_procs": [_seed("collect", g, "proc", i, "of", procs) for i in range(procs)]},
          "stats": {"procs": [{}] * procs, "rows": rows, "rows_by_search_budget": {str(full): rows}, "games": 10,
@@ -1309,6 +1406,35 @@ def test_the_first_generations_are_shown_beside_what_is_registered(tmp_path, mon
         _shown(run, line, g)
 
 
+@pytest.mark.usefixtures("f_on")
+def test_fs_first_generations_show_its_search_set_and_shown(tmp_path, monkeypatch, capsys, search_proof):
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    for line in ("M", "F"):
+        vnt._rewrite(run / line / "loop/gen_0004/collect/manifest.json", lambda c: c["stats"].update(
+            games=10, mean_plies_after_book=100.0, cuda_graph_stats={"forward_chunks": 80}))
+        _shown(run, line, 5)
+    monkeypatch.setattr("sys.argv", ["vo_operator.py", "first", "--run", str(run)])
+
+    def shown() -> tuple[int, dict]:
+        code = vo_operator.main()
+        return code, {r["generation"]: r for r in map(json.loads, capsys.readouterr().out.splitlines())}
+
+    code, rows = shown()
+    assert (code, list(rows)) == (0, ["M-5", "F-5"])
+    assert rows["M-5"]["search_set"] == {"q_spread_floor": 1e-8, "gumbel_target_batch": 0}
+    assert rows["F-5"]["search_set"] == rows["F-5"]["registered"]["search_set"] == {
+        "q_spread_floor": 2.0, "gumbel_target_batch": 64}
+    assert [rows[x]["search_shown"] for x in rows] == [
+        {"scale": {"floor": 1e-8}, "batch": {"batch": 0}}, {"scale": {"floor": 2.0}, "batch": {"batch": 64}}]
+    assert [x[0] for x in search_proof] == ["M", "M", "F", "F"]
+    assert rows["M-5"]["opens_at"] == rows["F-5"]["opens_at"]
+    _shown(run, "F", 5, lambda c, t: c["config"]["settings"].update(gumbel_target_batch=0))
+    code, rows = shown()
+    assert (code, rows["F-5"]["differs"], rows["M-5"]["differs"]) == (1, ["search_set"], [])
+
+
 def test_the_supervisor_is_vns_with_its_own_names():
     argv = vo_control.canonical("resume", "/p.json", "ab", "cd")
     assert argv == ["-IB", str(vo_control.CONTROL), "resume", "--permit", "/p.json", "--sha256", "ab", "--start-sha256", "cd"]
@@ -1329,7 +1455,7 @@ def test_the_supervisor_is_vns_with_its_own_names():
 def test_claim_disk_is_one_copy_per_line_and_every_generation_job(monkeypatch):
     gib, mib = 2**30, 2**20
     for on, jobs_, copies in ((False, 77, 2), (True, 125, 3)):
-        table = _registered_table(monkeypatch, on)
+        table = _registered_table(monkeypatch, ("M", "L", "H") if on else ("M", "H"))
         jobs = vo_control.plan_of({"table": table, "bases": {k: REAL_BASES[k] for k in table}, "lines": list(table)})
         need = vn_control.claim_bytes(jobs, dict.fromkeys(table, 5 * gib))
         assert need == copies * 5 * gib + gib + jobs_ * 640 * mib + 300 * mib + 10 * gib

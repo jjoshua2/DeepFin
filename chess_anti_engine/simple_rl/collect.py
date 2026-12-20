@@ -205,6 +205,13 @@ class CollectSettings:
     # the same games: the setting changes what a row stores, never a search or a move. Trained only by learn's
     # ``w_short_value``.
     short_value_horizons: str = ""
+    # Leaves one search call gathers before they are evaluated (SearchConfig.gumbel_target_batch), counted over ALL
+    # boards of the call, not per game. 0 (default) = the C search's GSS_GPU_BATCH (1,024), which spans several visits
+    # of a halving round: with 32 full-search boards about 32 leaves a board are chosen before any result returns.
+    # A smaller value flushes earlier (1 = after every visit of a round), so later visits see a fresher tree, at the
+    # price of more and smaller network calls. It moves neither the leaf buffer (``required_leaf_rows``) nor the VRAM
+    # charge: both follow the largest single request, boards x topk, which is the same at every value.
+    gumbel_target_batch: int = 0
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
@@ -213,13 +220,18 @@ class CollectSettings:
             del out["search_heads_only"]
         if not self.short_value_horizons:
             del out["short_value_horizons"]
+        if not self.gumbel_target_batch:
+            del out["gumbel_target_batch"]
         return out
 
 
 # CollectSettings fields added after collects were sealed that ``recorded_settings`` leaves out at their "off" value
 # (beside search_heads_only, which the older readers handle by name): ``asdict`` of a default-built settings object
 # equals a manifest's recorded settings plus these.
-COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": ""}
+COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_target_batch": 0}
+# The largest ``gumbel_target_batch``: the C search's own default batch (_mcts_tree.c GSS_GPU_BATCH). A larger one
+# would gather more leaves than any collect has run with.
+MAX_GUMBEL_TARGET_BATCH = 1024
 
 
 def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -305,6 +317,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         gumbel_repetition_draw=str(settings.repetition_draw),
         gumbel_q_spread_floor=float(settings.q_spread_floor),
         gumbel_vloss_weight=int(settings.vloss_weight),
+        gumbel_target_batch=int(settings.gumbel_target_batch),
         gumbel_scale=float(settings.root_noise_scale),
         gumbel_scale_after=float(settings.root_noise_after),
         gumbel_scale_decay_start_move=int(settings.root_noise_decay_start_move),
@@ -713,6 +726,9 @@ def validate_settings(settings: CollectSettings) -> None:
         raise ValueError(f"repetition_draw must be any_twofold or in_tree_twofold, got {settings.repetition_draw!r}")
     if not 0.0 < float(settings.q_spread_floor) <= 2.0:
         raise ValueError(f"q_spread_floor must be in (0, 2], got {settings.q_spread_floor!r}")
+    if type(settings.gumbel_target_batch) is not int or not 0 <= settings.gumbel_target_batch <= MAX_GUMBEL_TARGET_BATCH:
+        raise ValueError(f"gumbel_target_batch must be an integer in 0..{MAX_GUMBEL_TARGET_BATCH}, got "
+                         f"{settings.gumbel_target_batch!r}")
     from chess_anti_engine.selfplay.resign import DEFAULT_RESIGN_FALSE_MAX, validate_resign_options
 
     validate_resign_options(threshold=settings.resign_threshold, consecutive=settings.resign_consecutive,

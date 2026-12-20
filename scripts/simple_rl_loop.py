@@ -207,7 +207,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         target_untempered_prior=a.target_untempered_prior, root_full_width=a.root_full_width,
         repetition_draw=a.repetition_draw,
         q_spread_floor=a.q_spread_floor,
-        vloss_weight=a.vloss_weight,
+        vloss_weight=a.vloss_weight, gumbel_target_batch=a.gumbel_target_batch,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
         root_noise_decay_start_move=a.root_noise_decay_start_move,
@@ -566,7 +566,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "resign_playthrough": 0.1, "resign_false_max": 0.05,
                        # Every run before --short-value-horizons stored no short-term value target, and every run
                        # before --w-short-value trained none.
-                       "short_value_horizons": "", "w_short_value": 0.0, "short_value_horizon": 8}
+                       "short_value_horizons": "", "w_short_value": 0.0, "short_value_horizon": 8,
+                       # Every run before --gumbel-target-batch searched with the C default batch.
+                       "gumbel_target_batch": 0}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -1015,6 +1017,10 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="floor on the completed-Q spread the min-max rescale divides by (GumbelConfig."
                         "q_spread_floor, #1582); 1e-8 = the legacy epsilon")
     c.add_argument("--vloss-weight", type=int, default=1)
+    c.add_argument("--gumbel-target-batch", type=int, default=0, metavar="N",
+                   help="leaves one search call gathers over all its games before they are evaluated (SearchConfig."
+                        "gumbel_target_batch): 0 (default) = the C search's 1024, which spans several visits of a "
+                        "halving round; smaller = fresher tree, more and smaller network calls; 1 = every visit")
     c.add_argument("--temp-start", type=float, default=0.5, help="move temperature on the first ply after the book")
     c.add_argument("--temp-floor", type=float, default=0.1)
     c.add_argument("--temp-decay-plies", type=int, default=10)

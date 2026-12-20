@@ -220,3 +220,45 @@ def test_root_stats_on_a_root_draw_pruning_no_longer_cuts_to_one_move() -> None:
             rebuilt = rebuild_improved_policy(log_prior=s.log_prior, completed_q=s.completed_q, visits=s.visits,
                                               net_value=s.net_value, cfg=cfg)
             np.testing.assert_allclose(probs[s.legal], rebuilt, atol=1e-6)
+
+
+def _evaluator_calls(settings: CollectSettings, tmp_path: Any) -> list[int]:
+    """The rows of every evaluator call of one production search with the collector's ``settings``."""
+    from chess_anti_engine.mcts._mcts_tree import MCTSTree
+
+    cfg = build_configs(settings, {"input_history_encoding": "lc0_root_legacy_meta", "input_extra_features": "v2_threats"},
+                        tmp_path / "starts.txt")
+    shape = build_selfplay_search_shape(search=cfg["search"], game=GameConfig(), simulations=cfg["search"].simulations)
+    boards, rows = [chess.Board(f) for f in _FENS for _ in range(4)], []
+    hook = _model().register_forward_hook(lambda _m, args, _out: rows.append(len(args[0])))
+    try:
+        run_gumbel_root_many_c(_model(), boards, device="cpu", rng=np.random.default_rng(11), tree=MCTSTree(),
+                               per_game_add_noise=[False] * len(boards), **shape.runner_kwargs())
+    finally:
+        hook.remove()
+    return rows
+
+
+def test_the_target_batch_reaches_the_search_and_off_is_the_default(tmp_path) -> None:
+    """Smaller batches: more evaluator calls for the same searches, through the collector's own mapping. 0 searches as
+    a collect that does not name it."""
+    base = CollectSettings(games=1, sims=48)
+    plain, off, small, one = (_evaluator_calls(s, tmp_path) for s in (
+        base, replace(base, gumbel_target_batch=0), replace(base, gumbel_target_batch=100), replace(base, gumbel_target_batch=1)))
+    assert plain == off
+    # After the 16 roots: whole visits of a halving round (16 boards x its candidates), gathered until the batch is full
+    # or the round ends. The same leaves in more calls.
+    assert plain == [16, 256, 128, 256, 256]
+    assert small == [16, 256, 128, 128, 64, 128, 64]
+    assert one == [16, 256, 128, 64, 64, 64, *[32] * 6]
+
+
+def test_an_off_target_batch_is_in_no_record_and_a_bad_one_is_refused() -> None:
+    from chess_anti_engine.simple_rl.collect import validate_settings
+
+    base = CollectSettings(games=1)
+    assert "gumbel_target_batch" not in base.recorded_settings()
+    assert replace(base, gumbel_target_batch=64).recorded_settings()["gumbel_target_batch"] == 64
+    for bad in (-1, 1025, 64.0, True, "64"):
+        with pytest.raises(ValueError, match="target_batch"):
+            validate_settings(replace(base, gumbel_target_batch=cast("int", bad)))

@@ -1,17 +1,20 @@
-"""VO: the run after VN. VN's main line M and its deeper-collection line H, continued from their own last generations.
+"""VO: the run after VN. VN's main line M continued from its own last generation, and F, the same line collecting with a
+corrected Gumbel search.
 
 The parent is a sealed VN run, named in the permit with its end seal and its panel decision file. The lines are the
-rows of ``TABLE``; each continues one VN line from that line's own last generation, so the lines fork at different
-generations (``bases``):
+rows of ``TABLE``; each continues one VN line from that line's own last generation (``bases``):
 
   M  VN's M, unchanged (the control and main line): generations 400 to 447.
-  H  VN's H, unchanged (32 / 200 searches, four processes): generations 389 to 417.
-  L  VN's M with the learning rate halved to 1.25e-4 at the fork (the value head keeps 0.5 of it): generations 400 to
-     447. Off unless ``L_ON`` is True at the revision the permit pins.
+  F  VN's M collecting on a fixed Q scale (``F_FLOOR``), evaluated in smaller batches (``F_BATCH``): 400 to 447.
+  L  VN's M with the learning rate halved to 1.25e-4 at the fork (the value head keeps 0.5 of it): 400 to 447. Off.
+  H  VN's H, unchanged (32 / 200 searches, four processes): generations 389 to 417. Off.
+
+``ON`` names the rows that run; the amendment of 2026-12-20 in the record says why H and L do not.
 
 A row may change collect settings and the learning rate, nothing else: any other train setting needs a check that it
-acted, which is code. Elapsed job time is counted from VN's own fork (``origin``), reading VN's sealed job times, so
-a line's total covers the whole stretch in which the lines differed.
+acted, which is code. Whether the Q scale and the batch acted is read off the sealed rows and the evaluator's counters
+(scripts/vo_search.py). Elapsed job time is counted from VN's own fork (``origin``), reading VN's sealed job times, so a
+line's total covers the whole stretch in which the lines differed.
 
 VN is authenticated from its own sealed files. VK and VM, the runs before it, are not read: what VN's supervisor
 checked against them at its claim is taken from VN's start record. CPU only.
@@ -27,7 +30,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from scripts import vk_checks, vm_checks, vn_checks
+from scripts import vk_checks, vm_checks, vn_checks, vo_search
 from scripts.tied_phase_checks import _seed, expect, require
 from scripts.tied_prepare import ROLES, check, files, read, sha
 from scripts.vlc_checks import close, realised_optimizer
@@ -53,35 +56,55 @@ def row(source: str, n: int, *, collect: dict | None = None, recorded: dict | No
 
 
 N = 48
+# ══ F's two values and its generation count: set in a commit before the claim, with the same rows of the record's
+# registered values (tests/test_vo_record.py ties them) ══
+F_FLOOR = 2.0  # q_spread_floor: the least Q spread the rescale divides by; 2.0 is a fixed scale, 1e-8 is M's min-max
+F_BATCH = 64  # gumbel_target_batch: leaves over all 128 boards gathered before evaluation; 0 is M's (1,024)
+F_N = N
+
+
+def search_change(floor: float, batch: int) -> dict[str, dict]:
+    """``row``'s collect and recorded changes for a search at ``floor`` and ``batch``; a value that is M's own is no
+    change and is in neither."""
+    ours = {"q_spread_floor": vo_search.LEGACY_FLOOR, "gumbel_target_batch": 0}
+    changed = {k: v for k, v in (("q_spread_floor", floor), ("gumbel_target_batch", batch)) if v != ours[k]}
+    return {"collect": changed, "recorded": {"search": {GUMBEL_FIELD[k]: v for k, v in changed.items()}} if changed else {}}
+
+
+GUMBEL_FIELD = {"q_spread_floor": "gumbel_q_spread_floor", "gumbel_target_batch": "gumbel_target_batch"}
 TABLE: dict[str, dict] = {  # in the order of a round; a line with fewer generations than N is placed by ``schedule``
     "M": row("M", N),
+    "F": row("M", F_N, **search_change(F_FLOOR, F_BATCH)),
     "L": row("M", N, train={"lr": 0.000125}),
     "H": row("H", 29),
 }
 LINES: tuple[str, ...] = tuple(TABLE)
-# Whether L runs, fixed by the revision the permit pins. The owner has not approved L: turning it on is an amendment
-# of the record, made before the claim.
-L_ON: bool = False
-OPTIONAL = ("L",)
+# The rows that run, fixed by the revision the permit pins. The owner declined L on 2026-12-20; H waits for a search
+# without the scale fault. Another roster is an amendment of the record, made before the claim.
+ON: tuple[str, ...] = ("M", "F")
 # No pre-launch smoke was run, and none has passed. The coordinator waived it, because its GPU jobs are this run's
 # first three ("The smoke is waived" in the record). The claim refuses when this is not True.
 SMOKE_WAIVED: bool = True
 
 
 def roster() -> dict[str, dict]:
-    """The run's lines in round order: the table without an optional line that is off."""
-    return {k: json.loads(json.dumps(v)) for k, v in TABLE.items() if L_ON is True or k not in OPTIONAL}
+    """The run's lines in round order: the rows of the table that are on."""
+    require(set(ON) <= set(TABLE) and len(set(ON)) == len(ON), "a line that is on has no row")
+    return {k: json.loads(json.dumps(v)) for k, v in TABLE.items() if k in ON}
 
 
 def admissible(table: dict[str, dict]) -> bool:
     """A table this module can run and audit: the unchanged control first, every line from a VN line with a full
     recipe here, generation counts the schedule can place and the panel can read, no train change but a lower rate (the
-    learn step's settings accept any number), and every collect change shown in the recorded dataclasses."""
+    learn step's settings accept any number), every collect change shown in the recorded dataclasses, a search change
+    the live proof can tell from M's, and no second line that is M unchanged."""
     return (next(iter(table), None) == CONTROL and table[CONTROL] == row(CONTROL, table[CONTROL]["n"])
             and all(re.fullmatch("[A-Z]", k) and k != "I" and v["source"] in (CONTROL, "H") for k, v in table.items())
             and all(type(v["n"]) is int and 4 <= v["n"] <= table[CONTROL]["n"] for v in table.values())
             and all(set(v["train"]) <= TRAIN_CHANGES and type(rate(v)) is float and 0 < rate(v) <= LR
-                    and bool(v["collect"]) == bool(v["recorded"]) for v in table.values()))
+                    and bool(v["collect"]) == bool(v["recorded"]) for v in table.values())
+            and all(vo_search.tellable(v["collect"]) for v in table.values())
+            and all(k == CONTROL or v["source"] != CONTROL or v["collect"] or v["train"] for k, v in table.items()))
 
 
 def rate(line: dict) -> float:
@@ -509,6 +532,15 @@ class VoPhase(VnPhase):
         self.lever: dict = {}
         self.collected: dict = {}
         self.rates: dict = {}
+
+    def collect_check(self) -> dict:
+        """VN's audit of the collect, then the proof that the line's own search settings acted (scripts/vo_search.py)."""
+        games = super().collect_check()
+        stats, fork_stats = (read(x / "collect/stats.json") for x in (self.d, self.base))
+        self.collected["search"] = {
+            "scale": vo_search.scale_shown(self.line, self.d / "collect", self.collect["q_spread_floor"]),
+            "batch": vo_search.batch_shown(self.line, stats, fork_stats, self.collect.get("gumbel_target_batch", 0))}
+        return games
 
     def check_rates(self, t: dict, s: dict, head: dict, mult: float) -> None:
         super().check_rates(t, s, head, mult)
