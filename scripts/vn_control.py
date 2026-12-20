@@ -37,6 +37,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -141,13 +142,13 @@ def claim_bytes(jobs: list[dict], lineage: dict[str, int]) -> int:
     return projected_bytes(jobs, False, lineage) + RUN_FLOOR
 
 
-def stopped_lines(run: Path) -> dict[str, int]:
+def stopped_lines(run: Path, lines: tuple[str, ...] = LINES) -> dict[str, int]:
     """Lines other than M ended by their false-resignation stop, as the live supervisor recorded them."""
     folder = run / "lines_stopped"
     out: dict[str, int] = {}
     if folder.is_dir():
         for p in sorted(folder.iterdir()):
-            check(p.suffix == ".json" and p.stem in LINES and p.stem != CONTROL_LINE, "stopped-line roster")
+            check(p.suffix == ".json" and p.stem in lines and p.stem != CONTROL_LINE, "stopped-line roster")
             out[p.stem] = int(read(regular(p))["generation"])
     return out
 
@@ -158,27 +159,38 @@ def finished_output(run: Path, spec: dict) -> bool:
     return os.path.lexists(d / completion_file(spec)) or (spec["kind"] == "generation" and os.path.lexists(d / INVALID))
 
 
-def admitted(log: str, phase: bool) -> bool:
-    """The child passed its own fresh gate (and, for a generation child, said so once)."""
+def admitted(log: str, tool: str = TOOL, tag: str = TAG) -> bool:
+    """The child passed its own fresh gate and said so once."""
     try:
-        tc.admission(log, phase, 0, TOOL, TAG)
+        tc.admission(log, True, 0, tool, tag)
     except ValueError:
         return False
     return True
 
 
-def canonical(action: str, permit: str, pin: str, start_sha: str | None = None) -> list[str]:
+def canonical(action: str, permit: str, pin: str, start_sha: str | None = None, control: Path = CONTROL) -> list[str]:
     tail: list[str] = [] if start_sha is None else ["--start-sha256", start_sha]
-    return ["-IB", str(CONTROL), action, "--permit", permit, "--sha256", pin, *tail]
+    return ["-IB", str(control), action, "--permit", permit, "--sha256", pin, *tail]
 
 
-def private_run(run: Path, bank: Path, parent_run: Path) -> bool:
+def private_run(run: Path, bank: Path, parent_run: Path, prefix: str = RUN_PREFIX) -> bool:
     return (run.parent.resolve(strict=True) == run.parent
             and not run.is_relative_to(bank)
             and not run.is_relative_to(ROOT)
             and not run.is_relative_to(parent_run)
             and not parent_run.is_relative_to(run)
-            and re.fullmatch(RUN_PREFIX + r"-\d{8}", run.name) is not None)
+            and re.fullmatch(prefix + r"-\d{8}", run.name) is not None)
+
+
+def vsc_evidence(vsc: Path, run: Path) -> None:
+    """The sealed run the pre-entry identity collect is compared with."""
+    check(
+        vsc.resolve(strict=True) == vsc
+        and vsc.name == VSC_NAME
+        and not vsc.is_relative_to(run)
+        and sha(vsc / "end.json") == VSC_END,
+        "VSC evidence",
+    )
 
 
 def authorization(permit: Path, pin: str) -> dict:
@@ -190,13 +202,7 @@ def authorization(permit: Path, pin: str) -> dict:
     parent = vn_checks.parent_boundary(a["parent"], bank, recount_decision)
     lines = vn_checks.roster(parent["winner"], parent["pair"])
     check(bank.resolve(strict=True) == bank and private_run(run, bank, Path(parent["run"])), "private run path")
-    check(
-        vsc.resolve(strict=True) == vsc
-        and vsc.name == VSC_NAME
-        and not vsc.is_relative_to(run)
-        and sha(vsc / "end.json") == VSC_END,
-        "VSC evidence",
-    )
+    vsc_evidence(vsc, run)
     vn_checks.settings_round_trip(parent)
     return {
         **a,
@@ -266,11 +272,11 @@ def stop_reason(si: dict, att: dict, reserve: int = 0, dispatch_bytes: int | Non
 # ── Attempts ───────────────────────────────────────────────────────────────
 
 
-def check_attempts(si: dict, found: list[dict], start_hash: str) -> None:
+def check_attempts(si: dict, found: list[dict], start_hash: str, control: Path = CONTROL) -> None:
     run = Path(si["run"])
     check(bool(found), "no attempt")
     for k, att in enumerate(found):
-        expected = canonical("run" if k == 0 else "resume", si["permit"], si["pin"], None if k == 0 else start_hash)
+        expected = canonical("run" if k == 0 else "resume", si["permit"], si["pin"], None if k == 0 else start_hash, control)
         check(
             att["k"] == k
             and att["start"] == start_hash
@@ -321,7 +327,17 @@ def require_parent(run: Path, label: str) -> None:
 
 
 class Run:
-    """Record and replay the fixed schedule. Only live mode starts children or writes."""
+    """Record and replay the fixed schedule. Only live mode starts children or writes.
+
+    What is VN's own is the five names below and ``planned``: a later run with its own supervisor command, child,
+    checks and table (scripts/vo_control.py) replaces those and keeps the rest."""
+
+    CONTROL, PHASE, TOOL, TAG = CONTROL, PHASE, TOOL, TAG
+    CHECKS: Any = vn_checks  # LINES, prepare, verify_prepared, check_generation
+
+    @staticmethod
+    def planned(si: dict) -> list[dict]:
+        return plan_of(si)
 
     def __init__(self, si: dict, live: bool) -> None:
         self.si = si
@@ -330,14 +346,17 @@ class Run:
         self.start_hash = sha(self.run / "start.json")
         self.jobs = self.run / "jobs"
         self.attempts = attempts(self.run)
-        check_attempts(si, self.attempts, self.start_hash)
+        check_attempts(si, self.attempts, self.start_hash, self.CONTROL)
         self.att = self.attempts[-1]
         self.clock: dict[int, int] = {}
         self.closed = -1
         self.trace: list[dict] = []
         self.failures: list[str] = []  # labels of accepted failed-after-admission records, in order
         self.stopped: dict[str, int] = {}  # a line other than M -> the generation whose false-resignation stop ended it
-        self.plan = plan_of(si)
+        self.plan = self.planned(si)
+
+    def admitted(self, log_text: str) -> bool:
+        return admitted(log_text, self.TOOL, self.TAG)
 
     # requests
     def active_lines(self) -> list[str]:
@@ -346,9 +365,9 @@ class Run:
     def argv(self, spec: dict) -> list[str]:
         py, run = self.si["gpu_python"], str(self.run)
         if spec["kind"] == "identity":
-            return [py, "-IBu", str(PHASE), "identity", "--run", run, "--start-sha", self.start_hash]
+            return [py, "-IBu", str(self.PHASE), "identity", "--run", run, "--start-sha", self.start_hash]
         if spec["kind"] == "generation":
-            return [py, "-IBu", str(PHASE), "generation", "--run", run, "--start-sha", self.start_hash,
+            return [py, "-IBu", str(self.PHASE), "generation", "--run", run, "--start-sha", self.start_hash,
                     "--line", spec["line"], "--generation", str(spec["generation"])]
         raise ValueError(f"job kind {spec['kind']}")
 
@@ -413,7 +432,7 @@ class Run:
             if os.path.lexists(dest / completion_file(spec)):
                 rec["complete"] = True  # killed after finishing: never replayed, never sealed from a kill
             return
-        if not admitted(log_text, True):
+        if not self.admitted(log_text):
             return  # no fresh admission: accept() refuses it, a terminal failed child
         if spec["kind"] == "generation" and (rec["code"] == EXIT_INVALID or os.path.lexists(dest / INVALID)):
             rec["invalid"] = True
@@ -540,7 +559,7 @@ class Run:
             # The stop reached a child that had already finished: its output is sealed after the same full
             # checks as any other (post), never replayed. The stop itself halts the next dispatch.
             check(rec["interrupted"] in RESUMABLE and rec["code"] not in (0, 8)
-                  and admitted(log.read_text(), True)
+                  and self.admitted(log.read_text())
                   and os.path.lexists(self.dest(spec) / completion_file(spec)), "finished-before-stop record")
             entry["recovered"] = "child finished before the stop; sealed from its output"
             self.trace.append(entry)
@@ -554,7 +573,7 @@ class Run:
             return False
         check(boundary(self.si, att, rec["wall"], rec["begin"], reserve) is None
               and boundary(self.si, att, rec["done"], rec["end"]) is None, "clock or budget")
-        tc.admission(log.read_text(), True, rec["code"], TOOL, TAG)
+        tc.admission(log.read_text(), True, rec["code"], self.TOOL, self.TAG)
         self.trace.append(entry)
         if rec["code"] == 0:
             return True
@@ -565,7 +584,7 @@ class Run:
         r = rec["recovered"]
         by = r["by_attempt"]
         check(type(by) is int and k < by < len(self.attempts), "recovery attempt")
-        check(admitted(log.read_text(), True), "recovered job without a fresh admission")
+        check(self.admitted(log.read_text()), "recovered job without a fresh admission")
         check(os.path.lexists(self.dest(spec) / completion_file(spec)), "recovered job without its completion file")
         end, begin = r["end_wall"], r["begin_wall"]
         check(end == rec["done"] == os.stat(log).st_mtime_ns and end < self.attempts[by]["wall"]
@@ -585,7 +604,7 @@ class Run:
     def check_failure(self, spec: dict, rec: dict, log: Path, k: int) -> None:
         """A replayed failure: admitted, incomplete, within the caps, and its partial output moved aside."""
         label = spec["label"]
-        check(admitted(log.read_text(), True), "failure without a fresh admission")
+        check(self.admitted(log.read_text()), "failure without a fresh admission")
         check(rec["complete"] is False and type(rec["output"]) is bool, "failed child left a complete output")
         self.failures.append(label)
         check(self.failures.count(label) < MAX_JOB_FAILURES and len(self.failures) < MAX_RUN_FAILURES,
@@ -610,8 +629,8 @@ class Run:
                 if stop:
                     halt(stop)
 
-            vn_checks.prepare(self.run, ready)
-        return vn_checks.verify_prepared(self.run)
+            self.CHECKS.prepare(self.run, ready)
+        return self.CHECKS.verify_prepared(self.run)
 
     def post(self, spec: dict, results: dict[str, list[dict]]) -> dict:
         """Validity after a sealed job. In live mode any failure is terminal for the whole run, except the
@@ -622,9 +641,9 @@ class Run:
                 check(out["same"], "identity differs from VSC: " + ",".join(out["differences"]))
                 return out
             line, g = spec["line"], spec["generation"]
-            row = vn_checks.check_generation(self.run, line, g)
+            row = self.CHECKS.check_generation(self.run, line, g)
             if not self.live:
-                tc.verify_actor(self.dest(spec), g, None, self.run / line / f"loop/gen_{self.si['base']:04d}")
+                tc.verify_actor(self.dest(spec), g, None, self.run / line / f"loop/gen_{vn_checks.fork(self.si, line):04d}")
             row.update(line=line, generation=g, seal=sha(self.dest(spec) / "phase.json"))
             results[line].append(row)
             try:
@@ -669,16 +688,15 @@ class Run:
                 if spec["kind"] == "generation":
                     print("health " + json.dumps(health(out, shutil.disk_usage(self.run).free), sort_keys=True),
                           flush=True)
-        b = self.si["base"]
         for line in self.si["lines"]:
-            last = self.stopped[line] if line in self.stopped else b + self.si["n"][line]
+            last = self.stopped[line] if line in self.stopped else vn_checks.fork(self.si, line) + self.si["n"][line]
             expected = {f"gen_{g:04d}" for g in range(last + 1)}
             check({p.name for p in (self.run / line / "loop").glob("gen_*")} == expected, "generation roster")
         check({p.name for p in (self.run / "identity").iterdir()} == {IDENTITY_LABEL}, "identity roster")
         check({p.name for p in self.jobs.iterdir()} == {r["name"] + ext for r in self.trace for ext in (".json", ".log")},
               "job roster")
         check(not os.path.lexists(self.run / "active.json"), "open request")
-        check(stopped_lines(self.run) == self.stopped, "stopped-line records")
+        check(stopped_lines(self.run, self.CHECKS.LINES) == self.stopped, "stopped-line records")
         return {
             "start": self.start_hash,
             "prepared": sha(self.run / "prepared.json"),
@@ -703,10 +721,10 @@ def health(row: dict, free: int) -> dict:
 # ── Claim, resume and recount ──────────────────────────────────────────────
 
 
-def first_unsealed(run: Path) -> dict | None:
+def first_unsealed(run: Path, kind: type[Run] = Run) -> dict | None:
     """The first planned job without a sealed record (records only; the walk validates)."""
-    stopped = stopped_lines(run)
-    for spec in plan_of(read(run / "start.json")):
+    stopped = stopped_lines(run, kind.CHECKS.LINES)
+    for spec in kind.planned(read(run / "start.json")):
         if spec["kind"] == "generation" and spec["line"] in stopped:
             continue
         ok = False
@@ -719,7 +737,7 @@ def first_unsealed(run: Path) -> dict | None:
     return None
 
 
-def move_aside(run: Path, k: int) -> list[str]:
+def move_aside(run: Path, k: int, kind: type[Run] = Run) -> list[str]:
     """Move every trace of unfinished work under aside/<k>. Nothing is deleted.
 
     A first unsealed job whose child finished (its completion file exists) is not unfinished: its output and
@@ -735,7 +753,7 @@ def move_aside(run: Path, k: int) -> list[str]:
             os.rename(p, target)
             moved.append(str(rel))
 
-    spec = first_unsealed(run)
+    spec = first_unsealed(run, kind)
     finished = spec is not None and finished_output(run, spec)
     move(run / "active.json")
     for log in sorted((run / "jobs").glob("*.log")):
@@ -755,10 +773,10 @@ def move_aside(run: Path, k: int) -> list[str]:
     return moved
 
 
-def execute(si: dict) -> int:
+def execute(si: dict, kind: type[Run] = Run) -> int:
     run = Path(si["run"])
     try:
-        data = Run(si, True).finish()
+        data = kind(si, True).finish()
     except Interrupted as exc:
         print(f"paused: {exc}; resume with the registered resume command", flush=True)
         return EXIT_PAUSED
@@ -786,7 +804,13 @@ def claim(a: dict, argv: list[str]) -> int:
           f"{sum(a['lineage_bytes'].values()) / GIB:.2f} GiB in all, {len(jobs) - 1} generation jobs, the identity "
           f"collect and the {RUN_FLOOR // GIB} GiB floor", flush=True)
     check(shutil.disk_usage(run.parent).free >= need, f"claim needs {need / GIB:.1f} GiB free")
-    with Path(a["permit"]).with_suffix(".used").open("x"):
+    return open_run(si, argv)
+
+
+def open_run(si: dict, argv: list[str], kind: type[Run] = Run) -> int:
+    """Use the permit, make the run directory with its start record and first attempt, and execute the schedule."""
+    run = Path(si["run"])
+    with Path(si["permit"]).with_suffix(".used").open("x"):
         pass
     run.mkdir(mode=0o700)
     lock = (run / "supervisor.lock").open("x")
@@ -797,10 +821,10 @@ def claim(a: dict, argv: list[str]) -> int:
     att = {"k": 0, "pid": si["pid"], "wall": si["wall"], "mono": si["mono"], "boot": si["boot"], "argv": argv,
            "start": sha(run / "start.json"), "aside": []}
     write(run / "attempts/00.json", att)
-    return execute(si)
+    return execute(si, kind)
 
 
-def resume(a: dict, start_sha: str, argv: list[str]) -> int:
+def resume(a: dict, start_sha: str, argv: list[str], kind: type[Run] = Run) -> int:
     run = Path(a["run"])
     check(sha(run / "start.json") == start_sha, "external start seal")
     si = read(run / "start.json")
@@ -816,9 +840,9 @@ def resume(a: dict, start_sha: str, argv: list[str]) -> int:
     check(not survivors(run), "a process from an earlier attempt still names the run")
     k = len(attempts(run))
     check(time.time_ns() + RESERVE_S["generation"] * NS < si["deadline"], "budget exhausted")
-    aside = move_aside(run, k)
+    aside = move_aside(run, k, kind)
     write(run / "attempts" / f"{k:02d}.json", new_attempt(k, argv, start_sha, aside))
-    return execute(si)
+    return execute(si, kind)
 
 
 def continue_from(run: Path, si: dict, line: str) -> dict:
@@ -868,19 +892,24 @@ def elapsed(end: dict) -> dict[str, dict]:
     return out
 
 
-def recount(a: dict, seal: str) -> dict:
+def recount_end(a: dict, seal: str, kind: type[Run] = Run) -> tuple[dict, dict]:
+    """The (start, end) records of a sealed run after replaying every one of its checks against the end seal."""
     run = Path(a["run"])
     check(sha(run / "end.json") == seal, "external end seal")
     end = read(run / "end.json")
     si = read(run / "start.json")
     check(si == start(a, si["pid"], si["wall"], si["mono"], si["boot"]), "start record")
     check(not os.path.lexists(run / "stopped.json"), "stopped run")
-    schedule = Run(si, False)
-    data = schedule.finish()
+    data = kind(si, False).finish()
     check(tc.digest(dict(**data, wall=end["wall"], mono=end["mono"])) == tc.digest(end), "inconsistent execution")
     check(end["wall"] <= si["deadline"], "budget")
     check(sha(run / "end.json") == seal, "seal changed")
-    jobs = end["jobs"]
+    return si, end
+
+
+def recount(a: dict, seal: str) -> dict:
+    run = Path(a["run"])
+    si, end = recount_end(a, seal)
     return {
         "decides": "nothing: each arm is read against its control on the registered Stockfish panel after the end seal",
         "parent": si["parent"],
@@ -888,10 +917,18 @@ def recount(a: dict, seal: str) -> dict:
         "lines": {"source": si["source"], "n": si["n"], "winner": si["parent"]["winner"], "pair": si["parent"]["pair"]},
         "elapsed": elapsed(end),
         "first_generation_games": first_generation_games(run, si),
+        "seal": seal,
+        **accounting(si, end),
+    }
+
+
+def accounting(si: dict, end: dict) -> dict:
+    """Every line's health rows and the run's recorded job time by kind, from its sealed end record."""
+    jobs = end["jobs"]
+    return {
         "stopped_lines": end["stopped"],
         "health": {line: [{k: r[k] for k in HEALTH} for r in rows] for line, rows in end["generations"].items()},
         "identity": end["identity"],
-        "seal": seal,
         "attempts": len(end["attempts"]),
         "job_ns": sum(r["ns"] for r in jobs if r["code"] == 0),
         "refusal_ns": sum(r["ns"] for r in jobs if r["code"] == 8),
@@ -908,7 +945,9 @@ def recount(a: dict, seal: str) -> dict:
     }
 
 
-def main() -> int:
+def command(this: Any) -> int:
+    """The three registered commands, for the supervisor module ``this`` (VN's own, or scripts/vo_control.py): its
+    ``authorization``, ``canonical``, ``claim``, ``recount`` and ``Run``."""
     p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument("action", choices=("run", "resume", "verify"))
     p.add_argument("--permit", required=True, type=Path)
@@ -916,20 +955,24 @@ def main() -> int:
     p.add_argument("--start-sha256")
     p.add_argument("--end-sha256")
     args = p.parse_args()
-    a = authorization(args.permit, args.sha256)
+    a = this.authorization(args.permit, args.sha256)
     if args.action == "verify":
         check(bool(args.end_sha256), "missing end seal")
-        print(json.dumps(recount(a, args.end_sha256), sort_keys=True, allow_nan=False))
+        print(json.dumps(this.recount(a, args.end_sha256), sort_keys=True, allow_nan=False))
         return 0
-    argv = canonical(args.action, str(args.permit), args.sha256, args.start_sha256)
+    argv = this.canonical(args.action, str(args.permit), args.sha256, args.start_sha256)
     check(sys.orig_argv[1:] == argv and args.end_sha256 is None, "noncanonical invocation")
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupted)
     if args.action == "run":
         check(args.start_sha256 is None, "noncanonical invocation")
-        return claim(a, argv)
+        return this.claim(a, argv)
     check(bool(args.start_sha256), "missing start seal")
-    return resume(a, args.start_sha256, argv)
+    return resume(a, args.start_sha256, argv, this.Run)
+
+
+def main() -> int:
+    return command(sys.modules[__name__])
 
 
 if __name__ == "__main__":
