@@ -1,0 +1,119 @@
+{
+ "cell": "<artifacts>/operations/GPF-20261220/cells/F256",
+ "moves_sha256": "b87b2c1ca2f68a100fae0ca51b00ec2016c2eff89a347612947b633f5a6a0735",
+ "a": "puct",
+ "b": "gumbel",
+ "nodes": 256,
+ "pairs": 200,
+ "pairs_scheduled": 200,
+ "stopped_at_wall_limit": false,
+ "options_a": "UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2",
+ "options_b": "Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,Threads=3",
+ "terminations": {
+  "rules": 260,
+  "syzygy": 140
+ },
+ "nodes_by_seat": {
+  "a": {
+   "path": "pucv",
+   "moves": 16579,
+   "count": {
+    "full": 16342,
+    "mate_in_one": 237
+   },
+   "share": {
+    "full": 0.9857,
+    "mate_in_one": 0.0143
+   },
+   "full_with_proven_score": 880,
+   "listed": []
+  },
+  "b": {
+   "path": "gumbel",
+   "moves": 16451,
+   "count": {
+    "full": 15733,
+    "mate_in_one": 10,
+    "forced": 467,
+    "proven": 240,
+    "proven_draw": 1
+   },
+   "share": {
+    "full": 0.9564,
+    "mate_in_one": 0.0006,
+    "forced": 0.0284,
+    "proven": 0.0146,
+    "proven_draw": 0.0001
+   },
+   "full_with_proven_score": 258,
+   "listed": []
+  }
+ },
+ "unverified_zero_cap": 4,
+ "checkmates": 247,
+ "mean_plies": 82.6,
+ "seconds_per_game": 28.85,
+ "seconds_per_ply": 0.3493,
+ "seconds_per_full_move": {
+  "a": {
+   "path": "pucv",
+   "mean": 0.5759,
+   "median": 0.5216
+  },
+  "b": {
+   "path": "gumbel",
+   "mean": 0.1324,
+   "median": 0.1075
+  }
+ },
+ "puct_per_full_move": {
+  "moves": 16342,
+  "nodes": 256.0,
+  "batches": 28.61,
+  "forwards": 28.38,
+  "evals": 243.03,
+  "repeat": 0.0,
+  "cached": 0.0,
+  "terminal": 12.97,
+  "collisions": 26.71,
+  "mean_batch": 8.95
+ },
+ "python_chess": "1.11.2",
+ "engine_stderr_lines": 5,
+ "engine_stderr_first": [
+  "[mcts] gss_halving_rev=3 loaded from <worktrees>/gpf-pin-0ce30b147/chess_anti_engine/mcts/_mcts_tree.cpython-310-x86_64-linux-gnu.so: root sequential-halving eliminates against the fresh root_qs + current-search root priors (mctx / gumbel.py reference). Not gating — a stale .so runs, it just searches by the old rule.",
+  "[mcts] gss_halving_rev=3 loaded from <worktrees>/gpf-pin-0ce30b147/chess_anti_engine/mcts/_mcts_tree.cpython-310-x86_64-linux-gnu.so: root sequential-halving eliminates against the fresh root_qs + current-search root priors (mctx / gumbel.py reference). Not gating — a stale .so runs, it just searches by the old rule.",
+  "[mcts] search guards FIRED since process start: tt_donor_reject=0 root_coverage_miss=0 tt_context_reject=1733 root_support_narrowed=0. ALARMS — tt_donor_reject>0 means the transposition key no longer implies the legal move set (audit W1); root_coverage_miss>0 means a carried tree root was MISSING an action the search needed (audit W2). Neither corrupts the search, but both mean something upstream changed. ROUTINE — tt_context_reject>0 means a structural transposition had a different history-sensitive network/search context and was correctly re-evaluated; root_support_narrowed>0 means the search intentionally narrowed its root support and rebuilt it. Routine counters are reported once, not per occurrence.",
+  "2026-12-20 06:32:09,392 chess_anti_engine.mcts.gumbel_c WARNING gumbel: rebuilt a carried root because this search NARROWED its root support below the carried expansion (winning-root draw prune, or searchmoves). Routine, not a fault: reusing the wider root would let an excluded child skew the halving transform of the included ones. Cost is one ply of tree carry. Further occurrences are counted, not logged.",
+  "[mcts] search guards FIRED since process start: tt_donor_reject=0 root_coverage_miss=0 tt_context_reject=20394 root_support_narrowed=1. ALARMS — tt_donor_reject>0 means the transposition key no longer implies the legal move set (audit W1); root_coverage_miss>0 means a carried tree root was MISSING an action the search needed (audit W2). Neither corrupts the search, but both mean something upstream changed. ROUTINE — tt_context_reject>0 means a structural transposition had a different history-sensitive network/search context and was correctly re-evaluated; root_support_narrowed>0 means the search intentionally narrowed its root support and rebuilt it. Routine counters are reported once, not per occurrence."
+ ],
+ "other_engine_lines": [
+  "'info string gc policy: start-up heap frozen (174830 objects, collected in 35 ms); automatic collection on, thresholds 20000/10/10; isready collects with the worker free'",
+  "'info string gc policy: start-up heap frozen (174830 objects, collected in 36 ms); automatic collection on, thresholds 20000/10/10; isready collects with the worker free'"
+ ],
+ "elo_a_minus_b": [
+  365.43,
+  323.2,
+  417.65
+ ],
+ "score_a": 0.89125,
+ "se": 0.01321,
+ "pair_sd": 0.1868,
+ "pair_scores": "1.0 1.0 1.0 1.0 1.0 0.75 1.0 0.75 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 0.75 1.0 1.0 1.0 1.0 1.0 1.0 1.0 0.5 1.0 0.5 1.0 0.75 0.75 1.0 1.0 1.0 1.0 0.75 0.75 0.75 1.0 1.0 1.0 1.0 0.5 1.0 0.75 1.0 0.5 1.0 0.75 1.0 0.75 0.75 0.75 1.0 1.0 0.5 0.25 0.5 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 0.5 0.75 0.75 1.0 1.0 1.0 1.0 0.75 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 0.5 0.75 1.0 1.0 1.0 1.0 0.75 1.0 1.0 1.0 0.75 1.0 1.0 1.0 1.0 0.5 1.0 1.0 1.0 1.0 1.0 0.5 0.75 0.5 1.0 1.0 0.5 1.0 0.5 0.75 1.0 1.0 1.0 0.5 1.0 0.5 0.5 0.5 0.75 1.0 1.0 1.0 1.0 0.75 0.75 1.0 1.0 1.0 1.0 1.0 1.0 1.0 0.75 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 0.75 1.0 0.75 1.0 1.0 0.25 1.0 1.0 1.0 1.0 1.0 0.5 0.75 1.0 0.75 1.0 1.0 1.0 1.0 1.0 0.75 1.0 1.0 1.0 1.0 0.25 0.5 0.5 1.0 1.0 0.5 1.0 1.0 1.0 0.75 0.75 1.0 0.5 0.75 1.0 1.0 1.0 1.0 1.0 0.75",
+ "wdl_a": [
+  335,
+  43,
+  22
+ ],
+ "pair_points": {
+  "0.5": 3,
+  "1.0": 22,
+  "1.5": 34,
+  "2.0": 141
+ },
+ "identical_pair_share": 0.0,
+ "interval_excludes_zero": true,
+ "interval_inside_25": false,
+ "verdict": "PUCT STRONGER",
+ "invalid": []
+}

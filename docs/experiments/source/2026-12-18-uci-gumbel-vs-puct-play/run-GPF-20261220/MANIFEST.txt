@@ -1,0 +1,73 @@
+Run GPF-20261220: GP's fair test (docs/experiments/2026-12-18-uci-gumbel-vs-puct-play.md, verdict of 2026-12-20).
+
+COPIES IN THIS FOLDER. The run's compact readings, copied from the bulk folder below. They are PATH-SCRUBBED:
+every absolute home path was replaced, '<artifacts>/' for the bulk-artifact root and '<worktrees>/' for the
+worktree root, and nothing else was changed. So a copy's hash differs from its original's wherever a path was
+replaced. The originals are untouched on disk. SHA256SUMS holds the copies' hashes (check with `sha256sum -c`
+inside this folder). Below: copy hash, original hash, paths replaced.
+
+f6cba0e7bbd9909a72d314b1516f788701bd323c8525009ae07de5d6b159d94f  f6cba0e7bbd9909a72d314b1516f788701bd323c8525009ae07de5d6b159d94f  0  check.json
+aa1b18e5b4c439c113797f757ee17986efdff55188fe845952da9a6afda664eb  aa1b18e5b4c439c113797f757ee17986efdff55188fe845952da9a6afda664eb  0  gate.json
+48b5c5047d4d59729bee8647bb81a5f06cbb2028274effa77c19e09862e10e5c  1917e2f6982356e0f9ec0317b32838c59e88d93d8ae5693c69aa03099c77becf  3  readings/F256.json
+6ede6e317410c785e2243427decbf82efb70e6cb415d858a4ea0131d52221153  f87c9c902ec0b181a34a0696f780a455fb8b8745242a30710882a2f04fdfa1a6  3  readings/F400.json
+7958db6169a8b33a197fd4a1fe81d636da47912d528d919dc7e0182f691876c9  be7d16ef41dcf764c4d779a89abbd3ea9f25ed74a1b1809e27f47954044caaf2  3  check/read.json
+0694ebbea3fdb85160fa6b3f0e8dfd130f81e5c96c50683320f6728fa3537c31  12ac3abd2fb416c632550c71e3dc34ee38b5c3a7920c32cfb63b22d64fc1c9e6  3  smoke/F256/read.json
+5c21e98bad1af02df298dc7cfd764709c61b5388677c1cec5e728683efd6ad3e  09b5c7a698c429787c9f96badd0d4ac68b450e24e3cf5478137a927e1f898fae  3  smoke/F400/read.json
+
+BULK FOLDER. operations/GPF-20261220/ under the bulk-artifact root (the artifacts root that CLAUDE.md names for
+datasets, weights and run output). The launcher copy and the chain log sit beside it as
+operations/GPF-20261220.gpf.sh and operations/GPF-20261220.chain.log. Not in the repository: the net is 64 MB, and
+the logs hold local paths. Original hashes:
+
+945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c  scratch.pt
+6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2  gpf_read.py
+035d727d0ac201a22f647a1402263f3ad7d2df48caad6482f2f709263fe53a1e  revision.txt
+4f698441d4ac9178a8761e86b28201518bc6b80755ccdd26c654b2e95941ef04  openings_256.txt
+f262b832eb537673d3d2d1a783b7afd6f4df6d749e28dce93f78e5dd55c11e5f  openings_400.txt
+ca58437ed3bb25355133d6a3dd4848f0f7ae289870eccee1674f1711f4bc88c9  openings_check.txt
+afa61f009910e6177a4e680d9beb6fd09585fea5aa148041194992fa72beb11f  openings_smoke.txt
+bc8e3eb54b9f1268543cae665e652b979be443d9bcf687ab3215ade3d618f8ab  smoke/F256/games.jsonl
+6394794ccd061e0bb0169d72d37e35b9820e13d1e8208e177aa0dd230b8e7651  smoke/F256/moves.csv
+79fea649a2517cbb50aa65a932871f0d6510a8b2d14ceb4fed325dda41408910  smoke/F256/info.jsonl
+8d518fe08e20cbe20215ced4bdbcff132c7f2dd758e6f91916145113b7807e94  smoke/F256/match.pgn
+2621d4f2eb8e5fbf14c7d87835c6b0e2bae4e49bf78c02b92ba86142048e7d2f  smoke/F256/match.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  smoke/F256/match.rc
+12ac3abd2fb416c632550c71e3dc34ee38b5c3a7920c32cfb63b22d64fc1c9e6  smoke/F256/read.json
+efe5f20cfdcfb72e97065ffc207502bc5a2e35b8fec4773ff714eabcfb3d9e60  smoke/F400/games.jsonl
+e0f94ba02452c5d0958b74d4cfee405c39deac968367e4fd7de757f904483d41  smoke/F400/moves.csv
+eefe2cc65766b0933d2e9445841f99b158f1969d63d4ed3beaa96730a98d2726  smoke/F400/info.jsonl
+96cb6e8b3095133026d4c4183a4fb698c8cd93d0c59104d69e3538871d1aedfd  smoke/F400/match.pgn
+caf8a2b6794b4c9e29c1691dd83a0fd657debc52828b63b33524a87ae5fa8676  smoke/F400/match.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  smoke/F400/match.rc
+09b5c7a698c429787c9f96badd0d4ac68b450e24e3cf5478137a927e1f898fae  smoke/F400/read.json
+a5b03893aa6641de5de05bb68ac4cdd8c932b65a773b4a44dca57d40c7a011ce  check/games.jsonl
+149091b1be2e456a6ab19024a47433f5371898dbfa557d4f32490174d5028d17  check/moves.csv
+d97864e082f3bf7822b0fed96f0458fc97237fc1aea9c26435aa1e6a130ace24  check/info.jsonl
+9c69f56427abb5f694832dd428882801b9746a3e2783204f0297b0c88c4273b1  check/match.pgn
+5279701f1a378b019f4f0f2b0689e2980f0dcc89071cb6b083d2a6dd52d21b5b  check/match.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  check/match.rc
+be7d16ef41dcf764c4d779a89abbd3ea9f25ed74a1b1809e27f47954044caaf2  check/read.json
+2fc889b16f3c92aed37eb85b25e5cd9ec68fd80baf4a58b80b9cefb6e0672222  cells/F256/games.jsonl
+b87b2c1ca2f68a100fae0ca51b00ec2016c2eff89a347612947b633f5a6a0735  cells/F256/moves.csv
+c545db38d007e2059161fcdddd1733c96efeb4608ff7f9d547565546bf246036  cells/F256/info.jsonl
+85ed8436a5f79137a21fc5464cca3724310e3a03c551efe47b04e5af52695bb7  cells/F256/match.pgn
+d272eb9080ea4d3ca90cf0620b8e792cabaf0c72aeba2a97e3a6a574b6c724b2  cells/F256/match.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  cells/F256/match.rc
+1917e2f6982356e0f9ec0317b32838c59e88d93d8ae5693c69aa03099c77becf  cells/F256/read.json
+43ddfab04e32d8e5955b5b4f08e3b41a3c9dd4b7c66fa4212b81bc9f013393db  cells/F400/games.jsonl
+8f05b66879aa918370a39e54c3891130e57120acd51ac3fd805ede0b3d4762fb  cells/F400/moves.csv
+ce4e13939d3d1def593efe0d9dd4b7275cdf3b880e833a2ab4272eff0d9e0c61  cells/F400/info.jsonl
+411a0c500c3f97160c0359ceed7cade40957330a9aac8fe7a8191bd6bf2ca9c8  cells/F400/match.pgn
+e0f5103c6b3b5b517e4cabf1cd3f331512defbd151301bd3d178f83dbe9e63e8  cells/F400/match.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  cells/F400/match.rc
+f87c9c902ec0b181a34a0696f780a455fb8b8745242a30710882a2f04fdfa1a6  cells/F400/read.json
+f6cba0e7bbd9909a72d314b1516f788701bd323c8525009ae07de5d6b159d94f  check.json
+aa1b18e5b4c439c113797f757ee17986efdff55188fe845952da9a6afda664eb  gate.json
+1917e2f6982356e0f9ec0317b32838c59e88d93d8ae5693c69aa03099c77becf  readings/F256.json
+f87c9c902ec0b181a34a0696f780a455fb8b8745242a30710882a2f04fdfa1a6  readings/F400.json
+2393cef2bf7398095340db16042a4d565cf2d67eb53f34d2fb9e3ddb2a60c2dd  ../GPF-20261220.gpf.sh
+
+scratch.pt is the registered net (VK line M, generation 375, playing average). gpf_read.py and ../GPF-20261220.gpf.sh
+are the registered reader and launcher (gpf_read.py.txt and gpf.sh.txt in the parent folder). revision.txt names the
+pin, 0ce30b147 (the merge of #2055). Each cell's moves.csv hash is the `moves_sha256` of its reading. The resampling
+unit is the opening pair: `opening_index` in games.jsonl, with game 2i and 2i+1 on opening i.

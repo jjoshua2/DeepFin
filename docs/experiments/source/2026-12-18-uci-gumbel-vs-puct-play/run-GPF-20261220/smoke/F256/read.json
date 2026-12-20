@@ -1,0 +1,90 @@
+{
+ "cell": "<artifacts>/operations/GPF-20261220/smoke/F256",
+ "moves_sha256": "6394794ccd061e0bb0169d72d37e35b9820e13d1e8208e177aa0dd230b8e7651",
+ "a": "puct",
+ "b": "gumbel",
+ "nodes": 256,
+ "pairs": 1,
+ "pairs_scheduled": 1,
+ "stopped_at_wall_limit": false,
+ "options_a": "UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2",
+ "options_b": "Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,Threads=3",
+ "terminations": {
+  "rules": 2
+ },
+ "nodes_by_seat": {
+  "a": {
+   "path": "pucv",
+   "moves": 75,
+   "count": {
+    "full": 74,
+    "mate_in_one": 1
+   },
+   "share": {
+    "full": 0.9867,
+    "mate_in_one": 0.0133
+   },
+   "full_with_proven_score": 3,
+   "listed": []
+  },
+  "b": {
+   "path": "gumbel",
+   "moves": 75,
+   "count": {
+    "full": 71,
+    "mate_in_one": 1,
+    "forced": 2,
+    "proven": 1
+   },
+   "share": {
+    "full": 0.9467,
+    "mate_in_one": 0.0133,
+    "forced": 0.0267,
+    "proven": 0.0133
+   },
+   "full_with_proven_score": 1,
+   "listed": []
+  }
+ },
+ "unverified_zero_cap": 0,
+ "checkmates": 2,
+ "mean_plies": 75.0,
+ "seconds_per_game": 23.52,
+ "seconds_per_ply": 0.3137,
+ "seconds_per_full_move": {
+  "a": {
+   "path": "pucv",
+   "mean": 0.5235,
+   "median": 0.4721
+  },
+  "b": {
+   "path": "gumbel",
+   "mean": 0.1147,
+   "median": 0.1035
+  }
+ },
+ "puct_per_full_move": {
+  "moves": 74,
+  "nodes": 256.0,
+  "batches": 27.8,
+  "forwards": 27.64,
+  "evals": 248.78,
+  "repeat": 0.0,
+  "cached": 0.0,
+  "terminal": 7.22,
+  "collisions": 26.05,
+  "mean_batch": 9.21
+ },
+ "python_chess": "1.11.2",
+ "engine_stderr_lines": 2,
+ "engine_stderr_first": [
+  "[mcts] gss_halving_rev=3 loaded from <worktrees>/gpf-pin-0ce30b147/chess_anti_engine/mcts/_mcts_tree.cpython-310-x86_64-linux-gnu.so: root sequential-halving eliminates against the fresh root_qs + current-search root priors (mctx / gumbel.py reference). Not gating — a stale .so runs, it just searches by the old rule.",
+  "[mcts] gss_halving_rev=3 loaded from <worktrees>/gpf-pin-0ce30b147/chess_anti_engine/mcts/_mcts_tree.cpython-310-x86_64-linux-gnu.so: root sequential-halving eliminates against the fresh root_qs + current-search root priors (mctx / gumbel.py reference). Not gating — a stale .so runs, it just searches by the old rule."
+ ],
+ "other_engine_lines": [
+  "'info string gc policy: start-up heap frozen (174830 objects, collected in 37 ms); automatic collection on, thresholds 20000/10/10; isready collects with the worker free'",
+  "'info string gc policy: start-up heap frozen (174830 objects, collected in 38 ms); automatic collection on, thresholds 20000/10/10; isready collects with the worker free'"
+ ],
+ "verdict": "SMOKE OK",
+ "invalid": []
+}

@@ -116,8 +116,24 @@ read H NO CLEAR GAIN, and VO turned H off), and the owner has not confirmed the 
 is still worth building: how much of the gap a fixed Gumbel closes. Stage 4 is played only if the floor reads BETTER at
 256 nodes. **The decision belongs to the owner.**
 
-The cells' games, per-move logs, info lines and readings, `check.json` and `gate.json` are kept in the run's output
-folder.
+### Evidence
+
+- **In the repository**: [`run-GPF-20261220/`](source/2026-12-18-uci-gumbel-vs-puct-play/run-GPF-20261220) holds the
+  compact readings: `check.json`, `gate.json`, `readings/F256.json`, `readings/F400.json`, and the check's and both
+  smoke cells' `read.json`. The copies are path-scrubbed: absolute home paths are replaced by `<artifacts>/` and
+  `<worktrees>/`, and nothing else is changed. `SHA256SUMS` hashes the copies; `MANIFEST.txt` gives each copy's
+  original hash and the hashes of the bulk files.
+- **Bulk files**: `operations/GPF-20261220/` under the bulk-artifact root, with the launcher copy and the chain log
+  beside it (`operations/GPF-20261220.gpf.sh`, `operations/GPF-20261220.chain.log`). For each cell, the check and the
+  two smoke cells, it holds `games.jsonl`, `moves.csv`, `info.jsonl`, `match.pgn`, `match.log` and `match.rc`, plus the
+  net, the reader, the opening files and the pin.
+- **Identities**: net `scratch.pt` SHA256 `945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c`; `moves.csv` of
+  F256 `b87b2c1ca2f68a100fae0ca51b00ec2016c2eff89a347612947b633f5a6a0735`, of F400
+  `8f05b66879aa918370a39e54c3891130e57120acd51ac3fd805ede0b3d4762fb`, of the check
+  `149091b1be2e456a6ab19024a47433f5371898dbfa557d4f32490174d5028d17` (each the `moves_sha256` of its reading); `games.jsonl` of
+  F256 `2fc889b16f3c92aed37eb85b25e5cd9ec68fd80baf4a58b80b9cefb6e0672222`, of F400
+  `43ddfab04e32d8e5955b5b4f08e3b41a3c9dd4b7c66fa4212b81bc9f013393db`. The resampling unit is the opening pair
+  (`opening_index` in `games.jsonl`).
 
 **Registration, before any GPU work. Not launched.** A coordinator who did not write this record reviews it, merges
 it and starts it. This is step 3a of the

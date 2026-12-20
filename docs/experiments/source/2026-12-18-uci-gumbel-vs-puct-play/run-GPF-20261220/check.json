@@ -1,0 +1,23 @@
+{
+ "check": "CONFIRMED",
+ "score_puct": 0.825,
+ "pairs": 50,
+ "rule": "batching caused the first result: confirmed above 0.5, refuted below 0.25",
+ "next": "STAGE=run",
+ "weight": 1,
+ "floor": 100,
+ "cells": {
+  "F256": {
+   "seconds_per_game": 30.8,
+   "pairs": 200,
+   "projected_s": 12336,
+   "wall_limit_s": 30840
+  },
+  "F400": {
+   "seconds_per_game": 46.2,
+   "pairs": 200,
+   "projected_s": 18498,
+   "wall_limit_s": 46246
+  }
+ }
+}
