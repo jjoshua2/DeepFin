@@ -782,8 +782,8 @@ generation to `aside/01`, and generation 383 was replayed whole (606.9 s). **The
 games of the interrupted collect are in the sealed generation, record for record identical, so it was not a second
 draw.
 
-**`verify` prints nothing of this**: `replays` 0, `replayed_jobs` [], `interrupted_ns` 0 and `lost_s` 0 for H. Two
-causes, read from `scripts/vn_control.py`:
+**`verify` prints two attempts, but no replay and no lost time**: `replays` 0, `replayed_jobs` [], `interrupted_ns` 0
+and `lost_s` 0 for H. Two causes, read from `scripts/vn_control.py`:
 
 - `replays` and `replayed_jobs` count only children that failed after admission. A job stopped by anything else is
   outside them by design.
@@ -838,9 +838,13 @@ exist. Neither is registered and neither decides anything.
 
 - **The restart and the replay**, above. The resume was started from outside the coordinating session, with the
   registered command.
-- **Unrelated CPU work ran beside the run** after the restart, above. No bulk copy on the run's disk is recorded.
-- **Operator readings**: those after rounds 2, 4 and 12 are in the operator's log (T over M +0.2%, +2.0%, +2.6%). None
-  is there for round 18; from the end seal it is +3.3%. It would have called for nothing.
+- **Unrelated CPU work ran beside the run** after the restart, above. The operator's log records no bulk copy on the
+  run's disk during the run.
+- **Operator readings**: those after rounds 2, 4 and 12 are in the operator's log, for T as elapsed time over M's
+  (+0.2%, +2.0%, +2.6%) and for H only as the cost of one generation over M's (+75.5% at round 2, +84.2% at round 12,
+  when five were done). None is there for round 18; from the end seal T is at +3.3%. H's elapsed time over M's, from
+  the end seal after its 1st, 2nd, 6th and 9th generations, which follow rounds 2, 4, 12 and 17 (none follows round
+  18), is 0.866 / 0.949 / 0.905 / 0.904. No reading would have called for anything.
 - **The registration is wrong on one point: target entropy is recorded.** It says that no sealed generation holds it.
   Every collect's `stats.json` has `target_entropy`, so the sharpening of H's target is reported below.
 
@@ -862,7 +866,9 @@ exist. Neither is registered and neither decides anything.
 - The term's mean share of the trunk gradient was 0.127 before the phase and 0.113 after it (SD 0.07; policy 0.710 and
   0.738, value 0.163 and 0.148). Its gradient norm over the value term's after the phase had median 0.64 and ran from
   0.17 to 2.60, so the second smoke's 1.73 was inside the scatter and not a trend. The value term's share was lower
-  than on M, paired by generation: −0.022 ± 0.018 before and −0.040 ± 0.018 after (one standard error).
+  than on M, paired by generation: −0.022 ± 0.018 before and −0.040 ± 0.018 after (one standard error). A third term
+  lowers the other two shares by arithmetic alone; counted over policy and value only, T minus M is +0.005 ± 0.022 and
+  −0.019 ± 0.021, so no shift between those two is resolved.
 - The adaptive clip cut 6.8% of T's steps, 5.5% of M's and 5.9% of H's.
 - **Held-out value NLL of the `wdl` head, T minus M: −0.005 ± 0.011.** The mechanism the hypothesis names, a main value
   head that improves faster, is not resolved. Policy CE: −0.012 ± 0.007.
@@ -896,10 +902,12 @@ positions or a sign that H's policy is worse.
 - **The absence of a clear gain is not evidence of no effect.** The bound is about ±21 Elo, and the registration said
   that a technique that trains slightly faster would read this way.
 - **H** is open. At 256 the interval allows anything from −5 to +37. If H's true gain were exactly its point, this
-  design would read CLEAR GAIN about one time in three. At 100 the point is −3.3 and its four blocks spread over 80 Elo
-  (SD 34, against about 17 expected from the openings alone), so the two depths do not support each other. The earlier
-  depth arms also read positive at 256, on full moves only and without a verdict at equal cost (+9.0). That is context
-  and not a second reading of this arm.
+  design would read CLEAR GAIN about one time in three. The point also depends on which of M's nets it is read against:
+  against M's 396–399, two generations later, it is +6.15 [−15.03, +27.33] (not registered; see [the
+  restart](#the-restart-and-what-the-counters-leave-out)). At 100 the point is −3.3 and its four blocks spread over 80
+  Elo (SD 34, against about 17 expected from the openings alone), so the two depths do not support each other. The
+  earlier depth arms also read positive at 256, on full moves only and without a verdict at equal cost (+9.0). That is
+  context and not a second reading of this arm.
 - **T** is unresolved around zero at 256. A gain above about +25 is outside the interval at 256, and above about +34 at
   100.
 - **Deeper data is not shown better per generation either**: at equal generations H reads NO CLEAR GAIN as well.
@@ -922,4 +930,6 @@ fixed in the supervisor that run uses.
 
 Evidence: `operations/VN-20261219/` (`start.json`, `end.json`, `attempts/`, `aside/01/`, `jobs/`, each generation's
 manifests and statistics), `operations/VN-20261219-panel/` (`decision.json`, `cells/`, `pilot/`, the cell logs) and
-`operations/VN-job/` (`driver.log`, `resume1.log`, `verify1.log`, `chain2.log`, `panel_block.sh`, `panel.log`).
+`operations/VN-job/` (`driver.log`, `resume1.log`, `verify1.log`, `chain2.log`, `panel_block.sh`, `panel.log`). The
+coordinating session's operator log, which is kept outside these directories and is not published, is the only source
+for the CPU work beside the run, the absence of a bulk copy, the operator readings and who started the resume.
