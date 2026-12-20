@@ -761,7 +761,7 @@ def test_the_supervisors_recheck_includes_the_parent_check(tmp_path):
     with patch.object(vo_checks.VoPhase, "check_parent", lambda self: ran.append(("parent", self.prev.name))), \
             patch.object(vo_checks.VoPhase, "collect_check", lambda self: ran.append("collect") or {}), \
             patch.object(vo_checks.VoPhase, "train_check", lambda self, games: ran.append("train") or {"games": 1}), \
-            patch.object(vo_checks.VoPhase, "receipt", lambda self, gate: {"sealed": self.g}):
+            patch.object(vo_checks.VoPhase, "receipt", lambda self, _gate: {"sealed": self.g}):
         put(run / "H/loop/gen_0004/phase.json", {"sealed": 4})
         assert vo_checks.check_generation(run, "H", 4) == {"games": 1}
         assert ran == [("parent", "gen_0003"), "collect", "train"]
@@ -1533,6 +1533,19 @@ def test_a_job_that_finished_before_the_loss_is_sealed_and_not_a_loss(tmp_path, 
     assert "lost without a job record" not in capsys.readouterr().out
     assert out["host_losses"] == []
     assert list(out["recovered_jobs"]) == ["H-5_a00_0"]
+
+
+def test_a_replay_that_finished_behind_a_second_loss_does_not_hide_the_first(tmp_path, capsys):
+    with _Walk(tmp_path, lost=("H-4",), finished=("H-4",)) as w:
+        for step in (w.execute, w.resume):
+            with pytest.raises(HostLoss):
+                step()
+        capsys.readouterr()
+        assert w.resume() == 0
+        assert "lost without a job record: H-4 in attempt 0" in capsys.readouterr().out  # before the replay is sealed
+        out = w.recount()
+    assert [(x["label"], x["attempt"]) for x in out["host_losses"]] == [("H-4", 0)]
+    assert list(out["recovered_jobs"]) == ["H-4_a01_0"]
 
 
 def test_two_losses_are_two_entries(tmp_path):

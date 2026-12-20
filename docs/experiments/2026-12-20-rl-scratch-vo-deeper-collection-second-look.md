@@ -163,8 +163,8 @@ This supervisor reports such jobs (`host_losses` in the end seal and in `verify`
 the attempt, and bounds read from the files that are left. The lower bound runs from the open request to the last file
 the child wrote; the upper one to the host's next boot, or to the next attempt if the host stayed up. A request that
 is missing or damaged leaves the start unknown: the bounds widen back to the last recorded job, and a loss that no file
-names counts towards every line's upper bound. The report never stops a run. On the sealed VN
-run it gives **506 to 689 s for H-383**, the figures of VN's verdict, and they are in this run's start record.
+names counts towards every line's upper bound. Files that cannot be read never stop a run. On the sealed VN run the report
+gives **506 to 689 s for H-383**, the figures of VN's verdict, and they are in this run's start record.
 
 Beside every match the panel prints, deciding nothing, which generations the same rule would have named with every lost
 attempt charged (`if_losses_charged`, at both bounds). At VN's paces VN's loss moves either side's four by at most two
@@ -179,8 +179,10 @@ VN's and VK's sealed runs keep their own counters, and verify at their own pins 
 
 [Supervisor](../../scripts/vo_control.py), [generation child](../../scripts/rl_vo_phase.py),
 [table, parent, draws, losses and generation checks](../../scripts/vo_checks.py), [panel](../../scripts/vo_panel.py).
-They run VN's walk, recovery, child, audit and panel code. VN's four scripts were changed only to take the run's names,
-table and checks as parameters, with VN's as defaults; VN's own tests pass unchanged except for one helper's arguments.
+They run VN's walk, recovery, child, audit and panel code. VN's four scripts now take the run's names, table and checks as
+parameters, with VN's as defaults, and its supervisor syncs its records and treats a damaged open request as a missing
+one; VN's own tests pass unchanged except for one helper's arguments. The operator's two read-only commands are in
+[`scripts/vo_operator.py`](../../scripts/vo_operator.py).
 
 ROOT is a clean worktree at the pinned revision, CPU_PY a CPython 3.13 with CPU-only PyTorch.
 
@@ -226,9 +228,10 @@ check's reference files; the source pin and native modules; VN and its recounted
 this revision's classes; the draws. It also prints the disk the claim needs. Exit 0 means that all passed, and `permit` in
 its output is the content of the permit it checked: the permit is written from that and nothing else.
 
-It takes about a minute, nearly all of it before torch is loaded. It imports torch once, at the end, to build the
-settings objects. Every other part was run on the sealed VN run without torch on 2026-12-20 and passed. **The settings
-round trip has not been run on the real parent before this command.**
+It takes about a minute: 52 s on 2026-12-20 without the part that needs torch, which comes near the end and only builds
+the settings objects. In that run, on the sealed VN run, the reference files, the parent, the draws and the disk figure
+passed. Left to this command: the source pin and native modules of the pinned worktree, and **the settings round trip,
+which has not been run on the real parent before.**
 
 ### First generations, read as the smoke
 
