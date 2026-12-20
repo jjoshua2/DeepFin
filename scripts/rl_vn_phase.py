@@ -110,7 +110,7 @@ def reject(phase: VnPhase, stage: str, exc: Exception) -> None:
 
 
 def produce(phase: VnPhase, label: str) -> dict:
-    from chess_anti_engine.simple_rl.collect import collect_generation
+    from chess_anti_engine.simple_rl.collect import _make_durable, collect_generation
     from chess_anti_engine.simple_rl.learn import train_generation
 
     prev = phase.prev / "train"
@@ -138,6 +138,9 @@ def produce(phase: VnPhase, label: str) -> dict:
         reject(phase, "train", exc)
         raise
     _controls(phase.run, label)
+    # The receipt is synced and a resume takes it for a finished job, so what it vouches for goes to the disk first: a
+    # host crash must not keep the receipt and lose the nets. (One sync of the filesystem: the launch log's too.)
+    _make_durable(phase.d, [phase.d])
     with (phase.d / "phase.json").open("x") as f:
         json.dump(phase.receipt(None), f, sort_keys=True, allow_nan=False)
         f.flush()

@@ -10,6 +10,7 @@ import contextlib
 import functools
 import json
 import os
+import re
 import runpy
 import sys
 import time
@@ -1123,25 +1124,71 @@ def test_the_supervisors_records_are_on_the_disk_before_it_goes_on(tmp_path, mon
     at = tmp_path.resolve() / "active.json"
     vn_control.write(at, {"label": "M-400"})
     assert synced == [str(at), str(at.parent)]
-    assert vn_control.open_request(at) == {"label": "M-400"}
-    assert vn_control.open_request(at.with_name("none.json")) is None
     launched = []
 
-    class Child(Exception):
-        pass
-
-    def popen(*_args, **_kw):
+    def popen(*_args, **_kw):  # no process: the child has already exited
         launched.append(list(synced))
-        raise Child
+        return SimpleNamespace(returncode=0)
 
-    run = SimpleNamespace(run=tmp_path / "r", si={}, att={})
+    run = SimpleNamespace(run=tmp_path.resolve() / "r", si={}, att={})
     run.run.mkdir()
     monkeypatch.setattr(vn_control, "stop_reason", lambda *a: None)
+    monkeypatch.setattr(vn_control, "child_running", lambda child: False)
+    monkeypatch.setattr(vn_control, "stop_child_group", lambda child: None)
     monkeypatch.setattr(vn_control.subprocess, "Popen", popen)
     synced.clear()
-    with pytest.raises(Child):
-        vo_control.Run.launch(run, {"argv": []}, run.run / "log", 0, 0)  # pyright: ignore[reportArgumentType]
-    assert launched == [[str(run.run.resolve() / "active.json"), str(run.run.resolve())]]  # synced, then started
+    log = run.run / "log"
+    rec = vo_control.Run.launch(run, {"argv": [], "attempt": 0}, log, 0, 0)  # pyright: ignore[reportArgumentType]
+    assert launched == [[str(run.run / "active.json"), str(run.run)]]  # synced, then started
+    assert (synced[2:], rec["log"]) == ([str(log)], sha(log))  # the log, before a record holds its digest
+
+
+def test_the_copies_are_on_the_disk_before_the_receipt_of_the_preparation(tmp_path, monkeypatch):
+    from chess_anti_engine.simple_rl import collect
+
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p).resolve()
+    seen: list[tuple] = []
+
+    def state() -> tuple[bool, bool]:
+        return (run / "prepared.pending").exists(), (run / "prepared.json").exists()
+
+    monkeypatch.setattr(collect, "_make_durable", lambda root, paths: seen.append(
+        ("copies", root, list(paths), (run / "H/loop/gen_0003/train/model.pt").exists(), *state())))
+    monkeypatch.setattr(vn_checks.os, "fsync", lambda fd: seen.append((os.readlink(f"/proc/self/fd/{fd}"), *state())))
+    vo_checks.prepare(run)
+    assert seen == [("copies", run, [run / "M", run / "H"], True, False, False),
+                    (str(run / "prepared.pending"), True, False), (str(run), True, False), (str(run), False, True)]
+
+
+def test_the_nets_are_on_the_disk_before_the_generations_receipt(tmp_path, monkeypatch):
+    """A resume takes phase.json for a finished job: a host crash must not keep it and lose the nets."""
+    from chess_anti_engine.simple_rl import collect, learn
+
+    d = tmp_path / "gen_0005"
+    seen: list[Any] = []
+    real = collect._make_durable
+
+    def train(**_kw) -> None:
+        (d / "train").mkdir()
+        for name in ("model", "model_avg", "weight_average_state"):
+            (d / f"train/{name}.pt").write_text(name)
+
+    def durable(root, paths) -> str:
+        seen.append(("durable", root, list(paths), sorted(x.name for x in d.rglob("*"))))
+        return real(root, paths)
+
+    monkeypatch.setattr(rl_vn_phase, "settings", lambda phase: (None, None))
+    monkeypatch.setattr(rl_vn_phase, "_controls", lambda run, label: None)
+    monkeypatch.setattr(collect, "collect_generation", lambda **kw: None)
+    monkeypatch.setattr(learn, "train_generation", train)
+    monkeypatch.setattr(collect, "_make_durable", durable)
+    phase = SimpleNamespace(run=tmp_path, loop=tmp_path, d=d, prev=tmp_path / "gen_0004", g=5, line="M",
+                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict,
+                            train_check=lambda games: seen.append("checked") or {"ok": 1}, receipt=lambda gate: {"sealed": 5})
+    assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}  # pyright: ignore[reportArgumentType]
+    assert seen == ["checked", ("durable", d, [d], ["model.pt", "model_avg.pt", "train", "weight_average_state.pt"])]
+    assert json.loads((d / "phase.json").read_text()) == {"sealed": 5}
 
 
 def test_before_permit_checks_what_the_claim_checks_and_leaves_nothing(tmp_path, monkeypatch, capsys, host):
@@ -1165,7 +1212,8 @@ def test_before_permit_checks_what_the_claim_checks_and_leaves_nothing(tmp_path,
     assert not run.exists()
     assert [name for name, _ in ran] == ["source", "settings"]
     assert evidence == [(p.bank, tmp / "VSC/0_2_T", 2, True, vm_control.VSC_REVISION)]
-    assert (out["lines"], out["bases"], out["disk_is_enough_now"]) == (["M", "H"], {"M": 4, "H": 3}, True)
+    assert (out["lines"], out["bases"]) == (["M", "H"], {"M": 4, "H": 3})
+    assert (out["passed"], out["disk_is_enough_now"]) == (True, True)
     assert out["draws"]["H"]["after_generation"] == 3
     # the printed permit is the one the claim's authorization takes
     permit = tmp / "permit.json"
@@ -1176,8 +1224,11 @@ def test_before_permit_checks_what_the_claim_checks_and_leaves_nothing(tmp_path,
     assert out["claim_gib"] == round(vn_control.claim_bytes(vo_control.plan_of(a), a["lineage_bytes"]) / 2**30, 1)
     host["disk"] = 1
     with _replaced(tmp):
-        assert vo_operator.main() == 0  # said, not refused: the disk is the claim's to refuse
-        assert json.loads(capsys.readouterr().out)["disk_is_enough_now"] is False
+        assert vo_operator.main() == 1
+        short, said = capsys.readouterr()
+        assert {k: json.loads(short)[k] for k in ("passed", "disk_is_enough_now", "permit")} == {
+            "passed": False, "disk_is_enough_now": False, "permit": out["permit"]}
+        assert f"NOT PASSED: the claim needs {out['claim_gib']} GiB free" in said
         with patch.object(vo_checks, "unused_draws", side_effect=ValueError("would reuse a seed")), \
                 pytest.raises(ValueError, match="reuse a seed"):
             vo_operator.main()
@@ -1509,6 +1560,70 @@ def test_a_finished_job_behind_a_damaged_request_is_sealed_with_an_unknown_time(
     assert out["host_losses"] == []
     assert out["recovered_jobs"] == {"H-5_a00_0": "launch log mtime only; start unknown"}
     assert out["elapsed"]["lines"]["H"]["since_origin"]["job_ns"] is None  # so H is unread on time, not misread
+
+
+@pytest.mark.parametrize("edit", [
+    lambda q: q.update(label="H-4"), lambda q: q["argv"].append("--x"), lambda q: q.update(start="0" * 64),
+    lambda q: q.update(attempt=3), lambda q: q.pop("label"), lambda q: q.update(label=3), lambda q: None],
+    ids=["job", "argv", "start", "attempt", "no label", "label not text", "null"])
+def test_a_request_that_parses_and_is_not_the_finished_jobs_ends_the_run(tmp_path, request, edit):
+    """Only a missing request, or one that does not parse, leaves the start unknown."""
+    with _Walk(tmp_path, finished=("H-5",)) as w:
+        with pytest.raises(HostLoss):
+            w.execute()
+        at = w.run / "active.json"
+        q = json.loads(at.read_text())
+        edit(q)
+        at.write_text("null" if request.node.callspec.id == "null" else json.dumps(q))
+        assert w.resume() == vn_control.EXIT_STOPPED
+    assert json.loads((w.run / "stopped.json").read_text())["reason"] == "H-5: the open request does not match the completed job"
+    assert not list((w.run / "jobs").glob("H-5_*.json"))
+
+
+def test_a_read_error_of_the_request_stops_nothing_for_good(tmp_path):
+    """It is not damage. The next resume reads the request and seals the job with its real time."""
+    real = vn_control.regular
+
+    def failing(path: Path) -> Path:
+        if path.name == "active.json":
+            raise OSError(5, "Input/output error")
+        return real(path)
+
+    with _Walk(tmp_path, finished=("H-5",)) as w:
+        with pytest.raises(HostLoss):
+            w.execute()
+        with patch.object(vn_control, "regular", failing), pytest.raises(OSError, match="Input/output"):
+            w.resume()
+        assert not [x for x in ("stopped.json", "end.json") if (w.run / x).exists()]
+        assert w.resume() == 0
+        out = w.recount()
+        assert out["recovered_jobs"] == {"H-5_a00_0": "open request mtime to launch log mtime"}
+        assert out["elapsed"]["lines"]["H"]["since_origin"]["job_ns"] is not None
+        assert out["host_losses"] == []
+        held = w.run / "aside/01/active.json"
+        for text in ("", json.dumps({"label": "H-5"})):  # damaged or changed after the seal: refused
+            st, kept = held.stat(), held.read_text()
+            held.write_text(text)
+            os.utime(held, ns=(st.st_atime_ns, st.st_mtime_ns))
+            with pytest.raises(ValueError, match="recovered start time"):
+                w.recount()
+            held.write_text(kept)
+            os.utime(held, ns=(st.st_atime_ns, st.st_mtime_ns))
+        w.recount()
+
+
+@pytest.mark.parametrize(("spoil", "reason"), [
+    (lambda log: log.with_name("H-5_a00_1.log").write_text(OK_LOG), r"exactly one unrecorded launch log \(2\)"),
+    (lambda log: log.unlink(), r"exactly one unrecorded launch log \(0\)"),
+    (lambda log: log.write_text("nothing\n"), "recovered job without a fresh admission")])
+def test_a_finished_job_is_sealed_only_on_one_admitted_log(tmp_path, spoil, reason):
+    with _Walk(tmp_path, finished=("H-5",)) as w:
+        with pytest.raises(HostLoss):
+            w.execute()
+        (w.run / "active.json").write_text("")  # the log is then the only evidence
+        spoil(w.run / "jobs/H-5_a00_0.log")
+        assert w.resume() == vn_control.EXIT_STOPPED
+    assert re.search(reason, json.loads((w.run / "stopped.json").read_text())["reason"])
 
 
 def test_a_resume_killed_before_its_attempt_record_still_reports_the_loss(tmp_path):

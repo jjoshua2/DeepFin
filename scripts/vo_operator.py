@@ -7,7 +7,8 @@ the GPU launch gate's entry points, so the gate does not take these commands for
         Before the permit is written: every check ``vo_control.py run`` makes of a permit and of the real parent, at
         this worktree's revision, and the evidence the identity collect will be compared with. Imports torch, last, to
         build the settings objects. Needs the supervisor's interpreter (CPython 3.13 with CPU-only PyTorch). Prints
-        one JSON object; its ``permit`` is the content of the permit that was checked. Exit 0 only if all passed.
+        one JSON object; its ``permit`` is the content of the permit that was checked. Exit 0 only if all passed and
+        the disk has the room the claim needs.
 
     first --run R
         While the run goes on: what each line's first two sealed generations show beside what is registered (the
@@ -66,7 +67,7 @@ def before_permit(a: argparse.Namespace) -> dict:
     _say("passed: no line draws an opening place or a seed again")
     need, free = claim_bytes(vo_control.plan_of(start), start["lineage_bytes"]), shutil.disk_usage(a.run.parent).free
     check(not os.path.lexists(a.run), "a run directory appeared")
-    return {"passed": True, "permit": permit, "lines": start["lines"], "bases": start["bases"], "n": start["n"],
+    return {"passed": free >= need, "permit": permit, "lines": start["lines"], "bases": start["bases"], "n": start["n"],
             "lr": start["lr"], "draws": draws, "claim_gib": round(need / GIB, 1), "free_gib": round(free / GIB, 1),
             "disk_is_enough_now": free >= need}
 
@@ -147,8 +148,11 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     a = parser().parse_args()
     if a.action == "before-permit":
-        print(json.dumps(before_permit(a), indent=1, sort_keys=True))
-        return 0
+        out = before_permit(a)
+        print(json.dumps(out, indent=1, sort_keys=True))
+        if not out["passed"]:
+            _say(f"NOT PASSED: the claim needs {out['claim_gib']} GiB free and {out['free_gib']} are")
+        return 0 if out["passed"] else 1
     rows = first(a.run)
     for row in rows:
         print(json.dumps(row, sort_keys=False))

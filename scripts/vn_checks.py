@@ -30,7 +30,8 @@ from pathlib import Path
 
 from scripts import vk_checks, vm_checks
 from scripts.tied_phase_checks import expect, require
-from scripts.tied_prepare import ROLES, check, copy_file, files, read, sha, tree, write
+from scripts.tied_prepare import ROLES, check, copy_file, files, read, sha, tree
+from scripts.tied_prepare import write as write_file
 from scripts.vlc_checks import close
 from scripts.vm_checks import CONTINUED, LR, VmPhase, diagnostics, inventory, recipe
 
@@ -514,9 +515,28 @@ def _context(run: Path, table: Callable[[dict], bool]) -> dict:
     return si
 
 
+def sync(*paths: Path) -> None:
+    """Put each file's bytes, or a directory's entries, on the disk."""
+    for p in paths:
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def write(path: Path, data: dict) -> None:
+    """Write one of the supervisor's records, with its name, to the disk before going on: a host that goes down
+    seconds later must not leave an empty request or job record, which the next resume could not read."""
+    write_file(path, data)
+    sync(path, path.parent)
+
+
 def prepare(run: Path, ready=lambda: None, table: Callable[[dict], bool] = registered) -> dict:
     """Copy each line's source lineage into its loop (new inodes, never links). Call under the supervisor lock.
     ``table``: whether a start record is the run's registered one."""
+    from chess_anti_engine.simple_rl.collect import _make_durable
+
     run = run.absolute()
     si = _context(run, table)
     for name in (*si["lines"], "prepared.json", "prepared.pending"):
@@ -540,10 +560,12 @@ def prepare(run: Path, ready=lambda: None, table: Callable[[dict], bool] = regis
     receipt = record(run)
     receipt["inventory_sha256"] = trees
     receipt["diagnostics"] = carried_all
+    _make_durable(run, [run / line for line in si["lines"]])  # the copies before the receipt that vouches for them
     write(run / "prepared.pending", receipt)
     ready()
     (run / "prepared.json").hardlink_to(run / "prepared.pending")
     (run / "prepared.pending").unlink()
+    sync(run)
     return receipt
 
 

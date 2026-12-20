@@ -170,8 +170,15 @@ Beside every match the panel prints, deciding nothing, which generations the sam
 attempt charged (`if_losses_charged`, at both bounds). The upper one is null when a loss names no job, because it cannot
 be placed. At VN's paces VN's loss moves either side's four by at most two generations.
 
-The supervisor now puts its records on the disk (fsync of the file and its directory) before it goes on, the open request
-before the child starts, so a host loss seconds later cannot leave an empty one.
+**What a host crash can leave.** A receipt must not survive a crash without what it vouches for. So these go to the disk
+first: the open request before the child starts, the launch log before the job record that holds its digest, **a
+generation's nets and averaging state before its `phase.json`**, and the lineage copies before `prepared.json`. Every
+supervisor record is synced with its directory. In VN a crash within about 25 seconds of a generation's end could have
+kept the receipt and lost the nets, which ends a run. File contents and names are as in VN.
+
+A job that had finished when the host went down is sealed at the resume only on one admitted launch log and, when the
+open request parses, only if it is exactly that job's. A missing or damaged request leaves its time unknown, and then the
+contrast is unread on time. An error in reading the request ends that resume, not the run.
 
 VN's and VK's sealed runs keep their own counters, and verify at their own pins as before.
 
@@ -225,8 +232,9 @@ again before it uses the permit; this finds a refusal before a permit exists.
 `CPU_PY` is the supervisor's interpreter, `NEW_RUN` the `VO-<YYYYMMDD>` directory to come, `CHECKED` a new file outside the run
 and the bank. It starts no job, makes no directory and takes no permit. It checks, in this order: the identity
 check's reference files; the source pin and native modules; VN and its recounted decision; every line's settings through
-this revision's classes; the draws. It also prints the disk the claim needs. Exit 0 means that all passed, and `permit` in
-its output is the content of the permit it checked: the permit is written from that and nothing else.
+this revision's classes; the draws; the free disk against the claim's need. Exit 0 means that all passed. With too little
+disk it still prints its output, with `passed` false, and exits 1. `permit` in the output is the content of the permit it
+checked: the permit is written from that and nothing else.
 
 It takes about a minute: 52 s on 2026-12-20 without the part that needs torch, which comes near the end and only builds
 the settings objects. In that run, on the sealed VN run, the reference files, the parent, the draws and the disk figure

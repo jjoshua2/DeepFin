@@ -348,7 +348,7 @@ def _loss(run: Path, k: int, started: int, end: int) -> dict | None:
     """What attempt ``k - 1`` (started at ``started``, over by ``end``) lost, from the files moved aside for attempt
     ``k``; None when it ended with its last job recorded (a pause, a failed child, a stop between jobs)."""
     from scripts.vm_control import RECORD
-    from scripts.vn_control import open_request
+    from scripts.vn_control import legible
 
     folder = run / "aside" / f"{k:02d}"
     if not folder.is_dir():
@@ -362,9 +362,9 @@ def _loss(run: Path, k: int, started: int, end: int) -> dict | None:
         if name is not None and int(name["k"]) < k and (
                 not kept.exists() or ((read(kept).get("recovered") or {}).get("by_attempt") or 0) >= k):
             return None
-    request = open_request(held)
+    request = read(held) if os.path.lexists(held) and legible(held) else None
     written = {q: os.stat(q).st_mtime_ns for q in files(folder) if q != held}
-    if request is not None:
+    if isinstance(request, dict) and isinstance(request.get("label"), str):
         begin = os.stat(held).st_mtime_ns
         return {"label": request["label"], "begin": begin, "least": max(written.values(), default=begin) - begin,
                 "start": "open request"}

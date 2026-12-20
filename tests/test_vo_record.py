@@ -135,6 +135,35 @@ def test_the_open_texts_stand_exactly_while_the_constants_say_so():
     assert ("off, pending the owner" in index) is (not vo_checks.L_ON)
 
 
+def _source() -> str:
+    """scripts/vo_checks.py with its comments' line breaks taken out."""
+    return " ".join(Path(vo_checks.__file__).read_text().replace("\n# ", " ").split())
+
+
+def test_the_waived_smokes_text_counts_this_runs_own_first_jobs():
+    jobs = _jobs(vo_checks.L_ON)
+    first = jobs[:jobs.index(("H", 389)) + 1]
+    names = [vn_checks.job_label(line, g) for line, g in first]
+    word = {3: "three", 5: "five"}[len(first)]
+    minutes = math.ceil(sum(PACE_S[line][1] for line, _ in first) / 60 / 5) * 5
+    gib = round(sum(LINEAGE_GIB[line] for line in _table(vo_checks.L_ON)))
+    text, (index,) = " ".join(_text().split()), [x for x in (RECORDS / "README.md").read_text().splitlines() if "· VO ·" in x]
+    assert (f"Its GPU jobs would have been {', '.join(names[:-1])} and {names[-1]} on the real VN boundaries, and those are "
+            f"this run's first {word} generation jobs. A fault they can show is found after the same {minutes} minutes of GPU "
+            "time either way.") in text
+    assert f"a spent permit, about {gib} GiB of lineage copies, and a new run name" in text
+    assert f"the first {word} generations are read in its place" in index
+    assert f"its GPU jobs are this run's first {word} (" in _source()
+
+
+def test_line_l_is_off_everywhere_or_on_everywhere_with_the_date_of_its_approval():
+    text, (index,) = " ".join(_text().split()), [x for x in (RECORDS / "README.md").read_text().splitlines() if "· VO ·" in x]
+    assert ("L is in the table and off" in text) is (not vo_checks.L_ON)
+    for where in (text, index, _source()):
+        assert not re.search(r"\bDATE\b", where)  # the prepared change for L carries this placeholder
+        assert bool(re.search(r"approved (it|L|by the owner) on \d{4}-\d\d-\d\d", where)) is vo_checks.L_ON
+
+
 def test_vm2_is_withdrawn_so_its_pilot_openings_are_not_registered_twice():
     assert vm_panel.PARENT_PILOT_CHUNKS == vo_panel.PILOT_CHUNKS
     assert "**WITHDRAWN 2026-12-20, never launched" in (
