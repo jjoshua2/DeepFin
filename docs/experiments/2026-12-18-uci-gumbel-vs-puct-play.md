@@ -2,7 +2,7 @@
 
 **[Verdict on 2026-12-20](#verdict-on-2026-12-20): PUCT STRONGER at both node counts, and the gate reads NOT CLEARLY
 WEAKER.** One net on both seats. PUCT minus Gumbel: +365 Elo [+323, +418] at 256 nodes and +372 [+329, +427] at 400, 200
-opening pairs a cell. This is play at equal nodes, not at equal time: PUCT took 4.4 and 6.1 times as long a searched move.
+opening pairs a cell. This is play at equal nodes, not at equal time: PUCT took 4.3 and 6.1 times as long a searched move.
 The Gumbel seat ran the loop's scaling, which a later diagnosis suspects
 ([SB](2026-12-20-gumbel-search-bench.md)). No PUCT collector is built on this result.
 
@@ -19,10 +19,10 @@ registration.
 **By the registered rule the gate reads NOT CLEARLY WEAKER** (`gate.json`). Both cells have a valid reading, and neither
 upper bound is below −25 Elo. Both lower bounds are above zero, so each cell reads **PUCT STRONGER**.
 
-| Cell | Nodes | Verdict | PUCT − Gumbel, Elo [95%] | PUCT score [95%] | Pairs / games | PUCT wins, draws, losses | Invalid games |
+| Cell | Nodes | Verdict | PUCT − Gumbel, Elo [95%] | PUCT score [95%] | Pairs / games | PUCT wins, draws, losses | Validity failures |
 |---|---:|---|---:|---:|---:|---|---:|
-| F256 | 256 | **PUCT STRONGER** | +365.4 [+323.2, +417.6] | 0.891 [0.865, 0.917] | 200 / 400 | 335, 43, 22 | 0 |
-| F400 | 400 | **PUCT STRONGER** | +372.3 [+328.6, +426.8] | 0.895 [0.869, 0.921] | 200 / 400 | 343, 30, 27 | 0 |
+| F256 | 256 | **PUCT STRONGER** | +365.4 [+323.2, +417.6] | 0.891 [0.865, 0.917] | 200 / 400 | 335, 43, 22 | none |
+| F400 | 400 | **PUCT STRONGER** | +372.3 [+328.6, +426.8] | 0.895 [0.869, 0.921] | 200 / 400 | 343, 30, 27 | none |
 
 **What this licenses.** With this net, at 256 and at 400 nodes, our UCI PUCT (the fair seat, lc0's constants, trees kept
 between moves) chooses much better moves than the loop's Gumbel shape run in the same engine. The plan's gate does not
@@ -81,21 +81,24 @@ terminal leaves equal to N, the four settings as registered. In a mean move:
 | Batches ended at a waiting leaf | 26.7 | 38.3 |
 
 W/D/L, terminations and the pair-score interval were also recounted from `games.jsonl` without the reader, and every PUCT
-counts line was rechecked from `info.jsonl`. Both agree with the readings.
+counts line was rechecked from `info.jsonl`. Both agree with the readings. `info.jsonl` also holds 17 (F256) and 19
+(F400) Gumbel `info string` lines: notes on moves answered with 0 visits, and 4 in all (3 and 1) that read "every searched
+move is lost or below a draw; playing a move that draws". The registered reader looks only for counts lines on other
+moves, so they decide nothing.
 
 ### Caveats
 
-- **Equal nodes is not equal time.** In single-game play PUCT took 4.4 times as long a searched move at 256 nodes and 6.1
-  times at 400. Its cost is the number of forward passes, 28 and 41 a move of about nine leaves each, while Gumbel waits
+- **Equal nodes is not equal time.** In single-game play PUCT took 4.3 times as long a searched move at 256 nodes and 6.1
+  times at 400 (ratios of the means; of the medians, 4.85 and 6.34). Its cost is the number of forward passes, 28 and 41 a move of about nine leaves each, while Gumbel waits
   for a whole halving round (four or five batches a move by the code; not counted here). PUCT evaluated fewer positions
   than its node count. In batched self-play hundreds of games share each forward pass, so the single-game ratio says
   little about GPU hours per game there. That has not been measured. F400 ran at 56.4 s a game against the 46.2 projected;
   the ratio compares both seats inside one cell, so a slowdown common to both cancels in it.
 - **Same net, play only.** No root noise, temperature 0, no policy target. It says nothing directly about the quality of
   training targets. The only same-net target comparison on record ([prior evidence](#prior-evidence)) found PUCT's move
-  better and its visit target worse.
+  not worse (better on one of two nets, not resolved on the other) and its visit target worse.
 - **The Gumbel seat ran the loop's scaling, and a later diagnosis suspects it.** That diagnosis, made on 2026-12-20 after
-  F256 was read and outside this record, found that the seat's `c_scale` 1.0, applied after a min-max stretch of the
+  F256 was read and outside this record, suggests from an offline per-move loss screen that the seat's `c_scale` 1.0, applied after a min-max stretch of the
   completed Q values, lets tiny, noisy value differences overrule the policy. The
   [search bench](2026-12-20-gumbel-search-bench.md) tests the fix, a fixed scale (`q_spread_floor` 2.0). Its stage 4
   replays this PUCT seat against a Gumbel seat with that floor, and is played only if the floor reads BETTER at 256 nodes.
@@ -106,10 +109,12 @@ counts line was rechecked from `info.jsonl`. Both agree with the readings.
 
 ### Consequence
 
-**The PUCT self-play collector stays unbuilt until the bench's stage 4 says how much of the gap a fixed Gumbel closes.**
-If stage 4 is not played, the decision rests on what the bench does show. The plan's other two conditions for step 3b are
-not met either: step 2 has not adopted deeper collection (VN read H NO CLEAR GAIN, and VO turned H off), and the owner has
-not confirmed the build. **The decision belongs to the owner.**
+**This record registers only the gate reading, and NOT CLEARLY WEAKER does not close the gate.** The collector stays
+unbuilt for two other reasons. Step 3b's other two conditions are not met: step 2 has not adopted deeper collection (VN
+read H NO CLEAR GAIN, and VO turned H off), and the owner has not confirmed the build. And the
+[search bench](2026-12-20-gumbel-search-bench.md) registers its stage 4 reading as the one that says whether PUCT self-play
+is still worth building: how much of the gap a fixed Gumbel closes. Stage 4 is played only if the floor reads BETTER at
+256 nodes. **The decision belongs to the owner.**
 
 The cells' games, per-move logs, info lines and readings, `check.json` and `gate.json` are kept in the run's output
 folder.
