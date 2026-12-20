@@ -344,14 +344,15 @@ def test_a_run_is_the_same_with_and_without_the_bookkeeping_moved(
     assert taken[2:] == [(1, []), (2, [])]
     assert "the seal reads the statistics" in capsys.readouterr().out
 
-    trainer_clocks = {"train_time_s", "fwd_loss_s", "bwd_s", "gradnorm_zclip_s", "opt_step_s", "opt_step_time_s",
-                      "pipeline_other_s"}
+    def clock(key: str) -> bool:
+        """The trainer's timings (``bwd_s``, ``batch_prefetch_wait_s``, ...), not ``sf_shape_*_given_s``."""
+        return key.endswith("_s") and "_given_" not in key
 
     def plain(value: Any, root: Path) -> Any:
         """A record without its clocks and without digests of files that hold one."""
         if isinstance(value, dict):
             return {k: plain(v, root) for k, v in value.items()
-                    if k not in _VOLATILE | {"sha256", "games_sha256", "written_unix", "tt_stats"} | trainer_clocks}
+                    if k not in _VOLATILE | {"sha256", "games_sha256", "written_unix", "tt_stats"} and not clock(k)}
         if isinstance(value, list):
             return [plain(v, root) for v in value]
         return value.replace(str(root), "RUN") if isinstance(value, str) else value
