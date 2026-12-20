@@ -2371,7 +2371,11 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         # Games of THIS attempt only (kept games of a resumed process are not re-counted).
         done["resign"] = resign_seen
     write_json_atomic(proc_dir / PROC_DONE, done)
-    _bank_row_stats(proc_dir, shard_index)
+    try:
+        _bank_row_stats(proc_dir, shard_index)
+    except Exception as exc:  # a saved computation only: it must never fail a finished process
+        print(f"[simple_rl] collect process {spec.proc}: its shard statistics were not saved ({type(exc).__name__}: "
+              f"{exc}); the seal reads its shards itself", file=sys.stderr, flush=True)
     return done
 
 
@@ -2421,7 +2425,8 @@ def _bank_row_stats(proc_dir: Path, shards: int) -> None:
 
     The processes do this side by side; the seal then folds the records instead of reading every shard itself, one
     after another, with the GPU idle. Each record names the shard's committed digest, and done.json is already
-    written: a process killed here is finished, and the seal computes what is missing (``_banked_row_stats``)."""
+    written: a process killed here, or failing here (the caller only reports it), is finished, and the seal computes
+    what is missing (``_banked_row_stats``)."""
     records = []
     for i in range(shards):
         shard = proc_dir / "shards" / f"shard_{i:05d}.zarr"

@@ -123,7 +123,8 @@ def produce(phase: VnPhase, label: str) -> dict:
         raise
     # The older half of the learn step's inputs is sealed already: read it while the games are played.
     with ReadAhead(phase.loop, phase.g, t) as ahead:
-        ahead.start()
+        if int(c.collect_procs) > 1:  # one collect process plays in this one, which a second thread would slow
+            ahead.start()
         collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=prev / "model_avg.pt",
                            train_jsonl=Path(phase.start["train_jsonl"]), settings=c,
                            pause_markers=(Path(phase.start["pause"]),))
