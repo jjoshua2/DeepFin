@@ -1,0 +1,1272 @@
+"""CPU-only VO checks: the lines table and its optional line, VN as the parent without VK or VM on disk, lines that
+fork at different generations (schedule, copies, opening cursor, seeds, window, recount), job time counted from VN's
+fork, work lost without a job record, and the learning-rate line's proof. No GPU child and no supervisor process is
+started and nothing is signalled; manifests are synthetic, the opening draws are the collect's own.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any, NamedTuple
+from unittest.mock import patch
+
+import pytest
+
+from scripts import vk_checks, vm_control, vn_checks, vn_control, vo_checks, vo_control
+from scripts.tied_phase_checks import _seed
+from scripts.tied_prepare import files, sha, write
+from tests import test_vm as vmt
+from tests import test_vn as vnt
+
+VN_REV, OWN_REV = "c" * 40, "d" * 40
+LR, L_LR = 0.00025, 0.000125
+# The registration, written out a second time: a changed table in scripts/vo_checks.py fails here.
+TABLE = {"M": ("M", 48, {}), "L": ("M", 48, {"lr": L_LR}), "H": ("H", 29, {})}
+# The synthetic VN run: origin 1, M and T three generations, H two; so M ends at 4 and H at 3.
+ORIGIN, VN_N, VN_N_H = 1, 3, 2
+FORKS = {"M": 4, "L": 4, "H": 3}
+SMALL = {"M": vo_checks.row("M", 6), "L": vo_checks.row("M", 6, train={"lr": L_LR}), "H": vo_checks.row("H", 4)}
+R_ROW = vo_checks.row("M", 6, collect={"target_q_rescale": False}, recorded={"search": {"gumbel_target_q_rescale": False}})
+CYCLE: dict[str, Any] = {"opening_sampling": "cycle", "book_mix": [0.95, 0.05], "seed": 2026120601, "target_q_rescale": True}
+DATACLASSES = {"opening": {"opening_fen_list_path": "x"}, "game": {"max_plies": 512},
+               "search": {"simulations": 100, "fast_simulations": 16, "gumbel_topk": 16, "gumbel_target_q_rescale": True}}
+OPTIMIZER: dict[str, Any] = {"base_lrs": [LR, LR], "param_group_lr": [LR, LR], "peak_lr": LR, "lr_floor": LR,
+             "optimizer_class": "NAdam", "lr_schedule": {"class": "C", "T_0": 10**9, "eta_min": LR, "warmup_steps": 500},
+             "param_group_table": [{"lr": LR, "params": 110}, {"lr": LR, "params": 161}]}
+BOOKS = {1: 9000, 2: 500}  # short books: the synthetic lineage passes the end of each more than once
+
+
+@pytest.fixture(autouse=True)
+def host(monkeypatch):
+    """Free disk and memory are set here, never read from the host; the two tables are the small synthetic ones."""
+    box = {"disk": 2**50, "mem_kib": 2**40}
+    for module in (vn_control, vn_checks, vo_control):
+        monkeypatch.setattr(module.shutil, "disk_usage", lambda p: vnt.Usage(0, 0, box["disk"]))
+    monkeypatch.setattr(vn_control, "mem_available_kib", lambda: box["mem_kib"])
+    monkeypatch.setattr(vn_checks, "N", VN_N)
+    monkeypatch.setattr(vn_checks, "N_H", VN_N_H)
+    monkeypatch.setattr(vo_checks, "TABLE", json.loads(json.dumps(SMALL)))
+    return box
+
+
+@pytest.fixture
+def l_on(monkeypatch):
+    monkeypatch.setattr(vo_checks, "L_ON", True)
+
+
+# ── The synthetic VN run ───────────────────────────────────────────────────
+
+
+def put(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write(path, data)
+
+
+@functools.cache
+def _openings_text() -> str:
+    return "".join(json.dumps({"id": f"b{b}-{i}", "book": b, "line": f"fen {b} {i}"}) + "\n"
+                   for b, n in BOOKS.items() for i in range(n))
+
+
+_DRAWN: dict[int, tuple[list, dict, dict]] = {}
+
+
+def _drawn(path: Path, g: int) -> tuple[list, dict, dict]:
+    """The collect's own draw of generation ``g`` in an unbroken lineage from generation 1: its 3,840 openings and
+    the cursor before and after. (The draw depends on the generation and the cursor only, not on the line.)"""
+    from chess_anti_engine.simple_rl.collect import cycle_openings
+
+    if g not in _DRAWN:
+        before: Any = None if g == 1 else _drawn(path, g - 1)[2]
+        picked, after, _ = cycle_openings(path, games=3840, book_mix=(0.95, 0.05), base_seed=CYCLE["seed"],
+                                          generation=g, start=before)
+        _DRAWN[g] = json.loads(json.dumps([picked, before, after]))
+    return _DRAWN[g]
+
+
+def _vn_ns(line: str, g: int) -> int:
+    return {"M": 400, "T": 410, "H": 700}[line] * 10**9 + g
+
+
+class Parent(NamedTuple):
+    run: Path
+    permit: dict
+    bank: Path
+
+
+def _vn_parent(tmp: Path) -> Parent:
+    """A sealed VN run as VN's supervisor leaves one: M's and H's loops with every generation's manifests, seeds,
+    opening cursors and seals, the job trace, and the panel decision file. The VK run it names does not exist."""
+    tmp = tmp.resolve()
+    run, bank = tmp / "VN-20261219", tmp / "bank"
+    bank.mkdir(parents=True, exist_ok=True)
+    train = tmp / "train.jsonl"
+    openings = {"path": str(train), "sha256": vmt._file(train, _openings_text())}
+    table = vnt._table("M", False, ORIGIN)
+    held: dict[str, dict] = {line: {"source": "M"} for line in table["lines"]}
+    for line in ("M", "H"):
+        loop = run / line / "loop"
+        for name in ("probe.npz", "run_config.json", "gen_0000/manifest.json"):
+            vmt._file(loop / name, name + line)
+        for g in range(1, ORIGIN + table["n"][line] + 1):
+            _vn_generation(loop, line, g, openings)
+        origin = loop / f"gen_{ORIGIN:04d}"
+        held[line].update(collect_manifest=sha(origin / "collect/manifest.json"),
+                          train_manifest=sha(origin / "train/manifest.json"))
+    put(run / "start.json", {
+        **table, "revision": VN_REV, "mult": 0.5, "weighting": "sqrt", "lr": dict.fromkeys(table["lines"], LR),
+        "parent": {"kind": "VK", "run": str(tmp / "VK-20261218"), "winner": "M", "pair": False, "base": ORIGIN,
+                   "end_sha256": "e" * 64, "decision": {"file": str(tmp / "VK-20261218-panel/decision.json"),
+                                                        "sha256": "f" * 64}, "lines": held}})
+    put(run / "prepared.json", {})
+    start = sha(run / "start.json")
+    generations: dict[str, list] = {line: [] for line in table["lines"]}
+    for line in ("M", "H"):
+        for g in range(ORIGIN + 1, ORIGIN + table["n"][line] + 1):
+            gen = run / line / f"loop/gen_{g:04d}"
+            put(gen / "phase.json", {"line": line, "generation": g, "start_sha": start,
+                                       "collect_sha": sha(gen / "collect/manifest.json"),
+                                       "train_sha": sha(gen / "train/manifest.json")})
+            generations[line].append({"generation": g, "seal": sha(gen / "phase.json")})
+    jobs = [{"name": f"{line}-{g}_a00_0", "code": 0, "ns": _vn_ns(line, g), "interrupted": None, "recovered": None}
+            for line in table["lines"] for g in range(ORIGIN + 1, ORIGIN + table["n"][line] + 1)]
+    put(run / "end.json", {"start": start, "prepared": sha(run / "prepared.json"), "stopped": {}, "jobs": jobs,
+                             "generations": generations})
+    (run / "jobs").mkdir()
+    (run / "aside").mkdir()
+    put(run / "attempts/00.json", {"k": 0, "wall": 1000, "mono": 1000, "boot": "a", "aside": []})
+    decision = tmp / "VN-20261219-panel/decision.json"
+    decision.parent.mkdir()
+    decision.write_text(json.dumps({"next_main_line": "M", "clear_gains": [], "unread_arms": []}))
+    return Parent(run, {"run": str(run), "end_sha256": sha(run / "end.json"),
+                        "decision": {"file": str(decision), "sha256": sha(decision)}}, bank)
+
+
+def _vn_generation(loop: Path, line: str, g: int, openings: dict) -> None:
+    vmt._generation(loop, g, VN_REV if g > ORIGIN else "a" * 40, 0.25, openings)
+    gen = loop / f"gen_{g:04d}"
+    deep = line == "H" and g > ORIGIN
+    shape = vnt.DEEP if deep else vnt.SHALLOW
+    dataclasses = json.loads(json.dumps(DATACLASSES))
+    if deep:
+        dataclasses["search"].update(simulations=200, fast_simulations=32)
+    stats = {"rows": 68000, "rows_by_search_budget": {str(shape["sims"]): 68000}}
+    _, before, after = _drawn(Path(openings["path"]), g)
+    (gen / "collect/stats.json").write_text(json.dumps(stats))
+    vnt._rewrite(gen / "collect/manifest.json", lambda c: (
+        c["config"].update(settings={**vnt.COLLECT, **shape, **CYCLE}, dataclasses=dataclasses),
+        c.update(stats=stats, collect_procs=shape["collect_procs"], opening_cursor_before=before, opening_cursor=after,
+                 seeds={"base": 2026120601, "openings": _seed("openings", g), "collect": None, "collect_procs": [
+                     _seed("collect", g, "proc", i, "of", shape["collect_procs"]) for i in range(shape["collect_procs"])]})))
+    vnt._rewrite(gen / "train/manifest.json", lambda t: (
+        t["config"].update(settings={**vmt._train_settings(0.25), "trunk_grad_probe": True},
+                           realised={"optimizer": OPTIMIZER}),
+        t.update(summary=vnt._summary({}, g, base=ORIGIN), seeds={"base": 2026120601, "train": _seed("train", g)})))
+
+
+def _reseal(p: Parent, line: str, g: int, edit, stage: str = "train") -> dict:
+    """Edit one generation's manifest of the parent and reseal the run around it, as a parent that was sealed so."""
+    gen = p.run / line / f"loop/gen_{g:04d}"
+    vnt._rewrite(gen / stage / "manifest.json", edit)
+    if g > ORIGIN:
+        vnt._rewrite(gen / "phase.json", lambda ph: ph.update({f"{stage}_sha": sha(gen / stage / "manifest.json")}))
+    return _reseal_end(p, lambda end: [r.update(seal=sha(p.run / line / f"loop/gen_{r['generation']:04d}/phase.json"))
+                                       for r in end["generations"][line]])
+
+
+def _reseal_end(p: Parent, edit) -> dict:
+    vnt._rewrite(p.run / "end.json", edit)
+    return dict(p.permit, end_sha256=sha(p.run / "end.json"))
+
+
+def _stored(_run, _bank, decision, _end_sha) -> dict:
+    """In place of the recount: the stored decision (the recount itself has its own test)."""
+    return json.loads(Path(decision).read_text())
+
+
+def _boundary(p: Parent, permit: dict | None = None) -> dict:
+    return vo_checks.parent_boundary(permit or p.permit, p.bank, vo_checks.roster(), _stored)
+
+
+def _authorized(tmp: Path, p: Parent) -> dict:
+    """The supervisor's own authorization of a permit naming ``p`` (the source pin, the VSC evidence, the recount
+    and the settings classes replaced: each has its own test)."""
+    tmp = tmp.resolve()
+    vsc = tmp / "VSC"
+    vsc.mkdir(exist_ok=True)
+    (vsc / "end.json").write_text("{}")
+    path = tmp / "permit.json"
+    path.write_text(json.dumps({"run": str(tmp / "VO-20261220"), "bank": str(p.bank), "revision": OWN_REV, "native": {},
+                                "gpu_python": "/py", "vsc": str(vsc), "parent": p.permit}))
+    with patch.object(vn_control.tc, "source", lambda a: None), patch.object(vn_control, "VSC_NAME", "VSC"), \
+            patch.object(vn_control, "VSC_END", sha(vsc / "end.json")), \
+            patch.object(vo_control, "recount_decision", _stored), \
+            patch.object(vo_checks, "settings_round_trip", lambda parent, table: None):
+        return vo_control.authorization(path, sha(path))
+
+
+def _vo_run(tmp: Path, p: Parent) -> Path:
+    a = _authorized(tmp, p)
+    run = Path(a["run"])
+    run.mkdir()
+    put(run / "start.json", vn_control.start(a, 10, 0, 0, "b"))
+    return run
+
+
+# ── The registration ───────────────────────────────────────────────────────
+
+
+def _registered_table(monkeypatch, l_on: bool) -> dict:
+    """The module's own table, as imported (the fixture above replaced it with the small one)."""
+    monkeypatch.setattr(vo_checks, "TABLE", {k: vo_checks.row(s, n, train=t) for k, (s, n, t) in TABLE.items()})
+    monkeypatch.setattr(vo_checks, "L_ON", l_on)
+    return vo_checks.roster()
+
+
+REGISTERED = json.loads(json.dumps(vo_checks.TABLE))  # read at import, before any test changes it
+
+
+def test_the_registered_table_and_l_off_by_default():
+    assert {k: (v["source"], v["n"], v["train"]) for k, v in REGISTERED.items()} == TABLE
+    assert all(v["collect"] == v["recorded"] == {} for v in REGISTERED.values())
+    assert list(REGISTERED) == ["M", "L", "H"] == list(vo_checks.LINES)
+    assert vo_checks.L_ON is False  # the owner has not approved L
+    assert (vo_checks.CONTROL, vo_checks.OPTIONAL, vo_checks.RUN_PREFIX) == ("M", ("L",), "VO")
+    assert vo_checks.admissible(REGISTERED)
+    assert vo_checks.SMOKE_CONFIRMED in (False, True)
+
+
+@pytest.mark.parametrize("flag", [False, 1, "yes", None, True])
+def test_l_runs_only_on_the_literal_true(monkeypatch, flag):
+    lines = list(_registered_table(monkeypatch, flag))
+    assert lines == (["M", "L", "H"] if flag is True else ["M", "H"])
+
+
+@pytest.mark.parametrize("edit", [
+    lambda t: t["L"]["train"].update(w_wdl=0.1),               # a train change nothing here proves
+    lambda t: t["L"]["train"].update(w_short_value=0.25),
+    lambda t: t["M"]["train"].update(lr=L_LR),                 # the control changed
+    lambda t: t["M"].update(source="H"),
+    lambda t: t["H"].update(source="T"),                       # a VN line whose lever this module does not carry
+    lambda t: t["H"].update(n=49),                             # more generations than rounds
+    lambda t: t["H"].update(n=3),                              # fewer than the panel reads
+    lambda t: t["H"]["collect"].update(target_q_rescale=False),  # a collect change that shows nowhere
+    lambda t: t["H"]["recorded"].update(search={"simulations": 1}),
+    lambda t: t.update(LL=dict(t["L"])),
+    lambda t: t.pop("M"),
+])
+def test_a_table_the_module_cannot_audit_is_refused(monkeypatch, edit):
+    table = _registered_table(monkeypatch, True)
+    assert vo_checks.admissible(table)
+    edit(table)
+    assert not vo_checks.admissible(table)
+
+
+# ── Schedule ───────────────────────────────────────────────────────────────
+
+REAL_BASES = {"M": 399, "L": 399, "H": 388}
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_registered_schedule_runs_each_line_from_its_own_fork(monkeypatch, on):
+    table = _registered_table(monkeypatch, on)
+    bases = {k: REAL_BASES[k] for k in table}
+    jobs = vo_checks.schedule(table, bases)
+    by_line = {x: [g for line, g in jobs if line == x] for x in table}
+    assert by_line["M"] == list(range(400, 448))
+    assert by_line["H"] == list(range(389, 418))
+    if on:
+        assert by_line["L"] == by_line["M"]
+    assert len(jobs) == len(set(jobs)) == (125 if on else 77)
+    # every round: M, then L, then at most one H; H's k-th after the round in which M completed its share
+    done = {"M": 0, "L": 0, "H": 0}
+    for line, _ in jobs:
+        done[line] += 1
+        if line == "H":
+            assert done["M"] == -(-done["H"] * 48 // 29)  # ceil
+        if on:
+            assert 0 <= done["M"] - done["L"] <= 1
+    assert jobs[-1] == ("H", 417)
+    assert jobs[:3] == ([("M", 400), ("L", 400), ("M", 401)] if on else [("M", 400), ("M", 401), ("H", 389)])
+    si = json.loads(json.dumps({"table": table, "bases": bases, "lines": list(table)}, sort_keys=True))  # as on disk
+    plan = vo_control.plan_of(si)
+    assert plan[0] == {"label": "I", "kind": "identity"}
+    assert [j["label"] for j in plan[1:]] == [f"{line}-{g}" for line, g in jobs]
+    assert vo_control.Run.planned(si) == plan
+
+
+def test_the_schedule_refuses_forks_of_other_lines(monkeypatch):
+    table = _registered_table(monkeypatch, False)
+    with pytest.raises(ValueError, match="lines table"):
+        vo_checks.schedule(table, REAL_BASES)
+
+
+def test_a_second_optional_line_fits_the_table_the_schedule_and_the_audit(tmp_path, monkeypatch):
+    """The design's unrescaled-target line, not registered here: a row with a collect change is scheduled, forked
+    from M's boundary, and its collect must record the change in its settings and its dataclasses."""
+    monkeypatch.setitem(vo_checks.TABLE, "R", R_ROW)
+    table = vo_checks.roster()
+    assert list(table) == ["M", "H", "R"]
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    jobs = vo_checks.schedule(table, json.loads((run / "start.json").read_text())["bases"])
+    assert jobs[:3] == [("M", 5), ("R", 5), ("M", 6)]
+    vo_checks.prepare(run)
+    r, m = vo_checks.VoPhase(run, "R", 5), vo_checks.VoPhase(run, "M", 5)
+    assert (m.collect["target_q_rescale"], r.collect["target_q_rescale"]) == (True, False)
+    assert {**r.collect, "target_q_rescale": True} == m.collect
+    assert r.dataclasses["search"] == {**m.dataclasses["search"], "gumbel_target_q_rescale": False}
+    assert (r.train, r.optimizer, r.continued) == (m.train, m.optimizer, m.continued)
+    # a recorded change that is already the parent's, or names a field the parent does not record, changes nothing
+    for recorded in ({"search": {"gumbel_target_q_rescale": True}}, {"search": {"target_q_rescale": False}}):
+        with pytest.raises(ValueError, match="recorded search"):
+            vo_checks.expected_dataclasses({**R_ROW, "recorded": recorded}, DATACLASSES)
+
+
+# ── The parent: VN, with nothing of VK or VM on disk ───────────────────────
+
+
+@pytest.mark.usefixtures("l_on")
+def test_the_parent_gives_each_line_its_own_last_generation(tmp_path):
+    p = _vn_parent(tmp_path)
+    out = _boundary(p)
+    assert (out["kind"], out["main_line"], out["origin"], out["revision"]) == ("VN", "M", ORIGIN, VN_REV)
+    assert {k: (v["source"], v["base"]) for k, v in out["lines"].items()} == {"M": ("M", 4), "L": ("M", 4), "H": ("H", 3)}
+    for v in out["lines"].values():
+        gen = p.run / v["source"] / f"loop/gen_{v['base']:04d}"
+        assert v["loop"] == str(p.run / v["source"] / "loop")
+        assert (v["raw"], v["seal"]) == (sha(gen / "train/model.pt"), sha(gen / "phase.json"))
+        assert v["history_ns"] == [[g, _vn_ns(v["source"], g)] for g in range(ORIGIN + 1, v["base"] + 1)]
+        assert (v["history_lost_ns"], v["history_unrecorded"], v["vk_source"]) == ([], [], "M")
+    # named from VN's own start record; neither directory exists
+    assert out["grandparent"] == {"kind": "VK", "run": "VK-20261218", "end_sha256": "e" * 64, "decision_sha256": "f" * 64}
+    assert not list(tmp_path.glob("VK-*"))
+    assert json.loads(json.dumps(out)) == out  # a resume compares it with the start record read back from JSON
+
+
+def test_parent_refusals(tmp_path):
+    p = _vn_parent(tmp_path)
+    _boundary(p)
+    for permit, message in (
+            (dict(p.permit, end_sha256="0" * 64), "end seal"), ({**p.permit, "line": "M"}, "parent fields"),
+            (dict(p.permit, decision={**p.permit["decision"], "sha256": "0" * 64}), "decision digest"),
+            (dict(p.permit, decision=None), "decision fields")):
+        with pytest.raises(ValueError, match=message):
+            _boundary(p, permit)
+    other = p.run.with_name("VK-20261219")  # a VK-kind run is not a parent of this run
+    p.run.rename(other)
+    with pytest.raises(ValueError, match="VN-kind"):
+        _boundary(p, dict(p.permit, run=str(other)))
+    other.rename(p.run)
+    (p.run / "stopped.json").write_text("{}")
+    with pytest.raises(ValueError, match="stopped parent"):
+        _boundary(p)
+    (p.run / "stopped.json").unlink()
+    with patch.object(vn_checks, "N_H", 1), pytest.raises(ValueError, match="not VN as registered"):
+        _boundary(p)
+    decision = Path(p.permit["decision"]["file"])
+    decision.write_text(json.dumps({"next_main_line": "H", "unread_arms": []}))
+    with pytest.raises(ValueError, match="does not keep M"):
+        _boundary(p, dict(p.permit, decision={"file": str(decision), "sha256": sha(decision)}))
+
+
+@pytest.mark.parametrize(("line", "g", "stage", "edit", "message"), [
+    ("H", 3, "train", lambda t: t["git"].update(sha=OWN_REV), "parent producer"),
+    ("H", 2, "collect", lambda c: c["git"].update(sha=OWN_REV), "parent producer"),
+    ("H", 3, "collect", lambda c: c["config"]["settings"].update(sims=100), "registered settings"),
+    ("H", 3, "collect", lambda c: c["config"]["settings"].update(collect_procs=6), "registered settings"),
+    ("M", 4, "collect", lambda c: c["config"]["settings"].update(sims=200), "registered settings"),
+    ("M", 4, "train", lambda t: t["config"]["settings"].update(w_short_value=0.25), "registered settings"),
+    ("M", 4, "train", lambda t: t["config"]["settings"].pop("trunk_grad_probe"), "registered settings"),
+    ("M", 4, "train", lambda t: t["config"]["settings"].update(lr=L_LR), "parent recipe"),
+    ("M", 4, "train", lambda t: t.update(summary=vnt._summary(vnt.SHORT, 4, base=ORIGIN)), "not live at the boundary"),
+    ("H", 3, "collect", lambda c: c.update(collect_procs=6), "not live at the boundary"),
+    ("H", 3, "collect", lambda c: c["stats"].update(rows=1), "parent collect statistics"),
+    ("H", 3, "collect", lambda c: c.update(opening_cursor_before=_DRAWN[2][1]), "opening cursor of gen_0003"),
+    ("M", 3, "collect", lambda c: c.update(opening_cursor=_DRAWN[2][2]), "opening cursor of gen_0004"),
+    ("M", 1, "collect", lambda c: c.update(opening_cursor={}), "parent origin of M"),
+    ("H", 1, "train", lambda t: t.update(note="edited"), "parent origin of H"),
+])
+def test_a_parent_line_that_is_not_what_vn_registered_is_refused(tmp_path, line, g, stage, edit, message):
+    p = _vn_parent(tmp_path)
+    permit = _reseal(p, line, g, edit, stage)
+    with pytest.raises(ValueError, match=message):
+        _boundary(p, permit)
+
+
+def test_every_generation_of_the_parents_line_is_bound_to_the_end_seal(tmp_path):
+    p = _vn_parent(tmp_path)
+    vnt._rewrite(p.run / "H/loop/gen_0002/phase.json", lambda ph: ph.update(note="edited"))  # not the boundary
+    with pytest.raises(ValueError, match="parent seal of gen_0002"):
+        _boundary(p)
+    q = _vn_parent(tmp_path / "b")
+    vnt._rewrite(q.run / "M/loop/gen_0003/train/manifest.json", lambda t: t.update(note="edited"))
+    with pytest.raises(ValueError, match="parent seal of gen_0003"):
+        _boundary(q)
+    (q.run / "prepared.json").write_text('{"x": 1}')
+    with pytest.raises(ValueError, match="parent start seal"):
+        _boundary(q)
+
+
+def test_a_parent_with_a_stopped_line_or_an_unknown_job_time_is_refused(tmp_path):
+    p = _vn_parent(tmp_path)
+    with pytest.raises(ValueError, match="parent line H"):
+        _boundary(p, _reseal_end(p, lambda e: e.update(stopped={"H": 3})))
+    _reseal_end(p, lambda e: e.update(stopped={}))
+    recovered = {"code": None, "ns": None, "recovered": "launch log mtime only; start unknown"}
+    with pytest.raises(ValueError, match="parent job times of H"):
+        _boundary(p, _reseal_end(p, lambda e: [j.update(recovered) for j in e["jobs"] if j["name"] == "H-2_a00_0"]))
+    with pytest.raises(ValueError, match="parent job times of H"):
+        _boundary(p, _reseal_end(p, lambda e: e.update(jobs=[j for j in e["jobs"] if j["name"] != "H-2_a00_0"])))
+
+
+def test_the_decision_is_recounted_by_vns_own_panel(tmp_path, monkeypatch):
+    from scripts import vn_panel
+
+    p = _vn_parent(tmp_path)
+    decision = Path(p.permit["decision"]["file"])
+    stored = {"next_main_line": "M", "unread_arms": [], "pilot": {"100": {"chosen": "e2350"}, "256": {"chosen": "n768"}}}
+    decision.write_text(json.dumps(stored))
+    seen: dict[str, Any] = {"answer": stored}
+
+    def decide(*args):
+        seen["args"] = args
+        return seen["answer"]
+
+    monkeypatch.setattr(vn_panel, "decide", decide)
+    assert vo_checks.recount_decision(p.run, p.bank, decision, "e" * 64) == stored
+    assert seen["args"] == (p.run, p.bank, decision.parent, {"100": "e2350", "256": "n768"}, "e" * 64)
+    seen["answer"] = {**stored, "next_main_line": "H"}
+    with pytest.raises(ValueError, match="does not recount"):
+        vo_checks.recount_decision(p.run, p.bank, decision, "e" * 64)
+    assert vo_control.recount_decision is vo_checks.recount_decision
+
+
+# ── Openings and seeds: nothing a line already drew is drawn again ─────────
+
+
+def _places(before: dict | None, after: dict) -> dict[str, set[tuple[int, int]]]:
+    """Per book, the (pass, position) places drawn between two cursors."""
+    out = {}
+    for b, n in ((str(k), v) for k, v in BOOKS.items()):
+        lo = 0 if before is None else (before["books"][b]["pass"] - 1) * n + before["books"][b]["pos"]
+        hi = (after["books"][b]["pass"] - 1) * n + after["books"][b]["pos"]
+        out[b] = {divmod(x, n) for x in range(lo, hi)}
+    return out
+
+
+def test_each_lines_draws_follow_its_own_lineage_and_never_repeat_a_place(tmp_path):
+    """Every generation of both lines, VN's and this run's, through the collect's own ``draw_openings`` on the
+    run's own directories: the places drawn are disjoint, contiguous, and H's continue H's cursor, not M's."""
+    from chess_anti_engine.simple_rl.collect import CollectSettings, draw_openings
+
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    si = json.loads((run / "start.json").read_text())
+    for line in si["lines"]:
+        loop, b = run / line / "loop", FORKS[line]
+        seen: dict[str, set] = {str(k): set() for k in BOOKS}
+        ids: dict[tuple, set] = {}
+        for g in range(1, b + si["n"][line] + 1):
+            if g <= b:
+                c = json.loads((loop / f"gen_{g:04d}/collect/manifest.json").read_text())
+                before, after, drawn = c["opening_cursor_before"], c["opening_cursor"], _DRAWN[g][0]
+            else:
+                phase = vo_checks.VoPhase(run, line, g)
+                drawn, before, after, _ = draw_openings(phase.d / "collect", g, Path(si["train_jsonl"]),
+                                                        CollectSettings(**phase.collect))
+                assert before is not None
+                assert after is not None
+                _next_generation(phase, before, after)
+            places = _places(before, after)
+            assert sum(map(len, places.values())) == len(drawn) == 3840
+            for book, new in places.items():
+                assert not seen[book] & new, f"{line}-{g} draws a place of its lineage again"
+                seen[book] |= new
+            # within one pass of a book an opening comes once, whichever generation drew it
+            count = {str(k): 0 for k in BOOKS}
+            first = {k: min(v) for k, v in places.items() if v}
+            for o in drawn:
+                k = str(o["book"])
+                n_pass = (first[k][0] * BOOKS[o["book"]] + first[k][1] + count[k]) // BOOKS[o["book"]]
+                count[k] += 1
+                held = ids.setdefault((k, n_pass), set())
+                assert o["id"] not in held, f"{line}-{g} plays {o['id']} twice in pass {n_pass} of book {k}"
+                held.add(o["id"])
+        assert all(v == {divmod(x, BOOKS[int(book)]) for x in range(len(v))} for book, v in seen.items())  # no gap
+        assert max(p_ for p_, _ in seen["1"]) >= 2  # the test's lineage does cross passes
+
+
+def _next_generation(phase, before: dict, after: dict) -> None:
+    """A stand-in for a sealed generation of this run: what the next generation's phase and draw read of it."""
+    g, b = phase.g, phase.start["base"]
+    procs = phase.collect["collect_procs"]
+    put(phase.d / "collect/manifest.json", {
+        "generation": g, "stage": "collect", "git": {"sha": OWN_REV, "dirty": False}, "opening_cursor_before": before,
+        "opening_cursor": after, "config": {"settings": phase.collect},
+        "seeds": {"openings": _seed("openings", g), "collect_procs": [_seed("collect", g, "proc", i, "of", procs)
+                                                                       for i in range(procs)]}})
+    tr = phase.d / "train"
+    outs = {k: {"path": str(tr / f), "sha256": vmt._file(tr / f, f"{k}{g}{phase.line}{b}")}
+            for k, f in (("model", "model.pt"), ("model_avg", "model_avg.pt"),
+                         ("weight_average_state", "weight_average_state.pt"))}
+    put(tr / "manifest.json", {"generation": g, "stage": "train", "git": {"sha": OWN_REV, "dirty": False},
+                                 "outputs": outs, "config": {"arch": vmt.ARCH, "settings": phase.train}})
+
+
+@pytest.mark.usefixtures("l_on")
+def test_the_claim_checks_the_draws_of_every_line_before_the_permit_is_used(tmp_path):
+    p = _vn_parent(tmp_path)
+    parent, table = _boundary(p), vo_checks.roster()
+    out = vo_checks.unused_draws(parent, table)
+    for line, v in out.items():
+        b = FORKS[line]
+        assert v["after_generation"] == b
+        assert v["openings_from"] == {k: [x["pass"], x["pos"]] for k, x in _DRAWN[b][2]["books"].items()}
+        procs = 4 if line == "H" else 6
+        assert v["seeds_planned"] == table[line]["n"] * (procs + 2)
+    assert out["M"] == out["L"]  # one boundary, one draw: their first collects are the same job
+    assert out["M"]["openings_from"] != out["H"]["openings_from"]
+
+
+def test_the_claim_refuses_a_line_that_would_draw_again(tmp_path):
+    p = _vn_parent(tmp_path)
+    table = vo_checks.roster()
+    parent = _boundary(p)
+    # H forked one generation early: H-3's openings and seeds would be played a second time
+    early = json.loads(json.dumps(parent))
+    early["lines"]["H"]["base"] = 2
+    with pytest.raises(ValueError, match="line H does not fork its lineage's last generation"):
+        vo_checks.unused_draws(early, table)
+    # a boundary whose cursor was set back (an authenticated parent cannot have one: its chain is checked)
+    at = p.run / "H/loop/gen_0003/collect/manifest.json"
+    vnt._rewrite(at, lambda c: c.update(opening_cursor=_DRAWN[2][1]))
+    with pytest.raises(ValueError, match="line H does not start at its lineage's furthest opening"):
+        vo_checks.unused_draws(parent, table)
+    vnt._rewrite(at, lambda c: c.update(opening_cursor=_DRAWN[3][2]))
+    vo_checks.unused_draws(parent, table)
+    # a lineage that already played a seed of H-5 (four processes)
+    vnt._rewrite(p.run / "H/loop/gen_0002/collect/manifest.json",
+                 lambda c: c["seeds"]["collect_procs"].append(_seed("collect", 5, "proc", 3, "of", 4)))
+    with pytest.raises(ValueError, match="line H would reuse a seed"):
+        vo_checks.unused_draws(parent, table)
+
+
+def test_the_registered_generations_use_no_seed_of_their_lineage():
+    """The real numbers: six processes to 375 and on M, four on H from 376. H's generations 389 to 399 carry numbers
+    that M already used, with M's process count; the seeds still differ, because the count is part of the seed."""
+    def seeds(generations, procs) -> set[int]:
+        return {_seed("collect", g, "proc", i, "of", procs) for g in generations for i in range(procs)}
+
+    def steps(generations) -> set[int]:
+        return {_seed(name, g) for g in generations for name in ("openings", "train")}
+
+    m_before, m_now = range(1, 400), range(400, 448)
+    h_before, h_now = range(376, 389), range(389, 418)
+    common = range(1, 376)
+    assert not (seeds(m_before, 6) | steps(m_before)) & (seeds(m_now, 6) | steps(m_now))
+    assert not (seeds(common, 6) | seeds(h_before, 4) | steps(common) | steps(h_before)) & (seeds(h_now, 4) | steps(h_now))
+    assert not seeds(h_now, 4) & seeds(range(1, 448), 6)
+
+
+def _sealed(phase, drawn, seeded: int | None = None) -> None:
+    procs, (full, _) = phase.PROCS, phase.SEARCHES
+    vnt._sealed_collect(phase, procs, full, 0, drawn, seeded)
+    vnt._rewrite(phase.d / "collect/manifest.json", lambda c: c["git"].update(sha=OWN_REV))
+
+
+@pytest.mark.parametrize("line", ["M", "H"])
+def test_the_generation_audit_accepts_only_the_lines_own_next_draw(tmp_path, line):
+    """The audit the child and the supervisor run, with the collect's own draw: the first generation after the fork
+    must have played the openings after the line's own cursor, with its own generation's seeds."""
+    b = FORKS[line]
+    for name, drawn_of, seeded, message in (
+            ("own", b + 1, None, None),
+            ("again", b, None, "unexpected opening_cursor_before"),            # the fork generation's draw again
+            ("other", {"M": 4, "H": 5}[line], None, "unexpected opening_cursor_before"),  # the other line's next draw
+            ("seeds", b + 1, b, "unexpected collect_procs"),                   # the fork generation's seeds again
+    ):
+        p = _vn_parent(tmp_path / name)
+        run = _vo_run(tmp_path / name, p)
+        vo_checks.prepare(run)
+        phase = vo_checks.VoPhase(run, line, b + 1)
+        _sealed(phase, _drawn(tmp_path / name / "train.jsonl", drawn_of), seeded)
+        if message is None:
+            games = phase.collect_check()
+            full, fast = (200, 32) if line == "H" else (100, 16)
+            assert games["sims"] == 3840 * full + 3 * 3840 * fast
+            assert phase.collected["collect_procs"] == (4 if line == "H" else 6)
+        else:
+            with pytest.raises(ValueError, match=message):
+                phase.collect_check()
+
+
+# ── The forks ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.usefixtures("l_on")
+def test_prepare_copies_each_line_up_to_its_own_fork(tmp_path):
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    receipt = vo_checks.prepare(run)
+    assert receipt["bases"] == FORKS
+    assert "base" not in receipt
+    inodes = []
+    for line, b in FORKS.items():
+        src, loop = p.run / SMALL[line]["source"] / "loop", run / line / "loop"
+        assert {q.name for q in loop.glob("gen_*")} == {f"gen_{g:04d}" for g in range(b + 1)}
+        for rel in (f"gen_{b:04d}/train/model.pt", f"gen_{b:04d}/collect/shards/shard_0.npz",
+                    f"gen_{b:04d}/train/weight_average_state.pt", f"openings_seen/through_gen_{b:04d}.npy",
+                    f"dup_sketch/through_gen_{b:04d}.npz", "probe.npz"):
+            assert sha(loop / rel) == sha(src / rel)
+            inodes += [os.stat(loop / rel).st_ino, os.stat(src / rel).st_ino]
+        assert not (loop / f"gen_{b:04d}/phase.json").exists()  # VN's seal stays in VN
+        vn_checks.check_carried_diagnostics(run, line)
+    assert len(set(inodes)) == 6 * 5  # three private copies of two sources
+    si = json.loads((run / "start.json").read_text())
+    for line in FORKS:
+        assert sum(q.stat().st_size for q in files(run / line)) == si["lineage_bytes"][line]
+    assert vo_checks.verify_prepared(run) == vo_checks.verify_prepared(run, quick=True) == receipt
+    target = run / "H/loop/gen_0003/train/model.pt"
+    target.write_text("edited")
+    with pytest.raises(ValueError, match="changed input"):
+        vo_checks.verify_prepared(run)
+
+
+@pytest.mark.usefixtures("l_on")
+def test_a_start_record_off_the_table_is_refused(tmp_path):
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    si = json.loads((run / "start.json").read_text())
+    assert vo_checks.registered(si)
+    for key, value in (("bases", {**FORKS, "H": 4}), ("n", {**si["n"], "H": 5}), ("lr", {**si["lr"], "L": LR}),
+                       ("source", {**si["source"], "H": "M"}), ("lines", ["M", "H"]), ("origin", 2),
+                       ("table", {k: v for k, v in si["table"].items() if k != "L"})):
+        assert not vo_checks.registered({**si, key: value}), key
+    with patch.object(vo_checks, "L_ON", False):  # another revision's table
+        assert not vo_checks.registered(si)
+        with pytest.raises(ValueError, match="start record"):
+            vo_checks.prepare(run)
+
+
+# ── One generation: the window, the settings, the learning rate ────────────
+
+
+@pytest.mark.usefixtures("l_on")
+def test_each_phase_continues_its_own_line_at_its_own_rate(tmp_path):
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    inherited = {**vmt._train_settings(0.25), "trunk_grad_probe": True}
+    for line, b in FORKS.items():
+        phase = vo_checks.VoPhase(run, line, b + 1)
+        lr = L_LR if line == "L" else LR
+        assert (phase.prev.name, phase.d.name, phase.base.name) == (f"gen_{b:04d}", f"gen_{b + 1:04d}", f"gen_{b:04d}")
+        assert phase.loop == run / line / "loop"
+        assert phase.start["base"] == b
+        assert (phase.lr, phase.train) == (lr, {**inherited, "lr": lr})
+        assert phase.parents["model"] == sha(p.run / SMALL[line]["source"] / f"loop/gen_{b:04d}/train/model.pt")
+        procs, searches = phase.PROCS, phase.SEARCHES
+        assert (procs, searches) == ((4, (200, 32)) if line == "H" else (6, (100, 16)))
+        assert phase.optimizer["param_group_lr"] == [lr, lr]
+        assert phase.optimizer["lr_schedule"]["eta_min"] == lr
+        changed = {"checkpoint": LR, "requested": L_LR}
+        assert phase.continued == ({"reapplied": True, "differed": {"peak_lr": changed, "lr_floor": changed},
+                                    "group_differed": []} if line == "L" else
+                                   {"reapplied": False, "differed": {}, "group_differed": []})
+        for g in (b, b + SMALL[line]["n"] + 1):
+            with pytest.raises(ValueError, match="outside registered generation range"):
+                vo_checks.VoPhase(run, line, g)
+        # past the fork: this run's pin, this line's settings, and nothing re-applied a second time
+        own = phase.train
+        for rev, settings, message in ((VN_REV, own, "unexpected git"), (OWN_REV, {**own, "lr": 0.0005}, "unexpected settings"),
+                                       *([(OWN_REV, inherited, "unexpected settings")] if line == "L" else [])):
+            vnt._own_generation(run, line, b + 1, rev, settings)
+            with pytest.raises(ValueError, match=message):
+                vo_checks.VoPhase(run, line, b + 2)
+        vnt._own_generation(run, line, b + 1, OWN_REV, own)
+        second = vo_checks.VoPhase(run, line, b + 2)
+        assert second.continued == {"reapplied": False, "differed": {}, "group_differed": []}
+        assert second.optimizer == phase.optimizer
+
+
+def _rates(lr: float, reapplied: bool, old: float = LR) -> tuple[dict, dict, dict]:
+    """(train manifest, summary, value-head record) as the learn step reads them off an optimizer at ``lr``."""
+    opt = {**OPTIMIZER, "base_lrs": [lr, lr], "param_group_lr": [lr, lr], "peak_lr": lr, "lr_floor": lr,
+           "lr_schedule": {**OPTIMIZER["lr_schedule"], "eta_min": lr},
+           "param_group_table": [{**g, "lr": lr} for g in OPTIMIZER["param_group_table"]]}
+    changed = {"checkpoint": old, "requested": lr}
+    check = {"reapplied": reapplied, "differed": {"peak_lr": changed, "lr_floor": changed} if reapplied else {},
+             "group_differed": [], "group_resolution": None}
+    return ({"config": {"realised": {"optimizer": opt}}},
+            {"realised_lr_param_groups": [lr, lr], "optimizer_continue_check": check},
+            {"final_effective_lr": [lr / 2, lr / 2], "peak_effective_lr": [lr / 2, lr / 2]})
+
+
+@pytest.mark.usefixtures("l_on")
+def test_the_halved_rate_is_proven_from_the_optimizers_own_record(tmp_path):
+    """L's first generation must show the rate re-applied once and both trainer groups and the value head at it; the
+    next must show it carried. Every way of accepting the setting and training at another rate is refused."""
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    phase = vo_checks.VoPhase(run, "L", 5)
+    # the optimizer's own numbers after set_peak_lr's rescaling differ from the request in the last digit at most
+    rescaled = LR * (L_LR / LR)
+    phase.check_rates(*_rates(rescaled, True), 0.5)
+    assert phase.rates == {"trunk": [rescaled] * 2, "value_head": [L_LR / 2] * 2, "reapplied": True}
+    good = _rates(L_LR, True)
+    floor = {**good[0]["config"]["realised"]["optimizer"], "lr_floor": LR}
+    for bad in (
+            _rates(LR, False),                                                            # the old rate kept
+            _rates(L_LR, False),                                                          # no record of the change
+            (good[0], {**good[1], "realised_lr_param_groups": [LR, LR]}, good[2]),        # the groups at the old rate
+            (good[0], {**good[1], "realised_lr_param_groups": [L_LR, LR]}, good[2]),      # one of them
+            ({"config": {"realised": {"optimizer": floor}}}, *good[1:]),                  # the schedule's floor
+            (*good[:2], {k: [LR / 2] * 2 for k in good[2]}),                              # the value head's old rate
+            (*good[:2], {k: [L_LR] * 2 for k in good[2]}),                                # ... its multiplier gone
+            _rates(L_LR, True, old=0.0005)):                                              # halved from another rate
+        with pytest.raises(ValueError, match="unexpected"):
+            phase.check_rates(*bad, 0.5)
+    vnt._own_generation(run, "L", 5, OWN_REV, phase.train)
+    second = vo_checks.VoPhase(run, "L", 6)
+    second.check_rates(*_rates(L_LR, False), 0.5)
+    with pytest.raises(ValueError, match="unexpected reapplied"):
+        second.check_rates(*_rates(L_LR, True), 0.5)  # re-applied every generation: the carried rate was not L's
+    with pytest.raises(ValueError, match="unexpected"):
+        second.check_rates(*_rates(L_LR / 2, False), 0.5)  # halved again
+    # the other lines accept the parent's rate alone
+    for line in ("M", "H"):
+        own = vo_checks.VoPhase(run, line, FORKS[line] + 1)
+        own.check_rates(*_rates(LR, False), 0.5)
+        with pytest.raises(ValueError, match="unexpected"):
+            own.check_rates(*_rates(L_LR, True), 0.5)
+
+
+@pytest.mark.usefixtures("l_on")
+def test_the_generation_check_rejects_vns_target_line_and_reports_the_rates(tmp_path):
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    for line, b in FORKS.items():
+        phase = vo_checks.VoPhase(run, line, b + 1)
+        good = {**vnt._weighting(b + 1), **vnt._summary({}, b + 1, base=b)}
+        phase.check_train_extra(good)
+        assert phase.lever == vn_checks.lever_live(line, "M", good, (b, b + 1), b)
+        with pytest.raises(ValueError, match=line):
+            phase.check_train_extra({**vnt._weighting(b + 1), **vnt._summary(vnt.SHORT, b + 1, base=b)})
+        with patch.object(vn_checks.VmPhase, "train_check", lambda self, games: {"games": 1}):
+            phase.rates = {"trunk": [1.0]}
+            assert phase.train_check({})["lever"]["rates"] == {"trunk": [1.0]}
+
+
+@pytest.mark.parametrize(("line", "lr"), [("M", LR), ("L", L_LR), ("H", LR)])
+def test_the_childs_train_settings_hold_the_lines_rate_and_no_lever(line, lr):
+    from scripts import rl_vn_phase
+
+    base = vnt._child_phase(line, "M", {})
+    t = rl_vn_phase.train_settings(base._replace(train={**base.train, "lr": lr}, lr=lr))  # pyright: ignore[reportArgumentType]
+    assert (t.lr, t.value_head_lr_mult, t.lr_floor, t.lr_schedule) == (lr, 0.5, None, "flat")
+    with pytest.raises(ValueError, match="train settings"):  # the registered rate not in the settings object
+        rl_vn_phase.train_settings(base._replace(train={**base.train, "lr": 0.0005}, lr=lr))  # pyright: ignore[reportArgumentType]
+
+
+def _real_boundaries(tmp: Path) -> dict:
+    """A parent record whose boundary manifests carry settings this revision's classes really record."""
+    from chess_anti_engine.simple_rl import collect, learn
+
+    arch = {"input_history_encoding": "none", "input_extra_features": "v2_threats"}
+    ts = {**learn.recorded_settings(learn.TrainSettings(lr=LR)), "trunk_grad_probe": True}
+    lines = {}
+    for line, v in vo_checks.roster().items():
+        b = FORKS.get(line, 4)
+        gen = tmp / v["source"] / f"gen_{b:04d}"
+        if not gen.exists():
+            shape: dict[str, Any] = vnt.DEEP if v["source"] == "H" else vnt.SHALLOW
+            cs = collect.CollectSettings(games=3840, full_prob=0.25, **shape)
+            configs = collect.build_configs(cs, arch, gen / "collect/starts.txt")
+            put(gen / "collect/manifest.json", {"config": {
+                "settings": cs.recorded_settings(),
+                "dataclasses": json.loads(json.dumps(collect.recorded_dataclasses(configs)))}})
+            put(gen / "train/manifest.json", {"config": {"arch": arch, "settings": ts}})
+        lines[line] = {"loop": str(tmp / v["source"]), "base": b, "source": v["source"], "vk_source": "M"}
+    return {"lines": lines}
+
+
+@pytest.mark.usefixtures("l_on")
+def test_every_lines_settings_validate_record_and_build_the_expected_dataclasses(tmp_path, monkeypatch):
+    """The claim's check on real settings objects, for this run's lines and for a row with a collect change."""
+    monkeypatch.setitem(vo_checks.TABLE, "R", R_ROW)
+    table, parent = vo_checks.roster(), _real_boundaries(tmp_path)
+    assert set(table) == {"M", "L", "H", "R"}
+    vo_checks.settings_round_trip(parent, table)
+    for line, edit in (("R", {"recorded": {"search": {"gumbel_topk": 8}}}), ("L", {"train": {"lr": -1.0}}),
+                       ("L", {"train": {"w_short_value": 0.25}}), ("H", {"collect": {"simz": 1}}),
+                       ("H", {"collect": {"sims": 100}})):
+        with pytest.raises((ValueError, TypeError)):
+            vo_checks.settings_round_trip(parent, {**table, line: {**table[line], **edit}})
+
+
+def test_a_real_optimizer_restored_at_half_the_rate_gives_the_record_l_must_show(tmp_path):
+    """The learn step's own restore on a tiny net: one phase at the parent's rate, then two at L's. What it records
+    is exactly what VoPhase demands of L's first and second generations."""
+    from chess_anti_engine.simple_rl.learn import TrainSettings, build_trainer, continue_optimizer, realised_optimizer
+    from scripts.vlc_checks import near, realised_optimizer as at_rate
+    from tests.simple_rl_helpers import tiny_model_config
+
+    def trainer(lr: float):
+        s = TrainSettings(device="cpu", lr=lr, mirror_prob=0.0, reapply_optimizer_hparams=True)
+        return build_trainer(tiny_model_config(), s, log_dir=None), s
+
+    first, _ = trainer(LR)
+    parent = json.loads(json.dumps(realised_optimizer(first)))
+    first.save(tmp_path / "parent.pt")
+    expected = at_rate({"config": {"realised": {"optimizer": parent}}}, L_LR)
+    for source, saved, reapplied in (("parent.pt", "one.pt", True), ("one.pt", "two.pt", False)):
+        t, s = trainer(L_LR)
+        record = json.loads(json.dumps(continue_optimizer(t, tmp_path / source, s)))
+        changed = {"checkpoint": LR, "requested": L_LR}
+        near(record, reapplied=reapplied, group_differed=[],
+             differed={"peak_lr": changed, "lr_floor": changed} if reapplied else {})
+        got = json.loads(json.dumps(realised_optimizer(t)))
+        near({k: got[k] for k in expected if k != "grad_clip"}, **{k: v for k, v in expected.items() if k != "grad_clip"})
+        t.save(tmp_path / saved)
+
+
+# ── Work lost without a job record ─────────────────────────────────────────
+
+S = 10**9
+
+
+def _lost_run(tmp: Path, *, active: bool, log: bool, output: bool, boot: str = "after") -> Path:
+    """A run whose attempt 0 ended inside H-383 at 1,000 to 1,506 s; attempt 1 started at 2,000 s, 311 s after the
+    host's boot (so the host booted at 1,689 s)."""
+    run = tmp / "VN-20261219"
+    aside = []
+    put(run / "attempts/00.json", {"k": 0, "wall": 100 * S, "mono": 50 * S, "boot": "before", "aside": []})
+    (run / "jobs").mkdir()
+    put(run / "jobs/H-382_a00_0.json", {"attempt": 0, "done": 990 * S, "code": 0, "recovered": None})
+
+    def at_time(rel: str, text: str, at: int) -> None:
+        vmt._file(run / "aside/01" / rel, text)
+        os.utime(run / "aside/01" / rel, ns=(at * S, at * S))
+
+    if active:
+        at_time("active.json", json.dumps({"label": "H-383"}), 1000)
+        aside.append("active.json")
+    if log:
+        at_time("jobs/H-383_a00_0.log", "log", 1003)
+        aside.append("jobs/H-383_a00_0.log")
+    if output:
+        at_time("H/loop/gen_0383/collect/shards/a", "x", 1400)
+        at_time("H/loop/gen_0383/collect/b", "x", 1506)
+        aside.append("H/loop/gen_0383")
+    put(run / "attempts/01.json", {"k": 1, "wall": 2000 * S, "mono": 311 * S, "boot": boot, "aside": aside})
+    return run
+
+
+def test_a_host_loss_is_bounded_by_the_files_and_the_boot(tmp_path):
+    """The shape and numbers of VN's: the open request, the log and the partial output, then a reboot."""
+    out = vo_checks.unrecorded_losses(_lost_run(tmp_path, active=True, log=True, output=True))
+    assert out == [{"label": "H-383", "line": "H", "generation": 383, "attempt": 0, "found_by_attempt": 1,
+                    "at_least_ns": 506 * S, "at_most_ns": 689 * S, "start": "open request", "end": "host boot"}]
+    assert vo_checks.loss_bounds(out) == [506 * S, 689 * S]
+
+
+@pytest.mark.parametrize(("kw", "least", "most", "start", "end"), [
+    ({"active": True, "log": True, "output": True, "boot": "before"}, 506, 1000, "open request", "next attempt"),
+    ({"active": True, "log": False, "output": False}, 0, 689, "open request", "host boot"),  # lost at the launch
+    # lost between the child's end and its record: only the files' own span, and the gap after the last record
+    ({"active": False, "log": True, "output": True}, 503, 699, "unknown, after the last recorded job", "host boot"),
+])
+def test_losses_with_less_evidence_are_bounded_wider(tmp_path, kw, least, most, start, end):
+    out = vo_checks.unrecorded_losses(_lost_run(tmp_path, **kw))
+    assert [(x["at_least_ns"], x["at_most_ns"], x["start"], x["end"]) for x in out] == [(least * S, most * S, start, end)]
+
+
+def test_a_recorded_stop_and_a_recovered_job_are_not_losses(tmp_path):
+    # a pause or a failed child: its record exists, and only its partial output was moved
+    run = _lost_run(tmp_path / "a", active=False, log=False, output=True)
+    assert vo_checks.unrecorded_losses(run) == []
+    # the child had finished: the resume leaves its log and output in place and seals the job from them
+    run = _lost_run(tmp_path / "b", active=True, log=False, output=False)
+    log = run / "jobs/H-383_a00_0.log"
+    log.write_text("log")
+    assert vo_checks.unrecorded_losses(run) == []  # before the resume has written the record
+    put(log.with_suffix(".json"), {"attempt": 0, "done": 1506 * S, "recovered": {"by_attempt": 1}})
+    assert vo_checks.unrecorded_losses(run) == []
+    # an earlier attempt at the same job with its own record does not hide the loss
+    vnt._rewrite(log.with_suffix(".json"), lambda r: r.update(recovered=None, code=8))
+    assert [x["label"] for x in vo_checks.unrecorded_losses(run)] == ["H-383"]
+
+
+def test_vns_own_counters_read_zero_for_the_same_loss(tmp_path):
+    """The defect: VN's end record has no entry for the lost attempt, so its counters show nothing. They still do
+    (VN's sealed run must verify as it was sealed); the loss is read from the files instead."""
+    p = _vn_parent(tmp_path)
+    end = json.loads((p.run / "end.json").read_text())
+    assert all(v["lost_ns"] == 0 for v in vn_checks.elapsed_by_line(end["jobs"], ["M", "T", "H"]).values())
+    lost = _lost_run(tmp_path / "x", active=True, log=True, output=True)
+    (p.run / "aside").rmdir()
+    (lost / "aside").rename(p.run / "aside")
+    (lost / "attempts/01.json").rename(p.run / "attempts/01.json")
+    out = _boundary(p)["lines"]
+    assert out["M"]["history_unrecorded"] == []
+    assert vo_checks.loss_bounds(out["H"]["history_unrecorded"]) == [506 * S, 689 * S]
+
+
+@pytest.mark.usefixtures("l_on")
+def test_job_time_is_counted_from_vns_fork(tmp_path):
+    p = _vn_parent(tmp_path)
+    si = json.loads((_vo_run(tmp_path, p) / "start.json").read_text())
+
+    def job(name, code, ns, recovered=None):
+        return {"name": name, "code": code, "ns": ns, "recovered": recovered, "interrupted": None}
+
+    jobs = [job("I_a00_0", 0, 7), job("M-5_a00_0", 8, 3), job("M-5_a00_1", 0, 100), job("L-5_a00_0", 0, 110),
+            job("H-4_a00_0", -15, 40), job("H-4_a01_0", 0, 205), job("M-6_a01_0", 0, 101)]
+    times = vo_checks.job_times(si, jobs)
+    assert times["M"] == {g: _vn_ns("M", g) for g in (2, 3, 4)} | {5: 100, 6: 101}
+    assert times["L"] == {g: _vn_ns("M", g) for g in (2, 3, 4)} | {5: 110}  # L shares M's history
+    assert times["H"] == {g: _vn_ns("H", g) for g in (2, 3)} | {4: 205}
+    loss = {"line": "H", "generation": 4, "at_least_ns": 20, "at_most_ns": 30}
+    out = vo_checks.elapsed(si, jobs, [loss])
+    h = sum(_vn_ns("H", g) for g in (2, 3))
+    assert out["H"] == {
+        "this_run": {"job_ns": 205, "generations": 1, "lost_ns": 40, "unrecorded_lost_ns": [20, 30]},
+        "since_origin": {"job_ns": h + 205, "generations": 3, "lost_ns": 40, "unrecorded_lost_ns": [20, 30]}}
+    assert out["M"]["since_origin"] == {"job_ns": sum(times["M"].values()), "generations": 5, "lost_ns": 0,
+                                        "unrecorded_lost_ns": [0, 0]}
+    assert vo_checks.lost_ns(jobs, "H") == {4: 40}
+    assert vo_checks.lost_ns(jobs, "M") == {}  # a refusal is not work
+    unknown = vo_checks.elapsed(si, [*jobs, job("H-5_a01_0", None, None, "start unknown")], [])
+    assert unknown["H"]["since_origin"]["job_ns"] is None
+    for bad in (job("H-3_a00_0", 0, 1),):  # a job of a generation VN made
+        with pytest.raises(ValueError, match="job time history"):
+            vo_checks.job_times(si, [*jobs, bad])
+
+
+# ── Authorization and the claim ────────────────────────────────────────────
+
+
+@pytest.mark.usefixtures("l_on")
+def test_authorization_writes_the_registered_start_record(tmp_path):
+    p = _vn_parent(tmp_path)
+    a = _authorized(tmp_path, p)
+    assert a["lines"] == ["M", "L", "H"]
+    assert (a["bases"], a["origin"]) == (FORKS, ORIGIN)
+    assert (a["lr"], a["mult"]) == ({"M": LR, "L": L_LR, "H": LR}, 0.5)
+    assert (a["n"], a["source"]) == ({"M": 6, "L": 6, "H": 4}, {"M": "M", "L": "M", "H": "H"})
+    assert "base" not in a  # nothing may take one fork for every line's
+    assert a["common"] == {"trunk_grad_probe": True}
+    assert a["lineage_bytes"]["M"] == a["lineage_bytes"]["L"] > a["lineage_bytes"]["H"] > 0
+    assert vo_checks.registered(json.loads(json.dumps(vn_control.start(a, 10, 0, 0, "b"))))
+    with patch.object(vo_checks, "L_ON", False):
+        assert _authorized(tmp_path, p)["lines"] == ["M", "H"]
+
+
+def test_the_supervisor_is_vns_with_its_own_names():
+    argv = vo_control.canonical("resume", "/p.json", "ab", "cd")
+    assert argv == ["-IB", str(vo_control.CONTROL), "resume", "--permit", "/p.json", "--sha256", "ab", "--start-sha256", "cd"]
+    assert vo_control.CONTROL.name == "vo_control.py"
+    run, base = vo_control.Run, vn_control.Run
+    assert (run.TOOL, run.TAG, run.PHASE.name, run.CONTROL) == ("rl_vo_phase", "VO", "rl_vo_phase.py", vo_control.CONTROL)
+    assert (base.TOOL, base.TAG, base.PHASE.name, base.CONTROL) == ("rl_vn_phase", "VN", "rl_vn_phase.py", vn_control.CONTROL)
+    assert run.CHECKS is vo_checks
+    assert base.CHECKS is vn_checks
+    # everything else is VN's own code, so VN's launch, stop and recovery tests cover this run
+    assert {k for k in vars(run) if not k.startswith("__")} == {"CONTROL", "PHASE", "TOOL", "TAG", "CHECKS", "planned", "finish"}
+    for name in ("jobs", "start", "run"):
+        assert name not in vars(run)
+    assert vn_control.private_run(Path("/tmp").resolve() / "VO-20261220", Path("/b"), Path("/tmp/VN-20261219"), "VO")
+    assert not vn_control.private_run(Path("/tmp").resolve() / "VN-20261220", Path("/b"), Path("/tmp/VN-20261219"), "VO")
+
+
+def test_claim_disk_is_one_copy_per_line_and_every_generation_job(monkeypatch):
+    gib, mib = 2**30, 2**20
+    for on, jobs_, copies in ((False, 77, 2), (True, 125, 3)):
+        table = _registered_table(monkeypatch, on)
+        jobs = vo_control.plan_of({"table": table, "bases": {k: REAL_BASES[k] for k in table}, "lines": list(table)})
+        need = vn_control.claim_bytes(jobs, dict.fromkeys(table, 5 * gib))
+        assert need == copies * 5 * gib + gib + jobs_ * 640 * mib + 300 * mib + 10 * gib
+
+
+def test_the_claim_refuses_before_the_permit_is_used(tmp_path, monkeypatch, host):
+    p = _vn_parent(tmp_path)
+    a = _authorized(tmp_path, p)
+    opened = []
+    monkeypatch.setattr(vn_control, "open_run", lambda si, argv, kind: opened.append((si, kind)) or 0)
+    for closed in (False, 1, "yes", None):  # only the literal True opens it
+        monkeypatch.setattr(vo_checks, "SMOKE_CONFIRMED", closed)
+        with pytest.raises(ValueError, match="no pre-launch smoke"):
+            vo_control.claim(a, [])
+    monkeypatch.setattr(vo_checks, "SMOKE_CONFIRMED", True)
+    need = vn_control.claim_bytes(vo_control.plan_of(a), a["lineage_bytes"])
+    host["disk"] = need - 1
+    with pytest.raises(ValueError, match="GiB free"):
+        vo_control.claim(a, [])
+    host["disk"] = need
+    again = {**a, "parent": json.loads(json.dumps(a["parent"]))}
+    again["parent"]["lines"]["H"]["base"] = 2
+    with pytest.raises(ValueError, match="does not fork its lineage's last generation"):
+        vo_control.claim(again, [])
+    assert opened == []
+    assert vo_control.claim(a, []) == 0
+    (si, kind), = opened
+    assert kind is vo_control.Run
+    assert vo_checks.registered(si)
+    assert not (tmp_path / "permit.used").exists()
+
+
+# ── The walk: forks at different generations, a host loss, resume, recount ──
+
+OK_LOG = "gpu_gate: rl_vo_phase: OK\nVO_ADMITTED\n"
+
+
+class HostLoss(BaseException):
+    """The supervisor is gone: nothing after the raise in the launch runs, no record is written."""
+
+
+class _Walk:
+    """The whole small schedule with simulated launches: no process starts and nothing is signalled; every
+    supervisor check other than the generation audit and the fork copies runs. ``lost``: jobs in which the
+    supervisor dies with the child unfinished; ``finished``: jobs in which it dies just after the child finished."""
+
+    def __init__(self, tmp_path: Path, lost: tuple[str, ...] = (), finished: tuple[str, ...] = (),
+                 wrong: dict[str, int] | None = None):
+        self.launched: list[str] = []
+        lose, finish, wrong = set(lost), set(finished), wrong or {}
+        p = _vn_parent(tmp_path)
+        self.a = a = _authorized(tmp_path, p)
+        self.run = run = Path(a["run"])
+        self.permit = Path(a["permit"])
+        self.si = si = vn_control.start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), vm_control.boot_id())
+        for name in ("jobs", "identity", "attempts", "aside"):
+            (run / name).mkdir(parents=True)
+        put(run / "start.json", si)
+        put(run / "prepared.json", {})
+        (run / "supervisor.lock").write_text("")
+        self.permit.with_suffix(".used").write_text("")
+        self.start_hash = sha(run / "start.json")
+        put(run / "attempts/00.json", {
+            "k": 0, "pid": si["pid"], "wall": si["wall"], "mono": si["mono"], "boot": si["boot"], "aside": [],
+            "argv": vo_control.canonical("run", str(self.permit), a["pin"]), "start": self.start_hash})
+        for line, b in a["bases"].items():
+            for g in range(b + 1):
+                (run / line / "loop" / f"gen_{g:04d}").mkdir(parents=True)
+        walk = self
+
+        def launch(self, request, log, _reserve, _need):
+            label = request["label"]
+            walk.launched.append(label)
+            wall, begin = time.time_ns(), time.monotonic_ns()
+            put(self.run / "active.json", request)
+            log.write_text(OK_LOG)
+            spec = next(j for j in self.plan if j["label"] == label)
+            target = self.dest(spec) / vm_control.completion_file(spec)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            time.sleep(0.002)
+            if spec["kind"] == "generation":
+                (self.dest(spec) / "collect").mkdir()
+                (self.dest(spec) / "collect/games.jsonl").write_text(json.dumps({"of": self.si["source"][spec["line"]]}) + "\n")
+            if label in lose:
+                lose.discard(label)
+                raise HostLoss
+            target.write_text("{}")
+            if label in finish:
+                finish.discard(label)
+                raise HostLoss
+            (self.run / "active.json").unlink()
+            return {"request": request, "wall": wall, "begin": begin, "end": time.monotonic_ns(),
+                    "done": time.time_ns(), "code": 0, "log": sha(log), "interrupted": None, "attempt": request["attempt"]}
+
+        self.patches: list[Any] = [
+            patch.object(vo_control.Run, "launch", launch),
+            patch.object(vo_control.Run, "prepared", lambda self: {"prepared": True}),
+            patch.object(vn_control.tc, "source", lambda si: None),
+            patch.object(vn_control.tc, "verify_actor", self._verify),
+            patch.object(vn_control, "identity_compare", lambda si: {"same": True, "differences": []}),
+            patch.object(vo_checks, "check_generation",
+                         lambda run, line, g: vnt._row(line, g, wrong=wrong.get(line, 0))),
+        ]
+        self.verified: set[tuple[str, str]] = set()
+
+    def _verify(self, dest, g, _gate, base) -> None:
+        self.verified.add((dest.parent.parent.name, base.name))
+        assert dest.name == f"gen_{g:04d}"
+
+    def __enter__(self):
+        for p in self.patches:
+            p.start()
+        return self
+
+    def __exit__(self, *exc):
+        for p in reversed(self.patches):
+            p.stop()
+
+    def execute(self) -> int:
+        return vn_control.execute(self.si, vo_control.Run)
+
+    def resume(self) -> int:
+        argv = vo_control.canonical("resume", str(self.permit), self.a["pin"], self.start_hash)
+        return vn_control.resume(self.a, self.start_hash, argv, vo_control.Run)
+
+    def recount(self) -> dict:
+        return vo_control.recount(self.a, sha(self.run / "end.json"))
+
+
+WALK = ["I", "M-5", "M-6", "H-4", "M-7", "H-5", "M-8", "M-9", "H-6", "M-10", "H-7"]
+WALK_L = ["I", "M-5", "L-5", "M-6", "L-6", "H-4", "M-7", "L-7", "H-5", "M-8", "L-8", "M-9", "L-9", "H-6", "M-10", "L-10",
+          "H-7"]
+
+
+def test_the_walk_ends_each_line_at_its_own_last_generation(tmp_path, capsys):
+    with _Walk(tmp_path) as w:
+        assert w.execute() == 0
+        assert w.launched == WALK
+        out = w.recount()
+        assert w.verified == {("M", "gen_0004"), ("H", "gen_0003")}
+    end = json.loads((w.run / "end.json").read_text())
+    assert (end["host_losses"], out["host_lost_ns"]) == ([], [0, 0])
+    assert {k: v["generation"] for k, v in out["continue_from"].items()} == {"M": 10, "H": 7}
+    assert out["continue_from"]["H"]["seal"] == sha(w.run / "H/loop/gen_0007/phase.json")
+    assert (out["continue_from"]["H"]["source"], out["continue_from"]["H"]["lr"]) == ("H", LR)
+    lines = out["elapsed"]["lines"]
+    assert out["elapsed"]["origin"] == ORIGIN
+    assert (lines["M"]["this_run"]["generations"], lines["M"]["since_origin"]["generations"]) == (6, 9)
+    assert (lines["H"]["this_run"]["generations"], lines["H"]["since_origin"]["generations"]) == (4, 6)
+    own = lines["H"]["this_run"]["job_ns"]
+    assert lines["H"]["since_origin"]["job_ns"] == own + sum(_vn_ns("H", g) for g in (2, 3))
+    assert [r["generation"] for r in out["health"]["H"]] == [4, 5, 6, 7]
+    text = capsys.readouterr().out
+    assert "lost without a job record" not in text
+    assert [json.loads(x[7:])["line"] for x in text.splitlines() if x.startswith("health ")][:3] == ["M", "M", "H"]
+
+
+@pytest.mark.usefixtures("l_on")
+def test_the_walk_with_l_reports_its_first_collect_as_ms_own(tmp_path):
+    with _Walk(tmp_path) as w:
+        assert w.execute() == 0
+        assert w.launched == WALK_L
+        out = w.recount()
+        first = out["first_generation_games"]
+        assert first["equal"] is True
+        assert {k: set(v) for k, v in first["by_source"].items()} == {"M": {"M", "L"}, "H": {"H"}}
+        (w.run / "L/loop/gen_0005/collect/games.jsonl").write_text('{"of": "x"}\n')
+        assert vo_control.first_generation_games(w.run, w.si)["equal"] is False
+    assert out["continue_from"]["L"]["settings"] == {"trunk_grad_probe": True, "lr": L_LR}
+
+
+@pytest.mark.parametrize("at", ["I", "M-6", "H-4", "H-7"])
+def test_a_host_loss_is_replayed_and_reported(tmp_path, capsys, at):
+    """The supervisor dies inside one job. The resume replays that job and goes on in order; the loss is printed at
+    the resume and sealed with its bounds, and the job times hold the replay alone."""
+    with _Walk(tmp_path, lost=(at,)) as w:
+        with pytest.raises(HostLoss):
+            w.execute()
+        capsys.readouterr()
+        assert w.resume() == 0
+        k = WALK.index(at)
+        assert w.launched == WALK[:k + 1] + WALK[k:]
+        assert f"lost without a job record: {at} in attempt 0" in capsys.readouterr().out
+        out = w.recount()
+    (loss,) = out["host_losses"]
+    line, _, g = at.partition("-")
+    assert (loss["label"], loss["line"], loss["generation"]) == (at, line if g else None, int(g) if g else None)
+    assert (loss["attempt"], loss["found_by_attempt"], loss["start"], loss["end"]) == (0, 1, "open request", "next attempt")
+    assert 0 < loss["at_least_ns"] <= loss["at_most_ns"] or at == "I"
+    assert out["host_lost_ns"] == [loss["at_least_ns"], loss["at_most_ns"]]
+    assert out["interrupted_ns"] == 0  # the old counter still cannot see it
+    for x, v in out["elapsed"]["lines"].items():
+        assert v["this_run"]["unrecorded_lost_ns"] == (out["host_lost_ns"] if x == line else [0, 0])
+        assert v["this_run"]["generations"] == w.si["n"][x]
+    trace = json.loads((w.run / "end.json").read_text())["jobs"]
+    assert [j["name"] for j in trace if j["name"].startswith(at + "_")] == [f"{at}_a01_0"]
+
+
+def test_a_job_that_finished_before_the_loss_is_sealed_and_not_a_loss(tmp_path, capsys):
+    with _Walk(tmp_path, finished=("H-5",)) as w:
+        with pytest.raises(HostLoss):
+            w.execute()
+        assert w.resume() == 0
+        assert w.launched == WALK  # never replayed
+        out = w.recount()
+    assert "lost without a job record" not in capsys.readouterr().out
+    assert out["host_losses"] == []
+    assert list(out["recovered_jobs"]) == ["H-5_a00_0"]
+
+
+def test_two_losses_are_two_entries(tmp_path):
+    with _Walk(tmp_path, lost=("M-7", "H-5")) as w:
+        for step in (w.execute, w.resume):
+            with pytest.raises(HostLoss):
+                step()
+        assert w.resume() == 0
+        out = w.recount()
+    assert [(x["label"], x["attempt"]) for x in out["host_losses"]] == [("M-7", 0), ("H-5", 1)]
+
+
+def test_a_lost_file_changes_the_recount(tmp_path):
+    """The bounds are evidence in the end seal: the recount reads them again from the files."""
+    with _Walk(tmp_path, lost=("H-4",)) as w:
+        with pytest.raises(HostLoss):
+            w.execute()
+        assert w.resume() == 0
+        os.utime(w.run / "aside/01/active.json", ns=(1, 1))
+        with pytest.raises(ValueError, match="inconsistent execution"):
+            w.recount()
+
+
+@pytest.mark.usefixtures("l_on")
+def test_hs_and_ls_false_resignation_stops_end_that_line_only(tmp_path):
+    with _Walk(tmp_path, wrong={"L": 60}) as w:
+        assert w.execute() == 0
+        assert [x for x in w.launched if x.startswith("L-")] == ["L-5"]
+        assert [x for x in w.launched if not x.startswith("L-")] == WALK
+        out = w.recount()
+    assert out["stopped_lines"] == {"L": 5}
+    assert set(out["continue_from"]) == {"M", "H"}
+
+
+def test_the_controls_false_resignation_stop_is_terminal(tmp_path):
+    with _Walk(tmp_path, wrong={"M": 60}) as w:
+        assert w.execute() == vm_control.EXIT_STOPPED
+        assert w.launched == ["I", "M-5"]
+
+
+# ── The child ──────────────────────────────────────────────────────────────
+
+
+def test_the_child_passes_its_own_gate_under_its_own_name(monkeypatch, capsys):
+    """The shared child command runs with this run's checks, audit and gate; the gate's markers are the ones this
+    run's supervisor demands."""
+    from types import SimpleNamespace
+
+    from scripts import rl_vo_phase
+
+    seen = []
+    monkeypatch.setattr(rl_vo_phase, "require_gpu_idle", lambda tool, device: seen.append((tool, device)) or
+                        SimpleNamespace(status="OK"))
+    for name in ("CAE_ALLOW_BUSY_GPU", "CAE_GPU_GATE_PASSED"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(rl_vo_phase, "ENV_TEST", "VO_TEST_NOT_SET")
+    with patch.dict("sys.modules"):
+        import sys
+
+        sys.modules.pop("torch", None)
+        rl_vo_phase.gate()
+    assert seen == [("rl_vo_phase", "cuda")]
+    assert capsys.readouterr().out == "VO_ADMITTED\n"
+    assert vn_control.admitted(OK_LOG, vo_control.TOOL, vo_control.TAG)
+    assert not vn_control.admitted(OK_LOG)  # not VN's child
+
+
+def test_m_and_h_carry_no_lever_of_vk():
+    """M's and H's VK source is M, which carries no lever: the settings the audit demands of them are the probe."""
+    assert vk_checks.LEVERS["M"] == {}
+    assert vn_checks.lever_values("L", "M") == {**vk_checks.OFF, **vk_checks.COMMON}

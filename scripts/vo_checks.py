@@ -1,0 +1,500 @@
+"""VO: the run after VN. VN's main line M and its deeper-collection line H, continued from their own last generations.
+
+The parent is a sealed VN run, named in the permit with its end seal and its panel decision file. The lines are the
+rows of ``TABLE``; each continues one VN line from that line's own last generation, so the lines fork at different
+generations (``bases``):
+
+  M  VN's M, unchanged (the control and main line): generations 400 to 447.
+  H  VN's H, unchanged (32 / 200 searches, four processes): generations 389 to 417.
+  L  VN's M with the learning rate halved to 1.25e-4 at the fork (the value head keeps 0.5 of it): generations 400 to
+     447. Off unless ``L_ON`` is True at the revision the permit pins.
+
+A row may change collect settings and the learning rate, nothing else: any other train setting needs a check that it
+acted, which is code. Elapsed job time is counted from VN's own fork (``origin``), reading VN's sealed job times, so
+a line's total covers the whole stretch in which the lines differed.
+
+VN is authenticated from its own sealed files. VK and VM, the runs before it, are not read: what VN's supervisor
+checked against them at its claim is taken from VN's start record. CPU only.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from pathlib import Path
+
+from scripts import vk_checks, vm_checks, vn_checks
+from scripts.tied_phase_checks import _seed, expect, require
+from scripts.tied_prepare import ROLES, check, files, read, sha
+from scripts.vlc_checks import close, realised_optimizer
+from scripts.vm_checks import CONTINUED, LR, recipe
+from scripts.vn_checks import JOB, LABEL, VnPhase, elapsed_by_line, fork, generation_ns
+
+RUN_PREFIX = "VO"
+PARENT_KIND = "VN"
+PARENT_FIELDS = {"run", "end_sha256", "decision"}
+CONTROL = "M"
+TRAIN_CHANGES = {"lr"}  # the train settings a row may change: VoPhase proves the rate from the live optimizer
+
+
+# ── The lines table ────────────────────────────────────────────────────────
+
+
+def row(source: str, n: int, *, collect: dict | None = None, recorded: dict | None = None,
+        train: dict | None = None) -> dict:
+    """One line: the VN line it continues, its generation count, and what it changes of that line's recorded
+    settings. ``recorded``: where a changed collect setting shows in the collect manifest's dataclasses
+    (section -> field -> value), written out here because the generation audit compares against it."""
+    return {"source": source, "n": n, "collect": collect or {}, "recorded": recorded or {}, "train": train or {}}
+
+
+N = 48
+TABLE: dict[str, dict] = {  # in the order of a round; a line with fewer generations than N is placed by ``schedule``
+    "M": row("M", N),
+    "L": row("M", N, train={"lr": 0.000125}),
+    "H": row("H", 29),
+}
+LINES: tuple[str, ...] = tuple(TABLE)
+# Whether L runs, fixed by the revision the permit pins. The owner has not approved L: turning it on is an amendment
+# of the record, made before the claim.
+L_ON: bool = False
+OPTIONAL = ("L",)
+# Set by the commit that records the pre-launch smoke ("What a smoke must show" in the record). The claim refuses
+# without it.
+SMOKE_CONFIRMED: bool = False
+
+
+def roster() -> dict[str, dict]:
+    """The run's lines in round order: the table without an optional line that is off."""
+    return {k: json.loads(json.dumps(v)) for k, v in TABLE.items() if L_ON is True or k not in OPTIONAL}
+
+
+def admissible(table: dict[str, dict]) -> bool:
+    """A table this module can run and audit: the unchanged control first, every line from a VN line with a full
+    recipe here, generation counts the schedule can place and the panel can read, no train change but the rate, and
+    every collect change shown in the recorded dataclasses."""
+    return (next(iter(table), None) == CONTROL and table[CONTROL] == row(CONTROL, table[CONTROL]["n"])
+            and all(re.fullmatch("[A-Z]", k) and k != "I" and v["source"] in (CONTROL, "H") for k, v in table.items())
+            and all(type(v["n"]) is int and 4 <= v["n"] <= table[CONTROL]["n"] for v in table.values())
+            and all(set(v["train"]) <= TRAIN_CHANGES and bool(v["collect"]) == bool(v["recorded"])
+                    for v in table.values()))
+
+
+def rate(line: dict) -> float:
+    return line["train"].get("lr", LR)
+
+
+def line_settings(line: dict, collect: dict, train: dict) -> tuple[dict, dict]:
+    """(collect, train) settings every generation of a line records: its fork boundary's, plus the row's change."""
+    return {**collect, **line["collect"]}, {**train, **line["train"]}
+
+
+def expected_dataclasses(line: dict, parent: dict) -> dict:
+    """The collect manifest's recorded dataclasses for a line: the fork boundary's with the row's ``recorded``."""
+    out = json.loads(json.dumps(parent))
+    for section, changed in line["recorded"].items():
+        for name, value in changed.items():
+            require(name in out[section] and out[section][name] != value, f"recorded {section}.{name}")
+            out[section][name] = value
+    return out
+
+
+def schedule(table: dict[str, dict], bases: dict[str, int]) -> list[tuple[str, int]]:
+    """Every generation job in order, fixed by the table and the forks alone. Round r = 1..N runs generation
+    ``bases[line] + r`` of every line with N generations, in table order; the k-th of a line with n < N follows the
+    round r = ceil(k * N / n), in which the others have just completed that share of theirs. With n <= N a round
+    holds at most one generation of each line and every line ends with the last round."""
+    require(admissible(table) and set(bases) == set(table), "lines table")
+    rounds = table[CONTROL]["n"]
+    place = {line: {math.ceil(k * rounds / v["n"]): k for k in range(1, v["n"] + 1)} for line, v in table.items()}
+    require(all(len(place[line]) == v["n"] for line, v in table.items()), "two generations of a line in one round")
+    full = [x for x in table if table[x]["n"] == rounds]
+    order = full + [x for x in table if x not in full]
+    return [(line, bases[line] + place[line][r]) for r in range(1, rounds + 1) for line in order if r in place[line]]
+
+
+# ── The parent ─────────────────────────────────────────────────────────────
+
+
+def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str) -> dict:
+    """VN's panel decision, recounted from its own cells (the files beside it) against the parent run."""
+    from scripts import vn_panel
+
+    d = read(decision)
+    rungs = {s: d["pilot"][s]["chosen"] for s in ("100", "256")}
+    recount = json.loads(json.dumps(vn_panel.decide(run, bank, decision.parent, rungs, end_sha)))
+    check(vm_checks.same_decision(recount, d), "decision does not recount")
+    return d
+
+
+def line_boundary(run: Path, pst: dict, end: dict, source: str) -> dict:
+    """One VN line's last generation, authenticated from VN's files alone: every generation's seal, the manifests'
+    digests and producer pin, the opening cursor's chain, VN's registered settings, its collect and train checks of
+    the line at the boundary, and the boundary's outputs. With it, the job time of every generation VN made of it."""
+    check(source in pst["lines"] and source not in end["stopped"], f"parent line {source}")
+    b0, n = pst["base"], pst["n"][source]
+    b, loop = b0 + n, run / source / "loop"
+    rows = end["generations"][source]
+    check([r["generation"] for r in rows] == list(range(b0 + 1, b + 1)), "parent generation roster")
+    origin = loop / f"gen_{b0:04d}"
+    held = pst["parent"]["lines"][source]
+    # VN's copy of its own fork is the one VN's claim recorded; VK's directory is not read.
+    check(sha(origin / "collect/manifest.json") == held["collect_manifest"]
+          and sha(origin / "train/manifest.json") == held["train_manifest"], f"parent origin of {source}")
+    pin = {"sha": pst["revision"], "dirty": False}
+    cursor = read(origin / "collect/manifest.json")["opening_cursor"]
+    c, t = {}, {}
+    for r in rows:
+        gen = loop / f"gen_{r['generation']:04d}"
+        phase = read(gen / "phase.json")
+        check(sha(gen / "phase.json") == r["seal"]
+              and phase["line"] == source and phase["generation"] == r["generation"] and phase["start_sha"] == end["start"]
+              and phase["collect_sha"] == sha(gen / "collect/manifest.json")
+              and phase["train_sha"] == sha(gen / "train/manifest.json"), f"parent seal of {gen.name}")
+        c, t = read(gen / "collect/manifest.json"), read(gen / "train/manifest.json")
+        check(c["git"] == t["git"] == pin and c["generation"] == t["generation"] == r["generation"], "parent producer")
+        # The first draw of a run adds the per-book pass seeds to an older cursor; the positions must follow on.
+        check(c["opening_cursor_before"]["books"] == cursor["books"], f"parent opening cursor of {gen.name}")
+        cursor = c["opening_cursor"]
+    gen, vk_source = loop / f"gen_{b:04d}", pst["source"][source]
+    recipe(c, t, pst["lr"][source], pst["w_wdl"][source], pst["weighting"], pst["mult"])
+    cs, ts = vn_checks.line_settings(loop, b0, source, vk_source)
+    check(c["config"]["settings"] == cs and t["config"]["settings"] == ts,
+          f"parent line {source} does not record VN's registered settings")
+    stats = read(gen / "collect/stats.json")
+    check(c["stats"] == stats, "parent collect statistics")
+    try:
+        vn_checks.collect_live(source, c, stats)
+        vn_checks.lever_live(source, vk_source, t["summary"], (b - 1, b), b0)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"VTP fork: parent line {source}: not live at the boundary ({exc})") from exc
+    o = t["outputs"]
+    for key, file in ROLES.items():
+        check(o[key] == {"path": str(gen / "train" / file), "sha256": sha(gen / "train" / file)}, f"parent {key}")
+    ns = generation_ns(end["jobs"], source)
+    check(sorted(ns) == list(range(b0 + 1, b + 1)) and None not in ns.values(), f"parent job times of {source}")
+    opening = c["inputs"]["train_openings"]
+    return {"source": source, "vk_source": vk_source, "base": b, "loop": str(loop), "seal": rows[-1]["seal"],
+            "collect_manifest": sha(gen / "collect/manifest.json"), "train_manifest": sha(gen / "train/manifest.json"),
+            "raw": o["model"]["sha256"], "average": o["model_avg"]["sha256"],
+            "carry": o["weight_average_state"]["sha256"], "w_wdl": pst["w_wdl"][source],
+            "train_jsonl": opening["path"], "train_sha256": opening["sha256"], "syzygy": cs["syzygy"],
+            "history_ns": [[g, ns[g]] for g in sorted(ns)],
+            "history_lost_ns": sorted([g, v] for g, v in lost_ns(end["jobs"], source).items()),
+            "history_unrecorded": [x for x in unrecorded_losses(run) if x["line"] == source]}
+
+
+def parent_boundary(p: dict, bank: Path, table: dict[str, dict], recount=recount_decision) -> dict:
+    """Authenticate the permitted parent (a sealed VN run and its panel decision) and return, per line of this run,
+    the VN boundary it forks. Reads VN's run directory, VN's panel directory and the bank's panel inputs only."""
+    check(set(p) == PARENT_FIELDS, "parent fields")
+    run = Path(str(p["run"]))
+    check(run.is_absolute() and run.resolve(strict=True) == run
+          and re.fullmatch(PARENT_KIND + r"-\d{8}", run.name) is not None, "the parent must be a sealed VN-kind run")
+    check(sha(run / "end.json") == p["end_sha256"], "parent end seal")
+    check(not os.path.lexists(run / "stopped.json"), "stopped parent")
+    end, pst = read(run / "end.json"), read(run / "start.json")
+    check(end["start"] == sha(run / "start.json") and end["prepared"] == sha(run / "prepared.json"), "parent start seal")
+    check(vn_checks.registered(pst), "the parent is not VN as registered")
+    dec = p["decision"]
+    check(isinstance(dec, dict) and set(dec) == {"file", "sha256"}, "decision fields")
+    decision = Path(str(dec["file"]))
+    check(decision.is_absolute() and sha(decision) == dec["sha256"], "decision digest")
+    d = recount(run, bank, decision, p["end_sha256"])
+    # The table continues VN's M as the main line. After any other decision it is the wrong table.
+    check(d["next_main_line"] == CONTROL, "VN's decision does not keep M as the main line")
+    require(admissible(table), "lines table")
+    bounds = {source: line_boundary(run, pst, end, source) for source in sorted({v["source"] for v in table.values()})}
+    first = bounds[CONTROL]
+    check(all(b[k] == first[k] for b in bounds.values() for k in ("train_jsonl", "train_sha256", "syzygy")),
+          "parent lines disagree")
+    before = pst["parent"]
+    return {"kind": PARENT_KIND, "run": str(run), "end_sha256": p["end_sha256"], "decision": dec,
+            "main_line": d["next_main_line"], "unread_arms": d["unread_arms"], "origin": pst["base"],
+            "revision": pst["revision"],
+            # What VN's claim recorded of the run before it. Named here, not read.
+            "grandparent": {"kind": before["kind"], "run": Path(before["run"]).name, "end_sha256": before["end_sha256"],
+                            "decision_sha256": before["decision"]["sha256"]},
+            "train_jsonl": first["train_jsonl"], "train_sha256": first["train_sha256"], "syzygy": first["syzygy"],
+            "lines": {line: bounds[v["source"]] for line, v in table.items()}}
+
+
+def settings_round_trip(parent: dict, table: dict[str, dict]) -> None:
+    """At the claim: this revision's settings classes record each boundary's settings unchanged (VM's check), and
+    every line's settings validate, record themselves unchanged, hold no lever of VK's or VN's, and build the
+    expected dataclasses. A setting this revision does not know, or would refuse, refuses the claim here."""
+    from dataclasses import asdict
+
+    from chess_anti_engine.simple_rl import collect, learn
+
+    for line, p in parent["lines"].items():
+        gen = Path(p["loop"]) / f"gen_{p['base']:04d}"
+        c, t = read(gen / "collect/manifest.json"), read(gen / "train/manifest.json")
+        vm_checks.settings_round_trip(c, t)
+        cs, ts = line_settings(table[line], c["config"]["settings"], t["config"]["settings"])
+        built = learn.TrainSettings(**ts)
+        built.validate()
+        check(learn.recorded_settings(built) == ts and close(built.lr, rate(table[line]))
+              and {k: asdict(built)[k] for k in vk_checks.OFF} == vn_checks.lever_values(line, p["vk_source"]),
+              f"train settings of line {line} do not round-trip")
+        cbuilt = collect.CollectSettings(**cs)
+        collect.validate_settings(cbuilt)
+        check(cbuilt.recorded_settings() == cs, f"collect settings of line {line} do not round-trip")
+        configs = collect.build_configs(cbuilt, t["config"]["arch"], gen / "collect/starts.txt")
+        check(json.loads(json.dumps(collect.recorded_dataclasses(configs)))
+              == expected_dataclasses(table[line], c["config"]["dataclasses"]), f"recorded dataclasses of line {line}")
+
+
+def _positions(cursor: dict) -> dict[str, int]:
+    """Openings drawn from each book since its first pass."""
+    return {b: (v["pass"] - 1) * v["lines"] + v["pos"] for b, v in cursor["books"].items()}
+
+
+def _drawn_seeds(manifest: dict) -> set[int]:
+    """Every per-generation seed a sealed collect or train recorded (its ``base`` seed is the run's, not one)."""
+    out: set[int] = set()
+    for key, value in manifest.get("seeds", {}).items():
+        if key != "base":
+            out |= {x for x in (value if isinstance(value, list) else [value]) if type(x) is int}
+    return out
+
+
+def unused_draws(parent: dict, table: dict[str, dict]) -> dict:
+    """At the claim, over every retained manifest of each line's whole lineage: the fork is the lineage's last
+    generation, the line starts at the furthest opening position the lineage reached, and none of the seeds its
+    generations will use was used in it.
+    (A book is drawn pass after pass in a new order, so a line meets an opening again in a later pass, as it always
+    has; what must not happen is drawing the same positions, or playing the same seeds, a second time.)"""
+    out = {}
+    for line, p in parent["lines"].items():
+        loop, b = Path(p["loop"]), p["base"]
+        used: set[int] = set()
+        reached: dict[str, int] = {}
+        c: dict = {}
+        check({q.name for q in loop.glob("gen_*")} == {f"gen_{g:04d}" for g in range(b + 1)},
+              f"line {line} does not fork its lineage's last generation")
+        for g in range(1, b + 1):
+            c = read(loop / f"gen_{g:04d}/collect/manifest.json")
+            used |= _drawn_seeds(c) | _drawn_seeds(read(loop / f"gen_{g:04d}/train/manifest.json"))
+            cursor = c.get("opening_cursor")
+            if isinstance(cursor, dict) and all("lines" in v for v in cursor["books"].values()):
+                at = _positions(cursor)
+                reached = {k: max(v, reached.get(k, 0)) for k, v in at.items()}
+        cs, _ = line_settings(table[line], c["config"]["settings"], {})
+        start = c["opening_cursor"]
+        check(_positions(start) == reached, f"line {line} does not start at its lineage's furthest opening")
+        procs = cs["collect_procs"]
+        planned = [_seed(*x) for g in range(b + 1, b + table[line]["n"] + 1)
+                   for x in (*(("collect", g, "proc", i, "of", procs) for i in range(procs)), ("openings", g),
+                             ("train", g))]
+        check(len(set(planned)) == len(planned) and not used.intersection(planned),
+              f"line {line} would reuse a seed of its lineage")
+        out[line] = {"after_generation": b, "openings_from": {k: [v["pass"], v["pos"]] for k, v in start["books"].items()},
+                     "seeds_planned": len(planned), "seeds_used_by_lineage": len(used)}
+    return out
+
+
+def lineage_bytes(parent: dict) -> dict[str, int]:
+    """Bytes of each line's copy of its source line's retained lineage (file sizes only)."""
+    return vn_checks.lineage_bytes(parent)
+
+
+# ── Work lost without a job record ─────────────────────────────────────────
+
+
+def unrecorded_losses(run: Path) -> list[dict]:
+    """Every job a host or supervisor loss ended before its record was written, from a VN-form run directory.
+
+    Such a job has no entry in the run's job trace, so no counter derived from the trace shows it. What is left is in
+    the next attempt's ``aside`` folder: the open request (written just before the child started), the launch log
+    and the partial output. From those and the attempt records, ``at_least_ns`` runs from the request to the last
+    file the child wrote, and ``at_most_ns`` from the request to the host's next boot, or, when the host did not
+    restart, to the next attempt. Without an open request the start is bounded by the end of the last recorded job
+    of that attempt. Work that the resume sealed from its completed output is in the trace and is not a loss.
+    Nothing here enters the time match: the registered rule leaves lost attempts out."""
+    from scripts.vm_control import RECORD, attempts, glob_escape  # supervisor side only: not for collect's workers
+
+    found = attempts(run)
+    out = []
+    for k in range(1, len(found)):
+        before, after = found[k - 1], found[k]
+        folder = run / "aside" / f"{k:02d}"
+        logs = [x for x in after["aside"] if x.startswith("jobs/") and x.endswith(".log")]
+        request = read(folder / "active.json") if "active.json" in after["aside"] else None
+        if request is None and not logs:
+            continue  # the attempt ended with its last job recorded: a pause, a failed child, a stop between jobs
+        check(len(logs) <= 1, "two unrecorded launches in one attempt")
+        name = None if request is not None else RECORD.match(Path(logs[0]).name)
+        label = str(request["label"]) if request is not None else name["label"] if name is not None else ""
+        kept = [q.with_suffix(".json") for q in sorted((run / "jobs").glob(f"{glob_escape(label)}_a*_*.log"))]
+        if any(not q.exists() or (read(q).get("recovered") or {}).get("by_attempt") == k for q in kept):
+            continue  # the child had finished: its launch log stayed in place and the resume seals the job from it
+        written = [os.stat(q).st_mtime_ns for item in after["aside"] if item != "active.json"
+                   for q in ([folder / item] if (folder / item).is_file() else files(folder / item))]
+        rebooted = after["boot"] != before["boot"]
+        end = after["wall"] - after["mono"] if rebooted else after["wall"]
+        if request is not None:
+            begin = os.stat(folder / "active.json").st_mtime_ns
+            least = max(written, default=begin) - begin
+        else:
+            done = [r["done"] for r in map(read, sorted((run / "jobs").glob("*.json"))) if r["attempt"] == k - 1]
+            begin = max([before["wall"], *done])
+            least = max(written) - min(written)
+        line, _, g = label.partition("-")
+        out.append({"label": label, "line": line if g else None, "generation": int(g) if g else None,
+                    "attempt": k - 1, "found_by_attempt": k, "at_least_ns": max(0, least),
+                    "at_most_ns": max(0, least, end - begin),
+                    "start": "open request" if request is not None else "unknown, after the last recorded job",
+                    "end": "host boot" if rebooted else "next attempt"})
+    return out
+
+
+def lost_ns(jobs: list[dict], line: str) -> dict[int, int]:
+    """From an end seal's job trace: generation -> recorded time of ``line``'s failed and interrupted attempts at it
+    (``elapsed_by_line``'s ``lost_ns``, by generation)."""
+    out: dict[int, int] = {}
+    for r in jobs:
+        job = JOB.match(r["name"])
+        m = LABEL.match(job["label"]) if job else None
+        if m is not None and m["line"] == line and r["code"] not in (0, 8) and r["recovered"] is None:
+            out[int(m["g"])] = out.get(int(m["g"]), 0) + r["ns"]
+    return out
+
+
+def loss_bounds(losses: list[dict]) -> list[int]:
+    return [sum(x["at_least_ns"] for x in losses), sum(x["at_most_ns"] for x in losses)]
+
+
+def job_times(si: dict, jobs: list[dict]) -> dict[str, dict]:
+    """Per line, generation -> elapsed job time from the origin: VN's sealed times from this run's start record,
+    then this run's own (None when a recovered job's start is unknown)."""
+    out = {}
+    for line in si["lines"]:
+        own, b = generation_ns(jobs, line), fork(si, line)
+        history = dict(si["parent"]["lines"][line]["history_ns"])
+        check(sorted(history) == list(range(si["origin"] + 1, b + 1)) and all(g > b for g in own), "job time history")
+        out[line] = {**history, **own}
+    return out
+
+
+def elapsed(si: dict, jobs: list[dict], losses: list[dict]) -> dict[str, dict]:
+    """Per line: the job time of its sealed generations in this run and since the origin, the recorded time of
+    failed and interrupted attempts, and the bounds of unrecorded losses. The last two are in neither total."""
+    own, times = elapsed_by_line(jobs, si["lines"]), job_times(si, jobs)
+    out = {}
+    for line in si["lines"]:
+        p, ns = si["parent"]["lines"][line], times[line]
+        mine = [x for x in losses if x["line"] == line]
+        out[line] = {
+            "this_run": {**own[line], "unrecorded_lost_ns": loss_bounds(mine)},
+            "since_origin": {
+                "job_ns": None if None in ns.values() else sum(ns.values()), "generations": len(ns),
+                "lost_ns": own[line]["lost_ns"] + sum(v for _, v in p["history_lost_ns"]),
+                "unrecorded_lost_ns": loss_bounds([*p["history_unrecorded"], *mine])}}
+    return out
+
+
+# ── Preparation: one private copy of its source line's retained lineage per line ─
+
+
+def registered(si: dict) -> bool:
+    """The start record carries exactly the registered table over its parent's boundaries."""
+    table, p = roster(), si["parent"]
+    return (admissible(table) and si["table"] == table and si["lines"] == list(table)
+            and si["n"] == {k: v["n"] for k, v in table.items()}
+            and si["source"] == {k: v["source"] for k, v in table.items()}
+            and si["lr"] == {k: rate(v) for k, v in table.items()}
+            and si["bases"] == {k: p["lines"][k]["base"] for k in table} and si["origin"] == p["origin"]
+            and set(p["lines"]) == set(table) and all(p["lines"][k]["source"] == v["source"] for k, v in table.items()))
+
+
+def prepare(run: Path, ready=lambda: None) -> dict:
+    return vn_checks.prepare(run, ready, registered)
+
+
+def verify_prepared(run: Path, *, quick: bool = False) -> dict:
+    return vn_checks.verify_prepared(run, quick=quick, table=registered)
+
+
+# ── One generation ─────────────────────────────────────────────────────────
+
+
+class VoPhase(VnPhase):
+    """VN's generation audit for a line that continues a VN line from its own fork, at the line's own rate."""
+
+    SCHEMA = "VO_PHASE_V1"
+
+    # Replaces VnPhase's __init__, which adds VN's levers to a VK boundary; every attribute it sets is set here.
+    def __init__(self, run: Path, line: str, generation: int) -> None:  # pyright: ignore[reportMissingSuperCall]
+        s = read(run / "start.json")
+        require(registered(s) and line in s["lines"], "outside registered generation range")
+        b, row_, p = fork(s, line), s["table"][line], s["parent"]["lines"][line]
+        require(b < generation <= b + row_["n"], "outside registered generation range")
+        self.start = {**s, "base": b}  # the inherited audit asks where this line's own generations begin
+        self.run, self.line, self.g = run, line, generation
+        self.source = p["vk_source"]
+        self.loop = run / line / "loop"
+        self.d = self.loop / f"gen_{generation:04d}"
+        self.prev = self.loop / f"gen_{generation - 1:04d}"
+        require(
+            self.loop.resolve() == self.loop and self.d.resolve() == self.d and self.prev.resolve() == self.prev,
+            "need absolute physical loop paths",
+        )
+        self.base = self.loop / f"gen_{b:04d}"
+        require(sha(self.base / "collect/manifest.json") == p["collect_manifest"]
+                and sha(self.base / "train/manifest.json") == p["train_manifest"], "fork boundary seal")
+        c, t = read(self.base / "collect/manifest.json"), read(self.base / "train/manifest.json")
+        self.weighting = s["weighting"]
+        self.lr, self.w_wdl, self.heads_only = s["lr"][line], s["w_wdl"][line], True
+        recipe(c, t, LR, self.w_wdl, self.weighting, s["mult"])  # the boundary's own rate, whatever the line's is
+        expect(c["inputs"]["train_openings"], sha256=s["train_sha256"], path=s["train_jsonl"])
+        inherited = t["config"]["settings"]
+        self.collect, self.train = line_settings(row_, c["config"]["settings"], inherited)
+        require(close(self.train["lr"], self.lr)
+                and vn_checks.lever_part(self.train) == {**vk_checks.COMMON, **vk_checks.LEVERS[self.source]}, "line levers")
+        self.dataclasses = expected_dataclasses(row_, c["config"]["dataclasses"])
+        self.dataclasses["opening"]["opening_fen_list_path"] = str(self.d / "collect/starts.txt")
+        self.PROCS = self.collect["collect_procs"]
+        self.SEARCHES = (self.collect["sims"], self.collect["fast_sims"])
+        self.arch = dict(t["config"]["arch"])
+        # The optimizer's record as it must be read off the live optimizer: the boundary's at this line's rate.
+        self.optimizer = realised_optimizer(t, self.lr)
+        fork_next = generation - 1 == b
+        self.continued = dict(CONTINUED)
+        if fork_next and not close(self.lr, LR):  # the restore brings the old rate back; it is replaced once, here
+            changed = {"checkpoint": LR, "requested": self.lr}
+            self.continued = {"reapplied": True, "differed": {"peak_lr": changed, "lr_floor": changed},
+                              "group_differed": []}
+        self.old = read(self.prev / "train/manifest.json")
+        expect(self.old, generation=generation - 1)
+        # The parent's pin and settings are accepted for the fork boundary only; every later parent is this run's
+        # own, at this run's revision, with the line's registered settings.
+        expect(self.old["config"], arch=self.arch, settings=inherited if fork_next else self.train)
+        expect(self.old, git={"sha": s["parent"]["revision"] if fork_next else s["revision"], "dirty": False})
+        self.parents = {k: self.old["outputs"][k]["sha256"] for k in ROLES}
+        self.lever: dict = {}
+        self.collected: dict = {}
+        self.rates: dict = {}
+
+    def check_rates(self, t: dict, s: dict, head: dict, mult: float) -> None:
+        super().check_rates(t, s, head, mult)
+        self.rates = {"trunk": s["realised_lr_param_groups"], "value_head": head["final_effective_lr"],
+                      "reapplied": s["optimizer_continue_check"]["reapplied"]}
+
+    def train_check(self, games: dict) -> dict:
+        out = super().train_check(games)
+        out["lever"]["rates"] = self.rates
+        return out
+
+
+def check_generation(run: Path, line: str, generation: int) -> dict:
+    """Recheck one sealed generation: parent, collect, train (rates and levers included) and receipt."""
+    phase = VoPhase(run, line, generation)
+    phase.check_parent()
+    result = phase.train_check(phase.collect_check())
+    receipt = read(phase.d / "phase.json")
+    require(receipt == phase.receipt(None), "phase receipt")
+    return result
+
