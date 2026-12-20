@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import fcntl
 import json
+import statistics
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -146,7 +148,7 @@ def _cell(o: Path, name: str, score: list[tuple[float, float]], **changes: Any) 
            "max_plies": sb.MAX_PLIES, "max_concurrent_games": sb.POOL, "draw_rule": "threefold", "on_max_plies": "draw",
            "syzygy_max_pieces": 6, "compile": "off", "game_log_agrees": True, "buffer_full_flushes": 0,
            "candidate_sha256": sb.NET, "reference_sha256": sb.NET, "openings_sha256": sb.sha(str(d / "openings.txt")),
-           "device": "cuda", "eval_cuda_graphs": True, "duration_s": 1.0, "score": float(np.mean([sum(p) / 2 for p in score])),
+           "device": "cuda", "eval_cuda_graphs": True, "duration_s": 1.0, "score": round(float(np.mean([sum(p) / 2 for p in score])), 5),
            "search_candidate": seat(c["candidate"]), "search_reference": seat(c["reference"]),
            "search_cost_per_seat": {"candidate": cost(c["nodes"]), "reference": cost(c["reference_nodes"])}, **changes}
     (d / "result.jsonl").write_text(json.dumps(row) + "\n")
@@ -256,10 +258,10 @@ def test_the_registered_consequence(
     f: tuple[str, str], fb: tuple[str, str], chosen: str | None, equal_time: str | int | None, line: str | None, note: str, code: int,
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    words = {"F_256": f[0], "F_100": f[1], "FB_256": fb[0], "FB_100": fb[1]}
-    if isinstance(equal_time, str):
-        words["T_256"] = equal_time
-    _bank(tmp_path, words)
+    _bank(tmp_path, {"F_256": f[0], "F_100": f[1], "FB_256": fb[0], "FB_100": fb[1]})
+    if isinstance(equal_time, str):         # the stage 3 cell of this plan
+        t = {"verdict": equal_time, "candidate": chosen, "reference_nodes": 300}
+        (tmp_path / "readings" / "T_256.json").write_text(json.dumps(t))
     if chosen is not None:
         nodes = equal_time if isinstance(equal_time, int) else None if equal_time is None else 300
         (tmp_path / "plan.json").write_text(json.dumps({"finalist": chosen, "chosen": chosen, "equal_time_nodes": nodes}))
@@ -313,3 +315,75 @@ def test_a_fault_of_the_reader_is_an_unread_cell_with_its_reason(tmp_path: Path,
     code, out = _read(tmp_path, "F_256", capsys)
     assert (code, out["verdict"]) == (1, "UNREAD")
     assert out["invalid"] == ["the reader failed: KeyError: 'search_cost_per_seat'"]
+
+
+@pytest.mark.parametrize("pairs", [sb.SIDE_PAIRS, sb.TIME_PAIRS, sb.F_PAIRS])
+def test_the_score_check_allows_the_rounding_of_the_banked_score(pairs: int) -> None:
+    """The match banks its score rounded to five decimals. A mean pair score is k / (4 * pairs), k / 1200 at 300 pairs:
+    every k must pass, also where the rounding meets a tie."""
+    for k in range(4 * pairs + 1):
+        whole, part = divmod(k, 4)
+        score = [1.0] * whole + [part / 4] * (part > 0)
+        mean = statistics.fmean(score + [0.0] * (pairs - len(score)))
+        assert sb.same_score(mean, round(mean, 5)), (k, mean)
+        assert sb.same_score(mean, round(k / (4 * pairs), 5)), (k, mean)
+    assert not sb.same_score(0.5, 0.50001)
+    assert not sb.same_score(0.5, 0.499993)
+
+
+def test_a_stage_3_cell_of_another_plan_does_not_count(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _bank(tmp_path, dict.fromkeys(("F_256", "F_100", "FB_256", "FB_100"), "BETTER"))
+    (tmp_path / "plan.json").write_text(json.dumps({"finalist": "FB", "chosen": "FB", "equal_time_nodes": 300}))
+    for t, line in (("FB", 300), "FB"), (("FB", 340), "F"), (("F", 300), "F"):
+        stage3 = {"verdict": "BETTER", "candidate": t[0], "reference_nodes": t[1]}
+        (tmp_path / "readings" / "T_256.json").write_text(json.dumps(stage3))
+        with pytest.raises(SystemExit):
+            sb.decide(str(tmp_path))
+        assert json.loads(capsys.readouterr().out)["action"].endswith(f"collects with {line}")
+
+
+@pytest.mark.parametrize(("fp_wins", "plan", "replay", "line"), [
+    (100, {"finalist": "FP"}, ["stage 2", "stage 3"], "F"),     # FP's 0.666667, banked as 0.66667, makes it the finalist
+    (0, {"finalist": "FB", "chosen": "FB", "equal_time_nodes": 256}, [], "FB"),
+])
+def test_the_reread_derives_the_plan_again_and_keeps_the_runs_readings(
+    fp_wins: int, plan: dict[str, Any], replay: list[str], line: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    o = str(tmp_path)
+    wins = {"F": 40, "FB": 52, "FP": fp_wins}
+    for name, c in sb.CELLS.items():
+        _cell(tmp_path, name, _scores(c["pairs"], wins.get(c["candidate"], 0)))
+        assert _read(tmp_path, name, capsys)[0] == 0
+    for name in ("FP_256", "FP_100"):           # as the run's reader read them
+        (tmp_path / "readings" / f"{name}.json").write_text(json.dumps({"cell": name, "verdict": "UNREAD"}))
+    heads = [n for n in sb.schedule(o) if n.startswith("H_")]
+    assert heads == ["H_256", "H_100"]           # against FB, the run's finalist
+    for name in heads:
+        _cell(tmp_path, name, _scores(500, 60))
+        assert _read(tmp_path, name, capsys)[0] == 0
+    assert "T_256" not in sb.schedule(o)
+    played = json.loads((tmp_path / "plan.json").read_text())
+    assert played == {"finalist": "FB", "chosen": "FB", "equal_time_nodes": 256}
+    runs = {p.name: p.read_bytes() for p in [*(tmp_path / "readings").iterdir(), tmp_path / "plan.json"]}
+
+    lock = Path(f"{o}.lock")
+    lock.touch()
+    with open(lock) as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit, match="held"):
+            sb.reread(o)
+    assert not (tmp_path / sb.REREAD).exists()
+    sb.reread(o)
+    out = json.loads(capsys.readouterr().out)
+    word = "BETTER" if fp_wins else "NOT RESOLVED"
+    assert out["changed"] == {"FP_256": ["UNREAD", word], "FP_100": ["UNREAD", word]}
+    assert (out["plan as played"], out["plan"], out["replay"]) == (played, plan, replay)
+    assert out["action"] == f"VO's line H is replaced by a line that collects with {line}"
+    new = tmp_path / sb.REREAD
+    assert sorted(p.stem for p in new.iterdir()) == sorted([*sb.CELLS, *heads, "plan", "decision"])
+    assert json.loads((new / "plan.json").read_text()) == plan
+    assert json.loads((new / "decision.json").read_text())["action"] == out["action"]
+    assert {p.name: p.read_bytes() for p in [*(tmp_path / "readings").iterdir(), tmp_path / "plan.json"]} == runs
+    assert (sb.READINGS, sb.PLAN) == ("readings", "plan.json")
+    with pytest.raises(FileExistsError):
+        sb.reread(o)

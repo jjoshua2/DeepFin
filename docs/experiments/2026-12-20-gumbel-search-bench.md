@@ -208,3 +208,69 @@ STAGE=setup bash "$LAUNCHER" && STAGE=smoke bash "$LAUNCHER" && STAGE=run bash "
 
 **Not shown by any test:** GPU memory and pace at 256 games at a time (earlier matches of this script used 128), and the two
 additions on CUDA. The smoke shows the additions, the first cell the rest.
+
+## Amendment, 2026-12-20: the reader's score check, and a second reading of every cell
+
+**Written while the run is going on, after its first cells were read.** It changes nothing in the running launcher, in its
+copy of the reader or in the run's directory until the run has ended.
+
+**The fault.** The reader compares the mean pair score with the score in the match's result row, and it required the two
+to agree within 1e-9. But the match stores that score rounded to five decimals. A mean pair score is k / (4 × pairs).
+- **300 pairs:** the mean is k / 1200, which has at most five decimals only when k is a multiple of 3. So about two
+  thirds of the 300-pair cells read UNREAD although their games are complete.
+- **400 pairs (stage 3):** half of the cells read UNREAD.
+- **500 pairs (F's cells and stage 2):** the mean has at most four decimals, so these cells cannot be affected.
+
+FP_256 (0.526667 against 0.52667) and F_v512 (0.450833 against 0.45083) have already read UNREAD this way. An UNREAD cell
+does not stop the others, so the run goes on, and the games and result rows of every cell are banked.
+
+**The fix.** The tolerance becomes half a unit of the fifth decimal: |mean − score| ≤ 5e-6 + 1e-12. The second term only
+absorbs floating-point error. A test checks every k at 300, 400 and 500 pairs, and that a mean 1e-5 or 7e-6 away is still
+refused. No other check of the reader changes.
+
+**What the run may have chosen wrongly:**
+- **Stage 2's finalist** is picked among the variants with both stage 1 cells read. A variant with a cell wrongly
+  UNREAD could not become the finalist.
+- **Stage 3's equal-time nodes** use F_v512 for stock's time between 256 and 512 nodes. Without F_v512 they are
+  extrapolated from 100 and 256 nodes. The stage 3 cell itself could also read UNREAD.
+- **The decision** uses stages 2 and 3 only when F and FB both help. F's words cannot be affected, because its cells
+  have 500 pairs. Both of FB's cells were read. Stage 4 depends on F_256 alone.
+
+**A second reading, after the run has ended.** W is a worktree at a revision that has this amendment. The command uses
+the standard library only and no GPU:
+
+```sh
+"$PY" "$W/docs/experiments/source/2026-12-20-gumbel-search-bench/sb_read.py.txt" reread "$O"
+```
+
+It refuses while the run's lock `$O.lock` is held, and holds the lock itself until it ends. It reads every counted cell
+again from its banked files (exit code, result row, game log, openings) with the corrected reader, each cell as it was
+played. The readings go into a new folder `readings_reread/` beside `readings/`. The run's `readings/` and `plan.json`
+stay as they are, and the command refuses if `readings_reread/` already exists. Then, from the new readings alone:
+
+- **The finalist** comes from stage 2's rule: the highest mean score over 256 and 100 nodes among the variants with both
+  cells read, F included.
+- **The chosen variant and the equal-time nodes** are derived only if that finalist is the run's own, or F, because
+  only then were the stage 2 cells played against it. The chosen variant comes from the stage 2 cells as read again.
+  The equal-time nodes come from stage 3's rule, using F_100, F_256, F_v512 and the chosen variant's own cell as read again.
+- **Outputs:** the plan goes into `readings_reread/plan.json` and the rule's result into `readings_reread/decision.json`.
+  The command prints the verdicts that changed, both plans and the stages to play again.
+
+A stage 3 cell now counts only if it was played for the plan's chosen variant at the plan's equal-time nodes. In the run
+this held by construction, and after a second reading it may not.
+
+**If the second reading differs from what the run chose:**
+
+| Difference | What is played again |
+|---|---|
+| The finalist, and it is not F | stage 2 against the new finalist, then stage 3 as its plan then gives |
+| The chosen variant or the equal-time nodes, with the same finalist or with F as the new one (F has no stage 2) | stage 3, at the new equal-time nodes, unless those are 256 or none |
+| Equal-time nodes that are now 256 or none | nothing: equal nodes is equal time, or there is no stage 3 cell, as in the run |
+
+**Each replay is registered in a further dated amendment before any replay game.** That amendment fixes its cells and
+openings, which come from the stage's own book. The cells the run played stay banked and are reported, but they decide
+nothing. While a replay is outstanding, the corrected decision stands unless F and FB both help; in that case the decision
+waits for the replay.
+
+**From then on, the second readings replace the run's readings everywhere in this record:** the decision, the finalist's
+report and the table of cells. The run's readings are kept beside them.
