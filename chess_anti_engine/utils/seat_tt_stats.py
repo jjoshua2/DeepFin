@@ -18,6 +18,11 @@ Read-only by construction, so banking cannot change a move:
 * the wrapped call receives exactly the arguments it was given, and its return
   value is passed back unchanged.
 
+``cost_record`` adds what each seat's searches cost: wall seconds inside its calls
+and, where a source is given, the evaluator calls and live rows
+(``gumbel_c.forward_counts``). It is a separate record, so ``as_record`` keeps
+its shape.
+
 ``counters`` is null, never zero, where these counters cannot see a seat's
 search: on a build without ``tt_stats()``, and for a seat marked
 ``without_counters`` because it searches on the Python path (``--volatility-*``),
@@ -26,12 +31,14 @@ were read around every one of the seat's calls and did not move.
 """
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
 SEATS = ("candidate", "reference")
 
 CounterReader = Callable[[], Mapping[str, int]]
+ForwardReader = Callable[[], tuple[int, int]]
 
 
 def counter_delta(before: Mapping[str, int], after: Mapping[str, int]) -> dict[str, int]:
@@ -60,8 +67,11 @@ def native_tt_reader() -> CounterReader | None:
 class SeatTTStats:
     """Per-seat sums of ``tt_stats()`` deltas across each seat's search calls."""
 
-    def __init__(self, read: CounterReader | None) -> None:
+    def __init__(self, read: CounterReader | None, forwards: ForwardReader | None = None) -> None:
         self._read = read
+        self._forwards = forwards
+        self._seconds: dict[str, float] = dict.fromkeys(SEATS, 0.0)
+        self._evals: dict[str, list[int]] = {seat: [0, 0] for seat in SEATS}
         # Keyed by str like ``_counters``: ``seat`` arrives as a str and
         # ``_check_seat`` is what holds it to SEATS, at run time.
         self._calls: dict[str, int] = dict.fromkeys(SEATS, 0)
@@ -71,7 +81,9 @@ class SeatTTStats:
 
     @classmethod
     def from_native(cls) -> SeatTTStats:
-        return cls(native_tt_reader())
+        from chess_anti_engine.mcts.gumbel_c import forward_counts
+
+        return cls(native_tt_reader(), forward_counts)
 
     @staticmethod
     def _check_seat(seat: str) -> None:
@@ -104,7 +116,13 @@ class SeatTTStats:
         self._check_seat(seat)
         counted = seat not in self._uncounted
         before = self._snapshot() if counted else None
+        evals = self._forwards() if self._forwards is not None else None
+        start = time.perf_counter()
         out = fn(model, sub_boards, **kwargs)
+        self._seconds[seat] += time.perf_counter() - start
+        if self._forwards is not None and evals is not None:
+            for i, now in enumerate(self._forwards()):
+                self._evals[seat][i] += now - evals[i]
         after = self._snapshot() if counted else None
         if before is not None and after is not None:
             totals = self._counters[seat]
@@ -133,4 +151,20 @@ class SeatTTStats:
                 }
                 for seat in SEATS
             },
+        }
+
+    def cost_record(self) -> dict[str, Any]:
+        """The result-row field: per seat, its searched moves and what they cost in this process.
+
+        ``search_seconds`` is wall time inside the seat's search calls, tree work and
+        tablebase probes included. ``forwards`` / ``rows`` are null without a source.
+        """
+        return {
+            seat: {
+                "searched_moves": self._boards[seat],
+                "search_seconds": round(self._seconds[seat], 3),
+                "forwards": None if self._forwards is None else self._evals[seat][0],
+                "rows": None if self._forwards is None else self._evals[seat][1],
+            }
+            for seat in SEATS
         }
