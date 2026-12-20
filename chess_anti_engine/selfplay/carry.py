@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from functools import cache
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,7 +27,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numcodecs import Zstd
 
-from chess_anti_engine.mcts.gumbel_c import RootSearchStats
 from chess_anti_engine.selfplay.resign import ResignTrigger
 from chess_anti_engine.selfplay.state import _NetRecord
 from chess_anti_engine.selfplay.stockfish_turn import flush_async_sf_labels_for_records
@@ -125,6 +125,15 @@ def restore_game(state: SelfplayState, i: int, saved: dict[str, Any]) -> None:
 # ---- on disk: one .npz of plain arrays and a JSON description (no pickle). Every value comes back with the type and
 # the bits it had; a value of any other kind is refused, so a new record field cannot be lost in silence. ------------
 
+@cache
+def _root_stats_type() -> type:
+    """``RootSearchStats``, imported when first needed: ``play_batch`` must stay importable without the C search, which
+    refuses at run time instead (tests/test_c_core_required.py)."""
+    from chess_anti_engine.mcts.gumbel_c import RootSearchStats
+
+    return RootSearchStats
+
+
 def _encode(value: Any, arrays: list[np.ndarray]) -> Any:
     if isinstance(value, np.ndarray):
         arrays.append(value)
@@ -133,7 +142,7 @@ def _encode(value: Any, arrays: list[np.ndarray]) -> Any:
         return {"scalar": [value.dtype.str, value.item()]}
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if isinstance(value, RootSearchStats):
+    if isinstance(value, _root_stats_type()):
         return {"root": {f.name: _encode(getattr(value, f.name), arrays) for f in fields(value)}}
     if isinstance(value, dict):
         return {"dict": [[_encode(k, arrays), _encode(v, arrays)] for k, v in value.items()]}
@@ -151,7 +160,7 @@ def _decode(value: Any, arrays: list[np.ndarray]) -> Any:
     if kind == "scalar":
         return np.dtype(v[0]).type(v[1])
     if kind == "root":
-        return RootSearchStats(**{name: _decode(x, arrays) for name, x in v.items()})
+        return _root_stats_type()(**{name: _decode(x, arrays) for name, x in v.items()})
     if kind == "dict":
         return {_decode(k, arrays): _decode(x, arrays) for k, x in v}
     return {"list": list, "tuple": tuple}[kind](_decode(x, arrays) for x in v)

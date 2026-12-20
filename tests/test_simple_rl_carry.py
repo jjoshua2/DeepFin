@@ -300,7 +300,7 @@ def test_a_collect_is_a_function_of_its_sealed_inputs(tmp_path: Path, monkeypatc
     assert list((b.parent).glob("collect.discarded_*"))  # moved aside, not deleted
 
 
-def test_games_are_never_dropped_or_played_on_under_other_rules(tmp_path: Path) -> None:
+def test_games_are_never_dropped_or_played_on_under_other_rules(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
     root = tmp_path / "run"
     gen = _collect(root, 1)
     for change, why in (({"carry_games": False}, "they would be dropped"), ({"max_plies": 20}, "max_plies changed"),
@@ -317,7 +317,8 @@ def test_games_are_never_dropped_or_played_on_under_other_rules(tmp_path: Path) 
         write_games(file, tampered)
         with pytest.raises(RuntimeError, match="collect process") as caught:
             _collect(root, 2)
-        assert why in str(caught.value.__cause__ or caught.value)
+        # A spawned process's error is its traceback on stderr; the parent reports only its exit code.
+        assert why in f"{caught.value.__cause__} {capfd.readouterr().err}"
     file.unlink()
     file.write_bytes(sealed)
     for bad in ({"tree_reuse": True}, {"games": 7}):
