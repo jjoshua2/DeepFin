@@ -17,8 +17,8 @@ owner postponed the next learning-rate cut on 2026-12-17 and has not approved L.
 
 - **Why it is taken: because the first was positive.** [VN](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md#verdict-on-2026-12-20)
   read H − M at +15.89 Elo [−5.08, +36.87] at 256 searches and −3.29 [−24.92, +18.34] at 100: NO CLEAR GAIN. A
-  negative first reading would not have been followed up. A first look chosen for being positive is on average too
-  high, so +15.89 is not used as an estimate of H's effect anywhere below.
+  negative first reading would not have been followed up. A first look followed up because it was
+  positive is on average too high, so +15.89 is not a fair estimate of H's effect.
 - **VN's games stay out of the verdict.** Only nets this run makes are read, on games this run's panel plays. VN's
   scores are neither pooled with it nor read by `vo_panel.py`. A time match that would need one of VN's nets is UNREAD.
 - **There is no third look.** Whatever this run reads, doubled collection search is not tried again at this strength
@@ -67,8 +67,8 @@ generations. M is the control and the main line; its progress is the larger part
   round ⌈48·k / 29⌉. Both lines end with the last round (`vo_checks.schedule`).
 
 The table lives once in the code: `TABLE` in [`scripts/vo_checks.py`](../../scripts/vo_checks.py). A row may change
-collect settings (with the recorded fields that show them) and the learning rate. Any other train setting is refused,
-because it would need code that proves it acted.
+collect settings (with the recorded fields that show them) and lower the learning rate. Any other train setting is
+refused, because it would need code that proves it acted.
 
 ### Openings and seeds across unequal forks
 

@@ -54,8 +54,15 @@ def _start(lines: tuple[str, ...] = ("M", "H"), pace: dict | None = None, *, sto
                                 lost_ns={x: vo_checks.lost_ns(trace, x) for x in lines}))
 
 
+@pytest.fixture(autouse=True)
+def l_off(monkeypatch):
+    """These tests name the roster they need, so they hold whatever the pinned revision registers."""
+    monkeypatch.setattr(vo_checks, "L_ON", False)
+
+
 @pytest.fixture
-def l_on(monkeypatch):
+def l_on(l_off, monkeypatch):
+    del l_off  # after it, not instead of it
     monkeypatch.setattr(vo_checks, "L_ON", True)
 
 

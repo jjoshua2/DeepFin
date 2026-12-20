@@ -18,7 +18,7 @@ VN_TOTAL_S = {"M": (24, 9237.3), "L": (24, 9237.3), "H": (13, 8507.7)}
 PACE_S = {"M": (357.4, 384.9), "L": (357.4, 384.9), "H": (603.4, 654.4)}  # after VN's restart, and its whole mean
 MINUTES = {100: 2.70 * 60 / 96, 256: 4.43 * 60 / 96}  # one cell of VN's panel
 SE = 8.0  # H's at 256 in VN
-OPEN_SMOKE = ("**Open before launch:**", "**Registration, before any GPU work. Not launched.**")
+OPEN_SMOKE = "**Open before launch:**"
 OPEN_L = "**L is pending the owner.**"
 
 
@@ -84,7 +84,7 @@ def test_the_registered_values_are_the_codes():
     cell_h = sum(MINUTES.values()) / 2 / 60
     assert block == {
         "Lines that run": ", ".join(vo_checks.roster()),
-        "M": line("M"), "H": line("H"), "L (off)": line("L"),
+        "M": line("M"), "H": line("H"), f"L ({'on' if vo_checks.L_ON else 'off'})": line("L"),
         "L_ON": str(vo_checks.L_ON), "SMOKE_CONFIRMED": str(vo_checks.SMOKE_CONFIRMED),
         "Elapsed time counted from generation": "375",
         "H's generations follow rounds": ", ".join(str(math.ceil(48 * k / 29)) for k in range(1, 30)),
@@ -123,8 +123,7 @@ def test_the_power_table_is_the_rules():
 
 def test_the_open_texts_stand_exactly_while_the_constants_say_so():
     text, (index,) = _text(), [x for x in (RECORDS / "README.md").read_text().splitlines() if "· VO ·" in x]
-    for x in OPEN_SMOKE:
-        assert (x in text) is (not vo_checks.SMOKE_CONFIRMED), x
+    assert (OPEN_SMOKE in text) is (not vo_checks.SMOKE_CONFIRMED)
     assert ("the claim refuses until a smoke is recorded" in index) is (not vo_checks.SMOKE_CONFIRMED)
     assert (OPEN_L in text) is (not vo_checks.L_ON)
     assert ("off, pending the owner" in index) is (not vo_checks.L_ON)

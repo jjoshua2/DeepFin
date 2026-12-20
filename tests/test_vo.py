@@ -38,6 +38,7 @@ OPTIMIZER: dict[str, Any] = {"base_lrs": [LR, LR], "param_group_lr": [LR, LR], "
              "optimizer_class": "NAdam", "lr_schedule": {"class": "C", "T_0": 10**9, "eta_min": LR, "warmup_steps": 500},
              "param_group_table": [{"lr": LR, "params": 110}, {"lr": LR, "params": 161}]}
 BOOKS = {1: 9000, 2: 500}  # short books: the synthetic lineage passes the end of each more than once
+L_REGISTERED = vo_checks.L_ON
 
 
 @pytest.fixture(autouse=True)
@@ -53,8 +54,15 @@ def host(monkeypatch):
     return box
 
 
+@pytest.fixture(autouse=True)
+def l_off(monkeypatch):
+    """These tests name the roster they need, so they hold whatever the pinned revision registers."""
+    monkeypatch.setattr(vo_checks, "L_ON", False)
+
+
 @pytest.fixture
-def l_on(monkeypatch):
+def l_on(l_off, monkeypatch):
+    del l_off  # after it, not instead of it
     monkeypatch.setattr(vo_checks, "L_ON", True)
 
 
@@ -234,7 +242,7 @@ def test_the_registered_table_and_l_off_by_default():
     assert {k: (v["source"], v["n"], v["train"]) for k, v in REGISTERED.items()} == TABLE
     assert all(v["collect"] == v["recorded"] == {} for v in REGISTERED.values())
     assert list(REGISTERED) == ["M", "L", "H"] == list(vo_checks.LINES)
-    assert vo_checks.L_ON is False  # the owner has not approved L
+    assert L_REGISTERED is False  # the owner has not approved L
     assert (vo_checks.CONTROL, vo_checks.OPTIONAL, vo_checks.RUN_PREFIX) == ("M", ("L",), "VO")
     assert vo_checks.admissible(REGISTERED)
     assert vo_checks.SMOKE_CONFIRMED in (False, True)
@@ -249,6 +257,9 @@ def test_l_runs_only_on_the_literal_true(monkeypatch, flag):
 @pytest.mark.parametrize("edit", [
     lambda t: t["L"]["train"].update(w_wdl=0.1),               # a train change nothing here proves
     lambda t: t["L"]["train"].update(w_short_value=0.25),
+    lambda t: t["L"]["train"].update(lr=0.00125),              # a decimal slip: the learn step's settings accept it
+    lambda t: t["L"]["train"].update(lr=-L_LR),
+    lambda t: t["L"]["train"].update(lr="0.000125"),
     lambda t: t["M"]["train"].update(lr=L_LR),                 # the control changed
     lambda t: t["M"].update(source="H"),
     lambda t: t["H"].update(source="T"),                       # a VN line whose lever this module does not carry
@@ -805,7 +816,7 @@ def test_every_lines_settings_validate_record_and_build_the_expected_dataclasses
     table, parent = vo_checks.roster(), _real_boundaries(tmp_path)
     assert set(table) == {"M", "L", "H", "R"}
     vo_checks.settings_round_trip(parent, table)
-    for line, edit in (("R", {"recorded": {"search": {"gumbel_topk": 8}}}), ("L", {"train": {"lr": -1.0}}),
+    for line, edit in (("R", {"recorded": {"search": {"gumbel_topk": 8}}}),
                        ("L", {"train": {"w_short_value": 0.25}}), ("H", {"collect": {"simz": 1}}),
                        ("H", {"collect": {"sims": 100}})):
         with pytest.raises((ValueError, TypeError)):

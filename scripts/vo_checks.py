@@ -73,13 +73,13 @@ def roster() -> dict[str, dict]:
 
 def admissible(table: dict[str, dict]) -> bool:
     """A table this module can run and audit: the unchanged control first, every line from a VN line with a full
-    recipe here, generation counts the schedule can place and the panel can read, no train change but the rate, and
-    every collect change shown in the recorded dataclasses."""
+    recipe here, generation counts the schedule can place and the panel can read, no train change but a lower rate (the
+    learn step's settings accept any number), and every collect change shown in the recorded dataclasses."""
     return (next(iter(table), None) == CONTROL and table[CONTROL] == row(CONTROL, table[CONTROL]["n"])
             and all(re.fullmatch("[A-Z]", k) and k != "I" and v["source"] in (CONTROL, "H") for k, v in table.items())
             and all(type(v["n"]) is int and 4 <= v["n"] <= table[CONTROL]["n"] for v in table.values())
-            and all(set(v["train"]) <= TRAIN_CHANGES and bool(v["collect"]) == bool(v["recorded"])
-                    for v in table.values()))
+            and all(set(v["train"]) <= TRAIN_CHANGES and type(rate(v)) is float and 0 < rate(v) <= LR
+                    and bool(v["collect"]) == bool(v["recorded"]) for v in table.values()))
 
 
 def rate(line: dict) -> float:
