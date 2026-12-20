@@ -30,6 +30,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import head_timing_collect, vm_control, vo_checks, vo_control, vo_search
+from scripts.carry_checks import plies_played
 from scripts.tied_control import native_inventory
 from scripts.tied_phase_checks import _seed
 from scripts.tied_prepare import check, read
@@ -37,7 +38,6 @@ from scripts.vlc_checks import close
 from scripts.vm_checks import LR
 from scripts.vm_control import GIB
 from scripts.vn_checks import fork, job_label
-from scripts.vn_control import claim_bytes
 
 
 def _say(text: str) -> None:
@@ -65,7 +65,7 @@ def before_permit(a: argparse.Namespace) -> dict:
     _say("passed: source pin, native modules, VN and its recounted decision, settings round trip")
     draws = vo_checks.unused_draws(start["parent"], start["table"])
     _say("passed: no line draws an opening place or a seed again")
-    need, free = claim_bytes(vo_control.plan_of(start), start["lineage_bytes"]), shutil.disk_usage(a.run.parent).free
+    need, free = vo_control.claim_need(start, vo_control.plan_of(start)), shutil.disk_usage(a.run.parent).free
     check(not os.path.lexists(a.run), "a run directory appeared")
     return {"passed": free >= need, "permit": permit, "lines": start["lines"], "bases": start["bases"], "n": start["n"],
             "lr": start["lr"], "draws": draws, "claim_gib": round(need / GIB, 1), "free_gib": round(free / GIB, 1),
@@ -82,7 +82,7 @@ def _places(cursor: dict) -> dict[str, list[int]]:
 
 def _chunks_a_ply(stats: dict) -> float:
     """Network chunks evaluated per ply played: what the searches really cost, not what they were set to."""
-    return round(stats["cuda_graph_stats"]["forward_chunks"] / (stats["mean_plies_after_book"] * stats["games"]), 4)
+    return round(stats["cuda_graph_stats"]["forward_chunks"] / plies_played(stats), 4)
 
 
 def reading(run: Path, si: dict, line: str, g: int) -> dict:

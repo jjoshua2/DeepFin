@@ -212,8 +212,13 @@ def inventory(src: Path, b: int) -> dict[str, str]:
             check(m["generation"] == g and m["stage"] == stage and m["git"]["dirty"] is False,
                   f"incorrect stage {manifest}")
             add(root / ("stats.json" if stage == "collect" else "metrics.json"))
-            if stage == "collect" or g == b:
-                check(set(out) == set(fields), f"unexpected outputs {manifest}")
+            if stage == "collect" or g == b:  # a collect with carried games also seals the games it left (#2064)
+                check(set(out) - ({"carried_games"} if stage == "collect" else set()) == set(fields),
+                      f"unexpected outputs {manifest}")
+            if stage == "collect" and g == b and "carried_games" in out:  # the next collect plays them on
+                kept = root / "carried"
+                check(tree({str(q.relative_to(kept)): add(q) for q in files(kept)}) == out["carried_games"]["sha256"],
+                      f"seal differs {kept}")
             for key, file in fields.items():
                 if g < b and stage == "train" and key != "presented":
                     continue

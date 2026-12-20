@@ -61,6 +61,9 @@ EVENT = "scratch-vo"
 # The two panels, by the name of their output directory: what each changes of the stock player's search.
 SEARCHES: dict[str, dict] = {"fixed": {"q_spread_floor": vo_checks.F_FLOOR}, "stock": {}}
 DECIDES = "fixed" if vo_checks.F_FLOOR != vo_search.LEGACY_FLOOR else "stock"  # at M's own floor the two are one search
+# A run with carried games (vo_checks.CARRY_GAMES) sets them for every line: each pays its first generation's extra
+# plies inside its job time, and that generation's shorter games are trained on by every line alike.
+CARRY_RULE = "every line from its first generation in this run; the first generation's extra plies are in its job time"
 ON_POINT = ("F",)  # taken on the better point estimate too (the record's consequences); H and L need a CLEAR GAIN
 
 
@@ -227,7 +230,8 @@ def decision(arms: dict[str, dict], equal_generations: dict[str, dict], chosen: 
             "pilot": chosen, "elapsed": start["elapsed"], "host_losses": start["host_losses"],
             "rule": {"decides": "256 simulations, arm minus M, time-matched from the origin (see each arm's matched)",
                      "origin": start["origin"], "bound": "1.96 * sqrt(SE^2 + 50)",
-                     "snapshot_variance": vk_panel.SNAPSHOT_VARIANCE, "match_tolerance": vn_panel.MATCH_TOLERANCE}}
+                     "snapshot_variance": vk_panel.SNAPSHOT_VARIANCE, "match_tolerance": vn_panel.MATCH_TOLERANCE,
+                     **({"carry_games": CARRY_RULE} if start.get("carry_games") else {})}}
 
 
 def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str) -> dict:
