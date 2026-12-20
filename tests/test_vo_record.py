@@ -1,6 +1,6 @@
-"""The record of run VO against the code's table: every row of its registered-values block, the power table, the claim
-disk, the interleave, the panel's size and pilot, the operator's commands, and the texts that stand exactly while the
-smoke is waived and line L is off. In the records suite, so a pull request that edits only the record still runs it. No torch."""
+"""The record of run VO against the code's table: every row of its registered-values block (F's two values among them), the
+power and batch-cost tables, the claim disk, the panels' size and pilot, the operator's commands, and the texts that stand
+exactly while the smoke is waived and lines L and H are off. In the records suite, so a pull request that edits only the record still runs it. No torch."""
 
 from __future__ import annotations
 
@@ -9,19 +9,24 @@ import re
 import shlex
 from pathlib import Path
 
-from scripts import vm_panel, vn_checks, vn_control, vo_checks, vo_operator, vo_panel
+from scripts import vm_panel, vn_checks, vn_control, vo_checks, vo_operator, vo_panel, vo_search
 
 RECORDS = Path(__file__).resolve().parents[1] / "docs/experiments"
 RECORD = RECORDS / "2026-12-20-rl-scratch-vo-deeper-collection-second-look.md"
 # Measured on the sealed VN run, and what the record's figures rest on.
-LINEAGE_GIB = {"M": 5.631, "L": 5.631, "H": 5.490}
-VN_TOTAL_S = {"M": (24, 9237.3), "L": (24, 9237.3), "H": (13, 8507.7)}
-PACE_S = {"M": (357.4, 384.9), "L": (357.4, 384.9), "H": (603.4, 654.4)}  # after VN's restart, and its whole mean
+LINEAGE_GIB, VN_TOTAL_S = 5.631, (24, 9237.3)
+PACE_S = (357.4, 384.9)  # M's, after VN's restart, and its whole mean
+# F's pace is an estimate: the seconds a generation of F takes above one of M, lowest and highest, by gumbel_target_batch.
+# 64 and 1 from the model of a whole collect the record describes, 0 a judgement.
+EXTRA_S = {64: (79, 152), 1: (229, 294), 0: (0, 15)}
+# GPU time alone: the simulated forwards and rows of one lockstep round of 128 boards, priced at 0.95 ms a forward and
+# 0.023 ms a row; by gumbel_target_batch, with the calls a ply.
+ROUND = {0: (0.069, 15.4, 5198), 256: (0.120, 18.3, 5330), 128: (0.160, 23.4, 5402), 64: (0.218, 30.9, 5381),
+         32: (0.275, 38.2, 5468), 16: (0.308, 42.4, 5463), 1: (0.557, 74.2, 5911)}
 MINUTES = {100: 2.70 * 60 / 96, 256: 4.43 * 60 / 96}  # one cell of VN's panel
 SE = 8.0  # H's at 256 in VN
 WAIVED = ("**No pre-launch smoke was run: it is [waived](#the-smoke-is-waived), not passed**", "## The smoke is waived",
           "**No pre-launch smoke was run and none passed.**")
-OPEN_L = "**L is pending the owner.**"
 
 
 def _text() -> str:
@@ -36,32 +41,29 @@ def _block() -> dict[str, str]:
     return {r[0].strip("`"): r[1] for r in rows[1:]}
 
 
-def _table(with_l: bool) -> dict[str, dict]:
-    return {k: v for k, v in vo_checks.TABLE.items() if with_l or k not in vo_checks.OPTIONAL}
+def _extra(batch: int) -> float:
+    """The estimated extra GPU time of ``batch`` as a share of M's collect."""
+    ms = {b: 0.95 * forwards + 0.023 * rows for b, (_, forwards, rows) in ROUND.items()}
+    return ms[batch] / ms[0] - 1
 
 
-BASES = {"M": 399, "L": 399, "H": 388}
+def _jobs() -> list[tuple[str, int]]:
+    table = vo_checks.roster()
+    return vo_checks.schedule(table, dict.fromkeys(table, 399))
 
 
-def _jobs(with_l: bool) -> list[tuple[str, int]]:
-    table = _table(with_l)
-    return vo_checks.schedule(table, {k: BASES[k] for k in table})
-
-
-def _cells(with_l: bool, pace: dict[str, float]) -> int:
-    """Panel cells when VN's lines kept their totals and this run's generations take ``pace`` seconds."""
-    table = _table(with_l)
-    ns = {}
-    for x, v in table.items():
-        n, total = VN_TOTAL_S[x]
-        own = range(BASES[x] + 1, BASES[x] + v["n"] + 1)
-        ns[x] = {**{375 + k: round(total * 1e9 / n) for k in range(1, n + 1)}, **{g: round(pace[x] * 1e9) for g in own}}
+def _cells(pace: dict[str, float], search: str) -> int:
+    """Cells of the panel played with ``search`` when this run's generations take ``pace`` seconds."""
+    table = vo_checks.roster()
+    n, total = VN_TOTAL_S
+    ns = {x: {**{375 + k: round(total * 1e9 / n) for k in range(1, n + 1)},
+              **{g: round(pace[x] * 1e9) for g in range(400, 400 + v["n"])}} for x, v in table.items()}
     start = vo_panel.with_matches({
         "origin": 375, "lines": list(table), "n": {k: v["n"] for k, v in table.items()}, "stopped": {}, "host_losses": [],
-        "bases": {k: BASES[k] for k in table}, "generation_ns": ns, "lost_ns": {k: {} for k in table},
+        "bases": dict.fromkeys(table, 399), "generation_ns": ns, "lost_ns": {k: {} for k in table},
         "parent": {"lines": {k: {"history_unrecorded": [], "history_lost_ns": []} for k in table}}})
     assert all(m["cause"] is None for m in start["matched"].values())
-    return len(vo_panel.plan(start, vm_panel.START_RUNG))
+    return len(vo_panel.plan(start, vm_panel.START_RUNG, search))
 
 
 def _span(lo: float, hi: float, digits: int) -> str:
@@ -69,42 +71,75 @@ def _span(lo: float, hi: float, digits: int) -> str:
     return a if a == b else f"{a}–{b}"
 
 
-def test_the_registered_values_are_the_codes():
-    block = _block()
-
-    def line(name: str) -> str:
-        v, b = vo_checks.TABLE[name], BASES[name]
-        return f"VN's {v['source']}, generations {b + 1}–{b + v['n']} ({v['n']}), learning rate {vo_checks.rate(v)}"
-
-    disk = {}
-    for with_l in (False, True):
-        table, jobs = _table(with_l), [{"kind": "identity"}, *({"kind": "generation"} for _ in _jobs(with_l))]
-        disk[with_l] = vn_control.claim_bytes(jobs, {k: round(LINEAGE_GIB[k] * 2**30) for k in table}) / 2**30
-    hours = {w: [sum(v["n"] * PACE_S[k][i] for k, v in _table(w).items()) / 3600 for i in (0, 1)] for w in (False, True)}
-    paces = [{"M": m, "L": m * extra, "H": h} for m in PACE_S["M"] for extra in (1.0, 1.05) for h in PACE_S["H"]]
-    cells = {w: sorted({_cells(w, pace) for pace in paces}) for w in (False, True)}
+def _figures(batch: int) -> tuple[str, dict[str, str]]:
+    """The GPU hours of the generations, and each panel's cells and GPU hours, when F collects at ``batch``."""
+    paces = [{"M": m, "F": m + extra} for m, extra in zip(PACE_S, EXTRA_S[batch], strict=True)]
+    hours = [sum(v["n"] * pace[k] for k, v in vo_checks.roster().items()) / 3600 for pace in paces]
     cell_h = sum(MINUTES.values()) / 2 / 60
-    assert block == {
-        "Lines that run": ", ".join(vo_checks.roster()),
-        "M": line("M"), "H": line("H"), f"L ({'on' if vo_checks.L_ON else 'off'})": line("L"),
-        "L_ON": str(vo_checks.L_ON), "SMOKE_WAIVED` (no smoke was run)": str(vo_checks.SMOKE_WAIVED),
+    panels = {}
+    for s in vo_panel.SEARCHES:
+        lo, hi = sorted(_cells(pace, s) for pace in paces)
+        panels[s] = f"{_span(lo, hi, 0)} / {_span(lo * cell_h, hi * cell_h, 1)}"
+    return _span(hours[0], hours[1], 1), panels
+
+
+def test_the_registered_values_are_the_codes():
+    def line(name: str) -> str:
+        v = vo_checks.TABLE[name]
+        return f"VN's {v['source']}, generations 400–{399 + v['n']} ({v['n']}), learning rate {vo_checks.rate(v)}"
+
+    table, jobs = vo_checks.roster(), [{"kind": "identity"}, *({"kind": "generation"} for _ in _jobs())]
+    disk = vn_control.claim_bytes(jobs, {k: round(LINEAGE_GIB * 2**30) for k in table}) / 2**30
+    hours, panels = _figures(vo_checks.F_BATCH)  # a KeyError here: the batch has no estimate of its pace
+    assert _block() == {
+        "Lines that run": ", ".join(table), "M": line("M"), "F": line("F"),
+        "F_FLOOR` (F's `q_spread_floor`; M's is 1e-08)": str(vo_checks.F_FLOOR),
+        "F_BATCH` (F's `gumbel_target_batch`; M's is 0)": str(vo_checks.F_BATCH),
+        "SMOKE_WAIVED` (no smoke was run)": str(vo_checks.SMOKE_WAIVED),
         "Elapsed time counted from generation": "375",
-        "H's generations follow rounds": ", ".join(str(math.ceil(48 * k / 29)) for k in range(1, 30)),
-        "Generation jobs (M, H / with L)": f"{len(_jobs(False))} / {len(_jobs(True))}",
-        "Claim disk, GiB (M, H / with L)": f"{disk[False]:.1f} / {disk[True]:.1f}",
-        "GPU hours of generations (M, H / with L)": " / ".join(_span(hours[w][0], hours[w][1], 1) for w in (False, True)),
-        "Panel cells (M, H / with L)": f"{cells[False][0]} / {cells[True][0]}–{cells[True][-1]}",
-        "Panel GPU hours (M, H / with L)":
-            f"{cells[False][0] * cell_h:.1f} / {cells[True][0] * cell_h:.1f}–{cells[True][-1] * cell_h:.1f}",
+        "Generation jobs": str(len(_jobs())),
+        "Claim disk, GiB": f"{disk:.1f}",
+        "GPU hours of generations (F's pace is an estimate)": hours,
+        "Deciding panel, cells / GPU hours": panels[vo_panel.DECIDES],
+        "Reported panel, cells / GPU hours": "none" if vo_panel.DECIDES == "stock" else panels["stock"],
         "Pilot chunks": ", ".join(map(str, vo_panel.PILOT_CHUNKS)),
     }
-    assert cells[False] == [64]
-    rounds, seen = [], 0
-    for name, _ in _jobs(False):
-        seen += name == "M"
-        if name == "H":
-            rounds.append(seen)
-    assert block["H's generations follow rounds"] == ", ".join(map(str, rounds))
+
+
+def test_the_cost_of_every_candidate_is_the_codes():
+    """The table the registered rows are taken from when F's two values are fixed: one row for each pair that may be."""
+    text = _text()
+    rows = re.findall(r"^\| ([\d.]+), (\d+) \| [^|]+ \| \+?(\d+) to \+(\d+) \| ([\d.–]+) \| ([\d.–]+ / [\d.–]+) \|$", text, re.M)
+    assert {int(r[1]) for r in rows} == set(EXTRA_S)
+    for floor, batch, lo, hi, hours, panel in rows:
+        figures = _figures(int(batch))
+        assert (float(floor), int(lo), int(hi)) == (vo_search.FIXED_SCALE, *EXTRA_S[int(batch)])
+        assert (hours, panel) == (figures[0], figures[1]["fixed"]), batch
+        assert figures[1]["stock"] == "64 / 2.4"
+
+
+def test_the_batch_table_is_the_cost_models():
+    rows = re.findall(r"^\| (\d+) \| ([\d.]+) \| ([\d.]+) \| (–|\+\d+%) \|$", _text(), re.M)
+    assert {int(r[0]): (float(r[1]), float(r[2])) for r in rows} == {b: v[:2] for b, v in ROUND.items()}
+    for batch, _, _, share in rows:
+        assert share == ("–" if batch == "0" else f"+{100 * _extra(int(batch)):.0f}%")
+    # every batch the table may register is expected above the proof's bound
+    assert min(v[0] for b, v in ROUND.items() if b) / ROUND[0][0] > 1.2 * vo_search.CALLS_MORE
+    (low, high), (f_low, f_high) = vo_search.CALLS_SAME, vo_search.CALLS_SAME_FIXED
+    assert (f"M: within {low} to {high}. F with `F_BATCH` at 0: within {f_low} to {f_high}, because the fixed scale alone raises "
+            f"them. F with a smaller batch: above {vo_search.CALLS_MORE},") in " ".join(_text().split())
+
+
+def test_the_odds_of_fs_rule_are_the_normal_models():
+    """CLEAR GAIN, and F taken (its point above 0; the clause on 100 simulations only lowers this)."""
+    sd = math.sqrt(SE**2 + 50)
+    rows = re.findall(r"^\| ([−+]?)(\d+) \| ([\d.]+)% \| (\d+)% \|$", _text(), re.M)
+    assert [s + x for s, x, _, _ in rows] == ["−20", "−10", "0", "+10", "+20", "+30"]
+    for sign, x, gain, taken in rows:
+        true = int(x) * (-1 if sign == "−" else 1)
+        p = [50 * (1 + math.erf(z / math.sqrt(2))) for z in ((true - 1.96 * sd) / sd, true / sd)]
+        assert (float(gain), int(taken)) == (round(p[0], 1 if true == 0 else 0), round(p[1])), true
+    assert f"standard deviation of\n{sd:.1f} Elo" in _text()
 
 
 def test_the_power_table_is_the_rules():
@@ -131,8 +166,10 @@ def test_the_open_texts_stand_exactly_while_the_constants_say_so():
     # nothing of this run may be read as a passed smoke
     assert not hasattr(vo_checks, "SMOKE_CONFIRMED")
     assert "SMOKE_CONFIRMED" not in text + index
-    assert (OPEN_L in text) is (not vo_checks.L_ON)
-    assert ("off, pending the owner" in index) is (not vo_checks.L_ON)
+    off = "L (half the learning rate) | off, pending the owner | **off: the owner declined it on 2026-12-20** |"
+    assert (off in text) is ("L" not in vo_checks.ON)
+    assert ("is off, declined by the owner" in index) is ("L" not in vo_checks.ON)
+    assert ("H is off and not read" in index) is ("H" not in vo_checks.ON)
 
 
 def _source() -> str:
@@ -141,27 +178,34 @@ def _source() -> str:
 
 
 def test_the_waived_smokes_text_counts_this_runs_own_first_jobs():
-    jobs = _jobs(vo_checks.L_ON)
-    first = jobs[:jobs.index(("H", 389)) + 1]
-    names = [vn_checks.job_label(line, g) for line, g in first]
-    word = {3: "three", 5: "five"}[len(first)]
-    minutes = math.ceil(sum(PACE_S[line][1] for line, _ in first) / 60 / 5) * 5
-    gib = round(sum(LINEAGE_GIB[line] for line in _table(vo_checks.L_ON)))
+    names, word = [vn_checks.job_label(line, g) for line, g in _jobs()[:2]], "two"  # each line's first generation
+    assert names == ["M-400", "F-400"]
+    for lo, hi in EXTRA_S.values():  # "about 15 minutes" at every value F may get
+        assert all(abs((2 * pace + extra) / 60 - 15) < 3.5 for pace, extra in zip(PACE_S, (lo, hi), strict=True))
+    gib = round(LINEAGE_GIB * len(vo_checks.roster()))
     text, (index,) = " ".join(_text().split()), [x for x in (RECORDS / "README.md").read_text().splitlines() if "· VO ·" in x]
-    assert (f"Its GPU jobs would have been {', '.join(names[:-1])} and {names[-1]} on the real VN boundaries, and those are "
-            f"this run's first {word} generation jobs. A fault they can show is found after the same {minutes} minutes of GPU "
-            "time either way.") in text
+    assert (f"Its GPU jobs would have been {' and '.join(names)} on the real VN boundaries, and those are this run's first {word} "
+            "generation jobs. A fault they can show costs about 15 minutes of GPU time either way.") in text
+    assert "the coordinator has confirmed it for F as well" in text
     assert f"a spent permit, about {gib} GiB of lineage copies, and a new run name" in text
     assert f"the first {word} generations are read in its place" in index
     assert f"its GPU jobs are this run's first {word} (" in _source()
 
 
-def test_line_l_is_off_everywhere_or_on_everywhere_with_the_date_of_its_approval():
-    text, (index,) = " ".join(_text().split()), [x for x in (RECORDS / "README.md").read_text().splitlines() if "· VO ·" in x]
-    assert ("L is in the table and off" in text) is (not vo_checks.L_ON)
-    for where in (text, index, _source()):
-        assert not re.search(r"\bDATE\b", where)  # the prepared change for L carries this placeholder
-        assert bool(re.search(r"approved (it|L|by the owner) on \d{4}-\d\d-\d\d", where)) is vo_checks.L_ON
+def test_line_l_is_declined_everywhere():
+    text = " ".join(_text().split())
+    assert "### Line L (off: declined by the owner on 2026-12-20)" in text
+    assert "The owner declined L on 2026-12-20" in _source()
+    assert "approved" not in _source()
+    assert "pending the owner" not in text.replace("| off, pending the owner |", "")
+
+
+def test_both_panels_of_the_record_are_the_codes():
+    text = _text()
+    for name in vo_panel.SEARCHES:
+        assert f"| `{name}` | the loop's player" in text
+        assert f"`/{name}`" in text
+    assert vo_panel.ON_POINT == ("F",)
 
 
 def test_vm2_is_withdrawn_so_its_pilot_openings_are_not_registered_twice():
@@ -174,6 +218,11 @@ def test_the_registered_panel_block_reads_the_time_match_before_any_game():
     block = _text().split("```bash\n", 1)[1].split("\n```", 1)[0]
     vn = (RECORDS / "2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md").read_text()
     other = vn.split("```bash\n", 1)[1].split("\n```", 1)[0].replace("vn_panel", "vo_panel")
+    # the plan takes the panel's name from its output directory
+    for a, b in (("v.plan(s, json.loads(sys.argv[4]))", "v.plan(s, json.loads(sys.argv[4]), v.search_of(Path(sys.argv[5])))"),
+                 ('"$RUN" "$END" "$@"', '"$RUN" "$END" "$@" "$O"')):
+        assert other.count(a) == 1
+        other = other.replace(a, b)
     drop = "# Panel: every registered cell"  # its comment differs: there are no equal-generation cells here
     assert [x for x in block.splitlines() if not x.startswith(drop)] == [
         x for x in other.splitlines() if not x.startswith(drop)]

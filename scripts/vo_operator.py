@@ -12,7 +12,7 @@ the GPU launch gate's entry points, so the gate does not take these commands for
 
     first --run R
         While the run goes on: what each line's first two sealed generations show beside what is registered (the
-        opening cursor, seeds, processes, searches, rates), one JSON line each. No torch. Exit 0 when at least one is
+        opening cursor, seeds, processes, searches, Q scale, batch, rates), one JSON line each. No torch. Exit 0 when at least one is
         sealed and all are as registered. The child and the supervisor have checked the same values; this shows them.
 """
 
@@ -29,7 +29,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import head_timing_collect, vm_control, vo_checks, vo_control
+from scripts import head_timing_collect, vm_control, vo_checks, vo_control, vo_search
 from scripts.tied_control import native_inventory
 from scripts.tied_phase_checks import _seed
 from scripts.tied_prepare import check, read
@@ -91,7 +91,8 @@ def reading(run: Path, si: dict, line: str, g: int) -> dict:
     b, loop = fork(si, line), run / line / "loop"
     gen, prev = loop / f"gen_{g:04d}", loop / f"gen_{g - 1:04d}"
     c, t, before = (read(x / "manifest.json") for x in (gen / "collect", gen / "train", prev / "collect"))
-    parent = read(loop / f"gen_{b:04d}/collect/manifest.json")["config"]["settings"]
+    fork_collect = read(loop / f"gen_{b:04d}/collect/manifest.json")
+    parent, parent_stats = fork_collect["config"]["settings"], fork_collect["stats"]
     want, _ = vo_checks.line_settings(si["table"][line], parent, {})
     have, stats, summary, lr = c["config"]["settings"], c["stats"], t["summary"], si["lr"][line]
     procs = want["collect_procs"]
@@ -99,6 +100,7 @@ def reading(run: Path, si: dict, line: str, g: int) -> dict:
         "opens_at": _places(c["opening_cursor_before"]), "processes": len(stats["procs"]),
         "seeds": [c["seeds"]["openings"], *c["seeds"]["collect_procs"]],
         "searches_set": {"full": have["sims"], "fast": have["fast_sims"]},
+        "search_set": {k: have.get(k, 0) for k in vo_checks.GUMBEL_FIELD},
         "stored_rows_by_searches": stats["rows_by_search_budget"],
         "reapplied": summary["optimizer_continue_check"]["reapplied"],
     }
@@ -106,6 +108,7 @@ def reading(run: Path, si: dict, line: str, g: int) -> dict:
         "opens_at": _places(before["opening_cursor"]), "processes": procs,
         "seeds": [_seed("openings", g), *(_seed("collect", g, "proc", i, "of", procs) for i in range(procs))],
         "searches_set": {"full": want["sims"], "fast": want["fast_sims"]},
+        "search_set": {k: want.get(k, 0) for k in vo_checks.GUMBEL_FIELD},
         "stored_rows_by_searches": {str(want["sims"]): stats["rows"]},
         "reapplied": g == b + 1 and not close(lr, LR),
     }
@@ -117,8 +120,12 @@ def reading(run: Path, si: dict, line: str, g: int) -> dict:
             "after": f"VN's {job_label(si['source'][line], g - 1)}" if g == b + 1 else job_label(line, g - 1),
             "previous_revision": before["git"]["sha"][:9], "revision": c["git"]["sha"][:9],
             **{k: v for k, v in shown.items() if k != "seeds"}, "own_seeds": "seeds" not in wrong, "rates": rates,
-            "registered": {**{k: registered[k] for k in ("opens_at", "processes", "searches_set")}, "rate": lr,
+            "registered": {**{k: registered[k] for k in ("opens_at", "processes", "searches_set", "search_set")}, "rate": lr,
                            "value_head_rate": lr * si["mult"]},
+            # What the search settings left in the sealed rows and counters (the checks' own proof, read again).
+            "search_shown": {"scale": vo_search.scale_shown(line, gen / "collect", want["q_spread_floor"]),
+                             "batch": vo_search.batch_shown(line, stats, parent_stats, want.get("gumbel_target_batch", 0),
+                                                            want["q_spread_floor"])},
             # The fast searches are set, never counted. A fall to 16 from 32 would take about 16% off this number;
             # the previous generation's stands beside it.
             "network_chunks_a_ply": _chunks_a_ply(stats), "network_chunks_a_ply_before": _chunks_a_ply(before["stats"])}

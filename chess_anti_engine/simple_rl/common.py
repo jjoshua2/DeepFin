@@ -55,6 +55,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "resign_false_max": 0.05,
     # Before the key no collect stored short-term value targets (utils/short_value.py).
     "short_value_horizons": "",
+    # Before the key every collect searched with the C default batch (SearchConfig.gumbel_target_batch 0).
+    "gumbel_target_batch": 0,
 }
 
 

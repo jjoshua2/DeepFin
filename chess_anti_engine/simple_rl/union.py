@@ -84,6 +84,7 @@ SETTINGS_ADDED_SINCE = COLLECT_SETTINGS_ADDED_SINCE
 DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          ("search", "gumbel_q_spread_floor"): 1e-8,
                          ("search", "gumbel_root_full_width"): False,
+                         ("search", "gumbel_target_batch"): 0,
                          ("game", "syzygy_rescore_mode"): "last_wdl",   # rule_aware is opt-in (#1596)
                          # selfplay/resign.py: off before the fields existed
                          ("game", "doled_stockfish_one_in"): None,

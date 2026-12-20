@@ -1,7 +1,9 @@
-"""VO's Stockfish panel after the end seal: H, and L when it ran, each against M at the same elapsed job time.
+"""VO's Stockfish panel after the end seal: F (and any other arm that ran) against M at the same elapsed job time.
 
 VN's panel (scripts/vn_panel.py) for lines that fork at different generations. Same estimator, bound, words, pilot
-rule and time rule; no equal-generation reading. No execution; the cells are played by the command block in
+rule and time rule. It is played twice, each time by both lines with one search, into an ``--out`` directory whose own
+name says which (``SEARCHES``): ``fixed``, F's Q scale, decides; ``stock``, the search of every earlier panel, is reported
+and decides nothing. Each has its own pilot, rungs, cells and decision file. No execution; the cells are played by the command block in
 docs/experiments/2026-12-20-rl-scratch-vo-deeper-collection-second-look.md with ``scripts/bt4_node_odds_match.py`` (each cell
 gates itself). CPU only.
 
@@ -29,7 +31,11 @@ otherwise; UNREAD when a cell of either side is missing, a validity band is viol
 false-resignation stop, or on time. The 100-simulation words and the plain intervals are reported. The verdict rests
 on this run's games alone: no VN score is read.
 
-``next_main_line`` is the CLEAR GAIN arm with the largest 256-simulation point, else M.
+Also reported, in the deciding panel only: an arm's last four against M's nets of the same numbers (equal generations).
+
+``next_main_line`` is the CLEAR GAIN arm with the largest 256-simulation point. With none, F is taken on its point
+estimate: when it reads NO CLEAR GAIN with a point above 0 at 256. An arm that reads HARM at 100 is taken by neither
+(UNREAD at 100 is not HARM). Otherwise M. ``basis`` says which.
 
 Pilot (never in the panel): the last generation of each line on chunks 18 and 19 (openings 1800-1999), by VK's rule.
 No line of VM, VK or VN played them; earlier runs' pilots and one earlier panel did (the record's Pilot section).
@@ -44,7 +50,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import tied_matches as tm
-from scripts import vk_panel, vn_panel, vo_checks
+from scripts import vk_panel, vn_panel, vo_checks, vo_search
 from scripts.vm_panel import LADDER, START_RUNG, cells_dir
 from scripts.vn_checks import fork
 from scripts.vn_panel import lines
@@ -52,6 +58,15 @@ from scripts.vo_checks import CONTROL
 
 PILOT_CHUNKS = (18, 19)
 EVENT = "scratch-vo"
+# The two panels, by the name of their output directory: what each changes of the stock player's search.
+SEARCHES: dict[str, dict] = {"fixed": {"q_spread_floor": vo_checks.F_FLOOR}, "stock": {}}
+DECIDES = "fixed" if vo_checks.F_FLOOR != vo_search.LEGACY_FLOOR else "stock"  # at M's own floor the two are one search
+ON_POINT = ("F",)  # taken on the better point estimate too (the record's consequences); H and L need a CLEAR GAIN
+
+
+def search_of(out: Path) -> str:
+    tm._need(out.name in SEARCHES, f"the panel's output directory must be named one of {sorted(SEARCHES)}")
+    return out.name
 
 
 def last(start: dict, line: str) -> int:
@@ -113,17 +128,23 @@ def with_matches(start: dict) -> dict:
 times = vn_panel.times
 
 
-def needed(start: dict) -> list[tuple[str, int]]:
+def needed(start: dict, search: str) -> list[tuple[str, int]]:
     """Every four generations a contrast reads, as (line, the last of the four), each once. A contrast unread on
-    time needs no cells."""
-    out = [x for (arm, control), m in start["matched"].items() if m["cause"] is None
-           for x in ((control, m["control_g"]), (arm, m["arm_g"]))]
+    time needs no cells. The deciding panel also holds the equal-generation reading of an arm that shares M's fork."""
+    read = {k: m for k, m in start["matched"].items() if m["cause"] is None}
+    out = [x for (arm, control), m in read.items() for x in ((control, m["control_g"]), (arm, m["arm_g"]))]
+    out += [(x, g) for arm, control in read if (g := equal(start, arm, search)) for x in (control, arm)]
     return list(dict.fromkeys(out))
 
 
-def plan(start: dict, rungs: dict[str, str]) -> list[dict]:
+def equal(start: dict, arm: str, search: str) -> int | None:
+    """The last of the four generations ``arm`` is read at for equal generations: None when M has no such nets."""
+    return last(start, arm) if search == DECIDES and fork(start, arm) == fork(start, CONTROL) else None
+
+
+def plan(start: dict, rungs: dict[str, str], search: str = DECIDES) -> list[dict]:
     """The panel cells in VN's fixed order: block, depth, chunk, then every needed four's generation of that block."""
-    fours = needed(start)
+    fours = needed(start, search)
     return [vn_panel._row(rungs[str(s)], line, g - 3 + j, s, chunk)
             for j, block in enumerate(tm.BLOCKS) for s in tm.DEPTHS for chunk in block for line, g in fours]
 
@@ -158,11 +179,14 @@ def _of_line(start: dict, row: dict) -> dict:
 
 def argv(run: Path, bank: Path, out: Path, start: dict, row: dict) -> list[str]:
     model, digest, _, _ = vk_panel._inputs(run, bank, _of_line(start, row), row)
-    return tm.match_argv(bank, cells_dir(out, row), row, model, digest, start["syzygy"], EVENT)
+    search = search_of(out)
+    return tm.match_argv(bank, cells_dir(out, row), {**row, "gumbel": SEARCHES[search]}, model, digest, start["syzygy"],
+                         f"{EVENT}-{search}")
 
 
 def _audit(run: Path, bank: Path, out: Path, start: dict, row: dict, *, commit: bool) -> tuple[dict, dict]:
-    return vk_panel._audit(run, bank, out, _of_line(start, row), row, commit=commit)
+    """VK's audit of one cell, which here also requires the search of the panel the cell lies in."""
+    return vk_panel._audit(run, bank, out, _of_line(start, row), {**row, "gumbel": SEARCHES[search_of(out)]}, commit=commit)
 
 
 def find(start: dict, label: str) -> dict:
@@ -180,10 +204,24 @@ def pilot(run: Path, bank: Path, out: Path, end_sha: str) -> dict:
 # ── The verdict ────────────────────────────────────────────────────────────
 
 
-def decision(arms: dict[str, dict], chosen: dict, start: dict) -> dict:
+def next_main_line(arms: dict[str, dict]) -> tuple[str, str]:
+    """The next main line by the registered rule (the module's text), and what it rests on."""
+    harmed = False
+    for basis, ahead in (("clear gain", [x for x in arms if arms[x]["verdict"] == "CLEAR GAIN"]),
+                         ("point estimate", [x for x in arms if x in ON_POINT and arms[x]["verdict"] == "NO CLEAR GAIN"
+                                             and arms[x]["256"]["point"] > 0])):
+        ok = [x for x in ahead if arms[x]["reported_100"] != "HARM"]
+        if ok:
+            return max(ok, key=lambda x: arms[x]["256"]["point"]), basis
+        harmed = harmed or bool(ahead)
+    return CONTROL, "harm at 100 simulations" if harmed else "no arm ahead"
+
+
+def decision(arms: dict[str, dict], equal_generations: dict[str, dict], chosen: dict, start: dict, search: str) -> dict:
     gains = [x for x in arms if arms[x]["verdict"] == "CLEAR GAIN"]
-    return {"arms": arms, "next_main_line": max(gains, key=lambda x: arms[x]["256"]["point"]) if gains else CONTROL,
-            "clear_gains": gains,
+    line, basis = next_main_line(arms) if search == DECIDES else (None, f"reported: the {DECIDES} panel decides")
+    return {"arms": arms, "search": {"name": search, "overrides": SEARCHES[search]}, "next_main_line": line, "basis": basis,
+            "equal_generations": equal_generations, "clear_gains": gains,
             "combine": gains if len(gains) > 1 else [],  # a line with both changes is a later registration
             "unread_arms": [x for x in arms if arms[x]["verdict"] == "UNREAD"],
             "pilot": chosen, "elapsed": start["elapsed"], "host_losses": start["host_losses"],
@@ -198,8 +236,10 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str
     start = _start(run, rungs, end_sha)
     chosen = pilot(run, bank, out, end_sha)
     tm._need(all("chosen" in chosen[s] and chosen[s]["chosen"] == rungs[s] for s in rungs), "rungs not the pilot's")
-    read = vn_panel.reader(out, plan(start, rungs), rungs, lambda r: _audit(run, bank, out, start, r, commit=False)[0])
+    search = search_of(out)
+    read = vn_panel.reader(out, plan(start, rungs, search), rungs, lambda r: _audit(run, bank, out, start, r, commit=False)[0])
     arms: dict[str, dict] = {}
+    equal_generations: dict[str, dict] = {}
     for arm, control in contrasts(start):
         m = start["matched"].get((arm, control))
         if m is None:  # M's stop ends the run, so the stopped line is the arm
@@ -208,7 +248,9 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str
             arms[arm] = {**vn_panel.unread(control, m["cause"], []), "matched": m}
         else:
             arms[arm] = {**read(arm, control, m["arm_g"], m["control_g"]), "matched": m}
-    return decision(arms, chosen, start)
+            if g := equal(start, arm, search):
+                equal_generations[arm] = read(arm, control, g, g)
+    return decision(arms, equal_generations, chosen, start, search)
 
 
 def main() -> int:
