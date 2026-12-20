@@ -123,6 +123,11 @@ The other cells decide nothing here, and each has one use:
 - **Equal nodes is not equal time.** Every reading gives evaluated rows, network calls and search seconds a move for both
   seats. The seconds are wall time of this process, tree work and tablebase probes included, at 256 games at a time; they are
   not the UCI engine's. FW cannot use the search's two-group pipeline, so its seconds are not comparable with the others.
+- **Batching is the collector's kind, not GP's.** Many positions share a batch here. A batch goes out at 1,024 leaves, and about
+  64 positions fill it, so a position's results return after about 16 leaves. GP's engines searched one position at a time and
+  waited for a whole halving round, about 64 leaves at 256 nodes. So stock may be a better search here than GP's Gumbel seat
+  was, FB changes less than it did offline, and no Elo figure here can be subtracted from the +365; stage 4 is for that.
+  F8 also gets half the leaf buffer, so its results return sooner.
 - **Many cells.** An F with no effect would read BETTER at one node count or the other about 5% of the time.
 - One net, one set of openings, cold trees. The stock seat is the loop's search, not the tuned match settings.
 
