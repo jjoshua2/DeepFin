@@ -147,6 +147,18 @@ def test_a_host_loss_is_shown_and_never_moves_the_match():
     assert json.loads(json.dumps(m)) == m
 
 
+def test_a_loss_that_names_no_job_leaves_the_upper_charged_match_open():
+    """It must not print the loss-free match as if nothing were in doubt; the registered match does not move."""
+    plain = _start()["matched"][HM]
+    unknown = {**VN_LOSS, "label": "unknown", "line": None, "generation": None, "at_least_ns": 0}
+    identity = {**unknown, "label": "0_2_T"}  # the identity collect is no line's time
+    for start, at_most in ((_start(losses=(unknown,)), None), (_start(history={"H": {"history_unrecorded": [unknown]}}), None),
+                           (_start(losses=(identity,)), plain["if_losses_charged"]["at_most_ns"])):
+        m = start["matched"][HM]
+        assert m["if_losses_charged"] == {"at_least_ns": plain["if_losses_charged"]["at_least_ns"], "at_most_ns": at_most}
+        assert (m["arm_g"], m["control_g"], m["cause"]) == (plain["arm_g"], plain["control_g"], plain["cause"])
+
+
 # ── The cells ──────────────────────────────────────────────────────────────
 
 

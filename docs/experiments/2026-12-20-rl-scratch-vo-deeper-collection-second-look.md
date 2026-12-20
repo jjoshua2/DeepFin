@@ -167,8 +167,8 @@ names counts towards every line's upper bound. Files that cannot be read never s
 gives **506 to 689 s for H-383**, the figures of VN's verdict, and they are in this run's start record.
 
 Beside every match the panel prints, deciding nothing, which generations the same rule would have named with every lost
-attempt charged (`if_losses_charged`, at both bounds). At VN's paces VN's loss moves either side's four by at most two
-generations.
+attempt charged (`if_losses_charged`, at both bounds). The upper one is null when a loss names no job, because it cannot
+be placed. At VN's paces VN's loss moves either side's four by at most two generations.
 
 The supervisor now puts its records on the disk (fsync of the file and its directory) before it goes on, the open request
 before the child starts, so a host loss seconds later cannot leave an empty one.

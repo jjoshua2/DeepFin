@@ -20,7 +20,8 @@ on each side the generation whose cumulative time is nearest t* is the last of t
 must be this run's own generations, else the contrast is unread on time. Lost attempts are in no total, as
 registered. What a host loss took without leaving a job record is bounded from the files (vo_checks.unrecorded_losses)
 and shown beside every match as ``if_losses_charged``: the generations the same rule would name, and the gap, with
-every lost attempt counted as elapsed time. That is reported and decides nothing.
+every lost attempt counted as elapsed time (null at the upper bound when a loss names no job). That is reported and
+decides nothing.
 
 Deciding contrasts, at 256 simulations, arm minus M pooled over the four blocks with standard error SE (Elo),
 bound = 1.96 * sqrt(SE^2 + 50): CLEAR GAIN (point - bound > 0), HARM (point + bound < 0), NO CLEAR GAIN
@@ -74,9 +75,13 @@ def match_time(start: dict, arm: str, control: str, generation_ns: dict[str, dic
     return out
 
 
-def charged(start: dict, bound: str) -> dict[str, dict]:
+def charged(start: dict, bound: str) -> dict[str, dict] | None:
     """The job times with every lost attempt added to its generation: recorded ones at their own time, unrecorded
-    ones at ``bound`` (at_least_ns or at_most_ns)."""
+    ones at ``bound`` (at_least_ns or at_most_ns). None at the upper bound when a loss names no job: any line may have
+    lost it, at any generation, so there is no one choice to show (at the lower bound it took nothing from a line)."""
+    losses = [x for p in start["parent"]["lines"].values() for x in p["history_unrecorded"]] + start["host_losses"]
+    if bound == "at_most_ns" and any(x["label"] == vo_checks.UNKNOWN for x in losses):
+        return None
     out = {line: dict(ns) for line, ns in start["generation_ns"].items()}
     for line, ns in out.items():
         p = start["parent"]["lines"][line]
@@ -97,7 +102,8 @@ def with_matches(start: dict) -> dict:
         if a in live and c in live:
             m = match_time(start, a, c, start["generation_ns"])
             m["if_losses_charged"] = {
-                b: {k: v for k, v in match_time(start, a, c, charged(start, b)).items()
+                b: None if (ns := charged(start, b)) is None else {
+                    k: v for k, v in match_time(start, a, c, ns).items()
                     if k in ("arm_g", "control_g", "gap", "arm_total_ns", "control_total_ns")}
                 for b in ("at_least_ns", "at_most_ns")}
             matched[a, c] = m
