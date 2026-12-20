@@ -1395,6 +1395,12 @@ def run_gumbel_root_many_c(
   # field would have been added to `GumbelConfig` and silently dropped here.
   # `PY_ONLY_GUMBEL_KNOBS` is the named set both this and the dispatchers read.
     assert_c_path_can_run(cfg, where="run_gumbel_root_many_c")
+    if cfg.interior_raw_value and not cfg.full_tree:
+        raise ValueError(
+            "run_gumbel_root_many_c: interior_raw_value acts on the Gumbel descent "
+            "only, and a false full_tree descends by PUCT, which never reads it. "
+            "Turn one of the two off."
+        )
     if int(vloss_mode) == VLOSS_MODE_VIRTUAL_MEAN:
         # `tree_gumbel_select_child` (_mcts_tree.c:2941-2944) mirrors
         # `tree_select_child`'s VIRTUAL_MEAN accounting for the CHILD term and
