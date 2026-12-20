@@ -1,0 +1,312 @@
+"""Cells, openings and reader of run SB (docs/experiments/2026-12-20-gumbel-search-bench.md). Standard library only.
+
+    sb_read.py books <eval.jsonl> <O>   write the opening books
+    sb_read.py next <O>                 name of the next cell to play, or nothing; fixes the finalist and the equal-time nodes;
+                                        exit 1 when F and FB are both UNREAD
+    sb_read.py prepare <O> <cell>       make the cell's directory and openings; print the match arguments, NUL separated
+    sb_read.py read <O> <cell>          the cell's reading; exit 1 when it is not valid
+    sb_read.py decide <O>               all readings and the registered rule
+
+O holds net.pt, book_*.txt, cells/ and readings/. A cell is one match, candidate seat against reference seat, with one net.
+"""
+import collections, hashlib, json, math, os, statistics, sys
+
+NET = "945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c"
+POOL, MAX_PLIES = 256, 600
+LEGAL = 29          # mean legal moves a searched position (29.2 over the 33,030 positions of F256): what round 0 costs FW
+STOCK = {"c_scale": 1.0, "c_visit": 50.0, "c_visit_root": -1.0, "c_scale_root": -1.0, "q_visit_exp_root": 99.0, "topk": 16,
+         "halving_div": 2, "policy_temp": 1.0, "q_spread_floor": 1e-8, "repetition_draw": "in_tree_twofold", "root_full_width": False}
+F = {"q_spread_floor": 2.0}
+# What each variant changes against the stock seat. "batch": target batch; "interior": (c_puct, fpu_reduction) below the root.
+VARIANTS = {"stock": {}, "F": F, "FB": {**F, "batch": 1}, "FP": {**F, "interior": (1.75, 0.33)}, "C": {"c_scale": 0.1},
+            "F05": {**F, "c_scale": 0.5}, "F2": {**F, "c_scale": 2.0}, "F8": {**F, "topk": 8}, "FW": {**F, "root_full_width": True}}
+# Rows of eval.jsonl by book. GPF took 3 and 7 mod 8 and 1 mod 80 (and 2 mod 800 for smokes).
+BOOKS = {"a256": lambda i: i % 8 == 5, "a100": lambda i: i % 8 == 4, "head": lambda i: i % 8 == 6,
+         "time": lambda i: i % 8 == 2 and i % 800 != 2, "puct": lambda i: i % 8 == 1 and i % 80 not in (1, 9), "smoke": lambda i: i % 80 == 9}
+ORDER = ("F", "FB", "FP", "C", "F05", "F2", "F8", "FW")
+F_PAIRS, SIDE_PAIRS, HEAD_PAIRS, TIME_PAIRS = 500, 300, 500, 400
+SAME_TIME = 0.05    # search seconds a move within 5%: equal nodes is already equal time
+SMOKES = ("smoke_FB", "smoke_FP", "smoke_FW")
+
+
+def cell(cand, n, pairs, book, ref="stock", ref_n=None):
+    return {"candidate": cand, "reference": ref, "nodes": n, "reference_nodes": ref_n or n, "pairs": pairs, "book": book}
+
+
+STAGE1 = {f"{v}_{n}": cell(v, n, F_PAIRS if v == "F" else SIDE_PAIRS, f"a{n}") for v in ORDER for n in (256, 100)}
+CELLS = {}
+for _name, _c in STAGE1.items():
+    CELLS[_name] = _c
+    if _name == "FP_100":
+        CELLS["F_v512"] = cell("F", 256, SIDE_PAIRS, "a256", ref_n=512)
+
+
+def elo(x):
+    return -400 * math.log10(1 / x - 1) if 0 < x < 1 else (math.inf if x >= 1 else -math.inf)
+
+
+def load(path):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def reading(o, name):
+    """The cell's valid reading, or None."""
+    r = load(f"{o}/readings/{name}.json")
+    return r if r and r.get("verdict") not in (None, "UNREAD") else None
+
+
+def unread(o, variant):
+    """Whether a cell of the variant against stock was played and has no valid reading."""
+    return any(os.path.exists(f"{o}/readings/{variant}_{n}.json") and not reading(o, f"{variant}_{n}") for n in (256, 100))
+
+
+def sha(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+def setup(variant):
+    """(gumbel settings, target batch, interior) of a seat."""
+    d = dict(VARIANTS[variant])
+    batch, interior = d.pop("batch", 0), d.pop("interior", None)
+    return {**STOCK, **d}, batch, interior
+
+
+def budget(variant, n):
+    """The --sims value: FW's round 0 comes on top of it, so it is cut by what round 0 costs on average."""
+    return n - LEGAL if VARIANTS[variant].get("root_full_width") else n
+
+
+def finalist(o):
+    """Stage 2's candidate: the variant with the highest mean score over both node counts, or None while F is unread."""
+    score = {}
+    for v in ORDER:
+        r = [reading(o, f"{v}_{n}") for n in (256, 100)]
+        if all(r):
+            score[v] = statistics.fmean(x["score"] for x in r)
+    return max(score, key=score.get) if "F" in score else None
+
+
+def equal_time_nodes(o, variant):
+    """Nodes at which the stock seat spends the variant's search seconds a move at 256, from the stage 1 cells."""
+    f = {100: reading(o, "F_100"), 256: reading(o, "F_256"), 512: reading(o, "F_v512")}
+    own = reading(o, f"{variant}_256")
+    if not own or not f[100] or not f[256]:
+        return None
+    # The variant's own cell gives the ratio of the two seats side by side; the F cells give the stock seat's curve.
+    t = {n: r["cost"]["reference"]["seconds_per_move"] for n, r in f.items() if r}
+    want = t[256] * own["cost"]["candidate"]["seconds_per_move"] / own["cost"]["reference"]["seconds_per_move"]
+    if abs(want / t[256] - 1) <= SAME_TIME:
+        return 256
+    a, b = (256, 512) if want > t[256] and 512 in t else (100, 256)
+    slope = (t[b] - t[a]) / (b - a)
+    return max(32, min(2048, round(a + (want - t[a]) / slope))) if slope > 0 else None
+
+
+def schedule(o):
+    """All cells in playing order. Stage 2 and 3 depend on stage 1, so their plan is fixed in plan.json when they are reached."""
+    done = {n for n in CELLS if os.path.exists(f"{o}/readings/{n}.json")}
+    cells, plan = dict(CELLS), load(f"{o}/plan.json") or {}
+    if len(done) < len(CELLS):
+        return cells
+    if "finalist" not in plan:
+        best = finalist(o)
+        if best is None:        # not written down: F may still be played again
+            return cells
+        plan["finalist"] = best
+        save(f"{o}/plan.json", plan)
+    best = plan["finalist"]
+    heads = {f"H_{n}": cell(best, n, HEAD_PAIRS, "head", ref="F") for n in (256, 100)} if best != "F" else {}
+    cells.update(heads)
+    if any(not os.path.exists(f"{o}/readings/{n}.json") for n in heads):
+        return cells
+    if "chosen" not in plan:
+        r = [reading(o, n) for n in heads]
+        plan["chosen"] = best if r and all(r) and statistics.fmean(x["score"] for x in r) > 0.5 else "F"
+        plan["equal_time_nodes"] = equal_time_nodes(o, plan["chosen"])
+        save(f"{o}/plan.json", plan)
+    if plan["equal_time_nodes"] not in (None, 256):
+        cells["T_256"] = cell(plan["chosen"], 256, TIME_PAIRS, "time", ref_n=plan["equal_time_nodes"])
+    return cells
+
+
+def save(path, value):
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(value, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def find(o, name):
+    if name in SMOKES:
+        return cell(name.split("_")[1], 256, 2, "smoke")
+    return schedule(o)[name]
+
+
+def arguments(o, name, c):
+    """The match arguments. Every setting of both seats is passed, so no default and no config file decides one."""
+    d, out = f"{o}/cells/{name}", []
+    for side, long, v, n in (("cand", "candidate", c["candidate"], c["nodes"]), ("ref", "reference", c["reference"], c["reference_nodes"])):
+        knobs, batch, interior = setup(v)
+        out += [f"--{long}", f"{o}/net.pt", f"--sims-{long}", budget(v, n), f"--pgn-{long}-name", f"{v}-{n}" if side == "cand" else f"ref-{v}-{n}",
+                f"--{side}-gumbel", ",".join(f"{k}={int(x) if isinstance(x, bool) else x}" for k, x in knobs.items()),
+                f"--{side}-vloss-weight", 1, f"--{side}-target-batch", batch]
+        out += [f"--{side}-interior-puct", "{},{}".format(*interior)] if interior else []
+    return [str(x) for x in out + [
+        "--mode", "matched_sims", "--search-shape", "training", "--games", 2 * c["pairs"], "--max-concurrent-games", POOL,
+        "--openings-fen", f"{d}/openings.txt", "--max-plies", MAX_PLIES, "--on-max-plies", "draw", "--draw-rule", "threefold",
+        "--syzygy-max-pieces", 6, "--temperature", 0, "--no-gumbel-noise", "--seed", 1, "--compile", "off", "--label", f"SB_{name}",
+        "--games-out", f"{d}/games.jsonl", "--pgn-out", f"{d}/games.pgn", "--out", f"{d}/result.jsonl"]]
+
+
+def seat_faults(rec, variant):
+    """Differences between a seat's recorded search and the one asked for."""
+    knobs, batch, interior = setup(variant)
+    want = {**knobs, "full_tree": interior is None}
+    got = rec["gumbel"]
+    bad = [f"{k}={got.get(k)!r}, asked {v!r}" for k, v in want.items() if got.get(k) != v]
+    puct = {"c_puct": interior[0], "fpu_reduction": interior[1]} if interior else None
+    for k, v in (("vloss_weight", 1), ("target_batch", batch), ("interior_puct", puct), ("tree_reuse", "cold")):
+        if rec.get(k) != v:
+            bad.append(f"{k}={rec.get(k)!r}, asked {v!r}")
+    return bad
+
+
+def read(o, name):
+    """Print the cell's reading. A fault of the reader itself is a reading too: UNREAD, with its reason."""
+    try:
+        check(o, name)
+    except Exception as exc:
+        print(json.dumps({"cell": name, "invalid": [f"the reader failed: {type(exc).__name__}: {exc}"], "verdict": "UNREAD"}, indent=1))
+        sys.exit(1)
+
+
+def check(o, name):
+    d, c, bad = f"{o}/cells/{name}", find(o, name), []
+    out = {"cell": name, **c, "invalid": bad}
+
+    def need(ok, what):
+        if not ok:
+            bad.append(what)
+
+    def finish(word):
+        out["verdict"] = "UNREAD" if bad else word
+        print(json.dumps(out, indent=1))
+        sys.exit(1 if bad else 0)
+
+    try:
+        rc = open(f"{d}/match.rc").read().strip()
+        need(rc == "0", f"exit code {rc}")
+        rows = [json.loads(x) for x in open(f"{d}/result.jsonl", encoding="utf-8")]
+        log = [json.loads(x) for x in open(f"{d}/games.jsonl", encoding="utf-8")]
+    except (OSError, ValueError) as exc:
+        bad.append(f"no complete output: {type(exc).__name__}")
+        finish("UNREAD")
+    need(len(rows) == 1, f"{len(rows)} result rows")
+    if bad:
+        finish("UNREAD")
+    r, games = rows[0], [g for g in log if g.get("kind") == "game"]
+    want = {"mode": "matched_sims", "sims_candidate": budget(c["candidate"], c["nodes"]), "sims_reference": budget(c["reference"], c["reference_nodes"]),
+            "pairs": c["pairs"], "truncated": False, "resumed_pairs": 0, "temperature": 0.0, "gumbel_add_noise": False, "max_plies": MAX_PLIES,
+            "max_concurrent_games": POOL, "draw_rule": "threefold", "on_max_plies": "draw", "syzygy_max_pieces": 6, "compile": "off",
+            "game_log_agrees": True, "buffer_full_flushes": 0, "candidate_sha256": NET, "reference_sha256": NET,
+            "openings_sha256": sha(f"{d}/openings.txt")}
+    for k, v in want.items():
+        need(r.get(k) == v, f"{k}={r.get(k)!r}, expected {v!r}")
+    need(str(r.get("device", "")).startswith("cuda") and r.get("eval_cuda_graphs") is True, "not the CUDA-graph evaluator")
+    for side in ("candidate", "reference"):
+        bad.extend(f"{side}: {x}" for x in seat_faults(r[f"search_{side}"], c[side]))
+    by_pair = collections.defaultdict(dict)
+    for g in games:
+        by_pair[g["pair_id"]][g["half"]] = g
+    need(len(games) == 2 * c["pairs"] and all(set(p) == {0, 1} for p in by_pair.values()) and len(by_pair) == c["pairs"], "pairs are not complete")
+    need(len({g["opening_fen"] for g in games}) == c["pairs"], "openings are not distinct")
+    ends = collections.Counter(g["termination"] for g in games)
+    need(ends["max_plies"] <= 0.01 * len(games), f"terminations {dict(ends)}")
+    cost = {}
+    for side in ("candidate", "reference"):
+        x = r["search_cost_per_seat"][side]
+        m = max(1, x["searched_moves"])
+        cost[side] = {"moves": x["searched_moves"], "rows_per_move": round(x["rows"] / m, 2), "forwards": x["forwards"],
+                      "rows_per_forward": round(x["rows"] / max(1, x["forwards"]), 1), "seconds_per_move": round(x["search_seconds"] / m, 6)}
+        n = c["nodes"] if side == "candidate" else c["reference_nodes"]
+        need(0.5 * n <= cost[side]["rows_per_move"] <= 1.1 * n + 1, f"{side}: {cost[side]['rows_per_move']} rows a move at {n} nodes")
+    a, b = cost["candidate"], cost["reference"]
+    out.update(cost=cost, rows_ratio=round(a["rows_per_move"] / b["rows_per_move"], 3),
+               seconds_ratio=round(a["seconds_per_move"] / max(1e-9, b["seconds_per_move"]), 3), terminations=dict(ends),
+               match_seconds=r["duration_s"], mean_plies=round(statistics.fmean(g["plies"] for g in games), 1) if games else None)
+    if bad:
+        finish("UNREAD")
+    if name in SMOKES:
+        finish("SMOKE OK")
+    score = [(p[0]["score_candidate"] + p[1]["score_candidate"]) / 2 for _, p in sorted(by_pair.items())]
+    same = statistics.fmean(p[0]["played_uci_sha256"] == p[1]["played_uci_sha256"] for p in by_pair.values())
+    mean, se = statistics.fmean(score), statistics.stdev(score) / math.sqrt(len(score))
+    lo, hi = elo(max(0.0, mean - 1.96 * se)), elo(min(1.0, mean + 1.96 * se))
+    need(abs(mean - r["score"]) < 1e-9, f"score {mean} against the match's {r['score']}")
+    need(same <= 0.5, f"{same:.3f} of the pairs are move-identical: the two seats hardly differ")
+    wdl = collections.Counter(g["score_candidate"] for g in games)
+    out.update(score=round(mean, 5), elo=[round(x, 1) for x in (elo(mean), lo, hi)], pair_sd=round(statistics.stdev(score), 4),
+               wdl=[wdl[1.0], wdl[0.5], wdl[0.0]], identical_pair_share=round(same, 4), pair_scores=" ".join(map(str, score)))
+    finish("BETTER" if lo > 0 else "WORSE" if hi < 0 else "NOT RESOLVED")
+
+
+def decide(o):
+    """The registered rule on F and FB, and every reading in one table."""
+    words = {}
+    for v in ("F", "FB"):
+        r = [reading(o, f"{v}_{n}") for n in (256, 100)]
+        if not all(r):
+            words[v] = "UNREAD"
+        else:
+            w = [x["verdict"] for x in r]
+            words[v] = "HELPS" if "BETTER" in w and "WORSE" not in w else "MIXED" if "BETTER" in w else "DOES NOT HELP"
+    plan = load(f"{o}/plan.json") or {}
+    # FB costs more time a node. Where F helps as well, FB must also have held its own at equal time.
+    timed = plan.get("equal_time_nodes") == 256 or (reading(o, "T_256") or {}).get("verdict") in ("BETTER", "NOT RESOLVED")
+    if words["F"] == words["FB"] == "HELPS":
+        line = "FB" if plan.get("chosen") == "FB" and timed else "F"
+    else:
+        line = next((v for v in ("F", "FB") if words[v] == "HELPS"), None)
+    action = f"VO's line H is replaced by a line that collects with {line}" if line else "VO goes ahead as registered"
+    if words["F"] == "DOES NOT HELP":
+        action += "; the floor alone is refuted as the fix for play"
+    names = [n for n in (*CELLS, "H_256", "H_100", "T_256") if os.path.exists(f"{o}/readings/{n}.json")]
+    table = {n: {k: (load(f"{o}/readings/{n}.json") or {}).get(k) for k in
+                 ("candidate", "nodes", "reference", "reference_nodes", "pairs", "verdict", "elo", "rows_ratio", "seconds_ratio", "match_seconds")} for n in names}
+    print(json.dumps({"F": words["F"], "FB": words["FB"], "action": action, "plan": plan, "cells": table}, indent=1))
+    sys.exit(line is None and "UNREAD" in words.values())
+
+
+def main():
+    what, *rest = sys.argv[1:]
+    if what == "books":
+        source, o = rest
+        rows = [json.loads(x)["line"] for x in open(source, encoding="utf-8")]
+        assert len(rows) == 4000 and len(set(rows)) == 4000
+        for name, take in BOOKS.items():     # ordered by digest, so any leading part covers the whole book
+            pick = sorted((x for i, x in enumerate(rows) if take(i)), key=lambda x: hashlib.sha256(x.encode()).hexdigest())
+            open(f"{o}/book_{name}.txt", "w", encoding="utf-8").write("\n".join(pick) + "\n")
+    elif what == "next":
+        if unread(rest[0], "F") and unread(rest[0], "FB"):
+            sys.exit("F and FB are both UNREAD, so the run stops here")
+        print(next((n for n in schedule(rest[0]) if not os.path.exists(f"{rest[0]}/readings/{n}.json")), ""))
+    elif what == "prepare":
+        o, name = rest
+        c = find(o, name)
+        os.makedirs(f"{o}/cells/{name}")
+        lines = open(f"{o}/book_{c['book']}.txt", encoding="utf-8").read().splitlines()[:c["pairs"]]
+        assert len(lines) == c["pairs"]
+        open(f"{o}/cells/{name}/openings.txt", "w", encoding="utf-8").write("\n".join(lines) + "\n")
+        sys.stdout.write("".join(x + "\0" for x in arguments(o, name, c)))
+    elif what == "read":
+        read(*rest)
+    elif what == "decide":
+        decide(rest[0])
+    else:
+        sys.exit(f"unknown command {what!r}")
+
+
+if __name__ == "__main__":
+    main()
