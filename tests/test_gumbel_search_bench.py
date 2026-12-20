@@ -271,14 +271,46 @@ def test_the_round2_cells_differ_from_fb_by_their_change_alone(tmp_path: Path, c
         assert (batch, fb_batch, fb_interior) == (1, 1, None)
         want = (sb.INTERIOR[name]["pairs"], sb.INTERIOR[name]["book"]) if c["candidate"] == "FBI" else (400, "b2")
         assert (c["pairs"], c["book"]) == want
-    rows = range(4000)
-    b2 = {i for i in rows if sb.BOOKS["b2"](i)}
-    assert len(b2) == 500
-    assert not any(b2 & {i for i in rows if take(i)} for book, take in sb.BOOKS.items() if book != "b2")
-    assert not any(i % 8 in (3, 7) or i % 80 == 1 or i % 800 == 2 for i in b2)     # GPF's rows
     _cell(tmp_path, "FPB_100", _scores(400, 30))
     code, out = _read(tmp_path, "FPB_100", capsys)      # both seats recorded with the batch target, the candidate with PUCT below
     assert (code, out["verdict"], out["invalid"]) == (0, "BETTER", [])
+
+
+def test_the_round2_book_holds_only_lines_no_one_played(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """b2: the rows 0 mod 8 that GP's first match did not reach and book_puct's lines after P_256's 100, 400 by digest; and the
+    check against played games refuses a book that holds a played line, or a game whose opening cannot be told."""
+    rows = [f"fen{i} w - - 0 1 | m{i}" for i in range(4000)]
+    (tmp_path / "eval.jsonl").write_text("".join(json.dumps({"line": x}) + "\n" for x in rows))
+    monkeypatch.setattr(sys, "argv", ["sb_read.py", "books", str(tmp_path / "eval.jsonl"), str(tmp_path)])
+    sb.main()
+    book = (tmp_path / "book_b2.txt").read_text().splitlines()
+    puct = (tmp_path / "book_puct.txt").read_text().splitlines()
+    unplayed = {x for i, x in enumerate(rows) if i % 8 == 0 and i >= 8 * sb.S256_PLAYED} | set(puct[sb.P_PAIRS:])
+    assert (len(unplayed), len(book), len(set(book))) == (565, 400, 400)
+    assert set(book) <= unplayed
+    assert book == sorted(book, key=sb.digest)
+    assert set(book) == set(sorted(unplayed, key=sb.digest)[:400])
+    others = set().union(*((tmp_path / f"book_{b}.txt").read_text().splitlines() for b in sb.BOOKS if b != "puct"))
+    assert not set(book) & (others | set(puct[:sb.P_PAIRS]))
+    assert (sb.ROUND2_PAIRS, sb.P_PAIRS) == (400, 100)                                   # the launcher's PUCT_PAIRS
+    assert "PUCT_PAIRS=100\n" in (SOURCE.parent / "sb.sh.txt").read_text()
+
+    run = tmp_path / "run" / "cells" / "x"
+    run.mkdir(parents=True)
+
+    def game(line: str) -> dict[str, Any]:
+        fen, moves = line.split(" | ")
+        return {"kind": "game", "opening_root_fen": fen, "opening_uci": moves.split()}
+
+    log = run / "games.jsonl"
+    log.write_text("".join(json.dumps(g) + "\n" for g in [{"kind": "header"}, game(puct[0]), game(rows[8])]))
+    sb.fresh(str(tmp_path), str(tmp_path / "run"))                                       # played lines, none of them in b2
+    for bad in (game(book[7]), {"kind": "game", "opening_fen": "fen"}):
+        log.write_text(json.dumps(bad) + "\n")
+        with pytest.raises(SystemExit, match="book_b2 was played"):
+            sb.fresh(str(tmp_path), str(tmp_path / "run"))
+    with pytest.raises(SystemExit, match="no game log"):
+        sb.fresh(str(tmp_path), str(tmp_path / "eval.jsonl"))
 
 
 @pytest.mark.parametrize(("rows", "winner", "flattered", "code"), [

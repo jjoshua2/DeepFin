@@ -6,13 +6,14 @@
     sb_read.py prepare <O> <cell>       make the cell's directory and openings; print the match arguments, NUL separated
     sb_read.py read <O> <cell>          the cell's reading; exit 1 when it is not valid
     sb_read.py decide <O>               all readings and the registered rule
+    sb_read.py fresh <O> <dir>...       exit 1 if a game logged under these directories was played from a line of book_b2
     sb_read.py round2 <O>               SB2's readings against FB and its rule (STAGE=interior)
     sb_read.py reread <O>               after the run: every counted cell read again into O/readings_reread/, with the plan
                                         and the decision derived from those readings (amendment of 2026-12-20)
 
 O holds net.pt, book_*.txt, cells/ and readings/. A cell is one match, candidate seat against reference seat, with one net.
 """
-import collections, contextlib, fcntl, hashlib, io, json, math, os, statistics, sys
+import collections, contextlib, fcntl, glob, hashlib, io, json, math, os, statistics, sys
 
 NET = "945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c"
 POOL, MAX_PLIES = 256, 600
@@ -28,8 +29,10 @@ VARIANTS = {"stock": {}, "F": F, "FB": {**F, "batch": 1}, "FP": {**F, "interior"
             "F8B": {**F, "batch": 1, "topk": 8}, "FPB": {**F, "batch": 1, "interior": (1.75, 0.33)}}
 # Rows of eval.jsonl by book. GPF took 3 and 7 mod 8 and 1 mod 80 (and 2 mod 800 for smokes).
 BOOKS = {"a256": lambda i: i % 8 == 5, "a100": lambda i: i % 8 == 4, "head": lambda i: i % 8 == 6,
-         "time": lambda i: i % 8 == 2 and i % 800 != 2, "puct": lambda i: i % 8 == 1 and i % 80 not in (1, 9), "smoke": lambda i: i % 80 == 9,
-         "b2": lambda i: i % 8 == 0}          # SB2's, used by no earlier cell
+         "time": lambda i: i % 8 == 2 and i % 800 != 2, "puct": lambda i: i % 8 == 1 and i % 80 not in (1, 9), "smoke": lambda i: i % 80 == 9}
+# SB2's book b2 holds lines no one has played: GP's first match played the rows 0 mod 8 in their order and was stopped after
+# the first 235 of them, and P_256 plays only book_puct's first 100 lines. From the 565 left, the first 400 by digest.
+S256_PLAYED, P_PAIRS = 235, 100
 ORDER = ("F", "FB", "FP", "C", "F05", "F2", "F8", "FW")
 F_PAIRS, SIDE_PAIRS, HEAD_PAIRS, TIME_PAIRS = 500, 300, 500, 400
 SAME_TIME = 0.05    # search seconds a move within 5%: equal nodes is already equal time
@@ -336,6 +339,38 @@ def decide_round2(o):
     sys.exit(best is None and "UNREAD" in words.values())
 
 
+def b2_lines(rows):
+    """SB2's book from the rows of eval.jsonl."""
+    puct = sorted((x for i, x in enumerate(rows) if BOOKS["puct"](i)), key=digest)
+    pool = [x for i, x in enumerate(rows) if i % 8 == 0 and i >= 8 * S256_PLAYED] + puct[P_PAIRS:]
+    return sorted(pool, key=digest)[:ROUND2_PAIRS]
+
+
+def digest(x):
+    return hashlib.sha256(x.encode()).hexdigest()
+
+
+def fresh(o, *runs):
+    """Exit 1 if a game under these directories was played from a line of book_b2. A game whose opening cannot be told
+    refuses as well."""
+    book, hits, unknown = set(open(f"{o}/book_b2.txt", encoding="utf-8").read().splitlines()), collections.Counter(), 0
+    for run in runs:
+        logs = glob.glob(f"{run}/**/games.jsonl", recursive=True)
+        if not logs:
+            sys.exit(f"no game log under {run}")
+        for path in logs:
+            for raw in open(path, encoding="utf-8"):
+                g = json.loads(raw)
+                if g.get("kind") != "game":
+                    continue
+                if "opening_uci" not in g:
+                    unknown += 1
+                elif f"{g['opening_root_fen']} | {' '.join(g['opening_uci'])}".strip() in book:
+                    hits[path] += 1
+    if hits or unknown:
+        sys.exit(f"book_b2 was played from {dict(hits)}; {unknown} games without their opening")
+
+
 def quietly(f, *args):
     """What f prints. It may end with sys.exit, as read and decide do."""
     out = io.StringIO()
@@ -407,8 +442,9 @@ def main():
         rows = [json.loads(x)["line"] for x in open(source, encoding="utf-8")]
         assert len(rows) == 4000 and len(set(rows)) == 4000
         for name, take in BOOKS.items():     # ordered by digest, so any leading part covers the whole book
-            pick = sorted((x for i, x in enumerate(rows) if take(i)), key=lambda x: hashlib.sha256(x.encode()).hexdigest())
+            pick = sorted((x for i, x in enumerate(rows) if take(i)), key=digest)
             open(f"{o}/book_{name}.txt", "w", encoding="utf-8").write("\n".join(pick) + "\n")
+        open(f"{o}/book_b2.txt", "w", encoding="utf-8").write("\n".join(b2_lines(rows)) + "\n")
     elif what == "next":
         if unread(rest[0], "F") and unread(rest[0], "FB"):
             sys.exit("F and FB are both UNREAD, so the run stops here")
@@ -425,6 +461,8 @@ def main():
         read(*rest)
     elif what == "decide":
         decide(rest[0])
+    elif what == "fresh":
+        fresh(*rest)
     elif what == "round2":
         decide_round2(rest[0])
     elif what == "reread":

@@ -377,9 +377,22 @@ is the first search with PUCT below the root and a batch target together.
   about 20% more such steps than topk 16. So F8B's seat is taken at 1.15 times FB's. At twice FB's, the round takes about 90
   minutes.
 
-**Openings.** `b2` is the rows 0 mod 8 of GP's `eval.jsonl`. No SB cell and no GP cell used them; the setup checks both
-again. F8B and FPB play its first 400 lines by digest at both node counts, so each variant's two cells share their openings and
-their results are not independent. FBI keeps its registered books.
+**Openings.** `b2` holds 400 lines of GP's `eval.jsonl` that no game of SB, of GP's first match or of GPF was played from.
+Every residue mod 8 is used by some cell, so the book is put together from what is left, 565 lines:
+- **265 rows 0 mod 8.** GP's first match listed all 500 rows 0 mod 8 for its 256-node cells and played them in order. Its S256
+  cell was stopped after the first 235 openings (rows 0 to 1872), so the rows from 1880 on were never played.
+- **300 lines of `book_puct`.** That book is SB's, in digest order, and P_256 plays only its first 100.
+
+The book is the first 400 of these 565 by digest: 201 rows 0 mod 8 and 199 of `book_puct`. The 565 were compared with every
+game log and every cell's openings under SB's, GP's and GPF's directories, and none was played. They appear only in the lists
+`openings_256.txt` of GP's first match and SB's `book_puct.txt`.
+- **The setup checks this again.** It checks the book against the games of GP's first match (`GP1`, its directory) and of
+  GPF; `STAGE=interior` also checks it against run SB's games once SB has ended. A game whose opening cannot be told refuses too.
+- **The record first named the rows 0 mod 8 themselves.** The review of #2069 found that GP's stopped S256 cell had played 189
+  of their first 400. That was corrected before any game.
+
+F8B and FPB play the book at both node counts, so each variant's two cells share their openings and their results are not
+independent. FBI keeps its registered books.
 
 **Reading.** Each cell is read by SB's reader, with the corrected score check. The stage refuses a copy of the reader without
 it. Each reading reports both seats' evaluated rows, network calls and search seconds a move, as now. **There is no
@@ -389,6 +402,7 @@ equal-time cell in this round**: the owner wants the best search found first and
 - **A variant beats FB** if it reads BETTER at one node count and not WORSE at the other.
 - **If more than one does**, the winner is the one with the highest mean score over both counts. **Its result is flattered**,
   because it was picked for being highest among up to three.
+- **An UNREAD variant cannot win, and it does not block another.**
 - **The winner becomes the next training line's search if VO's table can express it, else FB does.**
 - Today VO's table holds only the floor and the batch target (`F_FLOOR`, `F_BATCH`). F8B also needs `gumbel_topk` in that table,
   a setting the collector already takes. FPB and FBI also need collector code first: the collector cannot set PUCT below the
@@ -409,12 +423,14 @@ several, and every cell's reading. The stage writes the same output to `$O/decis
 **Commands.** These are the interior amendment's commands, which this round replaces in its stage:
 
 ```sh
-export SB_O
+export SB_O GP1
 STAGE=setup bash "$LAUNCHER" && STAGE=interior bash "$LAUNCHER"
 ```
 
-- PIN is a commit with this amendment, with the extensions rebuilt. O is a new directory; SB_O is run SB's directory.
-- The setup also writes and checks `book_b2.txt`.
+- PIN is a commit with this amendment, with the extensions rebuilt. O is a new directory, SB_O is run SB's directory and GP1
+  is the directory of GP's first match. The other variables are as in run SB.
+- The setup also writes `book_b2.txt` and checks it: its sha256, and that no game of GP's first match or of GPF was played from
+  it.
 - `STAGE=interior` refuses while SB's lock is held or SB has no `decision.json`. It takes SB's lock and its own, and holds
   both to the end.
 - **Run SB's `reread` before this stage.** It takes seconds, and it refuses while this stage holds SB's lock.
