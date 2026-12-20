@@ -17,18 +17,20 @@ NET = "945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c"
 POOL, MAX_PLIES = 256, 600
 LEGAL = 29          # mean legal moves a searched position (29.2 over the 33,030 positions of F256): what round 0 costs FW
 STOCK = {"c_scale": 1.0, "c_visit": 50.0, "c_visit_root": -1.0, "c_scale_root": -1.0, "q_visit_exp_root": 99.0, "topk": 16,
-         "halving_div": 2, "policy_temp": 1.0, "q_spread_floor": 1e-8, "repetition_draw": "in_tree_twofold", "root_full_width": False}
+         "halving_div": 2, "policy_temp": 1.0, "q_spread_floor": 1e-8, "repetition_draw": "in_tree_twofold", "root_full_width": False,
+         "interior_raw_value": False}
 F = {"q_spread_floor": 2.0}
 # What each variant changes against the stock seat. "batch": target batch; "interior": (c_puct, fpu_reduction) below the root.
 VARIANTS = {"stock": {}, "F": F, "FB": {**F, "batch": 1}, "FP": {**F, "interior": (1.75, 0.33)}, "C": {"c_scale": 0.1},
-            "F05": {**F, "c_scale": 0.5}, "F2": {**F, "c_scale": 2.0}, "F8": {**F, "topk": 8}, "FW": {**F, "root_full_width": True}}
+            "F05": {**F, "c_scale": 0.5}, "F2": {**F, "c_scale": 2.0}, "F8": {**F, "topk": 8}, "FW": {**F, "root_full_width": True},
+            "FBI": {**F, "batch": 1, "interior_raw_value": True}}       # the amendment's, not in ORDER
 # Rows of eval.jsonl by book. GPF took 3 and 7 mod 8 and 1 mod 80 (and 2 mod 800 for smokes).
 BOOKS = {"a256": lambda i: i % 8 == 5, "a100": lambda i: i % 8 == 4, "head": lambda i: i % 8 == 6,
          "time": lambda i: i % 8 == 2 and i % 800 != 2, "puct": lambda i: i % 8 == 1 and i % 80 not in (1, 9), "smoke": lambda i: i % 80 == 9}
 ORDER = ("F", "FB", "FP", "C", "F05", "F2", "F8", "FW")
 F_PAIRS, SIDE_PAIRS, HEAD_PAIRS, TIME_PAIRS = 500, 300, 500, 400
 SAME_TIME = 0.05    # search seconds a move within 5%: equal nodes is already equal time
-SMOKES = ("smoke_FB", "smoke_FP", "smoke_FW")
+SMOKES = ("smoke_FB", "smoke_FP", "smoke_FW", "smoke_FBI")
 
 
 def cell(cand, n, pairs, book, ref="stock", ref_n=None):
@@ -41,6 +43,8 @@ for _name, _c in STAGE1.items():
     CELLS[_name] = _c
     if _name == "FP_100":
         CELLS["F_v512"] = cell("F", 256, SIDE_PAIRS, "a256", ref_n=512)
+# The amendment's cells, STAGE=interior: the option on against off, with the floor and a batch target, on FB's books.
+INTERIOR = {f"FBI_{n}": cell("FBI", n, F_PAIRS, f"a{n}", ref="FB") for n in (256, 100)}
 
 
 def elo(x):
@@ -158,7 +162,7 @@ def save(path, value):
 def find(o, name):
     if name in SMOKES:
         return cell(name.split("_")[1], 256, 2, "smoke")
-    return schedule(o)[name]
+    return INTERIOR[name] if name in INTERIOR else schedule(o)[name]
 
 
 def arguments(o, name, c):
@@ -181,7 +185,7 @@ def seat_faults(rec, variant):
     """Differences between a seat's recorded search and the one asked for."""
     knobs, batch, interior = setup(variant)
     want = {**knobs, "full_tree": interior is None}
-    got = rec["gumbel"]
+    got = {"interior_raw_value": False, **rec["gumbel"]}     # a build from before the option has none, which means off
     bad = [f"{k}={got.get(k)!r}, asked {v!r}" for k, v in want.items() if got.get(k) != v]
     puct = {"c_puct": interior[0], "fpu_reduction": interior[1]} if interior else None
     for k, v in (("vloss_weight", 1), ("target_batch", batch), ("interior_puct", puct), ("tree_reuse", "cold")):
