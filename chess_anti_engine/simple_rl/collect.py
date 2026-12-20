@@ -830,6 +830,8 @@ PLAN = "plan.json"
 PROCS_DIR = "procs"
 PROC_DONE = "done.json"
 PAUSED_ACK = "PAUSED"
+# A finished process's statistics of its own shards (_bank_row_stats). Only a saved computation: never required.
+ROW_STATS = "row_stats.json"
 RESUMES = "resumes.json"
 # Per process: one line per network turn, written BEFORE that turn's moves are
 # applied, listing every moving game's (dole index, ply, move, full flag, stream
@@ -2268,7 +2270,37 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         # Games of THIS attempt only (kept games of a resumed process are not re-counted).
         done["resign"] = resign_seen
     write_json_atomic(proc_dir / PROC_DONE, done)
+    _bank_row_stats(proc_dir, shard_index)
     return done
+
+
+def _bank_row_stats(proc_dir: Path, shards: int) -> None:
+    """Write ``row_stats.json``: the statistics of each of this process's shards, read back from disk.
+
+    The processes do this side by side; the seal then folds the records instead of reading every shard itself, one
+    after another, with the GPU idle. Each record names the shard's committed digest, and done.json is already
+    written: a process killed here is finished, and the seal computes what is missing (``_banked_row_stats``)."""
+    records = []
+    for i in range(shards):
+        shard = proc_dir / "shards" / f"shard_{i:05d}.zarr"
+        commit = json.loads(_commit_path(proc_dir / "shards", i).read_text())
+        records.append({"zarr_sha256": commit.get("zarr_sha256"), **shard_row_stats(shard, _stats_fields(shard))})
+    write_json_atomic(proc_dir / ROW_STATS, records)
+
+
+def _banked_row_stats(proc_dirs: Sequence[Path]) -> list[dict[str, Any] | None]:
+    """The processes' shard statistics in ``_merge_procs`` order; None for a shard whose process banked none (it was
+    killed before it could, or ran before they existed) or banked them for other bytes than its commit record's."""
+    out: list[dict[str, Any] | None] = []
+    for pdir in proc_dirs:
+        n = len(list((pdir / "shards").glob("shard_*.zarr")))
+        try:
+            banked = {r["zarr_sha256"]: r for r in json.loads((pdir / ROW_STATS).read_text())}
+            committed = [json.loads(_commit_path(pdir / "shards", i).read_text()).get("zarr_sha256") for i in range(n)]
+        except (OSError, ValueError):
+            banked, committed = {}, [None] * n
+        out += [banked.get(digest) if digest else None for digest in committed]  # no digest: a pre-2026-12-07 record
+    return out
 
 
 def _resign_record(trigger: Any, result: str) -> dict[str, Any] | None:
@@ -2363,7 +2395,10 @@ def _run_procs(specs: list[ProcSpec]) -> list[dict[str, Any]]:
                                    "kept and the rest restart on the next attempt")
             if all(code == 0 for code in codes):
                 break
-            wait([c.sentinel for c in children if c.exitcode is None], timeout=5.0)
+            # Only the children seen running ABOVE: asking for the exit codes again here could find the last one
+            # ended in between, and waiting on an empty list sleeps the whole timeout.
+            if wait([c.sentinel for c, code in zip(children, codes, strict=True) if code is None], timeout=5.0):
+                time.sleep(0.01)  # a sentinel closes just before its process can be reaped: do not spin until then
     finally:
         _stop_children(children)
     return [json.loads((s.proc_dir / PROC_DONE).read_text()) if (s.proc_dir / PROC_DONE).is_file()
@@ -2720,7 +2755,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             for rec in _run_procs(todo):
                 done[int(rec["proc"])] = rec
         fresh = {s.proc for s in todo}
-        proc_dirs = k_procs
+        proc_dirs = [s.proc_dir for s in specs]
     if (dealt := _drain_tally(list(done.values()))) is not None:
         raise CollectDrained(
             f"generation {generation}: drained on {Path(run_dir) / 'STOP'}: {dealt} of {settings.games} games "
@@ -2755,9 +2790,13 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                                      "regret_emergency_ease_step": pid.regret_lever.emergency_ease_step}
         write_json_atomic(gen_dir / SUMMARY, summary)
         summary_outputs["stockfish_opponent"] = input_ref(gen_dir / SUMMARY)
+    banked = _banked_row_stats(proc_dirs)
+    if missing := sum(r is None for r in banked):
+        print(f"[simple_rl] generation {generation}: the seal reads the statistics of {missing} of {len(banked)} "
+              "shard(s) itself: their processes banked none", flush=True)
     stats = generation_stats(gen_dir, previous=[p for p in sorted(run_dir.glob("gen_*/collect"))
                                                 if p != gen_dir and _gen_number(p) < generation],
-                             generation=generation, settings=settings)
+                             generation=generation, settings=settings, banked=banked)
     stats["opening_sampling"] = settings.opening_sampling
     resign_warning = (stats.get("resign") or {}).get("warning")
     if resign_warning:
@@ -2889,9 +2928,42 @@ def shard_row_meta(shard: Path) -> dict[str, np.ndarray]:
         return {k: z[k] for k in z.files}
 
 
+def _shard_declaration(shard: Path, keys: tuple[str, ...] | None) -> dict[str, Any]:
+    """Row count, dtypes and row shapes of a shard's ``keys`` (None: every field), without reading its rows."""
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    wanted = (lambda k: True) if keys is None else (lambda k: k in keys or str(k).startswith("_"))
+    with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _meta):
+        return {"n": int(arrs["x"].shape[0]), "x_planes": int(arrs["x"].shape[1]),
+                "policy_size": int(arrs["policy_target"].shape[1]),
+                "fields": {k: (np.dtype(v.dtype), tuple(int(d) for d in v.shape[1:]))
+                           for k, v in arrs.items() if wanted(k) and not str(k).startswith("_")},
+                "metadata": {k: np.asarray(v) for k, v in arrs.items() if wanted(k) and str(k).startswith("_")},
+                "order": [k for k in arrs if wanted(k)]}
+
+
+@dataclass(frozen=True)
+class LoadedShard:
+    """A shard read ahead of :func:`gather_rows`: exactly what it would read itself for ``keys``."""
+
+    keys: tuple[str, ...] | None
+    meta: dict[str, np.ndarray]
+    declaration: dict[str, Any]
+    arrays: dict[str, np.ndarray]
+
+
+def load_shard(shard: Path, keys: tuple[str, ...] | None) -> LoadedShard:
+    from chess_anti_engine.replay.shard import load_shard_arrays
+
+    declaration = _shard_declaration(shard, keys)
+    arrays, _ = load_shard_arrays(shard, lazy=False, validate=True)
+    return LoadedShard(keys, shard_row_meta(shard), declaration,
+                       {k: v for k, v in arrays.items() if k in declaration["fields"]})
+
+
 def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
-                keys: tuple[str, ...] | None = None,
-                pack: Sequence[bool] | None = None) -> list[dict[str, Any]]:
+                keys: tuple[str, ...] | None = None, pack: Sequence[bool] | None = None,
+                loaded: dict[Path, LoadedShard] | None = None) -> list[dict[str, Any]]:
     """Fill each group's row arrays straight from its shards, in order.
 
     A group is a list of (shard, row mask or None for every row); the result is
@@ -2905,27 +2977,23 @@ def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
     preallocate; the second loads each shard once -- eagerly, with the same
     content validation as any shard read -- copies the wanted rows of the wanted
     keys into every group that uses it, and drops it. Peak memory is the
-    output plus one shard, instead of about twice the output."""
-    from chess_anti_engine.replay.shard import load_shard_arrays, open_shard_arrays, zeros_for_storage_field
+    output plus one shard, instead of about twice the output. A shard in
+    ``loaded`` (read ahead for the same ``keys``) is taken from there, and
+    removed from it, instead of being read."""
+    from chess_anti_engine.replay.shard import load_shard_arrays, zeros_for_storage_field
     from chess_anti_engine.simple_rl.packed_rows import PACKED_TYPES, PackedMask, PackedPlanes, PackedRowsRefused
 
     if pack is not None and len(pack) != len(groups):
         raise ValueError(f"pack has {len(pack)} entries for {len(groups)} groups")
 
-    wanted = (lambda k: True) if keys is None else (lambda k: k in keys or str(k).startswith("_"))
+    loaded = {} if loaded is None else loaded
+    if any(ready.keys != keys for ready in loaded.values()):
+        raise ValueError("a shard was read ahead for other fields than the ones gathered")
     decl: dict[Path, dict[str, Any]] = {}
     for group in groups:
         for shard, _ in group:
-            if shard in decl:
-                continue
-            with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _meta):
-                decl[shard] = {
-                    "n": int(arrs["x"].shape[0]), "x_planes": int(arrs["x"].shape[1]),
-                    "policy_size": int(arrs["policy_target"].shape[1]),
-                    "fields": {k: (np.dtype(v.dtype), tuple(int(d) for d in v.shape[1:]))
-                               for k, v in arrs.items() if wanted(k) and not str(k).startswith("_")},
-                    "metadata": {k: np.asarray(v) for k, v in arrs.items() if wanted(k) and str(k).startswith("_")},
-                    "order": [k for k in arrs if wanted(k)]}
+            if shard not in decl:
+                decl[shard] = loaded[shard].declaration if shard in loaded else _shard_declaration(shard, keys)
     outs: list[dict[str, np.ndarray]] = []
     plan: dict[Path, list[tuple[int, np.ndarray | None, int]]] = {}
     for gi, group in enumerate(groups):
@@ -2974,7 +3042,8 @@ def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
             plan.setdefault(shard, []).append((gi, mask, offset))
             offset += c
     for shard, uses in plan.items():
-        arrays, _ = load_shard_arrays(shard, lazy=False, validate=True)
+        arrays = (loaded.pop(shard).arrays if shard in loaded
+                  else load_shard_arrays(shard, lazy=False, validate=True)[0])
         n = decl[shard]["n"]
         for gi, mask, offset in uses:
             out = outs[gi]
@@ -3140,6 +3209,22 @@ class PolicyStatsAccumulator:
         self.kl_sum += float(kl.sum())
         self.top1 += int((t.argmax(axis=1) == prior.argmax(axis=1)).sum())
 
+    def state(self) -> dict[str, Any]:
+        """Every running sum, as JSON keeps it (a Python float survives JSON bit for bit)."""
+        return {k: sorted(v) if isinstance(v, set) else v for k, v in vars(self).items()}
+
+    def merge(self, state: dict[str, Any]) -> None:
+        """Add another accumulator's ``state``. Merging chunks' states in order gives the very bits that adding the
+        chunks in order gives: ``add`` adds one number to each sum, and a chunk's own sum is that number."""
+        for k, v in vars(self).items():
+            if isinstance(v, set):
+                v.update(state[k])
+            elif isinstance(v, dict):
+                for name in v:
+                    v[name] += state[k][name]
+            else:
+                setattr(self, k, v + state[k])
+
     def result(self) -> dict[str, float]:
         out: dict[str, float] = {
             "target_entropy": self.target_entropy_sum / self.n_policy if self.n_policy else math.nan,
@@ -3196,50 +3281,81 @@ GENERATION_STATS_KEYS = ("policy_target", "wdl_target", "has_policy", "root_log_
                          SHORT_VALUE_FLAG)
 
 
-def stream_generation_row_stats(collect_dir: Path, *, chunk_rows: int = STATS_CHUNK_ROWS,
-                                allow_empty: bool = False,
+def _stats_fields(shard: Path) -> list[str]:
+    """The statistics keys ``shard`` carries."""
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _meta):
+        return [k for k in GENERATION_STATS_KEYS if k in arrs]
+
+
+def shard_row_stats(shard: Path, fields: Sequence[str], *, chunk_rows: int = STATS_CHUNK_ROWS) -> dict[str, Any]:
+    """One shard's part of :func:`stream_generation_row_stats`, over ``fields`` (one it lacks reads as zeros).
+
+    The chunks' sums are kept apart, not added up: floating-point addition depends on its order, and the generation's
+    sums must have the same bits whoever read the shard."""
+    from chess_anti_engine.replay.shard import zeros_for_storage_field
+
+    (arrays,) = gather_rows([[(shard, None)]], keys=tuple(fields))
+    rows = int(arrays["policy_target"].shape[0])
+    for k in fields:
+        if k not in arrays:
+            arrays[k] = zeros_for_storage_field(k, n=rows, x_planes=1, policy_size=int(arrays["policy_target"].shape[1]))
+    chunks = []
+    for a in range(0, rows, max(1, int(chunk_rows))):
+        acc = PolicyStatsAccumulator()
+        acc.add({k: v[a:a + chunk_rows] for k, v in arrays.items() if not str(k).startswith("_")})
+        chunks.append(acc.state())
+    budgets: dict[str, int] = {}
+    if "search_budget" in arrays:
+        b = np.asarray(arrays["search_budget"])[np.asarray(arrays["has_search_budget"], dtype=bool)]
+        budgets = {str(int(v)): int(c) for v, c in zip(*np.unique(b, return_counts=True), strict=True)}
+    return {"rows": rows, "fields": list(fields), "chunk_rows": int(chunk_rows), "chunks": chunks, "budgets": budgets,
+            "short_value_rows": (int(np.count_nonzero(np.asarray(arrays[SHORT_VALUE_FLAG])))
+                                 if SHORT_VALUE_FLAG in arrays else 0)}
+
+
+def stream_generation_row_stats(collect_dir: Path, *, chunk_rows: int = STATS_CHUNK_ROWS, allow_empty: bool = False,
+                                banked: Sequence[dict[str, Any] | None] = (),
                                 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """``policy_stats`` plus the search-budget row counts and the row count over
     one generation, ONE SHARD AT A TIME (never ``x``, never the whole
     generation): peak memory is one shard's stats keys plus one chunk's
-    float64 temporaries. Also returns the concatenated row-meta sidecar."""
-    from chess_anti_engine.replay.shard import open_shard_arrays, zeros_for_storage_field
+    float64 temporaries. Also returns the concatenated row-meta sidecar.
 
+    ``banked``: each shard's ``shard_row_stats`` in load order, None where there is none. A shard is read here when it
+    has no record, or when its record covers other fields than the generation's shards carry together."""
     shards = generation_shards(collect_dir, allow_empty=allow_empty)
+    if banked and len(banked) != len(shards):
+        raise ValueError(f"{collect_dir}: {len(banked)} banked shard statistics for {len(shards)} shards")
     if not shards:
         return {"rows": 0, "policy": PolicyStatsAccumulator().result()}, {
             "game_id": np.empty(0, dtype=np.int64), "ply_index": np.empty(0, dtype=np.int32),
             "x_hash": np.empty(0, dtype=np.uint64), "tb_policy_override": np.empty(0, dtype=np.bool_),
         }
+    records = [r if r is not None and r["chunk_rows"] == int(chunk_rows) else None for r in banked or [None] * len(shards)]
     present: list[str] = []
-    for s in shards:      # union of fields, as the concatenated arrays would carry them
-        with open_shard_arrays(s, lazy=True, validate=True) as (arrs, _meta):
-            present += [k for k in GENERATION_STATS_KEYS if k in arrs and k not in present]
+    for s, r in zip(shards, records, strict=True):  # union of fields, as the concatenated arrays would carry them
+        present += [k for k in (_stats_fields(s) if r is None else r["fields"]) if k not in present]
     acc = PolicyStatsAccumulator()
     budgets: dict[int, int] = {}
     metas: list[dict[str, np.ndarray]] = []
     n = 0
     short_value_rows = 0
-    for s in shards:
+    for s, r in zip(shards, records, strict=True):
         meta = shard_row_meta(s)
-        (arrays,) = gather_rows([[(s, None)]], keys=tuple(present))
-        rows = int(arrays["policy_target"].shape[0])
+        if r is None or set(r["fields"]) != set(present):
+            r = shard_row_stats(s, present, chunk_rows=chunk_rows)
+        rows = int(r["rows"])
         if len(meta["x_hash"]) != rows:
             raise ValueError(f"{s}: {rows} rows but its meta sidecar has {len(meta['x_hash'])}")
-        for k in present:
-            if k not in arrays:
-                arrays[k] = zeros_for_storage_field(k, n=rows, x_planes=1, policy_size=int(arrays["policy_target"].shape[1]))
-        for a in range(0, rows, max(1, int(chunk_rows))):
-            acc.add({k: v[a:a + chunk_rows] for k, v in arrays.items() if not str(k).startswith("_")})
-        if "search_budget" in arrays:
-            b = np.asarray(arrays["search_budget"])[np.asarray(arrays["has_search_budget"], dtype=bool)]
-            for v, c in zip(*np.unique(b, return_counts=True), strict=True):
-                budgets[int(v)] = budgets.get(int(v), 0) + int(c)
-        if SHORT_VALUE_FLAG in arrays:
-            short_value_rows += int(np.count_nonzero(np.asarray(arrays[SHORT_VALUE_FLAG])))
+        for chunk in r["chunks"]:
+            acc.merge(chunk)
+        for v, c in r["budgets"].items():
+            budgets[int(v)] = budgets.get(int(v), 0) + int(c)
+        short_value_rows += int(r["short_value_rows"])
         metas.append(meta)
         n += rows
-        del arrays
     out: dict[str, Any] = {"rows": n, "policy": acc.result()}
     if "search_budget" in present:
         out["rows_by_search_budget"] = {str(v): budgets[v] for v in sorted(budgets)}
@@ -3296,13 +3412,14 @@ def dup_sketch_before(run_dir: Path, generation: int, previous: list[Path], budg
 
 
 def generation_stats(collect_dir: Path, *, previous: list[Path], generation: int | None = None,
-                     settings: CollectSettings | None = None) -> dict[str, Any]:
+                     settings: CollectSettings | None = None,
+                     banked: Sequence[dict[str, Any] | None] = ()) -> dict[str, Any]:
     collect_dir = Path(collect_dir)
     games = [json.loads(r) for r in (collect_dir / GAMES).read_text().splitlines() if r.strip()]
     # Streamed shard by shard: memory independent of the generation's size (the
     # whole-generation load OOM-killed the pilot's 762k-row seal at ~84 GB RSS).
     allow_empty = bool(settings is not None and settings.sf_opponent_no_train_rows and all(g["rows"] == 0 for g in games))
-    row_stats, meta = stream_generation_row_stats(collect_dir, allow_empty=allow_empty)
+    row_stats, meta = stream_generation_row_stats(collect_dir, allow_empty=allow_empty, banked=banked)
     n = int(row_stats["rows"])
     results = [g["result"] for g in games]
     w, d, l_ = results.count("1-0"), results.count("1/2-1/2"), results.count("0-1")

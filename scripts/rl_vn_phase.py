@@ -112,6 +112,7 @@ def reject(phase: VnPhase, stage: str, exc: Exception) -> None:
 def produce(phase: VnPhase, label: str) -> dict:
     from chess_anti_engine.simple_rl.collect import _make_durable, collect_generation
     from chess_anti_engine.simple_rl.learn import train_generation
+    from chess_anti_engine.simple_rl.read_ahead import ReadAhead
 
     prev = phase.prev / "train"
     phase.d.mkdir()
@@ -120,18 +121,21 @@ def produce(phase: VnPhase, label: str) -> dict:
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay
         reject(phase, "settings", exc)
         raise
-    collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=prev / "model_avg.pt",
-                       train_jsonl=Path(phase.start["train_jsonl"]), settings=c,
-                       pause_markers=(Path(phase.start["pause"]),))
-    _controls(phase.run, label)
-    try:
-        games = phase.collect_check()
-    except Exception as exc:  # any failure of the check itself is a rejection, never a replay
-        reject(phase, "collect", exc)
-        raise
-    _controls(phase.run, label)
-    train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
-                     prev_trainer_checkpoint=prev / "model.pt", settings=t)
+    # The older half of the learn step's inputs is sealed already: read it while the games are played.
+    with ReadAhead(phase.loop, phase.g, t) as ahead:
+        ahead.start()
+        collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=prev / "model_avg.pt",
+                           train_jsonl=Path(phase.start["train_jsonl"]), settings=c,
+                           pause_markers=(Path(phase.start["pause"]),))
+        _controls(phase.run, label)
+        try:
+            games = phase.collect_check()
+        except Exception as exc:  # any failure of the check itself is a rejection, never a replay
+            reject(phase, "collect", exc)
+            raise
+        _controls(phase.run, label)
+        train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
+                         prev_trainer_checkpoint=prev / "model.pt", settings=t, ahead=ahead)
     try:
         result = phase.train_check(games)  # includes vn_checks.lever_live: the levers must have acted
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay

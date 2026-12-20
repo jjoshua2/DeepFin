@@ -485,6 +485,27 @@ F5). One process therefore leaves the GPU about half idle, and raising
 `--concurrency` past 256 does not fill it. Several processes overlap one
 process's CPU work with another's forward.
 
+**Bookkeeping that does not wait its turn.** With several processes the GPU is
+idle from the last game to the first update, so what can be done earlier is:
+
+- Each process computes its own shards' statistics when it has finished
+  (`procs/<k>/row_stats.json`) and the seal adds them up. The sums are kept per
+  8,192-row chunk and added in the order one reader would have used, so every
+  number in `stats.json` has the same bits. A shard without such a record, or
+  whose commit digest differs from it, is read by the seal (which says so).
+- The driver reads the learn step's older generations and the presentation
+  ledger on one thread while the games are played (`simple_rl/read_ahead.py`;
+  `run` with K > 1, and the supervised children). The rows are checked against
+  the sealed digest as they are read and used only if the manifest still names
+  it; the ledger only if none of its files changed. Anything else is read by the
+  learn step, as before. Nothing is written, so a kill or a resume is unaffected.
+  Memory: the older rows (1.9 GB for 66k rows) for the length of the collect;
+  with `--pack-window-rows` only the ledger is read ahead.
+
+The collect's own clock (`wall_seconds`, `active_seconds` and the two rates)
+runs until the processes exit, so it includes their statistics, about 4–7 s a
+generation. The per-process clocks do not.
+
 How a generation is split:
 - **Openings:** the generation's list is drawn exactly as for one process (the
   cursor advances by `--games`). Process k plays the disjoint slice

@@ -43,17 +43,23 @@ import json
 import math
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Container, Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
 from chess_anti_engine.replay.augment import (
     MIRROR_RULE_ALL, MIRROR_RULE_ARRAY_KEY, batch_mirror_rule, castling_rights_rows, validate_mirror_rule,
 )
-from chess_anti_engine.simple_rl.collect import concat_arrays, gather_rows, generation_shards, shard_row_meta
+from chess_anti_engine.simple_rl.collect import (
+    LoadedShard,
+    concat_arrays,
+    gather_rows,
+    generation_shards,
+    shard_row_meta,
+)
 from chess_anti_engine.simple_rl import weight_average as wavg
 from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
 from chess_anti_engine.simple_rl.replay_sample import TrainedRows, trained_group
@@ -819,12 +825,16 @@ def refuse_capped_collects(capped: dict[int, dict[str, Any]], settings: TrainSet
             "--allow-capped-collect-rows to train on them anyway (recorded as trained_on_capped_rows)")
 
 
-def verify_window_shards(run_dir: Path, generation: int, settings: TrainSettings) -> None:
-    """Verify the actual row stores and game-id sidecars that this phase will read."""
+def verify_window_shards(run_dir: Path, generation: int, settings: TrainSettings, *,
+                         verified: Container[int] = ()) -> None:
+    """Verify the actual row stores and game-id sidecars that this phase will read. ``verified``: generations whose
+    rows are already in memory and were checked against the digest the manifest names (``read_ahead``)."""
     from chess_anti_engine.simple_rl.common import COLLECT_REFERENCE, sha256_tree
     from chess_anti_engine.simple_rl.lineage import verify_stage
 
     for g in phase_generations(generation, settings):
+        if g in verified:
+            continue
         collect = Path(run_dir) / f"gen_{g:04d}" / "collect"
         manifest = read_manifest(collect)
         if manifest is None:
@@ -842,24 +852,43 @@ def verify_window_shards(run_dir: Path, generation: int, settings: TrainSettings
             raise ValueError(f"{shards} does not match the sealed collect; restore the shards or redo the collect")
 
 
+class OlderInputs(Protocol):
+    """What a learn step takes from ``read_ahead.ReadAhead`` (which imports this module)."""
+
+    def check(self, run_dir: Path, generation: int, settings: TrainSettings) -> None: ...
+    def take_rows(self) -> dict[int, dict[Path, LoadedShard]]: ...
+    def presentation_counts(self) -> tuple[dict[int, np.ndarray], int]: ...
+    def histograms(self, presented: set[int]) -> dict[int, dict[str, Any]]: ...
+
+
+def window_keys(settings: TrainSettings) -> tuple[str, ...]:
+    """The row fields the loss and THIS target configuration read."""
+    return (*TRAIN_KEYS, *aux_train_keys(settings), *target_source_keys(settings))
+
+
 def load_window(run_dir: Path, generation: int, settings: TrainSettings, *,
-                replay_samples: TrainedRows | None = None) -> tuple[
+                replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None) -> tuple[
         dict[str, np.ndarray], dict[str, np.ndarray], list[int], np.ndarray]:
     """(train rows, held-out rows of the newest generation, gens, row ids).
 
     Row ids are ``(generation, row index within that generation's collect
     rows in load order)``, the key of the presentation ledger.
     """
-    verify_window_shards(run_dir, generation, settings)
+    read = {} if ahead is None else ahead.take_rows()
+    verify_window_shards(run_dir, generation, settings, verified=read)
     gens = phase_generations(generation, settings)
+    loaded: dict[Path, LoadedShard] = {}
     train_group: list[tuple[Path, np.ndarray | None]] = []
     holdout_group: list[tuple[Path, np.ndarray | None]] = []
     ids: list[np.ndarray] = []
     sample_groups = []
     sample_indices: list[np.ndarray] = []
     for g in gens:
-        shards = generation_shards(Path(run_dir) / f"gen_{g:04d}" / "collect")
-        held = [holdout_mask(shard_row_meta(s), settings.holdout_frac) for s in shards]
+        in_memory = read.pop(g, {})
+        loaded.update(in_memory)  # the only reference kept: gather_rows drops each shard once it is copied
+        shards = list(in_memory) or generation_shards(Path(run_dir) / f"gen_{g:04d}" / "collect")
+        held = [holdout_mask(loaded[s].meta if s in loaded else shard_row_meta(s), settings.holdout_frac)
+                for s in shards]
         train_group += [(s, ~h) for s, h in zip(shards, held, strict=True)]
         rows = np.flatnonzero(~np.concatenate(held))
         ids.append(np.stack([np.full(rows.size, g, dtype=np.int64), rows.astype(np.int64)], axis=1))
@@ -869,14 +898,14 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings, *,
             group, pick = trained_group(shards, held, generation=generation, source=g, seed=settings.seed)
             sample_groups.append(group)
             sample_indices.append(pick)
+    in_memory = {}
     # Only the keys the loss and THIS target configuration read are loaded, into
     # preallocated arrays (collect.gather_rows): the train rows and the held-out
     # rows are filled from each shard in one pass, never via a full extra copy.
     # Replay alone also takes independent copies of the sampled source rows, before any target
     # transformation. Separate groups preserve per-source dtypes and missing-field defaults.
     groups = [train_group, holdout_group, *sample_groups]
-    train, holdout, *samples = gather_rows(groups, keys=(*TRAIN_KEYS, *aux_train_keys(settings),
-                                                         *target_source_keys(settings)),
+    train, holdout, *samples = gather_rows(groups, keys=window_keys(settings), loaded=loaded,
                                            pack=[bool(settings.pack_window)] + [False] * (len(groups) - 1))
     if replay_samples is not None:
         for g, pick, arrays in zip(gens, sample_indices, samples, strict=True):
@@ -1488,20 +1517,26 @@ def presentation_counts(run_dir: Path, *, before_generation: int) -> tuple[dict[
     return counts, sl_cursor
 
 
-def presentation_histograms(run_dir: Path, counts: dict[int, np.ndarray], *, holdout_frac: float,
-                            through_generation: int, presentations: int) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for g in range(1, int(through_generation) + 1):
-        held = holdout_mask(_generation_meta(run_dir, g), holdout_frac)
-        c = counts[g] if g in counts else np.zeros(len(held), dtype=np.int64)
-        values, freq = np.unique(c[~held], return_counts=True)
-        out[str(g)] = {
-            "trainable_rows": int((~held).sum()), "holdout_rows": int(held.sum()),
+def presentation_histogram(run_dir: Path, g: int, counts: dict[int, np.ndarray], *,
+                           holdout_frac: float) -> dict[str, Any]:
+    """How often generation ``g``'s rows were presented."""
+    held = holdout_mask(_generation_meta(run_dir, g), holdout_frac)
+    c = counts[g] if g in counts else np.zeros(len(held), dtype=np.int64)
+    values, freq = np.unique(c[~held], return_counts=True)
+    return {"trainable_rows": int((~held).sum()), "holdout_rows": int(held.sum()),
             "holdout_presented": int(c[held].sum()),
-            "histogram": {str(int(v)): int(f) for v, f in zip(values, freq, strict=True)},
-            "lifetime_complete": g <= int(through_generation) - int(presentations) + 1,
-        }
-    return out
+            "histogram": {str(int(v)): int(f) for v, f in zip(values, freq, strict=True)}}
+
+
+def presentation_histograms(run_dir: Path, counts: dict[int, np.ndarray], *, holdout_frac: float,
+                            through_generation: int, presentations: int,
+                            known: Mapping[int, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Every generation's histogram; ``known`` holds ones already computed from the same counts."""
+    known = {} if known is None else known
+    return {str(g): {**(known[g] if g in known else
+                        presentation_histogram(run_dir, g, counts, holdout_frac=holdout_frac)),
+                     "lifetime_complete": g <= int(through_generation) - int(presentations) + 1}
+            for g in range(1, int(through_generation) + 1)}
 
 
 def with_mirror_rule(batch: dict[str, Any], rule: str) -> dict[str, Any]:
@@ -3208,13 +3243,16 @@ def _reference_inputs(name: str, path: Path) -> dict[str, dict[str, Any]]:
 
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings,
-                     replay_samples: TrainedRows | None = None) -> dict[str, Any]:
+                     replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None) -> dict[str, Any]:
+    """``ahead``: the older rows and the ledger, read during the collect (``read_ahead``). Same phase either way."""
     import torch
 
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
 
     run_dir = Path(run_dir)
     settings.validate()
+    if ahead is not None:
+        ahead.check(run_dir, generation, settings)
     planned = planned_phase_updates(run_dir, generation, settings)
     if settings.snapshot_updates or settings.snapshot_rows:
         # Before ANY write (stage dir, run-level probe.npz): a refused plan leaves the run as it was.
@@ -3235,7 +3273,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     inherited_taint = bool(lineage_capped) or bool(prev_train.is_file() and json.loads(
         prev_train.read_text())["summary"].get("trained_on_capped_rows", False))
     refuse_capped_collects(lineage_capped, settings)  # direct OR inherited: the same refusal
-    train_rows, holdout, gens, row_ids = load_window(run_dir, generation, settings, replay_samples=replay_samples)
+    train_rows, holdout, gens, row_ids = load_window(run_dir, generation, settings,
+                                                     replay_samples=replay_samples, ahead=ahead)
     # Capture optional inputs before reading them. A path alone cannot identify
     # a replacement checkpoint or the contents and order of the SL shards.
     external_inputs: dict[str, dict[str, Any]] = {}
@@ -3311,7 +3350,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     # The auxiliary heads as this phase found them (after the restore, before any update).
     aux_norms_start = aux_head_norms(trainer.model, settings)
 
-    counts_before, sl_cursor = presentation_counts(run_dir, before_generation=generation)
+    counts_before, sl_cursor = (presentation_counts(run_dir, before_generation=generation) if ahead is None
+                                else ahead.presentation_counts())
     sl_rows = None
     if settings.sl_mix_frac > 0:
         sl_rows = _load_sl_mix(run_dir, generation, settings, sl_cursor, external_inputs)
@@ -3620,8 +3660,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         if g not in counts_after:
             counts_after[g] = np.zeros(len(_generation_meta(run_dir, g)["game_id"]), dtype=np.int64)
         np.add.at(counts_after[g], presented_ids[presented_ids[:, 0] == g, 1], 1)
-    histograms = presentation_histograms(run_dir, counts_after, holdout_frac=settings.holdout_frac,
-                                         through_generation=generation, presentations=int(settings.presentations))
+    histograms = presentation_histograms(
+        run_dir, counts_after, holdout_frac=settings.holdout_frac, through_generation=generation,
+        presentations=int(settings.presentations),
+        known=None if ahead is None else ahead.histograms({int(g) for g in np.unique(presented_ids[:, 0])}))
     if not settings.sample_with_replacement:
         for g, h in histograms.items():
             want = {str(int(settings.presentations)): h["trainable_rows"]} if h["trainable_rows"] else {}
