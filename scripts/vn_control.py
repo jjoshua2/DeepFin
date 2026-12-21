@@ -26,11 +26,16 @@ Overlapped validation (``OVERLAP_VALIDATION``, run level, off; the start record 
 when on). Off, each generation is validated before the next job is launched. On, "validated before launch" becomes
 "validated before it is consumed, and before anything is sealed on it": a generation's validation (the same
 ``check_generation`` on the same sealed files) runs on a thread of this CPU process while the next job starts, and a
-generation child reads no parent net or row and writes nothing until the job dispatched before it has passed. The
-pass is a durable marker, ``validated/<label>_aKK.json``, written by this process only on a pass; the child names it
-in its log and the walk checks it there. A failed validation stops the run as before (exit 13, ``stopped.json``,
-the same reason), after stopping the job it overlapped, which has written nothing; a crash propagates as before; a
-validation that does not end within ``VALIDATION_TIMEOUT_S`` is a resumable stop. The identity collect stays serial.
+generation child uses no parent net or row and writes nothing until the job dispatched before it has passed (before
+that it only checks its parent's sealed files). The pass is a durable marker, ``validated/<label>_aKK.json``,
+written by this process only on a pass; the child names it in its log and the walk checks it there. A failed
+validation stops the run as before (exit 13, ``stopped.json``, the same reason), after stopping the job it overlapped,
+which has written nothing; a crash propagates as before; a validation that does not end within
+``VALIDATION_TIMEOUT_S`` is a resumable stop. Whatever else ends the run while a validation runs (a signal, a marker, a
+refused dispatch, a child that ended by itself) waits for that validation, which decides first, as it does off. The
+identity collect stays serial. A child's wait for the marker is inside its own job's time: when a validation outlasts
+the next job's start, the rest of it is charged to the line of that next job in the elapsed times per line (off, a
+validation runs between two jobs and is charged to no line).
 """
 
 from __future__ import annotations
@@ -287,17 +292,11 @@ def publish(path: Path, data: dict) -> None:
     sync(path.parent)
 
 
-def cuda_free() -> bool:
-    """Whether this process holds no CUDA context. The supervisor runs CPU-only PyTorch; a validation must leave it so.
-    A query only: it creates no context."""
-    torch = sys.modules.get("torch")
-    return torch is None or not torch.cuda.is_initialized()
-
-
 class Validation:
     """One generation's validation (``Run.audit``: ``check_generation`` on its sealed files) on a thread of this
-    process. The thread only reads; what the outcome decides (the row, the stop rules, the marker) is done by the
-    supervisor's own thread in ``Run.watch``. A daemon: a run that stops does not wait for it."""
+    process, whose PyTorch is a CPU build: it can hold no GPU. The thread only reads; what the outcome decides (the
+    row, the stop rules, the marker) is done by the supervisor's own thread in ``Run.watch``. A daemon: a run stopped
+    by its timeout, or by the loss of the supervisor's thread, does not wait for it."""
 
     def __init__(self, spec: dict, ns: int | None, results: dict[str, list[dict]],
                  audit: Callable[[dict], dict]) -> None:
@@ -314,10 +313,7 @@ class Validation:
 
     def _run(self, audit: Callable[[dict], dict]) -> None:
         try:
-            row = audit(self.spec)
-            if not cuda_free():
-                raise RuntimeError(f"validating {self.spec['label']} left a CUDA context in the supervisor")
-            self.row = row
+            self.row = audit(self.spec)
         except BaseException as exc:  # every outcome reaches the supervisor's thread, which stops the run on it
             self.error = exc
         finally:
@@ -493,7 +489,6 @@ class Run:
         active = self.run / "active.json"
         reason = stop_reason(self.si, self.att, reserve, need)
         if reason:
-            self.settle()  # overlapped: the last validation decides first, as it did when it ran before the dispatch
             halt(reason)
         write(active, request)
         env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
@@ -523,6 +518,8 @@ class Run:
             stop = None
         elif stop is None:
             stop = stop_reason(self.si, self.att)  # a signal or marker that arrived with the child's exit
+            if stop is None and self.outcome() is not None:
+                stop = "validation"  # the job before failed: this child ended by itself, with no marker and no work
         check(read(active) == request, "active request changed")
         active.unlink()
         return {"request": request, "wall": wall, "begin": begin, "end": end, "done": done, "code": code,
@@ -562,7 +559,6 @@ class Run:
         check(k > self.closed, "attempt already interrupted")
         dest = self.dest(spec)
         if spec["kind"] == "generation" and os.path.lexists(dest / INVALID):
-            self.settle()
             raise Stopped(f"{label}: the child's own check rejected the generation (invalid.json)")
         if os.path.lexists(dest / completion_file(spec)):
             self.settle()  # nothing is sealed on a generation before its validation has passed
@@ -862,19 +858,21 @@ class Run:
         out["ns"] = v.ns
         self.report(v.spec, out)
 
-    def settle(self) -> None:
-        """Wait for the pending validation, within its deadline, and raise the stop it calls for. A signal ends the
-        wait: the run halts and the resume validates that generation again."""
-        while True:
+    def outcome(self) -> BaseException | None:
+        """Wait for the pending validation, within its deadline: the stop it calls for, or None once it has passed (or
+        when none is pending). A signal does not end the wait, as it does not end a validation that runs off."""
+        while (v := self.pending) is not None:
             failure = self.watch()
             if failure is not None:
-                raise failure
-            v = self.pending
-            if v is None:
-                return
-            if _signals:
-                halt("signal")
+                return failure
             v.done.wait(0.25)
+        return None
+
+    def settle(self) -> None:
+        """Wait for the pending validation and raise the stop it calls for."""
+        failure = self.outcome()
+        if failure is not None:
+            raise failure
 
     def waited(self, spec: dict, rec: dict, log: Path) -> None:
         """Overlapped validation: a generation child that went on to its work named, once, the marker it waited
@@ -920,9 +918,14 @@ class Run:
                 continue
             if spec["kind"] == "generation" and not prepared:
                 prepared = self.prepared()
-            ns = self.job(index)
+            try:
+                ns = self.job(index)
+            except Exception:
+                self.settle()  # overlapped: the validation of the job before decides first, as it did before the dispatch
+                raise
             if self.overlap and self.live and spec["kind"] == "generation":
                 # Applied by watch, while the next job starts; that job's child does no work before the marker.
+                check(self.pending is None, "the validation of the job before is still pending")
                 self.pending = Validation(spec, ns, results, self.audit)
             else:
                 out = self.post(spec, results)

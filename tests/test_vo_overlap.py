@@ -12,6 +12,7 @@ import collections
 import itertools
 import json
 import os
+import signal
 import threading
 import time
 from pathlib import Path
@@ -31,6 +32,8 @@ f_on = vot.f_on
 l_on = vot.l_on
 WALK = vot.WALK  # M and H: M-5 then M-6 is one line twice, M-6 then H-4 two lines
 WALK_F = ["I", *(f"{x}-{g}" for g in range(5, 11) for x in ("M", "F"))]  # VO's own roster: M and F alternate
+REFUSED_LOG = ("gpu_gate: rl_vo_phase: REFUSED: busy\ngpu_gate: rl_vo_phase: refused to start GPU work\n"
+               "VO_GATE_REFUSED\n")
 _SLEEP = time.sleep  # the real one: a hook's pause is not a poll
 
 
@@ -68,6 +71,16 @@ class _Proc:
     def main(self) -> None:
         w, label, code = self.walk, self.request["label"], 1
         try:
+            if label in w.dies:
+                w.dies.discard(label)
+                w.started[label].set()
+                return
+            if label in w.refuses:
+                w.refuses.discard(label)
+                os.write(self.fd, REFUSED_LOG.encode())
+                w.started[label].set()
+                code = 8
+                return
             os.write(self.fd, vot.OK_LOG.encode())
             w.mark("start", label)
             w.started[label].set()
@@ -79,6 +92,10 @@ class _Proc:
             dest = vm_control.job_dest(w.run, spec)
             target = dest / vm_control.completion_file(spec)
             target.parent.mkdir(parents=True, exist_ok=True)
+            if label in w.rejects:
+                (dest / vn_control.INVALID).write_text("{}")
+                code = vn_control.EXIT_INVALID
+                return
             if spec["kind"] == "generation":
                 (dest / "collect").mkdir()
                 (dest / "collect/games.jsonl").write_text(json.dumps({"of": w.si["source"][spec["line"]]}) + "\n")
@@ -94,7 +111,10 @@ class _Proc:
 
 class _Run(vot._Walk):
     """VO's walk (tests/test_vo.py) with the supervisor's own launch in place of the simulated one, and a
-    validation that records when it ran and runs a test's one-shot ``hooks[label]`` (to block, fail or crash)."""
+    validation that records when it ran and runs a test's one-shot ``hooks[label]`` (to block, fail or crash).
+    ``dies``: jobs whose child ends once by itself before its admission (exit 1); ``refuses``: jobs whose child's gate
+    refuses once (exit 8); ``rejects``: jobs whose child's own check rejects its output; ``lose``: jobs in which the
+    supervisor is lost once, when their child has ended."""
 
     def __init__(self, tmp_path: Path, wrong: dict[str, int] | None = None) -> None:
         super().__init__(tmp_path)
@@ -105,6 +125,10 @@ class _Run(vot._Walk):
         self.started: collections.defaultdict[str, threading.Event] = collections.defaultdict(threading.Event)
         self.procs: dict[str, _Proc] = {}
         self.hooks: dict[str, Any] = {}
+        self.dies: set[str] = set()
+        self.refuses: set[str] = set()
+        self.rejects: set[str] = set()
+        self.lose: set[str] = set()
         self.patches = [p for p in self.patches if p.attribute not in ("launch", "check_generation")] + [
             patch.object(vo_control.vo_checks, "check_generation", self.audit),
             patch.object(vn_control.subprocess, "Popen", self.popen),
@@ -138,11 +162,23 @@ class _Run(vot._Walk):
         child.thread.start()
         return child
 
-    @staticmethod
-    def stop(child: _Proc) -> None:
+    def stop(self, child: _Proc) -> None:
         child.halt.set()
         child.thread.join(30)
         assert not child.thread.is_alive()
+        if child.request["label"] in self.lose:
+            self.lose.discard(child.request["label"])
+            raise vot.HostLoss
+
+    def reason(self) -> str | None:
+        at = self.run / "stopped.json"
+        return json.loads(at.read_text())["reason"] if at.exists() else None
+
+    def rows(self) -> dict:
+        """What the end seal says of the generations, without the jobs' times."""
+        end = json.loads((self.run / "end.json").read_text())
+        return {"stopped": end["stopped"], "generations": {
+            k: [{x: v for x, v in r.items() if x != "ns"} for r in rows] for k, rows in end["generations"].items()}}
 
     def record(self, label: str, k: int = 0) -> dict:
         return json.loads((self.run / f"jobs/{label}_a{k:02d}_0.json").read_text())
@@ -249,14 +285,8 @@ def test_a_line_ended_by_its_false_resignation_stop_ends_as_it_does_off(tmp_path
     assert _marker(w, "L-5")["label"] == "L-5"
     assert w.said("M-6") == [{"after": "L-5", "marker": sha(vn_control.marker_path(w.run, "L-5", 0))}]
     assert w.record("H-4")["request"]["after"] == "M-6"  # the skipped L-6 is not the job before H-4
-
-    def seal(run: Path) -> dict:
-        end = json.loads((run / "end.json").read_text())
-        rows = {k: [{x: v for x, v in r.items() if x != "ns"} for r in rows]
-                for k, rows in end["generations"].items()}
-        return {"stopped": end["stopped"], "generations": rows, "jobs": [j["name"] for j in end["jobs"]]}
-
-    assert seal(w.run) == seal(serial.run)
+    assert w.rows() == serial.rows()
+    assert {p.name for p in (w.run / "jobs").iterdir()} == {p.name for p in (serial.run / "jobs").iterdir()}
 
 
 # ── A failed validation, a crash, a timeout ────────────────────────────────
@@ -336,16 +366,212 @@ def test_a_validation_past_its_deadline_is_a_resumable_stop(tmp_path, monkeypatc
         w.recount()
 
 
-@pytest.mark.usefixtures("overlap")
-def test_the_validation_holds_no_gpu(tmp_path, monkeypatch):
-    import torch
+@pytest.mark.parametrize("fault", ["crash", "timeout"])
+def test_a_child_that_ended_by_itself_before_its_admission_leaves_a_run_that_resumes_after_the_validations_fault(
+        tmp_path, monkeypatch, fault):
+    """One transient fault takes both: H-4's child ends before its admission, and M-6's validation then crashes or
+    hangs. Serially H-4 is not launched, and the resume completes; so must the overlapped run's."""
+    def crash() -> None:
+        raise RuntimeError("the validation thread crashed")
 
-    assert vn_control.cuda_free()
+    with _Run(tmp_path / "serial") as serial:
+        serial.hooks["M-6"] = crash
+        with pytest.raises(RuntimeError, match="the validation thread crashed"):
+            serial.execute()
+        assert serial.resume() == 0
+    monkeypatch.setattr(vn_control, "OVERLAP_VALIDATION", True)
+    monkeypatch.setattr(vn_control, "VALIDATION_TIMEOUT_S", 20 if fault == "crash" else 1)
+    release = threading.Event()
+    with _Run(tmp_path / "overlap") as w:
+        w.dies = {"H-4"}
+
+        def after_the_child() -> None:
+            w.procs["H-4"].thread.join(10)
+            _SLEEP(0.3)  # the supervisor has seen its exit
+            crash() if fault == "crash" else release.wait(30)
+
+        w.hooks["M-6"], _ = _after_start(w, "H-4", after_the_child)
+        try:
+            if fault == "crash":
+                with pytest.raises(RuntimeError, match="the validation thread crashed"):
+                    w.execute()
+            else:
+                assert w.execute() == vm_control.EXIT_PAUSED
+        finally:
+            release.set()
+        rec = w.record("H-4")
+        assert (rec["code"], rec["interrupted"]) == (1, "validation")
+        assert w.reason() is None
+        monkeypatch.setattr(vn_control, "VALIDATION_TIMEOUT_S", 20)
+        assert w.resume() == 0
+        out = w.recount()
+    assert w.launched == WALK[:4] + WALK[3:]
+    assert w.rows() == serial.rows()
+    assert w.sealed() == serial.sealed()
+    assert out["host_losses"] == []
+
+
+def test_a_child_that_ended_by_itself_before_its_admission_is_a_failed_child_when_the_validation_passes(
+        tmp_path, monkeypatch):
+    with _Run(tmp_path / "serial") as serial:
+        serial.dies = {"H-4"}
+        assert serial.execute() == vm_control.EXIT_STOPPED
+    monkeypatch.setattr(vn_control, "OVERLAP_VALIDATION", True)
+    monkeypatch.setattr(vn_control, "VALIDATION_TIMEOUT_S", 20)
+    with _Run(tmp_path / "overlap") as w:
+        w.dies = {"H-4"}
+        w.hooks["M-6"], _ = _after_start(w, "H-4")
+        assert w.execute() == vm_control.EXIT_STOPPED
+    assert w.reason() == serial.reason() == "H-4: VTP fork: failed child or no fresh admission"
+    assert w.record("H-4")["interrupted"] is serial.record("H-4")["interrupted"] is None
+    assert _marker(w, "M-6")["label"] == "M-6"
+
+
+@pytest.mark.usefixtures("overlap")
+def test_a_job_refused_by_the_gate_is_not_launched_again_before_the_validation_has_decided(tmp_path):
+    """The refusal's record is written, then the validation of M-6 fails: H-4 has no second launch."""
     with _Run(tmp_path) as w:
-        w.hooks["M-6"], _ = _after_start(w, "H-4", lambda: monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True))
-        with pytest.raises(RuntimeError, match="validating M-6 left a CUDA context in the supervisor"):
+        w.refuses = {"H-4"}
+        _failing(w, "M-6", "H-4", ValueError("the audit refuses it"))
+        assert w.execute() == vm_control.EXIT_STOPPED
+    assert w.reason() == "M-6: the audit refuses it"
+    assert w.launched == WALK[:4]
+    assert (w.record("H-4")["code"], w.record("H-4")["interrupted"]) == (8, None)
+
+
+def test_the_controls_false_resignation_stop_leaves_no_marker_and_ends_as_off(tmp_path, monkeypatch):
+    with _Run(tmp_path / "serial", wrong={"M": 60}) as serial:
+        assert serial.execute() == vm_control.EXIT_STOPPED
+    monkeypatch.setattr(vn_control, "OVERLAP_VALIDATION", True)
+    monkeypatch.setattr(vn_control, "VALIDATION_TIMEOUT_S", 20)
+    with _Run(tmp_path / "overlap", wrong={"M": 60}) as w:
+        w.hooks["M-5"], seen = _after_start(w, "M-6")
+        assert w.execute() == vm_control.EXIT_STOPPED
+    reason = w.reason()
+    assert reason is not None
+    assert reason.startswith("M-5: ")
+    assert reason == serial.reason()
+    assert seen == {"wrote": False}
+    assert not os.path.lexists(vm_control.job_dest(w.run, _spec(w, "M-6")))
+    assert list((w.run / "validated").iterdir()) == []  # the audit passed, the stop rule did not: no pass on the disk
+
+
+# ── A stop that comes while a validation runs ──────────────────────────────
+
+
+@pytest.mark.parametrize("fails", [True, False], ids=["fails", "passes"])
+@pytest.mark.parametrize("why", ["marker", "source", "signal", "signal with the next job running"])
+def test_a_stop_that_comes_during_a_validation_ends_the_run_as_it_does_off(tmp_path, monkeypatch, why, fails):
+    """The validation of M-6 decides first, whether the stop meets the next dispatch (a PAUSE file, a refused source,
+    a signal) or the next job's child."""
+    at_dispatch = why != "signal with the next job running"
+
+    def walk(root: Path, on: bool) -> tuple[_Run, int | str]:
+        monkeypatch.setattr(vn_control, "OVERLAP_VALIDATION", on)
+        monkeypatch.setattr(vn_control, "VALIDATION_TIMEOUT_S", 20)
+        monkeypatch.setattr(vn_control, "_signals", [])
+        came = threading.Event()
+        with _Run(root) as w:
+            def stop() -> None:
+                if on and not at_dispatch:
+                    assert w.started["H-4"].wait(10)
+                if why == "marker":
+                    (w.run / "PAUSE").touch()
+                elif why != "source":
+                    vn_control._signals.append(signal.SIGTERM)
+                came.set()
+                _SLEEP(0.3)  # the supervisor meets the stop while this validation still runs
+                if fails:
+                    raise ValueError("the audit refuses it")
+
+            def source(_si: dict) -> None:
+                if w.launched[-1:] == ["M-6"] and at_dispatch:
+                    assert came.wait(10)
+                    if why == "source":
+                        raise ValueError("changed source")
+
+            w.hooks["M-6"] = stop
+            with patch.object(vn_control.tc, "source", source):
+                try:
+                    code: int | str = w.execute()
+                except ValueError as exc:
+                    code = str(exc)
+            if code == vm_control.EXIT_PAUSED:
+                (w.run / "PAUSE").unlink(missing_ok=True)
+                vn_control._signals.clear()
+                assert w.resume() == 0
+                w.recount()
+        return w, code
+
+    serial, off = walk(tmp_path / "serial", False)
+    w, on = walk(tmp_path / "overlap", True)
+    if fails:
+        assert (off, serial.reason()) == (vm_control.EXIT_STOPPED, "M-6: the audit refuses it")
+    else:
+        assert (off, serial.reason()) == ("changed source" if why == "source" else vm_control.EXIT_PAUSED, None)
+    assert (on, w.reason()) == (off, serial.reason())
+    assert w.sealed() == serial.sealed()
+    assert vn_control.marker_path(w.run, "M-6", 0).exists() is not fails
+    assert (w.procs.get("H-4") is None) is (at_dispatch and (fails or why == "source"))
+
+
+# ── A resume after a loss, with a validation pending ───────────────────────
+
+
+@pytest.mark.parametrize("left", ["finished", "rejected"])
+def test_what_a_lost_attempt_left_is_judged_after_the_validation_of_the_job_before(tmp_path, monkeypatch, left):
+    """H-4's child ended and the supervisor was lost before its record. The resume validates M-6 again, and that
+    fails: nothing is sealed on it, and the reason is M-6's, as off."""
+    def refuse() -> None:
+        _SLEEP(0.3)
+        raise ValueError("the audit refuses it")
+
+    done = []
+    for on in (False, True):
+        monkeypatch.setattr(vn_control, "OVERLAP_VALIDATION", on)
+        monkeypatch.setattr(vn_control, "VALIDATION_TIMEOUT_S", 20)
+        with _Run(tmp_path / ("overlap" if on else "serial")) as w:
+            w.lose = {"H-4"}
+            if left == "rejected":
+                w.rejects = {"H-4"}
+            with pytest.raises(vot.HostLoss):
+                w.execute()
+            w.hooks["M-6"] = refuse
+            assert w.resume() == vm_control.EXIT_STOPPED
+        assert not (w.run / "jobs/H-4_a00_0.json").exists()
+        assert (w.run / "jobs/H-4_a00_0.log").exists()
+        done.append(w)
+    serial, w = done
+    assert w.reason() == serial.reason() == "M-6: the audit refuses it"
+    assert vn_control.marker_path(w.run, "M-6", 0).exists()  # the lost attempt's pass: H-4 waited for it
+    assert not vn_control.marker_path(w.run, "M-6", 1).exists()
+
+
+@pytest.mark.usefixtures("overlap")
+def test_a_finished_job_of_a_lost_attempt_is_sealed_once_the_job_before_has_passed_again(tmp_path):
+    with _Run(tmp_path) as w:
+        w.lose = {"H-4"}
+        with pytest.raises(vot.HostLoss):
             w.execute()
-        assert w.record("H-4")["interrupted"] == "validation"
+        w.hooks["M-6"] = lambda: _SLEEP(0.3)
+        assert w.resume() == 0
+        w.recount()
+    assert w.launched == WALK  # H-4 was not played again
+    sealed_at = (w.run / "jobs/H-4_a00_0.json").stat().st_mtime_ns
+    assert vn_control.marker_path(w.run, "M-6", 1).stat().st_mtime_ns <= sealed_at
+
+
+@pytest.mark.usefixtures("overlap")
+def test_a_pending_validation_is_never_replaced_by_the_next(tmp_path):
+    """Were a wait for the last validation missing before the next generation is sealed, its outcome would be lost."""
+    with _Run(tmp_path) as w:
+        w.lose = {"H-4"}
+        with pytest.raises(vot.HostLoss):
+            w.execute()
+        w.hooks["M-5"] = lambda: _SLEEP(0.3)
+        with patch.object(vn_control.Run, "settle", lambda self: None), \
+                pytest.raises(ValueError, match="the validation of the job before is still pending"):
+            w.resume()
 
 
 @pytest.mark.usefixtures("overlap")
@@ -388,6 +614,10 @@ def test_the_recount_reads_every_marker_and_what_each_child_said_of_it(tmp_path)
         last.unlink()
         with pytest.raises(ValueError, match="validation markers of the last attempt"):
             w.recount()
+        for field in ("seal", "row"):  # nor does any child name it: the walk's own seal and row do
+            last.write_text(json.dumps({**json.loads(held), field: "0" * 64}))
+            with pytest.raises(ValueError, match=r"validation marker H-7_a00\.json"):
+                w.recount()
         last.write_bytes(held)
         w.recount()
 
@@ -448,7 +678,7 @@ def test_the_childs_entry_says_what_it_waited_for_before_its_work(tmp_path, monk
     child = vot._Child(tmp_path, monkeypatch)
     vot.put(child.run / "active.json", {"label": "M-5", "attempt": 0, "after": None})
     assert child("M", 5) == 0
-    assert [x[0] for x in child.seen][-3:] == ["gate", "supervisor", "work"]
+    assert [x[0] for x in child.seen][-4:] == ["gate", "supervisor", "work", "exit_after_durable_outputs"]
     assert capsys.readouterr().out == 'VO_ADMITTED\nVO_VALIDATED {"after": null, "marker": null}\n{"ok": 1}\n'
 
 

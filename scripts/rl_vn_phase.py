@@ -5,8 +5,9 @@ passes a fresh full GPU gate before torch is imported. A partial job is never co
 whose own settings, collect or train check rejects its output writes ``invalid.json`` and exits 12 (terminal).
 The collect and train checks include the line's levers: a generation whose sealed records do not show them acting
 (or show another line's) is rejected like any other invalid generation. In a run with overlapped validation (the
-start record's ``overlap_validation``), a generation reads no parent net or row and writes nothing before the job
-dispatched before it has passed the supervisor's validation (``validated_before_use``).
+start record's ``overlap_validation``), a generation uses no parent net or row and writes nothing before the job
+dispatched before it has passed the supervisor's validation (``validated_before_use``); its own start checks, which read
+the parent's records and re-hash its sealed files (``check_parent``), run before that.
 """
 from __future__ import annotations
 
@@ -65,7 +66,7 @@ def _controls(run: Path, label: str) -> None:
 
 
 def validated_before_use(run: Path, label: str, tag: str) -> str:
-    """Overlapped validation (scripts/vn_control.py's module text): before this child reads its parent's net or rows,
+    """Overlapped validation (scripts/vn_control.py's module text): before this child uses its parent's net or rows,
     or writes anything, the job dispatched before it (the request's ``after``) must have passed the supervisor's
     validation. Waits for that pass's marker, which the supervisor writes only on a pass and in full, checks that it
     is this attempt's and holds that job's generation seal, and returns the log line naming the marker by digest. If
