@@ -244,8 +244,10 @@ class StrictSelfplayTablebase:
             if self.c_tables is not None:
                 _log.info("strict adjudication and policy probes read %r through the C prober (Fathom)", path)
             else:
-                _log.warning("strict adjudication and policy probes read %r through python-chess: %s",
-                             path, why_not)
+                # A deliberate choice is not a degradation; a C prober that cannot serve is.
+                _log.log(logging.WARNING if c_prober else logging.INFO,
+                         "strict adjudication and policy probes read %r through python-chess: %s",
+                         path, why_not)
         except BaseException:
             self.close()
             raise
