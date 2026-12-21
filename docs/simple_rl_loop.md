@@ -822,6 +822,17 @@ its own net. No game is dropped, and more boards a process cost no longer tail.
 - A fork of a run must copy `carried/` with the parent's last collect. A
   training arm may `--collect-from` such a collect (its `carried/` is verified
   by digest like the shards).
+- Supervised runs (`scripts/vo_checks.py` and later): `CARRY_GAMES` turns it on
+  for every line of a run, or for none. The generation audit
+  (`scripts/carry_checks.py`) checks the openings dealt, which game each dole
+  index plays, the saved games in and out, and `stats.json` `carried`. It
+  charges a generation the plies it played. The false-resignation stop leaves
+  out the first generation after an empty start (`vn_control.resignation_rows`).
+  Calls per ply against a fork without carried games need their own bands
+  (`vo_search.CARRY_BANDS`), measured on the GPU; until they are set, the claim
+  refuses the run. The claim also refuses a boundary with saved games unless
+  the run carries them, and refuses a line that changes the search at such a
+  boundary.
 
 **Three ways to stop a collect:**
 

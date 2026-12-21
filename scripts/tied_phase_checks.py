@@ -69,9 +69,10 @@ def _seed(*parts) -> int:
     return int.from_bytes(digest[:8], "little") & ((1 << 63) - 1)
 
 
-def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16) -> dict:
+def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carried: dict | None = None) -> dict:
     """Recount one collect's games. ``full`` / ``fast``: the searches of a full and of a fast move (100 / 16 in
-    every run before VN; a line that collects at another budget passes its own)."""
+    every run before VN; a line that collects at another budget passes its own). ``carried``: the checked
+    ``stats.carried`` of a collect with carried games (scripts/carry_checks.py), which is charged the plies it played."""
     seen = set()
     wrong = played = triggered = rows = held = plies = 0
     with path.open() as games:
@@ -133,7 +134,7 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16) -> dic
         playthrough=0.1,
         counts_plies="full_search_only",
     )
-    return {
+    out = {
         "games": 3840,
         "rows": rows,
         "holdout": held,
@@ -145,6 +146,11 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16) -> dic
         "sims": rows * full + (plies - rows) * fast,
         "collect_wall_s": stats["wall_seconds"],
     }
+    if carried is not None:  # the searches of the plies it played, at its finished games' share of full moves
+        played_plies = plies - carried["plies_in"] + carried["plies_left"]
+        out.update(plies_played=played_plies, sims=round(out["sims"] * played_plies / plies),
+                   first_after_empty_start=carried["first_after_empty_start"])
+    return out
 
 
 def check_openings(openings: list[dict], block: list[bytes], worker: int, procs: int = 6) -> None:
@@ -304,14 +310,20 @@ class Phase:
         st = read(d / "stats.json")
         from chess_anti_engine.simple_rl.collect import CollectSettings, draw_openings
 
+        from scripts import carry_checks
+
+        settings = CollectSettings(**self.collect)
         # The first draw upgrades the legacy cursor with the saved per-book seeds.
         openings, before, after, _ = draw_openings(
-            d, self.g, Path(self.start["train_jsonl"]), CollectSettings(**self.collect)
+            d, self.g, Path(self.start["train_jsonl"]), settings
         )
         procs, per = self.PROCS, 3840 // self.PROCS
+        boards = procs * int(settings.concurrency)
+        carried_in = carry_checks.taken(self.prev) if settings.carry_games else None
         expect(c, stats=st, collect_procs=procs, opening_cursor_before=before,
                opening_cursor=after, game_resumes={})
-        require("moved_aside" not in c and len(openings) == 3840, "unplanned collect")
+        drawn = 3840 if carried_in is None else carry_checks.dealt(3840, boards, carried_in)
+        require("moved_aside" not in c and len(openings) == drawn, "unplanned collect")
         require((d / "starts.txt").read_bytes() == "".join(x["line"] + "\n" for x in openings).encode(),
                 "opening order")
         expect(c["config"], dataclasses=self.dataclasses)
@@ -337,6 +349,7 @@ class Phase:
                 path=str(p),
                 sha256=shards(p) if key == "shards" else sha(p),
             )
+        left = None if carried_in is None else carry_checks.sealed(c, d, self.prev, carried_in, procs, boards)
         seeds = [_seed("collect", self.g, "proc", i, "of", procs) for i in range(procs)]
         expect(c["seeds"], collect_procs=seeds, openings=_seed("openings", self.g))
         expect(
@@ -355,7 +368,11 @@ class Phase:
         require(len(st["procs"]) == procs and len(games) == 3840, "missing workers")
         for i, worker in enumerate(st["procs"]):
             block = games[per*i:per*(i+1)]
-            check_openings(openings, block, i, procs)
+            if carried_in is None:
+                check_openings(openings, block, i, procs)
+            else:
+                assert left is not None
+                carry_checks.check_block(openings, block, i, procs, carried_in, left, self.g)
             expect(
                 worker,
                 proc=i,
@@ -373,7 +390,9 @@ class Phase:
                 buffer_full_flushes=0,
             )
             heads_only_realised(worker, self.heads_only)
-        return game_counts(d / "games.jsonl", st, *self.SEARCHES)
+        carried = None if carried_in is None or left is None else carry_checks.check_stats(
+            st, read(self.prev / "collect/stats.json"), carried_in, left, drawn, self.g)
+        return game_counts(d / "games.jsonl", st, *self.SEARCHES, carried=carried)
 
     def train_check(self, games: dict) -> dict:
         d = self.d / "train"

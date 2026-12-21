@@ -665,7 +665,8 @@ class Run:
             row.update(line=line, generation=g, seal=sha(self.dest(spec) / "phase.json"))
             results[line].append(row)
             try:
-                row["wilson_lower"] = tc.safety(results[line])
+                counted = resignation_rows(results[line])
+                row["wilson_lower"] = tc.safety(counted) if counted else None
             except ValueError as exc:
                 if line == CONTROL_LINE or "false resignation stop" not in str(exc):
                     raise
@@ -724,6 +725,12 @@ class Run:
             "generations": results,
             "stopped": self.stopped,
         }
+
+
+def resignation_rows(rows: list[dict]) -> list[dict]:
+    """The generations the false-resignation stop counts: all but a first generation after an empty start with carried
+    games, which finishes its shortest games first (scripts/carry_checks.py). A closed collect's row has no such key."""
+    return [r for r in rows if not r.get("first_after_empty_start")]
 
 
 HEALTH = ("line", "generation", "games", "rows", "resigned", "played_out", "wrong", "wilson_lower", "probe_kl",

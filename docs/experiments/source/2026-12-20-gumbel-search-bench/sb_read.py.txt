@@ -6,12 +6,14 @@
     sb_read.py prepare <O> <cell>       make the cell's directory and openings; print the match arguments, NUL separated
     sb_read.py read <O> <cell>          the cell's reading; exit 1 when it is not valid
     sb_read.py decide <O>               all readings and the registered rule
+    sb_read.py fresh <O> <dir>...       exit 1 if a game logged under these directories was played from a line of book_b2
+    sb_read.py round2 <O>               SB2's readings against FB and its rule (STAGE=interior)
     sb_read.py reread <O>               after the run: every counted cell read again into O/readings_reread/, with the plan
                                         and the decision derived from those readings (amendment of 2026-12-20)
 
 O holds net.pt, book_*.txt, cells/ and readings/. A cell is one match, candidate seat against reference seat, with one net.
 """
-import collections, contextlib, fcntl, hashlib, io, json, math, os, statistics, sys
+import collections, contextlib, fcntl, glob, hashlib, io, json, math, os, statistics, sys
 
 NET = "945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c"
 POOL, MAX_PLIES = 256, 600
@@ -23,14 +25,18 @@ F = {"q_spread_floor": 2.0}
 # What each variant changes against the stock seat. "batch": target batch; "interior": (c_puct, fpu_reduction) below the root.
 VARIANTS = {"stock": {}, "F": F, "FB": {**F, "batch": 1}, "FP": {**F, "interior": (1.75, 0.33)}, "C": {"c_scale": 0.1},
             "F05": {**F, "c_scale": 0.5}, "F2": {**F, "c_scale": 2.0}, "F8": {**F, "topk": 8}, "FW": {**F, "root_full_width": True},
-            "FBI": {**F, "batch": 1, "interior_raw_value": True}}       # the amendment's, not in ORDER
+            "FBI": {**F, "batch": 1, "interior_raw_value": True},       # the amendments', not in ORDER
+            "F8B": {**F, "batch": 1, "topk": 8}, "FPB": {**F, "batch": 1, "interior": (1.75, 0.33)}}
 # Rows of eval.jsonl by book. GPF took 3 and 7 mod 8 and 1 mod 80 (and 2 mod 800 for smokes).
 BOOKS = {"a256": lambda i: i % 8 == 5, "a100": lambda i: i % 8 == 4, "head": lambda i: i % 8 == 6,
          "time": lambda i: i % 8 == 2 and i % 800 != 2, "puct": lambda i: i % 8 == 1 and i % 80 not in (1, 9), "smoke": lambda i: i % 80 == 9}
+# SB2's book b2 holds lines no one has played: GP's first match played the rows 0 mod 8 in their order and was stopped after
+# the first 235 of them, and P_256 plays only book_puct's first 100 lines. From the 565 left, the first 400 by digest.
+S256_PLAYED, P_PAIRS = 235, 100
 ORDER = ("F", "FB", "FP", "C", "F05", "F2", "F8", "FW")
 F_PAIRS, SIDE_PAIRS, HEAD_PAIRS, TIME_PAIRS = 500, 300, 500, 400
 SAME_TIME = 0.05    # search seconds a move within 5%: equal nodes is already equal time
-SMOKES = ("smoke_FB", "smoke_FP", "smoke_FW", "smoke_FBI")
+SMOKES = ("smoke_FB", "smoke_FP", "smoke_FW", "smoke_FBI", "smoke_F8B", "smoke_FPB")
 
 
 def cell(cand, n, pairs, book, ref="stock", ref_n=None):
@@ -45,6 +51,14 @@ for _name, _c in STAGE1.items():
         CELLS["F_v512"] = cell("F", 256, SIDE_PAIRS, "a256", ref_n=512)
 # The amendment's cells, STAGE=interior: the option on against off, with the floor and a batch target, on FB's books.
 INTERIOR = {f"FBI_{n}": cell("FBI", n, F_PAIRS, f"a{n}", ref="FB") for n in (256, 100)}
+# SB2, STAGE=interior since the amendment of 2026-12-20 that adds it: the interior cells and two more variants, all against FB
+# at equal nodes, in playing order, 100 nodes first. F8B and FPB play 400 pairs on the book b2.
+ROUND2_PAIRS = 400
+ROUND2 = {}
+for _n in (100, 256):
+    ROUND2[f"FBI_{_n}"] = INTERIOR[f"FBI_{_n}"]
+    for _v in ("F8B", "FPB"):
+        ROUND2[f"{_v}_{_n}"] = cell(_v, _n, ROUND2_PAIRS, "b2", ref="FB")
 
 
 def elo(x):
@@ -162,7 +176,7 @@ def save(path, value):
 def find(o, name):
     if name in SMOKES:
         return cell(name.split("_")[1], 256, 2, "smoke")
-    return INTERIOR[name] if name in INTERIOR else schedule(o)[name]
+    return ROUND2[name] if name in ROUND2 else schedule(o)[name]
 
 
 def arguments(o, name, c):
@@ -303,6 +317,60 @@ def decide(o):
     sys.exit(line is None and "UNREAD" in words.values())
 
 
+def decide_round2(o):
+    """SB2's rule: a variant beats FB if it reads BETTER at one node count and not WORSE at the other. Of several, the one with
+    the highest mean score over both counts wins, and its result is flattered by that choice."""
+    words, score = {}, {}
+    for v in dict.fromkeys(c["candidate"] for c in ROUND2.values()):
+        r = [reading(o, f"{v}_{n}") for n in (100, 256)]
+        if not all(r):
+            words[v] = "UNREAD"
+            continue
+        w = [x["verdict"] for x in r]
+        words[v] = "BEATS FB" if "BETTER" in w and "WORSE" not in w else "DOES NOT BEAT FB"
+        score[v] = round(statistics.fmean(x["score"] for x in r), 5)
+    beat = [v for v in words if words[v] == "BEATS FB"]
+    best = max(beat, key=score.__getitem__) if beat else None
+    names = [n for n in ROUND2 if os.path.exists(f"{o}/{READINGS}/{n}.json")]
+    table = {n: {k: (load(f"{o}/{READINGS}/{n}.json") or {}).get(k) for k in
+                 ("candidate", "nodes", "reference", "pairs", "verdict", "score", "elo", "rows_ratio", "seconds_ratio", "cost")} for n in names}
+    print(json.dumps({"words": words, "mean_scores": score, "winner": best, "flattered": len(beat) > 1,
+                      "action": f"{best} beats FB" if best else "FB stays", "cells": table}, indent=1))
+    sys.exit(best is None and "UNREAD" in words.values())
+
+
+def b2_lines(rows):
+    """SB2's book from the rows of eval.jsonl."""
+    puct = sorted((x for i, x in enumerate(rows) if BOOKS["puct"](i)), key=digest)
+    pool = [x for i, x in enumerate(rows) if i % 8 == 0 and i >= 8 * S256_PLAYED] + puct[P_PAIRS:]
+    return sorted(pool, key=digest)[:ROUND2_PAIRS]
+
+
+def digest(x):
+    return hashlib.sha256(x.encode()).hexdigest()
+
+
+def fresh(o, *runs):
+    """Exit 1 if a game under these directories was played from a line of book_b2. A game whose opening cannot be told
+    refuses as well."""
+    book, hits, unknown = set(open(f"{o}/book_b2.txt", encoding="utf-8").read().splitlines()), collections.Counter(), 0
+    for run in runs:
+        logs = glob.glob(f"{run}/**/games.jsonl", recursive=True)
+        if not logs:
+            sys.exit(f"no game log under {run}")
+        for path in logs:
+            for raw in open(path, encoding="utf-8"):
+                g = json.loads(raw)
+                if g.get("kind") != "game":
+                    continue
+                if "opening_uci" not in g:
+                    unknown += 1
+                elif f"{g['opening_root_fen']} | {' '.join(g['opening_uci'])}".strip() in book:
+                    hits[path] += 1
+    if hits or unknown:
+        sys.exit(f"book_b2 was played from {dict(hits)}; {unknown} games without their opening")
+
+
 def quietly(f, *args):
     """What f prints. It may end with sys.exit, as read and decide do."""
     out = io.StringIO()
@@ -374,8 +442,9 @@ def main():
         rows = [json.loads(x)["line"] for x in open(source, encoding="utf-8")]
         assert len(rows) == 4000 and len(set(rows)) == 4000
         for name, take in BOOKS.items():     # ordered by digest, so any leading part covers the whole book
-            pick = sorted((x for i, x in enumerate(rows) if take(i)), key=lambda x: hashlib.sha256(x.encode()).hexdigest())
+            pick = sorted((x for i, x in enumerate(rows) if take(i)), key=digest)
             open(f"{o}/book_{name}.txt", "w", encoding="utf-8").write("\n".join(pick) + "\n")
+        open(f"{o}/book_b2.txt", "w", encoding="utf-8").write("\n".join(b2_lines(rows)) + "\n")
     elif what == "next":
         if unread(rest[0], "F") and unread(rest[0], "FB"):
             sys.exit("F and FB are both UNREAD, so the run stops here")
@@ -392,6 +461,10 @@ def main():
         read(*rest)
     elif what == "decide":
         decide(rest[0])
+    elif what == "fresh":
+        fresh(*rest)
+    elif what == "round2":
+        decide_round2(rest[0])
     elif what == "reread":
         reread(rest[0])
     else:
