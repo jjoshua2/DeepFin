@@ -58,8 +58,12 @@ from scripts.vo_checks import CONTROL
 
 PILOT_CHUNKS = (18, 19)
 EVENT = "scratch-vo"
-# The two panels, by the name of their output directory: what each changes of the stock player's search.
-SEARCHES: dict[str, dict] = {"fixed": {"q_spread_floor": vo_checks.F_FLOOR}, "stock": {}}
+# The two panels, by the name of their output directory: what each changes of the stock player's search. The deciding
+# one plays F's topk too, but only if F changes it.
+SEARCHES: dict[str, dict] = {
+    "fixed": {"q_spread_floor": vo_checks.F_FLOOR,
+              **({"topk": vo_checks.F_TOPK} if vo_checks.F_TOPK != vo_search.M_TOPK else {})},
+    "stock": {}}
 DECIDES = "fixed" if vo_checks.F_FLOOR != vo_search.LEGACY_FLOOR else "stock"  # at M's own floor the two are one search
 ON_POINT = ("F",)  # taken on the better point estimate too (the record's consequences); H and L need a CLEAR GAIN
 

@@ -127,6 +127,57 @@ def test_no_ratio_passes_for_both_a_batch_and_none():
 def test_the_registered_change_is_one_the_proofs_can_tell():
     assert vo_search.tellable(vo_checks.TABLE["F"]["collect"])
     assert vo_search.tellable({})  # nothing changed, nothing to tell
+    assert vo_search.tellable({"q_spread_floor": 2.0, "gumbel_target_batch": 64, "topk": 8})
+    assert vo_search.tellable({"topk": 2})
     for x in ({"q_spread_floor": 0.5}, {"q_spread_floor": 2.5}, {"q_spread_floor": 2}, {"gumbel_target_batch": 257},
-              {"gumbel_target_batch": 0}, {"gumbel_target_batch": True}):
+              {"gumbel_target_batch": 0}, {"gumbel_target_batch": True}, {"topk": 9}, {"topk": 16}, {"topk": 1},
+              {"topk": 8.0}, {"topk": True},
+              {"target_q_rescale": False}, {"q_spread_floor": 2.0, "sims": 200}):  # nothing here proves these acted
         assert not vo_search.tellable(x), x
+
+
+def test_the_width_is_read_only_where_a_line_changes_it():
+    assert not vo_search.topk_told({"M": vo_checks.row("M", 4), "F": vo_checks.row("M", 4, **vo_checks.search_change(2.0, 64))})
+    assert vo_search.topk_told({"M": vo_checks.row("M", 4), "F": vo_checks.row("M", 4, **vo_checks.search_change(2.0, 64, 8))})
+    assert not vo_search.topk_told(vo_checks.TABLE) or vo_checks.F_TOPK != vo_search.M_TOPK
+
+
+def _roots(visited: list[int], legal: list[int]) -> np.ndarray:
+    """Stored roots: on each row ``visited`` children with visits, the rest of its ``legal`` moves at 0, illegal -1."""
+    visits = np.full((len(visited), 1858), -1.0, dtype=np.float32)
+    for i, (v, n) in enumerate(zip(visited, legal, strict=True)):
+        visits[i, :n] = 0.0
+        visits[i, :v] = 3.0
+    return visits
+
+
+@pytest.mark.parametrize(("topk", "visited", "legal", "message"), [
+    (16, [16, 16, 9, 5], [30, 20, 9, 5], None),
+    (16, [8, 8, 8, 5], [30, 20, 9, 5], "do not show topk 16"),     # M's line searched at 8
+    (8, [8, 8, 8, 5], [30, 20, 9, 5], None),
+    (8, [16, 16, 9, 5], [30, 20, 9, 5], "more root children visited than topk 8"),  # F's line searched at 16
+    (8, [5, 5, 4, 3], [5, 5, 4, 3], "too few rows to show topk 8"),  # the cap never bound
+])
+def test_the_width_from_the_stored_roots(monkeypatch, tmp_path, topk, visited, legal, message):
+    (tmp_path / "shards/shard_0.zarr").mkdir(parents=True)
+    monkeypatch.setattr(vo_search, "_visits", lambda shard: _roots(visited, legal))
+    if message is None:
+        out = vo_search.width_shown("F", tmp_path, topk)
+        assert (out["topk"], out["rows_read"], out["most_visited"]) == (topk, 4, max(visited))
+    else:
+        with pytest.raises(ValueError, match=message):
+            vo_search.width_shown("F", tmp_path, topk)
+
+
+def test_a_narrow_collect_passes_for_its_own_width_and_not_for_ms(collects, tmp_path_factory):
+    """Real collects of the tiny net: the topk-16 one shows its width, a topk-4 one shows 4 and fails as 16."""
+    with pytest.MonkeyPatch.context() as mp:
+        narrow = rs._collect(tmp_path_factory.mktemp("narrow"), "narrow", mp, **{**SHAPE, "topk": 4})
+    wide = vo_search.width_shown("M", collects["legacy"], 16)
+    assert wide["most_visited"] == 16
+    assert wide["more_than_8_visited_where_9_legal"] >= vo_search.WIDE_MIN
+    assert vo_search.width_shown("F", narrow, 4)["most_visited"] == 4
+    with pytest.raises(ValueError, match="do not show topk 16"):
+        vo_search.width_shown("M", narrow, 16)
+    with pytest.raises(ValueError, match="more root children visited than topk 4"):
+        vo_search.width_shown("F", collects["legacy"], 4)

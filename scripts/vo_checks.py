@@ -5,8 +5,8 @@ The parent is a sealed VN run, named in the permit with its end seal and its pan
 rows of ``TABLE``; each continues one VN line from that line's own last generation (``bases``):
 
   M  VN's M, unchanged (the control and main line): generations 400 to 447.
-  F  VN's M collecting on a fixed Q scale (``F_FLOOR``) and, where ``F_BATCH`` is not 0, evaluated in smaller batches:
-     400 to 447.
+  F  VN's M collecting on a fixed Q scale (``F_FLOOR``) and, where ``F_BATCH`` is not 0, evaluated in smaller batches,
+     where ``F_TOPK`` is not 16 starting the root halving from fewer moves: 400 to 447.
   L  VN's M with the learning rate halved to 1.25e-4 at the fork (the value head keeps 0.5 of it): 400 to 447. Off.
   H  VN's H, unchanged (32 / 200 searches, four processes): generations 389 to 417. Off.
 
@@ -61,21 +61,23 @@ N = 48
 # registered values (tests/test_vo_record.py ties them) ══
 F_FLOOR = 2.0  # q_spread_floor: the least Q spread the rescale divides by; 2.0 is a fixed scale, 1e-8 is M's min-max
 F_BATCH = 64  # gumbel_target_batch: leaves over all 128 boards gathered before evaluation; 0 is M's own (1,024)
+F_TOPK = 16  # topk: the root moves the halving starts with; 16 is M's own, 8 the narrower search
 F_N = N
 
 
-def search_change(floor: float, batch: int) -> dict[str, dict]:
-    """``row``'s collect and recorded changes for a search at ``floor`` and ``batch``; a value that is M's own is no
-    change and is in neither."""
-    ours = {"q_spread_floor": vo_search.LEGACY_FLOOR, "gumbel_target_batch": 0}
-    changed = {k: v for k, v in (("q_spread_floor", floor), ("gumbel_target_batch", batch)) if v != ours[k]}
+def search_change(floor: float, batch: int, topk: int = vo_search.M_TOPK) -> dict[str, dict]:
+    """``row``'s collect and recorded changes for a search at ``floor``, ``batch`` and ``topk``; a value that is M's own
+    is no change and is in neither."""
+    ours = {"q_spread_floor": vo_search.LEGACY_FLOOR, "gumbel_target_batch": 0, "topk": vo_search.M_TOPK}
+    changed = {k: v for k, v in (("q_spread_floor", floor), ("gumbel_target_batch", batch), ("topk", topk)) if v != ours[k]}
     return {"collect": changed, "recorded": {"search": {GUMBEL_FIELD[k]: v for k, v in changed.items()}} if changed else {}}
 
 
-GUMBEL_FIELD = {"q_spread_floor": "gumbel_q_spread_floor", "gumbel_target_batch": "gumbel_target_batch"}
+GUMBEL_FIELD = {"q_spread_floor": "gumbel_q_spread_floor", "gumbel_target_batch": "gumbel_target_batch",
+                "topk": "gumbel_topk"}
 TABLE: dict[str, dict] = {  # in the order of a round; a line with fewer generations than N is placed by ``schedule``
     "M": row("M", N),
-    "F": row("M", F_N, **search_change(F_FLOOR, F_BATCH)),
+    "F": row("M", F_N, **search_change(F_FLOOR, F_BATCH, F_TOPK)),
     "L": row("M", N, train={"lr": 0.000125}),
     "H": row("H", 29),
 }
@@ -489,6 +491,7 @@ class VoPhase(VnPhase):
         b, row_, p = fork(s, line), s["table"][line], s["parent"]["lines"][line]
         require(b < generation <= b + row_["n"], "outside registered generation range")
         self.start = {**s, "base": b}  # the inherited audit asks where this line's own generations begin
+        self.width_told = vo_search.topk_told(s["table"])  # the width is proven only in a run where a line changes it
         self.run, self.line, self.g = run, line, generation
         self.source = p["vk_source"]
         self.loop = run / line / "loop"
@@ -536,12 +539,20 @@ class VoPhase(VnPhase):
 
     def collect_check(self) -> dict:
         """VN's audit of the collect, then the proof that the line's own search settings acted (scripts/vo_search.py)."""
+        from chess_anti_engine.simple_rl.collect import CollectSettings, realised_eval_max_batch
+
+        # The batch capacity the collect must have realised follows the line's own settings: 4096 at 128 games and
+        # topk 16, 2048 at topk 8.
+        settings = CollectSettings(**self.collect)
+        self.EVAL_MAX_BATCH = realised_eval_max_batch(settings)
         games = super().collect_check()
         stats, fork_stats = (read(x / "collect/stats.json") for x in (self.d, self.base))
         self.collected["search"] = {
             "scale": vo_search.scale_shown(self.line, self.d / "collect", self.collect["q_spread_floor"]),
             "batch": vo_search.batch_shown(self.line, stats, fork_stats, self.collect.get("gumbel_target_batch", 0),
                                            self.collect["q_spread_floor"])}
+        if self.width_told:
+            self.collected["search"]["width"] = vo_search.width_shown(self.line, self.d / "collect", int(settings.topk))
         return games
 
     def check_rates(self, t: dict, s: dict, head: dict, mult: float) -> None:

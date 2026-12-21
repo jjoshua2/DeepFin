@@ -84,7 +84,8 @@ def fixed_at_two(monkeypatch):
 
 def test_the_deciding_panel_plays_with_fs_own_scale():
     searches, decides, floor = REGISTERED
-    assert searches == {"fixed": {"q_spread_floor": floor}, "stock": {}}
+    width = {"topk": vo_checks.F_TOPK} if vo_checks.F_TOPK != 16 else {}  # F's topk only if F changes it
+    assert searches == {"fixed": {"q_spread_floor": floor, **width}, "stock": {}}
     assert decides == ("stock" if floor == 1e-8 else "fixed")  # at M's own floor the two panels would be one search
 
 

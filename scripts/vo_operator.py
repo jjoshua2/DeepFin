@@ -96,11 +96,13 @@ def reading(run: Path, si: dict, line: str, g: int) -> dict:
     want, _ = vo_checks.line_settings(si["table"][line], parent, {})
     have, stats, summary, lr = c["config"]["settings"], c["stats"], t["summary"], si["lr"][line]
     procs = want["collect_procs"]
+    told = vo_search.topk_told(si["table"])  # the width is read, and reported, only where a line changes it
+    search_keys = [k for k in vo_checks.GUMBEL_FIELD if k != "topk" or told]
     shown = {
         "opens_at": _places(c["opening_cursor_before"]), "processes": len(stats["procs"]),
         "seeds": [c["seeds"]["openings"], *c["seeds"]["collect_procs"]],
         "searches_set": {"full": have["sims"], "fast": have["fast_sims"]},
-        "search_set": {k: have.get(k, 0) for k in vo_checks.GUMBEL_FIELD},
+        "search_set": {k: have.get(k, 0) for k in search_keys},
         "stored_rows_by_searches": stats["rows_by_search_budget"],
         "reapplied": summary["optimizer_continue_check"]["reapplied"],
     }
@@ -108,7 +110,7 @@ def reading(run: Path, si: dict, line: str, g: int) -> dict:
         "opens_at": _places(before["opening_cursor"]), "processes": procs,
         "seeds": [_seed("openings", g), *(_seed("collect", g, "proc", i, "of", procs) for i in range(procs))],
         "searches_set": {"full": want["sims"], "fast": want["fast_sims"]},
-        "search_set": {k: want.get(k, 0) for k in vo_checks.GUMBEL_FIELD},
+        "search_set": {k: want.get(k, 0) for k in search_keys},
         "stored_rows_by_searches": {str(want["sims"]): stats["rows"]},
         "reapplied": g == b + 1 and not close(lr, LR),
     }
@@ -125,7 +127,10 @@ def reading(run: Path, si: dict, line: str, g: int) -> dict:
             # What the search settings left in the sealed rows and counters (the checks' own proof, read again).
             "search_shown": {"scale": vo_search.scale_shown(line, gen / "collect", want["q_spread_floor"]),
                              "batch": vo_search.batch_shown(line, stats, parent_stats, want.get("gumbel_target_batch", 0),
-                                                            want["q_spread_floor"])},
+                                                            want["q_spread_floor"]),
+                             # every real collect records topk; 16 is CollectSettings' own default
+                             **({"width": vo_search.width_shown(line, gen / "collect", int(want.get("topk", vo_search.M_TOPK)))}
+                                if told else {})},
             # The fast searches are set, never counted. A fall to 16 from 32 would take about 16% off this number;
             # the previous generation's stands beside it.
             "network_chunks_a_ply": _chunks_a_ply(stats), "network_chunks_a_ply_before": _chunks_a_ply(before["stats"])}
