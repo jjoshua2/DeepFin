@@ -293,3 +293,85 @@ def test_the_float16_finite_scan_equals_isfinite() -> None:
     for i, v in enumerate(every):
         assert shard_mod.all_finite(np.array([0, v], dtype=np.float16)) is bool(np.isfinite(v)), hex(i)
     assert shard_mod.all_finite(np.array([1.0, np.nan], dtype=np.float32)) is False
+
+
+def _unsealed(tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch, n: int = 40) -> Path:
+    """A shard written like the production writer but without the producer seal (a legacy / pre-seal store), so its
+    arrays can be edited afterwards without the seal refusing the open first."""
+    from chess_anti_engine.replay import shard as shard_mod
+
+    with monkeypatch.context() as m:
+        m.setattr(shard_mod, "write_directory_producer_seal", lambda _g: None)
+        return _write(tmp_path / name, _samples(np.random.default_rng(5), n, with_search_wdl=True))
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_a_requested_value_whose_flag_promises_it_is_refused_when_missing(
+        shards: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threads: int) -> None:
+    import shutil
+
+    bad = _unsealed(tmp_path, "shard_00009.zarr", monkeypatch)
+    shutil.rmtree(bad / "root_child_visits")   # has_root_child_visits stays set on every row
+    message = "has_root_child_visits is set but root_child_visits is missing"
+    # The value alone, as SURPRISE_SOURCE_KEYS asks for it (its flag is not requested).
+    keys = ("x", "policy_target", "wdl_target", "root_child_visits")
+    groups = [[(shards[0], None), (bad, None)]]
+    with pytest.raises(ValueError, match=message):
+        _old_gather_rows(groups, keys=keys)
+    with pytest.raises(ValueError, match=message):
+        gather_rows(groups, keys=keys, threads=threads)
+    with pytest.raises(ValueError, match=message):
+        load_shard(bad, keys)
+    with pytest.raises(ValueError, match=message):
+        gather_rows(groups, keys=(*keys, "has_root_child_visits"), threads=threads)
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_a_field_shorter_than_its_declaration_is_refused(
+        shards: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threads: int) -> None:
+    bad = _unsealed(tmp_path, "shard_00009.zarr", monkeypatch)
+    group = zarr.open_group(str(bad), mode="r+")
+    group.create_dataset("priority", data=np.asarray(group["priority"][:30]), overwrite=True)
+    mask = np.ones(40, dtype=bool)
+    mask[::3] = False
+    for m in (None, mask):
+        with pytest.raises(ValueError, match="field priority has 30 rows, its declaration 40"):
+            gather_rows([[(shards[0], None), (bad, m)]], keys=KEYS, threads=threads)
+
+
+def test_a_field_without_a_fill_value_is_not_decoded_into_the_reused_buffer(
+        shards: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    bad = _unsealed(tmp_path, "shard_00009.zarr", monkeypatch)
+    meta = bad / "wdl_target" / ".zarray"
+    spec = json.loads(meta.read_text())
+    spec["fill_value"] = None
+    meta.write_text(json.dumps(spec))
+    scratch = collect.DecodeScratch()
+    keys = ("x", "wdl_target", "priority")
+    collect.read_shard_fields(shards[0], keys, scratch)   # the buffer now holds another shard's bytes
+    got = collect.read_shard_fields(bad, keys, scratch)
+    assert not np.shares_memory(got["wdl_target"], scratch._buf)   # a fresh decode, never the stale buffer
+    assert np.shares_memory(got["x"], scratch._buf)                # the others still use it
+    fresh = collect.read_shard_fields(bad, keys)
+    assert got["wdl_target"].tobytes() == fresh["wdl_target"].tobytes()
+
+
+def test_the_float16_finite_scan_checks_every_slice_boundary() -> None:
+    from chess_anti_engine.replay import shard as shard_mod
+
+    step = shard_mod._FINITE_SCAN
+    for at in (0, step - 1, step, 2 * step - 1, 2 * step, 3 * step - 1):
+        for bad in (np.inf, -np.inf, np.nan):
+            a = np.zeros(3 * step, dtype=np.float16)
+            a[at] = bad
+            assert shard_mod.all_finite(a) is False, (at, bad)
+    assert shard_mod.all_finite(np.zeros(3 * step, dtype=np.float16)) is True
+
+
+@pytest.mark.parametrize("raw", ["1_0", "١", " 2x", "1.5", "-1"])
+def test_a_thread_count_that_is_not_a_plain_integer_is_refused(raw: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(collect.SHARD_READ_THREADS_ENV, raw)
+    with pytest.raises(ValueError, match="plain positive integer"):
+        collect.shard_read_threads()

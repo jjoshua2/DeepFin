@@ -1427,14 +1427,15 @@ def validate_active_optional_values_present(
     apply their size limits only after the lazy loader returns. Exact-epoch
     planning needs the stronger content check before training, so scan orphan
     flags here in bounded slices instead of materializing a whole vector.
-    ``content`` (None: every flag) limits the scan to the flags it names; see
-    :func:`validate_arrays`.
+    ``content`` (None: every flag) limits the scan to the flags whose flag OR
+    value is named in it -- a caller asking for the value alone must still learn
+    that the flag promises one the shard does not hold; see :func:`validate_arrays`.
     """
     max_scan_rows = 65_536
     for spec in _OPTIONAL_FIELD_SPECS:
         if spec.flag not in arrs or spec.arr in arrs:
             continue
-        if content is not None and spec.flag not in content:
+        if content is not None and spec.flag not in content and spec.arr not in content:
             continue
         flag = arrs[spec.flag]
         rows = int(_shape_of(flag)[0])
@@ -1608,7 +1609,8 @@ def validate_arrays(arrs: dict[str, Any], *, content: Collection[str] | None = N
 
     ``content=None`` checks the content of every array. Otherwise only the
     content checks that read a field named in ``content`` run -- every one of
-    them, with the flag arrays they need read as well -- and ``arrs`` may hold
+    them, with the flag arrays they need read as well; ``content`` may name
+    fields the shard lacks (the orphan-flag scan uses them) -- and ``arrs`` may hold
     lazy (zarr) arrays for the other fields: those are only asked for their
     shape and dtype, never decoded. This is the lean read of
     ``collect.gather_rows`` / ``collect.load_shard``, which decode only the

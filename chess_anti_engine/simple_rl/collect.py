@@ -3320,15 +3320,18 @@ def _decode_fields(arrs: dict[str, Any], keys: tuple[str, ...] | None,
     Only these fields are decoded; ``validate_arrays`` then runs every content check that reads one of them (with the
     flags those checks need) and only the declaration checks on the rest, which stay undecoded. The codec guard, the
     producer seal and the declaration checks of the lazy open run before, as on every shard read. The other fields'
-    bytes are still covered by the generation's sealed shard digest wherever a reader checks one (the window and the
-    read-ahead do: ``learn.verify_window_shards`` / ``ReadAhead._read_rows``). With ``scratch`` the fields are decoded
+    bytes were validated in full by the writer (``prune_storage_arrays`` runs ``validate_arrays`` before a shard is
+    written), and the generation's sealed digest proves they have not changed since, wherever a reader checks it (the
+    window and the read-ahead do: ``learn.verify_window_shards`` / ``ReadAhead._read_rows``). With ``scratch`` the fields are decoded
     into its buffer (same bytes: zarr decodes each whole chunk straight into the destination either way)."""
     from chess_anti_engine.replay.shard import validate_arrays
 
     names = [k for k in arrs if not str(k).startswith("_") and (keys is None or k in keys)]
     mixed = dict(arrs)
+    # Into the reused buffer only where every element is written: zarr leaves a missing chunk untouched when the
+    # array has no fill value, which there would show the previous shard's bytes.
     direct = [k for k in names if scratch is not None and getattr(arrs[k], "order", None) == "C"
-              and hasattr(arrs[k], "get_basic_selection")]
+              and hasattr(arrs[k], "get_basic_selection") and getattr(arrs[k], "fill_value", None) is not None]
     views = scratch.views([(np.dtype(arrs[k].dtype), tuple(int(d) for d in arrs[k].shape)) for k in direct]) \
         if scratch is not None else []
     for k, view in zip(direct, views, strict=True):
@@ -3337,7 +3340,9 @@ def _decode_fields(arrs: dict[str, Any], keys: tuple[str, ...] | None,
     for k in names:
         if k not in direct:
             mixed[k] = np.asarray(arrs[k])
-    validate_arrays(mixed, content=None if keys is None else names)
+    # The requested keys, not only the ones present: a requested value the shard lacks must still meet the
+    # orphan-flag scan (its flag set, the value missing), even when the flag itself is not requested.
+    validate_arrays(mixed, content=None if keys is None else keys)
     return {k: mixed[k] for k in names}
 
 
@@ -3374,7 +3379,9 @@ SHARD_READ_THREADS_ENV = "CAE_SHARD_READ_THREADS"
 # Serial is the measured best on the production host: a 12-shard, 137k-row window (13 fields) took a median 4.9 s on
 # 1 thread, 5.5 s on 2, 6.4 s on 3 and 7.9 s on 4. numcodecs' Blosc does release the GIL, but off the main thread it
 # decodes on one internal thread instead of eight, and the rest is first-touch page faults of the window, which do
-# not scale across threads here. Kept as a knob for hosts where that differs.
+# not scale across threads here. Kept as a knob for hosts where that differs. Each extra thread holds its own decode
+# buffer (one shard's requested fields: ~0.26 GB of peak memory per thread on a VO window), so 3+ threads exceed the
+# old path's peak. Read from the process environment: a change needs the learn process started with it.
 DEFAULT_SHARD_READ_THREADS = 1
 
 
@@ -3383,10 +3390,9 @@ def shard_read_threads(threads: int | None = None) -> int:
     if threads is None:
         raw = os.environ.get(SHARD_READ_THREADS_ENV, "").strip()
         if raw:
-            try:
-                threads = int(raw)
-            except ValueError:
-                raise ValueError(f"{SHARD_READ_THREADS_ENV}={raw!r} is not an integer") from None
+            if not (raw.isascii() and raw.isdigit()):
+                raise ValueError(f"{SHARD_READ_THREADS_ENV}={raw!r} is not a plain positive integer")
+            threads = int(raw)
         else:
             threads = DEFAULT_SHARD_READ_THREADS
     if int(threads) < 1:
