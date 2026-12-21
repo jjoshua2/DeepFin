@@ -453,7 +453,7 @@ class StrictSelfplayTablebase:
         if natural is not None:
             origin, result = "NATURAL", natural.result()
         else:
-            eligible = chess.popcount(board.occupied) <= 6 and not board.castling_rights
+            eligible = chess.popcount(board.occupied) <= STRICT_MAX_PIECES and not board.castling_rights
             if eligible:
                 # The shared primitive validated both probes. Retain raw values
                 # in the witness as well as the conservative resolved status.
@@ -488,7 +488,7 @@ class StrictSelfplayTablebase:
         """
         if outcome_claim_draw(board) is not None:
             return None
-        if chess.popcount(board.occupied) > 6 or board.castling_rights:
+        if chess.popcount(board.occupied) > STRICT_MAX_PIECES or board.castling_rights:
             return None
         prober = self.prober
         status = rule50_match_status(board, prober, max_pieces=STRICT_MAX_PIECES)
