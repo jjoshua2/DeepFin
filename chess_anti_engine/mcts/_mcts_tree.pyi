@@ -39,8 +39,9 @@ GSS_MAX_CANDS: int
 
 def set_history_rep_fix(enabled: bool, /) -> None: ...
 def tt_stats(reset: bool = False) -> dict[str, int]: ...
-# Process-cumulative selection steps of the Gumbel descent by interior rule:
-# raw_value_uses (interior_raw_value on) and puct_selections (full_tree off).
+# Process-cumulative selection steps of the Gumbel descent by the rule that chose
+# the child: raw_value_selections (the Gumbel rule with interior_raw_value on) and
+# puct_selections (full_tree off). Frontier picks (highest prior) count in neither.
 def interior_stats(reset: bool = False) -> dict[str, int]: ...
 
 class MCTSTree:
