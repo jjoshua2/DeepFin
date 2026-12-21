@@ -42,6 +42,7 @@ import itertools
 import json
 import math
 import shutil
+import sys
 import time
 from collections.abc import Callable, Container, Mapping
 from dataclasses import asdict, dataclass, replace
@@ -3789,6 +3790,13 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     for r in snapshot_records:  # sealed: the resume files have no further use
         for name in _RESUME_FILES:
             (snapshot_dir(out_dir, r["update"]) / name).unlink(missing_ok=True)
+    # The event file's last scalars sit in the writer's queue: write them now, so a process that leaves without
+    # interpreter teardown (exit_after_durable_outputs) keeps them. Never fails the sealed phase.
+    try:
+        trainer.writer.close()
+    except Exception as exc:
+        print(f"[simple_rl] generation {generation}: the trainer's event file was not closed "
+              f"({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
     return summary
 
 
