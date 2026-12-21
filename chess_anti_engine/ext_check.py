@@ -98,6 +98,8 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         # imported or read unguarded by network_turn / gumbel_c
         "batch_compute_relations", "SWDL_DRAW_NET_RAW", "SWDL_DRAW_PARAMETRIC_Q",
         "GSS_MAX_CANDS", "tt_stats",
+        # simple_rl.collect banks the interior-rule counters per process
+        "interior_stats",
     ),
     # tb/label_tables.py: load, validate and probe the label table set. The
     # engine's further symbols are `uci/selfcheck.UCI_EXTRA_SYMBOLS`.

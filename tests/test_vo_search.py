@@ -1,5 +1,6 @@
 """Run VO's live proofs of a line's search (scripts/vo_search.py) on real collects of a tiny net: the stored targets and
-the halving of a fixed-scale collect pass for the fixed scale and for nothing else, and the evaluator's calls for the batch."""
+the halving of a fixed-scale collect pass for the fixed scale and for nothing else, the evaluator's calls for the batch,
+and the search's own counts for the rule below the root."""
 
 from __future__ import annotations
 
@@ -183,3 +184,88 @@ def test_a_narrow_collect_passes_for_its_own_width_and_not_for_ms(collects, tmp_
         vo_search.width_shown("M", narrow, 16)
     with pytest.raises(ValueError, match="more root children visited than topk 4"):
         vo_search.width_shown("F", collects["legacy"], 4)
+
+
+RAW = {"interior_raw_value": True}
+PUCT = {"full_tree": False, "c_puct": 1.75, "fpu_reduction": 0.33}
+
+
+def test_a_rule_below_the_root_is_tellable_only_as_the_collect_accepts_it():
+    for line in ("E", "D"):
+        assert vo_search.tellable(vo_checks.TABLE[line]["collect"]), line
+    for x in (RAW, PUCT, {**PUCT, "c_puct": 2.5, "fpu_reduction": 0.0}, {**PUCT, "c_puct": 2.5, "fpu_reduction": 1.2},
+              {"topk": 8, **RAW}):
+        assert vo_search.tellable(x), x
+    for x in ({"interior_raw_value": False}, {"interior_raw_value": 1}, {**RAW, **PUCT},   # off is no change; both at once
+              {"full_tree": False}, {"c_puct": 1.75}, {"full_tree": False, "c_puct": 1.75},  # all three or none
+              {"c_puct": 1.75, "fpu_reduction": 0.33},
+              {**PUCT, "full_tree": True}, {**PUCT, "full_tree": 0}, {**PUCT, "c_puct": 0.0}, {**PUCT, "c_puct": 2},
+              {**PUCT, "c_puct": float("nan")}, {**PUCT, "fpu_reduction": -0.1}, {**PUCT, "fpu_reduction": float("inf")}):
+        assert not vo_search.tellable(x), x
+
+
+def test_the_rule_below_the_root_is_read_only_where_a_line_changes_it():
+    f = vo_checks.row("M", 4, **vo_checks.search_change(2.0, 64))
+    assert not vo_search.interior_told({"M": vo_checks.row("M", 4), "F": f})
+    assert not vo_search.interior_told(vo_checks.roster()) or set(vo_checks.ON) & {"E", "D"}
+    for change in (vo_checks.search_change(2.0, 64, interior_raw_value=True),
+                   vo_checks.search_change(2.0, 64, interior_puct=(1.75, 0.33))):
+        assert vo_search.interior_told({"M": vo_checks.row("M", 4), "F": f, "E": vo_checks.row("M", 4, **change)})
+    assert [vo_search.interior_rule(x) for x in ({}, RAW, PUCT, vo_checks.TABLE["F"]["collect"])] == [
+        None, "raw_value_selections", "puct_selections", None]
+
+
+def _counts(raw: list[int], puct: list[int], rows: int = 100) -> dict:
+    """A collect's stats as the collect banks the rule's counts: per process, and their sum."""
+    per = [{"raw_value_selections": r, "puct_selections": p} for r, p in zip(raw, puct, strict=True)]
+    return {"rows": rows, "procs": [{"interior_stats": p} for p in per],
+            "interior_stats": {k: sum(p[k] for p in per) for k in vo_search.INTERIOR_COUNTS}}
+
+
+@pytest.mark.parametrize(("collect", "stats", "message"), [
+    (RAW, _counts([5000, 4000], [0, 0]), None),
+    (PUCT, _counts([0, 0], [5000, 4000]), None),
+    (PUCT, _counts([0, 0], [1000, 1000]), None),                         # the least: 20 steps a stored row
+    ({}, _counts([0, 0], [0, 0]), None),                                  # M: neither rule
+    (RAW, _counts([0, 0], [5000, 4000]), "not set to \\(puct_selections\\)"),  # the other rule ran
+    (PUCT, _counts([5000, 4000], [0, 0]), "not set to \\(raw_value_selections\\)"),
+    ({}, _counts([3, 0], [0, 0]), "not set to \\(raw_value_selections\\)"),      # M with a step of the network value
+    (RAW, _counts([0, 0], [0, 0]), "too few steps"),                        # the setting reached no search
+    (RAW, _counts([9000, 0], [0, 0]), "too few steps"),                     # nor one of the processes
+    (PUCT, _counts([0, 0], [1000, 999]), "too few steps"),                  # below the least per stored row
+    (RAW, {"rows": 100, "procs": [{}], "cuda_graph_stats": {}}, "banked no counts"),  # a collect before the counters
+    (RAW, {**_counts([5000, 4000], [0, 0]), "interior_stats": {"raw_value_selections": 9001, "puct_selections": 0}},
+     "do not sum"),
+])
+def test_the_rule_below_the_root_from_the_searchs_own_counts(collect, stats, message):
+    if message is None:
+        out = vo_search.interior_shown("E", stats, collect)
+        rule = vo_search.interior_rule(collect)
+        assert out["rule"] == (rule or "gumbel")
+        assert out["processes"] == ([p["interior_stats"][rule] for p in stats["procs"]] if rule else [])
+        assert out["steps_a_row"] == (stats["interior_stats"][rule] / stats["rows"] if rule else 0.0)
+    else:
+        with pytest.raises(ValueError, match=message):
+            vo_search.interior_shown("E", stats, collect)
+
+
+def test_a_collect_on_a_rule_below_the_root_passes_for_it_and_for_nothing_else(collects, tmp_path_factory):
+    """Real collects of the tiny net: the network value's and the PUCT descent's pass for their own rule and fail for
+    the other and for M's; M's own (``collects``) passes for M's and for neither rule. The Q scale's proof, which
+    rebuilds targets from the recorded search, still reads both."""
+    shape = {**SHAPE, "games": 4, "concurrency": 4, "q_spread_floor": FIXED, "gumbel_target_batch": 16}
+    stats = {"M": json.loads((collects["legacy"] / "stats.json").read_text())}
+    with pytest.MonkeyPatch.context() as mp:
+        for line, change in (("E", RAW), ("D", PUCT)):
+            d = rs._collect(tmp_path_factory.mktemp(line), line, mp, **shape, **change)
+            stats[line] = json.loads((d / "stats.json").read_text())
+            assert vo_search.scale_shown(line, d, FIXED)["rows_read"] > 0
+    settings = {"M": {}, "E": RAW, "D": PUCT}
+    for line, s in stats.items():
+        for other, collect in settings.items():
+            if other == line:
+                out = vo_search.interior_shown(line, s, collect)
+                assert out["steps_a_row"] >= vo_search.STEPS_A_ROW_MIN or line == "M"
+            else:
+                with pytest.raises(ValueError, match="rule below the root"):
+                    vo_search.interior_shown(line, s, collect)

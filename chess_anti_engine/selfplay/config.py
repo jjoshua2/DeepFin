@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass
 
 from chess_anti_engine.encoding.features import EXTRA_FEATURES_V2_THREATS
-from chess_anti_engine.mcts.gumbel import DEFAULT_VOLATILITY_ANCHOR, SELFPLAY_GUMBEL_C_SCALE
+from chess_anti_engine.mcts.gumbel import DEFAULT_VOLATILITY_ANCHOR, SELFPLAY_GUMBEL_C_SCALE, GumbelConfig
 from chess_anti_engine.utils.search_type import require_gumbel_search
 from chess_anti_engine.utils.syzygy_config import refuse_unread_rescore_path, validate_rescore_options
 from chess_anti_engine.encoding.lc0 import LC0_HISTORY_LEGACY
@@ -161,8 +161,18 @@ class SearchConfig:
   # but costs ~8x the GPU round trips. Kept only as a control arm.
     gumbel_target_batch: int = 0
     gumbel_vloss_weight: int = 0
+  # The rule below the root (finite simple-RL collects only, not Worker/YAML settings; the defaults are
+  # GumbelConfig's, so the mapping is bit-identical while they are untouched).
+  # gumbel_interior_raw_value -> GumbelConfig.interior_raw_value: the Gumbel descent completes unvisited
+  # children from the network value of the node, as mctx does, instead of the running mean.
+  # gumbel_full_tree -> GumbelConfig.full_tree: False descends below the root by PUCT at gumbel_c_puct /
+  # gumbel_fpu_reduction (the root stays Gumbel). The C search refuses interior_raw_value with it.
+    gumbel_interior_raw_value: bool = False
+    gumbel_full_tree: bool = True
+    gumbel_c_puct: float = GumbelConfig.c_puct
+    gumbel_fpu_reduction: float = GumbelConfig.fpu_reduction
   # Cross-ply leaf cache capacity (mcts/leaf_cache.py), 0 = off. EXECUTION-ONLY,
-  # unlike the two above: a hit keeps its place in its batch and only loses its
+  # unlike the search knobs above: a hit keeps its place in its batch and only loses its
   # row, so the search is the cache-off search (with a forward that gives a row
   # the same output in any batch) and the network sees fewer rows. Passed to
   # the runner as `leaf_cache_entries`, beside the search shape, not in it.

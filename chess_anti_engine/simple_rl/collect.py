@@ -37,6 +37,7 @@ from typing import Any, cast
 import chess
 import numpy as np
 
+from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.simple_rl.common import (
     COLLECT_SETTINGS_ADDED_SINCE,
     SF_OPPONENT_PID_TUNING_DEFAULTS,
@@ -213,6 +214,17 @@ class CollectSettings:
     # price of more and smaller network calls. It moves neither the leaf buffer (``required_leaf_rows``) nor the VRAM
     # charge: both follow the largest single request, boards x topk, which is the same at every value.
     gumbel_target_batch: int = 0
+    # The rule below the root (SearchConfig.gumbel_interior_raw_value / gumbel_full_tree / gumbel_c_puct /
+    # gumbel_fpu_reduction). Defaults = off, the search of every earlier collect; a setting at its off value is left
+    # out of the recorded settings and dataclasses. interior_raw_value: the Gumbel descent completes unvisited
+    # children from the network value of the node (as mctx) instead of the running mean. full_tree False: PUCT below
+    # the root at c_puct / fpu_reduction, the root stays Gumbel. c_puct and fpu_reduction are refused off their
+    # defaults unless full_tree is False (nothing would read them), and interior_raw_value is refused with it (the PUCT
+    # descent never reads it). stats.json banks the C search's own count of each rule's steps (``interior_stats``).
+    interior_raw_value: bool = False
+    full_tree: bool = True
+    c_puct: float = GumbelConfig.c_puct
+    fpu_reduction: float = GumbelConfig.fpu_reduction
     # Cross-ply leaf cache (mcts/leaf_cache.py; SearchConfig.gumbel_leaf_cache_entries): entries kept per collect
     # process, 0 (default) = off. > 0: a leaf whose encoded input this process's network evaluated in an earlier
     # search is answered from the cache instead of the network. EXECUTION-ONLY: a hit keeps its place in its batch and
@@ -237,6 +249,11 @@ class CollectSettings:
             del out["short_value_horizons"]
         if not self.gumbel_target_batch:
             del out["gumbel_target_batch"]
+        if not self.interior_raw_value:
+            del out["interior_raw_value"]
+        if self.full_tree:      # c_puct and fpu_reduction are then at their defaults (validate_settings)
+            for key in INTERIOR_PUCT_SETTINGS:
+                del out[key]
         if not self.gumbel_leaf_cache_entries:
             del out["gumbel_leaf_cache_entries"]
         if not self.carry_games:
@@ -248,7 +265,13 @@ class CollectSettings:
 # (beside search_heads_only, which the older readers handle by name): ``asdict`` of a default-built settings object
 # equals a manifest's recorded settings plus these.
 COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_target_batch": 0,
+                                       "interior_raw_value": False, "full_tree": True,
+                                       "c_puct": GumbelConfig.c_puct, "fpu_reduction": GumbelConfig.fpu_reduction,
                                        "gumbel_leaf_cache_entries": 0, "carry_games": False}
+# The settings of a PUCT descent below the root: recorded only when full_tree is False.
+INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
+# Their SearchConfig fields, left out of the recorded dataclasses on the same terms.
+INTERIOR_PUCT_FIELDS = ("gumbel_full_tree", "gumbel_c_puct", "gumbel_fpu_reduction")
 # The largest ``gumbel_target_batch``: the C search's own default batch (_mcts_tree.c GSS_GPU_BATCH). A larger one
 # would gather more leaves than any collect has run with.
 MAX_GUMBEL_TARGET_BATCH = 1024
@@ -263,6 +286,12 @@ def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     out = {k: asdict(v) for k, v in cfg.items()}
     if "game" in out and not out["game"].get("short_value_horizons"):
         out["game"].pop("short_value_horizons", None)
+    if "search" in out:     # the rule below the root, as CollectSettings.recorded_settings leaves it out
+        if not out["search"].get("gumbel_interior_raw_value", False):
+            out["search"].pop("gumbel_interior_raw_value", None)
+        if out["search"].get("gumbel_full_tree", True):
+            for key in INTERIOR_PUCT_FIELDS:
+                out["search"].pop(key, None)
     if "search" in out and not out["search"].get("gumbel_leaf_cache_entries"):
         out["search"].pop("gumbel_leaf_cache_entries", None)
     return out
@@ -342,6 +371,10 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         gumbel_q_spread_floor=float(settings.q_spread_floor),
         gumbel_vloss_weight=int(settings.vloss_weight),
         gumbel_target_batch=int(settings.gumbel_target_batch),
+        gumbel_interior_raw_value=bool(settings.interior_raw_value),
+        gumbel_full_tree=bool(settings.full_tree),
+        gumbel_c_puct=float(settings.c_puct),
+        gumbel_fpu_reduction=float(settings.fpu_reduction),
         gumbel_leaf_cache_entries=int(settings.gumbel_leaf_cache_entries),
         gumbel_scale=float(settings.root_noise_scale),
         gumbel_scale_after=float(settings.root_noise_after),
@@ -363,6 +396,28 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
     return {"game": game, "search": search, "temp": temp, "opening": opening,
             "opponent": OpponentConfig(wdl_regret_limit=settings.sf_opponent_regret),
             "diff_focus": DiffFocusConfig(enabled=False)}
+
+
+def _validate_interior_rule(settings: CollectSettings) -> None:
+    """The rule below the root: two bools, and a PUCT descent's constants only where one runs."""
+    for key in ("interior_raw_value", "full_tree"):
+        if type(getattr(settings, key)) is not bool:
+            raise ValueError(f"{key} must be a bool, got {getattr(settings, key)!r}")
+    for key in ("c_puct", "fpu_reduction"):
+        value = getattr(settings, key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{key} must be a finite number, got {value!r}")
+    if settings.full_tree:
+        moved = [k for k in ("c_puct", "fpu_reduction") if float(getattr(settings, k)) != COLLECT_OFF_SETTINGS[k]]
+        if moved:
+            raise ValueError(f"{', '.join(moved)} set without full_tree False: the Gumbel descent never reads them")
+        return
+    if not (settings.c_puct > 0 and settings.fpu_reduction >= 0):
+        raise ValueError(f"a PUCT descent needs c_puct > 0 and fpu_reduction >= 0, got {settings.c_puct!r} and "
+                         f"{settings.fpu_reduction!r}")
+    if settings.interior_raw_value:
+        raise ValueError("interior_raw_value acts on the Gumbel descent only, and full_tree False descends by PUCT, "
+                         "which never reads it")
 
 
 def _validate_book_mix(book_mix: tuple[float, ...]) -> None:
@@ -805,6 +860,7 @@ def validate_settings(settings: CollectSettings) -> None:
     if type(settings.gumbel_target_batch) is not int or not 0 <= settings.gumbel_target_batch <= MAX_GUMBEL_TARGET_BATCH:
         raise ValueError(f"gumbel_target_batch must be an integer in 0..{MAX_GUMBEL_TARGET_BATCH}, got "
                          f"{settings.gumbel_target_batch!r}")
+    _validate_interior_rule(settings)
     if (type(settings.gumbel_leaf_cache_entries) is not int
             or not 0 <= settings.gumbel_leaf_cache_entries <= MAX_GUMBEL_LEAF_CACHE_ENTRIES):
         raise ValueError(f"gumbel_leaf_cache_entries must be an integer in 0..{MAX_GUMBEL_LEAF_CACHE_ENTRIES}, got "
@@ -2062,6 +2118,12 @@ def _tt_counters() -> dict[str, int] | None:
     return None if reader is None else {k: int(v) for k, v in reader().items()}
 
 
+def _interior_counters() -> dict[str, int]:
+    """The C search's process-cumulative counts of descent steps by interior rule, read without a reset
+    (``_mcts_tree.interior_stats``; ext_check refuses a build without it)."""
+    from chess_anti_engine.mcts import _mcts_tree
+
+    return {k: int(v) for k, v in _mcts_tree.interior_stats().items()}
 def _leaf_cache_counters() -> dict[str, int]:
     """The C search's process-cumulative leaf-cache counters (all zero while the cache is off)."""
     from chess_anti_engine.mcts.leaf_cache import counters
@@ -2162,6 +2224,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
 
     flushes_before = buffer_full_flushes()
     rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
+    interior_before = _interior_counters()
     leaf_cache_before = _leaf_cache_counters()
     model_sha = sha256_file(checkpoint)
     journal = _Journal(proc_dir / JOURNAL)
@@ -2387,6 +2450,9 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             # process-cumulative). tt_stats is null on a build without tt_stats().
             "repetition_reuse": _counter_delta(rep_before, repetition_reuse_counts()),
             "tt_stats": _counter_delta(tt_before, _tt_counters()),
+            # Descent steps by interior rule (the C search's own counts, process-cumulative): uses of the network
+            # value under interior_raw_value, and PUCT steps under full_tree False. Both 0 when their option is off.
+            "interior_stats": _counter_delta(interior_before, _interior_counters()),
             # The cross-ply leaf cache's counters over THIS process's play (zero when it is off): hits are the
             # leaf rows the network did not see, hits / leaves the share saved (mcts/leaf_cache.py).
             "leaf_cache": _counter_delta(leaf_cache_before, _leaf_cache_counters()),
@@ -2676,6 +2742,7 @@ def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, 
         "buffer_full_flushes": int(sum(int(r["buffer_full_flushes"]) for r in records)),
         "repetition_reuse": _sum_counter_records(records, "repetition_reuse"),
         "tt_stats": _sum_counter_records(records, "tt_stats"),
+        "interior_stats": _sum_counter_records(records, "interior_stats"),
         "leaf_cache": _sum_counter_records(records, "leaf_cache"),
         "play_batch_games": sum(int(r["play_batch_games"]) for r in records),
         "seeds": [int(r["seed"]) for r in records],
@@ -3064,6 +3131,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # from an attempt made before they were banked, or no tt_stats()).
     stats["repetition_reuse"] = tally["repetition_reuse"]
     stats["tt_stats"] = tally["tt_stats"]
+    # The proof that the rule below the root ran (or did not): null only when a process record predates the counters.
+    stats["interior_stats"] = tally["interior_stats"]
     stats["leaf_cache"] = tally["leaf_cache"]
     write_json_atomic(gen_dir / STATS, stats)
     if stats["buffer_full_flushes"] > 0:

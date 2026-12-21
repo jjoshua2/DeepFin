@@ -168,16 +168,29 @@ def test_the_c_path_reads_it_all_the_way_to_the_played_move(
 
 
 def test_production_selfplay_has_no_route_to_the_knob_at_all() -> None:
-    """Default selfplay uses full-tree search without exposing a search field."""
+    """Default selfplay uses full-tree search. The one search field that can turn
+    it off is a simple-RL collect setting (``CollectSettings.full_tree``,
+    tests/test_simple_rl_collect_interior_rule.py): it is no yaml key and is never
+    published to a worker, so production selfplay has no route to it."""
     from chess_anti_engine.selfplay.config import GameConfig, SearchConfig
     from chess_anti_engine.selfplay.network_turn import build_selfplay_gumbel_config
+    from tests.test_reco_coverage import _reco_from
+    from tests.test_selfplay_gumbel_batching_plumbing import (
+        _INTENTIONALLY_NOT_CONFIGURABLE,
+        _realized_search,
+    )
 
     cfg = build_selfplay_gumbel_config(
         search=SearchConfig(), game=GameConfig(), simulations=8,
     )
     assert cfg.full_tree is True
     assert c_only_knobs_set(cfg) == ()
-    assert not [f for f in SearchConfig.__dataclass_fields__ if "full_tree" in f]
+    assert [f for f in SearchConfig.__dataclass_fields__ if "full_tree" in f] == ["gumbel_full_tree"]
+    # exempt from publishing (checked from both sides in the plumbing test), and
+    # not sent: what a worker builds from the production publisher keeps it on
+    assert "gumbel_full_tree" in _INTENTIONALLY_NOT_CONFIGURABLE
+    assert not [k for k in _reco_from({}) if "full_tree" in k]
+    assert _realized_search({}).gumbel_full_tree is True
 
 
 def test_the_c_path_still_accepts_it() -> None:

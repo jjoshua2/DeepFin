@@ -604,6 +604,20 @@ static inline void tt_stat_bump(uint64_t *counter) {
     __atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
 }
 
+/* Interior-rule instrumentation, process-cumulative like the counters above.
+ * Selection steps below a Gumbel root (tree_gumbel_collect_leaf), re-walks after
+ * a flush included, counted by the rule that chose the child:
+ *   raw_value_selections -- steps of the Gumbel rule with interior_raw_value on
+ *                           (whether or not the node had an unvisited child for
+ *                           the network value to complete)
+ *   puct_selections      -- steps of the PUCT rule (full_tree off)
+ * A frontier pick (every child unvisited: the highest prior, no rule) counts in
+ * neither, so a root move's second visit adds nothing and only its third and
+ * later visits do. Both stay 0 when their option is off. Read from Python via
+ * `interior_stats()`. */
+static uint64_t g_interior_raw_value_selections = 0;
+static uint64_t g_interior_puct_selections = 0;
+
 static int cmp_int32_asc(const void *a, const void *b) {
     int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
     return (x > y) - (x < y);
@@ -1540,7 +1554,7 @@ static inline int32_t stored_append_leaf(StoredPrepState *s, TreeData *t,
                                          int cache_ok);
 static int32_t tree_gumbel_collect_leaf(const TreeData *t, int32_t root_id,
     int32_t forced_action, const GumbelSelectParams *sel,
-    int32_t *path_buf, int32_t path_cap);
+    int32_t *path_buf, int32_t path_cap, uint64_t *interior_counts);
 static void cboard_encode_planes_into(const CBoard *b, float * restrict out, int n_extra);
 static void cboard_encode_planes_into_ex(const CBoard *b, float * restrict out, int n_extra, int feat_prezeroed);
 static void cboard_encode_planes_lc0_root_into(const CBoard *b, float * restrict out, int n_extra);
@@ -2420,6 +2434,9 @@ static int32_t gss_prepare_batch(
     /* Resume where a duplicate-leaf flush stopped (see GumbelSimState.q_resume). */
     int32_t qi_start = (g->q_resume >= 0) ? g->q_resume : 0;
     g->q_resume = -1;
+    /* This batch's interior-rule steps, published once after the walk (an OOM
+     * return drops them with the batch). */
+    uint64_t interior_counts[2] = {0, 0};
 
     for (int32_t qi = qi_start; qi < n_queries; qi++) {
         int32_t bi = g->q_board_idx[qi];
@@ -2427,7 +2444,7 @@ static int32_t gss_prepare_batch(
         int32_t forced = g->q_forced[qi];
 
         int32_t path_len = tree_gumbel_collect_leaf(
-            t, rid, forced, &g->sel, path_buf, MCTS_MAX_PATH);
+            t, rid, forced, &g->sel, path_buf, MCTS_MAX_PATH, interior_counts);
 
         int32_t leaf_id = path_buf[path_len - 1];
 
@@ -2602,6 +2619,10 @@ static int32_t gss_prepare_batch(
         /* Keep later descents in this batch off the path we just committed. */
         if (vloss_w > 0) tree_apply_vloss_path(t, path_buf, path_len);
     }
+    if (interior_counts[0])
+        __atomic_fetch_add(&g_interior_raw_value_selections, interior_counts[0], __ATOMIC_RELAXED);
+    if (interior_counts[1])
+        __atomic_fetch_add(&g_interior_puct_selections, interior_counts[1], __ATOMIC_RELAXED);
 
     /* Backprop terminals + propagate proven statuses upward. */
     for (int32_t ti = 0; ti < s->n_terminals; ti++) {
@@ -4501,7 +4522,8 @@ static int32_t tree_gumbel_select_child(const TreeData *t, int32_t node_id,
 static int32_t tree_gumbel_collect_leaf(const TreeData *t, int32_t root_id,
                                          int32_t forced_action,
                                          const GumbelSelectParams *sel,
-                                         int32_t *path, int32_t max_path) {
+                                         int32_t *path, int32_t max_path,
+                                         uint64_t *interior_counts) {
     int32_t depth = 0;
     path[depth++] = root_id;
 
@@ -4565,9 +4587,11 @@ static int32_t tree_gumbel_collect_leaf(const TreeData *t, int32_t root_id,
                                             sel->q_visit_floor, sel->vloss_weight,
                                             sel->vloss_mode, sel->q_spread_floor,
                                             sel->interior_raw_value);
+            if (sel->interior_raw_value) interior_counts[0]++;
         } else {
             slot = tree_select_child(t, node, sel->c_puct, sel->fpu_reduction,
                                      sel->vloss_weight, VLOSS_MODE_LEGACY);
+            interior_counts[1]++;
         }
         node = t->child_node[t->children_offset[node] + slot];
         path[depth++] = node;
@@ -8526,6 +8550,24 @@ static PyObject *py_leaf_cache_counters(PyObject *Py_UNUSED(self), PyObject *Py_
         "cached_batches", (unsigned long long)__atomic_load_n(&g_lec_cached_batches, __ATOMIC_RELAXED));
 }
 
+/* interior_stats(reset=False) -> dict. Process-cumulative selection steps of the
+ * Gumbel descent by interior rule (see g_interior_raw_value_selections):
+ *   raw_value_selections -- Gumbel-rule steps with interior_raw_value on
+ *   puct_selections      -- PUCT-rule steps (full_tree off)
+ * `reset` clears them; without an argument the call is read-only. */
+static PyObject *py_interior_stats(PyObject *Py_UNUSED(self), PyObject *args, PyObject *kwargs) {
+    static char *kwlist[] = {"reset", NULL};
+    int reset = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|p", kwlist, &reset)) return NULL;
+    unsigned long long raw = __atomic_load_n(&g_interior_raw_value_selections, __ATOMIC_RELAXED);
+    unsigned long long puct = __atomic_load_n(&g_interior_puct_selections, __ATOMIC_RELAXED);
+    if (reset) {
+        __atomic_store_n(&g_interior_raw_value_selections, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_interior_puct_selections, 0, __ATOMIC_RELAXED);
+    }
+    return Py_BuildValue("{s:K,s:K}", "raw_value_selections", raw, "puct_selections", puct);
+}
+
 static PyMethodDef module_methods[] = {
     {"tt_stats", (PyCFunction)(void (*)(void))py_tt_stats, METH_VARARGS | METH_KEYWORDS,
      "tt_stats(reset=False) -> dict with probe_hits/reuse/reject/context_reject "
@@ -8534,6 +8576,9 @@ static PyMethodDef module_methods[] = {
      "leaf_cache_counters() -> dict of process-cumulative LeafEvalCache counters "
      "(leaves, lookups, hits, inserts, evictions, clears, digest_rejects, skipped_tb, "
      "skipped_wide, cached_batches)."},
+    {"interior_stats", (PyCFunction)(void (*)(void))py_interior_stats, METH_VARARGS | METH_KEYWORDS,
+     "interior_stats(reset=False) -> dict with raw_value_selections/puct_selections: selection "
+     "steps of the Gumbel descent by interior rule, process-cumulative."},
     {"set_history_rep_fix", py_set_history_rep_fix, METH_O,
      "set_history_rep_fix(enabled) -> None. Toggle the lc0-root per-slot "
      "repetition-plane fix in the batch encoders (gated candidate; default off)."},

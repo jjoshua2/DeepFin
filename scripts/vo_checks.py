@@ -9,6 +9,10 @@ rows of ``TABLE``; each continues one VN line from that line's own last generati
      where ``F_TOPK`` is not 16 starting the root halving from fewer moves: 400 to 447.
   L  VN's M with the learning rate halved to 1.25e-4 at the fork (the value head keeps 0.5 of it): 400 to 447. Off.
   H  VN's H, unchanged (32 / 200 searches, four processes): generations 389 to 417. Off.
+  E  F's search, below the root completing unvisited children from the network's evaluation of their node
+     (``interior_raw_value``, as mctx does): 400 to 447. Off.
+  D  F's search with a PUCT descent below the Gumbel root (``D_PUCT``: c_puct and the first-play reduction of the
+     PUCT seat): 400 to 447. Off.
 
 ``ON`` names the rows that run; the amendment of 2026-12-20 in the record says why H and L do not.
 
@@ -63,27 +67,44 @@ F_FLOOR = 2.0  # q_spread_floor: the least Q spread the rescale divides by; 2.0 
 F_BATCH = 64  # gumbel_target_batch: leaves over all 128 boards gathered before evaluation; 0 is M's own (1,024)
 F_TOPK = 16  # topk: the root moves the halving starts with; 16 is M's own, 8 the narrower search
 F_N = N
+# The rule below the root of the two lines that collect with F's search and one interior change each (E, D; both off).
+# D's PUCT constants (c_puct, fpu_reduction) are the PUCT seat's, which the search bench played in FP and FPB. (VN gives
+# its own meaning to the names T, P, W and H, and VM's line was V: the two rows are named apart from them.)
+D_PUCT = (1.75, 0.33)
 
 
-def search_change(floor: float, batch: int, topk: int = vo_search.M_TOPK) -> dict[str, dict]:
-    """``row``'s collect and recorded changes for a search at ``floor``, ``batch`` and ``topk``; a value that is M's own
-    is no change and is in neither."""
+def search_change(floor: float, batch: int, topk: int = vo_search.M_TOPK, *, interior_raw_value: bool = False,
+                  interior_puct: tuple[float, float] | None = None) -> dict[str, dict]:
+    """``row``'s collect and recorded changes for a search at ``floor``, ``batch`` and ``topk``, below the root on the
+    network value (``interior_raw_value``) or a PUCT descent at (c_puct, fpu_reduction); a value that is M's own is no
+    change and is in neither."""
     ours = {"q_spread_floor": vo_search.LEGACY_FLOOR, "gumbel_target_batch": 0, "topk": vo_search.M_TOPK}
-    changed = {k: v for k, v in (("q_spread_floor", floor), ("gumbel_target_batch", batch), ("topk", topk)) if v != ours[k]}
+    changed: dict = {k: v for k, v in (("q_spread_floor", floor), ("gumbel_target_batch", batch), ("topk", topk))
+                     if v != ours[k]}
+    if interior_raw_value:
+        changed["interior_raw_value"] = True
+    if interior_puct is not None:  # the collect's PUCT descent (mcts/gumbel.py, INERT_GUMBEL_KNOBS, names this route)
+        changed.update({"full_tree": False, "c_puct": interior_puct[0], "fpu_reduction": interior_puct[1]})
     return {"collect": changed, "recorded": {"search": {GUMBEL_FIELD[k]: v for k, v in changed.items()}} if changed else {}}
 
 
 GUMBEL_FIELD = {"q_spread_floor": "gumbel_q_spread_floor", "gumbel_target_batch": "gumbel_target_batch",
-                "topk": "gumbel_topk"}
+                "topk": "gumbel_topk", "interior_raw_value": "gumbel_interior_raw_value",
+                "full_tree": "gumbel_full_tree", "c_puct": "gumbel_c_puct", "fpu_reduction": "gumbel_fpu_reduction"}
+INTERIOR_FIELDS = frozenset(GUMBEL_FIELD[k] for k in vo_search.INTERIOR)  # recorded only while on
+PUCT_CONSTANT_FIELDS = frozenset(GUMBEL_FIELD[k] for k in ("c_puct", "fpu_reduction"))  # recorded with full_tree False
 TABLE: dict[str, dict] = {  # in the order of a round; a line with fewer generations than N is placed by ``schedule``
     "M": row("M", N),
     "F": row("M", F_N, **search_change(F_FLOOR, F_BATCH, F_TOPK)),
     "L": row("M", N, train={"lr": 0.000125}),
     "H": row("H", 29),
+    "E": row("M", N, **search_change(F_FLOOR, F_BATCH, F_TOPK, interior_raw_value=True)),
+    "D": row("M", N, **search_change(F_FLOOR, F_BATCH, F_TOPK, interior_puct=D_PUCT)),
 }
 LINES: tuple[str, ...] = tuple(TABLE)
 # The rows that run, fixed by the revision the permit pins. The owner declined L on 2026-12-20; H waits for a search
-# without the scale fault. Another roster is an amendment of the record, made before the claim.
+# without the scale fault; E and D wait for the search bench's interior round. Another roster is an amendment of the
+# record, made before the claim.
 ON: tuple[str, ...] = ("M", "F")
 # Run level: every line collects with carried games (simple_rl --carry-games: no board drains, the games still on the
 # boards at a generation's end are played on by the next one), or none does, so the panel compares lines that pay the
@@ -139,11 +160,23 @@ def boundary_carry(parent: dict, table: dict[str, dict]) -> None:
 
 
 def expected_dataclasses(line: dict, parent: dict) -> dict:
-    """The collect manifest's recorded dataclasses for a line: the fork boundary's with the row's ``recorded``."""
+    """The collect manifest's recorded dataclasses for a line: the fork boundary's with the row's ``recorded``. A field
+    of the rule below the root is recorded only while it is on, so a boundary without it had it at its off value (the
+    one ``union.DATACLASS_ADDED_SINCE`` holds). The PUCT constants are recorded whenever the descent is PUCT, at any
+    value: a row that records ``gumbel_full_tree`` False adds them there even at their defaults (2.5, 1.2), which are
+    the same numbers as the off values but are now read by the search."""
+    from chess_anti_engine.simple_rl.union import DATACLASS_ADDED_SINCE
+
     out = json.loads(json.dumps(parent))
     for section, changed in line["recorded"].items():
         for name, value in changed.items():
-            require(name in out[section] and out[section][name] != value, f"recorded {section}.{name}")
+            off = name not in out[section] and name in INTERIOR_FIELDS and (section, name) in DATACLASS_ADDED_SINCE
+            require(off or name in out[section], f"recorded {section}.{name}")
+            if off and name in PUCT_CONSTANT_FIELDS:
+                require(changed.get(GUMBEL_FIELD["full_tree"]) is False, f"recorded {section}.{name}")
+            else:
+                have = DATACLASS_ADDED_SINCE[(section, name)] if off else out[section][name]
+                require(have != value, f"recorded {section}.{name}")
             out[section][name] = value
     return out
 
@@ -512,6 +545,7 @@ class VoPhase(VnPhase):
         require(b < generation <= b + row_["n"], "outside registered generation range")
         self.start = {**s, "base": b}  # the inherited audit asks where this line's own generations begin
         self.width_told = vo_search.topk_told(s["table"])  # the width is proven only in a run where a line changes it
+        self.interior_told = vo_search.interior_told(s["table"])  # so is the rule below the root
         self.run, self.line, self.g = run, line, generation
         self.source = p["vk_source"]
         self.loop = run / line / "loop"
@@ -573,6 +607,8 @@ class VoPhase(VnPhase):
                                            self.collect["q_spread_floor"])}
         if self.width_told:
             self.collected["search"]["width"] = vo_search.width_shown(self.line, self.d / "collect", int(settings.topk))
+        if self.interior_told:
+            self.collected["search"]["interior"] = vo_search.interior_shown(self.line, stats, self.collect)
         return games
 
     def check_rates(self, t: dict, s: dict, head: dict, mult: float) -> None:

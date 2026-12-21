@@ -32,13 +32,20 @@ LR, L_LR = 0.00025, 0.000125
 # The registration, written out a second time: a changed table in scripts/vo_checks.py fails here.
 # F's two values and its length are fixed shortly before the claim: tests/test_vo_record.py ties them to the record.
 F_CHANGE = vo_checks.search_change(vo_checks.F_FLOOR, vo_checks.F_BATCH, vo_checks.F_TOPK)
+# E and D (off): F's search with one rule below the root each, the network value's or a PUCT descent's.
+RAW = {"interior_raw_value": True}
+PUCT = {"full_tree": False, "c_puct": 1.75, "fpu_reduction": 0.33}
 TABLE: dict[str, tuple] = {"M": ("M", 48, {}, {}), "F": ("M", vo_checks.F_N, {}, F_CHANGE["collect"]),
-                           "L": ("M", 48, {"lr": L_LR}, {}), "H": ("H", 29, {}, {})}
+                           "L": ("M", 48, {"lr": L_LR}, {}), "H": ("H", 29, {}, {}),
+                           "E": ("M", 48, {}, {**F_CHANGE["collect"], **RAW}),
+                           "D": ("M", 48, {}, {**F_CHANGE["collect"], **PUCT})}
 # The synthetic VN run: origin 1, M and T three generations, H two; so M ends at 4 and H at 3.
 ORIGIN, VN_N, VN_N_H = 1, 3, 2
 FORKS = {"M": 4, "L": 4, "H": 3}
-AT = {**FORKS, "F": 4}
+AT = {**FORKS, "F": 4, "E": 4, "D": 4}
 F_ROW = vo_checks.row("M", 6, **vo_checks.search_change(2.0, 64))
+E_ROW = vo_checks.row("M", 6, **vo_checks.search_change(2.0, 64, interior_raw_value=True))
+D_ROW = vo_checks.row("M", 6, **vo_checks.search_change(2.0, 64, interior_puct=(1.75, 0.33)))
 SMALL = {"M": vo_checks.row("M", 6), "L": vo_checks.row("M", 6, train={"lr": L_LR}), "H": vo_checks.row("H", 4)}
 R_ROW = vo_checks.row("M", 6, **vo_checks.search_change(1e-8, 0, 8))  # a narrower root halving alone
 CYCLE: dict[str, Any] = {"opening_sampling": "cycle", "book_mix": [0.95, 0.05], "seed": 2026120601, "target_q_rescale": True,
@@ -96,6 +103,9 @@ def search_proof(monkeypatch):
     monkeypatch.setattr(vo_checks.vo_search, "batch_shown",
                         lambda line, stats, fork, batch, floor: seen.append((line, stats, fork, batch, floor)) or {"batch": batch})
     monkeypatch.setattr(vo_checks.vo_search, "width_shown", lambda line, d, topk: seen.append((line, d, topk)) or {"topk": topk})
+    rule = vo_checks.vo_search.interior_rule
+    monkeypatch.setattr(vo_checks.vo_search, "interior_shown",
+                        lambda line, stats, collect: seen.append((line, "interior", rule(collect))) or {"rule": rule(collect)})
     return seen
 
 
@@ -284,8 +294,11 @@ REGISTERED = json.loads(json.dumps(vo_checks.TABLE))  # read at import, before a
 
 def test_the_registered_table():
     assert {k: (v["source"], v["n"], v["train"], v["collect"]) for k, v in REGISTERED.items()} == TABLE
-    assert {k: v["recorded"] for k, v in REGISTERED.items() if v["recorded"]} == {"F": F_CHANGE["recorded"]}
-    assert list(REGISTERED) == ["M", "F", "L", "H"] == list(vo_checks.LINES)
+    f = F_CHANGE["recorded"].get("search", {})
+    assert {k: v["recorded"] for k, v in REGISTERED.items() if v["recorded"]} == {
+        "F": F_CHANGE["recorded"], "E": {"search": {**f, "gumbel_interior_raw_value": True}},
+        "D": {"search": {**f, "gumbel_full_tree": False, "gumbel_c_puct": 1.75, "gumbel_fpu_reduction": 0.33}}}
+    assert list(REGISTERED) == ["M", "F", "L", "H", "E", "D"] == list(vo_checks.LINES)
     assert ON_REGISTERED == ("M", "F")  # the owner declined L; H waits for a search without the scale fault
     assert (vo_checks.CONTROL, vo_checks.RUN_PREFIX) == ("M", "VO")
     assert vo_checks.admissible(REGISTERED)
@@ -294,7 +307,8 @@ def test_the_registered_table():
 
 @pytest.mark.parametrize(("on", "lines"), [
     (("M", "F"), ["M", "F"]), (("F", "M"), ["M", "F"]), (("M", "L", "H"), ["M", "L", "H"]),
-    (("H", "F", "L", "M"), ["M", "F", "L", "H"]), (("M", "F", "Q"), None), (("M", "M"), None)])
+    (("H", "F", "L", "M"), ["M", "F", "L", "H"]), (("D", "M", "E"), ["M", "E", "D"]), (("M", "F", "Q"), None),
+    (("M", "M"), None)])
 def test_the_lines_that_are_on_run_in_the_tables_order(monkeypatch, on, lines):
     if lines is None:
         with pytest.raises(ValueError, match="no row"):
@@ -318,6 +332,43 @@ def test_a_value_of_f_that_is_ms_own_is_no_change(monkeypatch, floor, batch, top
     table["F"] = vo_checks.row("M", 48, **changed)
     assert vo_checks.admissible(table) is bool(fields)
     vo_checks.expected_dataclasses(table["F"], DATACLASSES)  # every recorded change differs from the parent's value
+
+
+def test_a_rule_below_the_root_is_one_more_change_of_fs_search(monkeypatch):
+    """E and D change F's search below the root. Their recorded fields are absent from a boundary that had the rule
+    off (the collect leaves them out), so the expected dataclasses add them there; a recorded field at its off value
+    is no change, and any other field the boundary does not record is still refused."""
+    raw = vo_checks.search_change(2.0, 64, interior_raw_value=True)
+    puct = vo_checks.search_change(1e-8, 0, interior_puct=(1.75, 0.33))
+    assert raw == {"collect": {"q_spread_floor": 2.0, "gumbel_target_batch": 64, **RAW}, "recorded": {"search": {
+        "gumbel_q_spread_floor": 2.0, "gumbel_target_batch": 64, "gumbel_interior_raw_value": True}}}
+    assert puct == {"collect": PUCT, "recorded": {"search": {
+        "gumbel_full_tree": False, "gumbel_c_puct": 1.75, "gumbel_fpu_reduction": 0.33}}}
+    fields = {"gumbel_interior_raw_value", "gumbel_full_tree", "gumbel_c_puct", "gumbel_fpu_reduction"}
+    assert fields == vo_checks.INTERIOR_FIELDS
+    assert not vo_checks.INTERIOR_FIELDS & set(DATACLASSES["search"])
+    for change in (raw, puct):
+        line = vo_checks.row("M", 48, **change)
+        assert vo_checks.expected_dataclasses(line, DATACLASSES)["search"] == {
+            **DATACLASSES["search"], **change["recorded"]["search"]}
+        table = _registered_table(monkeypatch, ("M", "F"))
+        table["F"] = line
+        assert vo_checks.admissible(table)
+    # a PUCT descent at the default constants is a change: the collect records all three, the constants at 2.5 and 1.2
+    defaults = vo_checks.search_change(1e-8, 0, interior_puct=(2.5, 1.2))
+    assert vo_checks.expected_dataclasses(vo_checks.row("M", 48, **defaults), DATACLASSES)["search"] == {
+        **DATACLASSES["search"], "gumbel_full_tree": False, "gumbel_c_puct": 2.5, "gumbel_fpu_reduction": 1.2}
+    table = _registered_table(monkeypatch, ("M", "F"))
+    table["F"] = vo_checks.row("M", 48, **defaults)
+    assert vo_checks.admissible(table)
+    for recorded in ({"search": {"gumbel_interior_raw_value": False}}, {"search": {"gumbel_full_tree": True}},
+                     {"search": {"gumbel_c_puct": 2.5}}, {"search": {"gumbel_cpuct_base": 19652.0}},
+                     {"search": {"gumbel_c_puct": 1.75}}, {"search": {"gumbel_fpu_reduction": 0.33}},  # no PUCT descent
+                     {"search": {"gumbel_full_tree": True, "gumbel_c_puct": 1.75, "gumbel_fpu_reduction": 0.33}},
+                     {"game": {"gumbel_full_tree": False}},
+                     {"search": {"gumbel_root_full_width": True}}):  # added since, but not a field of this rule
+        with pytest.raises(ValueError, match="recorded"):
+            vo_checks.expected_dataclasses({**D_ROW, "recorded": recorded}, DATACLASSES)
 
 
 @pytest.mark.parametrize("edit", [
@@ -347,6 +398,11 @@ def test_a_value_of_f_that_is_ms_own_is_no_change(monkeypatch, floor, batch, top
     lambda t: (t["F"]["collect"].update(target_q_rescale=False),
                t["F"]["recorded"]["search"].update(gumbel_target_q_rescale=False)),
     lambda t: t["F"].update(collect={}, recorded={}),          # a second M
+    lambda t: t["E"]["collect"].update(PUCT),                  # both rules below the root: the collect refuses them
+    lambda t: t["E"]["collect"].update(interior_raw_value=False),  # off is no change
+    lambda t: t["D"]["collect"].pop("fpu_reduction"),          # a PUCT descent is all three settings
+    lambda t: t["D"]["collect"].update(c_puct=0.0),
+    lambda t: t["D"]["collect"].update(full_tree=True),
     lambda t: t.pop("M"),
 ])
 def test_a_table_the_module_cannot_audit_is_refused(monkeypatch, edit):
@@ -859,6 +915,36 @@ def test_the_capacity_is_4096_at_topk_16_and_2048_at_8_for_the_real_collect_shap
             phase.collect_check()
 
 
+@pytest.mark.usefixtures("f_on")
+def test_the_rule_below_the_root_is_proven_only_in_a_run_that_changes_it(tmp_path, monkeypatch, search_proof):
+    """E and D on: every line's generation (M's and F's too) must show its own rule below the root in the search's
+    counts, and E's and D's collects record their rule in the settings and the dataclasses."""
+    monkeypatch.setitem(vo_checks.TABLE, "E", E_ROW)
+    monkeypatch.setitem(vo_checks.TABLE, "D", D_ROW)
+    monkeypatch.setattr(vo_checks, "ON", ("M", "F", "E", "D"))
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    m = vo_checks.VoPhase(run, "M", 5)
+    for line, change, rule in (("M", {}, None), ("F", {}, None), ("E", RAW, "raw_value_selections"),
+                               ("D", PUCT, "puct_selections")):
+        phase = vo_checks.VoPhase(run, line, 5)
+        assert phase.interior_told
+        fixed = {} if line == "M" else F_ROW["collect"]
+        assert phase.collect == {**m.collect, **fixed, **change}   # a rule's settings are recorded only where it is on
+        fields = {vo_checks.GUMBEL_FIELD[k]: v for k, v in {**fixed, **change}.items()}
+        assert phase.dataclasses["search"] == {**m.dataclasses["search"], **fields}
+        _sealed(phase, _drawn(tmp_path / "train.jsonl", 5))
+        search_proof.clear()
+        phase.collect_check()
+        assert search_proof[-1] == (line, "interior", rule)
+        assert phase.collected["search"]["interior"] == {"rule": rule}
+        with monkeypatch.context() as mp:
+            mp.setattr(vo_checks.vo_search, "interior_shown", lambda *a: (_ for _ in ()).throw(ValueError("not the rule")))
+            with pytest.raises(ValueError, match="not the rule"):
+                phase.collect_check()
+
+
 # ── One generation: the window, the settings, the learning rate ────────────
 
 
@@ -1039,15 +1125,25 @@ def test_every_lines_settings_validate_record_and_build_the_expected_dataclasses
     """The claim's check on real settings objects, for this run's lines and for a row with a collect change."""
     monkeypatch.setitem(vo_checks.TABLE, "R", R_ROW)
     monkeypatch.setitem(vo_checks.TABLE, "F", F_ROW)
-    monkeypatch.setattr(vo_checks, "ON", ("M", "L", "H", "R", "F"))
+    monkeypatch.setitem(vo_checks.TABLE, "E", E_ROW)
+    monkeypatch.setitem(vo_checks.TABLE, "D", D_ROW)
+    monkeypatch.setattr(vo_checks, "ON", ("M", "L", "H", "R", "F", "E", "D"))
     table, parent = vo_checks.roster(), _real_boundaries(tmp_path)
-    assert set(table) == {"M", "L", "H", "R", "F"}
+    assert set(table) == {"M", "L", "H", "R", "F", "E", "D"}
     vo_checks.settings_round_trip(parent, table)
+    # D at the PUCT defaults: the collect records the constants too, and the claim expects them
+    vo_checks.settings_round_trip(parent, {**table, "D": vo_checks.row("M", 6, **vo_checks.search_change(
+        2.0, 64, interior_puct=(2.5, 1.2)))})
+    rec = F_ROW["recorded"]["search"]
     for line, edit in (("R", {"recorded": {"search": {"gumbel_topk": 4}}}),
                        ("L", {"train": {"w_short_value": 0.25}}), ("H", {"collect": {"simz": 1}}),
                        ("H", {"collect": {"sims": 100}}), ("F", {"recorded": {}}),
                        ("F", {"collect": {"q_spread_floor": 2.0}}),  # the batch recorded and not set
-                       ("F", {"collect": {"q_spread_floor": 2.0, "gumbel_target_batch": 64.0}})):
+                       ("F", {"collect": {"q_spread_floor": 2.0, "gumbel_target_batch": 64.0}}),
+                       ("E", {"collect": {**F_ROW["collect"], **RAW, **PUCT}}),  # the collect refuses both rules
+                       ("E", {"recorded": {"search": rec}}),                # the rule set and not recorded
+                       ("D", {"collect": {**F_ROW["collect"], "full_tree": False, "c_puct": 1.75}}),  # fpu recorded, not set
+                       ("D", {"recorded": {"search": {**rec, "gumbel_full_tree": False}}})):
         with pytest.raises((ValueError, TypeError)):
             vo_checks.settings_round_trip(parent, {**table, line: {**table[line], **edit}})
 
@@ -1411,7 +1507,7 @@ def _shown(run: Path, line: str, g: int, edit=lambda c, t: None) -> None:
     b, lr, procs = AT[line], si["lr"][line], 4 if line == "H" else 6
     full, fast = (200, 32) if line == "H" else (100, 16)
     _, before, after = _drawn(Path(si["train_jsonl"]), g)
-    rows, chunks = 400, {"M": 78, "F": 78, "L": 78, "H": 169}[line]
+    rows, chunks = 400, {"M": 78, "F": 78, "L": 78, "H": 169}.get(line, 78)
     c = {"opening_cursor_before": before, "opening_cursor": after, "git": {"sha": OWN_REV},
          "config": {"settings": {"sims": full, "fast_sims": fast, "collect_procs": procs, "q_spread_floor": 1e-8,
                                  **si["table"][line]["collect"]}},
@@ -1527,6 +1623,44 @@ def test_a_run_that_changes_the_width_shows_it_for_every_line(tmp_path, monkeypa
     assert [rows[x]["search_shown"]["width"] for x in rows] == [{"topk": 16}, {"topk": 8}]
     assert [x for x in search_proof if len(x) == 3 and isinstance(x[2], int)] == [
         ("M", run / "M/loop/gen_0005/collect", 16), ("F", run / "F/loop/gen_0005/collect", 8)]
+
+
+@pytest.mark.usefixtures("f_on")
+def test_a_run_that_changes_the_rule_below_the_root_shows_it_for_every_line(tmp_path, monkeypatch, capsys, search_proof):
+    """E and D on: the operator reports each line's rule below the root beside the registered one, an unrecorded setting
+    at the collect's off value, and reads the search's counts of every line again (with neither on, none appears: the
+    test of F's first generations above)."""
+    monkeypatch.setitem(vo_checks.TABLE, "E", E_ROW)
+    monkeypatch.setitem(vo_checks.TABLE, "D", D_ROW)
+    monkeypatch.setattr(vo_checks, "ON", ("M", "F", "E", "D"))
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    for line in ("M", "F", "E", "D"):
+        vnt._rewrite(run / line / "loop/gen_0004/collect/manifest.json", lambda c: c["stats"].update(
+            games=10, mean_plies_after_book=100.0, cuda_graph_stats={"forward_chunks": 80}))
+        _shown(run, line, 5)
+    monkeypatch.setattr("sys.argv", ["vo_operator.py", "first", "--run", str(run)])
+
+    def shown() -> tuple[int, dict]:
+        code = vo_operator.main()
+        return code, {r["generation"]: r for r in map(json.loads, capsys.readouterr().out.splitlines())}
+
+    code, rows = shown()
+    assert (code, list(rows)) == (0, ["M-5", "F-5", "E-5", "D-5"])
+    off = {"interior_raw_value": False, "full_tree": True, "c_puct": 2.5, "fpu_reduction": 1.2}
+    fixed = {"q_spread_floor": 2.0, "gumbel_target_batch": 64}
+    for line, want in (("M", {"q_spread_floor": 1e-8, "gumbel_target_batch": 0, **off}), ("F", {**fixed, **off}),
+                       ("E", {**fixed, **off, **RAW}), ("D", {**fixed, **off, **PUCT})):
+        assert rows[f"{line}-5"]["search_set"] == rows[f"{line}-5"]["registered"]["search_set"] == want, line
+    assert [rows[x]["search_shown"]["interior"] for x in rows] == [
+        {"rule": None}, {"rule": None}, {"rule": "raw_value_selections"}, {"rule": "puct_selections"}]
+    assert [x for x in search_proof if x[1] == "interior"] == [
+        ("M", "interior", None), ("F", "interior", None), ("E", "interior", "raw_value_selections"),
+        ("D", "interior", "puct_selections")]
+    _shown(run, "D", 5, lambda c, t: c["config"]["settings"].update(c_puct=2.5))
+    code, rows = shown()
+    assert (code, rows["D-5"]["differs"], rows["E-5"]["differs"]) == (1, ["search_set"], [])
 
 
 def test_the_supervisor_is_vns_with_its_own_names():

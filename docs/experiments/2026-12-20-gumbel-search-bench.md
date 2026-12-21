@@ -1,5 +1,20 @@
 # 2026-12-20 · SB · Which fix of our Gumbel search wins games, at equal nodes and at equal GPU time?
 
+**[Verdict on 2026-12-20](#verdict-on-2026-12-20).**
+- **Strength.** FB (floor 2 with target batch 1) is the finalist, and SB2 found nothing better.
+- **SB's registered decision: UNREAD, insufficient evidence.** The stage 3 replay `T380_256` is held (a hold placed at
+  21:15) and has not been withdrawn. If it runs at its pin, the rule is applied then.
+- **The next training line keeps floor 2 with a target batch,** as the stated departure by the owner's direction, whatever
+  the rule later gives. VO uses a target batch of 64, while the bench measured 1; whether the two search alike in the
+  collector was not measured.
+
+The numbers, against the loop's search at 256 / 100 nodes, from the second readings:
+- F: +59.3 / +96.9.
+- FB: +96.2 / +214.8.
+- FB against F: +35.2 / +160.2.
+- GP's PUCT seat against the Gumbel seat with the floor, at 256 nodes: +127.0 [+83.7, +174.4], taking 4.2 times as long a
+  move.
+
 **Registration, before any game. Not launched.** A coordinator who did not write this record reviews it, merges it and
 starts it. It trains nothing and changes no setting of any run.
 
@@ -520,3 +535,126 @@ STAGE=setup bash "$LAUNCHER" && STAGE=stage3 bash "$LAUNCHER"
   - 1: the cell is UNREAD; the final decision is still written, with F as the line.
   - 2, 8 and 143: as in run SB.
 - It passes the GPU gate once, plus retries.
+
+## Verdict on 2026-12-20
+
+Run SB (`SB-20261220`) and SB2 (`SB2-20261220`) have ended. **The verdict is judged by the registered rules on the second
+readings** (`readings_reread/` in SB's directory), as the amendment on the score check requires.
+
+**How the run went:**
+- The run's own readings had nine stage 1 cells UNREAD because of the score check's tolerance: C_100, C_256, F05_100, F2_100,
+  F8_100, FP_256, FW_100, FW_256 and F_v512.
+- Read again from their banked files, each is valid; no other verdict changed.
+- The stage 3 replay registered in the amendment above was not run (see below).
+
+### SB, stage 1 and 2: against the loop's search, second readings
+
+Elo is candidate minus reference, with its 95% interval. The seconds ratio is the candidate's search seconds a move over the
+reference's.
+
+| Cell | Pairs | Verdict | Elo | Seconds ratio |
+|---|---:|---|---|---:|
+| F_256 | 500 | BETTER | +59.3 [+40.7, +78.2] | 0.944 |
+| F_100 | 500 | BETTER | +96.9 [+76.8, +117.7] | 0.984 |
+| FB_256 | 300 | BETTER | +96.2 [+70.2, +123.3] | 1.432 |
+| FB_100 | 300 | BETTER | +214.8 [+185.5, +247.2] | 1.430 |
+| FP_256 | 300 | NOT RESOLVED | +18.5 [−5.6, +42.9] | 1.020 |
+| FP_100 | 300 | BETTER | +172.8 [+146.1, +201.5] | 1.022 |
+| F_v512 (F at 256 against stock at 512) | 300 | WORSE | −34.3 [−59.7, −9.2] | 0.491 |
+| C_256 | 300 | NOT RESOLVED | −20.3 [−43.9, +3.1] | 1.082 |
+| C_100 | 300 | BETTER | +47.8 [+23.5, +72.5] | 1.090 |
+| F05_256 | 300 | NOT RESOLVED | +20.9 [−4.3, +46.2] | 1.015 |
+| F05_100 | 300 | BETTER | +87.5 [+61.9, +114.1] | 1.029 |
+| F2_256 | 300 | BETTER | +41.9 [+18.7, +65.5] | 0.948 |
+| F2_100 | 300 | BETTER | +80.1 [+54.2, +107.0] | 1.005 |
+| F8_256 | 300 | BETTER | +98.1 [+72.2, +125.1] | 0.984 |
+| F8_100 | 300 | BETTER | +211.5 [+182.4, +243.6] | 0.969 |
+| FW_256 | 300 | BETTER | +57.3 [+32.1, +83.0] | 1.232 |
+| FW_100 | 300 | BETTER | +96.8 [+71.2, +123.5] | 1.161 |
+| H_256 (FB against F) | 500 | BETTER | +35.2 [+16.1, +54.6] | 1.549 |
+| H_100 (FB against F) | 500 | BETTER | +160.2 [+139.8, +181.7] | 1.479 |
+| T_256 (FB at 256 against stock at 364) | 400 | NOT RESOLVED | +15.6 [−6.3, +37.7] | 1.087 |
+
+- **F and FB both help:** each reads BETTER at both node counts.
+- **Stage 2's finalist is FB.** Its mean score over the two counts is 0.7050. F8's is 0.7046, then FP 0.628 and F 0.610.
+  - FB took the finalist slot by half a game point over F8: 846 against 845.5 of 1,200 games.
+  - The finalist is flattered by being picked among eight.
+- **Stage 3's chosen variant is FB,** because its mean score against F in stage 2 is above one half (0.633).
+- **Equal-time nodes:** the second reading derives them as 380 from F_v512. The run played T_256 at 364, from a curve without
+  F_v512, so T_256 does not count.
+
+### SB's registered decision: UNREAD, insufficient evidence
+
+- **The replay is held, not withdrawn.** The replay cell `T380_256` was registered (#2074) and has not been played.
+  - A coordinator placed a hold at 21:15. It says to let SB2 finish, then proceed to implementation optimisation first, per
+    the owner's instructions of 18:22 and 18:37.
+  - The hold reopens the replay after production optimisation, or at the owner's request.
+  - The stage 3 waiter logged at 21:51:57 that stage 3 was not started, and exited. The stage 3 pin is kept.
+- **So SB's decision is UNREAD, insufficient evidence.**
+  - F and FB both help and FB is chosen, so the rule turns on stage 3, which has no valid reading at 380 nodes.
+  - The amendment on the score check says the decision then waits for the replay.
+  - If `T380_256` runs at its pin, its reading enters as registered (`final`), and the rule is applied then.
+- **The run's own decision is superseded.** SB's `decision.json` was written at 18:29, before the second reading. It named FB,
+  because it counted T_256 at 364 nodes as not WORSE. The amendment on the score check replaces it with the second reading.
+- `readings_reread/decision.json` says the decision waits for stage 3. No final decision file was written, because
+  `STAGE=stage3` was not run.
+
+### Consequence
+
+- **The next training line keeps floor 2 with a target batch.** VO's line F runs floor 2 with a target batch of 64 and was
+  launched at 21:53.
+- **The bench measured a target of 1, not 64.** In the collector a target counts leaves over all 128 boards. Whether 64 and 1
+  search alike there was not measured.
+- **This is the stated departure** in the amendment on the stage 3 replay, and it holds whatever the rule later gives. SB's
+  decision stays what its rule gives: UNREAD now, applied again if the replay runs. The next line's search is a separate
+  choice, governed by the owner's direction, strength first.
+- On strength, FB beat F by +35.2 at 256 nodes and +160.2 at 100.
+
+### Stage 4: GP's PUCT seat against the Gumbel seat with the floor
+
+- **PUCT STRONGER: +127.0 Elo [+83.7, +174.4]** at 256 nodes, 100 opening pairs. PUCT won 116, drew 38 and lost 46 of 200.
+- **Time:** PUCT took 0.599 seconds a full move against Gumbel's 0.143, 4.2 times as long.
+- Of the +365 that PUCT held over the stock Gumbel seat in GP's F256, +127 is left with the floor. The openings differ, so the
+  two numbers are not exactly comparable.
+
+### SB2: against FB, at equal nodes
+
+| Cell | Pairs | Verdict | Elo | Seconds ratio |
+|---|---:|---|---|---:|
+| FBI_100 | 500 | NOT RESOLVED | +7.3 [−10.9, +25.6] | 1.024 |
+| F8B_100 | 400 | NOT RESOLVED | +14.8 [−4.4, +34.0] | 0.928 |
+| FPB_100 | 400 | NOT RESOLVED | +0.4 [−20.6, +21.5] | 1.030 |
+| FBI_256 | 500 | NOT RESOLVED | +6.3 [−12.8, +25.3] | 1.015 |
+| F8B_256 | 400 | NOT RESOLVED | +4.8 [−16.3, +25.9] | 0.955 |
+| FPB_256 | 400 | NOT RESOLVED | +10.0 [−10.1, +30.2] | 1.009 |
+
+- **The rule's result:** FBI, F8B and FPB each DOES NOT BEAT FB. There is no winner, and the action is **"FB stays"**.
+- **Mean scores:** FBI 0.5098, F8B 0.5141, FPB 0.5075.
+- **By its own rule, `interior_raw_value` stays off.**
+- NOT RESOLVED is not evidence of no effect: each cell resolves about ±20 Elo.
+
+### What SB2 implies
+
+- **The gains of topk 8 and of the target batch of 1 do not add.**
+  - Against the loop's search, F8 and FB read alike: F8 +211.5 / +98.1 and FB +214.8 / +96.2 at 100 / 256 nodes. F8 and FB
+    never played each other.
+  - **At 100 nodes, clearly.** topk 8's gain over F in SB is about +115 (F8_100 − F_100, across two cells, a rough sum). On top
+    of FB it gave +14.8 [−4.4, +34.0].
+  - **At 256 nodes, weakly.** The same sum gives about +39. On top of FB it gave +4.8 [−16.3, +25.9].
+  - SB does not show which mechanism they share.
+  - At equal nodes, F8's seat took 0.97–0.98 times stock's search seconds, and FB's 1.43 times.
+- **PUCT below the root, under a Gumbel root, gave no resolved gain on FB.**
+  - FPB against FB read +0.4 [−20.6, +21.5] at 100 nodes and +10.0 [−10.1, +30.2] at 256. The upper bounds are +21.5 and
+    +30.2.
+  - This was tested in this bench, with FB's target batch, under a Gumbel root. Stage 4's PUCT seat is PUCT at the root and
+    inside, with its own batching, in the UCI harness.
+  - So SB2 does not rule out the interior rule as part of PUCT's lead.
+
+### Open questions
+
+- **Where PUCT's equal-node lead comes from.** It holds +127 at 256 nodes over the Gumbel seat with the floor, which is F, with
+  no target batch. PUCT's lead over FB was never measured, and FB − F is +35.2 at 256.
+- **The equal-time comparison, after the implementation work.** The registered replay `T380_256` is held, under the hold's
+  reopen condition. A comparison of PUCT and Gumbel at equal time is open too; PUCT's seat took 4.2 times as long a move.
+- **F8 against FB.** They read alike against the loop's search but never played each other, and F8's seat is about 30%
+  cheaper.

@@ -197,6 +197,17 @@ def init_run(run_dir: Path, *, init_checkpoint: str | None, random_init: bool,
 # settings from flags
 # ---------------------------------------------------------------------------
 
+def interior_puct_settings(spec: str | None) -> dict[str, Any]:
+    """``--interior-puct C_PUCT,FPU`` as CollectSettings fields: none when it is not given (the Gumbel descent)."""
+    if spec is None:
+        return {}
+    try:
+        c_puct, fpu = (float(x) for x in spec.split(","))
+    except ValueError as exc:
+        raise SystemExit(f"--interior-puct needs C_PUCT,FPU, got {spec!r}") from exc
+    return {"full_tree": False, "c_puct": c_puct, "fpu_reduction": fpu}
+
+
 def collect_settings(a: argparse.Namespace) -> CollectSettings:
     try:
         book_mix = tuple(float(x) for x in a.book_mix.split(","))
@@ -210,6 +221,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         repetition_draw=a.repetition_draw,
         q_spread_floor=a.q_spread_floor,
         vloss_weight=a.vloss_weight, gumbel_target_batch=a.gumbel_target_batch,
+        interior_raw_value=a.interior_raw_value, **interior_puct_settings(a.interior_puct),
         gumbel_leaf_cache_entries=a.gumbel_leaf_cache_entries,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
@@ -573,6 +585,11 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "short_value_horizons": "", "w_short_value": 0.0, "short_value_horizon": 8,
                        # Every run before --gumbel-target-batch searched with the C default batch.
                        "gumbel_target_batch": 0,
+                       # Every run before --interior-raw-value / --interior-puct descended by the Gumbel rule from
+                       # the running mean. full_tree, c_puct and fpu_reduction are the collect settings
+                       # --interior-puct sets (no flag of their own), listed for the shared collect table.
+                       "interior_raw_value": False, "interior_puct": None,
+                       "full_tree": True, "c_puct": 2.5, "fpu_reduction": 1.2,
                        # Every run before --gumbel-leaf-cache-entries evaluated every leaf on the network.
                        "gumbel_leaf_cache_entries": 0,
                        # Every run before --carry-games played each generation's games to their end.
@@ -1037,11 +1054,20 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="leaves one search call gathers over all its games before they are evaluated (SearchConfig."
                         "gumbel_target_batch): 0 (default) = the C search's 1024, which spans several visits of a "
                         "halving round; smaller = fresher tree, more and smaller network calls; 1 = every visit")
+    c.add_argument("--interior-raw-value", action="store_true",
+                   help="the Gumbel descent completes unvisited children from the network value of the node, as "
+                        "mctx does, instead of the running mean (GumbelConfig.interior_raw_value). stats.json counts "
+                        "the selection steps it takes (interior_stats.raw_value_selections). Refused with "
+                        "--interior-puct")
+    c.add_argument("--interior-puct", default=None, metavar="C_PUCT,FPU",
+                   help="descend below the root by PUCT at these constants (GumbelConfig.full_tree off, c_puct, "
+                        "fpu_reduction); the root stays Gumbel. stats.json counts its steps "
+                        "(interior_stats.puct_selections). Default: the Gumbel descent")
     c.add_argument("--gumbel-leaf-cache-entries", type=int, default=0, metavar="N",
                    help="cross-ply leaf cache per collect process (SearchConfig.gumbel_leaf_cache_entries, "
                         "mcts/leaf_cache.py): 0 (default) = off. N > 0 answers a leaf whose encoded input this "
-                        "process's network already evaluated (about a fifth of the leaves; 16384 holds two plies "
-                        "of 128 boards) instead of sending it to the network. The search is unchanged for a forward "
+                        "process's network already evaluated instead of sending it to the network; the share "
+                        "depends on the search shape (docs/simple_rl_loop.md). The search is unchanged for a forward "
                         "that gives a row the same output in any batch; on a GPU a cached answer carries the "
                         "numerics of the batch it was computed in. Banked per process as stats leaf_cache")
     c.add_argument("--temp-start", type=float, default=0.5, help="move temperature on the first ply after the book")
