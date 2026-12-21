@@ -92,6 +92,7 @@ GUMBEL_FIELD = {"q_spread_floor": "gumbel_q_spread_floor", "gumbel_target_batch"
                 "topk": "gumbel_topk", "interior_raw_value": "gumbel_interior_raw_value",
                 "full_tree": "gumbel_full_tree", "c_puct": "gumbel_c_puct", "fpu_reduction": "gumbel_fpu_reduction"}
 INTERIOR_FIELDS = frozenset(GUMBEL_FIELD[k] for k in vo_search.INTERIOR)  # recorded only while on
+PUCT_CONSTANT_FIELDS = frozenset(GUMBEL_FIELD[k] for k in ("c_puct", "fpu_reduction"))  # recorded with full_tree False
 TABLE: dict[str, dict] = {  # in the order of a round; a line with fewer generations than N is placed by ``schedule``
     "M": row("M", N),
     "F": row("M", F_N, **search_change(F_FLOOR, F_BATCH, F_TOPK)),
@@ -161,7 +162,9 @@ def boundary_carry(parent: dict, table: dict[str, dict]) -> None:
 def expected_dataclasses(line: dict, parent: dict) -> dict:
     """The collect manifest's recorded dataclasses for a line: the fork boundary's with the row's ``recorded``. A field
     of the rule below the root is recorded only while it is on, so a boundary without it had it at its off value (the
-    one ``union.DATACLASS_ADDED_SINCE`` holds)."""
+    one ``union.DATACLASS_ADDED_SINCE`` holds). The PUCT constants are recorded whenever the descent is PUCT, at any
+    value: a row that records ``gumbel_full_tree`` False adds them there even at their defaults (2.5, 1.2), which are
+    the same numbers as the off values but are now read by the search."""
     from chess_anti_engine.simple_rl.union import DATACLASS_ADDED_SINCE
 
     out = json.loads(json.dumps(parent))
@@ -169,8 +172,11 @@ def expected_dataclasses(line: dict, parent: dict) -> dict:
         for name, value in changed.items():
             off = name not in out[section] and name in INTERIOR_FIELDS and (section, name) in DATACLASS_ADDED_SINCE
             require(off or name in out[section], f"recorded {section}.{name}")
-            have = DATACLASS_ADDED_SINCE[(section, name)] if off else out[section][name]
-            require(have != value, f"recorded {section}.{name}")
+            if off and name in PUCT_CONSTANT_FIELDS:
+                require(changed.get(GUMBEL_FIELD["full_tree"]) is False, f"recorded {section}.{name}")
+            else:
+                have = DATACLASS_ADDED_SINCE[(section, name)] if off else out[section][name]
+                require(have != value, f"recorded {section}.{name}")
             out[section][name] = value
     return out
 

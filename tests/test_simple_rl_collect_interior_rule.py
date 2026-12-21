@@ -41,7 +41,7 @@ _FENS = [
 ]
 RAW = {"interior_raw_value": True}
 PUCT = {"full_tree": False, "c_puct": 1.75, "fpu_reduction": 0.33}
-ZERO = {"raw_value_uses": 0, "puct_selections": 0}
+ZERO = {"raw_value_selections": 0, "puct_selections": 0}
 _MODEL: dict[str, Any] = {}
 
 
@@ -60,7 +60,7 @@ def _search(settings: CollectSettings, tmp_path: Path) -> tuple[list[np.ndarray]
     return list(out[0]), {k: after[k] - before[k] for k in before}, shape.cfg
 
 
-@pytest.mark.parametrize(("change", "counted"), [(RAW, "raw_value_uses"), (PUCT, "puct_selections")],
+@pytest.mark.parametrize(("change", "counted"), [(RAW, "raw_value_selections"), (PUCT, "puct_selections")],
                          ids=["raw value", "puct"])
 def test_each_rule_reaches_the_search_and_counts_only_its_own_steps(
         change: dict[str, Any], counted: str, tmp_path: Path) -> None:
@@ -106,6 +106,17 @@ def test_an_off_rule_is_in_no_record_and_an_on_one_is(tmp_path: Path) -> None:
     assert {k: rec[k] for k in fields[1:]} == {"gumbel_full_tree": False, "gumbel_c_puct": 1.75,
                                                "gumbel_fpu_reduction": 0.33}
     assert "gumbel_interior_raw_value" not in rec
+
+
+def test_a_puct_descent_at_the_default_constants_is_recorded_whole(tmp_path: Path) -> None:
+    """full_tree False at c_puct 2.5 / fpu_reduction 1.2: the constants equal the off values, but the PUCT rule now reads
+    them, so the collect accepts the setting and records all three, in its settings and its dataclasses."""
+    s = CollectSettings(games=1, full_tree=False)
+    validate_settings(s)
+    assert {k: s.recorded_settings()[k] for k in PUCT} == {"full_tree": False, "c_puct": 2.5, "fpu_reduction": 1.2}
+    rec = recorded_dataclasses(build_configs(s, _ARCH, tmp_path / "s.txt"))["search"]
+    assert {k: rec[k] for k in ("gumbel_full_tree", "gumbel_c_puct", "gumbel_fpu_reduction")} == {
+        "gumbel_full_tree": False, "gumbel_c_puct": 2.5, "gumbel_fpu_reduction": 1.2}
 
 
 @pytest.mark.parametrize(("change", "match"), [
@@ -164,10 +175,10 @@ def test_a_collect_banks_the_steps_of_the_rule_it_ran(tmp_path: Path, monkeypatc
         assert ("gumbel_full_tree" in search) is (change is PUCT)
         seen[name] = stats["interior_stats"]
     assert seen["off"] == ZERO
-    assert seen["raw"]["raw_value_uses"] > 0
+    assert seen["raw"]["raw_value_selections"] > 0
     assert seen["raw"]["puct_selections"] == 0
     assert seen["puct"]["puct_selections"] > 0
-    assert seen["puct"]["raw_value_uses"] == 0
+    assert seen["puct"]["raw_value_selections"] == 0
 
 
 def _loop_argv(tmp_path: Path, *flags: str) -> tuple[Any, Path, list[str]]:

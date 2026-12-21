@@ -72,10 +72,12 @@ EXACT_MIN = 0.9  # least share of the rows with more legal moves than topk that 
 # counts of the selection steps each rule took (CollectSettings' off values: interior_raw_value False, full_tree True).
 INTERIOR_PUCT = ("full_tree", "c_puct", "fpu_reduction")
 INTERIOR = ("interior_raw_value", *INTERIOR_PUCT)
-INTERIOR_COUNTS = ("raw_value_uses", "puct_selections")
-# A search of 100 at topk 16 takes at least 100 - 16 = 84 steps below the root wherever no root move ends the game or is
-# solved: on the tiny net, 100 / 16 searches at a quarter full, the network value's took 99 a stored (full) row and the
-# PUCT descent's 102. The least leaves room for rows whose root moves end games or are solved by tablebases.
+INTERIOR_COUNTS = ("raw_value_selections", "puct_selections")
+# A search of 100 at topk 16 takes at least 100 - 2 x 16 = 68 counted steps below the root wherever no root move ends the
+# game: a root move's first visit evaluates it, its second takes a frontier pick (every reply unvisited: the highest
+# prior, which no rule chooses and nothing counts), and each later visit at least one counted step. On the tiny net, 100 /
+# 16 searches at a quarter full, the network value's took 99 a stored (full) row and the PUCT descent's 102. The least
+# leaves room for rows whose root moves end games or are solved by tablebases.
 STEPS_A_ROW_MIN = 20.0
 PROVABLE = frozenset({"q_spread_floor", "gumbel_target_batch", "topk", *INTERIOR})  # the collect changes these proofs tell
 
@@ -121,10 +123,10 @@ def interior_told(table: dict[str, dict]) -> bool:
 
 
 def interior_rule(collect: dict) -> str | None:
-    """The count a line's collect settings must show steps of: ``raw_value_uses`` with the network value on,
+    """The count a line's collect settings must show steps of: ``raw_value_selections`` with the network value on,
     ``puct_selections`` under a PUCT descent, None under the Gumbel rule with the running mean (M's)."""
     if collect.get("interior_raw_value", False):
-        return "raw_value_uses"
+        return "raw_value_selections"
     if collect.get("full_tree", True) is False:
         return "puct_selections"
     return None
