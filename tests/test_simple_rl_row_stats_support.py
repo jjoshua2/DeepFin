@@ -4,9 +4,9 @@
 row; it now takes them over each row's support (nonzero target entries, and the prior's support
 ``root_child_visits >= 0``). ``DenseReference`` below is the dense accumulator as it was (origin/main before this
 change, verbatim but for its name). Counts and top-1 must agree exactly; a mean may differ only in its last bits
-(the additions inside a row run in another order). On 24 real shards of four VO generations every chunk's sums
-agreed to 2 ulps (largest relative difference 3.6e-16) and every generation mean bit for bit (see the PR). The arrays
-a collect process writes give the same record held in memory as read back from disk.
+(the additions inside a row run in another order). On real VO shards every chunk's sums and every generation mean
+agreed within 2 ulps, and every count and top-1 exactly (see the PR). The arrays a collect process writes give the
+same record held in memory as read back from disk.
 """
 from __future__ import annotations
 

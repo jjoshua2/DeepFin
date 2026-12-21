@@ -235,32 +235,55 @@ def exit_after_durable_outputs(code: int = 0) -> NoReturn:
 
     A normal exit then spends about a second (VO's generation job: 1.1 s from its receipt to its reap; the last
     collect child: 0.9 s) freeing modules and objects -- torch, the CUDA context's owners, gigabytes of arrays --
-    which writes nothing anyone reads. This runs every part of an exit that can write, in the interpreter's order:
-    threading's shutdown (its exit callbacks, e.g. ``concurrent.futures``', then the join of every non-daemon thread),
-    the ``atexit`` handlers (``logging.shutdown``, multiprocessing's exit function, ``weakref.finalize`` callbacks
-    kept for exit, torch's hooks, this package's trace flushes), and the flush of both standard streams; then
-    ``os._exit(code)``. What it skips: object destructors run by finalization and module teardown. A failure in a
-    handler is reported and the exit goes on with ``code``, as a normal exit would."""
+    which writes nothing anyone reads. This runs every part of an exit that can write, in the order this process's
+    own exit would run them:
+
+    - in a multiprocessing child (``multiprocessing.parent_process()`` set), multiprocessing's exit function first
+      (its ``Finalize`` callbacks by priority, then the end of daemonic children), as ``Process._bootstrap`` runs it
+      before threading's shutdown -- a non-daemon thread that only such a finalizer releases would otherwise be
+      joined for ever;
+    - threading's shutdown (its exit callbacks, e.g. ``concurrent.futures``', then the join of every non-daemon
+      thread);
+    - the ``atexit`` handlers (``logging.shutdown``, multiprocessing's exit function -- a no-op once run --,
+      ``weakref.finalize`` callbacks kept for exit, torch's hooks, this package's trace flushes);
+    - the flush of both standard streams; then ``os._exit(code)``.
+
+    A failure in a step is reported and the exit goes on. A standard stream that cannot be flushed at the end makes
+    the status 120, as CPython's own exit does. What is skipped: object destructors run by finalization and module
+    teardown."""
     import atexit
+    import multiprocessing
     import threading
     import traceback
+    from multiprocessing import util
 
-    def flush() -> None:
+    def flush() -> bool:
+        ok = True
         for stream in (sys.stdout, sys.stderr):
+            if stream is None or getattr(stream, "closed", False):
+                continue
             try:
-                if stream is not None:
-                    stream.flush()
+                stream.flush()
             except Exception:
-                pass
+                ok = False
+        return ok
 
     flush()
-    for step in (getattr(threading, "_shutdown", None), getattr(atexit, "_run_exitfuncs", None)):
+    steps = [getattr(threading, "_shutdown", None), getattr(atexit, "_run_exitfuncs", None)]
+    if multiprocessing.parent_process() is not None:
+        steps.insert(0, getattr(util, "_exit_function", None))
+    for step in steps:
         if callable(step):
             try:
                 step()
             except BaseException:
                 traceback.print_exc()
-    flush()
+    if not flush():
+        try:
+            os.write(2, b"exit_after_durable_outputs: a standard stream could not be flushed; exit status 120\n")
+        except OSError:
+            pass
+        code = 120
     os._exit(code)
 
 

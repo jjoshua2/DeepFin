@@ -507,12 +507,13 @@ idle from the last game to the first update, so what can be done earlier is:
   never reading it back; a shard kept from an earlier attempt is read back.
   Entropy, KL and top-1 are taken over each row's support (its nonzero target
   entries and `root_child_visits >= 0`), not all 1,858 columns: the same values,
-  up to the order of the additions inside a row (generation means bit-identical
-  on VO's shards).
+  up to the order of the additions inside a row (on VO's shards the means agree
+  within 2 ulps; counts and top-1 are identical).
 - A spawned collect process, and the supervised generation job once its receipt
   is synced, leave through `common.exit_after_durable_outputs`: streams flushed,
-  non-daemon threads joined, `atexit` handlers run, then `os._exit` without the
-  interpreter's teardown (about a second each).
+  multiprocessing finalizers (in a child) and non-daemon threads joined,
+  `atexit` handlers run, then `os._exit` without the interpreter's teardown
+  (about a second each); an unflushable stream exits 120, as CPython does.
 - The driver reads the learn step's older generations and the presentation
   ledger on one thread while the games are played (`simple_rl/read_ahead.py`;
   `run` with K > 1, and the supervised children). The rows are checked against

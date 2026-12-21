@@ -2647,9 +2647,9 @@ def _proc_main(spec: ProcSpec) -> None:
     torch.set_num_threads(max(1, int(spec.torch_threads)))
     bind_current_cuda_device(spec.settings.device)
     _play_proc(spec)
-    # Everything the driver reads is durable now: the shards and games.jsonl (made durable at each commit),
-    # done.json or drained.json and row_stats.json (each written and fsynced). Leave without the interpreter's
-    # teardown; a failure above raises as before and exits non-zero.
+    # Everything the driver reads is durable now: the shards and games.jsonl (made durable at each commit), and
+    # done.json with row_stats.json, or (a drained process, which banks no statistics) drained.json -- each written
+    # and fsynced. Leave without the interpreter's teardown; a failure above raises as before and exits non-zero.
     from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
 
     exit_after_durable_outputs(0)

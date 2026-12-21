@@ -566,3 +566,30 @@ def test_train_generation_arms_the_kl_anchor_from_the_settings(
     assert anchor[coef_key] == 0.5
     assert anchor[kl_key] > 0.0
     assert anchor[other_kl_key] == 0.0  # only the requested head is anchored
+
+
+def test_train_generation_closes_the_trainers_event_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trainer's tensorboard writer queues its last scalars on a daemon thread that no exit drains, and the
+    generation job leaves through ``exit_after_durable_outputs`` (no finalization): ``train_generation`` closes it."""
+    from chess_anti_engine.simple_rl import learn
+    from tests.simple_rl_helpers import save_tiny_checkpoint
+
+    run = tmp_path / "run"
+    (run / "gen_0000").mkdir(parents=True)
+    save_tiny_checkpoint(run / "gen_0000" / "model.pt", seed=0)
+    _write_generation(run, 1, 32)
+    built: list[Any] = []
+    real = learn.build_trainer
+
+    def build(*a: Any, **k: Any) -> Any:
+        trainer = real(*a, **k)
+        built.append(trainer)
+        return trainer
+
+    monkeypatch.setattr(learn, "build_trainer", build)
+    learn.train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                           prev_trainer_checkpoint=None,
+                           settings=TrainSettings(device="cpu", batch_size=16, holdout_frac=0.0, seed=3, lr=1e-3,
+                                                  mirror_prob=0.0))
+    [trainer] = built
+    assert trainer.writer.all_writers is None  # torch's SummaryWriter.close() drops them after the final flush
