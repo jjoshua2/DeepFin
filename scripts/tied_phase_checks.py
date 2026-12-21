@@ -189,6 +189,9 @@ class Phase:
     # a subclass whose line collects differently sets them (per instance).
     PROCS = 6
     SEARCHES = (100, 16)
+    # The evaluator batch capacity the collect must have realised: 2 x 128 games x topk 16, which every line before VO's
+    # width change collected at. VO's phase sets it from the line's own settings.
+    EVAL_MAX_BATCH = 4096
     # VTP's line T carries the learned tied gate: one more averaged parameter, and a gate in the receipt. A later
     # run whose own line is named T (VN's) sets this to None.
     TIED_LINE: str | None = "T"
@@ -356,7 +359,7 @@ class Phase:
             evaluator_mode="cuda_graphs",
             buffer_full_flushes=0,
             eval_chunk_rows_realised=512,
-            eval_max_batch_realised=4096,
+            eval_max_batch_realised=self.EVAL_MAX_BATCH,
             timing_independent=True,
             procs_resumed=[],
             procs_game_resumed={},
@@ -382,7 +385,7 @@ class Phase:
                 resumes=[],
                 evaluator_mode="cuda_graphs",
                 eval_chunk_rows_realised=512,
-                eval_max_batch_realised=4096,
+                eval_max_batch_realised=self.EVAL_MAX_BATCH,
                 cuda_graphs=True,
                 buffer_full_flushes=0,
             )

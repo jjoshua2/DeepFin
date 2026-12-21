@@ -16,7 +16,7 @@ from scripts.tied_prepare import sha, write
 from tests.test_vn_panel import CYCLES
 
 ORIGIN, RUNGS = 375, {"100": "e2350", "256": "n768"}
-REGISTERED = (op.SEARCHES, op.DECIDES, vo_checks.F_FLOOR)  # read at import, before any test changes them
+REGISTERED = (op.SEARCHES, op.DECIDES, vo_checks.F_FLOOR, vo_checks.F_TOPK)  # read at import, before any test changes them
 BASES, N = {"M": 399, "F": 399, "L": 399, "H": 388}, {"M": 48, "F": 48, "L": 48, "H": 29}
 S = 10**9
 # Seconds a generation: VN's own means in its part, and the pace after its restart in this run's.
@@ -83,9 +83,36 @@ def fixed_at_two(monkeypatch):
 
 
 def test_the_deciding_panel_plays_with_fs_own_scale():
-    searches, decides, floor = REGISTERED
-    assert searches == {"fixed": {"q_spread_floor": floor}, "stock": {}}
-    assert decides == ("stock" if floor == 1e-8 else "fixed")  # at M's own floor the two panels would be one search
+    searches, decides, floor, topk = REGISTERED
+    width = {"topk": topk} if topk != 16 else {}  # F's topk only if F changes it
+    assert searches == {"fixed": {"q_spread_floor": floor, **width}, "stock": {}}
+    assert decides == ("stock" if (floor, topk) == (1e-8, 16) else "fixed")  # at M's floor and width they are one search
+
+
+@pytest.mark.parametrize(("floor", "topk", "fixed", "decides"), [
+    (2.0, 16, {"q_spread_floor": 2.0}, "fixed"), (2.0, 8, {"q_spread_floor": 2.0, "topk": 8}, "fixed"),
+    (1e-8, 8, {"q_spread_floor": 1e-8, "topk": 8}, "fixed"),  # the width alone tells the two panels apart
+    (1e-8, 16, {"q_spread_floor": 1e-8}, "stock")])
+def test_the_panel_that_decides_is_fs_own_search_unless_f_searches_as_m(floor, topk, fixed, decides):
+    assert op.searches(floor, topk) == {"fixed": fixed, "stock": {}}
+    assert op.deciding(floor, topk) == decides
+
+
+@pytest.mark.usefixtures("f_on")
+def test_an_f_that_changes_only_the_width_is_decided_in_the_fixed_panel(monkeypatch, tmp_path):
+    """F at M's floor, M's batch and topk 8: the panel at F's width decides and names the next main line; the stock panel
+    at M's width is reported and names none."""
+    monkeypatch.setattr(op, "SEARCHES", op.searches(1e-8, 8))
+    monkeypatch.setattr(op, "DECIDES", op.deciding(1e-8, 8))
+    monkeypatch.setitem(vo_checks.TABLE, "F", vo_checks.row("M", 48, **vo_checks.search_change(1e-8, 0, 8)))
+    assert vo_checks.TABLE["F"]["collect"] == {"topk": 8}
+    start = _start(("M", "F"))
+    data = _decide(monkeypatch, tmp_path, {"F": "gain"}, start=start)
+    assert (data["arms"]["F"]["verdict"], data["next_main_line"], data["basis"]) == ("CLEAR GAIN", "F", "clear gain")
+    assert data["search"] == {"name": "fixed", "overrides": {"q_spread_floor": 1e-8, "topk": 8}}
+    assert data["equal_generations"]["F"]["generations"] == {"F": [444, 445, 446, 447], "M": [444, 445, 446, 447]}
+    reported = _decide(monkeypatch, tmp_path, {"F": "gain"}, start=start, search="stock")
+    assert (reported["next_main_line"], reported["equal_generations"]) == (None, {})
 
 
 # ── Time, counted from VN's fork ───────────────────────────────────────────

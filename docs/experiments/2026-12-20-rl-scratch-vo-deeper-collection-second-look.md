@@ -52,6 +52,7 @@ with torch, [before the permit is written](#before-the-permit-is-written).
 | F | VN's M, generations 400–447 (48), learning rate 0.00025 |
 | `F_FLOOR` (F's `q_spread_floor`; M's is 1e-08) | 2.0 |
 | `F_BATCH` (F's `gumbel_target_batch`; M's is 0) | 64 |
+| `F_TOPK` (F's `topk`; M's is 16) | 16 |
 | `SMOKE_WAIVED` (no smoke was run) | True |
 | Elapsed time counted from generation | 375 |
 | Generation jobs | 96 |
@@ -65,21 +66,24 @@ with torch, [before the permit is written](#before-the-permit-is-written).
 
 - **M**: unchanged. 3,840 games a generation at 16 / 100 searches, two-generation replay, learning rate 2.5e-4, value-head
   rate ×0.5, playing average 0.996, resign on.
-- **F**: M's recipe with the scale changed and, where `F_BATCH` is not 0, the batch too. Either changes the search that plays
-  every self-play move, and through it the stored policy target and the stored search value:
+- **F**: M's recipe with the scale changed and, where `F_BATCH` is not 0 or `F_TOPK` not 16, the batch or the width too. Each
+  changes the search that plays every self-play move, and through it the stored policy target and the stored search value:
   - **The scale.** `q_spread_floor` 2.0: the completed Q is divided by max(spread, 2.0), and the spread of Q in [−1, 1] is
     never above 2, so the divisor is fixed. The same number goes to the root halving, the interior rule and the stored target.
   - **The batch.** `gumbel_target_batch`, a collect setting new in this change. It counts leaves over **all 128 boards** of a
     search call, not per game; it is not the engine's `MinibatchSize`. At 0, M's value (1,024 leaves), a process evaluates several
     visits of a halving round at once. With a smaller batch it evaluates after fewer, so later visits see fresher results.
+  - **The width.** `topk`, the number of root moves the halving starts with (`F_TOPK`). At 16, M's, nothing changes; 8 is
+    the narrower search. *Added 2026-12-20 while VO was held, before it launched.*
 - **Why the batch may change with the scale.** Offline at 100 searches (768 positions) the fixed scale alone moved the
   target's expected Stockfish loss by −0.0015 ± 0.0020, which is not resolved; with the smallest batch as well it was
   −0.0049 ± 0.0027 (0.0260 to 0.0211). The review of #2060 measured the same 0.0211 at a batch of 64 and at 1. So at 64 or 1,
   F is one intervention, "the corrected search", and no line separates its parts. At 0, F tests the fixed scale alone.
-- **The two values are the coordinator's to fix before launch**, from the GPU games of 2026-12-20: one commit that changes
-  `F_FLOOR` and `F_BATCH` in [`scripts/vo_checks.py`](../../scripts/vo_checks.py) and the rows above. What the three
-  candidates cost is [in the table below](#what-a-generation-of-f-costs). A floor below 1.0 or a batch above 256 is refused, because
-  the live proof could not tell it from M's. At M's own value a setting counts as unchanged; both at M's is refused.
+- **F's values are the coordinator's to fix before launch**, from the GPU games of 2026-12-20: one commit that changes
+  `F_FLOOR`, `F_BATCH` and `F_TOPK` in [`scripts/vo_checks.py`](../../scripts/vo_checks.py) and the rows above. What the
+  candidates cost is [in the table below](#what-a-generation-of-f-costs). A floor below 1.0, a batch above 256 or a topk other than
+  16 outside 2 to 8 is refused, because the live proof could not tell it from M's, and so is a change of any other collect
+  setting, which nothing here proves. At M's own value a setting counts as unchanged; all at M's is refused.
 
 **What the batch does to the evaluator.** Simulated on positions of VN's M-399 games with all 128 boards live (a quarter at 100
 searches, a stub net). The last column prices GPU time alone, with the model fitted to VN (0.95 ms a forward, 23 µs a row):
@@ -107,14 +111,18 @@ the whole collect is better: M-399's real games with their emptying end, searche
 queue, 1.2 to 3.0 ms of CPU a ply (the low end fits VN's two lines best). It puts M's collect at 266 to 271 s, where VN
 measured 249 to 278 in its last nine. Still an estimate, not a timing:
 
-| `F_FLOOR`, `F_BATCH` | Calls a ply against M's | Seconds a generation above M's | GPU hours of generations | Deciding panel, cells / GPU hours |
+| `F_FLOOR`, `F_BATCH`, `F_TOPK` | Calls a ply against M's | Seconds a generation above M's | GPU hours of generations | Deciding panel, cells / GPU hours |
 |---|---|---:|---:|---:|
-| 2.0, 64 | near 2.6 | +79 to +152 | 10.6–12.3 | 96 / 3.6 |
-| 2.0, 1 | near 8 | +229 to +294 | 12.6–14.2 | 96 / 3.6 |
-| 2.0, 0 | 1.0 to 1.3 | 0 to +15 | 9.5–10.5 | 64–96 / 2.4–3.6 |
+| 2.0, 64, 16 | near 2.6 | +79 to +152 | 10.6–12.3 | 96 / 3.6 |
+| 2.0, 64, 8 | near 2.6 | +79 to +152 | 10.6–12.3 | 96 / 3.6 |
+| 2.0, 1, 16 | near 8 | +229 to +294 | 12.6–14.2 | 96 / 3.6 |
+| 2.0, 0, 16 | 1.0 to 1.3 | 0 to +15 | 9.5–10.5 | 64–96 / 2.4–3.6 |
 
 The last row's seconds are a judgement, not a model result: the model gives none, and the upper end allows for the review's
-+28%. The calls of the first row are the review's estimate (the model gives 2.8).
++28%. The calls of the first row are the review's estimate (the model gives 2.8). The second row was not simulated: it copies
+the first, because a full move evaluates as many leaves at either width (one a search), and the batch of 64 sets the calls. At
+topk 8 the leaf buffer, and with it the evaluator's batch capacity, halves (2,048 rows instead of 4,096); the memory charge does
+not change.
 
 **Schedule.** M and F alternate, one generation each, from generation 400 to 447 (`vo_checks.schedule`).
 
@@ -136,6 +144,15 @@ rejects the generation, which ends the run. The numbers go into the generation's
 3. **The batch.** Evaluator calls a ply, from the evaluator's own counters, against the line's generation 399. M: within 0.8 to 1.25.
    F with `F_BATCH` at 0: within 0.8 to 1.4, because the fixed scale alone raises them. F with a smaller batch: above 1.4,
    so more than the scale alone can show. This proves that a smaller batch acted, not which one: 256, 64 and 1 all pass.
+4. **The width**, read only in a run in which a line changes `topk`, from every full row of every shard. A search at topk k
+   considers min(k, legal) root moves and at 100 searches visits each of them, so no full row of a line may show more than
+   its topk visited root children, and at least 90% of its rows with more legal moves than its topk must show exactly
+   topk. A line at M's 16 must show more than 8 on at least 90% of its rows with 9 or more legal moves, and a narrower
+   line must have more legal moves than its topk on at least half its rows, so that the cap is seen to bind. On VN's M and H (32,488 rows of 12 sealed generations, 2026-12-20) every row showed exactly min(16, legal)
+   visited root children, and 91 to 92% had 9 or more legal moves. The proof itself, on all 68,869 rows of M-399 and all
+   66,917 of H-388, passed at 16 and refused 8 and 4.
+5. **The batch capacity** the collect realised must be the one the line's own settings ask for (2 × the 128 boards of a
+   search call × topk rows): 4,096 for every line until now, 2,048 at topk 8. Until this change it was a fixed 4,096.
 
 Measured on the CPU before registration. M's column is VN's M, 24 sealed generations and 70,695 rows. The fixed columns are 556
 full-budget searches of the M-399 net on positions from its own games, through the collector's search call:
@@ -152,6 +169,10 @@ VN's M-399 read as if it had been F's is refused: 39% of its targets are equal a
 A small real collect at a floor of 2.0 and a batch of 64 from the M-399 net, through the whole collector on the CPU (10 games, at most 34 plies,
 317 rows, every move a full search), passes the checks of the scale: every target is equal at 2.0 and 37% at 1e-8, and the kept move is
 more than 8 logits behind by M's rule in 2.8% of rows. The CPU keeps no evaluator counters, so the batch was not read from it.
+The same at topk 8 (2.0, 64, 8; 10 games, 332 rows, 2026-12-20) passes both the scale and the width. Every target is equal at
+2.0 and 28% at 1e-8; the two floors are apart on 55% of rows (at least 10% required); the kept move is more than 8 logits behind
+by M's rule in 9.1% (at least 0.4%) and by its own in none. No row has more than 8 visited root children, and all of the 97% of
+rows with more than 8 legal moves have exactly 8. Read as topk 16 or as 7, it is refused.
 
 Rows whose visited children's Q differ by less than 0.001 are left out (about 1%, decided positions): there the min-max
 target is rounding noise of the stored values and rebuilds under no rule.
@@ -176,7 +197,7 @@ After the end seal, the same four-against-four panel as VN's (estimator, opponen
 
 | Panel | Search, for both lines | Role |
 |---|---|---|
-| `fixed` | the loop's player with `q_spread_floor` = `F_FLOOR` | **decides** |
+| `fixed` | the loop's player with `q_spread_floor` = `F_FLOOR`, and `topk` = `F_TOPK` only if F changes it | **decides** |
 | `stock` | the loop's player, as in every earlier panel | reported |
 
 - **Deciding reading: F − M at 256 simulations in the `fixed` panel, at equal elapsed time** from generation 375 (VN's time
@@ -188,8 +209,11 @@ After the end seal, the same four-against-four panel as VN's (estimator, opponen
   that search's games, so `fixed` is F's home and `stock` is M's. Both are printed side by side, and a verdict that holds
   only at home is written down as that.
 - **The batch is not part of either panel.** The panel's player keeps the default batch, the same for both lines.
+- **The width is part of the deciding panel only if F changes it.** At `F_TOPK` 16 both panels play topk 16; at 8 the
+  `fixed` panel plays topk 8 for both lines, and `stock` keeps 16.
 - `stock` costs 2.4 GPU hours and nothing waits for it. It is played after `fixed`, when the GPU is free.
-- If `F_FLOOR` is set to M's 1e-8, the two searches are one, and `stock` alone is played and decides.
+- If `F_FLOOR` is set to M's 1e-8 and `F_TOPK` is 16, the two searches are one, and `stock` alone is played and decides.
+  At 1e-8 with a topk below 16 they differ in the width alone, and `fixed` decides.
 
 ### What each outcome leads to
 
@@ -238,7 +262,8 @@ need care:
 ### Confounds
 
 - **Where `F_BATCH` is not 0, two settings change at once**, as said above. If F wins, the parts are not separated; that
-  would be a later run.
+  would be a later run. Where `F_TOPK` is below 16 the width changes as well, and the deciding panel plays it too, so a
+  win is the bundle's, at its own width, and not the scale's.
 - **The resignation rule reads the kept move's value**, which the fixed scale overrates less. F may resign at another rate. Each
   line's false-resignation rate is measured on its own played-through games, and the stop applies as in VN.
 - **F's collect may take longer.** That is inside the deciding reading, which is at equal time.
@@ -249,6 +274,8 @@ need care:
   registered at least 1.5 times M's calls are expected, against the proof's bound of 1.4.
 - A panel cell with the `fixed` search on the GPU. The player's options and the audit of its settings record are tested on the CPU.
 - A collect and a learn step from M-399 with F's settings at this revision.
+- At topk 8: the collect's realised batch capacity of 2,048 and its pace. The proofs of the scale and the width pass on a
+  small CPU collect of the real net at (2.0, 64, 8) (above); no GPU collect at topk 8 has been run.
 - *Closed by the review of #2060:* the live proof under the producer's interpreter, in which the child runs it. On two sealed
   generations of M it gave the same numbers there as under the supervisor's.
 
@@ -488,6 +515,7 @@ registered beside what the generation recorded. Exit 0 means that at least one i
 | `search_shown.scale`: `target_is_this_floors` | at least 0.99 | at least 0.99 | the same |
 | `search_shown.scale`: `kept_move_far_behind_by_legacy` | about 0 | about 0.03 at 2.0 | as the line's first |
 | `search_shown.batch`: `ratio` | about 1 | near 2.6 at a batch of 64, near 8 at 1, 1.0 to 1.3 at 0 | as the line's first |
+| `search_shown.width` (only if F changes `topk`) | `most_visited` 16, `more_than_8_visited_where_9_legal` about 1 | `most_visited` at most F's topk | as the line's first |
 | `stored_rows_by_searches` | all at 100 | all at 100 | all at 100 |
 | `rates`, trunk / value head | 2.5e-4 / 1.25e-4 | the same | the same |
 | `reapplied` | false | false | false |

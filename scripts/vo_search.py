@@ -14,6 +14,13 @@ row stores its root: log prior, child visits and Q, the net's value, the move th
 
 The batch (SearchConfig.gumbel_target_batch): evaluator calls per ply, against the same number at the line's fork. The
 fixed scale alone raises them too, so a smaller batch must show more than the scale can.
+
+The width (CollectSettings.topk, the root moves the halving starts with), read only in a run where a line changes it: a
+search at topk k considers min(k, legal) root moves and at 100 searches visits every one of them, so a full row of it
+shows at most k visited root children, and a line at M's 16 must show more than 8 on nearly every row with 9 or more
+legal moves.
+
+Only these three collect changes can be proven here; ``tellable`` refuses any other.
 """
 
 from __future__ import annotations
@@ -45,13 +52,30 @@ CALLS_SAME, CALLS_SAME_FIXED, CALLS_MORE, BATCH_MAX = (0.8, 1.25), (0.8, 1.4), 1
 # (two carried generations after a closed one, design section 6 item 4) in a commit before a claim; until then None, and
 # a run with carried games is refused at its claim (vo_control.registered_start).
 CARRY_BANDS: tuple[tuple[float, float], tuple[float, float], float] | None = None  # (same, same_fixed, more)
+# The width. M's topk, and the narrower ones the proof can tell from it: at most 8, so that M's more than 8 visited root
+# children on rows with 9 or more legal moves cannot pass for them. On VN's M and H every full row read (32,488, from 12
+# sealed generations) showed exactly min(16, legal) visited children: 100% of those with 9+ legal moves showed more than 8.
+M_TOPK, TOPK_RANGE, WIDE_LEGAL = 16, (2, 8), 9
+WIDE_MIN = 0.9  # least share of a topk-16 line's rows with 9+ legal moves that show more than 8 visited children
+NARROW_ROWS_MIN = 0.5  # least share of a narrower line's rows with more legal moves than its topk: the cap must bind
+EXACT_MIN = 0.9  # least share of the rows with more legal moves than topk that show exactly topk visited root children
+PROVABLE = frozenset({"q_spread_floor", "gumbel_target_batch", "topk"})  # the collect changes these proofs can tell
 
 
 def tellable(changed: dict) -> bool:
     """Whether the proofs below can tell a line with these collect changes from M's search: a floor that moves enough
-    targets, and a batch that moves the evaluator's calls by more than generations differ."""
+    targets, a batch that moves the evaluator's calls by more than generations differ, and a topk narrow enough for
+    the visited root children to show it. Any other collect change is refused: nothing here would prove it acted."""
     floor, batch = changed.get("q_spread_floor", FIXED_SCALE), changed.get("gumbel_target_batch", 1)
-    return type(floor) is float and FLOOR_MIN <= floor <= FIXED_SCALE and type(batch) is int and 1 <= batch <= BATCH_MAX
+    topk = changed.get("topk", TOPK_RANGE[1])
+    return (set(changed) <= PROVABLE and type(floor) is float and FLOOR_MIN <= floor <= FIXED_SCALE
+            and type(batch) is int and 1 <= batch <= BATCH_MAX
+            and type(topk) is int and TOPK_RANGE[0] <= topk <= TOPK_RANGE[1])
+
+
+def topk_told(table: dict[str, dict]) -> bool:
+    """Whether the width is read in a run of this table: only when one of its lines changes topk."""
+    return any("topk" in v["collect"] for v in table.values())
 
 
 def _rows(shard: Path) -> dict:
@@ -114,6 +138,51 @@ def scale_shown(line: str, collect: Path, floor: float) -> dict:
     require(out["kept_move_far_behind"] <= BEHIND_OWN_MAX
             and (floor == LEGACY_FLOOR or out["kept_move_far_behind_by_legacy"] >= BEHIND_LEGACY_MIN),
             f"{line}: the halving did not score on floor {floor}: {out}")
+    return out
+
+
+def _visits(shard: Path):
+    """Root child visits (-1 on an illegal move) of every row of the shard whose target is the search's own."""
+    import numpy as np
+
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    with np.load(shard.with_name(shard.name.replace(".zarr", ".meta.npz"))) as z:
+        override = z["tb_policy_override"].astype(bool)
+    with open_shard_arrays(shard, lazy=True, validate=False) as (arrays, _):
+        own = (np.asarray(arrays["has_policy"]).astype(bool) & np.asarray(arrays["has_root_log_prior"]).astype(bool)
+               & ~override)
+        return np.asarray(arrays["root_child_visits"])[own]
+
+
+def width_shown(line: str, collect: Path, topk: int) -> dict:
+    """Prove from the stored roots of every full row of the sealed shards that ``line`` searched at ``topk`` root moves:
+    never more visited root children than that, exactly that many on nearly every row with more legal moves, and for M's
+    16 more than 8 wherever 9 or more moves were legal. (A generation's rows read in about a second.)"""
+    import numpy as np
+
+    visited, legal = [], []
+    for shard in sorted((collect / "shards").glob("shard_*.zarr")):
+        visits = _visits(shard)
+        visited.append((visits > 0).sum(axis=1))
+        legal.append((visits >= 0).sum(axis=1))
+    require(len(visited) > 0, f"{line}: no full row to read the width from")
+    v, n = np.concatenate(visited), np.concatenate(legal)
+    wide = n >= WIDE_LEGAL
+    out = {"topk": topk, "rows_read": len(v), "most_visited": int(v.max()) if len(v) else 0,
+           "rows_with_more_legal_than_topk": float(np.mean(n > topk)) if len(v) else 0.0,
+           "more_than_8_visited_where_9_legal": float(np.mean(v[wide] > WIDE_LEGAL - 1)) if wide.any() else 0.0}
+    more = n > topk
+    out["exactly_topk_where_more_legal"] = float(np.mean(v[more] == topk)) if more.any() else 0.0
+    require(len(v) > 0 and out["most_visited"] <= topk, f"{line}: more root children visited than topk {topk}: {out}")
+    if topk == M_TOPK:
+        require(out["more_than_8_visited_where_9_legal"] >= WIDE_MIN, f"{line}: the roots do not show topk {topk}: {out}")
+    else:
+        require(TOPK_RANGE[0] <= topk <= TOPK_RANGE[1] and out["rows_with_more_legal_than_topk"] >= NARROW_ROWS_MIN,
+                f"{line}: too few rows to show topk {topk}: {out}")
+    # the width exactly, whatever the capacity check says: a search at 100 visits every one of its topk candidates
+    require(out["exactly_topk_where_more_legal"] >= EXACT_MIN,
+            f"{line}: too few rows with more legal moves than topk {topk} show exactly that many visited: {out}")
     return out
 
 

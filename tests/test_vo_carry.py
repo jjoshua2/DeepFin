@@ -67,7 +67,7 @@ def _carry_collect(phase, edit=lambda parts: None) -> None:
     """Write ``phase``'s collect as one with carried games seals it: the collect's own draw; per process its list (the
     games it carried in, then its slice of the draw), the first 640 finished and the rest left in ``carried/NN.npz``.
     ``edit`` receives the parts before they are written and sealed."""
-    from chess_anti_engine.simple_rl.collect import CollectSettings, draw_openings
+    from chess_anti_engine.simple_rl.collect import CollectSettings, draw_openings, realised_eval_max_batch
 
     d, g, procs = phase.d / "collect", phase.g, phase.PROCS
     per, settings = 3840 // procs, CollectSettings(**phase.collect)
@@ -100,7 +100,8 @@ def _carry_collect(phase, edit=lambda parts: None) -> None:
         vmt._file(d / f"carried/{w:02d}.npz", json.dumps([g, w, ids]))
     seeds = [_seed("collect", g, "proc", i, "of", procs) for i in range(procs)]
     common = {"cuda_graphs": True, "evaluator_mode": "cuda_graphs", "buffer_full_flushes": 0,
-              "eval_chunk_rows_realised": 512, "eval_max_batch_realised": 4096}
+              # the capacity the collector sizes for these settings (VO's audit derives it the same way)
+              "eval_chunk_rows_realised": 512, "eval_max_batch_realised": realised_eval_max_batch(settings)}
     stats = {**common, "games": 3840, "rows": 3840, "policy_rows": 3840, "rows_by_search_budget": {"100": 3840},
              "mean_plies_after_book": 4.0, "wall_seconds": 250.0, "collect_procs": procs, "timing_independent": True,
              "procs_resumed": [], "procs_game_resumed": {}, "carried": parts["carried"],

@@ -16,9 +16,9 @@ RECORD = RECORDS / "2026-12-20-rl-scratch-vo-deeper-collection-second-look.md"
 # Measured on the sealed VN run, and what the record's figures rest on.
 LINEAGE_GIB, VN_TOTAL_S = 5.631, (24, 9237.3)
 PACE_S = (357.4, 384.9)  # M's, after VN's restart, and its whole mean
-# F's pace is an estimate: the seconds a generation of F takes above one of M, lowest and highest, by gumbel_target_batch.
-# 64 and 1 from the model of a whole collect the record describes, 0 a judgement.
-EXTRA_S = {64: (79, 152), 1: (229, 294), 0: (0, 15)}
+# F's pace is an estimate: the seconds a generation of F takes above one of M, lowest and highest, by (gumbel_target_batch,
+# topk). 64 and 1 at 16 from the model of a whole collect the record describes, 0 a judgement, topk 8 the same as 16.
+EXTRA_S = {(64, 16): (79, 152), (64, 8): (79, 152), (1, 16): (229, 294), (0, 16): (0, 15)}
 # GPU time alone: the simulated forwards and rows of one lockstep round of 128 boards, priced at 0.95 ms a forward and
 # 0.023 ms a row; by gumbel_target_batch, with the calls a ply.
 ROUND = {0: (0.069, 15.4, 5198), 256: (0.120, 18.3, 5330), 128: (0.160, 23.4, 5402), 64: (0.218, 30.9, 5381),
@@ -71,9 +71,9 @@ def _span(lo: float, hi: float, digits: int) -> str:
     return a if a == b else f"{a}–{b}"
 
 
-def _figures(batch: int) -> tuple[str, dict[str, str]]:
-    """The GPU hours of the generations, and each panel's cells and GPU hours, when F collects at ``batch``."""
-    paces = [{"M": m, "F": m + extra} for m, extra in zip(PACE_S, EXTRA_S[batch], strict=True)]
+def _figures(batch: int, topk: int) -> tuple[str, dict[str, str]]:
+    """The GPU hours of the generations, and each panel's cells and GPU hours, when F collects at ``batch`` and ``topk``."""
+    paces = [{"M": m, "F": m + extra} for m, extra in zip(PACE_S, EXTRA_S[batch, topk], strict=True)]
     hours = [sum(v["n"] * pace[k] for k, v in vo_checks.roster().items()) / 3600 for pace in paces]
     cell_h = sum(MINUTES.values()) / 2 / 60
     panels = {}
@@ -90,11 +90,12 @@ def test_the_registered_values_are_the_codes():
 
     table, jobs = vo_checks.roster(), [{"kind": "identity"}, *({"kind": "generation"} for _ in _jobs())]
     disk = vn_control.claim_bytes(jobs, {k: round(LINEAGE_GIB * 2**30) for k in table}) / 2**30
-    hours, panels = _figures(vo_checks.F_BATCH)  # a KeyError here: the batch has no estimate of its pace
+    hours, panels = _figures(vo_checks.F_BATCH, vo_checks.F_TOPK)  # a KeyError here: no estimate of F's pace
     assert _block() == {
         "Lines that run": ", ".join(table), "M": line("M"), "F": line("F"),
         "F_FLOOR` (F's `q_spread_floor`; M's is 1e-08)": str(vo_checks.F_FLOOR),
         "F_BATCH` (F's `gumbel_target_batch`; M's is 0)": str(vo_checks.F_BATCH),
+        "F_TOPK` (F's `topk`; M's is 16)": str(vo_checks.F_TOPK),
         "SMOKE_WAIVED` (no smoke was run)": str(vo_checks.SMOKE_WAIVED),
         "Elapsed time counted from generation": "375",
         "Generation jobs": str(len(_jobs())),
@@ -109,11 +110,12 @@ def test_the_registered_values_are_the_codes():
 def test_the_cost_of_every_candidate_is_the_codes():
     """The table the registered rows are taken from when F's two values are fixed: one row for each pair that may be."""
     text = _text()
-    rows = re.findall(r"^\| ([\d.]+), (\d+) \| [^|]+ \| \+?(\d+) to \+(\d+) \| ([\d.–]+) \| ([\d.–]+ / [\d.–]+) \|$", text, re.M)
-    assert {int(r[1]) for r in rows} == set(EXTRA_S)
-    for floor, batch, lo, hi, hours, panel in rows:
-        figures = _figures(int(batch))
-        assert (float(floor), int(lo), int(hi)) == (vo_search.FIXED_SCALE, *EXTRA_S[int(batch)])
+    rows = re.findall(r"^\| ([\d.]+), (\d+), (\d+) \| [^|]+ \| \+?(\d+) to \+(\d+) \| ([\d.–]+) \| ([\d.–]+ / [\d.–]+) \|$",
+                      text, re.M)
+    assert {(int(r[1]), int(r[2])) for r in rows} == set(EXTRA_S)
+    for floor, batch, topk, lo, hi, hours, panel in rows:
+        figures = _figures(int(batch), int(topk))
+        assert (float(floor), int(lo), int(hi)) == (vo_search.FIXED_SCALE, *EXTRA_S[int(batch), int(topk)])
         assert (hours, panel) == (figures[0], figures[1]["fixed"]), batch
         assert figures[1]["stock"] == "64 / 2.4"
 
