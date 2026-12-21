@@ -21,8 +21,7 @@ GSS_INTERIOR_RAW_VALUE_ARG: int
 # batch_descend_puct / _tb take the trailing stop_at_pending; required by ext_check.
 PUCT_STOP_AT_PENDING_ARG: int
 # start_gumbel_sims takes the trailing leaf_cache / leaf_cache_token / leaf_cache_tb_pieces
-# (the cross-ply leaf cache). NOT required by ext_check: passed only when the cache is on
-# (mcts/leaf_cache.require_extension refuses a build without it then). Absent on older builds.
+# (the cross-ply leaf cache); always passed, (None, 0, 0) without a cache; required by ext_check.
 GSS_LEAF_CACHE_ARG: int
 # Leaves with more legal moves than this are never cached; entries per set; largest capacity.
 LEAF_CACHE_MAX_LEGAL: int

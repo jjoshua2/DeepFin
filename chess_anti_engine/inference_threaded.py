@@ -509,6 +509,10 @@ class ThreadedDispatcher:
                     try:
                         load_target.load_state_dict(item.model.state_dict(), strict=True)
                         load_target.eval()
+                        # declared before the next search (chess_anti_engine/weights_generation.py)
+                        from chess_anti_engine.weights_generation import weights_changed
+
+                        weights_changed(load_target)
                     except BaseException as primary_exc:
                         logger.warning(
                             "dispatcher strict-load model update failed (%r); "

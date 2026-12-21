@@ -826,6 +826,12 @@ class DirectGPUEvaluator(LocalModelEvaluator):
     must consume results before the next ``evaluate_encoded`` call.
     """
 
+    # Per-call counters and a timing, not settings: every other plain attribute is a setting that enters the
+    # cross-ply leaf cache's network token (mcts/leaf_cache.py), e.g. ``_input_bf16``.
+    LEAF_CACHE_VOLATILE_ATTRS = frozenset({
+        "_chunked_forwards", "_forward_chunks", "_eager_relations_forwards", "warm_steady_call_s",
+    })
+
     def __init__(
         self,
         model: torch.nn.Module,

@@ -263,6 +263,16 @@ _StartGumbelTrailingArgs = tuple[
     object, int, int,
 ]
 _LeafCacheArgs = tuple[object, int, int]
+# Evaluator classes already warned about (leaf_cache_unidentified="off"): one warning each per process.
+_LEAF_CACHE_UNIDENTIFIED_WARNED: set[str] = set()
+
+
+def _warn_leaf_cache_unidentified(evaluator: object) -> None:
+    name = f"{type(evaluator).__module__}.{type(evaluator).__qualname__}"
+    if name in _LEAF_CACHE_UNIDENTIFIED_WARNED:
+        return
+    _LEAF_CACHE_UNIDENTIFIED_WARNED.add(name)
+    _log.warning("leaf cache: cannot identify the network behind %s; searching without the cache", name)
 _NO_LEAF_CACHE: _LeafCacheArgs = (None, 0, 0)
 
 
@@ -1198,6 +1208,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     leaf_cache_entries: int = 0,
+    leaf_cache_unidentified: Literal["raise", "off"] = "raise",
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
@@ -1234,6 +1245,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     leaf_cache_entries: int = 0,
+    leaf_cache_unidentified: Literal["raise", "off"] = "raise",
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
@@ -1269,6 +1281,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     leaf_cache_entries: int = 0,
+    leaf_cache_unidentified: Literal["raise", "off"] = "raise",
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
@@ -1366,11 +1379,16 @@ def run_gumbel_root_many_c(
     ``leaf_cache_entries``
         Capacity of the cross-ply leaf cache (``mcts/leaf_cache.py``,
         ``LeafEvalCache`` in ``_mcts_tree.c``). 0 (default) = off: the C search
-        is handed exactly the arguments it always was. > 0: leaves whose
-        encoded input the same network evaluated in an earlier search (or
-        earlier in this one) are answered from the cache, kept per network and
-        bound to its identity on every call, so a net swap can never be served
-        stale results. EXECUTION-ONLY: a hit keeps its place in the batch and
+        is handed ``(None, 0, 0)`` for the cache's three trailing arguments and
+        runs as it did before the cache existed. > 0: leaves whose encoded input
+        the same network evaluated in an earlier search (or earlier in this
+        one) are answered from the cache, kept per network and bound to its
+        identity on every call. Code that changes the weights in place must
+        call ``leaf_cache.weights_changed`` between searches (the contract in
+        ``mcts/leaf_cache.py``). An evaluator whose network cannot be
+        identified is refused, unless ``leaf_cache_unidentified="off"`` asks
+        for the search to run without the cache instead (one warning per
+        evaluator class). EXECUTION-ONLY: a hit keeps its place in the batch and
         only loses its row, so with an evaluator that gives a row the same
         output in any batch the search is identical with the cache on or off,
         at every ``target_batch``; the evaluator sees fewer rows, and no
@@ -1459,15 +1477,28 @@ def run_gumbel_root_many_c(
             "compute_relations sends beside them; turn one of the two off"
         )
 
+    if leaf_cache_unidentified not in ("raise", "off"):  # untyped callers
+        raise ValueError(f"leaf_cache_unidentified must be 'raise' or 'off', got {leaf_cache_unidentified!r}")  # pyright: ignore[reportUnreachable]
+    _use_leaf_cache = bool(leaf_cache_entries)
+
     def _leaf_cache_args(transport: str) -> _LeafCacheArgs | None:
         # Read on EVERY call: the token binds this search's results to the
         # network the evaluator runs NOW (see mcts/leaf_cache.py).
-        if not leaf_cache_entries:
+        nonlocal _use_leaf_cache
+        if not _use_leaf_cache:
             return None
-        return _leaf_cache.start_args(
-            eval_impl, capacity=leaf_cache_entries, policy_temp=float(getattr(cfg, "policy_temp", 1.0)),
-            transport=transport, tb_probe=tb_probe,
-        )
+        try:
+            return _leaf_cache.start_args(
+                eval_impl, capacity=leaf_cache_entries, policy_temp=float(getattr(cfg, "policy_temp", 1.0)),
+                transport=transport, tb_probe=tb_probe,
+            )
+        except _leaf_cache.UnidentifiableNetwork:
+            if leaf_cache_unidentified == "raise":
+                raise
+            # The engine's choice: a search without the cache beats a failed move.
+            _use_leaf_cache = False
+            _warn_leaf_cache_unidentified(eval_impl)
+            return None
     _t_init = 0.0
     _t_prepare = 0.0
     _t_gpu = 0.0

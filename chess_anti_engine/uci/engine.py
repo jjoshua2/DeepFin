@@ -3749,6 +3749,11 @@ class Engine:
             return
         self._options.gumbel_leaf_cache = n
         self._worker.set_gumbel_leaf_cache_entries(n)
+        if n > 0 and not self._worker.leaf_cache_identifiable():
+            _println(
+                "info string GumbelLeafCache: the current evaluator's network cannot be identified "
+                "(multi-GPU, failover or AOT evaluator); searching without the cache"
+            )
 
     def _set_clock_batch_margin_sigmas(self, value: str) -> None:
         try:

@@ -229,9 +229,10 @@ class CollectSettings:
     # process, 0 (default) = off. > 0: a leaf whose encoded input this process's network evaluated in an earlier
     # search is answered from the cache instead of the network. EXECUTION-ONLY: a hit keeps its place in its batch and
     # only loses its row, so the searches, games and rows are the ones the cache-off collect makes (with a forward that
-    # gives a row the same output in any batch); the network sees about a fifth fewer rows. The cache is bound to the
-    # network's identity on every search and emptied when it changes. leaf_cache.DEFAULT_CAPACITY (16,384, ~9.4 MB) holds
-    # about two plies of a 128-board process. Banked per process as ``leaf_cache`` (counter deltas, zero when off).
+    # gives a row the same output in any batch). How many fewer rows the network sees depends on the search shape,
+    # mostly on tree_reuse (docs/simple_rl_loop.md, "Leaf cache"). The cache is bound to the network's identity on every
+    # search and emptied when it changes. leaf_cache.DEFAULT_CAPACITY (16,384, ~9.4 MB) holds about two plies of a
+    # 128-board process. Banked per process as ``leaf_cache`` (counter deltas, zero when off).
     gumbel_leaf_cache_entries: int = 0
     # Games that outlive a generation (selfplay/carry.py). False (default) = off: a collect deals ``games`` openings and
     # plays every one to its end, the last ones on emptying boards. True: every board stays occupied until ``games``

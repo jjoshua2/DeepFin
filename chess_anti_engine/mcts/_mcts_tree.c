@@ -1639,10 +1639,11 @@ static inline int stored_append_terminal(StoredPrepState *s,
 
 /* ---- Cross-ply leaf evaluation cache (LeafEvalCache) ---------------------
  *
- * About a fifth of the leaves a self-play search evaluates have exactly the
- * encoded input of a leaf evaluated one or two plies earlier (the previous
- * search looked at the same continuations). This cache keeps the network's
- * answer for such leaves so the next search does not send them again.
+ * Some of the leaves a self-play search evaluates have exactly the encoded
+ * input of a leaf evaluated one or two plies earlier (the previous search
+ * looked at the same continuations); how many depends on the search shape
+ * (docs/simple_rl_loop.md). This cache keeps the network's answer for such
+ * leaves so the next search does not send them again.
  *
  * WHAT A HIT DOES. Nothing different to the search: the leaf stays in its batch
  * (same path, same virtual loss, backed up in the same order by the same finish
@@ -1658,7 +1659,10 @@ static inline int stored_append_terminal(StoredPrepState *s,
  *     evaluator's model weights, the policy temperature and the transport on
  *     EVERY search). Entries carry it, a search only reads and writes entries
  *     of its own token, and start_gumbel_sims empties the cache when the token
- *     changes. A hit across a net swap is impossible, not merely unlikely;
+ *     changes. The token is only as good as Python's view of the weights:
+ *     mcts/leaf_cache.py states what it follows and the contract for code that
+ *     changes weights in place (weights_changed(), and only between searches:
+ *     the token is bound when a search starts);
  *   - the fingerprint of the board (position, rule-50 clock, history window),
  *     which picks the set;
  *   - a 128-bit digest of the ENCODED ROW actually written for the network
@@ -1673,6 +1677,11 @@ static inline int stored_append_terminal(StoredPrepState *s,
  * moves than LEC_MAX_LEGAL, and tablebase-eligible leaves (castling == 0 and at
  * most lec_tb_pieces men, the subset get_pending_tb_leaves hands the probe,
  * whose WDL Python overrides), are never cached or served.
+ *
+ * ENCODING with a cache is sequential (lec_encode_batch: a leaf's row depends
+ * on the hits before it), while the cache-off path encodes with OpenMP. The
+ * collect runs one OpenMP thread, so it costs nothing there; an engine with
+ * several OpenMP threads encodes large batches more slowly with the cache on.
  *
  * COUNTERS are process-wide (leaf_cache_counters()), like tt_stats(). */
 #define LEC_WAYS 4
@@ -8660,10 +8669,10 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
         Py_DECREF(m);
         return NULL;
     }
-    /* 1 = start_gumbel_sims takes the optional trailing leaf_cache /
-     * leaf_cache_token / leaf_cache_tb_pieces (the cross-ply leaf cache). NOT
-     * required by ext_check: Python passes them only when the cache is on, and
-     * refuses a build without this marker then (mcts/leaf_cache.py). */
+    /* 1 = start_gumbel_sims takes the trailing leaf_cache / leaf_cache_token /
+     * leaf_cache_tb_pieces (the cross-ply leaf cache). Python always passes them,
+     * (None, 0, 0) without a cache, and ext_check requires this marker (and the
+     * cache's other symbols), like GSS_INTERIOR_RAW_VALUE_ARG. */
     if (PyModule_AddIntConstant(m, "GSS_LEAF_CACHE_ARG", 1) < 0 ||
         PyModule_AddIntConstant(m, "LEAF_CACHE_MAX_LEGAL", LEC_MAX_LEGAL) < 0 ||
         PyModule_AddIntConstant(m, "LEAF_CACHE_WAYS", LEC_WAYS) < 0 ||

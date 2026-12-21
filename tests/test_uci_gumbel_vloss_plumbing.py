@@ -253,4 +253,47 @@ def test_the_leaf_cache_knob_reaches_the_search(monkeypatch: Any) -> None:
     assert _capture_chunk_kwargs(monkeypatch, _bare_worker(vloss_weight=3))["leaf_cache_entries"] == 0
     worker = _bare_worker(vloss_weight=3)
     worker.set_gumbel_leaf_cache_entries(777)
-    assert _capture_chunk_kwargs(monkeypatch, worker)["leaf_cache_entries"] == 777
+    kwargs = _capture_chunk_kwargs(monkeypatch, worker)
+    assert kwargs["leaf_cache_entries"] == 777
+    # An evaluator the cache cannot identify must cost the engine its cache, never its move.
+    assert kwargs["leaf_cache_unidentified"] == "off"
+
+
+class _DispatcherShaped:
+    """Shaped like ``DegradingMultiGPUDispatcher``: the networks sit in ``_evals``, which the cache's identity
+    walk does not follow, so the network behind it cannot be identified."""
+
+    def __init__(self) -> None:
+        self._evals = [object(), object()]
+        self.rows = 0
+
+    def evaluate_encoded(self, x: Any, relations: Any = None, **_kw: Any) -> tuple[Any, Any]:
+        del relations
+        from chess_anti_engine.moves import POLICY_SIZE
+
+        self.rows += len(x)
+        return np.zeros((len(x), POLICY_SIZE), np.float32), np.zeros((len(x), 3), np.float32)
+
+
+def test_an_unidentifiable_evaluator_searches_without_the_cache(monkeypatch: Any, caplog: Any) -> None:
+    """The real chunk and the real C search (no stub of the entry point): with the cache on and an evaluator
+    the cache cannot identify, every chunk searches (the evaluator answers leaves), the cache counters do not
+    move, and the engine warns once, not once per move."""
+    import logging
+
+    from chess_anti_engine.mcts import gumbel_c
+    from chess_anti_engine.mcts._mcts_tree import leaf_cache_counters
+
+    monkeypatch.setattr(gumbel_c, "_LEAF_CACHE_UNIDENTIFIED_WARNED", set())
+    worker = _bare_worker(vloss_weight=3, leaf_cache=4096)
+    ev = _DispatcherShaped()
+    before = dict(leaf_cache_counters())
+    with caplog.at_level(logging.WARNING, logger=gumbel_c.__name__):
+        for _ in range(3):
+            worker._run_gumbel_chunk(8, startpos(), None, evaluator=ev)
+            worker._tree = None
+            worker._root_id = None
+    assert ev.rows > 0, "the search never reached the evaluator"
+    assert dict(leaf_cache_counters()) == before
+    warnings = [r for r in caplog.records if "cannot identify the network" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in caplog.records]

@@ -224,7 +224,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `VLStopAtPending` | check | false | `UseVL` on one GPU only. On: one batch in flight, ended by the first leaf that is already waiting in it, so no leaf is evaluated or counted twice; `VLGather` is then a cap that is rarely reached. For small node budgets: many small batches, so far fewer nodes per second (see below). | search helper |
 | `MaxBatch` | spin 64..8192 | 1024 | GPU evaluator batch. | evaluator |
 | `EvalCacheEntries` | spin 0..1048576 | 0 | Eval cache entries; 0 = off. Keep 0 on a GPU (section 9). | evaluator |
-| `GumbelLeafCache` | spin 0..1048576 | 0 | Classic Gumbel search only: entries of a cache of network results kept across moves; 0 = off. Answers a leaf whose input the same network already evaluated; the search is the same, the network sees fewer rows. Emptied when the network changes. | no |
+| `GumbelLeafCache` | spin 0..1048576 | 0 | Classic Gumbel search only: entries of a cache of network results kept across moves; 0 = off. Answers a leaf whose input the same network already evaluated; the search is the same, the network sees fewer rows. Emptied when the network changes. With an evaluator whose network it cannot identify (multi-GPU, failover pool, AOT) the search runs without it: one `info string` at `setoption`, one log warning. Encoding is single-threaded while it is on. | no |
 | `MultiPV` | spin 1..256 | 1 | Number of `info` lines (PVs) reported. | no |
 | `UCI_ShowWDL` | check | false | Add `wdl` to `info` lines. | no |
 | `MoveOverheadMs` | spin 0..5000 | 30 | Subtracted from every deadline; in clock games the answer, including the watchdog's last-moment answer, is out this long before the clock runs out (sections 5 and 8). | no |
