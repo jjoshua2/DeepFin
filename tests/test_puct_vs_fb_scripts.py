@@ -12,14 +12,17 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
+import chess
 import pytest
 
-from tests.test_gpf_fair_play_scripts import STUB, _book, _sha
+from tests.test_gpf_fair_play_scripts import STUB, _book, _gone, _sha
 
 NAME = "2026-12-21-puct-vs-fb-equal-nodes"
 EXPERIMENTS = Path(__file__).resolve().parents[1] / "docs" / "experiments"
@@ -32,6 +35,17 @@ GPF_READER_SHA = "6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835
 
 STRONG = [1, 1, 0, 1]   # pair scores 1 and 0.5: PUCT far ahead, with spread
 EVEN = [1, 0, 0, 1]     # every pair 0.5
+# GPF's reader, slowed: it waits for the test before it reads, so that a stop can be sent while a played cell is read
+SLOW_READER = r'''
+import os, runpy, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+open(os.path.join(here, "reading.started"), "w").close()
+deadline = time.monotonic() + 60
+while not os.path.exists(os.path.join(here, "reading.go")) and time.monotonic() < deadline:
+    time.sleep(0.05)
+sys.argv[0] = os.path.join(here, "gpf_read_real.py")
+runpy.run_path(sys.argv[0], run_name="__main__")
+'''
 
 
 def _seat(name: str) -> str:
@@ -39,6 +53,22 @@ def _seat(name: str) -> str:
     found = re.findall(rf'(?m)^{name}="([^"]+)"', LAUNCHER.read_text(encoding="utf-8"))
     assert len(found) == 1, name
     return found[0]
+
+
+def _cells() -> list[str]:
+    """The launcher's CELLS entries: name, nodes, book, pairs, floor, wall limit in seconds."""
+    found = re.findall(r"(?m)^CELLS=\((.*)\)$", LAUNCHER.read_text(encoding="utf-8"))
+    assert len(found) == 1
+    return re.findall(r'"([^"]+)"', found[0])
+
+
+def _end_fen(line: str) -> str:
+    """The position a book line's opening leads to, as the harness banks it (``opening_fen``)."""
+    fen, _, moves = line.partition(" | ")
+    board = chess.Board(fen)
+    for move in moves.split():
+        board.push_uci(move)
+    return board.fen()
 
 
 def _digest(line: str) -> str:
@@ -135,6 +165,32 @@ class Rig:
         self.plan_file.write_text(json.dumps({("smoke/" if name.startswith("S") else "cells/") + name: c
                                               for name, c in cells.items()}))
 
+    def launch(self, stage: str) -> subprocess.Popen[bytes]:
+        """Start the launcher in a session of its own, so that its process group is the record's stop target."""
+        self.calls_file.write_text("")
+        return subprocess.Popen(["bash", str(self.launcher)], env={**self.env, "STAGE": stage}, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def start(self, stage: str) -> subprocess.Popen[bytes]:
+        """Launch, and wait until the harness that plays on and its child are up."""
+        process = self.launch(stage)
+        deadline = time.monotonic() + 120
+        while not self.pids():
+            assert process.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        return process
+
+    def pids(self) -> list[int]:
+        """The last harness that played on, and its child."""
+        text = self.pids_file.read_text() if self.pids_file.exists() else ""
+        return [int(pid) for pid in text.split()] if text.endswith("\n") else []
+
+    def openings(self, cell: str) -> list[str]:
+        """The opening position of every game a cell played, in order."""
+        rows = [json.loads(x) for x in (self.out / cell / "games.jsonl").read_text().splitlines()]
+        return [r["opening_fen"] for r in rows if "opening_fen" in r]
+
     def stage(self, name: str) -> int:
         self.calls_file.write_text("")
         done = subprocess.run(["bash", str(self.launcher)], env={**self.env, "STAGE": name}, capture_output=True,
@@ -184,8 +240,17 @@ def test_a_run_plays_two_smokes_then_both_cells_and_decides(rig: Rig) -> None:
     assert rig.played() == []
     assert rig.stage("smoke") == 0, rig.said
     assert rig.played() == ["smoke/S100 nodes=100 games=2 weight=1", "smoke/S256 nodes=256 games=2 weight=1"]
+    pace = rig.read("smoke/pace.json")
+    assert (pace["P_100"]["cell_nodes"], pace["P_256"]["cell_nodes"]) == (100, 256)
+    assert (pace["P_100"]["wall_limit_hours"], pace["P_256"]["wall_limit_hours"]) == (8.0, 8.0)
     assert rig.stage("run") == 0, rig.said
     assert rig.played() == ["cells/P_100 nodes=100 games=400 weight=1", "cells/P_256 nodes=256 games=200 weight=1"]
+    # each cell played its own book from its first line, each opening once with each colour
+    book = {name: (rig.out / f"book_{name}.txt").read_text().splitlines() for name in ("100", "256", "smoke")}
+    for cell, lines in (("smoke/S100", book["smoke"][:1]), ("smoke/S256", book["smoke"][1:2]),
+                        ("cells/P_100", book["100"][:200]), ("cells/P_256", book["256"][:100])):
+        assert rig.openings(cell) == [_end_fen(x) for x in lines for _ in (0, 1)], cell
+    assert len(set(rig.openings("cells/P_100")) | set(rig.openings("cells/P_256"))) == 300
     head = json.loads((rig.out / "cells" / "P_256" / "games.jsonl").read_text().splitlines()[0])["settings"]
     assert head["options_b"]["MinibatchSize"] == "1"
     assert head["options_b"]["QSpreadFloor"] == "2.0"
@@ -225,6 +290,105 @@ def test_a_p_100_that_rules_out_clearly_ahead_skips_p_256_by_the_futility_rule(r
     assert rig.stage("run") == 0, rig.said   # started again: nothing is played, the same verdict
     assert rig.played() == []
     assert rig.read("decision.json") == decision
+
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_stopped_launcher_leaves_no_process_and_a_cell_without_a_reading(rig: Rig, name: str) -> None:
+    """GPF's stop test, on this launcher. The cut P_100 holds 150 complete pairs, enough for a reading had a wall limit
+    ended it; cut by a stop it has none, and the launcher refuses to start the stage again until it is moved aside."""
+    rig.plan(P_100={"scores": STRONG, "pairs": 150})
+    assert rig.stage("setup") == 0, rig.said
+    assert rig.stage("smoke") == 0, rig.said
+    launcher = rig.start("run")
+    try:
+        pids = rig.pids()
+        assert rig.stage("run") == 2
+        assert "another launcher" in rig.said
+        assert rig.played() == []
+        launcher.send_signal(getattr(signal, name))
+        assert launcher.wait(60) == 143
+    finally:
+        if launcher.poll() is None:
+            assert launcher.pid > 1
+            os.killpg(launcher.pid, signal.SIGKILL)
+            launcher.wait()
+    assert len(pids) == 2
+    assert all(map(_gone, pids))
+    cut = rig.out / "cells" / "P_100"
+    assert not (cut / "read.json").exists()
+    assert not (rig.out / "readings" / "P_100.json").exists()
+    code, reading = _read_cell(cut, 100, 200, 100)
+    assert (code, reading["verdict"]) == (1, "UNREAD")
+    assert reading["invalid"][0] == "exit code 143"
+    (cut / "match.rc").write_text("124\n")   # the control: the same files under a wall limit read
+    assert _read_cell(cut, 100, 200, 100)[0] == 0
+    rig.plan(P_100={"scores": STRONG})   # were it replayed, the cell would end at once rather than play on
+    assert rig.stage("run") == 2
+    assert "exists without a reading" in rig.said
+    assert rig.played() == []
+
+
+def test_a_stop_while_a_played_cell_is_read_is_held_until_its_reading_is_banked(rig: Rig) -> None:
+    """The record's stop (TERM to the launcher's process group) arrives while P_100's reading is being written: the
+    reading is banked first, then the launcher stops with 143, and a restart goes on with P_256."""
+    rig.plan(P_100={"scores": STRONG, "seconds": 0.01}, P_256={"scores": STRONG, "seconds": 0.01})
+    assert rig.stage("setup") == 0, rig.said
+    assert rig.stage("smoke") == 0, rig.said
+    reader = rig.out / "gpf_read.py"   # its hash was checked at setup; the slowed copy runs it unchanged
+    (rig.out / "gpf_read_real.py").write_bytes(reader.read_bytes())
+    reader.write_text(SLOW_READER)
+    launcher = rig.launch("run")
+    try:
+        deadline = time.monotonic() + 120
+        while not (rig.out / "reading.started").exists():
+            assert launcher.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert launcher.pid > 1
+        os.killpg(launcher.pid, signal.SIGTERM)
+        time.sleep(0.5)
+        assert launcher.poll() is None   # held: neither the launcher nor the reader has ended
+        (rig.out / "reading.go").touch()
+        assert launcher.wait(60) == 143
+    finally:
+        if launcher.poll() is None:
+            os.killpg(launcher.pid, signal.SIGKILL)
+            launcher.wait()
+    assert rig.played() == ["cells/P_100 nodes=100 games=400 weight=1"]
+    assert rig.read("readings/P_100.json")["verdict"] == "PUCT STRONGER"
+    assert rig.read("readings/P_100.json") == rig.read("cells/P_100/read.json")
+    assert sorted(x.name for x in (rig.out / "readings").iterdir()) == ["P_100.json"]
+    assert rig.stage("run") == 0, rig.said
+    assert rig.played() == ["cells/P_256 nodes=256 games=200 weight=1"]
+    assert rig.read("decision.json")["word"] == "PUCT CLEARLY AHEAD"
+
+
+def test_the_machine_check_runs_before_every_cell_and_a_refusal_ends_the_stage_with_8(rig: Rig) -> None:
+    """PF_GUARD (the bank's check of HOLD, CPU-QUIET, VO and the speed qualification) is run with the cell's name before
+    anything of it is played; a refusal plays nothing and exits 8, so the stage may be started again."""
+    log, block, guard = rig.root / "guard.log", rig.root / "guard.block", rig.root / "guard"
+    guard.write_text(f'#!/bin/bash\necho "$1" >> {log}\n[ ! -e {block} ] || [ "$(cat {block})" != "$1" ]\n')
+    guard.chmod(0o755)
+    rig.env["PF_GUARD"] = str(guard)
+    rig.plan(P_100={"scores": STRONG, "seconds": 0.01}, P_256={"scores": STRONG, "seconds": 0.01})
+    assert rig.stage("setup") == 0, rig.said
+    assert not log.exists()
+    block.write_text("S256")
+    assert rig.stage("smoke") == 8
+    assert rig.played() == ["smoke/S100 nodes=100 games=2 weight=1"]
+    assert "refused before S256" in rig.said
+    block.write_text("P_256")
+    assert rig.stage("smoke") == 0, rig.said
+    assert rig.played() == ["smoke/S256 nodes=256 games=2 weight=1"]
+    assert rig.stage("run") == 8
+    assert rig.played() == ["cells/P_100 nodes=100 games=400 weight=1"]
+    assert "refused before P_256" in rig.said
+    assert rig.stage("run") == 8
+    assert rig.played() == []
+    block.unlink()
+    assert rig.stage("run") == 0, rig.said
+    assert rig.played() == ["cells/P_256 nodes=256 games=200 weight=1"]
+    assert log.read_text().split() == ["S100", "S256", "S256", "P_100", "P_256", "P_256", "P_256"]
 
 
 def test_setup_takes_the_net_of_vo_s_next_main_line_and_refuses_without_one(rig: Rig) -> None:
@@ -273,6 +437,12 @@ def test_a_gate_refusal_is_tried_again_and_then_ends_the_stage_with_8(rig: Rig) 
 
 
 # --- the rule alone ------------------------------------------------------------------------------------
+
+
+def _read_cell(cell: Path, nodes: int, pairs: int, floor: int) -> tuple[int, dict[str, Any]]:
+    done = subprocess.run([sys.executable, str(READER), str(cell), str(nodes), str(pairs), str(floor), "pucv", _seat("PUCT"),
+                           "gumbel", _seat("FB")], capture_output=True, text=True, check=False)
+    return done.returncode, json.loads(done.stdout)
 
 
 def _reading(path: Path, at: int, elo: tuple[float, float, float], **over: Any) -> Path:
@@ -352,6 +522,19 @@ def test_a_p_256_skipped_by_the_futility_rule_is_not_unread(tmp_path: Path) -> N
     code, out = _decide(tmp_path, _reading(tmp_path / "a.json", 100, (60, 20, 100)),
                         _reading(tmp_path / "b.json", 256, (90, 50, 130), verdict="UNREAD"))
     assert (code, out["word"]) == (1, "UNREAD")
+
+
+def test_the_smoke_pace_is_reported_against_f_in_sb_and_the_wall_limits(tmp_path: Path) -> None:
+    s100 = _reading(tmp_path / "s100.json", 100, (0, 0, 0), verdict="SMOKE OK", seconds_per_game=40.0)
+    s256 = _reading(tmp_path / "s256.json", 256, (0, 0, 0), verdict="SMOKE OK", seconds_per_game=160.0,
+                    seconds_per_full_move={"a": {"mean": 0.599, "median": 0.5}, "b": {"mean": 0.715, "median": 0.7}})
+    done = subprocess.run([sys.executable, str(TOOL), "pace", str(s100), str(s256), *_cells()], capture_output=True,
+                          text=True, check=True)
+    out = json.loads(done.stdout)
+    assert (out["P_100"]["hours_at_this_pace"], out["P_100"]["wall_limit_hours"]) == (4.44, 8.0)   # 400 games of 40 s
+    assert out["P_100"]["past_its_wall_limit"] is False
+    assert (out["P_256"]["hours_at_this_pace"], out["P_256"]["past_its_wall_limit"]) == (8.89, True)   # 200 games of 160 s
+    assert (out["fb_256_over_f_256_in_sb"], out["puct_256_over_puct_256_in_sb"]) == (5.0, 1.0)
 
 
 # --- the FB seat reaches the search that consumes it -----------------------------------------------------

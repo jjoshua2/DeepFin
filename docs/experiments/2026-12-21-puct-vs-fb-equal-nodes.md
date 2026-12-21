@@ -60,11 +60,17 @@ evaluator that it changes. The engine was driven through its real command path (
 | **FB** | **28** | **61** | **1** | **2.0** |
 
 The counts are the halving schedule's own: 16 candidates, four rounds, 1 + 3 + 7 + 16 reps at 100 nodes and 4 + 8 + 16 + 32 at
-256, plus the root. The engine's reply to the option is the bare `info string MinibatchSize set to 1`, which is its statement
-that the option reaches the live search on the `gumbel` path (off it, the reply says `NO EFFECT`). GPF's reader requires
-that reply, and the `path=gumbel` line, in every cell.
-[`tests/test_puct_vs_fb_scripts.py`](../../tests/test_puct_vs_fb_scripts.py) repeats the count from the seat string as the
-launcher registers it, so a seat registered without the option fails there.
+256, plus the root. **This count is the take-effect evidence.**
+[`tests/test_puct_vs_fb_scripts.py`](../../tests/test_puct_vs_fb_scripts.py) repeats it from the seat string as the launcher
+registers it, at the pinned code, so a seat registered without the option, or an engine that stores the option and never
+applies it, fails there. The run executes that same code: PIN below, where `run_gumbel_root_many_c` has one call site in
+the engine and it passes the target batch.
+
+- **The engine's bare reply, `info string MinibatchSize set to 1`, proves less.** It says only that the seat is on the
+  `gumbel` path (off it, the reply says `NO EFFECT`): the engine prints it from the path alone, whether or not the value is
+  applied. GPF's reader requires that reply, and the `path=gumbel` line, in every cell, as a check of the path.
+- **No GPU-side observation of the realized target batch is banked.** As a sanity check that decides nothing, the smoke
+  reports FB's seconds a full move at 256 nodes against F's 0.143 s in SB's `P_256`, the same harness (below).
 
 ## The net
 
@@ -77,8 +83,9 @@ registered rule writes ([VO, what each outcome leads to](2026-12-20-rl-scratch-v
 | **F** (a clear gain, or the better point estimate without harm at 100) | F-447 | `d0d769c6af1b0755ab83a631113fdc0b26f8b5b4e717c7edf6fb67a0d3143970` |
 | **M** (every other outcome, UNREAD included) | M-447 | `92dfc3b9a92dc8c1826c58aa03fb006d394a0290f2d472032697f7319558bd08` |
 
-- Both hashes are those of the generations' own manifests (`outputs/model_avg/sha256`). Both files are banked beside the
-  launcher, and setup checks both before it copies the chosen one.
+- Both hashes are those of the generations' own manifests: the JSON key `outputs.model_avg.sha256` in each generation's
+  `train/manifest.json` (the `phase.json` beside it holds other digests). Both files are banked beside the launcher, and setup
+  checks both before it copies the chosen one.
 - **Setup refuses while VO's decision file is missing**, names neither F nor M, or is not the `fixed` panel's. It copies the
   decision into the run directory and writes `net.json` (the line, the generation, the net's hash, VO's basis and the hash
   of the decision file). Nothing later reads VO's file again.
@@ -90,8 +97,8 @@ registered rule writes ([VO, what each outcome leads to](2026-12-20-rl-scratch-v
 |---|---:|---:|---:|---:|---|
 | smoke `S100` | 100 | 1 (2) | – | 30 min | `smoke`, line 1 |
 | smoke `S256` | 256 | 1 (2) | – | 30 min | `smoke`, line 2 |
-| **`P_100`** | 100 | 200 (400) | 100 | 5 h | `100` |
-| **`P_256`** | 256 | 100 (200) | 50 | 6 h | `256` |
+| **`P_100`** | 100 | 200 (400) | 100 | 8 h | `100` |
+| **`P_256`** | 256 | 100 (200) | 50 | 8 h | `256` |
 
 - **The sizes are the design note's** (C5: 200 pairs at 100, 100 at 256). 100 nodes is the collector's full-search budget;
   256 is the house's deciding depth.
@@ -189,6 +196,14 @@ both bare), the two path lines, the PUCT counts line on every full PUCT move, th
 It is the first time this FB seat meets the real engine on the GPU. A smoke that fails stops the run before any counted
 game; anything further is a dated amendment. Its games are never counted.
 
+**The smoke's pace, reported and deciding nothing** (`pf_tool.py pace`, written to `smoke/pace.json` and printed). It gives
+each seat's mean and median seconds a full move at 100 and at 256 nodes, and **FB's at 256 over F's 0.143 s** in SB's `P_256`
+(PUCT's over its 0.599 s there). FB made 61 evaluator calls a 256-node move against F's 7 in the CPU count, so it is expected
+to be the slower seat; a ratio near 1 would be worth a look, and says so in the report, but changes no rule. It also projects
+each counted cell's hours from the smoke's seconds a game and flags a projection past the cell's wall limit. One pair a node
+count on a shared machine is a rough pace, nothing more: the run goes on either way, and a cell stopped at its wall limit is
+read as registered.
+
 ## Validity
 
 GPF's reader's rules, unchanged ([GP, validity](2026-12-18-uci-gumbel-vs-puct-play.md#validity) and
@@ -201,13 +216,13 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 
 ## GPU time
 
-| Part | Games | Expected | Wall limit |
-|---|---:|---:|---:|
-| smoke | 4 | 3 min | 1 h |
-| `P_100` | 400 | 2.6 h (2.0–3.4) | 5 h |
-| `P_256`, only if `P_100` passes the futility rule | 200 | 2.9 h (2.4–3.6) | 6 h |
-| **Total, `P_256` skipped** | 404 | **about 2.65 h (2.0–3.5)** | **6 h** |
-| **Total, `P_256` played** | 604 | **about 5.5 h (4.5–7)** | **12 h** |
+| Part | Games | Expected | At the per-call upper bound | Wall limit |
+|---|---:|---:|---:|---:|
+| smoke | 4 | 3 min | 3 min | 1 h |
+| `P_100` | 400 | 2.6 h (2.0–3.4) | 4.3 h | 8 h |
+| `P_256`, only if `P_100` passes the futility rule | 200 | 2.9 h (2.4–3.6) | 4.9 h | 8 h |
+| **Total, `P_256` skipped** | 404 | **about 2.65 h (2.0–3.5)** | 4.4 h | **9 h** |
+| **Total, `P_256` played** | 604 | **about 5.5 h (4.5–7)** | 9.3 h | **17 h** |
 
 - **Expected cost under the futility rule**: 2.65 h + 2.9 h × P(`P_256` is played), from 2.7 h at a true difference of 0 to
   5.55 h at +90 (the operating characteristics above). The rule was added at review so that the 256 cell's 2.9 hours are spent
@@ -218,6 +233,11 @@ error-level line from an engine's stderr. The decision adds the seat strings.
   in this engine an extra call costs a few milliseconds of fixed overhead. Taking 5–8 ms, FB takes about 0.4–0.6 s a move at
   256 and 0.2–0.3 s at 100, and PUCT about 0.25 s at 100. These are estimates; nothing is sized by them, and the smoke prints the
   first real pace.
+- **The per-call cost was never measured; the banked times bound it only from above.** F took 0.143 s a 256-node move with 7
+  calls, so a call costs at most about 20 ms. At that bound FB takes about 1.25 s a move at 256 and 0.57 s at 100, and the
+  cells about 4.3 h and 4.9 h (the column above). **The wall limits were raised at review, before any game, from 5 h and 6 h
+  to 8 h each**, so that both cells finish at the bound with room for longer games; a limit only caps the time, and the
+  expected cost is unchanged. A cell that still reaches its limit is read on the complete pairs it finished, as registered.
 - **The run must have the GPU alone.** The harness gates itself before each cell (memory under the idle ceiling, no
   utilisation, no other process holding the device); a refusal before the first game is not an attempt, is tried again every
   20 seconds for ten minutes, and then ends the stage with exit 8 so that it can be started again. No 256-node match runs beside
@@ -228,8 +248,8 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 
 | File | SHA256 |
 |---|---|
-| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `71458b5e9adf52be13f3d3014bf249713c24736c461a9164ad67926d9934cd1a` |
-| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision) | `255742f6d9feaf10856093ebad7e34cb4b91d7d054b71790e1b55d15ad8de342` |
+| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `8646ef810182f2599fd96dfbb7fbf56988154dac32b270aea9f6c804c851e38f` |
+| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision, smoke pace) | `bbc335bde56c1c1200a53ba7f555ef6fdda25ed6ba2d54c2b8382291f3dc07a9` |
 | [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) (GPF's reader) | `6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2` |
 
 - **PIN is `e0f9bc491`** (main when this was registered; it has GPF's reader and harness, `VLStopAtPending`, `QSpreadFloor` and
@@ -247,38 +267,51 @@ STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh
 
 - **setup** (CPU): reads VO's decision, copies the reader, the tool, VO's decision and the chosen net, writes the books, checks
   every hash above, writes `net.json`, and last `revision.txt`.
-- **smoke** (GPU): `S100`, then `S256`. **run** (GPU): refuses unless both smokes read SMOKE OK; plays `P_100`, then `P_256`
-  only if `pf_tool.py go256` on `P_100`'s banked reading says so (the futility rule), banks each reading in `readings/` as soon
-  as it is read, then writes `decision.json`.
+- **smoke** (GPU): `S100`, then `S256`, then the pace readout. **run** (GPU): refuses unless both smokes read SMOKE OK; plays
+  `P_100`, then `P_256` only if `pf_tool.py go256` on `P_100`'s banked reading says so (the futility rule), banks each reading
+  in `readings/` as soon as it is read, then writes `decision.json`.
+- **`PF_GUARD`** (optional): a command that the launcher runs with the cell's name before every cell it is about to play,
+  smokes included. A refusal plays nothing and ends the stage with exit 8. The coordinator's bank sets it to its machine check
+  (HOLD, CPU-QUIET, VO and the speed qualification), so the machine is checked again before `P_256`, hours after the launch.
 - **Each cell is one harness process**, the same command as GPF's with this record's seats, books and node counts:
   `--engine-a "$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile"` for both seats,
   `--label-a puct --label-b gumbel`, `--nodes N --games 2×pairs`, `--max-plies 600 --draw-rule threefold`,
   `--syzygy-adjudicate-path "$TB"`, and the game log, PGN, per-move CSV and per-move `info string` log banked in the cell's
   directory.
 - **Exit codes**: 0 the stage is done (`P_256` skipped by the futility rule included); 1 a smoke failed, or a cell is UNREAD;
-  2 refused, nothing played; 8 the GPU gate refused for ten minutes, so start the stage again; 143 stopped by TERM, INT or HUP
-  with nothing left running.
+  2 refused, nothing played; 8 the GPU gate refused for ten minutes, or `PF_GUARD` refused, so start the stage again; 143
+  stopped by TERM, INT or HUP with nothing left running.
 - **To stop it**: TERM to the launcher's process group, then wait for its lock, `flock "$O.lock" true`. The launcher ends the
-  harness's group (the harness and both engines) before it exits. A cut cell keeps its files and is UNREAD.
+  harness's group (the harness and both engines) before it exits. A cell cut while it is played keeps its files and gets no
+  reading, and the launcher refuses to start the stage again until it is moved aside (Recovery). **A stop that arrives once
+  the harness has finished is held until the cell's reading is written**: the reader runs with the three signals ignored, and
+  the reading is renamed into the cell's directory and into `readings/` before the launcher stops, so a played cell is never
+  left without its reading.
 - The coordinator's bank wraps these three stages with a hold file, a lock, hash checks of its copies against this record on
-  main, a wait for a free machine and the restart after exit 8. It is operations, not part of this record.
+  main, a wait for a free machine, the restart after exit 8 and its machine check before every stage start and, through
+  `PF_GUARD`, before every cell. It is operations, not part of this record.
 
 **Tested without the real engine or a GPU**
 ([`tests/test_puct_vs_fb_scripts.py`](../../tests/test_puct_vs_fb_scripts.py), in CI): the launcher through setup, smoke and
-run with GPF's stub in place of the harness; the net that VO's decision names, and a refusal without one; the books against
-an independent computation of the rule, and a refusal when a game was played from a book line; an UNREAD first cell that stops
-the run, also after a restart; a `P_100` that fails the futility rule, after which `P_256` is not played, the verdict is NOT
-CLEARLY AHEAD with the skip stated, exit 0, also after a restart; the futility check and the rule at their edges and with
-readings of other seats, and a skipped `P_256` against a missing or UNREAD one that was due; gate refusals; and FB's evaluator
-calls through the real command path, as above. The tests were checked against mutants of the code they guard; among them,
-a launcher that plays `P_256` despite a failing `P_100` fails the futility test.
+run with GPF's stub in place of the harness, and the openings each cell played (its own book from its first line, each line
+once with each colour); the net that VO's decision names, and a refusal without one; the books against an independent
+computation of the rule, and a refusal when a game was played from a book line; an UNREAD first cell that stops the run, also
+after a restart; a `P_100` that fails the futility rule, after which `P_256` is not played, the verdict is NOT CLEARLY AHEAD
+with the skip stated, exit 0, also after a restart; the futility check and the rule at their edges and with readings of other
+seats, and a skipped `P_256` against a missing or UNREAD one that was due; GPF's stop test (TERM, INT or HUP during `P_100`:
+exit 143, no process left, no reading, and a restart that refuses); a stop to the process group while `P_100` is read, which
+is held until its reading is banked; `PF_GUARD` before every cell and its refusal; the pace readout; gate refusals; and FB's
+evaluator calls through the real command path, as above. Each launcher defect below was made and fails a behaviour test, not
+only the hash pin: `P_256` on book 100; the never-resume refusal deleted; `P_256` played despite a failing `P_100`; the stop
+not held, or the reader not shielded, while a cell is read; no `PF_GUARD` before a counted cell.
 
 ## Recovery
 
 - Nothing is trained and nothing is rolled back.
 - `smoke` and `run` may be started again at any time. A cell with a banked reading is skipped; a banked UNREAD reading stops
   `run` there, before any later cell. **A cell directory without a reading stops the launcher**: a cell is never resumed. It is
-  moved aside under a dated note here, then the stage is started again, and the cell is played whole.
+  moved aside under a dated note here, then the stage is started again, and the cell is played whole. A stop no longer costs
+  a cell whose games had all been played: its reading is banked first.
 - If `P_100` is UNREAD, `P_256` is not played: the rule needs both, and what to replay is an amendment's question.
 - If `P_100` fails the futility rule, `P_256` is not played and the verdict is final: NOT CLEARLY AHEAD, not UNREAD. Playing
   `P_256` afterwards would be a new registration, not part of this one.

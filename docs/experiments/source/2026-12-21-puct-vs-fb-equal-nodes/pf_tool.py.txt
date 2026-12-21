@@ -14,6 +14,10 @@
         1 when P_100 has no valid reading.
     pf_tool.py decide <P_100 reading> <P_256 reading> <net.json> <PUCT seat> <FB seat>
         The registered rule. Exit 0 with a verdict (P_256 skipped by the futility rule included), 1 when UNREAD.
+    pf_tool.py pace <S100 reading> <S256 reading> <P_100 spec> <P_256 spec>
+        The smoke's pace, reported and deciding nothing: each seat's seconds a full move, FB's at 256 nodes against F's in
+        SB's P_256, and each counted cell's hours at the smoke's seconds a game against its wall limit. A spec is the
+        launcher's CELLS entry: name, nodes, book, pairs, floor, wall limit in seconds.
 
 Standard library only. The readings are those of GPF's reader (gpf_read.py), unchanged.
 """
@@ -25,6 +29,7 @@ CELLS = (("P_100", 100), ("P_256", 256))
 AHEAD_ELO = 40.0                                     # each point estimate must reach this, with each lower bound above 0
 NOTE_ELO = 80.0                                      # the design note's figure for putting the question to the owner
 GENERATION = 447
+F_256_S, PUCT_256_S = 0.143, 0.599                   # SB's P_256, same harness: F's and this PUCT seat's mean s a full move
 
 
 def digest(x):
@@ -142,6 +147,25 @@ def time_readout(r):
     return out
 
 
+def pace(s100, s256, *specs):
+    out = {}
+    for path, spec in zip((s100, s256), specs):
+        name, nodes, _, pairs, _, limit = spec.split()
+        r = load(path)
+        spg = r.get("seconds_per_game")
+        out[name] = {"smoke_nodes": r.get("nodes"), "cell_nodes": int(nodes), **time_readout(r),
+                     "hours_at_this_pace": round(spg * 2 * int(pairs) / 3600, 2) if spg else None,
+                     "wall_limit_hours": round(int(limit) / 3600, 2)}
+        out[name]["past_its_wall_limit"] = (out[name]["hours_at_this_pace"] or 0) > out[name]["wall_limit_hours"]
+    fb, puct = out["P_256"]["fb_mean_s"], out["P_256"]["puct_mean_s"]
+    out["fb_256_over_f_256_in_sb"] = round(fb / F_256_S, 2) if fb else None
+    out["puct_256_over_puct_256_in_sb"] = round(puct / PUCT_256_S, 2) if puct else None
+    out["note"] = ("One opening pair a node count, on a shared machine: reported, never deciding. F made 7 evaluator calls a "
+                   "256-node move and FB 61 in the CPU count, so FB is expected to be the slower; a cell past its wall limit "
+                   "is read on the complete pairs it finished, as registered.")
+    print(json.dumps(out, indent=1))
+
+
 def decide(p100, p256, net, puct, fb):
     readings = {name: load(path) for (name, _), path in zip(CELLS, (p100, p256))}
     ok = {name: valid(readings[name], n, puct, fb) for name, n in CELLS}
@@ -197,6 +221,8 @@ def main():
         go256(*rest)
     elif what == "decide" and len(rest) == 5:
         decide(*rest)
+    elif what == "pace" and len(rest) == 4:
+        pace(*rest)
     else:
         sys.exit(__doc__)
 
