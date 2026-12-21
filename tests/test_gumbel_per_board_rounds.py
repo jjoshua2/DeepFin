@@ -18,7 +18,11 @@ deterministic per-row evaluator:
 Each board draws its root noise from its own generator (`per_game_rng`) and
 the in-tree twofold rule keeps transposition donors inside a board's own root
 subtree, so a board's search cannot depend on the other boards in its batch;
-the evaluator's output depends only on the row it is given.
+the evaluator's output depends only on the row it is given. Both conditions are
+needed. Under the legacy any_twofold rule a donor can sit in another board's
+subtree when two boards hold the same position and history, and then a board's
+search depends on how far the other board has got, which the rounds change. On a
+GPU a row's output can depend on the rows that share its batch.
 """
 from __future__ import annotations
 
@@ -41,12 +45,13 @@ _TABLE = 4093
 
 
 class _RowEvaluator:
-    """Policy and WDL logits that are a function of the encoded row alone."""
+    """Policy and WDL logits that are a function of the encoded row alone. ``cap``
+    is the copying path's leaf-buffer cap (``search_leaf_row_cap``)."""
 
     supports_legal_bf16 = False
-    search_leaf_row_cap = None
 
-    def __init__(self) -> None:
+    def __init__(self, cap: int | None = None) -> None:
+        self.search_leaf_row_cap = cap
         rng = np.random.default_rng(20261220)
         self._pol = (rng.standard_normal((_TABLE, POLICY_SIZE)) * 2.0).astype(np.float32)
         self._wdl = (rng.standard_normal((_TABLE, 3)) * 1.5).astype(np.float32)
@@ -85,8 +90,11 @@ def _positions() -> list[chess.Board]:
 
 _BOARDS = _positions()
 # Budgets cycle through the production 16/100 pair and a few others, so the
-# boards' round schedules differ.
-_SIMS = [(16, 100, 64, 37, 200, 100)[i % 6] for i in range(len(_BOARDS))]
+# boards' round schedules differ, and through 9, 18, 19, 21 and 25: at topk 16
+# those are the only budgets up to 400 whose last round on a root of 16 or more
+# legal moves has fewer visits left than candidates x visits per candidate, so
+# the budget rule cuts its last rep short (on a 5-wide root, only 9).
+_SIMS = [(16, 100, 64, 37, 200, 9, 18, 19, 21, 25)[i % 10] for i in range(len(_BOARDS))]
 
 
 def _cfg() -> GumbelConfig:
@@ -96,34 +104,45 @@ def _cfg() -> GumbelConfig:
     )
 
 
-def _search(idx: list[int], *, per_board_rounds: bool, target_batch: int = 1):
-    """Search the boards `idx` together; returns per-board results and the tree's
-    leaf-batch count."""
-    ev = _RowEvaluator()
+def _run(boards: list[chess.Board], sims: list[int], seeds: list[int], *, per_board_rounds: bool,
+         target_batch: int = 1, cap: int | None = None) -> tuple[list[dict[str, Any]], int, _RowEvaluator]:
+    """Search ``boards`` together (board j with budget ``sims[j]`` and root noise from
+    ``default_rng(seeds[j])``); per-board results in order, the tree's leaf-batch
+    count and the evaluator."""
+    ev = _RowEvaluator(cap)
     tree = MCTSTree()
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(gumbel_c_mod, "_COMPILED_BATCH_BUCKETS", ())
         probs, acts, vals, _masks, tree, root_ids = run_gumbel_root_many_c(
-            None, [_BOARDS[i].copy() for i in idx], device="cpu", rng=np.random.default_rng(0),
+            None, [b.copy() for b in boards], device="cpu", rng=np.random.default_rng(0),
             cfg=_cfg(), evaluator=ev, target_batch=target_batch, vloss_weight=1, tree=tree,
-            root_node_ids=None, per_game_simulations=[_SIMS[i] for i in idx],
-            per_game_rng=[np.random.default_rng(1000 + i) for i in idx],
+            root_node_ids=None, per_game_simulations=list(sims),
+            per_game_rng=[np.random.default_rng(s) for s in seeds],
             per_board_rounds=per_board_rounds,
         )
-    out = {}
-    for j, i in enumerate(idx):
+    out = []
+    for j in range(len(boards)):
         rid = int(root_ids[j])
         actions, visits, q = tree.get_children_q(rid, 0.0)
         order = np.argsort(np.asarray(actions))
-        out[i] = {
+        out.append({
             "actions": np.asarray(actions)[order],
             "visits": np.asarray(visits)[order],
             "q": np.asarray(q)[order],
             "probs": np.asarray(probs[j]),
             "action": int(acts[j]),
             "value": float(vals[j]),
-        }
+            "solved": int(tree.get_solved_status(rid)),
+        })
     return out, int(tree.gumbel_eval_batches()), ev
+
+
+def _search(idx: list[int], *, per_board_rounds: bool, target_batch: int = 1, cap: int | None = None):
+    """Search the boards `idx` of `_BOARDS` together; returns per-board results by
+    index, the tree's leaf-batch count and the evaluator."""
+    res, batches, ev = _run([_BOARDS[i] for i in idx], [_SIMS[i] for i in idx], [1000 + i for i in idx],
+                            per_board_rounds=per_board_rounds, target_batch=target_batch, cap=cap)
+    return dict(zip(idx, res, strict=True)), batches, ev
 
 
 def _assert_same_search(got: dict, want: dict, where: str) -> None:
@@ -152,6 +171,37 @@ def test_the_positions_cover_two_legal_move_roots() -> None:
     assert max(counts) > 16  # wider than topk: the halving starts from 16
 
 
+def test_the_budgets_cut_a_last_rep_short_on_wide_roots() -> None:
+    wide = {_SIMS[i] for i, b in enumerate(_BOARDS) if b.legal_moves.count() >= 16}
+    assert {9, 18, 19, 21, 25} <= wide
+
+
+def _mates_in_one(board: chess.Board) -> bool:
+    for move in board.legal_moves:
+        board.push(move)
+        mate = board.is_checkmate()
+        board.pop()
+        if mate:
+            return True
+    return False
+
+
+def _assert_spends_its_budget(res: dict[int, dict[str, Any]], where: str) -> None:
+    """Every root with a choice that the search did not prove spent exactly its
+    budget: the budget rule cuts a short last rep at the budget, not one visit
+    past it or before it. A fault that shared and per-board rounds have in common
+    is invisible to the comparisons against the solo search; this sees it. (A
+    root with a mate in one is played without a search.)"""
+    checked = 0
+    for i, r in res.items():
+        board = _BOARDS[i]
+        if board.legal_moves.count() < 2 or r["solved"] != 0 or _mates_in_one(board.copy()):
+            continue
+        assert int(r["visits"].sum()) == _SIMS[i], f"{where}: board {i} budget {_SIMS[i]}"
+        checked += 1
+    assert checked >= len(res) - 6, (where, checked)
+
+
 def test_each_board_searches_as_it_does_alone(solo) -> None:
     """The deciding test: visits, child values, target, move and value of every
     board equal its solo search, bit for bit."""
@@ -159,6 +209,8 @@ def test_each_board_searches_as_it_does_alone(solo) -> None:
     together, _batches, _ev = _search(idx, per_board_rounds=True)
     for i in idx:
         _assert_same_search(together[i], solo[i][0], f"board {i}: {_BOARDS[i].fen()}")
+    _assert_spends_its_budget(together, "per-board")
+    _assert_spends_its_budget({i: solo[i][0] for i in idx}, "solo")
     # The search was not trivial: nearly every board with a choice spent its
     # budget on several children.
     choice = [i for i in idx if _BOARDS[i].legal_moves.count() > 1]
@@ -173,6 +225,42 @@ def test_shared_rounds_at_target_batch_1_are_also_the_solo_search(solo) -> None:
     together, _batches, _ev = _search(idx, per_board_rounds=False)
     for i in idx:
         _assert_same_search(together[i], solo[i][0], f"board {i}: {_BOARDS[i].fen()}")
+    _assert_spends_its_budget(together, "shared")
+
+
+def test_a_full_leaf_buffer_splits_reps_and_changes_nothing(solo) -> None:
+    """An 8-row leaf buffer makes the search flush mid-rep many times; the per-board
+    step then finishes the flushed list before any board advances. Splitting a
+    rep changes nothing at target batch 1 (its candidates sit in disjoint child
+    subtrees), so both round modes still equal the uncapped solo searches."""
+    from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes
+
+    idx = list(range(len(_BOARDS)))
+    for per_board_rounds in (False, True):
+        before = buffer_full_flushes()
+        together, _batches, ev = _search(idx, per_board_rounds=per_board_rounds, cap=8)
+        assert buffer_full_flushes() - before >= 50, per_board_rounds
+        assert max(ev.calls[1:]) <= 8
+        for i in idx:
+            _assert_same_search(together[i], solo[i][0], f"cap 8, per_board_rounds={per_board_rounds}, board {i}")
+        _assert_spends_its_budget(together, f"cap 8, per_board_rounds={per_board_rounds}")
+
+
+def test_duplicated_game_states_stay_independent_under_the_in_tree_rule() -> None:
+    """Six game states, each on three boards with different budgets, in one call:
+    with the in-tree twofold rule no board can take a transposition from another
+    board's subtree, so every board equals its solo search in both round modes.
+    (Under any_twofold this does not hold, and per-board rounds are not claimed
+    to keep it.)"""
+    states = [_BOARDS[i] for i in range(12, 18)]
+    boards = [b for b in states for _ in range(3)]
+    sims = [(16, 64, 100)[j % 3] for j in range(len(boards))]
+    seeds = [2000 + j for j in range(len(boards))]
+    alone = [_run([b], [n], [s], per_board_rounds=False)[0][0] for b, n, s in zip(boards, sims, seeds, strict=True)]
+    for per_board_rounds in (False, True):
+        together, _batches, _ev = _run(boards, sims, seeds, per_board_rounds=per_board_rounds)
+        for j, (got, want) in enumerate(zip(together, alone, strict=True)):
+            _assert_same_search(got, want, f"per_board_rounds={per_board_rounds}, board {j}")
 
 
 def test_the_order_of_the_boards_does_not_matter(solo) -> None:

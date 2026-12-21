@@ -228,8 +228,11 @@ class CollectSettings:
     # Per-board halving rounds (SearchConfig.gumbel_per_board_rounds; needs gumbel_target_batch 1). False (default) =
     # the boards of a search call share each halving round, so every board waits at a round boundary for the board
     # with the most visits per candidate in that round. True: each board starts its next round as soon as its own
-    # visits are back. Each board's search is the one it gets alone either way; the call takes fewer, fuller network
-    # calls (stats ``gumbel_leaf_batches`` / ``gumbel_search_calls``).
+    # visits are back, and the call takes fewer, fuller network calls (stats ``gumbel_leaf_batches`` /
+    # ``gumbel_search_calls``). Each board's search is the one it gets alone only under repetition_draw
+    # "in_tree_twofold": under the default "any_twofold" two boards holding the same position and history can take
+    # transpositions from each other's trees, and then the timing matters. Identical rows on vs off also need an
+    # evaluator whose answer for a row ignores its batch-mates, which a GPU evaluator does not promise.
     gumbel_per_board_rounds: bool = False
     # Games that outlive a generation (selfplay/carry.py). False (default) = off: a collect deals ``games`` openings and
     # plays every one to its end, the last ones on emptying boards. True: every board stays occupied until ``games``

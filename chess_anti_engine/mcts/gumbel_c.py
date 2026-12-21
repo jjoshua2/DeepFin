@@ -1371,10 +1371,15 @@ def run_gumbel_root_many_c(
         and starts its next round as soon as its own visits are back, so the
         boards share evaluator batches across rounds and a search takes fewer
         of them. Only with ``target_batch=1`` (refused otherwise), where each
-        board's visits are evaluated one rep at a time either way, so every
-        board's search -- visits, values, improved policy -- is the search it
-        gets alone; what changes is which boards share a batch and how many
-        batches there are (``leaf_batch_counts``).
+        board's visits are evaluated one rep at a time either way. Every
+        board's search -- visits, values, improved policy -- is then the search
+        it gets alone, and only which boards share a batch and how many batches
+        there are (``leaf_batch_counts``) change, provided (a) no board takes a
+        transposition donor from another board's subtree, which the in-tree
+        twofold rule guarantees and ``any_twofold`` does not when two boards
+        hold the same position and history, and (b) the evaluator's answer for
+        a row does not depend on its batch-mates, which a GPU evaluator (bf16,
+        CUDA-graph buckets) does not promise.
 
     ``vloss_weight``
         Virtual loss applied to a leaf's path while it awaits evaluation. 0

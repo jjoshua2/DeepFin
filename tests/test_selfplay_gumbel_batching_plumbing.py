@@ -165,7 +165,6 @@ def test_the_call_reads_them_from_search_config() -> None:
     wiring = {
         "gumbel_target_batch": ("target_batch", 7),
         "gumbel_vloss_weight": ("vloss_weight", 3),
-        "gumbel_per_board_rounds": ("per_board_rounds", True),
     }
     defaults = SearchConfig()
     degenerate = [
@@ -190,6 +189,11 @@ def test_the_call_reads_them_from_search_config() -> None:
         f"present -- the by-name test above is green -- so the value is wired "
         f"to a constant and the config field is decorative."
     )
+    # gumbel_per_board_rounds is only accepted with target batch 1, so it is
+    # driven on its own: True must arrive, beside the 1 it needs.
+    handed = _built_search_shape(gumbel_target_batch=1, gumbel_per_board_rounds=True).runner_kwargs()
+    assert (handed["per_board_rounds"], handed["target_batch"]) == (True, 1)
+    assert _built_search_shape(gumbel_target_batch=1).runner_kwargs()["per_board_rounds"] is False
 
 
 def test_virtual_mean_is_not_reachable_from_selfplay_config() -> None:

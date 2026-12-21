@@ -302,3 +302,8 @@ def test_an_off_per_board_rounds_is_in_no_record_and_on_needs_target_batch_1(tmp
             validate_settings(replace(on, gumbel_per_board_rounds=cast("Any", bad)))
     with pytest.raises(ValueError, match="gumbel_per_board_rounds must be a bool"):
         SearchConfig(gumbel_per_board_rounds=cast("Any", 1))
+    # SearchConfig refuses at construction what the runner would refuse at the first search.
+    assert SearchConfig(gumbel_target_batch=1, gumbel_per_board_rounds=True).gumbel_per_board_rounds is True
+    for batch in (0, 2, 64):
+        with pytest.raises(ValueError, match="needs gumbel_target_batch 1"):
+            SearchConfig(gumbel_target_batch=batch, gumbel_per_board_rounds=True)

@@ -376,9 +376,10 @@ class SelfplaySearchShape:
     cfg: GumbelConfig
     target_batch: int
     vloss_weight: int
-    # Batching only, like target_batch: each board's search is unchanged (see
-    # run_gumbel_root_many_c). Defaults off so the instruments that build a
-    # shape by hand describe the search they ran.
+    # Batching, like target_batch: each board's search is unchanged under the
+    # in-tree twofold rule with a per-row evaluator (see run_gumbel_root_many_c
+    # for the exceptions). Defaults off so the instruments that build a shape by
+    # hand describe the search they ran.
     per_board_rounds: bool = False
 
     def runner_kwargs(self) -> dict[str, Any]:

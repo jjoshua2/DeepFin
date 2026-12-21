@@ -1066,7 +1066,9 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--gumbel-per-board-rounds", action="store_true",
                    help="each game starts its next halving round as soon as its own visits are back, instead of "
                         "waiting for the game with the most visits per candidate (SearchConfig.gumbel_per_board_rounds). "
-                        "Needs --gumbel-target-batch 1; every game's search is unchanged, the network calls are fewer")
+                        "Needs --gumbel-target-batch 1. Fewer network calls; under --repetition-draw in_tree_twofold "
+                        "every game's search is unchanged (with a per-row evaluator), under any_twofold two games in "
+                        "the same position and history can share transpositions and then differ")
     c.add_argument("--temp-start", type=float, default=0.5, help="move temperature on the first ply after the book")
     c.add_argument("--temp-floor", type=float, default=0.1)
     c.add_argument("--temp-decay-plies", type=int, default=10)

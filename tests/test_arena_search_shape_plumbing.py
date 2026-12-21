@@ -144,7 +144,9 @@ def _bool_gumbel_fields_driven_by_search() -> dict[str, str]:
             if isinstance(getattr(cfg, f.name), bool)
         }
 
-    base = SearchConfig()
+    # Target batch 1 so that every bool can be flipped: gumbel_per_board_rounds
+    # is refused at any other. target_batch is a runner argument, no GumbelConfig field.
+    base = SearchConfig(gumbel_target_batch=1)
     baseline = _mapped(base)
     driven: dict[str, str] = {}
     for field in dataclasses.fields(SearchConfig):

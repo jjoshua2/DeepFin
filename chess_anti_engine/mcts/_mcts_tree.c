@@ -1714,8 +1714,13 @@ typedef struct {
      * evaluator calls. 1: a board scores, halves and begins its next round as
      * soon as its own visits are back (board_rep), and the boards share
      * batches across rounds. A board's own visits are evaluated in the same
-     * order either way, so its search is the same; only which boards share a
-     * batch, and how many batches there are, change. */
+     * order either way, so its search is the same when two more things hold:
+     * no board takes a transposition donor from another board's subtree (the
+     * in-tree twofold rule guarantees it; under the legacy rule two boards
+     * with the same position and history can, and the timing the rounds
+     * change then matters), and the evaluator's answer for a row does not
+     * depend on the rows that share its batch. Then only which boards share
+     * a batch, and how many batches there are, change. */
     int per_board_rounds;
     int32_t *board_rep;          /* [n_boards], per-board mode only: reps sent in the board's current round */
 
