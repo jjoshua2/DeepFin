@@ -74,7 +74,7 @@ from chess_anti_engine.selfplay.state import (
 )
 from chess_anti_engine.selfplay.config import GameConfig, SearchConfig
 from chess_anti_engine.selfplay.resign import ResignTracker, resign_config_from_game
-from chess_anti_engine.selfplay.strict_tb import replayed_history_board
+from chess_anti_engine.selfplay.strict_tb import scan_decided_witness
 from chess_anti_engine.selfplay.temperature import temperature_for_ply
 from chess_anti_engine.stockfish.wdl import (
     SEARCH_WDL_DRAW_MODES,
@@ -1229,14 +1229,15 @@ def _decided_by_rule(state: SelfplayState, idx: int) -> bool:
     claimable fifty-move draw at halfmove 99) though the native board is not over.
     The manager's strict scan skips done slots, so a resign here would replace
     that outcome. The native route ends a game only by the native board, whose
-    end already sets ``done_arr`` before the resign check."""
+    end already sets ``done_arr`` before the resign check.
+
+    Asked exactly as the manager's scan asks it (``scan_decided_witness``:
+    ``resolve_if_decided`` on the checked replay, with its native shortcut
+    for the positions that are certainly undecided), so the two never differ."""
     strict_tb = getattr(state, "strict_tb", None)
     if strict_tb is None:
         return False
-    return strict_tb.resolve_if_decided(
-        replayed_history_board(state, idx), move_offset=len(state.move_idx_history[idx]),
-        draw_rule=state.game.draw_rule,
-    ) is not None
+    return scan_decided_witness(state, idx, strict_tb, draw_rule=state.game.draw_rule) is not None
 
 
 def _observe_resign(

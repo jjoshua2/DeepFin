@@ -196,19 +196,28 @@ def _strict_rule_draw_state(monkeypatch: pytest.MonkeyPatch) -> tuple[SimpleName
     (no tablebase reach, no probe)."""
     import chess
 
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+    from chess_anti_engine.moves import move_to_index
     from chess_anti_engine.selfplay import finalize
     from chess_anti_engine.selfplay.strict_tb import StrictSelfplayTablebase
 
-    board = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w - - 98 80")
-    board.push(chess.Move.from_uci("a1a2"))
+    start = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w - - 98 80")
+    board = start.copy(stack=True)
+    move = chess.Move.from_uci("a1a2")
+    action = move_to_index(move, board)
+    board.push(move)
     assert board.halfmove_clock == 99
     assert board.can_claim_fifty_moves()
     assert board.outcome() is None
+    native = CBoard.from_board(start)
+    native.push_index(action)
+    assert not native.is_game_over()
     state = _turn_state(consecutive=1, draw_rule="claimable", syzygy_outcome_mode="rule50_match_v1")
     strict: Any = object.__new__(StrictSelfplayTablebase)  # no tables: an 8-man position is never probed
     strict.tablebase, strict.asset_inventory_sha256 = None, "0" * 64
-    state.strict_tb, state.move_idx_history = strict, [[0]]
-    monkeypatch.setattr(network_turn, "replayed_history_board", lambda _state, _slot: board)
+    # A real slot: the resign check replays it exactly as the manager's strict scan does.
+    state.strict_tb, state.starting_boards, state.move_idx_history = strict, [start], [[action]]
+    state.cboards, state.full_history_cache = [native], {}
     monkeypatch.setattr(finalize, "full_history_board", lambda _state, _slot: board.copy(stack=True))
     return state, finalize
 
