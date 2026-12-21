@@ -21,6 +21,16 @@ line's lever not shown acting is one of them), M's false-resignation stop, the i
 job whose child finished (completion file present) before its record was written, if its full checks pass, and
 otherwise moves the unfinished job aside and replays it. Nothing is deleted. Every validated generation prints
 one ``health`` JSON line with its line name.
+
+Overlapped validation (``OVERLAP_VALIDATION``, run level, off; the start record carries ``overlap_validation`` only
+when on). Off, each generation is validated before the next job is launched. On, "validated before launch" becomes
+"validated before it is consumed, and before anything is sealed on it": a generation's validation (the same
+``check_generation`` on the same sealed files) runs on a thread of this CPU process while the next job starts, and a
+generation child reads no parent net or row and writes nothing until the job dispatched before it has passed. The
+pass is a durable marker, ``validated/<label>_aKK.json``, written by this process only on a pass; the child names it
+in its log and the walk checks it there. A failed validation stops the run as before (exit 13, ``stopped.json``,
+the same reason), after stopping the job it overlapped, which has written nothing; a crash propagates as before; a
+validation that does not end within ``VALIDATION_TIMEOUT_S`` is a resumable stop. The identity collect stays serial.
 """
 
 from __future__ import annotations
@@ -35,7 +45,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +58,7 @@ from chess_anti_engine.utils.child_group import child_running, stop_child_group
 from scripts import tied_control as tc
 from scripts import vm_checks, vn_checks
 from scripts.tied_prepare import COLLECT, check, read, regular, sha
-from scripts.vn_checks import CONTROL as CONTROL_LINE, LINES, RUN_PREFIX, job_label, write
+from scripts.vn_checks import CONTROL as CONTROL_LINE, LINES, RUN_PREFIX, job_label, sync, write
 from scripts.vlc_checks import EXIT_INVALID, INVALID
 from scripts.vm_control import (
     CHILD_FLOOR,
@@ -104,6 +116,15 @@ RESERVE_S = {"identity": 900, "generation": 1800}  # a 32/200 generation takes a
 # claim (vn_checks.lineage_bytes) and recorded in start.json. Keep everything: nothing is pruned while live.
 JOB_BYTES = {"identity": 300 * 2**20, "generation": 640 * 2**20}
 COPY_SLACK = GIB  # directories and block rounding of the four copies
+
+# Overlapped validation (module text). Set True in a commit before a claim; the start record seals it, so a resume or
+# a recount at the other setting refuses the start record.
+OVERLAP_VALIDATION: bool = False
+# A validation takes about 4 s live (VO's median 3.7 s between jobs), 5 s replayed on a loaded host: this is a hang.
+VALIDATION_TIMEOUT_S = 600
+VALIDATED = "validated"  # the markers' folder in the run
+MARKER = re.compile(r"^(?P<label>[A-Z]-\d+)_a(?P<k>\d{2})\.json$")
+MARKER_FIELDS = {"label", "attempt", "seal", "row", "begin", "end"}
 
 
 def legible(path: Path) -> bool:
@@ -244,7 +265,64 @@ def authorization(permit: Path, pin: str) -> dict:
 
 
 def start(a: dict, pid: int, wall: int, mono: int, boot: str) -> dict:
-    return dict(**a, pid=pid, wall=wall, mono=mono, boot=boot, deadline=wall + BUDGET_S * NS)
+    return dict(**a, pid=pid, wall=wall, mono=mono, boot=boot, deadline=wall + BUDGET_S * NS,
+                **({"overlap_validation": True} if OVERLAP_VALIDATION else {}))
+
+
+# ── Overlapped validation ──────────────────────────────────────────────────
+
+
+def marker_path(run: Path, label: str, k: int) -> Path:
+    """The record that generation ``label`` passed the supervisor's validation in attempt ``k``."""
+    return run / VALIDATED / f"{label}_a{k:02d}.json"
+
+
+def publish(path: Path, data: dict) -> None:
+    """``write`` under a temporary name, then give the record its own: a reader (the waiting child) sees all of a
+    record that is on the disk, or nothing. A resume moves a temporary one aside."""
+    check(not os.path.lexists(path), f"record exists: {path.name}")
+    pending = path.with_name(path.name + ".pending")
+    write(pending, data)
+    os.rename(pending, path)
+    sync(path.parent)
+
+
+def cuda_free() -> bool:
+    """Whether this process holds no CUDA context. The supervisor runs CPU-only PyTorch; a validation must leave it so.
+    A query only: it creates no context."""
+    torch = sys.modules.get("torch")
+    return torch is None or not torch.cuda.is_initialized()
+
+
+class Validation:
+    """One generation's validation (``Run.audit``: ``check_generation`` on its sealed files) on a thread of this
+    process. The thread only reads; what the outcome decides (the row, the stop rules, the marker) is done by the
+    supervisor's own thread in ``Run.watch``. A daemon: a run that stops does not wait for it."""
+
+    def __init__(self, spec: dict, ns: int | None, results: dict[str, list[dict]],
+                 audit: Callable[[dict], dict]) -> None:
+        self.spec, self.ns, self.results = spec, ns, results
+        self.row: dict | None = None
+        self.error: BaseException | None = None  # what the thread raised
+        self.failure: BaseException | None = None  # the stop it calls for, raised by Run.settle
+        self.begin = time.monotonic_ns()
+        self.end: int | None = None
+        self.deadline = self.begin + VALIDATION_TIMEOUT_S * NS
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, args=(audit,), name=f"validate {spec['label']}", daemon=True)
+        self.thread.start()
+
+    def _run(self, audit: Callable[[dict], dict]) -> None:
+        try:
+            row = audit(self.spec)
+            if not cuda_free():
+                raise RuntimeError(f"validating {self.spec['label']} left a CUDA context in the supervisor")
+            self.row = row
+        except BaseException as exc:  # every outcome reaches the supervisor's thread, which stops the run on it
+            self.error = exc
+        finally:
+            self.end = time.monotonic_ns()
+            self.done.set()
 
 
 # ── Stop conditions ────────────────────────────────────────────────────────
@@ -365,6 +443,14 @@ class Run:
         self.failures: list[str] = []  # labels of accepted failed-after-admission records, in order
         self.stopped: dict[str, int] = {}  # a line other than M -> the generation whose false-resignation stop ended it
         self.plan = self.planned(si)
+        # Overlapped validation (module text): as the start record says, whatever this revision's switch is.
+        self.overlap = si.get("overlap_validation") is True
+        self.resumable = (*RESUMABLE, "validation") if self.overlap else RESUMABLE
+        self.pending: Validation | None = None  # live: the last generation's validation, while the next job starts
+        self.previous: str | None = None  # the generation job dispatched before the next one; None after the identity
+        self.validated: dict[str, dict] = {}  # label -> seal and row digest of each generation this walk validated
+        if self.live and self.overlap:
+            print("overlapped validation: each generation is validated while the next job starts", flush=True)
 
     def admitted(self, log_text: str) -> bool:
         return admitted(log_text, self.TOOL, self.TAG)
@@ -387,8 +473,11 @@ class Run:
 
     def request(self, spec: dict, k: int) -> dict:
         prepared = None if spec["kind"] == "identity" else sha(self.run / "prepared.json")
-        return {"label": spec["label"], "argv": self.argv(spec), "start": self.start_hash, "attempt": k,
-                "prepared": prepared}
+        out = {"label": spec["label"], "argv": self.argv(spec), "start": self.start_hash, "attempt": k,
+               "prepared": prepared}
+        if self.overlap and spec["kind"] == "generation":
+            out["after"] = self.previous  # the child waits for this job's marker before its work
+        return out
 
     def records(self, label: str) -> list[tuple[Path, dict]]:
         found = []
@@ -404,6 +493,7 @@ class Run:
         active = self.run / "active.json"
         reason = stop_reason(self.si, self.att, reserve, need)
         if reason:
+            self.settle()  # overlapped: the last validation decides first, as it did when it ran before the dispatch
             halt(reason)
         write(active, request)
         env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
@@ -417,6 +507,9 @@ class Run:
                 while child_running(child):
                     stop = stop_reason(self.si, self.att, 20)
                     if stop:
+                        break
+                    if self.pending is not None and self.watch() is not None:
+                        stop = "validation"  # the job before failed: this child is still waiting and has written nothing
                         break
                     time.sleep(0.25)
             finally:
@@ -457,7 +550,10 @@ class Run:
         label, kind = spec["label"], spec["kind"]
         reserve = RESERVE_S[kind]
         refusals: dict[int, int] = {}
-        for path, rec in self.records(label):
+        found = self.records(label)
+        if found:
+            self.settle()  # overlapped: the job before is validated before this job's records are judged
+        for path, rec in found:
             if self.accept(spec, path, rec, reserve, refusals):
                 return job_ns(rec)
         if not self.live:
@@ -466,8 +562,10 @@ class Run:
         check(k > self.closed, "attempt already interrupted")
         dest = self.dest(spec)
         if spec["kind"] == "generation" and os.path.lexists(dest / INVALID):
+            self.settle()
             raise Stopped(f"{label}: the child's own check rejected the generation (invalid.json)")
         if os.path.lexists(dest / completion_file(spec)):
+            self.settle()  # nothing is sealed on a generation before its validation has passed
             path, rec = self.recover(spec)
             try:
                 check(self.accept(spec, path, rec, reserve, refusals), "recovered record")
@@ -485,6 +583,7 @@ class Run:
             rec = self.launch(self.request(spec, k), log, reserve, need)
             self.classify(spec, rec, log.read_text())
             write(path, rec)
+            self.settle()  # overlapped: the validation of the job before decides before this job's outcome
             if rec.get("invalid"):
                 raise Stopped(f"{label}: the child's own check rejected the generation (exit {rec['code']})")
             if rec["interrupted"] == "failed":
@@ -576,22 +675,25 @@ class Run:
         if finished_before_stop(rec):
             # The stop reached a child that had already finished: its output is sealed after the same full
             # checks as any other (post), never replayed. The stop itself halts the next dispatch.
-            check(rec["interrupted"] in RESUMABLE and rec["code"] not in (0, 8)
+            check(rec["interrupted"] in self.resumable and rec["code"] not in (0, 8)
                   and self.admitted(log.read_text())
                   and os.path.lexists(self.dest(spec) / completion_file(spec)), "finished-before-stop record")
+            self.waited(spec, rec, log)
             entry["recovered"] = "child finished before the stop; sealed from its output"
             self.trace.append(entry)
             return True
         if rec["interrupted"] == "failed":
             self.check_failure(spec, rec, log, k)
         if rec["interrupted"] is not None:
-            check(rec["interrupted"] in RESUMABLE and rec["code"] not in (0, 8), "interruption record")
+            check(rec["interrupted"] in self.resumable and rec["code"] not in (0, 8), "interruption record")
             self.closed = k
             self.trace.append(entry)
             return False
         check(boundary(self.si, att, rec["wall"], rec["begin"], reserve) is None
               and boundary(self.si, att, rec["done"], rec["end"]) is None, "clock or budget")
         tc.admission(log.read_text(), True, rec["code"], self.TOOL, self.TAG)
+        if rec["code"] == 0:
+            self.waited(spec, rec, log)
         self.trace.append(entry)
         if rec["code"] == 0:
             return True
@@ -604,6 +706,7 @@ class Run:
         check(type(by) is int and k < by < len(self.attempts), "recovery attempt")
         check(self.admitted(log.read_text()), "recovered job without a fresh admission")
         check(os.path.lexists(self.dest(spec) / completion_file(spec)), "recovered job without its completion file")
+        self.waited(spec, rec, log)
         end, begin = r["end_wall"], r["begin_wall"]
         check(end == rec["done"] == os.stat(log).st_mtime_ns and end < self.attempts[by]["wall"]
               and end <= self.si["deadline"], "recovered end time")
@@ -658,32 +761,150 @@ class Run:
                 out = identity_compare(self.si)
                 check(out["same"], "identity differs from VSC: " + ",".join(out["differences"]))
                 return out
-            line, g = spec["line"], spec["generation"]
-            row = self.CHECKS.check_generation(self.run, line, g)
-            if not self.live:
-                tc.verify_actor(self.dest(spec), g, None, self.run / line / f"loop/gen_{vn_checks.fork(self.si, line):04d}")
-            row.update(line=line, generation=g, seal=sha(self.dest(spec) / "phase.json"))
-            results[line].append(row)
-            try:
-                counted = resignation_rows(results[line])
-                row["wilson_lower"] = tc.safety(counted) if counted else None
-            except ValueError as exc:
-                if line == CONTROL_LINE or "false resignation stop" not in str(exc):
-                    raise
-                row["wilson_lower"] = None
-                row["stopped"] = "false resignation stop"
-                self.stopped[line] = g
-                marker = self.run / "lines_stopped" / f"{line}.json"
-                if os.path.lexists(marker):  # written by an earlier attempt: reuse only if it matches
-                    check(read(regular(marker)) == {"generation": g}, f"stopped-line record for {line}")
-                elif self.live:
-                    (self.run / "lines_stopped").mkdir(exist_ok=True)
-                    write(marker, {"generation": g})
-            return row
+            row = self.audit(spec)
+            return self.tally(spec, row, results, tc.digest(row) if self.overlap else None)
         except ValueError as exc:
             if self.live:
                 raise Stopped(f"{spec['label']}: {exc}") from exc
             raise
+
+    def audit(self, spec: dict) -> dict:
+        """The part of ``post`` that reads a sealed generation (``check_generation``, and the actor's round trip in a
+        recount). It writes nothing; with overlapped validation it runs on the validation thread."""
+        line, g = spec["line"], spec["generation"]
+        row = self.CHECKS.check_generation(self.run, line, g)
+        if not self.live:
+            tc.verify_actor(self.dest(spec), g, None, self.run / line / f"loop/gen_{vn_checks.fork(self.si, line):04d}")
+        return row
+
+    def tally(self, spec: dict, row: dict, results: dict[str, list[dict]], digest: str | None = None) -> dict:
+        """The rest of ``post`` for a generation, on the supervisor's thread: the row in the results and the
+        false-resignation stop. ``digest``: the audit's row, kept for the markers (overlapped validation only)."""
+        line, g = spec["line"], spec["generation"]
+        row.update(line=line, generation=g, seal=sha(self.dest(spec) / "phase.json"))
+        results[line].append(row)
+        try:
+            counted = resignation_rows(results[line])
+            row["wilson_lower"] = tc.safety(counted) if counted else None
+        except ValueError as exc:
+            if line == CONTROL_LINE or "false resignation stop" not in str(exc):
+                raise
+            row["wilson_lower"] = None
+            row["stopped"] = "false resignation stop"
+            self.stopped[line] = g
+            marker = self.run / "lines_stopped" / f"{line}.json"
+            if os.path.lexists(marker):  # written by an earlier attempt: reuse only if it matches
+                check(read(regular(marker)) == {"generation": g}, f"stopped-line record for {line}")
+            elif self.live:
+                (self.run / "lines_stopped").mkdir(exist_ok=True)
+                write(marker, {"generation": g})
+        if digest is not None:
+            self.validated[spec["label"]] = {"seal": row["seal"], "row": digest}
+        return row
+
+    def report(self, spec: dict, out: dict) -> None:
+        """The ``validated`` line, and a generation's ``health`` line (live)."""
+        if self.live:
+            ns = out["ns"]
+            print(f"validated {spec['label']}" + ("" if ns is None else f" after {ns / NS:.2f}s"), flush=True)
+            if spec["kind"] == "generation":
+                print("health " + json.dumps(health(out, shutil.disk_usage(self.run).free), sort_keys=True),
+                      flush=True)
+
+    # overlapped validation
+    def overlaps(self, spec: dict) -> bool:
+        """Whether ``spec`` may start while the pending validation runs: when nothing that validation can decide,
+        short of stopping the run, changes whether ``spec`` runs. A generation of a line other than the control
+        can end its line (the false-resignation stop), which skips that line's next job: that one waits."""
+        assert self.pending is not None
+        line = self.pending.spec["line"]
+        return spec["kind"] == "generation" and (spec["line"] != line or line == CONTROL_LINE)
+
+    def watch(self) -> BaseException | None:
+        """Apply the pending validation's outcome once it is known (supervisor thread only). None while it runs or
+        once it has passed (row tallied, marker on the disk); otherwise the stop it calls for, kept until raised:
+        a failed check stops the run as ``post`` does, a crash is raised as it was, and a validation past
+        ``VALIDATION_TIMEOUT_S`` is a resumable stop."""
+        v = self.pending
+        if v is None:
+            return None
+        if v.failure is None:
+            label = v.spec["label"]
+            if not v.done.is_set():
+                if time.monotonic_ns() < v.deadline:
+                    return None
+                v.failure = Interrupted(f"{label}: its validation did not end within {VALIDATION_TIMEOUT_S} s; "
+                                        "the resume validates it again")
+            elif v.error is not None:
+                v.failure = Stopped(f"{label}: {v.error}") if isinstance(v.error, ValueError) else v.error
+            else:
+                try:
+                    self.conclude(v)
+                except Exception as exc:  # kept, and raised by settle once the overlapped job has stopped
+                    v.failure = exc
+                else:
+                    self.pending = None
+                    return None
+        return v.failure
+
+    def conclude(self, v: Validation) -> None:
+        """A validation that ended without error: ``post``'s bookkeeping, then the marker the next child waits for."""
+        label, k = v.spec["label"], self.att["k"]
+        if v.row is None or v.end is None:
+            raise RuntimeError(f"validation of {label} ended without a row")
+        try:
+            digest = tc.digest(v.row)
+            out = self.tally(v.spec, v.row, v.results, digest)
+        except ValueError as exc:
+            raise Stopped(f"{label}: {exc}") from exc
+        publish(marker_path(self.run, label, k),
+                {"label": label, "attempt": k, "seal": out["seal"], "row": digest, "begin": v.begin, "end": v.end})
+        out["ns"] = v.ns
+        self.report(v.spec, out)
+
+    def settle(self) -> None:
+        """Wait for the pending validation, within its deadline, and raise the stop it calls for. A signal ends the
+        wait: the run halts and the resume validates that generation again."""
+        while True:
+            failure = self.watch()
+            if failure is not None:
+                raise failure
+            v = self.pending
+            if v is None:
+                return
+            if _signals:
+                halt("signal")
+            v.done.wait(0.25)
+
+    def waited(self, spec: dict, rec: dict, log: Path) -> None:
+        """Overlapped validation: a generation child that went on to its work named, once, the marker it waited
+        for (that of the job dispatched before it, in its own attempt) with the marker's digest."""
+        if not self.overlap or spec["kind"] != "generation":
+            return
+        after = rec["request"]["after"]
+        said = [x for x in log.read_text().splitlines() if x.startswith(f"{self.TAG}_VALIDATED ")]
+        expected = {"after": after, "marker": None if after is None else sha(marker_path(self.run, after, rec["attempt"]))}
+        check(len(said) == 1 and json.loads(said[0].partition(" ")[2]) == expected, "validated before use")
+
+    def markers(self) -> dict[str, str]:
+        """Overlapped validation, at the end: every marker is a pass of one of this run's sealed generations in an
+        attempt of the run, holding that generation's seal and the digest of the row this walk's own validation
+        gives it; and every generation this walk validated has one from the last attempt. Name -> digest."""
+        last = len(self.attempts) - 1
+        out: dict[str, str] = {}
+        for q in sorted((self.run / VALIDATED).iterdir()):
+            m = MARKER.match(q.name)
+            if m is None or m["label"] not in self.validated or int(m["k"]) > last:
+                raise ValueError(f"validation marker {q.name}")
+            k, rec = int(m["k"]), read(regular(q))
+            check(set(rec) == MARKER_FIELDS
+                  and {x: rec[x] for x in ("label", "attempt", "seal", "row")}
+                  == {"label": m["label"], "attempt": k, **self.validated[m["label"]]}
+                  and type(rec["begin"]) is int and type(rec["end"]) is int
+                  and self.attempts[k]["mono"] <= rec["begin"] <= rec["end"], f"validation marker {q.name}")
+            out[q.name] = sha(q)
+        check({f"{x}_a{last:02d}.json" for x in self.validated} <= set(out), "validation markers of the last attempt")
+        return out
 
     def skipped(self, spec: dict) -> bool:
         return spec["kind"] == "generation" and spec["line"] in self.stopped
@@ -693,20 +914,24 @@ class Run:
         identity: dict = {}
         prepared: dict = {}
         for index, spec in enumerate(self.plan):
+            if self.pending is not None and not self.overlaps(spec):
+                self.settle()
             if self.skipped(spec):
                 continue
             if spec["kind"] == "generation" and not prepared:
                 prepared = self.prepared()
             ns = self.job(index)
-            out = self.post(spec, results)
-            out["ns"] = ns
-            if spec["kind"] == "identity":
-                identity = out
-            if self.live:
-                print(f"validated {spec['label']}" + ("" if ns is None else f" after {ns / NS:.2f}s"), flush=True)
-                if spec["kind"] == "generation":
-                    print("health " + json.dumps(health(out, shutil.disk_usage(self.run).free), sort_keys=True),
-                          flush=True)
+            if self.overlap and self.live and spec["kind"] == "generation":
+                # Applied by watch, while the next job starts; that job's child does no work before the marker.
+                self.pending = Validation(spec, ns, results, self.audit)
+            else:
+                out = self.post(spec, results)
+                out["ns"] = ns
+                if spec["kind"] == "identity":
+                    identity = out
+                self.report(spec, out)
+            self.previous = spec["label"] if spec["kind"] == "generation" else None
+        self.settle()
         for line in self.si["lines"]:
             last = self.stopped[line] if line in self.stopped else vn_checks.fork(self.si, line) + self.si["n"][line]
             expected = {f"gen_{g:04d}" for g in range(last + 1)}
@@ -724,6 +949,7 @@ class Run:
             "identity": identity,
             "generations": results,
             "stopped": self.stopped,
+            **({"validated": self.markers()} if self.overlap else {}),
         }
 
 
@@ -786,6 +1012,11 @@ def move_aside(run: Path, k: int, kind: type[Run] = Run) -> list[str]:
         keep = finished and spec is not None and m is not None and m["label"] == spec["label"]
         if not log.with_suffix(".json").exists() and not keep:
             move(log)
+    held = run / VALIDATED
+    if held.is_dir():
+        for q in sorted(held.iterdir()):
+            if MARKER.match(q.name) is None:
+                move(q)  # a marker the last attempt had not finished writing: never under its name, never read
     if not (run / "prepared.json").exists():
         for name in ("prepared.pending", *read(run / "start.json")["lines"]):
             move(run / name)
@@ -841,7 +1072,7 @@ def open_run(si: dict, argv: list[str], kind: type[Run] = Run) -> int:
     lock = (run / "supervisor.lock").open("x")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     write(run / "start.json", si)
-    for name in ("jobs", "identity", "attempts", "aside"):
+    for name in ("jobs", "identity", "attempts", "aside", *([VALIDATED] if si.get("overlap_validation") else [])):
         (run / name).mkdir()
     att = {"k": 0, "pid": si["pid"], "wall": si["wall"], "mono": si["mono"], "boot": si["boot"], "argv": argv,
            "start": sha(run / "start.json"), "aside": []}

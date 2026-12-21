@@ -4,7 +4,9 @@ Started only by scripts/vn_control.py (rl_vk_phase.py's child with VN's per-line
 passes a fresh full GPU gate before torch is imported. A partial job is never continued: the supervisor moves it aside. A generation
 whose own settings, collect or train check rejects its output writes ``invalid.json`` and exits 12 (terminal).
 The collect and train checks include the line's levers: a generation whose sealed records do not show them acting
-(or show another line's) is rejected like any other invalid generation.
+(or show another line's) is rejected like any other invalid generation. In a run with overlapped validation (the
+start record's ``overlap_validation``), a generation reads no parent net or row and writes nothing before the job
+dispatched before it has passed the supervisor's validation (``validated_before_use``).
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -59,6 +62,35 @@ def _controls(run: Path, label: str) -> None:
     from scripts.vn_control import require_parent
 
     require_parent(run, label)
+
+
+def validated_before_use(run: Path, label: str, tag: str) -> str:
+    """Overlapped validation (scripts/vn_control.py's module text): before this child reads its parent's net or rows,
+    or writes anything, the job dispatched before it (the request's ``after``) must have passed the supervisor's
+    validation. Waits for that pass's marker, which the supervisor writes only on a pass and in full, checks that it
+    is this attempt's and holds that job's generation seal, and returns the log line naming the marker by digest. If
+    the validation fails, no marker comes and the supervisor stops this child, which has then written nothing."""
+    from scripts.vn_control import VALIDATION_TIMEOUT_S, marker_path
+
+    request = json.loads((run / "active.json").read_bytes())
+    after, k = request["after"], request["attempt"]
+    seen = None
+    if after is not None:
+        path = marker_path(run, after, k)
+        deadline = time.monotonic() + VALIDATION_TIMEOUT_S + 60  # the supervisor's own limit stops this child first
+        while not os.path.lexists(path):
+            require(time.monotonic() < deadline, f"no validation of {after}")
+            time.sleep(0.2)
+            _controls(run, label)  # still this supervisor's active job, and no stop
+        m = vn_checks.LABEL.match(after)
+        if m is None:
+            raise ValueError(f"validated job {after!r}")
+        got = json.loads(path.read_bytes())
+        sealed = run / m["line"] / "loop" / f"gen_{int(m['g']):04d}" / "phase.json"
+        require(isinstance(got, dict) and got.get("label") == after and got.get("attempt") == k
+                and got.get("seal") == sha(sealed), f"validation marker of {after}")
+        seen = sha(path)
+    return f"{tag}_VALIDATED " + json.dumps({"after": after, "marker": seen}, sort_keys=True)
 
 
 def train_settings(phase: VnPhase) -> Any:
@@ -203,6 +235,8 @@ def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Ca
     phase.check_parent()
     admit()
     _controls(run, label)
+    if start.get("overlap_validation") is True:
+        print(validated_before_use(run, label, phase.SCHEMA.split("_")[0]), flush=True)
     print(json.dumps(produce(phase, label), sort_keys=True, allow_nan=False), flush=True)
     return 0
 
