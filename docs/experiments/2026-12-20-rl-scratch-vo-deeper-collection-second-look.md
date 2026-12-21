@@ -3,12 +3,13 @@
 **[Verdict on 2026-12-21](#verdict-on-2026-12-21): F − M reads CLEAR GAIN, and F becomes the main line.** At 256
 simulations and equal elapsed time (deciding, with the registered bound) F is ahead by +29.52 Elo [+8.67, +50.37]. At 100
 simulations (reported) it is +20.14 [−1.39, +41.66]: no clear gain and no harm. In this panel both lines played with the
-search that also played F's training games, which favours F. **The reported panel with the old search (`stock`) is
-pending.** [How it will be read](#how-the-stock-panel-will-be-read) was fixed after the deciding panel and before its own
-scores were read.
+search that also played F's training games, which favours F. **The reported panel with the old search (`stock`)
+[agrees](#the-stock-panel-read-on-2026-12-21)**: +40.81 [+19.77, +61.86] at 256 and +24.55 [+2.97, +46.12] at 100, both CLEAR GAIN.
+By the rule fixed before its scores were read, the gain holds under the old search as well. The two panels play the same nets on
+the same openings, so they are not independent evidence.
 
 **Launched 2026-12-20 21:53 as run `VO-20261220`; finished 2026-12-21 10:31, 96 generations; deciding panel read
-15:01.** Pin: main commit `c2f6a1d57d1928bb6825202d9b12af47609c3ce2`, the merge of #2060. F ran at `q_spread_floor` 2.0, a
+15:01, `stock` panel 18:23.** Pin: main commit `c2f6a1d57d1928bb6825202d9b12af47609c3ce2`, the merge of #2060. F ran at `q_spread_floor` 2.0, a
 target batch of 64 and topk 16. The registration below is unchanged apart from its "Not launched" status and its open
 points; where it says that nothing is launched, it speaks of the time before the launch.
 
@@ -723,8 +724,8 @@ is above 0, and the reading at 100 simulations does not say HARM.
 - The fixed scale (`q_spread_floor` 2.0) becomes the default of later collects and panels. This record changes no code: the
   collector's defaults are still 1e-8 and, for the target batch, 0. A run that continues F must set 2.0 and 64 itself.
 
-**The `stock` panel is pending.** It plays the same two lines with the old search. It decides nothing, and it is read by the
-[rule below](#how-the-stock-panel-will-be-read).
+**The `stock` panel agrees.** It plays the same two lines with the old search. It decides nothing. It was read later the same day, by
+a rule fixed before its scores were read: [the reading](#the-stock-panel-read-on-2026-12-21).
 
 | F − M | Generations, F / M | 256 simulations, against 1,024 nodes | Word | 100 simulations, against `UCI_Elo` 2500 | Word |
 |---|---|---:|---|---:|---|
@@ -771,6 +772,47 @@ the same bound.
   about half of the time (47%).
 - **The two panels cannot be compared at 100 simulations.** `stock` plays those cells against `UCI_Elo` 2350, and `fixed` played
   them against 2500.
+
+### The `stock` panel, read on 2026-12-21
+
+**CLEAR GAIN at 256 simulations. By the rule above, the gain holds under the old search as well.** The two panels agree. The main line
+does not change because of this: the `fixed` panel had already made F the main line.
+
+| F − M at equal elapsed time, F 438–441 / M 444–447 | 256 simulations | Word | 100 simulations | Word |
+|---|---:|---|---:|---|
+| **`stock`, the old search (reported)** | **+40.81 [+19.77, +61.86]** | **CLEAR GAIN** | +24.55 [+2.97, +46.12] | CLEAR GAIN |
+| `fixed`, F's own search (it decided) | +29.52 [+8.67, +50.37] | CLEAR GAIN | +20.14 [−1.39, +41.66] | NO CLEAR GAIN |
+| `stock` minus `fixed` | +11.3 [−10.4, +33.0] | not resolved | +4.4 [−18.9, +27.7] | not resolved |
+
+| `stock` | Opponent | Differences of the four blocks | SD of the blocks | SE | Scores of F's four; all | Scores of M's four; all | W/D/L of F; of M |
+|---|---|---|---:|---:|---|---|---|
+| 256 | 768 nodes | +14.6 / +60.1 / +45.9 / +42.6 | 19.0 | 8.08 | 0.5787 / 0.6162 / 0.6106 / 0.6169; 0.6056 | 0.5581 / 0.5319 / 0.5463 / 0.5575; 0.5484 | 1788/300/1112; 1603/304/1293 |
+| 100 | `UCI_Elo` 2350 | +22.6 / +31.8 / +28.7 / +15.1 | 7.4 | 8.43 | 0.6362 / 0.6394 / 0.6281 / 0.6225; 0.6316 | 0.6056 / 0.5962 / 0.5887 / 0.6019; 0.5981 | 1913/216/1071; 1797/234/1169 |
+
+- **The two panels are not independent evidence.** They play the same eight nets from the same 1,600 openings a depth. Only the games are
+  new. If these four nets of F happen to be good ones, or these four of M weak ones, both panels show it. So the panels must
+  not be pooled, and they do not confirm each other as two runs would. What `stock` adds is that F's lead does not need F's own search.
+- **The higher point in `stock` is not a resolved difference.** The interval in the table is paired by opening and has no snapshot term,
+  because the nets are the same. The opponents differ too (768 against 1,024 nodes, 2350 against 2500), so the two are not like
+  for like. There is no sign that F's own search made its lead in `fixed`.
+- **Single blocks say little.** The second block reads +4.4 in `fixed` and +60.1 in `stock`, with the same nets and openings. In `stock` the
+  word at 256 stays CLEAR GAIN without any one of the four blocks (exploratory).
+- **The old search does not play better.** In the pilots, each line's last net met the same opponents from the same 200 openings under both
+  searches. Against 768 nodes F-447 scored 0.711 with the fixed scale and 0.610 with the old one, and M-447 0.628 and 0.566. At
+  100 simulations against 2350 it was 0.836 and 0.678 for F, and 0.743 and 0.591 for M (exploratory).
+- **F moved ahead; M's progress is not resolved.** `stock` has the search, the opponents and the openings of VN's panel, so the main line's
+  pace can be read, as [registered](#deciding-yardstick) (it decides nothing). M's 444–447 minus VN's M 396–399 is −0.4 [−21.2, +20.3] at
+  256 and +12.0 [−9.3, +33.3] at 100. F's 438–441 minus the same four is +40.4 [+19.2, +61.6] and +36.5 [+15.0, +58.1].
+  - **This does not show that the old search had stopped gaining.** A true gain of about +20 in these 48 generations still fits the
+    interval at 256. The point also depends on which of VN's nets are used: against 394–397 it is +9.3 [−11.7, +30.3], and against all six
+    of 394–399 about +4. At 100 it is +12.0 against the registered four and +3.5 against 394–397.
+  - **F's reading against VN's four was not registered.** It uses the same games of F as the table above, so it is not a further confirmation.
+- **Validity.** The same operator's block ran once, 15:01–18:23, exit 0; decision sha256
+  `c098c541ab926b0749947169bd029270a4473364939dfa4c7073bcacc13f3442`. All 64 panel cells and 8 pilot cells are sealed, with no refusal at the
+  gate. 12,800 panel games, all finished (7,556 by the rules, 5,244 by tablebase). Match time 1.07 h (100) and 1.72 h (256) against 2.4 h
+  registered, and 0.30 h for the pilot. All 72 cells record floor 1e-8, topk 16 and the default batch, for both lines. Both start
+  rungs were in band: F / M 0.610 / 0.566 at 256 and 0.678 / 0.591 at 100. A recount from the game files with a separate estimator gives the
+  decision file's points, SEs, bounds and blocks exactly.
 
 ### The proof that F's search acted
 
@@ -918,7 +960,8 @@ wrong, which means that the side that would have resigned did not lose:
 ### Confounds and limits of this reading
 
 - **The deciding panel uses F's own search.** Both lines play with the search that played F's training games. M's nets never saw it in
-  training. This was registered, and it favours F. How much is not known until `stock` is read.
+  training. This was registered, and it favours F.
+  [`stock`](#the-stock-panel-read-on-2026-12-21) shows no sign that it made the lead: F is not less far ahead there.
 - **The blocks spread widely.** At 256 the four differences run from +4 to +56. Openings alone would give an SD of about 16; it is
   21.8 (chi-square 5.6 on 3 degrees of freedom, not unusual). The registered bound already allows for this: it assumes an
   SD of 10.6 Elo on the mean, and the four blocks give 10.9. **But the margin is thin.** Without the third block (F-440 against
@@ -944,14 +987,14 @@ wrong, which means that the side that would have resigned did not lose:
 - **F's games differ in more than their targets.** They are resigned less often, drawn more often and slightly longer.
 - **One run, one seed, one fork a line.** Stockfish is the only opponent, at two settings that are not on one Elo scale. The panel
   openings are VN's.
-- **The rungs are not VN's** (1,024 nodes and 2500, against 768 and 2350), and VN's panel played the old search. The scores here
-  cannot be set beside VN's to read M's pace.
+- **The rungs are not VN's** (1,024 nodes and 2500, against 768 and 2350), and VN's panel played the old search. The scores of
+  the `fixed` panel cannot be set beside VN's to read M's pace. Those of [`stock`](#the-stock-panel-read-on-2026-12-21) can.
 
 ### What this does not show
 
-- **That F is stronger under the old search.** The `stock` panel looks at that, by [the rule above](#how-the-stock-panel-will-be-read).
-- **A clear gain at 100 simulations.** At equal time it is not resolved there. Only the equal-generation reading is clear at both
-  depths, and it ignores F's cost.
+- **A clear gain at 100 simulations under F's own search.** At equal time it is not resolved there. The equal-generation reading is
+  clear at both depths, but it ignores F's cost. `stock` is clear at 100 as well, at equal time.
+- **That another run would give the same.** Both panels read one run's nets.
 - **That the lead grows.** At 256 it is +29.5 at F's 441 and +30.8 at F's 447. The difference between the two is far inside the error.
 - **The exact size.** The interval runs from about +9 to +50.
 - **Which part of the search helped**, or that 64 is the best batch. [SB](2026-12-20-gumbel-search-bench.md) measured a batch of 1 in play;
@@ -964,5 +1007,6 @@ look at the opponent for 100 simulations**: `UCI_Elo` 2500 is the ladder's highe
 band ends at 0.70, and a score above 0.75 makes a depth unread.
 
 Evidence: `operations/VO-20261220/` (`start.json`, `end.json`, `jobs/`, each generation's manifests, statistics and games),
-`operations/VO-20261220-panel/fixed/` (`decision.json`, `cells/`, `pilot/`, the cell logs) and `operations/VO-job/`
-(`launch2.log`, `driver2.log`, `verify2.log`, `first.json`, `panel_block2.sh`, `panel2_fixed.log`).
+`operations/VO-20261220-panel/fixed/` and `stock/` (each `decision.json`, `cells/`, `pilot/`, the cell logs), `operations/VO-job/`
+(`launch2.log`, `driver2.log`, `verify2.log`, `first.json`, `panel_block2.sh`, `panel2_fixed.log`, `panel2_stock.log`) and, for M's
+pace, `operations/VN-20261219-panel/cells/`.
