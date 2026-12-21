@@ -103,7 +103,10 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          # utils/short_value.py: no target stored before the field existed, and a collect with the
                          # setting off leaves the field out of its manifest (collect.recorded_dataclasses). The
                          # value is the field's own "off" (the empty string).
-                         ("game", "short_value_horizons"): ""}
+                         ("game", "short_value_horizons"): "",
+                         # every collect before the field labelled each network-turn record; a collect with the
+                         # labels on leaves the field out of its manifest (collect.recorded_dataclasses)
+                         ("game", "sf_labels"): True}
 # Dataclass fields that may differ: the two rule mirrors, the opening list's own path (each source's starts.txt) and the
 # execution-only leaf cache.
 DATACLASS_MAY_DIFFER = frozenset({("search", "gumbel_repetition_draw"), ("game", "draw_rule"),
