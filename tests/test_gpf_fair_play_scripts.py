@@ -181,6 +181,16 @@ def _gone(pid: int) -> bool:
     return False
 
 
+def _all_gone_within(pids: list[int], seconds: float) -> bool:
+    """Whether every one of ``pids`` has ended within ``seconds`` from now, polled."""
+    deadline = time.monotonic() + seconds
+    while not all(map(_gone, pids)):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def _book() -> list[str]:
     """4,000 three-ply lines that lead to different positions, as the launcher asks of its book."""
     lines: dict[str, str] = {}
@@ -345,7 +355,13 @@ def test_a_check_that_is_not_refuted_leads_to_both_cells(rig: Rig) -> None:
     assert rig.played() == ["cells/F256 nodes=256 games=600 weight=1", "cells/F400 nodes=400 games=600 weight=1"]
     f256, f400 = rig.read("readings/F256.json"), rig.read("readings/F400.json")
     assert (f256["pairs"], f256["pairs_scheduled"], f256["stopped_at_wall_limit"]) == (100, 300, True)
-    assert all(map(_gone, rig.pids()))
+    # `timeout` sends its TERM to the whole group, the harness's engine child too, but returns as soon as the harness it
+    # watches is gone; the launcher then goes on without waiting for the group (only `stop` does that). The child takes
+    # about a second to end and the rest of this run about as long, so a check right here raced it. Wait for it, bounded:
+    # a child that the TERM did not reach sleeps for 600 s and still fails this.
+    pids = rig.pids()
+    assert len(pids) == 2
+    assert _all_gone_within(pids, 30.0), [pid for pid in pids if not _gone(pid)]
     assert (f400["pairs"], f400["pairs_scheduled"], f400["stopped_at_wall_limit"]) == (300, 300, False)
     gate = rig.read("gate.json")
     assert gate["gate"] == "PUCT CLEARLY WEAKER"
