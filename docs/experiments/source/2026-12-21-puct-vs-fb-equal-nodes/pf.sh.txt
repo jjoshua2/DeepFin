@@ -3,7 +3,7 @@
 # smoke, then run. P_256 is played only if P_100's reading still allows PUCT CLEARLY AHEAD (the futility rule); otherwise the
 # verdict is written at once with P_256 skipped. A stage may be started again: a cell with a banked reading is skipped, a banked
 # UNREAD reading stops the run there, and a cell directory without a reading stops the launcher, because a cell is never resumed.
-# A stop that arrives while a played cell is read is held until its reading is banked. PF_GUARD, if set, is a command run with
+# A stop that arrives once a cell's harness has ended is held until the cell's reading is banked. PF_GUARD, if set, is run with
 # the cell's name before every cell is played (the operator's machine check); a refusal plays nothing. Exit codes: 0 the stage
 # is done (with or without P_256); 1 a smoke failed, or a cell is UNREAD; 2 refused, nothing played; 8 the GPU gate refused for
 # ten minutes, or PF_GUARD refused, so the same stage may be started again; 143 stopped by a signal, with nothing left running.
@@ -45,6 +45,7 @@ stop() {
   exit 143
 }
 trap stop TERM INT HUP
+HELD=   # set to 1 by a stop held between a harness's end and its cell's banked reading (play, cell, bank)
 READER="$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt"
 PUCT="UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2"   # GPF's fair seat
 FB="Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,QSpreadFloor=2.0,MinibatchSize=1,Threads=3"
@@ -69,36 +70,48 @@ play() {  # play <dir> <limit s> <nodes> <book> <offset> <pairs>; writes match.r
     --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" \
     > "$d/match.log" 2>&1 &
   wait "$!" || rc=$?
+  HELD=; trap 'HELD=1' TERM INT HUP   # the harness has ended: from here a stop is held until the cell is read (bank)
   echo "$rc" > "$d/match.rc"
 }
 cell() {  # cell <dir> <limit s> <nodes> <book> <offset> <pairs> <floor> [<bank file>]: play it once and read it (bank below);
   # returns the reader's exit code
-  local d=$1 i
+  local d=$1 i played
   [[ ! -e "$d" ]] || die "$d exists without a reading: move it aside under a dated note in the record, then start again"
   for i in $(seq 1 30); do   # a gate refusal before any game (rc 8, no game log) is not an attempt
     play "$@"
-    if [[ "$(cat "$d/match.rc")" != 8 || -e "$d/games.jsonl" ]]; then
+    played=; read -r played < "$d/match.rc" || true   # a builtin: no child that a held stop could end
+    if [[ $played != 8 || -e "$d/games.jsonl" ]]; then
       bank "$d" "$3" "$6" "$7" "${8:-}"; return
     fi
+    trap stop TERM INT HUP; [[ -z $HELD ]] || stop   # refused before any game: nothing to read, so a held stop acts now
     mkdir -p "$O/refused"; mv -T "$d" "$O/refused/$(basename "$d").$(date +%s).$i"; sleep 20
   done
   RC=8 die "the GPU gate refused $(basename "$d") 30 times in ten minutes and nothing was played; free the GPU and start STAGE=$STAGE again"
 }
-bank() {  # bank <dir> <nodes> <pairs> <floor> [<bank file>]: GPF's reader on a played cell, its reading renamed into
-  # <dir>/read.json and copied, by rename, to the bank file. A stop (TERM, INT, HUP) that arrives meanwhile is held until both
-  # are written, and the reader runs with those signals ignored, so a stop sent to the launcher's process group cannot end it:
-  # a played cell is never left without its reading. A reader that wrote no verdict leaves an UNREAD reading that says so.
-  local d=$1 rc=0 held=
-  trap 'held=1' TERM INT HUP
-  ( trap '' TERM INT HUP; exec "$PY" "$O/gpf_read.py" "$d" "$2" "$3" "$4" pucv "$PUCT" gumbel "$FB" ) > "$d/read.part" || rc=$?
-  if (( rc > 1 )) && [[ -n $held ]]; then rm -f "$d/read.part"; stop; fi   # ended by the stop before it could read
-  says "$d/read.part" verdict ".*" \
-    || { rc=1; echo '{"verdict": "UNREAD", "invalid": ["the reader wrote no verdict"]}' > "$d/read.part"; }
-  mv -f "$d/read.part" "$d/read.json"
-  if [[ -n ${5:-} ]]; then cp "$d/read.json" "$5.part"; mv -f "$5.part" "$5"; fi
+bank() {  # bank <dir> <nodes> <pairs> <floor> [<bank file>]: read a played cell and bank its reading, under the hold that play
+  # set when the harness ended. Everything that writes the reading (read_and_bank) runs in a subshell with TERM, INT and HUP
+  # ignored, so a stop sent to the launcher's process group cannot end any of it midway; the held stop is acted on once the
+  # reading is in place. A played cell is never left without its reading.
+  local rc=0
+  ( trap '' TERM INT HUP; read_and_bank "$@" ) || rc=$?
+  if (( rc > 1 )); then   # the subshell ended before it wrote the reading, e.g. by a stop before its own ignore took hold
+    [[ -z $HELD ]] || trap '' TERM INT HUP   # a stop is held already: read again with the signals ignored from before the fork
+    rc=0; ( trap '' TERM INT HUP; read_and_bank "$@" ) || rc=$?
+  fi
   trap stop TERM INT HUP
-  if [[ -n $held ]]; then echo "pf: stopped by a signal, after the reading of $d was banked" >&2; stop; fi
+  if [[ -n $HELD ]]; then echo "pf: stopped by a signal, after the reading of $1 was banked" >&2; stop; fi
   return "$rc"
+}
+read_and_bank() {  # read_and_bank <dir> <nodes> <pairs> <floor> [<bank file>], only in bank's shielded subshell: GPF's reader,
+  # the UNREAD fallback (a reader that wrote no verdict), and the renames into <dir>/read.json and the bank file. Exits 0 with a
+  # reading, 1 with an UNREAD one, 2 when a file could not be written.
+  local d=$1 r=0
+  "$PY" "$O/gpf_read.py" "$d" "$2" "$3" "$4" pucv "$PUCT" gumbel "$FB" > "$d/read.part" || r=$?
+  says "$d/read.part" verdict ".*" \
+    || { r=1; echo '{"verdict": "UNREAD", "invalid": ["the reader wrote no verdict"]}' > "$d/read.part"; }
+  mv -f "$d/read.part" "$d/read.json" || exit 2
+  if [[ -n ${5:-} ]]; then { cp "$d/read.json" "$5.part" && mv -f "$5.part" "$5"; } || exit 2; fi
+  exit $(( r == 0 ? 0 : 1 ))
 }
 guard() {  # guard <cell>: PF_GUARD, if set, before anything of the cell is played; a refusal ends the stage with exit 8
   [[ -n ${PF_GUARD:-} ]] || return 0
