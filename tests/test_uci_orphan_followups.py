@@ -36,7 +36,7 @@ def _worker() -> MagicMock:
 
 
 def _ok(root: Position) -> SearchResult:
-    move = next(iter(board_of(root).legal_moves)).uci()
+    move = next(iter(root.legal_moves)).uci()
     return SearchResult(move, None, 8, (move,), 0)
 
 

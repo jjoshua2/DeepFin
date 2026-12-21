@@ -56,7 +56,7 @@ def _first_legal(root: Position) -> SearchResult:
     """A mocked search's answer: ``root``'s first legal move. (`Position.legal_moves`
     is a method: read as python-chess's attribute it raises, and the mocked
     search ends in the engine's fallback instead of returning.)"""
-    return _result(next(iter(board_of(root).legal_moves)).uci())
+    return _result(next(iter(root.legal_moves)).uci())
 
 
 def _after_first_answer(out: _Out) -> str:

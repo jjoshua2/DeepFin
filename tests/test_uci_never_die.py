@@ -141,7 +141,7 @@ def test_go_whose_handler_raises_gets_exactly_one_legal_bestmove(capsys) -> None
     worker.advance_root.return_value = True
     worker.reset_tree.side_effect = None
     worker.run.side_effect = lambda root, **_kw: SearchResult(
-        next(iter(board_of(root).legal_moves)).uci(), None, 1, (), 0,
+        next(iter(root.legal_moves)).uci(), None, 1, (), 0,
     )
     engine.dispatch(CmdGo(GoArgs(nodes=64)))
     _join_search(engine)
