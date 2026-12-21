@@ -1,4 +1,5 @@
-"""What one sealed collect's own rows and counters show about the search that played it: the Q scale and the batch.
+"""What one sealed collect's own rows and counters show about the search that played it: the Q scale, the batch, the
+width and the rule below the root.
 
 A setting in a manifest proves nothing about the search, so run VO reads two things that only the search can have left
 (docs/experiments, the VO record, "The live proof"). Used by scripts/vo_checks.py. CPU only: the engine's search module
@@ -20,12 +21,20 @@ search at topk k considers min(k, legal) root moves and at 100 searches visits e
 shows at most k visited root children, and a line at M's 16 must show more than 8 on nearly every row with 9 or more
 legal moves.
 
-Only these three collect changes can be proven here; ``tellable`` refuses any other.
+The rule below the root (CollectSettings.interior_raw_value, or full_tree False with c_puct and fpu_reduction: PUCT
+below the Gumbel root), read only in a run where a line changes it: the C search counts every selection step it takes
+below a root by the rule that took it (``_mcts_tree.interior_stats``), and each collect process banks its own counts in
+``stats.json``. A line on a rule must show its steps in every process, at least ``STEPS_A_ROW_MIN`` per stored row, and
+none of the other rule; a line on neither shows none of either. The counts tell which rule ran, not its constants:
+the collector's tests prove that c_puct and fpu_reduction reach the search.
+
+Only these collect changes can be proven here; ``tellable`` refuses any other.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 
@@ -59,23 +68,66 @@ M_TOPK, TOPK_RANGE, WIDE_LEGAL = 16, (2, 8), 9
 WIDE_MIN = 0.9  # least share of a topk-16 line's rows with 9+ legal moves that show more than 8 visited children
 NARROW_ROWS_MIN = 0.5  # least share of a narrower line's rows with more legal moves than its topk: the cap must bind
 EXACT_MIN = 0.9  # least share of the rows with more legal moves than topk that show exactly topk visited root children
-PROVABLE = frozenset({"q_spread_floor", "gumbel_target_batch", "topk"})  # the collect changes these proofs can tell
+# The rule below the root: the collect settings of a PUCT descent (all three are changed together), and the C search's
+# counts of the selection steps each rule took (CollectSettings' off values: interior_raw_value False, full_tree True).
+INTERIOR_PUCT = ("full_tree", "c_puct", "fpu_reduction")
+INTERIOR = ("interior_raw_value", *INTERIOR_PUCT)
+INTERIOR_COUNTS = ("raw_value_uses", "puct_selections")
+# A search of 100 at topk 16 takes at least 100 - 16 = 84 steps below the root wherever no root move ends the game or is
+# solved: on the tiny net, 100 / 16 searches at a quarter full, the network value's took 99 a stored (full) row and the
+# PUCT descent's 102. The least leaves room for rows whose root moves end games or are solved by tablebases.
+STEPS_A_ROW_MIN = 20.0
+PROVABLE = frozenset({"q_spread_floor", "gumbel_target_batch", "topk", *INTERIOR})  # the collect changes these proofs tell
+
+
+def _interior_tellable(changed: dict) -> bool:
+    """A rule below the root the counters can tell: the network value on (never set off, which is no change), or a
+    PUCT descent with all three of its settings and constants the collect accepts, and never the two together."""
+    raw = "interior_raw_value" in changed
+    puct = {k: changed[k] for k in INTERIOR_PUCT if k in changed}
+    if raw and puct:
+        return False
+    if raw:
+        return changed["interior_raw_value"] is True
+    if puct:
+        c, f = puct.get("c_puct"), puct.get("fpu_reduction")
+        return (set(puct) == set(INTERIOR_PUCT) and puct["full_tree"] is False
+                and type(c) is float and math.isfinite(c) and c > 0
+                and type(f) is float and math.isfinite(f) and f >= 0)
+    return True
 
 
 def tellable(changed: dict) -> bool:
     """Whether the proofs below can tell a line with these collect changes from M's search: a floor that moves enough
-    targets, a batch that moves the evaluator's calls by more than generations differ, and a topk narrow enough for
-    the visited root children to show it. Any other collect change is refused: nothing here would prove it acted."""
+    targets, a batch that moves the evaluator's calls by more than generations differ, a topk narrow enough for the
+    visited root children to show it, and a rule below the root the search's own counts show. Any other collect change
+    is refused: nothing here would prove it acted."""
     floor, batch = changed.get("q_spread_floor", FIXED_SCALE), changed.get("gumbel_target_batch", 1)
     topk = changed.get("topk", TOPK_RANGE[1])
     return (set(changed) <= PROVABLE and type(floor) is float and FLOOR_MIN <= floor <= FIXED_SCALE
             and type(batch) is int and 1 <= batch <= BATCH_MAX
-            and type(topk) is int and TOPK_RANGE[0] <= topk <= TOPK_RANGE[1])
+            and type(topk) is int and TOPK_RANGE[0] <= topk <= TOPK_RANGE[1]
+            and _interior_tellable(changed))
 
 
 def topk_told(table: dict[str, dict]) -> bool:
     """Whether the width is read in a run of this table: only when one of its lines changes topk."""
     return any("topk" in v["collect"] for v in table.values())
+
+
+def interior_told(table: dict[str, dict]) -> bool:
+    """Whether the rule below the root is read in a run of this table: only when one of its lines changes it."""
+    return any(set(INTERIOR) & set(v["collect"]) for v in table.values())
+
+
+def interior_rule(collect: dict) -> str | None:
+    """The count a line's collect settings must show steps of: ``raw_value_uses`` with the network value on,
+    ``puct_selections`` under a PUCT descent, None under the Gumbel rule with the running mean (M's)."""
+    if collect.get("interior_raw_value", False):
+        return "raw_value_uses"
+    if collect.get("full_tree", True) is False:
+        return "puct_selections"
+    return None
 
 
 def _rows(shard: Path) -> dict:
@@ -183,6 +235,31 @@ def width_shown(line: str, collect: Path, topk: int) -> dict:
     # the width exactly, whatever the capacity check says: a search at 100 visits every one of its topk candidates
     require(out["exactly_topk_where_more_legal"] >= EXACT_MIN,
             f"{line}: too few rows with more legal moves than topk {topk} show exactly that many visited: {out}")
+    return out
+
+
+def interior_shown(line: str, stats: dict, collect: dict) -> dict:
+    """Prove from the C search's own counts, banked per process in the sealed ``stats.json``, which rule chose the moves
+    below the root in ``line``'s collect: the one its settings ``collect`` name, in every process and at least
+    ``STEPS_A_ROW_MIN`` steps per stored row, and never the other; on neither, no step of either."""
+    rule = interior_rule(collect)
+    banked, per = stats.get("interior_stats"), [p.get("interior_stats") for p in stats.get("procs") or []]
+    require(isinstance(banked, dict) and set(banked) == set(INTERIOR_COUNTS) and len(per) > 0
+            and all(isinstance(p, dict) and set(p) == set(INTERIOR_COUNTS) for p in per),
+            f"{line}: the collect banked no counts of the rule below the root")
+    total: dict[str, int] = dict(banked or {})
+    each: list[dict[str, int]] = [dict(p or {}) for p in per]
+    require(total == {k: sum(p[k] for p in each) for k in INTERIOR_COUNTS},
+            f"{line}: the processes' counts of the rule below the root do not sum to the collect's")
+    rows = int(stats["rows"])
+    steps = total[rule] / rows if rule and rows else 0.0
+    out = {"rule": rule or "gumbel", **total, "processes": [p[rule] for p in each] if rule else [], "steps_a_row": steps}
+    for count in INTERIOR_COUNTS:
+        if count != rule:
+            require(total[count] == 0, f"{line}: steps of a rule below the root it is not set to ({count}): {out}")
+    if rule:
+        require(rows > 0 and all(p[rule] > 0 for p in each) and steps >= STEPS_A_ROW_MIN,
+                f"{line}: too few steps of the rule below the root it is set to ({rule}): {out}")
     return out
 
 
