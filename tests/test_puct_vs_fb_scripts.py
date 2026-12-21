@@ -8,10 +8,12 @@ evaluator, so the target batch of 1 is observed at the evaluator it changes, not
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -39,10 +41,32 @@ EVEN = [1, 0, 0, 1]     # every pair 0.5
 SLOW_READER = r'''
 import os, runpy, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "reads.log"), "a") as f:
+    f.write(sys.argv[1] + "\n")
 open(os.path.join(here, "reading.started"), "w").close()
 deadline = time.monotonic() + 60
 while not os.path.exists(os.path.join(here, "reading.go")) and time.monotonic() < deadline:
     time.sleep(0.05)
+sys.argv[0] = os.path.join(here, "gpf_read_real.py")
+runpy.run_path(sys.argv[0], run_name="__main__")
+'''
+# GPF's reader, cut once: on P_100's first read it sends the launcher a stop and ends bank's subshell before anything is
+# read, the state a stop leaves when it lands between the subshell's fork and its own ignore. Later reads run unchanged.
+CUT_READER = r'''
+import os, runpy, signal, sys
+here = os.path.dirname(os.path.abspath(__file__))
+once = os.path.join(here, "cut.done")
+if "/cells/" in sys.argv[1] and not os.path.exists(once):
+    open(once, "w").close()
+    shell = os.getppid()
+    with open(f"/proc/{shell}/stat") as f:
+        launcher = int(f.read().rsplit(") ", 1)[1].split()[1])
+    with open(f"/proc/{launcher}/cmdline", "rb") as f:
+        assert b"pf.sh.txt" in f.read()
+    assert shell > 1 and launcher > 1 and shell != launcher
+    os.kill(launcher, signal.SIGTERM)
+    os.kill(shell, signal.SIGKILL)
+    sys.exit(0)
 sys.argv[0] = os.path.join(here, "gpf_read_real.py")
 runpy.run_path(sys.argv[0], run_name="__main__")
 '''
@@ -358,9 +382,123 @@ def test_a_stop_while_a_played_cell_is_read_is_held_until_its_reading_is_banked(
     assert rig.read("readings/P_100.json")["verdict"] == "PUCT STRONGER"
     assert rig.read("readings/P_100.json") == rig.read("cells/P_100/read.json")
     assert sorted(x.name for x in (rig.out / "readings").iterdir()) == ["P_100.json"]
+    assert (rig.out / "reads.log").read_text().split() == [str(rig.out / "cells" / "P_100")]   # read once, not cut and redone
     assert rig.stage("run") == 0, rig.said
     assert rig.played() == ["cells/P_256 nodes=256 games=200 weight=1"]
     assert rig.read("decision.json")["word"] == "PUCT CLEARLY AHEAD"
+
+
+def _until(path: Path, launcher: subprocess.Popen[bytes]) -> None:
+    deadline = time.monotonic() + 120
+    while not path.exists():
+        assert launcher.poll() is None
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+def _end(launcher: subprocess.Popen[bytes]) -> None:
+    """Ends a launcher this test started, if a failed assertion left it running."""
+    if launcher.poll() is None:
+        assert launcher.pid > 1
+        os.killpg(launcher.pid, signal.SIGKILL)
+        launcher.wait()
+
+
+def _end_harness(launcher: subprocess.Popen[bytes], pids: list[int]) -> None:
+    """Ends a harness that a launcher this test started left running. Its group is signalled only while one of the pids the
+    stub wrote is still in that launcher's session, so never by a stale number."""
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):   # it has ended, by itself or with the group just killed
+            group = os.getpgid(pid)
+            if os.getsid(pid) == launcher.pid:
+                assert group > 1
+                os.killpg(group, signal.SIGKILL)
+
+
+def test_a_stop_while_the_reading_is_moved_into_place_is_held_until_it_is_banked(rig: Rig) -> None:
+    """The record's stop (TERM to the launcher's process group) arrives while P_100's reading is renamed into readings/:
+    the rename is in the shielded subshell, so it completes, and only then does the launcher stop with 143."""
+    rig.plan(P_100={"scores": STRONG, "seconds": 0.01}, P_256={"scores": STRONG, "seconds": 0.01})
+    assert rig.stage("setup") == 0, rig.said
+    assert rig.stage("smoke") == 0, rig.said
+    real, slow = shutil.which("mv"), rig.root / "bin" / "mv"
+    assert real
+    slow.parent.mkdir()
+    slow.write_text(f'''#!/bin/bash
+case "$*" in
+  *readings/P_100.json*) : > {rig.root}/mv.started
+    for i in $(seq 1 1200); do [ -e {rig.root}/mv.go ] && break; sleep 0.05; done ;;
+esac
+exec {real} "$@"
+''')
+    slow.chmod(0o755)
+    rig.env["PATH"] = f"{slow.parent}:{rig.env['PATH']}"
+    launcher = rig.launch("run")
+    try:
+        _until(rig.root / "mv.started", launcher)
+        assert launcher.pid > 1
+        os.killpg(launcher.pid, signal.SIGTERM)
+        time.sleep(0.5)
+        assert launcher.poll() is None   # held: the rename and the launcher are both still there
+        (rig.root / "mv.go").touch()
+        assert launcher.wait(60) == 143
+    finally:
+        _end(launcher)
+    assert rig.played() == ["cells/P_100 nodes=100 games=400 weight=1"]
+    assert rig.read("readings/P_100.json")["verdict"] == "PUCT STRONGER"
+    assert sorted(x.name for x in (rig.out / "readings").iterdir()) == ["P_100.json"]
+    assert rig.stage("run") == 0, rig.said
+    assert rig.played() == ["cells/P_256 nodes=256 games=200 weight=1"]
+
+
+def test_a_reading_cut_before_it_began_is_read_again_and_the_held_stop_then_acts(rig: Rig) -> None:
+    """A stop arrives and bank's subshell ends before it has read anything (as a stop between its fork and its own ignore
+    would end it): the launcher reads the cell again, banks the reading, and only then stops with 143."""
+    rig.plan(P_100={"scores": STRONG, "seconds": 0.01}, P_256={"scores": STRONG, "seconds": 0.01})
+    assert rig.stage("setup") == 0, rig.said
+    assert rig.stage("smoke") == 0, rig.said
+    reader = rig.out / "gpf_read.py"   # its hash was checked at setup; the cut copy runs it unchanged after the first read
+    (rig.out / "gpf_read_real.py").write_bytes(reader.read_bytes())
+    reader.write_text(CUT_READER)
+    launcher = rig.launch("run")
+    try:
+        assert launcher.wait(120) == 143
+    finally:
+        _end(launcher)
+    assert (rig.out / "cut.done").exists()
+    assert rig.played() == ["cells/P_100 nodes=100 games=400 weight=1"]
+    assert rig.read("readings/P_100.json")["verdict"] == "PUCT STRONGER"
+    assert rig.read("cells/P_100/read.json") == rig.read("readings/P_100.json")
+    assert rig.stage("run") == 0, rig.said
+    assert rig.played() == ["cells/P_256 nodes=256 games=200 weight=1"]
+
+
+def test_a_stop_during_the_second_cell_cuts_it_after_the_first_was_banked(rig: Rig) -> None:
+    """The hold ends with P_100's banked reading: the record's stop (TERM to the launcher's process group) during P_256, played
+    by the same launcher, ends the harness at once and leaves P_256 without a reading. Were the hold still set, P_256 would be
+    banked as UNREAD and the harness left running."""
+    rig.plan(P_100={"scores": STRONG, "seconds": 0.01}, P_256={"scores": STRONG, "pairs": 50})
+    assert rig.stage("setup") == 0, rig.said
+    assert rig.stage("smoke") == 0, rig.said
+    launcher = rig.start("run")   # returns once P_256's harness plays on
+    pids = rig.pids()
+    try:
+        assert rig.played() == ["cells/P_100 nodes=100 games=400 weight=1", "cells/P_256 nodes=256 games=200 weight=1"]
+        assert rig.read("readings/P_100.json")["verdict"] == "PUCT STRONGER"
+        assert launcher.pid > 1
+        os.killpg(launcher.pid, signal.SIGTERM)
+        assert launcher.wait(60) == 143
+        assert len(pids) == 2
+        assert all(map(_gone, pids))
+    finally:
+        _end(launcher)
+        _end_harness(launcher, pids)
+    assert sorted(x.name for x in (rig.out / "readings").iterdir()) == ["P_100.json"]
+    assert not (rig.out / "cells" / "P_256" / "read.json").exists()
+    rig.plan(P_256={"scores": STRONG, "seconds": 0.01})   # were it replayed, the cell would end at once rather than play on
+    assert rig.stage("run") == 2
+    assert "P_256 exists without a reading" in rig.said
+    assert rig.played() == []
 
 
 def test_the_machine_check_runs_before_every_cell_and_a_refusal_ends_the_stage_with_8(rig: Rig) -> None:
@@ -543,7 +681,6 @@ def test_the_smoke_pace_is_reported_against_f_in_sb_and_the_wall_limits(tmp_path
 def _evaluator_calls(options: str, nodes: int) -> tuple[int, dict[str, Any], str]:
     """Evaluator calls of one ``go nodes`` from a fresh engine set up with the seat's options, through the real UCI command
     path (setoption, position, go), on the CPU with a deterministic evaluator; and the realized search values."""
-    import contextlib
     import io
 
     from chess_anti_engine.encoding import input_plane_count

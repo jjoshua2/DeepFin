@@ -248,7 +248,7 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 
 | File | SHA256 |
 |---|---|
-| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `8646ef810182f2599fd96dfbb7fbf56988154dac32b270aea9f6c804c851e38f` |
+| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `3a4cf0efab24dfc126ec38191c840ad457648a00fafe5758d67c40304cb6a784` |
 | [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision, smoke pace) | `bbc335bde56c1c1200a53ba7f555ef6fdda25ed6ba2d54c2b8382291f3dc07a9` |
 | [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) (GPF's reader) | `6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2` |
 
@@ -284,9 +284,13 @@ STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh
 - **To stop it**: TERM to the launcher's process group, then wait for its lock, `flock "$O.lock" true`. The launcher ends the
   harness's group (the harness and both engines) before it exits. A cell cut while it is played keeps its files and gets no
   reading, and the launcher refuses to start the stage again until it is moved aside (Recovery). **A stop that arrives once
-  the harness has finished is held until the cell's reading is written**: the reader runs with the three signals ignored, and
-  the reading is renamed into the cell's directory and into `readings/` before the launcher stops, so a played cell is never
-  left without its reading.
+  the harness has ended is held until the cell's reading is banked.** Everything that writes the reading (the reader, the
+  UNREAD fallback, and the renames into the cell's directory and into `readings/`) runs in one subshell with the three signals
+  ignored, so a stop to the process group cannot end any of it midway. If that subshell ends before it has read anything (a
+  stop landing between its fork and its own ignore), the cell is read again, with the signals ignored from before the fork, and
+  the launcher stops only after. A played cell is never left without its reading.
+  - *Changed before any game, 2026-12-21 (follow-up to the review's note N1):* the first version shielded only the reader;
+    the check, the fallback and the renames after it ran unshielded, and a stop could cut one of them.
 - The coordinator's bank wraps these three stages with a hold file, a lock, hash checks of its copies against this record on
   main, a wait for a free machine, the restart after exit 8 and its machine check before every stage start and, through
   `PF_GUARD`, before every cell. It is operations, not part of this record.
@@ -300,10 +304,12 @@ after a restart; a `P_100` that fails the futility rule, after which `P_256` is 
 with the skip stated, exit 0, also after a restart; the futility check and the rule at their edges and with readings of other
 seats, and a skipped `P_256` against a missing or UNREAD one that was due; GPF's stop test (TERM, INT or HUP during `P_100`:
 exit 143, no process left, no reading, and a restart that refuses); a stop to the process group while `P_100` is read, which
-is held until its reading is banked; `PF_GUARD` before every cell and its refusal; the pace readout; gate refusals; and FB's
+is held until its reading is banked, and the same while the reading is renamed into `readings/`, and when the reading's
+subshell is cut before it reads; `PF_GUARD` before every cell and its refusal; the pace readout; gate refusals; and FB's
 evaluator calls through the real command path, as above. Each launcher defect below was made and fails a behaviour test, not
 only the hash pin: `P_256` on book 100; the never-resume refusal deleted; `P_256` played despite a failing `P_100`; the stop
-not held, or the reader not shielded, while a cell is read; no `PF_GUARD` before a counted cell.
+not held once the harness has ended; the reading not shielded (it is then cut and read twice); a rename into `readings/`
+outside the shield; no second reading after a cut one; no `PF_GUARD` before a counted cell.
 
 ## Recovery
 

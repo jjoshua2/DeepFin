@@ -23,6 +23,10 @@ verdict](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md#verdict-o
 second and last look, over three times the length, in [VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md)
 (registered, not launched).
 
+**2026-12-21:** that second look was not taken. VO was amended before its launch to compare a corrected Gumbel search (F)
+with the main line, and F reads CLEAR GAIN at 256 searches, played with F's own search ([VO's
+verdict](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md#verdict-on-2026-12-21)). Step 2's question stays open.
+
 **Owner direction (2026-12-18).** The project does not go the SL-only or outside-data route: no further SL-base
 experiments ([SLP](2026-12-17-rl-slp-sl-base-scratch-recipe.md) stays DROP). Stockfish-mix games stay parked
 ([VS10](2026-12-10-rl-scratch-gumbel-arm-vs10-stockfish-tenth.md): harm at one depth, not adopted). The gap to

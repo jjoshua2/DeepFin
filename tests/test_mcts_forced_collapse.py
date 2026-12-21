@@ -16,7 +16,9 @@ import chess
 import numpy as np
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
-from chess_anti_engine.mcts._mcts_tree import MCTSTree
+from chess_anti_engine.mcts._mcts_tree import MCTSTree, set_forced_collapse_cap
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.moves.encode import move_to_index
 
 SOLVED_UNKNOWN = 0
@@ -50,6 +52,40 @@ def test_collapse_inlines_single_legal_reply_into_tree():
     assert t.get_solved_status(leaf_id) == SOLVED_UNKNOWN
 
 
+def _leaves_at_cap(root_fen: str, first_move: str, cap: int) -> list[tuple[str, list[int], list[int]]]:
+    """(FEN, stored legal moves, the board's own legal moves) of every leaf a
+    32-sim Gumbel search sends to the network, with the forced-collapse cap at
+    ``cap`` and the root prior on ``first_move``."""
+    root = chess.Board(root_fen)
+    tree = MCTSTree()
+    leaves: list[tuple[str, list[int], list[int]]] = []
+
+    class RecordLeaves:
+        def evaluate_encoded(self, x, relations=None):
+            del relations
+            n = np.asarray(x).shape[0]
+            flat, counts = tree.get_pending_legal_indices()
+            off = 0
+            for row, cb in enumerate(tree.pending_leaf_cboards()):
+                stored = sorted(int(i) for i in flat[off:off + counts[row]])
+                off += int(counts[row])
+                leaves.append((cb.fen(), stored, sorted(int(i) for i in cb.legal_move_indices())))
+            return np.zeros((n, 4672), np.float32), np.zeros((n, 3), np.float32)
+
+    pre_pol = np.zeros((1, 4672), np.float32)
+    pre_pol[0, move_to_index(chess.Move.from_uci(first_move), root)] = 20.0
+    previous = set_forced_collapse_cap(cap)
+    try:
+        run_gumbel_root_many_c(
+            None, [root], device="cpu", rng=np.random.default_rng(0),
+            cfg=GumbelConfig(simulations=32, topk=2, temperature=0.0, add_noise=False),
+            evaluator=RecordLeaves(), vloss_weight=1, tree=tree,
+            pre_pol_logits=pre_pol, pre_wdl_logits=np.zeros((1, 3), np.float32),
+        )
+    finally:
+        assert set_forced_collapse_cap(previous) == cap
+    return leaves
+
 
 def test_a_capped_collapse_stores_the_legal_moves_of_the_board_it_stopped_on():
     """The Gumbel walk reuses the legal list try_forced_collapse generated for
@@ -57,48 +93,38 @@ def test_a_capped_collapse_stores_the_legal_moves_of_the_board_it_stopped_on():
     no list for the new board and a fresh one must be generated. With the cap
     at 1 every forced reply ends that way: after Qa1+ the leaf (black, only
     Kb8) collapses to the white-to-move board, whose stored legal moves must
-    be its own, not the single forced reply.
+    be its own, not the single forced reply. That the cap of 1 really reached
+    the walk is the next test's claim: this board is a leaf at any cap.
 
     MUTANT: dropping the `*n_legal_out = -1` reset before the push in
     try_forced_collapse stores [Kb8] for the post-Kb8 boards and fails this.
     """
-    from chess_anti_engine.mcts._mcts_tree import set_forced_collapse_cap
-    from chess_anti_engine.mcts.gumbel import GumbelConfig
-    from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
+    leaves = _leaves_at_cap("k7/8/2K5/8/8/8/8/3Q4 w - - 0 1", "d1a1", 1)
+    assert any(fen.startswith("1k6/8/2K5/8/8/8/8/Q7 w") for fen, _, _ in leaves), leaves
+    assert not [leaf for leaf in leaves if leaf[1] != leaf[2]]
 
-    root = chess.Board("k7/8/2K5/8/8/8/8/3Q4 w - - 0 1")
-    after_reply = "1k6/8/2K5/8/8/8/8/Q7 w"
-    tree = MCTSTree()
-    seen = {"leaves": 0, "after_reply": 0}
-    bad: list[str] = []
 
-    class CheckLegal:
-        def evaluate_encoded(self, x, relations=None):
-            del relations
-            n = np.asarray(x).shape[0]
-            flat, counts = tree.get_pending_legal_indices()
-            off = 0
-            for row, cb in enumerate(tree.pending_leaf_cboards()):
-                got = sorted(int(i) for i in flat[off:off + counts[row]])
-                off += int(counts[row])
-                want = sorted(int(i) for i in cb.legal_move_indices())
-                seen["leaves"] += 1
-                seen["after_reply"] += int(cb.fen().startswith(after_reply))
-                if got != want:
-                    bad.append(cb.fen())
-            return np.zeros((n, 4672), np.float32), np.zeros((n, 3), np.float32)
+def test_the_forced_collapse_cap_reaches_the_leaf_walk():
+    """``set_forced_collapse_cap`` must change where the walk stops, or the
+    test above no longer exercises the capped exit and passes for nothing.
+    After Qa2+ two plies are forced: Kxa2, then Ka7 (white's only move). The
+    board between them is a leaf only when the cap ends the chain there; the
+    production cap runs through to the black-to-move board after Ka7.
 
-    pre_pol = np.zeros((1, 4672), np.float32)
-    pre_pol[0, move_to_index(chess.Move.from_uci("d1a1"), root)] = 20.0
-    previous = set_forced_collapse_cap(1)
-    try:
-        run_gumbel_root_many_c(
-            None, [root], device="cpu", rng=np.random.default_rng(0),
-            cfg=GumbelConfig(simulations=32, topk=2, temperature=0.0, add_noise=False),
-            evaluator=CheckLegal(), vloss_weight=1, tree=tree,
-            pre_pol_logits=pre_pol, pre_wdl_logits=np.zeros((1, 3), np.float32),
-        )
-    finally:
-        assert set_forced_collapse_cap(previous) == 1
-    assert seen["after_reply"] > 0, seen  # the capped post-push exit was reached
-    assert not bad, (bad, seen)
+    MUTANT: passing a literal 16 to try_forced_collapse in gss_prepare_batch
+    (the hook is accepted and ignored) leaves the test above green and fails
+    this one.
+    """
+    root, first_move = "8/6p1/K3Q3/8/1q6/8/8/k7 w - - 0 1", "e6a2"
+    mid_chain, chain_end = "8/6p1/K7/8/1q6/8/k7/8 w", "8/K5p1/8/8/1q6/8/k7/8 b"
+    capped = _leaves_at_cap(root, first_move, 1)
+    full = _leaves_at_cap(root, first_move, 16)
+
+    stopped = [leaf for leaf in capped if leaf[0].startswith(mid_chain)]
+    assert stopped, capped
+    only_move = move_to_index(chess.Move.from_uci("a6a7"), chess.Board(stopped[0][0]))
+    assert all(stored == [only_move] for _, stored, _ in stopped), stopped
+
+    assert not [leaf for leaf in full if leaf[0].startswith(mid_chain)]
+    # Not absent because the line was never searched: the full walk went past it.
+    assert any(fen.startswith(chain_end) for fen, _, _ in full), full
