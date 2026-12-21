@@ -321,3 +321,61 @@ def test_production_strict_adjudication_and_policy_are_identical_on_the_c_prober
     boards = [board for board, _cb in _positions(PRODUCTION_CLASSES, 4, 31)]
     boards += _game_boards(PRODUCTION_CLASSES, 4, 20, 32)
     assert _compare_strict(_TABLES, boards, real=True) > 60
+
+
+# A decisive fixture leaf at a reset clock: White wins (KQvK), the probe writes WIN.
+_KQK = "8/8/8/4k3/8/8/3K4/3Q4 w - - 0 1"
+
+
+def _no_answer(_board: CBoard) -> int | None:
+    return None
+
+
+def _refuses(_board: CBoard) -> int | None:
+    raise ValueError("not a legal chess position")
+
+
+@pytest.mark.parametrize("which", ["probe_wdl", "probe_dtz"])
+@pytest.mark.parametrize("fake", [_no_answer, _refuses], ids=["none", "valueerror"])
+def test_a_c_probe_without_an_answer_is_answered_by_python_chess(monkeypatch, which, fake):
+    # Table-free on the C side: whatever C fails to answer (no table, a refused
+    # position) goes to python-chess whole -- never a default draw.
+    python, c, recording = _pair(FIXTURE, 3, "threefold")
+    cb = CBoard.from_board(chess.Board(_KQK))
+    want = _one(python, cb, root=False)
+    assert want[1] == 1  # python-chess: a won leaf (solved WIN), not a draw
+    monkeypatch.setattr(label_tables._tb_ext, which, fake)
+    calls = recording.calls
+    assert _one(c, cb, root=False) == want
+    assert recording.calls == calls + 2  # the strict python-chess handle answered WDL and DTZ
+    assert c.c_tables is not None
+    assert c.c_tables.backend == "fathom"  # a missing answer is not a demotion
+
+
+def test_the_leafs_own_cboard_reaches_the_c_prober(monkeypatch):
+    python, c, _recording = _pair(FIXTURE, 3, "threefold")
+    cb = CBoard.from_board(chess.Board(_KQK))
+    seen: list[CBoard] = []
+    real = _tb_ext.probe_wdl
+
+    def spy(board: CBoard) -> int | None:
+        seen.append(board)
+        return real(board)
+
+    monkeypatch.setattr(label_tables._tb_ext, "probe_wdl", spy)
+    assert _one(c, cb, root=False) == _one(python, cb, root=False)
+    assert len(seen) == 1
+    assert seen[0] is cb  # in place: no FEN, no copy, no rebuilt board
+
+
+@needs_tables
+def test_the_verifiers_owner_keeps_its_own_python_chess_reader():
+    assert _TABLES is not None
+    if _table_men(_TABLES) < 6:
+        pytest.skip(f"{_TABLES!r} has no 6-man WDL and DTZ (the production pair has)")
+    owner = StrictSelfplayTablebase(_TABLES, c_prober=False)
+    try:
+        assert owner.c_tables is None
+        assert owner.prober is owner.tablebase
+    finally:
+        owner.close()

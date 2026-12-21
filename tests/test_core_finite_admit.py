@@ -81,7 +81,8 @@ def synthetic_game(tmp_path: Path, monkeypatch, corruption=None, diagnostics="in
     owners = []
 
     class FakeOwner:
-        def __init__(self, _path):
+        def __init__(self, _path, *, c_prober=True):
+            self.c_prober = c_prober
             self.asset_inventory_sha256 = asset_sha
             self.tablebase = SimpleNamespace(wdl={}, dtz={})
             self.closed = False
@@ -111,6 +112,8 @@ def synthetic_game(tmp_path: Path, monkeypatch, corruption=None, diagnostics="in
     verifier = VerifiedOutcomeVerifier(path="/synthetic-tables", asset_inventory_sha256=asset_sha,
         collection_uuid=collection, run_uuid=run, generation=generation, source_revision=source,
         concurrent_slots=1, actor_sha256=actor, served_state_sha256=served)
+    # The verifier reads its own python-chess handle, never the producer's C prober.
+    assert [owner.c_prober for owner in owners] == [False]
     root = chess.Board("7k/5K2/6Q1/8/8/8/8/8 w - - 0 1")
     move = chess.Move.from_uci("g6g7")
     assert root.is_valid()

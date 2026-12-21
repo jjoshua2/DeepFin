@@ -211,11 +211,16 @@ class StrictSelfplayTablebase:
     python-chess's per-table set-up or per-probe cost. A path the C prober
     cannot serve exactly probes ``tablebase``, as before. (Should another
     loader replace the process's C set mid-call, the one probe that sees it is
-    answered by python-chess's shared reader, later ones by ``tablebase``.)"""
+    answered by python-chess's shared reader, later ones by ``tablebase``.)
+
+    ``c_prober=False`` keeps every probe on the owned python-chess handle: the
+    verifier (``verified_outcome.VerifiedOutcomeVerifier``) checks the
+    producer with an independent reader, so a C-prober defect cannot pass
+    both."""
 
     c_tables: LabelTablebase | None = None
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, c_prober: bool = True):
         self.tablebase = open_strict_match_tablebase(path, max_pieces=6)
         self._closed = False
         try:
@@ -234,7 +239,8 @@ class StrictSelfplayTablebase:
             self.asset_inventory_sha256 = hashlib.sha256(
                 json.dumps(inventory, separators=(",", ":")).encode()
             ).hexdigest()
-            self.c_tables, why_not = get_c_label_tablebase(path)
+            self.c_tables, why_not = (get_c_label_tablebase(path) if c_prober
+                                      else (None, "c_prober=False (an independent reader)"))
             if self.c_tables is not None:
                 _log.info("strict adjudication and policy probes read %r through the C prober (Fathom)", path)
             else:

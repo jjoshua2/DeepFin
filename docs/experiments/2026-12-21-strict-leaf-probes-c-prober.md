@@ -27,6 +27,10 @@ This is follow-up 1 (for the strict probe) and follow-up 3 of
   [2026-12-16](2026-12-16-tb-labels-native-fathom.md)) while it is on the C
   prober, else the owned python-chess handle. The scan's status, the witnesses and
   the DTZ policy move read it.
+- The verifier (`VerifiedOutcomeVerifier`) is NOT moved: it builds its owner
+  with `StrictSelfplayTablebase(path, c_prober=False)` and keeps its own
+  python-chess handle, so a defect of either reader cannot pass both the
+  producer and its independent check.
 - The C prober is used only where `tb/label_tables` already judges it exact: a
   complete, closed table set that no other loader holds in the process. Any other
   path keeps python-chess for every probe, and the constructors log which they use.

@@ -1,8 +1,11 @@
 /* _tb_ext: Syzygy WDL/DTZ probing in C (vendored Fathom), no python-chess.
  *
- * Production callers: the UCI engine only -- its root DTZ shortcut
+ * Production callers: the UCI engine -- its root DTZ shortcut
  * (chess_anti_engine/uci/tb_root.py) and its search-leaf / root-eval WDL
- * overrides (chess_anti_engine/uci/tb_leaf.py). It exists so the python-chess prober
+ * overrides (chess_anti_engine/uci/tb_leaf.py) -- and selfplay: the label and
+ * adjudication probes (chess_anti_engine/tb/label_tables.py, FEN entry points)
+ * and strict selfplay's search-leaf, adjudication and policy probes (the same
+ * handle; CBoard entry points for the leaves). It exists so the python-chess prober
  * (chess.syzygy, used through chess_anti_engine/tablebase.py) can be replaced
  * call site by call site, each switch behind its own record. Equivalence with
  * python-chess and the WDL/DTZ conventions: docs/tablebase_prober.md.
