@@ -41,6 +41,7 @@ validation runs between two jobs and is charged to no line).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -307,6 +308,7 @@ class Validation:
         self.failure: BaseException | None = None  # the stop it calls for, raised by Run.settle
         self.begin = time.monotonic_ns()
         self.end: int | None = None
+        self.said = False  # that a stop waits for it (Run.outcome)
         self.deadline = self.begin + VALIDATION_TIMEOUT_S * NS
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._run, args=(audit,), name=f"validate {spec['label']}", daemon=True)
@@ -521,7 +523,7 @@ class Run:
             stop = None
         elif stop is None:
             stop = stop_reason(self.si, self.att)  # a signal or marker that arrived with the child's exit
-            if stop is None and self.outcome() is not None:
+            if stop is None and self.outcome(f"{request['label']} ended by itself, exit {code}") is not None:
                 stop = "validation"  # the job before failed: this child ended by itself, with no marker and no work
         check(read(active) == request, "active request changed")
         active.unlink()
@@ -861,19 +863,26 @@ class Run:
         out["ns"] = v.ns
         self.report(v.spec, out)
 
-    def outcome(self) -> BaseException | None:
+    def outcome(self, why: str | None = None) -> BaseException | None:
         """Wait for the pending validation, within its deadline: the stop it calls for, or None once it has passed (or
-        when none is pending). A signal does not end the wait, as it does not end a validation that runs off."""
+        when none is pending). A signal does not end the wait, as it does not end a validation that runs off. A stop
+        that waits (``why``, or one that has come by itself) says so once per validation."""
         while (v := self.pending) is not None:
             failure = self.watch()
             if failure is not None:
                 return failure
+            if self.pending is v and not v.said:
+                with contextlib.suppress(OSError):  # a line that cannot be written decides nothing
+                    if reason := why or stop_reason(self.si, self.att):
+                        v.said = True
+                        print(f"stopping ({reason}): waiting for the validation of {v.spec['label']}, at most "
+                              f"{max(0, v.deadline - time.monotonic_ns()) / NS:.0f} s", flush=True)
             v.done.wait(0.25)
         return None
 
-    def settle(self) -> None:
-        """Wait for the pending validation and raise the stop it calls for."""
-        failure = self.outcome()
+    def settle(self, why: str | None = None) -> None:
+        """Wait for the pending validation and raise the stop it calls for. ``why``: the error that ends the run."""
+        failure = self.outcome(why)
         if failure is not None:
             raise failure
 
@@ -923,8 +932,8 @@ class Run:
                 prepared = self.prepared()
             try:
                 ns = self.job(index)
-            except Exception:
-                self.settle()  # overlapped: the validation of the job before decides first, as it did before the dispatch
+            except Exception as exc:
+                self.settle(str(exc))  # overlapped: the validation of the job before decides first, as it did before the dispatch
                 raise
             if self.overlap and self.live and spec["kind"] == "generation":
                 # Applied by watch, while the next job starts; that job's child does no work before the marker.

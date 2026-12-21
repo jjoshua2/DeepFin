@@ -12,6 +12,7 @@ import collections
 import itertools
 import json
 import os
+import re
 import signal
 import threading
 import time
@@ -210,6 +211,14 @@ def _spec(w: _Run, label: str) -> dict:
     return next(j for j in vo_control.Run.planned(w.si) if j["label"] == label)
 
 
+def _waits(capsys: pytest.CaptureFixture[str]) -> list[tuple[str, str]]:
+    """The supervisor's lines saying that a stop waits for a validation: (why, whose); each names a limit in time."""
+    found = [re.fullmatch(r"stopping \((.*)\): waiting for the validation of (\S+), at most (\d+) s", x)
+             for x in capsys.readouterr().out.splitlines() if x.startswith("stopping")]
+    assert all(m is not None and int(m[3]) <= vn_control.VALIDATION_TIMEOUT_S for m in found)
+    return [(m[1], m[2]) for m in found if m is not None]
+
+
 def _marker(w: _Run, label: str, k: int = 0) -> dict:
     return json.loads(vn_control.marker_path(w.run, label, k).read_text())
 
@@ -224,13 +233,14 @@ def _marker(w: _Run, label: str, k: int = 0) -> dict:
     ("l_off", "M-5", "M-6"),  # one line twice: the next job's parent is the generation being validated
 ], ids=["alternating", "other line", "one line"])
 def test_the_next_job_starts_while_the_last_is_validated_and_does_no_work_before_it_passes(
-        tmp_path, request, roster, validated, after):
+        tmp_path, request, roster, validated, after, capsys):
     request.getfixturevalue(roster)
     with _Run(tmp_path) as w:
         w.hooks[validated], seen = _after_start(w, after)
         assert w.execute() == 0
         assert w.launched == (WALK_F if roster == "f_on" else WALK)
         out = w.recount()
+    assert _waits(capsys) == []  # nothing stops
     assert w.at("start", after) < w.at("validated", validated)  # launched while the validation ran
     assert seen == {"wrote": False}  # and wrote nothing meanwhile
     mark = _marker(w, validated)
@@ -248,7 +258,7 @@ def test_the_next_job_starts_while_the_last_is_validated_and_does_no_work_before
 
 
 @pytest.mark.usefixtures("overlap")
-def test_a_line_other_than_the_control_waits_for_its_own_last_generation_before_launch(tmp_path):
+def test_a_line_other_than_the_control_waits_for_its_own_last_generation_before_launch(tmp_path, capsys):
     """Its validation can end the line (the false-resignation stop) and so skip the next job: that job is not
     launched until the validation is over. The registered schedules never run such a line twice in a row."""
     order = ["I", "H-4", "H-5", "M-5", "H-6", "M-6", "H-7", "M-7", "M-8", "M-9", "M-10"]
@@ -264,6 +274,7 @@ def test_a_line_other_than_the_control_waits_for_its_own_last_generation_before_
         assert w.execute() == 0
         assert w.launched == order
         w.recount()
+    assert _waits(capsys) == []  # a wait, and no stop: nothing says that the run is stopping
     assert seen == {"H-5 started": False}
     assert w.at("validated", "H-4") < w.at("start", "H-5")
 
@@ -412,7 +423,7 @@ def test_a_child_that_ended_by_itself_before_its_admission_leaves_a_run_that_res
 
 
 def test_a_child_that_ended_by_itself_before_its_admission_is_a_failed_child_when_the_validation_passes(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, capsys):
     with _Run(tmp_path / "serial") as serial:
         serial.dies = {"H-4"}
         assert serial.execute() == vm_control.EXIT_STOPPED
@@ -422,6 +433,7 @@ def test_a_child_that_ended_by_itself_before_its_admission_is_a_failed_child_whe
         w.dies = {"H-4"}
         w.hooks["M-6"], _ = _after_start(w, "H-4")
         assert w.execute() == vm_control.EXIT_STOPPED
+    assert _waits(capsys) == [("H-4 ended by itself, exit 1", "M-6")]
     assert w.reason() == serial.reason() == "H-4: VTP fork: failed child or no fresh admission"
     assert w.record("H-4")["interrupted"] is serial.record("H-4")["interrupted"] is None
     assert _marker(w, "M-6")["label"] == "M-6"
@@ -461,9 +473,9 @@ def test_the_controls_false_resignation_stop_leaves_no_marker_and_ends_as_off(tm
 
 @pytest.mark.parametrize("fails", [True, False], ids=["fails", "passes"])
 @pytest.mark.parametrize("why", ["marker", "source", "signal", "signal with the next job running"])
-def test_a_stop_that_comes_during_a_validation_ends_the_run_as_it_does_off(tmp_path, monkeypatch, why, fails):
+def test_a_stop_that_comes_during_a_validation_ends_the_run_as_it_does_off(tmp_path, monkeypatch, capsys, why, fails):
     """The validation of M-6 decides first, whether the stop meets the next dispatch (a PAUSE file, a refused source,
-    a signal) or the next job's child."""
+    a signal) or the next job's child. The supervisor's log says once that the stop waits, and for how long at most."""
     at_dispatch = why != "signal with the next job running"
 
     def walk(root: Path, on: bool) -> tuple[_Run, int | str]:
@@ -504,7 +516,9 @@ def test_a_stop_that_comes_during_a_validation_ends_the_run_as_it_does_off(tmp_p
         return w, code
 
     serial, off = walk(tmp_path / "serial", False)
+    assert _waits(capsys) == []
     w, on = walk(tmp_path / "overlap", True)
+    assert _waits(capsys) == [({"marker": "marker", "source": "changed source"}.get(why, "signal"), "M-6")]
     if fails:
         assert (off, serial.reason()) == (vm_control.EXIT_STOPPED, "M-6: the audit refuses it")
     else:
