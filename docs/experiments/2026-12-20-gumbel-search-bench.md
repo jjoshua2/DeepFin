@@ -470,6 +470,10 @@ It runs in a new directory of its own, after SB2 has ended, and it writes nothin
   running, and none was played. They are not in `b2`.
 - **Checked again by the stage:** it checks the book's sha256, then runs `fresh` against the games of all four directories.
 - **Why the stage writes the book:** these lines appear in GPF's lists, which setup refuses in any book.
+- **This departs from the registered replay rule, stated here before any game.** The amendment on the score check says a
+  replay's openings "come from the stage's own book". Stage 3's book is `time`, and of its 495 lines T_256 played the first 400,
+  so only 95 are unplayed. A 400-pair replay from `time` would replay T_256's own openings and pair the replay with a cell that
+  now decides nothing. `t2` gives an independent measurement at the registered pair count instead.
 
 **Rule: unchanged.**
 - The decision is SB's registered rule on its second readings, with this cell in T_256's place.
@@ -482,9 +486,14 @@ It runs in a new directory of its own, after SB2 has ended, and it writes nothin
 - `$O/final/decision.json`, also written as `$O/decision.json`, is **SB's final decision**.
 
 **Note: the owner's direction since registration.** The owner has since directed: "find the optimal search first, then
-optimise the CPU code". So the next training line's search is chosen by strength. This cell's equal-time reading is recorded,
-and the rule above is computed as registered. But the reading does not veto a stronger search whose cost the planned code
-changes target: per-board rounds and a cross-ply cache.
+optimise the CPU code".
+- **SB's verdict and `decision.json` stay exactly what the registered rule gives.**
+- **The next training line's search is a separate choice,** governed by that direction: strength first. FB beat F in stage 2
+  (+35.2 at 256 nodes, +160.2 at 100), and its extra seconds come from the target batch, which the planned code changes
+  (per-board rounds, a cross-ply cache) target.
+- **So if the rule names F** (this cell WORSE or UNREAD), the record reports that the next line nevertheless keeps FB's
+  search, floor 2 with a target batch. That is a stated departure from SB's rule, by the owner's direction.
+- If the rule names FB, the two agree.
 
 **Commands.**
 
@@ -504,6 +513,8 @@ STAGE=setup bash "$LAUNCHER" && STAGE=stage3 bash "$LAUNCHER"
 - It takes SB2's lock, SB's lock and its own, and holds them to the end.
 - Recovery is as in run SB: start it again at any time. A cell with a reading is skipped, and a match that failed by itself is
   played once more.
+- If `final` is cut off after it creates `$O/final/`, every restart stops at "could not be written". Then move `final/`
+  aside under a dated note here, and start the stage again.
 - Exit codes:
   - 0: the cell was read.
   - 1: the cell is UNREAD; the final decision is still written, with F as the line.
