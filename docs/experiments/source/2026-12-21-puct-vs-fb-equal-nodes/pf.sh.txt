@@ -1,10 +1,12 @@
 # Run PF: our UCI PUCT against FB (the Gumbel search with q_spread_floor 2.0 and target batch 1), one net, equal nodes, at 100
 # and 256 nodes. Registered in docs/experiments/2026-12-21-puct-vs-fb-equal-nodes.md. Run from a file: STAGE=setup, then
-# smoke, then run. A stage may be started again: a cell with a banked reading is skipped, a banked UNREAD reading stops the run
-# there, and a cell directory without a reading stops the launcher, because a cell is never resumed. Exit codes: 0 the stage is
-# done; 1 a smoke failed, or a cell is UNREAD; 2 refused, nothing played; 8 the GPU gate refused for ten minutes, so the same
-# stage may be started again; 143 stopped by a signal, with nothing left running. After anything but 0 the next stage must not
-# start. The harness, the PUCT seat, the reader and the stop are run GPF's (2026-12-18-uci-gumbel-vs-puct-play), unchanged.
+# smoke, then run. P_256 is played only if P_100's reading still allows PUCT CLEARLY AHEAD (the futility rule); otherwise the
+# verdict is written at once with P_256 skipped. A stage may be started again: a cell with a banked reading is skipped, a banked
+# UNREAD reading stops the run there, and a cell directory without a reading stops the launcher, because a cell is never resumed.
+# Exit codes: 0 the stage is done (with or without P_256); 1 a smoke failed, or a cell is UNREAD; 2 refused, nothing played; 8
+# the GPU gate refused for ten minutes, so the same stage may be started again; 143 stopped by a signal, with nothing left
+# running. After anything but 0 the next stage must not start. The harness, the PUCT seat, the reader and the stop are run
+# GPF's (2026-12-18-uci-gumbel-vs-puct-play), unchanged.
 set -euo pipefail
 die() { echo "pf: $*" >&2; exit "${RC:-2}"; }
 for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
@@ -95,7 +97,7 @@ if [[ $STAGE == setup ]]; then
   "$PY" "$O/pf_tool.py" books "$OPEN/eval.jsonl" "$O" "$GP1" "$GPF" "$SB_O" "$SB2_O" || die "the opening books could not be written"
   sha256sum --strict -c <<EOF || die "the reader, the tool, the openings, a net or a book does not match its registered sha256"
 6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2  $O/gpf_read.py
-d2be7261acd41101cd44afc60e422cb90a579dc0d2122f539ca32499e748ec74  $O/pf_tool.py
+255742f6d9feaf10856093ebad7e34cb4b91d7d054b71790e1b55d15ad8de342  $O/pf_tool.py
 1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
 d0d769c6af1b0755ab83a631113fdc0b26f8b5b4e717c7edf6fb67a0d3143970  $NETS/vo_F447_model_avg.pt
 92dfc3b9a92dc8c1826c58aa03fb006d394a0290f2d472032697f7319558bd08  $NETS/vo_M447_model_avg.pt
@@ -124,6 +126,11 @@ elif [[ $STAGE == run ]]; then
     if [[ -e "$O/readings/$name.json" ]]; then
       if says "$O/readings/$name.json" verdict UNREAD; then echo "== $name: banked as UNREAD, the run stops here"; break; fi
       echo "== $name: already read, skipped"; continue
+    fi
+    if [[ $name == P_256 ]]; then   # the futility rule, read off P_100's banked reading before every start of P_256
+      f=0; "$PY" "$O/pf_tool.py" go256 "$O/readings/P_100.json" "$PUCT" "$FB" || f=$?
+      if (( f == 3 )); then echo "== P_256: skipped by the futility rule"; break; fi
+      (( f == 0 )) || { echo "== P_256: P_100 has no valid reading, the run stops here"; break; }
     fi
     echo "== $name $(date +%H:%M): $pairs pairs at $nodes nodes, floor $floor, wall limit $limit s"
     ok=0; cell "$O/cells/$name" "$limit" "$nodes" "$book" 0 "$pairs" "$floor" || ok=1

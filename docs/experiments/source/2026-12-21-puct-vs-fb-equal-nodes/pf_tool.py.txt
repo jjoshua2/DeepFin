@@ -8,12 +8,16 @@
         Prints F or M: VO's next main line. Its generation-447 playing average is this run's net.
     pf_tool.py netinfo <F or M> <net.pt> <VO decision copy>
         The net's identity, as JSON.
+    pf_tool.py go256 <P_100 reading> <PUCT seat> <FB seat>
+        The futility rule, before P_256: exit 0 to play it (P_100 has a valid reading that still allows PUCT CLEARLY
+        AHEAD), 3 to skip it (a valid reading that does not: the verdict is NOT CLEARLY AHEAD whatever P_256 would read),
+        1 when P_100 has no valid reading.
     pf_tool.py decide <P_100 reading> <P_256 reading> <net.json> <PUCT seat> <FB seat>
-        The registered rule. Exit 0 when both cells have a valid reading, 1 when one is UNREAD.
+        The registered rule. Exit 0 with a verdict (P_256 skipped by the futility rule included), 1 when UNREAD.
 
 Standard library only. The readings are those of GPF's reader (gpf_read.py), unchanged.
 """
-import glob, hashlib, json, sys
+import glob, hashlib, json, os, sys
 
 BOOKS = (("100", 200), ("256", 100), ("smoke", 2))   # in this order from the pool
 GPF_PLAYED, T2_PAIRS = 200, 400                      # the held T380 replay's book, as SB's record defines it
@@ -108,6 +112,24 @@ def valid(r, n, puct, fb):
             and r.get("options_a") == puct and r.get("options_b") == fb)
 
 
+def passes(r):
+    """One cell's half of PUCT CLEARLY AHEAD: its lower 95% bound above 0 Elo and its point estimate at least +40."""
+    point, low = r["elo_a_minus_b"][:2]
+    return low > 0 and point >= AHEAD_ELO
+
+
+def go256(p100, puct, fb):
+    r = load(p100)
+    if not valid(r, 100, puct, fb):
+        print("P_100 has no valid reading: P_256 is not played")
+        sys.exit(1)
+    if passes(r):
+        print(f"P_100 {r['elo_a_minus_b']} still allows PUCT CLEARLY AHEAD: P_256 is played")
+        sys.exit(0)
+    print(f"P_100 {r['elo_a_minus_b']} rules out PUCT CLEARLY AHEAD: P_256 is skipped by the futility rule")
+    sys.exit(3)
+
+
 def time_readout(r):
     """Seconds a searched move of each seat at the full node count, as the harness timed them. Reported, never deciding."""
     s = r.get("seconds_per_full_move") or {}
@@ -126,13 +148,23 @@ def decide(p100, p256, net, puct, fb):
     cells = {name: {k: readings[name].get(k) for k in ("verdict", "elo_a_minus_b", "score_a", "pairs", "pairs_scheduled",
                                                       "stopped_at_wall_limit", "wdl_a", "pair_sd", "invalid")}
              for name, _ in CELLS}
-    if not all(ok.values()):
-        word, action = "UNREAD", ("No request to the owner. A cell has no valid reading; anything further is a dated "
-                                  "amendment of the record.")
+    p_256 = "played" if os.path.exists(p256) else "not played"
+    unread = ("No request to the owner. A cell has no valid reading; anything further is a dated amendment of the "
+              "record.")
+    if not ok["P_100"]:
+        word, action = "UNREAD", unread
+    elif not passes(readings["P_100"]):
+        # The futility rule: P_100 alone rules out PUCT CLEARLY AHEAD, so P_256 is not played, and a reading of it that
+        # exists anyway decides nothing. Not UNREAD: the verdict is complete without it.
+        word, action = "NOT CLEARLY AHEAD", "No request for a PUCT collector. PUCT stays a player only."
+        if p_256 == "not played":
+            p_256 = "skipped by the futility rule"
+            action += " P_256 was skipped by the futility rule: P_100 alone rules out PUCT CLEARLY AHEAD."
+    elif not ok["P_256"]:
+        word, action = "UNREAD", unread
     else:
         points = {name: readings[name]["elo_a_minus_b"][0] for name, _ in CELLS}
-        lows = {name: readings[name]["elo_a_minus_b"][1] for name, _ in CELLS}
-        if all(lows[x] > 0 for x in lows) and all(points[x] >= AHEAD_ELO for x in points):
+        if passes(readings["P_256"]):
             word = "PUCT CLEARLY AHEAD"
             action = ("Put the PUCT self-play collector to the owner, with both intervals, the time readout and the design "
                       "note's cost. The owner decides; nothing is built on this record.")
@@ -141,11 +173,14 @@ def decide(p100, p256, net, puct, fb):
         else:
             word = "NOT CLEARLY AHEAD"
             action = "No request for a PUCT collector. PUCT stays a player only."
-    print(json.dumps({"word": word, "action": action, "net": load(net), "cells": cells,
+    print(json.dumps({"word": word, "action": action, "p_256": p_256, "net": load(net), "cells": cells,
                       "time_per_move": {name: time_readout(readings[name]) for name, _ in CELLS},
                       "rule": (f"PUCT CLEARLY AHEAD when both cells have a valid reading, each lower 95% bound of PUCT - FB "
-                               f"is above 0 Elo and each point estimate is at least +{AHEAD_ELO:.0f}; UNREAD when a cell "
-                               "has no valid reading; NOT CLEARLY AHEAD otherwise. The time readout decides nothing.")},
+                               f"is above 0 Elo and each point estimate is at least +{AHEAD_ELO:.0f}. Futility: P_256 is "
+                               "played only if P_100's reading meets its half of that; otherwise the verdict is NOT "
+                               "CLEARLY AHEAD at once and P_256 is skipped, which is not UNREAD. UNREAD when P_100, or a "
+                               "P_256 that the futility rule plays, has no valid reading; NOT CLEARLY AHEAD otherwise. "
+                               "The time readout decides nothing.")},
                      indent=1))
     sys.exit(word == "UNREAD")
 
@@ -158,6 +193,8 @@ def main():
         line(*rest)
     elif what == "netinfo" and len(rest) == 3:
         netinfo(*rest)
+    elif what == "go256" and len(rest) == 3:
+        go256(*rest)
     elif what == "decide" and len(rest) == 5:
         decide(*rest)
     else:

@@ -123,7 +123,7 @@ claim needs both depths outside their error bars, and 100 nodes is the collector
 "$PY" "$O/pf_tool.py" decide "$O/readings/P_100.json" "$O/readings/P_256.json" "$O/net.json" "$PUCT" "$FB"
 ```
 
-`STAGE=run` runs it after the last cell and writes `$O/decision.json`.
+`STAGE=run` runs it after `P_100` and, unless the futility rule below skips it, `P_256`, and writes `$O/decision.json`.
 
 **Estimator and bound.** Each cell is read by GPF's reader, unchanged
 ([`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt), SHA256 `6e514633…35b2`). The unit is the
@@ -134,21 +134,34 @@ WEAKER (upper bound below 0), CLOSE (inside ±25), NOT RESOLVED, or UNREAD.
 
 **The rule.**
 
-| Both cells | Word | What follows |
+| The cells | Word | What follows |
 |---|---|---|
 | a valid reading each, **each lower bound above 0 Elo and each point estimate at least +40** | **PUCT CLEARLY AHEAD** | Put the PUCT self-play collector to the owner, with both intervals, the time readout and the design note's cost (C5: about 48 generations, 1,000 lines of code, a long-run penalty of −15 to −42 from its cost). If the smaller point estimate is below +80, the design note's own figure for asking, the request says so. The owner decides; nothing is built on this record. |
-| a valid reading each, anything else | **NOT CLEARLY AHEAD** | No request for a PUCT collector. PUCT stays a player only. |
-| a cell without a valid reading | **UNREAD** | No request. Anything further is a dated amendment here. |
+| `P_100` valid, but its lower bound is not above 0 or its point is below +40 | **NOT CLEARLY AHEAD**, at once | `P_256` is **skipped by the futility rule** and the verdict says so. No request for a PUCT collector. PUCT stays a player only. |
+| `P_100` passes, `P_256` valid but does not | **NOT CLEARLY AHEAD** | No request for a PUCT collector. PUCT stays a player only. |
+| `P_100` without a valid reading, or `P_256` played and without one | **UNREAD** | No request. Anything further is a dated amendment here. |
+
+- **The futility rule, fixed with the rest before any game.** `P_256` is played only if `P_100`'s reading still allows PUCT
+  CLEARLY AHEAD: a valid reading with its lower bound above 0 and its point estimate at least +40. Otherwise no reading at 256
+  could change the word, so the verdict is NOT CLEARLY AHEAD at once, `P_256` is not played, and `decision.json` says
+  `"p_256": "skipped by the futility rule"` with the same words in its action. **A skipped `P_256` is not UNREAD**, and the run
+  exits 0. Both depths stay co-primary: PUCT CLEARLY AHEAD still needs both. The launcher asks the tool before every start of
+  `P_256` (`pf_tool.py go256`, exit 0 play, 3 skip, 1 no valid `P_100`), so a restart cannot play it either.
 
 - **Why +40.** The design note puts the collector's long-run cost at −15 to −42 Elo and says that below about +40 at both
   depths it is not worth building now. A lead that is resolved but smaller than that does not cover what the collector costs.
 - **A valid reading** is one that GPF's reader accepts (below), of seats `puct` and `gumbel` at the cell's node count, with
   both seat strings exactly the registered ones. A reading of F's seat, or of any other, is UNREAD.
-- **What the rule does at a true difference d at both depths**, with the precision below (about ±45 Elo at 256, ±32 at 100):
+- **What the rule does at a true difference d at both depths**, with the precision below (about ±45 Elo at 256, ±32 at 100;
+  standard errors 23 and 16). The futility rule skips `P_256` only where the word is NOT CLEARLY AHEAD whatever it reads, so
+  the chance of PUCT CLEARLY AHEAD, Φ((d − 45)/23) · Φ((d − 40)/16), is the same with it as without it. The chance that
+  `P_256` is played is Φ((d − 40)/16):
 
   | True PUCT − FB at both depths | 0 | +20 | +40 | +60 | +90 |
   |---|---:|---:|---:|---:|---:|
   | Chance of PUCT CLEARLY AHEAD | < 0.1% | 1.5% | 21% | 66% | 97% |
+  | Chance that `P_256` is played | 0.6% | 11% | 50% | 89% | > 99.9% |
+  | Expected GPU-hours | 2.7 | 3.0 | 4.1 | 5.2 | 5.55 |
 
 **Expected precision.** P_256 of SB had a pair standard deviation of 0.29 at a score of 0.675: ±45 Elo at 100 pairs. At 200
 pairs, ±32 near +100 and ±30 near even. The cells are not resized after any game.
@@ -192,8 +205,13 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 |---|---:|---:|---:|
 | smoke | 4 | 3 min | 1 h |
 | `P_100` | 400 | 2.6 h (2.0–3.4) | 5 h |
-| `P_256` | 200 | 2.9 h (2.4–3.6) | 6 h |
-| **Total** | 604 | **about 5.5 h (4.5–7)** | **12 h** |
+| `P_256`, only if `P_100` passes the futility rule | 200 | 2.9 h (2.4–3.6) | 6 h |
+| **Total, `P_256` skipped** | 404 | **about 2.65 h (2.0–3.5)** | **6 h** |
+| **Total, `P_256` played** | 604 | **about 5.5 h (4.5–7)** | **12 h** |
+
+- **Expected cost under the futility rule**: 2.65 h + 2.9 h × P(`P_256` is played), from 2.7 h at a true difference of 0 to
+  5.55 h at +90 (the operating characteristics above). The rule was added at review so that the 256 cell's 2.9 hours are spent
+  only while PUCT CLEARLY AHEAD is still possible.
 
 - **The estimate, and why it is above the design note's 2.5 hours.** The note priced FB at F's pace. SB's P_256 played 95
   plies a game at 0.599 s a PUCT move and 0.143 s an F move. FB at 256 nodes makes 61 network calls a move against F's 7, and
@@ -210,8 +228,8 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 
 | File | SHA256 |
 |---|---|
-| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `46f2d55267c95c4b66906e4247fdedbbd9c040d787d8a962959ac13d511fd051` |
-| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision) | `d2be7261acd41101cd44afc60e422cb90a579dc0d2122f539ca32499e748ec74` |
+| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `71458b5e9adf52be13f3d3014bf249713c24736c461a9164ad67926d9934cd1a` |
+| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision) | `255742f6d9feaf10856093ebad7e34cb4b91d7d054b71790e1b55d15ad8de342` |
 | [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) (GPF's reader) | `6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2` |
 
 - **PIN is `e0f9bc491`** (main when this was registered; it has GPF's reader and harness, `VLStopAtPending`, `QSpreadFloor` and
@@ -229,15 +247,17 @@ STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh
 
 - **setup** (CPU): reads VO's decision, copies the reader, the tool, VO's decision and the chosen net, writes the books, checks
   every hash above, writes `net.json`, and last `revision.txt`.
-- **smoke** (GPU): `S100`, then `S256`. **run** (GPU): refuses unless both smokes read SMOKE OK; plays `P_100`, then `P_256`,
-  banks each reading in `readings/` as soon as it is read, then writes `decision.json`.
+- **smoke** (GPU): `S100`, then `S256`. **run** (GPU): refuses unless both smokes read SMOKE OK; plays `P_100`, then `P_256`
+  only if `pf_tool.py go256` on `P_100`'s banked reading says so (the futility rule), banks each reading in `readings/` as soon
+  as it is read, then writes `decision.json`.
 - **Each cell is one harness process**, the same command as GPF's with this record's seats, books and node counts:
   `--engine-a "$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile"` for both seats,
   `--label-a puct --label-b gumbel`, `--nodes N --games 2×pairs`, `--max-plies 600 --draw-rule threefold`,
   `--syzygy-adjudicate-path "$TB"`, and the game log, PGN, per-move CSV and per-move `info string` log banked in the cell's
   directory.
-- **Exit codes**: 0 the stage is done; 1 a smoke failed, or a cell is UNREAD; 2 refused, nothing played; 8 the GPU gate refused
-  for ten minutes, so start the stage again; 143 stopped by TERM, INT or HUP with nothing left running.
+- **Exit codes**: 0 the stage is done (`P_256` skipped by the futility rule included); 1 a smoke failed, or a cell is UNREAD;
+  2 refused, nothing played; 8 the GPU gate refused for ten minutes, so start the stage again; 143 stopped by TERM, INT or HUP
+  with nothing left running.
 - **To stop it**: TERM to the launcher's process group, then wait for its lock, `flock "$O.lock" true`. The launcher ends the
   harness's group (the harness and both engines) before it exits. A cut cell keeps its files and is UNREAD.
 - The coordinator's bank wraps these three stages with a hold file, a lock, hash checks of its copies against this record on
@@ -247,8 +267,11 @@ STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh
 ([`tests/test_puct_vs_fb_scripts.py`](../../tests/test_puct_vs_fb_scripts.py), in CI): the launcher through setup, smoke and
 run with GPF's stub in place of the harness; the net that VO's decision names, and a refusal without one; the books against
 an independent computation of the rule, and a refusal when a game was played from a book line; an UNREAD first cell that stops
-the run, also after a restart; gate refusals; the rule at its edges and with readings of other seats; and FB's evaluator
-calls through the real command path, as above.
+the run, also after a restart; a `P_100` that fails the futility rule, after which `P_256` is not played, the verdict is NOT
+CLEARLY AHEAD with the skip stated, exit 0, also after a restart; the futility check and the rule at their edges and with
+readings of other seats, and a skipped `P_256` against a missing or UNREAD one that was due; gate refusals; and FB's evaluator
+calls through the real command path, as above. The tests were checked against mutants of the code they guard; among them,
+a launcher that plays `P_256` despite a failing `P_100` fails the futility test.
 
 ## Recovery
 
@@ -257,6 +280,8 @@ calls through the real command path, as above.
   `run` there, before any later cell. **A cell directory without a reading stops the launcher**: a cell is never resumed. It is
   moved aside under a dated note here, then the stage is started again, and the cell is played whole.
 - If `P_100` is UNREAD, `P_256` is not played: the rule needs both, and what to replay is an amendment's question.
+- If `P_100` fails the futility rule, `P_256` is not played and the verdict is final: NOT CLEARLY AHEAD, not UNREAD. Playing
+  `P_256` afterwards would be a new registration, not part of this one.
 - Every cell banks its lowest-level observations beside its reading: `games.jsonl` (the resampling unit is `opening_index`),
   `moves.csv` (every move with its node count, time and score), `info.jsonl` (the PUCT counts line of every full move),
   `match.pgn` and `match.log`. A correction re-reads these files and never replays the games.

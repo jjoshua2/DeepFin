@@ -192,6 +192,8 @@ def test_a_run_plays_two_smokes_then_both_cells_and_decides(rig: Rig) -> None:
     assert list(head["options_b"])[-2:] == ["SyzygyPath", "Threads"]
     decision = rig.read("decision.json")
     assert decision["word"] == "PUCT CLEARLY AHEAD", decision
+    assert decision["p_256"] == "played"
+    assert "== P_256: skipped" not in rig.said
     assert (decision["net"]["line"], decision["net"]["sha256"]) == ("F", _sha(rig.nets / "vo_F447_model_avg.pt"))
     assert set(decision["time_per_move"]) == {"P_100", "P_256"}
     # the openings: the smokes and the cells use the three books, which share no line
@@ -199,6 +201,30 @@ def test_a_run_plays_two_smokes_then_both_cells_and_decides(rig: Rig) -> None:
     assert books == rig.expected_books()
     assert rig.stage("run") == 0   # started again: both cells are read, nothing is played
     assert rig.played() == []
+
+
+def test_a_p_100_that_rules_out_clearly_ahead_skips_p_256_by_the_futility_rule(rig: Rig) -> None:
+    """P_100 even: a valid reading whose lower bound is not above 0. P_256 is not played, the verdict is NOT CLEARLY AHEAD at
+    once and says P_256 was skipped, and the run exits 0 (not UNREAD), also when started again."""
+    rig.plan(P_100={"scores": EVEN, "seconds": 0.01}, P_256={"scores": STRONG, "seconds": 0.01})
+    assert rig.stage("setup") == 0, rig.said
+    assert rig.stage("smoke") == 0, rig.said
+    assert rig.stage("run") == 0, rig.said
+    assert rig.played() == ["cells/P_100 nodes=100 games=400 weight=1"]
+    assert "== P_256: skipped by the futility rule" in rig.said
+    assert not (rig.out / "cells" / "P_256").exists()
+    assert not (rig.out / "readings" / "P_256.json").exists()
+    r100 = rig.read("readings/P_100.json")
+    assert r100["verdict"] != "UNREAD", r100
+    assert not r100["invalid"]
+    assert r100["elo_a_minus_b"][1] <= 0
+    decision = rig.read("decision.json")
+    assert decision["word"] == "NOT CLEARLY AHEAD", decision
+    assert decision["p_256"] == "skipped by the futility rule"
+    assert "P_256 was skipped by the futility rule" in decision["action"]
+    assert rig.stage("run") == 0, rig.said   # started again: nothing is played, the same verdict
+    assert rig.played() == []
+    assert rig.read("decision.json") == decision
 
 
 def test_setup_takes_the_net_of_vo_s_next_main_line_and_refuses_without_one(rig: Rig) -> None:
@@ -277,7 +303,7 @@ def _decide(tmp_path: Path, p100: Path, p256: Path) -> tuple[int, dict[str, Any]
 def test_the_rule_needs_both_lower_bounds_above_0_and_both_points_at_40(
         tmp_path: Path, e100: tuple[float, float, float], e256: tuple[float, float, float], word: str) -> None:
     code, out = _decide(tmp_path, _reading(tmp_path / "a.json", 100, e100), _reading(tmp_path / "b.json", 256, e256))
-    assert (code, out["word"]) == (0, word)
+    assert (code, out["word"], out["p_256"]) == (0, word, "played")
     assert out["time_per_move"]["P_100"]["puct_over_fb_mean"] == 1.5
     assert ("below the design note's +80" in out["action"]) == (word == "PUCT CLEARLY AHEAD" and min(e100[0], e256[0]) < 80)
 
@@ -292,6 +318,39 @@ def test_a_cell_that_is_not_a_valid_reading_of_these_seats_is_unread(tmp_path: P
     code, out = _decide(tmp_path, _reading(tmp_path / "a.json", 100, (90, 50, 130), **over), good)
     assert (code, out["word"]) == (1, "UNREAD")
     code, out = _decide(tmp_path, tmp_path / "missing.json", good)
+    assert (code, out["word"]) == (1, "UNREAD")
+    code, out = _decide(tmp_path, _reading(tmp_path / "a.json", 100, (90, 50, 130), **over), tmp_path / "none.json")
+    assert (code, out["word"]) == (1, "UNREAD")   # an invalid P_100 is UNREAD, never a futility skip
+
+
+def _go256(p100: Path) -> int:
+    return subprocess.run([sys.executable, str(TOOL), "go256", str(p100), _seat("PUCT"), _seat("FB")], capture_output=True,
+                          text=True, check=False).returncode
+
+
+@pytest.mark.parametrize(("e100", "code"), [
+    ((60, 20, 100), 0), ((40, 0.5, 80), 0),          # P_100 still allows PUCT CLEARLY AHEAD: play P_256
+    ((39.9, 1, 80), 3), ((90, 0, 130), 3), ((90, -1, 130), 3), ((0, -30, 30), 3),   # it does not: skip P_256
+])
+def test_go256_plays_p_256_only_while_p_100_allows_clearly_ahead(tmp_path: Path, e100: tuple[float, float, float],
+                                                                 code: int) -> None:
+    assert _go256(_reading(tmp_path / "a.json", 100, e100)) == code
+    assert _go256(_reading(tmp_path / "a.json", 100, e100, options_b="Topk=16")) == 1   # not a valid reading
+    assert _go256(_reading(tmp_path / "a.json", 100, e100, nodes=256)) == 1
+    assert _go256(tmp_path / "missing.json") == 1
+
+
+def test_a_p_256_skipped_by_the_futility_rule_is_not_unread(tmp_path: Path) -> None:
+    none = tmp_path / "P_256.json"
+    for e100 in ((30, 5, 55), (90, -1, 130)):
+        code, out = _decide(tmp_path, _reading(tmp_path / "a.json", 100, e100), none)
+        assert (code, out["word"], out["p_256"]) == (0, "NOT CLEARLY AHEAD", "skipped by the futility rule")
+        assert "P_256 was skipped by the futility rule" in out["action"]
+    # P_100 allows PUCT CLEARLY AHEAD: P_256 was due, so a missing or UNREAD P_256 leaves the run UNREAD
+    code, out = _decide(tmp_path, _reading(tmp_path / "a.json", 100, (60, 20, 100)), none)
+    assert (code, out["word"]) == (1, "UNREAD")
+    code, out = _decide(tmp_path, _reading(tmp_path / "a.json", 100, (60, 20, 100)),
+                        _reading(tmp_path / "b.json", 256, (90, 50, 130), verdict="UNREAD"))
     assert (code, out["word"]) == (1, "UNREAD")
 
 
