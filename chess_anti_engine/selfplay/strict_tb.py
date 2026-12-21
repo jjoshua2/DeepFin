@@ -52,6 +52,11 @@ class _HistoryState(Protocol):
     def game(self) -> GameConfig: ...
 
 
+#: The strict contract's men limit: WDL and DTZ are required, and the status
+#: and policy are decided by the tables, up to this many men.
+STRICT_MAX_PIECES = 6
+
+
 @dataclass(frozen=True)
 class TablebaseWitness:
     mode: str
@@ -196,7 +201,25 @@ def _native_certainly_undecided(native: CBoard, *, max_pieces: int) -> bool:
     False sends the caller to python-chess, which decides; so a False here
     never changes an answer. The caller must have checked that ``native``
     agrees with the replay (:func:`_replayed_history` does) and that the
-    replay has a clean root."""
+    replay has a clean root.
+
+    **Native-history invariant.** That check compares the CURRENT position
+    only; the repetition test also trusts the native board's ``hash_stack``,
+    which nothing compares with the replay's move stack (the python-chess
+    path read repetitions from the legality-checked replay). It holds because
+    every writer of ``state.cboards[i]`` builds it with ``CBoard.from_board``
+    from the same board whose copy becomes ``state.starting_boards[i]`` and
+    then pushes the same action ids that ``move_idx_history[i]`` holds:
+    ``SelfplayState.create`` and the slot refill (``selfplay/state.py``),
+    ``selfplay/resume.py``'s rebuild (``from_board(opening)`` then
+    ``push_index`` per action), and ``selfplay/carry.py``'s ``restore_game``
+    (pushes the carried actions on the slot's opening board). A native board
+    built from a bare FEN or ``from_raw`` is safe: its ``hash_stack`` is
+    shorter than its clock, so ``repetition_free_since_zeroing`` is False
+    and the position falls back. A new writer that builds the native board
+    from a DIFFERENT history reaching the same position would break the
+    shortcut silently: it must keep this invariant (or reset the slot's
+    replay cache and native board together from one source)."""
     return ((native.occ_white | native.occ_black).bit_count() > max_pieces
             and (native.pawns | native.rooks | native.queens) != 0
             and native.halfmove_clock < 99
@@ -253,6 +276,11 @@ def _replayed_history(state: _HistoryState, slot: int) -> _HistoryReplay:
     slot starts a new game, never mutated in place. Reuse is keyed on that
     object's identity, ply count, FEN and the action-history prefix; the FEN
     check is a backstop for an in-place mutation, not a licence for one.
+    ``state.cboards[slot]`` must be ``CBoard.from_board`` of that start (or
+    of a board with the same history) with the same actions pushed: the scan's
+    native shortcut trusts its repetition history, while this function
+    compares only its current position (:func:`_native_certainly_undecided`,
+    "Native-history invariant").
     """
     if state.starting_boards is None:
         raise ValueError("strict selfplay requires the original opening history")
@@ -306,10 +334,12 @@ def scan_decided_witness(
     move, a clock below 99 -- are recognised as undecided on the native board
     (:func:`_native_certainly_undecided`) instead of by python-chess's
     outcome and repetition walks. Every other position goes to python-chess
-    exactly as before."""
+    exactly as before. ``draw_rule`` is validated first, as
+    ``resolve_if_decided`` validates it, so a misspelt rule raises on every
+    position, the shortcut's included."""
+    validate_draw_rule(draw_rule)
     entry = _replayed_history(state, slot)
-    # 6: the strict contract's men limit (StrictSelfplayTablebase's tables and status).
-    if entry.clean_root and _native_certainly_undecided(state.cboards[slot], max_pieces=6):
+    if entry.clean_root and _native_certainly_undecided(state.cboards[slot], max_pieces=STRICT_MAX_PIECES):
         return None
     return tablebase.resolve_if_decided(
         entry.board, move_offset=len(state.move_idx_history[slot]), draw_rule=draw_rule,
@@ -349,11 +379,11 @@ class StrictSelfplayTablebase:
     c_tables: LabelTablebase | None = None
 
     def __init__(self, path: str, *, c_prober: bool = True):
-        self.tablebase = open_strict_match_tablebase(path, max_pieces=6)
+        self.tablebase = open_strict_match_tablebase(path, max_pieces=STRICT_MAX_PIECES)
         self._closed = False
         try:
             # Capacity alone is insufficient for the strict 3–6-man contract.
-            expected = set(chess.syzygy.tablenames(piece_count=6))
+            expected = set(chess.syzygy.tablenames(piece_count=STRICT_MAX_PIECES))
             for kind, tables in (("WDL", self.tablebase.wdl), ("DTZ", self.tablebase.dtz)):
                 present = {chess.syzygy.normalize_tablename(name) for name in tables}
                 missing = expected - present
@@ -397,7 +427,7 @@ class StrictSelfplayTablebase:
         # The game-end rule decides "natural"; the TB status is computed only
         # when the game is not over under that rule (#1604).
         natural = outcome_for_rule(board, validate_draw_rule(draw_rule))
-        return natural, rule50_match_status_given(board, self.prober, natural, max_pieces=6)
+        return natural, rule50_match_status_given(board, self.prober, natural, max_pieces=STRICT_MAX_PIECES)
 
     def resolve_if_decided(self, board: chess.Board, *, move_offset: int,
                            draw_rule: str) -> TablebaseWitness | None:
@@ -441,7 +471,7 @@ class StrictSelfplayTablebase:
             root_fen=board.root().fen(), moves=tuple(m.uci() for m in board.move_stack),
             final_fen=board.fen(), move_offset=move_offset, turn=board.turn,
             halfmove_clock=board.halfmove_clock, wdl=wdl, dtz=dtz,
-            status=status, result=result, max_pieces=6,
+            status=status, result=result, max_pieces=STRICT_MAX_PIECES,
             asset_inventory_sha256=self.asset_inventory_sha256,
         )
 
@@ -461,13 +491,13 @@ class StrictSelfplayTablebase:
         if chess.popcount(board.occupied) > 6 or board.castling_rights:
             return None
         prober = self.prober
-        status = rule50_match_status(board, prober, max_pieces=6)
+        status = rule50_match_status(board, prober, max_pieces=STRICT_MAX_PIECES)
         candidates: list[tuple[tuple[int, int, int], chess.Move]] = []
         unresolved = status is None
         for move in list(board.legal_moves):
             child = board.copy(stack=True)
             child.push(move)
-            child_status = rule50_match_status(child, prober, max_pieces=6)
+            child_status = rule50_match_status(child, prober, max_pieces=STRICT_MAX_PIECES)
             if child_status is None:
                 unresolved = True
                 continue

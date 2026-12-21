@@ -148,7 +148,7 @@ def _walk(start: chess.Board, rng: random.Random, *, plies: int, repeat_bias: fl
         counts.positions += 1
         counts.decided += want not in (None, "disagree")
         counts.disagree += want == "disagree"
-        counts.native += (want != "disagree" and strict_tb._native_certainly_undecided(native, max_pieces=6))
+        counts.native += (want != "disagree" and strict_tb._native_certainly_undecided(native, max_pieces=strict_tb.STRICT_MAX_PIECES))
         if ply == plies or not any(reference.generate_legal_moves()):
             return
         if ply < len(scripted):
@@ -294,3 +294,19 @@ def test_a_chess960_replay_takes_no_native_shortcut():
     assert _reference(start, native, owner, 0, "threefold") == "disagree"
     with pytest.raises(ValueError, match="disagree"):
         scan_decided_witness(state, 0, owner, draw_rule="threefold")
+
+
+@pytest.mark.parametrize("rule", ["threefld", "", "twofold"])
+def test_a_misspelt_draw_rule_raises_on_the_shortcut_too(rule):
+    # The opening position takes the native shortcut (32 men, no repeat); the
+    # rule must still be refused there, as resolve_if_decided refuses it.
+    start = _board(chess.STARTING_FEN)
+    native = CBoard.from_board(start)
+    assert strict_tb._native_certainly_undecided(native, max_pieces=strict_tb.STRICT_MAX_PIECES)
+    state = cast(Any, SimpleNamespace(starting_boards=[start], cboards=[native], move_idx_history=[[]],
+                                      game=GAME, full_history_cache={}))
+    owner = _owner()
+    with pytest.raises(ValueError, match="draw_rule"):
+        owner.resolve_if_decided(start, move_offset=0, draw_rule=rule)
+    with pytest.raises(ValueError, match="draw_rule"):
+        scan_decided_witness(state, 0, owner, draw_rule=rule)
