@@ -53,6 +53,7 @@ from chess_anti_engine.uci.root_parallel_gumbel import (
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.search import _as_position
 from tests.test_uci_multi_gpu_degrade import (
+    _ROOMY_FINISH_SLACK_MS,
     _UNSEARCHED,
     _ended_or_parked,
     _engine_with_pool,
@@ -158,6 +159,20 @@ def _chain_engine(devices: list[Any]) -> tuple[Engine, SearchWorker, DegradingMu
         chunk_sims=64, )
     worker.configure_device_notes(engine_module.emit_info_string_unless_silenced, ())
     return Engine(worker, options=EngineOptions()), worker, chain
+
+
+@pytest.fixture
+def roomy_finish(monkeypatch) -> None:
+    """The movetime finish slack of `roomy_finish` in test_uci_multi_gpu_degrade.py, for the same reason.
+
+    The engine tests here that assert NO unsearched answer after a `go movetime` take it. With the production slack
+    (`engine._MOVETIME_FINISH_SLACK_MS`, 20 ms) the search's deadline is 28 ms before `movetime`, and the deadline
+    watchdog answers 8 ms before it; a search thread descheduled for a few tens of ms in its last chunk (a loaded
+    2-vCPU runner) then loses to the watchdog, which answers with the search's PV head (``deadline watchdog ...
+    source=last_pv``), and the test failed on load, not on the device fault it is about (CI, PR #2067, the RPG
+    test below: depth 11 searched, the watchdog itself fired 48 ms late). 400 ms keeps the property strict: a fault
+    that holds the search past its deadline, or leaves the move unsearched, still reaches the watchdog."""
+    monkeypatch.setattr(engine_module, "_MOVETIME_FINISH_SLACK_MS", _ROOMY_FINISH_SLACK_MS)
 
 
 def _lines(out, needle: str) -> list[str]:
@@ -289,6 +304,7 @@ def test_chain_compiled_warmup_drops_a_hung_device_and_verifies_the_survivor(cap
         chain.close()
 
 
+@pytest.mark.usefixtures("roomy_finish")
 def test_chain_engine_raise_mid_search_keeps_playing_on_the_survivor(out) -> None:
     bad = _AllFaulty(_direct(), mode="raise", after=3)
     engine, worker, _chain = _chain_engine([_direct(), bad])
@@ -310,6 +326,7 @@ def test_chain_engine_raise_mid_search_keeps_playing_on_the_survivor(out) -> Non
         worker.close()
 
 
+@pytest.mark.usefixtures("roomy_finish")
 def test_chain_engine_stall_mid_search_is_searched_and_quits_clean(out) -> None:
     stuck = _AllFaulty(_direct(), mode="hang", after=3)
     engine, worker, _chain = _chain_engine([_direct(), stuck])
@@ -358,6 +375,7 @@ def _rpg_engine(groups: list[Any]) -> tuple[Engine, SearchWorker]:
     return Engine(worker, options=EngineOptions()), worker
 
 
+@pytest.mark.usefixtures("roomy_finish")
 @pytest.mark.parametrize("mode", ["raise", "hang"])
 # 2500, not 1500 (#1911 review): a first-chunk hang on the rpg path is found at
 # the 1 s idle floor, and RPG retirement plus a classic chunk must then finish
@@ -552,6 +570,7 @@ def test_builder_watchdog_reports_a_stuck_startup() -> None:
 # ── 4. searchmoves beside a pool ────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("roomy_finish")
 @pytest.mark.parametrize(("mode", "after"), [("raise", 1), ("raise", 0), ("hang", 1), ("hang", 0)])
 def test_searchmoves_keeps_its_restriction_when_the_primary_fails(out, mode, after) -> None:
     primary = _AllFaulty(_evaluator(), mode=mode, after=after)
@@ -575,6 +594,7 @@ def test_searchmoves_keeps_its_restriction_when_the_primary_fails(out, mode, aft
         worker.close()
 
 
+@pytest.mark.usefixtures("roomy_finish")
 def test_a_primary_stall_on_the_root_eval_moves_root_evals_to_the_pool(out) -> None:
     primary = _AllFaulty(_evaluator(), mode="hang", after=0)
     engine, worker = _engine_with_pool([_evaluator(), _evaluator()], primary=primary)
