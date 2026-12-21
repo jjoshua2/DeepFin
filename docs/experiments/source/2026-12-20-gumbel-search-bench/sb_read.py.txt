@@ -7,13 +7,17 @@
     sb_read.py read <O> <cell>          the cell's reading; exit 1 when it is not valid
     sb_read.py decide <O>               all readings and the registered rule
     sb_read.py fresh <O> <dir>...       exit 1 if a game logged under these directories was played from a line of book_b2
+    sb_read.py fresh-t2 <O> <dir>...    the same for book_t2
+    sb_read.py book-t2 <eval.jsonl> <O> write book_t2, the openings of SB's stage 3 replay (STAGE=stage3)
+    sb_read.py replay-plan <SB_O>       exit 1 unless SB's second plan is the one the replay was registered for
+    sb_read.py final <O> <SB_O>         SB's decision after its stage 3 replay, into O/final/ (STAGE=stage3)
     sb_read.py round2 <O>               SB2's readings against FB and its rule (STAGE=interior)
     sb_read.py reread <O>               after the run: every counted cell read again into O/readings_reread/, with the plan
                                         and the decision derived from those readings (amendment of 2026-12-20)
 
 O holds net.pt, book_*.txt, cells/ and readings/. A cell is one match, candidate seat against reference seat, with one net.
 """
-import collections, contextlib, fcntl, glob, hashlib, io, json, math, os, statistics, sys
+import collections, contextlib, fcntl, glob, hashlib, io, json, math, os, shutil, statistics, sys
 
 NET = "945fcaa6666c0529db359100aa6c688c0ee1d65f9a6418b72ee748707d3c138c"
 POOL, MAX_PLIES = 256, 600
@@ -33,6 +37,8 @@ BOOKS = {"a256": lambda i: i % 8 == 5, "a100": lambda i: i % 8 == 4, "head": lam
 # SB2's book b2 holds lines no one has played: GP's first match played the rows 0 mod 8 in their order and was stopped after
 # the first 235 of them, and P_256 plays only book_puct's first 100 lines. From the 565 left, the first 400 by digest.
 S256_PLAYED, P_PAIRS = 235, 100
+# The stage 3 replay's book t2: GPF listed the rows 3 and 7 mod 8 in digest order and played the first 200 of each.
+GPF_PLAYED = 200
 ORDER = ("F", "FB", "FP", "C", "F05", "F2", "F8", "FW")
 F_PAIRS, SIDE_PAIRS, HEAD_PAIRS, TIME_PAIRS = 500, 300, 500, 400
 SAME_TIME = 0.05    # search seconds a move within 5%: equal nodes is already equal time
@@ -59,6 +65,9 @@ for _n in (100, 256):
     ROUND2[f"FBI_{_n}"] = INTERIOR[f"FBI_{_n}"]
     for _v in ("F8B", "FPB"):
         ROUND2[f"{_v}_{_n}"] = cell(_v, _n, ROUND2_PAIRS, "b2", ref="FB")
+# SB's stage 3 replayed (amendment of 2026-12-20, STAGE=stage3): FB at 256 nodes against stock at the second reading's
+# equal-time nodes, 380, with T_256's pair count, on the book t2.
+REPLAY3 = {"T380_256": cell("FB", 256, TIME_PAIRS, "t2", ref_n=380)}
 
 
 def elo(x):
@@ -176,7 +185,8 @@ def save(path, value):
 def find(o, name):
     if name in SMOKES:
         return cell(name.split("_")[1], 256, 2, "smoke")
-    return ROUND2[name] if name in ROUND2 else schedule(o)[name]
+    extra = {**ROUND2, **REPLAY3}
+    return extra[name] if name in extra else schedule(o)[name]
 
 
 def arguments(o, name, c):
@@ -350,10 +360,18 @@ def digest(x):
     return hashlib.sha256(x.encode()).hexdigest()
 
 
-def fresh(o, *runs):
-    """Exit 1 if a game under these directories was played from a line of book_b2. A game whose opening cannot be told
+def t2_lines(rows):
+    """The stage 3 replay's book from the rows of eval.jsonl: of GPF's two lists, the lines after the 200 it played."""
+    pool = []
+    for r in (3, 7):
+        pool += sorted((x for i, x in enumerate(rows) if i % 8 == r), key=digest)[GPF_PLAYED:]
+    return sorted(pool, key=digest)[:TIME_PAIRS]
+
+
+def fresh(o, *runs, book_name="b2"):
+    """Exit 1 if a game under these directories was played from a line of the book. A game whose opening cannot be told
     refuses as well."""
-    book, hits, unknown = set(open(f"{o}/book_b2.txt", encoding="utf-8").read().splitlines()), collections.Counter(), 0
+    book, hits, unknown = set(open(f"{o}/book_{book_name}.txt", encoding="utf-8").read().splitlines()), collections.Counter(), 0
     for run in runs:
         logs = glob.glob(f"{run}/**/games.jsonl", recursive=True)
         if not logs:
@@ -368,7 +386,36 @@ def fresh(o, *runs):
                 elif f"{g['opening_root_fen']} | {' '.join(g['opening_uci'])}".strip() in book:
                     hits[path] += 1
     if hits or unknown:
-        sys.exit(f"book_b2 was played from {dict(hits)}; {unknown} games without their opening")
+        sys.exit(f"book_{book_name} was played from {dict(hits)}; {unknown} games without their opening")
+
+
+def replay_plan(sb_o):
+    """Exit 1 unless SB's second reading has the plan this replay was registered for."""
+    (_, c), = REPLAY3.items()
+    plan = load(f"{sb_o}/{REREAD}/plan.json")
+    if plan != {"finalist": c["candidate"], "chosen": c["candidate"], "equal_time_nodes": c["reference_nodes"]}:
+        sys.exit(f"SB's second reading has the plan {plan}, not the one this replay was registered for")
+
+
+def final(o, sb_o):
+    """SB's decision after its stage 3 replay (amendment of 2026-12-20): SB's second readings and plan, with the replayed
+    cell in T_256's place, copied into O/final/, and the registered rule on them into O/final/decision.json. SB's directory
+    is only read."""
+    global READINGS, PLAN
+    (name, _), = REPLAY3.items()
+    replay_plan(sb_o)
+    os.makedirs(f"{o}/final")
+    for path in glob.glob(f"{sb_o}/{REREAD}/*.json"):
+        if os.path.basename(path) not in ("T_256.json", "decision.json"):
+            shutil.copyfile(path, f"{o}/final/{os.path.basename(path)}")
+    shutil.copyfile(f"{o}/{READINGS}/{name}.json", f"{o}/final/T_256.json")
+    READINGS, PLAN = "final", "final/plan.json"
+    try:
+        decision = json.loads(quietly(decide, o))
+    finally:
+        READINGS, PLAN = "readings", "plan.json"
+    save(f"{o}/final/decision.json", decision)
+    print(json.dumps(decision, indent=1))
 
 
 def quietly(f, *args):
@@ -463,6 +510,17 @@ def main():
         decide(rest[0])
     elif what == "fresh":
         fresh(*rest)
+    elif what == "fresh-t2":
+        fresh(*rest, book_name="t2")
+    elif what == "book-t2":
+        source, o = rest
+        rows = [json.loads(x)["line"] for x in open(source, encoding="utf-8")]
+        assert len(rows) == 4000 and len(set(rows)) == 4000
+        open(f"{o}/book_t2.txt", "w", encoding="utf-8").write("\n".join(t2_lines(rows)) + "\n")
+    elif what == "final":
+        final(*rest)
+    elif what == "replay-plan":
+        replay_plan(*rest)
     elif what == "round2":
         decide_round2(rest[0])
     elif what == "reread":

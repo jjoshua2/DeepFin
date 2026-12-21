@@ -518,3 +518,63 @@ def test_the_reread_derives_the_plan_again_and_keeps_the_runs_readings(
     assert (sb.READINGS, sb.PLAN) == ("readings", "plan.json")
     with pytest.raises(FileExistsError):
         sb.reread(o)
+
+
+def test_the_stage3_replay_has_its_cell_and_a_book_no_one_played(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The replay: FB at 256 against stock at 380 with T_256's pairs, on the lines of GPF's two lists after the 200 it played."""
+    (name, c), = sb.REPLAY3.items()
+    assert (name, c) == ("T380_256", sb.cell("FB", 256, sb.TIME_PAIRS, "t2", ref_n=380))
+    assert sb.find(str(tmp_path), name) == c
+    rows = [f"fen{i} w - - 0 1 | m{i}" for i in range(4000)]
+    (tmp_path / "eval.jsonl").write_text("".join(json.dumps({"line": x}) + "\n" for x in rows))
+    for command in ("books", "book-t2"):
+        monkeypatch.setattr(sys, "argv", ["sb_read.py", command, str(tmp_path / "eval.jsonl"), str(tmp_path)])
+        sb.main()
+    book = (tmp_path / "book_t2.txt").read_text().splitlines()
+    lists = [sorted((x for i, x in enumerate(rows) if i % 8 == r), key=sb.digest) for r in (3, 7)]
+    unplayed = set(lists[0][sb.GPF_PLAYED:] + lists[1][sb.GPF_PLAYED:])
+    assert (len(unplayed), len(book), sb.GPF_PLAYED) == (600, 400, 200)
+    assert book == sorted(unplayed, key=sb.digest)[:400]
+    others = set().union(*(p.read_text().splitlines() for p in tmp_path.glob("book_*.txt") if p.name != "book_t2.txt"))
+    assert not set(book) & (others | set(lists[0][:200] + lists[1][:200]))
+    launcher = (SOURCE.parent / "sb.sh.txt").read_text()
+    assert 'fresh-t2 "$O" "$GP1" "$GPF" "$SB_O" "$SB2_O"' in launcher
+    assert "cell T380_256" in launcher
+    log = tmp_path / "run" / "games.jsonl"
+    log.parent.mkdir()
+    fen, moves = book[3].split(" | ")
+    log.write_text(json.dumps({"kind": "game", "opening_root_fen": fen, "opening_uci": moves.split()}) + "\n")
+    sb.fresh(str(tmp_path), str(tmp_path / "run"))                    # not a line of b2
+    with pytest.raises(SystemExit, match="book_t2 was played"):
+        sb.fresh(str(tmp_path), str(tmp_path / "run"), book_name="t2")
+
+
+@pytest.mark.parametrize(("verdict", "line"), [("BETTER", "FB"), ("NOT RESOLVED", "FB"), ("WORSE", "F"), ("UNREAD", "F")])
+def test_the_final_sb_decision_puts_the_replayed_cell_in_t256s_place(
+    verdict: str, line: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    sb_o, o = tmp_path / "sb", tmp_path / "o"
+    second = sb_o / sb.REREAD
+    second.mkdir(parents=True)
+    for name in ("F_256", "F_100", "FB_256", "FB_100"):
+        (second / f"{name}.json").write_text(json.dumps({"verdict": "BETTER", "score": 0.6}))
+    old = {"verdict": "BETTER", "candidate": "FB", "reference_nodes": 364}       # played at the run's nodes: not counted
+    (second / "T_256.json").write_text(json.dumps(old))
+    (second / "plan.json").write_text(json.dumps({"finalist": "FB", "chosen": "FB", "equal_time_nodes": 380}))
+    (second / "decision.json").write_text(json.dumps({"action": "pending"}))
+    (o / "readings").mkdir(parents=True)
+    replayed = {"verdict": verdict, "candidate": "FB", "reference": "stock", "nodes": 256, "reference_nodes": 380}
+    (o / "readings" / "T380_256.json").write_text(json.dumps(replayed))
+    before = {p: p.read_bytes() for p in second.iterdir()}
+    sb.final(str(o), str(sb_o))
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == LINE + line
+    assert json.loads((o / "final" / "decision.json").read_text()) == out
+    assert json.loads((o / "final" / "T_256.json").read_text()) == replayed
+    assert {p: p.read_bytes() for p in second.iterdir()} == before
+    assert (sb.READINGS, sb.PLAN) == ("readings", "plan.json")
+    with pytest.raises(FileExistsError):
+        sb.final(str(o), str(sb_o))
+    (second / "plan.json").write_text(json.dumps({"finalist": "FB", "chosen": "FB", "equal_time_nodes": 364}))
+    with pytest.raises(SystemExit, match="not the one this replay was registered for"):
+        sb.final(str(tmp_path / "o2"), str(sb_o))
