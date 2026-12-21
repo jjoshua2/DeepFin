@@ -19,9 +19,11 @@ Transports (``transport`` in the owner record):
               outputs back into the slots: two host copies per row. The only transport on CPU.
   ``direct``  CUDA only. Every slot is page-locked once (``cudaHostRegister``); each forward chunk is copied by
               DMA from the slots into the evaluator's static graph input, and its outputs by DMA from the graph
-              output straight into the slots (``inference.forward_parts``). No host copy of a row. Used when every
-              slot registers and every chunk fits a captured graph; otherwise ``host``, with the reason recorded.
-              ``CAE_COLLECT_OWNER_TRANSPORT=host`` forces ``host`` (an A/B for the GPU qualification).
+              output straight into the slots (``inference.forward_parts``). No host copy of a row. It needs every
+              slot registered and every chunk within a captured graph.
+``CAE_COLLECT_OWNER_TRANSPORT`` picks one: ``auto`` (the default) runs ``direct`` where it can and otherwise ``host``,
+with a printed warning and the reason in the record; ``direct`` fails the collect where it cannot run; ``host``
+forces ``host`` (an A/B for the GPU qualification).
 The per-request work is a pipe message each way and a few slot-header reads (Python, tens of microseconds);
 the per-row work is the copies above. ``scripts/bench_collect_owner.py transport`` measures both on CPU.
 
@@ -29,7 +31,9 @@ Failure. An owner that exits closes every pipe: a waiting worker reads EOF, a wo
 pipe readable (a live owner writes only in reply), and both raise ``SharedEvaluatorOwnerDied``. A worker that
 waits ``CAE_COLLECT_OWNER_TIMEOUT_S`` (default 1800 s) for one reply raises ``SharedEvaluatorOwnerHung``. The
 collect driver turns either into a failed, resumable collect (``collect._run_shared``). The owner never answers
-a request it did not forward: an error in a forward ends the owner, and every worker with it.
+a request it did not forward: an error in a forward ends the owner, and every worker with it. An owner whose network
+is no longer the one it announced raises ``SharedEvaluatorNetworkChanged``: that attempt's rows are set aside, never
+kept by a resume (``collect._set_changed_network_aside``).
 """
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ import json
 import math
 import os
 import resource
+import sys
 import time
 from collections import Counter, deque
 from collections.abc import Callable
@@ -62,6 +67,7 @@ from chess_anti_engine.inference import (
 )
 
 TRANSPORT_ENV = "CAE_COLLECT_OWNER_TRANSPORT"
+TRANSPORTS = ("auto", "direct", "host")
 TIMEOUT_ENV = "CAE_COLLECT_OWNER_TIMEOUT_S"
 DEFAULT_TIMEOUT_S = 1800.0
 # The owner re-reads its network's identity (mcts/leaf_cache.network_identity) every this many batches and at the
@@ -77,6 +83,10 @@ class SharedEvaluatorOwnerHung(SharedEvaluatorOwnerDied):
     """The collect owner did not answer one request within the timeout."""
 
 
+class SharedEvaluatorNetworkChanged(RuntimeError):
+    """The owner's network is not the one its workers' leaf caches are bound to: no row of the attempt can be kept."""
+
+
 @dataclass(frozen=True)
 class OwnerHello:
     """The owner's answer to a worker's first message, after the model is loaded."""
@@ -86,6 +96,18 @@ class OwnerHello:
     heads_only: bool
     # The network the owner serves, fixed for the owner's life: the workers' leaf caches are bound to it.
     network: str
+
+
+def owner_transport(*, cuda: bool) -> str:
+    """The owner transport asked for: ``auto`` (``CAE_COLLECT_OWNER_TRANSPORT`` unset or ``auto``: ``direct`` where it
+    can run, else ``host`` with a printed warning), ``direct`` (or the collect fails) or ``host``. Any other value is
+    refused, and so is ``direct`` off CUDA, where there is nothing to register."""
+    want = os.environ.get(TRANSPORT_ENV, "").strip() or "auto"
+    if want not in TRANSPORTS:
+        raise ValueError(f"{TRANSPORT_ENV} must be one of {', '.join(TRANSPORTS)}, got {want!r}")
+    if want == "direct" and not cuda:
+        raise ValueError(f"{TRANSPORT_ENV}=direct needs a CUDA collect: a CPU owner has no device to copy to")
+    return want
 
 
 def owner_timeout_s() -> float:
@@ -166,7 +188,7 @@ class SharedEvaluatorClient:
         # The slot protocol's order (inference.py header map): payload and metadata, then the tag, then the state.
         slot.request_mode = _MODE_DENSE_F32
         slot.batch_size = rows
-        slot.live_rows = rows if live_rows is None else int(live_rows)
+        slot.live_rows = 0 if live_rows is None else int(live_rows)  # 0: no count (inference.py header map)
         slot.request_id = self.request_id
         slot.state = _STATE_REQUEST
         t0 = time.monotonic()
@@ -218,7 +240,7 @@ class SharedCudaEvaluatorClient(SharedEvaluatorClient):
     @property
     def accepts_live_rows(self) -> bool:
         """As ``DirectGPUEvaluator`` (the CPU client, like ``LocalModelEvaluator``, does not declare it: the search
-        then passes no live count and the owner records every row as live)."""
+        then passes no live count)."""
         return True
 
     def get_input_buffer(self, bsz: int, slot: int = 0) -> np.ndarray:
@@ -266,7 +288,7 @@ class _Request:
     request_id: int
     submitted: float
     rows: int
-    live: int
+    live: int | None  # the worker's count of rows that are not padding; None: it gave none
     received: float
     offset: int = 0
     started: float | None = None
@@ -278,10 +300,16 @@ class _Request:
         tag = slot.request_id
         rows, live = slot.batch_size, slot.live_rows
         if (tag != request_id or slot.state != _STATE_REQUEST or slot.request_mode != _MODE_DENSE_F32
-                or not 0 < live <= rows <= len(slot.input)):
+                or not 0 < rows <= len(slot.input) or not 0 <= live <= rows):
             raise RuntimeError(f"collect worker {worker.proc}: invalid dense request {request_id} for {rows} rows "
                                f"({live} live, slot tag {tag})")
-        return cls(worker, request_id, submitted, rows, live, time.monotonic())
+        return cls(worker, request_id, submitted, rows, live or None, time.monotonic())
+
+    def live_in(self, rows: slice) -> int:
+        """The live rows among this request's ``rows``: every one without a count, as in the evaluators' own
+        forward-size records (a request without a count is an unpadded one, or no diagnostic is on)."""
+        end = self.rows if self.live is None else self.live
+        return max(0, min(rows.stop, end) - rows.start)
 
 
 Part = tuple[_Request, slice, slice]
@@ -313,7 +341,8 @@ def coalesced_forward_rows(rows: int, *, chunk: int | None, limit: int) -> int:
 
 
 class _Percentiles:
-    """Exact quantiles of a stream of durations (kept as float32: 4 bytes a request)."""
+    """Exact quantiles of a stream of values, all kept (a Python float each: a generation's owner answers some tens
+    of thousands of requests)."""
 
     def __init__(self) -> None:
         self._values: list[float] = []
@@ -376,6 +405,7 @@ class OwnerStats:
     requests: int = 0
     rows: int = 0
     live_rows: int = 0
+    live_counted: bool = False  # some request carried a live count (the search passes one only for a forward trace)
     forward_rows: int = 0
     chunks: int = 0
     syncs: int = 0
@@ -398,7 +428,9 @@ class OwnerStats:
         return {
             "workers": self.workers, "transport": self.transport, "transport_reason": self.transport_reason,
             "coalesce_rows": self.coalesce_rows, "coalesce_wait_ms": self.coalesce_wait_ms,
-            "batches": self.batches, "requests": self.requests, "rows": self.rows, "live_rows": self.live_rows,
+            "batches": self.batches, "requests": self.requests, "rows": self.rows,
+            # Null without a count: ``rows`` includes the search's padding, and nothing here could tell it apart.
+            "live_rows": self.live_rows if self.live_counted else None,
             "forward_rows": self.forward_rows, "chunks": self.chunks, "gpu_syncs": self.syncs,
             "split_requests": self.split_requests, "multi_worker_batches": self.multi_worker_batches,
             "mean_batch_rows": self.rows / self.batches if self.batches else None,
@@ -549,11 +581,11 @@ def _register_slots(workers: list[_Worker], layout: _SlotLayout) -> tuple[Callab
 
 def _choose_transport(evaluator: Any, workers: list[_Worker], layout: _SlotLayout, *, cuda: bool,
                       channels: int, coalesce_rows: int) -> tuple[_Transport, str | None]:
+    """The transport to serve with, and why it is not ``direct`` on CUDA (None when it is, and on the CPU). An
+    explicit ``direct`` that cannot run raises; ``auto`` falls back to ``host`` and says so."""
+    want = owner_transport(cuda=cuda)
     if not cuda:
         return _CpuHostTransport(evaluator, coalesce_rows, channels), None
-    want = os.environ.get(TRANSPORT_ENV, "").strip() or "direct"
-    if want not in ("direct", "host"):
-        raise ValueError(f"{TRANSPORT_ENV} must be direct or host, got {want!r}")
     if want == "host":
         return _CudaHostTransport(evaluator), f"{TRANSPORT_ENV}=host"
     why = evaluator.collect_direct_refusal()
@@ -561,6 +593,10 @@ def _choose_transport(evaluator: Any, workers: list[_Worker], layout: _SlotLayou
         unregister, why = _register_slots(workers, layout)
         if unregister is not None:
             return _CudaDirectTransport(evaluator, unregister), None
+    if want == "direct":
+        raise RuntimeError(f"{TRANSPORT_ENV}=direct cannot run here: {why}")
+    print(f"[simple_rl] WARNING collect evaluator owner: the direct transport cannot run ({why}); serving with the "
+          f"slower host transport (set {TRANSPORT_ENV}=direct to refuse instead)", file=sys.stderr, flush=True)
     return _CudaHostTransport(evaluator), why
 
 
@@ -626,6 +662,10 @@ def serve_requests(layout: _SlotLayout, endpoints: list[tuple[int, str, Connecti
                             coalesce_rows=int(coalesce_rows))
                         transports.append(transport)
                         stats.transport = transport.name
+                        if log is not None:
+                            log.write(json.dumps({"owner_pid": os.getpid(), "transport": transport.name,
+                                                  "transport_reason": stats.transport_reason}) + "\n")
+                            log.flush()
                     send(pipe, hello)
                     continue
                 if evaluator is None:
@@ -644,8 +684,9 @@ def serve_requests(layout: _SlotLayout, endpoints: list[tuple[int, str, Connecti
             stats.identity_checks += 1
             now = identity()
             if now != hello.network:
-                raise RuntimeError(f"the collect owner's network changed while it served ({hello.network} -> {now}): "
-                                   "the workers' leaf caches would answer from the old one")
+                raise SharedEvaluatorNetworkChanged(
+                    f"the collect owner's network changed while it served ({hello.network} -> {now}): the workers' "
+                    "leaf caches answered from the old one")
 
         idle_wait = 0.0
         while by_pipe or pending:
@@ -666,7 +707,8 @@ def serve_requests(layout: _SlotLayout, endpoints: list[tuple[int, str, Connecti
             parts = take_batch(pending, coalesce_rows or pending[0].rows)
             rows = parts[-1][2].stop
             forward_rows = coalesced_forward_rows(rows, chunk=chunk if cuda else None, limit=int(coalesce_rows))
-            live = sum(max(0, min(src.stop, request.live) - src.start) for request, src, _ in parts)
+            live = sum(request.live_in(src) for request, src, _ in parts)
+            counted = any(request.live is not None for request, _, _ in parts)
             started = time.monotonic()
             timings: dict[str, float] = {}
             chunks = transports[0].serve(parts, rows, forward_rows, live, timings)
@@ -695,6 +737,7 @@ def serve_requests(layout: _SlotLayout, endpoints: list[tuple[int, str, Connecti
             stats.requests += replies
             stats.rows += rows
             stats.live_rows += live
+            stats.live_counted |= counted
             stats.forward_rows += forward_rows
             stats.chunks += chunks
             stats.syncs += int(cuda)
@@ -704,7 +747,7 @@ def serve_requests(layout: _SlotLayout, endpoints: list[tuple[int, str, Connecti
             if log is not None:
                 log.write(json.dumps({
                     "batch": batch_id, "started": started, "finished": finished, "rows": rows,
-                    "forward_rows": forward_rows, "live_rows": live, "chunks": chunks,
+                    "forward_rows": forward_rows, "live_rows": live if counted else None, "chunks": chunks,
                     "parts": [[r.worker.proc, r.request_id, src.start, src.stop, r.rows] for r, src, _ in parts],
                     "submitted": [r.submitted for r, _, _ in parts],
                     "wait_for_request_seconds": idle_wait, "gather_wait_seconds": gather_wait,

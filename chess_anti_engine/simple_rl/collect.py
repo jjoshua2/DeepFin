@@ -908,6 +908,9 @@ def _validate_shared_evaluator(settings: CollectSettings) -> None:
         raise ValueError("--collect-evaluator shared runs one owner on one device: pass at most one --collect-devices")
     if settings.sf_opponent_one_in is not None:
         raise ValueError("--collect-evaluator shared does not run the Stockfish-opponent blocks yet; use per-process")
+    if rows and int(settings.collect_procs) < 2:
+        raise ValueError("--collect-coalesce-rows needs --collect-procs 2 or more: one search process has at most one "
+                         "request outstanding, so there is nothing to merge")
     realised_collect_coalesce_rows(settings)
 
 
@@ -1115,6 +1118,9 @@ RESUMES = "resumes.json"
 JOURNAL = "journal.jsonl"
 # Written instead of done.json by a process that drained on <run>/STOP.
 DRAINED = "drained.json"
+# In procs/, written by a shared collect's evaluator owner whose network changed while it served: no row of that
+# attempt may be kept (_set_changed_network_aside). It moves aside with the rows, in the same rename.
+NETWORK_CHANGED = "network_changed.json"
 # In a collect started whole by --redo over an attempt a resume could not replay:
 # where that attempt was moved (a dated sibling of the collect dir) and why.
 MOVED_ASIDE = "moved_aside.json"
@@ -1897,6 +1903,18 @@ def _rename_aside(src: Path, gen_dir: Path, kind: str, reason: str, tag: str = "
     _fsync_path(src.parent)
     write_json_atomic(dst / ASIDE_NOTE, {"reason": reason, "utc": stamp, "from": str(src.relative_to(gen_dir))})
     return dst.name
+
+
+def _set_changed_network_aside(gen_dir: Path, generation: int, *, detected: bool = False) -> str | None:
+    """Move ``procs/`` whole to a refused aside when its shared evaluator owner found that its network had changed
+    while it served (``detected``: the driver saw the owner's exit code; else the owner's NETWORK_CHANGED record,
+    which outlives a killed driver). Leaf caches bound to the old network answered rows of every process, finished
+    ones included, and no reader could tell which: the generation is played again whole. None: nothing to refuse."""
+    procs = gen_dir / PROCS_DIR
+    if not procs.is_dir() or not (detected or (procs / NETWORK_CHANGED).is_file()):
+        return None
+    return _rename_aside(procs, gen_dir, "refused", f"generation {generation}: the shared evaluator owner's network "
+                                                    "changed while it served")
 
 
 def _unrecorded_asides(gen_dir: Path, recorded: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2908,6 +2926,8 @@ def _proc_records(specs: list[ProcSpec]) -> list[dict[str, Any]]:
 
 # A shared collect worker's exit code when its evaluator owner went away (SharedEvaluatorOwnerDied).
 _OWNER_LOST_EXIT = 70
+# The owner's exit code when its network changed while it served (SharedEvaluatorNetworkChanged).
+_NETWORK_CHANGED_EXIT = 71
 # How long the driver waits for the owner's record once every worker has finished.
 _OWNER_RECORD_TIMEOUT_S = 120.0
 
@@ -2963,6 +2983,10 @@ def _shared_search_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256:
         pipe.close()
         with contextlib.suppress(BufferError):
             shm.close()
+    # As _proc_main: everything the driver reads is durable, so leave without the interpreter's teardown.
+    from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
+
+    exit_after_durable_outputs(0)
 
 
 def _shared_owner_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256: str, layout: Any,
@@ -2972,11 +2996,16 @@ def _shared_owner_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256: 
     from chess_anti_engine.stockfish.uci import _child_reap_guard
 
     _child_reap_guard(spec.parent_pid)
-    os.environ["SIMPLE_RL_COLLECT_OWNER"] = "1"
     import torch
 
     from chess_anti_engine.inference import LocalModelEvaluator
-    from chess_anti_engine.simple_rl.shared_evaluator import OwnerHello, owner_network_identity, serve_requests
+    from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
+    from chess_anti_engine.simple_rl.shared_evaluator import (
+        OwnerHello,
+        SharedEvaluatorNetworkChanged,
+        owner_network_identity,
+        serve_requests,
+    )
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
 
     settings = spec.settings
@@ -3011,15 +3040,24 @@ def _shared_owner_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256: 
 
     coalesce_rows = realised_collect_coalesce_rows(settings)
     with result:
-        evaluator, record = serve_requests(
-            layout, endpoints, load, cuda=cuda, chunk=realised_eval_chunk_rows(settings) if cuda else None,
-            coalesce_rows=coalesce_rows, coalesce_wait_ms=float(settings.collect_coalesce_wait_ms),
-            trace=None if trace is None else Path(trace),
-            identity=identity if settings.gumbel_leaf_cache_entries else None)
+        try:
+            evaluator, record = serve_requests(
+                layout, endpoints, load, cuda=cuda, chunk=realised_eval_chunk_rows(settings) if cuda else None,
+                coalesce_rows=coalesce_rows, coalesce_wait_ms=float(settings.collect_coalesce_wait_ms),
+                trace=None if trace is None else Path(trace),
+                identity=identity if settings.gumbel_leaf_cache_entries else None)
+        except SharedEvaluatorNetworkChanged as exc:
+            print(f"SharedEvaluatorNetworkChanged: {exc}", flush=True)
+            try:  # on disk before this exit: a driver killed before it reads the exit code must not lose it
+                write_json_atomic(Path(spec.gen_dir) / PROCS_DIR / NETWORK_CHANGED, {"reason": str(exc)})
+            finally:
+                raise SystemExit(_NETWORK_CHANGED_EXIT) from exc
         result.send({"pid": os.getpid(), "device": str(settings.device), "model_device": loaded.get("model_device"),
                      "search_heads_only_realised": loaded.get("heads_only"), "network": loaded.get("network"),
                      "evaluator": evaluator_graph_record(evaluator if cuda else None), **record,
                      **({"trace": trace} if trace is not None else {})})
+    # The record is sent and nothing is written after it: leave without the interpreter's teardown (as _proc_main).
+    exit_after_durable_outputs(0)
 
 
 def _run_shared(specs: list[ProcSpec], arch: dict[str, Any], checkpoint_sha256: str,
@@ -3028,7 +3066,8 @@ def _run_shared(specs: list[ProcSpec], arch: dict[str, Any], checkpoint_sha256: 
 
     The driver owns every child, pipe and segment of the attempt; nothing outlives it. A worker that fails stops
     the attempt as in ``_run_procs`` (the finished processes are kept). An owner that exits early makes its workers
-    exit (``_OWNER_LOST_EXIT``) and the attempt fails resumable. SIGTERM stops the attempt the same way. Every child
+    exit (``_OWNER_LOST_EXIT``) and the attempt fails resumable, except one whose network changed
+    (``SharedEvaluatorNetworkChanged``: the caller keeps nothing). SIGTERM stops the attempt the same way. Every child
     carries the parent-death signal, and the segments are unlinked on any exit (the resource tracker covers a
     SIGKILL of the driver). Returns (the processes' records, the owner's record)."""
     import multiprocessing as mp
@@ -3040,7 +3079,11 @@ def _run_shared(specs: list[ProcSpec], arch: dict[str, Any], checkpoint_sha256: 
 
     from chess_anti_engine.encoding import input_plane_count
     from chess_anti_engine.inference import _InferenceSlot, _SlotLayout
-    from chess_anti_engine.simple_rl.shared_evaluator import SharedEvaluatorOwnerDied
+    from chess_anti_engine.simple_rl.shared_evaluator import (
+        SharedEvaluatorNetworkChanged,
+        SharedEvaluatorOwnerDied,
+        SharedEvaluatorOwnerHung,
+    )
 
     first = specs[0]
     settings = first.settings
@@ -3103,45 +3146,64 @@ def _run_shared(specs: list[ProcSpec], arch: dict[str, Any], checkpoint_sha256: 
             else:
                 os.environ["CUDA_VISIBLE_DEVICES"] = visible
 
-        owner_record: dict[str, Any] | None = None
-        while True:
-            check_term()
-            codes = [w.exitcode for w, _ in workers]
-            bad = [(s.proc, code) for s, code in zip(specs, codes, strict=True) if code not in (None, 0)]
-            if owner.exitcode not in (None, 0) or any(code == _OWNER_LOST_EXIT for _, code in bad):
-                # Give the workers a moment to see the closed pipes and leave a clean commit point.
-                deadline = time.monotonic() + 5.0
-                for child in children:
-                    child.join(max(0.0, deadline - time.monotonic()))
-                _stop_children(children)
-                raise SharedEvaluatorOwnerDied(
-                    f"collect evaluator owner exited with code {owner.exitcode} (workers: {bad or 'stopped'}); the "
-                    "finished processes are kept and the unsealed collect resumes the rest")
-            if bad:
-                _stop_children(children)
-                raise RuntimeError(f"collect process(es) failed (proc, exit code): {bad}; the finished ones are "
-                                   "kept and the rest restart on the next attempt")
-            if all(code == 0 for code in codes):
-                break
-            if wait([w.sentinel for (w, _), code in zip(workers, codes, strict=True) if code is None]
-                    + ([owner.sentinel] if owner.exitcode is None else []), timeout=1.0):
-                time.sleep(0.01)  # a sentinel closes just before its process can be reaped
-        # Every worker is done: the owner has seen every pipe close and sends its record, then exits.
-        deadline = time.monotonic() + _OWNER_RECORD_TIMEOUT_S
-        while owner_record is None and time.monotonic() < deadline:
-            check_term()
-            if receive.poll(0.25):
-                try:
-                    owner_record = receive.recv()
-                except EOFError:
-                    break  # the owner closed its end without a record
-            elif owner.exitcode is not None:
-                break
-        owner.join(max(0.0, deadline - time.monotonic()))
-        if owner_record is None or owner.exitcode != 0:
-            raise RuntimeError(f"collect evaluator owner ended with code {owner.exitcode} and "
-                               f"{'no' if owner_record is None else 'a'} record after every worker finished; the "
-                               "finished processes are kept")
+        def supervise() -> dict[str, Any]:
+            """Wait for every worker, then for the owner's record and its exit."""
+            while True:
+                check_term()
+                codes = [w.exitcode for w, _ in workers]
+                bad = [(s.proc, code) for s, code in zip(specs, codes, strict=True) if code not in (None, 0)]
+                if owner.exitcode not in (None, 0) or any(code == _OWNER_LOST_EXIT for _, code in bad):
+                    # Give the workers a moment to see the closed pipes and leave a clean commit point.
+                    deadline = time.monotonic() + 5.0
+                    for child in children:
+                        child.join(max(0.0, deadline - time.monotonic()))
+                    ended = owner.exitcode  # its own; the stop below would show as the driver's signal
+                    _stop_children(children)
+                    what = (f"exited with code {ended}" if ended is not None else
+                            "was still running after a worker gave up on it (no reply in time: its own message names "
+                            "the limit) and was stopped")
+                    raise (SharedEvaluatorOwnerHung if ended is None else SharedEvaluatorOwnerDied)(
+                        f"collect evaluator owner {what} (workers: {bad or 'stopped'}); the "
+                        "finished processes are kept and the unsealed collect resumes the rest")
+                if bad:
+                    _stop_children(children)
+                    raise RuntimeError(f"collect process(es) failed (proc, exit code): {bad}; the finished ones are "
+                                       "kept and the rest restart on the next attempt")
+                if all(code == 0 for code in codes):
+                    break
+                if wait([w.sentinel for (w, _), code in zip(workers, codes, strict=True) if code is None]
+                        + ([owner.sentinel] if owner.exitcode is None else []), timeout=1.0):
+                    time.sleep(0.01)  # a sentinel closes just before its process can be reaped
+            # Every worker is done: the owner has seen every pipe close and sends its record, then exits.
+            record: dict[str, Any] | None = None
+            deadline = time.monotonic() + _OWNER_RECORD_TIMEOUT_S
+            while record is None and time.monotonic() < deadline:
+                check_term()
+                if receive.poll(0.25):
+                    try:
+                        record = receive.recv()
+                    except EOFError:
+                        break  # the owner closed its end without a record
+                elif owner.exitcode is not None:
+                    break
+            while owner.exitcode is None and time.monotonic() < deadline:
+                check_term()
+                owner.join(0.25)
+            if record is None or owner.exitcode != 0:
+                raise RuntimeError(f"collect evaluator owner ended with code {owner.exitcode} and "
+                                   f"{'no' if record is None else 'a'} record after every worker finished; the "
+                                   "finished processes are kept")
+            return record
+
+        try:
+            owner_record = supervise()
+        except Exception as exc:
+            _stop_children(children)
+            if owner.exitcode == _NETWORK_CHANGED_EXIT:
+                raise SharedEvaluatorNetworkChanged(
+                    "the collect evaluator owner's network changed while it served (its message names both)") from exc
+            raise
+    check_term()  # a SIGTERM since the last check: the handler that took it is gone, and nothing is sealed yet
     return _proc_records(specs), owner_record
 
 
@@ -3403,9 +3465,17 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     ``redo`` never deletes game data: every move is recorded in ``moved_aside.json``
     and the sealed manifest, and the generation is collected whole.
 
-    ``owner_trace`` (a shared collect only; benchmarks): the owner writes one JSON line per forward batch there."""
+    ``owner_trace`` (a shared collect only; benchmarks): the owner writes one JSON line per forward batch there,
+    after a first line with its pid and transport."""
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
     shared = settings.collect_evaluator == "shared"
+    if shared:  # the owner's environment knobs, refused here instead of in a spawned process
+        from chess_anti_engine.simple_rl.shared_evaluator import owner_timeout_s, owner_transport
+
+        owner_transport(cuda=str(settings.device).startswith("cuda"))
+        owner_timeout_s()
+    elif owner_trace is not None:
+        raise ValueError("owner_trace needs collect_evaluator 'shared': a per-process collect has no owner to write it")
     vram = check_shared_vram(settings) if shared else check_vram(settings)
     import torch
 
@@ -3462,6 +3532,11 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             moved = _move_aside(gen_dir, what, "replaced")  # only on --redo; never deleted
             print(f"[simple_rl] generation {generation}: --redo: moved the earlier attempt ({what}) aside to "
                   f"{moved['moved_aside'][-1]['moved_to']} and collecting it whole", flush=True)
+    if (refused_to := _set_changed_network_aside(gen_dir, generation)) is not None:
+        states.clear()
+        print(f"[simple_rl] WARNING generation {generation}: the earlier attempt's shared evaluator owner recorded that "
+              f"its network changed while it served; its process output was moved to {refused_to} (never deleted) and "
+              "the generation is played again whole", flush=True)
     if moved is not None:
         states.clear()  # they were of the attempt moved aside
     elif (gen_dir / MOVED_ASIDE).is_file() and (why := _record_damage(gen_dir / MOVED_ASIDE)):
@@ -3514,7 +3589,19 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         todo = [s for s in specs if s.proc not in done]
         if todo:
             if shared:
-                ran, owner_record = _run_shared(todo, arch, plan["checkpoint_sha256"], owner_trace)
+                from chess_anti_engine.simple_rl.shared_evaluator import SharedEvaluatorNetworkChanged
+
+                try:
+                    ran, owner_record = _run_shared(todo, arch, plan["checkpoint_sha256"], owner_trace)
+                except Exception as exc:
+                    refused_to = _set_changed_network_aside(
+                        gen_dir, generation, detected=isinstance(exc, SharedEvaluatorNetworkChanged))
+                    if refused_to is None:
+                        raise
+                    raise RuntimeError(
+                        f"collect generation {generation}: the shared evaluator owner's network changed while it "
+                        "served, so none of the attempt's rows can be kept: its process output was moved to "
+                        f"{refused_to}, and a rerun plays the generation again whole ({exc})") from exc
             else:
                 ran = _run_procs(todo)
             for rec in ran:

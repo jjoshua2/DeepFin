@@ -13,10 +13,11 @@ import subprocess
 import sys
 import time
 from collections import deque
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import asdict, replace
-from multiprocessing import active_children
+from multiprocessing import active_children, shared_memory
 from multiprocessing.connection import Connection, Pipe
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
@@ -57,8 +58,29 @@ def _await(predicate: Any, seconds: float = 60.0) -> None:
         time.sleep(0.025)
 
 
-def _segments() -> set[str]:
-    return {p.name for p in Path("/dev/shm").iterdir() if p.name.startswith("psm_")}
+@pytest.fixture
+def created(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """The segments THIS process's collects create, as they create them: other runs on the host have their own."""
+    paths: list[Path] = []
+
+    class Recorded(shared_memory.SharedMemory):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            if kwargs.get("create"):
+                paths.append(Path("/dev/shm") / self.name)
+
+    monkeypatch.setattr(shared_memory, "SharedMemory", Recorded)
+    return paths
+
+
+def _left(paths: Iterable[Path]) -> list[Path]:
+    return [p for p in paths if p.exists()]
+
+
+def _mapped_segments(pid: int) -> set[Path]:
+    """The shared-memory segments one process maps."""
+    maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
+    return {Path(line.split(maxsplit=5)[5]) for line in maps if "/dev/shm/" in line}
 
 
 def _echo(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -235,6 +257,13 @@ class _Harness:
         slot.state = owner_mod._STATE_IDLE
 
 
+def _batches(trace: Path) -> list[dict[str, Any]]:
+    """The owner trace's batches, after its first line (the owner's pid and transport)."""
+    header, *batches = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert set(header) == {"owner_pid", "transport", "transport_reason"}
+    return batches
+
+
 def _hello() -> owner_mod.OwnerHello:
     return owner_mod.OwnerHello(model_device="cpu", cuda_graphs=False, heads_only=False, network="test:net")
 
@@ -282,7 +311,7 @@ def test_owner_serves_fifo_and_scatters_each_worker_its_own_rows(tmp_path: Path,
             for peer, _ in h.peers:
                 peer.close()
         _, record = owner.result(timeout=5)
-    batches = [json.loads(line) for line in trace.read_text().splitlines()]
+    batches = _batches(trace)
     served = [(proc, rid) for b in batches for proc, rid, _, stop, rows in b["parts"] if stop == rows]
     assert served[:4] == [(0, 1), (1, 1), (2, 1), (0, 2)]
     assert record["requests"] == 10
@@ -334,7 +363,7 @@ def test_coalescing_waits_for_company_up_to_the_wait_and_no_longer(tmp_path: Pat
             for peer, _ in h.peers:
                 peer.close()
         owner.result(timeout=5)
-    batches = [json.loads(line) for line in trace.read_text().splitlines()]
+    batches = _batches(trace)
     procs = [[p[0] for p in b["parts"]] for b in batches]
     if wait_ms:
         assert procs == [[0, 1], [0]]
@@ -456,8 +485,17 @@ def coalescing_owner_with_a_forced_two_worker_batch(*args: Any) -> None:
 
 
 def observed_shared_worker(spec: collect.ProcSpec, *args: Any) -> None:
+    from chess_anti_engine.simple_rl import common
+
     audit = Path(os.environ["TEST_SHARED_AUDIT"])
     (audit / f"worker-pid-{spec.proc}").write_text(str(os.getpid()))
+    leave = common.exit_after_durable_outputs
+
+    def noted(code: int = 0) -> Any:
+        (audit / f"left-without-teardown-{spec.proc}").touch()
+        return leave(code)
+
+    setattr(common, "exit_after_durable_outputs", noted)
     collect._shared_search_main(spec, *args)
 
 
@@ -469,7 +507,8 @@ def _hashes(path: Path) -> dict[str, Any]:
             "seeds": manifest["seeds"], "counts": manifest["counts"], "game_resumes": manifest["game_resumes"]}
 
 
-def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                            created: list[Path]) -> None:
     """per-process, shared and coalesced: the same games and rows, clean and through a kill and resume; the
     resumed attempt starts only the unfinished worker; nothing (children, segments) outlives a collect."""
     merge = collect._merge_procs
@@ -484,7 +523,6 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
 
     monkeypatch.setattr(collect, "_merge_procs", capture)
     monkeypatch.setattr(collect, "_shared_search_main", observed_shared_worker)
-    before = _segments()
     child_pids = {p.pid for p in active_children()}
     evidence = {}
     for mode in ("per-process", "shared", "coalesced"):
@@ -506,7 +544,10 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
             assert all(p["search_device"] == "cpu" and p["evaluator"] == "shared" for p in stats["procs"])
             # Every request a worker made was answered by the owner: the two counts agree.
             assert owner["requests"] == sum(p["evaluator_requests"]["requests"] for p in stats["procs"]) > 0
-            batches = [json.loads(line) for line in (tmp_path / f"{mode}-owner.jsonl").read_text().splitlines()]
+            assert owner["live_rows"] is None  # no forward-size trace: the search counted none
+            assert len(list(clean.glob("left-without-teardown-*"))) == 2
+            header, *batches = [json.loads(line) for line in (tmp_path / f"{mode}-owner.jsonl").read_text().splitlines()]
+            assert (header["owner_pid"], header["transport"]) == (owner["pid"], "host")
             merged = [b for b in batches if len({p[0] for p in b["parts"]}) > 1]
             if mode == "coalesced":
                 assert owner["coalesce_rows"] == collect.required_leaf_rows(_collect_settings(mode)) > 0
@@ -522,7 +563,7 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
         with pytest.raises(RuntimeError, match=r"collect process.*\(0, -9\)"):
             _collect(tmp_path, resumed.name, 2, _collect_settings(mode))
         assert not (interrupted / "manifest.json").exists()
-        assert _segments() == before
+        assert _left(created) == []
         assert {p.pid for p in active_children()} == child_pids
         assert all(not _alive(int(p.read_text())) for p in resumed.glob("*pid-*"))
         killed_journal = (interrupted / "procs/00/journal.jsonl").read_bytes()
@@ -547,12 +588,14 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
         assert rec["kept_games"] > 0
         assert rec["journaled_plies"] > 0
         assert stats["procs"][1] == json.loads(kept)
-        assert _segments() == before
+        assert _left(created) == []
         assert {p.pid for p in active_children()} == child_pids
         assert all(not _alive(int(p.read_text())) for p in resumed.glob("*pid-*"))
         evidence[mode] = [_hashes(gen), _hashes(resumed_gen), killed_journal, proc_content[clean.name],
                           proc_content[resumed.name],
                           [(d / f"journal-{p}").read_bytes() for d in (clean, resumed) for p in range(2)]]
+    # Two shared modes: a clean attempt and a killed one with two workers each, and a resume with one.
+    assert len(created) == 2 * (2 + 2 + 1)
     assert evidence["shared"] == evidence["per-process"]
     assert evidence["coalesced"] == evidence["shared"]
 
@@ -619,6 +662,11 @@ def _run_driver(tmp: Path) -> None:
     fault = os.environ.get("TEST_SHARED_FAULT")
     if fault in ("owner-inflight", "worker-inflight"):
         collect._shared_owner_main = stalled_owner
+    elif fault == "owner-exiting":
+        collect._shared_owner_main = owner_slow_to_exit
+        _report_the_wait_for_the_owner()
+    elif fault == "driver-cleanup":
+        _sigterm_in_the_last_cleanup()
     _collect(tmp, "run", 2, fault_settings(fault))
 
 
@@ -647,13 +695,22 @@ def stalled_owner(*args: Any) -> None:
     collect._shared_owner_main(*args)
 
 
+def _end(driver: subprocess.Popen[Any]) -> None:
+    """Stop a test's driver for certain: SIGKILL, so that one that ignores SIGTERM fails its test instead of hanging
+    it (``Popen`` waits without a limit when its block ends). Its children die with it (their parent-death signal)."""
+    if driver.poll() is None:
+        driver.kill()
+    driver.wait(timeout=10)
+
+
 def _children(pid: int) -> list[int]:
     path = Path(f"/proc/{pid}/task/{pid}/children")
     return [int(p) for p in path.read_text().split()] if path.exists() else []
 
 
 @pytest.mark.parametrize("action", ["owner-kill", "owner-inflight", "worker-inflight", "driver-term", "markers"])
-def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str) -> None:
+def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, created: list[Path],
+                                    action: str) -> None:
     """Every failure ends the attempt with no child or segment left, committed shards whole, and a resume that
     seals the generation. Signals go only to processes this test's driver started (pids read from them)."""
     _openings(tmp_path)
@@ -662,8 +719,8 @@ def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     _configure(monkeypatch, audit, fault)
     run = tmp_path / "run"
     gen = run / "gen_0001/collect"
-    before = _segments()
     children: set[int] = set()
+    segments: set[Path] = set()
     with (tmp_path / "driver.log").open("w+") as log, subprocess.Popen(
         [sys.executable, "-m", "tests.test_simple_rl_collect_shared", str(tmp_path)], stdout=log, stderr=log,
     ) as driver:
@@ -681,7 +738,8 @@ def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert len(workers) == 2
             assert workers <= children
             assert len(children - workers) == 2
-            assert len(_segments() - before) == 2
+            segments = _mapped_segments(driver.pid)
+            assert len(segments) == 2
             if action.startswith("owner-"):
                 owner, = [p for p in children - workers if b"spawn_main" in Path(f"/proc/{p}/cmdline").read_bytes()]
                 os.kill(owner, signal.SIGKILL)
@@ -700,12 +758,10 @@ def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                 (run / "PAUSE").unlink()
             assert driver.wait(timeout=30) != 0
         finally:
-            if driver.poll() is None:
-                driver.terminate()
-                driver.wait(timeout=10)
+            _end(driver)
         contents = (tmp_path / "driver.log").read_text()
     _await(lambda: not any(_alive(p) for p in children))
-    assert _segments() == before
+    assert _left(segments) == []
     assert not (gen / "manifest.json").exists()
     for p in (gen / "procs").iterdir():
         shards = p / "shards"
@@ -736,7 +792,329 @@ def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     stats, _ = _collect(tmp_path, "run", 2, fault_settings(fault))
     assert stats["games"] == 6
     assert (gen / "manifest.json").exists()
-    assert _segments() == before
+    assert len(created) > 0
+    assert _left(created) == []
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# A changed network, a hung owner, a late SIGTERM
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def owner_whose_network_changes(*args: Any) -> None:
+    """The owner (in its own process) reads another identity at its final check, after every worker has finished."""
+    reads = iter(["net:announced", "net:another"])
+    setattr(owner_mod, "owner_network_identity", lambda *_a: lambda: next(reads))
+    if os.environ.get("TEST_SHARED_FAULT") == "owner-cannot-record":
+        write = collect.write_json_atomic
+
+        def full_disk(path: Path, value: Any) -> None:
+            if Path(path).name == collect.NETWORK_CHANGED:
+                raise OSError("no space left on device")
+            write(path, value)
+
+        collect.write_json_atomic = full_disk
+    collect._shared_owner_main(*args)
+
+
+@pytest.mark.parametrize("fault", ["driver-sees-it", "driver-dies-first", "owner-cannot-record"])
+def test_no_row_survives_a_network_that_changed_while_it_was_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    """Every worker has written done.json when the owner finds the change. The attempt fails, its whole process output
+    is set aside, and the next attempt plays every process again; also when the driver died before it could move the
+    output (the owner's record does it) and when the owner could not write its record (its exit code does it)."""
+    audit = tmp_path / "audit"
+    _configure(monkeypatch, audit, fault)
+    settings = _collect_settings("shared", gumbel_leaf_cache_entries=4096)
+    gen = tmp_path / "run/gen_0001/collect"
+    with monkeypatch.context() as first:
+        first.setattr(collect, "_shared_owner_main", owner_whose_network_changes)
+        if fault == "driver-dies-first":
+            first.setattr(collect, "_set_changed_network_aside", lambda *_a, **_k: None)
+        with pytest.raises(RuntimeError, match="network changed while it served"):
+            _collect(tmp_path, "run", 2, settings)
+    assert not (gen / "manifest.json").exists()
+    asides = list(gen.parent.glob("collect.refused_*"))
+    kept = gen / "procs" if fault == "driver-dies-first" else asides[0]
+    assert len(asides) == (0 if fault == "driver-dies-first" else 1)
+    assert all((kept / f"{p:02d}/done.json").is_file() for p in range(2))  # finished, and refused all the same
+    assert (kept / collect.NETWORK_CHANGED).is_file() == (fault != "owner-cannot-record")
+    assert fault == "driver-dies-first" or not (gen / "procs").exists()
+    for pid in audit.glob("pid-*"):
+        pid.unlink()
+    monkeypatch.delenv("TEST_SHARED_FAULT")
+    stats, _ = _collect(tmp_path, "run", 2, settings)
+    assert {p.name for p in audit.glob("pid-*")} == {"pid-0", "pid-1"}, "the next attempt kept a finished process"
+    assert stats["procs_resumed"] == []
+    assert stats["games"] == 6
+    assert stats["shared_owner"]["requests"] == sum(p["evaluator_requests"]["requests"] for p in stats["procs"]) > 0
+    aside, = gen.parent.glob("collect.refused_*")
+    moved, = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert moved["moved_to"] == aside.name
+    assert "network changed while it served" in moved["reason"]
+
+
+def hung_owner(*args: Any) -> None:
+    """The owner stops in one forward, after worker 0's first commit, for much longer than its workers wait."""
+    serve = owner_mod._CpuHostTransport.serve
+    first_commit = Path(args[0].gen_dir) / "procs/00/shards/shard_00000.commit.json"
+    hung: list[bool] = []
+
+    def hang(self: Any, parts: Any, *rest: Any) -> int:
+        if not hung and first_commit.is_file():
+            hung.append(True)
+            time.sleep(50)
+        return serve(self, parts, *rest)
+
+    setattr(owner_mod._CpuHostTransport, "serve", hang)
+    collect._shared_owner_main(*args)
+
+
+def test_a_worker_gives_up_on_a_hung_owner_and_the_message_says_hung(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, created: list[Path],
+) -> None:
+    """``CAE_COLLECT_OWNER_TIMEOUT_S`` reaches the workers; the owner's end is not reported as its own exit code,
+    which would be the driver's signal."""
+    _configure(monkeypatch, tmp_path / "audit")
+    monkeypatch.setenv(owner_mod.TIMEOUT_ENV, "12")
+    with monkeypatch.context() as first:
+        first.setattr(collect, "_shared_owner_main", hung_owner)
+        with pytest.raises(owner_mod.SharedEvaluatorOwnerHung, match="was still running after a worker gave up on it"):
+            _collect(tmp_path, "run", 2, _collect_settings("shared"))
+    assert (tmp_path / "run/gen_0001/collect/procs/00/shards/shard_00000.commit.json").is_file()  # it hung in play
+    assert len(created) == 2
+    assert _left(created) == []
+    monkeypatch.delenv(owner_mod.TIMEOUT_ENV)
+    stats, _ = _collect(tmp_path, "run", 2, _collect_settings("shared"))
+    assert stats["games"] == 6
+
+
+def owner_slow_to_exit(*args: Any) -> None:
+    from chess_anti_engine.simple_rl import common
+
+    leave = common.exit_after_durable_outputs
+
+    def slow(code: int = 0) -> Any:
+        time.sleep(30)  # longer than the test gives the driver
+        return leave(code)
+
+    setattr(common, "exit_after_durable_outputs", slow)
+    collect._shared_owner_main(*args)
+
+
+def _report_the_wait_for_the_owner() -> None:
+    """In the driver: say when it has begun to wait for the owner's exit (every earlier wait looks at the flag too)."""
+    from multiprocessing.process import BaseProcess
+
+    join = BaseProcess.join
+
+    def reported(self: BaseProcess, timeout: float | None = None) -> None:
+        if self.name == "simple_rl_collect_owner":
+            (Path(os.environ["TEST_SHARED_AUDIT"]) / "owner-exiting").touch()
+        join(self, timeout)
+
+    BaseProcess.join = reported
+
+
+def _sigterm_in_the_last_cleanup() -> None:
+    """In the driver: SIGTERM itself as it starts cleaning up after an attempt whose every process ended well."""
+    stop = collect._stop_children
+
+    def term_and_stop(children: list[Any], *args: Any) -> None:
+        if all(c.exitcode == 0 for c in children):
+            signal.raise_signal(signal.SIGTERM)
+        stop(children, *args)
+
+    collect._stop_children = term_and_stop
+
+
+@pytest.mark.parametrize("fault", ["owner-exiting", "driver-cleanup"])
+def test_a_sigterm_after_the_last_worker_is_honoured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    """While the owner is still ending, and after the last look at the flag: the driver exits, nothing is sealed, and
+    the next attempt seals the finished processes."""
+    _openings(tmp_path)
+    audit = tmp_path / "audit"
+    _configure(monkeypatch, audit, fault)
+    gen = tmp_path / "run/gen_0001/collect"
+    with (tmp_path / "driver.log").open("w+") as log, subprocess.Popen(
+        [sys.executable, "-m", "tests.test_simple_rl_collect_shared", str(tmp_path)], stdout=log, stderr=log,
+    ) as driver:
+        try:
+            if fault == "owner-exiting":
+                _await(lambda: driver.poll() is not None or (audit / fault).exists())
+                assert driver.poll() is None, (tmp_path / "driver.log").read_text()
+                driver.terminate()
+            code = driver.wait(timeout=20 if fault == "owner-exiting" else 120)
+        finally:
+            _end(driver)
+    assert code == 128 + signal.SIGTERM, (tmp_path / "driver.log").read_text()
+    assert all((gen / f"procs/{p:02d}/done.json").is_file() for p in range(2))
+    assert not (gen / "manifest.json").exists()
+    monkeypatch.delenv("TEST_SHARED_FAULT")
+    stats, _ = _collect(tmp_path, "run", 2, fault_settings(fault))
+    assert stats["procs_resumed"] == [0, 1]
+    assert stats["shared_owner"] is None  # only the merge ran: no owner in the attempt that sealed
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# What the driver checks and leaves alone; the CUDA client in a real collect; the protocol's second checks
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_the_workers_stamp_the_phases_a_per_process_collect_stamps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+) -> None:
+    """The phase table refuses a log without them. A worker's net is ready once the owner has loaded it."""
+    from chess_anti_engine.simple_rl.phase_stamps import parse_stamps
+
+    _configure(monkeypatch, tmp_path / "audit")
+    _collect(tmp_path, "run", 2, _collect_settings("shared"))
+    stamps = [(s.phase, s.proc, s.procs) for s in parse_stamps(capfd.readouterr().err)]
+    assert [phase for phase, proc, _ in stamps if proc is None] == ["collect_started", "collect_played", "collect_sealed"]
+    assert sorted(s for s in stamps if s[1] is not None) == [
+        (phase, proc, 2) for phase in ("collect_first_move", "collect_net_ready") for proc in range(2)]
+
+
+@pytest.mark.parametrize("visible", [None, "GPU-not-one-of-ours"])
+def test_the_driver_checks_the_owners_vram_and_keeps_its_own_visible_devices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, visible: str | None,
+) -> None:
+    """``CUDA_VISIBLE_DEVICES`` is emptied for the workers only (they refuse to run otherwise): the driver, whose next
+    collect may be a per-process one, gets its own value back."""
+    _configure(monkeypatch, tmp_path / "audit")
+    monkeypatch.setattr(collect, "check_shared_vram", lambda s: {"checked": s.collect_evaluator})
+    monkeypatch.setattr(collect, "check_vram", lambda _s: pytest.fail("the per-process VRAM check ran"))
+    if visible is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    stats, _ = _collect(tmp_path, "run", 2, _collect_settings("shared"))
+    assert stats["gpu_memory_check"] == {"checked": "shared"}
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == visible
+
+
+def test_the_shared_vram_check_charges_one_process_on_the_collects_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def one(settings: collect.CollectSettings, **kw: Any) -> dict[str, Any]:
+        seen.update(kw, settings=settings)
+        return {"need_gib": 1.0}
+
+    monkeypatch.setattr(collect, "_check_vram_one", one)
+    settings = collect.CollectSettings(games=6, collect_procs=6, device="cuda", collect_devices=("cuda:1",),
+                                       collect_evaluator="shared")
+    record = collect.check_shared_vram(settings)
+    assert (seen["settings"].collect_procs, seen["settings"].device, seen["in_driver"]) == (1, "cuda:1", False)
+    assert record == {"need_gib": 1.0, "collect_evaluator": "shared", "search_processes": 6}
+
+
+@pytest.mark.parametrize(("env", "value", "message"), [
+    (owner_mod.TRANSPORT_ENV, "dma", "must be one of auto, direct, host"),
+    (owner_mod.TRANSPORT_ENV, "direct", "needs a CUDA collect"),
+    (owner_mod.TIMEOUT_ENV, "soon", "could not convert"),
+    (owner_mod.TIMEOUT_ENV, "0", "positive number of seconds"),
+])
+def test_the_owners_environment_is_checked_before_any_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str, value: str, message: str,
+) -> None:
+    monkeypatch.setenv(env, value)
+    with pytest.raises(ValueError, match=message):
+        _collect(tmp_path, "run", 2, _collect_settings("shared"))
+    assert not (tmp_path / "run/gen_0001/collect/plan.json").exists()
+
+
+def test_a_trace_without_an_owner_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="owner_trace needs collect_evaluator 'shared'"):
+        _collect(tmp_path, "run", 2, _collect_settings("per-process"), owner_trace=tmp_path / "trace.jsonl")
+
+
+def _inplace_evaluator(model: Any, settings: collect.CollectSettings) -> DirectGPUEvaluator:
+    """``collect._evaluator``'s CUDA evaluator class on the CPU, without graphs or autocast."""
+    return DirectGPUEvaluator(model, device="cpu", max_batch=collect.realised_eval_max_batch(settings), use_amp=False,
+                              n_slots=1, input_bf16=False, legal_bf16=False, pad_to_compiled_buckets=False,
+                              cuda_graphs=False, forward_chunk_rows=collect.realised_eval_chunk_rows(settings))
+
+
+def inplace_proc(spec: collect.ProcSpec) -> None:
+    collect._evaluator = _inplace_evaluator
+    collect._proc_main(spec)
+
+
+def cuda_client_worker(spec: collect.ProcSpec, *args: Any) -> None:
+    """A shared worker that searches with the CUDA client, as on a CUDA collect."""
+    chunk = collect.realised_eval_chunk_rows(spec.settings)
+    made = Path(os.environ["TEST_SHARED_AUDIT"]) / f"cuda-client-{spec.proc}"
+
+    def client(slot: Any, pipe: Any, capacity: int, *, timeout_s: float) -> Any:
+        made.touch()
+        return owner_mod.SharedCudaEvaluatorClient(slot, pipe, capacity, chunk, timeout_s=timeout_s)
+
+    setattr(owner_mod, "SharedEvaluatorClient", client)
+    collect._shared_search_main(spec, *args)
+
+
+def test_a_collect_with_the_cuda_client_plays_the_inplace_evaluators_games(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search takes other paths with an in-place evaluator (it writes leaves straight into the slot, pads them,
+    pipelines): the CUDA client's collects, shared and coalesced, store the per-process in-place evaluator's rows."""
+    monkeypatch.setattr(collect, "_proc_main", inplace_proc)
+    monkeypatch.setattr(collect, "_shared_search_main", cuda_client_worker)
+    monkeypatch.setattr(collect, "shared_evaluator_capacity", collect.realised_eval_max_batch)
+    results = {}
+    for mode in ("per-process", "shared", "coalesced"):
+        audit = tmp_path / f"{mode}-audit"
+        _configure(monkeypatch, audit)
+        _, gen = _collect(tmp_path, mode, 2, _collect_settings(mode))
+        results[mode] = _hashes(gen)
+        assert len(list(audit.glob("cuda-client-*"))) == (0 if mode == "per-process" else 2)
+    assert results["shared"] == results["per-process"]
+    assert results["coalesced"] == results["per-process"]
+
+
+def test_a_request_or_reply_that_is_not_the_one_outstanding_is_refused() -> None:
+    """The pipe already keeps requests and replies in order; the tag, the state and the row counts in the slot are the
+    second check, on both sides."""
+    layout = _SlotLayout.compute(4, channels=1)
+    with closing(SharedMemory(create=True, size=layout.total_bytes)) as shm:
+        try:
+            slot = _InferenceSlot(shm, layout)
+            slot.write_protocol_header()
+            replies: list[int] = []
+
+            def answering(reply: int = 0, tag: int = 0, state: int = owner_mod._STATE_RESPONSE) -> Any:
+                """A pipe whose owner answers with the request's id + ``reply``, leaving tag + ``tag`` in the slot."""
+                def send(message: tuple[int, float]) -> None:
+                    slot.request_id = message[0] + tag
+                    slot.state = state
+                    replies.append(message[0] + reply)
+
+                return SimpleNamespace(send=send, poll=lambda _t: True, recv=replies.pop)
+
+            x = np.zeros((2, 1, 8, 8), dtype=np.float32)
+            slot.state = owner_mod._STATE_IDLE
+            assert len(owner_mod.SharedEvaluatorClient(slot, answering(), 4).evaluate_encoded(x)[0]) == 2
+            for pipe in (answering(reply=1), answering(tag=1), answering(state=owner_mod._STATE_REQUEST)):
+                slot.state = owner_mod._STATE_IDLE
+                with pytest.raises(RuntimeError, match="does not match request 1"):
+                    owner_mod.SharedEvaluatorClient(slot, pipe, 4).evaluate_encoded(x)
+
+            worker = owner_mod._Worker(0, answering(), slot)
+            good = {"request_id": 5, "batch_size": 2, "live_rows": 0, "request_mode": owner_mod._MODE_DENSE_F32,
+                    "state": owner_mod._STATE_REQUEST}
+            for bad in ({}, {"request_id": 4}, {"batch_size": 0}, {"batch_size": 5}, {"live_rows": 3},
+                        {"request_mode": owner_mod._MODE_DENSE_F32 + 1}, {"state": owner_mod._STATE_IDLE}):
+                for name, value in {**good, **bad}.items():
+                    setattr(slot, name, value)
+                if bad:
+                    with pytest.raises(RuntimeError, match="invalid dense request 5"):
+                        owner_mod._Request.read(worker, 5, 0.0)
+                else:
+                    request = owner_mod._Request.read(worker, 5, 0.0)
+                    assert (request.rows, request.live) == (2, None)
+        finally:
+            shm.unlink()
 
 
 @pytest.mark.parametrize("device", ["/dev/dxg", "/dev/nvidiactl"])
@@ -802,6 +1180,7 @@ def test_reference_arms_treat_the_evaluator_as_execution_only_but_not_coalescing
      "finite number"),
     ({"collect_evaluator": "shared", "collect_coalesce_rows": 10**6}, "capacity at these settings"),
     ({"collect_evaluator": "shared", "collect_coalesce_rows": True}, "must be an integer"),
+    ({"collect_evaluator": "shared", "collect_coalesce_rows": -1, "collect_procs": 1}, "needs --collect-procs 2 or more"),
 ])
 def test_invalid_shared_settings_are_refused_before_any_work(change: dict[str, Any], message: str) -> None:
     with pytest.raises(ValueError, match=message):
@@ -835,7 +1214,7 @@ def test_run_config_pins_the_evaluator_and_coalescing(tmp_path: Path) -> None:
     config = tmp_path / "model.json"
     config.write_text(json.dumps(TINY_ARCH))
     argv = ["run", "--run-dir", str(tmp_path / "run"), "--openings-dir", str(tmp_path), "--random-init",
-            "--model-config", str(config), "--generations", "0"]
+            "--model-config", str(config), "--generations", "0", "--collect-procs", "2"]
     assert simple_rl_loop.main(argv) == 0
     pinned = tmp_path / "run/run_config.json"
     value = json.loads(pinned.read_text())
