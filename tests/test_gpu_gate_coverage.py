@@ -33,6 +33,7 @@ GATED_PY = {
     "scripts/e2e_strength_test.py": True,
     "scripts/bench_arena_identity.py": True,
     "scripts/bench_multi_worker.py": True,
+    "scripts/bench_collect_owner.py": True,  # `collect` on its --device; `transport` uses none (cpu pass)
     "scripts/bench_production_sf_workers.py": True,
     "scripts/bench_selfplay_identity.py": True,
     "scripts/profile_training.py": True,
