@@ -1,7 +1,8 @@
 # Run SB: Gumbel search variants against the loop's search, one net, batched games. Registered in
 # docs/experiments/2026-12-20-gumbel-search-bench.md. Run from a file: STAGE=setup, then smoke, then run. Its amendment on the
 # interior value is STAGE=setup, then interior, with another O, after run SB has ended (SB_O names its directory); since the
-# amendment SB2, STAGE=interior plays SB2's three smokes and six cells against FB and writes SB2's decision.
+# amendment SB2, STAGE=interior plays SB2's three smokes and six cells against FB and writes SB2's decision. STAGE=stage3, in
+# another new O after SB2 has ended (SB2_O names its directory), replays SB's stage 3 and writes SB's final decision.
 # `run` plays the cells in the registered order (sb_read.py next), then the PUCT match if F wins at 256 nodes. It may be
 # started again at any time: a cell with a reading is skipped, valid or not; a cell that was cut off goes to aside/ and is
 # played from its beginning, and so is, once, a counted cell whose match failed. Exit codes: 0 finished; 1 a smoke failed, F
@@ -187,6 +188,33 @@ elif [[ $STAGE == interior ]]; then  # the amendment on interior_raw_value, in a
   "$PY" "$O/sb_read.py" round2 "$O" > "$O/decision.json" || rc=1             # 1: no variant beats FB and one is UNREAD
   cat "$O/decision.json"
   exit "$rc"
+elif [[ $STAGE == stage3 ]]; then  # SB's stage 3 replayed at the second reading's equal-time nodes, in an O of its own
+  # Only after SB2 has ended. SB2's lock and SB's are taken here and held to the end, inherited by the match as fd 9 is.
+  for v in SB_O SB2_O GP1; do
+    [[ -n "${!v:-}" && "${!v}" != "$O" && -d "${!v}" ]] || die "$v must name a directory other than O"
+  done
+  [[ -s "$SB_O/decision.json" && -s "$SB_O/readings_reread/plan.json" ]] || die "run SB has not ended, or has no second reading"
+  [[ -s "$SB2_O/decision.json" ]] || die "SB2 has no decision.json yet: this stage runs only after SB2 has ended"
+  exec 7< "$SB2_O.lock"
+  flock -n 7 || die "SB2's launcher, or a match it left behind, holds $SB2_O.lock: this stage runs only after SB2 has ended"
+  exec 8< "$SB_O.lock"
+  flock -n 8 || die "run SB's launcher, or a match it left behind, holds $SB_O.lock"
+  grep -q "def same_score" "$O/sb_read.py" || die "$O/sb_read.py has the score check from before the amendment on its tolerance"
+  "$PY" "$O/sb_read.py" replay-plan "$SB_O" || die "SB's second reading does not ask for this replay"
+  # GPF lists these lines, which setup refuses in any book, so this book is written here and checked against played games.
+  [[ -e "$O/book_t2.txt" ]] || "$PY" "$O/sb_read.py" book-t2 "$OPEN/eval.jsonl" "$O"
+  echo "d55109e066a0f6bd18defb454b494ba61cfb949b10540f1c1934db85239007b5  $O/book_t2.txt" | sha256sum --strict -c - \
+    || die "book_t2 does not match its registered sha256"
+  "$PY" "$O/sb_read.py" fresh-t2 "$O" "$GP1" "$GPF" "$SB_O" "$SB2_O" || die "book_t2 failed its check against the games of GP, GPF, SB and SB2"
+  rc=0
+  [[ -e "$O/readings/T380_256.json" ]] || cell T380_256 || true
+  ! says T380_256 UNREAD || { rc=1; grep -A6 '"invalid"' "$O/readings/T380_256.json" || true; }
+  if [[ ! -s "$O/decision.json" ]]; then
+    "$PY" "$O/sb_read.py" final "$O" "$SB_O" > "$O/decision.json.tmp" || die "SB's final decision could not be written"
+    mv "$O/decision.json.tmp" "$O/decision.json"
+  fi
+  cat "$O/decision.json"
+  exit "$rc"
 else
-  die "STAGE must be setup, smoke, run or interior"
+  die "STAGE must be setup, smoke, run, interior or stage3"
 fi

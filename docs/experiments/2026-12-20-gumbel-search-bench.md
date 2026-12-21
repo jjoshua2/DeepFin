@@ -441,3 +441,82 @@ STAGE=setup bash "$LAUNCHER" && STAGE=interior bash "$LAUNCHER"
   - 1: a smoke failed, a cell is UNREAD, or no variant beats FB while one is UNREAD.
   - 2, 8 and 143: as in run SB.
 - The stage passes the GPU gate nine times.
+
+## Amendment, 2026-12-20: SB's stage 3 replayed at 380 nodes
+
+**Registered before any game of its cell. Not launched.** It is the replay that the amendment on the score check requires.
+It runs in a new directory of its own, after SB2 has ended, and it writes nothing into SB's or SB2's directory.
+
+**Why.** Run SB ended, and its second reading (`readings_reread/` in SB's directory) changed one choice:
+- F_v512 now reads WORSE, −34.3 [−59.7, −9.2]. With it, stage 3's equal-time nodes are **380**, not the 364 that T_256
+  was played at.
+- The finalist and the chosen variant are FB, as in the run.
+- F and FB both help. So under the replay table the decision waits for stage 3, at 380 nodes.
+
+**The cell.**
+
+| Cell | Candidate | Reference | Opening pairs | Book | Expected minutes |
+|---|---|---|---:|---|---:|
+| `T380_256` | FB at 256 nodes | stock at 380 nodes | 400, as T_256 | `t2` | 17 |
+
+- **GPU time: about 17 minutes.** T_256 took 1,013 seconds at 364 nodes. Stock's half grows by about 4% at 380.
+- **No smoke.** The cell has no setting that T_256 did not already have.
+
+**Openings.** `t2` holds 400 lines that no game of SB, SB2, GP's first match or GPF was played from.
+- **Where they come from:** GPF listed the rows 3 mod 8 and 7 mod 8 in digest order, and its cells F256 and F400 played the
+  first 200 of each list. GPF has ended, so the 600 lines after those were never played.
+- **The book** is the first 400 of the 600 by digest; its sha256 is `d55109e0…`.
+- **Checked:** the 600 were compared with every game log and every cell's openings under the four directories, while SB2 was
+  running, and none was played. They are not in `b2`.
+- **Checked again by the stage:** it checks the book's sha256, then runs `fresh` against the games of all four directories.
+- **Why the stage writes the book:** these lines appear in GPF's lists, which setup refuses in any book.
+- **This departs from the registered replay rule, stated here before any game.** The amendment on the score check says a
+  replay's openings "come from the stage's own book". Stage 3's book is `time`, and of its 495 lines T_256 played the first 400,
+  so only 95 are unplayed. A 400-pair replay from `time` would replay T_256's own openings and pair the replay with a cell that
+  now decides nothing. `t2` gives an independent measurement at the registered pair count instead.
+
+**Rule: unchanged.**
+- The decision is SB's registered rule on its second readings, with this cell in T_256's place.
+- F and FB both help and FB is the chosen variant, so the line collects with FB if this cell reads BETTER or NOT RESOLVED.
+  If it reads WORSE or UNREAD, the line collects with F.
+- T_256 itself was played at other nodes, so it does not count; it stays banked and reported.
+
+**Output.**
+- `$O/final/` holds copies of SB's second readings and plan, with this cell's reading as `T_256.json`.
+- `$O/final/decision.json`, also written as `$O/decision.json`, is **SB's final decision**.
+
+**Note: the owner's direction since registration.** The owner has since directed: "find the optimal search first, then
+optimise the CPU code".
+- **SB's verdict and `decision.json` stay exactly what the registered rule gives.**
+- **The next training line's search is a separate choice,** governed by that direction: strength first. FB beat F in stage 2
+  (+35.2 at 256 nodes, +160.2 at 100), and its extra seconds come from the target batch, which the planned code changes
+  (per-board rounds, a cross-ply cache) target.
+- **So if the rule names F** (this cell WORSE or UNREAD), the record reports that the next line nevertheless keeps FB's
+  search, floor 2 with a target batch. That is a stated departure from SB's rule, by the owner's direction.
+- If the rule names FB, the two agree.
+
+**Commands.**
+
+```sh
+export SB_O SB2_O GP1
+STAGE=setup bash "$LAUNCHER" && STAGE=stage3 bash "$LAUNCHER"
+```
+
+- PIN is a commit with this amendment, with the extensions rebuilt. O is a new directory.
+- SB_O is run SB's directory, SB2_O is SB2's directory, GP1 is GP's first match. The other variables are as in run SB.
+- `STAGE=stage3` refuses unless all of these hold:
+  - SB2 has written its `decision.json` and its lock is free;
+  - SB has written its `decision.json` and its second reading;
+  - SB's lock is free;
+  - the reader copy has the corrected score check;
+  - SB's second plan is FB, FB, 380.
+- It takes SB2's lock, SB's lock and its own, and holds them to the end.
+- Recovery is as in run SB: start it again at any time. A cell with a reading is skipped, and a match that failed by itself is
+  played once more.
+- If `final` is cut off after it creates `$O/final/`, every restart stops at "could not be written". Then move `final/`
+  aside under a dated note here, and start the stage again.
+- Exit codes:
+  - 0: the cell was read.
+  - 1: the cell is UNREAD; the final decision is still written, with F as the line.
+  - 2, 8 and 143: as in run SB.
+- It passes the GPU gate once, plus retries.
