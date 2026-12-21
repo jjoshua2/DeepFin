@@ -154,39 +154,25 @@ def _kl_target_prior(target: np.ndarray, log_prior: np.ndarray, visits: np.ndarr
 
 
 def whole_collect_stats(collect_dir: Path) -> dict[str, Any]:
-    """The collect's own stats.json fields, recomputed over EVERY row (one shard at a
-    time) under the same definitions: ``target_entropy`` (policy rows),
-    ``kl_target_prior`` (policy rows with root statistics), ``mean_survivor_minus_node_q``
-    (rows with root statistics, NaN-skipping) and ``repeat_rate_within`` (1 - distinct
-    input hashes / rows, from the row sidecars)."""
-    from chess_anti_engine.replay.shard import load_shard_arrays
+    """The collect's own stats.json fields, recomputed over EVERY row by the seal's own
+    function (``collect.stream_generation_row_stats``, one shard at a time), so the two
+    cannot disagree: ``target_entropy`` (policy rows), ``kl_target_prior`` (policy rows
+    with root statistics), ``mean_survivor_minus_node_q`` (rows with root statistics,
+    NaN-skipping) and ``repeat_rate_within`` (1 - distinct input hashes / rows, from the
+    row sidecars). None where the collect has no row to take a value over."""
+    from chess_anti_engine.simple_rl.collect import stream_generation_row_stats
 
-    ent_sum = kl_sum = gap_sum = 0.0
-    ent_n = kl_n = gap_n = 0
-    hashes: list[np.ndarray] = []
-    for s in _shards(collect_dir):
-        with np.load(s.with_name(s.name.replace(".zarr", ".meta.npz"))) as z:
-            hashes.append(np.asarray(z["x_hash"], dtype=np.uint64))
-        a, _ = load_shard_arrays(s, lazy=False, validate=True)
-        target = np.asarray(a["policy_target"], np.float64)
-        n = len(target)
-        policy = np.asarray(a.get("has_policy", np.ones(n)), dtype=bool)
-        stats = np.asarray(a.get("has_root_log_prior", np.zeros(n)), dtype=bool)
-        e = entropy(target)[policy]
-        ent_sum, ent_n = ent_sum + float(e.sum()), ent_n + int(e.size)
-        sel = stats & policy
-        if sel.any():
-            kl = _kl_target_prior(target[sel], np.asarray(a["root_log_prior"], np.float64)[sel],
-                                  np.asarray(a["root_child_visits"])[sel])
-            kl_sum, kl_n = kl_sum + float(kl.sum()), kl_n + int(kl.size)
-        if stats.any() and "root_survivor_q" in a and "root_node_q" in a:
-            gap = (np.asarray(a["root_survivor_q"], np.float64) - np.asarray(a["root_node_q"], np.float64))[stats]
-            gap = gap[np.isfinite(gap)]
-            gap_sum, gap_n = gap_sum + float(gap.sum()), gap_n + int(gap.size)
-    h = np.concatenate(hashes)
-    return {"target_entropy": ent_sum / ent_n if ent_n else None,
-            "kl_target_prior": kl_sum / kl_n if kl_n else None,
-            "mean_survivor_minus_node_q": gap_sum / gap_n if gap_n else None,
+    _shards(collect_dir)  # a collect without shards is refused here, as ever
+    row_stats, meta = stream_generation_row_stats(collect_dir)
+    policy = row_stats["policy"]
+
+    def value(key: str) -> float | None:
+        v = policy.get(key)
+        return None if v is None or math.isnan(v) else float(v)
+
+    h = np.asarray(meta["x_hash"], dtype=np.uint64)
+    return {"target_entropy": value("target_entropy"), "kl_target_prior": value("kl_target_prior"),
+            "mean_survivor_minus_node_q": value("mean_survivor_minus_node_q"),
             "repeat_rate_within": 1.0 - len(np.unique(h)) / max(1, len(h))}
 
 

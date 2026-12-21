@@ -169,9 +169,13 @@ def identity(run: Path, admit: Callable[[], None]) -> int:
 
 
 def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Callable[[], None] = gate,
-         doc: str | None = __doc__) -> int:
+         doc: str | None = __doc__, *, exit_after_receipt: bool = False) -> int:
     """The child's command. A later run's child (scripts/rl_vo_phase.py) passes its own checks module, audit and
-    gate, and shares everything else."""
+    gate, and shares everything else.
+
+    ``exit_after_receipt`` (the command line's own call): once a generation's receipt is synced and its result
+    printed, leave through ``exit_after_durable_outputs`` instead of the interpreter's teardown. Every other path,
+    the identity job's included, returns as before."""
     require(sys.implementation.cache_tag == "cpython-310", "producer interpreter")
     from chess_anti_engine.simple_rl.common import git_identity
 
@@ -204,8 +208,12 @@ def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Ca
     admit()
     _controls(run, label)
     print(json.dumps(produce(phase, label), sort_keys=True, allow_nan=False), flush=True)
+    if exit_after_receipt:  # produce synced the generation and its receipt; the trainer closed its event file
+        from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
+
+        exit_after_durable_outputs(0)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(exit_after_receipt=True))

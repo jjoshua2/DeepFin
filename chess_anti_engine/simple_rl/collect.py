@@ -30,7 +30,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
@@ -2269,10 +2269,15 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     journal = _Journal(proc_dir / JOURNAL)
     from chess_anti_engine.simple_rl.common import STOP_FILE
 
+    # This attempt's shard statistics, from the arrays as written (never read back): a shard written during play is
+    # counted at once; the last one's statistics-field arrays are held and counted after done.json (_bank_row_stats).
+    written_stats: dict[int, dict[str, Any] | None] = {}
+    held_last: dict[int, dict[str, np.ndarray]] = {}
+
     # <run>/STOP during a collect = drain: deal nothing new, finish what is in flight.
     stop_file = Path(spec.run_dir) / STOP_FILE
 
-    def flush() -> None:
+    def flush(*, last: bool = False) -> None:
         nonlocal buffered, buffered_meta, shard_index
         if not buffered:
             return
@@ -2305,6 +2310,12 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "rows": len(buffered), "games_lines": games_bytes.count(b"\n"),
             "games_sha256": hashlib.sha256(games_bytes).hexdigest(), **digests})
         _fsync_path(shards)  # the record's directory entry
+        stats_arrays = {k: arrays[k] for k in GENERATION_STATS_KEYS if k in arrays}
+        if last:
+            held_last[shard_index] = stats_arrays
+        else:
+            written_stats[shard_index] = _written_row_stats_or_none(str(spec.proc), zarr_path, stats_arrays)
+        del arrays, stats_arrays
         shard_index += 1
         # Compact the journal to the games not committed yet (atomic; a kill
         # before it leaves committed games' entries, which the repair checks and drops).
@@ -2445,7 +2456,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                                 or settings.short_value_horizons else None), **cfg,
             )
         played_games = int(batch_stats.games)
-    flush()
+    flush(last=True)
     journal.close()
     wall = time.perf_counter() - t0
     if games_done != n_games and not pending and stop_file.exists() and len(queue) == n_games - games_done:
@@ -2511,7 +2522,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         done["resign"] = resign_seen
     write_json_atomic(proc_dir / PROC_DONE, done)
     try:
-        _bank_row_stats(proc_dir, shard_index)
+        _bank_row_stats(proc_dir, shard_index, written_stats, held_last)
     except Exception as exc:  # a saved computation only: it must never fail a finished process
         print(f"[simple_rl] collect process {spec.proc}: its shard statistics were not saved ({type(exc).__name__}: "
               f"{exc}); the seal reads its shards itself", file=sys.stderr, flush=True)
@@ -2559,18 +2570,40 @@ def _leave_carried(spec: ProcSpec, carry: Any) -> dict[str, Any]:
             "left_plies": sum(len(g["moves"]) for g in carry.left), "save_seconds": time.perf_counter() - t0}
 
 
-def _bank_row_stats(proc_dir: Path, shards: int) -> None:
-    """Write ``row_stats.json``: the statistics of each of this process's shards, read back from disk.
+def _written_row_stats_or_none(proc: str, shard: Path, arrays: Mapping[str, np.ndarray]) -> dict[str, Any] | None:
+    """:func:`written_row_stats`, or None (reported) if it fails: a saved computation must never fail the process."""
+    try:
+        return written_row_stats(shard, arrays)
+    except Exception as exc:
+        print(f"[simple_rl] collect process {proc}: the statistics of {shard.name} from memory failed "
+              f"({type(exc).__name__}: {exc}); it is read back instead", file=sys.stderr, flush=True)
+        return None
+
+
+def _bank_row_stats(proc_dir: Path, shards: int, written: Mapping[int, dict[str, Any] | None] | None = None,
+                    held: Mapping[int, Mapping[str, np.ndarray]] | None = None) -> None:
+    """Write ``row_stats.json``: the statistics of each of this process's shards.
+
+    ``written``: the records already computed from the arrays this attempt wrote, by shard index; ``held``: the
+    statistics-field arrays of a shard this attempt wrote, counted here. Any other shard (kept from an interrupted
+    attempt, or one whose count from memory failed) is read back from disk. Every path is the same
+    :func:`row_stats_record` over the same values.
 
     The processes do this side by side; the seal then folds the records instead of reading every shard itself, one
     after another, with the GPU idle. Each record names the shard's committed digest, and done.json is already
     written: a process killed here, or failing here (the caller only reports it), is finished, and the seal computes
     what is missing (``_banked_row_stats``)."""
+    written, held = written or {}, held or {}
     records = []
     for i in range(shards):
         shard = proc_dir / "shards" / f"shard_{i:05d}.zarr"
         commit = json.loads(_commit_path(proc_dir / "shards", i).read_text())
-        records.append({"zarr_sha256": commit.get("zarr_sha256"), **shard_row_stats(shard, _stats_fields(shard))})
+        record = written.get(i)
+        if record is None and i in held:
+            record = _written_row_stats_or_none(proc_dir.name, shard, held[i])
+        if record is None:
+            record = shard_row_stats(shard, _stats_fields(shard))
+        records.append({"zarr_sha256": commit.get("zarr_sha256"), **record})
     write_json_atomic(proc_dir / ROW_STATS, records)
 
 
@@ -2614,6 +2647,12 @@ def _proc_main(spec: ProcSpec) -> None:
     torch.set_num_threads(max(1, int(spec.torch_threads)))
     bind_current_cuda_device(spec.settings.device)
     _play_proc(spec)
+    # Everything the driver reads is durable now: the shards and games.jsonl (made durable at each commit),
+    # done.json or drained.json and row_stats.json (each written and fsynced). Leave without the interpreter's
+    # teardown; a failure above raises as before and exits non-zero.
+    from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
+
+    exit_after_durable_outputs(0)
 
 
 def check_model_device(assigned: str, observed: Any) -> str:
@@ -3610,6 +3649,37 @@ def _entropy(p: np.ndarray) -> np.ndarray:
     return -(p * logp).sum(axis=-1)
 
 
+def _nonzero(a: np.ndarray) -> np.ndarray:
+    """``a != 0``; for float16 read off the bits (numpy compares float16 in software): every bit but the sign's."""
+    if a.dtype == np.float16:
+        return (a.view(np.uint16) & np.uint16(0x7FFF)) != 0
+    return a != 0
+
+
+def _support_cells(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Every True cell of the boolean (n, P) ``mask`` as (row, slot, column), row-major, so a row's columns keep their
+    order along its slots, and the slot count of the widest row (at least 1: a row with no cell still has a slot)."""
+    rows, cols = np.nonzero(mask)
+    counts = np.bincount(rows, minlength=mask.shape[0])
+    slots = np.arange(rows.size) - (np.cumsum(counts) - counts)[rows]
+    return rows, slots, cols, max(1, int(counts.max(initial=0)))
+
+
+def _dense_top1(target: np.ndarray, log_prior: np.ndarray, visits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The argmax columns of the target and of the prior over all P columns: :meth:`PolicyStatsAccumulator.add`'s
+    reading for the rare rows whose maximum is not a positive number inside their support (no positive target, or
+    no prior), where the first column of the maximum may lie outside it."""
+    t = np.asarray(target, dtype=np.float64)
+    t = t / np.maximum(t.sum(axis=1, keepdims=True), 1e-30)
+    support = np.asarray(visits) >= 0
+    logp = np.where(support, np.asarray(log_prior, dtype=np.float64), -np.inf)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        logp = logp - logp.max(axis=1, keepdims=True)
+        prior = np.where(support, np.exp(logp), 0.0)
+        prior /= prior.sum(axis=1, keepdims=True)
+    return t.argmax(axis=1), prior.argmax(axis=1)
+
+
 class PolicyStatsAccumulator:
     """Pooled running sums for :func:`policy_stats`, fed one row chunk at a time.
 
@@ -3642,12 +3712,25 @@ class PolicyStatsAccumulator:
         self.top1 = 0
 
     def add(self, arrays: dict[str, np.ndarray]) -> None:
-        target = np.asarray(arrays["policy_target"], dtype=np.float64)
-        target = target / np.maximum(target.sum(axis=1, keepdims=True), 1e-30)
-        n = len(target)
+        """Add one chunk of rows.
+
+        The policy statistics are taken over each row's support only, never over all P columns: the target's nonzero
+        entries, and for KL / prior entropy / top-1 also the prior's support (``root_child_visits >= 0``). Every
+        column left out is one where the target is zero and the prior is zero (or -inf before the softmax), which adds
+        exactly zero to every sum and cannot be a row's maximum. The values are the dense formula's; only the order of
+        the additions inside a row differs, so a mean may move in its last bit or two."""
+        raw_target = np.asarray(arrays["policy_target"])
+        n = len(raw_target)
         self.n_rows += n
         self.present.update(k for k in (*self._VALUE_KEYS, "root_start_visits") if k in arrays)
         policy_rows = np.asarray(arrays.get("has_policy", np.ones(n)), dtype=bool)
+        # Each policy row's nonzero target entries, left-aligned in an (n, width) block (zeros after them).
+        nonzero = _nonzero(raw_target) & policy_rows[:, None]
+        rows, slots, cols, width = _support_cells(nonzero)
+        target = np.zeros((n, width))
+        target[rows, slots] = raw_target[rows, cols]
+        denom = np.maximum(target.sum(axis=1, keepdims=True), 1e-30)
+        target /= denom
         if policy_rows.any():
             self.target_entropy_sum += float(_entropy(target[policy_rows]).sum())
         self.n_policy += int(policy_rows.sum())
@@ -3671,14 +3754,17 @@ class PolicyStatsAccumulator:
             sv = np.asarray(arrays["root_start_visits"], dtype=np.float64)[has]
             self.sv_sum += float(sv.sum())
             self.sv_reused += int((sv > 0).sum())
+        legal: np.ndarray | None = None
         if "root_child_visits" in arrays:
             # Root width over FULL rows, the observation `root_full_width` must
             # move: with it on every searched child has a visit (visited ==
             # support). Fast plies skip round 0, so they are left out.
-            rcv = np.asarray(arrays["root_child_visits"])[has & policy_rows]
-            self.n_width += int(rcv.shape[0])
-            self.support_sum += int((rcv >= 0).sum())
-            self.visited_sum += int((rcv > 0).sum())
+            full = has & policy_rows
+            rcv = np.asarray(arrays["root_child_visits"])
+            legal = rcv >= 0
+            self.n_width += int(full.sum())
+            self.support_sum += int(np.count_nonzero(legal, axis=1)[full].sum())
+            self.visited_sum += int(np.count_nonzero(rcv > 0, axis=1)[full].sum())
         if "root_prelude_visits" in arrays:
             # root_full_width's round 0, over FULL rows (fast plies skip it).
             pre = has & policy_rows & np.asarray(arrays.get("has_root_prelude_visits", np.ones(n)), dtype=bool)
@@ -3687,18 +3773,40 @@ class PolicyStatsAccumulator:
         has &= policy_rows
         if not has.any():
             return
-        support = np.asarray(arrays["root_child_visits"])[has] >= 0
-        logp = np.where(support, np.asarray(arrays["root_log_prior"], dtype=np.float64)[has], -np.inf)
+        # The searched policy rows' cells where the prior has support or the target is nonzero, in a (rows, width)
+        # block: off support the prior is -inf before the softmax and 0 after it, as in the dense formula.
+        visits = np.asarray(arrays["root_child_visits"])
+        log_prior = np.asarray(arrays["root_log_prior"])
+        cells = ((visits >= 0 if legal is None else legal) | nonzero) & has[:, None]
+        rows, slots, cols, width = _support_cells(cells)
+        searched = np.flatnonzero(has)
+        block = (np.cumsum(has) - 1)[rows]  # each cell's row in the block
+        shape = (len(searched), width)
+        support = np.zeros(shape, dtype=bool)
+        support[block, slots] = visits[rows, cols] >= 0
+        logp = np.full(shape, -np.inf)
+        logp[block, slots] = np.where(support[block, slots], log_prior[rows, cols].astype(np.float64), -np.inf)
+        t = np.zeros(shape)
+        t[block, slots] = raw_target[rows, cols].astype(np.float64) / denom[rows, 0]
+        column = np.zeros(shape, dtype=np.intp)
+        column[block, slots] = cols
         logp = logp - logp.max(axis=1, keepdims=True)
         prior = np.where(support, np.exp(logp), 0.0)
         prior /= prior.sum(axis=1, keepdims=True)
-        t = target[has]
         with np.errstate(divide="ignore", invalid="ignore"):
             kl = np.where(t > 0, t * (np.log(np.where(t > 0, t, 1.0)) - np.log(np.where(prior > 0, prior, 1e-300))), 0.0).sum(axis=1)
         self.n_pol_root += int(has.sum())
         self.prior_entropy_sum += float(_entropy(prior).sum())
         self.kl_sum += float(kl.sum())
-        self.top1 += int((t.argmax(axis=1) == prior.argmax(axis=1)).sum())
+        # A row's first maximal column lies in its cells when that maximum is positive; otherwise (no positive
+        # target, or no prior: NaN) it is read over all P columns, as the dense formula reads it.
+        index = np.arange(len(searched))
+        t_top, p_top = column[index, t.argmax(axis=1)], column[index, prior.argmax(axis=1)]
+        odd = ~((t.max(axis=1) > 0) & (prior.max(axis=1) > 0))
+        if odd.any():
+            r = searched[odd]
+            t_top[odd], p_top[odd] = _dense_top1(raw_target[r], log_prior[r], visits[r])
+        self.top1 += int((t_top == p_top).sum())
 
     def state(self) -> dict[str, Any]:
         """Every running sum, as JSON keeps it (a Python float survives JSON bit for bit)."""
@@ -3785,9 +3893,34 @@ def shard_row_stats(shard: Path, fields: Sequence[str], *, chunk_rows: int = STA
 
     The chunks' sums are kept apart, not added up: floating-point addition depends on its order, and the generation's
     sums must have the same bits whoever read the shard."""
+    (arrays,) = gather_rows([[(shard, None)]], keys=tuple(fields))
+    return row_stats_record(arrays, fields, chunk_rows=chunk_rows)
+
+
+def written_row_stats(shard: Path, arrays: Mapping[str, np.ndarray], *,
+                      chunk_rows: int = STATS_CHUNK_ROWS) -> dict[str, Any]:
+    """``shard_row_stats(shard, _stats_fields(shard))``, from ``arrays``: the arrays this process has just written to
+    ``shard``, held in memory instead of read back. The fields are the ones the shard on disk carries (the writer
+    drops an optional field no row has), and each must have the declared shape and dtype; the store keeps the values
+    as given, so the record is the one a read-back gives, bit for bit."""
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _meta):
+        fields = [k for k in GENERATION_STATS_KEYS if k in arrs]
+        declared = {k: (tuple(arrs[k].shape), np.dtype(arrs[k].dtype)) for k in fields}
+    held = {k: np.asarray(arrays[k]) for k in fields}
+    if wrong := [k for k, v in held.items() if (v.shape, v.dtype) != declared[k]]:
+        raise ValueError(f"{shard}: the arrays held for {wrong} are not the ones written")
+    return row_stats_record(held, fields, chunk_rows=chunk_rows)
+
+
+def row_stats_record(arrays: Mapping[str, np.ndarray], fields: Sequence[str], *,
+                     chunk_rows: int = STATS_CHUNK_ROWS) -> dict[str, Any]:
+    """The record of :func:`shard_row_stats` from one shard's arrays (a field of ``fields`` they lack reads as
+    zeros; keys starting with ``_`` are metadata and are skipped)."""
     from chess_anti_engine.replay.shard import zeros_for_storage_field
 
-    (arrays,) = gather_rows([[(shard, None)]], keys=tuple(fields))
+    arrays = dict(arrays)
     rows = int(arrays["policy_target"].shape[0])
     for k in fields:
         if k not in arrays:

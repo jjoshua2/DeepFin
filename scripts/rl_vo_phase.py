@@ -39,4 +39,4 @@ def gate() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(rl_vn_phase.main(vo_checks, vo_checks.VoPhase, gate, __doc__))
+    sys.exit(rl_vn_phase.main(vo_checks, vo_checks.VoPhase, gate, __doc__, exit_after_receipt=True))

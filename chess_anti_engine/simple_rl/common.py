@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 MANIFEST = "manifest.json"
 # Run-level cache of file sha256s keyed by (size, mtime_ns, inode); read and
@@ -227,6 +227,41 @@ def append_jsonl(path: Path, value: Any) -> None:
         fh.write(json.dumps(value, sort_keys=True, default=_json_default) + "\n")
         fh.flush()
         os.fsync(fh.fileno())
+
+
+def exit_after_durable_outputs(code: int = 0) -> NoReturn:
+    """End a process whose every output its parent or supervisor reads is already written and synced, skipping the
+    interpreter's finalization.
+
+    A normal exit then spends about a second (VO's generation job: 1.1 s from its receipt to its reap; the last
+    collect child: 0.9 s) freeing modules and objects -- torch, the CUDA context's owners, gigabytes of arrays --
+    which writes nothing anyone reads. This runs every part of an exit that can write, in the interpreter's order:
+    threading's shutdown (its exit callbacks, e.g. ``concurrent.futures``', then the join of every non-daemon thread),
+    the ``atexit`` handlers (``logging.shutdown``, multiprocessing's exit function, ``weakref.finalize`` callbacks
+    kept for exit, torch's hooks, this package's trace flushes), and the flush of both standard streams; then
+    ``os._exit(code)``. What it skips: object destructors run by finalization and module teardown. A failure in a
+    handler is reported and the exit goes on with ``code``, as a normal exit would."""
+    import atexit
+    import threading
+    import traceback
+
+    def flush() -> None:
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                if stream is not None:
+                    stream.flush()
+            except Exception:
+                pass
+
+    flush()
+    for step in (getattr(threading, "_shutdown", None), getattr(atexit, "_run_exitfuncs", None)):
+        if callable(step):
+            try:
+                step()
+            except BaseException:
+                traceback.print_exc()
+    flush()
+    os._exit(code)
 
 
 def _json_default(value: Any) -> Any:
