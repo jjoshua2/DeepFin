@@ -261,6 +261,52 @@ def test_switching_labels_off_under_carried_games_keeps_only_the_earlier_labels(
     assert unlabelled[3] > 0
 
 
+def test_the_row_check_covers_every_ply_a_carry_run_searched_itself(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other side of the carried-game exemption: only plies an EARLIER generation searched are exempt. An unlabelled
+    generation 2 looks at every row from each game's first generation-2 ply on, that ply included, and at no other;
+    a label on that very ply of a carried game refuses the collect."""
+    from dataclasses import replace
+
+    from chess_anti_engine.simple_rl import collect as collect_mod
+    from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta
+    from tests.simple_rl_helpers import quiet_stockfish
+    from tests.test_simple_rl_carry import SETTINGS, _collect as carry_collect
+
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    one = replace(SETTINGS, collect_procs=1)       # plays in this process, where the patched predicate is seen
+    off = replace(one, sf_labels=False)
+    looked: set[tuple[int, int]] = set()
+    planted: set[tuple[int, int]] = set()
+
+    def has_label(sample: Any) -> bool:
+        row = (int(sample.game_id), int(sample.ply_index))
+        looked.add(row)
+        return row in planted
+
+    monkeypatch.setattr(collect_mod, "sample_has_sf_label", has_label)
+    carry_collect(tmp_path / "clean", 1, settings=one)
+    assert not looked, "a labelled collect ran the unlabelled collect's row check"
+    gen = carry_collect(tmp_path / "clean", 2, settings=off)
+    games = [json.loads(x) for x in (gen / "games.jsonl").read_text().splitlines()]
+    first = {int(g["game_id"]): min((int(p) for p, n in g["nets"] if int(n) == 2), default=None) for g in games}
+    rows: set[tuple[int, int]] = set()
+    for shard in generation_shards(gen):
+        meta = shard_row_meta(shard)
+        rows |= {(int(g), int(p)) for g, p in zip(meta["game_id"], meta["ply_index"], strict=True)}
+    searched_here = {(g, p) for g, p in rows if (start := first[g]) is not None and p >= start}
+    assert looked == searched_here
+
+    # A carried game with rows on both sides of the boundary, one of them on the boundary ply itself.
+    carried = {g for g, _p in rows - searched_here}
+    boundary = sorted((g, p) for g, p in searched_here if g in carried and p == first[g])
+    assert boundary, "no carried game has a row on its first generation-2 ply: nothing to plant a label on"
+    planted.add(boundary[0])
+    carry_collect(tmp_path / "planted", 1, settings=one)
+    with pytest.raises(ValueError, match=rf"game {boundary[0][0]} has Stockfish labels on plies \[{boundary[0][1]}\]"):
+        carry_collect(tmp_path / "planted", 2, settings=off)
+
+
 @pytest.mark.parametrize(("labels", "nodes", "refused"), [
     (False, 2, True), (False, 1, False), (True, 2, False), (True, 1, False),
 ])
