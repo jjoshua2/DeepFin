@@ -231,7 +231,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         resign_threshold=a.resign_threshold, resign_consecutive=a.resign_consecutive,
         resign_min_ply=a.resign_min_ply, resign_playthrough=a.resign_playthrough,
         resign_false_max=a.resign_false_max,
-        syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes,
+        syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes, sf_labels=a.sf_labels,
         sf_opponent_regret=a.sf_opponent_regret,
         sf_opponent_one_in=a.sf_opponent_one_in, sf_opponent_no_train_rows=a.sf_opponent_no_train_rows,
         sf_opponent_multipv=a.sf_opponent_multipv, sf_opponent_workers=a.sf_opponent_workers,
@@ -596,7 +596,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --gumbel-leaf-cache-entries evaluated every leaf on the network.
                        "gumbel_leaf_cache_entries": 0,
                        # Every run before --carry-games played each generation's games to their end.
-                       "carry_games": False}
+                       "carry_games": False,
+                       # Every run before --no-sf-labels made a P1 Stockfish label query on every network turn.
+                       "sf_labels": True}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -1113,6 +1115,9 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--syzygy", default=None, help="Syzygy path(s); enables the strict rule50 TB route")
     c.add_argument("--sf-path", default=None, help="Stockfish binary (required by play_batch; labels unused)")
     c.add_argument("--sf-nodes", type=int, default=1)
+    c.add_argument("--no-sf-labels", dest="sf_labels", action="store_false",
+                   help="make no P1 Stockfish label query (CollectSettings.sf_labels): the rows' SF label fields are "
+                        "absent, nothing this loop trains or checks reads them, the games are the same games")
     share = c.add_mutually_exclusive_group()
     share.add_argument("--sf-opponent-half", action="store_const", const=2, dest="sf_opponent_one_in",
                        help="collect half of games against CPU Stockfish (equivalent to --sf-opponent-one-in 2)")

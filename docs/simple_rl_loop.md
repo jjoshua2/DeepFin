@@ -1773,13 +1773,32 @@ The train stage's `heldout_before` is measured at T = 1 only.
 
 ## Stockfish
 
-`play_batch` cannot run without a Stockfish handle: every self-play network turn
-submits a label query, and the strict tablebase route requires an engine with the
-explicit TB contract. There is no supported switch that turns the labels off, so
-the collector runs the lightest valid engine (one worker, `--sf-nodes 1`,
-MultiPV 1). Nothing trains on what it writes: every SF loss weight and the SF
-value fraction are 0, and on the strict route the ply cap leaves a game unresolved
-instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
+`play_batch` cannot run without a Stockfish handle: by default every self-play
+network turn submits a label query, and the strict tablebase route requires an
+engine with the explicit TB contract. The collector runs the lightest valid engine
+(one worker, `--sf-nodes 1`, MultiPV 1). Nothing trains on what it writes: every
+SF loss weight and the SF value fraction are 0, and on the strict route the ply cap
+leaves a game unresolved instead of asking Stockfish. Without `--syzygy` a ply-cap
+game is scored a draw (a separate terminal query, not a label, with a threshold no
+probability can exceed).
+
+`--no-sf-labels` (`CollectSettings.sf_labels` / `GameConfig.sf_labels`, default
+on) makes no label query at all. The handle is still opened. The games and every
+other row field are the same; the label fields (`sf_wdl`, `sf_move_index`,
+`sf_multipv_raw`, `sf_label_meta`, `sf_legal_mask`, and the `sf_volatility_target`
+and `priority_sf_search_gap` derived from them) are absent: the shard stores
+neither the arrays nor their `has_` flags (the writer drops a field no row
+carries) and every reader zero-fills the flags, the format's ordinary "absent".
+Each collect
+process refuses a row it searched that carries one. Caveat: at an on-to-off switch
+under `--carry-games`, the off collect's rows of carried plies that an earlier,
+labelled collect searched keep their label fields. With labels off, `--sf-nodes`
+must stay 1: it would only size the ply-cap terminal query, which cannot change a
+result, so another value is refused rather than recorded and ignored. A collect with labels on
+leaves the key out of its manifest, so older manifests compare equal; union
+refuses to pool collects that differ in it. It is a pinned setting: switching it
+mid-run needs `--allow-config-change` and applies from the next generation's
+collect processes.
 
 ## Training details
 

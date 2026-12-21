@@ -159,6 +159,9 @@ def _run_step(
     t_sf = 0.0
     is_pool = isinstance(stockfish, StockfishPool)
     mixed = bool(getattr(state.game, "doled_stockfish_one_in", False))
+    # GameConfig.sf_labels False: no P1 label query of any kind (read per step,
+    # like every other state.game field, so an in-place swap applies next step).
+    labels = bool(getattr(state.game, "sf_labels", True))
 
     # Curriculum SF first — boards are disjoint, so we overlap SF I/O with
     # the combined network turn below.
@@ -171,7 +174,7 @@ def _run_step(
         if on_timing is not None:
             on_timing("sf_submit_curriculum", dt)
         t0 = time.perf_counter()
-        if not mixed:
+        if not mixed and labels:
             submit_async_sf_labels_from_curriculum_moves(state, cur_opp_idxs)
         dt = time.perf_counter() - t0
         t_sf += dt
@@ -203,7 +206,7 @@ def _run_step(
     # Forced turns advance the board without creating a record. Only a new
     # record belongs to this post-move position, even if its predecessor is
     # still unlabeled (pending query, failed query or a full label queue).
-    sp_label_idxs = [
+    sp_label_idxs = [] if not labels else [
         i for i in combined_net_idxs
         if (mixed or bool(state.selfplay_arr[i])) and not state.done_arr[i]
         and state.samples_per_game[i]
@@ -225,7 +228,7 @@ def _run_step(
         else:
             finish_sf_annotation_and_moves(
                 state, cur_opp_idxs, play_curriculum_moves=True,
-                attach_labels=not mixed,
+                attach_labels=not mixed and labels,
                 for_move=mixed,
                 futures=cur_futures,
             )
