@@ -327,16 +327,20 @@ def test_the_c_search_refuses_it_too() -> None:
         tree.start_gumbel_sims(*args, *trailing)
 
 
-def test_the_trailing_args_carry_it_last_and_the_build_must_take_it() -> None:
+def test_the_trailing_args_carry_it_before_the_leaf_cache_and_the_build_must_take_it() -> None:
+    """``per_board_rounds`` sits right after ``interior_raw_value`` and right before the cross-ply leaf
+    cache's three trailing args (mcts/leaf_cache.py), which follow it; the build must take both."""
     from chess_anti_engine.ext_check import MCTS_TREE_EXT, REQUIRED_MCTSTREE_METHODS, REQUIRED_SYMBOLS
 
     kw: dict[str, Any] = {"cfg": GumbelConfig(), "vloss_weight": 1, "target_batch": 1, "vloss_mode": 0,
                           "rel_buf": None}
     off = gumbel_c_mod._start_gumbel_trailing_args(**kw, per_board_rounds=False)
     on = gumbel_c_mod._start_gumbel_trailing_args(**kw, per_board_rounds=True)
-    assert off[-1] is False
-    assert on == (*off[:-1], True)
+    assert off[-4] is False
+    assert off[-3:] == (None, 0, 0)  # the leaf cache's "off" triple
+    assert on == (*off[:-4], True, *off[-3:])
     assert "GSS_PER_BOARD_ROUNDS_ARG" in REQUIRED_SYMBOLS[MCTS_TREE_EXT]
+    assert "GSS_LEAF_CACHE_ARG" in REQUIRED_SYMBOLS[MCTS_TREE_EXT]
     assert "gumbel_eval_batches" in REQUIRED_MCTSTREE_METHODS
 
 

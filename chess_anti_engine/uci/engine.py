@@ -242,6 +242,10 @@ def emit_handshake(options: EngineOptions) -> None:
         f"option name EvalCacheEntries type spin default {options.eval_cache_entries} "
         f"{_spin_range('EvalCacheEntries')}"
     )
+    _println(
+        f"option name GumbelLeafCache type spin default {options.gumbel_leaf_cache} "
+        f"{_spin_range('GumbelLeafCache')}"
+    )
     _println(f"option name MultiPV type spin default {options.multi_pv} {_spin_range('MultiPV')}")
     _println(f"option name UCI_ShowWDL type check default {'true' if options.show_wdl else 'false'}")
     _println(
@@ -691,6 +695,7 @@ _SPIN_BOUNDS: dict[str, tuple[int, int]] = {
     "VLGather": (32, 4096),
     "MaxBatch": (64, 8192),
     "EvalCacheEntries": (0, 1048576),
+    "GumbelLeafCache": (0, 1048576),
     "MultiPV": (1, 256),
     "MoveOverheadMs": (0, 5000),
 }
@@ -796,6 +801,11 @@ class EngineOptions:
   # Encoded eval-cache size. 0 = disabled. Covers plain evaluate_encoded
   # and the single-thread PUCV in-place path.
     eval_cache_entries: int = 0
+  # Cross-ply leaf cache of the classic Gumbel path (mcts/leaf_cache.py), in
+  # entries; 0 = off. Execution-only: the same search with fewer rows sent to
+  # the network. Kept per network and bound to its identity on every chunk.
+  # Read on the next chunk; set via UCI `GumbelLeafCache`.
+    gumbel_leaf_cache: int = 0
   # Minibatch target the C gumbel state machine aims for before flushing
   # leaves to GPU eval. 0 = C-side default (GSS_GPU_BATCH = 1024). Live
   # update; takes effect on the next chunk.
@@ -3733,6 +3743,18 @@ class Engine:
             return
         self._options.move_overhead_ms = n
 
+    def _set_gumbel_leaf_cache(self, value: str) -> None:
+        n = self._parse_clamped_int(value, "GumbelLeafCache")
+        if n is None:
+            return
+        self._options.gumbel_leaf_cache = n
+        self._worker.set_gumbel_leaf_cache_entries(n)
+        if n > 0 and not self._worker.leaf_cache_identifiable():
+            _println(
+                "info string GumbelLeafCache: the current evaluator's network cannot be identified "
+                "(multi-GPU, failover or AOT evaluator); searching without the cache"
+            )
+
     def _set_clock_batch_margin_sigmas(self, value: str) -> None:
         try:
             s = float(value.strip())
@@ -4041,6 +4063,7 @@ class Engine:
         "logfile": _set_log_file,
         "maxbatch": _set_max_batch,
         "evalcacheentries": _set_eval_cache_entries,
+        "gumbelleafcache": _set_gumbel_leaf_cache,
     }
 
     def _clear_tablebases(self) -> None:

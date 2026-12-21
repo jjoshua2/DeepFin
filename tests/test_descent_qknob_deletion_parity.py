@@ -201,22 +201,25 @@ def test_the_wrapper_passes_the_deleted_defaults_into_the_c_search() -> None:
     # MCTSTree_start_gumbel_sims): ... enc_buf, vloss_weight, target_batch,
     # input_history_lc0_root, rel_buf, q_visit_exp, q_global_scale,
     # q_visit_floor, halving_div, c_visit_root, c_scale_root, q_visit_exp_root,
-    # vloss_mode, q_spread_floor (#1582), interior_raw_value, per_board_rounds. Indexing from the END keeps
-    # this pinned to the three slots under test even if a new REQUIRED argument is
+    # vloss_mode, q_spread_floor (#1582), interior_raw_value, per_board_rounds, leaf_cache,
+    # leaf_cache_token, leaf_cache_tb_pieces. Indexing from the END keeps this
+    # pinned to the three slots under test even if a new REQUIRED argument is
     # added at the front.
     for args in seen:
-        q_visit_exp, q_global_scale, q_visit_floor = args[-11:-8]
+        q_visit_exp, q_global_scale, q_visit_floor = args[-14:-11]
         assert q_visit_exp == _DELETED_Q_VISIT_EXP, args
         assert q_global_scale == _DELETED_Q_GLOBAL_SCALE, args
         assert q_visit_floor == _DELETED_Q_VISIT_FLOOR, args
         # and the live knobs that FOLLOW them still line up
-        assert args[-8] == cfg.halving_div, "argument slots shifted"
-        assert args[-7] == cfg.c_visit_root, "argument slots shifted"
-        assert args[-6] == cfg.c_scale_root, "argument slots shifted"
-        assert args[-5] == cfg.q_visit_exp_root, "argument slots shifted"
-        assert args[-3] == cfg.q_spread_floor, "argument slots shifted"
-        assert args[-2] is cfg.interior_raw_value, "argument slots shifted"
-        assert args[-1] is False, "argument slots shifted"
+        assert args[-11] == cfg.halving_div, "argument slots shifted"
+        assert args[-10] == cfg.c_visit_root, "argument slots shifted"
+        assert args[-9] == cfg.c_scale_root, "argument slots shifted"
+        assert args[-8] == cfg.q_visit_exp_root, "argument slots shifted"
+        assert args[-6] == cfg.q_spread_floor, "argument slots shifted"
+        assert args[-5] is cfg.interior_raw_value, "argument slots shifted"
+        assert args[-4] is False, "argument slots shifted"  # per_board_rounds
+        # this call passed no leaf_cache_entries: the cache's "off" triple
+        assert args[-3:] == (None, 0, 0), "argument slots shifted"
 
 
 def test_every_start_gumbel_sims_call_site_splats_the_shared_arg_helper() -> None:
@@ -295,7 +298,20 @@ def test_the_shared_arg_helper_lays_the_slots_out_in_the_c_order() -> None:
         11, 13, c_input_history_mode(cfg.input_history_encoding), None,
         _DELETED_Q_VISIT_EXP, _DELETED_Q_GLOBAL_SCALE, _DELETED_Q_VISIT_FLOOR,
         3, 5.0, 7.0, 2.0, 1, cfg.q_spread_floor, False, False,
+        None, 0, 0,  # leaf cache off (mcts/leaf_cache.py)
     )
+    cache = object()
+    cached = _start_gumbel_trailing_args(
+        cfg=cfg, vloss_weight=11, target_batch=13, vloss_mode=1, rel_buf=None, per_board_rounds=False,
+        leaf_cache=(cache, 17, 5),
+    )
+    assert cached == (*args[:-3], cache, 17, 5)
+    # both features on: per_board_rounds keeps its slot ahead of the cache's three
+    both = _start_gumbel_trailing_args(
+        cfg=cfg, vloss_weight=11, target_batch=13, vloss_mode=1, rel_buf=None, per_board_rounds=True,
+        leaf_cache=(cache, 17, 5),
+    )
+    assert both == (*args[:-4], True, cache, 17, 5)
 
 
 def test_the_pinned_literals_are_the_c_sources_own_defaults() -> None:

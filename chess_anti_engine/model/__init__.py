@@ -1002,6 +1002,11 @@ def load_state_dict_tolerant(
     filtered, skipped = _filter_shape_mismatches(ckpt_state, model_state)
 
     missing, unexpected = model.load_state_dict(filtered, strict=False)
+    # Declared, so nothing keeps serving this model's outputs from before the load (the cross-ply leaf
+    # cache reads the weights generation into its identity of the network).
+    from chess_anti_engine.weights_generation import weights_changed
+
+    weights_changed(model)
 
     if require_complete and (skipped or missing or unexpected):
         raise RuntimeError(

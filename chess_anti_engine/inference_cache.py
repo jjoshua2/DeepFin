@@ -158,6 +158,9 @@ class EncodedEvalCache:
     produced them.
     """
 
+    # Per-call counters, not settings (the cross-ply leaf cache's network token, mcts/leaf_cache.py).
+    LEAF_CACHE_VOLATILE_ATTRS = frozenset({"_hits", "_misses", "_evictions", "_inner_calls", "_rows_submitted"})
+
     def __init__(
         self,
         inner: BatchEvaluator,

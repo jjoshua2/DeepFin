@@ -179,6 +179,12 @@ class SearchConfig:
   # call takes and keeps every board's search what it is alone under the
   # in-tree twofold rule with a per-row evaluator (run_gumbel_root_many_c).
     gumbel_per_board_rounds: bool = False
+  # Cross-ply leaf cache capacity (mcts/leaf_cache.py), 0 = off. EXECUTION-ONLY,
+  # unlike the search knobs above: a hit keeps its place in its batch and only loses its
+  # row, so the search is the cache-off search (with a forward that gives a row
+  # the same output in any batch) and the network sees fewer rows. Passed to
+  # the runner as `leaf_cache_entries`, beside the search shape, not in it.
+    gumbel_leaf_cache_entries: int = 0
 
     def __post_init__(self) -> None:
         # Selfplay has one search, compiled Gumbel: "puct" is refused, and a

@@ -127,6 +127,14 @@ class ThreadedDispatcher:
     is not blocked by a multi-minute autotune pass.
     """
 
+    # The cross-ply leaf cache (mcts/leaf_cache.py) refuses to run behind this class: its ~20 per-call
+    # ``_lifetime_*`` / ``_compile_probe_*`` counters are plain attributes and are not listed as volatile, so
+    # every search would carry a new network token and the cache would never hit.
+    LEAF_CACHE_UNSUPPORTED = (
+        "its per-call counters are plain attributes that would change the network token on every search; "
+        "list them in LEAF_CACHE_VOLATILE_ATTRS before enabling the cache here"
+    )
+
     def __init__(
         self,
         model: torch.nn.Module,
@@ -509,6 +517,10 @@ class ThreadedDispatcher:
                     try:
                         load_target.load_state_dict(item.model.state_dict(), strict=True)
                         load_target.eval()
+                        # declared before the next search (chess_anti_engine/weights_generation.py)
+                        from chess_anti_engine.weights_generation import weights_changed
+
+                        weights_changed(load_target)
                     except BaseException as primary_exc:
                         logger.warning(
                             "dispatcher strict-load model update failed (%r); "

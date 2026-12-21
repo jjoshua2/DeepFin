@@ -1035,6 +1035,8 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
                 value_exact_draw_out=exact_sub,
                 per_game_rng=None if game_rngs is None else [game_rngs[j] for j in group],
                 per_game_root_full_width=None if per_game_full is None else [per_game_full[j] for j in group],
+                # Execution-only (the same search on or off), so beside the shape, not in it.
+                leaf_cache_entries=int(search.gumbel_leaf_cache_entries),
                 **search_shape.runner_kwargs(),
             )
         except SolvedRootWitnessUnavailable as exc:

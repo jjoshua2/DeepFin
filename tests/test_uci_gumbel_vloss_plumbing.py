@@ -42,7 +42,7 @@ _SEARCH_LAUNCH_CALLS = {
 }
 
 
-def _bare_worker(*, vloss_weight: int, minibatch: int = 0) -> SearchWorker:
+def _bare_worker(*, vloss_weight: int, minibatch: int = 0, leaf_cache: int = 0) -> SearchWorker:
     """A SearchWorker carrying only what ``_run_gumbel_chunk`` reads.
 
     ``__init__`` wants a real evaluator and a compiled-extension ABI check; the
@@ -62,6 +62,7 @@ def _bare_worker(*, vloss_weight: int, minibatch: int = 0) -> SearchWorker:
     w._last_gumbel_action_idx = None
     w._minibatch_size = int(minibatch)
     w._vloss_weight = int(vloss_weight)
+    w._gumbel_leaf_cache_entries = int(leaf_cache)
     # Mirrors `SearchWorker.__init__`'s unconditional default. NOT a `getattr`
     # fallback at the read site: the real search must never quietly substitute a
     # noise scale nobody set, so 0.0 lives at construction on both sides.
@@ -243,3 +244,56 @@ def test_the_play_constants_are_todays_engine_behaviour() -> None:
     """Introducing the constants must not have moved the numbers."""
     assert PLAY_SEARCH_VLOSS_WEIGHT == 3  # lc0 default, walker mode since 2026-04
     assert PLAY_SEARCH_TARGET_BATCH == 0  # UCI MinibatchSize default = GSS_GPU_BATCH
+
+
+def test_the_leaf_cache_knob_reaches_the_search(monkeypatch: Any) -> None:
+    """UCI ``GumbelLeafCache`` -> ``set_gumbel_leaf_cache_entries`` -> the C runner's ``leaf_cache_entries``,
+    the worker's value (not a literal), 0 included."""
+    assert _capture_chunk_kwargs(monkeypatch, _bare_worker(vloss_weight=3, leaf_cache=4096))["leaf_cache_entries"] == 4096
+    assert _capture_chunk_kwargs(monkeypatch, _bare_worker(vloss_weight=3))["leaf_cache_entries"] == 0
+    worker = _bare_worker(vloss_weight=3)
+    worker.set_gumbel_leaf_cache_entries(777)
+    kwargs = _capture_chunk_kwargs(monkeypatch, worker)
+    assert kwargs["leaf_cache_entries"] == 777
+    # An evaluator the cache cannot identify must cost the engine its cache, never its move.
+    assert kwargs["leaf_cache_unidentified"] == "off"
+
+
+class _DispatcherShaped:
+    """Shaped like ``DegradingMultiGPUDispatcher``: the networks sit in ``_evals``, which the cache's identity
+    walk does not follow, so the network behind it cannot be identified."""
+
+    def __init__(self) -> None:
+        self._evals = [object(), object()]
+        self.rows = 0
+
+    def evaluate_encoded(self, x: Any, relations: Any = None, **_kw: Any) -> tuple[Any, Any]:
+        del relations
+        from chess_anti_engine.moves import POLICY_SIZE
+
+        self.rows += len(x)
+        return np.zeros((len(x), POLICY_SIZE), np.float32), np.zeros((len(x), 3), np.float32)
+
+
+def test_an_unidentifiable_evaluator_searches_without_the_cache(monkeypatch: Any, caplog: Any) -> None:
+    """The real chunk and the real C search (no stub of the entry point): with the cache on and an evaluator
+    the cache cannot identify, every chunk searches (the evaluator answers leaves), the cache counters do not
+    move, and the engine warns once, not once per move."""
+    import logging
+
+    from chess_anti_engine.mcts import gumbel_c
+    from chess_anti_engine.mcts._mcts_tree import leaf_cache_counters
+
+    monkeypatch.setattr(gumbel_c, "_LEAF_CACHE_UNIDENTIFIED_WARNED", set())
+    worker = _bare_worker(vloss_weight=3, leaf_cache=4096)
+    ev = _DispatcherShaped()
+    before = dict(leaf_cache_counters())
+    with caplog.at_level(logging.WARNING, logger=gumbel_c.__name__):
+        for _ in range(3):
+            worker._run_gumbel_chunk(8, startpos(), None, evaluator=ev)
+            worker._tree = None
+            worker._root_id = None
+    assert ev.rows > 0, "the search never reached the evaluator"
+    assert dict(leaf_cache_counters()) == before
+    warnings = [r for r in caplog.records if "cannot identify the network" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in caplog.records]

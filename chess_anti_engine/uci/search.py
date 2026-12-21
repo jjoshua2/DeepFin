@@ -1078,6 +1078,9 @@ class SearchWorker:
   # batches; lower = faster stop latency + fresher tree state on
   # each leaf. Set via UCI `MinibatchSize`.
         self._minibatch_size: int = PLAY_SEARCH_TARGET_BATCH
+  # Cross-ply leaf cache capacity of the classic Gumbel path, 0 = off
+  # (mcts/leaf_cache.py; execution-only). Set via UCI `GumbelLeafCache`.
+        self._gumbel_leaf_cache_entries: int = 0
   # Clock-margin width in std-devs of measured chunk wall-time (see
   # `_BATCH_MARGIN_SIGMAS`). Set via UCI `ClockBatchMarginSigmas`; 0 disables.
         self._batch_margin_sigmas: float = _BATCH_MARGIN_SIGMAS
@@ -1897,6 +1900,7 @@ class SearchWorker:
         "_vloss_weight", "_eval_cache_entries", "_root_noise_scale",
         "_chunk_sims", "_pucv_vloss_mode", "_minibatch_size",
         "_batch_margin_sigmas", "_multi_pv", "_show_wdl", "_max_tree_bytes",
+        "_gumbel_leaf_cache_entries",
     )
 
     def search_state(self) -> tuple[dict[str, object], object]:
@@ -2157,6 +2161,20 @@ class SearchWorker:
             except BaseException:
                 self._eval_cache_entries = previous
                 raise
+
+    def set_gumbel_leaf_cache_entries(self, n: int) -> None:
+        """Capacity of the classic Gumbel path's cross-ply leaf cache
+        (``mcts/leaf_cache.py``); 0 = off. Execution-only (the search is the
+        same, the network sees fewer rows), so no rebuild and no tree reset:
+        read on the next ``run_gumbel_root_many_c`` call."""
+        self._gumbel_leaf_cache_entries = max(0, int(n))
+
+    def leaf_cache_identifiable(self) -> bool:
+        """Whether the cache can identify the current evaluator's network. When
+        it cannot, the classic Gumbel search runs without the cache."""
+        from chess_anti_engine.mcts import leaf_cache
+
+        return leaf_cache.identifiable(self._evaluator)
 
     def set_minibatch_size(self, n: int) -> None:
         """Set the minibatch accumulation target for the C gumbel state
@@ -6356,6 +6374,10 @@ class SearchWorker:
   # `self._vloss_weight`; this one silently did not, so the knob (and its UCI
   # `--vloss-weight` flag) was dead on the only path that uses Gumbel.
             vloss_weight=self._vloss_weight,
+            leaf_cache_entries=self._gumbel_leaf_cache_entries,
+            # An evaluator the cache cannot identify (multi-GPU dispatcher, failover pool, AOT) searches without
+            # it, with one warning, instead of failing every move.
+            leaf_cache_unidentified="off",
             abandon_fn=_abandon if abandon_event is not None else None,
         )
         _, actions, values, _, tree, root_ids = gumbel_result[:6]

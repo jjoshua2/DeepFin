@@ -438,6 +438,10 @@ class AsyncTestEval:
   # cudagraph tree (which key on graph topology, not parameter
   # values) so the next forward just replays the captured graph.
                 load_target.load_state_dict(work.snap_state, strict=True)
+                # declared before the next search (chess_anti_engine/weights_generation.py)
+                from chess_anti_engine.weights_generation import weights_changed
+
+                weights_changed(load_target)
                 metrics = work.trainer._compute_metrics(
                     buf=work.buf,
                     batch_size=work.batch_size,

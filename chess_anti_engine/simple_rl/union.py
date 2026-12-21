@@ -73,8 +73,9 @@ from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 RETARGET = "retarget"
 # Collect settings two pooled collects may differ in (recorded either way). Everything else must be equal:
 # a pool of collects made with other sims / topk / targets would be another experiment, not more rows.
-# q_spread_floor is NOT here: it scales the stored completed-Q policy target.
-UNION_MAY_DIFFER = frozenset({"seed", "games", "repetition_draw", "draw_rule"})
+# q_spread_floor is NOT here: it scales the stored completed-Q policy target. gumbel_leaf_cache_entries IS: the leaf
+# cache is execution-only (the same searches with or without it; mcts/leaf_cache.py).
+UNION_MAY_DIFFER = frozenset({"seed", "games", "repetition_draw", "draw_rule", "gumbel_leaf_cache_entries"})
 # A collect sealed before a setting existed played at this value (the explicit normalisation; tested): the
 # shared table (common.py), also read by --collect-from (reference.py).
 SETTINGS_ADDED_SINCE = COLLECT_SETTINGS_ADDED_SINCE
@@ -91,6 +92,8 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          # Left out of a manifest when False (collect.recorded_dataclasses), like
                          # short_value_horizons.
                          ("search", "gumbel_per_board_rounds"): False,
+                         # left out of a manifest while off (collect.recorded_dataclasses)
+                         ("search", "gumbel_leaf_cache_entries"): 0,
                          ("game", "syzygy_rescore_mode"): "last_wdl",   # rule_aware is opt-in (#1596)
                          # selfplay/resign.py: off before the fields existed
                          ("game", "doled_stockfish_one_in"): None,
@@ -101,9 +104,10 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          # setting off leaves the field out of its manifest (collect.recorded_dataclasses). The
                          # value is the field's own "off" (the empty string).
                          ("game", "short_value_horizons"): ""}
-# Dataclass fields that may differ: the two rule mirrors and the opening list's own path (each source's starts.txt).
+# Dataclass fields that may differ: the two rule mirrors, the opening list's own path (each source's starts.txt) and the
+# execution-only leaf cache.
 DATACLASS_MAY_DIFFER = frozenset({("search", "gumbel_repetition_draw"), ("game", "draw_rule"),
-                                  ("opening", "opening_fen_list_path")})
+                                  ("opening", "opening_fen_list_path"), ("search", "gumbel_leaf_cache_entries")})
 # stats.json: count keys that add across sources; rates recomputed from them; any other key is kept only when every
 # source has the same value (the per-source stats are in ``union_source_stats``).
 STATS_SUMMED = ("games", "rows", "draws", "white_wins", "black_wins", "mate_count", "cap_reached_games",

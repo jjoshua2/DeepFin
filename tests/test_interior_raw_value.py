@@ -289,8 +289,9 @@ def test_the_trailing_arg_and_the_build_marker() -> None:
                           "per_board_rounds": False}
     off = gumbel_c._start_gumbel_trailing_args(cfg=GumbelConfig(), **kw)
     on = gumbel_c._start_gumbel_trailing_args(cfg=GumbelConfig(interior_raw_value=True), **kw)
-    assert off[-2] is False
-    assert on == (*off[:-2], True, off[-1])
+    # interior_raw_value is followed by per_board_rounds and the leaf cache's three trailing args
+    assert off[-5] is False
+    assert on == (*off[:-5], True, *off[-4:])
     assert "GSS_INTERIOR_RAW_VALUE_ARG" in REQUIRED_SYMBOLS[MCTS_TREE_EXT]
 
 

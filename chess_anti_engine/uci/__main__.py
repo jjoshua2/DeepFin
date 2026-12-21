@@ -54,6 +54,7 @@ from chess_anti_engine.inference_dispatcher import (
     bootstrap_cudagraph_tls,
     supports_inplace_api,
 )
+from chess_anti_engine.mcts import leaf_cache
 from chess_anti_engine.mcts.gumbel import (
     PLAY_PUCT_DEFAULTS,
     PLAY_SEARCH_DEFAULTS,
@@ -640,11 +641,14 @@ def clear_eval_caches(root, *, max_depth: int = 6) -> int:
     """Empty every eval cache reachable from ``root`` (the search worker).
 
     Walks instance attributes of this package's objects (and the lists, tuples
-    and dicts holding them) -- the evaluator chain, a multi-GPU pool -- and clears each ``EncodedEvalCache`` / ``PucvEvalCache``. The
+    and dicts holding them) -- the evaluator chain, a multi-GPU pool -- and clears each ``EncodedEvalCache`` / ``PucvEvalCache``;
+    empties every cross-ply Gumbel leaf cache of the process too (``mcts/leaf_cache.py``). The
     health check's real search then evaluates on the evaluator instead of being
     answered from evals cached before it broke. Returns the caches cleared.
     """
-    cleared = 0
+    # The C Gumbel path's cross-ply leaf caches are kept per network in
+    # mcts/leaf_cache.py, not on the worker; empty them all.
+    cleared = leaf_cache.clear_all()
     seen: set[int] = set()
     stack: list[tuple[object, int]] = [(root, 0)]
     while stack:

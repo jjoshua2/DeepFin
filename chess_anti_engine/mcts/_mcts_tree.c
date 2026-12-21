@@ -1448,6 +1448,24 @@ typedef struct {
     int32_t  term_path_flat_used;
     int32_t  term_path_flat_cap;
     int32_t  term_cap;
+
+    /* Cross-ply leaf cache (GumbelSimState.lec). ROWS are the encode-buffer /
+     * evaluator-output rows, LEAVES the search leaves above. With the cache off
+     * every leaf is its own row and none of the fields below is read or
+     * allocated. With it on, a leaf the cache answers keeps its place in the
+     * batch (path, virtual loss, backup order) but gets no row, so only the
+     * other leaves are sent to the network. Allocated lazily (lec_stored_ensure). */
+    int32_t  n_rows;
+    int32_t  row_legal_used;    /* compact legal-policy length over the rows */
+    int32_t  lec_cap;           /* allocated length of the per-leaf/row arrays */
+    int32_t *row_of;            /* [lec_cap] leaf -> row; -1 = answered by the cache */
+    int32_t *leaf_of_row;       /* [lec_cap] row -> leaf */
+    int32_t *row_legal_offset;  /* [lec_cap] row -> offset into the compact policy */
+    int8_t  *lec_state;         /* [lec_cap] LEC_LEAF_* */
+    uint64_t *lec_key;          /* [lec_cap * 4] fingerprint, digest (2), legal hash */
+    float   *hit_wdl;           /* [lec_cap * 3] cached WDL logits of a hit */
+    float   *hit_logits;        /* [hit_logits_cap] cached legal logits, parallel to legal_flat */
+    int32_t  hit_logits_cap;
 } StoredPrepState;
 
 /* Scoring / selection tunables shared across the improved-policy descent. */
@@ -1619,6 +1637,284 @@ static inline int stored_append_terminal(StoredPrepState *s,
  * 1024-2048 per flush; CPU/TinyNet paths would prefer 256-512. */
 #define GSS_GPU_BATCH 1024
 
+/* ---- Cross-ply leaf evaluation cache (LeafEvalCache) ---------------------
+ *
+ * Some of the leaves a self-play search evaluates have exactly the encoded
+ * input of a leaf evaluated one or two plies earlier (the previous search
+ * looked at the same continuations); how many depends on the search shape
+ * (docs/simple_rl_loop.md). This cache keeps the network's answer for such
+ * leaves so the next search does not send them again.
+ *
+ * WHAT A HIT DOES. Nothing different to the search: the leaf stays in its batch
+ * (same path, same virtual loss, backed up in the same order by the same finish
+ * code) and only loses its row, so the evaluator is handed the other leaves.
+ * A batch whose every leaf hits is backed up without returning to Python
+ * (gss_advance). With an evaluator that gives a row the same output in any
+ * batch, the search is therefore identical with the cache on or off at every
+ * target batch; only the rows (and all-hit forwards) disappear.
+ *
+ * IDENTITY. An entry is served only when all of these match:
+ *   - the token: the caller's 64-bit identity of the network and of every
+ *     transform between its output and this code (Python computes it from the
+ *     evaluator's model weights, the policy temperature and the transport on
+ *     EVERY search). Entries carry it, a search only reads and writes entries
+ *     of its own token, and start_gumbel_sims empties the cache when the token
+ *     changes. The token is only as good as Python's view of the weights:
+ *     mcts/leaf_cache.py states what it follows and the contract for code that
+ *     changes weights in place (weights_changed(), and only between searches:
+ *     the token is bound when a search starts);
+ *   - the fingerprint of the board (position, rule-50 clock, history window),
+ *     which picks the set;
+ *   - a 128-bit digest of the ENCODED ROW actually written for the network
+ *     (the PucvEvalCache rule: confirm on the bytes, not on the board), so any
+ *     input feature the fingerprint does not cover still separates entries;
+ *   - a hash of the legal move list and its length (the cached logits are
+ *     stored in that order).
+ *
+ * BOUNDS. LEC_WAYS-way set associative, oldest stamp replaced: memory is fixed
+ * at construction (capacity x (64 + 4 x LEC_MAX_LEGAL) bytes) and the table
+ * keeps roughly the last `capacity` distinct leaves. Leaves with more legal
+ * moves than LEC_MAX_LEGAL, and tablebase-eligible leaves (castling == 0 and at
+ * most lec_tb_pieces men, the subset get_pending_tb_leaves hands the probe,
+ * whose WDL Python overrides), are never cached or served.
+ *
+ * ENCODING with a cache is sequential (lec_encode_batch: a leaf's row depends
+ * on the hits before it), while the cache-off path encodes with OpenMP. The
+ * collect runs one OpenMP thread, so it costs nothing there; an engine with
+ * several OpenMP threads encodes large batches more slowly with the cache on.
+ *
+ * COUNTERS are process-wide (leaf_cache_counters()), like tt_stats(). */
+#define LEC_WAYS 4
+#define LEC_MAX_LEGAL 128
+#define LEC_MAX_CAPACITY (1 << 20)
+#define LEC_LEAF_ROW  0   /* not cacheable (tablebase-eligible / too wide): a row */
+#define LEC_LEAF_MISS 1   /* cacheable, not found: a row, inserted at finish */
+#define LEC_LEAF_HIT  2   /* answered by the cache: no row */
+
+typedef struct {
+    uint64_t fp;
+    uint64_t dig0, dig1;
+    uint64_t legal_hash;
+    uint64_t token;
+    uint64_t stamp;
+    float wdl[3];
+    int16_t n_legal;      /* 0 = empty way */
+} LecEntry;
+
+typedef struct LeafEvalCacheObject {
+    PyObject_HEAD
+    pthread_mutex_t lock;   /* searches on other threads may share one cache */
+    int lock_init;
+    int32_t n_sets;         /* power of two */
+    LecEntry *entries;      /* [n_sets * LEC_WAYS] */
+    float *logits;          /* [n_sets * LEC_WAYS * LEC_MAX_LEGAL] */
+    uint64_t token;
+    int token_set;
+    uint64_t stamp;
+    int64_t live;
+    uint64_t fp_mask;       /* all ones; fewer bits only to force collisions in tests */
+} LeafEvalCacheObject;
+
+static PyTypeObject LeafEvalCacheType;   /* defined with its methods further down */
+
+static uint64_t g_lec_leaves = 0;         /* leaves of searches that had a cache */
+static uint64_t g_lec_lookups = 0;        /* cacheable leaves probed */
+static uint64_t g_lec_hits = 0;           /* leaves answered without a row */
+static uint64_t g_lec_inserts = 0;        /* entries written (new or refreshed) */
+static uint64_t g_lec_evictions = 0;      /* live entries replaced by an insert */
+static uint64_t g_lec_clears = 0;         /* token changes (net swaps) and clear() calls */
+static uint64_t g_lec_digest_rejects = 0; /* fingerprint + token matched, row or moves did not */
+static uint64_t g_lec_skipped_tb = 0;     /* tablebase-eligible leaves, never cached */
+static uint64_t g_lec_skipped_wide = 0;   /* more legal moves than LEC_MAX_LEGAL */
+static uint64_t g_lec_cached_batches = 0; /* batches answered wholly by the cache (no forward) */
+
+static inline void lec_bump(uint64_t *counter, uint64_t n) {
+    if (n) __atomic_fetch_add(counter, n, __ATOMIC_RELAXED);
+}
+
+static inline uint64_t lec_mix64(uint64_t x) {
+    x ^= x >> 33;
+    x *= UINT64_C(0xff51afd7ed558ccd);
+    x ^= x >> 33;
+    x *= UINT64_C(0xc4ceb9fe1a85ec53);
+    x ^= x >> 33;
+    return x;
+}
+
+static inline uint64_t lec_rotl(uint64_t x, int r) {
+    return (x << r) | (x >> (64 - r));
+}
+
+#define LEC_P1 UINT64_C(0x9E3779B185EBCA87)
+#define LEC_P2 UINT64_C(0xC2B2AE3D27D4EB4F)
+#define LEC_P3 UINT64_C(0x165667B19E3779F9)
+#define LEC_P4 UINT64_C(0x85EBCA77C2B2AE63)
+#define LEC_P5 UINT64_C(0x27D4EB2F165667C5)
+
+static inline uint64_t lec_round(uint64_t acc, uint64_t w) {
+    acc += w * LEC_P2;
+    acc = lec_rotl(acc, 31);
+    return acc * LEC_P1;
+}
+
+/* 128-bit digest of an encoded row: four independent 64-bit lanes (the xxHash64
+ * round, each a bijection of its lane for a fixed word), folded two ways. Word
+ * at a time, so a 44.8 KB float32 row costs a couple of microseconds, against
+ * the byte-at-a-time encoded_row_fingerprint128 the PUCT path uses. */
+static void lec_row_digest(const unsigned char *p, size_t n, uint64_t *out0, uint64_t *out1) {
+    uint64_t a = LEC_P1 + LEC_P2 + (uint64_t)n;
+    uint64_t b = LEC_P2 ^ (uint64_t)n;
+    uint64_t c = (uint64_t)n * LEC_P3;
+    uint64_t d = (uint64_t)0 - LEC_P1;
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        uint64_t w0, w1, w2, w3;
+        memcpy(&w0, p + i, 8);
+        memcpy(&w1, p + i + 8, 8);
+        memcpy(&w2, p + i + 16, 8);
+        memcpy(&w3, p + i + 24, 8);
+        a = lec_round(a, w0);
+        b = lec_round(b, w1);
+        c = lec_round(c, w2);
+        d = lec_round(d, w3);
+    }
+    uint64_t tail = 0;
+    size_t k = 0;
+    for (; i < n; i++, k++) {
+        tail |= (uint64_t)p[i] << (8 * (k & 7));
+        if ((k & 7) == 7) {
+            a = lec_round(a, tail);
+            tail = 0;
+        }
+    }
+    a = lec_round(a, tail ^ ((uint64_t)k << 56));
+    uint64_t h0 = lec_rotl(a, 1) + lec_rotl(b, 7) + lec_rotl(c, 12) + lec_rotl(d, 18);
+    uint64_t h1 = (a * LEC_P3) ^ lec_rotl(b * LEC_P4, 23) ^ lec_rotl(c * LEC_P5, 41) ^ (d + (uint64_t)n);
+    *out0 = lec_mix64(h0);
+    *out1 = lec_mix64(h1 ^ lec_rotl(h0, 29));
+}
+
+/* Board fingerprint: the position (transposition key), the rule-50 clock and
+ * the repetition keys of the history window the encoder reads. Only an index
+ * into the table -- the digest of the encoded row decides a hit. */
+static uint64_t lec_board_fp(const CBoard *b) {
+    uint64_t h = lec_mix64(cboard_transposition_key(b) ^ UINT64_C(0x9E3779B97F4A7C15));
+    int n = b->hist_len;
+    if (n < 0) n = 0;
+    if (n > CBOARD_HISTORY_MAX) n = CBOARD_HISTORY_MAX;
+    int head = b->hist_head;
+    if (head < 0 || head >= CBOARD_HISTORY_MAX) head = 0;
+    h = lec_mix64(h ^ ((uint64_t)b->halfmove_clock << 8) ^ (uint64_t)n);
+    for (int hi = 0; hi < n; hi++) {
+        int i = (head - 1 - hi + CBOARD_HISTORY_MAX) % CBOARD_HISTORY_MAX;
+        h = lec_mix64(h ^ b->hist_hash[i] ^ ((uint64_t)(uint8_t)b->hist_was_rep[i] << 1));
+    }
+    return h;
+}
+
+static inline uint64_t lec_legal_hash(const int32_t *legal, int32_t n) {
+    uint64_t h = lec_mix64(UINT64_C(0x5851F42D4C957F2D) ^ (uint64_t)n);
+    for (int32_t j = 0; j < n; j++)
+        h = lec_mix64(h ^ (uint64_t)(uint32_t)legal[j] ^ ((uint64_t)j << 32));
+    return h;
+}
+
+/* The subset get_pending_tb_leaves hands the tablebase probe. */
+static inline int lec_tb_eligible(const CBoard *cb, int tb_pieces) {
+    if (tb_pieces <= 0 || cb->castling != 0) return 0;
+    return popcount64(cb->occ[0] | cb->occ[1]) <= tb_pieces;
+}
+
+static inline LecEntry *lec_set(LeafEvalCacheObject *c, uint64_t fp, size_t *slot0) {
+    size_t set = (size_t)(lec_mix64(fp) & (uint64_t)(c->n_sets - 1));
+    *slot0 = set * LEC_WAYS;
+    return c->entries + *slot0;
+}
+
+/* key = {fingerprint, digest0, digest1, legal hash}. Caller holds c->lock. */
+static int lec_lookup_locked(LeafEvalCacheObject *c, uint64_t token, const uint64_t *key,
+                             int32_t n_legal, float *out_logits, float *out_wdl,
+                             int *digest_reject) {
+    if (!c->token_set || c->token != token) return 0;
+    size_t slot0;
+    LecEntry *set = lec_set(c, key[0], &slot0);
+    for (int w = 0; w < LEC_WAYS; w++) {
+        LecEntry *e = &set[w];
+        if (e->n_legal == 0 || e->fp != key[0] || e->token != token) continue;
+        if (e->dig0 != key[1] || e->dig1 != key[2] ||
+            e->legal_hash != key[3] || e->n_legal != n_legal) {
+            *digest_reject = 1;
+            continue;
+        }
+        memcpy(out_logits, c->logits + (slot0 + (size_t)w) * LEC_MAX_LEGAL,
+               (size_t)n_legal * sizeof(float));
+        memcpy(out_wdl, e->wdl, sizeof(e->wdl));
+        e->stamp = ++c->stamp;
+        return 1;
+    }
+    return 0;
+}
+
+/* Returns 1 when written. A search whose token is no longer the cache's (a
+ * newer net took the cache over meanwhile) writes nothing. Caller holds lock. */
+static int lec_insert_locked(LeafEvalCacheObject *c, uint64_t token, const uint64_t *key,
+                             int32_t n_legal, const float *logits, const float *wdl,
+                             int *evicted) {
+    if (!c->token_set || c->token != token) return 0;
+    size_t slot0;
+    LecEntry *set = lec_set(c, key[0], &slot0);
+    int victim = -1;
+    for (int w = 0; w < LEC_WAYS; w++) {
+        const LecEntry *e = &set[w];
+        if (e->n_legal == n_legal && e->fp == key[0] && e->token == token &&
+            e->dig0 == key[1] && e->dig1 == key[2] && e->legal_hash == key[3]) {
+            victim = w;   /* same key: refresh in place */
+            break;
+        }
+    }
+    if (victim < 0) {
+        uint64_t oldest = UINT64_MAX;
+        for (int w = 0; w < LEC_WAYS; w++) {
+            if (set[w].n_legal == 0) { victim = w; break; }
+            if (set[w].stamp < oldest) { oldest = set[w].stamp; victim = w; }
+        }
+        if (set[victim].n_legal != 0) *evicted = 1;
+        else c->live++;
+    }
+    LecEntry *e = &set[victim];
+    e->fp = key[0];
+    e->dig0 = key[1];
+    e->dig1 = key[2];
+    e->legal_hash = key[3];
+    e->token = token;
+    e->stamp = ++c->stamp;
+    memcpy(e->wdl, wdl, sizeof(e->wdl));
+    e->n_legal = (int16_t)n_legal;
+    memcpy(c->logits + (slot0 + (size_t)victim) * LEC_MAX_LEGAL, logits,
+           (size_t)n_legal * sizeof(float));
+    return 1;
+}
+
+static void lec_wipe_locked(LeafEvalCacheObject *c) {
+    if (c->entries)
+        memset(c->entries, 0, (size_t)c->n_sets * LEC_WAYS * sizeof(LecEntry));
+    c->live = 0;
+}
+
+/* Bind the cache to the search starting now: a different token empties it. */
+static void lec_adopt_token(LeafEvalCacheObject *c, uint64_t token) {
+    pthread_mutex_lock(&c->lock);
+    if (!c->token_set) {
+        c->token = token;
+        c->token_set = 1;
+    } else if (c->token != token) {
+        lec_wipe_locked(c);
+        c->token = token;
+        lec_bump(&g_lec_clears, 1);
+    }
+    pthread_mutex_unlock(&c->lock);
+}
+
 typedef struct {
     /* Configuration */
     int32_t n_boards;
@@ -1728,6 +2024,14 @@ typedef struct {
      * object's setting at start_gumbel_sims (#1581). */
     int repetition_rule;
 
+    /* Cross-ply leaf cache for this search (start_gumbel_sims' optional
+     * leaf_cache / leaf_cache_token / leaf_cache_tb_pieces). NULL = off, the
+     * default: every leaf is its own row, exactly as before the cache existed. */
+    LeafEvalCacheObject *lec;
+    PyObject *lec_ref;            /* strong ref keeping lec alive */
+    uint64_t lec_token;
+    int lec_tb_pieces;
+
     /* State machine phase */
     int phase;    /* 0=not started, 1=needs_eval, 2=done */
     int allocated;
@@ -1744,6 +2048,7 @@ static void gss_free(GumbelSimState *g) {
     free(g->q_board_idx); free(g->q_root_ids); free(g->q_forced);
     Py_XDECREF(g->enc_arr_ref);
     Py_XDECREF(g->rel_arr_ref);
+    Py_XDECREF(g->lec_ref);
     memset(g, 0, sizeof(*g));
 }
 
@@ -2114,6 +2419,116 @@ static void gss_advance_boards(GumbelSimState *g, TreeData *t) {
     g->n_active = kept;
 }
 
+/* Grow the leaf-cache arrays of StoredPrepState. Each realloc is committed on
+ * success; lec_cap moves only once all of them succeeded. -1 on OOM. */
+static int lec_stored_ensure(StoredPrepState *s, int32_t leaf_need, int32_t legal_need) {
+    if (leaf_need > s->lec_cap) {
+        int32_t nc = s->lec_cap * 2;
+        if (nc < leaf_need) nc = leaf_need;
+        if (nc < 256) nc = 256;
+        #define LGROW(field, type, mult) do { \
+            type *_p = (type *)realloc(s->field, (size_t)nc * (mult) * sizeof(type)); \
+            if (!_p) return -1; \
+            s->field = _p; \
+        } while (0)
+        LGROW(row_of, int32_t, 1);
+        LGROW(leaf_of_row, int32_t, 1);
+        LGROW(row_legal_offset, int32_t, 1);
+        LGROW(lec_state, int8_t, 1);
+        LGROW(lec_key, uint64_t, 4);
+        LGROW(hit_wdl, float, 3);
+        #undef LGROW
+        s->lec_cap = nc;
+    }
+    if (legal_need > s->hit_logits_cap) {
+        int32_t nc = s->hit_logits_cap * 2;
+        if (nc < legal_need) nc = legal_need;
+        if (nc < 4096) nc = 4096;
+        float *p = (float *)realloc(s->hit_logits, (size_t)nc * sizeof(float));
+        if (!p) return -1;
+        s->hit_logits = p;
+        s->hit_logits_cap = nc;
+    }
+    return 0;
+}
+
+/* The leaf-cache arm of gss_prepare_batch's encode step, for leaves
+ * [first, n_leaves). Each leaf is encoded into the next free ROW; a cacheable
+ * leaf's row is then digested and looked up, and a hit gives the row back (the
+ * next leaf overwrites it: every encoder writes the whole row) while the leaf
+ * keeps its place in the batch with the cached output beside it. Sequential:
+ * a leaf's row depends on the hits before it (the collect runs one OpenMP
+ * thread anyway). -1 on OOM. */
+static int lec_encode_batch(StoredPrepState *s, GumbelSimState *g, int32_t first,
+                            void *enc_data) {
+    if (lec_stored_ensure(s, s->n_leaves, s->legal_flat_used) < 0) return -1;
+    LeafEvalCacheObject *c = g->lec;
+    const int n_extra = g->n_extra_planes;
+    const size_t row_elems = (size_t)(112 + n_extra) * 64;
+    const size_t row_bytes = row_elems * (g->enc_is_bf16 ? sizeof(uint16_t) : sizeof(float));
+    uint64_t n_lookups = 0, n_hits = 0, n_rejects = 0, n_tb = 0, n_wide = 0;
+    for (int32_t li = first; li < s->n_leaves; li++) {
+        const int32_t r = s->n_rows;
+        unsigned char *dst = (unsigned char *)enc_data + (size_t)r * row_bytes;
+        const CBoard *cb = &s->leaf_cboards[li];
+        if (g->enc_is_bf16) {
+            uint16_t *out = (uint16_t *)dst;
+            if (g->input_history_lc0_root == 2)
+                cboard_encode_planes_lc0_root_legacy_meta_bf16_into(cb, out, n_extra);
+            else if (g->input_history_lc0_root)
+                cboard_encode_planes_lc0_root_bf16_into(cb, out, n_extra);
+            else
+                cboard_encode_planes_bf16_into(cb, out, n_extra);
+        } else {
+            cboard_encode_history_planes_into(cb, (float *)dst, n_extra,
+                                              g->input_history_lc0_root);
+        }
+        const int32_t n_legal = s->legal_count[li];
+        int8_t state = LEC_LEAF_ROW;
+        if (lec_tb_eligible(cb, g->lec_tb_pieces)) {
+            n_tb++;
+        } else if (n_legal <= 0 || n_legal > LEC_MAX_LEGAL) {
+            n_wide++;
+        } else {
+            uint64_t *key = s->lec_key + (size_t)li * 4;
+            key[0] = lec_board_fp(cb) & c->fp_mask;
+            lec_row_digest(dst, row_bytes, &key[1], &key[2]);
+            key[3] = lec_legal_hash(s->legal_flat + s->legal_offset[li], n_legal);
+            int rejected = 0;
+            pthread_mutex_lock(&c->lock);
+            int hit = lec_lookup_locked(c, g->lec_token, key, n_legal,
+                                        s->hit_logits + s->legal_offset[li],
+                                        s->hit_wdl + (size_t)li * 3, &rejected);
+            pthread_mutex_unlock(&c->lock);
+            n_lookups++;
+            n_rejects += (uint64_t)rejected;
+            if (hit) {
+                n_hits++;
+                state = LEC_LEAF_HIT;
+            } else {
+                state = LEC_LEAF_MISS;
+            }
+        }
+        s->lec_state[li] = state;
+        if (state == LEC_LEAF_HIT) {
+            s->row_of[li] = -1;
+            continue;
+        }
+        s->row_of[li] = r;
+        s->leaf_of_row[r] = li;
+        s->row_legal_offset[r] = s->row_legal_used;
+        s->row_legal_used += n_legal;
+        s->n_rows++;
+    }
+    lec_bump(&g_lec_leaves, (uint64_t)(s->n_leaves - first));
+    lec_bump(&g_lec_lookups, n_lookups);
+    lec_bump(&g_lec_hits, n_hits);
+    lec_bump(&g_lec_digest_rejects, n_rejects);
+    lec_bump(&g_lec_skipped_tb, n_tb);
+    lec_bump(&g_lec_skipped_wide, n_wide);
+    return 0;
+}
+
 /* Run one batch of tree queries (tree walk + replay + encode) using the
  * gumbel sim state's query arrays.  Pure C, no GIL needed.
  * Appends to StoredPrepState, writes encoded positions to enc_data.
@@ -2334,6 +2749,12 @@ static int32_t gss_prepare_batch(
     s->n_terminals = 0;
     s->term_path_flat_used = 0;
 
+    /* Leaf cache on: encode, digest and look up leaf by leaf (rows compacted). */
+    if (g->lec) {
+        if (lec_encode_batch(s, g, old_n_leaves, enc_data) < 0) return -1;
+        return s->n_leaves - old_n_leaves;
+    }
+
     /* Parallel encoding */
     {
         int32_t n_to_encode = s->n_leaves - old_n_leaves;
@@ -2502,6 +2923,94 @@ static int32_t gss_step_per_board(TreeData *t, StoredPrepState *s, GumbelSimStat
          * pending leaf, so it cannot be set here; clear it rather than spin.) */
         g->q_resume = -1;
     }
+}
+
+/* Leaf li's logit for its j-th legal move: from the cache for a hit, else from
+ * its row of the dense (4672-wide) or compact legal-bf16 policy. */
+static inline float lec_leaf_logit(const StoredPrepState *s, int32_t li, int32_t r, int32_t j,
+                                   const int32_t *legal, const float *pol_dense,
+                                   const uint16_t *pol_bf16) {
+    if (r < 0) return s->hit_logits[s->legal_offset[li] + j];
+    if (pol_bf16) return bf16_bits_to_float(pol_bf16[s->row_legal_offset[r] + j]);
+    return pol_dense[(size_t)r * GSS_POLICY_SIZE + (size_t)legal[j]];
+}
+
+/* gss_finish_batch / gss_finish_batch_legal_bf16 with the leaf cache on: the
+ * same expand + backup, leaf by leaf in the same order and with the same
+ * arithmetic (float logit -> double -> softmax), reading a hit's output from
+ * the cache and a row's from the evaluator (pol_dense or pol_bf16, and wdl,
+ * indexed by row). Each row of a cacheable leaf is then inserted. With no rows
+ * (every leaf a hit) the evaluator arrays are never read and may be NULL. */
+static void gss_finish_batch_mapped(TreeData *t, StoredPrepState *s, GumbelSimState *g,
+                                    const float *pol_dense, const uint16_t *pol_bf16,
+                                    const float *wdl_data) {
+    LeafEvalCacheObject *c = g->lec;
+    const int vloss_weight = g->sel.vloss_weight;
+    uint64_t n_inserts = 0, n_evictions = 0;
+    float insert_logits[LEC_MAX_LEGAL];
+    for (int32_t li = 0; li < s->n_leaves; li++) {
+        int32_t nid = s->leaf_ids[li];
+        const int32_t *legal = s->legal_flat + s->legal_offset[li];
+        int32_t n_legal = s->legal_count[li];
+        const int32_t *path = s->path_flat + s->path_offset[li];
+        int32_t path_len = s->path_count[li];
+        const int32_t r = s->row_of[li];
+        const float *wdl = (r < 0) ? s->hit_wdl + (size_t)li * 3 : wdl_data + (size_t)r * 3;
+        double q = wdl_logits_to_q((double)wdl[0], (double)wdl[1], (double)wdl[2]);
+
+        if (!__atomic_load_n(&t->expanded[nid], __ATOMIC_ACQUIRE) && n_legal > 0) {
+            double priors_stack[256];
+            double *priors = (n_legal <= 256) ? priors_stack
+                                               : (double *)malloc(n_legal * sizeof(double));
+            if (priors) {
+                for (int32_t j = 0; j < n_legal; j++)
+                    priors[j] = (double)lec_leaf_logit(s, li, r, j, legal, pol_dense, pol_bf16);
+                softmax_inplace(priors, n_legal);
+                tree_expand(t, nid, legal, priors, n_legal);
+                if (priors != priors_stack) free(priors);
+            }
+        }
+
+        if (vloss_weight > 0) tree_remove_vloss_path(t, path, path_len);
+        tree_backprop(t, path, path_len, q);
+        tree_set_raw_value(t, nid, q);
+        tree_ht_insert(t, s->hashes[li], nid);
+
+        if (r >= 0 && s->lec_state[li] == LEC_LEAF_MISS) {
+            for (int32_t j = 0; j < n_legal; j++)
+                insert_logits[j] = lec_leaf_logit(s, li, r, j, legal, pol_dense, pol_bf16);
+            int evicted = 0;
+            pthread_mutex_lock(&c->lock);
+            n_inserts += (uint64_t)lec_insert_locked(c, g->lec_token, s->lec_key + (size_t)li * 4,
+                                                     n_legal, insert_logits, wdl, &evicted);
+            pthread_mutex_unlock(&c->lock);
+            n_evictions += (uint64_t)evicted;
+        }
+    }
+    lec_bump(&g_lec_inserts, n_inserts);
+    lec_bump(&g_lec_evictions, n_evictions);
+}
+
+/* Empty the pending batch after it was backed up. */
+static inline void stored_reset_batch(StoredPrepState *s) {
+    s->n_leaves = 0;
+    s->n_terminals = 0;
+    s->legal_flat_used = 0;
+    s->path_flat_used = 0;
+    s->term_path_flat_used = 0;
+    s->n_rows = 0;
+    s->row_legal_used = 0;
+}
+
+/* Rows of the pending batch (what the evaluator answers), and a row's leaf.
+ * Without the leaf cache the two coincide. */
+static inline int32_t stored_rows(const StoredPrepState *s, const GumbelSimState *g) {
+    return g->lec ? s->n_rows : s->n_leaves;
+}
+
+static inline int32_t stored_row_leaf(const StoredPrepState *s, const GumbelSimState *g,
+                                      int32_t row) {
+    return g->lec ? s->leaf_of_row[row] : row;
 }
 
 /* Core simulation loop: build queries → prepare → return for GPU eval,
@@ -2677,6 +3186,8 @@ static void stored_free(StoredPrepState *s) {
     free(s->path_flat); free(s->path_offset); free(s->path_count);
     free(s->term_path_flat); free(s->term_path_offset); free(s->term_path_count);
     free(s->term_values); free(s->term_solved);
+    free(s->row_of); free(s->leaf_of_row); free(s->row_legal_offset);
+    free(s->lec_state); free(s->lec_key); free(s->hit_wdl); free(s->hit_logits);
     memset(s, 0, sizeof(*s));
 }
 
@@ -5046,11 +5557,7 @@ static void gss_discard_batch(MCTSTreeObject *self) {
             tree_remove_vloss_path(&self->tree, s->path_flat + s->path_offset[li],
                                    s->path_count[li]);
     }
-    s->n_leaves = 0;
-    s->n_terminals = 0;
-    s->legal_flat_used = 0;
-    s->path_flat_used = 0;
-    s->term_path_flat_used = 0;
+    stored_reset_batch(s);
     g->q_resume = -1;
     g->q_pending_n = 0;
 }
@@ -5532,9 +6039,23 @@ static void cboard_encode_planes_lc0_root_legacy_meta_bf16_into(const CBoard *b,
  * for that prefix or expose the candidates as a completed search. */
 static PyObject *gss_advance(MCTSTreeObject *self) {
     GumbelSimState *g = &self->gsim;
+    StoredPrepState *s = &self->stored;
     int32_t n;
     Py_BEGIN_ALLOW_THREADS
-    n = gss_step(&self->tree, &self->stored, g, g->enc_data);
+    for (;;) {
+        n = gss_step(&self->tree, s, g, g->enc_data);
+        if (n <= 0 || !g->lec) break;
+        /* Leaf cache on: the caller evaluates ROWS. A batch the cache answered
+         * whole is backed up here, exactly as continue_gumbel_sims would after
+         * an empty forward, and the search goes on. */
+        if (s->n_rows > 0) {
+            n = s->n_rows;
+            break;
+        }
+        gss_finish_batch_mapped(&self->tree, s, g, NULL, NULL, NULL);
+        stored_reset_batch(s);
+        lec_bump(&g_lec_cached_batches, 1);
+    }
     Py_END_ALLOW_THREADS
 
     if (n < 0) {
@@ -5561,6 +6082,15 @@ static PyObject *gss_advance(MCTSTreeObject *self) {
  * vloss_weight (default 0): penalty applied to in-flight child paths during
  * PUCT descent. Only matters when walker threads are running concurrent
  * descends; 0 keeps behavior bit-identical to the pre-vloss code path.
+ *
+ * leaf_cache, leaf_cache_token, leaf_cache_tb_pieces (the last three optional
+ * arguments; default None / 0 / 0 = no cache): a LeafEvalCache, the 64-bit
+ * identity of the network and transport this search's results come from
+ * (mcts/leaf_cache.py), and the tablebase probe's max_pieces. With a cache,
+ * every batch this search returns holds only the leaves the cache could not
+ * answer: n_leaves and the encoded rows, pol/wdl, get_pending_legal_indices,
+ * pending_leaf_cboards, get_pending_tb_leaves and mark_tb_solved all count
+ * ROWS. Refused together with rel_buf. See the LeafEvalCache comment.
  */
 static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args) {
     PyObject *root_cbs_list, *root_ids_obj, *remaining_list, *gumbels_list;
@@ -5589,8 +6119,15 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     /* optional; see GumbelSimState.per_board_rounds. 0 = shared rounds,
      * bit-identical. Needs target_batch 1. */
     int per_board_rounds = 0;
+    /* optional, after per_board_rounds; the cross-ply leaf cache (LeafEvalCache or None = off, the
+     * default), the 64-bit identity of the net + output transforms this
+     * search's evaluations belong to, and the tablebase probe's max pieces
+     * (0 = no probe). See the LeafEvalCache comment. */
+    PyObject *leaf_cache_obj = Py_None;
+    unsigned long long leaf_cache_token = 0;
+    int leaf_cache_tb_pieces = 0;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOddddpO|iiiOdididddidpp",
+    if (!PyArg_ParseTuple(args, "OOOOOOOddddpO|iiiOdididddidppOKi",
                           &root_cbs_list, &root_ids_obj, &remaining_list,
                           &gumbels_list, &priors_list, &budget_obj, &root_qs_obj,
                           &c_scale, &c_visit, &c_puct, &fpu_reduction, &full_tree,
@@ -5598,7 +6135,8 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
                           &rel_buf_obj, &q_visit_exp, &q_global_scale, &q_visit_floor,
                           &halving_div, &c_visit_root, &c_scale_root, &q_visit_exp_root,
                           &vloss_mode, &q_spread_floor, &interior_raw_value,
-                          &per_board_rounds))
+                          &per_board_rounds,
+                          &leaf_cache_obj, &leaf_cache_token, &leaf_cache_tb_pieces))
         return NULL;
 
     /* Per-board rounds return after every rep (the target batch 1 rule) and
@@ -5608,6 +6146,26 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         PyErr_Format(PyExc_ValueError,
                      "per_board_rounds needs target_batch 1, got %d", target_batch);
         return NULL;
+    }
+
+    if (leaf_cache_obj != Py_None) {
+        if (!PyObject_TypeCheck(leaf_cache_obj, &LeafEvalCacheType) ||
+            ((LeafEvalCacheObject *)leaf_cache_obj)->entries == NULL) {
+            PyErr_SetString(PyExc_TypeError,
+                            "leaf_cache must be an initialised LeafEvalCache or None");
+            return NULL;
+        }
+        if (rel_buf_obj != Py_None) {
+            /* The relations rows ride beside the encoded rows and are not
+             * covered by the digest; refuse rather than serve around them. */
+            PyErr_SetString(PyExc_ValueError,
+                            "leaf_cache cannot be combined with a relations buffer");
+            return NULL;
+        }
+        if (leaf_cache_tb_pieces < 0) {
+            PyErr_SetString(PyExc_ValueError, "leaf_cache_tb_pieces must be >= 0");
+            return NULL;
+        }
     }
 
     if (!(q_spread_floor > 0.0) || !isfinite(q_spread_floor)) {
@@ -5781,6 +6339,13 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     g->sel.interior_raw_value = interior_raw_value;
     g->halving_div = (halving_div >= 2) ? halving_div : 2;
     g->allocated = 1;
+    if (leaf_cache_obj != Py_None) {
+        Py_INCREF(leaf_cache_obj);
+        g->lec_ref = leaf_cache_obj;   /* released by gss_free, also on refusal */
+        g->lec = (LeafEvalCacheObject *)leaf_cache_obj;
+        g->lec_token = (uint64_t)leaf_cache_token;
+        g->lec_tb_pieces = leaf_cache_tb_pieces;
+    }
 
     g->root_ids = (int32_t *)malloc(n_boards * sizeof(int32_t));
     g->budget_remaining = (int32_t *)malloc(n_boards * sizeof(int32_t));
@@ -5991,11 +6556,11 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
 
     /* Reset stored state */
     StoredPrepState *s = &self->stored;
-    s->n_leaves = 0;
-    s->n_terminals = 0;
-    s->legal_flat_used = 0;
-    s->path_flat_used = 0;
-    s->term_path_flat_used = 0;
+    stored_reset_batch(s);
+
+    /* Bind the leaf cache to this search's net identity: a different token
+     * (a swapped net, another temperature or transport) empties it first. */
+    if (g->lec) lec_adopt_token(g->lec, g->lec_token);
 
     /* Search-time twofold rule (#1581). A carried root's stale twofold marks
      * are reverted by invalidate_repetition_draws, which the Python driver
@@ -6053,20 +6618,22 @@ static PyObject *MCTSTree_continue_gumbel_sims(MCTSTreeObject *self, PyObject *a
     }
     /* gss_finish_batch indexes rows as li*4672 / li*3 (raw stride assumption),
      * so column counts must match EXACTLY; a mismatched array would silently
-     * read out of bounds and backprop garbage into the tree. */
-    if (PyArray_DIM(pol_arr, 0) < s->n_leaves ||
+     * read out of bounds and backprop garbage into the tree. With the leaf
+     * cache on the evaluator answered the ROWS, not every leaf. */
+    const int32_t rows = g->lec ? s->n_rows : s->n_leaves;
+    if (PyArray_DIM(pol_arr, 0) < rows ||
         PyArray_DIM(pol_arr, 1) != GSS_POLICY_SIZE) {
         PyErr_Format(PyExc_ValueError,
             "pol must have shape (>=%d, %d); got (%ld, %ld)",
-            s->n_leaves, GSS_POLICY_SIZE,
+            rows, GSS_POLICY_SIZE,
             (long)PyArray_DIM(pol_arr, 0), (long)PyArray_DIM(pol_arr, 1));
         Py_DECREF(pol_arr); Py_DECREF(wdl_arr);
         return NULL;
     }
-    if (PyArray_DIM(wdl_arr, 0) < s->n_leaves || PyArray_DIM(wdl_arr, 1) != 3) {
+    if (PyArray_DIM(wdl_arr, 0) < rows || PyArray_DIM(wdl_arr, 1) != 3) {
         PyErr_Format(PyExc_ValueError,
             "wdl must have shape (>=%d, 3); got (%ld, %ld)",
-            s->n_leaves,
+            rows,
             (long)PyArray_DIM(wdl_arr, 0), (long)PyArray_DIM(wdl_arr, 1));
         Py_DECREF(pol_arr); Py_DECREF(wdl_arr);
         return NULL;
@@ -6078,14 +6645,13 @@ static PyObject *MCTSTree_continue_gumbel_sims(MCTSTreeObject *self, PyObject *a
     /* Finish batch (expand + backprop) and continue simulation */
     Py_BEGIN_ALLOW_THREADS
 
-    gss_finish_batch(&self->tree, s, pol_data, wdl_data, g->sel.vloss_weight);
+    if (g->lec)
+        gss_finish_batch_mapped(&self->tree, s, g, pol_data, NULL, wdl_data);
+    else
+        gss_finish_batch(&self->tree, s, pol_data, wdl_data, g->sel.vloss_weight);
 
     /* Reset stored state for next batch */
-    s->n_leaves = 0;
-    s->n_terminals = 0;
-    s->legal_flat_used = 0;
-    s->path_flat_used = 0;
-    s->term_path_flat_used = 0;
+    stored_reset_batch(s);
 
     Py_END_ALLOW_THREADS
 
@@ -6117,15 +6683,18 @@ static PyObject *MCTSTree_continue_gumbel_sims_legal_bf16(MCTSTreeObject *self, 
         PyErr_SetString(PyExc_RuntimeError, "continue_gumbel_sims_legal_bf16 called but simulation not in needs_eval state");
         Py_DECREF(pol_arr); Py_DECREF(wdl_arr); return NULL;
     }
-    if (PyArray_DIM(pol_arr, 0) < s->legal_flat_used) {
+    /* With the leaf cache on the compact policy covers the ROWS only. */
+    const int32_t compact_need = g->lec ? s->row_legal_used : s->legal_flat_used;
+    const int32_t rows = g->lec ? s->n_rows : s->n_leaves;
+    if (PyArray_DIM(pol_arr, 0) < compact_need) {
         PyErr_Format(PyExc_ValueError,
             "compact policy has %ld entries, need at least %d",
-            (long)PyArray_DIM(pol_arr, 0), s->legal_flat_used);
+            (long)PyArray_DIM(pol_arr, 0), compact_need);
         Py_DECREF(pol_arr); Py_DECREF(wdl_arr); return NULL;
     }
     /* Column count must be exactly 3 — gss_finish_batch_legal_bf16 reads rows
      * at li*3 (raw stride), so a wider array would silently misalign. */
-    if (PyArray_DIM(wdl_arr, 0) < s->n_leaves || PyArray_DIM(wdl_arr, 1) != 3) {
+    if (PyArray_DIM(wdl_arr, 0) < rows || PyArray_DIM(wdl_arr, 1) != 3) {
         PyErr_SetString(PyExc_ValueError, "wdl must have shape (>=n_leaves, 3)");
         Py_DECREF(pol_arr); Py_DECREF(wdl_arr); return NULL;
     }
@@ -6135,13 +6704,12 @@ static PyObject *MCTSTree_continue_gumbel_sims_legal_bf16(MCTSTreeObject *self, 
 
     Py_BEGIN_ALLOW_THREADS
 
-    gss_finish_batch_legal_bf16(&self->tree, s, pol_data, wdl_data, g->sel.vloss_weight);
+    if (g->lec)
+        gss_finish_batch_mapped(&self->tree, s, g, NULL, pol_data, wdl_data);
+    else
+        gss_finish_batch_legal_bf16(&self->tree, s, pol_data, wdl_data, g->sel.vloss_weight);
 
-    s->n_leaves = 0;
-    s->n_terminals = 0;
-    s->legal_flat_used = 0;
-    s->path_flat_used = 0;
-    s->term_path_flat_used = 0;
+    stored_reset_batch(s);
 
     Py_END_ALLOW_THREADS
 
@@ -6158,6 +6726,30 @@ static PyObject *MCTSTree_get_pending_legal_indices(MCTSTreeObject *self, PyObje
         PyErr_SetString(PyExc_RuntimeError,
             "get_pending_legal_indices: no batch pending (phase != 1)");
         return NULL;
+    }
+
+    if (g->lec) {
+        /* Leaf cache on: the ROWS' legal moves, in row order. */
+        npy_intp fd[1] = { s->row_legal_used };
+        npy_intp rd[1] = { s->n_rows };
+        PyArrayObject *fa = (PyArrayObject *)PyArray_SimpleNew(1, fd, NPY_INT32);
+        PyArrayObject *ca = (PyArrayObject *)PyArray_SimpleNew(1, rd, NPY_INT32);
+        if (!fa || !ca) {
+            Py_XDECREF(fa); Py_XDECREF(ca);
+            return NULL;
+        }
+        int32_t *fp = (int32_t *)PyArray_DATA(fa);
+        int32_t *cp = (int32_t *)PyArray_DATA(ca);
+        for (int32_t r = 0; r < s->n_rows; r++) {
+            int32_t li = s->leaf_of_row[r];
+            cp[r] = s->legal_count[li];
+            memcpy(fp + s->row_legal_offset[r], s->legal_flat + s->legal_offset[li],
+                   (size_t)s->legal_count[li] * sizeof(int32_t));
+        }
+        PyObject *t = PyTuple_Pack(2, (PyObject *)fa, (PyObject *)ca);
+        Py_DECREF(fa);
+        Py_DECREF(ca);
+        return t;
     }
 
     npy_intp flat_dims[1] = { s->legal_flat_used };
@@ -6217,13 +6809,13 @@ static PyObject *MCTSTree_pending_leaf_cboards(MCTSTreeObject *self,
             "CBoard type not cached; call start_gumbel_sims first");
         return NULL;
     }
-    int32_t n = s->n_leaves;
+    int32_t n = stored_rows(s, g);
     PyObject *lst = PyList_New(n);
     if (!lst) return NULL;
     for (int32_t i = 0; i < n; i++) {
         PyCBoard *cp = (PyCBoard *)cb_type->tp_alloc(cb_type, 0);
         if (!cp) { Py_DECREF(lst); return NULL; }
-        cp->board = s->leaf_cboards[i];
+        cp->board = s->leaf_cboards[stored_row_leaf(s, g, i)];
         PyList_SET_ITEM(lst, i, (PyObject *)cp);
     }
     return lst;
@@ -6260,13 +6852,16 @@ static PyObject *MCTSTree_get_pending_tb_leaves(MCTSTreeObject *self, PyObject *
             "CBoard type not cached; call start_gumbel_sims first");
         return NULL;
     }
-    int32_t n = s->n_leaves;
+    /* Indices are ROWS (the evaluator's wdl rows the caller overrides). With
+     * the leaf cache on no eligible leaf is ever answered by the cache, so
+     * every eligible leaf has a row. */
+    int32_t n = stored_rows(s, g);
 
     int32_t *elig_idx = n > 0 ? (int32_t *)malloc((size_t)n * sizeof(int32_t)) : NULL;
     if (n > 0 && !elig_idx) return PyErr_NoMemory();
     int32_t n_elig = 0;
     for (int32_t i = 0; i < n; i++) {
-        const CBoard *cb = &s->leaf_cboards[i];
+        const CBoard *cb = &s->leaf_cboards[stored_row_leaf(s, g, i)];
         if (cb->castling != 0) continue;
         uint64_t occ = cb->occ[0] | cb->occ[1];
         if (popcount64(occ) > max_pieces) continue;
@@ -6284,7 +6879,7 @@ static PyObject *MCTSTree_get_pending_tb_leaves(MCTSTreeObject *self, PyObject *
     for (int32_t j = 0; j < n_elig; j++) {
         PyCBoard *cp = (PyCBoard *)cb_type->tp_alloc(cb_type, 0);
         if (!cp) { free(elig_idx); Py_DECREF(idx_arr); Py_DECREF(lst); return NULL; }
-        cp->board = s->leaf_cboards[elig_idx[j]];
+        cp->board = s->leaf_cboards[stored_row_leaf(s, g, elig_idx[j])];
         PyList_SET_ITEM(lst, j, (PyObject *)cp);
     }
     PyObject *tup = PyTuple_Pack(2, (PyObject *)idx_arr, lst);
@@ -6341,9 +6936,10 @@ static PyObject *MCTSTree_mark_tb_solved(MCTSTreeObject *self, PyObject *args) {
             PyErr_SetString(PyExc_ValueError, "invalid solved status");
             return NULL;
         }
-        if (i < 0 || i >= s->n_leaves) continue;
-        const int32_t *path = s->path_flat + s->path_offset[i];
-        int32_t plen = s->path_count[i];
+        if (i < 0 || i >= stored_rows(s, g)) continue;
+        const int32_t li = stored_row_leaf(s, g, i);   /* indices are rows */
+        const int32_t *path = s->path_flat + s->path_offset[li];
+        int32_t plen = s->path_count[li];
         if (plen <= 0) continue;
         tree_mark_solved_and_propagate(&self->tree, path, plen, status);
         marked++;
@@ -6733,7 +7329,8 @@ static PyMethodDef MCTSTree_methods[] = {
     {"continue_gumbel_sims_legal_bf16", (PyCFunction)MCTSTree_continue_gumbel_sims_legal_bf16, METH_VARARGS,
      "continue_gumbel_sims_legal_bf16(compact_policy_bf16_bits, wdl_float32) -> n_leaves or None."},
     {"get_pending_legal_indices", (PyCFunction)MCTSTree_get_pending_legal_indices, METH_NOARGS,
-     "get_pending_legal_indices() -> (legal_flat_int32, legal_counts_int32) for the current pending batch."},
+     "get_pending_legal_indices() -> (legal_flat_int32, legal_counts_int32) for the current pending batch "
+     "(per encoded row: with a leaf cache, the leaves it answered are not in the batch)."},
     {"pending_leaf_cboards", (PyCFunction)MCTSTree_pending_leaf_cboards, METH_NOARGS,
      "pending_leaf_cboards() -> list[CBoard]\n\n"
      "The WHOLE pending leaf batch, in encoded-planes ROW ORDER: element i is\n"
@@ -6743,9 +7340,12 @@ static PyMethodDef MCTSTree_methods[] = {
      "the repetition history, none of which the encoding carries.\n\n"
      "⚑ Not get_pending_tb_leaves(32): that one returns only the SYZYGY-eligible\n"
      "subset (castling == 0 and few enough pieces), which drops most of the\n"
-     "opening and middlegame."},
+     "opening and middlegame.\n\n"
+     "With a leaf cache the batch is the rows the network is asked for: a leaf\n"
+     "the cache answered has no row and is not listed."},
     {"get_pending_tb_leaves", (PyCFunction)MCTSTree_get_pending_tb_leaves, METH_VARARGS,
-     "get_pending_tb_leaves(max_pieces) -> (np.int32 indices, list[CBoard]). Syzygy-eligible subset of the current pending batch."},
+     "get_pending_tb_leaves(max_pieces) -> (np.int32 indices, list[CBoard]). Syzygy-eligible subset of the current pending batch; "
+     "the indices are encoded ROWS (with a leaf cache, rows and leaves differ; eligible leaves always have one)."},
     {"mark_tb_solved", (PyCFunction)MCTSTree_mark_tb_solved, METH_VARARGS,
      "mark_tb_solved(indices: np.int32, statuses: np.int8) -> int. Mark each indexed leaf with its TB-derived solved status (1=WIN, -1=LOSS, 2=DRAW; 0=skip) and propagate upward."},
     {"get_gumbel_remaining", (PyCFunction)MCTSTree_get_gumbel_remaining, METH_VARARGS,
@@ -6861,6 +7461,130 @@ static PyTypeObject MCTSTreeType = {
     .tp_init = (initproc)MCTSTree_init,
     .tp_dealloc = (destructor)MCTSTree_dealloc,
     .tp_methods = MCTSTree_methods,
+};
+
+
+/* ================================================================
+ * LeafEvalCache: the cross-ply leaf cache object (see the comment at
+ * LEC_WAYS). Python owns one per network (mcts/leaf_cache.py) and hands it,
+ * with that search's token, to every start_gumbel_sims.
+ * ================================================================ */
+
+static int LeafEvalCache_init(LeafEvalCacheObject *self, PyObject *args, PyObject *kwds) {
+    static char *kwlist[] = {"capacity", "fingerprint_bits", NULL};
+    long long capacity = 0;
+    int fp_bits = 64;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "L|i", kwlist, &capacity, &fp_bits))
+        return -1;
+    if (self->entries != NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "LeafEvalCache is already initialised");
+        return -1;
+    }
+    if (capacity < 1 || capacity > LEC_MAX_CAPACITY) {
+        PyErr_Format(PyExc_ValueError, "LeafEvalCache capacity must be in [1, %d], got %lld",
+                     LEC_MAX_CAPACITY, capacity);
+        return -1;
+    }
+    if (fp_bits < 0 || fp_bits > 64) {
+        PyErr_SetString(PyExc_ValueError, "fingerprint_bits must be in [0, 64]");
+        return -1;
+    }
+    int32_t want_sets = (int32_t)((capacity + LEC_WAYS - 1) / LEC_WAYS);
+    int32_t n_sets = 1;
+    while (n_sets < want_sets) n_sets <<= 1;
+    LecEntry *entries = (LecEntry *)calloc((size_t)n_sets * LEC_WAYS, sizeof(LecEntry));
+    float *logits = (float *)malloc((size_t)n_sets * LEC_WAYS * LEC_MAX_LEGAL * sizeof(float));
+    if (!entries || !logits) {
+        free(entries);
+        free(logits);
+        PyErr_NoMemory();
+        return -1;
+    }
+    if (!self->lock_init) {
+        if (pthread_mutex_init(&self->lock, NULL) != 0) {
+            free(entries);
+            free(logits);
+            PyErr_SetString(PyExc_RuntimeError, "LeafEvalCache: mutex init failed");
+            return -1;
+        }
+        self->lock_init = 1;
+    }
+    self->n_sets = n_sets;
+    self->entries = entries;
+    self->logits = logits;
+    self->token = 0;
+    self->token_set = 0;
+    self->stamp = 0;
+    self->live = 0;
+    self->fp_mask = (fp_bits >= 64) ? UINT64_MAX : ((UINT64_C(1) << fp_bits) - 1);
+    return 0;
+}
+
+static void LeafEvalCache_dealloc(LeafEvalCacheObject *self) {
+    free(self->entries);
+    free(self->logits);
+    if (self->lock_init) pthread_mutex_destroy(&self->lock);
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static int lec_require_init(const LeafEvalCacheObject *self) {
+    if (self->entries == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "LeafEvalCache is not initialised");
+        return 0;
+    }
+    return 1;
+}
+
+/* clear() -> None. Empty every entry (counted as a clear); the token is kept. */
+static PyObject *LeafEvalCache_clear(LeafEvalCacheObject *self, PyObject *Py_UNUSED(args)) {
+    if (!lec_require_init(self)) return NULL;
+    pthread_mutex_lock(&self->lock);
+    lec_wipe_locked(self);
+    pthread_mutex_unlock(&self->lock);
+    lec_bump(&g_lec_clears, 1);
+    Py_RETURN_NONE;
+}
+
+/* stats() -> dict: capacity (entries the table holds), entries (live), token
+ * (the net identity it is bound to; None before the first search). */
+static PyObject *LeafEvalCache_stats(LeafEvalCacheObject *self, PyObject *Py_UNUSED(args)) {
+    if (!lec_require_init(self)) return NULL;
+    pthread_mutex_lock(&self->lock);
+    long long capacity = (long long)self->n_sets * LEC_WAYS;
+    long long live = (long long)self->live;
+    int token_set = self->token_set;
+    unsigned long long token = (unsigned long long)self->token;
+    pthread_mutex_unlock(&self->lock);
+    PyObject *tok = token_set ? PyLong_FromUnsignedLongLong(token) : (Py_INCREF(Py_None), Py_None);
+    if (!tok) return NULL;
+    PyObject *out = Py_BuildValue("{s:L,s:L,s:O}", "capacity", capacity, "entries", live,
+                                  "token", tok);
+    Py_DECREF(tok);
+    return out;
+}
+
+static PyMethodDef LeafEvalCache_methods[] = {
+    {"clear", (PyCFunction)LeafEvalCache_clear, METH_NOARGS,
+     "clear() -> None. Empty the cache (counted in leaf_cache_counters()['clears'])."},
+    {"stats", (PyCFunction)LeafEvalCache_stats, METH_NOARGS,
+     "stats() -> dict with capacity, entries (live) and token (None before first use)."},
+    {NULL}
+};
+
+static PyTypeObject LeafEvalCacheType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_mcts_tree.LeafEvalCache",
+    .tp_doc = "LeafEvalCache(capacity, fingerprint_bits=64): network results of Gumbel "
+              "search leaves kept across plies, keyed by net token + board fingerprint "
+              "+ encoded-row digest. fingerprint_bits < 64 only forces fingerprint "
+              "collisions (tests of the digest check).",
+    .tp_basicsize = sizeof(LeafEvalCacheObject),
+    .tp_itemsize = 0,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_new = PyType_GenericNew,
+    .tp_init = (initproc)LeafEvalCache_init,
+    .tp_dealloc = (destructor)LeafEvalCache_dealloc,
+    .tp_methods = LeafEvalCache_methods,
 };
 
 
@@ -7983,6 +8707,35 @@ static PyObject *py_tt_stats(PyObject *Py_UNUSED(self), PyObject *args, PyObject
                          "context_reject", ctx_rej);
 }
 
+/* leaf_cache_counters() -> dict. Process-cumulative LeafEvalCache counters
+ * (all zero in a process that never searched with a cache):
+ *   leaves         — leaves of Gumbel searches run with a cache
+ *   lookups        — cacheable leaves looked up (not tablebase-eligible, not too wide)
+ *   hits           — leaves answered by the cache: rows the evaluator never saw
+ *   inserts        — entries written from evaluated rows
+ *   evictions      — live entries an insert replaced
+ *   clears         — net-identity changes that emptied a cache, and clear() calls
+ *   digest_rejects — fingerprint and token matched but the encoded row (or the
+ *                    legal moves) did not: a fingerprint collision, served as a miss
+ *   skipped_tb     — tablebase-eligible leaves, never cached
+ *   skipped_wide   — leaves with more than LEAF_CACHE_MAX_LEGAL legal moves
+ *   cached_batches — batches answered wholly by the cache (no forward)
+ * Read-only: callers bank deltas, as with tt_stats(). */
+static PyObject *py_leaf_cache_counters(PyObject *Py_UNUSED(self), PyObject *Py_UNUSED(args)) {
+    return Py_BuildValue(
+        "{s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "leaves", (unsigned long long)__atomic_load_n(&g_lec_leaves, __ATOMIC_RELAXED),
+        "lookups", (unsigned long long)__atomic_load_n(&g_lec_lookups, __ATOMIC_RELAXED),
+        "hits", (unsigned long long)__atomic_load_n(&g_lec_hits, __ATOMIC_RELAXED),
+        "inserts", (unsigned long long)__atomic_load_n(&g_lec_inserts, __ATOMIC_RELAXED),
+        "evictions", (unsigned long long)__atomic_load_n(&g_lec_evictions, __ATOMIC_RELAXED),
+        "clears", (unsigned long long)__atomic_load_n(&g_lec_clears, __ATOMIC_RELAXED),
+        "digest_rejects", (unsigned long long)__atomic_load_n(&g_lec_digest_rejects, __ATOMIC_RELAXED),
+        "skipped_tb", (unsigned long long)__atomic_load_n(&g_lec_skipped_tb, __ATOMIC_RELAXED),
+        "skipped_wide", (unsigned long long)__atomic_load_n(&g_lec_skipped_wide, __ATOMIC_RELAXED),
+        "cached_batches", (unsigned long long)__atomic_load_n(&g_lec_cached_batches, __ATOMIC_RELAXED));
+}
+
 /* interior_stats(reset=False) -> dict. Process-cumulative selection steps of the
  * Gumbel descent by interior rule (see g_interior_raw_value_selections):
  *   raw_value_selections -- Gumbel-rule steps with interior_raw_value on
@@ -8005,6 +8758,10 @@ static PyMethodDef module_methods[] = {
     {"tt_stats", (PyCFunction)(void (*)(void))py_tt_stats, METH_VARARGS | METH_KEYWORDS,
      "tt_stats(reset=False) -> dict with probe_hits/reuse/reject/context_reject "
      "counts for the Gumbel transposition table."},
+    {"leaf_cache_counters", py_leaf_cache_counters, METH_NOARGS,
+     "leaf_cache_counters() -> dict of process-cumulative LeafEvalCache counters "
+     "(leaves, lookups, hits, inserts, evictions, clears, digest_rejects, skipped_tb, "
+     "skipped_wide, cached_batches)."},
     {"interior_stats", (PyCFunction)(void (*)(void))py_interior_stats, METH_VARARGS | METH_KEYWORDS,
      "interior_stats(reset=False) -> dict with raw_value_selections/puct_selections: selection "
      "steps of the Gumbel descent by interior rule, process-cumulative."},
@@ -8071,6 +8828,8 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
 
     if (PyType_Ready(&MCTSTreeType) < 0)
         return NULL;
+    if (PyType_Ready(&LeafEvalCacheType) < 0)
+        return NULL;
 
     PyObject *m = PyModule_Create(&mcts_tree_module);
     if (!m) return NULL;
@@ -8078,6 +8837,23 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
     Py_INCREF(&MCTSTreeType);
     if (PyModule_AddObject(m, "MCTSTree", (PyObject *)&MCTSTreeType) < 0) {
         Py_DECREF(&MCTSTreeType);
+        Py_DECREF(m);
+        return NULL;
+    }
+    Py_INCREF(&LeafEvalCacheType);
+    if (PyModule_AddObject(m, "LeafEvalCache", (PyObject *)&LeafEvalCacheType) < 0) {
+        Py_DECREF(&LeafEvalCacheType);
+        Py_DECREF(m);
+        return NULL;
+    }
+    /* 1 = start_gumbel_sims takes the trailing leaf_cache / leaf_cache_token /
+     * leaf_cache_tb_pieces (the cross-ply leaf cache). Python always passes them,
+     * (None, 0, 0) without a cache, and ext_check requires this marker (and the
+     * cache's other symbols), like GSS_INTERIOR_RAW_VALUE_ARG. */
+    if (PyModule_AddIntConstant(m, "GSS_LEAF_CACHE_ARG", 1) < 0 ||
+        PyModule_AddIntConstant(m, "LEAF_CACHE_MAX_LEGAL", LEC_MAX_LEGAL) < 0 ||
+        PyModule_AddIntConstant(m, "LEAF_CACHE_WAYS", LEC_WAYS) < 0 ||
+        PyModule_AddIntConstant(m, "LEAF_CACHE_MAX_CAPACITY", LEC_MAX_CAPACITY) < 0) {
         Py_DECREF(m);
         return NULL;
     }

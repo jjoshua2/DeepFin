@@ -218,10 +218,11 @@ def test_the_trailing_args_carry_the_floor_and_the_build_must_take_it() -> None:
     kw: dict[str, Any] = {"vloss_weight": 1, "target_batch": 0, "vloss_mode": 0, "rel_buf": None,
                           "per_board_rounds": False}
     base = gumbel_c._start_gumbel_trailing_args(cfg=GumbelConfig(), **kw)
-    assert len(base) == 15
-    assert base[-3] == DEFAULT_Q_SPREAD_FLOOR
+    # ... q_spread_floor, interior_raw_value, per_board_rounds, then the leaf cache's three
+    assert len(base) == 18
+    assert base[-6] == DEFAULT_Q_SPREAD_FLOOR
     floored = gumbel_c._start_gumbel_trailing_args(cfg=_cfg(0.02), **kw)
-    assert floored == (*base[:-3], 0.02, *base[-2:])
+    assert floored == (*base[:-6], 0.02, *base[-5:])
     assert "GSS_Q_SPREAD_FLOOR_ARG" in REQUIRED_SYMBOLS[MCTS_TREE_EXT]
 
 

@@ -62,6 +62,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "interior_raw_value": False, "full_tree": True, "c_puct": 2.5, "fpu_reduction": 1.2,
     # Before the key every collect shared each halving round across its boards (SearchConfig.gumbel_per_board_rounds).
     "gumbel_per_board_rounds": False,
+    # Before the key no collect kept a cross-ply leaf cache (mcts/leaf_cache.py).
+    "gumbel_leaf_cache_entries": 0,
     # Before the key every collect played its games to their end.
     "carry_games": False,
 }

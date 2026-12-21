@@ -2158,6 +2158,14 @@ _CALL_SITE_ARGS: dict[str, str] = {
     "return_diagnostics=True": (
         "a literal: selfplay always wants the per-move diagnostics"
     ),
+    "leaf_cache_entries=int(search.gumbel_leaf_cache_entries)": (
+        "CONFIG, but EXECUTION-ONLY: the cross-ply leaf cache capacity. A hit "
+        "keeps its place in its batch and only loses its evaluator row, so the "
+        "search is the cache-off search (tests/test_gumbel_leaf_cache.py: "
+        "identical results at target batch 0/1/100, vloss 0/1, every leaf "
+        "transport, with a tablebase probe). The shape certifies what changes "
+        "the search; this changes only the rows the network is handed"
+    ),
 }
 
 

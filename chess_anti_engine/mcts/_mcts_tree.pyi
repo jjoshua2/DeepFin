@@ -22,6 +22,13 @@ GSS_INTERIOR_RAW_VALUE_ARG: int
 GSS_PER_BOARD_ROUNDS_ARG: int
 # batch_descend_puct / _tb take the trailing stop_at_pending; required by ext_check.
 PUCT_STOP_AT_PENDING_ARG: int
+# start_gumbel_sims takes the trailing leaf_cache / leaf_cache_token / leaf_cache_tb_pieces
+# (the cross-ply leaf cache); always passed, (None, 0, 0) without a cache; required by ext_check.
+GSS_LEAF_CACHE_ARG: int
+# Leaves with more legal moves than this are never cached; entries per set; largest capacity.
+LEAF_CACHE_MAX_LEGAL: int
+LEAF_CACHE_WAYS: int
+LEAF_CACHE_MAX_CAPACITY: int
 
 # `batch_process_ply`'s swdl_draw_mode encoding (SWDL_DRAW_* in _mcts_tree.c).
 # Exported by the extension so the Python side never keeps a second copy of the
@@ -45,6 +52,18 @@ def tt_stats(reset: bool = False) -> dict[str, int]: ...
 # the child: raw_value_selections (the Gumbel rule with interior_raw_value on) and
 # puct_selections (full_tree off). Frontier picks (highest prior) count in neither.
 def interior_stats(reset: bool = False) -> dict[str, int]: ...
+
+# Process-cumulative LeafEvalCache counters: leaves, lookups, hits, inserts, evictions, clears,
+# digest_rejects, skipped_tb, skipped_wide, cached_batches (all zero without a cache).
+def leaf_cache_counters() -> dict[str, int]: ...
+
+class LeafEvalCache:
+    # Network results of Gumbel leaves kept across plies (see the LeafEvalCache comment in
+    # _mcts_tree.c). Entries are bound to the token each search passes; a new token empties it.
+    # fingerprint_bits < 64 only forces fingerprint collisions (tests of the digest check).
+    def __init__(self, capacity: int, fingerprint_bits: int = 64) -> None: ...
+    def clear(self) -> None: ...
+    def stats(self) -> dict[str, int | None]: ...
 
 class MCTSTree:
     # --- eval-plugin seam -------------------------------------------------
@@ -104,6 +123,9 @@ class MCTSTree:
         q_spread_floor: float = ...,
         interior_raw_value: bool | int = ...,
         per_board_rounds: bool | int = ...,
+        leaf_cache: LeafEvalCache | object | None = ...,
+        leaf_cache_token: int = ...,
+        leaf_cache_tb_pieces: int = ...,
     ) -> int | None: ...
     def continue_gumbel_sims(self, pol: NDArray[np.float32], wdl: NDArray[np.float32]) -> int | None: ...
     def continue_gumbel_sims_legal_bf16(self, pol_bf16_bits: NDArray[np.uint16], wdl: NDArray[np.float32]) -> int | None: ...
@@ -111,6 +133,8 @@ class MCTSTree:
     # The WHOLE pending batch in encoded-planes row order. `get_pending_tb_leaves`
     # returns only the Syzygy-eligible subset; this one drops nothing, which is
     # what a CPU value function that reads the POSITION (not the planes) needs.
+    # With the leaf cache on, start/continue return, and these methods index, ROWS:
+    # the leaves the cache did not answer (a tablebase-eligible leaf always has one).
     def pending_leaf_cboards(self) -> list[CBoard]: ...
     def get_pending_tb_leaves(self, max_pieces: int) -> tuple[NDArray[np.int32], list[CBoard]]: ...
     def mark_tb_solved(self, indices: NDArray[np.int32], statuses: NDArray[np.int8]) -> int: ...

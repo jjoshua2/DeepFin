@@ -223,6 +223,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         vloss_weight=a.vloss_weight, gumbel_target_batch=a.gumbel_target_batch,
         interior_raw_value=a.interior_raw_value, **interior_puct_settings(a.interior_puct),
         gumbel_per_board_rounds=a.gumbel_per_board_rounds,
+        gumbel_leaf_cache_entries=a.gumbel_leaf_cache_entries,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
         root_noise_decay_start_move=a.root_noise_decay_start_move,
@@ -592,6 +593,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "full_tree": True, "c_puct": 2.5, "fpu_reduction": 1.2,
                        # Every run before --gumbel-per-board-rounds shared each halving round across its boards.
                        "gumbel_per_board_rounds": False,
+                       # Every run before --gumbel-leaf-cache-entries evaluated every leaf on the network.
+                       "gumbel_leaf_cache_entries": 0,
                        # Every run before --carry-games played each generation's games to their end.
                        "carry_games": False}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
@@ -1063,6 +1066,13 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="descend below the root by PUCT at these constants (GumbelConfig.full_tree off, c_puct, "
                         "fpu_reduction); the root stays Gumbel. stats.json counts its steps "
                         "(interior_stats.puct_selections). Default: the Gumbel descent")
+    c.add_argument("--gumbel-leaf-cache-entries", type=int, default=0, metavar="N",
+                   help="cross-ply leaf cache per collect process (SearchConfig.gumbel_leaf_cache_entries, "
+                        "mcts/leaf_cache.py): 0 (default) = off. N > 0 answers a leaf whose encoded input this "
+                        "process's network already evaluated instead of sending it to the network; the share "
+                        "depends on the search shape (docs/simple_rl_loop.md). The search is unchanged for a forward "
+                        "that gives a row the same output in any batch; on a GPU a cached answer carries the "
+                        "numerics of the batch it was computed in. Banked per process as stats leaf_cache")
     c.add_argument("--gumbel-per-board-rounds", action="store_true",
                    help="each game starts its next halving round as soon as its own visits are back, instead of "
                         "waiting for the game with the most visits per candidate (SearchConfig.gumbel_per_board_rounds). "
