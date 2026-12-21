@@ -97,6 +97,7 @@ def registered_start(a: dict) -> dict:
         "syzygy": parent["syzygy"],
         "lineage_bytes": vo_checks.lineage_bytes(parent),
         **({"carry_games": True} if vo_checks.CARRY_GAMES else {}),
+        **({"skip_resume_files": True} if vo_checks.SKIP_RESUME_FILES else {}),
     }
 
 

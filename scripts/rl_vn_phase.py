@@ -27,7 +27,7 @@ from chess_anti_engine.utils.gpu_gate import (
     require_gpu_idle,
 )
 from scripts import vn_checks
-from scripts.tied_phase_checks import expect, require, sha
+from scripts.tied_phase_checks import expect, require, sha, skips_resume_files
 from scripts.vn_checks import (
     DEEP,
     HORIZONS,
@@ -110,6 +110,8 @@ def reject(phase: VnPhase, stage: str, exc: Exception) -> None:
 
 
 def produce(phase: VnPhase, label: str) -> dict:
+    """``phase.resume_files`` (False only from ``--skip-resume-files``): whether the learn step keeps its mid-phase
+    resume files."""
     from chess_anti_engine.simple_rl.collect import _make_durable, collect_generation
     from chess_anti_engine.simple_rl.learn import train_generation
     from chess_anti_engine.simple_rl.read_ahead import ReadAhead
@@ -136,7 +138,8 @@ def produce(phase: VnPhase, label: str) -> dict:
             raise
         _controls(phase.run, label)
         train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
-                         prev_trainer_checkpoint=prev / "model.pt", settings=t, ahead=ahead)
+                         prev_trainer_checkpoint=prev / "model.pt", settings=t, ahead=ahead,
+                         resume_files=phase.resume_files)
     try:
         result = phase.train_check(games)  # includes vn_checks.lever_live: the levers must have acted
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay
@@ -185,13 +188,16 @@ def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Ca
     parser.add_argument("--start-sha", required=True)
     parser.add_argument("--line", choices=checks.LINES)
     parser.add_argument("--generation", type=int)
+    # Passed by the supervisor to a generation job of a run whose start record holds ``skip_resume_files``: such a
+    # supervisor never resumes a partial job, so the learn step's mid-phase resume files would never be read.
+    parser.add_argument("--skip-resume-files", action="store_true")
     args = parser.parse_args()
     run = args.run
     require(sha(run / "start.json") == args.start_sha, "unbound start")
     start = json.loads((run / "start.json").read_bytes())
     expect(git_identity(), sha=start["revision"], dirty=False)
     if args.job == "identity":
-        require(args.line is None and args.generation is None, "identity arguments")
+        require(args.line is None and args.generation is None and not args.skip_resume_files, "identity arguments")
         _controls(run, "I")
         return identity(run, admit)
     line, generation = args.line, args.generation
@@ -200,6 +206,8 @@ def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Ca
     label = job_label(line, generation)
     _controls(run, label)
     phase = phase_type(run, line, generation)
+    require(args.skip_resume_files is skips_resume_files(start), "--skip-resume-files differs from the start record")
+    phase.resume_files = not args.skip_resume_files
     require(not os.path.lexists(phase.d), "occupied generation")
     checks.verify_prepared(run, quick=True)
     if generation == vn_checks.fork(start, line) + 1:

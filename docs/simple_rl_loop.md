@@ -1167,6 +1167,21 @@ loading and validation rules. These checks detect changes after saving. They
 cannot diagnose incorrect state emitted by a writer or authenticate a replacement
 record and files.
 
+A supervisor that never resumes a partial phase (it moves a killed job aside)
+gains nothing from the resume files: `train_generation(resume_files=False)`
+writes neither (about 0.8 s a generation on the GPU, 181 MB + ~130 MB written,
+hashed and deleted at the seal), and that snapshot's `snapshot.json` then has no
+`resume_format` / `resume_sha256`. The weights, metrics, manifests and training
+are unchanged, and a rerun of such a phase starts from its first update. It is not
+a `TrainSettings` field. The supervised generation job takes it from
+`--skip-resume-files`, which its supervisor passes only for a run whose start
+record holds `skip_resume_files` (`vo_checks.SKIP_RESUME_FILES`, off by default,
+set in a commit before a run's claim) and which the job checks against that
+record. The generation check (`tied_phase_checks.Phase.train_check`) then checks
+the sealed step-125 record by the start record: with both resume fields unless the
+run holds the switch, without them only when it does, and with no resume file left
+either way (`learn.check_sealed_snapshot_record`).
+
 If a kill interrupts pruning after the train manifest was sealed, `train --redo`
 moves the sealed stage with its leftover resume files to `superseded/` and
 starts fresh. A missing file from the active pair of an unfinished phase still

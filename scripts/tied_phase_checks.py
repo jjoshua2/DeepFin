@@ -509,6 +509,8 @@ class Phase:
             total_updates=total,
             decay=0.996,
         )
+        # The step-125 record names its resume files' digests unless the run skips them; the seal left neither file.
+        check_sealed_snapshot_record(d / "snapshots/step_125", resume_files=not skips_resume_files(self.start))
         self.check_train_extra(s)
         return dict(
             **games,
@@ -554,6 +556,20 @@ class Phase:
             "train_sha": sha(self.d / "train/manifest.json"),
             "gate": gate,
         }
+
+
+def skips_resume_files(start: dict) -> bool:
+    """The run's generation jobs keep no mid-phase resume files (``vo_checks.SKIP_RESUME_FILES``): recorded in its
+    start record only when on, so every earlier run reads False."""
+    value = start.get("skip_resume_files", False)
+    require(type(value) is bool, "skip_resume_files")
+    return value
+
+
+def check_sealed_snapshot_record(d: Path, *, resume_files: bool) -> dict:
+    from chess_anti_engine.simple_rl.learn import check_sealed_snapshot_record as checked
+
+    return checked(d, resume_files=resume_files)
 
 
 def check(run: Path, bank: Path, line: str, generation: int) -> dict:

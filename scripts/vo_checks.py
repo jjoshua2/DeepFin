@@ -111,6 +111,13 @@ ON: tuple[str, ...] = ("M", "F")
 # first generation's extra plies alike. VO registers False; a run after it sets True in a commit before its claim, which
 # also needs vo_search.CARRY_BANDS (scripts/carry_checks.py has the audit, vn_control.resignation_rows the stop rule).
 CARRY_GAMES: bool = False
+# Run level: the generation jobs keep no mid-phase resume files (learn.write_snapshot's resume_trainer.pt and
+# resume_state.pt, ~0.8 s a generation written, hashed and deleted at the seal). These supervisors never resume a
+# partial job (they move it aside), so the files are never read. The start record carries ``skip_resume_files`` only
+# when on, the supervisor passes ``--skip-resume-files`` to every generation job, and each generation's sealed
+# step-125 snapshot record must then lack its resume digests (tied_phase_checks.Phase.train_check). VO registers False;
+# a run after it sets True in a commit before its claim.
+SKIP_RESUME_FILES: bool = False
 # No pre-launch smoke was run, and none has passed. The coordinator waived it, for line F too, because its GPU jobs are this
 # run's first two ("The smoke is waived" in the record). The claim refuses when this is not True.
 SMOKE_WAIVED: bool = True
@@ -518,6 +525,7 @@ def registered(si: dict) -> bool:
             and si["lr"] == {k: rate(v) for k, v in table.items()}
             and si["bases"] == {k: p["lines"][k]["base"] for k in table} and si["origin"] == p["origin"]
             and si.get("carry_games", False) is CARRY_GAMES
+            and si.get("skip_resume_files", False) is SKIP_RESUME_FILES
             and set(p["lines"]) == set(table) and all(p["lines"][k]["source"] == v["source"] for k, v in table.items()))
 
 
