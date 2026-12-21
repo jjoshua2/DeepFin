@@ -276,6 +276,7 @@ def search_fixture(rpg=True):
     worker._tb_leaf_disabled_notice = None
     worker._device, worker._rng, worker._cfg = 'cpu-stub', None, Config()
     worker._root_noise_scale, worker._minibatch_size, worker._vloss_weight = 0.0, 8, 1
+    worker._gumbel_leaf_cache_entries = 0  # the cross-ply leaf cache (off)
     worker._evaluator, worker._chunk_sims, worker._max_tree_bytes = object(), 8, 0
     def invalidate():
         worker._root_pol_logits = worker._root_wdl_logits = None
