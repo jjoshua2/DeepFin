@@ -28,9 +28,10 @@ Stockfish's than the net's own value was (correlation 0.82 against 0.66, mean er
 optimistic search. A half blend with a recalibration step gained 9.6 there. The rates of the value head were tuned for the result alone.
 
 **What speaks for H.** Run [VN](2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md#verdict-on-2026-12-20) read H at
-+15.9 Elo [−5.1, +36.9] at equal time, under the old search. With the corrected search, the policy targets of 200
-searches lose about 8% less against Stockfish than those of 100 (0.0016 [0.0001, 0.0033], just resolved, CPU check of
-2026-12-21). **What speaks against it.** VN's point was followed up because it was positive, so it is on average too high. And
++15.9 Elo [−5.1, +36.9] at equal time, under the old search. With the corrected search, policy targets of 200
+searches lose about 8% less against Stockfish than those of 100. The
+[CPU check](2026-12-21-net-size-and-search-budget-cpu-checks.md) calls this **unresolved**: −0.0015 [−0.0031, +0.0000] in
+expected loss, against eight seeds of the targets of 100. **What speaks against it.** VN's point was followed up because it was positive, so it is on average too high. And
 [a win here would not show a long-run win](#what-this-run-cannot-show).
 
 ## Lines
@@ -77,16 +78,20 @@ plays is F-447's playing average, sha256 `d0d769c6af1b0755ab83a631113fdc0b26f8b5
 | `FALLBACK_MAX` | `0.02` |
 | `TARGET_APART` | `0.05` |
 | `TARGET_APART_MIN` | `0.5` |
+| `SEARCH_SEEN_MIN` | `0.98` |
+| `LOSS_APART` | `0.00001` |
 | `FULL_VISITS_MIN` | `0.95` |
 | `CALLS_SAME` | `(0.8, 1.25)` |
 | `CALLS_MORE` | `1.25` |
 | `DRIFT_MAX` | `0.3` |
 | `DRIFT_POSITIONS` | `256` |
+| `DRIFT_PROBE` | `"8a151e6cb216003d784a0804fdf233c41c4e07b21f08dab21570a8840be1cfae"` |
 | `MIN_SEALED` | `{"B": 24, "H": 15}` |
 | `LADDER` | `("n512", "n768", "n1024", "n1536", "n2048", "n3072", "n4096")` |
 | `START_RUNG` | `{"100": "n768", "256": "n1024"}` |
 | `PILOT_CHUNKS` | `(16, 17)` |
 | `ON_POINT` | `("B",)` |
+| `BOTH_CLEAR` | `"B"` |
 | `BOOK` | `("openings_vp/vp_2400.jsonl", "e42885a4d1b36fab0511c9c1c4d75a8032ded6d91201d0e4e6a92acdd3515d9c")` |
 | `VN_H` | `{"point": 15.893482340443281, "se": 8.03300734291144, "decision_sha256": "35f7a3fdf839a3616ee1a2920196d8da5bdec0b5aa3add7662b720864a284988"}` |
 
@@ -138,12 +143,13 @@ tighter threshold it shows what would have happened:
 | Threshold | Wrong, 48 generations | Wrong, last eight | Chance that A's stop ends the run | More plies a game |
 |---:|---:|---:|---:|---:|
 | −0.90 | 1.63% | 2.06% | 1–13% | – |
-| **−0.93** | **1.07%** | **1.40%** | **below 1%** | **+2.3%** |
+| **−0.93** | **1.07%** | **1.40%** | **below 1%, or 1.7% if the trend continues** | **+2.3%** |
 | −0.95 | 0.75% | 0.99% | about 0% | +4.1% |
 
-- **Where the range comes from.** The chance depends on how the rate goes on: 1% if F keeps its mean rate, 2% at that of its last sixteen
+- **Where the range at −0.90 comes from.** The chance depends on how the rate goes on: 1% if F keeps its mean rate, 2% at that of its last sixteen
   generations, 10% at that of its last eight, 13% if its slight upward trend continues. Each simulation includes the uncertainty of the
   rate and the scatter between generations. The trend itself is not significant (0.17 ± 0.24 in log-odds over VO).
+- **At −0.93** the first three cases stay below 1%. The 1.7% for the trend was computed in the review.
 - **The price** is about 6 s a generation, 0.2 GPU hours in all. A stop would cost the run.
 - **It applies to all three lines**, so it does not favour one. It is one more change between F and A.
 - **B and H may resign at other rates.** Their stop ends only their own line. In VN the deeper line was wrong less often than
@@ -181,6 +187,8 @@ All three lines were trained on games of that search, so it is no line's home mo
 - **Equal time** is VN's rule. Time is counted from the fork, so from generation 448. t\* is the smaller of the two totals. On each side g
   is the generation whose cumulative time is nearest t\*, and g−3 … g are read. If the gap that is left exceeds 10% of t\*, or a
   job's time is unknown, the reading is UNREAD. Lost attempts are in no total; the panel prints what charging them would change.
+- **The undisturbed pace, reported beside it.** The panel also prints which nets the same rule would name if every generation of a line had
+  taken that line's median time in this run. This shows what slow hours of the machine changed. **The real times decide.**
 - **Bound:** 1.96 · √(SE² + 50), about ±21 Elo. The 50 allows for the difference between two nets of the same line.
 - **Words:** CLEAR GAIN (point − bound above 0), HARM (point + bound below 0), NO CLEAR GAIN (otherwise), UNREAD (a cell is missing, a line's score is
   outside 0.25 to 0.75, a block's score is outside 0.10 to 0.90, or the time could not be matched).
@@ -188,29 +196,35 @@ All three lines were trained on games of that search, so it is no line's home mo
 
 ### What each outcome leads to
 
-Fixed now (`next_main_line` and `basis` in the decision file). **The two arms have different rules, because H costs more:**
+Fixed now (`next_main_line`, `basis` and `owner_decides` in the decision file). **The two arms have different rules, because H costs more.**
+The first row that fits counts:
 
 | Arm − A at 256 | At 100 | B | H |
 |---|---|---|---|
+| None, because **the whole run ended early** | – | UNREAD: no panel is played | the same |
+| Any word, but **the arm [ended early](#stops)** | any | **does not qualify.** The word is reported | the same |
 | **CLEAR GAIN** | not HARM | qualifies, as a finding | qualifies, as a finding |
-| **NO CLEAR GAIN**, point above 0 | not HARM | qualifies, **as a preference and not as a finding**. The verdict says "not resolved" | **not adopted. The owner decides**, given the pooled reading and the long-run cost |
-| CLEAR GAIN or NO CLEAR GAIN | HARM | does not qualify. After a CLEAR GAIN the two depths contradict each other, and that is looked into first | the same |
-| NO CLEAR GAIN, point at or below 0 | any | does not qualify | does not qualify |
+| **NO CLEAR GAIN**, point above 0 | not HARM | qualifies, **as a preference and not as a finding**. The verdict says "not resolved" | **does not qualify. It goes to the owner**, with the pooled reading and the long-run cost of about 84 Elo. Until the owner decides, the rule below holds without H |
+| CLEAR GAIN, or NO CLEAR GAIN with a point above 0 | HARM | does not qualify. After a CLEAR GAIN the two depths contradict each other, and that is looked into first | the same |
+| NO CLEAR GAIN, point at or below 0 | any | does not qualify | the same |
 | **HARM** | any | does not qualify. This change is not tried again at these settings | the same |
 | **UNREAD** | any | does not qualify. No reading was taken | the same |
 
-- **Why H needs a clear gain.** H makes every later generation about 1.7 times as expensive, and this reading charges only a small part of that
-  ([the numbers](#what-this-run-cannot-show)). B costs nothing extra, so it keeps VO's preference rule (`ON_POINT` in the values above).
+UNREAD at 100 counts as not HARM.
 
-| Arms that qualify | Next main line |
-|---|---|
-| none | **A**, from A-495 |
-| B only | **B**, from B-495 |
-| H only, so H reads CLEAR GAIN | **H**, from H-476 |
-| both, so H reads CLEAR GAIN and B a CLEAR GAIN or a preference | **the one with the higher point at 256**, from its own last net. The other change is tested on top of it in the next run |
+| What qualifies | Next main line | The other arm |
+|---|---|---|
+| Neither arm | **A**, from A-495 | – |
+| B only | **B**, from B-495 | – |
+| H only | **H**, from H-476 | – |
+| H by CLEAR GAIN and B as a preference | **H**, from H-476, also if B's point is higher | B is the first candidate for a test on top of H |
+| Both by CLEAR GAIN | **B**, from B-495, also if H's point is higher | H goes to the owner with its numbers, for a test on top of B |
+| Nothing, because the whole run ended early | **A**, from its last sealed generation | – |
 
-When H reads NO CLEAR GAIN with a point above 0, the main line follows from B's reading alone (B or A), and the question of H goes to the owner beside it.
-UNREAD at 100 counts as not HARM. An arm that [ended early](#stops) is never the next main line.
+- **A finding ranks above a preference.** The higher point does not decide between two arms.
+- **Why H needs a clear gain, and why B leads when both have one.** H makes every later generation about 1.7 times as expensive. That is worth
+  about −84 Elo in the long run, and this reading charges only about 6 of them ([the numbers](#what-this-run-cannot-show)). B costs nothing
+  extra, so it keeps VO's preference rule (`ON_POINT` and `BOTH_CLEAR` in the values above).
 
 ### Power
 
@@ -244,7 +258,9 @@ blocks spread less: 6.8 for the mean. So VO's spread is no reason for a wider bo
 - **Start.** 768 nodes at 100 simulations, and 1,024 at 256, VO's choice there. The
   [measured spacing of the ladder](2026-12-14-stockfish-ladder-spacing-above-e2500.md) suggests 0.43 to 0.54 for F at 100. No net has
   played that opponent at 100, so the pilot has to show it.
-- **Rule.** The last net of each line plays 200 openings (chunks 16 and 17). If every line scores 0.30 to 0.70, the rung is taken. Otherwise one
+- **Who plays.** The last net of A, and the last readable net of each arm that is not already UNREAD. An arm with too few generations, or whose time
+  could not be matched, stays out, so that a broken net cannot pull the opponent away from the healthy lines.
+- **Rule.** These nets play 200 openings each (chunks 16 and 17). If every one scores 0.30 to 0.70, the rung is taken. Otherwise one
   step: stronger when a score is above the band, weaker when one is below. After four rungs, or when no step helps, the tried rung with the
   mean nearest 0.5 is taken. No pilot game enters the panel.
 - **How this compares with VO.** VP's scores cannot be set beside VO's: at 100 the opponent is another one, and the openings are new. So F's
@@ -268,7 +284,7 @@ the search matches, or stand in a list made for those. So VP gets a new book.
 **The result**, drawn on 2026-12-21: 257,250 lines lie in the range, all different. The first 2,681 of the ranking were looked at. 280 met an opening of the
 loop's book and 1 was unusable. The other 2,400 are the book, sha256 `e42885a4d1b36fab0511c9c1c4d75a8032ded6d91201d0e4e6a92acdd3515d9c`. A second check with its own code and a
 coarser comparison (pieces and side to move only) found no held-out opening in it. Four lines pass through the start of a training game that differs only
-in an en passant right.
+in an en passant right. The review rebuilt the same 2,400 lines, in the same order, from the raw file with separate code.
 
 The builder is `scripts/vp_openings.py`, in the code pull request. It refuses any other input file, and the same inputs give the same
 bytes. The coordinator installs the file in the scratch bank as `openings_vp/vp_2400.jsonl` before the panel, and the panel refuses any
@@ -330,10 +346,14 @@ P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm i
 
 `P check --rungs "$RUNGS" --decision-out "$O/decision.json"` recounts the decision.
 
+An arm with too few generations is UNREAD by [the rule for arms that ended early](#stops). That needs no amendment, and the block goes on without it.
+Only a failed time match stops the block at `P times`.
+
 ### Reported, deciding nothing
 
 - **The main line's progress:** A's last four nets minus F 444–447, in the same panel (32 cells). If gains keep following the
-  logarithm of the generation count, 48 generations are worth about +16 Elo.
+  logarithm of the generation count, 48 generations are worth about +16 Elo. This is read by generation and not by time, so a faster or slower
+  machine does not enter it.
 - **H pooled with VN's H**, at 256 simulations. x₁ is VN's H − M, +15.89 with SE 8.03, and x₂ is VP's H − A. With v = SE² + 50 for each:
 
   x = (x₁/v₁ + x₂/v₂) / (1/v₁ + 1/v₂), with the interval x ± 1.96 / √(1/v₁ + 1/v₂), about ±14.8 Elo.
@@ -359,14 +379,24 @@ rejects the generation.
 | **The value mix** that the training step applied | 0.0 | exactly 0.5 | 0.0 |
 | **The value target's sources.** The four counts of the training step equal a recount from the sealed rows of both generations in its window, inside [the bounds above](#line-b-the-value-target) | absent | yes | absent |
 | **The target moved.** On at least half of the rows, one of the three probabilities (win, draw, loss) of the blended target differs from the bare result by more than 0.05 | – | yes | – |
+| **The loss saw the search value.** The loss's own count of rows with a search value (`search_wdl_effective_frac`), as a share of all rows it trained on | – | at least 98% | – |
+| **The value loss moved.** The training step's value loss of B-448 differs from that of A-448 by more than 0.00001 | – | B-448 only | – |
 | **Resignation.** Every recorded trigger lies at or below −0.93, and the statistics name that threshold | yes | yes | yes |
 | **Learning rates** read from the optimizer: 2.5e-4, and 1.25e-4 for the value head | yes | yes | yes |
 
+- **Why the loss is asked too.** The mix is only the setting that the loss was given, and the two rows after it recount the prepared rows. A search value that
+  got lost between the two would pass all three: the loss would silently use the game's result instead. In a test that dropped it, the recorded mix
+  stayed at 0.5 and the loss saw a search value on 0% of the rows. Nothing is lost today, so 100% is expected.
+- **B-448 and A-448 train on the same rows from the same net**, so only the target can separate their value losses. The limit is tiny on
+  purpose. On eleven of F's generations the two losses, computed from the stored outputs of the net, differ by only −0.0075 to +0.0091,
+  so a limit of 0.01 could reject a sound B-448. A tiny one is enough: in this loop, repeating a training phase on the same rows has
+  given exactly the same weights ([arm S](2026-12-07-rl-scratch-gumbel-average-plays-arm-s.md)), so a lost search value would give
+  exactly A-448's loss. If the two collects did not write the same games, this check is skipped and the reading says so.
 - **The 32 fast searches of H are set, not proven.** A collect stores only the rows of full moves. For the fast moves there is the recorded
   configuration, and the number of evaluator calls. About 1.7 to 2.1 times F-447's calls are expected (an estimate; VN's H made 1.25 to 1.31 times
   its fork's, at the old batch).
 - **H's lower bound of 1.25 has not been measured at a batch of 64.** If H misses this bound alone and its visit totals are right, that is a fault of the
-  bound and not evidence against deeper searches. It is then a reason to restart under [the restart rule](#the-smoke-is-waived). The operator looks at this
+  bound and not evidence against deeper searches. It is then a reason to restart under [the restart rule](#the-restart-rule). The operator looks at this
   value of H-448 first.
 - **About 1% of full rows do not add up to the line's count**, because a tablebase or a mate solved the root. So 95% and not 100%.
 - **A's and B's calls must stay near F-447's**, because F-447 already ran the batch of 64. F's 48 generations lie at 0.975 to 1.006 of it.
@@ -381,21 +411,42 @@ rejects the generation.
 | An integrity fault in any line: the supervisor's recheck fails on a generation that the job itself had passed, or a rejection left no job record because the host went down | the whole run |
 | A generation of **B** or **H** is rejected by its own job | **that line only** |
 | The false-resignation stop of B or H | that line only |
-| **B's drift stop:** the mean of P(win) − P(loss) of B's playing average over 256 fixed positions moves by more than 0.3 from one generation to the next | B only |
+| **B's drift stop:** over 256 fixed positions, the mean of \|v(new) − v(previous)\| exceeds 0.3, where v = P(win) − P(loss) of B's playing average | B only |
 | Pause marker, signal, 30 minutes of refusals at the GPU gate, too little memory, **less than 40 GiB of free disk** | nothing: the run pauses, and `resume` continues it |
 
-- **The drift stop is an alarm for a collapse.** B's value learns partly from a search built on that same value. F's nets 436–447 read 0.109 to 0.116
-  on these positions, and the largest step was 0.004.
-- **When an arm ends early**, A and the other arm go on unchanged, and its later jobs are skipped. Its rejected generation stays on disk, unsealed, with the
+- **The drift stop's positions** are the first 256 rows of the probe file in F's lineage (`DRIFT_PROBE` is its sha256). B-448 is compared with F-447, and
+  every later net with the one before it.
+- **It catches a broken value head.** With every sign flipped, F-447's head would read 1.63, and a head that always says "draw" 0.82. F's own nets
+  436–447 moved by 0.010 to 0.014 from one generation to the next. M-447 and F-447 lie 0.05 apart after 48 generations under
+  different searches. So a sound B should stay far below the limit.
+- **It does not catch a loss of strength.** In the loop's one real collapse, arm K lost
+  [258 Elo in generation 15](2026-12-07-rl-scratch-gumbel-average-plays-arm-s.md), and this number would have read only 0.14 (raw nets, computed in
+  the review). No alarm in this run would see such a collapse of B. The panel would, if it lasts to the nets that are read.
+- **When an arm ends early**, A and the other arm go on unchanged, and its later jobs are skipped. A rejected generation stays on disk, unsealed, with the
   reason, and its time counts as lost.
-- **An arm that ended early is read only with enough generations: at least 24 for B and 15 for H**, half of what is registered. It is read at its own
-  last four sealed nets, at equal time against A. With fewer it is UNREAD, which is not a loss. The word may be any of the four, but the arm does
+- **The generation that ended an arm is not among the nets read.** A rejected generation is never sealed. A stop is judged after its generation
+  is sealed, and that generation is left out all the same, from the nets, from the count below and from the arm's time. So the reading is about
+  the arm before its fault.
+- **An arm that ended early is read only with enough generations: at least 24 for B and 15 for H**, half of what is registered. It is read at the last
+  four of them, at equal time against A. With fewer it is UNREAD, which is not a loss. The word may be any of the four, but the arm does
   not become the main line. Continuing it needs its own registration.
-- **No strength match is played while the run is live**, and no large files are moved on its disk. Time decides which nets are read, and
-  such work slows generations.
 
-After rounds 2, 12, 24 and 36 the operator writes down each line's elapsed time and its rate of wrong resignations. No number there calls for a
-change.
+### Other work while the run is live
+
+Time decides which nets are read, and other work slows generations. In VO, other GPU jobs cost F 3,957 s and M 2,840 s, about three
+generations of F in the deciding reading. In VP they would not hit the lines equally either: collecting is about 85% of H's generation and 74% of A's.
+So from the claim to the end seal:
+
+- **No other process uses the GPU.** No strength match, no test, no measurement.
+- **Other CPU work runs only at nice 15 or more, and on at most 6 cores in all.**
+- **No large files are moved** on the run's disk.
+- **A breach is written down** with its times and with the generations that ran beside it. It does not change the rule: the real times decide, and the
+  match at [the undisturbed pace](#deciding-yardstick) stands beside them.
+
+### Written down on the way
+
+After rounds 2, 12, 24 and 36 the operator writes down each line's elapsed time, its rate of wrong resignations, and for A and B the drift
+stop's number and the plain mean of v. No number there calls for a change.
 
 ## Before the launch
 
@@ -404,12 +455,14 @@ change.
    - every value of the block above, tied to this record by `tests/test_vp_record.py`;
    - a walk of **all three lines through the real phase code on the CPU with a tiny net**, with B's blended target and H's searches
      (`tests/test_vp.py`, `test_every_line_walks_the_real_phase_code_on_a_tiny_net`);
-   - tests that an arm's rejection ends only that arm, also after a resume;
+   - tests that each cause that ends an arm ends only that arm, **also after a resume**: a rejection, the false-resignation stop and the drift stop;
+   - a test that B's proof fails when the search value is dropped on its way to the loss;
    - VO, VN and VM still checked at their own resignation threshold of −0.9.
 3. No other job holds the GPU.
 4. The claim's own CPU checks pass at the pinned revision (`before-permit`, below).
 5. **Free disk: what the claim computes, about 138 GiB, and never less than 120.** That is three copies of F's lineage (6.24 GiB each), 640 MiB for each of
-   125 generations, 1.3 GiB for the rest, and the 40 GiB below which the run pauses.
+   125 generations, 1.3 GiB for the rest, and the 40 GiB below which the run pauses. The operator looks at it right before the claim, because other work
+   uses the same disk.
 
 ### The smoke is waived
 
@@ -420,9 +473,21 @@ minutes.
 What a failure there costs:
 
 - **In A:** the run ends. Lost are the permit, the run's name, about 19 GiB of copies and up to 40 minutes. VO's results are not touched.
-- **In B or H:** that line ends, and A and the other line go on. **If this happens at the arm's first generation, the coordinator may stop the run and
-  start again** under a new name after the fix. No strength result exists by then, so no score can influence that choice. A miss of H's bound on
-  evaluator calls alone, with the right visit totals, is such a case.
+- **In B or H:** that line ends, and A and the other line go on, unless the restart rule is used.
+
+### The restart rule
+
+The coordinator may start the run again from F-447, under a new name, without a new registration. All of this must hold:
+
+1. **A live proof rejected a generation of round 1 or 2.** A stop is no reason, and no loss or other number is one either.
+2. **It is decided before round 3.** The operator sets the pause marker as soon as the rejection is seen, so that no generation of round 3 is sealed before the
+   decision. If one is, the run goes on without the arm.
+3. **At most once.**
+4. **Every registered value stays as it is.** There is one exception. If H missed only the bound of 1.25 on evaluator calls, with the right visit totals,
+   then the fault is that bound (`CALLS_MORE`), and only this value may be set anew. It checks a setting and enters no reading.
+5. **The reason and the fix are written down first**, in a dated note in this record, before the new claim.
+
+No strength result exists by then, so no score can influence the choice.
 
 ### Commands of the run
 
@@ -460,8 +525,10 @@ the supervisor have checked the same values, so this confirms and does not gate.
 | Floor, target batch, topk | 2.0, 64, 16 | the same | the same |
 | Resignation threshold | −0.93 | −0.93 | −0.93 |
 | Value mix | 0.0 | 0.5 | 0.0 |
+| Rows on which the loss saw a search value | – | 100% expected, at least 98% | – |
+| Value loss against A-448's | – | more than 0.00001 apart | – |
 | Evaluator calls against F-447 | about 1 | about 1 | 1.7 to 2.1 expected |
-| Elapsed seconds, undisturbed | about 387 | about 387 | about 650 |
+| Elapsed seconds, undisturbed (from VO's and VN's code, so probably too high) | about 387 | about 387 | about 650 |
 
 A-448 and B-448 start from the same net, openings and seeds, and B changes only the training. So their games should be the same. A difference is
 written down and explained before any arm is read.
@@ -485,8 +552,9 @@ VO's `stock` panel, VN's run and panel, VK and VM are not read by VP. (VO's own 
 ## Recovery
 
 - **A pause or a crash:** `resume` continues at the first unsealed job, whichever line it belongs to.
-- **A terminal stop:** VO's files are never written to. A corrected run forks F-447 again into a new `VP-<date>` directory under a new
-  permit.
+- **A terminal stop:** VO's files are never written to. Under [the restart rule](#the-restart-rule) a corrected run forks F-447 again into a new
+  `VP-<date>` directory under a new permit. Any other new run needs its own registration. The main line is then A from its last sealed generation. Such a
+  run has no end seal, and VP's own parent check accepts only a sealed parent, so the next run's code has to bind that generation by its receipt.
 - **After the run**, `verify` prints for every line the generation from which it can be continued.
 - **If an adopted change turns out wrong later**, A-495 stays on disk as the unchanged main line. It is kept until the next run has been read.
 
@@ -494,14 +562,20 @@ VO's `stock` panel, VN's run and panel, VK and VM are not read by VP. (VO's own 
 
 - **A is not exactly F continued.** Its resignation threshold is tighter, its rows carry no Stockfish labels, and the code is newer. All three hold
   for every line, so they do not touch B − A or H − A. They do touch A's progress over F.
+- **What is newer in the code since VO's revision.** Bookkeeping during play (#2062, #2083), faster reading of the shards (#2081), a leaf's input planes
+  written once (#2085), tablebase probes in C (#2086), and the scan for decided games and the resignation check on the native board (#2092). Each was
+  merged with a check that games and rows stay the same. Besides these: no Stockfish labels (#2088) and no resume files (#2091). This list is
+  as of 2026-12-21, and the launch note adds what is merged later. So VP's seconds a generation cannot be compared with VO's.
+- **H's cost ratio of 1.69 comes from VN's and VO's code.** If the part of a generation that does not depend on the searches shrinks, the ratio rises, and H's 29
+  generations take longer than A's 48. The time match absorbs that by reading H at an earlier generation.
 - **B changes two things at once:** what the value target says, and how noisy it is. The head's rate and the value weight were tuned for the
   noisier target. The run does not separate these.
 - **B's games change too.** After its first generation, B's own net plays them. Its rates of resignation, its game length and its draws may move.
 - **H differs from A in searches, in process count and in the sharpness of its policy targets.** At a fixed `c_scale` more visits make a sharper
   target. No line isolates one of these.
 - **Equal time holds at the last of the four nets.** H's nets lie further apart in time, so averaged over the four H has had a little less time than A.
-- **Elapsed time is this machine's.** In VO, other jobs slowed some generations to twice their time and more. The interleaving spreads such hours over the
-  lines, but not perfectly.
+- **Elapsed time is this machine's.** In VO, other jobs slowed some generations to twice their time and more. They are
+  [ruled out here](#other-work-while-the-run-is-live), and the interleaving spreads what is left over the lines, but not perfectly.
 - **The new openings are of one kind:** 8 human moves, evaluated at 0 to +59. The old book also had 2-move lines and more one-sided ones. All lines
   play the same openings.
 - **VO's second panel is not read here.** It plays M and F with the old search, and it was still running when this was written. By VO's rule it does not
@@ -541,4 +615,5 @@ Wall limit: 96 hours from the claim. The design note estimated 14.5 hours for th
   any tighter threshold on the games that were played on. The extra length assumes that resigned games would have gone on like those.
 - **B's shares of rows:** the training step's own `prepare_targets` on F's sealed rows.
 - **The Stockfish comparison of values:** the design note of 2026-12-21, exploratory and not registered.
-- **The better targets of 200 searches:** the CPU check of 2026-12-21, 797 positions, exploratory.
+- **The targets of 200 searches:** the [CPU check](2026-12-21-net-size-and-search-budget-cpu-checks.md) of 2026-12-21, 797 positions, exploratory. Its
+  word is unresolved.
