@@ -224,6 +224,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `VLStopAtPending` | check | false | `UseVL` on one GPU only. On: one batch in flight, ended by the first leaf that is already waiting in it, so no leaf is evaluated or counted twice; `VLGather` is then a cap that is rarely reached. For small node budgets: many small batches, so far fewer nodes per second (see below). | search helper |
 | `MaxBatch` | spin 64..8192 | 1024 | GPU evaluator batch. | evaluator |
 | `EvalCacheEntries` | spin 0..1048576 | 0 | Eval cache entries; 0 = off. Keep 0 on a GPU (section 9). | evaluator |
+| `GumbelLeafCache` | spin 0..1048576 | 0 | Classic Gumbel search only: entries of a cache of network results kept across moves; 0 = off. Answers a leaf whose input the same network already evaluated; the search is the same, the network sees fewer rows. Emptied when the network changes. | no |
 | `MultiPV` | spin 1..256 | 1 | Number of `info` lines (PVs) reported. | no |
 | `UCI_ShowWDL` | check | false | Add `wdl` to `info` lines. | no |
 | `MoveOverheadMs` | spin 0..5000 | 30 | Subtracted from every deadline; in clock games the answer, including the watchdog's last-moment answer, is out this long before the clock runs out (sections 5 and 8). | no |
@@ -301,7 +302,7 @@ to the setting depends on the option:
 
 | Options | A value outside the range | A value that does not parse |
 |---|---|---|
-| `Hash`, `Threads`, `SearchWalkers`, `LeafGather`, `VLGather`, `MaxBatch`, `EvalCacheEntries`, `MultiPV`, `MoveOverheadMs`, `RPGOpenVPA`, `RPGMinVPA`, `RPGMinKeep` | clamped to the nearest bound, then applied: `info string Hash 512 is below the advertised minimum 1024; using 1024` | ignored: `info string Hash: 'abc' is not an integer; ignored` |
+| `Hash`, `Threads`, `SearchWalkers`, `LeafGather`, `VLGather`, `MaxBatch`, `EvalCacheEntries`, `GumbelLeafCache`, `MultiPV`, `MoveOverheadMs`, `RPGOpenVPA`, `RPGMinVPA`, `RPGMinKeep` | clamped to the nearest bound, then applied: `info string Hash 512 is below the advertised minimum 1024; using 1024` | ignored: `info string Hash: 'abc' is not an integer; ignored` |
 | `ClockBatchMarginSigmas` | below 0 is clamped: `info string ClockBatchMarginSigmas -1.0 is below 0; using 0.0` | kept: `... is not a number; keeping ...` |
 | The search options: `PolicyTemperature`, `CScale`, `CVisit`, `CScaleRoot`, `CVisitRoot`, `QVisitExpRoot`, `HalvingDiv`, `Topk`, `QSpreadFloor`, `InteriorRawValue`, `GumbelScale`, `RepetitionDraw`, `ChunkSims`, `VLossWeight`, `MinibatchSize`, `CPuct`, `CPuctFactor`, `CPuctBase`, `FpuReduction` | refused, the current value kept: `info string Topk: 1 is out of range [2, 256]; keeping 32` | kept: `info string Topk: 'abc' is not an integer; keeping 32` (spin), `info string PolicyTemperature: 'abc' is not a number; keeping 1.0` (string), `info string RepetitionDraw: 'bogus' is not one of any_twofold / in_tree_twofold; keeping any_twofold` (combo), `... expected true/false, got 'abc'; keeping False` (check) |
 | `RPGOpenBudgetFrac` | refused, kept: `... is not a number in (0, 1]; keeping 0.5` | the same |

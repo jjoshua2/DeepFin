@@ -89,6 +89,7 @@ from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits as _wdl_to
 from chess_anti_engine.mcts.sampling import sample_action_with_temperature
 from chess_anti_engine.utils.numpy_helpers import softmax_1d as _softmax
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
+from chess_anti_engine.mcts import leaf_cache as _leaf_cache
 from chess_anti_engine.moves import POLICY_SIZE
 
 
@@ -253,11 +254,16 @@ _DELETED_Q_VISIT_FLOOR = -1.0
 #   q_visit_exp, q_global_scale, q_visit_floor,
 #   halving_div, c_visit_root, c_scale_root, q_visit_exp_root, vloss_mode,
 #   q_spread_floor, interior_raw_value
+#   leaf_cache, leaf_cache_token, leaf_cache_tb_pieces
+# (the last three are `leaf_cache.start_args`'s, or (None, 0, 0): no cache)
 _StartGumbelTrailingArgs = tuple[
     int, int, int, NDArray[np.uint8] | None,
     float, int, float,
     int, float, float, float, int, float, bool,
+    object, int, int,
 ]
+_LeafCacheArgs = tuple[object, int, int]
+_NO_LEAF_CACHE: _LeafCacheArgs = (None, 0, 0)
 
 
 def _start_gumbel_trailing_args(
@@ -267,13 +273,17 @@ def _start_gumbel_trailing_args(
     target_batch: int,
     vloss_mode: int,
     rel_buf: NDArray[np.uint8] | None,
+    leaf_cache: _LeafCacheArgs | None = None,
 ) -> _StartGumbelTrailingArgs:
-    """The twelve trailing positional args both `start_gumbel_sims` sites pass.
+    """The trailing positional args both `start_gumbel_sims` sites pass. The
+    last three are the cross-ply leaf cache's (``leaf_cache``), or
+    ``(None, 0, 0)`` with it off, which the C reads as "no cache" (always
+    passed, like the floor: ext_check requires GSS_LEAF_CACHE_ARG).
 
     ⚑ ONE definition on purpose, and the duplication it replaces is why.
     `run_gumbel_root_many_c` starts the C state machine from TWO places -- the
     pipelined 2-group path (`_trees[g].start_gumbel_sims`) and the sequential
-    path (`tree.start_gumbel_sims`) -- and the block is twelve positional
+    path (`tree.start_gumbel_sims`) -- and the block is seventeen positional
     arguments, three of which are the deleted descent q-knobs pinned at their
     former defaults (see the `_DELETED_Q_*` note above) while the rest are live.
     A dropped or reordered argument silently shifts every one that follows.
@@ -287,6 +297,7 @@ def _start_gumbel_trailing_args(
     pipeline. Building the tuple in one place makes a single observation of the
     sequential site cover both by construction.
     """
+    cache, token, tb_pieces = _NO_LEAF_CACHE if leaf_cache is None else leaf_cache
     return (
         int(vloss_weight),
         int(target_batch),
@@ -312,6 +323,9 @@ def _start_gumbel_trailing_args(
         # Always passed, like the floor: ext_check requires
         # GSS_INTERIOR_RAW_VALUE_ARG.
         bool(cfg.interior_raw_value),
+        cache,
+        int(token),
+        int(tb_pieces),
     )
 
 
@@ -1183,6 +1197,7 @@ def run_gumbel_root_many_c(
     target_batch: int = 0,
     vloss_weight: int = 0,
     vloss_mode: int = 0,
+    leaf_cache_entries: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
@@ -1218,6 +1233,7 @@ def run_gumbel_root_many_c(
     target_batch: int = 0,
     vloss_weight: int = 0,
     vloss_mode: int = 0,
+    leaf_cache_entries: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
@@ -1252,6 +1268,7 @@ def run_gumbel_root_many_c(
     target_batch: int = 0,
     vloss_weight: int = 0,
     vloss_mode: int = 0,
+    leaf_cache_entries: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
@@ -1345,6 +1362,20 @@ def run_gumbel_root_many_c(
         Flipping the default is data-affecting -- it changes every stored
         policy target -- so it needs its own ledger entry; see
         ``docs/rl_loop_audit.md`` C17.
+
+    ``leaf_cache_entries``
+        Capacity of the cross-ply leaf cache (``mcts/leaf_cache.py``,
+        ``LeafEvalCache`` in ``_mcts_tree.c``). 0 (default) = off: the C search
+        is handed exactly the arguments it always was. > 0: leaves whose
+        encoded input the same network evaluated in an earlier search (or
+        earlier in this one) are answered from the cache, kept per network and
+        bound to its identity on every call, so a net swap can never be served
+        stale results. EXECUTION-ONLY: a hit keeps its place in the batch and
+        only loses its row, so with an evaluator that gives a row the same
+        output in any batch the search is identical with the cache on or off,
+        at every ``target_batch``; the evaluator sees fewer rows, and no
+        forward at all for a batch the cache answers whole. Refused with
+        ``cfg.compute_relations`` (the relations rows are not digested).
     """
   # Fail fast on a stale compiled extension at the shared C-path entry, so EVERY
   # consumer (selfplay/training + eval call this directly, not just UCI) gets a clear
@@ -1419,6 +1450,23 @@ def run_gumbel_root_many_c(
             "(the FPU for unvisited children) with legacy virtual-loss pessimism "
             "(play-path audit 2026-08-03, F4). Use vloss_mode=0 until the C "
             "parent branch is mirrored."
+        )
+    if type(leaf_cache_entries) is not int or leaf_cache_entries < 0:
+        raise ValueError(f"leaf_cache_entries must be a non-negative integer, got {leaf_cache_entries!r}")
+    if leaf_cache_entries and cfg.compute_relations:
+        raise ValueError(
+            "run_gumbel_root_many_c: the leaf cache digests the encoded rows only, not the relations rows "
+            "compute_relations sends beside them; turn one of the two off"
+        )
+
+    def _leaf_cache_args(transport: str) -> _LeafCacheArgs | None:
+        # Read on EVERY call: the token binds this search's results to the
+        # network the evaluator runs NOW (see mcts/leaf_cache.py).
+        if not leaf_cache_entries:
+            return None
+        return _leaf_cache.start_args(
+            eval_impl, capacity=leaf_cache_entries, policy_temp=float(getattr(cfg, "policy_temp", 1.0)),
+            transport=transport, tb_probe=tb_probe,
         )
     _t_init = 0.0
     _t_prepare = 0.0
@@ -2045,6 +2093,7 @@ def run_gumbel_root_many_c(
 
   # Start both groups
         _n_leaves: list[int | None] = [None, None]
+        _pipe_leaf_args = _leaf_cache_args("dense")
         _tp0 = _time.perf_counter()
         for g in range(2):
             idx = _grp[g]
@@ -2066,12 +2115,12 @@ def run_gumbel_root_many_c(
                 cast(_EncodeBuffer, _enc_bufs[g]),
               # Shared with the sequential site below; see the helper's note --
               # a spy tree cannot reach THIS call (passing `tree` disables the
-              # pipeline), so the twelve trailing args are built once.
+              # pipeline), so the trailing args are built once.
               # `rel_buf=None`: the pipeline is gated off when
               # `cfg.compute_relations` is set.
                 *_start_gumbel_trailing_args(
                     cfg=cfg, vloss_weight=vloss_weight, target_batch=target_batch,
-                    vloss_mode=vloss_mode, rel_buf=None,
+                    vloss_mode=vloss_mode, rel_buf=None, leaf_cache=_pipe_leaf_args,
                 ),
             )
         _t_prepare += _time.perf_counter() - _tp0
@@ -2374,6 +2423,7 @@ def run_gumbel_root_many_c(
         )
         _seq_tree = tree
         assert _seq_tree is not None
+        _seq_leaf_args = _leaf_cache_args("legal_bf16" if _use_legal_bf16 else "dense")
 
         def _start_single(remaining: list[list[int] | None], budget_arr: np.ndarray) -> int | None:
             nonlocal _t_prepare
@@ -2386,11 +2436,11 @@ def run_gumbel_root_many_c(
                 budget_arr, _root_qs_arr,
                 _c_scale, _c_visit, _c_puct, _fpu_reduction, _full_tree,
                 cast(np.ndarray, _enc_buf),
-              # Same twelve trailing args as the group site above, from the same
+              # Same trailing args as the group site above, from the same
               # helper: this is the only one of the two an argument spy can observe.
                 *_start_gumbel_trailing_args(
                     cfg=cfg, vloss_weight=vloss_weight, target_batch=target_batch,
-                    vloss_mode=vloss_mode, rel_buf=_rel_buf,
+                    vloss_mode=vloss_mode, rel_buf=_rel_buf, leaf_cache=_seq_leaf_args,
                 ),
             )
             _t_prepare += _time.perf_counter() - _tp0

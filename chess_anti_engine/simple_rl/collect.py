@@ -213,6 +213,14 @@ class CollectSettings:
     # price of more and smaller network calls. It moves neither the leaf buffer (``required_leaf_rows``) nor the VRAM
     # charge: both follow the largest single request, boards x topk, which is the same at every value.
     gumbel_target_batch: int = 0
+    # Cross-ply leaf cache (mcts/leaf_cache.py; SearchConfig.gumbel_leaf_cache_entries): entries kept per collect
+    # process, 0 (default) = off. > 0: a leaf whose encoded input this process's network evaluated in an earlier
+    # search is answered from the cache instead of the network. EXECUTION-ONLY: a hit keeps its place in its batch and
+    # only loses its row, so the searches, games and rows are the ones the cache-off collect makes (with a forward that
+    # gives a row the same output in any batch); the network sees about a fifth fewer rows. The cache is bound to the
+    # network's identity on every search and emptied when it changes. leaf_cache.DEFAULT_CAPACITY (16,384, ~9.4 MB) holds
+    # about two plies of a 128-board process. Banked per process as ``leaf_cache`` (counter deltas, zero when off).
+    gumbel_leaf_cache_entries: int = 0
     # Games that outlive a generation (selfplay/carry.py). False (default) = off: a collect deals ``games`` openings and
     # plays every one to its end, the last ones on emptying boards. True: every board stays occupied until ``games``
     # games have finished; the unfinished ones go to ``carried/`` and the next collect plays them on with its net. No
@@ -229,6 +237,8 @@ class CollectSettings:
             del out["short_value_horizons"]
         if not self.gumbel_target_batch:
             del out["gumbel_target_batch"]
+        if not self.gumbel_leaf_cache_entries:
+            del out["gumbel_leaf_cache_entries"]
         if not self.carry_games:
             del out["carry_games"]
         return out
@@ -238,10 +248,12 @@ class CollectSettings:
 # (beside search_heads_only, which the older readers handle by name): ``asdict`` of a default-built settings object
 # equals a manifest's recorded settings plus these.
 COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_target_batch": 0,
-                                       "carry_games": False}
+                                       "gumbel_leaf_cache_entries": 0, "carry_games": False}
 # The largest ``gumbel_target_batch``: the C search's own default batch (_mcts_tree.c GSS_GPU_BATCH). A larger one
 # would gather more leaves than any collect has run with.
 MAX_GUMBEL_TARGET_BATCH = 1024
+# The largest leaf cache a collect process may keep: 262,144 entries are ~150 MB per process.
+MAX_GUMBEL_LEAF_CACHE_ENTRIES = 262_144
 
 
 def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -251,6 +263,8 @@ def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     out = {k: asdict(v) for k, v in cfg.items()}
     if "game" in out and not out["game"].get("short_value_horizons"):
         out["game"].pop("short_value_horizons", None)
+    if "search" in out and not out["search"].get("gumbel_leaf_cache_entries"):
+        out["search"].pop("gumbel_leaf_cache_entries", None)
     return out
 
 
@@ -328,6 +342,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         gumbel_q_spread_floor=float(settings.q_spread_floor),
         gumbel_vloss_weight=int(settings.vloss_weight),
         gumbel_target_batch=int(settings.gumbel_target_batch),
+        gumbel_leaf_cache_entries=int(settings.gumbel_leaf_cache_entries),
         gumbel_scale=float(settings.root_noise_scale),
         gumbel_scale_after=float(settings.root_noise_after),
         gumbel_scale_decay_start_move=int(settings.root_noise_decay_start_move),
@@ -790,6 +805,10 @@ def validate_settings(settings: CollectSettings) -> None:
     if type(settings.gumbel_target_batch) is not int or not 0 <= settings.gumbel_target_batch <= MAX_GUMBEL_TARGET_BATCH:
         raise ValueError(f"gumbel_target_batch must be an integer in 0..{MAX_GUMBEL_TARGET_BATCH}, got "
                          f"{settings.gumbel_target_batch!r}")
+    if (type(settings.gumbel_leaf_cache_entries) is not int
+            or not 0 <= settings.gumbel_leaf_cache_entries <= MAX_GUMBEL_LEAF_CACHE_ENTRIES):
+        raise ValueError(f"gumbel_leaf_cache_entries must be an integer in 0..{MAX_GUMBEL_LEAF_CACHE_ENTRIES}, got "
+                         f"{settings.gumbel_leaf_cache_entries!r}")
     from chess_anti_engine.selfplay.resign import DEFAULT_RESIGN_FALSE_MAX, validate_resign_options
 
     validate_resign_options(threshold=settings.resign_threshold, consecutive=settings.resign_consecutive,
@@ -2043,6 +2062,13 @@ def _tt_counters() -> dict[str, int] | None:
     return None if reader is None else {k: int(v) for k, v in reader().items()}
 
 
+def _leaf_cache_counters() -> dict[str, int]:
+    """The C search's process-cumulative leaf-cache counters (all zero while the cache is off)."""
+    from chess_anti_engine.mcts.leaf_cache import counters
+
+    return counters()
+
+
 def _counter_delta(before: dict[str, int] | None, after: dict[str, int] | None) -> dict[str, int] | None:
     """``after - before`` per key; null when either side is null; refused if the keys changed."""
     if before is None or after is None:
@@ -2136,6 +2162,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
 
     flushes_before = buffer_full_flushes()
     rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
+    leaf_cache_before = _leaf_cache_counters()
     model_sha = sha256_file(checkpoint)
     journal = _Journal(proc_dir / JOURNAL)
     from chess_anti_engine.simple_rl.common import STOP_FILE
@@ -2360,6 +2387,9 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             # process-cumulative). tt_stats is null on a build without tt_stats().
             "repetition_reuse": _counter_delta(rep_before, repetition_reuse_counts()),
             "tt_stats": _counter_delta(tt_before, _tt_counters()),
+            # The cross-ply leaf cache's counters over THIS process's play (zero when it is off): hits are the
+            # leaf rows the network did not see, hits / leaves the share saved (mcts/leaf_cache.py).
+            "leaf_cache": _counter_delta(leaf_cache_before, _leaf_cache_counters()),
             "leaf_rows_required": required_leaf_rows(settings), **evaluator_graph_record(evaluator),
             **({"search_heads_only_realised": True} if heads_only else {}),
             # Where it played: the device it was assigned (proc_device) and the one its
@@ -2646,6 +2676,7 @@ def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, 
         "buffer_full_flushes": int(sum(int(r["buffer_full_flushes"]) for r in records)),
         "repetition_reuse": _sum_counter_records(records, "repetition_reuse"),
         "tt_stats": _sum_counter_records(records, "tt_stats"),
+        "leaf_cache": _sum_counter_records(records, "leaf_cache"),
         "play_batch_games": sum(int(r["play_batch_games"]) for r in records),
         "seeds": [int(r["seed"]) for r in records],
         "game_resumes": {str(r["proc"]): r.get("resumes", []) for r in records if r.get("resumes")},
@@ -3033,6 +3064,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # from an attempt made before they were banked, or no tt_stats()).
     stats["repetition_reuse"] = tally["repetition_reuse"]
     stats["tt_stats"] = tally["tt_stats"]
+    stats["leaf_cache"] = tally["leaf_cache"]
     write_json_atomic(gen_dir / STATS, stats)
     if stats["buffer_full_flushes"] > 0:
         why = (f"{stats['buffer_full_flushes']} buffer-full flush(es) -- the evaluator's max batch is below the "

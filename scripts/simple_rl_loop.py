@@ -210,6 +210,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         repetition_draw=a.repetition_draw,
         q_spread_floor=a.q_spread_floor,
         vloss_weight=a.vloss_weight, gumbel_target_batch=a.gumbel_target_batch,
+        gumbel_leaf_cache_entries=a.gumbel_leaf_cache_entries,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
         root_noise_decay_start_move=a.root_noise_decay_start_move,
@@ -572,6 +573,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "short_value_horizons": "", "w_short_value": 0.0, "short_value_horizon": 8,
                        # Every run before --gumbel-target-batch searched with the C default batch.
                        "gumbel_target_batch": 0,
+                       # Every run before --gumbel-leaf-cache-entries evaluated every leaf on the network.
+                       "gumbel_leaf_cache_entries": 0,
                        # Every run before --carry-games played each generation's games to their end.
                        "carry_games": False}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
@@ -1034,6 +1037,13 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="leaves one search call gathers over all its games before they are evaluated (SearchConfig."
                         "gumbel_target_batch): 0 (default) = the C search's 1024, which spans several visits of a "
                         "halving round; smaller = fresher tree, more and smaller network calls; 1 = every visit")
+    c.add_argument("--gumbel-leaf-cache-entries", type=int, default=0, metavar="N",
+                   help="cross-ply leaf cache per collect process (SearchConfig.gumbel_leaf_cache_entries, "
+                        "mcts/leaf_cache.py): 0 (default) = off. N > 0 answers a leaf whose encoded input this "
+                        "process's network already evaluated (about a fifth of the leaves; 16384 holds two plies "
+                        "of 128 boards) instead of sending it to the network. The search is unchanged for a forward "
+                        "that gives a row the same output in any batch; on a GPU a cached answer carries the "
+                        "numerics of the batch it was computed in. Banked per process as stats leaf_cache")
     c.add_argument("--temp-start", type=float, default=0.5, help="move temperature on the first ply after the book")
     c.add_argument("--temp-floor", type=float, default=0.1)
     c.add_argument("--temp-decay-plies", type=int, default=10)

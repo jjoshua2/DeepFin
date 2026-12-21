@@ -344,6 +344,12 @@ _INTENTIONALLY_NOT_CONFIGURABLE: dict[str, str] = {
         "direct-caller research knob (simple RL loop, #1581); not a yaml key, "
         "the worker keeps the GumbelConfig default any_twofold"
     ),
+    "gumbel_leaf_cache_entries": (
+        "direct-caller EXECUTION-ONLY knob (simple RL collect / UCI, "
+        "mcts/leaf_cache.py): the same search with or without it, fewer rows "
+        "for the network. Not a yaml key; the worker keeps it off (0). Proved "
+        "by execution in tests/test_gumbel_leaf_cache.py"
+    ),
     "gumbel_q_spread_floor": (
         "direct-caller research knob (simple RL loop, #1582); not a yaml key, "
         "the worker keeps the GumbelConfig default 1e-8"
@@ -386,6 +392,10 @@ _GATE_EVAL_NOT_SET: dict[str, str] = {
     "gumbel_q_spread_floor": (
         "not a TrialConfig/yaml knob (#1582); gate/eval keeps the same default "
         "1e-8 that production selfplay runs"
+    ),
+    "gumbel_leaf_cache_entries": (
+        "execution-only and not a TrialConfig/yaml knob; gate/eval keeps the "
+        "cache off, as production selfplay does"
     ),
 }
 

@@ -90,6 +90,8 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         "GSS_Q_SPREAD_FLOOR_ARG",
         # ... and the trailing interior_raw_value after it
         "GSS_INTERIOR_RAW_VALUE_ARG",
+        # ... and the cross-ply leaf cache's three after that (mcts/leaf_cache.py)
+        "GSS_LEAF_CACHE_ARG", "LeafEvalCache", "leaf_cache_counters", "LEAF_CACHE_WAYS", "LEAF_CACHE_MAX_CAPACITY",
         # batch_descend_puct[_tb] take the trailing stop_at_pending
         # (mcts/puct_tb.py descend_until_pending)
         "PUCT_STOP_AT_PENDING_ARG",

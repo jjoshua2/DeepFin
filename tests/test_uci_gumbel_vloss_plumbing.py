@@ -42,7 +42,7 @@ _SEARCH_LAUNCH_CALLS = {
 }
 
 
-def _bare_worker(*, vloss_weight: int, minibatch: int = 0) -> SearchWorker:
+def _bare_worker(*, vloss_weight: int, minibatch: int = 0, leaf_cache: int = 0) -> SearchWorker:
     """A SearchWorker carrying only what ``_run_gumbel_chunk`` reads.
 
     ``__init__`` wants a real evaluator and a compiled-extension ABI check; the
@@ -62,6 +62,7 @@ def _bare_worker(*, vloss_weight: int, minibatch: int = 0) -> SearchWorker:
     w._last_gumbel_action_idx = None
     w._minibatch_size = int(minibatch)
     w._vloss_weight = int(vloss_weight)
+    w._gumbel_leaf_cache_entries = int(leaf_cache)
     # Mirrors `SearchWorker.__init__`'s unconditional default. NOT a `getattr`
     # fallback at the read site: the real search must never quietly substitute a
     # noise scale nobody set, so 0.0 lives at construction on both sides.
@@ -243,3 +244,13 @@ def test_the_play_constants_are_todays_engine_behaviour() -> None:
     """Introducing the constants must not have moved the numbers."""
     assert PLAY_SEARCH_VLOSS_WEIGHT == 3  # lc0 default, walker mode since 2026-04
     assert PLAY_SEARCH_TARGET_BATCH == 0  # UCI MinibatchSize default = GSS_GPU_BATCH
+
+
+def test_the_leaf_cache_knob_reaches_the_search(monkeypatch: Any) -> None:
+    """UCI ``GumbelLeafCache`` -> ``set_gumbel_leaf_cache_entries`` -> the C runner's ``leaf_cache_entries``,
+    the worker's value (not a literal), 0 included."""
+    assert _capture_chunk_kwargs(monkeypatch, _bare_worker(vloss_weight=3, leaf_cache=4096))["leaf_cache_entries"] == 4096
+    assert _capture_chunk_kwargs(monkeypatch, _bare_worker(vloss_weight=3))["leaf_cache_entries"] == 0
+    worker = _bare_worker(vloss_weight=3)
+    worker.set_gumbel_leaf_cache_entries(777)
+    assert _capture_chunk_kwargs(monkeypatch, worker)["leaf_cache_entries"] == 777

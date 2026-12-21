@@ -569,6 +569,7 @@ def test_collect_setting_reaches_the_game_config_and_the_default_records_nothing
     assert "short_value_horizons" not in record["game"]
     full = {k: dataclasses.asdict(v) for k, v in cfg.items()}
     del full["game"]["short_value_horizons"]
+    del full["search"]["gumbel_leaf_cache_entries"]                 # the leaf cache's off value, left out too
     assert record == full                                           # nothing else is left out
 
     on = CollectSettings(games=4, short_value_horizons="4,8")
