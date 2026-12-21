@@ -265,7 +265,7 @@ def trained_row_metrics(*, run_dir: Path, generation: int, gens: list[int], hold
     for g in gens:
         if samples is not None:
             # Recheck the sealed reference and every source file after training. The unmodified rows
-            # already passed eager validation in the same gather that supplied the trainer.
+            # already passed content validation of the fields they hold in the same gather that supplied the trainer.
             verify_stage(run_dir, g, "collect")
         shards = generation_shards(Path(run_dir) / f"gen_{g:04d}" / "collect")
         ids = [shard_row_meta(s)["game_id"] for s in shards]

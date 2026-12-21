@@ -27,6 +27,7 @@ import math
 import os
 import shutil
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -3270,18 +3271,88 @@ def shard_row_meta(shard: Path) -> dict[str, np.ndarray]:
         return {k: z[k] for k in z.files}
 
 
+def _declare(arrs: dict[str, Any], keys: tuple[str, ...] | None) -> dict[str, Any]:
+    """Row count, dtypes and row shapes of the opened shard ``arrs``' ``keys`` (None: every field)."""
+    wanted = (lambda k: True) if keys is None else (lambda k: k in keys or str(k).startswith("_"))
+    return {"n": int(arrs["x"].shape[0]), "x_planes": int(arrs["x"].shape[1]),
+            "policy_size": int(arrs["policy_target"].shape[1]),
+            "fields": {k: (np.dtype(v.dtype), tuple(int(d) for d in v.shape[1:]))
+                       for k, v in arrs.items() if wanted(k) and not str(k).startswith("_")},
+            "metadata": {k: np.asarray(v) for k, v in arrs.items() if wanted(k) and str(k).startswith("_")},
+            "order": [k for k in arrs if wanted(k)]}
+
+
 def _shard_declaration(shard: Path, keys: tuple[str, ...] | None) -> dict[str, Any]:
     """Row count, dtypes and row shapes of a shard's ``keys`` (None: every field), without reading its rows."""
     from chess_anti_engine.replay.shard import open_shard_arrays
 
-    wanted = (lambda k: True) if keys is None else (lambda k: k in keys or str(k).startswith("_"))
     with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _meta):
-        return {"n": int(arrs["x"].shape[0]), "x_planes": int(arrs["x"].shape[1]),
-                "policy_size": int(arrs["policy_target"].shape[1]),
-                "fields": {k: (np.dtype(v.dtype), tuple(int(d) for d in v.shape[1:]))
-                           for k, v in arrs.items() if wanted(k) and not str(k).startswith("_")},
-                "metadata": {k: np.asarray(v) for k, v in arrs.items() if wanted(k) and str(k).startswith("_")},
-                "order": [k for k in arrs if wanted(k)]}
+        return _declare(arrs, keys)
+
+
+class DecodeScratch:
+    """One reader thread's reusable decode buffer for :func:`read_shard_fields`.
+
+    A shard's fields are decoded straight into views of one byte buffer that is kept from shard to shard, so its pages
+    are faulted in once per thread instead of once per shard (a fresh 250 MB ``x`` per shard is most of a decode).
+    The arrays it hands out are valid until its next use: only for a caller that copies them out at once."""
+
+    def __init__(self) -> None:
+        self._buf = np.empty(0, dtype=np.uint8)
+
+    def views(self, specs: Sequence[tuple[np.dtype, tuple[int, ...]]]) -> list[np.ndarray]:
+        sizes = [-(-int(dt.itemsize * math.prod(shape)) // 64) * 64 for dt, shape in specs]
+        if self._buf.size < sum(sizes):
+            self._buf = np.empty(0, dtype=np.uint8)   # the old pages go before the new ones arrive
+            self._buf = np.empty(sum(sizes), dtype=np.uint8)
+        out, at = [], 0
+        for (dt, shape), size in zip(specs, sizes, strict=True):
+            nbytes = int(dt.itemsize * math.prod(shape))
+            out.append(self._buf[at:at + nbytes].view(dt).reshape(shape))
+            at += size
+        return out
+
+
+def _decode_fields(arrs: dict[str, Any], keys: tuple[str, ...] | None,
+                   scratch: DecodeScratch | None = None) -> dict[str, np.ndarray]:
+    """The opened shard's ``keys`` (None: every field) that it holds, decoded and content-validated.
+
+    Only these fields are decoded; ``validate_arrays`` then runs every content check that reads one of them (with the
+    flags those checks need) and only the declaration checks on the rest, which stay undecoded. The codec guard, the
+    producer seal and the declaration checks of the lazy open run before, as on every shard read. The other fields'
+    bytes were validated in full by the writer (``prune_storage_arrays`` runs ``validate_arrays`` before a shard is
+    written), and the generation's sealed digest proves they have not changed since, wherever a reader checks it (the
+    window and the read-ahead do: ``learn.verify_window_shards`` / ``ReadAhead._read_rows``). With ``scratch`` the fields are decoded
+    into its buffer (same bytes: zarr decodes each whole chunk straight into the destination either way)."""
+    from chess_anti_engine.replay.shard import validate_arrays
+
+    names = [k for k in arrs if not str(k).startswith("_") and (keys is None or k in keys)]
+    mixed = dict(arrs)
+    # Into the reused buffer only where every element is written: zarr leaves a missing chunk untouched when the
+    # array has no fill value, which there would show the previous shard's bytes.
+    direct = [k for k in names if scratch is not None and getattr(arrs[k], "order", None) == "C"
+              and hasattr(arrs[k], "get_basic_selection") and getattr(arrs[k], "fill_value", None) is not None]
+    views = scratch.views([(np.dtype(arrs[k].dtype), tuple(int(d) for d in arrs[k].shape)) for k in direct]) \
+        if scratch is not None else []
+    for k, view in zip(direct, views, strict=True):
+        arrs[k].get_basic_selection(Ellipsis, out=view)
+        mixed[k] = view
+    for k in names:
+        if k not in direct:
+            mixed[k] = np.asarray(arrs[k])
+    # The requested keys, not only the ones present: a requested value the shard lacks must still meet the
+    # orphan-flag scan (its flag set, the value missing), even when the flag itself is not requested.
+    validate_arrays(mixed, content=None if keys is None else keys)
+    return {k: mixed[k] for k in names}
+
+
+def read_shard_fields(shard: Path, keys: tuple[str, ...] | None,
+                      scratch: DecodeScratch | None = None) -> dict[str, np.ndarray]:
+    """:func:`_decode_fields` of ``shard`` (the lean read :func:`gather_rows` and :func:`load_shard` use)."""
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _meta):
+        return _decode_fields(arrs, keys, scratch)
 
 
 @dataclass(frozen=True)
@@ -3295,17 +3366,58 @@ class LoadedShard:
 
 
 def load_shard(shard: Path, keys: tuple[str, ...] | None) -> LoadedShard:
-    from chess_anti_engine.replay.shard import load_shard_arrays
+    from chess_anti_engine.replay.shard import open_shard_arrays
 
-    declaration = _shard_declaration(shard, keys)
-    arrays, _ = load_shard_arrays(shard, lazy=False, validate=True)
-    return LoadedShard(keys, shard_row_meta(shard), declaration,
-                       {k: v for k, v in arrays.items() if k in declaration["fields"]})
+    with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _meta):
+        declaration = _declare(arrs, keys)
+        arrays = _decode_fields(arrs, keys)
+    return LoadedShard(keys, shard_row_meta(shard), declaration, arrays)
+
+
+SHARD_READ_THREADS_ENV = "CAE_SHARD_READ_THREADS"
+# Shards :func:`gather_rows` reads at once (decode, validate, copy); 1 reads them in order on the calling thread.
+# Serial is the measured best on the production host: a 12-shard, 137k-row window (13 fields) took a median 4.9 s on
+# 1 thread, 5.5 s on 2, 6.4 s on 3 and 7.9 s on 4. numcodecs' Blosc does release the GIL, but off the main thread it
+# decodes on one internal thread instead of eight, and the rest is first-touch page faults of the window, which do
+# not scale across threads here. Kept as a knob for hosts where that differs. Each extra thread holds its own decode
+# buffer (one shard's requested fields: ~0.26 GB of peak memory per thread on a VO window), so 3+ threads exceed the
+# old path's peak. Read from the process environment: a change needs the learn process started with it.
+DEFAULT_SHARD_READ_THREADS = 1
+
+
+def shard_read_threads(threads: int | None = None) -> int:
+    """``threads``, else ``$CAE_SHARD_READ_THREADS``, else :data:`DEFAULT_SHARD_READ_THREADS`; at least 1."""
+    if threads is None:
+        raw = os.environ.get(SHARD_READ_THREADS_ENV, "").strip()
+        if raw:
+            if not (raw.isascii() and raw.isdigit()):
+                raise ValueError(f"{SHARD_READ_THREADS_ENV}={raw!r} is not a plain positive integer")
+            threads = int(raw)
+        else:
+            threads = DEFAULT_SHARD_READ_THREADS
+    if int(threads) < 1:
+        raise ValueError(f"shard read threads must be >= 1, got {threads}")
+    return int(threads)
+
+
+def _copy_rows(dst: np.ndarray, offset: int, src: np.ndarray, idx: np.ndarray | None) -> None:
+    """``dst[offset:offset + k] = src if idx is None else src[idx]``, without the intermediate ``src[idx]``."""
+    k = int(src.shape[0]) if idx is None else int(idx.size)
+    view = dst[offset:offset + k]
+    if idx is None:
+        view[...] = src
+    elif src.dtype == dst.dtype and src.shape[1:] == dst.shape[1:]:
+        # Same bytes as the assignment of ``src[idx]`` (a pure copy, no cast). ``mode="clip"`` only so numpy
+        # writes straight into ``out`` instead of buffering it: ``idx`` is in range (the caller checks the row count).
+        np.take(src, idx, axis=0, out=view, mode="clip")
+    else:
+        view[...] = src[idx]
 
 
 def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
                 keys: tuple[str, ...] | None = None, pack: Sequence[bool] | None = None,
-                loaded: dict[Path, LoadedShard] | None = None) -> list[dict[str, Any]]:
+                loaded: dict[Path, LoadedShard] | None = None, threads: int | None = None,
+                timing: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Fill each group's row arrays straight from its shards, in order.
 
     A group is a list of (shard, row mask or None for every row); the result is
@@ -3316,17 +3428,26 @@ def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
     ``pack[i]`` stores group i's ``x`` and ``legal_mask`` bit-packed
     (``packed_rows``: every row verified, exact rebuild per batch).
     A first pass reads only shard declarations (row count, dtype, shape) to
-    preallocate; the second loads each shard once -- eagerly, with the same
-    content validation as any shard read -- copies the wanted rows of the wanted
-    keys into every group that uses it, and drops it. Peak memory is the
-    output plus one shard, instead of about twice the output. A shard in
-    ``loaded`` (read ahead for the same ``keys``) is taken from there, and
-    removed from it, instead of being read."""
-    from chess_anti_engine.replay.shard import load_shard_arrays, zeros_for_storage_field
+    preallocate; the second reads each shard once -- only the ``keys`` fields,
+    with every content check of ``validate_arrays`` that reads them
+    (:func:`read_shard_fields`) -- copies the wanted rows into every group that
+    uses it, and drops it. Shards are read on ``threads`` threads
+    (:func:`shard_read_threads`); each writes only its own rows of the
+    preallocated arrays, so the result does not depend on the thread count, and
+    an error is the first failing shard's in plan order. Peak memory is the
+    output plus one shard's ``keys`` fields per thread. A shard in ``loaded``
+    (read ahead for the same ``keys``) is taken from there, and removed from it,
+    instead of being read. ``timing``, if given, receives the realised thread
+    count, the shards copied (``read_ahead`` of them taken from ``loaded``) and
+    the seconds of the second pass."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from chess_anti_engine.replay.shard import zeros_for_storage_field
     from chess_anti_engine.simple_rl.packed_rows import PACKED_TYPES, PackedMask, PackedPlanes, PackedRowsRefused
 
     if pack is not None and len(pack) != len(groups):
         raise ValueError(f"pack has {len(pack)} entries for {len(groups)} groups")
+    n_threads = shard_read_threads(threads)
 
     loaded = {} if loaded is None else loaded
     if any(ready.keys != keys for ready in loaded.values()):
@@ -3383,25 +3504,53 @@ def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
         for (shard, mask), c in zip(group, counts, strict=True):
             plan.setdefault(shard, []).append((gi, mask, offset))
             offset += c
-    for shard, uses in plan.items():
-        arrays = (loaded.pop(shard).arrays if shard in loaded
-                  else load_shard_arrays(shard, lazy=False, validate=True)[0])
+    # Taken from ``loaded`` here, on the calling thread; each reader pops its own, so a copied shard is dropped.
+    ready = {shard: loaded.pop(shard).arrays for shard in plan if shard in loaded}
+    read_ahead = len(ready)
+    local = threading.local()   # each reader thread's DecodeScratch, dropped with this call
+
+    def fill(shard: Path) -> None:
+        arrays = ready.pop(shard, None)
+        if arrays is None:
+            if not hasattr(local, "scratch"):
+                local.scratch = DecodeScratch()
+            arrays = read_shard_fields(shard, keys, local.scratch)   # copied out below, before its next use
         n = decl[shard]["n"]
-        for gi, mask, offset in uses:
-            out = outs[gi]
+        for k, v in arrays.items():
+            if int(v.shape[0]) != n:
+                raise ValueError(f"{shard}: field {k} has {v.shape[0]} rows, its declaration {n}")
+        for gi, mask, offset in plan[shard]:
+            out: dict[str, Any] = outs[gi]
             first = decl[groups[gi][0][0]]
+            idx = None if mask is None else np.flatnonzero(mask)
             for k, dst in out.items():
                 if str(k).startswith("_"):
                     continue
                 src = arrays[k] if k in arrays else zeros_for_storage_field(
                     k, n=n, x_planes=first["x_planes"], policy_size=first["policy_size"])
-                rows = src if mask is None else np.asarray(src)[mask]
                 if isinstance(dst, PACKED_TYPES):
-                    dst.put(offset, np.asarray(rows), where=str(shard),
-                            src_rows=None if mask is None else np.flatnonzero(mask))
+                    dst.put(offset, src if idx is None else src[idx], where=str(shard), src_rows=idx)
                     continue
-                dst[offset:offset + rows.shape[0]] = rows
+                _copy_rows(dst, offset, src, idx)
         del arrays
+
+    t0 = time.perf_counter()
+    used = min(n_threads, len(plan))
+    if used <= 1:
+        for shard in plan:
+            fill(shard)
+    else:
+        with ThreadPoolExecutor(max_workers=used, thread_name_prefix="gather_rows") as pool:
+            futures = [pool.submit(fill, shard) for shard in plan]
+            try:
+                for future in futures:   # in plan order: the error raised is the first failing shard's
+                    future.result()
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+    if timing is not None:
+        timing.update(threads=max(used, 1), shards=len(plan), read_ahead=read_ahead, seconds=time.perf_counter() - t0)
     return outs
 
 

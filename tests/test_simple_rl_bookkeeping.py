@@ -132,8 +132,8 @@ def test_the_learn_step_gets_the_same_inputs_and_reads_only_the_new_generation(
         _assert_same_inputs(run, ahead)
     ahead = _read(run)
     read: list[str] = []
-    real = shard_mod.load_shard_arrays
-    monkeypatch.setattr(shard_mod, "load_shard_arrays", lambda p, **kw: read.append(str(p)) or real(p, **kw))
+    real = collect_mod.read_shard_fields   # gather_rows' one shard read (lean: the window's fields only)
+    monkeypatch.setattr(collect_mod, "read_shard_fields", lambda p, *a: read.append(str(p)) or real(p, *a))
     learn.load_window(run, 4, SETTINGS, ahead=ahead)
     assert len(read) == 2
     assert all("gen_0004" in p for p in read)

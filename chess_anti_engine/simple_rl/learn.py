@@ -906,8 +906,14 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings, *,
     # Replay alone also takes independent copies of the sampled source rows, before any target
     # transformation. Separate groups preserve per-source dtypes and missing-field defaults.
     groups = [train_group, holdout_group, *sample_groups]
+    gathered: dict[str, Any] = {}
     train, holdout, *samples = gather_rows(groups, keys=window_keys(settings), loaded=loaded,
-                                           pack=[bool(settings.pack_window)] + [False] * (len(groups) - 1))
+                                           pack=[bool(settings.pack_window)] + [False] * (len(groups) - 1),
+                                           timing=gathered)
+    # The log only (what gather_rows realised): nothing recorded depends on the thread count.
+    print(f"[simple_rl] generation {generation}: window rows: {gathered['shards']} shards "
+          f"({gathered['read_ahead']} read ahead) copied on {gathered['threads']} thread(s) in "
+          f"{gathered['seconds']:.1f} s", flush=True)
     if replay_samples is not None:
         for g, pick, arrays in zip(gens, sample_indices, samples, strict=True):
             replay_samples[g] = (pick, {k: v for k, v in arrays.items() if k not in TARGET_SOURCE_KEYS})
