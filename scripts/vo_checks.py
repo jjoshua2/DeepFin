@@ -61,7 +61,7 @@ N = 48
 # registered values (tests/test_vo_record.py ties them) ══
 F_FLOOR = 2.0  # q_spread_floor: the least Q spread the rescale divides by; 2.0 is a fixed scale, 1e-8 is M's min-max
 F_BATCH = 64  # gumbel_target_batch: leaves over all 128 boards gathered before evaluation; 0 is M's own (1,024)
-F_TOPK = 16  # topk: the root moves the halving starts with; 16 is M's own, 8 the narrower search
+F_TOPK = 8  # topk: the root moves the halving starts with; 16 is M's own, 8 the narrower search
 F_N = N
 
 

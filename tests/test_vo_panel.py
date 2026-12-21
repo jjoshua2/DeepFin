@@ -16,7 +16,8 @@ from scripts.tied_prepare import sha, write
 from tests.test_vn_panel import CYCLES
 
 ORIGIN, RUNGS = 375, {"100": "e2350", "256": "n768"}
-REGISTERED = (op.SEARCHES, op.DECIDES, vo_checks.F_FLOOR, vo_checks.F_TOPK)  # read at import, before any test changes them
+# read at import, before any test changes them; typed wide, so the checks below hold at either registered value
+REGISTERED: tuple[dict[str, dict], str, float, int] = (op.SEARCHES, op.DECIDES, vo_checks.F_FLOOR, vo_checks.F_TOPK)
 BASES, N = {"M": 399, "F": 399, "L": 399, "H": 388}, {"M": 48, "F": 48, "L": 48, "H": 29}
 S = 10**9
 # Seconds a generation: VN's own means in its part, and the pace after its restart in this run's.

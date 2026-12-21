@@ -52,7 +52,7 @@ with torch, [before the permit is written](#before-the-permit-is-written).
 | F | VN's M, generations 400–447 (48), learning rate 0.00025 |
 | `F_FLOOR` (F's `q_spread_floor`; M's is 1e-08) | 2.0 |
 | `F_BATCH` (F's `gumbel_target_batch`; M's is 0) | 64 |
-| `F_TOPK` (F's `topk`; M's is 16) | 16 |
+| `F_TOPK` (F's `topk`; M's is 16) | 8 |
 | `SMOKE_WAIVED` (no smoke was run) | True |
 | Elapsed time counted from generation | 375 |
 | Generation jobs | 96 |
