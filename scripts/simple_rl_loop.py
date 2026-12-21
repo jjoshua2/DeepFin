@@ -1117,7 +1117,9 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--sf-nodes", type=int, default=1)
     c.add_argument("--no-sf-labels", dest="sf_labels", action="store_false",
                    help="make no P1 Stockfish label query (CollectSettings.sf_labels): the rows' SF label fields are "
-                        "absent, nothing this loop trains or checks reads them, the games are the same games")
+                        "absent, nothing this loop trains or checks reads them, the games are the same games. "
+                        "Needs --sf-nodes 1: a run pinned at another value must also pass --sf-nodes 1 when it "
+                        "switches the labels off")
     share = c.add_mutually_exclusive_group()
     share.add_argument("--sf-opponent-half", action="store_const", const=2, dest="sf_opponent_one_in",
                        help="collect half of games against CPU Stockfish (equivalent to --sf-opponent-one-in 2)")
