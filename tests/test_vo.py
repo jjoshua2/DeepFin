@@ -1274,7 +1274,7 @@ def test_the_nets_are_on_the_disk_before_the_generations_receipt(tmp_path, monke
         seen.append(("durable", root, list(paths), sorted(x.name for x in d.rglob("*"))))
         return real(root, paths)
 
-    monkeypatch.setattr(rl_vn_phase, "settings", lambda phase: (None, None))
+    monkeypatch.setattr(rl_vn_phase, "settings", lambda phase: (SimpleNamespace(collect_procs=6), None))
     monkeypatch.setattr(rl_vn_phase, "_controls", lambda run, label: None)
     monkeypatch.setattr(collect, "collect_generation", lambda **kw: None)
     monkeypatch.setattr(learn, "train_generation", train)
