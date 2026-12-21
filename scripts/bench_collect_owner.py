@@ -262,23 +262,63 @@ def move_drift(reference: Path, other: Path) -> dict[str, Any]:
             "first_split_fraction_mean": statistics.fmean(splits) if splits else None}
 
 
-class _VramSampler:
-    """Used VRAM of one device by nvidia-smi every ``period`` s (MiB): the reading before the cell and the peak."""
+def vram_cards(settings: Any) -> tuple[list[str], str | None]:
+    """The nvidia-smi selectors (index or ``GPU-`` UUID) of every card the collect plays on, or (``[]``, why not).
 
-    def __init__(self, index: int, period: float = 0.25) -> None:
-        self.index, self.period = index, period
+    The devices are the ones the collect's processes are assigned (``collect.proc_device``: ``collect_devices``
+    round-robin, else ``device``), each mapped from torch's numbering to nvidia-smi's by the collect's own rule
+    (``_nvidia_smi_target``; ``CUDA_VISIBLE_DEVICES`` entries mapped through). As in the collect's VRAM check, an
+    index is trusted only on a single card or with ``CUDA_DEVICE_ORDER=PCI_BUS_ID``; a UUID always."""
+    import torch
+
+    from chess_anti_engine.simple_rl.collect import _nvidia_smi_target, procs_per_device
+
+    cards = []
+    for device in procs_per_device(settings):
+        parsed = torch.device(device)
+        if parsed.type != "cuda":
+            return [], f"{device} is not a CUDA device"
+        target = _nvidia_smi_target(parsed.index or 0)
+        if target is None:
+            return [], f"{device} cannot be named for nvidia-smi (CUDA_VISIBLE_DEVICES entry)"
+        cards.append(target)
+    return cards, None
+
+
+class _VramSampler:
+    """Used VRAM (MiB) of the collect's cards by nvidia-smi every ``period`` s: the summed reading before the cell
+    and the summed peak. A card that cannot be identified unambiguously is never read (``why`` says why)."""
+
+    def __init__(self, cards: list[str], period: float = 0.25) -> None:
+        self.cards, self.period = cards, period
         self.samples: list[int] = []
         self.baseline: int | None = None
+        self.why: str | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def read(self) -> int | None:
         try:
-            out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits",
-                                  "-i", str(self.index)], capture_output=True, text=True, timeout=10, check=True)
-            return int(out.stdout.strip().splitlines()[0])
-        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            out = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid,memory.used", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=10, check=True)
+            rows = [[c.strip() for c in ln.split(",")] for ln in out.stdout.strip().splitlines() if ln.strip()]
+        except (OSError, subprocess.SubprocessError):
             return None
+        pci_order = os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID"
+        total = 0
+        for card in self.cards:
+            if card.startswith("GPU-"):
+                match = [r for r in rows if r[1] == card]
+            elif len(rows) == 1 or pci_order:
+                match = [r for r in rows if r[0] == card]
+            else:
+                self.why = "several cards and torch's order is not PCI bus order (set CUDA_DEVICE_ORDER=PCI_BUS_ID)"
+                return None
+            if len(match) != 1:
+                self.why = f"nvidia-smi lists no single card {card}"
+                return None
+            total += int(float(match[0][2]))
+        return total
 
     def _run(self) -> None:
         while not self._stop.wait(self.period):
@@ -333,7 +373,6 @@ def cmd_collect(args: argparse.Namespace) -> int:
         raise SystemExit(f"--out {out} is not empty: each benchmark writes its own directory")
     out.mkdir(parents=True, exist_ok=True)
     cuda = str(base.device).startswith("cuda")
-    index = int(str(base.device).split(":", 1)[1]) if ":" in str(base.device) else 0
     ctx = mp.get_context("spawn")
     cells = []
     for rep in range(int(args.repeats)):
@@ -343,7 +382,8 @@ def cmd_collect(args: argparse.Namespace) -> int:
             settings = mode_settings(base, mode, args)
             proc = ctx.Process(target=_collect_cell, name=f"bench_cell_{rep}_{mode}",
                                args=(settings, str(args.checkpoint), str(args.openings), str(cell_dir), args.trace))
-            sampler = _VramSampler(index) if cuda else None
+            cards, why_not = vram_cards(settings) if cuda else ([], "not a CUDA collect")
+            sampler = _VramSampler(cards) if cards else None
             if sampler is not None:
                 sampler.__enter__()
             try:
@@ -355,11 +395,15 @@ def cmd_collect(args: argparse.Namespace) -> int:
             if proc.exitcode != 0:
                 raise SystemExit(f"cell {cell_dir.name} failed with exit code {proc.exitcode}")
             summary = {"rep": rep, "mode": mode, **_summary(json.loads((cell_dir / "cell.json").read_text()))}
+            summary["vram_cards"] = cards
             if sampler is not None:
+                why_not = sampler.why
                 summary["vram_baseline_mib"] = sampler.baseline
                 summary["vram_peak_mib"] = max(sampler.samples) if sampler.samples else None
                 summary["vram_peak_above_baseline_mib"] = (None if sampler.baseline is None or not sampler.samples
                                                            else max(sampler.samples) - sampler.baseline)
+            if why_not is not None:
+                summary["vram_unread"] = why_not  # never a reading of another card
             cells.append(summary)
             print(json.dumps({k: v for k, v in summary.items() if k not in ("owner", "cuda_graph_stats")}), flush=True)
     for summary in cells:

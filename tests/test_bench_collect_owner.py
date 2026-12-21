@@ -113,3 +113,33 @@ def test_move_drift_pairs_games_by_id_and_finds_the_first_split(tmp_path: Path) 
                            {"game_id": 3, "uci": ["c2c4"], "result": "1-0"}])
     assert bench.move_drift(ref, other) == {"games_compared": 2, "unpaired": 1, "identical_games": 0.5,
                                             "same_result": 0.5, "first_split_fraction_mean": 0.5}
+
+
+@pytest.mark.parametrize(("settings", "visible", "order", "smi", "want"), [
+    # The collect's process devices, not --device: every process on cuda:1.
+    ({"device": "cuda:0", "collect_devices": ("cuda:1",)}, None, "PCI_BUS_ID", "0, GPU-a, 100\n1, GPU-b, 900\n", 900),
+    # torch's cuda:0 is the card CUDA_VISIBLE_DEVICES names (nvidia-smi index 1).
+    ({"device": "cuda:0"}, "1", "PCI_BUS_ID", "0, GPU-a, 100\n1, GPU-b, 900\n", 900),
+    ({"device": "cuda:0"}, "GPU-b", None, "0, GPU-a, 100\n1, GPU-b, 900\n", 900),
+    # Two cards and torch's own order: no index can be trusted, so nothing is read.
+    ({"device": "cuda:0"}, None, None, "0, GPU-a, 100\n1, GPU-b, 900\n", None),
+    ({"device": "cuda:0"}, None, None, "0, GPU-a, 100\n", 100),
+])
+def test_vram_is_read_on_the_card_the_collect_uses(monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any],
+                                                   visible: str | None, order: str | None, smi: str,
+                                                   want: int | None) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    for name, value in (("CUDA_VISIBLE_DEVICES", visible), ("CUDA_DEVICE_ORDER", order)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout=smi))
+    cs = collect.CollectSettings(games=4, collect_procs=1, **settings)
+    cards, why = bench.vram_cards(cs)
+    assert why is None
+    sampler = bench._VramSampler(cards)
+    assert sampler.read() == want
+    assert (sampler.why is None) == (want is not None)
