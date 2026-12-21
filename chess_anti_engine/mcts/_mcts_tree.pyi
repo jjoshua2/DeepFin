@@ -18,6 +18,8 @@ GSS_HALVING_REV: int
 GSS_Q_SPREAD_FLOOR_ARG: int
 # ... and the trailing interior_raw_value after it; required by ext_check.
 GSS_INTERIOR_RAW_VALUE_ARG: int
+# ... and the trailing per_board_rounds after that; required by ext_check.
+GSS_PER_BOARD_ROUNDS_ARG: int
 # batch_descend_puct / _tb take the trailing stop_at_pending; required by ext_check.
 PUCT_STOP_AT_PENDING_ARG: int
 # start_gumbel_sims takes the trailing leaf_cache / leaf_cache_token / leaf_cache_tb_pieces
@@ -120,6 +122,7 @@ class MCTSTree:
         vloss_mode: int = ...,
         q_spread_floor: float = ...,
         interior_raw_value: bool | int = ...,
+        per_board_rounds: bool | int = ...,
         leaf_cache: LeafEvalCache | object | None = ...,
         leaf_cache_token: int = ...,
         leaf_cache_tb_pieces: int = ...,
@@ -148,6 +151,7 @@ class MCTSTree:
     def node_count(self) -> int: ...
     def abandon_gumbel_sims(self) -> bool: ...
     def gumbel_buffer_full_flushes(self) -> int: ...
+    def gumbel_eval_batches(self) -> int: ...
     def set_repetition_rule(self, rule: int, /) -> None: ...
     def get_repetition_rule(self) -> int: ...
     def invalidate_repetition_draws(self, node_id: int, board: CBoard, /) -> int: ...

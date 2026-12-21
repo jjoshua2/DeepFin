@@ -253,13 +253,13 @@ _DELETED_Q_VISIT_FLOOR = -1.0
 #   vloss_weight, target_batch, input_history_mode, rel_buf,
 #   q_visit_exp, q_global_scale, q_visit_floor,
 #   halving_div, c_visit_root, c_scale_root, q_visit_exp_root, vloss_mode,
-#   q_spread_floor, interior_raw_value
+#   q_spread_floor, interior_raw_value, per_board_rounds,
 #   leaf_cache, leaf_cache_token, leaf_cache_tb_pieces
 # (the last three are `leaf_cache.start_args`'s, or (None, 0, 0): no cache)
 _StartGumbelTrailingArgs = tuple[
     int, int, int, NDArray[np.uint8] | None,
     float, int, float,
-    int, float, float, float, int, float, bool,
+    int, float, float, float, int, float, bool, bool,
     object, int, int,
 ]
 _LeafCacheArgs = tuple[object, int, int]
@@ -283,12 +283,14 @@ def _start_gumbel_trailing_args(
     target_batch: int,
     vloss_mode: int,
     rel_buf: NDArray[np.uint8] | None,
+    per_board_rounds: bool,
     leaf_cache: _LeafCacheArgs | None = None,
 ) -> _StartGumbelTrailingArgs:
     """The trailing positional args both `start_gumbel_sims` sites pass. The
     last three are the cross-ply leaf cache's (``leaf_cache``), or
     ``(None, 0, 0)`` with it off, which the C reads as "no cache" (always
-    passed, like the floor: ext_check requires GSS_LEAF_CACHE_ARG).
+    passed, like the floor: ext_check requires GSS_LEAF_CACHE_ARG). They come
+    after ``per_board_rounds`` (ext_check requires GSS_PER_BOARD_ROUNDS_ARG).
 
     ⚑ ONE definition on purpose, and the duplication it replaces is why.
     `run_gumbel_root_many_c` starts the C state machine from TWO places -- the
@@ -333,6 +335,8 @@ def _start_gumbel_trailing_args(
         # Always passed, like the floor: ext_check requires
         # GSS_INTERIOR_RAW_VALUE_ARG.
         bool(cfg.interior_raw_value),
+        # Always passed too: ext_check requires GSS_PER_BOARD_ROUNDS_ARG.
+        bool(per_board_rounds),
         cache,
         int(token),
         int(tb_pieces),
@@ -638,6 +642,31 @@ def _bank_forwards(calls: int, rows: int) -> None:
     with _FORWARD_COUNTS_LOCK:
         _FORWARD_COUNTS[0] += int(calls)
         _FORWARD_COUNTS[1] += int(rows)
+
+
+# The C search's own count of the leaf batches it handed to the evaluator
+# (``MCTSTree.gumbel_eval_batches``, one per batch, reset at each
+# ``start_gumbel_sims``), summed over the C searches of every
+# ``run_gumbel_root_many_c`` call that started one, with the number of such
+# calls: ``(calls, leaf batches)``. The root batch is not a leaf batch and is
+# not counted. Only ever incremented, so a caller banks the delta around its
+# own calls. It is the evaluator-call count the per-board halving rounds
+# (``per_board_rounds``) exist to cut, read from the C side rather than from
+# the Python loop that drives it.
+_LEAF_BATCHES = [0, 0]
+_LEAF_BATCHES_LOCK = threading.Lock()
+
+
+def leaf_batch_counts() -> tuple[int, int]:
+    """``(search calls, C leaf batches)`` summed over every C Gumbel search call."""
+    with _LEAF_BATCHES_LOCK:
+        return _LEAF_BATCHES[0], _LEAF_BATCHES[1]
+
+
+def _bank_leaf_batches(batches: int) -> None:
+    with _LEAF_BATCHES_LOCK:
+        _LEAF_BATCHES[0] += 1
+        _LEAF_BATCHES[1] += int(batches)
 
 
 # In-tree twofold rule (#1581) on carried trees: one count per reused root the
@@ -1205,6 +1234,7 @@ def run_gumbel_root_many_c(
     tb_probe=None,
     pre_wdl_logits_tb_probed: bool = False,
     target_batch: int = 0,
+    per_board_rounds: bool = False,
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     leaf_cache_entries: int = 0,
@@ -1242,6 +1272,7 @@ def run_gumbel_root_many_c(
     tb_probe=None,
     pre_wdl_logits_tb_probed: bool = False,
     target_batch: int = 0,
+    per_board_rounds: bool = False,
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     leaf_cache_entries: int = 0,
@@ -1278,6 +1309,7 @@ def run_gumbel_root_many_c(
     tb_probe=None,
     pre_wdl_logits_tb_probed: bool = False,
     target_batch: int = 0,
+    per_board_rounds: bool = False,
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     leaf_cache_entries: int = 0,
@@ -1363,6 +1395,23 @@ def run_gumbel_root_many_c(
         sequential-halving reps. 1 flushes once per rep, exactly what the
         Python reference does.
 
+    ``per_board_rounds``
+        False (default): the boards share each sequential-halving round, so
+        every board waits at a round boundary for the board with the most
+        visits per candidate in that round. True: each board scores, halves
+        and starts its next round as soon as its own visits are back, so the
+        boards share evaluator batches across rounds and a search takes fewer
+        of them. Only with ``target_batch=1`` (refused otherwise), where each
+        board's visits are evaluated one rep at a time either way. Every
+        board's search -- visits, values, improved policy -- is then the search
+        it gets alone, and only which boards share a batch and how many batches
+        there are (``leaf_batch_counts``) change, provided (a) no board takes a
+        transposition donor from another board's subtree, which the in-tree
+        twofold rule guarantees and ``any_twofold`` does not when two boards
+        hold the same position and history, and (b) the evaluator's answer for
+        a row does not depend on its batch-mates, which a GPU evaluator (bf16,
+        CUDA-graph buckets) does not promise.
+
     ``vloss_weight``
         Virtual loss applied to a leaf's path while it awaits evaluation. 0
         (the production default) is bit-identical to the pre-virtual-loss code
@@ -1444,6 +1493,14 @@ def run_gumbel_root_many_c(
   # field would have been added to `GumbelConfig` and silently dropped here.
   # `PY_ONLY_GUMBEL_KNOBS` is the named set both this and the dispatchers read.
     assert_c_path_can_run(cfg, where="run_gumbel_root_many_c")
+    if type(cast(object, per_board_rounds)) is not bool:
+        raise ValueError(f"run_gumbel_root_many_c: per_board_rounds={per_board_rounds!r} is not a bool")
+    if per_board_rounds and int(target_batch) != 1:
+        raise ValueError(
+            "run_gumbel_root_many_c: per_board_rounds needs target_batch=1, got "
+            f"{target_batch!r}. A board's rounds advance after every evaluated rep, "
+            "so a larger batch would be accepted and then not honoured."
+        )
     if cfg.interior_raw_value and not cfg.full_tree:
         raise ValueError(
             "run_gumbel_root_many_c: interior_raw_value acts on the Gumbel descent "
@@ -1508,6 +1565,10 @@ def run_gumbel_root_many_c(
     _t_python_glue = 0.0
     _n_gpu_calls = 0
     _n_gpu_positions = 0
+    # The C searches' own leaf-batch counts (leaf_batch_counts), and how many
+    # C searches were drained to collect them.
+    _c_leaf_batches = 0
+    _c_searches = 0
     _t_func_start = _time.perf_counter()
 
     if boards is None and cboards is None:
@@ -2151,7 +2212,8 @@ def run_gumbel_root_many_c(
               # `cfg.compute_relations` is set.
                 *_start_gumbel_trailing_args(
                     cfg=cfg, vloss_weight=vloss_weight, target_batch=target_batch,
-                    vloss_mode=vloss_mode, rel_buf=None, leaf_cache=_pipe_leaf_args,
+                    vloss_mode=vloss_mode, rel_buf=None,
+                    per_board_rounds=per_board_rounds, leaf_cache=_pipe_leaf_args,
                 ),
             )
         _t_prepare += _time.perf_counter() - _tp0
@@ -2348,6 +2410,8 @@ def run_gumbel_root_many_c(
 
   # Retrieve remaining candidates from both trees, merge back
         _bank_buffer_full(list(_trees), buffer_rows=len(_enc_bufs[0]), n_boards=n_boards)
+        _c_leaf_batches += sum(int(t.gumbel_eval_batches()) for t in _trees)
+        _c_searches += len(_trees)
         _rem_a = _trees[0].get_gumbel_remaining(True)
         _rem_b = _trees[1].get_gumbel_remaining(True)
         remaining_per_board = [None] * n_boards
@@ -2471,7 +2535,8 @@ def run_gumbel_root_many_c(
               # helper: this is the only one of the two an argument spy can observe.
                 *_start_gumbel_trailing_args(
                     cfg=cfg, vloss_weight=vloss_weight, target_batch=target_batch,
-                    vloss_mode=vloss_mode, rel_buf=_rel_buf, leaf_cache=_seq_leaf_args,
+                    vloss_mode=vloss_mode, rel_buf=_rel_buf,
+                    per_board_rounds=per_board_rounds, leaf_cache=_seq_leaf_args,
                 ),
             )
             _t_prepare += _time.perf_counter() - _tp0
@@ -2481,6 +2546,7 @@ def run_gumbel_root_many_c(
             """Evaluate and back up leaves until the started C search is done
             (or ``abandon_fn`` abandons it between batches)."""
             nonlocal _t_gpu, _t_prepare, _n_gpu_calls, _n_gpu_positions, _abandoned
+            nonlocal _c_leaf_batches, _c_searches
             tree = _seq_tree
             while n_leaves is not None:
                 n_leaves = int(n_leaves)
@@ -2561,6 +2627,8 @@ def run_gumbel_root_many_c(
                     _abandoned = True
                     n_leaves = None
             _bank_buffer_full([tree], buffer_rows=len(_enc_buf), n_boards=n_boards)
+            _c_leaf_batches += int(tree.gumbel_eval_batches())
+            _c_searches += 1
 
         if bool(cfg.root_full_width):
             _full_width_round0(
@@ -2811,6 +2879,8 @@ def run_gumbel_root_many_c(
   # The root batch is a forward too, unless the caller handed its logits in.
     _root_rows = 0 if pre_pol_logits is not None and pre_wdl_logits is not None else n_boards
     _bank_forwards(_n_gpu_calls + (_root_rows > 0), _n_gpu_positions + _root_rows)
+    if _c_searches:
+        _bank_leaf_batches(_c_leaf_batches)
     _t_python_glue = _t_total - _t_init - _t_prepare - _t_gpu - _t_finish - _t_score - _t_policy
     if _log.isEnabledFor(_logging.DEBUG):
         _avg_batch = _n_gpu_positions / max(1, _n_gpu_calls)

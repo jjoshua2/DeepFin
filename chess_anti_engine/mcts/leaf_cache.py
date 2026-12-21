@@ -18,7 +18,7 @@ weights generation is part of its token). The shared loader (``model.load_state_
 (``inference_threaded``, ``train/async_eval``) call it.
 
 The token also follows the weights by itself, as a backstop for code that forgets:
-  * each parameter's and buffer's in-place version counter, storage pointer, dtype and shape
+  * each parameter's and buffer's in-place version counter, storage pointer, dtype, shape and strides
     (``load_state_dict``, no-grad ``copy_``, the foreach optimizers, ``half()``, ``p.data = ...``);
   * a sample of each tensor's contents (its first, middle and last element). This catches writes that leave
     the version counter alone: ``p.data.copy_`` / ``mul_`` / the EMA idiom ``p.data.lerp_``, and fused
@@ -40,12 +40,11 @@ visit (``_eager_graphs``), or as non-tensor attributes of the model's modules (`
 to the token. The production chain (``DirectGPUEvaluator``; in UCI also ``EncodedEvalCache`` and the
 dispatchers) holds none today. Nor can it see a write that bypasses the version counter AND leaves every
 sampled element unchanged (a sparse update of a few interior elements, a write from another process through
-shared memory), or a view assignment that keeps the storage pointer, dtype and shape (``p.data = p.data.t()``
-on a square weight).
+shared memory).
 
 COST. The model's structure (its module and tensor lists and the sample's one-element views) is read once and
 rebuilt only when it changes: every search checks the identities of every module's parameters, buffers and
-submodules, then every tensor's storage pointer, dtype and shape, and reads the version counters, the
+submodules, then every tensor's storage pointer, dtype, shape and strides, and reads the version counters, the
 training flags and the sampled elements.
 
 An evaluator whose network cannot be identified is refused: a broker client (the weights live in another
@@ -224,8 +223,8 @@ def _structure_signature(modules: list[torch.nn.Module]) -> tuple[int, ...]:
 class _ModuleState:
     """What the token reads of one model that changes only with its structure or its storage: the module and
     tensor lists, the tensors' storage keys, and the one-element views of the content sample. Built by a full
-    walk; every search checks it cheaply (the structure signature, then each tensor's storage pointer, dtype and
-    shape) and rebuilds it when either check fails. It holds the tensors (so no id or storage address it compares
+    walk; every search checks it cheaply (the structure signature, then each tensor's storage pointer, dtype,
+    shape and strides) and rebuilds it when either check fails. It holds the tensors (so no id or storage address it compares
     against can be reused), so a replaced parameter's old storage stays alive until the next search rebuilds the
     state, or until the model is freed (the table entry goes with it)."""
 
@@ -241,7 +240,7 @@ class _ModuleState:
         self.keys = _storage_keys(self.tensors)
         # Constant while the keys match: the storage pointers, dtypes and shapes, hashed once per build.
         self.static = (array.array("Q", [k[0] for k in self.keys]).tobytes()
-                       + repr([(k[1], tuple(k[2])) for k in self.keys]).encode())
+                       + repr([(k[1], tuple(k[2]), k[3]) for k in self.keys]).encode())
         orig = module._modules.get("_orig_mod")
         self.orig = None if orig is None else weakref.ref(orig)
         groups: dict[tuple[str, torch.dtype], list[torch.Tensor]] = {}
@@ -267,8 +266,10 @@ class _ModuleState:
         return modules
 
 
-def _storage_keys(tensors: list[torch.Tensor]) -> list[tuple[int, torch.dtype, torch.Size]]:
-    return [(t.data_ptr(), t.dtype, t.shape) for t in tensors]
+def _storage_keys(tensors: list[torch.Tensor]) -> list[tuple[int, torch.dtype, torch.Size, tuple[int, ...]]]:
+    """Each tensor's storage pointer, dtype, shape and strides: a layout change behind the same pointer and
+    shape (``p.data = p.data.t()`` on a square weight) is a new key, so new views and a new token."""
+    return [(t.data_ptr(), t.dtype, t.shape, t.stride() if t.layout == torch.strided else ()) for t in tensors]
 
 
 def _content_sample(state: _ModuleState) -> bytes:
@@ -284,7 +285,7 @@ def _content_sample(state: _ModuleState) -> bytes:
 
 def _module_identity(module: torch.nn.Module) -> tuple[object, ...]:
     """The model object, its weights generations, every module's training flag, and a digest of every
-    parameter's and buffer's version counter, storage pointer, dtype, shape and sampled contents."""
+    parameter's and buffer's version counter, storage pointer, dtype, shape, strides and sampled contents."""
     with _LOCK:
         box = _track(module, _STATE_OF, lambda: [None])[1]
     state: _ModuleState | None = box[0]
@@ -300,7 +301,7 @@ def _module_identity(module: torch.nn.Module) -> tuple[object, ...]:
             "leaf cache: the evaluator's model holds inference-mode tensors, whose in-place updates leave no "
             "trace, so a weight swap could not be detected; leave the leaf cache off for this evaluator"
         ) from exc
-    if _storage_keys(tensors) != state.keys:  # p.data = ..., .to(), .half(), swap_tensors: new storage, new views
+    if _storage_keys(tensors) != state.keys:  # p.data = ..., .to(), .half(), swap_tensors, .t(): new views
         state = _ModuleState(module)
         modules = state.modules_now(module)
         versions = [t._version for t in state.tensors]

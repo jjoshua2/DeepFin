@@ -293,7 +293,7 @@ class FieldDiff:
 
 
 # The runner arguments that are NOT ``GumbelConfig`` fields. Named here so
-# every consumer of this module compares the same surface, and so the two
+# every consumer of this module compares the same surface, and so the
 # names appear in exactly one place rather than in each instrument.
 #
 # ⚑ This is a hand-list, and it is the ONLY one left — but it is a hand-list
@@ -302,7 +302,7 @@ class FieldDiff:
 # ``dataclasses.fields(SelfplaySearchShape)`` and fails if a field is added to
 # the shape without landing here. A list that a test regenerates is not the
 # drift mechanism #227 was about.
-RUNNER_ARG_FIELDS: tuple[str, ...] = ("target_batch", "vloss_weight")
+RUNNER_ARG_FIELDS: tuple[str, ...] = ("target_batch", "vloss_weight", "per_board_rounds")
 
 # What a clean ``shape_field_diff`` does and does not prove. Printed by
 # instruments beside the affirmative line, because "matches production" with

@@ -222,6 +222,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         q_spread_floor=a.q_spread_floor,
         vloss_weight=a.vloss_weight, gumbel_target_batch=a.gumbel_target_batch,
         interior_raw_value=a.interior_raw_value, **interior_puct_settings(a.interior_puct),
+        gumbel_per_board_rounds=a.gumbel_per_board_rounds,
         gumbel_leaf_cache_entries=a.gumbel_leaf_cache_entries,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
@@ -590,6 +591,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # --interior-puct sets (no flag of their own), listed for the shared collect table.
                        "interior_raw_value": False, "interior_puct": None,
                        "full_tree": True, "c_puct": 2.5, "fpu_reduction": 1.2,
+                       # Every run before --gumbel-per-board-rounds shared each halving round across its boards.
+                       "gumbel_per_board_rounds": False,
                        # Every run before --gumbel-leaf-cache-entries evaluated every leaf on the network.
                        "gumbel_leaf_cache_entries": 0,
                        # Every run before --carry-games played each generation's games to their end.
@@ -1070,6 +1073,12 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "depends on the search shape (docs/simple_rl_loop.md). The search is unchanged for a forward "
                         "that gives a row the same output in any batch; on a GPU a cached answer carries the "
                         "numerics of the batch it was computed in. Banked per process as stats leaf_cache")
+    c.add_argument("--gumbel-per-board-rounds", action="store_true",
+                   help="each game starts its next halving round as soon as its own visits are back, instead of "
+                        "waiting for the game with the most visits per candidate (SearchConfig.gumbel_per_board_rounds). "
+                        "Needs --gumbel-target-batch 1. Fewer network calls; under --repetition-draw in_tree_twofold "
+                        "every game's search is unchanged (with a per-row evaluator), under any_twofold two games in "
+                        "the same position and history can share transpositions and then differ")
     c.add_argument("--temp-start", type=float, default=0.5, help="move temperature on the first ply after the book")
     c.add_argument("--temp-floor", type=float, default=0.1)
     c.add_argument("--temp-decay-plies", type=int, default=10)

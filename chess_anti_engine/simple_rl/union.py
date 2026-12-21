@@ -89,6 +89,9 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          # the rule below the root: left out of a manifest at these values (collect.recorded_dataclasses)
                          ("search", "gumbel_interior_raw_value"): False, ("search", "gumbel_full_tree"): True,
                          ("search", "gumbel_c_puct"): 2.5, ("search", "gumbel_fpu_reduction"): 1.2,
+                         # Left out of a manifest when False (collect.recorded_dataclasses), like
+                         # short_value_horizons.
+                         ("search", "gumbel_per_board_rounds"): False,
                          # left out of a manifest while off (collect.recorded_dataclasses)
                          ("search", "gumbel_leaf_cache_entries"): 0,
                          ("game", "syzygy_rescore_mode"): "last_wdl",   # rule_aware is opt-in (#1596)
@@ -109,7 +112,7 @@ DATACLASS_MAY_DIFFER = frozenset({("search", "gumbel_repetition_draw"), ("game",
 # source has the same value (the per-source stats are in ``union_source_stats``).
 STATS_SUMMED = ("games", "rows", "draws", "white_wins", "black_wins", "mate_count", "cap_reached_games",
                 "unresolved_games", "buffer_full_flushes", "policy_rows", "root_stats_rows", "rows_without_root_stats",
-                "tb_policy_override_rows", "duplicate_game_ids")
+                "tb_policy_override_rows", "duplicate_game_ids", "gumbel_search_calls", "gumbel_leaf_batches")
 # The evaluator-cap pair collect.capped_collect_record reads off a collect's stats: every source is refused at union
 # time unless ITS cap covers ITS leaf request (_check_source), and the leaf request (concurrency x topk) must be equal
 # across sources (neither is allowed to differ), so the union keeps the binding pair: the SMALLEST realised cap and

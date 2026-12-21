@@ -515,7 +515,8 @@ def test_the_content_sample_reads_the_middle_and_the_last_element(where: str) ->
 def test_the_cached_structure_is_rechecked_on_every_search() -> None:
     """The model's tensor list and sample views are read once (no rebuild while nothing changes), but a
     replaced parameter object (``load_state_dict(assign=True)``), new storage behind the same parameter
-    (``p.data = ...``), a replaced submodule and a new buffer each give another token."""
+    (``p.data = ...``), a replaced submodule, a new buffer and a transpose of a square weight through ``.data``
+    (same pointer and shape, other strides) each give another token."""
     net = cast(torch.nn.Sequential, _small_net())
     ev = _Wrapper(net)
     first = _token(ev)
@@ -540,6 +541,13 @@ def test_the_cached_structure_is_rechecked_on_every_search() -> None:
     net[2] = replacement
     changed()
     net.register_buffer("extra", torch.zeros(2))
+    changed()
+    square = torch.nn.Parameter(torch.randn(4, 4))
+    net.register_parameter("square", square)
+    changed()
+    ptr, shape = square.data_ptr(), square.shape
+    square.data = square.data.t()  # the same storage, pointer and shape; only the strides change
+    assert (square.data_ptr(), square.shape) == (ptr, shape)
     changed()
 
 

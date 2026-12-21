@@ -171,6 +171,14 @@ class SearchConfig:
     gumbel_full_tree: bool = True
     gumbel_c_puct: float = GumbelConfig.c_puct
     gumbel_fpu_reduction: float = GumbelConfig.fpu_reduction
+  # Per-board halving rounds (run_gumbel_root_many_c(per_board_rounds=...)).
+  # False (default) = the boards of a search call share each sequential-halving
+  # round, the search before the field existed. True needs
+  # gumbel_target_batch 1 (refused otherwise): each board then starts its next
+  # round as soon as its own visits are back, which cuts the network calls the
+  # call takes and keeps every board's search what it is alone under the
+  # in-tree twofold rule with a per-row evaluator (run_gumbel_root_many_c).
+    gumbel_per_board_rounds: bool = False
   # Cross-ply leaf cache capacity (mcts/leaf_cache.py), 0 = off. EXECUTION-ONLY,
   # unlike the search knobs above: a hit keeps its place in its batch and only loses its
   # row, so the search is the cache-off search (with a forward that gives a row
@@ -182,6 +190,11 @@ class SearchConfig:
         # Selfplay has one search, compiled Gumbel: "puct" is refused, and a
         # mixed-case "Gumbel" is normalised.
         object.__setattr__(self, "mcts_type", require_gumbel_search(self.mcts_type))
+        if type(self.gumbel_per_board_rounds) is not bool:
+            raise ValueError(f"gumbel_per_board_rounds must be a bool, got {self.gumbel_per_board_rounds!r}")
+        if self.gumbel_per_board_rounds and self.gumbel_target_batch != 1:
+            raise ValueError("gumbel_per_board_rounds needs gumbel_target_batch 1 (the runner refuses any other), "
+                             f"got {self.gumbel_target_batch!r}")
 
 
 @dataclass(frozen=True)

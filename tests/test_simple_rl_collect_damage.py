@@ -1474,7 +1474,8 @@ def test_an_unreadable_move_record_at_the_seal_says_the_play_happened(
 _OPTIONAL_DONE_FIELDS = ("started_at", "pause_intervals", "resumes", "games_this_attempt", "rows_this_attempt",
                          "games_per_hour", "repetition_reuse", "tt_stats", "resign", "leaf_rows_required",
                          "cuda_graphs", "evaluator_mode", "cuda_graph_stats", "eval_max_batch_realised",
-                         "eval_chunk_rows_realised", "device", "model_device")
+                         "eval_chunk_rows_realised", "device", "model_device", "gumbel_search_calls",
+                         "gumbel_leaf_batches")
 _HISTORICAL_DONE: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     # 80281ea (before #1859), #1859, #1883 and #1890 write the same record
     "current_and_1859_1883": lambda d: d,
