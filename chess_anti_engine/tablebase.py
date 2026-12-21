@@ -357,9 +357,7 @@ def rule50_match_status_and_dtz_draw(
     #1622 follow-up, MINOR 1: ``8/8/8/8/8/8/4PK1p/1k6 w - - 98``). Only
     :class:`SyzygyProbe` under a non-legacy rule reads it."""
     if natural is not None:
-        if natural.winner is None:
-            return 2, False
-        return (1 if natural.winner == board.turn else -1), False
+        return _natural_status(natural, board.turn), False
     if chess.popcount(board.occupied) > max_pieces or board.castling_rights:
         return None, False
     try:
@@ -367,18 +365,36 @@ def rule50_match_status_and_dtz_draw(
         dtz = int(tablebase.probe_dtz(board))
     except (KeyError, IndexError, chess.syzygy.MissingTableError) as exc:
         raise MatchTablebaseError(f"missing eligible match Syzygy probe: {board.fen()}") from exc
+    return rule50_status_from_probes(wdl, dtz, board.halfmove_clock, board.fen)
+
+
+def _natural_status(natural: chess.Outcome, turn: bool) -> int:
+    """STM status of a natural outcome: 2 draw, +1 won, -1 lost (mated)."""
+    if natural.winner is None:
+        return 2
+    return 1 if natural.winner == turn else -1
+
+
+def rule50_status_from_probes(
+    wdl: int, dtz: int, halfmove_clock: int, fen: Callable[[], str],
+) -> tuple[int | None, bool]:
+    """:func:`rule50_match_status_and_dtz_draw` past the natural outcome and the
+    eligibility test: the status and DTZ draw bound of a probed WDL/DTZ pair,
+    after checking the pair is consistent (``fen`` names the position in the
+    error). Shared by python-chess's tables and the C prober (the strict
+    search probe's ``c_prober``)."""
     if wdl not in (-2, -1, 0, 1, 2):
-        raise MatchTablebaseError(f"invalid match Syzygy WDL {wdl}: {board.fen()}")
+        raise MatchTablebaseError(f"invalid match Syzygy WDL {wdl}: {fen()}")
     if wdl == 0:
         if dtz != 0:
-            raise MatchTablebaseError(f"WDL/DTZ mismatch: {board.fen()}")
+            raise MatchTablebaseError(f"WDL/DTZ mismatch: {fen()}")
         return 2, False
     if (wdl > 0) != (dtz > 0) or dtz == 0:
-        raise MatchTablebaseError(f"WDL/DTZ sign mismatch: {board.fen()}")
+        raise MatchTablebaseError(f"WDL/DTZ sign mismatch: {fen()}")
     if (abs(wdl) == 2 and abs(dtz) > 100) or (abs(wdl) == 1 and abs(dtz) <= 100):
-        raise MatchTablebaseError(f"WDL/DTZ magnitude mismatch: {board.fen()}")
-    status = rule50_status_from_wdl(wdl, board.halfmove_clock)
-    dtz_draw = status is None and rule50_leaf_status(wdl, board.halfmove_clock, dtz=lambda: dtz) == 2
+        raise MatchTablebaseError(f"WDL/DTZ magnitude mismatch: {fen()}")
+    status = rule50_status_from_wdl(wdl, halfmove_clock)
+    dtz_draw = status is None and rule50_leaf_status(wdl, halfmove_clock, dtz=lambda: dtz) == 2
     return status, dtz_draw
 
 
@@ -444,6 +460,19 @@ def get_label_tablebase(path: str | None) -> LabelTablebase | None:
 
     def python_opener(p: str) -> chess.syzygy.Tablebase | None:
         # get_tablebase looked up at call time, so a test that patches it reaches it
+        return get_tablebase(p)
+
+    return _get(path, python_opener)
+
+
+def get_c_label_tablebase(path: str) -> tuple[LabelTablebase | None, str | None]:
+    """``path``'s label handle when it probes through the C prober (vendored
+    Fathom) with python-chess's exact answers, else ``(None, why not)``.
+    Unlike :func:`get_label_tablebase` it never opens python-chess's reader
+    (``tb/label_tables.get_c_label_tablebase``)."""
+    from chess_anti_engine.tb.label_tables import get_c_label_tablebase as _get
+
+    def python_opener(p: str) -> chess.syzygy.Tablebase | None:
         return get_tablebase(p)
 
     return _get(path, python_opener)
@@ -1049,6 +1078,16 @@ class SyzygyProbe:
     adjudication would not end the game there; under ``claimable`` the
     clock-99 leaf is still a solved claim draw, and every other leaf the
     bound covers keeps the net's WDL, as before.
+
+    ``c_prober=True`` (rule50-aware only; strict selfplay sets it) reads that
+    mode's WDL and DTZ through the C prober, from the CBoard in place, where
+    the path's label handle is on it (``tb/label_tables``: a complete, closed
+    set, and the process's C set is this path's). Answers are identical:
+    :meth:`_rule50_aware_status` reaches python-chess's natural outcome on the
+    native board where that is exact, and asks python-chess (board, outcome
+    and tables) for every leaf it cannot answer. A path the C prober cannot
+    serve exactly keeps python-chess for every leaf; the constructor logs
+    which, and why.
     """
 
     def __init__(
@@ -1061,6 +1100,7 @@ class SyzygyProbe:
         tablebase: chess.syzygy.Tablebase | None = None,
         rule50_clock: bool = True,
         draw_rule: str | None = None,
+        c_prober: bool = False,
     ) -> None:
         """``max_pieces`` caps the filter piece-count; if None (default) we
         detect it from the opened tables' material keys so a user with only
@@ -1086,6 +1126,10 @@ class SyzygyProbe:
             raise ValueError("rule50-aware search requires cursed_as_draw=True")
         if draw_rule is not None and not rule50_aware:
             raise ValueError("draw_rule is read only by the rule50-aware probe (rule50_aware=True)")
+        if type(cast(object, c_prober)) is not bool:
+            raise TypeError("c_prober must be a bool")
+        if c_prober and not rule50_aware:
+            raise ValueError("c_prober is read only by the rule50-aware probe (rule50_aware=True)")
         self.draw_rule = validate_draw_rule(DRAW_RULE_CLAIMABLE if draw_rule is None else draw_rule)
         self._path = syzygy_path
         self._cursed_as_draw = bool(cursed_as_draw)
@@ -1123,6 +1167,15 @@ class SyzygyProbe:
                 raise MatchTablebaseError("rule50-aware search lacks requested WDL/DTZ capacity")
         self.hits = 0
         self.probes = 0
+        #: The C label handle the rule50-aware leaves probe through, or None
+        #: (python-chess for every leaf).
+        self.c_tables: LabelTablebase | None = None
+        if c_prober:
+            self.c_tables, why_not = get_c_label_tablebase(syzygy_path)
+            if self.c_tables is not None:
+                _log.info("strict search leaves probe %r through the C prober (Fathom)", syzygy_path)
+            else:
+                _log.warning("strict search leaves probe %r through python-chess: %s", syzygy_path, why_not)
 
     @property
     def cursed_as_draw(self) -> bool:
@@ -1172,10 +1225,7 @@ class SyzygyProbe:
                 i = int(indices[j])
             self.probes += 1
             if self._rule50_aware:
-                board = chess.Board(cb.fen())
-                status, dtz_draw = rule50_match_status_and_dtz_draw(
-                    board, tb, outcome_for_rule(board, self.draw_rule), max_pieces=max_pieces,
-                )
+                status, dtz_draw = self._rule50_aware_status(cb, tb, max_pieces)
                 if status is None:
                     # Under a non-legacy rule the clock-99 claim no longer
                     # draws the leaf; the DTZ bound keeps the draws that are
@@ -1235,3 +1285,42 @@ class SyzygyProbe:
             hits += 1
         self.hits += hits
         return hits
+
+    def _rule50_aware_status(
+        self, cb: CBoard, tb: WdlDtzTablebase, max_pieces: int,
+    ) -> tuple[int | None, bool]:
+        """``rule50_match_status_and_dtz_draw`` of the FEN-only leaf
+        ``chess.Board(cb.fen())`` under this probe's draw rule.
+
+        With :attr:`c_tables` and no castling right on the leaf, the C prober
+        answers what it can exactly, from the CBoard:
+
+        * the natural outcome, at a clock below 99 with a pawn, rook or queen
+          on the board: mate (-1), stalemate (2) or none. A FEN-only board has
+          no repetition history and that much material is never insufficient
+          (python-chess needs both sides bare of all three), so mate and
+          stalemate are its only natural outcomes below the fifty-move claim
+          (clock 99) under either rule. Any other leaf's natural outcome is
+          python-chess's, on the FEN board, as before;
+        * WDL and DTZ (:meth:`LabelTablebase.probe_wdl_dtz_cboard`); where the
+          C prober has no answer, python-chess answers the whole leaf.
+        """
+        c_tables = self.c_tables
+        if c_tables is not None and int(cb.castling) == 0:
+            if int(cb.halfmove_clock) < 99 and int(cb.pawns) | int(cb.rooks) | int(cb.queens):
+                natural = -1 if cb.is_checkmate() else 2 if cb.is_stalemate() else None
+            else:
+                board = chess.Board(cb.fen())
+                outcome = outcome_for_rule(board, self.draw_rule)
+                natural = None if outcome is None else _natural_status(outcome, board.turn)
+            if natural is not None:
+                return natural, False
+            if (int(cb.occ_white) | int(cb.occ_black)).bit_count() > max_pieces:
+                return None, False
+            probed = c_tables.probe_wdl_dtz_cboard(cb)
+            if probed is not None:
+                return rule50_status_from_probes(probed[0], probed[1], int(cb.halfmove_clock), cb.fen)
+        board = chess.Board(cb.fen())
+        return rule50_match_status_and_dtz_draw(
+            board, tb, outcome_for_rule(board, self.draw_rule), max_pieces=max_pieces,
+        )
