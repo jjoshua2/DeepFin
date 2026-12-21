@@ -52,6 +52,11 @@ class _HistoryState(Protocol):
     def game(self) -> GameConfig: ...
 
 
+#: The strict contract's men limit: WDL and DTZ are required, and the status
+#: and policy are decided by the tables, up to this many men.
+STRICT_MAX_PIECES = 6
+
+
 @dataclass(frozen=True)
 class TablebaseWitness:
     mode: str
@@ -81,19 +86,33 @@ class _HistoryReplay:
     pushed onto ``board`` (``ucis`` the same moves as UCI strings, ``root_fen``
     the replay's root). Reuse requires all of them to still describe the slot,
     so a recycled slot (new starting board), a resumed game or any rewritten
-    history rebuilds from scratch. ``verified`` is the (action count, native
-    FEN) pair the last native-board comparison passed for: the comparison is
-    skipped only while both are unchanged, i.e. when it would compare the same
-    two strings again.
+    history rebuilds from scratch. ``start_key`` is :func:`_board_key` of the
+    start when the replay began (the start's FEN is a function of it).
+    ``verified`` is the (action count, native FEN) pair the last native-board
+    comparison passed for: the comparison is skipped only while both are
+    unchanged, i.e. when it would compare the same two strings again.
+
+    ``clean_root``: the replay is standard chess (not Chess960, which the
+    native board does not know). Its root then holds only castling rights it
+    can still exercise: the replay is built only from a start and root that
+    pass ``is_valid``, which flags any other right BAD_CASTLING_RIGHTS. Since
+    python-chess's ``clean_castling_rights`` returns the RAW rights of any
+    board with a move stack ("filtered already" at the root) and pushes only
+    ever clear the rights of a moved or captured king or corner rook, every
+    position of the replay has raw rights equal to its clean ones -- what its
+    FEN prints and its repetition key holds -- and to the native board's raw
+    castling bits. The native shortcuts below (:func:`_native_agrees`,
+    :func:`_native_certainly_undecided`) rely on it and are skipped without it.
     """
 
     start: chess.Board
     start_plies: int
-    start_fen: str
+    start_key: tuple[object, ...]
     actions: list[int]
     board: chess.Board
     root_fen: str
     ucis: list[str]
+    clean_root: bool
     verified: tuple[int, str] | None = None
 
 
@@ -107,6 +126,107 @@ def _push_checked_actions(board: chess.Board, actions: Sequence[int]) -> None:
         board.push(move)
 
 
+def _board_key(board: chess.Board) -> tuple[object, ...]:
+    """Every field ``board.fen()`` is computed from (and a few more).
+
+    Equal keys mean equal FENs; a field that changes without changing the FEN
+    (a promoted mask, an unusable ep square) only makes the replay rebuild,
+    which gives the same answer. Tens of times cheaper than ``fen()``, whose
+    64-square Python loop was a fifth of the per-step strict scan."""
+    return (board.pawns, board.knights, board.bishops, board.rooks, board.queens, board.kings,
+            board.occupied_co[chess.WHITE], board.occupied_co[chess.BLACK], board.promoted,
+            board.turn, board.castling_rights, board.ep_square, board.halfmove_clock,
+            board.fullmove_number, board.chess960)
+
+
+#: CBoard castling bits (K, Q, k, q; ``_cboard_impl.h``) as python-chess corner squares.
+_CBOARD_CASTLING_SQUARES = ((1, chess.BB_H1), (2, chess.BB_A1), (4, chess.BB_H8), (8, chess.BB_A8))
+
+
+def _native_agrees(board: chess.Board, native: CBoard) -> bool:
+    """A sufficient test that ``board`` and ``native`` have the same canonical FEN.
+
+    True only when every field the FEN is printed from is equal: the twelve
+    piece bitboards, the side to move, the castling rights (the native bits
+    as corner squares against python-chess's ``clean_castling_rights``, what
+    its FEN prints), the RAW ep square (both boards set it on every double
+    push; equal raw squares on equal positions print the same legal-only ep
+    square), the halfmove clock and the fullmove number (the native FEN
+    prints ``ply // 2 + 1``). False sends the caller to the FEN comparison,
+    which decides; so a False here never changes an answer.
+
+    Requires a clean-root replay (``_HistoryReplay.clean_root``): otherwise
+    python-chess's printed rights need not be the native corner bits (a
+    Chess960 right, a bogus raw right it keeps printing once a move is
+    pushed) and the FEN comparison can refuse where this would not."""
+    if (native.pawns != board.pawns or native.knights != board.knights
+            or native.bishops != board.bishops or native.rooks != board.rooks
+            or native.queens != board.queens or native.kings != board.kings
+            or native.occ_white != board.occupied_co[chess.WHITE]
+            or native.occ_black != board.occupied_co[chess.BLACK]
+            or native.turn != board.turn or native.ep_square != board.ep_square
+            or native.halfmove_clock != board.halfmove_clock
+            or native.ply // 2 + 1 != board.fullmove_number):
+        return False
+    bits = native.castling
+    corners = 0
+    for bit, square in _CBOARD_CASTLING_SQUARES:
+        if bits & bit:
+            corners |= square
+    return corners == board.clean_castling_rights()
+
+
+def _native_certainly_undecided(native: CBoard, *, max_pieces: int) -> bool:
+    """A sufficient test, on the native board, that the strict scan plays on.
+
+    True only where :meth:`StrictSelfplayTablebase.resolve_if_decided` returns
+    None under EITHER draw rule, without asking python-chess:
+
+    * no natural outcome: a legal move exists (no mate, no stalemate); a pawn,
+      rook or queen is on the board (python-chess calls material insufficient
+      only when both sides have none); the clock is below 99 (no fifty-move
+      claim, no 75-move rule); and no position since the last zeroing move
+      repeats (``repetition_free_since_zeroing``: the board knows the whole
+      run and no key in it, the current one included, occurs twice). python-
+      chess's repetition windows -- back to its last irreversible move for
+      the threefold / fivefold count, to its last zeroing move for the claim
+      prefilter (``claimable_outcome._reversible_window_repeats``) -- lie
+      inside that run, and its repetition key equals the native one on a
+      clean-root replay (``tests/test_draw_rule.py`` pins the legal-ep half),
+      so no repeat there either and no threefold can be claimed by a move;
+    * no tablebase status: more than ``max_pieces`` men.
+
+    ``is_game_over`` is "no legal move" here: its other clauses (clock >= 100,
+    a threefold, the native insufficient-material rule) are already excluded.
+    False sends the caller to python-chess, which decides; so a False here
+    never changes an answer. The caller must have checked that ``native``
+    agrees with the replay (:func:`_replayed_history` does) and that the
+    replay has a clean root.
+
+    **Native-history invariant.** That check compares the CURRENT position
+    only; the repetition test also trusts the native board's ``hash_stack``,
+    which nothing compares with the replay's move stack (the python-chess
+    path read repetitions from the legality-checked replay). It holds because
+    every writer of ``state.cboards[i]`` builds it with ``CBoard.from_board``
+    from the same board whose copy becomes ``state.starting_boards[i]`` and
+    then pushes the same action ids that ``move_idx_history[i]`` holds:
+    ``SelfplayState.create`` and the slot refill (``selfplay/state.py``),
+    ``selfplay/resume.py``'s rebuild (``from_board(opening)`` then
+    ``push_index`` per action), and ``selfplay/carry.py``'s ``restore_game``
+    (pushes the carried actions on the slot's opening board). A native board
+    built from a bare FEN or ``from_raw`` is safe: its ``hash_stack`` is
+    shorter than its clock, so ``repetition_free_since_zeroing`` is False
+    and the position falls back. A new writer that builds the native board
+    from a DIFFERENT history reaching the same position would break the
+    shortcut silently: it must keep this invariant (or reset the slot's
+    replay cache and native board together from one source)."""
+    return ((native.occ_white | native.occ_black).bit_count() > max_pieces
+            and (native.pawns | native.rooks | native.queens) != 0
+            and native.halfmove_clock < 99
+            and native.repetition_free_since_zeroing()
+            and not native.is_game_over())
+
+
 def _reusable_replay(
     entry: _HistoryReplay | None, start: chess.Board, history: Sequence[int],
 ) -> _HistoryReplay | None:
@@ -115,7 +235,7 @@ def _reusable_replay(
     n = len(entry.actions)
     if (entry.start is not start or entry.start_plies != len(start.move_stack)
             or len(history) < n or list(history[:n]) != entry.actions
-            or entry.start_fen != start.fen()):
+            or entry.start_key != _board_key(start)):
         return None
     return entry
 
@@ -156,6 +276,11 @@ def _replayed_history(state: _HistoryState, slot: int) -> _HistoryReplay:
     slot starts a new game, never mutated in place. Reuse is keyed on that
     object's identity, ply count, FEN and the action-history prefix; the FEN
     check is a backstop for an in-place mutation, not a licence for one.
+    ``state.cboards[slot]`` must be ``CBoard.from_board`` of that start (or
+    of a board with the same history) with the same actions pushed: the scan's
+    native shortcut trusts its repetition history, while this function
+    compares only its current position (:func:`_native_certainly_undecided`,
+    "Native-history invariant").
     """
     if state.starting_boards is None:
         raise ValueError("strict selfplay requires the original opening history")
@@ -165,12 +290,14 @@ def _replayed_history(state: _HistoryState, slot: int) -> _HistoryReplay:
     entry = _reusable_replay(cache.get(slot) if cache is not None else None, start, history)
     if entry is None:
         board = start.copy(stack=True)
-        if not board.is_valid() or not board.root().is_valid():
+        root = board.root()
+        if not board.is_valid() or not root.is_valid():
             raise ValueError("strict selfplay requires a valid original opening")
         entry = _HistoryReplay(start=start, start_plies=len(start.move_stack),
-                               start_fen=start.fen(), actions=[], board=board,
-                               root_fen=board.root().fen(),
-                               ucis=[move.uci() for move in board.move_stack])
+                               start_key=_board_key(start), actions=[], board=board,
+                               root_fen=root.fen(),
+                               ucis=[move.uci() for move in board.move_stack],
+                               clean_root=not root.chess960)
     if cache is not None:
         # Dropped while extending: a failed check leaves the board part-pushed.
         cache.pop(slot, None)
@@ -178,14 +305,45 @@ def _replayed_history(state: _HistoryState, slot: int) -> _HistoryReplay:
     _push_checked_actions(entry.board, new_actions)
     entry.actions.extend(new_actions)
     entry.ucis.extend(move.uci() for move in entry.board.move_stack[len(entry.ucis):])
-    native_fen = state.cboards[slot].fen()
+    native = state.cboards[slot]
+    native_fen = native.fen()
     if entry.verified != (len(entry.actions), native_fen):
-        if entry.board.fen() != chess.Board(native_fen).fen():
-            raise ValueError("strict selfplay history/native position or clocks disagree")
+        # Cheapest sufficient test first (no FEN built), then the canonical
+        # FEN already equal to the native string (no parse), then the
+        # normalising comparison that decides. The first two can only say
+        # "equal" where the last would; on a clean root it reproduces its
+        # input (python-chess prints the clean rights and a legal ep square).
+        if not (entry.clean_root and _native_agrees(entry.board, native)):
+            own = entry.board.fen()
+            if not (entry.clean_root and own == native_fen) and own != chess.Board(native_fen).fen():
+                raise ValueError("strict selfplay history/native position or clocks disagree")
         entry.verified = (len(entry.actions), native_fen)
     if cache is not None:
         cache[slot] = entry
     return entry
+
+
+def scan_decided_witness(
+    state: _HistoryState, slot: int, tablebase: StrictSelfplayTablebase, *, draw_rule: str,
+) -> TablebaseWitness | None:
+    """The per-step adjudication scan's answer for one live game.
+
+    Exactly ``tablebase.resolve_if_decided`` on the slot's checked
+    replay; the replay is extended and checked as before, but the large
+    majority of positions -- more than six men, nothing repeated, a legal
+    move, a clock below 99 -- are recognised as undecided on the native board
+    (:func:`_native_certainly_undecided`) instead of by python-chess's
+    outcome and repetition walks. Every other position goes to python-chess
+    exactly as before. ``draw_rule`` is validated first, as
+    ``resolve_if_decided`` validates it, so a misspelt rule raises on every
+    position, the shortcut's included."""
+    validate_draw_rule(draw_rule)
+    entry = _replayed_history(state, slot)
+    if entry.clean_root and _native_certainly_undecided(state.cboards[slot], max_pieces=STRICT_MAX_PIECES):
+        return None
+    return tablebase.resolve_if_decided(
+        entry.board, move_offset=len(state.move_idx_history[slot]), draw_rule=draw_rule,
+    )
 
 
 class SfHistoryKwargs(TypedDict, total=False):
@@ -221,11 +379,11 @@ class StrictSelfplayTablebase:
     c_tables: LabelTablebase | None = None
 
     def __init__(self, path: str, *, c_prober: bool = True):
-        self.tablebase = open_strict_match_tablebase(path, max_pieces=6)
+        self.tablebase = open_strict_match_tablebase(path, max_pieces=STRICT_MAX_PIECES)
         self._closed = False
         try:
             # Capacity alone is insufficient for the strict 3–6-man contract.
-            expected = set(chess.syzygy.tablenames(piece_count=6))
+            expected = set(chess.syzygy.tablenames(piece_count=STRICT_MAX_PIECES))
             for kind, tables in (("WDL", self.tablebase.wdl), ("DTZ", self.tablebase.dtz)):
                 present = {chess.syzygy.normalize_tablename(name) for name in tables}
                 missing = expected - present
@@ -269,7 +427,7 @@ class StrictSelfplayTablebase:
         # The game-end rule decides "natural"; the TB status is computed only
         # when the game is not over under that rule (#1604).
         natural = outcome_for_rule(board, validate_draw_rule(draw_rule))
-        return natural, rule50_match_status_given(board, self.prober, natural, max_pieces=6)
+        return natural, rule50_match_status_given(board, self.prober, natural, max_pieces=STRICT_MAX_PIECES)
 
     def resolve_if_decided(self, board: chess.Board, *, move_offset: int,
                            draw_rule: str) -> TablebaseWitness | None:
@@ -295,7 +453,7 @@ class StrictSelfplayTablebase:
         if natural is not None:
             origin, result = "NATURAL", natural.result()
         else:
-            eligible = chess.popcount(board.occupied) <= 6 and not board.castling_rights
+            eligible = chess.popcount(board.occupied) <= STRICT_MAX_PIECES and not board.castling_rights
             if eligible:
                 # The shared primitive validated both probes. Retain raw values
                 # in the witness as well as the conservative resolved status.
@@ -313,7 +471,7 @@ class StrictSelfplayTablebase:
             root_fen=board.root().fen(), moves=tuple(m.uci() for m in board.move_stack),
             final_fen=board.fen(), move_offset=move_offset, turn=board.turn,
             halfmove_clock=board.halfmove_clock, wdl=wdl, dtz=dtz,
-            status=status, result=result, max_pieces=6,
+            status=status, result=result, max_pieces=STRICT_MAX_PIECES,
             asset_inventory_sha256=self.asset_inventory_sha256,
         )
 
@@ -330,16 +488,16 @@ class StrictSelfplayTablebase:
         """
         if outcome_claim_draw(board) is not None:
             return None
-        if chess.popcount(board.occupied) > 6 or board.castling_rights:
+        if chess.popcount(board.occupied) > STRICT_MAX_PIECES or board.castling_rights:
             return None
         prober = self.prober
-        status = rule50_match_status(board, prober, max_pieces=6)
+        status = rule50_match_status(board, prober, max_pieces=STRICT_MAX_PIECES)
         candidates: list[tuple[tuple[int, int, int], chess.Move]] = []
         unresolved = status is None
         for move in list(board.legal_moves):
             child = board.copy(stack=True)
             child.push(move)
-            child_status = rule50_match_status(child, prober, max_pieces=6)
+            child_status = rule50_match_status(child, prober, max_pieces=STRICT_MAX_PIECES)
             if child_status is None:
                 unresolved = True
                 continue

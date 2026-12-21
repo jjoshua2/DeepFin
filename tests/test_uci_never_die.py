@@ -140,13 +140,15 @@ def test_go_whose_handler_raises_gets_exactly_one_legal_bestmove(capsys) -> None
     worker.advance_root.side_effect = None
     worker.advance_root.return_value = True
     worker.reset_tree.side_effect = None
-    worker.run.side_effect = lambda b, **_kw: SearchResult(
-        next(iter(b.legal_moves)).uci(), None, 1, (), 0,
+    worker.run.side_effect = lambda root, **_kw: SearchResult(
+        next(iter(board_of(root).legal_moves)).uci(), None, 1, (), 0,
     )
     engine.dispatch(CmdGo(GoArgs(nodes=64)))
     _join_search(engine)
-    assert len(_bestmoves(capsys.readouterr().out)) == 1
+    out = capsys.readouterr().out
+    assert len(_bestmoves(out)) == 1, out
     worker.run.assert_called_once()
+    assert engine.bestmove_fallback_used == 1, out  # the first go's; this one searched
 
 
 def test_failed_infinite_go_waits_for_stop_then_answers_once(capsys) -> None:

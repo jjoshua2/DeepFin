@@ -1446,7 +1446,7 @@ def test_the_nets_are_on_the_disk_before_the_generations_receipt(tmp_path, monke
     monkeypatch.setattr(learn, "train_generation", train)
     monkeypatch.setattr(collect, "_make_durable", durable)
     phase = SimpleNamespace(run=tmp_path, loop=tmp_path, d=d, prev=tmp_path / "gen_0004", g=5, line="M",
-                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict,
+                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, resume_files=True,
                             train_check=lambda games: seen.append("checked") or {"ok": 1}, receipt=lambda gate: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}  # pyright: ignore[reportArgumentType]
     assert seen == ["checked", ("durable", d, [d], ["model.pt", "model_avg.pt", "train", "weight_average_state.pt"])]
@@ -2167,3 +2167,48 @@ def test_m_and_h_carry_no_lever_of_vk():
     """M's and H's VK source is M, which carries no lever: the settings the audit demands of them are the probe."""
     assert vk_checks.LEVERS["M"] == {}
     assert vn_checks.lever_values("L", "M") == {**vk_checks.OFF, **vk_checks.COMMON}
+
+
+# ── Mid-phase resume files (vo_checks.SKIP_RESUME_FILES) ───────────────────
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_the_supervisor_passes_skip_resume_files_only_for_a_run_that_holds_it(tmp_path, monkeypatch, skip):
+    """The run-level switch: in the start record only when on, the supervisor's generation argv carries the flag only
+    then, and the child takes it only when it matches the start record. Without the switch every request keeps the
+    argv earlier runs recorded."""
+    monkeypatch.setattr(vo_checks, "SKIP_RESUME_FILES", skip)
+    child = _Child(tmp_path, monkeypatch)
+    si = json.loads((child.run / "start.json").read_text())
+    assert si.get("skip_resume_files") is (True if skip else None)
+    assert vo_checks.registered(si)
+    monkeypatch.setattr(vo_checks, "SKIP_RESUME_FILES", not skip)  # another revision's switch
+    assert not vo_checks.registered(si)
+    monkeypatch.setattr(vo_checks, "SKIP_RESUME_FILES", skip)
+    sup = SimpleNamespace(si=si, run=child.run, start_hash=sha(child.run / "start.json"), PHASE=vo_control.PHASE)
+    spec = {"kind": "generation", "line": "M", "generation": 5}
+    argv = vo_control.Run.argv(sup, spec)  # pyright: ignore[reportArgumentType]
+    assert argv[-4:] == ["--line", "M", "--generation", "5"] if not skip else argv[-5:] == [
+        "--line", "M", "--generation", "5", "--skip-resume-files"]
+    assert "--skip-resume-files" not in vo_control.Run.argv(sup, {"kind": "identity"})  # pyright: ignore[reportArgumentType]
+
+    got: list = []
+    monkeypatch.setattr(rl_vn_phase, "produce", lambda phase, label: got.append(phase.resume_files) or {"ok": 1})
+
+    def launch(*flag: str) -> int:
+        child.seen.clear()
+        monkeypatch.setattr("sys.argv", ["rl_vo_phase.py", "generation", "--run", str(child.run), "--start-sha",
+                                         sha(child.run / "start.json"), "--line", "M", "--generation", "5", *flag])
+        with patch.dict("sys.modules"):
+            sys.modules.pop("torch", None)
+            with pytest.raises(SystemExit) as exc:
+                runpy.run_path(str(vo_control.PHASE), run_name="__main__")
+        return int(exc.value.code or 0)
+
+    as_supervised, other = (("--skip-resume-files",), ()) if skip else ((), ("--skip-resume-files",))
+    assert launch(*as_supervised) == 0
+    assert got == [not skip]  # the learn step keeps its resume files unless the run skips them
+    with pytest.raises(ValueError, match="differs from the start record"):
+        launch(*other)
+    assert got == [not skip]
+    assert "gate" not in [x[0] for x in child.seen]  # refused before the GPU gate

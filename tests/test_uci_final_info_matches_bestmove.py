@@ -37,6 +37,8 @@ from chess_anti_engine.uci.search import (
     _proven_line_mate,
 )
 from chess_anti_engine.uci.search import _as_position
+from chess_anti_engine.position import Position
+from tests.position_as_board import board_of
 from tests.test_uci_compliance_p2 import _MATE_IN_2, _go, _Out, _tiny_worker
 from tests.test_uci_degrade_gaps_subprocess import _fault_env, _Session, _tiny_checkpoint
 from tests.test_uci_tb_root_c import _TABLES, needs_tables
@@ -548,11 +550,11 @@ def _hanging_worker(head: str, release: threading.Event) -> Any:
     worker.realized_search_path.return_value = "gumbel"
     worker.leaf_tb_inactive_mode.return_value = None
 
-    def hang(board: chess.Board, **kw: Any) -> SearchResult:
+    def hang(root: Position, **kw: Any) -> SearchResult:
         kw["info_cb"](nodes=64, elapsed_ms=3, score_cp=5, pv=(head,), tbhits=0,
                       score_mate=None, multipv=None, wdl=None)
         release.wait(10)
-        move = next(iter(board.legal_moves)).uci()
+        move = next(iter(board_of(root).legal_moves)).uci()
         return SearchResult(move, None, 8, (move,), 0)
 
     worker.run.side_effect = hang
@@ -579,8 +581,13 @@ def test_parked_search_answer_is_aligned(out: _Out, monkeypatch: pytest.MonkeyPa
         _assert_aligned(out.lines)
     finally:
         release.set()
-        for orphan in list(engine._orphan_threads):
+        parked = list(engine._orphan_threads)
+        for orphan in parked:
             orphan.join(5)
+    assert [t.is_alive() for t in parked] == [False]  # the count below is final
+    # The parked go's answer only: the released search returned its result (one
+    # that raises is a second fallback).
+    assert engine.bestmove_fallback_used == 1, out.lines
 
 
 def test_watchdog_answer_after_a_line_for_another_move_is_aligned(
@@ -605,6 +612,10 @@ def test_watchdog_answer_after_a_line_for_another_move_is_aligned(
         thread = engine._search_thread
         if thread is not None:
             thread.join(5)
+    assert thread is not None
+    assert not thread.is_alive()  # the count below is final
+    # The watchdog's answer only: the released search returned its result.
+    assert engine.bestmove_fallback_used == 1, out.lines
 
 
 def _ponder_session(out: _Out, finish: str, calls: list[bool]) -> list[str]:

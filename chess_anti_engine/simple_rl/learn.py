@@ -2974,7 +2974,7 @@ def _snapshot_checksum(record: dict[str, Any]) -> str:
 def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, Any], sampler: ScheduledSampler,
                    anchor: ReferenceAnchor | None, chunks: list[dict[str, Any]], measure: Callable[[], dict[str, Any]],
                    resume_key: str, sibling: Any = None, value_head: Any = None,
-                   averager: Any = None) -> dict[str, Any]:
+                   averager: Any = None, resume_files: bool = True) -> dict[str, Any]:
     """Write ``train/snapshots/step_<update>/`` mid-phase. Nothing here touches
     the training that continues afterwards (the RNG streams are saved first and
     the measurements run under ``fork_rng``).
@@ -2989,6 +2989,11 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
     the chunks so far). Only the newest
     snapshot keeps them, and sealing the stage removes them. ``snapshot.json``
     is written LAST: a step dir without it is incomplete and is redone.
+
+    ``resume_files=False`` (a job whose supervisor never resumes a partial phase: it moves it aside) writes neither
+    transient file, and ``snapshot.json`` then has no ``resume_format`` / ``resume_sha256``. The kept files and the
+    training that continues are the same; such a snapshot is never resumable (``resumable_snapshot`` skips a step
+    without its resume files), so a rerun of the phase starts from its first update.
     """
     import torch
 
@@ -2998,7 +3003,7 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
     if d.exists():
         shutil.rmtree(d)
     d.mkdir(parents=True)
-    rng = _rng_states(str(trainer.device))
+    rng = _rng_states(str(trainer.device)) if resume_files else None
     weights = d / MODEL_FILE
     tmp = d / f".{MODEL_FILE}.tmp"
     torch.save({"model": strip_compile_prefix(trainer.model.state_dict()), "arch": arch}, str(tmp))
@@ -3007,6 +3012,14 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
     with torch.random.fork_rng(devices=devices):
         metrics = {"update": int(update), "trainer_step": int(trainer.step), **measure()}
     write_json_atomic(d / "metrics.json", metrics)
+    if not resume_files:
+        kept: dict[str, Any] = {"update": int(update), "resume_key": resume_key,
+                                "files": {name: input_ref(d / name) for name in (MODEL_FILE, "metrics.json")}}
+        kept["record_sha256"] = _snapshot_checksum(kept)
+        write_json_atomic(d / SNAPSHOT_RECORD, kept)
+        print(f"[simple_rl] snapshot step_{int(update)}: no resume files (resume_files=False: the supervisor never "
+              "resumes a partial phase)", flush=True)
+        return {**kept, "metrics": metrics}
     trainer.save(d / RESUME_TRAINER)
     torch.save({"resume_key": resume_key, "update": int(update), "cursor": int(sampler.cursor),
                 "served": list(sampler.served), "served_sl": list(sampler.served_sl),
@@ -3034,6 +3047,28 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
             for name in _RESUME_FILES:
                 (other / name).unlink(missing_ok=True)
     return {**record, "metrics": metrics}
+
+
+def check_sealed_snapshot_record(d: Path, *, resume_files: bool) -> dict[str, Any]:
+    """``snapshot.json`` of a sealed phase's snapshot ``d``, checked against how the phase was run: its checksum, step
+    and resume key, and its resume-file digests present (``resume_files``: every phase written since 2026-12-15) or
+    absent (a phase run with ``train_generation(resume_files=False)``). Either way no resume file is left: the seal
+    removes them. Raises ValueError."""
+    d = Path(d)
+    record = json.loads((d / SNAPSHOT_RECORD).read_text())
+    if (not isinstance(record, dict) or record.get("record_sha256") != _snapshot_checksum(record)
+            or d.name != f"step_{record.get('update')}" or not record.get("resume_key")):
+        raise ValueError(f"{d}: snapshot record checksum, step or resume key")
+    if resume_files:
+        hashes = record.get("resume_sha256")
+        if record.get("resume_format") != "sha256-v1" or not isinstance(hashes, dict) or set(hashes) != set(_RESUME_FILES):
+            raise ValueError(f"{d}: snapshot record without its resume-file digests")
+    elif {"resume_format", "resume_sha256"} & set(record):
+        raise ValueError(f"{d}: snapshot record names resume files the phase was not to write")
+    left = [name for name in _RESUME_FILES if (d / name).exists() or (d / name).is_symlink()]
+    if left:
+        raise ValueError(f"{d}: resume files {left} after the seal")
+    return record
 
 
 _ANCHOR_COUNTERS = ("rows", "forwards", "policy_kl_sum", "wdl_kl_sum")
@@ -3251,8 +3286,13 @@ def _reference_inputs(name: str, path: Path) -> dict[str, dict[str, Any]]:
 
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings,
-                     replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None) -> dict[str, Any]:
-    """``ahead``: the older rows and the ledger, read during the collect (``read_ahead``). Same phase either way."""
+                     replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None,
+                     resume_files: bool = True) -> dict[str, Any]:
+    """``ahead``: the older rows and the ledger, read during the collect (``read_ahead``). Same phase either way.
+
+    ``resume_files=False``: the snapshots keep no resume files (``write_snapshot``), for a caller whose supervisor
+    never resumes a partial phase. Not a setting: it changes no update, weight, metric or manifest, only
+    ``snapshot.json``'s two resume fields, and a killed phase then restarts from its first update."""
     import torch
 
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
@@ -3552,7 +3592,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
             if k in snapshots:
                 rec = write_snapshot(out_dir=out_dir, update=k, trainer=trainer, arch=arch, sampler=sampler,
                                      anchor=anchor, chunks=chunks, measure=measure, resume_key=resume_key,
-                                     sibling=sibling, value_head=value_head, averager=averager)
+                                     sibling=sibling, value_head=value_head, averager=averager,
+                                     resume_files=resume_files)
                 snapshot_records.append({key: rec[key] for key in ("update", "resume_key", "files")})
     wall = time.perf_counter() - t0
     if int(trainer.step) != start_step + updates:
