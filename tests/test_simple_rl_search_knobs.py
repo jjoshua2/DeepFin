@@ -222,14 +222,14 @@ def test_root_stats_on_a_root_draw_pruning_no_longer_cuts_to_one_move() -> None:
             np.testing.assert_allclose(probs[s.legal], rebuilt, atol=1e-6)
 
 
-def _evaluator_calls(settings: CollectSettings, tmp_path: Any) -> list[int]:
+def _evaluator_calls(settings: CollectSettings, tmp_path: Any, fens: list[str] = _FENS) -> list[int]:
     """The rows of every evaluator call of one production search with the collector's ``settings``."""
     from chess_anti_engine.mcts._mcts_tree import MCTSTree
 
     cfg = build_configs(settings, {"input_history_encoding": "lc0_root_legacy_meta", "input_extra_features": "v2_threats"},
                         tmp_path / "starts.txt")
     shape = build_selfplay_search_shape(search=cfg["search"], game=GameConfig(), simulations=cfg["search"].simulations)
-    boards, rows = [chess.Board(f) for f in _FENS for _ in range(4)], []
+    boards, rows = [chess.Board(f) for f in fens for _ in range(4)], []
     hook = _model().register_forward_hook(lambda _m, args, _out: rows.append(len(args[0])))
     try:
         run_gumbel_root_many_c(_model(), boards, device="cpu", rng=np.random.default_rng(11), tree=MCTSTree(),
@@ -262,3 +262,48 @@ def test_an_off_target_batch_is_in_no_record_and_a_bad_one_is_refused() -> None:
     for bad in (-1, 1025, 64.0, True, "64"):
         with pytest.raises(ValueError, match="target_batch"):
             validate_settings(replace(base, gumbel_target_batch=cast("int", bad)))
+
+
+def test_per_board_rounds_reach_the_search_through_the_collect(tmp_path, monkeypatch) -> None:
+    """The collect's setting reaches the C search: the same leaves in fewer evaluator calls than target batch 1 with
+    shared rounds. A root with two legal moves spends its 48 visits in one round of 24 reps, while the wide roots
+    halve from 16 candidates with one rep a round: shared rounds make every board wait out the 24."""
+    from chess_anti_engine.mcts import gumbel_c
+
+    monkeypatch.setattr(gumbel_c, "_COMPILED_BATCH_BUCKETS", ())  # live rows only: no bucket padding in the counts
+    # The last: in check from the g3 bishop, Kd2 or Kf1.
+    fens = [*_FENS[:3], "r1b1k1nr/1p1ppp1p/p5p1/2p5/3PP3/5PbP/PqP1B3/RNBQK1NR w KQkq - 0 11"]
+    base = CollectSettings(games=1, sims=48, gumbel_target_batch=1)
+    shared, per_board = (_evaluator_calls(s, tmp_path, fens)
+                         for s in (base, replace(base, gumbel_per_board_rounds=True)))
+    # 12 wide roots x 16 candidates and 4 narrow ones x 2; then the narrow ones alone, while the wide ones wait.
+    assert shared[:3] == [16, 200, 8]
+    assert per_board[:3] == [16, 200, 104]  # the wide roots halve while the narrow ones are still on their round
+    assert sum(per_board) == sum(shared)
+    assert len(per_board) < len(shared)
+
+
+def test_an_off_per_board_rounds_is_in_no_record_and_on_needs_target_batch_1(tmp_path) -> None:
+    from chess_anti_engine.simple_rl.collect import recorded_dataclasses, validate_settings
+
+    arch = {"input_history_encoding": "lc0_root_legacy_meta", "input_extra_features": "v2_threats"}
+    base = CollectSettings(games=1)
+    on = replace(base, gumbel_target_batch=1, gumbel_per_board_rounds=True)
+    assert "gumbel_per_board_rounds" not in base.recorded_settings()
+    assert "gumbel_per_board_rounds" not in recorded_dataclasses(build_configs(base, arch, tmp_path / "s.txt"))["search"]
+    assert on.recorded_settings()["gumbel_per_board_rounds"] is True
+    assert recorded_dataclasses(build_configs(on, arch, tmp_path / "s.txt"))["search"]["gumbel_per_board_rounds"] is True
+    validate_settings(on)
+    for batch in (0, 2, 64):
+        with pytest.raises(ValueError, match="needs gumbel_target_batch 1"):
+            validate_settings(replace(on, gumbel_target_batch=batch))
+    for bad in (1, 0, "true", None):
+        with pytest.raises(ValueError, match="gumbel_per_board_rounds must be a bool"):
+            validate_settings(replace(on, gumbel_per_board_rounds=cast("Any", bad)))
+    with pytest.raises(ValueError, match="gumbel_per_board_rounds must be a bool"):
+        SearchConfig(gumbel_per_board_rounds=cast("Any", 1))
+    # SearchConfig refuses at construction what the runner would refuse at the first search.
+    assert SearchConfig(gumbel_target_batch=1, gumbel_per_board_rounds=True).gumbel_per_board_rounds is True
+    for batch in (0, 2, 64):
+        with pytest.raises(ValueError, match="needs gumbel_target_batch 1"):
+            SearchConfig(gumbel_target_batch=batch, gumbel_per_board_rounds=True)

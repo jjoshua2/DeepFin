@@ -189,6 +189,11 @@ def test_the_call_reads_them_from_search_config() -> None:
         f"present -- the by-name test above is green -- so the value is wired "
         f"to a constant and the config field is decorative."
     )
+    # gumbel_per_board_rounds is only accepted with target batch 1, so it is
+    # driven on its own: True must arrive, beside the 1 it needs.
+    handed = _built_search_shape(gumbel_target_batch=1, gumbel_per_board_rounds=True).runner_kwargs()
+    assert (handed["per_board_rounds"], handed["target_batch"]) == (True, 1)
+    assert _built_search_shape(gumbel_target_batch=1).runner_kwargs()["per_board_rounds"] is False
 
 
 def test_virtual_mean_is_not_reachable_from_selfplay_config() -> None:
@@ -366,6 +371,10 @@ _INTENTIONALLY_NOT_CONFIGURABLE: dict[str, str] = {
         "direct-caller research knob (simple RL loop); read only with "
         "gumbel_full_tree False, which no worker sets"
     ),
+    "gumbel_per_board_rounds": (
+        "direct-caller research knob (simple RL loop); not a yaml key, the "
+        "worker keeps the default False (shared halving rounds)"
+    ),
 }
 
 # SearchConfig fields with exactly ONE accepted value, so no sentinel distinct
@@ -420,6 +429,10 @@ _GATE_EVAL_NOT_SET: dict[str, str] = {
     "gumbel_fpu_reduction": (
         "not a TrialConfig/yaml knob; inert at gumbel_full_tree True, the "
         "only value gate/eval and production selfplay run"
+    ),
+    "gumbel_per_board_rounds": (
+        "not a TrialConfig/yaml knob; gate/eval keeps the same default False "
+        "(shared halving rounds) that production selfplay runs"
     ),
 }
 

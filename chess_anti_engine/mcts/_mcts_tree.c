@@ -1700,6 +1700,30 @@ typedef struct {
      * refuse on > 0. Read via gumbel_buffer_full_flushes(). */
     int64_t buffer_full_flushes;
 
+    /* Leaf batches this search handed to the evaluator: one per gss_advance
+     * that returned leaves (reset by start_gumbel_sims). Read via
+     * gumbel_eval_batches(); the collect banks it per search call, so the
+     * evaluator calls a ply costs can be read off a collect's stats. */
+    int64_t eval_batches;
+
+    /* Per-board halving rounds (start_gumbel_sims' per_board_rounds, leaf
+     * target batch 1 only). 0: every board waits at each round boundary for
+     * the board with the most visits per candidate in that round (one shared
+     * rep counter, current_rep / max_reps), so a board with two legal moves
+     * and 50 visits each holds every other board's next round back for 50
+     * evaluator calls. 1: a board scores, halves and begins its next round as
+     * soon as its own visits are back (board_rep), and the boards share
+     * batches across rounds. A board's own visits are evaluated in the same
+     * order either way, so its search is the same when two more things hold:
+     * no board takes a transposition donor from another board's subtree (the
+     * in-tree twofold rule guarantees it; under the legacy rule two boards
+     * with the same position and history can, and the timing the rounds
+     * change then matters), and the evaluator's answer for a row does not
+     * depend on the rows that share its batch. Then only which boards share
+     * a batch, and how many batches there are, change. */
+    int per_board_rounds;
+    int32_t *board_rep;          /* [n_boards], per-board mode only: reps sent in the board's current round */
+
     /* Search-time twofold rule (REPETITION_DRAW_*), copied from the tree
      * object's setting at start_gumbel_sims (#1581). */
     int repetition_rule;
@@ -1716,18 +1740,18 @@ static void gss_free(GumbelSimState *g) {
     free(g->gumbels);
     free(g->cands_flat); free(g->cands_offset); free(g->cands_count);
     free(g->active);
+    free(g->board_rep);
     free(g->q_board_idx); free(g->q_root_ids); free(g->q_forced);
     Py_XDECREF(g->enc_arr_ref);
     Py_XDECREF(g->rel_arr_ref);
     memset(g, 0, sizeof(*g));
 }
 
-/* Compute active boards and visits_per_action for current halving round.
- * Returns max_reps (0 if nothing to do). */
-static int32_t gss_begin_round(GumbelSimState *g, const TreeData *t) {
-    g->n_active = 0;
-    g->max_reps = 0;
-    for (int32_t i = 0; i < g->n_boards; i++) {
+/* Board i's next halving round: returns 1 when it searches on, with its
+ * visits per candidate in visits_per_action[i], else 0. Both round modes
+ * begin a board's rounds here (gss_begin_round for all boards at once,
+ * gss_advance_boards one board at a time). */
+static int gss_begin_board(GumbelSimState *g, const TreeData *t, int32_t i) {
         /* A solved win/draw still needs a child witness before we can stop.
          * Tablebase-marked leaves can be expanded with unknown children. */
         int32_t rid = g->root_ids[i];
@@ -1775,8 +1799,7 @@ static int32_t gss_begin_round(GumbelSimState *g, const TreeData *t) {
             }
         }
         if (g->budget_remaining[i] <= 0 || g->cands_count[i] == 0)
-            continue;
-        g->active[g->n_active++] = i;
+            return 0;
         int32_t rem_count = g->cands_count[i];
         if (needs_witness) {
             g->visits_per_action[i] = 1;
@@ -1791,6 +1814,18 @@ static int32_t gss_begin_round(GumbelSimState *g, const TreeData *t) {
             if (vpa < 1) vpa = 1;
             g->visits_per_action[i] = vpa;
         }
+        return 1;
+}
+
+/* Compute active boards and visits_per_action for current halving round.
+ * Returns max_reps (0 if nothing to do). */
+static int32_t gss_begin_round(GumbelSimState *g, const TreeData *t) {
+    g->n_active = 0;
+    g->max_reps = 0;
+    for (int32_t i = 0; i < g->n_boards; i++) {
+        if (!gss_begin_board(g, t, i))
+            continue;
+        g->active[g->n_active++] = i;
         if (g->visits_per_action[i] > g->max_reps)
             g->max_reps = g->visits_per_action[i];
     }
@@ -1806,14 +1841,11 @@ static int32_t gss_begin_round(GumbelSimState *g, const TreeData *t) {
  * rank_only = 1 (`abandon_gumbel_sims`): the candidates are only re-ranked by
  * the current tree, nothing is charged or eliminated, so cands_flat[0] is the
  * best-scored candidate of an unfinished round. */
-static void gss_score_candidates(GumbelSimState *g, TreeData *t, int rank_only) {
-    /* Reusable action->child-slot map (sentinel -1). Allocated once, dirty
-     * entries are cleared after each board so subsequent boards start clean. */
-    int16_t action_to_slot[GSS_POLICY_SIZE];
-    memset(action_to_slot, 0xFF, sizeof(action_to_slot));
-
-    for (int32_t ai = 0; ai < g->n_active; ai++) {
-        int32_t bi = g->active[ai];
+/* One board's part of gss_score_candidates. action_to_slot is the caller's
+ * all -1 action->child-slot map; the board's entries are cleared again before
+ * returning, so one map serves every board. */
+static void gss_score_board(GumbelSimState *g, TreeData *t, int32_t bi, int rank_only,
+                            int16_t *action_to_slot) {
         int32_t n_cands = g->cands_count[bi];
 
         /* Always deduct budget, even for 1 candidate */
@@ -1822,7 +1854,7 @@ static void gss_score_candidates(GumbelSimState *g, TreeData *t, int rank_only) 
             if (g->budget_remaining[bi] < 0) g->budget_remaining[bi] = 0;
         }
 
-        if (n_cands <= 1) continue;
+        if (n_cands <= 1) return;
         /* Clamp here rather than assert — an upstream bug producing >64 cands
          * would otherwise corrupt scores_buf below. The clamp preserves the
          * top GSS_MAX_CANDS without crashing, and is a no-op in practice. */
@@ -1950,11 +1982,43 @@ static void gss_score_candidates(GumbelSimState *g, TreeData *t, int rank_only) 
         for (int32_t j = 0; j < n_ch; j++) {
             action_to_slot[t->child_action[off + j]] = -1;
         }
-    }
+}
+
+static void gss_score_candidates(GumbelSimState *g, TreeData *t, int rank_only) {
+    /* Reusable action->child-slot map (sentinel -1). Allocated once, dirty
+     * entries are cleared after each board so subsequent boards start clean. */
+    int16_t action_to_slot[GSS_POLICY_SIZE];
+    memset(action_to_slot, 0xFF, sizeof(action_to_slot));
+
+    for (int32_t ai = 0; ai < g->n_active; ai++)
+        gss_score_board(g, t, g->active[ai], rank_only, action_to_slot);
 }
 
 static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
     gss_score_candidates(g, t, 0);
+}
+
+/* Make room for `need` queries. Returns 0, or -1 on OOM. All three buffers
+ * are committed together so q_cap and the three pointers never drift. */
+static int gss_reserve_queries(GumbelSimState *g, int32_t need) {
+    if (need <= g->q_cap) return 0;
+    int32_t new_cap = need * 2;
+    if (new_cap < 4096) new_cap = 4096;
+    int32_t *nb = realloc(g->q_board_idx, new_cap * sizeof(int32_t));
+    int32_t *nr = nb ? realloc(g->q_root_ids, new_cap * sizeof(int32_t)) : NULL;
+    int32_t *nf = nr ? realloc(g->q_forced,   new_cap * sizeof(int32_t)) : NULL;
+    if (!nb || !nr || !nf) {
+        /* Retain every successful realloc for gss_free. A partial
+         * query list must not be scored as an exhausted round. */
+        if (nb) g->q_board_idx = nb;
+        if (nr) g->q_root_ids  = nr;
+        return -1;
+    }
+    g->q_board_idx = nb;
+    g->q_root_ids  = nr;
+    g->q_forced    = nf;
+    g->q_cap = new_cap;
+    return 0;
 }
 
 /* Build query arrays for one batch of reps. Returns number of queries built.
@@ -1971,26 +2035,7 @@ static int32_t gss_build_queries(GumbelSimState *g) {
             if (rid < 0) continue;
             int32_t coff = g->cands_offset[bi];
             int32_t ccount = g->cands_count[bi];
-            /* Ensure query arrays have space — commit all three buffers
-             * atomically so q_cap and the three pointers never drift. */
-            if (n + rep_n + ccount > g->q_cap) {
-                int32_t new_cap = (n + rep_n + ccount) * 2;
-                if (new_cap < 4096) new_cap = 4096;
-                int32_t *nb = realloc(g->q_board_idx, new_cap * sizeof(int32_t));
-                int32_t *nr = nb ? realloc(g->q_root_ids, new_cap * sizeof(int32_t)) : NULL;
-                int32_t *nf = nr ? realloc(g->q_forced,   new_cap * sizeof(int32_t)) : NULL;
-                if (!nb || !nr || !nf) {
-                    /* Retain every successful realloc for gss_free. A partial
-                     * query list must not be scored as an exhausted round. */
-                    if (nb) g->q_board_idx = nb;
-                    if (nr) g->q_root_ids  = nr;
-                    return -1;
-                }
-                g->q_board_idx = nb;
-                g->q_root_ids  = nr;
-                g->q_forced    = nf;
-                g->q_cap = new_cap;
-            }
+            if (gss_reserve_queries(g, n + rep_n + ccount) < 0) return -1;
             for (int32_t ci = 0; ci < ccount; ci++) {
                 /* The last round can have fewer tokens than survivors. Keep
                  * all candidates for scoring, but dispatch only its remaining
@@ -2009,6 +2054,64 @@ static int32_t gss_build_queries(GumbelSimState *g) {
             break;
     }
     return n;
+}
+
+/* Per-board rounds: one rep of every active board whose round still has reps
+ * to send, each at its OWN rep (board_rep) rather than the shared
+ * current_rep. The budget rule is gss_build_queries' with the board's rep in
+ * place of the shared one. That rule is monotone in the rep, so a rep it
+ * empties leaves every later rep of the round empty too: the board's round is
+ * then complete, exactly as the shared counter skips such a board's
+ * remaining reps. Returns the number of queries, or -1 on OOM. */
+static int32_t gss_build_queries_per_board(GumbelSimState *g) {
+    int32_t n = 0;
+    for (int32_t ai = 0; ai < g->n_active; ai++) {
+        int32_t bi = g->active[ai];
+        int32_t rep = g->board_rep[bi];
+        if (rep >= g->visits_per_action[bi]) continue;
+        int32_t rid = g->root_ids[bi];
+        if (rid < 0) { g->board_rep[bi] = g->visits_per_action[bi]; continue; }
+        int32_t coff = g->cands_offset[bi];
+        int32_t ccount = g->cands_count[bi];
+        if (gss_reserve_queries(g, n + ccount) < 0) return -1;
+        int32_t board_n = 0;
+        for (int32_t ci = 0; ci < ccount; ci++) {
+            if ((int64_t)rep * ccount + ci >= g->budget_remaining[bi])
+                break;
+            g->q_board_idx[n + board_n] = bi;
+            g->q_root_ids[n + board_n] = rid;
+            g->q_forced[n + board_n] = g->cands_flat[coff + ci];
+            board_n++;
+        }
+        n += board_n;
+        g->board_rep[bi] = board_n > 0 ? rep + 1 : g->visits_per_action[bi];
+    }
+    return n;
+}
+
+/* Per-board rounds: every active board that has sent all of its round's reps
+ * -- and, since the caller runs this only with no leaves pending, has had
+ * them all evaluated -- is scored and halved, then begins its next round or
+ * leaves the active list. Scoring reads only the board's own root, so doing
+ * it now instead of when the slowest board finishes changes nothing for the
+ * board; gss_score_and_halve + gss_begin_round do the same per board. */
+static void gss_advance_boards(GumbelSimState *g, TreeData *t) {
+    int16_t action_to_slot[GSS_POLICY_SIZE];
+    memset(action_to_slot, 0xFF, sizeof(action_to_slot));
+    int32_t kept = 0;
+    for (int32_t ai = 0; ai < g->n_active; ai++) {
+        int32_t bi = g->active[ai];
+        if (g->board_rep[bi] < g->visits_per_action[bi]) {
+            g->active[kept++] = bi;
+            continue;
+        }
+        gss_score_board(g, t, bi, 0, action_to_slot);
+        if (gss_begin_board(g, t, bi)) {
+            g->board_rep[bi] = 0;
+            g->active[kept++] = bi;
+        }
+    }
+    g->n_active = kept;
 }
 
 /* Run one batch of tree queries (tree walk + replay + encode) using the
@@ -2342,11 +2445,72 @@ static void gss_finish_batch_legal_bf16(
     }
 }
 
+/* Stored-state capacity for n_queries more queries, then the root CBoards
+ * seeded into the cache. Shared by both round modes. Returns 0, or -1 on OOM
+ * (a failed realloc stops the whole step so the caller sees OOM as -1
+ * instead of corrupted writes). */
+static int gss_ready_queries(TreeData *t, StoredPrepState *s, GumbelSimState *g, int32_t n_queries) {
+    if (stored_ensure_cap(s, s->n_leaves + n_queries, s->n_terminals + n_queries) < 0) return -1;
+    if (stored_ensure_legal_flat(s, s->legal_flat_used + n_queries * 40) < 0) return -1;
+    if (stored_ensure_path_flat(s, s->path_flat_used + n_queries * 8) < 0) return -1;
+    if (stored_ensure_term_path_flat(s, s->term_path_flat_used + n_queries * 8) < 0) return -1;
+
+    /* Seed CBoard cache with roots for any new board indices */
+    for (int32_t qi = 0; qi < n_queries; qi++) {
+        int32_t rid = g->q_root_ids[qi];
+        int32_t bi = g->q_board_idx[qi];
+        if (rid >= 0 && rid < t->cb_slot_cap && t->cb_slot[rid] < 0)
+            (void)tree_cb_store(t, rid, &g->root_cboards[bi]);
+    }
+    return 0;
+}
+
+/* gss_step for per-board rounds (start_gumbel_sims refuses it unless the
+ * leaf target batch is 1). Each call sends one rep of every board that is
+ * mid-round, after scoring and re-rounding the boards whose round's visits
+ * are all back, and returns as soon as the batch holds a leaf -- the target
+ * batch 1 rule. Returns as gss_step. */
+static int32_t gss_step_per_board(TreeData *t, StoredPrepState *s, GumbelSimState *g, void *enc_data)
+{
+    for (;;) {
+        int32_t n_queries;
+        if (g->q_resume >= 0) {
+            /* Finish the list a flush stopped before any board advances: its
+             * boards' current reps are not all sent yet. */
+            n_queries = g->q_pending_n;
+        } else {
+            gss_advance_boards(g, t);
+            if (g->n_active == 0) {
+                g->phase = 2;
+                return 0;
+            }
+            n_queries = gss_build_queries_per_board(g);
+            if (n_queries < 0) return -1;
+            g->q_pending_n = n_queries;
+        }
+        if (n_queries == 0) {
+            /* Every active board's round just ran out of budget: score them
+             * on the next pass. */
+            g->q_resume = -1;
+            continue;
+        }
+        if (gss_ready_queries(t, s, g, n_queries) < 0) return -1;
+        if (gss_prepare_batch(t, s, g, n_queries, enc_data) < 0) return -1;
+        if (s->n_leaves > 0) return s->n_leaves;
+        /* Only terminals and transposition reuses, which prepare_batch has
+         * already backed up: send the next reps. (A flush cursor implies a
+         * pending leaf, so it cannot be set here; clear it rather than spin.) */
+        g->q_resume = -1;
+    }
+}
+
 /* Core simulation loop: build queries → prepare → return for GPU eval,
  * or do scoring/halving and continue to next round.
  * Returns number of leaves needing eval (>0), or 0 if simulation is done. */
 static int32_t gss_step(TreeData *t, StoredPrepState *s, GumbelSimState *g, void *enc_data)
 {
+    if (g->per_board_rounds) return gss_step_per_board(t, s, g, enc_data);
+
     /* Accumulate leaves across multiple reps before returning for GPU eval:
      * reduces Python↔C round trips at the cost of slightly staler tree state
      * on later leaves in the batch. Driven by g->target_batch (set by
@@ -2367,20 +2531,7 @@ static int32_t gss_step(TreeData *t, StoredPrepState *s, GumbelSimState *g, void
         }
 
         if (n_queries > 0) {
-            /* Ensure stored capacity. A failed realloc stops the whole step
-             * so the caller sees OOM as -1 instead of corrupted writes. */
-            if (stored_ensure_cap(s, s->n_leaves + n_queries, s->n_terminals + n_queries) < 0) return -1;
-            if (stored_ensure_legal_flat(s, s->legal_flat_used + n_queries * 40) < 0) return -1;
-            if (stored_ensure_path_flat(s, s->path_flat_used + n_queries * 8) < 0) return -1;
-            if (stored_ensure_term_path_flat(s, s->term_path_flat_used + n_queries * 8) < 0) return -1;
-
-            /* Seed CBoard cache with roots for any new board indices */
-            for (int32_t qi = 0; qi < n_queries; qi++) {
-                int32_t rid = g->q_root_ids[qi];
-                int32_t bi = g->q_board_idx[qi];
-                if (rid >= 0 && rid < t->cb_slot_cap && t->cb_slot[rid] < 0)
-                    (void)tree_cb_store(t, rid, &g->root_cboards[bi]);
-            }
+            if (gss_ready_queries(t, s, g, n_queries) < 0) return -1;
 
             if (gss_prepare_batch(t, s, g, n_queries, enc_data) < 0) return -1;
 
@@ -4879,6 +5030,12 @@ static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObj
     return PyLong_FromLongLong((long long)self->gsim.buffer_full_flushes);
 }
 
+/* gumbel_eval_batches() -> int: leaf batches the last (or current) Gumbel
+ * search on this tree handed to the evaluator; reset by start_gumbel_sims. */
+static PyObject *MCTSTree_gumbel_eval_batches(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    return PyLong_FromLongLong((long long)self->gsim.eval_batches);
+}
+
 /* Only appended leaves have virtual loss. Drop it on both an intentional
  * stop and an allocation failure partway through building a batch. */
 static void gss_discard_batch(MCTSTreeObject *self) {
@@ -5386,6 +5543,7 @@ static PyObject *gss_advance(MCTSTreeObject *self) {
         return PyErr_NoMemory();
     }
     if (n == 0) Py_RETURN_NONE;  /* gss_step set phase 2 */
+    g->eval_batches++;
     return PyLong_FromLong(n);
 }
 
@@ -5428,16 +5586,29 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     double q_spread_floor = 1e-8;
     /* optional; see GumbelSelectParams. 0 = the running mean, bit-identical. */
     int interior_raw_value = 0;
+    /* optional; see GumbelSimState.per_board_rounds. 0 = shared rounds,
+     * bit-identical. Needs target_batch 1. */
+    int per_board_rounds = 0;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOddddpO|iiiOdididddidp",
+    if (!PyArg_ParseTuple(args, "OOOOOOOddddpO|iiiOdididddidpp",
                           &root_cbs_list, &root_ids_obj, &remaining_list,
                           &gumbels_list, &priors_list, &budget_obj, &root_qs_obj,
                           &c_scale, &c_visit, &c_puct, &fpu_reduction, &full_tree,
                           &enc_buf_obj, &vloss_weight, &target_batch, &input_history_lc0_root,
                           &rel_buf_obj, &q_visit_exp, &q_global_scale, &q_visit_floor,
                           &halving_div, &c_visit_root, &c_scale_root, &q_visit_exp_root,
-                          &vloss_mode, &q_spread_floor, &interior_raw_value))
+                          &vloss_mode, &q_spread_floor, &interior_raw_value,
+                          &per_board_rounds))
         return NULL;
+
+    /* Per-board rounds return after every rep (the target batch 1 rule) and
+     * have no rule for gathering several reps of one board into a batch: a
+     * larger target would be accepted and then not honoured. */
+    if (per_board_rounds && target_batch != 1) {
+        PyErr_Format(PyExc_ValueError,
+                     "per_board_rounds needs target_batch 1, got %d", target_batch);
+        return NULL;
+    }
 
     if (!(q_spread_floor > 0.0) || !isfinite(q_spread_floor)) {
         PyErr_SetString(PyExc_ValueError, "q_spread_floor must be finite and > 0");
@@ -5621,13 +5792,16 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     g->cands_count = (int32_t *)malloc(n_boards * sizeof(int32_t));
     g->visits_per_action = (int32_t *)calloc(n_boards, sizeof(int32_t));
     g->active = (int32_t *)malloc(n_boards * sizeof(int32_t));
+    g->per_board_rounds = per_board_rounds ? 1 : 0;
+    g->board_rep = per_board_rounds ? (int32_t *)calloc(n_boards, sizeof(int32_t)) : NULL;
     g->q_board_idx = NULL;
     g->q_root_ids = NULL;
     g->q_forced = NULL;
     g->q_cap = 0;
 
     if (!g->root_ids || !g->budget_remaining || !g->root_qs || !g->root_cboards ||
-        !g->cands_offset || !g->cands_count || !g->visits_per_action || !g->active) {
+        !g->cands_offset || !g->cands_count || !g->visits_per_action || !g->active ||
+        (per_board_rounds && !g->board_rep)) {
         PyErr_NoMemory();
         goto refused;
     }
@@ -5794,6 +5968,7 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     g->q_resume = -1;
     g->q_pending_n = 0;
     g->buffer_full_flushes = 0;
+    g->eval_batches = 0;
 
     /* Keep the existing clean slate for virtual-loss searches on a reused
      * tree. Searches with virtual loss off leave unrelated penalties alone. */
@@ -6624,6 +6799,8 @@ static PyMethodDef MCTSTree_methods[] = {
      "it up (virtual loss removed, batch discarded); False when nothing is pending."},
     {"gumbel_buffer_full_flushes", (PyCFunction)MCTSTree_gumbel_buffer_full_flushes, METH_NOARGS,
      "Buffer-full flushes of the last Gumbel search (the evaluator cap re-batched it)."},
+    {"gumbel_eval_batches", (PyCFunction)MCTSTree_gumbel_eval_batches, METH_NOARGS,
+     "Leaf batches the last Gumbel search handed to the evaluator."},
     {"set_repetition_rule", (PyCFunction)MCTSTree_set_repetition_rule, METH_VARARGS,
      "set_repetition_rule(rule) -> None. Gumbel search twofold rule: 0 = any earlier occurrence "
      "(legacy), 1 = only at or after the root (LC0). Survives reset()."},
@@ -8007,6 +8184,13 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * the Python driver always passes. ext_check.REQUIRED_SYMBOLS refuses a build
      * without it. */
     if (PyModule_AddIntConstant(m, "GSS_INTERIOR_RAW_VALUE_ARG", 1) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
+    /* 1 = start_gumbel_sims takes the optional trailing per_board_rounds after
+     * interior_raw_value, which the Python driver always passes.
+     * ext_check.REQUIRED_SYMBOLS refuses a build without it. */
+    if (PyModule_AddIntConstant(m, "GSS_PER_BOARD_ROUNDS_ARG", 1) < 0) {
         Py_DECREF(m);
         return NULL;
     }
