@@ -738,7 +738,7 @@ def _collect_phase(tmp: Path, line: str, collect_of: str | None = None):
         collect.build_configs(cs, arch, d / "collect/starts.txt"))))
     base = _child_phase(line, "M", ROSTERS["M", False].get(line, ("M", {}, 0))[1])
     return SimpleNamespace(line=line, source="M", train=base.train, lr=base.lr, w_wdl=base.w_wdl,
-                           weighting=base.weighting, arch=arch, d=d,
+                           weighting=base.weighting, arch=arch, d=d, shape=vn_checks.VnPhase.shape,
                            collect={**cs.recorded_settings(), **vn_checks.added_collect(collect_of or line)},
                            dataclasses=vn_checks.expected_dataclasses(parent, collect_of or line))
 

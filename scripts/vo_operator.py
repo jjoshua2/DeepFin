@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -47,8 +48,9 @@ def _say(text: str) -> None:
 # ── Before the permit is written ───────────────────────────────────────────
 
 
-def before_permit(a: argparse.Namespace) -> dict:
-    """Run the claim's checks on the permit these arguments make, and return that permit with what they found."""
+def before_permit(a: argparse.Namespace, checks: Any = vo_checks, control: Any = vo_control) -> dict:
+    """Run the claim's checks on the permit these arguments make, and return that permit with what they found.
+    ``checks`` and ``control``: a later run's own modules (scripts/vp_operator.py)."""
     git = ["git", "--no-optional-locks", "rev-parse", "HEAD"]
     permit = {
         "run": str(a.run), "bank": str(a.bank), "gpu_python": str(a.gpu_python), "vsc": str(a.vsc),
@@ -56,16 +58,16 @@ def before_permit(a: argparse.Namespace) -> dict:
         "native": native_inventory(vo_control.ROOT),
         "parent": {"run": str(a.parent), "end_sha256": a.end_sha256,
                    "decision": {"file": str(a.decision), "sha256": a.decision_sha256}}}
-    check(vo_checks.SMOKE_WAIVED is True, "no waiver of the pre-launch smoke is recorded")
+    check(checks.SMOKE_WAIVED is True, "no waiver of the pre-launch smoke is recorded")
     check(not os.path.lexists(a.run), "the run directory exists: this name is taken")
     head_timing_collect.check(a.bank, a.vsc / vm_control.IDENTITY_LABEL, vm_control.IDENTITY_INDEX, True,
                               vm_control.VSC_REVISION)
     _say("passed: the bank's and VSC's inputs of the identity check")
-    start = vo_control.registered_start(permit)
-    _say("passed: source pin, native modules, VN and its recounted decision, settings round trip")
-    draws = vo_checks.unused_draws(start["parent"], start["table"])
+    start = control.registered_start(permit)
+    _say(f"passed: source pin, native modules, {start['parent']['kind']} and its recounted decision, settings round trip")
+    draws = checks.unused_draws(start["parent"], start["table"])
     _say("passed: no line draws an opening place or a seed again")
-    need, free = vo_control.claim_need(start, vo_control.plan_of(start)), shutil.disk_usage(a.run.parent).free
+    need, free = control.claim_need(start, control.plan_of(start)), shutil.disk_usage(a.run.parent).free
     check(not os.path.lexists(a.run), "a run directory appeared")
     return {"passed": free >= need, "permit": permit, "lines": start["lines"], "bases": start["bases"], "n": start["n"],
             "lr": start["lr"], "draws": draws, "claim_gib": round(need / GIB, 1), "free_gib": round(free / GIB, 1),
@@ -151,8 +153,8 @@ def first(run: Path) -> list[dict]:
     return [reading(run, si, line, g) for line, g in wanted if (run / line / f"loop/gen_{g:04d}/phase.json").exists()]
 
 
-def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+def parser(doc: str | None = __doc__) -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter,
                                 allow_abbrev=False)
     actions = p.add_subparsers(dest="action", required=True)
     q = actions.add_parser("before-permit", allow_abbrev=False)
@@ -164,14 +166,18 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+def report(out: dict) -> int:
+    """Print ``before_permit``'s result; the command's exit code."""
+    print(json.dumps(out, indent=1, sort_keys=True))
+    if not out["passed"]:
+        _say(f"NOT PASSED: the claim needs {out['claim_gib']} GiB free and {out['free_gib']} are")
+    return 0 if out["passed"] else 1
+
+
 def main() -> int:
     a = parser().parse_args()
     if a.action == "before-permit":
-        out = before_permit(a)
-        print(json.dumps(out, indent=1, sort_keys=True))
-        if not out["passed"]:
-            _say(f"NOT PASSED: the claim needs {out['claim_gib']} GiB free and {out['free_gib']} are")
-        return 0 if out["passed"] else 1
+        return report(before_permit(a))
     rows = first(a.run)
     for row in rows:
         print(json.dumps(row, sort_keys=False))

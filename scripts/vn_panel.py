@@ -209,14 +209,16 @@ def pilot(run: Path, bank: Path, out: Path, end_sha: str) -> dict:
 
 
 def pilot_walk(start: dict, out: Path, rows_of: Callable[[dict, str, str], list[dict]],
-               scores_of: Callable[[dict], dict]) -> dict:
+               scores_of: Callable[[dict], dict], ladder: dict[str, list[str]] | None = None,
+               first: dict[str, str] | None = None) -> dict:
     """The pilot rule over ``start``'s lines: ``rows_of(start, depth, rung)`` names one step's cells and
-    ``scores_of(row)`` reads one sealed cell."""
+    ``scores_of(row)`` reads one sealed cell. ``ladder``, ``first``: a later run's own rungs and start rungs."""
+    ladder, first = ladder or LADDER, first or START_RUNG
     result = {}
     for s in ("100", "256"):
         tried: dict[str, dict[str, float]] = {}
         partial: set[str] = set()
-        for rung in LADDER[s]:
+        for rung in ladder[s]:
             rows = rows_of(start, s, rung)
             sealed = [(cells_dir(out, r) / r["label"] / "DONE").exists() for r in rows]
             if not any(sealed):
@@ -229,10 +231,10 @@ def pilot_walk(start: dict, out: Path, rows_of: Callable[[dict, str, str], list[
                 per[r["line"]].extend(scores_of(r).values())
             tried[rung] = {x: statistics.mean(v) for x, v in per.items()}
         order: dict[str, dict[str, float]] = {}
-        step: dict = {"next": START_RUNG[s]}
+        step: dict = {"next": first[s]}
         while "next" in step and step["next"] in tried:
             order[step["next"]] = tried[step["next"]]
-            step = next_rung(s, order)
+            step = next_rung(s, order, ladder[s], first[s])
         tm._need(set(order) == set(tried) and partial <= {step.get("next")}, "pilot rungs off the registered walk")
         result[s] = {**step, "scores": order}
     return result
@@ -371,7 +373,7 @@ def command(this: Any) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--end-sha256", required=True)
     p.add_argument("--label")
-    p.add_argument("--rungs", type=json.loads, default=dict(START_RUNG))
+    p.add_argument("--rungs", type=json.loads, default=dict(this.START_RUNG))
     p.add_argument("--decision-out", type=Path, help="decide: write the decision here (exit 1 when an arm is UNREAD)")
     a = p.parse_args()
     if a.action == "times":

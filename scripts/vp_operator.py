@@ -1,0 +1,80 @@
+"""The operator's two read-only commands for run VP (docs/experiments, the VP record). CPU only.
+
+Neither starts a job, writes a file, makes a run directory or takes a permit (as scripts/vo_operator.py, whose arguments
+these are; ``--parent`` is the sealed VO run and ``--decision`` its deciding panel's decision file).
+
+    before-permit --run R --bank B --gpu-python P --vsc V --parent VO --end-sha256 E --decision D --decision-sha256 S
+        Before the permit is written: every check ``vp_control.py run`` makes of a permit and of the real parent, at this
+        worktree's revision. Needs the supervisor's interpreter (CPython 3.13 with CPU-only PyTorch). Prints one JSON
+        object; its ``permit`` is the content of the permit that was checked. Exit 0 only if all passed and the disk has
+        the room the claim needs.
+
+    first --run R
+        While the run goes on: the supervisor's own audit of each line's first two sealed generations, and what this run's
+        proofs read there (the value target, the visits, the calls a ply, the scale, the rates), with the resignation
+        threshold, the job's seconds and a digest of the games (A's and B's first collects are the same job, so theirs must
+        be equal), one JSON line each. A generation its child rejected is shown with its reason. About 20 s a generation.
+        Exit 0 when at least one is sealed and all pass.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import vo_operator, vp_checks, vp_control
+from scripts.tied_prepare import COLLECT, check, read
+from scripts.vlc_checks import INVALID
+from scripts.vm_control import NS
+from scripts.vn_checks import fork, job_label
+from scripts.vn_control import games_digest
+
+
+def seconds(run: Path, label: str) -> float | None:
+    """Elapsed time of the job that made the generation; None before its record is written or when it is unknown."""
+    done = [r["end"] - r["begin"] for p in sorted((run / "jobs").glob(f"{label}_a*.json"))
+            if (r := read(p))["code"] == 0]
+    return round(done[-1] / NS, 1) if done else None
+
+
+def reading(run: Path, line: str, g: int) -> dict:
+    out: dict = {"generation": job_label(line, g), "passes": False}
+    gen = run / line / f"loop/gen_{g:04d}"
+    if os.path.lexists(gen / INVALID):
+        return {**out, "rejected": read(gen / INVALID)}
+    try:
+        row = vp_checks.check_generation(run, line, g)
+    except (ValueError, KeyError, TypeError) as exc:
+        return {**out, "refused": f"{type(exc).__name__}: {exc}"}
+    return {**out, "passes": True, "games": row["games"], "rows": row["rows"], "resigned": row["resigned"],
+            "false_resignations": row["wrong"], "resign_threshold": read(gen / "collect/stats.json")["resign"]["threshold"],
+            "seconds": seconds(run, job_label(line, g)), "games_sha256": games_digest(gen / "collect" / COLLECT["games"]),
+            "value_ratio": row["value_ratio"], "lever": row["lever"]}
+
+
+def first(run: Path) -> list[dict]:
+    si = read(run / "start.json")
+    check(vp_checks.registered(si), "not a VP run of this revision's table")
+    wanted = [(line, g) for line, g in vp_checks.schedule({k: si["table"][k] for k in si["lines"]}, si["bases"])
+              if g <= fork(si, line) + 2]
+    return [reading(run, line, g) for line, g in wanted
+            if any(os.path.lexists(run / line / f"loop/gen_{g:04d}" / x) for x in ("phase.json", INVALID))]
+
+
+def main() -> int:
+    a = vo_operator.parser(__doc__).parse_args()
+    if a.action == "before-permit":
+        return vo_operator.report(vo_operator.before_permit(a, vp_checks, vp_control))
+    rows = first(a.run)
+    for row in rows:
+        print(json.dumps(row, sort_keys=False))
+    return 0 if rows and all(row["passes"] for row in rows) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

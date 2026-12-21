@@ -181,13 +181,13 @@ def claim_bytes(jobs: list[dict], lineage: dict[str, int]) -> int:
     return projected_bytes(jobs, False, lineage) + RUN_FLOOR
 
 
-def stopped_lines(run: Path, lines: tuple[str, ...] = LINES) -> dict[str, int]:
-    """Lines other than M ended by their false-resignation stop, as the live supervisor recorded them."""
+def stopped_lines(run: Path, lines: tuple[str, ...] = LINES, control: str = CONTROL_LINE) -> dict[str, int]:
+    """Lines other than the control ended by their own stop, as the live supervisor recorded them."""
     folder = run / "lines_stopped"
     out: dict[str, int] = {}
     if folder.is_dir():
         for p in sorted(folder.iterdir()):
-            check(p.suffix == ".json" and p.stem in lines and p.stem != CONTROL_LINE, "stopped-line roster")
+            check(p.suffix == ".json" and p.stem in lines and p.stem != control, "stopped-line roster")
             out[p.stem] = int(read(regular(p))["generation"])
     return out
 
@@ -341,7 +341,8 @@ def markers(si: dict) -> list[Path]:
 
 def stop_reason(si: dict, att: dict, reserve: int = 0, dispatch_bytes: int | None = None) -> str | None:
     """None, or why the run must stop now. ``dispatch_bytes`` is the next job's projected write: a dispatch
-    needs it plus RUN_FLOOR free, a running child CHILD_FLOOR. Either shortfall is a resumable pause."""
+    needs it plus RUN_FLOOR free, a running child CHILD_FLOOR (a start record's ``disk_floor``, VP's, replaces both).
+    Either shortfall is a resumable pause."""
     if _signals:
         return "signal"
     reason = boundary(si, att, time.time_ns(), time.monotonic_ns(), reserve)
@@ -351,8 +352,8 @@ def stop_reason(si: dict, att: dict, reserve: int = 0, dispatch_bytes: int | Non
         return "marker"
     free = shutil.disk_usage(si["run"]).free
     if dispatch_bytes is None:
-        return "disk" if free <= CHILD_FLOOR else None
-    if free < dispatch_bytes + RUN_FLOOR:
+        return "disk" if free <= si.get("disk_floor", CHILD_FLOOR) else None
+    if free < dispatch_bytes + si.get("disk_floor", RUN_FLOOR):
         return "disk"
     return "memory" if mem_available_kib() < MEMORY_KIB else None
 
@@ -472,6 +473,16 @@ class Run:
     def dest(self, spec: dict) -> Path:
         return job_dest(self.run, spec)
 
+    # A generation the child's own check rejected (exit 12) is terminal for the run. A later run may let it end its line
+    # only (scripts/vp_control.py): it replaces both.
+    def ends_line(self, spec: dict) -> bool:
+        del spec
+        return False
+
+    def reject(self, spec: dict, rec: dict, log_text: str) -> None:
+        del spec, rec, log_text
+        raise ValueError("terminal record")
+
     def request(self, spec: dict, k: int) -> dict:
         prepared = None if spec["kind"] == "identity" else sha(self.run / "prepared.json")
         out = {"label": spec["label"], "argv": self.argv(spec), "start": self.start_hash, "attempt": k,
@@ -585,7 +596,7 @@ class Run:
             self.classify(spec, rec, log.read_text())
             write(path, rec)
             self.settle()  # overlapped: the validation of the job before decides before this job's outcome
-            if rec.get("invalid"):
+            if rec.get("invalid") and not self.ends_line(spec):
                 raise Stopped(f"{label}: the child's own check rejected the generation (exit {rec['code']})")
             if rec["interrupted"] == "failed":
                 self.failed(spec, rec)
@@ -662,7 +673,7 @@ class Run:
         check(rec["log"] == sha(log), "log changed")
         retry = refusals.get(k, 0)
         check(path.name == f"{spec['label']}_a{k:02d}_{retry}.json", "record order")
-        check(not rec.get("invalid"), "terminal record")
+        check(not rec.get("invalid") or (self.ends_line(spec) and rec.get("recovered") is None), "terminal record")
         if rec.get("recovered") is not None:
             return self.accept_recovered(spec, path, rec, log, k)
         att = self.attempts[k]
@@ -692,6 +703,10 @@ class Run:
             return False
         check(boundary(self.si, att, rec["wall"], rec["begin"], reserve) is None
               and boundary(self.si, att, rec["done"], rec["end"]) is None, "clock or budget")
+        if rec.get("invalid"):
+            self.reject(spec, rec, log.read_text())
+            self.trace.append(entry)
+            return True
         tc.admission(log.read_text(), True, rec["code"], self.TOOL, self.TAG)
         if rec["code"] == 0:
             self.waited(spec, rec, log)
@@ -788,20 +803,24 @@ class Run:
             counted = resignation_rows(results[line])
             row["wilson_lower"] = tc.safety(counted) if counted else None
         except ValueError as exc:
-            if line == CONTROL_LINE or "false resignation stop" not in str(exc):
+            if line == self.CHECKS.CONTROL or "false resignation stop" not in str(exc):
                 raise
             row["wilson_lower"] = None
             row["stopped"] = "false resignation stop"
-            self.stopped[line] = g
-            marker = self.run / "lines_stopped" / f"{line}.json"
-            if os.path.lexists(marker):  # written by an earlier attempt: reuse only if it matches
-                check(read(regular(marker)) == {"generation": g}, f"stopped-line record for {line}")
-            elif self.live:
-                (self.run / "lines_stopped").mkdir(exist_ok=True)
-                write(marker, {"generation": g})
+            self.end_line(line, {"generation": g})
         if digest is not None:
             self.validated[spec["label"]] = {"seal": row["seal"], "row": digest}
         return row
+
+    def end_line(self, line: str, record: dict) -> None:
+        """``line`` ends at ``record["generation"]``: its later jobs are skipped, by this walk and by every later one."""
+        self.stopped[line] = record["generation"]
+        marker = self.run / "lines_stopped" / f"{line}.json"
+        if os.path.lexists(marker):  # written by an earlier attempt: reuse only if it matches
+            check(read(regular(marker)) == record, f"stopped-line record for {line}")
+        elif self.live:
+            (self.run / "lines_stopped").mkdir(exist_ok=True)
+            write(marker, record)
 
     def report(self, spec: dict, out: dict) -> None:
         """The ``validated`` line, and a generation's ``health`` line (live)."""
@@ -819,7 +838,7 @@ class Run:
         can end its line (the false-resignation stop), which skips that line's next job: that one waits."""
         assert self.pending is not None
         line = self.pending.spec["line"]
-        return spec["kind"] == "generation" and (spec["line"] != line or line == CONTROL_LINE)
+        return spec["kind"] == "generation" and (spec["line"] != line or line == self.CHECKS.CONTROL)
 
     def watch(self) -> BaseException | None:
         """Apply the pending validation's outcome once it is known (supervisor thread only). None while it runs or
@@ -955,7 +974,7 @@ class Run:
         check({p.name for p in self.jobs.iterdir()} == {r["name"] + ext for r in self.trace for ext in (".json", ".log")},
               "job roster")
         check(not os.path.lexists(self.run / "active.json"), "open request")
-        check(stopped_lines(self.run, self.CHECKS.LINES) == self.stopped, "stopped-line records")
+        check(stopped_lines(self.run, self.CHECKS.LINES, self.CHECKS.CONTROL) == self.stopped, "stopped-line records")
         return {
             "start": self.start_hash,
             "prepared": sha(self.run / "prepared.json"),
@@ -989,7 +1008,7 @@ def health(row: dict, free: int) -> dict:
 
 def first_unsealed(run: Path, kind: type[Run] = Run) -> dict | None:
     """The first planned job without a sealed record (records only; the walk validates)."""
-    stopped = stopped_lines(run, kind.CHECKS.LINES)
+    stopped = stopped_lines(run, kind.CHECKS.LINES, kind.CHECKS.CONTROL)
     for spec in kind.planned(read(run / "start.json")):
         if spec["kind"] == "generation" and spec["line"] in stopped:
             continue

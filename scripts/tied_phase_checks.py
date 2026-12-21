@@ -69,10 +69,12 @@ def _seed(*parts) -> int:
     return int.from_bytes(digest[:8], "little") & ((1 << 63) - 1)
 
 
-def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carried: dict | None = None) -> dict:
+def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carried: dict | None = None,
+                resign_at: float = -0.9) -> dict:
     """Recount one collect's games. ``full`` / ``fast``: the searches of a full and of a fast move (100 / 16 in
     every run before VN; a line that collects at another budget passes its own). ``carried``: the checked
-    ``stats.carried`` of a collect with carried games (scripts/carry_checks.py), which is charged the plies it played."""
+    ``stats.carried`` of a collect with carried games (scripts/carry_checks.py), which is charged the plies it played.
+    ``resign_at``: the resignation threshold the collect was set to (-0.9 in every run before VP)."""
     seen = set()
     wrong = played = triggered = rows = held = plies = 0
     with path.open() as games:
@@ -92,7 +94,7 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carrie
                 continue
             triggered += 1
             require(
-                -1.00001 <= rs["value"] <= -0.9
+                -1.00001 <= rs["value"] <= resign_at
                 and rs["played_out"] is (game["resolution"] != "resign"),
                 "resignation trigger",
             )
@@ -130,7 +132,7 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carrie
         played_out=played,
         played_out_wrong=wrong,
         resigned=triggered - played,
-        threshold=-0.9,
+        threshold=resign_at,
         playthrough=0.1,
         counts_plies="full_search_only",
     )
@@ -192,6 +194,8 @@ class Phase:
     # The evaluator batch capacity the collect must have realised: 2 x 128 games x topk 16, which every line before VO's
     # width change collected at. VO's phase sets it from the line's own settings.
     EVAL_MAX_BATCH = 4096
+    # The resignation threshold of every run before VP; VP's phase sets its registered one.
+    RESIGN_AT = -0.9
     # VTP's line T carries the learned tied gate: one more averaged parameter, and a gate in the receipt. A later
     # run whose own line is named T (VN's) sets this to None.
     TIED_LINE: str | None = "T"
@@ -392,7 +396,7 @@ class Phase:
             heads_only_realised(worker, self.heads_only)
         carried = None if carried_in is None or left is None else carry_checks.check_stats(
             st, read(self.prev / "collect/stats.json"), carried_in, left, drawn, self.g)
-        return game_counts(d / "games.jsonl", st, *self.SEARCHES, carried=carried)
+        return game_counts(d / "games.jsonl", st, *self.SEARCHES, carried=carried, resign_at=self.RESIGN_AT)
 
     def train_check(self, games: dict) -> dict:
         d = self.d / "train"

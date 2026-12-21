@@ -264,14 +264,14 @@ def parent_lever(source: str, s: dict, generation: int) -> dict:
     return out
 
 
-def collect_live(line: str, c: dict, st: dict) -> dict:
+def collect_live(line: str, c: dict, st: dict, shape: dict | None = None) -> dict:
     """The collect levers in one sealed collect of this run: T stores the short-term value target on at least
     COVERAGE_FLOOR of its rows (counted by the collect off the written rows, ``short_value`` in its sealed
     stats.json, which must carry #2052's coverage counts; a further gap cause is accepted, since the floor judges the
     coverage and the causes are for the operator); H realises 32 / 200 searches with four processes; every other line
     shows neither. The process
     count, the search budget of the stored rows and the recorded dataclasses are checked by the generation audit
-    itself."""
+    itself. ``shape``: the searches and processes of a line of a later run, whose own table names them."""
     stored = st.get(SHORT_RECORD)
     if line == "T":
         require(isinstance(stored, dict) and stored["horizons"] == [int(x) for x in HORIZONS.split(",")]
@@ -286,7 +286,7 @@ def collect_live(line: str, c: dict, st: dict) -> dict:
                 f"short-term value target, below the floor of {COVERAGE_FLOOR:.0%}")
     else:
         require(stored is None and SHORT_ROWS not in st, f"{line}: unexpected short-term value target in the collect")
-    want = DEEP if line == "H" else PARENT_COLLECT
+    want = shape or (DEEP if line == "H" else PARENT_COLLECT)
     settings, search = c["config"]["settings"], c["config"]["dataclasses"]["search"]
     require(all(settings[k] == v for k, v in want.items()) and c["collect_procs"] == want["collect_procs"]
             and search["simulations"] == want["sims"] and search["fast_simulations"] == want["fast_sims"]
@@ -623,6 +623,9 @@ class VnPhase(VmPhase):
     # Whether the learn step keeps its mid-phase resume files: set False only by the child's --skip-resume-files
     # (scripts/rl_vn_phase.py), which must match the run's start record.
     resume_files: bool = True
+    # The line's searches and processes (DEEP's keys) in a run whose own table names them (scripts/vp_checks.py);
+    # None: this run's rule, DEEP for line H and PARENT_COLLECT for every other.
+    shape: dict | None = None
 
     # Replaces VmPhase's __init__, which binds the single line V; every attribute it sets is set here.
     def __init__(self, run: Path, line: str, generation: int) -> None:  # pyright: ignore[reportMissingSuperCall]
@@ -679,7 +682,7 @@ class VnPhase(VmPhase):
     def collect_check(self) -> dict:
         games = super().collect_check()
         self.collected = collect_live(self.line, read(self.d / "collect/manifest.json"),
-                                      read(self.d / "collect/stats.json"))
+                                      read(self.d / "collect/stats.json"), self.shape)
         return games
 
     def check_train_extra(self, s: dict) -> None:

@@ -32,6 +32,8 @@ import json
 import math
 import os
 import re
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -194,7 +196,11 @@ def schedule(table: dict[str, dict], bases: dict[str, int]) -> list[tuple[str, i
     round r = ceil(k * N / n), in which the others have just completed that share of theirs. With n <= N a round
     holds at most one generation of each line and every line ends with the last round."""
     require(admissible(table) and set(bases) == set(table), "lines table")
-    rounds = table[CONTROL]["n"]
+    return interleave(table, bases, table[CONTROL]["n"])
+
+
+def interleave(table: dict[str, dict], bases: dict[str, int], rounds: int) -> list[tuple[str, int]]:
+    """``schedule``'s order, for a table its own run has found admissible."""
     place = {line: {math.ceil(k * rounds / v["n"]): k for k in range(1, v["n"] + 1)} for line, v in table.items()}
     require(all(len(place[line]) == v["n"] for line, v in table.items()), "two generations of a line in one round")
     full = [x for x in table if table[x]["n"] == rounds]
@@ -216,12 +222,9 @@ def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str) -> dic
     return d
 
 
-def line_boundary(run: Path, pst: dict, end: dict, source: str) -> dict:
-    """One VN line's last generation, authenticated from VN's files alone: every generation's seal, the manifests'
-    digests and producer pin, the opening cursor's chain, VN's registered settings, its collect and train checks of
-    the line at the boundary, and the boundary's outputs. With it, the job time of every generation VN made of it."""
-    check(source in pst["lines"] and source not in end["stopped"], f"parent line {source}")
-    b0, n = pst["base"], pst["n"][source]
+def sealed_generations(run: Path, pst: dict, end: dict, source: str, b0: int, n: int) -> tuple[dict, dict]:
+    """Every generation line ``source`` of the sealed run made from its origin ``b0``: each one's seal, its manifests'
+    digests and producer pin, and the opening cursor's unbroken chain. Returns the last one's two manifests."""
     b, loop = b0 + n, run / source / "loop"
     rows = end["generations"][source]
     check([r["generation"] for r in rows] == list(range(b0 + 1, b + 1)), "parent generation roster")
@@ -245,6 +248,17 @@ def line_boundary(run: Path, pst: dict, end: dict, source: str) -> dict:
         # The first draw of a run adds the per-book pass seeds to an older cursor; the positions must follow on.
         check(c["opening_cursor_before"]["books"] == cursor["books"], f"parent opening cursor of {gen.name}")
         cursor = c["opening_cursor"]
+    return c, t
+
+
+def line_boundary(run: Path, pst: dict, end: dict, source: str) -> dict:
+    """One VN line's last generation, authenticated from VN's files alone: every generation's seal, the manifests'
+    digests and producer pin, the opening cursor's chain, VN's registered settings, its collect and train checks of
+    the line at the boundary, and the boundary's outputs. With it, the job time of every generation VN made of it."""
+    check(source in pst["lines"] and source not in end["stopped"], f"parent line {source}")
+    b0, n = pst["base"], pst["n"][source]
+    b, loop = b0 + n, run / source / "loop"
+    c, t = sealed_generations(run, pst, end, source, b0, n)
     gen, vk_source = loop / f"gen_{b:04d}", pst["source"][source]
     recipe(c, t, pst["lr"][source], pst["w_wdl"][source], pst["weighting"], pst["mult"])
     cs, ts = vn_checks.line_settings(loop, b0, source, vk_source)
@@ -263,7 +277,7 @@ def line_boundary(run: Path, pst: dict, end: dict, source: str) -> dict:
     ns = generation_ns(end["jobs"], source)
     check(sorted(ns) == list(range(b0 + 1, b + 1)) and None not in ns.values(), f"parent job times of {source}")
     opening = c["inputs"]["train_openings"]
-    return {"source": source, "vk_source": vk_source, "base": b, "loop": str(loop), "seal": rows[-1]["seal"],
+    return {"source": source, "vk_source": vk_source, "base": b, "loop": str(loop), "seal": end["generations"][source][-1]["seal"],
             "collect_manifest": sha(gen / "collect/manifest.json"), "train_manifest": sha(gen / "train/manifest.json"),
             "raw": o["model"]["sha256"], "average": o["model_avg"]["sha256"],
             "carry": o["weight_average_state"]["sha256"], "w_wdl": pst["w_wdl"][source],
@@ -273,22 +287,29 @@ def line_boundary(run: Path, pst: dict, end: dict, source: str) -> dict:
             "history_unrecorded": losses_of(source, unrecorded_losses(run))}
 
 
-def parent_boundary(p: dict, bank: Path, table: dict[str, dict], recount=recount_decision) -> dict:
-    """Authenticate the permitted parent (a sealed VN run and its panel decision) and return, per line of this run,
-    the VN boundary it forks. Reads VN's run directory, VN's panel directory and the bank's panel inputs only."""
+def sealed_parent(p: dict, kind: str, registered_as: Callable[[dict], bool]) -> tuple[Path, dict, dict, Path]:
+    """(run, end record, start record, decision file) of the permitted parent, a sealed run of ``kind`` with the table
+    its own checks registered: its seals and its decision file's digest. The recount and the lines come after."""
     check(set(p) == PARENT_FIELDS, "parent fields")
     run = Path(str(p["run"]))
     check(run.is_absolute() and run.resolve(strict=True) == run
-          and re.fullmatch(PARENT_KIND + r"-\d{8}", run.name) is not None, "the parent must be a sealed VN-kind run")
+          and re.fullmatch(kind + r"-\d{8}", run.name) is not None, f"the parent must be a sealed {kind}-kind run")
     check(sha(run / "end.json") == p["end_sha256"], "parent end seal")
     check(not os.path.lexists(run / "stopped.json"), "stopped parent")
     end, pst = read(run / "end.json"), read(run / "start.json")
     check(end["start"] == sha(run / "start.json") and end["prepared"] == sha(run / "prepared.json"), "parent start seal")
-    check(vn_checks.registered(pst), "the parent is not VN as registered")
+    check(registered_as(pst), f"the parent is not {kind} as registered")
     dec = p["decision"]
     check(isinstance(dec, dict) and set(dec) == {"file", "sha256"}, "decision fields")
     decision = Path(str(dec["file"]))
     check(decision.is_absolute() and sha(decision) == dec["sha256"], "decision digest")
+    return run, end, pst, decision
+
+
+def parent_boundary(p: dict, bank: Path, table: dict[str, dict], recount=recount_decision) -> dict:
+    """Authenticate the permitted parent (a sealed VN run and its panel decision) and return, per line of this run,
+    the VN boundary it forks. Reads VN's run directory, VN's panel directory and the bank's panel inputs only."""
+    run, end, pst, decision = sealed_parent(p, PARENT_KIND, vn_checks.registered)
     d = recount(run, bank, decision, p["end_sha256"])
     # The table continues VN's M as the main line. After any other decision it is the wrong table.
     check(d["next_main_line"] == CONTROL, "VN's decision does not keep M as the main line")
@@ -298,7 +319,7 @@ def parent_boundary(p: dict, bank: Path, table: dict[str, dict], recount=recount
     check(all(b[k] == first[k] for b in bounds.values() for k in ("train_jsonl", "train_sha256", "syzygy")),
           "parent lines disagree")
     before = pst["parent"]
-    return {"kind": PARENT_KIND, "run": str(run), "end_sha256": p["end_sha256"], "decision": dec,
+    return {"kind": PARENT_KIND, "run": str(run), "end_sha256": p["end_sha256"], "decision": p["decision"],
             "main_line": d["next_main_line"], "unread_arms": d["unread_arms"], "origin": pst["base"],
             "revision": pst["revision"],
             # What VN's claim recorded of the run before it. Named here, not read.
@@ -545,10 +566,14 @@ class VoPhase(VnPhase):
 
     SCHEMA = "VO_PHASE_V1"
 
+    def checks(self) -> Any:
+        """The module that holds the run's table and settings: this one, or a later run's (scripts/vp_checks.py)."""
+        return sys.modules[__name__]
+
     # Replaces VnPhase's __init__, which adds VN's levers to a VK boundary; every attribute it sets is set here.
     def __init__(self, run: Path, line: str, generation: int) -> None:  # pyright: ignore[reportMissingSuperCall]
-        s = read(run / "start.json")
-        require(registered(s) and line in s["lines"], "outside registered generation range")
+        s, checks = read(run / "start.json"), self.checks()
+        require(checks.registered(s) and line in s["lines"], "outside registered generation range")
         b, row_, p = fork(s, line), s["table"][line], s["parent"]["lines"][line]
         require(b < generation <= b + row_["n"], "outside registered generation range")
         self.start = {**s, "base": b}  # the inherited audit asks where this line's own generations begin
@@ -572,10 +597,10 @@ class VoPhase(VnPhase):
         recipe(c, t, LR, self.w_wdl, self.weighting, s["mult"])  # the boundary's own rate, whatever the line's is
         expect(c["inputs"]["train_openings"], sha256=s["train_sha256"], path=s["train_jsonl"])
         inherited = t["config"]["settings"]
-        self.collect, self.train = line_settings(row_, c["config"]["settings"], inherited)
+        self.collect, self.train = checks.line_settings(row_, c["config"]["settings"], inherited)
         require(close(self.train["lr"], self.lr)
                 and vn_checks.lever_part(self.train) == {**vk_checks.COMMON, **vk_checks.LEVERS[self.source]}, "line levers")
-        self.dataclasses = expected_dataclasses(row_, c["config"]["dataclasses"])
+        self.dataclasses = checks.expected_dataclasses(row_, c["config"]["dataclasses"])
         self.dataclasses["opening"]["opening_fen_list_path"] = str(self.d / "collect/starts.txt")
         self.PROCS = self.collect["collect_procs"]
         self.SEARCHES = (self.collect["sims"], self.collect["fast_sims"])
@@ -609,15 +634,19 @@ class VoPhase(VnPhase):
         self.EVAL_MAX_BATCH = realised_eval_max_batch(settings)
         games = super().collect_check()
         stats, fork_stats = (read(x / "collect/stats.json") for x in (self.d, self.base))
-        self.collected["search"] = {
-            "scale": vo_search.scale_shown(self.line, self.d / "collect", self.collect["q_spread_floor"]),
-            "batch": vo_search.batch_shown(self.line, stats, fork_stats, self.collect.get("gumbel_target_batch", 0),
-                                           self.collect["q_spread_floor"])}
-        if self.width_told:
-            self.collected["search"]["width"] = vo_search.width_shown(self.line, self.d / "collect", int(settings.topk))
-        if self.interior_told:
-            self.collected["search"]["interior"] = vo_search.interior_shown(self.line, stats, self.collect)
+        self.collected["search"] = self.search_shown(stats, fork_stats, int(settings.topk))
         return games
+
+    def search_shown(self, stats: dict, fork_stats: dict, topk: int) -> dict:
+        """What the sealed collect's rows and counters show of the line's search; each reading refuses another one."""
+        out = {"scale": vo_search.scale_shown(self.line, self.d / "collect", self.collect["q_spread_floor"]),
+               "batch": vo_search.batch_shown(self.line, stats, fork_stats, self.collect.get("gumbel_target_batch", 0),
+                                              self.collect["q_spread_floor"])}
+        if self.width_told:
+            out["width"] = vo_search.width_shown(self.line, self.d / "collect", topk)
+        if self.interior_told:
+            out["interior"] = vo_search.interior_shown(self.line, stats, self.collect)
+        return out
 
     def check_rates(self, t: dict, s: dict, head: dict, mult: float) -> None:
         super().check_rates(t, s, head, mult)

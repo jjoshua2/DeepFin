@@ -123,12 +123,12 @@ def charged(start: dict, bound: str) -> dict[str, dict] | None:
     return out
 
 
-def with_matches(start: dict) -> dict:
+def with_matches(start: dict, pairs: list[tuple[str, str]] | None = None) -> dict:
     """``start`` with the time match of every contrast between two lines the run did not stop (``matched``), each
-    with the same rule's choice if every lost attempt had been charged."""
+    with the same rule's choice if every lost attempt had been charged. ``pairs``: a later run's contrasts."""
     live = lines(start)
     matched = {}
-    for a, c in contrasts(start):
+    for a, c in pairs or contrasts(start):
         if a in live and c in live:
             m = match_time(start, a, c, start["generation_ns"])
             m["if_losses_charged"] = {

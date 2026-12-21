@@ -22,6 +22,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -43,12 +44,12 @@ recount_decision = vo_checks.recount_decision  # replaced in tests: the recount 
 # ── Registration ───────────────────────────────────────────────────────────
 
 
-def plan_of(si: dict) -> list[dict]:
-    """Every job in order, for no stopped line: the identity collect, then vo_checks.schedule's generations. The
+def plan_of(si: dict, checks: Any = vo_checks) -> list[dict]:
+    """Every job in order, for no stopped line: the identity collect, then ``checks.schedule``'s generations. The
     order of a round is ``lines``': a start record read back from disk has its table in key order."""
     jobs: list[dict] = [{"label": "I", "kind": "identity"}]
     jobs.extend({"label": job_label(line, g), "kind": "generation", "line": line, "generation": g}
-                for line, g in vo_checks.schedule({k: si["table"][k] for k in si["lines"]}, si["bases"]))
+                for line, g in checks.schedule({k: si["table"][k] for k in si["lines"]}, si["bases"]))
     return jobs
 
 
@@ -61,19 +62,20 @@ def authorization(permit: Path, pin: str) -> dict:
     return {**registered_start(read(permit)), "permit": str(permit), "pin": pin}
 
 
-def registered_start(a: dict) -> dict:
+def registered_start(a: dict, checks: Any = vo_checks, recount: Any = None) -> dict:
     """The start record's fields that follow from a permit's, after every check the claim makes of them. Writes
-    nothing and makes no directory: scripts/vo_operator.py runs it before the permit is written."""
+    nothing and makes no directory: scripts/vo_operator.py runs it before the permit is written. ``checks`` and
+    ``recount``: a later run's table and its recount of its parent's decision (scripts/vp_control.py)."""
     check(set(a) == ROSTER, "permit fields")
     tc.source(a)
-    bank, run, table = Path(a["bank"]), Path(a["run"]), vo_checks.roster()
-    parent = vo_checks.parent_boundary(a["parent"], bank, table, recount_decision)
+    bank, run, table = Path(a["bank"]), Path(a["run"]), checks.roster()
+    parent = checks.parent_boundary(a["parent"], bank, table, recount or recount_decision)
     check(bank.resolve(strict=True) == bank
-          and vn_control.private_run(run, bank, Path(parent["run"]), vo_checks.RUN_PREFIX), "private run path")
+          and vn_control.private_run(run, bank, Path(parent["run"]), checks.RUN_PREFIX), "private run path")
     vn_control.vsc_evidence(Path(a["vsc"]), run)
-    vo_checks.settings_round_trip(parent, table)
-    vo_checks.boundary_carry(parent, table)
-    check(not vo_checks.CARRY_GAMES or vo_search.CARRY_BANDS is not None,
+    checks.settings_round_trip(parent, table)
+    checks.boundary_carry(parent, table)
+    check(not checks.CARRY_GAMES or vo_search.CARRY_BANDS is not None,
           "carried games need the calls-per-ply bands of the carry reference cell (vo_search.CARRY_BANDS)")
     return {
         **a,
@@ -85,7 +87,7 @@ def registered_start(a: dict) -> dict:
         "source": {k: v["source"] for k, v in table.items()},
         "bases": {k: parent["lines"][k]["base"] for k in table},
         "common": vk_checks.COMMON,
-        "lr": {k: vo_checks.rate(v) for k, v in table.items()},
+        "lr": {k: checks.rate(v) for k, v in table.items()},
         "mult": vm_checks.MULT,
         "w_wdl": {k: parent["lines"][k]["w_wdl"] for k in table},
         "weighting": vm_checks.WEIGHTING,
@@ -95,9 +97,9 @@ def registered_start(a: dict) -> dict:
         "train_jsonl": parent["train_jsonl"],
         "train_sha256": parent["train_sha256"],
         "syzygy": parent["syzygy"],
-        "lineage_bytes": vo_checks.lineage_bytes(parent),
-        **({"carry_games": True} if vo_checks.CARRY_GAMES else {}),
-        **({"skip_resume_files": True} if vo_checks.SKIP_RESUME_FILES else {}),
+        "lineage_bytes": checks.lineage_bytes(parent),
+        **({"carry_games": True} if checks.CARRY_GAMES else {}),
+        **({"skip_resume_files": True} if checks.SKIP_RESUME_FILES else {}),
     }
 
 
@@ -175,9 +177,9 @@ def first_generation_games(run: Path, si: dict) -> dict:
     return {"by_source": groups, "equal": all(len(set(v.values())) == 1 for v in groups.values())}
 
 
-def recount(a: dict, seal: str) -> dict:
+def recount(a: dict, seal: str, kind: type[Run] = Run) -> dict:
     run = Path(a["run"])
-    si, end = vn_control.recount_end(a, seal, Run)
+    si, end = vn_control.recount_end(a, seal, kind)
     live = [line for line in si["lines"] if line not in end["stopped"]]
     return {
         "decides": "nothing: each arm is read against M on the registered Stockfish panel after the end seal",
@@ -185,7 +187,7 @@ def recount(a: dict, seal: str) -> dict:
         "continue_from": {line: continue_from(run, si, line) for line in live},
         "lines": {k: si[k] for k in ("table", "bases", "lr")},
         "elapsed": {"origin": si["origin"], "lines": vo_checks.elapsed(si, end["jobs"], end["host_losses"])},
-        "first_generation_games": first_generation_games(run, si),
+        "first_generation_games": first_generation_games(run, {**si, "lines": [x for x in si["lines"] if end["generations"][x]]}),
         "host_losses": end["host_losses"],
         "host_lost_ns": vo_checks.loss_bounds(end["host_losses"]),
         "seal": seal,
