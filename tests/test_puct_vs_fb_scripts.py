@@ -8,6 +8,7 @@ evaluator, so the target batch of 1 is observed at the evaluator it changes, not
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -403,6 +404,17 @@ def _end(launcher: subprocess.Popen[bytes]) -> None:
         launcher.wait()
 
 
+def _end_harness(launcher: subprocess.Popen[bytes], pids: list[int]) -> None:
+    """Ends a harness that a launcher this test started left running. Its group is signalled only while one of the pids the
+    stub wrote is still in that launcher's session, so never by a stale number."""
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):   # it has ended, by itself or with the group just killed
+            group = os.getpgid(pid)
+            if os.getsid(pid) == launcher.pid:
+                assert group > 1
+                os.killpg(group, signal.SIGKILL)
+
+
 def test_a_stop_while_the_reading_is_moved_into_place_is_held_until_it_is_banked(rig: Rig) -> None:
     """The record's stop (TERM to the launcher's process group) arrives while P_100's reading is renamed into readings/:
     the rename is in the shielded subshell, so it completes, and only then does the launcher stop with 143."""
@@ -459,6 +471,34 @@ def test_a_reading_cut_before_it_began_is_read_again_and_the_held_stop_then_acts
     assert rig.read("cells/P_100/read.json") == rig.read("readings/P_100.json")
     assert rig.stage("run") == 0, rig.said
     assert rig.played() == ["cells/P_256 nodes=256 games=200 weight=1"]
+
+
+def test_a_stop_during_the_second_cell_cuts_it_after_the_first_was_banked(rig: Rig) -> None:
+    """The hold ends with P_100's banked reading: the record's stop (TERM to the launcher's process group) during P_256, played
+    by the same launcher, ends the harness at once and leaves P_256 without a reading. Were the hold still set, P_256 would be
+    banked as UNREAD and the harness left running."""
+    rig.plan(P_100={"scores": STRONG, "seconds": 0.01}, P_256={"scores": STRONG, "pairs": 50})
+    assert rig.stage("setup") == 0, rig.said
+    assert rig.stage("smoke") == 0, rig.said
+    launcher = rig.start("run")   # returns once P_256's harness plays on
+    pids = rig.pids()
+    try:
+        assert rig.played() == ["cells/P_100 nodes=100 games=400 weight=1", "cells/P_256 nodes=256 games=200 weight=1"]
+        assert rig.read("readings/P_100.json")["verdict"] == "PUCT STRONGER"
+        assert launcher.pid > 1
+        os.killpg(launcher.pid, signal.SIGTERM)
+        assert launcher.wait(60) == 143
+        assert len(pids) == 2
+        assert all(map(_gone, pids))
+    finally:
+        _end(launcher)
+        _end_harness(launcher, pids)
+    assert sorted(x.name for x in (rig.out / "readings").iterdir()) == ["P_100.json"]
+    assert not (rig.out / "cells" / "P_256" / "read.json").exists()
+    rig.plan(P_256={"scores": STRONG, "seconds": 0.01})   # were it replayed, the cell would end at once rather than play on
+    assert rig.stage("run") == 2
+    assert "P_256 exists without a reading" in rig.said
+    assert rig.played() == []
 
 
 def test_the_machine_check_runs_before_every_cell_and_a_refusal_ends_the_stage_with_8(rig: Rig) -> None:
@@ -641,7 +681,6 @@ def test_the_smoke_pace_is_reported_against_f_in_sb_and_the_wall_limits(tmp_path
 def _evaluator_calls(options: str, nodes: int) -> tuple[int, dict[str, Any], str]:
     """Evaluator calls of one ``go nodes`` from a fresh engine set up with the seat's options, through the real UCI command
     path (setoption, position, go), on the CPU with a deterministic evaluator; and the realized search values."""
-    import contextlib
     import io
 
     from chess_anti_engine.encoding import input_plane_count
