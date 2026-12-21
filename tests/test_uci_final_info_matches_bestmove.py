@@ -581,8 +581,10 @@ def test_parked_search_answer_is_aligned(out: _Out, monkeypatch: pytest.MonkeyPa
         _assert_aligned(out.lines)
     finally:
         release.set()
-        for orphan in list(engine._orphan_threads):
+        parked = list(engine._orphan_threads)
+        for orphan in parked:
             orphan.join(5)
+    assert [t.is_alive() for t in parked] == [False]  # the count below is final
     # The parked go's answer only: the released search returned its result (one
     # that raises is a second fallback).
     assert engine.bestmove_fallback_used == 1, out.lines
@@ -610,6 +612,8 @@ def test_watchdog_answer_after_a_line_for_another_move_is_aligned(
         thread = engine._search_thread
         if thread is not None:
             thread.join(5)
+    assert thread is not None
+    assert not thread.is_alive()  # the count below is final
     # The watchdog's answer only: the released search returned its result.
     assert engine.bestmove_fallback_used == 1, out.lines
 

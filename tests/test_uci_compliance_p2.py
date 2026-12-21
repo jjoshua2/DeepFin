@@ -125,6 +125,8 @@ def _assert_searched(engine: Engine, out: _Out) -> None:
     """Every go so far was answered by its (mocked) search. A search that raises
     is answered too, by the fallback: one legal bestmove, so reading the
     bestmove alone does not tell the two apart."""
+    thread = engine._search_thread
+    assert thread is None or not thread.is_alive()  # `_go`'s join did not time out
     assert "search error" not in out.text(), out.text()
     assert engine.bestmove_fallback_used == 0, out.text()
 
@@ -188,7 +190,9 @@ def test_mate_zero_is_announced_as_ignored(out) -> None:
 @pytest.mark.parametrize(
     ("line", "field", "value", "note"),
     [
-        ("go movetime 999.9", "movetime_ms", 999, "movetime 999.9 -> 999"),
+        # Long: the mocked search returns at once, and a short budget would let
+        # the watchdog answer for a stalled runner.
+        ("go movetime 9999.9", "movetime_ms", 9999, "movetime 9999.9 -> 9999"),
         ("go nodes 1.5", "nodes", 1, "nodes 1.5 -> 1"),
     ],
 )

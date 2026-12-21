@@ -200,8 +200,10 @@ def test_quit_with_a_stuck_search_says_why_and_with_what_status(monkeypatch) -> 
         assert err[-1].startswith("deepfin: a search that ignored stop")
     finally:
         release.set()
-        for t in list(engine._orphan_threads):
+        parked = list(engine._orphan_threads)
+        for t in parked:
             t.join(5)
+    assert [t.is_alive() for t in parked] == [False]  # the count below is final
     assert engine.bestmove_fallback_used == 0  # the released search returned
 
 
