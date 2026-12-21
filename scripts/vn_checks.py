@@ -620,6 +620,9 @@ class VnPhase(VmPhase):
 
     SCHEMA = "VN_PHASE_V1"
     TIED_LINE = None  # this run's line T is not VTP's tied line: no extra parameter, no gate in the receipt
+    # Whether the learn step keeps its mid-phase resume files: set False only by the child's --skip-resume-files
+    # (scripts/rl_vn_phase.py), which must match the run's start record.
+    resume_files: bool = True
 
     # Replaces VmPhase's __init__, which binds the single line V; every attribute it sets is set here.
     def __init__(self, run: Path, line: str, generation: int) -> None:  # pyright: ignore[reportMissingSuperCall]

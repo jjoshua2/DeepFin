@@ -44,6 +44,7 @@ if __name__ == "__main__":
 
 from chess_anti_engine.utils.child_group import child_running, stop_child_group
 from scripts import tied_control as tc
+from scripts import tied_phase_checks as tpc
 from scripts import vm_checks, vn_checks
 from scripts.tied_prepare import COLLECT, check, read, regular, sha
 from scripts.vn_checks import CONTROL as CONTROL_LINE, LINES, RUN_PREFIX, job_label, write
@@ -378,8 +379,10 @@ class Run:
         if spec["kind"] == "identity":
             return [py, "-IBu", str(self.PHASE), "identity", "--run", run, "--start-sha", self.start_hash]
         if spec["kind"] == "generation":
+            # Only a run whose start record holds the switch: every earlier run's requests keep their recorded argv.
+            skip = ["--skip-resume-files"] if tpc.skips_resume_files(self.si) else []
             return [py, "-IBu", str(self.PHASE), "generation", "--run", run, "--start-sha", self.start_hash,
-                    "--line", spec["line"], "--generation", str(spec["generation"])]
+                    "--line", spec["line"], "--generation", str(spec["generation"]), *skip]
         raise ValueError(f"job kind {spec['kind']}")
 
     def dest(self, spec: dict) -> Path:
