@@ -9,7 +9,8 @@ contract (``strict_tb.validate_stockfish_contract``). The pure-self-play
 collector runs the lightest valid engine -- a
 one-worker pool at ``--sf-nodes`` (default 1) with MultiPV 1 -- and nothing
 downstream reads what it writes: the trainer here runs with every SF loss
-weight and the SF value fraction at 0.
+weight and the SF value fraction at 0. ``sf_labels=False`` (``--no-sf-labels``)
+keeps the handle but makes no label query at all.
 
 Rows: every search-backed ply (``policy_row_retention='all_eligible'``,
 playout cap off, diff-focus off; single-legal-move plies are skipped by the
@@ -73,6 +74,20 @@ from chess_anti_engine.utils.claimable_outcome import (
     recorded_collect_draw_rule,
     validate_draw_rule,
 )
+
+# The row fields a P1 Stockfish label sets (selfplay/stockfish_turn._attach_sf_target_to_record) or finalize derives
+# from one, and their shard flags: absent / 0 on every row a collect with sf_labels off searched. The sf_played_*
+# fields are not here: the mixed arm's Stockfish MOVE query sets them, with or without labels.
+SF_LABEL_FIELDS = ("sf_wdl", "sf_move_index", "sf_policy_target", "sf_multipv_raw", "sf_label_meta", "sf_legal_mask",
+                   "sf_volatility_target", "priority_sf_search_gap")
+SF_LABEL_FLAGS = ("has_sf_wdl", "has_sf_move", "has_sf_policy", "has_sf_multipv_raw", "has_sf_label_meta",
+                  "has_sf_legal_mask", "has_sf_volatility", "has_priority_sf_search_gap")
+
+
+def sample_has_sf_label(sample: Any) -> bool:
+    """Whether a ReplaySample carries any field a Stockfish label made."""
+    return any(getattr(sample, k, None) is not None for k in SF_LABEL_FIELDS)
+
 
 ROW_META = "row_meta.npz"
 GAMES = "games.jsonl"
@@ -252,6 +267,16 @@ class CollectSettings:
     # game is dropped. The first collect after an empty start deals collect_procs x concurrency openings more than it
     # finishes, and its finished games are the shorter ones (docs/simple_rl_loop.md).
     carry_games: bool = False
+    # P1 Stockfish label queries (GameConfig.sf_labels). True (default) = every collect before the key: each network
+    # turn's record gets a --sf-nodes Stockfish label. False: no label query is made and the rows' SF label fields are
+    # absent (a shard stores neither them nor their has_ flags; readers zero-fill the flags). Caveat: at an on -> off
+    # switch under carry_games, the off collect's rows of carried plies an earlier labelled collect searched keep their
+    # labels (the row check exempts them). --sf-nodes must stay 1 when off (validate_settings). Nothing here reads a
+    # label: the trainer's SF weights and SF value fraction are 0 (learn.trainer_kwargs), the row keys it loads hold no
+    # SF field (learn.window_keys), and resign, adjudication and search never read one. The games and every other row
+    # field are the ones the labelled collect makes. The Stockfish handle is still opened: play_batch, the strict
+    # tablebase contract and the non-strict ply-cap terminal query need it.
+    sf_labels: bool = True
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
@@ -273,6 +298,8 @@ class CollectSettings:
             del out["gumbel_leaf_cache_entries"]
         if not self.carry_games:
             del out["carry_games"]
+        if self.sf_labels:
+            del out["sf_labels"]
         return out
 
 
@@ -282,7 +309,8 @@ class CollectSettings:
 COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_target_batch": 0,
                                        "interior_raw_value": False, "full_tree": True,
                                        "c_puct": GumbelConfig.c_puct, "fpu_reduction": GumbelConfig.fpu_reduction,
-                                       "gumbel_per_board_rounds": False, "gumbel_leaf_cache_entries": 0, "carry_games": False}
+                                       "gumbel_per_board_rounds": False, "gumbel_leaf_cache_entries": 0, "carry_games": False,
+                                       "sf_labels": True}
 # The settings of a PUCT descent below the root: recorded only when full_tree is False.
 INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
 # Their SearchConfig fields, left out of the recorded dataclasses on the same terms.
@@ -312,6 +340,8 @@ def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         out["search"].pop("gumbel_per_board_rounds", None)
     if "search" in out and not out["search"].get("gumbel_leaf_cache_entries"):
         out["search"].pop("gumbel_leaf_cache_entries", None)
+    if "game" in out and out["game"].get("sf_labels", True):
+        out["game"].pop("sf_labels", None)
     return out
 
 
@@ -371,6 +401,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         resign_min_ply=int(settings.resign_min_ply),
         resign_playthrough=float(settings.resign_playthrough),
         short_value_horizons=settings.short_value_horizons,
+        sf_labels=bool(settings.sf_labels),
     )
     search = SearchConfig(
         simulations=int(settings.sims),
@@ -825,6 +856,11 @@ def validate_settings(settings: CollectSettings) -> None:
     setting is never pinned (dropping it again would need --allow-config-change).
     """
     one_in = settings.sf_opponent_one_in
+    if not settings.sf_labels and int(settings.sf_nodes) != 1:
+        # With no label, --sf-nodes only sizes the ply-cap terminal query (5x), whose threshold no answer can pass:
+        # a value other than the default would be recorded and pinned and change nothing.
+        raise ValueError(f"--sf-nodes {settings.sf_nodes} with --no-sf-labels is refused: without labels the node "
+                         "budget reaches nothing that changes a game or a row")
     if parse_short_value_horizons(settings.short_value_horizons) and one_in == 1:
         raise ValueError("short_value_horizons with --sf-opponent-one-in 1 is refused: every game has Stockfish "
                          "plies, which carry no search value, so no row would get a short-term value target")
@@ -2393,6 +2429,16 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             for s in samples:
                 net = max((n for n in origin["nets"] if n[0] <= int(s.ply_index)), key=lambda n: n[0])[1]
                 rows_by_net[net] = rows_by_net.get(net, 0) + 1
+        if not settings.sf_labels:
+            # The setting's observable, read off the rows this process searched (a carried game's earlier plies were
+            # searched, and may have been labelled, by an earlier collect): a label on one means a query ran here.
+            here = (int(audit.start.start_ply) if carry is None
+                    else min((int(n[0]) for n in origin["nets"] if int(n[1]) == generation), default=None))
+            labelled = [int(s.ply_index) for s in samples
+                        if here is not None and int(s.ply_index) >= here and sample_has_sf_label(s)]
+            if labelled:
+                raise ValueError(f"collect process {spec.proc}: game {int(audit.game_id)} has Stockfish labels on "
+                                 f"plies {labelled[:8]} although sf_labels is off")
         append_jsonl(proc_dir / GAMES, {
             "game_id": int(audit.game_id), "opening_id": row["id"], "dole_index": int(dole_index),
             "book": int(row["book"]), "moves": [int(m) for m in audit.played_move_indices], "uci": uci,

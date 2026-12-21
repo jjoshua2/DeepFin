@@ -60,7 +60,11 @@ def require_verified(proof: Any, audit: Any = None, metadata: Any = None) -> dic
 
 
 class VerifiedOutcomeVerifier:
-    """A second, independently owned strict handle; never the legacy global cache."""
+    """A second, independently owned strict handle; never the legacy global cache.
+
+    Also never the C prober the producer reads (``StrictSelfplayTablebase``'s
+    shared C label handle): the verifier probes its own python-chess handle,
+    so a defect of either reader cannot pass both producer and verifier."""
 
     def __init__(self, *, path: str, asset_inventory_sha256: str, collection_uuid: str,
                  source_revision: str, run_uuid: str, generation: int,
@@ -72,7 +76,7 @@ class VerifiedOutcomeVerifier:
                 len(actor_sha256) == len(served_state_sha256) == 64, 'verification identity/slot contract')
         self.run_uuid = run_uuid
         self.generation = generation
-        self.owner = StrictSelfplayTablebase(path)
+        self.owner = StrictSelfplayTablebase(path, c_prober=False)
         self.closed = False
         self.collection_uuid = collection_uuid
         self.source_revision = source_revision

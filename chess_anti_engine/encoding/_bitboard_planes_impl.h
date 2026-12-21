@@ -107,6 +107,13 @@ static void bitboard_to_plane_black(uint64_t bb, float *out) {
 
 #endif /* BB_PLANE_USE_AVX2 */
 
+/* Write `v` to all 64 floats of one plane. The encoders write EVERY element of
+ * their output row (no pre-zeroed buffer is assumed), so a plane whose value
+ * is constant -- including an all-zero one -- is written with this. */
+static inline void plane_fill(float *out, float v) {
+    for (int i = 0; i < 64; i++) out[i] = v;
+}
+
 /* CBoard's legacy slider functions are defined immediately before this shared
  * header. CBoard builds rename those helpers to *_reference, then install the
  * PEXT/magic implementations here so all subsequent legal-move/search code

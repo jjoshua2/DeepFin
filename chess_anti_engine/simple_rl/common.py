@@ -66,6 +66,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "gumbel_leaf_cache_entries": 0,
     # Before the key every collect played its games to their end.
     "carry_games": False,
+    # Before the key every collect made a P1 Stockfish label query on every network-turn record.
+    "sf_labels": True,
 }
 
 

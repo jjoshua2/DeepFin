@@ -543,8 +543,35 @@ class GameConfig:
   # ``asdict`` with the saved copy (a tuple would come back as a list and differ).
     short_value_horizons: str = ""
 
+  # P1 Stockfish label queries on network-turn records (stockfish_turn.
+  # submit_async_sf_label_queries / finish_sf_annotation_and_moves, and the
+  # label taken from a curriculum SF reply). True (default) = every collect
+  # before the field. False: no label query is made, so every row's SF label
+  # fields are absent (sf_wdl, sf_move_index, sf_multipv_raw, sf_label_meta,
+  # sf_legal_mask, sf_volatility_target, priority_sf_search_gap: a shard of such
+  # rows stores neither them nor their has_ flags, which readers zero-fill).
+  # The games are the same games: no move, resign, adjudication or search reads
+  # a label (the non-strict ply-cap adjudication is its own terminal query and
+  # stays). Direct
+  # finite-call control (the simple_rl collect's --no-sf-labels), not a
+  # Worker/YAML setting: production trains on sf_wdl and the SF policy heads.
+  # Refused with every GameConfig option that reads a label.
+    sf_labels: bool = True
+
     def __post_init__(self) -> None:
         validate_draw_rule(self.draw_rule)
+        if not self.sf_labels:
+            readers = {
+                "record_sf_p0_policy": bool(self.record_sf_p0_policy),
+                "record_sf_p0_regret": bool(self.record_sf_p0_regret),
+                "sf_label_escalate_q_gap": float(self.sf_label_escalate_q_gap or 0.0) > 0.0,
+                "categorical_blend_frac": float(self.categorical_blend_frac) != 0.0,
+                "blindspot_harvest_out_path": bool(self.blindspot_harvest_out_path),
+            }
+            on = sorted(k for k, v in readers.items() if v)
+            if on:
+                raise ValueError(f"sf_labels=False with {', '.join(on)}: each reads the Stockfish label "
+                                 "that sf_labels=False never queries")
         parse_short_value_horizons(self.short_value_horizons)
         validate_resign_options(threshold=self.resign_threshold, consecutive=self.resign_consecutive,
                                 min_ply=self.resign_min_ply, playthrough=self.resign_playthrough)

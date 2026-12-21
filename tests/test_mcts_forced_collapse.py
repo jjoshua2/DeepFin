@@ -49,3 +49,56 @@ def test_collapse_inlines_single_legal_reply_into_tree():
     assert term_q is None  # post-Kb8 is non-terminal
     assert t.get_solved_status(leaf_id) == SOLVED_UNKNOWN
 
+
+
+def test_a_capped_collapse_stores_the_legal_moves_of_the_board_it_stopped_on():
+    """The Gumbel walk reuses the legal list try_forced_collapse generated for
+    the leaf. When the depth cap stops the chain right AFTER a push, there is
+    no list for the new board and a fresh one must be generated. With the cap
+    at 1 every forced reply ends that way: after Qa1+ the leaf (black, only
+    Kb8) collapses to the white-to-move board, whose stored legal moves must
+    be its own, not the single forced reply.
+
+    MUTANT: dropping the `*n_legal_out = -1` reset before the push in
+    try_forced_collapse stores [Kb8] for the post-Kb8 boards and fails this.
+    """
+    from chess_anti_engine.mcts._mcts_tree import set_forced_collapse_cap
+    from chess_anti_engine.mcts.gumbel import GumbelConfig
+    from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
+
+    root = chess.Board("k7/8/2K5/8/8/8/8/3Q4 w - - 0 1")
+    after_reply = "1k6/8/2K5/8/8/8/8/Q7 w"
+    tree = MCTSTree()
+    seen = {"leaves": 0, "after_reply": 0}
+    bad: list[str] = []
+
+    class CheckLegal:
+        def evaluate_encoded(self, x, relations=None):
+            del relations
+            n = np.asarray(x).shape[0]
+            flat, counts = tree.get_pending_legal_indices()
+            off = 0
+            for row, cb in enumerate(tree.pending_leaf_cboards()):
+                got = sorted(int(i) for i in flat[off:off + counts[row]])
+                off += int(counts[row])
+                want = sorted(int(i) for i in cb.legal_move_indices())
+                seen["leaves"] += 1
+                seen["after_reply"] += int(cb.fen().startswith(after_reply))
+                if got != want:
+                    bad.append(cb.fen())
+            return np.zeros((n, 4672), np.float32), np.zeros((n, 3), np.float32)
+
+    pre_pol = np.zeros((1, 4672), np.float32)
+    pre_pol[0, move_to_index(chess.Move.from_uci("d1a1"), root)] = 20.0
+    previous = set_forced_collapse_cap(1)
+    try:
+        run_gumbel_root_many_c(
+            None, [root], device="cpu", rng=np.random.default_rng(0),
+            cfg=GumbelConfig(simulations=32, topk=2, temperature=0.0, add_noise=False),
+            evaluator=CheckLegal(), vloss_weight=1, tree=tree,
+            pre_pol_logits=pre_pol, pre_wdl_logits=np.zeros((1, 3), np.float32),
+        )
+    finally:
+        assert set_forced_collapse_cap(previous) == 1
+    assert seen["after_reply"] > 0, seen  # the capped post-push exit was reached
+    assert not bad, (bad, seen)

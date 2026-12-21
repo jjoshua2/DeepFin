@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import chess
 import pytest
 
+from chess_anti_engine.position import Position
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import (
     CmdGo, CmdPonderHit, CmdPosition, CmdQuit, CmdSetOption, CmdStop,
@@ -21,8 +22,11 @@ from tests.position_as_board import board_of
 pytestmark = pytest.mark.usefixtures("close_thread_owners")
 
 
-def _result(board: chess.Board) -> SearchResult:
-    move = next(iter(board.legal_moves)).uci()
+def _result(root: Position | chess.Board) -> SearchResult:
+    # The search root is a `Position` (#1831 slice 7), whose `legal_moves` is a
+    # method: read it as a board, or every mocked search raises and the engine
+    # answers with its fallback move instead of this result.
+    move = next(iter(board_of(root).legal_moves)).uci()
     return SearchResult(move, None, 1, (move,), 0)
 
 
@@ -392,6 +396,7 @@ def test_bare_position_ponderhit_releases_and_searches_same_real_board(monkeypat
     monkeypatch.setattr("chess_anti_engine.uci.engine._println", capture_into(lines))
     entered = threading.Event()
     calls = []
+    released = []  # held: whether ponderhit set the ponder phase's stop event
     worker = MagicMock()
     worker.advance_root.return_value = True
 
@@ -400,7 +405,7 @@ def test_bare_position_ponderhit_releases_and_searches_same_real_board(monkeypat
         if len(calls) == 1:
             entered.set()
             if held:
-                assert kwargs["stop_event"].wait(2)
+                released.append(kwargs["stop_event"].wait(5))
         return _result(board)
 
     worker.run.side_effect = run
@@ -412,8 +417,13 @@ def test_bare_position_ponderhit_releases_and_searches_same_real_board(monkeypat
     assert thread is not None
     try:
         engine.dispatch(CmdPonderHit())
-        thread.join(0.2)
+        # Bounded by the condition, not by a tight clock: the go ends once its
+        # real phase has answered (a 0.2 s join here failed on a loaded CI
+        # runner). A ponderhit that does not release a held ponder phase leaves
+        # it waiting the full 5 s, seen in ``released``.
+        thread.join(30)
         assert not thread.is_alive()
+        assert released == ([True] if held else [])
         assert len(calls) == 2
         expected = chess.Board(fen) if fen is not None else chess.Board()
         assert calls[1]["board"].fen() == expected.fen()
@@ -421,6 +431,8 @@ def test_bare_position_ponderhit_releases_and_searches_same_real_board(monkeypat
         assert calls[1]["deadline"].remaining_ms() is not None
         assert not calls[1]["stop_event"].is_set()
         assert len([v for v in lines if v.startswith("bestmove ")]) == 1
+        # Both phases searched: neither raised into the fallback move.
+        assert not [v for v in lines if "search error" in v or "bestmove_fallback_used" in v], lines
     finally:
         engine.dispatch(CmdStop())
         thread.join(2)

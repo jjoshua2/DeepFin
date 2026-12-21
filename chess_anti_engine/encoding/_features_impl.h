@@ -71,26 +71,26 @@
 #include <string.h>
 #include <stdlib.h>  /* abs() */
 
-/* The standalone _features_ext translation unit does not include CBoard, but
- * its native AVX2 path uses the same bitboard-to-plane helpers. */
-#if defined(__AVX2__) && !defined(BITBOARD_PLANES_IMPL_H)
-#include "_bitboard_planes_impl.h"
+/* ⚑ DEEPFIN_FAST_SLIDERS needs CBoard: _slider_attacks_impl.h replaces
+ * CBoard's *_reference ray walkers and reads its RAY_DF/PAWN_ATTACKS tables.
+ * _features_ext.c reaches this header WITHOUT CBoard, so the flag there can
+ * only be a mistake -- it would redirect no call (its standalone
+ * feat_*_attacks walkers keep their own names). Refuse it here, BEFORE the
+ * plane header below pulls the slider header in, so the build stops on this
+ * message on native and portable builds alike instead of on an implicit
+ * declaration deep inside the slider header. _features_ext deliberately gets
+ * no fast-slider macros -- see the comment above features_ext in setup.py. */
+#if defined(DEEPFIN_FAST_SLIDERS) && !defined(_CBOARD_IMPL_H)
+#  error "DEEPFIN_FAST_SLIDERS is defined for a translation unit without \
+_cboard_impl.h (the standalone _features_ext): the fast sliders need CBoard and \
+would replace nothing here. Do not pass the fast-slider macros to _features_ext."
 #endif
 
-/* ⚑ Same guard as the one at the end of _cboard_impl.h, repeated here because
- * _features_ext.c reaches this header WITHOUT CBoard. That path is the sneakier
- * one: the include above is conditional on __AVX2__, so on a portable build
- * DEEPFIN_FAST_SLIDERS would not even pull the slider header in, and the flag
- * would be accepted and ignored with no symptom whatsoever. (On a native build
- * it instead fails to compile, since _slider_attacks_impl.h needs CBoard's
- * RAY_DF/PAWN_ATTACKS/slider_attacks_reference, which this translation unit
- * does not have.) _features_ext deliberately gets no fast-slider macros — see
- * the comment above features_ext in setup.py — and this makes any attempt to
- * add them loud in both build configurations rather than only one. */
-#if defined(DEEPFIN_FAST_SLIDERS) && !defined(DEEPFIN_SLIDER_ATTACKS_IMPL_H)
-#  error "DEEPFIN_FAST_SLIDERS is defined but _slider_attacks_impl.h was never \
-included — the fast sliders are NOT installed. _features_impl.h only pulls the \
-plane header under __AVX2__, so this flag is silently inert on portable builds."
+/* The standalone _features_ext translation unit does not include CBoard, but
+ * it uses the same bitboard-to-plane helpers (feat_bb_to_plane writes every
+ * plane in full through them, AVX2 or not, and plane_fill). */
+#if !defined(BITBOARD_PLANES_IMPL_H)
+#include "_bitboard_planes_impl.h"
 #endif
 
 #ifndef DEEPFIN_SLIDER_BACKEND_NAME
@@ -135,6 +135,16 @@ static int feat_tables_initialized = 0;
 
 static void init_tables_features(void) {
     if (feat_tables_initialized) return;
+
+#ifndef _CBOARD_IMPL_H
+    /* feat_bb_to_plane writes through bitboard_to_plane_*, whose non-AVX2
+     * path reads the byte LUT. CBoard modules fill it once at import
+     * (cboard_init_all); the standalone _features_ext never runs that. Only
+     * there is it filled here -- inside a CBoard module this lazy init can run
+     * in the OpenMP encode loop, where rewriting a table other threads read
+     * would be a (benign but formal) data race. */
+    init_byte_to_float_lut();
+#endif
 
 #ifdef _CBOARD_IMPL_H
     /* Shared attack tables are populated by cboard's init (idempotent). */
@@ -332,23 +342,11 @@ static uint64_t feat_slider_xray(int sq, uint64_t occ, int diagonal) {
  * ================================================================ */
 
 static void feat_bb_to_plane(float *plane, uint64_t bb, int turn_white) {
-    /* Plane must be pre-zeroed. This only sets 1.0f bits. */
-    if (bb == 0) return;
-#if defined(__AVX2__)
-    /* Use the AVX2 bitboard→plane path (writes all 64 floats, not just set bits).
-     * This overwrites the pre-zeroed plane, which is fine — and avoids
-     * branch-heavy scalar bit extraction. */
+    /* Writes ALL 64 floats (1.0f on set bits, 0.0f elsewhere, an empty bb as
+     * a zero plane), so the plane needs no pre-zeroing: every feature plane
+     * is written in full and the caller's buffer may hold anything. */
     if (turn_white) bitboard_to_plane_white(bb, plane);
     else            bitboard_to_plane_black(bb, plane);
-#else
-    int sq;
-    for (uint64_t _bb = (bb); _bb; _bb &= _bb - 1) {
-        sq = __builtin_ctzll(_bb);
-        int f = (sq & 7), r = (sq >> 3);
-        int row = turn_white ? r : (7 - r);
-        plane[row * 8 + f] = 1.0f;
-    }
-#endif
 }
 
 static uint64_t feat_king_zone(int king_sq, int color) {
@@ -775,9 +773,77 @@ static int feat_see_capture(
     return gain[0];
 }
 
-/* Threat planes [34:63] of the extra block. ``out`` is the extra-block
- * base pointer (planes are written at out + 34*64 onward, pre-zeroed). */
-static void compute_features_threats(
+/* Attacker-count planes [48] (us) and [49] (them), value min(count, 4) / 4,
+ * and the control-margin plane [58], clamp((us - them) / 4, -1, 1), each
+ * written in FULL (zeros included) with side-to-move orientation. Counts are
+ * 0..7, so every value is an exact small float and the vector and scalar
+ * forms below produce the same bits as (float)count / 4.0f (equal counts give
+ * +0.0f, as the zeroed plane did). */
+#if defined(__AVX2__)
+/* 8 lanes of `w` where the byte's bit is set, else 0.0f. */
+static inline __m256 feat_byte_mask_ps(uint8_t byte, __m256 w) {
+    __m256i masks = _mm256_load_si256((const __m256i *)_avx2_bit_masks);
+    __m256i and_r = _mm256_and_si256(_mm256_set1_epi32(byte), masks);
+    __m256i cmp = _mm256_cmpeq_epi32(and_r, _mm256_setzero_si256());
+    return _mm256_andnot_ps(_mm256_castsi256_ps(cmp), w);
+}
+#endif
+
+static void feat_count_planes(
+    const FeatThreatAccum *acc, int turn_white,
+    float * restrict plane_us, float * restrict plane_them,
+    float * restrict plane_margin
+) {
+#if defined(__AVX2__)
+    const __m256 quarter = _mm256_set1_ps(0.25f);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 minus_one = _mm256_set1_ps(-1.0f);
+    /* weights of the three carry-save counter bits */
+    const __m256 w0 = _mm256_set1_ps(1.0f);
+    const __m256 w1 = _mm256_set1_ps(2.0f);
+    const __m256 w2 = _mm256_set1_ps(4.0f);
+    for (int row = 0; row < 8; row++) {
+        int shift = (turn_white ? row : 7 - row) * 8;
+        __m256 cnt[2];
+        for (int side = 0; side < 2; side++) {
+            const uint64_t *c = acc->cnt[side];
+            __m256 v = feat_byte_mask_ps((uint8_t)(c[0] >> shift), w0);
+            v = _mm256_add_ps(v, feat_byte_mask_ps((uint8_t)(c[1] >> shift), w1));
+            v = _mm256_add_ps(v, feat_byte_mask_ps((uint8_t)(c[2] >> shift), w2));
+            cnt[side] = v;
+        }
+        _mm256_storeu_ps(plane_us + row * 8,
+                         _mm256_min_ps(_mm256_mul_ps(cnt[0], quarter), one));
+        _mm256_storeu_ps(plane_them + row * 8,
+                         _mm256_min_ps(_mm256_mul_ps(cnt[1], quarter), one));
+        __m256 m = _mm256_mul_ps(_mm256_sub_ps(cnt[0], cnt[1]), quarter);
+        m = _mm256_max_ps(_mm256_min_ps(m, one), minus_one);
+        _mm256_storeu_ps(plane_margin + row * 8, m);
+    }
+#else
+    for (int row = 0; row < 8; row++) {
+        int rank = turn_white ? row : 7 - row;
+        for (int f = 0; f < 8; f++) {
+            int sq = rank * 8 + f;
+            float cu = (float)feat_accum_count(acc, 0, sq);
+            float ct = (float)feat_accum_count(acc, 1, sq);
+            float vu = cu / 4.0f, vt = ct / 4.0f, vm = (cu - ct) / 4.0f;
+            if (vu > 1.0f) vu = 1.0f;
+            if (vt > 1.0f) vt = 1.0f;
+            if (vm > 1.0f) vm = 1.0f;
+            if (vm < -1.0f) vm = -1.0f;
+            plane_us[row * 8 + f] = vu;
+            plane_them[row * 8 + f] = vt;
+            plane_margin[row * 8 + f] = vm;
+        }
+    }
+#endif
+}
+
+/* Threat planes [34:63] of the extra block (+ the selected v3 family).
+ * ``out`` is the extra-block base pointer (planes are written in full at
+ * out + 34*64 onward). Returns the plane index one past the last written. */
+static int compute_features_threats(
     uint64_t us_pieces[6], uint64_t them_pieces[6],
     uint64_t us_occ, uint64_t them_occ, uint64_t occupied,
     int king_sq_us, int king_sq_them,
@@ -799,16 +865,11 @@ static void compute_features_threats(
         for (int pt = 0; pt < 6; pt++)
             feat_bb_to_plane(&out[plane_idx++ * 64], acc->by_type[side][pt], turn_white);
 
-    /* [48:50] attacker counts (/4, clamped to 1) */
-    for (int side = 0; side < 2; side++) {
-        float *plane = &out[plane_idx++ * 64];
-        for (int sq = 0; sq < 64; sq++) {
-            float v = (float)feat_accum_count(acc, side, sq) / 4.0f;
-            if (v > 1.0f) v = 1.0f;
-            if (v != 0.0f)
-                feat_value_to_plane_sq(plane, sq, v, turn_white);
-        }
-    }
+    /* [48:50] attacker counts (/4, clamped to 1); [58] is written with them */
+    float *plane_count_us = &out[plane_idx++ * 64];
+    float *plane_count_them = &out[plane_idx++ * 64];
+    feat_count_planes(acc, turn_white, plane_count_us, plane_count_them,
+                      &out[58 * 64]);
 
     /* [50:52] hanging: attacked by the enemy, undefended by the owner */
     feat_bb_to_plane(&out[plane_idx++ * 64], us_occ & all_them & ~all_us, turn_white);
@@ -842,18 +903,9 @@ static void compute_features_threats(
     feat_bb_to_plane(&out[plane_idx++ * 64], check_r & safe, turn_white);
     feat_bb_to_plane(&out[plane_idx++ * 64], check_q & safe, turn_white);
 
-    /* [58] control margin: (us − them attackers)/4, clamped to [-1, 1] */
-    {
-        float *plane = &out[plane_idx++ * 64];
-        for (int sq = 0; sq < 64; sq++) {
-            float v = ((float)feat_accum_count(acc, 0, sq)
-                       - (float)feat_accum_count(acc, 1, sq)) / 4.0f;
-            if (v > 1.0f) v = 1.0f;
-            if (v < -1.0f) v = -1.0f;
-            if (v != 0.0f)
-                feat_value_to_plane_sq(plane, sq, v, turn_white);
-        }
-    }
+    /* [58] control margin: (us − them attackers)/4, clamped to [-1, 1];
+     * written above by feat_count_planes. */
+    plane_idx++;
 
     /* [59:61] pawn tension: pawns that can capture an enemy pawn (no EP) */
     int us_color = turn_white ? 1 : 0;
@@ -875,6 +927,7 @@ static void compute_features_threats(
      * scaled by rank closeness to the king (1 − rank_dist/7). */
     for (int side = 0; side < 2; side++) {
         float *plane = &out[plane_idx++ * 64];
+        plane_fill(plane, 0.0f);
         int ksq = side == 0 ? king_sq_us : king_sq_them;
         if (ksq < 0 || ksq > 63) continue;
         uint64_t enemy_pawns = (side == 0 ? them_pieces : us_pieces)[0];
@@ -936,6 +989,8 @@ static void compute_features_threats(
          * [64] their pieces' SEE when WE initiate (>= 0 = we win material). */
         float *plane_us = &out[plane_idx++ * 64];
         float *plane_them = &out[plane_idx++ * 64];
+        plane_fill(plane_us, 0.0f);
+        plane_fill(plane_them, 0.0f);
         /* [63] iterate our occupied squares with an enemy attacker. */
         for (uint64_t m = us_occ; m; m &= m - 1) {
             int sq = __builtin_ctzll(m);
@@ -983,6 +1038,7 @@ static void compute_features_threats(
             uint64_t passers = feat_passed_pawns(own_pawns, enemy_pawns, c);
 
             float *plane_rank = &out[(plane_idx + 0) * 64];
+            plane_fill(plane_rank, 0.0f);
             uint64_t safe_pass = 0, blocked = 0, promo_ctrl = 0;
             for (uint64_t m = passers; m; m &= m - 1) {
                 int sq = __builtin_ctzll(m);
@@ -1020,12 +1076,14 @@ static void compute_features_threats(
             plane_idx += 4;
         }
     }
+    return plane_idx;
 }
 
 /* ================================================================
  * Main: compute all extra feature planes into pre-allocated buffer
  *
- * out must point to n_extra*64 floats, pre-zeroed.
+ * out must point to n_extra*64 floats; every one is written (no pre-zeroing
+ * needed).
  * n_extra is one of the registered widths: FEAT_EXTRA_V1 (34),
  * FEAT_EXTRA_V2 (63), FEAT_EXTRA_V3_CHECKS (67), FEAT_EXTRA_V3_XRAY (69),
  * FEAT_EXTRA_V3_SEE (65), or FEAT_EXTRA_V3_PASSERS (71).
@@ -1131,6 +1189,7 @@ static void compute_features_ext(
 
     for (int mi = 0; mi < 6; mi++) {
         float *plane = &out[plane_idx * 64];
+        plane_fill(plane, 0.0f);  /* sparse: only piece squares are set */
         int pt = MOB_PT[mi];
         float max_m = MOB_MAX[mi];
 
@@ -1212,10 +1271,18 @@ static void compute_features_ext(
 
     /* ---- v2 threats: 29 planes [34:63] (+ v3 opp safe checks [63:67]) ---- */
     if (want_threats)
-        compute_features_threats(us_pieces, them_pieces,
-                                 us_occ, them_occ, occupied,
-                                 king_sq_us, king_sq_them,
-                                 turn_white, n_extra, &acc, out);
+        plane_idx = compute_features_threats(us_pieces, them_pieces,
+                                             us_occ, them_occ, occupied,
+                                             king_sq_us, king_sq_them,
+                                             turn_white, n_extra, &acc, out);
+
+    /* Guard only: every registered width ends exactly at the planes its
+     * family writes, so this never runs for a valid n_extra. It keeps the
+     * write-every-element contract if a width were registered without its
+     * planes (the old pre-zeroed buffer read zeros there). */
+    if (plane_idx < n_extra)
+        memset(&out[plane_idx * 64], 0,
+               (size_t)(n_extra - plane_idx) * 64 * sizeof(float));
 }
 
 /* CBoard → extra feature planes. Only available when _cboard_impl.h was also

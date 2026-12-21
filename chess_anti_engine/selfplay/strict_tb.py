@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,8 +19,10 @@ import chess.syzygy
 from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw, outcome_for_rule, validate_draw_rule
 from chess_anti_engine.tablebase import (
     MatchTablebaseError,
+    WdlDtzTablebase,
     _dtz_of_played_move,
     _rule50_dtz_key,
+    get_c_label_tablebase,
     open_strict_match_tablebase,
     rule50_match_status,
     rule50_match_status_given,
@@ -27,7 +30,10 @@ from chess_anti_engine.tablebase import (
 
 if TYPE_CHECKING:
     from chess_anti_engine.encoding._lc0_ext import CBoard
+    from chess_anti_engine.tb.label_tables import LabelTablebase
     from .config import GameConfig
+
+_log = logging.getLogger(__name__)
 
 
 class _HistoryState(Protocol):
@@ -195,9 +201,26 @@ def sf_history_kwargs(state: _HistoryState, slot: int) -> SfHistoryKwargs:
 
 
 class StrictSelfplayTablebase:
-    """One owned, no-eviction handle per finite call, never a global cache."""
+    """One owned, no-eviction handle per finite call, never a global cache.
 
-    def __init__(self, path: str):
+    ``tablebase`` (python-chess) is the owned handle: the inventory below is
+    read from it, and the in-search probe falls back to it. The probes here
+    (:attr:`prober`) read the path's C label handle (``c_tables``, vendored
+    Fathom; ``tb/label_tables``) while that is on the C prober: python-chess's
+    ``probe_wdl`` / ``probe_dtz`` contract with python-chess's answers, without
+    python-chess's per-table set-up or per-probe cost. A path the C prober
+    cannot serve exactly probes ``tablebase``, as before. (Should another
+    loader replace the process's C set mid-call, the one probe that sees it is
+    answered by python-chess's shared reader, later ones by ``tablebase``.)
+
+    ``c_prober=False`` keeps every probe on the owned python-chess handle: the
+    verifier (``verified_outcome.VerifiedOutcomeVerifier``) checks the
+    producer with an independent reader, so a C-prober defect cannot pass
+    both."""
+
+    c_tables: LabelTablebase | None = None
+
+    def __init__(self, path: str, *, c_prober: bool = True):
         self.tablebase = open_strict_match_tablebase(path, max_pieces=6)
         self._closed = False
         try:
@@ -216,9 +239,26 @@ class StrictSelfplayTablebase:
             self.asset_inventory_sha256 = hashlib.sha256(
                 json.dumps(inventory, separators=(",", ":")).encode()
             ).hexdigest()
+            self.c_tables, why_not = (get_c_label_tablebase(path) if c_prober
+                                      else (None, "c_prober=False (an independent reader)"))
+            if self.c_tables is not None:
+                _log.info("strict adjudication and policy probes read %r through the C prober (Fathom)", path)
+            else:
+                # A deliberate choice is not a degradation; a C prober that cannot serve is.
+                _log.log(logging.WARNING if c_prober else logging.INFO,
+                         "strict adjudication and policy probes read %r through python-chess: %s",
+                         path, why_not)
         except BaseException:
             self.close()
             raise
+
+    @property
+    def prober(self) -> WdlDtzTablebase:
+        """The C label handle while it is on the C prober, else ``tablebase``."""
+        c_tables = self.c_tables
+        if c_tables is not None and c_tables.backend == "fathom":
+            return c_tables
+        return self.tablebase
 
     def close(self) -> None:
         if not self._closed:
@@ -229,7 +269,7 @@ class StrictSelfplayTablebase:
         # The game-end rule decides "natural"; the TB status is computed only
         # when the game is not over under that rule (#1604).
         natural = outcome_for_rule(board, validate_draw_rule(draw_rule))
-        return natural, rule50_match_status_given(board, self.tablebase, natural, max_pieces=6)
+        return natural, rule50_match_status_given(board, self.prober, natural, max_pieces=6)
 
     def resolve_if_decided(self, board: chess.Board, *, move_offset: int,
                            draw_rule: str) -> TablebaseWitness | None:
@@ -259,8 +299,8 @@ class StrictSelfplayTablebase:
             if eligible:
                 # The shared primitive validated both probes. Retain raw values
                 # in the witness as well as the conservative resolved status.
-                wdl = int(self.tablebase.probe_wdl(board))
-                dtz = int(self.tablebase.probe_dtz(board))
+                wdl = int(self.prober.probe_wdl(board))
+                dtz = int(self.prober.probe_dtz(board))
             if status is None:
                 origin, result = "UNRESOLVED", "*"
             elif status == 2:
@@ -292,18 +332,19 @@ class StrictSelfplayTablebase:
             return None
         if chess.popcount(board.occupied) > 6 or board.castling_rights:
             return None
-        status = rule50_match_status(board, self.tablebase, max_pieces=6)
+        prober = self.prober
+        status = rule50_match_status(board, prober, max_pieces=6)
         candidates: list[tuple[tuple[int, int, int], chess.Move]] = []
         unresolved = status is None
         for move in list(board.legal_moves):
             child = board.copy(stack=True)
             child.push(move)
-            child_status = rule50_match_status(child, self.tablebase, max_pieces=6)
+            child_status = rule50_match_status(child, prober, max_pieces=6)
             if child_status is None:
                 unresolved = True
                 continue
             try:
-                dtz = _dtz_of_played_move(child, self.tablebase)
+                dtz = _dtz_of_played_move(child, prober)
             except (KeyError, IndexError, chess.syzygy.MissingTableError) as exc:
                 raise MatchTablebaseError("missing strict policy child") from exc
             rank = 0 if child_status == 2 else -child_status
