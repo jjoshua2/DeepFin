@@ -606,12 +606,16 @@ static inline void tt_stat_bump(uint64_t *counter) {
 
 /* Interior-rule instrumentation, process-cumulative like the counters above.
  * Selection steps below a Gumbel root (tree_gumbel_collect_leaf), re-walks after
- * a flush included:
- *   raw_value_uses   -- steps that completed the unvisited children from the
- *                       network value of the node (interior_raw_value on)
- *   puct_selections  -- steps taken by the PUCT rule (full_tree off)
- * Both stay 0 when their option is off. Read from Python via `interior_stats()`. */
-static uint64_t g_interior_raw_value_uses = 0;
+ * a flush included, counted by the rule that chose the child:
+ *   raw_value_selections -- steps of the Gumbel rule with interior_raw_value on
+ *                           (whether or not the node had an unvisited child for
+ *                           the network value to complete)
+ *   puct_selections      -- steps of the PUCT rule (full_tree off)
+ * A frontier pick (every child unvisited: the highest prior, no rule) counts in
+ * neither, so a root move's second visit adds nothing and only its third and
+ * later visits do. Both stay 0 when their option is off. Read from Python via
+ * `interior_stats()`. */
+static uint64_t g_interior_raw_value_selections = 0;
 static uint64_t g_interior_puct_selections = 0;
 
 static int cmp_int32_asc(const void *a, const void *b) {
@@ -2308,7 +2312,7 @@ static int32_t gss_prepare_batch(
         if (vloss_w > 0) tree_apply_vloss_path(t, path_buf, path_len);
     }
     if (interior_counts[0])
-        __atomic_fetch_add(&g_interior_raw_value_uses, interior_counts[0], __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_interior_raw_value_selections, interior_counts[0], __ATOMIC_RELAXED);
     if (interior_counts[1])
         __atomic_fetch_add(&g_interior_puct_selections, interior_counts[1], __ATOMIC_RELAXED);
 
@@ -7975,21 +7979,21 @@ static PyObject *py_tt_stats(PyObject *Py_UNUSED(self), PyObject *args, PyObject
 }
 
 /* interior_stats(reset=False) -> dict. Process-cumulative selection steps of the
- * Gumbel descent by interior rule (see g_interior_raw_value_uses):
- *   raw_value_uses  -- Gumbel-rule steps with interior_raw_value on
- *   puct_selections -- PUCT-rule steps (full_tree off)
+ * Gumbel descent by interior rule (see g_interior_raw_value_selections):
+ *   raw_value_selections -- Gumbel-rule steps with interior_raw_value on
+ *   puct_selections      -- PUCT-rule steps (full_tree off)
  * `reset` clears them; without an argument the call is read-only. */
 static PyObject *py_interior_stats(PyObject *Py_UNUSED(self), PyObject *args, PyObject *kwargs) {
     static char *kwlist[] = {"reset", NULL};
     int reset = 0;
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|p", kwlist, &reset)) return NULL;
-    unsigned long long raw = __atomic_load_n(&g_interior_raw_value_uses, __ATOMIC_RELAXED);
+    unsigned long long raw = __atomic_load_n(&g_interior_raw_value_selections, __ATOMIC_RELAXED);
     unsigned long long puct = __atomic_load_n(&g_interior_puct_selections, __ATOMIC_RELAXED);
     if (reset) {
-        __atomic_store_n(&g_interior_raw_value_uses, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_interior_raw_value_selections, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_interior_puct_selections, 0, __ATOMIC_RELAXED);
     }
-    return Py_BuildValue("{s:K,s:K}", "raw_value_uses", raw, "puct_selections", puct);
+    return Py_BuildValue("{s:K,s:K}", "raw_value_selections", raw, "puct_selections", puct);
 }
 
 static PyMethodDef module_methods[] = {
@@ -7997,7 +8001,7 @@ static PyMethodDef module_methods[] = {
      "tt_stats(reset=False) -> dict with probe_hits/reuse/reject/context_reject "
      "counts for the Gumbel transposition table."},
     {"interior_stats", (PyCFunction)(void (*)(void))py_interior_stats, METH_VARARGS | METH_KEYWORDS,
-     "interior_stats(reset=False) -> dict with raw_value_uses/puct_selections: selection "
+     "interior_stats(reset=False) -> dict with raw_value_selections/puct_selections: selection "
      "steps of the Gumbel descent by interior rule, process-cumulative."},
     {"set_history_rep_fix", py_set_history_rep_fix, METH_O,
      "set_history_rep_fix(enabled) -> None. Toggle the lc0-root per-slot "

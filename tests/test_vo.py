@@ -354,8 +354,17 @@ def test_a_rule_below_the_root_is_one_more_change_of_fs_search(monkeypatch):
         table = _registered_table(monkeypatch, ("M", "F"))
         table["F"] = line
         assert vo_checks.admissible(table)
+    # a PUCT descent at the default constants is a change: the collect records all three, the constants at 2.5 and 1.2
+    defaults = vo_checks.search_change(1e-8, 0, interior_puct=(2.5, 1.2))
+    assert vo_checks.expected_dataclasses(vo_checks.row("M", 48, **defaults), DATACLASSES)["search"] == {
+        **DATACLASSES["search"], "gumbel_full_tree": False, "gumbel_c_puct": 2.5, "gumbel_fpu_reduction": 1.2}
+    table = _registered_table(monkeypatch, ("M", "F"))
+    table["F"] = vo_checks.row("M", 48, **defaults)
+    assert vo_checks.admissible(table)
     for recorded in ({"search": {"gumbel_interior_raw_value": False}}, {"search": {"gumbel_full_tree": True}},
                      {"search": {"gumbel_c_puct": 2.5}}, {"search": {"gumbel_cpuct_base": 19652.0}},
+                     {"search": {"gumbel_c_puct": 1.75}}, {"search": {"gumbel_fpu_reduction": 0.33}},  # no PUCT descent
+                     {"search": {"gumbel_full_tree": True, "gumbel_c_puct": 1.75, "gumbel_fpu_reduction": 0.33}},
                      {"game": {"gumbel_full_tree": False}},
                      {"search": {"gumbel_root_full_width": True}}):  # added since, but not a field of this rule
         with pytest.raises(ValueError, match="recorded"):
@@ -917,7 +926,7 @@ def test_the_rule_below_the_root_is_proven_only_in_a_run_that_changes_it(tmp_pat
     run = _vo_run(tmp_path, p)
     vo_checks.prepare(run)
     m = vo_checks.VoPhase(run, "M", 5)
-    for line, change, rule in (("M", {}, None), ("F", {}, None), ("E", RAW, "raw_value_uses"),
+    for line, change, rule in (("M", {}, None), ("F", {}, None), ("E", RAW, "raw_value_selections"),
                                ("D", PUCT, "puct_selections")):
         phase = vo_checks.VoPhase(run, line, 5)
         assert phase.interior_told
@@ -1122,6 +1131,9 @@ def test_every_lines_settings_validate_record_and_build_the_expected_dataclasses
     table, parent = vo_checks.roster(), _real_boundaries(tmp_path)
     assert set(table) == {"M", "L", "H", "R", "F", "E", "D"}
     vo_checks.settings_round_trip(parent, table)
+    # D at the PUCT defaults: the collect records the constants too, and the claim expects them
+    vo_checks.settings_round_trip(parent, {**table, "D": vo_checks.row("M", 6, **vo_checks.search_change(
+        2.0, 64, interior_puct=(2.5, 1.2)))})
     rec = F_ROW["recorded"]["search"]
     for line, edit in (("R", {"recorded": {"search": {"gumbel_topk": 4}}}),
                        ("L", {"train": {"w_short_value": 0.25}}), ("H", {"collect": {"simz": 1}}),
@@ -1642,9 +1654,9 @@ def test_a_run_that_changes_the_rule_below_the_root_shows_it_for_every_line(tmp_
                        ("E", {**fixed, **off, **RAW}), ("D", {**fixed, **off, **PUCT})):
         assert rows[f"{line}-5"]["search_set"] == rows[f"{line}-5"]["registered"]["search_set"] == want, line
     assert [rows[x]["search_shown"]["interior"] for x in rows] == [
-        {"rule": None}, {"rule": None}, {"rule": "raw_value_uses"}, {"rule": "puct_selections"}]
+        {"rule": None}, {"rule": None}, {"rule": "raw_value_selections"}, {"rule": "puct_selections"}]
     assert [x for x in search_proof if x[1] == "interior"] == [
-        ("M", "interior", None), ("F", "interior", None), ("E", "interior", "raw_value_uses"),
+        ("M", "interior", None), ("F", "interior", None), ("E", "interior", "raw_value_selections"),
         ("D", "interior", "puct_selections")]
     _shown(run, "D", 5, lambda c, t: c["config"]["settings"].update(c_puct=2.5))
     code, rows = shown()

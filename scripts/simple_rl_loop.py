@@ -1057,7 +1057,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--interior-raw-value", action="store_true",
                    help="the Gumbel descent completes unvisited children from the network value of the node, as "
                         "mctx does, instead of the running mean (GumbelConfig.interior_raw_value). stats.json counts "
-                        "its uses (interior_stats.raw_value_uses). Refused with --interior-puct")
+                        "the selection steps it takes (interior_stats.raw_value_selections). Refused with "
+                        "--interior-puct")
     c.add_argument("--interior-puct", default=None, metavar="C_PUCT,FPU",
                    help="descend below the root by PUCT at these constants (GumbelConfig.full_tree off, c_puct, "
                         "fpu_reduction); the root stays Gumbel. stats.json counts its steps "

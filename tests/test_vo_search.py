@@ -193,7 +193,8 @@ PUCT = {"full_tree": False, "c_puct": 1.75, "fpu_reduction": 0.33}
 def test_a_rule_below_the_root_is_tellable_only_as_the_collect_accepts_it():
     for line in ("E", "D"):
         assert vo_search.tellable(vo_checks.TABLE[line]["collect"]), line
-    for x in (RAW, PUCT, {**PUCT, "c_puct": 2.5, "fpu_reduction": 0.0}, {"topk": 8, **RAW}):
+    for x in (RAW, PUCT, {**PUCT, "c_puct": 2.5, "fpu_reduction": 0.0}, {**PUCT, "c_puct": 2.5, "fpu_reduction": 1.2},
+              {"topk": 8, **RAW}):
         assert vo_search.tellable(x), x
     for x in ({"interior_raw_value": False}, {"interior_raw_value": 1}, {**RAW, **PUCT},   # off is no change; both at once
               {"full_tree": False}, {"c_puct": 1.75}, {"full_tree": False, "c_puct": 1.75},  # all three or none
@@ -211,12 +212,12 @@ def test_the_rule_below_the_root_is_read_only_where_a_line_changes_it():
                    vo_checks.search_change(2.0, 64, interior_puct=(1.75, 0.33))):
         assert vo_search.interior_told({"M": vo_checks.row("M", 4), "F": f, "E": vo_checks.row("M", 4, **change)})
     assert [vo_search.interior_rule(x) for x in ({}, RAW, PUCT, vo_checks.TABLE["F"]["collect"])] == [
-        None, "raw_value_uses", "puct_selections", None]
+        None, "raw_value_selections", "puct_selections", None]
 
 
 def _counts(raw: list[int], puct: list[int], rows: int = 100) -> dict:
     """A collect's stats as the collect banks the rule's counts: per process, and their sum."""
-    per = [{"raw_value_uses": r, "puct_selections": p} for r, p in zip(raw, puct, strict=True)]
+    per = [{"raw_value_selections": r, "puct_selections": p} for r, p in zip(raw, puct, strict=True)]
     return {"rows": rows, "procs": [{"interior_stats": p} for p in per],
             "interior_stats": {k: sum(p[k] for p in per) for k in vo_search.INTERIOR_COUNTS}}
 
@@ -227,13 +228,13 @@ def _counts(raw: list[int], puct: list[int], rows: int = 100) -> dict:
     (PUCT, _counts([0, 0], [1000, 1000]), None),                         # the least: 20 steps a stored row
     ({}, _counts([0, 0], [0, 0]), None),                                  # M: neither rule
     (RAW, _counts([0, 0], [5000, 4000]), "not set to \\(puct_selections\\)"),  # the other rule ran
-    (PUCT, _counts([5000, 4000], [0, 0]), "not set to \\(raw_value_uses\\)"),
-    ({}, _counts([3, 0], [0, 0]), "not set to \\(raw_value_uses\\)"),      # M with a step of the network value
+    (PUCT, _counts([5000, 4000], [0, 0]), "not set to \\(raw_value_selections\\)"),
+    ({}, _counts([3, 0], [0, 0]), "not set to \\(raw_value_selections\\)"),      # M with a step of the network value
     (RAW, _counts([0, 0], [0, 0]), "too few steps"),                        # the setting reached no search
     (RAW, _counts([9000, 0], [0, 0]), "too few steps"),                     # nor one of the processes
     (PUCT, _counts([0, 0], [1000, 999]), "too few steps"),                  # below the least per stored row
     (RAW, {"rows": 100, "procs": [{}], "cuda_graph_stats": {}}, "banked no counts"),  # a collect before the counters
-    (RAW, {**_counts([5000, 4000], [0, 0]), "interior_stats": {"raw_value_uses": 9001, "puct_selections": 0}},
+    (RAW, {**_counts([5000, 4000], [0, 0]), "interior_stats": {"raw_value_selections": 9001, "puct_selections": 0}},
      "do not sum"),
 ])
 def test_the_rule_below_the_root_from_the_searchs_own_counts(collect, stats, message):
