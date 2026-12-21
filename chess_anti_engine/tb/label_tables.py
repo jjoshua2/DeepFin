@@ -52,6 +52,8 @@ if TYPE_CHECKING:
     import chess
     import chess.syzygy
 
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+
     # tablebase.get_tablebase: python-chess's reader for a path, or None.
     PythonOpener = Callable[[str], chess.syzygy.Tablebase | None]
 else:  # python-chess only when a chess.<name> is first used (utils/lazy_chess)
@@ -131,6 +133,34 @@ class FathomLabelTablebase:
 
     def _c_dtz(self, board: chess.Board) -> int | None:
         return self._c(_tb_ext.probe_dtz_fen, board)
+
+    def probe_wdl_dtz_cboard(self, board: CBoard) -> tuple[int, int] | None:
+        """WDL and DTZ of a castling-free CBoard with at most the loaded men,
+        read in place (no FEN, no python-chess board), or None where the C
+        prober gives no answer for it: no table (python-chess may still
+        answer through its capture search, or raise) or a position it refuses
+        (an illegal one, the refused ep class; python-chess may answer). The
+        caller then asks python-chess, so a None never changes an answer.
+
+        Where it answers, the values are python-chess's ``probe_wdl`` /
+        ``probe_dtz`` of ``chess.Board(board.fen())``: the CBoard path reads the
+        same position the FEN path does (it drops an ep square no pawn can
+        capture onto, as the FEN printer does; docs/tablebase_prober.md, "API"),
+        and C and python-chess agree wherever C answers (same document,
+        "Evidence"). A castling right is the caller's to exclude: python-chess
+        refuses one, the CBoard path would probe the board without it."""
+        if _tb_ext.generation() != self._generation:
+            raise _StaleCTables(self.path)
+        try:
+            wdl = _tb_ext.probe_wdl(board)
+            dtz = _tb_ext.probe_dtz(board) if wdl is not None else None
+        except ValueError:
+            return None
+        if _tb_ext.generation() != self._generation:
+            raise _StaleCTables(self.path)
+        if wdl is None or dtz is None:
+            return None
+        return wdl, dtz
 
     # -- python-chess's contract -------------------------------------------
 
@@ -347,6 +377,19 @@ class LabelTablebase:
                 self._demote(str(exc))
         return int(self._python_handle().probe_dtz(board))
 
+    def probe_wdl_dtz_cboard(self, board: CBoard) -> tuple[int, int] | None:
+        """:meth:`FathomLabelTablebase.probe_wdl_dtz_cboard` while this handle
+        is on the C prober; None otherwise (python-chess answers then). A C set
+        re-initialised under the handle demotes it, as the other probes do."""
+        fathom = self._fathom
+        if fathom is None:
+            return None
+        try:
+            return fathom.probe_wdl_dtz_cboard(board)
+        except _CNotExact as exc:
+            self._demote(str(exc))
+            return None
+
 
 # ---- the per-process registry ------------------------------------------------
 
@@ -506,6 +549,31 @@ def get_label_tablebase(path: str | None, python_opener: PythonOpener) -> LabelT
         handle = LabelTablebase(path, fathom, reason, python_opener)
         _handles[path] = handle
         return handle
+
+
+def get_c_label_tablebase(path: str, python_opener: PythonOpener) -> tuple[LabelTablebase | None, str | None]:
+    """``(handle, None)`` when ``path``'s label handle probes through the C
+    prober, else ``(None, why not)``; never opens python-chess's reader.
+
+    For a caller with its own python-chess handle (the strict selfplay
+    search probe) that wants the C prober only where it is exact. A refusal
+    is not cached, so the next call checks again; a handle that loads is the
+    same one :func:`get_label_tablebase` hands out for ``path``
+    (``python_opener`` is kept for its demotion, never called here)."""
+    if not path or not _normalise(path):
+        return None, "no path"
+    with _lock:
+        replace_inherited = _after_fork_locked()
+        handle = _handles.get(path)
+        if handle is None:
+            fathom, reason = _load_locked(_normalise(path), replace_inherited=replace_inherited)
+            if fathom is None:
+                return None, reason
+            handle = LabelTablebase(path, fathom, None, python_opener)
+            _handles[path] = handle
+    if handle.backend != "fathom":
+        return None, handle.fallback_reason
+    return handle, None
 
 
 def reset_for_tests() -> None:

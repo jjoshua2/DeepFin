@@ -1124,6 +1124,10 @@ class SelfplayState:
                     # rule, or a clock-99 leaf is a proven draw the game no
                     # longer grants (#1604, Codex on #1622).
                     draw_rule=game.draw_rule,
+                    # Leaf WDL/DTZ on the C prober where it is exact (the
+                    # same answers; python-chess's per-table set-up and per-
+                    # leaf probes were a tenth of the collector's CPU).
+                    c_prober=True,
                 )
                 tb_result_arr = [None] * batch_size
                 tb_adj_roll_arr = np.ones(batch_size, dtype=np.int8)

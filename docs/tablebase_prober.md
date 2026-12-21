@@ -682,12 +682,25 @@ Each switch is its own PR. Each one must prove bit-identical outputs on a
 frozen input set, because a difference at a selfplay leaf is a target change.
 
 1. **`SyzygyProbe.apply` leaf WDL for selfplay / arena** (`tablebase.py`).
-   Done for the UCI engine (`CLeafProbe`, section above, root eval included);
-   selfplay and the arena still build `chess.Board(cb.fen())` per eligible
-   leaf. Switching them is a selfplay-target question: experiment record and
-   identical override rows on a frozen leaf set first.
+   Done for the UCI engine (`CLeafProbe`, section above, root eval included)
+   and for strict selfplay's rule50-aware probe (`c_prober=True`, below).
+   Legacy (non-strict) selfplay and the arena still build
+   `chess.Board(cb.fen())` per eligible leaf. Switching them is a
+   selfplay-target question: experiment record and identical override rows on
+   a frozen leaf set first.
 2. ~~**UCI root DTZ shortcut**~~: done (section above).
-3. **Strict match status** (`rule50_match_status`, `selfplay/strict_tb.py`).
+3. ~~**Strict match status**~~ (`rule50_match_status`, `selfplay/strict_tb.py`):
+   done for strict selfplay. `StrictSelfplayTablebase.prober` is the path's
+   label handle ("Selfplay labels" above) while it is on the C prober, and the
+   strict search probe (`SyzygyProbe(rule50_aware=True, c_prober=True)`) reads
+   WDL and DTZ from the leaf's CBoard in place
+   (`LabelTablebase.probe_wdl_dtz_cboard`) and its natural outcome natively
+   where that is exact (mate or stalemate with a pawn, rook or queen on the
+   board below clock 99), python-chess otherwise. Identical rows, statuses,
+   witnesses and policy moves:
+   `docs/experiments/2026-12-21-strict-leaf-probes-c-prober.md`. The arena
+   and the BT4 scripts build the rule50-aware probe without `c_prober` and are
+   unchanged.
 4. ~~**Selfplay adjudication and rescoring**~~: done ("Selfplay labels"
    above; `docs/experiments/2026-12-16-tb-labels-native-fathom.md`).
 5. **`puct_tb` leaf hooks** (the walker hook was deleted, #1786).
