@@ -87,9 +87,9 @@ def test_features_ext_is_deliberately_ray_based() -> None:
     `_cboard_impl.h`, so it carries standalone `feat_rook_attacks` /
     `feat_bishop_attacks` walkers under names the macros do not rename and
     `_slider_attacks_impl.h` does not define. Handing it the macros does not
-    redirect a single call: on a portable build nothing pulls the slider header
-    in at all, and on a native build the header lands in a translation unit with
-    no `slider_attacks_reference` and no `RAY_DF`, which is a compile error. Its
+    redirect a single call: `_features_impl.h` refuses the flag with an explicit
+    `#error` on native and portable builds alike (the slider header it would
+    pull in has no `slider_attacks_reference` or `RAY_DF` there). Its
     sliders also serve per-position plane encoding, not per-node search. See the
     comment above `features_ext` in setup.py.
     """

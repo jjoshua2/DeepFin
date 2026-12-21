@@ -1240,6 +1240,13 @@ static int32_t tree_find_child_action(const TreeData *t, int32_t node_id, int32_
  * board (the depth cap ended the walk right after a push). The caller reuses
  * it instead of generating the same list again for the transposition probe
  * and the leaf's legal moves. */
+/* Forced-chain depth cap of the Gumbel leaf walk (gss_prepare_batch).
+ * Production is 16 and nothing in production changes it: the only writer is
+ * the test hook set_forced_collapse_cap, which lowers it so a test can make
+ * the walk stop right after a push (the case where try_forced_collapse has
+ * no legal list for the final board). */
+static int g_forced_collapse_cap = 16;
+
 static int try_forced_collapse(TreeData *t,
                                 int32_t *leaf_id, CBoard *cb,
                                 int32_t *path_buf, int32_t *path_len,
@@ -2631,7 +2638,8 @@ static int32_t gss_prepare_batch(
          * sim through this subtree. */
         int leaf_legal[256];
         int n_leaf_legal = -1;  /* -1: not generated for this cb yet */
-        if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len, 16,
+        if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len,
+                                __atomic_load_n(&g_forced_collapse_cap, __ATOMIC_RELAXED),
                                 g->repetition_rule, root_ply,
                                 leaf_legal, &n_leaf_legal)) {
             /* Chain ended at a terminal; collapse already marked solved.
@@ -8681,6 +8689,18 @@ static PyObject *py_set_history_rep_fix(PyObject *Py_UNUSED(self), PyObject *arg
     Py_RETURN_NONE;
 }
 
+/* TEST HOOK: set the Gumbel walk's forced-chain cap (1..16); returns the old
+ * value. Callers must restore it. */
+static PyObject *py_set_forced_collapse_cap(PyObject *Py_UNUSED(self), PyObject *args) {
+    int cap;
+    if (!PyArg_ParseTuple(args, "i", &cap)) return NULL;
+    if (cap < 1 || cap > 16) {
+        PyErr_SetString(PyExc_ValueError, "forced-collapse cap must be in 1..16");
+        return NULL;
+    }
+    return PyLong_FromLong(__atomic_exchange_n(&g_forced_collapse_cap, cap, __ATOMIC_RELAXED));
+}
+
 /* tt_stats() -> dict. Process-cumulative transposition-table counters:
  *   probe_hits     — probes that found an expanded structural donor
  *   reuse          — donor legal set AND eval/search context matched; reused
@@ -8757,6 +8777,9 @@ static PyObject *py_interior_stats(PyObject *Py_UNUSED(self), PyObject *args, Py
 }
 
 static PyMethodDef module_methods[] = {
+    {"set_forced_collapse_cap", py_set_forced_collapse_cap, METH_VARARGS,
+     "set_forced_collapse_cap(cap) -> previous cap. TEST HOOK: the Gumbel leaf "
+     "walk's forced-chain depth cap (production 16). Restore it after use."},
     {"tt_stats", (PyCFunction)(void (*)(void))py_tt_stats, METH_VARARGS | METH_KEYWORDS,
      "tt_stats(reset=False) -> dict with probe_hits/reuse/reject/context_reject "
      "counts for the Gumbel transposition table."},

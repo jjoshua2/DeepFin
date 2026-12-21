@@ -71,28 +71,26 @@
 #include <string.h>
 #include <stdlib.h>  /* abs() */
 
+/* ⚑ DEEPFIN_FAST_SLIDERS needs CBoard: _slider_attacks_impl.h replaces
+ * CBoard's *_reference ray walkers and reads its RAY_DF/PAWN_ATTACKS tables.
+ * _features_ext.c reaches this header WITHOUT CBoard, so the flag there can
+ * only be a mistake -- it would redirect no call (its standalone
+ * feat_*_attacks walkers keep their own names). Refuse it here, BEFORE the
+ * plane header below pulls the slider header in, so the build stops on this
+ * message on native and portable builds alike instead of on an implicit
+ * declaration deep inside the slider header. _features_ext deliberately gets
+ * no fast-slider macros -- see the comment above features_ext in setup.py. */
+#if defined(DEEPFIN_FAST_SLIDERS) && !defined(_CBOARD_IMPL_H)
+#  error "DEEPFIN_FAST_SLIDERS is defined for a translation unit without \
+_cboard_impl.h (the standalone _features_ext): the fast sliders need CBoard and \
+would replace nothing here. Do not pass the fast-slider macros to _features_ext."
+#endif
+
 /* The standalone _features_ext translation unit does not include CBoard, but
  * it uses the same bitboard-to-plane helpers (feat_bb_to_plane writes every
  * plane in full through them, AVX2 or not, and plane_fill). */
 #if !defined(BITBOARD_PLANES_IMPL_H)
 #include "_bitboard_planes_impl.h"
-#endif
-
-/* ⚑ Same guard as the one at the end of _cboard_impl.h, repeated here because
- * _features_ext.c reaches this header WITHOUT CBoard. That path is the sneakier
- * one: the include above used to be conditional on __AVX2__, so on a portable
- * build DEEPFIN_FAST_SLIDERS would not even pull the slider header in, and the
- * flag would be accepted and ignored with no symptom whatsoever. (Now that the
- * plane header is always included, the flag instead fails to compile, since
- * _slider_attacks_impl.h needs CBoard's RAY_DF/PAWN_ATTACKS/
- * slider_attacks_reference, which this translation unit does not have.)
- * _features_ext deliberately gets no fast-slider macros — see
- * the comment above features_ext in setup.py — and this makes any attempt to
- * add them loud in both build configurations rather than only one. */
-#if defined(DEEPFIN_FAST_SLIDERS) && !defined(DEEPFIN_SLIDER_ATTACKS_IMPL_H)
-#  error "DEEPFIN_FAST_SLIDERS is defined but _slider_attacks_impl.h was never \
-included — the fast sliders are NOT installed. They need CBoard, which the \
-standalone _features_ext translation unit does not have."
 #endif
 
 #ifndef DEEPFIN_SLIDER_BACKEND_NAME
@@ -138,9 +136,15 @@ static int feat_tables_initialized = 0;
 static void init_tables_features(void) {
     if (feat_tables_initialized) return;
 
+#ifndef _CBOARD_IMPL_H
     /* feat_bb_to_plane writes through bitboard_to_plane_*, whose non-AVX2
-     * path reads the byte LUT; _features_ext.c never runs cboard_init_all. */
+     * path reads the byte LUT. CBoard modules fill it once at import
+     * (cboard_init_all); the standalone _features_ext never runs that. Only
+     * there is it filled here -- inside a CBoard module this lazy init can run
+     * in the OpenMP encode loop, where rewriting a table other threads read
+     * would be a (benign but formal) data race. */
     init_byte_to_float_lut();
+#endif
 
 #ifdef _CBOARD_IMPL_H
     /* Shared attack tables are populated by cboard's init (idempotent). */
@@ -1272,8 +1276,10 @@ static void compute_features_ext(
                                              king_sq_us, king_sq_them,
                                              turn_white, n_extra, &acc, out);
 
-    /* Every plane is written in full: any the selected family does not
-     * produce reads as zeros, as it did from the old pre-zeroed buffer. */
+    /* Guard only: every registered width ends exactly at the planes its
+     * family writes, so this never runs for a valid n_extra. It keeps the
+     * write-every-element contract if a width were registered without its
+     * planes (the old pre-zeroed buffer read zeros there). */
     if (plane_idx < n_extra)
         memset(&out[plane_idx * 64], 0,
                (size_t)(n_extra - plane_idx) * 64 * sizeof(float));

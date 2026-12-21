@@ -208,11 +208,11 @@ _CBOARD_FAST_SLIDER_MACROS: list[tuple[str, str | None]] = [
 # undefined and it compiles the standalone feat_rook_attacks/feat_bishop_attacks
 # ray walkers under their own names — names these macros do not rename and
 # _slider_attacks_impl.h does not define. Defining DEEPFIN_FAST_SLIDERS here
-# would not redirect one call: on a portable build it is inert (nothing pulls
-# _slider_attacks_impl.h in), and on a native build __AVX2__ makes
-# _features_impl.h include _bitboard_planes_impl.h, which would then pull
-# _slider_attacks_impl.h into a translation unit with no slider_attacks_reference
-# and no RAY_DF/PAWN_ATTACKS — a build failure, not a speedup. Making this
+# would not redirect one call: _features_impl.h refuses it with an explicit
+# #error on every build (native or portable), because the plane header it always
+# includes would pull _slider_attacks_impl.h into a translation unit with no
+# slider_attacks_reference and no RAY_DF/PAWN_ATTACKS — a build failure, not a
+# speedup. Making this
 # extension table-backed means giving _features_impl.h's standalone branch its
 # own tables, which is a separate change with its own oracle; it is also not on
 # the search hot path (these sliders serve v3_xray/attack-map plane encoding,

@@ -28,12 +28,6 @@ Output buffers are poisoned (NaN / sentinel bytes) before every batch call, so
 a row or plane the C side fails to write reads as a divergence instead of
 accidentally matching a zero init (zero is the correct value for most cells).
 
-Residual gap: the tree-internal leaf encodes (``start_gumbel_sims``,
-``batch_process_ply``) reach the shared kernel via ``cboard_encode_planes_into``
-(``feat_prezeroed=0``), whose feature-plane memset branch the public batch
-wrappers (``feat_prezeroed=1``) skip. That single branch is the only encode
-code this fuzzer cannot reach; everything downstream of it is covered.
-
 Run under the sanitized extension build for memory/UB coverage via
 ``scripts/fuzz/run_fuzz.sh batch [games]``. Exits non-zero with the UCI move
 list needed to reproduce the first divergence.
