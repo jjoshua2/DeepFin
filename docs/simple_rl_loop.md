@@ -1687,6 +1687,46 @@ same way while empty (`collect.COLLECT_OFF_SETTINGS`, `collect.recorded_dataclas
 still equals what this revision records for the same settings, which is what a
 supervisor's parent check compares (`scripts/vm_checks.py` `settings_round_trip`).
 
+## Phase stamps
+
+A generation's phase boundaries are stamped in the log, one line each, on standard
+error (`simple_rl/phase_stamps.py` defines the exact form and parses it):
+
+```
+[simple_rl] stamp <phase> generation=<g> mono_ns=<int> wall_ns=<int> pid=<int>[ proc=<p>/<K>]
+```
+
+`mono_ns` is `time.monotonic_ns()`, the clock of the supervisors' job `begin` / `end`;
+`wall_ns` is `time.time_ns()`. In order:
+
+- `gate_passed`: the supervised job's fresh GPU gate;
+- `validation_passed`: the job before has passed the supervisor's validation; the child
+  waits for it only with overlapped validation, and otherwise stamps at once;
+- `collect_started`, `collect_played`: the ends of the collect's `wall_seconds`;
+  between them, once per collect process, `collect_net_ready` (net and evaluator
+  built) and `collect_first_move` (first network turn played);
+- `collect_sealed`: the collect's manifest is durable;
+- `trainer_build_started`, `trainer_built`: the window is loaded, the trainer constructed;
+- `updates_started`, `last_update`: the ends of the learn step's `wall_seconds`;
+  between them `first_update` (on CUDA after one `synchronize` of the trainer's device);
+- `post_train_readings`: `metrics.json` is written;
+- `receipt_written`: the supervised job's `phase.json` is synced.
+
+`run` writes all but the first two and the last. No sealed file holds a stamp, a
+command's standard output is unchanged, and a stamp that cannot be written is
+dropped without failing the phase.
+
+`python -m chess_anti_engine.simple_rl.phase_stamps <log>...` prints each
+generation's table. With the supervisor's job record beside the log
+(`jobs/<name>.json`) its rows are consecutive intervals from the job's `begin` to its
+`end`; they add up to the total, and the remainder is printed. `outside collect and
+updates` is the bookkeeping time. Without a record the table covers only the first
+stamp to the last, and says so. It prints no table, says why and exits 1 for a log
+without stamps, with a missing, repeated or out-of-order stamp (a cut log, two
+attempts), with a stamp that does not start its line, or with another job's record.
+A Stockfish-mix collect (`--sf-opponent-one-in`) starts its processes once per block,
+so its log is refused as repeated stamps.
+
 ## Collect gates
 
 `scripts/simple_rl_collect_gates.py <run>/gen_NNNN/collect` prints JSON

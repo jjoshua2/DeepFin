@@ -2212,3 +2212,22 @@ def test_the_supervisor_passes_skip_resume_files_only_for_a_run_that_holds_it(tm
         launch(*other)
     assert got == [not skip]
     assert "gate" not in [x[0] for x in child.seen]  # refused before the GPU gate
+
+
+def test_the_childs_entry_stamps_its_gate_once_it_has_passed(tmp_path, monkeypatch, capsys):
+    """The child entry's phase stamps (simple_rl/phase_stamps.py): right after the gate, and before any work once the
+    job before has passed its validation (at once here: that run does not overlap). On standard error, so the result line stays the child's only standard output."""
+    from chess_anti_engine.simple_rl.phase_stamps import parse_stamps
+
+    child = _Child(tmp_path, monkeypatch)
+    real = rl_vn_phase.stamp
+    monkeypatch.setattr(rl_vn_phase, "stamp", lambda phase, **kw: child.seen.append(("stamp", phase, kw)) or
+                        real(phase, **kw))
+    assert child("M", 5) == 0
+    names = [x[0] for x in child.seen]
+    assert names.index("gate") + 1 == names.index("stamp") < names.index("work")
+    assert [x for x in child.seen if x[0] == "stamp"] == [
+        ("stamp", "gate_passed", {"generation": 5}), ("stamp", "validation_passed", {"generation": 5})]
+    out, err = capsys.readouterr()
+    assert [(s.phase, s.generation) for s in parse_stamps(err)] == [("gate_passed", 5), ("validation_passed", 5)]
+    assert out == 'VO_ADMITTED\n{"ok": 1}\n'

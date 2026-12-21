@@ -24,6 +24,7 @@ from typing import Any
 if __name__ in ("__main__", "__mp_main__"):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chess_anti_engine.simple_rl.phase_stamps import stamp
 from chess_anti_engine.utils.gpu_gate import (
     ENV_ALLOW,
     ENV_PASSED,
@@ -186,6 +187,7 @@ def produce(phase: VnPhase, label: str) -> dict:
         json.dump(phase.receipt(None), f, sort_keys=True, allow_nan=False)
         f.flush()
         os.fsync(f.fileno())
+    stamp("receipt_written", generation=phase.g)
     return result
 
 
@@ -247,9 +249,11 @@ def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Ca
         check_carried_diagnostics(run, line)
     phase.check_parent()
     admit()
+    stamp("gate_passed", generation=generation)
     _controls(run, label)
     if start.get("overlap_validation") is True:
         print(validated_before_use(run, label, phase.SCHEMA.split("_")[0]), flush=True)
+    stamp("validation_passed", generation=generation)
     print(json.dumps(produce(phase, label), sort_keys=True, allow_nan=False), flush=True)
     if exit_after_receipt:  # produce synced the generation and its receipt; the trainer closed its event file
         from chess_anti_engine.simple_rl.common import exit_after_durable_outputs

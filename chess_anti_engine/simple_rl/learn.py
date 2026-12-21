@@ -63,6 +63,7 @@ from chess_anti_engine.simple_rl.collect import (
 )
 from chess_anti_engine.simple_rl import weight_average as wavg
 from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
+from chess_anti_engine.simple_rl.phase_stamps import stamp
 from chess_anti_engine.simple_rl.replay_sample import TrainedRows, trained_group
 from chess_anti_engine.utils.short_value import (
     SHORT_VALUE_FIELD, SHORT_VALUE_FLAG, SHORT_VALUE_HORIZONS, SHORT_VALUE_SUM_TOLERANCE, horizon_decay,
@@ -3284,6 +3285,35 @@ def _reference_inputs(name: str, path: Path) -> dict[str, dict[str, Any]]:
     return refs
 
 
+class FirstUpdateStamp:
+    """Stamps ``first_update`` once, when the optimizer's first step has finished.
+
+    A step post-hook that reads no tensor and changes none, so the steps are those of an unhooked optimizer; after
+    the first it only returns. It stays registered until :meth:`remove` (the optimizer iterates its hooks while it
+    calls them, so a hook cannot remove itself). On CUDA a step only queues its kernels: one ``synchronize`` of the
+    trainer's own device (which need not be the current one), outside any graph capture, makes the stamp mean
+    finished."""
+
+    def __init__(self, optimizer: Any, generation: int, device: str) -> None:
+        self.generation, self.device, self.fired = int(generation), str(device), False
+        self._handle = optimizer.register_step_post_hook(self._post)
+
+    def _post(self, _opt: Any, _args: Any, _kwargs: Any) -> None:
+        if self.fired:
+            return
+        self.fired = True
+        if self.device.startswith("cuda"):
+            import torch
+
+            with torch.cuda.device(self.device):  # the capture check has no device argument: it asks the current one
+                if not torch.cuda.is_current_stream_capturing():
+                    torch.cuda.synchronize(self.device)
+        stamp("first_update", generation=self.generation)
+
+    def remove(self) -> None:
+        self._handle.remove()
+
+
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings,
                      replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None,
@@ -3377,8 +3407,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     if settings.lr_schedule != "flat" and planned is None:
         raise ValueError(f"generation {generation}: lr_schedule {settings.lr_schedule} needs the phase's planned "
                          "updates, and a phase collect is not sealed")
+    stamp("trainer_build_started", generation=generation)
     trainer = build_trainer(model_config, settings, log_dir=None,
                             phase_updates=planned if settings.lr_schedule != "flat" else None)
+    stamp("trainer_built", generation=generation)
     built_split = (check_built_split(trainer, init_checkpoint)
                    if settings.optimizer_hparams_source == "init-checkpoint" else None)
     continued = settings.optimizer_state == "continue" and prev_trainer_checkpoint is not None
@@ -3517,6 +3549,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     snapshot_records: list[dict[str, Any]] = []
     resumed_from: int | None = None
     done = 0
+    first_update = FirstUpdateStamp(trainer.opt, generation, str(trainer.device))
+    stamp("updates_started", generation=generation)
     t0 = time.perf_counter()
     if not snapshots:
         chunks.append(asdict(trainer.train_steps(sampler, batch_size=int(settings.batch_size), steps=updates)))
@@ -3596,6 +3630,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                                      resume_files=resume_files)
                 snapshot_records.append({key: rec[key] for key in ("update", "resume_key", "files")})
     wall = time.perf_counter() - t0
+    stamp("last_update", generation=generation)
+    first_update.remove()
     if int(trainer.step) != start_step + updates:
         raise RuntimeError(f"Trainer applied {int(trainer.step) - start_step} of {updates} updates")
     if value_head is not None and isinstance(sampler, ScheduledSampler) and value_head.steps != updates:
@@ -3769,6 +3805,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         **({} if grad_probe is None else {"trunk_grad_probe": grad_probe}),
     }
     write_json_atomic(out_dir / "metrics.json", {"summary": summary, "trainer_metrics": m})
+    stamp("post_train_readings", generation=generation)
     inputs = {"init_checkpoint": input_ref(init_checkpoint),
               **{f"gen_{g:04d}": input_ref(run_dir / f"gen_{g:04d}" / "collect" / "manifest.json") for g in gens}}
     if continued and prev_trainer_checkpoint is not None:

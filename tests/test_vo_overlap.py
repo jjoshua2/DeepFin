@@ -676,9 +676,13 @@ def test_the_child_does_not_take_another_attempts_marker_and_stops_waiting_at_it
 def test_the_childs_entry_says_what_it_waited_for_before_its_work(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(vn_control, "OVERLAP_VALIDATION", True)
     child = vot._Child(tmp_path, monkeypatch)
+    real = rl_vn_phase.validated_before_use
+    monkeypatch.setattr(rl_vn_phase, "validated_before_use", lambda *a: child.seen.append(("wait",)) or real(*a))
+    monkeypatch.setattr(rl_vn_phase, "stamp", lambda phase, **_kw: child.seen.append((phase,)))
     vot.put(child.run / "active.json", {"label": "M-5", "attempt": 0, "after": None})
     assert child("M", 5) == 0
-    assert [x[0] for x in child.seen][-4:] == ["gate", "supervisor", "work", "exit_after_durable_outputs"]
+    assert [x[0] for x in child.seen][-7:] == [
+        "gate", "gate_passed", "supervisor", "wait", "validation_passed", "work", "exit_after_durable_outputs"]
     assert capsys.readouterr().out == 'VO_ADMITTED\nVO_VALIDATED {"after": null, "marker": null}\n{"ok": 1}\n'
 
 
