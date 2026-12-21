@@ -1,0 +1,286 @@
+# 2026-12-21 · PF · Does our PUCT play stronger than FB at equal nodes, at 100 and at 256?
+
+**Registration, before any game. Not launched.** A coordinator who did not write this record reviews it, merges it and starts
+it. It trains nothing, changes no setting of any run and builds no collector. It plays PUCT only as a *player*.
+
+## Why
+
+- In [SB](2026-12-20-gumbel-search-bench.md#verdict-on-2026-12-20), **FB** (our Gumbel search with a fixed Q scale,
+  `q_spread_floor` 2.0, and results returned after every visit to each remaining root move, target batch 1) is the finalist
+  by strength. SB2 found nothing better.
+- SB's stage 4 played [GP's](2026-12-18-uci-gumbel-vs-puct-play.md) fair PUCT seat against **F** (the floor without the
+  target batch) at 256 nodes: **PUCT +127.0 [+83.7, +174.4]**, at 4.2 times the time a move.
+- **PUCT − FB at equal nodes has never been measured.** FB − F was +35.2 at 256 and +160.2 at 100 in SB's batched bench, a
+  different harness with cold trees, so no figure can be subtracted from the +127. At 100 nodes PUCT − F was never played.
+- The number decides one thing: **whether to put a PUCT self-play collector to the owner.** That collector is the owner's
+  decision. The design note of 2026-12-21 (C5) ranks it as the fattest right tail on its list (a 20% guess of a gain of at
+  least +30) and names this match as its cheapest input.
+
+**Hypothesis.** PUCT's equal-node lead survives the target batch: with one net, PUCT − FB is above zero at both 100 and 256
+nodes, by at least +40 at each.
+
+## The two seats
+
+Both seats run in the UCI engine, one engine process each, through GP's harness (`scripts/match_vs_uci.py`), exactly as in
+GPF and in SB's stage 4. Seat A is PUCT, seat B is FB; every estimate is A minus B.
+
+| Seat | Options, in this order (`SyzygyPath` is added before `Threads`) |
+|---|---|
+| **PUCT** (GPF's fair seat, SB stage 4's PUCT seat, unchanged) | `UseVL=true`, `VLGather=32`, `VLStopAtPending=true`, `PUCVPendingMode=virtual-mean`, `VLossWeight=1`, `Threads=2` |
+| **FB** (SB stage 4's Gumbel seat, F, plus the target batch) | `Topk=16`, `CScale=1.0`, `CScaleRoot=-1`, `CVisitRoot=-1`, `QVisitExpRoot=99`, `VLossWeight=1`, `RepetitionDraw=in_tree_twofold`, `QSpreadFloor=2.0`, `MinibatchSize=1`, `Threads=3` |
+
+- **PUCT's constants are lc0's defaults, never tuned on any net:** `CPuct` 1.75, `CPuctFactor` 3.89, `CPuctBase` 38739,
+  `FpuReduction` 0.33, root first-play reduction 0 (an unvisited root move starts at its parent's value); it plays the visit
+  leader (`mcts/gumbel.py` `PLAY_PUCT_DEFAULTS`). **SB tuned no PUCT value.** Its stage 4 played this seat unchanged, and its
+  FP and FPB cells used the same `c_puct` 1.75 and first-play reduction 0.33 below a Gumbel root.
+- **The PUCT seat is the fixed one.** `VLStopAtPending` (#2054) keeps one batch in flight, ends a batch at the first descent
+  that reaches a waiting leaf, and counts a waiting visit once at the mean value. The old batching, two batches of 32 with
+  three lost visits each, scored 0.056 over 470 games at 256 nodes; with the fix the same seat beat the loop's Gumbel by
+  +365. Every
+  full PUCT move must print its counts line (`pucv search nodes=… stop_at_pending=true pending=virtual-mean vloss=1
+  gather=32`), which the reader checks on every move, as in GPF.
+- **FB's two settings.** `QSpreadFloor=2.0` is F's, as in SB's stage 4. `MinibatchSize` is the engine's name for the C
+  search's `target_batch` (`run_gumbel_root_many_c(target_batch=…)`). At 1 the search hands the evaluator each rep of the
+  halving on its own, one visit to each remaining root move; this is SB's FB. In a one-board engine it is the whole search,
+  with no other board to share a call.
+- **Root noise off and temperature 0 on both seats**, the engine's defaults, as in GPF and SB's stage 4. Both engines keep
+  their tree from move to move within a game and drop it at `ucinewgame`.
+- **Equal on both seats**: the engine command (`--device cuda --no-compile`, the same net file), the node count, `SyzygyPath`
+  (the production pair), pondering off, `MultiPV` 1.
+
+### FB's target batch reaches the search: what was seen
+
+The repository's signature defect is a value that is accepted and then ignored, so the target batch is observed at the
+evaluator that it changes. The engine was driven through its real command path (`setoption` in the seat's order, `position`,
+`go nodes N`) on the CPU with a deterministic evaluator, on one middlegame position with more than 16 legal moves:
+
+| Seat | Evaluator calls at 100 nodes | at 256 nodes | `minibatch_size` realized | `q_spread_floor` realized |
+|---|---:|---:|---:|---:|
+| F (FB's options without `MinibatchSize`) | 6 | 7 | 0 | 2.0 |
+| **FB** | **28** | **61** | **1** | **2.0** |
+
+The counts are the halving schedule's own: 16 candidates, four rounds, 1 + 3 + 7 + 16 reps at 100 nodes and 4 + 8 + 16 + 32 at
+256, plus the root. The engine's reply to the option is the bare `info string MinibatchSize set to 1`, which is its statement
+that the option reaches the live search on the `gumbel` path (off it, the reply says `NO EFFECT`). GPF's reader requires
+that reply, and the `path=gumbel` line, in every cell.
+[`tests/test_puct_vs_fb_scripts.py`](../../tests/test_puct_vs_fb_scripts.py) repeats the count from the seat string as the
+launcher registers it, so a seat registered without the option fails there.
+
+## The net
+
+**One net file on both seats: the playing average (`train/model_avg.pt`) of generation 447 of the line that VO's deciding panel
+names as the next main line.** VO's verdict is read from its `fixed` panel's `decision.json`, field `next_main_line`, which VO's
+registered rule writes ([VO, what each outcome leads to](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md#what-each-outcome-leads-to)):
+
+| VO's `next_main_line` | Net | SHA256 of `model_avg.pt` |
+|---|---|---|
+| **F** (a clear gain, or the better point estimate without harm at 100) | F-447 | `d0d769c6af1b0755ab83a631113fdc0b26f8b5b4e717c7edf6fb67a0d3143970` |
+| **M** (every other outcome, UNREAD included) | M-447 | `92dfc3b9a92dc8c1826c58aa03fb006d394a0290f2d472032697f7319558bd08` |
+
+- Both hashes are those of the generations' own manifests (`outputs/model_avg/sha256`). Both files are banked beside the
+  launcher, and setup checks both before it copies the chosen one.
+- **Setup refuses while VO's decision file is missing**, names neither F nor M, or is not the `fixed` panel's. It copies the
+  decision into the run directory and writes `net.json` (the line, the generation, the net's hash, VO's basis and the hash
+  of the decision file). Nothing later reads VO's file again.
+- VO's panel was still being played when this was written; its verdict was expected the same afternoon.
+
+## Cells, openings, seeds
+
+| Cell, in playing order | Nodes | Opening pairs (games) | Floor | Wall limit | Book |
+|---|---:|---:|---:|---:|---|
+| smoke `S100` | 100 | 1 (2) | – | 30 min | `smoke`, line 1 |
+| smoke `S256` | 256 | 1 (2) | – | 30 min | `smoke`, line 2 |
+| **`P_100`** | 100 | 200 (400) | 100 | 5 h | `100` |
+| **`P_256`** | 256 | 100 (200) | 50 | 6 h | `256` |
+
+- **The sizes are the design note's** (C5: 200 pairs at 100, 100 at 256). 100 nodes is the collector's full-search budget;
+  256 is the house's deciding depth.
+- **Openings.** `eval.jsonl` of the scratch matches' opening split (SHA256
+  `1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325`, 4,000 held-out lines). The pool is every line that
+  no game of GP's first match, GPF, SB or SB2 was played from, less the 400 lines of the held T380 replay's book `t2`: 507
+  lines (64 rows 0 mod 8, 148 rows 1 mod 8, 95 rows 2 mod 8, 97 rows 3 mod 8, 103 rows 7 mod 8). In the order of the SHA256 of
+  the line, `P_100` plays the first 200, `P_256` the next 100, and the smokes the next 2. The four sets are disjoint, so the two
+  counted cells are independent. Setup writes the books from those four runs' game logs and refuses unless each matches its
+  registered hash, so a game played from a book line since registration refuses the run.
+
+  | Book | Lines | SHA256 |
+  |---|---:|---|
+  | `book_100.txt` | 200 | `33bb53a531a481b770fcbececd01b22f5d9bd8d9fa09dd29201af1389175aac9` |
+  | `book_256.txt` | 100 | `05830eaa6f5129515679b1212f16b17b1efa6f70fe7b2562c848bca10eac702d` |
+  | `book_smoke.txt` | 2 | `22b6e05d1e610b6c07bada21d0b45f0d46f97e3f128d96621d2c357ae8ca0cb0` |
+
+- **Seeds: none.** Both searches are deterministic (no root noise, temperature 0). Each opening is played once with each
+  colour (game `i` gives PUCT White when `i` is even), so the opening is the only source of variation, and the interval covers
+  the book, not seeds.
+- Threefold repetition, six-man Syzygy in search and adjudication, 600 plies at most (then a draw), one game at a time.
+
+## Deciding reading, fixed before any game
+
+**The deciding reading is both cells together, co-primary**: `P_100` and `P_256`, PUCT − FB. The house rule says that a strength
+claim needs both depths outside their error bars, and 100 nodes is the collector's budget. The one command:
+
+```sh
+"$PY" "$O/pf_tool.py" decide "$O/readings/P_100.json" "$O/readings/P_256.json" "$O/net.json" "$PUCT" "$FB"
+```
+
+`STAGE=run` runs it after the last cell and writes `$O/decision.json`.
+
+**Estimator and bound.** Each cell is read by GPF's reader, unchanged
+([`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt), SHA256 `6e514633…35b2`). The unit is the
+opening pair: one score per pair (the mean of PUCT's two results), the mean over pairs and its standard error from the sample
+variance (n − 1), the interval mean ± 1.96 SE, each end mapped to Elo by −400·log10(1/s − 1). **No variance for differences
+between nets is added**: both seats load one file. The reader's own words per cell: PUCT STRONGER (lower bound above 0), PUCT
+WEAKER (upper bound below 0), CLOSE (inside ±25), NOT RESOLVED, or UNREAD.
+
+**The rule.**
+
+| Both cells | Word | What follows |
+|---|---|---|
+| a valid reading each, **each lower bound above 0 Elo and each point estimate at least +40** | **PUCT CLEARLY AHEAD** | Put the PUCT self-play collector to the owner, with both intervals, the time readout and the design note's cost (C5: about 48 generations, 1,000 lines of code, a long-run penalty of −15 to −42 from its cost). If the smaller point estimate is below +80, the design note's own figure for asking, the request says so. The owner decides; nothing is built on this record. |
+| a valid reading each, anything else | **NOT CLEARLY AHEAD** | No request for a PUCT collector. PUCT stays a player only. |
+| a cell without a valid reading | **UNREAD** | No request. Anything further is a dated amendment here. |
+
+- **Why +40.** The design note puts the collector's long-run cost at −15 to −42 Elo and says that below about +40 at both
+  depths it is not worth building now. A lead that is resolved but smaller than that does not cover what the collector costs.
+- **A valid reading** is one that GPF's reader accepts (below), of seats `puct` and `gumbel` at the cell's node count, with
+  both seat strings exactly the registered ones. A reading of F's seat, or of any other, is UNREAD.
+- **What the rule does at a true difference d at both depths**, with the precision below (about ±45 Elo at 256, ±32 at 100):
+
+  | True PUCT − FB at both depths | 0 | +20 | +40 | +60 | +90 |
+  |---|---:|---:|---:|---:|---:|
+  | Chance of PUCT CLEARLY AHEAD | < 0.1% | 1.5% | 21% | 66% | 97% |
+
+**Expected precision.** P_256 of SB had a pair standard deviation of 0.29 at a score of 0.675: ±45 Elo at 100 pairs. At 200
+pairs, ±32 near +100 and ±30 near even. The cells are not resized after any game.
+
+**A cell stopped at its wall limit** is read on the complete pairs it finished, in the registered order, if there are at least
+the floor (100 of 200, 50 of 100), as in GPF. The limit is not chosen by score, and the clock does not see results. Below the
+floor the cell is UNREAD.
+
+### The time readout, reported and deciding nothing
+
+Each reading gives both seats' mean and median seconds a searched move at the full node count, the ratio PUCT over FB, PUCT's
+forward passes a move and the seconds a game; `decision.json` collects them as `time_per_move`.
+
+**What to expect, and why it says nothing about a collector.** At 256 nodes FB makes 61 network calls a move in this
+one-board engine (the table above) and PUCT about 29 (SB's P_256: 28.9 forwards, 8.8 leaves each). So in this harness FB
+may be the slower seat. For comparison, SB's P_256 timed PUCT at 0.599 s a move and F at 0.143. In a collector, 128 boards
+share each call: in SB's batched bench FB took 1.43 times the search seconds of the loop's search. A single-game time is
+neither.
+
+## The smoke
+
+One opening pair at 100 and one at 256, on the two smoke lines, before any counted game. Each must read SMOKE OK by GPF's
+reader: the gate line, every engine reply to the options (`MinibatchSize set to 1` and `QSpreadFloor set to 2.0` included,
+both bare), the two path lines, the PUCT counts line on every full PUCT move, the node rule on both seats, and no fault line.
+It is the first time this FB seat meets the real engine on the GPU. A smoke that fails stops the run before any counted
+game; anything further is a dated amendment. Its games are never counted.
+
+## Validity
+
+GPF's reader's rules, unchanged ([GP, validity](2026-12-18-uci-gumbel-vs-puct-play.md#validity) and
+[what must be seen for a cell to count](2026-12-18-uci-gumbel-vs-puct-play.md#what-must-be-seen-for-a-cell-to-count)):
+exit code 0 (or the wall-limit case), exactly one `gpu_gate: match_vs_uci: OK` line, identical engine commands with
+`--no-compile`, the node count on both seats, 600 plies, threefold, the registered options in order with `Threads` last, the
+engines' replies, every game of the schedule once on distinct openings, at most 1% of games at the ply limit, the node rule on
+each seat, at most 10% of pairs move-for-move identical, the harness's printed interval equal to the reader's, and no
+error-level line from an engine's stderr. The decision adds the seat strings.
+
+## GPU time
+
+| Part | Games | Expected | Wall limit |
+|---|---:|---:|---:|
+| smoke | 4 | 3 min | 1 h |
+| `P_100` | 400 | 2.6 h (2.0–3.4) | 5 h |
+| `P_256` | 200 | 2.9 h (2.4–3.6) | 6 h |
+| **Total** | 604 | **about 5.5 h (4.5–7)** | **12 h** |
+
+- **The estimate, and why it is above the design note's 2.5 hours.** The note priced FB at F's pace. SB's P_256 played 95
+  plies a game at 0.599 s a PUCT move and 0.143 s an F move. FB at 256 nodes makes 61 network calls a move against F's 7, and
+  in this engine an extra call costs a few milliseconds of fixed overhead. Taking 5–8 ms, FB takes about 0.4–0.6 s a move at
+  256 and 0.2–0.3 s at 100, and PUCT about 0.25 s at 100. These are estimates; nothing is sized by them, and the smoke prints the
+  first real pace.
+- **The run must have the GPU alone.** The harness gates itself before each cell (memory under the idle ceiling, no
+  utilisation, no other process holding the device); a refusal before the first game is not an attempt, is tried again every
+  20 seconds for ten minutes, and then ends the stage with exit 8 so that it can be started again. No 256-node match runs beside
+  training.
+- Disk: under 2 GiB.
+
+## Commands
+
+| File | SHA256 |
+|---|---|
+| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `46f2d55267c95c4b66906e4247fdedbbd9c040d787d8a962959ac13d511fd051` |
+| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision) | `d2be7261acd41101cd44afc60e422cb90a579dc0d2122f539ca32499e748ec74` |
+| [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) (GPF's reader) | `6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2` |
+
+- **PIN is `e0f9bc491`** (main when this was registered; it has GPF's reader and harness, `VLStopAtPending`, `QSpreadFloor` and
+  `MinibatchSize`). `W` is a clean detached worktree at PIN with its C extensions built by `PY`, the CPython 3.10 interpreter of
+  the scratch matches, with python-chess 1.11.2 (the launcher refuses another version).
+- The launcher and the tool sit side by side (they are this record's files, byte for byte). `OPEN` holds `eval.jsonl`, `TB` is
+  the production Syzygy pair, `NETS` holds the two nets as `vo_F447_model_avg.pt` and `vo_M447_model_avg.pt`, `VO_DECISION` is
+  VO's `fixed` panel `decision.json`, `GP1`, `GPF`, `SB_O` and `SB2_O` are the directories of GP's first match, GPF, SB and SB2,
+  and `O` is a new directory.
+
+```sh
+export W PIN PY OPEN TB O NETS VO_DECISION GP1 GPF SB_O SB2_O
+STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh.txt
+```
+
+- **setup** (CPU): reads VO's decision, copies the reader, the tool, VO's decision and the chosen net, writes the books, checks
+  every hash above, writes `net.json`, and last `revision.txt`.
+- **smoke** (GPU): `S100`, then `S256`. **run** (GPU): refuses unless both smokes read SMOKE OK; plays `P_100`, then `P_256`,
+  banks each reading in `readings/` as soon as it is read, then writes `decision.json`.
+- **Each cell is one harness process**, the same command as GPF's with this record's seats, books and node counts:
+  `--engine-a "$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile"` for both seats,
+  `--label-a puct --label-b gumbel`, `--nodes N --games 2×pairs`, `--max-plies 600 --draw-rule threefold`,
+  `--syzygy-adjudicate-path "$TB"`, and the game log, PGN, per-move CSV and per-move `info string` log banked in the cell's
+  directory.
+- **Exit codes**: 0 the stage is done; 1 a smoke failed, or a cell is UNREAD; 2 refused, nothing played; 8 the GPU gate refused
+  for ten minutes, so start the stage again; 143 stopped by TERM, INT or HUP with nothing left running.
+- **To stop it**: TERM to the launcher's process group, then wait for its lock, `flock "$O.lock" true`. The launcher ends the
+  harness's group (the harness and both engines) before it exits. A cut cell keeps its files and is UNREAD.
+- The coordinator's bank wraps these three stages with a hold file, a lock, hash checks of its copies against this record on
+  main, a wait for a free machine and the restart after exit 8. It is operations, not part of this record.
+
+**Tested without the real engine or a GPU**
+([`tests/test_puct_vs_fb_scripts.py`](../../tests/test_puct_vs_fb_scripts.py), in CI): the launcher through setup, smoke and
+run with GPF's stub in place of the harness; the net that VO's decision names, and a refusal without one; the books against
+an independent computation of the rule, and a refusal when a game was played from a book line; an UNREAD first cell that stops
+the run, also after a restart; gate refusals; the rule at its edges and with readings of other seats; and FB's evaluator
+calls through the real command path, as above.
+
+## Recovery
+
+- Nothing is trained and nothing is rolled back.
+- `smoke` and `run` may be started again at any time. A cell with a banked reading is skipped; a banked UNREAD reading stops
+  `run` there, before any later cell. **A cell directory without a reading stops the launcher**: a cell is never resumed. It is
+  moved aside under a dated note here, then the stage is started again, and the cell is played whole.
+- If `P_100` is UNREAD, `P_256` is not played: the rule needs both, and what to replay is an amendment's question.
+- Every cell banks its lowest-level observations beside its reading: `games.jsonl` (the resampling unit is `opening_index`),
+  `moves.csv` (every move with its node count, time and score), `info.jsonl` (the PUCT counts line of every full move),
+  `match.pgn` and `match.log`. A correction re-reads these files and never replays the games.
+
+## Confounds and limits
+
+- **Tree reuse.** Both engines keep the subtree from move to move, as in GPF and SB's stage 4. The collector, and SB's bench,
+  search a cold tree every move.
+- **Untuned PUCT.** lc0's constants, never tuned on a scratch net. The FB seat is the loop's shape with SB's fix.
+- **Rules the PUCT descent cannot change.** It keeps the any-twofold repetition rule, where FB uses the in-tree rule; it probes
+  tablebases at leaves only at halfmove clock 0, where Gumbel probes at any clock. Gumbel returns a forced move without
+  searching and stops at a proven root; PUCT searches both to N. All part of the two implementations as they are.
+- **The net's own search.** If VO names F, the net was trained on games collected with the floor and a target batch of 64, the
+  search closest to FB; if M, on the old min-max search. PUCT is foreign to both. One net, one snapshot.
+- **FB here is the search alone on one board.** VO's line F collects with a target batch of 64 over 128 boards; SB measured 1
+  and found 64 practically the same while a group holds more than 32 positions.
+- **Not subtractable.** PUCT − F (+127 at 256) and FB − F (SB's bench) come from other harnesses and other openings.
+- **The time readout** is a single-game figure on a shared machine; load from other jobs changes it, and it is no estimate of
+  collector cost.
+
+## What this cannot show
+
+- **Training targets.** Play uses one move. The design note's offline check gives PUCT's visit-count target an expected
+  Stockfish loss of 0.046 against FB's 0.0211, and a Gumbel-style target built from PUCT's Q 0.0221. So a PUCT collector's gain, if
+  any, would come from better games, not better policy targets, and this match measures only the games' player.
+- **Equal time**, and the cost of a PUCT collector, which batches across boards.
+- **That a collector would gain.** PUCT CLEARLY AHEAD makes the question worth the owner's decision; it is not the decision.

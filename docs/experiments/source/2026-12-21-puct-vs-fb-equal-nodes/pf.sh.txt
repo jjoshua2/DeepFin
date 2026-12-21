@@ -1,0 +1,143 @@
+# Run PF: our UCI PUCT against FB (the Gumbel search with q_spread_floor 2.0 and target batch 1), one net, equal nodes, at 100
+# and 256 nodes. Registered in docs/experiments/2026-12-21-puct-vs-fb-equal-nodes.md. Run from a file: STAGE=setup, then
+# smoke, then run. A stage may be started again: a cell with a banked reading is skipped, a banked UNREAD reading stops the run
+# there, and a cell directory without a reading stops the launcher, because a cell is never resumed. Exit codes: 0 the stage is
+# done; 1 a smoke failed, or a cell is UNREAD; 2 refused, nothing played; 8 the GPU gate refused for ten minutes, so the same
+# stage may be started again; 143 stopped by a signal, with nothing left running. After anything but 0 the next stage must not
+# start. The harness, the PUCT seat, the reader and the stop are run GPF's (2026-12-18-uci-gumbel-vs-puct-play), unchanged.
+set -euo pipefail
+die() { echo "pf: $*" >&2; exit "${RC:-2}"; }
+for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
+  [[ ! -v $v ]] || die "$v is set: this run takes no gate bypass and no live config"
+done
+for v in W PIN PY OPEN TB O GP1 GPF SB_O SB2_O VO_DECISION NETS STAGE; do
+  [[ -n "${!v:-}" ]] || die "$v is not set"
+done
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # pf_tool.py.txt sits beside this file
+export PYTHONUTF8=1   # the engines' replies carry a dash that must reach the log as UTF-8
+cd "$W" || die "cannot enter the worktree $W"
+[[ -z "$(git status --porcelain)" ]] || die "the worktree $W is not clean"
+[[ "$(git rev-parse HEAD)" == "$PIN" ]] || die "the worktree is at $(git rev-parse HEAD), not at PIN $PIN"
+"$PY" -c 'import chess, sys; sys.exit(0 if chess.__version__ == "1.11.2" else 1)' \
+  || die "python-chess must be 1.11.2: the proof of search depends on how that version sends options and logs replies"
+# One launcher at a time. The harness inherits the lock, so one that a killed launcher left behind still holds it.
+exec 9> "$O.lock"
+flock -n 9 || die "another launcher, or a harness that one left behind, still holds $O.lock"
+# As in run GPF: `timeout` leads a process group of its own and is this shell's only job. It is signalled through bash's job
+# table (%%), and only while bash has not reaped it, so never by a stale number. The launcher leaves when the group is empty.
+stop() {
+  trap '' TERM INT HUP
+  local g i; g=$(jobs -pr)
+  if [[ -n $g ]]; then
+    kill -TERM %% 2>/dev/null || true
+    wait "$g" || true
+    for (( i = 1; ; i++ )); do
+      kill -0 -- "-$g" 2>/dev/null || break
+      if (( i == 100 )); then kill -KILL -- "-$g" 2>/dev/null || true; fi   # 20 s after `timeout` itself has ended
+      sleep 0.2
+    done
+    echo 143 > "$d/match.rc"   # play's cell
+  fi
+  exit 143
+}
+trap stop TERM INT HUP
+READER="$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt"
+PUCT="UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2"   # GPF's fair seat
+FB="Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,QSpreadFloor=2.0,MinibatchSize=1,Threads=3"
+SMOKE_LIMIT_S=1800   # wall limit of one smoke cell (two games)
+# The counted cells, in playing order: name, nodes, book, opening pairs, floor (complete pairs a cell stopped at its wall limit
+# needs to be read), wall limit in seconds.
+CELLS=("P_100 100 100 200 100 18000" "P_256 256 256 100 50 21600")
+
+opts() {  # as in GPF: opts <a|b> <k=v,...>: the seat's options in order, SyzygyPath added, Threads last
+  local list x; IFS=, read -ra list <<< "$2"
+  for x in "${list[@]:0:${#list[@]}-1}" "SyzygyPath=$TB" "${list[-1]}"; do printf -- '--option-%s\0%s\0' "$1" "$x"; done
+}
+play() {  # play <dir> <limit s> <nodes> <book> <offset> <pairs>; writes match.rc (124: stopped at the limit)
+  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile" rc=0
+  local -a a b
+  mapfile -d '' -t a < <(opts a "$PUCT"); mapfile -d '' -t b < <(opts b "$FB")
+  mkdir -p "$d"
+  PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$2" "$PY" -u scripts/match_vs_uci.py \
+    --engine-a "$eng" --engine-b "$eng" --label-a puct --label-b gumbel \
+    --nodes "$3" --games $((2 * $6)) --openings "$O/book_$4.txt" --openings-offset "$5" --openings-limit "$6" \
+    --max-plies 600 --draw-rule threefold --syzygy-adjudicate-path "$TB" "${a[@]}" "${b[@]}" \
+    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" \
+    > "$d/match.log" 2>&1 &
+  wait "$!" || rc=$?
+  echo "$rc" > "$d/match.rc"
+}
+cell() {  # cell <dir> <limit s> <nodes> <book> <offset> <pairs> <floor>: play it once and read it; returns the reader's exit code
+  local d=$1 i
+  [[ ! -e "$d" ]] || die "$d exists without a reading: move it aside under a dated note in the record, then start again"
+  for i in $(seq 1 30); do   # a gate refusal before any game (rc 8, no game log) is not an attempt
+    play "$@"
+    if [[ "$(cat "$d/match.rc")" != 8 || -e "$d/games.jsonl" ]]; then
+      "$PY" "$O/gpf_read.py" "$d" "$3" "$6" "$7" pucv "$PUCT" gumbel "$FB" > "$d/read.json" && return 0 || return 1
+    fi
+    mkdir -p "$O/refused"; mv -T "$d" "$O/refused/$(basename "$d").$(date +%s).$i"; sleep 20
+  done
+  RC=8 die "the GPU gate refused $(basename "$d") 30 times in ten minutes and nothing was played; free the GPU and start STAGE=$STAGE again"
+}
+says() { grep -q "\"$2\": \"$3\"" "$1" 2>/dev/null; }   # says <file> <key> <value>
+smoked() { says "$O/smoke/$1/read.json" verdict "SMOKE OK"; }
+smoke() {  # smoke <name> <nodes> <offset>: one opening pair, on an opening that no counted game uses
+  [[ -e "$O/smoke/$1/read.json" ]] || cell "$O/smoke/$1" "$SMOKE_LIMIT_S" "$2" smoke "$3" 1 1 || true
+  echo "== smoke $1"; cat "$O/smoke/$1/read.json"; smoked "$1"
+}
+
+if [[ $STAGE == setup ]]; then
+  [[ ! -e "$O" ]] || die "$O exists: setup needs a new directory"
+  line=$("$PY" "$HERE/pf_tool.py.txt" line "$VO_DECISION") || die "no next main line in VO's deciding panel ($VO_DECISION)"
+  mkdir "$O"
+  "$PY" -c 'import sys, chess; print(sys.version.split()[0], chess.__version__)' > "$O/interpreter.txt"
+  cp "$READER" "$O/gpf_read.py"; cp "$HERE/pf_tool.py.txt" "$O/pf_tool.py"; cp "$VO_DECISION" "$O/vo_decision.json"
+  "$PY" "$O/pf_tool.py" books "$OPEN/eval.jsonl" "$O" "$GP1" "$GPF" "$SB_O" "$SB2_O" || die "the opening books could not be written"
+  sha256sum --strict -c <<EOF || die "the reader, the tool, the openings, a net or a book does not match its registered sha256"
+6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2  $O/gpf_read.py
+d2be7261acd41101cd44afc60e422cb90a579dc0d2122f539ca32499e748ec74  $O/pf_tool.py
+1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
+d0d769c6af1b0755ab83a631113fdc0b26f8b5b4e717c7edf6fb67a0d3143970  $NETS/vo_F447_model_avg.pt
+92dfc3b9a92dc8c1826c58aa03fb006d394a0290f2d472032697f7319558bd08  $NETS/vo_M447_model_avg.pt
+33bb53a531a481b770fcbececd01b22f5d9bd8d9fa09dd29201af1389175aac9  $O/book_100.txt
+05830eaa6f5129515679b1212f16b17b1efa6f70fe7b2562c848bca10eac702d  $O/book_256.txt
+22b6e05d1e610b6c07bada21d0b45f0d46f97e3f128d96621d2c357ae8ca0cb0  $O/book_smoke.txt
+EOF
+  cp "$NETS/vo_${line}447_model_avg.pt" "$O/net.pt"
+  cmp -s "$NETS/vo_${line}447_model_avg.pt" "$O/net.pt" || die "the copy of the net differs from its source"
+  "$PY" "$O/pf_tool.py" netinfo "$line" "$O/net.pt" "$O/vo_decision.json" > "$O/net.json"
+  echo "$PIN" > "$O/revision.txt"      # last, so a setup that failed cannot be run
+  cat "$O/net.json"
+  exit 0
+fi
+[[ "$(cat "$O/revision.txt" 2>/dev/null)" == "$PIN" ]] || die "$O was not set up at this PIN: run STAGE=setup first"
+if [[ $STAGE == smoke ]]; then
+  rc=0
+  smoke S100 100 0 || rc=1
+  smoke S256 256 1 || rc=1
+  exit "$rc"
+elif [[ $STAGE == run ]]; then
+  smoked S100 && smoked S256 || die "the smoke has not passed at both node counts: run STAGE=smoke first"
+  mkdir -p "$O/readings"
+  for spec in "${CELLS[@]}"; do
+    read -r name nodes book pairs floor limit <<< "$spec"
+    if [[ -e "$O/readings/$name.json" ]]; then
+      if says "$O/readings/$name.json" verdict UNREAD; then echo "== $name: banked as UNREAD, the run stops here"; break; fi
+      echo "== $name: already read, skipped"; continue
+    fi
+    echo "== $name $(date +%H:%M): $pairs pairs at $nodes nodes, floor $floor, wall limit $limit s"
+    ok=0; cell "$O/cells/$name" "$limit" "$nodes" "$book" 0 "$pairs" "$floor" || ok=1
+    says "$O/cells/$name/read.json" verdict ".*" \
+      || { ok=1; echo '{"verdict": "UNREAD", "invalid": ["the reader wrote no verdict"]}' > "$O/cells/$name/read.json"; }
+    cp "$O/cells/$name/read.json" "$O/readings/$name.json"     # read once, UNREAD included
+    echo "== $name $(date +%H:%M): $(grep -m1 '"verdict"' "$O/readings/$name.json") $(grep -A3 '"elo_a_minus_b"' "$O/readings/$name.json" | tr -d '\n ')"
+    if (( ok )); then grep -A6 '"invalid"' "$O/readings/$name.json" || true; echo "== $name: UNREAD, the run stops here"; break; fi
+  done
+  rc=0
+  "$PY" "$O/pf_tool.py" decide "$O/readings/P_100.json" "$O/readings/P_256.json" "$O/net.json" "$PUCT" "$FB" \
+    > "$O/decision.json" || rc=1
+  cat "$O/decision.json"
+  exit "$rc"
+else
+  die "STAGE must be setup, smoke or run"
+fi
