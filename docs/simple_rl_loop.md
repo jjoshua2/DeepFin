@@ -187,6 +187,11 @@ A count above 0 means the evaluator cap (`--eval-max-batch`) is below what the
 search asks for, so the searches were re-batched. The collect writes `stats.json`
 and then refuses to seal the generation, which is redone whole. See the
 [buffer-full record](experiments/2026-11-20-gumbel-buffer-full-fallback.md).
+It records `gumbel_leaf_batches` and `gumbel_search_calls` too: the leaf batches
+the C searches handed to the evaluator (`MCTSTree.gumbel_eval_batches()`, one
+network call each; the root batch is not one) and the search calls that made
+them, per process and summed. Their ratio is the network calls one ply's search
+costs, the number per-board halving rounds cut.
 
 The cross-generation repeat rate (`repeat_rate_vs_previous`) is a constant-memory
 estimate by default. The run keeps every earlier row hash below a threshold in a
@@ -289,6 +294,7 @@ nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 | Tree reuse | on (`--no-tree-reuse` to turn off) | production behaviour; see below |
 | Search batch | `--gumbel-target-batch 0` (1,024 leaves over all boards) | today's C default. A smaller value evaluates more often inside a halving round, so later visits see fresher results, for more and smaller network calls |
 | Rule below the root | Gumbel, completing unvisited children from the running mean | `--interior-raw-value` completes them from the network value of the node, as mctx does; `--interior-puct C_PUCT,FPU` descends by PUCT below the Gumbel root. The two are refused together. Each is recorded only when on, and `stats.json` banks the C search's own count of each rule's steps (`interior_stats`: `raw_value_uses`, `puct_selections`), 0 for a rule that is off |
+| Halving rounds | shared (`--gumbel-per-board-rounds` to give each game its own; needs `--gumbel-target-batch 1`) | with shared rounds every game waits at a round boundary for the game with the most visits per candidate in that round. Per-board rounds keep each game's search exactly what it is alone and take fewer network calls (`gumbel_leaf_batches` below) |
 | Playout cap randomisation | off (`--full-prob 1.0`) | see below |
 | Arena sims | 64 (`--eval-sims`) | independent of `--sims`, so changing the target budget does not move the yardstick |
 | Tablebases | strict rule50 route when `--syzygy` is given | as the F12 collection: TB in search, TB adjudication, TB-correct policy rows; ply-cap games keep no rows |

@@ -285,11 +285,12 @@ def test_a_node_expanded_by_puct_still_has_its_network_value() -> None:
 
 
 def test_the_trailing_arg_and_the_build_marker() -> None:
-    kw: dict[str, Any] = {"vloss_weight": 1, "target_batch": 0, "vloss_mode": 0, "rel_buf": None}
+    kw: dict[str, Any] = {"vloss_weight": 1, "target_batch": 0, "vloss_mode": 0, "rel_buf": None,
+                          "per_board_rounds": False}
     off = gumbel_c._start_gumbel_trailing_args(cfg=GumbelConfig(), **kw)
     on = gumbel_c._start_gumbel_trailing_args(cfg=GumbelConfig(interior_raw_value=True), **kw)
-    assert off[-1] is False
-    assert on == (*off[:-1], True)
+    assert off[-2] is False
+    assert on == (*off[:-2], True, off[-1])
     assert "GSS_INTERIOR_RAW_VALUE_ARG" in REQUIRED_SYMBOLS[MCTS_TREE_EXT]
 
 

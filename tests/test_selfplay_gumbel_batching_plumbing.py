@@ -165,6 +165,7 @@ def test_the_call_reads_them_from_search_config() -> None:
     wiring = {
         "gumbel_target_batch": ("target_batch", 7),
         "gumbel_vloss_weight": ("vloss_weight", 3),
+        "gumbel_per_board_rounds": ("per_board_rounds", True),
     }
     defaults = SearchConfig()
     degenerate = [
@@ -366,6 +367,10 @@ _INTENTIONALLY_NOT_CONFIGURABLE: dict[str, str] = {
         "direct-caller research knob (simple RL loop); read only with "
         "gumbel_full_tree False, which no worker sets"
     ),
+    "gumbel_per_board_rounds": (
+        "direct-caller research knob (simple RL loop); not a yaml key, the "
+        "worker keeps the default False (shared halving rounds)"
+    ),
 }
 
 # SearchConfig fields with exactly ONE accepted value, so no sentinel distinct
@@ -420,6 +425,10 @@ _GATE_EVAL_NOT_SET: dict[str, str] = {
     "gumbel_fpu_reduction": (
         "not a TrialConfig/yaml knob; inert at gumbel_full_tree True, the "
         "only value gate/eval and production selfplay run"
+    ),
+    "gumbel_per_board_rounds": (
+        "not a TrialConfig/yaml knob; gate/eval keeps the same default False "
+        "(shared halving rounds) that production selfplay runs"
     ),
 }
 

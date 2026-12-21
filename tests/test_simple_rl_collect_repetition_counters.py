@@ -101,3 +101,25 @@ def test_the_process_counter_counts_each_revert_call() -> None:
     after = gumbel_c.repetition_reuse_counts()
     assert {k: after[k] - before[k] for k in after} == {"carried_roots": 1, "walks": 1, "reverted": 3,
                                                           "tree_rule_in_tree": 0}   # this tree reads back any_twofold
+
+
+@pytest.mark.parametrize("procs", [1, 2])
+def test_stats_bank_the_c_searches_leaf_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, procs: int) -> None:
+    """The C search's own leaf-batch count (gumbel_c.leaf_batch_counts) and the search calls that made it, per
+    process and summed."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    stats = _collect(tmp_path, "in_tree_twofold", procs)
+    calls = [int(p["gumbel_search_calls"]) for p in stats["procs"]]
+    batches = [int(p["gumbel_leaf_batches"]) for p in stats["procs"]]
+    assert len(calls) == procs
+    assert stats["gumbel_search_calls"] == sum(calls)
+    assert stats["gumbel_leaf_batches"] == sum(batches)
+    assert min(calls) > 0
+    assert min(batches) > 0
+
+
+def test_a_process_record_without_the_leaf_batches_makes_the_sum_null() -> None:
+    recs = [{"gumbel_leaf_batches": 3}, {"gumbel_leaf_batches": 4}]
+    assert collect_mod._sum_int_records(recs, "gumbel_leaf_batches") == 7
+    assert collect_mod._sum_int_records([*recs, {}], "gumbel_leaf_batches") is None
+    assert collect_mod._sum_int_records([], "gumbel_leaf_batches") is None

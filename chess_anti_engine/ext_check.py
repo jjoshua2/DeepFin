@@ -90,6 +90,8 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         "GSS_Q_SPREAD_FLOOR_ARG",
         # ... and the trailing interior_raw_value after it
         "GSS_INTERIOR_RAW_VALUE_ARG",
+        # ... and the trailing per_board_rounds after that
+        "GSS_PER_BOARD_ROUNDS_ARG",
         # batch_descend_puct[_tb] take the trailing stop_at_pending
         # (mcts/puct_tb.py descend_until_pending)
         "PUCT_STOP_AT_PENDING_ARG",
@@ -122,6 +124,8 @@ REQUIRED_MCTSTREE_METHODS: tuple[str, ...] = (
     "set_repetition_rule", "get_repetition_rule", "invalidate_repetition_draws",
     # The collect banks the in-tree rule's carried-tree walks (repetition_reuse_counts).
     "repetition_walks",
+    # ... and the C search's leaf batches (leaf_batch_counts).
+    "gumbel_eval_batches",
 )
 
 # Tree / CBoard methods the package uses that the startup gate does NOT list,

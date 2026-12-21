@@ -225,6 +225,12 @@ class CollectSettings:
     full_tree: bool = True
     c_puct: float = GumbelConfig.c_puct
     fpu_reduction: float = GumbelConfig.fpu_reduction
+    # Per-board halving rounds (SearchConfig.gumbel_per_board_rounds; needs gumbel_target_batch 1). False (default) =
+    # the boards of a search call share each halving round, so every board waits at a round boundary for the board
+    # with the most visits per candidate in that round. True: each board starts its next round as soon as its own
+    # visits are back. Each board's search is the one it gets alone either way; the call takes fewer, fuller network
+    # calls (stats ``gumbel_leaf_batches`` / ``gumbel_search_calls``).
+    gumbel_per_board_rounds: bool = False
     # Games that outlive a generation (selfplay/carry.py). False (default) = off: a collect deals ``games`` openings and
     # plays every one to its end, the last ones on emptying boards. True: every board stays occupied until ``games``
     # games have finished; the unfinished ones go to ``carried/`` and the next collect plays them on with its net. No
@@ -246,6 +252,8 @@ class CollectSettings:
         if self.full_tree:      # c_puct and fpu_reduction are then at their defaults (validate_settings)
             for key in INTERIOR_PUCT_SETTINGS:
                 del out[key]
+        if not self.gumbel_per_board_rounds:
+            del out["gumbel_per_board_rounds"]
         if not self.carry_games:
             del out["carry_games"]
         return out
@@ -257,7 +265,7 @@ class CollectSettings:
 COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_target_batch": 0,
                                        "interior_raw_value": False, "full_tree": True,
                                        "c_puct": GumbelConfig.c_puct, "fpu_reduction": GumbelConfig.fpu_reduction,
-                                       "carry_games": False}
+                                       "gumbel_per_board_rounds": False, "carry_games": False}
 # The settings of a PUCT descent below the root: recorded only when full_tree is False.
 INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
 # Their SearchConfig fields, left out of the recorded dataclasses on the same terms.
@@ -270,7 +278,8 @@ MAX_GUMBEL_TARGET_BATCH = 1024
 def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """``{name: asdict(dataclass)}`` of ``build_configs``' result as the collect manifest records it: a GameConfig
     field added since collects were sealed is left out at its "off" value (``short_value_horizons`` empty), so a
-    default collect's manifest is unchanged and a manifest sealed before the field existed still compares equal."""
+    default collect's manifest is unchanged and a manifest sealed before the field existed still compares equal. The
+    same for the SearchConfig field ``gumbel_per_board_rounds`` (False)."""
     out = {k: asdict(v) for k, v in cfg.items()}
     if "game" in out and not out["game"].get("short_value_horizons"):
         out["game"].pop("short_value_horizons", None)
@@ -280,6 +289,8 @@ def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if out["search"].get("gumbel_full_tree", True):
             for key in INTERIOR_PUCT_FIELDS:
                 out["search"].pop(key, None)
+    if "search" in out and not out["search"].get("gumbel_per_board_rounds"):
+        out["search"].pop("gumbel_per_board_rounds", None)
     return out
 
 
@@ -361,6 +372,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         gumbel_full_tree=bool(settings.full_tree),
         gumbel_c_puct=float(settings.c_puct),
         gumbel_fpu_reduction=float(settings.fpu_reduction),
+        gumbel_per_board_rounds=bool(settings.gumbel_per_board_rounds),
         gumbel_scale=float(settings.root_noise_scale),
         gumbel_scale_after=float(settings.root_noise_after),
         gumbel_scale_decay_start_move=int(settings.root_noise_decay_start_move),
@@ -846,6 +858,11 @@ def validate_settings(settings: CollectSettings) -> None:
         raise ValueError(f"gumbel_target_batch must be an integer in 0..{MAX_GUMBEL_TARGET_BATCH}, got "
                          f"{settings.gumbel_target_batch!r}")
     _validate_interior_rule(settings)
+    if type(settings.gumbel_per_board_rounds) is not bool:
+        raise ValueError(f"gumbel_per_board_rounds must be a bool, got {settings.gumbel_per_board_rounds!r}")
+    if settings.gumbel_per_board_rounds and settings.gumbel_target_batch != 1:
+        raise ValueError("gumbel_per_board_rounds needs gumbel_target_batch 1 (a board's rounds advance after every "
+                         f"evaluated visit), got {settings.gumbel_target_batch!r}")
     from chess_anti_engine.selfplay.resign import DEFAULT_RESIGN_FALSE_MAX, validate_resign_options
 
     validate_resign_options(threshold=settings.resign_threshold, consecutive=settings.resign_consecutive,
@@ -2129,6 +2146,13 @@ def _sum_counter_records(records: list[dict[str, Any]], key: str) -> dict[str, i
     return {k: int(sum(int(v[k]) for v in values)) for k in values[0]}
 
 
+def _sum_int_records(records: list[dict[str, Any]], key: str) -> int | None:
+    """Sum of each process record's integer ``key``; null unless every record has it."""
+    if not records or any(r.get(key) is None for r in records):
+        return None
+    return int(sum(int(r[key]) for r in records))
+
+
 def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     """Play one process's share of the generation into its own directory.
 
@@ -2196,9 +2220,10 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     rows_kept = int(resume["kept_rows"]) if resume is not None else 0
     games_done, rows_done = games_kept, rows_kept
     rows_by_net: dict[int, int] = {}  # carry_games: rows by the generation whose collect searched them
-    from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes, repetition_reuse_counts
+    from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes, leaf_batch_counts, repetition_reuse_counts
 
     flushes_before = buffer_full_flushes()
+    searches_before, leaf_batches_before = leaf_batch_counts()
     rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
     interior_before = _interior_counters()
     model_sha = sha256_file(checkpoint)
@@ -2420,6 +2445,10 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "games_sha256": sha256_file(proc_dir / GAMES),
             # Observed in THIS process (gumbel_c's counter is per process).
             "buffer_full_flushes": int(buffer_full_flushes() - flushes_before),
+            # The C search's leaf batches (one network call each; the root batch is not one) and the search calls
+            # that made them, over THIS process's play: their ratio is the network calls a ply's search costs.
+            "gumbel_search_calls": int(leaf_batch_counts()[0] - searches_before),
+            "gumbel_leaf_batches": int(leaf_batch_counts()[1] - leaf_batches_before),
             # The in-tree twofold rule on carried trees (#1581) and the C search's
             # transposition counters, as deltas over THIS process's play (both are
             # process-cumulative). tt_stats is null on a build without tt_stats().
@@ -2712,6 +2741,8 @@ def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, 
                            float(slowest["wall_seconds"]) - float(slowest["paused_seconds"])),
         "evaluator": _combined_evaluator_record(records),
         "buffer_full_flushes": int(sum(int(r["buffer_full_flushes"]) for r in records)),
+        "gumbel_search_calls": _sum_int_records(records, "gumbel_search_calls"),
+        "gumbel_leaf_batches": _sum_int_records(records, "gumbel_leaf_batches"),
         "repetition_reuse": _sum_counter_records(records, "repetition_reuse"),
         "tt_stats": _sum_counter_records(records, "tt_stats"),
         "interior_stats": _sum_counter_records(records, "interior_stats"),
@@ -3098,6 +3129,10 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # were made by a different search than the pinned settings describe; written
     # to stats.json, and the generation is refused unsealed (redone whole).
     stats["buffer_full_flushes"] = tally["buffer_full_flushes"]
+    # The network calls the searches took (gumbel_c.leaf_batch_counts, read around each process's play and summed):
+    # leaf batches over search calls is the calls one search costs, the number per-board halving rounds cut.
+    stats["gumbel_search_calls"] = tally["gumbel_search_calls"]
+    stats["gumbel_leaf_batches"] = tally["gumbel_leaf_batches"]
     # Summed over the processes; null when any process record lacks them (kept
     # from an attempt made before they were banked, or no tt_stats()).
     stats["repetition_reuse"] = tally["repetition_reuse"]
