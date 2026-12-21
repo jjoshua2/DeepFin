@@ -137,8 +137,11 @@ PLAY_SEARCH_DEFAULTS: dict[str, float | int] = {
 #
 # Why they are inert: the PUCT descent (`tree_select_child`, the ONLY consumer
 # of c_puct/fpu_reduction in the tree) is reached only when `sel->full_tree` is
-# false (`_mcts_tree.c:3160-3169`), and `GumbelConfig.full_tree` defaults True
-# with nothing anywhere setting it false. cpuct_factor/cpuct_base are not even
+# false (`_mcts_tree.c:3160-3169`), and `GumbelConfig.full_tree` defaults True.
+# Two callers turn it off on request, and each records c_puct/fpu_reduction
+# beside it as its own setting: a paired-games seat's `interior_puct`, and a
+# simple-RL collect's `full_tree`/`c_puct`/`fpu_reduction` (SearchConfig.
+# gumbel_full_tree). Everywhere else they stay inert. cpuct_factor/cpuct_base are not even
 # arguments of `start_gumbel_sims`; the C reads them off the tree via
 # `set_cpuct_scaling`, which only the PUCT entry points call.
 #

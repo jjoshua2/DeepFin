@@ -348,6 +348,24 @@ _INTENTIONALLY_NOT_CONFIGURABLE: dict[str, str] = {
         "direct-caller research knob (simple RL loop, #1582); not a yaml key, "
         "the worker keeps the GumbelConfig default 1e-8"
     ),
+    # The rule below the root: simple-RL collect settings only (proof by
+    # execution in tests/test_simple_rl_collect_interior_rule.py).
+    "gumbel_interior_raw_value": (
+        "direct-caller research knob (simple RL loop); not a yaml key, the "
+        "worker keeps the GumbelConfig default False"
+    ),
+    "gumbel_full_tree": (
+        "direct-caller research knob (simple RL loop); not a yaml key, the "
+        "worker keeps the GumbelConfig default True"
+    ),
+    "gumbel_c_puct": (
+        "direct-caller research knob (simple RL loop); read only with "
+        "gumbel_full_tree False, which no worker sets"
+    ),
+    "gumbel_fpu_reduction": (
+        "direct-caller research knob (simple RL loop); read only with "
+        "gumbel_full_tree False, which no worker sets"
+    ),
 }
 
 # SearchConfig fields with exactly ONE accepted value, so no sentinel distinct
@@ -386,6 +404,22 @@ _GATE_EVAL_NOT_SET: dict[str, str] = {
     "gumbel_q_spread_floor": (
         "not a TrialConfig/yaml knob (#1582); gate/eval keeps the same default "
         "1e-8 that production selfplay runs"
+    ),
+    "gumbel_interior_raw_value": (
+        "not a TrialConfig/yaml knob; gate/eval keeps the same default False "
+        "that production selfplay runs"
+    ),
+    "gumbel_full_tree": (
+        "not a TrialConfig/yaml knob; gate/eval keeps the same default True "
+        "that production selfplay runs"
+    ),
+    "gumbel_c_puct": (
+        "not a TrialConfig/yaml knob; inert at gumbel_full_tree True, the "
+        "only value gate/eval and production selfplay run"
+    ),
+    "gumbel_fpu_reduction": (
+        "not a TrialConfig/yaml knob; inert at gumbel_full_tree True, the "
+        "only value gate/eval and production selfplay run"
     ),
 }
 

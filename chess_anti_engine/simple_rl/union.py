@@ -85,6 +85,9 @@ DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          ("search", "gumbel_q_spread_floor"): 1e-8,
                          ("search", "gumbel_root_full_width"): False,
                          ("search", "gumbel_target_batch"): 0,
+                         # the rule below the root: left out of a manifest at these values (collect.recorded_dataclasses)
+                         ("search", "gumbel_interior_raw_value"): False, ("search", "gumbel_full_tree"): True,
+                         ("search", "gumbel_c_puct"): 2.5, ("search", "gumbel_fpu_reduction"): 1.2,
                          ("game", "syzygy_rescore_mode"): "last_wdl",   # rule_aware is opt-in (#1596)
                          # selfplay/resign.py: off before the fields existed
                          ("game", "doled_stockfish_one_in"): None,

@@ -647,6 +647,15 @@ def test_every_config_driven_knob_reaches_the_arena_or_is_provably_inert() -> No
         # carried by the derived training shape like every other field.
         "gumbel_c_visit",
         "gumbel_target_q_rescale",
+        # The rule below the root, simple-RL collect settings too (not yaml
+        # keys): the network value for unvisited children, or a PUCT descent
+        # (full_tree False at c_puct / fpu_reduction). Each moves the descent,
+        # so an arena CAN see it; each defaults to the GumbelConfig default,
+        # which production runs, and the training shape carries all four.
+        "gumbel_interior_raw_value",
+        "gumbel_full_tree",
+        "gumbel_c_puct",
+        "gumbel_fpu_reduction",
         "volatility_q_scale",
         "volatility_fpu",
         "volatility_anchor",
