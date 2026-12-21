@@ -86,7 +86,7 @@ The driver banks raw observations. The reader computes every number from them.
 
 **Memory**
 - Each process's peak CUDA allocator memory, allocated and reserved. The CUDA context is not included.
-- The card's `memory.used`: once just before the cell starts, then every 2 s during it.
+- The card's `memory.used`: once just before the cell starts (up to 3 tries, 3 s apart, so one transient `nvidia-smi` failure does not leave a permanent gap), then every 2 s during it.
 - GPU utilisation and power in the steady state, and peak RSS.
 
 **CPU and other jobs**
@@ -119,16 +119,15 @@ The ply is then searched again under the replay's settings. Every replay therefo
 Intervals are 95% game-bootstrap intervals.
 
 **Roles of the replays**
-- `x-S0` checks the replay itself. It must hold exactly r0-S0's positions, with no row on one side only. If it does not, no drift is read.
+- `x-S0` checks the replay itself. It must hold exactly r0-S0's positions, with no row on one side only. If it does not, no drift is read. The same holds for `x-S0h` and each lever's replay: a replay that does not hold exactly r0-S0's positions is a replay fault, and its lever reads UNREAD ("replay positions differ"), never a drift verdict.
 - `x-S0h` is the yardstick. It runs the same search with half the boards per process, so batch compositions and sizes differ. With a per-row evaluator, each lever changes only which rows share a batch, and which rows reach the network at all. Their drift is judged against this one.
 - `x-T64` is the drift gate's **positive control**. Target batch 64 is a known change of the search, so the gate should see it, and the readout reports whether x-T64 exceeds the limits. It never decides a verdict.
   - On the CPU it does: TV 0.0041 and 3.0% disagreement, against limits of 0.001 and 0.5 points at zero noise.
   - If on the GPU x-T64 stays within the limits, the gate could not have seen a change of T64's size. An ADOPT then carries that note, and correctness rests on the CPU bit-equality alone.
 
-**Tolerance (pre-registered).** A lever's drift is within tolerance if and only if all three hold:
+**Tolerance (pre-registered).** Given that x-S0, x-S0h and the lever's replay all hold exactly r0-S0's positions, a lever's drift is within tolerance if and only if both hold:
 - its mean TV ≤ 1.25 × TV(x-S0h) + 0.001;
-- its chosen-move disagreement ≤ 1.25 × disagreement(x-S0h) + 0.005;
-- it holds exactly r0-S0's positions.
+- its chosen-move disagreement ≤ 1.25 × disagreement(x-S0h) + 0.005.
 
 ## Decision rule (pre-registered)
 
@@ -162,7 +161,13 @@ GPU profile only:
 - timed cells have GPU samples in the steady state;
 - there is a GPU memory reading.
 
-Per-board check: in each rep, P0 made fewer evaluator calls per search than S0, and PC fewer than SC. This is the observation the lever exists to produce.
+Per-board check: in each rep, P0 made at most 0.97 × S0's evaluator calls per search, and PC at most 0.97 × SC's. This is the observation the lever exists to produce. A ratio above 0.97 is read as "did not take effect": a no-op lever differs from its base only by run-to-run noise.
+
+Why the margin is 3%. A real effect at 128 boards should clear it by a wide margin:
+- #2077's schedule emulation (exact against the C schedule on 61 searches) predicts 42.3 against 77.8 calls per search on VN positions at 128 boards, a ratio of 0.54.
+- #2077's 8-board CPU collect played the same games in 635 leaf batches instead of 709 (0.90).
+- The smoke shows 0.88 at 4 boards per process.
+- The effect grows with the board count, because a shared round waits for the slowest board.
 
 The cache case is the realistic failure. On the GPU the evaluator runs graphs under bf16 autocast, which the CPU smoke cannot exercise. Suppose a plain evaluator attribute changes between searches only on that path. It enters the network token, the cache is emptied on every search, and the collect only logs it. The checks above turn that into UNREAD, never NOT ADOPTED.
 
@@ -170,7 +175,8 @@ The cache case is the realistic failure. On the GPU the evaluator runs graphs un
 
 | Verdict | When |
 |---|---|
-| **UNREAD** | a drift cell is missing or has a gap; or `x-S0` does not reproduce r0-S0's positions |
+| **UNREAD** | a drift cell is missing or has a gap |
+| **UNREAD**: replay positions differ | `x-S0`, `x-S0h` or the lever's replay does not hold exactly r0-S0's positions |
 | **REJECT** | drift above tolerance. Drift does not depend on timing, so a timing flag or a speed-cell gap never masks a REJECT; it is reported beside it |
 | **UNREAD** | a speed cell is missing or has a gap (including the per-board check); or a speed cell ran under foreign load with no clean rerun; or the cut is ≥ 5% but the reps disagree in sign |
 | **ADOPT** for the successor run | cut ≥ 5%, both reps' ratios < 1, drift within tolerance, every deciding cell complete. Carries a note if the positive control x-T64 stayed within the limits |
@@ -218,7 +224,11 @@ The launcher (`launch.sh`) and driver (`speedqual.py`) follow VO's launcher:
 - **Digests.** The launcher verifies `SHA256SUMS` before anything else. The plan records the four files' sha256, so a resume under changed scripts is refused.
 - **Launch.** Detached with `setsid -w`.
   - The 3.10 extensions are built only after the preflight passes, so never beside VO, and never for a refused launch.
-  - `DRY=1` writes its preflight to `dry/preflight.json`, outside the digest set.
+  - `DRY=1` writes only `dry/preflight.json`, outside the digest set:
+    - it takes no lock: `launch.lock` and `runs/run.lock` are checked read-only, from `/proc`;
+    - it runs no `git fetch`, so origin/main is as last fetched;
+    - it builds nothing and copies nothing;
+    - its preflight runs under the CPU interpreter with `-I -B`.
 - **Refusals.** The launcher also refuses:
   - a pin that is not on `origin/main`;
   - this record missing from `origin/main`;
@@ -245,9 +255,9 @@ Script digests at registration (sha256, as in the bank's `SHA256SUMS`, which the
 
 | File | sha256 |
 |---|---|
-| `scripts/speedqual.py` | `d317f29a87ea171a88e0361d8aa20f896bc9ec26b1cda9c230abc1bd092fa3a3` |
+| `scripts/speedqual.py` | `995cf3777f53ff4971489ea192585fa4b462eb1af8b5d7d852108a2a917665f1` |
 | `scripts/speedqual_child.py` | `aab74198cba25a3b3201e2aab65397c7636d535b33c20391d7cae4814e5e43b6` |
-| `launch.sh` | `f05b85f3016b55432bc4f58417a29474c43cc07eeb30c02c7c85647218ecb90d` |
+| `launch.sh` | `cd07ef644c121ab22422e6cfe691bcc0ead5e4b41a1fa844c52d5227116350bc` |
 | `repin.sh` | `3cf1ac0537f194be80cffe94f3540e39da494d1fa8970f44dbe42c8ae3462b78` |
 
 ## Recovery
@@ -275,21 +285,22 @@ Script digests at registration (sha256, as in the bank's `SHA256SUMS`, which the
 ## CPU smoke (2026-12-21)
 
 **Setup.** The smoke ran on the main pin `5b4941eed`, with the CPU interpreter and profile `smoke`:
-- run `s4`, 06:00–06:04, on the registered `speedqual.py` (`d317f29a…`) and `speedqual_child.py` (`aab74198…`), as its plan records;
+- run `s5`, 06:28–06:32, on the registered scripts: `speedqual.py` `995cf377…`, `speedqual_child.py` `aab74198…`, `launch.sh` `cd07ef64…` (the four digests its plan records). The earlier run `s4` (06:00–06:04, on the round-1 `speedqual.py` `d317f29a…`) is kept; the doctored copies of round 1 below are of `s4`;
 - every cell of the plan (18);
 - 2 processes of 4 boards;
 - 12 games per timed cell and 8 per probe cell, at 16 / 4 simulations;
 - the real collect in spawned children, with the instrumentation;
 - a tiny random network on the collect's CUDA evaluator class, run on the CPU without graphs. The CPU default evaluator writes no trace.
 
-`smoke-check` passed with no problem. It now asserts the readout's own completeness list: the same per-cell checks the GPU verdicts use, minus the GPU-only ones. The run's counters equal the earlier smoke's (`s3`) exactly.
+`smoke-check` passed with no problem on `s5` (and on `s4`). It asserts the readout's own completeness list: the same per-cell checks the GPU verdicts use, minus the GPU-only ones. The counters of `s3`, `s4` and `s5` are identical.
 
 **Coverage.**
 - Every cell has its DONE record, two process records, a trace from both processes, search counters and cache counters.
 - Every manifest shows its arm's three search fields.
 - Cache arms hit 11.1% of leaves, with 0 clears, `leaf_cache_never_hit` empty, and the token timed at 0.62–0.77 ms a search.
 - Cache-off arms never touched the cache.
-- P0 made 4.86 evaluator calls per search against S0's 5.54, and PC 4.80 against SC's 5.48.
+- P0 made 4.86 evaluator calls per search against S0's 5.54 (0.878), and PC 4.80 against SC's 5.48 (0.876): inside the 0.97 margin by about 9 points at 4 boards.
+- Every cell's pre-cell `nvidia-smi` reading answered at the first try.
 
 **Forced replays.**
 - Every replay holds exactly r0-S0's 33 positions.
@@ -314,7 +325,7 @@ The search pads leaf batches upstream; the trace counts both live rows and forwa
 
 **Flags.** Every smoke cell was flagged, for VO's processes and their CPU load. Every verdict therefore read UNREAD, as the rule requires.
 
-**Completeness checks on doctored copies.** Each copy of `s4` is read with the registered reader. The script and its output are banked in `smoke/evidence/`.
+**Completeness checks on doctored copies (round 1).** Each copy of `s4` is read with the round-1 reader. The script and its output are banked in `smoke/evidence/` (`doctor.py`).
 
 | Copy | P0 | SC | PC |
 |---|---|---|---|
@@ -329,13 +340,26 @@ In the last row, the CPU data is refused for 60 GPU-only gaps: no CUDA-graph cou
 
 The registration's first reader decided on timing and drift alone, and this doctoring changes neither. It would therefore have read the cache-never-hit copy as NOT ADOPTED and the equal-calls copy as ADOPT.
 
+**Doctored copies (round 2)**, of `s5`, read with the registered reader (`doctor2.py`, banked). With flags cleared, the baseline reads P0 NOT ADOPTED (cut 3.4%; smoke timings mean nothing), SC NOT ADOPTED and PC ADOPT. Then:
+
+| Copy | P0's calls per search / S0's, both reps | P0 verdict |
+|---|---:|---|
+| both P0 cells given t1-S0's trace minus one call (a no-op off by noise) | 0.9988 | **UNREAD**: "ratio 0.9988, must be <= 0.97: per-board rounds did not take effect" |
+| both P0 cells given t1-S0's trace with every 50th call dropped | 0.9810 | **UNREAD**, the same gap |
+| both P0 cells given t1-S0's trace with every 25th call dropped | 0.9608 | NOT ADOPTED (inside the margin: no gap) |
+| x-P0's shards replaced by w0-S0's (15 positions matched, 18 of r0-S0's missing) | 0.878 | **UNREAD: replay positions differ** (x-P0: 18 of r0-S0's rows missing, 0 extra), not "drift above tolerance" |
+
+The pre-cell reading was retried with `nvidia-smi` stubbed to fail: two failures, then an answer, was recorded after 3 calls; constant failure returned no reading after 3 calls.
+
 **Foreign-memory check** on a synthetic CUDA cell: 2 processes with 2,000 MiB peak reserved each, and 3,000 MiB in use before the cell, giving a limit of 11,096 MiB. Peaks of 9,000 and 11,096 MiB were not flagged; 11,200 and 30,000 MiB were.
 
 **One run at a time.**
 - A second smoke driver, started while `s4` ran, exited 7 ("another driver holds …/smoke/runs/run.lock") and created nothing.
-- With `runs/run.lock` held, `DRY=1 launch.sh` refused ("a driver holds runs/run.lock"). A gpu-profile driver exited 7 and created nothing.
+- With `runs/run.lock` held, a gpu-profile driver exited 7 and created nothing. The DRY launcher reported the holder without taking the lock: its preflight listed "a driver (pid …) holds runs/run.lock" (run `sq_drydemo.sh`, banked; the round-1 launcher refused the same way with exit 1, but by taking the lock).
 
-**Launcher.** DRY mode on the registered `launch.sh` passed the `SHA256SUMS` check and wrote `dry/preflight.json`. Its preflight then refused for each expected reason:
+**DRY writes only `dry/preflight.json`.** A snapshot of the whole bank (path, size, mtime), the pin's `FETCH_HEAD` and the pin's status, taken before and after two DRY launches (one with the run lock held, one with it free), differs in `dry/preflight.json` alone. `launch.lock` is untouched, and nothing is fetched (`"fetched": false`).
+
+**Launcher.** DRY mode on the registered `launch.sh` passed the `SHA256SUMS` check and wrote `dry/preflight.json`. Its preflight then refused for each expected reason (figures from 06:06; the two DRY runs at 06:33 refused on the same grounds, utilisation aside in the second):
 - `HOLD`;
 - this record not on main;
 - GPU memory (9,044 MiB > 4,608) and utilisation (95%);
