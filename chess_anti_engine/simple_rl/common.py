@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 MANIFEST = "manifest.json"
 # Run-level cache of file sha256s keyed by (size, mtime_ns, inode); read and
@@ -227,6 +227,64 @@ def append_jsonl(path: Path, value: Any) -> None:
         fh.write(json.dumps(value, sort_keys=True, default=_json_default) + "\n")
         fh.flush()
         os.fsync(fh.fileno())
+
+
+def exit_after_durable_outputs(code: int = 0) -> NoReturn:
+    """End a process whose every output its parent or supervisor reads is already written and synced, skipping the
+    interpreter's finalization.
+
+    A normal exit then spends about a second (VO's generation job: 1.1 s from its receipt to its reap; the last
+    collect child: 0.9 s) freeing modules and objects -- torch, the CUDA context's owners, gigabytes of arrays --
+    which writes nothing anyone reads. This runs every part of an exit that can write, in the order this process's
+    own exit would run them:
+
+    - in a multiprocessing child (``multiprocessing.parent_process()`` set), multiprocessing's exit function first
+      (its ``Finalize`` callbacks by priority, then the end of daemonic children), as ``Process._bootstrap`` runs it
+      before threading's shutdown -- a non-daemon thread that only such a finalizer releases would otherwise be
+      joined for ever;
+    - threading's shutdown (its exit callbacks, e.g. ``concurrent.futures``', then the join of every non-daemon
+      thread);
+    - the ``atexit`` handlers (``logging.shutdown``, multiprocessing's exit function -- a no-op once run --,
+      ``weakref.finalize`` callbacks kept for exit, torch's hooks, this package's trace flushes);
+    - the flush of both standard streams; then ``os._exit(code)``.
+
+    A failure in a step is reported and the exit goes on. A standard stream that cannot be flushed at the end makes
+    the status 120, as CPython's own exit does. What is skipped: object destructors run by finalization and module
+    teardown."""
+    import atexit
+    import multiprocessing
+    import threading
+    import traceback
+    from multiprocessing import util
+
+    def flush() -> bool:
+        ok = True
+        for stream in (sys.stdout, sys.stderr):
+            if stream is None or getattr(stream, "closed", False):
+                continue
+            try:
+                stream.flush()
+            except Exception:
+                ok = False
+        return ok
+
+    flush()
+    steps = [getattr(threading, "_shutdown", None), getattr(atexit, "_run_exitfuncs", None)]
+    if multiprocessing.parent_process() is not None:
+        steps.insert(0, getattr(util, "_exit_function", None))
+    for step in steps:
+        if callable(step):
+            try:
+                step()
+            except BaseException:
+                traceback.print_exc()
+    if not flush():
+        try:
+            os.write(2, b"exit_after_durable_outputs: a standard stream could not be flushed; exit status 120\n")
+        except OSError:
+            pass
+        code = 120
+    os._exit(code)
 
 
 def _json_default(value: Any) -> Any:

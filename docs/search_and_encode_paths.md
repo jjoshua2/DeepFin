@@ -274,7 +274,8 @@ python-chess APIs the engine runtime relies on:
 - **`tablebase.py`:** every probe uses `chess.syzygy.Tablebase`, and
   **`SyzygyProbe.apply` builds `chess.Board(cb.fen())` for every
   tablebase-eligible leaf** — python-chess in the leaf hot path of selfplay and
-  arena searches that use tablebases. The UCI engine no longer uses it: its
+  arena searches that use tablebases, except strict selfplay's probe
+  (`c_prober=True`), which reads the C prober from the CBoard. The UCI engine no longer uses it: its
   leaves and root eval probe through `uci/tb_leaf.CLeafProbe` (the C prober)
   and its root shortcut through `uci/tb_root.py`. What remains of
   `chess.syzygy` on the UCI side: the self-check's reference probe
@@ -614,7 +615,8 @@ Sizes: S/M/L. "Risk" says what the step can change.
     `chess.Board` per leaf; **done for the UCI engine**, `uci/tb_leaf.py`).
     Safe if a fixed-node UCI move log stays byte-identical. Moving selfplay
     leaves to the C prober is separate: it needs bit-identical override rows
-    on a frozen leaf set and an experiment record.
+    on a frozen leaf set and an experiment record (done for strict selfplay's
+    probe, `docs/experiments/2026-12-21-strict-leaf-probes-c-prober.md`).
 
 **Steps that would change selfplay training targets** — each needs an
 experiment record and the deep-SF audit first: step 6 if the rule moves on

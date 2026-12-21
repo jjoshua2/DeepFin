@@ -103,11 +103,12 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         # simple_rl.collect banks the interior-rule counters per process
         "interior_stats",
     ),
-    # tb/label_tables.py: load, validate and probe the label table set. The
+    # tb/label_tables.py: load, validate and probe the label table set (FEN
+    # probes for the labels, CBoard probes for strict selfplay's leaves). The
     # engine's further symbols are `uci/selfcheck.UCI_EXTRA_SYMBOLS`.
     TB_EXT: (
         "init", "free", "path", "generation", "table_counts", "table_names",
-        "validate_table", "probe_wdl_fen", "probe_dtz_fen",
+        "validate_table", "probe_wdl_fen", "probe_dtz_fen", "probe_wdl", "probe_dtz",
     ),
 }
 REQUIRED_CBOARD_METHODS: tuple[str, ...] = (

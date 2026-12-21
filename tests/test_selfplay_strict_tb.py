@@ -483,6 +483,7 @@ def test_the_strict_search_probe_is_built_with_the_games_draw_rule(monkeypatch, 
         _finite(monkeypatch, game=GameConfig(**STRICT, max_plies=0, selfplay_fraction=1, draw_rule=rule))
     assert seen["rule50_aware"] is True
     assert seen["draw_rule"] == rule
+    assert seen["c_prober"] is True  # leaf WDL/DTZ on the C prober where exact
 
 
 @pytest.mark.parametrize("kwargs", [

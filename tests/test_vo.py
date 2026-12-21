@@ -2085,6 +2085,12 @@ class _Child:
             ("work", label, type(phase).__name__, phase.SCHEMA, phase.PROCS, phase.SEARCHES, phase.lr, phase.prev.name)) or {"ok": 1})
         monkeypatch.setattr(vo_checks.VoPhase, "check_parent", lambda self: seen.append(("parent", self.prev.name)))
 
+        def hard_exit(code: int) -> None:  # the real one would end this test process with os._exit
+            seen.append(("exit_after_durable_outputs", code))
+            raise SystemExit(code)
+
+        monkeypatch.setattr(common, "exit_after_durable_outputs", hard_exit)
+
         def recorded(name, module, attribute):
             real = getattr(module, attribute)
 
@@ -2116,7 +2122,8 @@ def test_the_childs_entry_takes_each_line_through_this_runs_checks_audit_and_gat
         assert child.seen == [
             ("supervisor", label), ("copies", ("quick", True)), ("diagnostics", line), ("parent", prev),
             ("gate", "rl_vo_phase", "cuda"), ("supervisor", label),
-            ("work", label, "VoPhase", "VO_PHASE_V1", *shape, LR, prev)]
+            ("work", label, "VoPhase", "VO_PHASE_V1", *shape, LR, prev),
+            ("exit_after_durable_outputs", 0)]  # after the receipt: leaves without interpreter teardown
         assert capsys.readouterr().out == 'VO_ADMITTED\n{"ok": 1}\n'
     assert vn_control.admitted(OK_LOG, vo_control.TOOL, vo_control.TAG)
     assert not vn_control.admitted(OK_LOG)  # not VN's child

@@ -1,0 +1,231 @@
+"""Tool of run PF (docs/experiments/2026-12-21-puct-vs-fb-equal-nodes.md): opening books, the net, and the decision.
+
+    pf_tool.py books <eval.jsonl> <out dir> <GP1> <GPF> <SB_O> <SB2_O>
+        Writes book_100.txt (200 lines), book_256.txt (100) and book_smoke.txt (2). The pool is every row of eval.jsonl
+        that no game under the four directories was played from and that is not in the held T380 replay's book `t2`,
+        in the order of the sha256 of the line; the books are its first 200, the next 100 and the next 2.
+    pf_tool.py line <VO's fixed-panel decision.json>
+        Prints F or M: VO's next main line. Its generation-447 playing average is this run's net.
+    pf_tool.py netinfo <F or M> <net.pt> <VO decision copy>
+        The net's identity, as JSON.
+    pf_tool.py go256 <P_100 reading> <PUCT seat> <FB seat>
+        The futility rule, before P_256: exit 0 to play it (P_100 has a valid reading that still allows PUCT CLEARLY
+        AHEAD), 3 to skip it (a valid reading that does not: the verdict is NOT CLEARLY AHEAD whatever P_256 would read),
+        1 when P_100 has no valid reading.
+    pf_tool.py decide <P_100 reading> <P_256 reading> <net.json> <PUCT seat> <FB seat>
+        The registered rule. Exit 0 with a verdict (P_256 skipped by the futility rule included), 1 when UNREAD.
+    pf_tool.py pace <S100 reading> <S256 reading> <P_100 spec> <P_256 spec>
+        The smoke's pace, reported and deciding nothing: each seat's seconds a full move, FB's at 256 nodes against F's in
+        SB's P_256, and each counted cell's hours at the smoke's seconds a game against its wall limit. A spec is the
+        launcher's CELLS entry: name, nodes, book, pairs, floor, wall limit in seconds.
+
+Standard library only. The readings are those of GPF's reader (gpf_read.py), unchanged.
+"""
+import glob, hashlib, json, os, sys
+
+BOOKS = (("100", 200), ("256", 100), ("smoke", 2))   # in this order from the pool
+GPF_PLAYED, T2_PAIRS = 200, 400                      # the held T380 replay's book, as SB's record defines it
+CELLS = (("P_100", 100), ("P_256", 256))
+AHEAD_ELO = 40.0                                     # each point estimate must reach this, with each lower bound above 0
+NOTE_ELO = 80.0                                      # the design note's figure for putting the question to the owner
+GENERATION = 447
+F_256_S, PUCT_256_S = 0.143, 0.599                   # SB's P_256, same harness: F's and this PUCT seat's mean s a full move
+
+
+def digest(x):
+    return hashlib.sha256(x.encode()).hexdigest()
+
+
+def file_sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def t2_lines(rows):
+    """SB's stage 3 replay book (held): of GPF's two lists, rows 3 and 7 mod 8 in digest order, the lines after the 200
+    it played, the first 400 by digest."""
+    pool = []
+    for r in (3, 7):
+        pool += sorted((x for i, x in enumerate(rows) if i % 8 == r), key=digest)[GPF_PLAYED:]
+    return sorted(pool, key=digest)[:T2_PAIRS]
+
+
+def played_lines(runs):
+    """Every opening line a game under these directories was played from. A game whose opening cannot be told refuses."""
+    played = set()
+    for run in runs:
+        logs = sorted(glob.glob(f"{run}/**/games.jsonl", recursive=True))
+        if not logs:
+            sys.exit(f"no game log under {run}")
+        for path in logs:
+            with open(path, encoding="utf-8") as f:
+                for raw in f:
+                    g = json.loads(raw)
+                    if g.get("kind") != "game":
+                        continue
+                    if "opening_uci" not in g or "opening_root_fen" not in g:
+                        sys.exit(f"a game in {path} does not name its opening")
+                    played.add(f"{g['opening_root_fen']} | {' '.join(g['opening_uci'])}".strip())
+    return played
+
+
+def books(source, out, *runs):
+    with open(source, encoding="utf-8") as f:
+        rows = [json.loads(x)["line"] for x in f]
+    assert len(rows) == 4000 and len(set(rows)) == 4000
+    held, played = set(t2_lines(rows)), played_lines(runs)
+    pool = sorted((x for x in rows if x not in played and x not in held), key=digest)
+    need = sum(n for _, n in BOOKS)
+    if len(pool) < need:
+        sys.exit(f"only {len(pool)} unplayed lines, {need} needed")
+    start = 0
+    for name, n in BOOKS:
+        with open(f"{out}/book_{name}.txt", "w", encoding="utf-8") as f:
+            f.write("\n".join(pool[start:start + n]) + "\n")
+        start += n
+    print(json.dumps({"pool": len(pool), "played": len(played & set(rows)), "held_t2": len(held),
+                      "books": {name: n for name, n in BOOKS}}))
+
+
+def line(path):
+    """VO's next main line from its deciding (`fixed`) panel: the rule of its record, as its panel script wrote it."""
+    d = load(path)
+    name = d.get("next_main_line")
+    if (d.get("search") or {}).get("name") != "fixed" or name not in ("F", "M"):
+        sys.exit(f"{path} is not VO's fixed-panel decision with a next main line of F or M")
+    print(name)
+
+
+def netinfo(name, net, decision):
+    d = load(decision)
+    print(json.dumps({"line": name, "generation": GENERATION, "file": f"VO {name}-{GENERATION} train/model_avg.pt",
+                      "sha256": file_sha(net), "vo_basis": d.get("basis"), "vo_decision_sha256": file_sha(decision)}))
+
+
+def valid(r, n, puct, fb):
+    """A valid reading of PUCT against FB at n nodes: GPF's reader's own test plus the seats this run registered."""
+    return (r.get("verdict") not in (None, "UNREAD", "SMOKE OK", "SMOKE FAILED") and not r.get("invalid")
+            and r.get("a") == "puct" and r.get("b") == "gumbel" and r.get("nodes") == n and "elo_a_minus_b" in r
+            and r.get("options_a") == puct and r.get("options_b") == fb)
+
+
+def passes(r):
+    """One cell's half of PUCT CLEARLY AHEAD: its lower 95% bound above 0 Elo and its point estimate at least +40."""
+    point, low = r["elo_a_minus_b"][:2]
+    return low > 0 and point >= AHEAD_ELO
+
+
+def go256(p100, puct, fb):
+    r = load(p100)
+    if not valid(r, 100, puct, fb):
+        print("P_100 has no valid reading: P_256 is not played")
+        sys.exit(1)
+    if passes(r):
+        print(f"P_100 {r['elo_a_minus_b']} still allows PUCT CLEARLY AHEAD: P_256 is played")
+        sys.exit(0)
+    print(f"P_100 {r['elo_a_minus_b']} rules out PUCT CLEARLY AHEAD: P_256 is skipped by the futility rule")
+    sys.exit(3)
+
+
+def time_readout(r):
+    """Seconds a searched move of each seat at the full node count, as the harness timed them. Reported, never deciding."""
+    s = r.get("seconds_per_full_move") or {}
+    a, b = s.get("a") or {}, s.get("b") or {}
+    out = {"puct_mean_s": a.get("mean"), "puct_median_s": a.get("median"), "fb_mean_s": b.get("mean"),
+           "fb_median_s": b.get("median"), "seconds_per_game": r.get("seconds_per_game"),
+           "puct_forwards_per_move": (r.get("puct_per_full_move") or {}).get("forwards")}
+    if a.get("mean") and b.get("mean"):
+        out["puct_over_fb_mean"] = round(a["mean"] / b["mean"], 3)
+    return out
+
+
+def pace(s100, s256, *specs):
+    out = {}
+    for path, spec in zip((s100, s256), specs):
+        name, nodes, _, pairs, _, limit = spec.split()
+        r = load(path)
+        spg = r.get("seconds_per_game")
+        out[name] = {"smoke_nodes": r.get("nodes"), "cell_nodes": int(nodes), **time_readout(r),
+                     "hours_at_this_pace": round(spg * 2 * int(pairs) / 3600, 2) if spg else None,
+                     "wall_limit_hours": round(int(limit) / 3600, 2)}
+        out[name]["past_its_wall_limit"] = (out[name]["hours_at_this_pace"] or 0) > out[name]["wall_limit_hours"]
+    fb, puct = out["P_256"]["fb_mean_s"], out["P_256"]["puct_mean_s"]
+    out["fb_256_over_f_256_in_sb"] = round(fb / F_256_S, 2) if fb else None
+    out["puct_256_over_puct_256_in_sb"] = round(puct / PUCT_256_S, 2) if puct else None
+    out["note"] = ("One opening pair a node count, on a shared machine: reported, never deciding. F made 7 evaluator calls a "
+                   "256-node move and FB 61 in the CPU count, so FB is expected to be the slower; a cell past its wall limit "
+                   "is read on the complete pairs it finished, as registered.")
+    print(json.dumps(out, indent=1))
+
+
+def decide(p100, p256, net, puct, fb):
+    readings = {name: load(path) for (name, _), path in zip(CELLS, (p100, p256))}
+    ok = {name: valid(readings[name], n, puct, fb) for name, n in CELLS}
+    cells = {name: {k: readings[name].get(k) for k in ("verdict", "elo_a_minus_b", "score_a", "pairs", "pairs_scheduled",
+                                                      "stopped_at_wall_limit", "wdl_a", "pair_sd", "invalid")}
+             for name, _ in CELLS}
+    p_256 = "played" if os.path.exists(p256) else "not played"
+    unread = ("No request to the owner. A cell has no valid reading; anything further is a dated amendment of the "
+              "record.")
+    if not ok["P_100"]:
+        word, action = "UNREAD", unread
+    elif not passes(readings["P_100"]):
+        # The futility rule: P_100 alone rules out PUCT CLEARLY AHEAD, so P_256 is not played, and a reading of it that
+        # exists anyway decides nothing. Not UNREAD: the verdict is complete without it.
+        word, action = "NOT CLEARLY AHEAD", "No request for a PUCT collector. PUCT stays a player only."
+        if p_256 == "not played":
+            p_256 = "skipped by the futility rule"
+            action += " P_256 was skipped by the futility rule: P_100 alone rules out PUCT CLEARLY AHEAD."
+    elif not ok["P_256"]:
+        word, action = "UNREAD", unread
+    else:
+        points = {name: readings[name]["elo_a_minus_b"][0] for name, _ in CELLS}
+        if passes(readings["P_256"]):
+            word = "PUCT CLEARLY AHEAD"
+            action = ("Put the PUCT self-play collector to the owner, with both intervals, the time readout and the design "
+                      "note's cost. The owner decides; nothing is built on this record.")
+            if min(points.values()) < NOTE_ELO:
+                action += f" The smaller point estimate is below the design note's +{NOTE_ELO:.0f}: say so in the request."
+        else:
+            word = "NOT CLEARLY AHEAD"
+            action = "No request for a PUCT collector. PUCT stays a player only."
+    print(json.dumps({"word": word, "action": action, "p_256": p_256, "net": load(net), "cells": cells,
+                      "time_per_move": {name: time_readout(readings[name]) for name, _ in CELLS},
+                      "rule": (f"PUCT CLEARLY AHEAD when both cells have a valid reading, each lower 95% bound of PUCT - FB "
+                               f"is above 0 Elo and each point estimate is at least +{AHEAD_ELO:.0f}. Futility: P_256 is "
+                               "played only if P_100's reading meets its half of that; otherwise the verdict is NOT "
+                               "CLEARLY AHEAD at once and P_256 is skipped, which is not UNREAD. UNREAD when P_100, or a "
+                               "P_256 that the futility rule plays, has no valid reading; NOT CLEARLY AHEAD otherwise. "
+                               "The time readout decides nothing.")},
+                     indent=1))
+    sys.exit(word == "UNREAD")
+
+
+def main():
+    what, *rest = sys.argv[1:] or [""]
+    if what == "books" and len(rest) == 6:
+        books(*rest)
+    elif what == "line" and len(rest) == 1:
+        line(*rest)
+    elif what == "netinfo" and len(rest) == 3:
+        netinfo(*rest)
+    elif what == "go256" and len(rest) == 3:
+        go256(*rest)
+    elif what == "decide" and len(rest) == 5:
+        decide(*rest)
+    elif what == "pace" and len(rest) == 4:
+        pace(*rest)
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
