@@ -247,7 +247,19 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
         search_heads_only=a.search_heads_only, short_value_horizons=a.short_value_horizons,
         carry_games=a.carry_games, collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
+        collect_evaluator=a.collect_evaluator, collect_coalesce_rows=a.collect_coalesce_rows,
+        collect_coalesce_wait_ms=a.collect_coalesce_wait_ms,
     )
+
+
+def _coalesce_rows(value: str) -> int:
+    """``--collect-coalesce-rows``: an integer, or ``auto`` (-1)."""
+    if value == "auto":
+        return -1
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected an integer or auto, got {value!r}") from exc
 
 
 def collect_devices(a: argparse.Namespace) -> tuple[str, ...]:
@@ -598,7 +610,10 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --carry-games played each generation's games to their end.
                        "carry_games": False,
                        # Every run before --no-sf-labels made a P1 Stockfish label query on every network turn.
-                       "sf_labels": True}
+                       "sf_labels": True,
+                       # Every run before --collect-evaluator ran an evaluator in each collect process.
+                       "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
+                       "collect_coalesce_wait_ms": 1.0}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -1179,6 +1194,20 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "ones with the generation, and play them on in the next one with its net. No game is dropped. "
                         "Needs --no-tree-reuse. Pinned, off by default: a run with unfinished games cannot switch it off. "
                         "The first generation after an empty start finishes the shorter games (once)")
+    c.add_argument("--collect-evaluator", choices=("per-process", "shared"), default="per-process",
+                   help="who runs the network: per-process (default) = each collect process loads the model and "
+                        "runs its own evaluator; shared = the collect processes search on the CPU only and ONE owner "
+                        "process holds the model on --device and serves them all through shared memory (one CUDA "
+                        "context). Without --collect-coalesce-rows it forwards each request alone, the per-process "
+                        "forwards (simple_rl/shared_evaluator.py). Pinned")
+    c.add_argument("--collect-coalesce-rows", type=_coalesce_rows, default=0, metavar="N|auto",
+                   help="--collect-evaluator shared only: merge the queued requests of several collect processes "
+                        "into one forward batch of at most N rows; auto = the largest multiple of the forward chunk "
+                        "within the evaluator's capacity. 0 (default) = off. Can change bf16 outputs (rows share "
+                        "other forwards): pinned, not execution-only")
+    c.add_argument("--collect-coalesce-wait-ms", type=float, default=1.0, metavar="MS",
+                   help="with --collect-coalesce-rows: how long the oldest queued request waits for other "
+                        "processes' requests before its batch goes (default 1 ms). Pinned")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "

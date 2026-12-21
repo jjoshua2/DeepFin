@@ -68,6 +68,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "carry_games": False,
     # Before the key every collect made a P1 Stockfish label query on every network-turn record.
     "sf_labels": True,
+    # Before the keys every collect process ran its own evaluator (simple_rl/shared_evaluator.py).
+    "collect_evaluator": "per-process", "collect_coalesce_rows": 0, "collect_coalesce_wait_ms": 1.0,
 }
 
 

@@ -278,6 +278,22 @@ class CollectSettings:
     # field are the ones the labelled collect makes. The Stockfish handle is still opened: play_batch, the strict
     # tablebase contract and the non-strict ply-cap terminal query need it.
     sf_labels: bool = True
+    # Who runs the network (simple_rl/shared_evaluator.py). "per-process" (default): every collect process loads the
+    # model and runs its own evaluator, as every earlier collect. "shared": the processes search on the CPU only (no
+    # CUDA context) and ONE owner process holds the model on ``device`` and serves every process's requests through
+    # shared memory: one CUDA context and one set of evaluator buffers instead of collect_procs. Without coalescing
+    # each request is forwarded alone with its own rows and chunk spans, the per-process forwards, so the games and
+    # rows are the per-process collect's (verified on CPU; on CUDA the same graphs run the same rows, not measured).
+    collect_evaluator: str = "per-process"
+    # Shared owner only: the most rows of one forward batch merged from several processes' requests. 0 (default) =
+    # off: every request is forwarded alone. -1 = auto: the largest multiple of the forward chunk within the
+    # evaluator's capacity (``realised_collect_coalesce_rows``). Which rows share a bf16 forward can change their
+    # outputs, so coalescing is a pinned setting that can change the games (not execution-only).
+    collect_coalesce_rows: int = 0
+    # Shared owner with coalescing only: how long the oldest queued request may wait for other processes' requests
+    # before its batch goes (ms, from its submission). A batch also goes once every process has a request queued or
+    # the rows reach collect_coalesce_rows. Refused off its default without coalescing (nothing would read it).
+    collect_coalesce_wait_ms: float = 1.0
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
@@ -301,9 +317,14 @@ class CollectSettings:
             del out["carry_games"]
         if self.sf_labels:
             del out["sf_labels"]
+        for key in SHARED_EVALUATOR_SETTINGS:
+            if out[key] == COLLECT_OFF_SETTINGS[key]:
+                del out[key]
         return out
 
 
+# The shared owner's settings, each left out of the recorded settings at its "off" value.
+SHARED_EVALUATOR_SETTINGS = ("collect_evaluator", "collect_coalesce_rows", "collect_coalesce_wait_ms")
 # CollectSettings fields added after collects were sealed that ``recorded_settings`` leaves out at their "off" value
 # (beside search_heads_only, which the older readers handle by name): ``asdict`` of a default-built settings object
 # equals a manifest's recorded settings plus these.
@@ -311,7 +332,10 @@ COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_targ
                                        "interior_raw_value": False, "full_tree": True,
                                        "c_puct": GumbelConfig.c_puct, "fpu_reduction": GumbelConfig.fpu_reduction,
                                        "gumbel_per_board_rounds": False, "gumbel_leaf_cache_entries": 0, "carry_games": False,
-                                       "sf_labels": True}
+                                       "sf_labels": True,
+                                       "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
+                                       "collect_coalesce_wait_ms": 1.0}
+COLLECT_EVALUATORS = ("per-process", "shared")
 # The settings of a PUCT descent below the root: recorded only when full_tree is False.
 INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
 # Their SearchConfig fields, left out of the recorded dataclasses on the same terms.
@@ -843,6 +867,50 @@ def realised_eval_chunk_rows(settings: CollectSettings) -> int:
     return int(settings.eval_chunk_rows)
 
 
+def shared_evaluator_capacity(settings: CollectSettings) -> int:
+    """Rows of one shared-owner slot: the largest request one search process makes, which is the per-process
+    evaluator's cap on CUDA (``realised_eval_max_batch``) and the search's own leaf buffer on the CPU."""
+    return realised_eval_max_batch(settings) if str(settings.device).startswith("cuda") else required_leaf_rows(settings)
+
+
+def realised_collect_coalesce_rows(settings: CollectSettings) -> int:
+    """``collect_coalesce_rows`` as the owner runs it: 0 (off), the explicit value, or auto (-1) = the largest
+    multiple of the forward chunk within one slot's capacity (the capacity itself when it is below a chunk)."""
+    rows = int(settings.collect_coalesce_rows)
+    if not rows:
+        return 0
+    cap = shared_evaluator_capacity(settings)
+    if rows == -1:
+        chunk = realised_eval_chunk_rows(settings) if str(settings.device).startswith("cuda") else cap
+        return cap // chunk * chunk or cap
+    if not 1 <= rows <= cap:
+        raise ValueError(f"--collect-coalesce-rows must be 0 (off), auto (-1) or 1..{cap} (the evaluator's "
+                         f"capacity at these settings), got {rows}")
+    return rows
+
+
+def _validate_shared_evaluator(settings: CollectSettings) -> None:
+    if settings.collect_evaluator not in COLLECT_EVALUATORS:
+        raise ValueError(f"collect_evaluator must be one of {COLLECT_EVALUATORS}, got {settings.collect_evaluator!r}")
+    rows, wait_ms = settings.collect_coalesce_rows, settings.collect_coalesce_wait_ms
+    if type(rows) is not int:
+        raise ValueError(f"collect_coalesce_rows must be an integer, got {rows!r}")
+    if type(wait_ms) not in (int, float) or not math.isfinite(wait_ms) or wait_ms < 0:
+        raise ValueError(f"collect_coalesce_wait_ms must be a finite number >= 0, got {wait_ms!r}")
+    if rows and settings.collect_evaluator != "shared":
+        raise ValueError("--collect-coalesce-rows needs --collect-evaluator shared (only the shared owner sees "
+                         "several processes' requests)")
+    if not rows and float(wait_ms) != COLLECT_OFF_SETTINGS["collect_coalesce_wait_ms"]:
+        raise ValueError("--collect-coalesce-wait-ms needs --collect-coalesce-rows: without coalescing nothing waits")
+    if settings.collect_evaluator != "shared":
+        return
+    if settings.collect_devices and len(settings.collect_devices) > 1:
+        raise ValueError("--collect-evaluator shared runs one owner on one device: pass at most one --collect-devices")
+    if settings.sf_opponent_one_in is not None:
+        raise ValueError("--collect-evaluator shared does not run the Stockfish-opponent blocks yet; use per-process")
+    realised_collect_coalesce_rows(settings)
+
+
 def _verify_opponent_binary(settings: CollectSettings) -> None:
     if settings.sf_opponent_one_in:
         path = shutil.which(settings.sf_path)
@@ -947,6 +1015,7 @@ def validate_settings(settings: CollectSettings) -> None:
         realised_eval_max_batch(settings)  # a leaf-dropping evaluator cap
         realised_eval_chunk_rows(settings)
     validate_collect_devices(settings)
+    _validate_shared_evaluator(settings)
 
 
 def validate_collect_devices(settings: CollectSettings) -> None:
@@ -1202,15 +1271,20 @@ class PauseGate:
     the driver honours it at the next stage boundary.
     """
 
-    def __init__(self, run_dir: Path, markers: tuple[str, ...], ack: Path) -> None:
+    def __init__(self, run_dir: Path, markers: tuple[str, ...], ack: Path,
+                 check_owner: Callable[[], None] | None = None) -> None:
         from chess_anti_engine.simple_rl.common import PAUSE_FILE
 
         self._paths = [Path(run_dir) / PAUSE_FILE, *(Path(m).expanduser() for m in markers)]
         self._ack = ack
+        # A shared collect's worker: raises once its evaluator owner has gone (also while paused).
+        self._check_owner = check_owner
         self._since: float | None = None
         self.intervals: list[tuple[float, float]] = []
 
     def __call__(self) -> bool:
+        if self._check_owner is not None:
+            self._check_owner()
         held = any(p.exists() or p.is_symlink() for p in self._paths)
         now = time.time()
         if held and self._since is None:
@@ -1441,6 +1515,17 @@ def _check_vram_one(settings: CollectSettings, *, in_driver: bool | None = None,
             f"free, and the measured usable limit is ~{VRAM_USABLE_FRACTION:.0%} of the card (31.0 GB of 32 ran "
             f"22% slower than 25.9 GB). Free the GPU, lower --concurrency, or {advice}")
     return record
+
+
+def check_shared_vram(settings: CollectSettings) -> dict[str, Any] | None:
+    """``check_vram`` for a shared collect: ONE evaluator process (the owner) on the device, whatever
+    ``collect_procs``; the search workers hold no CUDA context. Read with nvidia-smi where it can name the device,
+    so the driver opens no context either."""
+    if not str(settings.device).startswith("cuda"):
+        return None
+    owner = replace(settings, device=proc_device(settings, 0), collect_procs=1, collect_devices=())
+    return {**_check_vram_one(owner, in_driver=False, device_note=" (the shared collect owner)"),
+            "collect_evaluator": "shared", "search_processes": int(settings.collect_procs)}
 
 
 @dataclass(frozen=True)
@@ -2228,12 +2313,17 @@ def _sum_int_records(records: list[dict[str, Any]], key: str) -> int | None:
     return int(sum(int(r[key]) for r in records))
 
 
-def _play_proc(spec: ProcSpec) -> dict[str, Any]:
+def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | None = None,
+               checkpoint_sha256: str | None = None) -> dict[str, Any]:
     """Play one process's share of the generation into its own directory.
 
     The same code for every K: K = 1 runs it in the driver's process, K > 1 in
     spawned children. Writes ``shards/``, ``games.jsonl`` and, last,
-    ``done.json`` (its counts, evaluator record and flush count)."""
+    ``done.json`` (its counts, evaluator record and flush count).
+
+    ``shared``: a shared collect's evaluator client (``shared_evaluator``), in a worker with no CUDA context;
+    the model lives in the owner, so none is loaded here. ``arch`` and ``checkpoint_sha256`` are the driver's
+    readings of the checkpoint (None: read them here)."""
     import torch
 
     from chess_anti_engine.replay.shard import ShardMeta, samples_to_arrays, save_local_shard_arrays
@@ -2265,26 +2355,33 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     if resume is None:
         (proc_dir / JOURNAL).unlink(missing_ok=True)
     finished: set[int] = set()
-    gate = PauseGate(Path(spec.run_dir), spec.pause_markers, proc_dir / PAUSED_ACK)
+    gate = PauseGate(Path(spec.run_dir), spec.pause_markers, proc_dir / PAUSED_ACK,
+                     check_owner=None if shared is None else shared.check_owner)
     # The process clock starts BEFORE the pre-load hold, so wall_seconds contains
     # every pause interval it records and active = wall - paused stays >= 0.
     t0, started_at = time.perf_counter(), time.time()
     gate.wait()
     checkpoint = Path(spec.checkpoint)
-    arch = _arch(checkpoint)
+    if arch is None:
+        arch = _arch(checkpoint)
     cfg = build_configs(settings, arch, Path(spec.starts_path))
     by_line = {row["line"]: row for row in spec.openings}
     generation = spec.generation
 
-    torch.manual_seed(seed & 0xFFFFFFFF)
-    model = load_model_from_checkpoint(checkpoint, device=settings.device).eval()
-    model_device = check_model_device(settings.device, next(model.parameters()).device)
-    if settings.search_heads_only:
-        from chess_anti_engine.uci.model_loader import enable_search_heads_only
+    model: Any = None
+    torch.manual_seed(seed & 0xFFFFFFFF)  # seeded on both paths, as before (the shared path loads no model)
+    if shared is None:
+        model = load_model_from_checkpoint(checkpoint, device=settings.device).eval()
+        model_device = check_model_device(settings.device, next(model.parameters()).device)
+        if settings.search_heads_only:
+            from chess_anti_engine.uci.model_loader import enable_search_heads_only
 
-        search = cfg["search"]
-        enable_search_heads_only(model, volatility=bool(search.volatility_q_scale or search.volatility_fpu))
-    evaluator = _evaluator(model, settings)
+            search = cfg["search"]
+            enable_search_heads_only(model, volatility=bool(search.volatility_q_scale or search.volatility_fpu))
+        evaluator = _evaluator(model, settings)
+    else:
+        model_device = shared.prepare().model_device  # the owner loads the model on the first worker's call
+        evaluator = shared
     stamp("collect_net_ready", generation=generation, proc=spec.proc, procs=settings.collect_procs)
 
     pending: dict[int, list[Any]] = {}
@@ -2303,7 +2400,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
     interior_before = _interior_counters()
     leaf_cache_before = _leaf_cache_counters()
-    model_sha = sha256_file(checkpoint)
+    model_sha = checkpoint_sha256 or sha256_file(checkpoint)
     journal = _Journal(proc_dir / JOURNAL)
     from chess_anti_engine.simple_rl.common import STOP_FILE
 
@@ -2498,7 +2595,9 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 opponent_pool = spec.sf_factory(settings, opponent=True)
                 engines.callback(opponent_pool.close)
             _, batch_stats = play_batch(
-                model, device=settings.device, rng=np.random.default_rng(seed), stockfish=pool,
+                # A shared worker hands the search its client and never touches a device itself.
+                model, device=settings.device if shared is None else "cpu",
+                rng=np.random.default_rng(seed), stockfish=pool,
                 evaluator=evaluator, games=min(int(settings.concurrency), len(openings)),
                 curriculum_stockfish=opponent_pool, carry=carry,
                 target_games=len(openings) if carry is None else n_games, on_game_complete=on_samples, on_game_provenance=on_game,
@@ -2514,6 +2613,11 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         played_games = int(batch_stats.games)
     flush(last=True)
     journal.close()
+    if shared is not None:
+        # Before any record of success: the worker ran its whole share without opening the GPU.
+        if torch.cuda.is_initialized():
+            raise RuntimeError(f"shared collect worker {spec.proc} initialized CUDA")
+        _assert_no_gpu_fds(Path("/proc/self/fd"))
     wall = time.perf_counter() - t0
     if games_done != n_games and not pending and stop_file.exists() and len(queue) == n_games - games_done:
         # Drained: every dealt game finished and is committed; nothing in flight.
@@ -2534,9 +2638,12 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     if not (proc_dir / GAMES).exists():
         (proc_dir / GAMES).write_text("")
     active = max(wall - gate.paused_seconds, 1e-9)
-    # Read back the actual evaluator model (CPU play_batch receives model directly).
-    evaluated = model if evaluator is None else evaluator.model
-    heads_only = getattr(evaluated, "_inference_only", False)
+    if shared is None:
+        # Read back the actual evaluator model (CPU play_batch receives model directly).
+        evaluated = model if evaluator is None else evaluator.model
+        heads_only = getattr(evaluated, "_inference_only", False)
+    else:
+        heads_only = shared.hello.heads_only  # read in the owner, off the model it serves
     if heads_only is not settings.search_heads_only:
         raise ValueError("collect model disagrees with --search-heads-only")
     done = {"proc": spec.proc, "seed": spec.seed, "games": games_done, "rows": rows_done, "shards": shard_index,
@@ -2566,11 +2673,16 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             # The cross-ply leaf cache's counters over THIS process's play (zero when it is off): hits are the
             # leaf rows the network did not see, hits / leaves the share saved (mcts/leaf_cache.py).
             "leaf_cache": _counter_delta(leaf_cache_before, _leaf_cache_counters()),
-            "leaf_rows_required": required_leaf_rows(settings), **evaluator_graph_record(evaluator),
+            "leaf_rows_required": required_leaf_rows(settings),
+            # A shared worker's client reports the owner's graphs and the per-process cap; the collect's own
+            # record is the owner's evaluator (stats.json shared_owner).
+            **evaluator_graph_record(evaluator if shared is None or shared.cuda_graphs else None),
             **({"search_heads_only_realised": True} if heads_only else {}),
             # Where it played: the device it was assigned (proc_device) and the one its
             # model's weights were observed on (torch reports any CPU device as "cpu").
             "device": str(settings.device), "model_device": model_device}
+    if shared is not None:
+        done.update(evaluator="shared", search_device="cpu", evaluator_requests=shared.stats())
     if carry is not None:
         done["carried"] = {**_leave_carried(spec, carry), "rows_by_net": {str(g): n for g, n in sorted(rows_by_net.items())}}
     if resign_on:
@@ -2782,8 +2894,255 @@ def _run_procs(specs: list[ProcSpec]) -> list[dict[str, Any]]:
                 time.sleep(0.01)  # a sentinel closes just before its process can be reaped: do not spin until then
     finally:
         _stop_children(children)
+    return _proc_records(specs)
+
+
+def _proc_records(specs: list[ProcSpec]) -> list[dict[str, Any]]:
     return [json.loads((s.proc_dir / PROC_DONE).read_text()) if (s.proc_dir / PROC_DONE).is_file()
             else {**json.loads((s.proc_dir / DRAINED).read_text()), "drained": True} for s in specs]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# --collect-evaluator shared: one owner process with the model, CPU-only search workers (simple_rl/shared_evaluator)
+# ---------------------------------------------------------------------------------------------------------------
+
+# A shared collect worker's exit code when its evaluator owner went away (SharedEvaluatorOwnerDied).
+_OWNER_LOST_EXIT = 70
+# How long the driver waits for the owner's record once every worker has finished.
+_OWNER_RECORD_TIMEOUT_S = 120.0
+
+
+def _assert_no_gpu_fds(fd_dir: Path) -> None:
+    """Refuse a shared collect worker that holds a GPU device open: its contract is CUDA hidden, and a GPU gate
+    would count it as GPU work."""
+    for fd in fd_dir.iterdir():
+        try:
+            target = os.readlink(fd)
+        except OSError:
+            continue  # the scan's own descriptor can close under it
+        if target == "/dev/dxg" or target.startswith("/dev/nvidia"):
+            raise RuntimeError(f"shared collect worker opened GPU device {target} (fd {fd.name})")
+
+
+def _shared_search_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256: str, layout: Any, name: str,
+                        pipe: Any) -> None:
+    """Entry point of a shared collect's search worker: CUDA hidden, its evaluator is the owner."""
+    import contextlib
+
+    from chess_anti_engine.stockfish.uci import _child_reap_guard
+
+    _child_reap_guard(spec.parent_pid)
+    os.environ["SIMPLE_RL_COLLECT_PROC"] = str(spec.proc)  # findable, and readable by an engine factory
+    import torch
+
+    from chess_anti_engine.inference import _attach_slot, _InferenceSlot
+    from chess_anti_engine.simple_rl.shared_evaluator import (
+        SharedCudaEvaluatorClient,
+        SharedEvaluatorClient,
+        SharedEvaluatorOwnerDied,
+        owner_timeout_s,
+    )
+
+    if os.environ.get("CUDA_VISIBLE_DEVICES") != "" or torch.cuda.is_initialized():
+        raise RuntimeError("a shared collect worker needs CUDA hidden (CUDA_VISIBLE_DEVICES empty) and no context")
+    torch.set_num_threads(max(1, int(spec.torch_threads)))
+    shm = _attach_slot(name=name)
+    try:
+        slot = _InferenceSlot(shm, layout)
+        timeout = owner_timeout_s()
+        client = (SharedCudaEvaluatorClient(slot, pipe, layout.max_batch, realised_eval_chunk_rows(spec.settings),
+                                            timeout_s=timeout)
+                  if str(spec.settings.device).startswith("cuda")
+                  else SharedEvaluatorClient(slot, pipe, layout.max_batch, timeout_s=timeout))
+        try:
+            _play_proc(spec, shared=client, arch=arch, checkpoint_sha256=checkpoint_sha256)
+        except SharedEvaluatorOwnerDied as exc:
+            print(f"SharedEvaluatorOwnerDied: collect worker {spec.proc}: {exc}", flush=True)
+            raise SystemExit(_OWNER_LOST_EXIT) from exc
+    finally:
+        pipe.close()
+        with contextlib.suppress(BufferError):
+            shm.close()
+
+
+def _shared_owner_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256: str, layout: Any,
+                       endpoints: list[tuple[int, str, Any]], result: Any, trace: str | None) -> None:
+    """Entry point of a shared collect's evaluator owner: the only process that loads the model or opens the
+    device. It inherits the driver's GPU gate pass, as the per-process collect processes do."""
+    from chess_anti_engine.stockfish.uci import _child_reap_guard
+
+    _child_reap_guard(spec.parent_pid)
+    os.environ["SIMPLE_RL_COLLECT_OWNER"] = "1"
+    import torch
+
+    from chess_anti_engine.inference import LocalModelEvaluator
+    from chess_anti_engine.simple_rl.shared_evaluator import OwnerHello, owner_network_identity, serve_requests
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    settings = spec.settings
+    cuda = str(settings.device).startswith("cuda")
+    loaded: dict[str, Any] = {}
+
+    def load() -> tuple[Any, OwnerHello]:
+        # On the first worker's prepare: the workers' pre-load PAUSE holds this too.
+        bind_current_cuda_device(settings.device)
+        torch.set_num_threads(max(1, int(spec.torch_threads)))
+        torch.manual_seed(spec.seed & 0xFFFFFFFF)
+        model = load_model_from_checkpoint(Path(spec.checkpoint), device=settings.device).eval()
+        model_device = check_model_device(settings.device, next(model.parameters()).device)
+        if settings.search_heads_only:
+            from chess_anti_engine.uci.model_loader import enable_search_heads_only
+
+            search = build_configs(settings, arch, Path(spec.starts_path))["search"]
+            enable_search_heads_only(model, volatility=bool(search.volatility_q_scale or search.volatility_fpu))
+        evaluator = _evaluator(model, settings) if cuda else LocalModelEvaluator(model, device=settings.device)
+        network = f"{checkpoint_sha256}:unchecked"
+        if settings.gumbel_leaf_cache_entries:
+            # The workers' leaf caches bind to this; the owner re-reads it while it serves (a change fails).
+            loaded["identity"] = owner_network_identity(evaluator, checkpoint_sha256)
+            network = loaded["identity"]()
+        loaded.update(model_device=model_device, heads_only=bool(getattr(model, "_inference_only", False)),
+                      network=network)
+        return evaluator, OwnerHello(model_device=model_device, cuda_graphs=bool(getattr(evaluator, "cuda_graphs", False)),
+                                     heads_only=loaded["heads_only"], network=network)
+
+    def identity() -> str:
+        return loaded["identity"]()  # set by load()
+
+    coalesce_rows = realised_collect_coalesce_rows(settings)
+    with result:
+        evaluator, record = serve_requests(
+            layout, endpoints, load, cuda=cuda, chunk=realised_eval_chunk_rows(settings) if cuda else None,
+            coalesce_rows=coalesce_rows, coalesce_wait_ms=float(settings.collect_coalesce_wait_ms),
+            trace=None if trace is None else Path(trace),
+            identity=identity if settings.gumbel_leaf_cache_entries else None)
+        result.send({"pid": os.getpid(), "device": str(settings.device), "model_device": loaded.get("model_device"),
+                     "search_heads_only_realised": loaded.get("heads_only"), "network": loaded.get("network"),
+                     "evaluator": evaluator_graph_record(evaluator if cuda else None), **record,
+                     **({"trace": trace} if trace is not None else {})})
+
+
+def _run_shared(specs: list[ProcSpec], arch: dict[str, Any], checkpoint_sha256: str,
+                owner_trace: Path | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run the unfinished processes of a shared collect: one owner, one search worker per spec, all spawned.
+
+    The driver owns every child, pipe and segment of the attempt; nothing outlives it. A worker that fails stops
+    the attempt as in ``_run_procs`` (the finished processes are kept). An owner that exits early makes its workers
+    exit (``_OWNER_LOST_EXIT``) and the attempt fails resumable. SIGTERM stops the attempt the same way. Every child
+    carries the parent-death signal, and the segments are unlinked on any exit (the resource tracker covers a
+    SIGKILL of the driver). Returns (the processes' records, the owner's record)."""
+    import multiprocessing as mp
+    import signal
+    import threading
+    from contextlib import ExitStack, closing
+    from multiprocessing.connection import wait
+    from multiprocessing.shared_memory import SharedMemory
+
+    from chess_anti_engine.encoding import input_plane_count
+    from chess_anti_engine.inference import _InferenceSlot, _SlotLayout
+    from chess_anti_engine.simple_rl.shared_evaluator import SharedEvaluatorOwnerDied
+
+    first = specs[0]
+    settings = first.settings
+    layout = _SlotLayout.compute(shared_evaluator_capacity(settings), input_plane_count(arch["input_extra_features"]))
+    needed = len(specs) * layout.total_bytes
+    free = shutil.disk_usage("/dev/shm").free
+    if needed > free:
+        raise ValueError(f"--collect-evaluator shared needs {needed:,} bytes of /dev/shm for {len(specs)} worker "
+                         f"slots of {layout.max_batch} rows; {free:,} are free")
+    ctx = mp.get_context("spawn")  # never fork a process that may hold CUDA or engine threads
+    terminated = False
+
+    def on_term(_signum: int, _frame: Any) -> None:
+        nonlocal terminated
+        terminated = True
+
+    def check_term() -> None:
+        if terminated:
+            raise SystemExit(128 + signal.SIGTERM)
+
+    with ExitStack() as stack:
+        if threading.current_thread() is threading.main_thread():
+            stack.callback(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, on_term))
+        endpoints, workers = [], []
+        for s in specs:
+            shm = stack.enter_context(closing(SharedMemory(create=True, size=layout.total_bytes)))
+            stack.callback(shm.unlink)
+            _InferenceSlot(shm, layout).write_protocol_header()
+            server, client = ctx.Pipe()
+            stack.enter_context(server)
+            stack.enter_context(client)
+            endpoints.append((s.proc, shm.name, server))
+            workers.append((ctx.Process(target=_shared_search_main, name=f"simple_rl_collect_{s.proc:02d}",
+                                        args=(s, arch, checkpoint_sha256, layout, shm.name, client)), client))
+        receive, send = ctx.Pipe(duplex=False)
+        stack.enter_context(receive)
+        stack.enter_context(send)
+        owner = ctx.Process(target=_shared_owner_main, name="simple_rl_collect_owner",
+                            args=(first, arch, checkpoint_sha256, layout, endpoints, send,
+                                  None if owner_trace is None else str(owner_trace)))
+        children = [owner, *(w for w, _ in workers)]
+        for child in children:
+            stack.callback(child.close)
+        stack.callback(_stop_children, children)  # LIFO: runs first, before the closes and the unlinks
+        check_term()
+        owner.start()
+        send.close()
+        for _, _, server in endpoints:
+            server.close()
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""  # the spawned workers inherit it: no CUDA in a search worker
+        try:
+            for worker, pipe in workers:
+                check_term()
+                worker.start()
+                pipe.close()
+        finally:
+            if visible is None:
+                del os.environ["CUDA_VISIBLE_DEVICES"]
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = visible
+
+        owner_record: dict[str, Any] | None = None
+        while True:
+            check_term()
+            codes = [w.exitcode for w, _ in workers]
+            bad = [(s.proc, code) for s, code in zip(specs, codes, strict=True) if code not in (None, 0)]
+            if owner.exitcode not in (None, 0) or any(code == _OWNER_LOST_EXIT for _, code in bad):
+                # Give the workers a moment to see the closed pipes and leave a clean commit point.
+                deadline = time.monotonic() + 5.0
+                for child in children:
+                    child.join(max(0.0, deadline - time.monotonic()))
+                _stop_children(children)
+                raise SharedEvaluatorOwnerDied(
+                    f"collect evaluator owner exited with code {owner.exitcode} (workers: {bad or 'stopped'}); the "
+                    "finished processes are kept and the unsealed collect resumes the rest")
+            if bad:
+                _stop_children(children)
+                raise RuntimeError(f"collect process(es) failed (proc, exit code): {bad}; the finished ones are "
+                                   "kept and the rest restart on the next attempt")
+            if all(code == 0 for code in codes):
+                break
+            if wait([w.sentinel for (w, _), code in zip(workers, codes, strict=True) if code is None]
+                    + ([owner.sentinel] if owner.exitcode is None else []), timeout=1.0):
+                time.sleep(0.01)  # a sentinel closes just before its process can be reaped
+        # Every worker is done: the owner has seen every pipe close and sends its record, then exits.
+        deadline = time.monotonic() + _OWNER_RECORD_TIMEOUT_S
+        while owner_record is None and time.monotonic() < deadline:
+            check_term()
+            if receive.poll(0.25):
+                try:
+                    owner_record = receive.recv()
+                except EOFError:
+                    break  # the owner closed its end without a record
+            elif owner.exitcode is not None:
+                break
+        owner.join(max(0.0, deadline - time.monotonic()))
+        if owner_record is None or owner.exitcode != 0:
+            raise RuntimeError(f"collect evaluator owner ended with code {owner.exitcode} and "
+                               f"{'no' if owner_record is None else 'a'} record after every worker finished; the "
+                               "finished processes are kept")
+    return _proc_records(specs), owner_record
 
 
 def _merge_procs(gen_dir: Path, procs: int | Sequence[Path]) -> int:
@@ -3023,7 +3382,8 @@ def _play_stockfish_blocks(
 
 def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path,
                        settings: CollectSettings, pause_markers: tuple[Path, ...] = (),
-                       redo: bool = False, redo_command: str | None = None) -> dict[str, Any]:
+                       redo: bool = False, redo_command: str | None = None,
+                       owner_trace: Path | None = None) -> dict[str, Any]:
     """Play one generation into ``gen_dir`` with ``settings.collect_procs`` processes.
 
     The opening list is drawn exactly as for one process (the cursor advances by
@@ -3041,9 +3401,12 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     (``_unreplayable``) is refused, naming the file and ``redo_command`` (the
     command that works); with ``redo`` it is moved aside (``<collect>.damaged_<UTC>``).
     ``redo`` never deletes game data: every move is recorded in ``moved_aside.json``
-    and the sealed manifest, and the generation is collected whole."""
+    and the sealed manifest, and the generation is collected whole.
+
+    ``owner_trace`` (a shared collect only; benchmarks): the owner writes one JSON line per forward batch there."""
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
-    vram = check_vram(settings)
+    shared = settings.collect_evaluator == "shared"
+    vram = check_shared_vram(settings) if shared else check_vram(settings)
     import torch
 
     gen_dir = Path(gen_dir)
@@ -3144,12 +3507,17 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     stamp("collect_started", generation=generation)
     t0 = time.perf_counter()
     trajectory = []
+    owner_record: dict[str, Any] | None = None
     if settings.sf_opponent_one_in:
         done, fresh, proc_dirs, trajectory = _play_stockfish_blocks(specs, pid)
     else:
         todo = [s for s in specs if s.proc not in done]
         if todo:
-            for rec in _run_procs(todo):
+            if shared:
+                ran, owner_record = _run_shared(todo, arch, plan["checkpoint_sha256"], owner_trace)
+            else:
+                ran = _run_procs(todo)
+            for rec in ran:
                 done[int(rec["proc"])] = rec
         fresh = {s.proc for s in todo}
         proc_dirs = [s.proc_dir for s in specs]
@@ -3248,6 +3616,11 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                  leaf_rows_required=required_leaf_rows(settings), collect_procs=k_procs,
                  procs_resumed=sorted(p for p in done if p not in fresh),
                  **tally["evaluator"])
+    if shared:
+        # The evaluator that ran is the owner's: its graphs, counters and caps (None when no process ran).
+        if owner_record is not None:
+            stats.update(owner_record["evaluator"])
+        stats["shared_owner"] = owner_record
     stats["procs"] = records
     if settings.carry_games:
         by_net = Counter()

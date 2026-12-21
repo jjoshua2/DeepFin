@@ -44,7 +44,12 @@ from chess_anti_engine.simple_rl.common import (
 EXECUTION_ONLY_SETTINGS = frozenset({"device", "collect_devices", "eval_max_batch", "eval_chunk_rows",
                                      "dup_sketch_budget", "exact_repeat_vs_previous",
                                      # Sets only the stats.json false-resign WARNING; no game changes.
-                                     "resign_false_max"})
+                                     "resign_false_max",
+                                     # Without coalescing the shared owner forwards each request alone, with the
+                                     # per-process evaluator's rows and chunks (identical on CPU; on CUDA the same
+                                     # graphs run the same rows, not yet measured). collect_coalesce_rows is NOT
+                                     # here: rows sharing a bf16 forward can change their outputs.
+                                     "collect_evaluator"})
 
 
 def source_collect_dir(source_run_dir: Path, generation: int) -> Path:
