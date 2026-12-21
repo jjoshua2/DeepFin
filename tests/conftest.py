@@ -42,6 +42,7 @@ import contextlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -49,7 +50,7 @@ import threading
 import time
 import types
 import weakref
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -577,7 +578,47 @@ def change_scoped_deselection(items: list[pytest.Item]) -> list[pytest.Item]:
     return [item for item in items if item.path in selected]
 
 
+_FILE_DURATIONS = _REPO_ROOT / "tests" / "ci_file_durations.json"
+# The marker expression of each of validate.py's two phases (`split_serial_phase`), and whether it runs the serial files.
+PHASE_EXPRESSIONS = {"(not slow) and not serial": False, "(not slow) and serial": True}
+
+
+class _OtherPhaseFile(pytest.File):
+    """A test file that belongs to validate.py's other phase whole. It is not imported: the phase's marker expression
+    would deselect each of its tests. (Every xdist worker used to import every serial file for that.)"""
+
+    def collect(self) -> Iterable[pytest.Item]:
+        return ()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collect_file(
+    file_path: Path, parent: pytest.Collector,
+) -> Generator[None, list[pytest.Collector], list[pytest.Collector]]:
+    collectors = yield
+    runs_serial = PHASE_EXPRESSIONS.get(parent.config.option.markexpr)
+    if runs_serial is None or not collectors or runs_in_serial_phase(file_path) is runs_serial:
+        return collectors
+    return [_OtherPhaseFile.from_parent(parent, path=file_path)]
+
+
+def longest_file_first(items: list[pytest.Item], durations: Path = _FILE_DURATIONS) -> list[pytest.Item]:
+    """``items`` with the files in descending order of their recorded CI seconds, each file's own order kept.
+
+    Under ``--dist loadfile`` a file stays on one worker, so a long file started late keeps the other workers idle
+    until it ends. A file without a record goes first: it may be long."""
+    try:
+        seconds = [phase.items() for phase in json.loads(durations.read_text(encoding="utf-8")).values()]
+        known = {name: float(value) for phase in seconds for name, value in phase}
+    except (OSError, ValueError, AttributeError, TypeError):  # the order never decides what runs
+        return items
+    keys = {path: (-known.get(f"tests/{path.name}", float("inf")), str(path)) for path in {item.path for item in items}}
+    return sorted(items, key=lambda item: keys[item.path])
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if hasattr(config, "workerinput"):  # an xdist worker; the controller hands out files in this order
+        items[:] = longest_file_first(items)
     drop = change_scoped_deselection(items)
     if drop:
         dropped = set(map(id, drop))
@@ -1000,9 +1041,12 @@ def _guarded_os_exit(status: int) -> None:
 os._exit = _guarded_os_exit
 
 
-def pytest_configure() -> None:
+def pytest_configure(config: pytest.Config) -> None:
     global _PYTEST_PID
     _PYTEST_PID = os.getpid()
+    # xdist would hand out the files with the most tests first, so the slow ones, which hold few, came last. Off: it
+    # keeps the order of `longest_file_first`.
+    config.option.loadscopereorder = False
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:

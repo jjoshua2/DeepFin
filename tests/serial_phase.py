@@ -27,6 +27,18 @@ _SERIAL_SOURCE = re.compile(
     r"|timeout(_s|_seconds)?\s*=\s*0?\.\d|time\.(monotonic|perf_counter|time|sleep)\("
     r"|threading\.Thread\(|ThreadPoolExecutor|elapsed\s*[<>]"
 )
+# CPU-bound files that only run a program to its end, with no deadline under a minute, and check what it wrote. For them
+# the word `subprocess` alone is no reason to run in one process; any other match of the rule still is, so such a
+# file goes back to the serial phase by itself when it gains a sleep, a clock, a thread or a signal.
+RUNS_PROGRAMS_TO_THE_END = frozenset({
+    "test_change_scoped_script_tests.py",
+    "test_era_forgetting_probe.py",
+    "test_packaging_extras.py",
+    "test_position_api.py",
+    "test_repair_corpus_history.py",
+    "test_simple_rl_collect_damage.py",
+    "test_simple_rl_retarget.py",
+})
 # Load-sensitive files the rule does not reach: they race threads against
 # wall-clock deadlines without touching processes or signals.
 SERIAL_TEST_FILES = frozenset({
@@ -43,5 +55,8 @@ def runs_in_serial_phase(path: os.PathLike[str]) -> bool:
     if key not in _serial_by_path:
         name = os.path.basename(key)
         with open(key, encoding="utf-8") as handle:
-            _serial_by_path[key] = name in SERIAL_TEST_FILES or bool(_SERIAL_SOURCE.search(handle.read()))
+            source = handle.read()
+        if name in RUNS_PROGRAMS_TO_THE_END:
+            source = re.sub(r"\bsubprocess\b", "", source)
+        _serial_by_path[key] = name in SERIAL_TEST_FILES or bool(_SERIAL_SOURCE.search(source))
     return _serial_by_path[key]

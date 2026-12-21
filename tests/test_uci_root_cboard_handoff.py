@@ -259,7 +259,8 @@ def test_every_ponder_phase_is_handed_its_own_root(monkeypatch, capture, name: s
         engine.dispatch(parse_command(_PONDER_LINES[name]))
         assert engine._position_error is None, engine._position_error
         real = board_of(engine._position).copy(stack=True)
-        engine.dispatch(parse_command("go ponder wtime 60000 btime 60000 winc 100 binc 100"))
+        # The clock only bounds the phase after `ponderhit`, which runs to its natural end: ~0.3 s on 6 s.
+        engine.dispatch(parse_command("go ponder wtime 6000 btime 6000 winc 100 binc 100"))
         t0 = time.monotonic()
         while not received and time.monotonic() - t0 < 20:
             time.sleep(0.01)

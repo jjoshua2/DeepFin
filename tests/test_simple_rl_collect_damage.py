@@ -14,11 +14,13 @@ starts. The writer makes a shard durable before the record that commits it.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -118,12 +120,23 @@ def _kill_after_the_process_finished(mp: pytest.MonkeyPatch) -> None:
     mp.setattr(collect_mod, "_merge_procs", die)
 
 
-def _killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, finished: bool) -> Path:
-    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    with monkeypatch.context() as mp:
+@functools.cache
+def _killed_template(finished: bool) -> tempfile.TemporaryDirectory[str]:
+    """A run killed at that point, played once per session: ``_killed`` hands out copies and nothing writes here.
+    (A killed run names no path of its own, so a copy resumes like the original.)"""
+    made = tempfile.TemporaryDirectory(prefix="killed-collect-")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
         (_kill_after_the_process_finished if finished else KILLS["before_done"])(mp)
         with pytest.raises(Killed):
-            _collect(tmp_path, "r")
+            _collect(Path(made.name), "r")
+    return made
+
+
+def _killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, finished: bool) -> Path:
+    """The test's own copy of a killed run (checkpoint and openings included), and the engine its resume uses."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    shutil.copytree(_killed_template(finished).name, tmp_path, dirs_exist_ok=True)
     proc = tmp_path / "r" / "gen_0001" / "collect" / "procs" / "00"
     assert (proc / collect_mod.PROC_DONE).is_file() == finished
     assert len(list((proc / "shards").glob("shard_*.commit.json"))) > _DAMAGED_SHARD + 1
@@ -777,14 +790,7 @@ def killed_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A run killed inside its first collect before done.json (process 0 is ``ordinary``), built once; each
     read-site case works on its own copy."""
     tmp = tmp_path_factory.mktemp("killed")
-    mp = pytest.MonkeyPatch()
-    mp.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    try:
-        KILLS["before_done"](mp)
-        with pytest.raises(Killed):
-            _collect(tmp, "r")
-    finally:
-        mp.undo()
+    shutil.copytree(_killed_template(False).name, tmp, dirs_exist_ok=True)
     return tmp / "r"
 
 
@@ -1245,14 +1251,7 @@ def _substitute(doc: Any, path: tuple[Any, ...], value: Any) -> Any:
 def finished_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A run whose process 0 finished (done.json written) and whose driver died in the merge, built once."""
     tmp = tmp_path_factory.mktemp("finished")
-    mp = pytest.MonkeyPatch()
-    mp.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    try:
-        _kill_after_the_process_finished(mp)
-        with pytest.raises(Killed):
-            _collect(tmp, "r")
-    finally:
-        mp.undo()
+    shutil.copytree(_killed_template(True).name, tmp, dirs_exist_ok=True)
     return tmp / "r"
 
 
@@ -1344,7 +1343,8 @@ def _inventory_ids(root: Path) -> dict[str, tuple[bool, int, int]]:
 
 
 @pytest.mark.parametrize("record", sorted([*_FUZZED, *_FUZZED_LINES]))
-def test_no_record_kind_escapes_the_rule(record: str, killed_run: Path, finished_run: Path) -> None:
+def test_no_record_kind_escapes_the_rule(record: str, killed_run: Path, finished_run: Path,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
     """Each JSON kind at the top level and at each dereferenced field of each record file the resume or the seal
     reads gives damage, a refusal, or a value its consumer can use -- never an escaped exception, never a deletion
     (#1883's review: a list ``moved_to`` crashed the seal on every rerun; a wrong-kind plan ``settings`` crashed
@@ -1370,6 +1370,8 @@ def test_no_record_kind_escapes_the_rule(record: str, killed_run: Path, finished
         base = base_of(gen, proc) if base_of else json.loads(path.read_text())
         fields = fields_of(base)
     before = _inventory_ids(run)
+    # No case writes inside a shard store (the digest of each is taken once, not again for each of the hundreds of cases).
+    monkeypatch.setattr(collect_mod, "sha256_tree", functools.cache(collect_mod.sha256_tree))
     escapes = []
     try:
         for field in fields:

@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+from types import SimpleNamespace
 from typing import Any
 import xml.etree.ElementTree as ET
 
@@ -909,6 +910,60 @@ def test_serial_phase_rule_and_explicit_list(tmp_path: Path) -> None:
     listed = tmp_path / sorted(SERIAL_TEST_FILES)[0]
     listed.write_text("x = 1\n")
     assert runs_in_serial_phase(listed)
+
+
+def test_a_file_that_only_runs_programs_goes_back_to_the_serial_phase_with_a_clock(tmp_path: Path) -> None:
+    from tests.serial_phase import RUNS_PROGRAMS_TO_THE_END, runs_in_serial_phase
+
+    for name in sorted(RUNS_PROGRAMS_TO_THE_END):
+        assert not runs_in_serial_phase(validate.ROOT / "tests" / name), name
+    for number, (line, expected) in enumerate((("", False), ("import time\ntime.sleep(1)\n", True),
+                                               ("import signal\nsignal.alarm(1)\n", True))):
+        path = tmp_path / str(number) / min(RUNS_PROGRAMS_TO_THE_END)
+        path.parent.mkdir()
+        path.write_text("import subprocess\n" + line)
+        assert runs_in_serial_phase(path) is expected, line
+
+
+def test_each_phase_imports_and_runs_only_its_own_files_in_our_order(tmp_path: Path) -> None:
+    """Real pytest under the two expressions validate.py passes. The parallel phase hands out the files in the order the
+    workers collected them, not the file with the most tests first (xdist's own order)."""
+    from tests._child_env import gpu_free_env
+
+    probe = ("import pathlib\ndef note(text):\n    with pathlib.Path(__file__).with_name('log').open('a') as log:\n"
+             "        log.write(text + '\\n')\nnote('import ' + __name__)\n")
+    for name, first_line, tests in (("a", "", 1), ("b", "", 4), ("serial", "import subprocess\n", 2)):
+        (tmp_path / f"test_{name}_probe.py").write_text(
+            first_line + probe + "".join(f"def test_{number}():\n    note(__name__)\n" for number in range(tests)))
+    parallel, serial = (command[command.index("-m", 3) + 1]
+                        for command in validate.split_serial_phase(validate.suite_command("cpu")))
+    ran: list[list[str]] = []
+    for arguments in (["-m", parallel, "-n", "1", "--dist", "loadfile"], ["-m", serial]):
+        log = tmp_path / "log"
+        log.unlink(missing_ok=True)
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "tests.conftest", "-p", "no:cacheprovider", "-o", "addopts=",
+             "--rootdir", str(tmp_path), *arguments, *map(str, sorted(tmp_path.glob("test_*_probe.py")))],
+            cwd=tmp_path, env=gpu_free_env({**os.environ, "PYTHONPATH": str(validate.ROOT), "CAE_TEST_THREADS": "auto"}),
+            capture_output=True, text=True, timeout=300, check=False)
+        assert done.returncode == 0, done.stdout + done.stderr
+        ran.append(log.read_text().splitlines())
+    assert ran == [["import test_a_probe", "import test_b_probe", "test_a_probe", *["test_b_probe"] * 4],
+                   ["import test_serial_probe", *["test_serial_probe"] * 2]]
+
+
+def test_the_longest_files_come_first_and_a_file_keeps_its_order(tmp_path: Path) -> None:
+    from tests import conftest
+
+    record = tmp_path / "durations.json"
+    record.write_text(json.dumps({"serial": {"tests/test_mid.py": 5.0}, "xdist": {"tests/test_long.py": 9.0,
+                                                                                  "tests/test_short.py": 0.1}}))
+    items: list[Any] = [SimpleNamespace(path=Path("tests") / f"test_{name}.py", name=number) for number, name in enumerate(
+        ("short", "short", "mid", "long", "new", "long"))]
+    ordered = conftest.longest_file_first(items, record)
+    assert [(item.path.stem, item.name) for item in ordered] == [
+        ("test_new", 4), ("test_long", 3), ("test_long", 5), ("test_mid", 2), ("test_short", 0), ("test_short", 1)]
+    assert conftest.longest_file_first(items, tmp_path / "missing.json") == items
 
 
 @pytest.mark.parametrize("argv", [["--threads", "auto"], ["--threads", "2"]])
