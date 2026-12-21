@@ -13,9 +13,11 @@ import chess
 
 import chess_anti_engine.uci.__main__ as uci_main
 import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.position import Position
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import CmdGo, GoArgs, parse_command
 from chess_anti_engine.uci.search import SearchResult
+from tests.position_as_board import board_of
 from tests.uci_println_capture import capture_into
 
 
@@ -33,8 +35,8 @@ def _worker() -> MagicMock:
     return worker
 
 
-def _ok(board: chess.Board) -> SearchResult:
-    move = next(iter(board.legal_moves)).uci()
+def _ok(root: Position) -> SearchResult:
+    move = next(iter(board_of(root).legal_moves)).uci()
     return SearchResult(move, None, 8, (move,), 0)
 
 
@@ -44,7 +46,10 @@ def _info(info_cb, marker: str) -> None:
 
 
 def _park_a_search(monkeypatch, worker: MagicMock, first_go: str, after_release=None):
-    """Start ``first_go`` on a search that ignores stop, then `stop` parks it."""
+    """Start ``first_go`` on a search that ignores stop, then `stop` parks it.
+
+    `stop`'s answer is one counted fallback (`bestmove_fallback_used` 1). The
+    released search returns a result; one that raises would add another."""
     monkeypatch.setattr(engine_module, "_GO_WAIT_NO_CLOCK_S", 0.05)
     release, entered = threading.Event(), threading.Event()
 
@@ -75,6 +80,7 @@ def test_a_parked_searchs_info_lines_never_reach_stdout(monkeypatch, capsys) -> 
     release.set()
     orphan.join(5)
     assert not orphan.is_alive()
+    assert engine.bestmove_fallback_used == 1
     assert "marker late" not in capsys.readouterr().out  # silenced
     # A live search's info lines still print.
     worker.run.side_effect = lambda board, **kw: (_info(kw["info_cb"], "live"), _ok(board))[1]
@@ -85,6 +91,7 @@ def test_a_parked_searchs_info_lines_never_reach_stdout(monkeypatch, capsys) -> 
     out = capsys.readouterr().out
     assert "marker live" in out
     assert len(_bestmoves(out)) == 1
+    assert engine.bestmove_fallback_used == 1, out  # the live go searched
 
 
 def test_a_parked_ponder_search_does_not_consume_the_live_ponder_flag(monkeypatch, capsys) -> None:
@@ -96,6 +103,7 @@ def test_a_parked_ponder_search_does_not_consume_the_live_ponder_flag(monkeypatc
     release.set()
     orphan.join(5)
     assert not orphan.is_alive()
+    assert engine.bestmove_fallback_used == 1
     assert engine._ponder_fallback_pending is True  # still the live search's
     assert "WARNING search failed" not in capsys.readouterr().out
 
@@ -120,6 +128,8 @@ def test_reporting_options_apply_with_an_orphan_alive_and_hash_does_not(monkeypa
     assert "command rejected (CmdSetOption)" in out
     release.set()
     orphan.join(5)
+    assert not orphan.is_alive()
+    assert engine.bestmove_fallback_used == 1
 
 
 def test_quit_with_a_stuck_search_says_why_and_with_what_status(monkeypatch) -> None:
@@ -190,8 +200,11 @@ def test_quit_with_a_stuck_search_says_why_and_with_what_status(monkeypatch) -> 
         assert err[-1].startswith("deepfin: a search that ignored stop")
     finally:
         release.set()
-        for t in list(engine._orphan_threads):
+        parked = list(engine._orphan_threads)
+        for t in parked:
             t.join(5)
+    assert [t.is_alive() for t in parked] == [False]  # the count below is final
+    assert engine.bestmove_fallback_used == 0  # the released search returned
 
 
 # -- a parked reply-only thread: exactly one bestmove per go, in every order --
