@@ -157,6 +157,8 @@ def _roots(visited: list[int], legal: list[int]) -> np.ndarray:
     (8, [8, 8, 8, 5], [30, 20, 9, 5], None),
     (8, [16, 16, 9, 5], [30, 20, 9, 5], "more root children visited than topk 8"),  # F's line searched at 16
     (8, [5, 5, 4, 3], [5, 5, 4, 3], "too few rows to show topk 8"),  # the cap never bound
+    (8, [7, 7, 7, 5], [30, 20, 9, 5], "show exactly that many visited"),  # a search at 7 is not one at 8
+    (16, [16, 16, 9, 5, 15, 15], [30, 20, 9, 5, 20, 20], "show exactly that many visited"),  # half the rows at 15
 ])
 def test_the_width_from_the_stored_roots(monkeypatch, tmp_path, topk, visited, legal, message):
     (tmp_path / "shards/shard_0.zarr").mkdir(parents=True)

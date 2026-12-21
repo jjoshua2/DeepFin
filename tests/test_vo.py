@@ -838,6 +838,27 @@ def test_the_width_is_proven_only_in_a_run_that_changes_it(tmp_path, monkeypatch
                 phase.collect_check()
 
 
+@pytest.mark.usefixtures("f_on")
+def test_the_capacity_is_4096_at_topk_16_and_2048_at_8_for_the_real_collect_shape(tmp_path, monkeypatch):
+    """An anchor beside the formula: at VN's 128 boards a search call and no eval_max_batch, the audit asks for 4096 rows
+    at topk 16 and 2048 at topk 8. The constants are written here, not computed by the function the audit calls."""
+    monkeypatch.setitem(vo_checks.TABLE, "F", vo_checks.row("M", 6, **vo_checks.search_change(2.0, 64, 8)))
+    p = _vn_parent(tmp_path)
+    run = _vo_run(tmp_path, p)
+    vo_checks.prepare(run)
+    for line, rows, other in (("M", 4096, 2048), ("F", 2048, 4096)):
+        phase = vo_checks.VoPhase(run, line, 5)
+        phase.collect = {**phase.collect, "concurrency": 128}  # VN's collect; the synthetic parent leaves the default 32
+        assert phase.collect.get("eval_max_batch") is None
+        _sealed(phase, _drawn(tmp_path / "train.jsonl", 5))
+        _capacity(phase, rows)
+        phase.collect_check()
+        assert rows == phase.EVAL_MAX_BATCH
+        _capacity(phase, other)
+        with pytest.raises(ValueError, match="unexpected eval_max_batch_realised"):
+            phase.collect_check()
+
+
 # ── One generation: the window, the settings, the learning rate ────────────
 
 

@@ -58,6 +58,7 @@ CARRY_BANDS: tuple[tuple[float, float], tuple[float, float], float] | None = Non
 M_TOPK, TOPK_RANGE, WIDE_LEGAL = 16, (2, 8), 9
 WIDE_MIN = 0.9  # least share of a topk-16 line's rows with 9+ legal moves that show more than 8 visited children
 NARROW_ROWS_MIN = 0.5  # least share of a narrower line's rows with more legal moves than its topk: the cap must bind
+EXACT_MIN = 0.9  # least share of the rows with more legal moves than topk that show exactly topk visited root children
 PROVABLE = frozenset({"q_spread_floor", "gumbel_target_batch", "topk"})  # the collect changes these proofs can tell
 
 
@@ -156,8 +157,8 @@ def _visits(shard: Path):
 
 def width_shown(line: str, collect: Path, topk: int) -> dict:
     """Prove from the stored roots of every full row of the sealed shards that ``line`` searched at ``topk`` root moves:
-    never more visited root children than that, and for M's 16 more than 8 wherever 9 or more moves were legal. (A
-    generation's rows read in about a second.)"""
+    never more visited root children than that, exactly that many on nearly every row with more legal moves, and for M's
+    16 more than 8 wherever 9 or more moves were legal. (A generation's rows read in about a second.)"""
     import numpy as np
 
     visited, legal = [], []
@@ -171,12 +172,17 @@ def width_shown(line: str, collect: Path, topk: int) -> dict:
     out = {"topk": topk, "rows_read": len(v), "most_visited": int(v.max()) if len(v) else 0,
            "rows_with_more_legal_than_topk": float(np.mean(n > topk)) if len(v) else 0.0,
            "more_than_8_visited_where_9_legal": float(np.mean(v[wide] > WIDE_LEGAL - 1)) if wide.any() else 0.0}
+    more = n > topk
+    out["exactly_topk_where_more_legal"] = float(np.mean(v[more] == topk)) if more.any() else 0.0
     require(len(v) > 0 and out["most_visited"] <= topk, f"{line}: more root children visited than topk {topk}: {out}")
     if topk == M_TOPK:
         require(out["more_than_8_visited_where_9_legal"] >= WIDE_MIN, f"{line}: the roots do not show topk {topk}: {out}")
     else:
         require(TOPK_RANGE[0] <= topk <= TOPK_RANGE[1] and out["rows_with_more_legal_than_topk"] >= NARROW_ROWS_MIN,
                 f"{line}: too few rows to show topk {topk}: {out}")
+    # the width exactly, whatever the capacity check says: a search at 100 visits every one of its topk candidates
+    require(out["exactly_topk_where_more_legal"] >= EXACT_MIN,
+            f"{line}: too few rows with more legal moves than topk {topk} show exactly that many visited: {out}")
     return out
 
 

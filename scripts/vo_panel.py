@@ -58,13 +58,21 @@ from scripts.vo_checks import CONTROL
 
 PILOT_CHUNKS = (18, 19)
 EVENT = "scratch-vo"
-# The two panels, by the name of their output directory: what each changes of the stock player's search. The deciding
-# one plays F's topk too, but only if F changes it.
-SEARCHES: dict[str, dict] = {
-    "fixed": {"q_spread_floor": vo_checks.F_FLOOR,
-              **({"topk": vo_checks.F_TOPK} if vo_checks.F_TOPK != vo_search.M_TOPK else {})},
-    "stock": {}}
-DECIDES = "fixed" if vo_checks.F_FLOOR != vo_search.LEGACY_FLOOR else "stock"  # at M's own floor the two are one search
+
+
+def searches(floor: float, topk: int) -> dict[str, dict]:
+    """The two panels, by the name of their output directory: what each changes of the stock player's search, for F at
+    ``floor`` and ``topk``. The ``fixed`` one plays F's floor, and F's topk only if F changes it."""
+    return {"fixed": {"q_spread_floor": floor, **({"topk": topk} if topk != vo_search.M_TOPK else {})}, "stock": {}}
+
+
+def deciding(floor: float, topk: int) -> str:
+    """The panel that decides: ``fixed``, unless F's floor and topk are both M's, when the two are one search."""
+    return "fixed" if floor != vo_search.LEGACY_FLOOR or topk != vo_search.M_TOPK else "stock"
+
+
+SEARCHES: dict[str, dict] = searches(vo_checks.F_FLOOR, vo_checks.F_TOPK)
+DECIDES = deciding(vo_checks.F_FLOOR, vo_checks.F_TOPK)
 # A run with carried games (vo_checks.CARRY_GAMES) sets them for every line: each pays its first generation's extra
 # plies inside its job time, and that generation's shorter games are trained on by every line alike.
 CARRY_RULE = "every line from its first generation in this run; the first generation's extra plies are in its job time"

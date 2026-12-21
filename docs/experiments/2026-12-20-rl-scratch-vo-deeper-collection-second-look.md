@@ -146,9 +146,9 @@ rejects the generation, which ends the run. The numbers go into the generation's
    so more than the scale alone can show. This proves that a smaller batch acted, not which one: 256, 64 and 1 all pass.
 4. **The width**, read only in a run in which a line changes `topk`, from every full row of every shard. A search at topk k
    considers min(k, legal) root moves and at 100 searches visits each of them, so no full row of a line may show more than
-   its topk visited root children. A line at M's 16 must show more than 8 on at least 90% of its rows with 9 or more legal
-   moves, and a narrower line must have more legal moves than its topk on at least half its rows, so that the cap is seen
-   to bind. On VN's M and H (32,488 rows of 12 sealed generations, 2026-12-20) every row showed exactly min(16, legal)
+   its topk visited root children, and at least 90% of its rows with more legal moves than its topk must show exactly
+   topk. A line at M's 16 must show more than 8 on at least 90% of its rows with 9 or more legal moves, and a narrower
+   line must have more legal moves than its topk on at least half its rows, so that the cap is seen to bind. On VN's M and H (32,488 rows of 12 sealed generations, 2026-12-20) every row showed exactly min(16, legal)
    visited root children, and 91 to 92% had 9 or more legal moves. The proof itself, on all 68,869 rows of M-399 and all
    66,917 of H-388, passed at 16 and refused 8 and 4.
 5. **The batch capacity** the collect realised must be the one the line's own settings ask for (2 × the 128 boards of a
@@ -169,6 +169,10 @@ VN's M-399 read as if it had been F's is refused: 39% of its targets are equal a
 A small real collect at a floor of 2.0 and a batch of 64 from the M-399 net, through the whole collector on the CPU (10 games, at most 34 plies,
 317 rows, every move a full search), passes the checks of the scale: every target is equal at 2.0 and 37% at 1e-8, and the kept move is
 more than 8 logits behind by M's rule in 2.8% of rows. The CPU keeps no evaluator counters, so the batch was not read from it.
+The same at topk 8 (2.0, 64, 8; 10 games, 332 rows, 2026-12-20) passes both the scale and the width. Every target is equal at
+2.0 and 28% at 1e-8; the two floors are apart on 55% of rows (at least 10% required); the kept move is more than 8 logits behind
+by M's rule in 9.1% (at least 0.4%) and by its own in none. No row has more than 8 visited root children, and all of the 97% of
+rows with more than 8 legal moves have exactly 8. Read as topk 16 or as 7, it is refused.
 
 Rows whose visited children's Q differ by less than 0.001 are left out (about 1%, decided positions): there the min-max
 target is rounding noise of the stored values and rebuilds under no rule.
@@ -208,7 +212,8 @@ After the end seal, the same four-against-four panel as VN's (estimator, opponen
 - **The width is part of the deciding panel only if F changes it.** At `F_TOPK` 16 both panels play topk 16; at 8 the
   `fixed` panel plays topk 8 for both lines, and `stock` keeps 16.
 - `stock` costs 2.4 GPU hours and nothing waits for it. It is played after `fixed`, when the GPU is free.
-- If `F_FLOOR` is set to M's 1e-8, the two searches are one, and `stock` alone is played and decides.
+- If `F_FLOOR` is set to M's 1e-8 and `F_TOPK` is 16, the two searches are one, and `stock` alone is played and decides.
+  At 1e-8 with a topk below 16 they differ in the width alone, and `fixed` decides.
 
 ### What each outcome leads to
 
@@ -269,8 +274,8 @@ need care:
   registered at least 1.5 times M's calls are expected, against the proof's bound of 1.4.
 - A panel cell with the `fixed` search on the GPU. The player's options and the audit of its settings record are tested on the CPU.
 - A collect and a learn step from M-399 with F's settings at this revision.
-- At topk 8: the collect's realised batch capacity of 2,048 and its pace. The width proof's topk-4 case runs on a real CPU
-  collect of the tiny net in the tests; no topk-8 collect of the real net has been run.
+- At topk 8: the collect's realised batch capacity of 2,048 and its pace. The proofs of the scale and the width pass on a
+  small CPU collect of the real net at (2.0, 64, 8) (above); no GPU collect at topk 8 has been run.
 - *Closed by the review of #2060:* the live proof under the producer's interpreter, in which the child runs it. On two sealed
   generations of M it gave the same numbers there as under the supervisor's.
 
