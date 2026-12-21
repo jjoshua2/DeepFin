@@ -27,7 +27,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import tied_control as tc
-from scripts import vk_checks, vm_checks, vn_control, vo_checks
+from scripts import vk_checks, vm_checks, vn_control, vo_checks, vo_search
 from scripts.tied_prepare import COLLECT, check, read, sha
 from scripts.vm_control import GIB, NS, RUN_FLOOR, SHARED_PAUSE, boot_id
 from scripts.vn_checks import fork, job_label
@@ -72,6 +72,9 @@ def registered_start(a: dict) -> dict:
           and vn_control.private_run(run, bank, Path(parent["run"]), vo_checks.RUN_PREFIX), "private run path")
     vn_control.vsc_evidence(Path(a["vsc"]), run)
     vo_checks.settings_round_trip(parent, table)
+    vo_checks.boundary_carry(parent, table)
+    check(not vo_checks.CARRY_GAMES or vo_search.CARRY_BANDS is not None,
+          "carried games need the calls-per-ply bands of the carry reference cell (vo_search.CARRY_BANDS)")
     return {
         **a,
         "parent": parent,
@@ -93,7 +96,18 @@ def registered_start(a: dict) -> dict:
         "train_sha256": parent["train_sha256"],
         "syzygy": parent["syzygy"],
         "lineage_bytes": vo_checks.lineage_bytes(parent),
+        **({"carry_games": True} if vo_checks.CARRY_GAMES else {}),
     }
+
+
+# A generation's saved games (carried/, one file per process): at most 16 MiB a process at 6 x 128 boards (6.5 MB
+# measured at 256 boards, #2064). Charged per generation job of a run with carried games.
+CARRY_JOB_BYTES = 6 * 16 * 2**20
+
+
+def claim_need(si: dict, jobs: list[dict]) -> int:
+    """Free space the claim requires (vn_control.claim_bytes), with every generation's saved games."""
+    return claim_bytes(jobs, si["lineage_bytes"]) + CARRY_JOB_BYTES * (len(jobs) - 1) * bool(si.get("carry_games"))
 
 
 class Run(vn_control.Run):
@@ -126,11 +140,12 @@ def claim(a: dict, argv: list[str]) -> int:
     print("unused draws " + json.dumps(draws, sort_keys=True), flush=True)
     si = vn_control.start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), boot_id())
     jobs = plan_of(si)
-    need = claim_bytes(jobs, a["lineage_bytes"])
+    need = claim_need(si, jobs)
     print(f"lines {a['lines']} from VN's {a['source']} at {a['bases']}; generations {a['n']}; rates {a['lr']}", flush=True)
     print(f"claim needs {need / GIB:.1f} GiB free: {len(a['lines'])} lineage copies of "
-          f"{sum(a['lineage_bytes'].values()) / GIB:.2f} GiB in all, {len(jobs) - 1} generation jobs, the identity "
-          f"collect and the {RUN_FLOOR // GIB} GiB floor", flush=True)
+          f"{sum(a['lineage_bytes'].values()) / GIB:.2f} GiB in all, {len(jobs) - 1} generation jobs"
+          f"{' with their saved games' if si.get('carry_games') else ''}, the identity collect and the "
+          f"{RUN_FLOOR // GIB} GiB floor", flush=True)
     check(shutil.disk_usage(Path(a["run"]).parent).free >= need, f"claim needs {need / GIB:.1f} GiB free")
     return vn_control.open_run(si, argv, Run)
 

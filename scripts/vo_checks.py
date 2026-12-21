@@ -83,6 +83,11 @@ LINES: tuple[str, ...] = tuple(TABLE)
 # The rows that run, fixed by the revision the permit pins. The owner declined L on 2026-12-20; H waits for a search
 # without the scale fault. Another roster is an amendment of the record, made before the claim.
 ON: tuple[str, ...] = ("M", "F")
+# Run level: every line collects with carried games (simple_rl --carry-games: no board drains, the games still on the
+# boards at a generation's end are played on by the next one), or none does, so the panel compares lines that pay the
+# first generation's extra plies alike. VO registers False; a run after it sets True in a commit before its claim, which
+# also needs vo_search.CARRY_BANDS (scripts/carry_checks.py has the audit, vn_control.resignation_rows the stop rule).
+CARRY_GAMES: bool = False
 # No pre-launch smoke was run, and none has passed. The coordinator waived it, for line F too, because its GPU jobs are this
 # run's first two ("The smoke is waived" in the record). The claim refuses when this is not True.
 SMOKE_WAIVED: bool = True
@@ -105,7 +110,8 @@ def admissible(table: dict[str, dict]) -> bool:
             and all(set(v["train"]) <= TRAIN_CHANGES and type(rate(v)) is float and 0 < rate(v) <= LR
                     and bool(v["collect"]) == bool(v["recorded"]) for v in table.values())
             and all(vo_search.tellable(v["collect"]) for v in table.values())
-            and all(k == CONTROL or v["source"] != CONTROL or v["collect"] or v["train"] for k, v in table.items()))
+            and all(k == CONTROL or v["source"] != CONTROL or v["collect"] or v["train"] for k, v in table.items())
+            and not any("carry_games" in v["collect"] for v in table.values()))  # run level: CARRY_GAMES
 
 
 def rate(line: dict) -> float:
@@ -113,8 +119,21 @@ def rate(line: dict) -> float:
 
 
 def line_settings(line: dict, collect: dict, train: dict) -> tuple[dict, dict]:
-    """(collect, train) settings every generation of a line records: its fork boundary's, plus the row's change."""
-    return {**collect, **line["collect"]}, {**train, **line["train"]}
+    """(collect, train) settings every generation of a line records: its fork boundary's, plus the row's change, with
+    carried games as the run sets them (``CARRY_GAMES``), whatever the boundary did."""
+    own = {k: v for k, v in collect.items() if k != "carry_games"}
+    return {**own, **line["collect"], **({"carry_games": True} if CARRY_GAMES else {})}, {**train, **line["train"]}
+
+
+def boundary_carry(parent: dict, table: dict[str, dict]) -> None:
+    """At the claim: a boundary that left unfinished games is forked only by a run that plays them on, and only by a
+    line that keeps the parent's search (their rows so far were searched under it, which vo_search.scale_shown would
+    read as this line's)."""
+    for line, p in parent["lines"].items():
+        left = read(Path(p["loop"]) / f"gen_{p['base']:04d}/collect/manifest.json").get("carried_games")
+        check(not left or CARRY_GAMES, f"line {line}: its boundary left unfinished games, which this run would drop")
+        check(not left or not table[line]["collect"],
+              f"line {line} changes the search at a boundary that left unfinished games searched under the old one")
 
 
 def expected_dataclasses(line: dict, parent: dict) -> dict:
@@ -463,6 +482,7 @@ def registered(si: dict) -> bool:
             and si["source"] == {k: v["source"] for k, v in table.items()}
             and si["lr"] == {k: rate(v) for k, v in table.items()}
             and si["bases"] == {k: p["lines"][k]["base"] for k in table} and si["origin"] == p["origin"]
+            and si.get("carry_games", False) is CARRY_GAMES
             and set(p["lines"]) == set(table) and all(p["lines"][k]["source"] == v["source"] for k, v in table.items()))
 
 
