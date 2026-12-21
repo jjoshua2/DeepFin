@@ -2,9 +2,10 @@
 
 **[Verdict on 2026-12-21](#verdict-on-2026-12-21): F − M reads CLEAR GAIN, and F becomes the main line.** At 256
 simulations and equal elapsed time (deciding, with the registered bound) F is ahead by +29.52 Elo [+8.67, +50.37]. At 100
-simulations (reported) it is +20.14 [−1.39, +41.66]: no clear gain and no harm. Both lines were played with F's own search,
-which is F's home. **The reported panel with the old search (`stock`) is pending.** If the gain does not hold there, it
-will be written down as a gain that holds only under F's own search.
+simulations (reported) it is +20.14 [−1.39, +41.66]: no clear gain and no harm. In this panel both lines played with the
+search that also played F's training games, which favours F. **The reported panel with the old search (`stock`) is
+pending.** [How it will be read](#how-the-stock-panel-will-be-read) was fixed after the deciding panel and before its own
+scores were read.
 
 **Launched 2026-12-20 21:53 as run `VO-20261220`; finished 2026-12-21 10:31, 96 generations; deciding panel read
 15:01.** Pin: main commit `c2f6a1d57d1928bb6825202d9b12af47609c3ce2`, the merge of #2060. F ran at `q_spread_floor` 2.0, a
@@ -711,19 +712,19 @@ registration differs:
 
 ## Verdict on 2026-12-21
 
-**CLEAR GAIN at 256 simulations, played with F's own search.** Line F, which collects with the corrected search, is ahead of the
-main line M by **+29.52 Elo [+8.67, +50.37]** at equal elapsed time. That is the deciding reading, in the `fixed` panel, with the
-registered bound `1.96 · sqrt(SE² + 50)` = ±20.85. The point minus the bound is above 0, and the reading at 100 simulations does
-not say HARM.
+**CLEAR GAIN at 256 simulations, with both lines playing F's own search**, the one that played F's training games. Line F, which
+collects with the corrected search, is ahead of the main line M by **+29.52 Elo [+8.67, +50.37]** at equal elapsed time. That is
+the deciding reading, in the `fixed` panel, with the registered bound `1.96 · sqrt(SE² + 50)` = ±20.85. The point minus the bound
+is above 0, and the reading at 100 simulations does not say HARM.
 
 **What the [registered table](#what-each-outcome-leads-to) says happens next** (`next_main_line` F, `basis` "clear gain"):
 
 - F becomes the main line, continued from its own last net, generation 447.
 - The fixed scale (`q_spread_floor` 2.0) becomes the default of later collects and panels. This record changes no code: the
-  collector's default is still 1e-8, so a later run must set 2.0 until that default is changed.
+  collector's defaults are still 1e-8 and, for the target batch, 0. A run that continues F must set 2.0 and 64 itself.
 
-**The `stock` panel is pending.** It plays the same two lines with the old search. It decides nothing. If the gain does not
-hold there, this verdict is written down as one that holds only under F's own search.
+**The `stock` panel is pending.** It plays the same two lines with the old search. It decides nothing, and it is read by the
+[rule below](#how-the-stock-panel-will-be-read).
 
 | F − M | Generations, F / M | 256 simulations, against 1,024 nodes | Word | 100 simulations, against `UCI_Elo` 2500 | Word |
 |---|---|---:|---|---:|---|
@@ -748,6 +749,28 @@ Every reading has 1,600 opening pairs a side. The four blocks each compare one n
 **Pilot** (openings 1800–1999, 400 games a net, the last generation of each line). The start rungs were too easy for F: it
 scored 0.711 against 768 nodes and 0.836 against `UCI_Elo` 2350, above the band's 0.70. One rung up both lines were in band:
 F / M 0.639 / 0.571 against 1,024 nodes and 0.699 / 0.669 against 2500. No pilot game is in the panel.
+
+### How the `stock` panel will be read
+
+**Added on 2026-12-21, after the deciding panel was read and before `stock` was.** The panel was being played when this was
+written, and its scores had not been read. Only the opponent that its pilot had chosen for 100 simulations was known. The
+registration says that a verdict that holds only under F's own search is written down as that, but not what counts as holding.
+The coordinator set it now. The reading is the same as in the `fixed` panel: F − M at 256 simulations, at equal elapsed time, with
+the same bound.
+
+| F − M in `stock` | What is written down |
+|---|---|
+| CLEAR GAIN | the gain holds under the old search as well |
+| NO CLEAR GAIN, point above 0 | not resolved under the old search |
+| NO CLEAR GAIN, point at or below 0 | holds only under F's own search |
+| HARM | holds only under F's own search |
+| UNREAD | no reading was taken |
+
+- **None of these changes the main line.** As registered, `stock` decides nothing.
+- **"Not resolved" is a likely result even if the gain is real there.** At a true lead of +20 Elo this bound reads CLEAR GAIN only
+  about half of the time (47%).
+- **The two panels cannot be compared at 100 simulations.** `stock` plays those cells against `UCI_Elo` 2350, and `fixed` played
+  them against 2500.
 
 ### The proof that F's search acted
 
@@ -785,7 +808,8 @@ F-400 against 339.6 s for M-400, 46 s more. Undisturbed it is 23 s, nearly all o
 every generation was slow. The worst was F-406 with 1,428 s, and generations 409 and 410 took 935 to 1,090 s in both lines. The GPU
 gate refused 32 starts, before eight different generations, and each refusal names another process on the GPU. The refusals
 and the waits after them took 21 minutes. As registered, that time is in no match. Generations 433–438 and F-442 were
-somewhat slower too; the files do not say why. Every search has a fixed number of simulations, so a slower clock changes no game's
+somewhat slower too. The files do not say why; [file moves on the disk](#confounds-and-limits-of-this-reading) are one
+possible cause. Every search has a fixed number of simulations, so a slower clock changes no game's
 search budget.
 
 **How the equal-time match treated this.** It counts the whole time of every generation, slowed or not. The lines alternate, so
@@ -828,6 +852,11 @@ nearly one move, and far from the net's prior. With the fixed scale the kept mov
 target is softer, and it stays closer to the prior. F learns from milder corrections, and in this panel it plays better. That fits the diagnosis that
 small, noisy value differences overruled the policy. It does not prove it: no test here separates the cause.
 
+**One stored number does not fit this story.** Measured against the average value of the root's search, instead of the
+net's own value, F's kept move does not stand out less than M's. The difference is 0.168 for F and 0.156 for M, and F's is higher in 48
+of 48 generations. F's kept move has a lower value than M's (0.031 against 0.064), but its root average is lower still (−0.138
+against −0.092). Why was not looked into.
+
 - **The losses do not compare the nets.** Each is measured on the line's own new games, against its own targets. F's lower
   policy loss follows from a target closer to its prior. F's higher value loss is on games with more draws and
   fewer resignations. Whether F's value head is worse on common positions was not measured.
@@ -850,8 +879,9 @@ wrong, which means that the side that would have resigned did not lose:
 
 - **F's rate is higher, by 0.49 points [+0.20, +0.78].** Generation 447 alone reads 2.5% against 0.4%. That is one generation of about
   250 games a line, not the lines' rates.
-- **No generation's rate was above 5%.** The warning compares the upper limit with 5%, and 7 wrong games in 260 are enough. At F's
-  rate that happens by chance in about one generation in seven; it happened in 9 of 48.
+- **No generation's rate was above 5%.** The warning compares the upper limit with 5%. Six wrong games are enough at 230 to 256
+  games played on, and seven at 257 to 283. With F's real counts and its pooled rate, chance alone gives a warning in about one
+  generation in six, or 8 of 48. It happened in 9.
 - **Most of the difference is where the value stands when a game is resigned.** At the same value the two lines are wrong nearly
   equally often: 3.9% (F) and 3.8% (M) between −0.90 and −0.92, 0.2% for both at −0.98 and below. But 46% of F's triggers are at −0.98
   or below, against 59% of M's. This mix explains about 60% of the difference.
@@ -870,7 +900,8 @@ wrong, which means that the side that would have resigned did not lose:
 - **`verify`** exited 0 (output sha256 `4cf0f886…0182`), before the panel started.
 - **First generations.** M-400 and F-400 were as registered in every row of [the table](#first-generations-read-as-the-smoke).
   Every later generation passed the same checks.
-- **The pin is older than `F_TOPK`.** That setting came to main later (#2070). At its value of 16 it changes nothing. The
+- **The pin is older than `F_TOPK`.** That setting came to main (#2070) after the pin was made and two
+  hours before the launch. At its value of 16 it changes nothing. The
   proof of the width is read only when a line changes it, so it was not part of this run.
 - **Panel.** The operator's block is byte-identical to the registered one. It ran once, 10:43–15:01, exit 0; decision
   sha256 `d2d0c544338218ee35dfb513083002ee80c2ff7449e018f3e07dfdd12ed79bec`. All 96 panel cells and 16 pilot cells are sealed, with
@@ -882,27 +913,43 @@ wrong, which means that the side that would have resigned did not lose:
   the job times and agrees.
 - **Free disk** fell from 113 GiB to 21 GiB by M-434 and rose again to 101.5 GiB by F-444, more than the run's own files explain. So other
   large files were written and removed on the run's disk while it ran, which the registration rules out. The floor of 10 GiB
-  was never reached, and no check failed.
+  was never reached, and no check failed. What it may have done to the time match is [below](#confounds-and-limits-of-this-reading).
 
 ### Confounds and limits of this reading
 
-- **The deciding panel is F's home.** Both lines play with the search that made F's training games. M's nets never saw it in
+- **The deciding panel uses F's own search.** Both lines play with the search that played F's training games. M's nets never saw it in
   training. This was registered, and it favours F. How much is not known until `stock` is read.
 - **The blocks spread widely.** At 256 the four differences run from +4 to +56. Openings alone would give an SD of about 16; it is
   21.8 (chi-square 5.6 on 3 degrees of freedom, not unusual). The registered bound already allows for this: it assumes an
   SD of 10.6 Elo on the mean, and the four blocks give 10.9. **But the margin is thin.** Without the third block (F-440 against
   M-446) the same rule would read +20.6 [−1.9, +43.1], no clear gain; without any one of the other three it still reads CLEAR
   GAIN. The two halves of the openings read +42.9 and +16.2. These cuts are exploratory.
+- **The clear word rests on the registered snapshot term.** The bound adds a fixed allowance (50 Elo²) for the difference between two
+  nets of one line, an estimate from an earlier run. The four block differences alone, with 3 degrees of freedom, would give about
+  [−5, +64], which includes zero. Their spread is close to what the bound assumes; that interval is wider because four blocks are few.
+- **Large files were moved on the run's disk, and that may have cost time.** Time decides which nets are read, so it matters even
+  though no check failed.
+  - *What was seen.* A generation normally takes about 0.6 GiB. Free disk changed by −15.5 GiB during M-433, +14.7 during F-434, +21.6
+    during F-435 and +11.1 during M-438. In most jobs from M-435 to F-438 the time outside collecting and learning was 98 to
+    151 s, against about 66 s undisturbed. The two fit in time. That is not proof, and the fit is loose: M-438 itself was
+    not slow, nor were M-443 and F-443, during which 20 and 12 GiB were freed. Another GPU job was also running just before M-439.
+  - *What that slowdown did to the match, whatever caused it.* Generations 433–438 took about as much extra time in both lines:
+    303 s for M and 272 s for F above their undisturbed pace. Up to the matched nets it is 339 s for M (433–447) and 256 s for F
+    (433–441). The net effect is 82 s in F's favour, less than a quarter of one generation. With 433–447 at the undisturbed pace the
+    rule still names F-441.
+  - *The larger slowdown went the other way.* Free disk also fell by 10 GiB during F-405 and by 29 GiB from M-415 to M-417, among
+    or next to the generations slowed by GPU jobs. With 405–416 at the undisturbed pace the rule names F-444 instead of F-441, so
+    that slowdown worked against F.
 - **Two settings changed at once**: the fixed scale and the batch of 64. The run does not say which one helped.
 - **F's games differ in more than their targets.** They are resigned less often, drawn more often and slightly longer.
 - **One run, one seed, one fork a line.** Stockfish is the only opponent, at two settings that are not on one Elo scale. The panel
-  openings are VN's. The snapshot term in the bound is an earlier run's estimate.
+  openings are VN's.
 - **The rungs are not VN's** (1,024 nodes and 2500, against 768 and 2350), and VN's panel played the old search. The scores here
   cannot be set beside VN's to read M's pace.
 
 ### What this does not show
 
-- **That F is stronger under the old search.** The `stock` panel will say.
+- **That F is stronger under the old search.** The `stock` panel looks at that, by [the rule above](#how-the-stock-panel-will-be-read).
 - **A clear gain at 100 simulations.** At equal time it is not resolved there. Only the equal-generation reading is clear at both
   depths, and it ignores F's cost.
 - **That the lead grows.** At 256 it is +29.5 at F's 441 and +30.8 at F's 447. The difference between the two is far inside the error.
