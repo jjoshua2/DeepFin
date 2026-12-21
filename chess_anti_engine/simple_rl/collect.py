@@ -55,6 +55,7 @@ from chess_anti_engine.simple_rl.common import (
 )
 from chess_anti_engine.simple_rl.dup_sketch import sketch_path
 from chess_anti_engine.simple_rl.openings import load_lines
+from chess_anti_engine.simple_rl.phase_stamps import stamp
 from chess_anti_engine.simple_rl.stockfish_opponent import (
     DEFAULT_BLOCK_GAMES,
     SUMMARY,
@@ -2284,6 +2285,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
         search = cfg["search"]
         enable_search_heads_only(model, volatility=bool(search.volatility_q_scale or search.volatility_fpu))
     evaluator = _evaluator(model, settings)
+    stamp("collect_net_ready", generation=generation, proc=spec.proc, procs=settings.collect_procs)
 
     pending: dict[int, list[Any]] = {}
     buffered: list[Any] = []
@@ -2373,6 +2375,13 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     # the resign rule its tracker holds, and what the finished games did.
     resign_seen: dict[str, Any] = {"tracker_config": None, "resigned": 0, "triggered": 0, "played_out": 0}
     playing_state: list[Any] = [None]
+    first_move = [False]
+
+    def on_timing(key: str, _seconds: float) -> None:
+        # play_batch reports "network" after each network turn: the first one stamps this process's first move.
+        if key == "network" and not first_move[0]:
+            first_move[0] = True
+            stamp("collect_first_move", generation=generation, proc=spec.proc, procs=settings.collect_procs)
 
     def on_state_ready(state: Any) -> None:
         tracker = getattr(state, "resign", None)
@@ -2494,6 +2503,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 curriculum_stockfish=opponent_pool, carry=carry,
                 target_games=len(openings) if carry is None else n_games, on_game_complete=on_samples, on_game_provenance=on_game,
                 fen_dole_queue=queue, pause_fn=gate, game_rng_base=seed, doled_game_indices=rng_indices,
+                on_timing=on_timing,
                 game_journal=None if settings.sf_opponent_one_in or carry is not None else journal.write,
                 forced_prefixes=forced,
                 # With carried games the play never drains: <run>/STOP acts once this generation is finished.
@@ -3131,6 +3141,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                   "openings", flush=True)
     if done:
         print(f"[simple_rl] generation {generation}: keeping finished collect process(es) {sorted(done)}", flush=True)
+    stamp("collect_started", generation=generation)
     t0 = time.perf_counter()
     trajectory = []
     if settings.sf_opponent_one_in:
@@ -3148,6 +3159,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             "dealt, every dealt game finished and committed; remove STOP and rerun to continue at the next "
             "dole index (the collect is not sealed)")
     wall = time.perf_counter() - t0
+    stamp("collect_played", generation=generation)
     records = [done[p] for p in sorted(done)]
     # Include finished processes kept on resume. A missing legacy field means full heads.
     if any(r.get("search_heads_only_realised", False) is not settings.search_heads_only for r in records):
@@ -3335,6 +3347,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # Recorded in the manifest -- unless it was damaged: then the manifest holds only why, so the record stays.
     if not any(m.get("earlier_record_unreadable") == MOVED_ASIDE for m in recorded):
         (gen_dir / MOVED_ASIDE).unlink(missing_ok=True)
+    stamp("collect_sealed", generation=generation)
     return stats
 
 

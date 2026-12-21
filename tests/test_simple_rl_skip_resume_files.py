@@ -27,7 +27,8 @@ KEPT = sorted((learn.MODEL_FILE, "metrics.json", learn.SNAPSHOT_RECORD))
 
 def _phase(run: dict[str, Path], name: str, monkeypatch: pytest.MonkeyPatch, *, resume_files: bool
            ) -> tuple[dict[str, Any], Path, list[list[str]]]:
-    """One phase with a snapshot at update 3: (summary, run dir, the snapshot dir's files right after each write)."""
+    """One phase with a snapshot at update 3, mirroring drawn from the sampler's RNG and an EMA, as a run
+    trains: (summary, run dir, the snapshot dir's files right after each write)."""
     d = _fresh_run(run, name)
     real = learn.write_snapshot
     seen: list[list[str]] = []
@@ -39,7 +40,9 @@ def _phase(run: dict[str, Path], name: str, monkeypatch: pytest.MonkeyPatch, *, 
 
     monkeypatch.setattr(learn, "write_snapshot", spy)
     summary = learn.train_generation(run_dir=d, generation=1, init_checkpoint=run["ckpt"], prev_trainer_checkpoint=None,
-                                     settings=_settings(run, snapshot_updates=(3,)), resume_files=resume_files)
+                                     settings=_settings(run, snapshot_updates=(3,), mirror_prob=0.5,
+                                                        weight_average="ema"),
+                                     resume_files=resume_files)
     monkeypatch.setattr(learn, "write_snapshot", real)
     return summary, d, seen
 
@@ -105,9 +108,11 @@ def test_an_old_or_damaged_record_is_refused_either_way(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="after the seal"):
         learn.check_sealed_snapshot_record(d, resume_files=True)
     (d / learn.RESUME_STATE).unlink()
-    (d / learn.SNAPSHOT_RECORD).write_text(json.dumps({**record, "update": 126}))
-    with pytest.raises(ValueError, match="checksum"):
-        learn.check_sealed_snapshot_record(d, resume_files=True)
+    # Fields no other clause reads (the last two), so only the checksum comparison can see the change.
+    for change in ({"update": 126}, {"resume_key": "another"}, {"files": {"model.pt": {"sha256": "1" * 64}}}):
+        (d / learn.SNAPSHOT_RECORD).write_text(json.dumps({**record, **change}))
+        with pytest.raises(ValueError, match="checksum"):
+            learn.check_sealed_snapshot_record(d, resume_files=True)
 
 
 class _Anything(dict):
