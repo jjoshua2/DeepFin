@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import threading
+import time
+from collections.abc import Callable
 from typing import Any, cast
 from unittest.mock import MagicMock
 
 import chess
 import pytest
 
+import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.position import Position
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import (
@@ -147,10 +150,51 @@ def test_close_refuses_live_worker_and_quit_is_terminal(held_engine, capsys):
     worker.close.assert_called_once()
 
 
+class _HeldTimer:
+    """A `threading.Timer` that records how the engine uses it and never fires.
+
+    The engine arms one for a real phase with ``deadline.remaining_ms()``; under
+    `_ponder_engine`'s fake clock that is ~29 ms of *wall* time, so a real timer
+    set the phase's stop event whenever the search thread was descheduled that
+    long between arming and cancelling it (1 run in 5 on one contended core)."""
+
+    def __init__(self, interval: float, function: Callable[[], object]) -> None:
+        self.interval, self.function = interval, function
+        self.name, self.daemon = "", False
+        self.started = self.cancelled = self.joined = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def join(self, timeout: float | None = None) -> None:
+        del timeout
+        self.joined = True
+
+
+class _HeldTimers:
+    """engine.py's `threading`, with `Timer` replaced by `_HeldTimer` (each one kept in ``armed``)."""
+
+    def __init__(self) -> None:
+        self.armed: list[_HeldTimer] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(threading, name)
+
+    def Timer(self, interval: float, function: Callable[[], object]) -> _HeldTimer:
+        timer = _HeldTimer(interval, function)
+        self.armed.append(timer)
+        return timer
+
+
 def _ponder_engine(monkeypatch, *, advance_ms=0):
     monkeypatch.setattr("chess_anti_engine.uci.engine._JOIN_TIMEOUT_S", 0.005)
     now = [100.0]
     monkeypatch.setattr("chess_anti_engine.uci.engine.time.monotonic", lambda: now[0])
+    timers = _HeldTimers()
+    monkeypatch.setattr(engine_module, "threading", timers)
     entered, release = threading.Event(), threading.Event()
     worker = MagicMock()
     calls: list[dict[str, Any]] = []
@@ -182,7 +226,7 @@ def _ponder_engine(monkeypatch, *, advance_ms=0):
     assert entered.wait(1)
     assert engine._pending_real_limits is not None
     worker.advance_root.reset_mock()
-    return engine, worker, now, release, calls
+    return engine, worker, now, release, calls, timers
 
 
 def _join(engine, release):
@@ -195,7 +239,7 @@ def _join(engine, release):
 
 
 def test_ponderhit_charges_drain_and_advance_time_from_first_hit(monkeypatch):
-    engine, _worker, now, release, calls = _ponder_engine(monkeypatch, advance_ms=30)
+    engine, _worker, now, release, calls, timers = _ponder_engine(monkeypatch, advance_ms=30)
     try:
         engine.dispatch(CmdPonderHit())
         now[0] += 0.01
@@ -209,11 +253,17 @@ def test_ponderhit_charges_drain_and_advance_time_from_first_hit(monkeypatch):
     assert 69 <= deadline.elapsed_ms() <= 71
     assert not calls[1]["stop_event"].is_set()
     assert calls[1]["board"].turn == chess.WHITE
+    # The real phase armed one deadline timer for what was left of its clock,
+    # bound to its own stop event, and cancelled and joined it when it ended.
+    [timer] = timers.armed
+    assert 0.028 <= timer.interval <= 0.030
+    assert timer.function == calls[1]["stop_event"].set
+    assert (timer.started, timer.cancelled, timer.joined) == (True, True, True)
 
 
 @pytest.mark.parametrize("reason", ["stop", "deadline"])
 def test_ponder_transition_does_not_start_real_search_when_cancelled_or_expired(monkeypatch, reason, capsys):
-    engine, worker, now, release, calls = _ponder_engine(monkeypatch)
+    engine, worker, now, release, calls, timers = _ponder_engine(monkeypatch)
     try:
         engine.dispatch(CmdPonderHit())
         if reason == "stop":
@@ -223,6 +273,7 @@ def test_ponder_transition_does_not_start_real_search_when_cancelled_or_expired(
     finally:
         _join(engine, release)
     assert len(calls) == 1
+    assert timers.armed == []   # no real phase, so no deadline timer
     worker.advance_root.assert_not_called()
     output = capsys.readouterr().out
     real_board = chess.Board()
@@ -241,7 +292,7 @@ def test_ponder_transition_does_not_start_real_search_when_cancelled_or_expired(
 
 
 def test_stop_during_root_advance_survives_phase_event_replacement(monkeypatch):
-    engine, worker, _now, release, calls = _ponder_engine(monkeypatch)
+    engine, worker, _now, release, calls, _timers = _ponder_engine(monkeypatch)
     advancing, finish_advance = threading.Event(), threading.Event()
 
     def advance(_board, _moves):
@@ -262,7 +313,7 @@ def test_stop_during_root_advance_survives_phase_event_replacement(monkeypatch):
 
 
 def test_root_advance_can_exhaust_ponderhit_budget(monkeypatch, capsys):
-    engine, worker, _now, release, calls = _ponder_engine(monkeypatch, advance_ms=150)
+    engine, worker, _now, release, calls, _timers = _ponder_engine(monkeypatch, advance_ms=150)
     engine.dispatch(CmdPonderHit())
     _join(engine, release)
     assert len(calls) == 1
@@ -355,7 +406,7 @@ def test_quit_during_actual_warmup_keeps_builder_ownership_until_drain(monkeypat
 
 
 def test_repeated_ponderhit_cannot_signal_the_replacement_cancel_event(monkeypatch):
-    engine, worker, _now, release, calls = _ponder_engine(monkeypatch)
+    engine, worker, _now, release, calls, _timers = _ponder_engine(monkeypatch)
     advancing, finish_advance = threading.Event(), threading.Event()
 
     def advance(_board, _moves):
@@ -396,7 +447,7 @@ def test_bare_position_ponderhit_releases_and_searches_same_real_board(monkeypat
     monkeypatch.setattr("chess_anti_engine.uci.engine._println", capture_into(lines))
     entered = threading.Event()
     calls = []
-    released = []  # held: whether ponderhit set the ponder phase's stop event
+    released = []  # held: (whether ponderhit set the ponder phase's stop event, when the wait returned)
     worker = MagicMock()
     worker.advance_root.return_value = True
 
@@ -405,7 +456,7 @@ def test_bare_position_ponderhit_releases_and_searches_same_real_board(monkeypat
         if len(calls) == 1:
             entered.set()
             if held:
-                released.append(kwargs["stop_event"].wait(5))
+                released.append((kwargs["stop_event"].wait(5), time.monotonic()))
         return _result(board)
 
     worker.run.side_effect = run
@@ -416,14 +467,17 @@ def test_bare_position_ponderhit_releases_and_searches_same_real_board(monkeypat
     thread = engine._search_thread
     assert thread is not None
     try:
+        hit_at = time.monotonic()
         engine.dispatch(CmdPonderHit())
         # Bounded by the condition, not by a tight clock: the go ends once its
         # real phase has answered (a 0.2 s join here failed on a loaded CI
         # runner). A ponderhit that does not release a held ponder phase leaves
-        # it waiting the full 5 s, seen in ``released``.
+        # it waiting the full 5 s, seen in ``released``; one that releases it
+        # only seconds later fails the generous latency bound below.
         thread.join(30)
         assert not thread.is_alive()
-        assert released == ([True] if held else [])
+        assert [ok for ok, _at in released] == ([True] if held else [])
+        assert all(at - hit_at < 2.0 for _ok, at in released), [at - hit_at for _ok, at in released]
         assert len(calls) == 2
         expected = chess.Board(fen) if fen is not None else chess.Board()
         assert calls[1]["board"].fen() == expected.fen()
