@@ -771,11 +771,28 @@ def test_shard_count_fits_the_target_and_the_full_suite_always_gets_every_shard(
                                        max((timings["xdist"].get(name, 0.0) for name in shard), default=0.0))
                    for shard in validate.assign_shards(files, timings, count))
 
-    count = validate.plan_shard_count(files, timings, scoped=True, target=200.0)
+    count = validate.plan_shard_count(files, timings, scoped=True, target=200.0, setup=0.0)
     assert longest(count) <= 200.0 < longest(count - 1)  # the fewest shards that fit
     assert 1 < count < validate.MAX_SHARDS
     assert validate.plan_shard_count(files[:2], timings, scoped=True, target=1.0) == 2  # never more than files
     assert validate.plan_shard_count([], timings, scoped=True) == 1
+
+
+@pytest.mark.parametrize(("serial", "unmeasured", "expected"), [
+    ([1000.0], 0, 1),  # one file cannot be split, however long
+    ([1000.0, *[5.0] * 9], 0, 1),  # one very long file: the rest is cheaper beside it than a second set-up
+    ([1000.0, *[30.0] * 9], 0, 2),  # ... until the rest is worth one; never ten shards that all wait for the long file
+    ([170.0], 0, 1), ([100.0, 79.0], 0, 1),  # fits the target: no second shard
+    ([100.0, 100.0], 0, 2), ([90.0] * 40, 0, 8),  # longest + set-ups: 925 at 7, 890 at 8, 945 at 9, 910 at 10
+    ([], 0, 1), ([], 40, 1),  # no timing at all: a second a file
+    ([100.0] * 3, 9, 4),  # a file without a timing counts as the median, so the twelve plan like twelve of 100 s
+])
+def test_a_shard_is_added_only_while_it_shortens_the_longest_by_more_than_its_set_up(
+    serial: list[float], unmeasured: int, expected: int,
+) -> None:
+    timings = {"serial": {f"tests/test_{index}.py": seconds for index, seconds in enumerate(serial)}, "xdist": {}}
+    files = [*timings["serial"], *(f"tests/test_new_{index}.py" for index in range(unmeasured))]
+    assert validate.plan_shard_count(files, timings, scoped=True) == expected
 
 
 def test_every_test_that_reads_the_records_is_in_the_records_suite() -> None:

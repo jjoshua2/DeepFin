@@ -37,6 +37,7 @@ RUNS_PROGRAMS_TO_THE_END = frozenset({
     "test_position_api.py",
     "test_repair_corpus_history.py",
     "test_simple_rl_collect_damage.py",
+    "test_simple_rl_collect_damage_records.py",
     "test_simple_rl_retarget.py",
 })
 # Load-sensitive files the rule does not reach: they race threads against
