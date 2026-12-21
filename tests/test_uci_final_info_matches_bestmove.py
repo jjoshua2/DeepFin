@@ -554,7 +554,7 @@ def _hanging_worker(head: str, release: threading.Event) -> Any:
         kw["info_cb"](nodes=64, elapsed_ms=3, score_cp=5, pv=(head,), tbhits=0,
                       score_mate=None, multipv=None, wdl=None)
         release.wait(10)
-        move = next(iter(root.legal_moves)).uci()
+        move = next(iter(board_of(root).legal_moves)).uci()
         return SearchResult(move, None, 8, (move,), 0)
 
     worker.run.side_effect = hang
