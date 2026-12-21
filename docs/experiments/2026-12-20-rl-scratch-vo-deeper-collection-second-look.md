@@ -803,6 +803,10 @@ does not change because of this: the `fixed` panel had already made F the main l
 - **F moved ahead; M's progress is not resolved.** `stock` has the search, the opponents and the openings of VN's panel, so the main line's
   pace can be read, as [registered](#deciding-yardstick) (it decides nothing). M's 444–447 minus VN's M 396–399 is −0.4 [−21.2, +20.3] at
   256 and +12.0 [−9.3, +33.3] at 100. F's 438–441 minus the same four is +40.4 [+19.2, +61.6] and +36.5 [+15.0, +58.1].
+  - **This does not show that the old search had stopped gaining.** A true gain of about +20 in these 48 generations still fits the
+    interval at 256. The point also depends on which of VN's nets are used: against 394–397 it is +9.3 [−11.7, +30.3], and against all six
+    of 394–399 about +4. At 100 it is +12.0 against the registered four and +3.5 against 394–397.
+  - **F's reading against VN's four was not registered.** It uses the same games of F as the table above, so it is not a further confirmation.
 - **Validity.** The same operator's block ran once, 15:01–18:23, exit 0; decision sha256
   `c098c541ab926b0749947169bd029270a4473364939dfa4c7073bcacc13f3442`. All 64 panel cells and 8 pilot cells are sealed, with no refusal at the
   gate. 12,800 panel games, all finished (7,556 by the rules, 5,244 by tablebase). Match time 1.07 h (100) and 1.72 h (256) against 2.4 h
