@@ -9,7 +9,7 @@ import shutil
 import tarfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 from collections.abc import Generator
 
@@ -1418,17 +1418,23 @@ def validate_array_declarations(
                 )
 
 
-def validate_active_optional_values_present(arrs: Mapping[str, Any]) -> None:
+def validate_active_optional_values_present(
+    arrs: Mapping[str, Any], *, content: Collection[str] | None = None,
+) -> None:
     """Reject active optional flags whose promised value array is absent.
 
     Declaration validation must remain metadata-only because upload callers
     apply their size limits only after the lazy loader returns. Exact-epoch
     planning needs the stronger content check before training, so scan orphan
     flags here in bounded slices instead of materializing a whole vector.
+    ``content`` (None: every flag) limits the scan to the flags it names; see
+    :func:`validate_arrays`.
     """
     max_scan_rows = 65_536
     for spec in _OPTIONAL_FIELD_SPECS:
         if spec.flag not in arrs or spec.arr in arrs:
+            continue
+        if content is not None and spec.flag not in content:
             continue
         flag = arrs[spec.flag]
         rows = int(_shape_of(flag)[0])
@@ -1579,33 +1585,67 @@ def shard_meta_violations(meta: dict[str, Any], *, positions: int) -> list[str]:
     return out
 
 
-def validate_arrays(arrs: dict[str, np.ndarray]) -> None:
+_F16_EXPONENT = np.uint16(0x7C00)
+_FINITE_SCAN = 1 << 20
+
+
+def all_finite(a: np.ndarray) -> bool:
+    """``np.isfinite(a).all()``. A float16 value is NaN/Inf exactly when its five exponent bits are all set, so float16
+    arrays are scanned as bits in 1 Mi-element slices (several times faster than ``np.isfinite`` on float16, which
+    has no vector loop, and without an array-sized temporary)."""
+    a = np.asarray(a)
+    if a.dtype != np.float16:
+        return bool(np.isfinite(a).all())
+    bits = np.ascontiguousarray(a).reshape(-1).view(np.uint16)
+    for start in range(0, bits.size, _FINITE_SCAN):
+        if bool(((bits[start:start + _FINITE_SCAN] & _F16_EXPONENT) == _F16_EXPONENT).any()):
+            return False
+    return True
+
+
+def validate_arrays(arrs: dict[str, Any], *, content: Collection[str] | None = None) -> None:
+    """Declaration (shape/dtype) checks on every array, then content checks.
+
+    ``content=None`` checks the content of every array. Otherwise only the
+    content checks that read a field named in ``content`` run -- every one of
+    them, with the flag arrays they need read as well -- and ``arrs`` may hold
+    lazy (zarr) arrays for the other fields: those are only asked for their
+    shape and dtype, never decoded. This is the lean read of
+    ``collect.gather_rows`` / ``collect.load_shard``, which decode only the
+    fields they return.
+    """
     validate_array_declarations(arrs)
 
-    x = np.asarray(arrs["x"])
-    policy = np.asarray(arrs["policy_target"])
-    wdl = np.asarray(arrs["wdl_target"])
+    def checked(name: str) -> bool:
+        return content is None or name in content
 
-    policy_size = int(policy.shape[1])
-    if not np.isfinite(x).all():
-        raise ValueError("x contains NaN/Inf")
-    if not np.isfinite(policy).all():
-        raise ValueError("policy_target contains NaN/Inf")
-    if (policy < -1e-6).any():
-        raise ValueError("policy_target contains negative values")
-  # fp32 accumulation of fp16 inputs is plenty for a non-positive-sum check
-  # and avoids a full f64 upcast (~2x faster, half the memory on f16 shards).
-    row_sums = policy.sum(axis=1, dtype=np.float32)
-    if (row_sums <= 0).any():
-        raise ValueError("policy_target has rows with non-positive sum")
-    wdl_i = wdl.astype(np.int64, copy=False)
-    if ((wdl_i < 0) | (wdl_i > 2)).any():
-        raise ValueError("wdl_target out of range")
+    policy_shape = _shape_of(arrs["policy_target"])
+    policy_size = int(policy_shape[1])
+    n = int(_shape_of(arrs["x"])[0])
+    x_planes = int(_shape_of(arrs["x"])[1])
+    if checked("x"):
+        x = np.asarray(arrs["x"])
+        if not all_finite(x):
+            raise ValueError("x contains NaN/Inf")
+    if checked("policy_target"):
+        policy = np.asarray(arrs["policy_target"])
+        if not all_finite(policy):
+            raise ValueError("policy_target contains NaN/Inf")
+        if (policy < -1e-6).any():
+            raise ValueError("policy_target contains negative values")
+      # fp32 accumulation of fp16 inputs is plenty for a non-positive-sum check
+      # and avoids a full f64 upcast (~2x faster, half the memory on f16 shards).
+        row_sums = policy.sum(axis=1, dtype=np.float32)
+        if (row_sums <= 0).any():
+            raise ValueError("policy_target has rows with non-positive sum")
+    if checked("wdl_target"):
+        wdl_i = np.asarray(arrs["wdl_target"]).astype(np.int64, copy=False)
+        if ((wdl_i < 0) | (wdl_i > 2)).any():
+            raise ValueError("wdl_target out of range")
 
-    n = int(x.shape[0])
-    validate_active_optional_values_present(arrs)
+    validate_active_optional_values_present(arrs, content=content)
     for value_name, flag_name in POLICY_INDEX_FIELDS:
-        if value_name not in arrs:
+        if value_name not in arrs or not checked(value_name):
             continue
         idx = np.asarray(arrs[value_name]).astype(np.int64, copy=False)
         if idx.shape != (n,):
@@ -1624,15 +1664,15 @@ def validate_arrays(arrs: dict[str, np.ndarray]) -> None:
         flag_present = spec.flag in arrs
         value_present = spec.arr in arrs
 
-        if flag_present:
+        if flag_present and checked(spec.flag):
             flag = np.asarray(arrs[spec.flag])
             if flag.ndim != 1 or flag.shape[0] != n:
                 raise ValueError(f"{spec.flag} must be (N,) matching x")
 
-        if value_present:
+        if value_present and checked(spec.arr):
             value = np.asarray(arrs[spec.arr])
             if spec.arr == "x_lc0_root":
-                expected_tail: tuple[int, ...] = (int(x.shape[1]), 8, 8)
+                expected_tail: tuple[int, ...] = (x_planes, 8, 8)
             elif spec.arr in POLICY_SIZED_FIELDS:
                 expected_tail = (policy_size,)
             else:
@@ -1642,7 +1682,7 @@ def validate_arrays(arrs: dict[str, np.ndarray]) -> None:
                 raise ValueError(
                     f"{spec.arr} shape mismatch: expected {expected_shape}, got {value.shape}",
                 )
-            if np.issubdtype(value.dtype, np.floating) and not np.isfinite(value).all():
+            if np.issubdtype(value.dtype, np.floating) and not all_finite(value):
                 raise ValueError(f"{spec.arr} contains NaN/Inf")
             if spec.arr in _OPTIONAL_DISTRIBUTION_FIELDS and flag_present:
                 active_rows = np.asarray(arrs[spec.flag]) != 0

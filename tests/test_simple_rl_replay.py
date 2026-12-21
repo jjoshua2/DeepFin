@@ -600,8 +600,7 @@ def test_replay_checks_each_windows_step_ratio_within_tolerance(replayed: dict[s
 
 def test_replay_gathers_diagnostic_rows_once_and_rechecks_the_seals(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from chess_anti_engine.replay import shard
-    from chess_anti_engine.simple_rl import learn
+    from chess_anti_engine.simple_rl import collect, learn
     from tests.simple_rl_helpers import tiny_model
 
     src = _source_run(tmp_path, 2)
@@ -620,15 +619,14 @@ def test_replay_gathers_diagnostic_rows_once_and_rechecks_the_seals(
 
     expected = diagnostic(None)
     loaded = []
-    original = shard.load_shard_arrays
+    original = collect.read_shard_fields   # gather_rows' one shard read; it always content-validates what it reads
 
-    def counted(path: Path, **kwargs: Any) -> Any:
-        assert kwargs["validate"]
-        assert not kwargs["lazy"]
+    def counted(path: Path, keys: tuple[str, ...] | None, *rest: Any) -> Any:
+        assert keys is not None   # the window's fields, not the whole shard
         loaded.append(path)
-        return original(path, **kwargs)
+        return original(path, keys, *rest)
 
-    monkeypatch.setattr(shard, "load_shard_arrays", counted)
+    monkeypatch.setattr(collect, "read_shard_fields", counted)
     samples: rp.TrainedRows = {}
     train, _, _, ids = learn.load_window(run, 2, settings, replay_samples=samples)
     assert len(loaded) == 2
