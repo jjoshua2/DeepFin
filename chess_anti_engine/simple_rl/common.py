@@ -57,6 +57,9 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "short_value_horizons": "",
     # Before the key every collect searched with the C default batch (SearchConfig.gumbel_target_batch 0).
     "gumbel_target_batch": 0,
+    # Before the keys every collect descended below the root by the Gumbel rule from the running mean; c_puct and
+    # fpu_reduction are GumbelConfig's own defaults, which nothing read while full_tree was True.
+    "interior_raw_value": False, "full_tree": True, "c_puct": 2.5, "fpu_reduction": 1.2,
     # Before the key every collect played its games to their end.
     "carry_games": False,
 }
