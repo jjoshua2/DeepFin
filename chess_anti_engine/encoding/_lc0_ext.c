@@ -246,11 +246,10 @@ static PyObject* py_legal_move_policy_indices(PyObject *self, PyObject *args) {
  * (v2_threats), 67 (v3_checks), 69 (v3_xray), 65 (v3_see), or 71
  * (v3_passers).
  *
- * Write into a caller-owned buffer of (112+n_extra)*64 floats. The buffer is
- * zeroed first: fill helpers only set 1.0 on active planes, matching
- * PyArray_ZEROS + fill used by the single-board encode_full path. */
+ * Write into a caller-owned buffer of (112+n_extra)*64 floats. Every fill
+ * helper writes every element of its planes, so the buffer needs no zeroing
+ * (the same full-write encoders the C search uses). */
 static void cboard_encode_full_into(const CBoard *b, float *out, int hist_mode, int n_extra) {
-    memset(out, 0, (size_t)(112 + n_extra) * 64 * sizeof(float));
     if (hist_mode == 2)
         cboard_fill_lc0_112_root_legacy_meta(b, out);
     else if (hist_mode == 1)

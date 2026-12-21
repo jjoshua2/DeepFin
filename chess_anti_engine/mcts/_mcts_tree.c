@@ -1232,14 +1232,27 @@ static int32_t tree_find_child_action(const TreeData *t, int32_t node_id, int32_
  *        possibly-new leaf.
  *
  * Thread-safety: tree_expand internally takes tree_lock for each forced ply.
- * That's the only shared-state mutation. cb is caller-local. */
+ * That's the only shared-state mutation. cb is caller-local.
+ *
+ * legal_out (optional, 256 ints): on a 0 return, *n_legal_out is the count of
+ * cboard_legal_move_indices(cb, legal_out, unsorted) for the FINAL *cb -- the
+ * list this function already generated -- or -1 when it has none for that
+ * board (the depth cap ended the walk right after a push). The caller reuses
+ * it instead of generating the same list again for the transposition probe
+ * and the leaf's legal moves. */
 static int try_forced_collapse(TreeData *t,
                                 int32_t *leaf_id, CBoard *cb,
                                 int32_t *path_buf, int32_t *path_len,
-                                int depth_cap, int rep_rule, int root_ply) {
-    int legal_buf[256];
+                                int depth_cap, int rep_rule, int root_ply,
+                                int *legal_out, int *n_legal_out) {
+    int legal_local[256];
+    int *legal_buf = legal_out ? legal_out : legal_local;
+    if (n_legal_out) *n_legal_out = -1;
     for (int d = 0; d < depth_cap; d++) {
         int n = cboard_legal_move_indices(cb, legal_buf, /*sorted=*/0);
+        /* Every return below until the push leaves *cb as the board the list
+         * was generated for. */
+        if (n_legal_out) *n_legal_out = n;
         if (n != 1) return 0;
         if (*path_len >= MCTS_MAX_PATH) return 0;
         int32_t action = (int32_t)legal_buf[0];
@@ -1252,6 +1265,7 @@ static int try_forced_collapse(TreeData *t,
         int32_t child_id = tree_find_child_action(t, cur, action);
         if (child_id < 0) return 0;  /* expand-then-not-found = race; bail */
 
+        if (n_legal_out) *n_legal_out = -1;  /* *cb moves on: the list is stale */
         cboard_push_index(cb, action);
         path_buf[(*path_len)++] = child_id;
         *leaf_id = child_id;
@@ -1551,12 +1565,12 @@ static int stored_ensure_term_path_flat(StoredPrepState *s, int32_t need);
 static inline int32_t stored_append_leaf(StoredPrepState *s, TreeData *t,
                                          const CBoard *cb, int32_t leaf_id,
                                          const int32_t *path_buf, int32_t path_len,
-                                         int cache_ok);
+                                         int cache_ok,
+                                         const int *legal, int n_legal);
 static int32_t tree_gumbel_collect_leaf(const TreeData *t, int32_t root_id,
     int32_t forced_action, const GumbelSelectParams *sel,
     int32_t *path_buf, int32_t path_cap, uint64_t *interior_counts);
 static void cboard_encode_planes_into(const CBoard *b, float * restrict out, int n_extra);
-static void cboard_encode_planes_into_ex(const CBoard *b, float * restrict out, int n_extra, int feat_prezeroed);
 static void cboard_encode_planes_lc0_root_into(const CBoard *b, float * restrict out, int n_extra);
 static void cboard_encode_planes_lc0_root_legacy_meta_into(const CBoard *b, float * restrict out, int n_extra);
 /* Shared float32 mode dispatch: PUCT and Gumbel must encode the same leaf. */
@@ -2615,8 +2629,11 @@ static int32_t gss_prepare_batch(
          * tree at prior=1.0 per ply and advance to the first branching position
          * before NN eval. Saves an NN eval per collapsed ply on every future
          * sim through this subtree. */
+        int leaf_legal[256];
+        int n_leaf_legal = -1;  /* -1: not generated for this cb yet */
         if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len, 16,
-                                g->repetition_rule, root_ply)) {
+                                g->repetition_rule, root_ply,
+                                leaf_legal, &n_leaf_legal)) {
             /* Chain ended at a terminal; collapse already marked solved.
              * Backprop the terminal value the same way regular terminals do. */
             if (stored_append_terminal(s, path_buf, path_len,
@@ -2648,9 +2665,9 @@ static int32_t gss_prepare_batch(
             if (existing >= 0 && existing != leaf_id &&
                 __atomic_load_n(&t->expanded[existing], __ATOMIC_ACQUIRE)) {
                 tt_stat_bump(&g_tt_probe_hits);
-                int own_legal[256];
-                int n_own = cboard_legal_move_indices(&cb, own_legal, /*sorted=*/0);
-                if (!tt_donor_actions_match(t, existing, own_legal, n_own)) {
+                if (n_leaf_legal < 0)
+                    n_leaf_legal = cboard_legal_move_indices(&cb, leaf_legal, /*sorted=*/0);
+                if (!tt_donor_actions_match(t, existing, leaf_legal, n_leaf_legal)) {
                     /* Structural-key failure: this is the W1 ALARM. */
                     tt_stat_bump(&g_tt_reject);
                 } else if (!tt_donor_context_match(t, existing, &cb)) {
@@ -2727,7 +2744,9 @@ static int32_t gss_prepare_batch(
         }
 
         /* Save leaf for deferred encoding */
-        if (stored_append_leaf(s, t, &cb, leaf_id, path_buf, path_len, cache_ok) < 0) return -1;
+        if (stored_append_leaf(s, t, &cb, leaf_id, path_buf, path_len, cache_ok,
+                               n_leaf_legal >= 0 ? leaf_legal : NULL,
+                               n_leaf_legal) < 0) return -1;
         /* Keep later descents in this batch off the path we just committed. */
         if (vloss_w > 0) tree_apply_vloss_path(t, path_buf, path_len);
     }
@@ -3247,15 +3266,25 @@ static int stored_ensure_term_path_flat(StoredPrepState *s, int32_t needed) {
 
 /* Append one leaf to the stored prep state: record its CBoard, legal moves,
  * and search path into flat buffers, optionally cache the CBoard on the tree,
- * and bump n_leaves. Returns the leaf's slot index (pre-increment). */
+ * and bump n_leaves. Returns the leaf's slot index (pre-increment).
+ *
+ * `legal` (n_legal entries), when non-NULL, MUST be
+ * cboard_legal_move_indices(cb, ..., unsorted) -- the list the caller already
+ * generated for this exact board; NULL generates it here. */
 static inline int32_t stored_append_leaf(StoredPrepState *s, TreeData *t,
                                          const CBoard *cb, int32_t leaf_id,
                                          const int32_t *path_buf, int32_t path_len,
-                                         int cache_ok) {
+                                         int cache_ok,
+                                         const int *legal, int n_legal) {
     /* Compute legals into stack buffer first so we can grow capacity before
      * committing anything to s->*. On OOM, return -1 with s unchanged. */
-    int indices[256];
-    int count = cboard_legal_move_indices(cb, indices, /*sorted=*/0);
+    int local[256];
+    const int *indices = legal;
+    int count = n_legal;
+    if (!indices) {
+        count = cboard_legal_move_indices(cb, local, /*sorted=*/0);
+        indices = local;
+    }
 
     if (stored_ensure_legal_flat(s, s->legal_flat_used + count) < 0) return -1;
     if (stored_ensure_path_flat(s, s->path_flat_used + path_len) < 0) return -1;
@@ -3756,7 +3785,7 @@ static PyObject *walker_descend_puct(MCTSTreeObject *self, PyObject *args, int w
      * + advance leaf_id/cb in place. The path output array was already built
      * above; if we collapse, rebuild it. */
     if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len, 16,
-                            REPETITION_DRAW_ANY_TWOFOLD, 0)) {
+                            REPETITION_DRAW_ANY_TWOFOLD, 0, NULL, NULL)) {
         /* Chain hit terminal: same shape as the cboard_is_game_over branch. */
         Py_XDECREF(rel_arr);
         Py_DECREF(enc_arr);
@@ -5958,47 +5987,23 @@ static PyObject *MCTSTree_batch_wdl_to_q(MCTSTreeObject *self, PyObject *args) {
  */
 #define ENC_PLANES_MAX (112 + FEAT_EXTRA_V3_PASSERS)
 
-static void cboard_encode_planes_into_ex(const CBoard *b, float * restrict out, int n_extra, int feat_prezeroed) {
-    /* Targeted zeroing instead of a full memset.
-     * Planes 0-11: overwritten by bitboard_to_plane (handles zero BBs internally)
-     * Planes 12..12+hist*12-1: overwritten by history encoder
-     * Planes 12+hist*12..95: unused history — need zeroing
-     * Planes 96-99: castling planes — need zeroing (conditional fill)
-     * Plane 100: en-passant plane — need zeroing (conditional fill)
-     * Planes 101-102,111: overwritten by fill_lc0_112
-     * Planes 103-110: repetition planes — need zeroing (only 103 may be set)
-     * Planes 112..: feature planes — need zeroing (feat_bb_to_plane adds 1.0f) */
-    int hist = b->hist_len < CBOARD_HISTORY_MAX ? b->hist_len : CBOARD_HISTORY_MAX;
-    int first_unused_hist = (1 + hist) * 12;  /* plane index of first unused history */
-    if (first_unused_hist < 96) {
-        memset(out + first_unused_hist * 64, 0,
-               (96 - first_unused_hist) * 64 * sizeof(float));
-    }
-    /* Castling + en-passant planes 96-100 */
-    memset(out + 96 * 64, 0, 5 * 64 * sizeof(float));
-    /* Repetition planes 103-110 (8 planes) */
-    memset(out + 103 * 64, 0, 8 * 64 * sizeof(float));
-    /* Feature planes 112.. — skip when the caller hands us a freshly
-     * zeroed buffer (PyArray_ZEROS / bulk memset), the common batch case. */
-    if (!feat_prezeroed)
-        memset(out + 112 * 64, 0, (size_t)n_extra * 64 * sizeof(float));
-
+/* Every encoder below writes EVERY element of its (112 + n_extra) * 64 row:
+ * the lc0_112 fills and the feature planes write each plane in full, so no
+ * caller needs a pre-zeroed buffer and nothing memsets the row first (that
+ * memset was 18% of the C search's samples). A reused row therefore must not
+ * keep anything from the leaf encoded into it before -- the guard is
+ * tests/test_encode_full_write.py. */
+static void cboard_encode_planes_into(const CBoard *b, float * restrict out, int n_extra) {
     cboard_fill_lc0_112(b, out);
     cboard_compute_features_ext(b, out + 112 * 64, n_extra);
 }
 
-static void cboard_encode_planes_into(const CBoard *b, float * restrict out, int n_extra) {
-    cboard_encode_planes_into_ex(b, out, n_extra, /*feat_prezeroed=*/0);
-}
-
 static void cboard_encode_planes_lc0_root_into(const CBoard *b, float * restrict out, int n_extra) {
-    memset(out, 0, (size_t)(112 + n_extra) * 64 * sizeof(float));
     cboard_fill_lc0_112_root(b, out);
     cboard_compute_features_ext(b, out + 112 * 64, n_extra);
 }
 
 static void cboard_encode_planes_lc0_root_legacy_meta_into(const CBoard *b, float * restrict out, int n_extra) {
-    memset(out, 0, (size_t)(112 + n_extra) * 64 * sizeof(float));
     cboard_fill_lc0_112_root_legacy_meta(b, out);
     cboard_compute_features_ext(b, out + 112 * 64, n_extra);
 }
@@ -6006,8 +6011,7 @@ static void cboard_encode_planes_lc0_root_legacy_meta_into(const CBoard *b, floa
 static void cboard_encode_planes_bf16_into(const CBoard *b, uint16_t * restrict out, int n_extra) {
     float tmp[ENC_PLANES_MAX * 64];
     int n = (112 + n_extra) * 64;
-    memset(tmp, 0, (size_t)n * sizeof(float));
-    cboard_encode_planes_into_ex(b, tmp, n_extra, /*feat_prezeroed=*/1);
+    cboard_encode_planes_into(b, tmp, n_extra);
     for (int32_t i = 0; i < n; i++) {
         out[i] = float_to_bf16_bits(tmp[i]);
     }
@@ -8002,7 +8006,7 @@ static PyObject *py_batch_process_ply(PyObject *self, PyObject *args) {
         else if (input_history_lc0_root)
             cboard_encode_planes_lc0_root_into(cb, x_data + (size_t)i * (112 + n_extra) * 64, n_extra);
         else
-            cboard_encode_planes_into_ex(cb, x_data + (size_t)i * (112 + n_extra) * 64, n_extra, /*feat_prezeroed=*/1);
+            cboard_encode_planes_into(cb, x_data + (size_t)i * (112 + n_extra) * 64, n_extra);
         if (rel_out_data)
             cboard_compute_relations(cb, rel_out_data + (size_t)i * REL_ROW_BYTES);
 
@@ -8124,11 +8128,9 @@ static PyObject *py_batch_encode_146(PyObject *self, PyObject *args) {
     float *out_data = (float *)PyArray_DATA(out_arr);
 
     Py_BEGIN_ALLOW_THREADS
-    /* Zero entire buffer first — cboard_encode_146_into uses targeted zeroing
-     * that assumes some planes are pre-zeroed (current piece planes 0-11). */
-    memset(out_data, 0, (size_t)n * enc_row * sizeof(float));
+    /* The encoder writes every element of each row: no pre-zeroing. */
     for (int32_t i = 0; i < n; i++) {
-        cboard_encode_planes_into_ex(&boards[i], out_data + i * enc_row, n_extra, /*feat_prezeroed=*/1);
+        cboard_encode_planes_into(&boards[i], out_data + i * enc_row, n_extra);
     }
     Py_END_ALLOW_THREADS
 
