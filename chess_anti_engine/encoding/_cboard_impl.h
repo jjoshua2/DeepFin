@@ -1579,18 +1579,29 @@ static uint64_t cboard_hist_hash(const uint64_t hist_bb[6],
     return h;
 }
 
+/* ⚑ The lc0_112 fills below write EVERY one of the 112 planes (piece planes
+ * through bitboard_to_plane, constant planes through plane_fill, the absent
+ * history slots as zeros), so the encoders need no pre-zeroed buffer and do
+ * not memset the 28.7 KB first. A plane that is set only conditionally must
+ * be written in the other case too -- a missed one leaves the PREVIOUS leaf's
+ * value in a reused row (tests/test_encode_full_write.py catches it). */
 static void cboard_fill_lc0_112(const CBoard *b, float * restrict out) {
     /* Plane 0-11: piece planes for current position */
     cboard_encode_piece_planes(b, out);
 
     /* Planes 12-95: history positions (7 previous positions x 12 planes each)
      * History is stored in a circular buffer; index 0 = most recent. */
-    for (int hi = 0; hi < b->hist_len && hi < CBOARD_HISTORY_MAX; hi++) {
+    int hist_n = b->hist_len < CBOARD_HISTORY_MAX ? b->hist_len : CBOARD_HISTORY_MAX;
+    if (hist_n < 0) hist_n = 0;
+    for (int hi = 0; hi < hist_n; hi++) {
         int idx = (b->hist_head - 1 - hi + CBOARD_HISTORY_MAX) % CBOARD_HISTORY_MAX;
         float *dest = out + (hi + 1) * 12 * 64;
         cboard_encode_hist_planes(b->hist_bb[idx], b->hist_occ[idx],
                                   b->hist_turn[idx], dest);
     }
+    /* Absent history slots read as zeros. */
+    memset(out + (hist_n + 1) * 12 * 64, 0,
+           (size_t)(CBOARD_HISTORY_MAX - hist_n) * 12 * 64 * sizeof(float));
 
     /* Castling (us-K, us-Q, them-K, them-Q) */
     int us = b->turn;
@@ -1602,12 +1613,13 @@ static void cboard_fill_lc0_112(const CBoard *b, float * restrict out) {
         us_k = b->castling & BK_CASTLE; us_q = b->castling & BQ_CASTLE;
         them_k = b->castling & WK_CASTLE; them_q = b->castling & WQ_CASTLE;
     }
-    if (us_k)   for (int i = 0; i < 64; i++) out[96*64 + i] = 1.0f;
-    if (us_q)   for (int i = 0; i < 64; i++) out[97*64 + i] = 1.0f;
-    if (them_k) for (int i = 0; i < 64; i++) out[98*64 + i] = 1.0f;
-    if (them_q) for (int i = 0; i < 64; i++) out[99*64 + i] = 1.0f;
+    plane_fill(out + 96*64, us_k   ? 1.0f : 0.0f);
+    plane_fill(out + 97*64, us_q   ? 1.0f : 0.0f);
+    plane_fill(out + 98*64, them_k ? 1.0f : 0.0f);
+    plane_fill(out + 99*64, them_q ? 1.0f : 0.0f);
 
     /* EP file */
+    plane_fill(out + 100*64, 0.0f);
     if (b->ep_square >= 0) {
         int ep_file = sq_file(b->ep_square);
         for (int r = 0; r < 8; r++)
@@ -1615,11 +1627,11 @@ static void cboard_fill_lc0_112(const CBoard *b, float * restrict out) {
     }
 
     /* Color to move (always 1) */
-    for (int i = 0; i < 64; i++) out[101*64 + i] = 1.0f;
+    plane_fill(out + 101*64, 1.0f);
 
     /* Rule50 */
     float r50 = (float)(b->halfmove_clock < 100 ? b->halfmove_clock : 100) / 100.0f;
-    for (int i = 0; i < 64; i++) out[102*64 + i] = r50;
+    plane_fill(out + 102*64, r50);
 
     /* Repetition planes 103-110: check each history position against all
      * positions before it (using hash_stack + history hashes).
@@ -1628,33 +1640,33 @@ static void cboard_fill_lc0_112(const CBoard *b, float * restrict out) {
      * the hash_stack. For simplicity, set plane 103+0 if current position
      * is a repetition, and leave others at 0 (history repetitions are rare
      * and minimally impact model accuracy). */
-    if (cboard_is_repetition(b)) {
-        for (int i = 0; i < 64; i++) out[103*64 + i] = 1.0f;
-    }
+    plane_fill(out + 103*64, cboard_is_repetition(b) ? 1.0f : 0.0f);
+    memset(out + 104*64, 0, 7 * 64 * sizeof(float));  /* 104..110 unused */
 
     /* All-ones bias */
-    for (int i = 0; i < 64; i++) out[111*64 + i] = 1.0f;
-}
-
-/* Set the repetition plane for history step hi (1-based from the current
- * position). Shared by both encoder paths so the plane math cannot drift. */
-static inline void cboard_set_hist_rep_plane(float * restrict out, int hi) {
-    int plane = (hi + 1) * 13 + 12;
-    for (int i = 0; i < 64; i++) out[plane*64 + i] = 1.0f;
+    plane_fill(out + 111*64, 1.0f);
 }
 
 static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
     /* Planes 0-103: 8 history slots of 12 piece planes + 1 repetition plane. */
     cboard_encode_piece_planes(b, out);
 
-    for (int hi = 0; hi < b->hist_len && hi < CBOARD_HISTORY_MAX; hi++) {
+    int hist_n = b->hist_len < CBOARD_HISTORY_MAX ? b->hist_len : CBOARD_HISTORY_MAX;
+    if (hist_n < 0) hist_n = 0;
+    for (int hi = 0; hi < hist_n; hi++) {
         int idx = (b->hist_head - 1 - hi + CBOARD_HISTORY_MAX) % CBOARD_HISTORY_MAX;
         float *dest = out + ((hi + 1) * 13) * 64;
         cboard_encode_hist_planes_root(b->hist_bb[idx], b->hist_occ[idx],
                                        b->turn, dest);
     }
+    /* Absent history slots: 12 zero piece planes each (their repetition
+     * planes are written below with the rest). */
+    for (int hi = hist_n; hi < CBOARD_HISTORY_MAX; hi++)
+        memset(out + ((hi + 1) * 13) * 64, 0, 12 * 64 * sizeof(float));
 
-    int hist_n = b->hist_len < CBOARD_HISTORY_MAX ? b->hist_len : CBOARD_HISTORY_MAX;
+    /* Per-slot repetition flags for history step hi; plane (hi+1)*13 + 12.
+     * Slots at or past hist_n stay 0. */
+    int8_t hist_rep[CBOARD_HISTORY_MAX] = {0};
     if (g_history_rep_fix) {
         /* Candidate path: per-slot repetition flags were recorded at push time
          * with the full look-back available, so they match Python
@@ -1663,7 +1675,7 @@ static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
         for (int hi = hist_n - 1; hi >= 0; hi--) {
             int idx = (b->hist_head - 1 - hi + CBOARD_HISTORY_MAX) % CBOARD_HISTORY_MAX;
             if (b->hist_was_rep[idx])
-                cboard_set_hist_rep_plane(out, hi);
+                hist_rep[hi] = 1;
         }
     } else {
         /* Default path: reconstruct from hash_stack + history hashes. Under-
@@ -1688,7 +1700,7 @@ static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
                 if (seen[j] == h) { repeated = 1; break; }
             }
             if (repeated)
-                cboard_set_hist_rep_plane(out, hi);
+                hist_rep[hi] = 1;
             if (seen_n < (int)(sizeof(seen) / sizeof(seen[0]))) {
                 seen[seen_n++] = h;
             }
@@ -1704,9 +1716,9 @@ static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
     for (int k = 0; !cur_rep && k < b->hist_len; k++) {
         if (b->hist_hash[k] == cur_rep_key) cur_rep = 1;
     }
-    if (cur_rep) {
-        for (int i = 0; i < 64; i++) out[12*64 + i] = 1.0f;
-    }
+    plane_fill(out + 12*64, cur_rep ? 1.0f : 0.0f);
+    for (int hi = 0; hi < CBOARD_HISTORY_MAX; hi++)
+        plane_fill(out + ((hi + 1) * 13 + 12) * 64, hist_rep[hi] ? 1.0f : 0.0f);
 
     /* LC0 classical castling (us-Q, us-K, them-Q, them-K) at 104..107 */
     int us = b->turn;
@@ -1718,20 +1730,20 @@ static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
         us_k = b->castling & BK_CASTLE; us_q = b->castling & BQ_CASTLE;
         them_k = b->castling & WK_CASTLE; them_q = b->castling & WQ_CASTLE;
     }
-    if (us_q)   for (int i = 0; i < 64; i++) out[104*64 + i] = 1.0f;
-    if (us_k)   for (int i = 0; i < 64; i++) out[105*64 + i] = 1.0f;
-    if (them_q) for (int i = 0; i < 64; i++) out[106*64 + i] = 1.0f;
-    if (them_k) for (int i = 0; i < 64; i++) out[107*64 + i] = 1.0f;
+    plane_fill(out + 104*64, us_q   ? 1.0f : 0.0f);
+    plane_fill(out + 105*64, us_k   ? 1.0f : 0.0f);
+    plane_fill(out + 106*64, them_q ? 1.0f : 0.0f);
+    plane_fill(out + 107*64, them_k ? 1.0f : 0.0f);
 
     /* Color/flipped flag: set when the root side-to-move is black. */
-    if (b->turn == BLACK_C) {
-        for (int i = 0; i < 64; i++) out[108*64 + i] = 1.0f;
-    }
+    plane_fill(out + 108*64, b->turn == BLACK_C ? 1.0f : 0.0f);
 
     float r50 = (float)b->halfmove_clock;
-    for (int i = 0; i < 64; i++) out[109*64 + i] = r50;
+    plane_fill(out + 109*64, r50);
 
-    for (int i = 0; i < 64; i++) out[111*64 + i] = 1.0f;
+    plane_fill(out + 110*64, 0.0f);  /* unused here; the legacy-meta fill sets it */
+
+    plane_fill(out + 111*64, 1.0f);
 }
 
 static void cboard_apply_lc0_root_legacy_meta(const CBoard *b, float * restrict out) {
