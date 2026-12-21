@@ -569,7 +569,10 @@ def test_collect_setting_reaches_the_game_config_and_the_default_records_nothing
     assert "short_value_horizons" not in record["game"]
     full = {k: dataclasses.asdict(v) for k, v in cfg.items()}
     del full["game"]["short_value_horizons"]
-    assert record == full                                           # nothing else is left out
+    # nothing else is left out but the rule below the root, off (tests/test_simple_rl_collect_interior_rule.py)
+    for key in ("gumbel_interior_raw_value", "gumbel_full_tree", "gumbel_c_puct", "gumbel_fpu_reduction"):
+        del full["search"][key]
+    assert record == full
 
     on = CollectSettings(games=4, short_value_horizons="4,8")
     validate_settings(on)
