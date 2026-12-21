@@ -97,8 +97,8 @@ def _worker() -> MagicMock:
     return worker
 
 
-def _ok(board: chess.Board, move: str | None = None) -> SearchResult:
-    move = move or next(iter(board.legal_moves)).uci()
+def _ok(root: Position) -> SearchResult:
+    move = next(iter(board_of(root).legal_moves)).uci()
     return SearchResult(move, None, 8, (move,), 0)
 
 
@@ -119,6 +119,14 @@ def _go(engine: Engine, line: str) -> None:
     thread = engine._search_thread
     if thread is not None:
         thread.join(10)
+
+
+def _assert_searched(engine: Engine, out: _Out) -> None:
+    """Every go so far was answered by its (mocked) search. A search that raises
+    is answered too, by the fallback: one legal bestmove, so reading the
+    bestmove alone does not tell the two apart."""
+    assert "search error" not in out.text(), out.text()
+    assert engine.bestmove_fallback_used == 0, out.text()
 
 
 # --- 1. go mate N -----------------------------------------------------------
@@ -172,6 +180,7 @@ def test_mate_zero_is_announced_as_ignored(out) -> None:
     try:
         _go(engine, "go mate 0 nodes 64")
         assert "go: ignored unusable value(s) 'mate 0' (mate needs N >= 1)" in out.text()
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -191,6 +200,7 @@ def test_a_non_integer_value_is_truncated_and_announced(out, line: str, field: s
     try:
         _go(engine, line)
         assert f"go: non-integer value(s) rounded toward zero: {note}" in out.text()
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -224,6 +234,9 @@ def test_go_mate_ponder_applies_the_mate_stop_after_ponderhit(out) -> None:
         assert out.wait_bestmoves(1)
         release.set()
         assert [kw["mate_moves"] for kw in seen] == [None, 3]
+        # Neither phase raised. (Not the fallback counter: the go after the hit is
+        # clocked, and on a stalled host the watchdog may answer it.)
+        assert "search error" not in out.text(), out.text()
     finally:
         engine.close()
 
@@ -240,6 +253,7 @@ def test_the_engine_hands_mate_to_the_worker(out) -> None:
         assert f"searching at most {GO_IMPLICIT_CAP_MS} ms" in out.text()
         _go(engine, "go nodes 64")
         assert seen[-1]["mate_moves"] is None
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -805,6 +819,7 @@ def test_a_rejected_position_keeps_the_previous_one_and_go_answers_0000(label: s
         assert len(out.bestmoves()) == 2
         assert out.bestmoves()[1] != "0000"
         assert worker.run.call_count == 1
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -817,6 +832,7 @@ def test_ucinewgame_clears_a_rejection(out) -> None:
         _go(engine, "go nodes 64")
         assert out.bestmoves()
         assert out.bestmoves()[0] != "0000"
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -1105,6 +1121,7 @@ def test_stale_castling_rights_are_normalised_everywhere(label: str, out) -> Non
         assert c_bits == want
         (move,) = out.bestmoves()
         assert chess.Move.from_uci(move) in board_of(engine._position).legal_moves
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -1185,6 +1202,7 @@ def test_an_unreachable_ep_square_with_its_pushed_pawn_is_kept_everywhere(
         assert searched.move_stack == [chess.Move.from_uci(capture)]
         (move,) = out.bestmoves()
         assert chess.Move.from_uci(move) in board_of(engine._position).legal_moves
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -1226,6 +1244,7 @@ def test_an_impossible_en_passant_square_is_dropped(out) -> None:
         _go(engine, "go nodes 64")
         (searched,) = _searched_boards(worker)
         assert searched.ep_square is None
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -1273,6 +1292,7 @@ def test_an_unreachable_position_is_accepted_when_the_c_board_agrees(out) -> Non
         _go(engine, "go nodes 64")
         (move,) = out.bestmoves()
         assert chess.Move.from_uci(move) in board.legal_moves
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -1818,6 +1838,7 @@ def test_an_unparseable_go_bound_is_named_and_capped(out) -> None:
         _go(engine, "go movetime abc")
         assert "go: ignored unusable value(s) 'movetime abc'" in out.text()
         assert seen[-1]["deadline"].remaining_ms() is not None
+        _assert_searched(engine, out)
     finally:
         engine.close()
 
@@ -1834,6 +1855,7 @@ def test_illegal_searchmoves_are_named(out) -> None:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         _go(engine, "go nodes 64 searchmoves e7e5 e2e4")
         assert "searchmoves e2e4 not legal here, ignored (1 of 2 kept)" in out.text()
+        _assert_searched(engine, out)
     finally:
         engine.close()
 

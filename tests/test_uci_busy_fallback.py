@@ -28,6 +28,7 @@ from chess_anti_engine.uci.engine import Engine, EngineOptions, SearchNotQuiesce
 from chess_anti_engine.uci.protocol import CmdGo, parse_command, stamp_received
 from chess_anti_engine.uci.search import SearchResult
 from chess_anti_engine.uci.search import _as_position
+from tests.position_as_board import board_of
 from tests.test_uci_time_forfeits import _mock_worker, _Out
 from tests.test_uci_time_forfeits import out as out  # the fixture
 
@@ -49,6 +50,13 @@ def _go_cmd(text: str) -> CmdGo:
 
 def _result(move: str) -> SearchResult:
     return SearchResult(move, None, 8, (move,), 0)
+
+
+def _first_legal(root: Position) -> SearchResult:
+    """A mocked search's answer: ``root``'s first legal move. (`Position.legal_moves`
+    is a method: read as python-chess's attribute it raises, and the mocked
+    search ends in the engine's fallback instead of returning.)"""
+    return _result(next(iter(board_of(root).legal_moves)).uci())
 
 
 def _after_first_answer(out: _Out) -> str:
@@ -73,10 +81,10 @@ def test_the_busy_worker_route_takes_the_first_tier_that_has_a_move(
     mate or table tier at all)."""
     release, entered = threading.Event(), threading.Event()
 
-    def stuck_run(board: chess.Board, **_kw: Any) -> SearchResult:
+    def stuck_run(root: Position, **_kw: Any) -> SearchResult:
         entered.set()
         assert release.wait(20)
-        return _result(next(iter(board.legal_moves)).uci())
+        return _first_legal(root)
 
     worker = _mock_worker()
     worker.run.side_effect = stuck_run
@@ -99,6 +107,9 @@ def test_the_busy_worker_route_takes_the_first_tier_that_has_a_move(
     finally:
         release.set()
         engine.close()
+    # The watchdog's answer and the busy one. The released search returned: one
+    # that raises is counted a third time.
+    assert engine.bestmove_fallback_used == 2, out.text()
 
 
 def test_a_slow_table_probe_does_not_hold_the_busy_answer(out: _Out) -> None:
@@ -107,10 +118,10 @@ def test_a_slow_table_probe_does_not_hold_the_busy_answer(out: _Out) -> None:
     and the next tier answers inside the go's deadline."""
     release, entered = threading.Event(), threading.Event()
 
-    def stuck_run(board: chess.Board, **_kw: Any) -> SearchResult:
+    def stuck_run(root: Position, **_kw: Any) -> SearchResult:
         entered.set()
         assert release.wait(20)
-        return _result(next(iter(board.legal_moves)).uci())
+        return _first_legal(root)
 
     def slow_table(_board: chess.Board, **_kw: Any) -> str:
         time.sleep(1.0)
@@ -136,6 +147,7 @@ def test_a_slow_table_probe_does_not_hold_the_busy_answer(out: _Out) -> None:
     finally:
         release.set()
         engine.close()
+    assert engine.bestmove_fallback_used == 2, out.text()  # the released search returned
 
 
 @pytest.mark.parametrize(("kwargs", "bound_s"), [
@@ -516,12 +528,12 @@ def _overrunning_engine(leftover_s: float) -> tuple[Engine, Any, threading.Event
     entered = threading.Event()
     calls = [0]
 
-    def run(board: chess.Board, **_kw: Any) -> SearchResult:
+    def run(root: Position, **_kw: Any) -> SearchResult:
         calls[0] += 1
         if calls[0] == 1:
             entered.set()
             time.sleep(leftover_s)  # one network batch: stop cannot cut it
-            return _result(next(iter(board.legal_moves)).uci())
+            return _first_legal(root)
         return _result("g8f6")
 
     worker = _mock_worker()
@@ -577,6 +589,8 @@ def test_a_go_right_after_an_overrun_waits_for_the_leftover_batch(out: _Out, gap
         assert worker.run.call_count == 2
     finally:
         engine.close()
+    # Only the watchdog's answer: the leftover batch ended in a result, not a fault.
+    assert engine.bestmove_fallback_used == 1, out.text()
 
 
 @pytest.mark.usefixtures("no_full_gc_pause")
@@ -602,6 +616,8 @@ def test_a_batch_longer_than_the_next_deadline_still_gets_a_busy_answer_in_time(
         assert took < 0.1, f"busy answer {took:.3f}s after go movetime 100"
     finally:
         engine.close()
+    # The watchdog's answer and the busy one; the leftover batch did not raise.
+    assert engine.bestmove_fallback_used == 2, out.text()
 
 
 def _orphan_a_fresh_eval(engine: Engine, worker: Any, eval_s: float) -> threading.Thread:
