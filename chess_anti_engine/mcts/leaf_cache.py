@@ -1,8 +1,8 @@
 """Cross-ply leaf cache for the C Gumbel search: one cache per network, bound to its identity.
 
 Some of the leaves a self-play search evaluates have exactly the encoded input of a leaf the same network
-evaluated one or two plies earlier; how many depends on the search shape (docs/simple_rl_loop.md).
-``_mcts_tree.LeafEvalCache`` (C) keeps the network's answers for such leaves; this module decides WHICH cache a
+evaluated one or two plies earlier; how many depends on tree reuse and the repetition rule
+(docs/simple_rl_loop.md, "Leaf cache"). ``_mcts_tree.LeafEvalCache`` (C) keeps the network's answers for such leaves; this module decides WHICH cache a
 search may use and WHAT identity its answers belong to.
 
 THE IDENTITY RULE. Every search computes a 64-bit token for the network the evaluator runs, the evaluator
@@ -18,19 +18,35 @@ weights generation is part of its token). The shared loader (``model.load_state_
 (``inference_threaded``, ``train/async_eval``) call it.
 
 The token also follows the weights by itself, as a backstop for code that forgets:
-  * each parameter's and buffer's storage pointer, in-place version counter, dtype and shape
+  * each parameter's and buffer's in-place version counter, storage pointer, dtype and shape
     (``load_state_dict``, no-grad ``copy_``, the foreach optimizers, ``half()``, ``p.data = ...``);
   * a sample of each tensor's contents (its first, middle and last element). This catches writes that leave
     the version counter alone: ``p.data.copy_`` / ``mul_`` / the EMA idiom ``p.data.lerp_``, and fused
     optimizer steps;
   * every module's ``training`` flag (dropout and batch-norm change outputs);
   * every evaluator object's settings: all its attributes that hold a plain value (bool, number, string,
-    dtype, device), minus the counters its class lists in ``LEAF_CACHE_VOLATILE_ATTRS``. A new setting
-    enters the token without anyone listing it. An unlisted counter empties the cache on every search (no
-    hits, ``clears`` about equal to the searches): the safe direction, and a loud one, since the first
-    change of each evaluator attribute between two searches is logged by name.
-The backstop cannot see a write that bypasses the version counter AND leaves every sampled element unchanged
-(a sparse update of a few interior elements, say); only ``weights_changed`` covers that.
+    dtype, device), minus the counters its classes list in ``LEAF_CACHE_VOLATILE_ATTRS`` (a subclass's list
+    adds to its bases'). None counts as unset, so an attribute that is None until the first forward builds a
+    stream, buffer or graph never changes the token. A new setting enters the token without anyone listing
+    it. An unlisted counter empties the cache on every search (no hits, ``clears`` about equal to the
+    searches): the safe direction, and a loud one: the first change of each evaluator attribute between two
+    searches is logged by name, and the collect flags a process whose cache never hit
+    (``leaf_cache_never_hit`` in ``stats.json``). A class whose counters are not listed can refuse the cache
+    by name instead (``LEAF_CACHE_UNSUPPORTED``, as ``ThreadedDispatcher`` does).
+What the backstop cannot see. A setting that changes outputs must be a plain attribute of an evaluator object
+in the walked chain, or the change must be declared with ``weights_changed``: settings held in non-plain
+objects (lists, tuples, dicts, enums, dataclasses, numpy scalars, callables), on objects the walk does not
+visit (``_eager_graphs``), or as non-tensor attributes of the model's modules (``loop_passes``) are invisible
+to the token. The production chain (``DirectGPUEvaluator``; in UCI also ``EncodedEvalCache`` and the
+dispatchers) holds none today. Nor can it see a write that bypasses the version counter AND leaves every
+sampled element unchanged (a sparse update of a few interior elements, a write from another process through
+shared memory), or a view assignment that keeps the storage pointer, dtype and shape (``p.data = p.data.t()``
+on a square weight).
+
+COST. The model's structure (its module and tensor lists and the sample's one-element views) is read once and
+rebuilt only when it changes: every search checks the identities of every module's parameters, buffers and
+submodules, then every tensor's storage pointer, dtype and shape, and reads the version counters, the
+training flags and the sampled elements.
 
 An evaluator whose network cannot be identified is refused: a broker client (the weights live in another
 process), a multi-GPU dispatcher, an AOT-compiled model. The exception is an evaluator that declares
@@ -46,6 +62,7 @@ The cache never changes a search: a hit keeps its place in the batch and only lo
 """
 from __future__ import annotations
 
+import array
 import hashlib
 import inspect
 import itertools
@@ -55,6 +72,7 @@ import types
 import weakref
 from typing import Any, cast
 
+import numpy as np
 import torch
 
 from chess_anti_engine.weights_generation import add_listener, generation, weights_changed
@@ -72,8 +90,13 @@ DECLARED_IDENTITY_ATTR = "leaf_cache_identity"
 # Class attribute: names of instance attributes that change on every call (counters, timings) and do not
 # change the evaluator's outputs. Everything else of a plain type is a setting and enters the token.
 VOLATILE_ATTRS_ATTR = "LEAF_CACHE_VOLATILE_ATTRS"
-_SETTING_TYPES: tuple[type, ...] = (type(None), bool, int, float, str, torch.dtype, torch.device)
+# None is not among them: it counts as unset (see _settings).
+_SETTING_TYPES: tuple[type, ...] = (bool, int, float, str, torch.dtype, torch.device)
+# Class attribute: a reason string. An evaluator class that sets it is refused by name (its counters are not
+# listed, so the cache could never hit behind it).
+UNSUPPORTED_ATTR = "LEAF_CACHE_UNSUPPORTED"
 _MISSING = object()
+_UNSET = "<None or not a plain value>"
 
 # Re-entrant: a garbage collection inside a locked section can run a weakref callback below, which locks.
 _LOCK = threading.RLock()
@@ -82,6 +105,10 @@ _SERIALS = itertools.count(1)
 _SERIAL_OF: dict[int, tuple[weakref.ref[Any], int]] = {}
 # id(owner) -> (weakref to owner, cache)
 _CACHE_OF: dict[int, tuple[weakref.ref[Any], Any]] = {}
+# id(model) -> (weakref to model, [its _ModuleState]); rebuilt when its structure or storage changes
+_STATE_OF: dict[int, tuple[weakref.ref[Any], list[Any]]] = {}
+# Full structure walks so far (tests check that an unchanged model does not take one per search).
+_STRUCTURE_BUILDS = [0]
 # id(owner) -> (weakref to owner, [the evaluator settings its last search saw])
 _LAST_SETTINGS_OF: dict[int, tuple[weakref.ref[Any], list[Any]]] = {}
 # (evaluator class, attribute) already reported as changing between searches
@@ -152,9 +179,17 @@ def _empty_the_cache_of(owner: object) -> None:
 add_listener(_empty_the_cache_of)
 
 
+def _volatile(cls: type) -> frozenset[str]:
+    """The counters ``cls`` and its bases list in LEAF_CACHE_VOLATILE_ATTRS: a subclass's list adds to its bases',
+    it never shadows them."""
+    return frozenset(name for c in cls.__mro__ for name in vars(c).get(VOLATILE_ATTRS_ATTR, ()))
+
+
 def _settings(node: object) -> tuple[tuple[str, str], ...]:
-    """Every attribute of ``node`` holding a plain value, minus its class's declared counters."""
-    volatile = frozenset(getattr(type(node), VOLATILE_ATTRS_ATTR, ()))
+    """Every attribute of ``node`` holding a plain value, minus the counters its classes list. None counts as
+    unset: an attribute that is None until the first forward builds a stream, buffer or graph never changes the
+    token, while a change between None and a plain value still does (the attribute appears or disappears)."""
+    volatile = _volatile(type(node))
     attrs = getattr(node, "__dict__", {})
     return tuple(sorted((name, repr(value)) for name, value in attrs.items()
                         if name not in volatile and isinstance(value, _SETTING_TYPES)))
@@ -164,42 +199,119 @@ def _wrapper_identity(node: object) -> tuple[object, ...]:
     return (f"{type(node).__module__}.{type(node).__qualname__}", _settings(node))
 
 
-def _content_sample(tensors: list[torch.Tensor]) -> bytes:
-    """The first, middle and last element of every tensor, as bytes: one gather and one host copy per
-    (device, dtype) group, not one per tensor."""
-    groups: dict[tuple[str, torch.dtype], list[torch.Tensor]] = {}
+def _element_views(t: torch.Tensor) -> list[torch.Tensor]:
+    """One-element views of ``t``'s first, middle and last element. Basic indexing, so each view aliases the
+    storage (a ``reshape(-1)`` of a non-contiguous tensor would copy and never see a later write)."""
+    n = int(t.numel())
+    if n == 0 or t.is_sparse or t.device.type == "meta":
+        return []
+    d = t.detach()
+    if d.dim() == 0:
+        return [d.reshape(1)]
+    views = []
+    for i in sorted({0, n // 2, n - 1}):
+        *lead, last = (int(k) for k in np.unravel_index(i, tuple(d.shape)))
+        views.append(d[(*lead, slice(last, last + 1))])
+    return views
+
+
+def _structure_signature(modules: list[torch.nn.Module]) -> tuple[int, ...]:
+    """The identities of every parameter, buffer and submodule each module holds. The cached state keeps the
+    tensors alive and the submodules are checked for liveness first, so no id can be reused unseen."""
+    return tuple(id(v) for m in modules for d in (m._parameters, m._buffers, m._modules) for v in d.values())
+
+
+class _ModuleState:
+    """What the token reads of one model that changes only with its structure or its storage: the module and
+    tensor lists, the tensors' storage keys, and the one-element views of the content sample. Built by a full
+    walk; every search checks it cheaply (the structure signature, then each tensor's storage pointer, dtype and
+    shape) and rebuilds it when either check fails. It holds the tensors (so no id or storage address it compares
+    against can be reused), so a replaced parameter's old storage stays alive until the next search rebuilds the
+    state, or until the model is freed (the table entry goes with it)."""
+
+    __slots__ = ("groups", "keys", "orig", "signature", "static", "subs", "tensors")
+
+    def __init__(self, module: torch.nn.Module) -> None:
+        _STRUCTURE_BUILDS[0] += 1
+        modules = list(module.modules())
+        # Weak: no submodule keeps the model's cache entry alive (the root is passed in on every search).
+        self.subs = [weakref.ref(m) for m in modules[1:]]
+        self.signature = _structure_signature(modules)
+        self.tensors: list[torch.Tensor] = [*module.parameters(), *module.buffers()]
+        self.keys = _storage_keys(self.tensors)
+        # Constant while the keys match: the storage pointers, dtypes and shapes, hashed once per build.
+        self.static = (array.array("Q", [k[0] for k in self.keys]).tobytes()
+                       + repr([(k[1], tuple(k[2])) for k in self.keys]).encode())
+        orig = module._modules.get("_orig_mod")
+        self.orig = None if orig is None else weakref.ref(orig)
+        groups: dict[tuple[str, torch.dtype], list[torch.Tensor]] = {}
+        for t in self.tensors:
+            views = _element_views(t)
+            if views:
+                groups.setdefault((str(t.device), t.dtype), []).extend(views)
+        self.groups = [(f"{device}/{dtype}".encode(), views)
+                       for (device, dtype), views in sorted(groups.items(), key=lambda kv: (kv[0][0], str(kv[0][1])))]
+
+    def modules_now(self, module: torch.nn.Module) -> list[torch.nn.Module]:
+        """The root and every submodule, right after a build (they are all alive: the root holds them)."""
+        return [module, *cast("list[torch.nn.Module]", [ref() for ref in self.subs])]
+
+    def live_modules(self, module: torch.nn.Module) -> list[torch.nn.Module] | None:
+        """The root and every submodule as when the state was built, or None if a submodule has died."""
+        modules = [module]
+        for ref in self.subs:
+            m = ref()
+            if m is None:
+                return None
+            modules.append(m)
+        return modules
+
+
+def _storage_keys(tensors: list[torch.Tensor]) -> list[tuple[int, torch.dtype, torch.Size]]:
+    return [(t.data_ptr(), t.dtype, t.shape) for t in tensors]
+
+
+def _content_sample(state: _ModuleState) -> bytes:
+    """The first, middle and last element of every tensor, read through the cached views: one gather and one
+    host copy per (device, dtype) group."""
+    parts = []
     with torch.no_grad():
-        for t in tensors:
-            n = int(t.numel())
-            if n == 0 or t.is_sparse or t.device.type == "meta":
-                continue
-            flat = t.detach().reshape(-1)
-            groups.setdefault((str(t.device), t.dtype), []).extend(
-                flat[i:i + 1] for i in sorted({0, n // 2, n - 1}))
-        parts = []
-        for (device, dtype), pieces in sorted(groups.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
-            sample = torch.cat(pieces).cpu().contiguous()
-            parts.append(f"{device}/{dtype}".encode() + sample.view(torch.uint8).numpy().tobytes())
+        for label, views in state.groups:
+            parts.append(label)
+            parts.append(torch.cat(views).cpu().view(torch.uint8).numpy().tobytes())
     return b"".join(parts)
 
 
 def _module_identity(module: torch.nn.Module) -> tuple[object, ...]:
-    """The model object, its weights generation, every module's training flag, and every parameter's and
-    buffer's storage, in-place version, dtype, shape and sampled contents."""
-    tensors = list(itertools.chain(module.parameters(), module.buffers()))
-    parts: list[object] = [_serial(module), generation(module), generation(getattr(module, "_orig_mod", None)),
-                           "".join("1" if m.training else "0" for m in module.modules())]
-    for tensor in tensors:
-        try:
-            version = int(tensor._version)
-        except RuntimeError as exc:  # inference tensors keep no version counter
-            raise UnidentifiableNetwork(
-                "leaf cache: the evaluator's model holds inference-mode tensors, whose in-place updates leave no "
-                "trace, so a weight swap could not be detected; leave the leaf cache off for this evaluator"
-            ) from exc
-        parts.append((int(tensor.data_ptr()), version, str(tensor.dtype), tuple(tensor.shape)))
-    parts.append(hashlib.blake2b(_content_sample(tensors), digest_size=16).hexdigest())
-    return tuple(parts)
+    """The model object, its weights generations, every module's training flag, and a digest of every
+    parameter's and buffer's version counter, storage pointer, dtype, shape and sampled contents."""
+    with _LOCK:
+        box = _track(module, _STATE_OF, lambda: [None])[1]
+    state: _ModuleState | None = box[0]
+    modules = None if state is None else state.live_modules(module)
+    if state is None or modules is None or _structure_signature(modules) != state.signature:
+        state = _ModuleState(module)
+        modules = state.modules_now(module)
+    tensors = state.tensors
+    try:
+        versions = [t._version for t in tensors]
+    except RuntimeError as exc:  # inference tensors keep no version counter
+        raise UnidentifiableNetwork(
+            "leaf cache: the evaluator's model holds inference-mode tensors, whose in-place updates leave no "
+            "trace, so a weight swap could not be detected; leave the leaf cache off for this evaluator"
+        ) from exc
+    if _storage_keys(tensors) != state.keys:  # p.data = ..., .to(), .half(), swap_tensors: new storage, new views
+        state = _ModuleState(module)
+        modules = state.modules_now(module)
+        versions = [t._version for t in state.tensors]
+    box[0] = state
+    digest = hashlib.blake2b(digest_size=16)
+    digest.update(array.array("q", versions).tobytes())
+    digest.update(state.static)
+    digest.update(_content_sample(state))
+    orig = None if state.orig is None else state.orig()
+    return (_serial(module), generation(module), generation(orig), bytes(m.training for m in modules),
+            digest.hexdigest())
 
 
 def _wrapped(node: object) -> object | None:
@@ -228,6 +340,9 @@ def network_identity(evaluator: object) -> tuple[object, tuple[object, ...]]:
     node: object = evaluator
     wrappers: list[tuple[object, ...]] = []
     for _ in range(_MAX_WRAPPER_DEPTH):
+        refused = getattr(type(node), UNSUPPORTED_ATTR, None)
+        if refused:
+            raise UnidentifiableNetwork(f"leaf cache: refused behind {type(node).__name__}: {refused}")
         # Looked up statically: a wrapper that forwards unknown attributes (``__getattr__``, as
         # EncodedEvalCache does) must not lend its inner evaluator's declaration or model to itself.
         if inspect.getattr_static(node, DECLARED_IDENTITY_ATTR, _MISSING) is not _MISSING:
@@ -280,7 +395,7 @@ def _note_setting_changes(owner: object, identity: tuple[object, ...]) -> None:
             _log.warning(
                 "leaf cache: %s.%s changed between two searches (%s -> %s), so the cache was emptied. Right if it "
                 "is a setting; if it is a counter or a timing, list it in %s.%s or the cache never hits",
-                cls, name, old.get(name), new.get(name), cls.rsplit(".", 1)[-1], VOLATILE_ATTRS_ATTR)
+                cls, name, old.get(name, _UNSET), new.get(name, _UNSET), cls.rsplit(".", 1)[-1], VOLATILE_ATTRS_ATTR)
 
 
 def network_token(identity: tuple[object, ...], *, policy_temp: float, transport: str) -> int:

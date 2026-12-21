@@ -466,6 +466,11 @@ def _unlink_stale_slot_segment(name: str) -> None:
 
 
 class LocalModelEvaluator:
+    # Not settings, for the cross-ply leaf cache's network token (mcts/leaf_cache.py): ``_stream`` is None until
+    # the first async forward on CUDA creates it. (None counts as unset there anyway; listed so the intent is
+    # explicit.) A subclass's own list adds to this one.
+    LEAF_CACHE_VOLATILE_ATTRS = frozenset({"_stream"})
+
     def __init__(
         self,
         model: torch.nn.Module,
@@ -827,7 +832,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
     """
 
     # Per-call counters and a timing, not settings: every other plain attribute is a setting that enters the
-    # cross-ply leaf cache's network token (mcts/leaf_cache.py), e.g. ``_input_bf16``.
+    # cross-ply leaf cache's network token (mcts/leaf_cache.py), e.g. ``_input_bf16``. Adds to the base's list.
     LEAF_CACHE_VOLATILE_ATTRS = frozenset({
         "_chunked_forwards", "_forward_chunks", "_eager_relations_forwards", "warm_steady_call_s",
     })

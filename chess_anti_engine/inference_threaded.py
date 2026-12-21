@@ -127,6 +127,14 @@ class ThreadedDispatcher:
     is not blocked by a multi-minute autotune pass.
     """
 
+    # The cross-ply leaf cache (mcts/leaf_cache.py) refuses to run behind this class: its ~20 per-call
+    # ``_lifetime_*`` / ``_compile_probe_*`` counters are plain attributes and are not listed as volatile, so
+    # every search would carry a new network token and the cache would never hit.
+    LEAF_CACHE_UNSUPPORTED = (
+        "its per-call counters are plain attributes that would change the network token on every search; "
+        "list them in LEAF_CACHE_VOLATILE_ATTRS before enabling the cache here"
+    )
+
     def __init__(
         self,
         model: torch.nn.Module,

@@ -423,10 +423,11 @@ def test_every_evaluator_setting_enters_the_token_and_counters_do_not() -> None:
     model = build_model(tiny_model_config()).eval()
     ev = DirectGPUEvaluator(model, device="cpu", max_batch=8, use_amp=False, n_slots=1, cuda_graphs=False,
                             forward_chunk_rows=4)
-    volatile = DirectGPUEvaluator.LEAF_CACHE_VOLATILE_ATTRS
+    volatile = leaf_cache._volatile(DirectGPUEvaluator)
     assert volatile <= set(vars(ev)), sorted(volatile - set(vars(ev)))
+    assert "_stream" in volatile, "the base class's list must reach the subclass"
     settings = dict(leaf_cache._settings(ev))
-    plain = {k for k, v in vars(ev).items() if isinstance(v, leaf_cache._SETTING_TYPES)}
+    plain = {k for k, v in vars(ev).items() if v is not None and isinstance(v, leaf_cache._SETTING_TYPES)}
     assert set(settings) == plain - volatile
     assert {"_input_bf16", "_legal_bf16", "_use_amp", "_amp_dtype", "device"} <= set(settings)
     before = _token(ev)
@@ -436,6 +437,110 @@ def test_every_evaluator_setting_enters_the_token_and_counters_do_not() -> None:
     assert _token(ev) == before
     ev._input_bf16 = not ev._input_bf16
     assert _token(ev) != before
+
+
+class _FakeStream:
+    """What ``torch.cuda.Stream`` is to the token: an object that is not a plain value."""
+
+
+def test_a_stream_made_by_the_first_async_forward_keeps_the_token_and_the_hits(
+        caplog: pytest.LogCaptureFixture) -> None:
+    """On CUDA ``_stream`` is None at construction and a Stream after the first async forward, which in the
+    collect happens during the first search. That must not change the token: no clear, the hits survive, and
+    no "changed between two searches" warning. Simulated on CPU (no stream is ever made there) by setting it
+    after the first search, on a real ``DirectGPUEvaluator`` searching a real model."""
+    from chess_anti_engine.inference import DirectGPUEvaluator, LocalModelEvaluator
+    from chess_anti_engine.model import build_model
+    from tests.simple_rl_helpers import tiny_model_config
+
+    torch.manual_seed(0)
+    model = build_model(tiny_model_config()).eval()
+    for cls in (LocalModelEvaluator, DirectGPUEvaluator):
+        plain_ev = cls(model, device="cpu", use_amp=False)
+        before = _token(plain_ev)
+        plain_ev._stream = _FakeStream()  # pyright: ignore[reportAttributeAccessIssue]
+        assert _token(plain_ev) == before, cls.__name__
+    ev = DirectGPUEvaluator(model, device="cpu", max_batch=4096, use_amp=False, n_slots=2)
+    cfg = GumbelConfig(simulations=32, topk=8, temperature=0.0, add_noise=False, full_tree=True,
+                       input_history_encoding=getattr(model, "input_history_encoding", "lc0"),
+                       input_extra_features=getattr(model, "input_extra_features", "v1"))
+    boards = [chess.Board(f) for f in _FENS[:3]]
+    before = _counters()
+    with caplog.at_level(logging.WARNING, logger=leaf_cache.__name__):
+        for ply in range(3):
+            out = gumbel_c.run_gumbel_root_many_c(None, boards, device="cpu", rng=np.random.default_rng(ply),
+                                                  cfg=cfg, evaluator=ev, tree=MCTSTree(),
+                                                  leaf_cache_entries=_CAPACITY)
+            if ply == 0:
+                assert ev._stream is None
+                ev._stream = _FakeStream()  # pyright: ignore[reportAttributeAccessIssue]
+            nxt = []
+            for b, a in zip(boards, out[1]):
+                b2 = b.copy()
+                b2.push(index_to_move(int(a), b))
+                nxt.append(b2)
+            boards = nxt
+    d = _delta(before)
+    assert d["clears"] == 0, d
+    assert d["hits"] > 0, d
+    assert not [r for r in caplog.records if "changed between two searches" in r.getMessage()]
+
+
+def _flat_write(t: torch.Tensor, flat_index: int) -> None:
+    """Add 1 to the element at row-major position ``flat_index`` of ``t``, through ``.data`` (the version
+    counter does not move)."""
+    idx = tuple(int(k) for k in np.unravel_index(flat_index, tuple(t.shape)))
+    t.data[idx] += 1.0
+
+
+@pytest.mark.parametrize("where", ["middle", "last", "middle_of_a_noncontiguous_buffer"])
+def test_the_content_sample_reads_the_middle_and_the_last_element(where: str) -> None:
+    """One element written through ``.data``, every other element left alone: the token must move when the
+    element is the sampled middle or last one, also in a non-contiguous tensor (the sample's views must alias
+    the storage there; a flattening copy would never see the write)."""
+    net = _small_net()
+    transposed = torch.randn(4, 6).t()
+    net.register_buffer("transposed", transposed)
+    ev = _Wrapper(net)
+    target = transposed if where == "middle_of_a_noncontiguous_buffer" else next(net.parameters())
+    assert where != "middle_of_a_noncontiguous_buffer" or not target.is_contiguous()
+    n = target.numel()
+    version = int(target._version)
+    before = _token(ev)
+    _flat_write(target, n - 1 if where == "last" else n // 2)
+    assert int(target._version) == version, "the version counter moved: the content sample is not what is tested"
+    assert _token(ev) != before
+
+
+def test_the_cached_structure_is_rechecked_on_every_search() -> None:
+    """The model's tensor list and sample views are read once (no rebuild while nothing changes), but a
+    replaced parameter object (``load_state_dict(assign=True)``), new storage behind the same parameter
+    (``p.data = ...``), a replaced submodule and a new buffer each give another token."""
+    net = cast(torch.nn.Sequential, _small_net())
+    ev = _Wrapper(net)
+    first = _token(ev)
+    builds = leaf_cache._STRUCTURE_BUILDS[0]
+    assert _token(ev) == first
+    assert _token(ev) == first
+    assert leaf_cache._STRUCTURE_BUILDS[0] == builds, "an unchanged model was walked again: no fast path"
+
+    tokens = [first]
+
+    def changed() -> None:
+        tokens.append(_token(ev))
+        assert tokens[-1] != tokens[-2]
+
+    net.load_state_dict({k: v + 1.0 for k, v in net.state_dict().items()}, assign=True)
+    changed()
+    first_param = next(net.parameters())
+    first_param.data = torch.randn_like(first_param)
+    changed()
+    replacement = torch.nn.Linear(16, 3)
+    replacement.load_state_dict(net[2].state_dict())  # the same values: only the object is new
+    net[2] = replacement
+    changed()
+    net.register_buffer("extra", torch.zeros(2))
+    changed()
 
 
 def test_a_forwarding_wrapper_does_not_hide_its_inner_evaluator() -> None:
@@ -547,6 +652,45 @@ class _DeclaredCountingStub(_CountingStub):
     LEAF_CACHE_VOLATILE_ATTRS = frozenset({"calls"})
 
 
+class _Lazy:
+    """A minimal evaluator in front of a declared network, with a lazily built buffer and an optional limit."""
+
+    LEAF_CACHE_VOLATILE_ATTRS = frozenset({"calls"})
+    leaf_cache_identity = 1
+
+    def __init__(self) -> None:
+        self._buffer: np.ndarray | None = None
+        self._limit: int | None = None
+        self.calls = 0
+
+
+class _LazySub(_Lazy):
+    LEAF_CACHE_VOLATILE_ATTRS = frozenset({"more_calls"})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.more_calls = 0
+
+
+def test_none_is_unset_and_counter_lists_combine_along_the_class_hierarchy() -> None:
+    """A lazily built attribute (None, then an object that is not a plain value) leaves the token alone; None
+    to a plain value changes it. A subclass's counter list adds to its base's: neither list's counter moves the
+    token of the subclass."""
+    ev = _LazySub()
+
+    def token() -> int:
+        return leaf_cache.network_token(leaf_cache.network_identity(ev)[1], policy_temp=1.0, transport="dense")
+
+    assert leaf_cache._volatile(_LazySub) == {"calls", "more_calls"}
+    before = token()
+    ev._buffer = np.zeros(3)
+    ev.calls += 1
+    ev.more_calls += 1
+    assert token() == before
+    ev._limit = 4
+    assert token() != before
+
+
 def test_an_unlisted_counter_empties_the_cache_every_search_and_says_so(
         monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """Every plain evaluator attribute is a setting in the token, so a counter that is not listed in
@@ -571,6 +715,17 @@ def test_an_unlisted_counter_empties_the_cache_every_search_and_says_so(
             assert d["clears"] == 0, d
             assert warned == []
     assert results[_CountingStub] == results[_DeclaredCountingStub]
+
+
+def test_the_threaded_dispatcher_refuses_the_cache_by_name() -> None:
+    """``ThreadedDispatcher`` keeps ~20 per-call counters as plain attributes; behind it the cache could never
+    hit, so it refuses by name (the collect raises; UCI would search without the cache)."""
+    from chess_anti_engine.inference_threaded import ThreadedDispatcher
+
+    disp = ThreadedDispatcher.__new__(ThreadedDispatcher)
+    with pytest.raises(leaf_cache.UnidentifiableNetwork, match="refused behind ThreadedDispatcher"):
+        leaf_cache.network_identity(disp)
+    assert not leaf_cache.identifiable(disp)
 
 
 def test_an_evaluator_without_a_network_identity_is_refused() -> None:
@@ -774,6 +929,31 @@ def test_the_collect_banks_the_counters_and_records_the_setting_only_when_on(
     assert "gumbel_leaf_cache_entries" not in cfg_off["dataclasses"]["search"]
     assert cfg_on["settings"]["gumbel_leaf_cache_entries"] == 4096
     assert cfg_on["dataclasses"]["search"]["gumbel_leaf_cache_entries"] == 4096
+    assert "leaf_cache_never_hit" not in stats_off
+    assert stats_on["leaf_cache_never_hit"] == []
+
+
+def test_the_collect_flags_a_process_whose_cache_never_hit(
+        tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A process whose cache was emptied more than once and never hit (an evaluator counter in the token) is
+    listed in ``stats.json`` and announced on stderr, not left to one line of the process log."""
+    from chess_anti_engine.simple_rl import collect as collect_mod
+    from tests.simple_rl_helpers import quiet_stockfish
+
+    assert collect_mod.leaf_cache_never_hit({"hits": 0, "clears": 5})
+    assert not collect_mod.leaf_cache_never_hit({"hits": 0, "clears": 1})  # one clear: a net swap
+    assert not collect_mod.leaf_cache_never_hit({"hits": 3, "clears": 5})
+    assert not collect_mod.leaf_cache_never_hit(None)
+    keys = ("leaves", "lookups", "hits", "inserts", "evictions", "clears", "digest_rejects", "skipped_tb",
+            "skipped_wide", "cached_batches")
+    reads = iter([dict.fromkeys(keys, 0), {**dict.fromkeys(keys, 0), "leaves": 400, "lookups": 400,
+                                             "inserts": 400, "clears": 9}])
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    monkeypatch.setattr(collect_mod, "_leaf_cache_counters", lambda: next(reads))
+    capsys.readouterr()
+    stats, _, _ = _collect(tmp_path, "never", gumbel_leaf_cache_entries=4096)
+    assert stats["leaf_cache_never_hit"] == [0]
+    assert "the leaf cache never hit in process(es) [0]" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", [-1, 262_145, 1.5, True])

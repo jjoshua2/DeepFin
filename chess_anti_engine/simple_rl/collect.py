@@ -229,10 +229,12 @@ class CollectSettings:
     # process, 0 (default) = off. > 0: a leaf whose encoded input this process's network evaluated in an earlier
     # search is answered from the cache instead of the network. EXECUTION-ONLY: a hit keeps its place in its batch and
     # only loses its row, so the searches, games and rows are the ones the cache-off collect makes (with a forward that
-    # gives a row the same output in any batch). How many fewer rows the network sees depends on the search shape,
-    # mostly on tree_reuse (docs/simple_rl_loop.md, "Leaf cache"). The cache is bound to the network's identity on every
-    # search and emptied when it changes. leaf_cache.DEFAULT_CAPACITY (16,384, ~9.4 MB) holds about two plies of a
-    # 128-board process. Banked per process as ``leaf_cache`` (counter deltas, zero when off).
+    # gives a row the same output in any batch). How many fewer rows the network sees depends on tree_reuse and
+    # repetition_draw: with tree_reuse off and "in_tree_twofold" (VO) the cache gets the cross-ply repeats; under
+    # "any_twofold" the persistent tree's transposition table answers most of them first (docs/simple_rl_loop.md,
+    # "Leaf cache"). The cache is bound to the network's identity on every search and emptied when it changes.
+    # leaf_cache.DEFAULT_CAPACITY (16,384, ~9.4 MB) holds about two plies of a 128-board process. Banked per process
+    # as ``leaf_cache`` (counter deltas, zero when off); stats.json lists ``leaf_cache_never_hit`` processes.
     gumbel_leaf_cache_entries: int = 0
     # Games that outlive a generation (selfplay/carry.py). False (default) = off: a collect deals ``games`` openings and
     # plays every one to its end, the last ones on emptying boards. True: every board stays occupied until ``games``
@@ -2132,6 +2134,13 @@ def _leaf_cache_counters() -> dict[str, int]:
     return counters()
 
 
+def leaf_cache_never_hit(counters: dict[str, int] | None) -> bool:
+    """A process whose leaf cache was emptied more than once and never answered a leaf: the network token
+    changed on (nearly) every search, typically an evaluator counter not listed in LEAF_CACHE_VOLATILE_ATTRS
+    (mcts/leaf_cache.py). The cache then costs its lookups and saves nothing, without serving anything stale."""
+    return bool(counters) and int(counters.get("hits", 0)) == 0 and int(counters.get("clears", 0)) > 1
+
+
 def _counter_delta(before: dict[str, int] | None, after: dict[str, int] | None) -> dict[str, int] | None:
     """``after - before`` per key; null when either side is null; refused if the keys changed."""
     if before is None or after is None:
@@ -2745,6 +2754,7 @@ def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, 
         "tt_stats": _sum_counter_records(records, "tt_stats"),
         "interior_stats": _sum_counter_records(records, "interior_stats"),
         "leaf_cache": _sum_counter_records(records, "leaf_cache"),
+        "leaf_cache_never_hit": sorted(int(r["proc"]) for r in records if leaf_cache_never_hit(r.get("leaf_cache"))),
         "play_batch_games": sum(int(r["play_batch_games"]) for r in records),
         "seeds": [int(r["seed"]) for r in records],
         "game_resumes": {str(r["proc"]): r.get("resumes", []) for r in records if r.get("resumes")},
@@ -3135,6 +3145,15 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # The proof that the rule below the root ran (or did not): null only when a process record predates the counters.
     stats["interior_stats"] = tally["interior_stats"]
     stats["leaf_cache"] = tally["leaf_cache"]
+    if settings.gumbel_leaf_cache_entries:
+        # The processes whose cache never hit although it was emptied more than once (leaf_cache_never_hit):
+        # [] when the cache worked; absent while it is off. Flagged here, not only in a process log line.
+        stats["leaf_cache_never_hit"] = tally["leaf_cache_never_hit"]
+        if stats["leaf_cache_never_hit"]:
+            print(f"[simple_rl] WARNING generation {generation}: the leaf cache never hit in process(es) "
+                  f"{stats['leaf_cache_never_hit']} although it was emptied more than once: an evaluator attribute "
+                  "changes the network token on every search (the process log names it: 'changed between two "
+                  "searches'; mcts/leaf_cache.py)", file=sys.stderr, flush=True)
     write_json_atomic(gen_dir / STATS, stats)
     if stats["buffer_full_flushes"] > 0:
         why = (f"{stats['buffer_full_flushes']} buffer-full flush(es) -- the evaluator's max batch is below the "
