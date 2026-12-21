@@ -30,6 +30,7 @@ CHILD = textwrap.dedent('''
     for i in range(3):
         logging.info("log line %d", i)
     atexit.register(lambda: (out / "atexit").write_text("ran"))
+    atexit.register(print, "printed by an exit handler")  # after the first flush: the second one writes it
 
     class Owner:
         def __del__(self):  # a destructor: finalization would run it; this exit skips it
@@ -65,8 +66,8 @@ def test_the_exit_flushes_streams_and_logs_runs_exit_handlers_and_keeps_the_code
     done = _run(tmp_path, code)
     assert done.returncode == code, (tmp_path / "stderr.txt").read_text()
     stdout = (tmp_path / "stdout.txt").read_text().splitlines()
-    assert stdout[-1] == "last stdout line"
-    assert len(stdout) == 201
+    assert stdout[-2:] == ["last stdout line", "printed by an exit handler"]
+    assert len(stdout) == 202
     assert "never printed" not in stdout
     assert (tmp_path / "job.log").read_text().splitlines()[-1] == "log line 2"
     for ran in ("atexit", "finalize", "thread"):
