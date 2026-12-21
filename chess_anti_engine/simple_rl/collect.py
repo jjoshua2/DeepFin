@@ -269,7 +269,9 @@ class CollectSettings:
     carry_games: bool = False
     # P1 Stockfish label queries (GameConfig.sf_labels). True (default) = every collect before the key: each network
     # turn's record gets a --sf-nodes Stockfish label. False: no label query is made and the rows' SF label fields are
-    # absent (a shard stores neither them nor their has_ flags; readers zero-fill the flags). Nothing here reads a
+    # absent (a shard stores neither them nor their has_ flags; readers zero-fill the flags). Caveat: at an on -> off
+    # switch under carry_games, the off collect's rows of carried plies an earlier labelled collect searched keep their
+    # labels (the row check exempts them). --sf-nodes must stay 1 when off (validate_settings). Nothing here reads a
     # label: the trainer's SF weights and SF value fraction are 0 (learn.trainer_kwargs), the row keys it loads hold no
     # SF field (learn.window_keys), and resign, adjudication and search never read one. The games and every other row
     # field are the ones the labelled collect makes. The Stockfish handle is still opened: play_batch, the strict
@@ -854,6 +856,11 @@ def validate_settings(settings: CollectSettings) -> None:
     setting is never pinned (dropping it again would need --allow-config-change).
     """
     one_in = settings.sf_opponent_one_in
+    if not settings.sf_labels and int(settings.sf_nodes) != 1:
+        # With no label, --sf-nodes only sizes the ply-cap terminal query (5x), whose threshold no answer can pass:
+        # a value other than the default would be recorded and pinned and change nothing.
+        raise ValueError(f"--sf-nodes {settings.sf_nodes} with --no-sf-labels is refused: without labels the node "
+                         "budget reaches nothing that changes a game or a row")
     if parse_short_value_horizons(settings.short_value_horizons) and one_in == 1:
         raise ValueError("short_value_horizons with --sf-opponent-one-in 1 is refused: every game has Stockfish "
                          "plies, which carry no search value, so no row would get a short-term value target")

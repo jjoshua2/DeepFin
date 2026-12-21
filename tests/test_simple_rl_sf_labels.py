@@ -216,3 +216,73 @@ def test_the_loop_flag_reaches_the_game_config(tmp_path: Path) -> None:
         assert build_configs(settings, _ARCH, tmp_path / "s.txt")["game"].sf_labels is want
         assert ("sf_labels" in settings.recorded_settings()) is (not want)
     assert loop.ADDED_SINCE_PINNING["sf_labels"] is True
+
+
+def test_switching_labels_off_under_carried_games_keeps_only_the_earlier_labels(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Generation 1 labelled, generations 2 and 3 not, games carried across. Generation 2's collect passes its own
+    row check although it stores labels: every one is on a ply an earlier, labelled generation searched (before the
+    game's first generation-2 ply). Generation 3, whose carried plies were all searched unlabelled, stores none."""
+    from dataclasses import replace
+
+    from chess_anti_engine.replay.shard import load_shard_arrays
+    from chess_anti_engine.simple_rl import collect as collect_mod
+    from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta
+    from tests.simple_rl_helpers import quiet_stockfish
+    from tests.test_simple_rl_carry import SETTINGS, _collect as carry_collect
+
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    root = tmp_path / "run"
+    carry_collect(root, 1)
+    off = replace(SETTINGS, sf_labels=False)
+    labelled: dict[int, list[tuple[int, int]]] = {}
+    unlabelled: dict[int, int] = {}
+    for g in (2, 3):
+        gen = carry_collect(root, g, settings=off)
+        nets = {int(x["game_id"]): x["nets"] for x in map(json.loads, (gen / "games.jsonl").read_text().splitlines())}
+        labelled[g], unlabelled[g] = [], 0
+        for shard in generation_shards(gen):
+            arrs, _ = load_shard_arrays(shard, lazy=False, validate=True)
+            meta = shard_row_meta(shard)
+            flags = np.asarray(arrs.get("has_sf_wdl", np.zeros(len(meta["game_id"]), dtype=np.uint8)), dtype=bool)
+            for gid, ply, flag in zip(meta["game_id"], meta["ply_index"], flags, strict=True):
+                game_nets = nets[int(gid)]
+                if not flag:
+                    unlabelled[g] += 1
+                    continue
+                here = min((int(p) for p, n in game_nets if int(n) == g), default=None)
+                assert here is not None, (g, int(gid), game_nets)
+                assert int(ply) < here, (g, int(gid), int(ply), game_nets)
+                assert any(int(n) == 1 for _p, n in game_nets), (g, int(gid), game_nets)
+                labelled[g].append((int(gid), int(ply)))
+    assert labelled[2], "no carried labelled ply reached generation 2: the exemption was never exercised"
+    assert unlabelled[2] > 0
+    assert labelled[3] == []
+    assert unlabelled[3] > 0
+
+
+@pytest.mark.parametrize(("labels", "nodes", "refused"), [
+    (False, 2, True), (False, 1, False), (True, 2, False), (True, 1, False),
+])
+def test_sf_nodes_other_than_one_is_refused_without_labels(labels: bool, nodes: int, refused: bool) -> None:
+    """Without labels the node budget only sizes the ply-cap terminal query, which cannot change a result: a value
+    that would be recorded, pinned and ignored is refused before anything is pinned."""
+    from chess_anti_engine.simple_rl.collect import CollectSettings, validate_settings
+
+    settings = CollectSettings(games=2, sf_labels=labels, sf_nodes=nodes)
+    if refused:
+        with pytest.raises(ValueError, match="--sf-nodes 2 with --no-sf-labels"):
+            validate_settings(settings)
+    else:
+        validate_settings(settings)
+
+
+def test_the_loop_refuses_sf_nodes_without_labels(tmp_path: Path) -> None:
+    from scripts import simple_rl_loop as loop
+
+    from chess_anti_engine.simple_rl.collect import validate_settings
+
+    argv = ["collect", "--run-dir", str(tmp_path), "--openings-dir", str(tmp_path), "--generation", "1",
+            "--no-sf-labels", "--sf-nodes", "2"]
+    with pytest.raises(ValueError, match="with --no-sf-labels"):
+        validate_settings(loop.collect_settings(loop.parser().parse_args(argv)))

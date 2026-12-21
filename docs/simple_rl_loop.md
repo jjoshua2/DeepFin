@@ -1790,7 +1790,11 @@ and `priority_sf_search_gap` derived from them) are absent: the shard stores
 neither the arrays nor their `has_` flags (the writer drops a field no row
 carries) and every reader zero-fills the flags, the format's ordinary "absent".
 Each collect
-process refuses a row it searched that carries one. A collect with labels on
+process refuses a row it searched that carries one. Caveat: at an on-to-off switch
+under `--carry-games`, the off collect's rows of carried plies that an earlier,
+labelled collect searched keep their label fields. With labels off, `--sf-nodes`
+must stay 1: it would only size the ply-cap terminal query, which cannot change a
+result, so another value is refused rather than recorded and ignored. A collect with labels on
 leaves the key out of its manifest, so older manifests compare equal; union
 refuses to pool collects that differ in it. It is a pinned setting: switching it
 mid-run needs `--allow-config-change` and applies from the next generation's
