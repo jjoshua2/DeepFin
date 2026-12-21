@@ -2,9 +2,11 @@
 
 **[Verdict on 2026-12-20](#verdict-on-2026-12-20).**
 - **Strength.** FB (floor 2 with target batch 1) is the finalist, and SB2 found nothing better.
-- **The registered equal-time clause is UNREAD.** Stage 3's replay at 380 nodes was held, not run. Applied as registered,
-  SB's rule therefore names F.
-- **The next training line nevertheless keeps FB's search,** as a stated departure by the owner's direction.
+- **SB's registered decision: UNREAD, insufficient evidence.** The stage 3 replay `T380_256` is held (a hold placed at
+  21:15) and has not been withdrawn. If it runs at its pin, the rule is applied then.
+- **The next training line keeps floor 2 with a target batch,** as the stated departure by the owner's direction, whatever
+  the rule later gives. VO uses a target batch of 64, while the bench measured 1; whether the two search alike in the
+  collector was not measured.
 
 The numbers, against the loop's search at 256 / 100 nodes, from the second readings:
 - F: +59.3 / +96.9.
@@ -574,19 +576,24 @@ reference's.
 | T_256 (FB at 256 against stock at 364) | 400 | NOT RESOLVED | +15.6 [−6.3, +37.7] | 1.087 |
 
 - **F and FB both help:** each reads BETTER at both node counts.
-- **Stage 2's finalist is FB.** Its mean score over the two counts is 0.7050. F8's is 0.7046, close behind but lower, then FP
-  0.628 and F 0.610. The finalist is flattered by being picked among eight.
-- **Stage 3's chosen variant is FB,** because FB beat F at both counts in stage 2.
+- **Stage 2's finalist is FB.** Its mean score over the two counts is 0.7050. F8's is 0.7046, then FP 0.628 and F 0.610.
+  - FB took the finalist slot by half a game point over F8: 846 against 845.5 of 1,200 games.
+  - The finalist is flattered by being picked among eight.
+- **Stage 3's chosen variant is FB,** because its mean score against F in stage 2 is above one half (0.633).
 - **Equal-time nodes:** the second reading derives them as 380 from F_v512. The run played T_256 at 364, from a curve without
   F_v512, so T_256 does not count.
 
-### The registered equal-time clause: UNREAD
+### SB's registered decision: UNREAD, insufficient evidence
 
-- The replay cell `T380_256` was registered (#2074) but not played. A coordinator placed a hold at 21:15, citing the owner's
-  order to find the optimal search first and then optimise the implementation, and the replay was held.
-- So stage 3 is **UNREAD**. This is not a deferral: the clause has no reading.
-- **What the rule then gives:** with F and FB both helping and FB chosen, the rule takes FB only if stage 3 reads FB as not
-  WORSE. An UNREAD stage 3 does not count as not WORSE, so **SB's rule, applied as registered, names F.**
+- **The replay is held, not withdrawn.** The replay cell `T380_256` was registered (#2074) and has not been played.
+  - A coordinator placed a hold at 21:15. It says to let SB2 finish, then proceed to implementation optimisation first, per
+    the owner's instructions of 18:22 and 18:37.
+  - The hold reopens the replay after production optimisation, or at the owner's request.
+  - The stage 3 waiter logged at 21:51:57 that stage 3 was not started, and exited. The stage 3 pin is kept.
+- **So SB's decision is UNREAD, insufficient evidence.**
+  - F and FB both help and FB is chosen, so the rule turns on stage 3, which has no valid reading at 380 nodes.
+  - The amendment on the score check says the decision then waits for the replay.
+  - If `T380_256` runs at its pin, its reading enters as registered (`final`), and the rule is applied then.
 - **The run's own decision is superseded.** SB's `decision.json` was written at 18:29, before the second reading. It named FB,
   because it counted T_256 at 364 nodes as not WORSE. The amendment on the score check replaces it with the second reading.
 - `readings_reread/decision.json` says the decision waits for stage 3. No final decision file was written, because
@@ -594,13 +601,14 @@ reference's.
 
 ### Consequence
 
-- **The next training line keeps FB's search:** floor 2 with a target batch. VO's line F runs floor 2 with target batch 64 and
-  was launched at 21:53.
-- **This is the stated departure** in the amendment on the stage 3 replay. SB's verdict stays what its rule gives, F. The
-  next line's search is a separate choice, governed by the owner's direction, strength first.
+- **The next training line keeps floor 2 with a target batch.** VO's line F runs floor 2 with a target batch of 64 and was
+  launched at 21:53.
+- **The bench measured a target of 1, not 64.** In the collector a target counts leaves over all 128 boards. Whether 64 and 1
+  search alike there was not measured.
+- **This is the stated departure** in the amendment on the stage 3 replay, and it holds whatever the rule later gives. SB's
+  decision stays what its rule gives: UNREAD now, applied again if the replay runs. The next line's search is a separate
+  choice, governed by the owner's direction, strength first.
 - On strength, FB beat F by +35.2 at 256 nodes and +160.2 at 100.
-- In the collector a target of 64 counts leaves over all 128 boards. In this bench a target of 64 searched as a target of 1
-  while a group held more than 32 positions. Whether 64 and 1 are equal in the collector was not measured here.
 
 ### Stage 4: GP's PUCT seat against the Gumbel seat with the floor
 
@@ -627,18 +635,26 @@ reference's.
 
 ### What SB2 implies
 
-- **topk 8 and the target batch of 1 act as one lever.**
-  - Either alone gives the same gain over the loop's search: F8 +211.5 / +98.1 and FB +214.8 / +96.2 at 100 / 256 nodes.
-  - On top of FB, topk 8 adds nothing that resolves: +14.8 / +4.8.
-  - This is consistent with one shared mechanism; SB does not show which.
-  - At equal nodes F8 costs no extra search time (0.97–0.98 times stock's), where FB costs 1.43 times.
-- **PUCT below the root adds nothing measurable under a Gumbel root at either count:** FPB against FB, +0.4 at 100 and +10.0 at
-  256. FP's large reading at 100 nodes against stock (+172.8) does not add to FB's.
+- **The gains of topk 8 and of the target batch of 1 do not add.**
+  - Against the loop's search, F8 and FB read alike: F8 +211.5 / +98.1 and FB +214.8 / +96.2 at 100 / 256 nodes. F8 and FB
+    never played each other.
+  - **At 100 nodes, clearly.** topk 8's gain over F in SB is about +115 (F8_100 − F_100, across two cells, a rough sum). On top
+    of FB it gave +14.8 [−4.4, +34.0].
+  - **At 256 nodes, weakly.** The same sum gives about +39. On top of FB it gave +4.8 [−16.3, +25.9].
+  - SB does not show which mechanism they share.
+  - At equal nodes, F8's seat took 0.97–0.98 times stock's search seconds, and FB's 1.43 times.
+- **PUCT below the root, under a Gumbel root, gave no resolved gain on FB.**
+  - FPB against FB read +0.4 [−20.6, +21.5] at 100 nodes and +10.0 [−10.1, +30.2] at 256. The upper bounds are +21.5 and
+    +30.2.
+  - This was tested in this bench, with FB's target batch, under a Gumbel root. Stage 4's PUCT seat is PUCT at the root and
+    inside, with its own batching, in the UCI harness.
+  - So SB2 does not rule out the interior rule as part of PUCT's lead.
 
 ### Open questions
 
-- **Where PUCT's equal-node lead comes from.** It holds +127 at 256 nodes over the Gumbel seat with the floor. SB2 shows it is
-  not the interior rule, within about ±20 Elo.
-- **The equal-time comparison, after the implementation work.** The registered replay `T380_256` is held. The same holds for a
-  comparison of PUCT and Gumbel at equal time; PUCT's seat took 4.2 times as long a move.
-- **F8 against FB at equal time.** At equal nodes they are level, and F8 is about 30% cheaper.
+- **Where PUCT's equal-node lead comes from.** It holds +127 at 256 nodes over the Gumbel seat with the floor, which is F, with
+  no target batch. PUCT's lead over FB was never measured, and FB − F is +35.2 at 256.
+- **The equal-time comparison, after the implementation work.** The registered replay `T380_256` is held, under the hold's
+  reopen condition. A comparison of PUCT and Gumbel at equal time is open too; PUCT's seat took 4.2 times as long a move.
+- **F8 against FB.** They read alike against the loop's search but never played each other, and F8's seat is about 30%
+  cheaper.
