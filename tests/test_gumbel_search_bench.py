@@ -257,6 +257,86 @@ def test_a_record_from_before_the_option_reads_as_it_was_banked(tmp_path: Path, 
     assert _read(tmp_path, "FBI_100", capsys)[1]["invalid"] == ["candidate: interior_raw_value=False, asked True"]
 
 
+def test_the_round2_cells_differ_from_fb_by_their_change_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """SB2: the interior cells as registered, and F8B and FPB against FB on a book no earlier cell used, 100 nodes first."""
+    assert list(sb.ROUND2) == ["FBI_100", "F8B_100", "FPB_100", "FBI_256", "F8B_256", "FPB_256"]
+    assert "for name in " + " ".join(sb.ROUND2) + "; do" in (SOURCE.parent / "sb.sh.txt").read_text()
+    assert {f"smoke_{v}" for v in ("FBI", "F8B", "FPB")} <= set(sb.SMOKES)
+    fb_knobs, fb_batch, fb_interior = sb.setup("FB")
+    change = {"FBI": ({"interior_raw_value": True}, None), "F8B": ({"topk": 8}, None), "FPB": ({}, sb.VARIANTS["FP"]["interior"])}
+    for name, c in sb.ROUND2.items():
+        assert (c["reference"], c["reference_nodes"]) == ("FB", c["nodes"])
+        knobs, batch, interior = sb.setup(c["candidate"])
+        assert ({k: v for k, v in knobs.items() if fb_knobs[k] != v}, interior) == change[c["candidate"]]
+        assert (batch, fb_batch, fb_interior) == (1, 1, None)
+        want = (sb.INTERIOR[name]["pairs"], sb.INTERIOR[name]["book"]) if c["candidate"] == "FBI" else (400, "b2")
+        assert (c["pairs"], c["book"]) == want
+    _cell(tmp_path, "FPB_100", _scores(400, 30))
+    code, out = _read(tmp_path, "FPB_100", capsys)      # both seats recorded with the batch target, the candidate with PUCT below
+    assert (code, out["verdict"], out["invalid"]) == (0, "BETTER", [])
+
+
+def test_the_round2_book_holds_only_lines_no_one_played(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """b2: the rows 0 mod 8 that GP's first match did not reach and book_puct's lines after P_256's 100, 400 by digest; and the
+    check against played games refuses a book that holds a played line, or a game whose opening cannot be told."""
+    rows = [f"fen{i} w - - 0 1 | m{i}" for i in range(4000)]
+    (tmp_path / "eval.jsonl").write_text("".join(json.dumps({"line": x}) + "\n" for x in rows))
+    monkeypatch.setattr(sys, "argv", ["sb_read.py", "books", str(tmp_path / "eval.jsonl"), str(tmp_path)])
+    sb.main()
+    book = (tmp_path / "book_b2.txt").read_text().splitlines()
+    puct = (tmp_path / "book_puct.txt").read_text().splitlines()
+    unplayed = {x for i, x in enumerate(rows) if i % 8 == 0 and i >= 8 * sb.S256_PLAYED} | set(puct[sb.P_PAIRS:])
+    assert (len(unplayed), len(book), len(set(book))) == (565, 400, 400)
+    assert set(book) <= unplayed
+    assert book == sorted(book, key=sb.digest)
+    assert set(book) == set(sorted(unplayed, key=sb.digest)[:400])
+    others = set().union(*((tmp_path / f"book_{b}.txt").read_text().splitlines() for b in sb.BOOKS if b != "puct"))
+    assert not set(book) & (others | set(puct[:sb.P_PAIRS]))
+    assert (sb.ROUND2_PAIRS, sb.P_PAIRS) == (400, 100)                                   # the launcher's PUCT_PAIRS
+    assert "PUCT_PAIRS=100\n" in (SOURCE.parent / "sb.sh.txt").read_text()
+
+    run = tmp_path / "run" / "cells" / "x"
+    run.mkdir(parents=True)
+
+    def game(line: str) -> dict[str, Any]:
+        fen, moves = line.split(" | ")
+        return {"kind": "game", "opening_root_fen": fen, "opening_uci": moves.split()}
+
+    log = run / "games.jsonl"
+    log.write_text("".join(json.dumps(g) + "\n" for g in [{"kind": "header"}, game(puct[0]), game(rows[8])]))
+    sb.fresh(str(tmp_path), str(tmp_path / "run"))                                       # played lines, none of them in b2
+    for bad in (game(book[7]), {"kind": "game", "opening_fen": "fen"}):
+        log.write_text(json.dumps(bad) + "\n")
+        with pytest.raises(SystemExit, match="book_b2 was played"):
+            sb.fresh(str(tmp_path), str(tmp_path / "run"))
+    with pytest.raises(SystemExit, match="no game log"):
+        sb.fresh(str(tmp_path), str(tmp_path / "eval.jsonl"))
+
+
+@pytest.mark.parametrize(("rows", "winner", "flattered", "code"), [
+    ({}, None, False, 0),
+    ({"F8B": (("BETTER", 0.56), ("NOT RESOLVED", 0.52))}, "F8B", False, 0),
+    ({"F8B": (("BETTER", 0.56), ("WORSE", 0.46))}, None, False, 0),
+    ({"F8B": (("BETTER", 0.56), ("NOT RESOLVED", 0.52)), "FPB": (("BETTER", 0.55), ("BETTER", 0.55))}, "FPB", True, 0),
+    ({"FBI": (("UNREAD", None), ("BETTER", 0.6))}, None, False, 1),
+    ({"FBI": (("UNREAD", None), ("BETTER", 0.6)), "F8B": (("NOT RESOLVED", 0.51), ("BETTER", 0.54))}, "F8B", False, 0),
+])
+def test_the_round2_rule(
+    rows: dict[str, tuple[tuple[str, float | None], ...]], winner: str | None, flattered: bool, code: int,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "readings").mkdir()
+    for v in ("FBI", "F8B", "FPB"):
+        for n, (word, score) in zip((100, 256), rows.get(v, (("NOT RESOLVED", 0.5), ("NOT RESOLVED", 0.5)))):
+            (tmp_path / "readings" / f"{v}_{n}.json").write_text(json.dumps({"verdict": word, "score": score}))
+    with pytest.raises(SystemExit) as stop:
+        sb.decide_round2(str(tmp_path))
+    out = json.loads(capsys.readouterr().out)
+    assert (out["winner"], out["flattered"], int(stop.value.code or 0)) == (winner, flattered, code)
+    assert out["action"] == (f"{winner} beats FB" if winner else "FB stays")
+    assert list(out["cells"]) == list(sb.ROUND2)
+
+
 def test_equal_time_gives_the_stock_seat_the_variants_seconds(tmp_path: Path) -> None:
     (tmp_path / "readings").mkdir()
 

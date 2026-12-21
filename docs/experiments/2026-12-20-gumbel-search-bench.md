@@ -346,3 +346,98 @@ lock and holds it until it ends, so the run above cannot start again meanwhile. 
 batch target and the option against stock), then the two cells. Recovery is as above: start it again at any time, and a cell
 with a reading is skipped. It exits with 0 when both cells are read, and with 1 when the smoke failed or a cell is UNREAD. The codes 2,
 8 and 143 mean what they mean above. It passes the GPU gate three times.
+
+## Amendment, 2026-12-20: SB2, one more round against FB
+
+**Registered before any game of its cells. Not launched.** It runs in the interior amendment's stage, `STAGE=interior`, after
+run SB has ended, its PUCT match included. It changes nothing in run SB or its directory. SB read FB as BETTER than the loop's
+search by +96.2 [+70.2, +123.3] at 256 nodes and +214.8 [+185.5, +247.2] at 100, and its stage 2 picked FB as the finalist.
+The next training line is to collect with a search from this round, so this round asks **whether anything beats FB**.
+
+**Cells.** Every cell plays its variant against FB, with both seats at target batch 1 and at equal nodes.
+
+| Cell, in playing order | Candidate: FB plus | Opening pairs | Book | Expected minutes |
+|---|---|---:|---|---:|
+| `FBI_100` | `interior_raw_value` (the interior amendment's cell, as registered) | 500 | `a100` | 8 |
+| `F8B_100` | topk 8 | 400 | `b2` | 6.5 |
+| `FPB_100` | PUCT below the root, FP's constants (`c_puct` 1.75, first-play reduction 0.33) | 400 | `b2` | 6 |
+| `FBI_256` | `interior_raw_value` | 500 | `a256` | 21.5 |
+| `F8B_256` | topk 8 | 400 | `b2` | 18 |
+| `FPB_256` | PUCT below the root | 400 | `b2` | 17 |
+
+The 100-node cells come first, because 100 nodes is the collector's full-search budget. Three smokes of two pairs each come
+before the cells: FBI, F8B and FPB, each against stock, so that every new setting acts once before any counted game. FPB
+is the first search with PUCT below the root and a batch target together.
+
+**GPU time: about 80 minutes**, loading included: 77 for the cells and 3 for the smokes.
+- The pace comes from SB's own FB cells. The FB seat searched 0.0128 seconds a move at 256 nodes and 0.0051 at 100, in games
+  of 97 and 88 plies on average; H_256 and H_100 agree. Each match took 12 to 20 seconds more than its two seats' search.
+- FBI is FB with about 5% more tree work. PUCT below the root cost FP 2% more search time than stock in SB.
+- **F8B is an extrapolation.** With a batch target, each visit to the remaining root moves is one network call, and topk 8 has
+  about 20% more such steps than topk 16. So F8B's seat is taken at 1.15 times FB's. At twice FB's, the round takes about 90
+  minutes.
+
+**Openings.** `b2` holds 400 lines of GP's `eval.jsonl` that no game of SB, of GP's first match or of GPF was played from.
+Every residue mod 8 is used by some cell, so the book is put together from what is left, 565 lines:
+- **265 rows 0 mod 8.** GP's first match listed all 500 rows 0 mod 8 for its 256-node cells and played them in order. Its S256
+  cell was stopped after the first 235 openings (rows 0 to 1872), so the rows from 1880 on were never played.
+- **300 lines of `book_puct`.** That book is SB's, in digest order, and P_256 plays only its first 100.
+
+The book is the first 400 of these 565 by digest: 201 rows 0 mod 8 and 199 of `book_puct`. The 565 were compared with every
+game log and every cell's openings under SB's, GP's and GPF's directories, and none was played. They appear only in the lists
+`openings_256.txt` of GP's first match and SB's `book_puct.txt`.
+- **The setup checks this again.** It checks the book against the games of GP's first match (`GP1`, its directory) and of
+  GPF; `STAGE=interior` also checks it against run SB's games once SB has ended. A game whose opening cannot be told refuses too.
+- **The record first named the rows 0 mod 8 themselves.** The review of #2069 found that GP's stopped S256 cell had played 189
+  of their first 400. That was corrected before any game.
+
+F8B and FPB play the book at both node counts, so each variant's two cells share their openings and their results are not
+independent. FBI keeps its registered books.
+
+**Reading.** Each cell is read by SB's reader, with the corrected score check. The stage refuses a copy of the reader without
+it. Each reading reports both seats' evaluated rows, network calls and search seconds a move, as now. **There is no
+equal-time cell in this round**: the owner wants the best search found first and its CPU cost optimised after.
+
+**Rule, fixed now.**
+- **A variant beats FB** if it reads BETTER at one node count and not WORSE at the other.
+- **If more than one does**, the winner is the one with the highest mean score over both counts. **Its result is flattered**,
+  because it was picked for being highest among up to three.
+- **An UNREAD variant cannot win, and it does not block another.**
+- **The winner becomes the next training line's search if VO's table can express it, else FB does.**
+- Today VO's table holds only the floor and the batch target (`F_FLOOR`, `F_BATCH`). F8B also needs `gumbel_topk` in that table,
+  a setting the collector already takes. FPB and FBI also need collector code first: the collector cannot set PUCT below the
+  root or `interior_raw_value`. So a winner enters the line only through an amendment of VO with its own review. Until then the
+  line's search is FB.
+- SB2's seats use target batch 1, as SB's FB did. VO's line F uses 64, its own registered choice.
+- The interior amendment's own consequence for FBI stands as registered.
+
+The deciding command, after the six cells:
+
+```sh
+"$PY" "$O/sb_read.py" round2 "$O"
+```
+
+It prints each variant's words (BEATS FB, DOES NOT BEAT FB or UNREAD), the mean scores, the winner, whether it was picked among
+several, and every cell's reading. The stage writes the same output to `$O/decision.json`.
+
+**Commands.** These are the interior amendment's commands, which this round replaces in its stage:
+
+```sh
+export SB_O GP1
+STAGE=setup bash "$LAUNCHER" && STAGE=interior bash "$LAUNCHER"
+```
+
+- PIN is a commit with this amendment, with the extensions rebuilt. O is a new directory, SB_O is run SB's directory and GP1
+  is the directory of GP's first match. The other variables are as in run SB.
+- The setup also writes `book_b2.txt` and checks it: its sha256, and that no game of GP's first match or of GPF was played from
+  it.
+- `STAGE=interior` refuses while SB's lock is held or SB has no `decision.json`. It takes SB's lock and its own, and holds
+  both to the end.
+- **Run SB's `reread` before this stage.** It takes seconds, and it refuses while this stage holds SB's lock.
+- Recovery is as in run SB: start the stage again at any time. A cell with a reading is skipped, and a counted cell whose match
+  failed by itself is played once more.
+- Exit codes:
+  - 0: the six cells were read.
+  - 1: a smoke failed, a cell is UNREAD, or no variant beats FB while one is UNREAD.
+  - 2, 8 and 143: as in run SB.
+- The stage passes the GPU gate nine times.
