@@ -86,6 +86,7 @@ plays is F-447's playing average, sha256 `d0d769c6af1b0755ab83a631113fdc0b26f8b5
 | `LADDER` | `("n512", "n768", "n1024", "n1536", "n2048", "n3072", "n4096")` |
 | `START_RUNG` | `{"100": "n768", "256": "n1024"}` |
 | `PILOT_CHUNKS` | `(16, 17)` |
+| `ON_POINT` | `("B",)` |
 | `BOOK` | `("openings_vp/vp_2400.jsonl", "e42885a4d1b36fab0511c9c1c4d75a8032ded6d91201d0e4e6a92acdd3515d9c")` |
 | `VN_H` | `{"point": 15.893482340443281, "se": 8.03300734291144, "decision_sha256": "35f7a3fdf839a3616ee1a2920196d8da5bdec0b5aa3add7662b720864a284988"}` |
 
@@ -187,23 +188,28 @@ All three lines were trained on games of that search, so it is no line's home mo
 
 ### What each outcome leads to
 
-Fixed now (`next_main_line` and `basis` in the decision file). For each arm:
+Fixed now (`next_main_line` and `basis` in the decision file). **The two arms have different rules, because H costs more:**
 
-| Arm − A at 256 | At 100 | The arm |
-|---|---|---|
-| **CLEAR GAIN** | not HARM | qualifies, as a finding |
-| **NO CLEAR GAIN**, point above 0 | not HARM | qualifies, **as a preference and not as a finding**. The verdict says "not resolved" |
-| CLEAR GAIN or NO CLEAR GAIN | HARM | does not qualify. After a CLEAR GAIN the two depths contradict each other, and that is looked into first |
-| NO CLEAR GAIN, point at or below 0 | any | does not qualify |
-| **HARM** | any | does not qualify. This change is not tried again at these settings |
-| **UNREAD** | any | does not qualify. No reading was taken |
+| Arm − A at 256 | At 100 | B | H |
+|---|---|---|---|
+| **CLEAR GAIN** | not HARM | qualifies, as a finding | qualifies, as a finding |
+| **NO CLEAR GAIN**, point above 0 | not HARM | qualifies, **as a preference and not as a finding**. The verdict says "not resolved" | **not adopted. The owner decides**, given the pooled reading and the long-run cost |
+| CLEAR GAIN or NO CLEAR GAIN | HARM | does not qualify. After a CLEAR GAIN the two depths contradict each other, and that is looked into first | the same |
+| NO CLEAR GAIN, point at or below 0 | any | does not qualify | does not qualify |
+| **HARM** | any | does not qualify. This change is not tried again at these settings | the same |
+| **UNREAD** | any | does not qualify. No reading was taken | the same |
+
+- **Why H needs a clear gain.** H makes every later generation about 1.7 times as expensive, and this reading charges only a small part of that
+  ([the numbers](#what-this-run-cannot-show)). B costs nothing extra, so it keeps VO's preference rule (`ON_POINT` in the values above).
 
 | Arms that qualify | Next main line |
 |---|---|
 | none | **A**, from A-495 |
-| one | **that arm**, from its own last net |
-| both | **the one with the higher point at 256**, from its own last net. The other change is tested on top of it in the next run |
+| B only | **B**, from B-495 |
+| H only, so H reads CLEAR GAIN | **H**, from H-476 |
+| both, so H reads CLEAR GAIN and B a CLEAR GAIN or a preference | **the one with the higher point at 256**, from its own last net. The other change is tested on top of it in the next run |
 
+When H reads NO CLEAR GAIN with a point above 0, the main line follows from B's reading alone (B or A), and the question of H goes to the owner beside it.
 UNREAD at 100 counts as not HARM. An arm that [ended early](#stops) is never the next main line.
 
 ### Power
@@ -212,7 +218,7 @@ The four blocks of VO's deciding reading lay far apart (+35.0, +4.4, +56.3, +22.
 for the mean. The rule already assumes 10.6 (SE 7.95 and the allowance of 50). Over the six arm readings at 256 of VK, VN and VO the
 blocks spread less: 6.8 for the mean. So VO's spread is no reason for a wider bound. With the rule's 10.6, for B and for H alike:
 
-| True lead of the arm at the end | CLEAR GAIN | Point above 0, so taken unless 100 says HARM |
+| True lead of the arm at the end | CLEAR GAIN | Point above 0 (enough for B, unless 100 says HARM) |
 |---:|---:|---:|
 | −20 | 0% | 3% |
 | −10 | 0% | 17% |
@@ -223,11 +229,11 @@ blocks spread less: 6.8 for the mean. So VO's spread is no reason for a wider bo
 | +30 | 80% | 100% |
 | +40 | 96% | 100% |
 
-- **Only a true lead of about +30 is found reliably.** If VN's +15.9 were H's true lead, CLEAR GAIN would come about one time in three.
+- **Only a true lead of about +30 is found reliably.** If VN's +15.9 were H's true lead, CLEAR GAIN, and with it adoption, would come about one time in three.
   For B the design note guesses +8, with one chance in ten for +30 or more. **So NO CLEAR GAIN is the likely word for both.**
 - **Two readings, two chances.** With no true effect in either arm, at least one says CLEAR GAIN at most 5% of the time.
-- **The preference rule often takes a change that does nothing.** With no true effect, one arm is taken half the time, and at least one of two
-  about two times in three (they share A). A wrong choice is likely only between nearly equal lines, where little is lost.
+- **The preference rule often takes a change that does nothing.** With no true effect, B is taken half the time. A wrong choice is likely only between
+  nearly equal lines, where little is lost. H has no such rule: with no true effect it is adopted 2.5% of the time.
 - If the real standard deviation were 14, a false CLEAR GAIN would come 7% of the time for each arm, and +30 would be found 74% of the time.
 
 ### The opponent, and the pilot
@@ -333,8 +339,8 @@ P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm i
   x = (x₁/v₁ + x₂/v₂) / (1/v₁ + 1/v₂), with the interval x ± 1.96 / √(1/v₁ + 1/v₂), about ±14.8 Elo.
 
   **Read it with care.** VN's reading was followed up because it was positive, so the pooled number is on average too high. The two runs also
-  differ in the search that collected and played, in the openings and possibly in the opponent. It is computed whenever H − A is read, and
-  it changes no decision.
+  differ in the search that collected and played, in the openings and possibly in the opponent. It is computed whenever H − A is read. It
+  changes no word and no line. When H reads NO CLEAR GAIN with a point above 0, it goes to the owner with the long-run cost.
 - The plain ±1.96·SE intervals, both words at 100 simulations, and each line's losses, target entropy, resignations and time.
 
 **There is no equal-generation reading.** For B it would be nearly the same games. For H it would cost 1.2 GPU hours and decide nothing.
@@ -359,6 +365,9 @@ rejects the generation.
 - **The 32 fast searches of H are set, not proven.** A collect stores only the rows of full moves. For the fast moves there is the recorded
   configuration, and the number of evaluator calls. About 1.7 to 2.1 times F-447's calls are expected (an estimate; VN's H made 1.25 to 1.31 times
   its fork's, at the old batch).
+- **H's lower bound of 1.25 has not been measured at a batch of 64.** If H misses this bound alone and its visit totals are right, that is a fault of the
+  bound and not evidence against deeper searches. It is then a reason to restart under [the restart rule](#the-smoke-is-waived). The operator looks at this
+  value of H-448 first.
 - **About 1% of full rows do not add up to the line's count**, because a tablebase or a mate solved the root. So 95% and not 100%.
 - **A's and B's calls must stay near F-447's**, because F-447 already ran the batch of 64. F's 48 generations lie at 0.975 to 1.006 of it.
 
@@ -412,7 +421,8 @@ What a failure there costs:
 
 - **In A:** the run ends. Lost are the permit, the run's name, about 19 GiB of copies and up to 40 minutes. VO's results are not touched.
 - **In B or H:** that line ends, and A and the other line go on. **If this happens at the arm's first generation, the coordinator may stop the run and
-  start again** under a new name after the fix. No strength result exists by then, so no score can influence that choice.
+  start again** under a new name after the fix. No strength result exists by then, so no score can influence that choice. A miss of H's bound on
+  evaluator calls alone, with the right visit totals, is such a case.
 
 ### Commands of the run
 
@@ -500,9 +510,9 @@ VO's `stock` panel, VN's run and panel, VK and VM are not read by VP. (VO's own 
 ## What this run cannot show
 
 - **That H wins in the long run.** A generation of H costs 1.69 times one of A. If gains go on with the logarithm of the generation count, about 160 Elo for
-  each factor of e, that cost is worth about −84 Elo in the end. This reading charges only about 6 of them. **A verdict in H's favour must say this beside
-  the result**, and a run that continues H must plan for it.
-- **That a taken arm is better**, when the word is NO CLEAR GAIN. That is a preference.
+  each factor of e, that cost is worth about −84 Elo in the end. This reading charges only about 6 of them. That is why H is
+  adopted only on a CLEAR GAIN. **Every verdict on H must say this beside the result**, and a run that continues H must plan for it.
+- **That B is better**, when it is taken on NO CLEAR GAIN. That is a preference.
 - **Which part of a change helped**, or whether another mix (a quarter, three quarters) or another number of searches would do better.
 - **Whether B and H add up.** No line has both.
 - **Strength at other depths or against other engines.** Stockfish at two node counts is the only opponent. A strength claim needs both 100 and 256 outside
