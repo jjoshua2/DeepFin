@@ -1409,11 +1409,13 @@ def trunk_gradient_shares(trainer: Any, rows: dict[str, np.ndarray], idx: np.nda
 
 
 def check_holdout_split(run_dir: Path, generation: int, settings: TrainSettings) -> str | None:
-    """Refuse a phase whose own collect lies wholly in the hold-out: none of its rows would ever be trained on (with no
-    older generation in the phase there is no update at all). Read from the game ids alone, so it costs nothing to run
-    first. Returns a notice when ``holdout_frac`` > 0 held out no game: that phase trains as it should, but it has no
-    held-out reading. None otherwise, and for a collect that is unsealed or lists no row (refused where it is read)."""
-    if not (Path(run_dir) / f"gen_{generation:04d}" / "collect" / "manifest.json").is_file():
+    """Refuse a phase that has no row to train on, because the hold-out took every game of its collects. Read from the
+    game ids alone, so it costs nothing to run first. Returns a notice for a phase that trains, but not as asked: the
+    newest collect lies wholly in the hold-out and only older rows are trained, or ``holdout_frac`` > 0 held out no game
+    and there is no held-out reading. None otherwise, and while a collect of the phase is unsealed or the newest one lists
+    no row (refused where they are read)."""
+    gens = phase_generations(generation, settings)
+    if not all((Path(run_dir) / f"gen_{g:04d}" / "collect" / "manifest.json").is_file() for g in gens):
         return None
     ids = _generation_meta(run_dir, generation)["game_id"]
     if not ids.size:
@@ -1422,13 +1424,20 @@ def check_holdout_split(run_dir: Path, generation: int, settings: TrainSettings)
     held = holdout_mask({"game_id": ids}, frac)
     games = f"{np.unique(ids).size} game(s) with {ids.size} rows"
     if held.all():
-        # A phase that also presents the previous generation cannot take a new split: rows held out under the old one
-        # were never presented, and the presentation ledger refuses them.
-        fixed = int(generation) > 1 and not settings.sample_with_replacement and int(settings.presentations) > 1
+        older = [g for g in gens[:-1] if not holdout_mask(_generation_meta(run_dir, g), frac).all()]
+        if older:
+            return (f"generation {generation}: none of its own rows is trained. Its collect has {games}, and "
+                    f"holdout_frac {frac} holds out every one of them, so the phase trains only on the older rows that "
+                    f"are due, of generation(s) {', '.join(str(g) for g in older)}. More games (--games) avoid this")
+        # The exact-once schedule cannot take a new split once a generation is trained: the presentation ledger refuses
+        # the rows that were held out under the old one, with one presentation only after the last update.
+        fixed = int(generation) > 1 and not settings.sample_with_replacement
+        others = ("" if len(gens) == 1 else
+                  f", and generation(s) {', '.join(str(g) for g in gens[:-1])} in this phase add no row")
         raise ValueError(
             f"generation {generation}: nothing to train on. Its collect has {games}, and holdout_frac {frac} holds "
-            "out every one of them. A game's side follows from its id alone, so training again gives the same split. "
-            "Redo the collect with more games (--games)" + ("" if fixed else ", or lower --holdout-frac")
+            f"out every one of them{others}. A game's side follows from its id alone, so training again gives the same "
+            "split. Redo the collect with more games (--games)" + ("" if fixed else ", or lower --holdout-frac")
             + "; a pinned run needs --allow-config-change for that")
     if frac > 0 and not held.any():
         return (f"generation {generation}: no game was held out. Its collect has {games}, and holdout_frac {frac} "
