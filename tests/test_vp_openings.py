@@ -127,6 +127,9 @@ def test_the_command_refuses_other_inputs_and_writes_the_same_bytes(tmp_path, mo
             run("c.jsonl", *wrong)
     orders = {salt: [x.line for x in vo.build(raw, split, salt, [used])[0]] for salt in ("a", "b", "c", "d", vo.SALT)}
     salt = next(x for x in orders if orders[x] != orders[vo.SALT])
-    later = run("c.jsonl", "--salt", salt, "--avoid", str(used))
-    assert (later["salt"], later["avoided"], later["lines"]) == (salt, {"used.jsonl": vo.sha(used)}, 2)
+    (tmp_path / "more").mkdir()
+    same_name = tmp_path / "more/used.jsonl"  # both stand in the output
+    same_name.write_text(_line(ENGLISH).line + "\n")
+    later = run("c.jsonl", "--salt", salt, "--avoid", str(used), "--avoid", str(same_name))
+    assert (later["salt"], later["avoided"], later["lines"]) == (salt, [["used.jsonl", vo.sha(used)], ["used.jsonl", vo.sha(same_name)]], 2)
     assert [json.loads(x)["line"] for x in (tmp_path / "c.jsonl").read_text().splitlines()] == orders[salt]

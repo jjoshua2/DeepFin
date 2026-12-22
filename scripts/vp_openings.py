@@ -185,7 +185,7 @@ def main() -> int:
     with a.out.open("x") as f:
         for line in chosen:
             f.write(json.dumps({"id": line_id(line.line), "book": line.book, "line": line.line}) + "\n")
-    more = {"salt": a.salt, "avoided": {path.name: sha(path) for path in a.avoid}} if a.avoid else {}
+    more = {"salt": a.salt, "avoided": [[path.name, sha(path)] for path in a.avoid]} if a.avoid else {}
     print(json.dumps({**count, **more, "lines": len(chosen), "sha256": sha(a.out)}))
     return 0
 
