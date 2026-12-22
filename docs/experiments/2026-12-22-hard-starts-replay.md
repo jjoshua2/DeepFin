@@ -115,20 +115,23 @@ same phase; their Stockfish values differ by 0.019 on average.
 
 ### Guards against harm
 
-Each is S minus P after window 12. They are read before D.
+The first three are S minus P after window 12, the fourth is S against Stockfish. They are read before D.
 
 | Guard | Read on | Broken when the difference |
 |---|---|---|
 | Policy loss | ordinary held-out rows of generations 440 to 447 | reaches +0.0075 nats |
 | Value loss | the same rows | reaches +0.0075 nats |
 | Mean raw value | the same rows | reaches ±0.005 expected score |
-| Margin at sound moves | 494 sound moves from generations 428 to 433, matched to the mistakes | reaches ±0.010 |
+| Overshoot at sound moves | 494 sound moves from generations 428 to 433, matched to the mistakes | reaches +0.010 above Stockfish's own (below) |
 
-- The third asks whether the net has become too optimistic for one side in general. The fourth asks whether it now prefers
-  Stockfish's move everywhere, also where the move played was as good.
+- The third asks whether the net has become too optimistic for one side in general.
+- **The fourth asks whether the net now prefers Stockfish's move everywhere**, also where the move played was as good. It takes S's margin at
+  the sound moves and subtracts Stockfish's own margin there, +0.003. Today's nets stand at −0.029, so they rate Stockfish's move too low
+  there as well, and a rise is a correction until it passes Stockfish's own preference. S minus P would be the wrong measure: P trains on just such
+  moves and may improve there without any fault in S. It is reported beside the guard.
 - **They can be resolved.** 0.0075 nats is the policy loss that F gained on these rows in its last eight generations. Between F's nets of
   generations 423, 431, 439 and 447 the value loss varied by 0.002 (standard deviation) and the mean raw value by 0.001.
-- The difference counts, and its interval is shown beside it. An interval that has to stay inside the limit would raise false alarms at the
+- The difference counts. For the first three its interval is shown beside it. An interval that has to stay inside the limit would raise false alarms at the
   scatter expected here.
 - **The rows are ordinary games only**, from the five shards that both groups kept. Start games that the loop would hold out are left out of
   the rows altogether, so no held-out loss here includes them.
@@ -177,7 +180,7 @@ After INVALID: repair the fault, note it in the bank with the date, move `run/de
 again. Only an INVALID file may be moved.
 
 **Reported, not deciding:** the values after the better and after the wrong move separately, the share of mistakes at which the
-order is right, the same contrasts after windows 4 and 8, and all of it for F-435, F-447 and Stockfish.
+order is right, S minus P of the margin at the sound moves, the same contrasts after windows 4 and 8, and all of it for F-435, F-447 and Stockfish.
 
 ## Stops
 

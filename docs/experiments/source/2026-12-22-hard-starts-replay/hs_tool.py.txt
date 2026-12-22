@@ -67,7 +67,7 @@ REGISTERED: dict[str, Any] = {
     "heldout_generations": list(range(440, 448)),
     "score_windows": [4, 8, 12],
     "point": 0.010,
-    "guards": {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_margin": 0.010},
+    "guards": {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_overshoot": 0.010},
     "train_flags": [
         "--presentations", "2", "--batch-size", "512", "--optimizer", "nadamw", "--lr", "0.00025", "--lr-schedule", "flat",
         "--warmup-steps", "500", "--warmup-start", "0", "--optimizer-state", "continue", "--init-optimizer-state", "fresh",
@@ -998,9 +998,18 @@ def readings(bank: Path, plan: dict[str, Any], window: int) -> dict[str, dict[st
 
 
 def guards_broken(got: dict[str, dict[str, Any]], limits: dict[str, float]) -> list[str]:
-    """The difference itself against its limit: losses upwards only, values both ways."""
+    """The difference itself against its limit: the mean value both ways, the others upwards only."""
     return [name for name, limit in limits.items()
-            if (got[name]["difference"] if name.endswith("_loss") else abs(got[name]["difference"])) >= limit]
+            if (abs(got[name]["difference"]) if name == "mean_value" else got[name]["difference"]) >= limit]
+
+
+def sound_overshoot(got: dict[str, dict[str, Any]], positions: list[dict[str, Any]]) -> dict[str, Any]:
+    """How far S now prefers Stockfish's move over an equally good one, beyond Stockfish's own preference at the same positions.
+    Not S against P: today's nets rate Stockfish's move too low there as well, so a rise is a correction until it passes this,
+    and P trains on just such moves."""
+    own = float(np.mean([p["sf_better"] - p["sf_other"] for p in positions if p["kind"] == "sound"]))
+    level = float(np.mean(got["sound_margin"]["by_run"]["S"]))
+    return {"difference": level - own, "S": level, "Stockfish": own}
 
 
 def verdict(d: dict[str, Any], broken: list[str], point: float) -> str:
@@ -1040,8 +1049,9 @@ def cmd_read(a: argparse.Namespace) -> int:
         return 0
     by_window = {str(k): readings(bank, plan, k) for k in plan["score_windows"]}
     got = by_window[str(plan["score_windows"][-1])]
-    broken, d = guards_broken(got, plan["guards"]), got["margin"]
     positions = rows_of(bank / "inputs" / "deciding.jsonl")
+    over = got["sound_overshoot"] = sound_overshoot(got, positions)
+    broken, d = guards_broken(got, plan["guards"]), got["margin"]
     m = np.asarray([p["kind"] == "mistake" for p in positions])
     reference = {}
     for name in ("start", "F447"):
@@ -1058,6 +1068,8 @@ def cmd_read(a: argparse.Namespace) -> int:
     for name in ("better_move", "wrong_move", "order_right", "sound_margin", "policy_loss", "value_loss", "mean_value"):
         r = got[name]
         print(f"  {name}: {r['difference']:+.4f} [{r['low']:+.4f}, {r['high']:+.4f}]" + (" HARM" if name in broken else ""))
+    print(f"  sound_overshoot: S {over['S']:+.4f}, Stockfish {over['Stockfish']:+.4f}, difference {over['difference']:+.4f}"
+          + (" HARM" if "sound_overshoot" in broken else ""))
     if not out["registered_plan"]:
         print("  not the registered plan: a proof run, no decision")
     return 0

@@ -68,11 +68,11 @@ class Run:
         (bank / "inputs").mkdir()
         rng = np.random.default_rng(0)
         deciding = bank / "inputs" / "deciding.jsonl"
-        deciding.write_text("".join(json.dumps({"id": f"{kind}{i}", "kind": kind, "game": i, "sf_better": 0.55, "sf_other": 0.35}) + "\n"
-                                    for kind, n in (("mistake", MISTAKES), ("sound", SOUNDS)) for i in range(n)))
+        deciding.write_text("".join(json.dumps({"id": f"{kind}{i}", "kind": kind, "game": i, "sf_better": 0.55, "sf_other": other}) + "\n"
+                                    for kind, n, other in (("mistake", MISTAKES, 0.35), ("sound", SOUNDS, 0.545)) for i in range(n)))
         digest = hashlib.sha256(deciding.read_bytes()).hexdigest()
         (bank / "inputs" / "plan.json").write_text(json.dumps({**tool.REGISTERED, "files": {"deciding.jsonl": digest}}))
-        self.margin = np.concatenate([rng.normal(-0.02, 0.07, MISTAKES), rng.normal(0.02, 0.05, SOUNDS)])
+        self.margin = np.concatenate([rng.normal(-0.02, 0.07, MISTAKES), np.full(SOUNDS, -0.030)])  # Stockfish: +0.005
         self.loss = rng.normal(1.2, 0.5, GAMES * PLIES)
         np.savez(self.scores / "rows.npz", generation=np.full(GAMES * PLIES, 440), has_policy=np.ones(GAMES * PLIES, dtype=bool),
                  game_id=np.repeat(np.arange(GAMES), PLIES))
@@ -152,7 +152,7 @@ def test_the_rule_at_its_edges(tool: Any, low: float, high: float, word: str) ->
 
 @pytest.mark.parametrize(("change", "name"), [
     ({"loss": 0.008}, "policy_loss"), ({"value": 0.008}, "value_loss"), ({"mean": 0.006}, "mean_value"),
-    ({"mean": -0.006}, "mean_value"), ({"sound": 0.011}, "sound_margin"), ({"sound": -0.011}, "sound_margin")])
+    ({"mean": -0.006}, "mean_value"), ({"sound": 0.046}, "sound_overshoot")])
 def test_each_guard_comes_before_the_gain(tool: Any, tmp_path: Path, change: dict[str, float], name: str) -> None:
     run = Run(tool, tmp_path, GAIN)
     run.group("S", **change)
@@ -162,7 +162,9 @@ def test_each_guard_comes_before_the_gain(tool: Any, tmp_path: Path, change: dic
 
 def test_lower_losses_and_small_moves_break_no_guard(tool: Any, tmp_path: Path) -> None:
     run = Run(tool, tmp_path, GAIN)
-    run.group("S", loss=-0.02, value=-0.02, mean=0.004, sound=0.009)
+    run.group("S", loss=-0.02, value=-0.02, mean=0.004, sound=0.044)  # a correction, to just above Stockfish's own margin
+    assert run.read()["guards_broken"] == []
+    run.group("P", sound=0.060)  # what P does at sound moves is no fault of S
     assert run.read()["guards_broken"] == []
 
 
@@ -234,10 +236,10 @@ def test_the_record_states_the_tools_constants(tool: Any) -> None:
     assert "2.306" in text
     assert tool.QUANTILE == 2.306
     assert tuple(plan["seeds"]) == tool.REPEATS == SEEDS
-    assert plan["guards"] == {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_margin": 0.010}
+    assert plan["guards"] == {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_overshoot": 0.010}
     assert text.count("reaches +0.0075 nats") == 2
     assert "reaches ±0.005" in text
-    assert "reaches ±0.010" in text
+    assert "reaches +0.010 above Stockfish's own" in text
     assert plan["generations"] == list(range(436, 448))
     assert "generations 436 to 447" in text
     assert plan["deciding"]["generations"] == list(range(428, 434))
