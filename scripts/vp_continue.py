@@ -6,8 +6,8 @@ the failure cap then ends the run for good. This module is what lets a second ru
 the first part did not seal, as one run of the registered table, limits and reading:
 
   - The start record holds the registered table over the same parent, and ``predecessor``: which run is continued, at which
-    generation of each line, and one digest over every record of it (``records``). Which run and where are registered values,
-    so nobody chooses them at the claim.
+    generation of each line, and one digest over every record of it (``records``). All of that and the second part's own
+    directory are registered values, so nobody chooses them at the claim, and the first part is continued once.
   - The first part is read and never written. Its generations stay in its own directory; the second part's lines start from
     copies of its last sealed ones (vn_checks.prepare, as at a fork), and its deadline goes on.
   - The supervisor (scripts/vp_control.py, ``Before``) first walks the first part with the code that ran it: every job record,
@@ -53,8 +53,14 @@ def registered(si: dict) -> bool:
     if "predecessor" not in si:
         return True
     p, c = si["predecessor"], v.CONTINUES
-    return (Path(p["run"]).name == c["run"] and p["start_sha256"] == c["start_sha256"] and p["failed"]["label"] == c["failed"]
+    return (Path(p["run"]).name == c["run"] and Path(si["run"]) == _second(Path(p["run"])) and p["failed"]["label"] == c["failed"]
+            and all(p[k] == c[k] for k in ("start_sha256", "records_sha256"))
             and {k: x["base"] for k, x in p["lines"].items()} == c["sealed"] and set(c["sealed"]) == set(si["lines"]))
+
+
+def _second(first: Path) -> Path:
+    """The one directory in which ``first`` goes on: when that run has ended for good, no other one can take its place."""
+    return first.with_name(v.CONTINUES["as"])
 
 
 def _failed() -> tuple[str, int]:
@@ -101,7 +107,8 @@ def bind(p: dict) -> dict:
     for name in ENDED:
         check(not os.path.lexists(run / name), f"the first part has {name}")
     si, held = read(run / "start.json"), records(run)
-    check(tree(held) == p["records_sha256"], "the first part's records changed")
+    check(si["run"] == str(run), "the first part was made in another directory")  # its walk reads si["run"], the copies run
+    check(tree(held) == p["records_sha256"] == c["records_sha256"], "the first part's records changed")
     line, g = _failed()
     gen = f"{line}/loop/gen_{g:04d}/"
     return {"run": str(run), "start_sha256": p["start_sha256"], "records_sha256": p["records_sha256"],
@@ -115,9 +122,9 @@ def bind(p: dict) -> dict:
 def continued(start: dict, p: dict) -> dict:
     """The start fields of a run that continues the permit's ``predecessor``: the first part's own, but for what is ``OWN``."""
     bound = bind(p)
-    old, run = Path(bound["run"]), Path(start["run"])
+    old = Path(bound["run"])
     first = read(old / "start.json")
-    check(not (run.is_relative_to(old) or old.is_relative_to(run)), "private run path")
+    check(Path(start["run"]) == _second(old), "not the registered second part's directory")
     out = {**start, "predecessor": bound, "lineage_bytes": lineage_bytes({"lines": bound["lines"]})}
     changed = sorted(k for k in {*first, *out} - OWN if k not in first or k not in out or first[k] != out[k])
     check(not changed, f"differs from the first part in {', '.join(changed)}")

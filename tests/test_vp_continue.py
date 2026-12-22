@@ -30,8 +30,17 @@ FAILED = vp_tiny.LOG + "Traceback (most recent call last):\nGameTableRefused: 1 
 @contextmanager
 def continues(first: Path, sealed: dict[str, int], failed: str) -> Generator[None]:
     """The registered continuation, of this stopped run."""
-    with patch.object(v, "CONTINUES", {"run": first.name, "start_sha256": sha(first / "start.json"), "sealed": sealed,
-                                       "failed": failed}):
+    value: dict[str, Any] = {"run": first.name, "start_sha256": sha(first / "start.json"), "sealed": sealed, "failed": failed,
+                             "as": "VP-20261222"}
+    with patch.object(v, "CONTINUES", value):
+        value["records_sha256"] = tree(vp_continue.records(first))
+        yield
+
+
+@contextmanager
+def registers(first: Path, name: str) -> Generator[None]:
+    """The registered values of another continuation: of ``first`` as it stands now, under another name."""
+    with patch.object(v, "CONTINUES", {**v.CONTINUES, "as": name, "records_sha256": tree(vp_continue.records(first))}):
         yield
 
 
@@ -143,7 +152,8 @@ def test_other_games_than_the_first_part_played_are_not_trained_on(parts):
     held = games.read_bytes()
     games.write_bytes(held.replace(b'"rows": ', b'"rows":  ', 1))
     try:
-        with vp_tiny.Walk(parts.one.run.parent, parts.bound, first=parts.one.run, name="VP-20261223", revision=SECOND) as w:
+        with registers(parts.one.run, "VP-20261223"), \
+                vp_tiny.Walk(parts.one.run.parent, parts.bound, first=parts.one.run, name="VP-20261223", revision=SECOND) as w:
             assert w.start() == vm_control.EXIT_STOPPED
             assert w.launched == ["I", "A-4"]
             why = read(w.run / "A/loop/gen_0004/invalid.json")
@@ -369,7 +379,8 @@ CHANGES: dict[str, tuple[Any, str]] = {
 
 @pytest.mark.parametrize("change", CHANGES)
 def test_a_changed_first_part_is_refused(stopped, change):
-    """At the claim by its digest, whatever it is; and by the walk itself, had the permit been written after the change."""
+    """At the claim by its registered digest, whatever it is; and by the walk itself, had that digest been taken after the
+    change."""
     edit, message = CHANGES[change]
     w = second(stopped)
     edit(stopped)
@@ -377,10 +388,45 @@ def test_a_changed_first_part_is_refused(stopped, change):
         pass
     for p in reversed(w.patches):
         p.stop()
-    late = Part(stopped.parent, first=stopped, name="VP-20261224", revision=SECOND, wrong={"H": 1})
-    with late, pytest.raises(ValueError, match=message):
-        late.start()
-    assert late.launched == []
+    with registers(stopped, "VP-20261224"):
+        late = Part(stopped.parent, first=stopped, name="VP-20261224", revision=SECOND, wrong={"H": 1})
+        with late, pytest.raises(ValueError, match=message):
+            late.start()
+        assert late.launched == []
+
+
+def test_the_first_part_is_continued_once_and_where_it_was_made(stopped, tmp_path):
+    """A second failure of the replayed job ends the run: no third directory can go on from the first part with a new count.
+    And a copy of the first part is not it, though every digest agrees: the walk would read the one and the lines the other."""
+    with second(stopped, ("A-6",)) as w:
+        assert w.start() == vm_control.EXIT_STOPPED
+        assert vp_continue.registered(w.a)
+        assert not vp_continue.registered({**w.a, "run": str(stopped.with_name("VP-20261223"))})
+        assert not vp_continue.registered({**w.a, "run": str(tmp_path / "bank" / w.run.name)})
+        start = {k: x for k, x in w.a.items() if k != "predecessor"}
+        vp_continue.continued(start, vp_continue.permit_entry(stopped))
+        with pytest.raises(ValueError, match="not the registered second part's directory"):
+            vp_continue.continued({**start, "run": str(tmp_path / "bank" / w.run.name)}, vp_continue.permit_entry(stopped))
+    third = Part(stopped.parent, first=stopped, name="VP-20261223", revision=SECOND, wrong={"H": 1})
+    with pytest.raises(ValueError, match="not the registered second part's directory"), third:
+        pass
+    for p in reversed(third.patches):
+        p.stop()
+    copy = tmp_path / "elsewhere" / stopped.name
+    shutil.copytree(stopped, copy)
+    entry = vp_continue.permit_entry(copy)
+    assert {**entry, "run": str(stopped)} == vp_continue.permit_entry(stopped)
+    with pytest.raises(ValueError, match="made in another directory"):
+        vp_continue.bind(entry)
+
+
+def test_the_nets_that_are_copied_are_the_audited_ones(stopped):
+    bound = vp_continue.bind(vp_continue.permit_entry(stopped))
+    other = {**bound, "lines": {**bound["lines"], "B": {**bound["lines"]["B"], "seal": "0" * 64}}}
+    with Part(stopped.parent / "other", wrong={"H": 1}):
+        vp_control.Before(bound, False).walk()
+        with pytest.raises(ValueError, match="the net of B that is copied is not the audited one"):
+            vp_control.Before(other, False).walk()
 
 
 @pytest.mark.parametrize("name", ["end.json", "stopped.json", "active.json", "lines_stopped"])
@@ -424,7 +470,7 @@ def test_no_supervisor_can_hold_or_take_the_first_part(stopped):
 
 
 @pytest.mark.parametrize(("key", "value"), [
-    ("run", "VP-20261220"), ("start_sha256", "0" * 64), ("failed", "B-6"), ("sealed", {**SEALED, "A": 4}), ("sealed", {**SEALED, "H": 4})])
+    ("run", "VP-20261220"), ("as", "VP-20261223"), ("start_sha256", "0" * 64), ("records_sha256", "0" * 64), ("failed", "B-6"), ("sealed", {**SEALED, "A": 4}), ("sealed", {**SEALED, "H": 4})])
 def test_only_the_registered_run_is_continued_at_the_registered_generations(stopped, key, value):
     entry = vp_continue.permit_entry(stopped)
     with second(stopped) as w:
@@ -434,7 +480,7 @@ def test_only_the_registered_run_is_continued_at_the_registered_generations(stop
         assert not vp_continue.registered(start)
         assert not vp_checks.registered(start)
         with pytest.raises((ValueError, OSError)):
-            vp_continue.remaining(vp_continue.bind(entry), vp_control.plan_of(start))
+            vp_continue.continued({k: x for k, x in start.items() if k != "predecessor"}, entry)
 
 
 @pytest.mark.parametrize(("bases", "failed"), [
@@ -465,7 +511,7 @@ def test_the_second_part_has_the_first_ones_settings(stopped):
                 vp_continue.continued({**start, key: "other"}, entry)
         with pytest.raises(ValueError, match="differs from the first part in more"):
             vp_continue.continued({**start, "more": 1}, entry)
-        with pytest.raises(ValueError, match="private run path"):
+        with pytest.raises(ValueError, match="not the registered second part's directory"):
             vp_continue.continued({**start, "run": str(stopped / "VP-20261222")}, entry)
 
 

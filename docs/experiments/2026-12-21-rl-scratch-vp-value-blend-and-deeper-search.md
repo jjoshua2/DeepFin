@@ -97,7 +97,7 @@ plays is F-447's playing average, sha256 `d0d769c6af1b0755ab83a631113fdc0b26f8b5
 | `BOTH_CLEAR` | `"B"` |
 | `BOOK` | `("openings_vp/vp_2400.jsonl", "e42885a4d1b36fab0511c9c1c4d75a8032ded6d91201d0e4e6a92acdd3515d9c")` |
 | `VN_H` | `{"point": 15.893482340443281, "se": 8.03300734291144, "decision_sha256": "35f7a3fdf839a3616ee1a2920196d8da5bdec0b5aa3add7662b720864a284988"}` |
-| `CONTINUES` | `{"run": "VP-20261221", "start_sha256": "b7251780b038a7612bd5007e54219a1ee331b73d4c18605387af218a360c2e11", "sealed": {"A": 471, "B": 471, "H": 461}, "failed": "A-472"}` |
+| `CONTINUES` | `{"run": "VP-20261221", "start_sha256": "b7251780b038a7612bd5007e54219a1ee331b73d4c18605387af218a360c2e11", "records_sha256": "95c99f730561cb27ecf6b79abaa445dd7f597c17bb5a3766f700e51c59e281e4", "sealed": {"A": 471, "B": 471, "H": 461}, "failed": "A-472", "as": "VP-20261222"}` |
 
 <!-- END OF THE REGISTERED VALUES -->
 
@@ -629,7 +629,8 @@ learn step then refused to train: one game id stood in the collects of 471 and o
 generations each), H through 461 (14 of 29).
 
 **The check was wrong, not the data.** It is there to catch a collect that is a copy of another. But a game id is a hash of the opening, the moves
-and the result, so the same game played twice has the same id.
+and the result, so the same game played twice has the same id. The corrected check takes one id for two games when their records name two
+different places in the deal, whether in two collects or within one.
 
 - **Generation 472 is where the large training book starts over.** It has 143,274 openings, and a generation uses about 3,650 of them. Each
   pass has its own order, so openings from the end of one pass can return at the start of the next.
@@ -663,10 +664,12 @@ values](#registered-values), the schedule, the stops, the caps, the reading and 
 
 ### What is bound, so that nobody can choose anything at the seam
 
-- **Which run, and where.** `CONTINUES` above names the run, the digest of its start record, the last generation of each line and the failed job. The claim
-  accepts nothing else. It also compares every field of the start record with the first part's, apart from the run's own ones (paths, times, revision
-  and builds).
-- **Every record of the first part**, in one digest: its start record, attempt, job records and logs, identity collect and drift readings, the receipts of all 62
+- **Which run, and where.** `CONTINUES` above names the run, the digest of its start record and of all its records, the last generation of each line
+  and the failed job. The claim accepts nothing else, and no copy of that run in another place. It also compares every field of the start
+  record with the first part's, apart from the run's own ones (paths, times, revision and builds).
+- **One continuation.** `CONTINUES` also names the second part, `VP-20261222`, beside the first. When that run has ended for good, no
+  third directory can go on from the first part with a new failure count.
+- **Every record of the first part**, in the one registered digest: its start record, attempt, job records and logs, identity collect and drift readings, the receipts of all 62
   generations, and every file of the failed one. `run`, `resume` and `verify` each compute it again.
 - **Every generation of the first part** is audited again by the code that audited it before, against the first part's own start record.
 - **The discarded collect.** A-472's games stay where they are and are never trained on. The new A-472 plays from the same net, openings and

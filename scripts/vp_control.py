@@ -254,6 +254,7 @@ class Before(Run):
         """Nothing beyond what the walk read: no further generation, job, reading or attempt."""
         line, _, g = self.p["failed"]["label"].partition("-")
         for x in results:
+            check(results[x][-1]["seal"] == self.p["lines"][x]["seal"], f"the net of {x} that is copied is not the audited one")
             last = self.p["lines"][x]["base"] + (x == line)
             check({q.name for q in (self.run / x / "loop").glob("gen_*")} == {f"gen_{k:04d}" for k in range(last + 1)},
                   f"generations of {x} in the first part")
