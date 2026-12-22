@@ -123,8 +123,9 @@ A true difference at the threshold reads UNRESOLVED by design.
 |---|---:|---:|
 | F-447 − F-431 (16 generations) | −0.0399 [−0.0442, −0.0358] | **−0.0106 [−0.0117, −0.0095]** |
 | F-447 − F-439 (the last 8 of them) | −0.0075 [−0.0112, −0.0037] | −0.0040 [−0.0059, −0.0020] |
+| F-447 − F-423 (all 24) | −0.0545 [−0.0591, −0.0500] | −0.0096 [−0.0104, −0.0088] |
 
-- **Threshold: −0.011 nats.** It is the pace over 16 generations, rounded.
+- **Threshold: −0.011 nats.** It is the pace over 16 generations, rounded. All 24 generations would give −0.010.
 - **The pace is uneven, and this choice is on the strict side for the larger net.** The last 8 generations gained at a rate worth
   only 0.004. A true difference between −0.004 and −0.011 would beat that recent pace and still not count as worth its cost.
 - The threshold stays where it is whatever this run shows about the pace.
@@ -140,7 +141,7 @@ A true difference at the threshold reads UNRESOLVED by design.
 rows; the two nets saw them in the same order at each seed, and the seeds in different orders. No held-out row was presented.
 The nets of all runs started at the same held-out loss. The scorer reproduces the loop's own held-out reading of every scored
 net to 0.001. The number of pairs is the one that the scatter asks for. And the control learned: on the deciding rows it covers
-at least half of the way from F-423 to F-447 (@SHARE@).
+at least half of the way from F-423 to F-447 (F-431 covers 27% of it and F-439 86%).
 
 **Reported, not deciding.** The same contrast on the held-out rows of all 24 generations, which shows how much of the older
 targets each net keeps; the contrasts after windows 12 and 18; the loss of the value head on the game outcomes; the control's own
@@ -183,20 +184,26 @@ about 2.8** (2.4 to 3.6).
 
 ## Proven before launch, on the CPU
 
-**The path, with a tiny net.** A two-block net was trained, grown to four blocks and sent through the same tool, byte for byte:
-47,605 real rows (one shard from each of generations 424 to 427), four windows, two seeds of both nets.
+**The whole sequence, with a tiny net.** A two-block net was trained, grown to four blocks and sent through this tool, byte for
+byte: 47,605 real rows (one shard from each of generations 424 to 427), four windows, three seeds of both nets. The scatter
+limit was lowered for this proof so that the third pair was owed.
 
-- **Same start.** The grown and the parent net read the same held-out loss before the first update, 2.72061, to 2e-8.
-- **Equal updates, same rows.** 158 updates in each run. At one seed both nets saw the rows in the same order; the other seed
-  gave another order.
+- **Same start.** The grown and the parent net read the same held-out loss before the first update, 2.72061, to 3e-8.
+- **Equal updates, same rows.** 158 updates in each of the six runs. At one seed both nets saw the rows in the same order; the
+  three seeds gave three orders.
 - **Held-out split.** None of the 2,311 held-out rows was ever presented. Each of the other 45,294 rows was.
-- **Resume.** A run that was stopped after window 1 and killed after window 2 ended at the same weights, bit for bit, as a run
-  that was never stopped. So did a run whose last window was cut before its seal, with half-written files left behind.
-- **Scorer.** It reproduces the loop's own held-out reading of all twelve nets to 1e-7.
+- **Third pair.** It was refused before the scatter had asked for it. Until it was trained, the reading was INVALID and showed no
+  D. After a stop in its middle, scoring left it out and training went on to the end. Then three pairs were read with 3.6.
+- **Scorer.** It reproduces the loop's own held-out reading of all 18 nets to 2e-7.
 
-**The real inputs.** Both 12-block nets pass the growth tool's checks. The registered flags give generation 447's settings with
-no difference beyond the three allowed ones, and a changed learning rate is caught. All 24 sources match the hashes that their
-manifests sealed. The four run directories are set up, with 6,214 updates each.
+**Resume, with the first version of the tool.** A run that was stopped after window 1 and killed after window 2 ended at the
+same weights, bit for bit, as a run that was never stopped. So did a run whose last window was cut before its seal, with
+half-written files left behind. This was not repeated: the only change to the training code since then is the refusal of a third
+pair that was not asked for.
+
+**The real inputs.** All three 12-block nets pass the growth tool's checks. The registered flags give generation 447's settings
+with no difference beyond the three allowed ones, and a changed learning rate is caught. All 24 sources match the hashes that
+their manifests sealed. The six run directories are set up, with 6,214 updates each.
 
 **Not proven.** Nothing ran on a GPU: speed, memory and mixed precision are taken from VGR and from line F, whose training phase
 this is. VGR's 12-block net took 9.0 GiB in training. The GPU's Python 3.10 has only compiled the tool, not run it. The real
