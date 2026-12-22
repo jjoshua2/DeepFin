@@ -1740,7 +1740,7 @@ The live run counts as busy. `scripts/train.sh` and everything it starts never c
 
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 
-- **The launcher asks for it at its call and states the free GPU memory it needs.** Two do:
+- **The launcher asks for it at its call and states the free GPU memory it needs.** Three do:
 
   | launcher | asks | needs |
   | --- | --- | --- |
@@ -1759,8 +1759,8 @@ The live run counts as busy. `scripts/train.sh` and everything it starts never c
   foreign=/opt/venvs/physics
   ```
 
-  - The first line is a date, at most 14 days old. `min_free_mib=<MiB>` after it is optional. It raises the need of both
-    launchers and never lowers it.
+  - The first line is a date, at most 14 days old. `min_free_mib=<MiB>` after it is optional. It raises the need of all
+    three launchers and never lowers it.
   - Every further line names one folder, and there must be at least one. A folder is absolute, written out in full (no `~`,
     no wildcard, no `/` at the end) and exists. These are refused: a folder of the whole system or of a user (`/`, `/tmp`, `/home`,
     a home folder, a mount point, anything in `/usr`, `/var` and the like), a hidden folder of the home folder, and every

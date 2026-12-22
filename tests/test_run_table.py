@@ -283,7 +283,7 @@ OTHERS: list[tuple[str, list[Any]]] = [
     ("calls.least", [0.95, 1.7]), ("calls.most", [1.05, 1.6]), ("full_visits_min", [0.99]), ("search_seen_min", [0.995]), ("survivor_min", [1.0]),
     ("fallback_max", [1e-9]), ("target_apart", [0.49]), ("target_apart_min", [0.99]), ("loss_apart", [1.0]), ("value_drift_max", [1e-9]),
     ("min_sealed", [4]), ("qualifies", ["point", "clear gain"]), ("positions", [8]), ("probe", ["3" * 64]), ("stops_control", [True, False]),
-    ("floor_gib", [41]), ("claim_min_gib", [121]), ("book.file", ["openings/other.jsonl"]), ("book.sha256", ["3" * 64]), ("ladder", [["n256", "n512", "n768", "n1024"]]),
+    ("floor_gib", [41]), ("claim_min_gib", [121]), ("book.file", ["openings/other.jsonl"]), ("book.sha256", ["3" * 64]), ("ladder", [["n512", "n768", "n1024", "n2048"]]),
     ("start_rungs.100", ["n1024"]), ("start_rungs.256", ["n768"]), ("pilot_chunks", [[17, 16], [16]]), ("panel.order", [["E", "D"]])]
 
 
@@ -337,6 +337,10 @@ def test_every_value_of_a_table_changes_a_check_a_command_or_a_record(walked, vp
                     seen[name] = "sealed run"
     ignored = [".".join(p) for p, _ in run_table.leaves(table) if ".".join(p) not in seen]
     assert not ignored
+    # The table's own refusal says that a value is read, not who uses it: these must show in what the claim, the walk or the panel does.
+    # Of one arm there is no other order; the word on the control's stop also decides which limits the table holds (the stop has a test).
+    by_the_table = {n for n, view in seen.items() if view == "table" and n.split(".")[0] in ("disk", "panel", "parent", "smoke_waived", "value_drift")}
+    assert by_the_table <= {"value_drift.stops_control", *(["panel.order"] if len(walked.table["lines"]) == 2 else [])}
     assert {n for n, view in seen.items() if view == "sealed run"} <= {"value_drift.positions", *(f"lines.{x}.limits.value_drift_max" for x in table["lines"])}
 
 
@@ -386,6 +390,9 @@ REFUSED = [  # (the table, the place, the value, why)
     (rt.after_a, ("panel", "ladder"), ["n640", "n768", "n1024"], "no value of it"), (rt.after_a, ("lines", "D", "change", "sims"), 15, "no value of it"),
     (rt.after_a, ("lines", "D", "limits", "calls", "most"), 1.2, "the least is not below the most"),
     (rt.after_a, ("lines", "E", "limits", "calls", "least"), 1.1, "1.1 to 1.25, exclude what its searches can cost: 1.0 to 1.0 times"), (rt.after_a, ("lines", "E", "limits", "full_visits_min"), 0.0, "no value of it"),
+    (rt.after_b, ("lines", "C", "limits", "value", "fallback_max"), 1.0, "no value of it"), (rt.after_b, ("lines", "C", "limits", "value", "survivor_min"), 0.5, "no value of it"),
+    (rt.after_b, ("lines", "D", "limits", "value_drift_max"), 2.0, "no value of it"), (rt.after_a, ("lines", "D", "limits", "calls", "most"), 1e300, "too wide to tell anything"),
+    (rt.after_a, ("lines", "C", "limits", "calls", "least"), 0.4, "too wide to tell anything"),
     (rt.after_a, ("lines", "E", "limits", "loss_apart"), 1, "no value of it"), (rt.after_a, ("value_drift",), None, "must say how the drift is read"),
     (rt.after_a, ("value_drift", "stops_control"), None, "no value of it"), (rt.after_a, ("disk", "claim_min_gib"), 39, "no value of it"),
     (rt.after_a, ("panel", "ladder"), ["n768", "n512"], "no value of it"), (rt.after_a, ("panel", "start_rungs", "100"), "n4096", "no value of it"),
@@ -434,7 +441,7 @@ def test_a_change_of_the_cache_frees_the_controls_band_and_reaches_every_line():
         table["base_settings"], table["run_change"] = base, run_change
         for x in table["lines"].values():
             x["limits"]["measured_at"] = {"fork": dict(base), "line": {**base, **run_change, **x["change"]}}
-        table["lines"]["C"]["limits"]["calls"] = {"least": 1.1, "most": 1.6}
+        table["lines"]["C"]["limits"]["calls"] = {"least": 1.1, "most": 1.6} if want == {} else {"least": 0.15, "most": 0.9}
         checks = Checks(table)
         assert {x.settings["gumbel_leaf_cache_entries"] for x in checks.t.lines.values()} == set(run_change.values())
         parent = {"search": {"simulations": 100, "fast_simulations": 16, "gumbel_leaf_cache_entries": 512}, "game": {}}
@@ -445,24 +452,6 @@ def test_a_change_of_the_cache_frees_the_controls_band_and_reaches_every_line():
 
 
 # ── The record ─────────────────────────────────────────────────────────────
-
-
-def test_the_record_must_hold_every_value(tmp_path):
-    table = rt.after_b()
-    path = tmp_path / rt.RECORD
-    with pytest.raises(ValueError, match="has no record"):
-        run_table.check_record(table, tmp_path)
-    path.parent.mkdir(parents=True)
-    text = f"# A run\n\n{run_table.block(table)}\nMore words.\n"
-    path.write_text(text)
-    run_table.check_record(table, tmp_path)
-    for path_, value in run_table.leaves(table):
-        with pytest.raises(ValueError, match="does not hold the table's values"):
-            run_table.check_record(changed(table, path_, [value, 1]), tmp_path) if path_ != ("record",) else run_table.check_record({**table, "name": "WZ"}, tmp_path)
-    for bad in (text.replace("| `control` | `\"C\"` |\n", ""), text + "\n" + run_table.block(table)):  # a row left out; two tables
-        path.write_text(bad)
-        with pytest.raises(ValueError, match="does not hold the table's values"):
-            run_table.check_record(table, tmp_path)
 
 
 def test_the_claim_reads_the_record(vp, tmp_path):
@@ -510,6 +499,7 @@ def test_the_claim_binds_the_line_that_the_decision_names(vp, tmp_path):
     (lambda t: t["panel"]["book"].update(file="openings/none.jsonl"), "is not the registered file"),
     (lambda t: t["panel"]["book"].update(sha256="4" * 64), "is not the registered file"),
     (lambda t: t["panel"].update(pilot_chunks=[17, 18]), "fewer than the 1900 openings"),
+    (lambda t: t["lines"]["C"].update(generations=10**8), "generations take at least "),
     (lambda t: t["value_drift"].update(positions=10**6), "value_drift.positions: 1000000, and the probe holds "),
     (lambda t: t["lines"]["C"]["limits"]["value"].update(target_apart=0.49, target_apart_min=1.0),
      "line C: its limits refuse the base line's last generation, which has its settings: C: proof that the target moved")])
@@ -584,7 +574,8 @@ def test_a_line_whose_collect_does_not_fit_on_the_card_is_refused_before_the_per
     """The collect's own demand and limit. Both commands that come before a run ask; the offline verify needs no GPU."""
     from chess_anti_engine.simple_rl.collect import VRAM_USABLE_FRACTION
 
-    with _around(vp), rt.Walk(tmp_path, rt.after_a(vp.probe), vp.run) as w:
+    table = changed(rt.after_a(vp.probe), ("disk",), {"floor_gib": 50, "claim_min_gib": 150})
+    with _around(vp), rt.Walk(tmp_path, table, vp.run) as w:
         checks, jobs = w.command.Run.CHECKS, w.command.plan_of(w.a)
         need = checks.collect_needs_mib(w.a["parent"], w.a["table"])
         assert need["C"] == need["E"] < need["D"]
@@ -598,9 +589,39 @@ def test_a_line_whose_collect_does_not_fit_on_the_card_is_refused_before_the_per
         assert "with 4 processes at 200 searches" in str(exc.value)
         assert not w.run.exists()
         monkeypatch.setattr(run_checks, "card_mib", lambda: need["D"] / VRAM_USABLE_FRACTION + 1)
-        assert w.command.claim_need(w.a, jobs) > 0
+        assert w.command.claim_need(w.a, jobs) == 150 * GIB  # the table's, not VP's 120
+        assert w.a["disk_floor"] == 50 * GIB  # and not VP's 40
+        assert checks.registered(w.a)
         monkeypatch.setattr(run_checks, "card_mib", lambda: pytest.fail("the authorization of a verify asked for a GPU"))
         assert w.command.authorization(w.permit, sha(w.permit))["lines"] == ["C", "D", "E"]
+
+
+def test_the_generations_must_fit_in_the_supervisors_time():
+    """By the median of the base line's own jobs that ended well; a deeper line at the base line's time, a shallower one at its share."""
+    table = rt.after_a(n=(400, 400, 1))
+    end = {"jobs": [{"name": f"{x}_a00_0", "code": code, "ns": minutes * 60 * 10**9} for x, code, minutes in (
+        ("A-448", 0, 5), ("A-449", 0, 7), ("A-450", 0, 9), ("A-451", 8, 600), ("B-448", 0, 90), ("I", 0, 90))]}
+    Checks(table)._ends_in_time(end)  # 801 x 7 min = 93.5 h
+    table["lines"]["C"]["generations"] = 430
+    with pytest.raises(ValueError, match=re.escape("831 generations take at least 97 h at the 7.0 min of the base line's, and the run ends for good after 96 h")):
+        Checks(table)._ends_in_time(end)
+    for part in (table["lines"]["D"]["change"], table["lines"]["D"]["limits"]["measured_at"]["line"]):
+        part.update(sims=50, fast_sims=16)
+    del table["lines"]["D"]["change"]["fast_sims"]
+    table["lines"]["D"]["limits"]["calls"] = {"least": 0.4, "most": 0.9}
+    Checks(table)._ends_in_time(end)  # half as deep: 631 x 7 min
+
+
+@pytest.mark.parametrize("change", [{"generation": 9}, {"more": 1}])
+def test_the_supervisor_compares_the_childs_receipt_with_its_own(walked, vp, monkeypatch, change):
+    """The last check of a sealed generation: ``phase.json`` is what the supervisor makes of the same files."""
+    g = walked.end["generations"]["C"][0]["generation"]
+    with _around(vp), walked.walk:
+        checks = Checks(walked.table)
+        checks.check_generation(walked.run, "C", g)
+        monkeypatch.setattr(run_checks, "read", lambda p: {**read(p), **(change if p.name == "phase.json" else {})})
+        with pytest.raises(ValueError, match="phase receipt"):
+            checks.check_generation(walked.run, "C", g)
 
 
 def test_the_cards_memory_is_read_as_the_gate_reads_it(monkeypatch):

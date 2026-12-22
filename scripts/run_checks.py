@@ -10,6 +10,7 @@ settings are the table's claim, and the claim of the run compares them with the 
 from __future__ import annotations
 
 import os
+import statistics
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -124,6 +125,7 @@ class Checks:
         bound = vp_checks.line_boundary(run, pst, end, line, checks)
         self._base_as_claimed(bound)
         self._limits_admit_the_base(bound)
+        self._ends_in_time(end)
         self._openings(bank, d)
         return {"kind": self.PARENT_KIND, "run": str(run), "end_sha256": p["end_sha256"], "decision": p["decision"],
                 "main_line": d["next_main_line"], "chosen_by": self.t.chosen_by, "unread_arms": d["unread_arms"], "origin": bound["base"],
@@ -162,6 +164,17 @@ class Checks:
                     vp_proofs.value_mix_shown(x, line.mix, train["summary"], window, train["config"]["settings"]["holdout_frac"], line.limits)
             except ValueError as exc:
                 raise ValueError(f"VTP fork: line {x}: its limits refuse the base line's last generation, which has its settings: {exc}") from exc
+
+    def _ends_in_time(self, end: dict) -> None:
+        """The generations fit in the time after which the supervisor ends a run for good, by the base line's sealed jobs. Reckoned
+        low, so that only what cannot be is refused: a line that searches deeper at the base line's time, a shallower one at its
+        share of it."""
+        from scripts.vn_control import BUDGET_S
+
+        took = statistics.median(j["ns"] for j in end["jobs"] if j["code"] == 0 and j["name"].startswith(f"{self.PARENT_LINE}-")) / 1e9
+        need = took * sum(x.n * min(1.0, *(x.settings[k] / self.t.base[k] for k in ("sims", "fast_sims"))) for x in self.t.lines.values())
+        check(need <= BUDGET_S, f"lines: {sum(x.n for x in self.t.lines.values())} generations take at least {need / 3600:.0f} h at the "
+                                f"{took / 60:.1f} min of the base line's, and the run ends for good after {BUDGET_S // 3600} h")
 
     def _openings(self, bank: Path, d: dict) -> None:
         """The panel's openings are there, enough of them, each once, and none that the parent's panel had in its book."""

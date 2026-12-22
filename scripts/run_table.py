@@ -61,6 +61,7 @@ def _one_of(*words: str) -> Callable[[Any], bool]:
 
 
 SHARE, FLAG, DIGEST = _number(0, 1), (lambda x: type(x) is bool), _text("[0-9a-f]{64}")
+MOST, FEW = _number(0.5, 1), _number(0, 0.5)  # a limit that says "nearly all" or "nearly none"; beyond the half it could not fail
 
 # Every setting that a table can change, and what it may be. A line's base settings and ``measured_at`` name them all.
 SETTINGS: dict[str, Callable[[Any], bool]] = {
@@ -69,14 +70,15 @@ SETTINGS: dict[str, Callable[[Any], bool]] = {
     "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0}
 RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
 # What one line may change. A line has one lever, and each lever has its proof in the sealed files (run_checks.RunPhase).
-# A second source of start positions belongs here: its settings (a file, its sha256, a share, a cursor) join SETTINGS and
-# with them ``base_settings`` and ``measured_at``, and a lever of their names joins LEVERS.
+# A second source of start positions (the collect's --start-lines) belongs here: its settings (a file, its sha256, a share, a cursor)
+# join SETTINGS and with them ``base_settings`` and ``measured_at``, and a lever of their names joins LEVERS. Its proof joins
+# run_checks.RunPhase, and the sealed output that such a collect has more, ``start_lines``, has to be allowed at the fork.
 LEVERS: dict[str, tuple[str, ...]] = {"searches": ("sims", "fast_sims", "collect_procs"), "value blend": ("value_search_weight",)}
 TRAIN = ("value_search_weight",)  # the settings of the learn step; every other one is the collect's
 
-# The limits of the value blend's proof, by the names of scripts/vp_proofs.py.
-VALUE_LIMITS = {"search_seen_min": "SEARCH_SEEN_MIN", "survivor_min": "SURVIVOR_MIN", "fallback_max": "FALLBACK_MAX",
-                "target_apart": "TARGET_APART", "target_apart_min": "TARGET_APART_MIN"}
+# The limits of the value blend's proof, by the names of scripts/vp_proofs.py, and what each may be.
+VALUE_LIMITS = {"search_seen_min": ("SEARCH_SEEN_MIN", MOST), "survivor_min": ("SURVIVOR_MIN", MOST), "fallback_max": ("FALLBACK_MAX", FEW),
+                "target_apart": ("TARGET_APART", SHARE), "target_apart_min": ("TARGET_APART_MIN", SHARE)}
 
 
 def leaves(table: Any, at: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], Any]]:
@@ -231,14 +233,18 @@ class Table:
         check(calls[0] < calls[1], f"line {x}: limits.calls: the least is not below the most")
         if searches:
             check(not calls[0] <= 1 <= calls[1], f"line {x}: its limits of the calls must tell its searches from the fork's")
-        if "gumbel_leaf_cache_entries" not in self.run_change:  # a ply costs at most as many calls more as its searches got deeper
-            factors = (1.0, *(settings[k] / self.base[k] for k in ("sims", "fast_sims")))
+        factors = (1.0, *(settings[k] / self.base[k] for k in ("sims", "fast_sims")))  # a ply costs at most as many calls more
+        same_cache = "gumbel_leaf_cache_entries" not in self.run_change
+        slack = 2 if same_cache else 10
+        check(min(factors) / slack <= calls[0] and calls[1] <= max(factors) * slack,
+              f"line {x}: its limits of the calls, {calls[0]} to {calls[1]}, are too wide to tell anything")
+        if same_cache:
             check(calls[0] < max(factors) and calls[1] > min(factors) if searches else calls[0] <= 1 <= calls[1],
                   f"line {x}: its limits of the calls, {calls[0]} to {calls[1]}, exclude what its searches can cost: {min(factors)} to "
                   f"{max(factors)} times the fork's")
-        limits = {"FULL_VISITS_MIN": r.take(*at, "limits", "full_visits_min", of=SHARE)}
+        limits = {"FULL_VISITS_MIN": r.take(*at, "limits", "full_visits_min", of=MOST)}
         if mix(settings) > 0:
-            limits |= {name: r.take(*at, "limits", "value", k, of=SHARE) for k, name in VALUE_LIMITS.items()}
+            limits |= {name: r.take(*at, "limits", "value", k, of=test) for k, (name, test) in VALUE_LIMITS.items()}
             check(limits["TARGET_APART"] < mix(settings), f"line {x}: limits.value.target_apart: with {mix(settings)} of the search's value "
                                                           "in it no target is further than that from the outcome")
         apart = "value_search_weight" in change
@@ -247,7 +253,7 @@ class Table:
         stops = self.drift is not None and (self.drift.stops_control if control else mix(settings) > 0)
         return Line(
             n=n, change=change, settings=settings, limits=SimpleNamespace(**limits), calls=(calls[0], calls[1]), apart=apart,
-            drift_max=r.take(*at, "limits", "value_drift_max", of=_number(0, 2)) if stops else None,
+            drift_max=r.take(*at, "limits", "value_drift_max", of=_number(0, 1)) if stops else None,  # of the 2 between a won and a lost value
             min_sealed=None if control else r.take(*at, "min_sealed", of=lambda y: _whole(N_MIN)(y) and y <= n),
             needs_clear_gain=not control and r.take(*at, "qualifies", of=_one_of("clear gain", "point")) == "clear gain")
 
@@ -278,9 +284,15 @@ def check_record(table: dict, root: Path = ROOT) -> None:
     """The run's record holds the table's values, all of them and no others."""
     path = root / table["record"]
     check(path.is_file(), f"the run has no record {table['record']}")
-    text = path.read_text()
-    check(text.count("| value | registered |") == 1 and block(table) in text + "\n",
-          f"{table['record']} does not hold the table's values (python scripts/run_table.py {table['name']} prints them)")
+    rows = path.read_text().splitlines()
+    heads = [i for i, x in enumerate(rows) if x.replace(" ", "") == "|value|registered|"]
+    first = last = heads[0] if len(heads) == 1 else 0
+    while first > 0 and rows[first - 1].strip():
+        first -= 1
+    while last < len(rows) and rows[last].strip():
+        last += 1  # up to a blank line on either side: a row more above or below the block would look registered
+    check("\n".join(rows[first:last]) + "\n" == block(table), f"{table['record']} does not hold the table's values, once and alone between "
+          f"two blank lines (python scripts/run_table.py {table['name']} prints them)")
 
 
 if __name__ == "__main__":
