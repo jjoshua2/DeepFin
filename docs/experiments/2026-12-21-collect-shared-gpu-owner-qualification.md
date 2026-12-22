@@ -43,6 +43,7 @@ VP is still running, so its last generation does not exist yet. **A dated line u
 | `$GEN/collect/manifest.json` | *to be pinned* |
 | `$GEN/train/model_avg.pt` | *to be pinned* |
 | `$BOOK` | *to be pinned* |
+| `$CONTROL`: which sixteen collects ([the rule](#the-control-and-the-pace-it-must-keep)), their hashes and their median pace | *to be pinned* |
 
 ```sh
 sha256sum "$GEN/collect/manifest.json" "$GEN/train/model_avg.pt" "$BOOK"
@@ -54,12 +55,42 @@ sha256sum "$GEN/collect/manifest.json" "$GEN/train/model_avg.pt" "$BOOK"
 
 **Why the control needs a bound.** Two controls that are 7.2% slow bring a `shared` that changes nothing to its bar of 6.7%, and the spread between them shows nothing if both are slowed alike. So a control counts only at the pace of a quiet machine.
 
-- **The reference** is the pace per row, seconds of play (`stats.active_seconds`) over stored rows, of the sixteen undisturbed collects 417–432 of line F in run VO. `$CONTROL` is those sixteen manifests. Their median is **3.979 ms a row**. Hashing the sixteen sha256 values, in order and one a line, gives `f4856af55e985e1197536179634369b497c90b0672d24a82fa68f379ba384b24`.
-- **A per-process cell is accepted at 0.90 to 1.05 of it**, 3.581 to 4.178 ms a row. Outside that, step 2 ends and no speed is read. The range reaches less far up than down on purpose: a slowed control flatters the new modes, a fast one only hides a gain.
-- **It is corrected for nothing.** F resigned at −0.90 and stored Stockfish labels, line A does neither, and VP's code is newer. The step accepts these two settings as different, records them, and refuses a manifest with any other difference or one given twice.
+- **The pace** is seconds of play (`stats.active_seconds`) over stored rows. The reference is the median pace of the sixteen collects in `$CONTROL`.
+- **A per-process cell is accepted at 0.90 to 1.05 of the reference.** Outside that, step 2 ends and no speed is read. The range reaches less far up than down on purpose: a slowed control flatters the new modes, a fast one only hides a gain.
+- **Which sixteen.** When VP has ended, `$CONTROL` is **the sixteen fastest of line A's collects in VP, by time per row, if their median is below 3.979 ms. Otherwise it is line F's 417–432 of run VO**, whose median that is. Only a collect with a clock of its own counts (`stats.timing_independent` true: not resumed, not paused). The choice is mechanical, and the dated line before the start states it.
+- **F's sixteen are pinned now:** hashing their sha256 values, in order and one a line, gives `f4856af55e985e1197536179634369b497c90b0672d24a82fa68f379ba384b24`. F resigned at −0.90 and stored Stockfish labels, line A does neither. The step accepts these two settings as different and records them. It refuses a manifest with any other difference, one given twice, and one without a clock of its own.
 - **What the range does.** On F's and M's collects [below](#what-two-repeats-can-tell-apart), each against its own line's median, with both controls slowed by the same 0 to 15% and a `shared` that changes nothing: at most 0.4% of the choices pass the range and read ADOPT, at the worst slowdown. A control that is not slowed passes in all choices with F's scatter and in 88% with M's.
 
-**The pace may be set anew once, by a dated line before the start**, if line A's pace on a quiet machine turns out to be another one, for example because it stores no Stockfish labels. Then `$CONTROL` becomes at least 8 collects of line A that were made with the CPU quiet, named by number and hash. It is decided before any cell of this qualification is played, and not after. This may well be needed: line A's first five collects in VP took 1.04 to 1.09 of the reference, but beside other CPU work, so they say nothing about a quiet machine.
+**Why line A's fastest, and not simply F's.** The margin is thin, and a reference that is a few percent slower than line A's quiet pace opens the hole again. The same replay, with the reference too slow by that much:
+
+| Line A's quiet pace, of the reference | 1.00 | 0.99 | 0.98 | 0.97 | 0.96 | 0.95 |
+|---|---:|---:|---:|---:|---:|---:|
+| False ADOPT at the worst slowdown, F's scatter | 0.01% | 1% | 8% | 22% | 47% | 75% |
+| The same, M's scatter | 0.4% | 2% | 7% | 17% | 27% | 40% |
+
+F's pace is probably too slow for line A, which stores no Stockfish labels and runs newer code. Generation 454 took 0.999 of it with other CPU work beside it, and such work can only slow a collect. The other seven of 448–455 took 1.04 to 1.11.
+
+**Tried on VO**, choosing from all 48 collects of a line with the disturbed ones among them: the sixteen fastest have a median of 0.989 (F) and 0.980 (M) of the undisturbed collects'. Unslowed controls still pass in 100% and 88% of the choices, and no false ADOPT is left.
+
+**A gap may remain.** The machine is shared while VP runs. If other work slowed even line A's fastest sixteen, the reference is still too slow and part of the table above applies. The other guard is the quiet window, with the load before each cell in the readout.
+
+The choice, with line A's folder as the argument. It also holds copies of F's generations up to 447, which must not be chosen:
+
+```python
+import hashlib, json, statistics, sys
+from pathlib import Path
+
+collects = []
+for path in Path(sys.argv[1]).glob("gen_*/collect/manifest.json"):
+    raw = path.read_bytes()
+    stats = json.loads(raw)["stats"]
+    if path.parts[-3] >= "gen_0448" and stats["timing_independent"] is True:
+        collects.append((stats["active_seconds"] / stats["rows"], hashlib.sha256(raw).hexdigest(), path))
+fastest = sorted(collects)[:16]
+print(f"{1e3 * statistics.median(c[0] for c in fastest):.3f} ms a row, median of {len(fastest)}")
+for _, digest, path in sorted(fastest, key=lambda c: c[2]):
+    print(digest, path)
+```
 
 ## Steps
 
@@ -74,7 +105,7 @@ IN="--checkpoint $GEN/train/model_avg.pt --openings $BOOK --settings-json $GEN/c
 # 1. The owner loop on the device: every reply against evaluate_inplace. A skipped test is a failure.
 "$GPU_PY" scripts/bench_collect_owner.py gpu-tests --out "$OUT/tests"
 
-# 2. Identity, null control, wall time, VRAM: a warm-up, then per-process, shared, coalesced, and coalesced, per-process, shared.
+# 2. Identity, null control, wall time, VRAM: a warm-up, then per-process, shared, coalesced and the reverse.
 "$GPU_PY" scripts/bench_collect_owner.py collect $IN --control-manifests $CONTROL --repeats 2 \
   --warmup-games 768 --vram-ceiling-mib 6144 --out "$OUT/collect"
 
@@ -101,7 +132,7 @@ IN="--checkpoint $GEN/train/model_avg.pt --openings $BOOK --settings-json $GEN/c
 **What each step shows**
 
 1. The eleven CUDA tests of the owner and of the chunked forwards, behind the GPU gate. Four of them run the owner's loop, with both transports, with and without coalescing, over shared memory the owner has page-locked itself. Without coalescing each reply must be the same bits as `evaluate_inplace` of the same rows; with coalescing, within two bf16 steps at the output's largest magnitude. The step fails unless every one passed.
-2. `shared` must have the content digest (every stored array and `games.jsonl`) of its repeat's per-process collect. Wall time is that of the whole `collect_generation` call. The warm-up is in no reading. Control and `shared` alternate, so a slow spell cannot fall on both controls and spare the `shared` cell between them.
+2. `shared` must have the content digest (every stored array and `games.jsonl`) of its repeat's per-process collect. Wall time is that of the whole `collect_generation` call. The warm-up is in no reading. The order, per-process, shared, coalesced, coalesced, shared, per-process, cancels a steady drift of the machine in all three comparisons. The controls are the first and the last cell, so one slow spell cannot cover both without covering everything. A cell that finds more than 512 MiB of extra memory in use on the card waits up to 30 minutes for it to go before it starts.
 3. The owner gets SIGKILL once a process has committed games. Passed if the collect fails unsealed, no process and no shared-memory segment is left, the card's used memory returns to within 512 MiB of its starting value within two minutes, and the same command seals all 768 games and kept committed ones. (`rows_per_shard` is 500 in this step, so that games are committed early.) Without a memory reading before the start it does not start at all.
 4. One per-process collect journals its games. Four replays force those games' moves, full/fast choices and noise, and search every ply again under their own settings, so all rows sit at the same (game, ply):
    - `x-same`, the same settings: checks the replay itself (every replay must hold the reference's positions and moves);
@@ -111,7 +142,7 @@ IN="--checkpoint $GEN/train/model_avg.pt --openings $BOOK --settings-json $GEN/c
 
 ## Decision rule (written before any number exists)
 
-`verdict` applies this rule; its numbers are `RULE` in the benchmark, and the VRAM ceiling is the flag of steps 2 and 4. **Cut** = 1 − the geometric mean over the two repeats of wall(mode) / wall(base). **Spread** = the larger per-process wall time over the smaller, minus 1.
+`verdict` applies this rule; its numbers are `RULE` in the benchmark, and the VRAM ceiling is the flag of steps 2 and 4. **Cut** = 1 − the geometric mean over the two repeats of wall(mode) / wall(base). **Spread** = the larger per-process wall time over the smaller, minus 1. For coalescing it is the larger of that and the same ratio of the two `shared` cells, which are its base.
 
 ### The bar is 5% of a generation
 
@@ -158,6 +189,16 @@ A fault in a coalesced cell does not enter this table, with one exception: a cel
 
 **VRAM ceiling:** 6,144 MiB above the cell's starting reading. The collect's own estimate is 3.5 GiB for one such process and 21.2 GiB for six; an owner that needs far more than one process defeats the purpose.
 
+**The readout** gives the verdict's output in full, and the hash of the net each step played, because `verdict` does not compare them:
+
+```sh
+for c in collect/r0-per-process kill/shared drift/r0; do
+  jq -r '.inputs.checkpoint.sha256' "$OUT/$c/run/gen_0001/collect/manifest.json"
+done
+```
+
+All three must be the pinned net.
+
 **What an ADOPT changes.** The next run of the main line registered after the readout passes the flags; no default changes, and VP stays as registered, with the shared owner off. A REJECT for identity also takes `collect_evaluator` out of the settings that count as execution-only for `--collect-from` and for pooled windows.
 
 ## What two repeats can tell apart
@@ -181,20 +222,21 @@ The rule for `shared` was replayed on the sixteen undisturbed collects of each l
 - **Two repeats can tell a cut of 8 to 10% of the collect from no cut at all. They cannot tell 4% from 6%.** A cut exactly at the bar is adopted about half the time.
 - **So NOT ADOPTED does not mean that the cut is below the bar.** The readout gives the cut, both repeats and the spread, and claims no more than that.
 - **Coalescing on top** has nearly the same bar and the same number of cells, so about the same power. The scatter of coalesced cells is not known.
-- **A steady drift is not cancelled.** Each control is played right before its `shared`. If every cell took 1% longer than the one before it, the cut of `shared` would read one point too small, and one point too large if every cell got faster. The range above bounds how far a control can be off; the warm-up takes the first start out.
+- **One slow spell** that covers a single control, inside the accepted range, gives a `shared` that changes nothing a cut of at most 2.4% (1 − 1/√1.05), well below the bar.
 - The number of repeats stays at two. The spread is a largest value over a smallest one, so it grows with more repeats, and this rule was not checked for them.
 
 ## What stops the run
 
 - Any non-zero exit of steps 1 to 4, except that step 3 also follows an exit of 4 from step 2. Step 2 ends at once, without playing the remaining cells, on a transport other than `direct` or a VRAM peak over the ceiling in a `shared` cell, on a `shared` or per-process cell without a VRAM reading, on a cell that starts with more than 512 MiB of extra VRAM in use, and on a per-process cell outside the accepted pace. A transport fault, a missing reading or too much VRAM in a coalesced cell drops only the other coalesced cell. Step 2 plays on after an identity failure, because only the second per-process cell can say how to read it.
 - A failed collect. Nothing is retried blindly.
-- **Step 2 is played at most twice in all.** The one repeat is allowed after a control outside the accepted pace, and after a step 2 that was interrupted or failed before it wrote its `bench.json`. Each cell prints its time when it ends, so whoever stops the step has seen part of the answer: such a stop **counts as the one repeat**. The cause is found and removed first. The whole step runs again into a new directory, with the same inputs and the same `$CONTROL`. **The second readout decides, whatever it says.** The first one's cells are reported beside it.
+- **Step 2 is played at most twice in all.** The one repeat is allowed when the step ended on a control outside the accepted pace, when it ended on foreign memory on the card or on a missing memory reading, and when it was interrupted or failed before it wrote its `bench.json`. A fault that only drops the other coalesced cell does not end the step and allows no repeat. In the first two cases the tool decides the stop, not a person. A refusal by the GPU gate is no attempt, because nothing was played. Each cell prints its time when it ends, so whoever stops the step has seen part of the answer: such a stop **counts as the one repeat**. The cause is found and removed first. The whole step runs again into a new directory, with the same inputs and the same `$CONTROL`. **The second readout decides, whatever it says.** The first one's cells are reported beside it.
+- **Steps 3 and 4 may be run again when they ended without a memory reading**, never after a REJECT.
 - The time limit below.
 - By hand: SIGTERM or SIGKILL to the benchmark ends its collect and every process under it.
 
 ## Cost and recovery
 
-**GPU time: about 50 minutes; stop at 2 hours.** Step 1 takes about 3 minutes; step 2 a 1.5-minute warm-up and six cells of about 5 minutes; step 3 about 4 minutes; step 4 five 768-game cells, about 10 minutes together (the batch-1 control is the slow one, and its cost is not measured).
+**GPU time: about 50 minutes; stop at 2 hours**, not counting a wait for the card. Step 1 takes about 3 minutes; step 2 a 1.5-minute warm-up and six cells of about 5 minutes; step 3 about 4 minutes; step 4 five 768-game cells, about 10 minutes together (the batch-1 control is the slow one, and its cost is not measured).
 
 **Disk:** a generation is about 0.2 GB, under 2 GB in all. After the readout the `run/` directories can go; `gpu_tests.json`, `bench.json`, `drift.json`, `kill_resume.json`, each cell's `cell.json` and `games.jsonl`, and the journals are kept.
 
@@ -206,5 +248,5 @@ The rule for `shared` was replayed on the sixteen undisturbed collects of each l
 - **The leaf cache is off here.** If that qualification adopts it, `shared` with the cache needs an identity run of its own: the workers' caches bind to the owner's network, which so far only the CPU tests cover. With the cache on there is also a known gap: if the driver stops after the last worker finished and before the owner's last check of its network, the next attempt seals without that check.
 - **Coalesced cells need not play the same games**, and need not repeat from the seed: which rows share a forward depends on arrival times. Their work differs by chance; over 3,840 games that is expected to be well under 2%. Rows per second are reported beside the wall time and decide nothing.
 - **Drain.** The timings include the drain of one generation, where batches are small.
-- **Foreign load.** The card is checked before every step that uses it, and its used memory before every cell of step 2; the CPU load is recorded with each cell but not checked. The quiet window, the accepted pace and the null control's spread are the guards. None of them sees a load that slows only the `shared` cells; that would hide a gain.
+- **Foreign load.** The card is checked before every step that uses it, and its used memory before every cell of step 2; the CPU load is recorded with each cell but not checked. The quiet window, the accepted pace and the null control's spread are the guards. None of them sees a load that slows only the `shared` cells. It would hide a gain of `shared` and flatter coalescing; only a difference between the two `shared` cells shows in coalescing's spread.
 - **No strength reading.** Wall time and drift do not establish playing strength.
