@@ -1002,6 +1002,109 @@ Stockfish labels (6%) and encoding (3%) are each small. The GPU is the
 bottleneck there, so moving any one CPU cost into C buys single-digit percent at
 most.
 
+### One evaluator for every collect process (`--collect-evaluator shared`)
+
+Default off (`per-process`: every collect process loads the model and runs its
+own evaluator, as above). With `shared` the collect processes search on the CPU
+only, with CUDA hidden (`CUDA_VISIBLE_DEVICES` empty; a worker that initialized
+CUDA or holds a GPU device open fails before it writes `done.json`). One owner
+process holds the model on `--device` and serves every process's requests
+through its own shared-memory slot and pipe (`simple_rl/shared_evaluator.py`).
+The device then has one CUDA context and one set of evaluator buffers instead of
+K. The VRAM check charges the owner alone.
+
+**Without coalescing** (`--collect-coalesce-rows 0`, the default), the owner
+forwards each request alone with its own rows and chunk spans. These are the
+forwards the per-process evaluator would run, and the client mirrors that
+evaluator's capabilities, so the search takes the same code paths.
+`collect_evaluator` is execution-only for `--collect-from` arms. CPU tests
+compare every stored row, game, journal and manifest hash for `per-process`,
+`shared` and coalesced collects, through a worker kill and a resume. On CUDA,
+equal output is expected (the same graphs on the same rows) but not yet
+measured; if the GPU qualification finds a difference, the key leaves the
+execution-only list.
+
+**Coalescing** (`--collect-coalesce-rows N|auto`): the owner packs the queued
+requests of every process, in arrival (FIFO) order, into forward batches of at
+most N rows. It may split a request across batches, and a process gets its
+reply once its last row is back. A batch goes when every connected process has
+a request queued, when the rows reach N, or when the oldest request has waited
+`--collect-coalesce-wait-ms` (default 1 ms) since its submission. No process is
+ever more than K - 1 requests behind. `auto` is the largest multiple of the
+forward chunk within the evaluator's capacity. On CUDA a batch forwards whole
+chunks and rounds the tail up to a shape bucket, so a bounded set of graphs
+serves every batch size. Rows that share a bf16 forward can change their
+outputs, so coalescing is pinned and is not execution-only. Which rows share a
+batch depends on when the requests arrive, so on CUDA a coalesced collect need
+not repeat from its seed. It needs `--collect-procs` 2 or more: one process has
+one request outstanding, so there is nothing to merge. All three keys are
+recorded and planned only when they are not at their defaults.
+
+**Transport.** On CUDA the owner page-locks every slot once
+(`cudaHostRegister`). It then copies each forward chunk by DMA from the slots
+into the captured graph's input, and the outputs by DMA straight back into the
+slots, with one synchronize per batch (`direct`). `host` gathers into the
+evaluator's pinned input and scatters from its output instead.
+`CAE_COLLECT_OWNER_TRANSPORT` picks one: `auto` (the default) takes `direct`,
+and falls back to `host` when registration fails or a chunk would not fit a
+captured graph, with a printed warning and the reason in `stats.json
+shared_owner.transport_reason`; `direct` fails the collect where it cannot run
+(always on the CPU); `host` forces it for an A/B. Any other value is refused,
+on the CPU too. The per-request work
+(one pipe message each way, a few header reads) stays in Python: at
+production request rates (hundreds a second) it is microseconds per request,
+and the per-row copies were the owner's cost in the earlier prototype (#1840).
+
+**Failure.** An owner that dies closes every pipe. A waiting process reads EOF
+and a paused one sees it at its pause check. Both exit with code 70
+(`SharedEvaluatorOwnerDied`), and the collect fails resumably, keeping the
+finished processes. A process that waits `CAE_COLLECT_OWNER_TIMEOUT_S` (default
+1800 s) for one reply fails the same way, and the message says that the owner
+was still running. A failed process stops the attempt
+as in the per-process collect. SIGTERM stops the owner and every process and
+unlinks the segments. The owner never answers a request it did not forward: an
+error in a forward ends the owner. PAUSE holds the processes at their step
+boundaries, and STOP drains them.
+
+**Leaf cache.** The cross-ply leaf cache stays in each search process (a hit
+needs no request). It binds to the owner's network: the owner's
+`network_identity` digest with the checkpoint's sha256, sent once in its
+hello. The owner never changes weights, and it re-reads its identity every
+4096 batches and at the end. If it changed, the owner writes
+`procs/network_changed.json` and exits with code 71, and the attempt's whole
+process output, finished processes included, is moved aside
+(`<collect>.refused_<UTC>`, never deleted): the next attempt plays the
+generation again. If the driver is killed before it can move the output, the
+next attempt does it. Each collect starts new processes, so a new net starts
+with empty caches. The client's counters are volatile for the cache token.
+
+**Records.** `stats.json shared_owner` records the transport, batches,
+requests, rows, forward rows and chunks, `gpu_syncs`, multi-process batches,
+split requests, owner CPU seconds, spans (copy in/out, forward, sync, notify,
+waits), queue and service latency p50/p95/p99, a batch-size histogram, steady
+(every process connected) vs drain counters, and per-process counts. `rows`
+includes the search's padding; `live_rows` is null unless the search passed its
+own counts, which it does only for a forward-size trace (`CAE_BATCH_TRACE`).
+The evaluator fields (`cuda_graph_stats`, `eval_max_batch_realised`, ...) are the
+owner's. After a resume, both describe the last attempt's owner only (null when
+that attempt only merged). Each process's `done.json` adds `search_device: cpu`
+and its request counts.
+
+**Not yet.** Stockfish-opponent blocks (`--sf-opponent-one-in`) and more than
+one `--collect-devices` entry are refused with `shared`. CUDA identity, the
+coalesced bf16 drift and the throughput are for the GPU qualification,
+`scripts/bench_collect_owner.py`:
+
+- `collect` runs full collects per mode, counterbalanced, with peak VRAM and the
+  two `per-process` repeats compared with each other as the null control. It
+  exits non-zero when `shared` is not identical, the transport is not `direct`,
+  or a batch shape did not get a graph (`eager_over_max_graphs`).
+- `drift` searches one collect's positions again under each mode and compares the
+  policy targets and chosen moves.
+- `kill-resume` kills the owner during a collect and resumes it.
+- `verdict` applies the pre-registered rule to the three.
+- `transport` measures the owner loop on the CPU with a stub evaluator.
+
 ## Search outputs in finite collection
 
 `--search-heads-only` opts the finite collector into the existing two-output
