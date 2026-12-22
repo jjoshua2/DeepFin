@@ -189,7 +189,7 @@ def _run_collect_cells(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes:
     def run_cell(cell_dir: Path, settings: Any, _args: Any, **_kw: Any) -> dict[str, Any]:
         played.append(cell_dir.name)
         if cell_dir.name == "warmup":
-            return {}
+            return {"vram_cards": ["0"], **changes.get("warmup", {})}
         rep, mode = cell_dir.name[1:].split("-", 1)
         assert (settings.collect_evaluator == "per-process") == (mode == "per-process")
         return _cell(int(rep), mode, **changes.get(cell_dir.name, {}))
@@ -249,6 +249,8 @@ def test_a_clean_run_passes_and_measures_the_null_control(tmp_path: Path, monkey
     ({"r0-per-process": {"after": 1600}}, [], "1600 MiB of VRAM were still in use", True),
     # Held against the first cell, not against its own start: two small steps are one large one.
     ({"r1-shared": {"vram_baseline_mib": 1400, "after": 1700}}, [], "1700 MiB of VRAM were still in use", True),
+    ({"warmup": {"vram_baseline_mib": 1000}, "r0-per-process": {"vram_baseline_mib": 1400}, "r0-shared": {"after": 1700}},
+     ["--warmup-games", "2"], "1700 MiB of VRAM were still in use", True),
     ({"r0-shared": {"after": None}}, [], "the card could not be read after it (nvidia-smi failed)", True),
 ])
 def test_the_collect_benchmark_exits_non_zero_when_it_measured_something_else(
@@ -389,6 +391,19 @@ def test_the_controls_reference_must_be_a_quiet_machines_collects_of_these_setti
         _run_collect_cells(tmp_path, monkeypatch, {}, *given)
 
 
+def test_the_reference_is_held_against_the_control_whatever_mode_the_settings_were_recorded_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The settings of a sealed coalesced collect: the control plays them per-process, as the reference did."""
+    flags = _control_flags(tmp_path, *QUIET)
+    manifest = json.loads((tmp_path / "manifest_0.json").read_text())
+    manifest["config"]["settings"] |= {"collect_evaluator": "shared", "collect_coalesce_rows": -1}
+    (tmp_path / "coalesced.json").write_text(json.dumps(manifest))
+    code, result = _run_collect_cells(tmp_path, monkeypatch, SHARED_WINS, *flags, "--settings-json",
+                                      str(tmp_path / "coalesced.json"))
+    assert (code, result["control_range"]["settings_that_differ"]) == (0, {})
+
+
 @pytest.mark.parametrize("stats", [{"timing_independent": False}, {"timing_independent": False, "active_seconds": None}, None])
 def test_a_reference_collect_must_have_a_clock_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                           stats: dict[str, Any] | None) -> None:
@@ -452,13 +467,15 @@ def test_a_first_reading_that_failed_is_asked_for_again(monkeypatch: pytest.Monk
     ("r1-coalesced", 2048, ("UNREAD", "UNREAD")),
     ("r0-shared", 8192, ("UNREAD", "UNREAD")),
     ("r1-per-process", 2048, ("UNREAD", "UNREAD")),  # the last cell: no other one follows that could see it
+    ("warmup", 2048, ("UNREAD", "UNREAD")),
 ])
 def test_a_job_beside_a_cell_ends_the_run_unread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, beside: str | None, mib: int, want: tuple[str, str],
 ) -> None:
     """``collect`` with its real cells and sampler; the processes, the card and the clock are scripted. ``shared`` cuts
-    15 %, coalescing another 13 %, and a job makes its cell 25 % slower."""
-    walls = {"per-process": 100.0, "shared": 85.0, "coalesced": 74.0}
+    15 %, coalescing another 13 %, and a job makes its cell 25 % slower. The warm-up's memory, like every cell's, is still
+    in use when the next one begins: what is held against it is the card as it was before the warm-up."""
+    walls = {"warmup": 20.0, "per-process": 100.0, "shared": 85.0, "coalesced": 74.0}
     now, busy, job = [0.0], [(0.0, 0.0)], [(math.inf, math.inf)]
     reads = threading.Semaphore(0)
 
@@ -472,7 +489,8 @@ def test_a_job_beside_a_cell_ends_the_run_unread(
 
         def __init__(self, *, args: tuple[Any, ...], **_kw: Any) -> None:
             self.cell_dir = Path(args[3])
-            self.wall = walls[self.cell_dir.name[3:]] * (1.25 if self.cell_dir.name == beside else 1.0)
+            self.mode = self.cell_dir.name.split("-", 1)[-1]
+            self.wall = walls[self.mode] * (1.25 if self.cell_dir.name == beside else 1.0)
 
         def start(self) -> None:
             busy[0] = (now[0], now[0] + self.wall + 5.0)  # the driver takes its time to give the memory back
@@ -481,7 +499,7 @@ def test_a_job_beside_a_cell_ends_the_run_unread(
             owner = {"transport": "direct", "span_seconds": {}, "rows": 1000}
             stats = {"active_seconds": 2.8 * self.wall, "rows": 1000, "games": 4,
                      "cuda_graph_stats": {"eager_over_max_graphs": 0},
-                     "shared_owner": None if self.cell_dir.name.endswith("per-process") else owner}
+                     "shared_owner": owner if self.mode in ("shared", "coalesced") else None}
             (self.cell_dir / "cell.json").write_text(json.dumps({"wall_seconds": self.wall, "content_digest": {}, "stats": stats}))
 
         def join(self) -> None:
@@ -505,8 +523,8 @@ def test_a_job_beside_a_cell_ends_the_run_unread(
     monkeypatch.setattr(bench, "move_drift", lambda *_a: {})
     out = tmp_path / "out"
     flags = _control_flags(tmp_path, *QUIET, device="cuda:0")
-    code = bench.main(["collect", "--checkpoint", "net.pt", "--openings", "book", "--repeats", "2", "--out", str(out),
-                       *flags])
+    code = bench.main(["collect", "--checkpoint", "net.pt", "--openings", "book", "--repeats", "2", "--warmup-games",
+                       "2", "--out", str(out), *flags])
     result = json.loads((out / "bench.json").read_text())
     got = bench.verdicts(result, DRIFT_OK, KILL_OK)
     assert (got["shared"].split(":")[0], got["coalesced"].split(":")[0]) == want, got
@@ -514,7 +532,7 @@ def test_a_job_beside_a_cell_ends_the_run_unread(
         assert (code, result["failures"], len(result["cells"])) == (0, [], 6)
         assert {c["vram_after_mib"] for c in result["cells"]} == {1000}
         return
-    assert (code, result["cells"][-1]["cell"]) == (1, beside)  # the run ended there
+    assert (code, [c["cell"] for c in result["cells"]][-1:]) == (1, [] if beside == "warmup" else [beside])  # it ended there
     assert {f["cell"] for f in result["failures"]} == {beside}
     assert "vram" not in {f["kind"] for f in result["failures"]}  # no ceiling is judged with a job on the card
     assert f"{1000 + mib} MiB of VRAM were still in use 60 s after it, 1000 before the first cell" in got["shared"]

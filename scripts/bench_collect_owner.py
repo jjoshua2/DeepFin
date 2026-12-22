@@ -720,19 +720,22 @@ def cmd_collect(args: argparse.Namespace) -> int:
         raise SystemExit(f"--modes: one or more of {MODES}")
     for mode in modes:
         validate_settings(mode_settings(base, mode, args))
-    control = control_range(args.control_manifests, base)
+    control = control_range(args.control_manifests, mode_settings(base, "per-process", args))
     out = _output_dir(args)
-    if args.warmup_games:
-        _run_cell(out / "warmup", replace(mode_settings(base, "per-process", args), games=int(args.warmup_games)), args)
     cells: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
+    first: int | None = None  # the VRAM in use before the first cell that has a reading, the warm-up included
+    if args.warmup_games:
+        warm = _run_cell(out / "warmup", replace(mode_settings(base, "per-process", args), games=int(args.warmup_games)), args)
+        first = warm.get("vram_baseline_mib")
+        if foreign := foreign_memory(warm, first):
+            failures.append({"cell": "warmup", "mode": "per-process", "kind": "baseline", "stop": True, "why": foreign})
     # Counterbalanced: a steady drift cancels between any two modes, and one slow spell that covers both controls (the
     # first and the last cell) covers every other cell too.
     order = [(rep, mode) for rep in range(int(args.repeats))
              for mode in (modes if rep % 2 == 0 else list(reversed(modes)))]
     coalescing_stopped = False
-    first: int | None = None  # the VRAM in use before the first cell that has a reading
-    for rep, mode in order:
+    for rep, mode in order if not failures else []:
         if mode == "coalesced" and coalescing_stopped:
             continue
         cell: dict[str, Any] = {"rep": rep, "mode": mode, **_run_cell(
