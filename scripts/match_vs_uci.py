@@ -23,6 +23,12 @@ game is not logged, ``--resume`` replays it, and the event (who was to move,
 the position, the clocks, what a forfeit would have scored) is appended to
 ``<games-out>.events.jsonl``. Forfeit-vs-replay for those is the owner's call.
 
+``--slots N`` plays N opening pairs at a time, each slot with its own two engine
+processes, for matches in which BOTH seats have native fixed nodes; any other
+budget is refused. Files, log lines and results come out in schedule order, as
+with one slot. ``--wall-limit-s S`` stops handing out opening pairs after S
+seconds, finishes the pairs already started, reports on them and exits 3.
+
 Result tabulation prints:
 - A wins / draws / A losses
 - A score (winrate including half-credit for draws)
@@ -44,6 +50,11 @@ Usage::
         --engine-a "python -m chess_anti_engine.uci --checkpoint <path>" \\
         --engine-b /path/to/rofChadeBMI2AVX2 \\
         --games 20 --clock-base-ms 30000 --clock-inc-ms 500
+
+    python scripts/match_vs_uci.py \\
+        --engine-a "python -m chess_anti_engine.uci --checkpoint <path>" \\
+        --engine-b "python -m chess_anti_engine.uci --checkpoint <path>" \\
+        --games 400 --nodes 100 --slots 8 --wall-limit-s 28800
 """
 from __future__ import annotations
 
@@ -55,11 +66,14 @@ import hashlib
 import json
 import math
 import os
+import queue
 import re
 import shlex
 import sys
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -497,8 +511,11 @@ def _open_warm_engine(
     label: str,
     warmup_timeout_s: float,
     start_timeout_s: float = _ENGINE_COMMAND_TIMEOUT_S,
+    say: Callable[..., None] = print,
 ) -> chess.engine.SimpleEngine:
     """Open an engine, warm it off-clock, and hand back a engine on the plain backstop.
+
+    ``say`` prints the progress lines; slots pass one that names the slot.
 
     ``start_timeout_s`` bounds the START: the ``uci`` handshake, the options and
     an ``isready`` ping (``eng.ping()``), which returns only once the engine
@@ -521,9 +538,9 @@ def _open_warm_engine(
     # warmup; the backstop everything after.
     start_s = float(start_timeout_s)
     warm_s = max(_ENGINE_COMMAND_TIMEOUT_S, warmup_timeout_s) if nodes is not None else None
-    print(f"[match]   command timeout: {start_s:.0f}s start"
-          + (f", {warm_s:.0f}s warmup" if warm_s is not None else "")
-          + f", {_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
+    say(f"[match]   command timeout: {start_s:.0f}s start"
+        + (f", {warm_s:.0f}s warmup" if warm_s is not None else "")
+        + f", {_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
     phase = "start"
     # ONE wall-clock budget for the whole start: python-chess's timeout is per
     # command, so the handshake and the isready ping could each take the full
@@ -535,13 +552,13 @@ def _open_warm_engine(
         try:
             try:
                 _set_options(eng, opts)
-                print(f"[match]   id={eng.id.get('name', '?')!r}")
+                say(f"[match]   id={eng.id.get('name', '?')!r}")
                 ping = getattr(eng, "ping", None)
                 if callable(ping):  # a test double may not speak isready
                     started = time.monotonic()
                     eng.timeout = _start_budget_left_s(start_deadline, start_s)
                     ping()
-                    print(f"[match]   ready after {time.monotonic() - started:.1f}s", flush=True)
+                    say(f"[match]   ready after {time.monotonic() - started:.1f}s", flush=True)
                 if warm_s is not None:
                     eng.timeout = warm_s
                     phase = "warmup"
@@ -597,6 +614,18 @@ def _release_engine(eng: chess.engine.SimpleEngine, *, wedged: bool) -> None:
             eng.close()
         return
     _quit_engine(eng)
+
+
+def _release_engines(engines: Sequence[chess.engine.SimpleEngine], *, wedged: set[int]) -> None:
+    """Release every engine, in order, the later ones also when an earlier one's quit raises.
+
+    ``wedged`` holds the ``id()`` of each engine that must be closed, never quit."""
+    if not engines:
+        return
+    try:
+        _release_engine(engines[0], wedged=id(engines[0]) in wedged)
+    finally:
+        _release_engines(engines[1:], wedged=wedged)
 
 
 def match_events_path(game_log_path: Path) -> Path:
@@ -1648,6 +1677,10 @@ def match_game_log_settings(
         # Only on a clock, so every other match keeps its fingerprint; a clock
         # log from before the off-clock reset cannot resume.
         settings["clock_accounting"] = CLOCK_ACCOUNTING
+    if getattr(args, "slots", 1) > 1:
+        # Only with several slots, so every one-slot log keeps its fingerprint. The
+        # moves do not depend on it; the log's reader has 2N engines to check.
+        settings["slots"] = int(args.slots)
     return settings
 
 
@@ -1785,6 +1818,190 @@ def load_match_resume(
     return MatchResume(rows=out, truncated_tail=log.truncated_tail)
 
 
+# ---------------------------------------------------------------------------
+# Several games at a time (--slots) and the harness's own wall limit
+# ---------------------------------------------------------------------------
+
+# Exit code of a match that --wall-limit-s ended. Not `timeout`'s 124: that one cuts
+# games off, this one never does, and a reader must be able to tell them apart.
+WALL_LIMIT_RC = 3
+
+
+class PairQueue:
+    """The opening pairs still to play, handed out in schedule order until the wall limit.
+
+    ⚑ Whether a pair counts is decided HERE, before its first move, from the clock
+    alone, and a pair once handed out is always finished. So the pairs of a match that
+    reached its limit are the first K of the schedule, and no pair is in or out because
+    of its own length. Counting the pairs that had FINISHED at the limit instead would
+    favour short games, the more the more slots there are: up to N long pairs would be
+    dropped, and the short ones started after them kept.
+    """
+
+    def __init__(
+        self,
+        pairs: Iterable[int],
+        *,
+        limit_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._pairs = deque(pairs)
+        self._clock = clock
+        self._deadline = None if limit_s is None else clock() + limit_s
+        self._lock = threading.Lock()
+        self.limited = False  # the limit withheld at least one pair
+
+    def take(self) -> int | None:
+        """The next pair, or None when there is none left or the limit has passed."""
+        with self._lock:
+            if not self._pairs:
+                return None
+            if self._deadline is not None and self._clock() >= self._deadline:
+                self.limited = True
+                return None
+            return self._pairs.popleft()
+
+
+@dataclass(frozen=True)
+class PlayedGame:
+    index: int
+    record: GameRecord
+    duration_s: float
+    slot: int | None = None  # None: the match has one slot
+
+
+@dataclass(frozen=True)
+class Slot:
+    """One board of the match: its own engine process for each seat."""
+
+    number: int  # 1-based, as printed
+    side_a: EngineSide
+    side_b: EngineSide
+
+
+def _slot_say(slot: int, seat: str) -> Callable[..., None]:
+    """A ``print`` for one engine of one slot: names both, and writes the line whole,
+    since the slots open their engines at the same time."""
+    def say(line: str, *, flush: bool = True) -> None:
+        sys.stdout.write(line.replace("[match]", f"[match] slot {slot} {seat}", 1) + "\n")
+        if flush:
+            sys.stdout.flush()
+
+    return say
+
+
+def _open_slots(
+    n: int,
+    open_seat: Callable[[str, Callable[..., None]], EngineSide],
+    *,
+    opened: list[chess.engine.SimpleEngine],
+) -> list[Slot]:
+    """Open N slots' engines, the slots at the same time, A before B in each.
+
+    Every engine is in ``opened`` (the caller's to release) as soon as it is open, so a
+    slot that fails to start leaves none behind. Each engine's process id is printed:
+    python-chess tags what an engine says with it, which is how a reader of the log
+    tells the slots apart.
+    """
+    def open_slot(number: int) -> Slot:
+        sides = []
+        for seat in ("A", "B"):
+            say = _slot_say(number, seat)
+            side = open_seat(seat, say)
+            opened.append(side.engine)
+            say(f"[match] pid {side.engine.transport.get_pid()}")
+            sides.append(side)
+        return Slot(number, *sides)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=n) as pool:
+        return list(pool.map(open_slot, range(1, n + 1)))
+
+
+class SlotFailure(Exception):
+    """What ended a slot's game: the error, for the thread that owns the match."""
+
+    def __init__(self, slot: Slot, index: int, error: BaseException) -> None:
+        super().__init__(f"slot {slot.number}, game {index + 1}: {error}")
+        self.slot = slot
+        self.index = index
+        self.error = error
+
+
+def _play_in_slots(
+    slots: Sequence[Slot],
+    pairs: PairQueue,
+    pending: Sequence[int],
+    *,
+    play: Callable[[int, Slot], PlayedGame],
+    commit: Callable[[PlayedGame], None],
+) -> None:
+    """Play the queue's pairs, one slot a thread, and ``commit`` each game in schedule order.
+
+    Both games of a pair are played in the slot that took it, one after the other.
+    ``pending`` lists the game indices still to play, in order: a finished game waits
+    until every earlier one is committed, so the match's files are at every moment what
+    one slot would have written: the first games of the schedule, whole. ``commit`` runs
+    in the calling thread only.
+
+    The first failure stops the match: the engines of every slot are closed at once
+    (their games are abandoned) and a ``SlotFailure`` is raised.
+    """
+    finished: queue.SimpleQueue[PlayedGame | SlotFailure | None] = queue.SimpleQueue()
+    stop = threading.Event()
+    wanted = frozenset(pending)
+
+    def run(slot: Slot) -> None:
+        index = -1
+        try:
+            while not stop.is_set() and (pair := pairs.take()) is not None:
+                for index in (2 * pair, 2 * pair + 1):
+                    if index in wanted and not stop.is_set():
+                        finished.put(play(index, slot))
+        except BaseException as exc:
+            finished.put(SlotFailure(slot, index, exc))
+        finally:
+            finished.put(None)
+
+    threads = [
+        threading.Thread(target=run, args=(slot,), name=f"slot-{slot.number}", daemon=True)
+        for slot in slots
+    ]
+    due = deque(pending)
+    waiting: dict[int, PlayedGame] = {}
+    running = len(threads)
+    try:
+        for thread in threads:
+            thread.start()
+        while running:
+            item = finished.get()
+            if item is None:
+                running -= 1
+                continue
+            if isinstance(item, SlotFailure):
+                if waiting:
+                    print(
+                        f"[match] {len(waiting)} finished game(s) waited for an earlier one "
+                        "and are not in the game log; --resume replays them",
+                        file=sys.stderr, flush=True,
+                    )
+                raise item from item.error
+            waiting[item.index] = item
+            while due and due[0] in waiting:
+                commit(waiting.pop(due.popleft()))
+        if waiting:
+            raise RuntimeError(f"games {sorted(waiting)} were played but never became due")
+    finally:
+        stop.set()
+        if running:
+            # A thread may be waiting for a bestmove: closing the engines ends the wait.
+            for slot in slots:
+                for side in (slot.side_a, slot.side_b):
+                    _release_engine(side.engine, wedged=True)
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join(timeout=30.0)
+
+
 def engine_may_use_gpu(command: str) -> bool:
     """False only for an engine that cannot touch the GPU: a Stockfish binary, or a command whose
     EFFECTIVE device is cpu: ``--device cpu`` and no ``--devices`` list (``--devices`` overrides
@@ -1846,6 +2063,19 @@ def main() -> None:
     )
     p.add_argument("--enforce-nodes-a", action="store_true", help="externally stop engine A at --nodes-a/--nodes")
     p.add_argument("--enforce-nodes-b", action="store_true", help="externally stop engine B at --nodes-b/--nodes")
+    p.add_argument("--slots", type=_positive_int, default=1,
+                   help="opening pairs played at a time (default 1). Each slot has its own two "
+                        "engine processes, so N slots need 2N times one engine's memory. Only for "
+                        "matches in which both seats have native fixed nodes (--nodes, without "
+                        "--enforce-nodes): there a move does not depend on how long it takes. "
+                        "REFUSED for a clock, a per-move time or externally enforced nodes, whose "
+                        "searches the other slots would change. Games are logged in schedule order")
+    p.add_argument("--wall-limit-s", type=_positive_float, default=None,
+                   help="start no new opening pair once this many seconds have passed since the "
+                        "first game began. Pairs already started are finished, so which pairs count "
+                        "never depends on their own length; the match is then reported on the pairs "
+                        f"played and exits {WALL_LIMIT_RC}. A `timeout` around the harness cuts games off "
+                        "instead: keep one only as a backstop, well past this limit")
     p.add_argument("--max-plies", type=_positive_int, default=300)
     p.add_argument("--draw-rule", choices=DRAW_RULES, default=DEFAULT_DRAW_RULE,
                    help="game-end draw rule (#1604): threefold (default; TCEC/cutechess) draws a position that "
@@ -1994,10 +2224,27 @@ def main() -> None:
     )
     if args.openings_offset < 0:
         raise SystemExit("--openings-offset must be >= 0")
+    if args.slots > 1:
+        if clock_base_a is not None or nodes_a is None or nodes_b is None:
+            raise SystemExit(
+                f"--slots {args.slots} needs fixed nodes for BOTH seats: on a clock or a per-move "
+                "time every search would get less done beside the other slots, so the match "
+                "would measure the machine's load. Give both seats --nodes, or drop --slots."
+            )
+        if args.enforce_nodes or args.enforce_nodes_a or args.enforce_nodes_b:
+            raise SystemExit(
+                f"--slots {args.slots} cannot be combined with --enforce-nodes: what an engine "
+                "searches between the harness's stop and its bestmove depends on the machine's "
+                "load, so its real node count would too. Use native go nodes, or drop --slots."
+            )
+        if args.slots > args.games // 2:
+            raise SystemExit(
+                f"--slots {args.slots} is more than the {args.games // 2} opening pair(s) of "
+                f"--games {args.games}: the extra engines would never play"
+            )
     tb_adjudicator = _open_syzygy_tablebase(args.syzygy_adjudicate_path)
     wedged: set[int] = set()
-    eng_a: chess.engine.SimpleEngine | None = None
-    eng_b: chess.engine.SimpleEngine | None = None
+    engines: list[chess.engine.SimpleEngine] = []
     try:
         tb_wdl_count, tb_dtz_count, tb_wdl_max, tb_dtz_max = _validate_syzygy_adjudicator(
             args.syzygy_adjudicate_path,
@@ -2055,6 +2302,11 @@ def main() -> None:
             if had_log else None
         )
         done_games: dict[int, dict[str, Any]] = {} if resumed is None else resumed.rows
+        if args.wall_limit_s is not None and sorted(done_games) != list(range(len(done_games))):
+            raise SystemExit(
+                f"--wall-limit-s: {game_log_path} does not hold the first {len(done_games)} games "
+                "of the schedule, so the pairs played by the limit would not be its first pairs"
+            )
         if resumed is not None:
             print(
                 f"[match] RESUMED {len(done_games)}/{args.games} finished games "
@@ -2100,36 +2352,36 @@ def main() -> None:
             if resumed is None:
                 args.info_log_out.write_text("", encoding="utf-8")
 
-        print(f"[match] opening A: {args.engine_a}")
-        eng_a = _open_warm_engine(
-            args.engine_a, opts_a, nodes=warmup_nodes_a, label=args.label_a,
-            warmup_timeout_s=float(args.warmup_timeout_s),
-            start_timeout_s=float(args.engine_start_timeout_s),
-        )
-        print(f"[match] opening B: {args.engine_b}")
-        eng_b = _open_warm_engine(
-            args.engine_b, opts_b, nodes=warmup_nodes_b, label=args.label_b,
-            warmup_timeout_s=float(args.warmup_timeout_s),
-            start_timeout_s=float(args.engine_start_timeout_s),
-        )
-        side_a = EngineSide(
-            label=args.label_a,
-            engine=eng_a,
-            time_ms=time_ms_a,
-            nodes=nodes_a,
-            clock_base_ms=clock_base_a,
-            clock_inc_ms=clock_inc_a,
-            enforce_nodes=enforce_nodes_a,
-        )
-        side_b = EngineSide(
-            label=args.label_b,
-            engine=eng_b,
-            time_ms=time_ms_b,
-            nodes=nodes_b,
-            clock_base_ms=clock_base_b,
-            clock_inc_ms=clock_inc_b,
-            enforce_nodes=enforce_nodes_b,
-        )
+        def open_seat(seat: str, say: Callable[..., None] | None = None) -> EngineSide:
+            a = seat == "A"
+            spec = args.engine_a if a else args.engine_b
+            (say or print)(f"[match] opening {seat}: {spec}")
+            label = args.label_a if a else args.label_b
+            engine = _open_warm_engine(
+                spec, opts_a if a else opts_b, nodes=warmup_nodes_a if a else warmup_nodes_b, label=label,
+                warmup_timeout_s=float(args.warmup_timeout_s),
+                start_timeout_s=float(args.engine_start_timeout_s),
+                **({} if say is None else {"say": say}),
+            )
+            return EngineSide(
+                label=label,
+                engine=engine,
+                time_ms=time_ms_a if a else time_ms_b,
+                nodes=nodes_a if a else nodes_b,
+                clock_base_ms=clock_base_a if a else clock_base_b,
+                clock_inc_ms=clock_inc_a if a else clock_inc_b,
+                enforce_nodes=enforce_nodes_a if a else enforce_nodes_b,
+            )
+
+        slots: list[Slot] = []
+        if args.slots > 1:
+            slots = _open_slots(args.slots, open_seat, opened=engines)
+            side_a, side_b = slots[0].side_a, slots[0].side_b
+        else:
+            side_a = open_seat("A")
+            engines.append(side_a.engine)
+            side_b = open_seat("B")
+            engines.append(side_b.engine)
 
         # Keep scores indexed by global game number so both halves of each
         # color-swapped opening pair stay adjacent across a resume.
@@ -2160,6 +2412,8 @@ def main() -> None:
                 )
         resumed_games = len(done_games)
         t0 = time.time()
+        pending = [g for g in range(args.games) if g not in done_games]
+        pairs = PairQueue(sorted({g // 2 for g in pending}), limit_s=args.wall_limit_s)
         print(
             f"[match] playing {args.games} games, "
             f"A budget={_play_label(time_ms=time_ms_a, nodes=nodes_a, clock_base_ms=clock_base_a, clock_inc_ms=clock_inc_a)}, "
@@ -2168,6 +2422,12 @@ def main() -> None:
             f"enforce_nodes=A:{enforce_nodes_a} B:{enforce_nodes_b}, "
             f"openings={len(openings)}"
         )
+        if slots:
+            print(f"[match] slots: {len(slots)} opening pairs at a time, each slot with its own two "
+                  "engines; games are logged in schedule order", flush=True)
+        if args.wall_limit_s is not None:
+            print(f"[match] wall limit: no opening pair is started after {args.wall_limit_s:g}s; "
+                  "every started pair is finished", flush=True)
         if tb_adjudicator is not None:
             print(
                 f"[match] Syzygy adjudication: path={args.syzygy_adjudicate_path!r} "
@@ -2258,7 +2518,6 @@ def main() -> None:
             # takes effect from (every game row also carries its own bounds).
             previous = _recorded_bounds(game_log_path)
             if previous != bounds:
-                pending = [g for g in range(args.games) if g not in done_games]
                 _append_event(match_events_path(game_log_path), {
                     "kind": "bounds_changed",
                     "old": previous,
@@ -2272,68 +2531,84 @@ def main() -> None:
                       f"(recorded in {match_events_path(game_log_path)})", flush=True)
         game_log = GameLogWriter(
             game_log_path, driver="match_vs_uci", settings=log_settings,
-            resuming=had_log, info={"bounds": bounds},
+            resuming=had_log,
+            info={"bounds": bounds,
+                  **({} if args.wall_limit_s is None else {"wall_limit_s": args.wall_limit_s})},
         )
         print(f"[match] game log -> {game_log_path} (fingerprint {fingerprint})",
               flush=True)
         try:
-            for i in range(args.games):
+            def play(
+                i: int, seat_a: EngineSide, seat_b: EngineSide, *,
+                slot: int | None = None, live: bool = True,
+            ) -> PlayedGame:
+                """Play game ``i`` of the schedule; ``live``: write each move as it is made."""
                 a_white, opening_idx = _game_schedule(i, openings)
-                if i in done_games:
-                    continue
+                white, black = _game_sides(seat_a, seat_b, a_is_white=a_white)
+                started = time.time()
+                record = _play_one_pairing(
+                    white=white,
+                    black=black,
+                    max_plies=args.max_plies,
+                    start_board=openings[opening_idx],
+                    move_callback=live_move_callback(
+                        game_index=i + 1,
+                        a_is_white=a_white,
+                        opening_index=opening_idx + 1,
+                    ) if live else None,
+                    syzygy_adjudicator=tb_adjudicator,
+                    syzygy_adjudicate_max_pieces=args.syzygy_adjudicate_max_pieces,
+                    clock_grace_ms=args.clock_grace_ms,
+                    game=i + 1,
+                    move_timeout_s=args.move_timeout_s,
+                    move_timeout_margin_s=move_timeout_margin_s,
+                    first_move_allowance_s=args.engine_start_timeout_s,
+                    reset_timeout_s=args.engine_start_timeout_s,
+                    **_game_rule_kwargs(args),
+                )
+                return PlayedGame(i, record, time.time() - started, slot)
+
+            def record_abort(
+                i: int, seat_a: EngineSide, seat_b: EngineSide, aborted: MatchAborted, *,
+                slot: int | None = None,
+            ) -> None:
+                a_white, opening_idx = _game_schedule(i, openings)
+                offender = seat_a if (aborted.event["mover_color"] == "W") == a_white else seat_b
+                # Never `quit` an engine that stopped answering: the graceful
+                # quit would wait out the command backstop first.
+                wedged.add(id(offender.engine))
+                event = {
+                    **aborted.event,
+                    "game_index": i,
+                    "game_number": i + 1,
+                    "opening_index": opening_idx,
+                    "a_is_white": bool(a_white),
+                    "offender": offender.label,
+                    "offender_seat": "A" if offender is seat_a else "B",
+                    "fingerprint": fingerprint,
+                    **({} if slot is None else {"slot": slot}),
+                }
+                events_path = match_events_path(game_log_path)
+                _append_event(events_path, event)
+                print(
+                    f"[match] ABORTED UNSCORED in game {i + 1}: {event['kind']} by "
+                    f"{offender.label} ({event['mover_color']}) at ply {event['ply']}; "
+                    f"the game is NOT in {game_log_path} and --resume replays it. "
+                    f"Event recorded in {events_path}.",
+                    file=sys.stderr, flush=True,
+                )
+
+            def commit(played: PlayedGame) -> None:
+                """Count a finished game and write it; the game log's row comes last."""
+                nonlocal a_wins, a_draws, a_losses, a_white_count, a_black_count, total_plies
+                i, record = played.index, played.record
+                a_white, opening_idx = _game_schedule(i, openings)
                 white, black = _game_sides(side_a, side_b, a_is_white=a_white)
                 start_board = openings[opening_idx]
-                _g_t0 = time.time()
                 if a_white:
                     a_white_count += 1
                 else:
                     a_black_count += 1
-                try:
-                    record = _play_one_pairing(
-                        white=white,
-                        black=black,
-                        max_plies=args.max_plies,
-                        start_board=start_board,
-                        move_callback=live_move_callback(
-                            game_index=i + 1,
-                            a_is_white=a_white,
-                            opening_index=opening_idx + 1,
-                        ),
-                        syzygy_adjudicator=tb_adjudicator,
-                        syzygy_adjudicate_max_pieces=args.syzygy_adjudicate_max_pieces,
-                        clock_grace_ms=args.clock_grace_ms,
-                        game=i + 1,
-                        move_timeout_s=args.move_timeout_s,
-                        move_timeout_margin_s=move_timeout_margin_s,
-                        first_move_allowance_s=args.engine_start_timeout_s,
-                        reset_timeout_s=args.engine_start_timeout_s,
-                        **_game_rule_kwargs(args),
-                    )
-                except MatchAborted as aborted:
-                    offender = white if aborted.event["mover_color"] == "W" else black
-                    # Never `quit` an engine that stopped answering: the graceful
-                    # quit would wait out the command backstop first.
-                    wedged.add(id(offender.engine))
-                    event = {
-                        **aborted.event,
-                        "game_index": i,
-                        "game_number": i + 1,
-                        "opening_index": opening_idx,
-                        "a_is_white": bool(a_white),
-                        "offender": offender.label,
-                        "offender_seat": "A" if offender is side_a else "B",
-                        "fingerprint": fingerprint,
-                    }
-                    events_path = match_events_path(game_log_path)
-                    _append_event(events_path, event)
-                    print(
-                        f"[match] ABORTED UNSCORED in game {i + 1}: {event['kind']} by "
-                        f"{offender.label} ({event['mover_color']}) at ply {event['ply']}; "
-                        f"the game is NOT in {game_log_path} and --resume replays it. "
-                        f"Event recorded in {events_path}.",
-                        file=sys.stderr, flush=True,
-                    )
-                    raise
                 if (record.start_board.fen() != start_board.fen()
                         or _opening_identity(record.start_board) != _opening_identity(start_board)):
                     raise ValueError("play record did not preserve the declared opening history")
@@ -2341,6 +2616,13 @@ def main() -> None:
                 game_nodes_a, game_nodes_b = _seat_nodes(record, a_is_white=a_white)
                 realised_nodes["A"].extend(n for n in game_nodes_a if n is not None)
                 realised_nodes["B"].extend(n for n in game_nodes_b if n is not None)
+                write_move = None if played.slot is None else live_move_callback(
+                    game_index=i + 1, a_is_white=a_white, opening_index=opening_idx + 1,
+                )
+                if write_move is not None:
+                    # Several slots: the moves were not written while they were played.
+                    for move in record.move_records:
+                        write_move(move)
                 result = record.result
                 plies = record.plies
                 point = _score_for_a(result, a_is_white=a_white)
@@ -2386,12 +2668,13 @@ def main() -> None:
                     "plies": int(plies),
                     "termination": record.termination,
                     "draw_rule": args.draw_rule,
-                    "duration_s": round(time.time() - _g_t0, 2),
+                    "duration_s": round(played.duration_s, 2),
                     "bounds": bounds,
                     "nodes_a": game_nodes_a,
                     "nodes_b": game_nodes_b,
                     "node_accounting_a": _node_accounting(enforce_nodes_a),
                     "node_accounting_b": _node_accounting(enforce_nodes_b),
+                    **({} if played.slot is None else {"slot": played.slot}),
                 })
                 total_plies += plies
                 elapsed = time.time() - t0
@@ -2405,6 +2688,35 @@ def main() -> None:
                     f"score={score:.3f}  ({elapsed:.0f}s)",
                     flush=True,
                 )
+
+            if slots:
+                try:
+                    _play_in_slots(
+                        slots, pairs, pending, commit=commit,
+                        play=lambda i, slot: play(
+                            i, slot.side_a, slot.side_b, slot=slot.number, live=False,
+                        ),
+                    )
+                except BaseException as failure:
+                    # Every slot's engines are closed already: nothing is left to quit.
+                    wedged.update(map(id, engines))
+                    if isinstance(failure, SlotFailure) and isinstance(failure.error, MatchAborted):
+                        record_abort(
+                            failure.index, failure.slot.side_a, failure.slot.side_b,
+                            failure.error, slot=failure.slot.number,
+                        )
+                    raise
+            else:
+                while (pair := pairs.take()) is not None:
+                    for i in (2 * pair, 2 * pair + 1):
+                        if i in done_games:
+                            continue
+                        try:
+                            played_game = play(i, side_a, side_b)
+                        except MatchAborted as aborted:
+                            record_abort(i, side_a, side_b, aborted)
+                            raise
+                        commit(played_game)
         finally:
             game_log.close()
             if pgn_fh is not None:
@@ -2416,12 +2728,7 @@ def main() -> None:
             if tb_adjudicator is not None:
                 tb_adjudicator.close()
         finally:
-            try:
-                if eng_a is not None:
-                    _release_engine(eng_a, wedged=id(eng_a) in wedged)
-            finally:
-                if eng_b is not None:
-                    _release_engine(eng_b, wedged=id(eng_b) in wedged)
+            _release_engines(engines, wedged=wedged)
 
     total = a_wins + a_draws + a_losses
     if total == 0:
@@ -2446,7 +2753,16 @@ def main() -> None:
     print(f"  A score  : {score:.3f}  (incl. half for draws)")
     print(f"  A as W/B : {a_white_count}/{a_black_count}")
     print(f"  draw rule: {args.draw_rule}")
-    pair_keys = _pair_cluster_keys(openings, args.games)
+    if pairs.limited:
+        # The pairs handed out are the first of the schedule and all finished, so the
+        # games played are exactly the first ``total``.
+        assert sorted(points) == list(range(total))
+        print(
+            f"[match] WALL LIMIT of {args.wall_limit_s:g}s reached: {total // 2} of {args.games // 2} "
+            "opening pairs played. No pair was started after the limit and every started pair "
+            "was finished; the figures cover those pairs"
+        )
+    pair_keys = _pair_cluster_keys(openings, total)
     n_openings = len(set(pair_keys))
     if n_openings < len(pair_keys):
         print(
@@ -2454,7 +2770,7 @@ def main() -> None:
             f"start position(s): repeated openings are not independent, so the "
             f"interval below is clustered by opening (effective n = {n_openings})"
         )
-    ci = _score_ci([points[i] for i in range(args.games)], clusters=pair_keys)
+    ci = _score_ci([points[i] for i in range(total)], clusters=pair_keys)
     if ci is not None:
         lo, hi = ci
         elo_lo = _elo_from_score(lo)
@@ -2465,7 +2781,7 @@ def main() -> None:
     else:
         pair_points = [
             (points[i] + points[i + 1]) / 2
-            for i in range(0, args.games, 2)
+            for i in range(0, total, 2)
         ]
         reason = (
             "fewer than two distinct openings"
@@ -2487,6 +2803,8 @@ def main() -> None:
         )
         if line is not None:
             print(line)
+    if pairs.limited:
+        raise SystemExit(WALL_LIMIT_RC)
 
 
 if __name__ == "__main__":

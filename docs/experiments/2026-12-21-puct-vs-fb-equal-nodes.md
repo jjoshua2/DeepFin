@@ -1,7 +1,112 @@
 # 2026-12-21 · PF · Does our PUCT play stronger than FB at equal nodes, at 100 and at 256?
 
-**Registration, before any game. Not launched.** A coordinator who did not write this record reviews it, merges it and starts
-it. It trains nothing, changes no setting of any run and builds no collector. It plays PUCT only as a *player*.
+**Registered before any game. Started on 2026-12-21 and stopped in its first counted cell, which is UNREAD; the replay, with
+several games at a time, is registered in [Amendment 1](#amendment-1-2026-12-21-p_100-was-stopped-and-is-unread-the-replay-plays-several-games-at-a-time)
+and not launched.** A coordinator who did not write this record reviews it, merges it and starts it. It trains nothing, changes no
+setting of any run and builds no collector. It plays PUCT only as a *player*.
+
+## Amendment 1 (2026-12-21): `P_100` was stopped and is UNREAD; the replay plays several games at a time
+
+Registered before any game of the replay. The books, the two seats, the net, the node counts, the pairs, the floors, the wall
+limits, the thresholds, the futility rule, the reader and the deciding command are the ones above.
+
+**What happened.** PF was started at 18:24 on 2026-12-21. Both smokes read SMOKE OK. `P_100` began at 18:34 and was stopped by the
+coordinator at 19:44 (TERM, exit 143), with 50 of its 400 games in the log, to give the GPU to run VP.
+
+- **The cell is UNREAD and stays so.** It was ended by hand, on its pace, below its floor of 100 pairs. No reading was made of it,
+  and its games are pooled with nothing. The replay plays the same book from its first line, so it does not depend on them.
+- **The pace was the reason.** The 50 games took 81 s each (96 plies; FB 1.16 s and PUCT 0.57 s a searched move). That is 9 hours
+  for the cell, past its limit of 8; this record had expected 2.6. The card was about 6% busy.
+
+**Why a move took so long: every network call costs the same processor time, whatever it holds.**
+
+| Cell | Seat | Calls a move | Seconds a move | ms a call |
+|---|---|---:|---:|---:|
+| SB `P_256`, 2026-12-20 | F | 7 | 0.143 | 20 |
+| SB `P_256`, 2026-12-20 | PUCT | 28.9 | 0.599 | 21 |
+| PF smoke `S100` | FB | 28 | 0.981 | 35 |
+| PF smoke `S100` | PUCT | 14.1 | 0.524 | 37 |
+| PF smoke `S256` | FB | 61 | 2.531 | 41 |
+| PF smoke `S256` | PUCT | 26.8 | 1.081 | 40 |
+
+- PUCT's calls hold 7 to 10 positions and FB's hold the few of one halving rep, at the same price. So FB is slow because it makes
+  many calls, not because its calls are small.
+- **The time is spent on the processor.** Over 100 s of `P_100`, each engine's processor time was 99 to 101% of its search time, on
+  one core. It waited for a free core less than 1% of the time. With `--no-compile` one call of this net issues about 900 separate tensor
+  operations from Python, 500 of them with a kernel. 162 of those 500 cast a weight to half precision again, on every call.
+- **Tonight's factor of 1.8 over SB is the machine's load**: a load average of 25 to 32 on 16 cores slows every core. FB's mean over
+  successive games moved between 0.77 and 1.38 s a move, and PUCT's moved with it.
+- **The engine in real play does not pay this.** It compiles the net by default, which replaces those operations by one launch of a
+  recorded graph; `--no-compile` is this match family's choice. FB's 28 or 61 calls with a compiled net were not timed. The replay
+  keeps `--no-compile`, because the seats are registered with it.
+
+**Several slots.** The harness has a new option, `--slots N`: N opening pairs at a time, each slot with its own two engine
+processes, in one harness that passes the GPU gate once. The launcher takes the number from `SLOTS`; 1 is the command as first
+registered.
+
+- **Strength does not depend on the time a move takes**, because both seats search a fixed number of nodes. The harness refuses
+  several slots for a clock, a time a move, or nodes enforced from outside.
+- **The engines choose the same moves.** Each engine drops its tree at every new game, FB makes one call at a time, and
+  `VLStopAtPending` gathers PUCT's next batch only after the last one has come back. **The smoke checks it on the real engines**:
+  after `S100` and `S256` pass, `N100_<SLOTS>` plays `S100`'s pair in every slot at the same time. It reads SMOKE OK only if every
+  one of these games has `S100`'s moves, node counts and PUCT batch counts, move for move. If one differs, the stage fails and no
+  counted cell starts with that number of slots. This was not yet seen on the real engines when this was registered; the
+  harness's own tests show it with scripted engines.
+- **The log is in schedule order.** Both games of a pair are played in one slot, one after the other. A finished game is written
+  when every earlier one has been, so at any moment the files hold the first games of the schedule, whole.
+- **The reading is GPF's reader, unchanged, once for each slot.** It counts the replies of two engines, so `pf_tool.py slots` gives it
+  the whole cell with the log lines of one slot's engines, for each slot in turn. All readings must be valid and equal in
+  everything that is not about the engines' own lines; otherwise the cell is UNREAD.
+- **What the seconds then mean.** The time readout is measured with all slots busy. It still decides nothing.
+
+**The wall limit with several slots.** The rule above, "the complete pairs it finished", would favour short games: with N slots up
+to N long pairs are under way at the limit and would be dropped, while short pairs started after them would count. So the harness
+keeps the limit itself (`--wall-limit-s`): it starts no pair after the limit and **finishes every pair already started**. Whether a
+pair counts is then fixed before its first move, and the pairs played are the first ones of the book. The floors stay at 100 and
+50 pairs. `timeout` remains around the harness one hour later as a backstop. If that one ever ends a cell, the cell is UNREAD,
+however many pairs it holds.
+
+- In a simulation with eight slots, a limit near the 50th pair and an artificial, strong link between length and score (short
+  pairs 0.75, long pairs 0.25), counting all finished pairs reads 5.7 Elo too high, counting up to the first unfinished pair 2.0
+  too high, and the rule used here 0.8 too low (simulation error 0.3). With SB's real `P_256` pairs (correlation of score and
+  length −0.07) all three are within 1 Elo.
+
+**How many slots: 6, at most 8.** The number is chosen on memory and pace, before the counted cells, never on a score.
+
+- *Memory.* The card held 1.7 GB before the cell and 5.0 to 5.2 GB with its two engines, so an engine takes about 1.7 GB. Six
+  slots need about 20 GB and eight about 27 GB, on a card of 32.6 GB of which other programs hold 1.7 to 3.5.
+- *Processor.* One engine of each slot is always searching, on a whole core: six slots keep six of the 16 cores busy, eight keep
+  eight.
+
+**The new cost**, if each of six slots keeps the pace of one. That is an assumption; `N100_<SLOTS>` measures it and prints the hours
+it means for both cells.
+
+| Part | One slot | Six slots |
+|---|---:|---:|
+| smokes | 10 min | 15 min |
+| `P_100` | 4.6 to 9.0 h | 0.8 to 1.5 h |
+| `P_256`, only if `P_100` passes the futility rule | 5.0 to 9.4 h | 0.8 to 1.6 h |
+
+The lower figures take SB's 21 ms a call and the higher ones tonight's pace. The wall limits stay at 8 h a cell.
+
+**To run it.** A new directory `O`, and a new PIN: a commit of main that holds this amendment, in a clean worktree with its
+extensions built. The other inputs are those of the first launch, with `SLOTS` added:
+
+```sh
+export W PIN PY OPEN TB O NETS VO_DECISION GP1 GPF SB_O SB2_O SLOTS
+STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh.txt
+```
+
+- The stopped run was made with the launcher `3a4cf0efab24dfc126ec38191c840ad457648a00fafe5758d67c40304cb6a784` and the tool
+  `bbc335bde56c1c1200a53ba7f555ef6fdda25ed6ba2d54c2b8382291f3dc07a9`, at PIN `e0f9bc491`. The table under
+  [Commands](#commands) gives the files as amended.
+- To try another number of slots, set `SLOTS` and start `STAGE=smoke` again: only the slots smoke of that number is played.
+- Setup still refuses unless each book has its registered hash. The stopped cell is not among the four directories from which
+  the books exclude played lines.
+- Tests, all with scripted engines and without a GPU:
+  [`tests/test_uci_harness_slots.py`](../../tests/test_uci_harness_slots.py) (the harness) and
+  [`tests/test_puct_vs_fb_slots_replay.py`](../../tests/test_puct_vs_fb_slots_replay.py) (this launcher with the real harness and
+  GPF's reader).
 
 ## Why
 
@@ -248,11 +353,11 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 
 | File | SHA256 |
 |---|---|
-| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `3a4cf0efab24dfc126ec38191c840ad457648a00fafe5758d67c40304cb6a784` |
-| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision, smoke pace) | `bbc335bde56c1c1200a53ba7f555ef6fdda25ed6ba2d54c2b8382291f3dc07a9` |
+| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `c1ee8d391dfaffff356fc323433b718005d4d3225926eb7b446b2153de0a5dcc` |
+| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision, smoke pace; as amended, the slots' readings and smoke) | `708358b3f107bb493601329d7cab42cbed28b450a86d012d7abef93f7e04ceb0` |
 | [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) (GPF's reader) | `6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2` |
 
-- **PIN is `e0f9bc491`** (main when this was registered; it has GPF's reader and harness, `VLStopAtPending`, `QSpreadFloor` and
+- **PIN was `e0f9bc491`** for the first launch (main when this was registered; it has GPF's reader and harness, `VLStopAtPending`, `QSpreadFloor` and
   `MinibatchSize`). `W` is a clean detached worktree at PIN with its C extensions built by `PY`, the CPython 3.10 interpreter of
   the scratch matches, with python-chess 1.11.2 (the launcher refuses another version).
 - The launcher and the tool sit side by side (they are this record's files, byte for byte). `OPEN` holds `eval.jsonl`, `TB` is

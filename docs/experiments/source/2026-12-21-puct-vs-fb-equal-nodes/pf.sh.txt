@@ -9,14 +9,18 @@
 # ten minutes, or PF_GUARD refused, so the same stage may be started again; 143 stopped by a signal, with nothing left running.
 # After anything but 0 the next stage must not start. The harness, the PUCT seat, the reader and the stop are run GPF's
 # (2026-12-18-uci-gumbel-vs-puct-play); the stop is GPF's, with the reading held as above.
+# SLOTS (amendment of 2026-12-21): the opening pairs a counted cell plays at a time, each slot with its own two engines. 1 is
+# the command as first registered. Above 1 the harness itself keeps the wall limit (it starts no pair after it and finishes the
+# started ones), every slot's engines are checked by the reader, and the smoke also plays its first line in every slot at once.
 set -euo pipefail
 die() { echo "pf: $*" >&2; exit "${RC:-2}"; }
 for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
   [[ ! -v $v ]] || die "$v is set: this run takes no gate bypass and no live config"
 done
-for v in W PIN PY OPEN TB O GP1 GPF SB_O SB2_O VO_DECISION NETS STAGE; do
+for v in W PIN PY OPEN TB O GP1 GPF SB_O SB2_O VO_DECISION NETS SLOTS STAGE; do
   [[ -n "${!v:-}" ]] || die "$v is not set"
 done
+[[ $SLOTS =~ ^[1-9][0-9]?$ ]] || die "SLOTS must be a whole number from 1 to 99, not $SLOTS"
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # pf_tool.py.txt sits beside this file
 export PYTHONUTF8=1   # the engines' replies carry a dash that must reach the log as UTF-8
 cd "$W" || die "cannot enter the worktree $W"
@@ -50,6 +54,8 @@ READER="$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.p
 PUCT="UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2"   # GPF's fair seat
 FB="Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,QSpreadFloor=2.0,MinibatchSize=1,Threads=3"
 SMOKE_LIMIT_S=1800   # wall limit of one smoke cell (two games)
+FINISH_S=3600        # with several slots: what `timeout` allows past the wall limit for the pairs already started to finish
+ALL=N100_$SLOTS      # the smoke that plays one line in every slot at once; its name holds SLOTS, so each number has its own
 # The counted cells, in playing order: name, nodes, book, opening pairs, floor (complete pairs a cell stopped at its wall limit
 # needs to be read), wall limit in seconds: 8 h each, enough at the per-call cost's upper bound that SB's banked times allow.
 CELLS=("P_100 100 100 200 100 28800" "P_256 256 256 100 50 28800")
@@ -58,19 +64,26 @@ opts() {  # as in GPF: opts <a|b> <k=v,...>: the seat's options in order, Syzygy
   local list x; IFS=, read -ra list <<< "$2"
   for x in "${list[@]:0:${#list[@]}-1}" "SyzygyPath=$TB" "${list[-1]}"; do printf -- '--option-%s\0%s\0' "$1" "$x"; done
 }
+slots_of() { echo $(( $1 < SLOTS ? $1 : SLOTS )); }   # slots_of <pairs>: a cell of one pair is played in one slot
 play() {  # play <dir> <limit s> <nodes> <book> <offset> <pairs>; writes match.rc (124: stopped at the limit)
-  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile" rc=0
-  local -a a b
+  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile" rc=0 most=$2 lines=$6 n
+  local -a a b s=()
+  n=$(slots_of "$6")
+  if (( n > 1 )); then s=(--slots "$n" --wall-limit-s "$2"); most=$(( $2 + FINISH_S )); fi
+  if [[ $d == "$O/smoke/$ALL" ]]; then lines=1; fi   # the same line in every slot
   mapfile -d '' -t a < <(opts a "$PUCT"); mapfile -d '' -t b < <(opts b "$FB")
   mkdir -p "$d"
-  PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$2" "$PY" -u scripts/match_vs_uci.py \
+  PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$most" "$PY" -u scripts/match_vs_uci.py \
     --engine-a "$eng" --engine-b "$eng" --label-a puct --label-b gumbel \
-    --nodes "$3" --games $((2 * $6)) --openings "$O/book_$4.txt" --openings-offset "$5" --openings-limit "$6" \
+    --nodes "$3" --games $((2 * $6)) --openings "$O/book_$4.txt" --openings-offset "$5" --openings-limit "$lines" \
     --max-plies 600 --draw-rule threefold --syzygy-adjudicate-path "$TB" "${a[@]}" "${b[@]}" \
-    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" \
+    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" "${s[@]}" \
     > "$d/match.log" 2>&1 &
   wait "$!" || rc=$?
   HELD=; trap 'HELD=1' TERM INT HUP   # the harness has ended: from here a stop is held until the cell is read (bank)
+  if (( n > 1 )); then   # the harness's own limit (3) is the reader's 124; `timeout` cut games off, which no reading may use
+    case $rc in 3) rc=124 ;; 124) rc="124 from timeout: games were cut off" ;; esac
+  fi
   echo "$rc" > "$d/match.rc"
 }
 cell() {  # cell <dir> <limit s> <nodes> <book> <offset> <pairs> <floor> [<bank file>]: play it once and read it (bank below);
@@ -105,8 +118,14 @@ bank() {  # bank <dir> <nodes> <pairs> <floor> [<bank file>]: read a played cell
 read_and_bank() {  # read_and_bank <dir> <nodes> <pairs> <floor> [<bank file>], only in bank's shielded subshell: GPF's reader,
   # the UNREAD fallback (a reader that wrote no verdict), and the renames into <dir>/read.json and the bank file. Exits 0 with a
   # reading, 1 with an UNREAD one, 2 when a file could not be written.
-  local d=$1 r=0
-  "$PY" "$O/gpf_read.py" "$d" "$2" "$3" "$4" pucv "$PUCT" gumbel "$FB" > "$d/read.part" || r=$?
+  local d=$1 r=0 n; n=$(slots_of "$3")
+  if [[ $d == "$O/smoke/$ALL" ]]; then
+    "$PY" "$O/pf_tool.py" same "$d" "$O/smoke/S100" "$O/smoke/S256/read.json" "$n" "${CELLS[@]}" > "$d/read.part" || r=$?
+  elif (( n > 1 )); then
+    "$PY" "$O/pf_tool.py" slots "$O/gpf_read.py" "$n" "$d" "$2" "$3" "$4" pucv "$PUCT" gumbel "$FB" > "$d/read.part" || r=$?
+  else
+    "$PY" "$O/gpf_read.py" "$d" "$2" "$3" "$4" pucv "$PUCT" gumbel "$FB" > "$d/read.part" || r=$?
+  fi
   says "$d/read.part" verdict ".*" \
     || { r=1; echo '{"verdict": "UNREAD", "invalid": ["the reader wrote no verdict"]}' > "$d/read.part"; }
   mv -f "$d/read.part" "$d/read.json" || exit 2
@@ -119,8 +138,9 @@ guard() {  # guard <cell>: PF_GUARD, if set, before anything of the cell is play
 }
 says() { grep -q "\"$2\": \"$3\"" "$1" 2>/dev/null; }   # says <file> <key> <value>
 smoked() { says "$O/smoke/$1/read.json" verdict "SMOKE OK"; }
-smoke() {  # smoke <name> <nodes> <offset>: one opening pair, on an opening that no counted game uses
-  if [[ ! -e "$O/smoke/$1/read.json" ]]; then guard "$1"; cell "$O/smoke/$1" "$SMOKE_LIMIT_S" "$2" smoke "$3" 1 1 || true; fi
+smoke() {  # smoke <name> <nodes> <offset> [<pairs>]: one opening pair, on an opening that no counted game uses
+  local p=${4:-1}
+  if [[ ! -e "$O/smoke/$1/read.json" ]]; then guard "$1"; cell "$O/smoke/$1" "$SMOKE_LIMIT_S" "$2" smoke "$3" "$p" "$p" || true; fi
   echo "== smoke $1"; cat "$O/smoke/$1/read.json"; smoked "$1"
 }
 
@@ -133,7 +153,7 @@ if [[ $STAGE == setup ]]; then
   "$PY" "$O/pf_tool.py" books "$OPEN/eval.jsonl" "$O" "$GP1" "$GPF" "$SB_O" "$SB2_O" || die "the opening books could not be written"
   sha256sum --strict -c <<EOF || die "the reader, the tool, the openings, a net or a book does not match its registered sha256"
 6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2  $O/gpf_read.py
-bbc335bde56c1c1200a53ba7f555ef6fdda25ed6ba2d54c2b8382291f3dc07a9  $O/pf_tool.py
+708358b3f107bb493601329d7cab42cbed28b450a86d012d7abef93f7e04ceb0  $O/pf_tool.py
 1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
 d0d769c6af1b0755ab83a631113fdc0b26f8b5b4e717c7edf6fb67a0d3143970  $NETS/vo_F447_model_avg.pt
 92dfc3b9a92dc8c1826c58aa03fb006d394a0290f2d472032697f7319558bd08  $NETS/vo_M447_model_avg.pt
@@ -153,12 +173,15 @@ if [[ $STAGE == smoke ]]; then
   rc=0
   smoke S100 100 0 || rc=1
   smoke S256 256 1 || rc=1
+  # Several slots: S100's pair again, in every slot at the same time. The games must be S100's, move for move.
+  if (( SLOTS > 1 && rc == 0 )); then smoke "$ALL" 100 0 "$SLOTS" || rc=1; fi
   # The pace, reported and deciding nothing: FB's seconds a move against F's in SB, and each cell's hours at the smoke's pace.
   "$PY" "$O/pf_tool.py" pace "$O/smoke/S100/read.json" "$O/smoke/S256/read.json" "${CELLS[@]}" > "$O/smoke/pace.json" || true
   echo "== the smoke's pace (decides nothing)"; cat "$O/smoke/pace.json"
   exit "$rc"
 elif [[ $STAGE == run ]]; then
   smoked S100 && smoked S256 || die "the smoke has not passed at both node counts: run STAGE=smoke first"
+  (( SLOTS == 1 )) || smoked "$ALL" || die "the smoke has not passed with $SLOTS slots: run STAGE=smoke first"
   mkdir -p "$O/readings"
   for spec in "${CELLS[@]}"; do
     read -r name nodes book pairs floor limit <<< "$spec"
@@ -172,7 +195,7 @@ elif [[ $STAGE == run ]]; then
       (( f == 0 )) || { echo "== P_256: P_100 has no valid reading, the run stops here"; break; }
     fi
     guard "$name"
-    echo "== $name $(date +%H:%M): $pairs pairs at $nodes nodes, floor $floor, wall limit $limit s"
+    echo "== $name $(date +%H:%M): $pairs pairs at $nodes nodes, floor $floor, wall limit $limit s, $(slots_of "$pairs") slot(s)"
     ok=0; cell "$O/cells/$name" "$limit" "$nodes" "$book" 0 "$pairs" "$floor" "$O/readings/$name.json" || ok=1   # read once
     echo "== $name $(date +%H:%M): $(grep -m1 '"verdict"' "$O/readings/$name.json") $(grep -A3 '"elo_a_minus_b"' "$O/readings/$name.json" | tr -d '\n ')"
     if (( ok )); then grep -A6 '"invalid"' "$O/readings/$name.json" || true; echo "== $name: UNREAD, the run stops here"; break; fi

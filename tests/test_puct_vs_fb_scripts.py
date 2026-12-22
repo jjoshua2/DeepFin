@@ -162,7 +162,7 @@ class Rig:
         self.env = {
             "PATH": os.environ["PATH"], "HOME": str(root), "PYTHONDONTWRITEBYTECODE": "1", "W": str(tree),
             "PIN": self._git(tree, "rev-parse", "HEAD"), "PY": sys.executable, "OPEN": str(books), "TB": "/tb/a:/tb/b",
-            "O": str(self.out), "NETS": str(self.nets), "VO_DECISION": str(self.decision), **self.runs,
+            "O": str(self.out), "NETS": str(self.nets), "VO_DECISION": str(self.decision), "SLOTS": "1", **self.runs,
             "STUB_PLAN": str(self.plan_file), "STUB_CALLS": str(self.calls_file), "STUB_PIDS": str(self.pids_file),
         }
         self.plan()
