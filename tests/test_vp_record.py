@@ -9,7 +9,7 @@ import re
 import shlex
 from pathlib import Path
 
-from scripts import vn_checks, vo_operator, vp_checks, vp_control, vp_openings, vp_panel
+from scripts import vn_checks, vp_checks, vp_control, vp_openings, vp_operator, vp_panel
 from scripts import vp_values as v
 
 RECORDS = Path(__file__).resolve().parents[1] / "docs/experiments"
@@ -72,8 +72,12 @@ def test_the_operators_commands_parse():
     words = [shlex.split(x.replace("\\\n", " ")) for b in _text().split("```sh\n")[1:]
              for x in re.sub(r"\\\n", " ", b.split("\n```", 1)[0]).splitlines()]
     assert [w[2].rsplit("/", 1)[1] + " " + w[3] for w in words] == [
-        "vp_operator.py before-permit", "vp_control.py run", "vp_control.py resume", "vp_control.py verify", "vp_operator.py first"]
-    a = vo_operator.parser().parse_args(words[0][3:-2])
+        "vp_operator.py before-permit", "vp_control.py run", "vp_control.py resume", "vp_control.py verify", "vp_operator.py first",
+        "vp_operator.py --continues"]
+    a = vp_operator.parser().parse_args(words[0][3:-2])
+    again = vp_operator.parser().parse_args(words[5][3:-2])
+    assert (a.continues, str(again.continues)) == (None, "$FIRST")
+    assert {**vars(again), "continues": None} == vars(a)
     assert (str(a.parent), a.end_sha256, a.decision_sha256) == ("$VO", "$VO_END", "$VO_DECISION")
     assert vp_control.canonical("resume", "P", "S", "T")[2:] == ["resume", "--permit", "P", "--sha256", "S", "--start-sha256", "T"]
     assert words[2][3:] == ["resume", "--permit", "$PERMIT", "--sha256", "$PERMIT_SHA", "--start-sha256", "$START_SHA"]

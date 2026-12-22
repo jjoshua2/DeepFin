@@ -245,7 +245,7 @@ def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Ca
     phase.resume_files = not args.skip_resume_files
     require(not os.path.lexists(phase.d), "occupied generation")
     checks.verify_prepared(run, quick=True)
-    if generation == vn_checks.fork(start, line) + 1:
+    if generation == vn_checks.copied(start, line)[1] + 1:
         check_carried_diagnostics(run, line)
     phase.check_parent()
     admit()

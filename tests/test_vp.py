@@ -417,15 +417,20 @@ class Synthetic(vp_tiny.Walk):
     of B's net by generation, 0.1 where not given; ``wrong``: a line's wrong resignations of 100."""
 
     def __init__(self, tmp: Path, bad: tuple[str, ...] = (), moves: dict[int, Any] | None = None,
-                 wrong: dict[str, int] | None = None, lost: tuple[str, ...] = (), spoil: Any = None, refused: str = "") -> None:
+                 wrong: dict[str, int] | None = None, lost: tuple[str, ...] = (), spoil: Any = None, refused: str = "",
+                 **more: Any) -> None:
         self.spoil = spoil
-        super().__init__(tmp, _bound(tmp), lost, self.generation)
+        super().__init__(tmp, _bound(tmp), lost, self.generation, **more)
         self.bad, self.read, moves = bad, [], moves or {}
 
         def prepare(run: Path, _ready: Any = None) -> dict:
             for line in vp_checks.TABLE:
-                for g in range(3):
-                    (run / line / f"loop/gen_{g:04d}").mkdir(parents=True)
+                p, b = vn_checks.copied(read(run / "start.json"), line)
+                for g in range(b + 1):
+                    (run / line / f"loop/gen_{g:04d}/collect").mkdir(parents=True)
+                    games = Path(p["loop"]) / f"gen_{g:04d}/collect/games.jsonl"
+                    if games.exists():
+                        shutil.copy(games, run / line / f"loop/gen_{g:04d}/collect/games.jsonl")
             (run / "prepared.json").write_text("{}")
             return {}
 
@@ -438,7 +443,7 @@ class Synthetic(vp_tiny.Walk):
         def values(net: Path, _probe: Path) -> Any:
             return np.zeros(4) + moves.get(int(net.parent.parent.name[4:]), 0.1)
 
-        self.patches += [patch.object(vp_checks, "prepare", prepare), patch.object(vp_checks, "verify_prepared", lambda run: {"ok": 1}),
+        self.patches += [patch.object(vp_checks, "prepare", prepare), patch.object(vp_checks, "verify_prepared", lambda run, quick=False: {"ok": 1}),
                          patch.object(vp_checks, "lineage_bytes", lambda parent: dict.fromkeys(parent["lines"], 1)),
                          patch.object(vp_checks, "check_generation", check_generation),
                          patch.object(vp_proofs, "values", values),
@@ -966,7 +971,7 @@ def test_the_supervisor_is_vos_with_its_own_names():
     assert (run.TOOL, run.TAG, run.PHASE.name, run.CONTROL.name) == ("rl_vp_phase", "VP", "rl_vp_phase.py", "vp_control.py")
     assert run.CHECKS is vp_checks
     assert {k for k in vars(run) if not k.startswith("__")} == {
-        "CONTROL", "PHASE", "TOOL", "TAG", "CHECKS", "planned", "finish", "ends_line", "reject", "post", "round_of", "report", "tally", "read_drift"}
+        "CONTROL", "PHASE", "TOOL", "TAG", "CHECKS", "planned", "begun", "finish", "ends_line", "reject", "post", "round_of", "report", "tally", "read_drift"}
     # every earlier supervisor keeps a rejection terminal
     for other in (vn_control.Run, vo_control.Run):
         assert not other.ends_line(SimpleNamespace(), {"kind": "generation", "line": "F"})  # pyright: ignore[reportArgumentType]
@@ -1017,18 +1022,18 @@ def test_the_child_starts_without_torch():
 
 def test_before_permit_runs_vps_own_claim_checks(monkeypatch, capsys):
     seen: list = []
-    monkeypatch.setattr(vo_operator, "before_permit", lambda a, checks, control: seen.append((a.parent, checks, control)) or {
+    monkeypatch.setattr(vo_operator, "before_permit", lambda a, checks, control, more: seen.append((a.parent, checks, control, more)) or {
         "passed": False, "claim_gib": 138.1, "free_gib": 100.0})
     argv = ["vp_operator.py", "before-permit"]
     for name in ("run", "bank", "gpu-python", "vsc", "parent", "end-sha256", "decision", "decision-sha256"):
         argv += [f"--{name}", f"/{name}"]
     monkeypatch.setattr("sys.argv", argv)
     assert vp_operator.main() == 1
-    assert seen == [(Path("/parent"), vp_checks, vp_control)]
+    assert seen == [(Path("/parent"), vp_checks, vp_control, {})]
     assert "the claim needs 138.1 GiB free" in capsys.readouterr().err
 
 
 def test_the_module_texts_name_no_local_path():
     root = Path(vp_control.__file__).resolve().parents[1]
-    for name in ("vp_values", "vp_proofs", "vp_checks", "vp_control", "vp_operator", "vp_panel", "vp_openings", "rl_vp_phase"):
+    for name in ("vp_values", "vp_proofs", "vp_checks", "vp_control", "vp_operator", "vp_panel", "vp_openings", "rl_vp_phase", "vp_continue"):
         assert not re.search(r"/home/|/mnt/", (root / f"scripts/{name}.py").read_text()), name

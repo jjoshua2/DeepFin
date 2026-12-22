@@ -33,6 +33,12 @@ SMOKE_WAIVED: bool = True
 CLAIM_MIN_GIB = 120  # the claim needs its whole projected use above the floor, and never less than this
 DISK_FLOOR_GIB = 40  # below this the run pauses (exit 75), between two jobs or inside one
 
+# The amendment of 2026-12-22: the one stopped run this table goes on from (scripts/vp_continue.py), its start record, the
+# last generation of each line it sealed, and the job whose failure stopped it.
+CONTINUES: dict[str, Any] = {
+    "run": "VP-20261221", "start_sha256": "b7251780b038a7612bd5007e54219a1ee331b73d4c18605387af218a360c2e11",
+    "sealed": {"A": 471, "B": 471, "H": 461}, "failed": "A-472"}
+
 # ── The live proofs ────────────────────────────────────────────────────────
 
 SEARCH_SEEN_MIN = 0.98  # least share of the rows B's loss saw whose value target held the search's value, by its own count

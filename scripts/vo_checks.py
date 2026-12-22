@@ -616,13 +616,17 @@ class VoPhase(VnPhase):
         self.old = read(self.prev / "train/manifest.json")
         expect(self.old, generation=generation - 1)
         # The parent's pin and settings are accepted for the fork boundary only; every later parent is this run's
-        # own, at this run's revision, with the line's registered settings.
+        # own, at this run's revision (``revision_of``), with the line's registered settings.
         expect(self.old["config"], arch=self.arch, settings=inherited if fork_next else self.train)
-        expect(self.old, git={"sha": s["parent"]["revision"] if fork_next else s["revision"], "dirty": False})
+        expect(self.old, git={"sha": self.revision_of(s, generation - 1), "dirty": False})
         self.parents = {k: self.old["outputs"][k]["sha256"] for k in ROLES}
         self.lever: dict = {}
         self.collected: dict = {}
         self.rates: dict = {}
+
+    def revision_of(self, s: dict, generation: int) -> str:
+        """The revision that made ``generation`` of this line: the parent's at the fork, then this run's."""
+        return s["parent"]["revision"] if generation == fork(s, self.line) else s["revision"]
 
     def collect_check(self) -> dict:
         """VN's audit of the collect, then the proof that the line's own search settings acted (scripts/vo_search.py)."""

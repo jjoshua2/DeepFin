@@ -8,9 +8,12 @@ these are; ``--parent`` is the sealed VO run and ``--decision`` its deciding pan
         worktree's revision. Needs the supervisor's interpreter (CPython 3.13 with CPU-only PyTorch). Prints one JSON
         object; its ``permit`` is the content of the permit that was checked. Exit 0 only if all passed and the disk has
         the room the claim needs.
+        With ``--continues F`` before the action, F the stopped first part (scripts/vp_continue.py): the permit continues it, and all of F is
+        audited as ``verify`` does (about 15 s a generation), so that the claim finds nothing new.
 
     first --run R
-        While the run goes on: the supervisor's own audit of each line's first two sealed generations, and what this run's
+        While the run goes on: the supervisor's own audit of each line's first two sealed generations (of a continued run:
+        the first two that its second part made), and what this run's
         proofs read there (the value target, the visits, the calls a ply, the scale, the rates), with the resignation
         threshold, the job's seconds and a digest of the games (A's and B's first collects are the same job, so theirs must
         be equal), one JSON line each. A generation its child rejected is shown with its reason. About 20 s a generation.
@@ -19,6 +22,7 @@ these are; ``--parent`` is the sealed VO run and ``--decision`` its deciding pan
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -27,11 +31,11 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import vo_operator, vp_checks, vp_control
+from scripts import vo_operator, vp_checks, vp_continue, vp_control
 from scripts.tied_prepare import COLLECT, check, read
 from scripts.vlc_checks import INVALID
 from scripts.vm_control import NS
-from scripts.vn_checks import fork, job_label
+from scripts.vn_checks import job_label
 from scripts.vn_control import games_digest
 
 
@@ -57,19 +61,36 @@ def reading(run: Path, line: str, g: int) -> dict:
             "value_ratio": row["value_ratio"], "lever": row["lever"]}
 
 
+def before_permit(a: argparse.Namespace) -> dict:
+    more = {} if a.continues is None else {"predecessor": vp_continue.permit_entry(a.continues)}
+    out = vo_operator.before_permit(a, vp_checks, vp_control, more)
+    if more:
+        first_part = vp_control.Before(vp_continue.bind(more["predecessor"]), False)
+        rows = first_part.walk()
+        out["first_part"] = {"sealed": {x: [r["generation"] for r in rows[x]] for x in rows}, "failed": first_part.failures,
+                             "job_hours": round(sum(r["ns"] for r in first_part.trace) / NS / 3600, 3)}
+    return out
+
+
 def first(run: Path) -> list[dict]:
     si = read(run / "start.json")
     check(vp_checks.registered(si), "not a VP run of this revision's table")
     wanted = [(line, g) for line, g in vp_checks.schedule({k: si["table"][k] for k in si["lines"]}, si["bases"])
-              if g <= fork(si, line) + 2]
+              if 0 < g - vp_continue.seam(si, line) <= 2]
     return [reading(run, line, g) for line, g in wanted
             if any(os.path.lexists(run / line / f"loop/gen_{g:04d}" / x) for x in ("phase.json", INVALID))]
 
 
+def parser() -> argparse.ArgumentParser:
+    p = vo_operator.parser(__doc__)
+    p.add_argument("--continues", type=Path, help="given before the action: the stopped first part")
+    return p
+
+
 def main() -> int:
-    a = vo_operator.parser(__doc__).parse_args()
+    a = parser().parse_args()
     if a.action == "before-permit":
-        return vo_operator.report(vo_operator.before_permit(a, vp_checks, vp_control))
+        return vo_operator.report(before_permit(a))
     rows = first(a.run)
     for row in rows:
         print(json.dumps(row, sort_keys=False))
