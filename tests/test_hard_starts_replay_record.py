@@ -241,8 +241,8 @@ def test_each_game_serves_one_purpose(tool: Any) -> None:
 
 
 def test_matching_takes_the_nearest_unused_position_of_the_same_phase(tool: Any) -> None:
-    first = [{"men": 30, "sf": 0.50}, {"men": 30, "sf": 0.51}, {"men": 10, "sf": 0.50}, {"men": 15, "sf": 0.50}]
-    second = [{"men": 25, "sf": 0.52, "n": 0}, {"men": 24, "sf": 0.60, "n": 1}, {"men": 9, "sf": 0.80, "n": 2}]
+    first = [{"men": 30, "sf": 0.50}, {"men": 30, "sf": 0.51}, {"men": 10, "sf": 0.20}, {"men": 15, "sf": 0.50}]
+    second = [{"men": 25, "sf": 0.52, "n": 0}, {"men": 24, "sf": 0.60, "n": 1}, {"men": 9, "sf": 0.50, "n": 2}]
     pairs, distance = tool.match(first, second, "sf", 0.15, np.random.default_rng(0))
     assert [(a["sf"], b["n"]) for a, b in pairs] == [(0.50, 0), (0.51, 1)]  # the third is too far, the fourth has no phase mate
     assert distance == [pytest.approx(0.02), pytest.approx(0.09)]

@@ -134,7 +134,7 @@ The first three are S minus P after window 12, the fourth is S against the start
   without any fault in S. It is reported.
 - **They can be resolved.** 0.0075 nats is the policy loss that F gained on these rows in its last eight generations. Between F's nets of
   generations 423, 431, 439 and 447 the value loss varied by 0.002 (standard deviation) and the mean raw value by 0.001. The distance of F's and M's later nets differs from
-  F-435's by −0.004 to +0.001, with a sampling error of 0.002. F-435 would reach the limit if every margin rose by about 0.06, or if its values got a fresh error of 0.03 at each position.
+  F-435's by −0.004 to +0.001, with a sampling error of 0.002. F-435 would reach the limit if every margin rose by about 0.06, or if each of its values got a fresh error of about 0.02 (standard deviation).
 - The difference counts. For the first three its interval is shown beside it. An interval that has to stay inside the limit would raise false alarms at the
   scatter expected here.
 - **The rows are ordinary games only**, from the five shards that both groups kept. Start games that the loop would hold out are left out of
@@ -221,7 +221,7 @@ copy, beside a byte-identical copy of GR's [`gr_tool.py.txt`](source/2026-12-21-
 | Step | Command |
 |---|---|
 | Before the run, CPU (done) | `cpu.sh find --only deciding`, `cpu.sh deciding`, `cpu.sh find`, `cpu.sh lists` |
-| The plan, the hashes and a dry check, once run VP and its panel are over | `bash <bank>/finish.sh` |
+| The plan, the hashes and a dry check, once run VP has ended | `bash <bank>/finish.sh` |
 | Check without starting | `DRY=1 bash <bank>/launch.sh` |
 | Start, or go on after a stop | `bash <bank>/launch.sh` |
 | What it runs, in order | `hs_tool.py play`, `mix`, `setup` for ten arms, `train` S_1, P_1, S_2, P_2 and so on to P_5, `score`, `read` |
@@ -275,7 +275,10 @@ The twelve lists were finished on 2026-12-22 at 09:30, before anything of this r
 - **Checked by a separate script:** the vet at every S start, the pairing, the deciding set's games and positions, no line used twice, and no game in two
   lists. Eight positions occur two or three times, reached by different moves.
 - **`plan.json` is still to be made.** It holds these hashes, the constants of the registered plan, and the hashes of F's banked rows and nets. Making it reads all those
-  rows, about 190,000 small files, which the rules of run VP do not allow while VP plays. The launch refuses without it, and checks every hash in it again.
+  rows, about 190,000 small files, which the rules of run VP do not allow while VP plays. `finish.sh` makes it when VP has ended, and stops if one of its
+  hashes differs from this table. The launch refuses without it, and checks every hash in it again.
+- **The review's second look** checked all pairs and hashes with code of its own, and recomputed the raw values of 320 starts with a separate implementation of the net. In a deeper search (200,000
+  nodes) of a random sample the move played still loses 0.10 or more at 88% of 94 S starts, and at none of 93 P starts.
 
 ## Recovery
 
@@ -290,6 +293,8 @@ per-row losses and per-position values of every scored net are banked, so a corr
   of the review's 118 new games, which agree with it, are support of another kind.
 - **S differs from P in two ways:** its games follow mistakes, and it holds only starts that the net rates too low, as the live arm would. A pass cannot say
   whether the mistake or the underrated start matters. The guards look for the optimism that the second could cause.
+- **P teaches some of the same correction.** 34% of P's starts are also rated at least 0.10 too low. The mean gap to Stockfish is 0.208 at S's starts and 0.054 at P's. So D probably
+  understates what S would do against ordinary games: a pass is safer for it, and a DOES NOT is weaker.
 - **One draw of start games serves all seeds**, and its luck is outside the interval.
 - The sixth shard of F's rows is missing from both groups, and both saw slightly fewer ordinary rows than F did.
 
