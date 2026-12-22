@@ -22,7 +22,7 @@ from scripts import vp_checks
 from scripts import vp_panel as op
 from scripts import vp_values as v
 from scripts.tied_prepare import sha
-from tests.test_vp_panel import _end, _play, _start_record
+from tests.test_vp_panel import _end, _play, _start_record, write_reference
 from tests.test_vp_record import repo
 
 FIRST, PARENT = "a" * 40, "c" * 40
@@ -82,8 +82,6 @@ def _net(run: Path, line: str, g: int, revision: str) -> str:
 @pytest.fixture
 def panel(tmp_path, monkeypatch) -> SimpleNamespace:
     """A sealed run in two parts whose B was rejected in generation 474: its four (470-473) lie in both parts."""
-    from scripts.arena_standard import apply_search_overrides, resolve_search_shape
-
     player = tmp_path / "player"
     second = repo(player, {"x": "the run's pin"})
     vo, first, run, bank = (tmp_path / x for x in ("VO", "VP-20261221", "VP-20261222", "bank"))
@@ -116,20 +114,19 @@ def panel(tmp_path, monkeypatch) -> SimpleNamespace:
     book = "openings/new.jsonl"
     (bank / book).parent.mkdir(parents=True, exist_ok=True)
     (bank / book).write_text("".join(json.dumps({"id": f"o{i}", "line": OPENING}) + "\n" for i in range(1800)))
-    search = resolve_search_shape("training")
-    _write(bank / op.tm.REF, {"search_candidate": apply_search_overrides(search, spec=op.tm.GUMBEL).as_record()})
+    write_reference(bank)
     monkeypatch.setattr(op.tm, "SF_SHA", sha(engine))
     monkeypatch.setattr(op.tm, "REF_SHA", sha(bank / op.tm.REF))
     monkeypatch.setattr(v, "BOOK", (book, sha(bank / book)))
     monkeypatch.setattr(op, "BOOK", v.BOOK)  # the panel's own name, bound when it was imported
     monkeypatch.setattr(v, "CONTINUES", {**v.CONTINUES, "start_sha256": sha(first / "start.json")})
     assert vp_checks.registered(start)
-    return SimpleNamespace(run=run, bank=bank, out=tmp_path / "fixed", end=sha(run / "end.json"), player=player, second=second,
-                           search=search)
+    return SimpleNamespace(run=run, bank=bank, out=tmp_path / "fixed", end=sha(run / "end.json"), player=player, second=second)
 
 
 def _command(monkeypatch, capsys, p: SimpleNamespace, *action: str) -> tuple[int, str]:
-    """``P`` of the record's block."""
+    """``P`` of the record's block: its exit code and what it alone printed (``_play`` prints the search it resolves)."""
+    capsys.readouterr()
     monkeypatch.setattr("sys.argv", ["vp_panel.py", action[0], "--run", str(p.run), "--bank", str(p.bank), "--out", str(p.out),
                                      "--end-sha256", p.end, *action[1:]])
     code = op.main()
@@ -142,7 +139,7 @@ def test_from_the_first_cell_to_the_decision(panel, monkeypatch, capsys):
     def play(label: str, *rungs: str, revision: str = panel.second) -> None:
         code, said = _command(monkeypatch, capsys, panel, "argv", "--label", label, *rungs)
         assert code == 0
-        _play(panel.bank, said.splitlines(), v.BOOK[0], revision=revision, torch=torch.__version__, base=panel.search)
+        _play(panel.bank, said.splitlines(), v.BOOK[0], revision=revision, torch=torch.__version__)
 
     start = op._start(panel.run, dict(op.START_RUNG), panel.end)
     pilots = [r["label"] for s in ("100", "256") for r in op.pilot_rows(start, s, op.START_RUNG[s])]
@@ -169,7 +166,7 @@ def test_from_the_first_cell_to_the_decision(panel, monkeypatch, capsys):
         assert f"/{home}/{line}/loop/gen_{g:04d}/" in net
     for r in rows:
         _play(panel.bank, op.argv(panel.run, panel.bank, panel.out, start, r), v.BOOK[0], revision=panel.second,
-              torch=torch.__version__, base=panel.search)
+              torch=torch.__version__)
         op._audit(panel.run, panel.bank, panel.out, start, r, commit=True)
     tail = (*rungs, "--decision-out", str(panel.out / "decision.json"))
     assert _command(monkeypatch, capsys, panel, "decide", *tail)[0] == 0
