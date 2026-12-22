@@ -342,7 +342,10 @@ def test_a_search_before_the_collect_that_fails_twice_ends_the_line_and_not_the_
 
 
 def test_the_value_is_that_of_the_side_that_made_the_move(tmp_path, monkeypatch):
-    """The net rates the position for the side to move, which is the opponent: its sure win is the mover's 0, its sure loss 1."""
+    """The net rates the position for the side to move, which is the opponent: its sure win is the mover's 0, its sure loss 1. It sees
+    the position with the moves that led to it, as in the game: without them its values are others, and hardly a start would pass."""
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+    from chess_anti_engine.encoding.cboard_encode import encode_cboard
     from tests.simple_rl_helpers import save_tiny_checkpoint
 
     said = np.log(np.array([[1, 1e-9, 1e-9], [1e-9, 1, 1e-9], [1e-9, 1e-9, 1], [0.5, 0.3, 0.2]]))  # win, draw, loss
@@ -358,9 +361,20 @@ def test_the_value_is_that_of_the_side_that_made_the_move(tmp_path, monkeypatch)
 
     net = save_tiny_checkpoint(tmp_path / "net.pt")
     monkeypatch.setattr("chess_anti_engine.uci.model_loader.load_model_from_checkpoint", lambda path, device: Net())
-    values = hs.raw_values(net)([t["line"] for t in _tasks(4)])
+    lines = [t["line"] for t in _tasks(4)]
+    values = hs.raw_values(net)(lines)
     assert values == pytest.approx([0.0, 0.5, 1.0, 0.35], abs=1e-6)
     assert [tuple(x.shape) for x in seen] == [(4, 175, 8, 8)]
+    arch = torch.load(net, weights_only=True)["arch"]
+    for line, planes in zip(lines, seen[0].numpy(), strict=True):
+        root, _, moves = line.partition(" | ")
+        board = chess.Board(root)
+        for u in moves.split():
+            board.push_uci(u)
+        alone = np.asarray(encode_cboard(CBoard.from_board(chess.Board(board.fen())), input_history_encoding=arch["input_history_encoding"],
+                                         input_extra_features=arch["input_extra_features"]))
+        assert np.array_equal(planes[:12], alone[:12])  # the pieces of the last position
+        assert not np.array_equal(planes[13:104], alone[13:104])  # the seven positions before it
 
 
 def test_the_finder_starts_from_the_main_thread_only(stub, tmp_path):
@@ -453,6 +467,9 @@ def test_a_line_plays_its_own_mistakes_and_shows_it(walked):
         assert {x["opening_id"] for x in games if x["start_source"] == "list"} == {p["id"] for p in listed}
         assert {p["gen"] for p in listed} == {g - 2}
         assert all(p["sf"] - p["raw"] >= hs.VET and p["loss"] >= hs.LOSS for p in listed)
+        # The judge is the net that plays the generation, and no other net of the line has its digest.
+        nets = [sha(gen.with_name(f"gen_{h:04d}") / "train/model_avg.pt") for h in (g - 2, g - 1, g)]
+        assert (read(gen / "starts/list.json")["net_sha256"], len(set(nets))) == (nets[1], 3)
         # Every other game has the control's opening, at the control's place.
         theirs = {x["dole_index"]: x["opening_id"] for x in book}
         assert {x["dole_index"]: x["opening_id"] for x in games if x["start_source"] == "book"}.items() < theirs.items()
