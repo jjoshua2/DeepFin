@@ -273,7 +273,9 @@ def authorization(permit: Path, pin: str) -> dict:
 
 
 def start(a: dict, pid: int, wall: int, mono: int, boot: str) -> dict:
-    return dict(**a, pid=pid, wall=wall, mono=mono, boot=boot, deadline=wall + BUDGET_S * NS,
+    """The start record. A run continued from its stopped first part (scripts/vp_continue.py) keeps that part's deadline."""
+    deadline = a["predecessor"]["deadline"] if "predecessor" in a else wall + BUDGET_S * NS
+    return dict(**a, pid=pid, wall=wall, mono=mono, boot=boot, deadline=deadline,
                 **({"overlap_validation": True} if OVERLAP_VALIDATION else {}))
 
 
@@ -951,8 +953,12 @@ class Run:
     def skipped(self, spec: dict) -> bool:
         return spec["kind"] == "generation" and spec["line"] in self.stopped
 
+    def begun(self) -> dict[str, list[dict]]:
+        """Every line's audited generations before the first planned job: none, but in a continued run (scripts/vp_control.py)."""
+        return {line: [] for line in self.si["lines"]}
+
     def finish(self) -> dict:
-        results: dict[str, list[dict]] = {line: [] for line in self.si["lines"]}
+        results = self.begun()
         identity: dict = {}
         prepared: dict = {}
         for index, spec in enumerate(self.plan):

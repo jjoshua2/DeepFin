@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from scripts import vm_checks, vn_checks, vo_checks, vo_search, vp_proofs
+from scripts import vm_checks, vn_checks, vo_checks, vo_search, vp_continue, vp_proofs
 from scripts import vp_values as v
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
@@ -227,6 +227,26 @@ def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, panel:
     return d
 
 
+def _made(run: Path, pst: dict, end: dict, line: str) -> tuple[dict, dict]:
+    """``vo_checks.sealed_generations`` of a parent's whole line. A VP run that went on in a second directory is asked once for
+    each part: the first one's generations where they were made, with that part's start record and revision, and the second
+    one's from the seam on, whose origin is the copy of the first one's last. Their cursors make one chain."""
+    b0, n = pst["bases"][line], pst["n"][line]
+    if "predecessor" not in pst:
+        return vo_checks.sealed_generations(run, pst, end, line, b0, n)
+    p, rows, last = pst["predecessor"], end["generations"][line], vn_checks.seam(pst, line)
+    first = Path(p["run"])
+    check(sha(first / "start.json") == p["start_sha256"], "the parent's first part")
+
+    def part(start_sha: str, mine: list[dict]) -> dict:
+        return {"start": start_sha, "generations": {line: mine}}
+
+    vo_checks.sealed_generations(first, read(first / "start.json"), part(p["start_sha256"], [r for r in rows if r["generation"] <= last]),
+                                 line, b0, last - b0)
+    return vo_checks.sealed_generations(run, {**pst, "parent": p}, part(end["start"], [r for r in rows if r["generation"] > last]),
+                                        line, last, b0 + n - last)
+
+
 def line_boundary(run: Path, pst: dict, end: dict, line: str = PARENT_LINE, checks: Any = vo_checks) -> dict:
     """The parent line's last generation: every generation's seal and producer and the opening cursor's chain, then VO's
     own audit of the last one (its registered settings, its live proofs, its rates, its outputs' digests). ``line`` and
@@ -234,7 +254,7 @@ def line_boundary(run: Path, pst: dict, end: dict, line: str = PARENT_LINE, chec
     check(line in pst["lines"] and line not in end["stopped"], f"parent line {line}")
     b0, n = pst["bases"][line], pst["n"][line]
     b, loop = b0 + n, run / line / "loop"
-    c, t = vo_checks.sealed_generations(run, pst, end, line, b0, n)
+    c, t = _made(run, pst, end, line)
     try:
         checks.check_generation(run, line, b)
     except (ValueError, KeyError, TypeError) as exc:
@@ -315,7 +335,8 @@ def registered(si: dict, this: Any = None) -> bool:
             and si["run_collect"] == this.LIMITS.RUN_COLLECT and si["disk_floor"] == this.LIMITS.DISK_FLOOR_GIB * 2**30
             and si["bases"] == {k: p["lines"][k]["base"] for k in table} == dict.fromkeys(table, p["origin"])
             and si["origin"] == p["origin"] and "carry_games" not in si and si.get("skip_resume_files", False) is SKIP_RESUME_FILES
-            and set(p["lines"]) == set(table) and all(x["source"] == this.PARENT_LINE for x in p["lines"].values()))
+            and set(p["lines"]) == set(table) and all(x["source"] == this.PARENT_LINE for x in p["lines"].values())
+            and vp_continue.registered(si))
 
 
 def prepare(run: Path, ready=lambda: None) -> dict:
@@ -339,6 +360,8 @@ class VpPhase(VoPhase):
 
     def __init__(self, run: Path, line: str, generation: int) -> None:
         super().__init__(run, line, generation)
+        # A continued run's directory holds copies of the first part's generations; they are audited where they were made.
+        require(generation > vn_checks.seam(self.start, line), "made by the run's first part")
         own = read(run / "start.json")["table"][line]
         self.shape = {k: self.collect[k] for k in DEEP}
         self.RESIGN_AT = self.collect["resign_threshold"]
@@ -350,6 +373,22 @@ class VpPhase(VoPhase):
         self.limits: Any = v
         self.band: tuple[float, float] | None = None
         self.apart = bool(self.mix)
+
+    def revision_of(self, s: dict, generation: int) -> str:
+        first_part = vn_checks.fork(s, self.line) < generation <= vn_checks.seam(s, self.line)
+        return s["predecessor"]["revision"] if first_part else super().revision_of(s, generation)
+
+    def start_of(self, generation: int) -> str:
+        start: dict = self.start
+        first_part = generation <= vn_checks.seam(start, self.line)
+        return start["predecessor"]["start_sha256"] if first_part else super().start_of(generation)
+
+    def collect_check(self) -> dict:
+        games = super().collect_check()
+        again = vp_continue.same_games(self.d, self.start, self.line, self.g)
+        if again is not None:
+            self.collected["replayed"] = again
+        return games
 
     def search_shown(self, stats: dict, fork_stats: dict, topk: int) -> dict:
         d = self.d / "collect"

@@ -18,7 +18,7 @@ would: a line that does not fit on the GPU, a book that the match cannot read, l
     control             the first line, which changes nothing else
     lines.<X>
       generations       at most the control's; fewer are spread over its rounds. All lines together must fit in the supervisor's
-                        96 hours.
+                        96 hours. The claim refuses what cannot fit, and prints the likely time beside it.
       change            one lever: the searches (sims, fast_sims, collect_procs) or the value blend (value_search_weight)
       limits
         measured_at     fork and line: the six settings at which the limits below were measured. They must be what the fork's

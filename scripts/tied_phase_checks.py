@@ -274,7 +274,7 @@ class Phase:
                 schema=self.SCHEMA,
                 line=self.line,
                 generation=self.g - 1,
-                start_sha=sha(self.run / "start.json"),
+                start_sha=self.start_of(self.g - 1),
                 collect_sha=sha(self.prev / "collect/manifest.json"),
                 train_sha=sha(self.prev / "train/manifest.json"),
             )
@@ -294,6 +294,10 @@ class Phase:
             sha(Path(self.start["train_jsonl"])) == self.start["train_sha256"],
             "opening seal",
         )
+
+    def start_of(self, _generation: int) -> str:
+        """The digest of the start record that this line's receipt of an earlier generation names."""
+        return sha(self.run / "start.json")
 
     def manifest(self, stage: str) -> dict:
         m = read(self.d / stage / "manifest.json")

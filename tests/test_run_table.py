@@ -12,7 +12,8 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,6 +31,7 @@ from scripts import (
     run_control,
     run_panel,
     run_table,
+    vk_panel,
     vm_control,
     vn_control,
     vn_panel,
@@ -83,6 +85,22 @@ def walked(request, vp, tmp_path_factory) -> SimpleNamespace:
         code = w.resume() if request.param == "B" else w.start()
         assert code == 0, (w.run / "stopped.json").read_text() if (w.run / "stopped.json").exists() else code
         return SimpleNamespace(base=request.param, table=table, walk=w, run=w.run, end=read(w.run / "end.json"), recount=w.recount(), start=dict(w.a))
+
+
+@pytest.fixture(scope="module")
+def split(tmp_path_factory) -> SimpleNamespace:
+    """The sealed tiny VP run in two parts: A-3, B-3 and H-3 in the first one's directory, the fourth generations in the second's."""
+    root = tmp_path_factory.mktemp("split").resolve()
+    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced(vp_tiny.EVEN), vp_tiny.two_parts(root, mp) as made:
+        return SimpleNamespace(first=made.one.run, run=made.two.run, probe=sha(made.two.run / "A/loop/probe.npz"))
+
+
+@contextmanager
+def _in_two(split: SimpleNamespace) -> Generator[None]:
+    """``_around`` for the parent in two parts."""
+    with vp_tiny.replaced(vp_tiny.EVEN), patch.object(v, "DRIFT_PROBE", split.probe), \
+            vp_tiny.continues(split.first, {"A": 3, "B": 3, "H": 3}, "A-4"):
+        yield
 
 
 class _around:
@@ -564,6 +582,18 @@ def test_the_panels_book_is_read_as_its_match_reads_it_and_is_new(vp, tmp_path, 
     assert why in str(exc.value)
 
 
+def test_the_parents_whole_book_is_compared(vp, tmp_path, monkeypatch):
+    """An opening of the parent's that stands beyond the ones which this panel's pilot reaches counts as well."""
+    others = [json.dumps({"id": f"t{i}", "line": x}) for i, x in enumerate([json.loads(rt.THEIRS)["line"]] * 1900)]
+    for tail, name in (([], "none"), (rt.BOOK.splitlines()[:1], "one")):
+        monkeypatch.setattr(rt, "THEIRS", "\n".join([*others, *tail]) + "\n")
+        if not tail:
+            _claim(vp, tmp_path / name, rt.after_b(vp.probe))
+            continue
+        with pytest.raises(ValueError, match="1 of its openings are in the book of the parent's panel"):
+            _claim(vp, tmp_path / name, rt.after_b(vp.probe))
+
+
 @pytest.mark.parametrize("openings", [["openings/none.jsonl", "2" * 64], ["openings/theirs.jsonl", "2" * 64]])
 def test_the_parents_book_must_be_there_to_compare_with(vp, tmp_path, openings):
     with pytest.raises(ValueError, match=f"the book of the parent's panel, {openings[0]}, is not in the bank"):
@@ -596,20 +626,109 @@ def test_a_line_whose_collect_does_not_fit_on_the_card_is_refused_before_the_per
         assert w.command.authorization(w.permit, sha(w.permit))["lines"] == ["C", "D", "E"]
 
 
-def test_the_generations_must_fit_in_the_supervisors_time():
+def test_the_generations_must_fit_in_the_supervisors_time(tmp_path):
     """By the median of the base line's own jobs that ended well; a deeper line at the base line's time, a shallower one at its share."""
     table = rt.after_a(n=(400, 400, 1))
+    stats = tmp_path / "gen_0447/collect/stats.json"
+    stats.parent.mkdir(parents=True)
+    write(stats, {"active_seconds": 330.0})
+    bound = {"loop": str(tmp_path), "base": 447}
     end = {"jobs": [{"name": f"{x}_a00_0", "code": code, "ns": minutes * 60 * 10**9} for x, code, minutes in (
         ("A-448", 0, 5), ("A-449", 0, 7), ("A-450", 0, 9), ("A-451", 8, 600), ("B-448", 0, 90), ("I", 0, 90))]}
-    Checks(table)._ends_in_time(end)  # 801 x 7 min = 93.5 h
+    # least: 801 x 7 min; likely: 400 of them D's, 1.5 min and a collect of 5.5 min times the middle of D's band of the calls
+    calls = table["lines"]["D"]["limits"]["calls"]
+    deeper = 1.5 + 5.5 * (calls["least"] + calls["most"]) / 2
+    hours = Checks(table)._ends_in_time(bound, end)
+    assert hours == {"least": round(801 * 7 / 60, 1), "likely": round((401 * 7 + 400 * deeper) / 60, 1), "ends_for_good": 96.0}
+    assert hours["likely"] > 96  # and is not refused
     table["lines"]["C"]["generations"] = 430
     with pytest.raises(ValueError, match=re.escape("831 generations take at least 97 h at the 7.0 min of the base line's, and the run ends for good after 96 h")):
-        Checks(table)._ends_in_time(end)
+        Checks(table)._ends_in_time(bound, end)
     for part in (table["lines"]["D"]["change"], table["lines"]["D"]["limits"]["measured_at"]["line"]):
         part.update(sims=50, fast_sims=16)
     del table["lines"]["D"]["change"]["fast_sims"]
     table["lines"]["D"]["limits"]["calls"] = {"least": 0.4, "most": 0.9}
-    Checks(table)._ends_in_time(end)  # half as deep: 631 x 7 min
+    hours = Checks(table)._ends_in_time(bound, end)  # half as deep: 631 x 7 min; its collect costs 0.65 of the calls
+    assert hours == {"least": round(631 * 7 / 60, 1), "likely": round((431 * 7 + 400 * (1.5 + 5.5 * 0.65)) / 60, 1), "ends_for_good": 96.0}
+
+
+def test_both_commands_before_the_run_say_how_long_it_takes(vp, tmp_path, capsys):
+    with _around(vp), rt.Walk(tmp_path, rt.after_a(vp.probe), vp.run) as w:
+        assert set(w.a["parent"]["hours"]) == {"least", "likely", "ends_for_good"}
+        for ask in (lambda: w.command.claim_need(w.a, w.command.plan_of(w.a)), lambda: w.command.claim(w.a, [])):
+            for likely, longer in ((95.0, False), (101.7, True)):
+                w.a["parent"]["hours"] = {"least": 51.2, "likely": likely, "ends_for_good": 96.0}
+                with patch.object(vn_control, "open_run", lambda si, argv, kind: 0):
+                    ask()
+                said = capsys.readouterr().err
+                assert f"take at least 51 h and likely about {likely:.0f} h; the run ends for good after 96 h." in said
+                assert ("THE LIKELY TIME IS LONGER THAN THAT" in said) == longer
+
+
+# ── A parent in two parts ──────────────────────────────────────────────────
+
+
+def test_a_table_continues_a_run_in_two_parts(split, tmp_path):
+    """The claim, the real phase code and the recount, from the fourth generation, which the second part made at its own revision."""
+    # the tiny net's few hundred rows after H-4 have a search value near the outcome; the proof itself is tested elsewhere
+    table = changed(rt.after_h(split.probe), ("lines", "E", "limits", "value", "target_apart_min"), 0.01)
+    with _in_two(split), rt.Walk(tmp_path, table, split.run) as w:
+        assert w.a["parent"]["revision"] == vp_tiny.SECOND
+        assert set(w.a["bases"].values()) == {4}
+        assert w.start() == 0
+        assert w.launched == ["I", *(f"{x}-5" for x in table["lines"])]
+        assert w.recount()["continue_from"].keys() == table["lines"].keys()
+    # its panel reads the nets of the fork where each was made, at the revision that made it
+    panel = run_panel.Panel(Checks(table))
+    start, seen = read(w.run / "start.json"), []
+
+    def inputs(home: Path, _bank: Path, view: dict, row: dict) -> tuple:
+        seen.append((home, view["revision"], view["base"]))
+        return Path("/net"), "d", home / row["line"] / f"loop/gen_{row['generation']:04d}/train/manifest.json", "theirs"
+
+    with patch.object(vk_panel, "_inputs", inputs):
+        for g in (3, 4):
+            panel._inputs(w.run, tmp_path, start, {"line": "H", "generation": g})
+    assert seen == [(split.first, vp_tiny.REVISION["sha"], 2), (split.run, vp_tiny.SECOND, 3)]
+
+
+@pytest.mark.parametrize(("part", "file", "why"), [
+    ("first", "H/loop/gen_0003/phase.json", "parent seal of gen_0003"),
+    ("first", "H/loop/gen_0003/train/manifest.json", "parent seal of gen_0003"),
+    ("first", "H/loop/gen_0002/collect/manifest.json", "parent origin of H"),
+    ("first", "start.json", "the parent's first part"),
+    ("run", "H/loop/gen_0003/collect/manifest.json", "parent origin of H"),  # the copy that the second part went on from
+    ("run", "H/loop/gen_0004/phase.json", "parent seal of gen_0004")])
+def test_each_part_of_the_parent_is_read_where_it_was_made(split, tmp_path, part, file, why):
+    path = getattr(split, part) / file
+    held = path.read_bytes()
+    with _in_two(split):
+        path.write_bytes(held + b" ")
+        try:
+            with pytest.raises(ValueError, match=why), rt.Walk(tmp_path, rt.after_h(split.probe), split.run):
+                pytest.fail("claimed")
+        finally:
+            path.write_bytes(held)
+
+
+def test_each_part_of_the_parent_has_its_own_revision(split):
+    """The first part's generations at the first part's, the second's at the second's: the other way round is refused."""
+    start, end = read(split.run / "start.json"), read(split.run / "end.json")
+    assert vp_checks._made(split.run, start, end, "H")[0]["generation"] == 4
+    with pytest.raises(ValueError, match="parent producer"):
+        vp_checks._made(split.run, {**start, "revision": vp_tiny.REVISION["sha"]}, end, "H")
+    rows = [r for r in end["generations"]["H"] if r["generation"] != 3]
+    with pytest.raises(ValueError, match="parent generation roster"):
+        vp_checks._made(split.run, start, {**end, "generations": {"H": rows}}, "H")
+
+
+def test_a_rejection_is_dated_by_the_tables_own_rounds(walked):
+    """The restart rule asks for the round of a rejected generation: how often the control had been planned by then."""
+    kind = walked.walk.command.Run
+    run: Any = SimpleNamespace(si=read(walked.run / "start.json"), CHECKS=kind.CHECKS)
+    order = [x for x in dict.fromkeys(walked.walk.launched) if x != "I"]
+    for i, label in enumerate(order):
+        assert kind.round_of(run, {"label": label}) == sum(x.startswith("C-") for x in order[:i + 1])
 
 
 @pytest.mark.parametrize("change", [{"generation": 9}, {"more": 1}])
@@ -917,7 +1036,7 @@ def test_the_operator_checks_a_table_run_by_its_table(walked, vp, monkeypatch, c
         assert [r["generation"] for r in rows] == [x for x in dict.fromkeys(walked.walk.launched) if x != "I"]
         assert all(r["passes"] for r in rows)
         seen: list = []
-        monkeypatch.setattr(vp_operator.vo_operator, "before_permit", lambda a, checks, control: seen.append((checks.RUN_PREFIX, control.registered_start, control.claim_need, control.plan_of)))
+        monkeypatch.setattr(vp_operator.vo_operator, "before_permit", lambda a, checks, control, more: seen.append((checks.RUN_PREFIX, control.registered_start, control.claim_need, control.plan_of)))
         monkeypatch.setattr(vp_operator.vo_operator, "report", lambda out: 0)
         monkeypatch.setattr(sys, "argv", ["operator", "before-permit", "--run", str(walked.run), *(y for x in ("bank", "gpu-python", "vsc", "parent", "decision", "end-sha256", "decision-sha256")
                                                                                                     for y in (f"--{x}", "/x"))])

@@ -48,16 +48,16 @@ def _say(text: str) -> None:
 # ── Before the permit is written ───────────────────────────────────────────
 
 
-def before_permit(a: argparse.Namespace, checks: Any = vo_checks, control: Any = vo_control) -> dict:
+def before_permit(a: argparse.Namespace, checks: Any = vo_checks, control: Any = vo_control, more: dict | None = None) -> dict:
     """Run the claim's checks on the permit these arguments make, and return that permit with what they found.
-    ``checks`` and ``control``: a later run's own modules (scripts/vp_operator.py)."""
+    ``checks`` and ``control``: a later run's own modules (scripts/vp_operator.py), and ``more`` its further permit fields."""
     git = ["git", "--no-optional-locks", "rev-parse", "HEAD"]
     permit = {
         "run": str(a.run), "bank": str(a.bank), "gpu_python": str(a.gpu_python), "vsc": str(a.vsc),
         "revision": subprocess.check_output(git, cwd=vo_control.ROOT, text=True, timeout=30).strip(),
         "native": native_inventory(vo_control.ROOT),
         "parent": {"run": str(a.parent), "end_sha256": a.end_sha256,
-                   "decision": {"file": str(a.decision), "sha256": a.decision_sha256}}}
+                   "decision": {"file": str(a.decision), "sha256": a.decision_sha256}}, **(more or {})}
     check(checks.SMOKE_WAIVED is True, "no waiver of the pre-launch smoke is recorded")
     check(not os.path.lexists(a.run), "the run directory exists: this name is taken")
     head_timing_collect.check(a.bank, a.vsc / vm_control.IDENTITY_LABEL, vm_control.IDENTITY_INDEX, True,
@@ -67,7 +67,7 @@ def before_permit(a: argparse.Namespace, checks: Any = vo_checks, control: Any =
     _say(f"passed: source pin, native modules, {start['parent']['kind']} and its recounted decision, settings round trip")
     draws = checks.unused_draws(start["parent"], start["table"])
     _say("passed: no line draws an opening place or a seed again")
-    need, free = control.claim_need(start, control.plan_of(start)), shutil.disk_usage(a.run.parent).free
+    need, free = control.claim_need(start, control.Run.planned(start)), shutil.disk_usage(a.run.parent).free
     check(not os.path.lexists(a.run), "a run directory appeared")
     return {"passed": free >= need, "permit": permit, "lines": start["lines"], "bases": start["bases"], "n": start["n"],
             "lr": start["lr"], "draws": draws, "claim_gib": round(need / GIB, 1), "free_gib": round(free / GIB, 1),
