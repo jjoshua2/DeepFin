@@ -1745,10 +1745,11 @@ The live run counts as busy. `scripts/train.sh` and everything it starts never c
   | launcher | asks | needs |
   | --- | --- | --- |
   | `rl_vp_phase.py`, the child of run VP's code | always, but not with `--own-gpu` | 26,025 MiB |
+  | `rl_run_phase.py`, the child of a run with a table (`scripts/runs`) | always, but not with `--own-gpu` | what its start record holds: the most that the collect's own check demands of a line, and 4,096 MiB |
   | `bt4_node_odds_match.py`, the games runner, against Stockfish only, with at most 4,096 evaluator rows | with `--share-gpu`, which `vp_panel.py argv` adds | 12,440 MiB |
 
   Every other launcher is refused as above, whatever the file holds: the timing tools, games on a clock, the games runner
-  against an engine with a net, the older loops and their supervisors. `tests/test_gpu_gate_coverage.py` lists the two.
+  against an engine with a net, the older loops and their supervisors. `tests/test_gpu_gate_coverage.py` lists the three.
 - **The file `~/chess-artifacts/operations/GPU_SHARING_ALLOWED` gives the date and names the folders that the foreign jobs run
   from.** For example:
 
