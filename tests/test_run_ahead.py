@@ -55,7 +55,9 @@ def audit(run: Path, line: str, g: int) -> dict:
 
 
 def values(run: Path, line: str, g: int) -> Any:
-    with tiny(_told()):
+    told = _told()
+    Path(told["seen"]).joinpath(f"values {line}-{g}").write_text(str(os.getpid()))
+    with tiny(told):
         return VALUES(run, line, g)
 
 
@@ -151,8 +153,9 @@ def test_the_rows_and_their_order_are_those_of_the_walk_by_itself(sealed, capsys
     assert "sealed generations with" not in capsys.readouterr().out
     assert _walk(sealed, parallel=True) == alone
     assert alone[1] == ["I", "C-5", "C-6", "D-5"]
-    assert {q.name for q in sealed.seen.iterdir()} == {"C-5", "C-6", "D-5"}
-    assert str(os.getpid()) not in {q.read_text() for q in sealed.seen.iterdir()}  # the rows did come from the processes
+    # every row, and every net of the control whose value drift is read, its fork's too
+    assert {q.name for q in sealed.seen.iterdir()} == {"C-5", "C-6", "D-5", "values C-4", "values C-5", "values C-6"}
+    assert str(os.getpid()) not in {q.read_text() for q in sealed.seen.iterdir()}  # all of it came from the processes
     said = capsys.readouterr().out
     assert "auditing 3 sealed generations with 2 processes" in said
     assert "all its processes have ended" in said
