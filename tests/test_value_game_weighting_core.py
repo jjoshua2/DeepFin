@@ -3,6 +3,7 @@ and their normalisation, the game-table checks, the weight report and the held-o
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -82,13 +83,34 @@ def test_a_game_table_that_does_not_verify_is_refused(damage: str, match: str) -
         gw.verify_collect_games(gid, ply, shard, lines, label="c")
 
 
-def test_a_game_id_in_two_collects_is_refused() -> None:
-    game, src, ids = gw.dense_game_index(np.array([0, 0, 1, 1]), np.array([5, 5, 6, 7]))
+def _shared(*collects: dict[int, int | None]) -> list[dict[str, Any]]:
+    """Collects a, b, ... given as {game id: dole index}."""
+    src = np.array([i for i, games in enumerate(collects) for _ in games])
+    ids = np.array([g for games in collects for g in games])
+    return gw.refuse_cross_source_games(src, ids, labels=["a", "b", "c"], lines=[
+        {"rows": 2, "result": "1-0", "dole_index": i} for games in collects for i in games.values()])
+
+
+def test_a_game_id_in_two_collects_is_a_copy_unless_it_was_dealt_at_another_place() -> None:
+    game, _, ids = gw.dense_game_index(np.array([0, 0, 1, 1]), np.array([5, 5, 5, 7]))
     assert game.tolist() == [0, 0, 1, 2]
-    gw.refuse_cross_source_games(src, ids, labels=["a", "b"])
-    _, src, ids = gw.dense_game_index(np.array([0, 0, 1, 1]), np.array([5, 5, 5, 7]))
-    with pytest.raises(gw.GameTableRefused, match="more than one collect"):
-        gw.refuse_cross_source_games(src, ids, labels=["a", "b"])
+    assert ids.tolist() == [5, 5, 7]
+    assert _shared({5: 0, 6: 1}, {7: 0, 8: 1}) == []
+    assert _shared({5: 0, 6: 251}, {6: 625, 8: 0}, {9: 3, 6: 0}) == [
+        {"game_id": 6, "collects": ["a", "b", "c"], "dole_index": [251, 625, 0]}]
+    copies: list[dict[int, int | None]] = [{7: 0, 6: 251}, {7: 0, 6: None}]
+    for copy in copies:  # one copied game is enough, and so is a place that was not recorded
+        with pytest.raises(gw.GameTableRefused, match=r"more than one collect.*another place"):
+            _shared({5: 0, 6: 251}, copy)
+    with pytest.raises(gw.GameTableRefused, match="another place"):
+        _shared({6: 1}, {6: 2}, {6: 1})
+    with pytest.raises(gw.GameTableRefused, match="another place"):
+        gw.refuse_cross_source_games(np.array([0, 1]), np.array([5, 5]), labels=["a", "b"], lines=[None, None])
+    limit = gw.MAX_PLAYED_AGAIN
+    first: dict[int, int | None] = {g: g for g in range(20)}
+    assert len(_shared(first, {g: g + 1 for g in range(limit)})) == limit
+    with pytest.raises(gw.GameTableRefused, match=f"more than {limit} games shared by two"):
+        _shared(first, {g: g + 1 for g in range(limit + 1)})
 
 
 def _sf_replay() -> dict[str, np.ndarray]:

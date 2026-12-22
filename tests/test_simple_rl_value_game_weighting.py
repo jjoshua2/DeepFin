@@ -117,6 +117,33 @@ def test_a_game_table_that_disagrees_with_games_jsonl_is_refused_before_any_upda
     assert not (run / "gen_0001" / "train" / "manifest.json").exists()
 
 
+@pytest.mark.parametrize("copied", [False, True])
+def test_a_short_game_that_two_generations_played_alike_keeps_a_weight_in_each(tmp_path: Path, copied: bool) -> None:
+    """Game 9 ends generation 1 with 2 rows and begins generation 2 with 3, as in run VP's generations 471 and 472."""
+    run = _run(tmp_path)
+    _write_generation(run, 2, 11)
+    for gen, games in ((1, [7] * 38 + [9] * 2), (2, [9] * 3 + [8] * 8)):
+        collect = run / f"gen_{gen:04d}" / "collect"
+        _relabel(collect, np.array(games))
+        lines = [json.loads(s) for s in (collect / "games.jsonl").read_text().splitlines()]
+        (collect / "games.jsonl").write_text("".join(json.dumps(
+            {**g, "dole_index": 0 if copied else 251 * gen}) + "\n" for g in lines))
+    row_ids = np.array([(1, i) for i in range(40)] + [(2, i) for i in range(11)])
+    rows = {"wdl_target": np.zeros(51, dtype=np.int8)}
+    if copied:
+        with pytest.raises(gw.GameTableRefused, match=r"game 9 in \['gen_0001', 'gen_0002'\]"):
+            gw.train_game_weights(run, row_ids, rows, "game")
+        return
+    w, rec = gw.train_game_weights(run, row_ids, rows, "game")
+    # four games in 51 rows: each game's weights add up to 51 / 4
+    assert w == pytest.approx(np.repeat([12.75 / n for n in (38, 2, 3, 8)], (38, 2, 3, 8)), rel=1e-6)
+    assert (rec["games"], rec["value_rows_per_game"]["min"]) == (4, 2)
+    assert rec["played_again"] == [{"game_id": 9, "collects": ["gen_0001", "gen_0002"], "dole_index": [251, 502]}]
+    w, rec = gw.train_game_weights(run, row_ids[:40], {"wdl_target": rows["wdl_target"][:40]}, "game")
+    assert rec["games"] == 2
+    assert "played_again" not in rec
+
+
 def test_settings_refuse_what_the_weighting_cannot_honour() -> None:
     with pytest.raises(ValueError, match="must be one of"):
         _settings(value_game_weighting="linear").validate()

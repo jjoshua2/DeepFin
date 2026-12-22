@@ -87,7 +87,9 @@ def _combine(srcs: list[dict[str, Any]], parts: list[dict[str, Any]]) -> dict[st
                                                                                                  strict=True)])
     gid = np.concatenate([p["_game_id"] for p in parts])
     game, game_src, game_ids = gw.dense_game_index(source, gid)
-    gw.refuse_cross_source_games(game_src, game_ids, labels=[s["label"] for s in srcs])
+    lines = [gw.game_line(srcs[int(s)]["table"].games_jsonl, int(g))
+             for s, g in zip(game_src, game_ids, strict=True)]
+    gw.refuse_cross_source_games(game_src, game_ids, labels=[s["label"] for s in srcs], lines=lines)
     value = gw.binary_mask(np.concatenate([p["is_network_turn"] for p in parts]), len(gid))
     target = gw.wdl_targets(np.concatenate([p["wdl_target"] for p in parts]), len(gid))
     has_sp = np.concatenate([np.asarray(p.get("has_is_selfplay", np.zeros(p["_game_id"].size)), dtype=bool)
@@ -95,8 +97,6 @@ def _combine(srcs: list[dict[str, Any]], parts: list[dict[str, Any]]) -> dict[st
     selfplay = (np.concatenate([np.asarray(p["is_selfplay"], dtype=bool) for p in parts]) if has_sp.all() else None)
     n_games = int(game_ids.size)
     n = gw.value_rows_per_game(game, value, n_games)
-    lines = [gw.game_line(srcs[int(s)]["table"].games_jsonl, int(g))
-             for s, g in zip(game_src, game_ids, strict=True)]
     opponent, result = gw.game_result_classes(game, n_games, is_value_row=value, wdl_target=target,
                                               is_selfplay=selfplay, games_jsonl_rows=lines)
     return {"game": game, "value": value, "target": target, "n": n, "opponent": opponent, "result": result,
