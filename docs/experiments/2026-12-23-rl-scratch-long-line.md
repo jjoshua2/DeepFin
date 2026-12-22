@@ -10,7 +10,7 @@ the hours. Few of the changes helped. This run changes nothing. It lets the main
 - **One line, no arm.** It continues the line that [VP](2026-12-21-rl-scratch-vp-value-blend-and-deeper-search.md) names as the next main line, with that line's settings.
 - **The control is the fork itself:** the last four nets of that line in VP, played again in the same panel.
 - **The outside anchor is Stockfish** at a fixed number of nodes, the same for both sides of a reading.
-- **Two readings can end it:** one after about two days, one after about four.
+- **Two readings can end it:** one after about two days, one after about four. Passing the first one confirms nothing: [a dying rate passes it more often than not](#deciding-yardstick).
 
 ## Hypotheses
 
@@ -79,7 +79,7 @@ These numbers hold for a start from generation 495. [The table at the end](#what
   - **A second close for the same cause** needs an amendment to this record.
 - **A link that ends before its first sealed generation** is skipped, not closed. The next link starts from the same parent under the next number, and a new permit names the skipped one. A link that has sealed a generation cannot be
   skipped, so skipping is no way round a stop.
-- **Nine days after the first claim no further link starts.** If day four has not been read by then, the line ends without that reading, and the verdict says so.
+- **Nine days after the first claim no further link starts.** If day four has not been read by then, the reading that is due is still played. It is then the [closing reading](#the-closing-reading).
 
 ### Registered values
 
@@ -109,6 +109,9 @@ TABLE = {
 
 **One number decides, at two points in time: the gain at 256 simulations, as a point estimate.**
 
+**A pass at day two is not a confirmation.** Day two hardly tests the dying rate: at its best fit (+42) a dying rate still passes the limit of +40 in 57% of the cases. The reading only stops a line that has nearly stopped already. It is
+day four that separates the two hypotheses, +61 against +4. Nobody should quote day two as a sign that growth goes on by the logarithm.
+
 - **A reading** is the mean strength of four consecutive nets minus that of four earlier ones, on 1,600 openings, each played with both colours. The estimator is VP's.
 - **Day two:** the last four nets of link 4 (972–975) minus the fork's last four (⟨492–495⟩).
 - **Day four:** the last four nets of link 8 (1,452–1,455) minus those of day two (972–975).
@@ -119,7 +122,7 @@ TABLE = {
 
 ### The rule
 
-Fixed by the coordinator on 2026-12-22, before VP's verdict was known.
+Fixed by the coordinator on 2026-12-22, before VP's verdict was known. So were the limits for a start from H, the closing reading and the repeated reading.
 
 | Reading at 256 | Point | `goes_on` | What follows |
 |---|---|---|---|
@@ -131,12 +134,21 @@ Fixed by the coordinator on 2026-12-22, before VP's verdict was known.
 
 - **The next link's claim checks it.** It recounts the decision file. After a reading below its limit it refuses, and no permit can overrule that.
 - **UNREAD:** a cell is missing, or a four's score is still outside 0.25 to 0.75 after the second opponent.
-- **A reading that is repeated later keeps its limit.** It then spans more generations than planned (600 instead of 480), so it is a little easier to pass: the logarithm gives +121 instead of +104 there, the dying rate +44 instead of +42.
+- **A reading that is repeated later keeps its limit.** It then spans more generations than planned (600 instead of 480), so it is a little easier to pass and says less: the logarithm gives +121 instead of +104 there, the dying rate +44 instead of +42.
 - **100 simulations stand beside it and decide nothing,** whatever they say.
 - **The point decides, not the interval.** A reading of +38 [+17, +59] ends the line, although it does not show that the gain is below +40. That is meant. The rule asks whether running still pays better than other work. It
   does not ask whether a hypothesis is refuted.
 - **"The line ends"** means that no further link starts. Its last sealed generation is the main line, and what comes next needs its own record. It does not mean that the net has got worse.
 - **The line may be ended at any time for a reason other than its score.** The verdict then gives the reason and what had been read by then.
+
+### The closing reading
+
+The line can also end because its links or its nine days are used up. Then one last reading is played: the last four nets of the last sealed link minus the four of the reading before (or the fork's, if there was none).
+
+- **After link 14** it only describes and decides nothing. From generation 1,455 to 2,175 the logarithm forecasts +61 ± 14, the dying rate about +1.
+- **If the nine days are over before day four was read,** it takes the place of the reading that was due. It decides what comes next, and not whether the line goes on: no further link starts, whatever it says. The limits do not
+  apply to it. If it spans fewer than 480 generations, the verdict gives their number and both forecasts for that distance.
+- **Same openings, opponent and estimator** as the other readings. It takes one to two hours, or up to four if both depths need another opponent.
 
 ### The opponent
 
@@ -184,8 +196,7 @@ With the uncertainty of the fits themselves (the reviewer's figures):
 | Dying rate, 215 generations | 44% | 99.9% |
 | Dying rate, any length: +53 [17, 190], then +8 [1, 122] | 31% | 83% |
 
-- **Day two alone does not separate the two.** A dying rate passes it more often than not. It only stops a line that has nearly stopped already.
-- **Day four separates them:** +61 against +4, with ±21. So a wrong hope is likely to cost four days, not two.
+- **A wrong hope is likely to cost four days, not two,** because day two lets a dying rate pass more often than not.
 - **A rate that dies very slowly looks like the logarithm** until day four and beyond. This run cannot tell the two apart, and for its purpose it need not.
 - **Luck at day two costs at day four.** If the four nets at generation 975 happen to be strong, day two reads too high and day four too low by the same amount. The errors of the two readings are correlated at −0.5.
 
@@ -261,7 +272,7 @@ A generation takes about 0.58 GB, so a day about 150 GB and a week about 1 TB. T
 
 - **Every link's end seal is a point to go back to.** The last sealed link always stays complete.
 - **If a link stops for a cause that `close` allows,** its sound generations are sealed, and the next link starts from the last of them.
-- **If it stops for another cause,** the line stands at the link before. ⟨Going on from there needs an amendment to this record that says what was wrong⟩
+- **If it stops for another cause,** the line stands at the link before. Going on from there needs a dated amendment to this record that says what was wrong.
 - **If the line ends or is given up,** its last sealed generation is the main line. ⟨FORK⟩ and the averaged nets at every link's end stay until the next run has been read, so the main line can also go back to one of them.
 - **Nothing else depends on this run.** It touches no live training, no production configuration and no file of another run.
 
@@ -292,8 +303,9 @@ of it. The rule above does not change, because it counts generations. The readin
 | Panel of day four: 32 cells, up to 96 if both depths need another opponent | 1.3 to 3.8 |
 | **To the end of day four** | **98 to 103** |
 | Links 9 to 14 | 71 |
+| Closing reading | 1.3 to 3.8 |
 
-Undisturbed. The owner's use of the machine comes on top, and the nine days leave about two for it.
+Undisturbed, about 170 to 178 hours in all. The owner's use of the machine comes on top, and the nine days (216 hours) leave about a day and a half for it.
 
 ## Before the launch
 
@@ -304,7 +316,17 @@ Undisturbed. The owner's use of the machine comes on top, and the nine days leav
 5. **The openings** stand in the bank with the digest named here, and none of them ends where one of VP's panel does.
 6. **Room on the disk** for a full link, its copy and the floor of 40 GiB: about 125 GiB at the start. The peak is estimated at 205 GiB until packing and deletion keep up.
 7. **Packing and deletion have been tried on an older run** before link 1 is sealed. Until they work, a new link starts only if there is room for all of it.
-8. **The smoke run is waived** (`smoke_waived`): the line's settings are those that VP has just run, and every link's first job replays a sealed collect. ⟨THE COORDINATOR'S WAIVER⟩
+8. **In place of a separate smoke run** the three checks below. This is no blanket waiver.
+
+**What stands in place of a smoke run**
+
+| Check | When | By whom |
+|---|---|---|
+| A tiny walk on the CPU through two links, with a change of link, a `close` and a resume | before the merge of the code | its tests |
+| The claim's identity collect, on the GPU and with the real nets: a sealed collect is replayed and must give the same games | at the claim, before the first generation | the program |
+| A look at the first sealed generation, and one at the first change of link | after the start | the coordinator, with a dated note in this record |
+
+The table still says `smoke_waived: true`, because the code knows only this value or a refusal of the claim. Here it means "replaced by these three checks" and nothing more.
 
 **At every change of link** the claim checks again: a clean checkout at the pin with fresh builds, the link before sealed, the permit, a reading that is due and has not ended the line, the last generation inside the limits, and the disk.
 
@@ -322,20 +344,19 @@ Undisturbed. The owner's use of the machine comes on top, and the nine days leav
 | Generations before a reading | 480 | 480 | 288 |
 | Logarithm (152 an e-fold) | +104 / +61 | +104 / +61 | +72 / +49 |
 | Dying rate (215 generations) | +42 / +4 | +42 / +4 | +38 / +10 |
-| Limits of the rule | +40 / +30 | +40 / +30 | ⟨+40 / +30, see below⟩ |
+| Limits of the rule | +40 / +30 | +40 / +30 | +40 / +30 |
+| The rule ends the logarithm wrongly by day four | 0.7% | 0.7% | **7%** |
+| The rule lets the dying rate pass day two | 57% | 57% | 42% |
 | Limits set anew | none | rows with the kept move's value: 97% | evaluator calls: a band around H's own |
 
-- **The limits if H leads.** The distances between the readings are shorter there, and both forecasts are smaller. The study's reviewer advises to keep +40 / +30. With them the logarithm is ended wrongly in 7% of the cases by day four, and the
-  dying rate rightly in 99.7%. The reviewer also names an addition that costs no games: end the line at day four as well if the whole gain is below +85 (logarithm +121, dying rate +48). ⟨THE COORDINATOR DECIDES⟩
+- **The limits if H leads** stay at +40 and +30, without a further condition. The distances between the readings are shorter there, and both forecasts are smaller. So the rule makes more mistakes: **in 7% of the cases it ends by day four a line
+  that grows by the logarithm,** against 0.7% for a start from 495. It still ends a dying rate in 99.7%.
 - **If VP leaves H to the owner,** this line does not wait. It follows B's reading alone, as VP's rule says.
 - **If VP's whole run ends early,** there is no panel and no end seal, and this record is written again.
 - **If A reads HARM against F in VP,** that is reported here too, because the table above would then hold a loss as its newest stretch. It changes nothing in the rule.
 
 ## Open points
 
-- Whether +40 / +30 also hold for a start from H, and whether the whole gain gets a limit there.
-- What follows when a link stops for a cause that `close` refuses. What stands under [Recovery](#recovery) is a proposal.
-- Whether there is a third reading after the last link. So far nothing would be decided by it.
 - The least free disk at a claim, the start opponents, and where the openings lie in the bank.
 - Everything said here about code: it is written as planned on 2026-12-22 and has to be compared with the merged code.
 
