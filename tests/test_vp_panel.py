@@ -313,9 +313,9 @@ def test_another_runs_cells_keep_their_book():
     assert op.tm.book_of(op._cell({"label": "x"})) == v.BOOK
 
 
-def _play(bank: Path, argv: list[str], book: str) -> None:
+def _play(bank: Path, argv: list[str], book: str, **gpu: Any) -> None:
     """The three files the games runner leaves for the cell of ``argv``, played with the openings file ``book``: every game
-    drawn but the first, which the net won as White."""
+    drawn but the first, which the net won as White. ``gpu``: what the gate saw, of a cell that started on a shared card."""
     from scripts.arena_standard import SideSearch, apply_search_overrides
 
     assert argv[-1] == "--share-gpu"  # the one flag without a value: a cell may be played beside a foreign GPU job
@@ -357,7 +357,7 @@ def _play(bank: Path, argv: list[str], book: str) -> None:
                "wall_s": 1.0, "ours_search_s": 1.0, "lc0_wall_s": 1.0}
     out = Path(said["--out-dir"])
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"settings_{label}.json").write_text(json.dumps(settings))
+    (out / f"settings_{label}.json").write_text(json.dumps({**settings, **({"gpu": gpu} if gpu else {})}))
     (out / f"games_{label}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in games))
     (out / f"summary_{label}.json").write_text(json.dumps(summary))
 
@@ -385,7 +385,7 @@ def test_a_cell_is_sealed_on_this_runs_openings_and_on_no_others(tmp_path, monke
         audit(True)
     settings = cell / f"settings_{row['label']}.json"
     old = json.loads(settings.read_text())["openings"]
-    _play(bank, argv, v.BOOK[0])
+    _play(bank, argv, v.BOOK[0], status="OK shared", foreign=["pid 700"])  # a cell played beside a foreign job is read as any other
     ours = settings.read_text()
     settings.write_text(json.dumps({**json.loads(ours), "openings": {**old, "file": str(bank / v.BOOK[0]), "sha256": v.BOOK[1]}}))
     with pytest.raises(ValueError, match="opening schedule"):  # this run's file is named, and the old one's openings are listed

@@ -57,6 +57,41 @@ def test_the_child_starts_on_ok_and_on_a_shared_card_only(capfd, status, starts)
     assert vn_control.admitted(log, run.TOOL, run.TAG, run.GATE_PASSES)
 
 
+def test_the_child_asks_for_the_card_alone_when_it_is_told_to(monkeypatch):
+    """``--own-gpu`` goes from the child's command line to the gate's question; a gate that never shares does not know the word."""
+    import sys
+
+    from scripts import rl_vn_phase
+
+    asked: list = []
+    monkeypatch.setattr(rl_vn_phase.sys, "implementation", SimpleNamespace(cache_tag="cpython-310"))
+    monkeypatch.setattr("chess_anti_engine.simple_rl.common.git_identity", lambda: {"sha": "r", "dirty": False})
+    monkeypatch.setattr(rl_vn_phase, "sha", lambda _p: "s")
+    monkeypatch.setattr(rl_vn_phase, "_controls", lambda *a: None)
+    monkeypatch.setattr(rl_vn_phase, "identity", lambda _run, admit: admit() or 0)
+    monkeypatch.setattr(rl_vp_phase, "require_gpu_idle", lambda _tool, **kw: asked.append(kw["shared_need_mib"])
+                        or gpu_gate.GateDecision(0, "OK", readings=READ))
+    for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
+        monkeypatch.delenv(name, raising=False)
+
+    def child(run: Path, *extra: str, admit: Any = rl_vp_phase.gate) -> None:
+        run.mkdir(exist_ok=True)
+        (run / "start.json").write_text(json.dumps({"revision": "r"}))
+        monkeypatch.setattr(sys, "argv", ["child", "identity", "--run", str(run), "--start-sha", "s", *extra])
+        with patch.dict("sys.modules"):
+            sys.modules.pop("torch", None)
+            assert rl_vn_phase.main(vp_checks, vp_checks.VpPhase, admit) == 0
+
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as tmp:
+        child(Path(tmp))
+        child(Path(tmp), "--own-gpu")
+        assert asked == [vp_checks.SHARED_NEED_MIB, None]
+        with pytest.raises(TypeError, match="share"):
+            child(Path(tmp), "--own-gpu", admit=rl_vn_phase.gate)
+
+
 def test_every_other_supervisor_refuses_a_shared_card(capfd):
     log = child_log(capfd, "OK shared", BESIDE)
     assert vp_control.Run.GATE_PASSES == ("OK", "OK shared")
@@ -170,11 +205,18 @@ def test_what_is_no_evidence_of_a_full_card(capfd, said):
 
 
 class Short(Beside):
-    """The child of B-3 starts as ``start`` says and dies with ``said``, ``times`` times; then the job goes well."""
+    """The child of B-3 starts as ``start`` says and dies with ``said``, ``times`` times; then the job goes well. Told to have
+    the card to itself, it starts as ``alone`` says. ``asked``: B-3's requests."""
 
-    def __init__(self, tmp: Path, start: str, said: str, times: int, leaves: str = "") -> None:
+    def __init__(self, tmp: Path, start: str, said: str, times: int, leaves: str = "", alone: str = "") -> None:
         super().__init__(tmp, {})
-        self.begins, self.said, self.times, self.leaves = start, said, times, leaves
+        self.begins, self.said, self.times, self.leaves, self.alone = start, said, times, leaves, alone or start
+        self.asked: list[list[str]] = []
+
+    def launch(self, si: dict, request: dict, log: Path, _reserve: int, _need: int) -> dict:
+        if request["label"] == "B-3":
+            self.asked.append(request["argv"])
+        return super().launch(si, request, log, _reserve, _need)
 
     def generation(self, run: Path, line: str, g: int) -> tuple[int, str]:
         code, said = super().generation(run, line, g)
@@ -183,7 +225,7 @@ class Short(Beside):
             self.times -= 1
             if not self.leaves:
                 (run / "B/loop/gen_0003/phase.json").unlink()
-            self.logs["B-3"] = self.begins + self.said
+            self.logs["B-3"] = (self.alone if "--own-gpu" in self.asked[-1] else self.begins) + self.said
             return 1, said
         return code, said
 
@@ -196,17 +238,45 @@ def _until(w: Short, most: int = 9) -> list[int]:
 
 
 def test_a_shared_child_that_runs_out_of_memory_pauses_the_run_each_time(tmp_path, capfd, monkeypatch):
-    """More often than any failure is allowed (twice in a job, four in the run), and the run still ends with its seal."""
+    """More often than a job may fail (twice), and the run still ends with its seal. The run counts the pauses; after the third
+    the child is told to have the card to itself, and no other job is."""
     said = _no_memory(monkeypatch)["torch"]
-    with vp_tiny.replaced(), Short(tmp_path, child_log(capfd, "OK shared", BESIDE), said, 5) as w:
-        assert _until(w) == [vm_control.EXIT_PAUSED] * 5 + [0]
-        assert "paused: gpu memory; resume with the registered resume command" in capfd.readouterr().out
+    with vp_tiny.replaced(), Short(tmp_path, child_log(capfd, "OK shared", BESIDE), said, 3) as w:
+        assert _until(w) == [vm_control.EXIT_PAUSED] * 3 + [0]
+        printed = capfd.readouterr().out
+        assert "paused: gpu memory; resume with the registered resume command" in printed
+        count = [x.partition("foreign job, ")[2] for x in printed.splitlines() if x.startswith("B-3: too little GPU memory beside")]
+        assert count == ["pause 1 of this job for that cause", "pause 2 of this job for that cause",
+                         "pause 3 of this job for that cause; its next start asks for the card alone"]
+        assert ["--own-gpu" in x for x in w.asked] == [False, False, False, True]
+        assert w.asked[3] == [*w.asked[0], "--own-gpu"]
+        told = {p.stem for p in (w.run / "jobs").glob("*.json") if "--own-gpu" in read(p)["request"]["argv"]}
+        assert told == {"B-3_a03_0"}
         end, out = read(w.run / "end.json"), w.recount()
         tried = [(j["code"], j["interrupted"]) for j in end["jobs"] if j["name"].startswith("B-3_")]
-        assert tried == [(1, "gpu memory")] * 5 + [(0, None)]
+        assert tried == [(1, "gpu memory")] * 3 + [(0, None)]
         assert (out["replays"], out["failed_ns"], out["interrupted_ns"] > 0) == (0, 0, True)  # none is a failure
         assert set(vo_checks.lost_ns(end["jobs"], "B")) == {3}  # and none is charged to the line's sealed time
         assert not (w.run / "stopped.json").exists()
+
+
+def test_only_this_jobs_own_pauses_for_lack_of_memory_count():
+    """Not its failures, its stops by a signal or another job's pauses."""
+    said = [("B-3", "gpu memory"), ("B-3", "failed"), ("B-3", "signal"), ("B-3", None), ("B-33", "gpu memory"), ("A-3", "gpu memory"), ("B-3", "gpu memory")]
+    walked: Any = SimpleNamespace(trace=[{"name": f"{x}_a{i:02d}_0", "interrupted": why} for i, (x, why) in enumerate(said)])
+    assert [vp_control.Run.memory_pauses(walked, x) for x in ("B-3", "B-33", "A-3", "H-3")] == [2, 1, 1, 0]
+
+
+def test_a_child_that_lacks_memory_on_a_card_of_its_own_fails(tmp_path, capfd, monkeypatch):
+    """A real fault that a foreign job hid three times: the job then fails as any job does, and its second failure ends the run."""
+    shared, own = child_log(capfd, "OK shared", BESIDE), child_log(capfd, "OK", READ)
+    with vp_tiny.replaced(), Short(tmp_path, shared, _no_memory(monkeypatch)["torch"], 9, alone=own) as w:
+        codes = _until(w)
+        assert codes == [vm_control.EXIT_PAUSED] * (len(codes) - 1) + [vm_control.EXIT_STOPPED]
+        ended = [read(p)["interrupted"] for p in sorted((w.run / "jobs").glob("B-3_*.json"))]
+        assert ended[:3] == ["gpu memory"] * 3
+        assert ended[3:] == ["failed", "failed"]
+        assert ["--own-gpu" in x for x in w.asked] == [False] * 3 + [True] * 2
 
 
 def test_the_record_cannot_claim_a_full_card_that_the_log_does_not_show(tmp_path, capfd):

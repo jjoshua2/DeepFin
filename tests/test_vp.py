@@ -1194,7 +1194,7 @@ def test_the_supervisor_is_vos_with_its_own_names():
     assert run.CHECKS is vp_checks
     assert {k for k in vars(run) if not k.startswith("__")} == {
         "CONTROL", "PHASE", "TOOL", "TAG", "CHECKS", "GATE_PASSES", "planned", "classify", "accept", "finish", "ends_line", "evidence",
-        "reject", "post", "round_of", "report", "unfinished", "tally", "read_drift"}
+        "reject", "post", "round_of", "report", "unfinished", "tally", "read_drift", "memory_pauses", "argv"}
     # every earlier supervisor keeps a rejection terminal
     for other in (vn_control.Run, vo_control.Run):
         assert not other.ends_line(SimpleNamespace(), {"kind": "generation", "line": "F"})  # pyright: ignore[reportArgumentType]

@@ -6,7 +6,7 @@ train check rejects its output writes ``invalid.json`` and exits 12. The supervi
 and the line alone for B or H.
 
 The gate may pass a job beside foreign GPU processes while the owner allows it (``OK shared``, chess_anti_engine/utils/gpu_gate.py);
-no other pass than ``OK`` and that one starts a job. The ``VP_GPU`` line says what the gate saw: the foreign processes, the
+no other pass than ``OK`` and that one starts a job, and with ``--own-gpu`` only ``OK``. The ``VP_GPU`` line says what the gate saw: the foreign processes, the
 memory in use and the utilisation. The supervisor banks it with the job's record.
 """
 from __future__ import annotations
@@ -29,12 +29,12 @@ from scripts import rl_vn_phase, vp_checks
 from scripts.tied_phase_checks import require
 
 
-def gate() -> None:
-    """VTP's admission (rl_tied_phase._gate) under this tool's name and markers."""
+def gate(share: bool = True) -> None:
+    """VTP's admission (rl_tied_phase._gate) under this tool's name and markers. ``share``: False asks for the card alone."""
     require("torch" not in sys.modules, "torch already imported")
     require(not {ENV_ALLOW, ENV_PASSED, ENV_TEST}.intersection(os.environ), "fresh GPU check required")
     try:
-        result = require_gpu_idle("rl_vp_phase", device="cuda", shared_need_mib=vp_checks.SHARED_NEED_MIB)
+        result = require_gpu_idle("rl_vp_phase", device="cuda", shared_need_mib=vp_checks.SHARED_NEED_MIB if share else None)
     except SystemExit as exc:
         if exc.code == 8:
             print("VP_GATE_REFUSED", flush=True)

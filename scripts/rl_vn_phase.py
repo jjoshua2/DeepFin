@@ -12,6 +12,7 @@ the parent's records and re-hash its sealed files (``check_parent``), run before
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -206,7 +207,7 @@ def identity(run: Path, admit: Callable[[], None]) -> int:
     return int(simple_rl_loop.main(args) or 0)
 
 
-def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Callable[[], None] = gate,
+def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Callable[..., None] = gate,
          doc: str | None = __doc__, *, exit_after_receipt: bool = False) -> int:
     """The child's command. A later run's child (scripts/rl_vo_phase.py) passes its own checks module, audit and
     gate, and shares everything else.
@@ -226,7 +227,11 @@ def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Ca
     # Passed by the supervisor to a generation job of a run whose start record holds ``skip_resume_files``: such a
     # supervisor never resumes a partial job, so the learn step's mid-phase resume files would never be read.
     parser.add_argument("--skip-resume-files", action="store_true")
+    # Passed by run VP's supervisor to a job that lost its memory to a foreign job too often: the gate is not asked to share.
+    parser.add_argument("--own-gpu", action="store_true")
     args = parser.parse_args()
+    if args.own_gpu:
+        admit = functools.partial(admit, share=False)  # refused by a gate that never shares: its launches need no such word
     run = args.run
     require(sha(run / "start.json") == args.start_sha, "unbound start")
     start = json.loads((run / "start.json").read_bytes())

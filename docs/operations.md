@@ -1735,7 +1735,8 @@ The live run counts as busy. `scripts/train.sh` and everything it starts never c
   strict ancestor other than init. A marker naming pid 1 or the child's own pid is ignored, and
   `--for-pid` refuses both. A launcher that starts K GPU processes therefore gates once, and the
   children do not refuse each other. When the parent passed by override, the marker is
-  `<pid>:<tool>:allowed`, and each child prints the loud override line too.
+  `<pid>:<tool>:allowed`, and each child prints the loud override line too. A shared pass (below) leaves
+  `<pid>:<tool>:shared`: a child's note repeats it, and a child that states no need of its own is checked anew instead.
 
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 
@@ -1743,23 +1744,39 @@ The live run counts as busy. `scripts/train.sh` and everything it starts never c
 
   | launcher | asks | needs |
   | --- | --- | --- |
-  | `rl_vp_phase.py`, the child of run VP's code | always | 26,025 MiB |
-  | `bt4_node_odds_match.py`, the games runner, against Stockfish only | with `--share-gpu`, which `vp_panel.py argv` adds | 12,440 MiB |
+  | `rl_vp_phase.py`, the child of run VP's code | always, but not with `--own-gpu` | 26,025 MiB |
+  | `bt4_node_odds_match.py`, the games runner, against Stockfish only, with at most 4,096 evaluator rows | with `--share-gpu`, which `vp_panel.py argv` adds | 12,440 MiB |
 
   Every other launcher is refused as above, whatever the file holds: the timing tools, games on a clock, the games runner
   against an engine with a net, the older loops and their supervisors. `tests/test_gpu_gate_coverage.py` lists the two.
-- **The file `~/chess-artifacts/operations/GPU_SHARING_ALLOWED` holds a date that is at most 14 days old**, for example
-  `2026-12-21`, and nothing else but, if wanted, `min_free_mib=<MiB>` after it. That number raises the need of both launchers
-  and never lowers it. A future date, one that is not in the calendar and any other word mean off, and the gate says why.
+- **The file `~/chess-artifacts/operations/GPU_SHARING_ALLOWED` gives the date and names the folders that the foreign jobs run
+  from.** For example:
+
+  ```
+  2026-12-21 min_free_mib=26025
+  foreign=/data/physics
+  foreign=/opt/venvs/physics
+  ```
+
+  - The first line is a date, at most 14 days old. `min_free_mib=<MiB>` after it is optional. It raises the need of both
+    launchers and never lowers it.
+  - Every further line names one folder, and there must be at least one. A folder is absolute, written out in full (no `~`,
+    no wildcard, no `/` at the end) and exists. These are refused: a folder of the whole system or of a user (`/`, `/tmp`, `/home`,
+    a home folder, a mount point, anything in `/usr`, `/var` and the like), a hidden folder of the home folder, and every
+    folder that holds a checkout of this repository, `~/chess-artifacts` or an environment with our package, or lies in one.
+    The gate looks for our package in the folder and one level below. An engine or a GPU environment of ours that does not hold it
+    shows nothing: do not name a folder that holds one.
+  - Name the folder that the jobs are started in, or their Python environment. A job that uses both matches with either.
+  - Any fault in the file, in any line, switches sharing off, and the gate says which.
 
 A launch that asks and would be refused then passes with `OK shared` when
 
 - no GPU job of this repository runs, by the same argv clause as above;
-- every process that holds the device, or whose fds cannot be read, is foreign, and the gate names it. A process counts as ours
-  when its command line, folder, executable, `PYTHONPATH`, `VIRTUAL_ENV` or any file it has loaded lies in a checkout or under
-  `~/chess-artifacts`, when its environment holds a `CAE_*` variable, or when one of our jobs is among its ancestors. When
-  that cannot be told it counts as ours. A process whose fds cannot be read keeps all of that closed but its command line and its
-  ancestors, and is judged by those two alone;
+- every process that holds the device is foreign, and the gate names it. Foreign takes both: its working folder or a file it
+  has loaded lies in a named folder, and nothing shows that it is ours. It is ours when its command line, folder, executable,
+  `PYTHONPATH`, `VIRTUAL_ENV` or any file it has loaded lies in a checkout, under `~/chess-artifacts` or in an environment that holds
+  our package, when its environment holds a `CAE_*` variable, or when one of our jobs is among its ancestors. **Every other process
+  counts as ours**, one whose fds cannot be read with them. The refusal says why, and with it the process's working folder;
 - the free GPU memory covers the need. Utilisation is reported and does not refuse.
 
 What to know about it:
@@ -1771,14 +1788,17 @@ What to know about it:
   ceiling refuses, because nobody on this host can be named for it. With one, the free memory alone decides.
 - **The gate looks once, at the start.** When a foreign job takes the memory later, run VP's supervisor pauses (exit 75) if the
   child started on a shared card and its log holds torch's out-of-memory error or the collect's own refusal. That is no counted
-  failure, and the resume plays the generation again. A cell of the panel ends unsealed and is played again.
+  failure, and the resume plays the generation again. The run prints how often it happened to that job. After the third
+  time the child starts with `--own-gpu`: it does not ask to share, so it waits until nobody holds the card, and when it runs out of
+  memory there, that counts as its own failure. A cell of the panel ends unsealed and is played again.
 - **Where the needs come from.** 26,025 MiB is the 21,929 that the collect's own check demands before it plays (`check_vram`,
   four processes at 200 searches; six at 100 need 21,732), and 4,096 to spare. The only measured peak of that shape is much
   lower: 8.6 GiB on the whole card, 3.3 of it in use before
   ([VN's record](experiments/2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md)). The games against Stockfish were
   never measured. 12,440 MiB is the 8,344 at which two larger nets peaked in the arena with the same evaluator, desktop included,
   and 4,096 to spare.
-- Children of a shared pass say so: `CAE_GPU_GATE_PASSED` ends in `:shared`, and their gate's note repeats it.
+- **What says that a job shared the card:** a generation's log, its job record and the end seal's job list; a panel cell's
+  `settings_<label>.json` (`gpu`: what the gate saw). Neither has such a field when it had the card to itself.
 
 **The override** is the per-invocation flag `--allow-busy-gpu "<reason>"`. The reason is required
 and non-empty, and the gate prints one loud stderr line with the reason and what it saw. Wrappers

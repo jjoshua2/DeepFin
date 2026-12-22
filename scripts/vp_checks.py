@@ -48,6 +48,7 @@ GATE_PASSES = ("OK", "OK shared")  # the gate's words a job of this run may star
 # (H, four processes at 200 / 32: 21,929 MiB; six at 100 / 16: 21,732), and 4 GiB. With less it would refuse after the gate.
 SHARED_NEED_MIB = 26_025
 GPU_MEMORY = "gpu memory"  # the job record's word for a child that a foreign job's memory ended
+GPU_MEMORY_PAUSES = 3  # so many pauses of one job for that cause, and its next start asks for the card alone
 
 # How a child says that the card had too little memory: torch's own exceptions, and the collect's check before it plays.
 _NO_MEMORY = re.compile(

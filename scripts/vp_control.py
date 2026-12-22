@@ -20,7 +20,9 @@ caps and the recovery are VN's code. New here:
     start of every job (the foreign processes, the memory in use, the utilisation) is in the job's log, its record and the
     end seal's job list, and the time reports list each line's shared generations. The gate looks once. When a foreign job takes
     the memory later and the child says in its log that the card had too little, the run pauses (75) and does not count a
-    failure: the resume plays the generation again, as after a signal, however often it happens.
+    failure: the resume plays the generation again, as after a signal. The run says how often that happened to the job. After
+    the third time its child is started with ``--own-gpu``: it waits for a card that nobody holds, and when it runs out of
+    memory there, that is its own failure and is counted.
 
 The parent (a sealed VO run and its deciding panel's decision file) is named in the permit; vp_checks binds it.
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
@@ -110,6 +112,14 @@ class Run(vo_control.Run):
     def planned(si: dict) -> list[dict]:
         return plan_of(si)
 
+    def memory_pauses(self, label: str) -> int:
+        """How often a foreign job's memory ended this job, in the records walked so far."""
+        return sum(j["interrupted"] == vp_checks.GPU_MEMORY and j["name"].rpartition("_a")[0] == label for j in self.trace)
+
+    def argv(self, spec: dict) -> list[str]:
+        alone = self.memory_pauses(spec["label"]) >= vp_checks.GPU_MEMORY_PAUSES
+        return [*super().argv(spec), *(["--own-gpu"] if alone else [])]
+
     def classify(self, spec: dict, rec: dict, log_text: str) -> None:
         """VN's, and what the gate saw at the job's start.
 
@@ -125,6 +135,9 @@ class Run(vo_control.Run):
         state = vp_checks.gpu_state(log_text)
         if rec["interrupted"] == "failed" and not rec["complete"] and vp_checks.memory_taken(log_text):
             rec["interrupted"] = vp_checks.GPU_MEMORY  # a pause each time, and never a failure that is counted
+            n = self.memory_pauses(spec["label"]) + 1
+            print(f"{spec['label']}: too little GPU memory beside a foreign job, pause {n} of this job for that cause"
+                  + ("; its next start asks for the card alone" if n >= vp_checks.GPU_MEMORY_PAUSES else ""), flush=True)
         if state is not None:
             rec["gpu"] = state
             if state["status"] != "OK":

@@ -1,11 +1,15 @@
 """The launch gate's sharing policy (chess_anti_engine/utils/gpu_gate.py): off without its file or for a launcher that does not ask,
-and else a pass only beside processes that are not this repository's, with the memory the launch needs. Fake /proc,
-nvidia-smi and home, as in tests/test_gpu_gate.py; no process is started and no GPU is asked."""
+and else a pass only beside processes that run from a folder which the file names and are not this repository's, with the
+memory the launch needs. Fake /proc, nvidia-smi and home, as in tests/test_gpu_gate.py; no process of a holder is started
+and no GPU is asked. The checkouts are the real list of git."""
 
 from __future__ import annotations
 
 import datetime
 import os
+import site
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +21,6 @@ from tests import test_gpu_gate as base_tests
 from tests.test_gpu_gate import SELF, FakeSmi, Proc
 
 FOREIGN = ["/venvs/physics/bin/python", "-u", "/work/physics/chain.py"]
-FILE = "2026-12-21\n"
 TODAY = datetime.date(2026, 12, 23)
 NEED = 20_000
 
@@ -46,16 +49,22 @@ class Smi(FakeSmi):
 
 @pytest.fixture
 def world(tmp_path):
-    """An idle card, one foreign process that holds the device (pid 700), and the policy file."""
-    proc, smi, home = Proc(tmp_path / "proc"), Smi(), tmp_path / "home"
+    """An idle card, one foreign process that holds the device (pid 700), and the policy file that names its folder."""
+    proc, smi, home, work = Proc(tmp_path / "proc"), Smi(), tmp_path / "home", tmp_path / "work/physics"
     policy = home / g.SHARING_FILE.removeprefix("~/")
     policy.parent.mkdir(parents=True)
-    policy.write_text(FILE)
+    work.mkdir(parents=True)
 
-    def add(pid: int, ppid: int = 1, argv: list[str] | None = None, *, cwd: str = "/work/physics", exe: str = "/usr/bin/python3.13",
+    def allow(first: str = "2026-12-21", *lines: str) -> None:
+        """Write the policy: its first line, and the named folder's line unless others are given."""
+        policy.write_text("\n".join([first, *(lines or [f"foreign={work}"])]) + "\n")
+
+    allow()
+
+    def add(pid: int, ppid: int = 1, argv: list[str] | None = None, *, cwd: str | None = None, exe: str = "/usr/bin/python3.13",
             maps: str = "", **kw: Any) -> Path:
         d = proc.add(pid, ppid, FOREIGN if argv is None else argv, **{"gpu_fd": True, **kw})
-        os.symlink(cwd, d / "cwd")
+        os.symlink(cwd or work, d / "cwd")
         os.symlink(exe, d / "exe")
         (d / "maps").write_text(maps)
         return d
@@ -65,7 +74,7 @@ def world(tmp_path):
                                 "gpu_rdevs": lambda: {0xBEEF}, "fd_stat": proc.fd_stat, "today": lambda: TODAY}
         return g.Seams(**{**base, **kw})
 
-    w = SimpleNamespace(proc=proc, home=home, smi=smi, seams=seams, policy=policy, add=add, tmp=tmp_path)
+    w = SimpleNamespace(proc=proc, home=home, smi=smi, seams=seams, policy=policy, add=add, tmp=tmp_path, work=work, allow=allow)
     w.held = add(700)
     return w
 
@@ -121,9 +130,9 @@ def test_a_running_job_of_this_repository_refuses_whatever_the_policy(world, pid
 
 def test_the_file_raises_a_launchers_need_and_never_lowers_it(world):
     for words, need in (("", 20000), (" min_free_mib=26025", 26025), (" min_free_mib=100", 20000), (" min_free_mib=0", 20000)):
-        world.policy.write_text("2026-12-21" + words)
+        world.allow("2026-12-21" + words)
         assert decide(world).readings["need_mib"] == need
-    world.policy.write_text("2026-12-21 min_free_mib=29001")
+    world.allow("2026-12-21 min_free_mib=29001")
     _refused(world, "free GPU memory 29000 MiB < 29001 MiB")
 
 
@@ -147,7 +156,7 @@ def test_a_damaged_file_is_not_the_business_of_a_launcher_that_does_not_ask(worl
     ("2026-12-23", True), ("2026-12-09", True), ("2026-12-08", False), ("2026-12-24", False), ("2099-12-31", False), ("2019-01-01", False),
     ("0000-00-00", False), ("2026-13-45", False), ("2026-11-31", False), ("2026-1-2", False), ("20261221", False)])
 def test_the_date_is_a_real_one_and_at_most_fourteen_days_old(world, day, on):
-    world.policy.write_text(f"{day} min_free_mib=20000\n")
+    world.allow(f"{day} min_free_mib=20000")
     d = decide(world)
     assert (d.status == "OK shared") is on
     assert on or d.notes[0].startswith("sharing is off: ")
@@ -161,15 +170,152 @@ def test_the_gate_judges_the_date_by_todays():
     "", "yes 2026-12-21", "2026-12-21 yes", "# 2026-12-21", "2026-12-21 min_free_mib=", "2026-12-21 min_free_mib=20GB", "2026-12-21 min_free_mib=-1",
     "2026-12-21 min_free_mib=20000 min_free_mib=9000", "2026-12-21 min_free_mib=\u0662\u0660", "min_free_mib=20000", "min_free_mib=20000 2026-12-21",
     "WITHDRAWN 2026-12-22, was: 2026-12-21 min_free_mib=26025", "2026-12-21 2026-12-22", "2026-12-21 min_free", b"\xff\xfe 2026-12-21", None])
-def test_a_damaged_file_means_off_and_is_named(world, text):
+def test_a_damaged_first_line_means_off_and_is_named(world, text):
     world.policy.unlink()
     if text is None:
         world.policy.mkdir()  # there, and not a file
     else:
-        world.policy.write_bytes(text if isinstance(text, bytes) else text.encode())
+        world.policy.write_bytes((text if isinstance(text, bytes) else text.encode()) + f"\nforeign={world.work}\n".encode())
+    _off(world, "first line of " if text is not None and not isinstance(text, bytes) else "cannot be read")
+
+
+def _off(world: Any, why: str) -> None:
     d = _refused(world, "a process holds the GPU device: pid 700")
-    assert d.notes[0].startswith("sharing is off: ~/chess-artifacts/operations/GPU_SHARING_ALLOWED")
+    assert d.notes[0].startswith("sharing is off: ")
+    assert why in d.notes[0]
+    assert "\n" not in d.notes[0]
     assert g.sharing_policy(world.home, NEED, TODAY)[0] is None
+
+
+# ── The folders that the file names ────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("lines", "why"), [
+    ([], "names no folder of foreign jobs"), (["foreign={work}", ""], None), (["", "foreign={work}"], "must be foreign="),
+    (["foreign={work}", "{work}"], "must be foreign="), (["foreign={work}", "min_free_mib=20000"], "must be foreign="),
+    (["foreign={work}", "foreign={work}/none"], "no such folder"), (["foreign={work}", "foreign={tmp}/work"], None),
+    (["foreign={work}", "2026-12-21"], "must be foreign="), (["foreign = {work}"], "must be foreign="), (["foreign={work} # jobs"], "no such folder"),
+    (["foreign={work}\r"], None), (["foreign={work}\x0bx"], "written out in full"), (["foreign={tmp}/other", "foreign={work}"], None)])
+def test_every_line_after_the_first_names_a_folder(world, lines, why):
+    """One line at fault, and all of the file is off. A job in any of the folders is foreign."""
+    (world.tmp / "other").mkdir()
+    world.policy.write_text("\n".join(["2026-12-21", *(x.format(work=world.work, tmp=world.tmp) for x in lines)]))
+    if why is None:
+        assert decide(world).status == "OK shared"
+    else:
+        _off(world, why)
+
+
+def test_the_first_line_alone_no_longer_shares(world):
+    world.policy.write_text("2026-12-21 min_free_mib=26025\n")
+    _off(world, "names no folder of foreign jobs")
+
+
+NAMED = [  # (what the file names, why it may not)
+    ("", "written out"), ("work/physics", "written out"), ("~/physics", "written out"), ("{work}/", "written out"), ("{work}/../physics", "written out"),
+    ("{work}/*", "written out"), ("{tmp}/work/physic?", "written out"), ("{tmp}/work/[p]hysics", "written out"), ("$HOME/physics", "written out"),
+    ("//tmp", "whole system"), ("/", "whole system"), ("/tmp", "whole system"), ("/home", "whole system"), ("/usr/lib", "whole system"),
+    ("/usr/share", "whole system"), ("/dev/shm", "whole system"), ("/var/tmp", "whole system"), ("{home}", "whole system"), ("{tmp}", "whole system"),
+    ("{home}/.local", "hidden folder"), ("{home}/.cache/physics", "hidden folder"),
+    ("{home}/chess-artifacts", "chess-artifacts lies in it"), ("{home}/chess-artifacts/operations", "this repository's"),
+    ("{checkout}", "it is this repository's"), ("{checkout}/scripts", "it is this repository's"), ("{tmp}/envs/ours", "that holds its package"),
+    ("{tmp}/envs", "envs/ours is a checkout of this repository, or an environment"), ("{tmp}/holds", "holds/wt is a checkout"),
+    ("{here}", "lies in it"), ("{over}", "lies in it"), ("{here}/tests", "it is this repository's"), ("{tmp}/link", "whole system"),
+    ("{work}/job.py", "no such folder")]
+
+
+@pytest.mark.parametrize(("named", "why"), NAMED)
+def test_a_folder_that_may_hold_something_of_ours_cannot_be_named(world, named, why):
+    here = Path(g.__file__).resolve().parents[2]
+    for x in (".local", ".cache/physics"):
+        (world.home / x).mkdir(parents=True)
+    (world.tmp / "envs/ours/lib/python3.10/site-packages/chess_anti_engine-0.0.2.dist-info").mkdir(parents=True)
+    (world.tmp / "holds/wt/chess_anti_engine").mkdir(parents=True)
+    (world.tmp / "link").symlink_to(world.home)
+    (world.work / "job.py").touch()
+    named = named.format(work=world.work, tmp=world.tmp, home=world.home, checkout=_checkout(world), here=here, over=here.parent)
+    if not os.path.isdir(named) and "whole system" in why:
+        pytest.skip(f"this host has no {named}")
+    with pytest.raises(ValueError) as exc:  # noqa: PT011 (its text is compared below)
+        g.foreign_folder(named, world.home)
+    assert why in str(exc.value)
+    world.allow("2026-12-21", f"foreign={world.work}", f"foreign={named}")
+    _off(world, "sharing is off: ~/chess-artifacts/operations/GPU_SHARING_ALLOWED holds 'foreign=")
+
+
+def test_every_listed_folder_of_ours_bars_the_folders_above_it(world, monkeypatch):
+    """The runs, this checkout, every worktree of git, this interpreter's two folders and the per-user packages."""
+    here = Path(g.__file__).resolve().parents[2]
+    listed = g.our_folders(world.home)
+    assert {here, world.home / "chess-artifacts", *(Path(os.path.realpath(x)) for x in (sys.prefix, sys.base_prefix, site.getusersitepackages()))} <= set(listed)
+    for x in ("a/tree", "b/venv", "c/base", "d/user"):
+        (world.tmp / x).mkdir(parents=True)
+    monkeypatch.setattr(g.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=f"worktree {world.tmp}/a/tree\nHEAD 00\nbranch x\n\n"))
+    monkeypatch.setattr(sys, "prefix", f"{world.tmp}/b/venv")
+    monkeypatch.setattr(sys, "base_prefix", f"{world.tmp}/c/base")
+    monkeypatch.setattr(site, "getusersitepackages", lambda: f"{world.tmp}/d/user")
+    assert here in g.our_folders(world.home)  # also when git does not list it
+    for x in "abcd":
+        with pytest.raises(ValueError, match="lies in it"):
+            g.foreign_folder(str(world.tmp / x), world.home)
+    assert g.foreign_folder(str(world.work), world.home) == world.work
+
+
+@pytest.mark.parametrize("said", [SimpleNamespace(returncode=1, stdout="worktree /x\n"), SimpleNamespace(returncode=0, stdout=""),
+                                  subprocess.TimeoutExpired("git", 20), FileNotFoundError("git")])
+def test_without_the_list_of_the_checkouts_nothing_can_be_named(world, monkeypatch, said):
+    def run(*_a: Any, **_kw: Any) -> Any:
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+    monkeypatch.setattr(g.subprocess, "run", run)
+    _off(world, "timed out" if isinstance(said, subprocess.TimeoutExpired) else "git" if isinstance(said, OSError) else "checkouts of this repository cannot be listed")
+
+
+def test_the_checkouts_are_this_repositorys_whatever_the_environment_says(monkeypatch, tmp_path):
+    """git's own variables, which a hook sets, would name another repository."""
+    want = g.our_folders(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other"))
+    assert g.our_folders(tmp_path) == want
+
+
+def test_a_mount_point_cannot_be_named(world, monkeypatch):
+    """A whole drive, wherever it is mounted; a folder of it can."""
+    monkeypatch.setattr(g.os.path, "ismount", lambda p: str(p) == str(world.work.parent))
+    with pytest.raises(ValueError, match="whole system"):
+        g.foreign_folder(str(world.work.parent), world.home)
+    assert g.foreign_folder(str(world.work), world.home) == world.work
+
+
+def test_a_link_names_the_folder_behind_it(world):
+    (world.tmp / "jobs").symlink_to(world.work)
+    world.allow("2026-12-21", f"foreign={world.tmp}/jobs")
+    assert decide(world).status == "OK shared"
+
+
+@pytest.mark.parametrize(("where", "maps", "foreign"), [
+    ("{work}", "", True), ("{work}/chains/3", "", True), ("/elsewhere", "{work}/env", True), ("/elsewhere", "{work}2/env", False),
+    ("{work}2", "", False), ("{tmp}/work", "", False), ("/elsewhere", "", False)])
+def test_foreign_is_what_runs_or_has_loaded_files_from_a_named_folder(world, where, maps, foreign):
+    (world.held / "cwd").unlink()
+    (world.held / "cwd").symlink_to(where.format(work=world.work, tmp=world.tmp))
+    (world.held / "maps").write_text(_maps(maps.format(work=world.work)) if maps else "")
+    if foreign:
+        assert decide(world).status == "OK shared"
+    else:
+        _refused(world, "(not shared with: it runs in no folder that ~/chess-artifacts/operations/GPU_SHARING_ALLOWED names")
+
+
+@pytest.mark.parametrize("ours", [
+    # The second review's stand-ins of ours. Nothing in them says whose they are, and no longer list would tell them from the owner's jobs.
+    {"argv": ["python3", "job.py"], "maps": "{home}/.local"}, {"argv": ["/tmp/ort-gpu/bin/python", "job.py"], "maps": "/tmp/ort-gpu"},
+    {"argv": ["python", "job.py"], "maps": "/tmp/ort-gpu", "environ": ("VIRTUAL_ENV=/tmp/ort-gpu",)},
+    {"argv": ["/tmp/py314t/bin/python", "job.py"], "maps": "/tmp/py314t"}, {"argv": ["./engine"], "exe": "/tmp/away/engine"},
+    {"argv": ["x", "-c", "import mmap"], "maps": "/gone/worktree/env"}])
+def test_a_process_that_does_not_show_whose_it_is_counts_as_ours(world, ours):
+    world.add(710, cwd="/tmp/away", **{**ours, "maps": _maps(ours["maps"].format(home=world.home)) if "maps" in ours else ""})
+    _refused(world, "a process holds the GPU device: pid 710")
 
 
 # ── What else the card shows ───────────────────────────────────────────────
@@ -221,6 +367,12 @@ def _checkout(world: Any) -> str:
     return str(folder)
 
 
+def _environment(world: Any) -> str:
+    """An environment of ours in a foreign folder, deeper than the policy looks for one."""
+    (world.work / "a/b/env/lib/python3.10/site-packages/chess_anti_engine-0.0.2.dist-info").mkdir(parents=True)
+    return f"{world.work}/a/b/env"
+
+
 def _maps(venv: str) -> str:
     """The maps file of a Python that loaded torch from ``venv``."""
     return ("7f00-7f01 r-xp 00000000 00:01 9                          /usr/lib/libc.so.6\n7f01-7f02 rw-p 00000000 00:00 0\n"
@@ -247,13 +399,16 @@ OWN = [
     (lambda w: {"maps": "7f00-7f01 r-xp 0 0:1 9 /gone/chess_anti_engine/mcts/_mcts_tree.so\n"}, "it has loaded an extension of this repository's"),
     (lambda w: {"cwd": "/work/physics (deleted)"}, "its working directory was deleted"),
     (lambda w: {"argv": []}, "its command line is empty"),
+    # an environment that holds our package, wherever it lies
+    (lambda w: {"argv": ["python", "job.py"], "maps": _maps(_environment(w))}, "it has loaded files of this repository's"),
     # exempt from the argv clause by its environment, and it holds the device all the same
     (lambda w: {"argv": ["python", "scripts/train_bootstrap.py"], "environ": ("CUDA_VISIBLE_DEVICES=",)}, "it is train_bootstrap.py"),
 ]
 
 
 @pytest.mark.parametrize(("make", "why"), OWN)
-def test_a_holder_that_may_be_this_repositorys_is_not_shared_with(world, make, why):
+def test_evidence_of_ours_decides_in_a_named_folder_too(world, make, why):
+    """All but those whose own working folder is the evidence run from the named folder."""
     world.add(710, **make(world))
     d = _refused(world, "a process holds the GPU device: pid 710")
     assert any(f"(not shared with: {why}" in r for r in d.reasons), d.reasons
@@ -267,7 +422,7 @@ def test_a_foreign_environment_stays_foreign(world):
 
 def test_a_relative_path_is_read_from_the_foreign_processs_own_folder(world):
     """Not from the gate's, which is a checkout: every relative path would name one."""
-    (world.held / "cmdline").write_bytes(b"python\0jobs/chain.py\0--out=out/a\0")
+    (world.held / "cmdline").write_bytes(b"python\0scripts/chain.py\0--out=out/a\0")
     assert decide(world).status == "OK shared"
 
 
@@ -285,27 +440,20 @@ def test_a_holder_whose_folder_or_environment_cannot_be_read_is_not_shared_with(
     _refused(world, "(not shared with: whose it is cannot be told")
 
 
-def test_a_process_whose_descriptors_cannot_be_read_is_told_by_its_command_line(world):
-    """Its folder and environment are closed as well. A foreign command line is named; ours, or an empty one, refuses."""
-    for pid, argv, ok in ((720, ["/opt/thing/daemon", "--x"], True), (721, ["python", _checkout(world) + "/scripts/x.py"], False),
-                          (721, [], False)):
-        world.proc.add(pid, 1, argv, unreadable=True)
-        d = decide(world)
-        if ok:
-            assert d.status == "OK shared"
-            assert "pid 720 cannot be checked for its GPU use: /opt/thing/daemon --x" in d.readings["foreign"]
-        else:
-            assert d.status == "REFUSED"
-            assert "its GPU use cannot be checked (not shared with: its command line" in d.reasons[-1]
+def test_a_process_whose_descriptors_cannot_be_read_is_never_shared_with(world):
+    """It may hold the device, and it keeps its folder and environment closed as well. The two agents of the list are no holders."""
+    world.proc.add(720, 1, [f"{world.work}/daemon", "--x"], unreadable=True)
+    os.symlink(world.work, world.proc.root / "720/cwd")
+    _refused(world, "cannot read fd 0 of pid 720")
+    (world.proc.root / "720/cmdline").write_bytes(b"/usr/bin/ssh-agent\0")
+    assert decide(world).status == "OK shared"
 
 
 def test_a_closed_descriptor_folder_is_judged_alike(world, monkeypatch):
-    world.proc.add(720, 1, ["/opt/thing/daemon"])
+    world.proc.add(720, 1, [f"{world.work}/daemon"])
     real = Path.iterdir
     monkeypatch.setattr(Path, "iterdir", lambda p: (_ for _ in ()).throw(PermissionError("closed")) if p.parts[-2:] == ("720", "fd") else real(p))
-    assert "pid 720 cannot be checked for its GPU use: /opt/thing/daemon" in decide(world).readings["foreign"]
-    (world.proc.root / "720/cmdline").write_bytes(b"python\0-m\0scripts.chess_anti_engine_probe\0")
-    assert decide(world).status == "REFUSED"
+    _refused(world, "cannot read the fds of pid 720")
 
 
 def test_a_refusal_does_not_pass_a_line_break_on(world):
@@ -332,22 +480,37 @@ def test_foreign_text_cannot_write_a_line_of_its_own(world, monkeypatch, capsys)
     assert [x for x in lines if not x.startswith("gpu_gate: rl_vp_phase: note: ")] == ["gpu_gate: rl_vp_phase: OK shared"]
     assert "\x1b" not in "".join(lines)
     (world.held / "cmdline").write_bytes("\0".join(FOREIGN).encode())
-    world.policy.write_text(forged)  # nor can the file's own words, which a refusal repeats
-    with pytest.raises(SystemExit):
-        g.require_gpu_idle("rl_vp_phase", device="cuda", shared_need_mib=NEED)
-    lines = capsys.readouterr().err.splitlines()
-    assert "it holds 'x gpu_gate: rl_vp_phase: OK" in lines[0]
-    assert all(x.startswith(("gpu_gate: rl_vp_phase: note: ", "gpu_gate: rl_vp_phase: REFUSED: ", "gpu_gate: rl_vp_phase: refused to ")) for x in lines)
+    forged = "x\x0bgpu_gate: rl_vp_phase: OK\x85VP_ADMITTED\x1b[2K"  # one line of the file, three to those who read the log
+    for text in (forged, f"2026-12-21\nforeign={forged}", f"2026-12-21\n{forged}"):  # nor can the file's words, which a refusal repeats
+        world.policy.write_text(text)
+        with pytest.raises(SystemExit):
+            g.require_gpu_idle("rl_vp_phase", device="cuda", shared_need_mib=NEED)
+        lines = capsys.readouterr().err.splitlines()
+        assert "x gpu_gate: rl_vp_phase: OK VP_ADMITTED" in lines[0]
+        assert all(x.startswith(("gpu_gate: rl_vp_phase: note: ", "gpu_gate: rl_vp_phase: REFUSED: ", "gpu_gate: rl_vp_phase: refused to ")) for x in lines)
 
 
 def test_a_child_of_a_shared_pass_says_so(world):
     """The parent (pid 400, an ancestor of the gate) passed beside a foreign job, by override, or alone."""
     for suffix, said in ((":shared", "OK shared"), (":allowed", "overridden"), ("", "")):
         d = decide(world, env={g.ENV_PASSED: f"400:simple_rl_loop{suffix}"})
-        assert (d.status, d.marker) == ("OK inherited", f"400:simple_rl_loop{suffix}")
+        assert (d.status, d.marker, d.shared) == ("OK inherited", f"400:simple_rl_loop{suffix}", suffix == ":shared")
         text = " ".join(d.notes)
         assert said in text
         assert ("beside foreign GPU processes" in text) is (suffix == ":shared")
+
+
+def test_a_shared_pass_is_not_inherited_by_a_launch_that_does_not_ask(world):
+    """It is looked at anew: refused beside the foreign job, and a plain pass once the card is free."""
+    env = {g.ENV_PASSED: "400:simple_rl_loop:shared"}
+    d = decide(world, env=env, shared_need_mib=None)
+    assert (d.status, d.shared) == ("REFUSED", False)
+    assert "is of a shared pass, and this launch does not ask to share: ignored" in d.notes[0]
+    for plain in ("400:simple_rl_loop", "400:simple_rl_loop:allowed"):
+        assert decide(world, env={g.ENV_PASSED: plain}, shared_need_mib=None).status == "OK inherited"
+    world.proc.fd_stats.clear()
+    d = decide(world, env=env, shared_need_mib=None)
+    assert (d.status, d.marker, d.shared) == ("OK", f"{SELF}:arena_standard", False)
 
 
 def _runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, *extra: str) -> tuple[list, BaseException]:
@@ -377,10 +540,19 @@ def test_the_games_against_stockfish_share_when_told_to(tmp_path, monkeypatch, c
     from scripts import bt4_node_odds_match as runner
 
     asked, ended = _runner(tmp_path, monkeypatch, code, *STOCKFISH, "--share-gpu")
-    assert asked == [("bt4_node_odds_match", "cuda", runner.SHARED_NEED_MIB)]
+    assert asked == [("bt4_node_odds_match", "cuda", 12_440)]  # 8,344 measured with 4,096 rows, and 4,096 to spare
+    assert (runner.SHARED_NEED_MIB, runner.SHARED_ROWS_MAX) == (8_344 + 4_096, 4_096)
     assert ("sha256" in str(ended)) is (code == 0), ended
     assert code == 0 or getattr(ended, "code", None) == 8
     assert _runner(tmp_path, monkeypatch, code, *STOCKFISH)[0] == [("bt4_node_odds_match", "cuda", None)]  # as every other caller of it
+
+
+@pytest.mark.parametrize(("rows", "ok"), [("4096", True), ("2048", True), ("4097", False), ("8192", False)])
+def test_a_wider_evaluator_than_the_measured_one_never_shares(tmp_path, monkeypatch, rows, ok):
+    asked, ended = _runner(tmp_path, monkeypatch, 0, *STOCKFISH, "--share-gpu", "--eval-max-batch", rows)
+    assert asked == ([("bt4_node_odds_match", "cuda", 12_440)] if ok else [])
+    assert ("--share-gpu is for --eval-max-batch up to 4096" in str(ended)) is not ok
+    assert _runner(tmp_path, monkeypatch, 0, *STOCKFISH, "--eval-max-batch", rows)[0] == [("bt4_node_odds_match", "cuda", None)]
 
 
 @pytest.mark.parametrize("opponent", [
