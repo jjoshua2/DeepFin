@@ -327,6 +327,9 @@ REFERENCE: dict[str, Any] = {
     "vloss_weight": 1, "target_batch": 0, "tree_reuse": "cold"}
 
 
+START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+
 def write_reference(bank: Path) -> None:
     (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
     (bank / op.tm.REF).write_text(json.dumps({"search_candidate": REFERENCE}) + "\n")
@@ -386,10 +389,9 @@ def test_a_cell_is_sealed_on_this_runs_openings_and_on_no_others(tmp_path, monke
     bank, out = tmp_path / "bank", tmp_path / "fixed"
     (tmp_path / "manifest.json").write_text("{}")
     monkeypatch.setattr(op, "_inputs", lambda run, bank, start, row: (Path("/net.pt"), "n" * 64, tmp_path / "manifest.json", "t"))
-    fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
     for name, moves in ((op.tm.BOOK, "e2e4 e7e5"), (v.BOOK[0], "d2d4 d7d5")):
         (bank / name).parent.mkdir(parents=True, exist_ok=True)
-        (bank / name).write_text("".join(json.dumps({"id": f"{moves[:4]}-{i}", "line": f"{fen} | {moves}"}) + "\n" for i in range(200)))
+        (bank / name).write_text("".join(json.dumps({"id": f"{moves[:4]}-{i}", "line": f"{START} | {moves}"}) + "\n" for i in range(200)))
     start = _started(tmp_path / "run")
     row = op.find(start, "n768_B-492_s100_c1")
     argv = op.argv(tmp_path / "run", bank, out, start, row)
@@ -442,7 +444,7 @@ def test_a_cells_search_is_the_references_with_the_rows_change(tmp_path, monkeyp
     (tmp_path / "manifest.json").write_text("{}")
     monkeypatch.setattr(op, "_inputs", lambda run, bank, start, row: (Path("/net.pt"), "n" * 64, tmp_path / "manifest.json", "t"))
     (bank / v.BOOK[0]).parent.mkdir(parents=True)
-    (bank / v.BOOK[0]).write_text("".join(json.dumps({"id": str(i), "line": "root | d2d4 d7d5"}) + "\n" for i in range(200)))
+    (bank / v.BOOK[0]).write_text("".join(json.dumps({"id": str(i), "line": f"{START} | d2d4 d7d5"}) + "\n" for i in range(200)))
     start = _started(tmp_path / "run")
     row = op.find(start, "n768_B-492_s100_c1")
     _play(bank, op.argv(tmp_path / "run", bank, out, start, row), v.BOOK[0])
@@ -456,9 +458,12 @@ def test_a_cells_search_is_the_references_with_the_rows_change(tmp_path, monkeyp
     path.write_text(json.dumps(settings))
     if sealed:
         assert len(op._audit(tmp_path / "run", bank, out, start, row, commit=True)[0]) == 100
-    else:
-        with pytest.raises(ValueError, match="^search$" if "topk" not in change else "search|topk"):
-            op._audit(tmp_path / "run", bank, out, start, row, commit=True)
+        return
+    # a setting of the reference that is not among those the cell ran with is refused by its name
+    kind, why = (KeyError, "^'topk'$") if where == "gumbel" and "topk" in change else (ValueError, "^search$")
+    with pytest.raises(kind, match=why):
+        op._audit(tmp_path / "run", bank, out, start, row, commit=True)
+    assert not (path.parent / "DONE").exists()
 
 
 def test_the_books_digest_is_checked_before_a_cell_is_built(tmp_path, monkeypatch):
