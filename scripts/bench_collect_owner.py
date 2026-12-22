@@ -17,10 +17,12 @@ skipped test is a failure.
 
 ``collect``. Full real collects (``collect_generation``) per mode, each in its own spawned process, ``--repeats`` times:
 per-process, shared (no coalescing), coalesced and the reverse, so that a steady drift of the machine cancels in every
-comparison. Before a cell, memory that something else took on the card since the first one is waited out (``CARD_WAIT_S``).
+comparison. After each cell the card is read until the cell's memory is back, for up to ``CARD_SETTLE_S``: if more is still
+in use than before the first cell, something else was on the card or was left there, and the run stops, UNREAD.
 Reports wall, rows/s, games/s, the owner's record (transport, batches, steady vs drain, queue/service latency, host
-spans, GPU syncs, CPU) and, on CUDA, the peak used VRAM by nvidia-smi above the cell's starting reading. The per-process repeats are compared with each other (the null
-control: is a collect repeatable at all, and how far do two equal ones differ in wall time). Exits 1, naming each
+spans, GPU syncs, CPU) and, on CUDA, the peak used VRAM by nvidia-smi above the cell's starting reading. The per-process
+repeats are compared with each other (the null control: is a collect repeatable at all, and how far do two equal ones
+differ in wall time). Exits 1, naming each
 failure, when ``shared`` did not make the per-process rows of its repeat (or the null control itself differs), and on
 CUDA when an owner's transport was not ``direct``, a collect ran forwards without a graph for want of graph slots
 (``eager_over_max_graphs``), a cell's VRAM could not be read or went over ``--vram-ceiling-mib``. A wrong transport, no
@@ -104,8 +106,8 @@ GPU_TESTS = ("tests/test_simple_rl_shared_owner_device.py", "tests/test_forward_
 GPU_TEST_PREFIX = "test_cuda_"  # the tests of these files that need a device
 # A cell may start with this much more VRAM in use than the first cell did; more is a leak or another job.
 BASELINE_SLACK_MIB = 512
-# How long a cell waits for the card to be as free as it was before the first one; then it is played, and judged as such.
-CARD_WAIT_S = 1800.0
+# How long after a cell its own memory may take to come back; what is in use then is somebody else's, or left behind.
+CARD_SETTLE_S = 60.0
 # The drift probe's noise replay forwards at most this many rows at once: well below a request of the main line's
 # collect (a gumbel target batch of 64 or more leaves), so nearly every row gets other batch-mates.
 NOISE_CHUNK_ROWS = 32
@@ -420,8 +422,8 @@ class _VramSampler:
     """Used VRAM (MiB) of the collect's cards by nvidia-smi every ``period`` s: the summed reading before the cell
     and the summed peak. A card that cannot be identified unambiguously is never read (``why`` says why)."""
 
-    def __init__(self, cards: list[str], period: float = 0.25, free_mib: float | None = None) -> None:
-        self.cards, self.period, self.free_mib = cards, period, free_mib
+    def __init__(self, cards: list[str], period: float = 0.25) -> None:
+        self.cards, self.period = cards, period
         self.samples: list[int] = []
         self.baseline: int | None = None
         self.why: str | None = None
@@ -468,12 +470,6 @@ class _VramSampler:
 
     def __enter__(self) -> _VramSampler:
         self.baseline = self.first()
-        until = time.monotonic() + CARD_WAIT_S
-        while (self.free_mib is not None and self.baseline is not None and self.baseline > self.free_mib
-               and time.monotonic() < until):
-            print(f"[bench_collect_owner] waiting for the card: {self.baseline} MiB in use", flush=True)
-            time.sleep(30.0)
-            self.baseline = self.first()
         self._thread.start()
         return self
 
@@ -505,7 +501,7 @@ def _summary(cell: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_cell(cell_dir: Path, settings: Any, args: argparse.Namespace, *, trace: bool = False,
-              probe: dict[str, str] | None = None, free_mib: float | None = None) -> dict[str, Any]:
+              probe: dict[str, str] | None = None) -> dict[str, Any]:
     """One collect in its own spawned process, and its summary with the cards' VRAM. The process is stopped if this
     one leaves early, and dies with it if it is killed (``_collect_cell``'s parent-death signal)."""
     from chess_anti_engine.simple_rl.collect import _stop_children
@@ -513,7 +509,7 @@ def _run_cell(cell_dir: Path, settings: Any, args: argparse.Namespace, *, trace:
     cell_dir.mkdir()
     cuda = str(settings.device).startswith("cuda")
     cards, why_not = vram_cards(settings) if cuda else ([], "not a CUDA collect")
-    sampler = _VramSampler(cards, free_mib=free_mib) if cards else None
+    sampler = _VramSampler(cards) if cards else None
     load1 = os.getloadavg()[0]
     proc = mp.get_context("spawn").Process(
         target=_collect_cell, name=f"bench_cell_{cell_dir.name}",
@@ -694,6 +690,24 @@ def pace_against(control: dict[str, Any], cell: dict[str, Any]) -> float:
     return cell["collect_active_seconds"] / cell["rows"] / control["seconds_per_row"]
 
 
+def foreign_memory(cell: dict[str, Any], first: int | None) -> str | None:
+    """Why memory that is not the cell's own was on the card before or after it, or None. ``first`` is the reading before
+    the first cell. Such a cell's time and its peak say nothing: whatever holds that memory may have run beside it."""
+    if first is None:
+        return None  # not on a card, or never read: owner_failures says so
+    start = cell.get("vram_baseline_mib")
+    if start is not None and start > first + BASELINE_SLACK_MIB:
+        return (f"it started with {start} MiB of VRAM in use, the first cell with {first}: an earlier cell left memory "
+                "behind, or another job is on the card")
+    sampler = _VramSampler(cell["vram_cards"])
+    back, cell["vram_after_mib"] = vram_back(sampler, first, seconds=CARD_SETTLE_S)
+    if back is None:
+        return f"the card could not be read after it ({sampler.why or 'nvidia-smi failed'}): another job may be on it"
+    return None if back else (
+        f"{cell['vram_after_mib']} MiB of VRAM were still in use {CARD_SETTLE_S:.0f} s after it, {first} before the first "
+        "cell: another job came on the card while it played, or it left memory behind")
+
+
 def cmd_collect(args: argparse.Namespace) -> int:
     from chess_anti_engine.utils.gpu_gate import require_gpu_idle
 
@@ -717,24 +731,22 @@ def cmd_collect(args: argparse.Namespace) -> int:
     order = [(rep, mode) for rep in range(int(args.repeats))
              for mode in (modes if rep % 2 == 0 else list(reversed(modes)))]
     coalescing_stopped = False
+    first: int | None = None  # the VRAM in use before the first cell that has a reading
     for rep, mode in order:
         if mode == "coalesced" and coalescing_stopped:
             continue
-        first = next((c["vram_baseline_mib"] for c in cells if c.get("vram_baseline_mib") is not None), None)
-        cell = {"rep": rep, "mode": mode, **_run_cell(
-            out / f"r{rep}-{mode}", mode_settings(base, mode, args), args, trace=args.trace,
-            free_mib=None if first is None else first + BASELINE_SLACK_MIB)}
+        cell: dict[str, Any] = {"rep": rep, "mode": mode, **_run_cell(
+            out / f"r{rep}-{mode}", mode_settings(base, mode, args), args, trace=args.trace)}
         cells.append(cell)
-        own = owner_failures(cell, args.vram_ceiling_mib)
+        first = cell.get("vram_baseline_mib") if first is None else first
+        foreign = foreign_memory(cell, first)
+        own = owner_failures(cell, None if foreign else args.vram_ceiling_mib)  # the peak is the whole card's
         failures += own
         if mode == "coalesced" and any(f["stop"] for f in own):
             coalescing_stopped = True  # its own fault: shared's cells do not share it, and shared keeps its reading
             own = []
-        now = cell.get("vram_baseline_mib")
-        if first is not None and now is not None and now > first + BASELINE_SLACK_MIB:
-            own.append({"cell": cell["cell"], "mode": mode, "kind": "baseline", "stop": True,
-                        "why": f"it started with {now} MiB of VRAM in use, the first cell with {first}: an earlier "
-                               "cell left memory behind, or another job is on the card"})
+        if foreign:
+            own.append({"cell": cell["cell"], "mode": mode, "kind": "baseline", "stop": True, "why": foreign})
             failures.append(own[-1])
         if mode == "per-process" and control is not None and not (
                 RULE["control_low"] <= (pace := pace_against(control, cell)) <= RULE["control_high"]):
