@@ -340,11 +340,14 @@ The table still says `smoke_waived: true`, because the code knows only this valu
 
 VP ran at `1f181c72b`. The line runs at ⟨REVISION, once #2114 and #2126 are merged⟩. **The line may start at the new pin on two conditions:**
 
-1. **Both pins make the same generations. Met on the CPU, for line A's settings.** The author of the code let both make the same two generations from VP's sealed A-495: 4 games of at most 60 plies, 2 collect processes, one optimizer step a
-   phase. Of 1,069 files 1,052 are identical, and so are all 1,199 tensors of both generations' nets with their optimizer state, and the averaged nets. The other 17 files hold clocks, paths and digests of paths.
+1. **Both pins make the same generations. Met on the CPU, for the settings of all three lines.** The author of the code let both pins make the same two generations from each line's last sealed one: 4 games of at most 60 plies, one
+   optimizer step a phase. In every case the 1,199 tensors of both generations' nets, with their optimizer state, and the averaged nets are identical.
+   - **A** (from A-495) and **H** (from H-476, 200 / 32 with 4 processes): 1,052 of 1,069 files are identical. The others hold clocks, paths and digests of paths. For H one statistic is "not a number" in both.
+   - **B** (from B-495) in two halves. Its games are identical, but all four ran into the limit of 60 plies and gave no rows. So its training was compared on the rows of A's comparison, with B's nets, optimizer and value target. B
+     differs from A in this training setting only, and the rows of all lines carry the same stored fields.
 2. **The identity collect of link 1 gives the known digests. Open until the claim.** It plays the 3,840 games of a sealed collect of 12-16 again on the GPU. If it differs, the link stops for good.
 
-What was compared is #2126 at `663578d7b`. The later push `9e4df8593` changes only `run_close.py`, `run_reading.py` and tests.
+What was compared is #2126 at `663578d7b`. The pushes since then, up to `cef65dac9`, change only `run_close.py`, `run_control.py`, `run_reading.py` and tests.
 
 | What differs between the pins | In this line |
 |---|---|
@@ -362,7 +365,8 @@ What was compared is #2126 at `663578d7b`. The later push `9e4df8593` changes on
 
 - **Captured graphs on the GPU with the line's own search.** The comparison ran on the CPU, and the identity collect plays with the old Q scale (1e-8) and not with the line's 2.0. That the split of `inference.py` changes nothing under the line's search follows from the code and from
   these two together. No test shows it directly.
-- **The settings of B and H.** ⟨If B or H leads: repeat the comparison with that line's settings, or say why not⟩
+- **B in one piece.** Its own games never went into its own training in this comparison.
+- **Anything that shows only at full size.** Each comparison is 4 short games and two optimizer steps.
 
 **At every change of link** the claim checks again: a clean checkout at the pin with fresh builds, the link before sealed, the permit, a reading that is due and has not ended the line, the last generation inside the limits, and the disk.
 
