@@ -181,12 +181,13 @@ def claim_bytes(jobs: list[dict], lineage: dict[str, int]) -> int:
     return projected_bytes(jobs, False, lineage) + RUN_FLOOR
 
 
-def stopped_lines(run: Path, lines: tuple[str, ...] = LINES, control: str = CONTROL_LINE) -> dict[str, int]:
-    """Lines other than the control ended by their own stop, as the live supervisor recorded them."""
+def stopped_lines(run: Path, lines: tuple[str, ...] = LINES, control: str = CONTROL_LINE, left: list[Path] | None = None) -> dict[str, int]:
+    """Lines other than the control ended by their own stop, as the live supervisor recorded them. ``left``: files that a
+    resume is about to move aside (``Run.unfinished``)."""
     folder = run / "lines_stopped"
     out: dict[str, int] = {}
     if folder.is_dir():
-        for p in sorted(folder.iterdir()):
+        for p in (x for x in sorted(folder.iterdir()) if x not in (left or [])):
             check(p.suffix == ".json" and p.stem in lines and p.stem != control, "stopped-line roster")
             out[p.stem] = int(read(regular(p))["generation"])
     return out
@@ -486,9 +487,10 @@ class Run:
 
     @staticmethod
     def unfinished(run: Path) -> list[Path]:
-        """What the last attempt had not finished writing (``publish``): a resume moves it aside, and it is never read."""
-        held = run / VALIDATED
-        return [q for q in sorted(held.iterdir()) if MARKER.match(q.name) is None] if held.is_dir() else []
+        """What the last attempt had not finished writing (``publish``): a resume moves it aside, and it is never read. Also a
+        line's stop that does not parse: the walk comes to the same stop and writes it again."""
+        held, ended = (sorted(d.iterdir()) if d.is_dir() else [] for d in (run / VALIDATED, run / "lines_stopped"))
+        return [*(q for q in held if MARKER.match(q.name) is None), *(q for q in ended if q.suffix != ".json" or not legible(q))]
 
     def request(self, spec: dict, k: int) -> dict:
         prepared = None if spec["kind"] == "identity" else sha(self.run / "prepared.json")
@@ -831,7 +833,7 @@ class Run:
             check(read(regular(marker)) == record, f"stopped-line record for {line}")
         elif self.live:
             (self.run / "lines_stopped").mkdir(exist_ok=True)
-            write(marker, record)
+            publish(marker, record)
 
     def report(self, spec: dict, out: dict) -> None:
         """The ``validated`` line, and a generation's ``health`` line (live)."""
@@ -1019,7 +1021,7 @@ def health(row: dict, free: int) -> dict:
 
 def first_unsealed(run: Path, kind: type[Run] = Run) -> dict | None:
     """The first planned job without a sealed record (records only; the walk validates)."""
-    stopped = stopped_lines(run, kind.CHECKS.LINES, kind.CHECKS.CONTROL)
+    stopped = stopped_lines(run, kind.CHECKS.LINES, kind.CHECKS.CONTROL, kind.unfinished(run))
     for spec in kind.planned(read(run / "start.json")):
         if spec["kind"] == "generation" and spec["line"] in stopped:
             continue

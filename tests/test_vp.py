@@ -150,6 +150,22 @@ def test_the_drift_of_b_is_read_off_its_own_nets(tiny):
         vp_proofs.values(tiny.gen("B", 3) / "train/model_avg.pt", probe)
 
 
+@pytest.mark.parametrize("change", [{"generation": 5}, {"more": 1}])
+def test_the_supervisor_compares_the_childs_receipt_with_its_own(tiny, change):
+    """The last check of a sealed generation: ``phase.json`` is what the supervisor makes of the same files."""
+    path = tiny.gen("B", 4) / "phase.json"
+    held = path.read_bytes()
+    assert set(json.loads(held)) >= {"generation"}
+    try:
+        path.chmod(0o644)
+        path.write_text(json.dumps({**json.loads(held), **change}))
+        with pytest.raises(ValueError, match="phase receipt"):
+            vp_checks.check_generation(tiny.run, "B", 4)
+    finally:
+        path.write_bytes(held)
+    vp_checks.check_generation(tiny.run, "B", 4)
+
+
 def _blend_not_passed_on() -> Any:
     from chess_anti_engine.simple_rl.learn import TrainSettings
 
@@ -690,6 +706,16 @@ def _with_receipt(d: Path, _why: dict) -> None:
     (d / "phase.json").write_text("{}")
 
 
+def _holds(text: str) -> Any:
+    """The child leaves this as its rejection; a list, a number or null is JSON and says nothing of a generation."""
+    def spoil(d: Path, _why: dict) -> tuple[int, str]:
+        d.mkdir(exist_ok=True)
+        (d / "invalid.json").write_text(text)
+        (d / "invalid.json").chmod(0o444)
+        return 12, "VP_INVALID train: made up\n"
+    return spoil
+
+
 def _of_no_check(_d: Path, why: dict) -> tuple[int, str]:
     why.update(stage="receipt")  # said twice alike, and no check of the child's has this name
     return 12, "VP_INVALID receipt: made up\n"
@@ -702,6 +728,8 @@ def _of_no_check(_d: Path, why: dict) -> tuple[int, str]:
     (lambda d, why: why.update(stage="receipt"), "rejection evidence"),
     (lambda d, why: why.update(more=1), "rejection evidence"),
     (_of_no_check, "rejection evidence"),
+    (_holds("null"), "invalid.json holds no object"), (_holds("12"), "invalid.json holds no object"),
+    (_holds('["stage", "generation", "line", "reason"]'), "invalid.json holds no object"),
     (_with_receipt, "rejection evidence"),  # a sealed generation cannot be a rejected one
     (lambda d, why: (12, ""), "rejection evidence"),  # the child never said it
     (lambda d, why: (1, "VP_INVALID train: made up\n"), "rejection record"),  # it died of something else
@@ -791,6 +819,46 @@ def test_the_drift_is_recomputed_and_the_stop_is_judged_on_the_banked_reading(tm
             w.recount()
 
 
+@pytest.mark.usefixtures("table")
+def test_a_stopped_rejection_is_judged_again_by_a_later_walk(tmp_path):
+    """The record says that B-5 rejected its generation before the stop. A resume does not take its word: with the evidence changed
+    since, it goes no further, and says that the evidence is the reason (the line's marker would not match either)."""
+    with Synthetic(tmp_path, bad=("B-5",), stop={"B-5": ("marker", -15)}) as w:
+        assert w.start() == vm_control.EXIT_PAUSED
+        launched = list(w.launched)
+        (w.run / "PAUSE").unlink()
+        path = w.run / "B/loop/gen_0005/invalid.json"
+        held = path.read_bytes()
+        for changed in ({**json.loads(held), "line": "A"}, None):
+            path.chmod(0o644)
+            path.write_text(json.dumps(changed))
+            with pytest.raises(ValueError, match=r"rejection evidence|holds no object"):
+                w.resume()
+        assert w.launched == launched
+        path.write_bytes(held)
+        assert w.resume() == 0
+
+
+@pytest.mark.parametrize("kept", [12, None])
+@pytest.mark.parametrize("why", [{"bad": ("B-5",)}, {"moves": {5: 0.41}}], ids=["rejection", "drift"])
+def test_a_lines_stop_cut_short_by_a_lost_supervisor_is_written_again(tmp_path, table, why, kept):
+    """The supervisor is lost inside the write of the marker that ends B, or before it gets its name. One resume writes it again."""
+    def lost(path: Path, data: dict) -> None:
+        if path.parent.name == "lines_stopped":
+            path.write_text(json.dumps(data)[:kept])
+            raise vp_tiny.SupervisorLost
+        vn_checks.write(path, data)
+
+    with Synthetic(tmp_path, **why) as w:
+        with patch.object(vn_control, "write", lost), pytest.raises(vp_tiny.SupervisorLost):
+            w.start()
+        assert [p.name for p in (w.run / "lines_stopped").iterdir()] == ["B.json.pending"]
+        assert (w.resume(), w.launched) == (0, _without(table, "B", 5))
+        assert read(w.run / "attempts/01.json")["aside"] == ["lines_stopped/B.json.pending"]
+        assert read(w.run / "lines_stopped/B.json")["generation"] == 5
+        assert w.recount()["stopped_lines"] == {"B": 5}
+
+
 @pytest.mark.parametrize("kept", [30, None])
 def test_a_reading_cut_short_by_a_lost_supervisor_is_made_again(tmp_path, table, kept):
     """The supervisor is lost inside the write of B-4's reading, or before it gets its name. It is never under that name, so
@@ -815,14 +883,16 @@ def test_a_reading_cut_short_by_a_lost_supervisor_is_made_again(tmp_path, table,
 
 
 def test_what_a_resume_moves_aside_unread(tmp_path):
-    """Of the two folders of published records: a temporary name, whatever it holds, and a reading that does not parse. A whole
-    reading stays, also a changed one: the walk judges it."""
+    """Of the three folders of published records: a temporary name, whatever it holds, and a reading or a line's stop that does not
+    parse. A whole one stays, also a changed one: the walk judges it."""
     for name, held in (("validated/B-4_a00.json", "{}"), ("validated/B-5_a00.json.pending", "{}"), ("value_drift/A-3.json", "{}"),
-                       ("value_drift/B-3.json", ""), ("value_drift/B-4.json.pending", "{}")):
+                       ("value_drift/B-3.json", ""), ("value_drift/B-4.json.pending", "{}"), ("lines_stopped/B.json", '{"gen'),
+                       ("lines_stopped/H.json", "{}"), ("lines_stopped/H.json.pending", "{}")):
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(held)
     assert [str(p.relative_to(tmp_path)) for p in vp_control.Run.unfinished(tmp_path)] == [
-        "validated/B-5_a00.json.pending", "value_drift/B-3.json", "value_drift/B-4.json.pending"]
+        "validated/B-5_a00.json.pending", "lines_stopped/B.json", "lines_stopped/H.json.pending", "value_drift/B-3.json",
+        "value_drift/B-4.json.pending"]
     assert vp_control.Run.unfinished(tmp_path / "validated") == []  # a run without either folder
 
 

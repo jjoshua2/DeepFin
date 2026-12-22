@@ -158,7 +158,8 @@ class Run(vo_control.Run):
         line, g, dest = spec["line"], spec["generation"], self.dest(spec)
         check(self.admitted(log_text) and (rec["code"] == EXIT_INVALID or (rec["interrupted"] is not None and rec["code"] < 0)),
               "rejection record")
-        why = read(regular(dest / INVALID))
+        why: Any = read(regular(dest / INVALID))
+        check(isinstance(why, dict), f"{INVALID} holds no object")
         check(set(why) == {"stage", "generation", "line", "reason"} and why["stage"] in STAGES
               and (why["line"], why["generation"]) == (line, g) and isinstance(why["reason"], str)
               and sum(x.startswith(f"{self.TAG}_INVALID {why['stage']}: ") for x in log_text.splitlines()) == 1
