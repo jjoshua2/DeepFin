@@ -108,6 +108,7 @@ from chess_anti_engine.simple_rl.collect import GAMES, generation_shards, shard_
 from chess_anti_engine.simple_rl.common import (
     is_holdout_game, read_manifest, refuse_mixed_rule_collect, resolve_collect_dir, seed_for, sha256_file,
 )
+from chess_anti_engine.simple_rl.start_lines import used_lines
 
 SIDECAR_VERSION = 2  # 2: children excluded by the search's terminal rule (incl. 2-fold)
 SIDECAR_MANIFEST = "sibling_manifest.json"
@@ -202,6 +203,7 @@ def open_collect(collect_dir: Path) -> CollectView:
         for ln in starts.read_text().splitlines():
             if ln.strip():
                 lines[line_id(ln.rstrip())] = ln.rstrip()
+    lines.update(used_lines(root))  # a start-list row carries its own id, not its line's
     ref = (manifest.get("inputs") or {}).get("train_openings") or {}
     path = Path(ref.get("path", "")) if ref.get("path") else None
     if path is not None and path.is_file() and sha256_file(path) == ref.get("sha256"):
