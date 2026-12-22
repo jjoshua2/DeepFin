@@ -390,6 +390,51 @@ def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c
     assert (f["outcome"], f["late"], f["root_probes"]) == ("late_return", "1", "1"), err[0]
     assert float(f["ms"]) >= (released_at - timed_c.started_at) * 1000.0 - 1.0, (err[0], released_at)
 
+
+def test_a_waiter_that_looks_after_the_deadline_still_names_its_limit(capture, timed_c, capsys, monkeypatch) -> None:
+    """CI, twice in December: the search thread was not scheduled between its
+    limit and the go's deadline, 12 ms or more later, where the phase's own timer
+    (`uci-phase-deadline`) sets `stop`. It then found both, and its line said
+    `stopped` although nobody had sent a `stop`. Here the first look waits for
+    that timer. On a slow runner the watchdog may have answered before the line
+    is written; it is then on stderr, with the same word."""
+    timed_c.hold = threading.Event()
+    engine, worker = _engine()
+    gate = worker._tb_gate
+    reserve = gate.reserve
+    timer_first: list[bool] = []
+
+    def reserve_with_a_late_look() -> threading.Event | None:
+        done = reserve()
+        if done is not None and not timer_first:
+            look = done.wait
+
+            def late_look(timeout: float | None = None) -> bool:
+                timer_first.append(engine._stop_event.wait(10.0))
+                return look(timeout)
+
+            setattr(done, "wait", late_look)
+        return done
+
+    monkeypatch.setattr(gate, "reserve", reserve_with_a_late_look)
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
+        engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
+        set_uci_debug(True)
+        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
+        engine.dispatch(parse_command(f"go movetime {_SLOW_PROBE_MOVETIME_MS}"))
+        _release_after_the_go(engine, capture, timed_c)
+        for thread in timed_c.threads:
+            thread.join(5)  # its `late_return` line is written
+    finally:
+        engine.close()
+    assert timer_first[:1] == [True]
+    lines = [ln for ln in [*capture.text().splitlines(), *capsys.readouterr().err.splitlines()] if ln.startswith(_LINE)]
+    mine = [f for f in map(_fields, lines) if f["outcome"] != "late_return"]
+    assert [f["outcome"] for f in mine] == ["timeout"], lines
+    assert float(mine[0]["ms"]) > float(mine[0]["limit_ms"]), lines
+
+
 def test_a_refusal_never_reports_the_previous_probes_numbers() -> None:
     """Codex P2 on #1792, the C half: every root entry zeroes this thread's
     numbers first, so a position the C prober refuses after a real probe
